@@ -259,6 +259,8 @@ static int svg_draw_foreign_block(struct svg_canvas *canvas, const struct svg_ma
 static uint64_t svg_hash_bytes(uint64_t hash, const void *data, size_t length);
 static uint64_t svg_hash_block(uint64_t hash, const struct css_style *block);
 static int svg_digest_walk(struct svg_run *run, struct dom_node *first, struct css_style *scratch, uint64_t *hash, int depth);
+static uint64_t svg_hash_string(uint64_t hash, const struct vm_string *string);
+static uint64_t svg_hash_markup(uint64_t hash, const struct dom_node *node, int depth);
 static int svg_stroke(struct svg_canvas *canvas, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha);
 static void svg_composite_row(struct svg_canvas *canvas, int row, uint32_t color, float alpha, const struct svg_source *source);
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
@@ -2634,6 +2636,84 @@ page_svg_style_digest(
 
 	/* Succeeded: a digest that is never 0. */
 	return hash | 1U;
+}
+
+/*
+ * Works out a digest of the svg's markup: the names and attributes of the
+ * element and of every node below it, and the characters of their text, so a
+ * script's change of any of them gives another digest.  Elements nested
+ * deeper than the picture is drawn are left out.
+ */
+uint64_t
+page_svg_markup_digest(
+	const struct dom_element *svg)
+{
+	/* The FNV-1a offset basis, then the tree. */
+	return svg_hash_markup(14695981039346656037ULL, &svg->node, 0);
+}
+
+/* Folds a string's length and characters into the hash (a missing one as a length that no string has). */
+static uint64_t
+svg_hash_string(
+	uint64_t hash,
+	const struct vm_string *string)
+{
+	uint32_t length;
+
+	if (string == NULL) {
+		length = UINT32_MAX;
+		return svg_hash_bytes(hash, &length, sizeof(length));
+	}
+	length = string->length;
+	hash = svg_hash_bytes(hash, &length, sizeof(length));
+	if ((string->flags & VM_STRING_WIDE) != 0U)
+		return svg_hash_bytes(hash, vm_string_units(string), (size_t)length * sizeof(uint16_t));
+	return svg_hash_bytes(hash, vm_string_latin1(string), length);
+}
+
+/* Folds a node, its attributes or characters, and the nodes below it into the hash. */
+static uint64_t
+svg_hash_markup(
+	uint64_t hash,
+	const struct dom_node *node,
+	int depth)
+{
+	const struct dom_element *element;
+	const struct dom_character_data *data;
+	const struct dom_node *child;
+	size_t index;
+	int type;
+
+	/* The kind of node; a comment is never drawn. */
+	type = (int)node->type;
+	if (type == DOM_COMMENT)
+		return hash;
+	hash = svg_hash_bytes(hash, &type, sizeof(type));
+
+	/* The characters of text. */
+	if (dom_is_character_data(node)) {
+		data = (const struct dom_character_data *)node;
+		hash = svg_hash_bytes(hash, &data->data.length, sizeof(data->data.length));
+		return svg_hash_bytes(hash, data->data.data, data->data.length * sizeof(uint16_t));
+	}
+	if (type != DOM_ELEMENT)
+		return hash;
+
+	/* An element's name and attributes, then its children (the end of the list marked). */
+	element = (const struct dom_element *)node;
+	hash = svg_hash_bytes(hash, &element->ns, sizeof(element->ns));
+	hash = svg_hash_string(hash, element->local_name);
+	hash = svg_hash_bytes(hash, &element->attribute_count, sizeof(element->attribute_count));
+	for (index = 0; index < element->attribute_count; index++) {
+		hash = svg_hash_bytes(hash, &element->attributes[index].ns, sizeof(element->attributes[index].ns));
+		hash = svg_hash_string(hash, element->attributes[index].name);
+		hash = svg_hash_string(hash, element->attributes[index].value);
+	}
+	if (depth > SVG_DEPTH)
+		return hash;
+	for (child = node->first_child; child != NULL; child = child->next)
+		hash = svg_hash_markup(hash, child, depth + 1);
+	return svg_hash_bytes(hash, "e", 1);
 }
 
 /* Folds bytes into an FNV-1a hash. */
