@@ -332,6 +332,7 @@ replaced_attribute(
 	uint16_t unit;
 	size_t index;
 	int64_t number;
+	int negative;
 	int same;
 
 	/* The element's attribute of that name. */
@@ -372,6 +373,14 @@ replaced_attribute(
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
 		return replaced_svg_length(box, text, index, value);
 
+	/* A canvas's are non-negative integers: a sign may come first, but a minus only before zero. */
+	negative = 0;
+	if (index < text->length && (unit == '+' || unit == '-') && layout_replaced_is_canvas(box)) {
+		negative = unit == '-';
+		index++;
+		unit = index < text->length ? vm_string_at(text, index) : 0;
+	}
+
 	/* A value that starts with no digit gives no size. */
 	if (index >= text->length ||
 	    unit < '0' ||
@@ -390,6 +399,10 @@ replaced_attribute(
 			number = number * 10 + (unit - '0');
 		index++;
 	}
+
+	/* Below zero is no size. */
+	if (negative && number != 0)
+		return 0;
 
 	/* Succeeded: the attribute's pixels. */
 	*value = (layout_unit)(number * LAYOUT_UNIT);
@@ -422,7 +435,7 @@ replaced_svg_length(
 	int sign;
 	uint16_t unit;
 
-	/* The sign, the digits before the point, and those after it. */
+	/* The sign, the digits before the point, and those after it (a point with no digit after it ends the number). */
 	negative = index < text->length && vm_string_at(text, index) == '-';
 	if (index < text->length && (vm_string_at(text, index) == '-' || vm_string_at(text, index) == '+'))
 		index++;
@@ -430,7 +443,8 @@ replaced_svg_length(
 	digits = 0;
 	for (; index < text->length && (unit = vm_string_at(text, index)) >= '0' && unit <= '9'; index++, digits++)
 		number = number * 10.0 + (unit - '0');
-	if (index < text->length && vm_string_at(text, index) == '.') {
+	if (index + 1U < text->length && vm_string_at(text, index) == '.' &&
+	    vm_string_at(text, index + 1U) >= '0' && vm_string_at(text, index + 1U) <= '9') {
 		scale = 0.1;
 		for (index++; index < text->length && (unit = vm_string_at(text, index)) >= '0' && unit <= '9'; index++, digits++) {
 			number += (unit - '0') * scale;
