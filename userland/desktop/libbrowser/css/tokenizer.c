@@ -39,7 +39,9 @@ struct css_lexer {
 	/* The current token begins after skipped comments and before any token consumption. */
 	size_t token_start;
 	struct wb_arena *arena;
-	struct wb_vector tokens;
+	struct css_token *tokens;
+	size_t token_count;
+	size_t token_capacity;
 	struct wb_units scratch;
 	int failed;
 };
@@ -62,6 +64,7 @@ static void lex_hyphen(struct css_lexer *lexer);
 static void lex_whitespace(struct css_lexer *lexer);
 static void lex_emit(struct css_lexer *lexer, int type, const struct wb_units *text, double number, int integer, uint32_t delim);
 static void lex_comments(struct css_lexer *lexer);
+static int lex_reserve(struct css_lexer *lexer, size_t capacity);
 static void lex_string(struct css_lexer *lexer, int32_t quote);
 static void lex_numeric(struct css_lexer *lexer);
 static size_t lex_digits(struct css_lexer *lexer, char *text, size_t used);
@@ -97,29 +100,32 @@ css_tokenize(
 	lexer.units = units;
 	lexer.length = length;
 	lexer.arena = arena;
-	wb_vector_init(&lexer.tokens, sizeof(struct css_token));
 	wb_units_init(&lexer.scratch);
 
+	/* Makes room for the tokens a typical text yields, so the array seldom grows. */
+	if (lex_reserve(&lexer, length / 3U + 8U) != 0)
+		lexer.failed = 1;
+
 	/* Makes tokens until the end-of-file token. */
-	for (;;) {
+	while (!lexer.failed) {
 		lex_token(&lexer);
 		if (lexer.failed)
 			break;
 
 		/* The end-of-file token is the last. */
-		last = wb_vector_at(&lexer.tokens, lexer.tokens.count - 1U);
+		last = &lexer.tokens[lexer.token_count - 1U];
 		if (last->type == CSS_TOKEN_EOF)
 			break;
 	}
 
 	/* Moves the tokens into the arena. */
-	size = lexer.tokens.count * sizeof(struct css_token);
+	size = lexer.token_count * sizeof(struct css_token);
 	copy = NULL;
 	if (!lexer.failed)
 		copy = wb_arena_alloc(arena, size);
 	if (copy != NULL)
-		memcpy(copy, lexer.tokens.items, size);
-	wb_vector_release(&lexer.tokens);
+		memcpy(copy, lexer.tokens, size);
+	free(lexer.tokens);
 	wb_units_release(&lexer.scratch);
 	if (copy == NULL)
 		return ENOMEM;
@@ -559,7 +565,7 @@ lex_hash(
 	lex_emit(lexer, CSS_TOKEN_HASH, &lexer->scratch, 0, 0, 0);
 	if (lexer->failed)
 		return;
-	token = wb_vector_at(&lexer->tokens, lexer->tokens.count - 1U);
+	token = &lexer->tokens[lexer->token_count - 1U];
 	token->hash_is_id = starts;
 }
 
@@ -605,9 +611,20 @@ static void
 lex_whitespace(
 	struct css_lexer *lexer)
 {
+	size_t position;
 	int space;
 
-	/* Takes every whitespace character. */
+	/* A run of spaces, tabs and line feeds is taken at once (carriage returns and form feeds are taken below). */
+	position = lexer->position;
+	while (position < lexer->length) {
+		if (lexer->units[position] != 0x20U && lexer->units[position] != 0x09U &&
+		    lexer->units[position] != 0x0aU)
+			break;
+		position++;
+	}
+	lexer->position = position;
+
+	/* Takes every whitespace character after the run. */
 	for (;;) {
 		space = lex_is_whitespace(lex_peek(lexer, 0));
 		if (!space)
@@ -617,6 +634,29 @@ lex_whitespace(
 
 	/* One token stands for the run. */
 	lex_emit(lexer, CSS_TOKEN_WHITESPACE, NULL, 0, 0, 0);
+}
+
+/* Makes room for at least capacity tokens; returns 0 or an error number. */
+static int
+lex_reserve(
+	struct css_lexer *lexer,
+	size_t capacity)
+{
+	struct css_token *grown;
+
+	/* Enough room already. */
+	if (capacity <= lexer->token_capacity)
+		return 0;
+	if (capacity > SIZE_MAX / sizeof(struct css_token))
+		return ENOMEM;
+
+	/* Grows the array. */
+	grown = realloc(lexer->tokens, capacity * sizeof(struct css_token));
+	if (grown == NULL)
+		return ENOMEM;
+	lexer->tokens = grown;
+	lexer->token_capacity = capacity;
+	return 0;
 }
 
 /* Appends a token with a copy of its text in the arena. */
@@ -629,37 +669,44 @@ lex_emit(
 	int integer,
 	uint32_t delim)
 {
-	struct css_token token;
+	struct css_token *token;
 	uint16_t *copy;
 	int error;
 
-	/* Fills the token. */
-	memset(&token, 0, sizeof(token));
-	token.type = type;
-	token.source_start = lexer->token_start;
-	token.source_end = lexer->position;
-	token.number = number;
-	token.integer = integer;
-	token.delim = delim;
+	/* Makes room for it, doubling the array when it is full. */
+	if (lexer->token_count == lexer->token_capacity) {
+		error = lex_reserve(lexer, lexer->token_capacity * 2U + 8U);
+		if (error != 0) {
+			lexer->failed = 1;
+			return;
+		}
+	}
 
 	/* Copies its text into the arena. */
+	copy = NULL;
 	if (text != NULL && text->length != 0) {
 		copy = wb_arena_alloc(lexer->arena, text->length * sizeof(uint16_t));
 		if (copy == NULL) {
 			lexer->failed = 1;
 			return;
 		}
-
-		/* Copies the text. */
 		memcpy(copy, text->data, text->length * sizeof(uint16_t));
-		token.text = copy;
-		token.length = text->length;
 	}
 
-	/* Appends it. */
-	error = wb_vector_push(&lexer->tokens, &token);
-	if (error != 0)
-		lexer->failed = 1;
+	/* Fills the token in place at the end of the array. */
+	token = &lexer->tokens[lexer->token_count];
+	memset(token, 0, sizeof(*token));
+	token->type = type;
+	token->source_start = lexer->token_start;
+	token->source_end = lexer->position;
+	token->number = number;
+	token->integer = integer;
+	token->delim = delim;
+	if (copy != NULL) {
+		token->text = copy;
+		token->length = text->length;
+	}
+	lexer->token_count++;
 }
 
 /* Consumes the comments at the position. */
@@ -667,34 +714,26 @@ static void
 lex_comments(
 	struct css_lexer *lexer)
 {
-	int32_t c;
-	int32_t next;
+	size_t position;
 
 	/* Each comment runs from slash-star to star-slash or the end. */
 	for (;;) {
-		c = lex_peek(lexer, 0);
-		next = lex_peek(lexer, 1);
-		if (c != '/' || next != '*')
+		position = lexer->position;
+		if (position + 1U >= lexer->length ||
+		    lexer->units[position] != '/' || lexer->units[position + 1U] != '*')
 			return;
 
-		/* Inside the comment up to its end. */
-		lexer->position += 2U;
-		for (;;) {
-			/* The end of the input ends the comment. */
-			c = lex_peek(lexer, 0);
-			if (c == LEX_EOF)
-				return;
-
-			/* Star-slash ends it. */
-			next = lex_peek(lexer, 1);
-			if (c == '*' && next == '/') {
-				lexer->position += 2U;
+		/* Inside the comment up to its end (no line break or NUL changes what is searched for). */
+		position += 2U;
+		while (position < lexer->length) {
+			if (lexer->units[position] == '*' && position + 1U < lexer->length &&
+			    lexer->units[position + 1U] == '/') {
+				position += 2U;
 				break;
 			}
-
-			/* Anything else is inside it. */
-			lex_next(lexer);
+			position++;
 		}
+		lexer->position = position;
 	}
 }
 
@@ -823,22 +862,24 @@ lex_digits(
 	char *text,
 	size_t used)
 {
-	int digit;
+	size_t position;
+	uint16_t unit;
 
 	/* Takes digits while they come. */
-	for (;;) {
-		digit = lex_is_digit(lex_peek(lexer, 0));
-		if (!digit)
+	position = lexer->position;
+	while (position < lexer->length) {
+		unit = lexer->units[position];
+		if (unit < '0' || unit > '9')
 			break;
 
 		/* Digits past the room are consumed and dropped. */
 		if (used < LEX_NUMBER_MAX) {
-			text[used] = (char)lex_next(lexer);
+			text[used] = (char)unit;
 			used++;
-		} else {
-			lex_next(lexer);
 		}
+		position++;
 	}
+	lexer->position = position;
 
 	/* Reports the length. */
 	return used;
