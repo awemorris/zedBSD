@@ -2166,7 +2166,7 @@ page_list_work(
 
 /*
  * Tells the prelude which boxes have a running animation (a name with @keyframes), for the animation events: an element that went out
- * of the document since it was last named is named so that its animation starts anew.
+ * of the document since it was last named is named so that its animation starts anew, and a paused one is named so (8 added to the op).
  */
 static void
 page_animations_walk(
@@ -2184,7 +2184,8 @@ page_animations_walk(
 		    child->continuation == 0 && child->style->animation_duration > 0.0f &&
 		    css_engine_has_keyframes(page->css, child->style->animation_name)) {
 			element = (struct dom_element *)child->node;
-			bind_animation_sync(page->window, element->animation_left ? 4 : 1, element, child->style->animation_name,
+			bind_animation_sync(page->window, (element->animation_left ? 4 : 1) + (child->style->animation_paused ? 8 : 0), element,
+			    child->style->animation_name,
 			    (double)child->style->animation_delay * 1000.0, (double)child->style->animation_duration * 1000.0,
 			    (double)child->style->animation_iterations);
 			element->animation_left = 0U;
