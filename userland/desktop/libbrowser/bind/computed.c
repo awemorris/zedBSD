@@ -2392,16 +2392,31 @@ bind_computed_key(
 }
 
 /*
- * Whether the value of a property can be moved to another value of it by a transition: a length only when it is a number (pixels, a
- * percentage, or a calc of them; not auto, none or a content size), a z-index only when it is not auto, and a property of keywords
- * never.  The others are taken as ones that move.
+ * The kind of the value of a property, for a transition: 0 for a value no transition moves (auto, none, normal or a content size where
+ * a length goes, a keyword, a property of keywords, a gradient), and otherwise a kind; two values are moved between only when their
+ * kinds are the same (a line height's number and its length are not, nor two grid templates of different numbers of tracks).
  */
 int
 bind_computed_smooth(
 	const struct css_style *style,
 	int property)
 {
+	/* The properties of keywords, as ranges: the first block but visibility, the styles, and the others that only change at once. */
+	static const short keywords[][2] = {
+		{ COMPUTED_DISPLAY, COMPUTED_CONTENT_VISIBILITY }, { COMPUTED_BORDER_TOP_STYLE, COMPUTED_BORDER_LEFT_STYLE },
+		{ COMPUTED_OUTLINE_STYLE, COMPUTED_OUTLINE_STYLE }, { COMPUTED_FONT_STYLE, COMPUTED_FONT_FAMILY },
+		{ COMPUTED_TEXT_ALIGN, COMPUTED_TEXT_ALIGN }, { COMPUTED_DIRECTION, COMPUTED_POINTER_EVENTS },
+		{ COMPUTED_LIST_STYLE_TYPE, COMPUTED_TABLE_LAYOUT }, { COMPUTED_COLUMN_FILL, COMPUTED_FLEX_WRAP },
+		{ COMPUTED_JUSTIFY_CONTENT, COMPUTED_ALIGN_CONTENT }, { COMPUTED_TEXT_TRANSFORM, COMPUTED_TEXT_TRANSFORM },
+		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_TEXT_ORIENTATION },
+		{ COMPUTED_GRID_AUTO_FLOW, COMPUTED_GRID_AREA }, { COMPUTED_FLEX_FLOW, COMPUTED_MIX_BLEND_MODE },
+		{ COMPUTED_CONTENT, COMPUTED_TOUCH_ACTION }
+	};
+	struct css_background_layer layer;
 	const struct css_length *length;
+	size_t index;
+	int layers;
+	int at;
 
 	if (property >= COMPUTED_MARGIN_TOP && property <= COMPUTED_MARGIN_LEFT)
 		length = &style->margin[property - COMPUTED_MARGIN_TOP];
@@ -2413,18 +2428,56 @@ bind_computed_smooth(
 		length = property == COMPUTED_MIN_WIDTH ? &style->min_width : &style->min_height;
 	else if (property == COMPUTED_MAX_WIDTH || property == COMPUTED_MAX_HEIGHT)
 		length = property == COMPUTED_MAX_WIDTH ? &style->max_width : &style->max_height;
+	else if (property == COMPUTED_FLEX_BASIS)
+		length = &style->flex_basis;
+	else if (property == COMPUTED_ROW_GAP || property == COMPUTED_COLUMN_GAP)
+		length = property == COMPUTED_ROW_GAP ? &style->row_gap : &style->column_gap;
 	else
 		length = NULL;
 	if (length != NULL)
 		return length->unit == CSS_UNIT_PX || length->unit == CSS_UNIT_PERCENT;
-	if (property == COMPUTED_Z_INDEX)
-		return !style->z_index_auto;
 
-	/* The keyword properties: the ones before visibility and after it up to the box sizes, and the border and outline styles. */
-	if (property <= COMPUTED_CONTENT_VISIBILITY && property != COMPUTED_VISIBILITY)
-		return 0;
-	if ((property >= COMPUTED_BORDER_TOP_STYLE && property <= COMPUTED_BORDER_LEFT_STYLE) || property == COMPUTED_OUTLINE_STYLE)
-		return 0;
+	/* The ones whose value decides. */
+	switch (property) {
+	case COMPUTED_VISIBILITY:
+		return 1;
+	case COMPUTED_Z_INDEX:
+		return !style->z_index_auto;
+	case COMPUTED_LINE_HEIGHT:
+		/* normal is moved to nothing, and a number only to a number. */
+		if (style->line_height.unit == CSS_UNIT_NORMAL)
+			return 0;
+		return style->line_height.unit == CSS_UNIT_NUMBER ? 2 : 1;
+	case COMPUTED_VERTICAL_ALIGN:
+		return style->vertical_align == CSS_VALIGN_LENGTH;
+	case COMPUTED_COLUMN_COUNT:
+		return style->multicol_count > 0;
+	case COMPUTED_COLUMN_WIDTH:
+		return style->multicol_width > 0.0f;
+	case COMPUTED_GRID_TEMPLATE_COLUMNS:
+		return style->columns != NULL && style->column_subgrid == NULL ? style->column_count + 1 : 0;
+	case COMPUTED_GRID_TEMPLATE_ROWS:
+		return style->rows != NULL && style->row_subgrid == NULL ? style->row_count + 1 : 0;
+	case COMPUTED_FILL:
+		return style->fill_kind != CSS_PAINT_NONE && style->fill_url == NULL;
+	case COMPUTED_STROKE:
+		return style->stroke_kind != CSS_PAINT_NONE && style->stroke_url == NULL;
+	case COMPUTED_BACKGROUND_IMAGE:
+		/* An image fades into an image; a gradient or none is moved to nothing. */
+		layers = css_background_layer_count(style);
+		for (at = 0; at < layers; at++) {
+			css_background_layer(style, at, &layer);
+			if (layer.gradient != NULL || layer.image == NULL)
+				return 0;
+		}
+		return layers > 0;
+	default:
+		break;
+	}
+	for (index = 0; index < sizeof(keywords) / sizeof(keywords[0]); index++) {
+		if (property >= keywords[index][0] && property <= keywords[index][1])
+			return 0;
+	}
 	return 1;
 }
 
