@@ -931,6 +931,9 @@ struct svg_glyphs {
 	unsigned contour_capacity;
 };
 
+/* The chunks (runs of characters that an absolute x or y starts) of a text that are anchored on their own; later chunks use the last one's. */
+#define SVG_TEXT_CHUNKS 64
+
 /* A <text> being laid out: the pen in its user space, a collapsed space waiting for the next character, and whether only the pen moves. */
 struct svg_text {
 	struct svg_canvas *canvas;
@@ -942,13 +945,18 @@ struct svg_text {
 	int started;
 	int space;
 	int measure;
+	unsigned chunk;
+	float chunk_start[SVG_TEXT_CHUNKS];
+	float chunk_width[SVG_TEXT_CHUNKS];
+	int chunk_anchor[SVG_TEXT_CHUNKS];
 };
 
-/* Reads the first number of an attribute's list (x, y, dx, dy); 0 when it has none. */
+/* Reads the first number of an attribute's list (x, y, dx, dy) with its unit (em and ex of the font size, pt, px); 0 when it has none. */
 static int
 svg_text_number(
 	const struct dom_element *element,
 	const char *name,
+	float font_size,
 	float *value)
 {
 	struct wb_buffer buffer;
@@ -958,10 +966,46 @@ svg_text_number(
 	found = 0;
 	wb_buffer_init(&buffer);
 	text = svg_attribute(element, name, &buffer);
-	if (text != NULL)
+	if (text != NULL) {
 		found = svg_number(&text, value);
+		if (found) {
+			if (text[0] == 'e' && text[1] == 'm')
+				*value *= font_size;
+			else if (text[0] == 'e' && text[1] == 'x')
+				*value *= font_size * 0.5f;
+			else if (text[0] == 'p' && text[1] == 't')
+				*value *= 4.0f / 3.0f;
+		}
+	}
 	wb_buffer_release(&buffer);
 	return found;
+}
+
+/*
+ * Starts a chunk of a text at the pen's new x: the measuring pass closes the
+ * chunk before it (its width is what the anchor shifts by) and opens this
+ * one; the drawing pass takes this chunk's shift.
+ */
+static void
+svg_text_chunk(
+	struct svg_text *text,
+	int anchor,
+	float x)
+{
+	unsigned index;
+
+	if (text->measure && text->chunk < SVG_TEXT_CHUNKS)
+		text->chunk_width[text->chunk] = text->x - text->chunk_start[text->chunk];
+	text->chunk++;
+	index = text->chunk < SVG_TEXT_CHUNKS ? text->chunk : SVG_TEXT_CHUNKS - 1U;
+	if (text->measure) {
+		if (text->chunk < SVG_TEXT_CHUNKS) {
+			text->chunk_start[index] = x;
+			text->chunk_anchor[index] = anchor;
+		}
+		return;
+	}
+	text->shift = -text->chunk_width[index] * (text->chunk_anchor[index] == 1 ? 0.5f : (text->chunk_anchor[index] == 2 ? 1.0f : 0.0f));
 }
 
 /* Reads a glyph's outline into the scratch, growing it when the glyph needs more.  Returns 0, ENOMEM, or an error for a glyph without an outline. */
@@ -1200,6 +1244,7 @@ svg_text_chars(
 	const struct wb_units *data)
 {
 	struct svg_shape shape;
+	struct svg_style filled;
 	struct text_font font;
 	struct text_metrics vertical;
 	struct text_system *system;
@@ -1240,8 +1285,11 @@ svg_text_chars(
 	}
 
 	/* Drawn with the element's paints. */
-	if (error == 0 && !text->measure && shape.count >= 2U)
-		error = svg_paint_shape(text->canvas, element, &shape, text->matrix, style);
+	if (error == 0 && !text->measure && shape.count >= 2U) {
+		filled = *style;
+		filled.rule = SVG_NONZERO;
+		error = svg_paint_shape(text->canvas, element, &shape, text->matrix, &filled);
+	}
 	free(shape.points);
 	return error;
 }
@@ -1258,6 +1306,8 @@ svg_text_children(
 	const struct dom_element *inner;
 	struct svg_style own;
 	float value;
+	float x;
+	int absolute;
 	int hidden;
 	int error;
 
@@ -1284,14 +1334,27 @@ svg_text_children(
 		svg_style_read(inner, &own, &hidden, 0);
 		if (hidden)
 			continue;
-		if (svg_text_number(inner, "x", &value))
-			text->x = value;
-		if (svg_text_number(inner, "y", &value))
+		x = text->x;
+		absolute = 0;
+		if (svg_text_number(inner, "x", own.font_size, &value)) {
+			x = value;
+			absolute = 1;
+		}
+		if (svg_text_number(inner, "y", own.font_size, &value)) {
 			text->y = value;
-		if (svg_text_number(inner, "dx", &value))
-			text->x += value;
-		if (svg_text_number(inner, "dy", &value))
+			absolute = 1;
+		}
+		if (svg_text_number(inner, "dx", own.font_size, &value))
+			x += value;
+		if (svg_text_number(inner, "dy", own.font_size, &value))
 			text->y += value;
+
+		/* An absolute position starts a chunk: a space before it belongs to the chunk before. */
+		if (absolute) {
+			text->space = 0;
+			svg_text_chunk(text, own.anchor, x);
+		}
+		text->x = x;
 		error = svg_text_children(text, inner, &own, depth + 1);
 		if (error != 0)
 			return error;
@@ -1324,25 +1387,31 @@ svg_draw_text(
 		return 0;
 	x = 0.0f;
 	y = 0.0f;
-	svg_text_number(element, "x", &x);
-	svg_text_number(element, "y", &y);
-	if (svg_text_number(element, "dx", &value))
+	svg_text_number(element, "x", style->font_size, &x);
+	svg_text_number(element, "y", style->font_size, &y);
+	if (svg_text_number(element, "dx", style->font_size, &value))
 		x += value;
-	if (svg_text_number(element, "dy", &value))
+	if (svg_text_number(element, "dy", style->font_size, &value))
 		y += value;
 
-	/* The advance of the whole text, for the anchor. */
+	/* The advance of each chunk, for the anchor. */
 	memset(&text, 0, sizeof(text));
 	text.canvas = canvas;
 	text.matrix = matrix;
 	text.x = x;
 	text.y = y;
+	text.chunk_start[0] = x;
+	text.chunk_anchor[0] = style->anchor;
 	if (style->anchor != 0) {
 		text.measure = 1;
 		error = svg_text_children(&text, element, style, 0);
-		if (error != 0)
+		if (error != 0) {
+			free(text.glyphs.points);
+			free(text.glyphs.ends);
 			return error;
-		text.shift = -(text.x - x) * (style->anchor == 1 ? 0.5f : 1.0f);
+		}
+		if (text.chunk < SVG_TEXT_CHUNKS)
+			text.chunk_width[text.chunk] = text.x - text.chunk_start[text.chunk];
 	}
 
 	/* Drawn. */
@@ -1351,6 +1420,8 @@ svg_draw_text(
 	text.y = y;
 	text.started = 0;
 	text.space = 0;
+	text.chunk = 0;
+	text.shift = -text.chunk_width[0] * (style->anchor == 1 ? 0.5f : (style->anchor == 2 ? 1.0f : 0.0f));
 	error = svg_text_children(&text, element, style, 0);
 	free(text.glyphs.points);
 	free(text.glyphs.ends);
@@ -1853,12 +1924,12 @@ svg_style_apply(
 		}
 	} else if (strcmp(name, "font-weight") == 0) {
 		cursor = value;
-		if (strncmp(value, "bold", 4) == 0)
+		if (strncmp(value, "bolder", 6) == 0)
+			style->font_weight = style->font_weight < 600 ? 700 : 900;
+		else if (strncmp(value, "bold", 4) == 0)
 			style->font_weight = 700;
 		else if (strncmp(value, "normal", 6) == 0)
 			style->font_weight = 400;
-		else if (strncmp(value, "bolder", 6) == 0)
-			style->font_weight = style->font_weight < 600 ? 700 : 900;
 		else if (strncmp(value, "lighter", 7) == 0)
 			style->font_weight = style->font_weight > 500 ? 400 : 100;
 		else if (svg_number(&cursor, &number) && number >= 1.0f && number <= 1000.0f)
@@ -1971,7 +2042,8 @@ svg_style_read(
 			cursor++;
 		}
 		value[count] = '\0';
-		if (root && (svg_root_skips(name) || strcmp(name, "display") == 0))
+		if (root && (svg_root_skips(name) || strcmp(name, "display") == 0 || strcmp(name, "font-size") == 0 ||
+		    strcmp(name, "font-weight") == 0 || strcmp(name, "font-family") == 0))
 			continue;
 		if (strcmp(name, "display") == 0 && strncmp(value, "none", 4) == 0)
 			*hidden = 1;
