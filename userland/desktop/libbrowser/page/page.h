@@ -363,6 +363,9 @@ struct page {
 	uint32_t styled_visits;
 	uint32_t laid_out_visits;
 	struct wb_vector images;
+	/* The images by location and CORS mode: open addressing over a power of two slots, at most half used (NULL: none, the table is searched in turn). */
+	struct page_image **images_index;
+	size_t images_index_capacity;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
 	/* The locations and CORS modes (struct images_deferred, images.c) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
