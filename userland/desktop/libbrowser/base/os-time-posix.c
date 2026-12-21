@@ -14,6 +14,9 @@
 #include "base/thread.h"
 
 #include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -43,6 +46,7 @@ static struct wb_static_mutex os_zone_mutex = WB_STATIC_MUTEX_INIT;
 static int64_t os_time_clamp(int64_t seconds);
 static int os_time_break_down(int64_t seconds, struct tm *broken);
 static size_t os_time_name_length(const char *name);
+static int os_time_copy_id(const char *text, char *buffer, size_t size);
 
 /*
  * Reports a monotonic time in nanoseconds.
@@ -299,4 +303,82 @@ os_time_name_length(
 
 	/* The longest whole characters that fit. */
 	return length;
+}
+
+/*
+ * Writes the IANA identifier of the local zone: TZ's, the /etc/localtime
+ * link's or /etc/timezone's, the first that names one.
+ */
+int
+wb_os_zone_id(
+	char *buffer,
+	size_t size)
+{
+	char text[WB_OS_ZONE_ID_MAX + 32U];
+	const char *value;
+	const char *part;
+	FILE *file;
+	ssize_t length;
+
+	/* Refuses a call that names no place for the identifier. */
+	if (buffer == NULL || size == 0)
+		return EINVAL;
+	buffer[0] = '\0';
+
+	/* A TZ that is set decides, as it does for the C library. */
+	value = getenv("TZ");
+	if (value != NULL) {
+		if (value[0] == ':')
+			value++;
+		part = strstr(value, "zoneinfo/");
+		if (part != NULL)
+			value = part + strlen("zoneinfo/");
+		return os_time_copy_id(value, buffer, size);
+	}
+
+	/* The link the C library of a Linux system reads. */
+	length = readlink("/etc/localtime", text, sizeof(text) - 1U);
+	if (length > 0) {
+		text[length] = '\0';
+		part = strstr(text, "zoneinfo/");
+		if (part != NULL)
+			return os_time_copy_id(part + strlen("zoneinfo/"), buffer, size);
+	}
+
+	/* The file that names the system's zone on its first line. */
+	file = fopen("/etc/timezone", "r");
+	if (file == NULL)
+		return ENOENT;
+	value = fgets(text, (int)sizeof(text), file);
+	fclose(file);
+	if (value == NULL)
+		return ENOENT;
+	text[strcspn(text, "\r\n")] = '\0';
+	return os_time_copy_id(text, buffer, size);
+}
+
+/*
+ * Copies an identifier that has the form of an IANA zone name (letters,
+ * digits and "/_+-", not starting with '/', no "..") into the buffer.
+ */
+static int
+os_time_copy_id(
+	const char *text,
+	char *buffer,
+	size_t size)
+{
+	size_t length;
+
+	/* Refuses the empty text, a rule such as "JST-9" and a path that is no zone name. */
+	length = strspn(text, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/_+-");
+	if (length == 0 || text[length] != '\0' || text[0] == '/' || strstr(text, "..") != NULL)
+		return ENOENT;
+	if (strchr(text, '/') == NULL && strcmp(text, "UTC") != 0 && strcmp(text, "GMT") != 0)
+		return ENOENT;
+
+	/* Refuses a buffer that cannot hold the identifier and its terminator. */
+	if (length > WB_OS_ZONE_ID_MAX || length >= size)
+		return ERANGE;
+	memcpy(buffer, text, length + 1U);
+	return 0;
 }

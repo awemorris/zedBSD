@@ -22,6 +22,7 @@
 #include "net/net.h"
 #include "base/encoding.h"
 #include "base/os-error.h"
+#include "base/os-time.h"
 #include "html/encoding.h"
 #include "userland/desktop/portable.h"
 
@@ -53,6 +54,7 @@ static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const
 static int prelude_fully_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_initial_blank(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_time_zone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -488,6 +490,31 @@ prelude_color_scheme(
 	/* Succeeded: the keyword. */
 	*result = vm_value_cell(scheme);
 	return 0;
+}
+
+/* timeZone(): the IANA identifier of the system's zone ("Asia/Tokyo"), or undefined when none is known. */
+static int
+prelude_time_zone(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	char zone[WB_OS_ZONE_ID_MAX + 1U];
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* No identifier is no failure of the call: the script falls back. */
+	error = wb_os_zone_id(zone, sizeof(zone));
+	if (error != 0) {
+		*result = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	return bind_string(realm, zone, result);
 }
 
 /* frameElement(): the frame element this window is in, or null; unlike the window's own property it works while the window is being made. */
@@ -3812,6 +3839,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "colorScheme", 0, prelude_color_scheme, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "colorScheme", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timeZone", 0, prelude_time_zone, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "timeZone", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameElement", 0, prelude_frame_element, NULL, &function);
 	if (status == 0)
