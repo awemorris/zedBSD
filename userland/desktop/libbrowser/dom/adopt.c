@@ -60,6 +60,8 @@ dom_adopt(
 	/* A rootless subtree leaves its Document without a removal, so cached collections over it must still go stale. */
 	origin->generation++;
 	origin->quiet_generation++;
+	origin->shape_generation++;
+	origin->listed_generation++;
 
 	/* Transfers the prepared subtree without replacing its native identities. */
 	status = adopt_tree(document, node);

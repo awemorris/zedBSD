@@ -677,6 +677,15 @@ struct dom_document {
 	enum dom_quirks quirks;
 	uint32_t generation;
 	uint32_t quiet_generation;
+	/*
+	 * shape_generation grows with every change that may change which nodes a tree holds or in what order (a node
+	 * going in or out, the whole document, the adopted sheets, a subtree adopted away), in or out of the document,
+	 * but not with an attribute, characters, a state, a scroll, a resource or an animation.  listed_generation grows
+	 * with it and with every change of an attribute named class or name (or one not known).  The live lists remember
+	 * a position as of the one their members follow (collection.c).
+	 */
+	uint32_t shape_generation;
+	uint32_t listed_generation;
 	/* Grows only when what the lookup tables below hold may change: a subtree that goes in or out holds an HTML iframe or object or an element with a non-empty id, an attribute named id changes, or the whole document changes.  It is not a generation of the tree's shape in general: a child going in or out without those does not grow it. */
 	uint32_t tree_generation;
 	/* Grows when what an SVG reference by id (a <use>, a clip-path, a url(#id) paint) draws may change: an SVG element with an id goes in or out, an SVG element's id changes, or a node under an SVG element with an id changes (change.c). */

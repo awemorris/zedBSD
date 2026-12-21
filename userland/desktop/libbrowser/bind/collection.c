@@ -36,7 +36,7 @@ enum collection_kind {
 	COLLECTION_STATIC
 };
 
-/* The cached position and length are valid for the cache's Document and generation. */
+/* The cached position and length are valid for the cache's Document and the generation the members follow. */
 #define COLLECTION_CACHE_NODE 1U
 #define COLLECTION_CACHE_LENGTH 2U
 
@@ -56,7 +56,7 @@ struct collection_state {
 	struct vm_string *name;
 	/* The folded name (a vm_string, getElementsByTagName), the class atoms (an array, getElementsByClassName) or the members of a static list (struct collection_nodes). */
 	struct vm_cell *filter;
-	/* A position remembered while the root's Document has not changed (collection_cached kinds). */
+	/* A position remembered while what the members follow in the root's Document has not changed (collection_cached kinds). */
 	struct dom_document *cache_document;
 	struct dom_node *cache_node;
 	uint32_t cache_generation;
@@ -2917,13 +2917,15 @@ collection_node_list(
 
 /*
  * Tells whether the kind remembers a position and a length, and drops them
- * when the Document it was read in has changed or is not the root's Document.
+ * when what its members follow in the Document it was read in has changed,
+ * or that Document is not the root's Document.
  */
 static int
 collection_cached(
 	struct collection_state *state)
 {
 	struct dom_document *document;
+	uint32_t generation;
 
 	/* Only the lists that depend on the root's subtree alone are remembered. */
 	if (state->kind != COLLECTION_CHILDREN &&
@@ -2934,14 +2936,20 @@ collection_cached(
 	    state->kind != COLLECTION_ALL)
 		return 0;
 
-	/* A tree change, an attribute change or an adoption leaves a different Document or generation. */
+	/* Children, child nodes, a tag name and every element follow the tree's shape; a class or a name list also follows those attributes. */
 	document = state->root->document;
+	if (state->kind == COLLECTION_CLASS_NAME || state->kind == COLLECTION_ELEMENT_NAME)
+		generation = document->listed_generation;
+	else
+		generation = document->shape_generation;
+
+	/* A change of what the members follow or an adoption leaves a different Document or generation. */
 	if (state->cache_document != document ||
-	    state->cache_generation != document->generation) {
+	    state->cache_generation != generation) {
 		state->cache_valid = 0;
 		state->cache_node = NULL;
 		state->cache_document = document;
-		state->cache_generation = document->generation;
+		state->cache_generation = generation;
 	}
 
 	/* Succeeded: the remembered position belongs to the current tree. */
