@@ -295,17 +295,18 @@ struct browser_view {
 	/*
 	 * The document that arrived and is parsed as far as the scripts and
 	 * sheets it names allow (NULL when none): its page, its final URL, whether
-	 * its text may be fed in pieces, and whether the parse is running a
-	 * feed now (parsing_dead is the page a stop or a new load let go of in
-	 * that feed: it is destroyed when the feed returns).  prefetches are the scripts and sheets fetched ahead (struct
-	 * view_prefetch_script *), prefetch_waiting how many of them have not
-	 * ended.  pending_path and the history's step stay the page's until it
-	 * is shown.
+	 * its text may be fed in pieces, and the page whose feed is running now
+	 * (NULL when none; parsing_dead is that page once a stop or a new load
+	 * let go of it in its feed: it is destroyed when the feed returns, and
+	 * a page let go of that is not being fed goes at once).  prefetches are
+	 * the scripts and sheets fetched ahead (struct view_prefetch_script *),
+	 * prefetch_waiting how many of them have not ended.  pending_path and
+	 * the history's step stay the page's until it is shown.
 	 */
 	struct page *parsing;
 	char *parsing_url;
 	int parsing_pieces;
-	int parsing_busy;
+	struct page *parsing_feeding;
 	struct page *parsing_dead;
 	struct wb_vector prefetches;
 	size_t prefetch_waiting;
@@ -5929,7 +5930,7 @@ view_parse_due(
 	int complete;
 
 	/* None parses, or a feed is under way. */
-	if (view->parsing == NULL || view->parsing_busy)
+	if (view->parsing == NULL || view->parsing_feeding != NULL)
 		return 0;
 
 	/* Text that came and was not fed, or all of it fed and everything came. */
@@ -5956,11 +5957,11 @@ view_parse_advance(
 	int complete;
 	int error;
 
-	/* Nothing parses; or a feed is under way, whose scripts reached here again (the feed goes on by itself). */
-	if (view->parsing == NULL || view->parsing_busy)
+	/* Nothing parses; or a feed is under way, whose scripts reached here again (the feed goes on by itself, and a page that arrived meanwhile waits for the next call). */
+	if (view->parsing == NULL || view->parsing_feeding != NULL)
 		return;
-	view->parsing_busy = 1;
 	page = view->parsing;
+	view->parsing_feeding = page;
 	error = 0;
 
 	/* Feeds what can be fed (what came during a feed may allow more). */
@@ -5978,7 +5979,7 @@ view_parse_advance(
 			error = page_load_end(page);
 		break;
 	}
-	view->parsing_busy = 0;
+	view->parsing_feeding = NULL;
 
 	/* A stop or a new load in the feed let the page go: it goes now (that was reported). */
 	if (view->parsing != page) {
@@ -6027,8 +6028,8 @@ view_parse_discard(
 	if (view->parsing == NULL)
 		return;
 
-	/* A feed is under way in it: it goes when the feed returns (view_parse_advance). */
-	if (view->parsing_busy) {
+	/* Its feed is under way: it goes when the feed returns (view_parse_advance); a page that is not being fed goes now. */
+	if (view->parsing == view->parsing_feeding) {
 		view->parsing_dead = view->parsing;
 		view->parsing = NULL;
 		free(view->parsing_url);
