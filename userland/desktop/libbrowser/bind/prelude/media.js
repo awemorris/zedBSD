@@ -66,10 +66,10 @@
     return 0;
   });
   function mediaAccessor(P, name, get, set) {
-    Object.defineProperty(P, name, { get: get, set: set, enumerable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true });
   }
   function mediaMethod(P, name, f) {
-    Object.defineProperty(P, name, { value: f, writable: true, enumerable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, value: f, writable: true, enumerable: true, configurable: true });
   }
   function mediaDouble(value, what, name) {
     var n = Number(value);

@@ -8,7 +8,7 @@
   if (typeof document !== 'undefined' && g.location && !g.navigation) (function () {
     var LocationProto = Object.getPrototypeOf(g.location);
     var hrefGetter = Object.getOwnPropertyDescriptor(LocationProto, 'href').get;
-    function docURL() { return hrefGetter.call(g.location); }
+    function docURL() { return REFLECT_APPLY(hrefGetter, g.location, []); }
     function noFrag(u) { var i = u.indexOf('#'); return i < 0 ? u : u.slice(0, i); }
     function frag(u) { var i = u.indexOf('#'); return i < 0 ? null : u.slice(i + 1); }
     // The errors the browser makes (not a script's) are told apart for navigateerror's filename.
@@ -69,7 +69,7 @@
     var HANDLER_TABLES = new SAFE_WEAK_MAP();
     // An event handler IDL attribute (onnavigate and the like) over one listener.
     function handlerAttribute(proto, type) {
-      Object.defineProperty(proto, 'on' + type, {
+      OBJECT_DEFINE_PROPERTY(proto, 'on' + type, { __proto__: null,
         get: function () { var all = WEAK_MAP_GET(HANDLER_TABLES, this), h = all && all[type]; return h ? h.f : null; },
         set: function (v) {
           var self = this, h, all = WEAK_MAP_GET(HANDLER_TABLES, this);
@@ -832,7 +832,7 @@
           this._added.push({ type: type, callback: callback, options: options });
           keepForReuse();
         }
-        return EventTarget.prototype.addEventListener.apply(this, args);
+        return REFLECT_APPLY(EventTarget.prototype.addEventListener, this, args);
       }
       removeEventListener(type, callback, options) {
         var list = this._added, i;
@@ -841,7 +841,7 @@
             if (list[i].type === type && list[i].callback === callback) { list.splice(i, 1); break; }
           }
         }
-        return EventTarget.prototype.removeEventListener.apply(this, arguments);
+        return REFLECT_APPLY(EventTarget.prototype.removeEventListener, this, arguments);
       }
       entries() { var r; if (!native.fullyActive() || native.isOpaque()) return []; r = shownRange(); return entries.slice(r[0], r[1] + 1).map(nhe); }
       get currentEntry() { return native.fullyActive() && !native.isOpaque() ? nhe(entries[current]) : null; }
@@ -1037,13 +1037,13 @@
       }
     };
     function stepsOf(h) {
-      if (h === null || typeof h !== 'object' || !Object.prototype.hasOwnProperty.call(h, '__zedHistory')) throw new TypeError('Illegal invocation');
+      if (h === null || typeof h !== 'object' || !OBJECT_HAS_OWN(h, '__zedHistory')) throw new TypeError('Illegal invocation');
       return h.__zedHistory;
     }
     class History {
       constructor(key) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
-        Object.defineProperty(this, '__zedHistory', { value: historySteps });
+        OBJECT_DEFINE_PROPERTY(this, '__zedHistory', { __proto__: null, value: historySteps });
       }
       get length() { return stepsOf(this).length(); }
       get state() { return stepsOf(this).state(); }
@@ -1081,7 +1081,7 @@
     // Location's setters and methods navigate (the getters read the document's URL), as entries that know which window's script called them.
     function navigationEntry(name, f) {
       var entry = native.navigationEntry(f);
-      Object.defineProperty(entry, 'name', { value: name, configurable: true });
+      OBJECT_DEFINE_PROPERTY(entry, 'name', { __proto__: null, value: name, configurable: true });
       return entry;
     }
     function setHref(v) {
@@ -1090,7 +1090,7 @@
       locationNavigate(u, 'auto', "Failed to set the 'href' property on 'Location'");
     }
     function locationSetter(name, apply) {
-      Object.defineProperty(LocationProto, name, {
+      OBJECT_DEFINE_PROPERTY(LocationProto, name, { __proto__: null,
         get: Object.getOwnPropertyDescriptor(LocationProto, name).get,
         set: navigationEntry('set ' + name, function (v) { apply(String(v)); }),
         configurable: true, enumerable: true
@@ -1134,7 +1134,7 @@
       dd = proto ? Object.getOwnPropertyDescriptor(proto, 'location') : null;
       if (dd && dd.get && dd.configurable) {
         Object.defineProperty(proto, 'location', { get: dd.get, set: navigationEntry('set location', function (v) {
-            var l = dd.get.call(this);
+            var l = REFLECT_APPLY(dd.get, this, []);
             if (l === loc) setHref(String(v));
             else if (l) l.href = v;
           }),
@@ -1221,8 +1221,8 @@
       if (w === true) return true;
       if (!w) return false;
       // The element that started it, for the navigate event of the window that is navigated.
-      if (source) Object.defineProperty(w, '__zedSource', { value: source, writable: true, configurable: true, enumerable: false });
-      if (formData) Object.defineProperty(w, '__zedForm', { value: formData, writable: true, configurable: true, enumerable: false });
+      if (source) OBJECT_DEFINE_PROPERTY(w, '__zedSource', { __proto__: null, value: source, writable: true, configurable: true, enumerable: false });
+      if (formData) OBJECT_DEFINE_PROPERTY(w, '__zedForm', { __proto__: null, value: formData, writable: true, configurable: true, enumerable: false });
       try { w.location.assign(u); } catch (e) {
         // Refused: the target's next navigation is not this one.
         try { if (source) delete w.__zedSource; if (formData) delete w.__zedForm; } catch (e2) { /* a window that cannot be reached holds neither */ }
@@ -1257,7 +1257,7 @@
           }
           return w;
         }
-        return typeof nativeOpen === 'function' ? nativeOpen.apply(this, arguments) : null;
+        return typeof nativeOpen === 'function' ? REFLECT_APPLY(nativeOpen, this, arguments) : null;
       });
     })();
 

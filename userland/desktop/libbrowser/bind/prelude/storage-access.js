@@ -5,7 +5,7 @@
   // ---- Document.hasStorageAccess() and requestStorageAccess() (a top-level page, or a frame of the same site, has it)
   if (typeof g.Document === 'function' && !g.Document.prototype.hasStorageAccess) (function () {
     function op(name, fn) {
-      Object.defineProperty(g.Document.prototype, name, { value: fn, writable: true, configurable: true, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(g.Document.prototype, name, { __proto__: null, value: fn, writable: true, configurable: true, enumerable: true });
     }
     function brand(self, name) {
       if (self instanceof g.Document) return null;
@@ -59,8 +59,7 @@
     }
     function op(name, f) {
       var d = Object.getOwnPropertyDescriptor(P, name);
-      d.value = f;
-      Object.defineProperty(P, name, d);
+      OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, value: f, writable: d.writable, enumerable: d.enumerable, configurable: d.configurable });
     }
     op('setItem', function setItem(k, v) {
       k = `${k}`;
