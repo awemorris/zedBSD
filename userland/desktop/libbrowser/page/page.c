@@ -2157,7 +2157,10 @@ page_list_work(
 	return 0;
 }
 
-/* Tells the prelude which boxes have a running animation (a name with @keyframes), for the animation events. */
+/*
+ * Tells the prelude which boxes have a running animation (a name with @keyframes), for the animation events: an element that went out
+ * of the document since it was last named is named so that its animation starts anew.
+ */
 static void
 page_animations_walk(
 	struct page *page,
@@ -2165,16 +2168,20 @@ page_animations_walk(
 	int depth)
 {
 	const struct layout_box *child;
+	struct dom_element *element;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	for (child = box; child != NULL; child = child->next) {
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->style->animation_name != NULL &&
 		    child->continuation == 0 && child->style->animation_duration > 0.0f &&
-		    css_engine_has_keyframes(page->css, child->style->animation_name))
-			bind_animation_sync(page->window, 1, (struct dom_element *)child->node, child->style->animation_name,
+		    css_engine_has_keyframes(page->css, child->style->animation_name)) {
+			element = (struct dom_element *)child->node;
+			bind_animation_sync(page->window, element->animation_left ? 4 : 1, element, child->style->animation_name,
 			    (double)child->style->animation_delay * 1000.0, (double)child->style->animation_duration * 1000.0,
 			    (double)child->style->animation_iterations);
+			element->animation_left = 0U;
+		}
 		page_animations_walk(page, child->first_child, depth + 1);
 	}
 }
@@ -3342,7 +3349,7 @@ page_change_scope(
 
 /*
  * Forgets what the layouts reported of the transitions of a subtree that went out of the document (the trees of its shadow roots
- * too): an element put back has no value to change from, as one made new.
+ * too): an element put back has no value to change from, as one made new, and its animation starts anew when a layout names it.
  */
 static void
 page_transitions_drop_tree(
@@ -3360,6 +3367,7 @@ page_transitions_drop_tree(
 			element->transitions = NULL;
 			element->transition_count = 0U;
 			element->transition_capacity = 0U;
+			element->animation_left = 1U;
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U);
 		}

@@ -1373,9 +1373,10 @@
         return;
       }
       if (op === 0) { pass++; return; }
-      if (op === 1) {
+      // An element named with op 4 went out of the document since the last layout: what it ran is cancelled, and its animation starts anew.
+      if (op === 1 || op === 4) {
         state = MAP_GET(active, element);
-        if (state && state.name === name) { state.pass = pass; return; }
+        if (state && state.name === name && op === 1) { state.pass = pass; return; }
         if (state) stop(element, state);
         begin(element, name, delay, duration, iterations);
         return;
