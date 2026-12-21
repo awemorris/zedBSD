@@ -42,12 +42,6 @@ static const struct bind_attribute label_attributes[] = {
 	{ NULL, NULL, NULL }
 };
 
-/* The metadata alias preserves the raw http-equiv attribute text. */
-static const struct bind_attribute meta_attributes[] = {
-	{ "httpEquiv", meta_http_equiv_get, meta_http_equiv_set },
-	{ NULL, NULL, NULL }
-};
-
 /* An object data getter serializes a URL while its setter preserves scalar attribute text. */
 static const struct bind_attribute object_attributes[] = {
 	{ "data", object_data_get, object_data_set },
@@ -75,11 +69,6 @@ const struct bind_interface bind_html_button_element_interface = {
 /* HTML labels inherit the ordinary HTMLElement graph. */
 const struct bind_interface bind_html_label_element_interface = {
 	"HTMLLabelElement", BIND_HTML_ELEMENT, 0, NULL, label_attributes, NULL, NULL
-};
-
-/* HTML metadata has no implicit network or parsing side effect in this binding. */
-const struct bind_interface bind_html_meta_element_interface = {
-	"HTMLMetaElement", BIND_HTML_ELEMENT, 0, NULL, meta_attributes, NULL, NULL
 };
 
 static void reflection_url_release(struct net_url *base, struct net_url *parsed, struct wb_buffer *raw, struct wb_buffer *serialized);
@@ -116,6 +105,43 @@ LINK_STRING(cross_origin, "crossorigin")
 LINK_STRING(integrity, "integrity")
 LINK_STRING(hreflang, "hreflang")
 LINK_STRING(sizes, "sizes")
+
+/* HTMLMetaElement's reflected attributes besides http-equiv; a content change reaches the pragma through the attribute hook. */
+#define META_STRING(function, attribute) \
+	static int meta_##function##_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		UNUSED_PARAMETER(args); \
+		UNUSED_PARAMETER(count); \
+		return reflection_get(realm, this_value, DOM_TAG_META, attribute, result); \
+	} \
+	static int meta_##function##_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		int error; \
+		error = reflection_set(realm, this_value, DOM_TAG_META, attribute, args, count); \
+		if (error == 0) \
+			*result = VM_VALUE_UNDEFINED; \
+		return error; \
+	}
+
+META_STRING(name, "name")
+META_STRING(content, "content")
+META_STRING(media, "media")
+META_STRING(scheme, "scheme")
+
+/* Metadata reflects its raw content attributes, http-equiv through its httpEquiv alias. */
+static const struct bind_attribute meta_attributes[] = {
+	{ "name", meta_name_get, meta_name_set },
+	{ "httpEquiv", meta_http_equiv_get, meta_http_equiv_set },
+	{ "content", meta_content_get, meta_content_set },
+	{ "media", meta_media_get, meta_media_set },
+	{ "scheme", meta_scheme_get, meta_scheme_set },
+	{ NULL, NULL, NULL }
+};
+
+/* HTML metadata inherits the ordinary HTMLElement graph. */
+const struct bind_interface bind_html_meta_element_interface = {
+	"HTMLMetaElement", BIND_HTML_ELEMENT, 0, NULL, meta_attributes, NULL, NULL
+};
 
 /* HTMLIFrameElement's reflected attributes besides src (a script that builds a frame sets them as properties). */
 #define IFRAME_STRING(function, attribute) \
