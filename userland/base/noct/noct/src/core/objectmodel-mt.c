@@ -2149,6 +2149,16 @@ om_check_dict_key(
 	return true;
 }
 
+static bool
+read_dict_impl(
+	struct rt_env *env,
+	struct rt_value *dict_val,
+	struct rt_value *key_val,
+	const char *key,
+	size_t key_len,
+	uint32_t key_hash,
+	struct rt_value *val);
+
 /*
  * Reads the value associated with a string key in a dictionary.
  */
@@ -2164,13 +2174,19 @@ om_read_dict(
 	/* Ensures the key has a cached hash before delegating. */
 	rt_cache_string_hash(key->val.str);
 
-	/* Delegates to the pre-hashed dictionary lookup. */
-	ok = om_read_dict_with_hash(env,
-				    dict_val,
-				    key->val.str->data,
-				    key->val.str->len,
-				    key->val.str->hash,
-				    val);
+	/*
+	 * Passes the key value rather than its character data: the lookup
+	 * may park at a safepoint where a young collection moves the key
+	 * string and clears the nursery, so the data pointer is taken only
+	 * after the dictionary generation is resolved.
+	 */
+	ok = read_dict_impl(env,
+			    dict_val,
+			    key,
+			    NULL,
+			    key->val.str->len,
+			    key->val.str->hash,
+			    val);
 	if (!ok)
 		return false;
 
@@ -2190,6 +2206,24 @@ om_read_dict_with_hash(
 	uint32_t key_hash,
 	struct rt_value *val)
 {
+	/* The C string key is not managed by the GC and stays valid. */
+	return read_dict_impl(env, dict_val, NULL, key, key_len, key_hash, val);
+}
+
+/*
+ * Looks up a pre-hashed key.  The key is either a runtime string value
+ * (key_val) or a C string (key) that the GC does not move.
+ */
+static bool
+read_dict_impl(
+	struct rt_env *env,
+	struct rt_value *dict_val,
+	struct rt_value *key_val,
+	const char *key,
+	size_t key_len,
+	uint32_t key_hash,
+	struct rt_value *val)
+{
 	struct rt_dict *dict;
 	struct rt_string *rts;
 	size_t index;
@@ -2202,6 +2236,10 @@ om_read_dict_with_hash(
 
 	/* Resolves the current dictionary generation for reading. */
 	dict = start_dict_read(env, dict_val);
+
+	/* Takes the key data only now that no safepoint lies ahead. */
+	if (key_val != NULL)
+		key = key_val->val.str->data;
 
 	/* Probes open-addressed slots starting from the key's hash index. */
 	index = key_hash & (uint32_t)(dict->alloc_size - 1);
