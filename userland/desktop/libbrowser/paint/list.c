@@ -3336,9 +3336,10 @@ list_textarea(
 }
 
 /*
- * Draws a select: its chosen option's label from the content box's left,
- * on a line centered in its height, and a small arrow pointing down in the
- * room kept at its right.
+ * Draws a select: its chosen option's label after the room the theme keeps
+ * at the content box's left, on a line centered in its height, and (when
+ * drawn by the theme) a small arrow pointing down in the room kept at its
+ * right.
  */
 static void
 list_select(
@@ -3353,8 +3354,11 @@ list_select(
 	struct dom_element *option;
 	struct wb_units label;
 	struct layout_shown shown;
+	struct list_area inner;
 	layout_unit room;
 	layout_unit top;
+	layout_unit start;
+	layout_unit end;
 	layout_unit arrow_x;
 	layout_unit arrow_y;
 	layout_unit row;
@@ -3377,15 +3381,29 @@ list_select(
 		return;
 	}
 
-	/* The label on the line (at the top when the select is too short for it), clipped to the room left of the arrow. */
+	/*
+	 * The label on the line (at the top when the select is too short for
+	 * it), after the room the theme keeps before it, clipped across to the
+	 * room between that and the arrow's.
+	 */
 	room = content->height - box->natural_height;
 	if (room < 0)
 		room = 0;
 	top = content->y + room / 2 + (box->natural_height - line) / 2;
-	list_clip_rect(walk, content);
-	list_text_run(walk, font, box->style->color, shown.text.data, shown.text.length, content->x, top + ascent);
+	layout_control_select_inset(box->style, &start, &end);
+	inner = *content;
+	inner.x = content->x + start;
+	inner.width = content->width - start - end;
+	if (inner.width < 0)
+		inner.width = 0;
+	list_clip_rect(walk, &inner);
+	list_text_run(walk, font, box->style->color, shown.text.data, shown.text.length, inner.x, top + ascent);
 	list_unclip(walk);
 	layout_shown_release(&shown);
+
+	/* A select drawn without the theme has no arrow. */
+	if (box->style->appearance == CSS_APPEARANCE_NONE)
+		return;
 
 	/* The arrow: rows a pixel tall, each two pixels narrower, from a row nine pixels wide. */
 	row = LAYOUT_UNIT;
