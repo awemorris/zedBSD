@@ -112,7 +112,7 @@ struct cg_asm_operand {
 };
 
 /* The most registers one inline assembly statement reads, writes or destroys, in each list. */
-#define CG_ASM_MAX_REGS		32
+#define CG_ASM_MAX_REGS		64
 
 /*
  * An inline assembly statement in the machine code (the target's asm

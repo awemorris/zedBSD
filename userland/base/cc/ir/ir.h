@@ -181,7 +181,7 @@ enum ir_cond {
 
 /* The most operands one statement has (outputs, inputs and the inputs '+' implies) and the most clobbers. */
 #define IR_ASM_MAX_OPERANDS	30
-#define IR_ASM_MAX_CLOBBERS	32
+#define IR_ASM_MAX_CLOBBERS	64
 
 /*
  * One operand of an inline assembly statement.
