@@ -1951,10 +1951,12 @@ om_copy_array(
 	size_t size;
 	size_t i;
 
-	/* Samples the source capacity and allocates the destination array. */
+	/* Samples the source capacity. */
 	s = start_array_read(env, src);
-	size = s->alloc_size;
 
+retry:
+	/* Allocates the destination array with the sampled capacity. */
+	size = s->alloc_size;
 	d = rt_gc_alloc_array(env, size);
 	if (d == NULL)
 		return false;
@@ -1966,8 +1968,19 @@ om_copy_array(
 	dst->type = NOCT_VALUE_ARRAY;
 	dst->val.arr = d;
 
-	/* Re-resolves the source array and copies its elements. */
+	/*
+	 * Re-resolves the source array. This may park at a safepoint where
+	 * another thread runs a GC that moves the destination, so the
+	 * destination is re-loaded from its root as well.
+	 */
 	s = start_array_read(env, src);
+	d = follow_array_pointer(env, dst);
+
+	/* Starts over if another thread resized the source meanwhile. */
+	if (s->alloc_size != size)
+		goto retry;
+
+	/* Copies the source elements. */
 	for (i = 0; i < size; i++) {
 		d->table[i] = s->table[i];
 		d->size++;
@@ -2652,10 +2665,12 @@ om_copy_dict(
 	size_t size;
 	size_t i;
 
-	/* Samples the source capacity and allocates the destination dictionary. */
+	/* Samples the source capacity. */
 	s = start_dict_read(env, src);
-	size = s->alloc_size;
 
+retry:
+	/* Allocates the destination dictionary with the sampled capacity. */
+	size = s->alloc_size;
 	d = rt_gc_alloc_dict(env, size);
 	if (d == NULL)
 		return false;
@@ -2667,8 +2682,22 @@ om_copy_dict(
 	dst->type = NOCT_VALUE_DICT;
 	dst->val.dict = d;
 
-	/* Re-resolves the source dictionary and copies its active entries. */
+	/*
+	 * Re-resolves the source dictionary. This may park at a safepoint
+	 * where another thread runs a GC that moves the destination, so the
+	 * destination is re-loaded from its root as well.
+	 */
 	s = start_dict_read(env, src);
+	d = follow_dict_pointer(env, dst);
+
+	/*
+	 * Starts over if another thread expanded the source meanwhile,
+	 * because the entries are copied slot by slot.
+	 */
+	if (s->alloc_size != size)
+		goto retry;
+
+	/* Copies the active entries. */
 	for (i = 0; i < size; i++) {
 		if (s->key[i].type != NOCT_VALUE_STRING)
 			continue;
@@ -2710,6 +2739,8 @@ om_merge_dict(
 
 	/* Samples both source dictionaries to size the merged table. */
 	start_dict_read2(env, src1, src2, &s1, &s2);
+
+retry:
 	src1_size = s1->size;
 	src2_size = s2->size;
 
@@ -2733,7 +2764,17 @@ om_merge_dict(
 	dst->type = NOCT_VALUE_DICT;
 	dst->val.dict = d;
 
+	/*
+	 * Re-reading the sources may park at a safepoint where another
+	 * thread runs a GC that moves the destination, so the destination
+	 * is re-loaded from its root as well.
+	 */
 	start_dict_read2(env, src1, src2, &s1, &s2);
+	d = follow_dict_pointer(env, dst);
+
+	/* Starts over if the sources grew beyond the reserved capacity. */
+	if (dst_size - dst_size / 4 < s1->size + s2->size)
+		goto retry;
 
 	/* Inserts entries from src1 followed by src2, overwriting duplicates. */
 	for (i = 0; i < 2; i++) {
