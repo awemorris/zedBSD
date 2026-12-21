@@ -109,7 +109,7 @@ static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_svg_references_mark(struct page *page);
 static void page_layout_count(struct page *page);
-static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute);
+static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
 static int page_style_visit(void *context, struct dom_node *node, unsigned bits);
 static int page_style_covered(const struct page_style_pass *pass, const struct dom_node *node);
@@ -3502,7 +3502,9 @@ page_change_scope(
 	void *context,
 	struct dom_element *element,
 	int kind,
-	const struct vm_string *attribute)
+	const struct vm_string *attribute,
+	struct dom_node *child,
+	const struct vm_string *old_value)
 {
 	struct page *page;
 
@@ -3510,7 +3512,7 @@ page_change_scope(
 	page = context;
 	if (page->css == NULL)
 		return DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS | DOM_RESTYLE_LAYOUT;
-	return css_engine_change_scope(page->css, element, kind, attribute);
+	return css_engine_change_scope(page->css, element, kind, attribute, child, old_value);
 }
 
 /*

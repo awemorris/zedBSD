@@ -52,6 +52,11 @@ static size_t index_slot(const struct css_index_table *table, const struct vm_st
 static size_t index_count_keys(const struct index_item *items, size_t count, int kind);
 static void index_features_selector(const struct css_selector *selector, unsigned *features);
 static unsigned index_features(const struct css_sheet *sheet);
+static int index_has_build(struct css_sheet *sheet);
+static int index_has_selector(struct css_sheet *sheet, struct wb_vector *list, const struct css_selector *selector, int special, unsigned *features);
+static int index_has_make(struct css_sheet *sheet, struct wb_vector *list, const struct css_compound *anchor, const struct css_simple *has, unsigned *features);
+static int index_has_arguments(const struct css_selector *selector, unsigned *flags, struct wb_vector *names);
+static int index_has_name(struct wb_vector *names, int kind, struct vm_string *name);
 
 /*
  * Builds the rule index of a parsed sheet in its arena.
@@ -76,6 +81,9 @@ css_index_build(
 
 	/* What the selectors look at, once for the sheet (an engine adds it up for the sheets it has). */
 	sheet->features = index_features(sheet);
+	error = index_has_build(sheet);
+	if (error != 0)
+		return error;
 
 	/* Files every selector of every rule under its key. */
 	index = &sheet->index;
@@ -502,4 +510,361 @@ index_features(
 
 	/* Succeeded: what the sheet's selectors look at. */
 	return features;
+}
+
+/* Finds the :has() of a sheet's selectors that can be traced to their anchors (css_has_entry); the ones that cannot mark the sheet's features. */
+static int
+index_has_build(
+	struct css_sheet *sheet)
+{
+	const struct css_rule *rule;
+	const struct css_scope *scope;
+	struct wb_vector list;
+	size_t index;
+	size_t at;
+	int error;
+
+	/* None until found. */
+	sheet->has_entries = NULL;
+	sheet->has_entry_count = 0;
+	if ((sheet->features & CASCADE_FEATURE_HAS) == 0U)
+		return 0;
+
+	/* The selectors of every rule; an @scope's roots and limits are looked at in the scope, which a :has() there cannot be traced in. */
+	wb_vector_init(&list, sizeof(struct css_has_entry));
+
+	/* Walks the selectors of every rule. */
+	for (index = 0; index < sheet->rule_count; index++) {
+		rule = &sheet->rules[index];
+
+		/* Walks the selectors of one rule. */
+		for (at = 0; at < rule->selector_count; at++) {
+			error = index_has_selector(sheet, &list, &rule->selectors[at], 0, &sheet->features);
+			if (error != 0) {
+				wb_vector_release(&list);
+				return error;
+			}
+		}
+
+		/* Walks the @scope rules the rule is in. */
+		for (scope = rule->scope; scope != NULL; scope = scope->parent) {
+			/* Walks the roots of the scope. */
+			for (at = 0; at < scope->root_count; at++) {
+				error = index_has_selector(sheet, &list, &scope->roots[at], 1, &sheet->features);
+				if (error != 0) {
+					wb_vector_release(&list);
+					return error;
+				}
+			}
+
+			/* Walks the limits of the scope. */
+			for (at = 0; at < scope->limit_count; at++) {
+				error = index_has_selector(sheet, &list, &scope->limits[at], 1, &sheet->features);
+				if (error != 0) {
+					wb_vector_release(&list);
+					return error;
+				}
+			}
+		}
+	}
+
+	/* The entries go into the sheet's arena. */
+	if (list.count != 0) {
+		sheet->has_entries = wb_arena_alloc(&sheet->arena, list.count * sizeof(struct css_has_entry));
+		if (sheet->has_entries == NULL) {
+			wb_vector_release(&list);
+			return ENOMEM;
+		}
+		memcpy(sheet->has_entries, list.items, list.count * sizeof(struct css_has_entry));
+		sheet->has_entry_count = list.count;
+	}
+	wb_vector_release(&list);
+	return 0;
+}
+
+/*
+ * Walks a selector for the :has() in it.  special says the selector is
+ * one a :has() cannot be traced in (an @scope's root, the argument of
+ * :host(), ::slotted() or :nth-child(of S), another :has()).
+ */
+static int
+index_has_selector(
+	struct css_sheet *sheet,
+	struct wb_vector *list,
+	const struct css_selector *selector,
+	int special,
+	unsigned *features)
+{
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	size_t index;
+	size_t at;
+	size_t argument;
+	int inner;
+	int error;
+
+	/* Walks the compounds of the selector. */
+	for (index = 0; index < selector->count; index++) {
+		compound = &selector->compounds[index];
+
+		/* Walks the simple selectors of the compound. */
+		for (at = 0; at < compound->count; at++) {
+			simple = &compound->simples[at];
+			if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_HAS) {
+				/* Its own entry, unless it is somewhere it cannot be traced. */
+				if (special) {
+					*features |= CASCADE_FEATURE_HAS_NESTED;
+				} else {
+					error = index_has_make(sheet, list, compound, simple, features);
+					if (error != 0)
+						return error;
+				}
+
+				/* Any :has() among its arguments cannot be traced. */
+				for (argument = 0; argument < simple->argument_count; argument++) {
+					error = index_has_selector(sheet, list, &simple->arguments[argument], 1, features);
+					if (error != 0)
+						return error;
+				}
+				continue;
+			}
+
+			/* :is() and :not() ask of the element they are on (or, in a selector of theirs, of one it relates to): the :has() in them has the compound it is written in as its anchor. */
+			inner = special;
+			if (simple->kind != CSS_SIMPLE_PSEUDO_CLASS || (simple->pseudo != CSS_PSEUDO_IS && simple->pseudo != CSS_PSEUDO_NOT))
+				inner = 1;
+
+			/* Walks the selectors it holds. */
+			for (argument = 0; argument < simple->argument_count; argument++) {
+				error = index_has_selector(sheet, list, &simple->arguments[argument], inner, features);
+				if (error != 0)
+					return error;
+			}
+		}
+	}
+	return 0;
+}
+
+/* Makes the entry of one :has() in the compound anchor, or marks the features when it cannot be traced. */
+static int
+index_has_make(
+	struct css_sheet *sheet,
+	struct wb_vector *list,
+	const struct css_compound *anchor,
+	const struct css_simple *has,
+	unsigned *features)
+{
+	struct css_has_entry entry;
+	struct css_has_name *names;
+	struct wb_vector found;
+	const struct css_selector *selector;
+	unsigned flags;
+	unsigned depth;
+	size_t index;
+	size_t at;
+	int all_child;
+	int one_child;
+	int error;
+
+	/* What each argument looks at, and how deep the chains of child combinators reach. */
+	flags = 0U;
+	depth = 0U;
+	all_child = 1;
+	wb_vector_init(&found, sizeof(struct css_has_name));
+
+	/* Reads what each argument looks at, and how deep its chain of child combinators reaches. */
+	for (index = 0; index < has->argument_count; index++) {
+		selector = &has->arguments[index];
+		one_child = selector->count != 0;
+
+		/* Looks for a combinator that is not a child. */
+		for (at = 0; at < selector->count; at++) {
+			if (selector->compounds[at].combinator != CSS_COMBINATOR_CHILD)
+				one_child = 0;
+		}
+		if (!one_child)
+			all_child = 0;
+		else if (selector->count > depth)
+			depth = (unsigned)selector->count;
+		error = index_has_arguments(selector, &flags, &found);
+		if (error != 0) {
+			wb_vector_release(&found);
+			return error;
+		}
+	}
+
+	/* One that cannot be traced makes every change a change of it. */
+	if ((flags & CSS_HAS_NESTED) != 0U) {
+		*features |= CASCADE_FEATURE_HAS_NESTED;
+		wb_vector_release(&found);
+		return 0;
+	}
+
+	/* The entry, its names in the arena. */
+	entry.anchor = anchor;
+	entry.flags = flags;
+	entry.child_depth = all_child ? depth : 0U;
+	entry.names = NULL;
+	entry.name_count = found.count;
+	if (found.count != 0) {
+		names = wb_arena_alloc(&sheet->arena, found.count * sizeof(*names));
+		if (names == NULL) {
+			wb_vector_release(&found);
+			return ENOMEM;
+		}
+		memcpy(names, found.items, found.count * sizeof(*names));
+		entry.names = names;
+	}
+	wb_vector_release(&found);
+	error = wb_vector_push(list, &entry);
+	if (error != 0)
+		return ENOMEM;
+	return 0;
+}
+
+/* Adds to the flags and names what one relative selector of a :has() (or a selector in one) looks at. */
+static int
+index_has_arguments(
+	const struct css_selector *selector,
+	unsigned *flags,
+	struct wb_vector *names)
+{
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	size_t index;
+	size_t at;
+	size_t argument;
+	int named;
+	int error;
+
+	/* Walks the compounds of the relative selector. */
+	for (index = 0; index < selector->count; index++) {
+		compound = &selector->compounds[index];
+		if (compound->combinator == CSS_COMBINATOR_NEXT || compound->combinator == CSS_COMBINATOR_SUBSEQUENT)
+			*flags |= CSS_HAS_SIBLING;
+
+		/* A compound that names nothing can be any element. */
+		named = 0;
+
+		/* Walks the simple selectors of the compound. */
+		for (at = 0; at < compound->count; at++) {
+			simple = &compound->simples[at];
+
+			/* Reads the simple selector by its kind. */
+			switch (simple->kind) {
+			case CSS_SIMPLE_TYPE:
+				error = index_has_name(names, CSS_HAS_TAG, simple->name);
+				named = 1;
+				break;
+			case CSS_SIMPLE_CLASS:
+				error = index_has_name(names, CSS_HAS_CLASS, simple->name);
+				named = 1;
+				break;
+			case CSS_SIMPLE_ID:
+				error = index_has_name(names, CSS_HAS_ID, simple->name);
+				named = 1;
+				break;
+			case CSS_SIMPLE_ATTRIBUTE:
+				error = index_has_name(names, CSS_HAS_ATTRIBUTE, simple->name);
+				named = 1;
+				break;
+			case CSS_SIMPLE_PSEUDO_CLASS:
+				error = 0;
+
+				/* Reads the pseudo-class by its name. */
+				switch (simple->pseudo) {
+				case CSS_PSEUDO_NEVER:
+					break;
+				case CSS_PSEUDO_NOT:
+				case CSS_PSEUDO_IS:
+					/* The selectors in it name what it looks at. */
+					for (argument = 0; argument < simple->argument_count && error == 0; argument++)
+						error = index_has_arguments(&simple->arguments[argument], flags, names);
+					break;
+				case CSS_PSEUDO_FIRST_CHILD:
+				case CSS_PSEUDO_LAST_CHILD:
+				case CSS_PSEUDO_ONLY_CHILD:
+				case CSS_PSEUDO_NTH_CHILD:
+				case CSS_PSEUDO_NTH_LAST_CHILD:
+				case CSS_PSEUDO_NTH_OF_TYPE:
+				case CSS_PSEUDO_NTH_LAST_OF_TYPE:
+				case CSS_PSEUDO_FIRST_OF_TYPE:
+				case CSS_PSEUDO_LAST_OF_TYPE:
+				case CSS_PSEUDO_ONLY_OF_TYPE:
+					/* The place among the siblings, which one added or taken away changes. */
+					*flags |= CSS_HAS_SIBLING;
+					break;
+				case CSS_PSEUDO_EMPTY:
+					*flags |= CSS_HAS_TEXT | CSS_HAS_SIBLING;
+					break;
+				case CSS_PSEUDO_LINK:
+				case CSS_PSEUDO_VISITED:
+				case CSS_PSEUDO_ANY_LINK:
+				case CSS_PSEUDO_DISABLED:
+				case CSS_PSEUDO_ENABLED:
+				case CSS_PSEUDO_CHECKED:
+				case CSS_PSEUDO_PLACEHOLDER_SHOWN:
+				case CSS_PSEUDO_REQUIRED:
+				case CSS_PSEUDO_OPTIONAL:
+				case CSS_PSEUDO_READ_WRITE:
+				case CSS_PSEUDO_READ_ONLY:
+				case CSS_PSEUDO_DEFINED:
+				case CSS_PSEUDO_LANG:
+				case CSS_PSEUDO_POPOVER_OPEN:
+					/* Attributes and states of the element (and its ancestors) decide them. */
+					*flags |= CSS_HAS_ANYATTR | CSS_HAS_STATE;
+					break;
+				default:
+					/* :has() and what looks at the document or a tree's host cannot be traced. */
+					*flags |= CSS_HAS_NESTED;
+					break;
+				}
+				break;
+			case CSS_SIMPLE_UNIVERSAL:
+			case CSS_SIMPLE_PSEUDO_ELEMENT:
+			case CSS_SIMPLE_NEVER:
+				error = 0;
+				break;
+			default:
+				/* ::part() and ::slotted(). */
+				*flags |= CSS_HAS_NESTED;
+				error = 0;
+				break;
+			}
+			if (error != 0)
+				return error;
+		}
+		if (!named)
+			*flags |= CSS_HAS_ANYELEM;
+	}
+	return 0;
+}
+
+/* Adds a name to a list of them unless it is there. */
+static int
+index_has_name(
+	struct wb_vector *names,
+	int kind,
+	struct vm_string *name)
+{
+	const struct css_has_name *old;
+	struct css_has_name item;
+	size_t index;
+	int error;
+
+	if (name == NULL)
+		return 0;
+
+	/* Looks for the name in the list. */
+	for (index = 0; index < names->count; index++) {
+		old = wb_vector_at(names, index);
+		if (old->kind == kind && (old->name == name || vm_string_equal(old->name, name)))
+			return 0;
+	}
+	item.kind = kind;
+	item.name = name;
+	error = wb_vector_push(names, &item);
+	if (error != 0)
+		return ENOMEM;
+	return 0;
 }

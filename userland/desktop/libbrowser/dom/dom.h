@@ -706,8 +706,13 @@ struct dom_document {
 	uint32_t change_full_style;
 	uint32_t change_full_layout;
 	uint32_t change_count;
-	/* Tells what a change of an element's attribute (the name given) or state (kind) can restyle; NULL: everything below it (DOM_RESTYLE_*). */
-	unsigned (*change_scope)(void *context, struct dom_element *element, int kind, const struct vm_string *attribute);
+	/*
+	 * Tells what a change of an element's attribute (the name given, and the value it had: the dom_attribute_absent for one it
+	 * did not have, NULL when it is not known), of its state (kind), or of its children (the child that came in or went out,
+	 * NULL when it is not known) can restyle; NULL: everything below it (DOM_RESTYLE_*).  It may mark other elements for a new
+	 * style (dom_changes_mark_style), and it runs before anything can be collected, so the strings it is given are good.
+	 */
+	unsigned (*change_scope)(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 	void *change_scope_context;
 	/* Told of a node that was taken out of the document's tree (with everything below it), so the style engine drops what it kept for it; NULL: nobody. */
 	void (*change_removed)(void *context, struct dom_node *node);
@@ -862,7 +867,11 @@ typedef int (*dom_change_visit)(void *context, struct dom_node *node, unsigned b
 /* The record of the changes of a document's tree (change.c). */
 void dom_note_change(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute);
 /* The change of an element's attribute, with the attribute's namespace (DOM_NS_*): the layout bit is set only for one the layout reads (change.c). */
-void dom_note_attribute_change(struct dom_element *element, int ns, const struct vm_string *name);
+void dom_note_attribute_change(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
+/* Stands for the value of an attribute the element did not have, for old_value (it has no characters). */
+extern const struct vm_string *const dom_attribute_absent;
+/* Marks a node (an element a :has() is asked of) for a new style: bits are DOM_CHANGED_STYLE_BITS. */
+void dom_changes_mark_style(struct dom_node *node, unsigned bits);
 int dom_change_needs_sheets(const struct dom_document *document);
 int dom_changes_take_style(struct dom_document *document, dom_change_visit visit, void *context);
 void dom_changes_clear_layout(struct dom_document *document);
