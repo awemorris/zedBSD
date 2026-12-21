@@ -298,15 +298,16 @@ static int svg_canvas_like(struct svg_canvas *canvas, const struct svg_canvas *m
 static int svg_visit(struct svg_run *run);
 static int svg_layers_allowed(const struct svg_canvas *canvas, int count);
 static int svg_use_circular(const struct svg_run *run, const struct dom_element *use, const struct dom_element *target);
-static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
+static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, int stretch, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
 static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_paint_shape(struct svg_canvas *canvas, const struct dom_element *element, struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_shape_covers(const struct svg_shape *shape, float x, float y, enum svg_rule rule);
 
 /*
  * Draws an <svg> element into a new bitmap at its width and height (its
- * viewBox's size when it has none).  Drawn at another size, a picture with no
- * viewBox is stretched from its own size, as an image is.
+ * viewBox's size when it has none), or (width and height not 0) in a
+ * viewport of that size, the size it is laid out at: the viewBox meets it,
+ * and without one a user unit is a pixel, nothing stretched.
  *
  * Returns 0, or an errno value (EINVAL for an svg with no area).
  */
@@ -318,13 +319,13 @@ page_svg_render(
 	int out_height,
 	const struct page_svg_paint *paint)
 {
-	return svg_render(svg, bitmap, out_width, out_height, paint, paint != NULL ? paint->text : NULL, NULL);
+	return svg_render(svg, bitmap, out_width, out_height, 0, paint, paint != NULL ? paint->text : NULL, NULL);
 }
 
 /*
  * Finds the SVG element drawn topmost at a point of an inline svg's
  * picture, the point in the pixels of the bitmap page_svg_render draws at
- * the svg's own size: the last shape whose fill or stroke covers it (or the
+ * the same width and height: the last shape whose fill or stroke covers it (or the
  * outermost <use> that shape is drawn for).  Clip paths, the clips of
  * nested viewports and <foreignObject> are not looked at.  NULL where no
  * shape is.
@@ -333,6 +334,8 @@ const struct dom_element *
 page_svg_hit(
 	const struct dom_element *svg,
 	const struct page_svg_paint *paint,
+	int width,
+	int height,
 	float x,
 	float y)
 {
@@ -342,18 +345,22 @@ page_svg_hit(
 	hit.hit_mode = 1;
 	hit.hit_x = x;
 	hit.hit_y = y;
-	if (svg_render(svg, NULL, 0, 0, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
+	if (svg_render(svg, NULL, width, height, 0, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
 		return NULL;
 	return hit.hit;
 }
 
-/* Draws an svg into a bitmap (page_svg_render), or with a hit test's run finds what is drawn at its point (page_svg_hit). */
+/*
+ * Draws an svg into a bitmap (page_svg_render), or with a hit test's run finds what is drawn at its point (page_svg_hit).
+ * Drawn at another size with stretch, a picture with no viewBox is stretched from its own size, as an image is.
+ */
 static int
 svg_render(
 	const struct dom_element *svg,
 	struct img_bitmap *bitmap,
 	int out_width,
 	int out_height,
+	int stretch,
 	const struct page_svg_paint *paint,
 	struct text_system *text_system,
 	struct svg_run *hit)
@@ -483,16 +490,17 @@ svg_render(
 	 * Drawn at the size it is shown at: with a viewBox that is the viewport (the
 	 * viewBox meets it); without one, each side with a natural size is drawn at
 	 * it and stretched to the size shown, as an image is, and a side without one
-	 * is drawn at the size shown.
+	 * is drawn at the size shown.  Only an image is stretched; an inline svg's
+	 * viewport is the size shown, with one user unit one pixel.
 	 */
 	stretch_x = 1.0f;
 	stretch_y = 1.0f;
 	if (out_width > 0 && out_height > 0) {
 		width = (float)out_width;
 		height = (float)out_height;
-		if (natural_x > 0.0f)
+		if (stretch && natural_x > 0.0f)
 			stretch_x = width / natural_x;
-		if (natural_y > 0.0f)
+		if (stretch && natural_y > 0.0f)
 			stretch_y = height / natural_y;
 	}
 
@@ -3500,7 +3508,7 @@ page_svg_decode(
 	if (error == 0 && svg == NULL)
 		error = ENOTSUP;
 	if (error == 0)
-		error = svg_render(svg, bitmap, width, height, NULL, &page->text, NULL);
+		error = svg_render(svg, bitmap, width, height, 1, NULL, &page->text, NULL);
 	vm_heap_remove_root(page->heap, &root);
 	return error;
 }

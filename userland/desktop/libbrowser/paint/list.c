@@ -3491,7 +3491,7 @@ list_image_item(
 
 	/* A vector picture is drawn at the size it is shown at. */
 	if (image->vector && walk->source != NULL && walk->source->image_variant != NULL)
-		image = walk->source->image_variant(walk->source->image_context, image, (int)(layout_to_px(width) + 0.5f),
+		image = walk->source->image_variant(walk->source->image_context, box, image, (int)(layout_to_px(width) + 0.5f),
 		    (int)(layout_to_px(height) + 0.5f));
 
 	/* The item. */
