@@ -12,6 +12,15 @@
       return d;
     }
     var all = new SAFE_SET();
+    // The brand of a KeyframeEffect (the ones its constructor made) and the check of an Element, which no script of the page can fake.
+    var SAFE_WEAK_SET = WeakSet, KE_ADD = UNCURRY(WeakSet.prototype.add), KE_HAS = UNCURRY(WeakSet.prototype.has);
+    var NODE_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'nodeType').get);
+    var effects = new SAFE_WEAK_SET();
+    function isKeyframeEffect(v) { return v !== null && typeof v === 'object' && KE_HAS(effects, v); }
+    function isElement(v) {
+      if (v === null || typeof v !== 'object') return false;
+      try { return NODE_TYPE(v) === 1; } catch (e) { return false; }
+    }
     var NO_TIMING = { delay: 0, endDelay: 0, fill: 'auto', iterationStart: 0, iterations: 1, duration: 'auto', direction: 'normal', easing: 'linear' };
     // The timing of an effect with the members of options (a number is the duration) put over base; a wrong duration or count throws.
     function timingFrom(options, base) {
@@ -28,6 +37,7 @@
         t.iterations = +o.iterations;
       }
       ['fill', 'direction', 'easing'].forEach(function (k) { if (o[k] !== undefined) t[k] = String(o[k]); });
+      if (!validEasing(t.easing)) throw new TypeError('The easing is not valid');
       return t;
     }
     // A copy of the keyframes a script gave (a list, or one object of value lists by property); none is an empty list.
@@ -39,12 +49,20 @@
     class AnimationEffect {
       constructor(key) { if (key !== ANIM) throw new TypeError('Illegal constructor'); }
       getTiming() { return Object.assign({}, this._timing); }
-      updateTiming(timing) { this._timing = timingFrom(timing, this._timing); if (this._anim) this._anim._arm(); }
+      updateTiming(timing) { this._timing = timingFrom(timing, this._timing); if (this._anim) this._anim._retime(); }
       getComputedTiming() {
-        var t = this._timing, d = t.duration === 'auto' ? 0 : t.duration, active = d * t.iterations, a = this._anim, local = a ? a.currentTime : null, p = null, it = null;
+        var t = this._timing, d = t.duration === 'auto' ? 0 : t.duration, active = d > 0 ? d * t.iterations : 0, a = this._anim, local = a ? a.currentTime : null, p = null, it = null, r;
         if (local !== null) p = timingProgress(t.delay, d, t.iterations, t.direction, t.fill, local);
         if (p !== null) { it = d > 0 ? Math.min(Math.floor(Math.max(0, local - t.delay) / d), Math.max(0, Math.ceil(t.iterations) - 1)) : 0; p = ease(t.easing, p); }
-        return Object.assign({ endTime: Math.max(t.delay + active + t.endDelay, 0), activeDuration: active, localTime: local, progress: p, currentIteration: it }, t);
+        r = Object.assign({}, t);
+        r.duration = d;
+        if (t.fill === 'auto') r.fill = 'none';
+        r.endTime = Math.max(t.delay + active + t.endDelay, 0);
+        r.activeDuration = active;
+        r.localTime = local;
+        r.progress = p;
+        r.currentIteration = it;
+        return r;
       }
     }
     tag(AnimationEffect, 'AnimationEffect');
@@ -52,18 +70,23 @@
     class KeyframeEffect extends AnimationEffect {
       constructor(target, keyframes, options) {
         super(ANIM);
-        var source = target instanceof KeyframeEffect ? target : null, o = options !== null && typeof options === 'object' ? options : {};
+        var source = isKeyframeEffect(target) ? target : null, o = options !== null && typeof options === 'object' ? options : {};
         if (target === undefined) target = null;
-        if (!source && target !== null && !(typeof target === 'object' && target.nodeType === 1)) throw new TypeError('The target is not an Element');
+        if (!source && target !== null && !isElement(target)) throw new TypeError('The target is not an Element');
         hidden(this, '_target', source ? source._target : target);
         hidden(this, '_keyframes', keyframesFrom(source ? source._keyframes : keyframes));
         hidden(this, '_timing', source ? Object.assign({}, source._timing) : timingFrom(options, NO_TIMING));
         hidden(this, '_composite', source ? source._composite : o.composite === undefined ? 'replace' : String(o.composite));
         hidden(this, '_pseudo', source ? source._pseudo : o.pseudoElement === undefined || o.pseudoElement === null ? null : String(o.pseudoElement));
         hidden(this, '_anim', null);
+        KE_ADD(effects, this);
       }
       get target() { return this._target; }
-      set target(v) { this._target = v; }
+      set target(v) {
+        if (v === undefined) v = null;
+        if (v !== null && !isElement(v)) throw new TypeError('The target is not an Element');
+        this._target = v;
+      }
       get pseudoElement() { return this._pseudo; }
       set pseudoElement(v) { this._pseudo = v === null ? null : String(v); }
       get composite() { return this._composite; }
@@ -109,17 +132,18 @@
     def(g, 'AnimationTimeline', AnimationTimeline);
     def(g, 'DocumentTimeline', DocumentTimeline);
     var timelines = new SAFE_WEAK_MAP();
+    function documentTimeline(doc) { var t = WEAK_MAP_GET(timelines, doc); if (!t) { t = new DocumentTimeline(); WEAK_MAP_SET(timelines, doc, t); } return t; }
     OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'timeline', {
       __proto__: null, configurable: true, enumerable: true,
-      get: function () { var t = WEAK_MAP_GET(timelines, this); if (!t) { t = new DocumentTimeline(); WEAK_MAP_SET(timelines, this, t); } return t; }
+      get: function () { return documentTimeline(this); }
     });
     // An animation (https://drafts.csswg.org/web-animations-1/#the-animation-interface): idle until it plays; what it animates is its effect's.
     class Animation extends EventTarget {
       constructor(effect, timeline) {
         super();
-        if (effect !== undefined && effect !== null && !(effect instanceof KeyframeEffect)) throw new TypeError('The effect is not a KeyframeEffect');
+        if (effect !== undefined && effect !== null && !isKeyframeEffect(effect)) throw new TypeError('The effect is not a KeyframeEffect');
         hidden(this, '_effect', null);
-        hidden(this, '_timeline', timeline === undefined ? document.timeline : timeline);
+        hidden(this, '_timeline', timeline === undefined ? documentTimeline(document) : timeline);
         hidden(this, '_state', 'idle');
         hidden(this, '_ready', deferred());
         hidden(this, '_finished', deferred());
@@ -129,20 +153,26 @@
         this.id = '';
         this._ready.resolve(this);
         PROMISE_THEN(this._finished.promise, undefined, function () {});
-        this.effect = effect === undefined ? null : effect;
+        setEffect(this, effect === undefined ? null : effect);
       }
       get _target() { return this._effect ? this._effect._target : null; }
       get _keyframes() { return this._effect ? this._effect._keyframes : []; }
       get _timing() { return this._effect ? this._effect._timing : NO_TIMING; }
       get _composite() { return this._effect ? this._effect._composite : 'replace'; }
       get effect() { return this._effect; }
-      set effect(e) {
-        if (e !== null && !(e instanceof KeyframeEffect)) throw new TypeError('The effect is not a KeyframeEffect');
-        if (e === this._effect) return;
-        if (this._effect) this._effect._anim = null;
-        if (e && e._anim) e._anim.effect = null;
-        this._effect = e;
-        if (e) e._anim = this;
+      set effect(e) { setEffect(this, e); }
+      // The animation's end moved (its timing or effect changed): a finished one runs again if time is left, and the end of one that is on is set anew.
+      _retime() {
+        var total = this._total();
+        if (this._state === 'finished') {
+          if (this._hold < total) {
+            this._start = PERFORMANCE_NOW() - this._hold;
+            this._hold = null;
+            this._state = 'running';
+            this._finished = deferred();
+            PROMISE_THEN(this._finished.promise, undefined, function () {});
+          } else this._hold = total;
+        }
         this._arm();
       }
       _total() {
@@ -182,7 +212,7 @@
       }
       set currentTime(v) { this._start = PERFORMANCE_NOW() - v; if (this._hold !== null) this._hold = v; this._arm(); }
       get timeline() { return this._timeline === undefined ? null : this._timeline; }
-      play() { SET_ADD(all, this); if (this._state === 'finished' || this._state === 'idle') { this._start = PERFORMANCE_NOW(); this._hold = null; this._finished = deferred(); PROMISE_THEN(this._finished.promise, undefined, function () {}); } else if (this._hold !== null) { this._start = PERFORMANCE_NOW() - this._hold; this._hold = null; } this._state = 'running'; this._arm(); }
+      play() { playAnimation(this); }
       pause() { if (this._state === 'running') { this._hold = this.currentTime; this._state = 'paused'; if (this._timer) CLEAR_TIMEOUT(this._timer); this._timer = 0; } }
       finish() { this._finish(); }
       cancel() {
@@ -204,12 +234,29 @@
       commitStyles() {}
     }
     tag(Animation, 'Animation');
+    // The body of play() and of the effect setter, which the constructor and Element.animate use (a page may replace the methods on the prototype).
+    function playAnimation(anim) {
+      SET_ADD(all, anim);
+      if (anim._state === 'finished' || anim._state === 'idle') { anim._start = PERFORMANCE_NOW(); anim._hold = null; anim._finished = deferred(); PROMISE_THEN(anim._finished.promise, undefined, function () {}); }
+      else if (anim._hold !== null) { anim._start = PERFORMANCE_NOW() - anim._hold; anim._hold = null; }
+      anim._state = 'running';
+      anim._arm();
+    }
+    function setEffect(anim, e) {
+      if (e !== null && !isKeyframeEffect(e)) throw new TypeError('The effect is not a KeyframeEffect');
+      if (e === anim._effect) return;
+      if (anim._effect) anim._effect._anim = null;
+      if (e && e._anim) setEffect(e._anim, null);
+      anim._effect = e;
+      if (e) e._anim = anim;
+      anim._retime();
+    }
     ownHandler(Animation.prototype, 'finish');
     ownHandler(Animation.prototype, 'cancel');
     def(g.Element.prototype, 'animate', function animate(keyframes, options) {
-      var o = options !== null && typeof options === 'object' ? options : {}, anim = new Animation(new KeyframeEffect(this, keyframes, options), o.timeline === undefined ? document.timeline : o.timeline);
+      var o = options !== null && typeof options === 'object' ? options : {}, anim = new Animation(new KeyframeEffect(this, keyframes, options), o.timeline === undefined ? documentTimeline(document) : o.timeline);
       if (o.id !== undefined) anim.id = String(o.id);
-      anim.play();
+      playAnimation(anim);
       return anim;
     });
     def(g.Element.prototype, 'getAnimations', function getAnimations() {
@@ -296,6 +343,16 @@
       }
       if (list.lines[list.tracks.length].length) out.push('[' + list.lines[list.tracks.length].join(' ') + ']');
       return out.join(' ');
+    }
+    // Whether text is an easing function the engine knows: a keyword, steps() or cubic-bezier() (x of the points in 0 to 1).
+    function validEasing(text) {
+      var m;
+      if (text === 'linear' || text === 'ease' || text === 'ease-in' || text === 'ease-out' || text === 'ease-in-out' || text === 'step-start' || text === 'step-end') return true;
+      m = REGEXP_EXEC(/^cubic-bezier\(\s*([-\d.e+]+)\s*,\s*([-\d.e+]+)\s*,\s*([-\d.e+]+)\s*,\s*([-\d.e+]+)\s*\)$/, text);
+      if (m) return +m[1] >= 0 && +m[1] <= 1 && +m[3] >= 0 && +m[3] <= 1 && isFinite(+m[2]) && isFinite(+m[4]);
+      m = REGEXP_EXEC(/^steps\(\s*(\d+)\s*(?:,\s*(start|end|jump-start|jump-end|jump-none|jump-both)\s*)?\)$/, text);
+      if (m) return m[2] === 'jump-none' ? +m[1] >= 2 : +m[1] >= 1;
+      return false;
     }
     // The easing of a keyframe pair: linear and the keywords, steps(), and cubic-bezier().
     function ease(timing, x) {
@@ -462,7 +519,7 @@
       get replaceState() { return 'active'; }
       get ready() { return this._ready; }
       get finished() { return this._finished; }
-      get timeline() { return document.timeline || null; }
+      get timeline() { return documentTimeline(document); }
       get startTime() { return 0; }
       play() { this._paused = false; }
       pause() { this._paused = true; }
