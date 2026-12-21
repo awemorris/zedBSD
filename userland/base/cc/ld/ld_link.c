@@ -28,6 +28,7 @@ static int parse_z_word(struct lk_options *options, const char *word, struct zc_
 static int parse_value_word(char **words, size_t count, size_t *index, const char *long_name, const char *short_name, const char **value, struct zc_diag *diag);
 static char *join_runpath(const char *old_path, const char *new_path);
 static int parse_stack_size(const char *text, uint64_t *size);
+static int parse_page_size(const char *text, uint64_t *size);
 
 /* The largest stack the kernel's loader accepts for a program: 1 MiB. */
 #define LK_STACK_SIZE_MAX	0x100000U
@@ -52,6 +53,20 @@ lk_options_init(
 
 	/* The stack the program gets when the file does not ask for another: 1 MiB. */
 	options->stack_size = 0x100000U;
+
+	/* The files of names to export are read by the link. */
+	zc_vec_init(&options->export_dynamic_lists, sizeof(const char *));
+}
+
+/*
+ * Frees what lk_options_parse_word allocated for the options (the list of --export-dynamic-symbol-list files).
+ */
+void
+lk_options_free(
+	struct lk_options *options)
+{
+	/* The file names themselves belong to the command line. */
+	zc_vec_free(&options->export_dynamic_lists);
 }
 
 /*
@@ -67,6 +82,7 @@ lk_options_parse_word(
 	struct zc_diag *diag)
 {
 	struct lk_input *marker;
+	const char **list_slot;
 	const char *word;
 	const char *value;
 	char *joined;
@@ -178,6 +194,45 @@ lk_options_parse_word(
 		return 0;
 	}
 
+	/* The output is one relocatable object made of the inputs. */
+	if (strcmp(word, "-r") == 0 || strcmp(word, "--relocatable") == 0) {
+		options->kind = LK_OUTPUT_RELOCATABLE;
+		*index = position + 1;
+		return 0;
+	}
+
+	/* The archives after the marker are read whole, or as needed again: the markers keep their place among the inputs. */
+	if (strcmp(word, "--whole-archive") == 0 || strcmp(word, "--no-whole-archive") == 0) {
+		marker = zc_vec_push(inputs);
+		if (strcmp(word, "--whole-archive") == 0)
+			marker->whole_archive_start = 1;
+		else
+			marker->whole_archive_end = 1;
+		*index = position + 1;
+		return 0;
+	}
+
+	/* A file of names (globs) an executable also exports; any number of files. */
+	matched = parse_value_word(words, count, &position, "--export-dynamic-symbol-list", NULL, &value, diag);
+	if (matched < 0)
+		return -1;
+	if (matched > 0) {
+		list_slot = zc_vec_push(&options->export_dynamic_lists);
+		*list_slot = value;
+		*index = position;
+		return 0;
+	}
+
+	/* The file the map of the output is written to. */
+	matched = parse_value_word(words, count, &position, "--Map", "-Map", &value, diag);
+	if (matched < 0)
+		return -1;
+	if (matched > 0) {
+		options->map_file = value;
+		*index = position;
+		return 0;
+	}
+
 	/* Keeps every load from the GOT as it is. */
 	if (strcmp(word, "--no-relax") == 0) {
 		options->no_relax = 1;
@@ -265,12 +320,23 @@ lk_link(
 	stage_failed = lk_stage_failed(&ctx);
 	if (status != 0 || stage_failed != 0)
 		goto finish;
+
+	/* A relocatable output joins the inputs and stops: nothing is laid out, and names no input defines stay undefined. */
+	if (options->kind == LK_OUTPUT_RELOCATABLE) {
+		status = lk_write_relocatable(&ctx);
+		goto finish;
+	}
+
+	/* Allocates the common symbols and defines what the inputs refer to and no input defines. */
 	status = lk_symbols_finish(&ctx);
 	stage_failed = lk_stage_failed(&ctx);
 	if (status != 0 || stage_failed != 0)
 		goto finish;
 
-	/* Reads the version script, and for a shared object decides which names it keeps out of the dynamic symbol table; this comes before the scan, which asks whether a symbol can be replaced at run time. */
+	/* Reads the files of names to export and the version script, and for a shared object decides which names it keeps out of the dynamic symbol table; this comes before the scan, which asks whether a symbol can be replaced at run time. */
+	status = lk_export_lists_load(&ctx);
+	if (status != 0)
+		goto finish;
 	if (options->version_script != NULL) {
 		script_loaded = 1;
 		status = lk_version_load(options->version_script, &script, diag);
@@ -330,8 +396,10 @@ lk_link(
 			goto finish;
 	}
 
-	/* Writes the file. */
+	/* Writes the file, and the map of it when one was asked for. */
 	status = lk_write_output(&ctx);
+	if (status == 0 && options->map_file != NULL)
+		status = lk_write_map(&ctx);
 
 finish:
 	/* Frees the link, whether it worked or not. */
@@ -383,6 +451,20 @@ parse_z_word(
 			return -1;
 		}
 		options->stack_size = size;
+		return 0;
+	}
+
+	/* The size of a page of the output is the target's; another size cannot be made. */
+	if (strncmp(word, "max-page-size=", 14) == 0) {
+		status = parse_page_size(word + 14, &size);
+		if (status != 0) {
+			zc_error(diag, NULL, "-z max-page-size: `%s' is not a number", word + 14);
+			return -1;
+		}
+		if (size != options->target->page_size) {
+			zc_error(diag, NULL, "-z max-page-size must be %lu on this target", (unsigned long)options->target->page_size);
+			return -1;
+		}
 		return 0;
 	}
 
@@ -511,6 +593,50 @@ parse_stack_size(
 		return -1;
 
 	/* Succeeded: the size. */
+	*size = value;
+	return 0;
+}
+
+/* Decimal or 0x hex, at least 1; the value must fit 64 bits. */
+static int
+parse_page_size(
+	const char *text,
+	uint64_t *size)
+{
+	const char *cursor;
+	uint64_t value;
+	unsigned base;
+	unsigned digit;
+
+	/* A leading 0x selects hexadecimal. */
+	cursor = text;
+	base = 10;
+	if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+		base = 16;
+		cursor += 2;
+	}
+
+	/* At least one digit is needed. */
+	if (*cursor == '\0')
+		return -1;
+
+	/* Reads the digits; a value that would not fit 64 bits stops the read. */
+	value = 0;
+	for (; *cursor != '\0'; cursor++) {
+		if (*cursor >= '0' && *cursor <= '9')
+			digit = (unsigned)(*cursor - '0');
+		else if (base == 16 && *cursor >= 'a' && *cursor <= 'f')
+			digit = (unsigned)(*cursor - 'a') + 10U;
+		else if (base == 16 && *cursor >= 'A' && *cursor <= 'F')
+			digit = (unsigned)(*cursor - 'A') + 10U;
+		else
+			return -1;
+		if (value > (UINT64_MAX - digit) / base)
+			return -1;
+		value = value * base + digit;
+	}
+
+	/* Succeeded: the number. */
 	*size = value;
 	return 0;
 }

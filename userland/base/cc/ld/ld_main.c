@@ -112,6 +112,7 @@ main(
 	}
 	zc_vec_free(&inputs);
 	zc_vec_free(&library_dirs);
+	lk_options_free(&options);
 
 	/* Succeeded when the link did: 0, 1 for a link error, 2 for a usage error. */
 	return status;
@@ -351,6 +352,7 @@ usage(void)
 	fprintf(stderr, "usage: ld [-o file] [-static | -Bstatic | -pie | -shared] [-e entry] [-L dir]... [-soname name | -h name]\n");
 	fprintf(stderr, "          [-R dir | -rpath dir]... [-s] [-E] [--dynamic-linker path] [-m emulation] [--target=cpu]\n");
 	fprintf(stderr, "          [-z keyword]... [--start-group] [--end-group] file... [-l name | -lname | -l:file]...\n");
+	fprintf(stderr, "          [-r] [--whole-archive] [--no-whole-archive] [-Map file] [--export-dynamic-symbol-list file]\n");
 }
 
 /* Tells whether a word only chooses the kind of output (read before the options): 1 or 0. */

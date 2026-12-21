@@ -83,7 +83,8 @@ const struct lk_target_ops *lk_target_ops_for(enum zc_arch arch);
 enum lk_output_kind {
 	LK_OUTPUT_EXEC,		/* static ET_EXEC at the target's static_base */
 	LK_OUTPUT_PIE,		/* ET_DYN executable with PT_INTERP */
-	LK_OUTPUT_SHARED	/* ET_DYN shared object */
+	LK_OUTPUT_SHARED,	/* ET_DYN shared object */
+	LK_OUTPUT_RELOCATABLE	/* ET_REL: the inputs joined into one relocatable object (-r) */
 };
 
 /*
@@ -95,6 +96,9 @@ struct lk_input {
 	const char *name;		/* name for diagnostics of an in-memory object ("a.c") */
 	int group_start;		/* 1: begins a --start-group run (accepted; every archive is in one group anyway) */
 	int group_end;			/* 1: ends it */
+	int whole_archive;		/* the archive was named between --whole-archive and --no-whole-archive: every member is read, wanted or not */
+	int whole_archive_start;	/* 1: a marker; the archives after it are read whole (--whole-archive) */
+	int whole_archive_end;		/* 1: a marker; the archives after it are read as needed again (--no-whole-archive) */
 };
 
 /*
@@ -115,6 +119,8 @@ struct lk_options {
 	int symbolic;			/* -Bsymbolic: every symbol of a shared object binds to itself */
 	int no_relax;			/* --no-relax: keep every GOT load */
 	const char *version_script;	/* --version-script FILE, or NULL */
+	const char *map_file;		/* -Map FILE, or NULL */
+	struct zc_vec export_dynamic_lists;	/* const char *, each a --export-dynamic-symbol-list FILE; freed by lk_options_free */
 	const struct lk_target_ops *ops;	/* a relocation part to use in place of the target's own (the tests' target without one), or NULL */
 };
 
@@ -125,6 +131,11 @@ struct lk_options {
 void lk_options_init(struct lk_options *options, const struct zc_target *target);
 
 /*
+ * Frees what lk_options_parse_word allocated for the options (the list of --export-dynamic-symbol-list files).
+ */
+void lk_options_free(struct lk_options *options);
+
+/*
  * Reads one linker option at words[*index], with its argument word, and
  * advances *index past what it read.
  *
@@ -132,9 +143,13 @@ void lk_options_init(struct lk_options *options, const struct zc_target *target)
  * joined to the first with ':' in a new string that lives as long as the
  * process.  --version-script FILE is kept in version_script (a second one is
  * an error); --icf=none, --icf=safe and --icf=all are accepted and change
- * nothing.  -T is refused as unsupported; other unknown words are "unknown
- * linker option".  Returns 0, or -1 with
- * *index unchanged.
+ * nothing.  -r and --relocatable make the output a relocatable object.
+ * --whole-archive and --no-whole-archive append markers that make the
+ * archives after them be read whole or as needed.  --export-dynamic-symbol-list
+ * FILE adds a file of names to export.  -Map FILE is kept in map_file.
+ * -z max-page-size=N is accepted when N is the target's page size and an
+ * error otherwise.  -T is refused as unsupported; other unknown words are
+ * "unknown linker option".  Returns 0, or -1 with *index unchanged.
  */
 int lk_options_parse_word(struct lk_options *options, struct zc_vec *inputs, char **words, size_t count, size_t *index, struct zc_diag *diag);
 
@@ -367,6 +382,7 @@ struct lk_ctx {
 	size_t dyn_reserved;			/* site relocations reserved by scan */
 	struct zc_vec dynsyms;			/* struct lk_symbol *; [0] NULL */
 	struct zc_vec needed;			/* const char * sonames, input order, unique */
+	struct zc_vec export_patterns;		/* const char *, ctx arena: the names (globs) of the export lists */
 	uint32_t tls_ld_index;			/* LK_NONE */
 	int got_referenced;			/* _GLOBAL_OFFSET_TABLE_ or a GOT-relative relocation seen */
 	struct lk_output_section *s_interp, *s_dynsym, *s_dynstr, *s_hash, *s_rela_dyn, *s_rela_plt;
@@ -656,6 +672,21 @@ int lk_version_apply(struct lk_ctx *ctx, const struct lk_version_script *script)
  * Frees what lk_version_load made.
  */
 void lk_version_free(struct lk_version_script *script);
+
+/*
+ * Reads each --export-dynamic-symbol-list file of the options into ctx->export_patterns: one name (a glob) a line, an empty line and a `#' comment skipped.  0, or -1 after a diagnostic (a file that cannot be read).
+ */
+int lk_export_lists_load(struct lk_ctx *ctx);
+
+/*
+ * Writes the relocatable output (-r): the inputs' sections joined by name, the symbols merged, the relocations rewritten.  0, or -1 after a diagnostic.
+ */
+int lk_write_relocatable(struct lk_ctx *ctx);
+
+/*
+ * Writes the map file the options name, after the link: 0, or -1 after a diagnostic.
+ */
+int lk_write_map(struct lk_ctx *ctx);
 
 /*
  * Returns the global symbol named name, or NULL.
