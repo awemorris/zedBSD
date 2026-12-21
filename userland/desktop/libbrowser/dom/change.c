@@ -539,17 +539,17 @@ change_attribute_direct(
 	if (ns != DOM_NS_NONE || element->ns != DOM_NS_HTML)
 		return 1;
 
-	/* An attribute of the names the layout and the paint read. */
-	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
-		if (change_name_is(name, names[index]))
-			return 1;
-	}
-
 	/* What only the style (and the scripts) can see, of any element. */
 	if (change_name_is(name, "class") || change_name_is(name, "style") || change_name_is(name, "id") ||
 	    change_name_is(name, "role") || change_name_is(name, "title") || change_name_is(name, "tabindex") ||
 	    change_name_has_prefix(name, "aria-") || change_name_has_prefix(name, "data-"))
 		return 0;
+
+	/* An attribute of the names the layout and the paint read. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		if (change_name_is(name, names[index]))
+			return 1;
+	}
 
 	/* Any other attribute of an element made of its attributes. */
 	switch (element->tag) {

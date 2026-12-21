@@ -93,7 +93,7 @@ static int style_parse(struct vm_realm *realm, const uint16_t *units, size_t len
 static int style_parse_one(struct vm_realm *realm, const uint16_t *units, size_t start, size_t end, struct style_list *list);
 static void style_trim(const uint16_t *units, size_t *start, size_t *end);
 static int style_strip_important(const uint16_t *units, size_t start, size_t *end);
-static int style_write(struct vm_realm *realm, struct dom_element *element, const struct style_list *list);
+static int style_write(struct vm_realm *realm, struct dom_element *element, const struct style_list *list, struct vm_string **written);
 static int style_serialize(struct vm_realm *realm, const struct style_list *list, int canonical, struct wb_units *units);
 static int style_find(const struct style_list *list, const struct vm_string *name, uint32_t *index);
 static int style_set(struct vm_realm *realm, struct dom_element *element, struct vm_string *name, struct vm_string *value, int important);
@@ -135,6 +135,8 @@ static int style_member_get(struct vm_realm *realm, vm_value this_value, const v
 static int style_member_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_css_supports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_factor_name(const struct vm_string *name);
+static int style_name_starts(const struct vm_string *name, const char *prefix);
+static int style_name_ends(const struct vm_string *name, const char *suffix);
 static int style_canonical_factor(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_native_name(const struct vm_object *declaration, uint32_t index, vm_value *name, uint32_t *length);
 static int style_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -791,7 +793,8 @@ static int
 style_write(
 	struct vm_realm *realm,
 	struct dom_element *element,
-	const struct style_list *list)
+	const struct style_list *list,
+	struct vm_string **written)
 {
 	struct vm_string *source;
 	struct vm_string *text;
@@ -800,6 +803,7 @@ style_write(
 	struct wb_units visible;
 	unsigned index;
 	unsigned registered;
+	int factors;
 	int status;
 
 	/* Separate exact declaration source from its public canonical string before touching the DOM. */
@@ -821,9 +825,14 @@ style_write(
 	status = style_serialize(realm, list, 0, &raw);
 	if (status != 0)
 		goto cleanup;
-	status = style_serialize(realm, list, 1, &visible);
-	if (status != 0)
-		goto cleanup;
+	factors = 0;
+	for (index = 0; index < list->names->length; index++)
+		factors |= style_factor_name((const struct vm_string *)vm_value_as_cell(list->names->elements[index]));
+	if (factors) {
+		status = style_serialize(realm, list, 1, &visible);
+		if (status != 0)
+			goto cleanup;
+	}
 	source = vm_string_from_units(realm->heap, raw.data, raw.length);
 	if (source == NULL) {
 		status = ENOMEM;
@@ -832,7 +841,9 @@ style_write(
 
 	/* The exact source survives the following serialized-string allocation. */
 	roots[0] = &source->cell;
-	text = vm_string_from_units(realm->heap, visible.data, visible.length);
+	text = source;
+	if (factors)
+		text = vm_string_from_units(realm->heap, visible.data, visible.length);
 	if (text == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -841,6 +852,7 @@ style_write(
 	/* The DOM owns updating-flag, commit-versus-notification and reentrant restoration semantics. */
 	roots[1] = &text->cell;
 	status = dom_element_set_style_attribute(element, source, text);
+	*written = source;
 
 cleanup:
 	/* Native buffers and acquired roots never outlive this synchronous publication frame. */
@@ -956,6 +968,7 @@ style_set(
 	int important)
 {
 	struct style_list list;
+	struct vm_string *written;
 	struct vm_cell *roots[2];
 	uint32_t index;
 	uint32_t later;
@@ -1077,7 +1090,7 @@ style_set(
 	}
 
 	/* Succeeded: the attribute holds the declarations. */
-	status = style_write(realm, element, &list);
+	status = style_write(realm, element, &list, &written);
 
 cleanup:
 	/* The serialized attribute now owns the values; no caller root remains. */
@@ -1111,6 +1124,7 @@ style_remove(
 	struct vm_cell *old_root;
 	struct vm_string *value;
 	struct vm_cell *name_root;
+	struct vm_string *written;
 	uint32_t index;
 	int present;
 	int removed;
@@ -1181,7 +1195,7 @@ style_remove(
 		goto cleanup;
 
 	/* Succeeded: the attribute holds the rest. */
-	status = style_write(realm, element, &list);
+	status = style_write(realm, element, &list, &written);
 
 cleanup:
 	/* The caller receives a value after the transient list is no longer used. */
@@ -1428,6 +1442,52 @@ style_factor_name(
 	return 1;
 }
 
+/* Tells whether a property name begins with an ASCII prefix. */
+static int
+style_name_starts(
+	const struct vm_string *name,
+	const char *prefix)
+{
+	size_t length;
+	size_t index;
+
+	/* Each unit of the prefix. */
+	length = strlen(prefix);
+	if (name->length < length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		if (vm_string_at(name, index) != (unsigned char)prefix[index])
+			return 0;
+	}
+
+	/* Succeeded: the name begins with it. */
+	return 1;
+}
+
+/* Tells whether a property name ends with an ASCII suffix. */
+static int
+style_name_ends(
+	const struct vm_string *name,
+	const char *suffix)
+{
+	size_t length;
+	size_t index;
+	size_t offset;
+
+	/* Each unit of the suffix against the name's last ones. */
+	length = strlen(suffix);
+	if (name->length < length)
+		return 0;
+	offset = name->length - length;
+	for (index = 0; index < length; index++) {
+		if (vm_string_at(name, offset + index) != (unsigned char)suffix[index])
+			return 0;
+	}
+
+	/* Succeeded: the name ends with it. */
+	return 1;
+}
+
 /* Build a canonical declared-number view while leaving exact native source values untouched. */
 static int
 style_canonical_factor(
@@ -1634,8 +1694,10 @@ style_canonical_grid_placement(
 	int handled;
 	int status;
 
-	/* The value as it is unless the engine writes it. */
+	/* The value as it is unless the engine writes it, which it does only for grid and grid-*. */
 	*out = value;
+	if (!vm_string_equal_ascii(name, "grid") && !style_name_starts(name, "grid-"))
+		return 0;
 
 	/* The declaration's text. */
 	wb_units_init(&text);
@@ -2133,11 +2195,23 @@ style_canonical_anchor(
 	struct vm_string **out)
 {
 	struct wb_units canonical;
+	size_t at;
 	int handled;
 	int status;
 
-	/* Not a CSS-wide keyword. */
+	/* Other than the position-* properties, only a function's arguments are reordered. */
 	*out = value;
+	if (!vm_string_equal_ascii(name, "position-try") && !vm_string_equal_ascii(name, "position-try-fallbacks") &&
+	    !vm_string_equal_ascii(name, "position-visibility") && !vm_string_equal_ascii(name, "position-area")) {
+		for (at = 0; at < value->length; at++) {
+			if (vm_string_at(value, at) == '(')
+				break;
+		}
+		if (at == value->length)
+			return 0;
+	}
+
+	/* Not a CSS-wide keyword. */
 	if (style_wide_keyword(value))
 		return 0;
 
@@ -2166,6 +2240,8 @@ style_canonical_filter(
 	int status;
 
 	*out = value;
+	if (!style_name_ends(name, "filter"))
+		return 0;
 	if (style_wide_keyword(value))
 		return 0;
 	wb_units_init(&canonical);
@@ -2616,8 +2692,10 @@ style_grid_expand(
 	int important;
 	int status;
 
-	/* A grid longhand (or smaller shorthand) only. */
+	/* A grid longhand (or smaller shorthand) only, which is named like the shorthands' longhands are. */
 	if (vm_string_equal_ascii(name, "grid") || name->length < 5U)
+		return 0;
+	if (!style_name_starts(name, "grid-") && !style_name_starts(name, "flex-") && !style_name_starts(name, "position-try-"))
 		return 0;
 	index = 0;
 	status = 0;
@@ -2686,6 +2764,10 @@ style_grid_remove_covered(
 	struct vm_string *earlier;
 	uint32_t index;
 	int status;
+
+	/* Only a shorthand covers anything. */
+	if (style_shorthand_longhands(name) == NULL)
+		return 0;
 
 	/* Each covered declaration. */
 	index = 0;
@@ -2954,6 +3036,7 @@ style_css_text_set(
 	struct style_list given;
 	struct style_list kept;
 	struct vm_string *text;
+	struct vm_string *written;
 	struct vm_string *name;
 	struct vm_string *value;
 	struct vm_cell *text_root;
@@ -3020,7 +3103,7 @@ style_css_text_set(
 	}
 
 	/* Succeeded: the attribute holds them. */
-	status = style_write(realm, element, &kept);
+	status = style_write(realm, element, &kept, &written);
 
 cleanup:
 	/* Each temporary list and converted input leaves the root set. */
