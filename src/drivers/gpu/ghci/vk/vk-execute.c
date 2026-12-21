@@ -427,6 +427,7 @@ static int image_of(struct exec *exec, uint64_t identity, const struct ghci_vk_i
 static uint64_t image_slice(const struct ghci_vk_image *image, uint64_t base, uint32_t level, uint32_t layer, uint32_t z);
 static int transfer_allowed(struct exec *exec);
 static int has_blitter(struct exec *exec);
+static int has_fill_blitter(struct exec *exec);
 static int clear_draw_wanted(struct exec *exec, uint32_t format, uint32_t samples);
 static int clear_draw_alone(const struct ghci_vk_pass_references *references);
 static int host_color_clear(struct exec *exec, const struct ghci_vk_image_view *view, uint32_t format, uint32_t samples, const uint32_t *value);
@@ -4180,6 +4181,26 @@ has_blitter(
 }
 
 /*
+ * Reports whether the device has a blit engine that fills (one without
+ * scaling still makes 1:1 fills): the command processor then clears a
+ * render pass's attachments with the blitter's fills, not pixel by pixel.
+ */
+static int
+has_fill_blitter(
+	struct exec *exec)
+{
+	int has;
+
+	/* A blit engine, with or without scaling. */
+	has = ghci_caps_has(&exec->session->device->caps, GHCI_HAS_BLT);
+	if (!has)
+		return 0;
+
+	/* Succeeded: the processor's clears are the blitter's fills. */
+	return 1;
+}
+
+/*
  * Reports whether a colour attachment of a format and samples is cleared
  * by the driver's clear draw: on a device without the blitter (whose
  * command processor would write each pixel itself), a single-sampled
@@ -4200,8 +4221,8 @@ clear_draw_wanted(
 	uint32_t traits;
 	int error;
 
-	/* No blitter and one sample (the triangle reaches past the viewport's corners and is accepted whole). */
-	if (has_blitter(exec))
+	/* No filling blitter and one sample (the triangle reaches past the viewport's corners and is accepted whole). */
+	if (has_fill_blitter(exec))
 		return 0;
 	if (samples != 1U)
 		return 0;
@@ -4244,8 +4265,8 @@ depth_draw_wanted(
 	uint32_t traits;
 	int error;
 
-	/* No blitter and one sample. */
-	if (has_blitter(exec))
+	/* No filling blitter and one sample. */
+	if (has_fill_blitter(exec))
 		return 0;
 	if (samples != 1U)
 		return 0;
