@@ -3000,6 +3000,7 @@ window_release(
 
 	/* Timer storage contains values, but releasing it reads none of them. */
 	wb_vector_release(&window->timers);
+	wb_buffer_release(&window->embedder_origins);
 	free(window->top_navigation);
 	free(window);
 

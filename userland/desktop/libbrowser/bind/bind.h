@@ -783,6 +783,8 @@ struct bind_window;
 void bind_tape_init(struct bind_tape *tape);
 void bind_tape_release(struct bind_tape *tape);
 void bind_window_set_remote(struct bind_window *window, const struct bind_remote_calls *calls, void *context, int framed, int parent_is_top);
+/* Tells a framed window the origins of the documents of other agents that embed it, nearest first, each ended by LF. */
+int bind_window_set_embedder_origins(struct bind_window *window, const char *origins, size_t length);
 int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape, const char *origin, const char *target_origin, int source_kind,
     struct dom_element *source_element);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);

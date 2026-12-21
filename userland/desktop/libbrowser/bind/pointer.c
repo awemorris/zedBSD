@@ -102,6 +102,10 @@ bind_fire_pointer_event(
 			return status;
 	}
 
+	/* A mouse's press, or a touch's or a pen's lift, is the user's activation. */
+	if ((strcmp(type, "pointerdown") == 0 && pointer->type == BIND_POINTER_MOUSE) || (strcmp(type, "pointerup") == 0 && pointer->type != BIND_POINTER_MOUSE))
+		bind_window_activate(window);
+
 	/* The event and its target. */
 	status = bind_event_prepare(window, target, BIND_POINTER_EVENT, type, flags, &event_value, &target_value, &event);
 	if (status != 0)

@@ -701,13 +701,17 @@
     var NAVIGATION_REFUSALS = [null,
       "The frame attempting navigation of the top-level window is sandboxed, but the flag of 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' is not set.",
       "The frame attempting navigation of the top-level window is sandboxed with the 'allow-top-navigation-by-user-activation' flag, but has no user activation (aka gesture).",
-      'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.'];
+      'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.',
+      null, null];
     // Location's navigation (what names the setter or the method for the error): the window whose script asked must be allowed by its
     // sandbox to navigate this one; before the load event finishes, a new entry replaces the current one.
     function locationNavigate(url, handling, what) {
-      var refusal = native.navigationRefusal();
+      var refusal = native.navigationRefusal(undefined, url);
       if (refusal) {
-        console.error("Unsafe attempt to initiate navigation for frame with URL '" + docURL() + "' from a sandboxed frame. " + NAVIGATION_REFUSALS[refusal]);
+        // The texts of the last two refusals (a window that is not the top-level one, of no origin of the navigator's family; the top-level window
+        // of another origin, from a frame with no user activation) were told by the native.
+        if (NAVIGATION_REFUSALS[refusal] !== null)
+          console.error("Unsafe attempt to initiate navigation for frame with URL '" + docURL() + "' from a sandboxed frame. " + NAVIGATION_REFUSALS[refusal]);
         throw domError('SecurityError', what + ": The current window does not have permission to navigate the target frame to '" + url + "'.");
       }
       if (handling === 'auto' && !native.loadEnded()) handling = 'replace';
@@ -1114,10 +1118,10 @@
       var w, f = native.sandboxFlags(), found = { element: null };
       if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && g.parent === g.top)) {
         if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
-        w = sameOriginWindow(g.top) || (user ? otherOrigin(g.top, u) : null);
+        w = sameOriginWindow(g.top) || otherOrigin(g.top, u);
       } else if (/^\s*_parent\s*$/i.test(name)) {
         if (f & SANDBOX_NAVIGATION) return sandboxRefused('the target is not its own descendant', u);
-        w = sameOriginWindow(g.parent) || (user ? otherOrigin(g.parent, u) : null);
+        w = sameOriginWindow(g.parent) || otherOrigin(g.parent, u);
       } else {
         w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, found);
         // A window of another origin (or of an opaque one) is navigated through its frame or its location's href; a window that a name found
