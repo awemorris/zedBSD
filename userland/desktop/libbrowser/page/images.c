@@ -21,6 +21,7 @@
  */
 
 #include "page/page.h"
+#include "bind/internal.h"
 #include "net/net.h"
 #include "base/os-file.h"
 
@@ -70,10 +71,13 @@ struct page_image {
 	struct img_bitmap bitmap;
 	int failed;
 	/*
-	 * Where the picture came from against the page: of the page's own origin (or inline, as a data: URL), and whether its
-	 * response let the page's origin read it (Access-Control-Allow-Origin) without and with credentials.
+	 * The URL the picture ended at after redirects (NULL: not known, of another origin to every document), each
+	 * document that shows it deciding by its own origin whether it is its own.  A picture asked for with a CORS mode is
+	 * the requester's (the origin that asked, which the table tells it by), and its response's leave to that origin
+	 * to read it (Access-Control-Allow-Origin) without and with credentials.
 	 */
-	int same_origin;
+	char *final_url;
+	struct bind_origin requester;
 	int cors_anonymous;
 	int cors_credentials;
 	struct page *page;
@@ -90,6 +94,7 @@ struct page_image_watch {
 	struct dom_element *element;
 	char *location;
 	int mode;
+	struct bind_origin requester;
 };
 
 /* A location and CORS mode a work lent to the style thread met new, for the page's thread to fetch. */
@@ -101,21 +106,22 @@ struct images_deferred {
 static int images_walk(struct page *page, const struct dom_node *node, const struct vm_string *src, const struct vm_string *data, int depth);
 static int images_source(struct page *page, const struct dom_element *element, const struct vm_string *src, struct wb_buffer *location, int *found);
 static int images_mode(const struct dom_element *element);
-static struct page_image *images_find(const struct page *page, const char *location, int mode);
+static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester);
+static const struct bind_origin *images_element_origin(const struct page *page, const struct dom_element *element);
 static int images_load(struct page *page, const struct dom_element *element, const struct vm_string *src);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
-static int images_fetch(struct page *page, const char *location, int mode, struct page_image **loaded);
-static void images_origin_record(struct page *page, struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
+static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, struct page_image **loaded);
+static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
 static const char *images_header_value(const char *headers, size_t length, const char *name, size_t *value_length);
-static int images_clean(const struct page_image *image);
+static int images_clean(const struct page_image *image, const struct bind_origin *origin);
 static void images_cors_check(struct page *page, struct page_image *image);
 static struct page_image *images_of_element(struct page *page, const struct dom_element *element);
 static int images_defer(struct page *page, const char *location, int mode);
 static void images_arrived(void *context, struct net_request *request);
 static int images_decode(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
 static void images_free(struct page_image *image);
-static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode);
+static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester);
 static void images_unwatch(struct page *page, struct page_image_watch *watch);
 
 /*
@@ -156,7 +162,7 @@ page_images_fetch_deferred(
 		wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 		for (index = 0; index < taken.count; index++) {
 			deferred = wb_vector_at(&taken, index);
-			error = images_fetch(page, deferred->location, deferred->mode, &image);
+			error = images_fetch(page, deferred->location, deferred->mode, &page->origin, &image);
 			/* One decided at once (an object URL's Blob, or a request that could not start) gets no loader's callback. */
 			if (error == 0 && image->request == NULL)
 				settled = 1;
@@ -199,6 +205,42 @@ page_load_images(
 		return error;
 
 	/* Succeeded: every image the document names is in the table. */
+	return 0;
+}
+
+/*
+ * Starts the images of a frame's document (and of the frames below it) as
+ * its parsing ends, so that its load waits for them.
+ */
+int
+page_images_frame_start(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct vm_string *src;
+	struct vm_string *data;
+
+	src = vm_atom_from_ascii(page->heap, "src");
+	data = vm_atom_from_ascii(page->heap, "data");
+	if (src == NULL || data == NULL)
+		return ENOMEM;
+	return images_walk(page, &document->node, src, data, 0);
+}
+
+/* Tells whether an <img> of a frame's document still waits for its load or error event. */
+int
+page_images_frame_pending(
+	const struct page *page,
+	const struct dom_document *document)
+{
+	struct page_image_watch *watch;
+	size_t index;
+
+	for (index = 0; index < page->image_watches.count; index++) {
+		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
+		if (watch->element->node.document == document)
+			return 1;
+	}
 	return 0;
 }
 
@@ -250,7 +292,7 @@ page_image_of(
 	}
 
 	/* The image of that location, when it was decoded (not while it is fetched). */
-	image = images_find(page, wb_buffer_string(&location), images_mode(element));
+	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
 	wb_buffer_release(&location);
 	if (image == NULL || image->failed || image->request != NULL)
 		return NULL;
@@ -302,7 +344,7 @@ page_image_by_url(
 	}
 
 	/* The image of that location, loaded now when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &image);
+	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, &image);
 	wb_buffer_release(&location);
 	if (error != 0 || image->failed || image->request != NULL)
 		return NULL;
@@ -358,6 +400,7 @@ images_walk(
 {
 	const struct dom_element *element;
 	const struct dom_node *child;
+	const struct bind_window *window;
 	int error;
 
 	/* Stops at the depth the parser stops at. */
@@ -386,6 +429,16 @@ images_walk(
 			if (error != 0)
 				return error;
 		}
+
+		/* The document of an iframe of this agent shows its images too (one of another agent loads its own). */
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
+			window = ((const struct vm_realm *)element->child_context)->host;
+			if (window != NULL && !window->detached && window->document != NULL) {
+				error = images_walk(page, &window->document->node, src, data, depth + 1);
+				if (error != 0)
+					return error;
+			}
+		}
 	}
 
 	/* The children, in document order. */
@@ -399,10 +452,24 @@ images_walk(
 	return 0;
 }
 
+/* Tells the origin of an element's document: its window's, or the page's for a document without one. */
+static const struct bind_origin *
+images_element_origin(
+	const struct page *page,
+	const struct dom_element *element)
+{
+	const struct bind_window *window;
+
+	window = element->node.document->view;
+	if (window == NULL || element->node.document == page->document)
+		return &page->origin;
+	return bind_window_origin(window);
+}
+
 /*
- * Writes an element's source resolved against the page's location;
- * *found is 0 for an element with no source (or a page with no location
- * to resolve it against).
+ * Writes an element's source resolved against its document's base URL (the
+ * page's, or a frame document's own); *found is 0 for an element with no
+ * source (or a document with no location to resolve it against).
  */
 static int
 images_source(
@@ -413,7 +480,10 @@ images_source(
 	int *found)
 {
 	const struct dom_attribute *attribute;
+	struct dom_document *document;
 	struct wb_buffer href;
+	struct wb_buffer base;
+	struct net_url url;
 	int error;
 
 	/* The src attribute, when there is one and the page has a location. */
@@ -436,8 +506,23 @@ images_source(
 		return 0;
 	}
 
-	/* The location it names; a source that is not a URL has none. */
-	error = page_resolve_href(page, wb_buffer_string(&href), location);
+	/* The location it names, against its document's base; a source that is not a URL has none. */
+	document = element->node.document;
+	if (document == page->document) {
+		error = page_resolve_href(page, wb_buffer_string(&href), location);
+	} else {
+		wb_buffer_init(&base);
+		error = bind_reflection_base(document, &url);
+		if (error == 0) {
+			error = net_url_serialize(&url, 0, &base);
+			net_url_release(&url);
+		} else if (error != ENOMEM) {
+			error = EINVAL;
+		}
+		if (error == 0)
+			error = page_resolve_location(wb_buffer_string(&base), wb_buffer_string(&href), location);
+		wb_buffer_release(&base);
+	}
 	wb_buffer_release(&href);
 	if (error == EINVAL)
 		return 0;
@@ -500,12 +585,16 @@ page_cors_mode(
 	return IMAGES_MODE_CREDENTIALS;
 }
 
-/* Finds an image of the table by its location and CORS mode. */
+/*
+ * Finds an image of the table by its location and CORS mode, and for a CORS
+ * mode by the origin that asks for it (its response answers that origin).
+ */
 static struct page_image *
 images_find(
 	const struct page *page,
 	const char *location,
-	int mode)
+	int mode,
+	const struct bind_origin *requester)
 {
 	struct page_image *image;
 	size_t index;
@@ -515,8 +604,11 @@ images_find(
 	for (index = 0; index < page->images.count; index++) {
 		image = *(struct page_image **)wb_vector_at(&page->images, index);
 		differs = strcmp(image->location, location);
-		if (differs == 0 && image->mode == mode)
-			return image;
+		if (differs != 0 || image->mode != mode)
+			continue;
+		if (mode != IMAGES_MODE_NONE && (requester == NULL || strcmp(image->requester.text, requester->text) != 0))
+			continue;
+		return image;
 	}
 
 	/* The location is not in the table. */
@@ -547,7 +639,7 @@ images_load(
 	}
 
 	/* The location's image, fetched when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), &known);
+	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), &known);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -565,6 +657,7 @@ images_fetch(
 	struct page *page,
 	const char *location,
 	int mode,
+	const struct bind_origin *requester,
 	struct page_image **loaded)
 {
 	struct page_image *image;
@@ -581,7 +674,7 @@ images_fetch(
 	int error;
 
 	/* A location loaded before, well or not, is not fetched again. */
-	known = images_find(page, location, mode);
+	known = images_find(page, location, mode, requester);
 	if (known != NULL) {
 		*loaded = known;
 		return 0;
@@ -613,18 +706,19 @@ images_fetch(
 	/* An http or https image with a loader is fetched without blocking; it waits in the table meanwhile. */
 	image->page = page;
 	image->mode = mode;
+	image->requester = *requester;
 	/*
 	 * An image asked for with a crossorigin attribute tells its server which origin asks, so that it may say whether the image may be read;
-	 * an anonymous one sends cookies only while the request stays in the page's origin.
+	 * an anonymous one sends cookies only while the request stays in the requester's origin.
 	 */
 	with = NULL;
 	memset(&send, 0, sizeof(send));
 	if (mode == IMAGES_MODE_ANONYMOUS && remote)
-		send.credentials = page_url_own_origin(page, location) ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
+		send.credentials = bind_origin_owns_url(requester, location) ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
 	header[0] = '\0';
 	if (mode != IMAGES_MODE_NONE && remote && page->base != NULL) {
-		if (page->origin.kind == BIND_ORIGIN_TUPLE || page_origin_sandboxed(page)) {
-			snprintf(header, sizeof(header), "Origin: %s\r\n", page->origin.text);
+		if (requester->kind == BIND_ORIGIN_TUPLE || (requester == &page->origin ? page_origin_sandboxed(page) : requester->kind == BIND_ORIGIN_OPAQUE)) {
+			snprintf(header, sizeof(header), "Origin: %s\r\n", requester->text);
 			send.headers = header;
 		}
 	}
@@ -639,7 +733,7 @@ images_fetch(
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
 		if (error == 0)
-			images_origin_record(page, image, image->location, NULL, 0);
+			images_origin_record(image, image->location, NULL, 0);
 		wb_buffer_release(&bytes);
 		if (error != 0)
 			image->failed = 1;
@@ -662,7 +756,7 @@ images_fetch(
 		if (error == 0)
 			error = images_decode(page, image, response.body.data, response.body.length);
 		if (error == 0)
-			images_origin_record(page, image, response.url.length != 0 ? wb_buffer_string(&response.url) : image->location, (const char *)response.headers.data, response.headers.length);
+			images_origin_record(image, response.url.length != 0 ? wb_buffer_string(&response.url) : image->location, (const char *)response.headers.data, response.headers.length);
 		net_response_release(&response);
 		if (error != 0)
 			image->failed = 1;
@@ -676,7 +770,7 @@ images_fetch(
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
 		if (error == 0)
-			images_origin_record(page, image, final.length != 0 ? wb_buffer_string(&final) : image->location, NULL, 0);
+			images_origin_record(image, final.length != 0 ? wb_buffer_string(&final) : image->location, NULL, 0);
 		wb_buffer_release(&bytes);
 		wb_buffer_release(&final);
 		if (error != 0)
@@ -772,6 +866,7 @@ images_free(
 	}
 	free(image->variants);
 	free(image->markup);
+	free(image->final_url);
 	free(image->location);
 	img_bitmap_release(&image->bitmap);
 	free(image);
@@ -876,7 +971,7 @@ images_arrived(
 	if (error == 0)
 		error = images_decode(image->page, image, response->body.data, response->body.length);
 	if (error == 0)
-		images_origin_record(image->page, image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, (const char *)response->headers.data, response->headers.length);
+		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, (const char *)response->headers.data, response->headers.length);
 	if (error != 0)
 		image->failed = 1;
 	else
@@ -927,7 +1022,7 @@ images_svg(
 	digest = page_svg_style_digest(element, &paint);
 	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%016llx", (const void *)element, (unsigned)paint.color,
 	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (unsigned long long)digest);
-	image = images_find(page, location, IMAGES_MODE_NONE);
+	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
 	if (image != NULL) {
 		if (image->failed)
 			return NULL;
@@ -1010,11 +1105,11 @@ page_image_host(
 	int found;
 	int error;
 
-	/* Nothing is known of an element of another document. */
+	/* Nothing is known of an element of a document the page does not show (its own, or that of one of its frames). */
 	page = context;
 	if (state != NULL)
 		memset(state, 0, sizeof(*state));
-	if (element->node.document != page->document)
+	if (!page_document_shown(page, element->node.document))
 		return 0;
 
 	/* The source's location; an image without one has nothing to load. */
@@ -1027,7 +1122,7 @@ page_image_host(
 		/* An image with a src attribute that names nothing fails at once, and its error event fires. */
 		if (dom_element_find_attribute(element, DOM_NS_NONE, src) != NULL && page->base != NULL) {
 			if (restart || !element->image_watched)
-				error = images_watch(page, element, IMAGES_NO_LOCATION, IMAGES_MODE_NONE);
+				error = images_watch(page, element, IMAGES_NO_LOCATION, IMAGES_MODE_NONE, images_element_origin(page, element));
 			if (error == 0 && state != NULL)
 				state->state = BIND_IMAGE_BROKEN;
 		}
@@ -1040,9 +1135,9 @@ page_image_host(
 	}
 
 	/* Its image, fetched when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), &image);
+	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), &image);
 	if (error == 0 && (restart || !element->image_watched))
-		error = images_watch(page, element, wb_buffer_string(&location), images_mode(element));
+		error = images_watch(page, element, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -1073,17 +1168,20 @@ page_images_checkpoint(
 	struct page_image_watch *watch;
 	struct page_image *image;
 	struct dom_element *element;
+	struct bind_window *window;
 	struct vm_cell *root;
 	const char *type;
 	size_t index;
 	int canceled;
+	int framed;
 	int error;
 
 	/* Each watched element whose image is done, taken off the list before its listeners run. */
 	index = 0;
+	framed = 0;
 	while (index < page->image_watches.count) {
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
-		image = images_find(page, watch->location, watch->mode);
+		image = images_find(page, watch->location, watch->mode, &watch->requester);
 		if (image != NULL && image->request != NULL) {
 			index++;
 			continue;
@@ -1100,10 +1198,20 @@ page_images_checkpoint(
 			return error;
 		images_unwatch(page, watch);
 		error = 0;
-		if (page->window != NULL)
-			error = bind_fire_event(page->window, &element->node, type, 0U, &canceled);
+		window = element->node.document->view;
+		if (element->node.document != page->document)
+			framed = 1;
+		if (window != NULL && !window->detached)
+			error = bind_fire_event(window, &element->node, type, 0U, &canceled);
 		vm_heap_remove_root(page->heap, &root);
 		if (error == ENOMEM)
+			return error;
+	}
+
+	/* A frame's document that waited for its images completes now (its load, then its element's). */
+	if (framed) {
+		error = page_frames_checkpoint(page);
+		if (error != 0)
 			return error;
 	}
 
@@ -1145,7 +1253,7 @@ page_images_waiting(
 	/* Any watched element whose image is fetched. */
 	for (index = 0; index < page->image_watches.count; index++) {
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
-		image = images_find(page, watch->location, watch->mode);
+		image = images_find(page, watch->location, watch->mode, &watch->requester);
 		if (image != NULL && image->request != NULL)
 			return 1;
 	}
@@ -1164,7 +1272,7 @@ page_images_ready(
 	/* Any watched element whose image is decoded or failed. */
 	for (index = 0; index < page->image_watches.count; index++) {
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
-		image = images_find(page, watch->location, watch->mode);
+		image = images_find(page, watch->location, watch->mode, &watch->requester);
 		if (image == NULL || image->request == NULL)
 			return 1;
 	}
@@ -1177,7 +1285,8 @@ images_watch(
 	struct page *page,
 	struct dom_element *element,
 	const char *location,
-	int mode)
+	int mode,
+	const struct bind_origin *requester)
 {
 	struct page_image_watch *watch;
 	char *copy;
@@ -1197,6 +1306,7 @@ images_watch(
 			free(watch->location);
 			watch->location = copy;
 			watch->mode = mode;
+			watch->requester = *requester;
 			return 0;
 		}
 	}
@@ -1210,6 +1320,7 @@ images_watch(
 	watch->element = element;
 	watch->location = copy;
 	watch->mode = mode;
+	watch->requester = *requester;
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&watch->element);
 	if (error == 0) {
 		error = wb_vector_push(&page->image_watches, &watch);
@@ -1338,15 +1449,15 @@ images_header_value(
 }
 
 /*
- * Notes where a picture came from (the URL it ended at after redirects)
- * against the page's origin, and what its response said of letting that
- * origin read it: what a canvas needs to know whether drawing the picture
- * keeps the canvas's pixels readable.  A picture whose origin cannot be
- * told is of another one.
+ * Notes where a picture came from (the URL it ended at after redirects;
+ * each document that shows it decides by its own origin whether it is its
+ * own) and, for one asked for with a CORS mode, what its response said of
+ * letting the requester's origin read it: what a canvas needs to know whether
+ * drawing the picture keeps the canvas's pixels readable.  A picture whose
+ * URL cannot be kept is of another origin to every document.
  */
 static void
 images_origin_record(
-	struct page *page,
 	struct page_image *image,
 	const char *final_url,
 	const char *headers,
@@ -1356,29 +1467,20 @@ images_origin_record(
 	int target_web;
 
 	/* Nothing is known until it is told. */
-	image->same_origin = 0;
+	free(image->final_url);
+	image->final_url = strdup(final_url);
 	image->cors_anonymous = 0;
 	image->cors_credentials = 0;
 
-	/* A data: URL's bytes, and an object URL's, are the page's own, and so is a picture of its origin (a local file of a local page is the profile its frames have). */
-	if (page_url_own_origin(page, final_url)) {
-		image->same_origin = 1;
-		return;
-	}
-	if (page->base == NULL)
+	/* Another origin's picture says in its response whether the requester's origin may read it. */
+	if (image->mode == IMAGES_MODE_NONE || headers == NULL)
 		return;
 	wb_buffer_init(&target);
 	target_web = 0;
-	if (images_origin_text(final_url, &target_web, &target) != 0)
-		goto done;
-
-	/* Another origin's picture says in its response whether the page's origin may read it. */
-	if (headers == NULL || !target_web)
-		goto done;
-	image->cors_anonymous = page_cors_allows(page, headers, headers_length, 0);
-	image->cors_credentials = page_cors_allows(page, headers, headers_length, 1);
-
-done:
+	if (images_origin_text(final_url, &target_web, &target) == 0 && target_web) {
+		image->cors_anonymous = page_cors_allows_origin(image->requester.text, headers, headers_length, 0);
+		image->cors_credentials = page_cors_allows_origin(image->requester.text, headers, headers_length, 1);
+	}
 	wb_buffer_release(&target);
 }
 
@@ -1495,10 +1597,11 @@ page_url_own_origin(
  */
 static int
 images_clean(
-	const struct page_image *image)
+	const struct page_image *image,
+	const struct bind_origin *origin)
 {
-	/* The page's own picture. */
-	if (image->same_origin)
+	/* The document's own picture. */
+	if (image->final_url != NULL && bind_origin_owns_url(origin, image->final_url))
 		return 1;
 
 	/* Another's, read by the mode it was fetched with: credentials need a server that allows them. */
@@ -1525,7 +1628,7 @@ images_cors_check(
 	struct wb_buffer origin;
 
 	/* Only a request made with a CORS mode can fail on it. */
-	if (image->mode == IMAGES_MODE_NONE || images_clean(image))
+	if (image->mode == IMAGES_MODE_NONE || images_clean(image, &image->requester))
 		return;
 	image->failed = 1;
 
@@ -1534,7 +1637,7 @@ images_cors_check(
 		return;
 	wb_buffer_init(&origin);
 	wb_buffer_init(&message);
-	if (page_origin_text(page, &origin) == 0 && wb_buffer_printf(&message, "Access to the image at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
+	if (wb_buffer_append_string(&origin, image->requester.text) == 0 && wb_buffer_printf(&message, "Access to the image at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
 	    image->location, wb_buffer_string(&origin)) == 0)
 		bind_console(page->window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
 	wb_buffer_release(&message);
@@ -1563,7 +1666,7 @@ images_of_element(
 		wb_buffer_release(&location);
 		return NULL;
 	}
-	image = images_find(page, wb_buffer_string(&location), images_mode(element));
+	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
 	wb_buffer_release(&location);
 	return image;
 }
@@ -1592,7 +1695,7 @@ page_element_bitmap(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return page_media_picture(page, element, flags);
 
-	/* Only an <img> of this page's document has a picture here. */
+	/* Only an <img> of a document the page shows has a picture here. */
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
 		return NULL;
 	error = page_image_host(page, element, 0, &state);
@@ -1611,7 +1714,7 @@ page_element_bitmap(
 	image = images_of_element(page, element);
 	if (image == NULL || image->failed || image->request != NULL)
 		return NULL;
-	if (!images_clean(image))
+	if (!images_clean(image, images_element_origin(page, element)))
 		*flags |= BIND_PICTURE_TAINTED;
 	return &image->bitmap;
 }

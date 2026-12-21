@@ -2006,6 +2006,9 @@ frame_load_activate(
 		error = page_sheets_frame_start(load->page, window->document);
 		if (error != 0)
 			goto release_roots;
+		error = page_images_frame_start(load->page, window->document);
+		if (error != 0)
+			goto release_roots;
 		error = frame_load_events(window);
 		if (error != 0)
 			goto release_roots;
@@ -2764,6 +2767,10 @@ frame_load_waiting(
 
 	/* A sheet its links name is on its way. */
 	if (page_sheets_frame_pending(page, window->document))
+		return 1;
+
+	/* An image it shows has not come, or its element has not heard its load or error yet. */
+	if (page_images_frame_pending(page, window->document))
 		return 1;
 
 	/* Nothing is on its way. */

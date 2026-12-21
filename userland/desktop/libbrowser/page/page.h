@@ -642,6 +642,8 @@ int page_sheets_came(void *context, const struct wb_vector *numbers);
 void page_sheets_fetch_deferred(struct page *page);
 int page_sheets_frame_start(struct page *page, struct dom_document *document);
 int page_sheets_frame_pending(struct page *page, struct dom_document *document);
+int page_images_frame_start(struct page *page, struct dom_document *document);
+int page_images_frame_pending(const struct page *page, const struct dom_document *document);
 int page_sheets_frame_fire(struct page *page, struct bind_window *window);
 int page_sheets_pending(const struct page *page);
 int page_sheets_blocking(const struct page *page);
