@@ -45,7 +45,7 @@ static struct dom_node *change_anchor(struct dom_node *node, int *connected);
 static void change_mark(struct dom_node *node, unsigned bits);
 static int change_is_sheet(const struct dom_node *node);
 static int change_has_sheet(const struct dom_node *node, unsigned depth);
-static int change_has_base(const struct dom_node *node, unsigned depth);
+static int change_has_tag(const struct dom_node *node, enum dom_tag tag, unsigned depth);
 static void change_clear_subtree(struct dom_node *root);
 
 /*
@@ -167,11 +167,20 @@ change_note(
 
 	/* The document's base URL follows the HTML base elements: a subtree with one going in or out (a child not known may have one), or one's attribute changing. */
 	if (kind == DOM_CHANGE_CHILDREN) {
-		if (child == NULL || change_has_base(child, 0U))
+		if (child == NULL || change_has_tag(child, DOM_TAG_BASE, 0U))
 			document->base_generation++;
 	} else if (kind == DOM_CHANGE_ATTRIBUTE) {
 		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_BASE)
 			document->base_generation++;
+	}
+
+	/* The document's referrer policy follows its HTML meta elements in the same way. */
+	if (kind == DOM_CHANGE_CHILDREN) {
+		if (child == NULL || change_has_tag(child, DOM_TAG_META, 0U))
+			document->meta_generation++;
+	} else if (kind == DOM_CHANGE_ATTRIBUTE) {
+		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_META)
+			document->meta_generation++;
 	}
 
 	/* The tables of embedding elements and of ids follow the shape of the tree: a subtree with such an element going in or out (a child not known may have one), or an id that changed (an attribute not known may be one). */
@@ -629,10 +638,11 @@ change_has_sheet(
 	return 0;
 }
 
-/* Tells whether a subtree (and the shadow trees in it) has an HTML base element; too deep a tree says yes. */
+/* Tells whether a subtree (and the shadow trees in it) has an HTML element of a tag (base, meta); too deep a tree says yes. */
 static int
-change_has_base(
+change_has_tag(
 	const struct dom_node *node,
+	enum dom_tag tag,
 	unsigned depth)
 {
 	const struct dom_node *child;
@@ -641,7 +651,7 @@ change_has_base(
 	/* The node itself. */
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BASE)
+		if (element->ns == DOM_NS_HTML && element->tag == tag)
 			return 1;
 	}
 	if (depth >= CHANGE_SCAN_DEPTH)
@@ -650,13 +660,13 @@ change_has_base(
 	/* Its shadow tree. */
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
-		if (element->shadow_root != NULL && change_has_base(element->shadow_root, depth + 1U))
+		if (element->shadow_root != NULL && change_has_tag(element->shadow_root, tag, depth + 1U))
 			return 1;
 	}
 
 	/* Its children. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		if (change_has_base(child, depth + 1U))
+		if (change_has_tag(child, tag, depth + 1U))
 			return 1;
 	}
 	return 0;

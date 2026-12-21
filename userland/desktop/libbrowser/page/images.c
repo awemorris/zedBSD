@@ -87,6 +87,8 @@ struct page_image {
 	size_t markup_length;
 	struct page_image_variant **variants;
 	size_t variant_count;
+	/* An inline svg's: the digest of the markup its bitmap was drawn from. */
+	uint64_t markup_digest;
 };
 
 /* An <img> (a root of the page's heap while it is watched) and the location whose event it waits for. */
@@ -101,6 +103,7 @@ struct page_image_watch {
 struct images_deferred {
 	char *location;
 	int mode;
+	int policy;
 };
 
 static int images_walk(struct page *page, const struct dom_node *node, const struct vm_string *src, const struct vm_string *data, int depth);
@@ -110,7 +113,7 @@ static struct page_image *images_find(const struct page *page, const char *locat
 static const struct bind_origin *images_element_origin(const struct page *page, const struct dom_element *element);
 static int images_load(struct page *page, const struct dom_element *element, const struct vm_string *src);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
-static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, struct page_image **loaded);
+static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
 static void images_svg_paint(struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
@@ -118,7 +121,7 @@ static const char *images_header_value(const char *headers, size_t length, const
 static int images_clean(const struct page_image *image, const struct bind_origin *origin);
 static void images_cors_check(struct page *page, struct page_image *image);
 static struct page_image *images_of_element(struct page *page, const struct dom_element *element);
-static int images_defer(struct page *page, const char *location, int mode);
+static int images_defer(struct page *page, const char *location, int mode, int policy);
 static void images_arrived(void *context, struct net_request *request);
 static int images_decode(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
 static void images_free(struct page_image *image);
@@ -163,7 +166,7 @@ page_images_fetch_deferred(
 		wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 		for (index = 0; index < taken.count; index++) {
 			deferred = wb_vector_at(&taken, index);
-			error = images_fetch(page, deferred->location, deferred->mode, &page->origin, &image);
+			error = images_fetch(page, deferred->location, deferred->mode, &page->origin, deferred->policy, &image);
 			/* One decided at once (an object URL's Blob, or a request that could not start) gets no loader's callback. */
 			if (error == 0 && image->request == NULL)
 				settled = 1;
@@ -345,7 +348,7 @@ page_image_by_url(
 	}
 
 	/* The image of that location, loaded now when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, &image);
+	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, &image);
 	wb_buffer_release(&location);
 	if (error != 0 || image->failed || image->request != NULL)
 		return NULL;
@@ -640,7 +643,7 @@ images_load(
 	}
 
 	/* The location's image, fetched when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), &known);
+	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element), &known);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -651,7 +654,9 @@ images_load(
 
 /*
  * Finds a location's image in the table, or fetches and decodes it into
- * a new entry (a failure to fetch or decode is remembered in the entry).
+ * a new entry (a failure to fetch or decode is remembered in the entry);
+ * policy is the referrer policy its element names (a NET_REFERRER_*; 0:
+ * the document's), which only the first fetch of a location uses.
  */
 static int
 images_fetch(
@@ -659,6 +664,7 @@ images_fetch(
 	const char *location,
 	int mode,
 	const struct bind_origin *requester,
+	int policy,
 	struct page_image **loaded)
 {
 	struct page_image *image;
@@ -686,7 +692,7 @@ images_fetch(
 	borrower = vm_thread_is_borrower();
 	blob = strncmp(location, "blob:", 5U) == 0;
 	if ((page->loader != NULL && remote && borrower) || (blob && borrower)) {
-		error = images_defer(page, location, mode);
+		error = images_defer(page, location, mode, policy);
 		if (error != 0)
 			return error;
 		return EAGAIN;
@@ -741,6 +747,8 @@ images_fetch(
 	} else if (page->loader != NULL && remote) {
 		wb_buffer_init(&bytes);
 		error = page_referrer_send(page, NULL, &bytes, &send);
+		if (policy != 0)
+			send.referrer_policy = policy;
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), image->location, NET_FETCH_IMAGE, &send, images_arrived, image, &image->request);
 		wb_buffer_release(&bytes);
@@ -796,7 +804,8 @@ static int
 images_defer(
 	struct page *page,
 	const char *location,
-	int mode)
+	int mode,
+	int policy)
 {
 	struct images_deferred *kept;
 	struct images_deferred entry;
@@ -819,6 +828,7 @@ images_defer(
 		return ENOMEM;
 	entry.location = copy;
 	entry.mode = mode;
+	entry.policy = policy;
 	error = wb_vector_push(&page->images_deferred, &entry);
 	if (error != 0) {
 		free(copy);
@@ -1062,8 +1072,9 @@ page_hit_svg(
  * Finds the bitmap of an inline <svg> element, drawing it the first time (the
  * table keeps it under the element's address and the paint its style gives
  * it, and for HTML inside a <foreignObject> the style the page gives that, so
- * a change of color or of that style is drawn again as another entry; a later
- * change of the svg's markup is not drawn again).  NULL for one that could not be drawn.
+ * a change of color or of that style is drawn again as another entry; a
+ * change of the svg's markup is drawn again into the same entry, whose bitmap
+ * the layout points at).  NULL for one that could not be drawn.
  */
 static const struct img_bitmap *
 images_svg(
@@ -1074,8 +1085,10 @@ images_svg(
 {
 	struct page_image *image;
 	struct page_svg_paint paint;
+	struct img_bitmap drawn;
 	char location[160];
 	uint64_t digest;
+	uint64_t digest_markup;
 	int error;
 
 	/* The paint the page's style gives the svg. */
@@ -1085,10 +1098,25 @@ images_svg(
 	digest = page_svg_style_digest(element, &paint);
 	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%016llx", (const void *)element, (unsigned)paint.color,
 	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (unsigned long long)digest);
+	digest_markup = page_svg_markup_digest(element);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
-	if (image != NULL) {
+	if (image != NULL && image->markup_digest == digest_markup) {
 		if (image->failed)
 			return NULL;
+		return &image->bitmap;
+	}
+
+	/* Its markup changed since: drawn again in place (a frame that holds the old pixels keeps them). */
+	if (image != NULL) {
+		image->markup_digest = digest_markup;
+		error = page_svg_render(element, &drawn, 0, 0, &paint);
+		if (error != 0) {
+			image->failed = 1;
+			return NULL;
+		}
+		img_bitmap_release(&image->bitmap);
+		image->bitmap = drawn;
+		image->failed = 0;
 		return &image->bitmap;
 	}
 
@@ -1102,6 +1130,7 @@ images_svg(
 		return NULL;
 	}
 	image->page = page;
+	image->markup_digest = digest_markup;
 	error = page_svg_render(element, &image->bitmap, 0, 0, &paint);
 	if (error != 0)
 		image->failed = 1;
@@ -1198,7 +1227,7 @@ page_image_host(
 	}
 
 	/* Its image, fetched when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), &image);
+	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element), &image);
 	if (error == 0 && (restart || !element->image_watched))
 		error = images_watch(page, element, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
 	wb_buffer_release(&location);

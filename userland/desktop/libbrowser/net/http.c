@@ -503,7 +503,7 @@ net_http_request_text_send(
 	/* The Referer the document the request comes from gets for this hop's URL; a script's own Referer line wins. */
 	if (error == 0 && send != NULL && send->referrer != NULL && !http_has_header(send->headers, "referer")) {
 		wb_buffer_init(&referer);
-		error = net_http_referer(send->referrer, url, &referer);
+		error = net_http_referer(send->referrer, url, send->referrer_policy, &referer);
 		if (error == 0 && referer.length != 0)
 			error = wb_buffer_printf(request, "Referer: %s\r\n", wb_buffer_string(&referer));
 		wb_buffer_release(&referer);
@@ -529,39 +529,208 @@ net_http_request_text_send(
 	return 0;
 }
 
+/* The longest Referer holding a whole URL: a longer one holds only the origin. */
+#define HTTP_REFERER_URL_MAX 4096U
+
 /*
  * Writes the Referer value a request to target carries when it comes from
- * the document at source_text (strict-origin-when-cross-origin): the URL
- * without its fragment and credentials for the same origin, the origin and
- * "/" for another, nothing for a downgrade from https to http.  Nothing is
- * written, with 0 returned, when the source is not a web URL.
+ * the document at source_text under a referrer policy (a NET_REFERRER_*,
+ * 0 being strict-origin-when-cross-origin): the URL without its fragment
+ * and credentials, the origin and "/", or nothing, as the policy says for
+ * the same origin, another, and a downgrade from https to http.  Nothing
+ * is written, with 0 returned, when the source is not a web URL.
  */
 int
 net_http_referer(
 	const char *source_text,
 	const struct net_url *target,
+	int policy,
 	struct wb_buffer *out)
 {
 	struct net_url source;
+	size_t start;
+	int downgrade;
+	int same;
+	int whole;
 	int error;
 
+	/* No-referrer, and a source that is not a web URL, write nothing. */
+	if (policy == NET_REFERRER_NO_REFERRER || source_text[0] == '\0')
+		return 0;
 	memset(&source, 0, sizeof(source));
+	if (net_url_parse(source_text, strlen(source_text), NULL, &source) != 0 || !net_http_is_web(source.scheme)) {
+		net_url_release(&source);
+		return 0;
+	}
+	source.username[0] = '\0';
+	source.password[0] = '\0';
+
+	/* What the policy gives: the whole URL (1), the origin (0) or nothing (-1). */
+	same = net_url_same_origin(&source, target);
+	downgrade = strcmp(source.scheme, "https") == 0 && strcmp(target->scheme, "http") == 0;
+	switch (policy) {
+	case NET_REFERRER_UNSAFE_URL:
+		whole = 1;
+		break;
+	case NET_REFERRER_NO_REFERRER_WHEN_DOWNGRADE:
+		whole = downgrade ? -1 : 1;
+		break;
+	case NET_REFERRER_ORIGIN:
+		whole = 0;
+		break;
+	case NET_REFERRER_STRICT_ORIGIN:
+		whole = downgrade ? -1 : 0;
+		break;
+	case NET_REFERRER_ORIGIN_WHEN_CROSS_ORIGIN:
+		whole = same ? 1 : 0;
+		break;
+	case NET_REFERRER_SAME_ORIGIN:
+		whole = same ? 1 : -1;
+		break;
+	default:
+		whole = same ? 1 : downgrade ? -1 : 0;
+		break;
+	}
+
+	/* The value; a whole URL that is too long gives way to the origin. */
 	error = 0;
-	if (source_text[0] != '\0' && net_url_parse(source_text, strlen(source_text), NULL, &source) == 0 && net_http_is_web(source.scheme)) {
-		source.username[0] = '\0';
-		source.password[0] = '\0';
-		if (net_url_same_origin(&source, target))
-			error = net_url_serialize(&source, 1, out);
-		else if (strcmp(source.scheme, "https") == 0 && strcmp(target->scheme, "http") == 0)
-			error = 0;
-		else {
-			error = net_url_component(&source, NET_URL_ORIGIN, out);
-			if (error == 0)
-				error = wb_buffer_append_string(out, "/");
+	start = out->length;
+	if (whole == 1) {
+		error = net_url_serialize(&source, 1, out);
+		if (error == 0 && out->length - start > HTTP_REFERER_URL_MAX) {
+			out->length = start;
+			out->data[start] = '\0';
+			whole = 0;
 		}
+	}
+	if (error == 0 && whole == 0) {
+		error = net_url_component(&source, NET_URL_ORIGIN, out);
+		if (error == 0)
+			error = wb_buffer_append_string(out, "/");
 	}
 	net_url_release(&source);
 	return error;
+}
+
+/* Tells whether text (length bytes) is a word, ASCII case ignored. */
+static int
+http_policy_word(
+	const char *text,
+	size_t length,
+	const char *word)
+{
+	size_t index;
+	char c;
+
+	if (strlen(word) != length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		c = text[index];
+		if (c >= 'A' && c <= 'Z')
+			c = (char)(c - 'A' + 'a');
+		if (c != word[index])
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Reads a referrer policy from text (length bytes) in a form
+ * (NET_REFERRER_PARSE_*): the NET_REFERRER_* it names, or 0 when it names
+ * none (an empty or unknown value, which leaves the policy as it was).
+ */
+int
+net_referrer_policy_parse(
+	const char *text,
+	size_t length,
+	int form)
+{
+	static const char *const names[] = { "no-referrer", "no-referrer-when-downgrade", "same-origin", "origin", "strict-origin",
+	    "origin-when-cross-origin", "strict-origin-when-cross-origin", "unsafe-url", NULL };
+	static const struct {
+		const char *name;
+		int policy;
+	} legacy[] = {
+		{ "never", NET_REFERRER_NO_REFERRER },
+		{ "default", NET_REFERRER_STRICT_ORIGIN_WHEN_CROSS_ORIGIN },
+		{ "always", NET_REFERRER_UNSAFE_URL },
+		{ "origin-when-crossorigin", NET_REFERRER_ORIGIN_WHEN_CROSS_ORIGIN },
+		{ NULL, 0 }
+	};
+	const char *token;
+	const char *end;
+	size_t token_length;
+	size_t index;
+	int policy;
+
+	/* Each token (the whole text unless it is a list); the last one known wins. */
+	policy = 0;
+	for (;;) {
+		token = text;
+		token_length = length;
+		if (form == NET_REFERRER_PARSE_LIST) {
+			end = memchr(text, ',', length);
+			token_length = end == NULL ? length : (size_t)(end - text);
+			while (token_length != 0 && (*token == ' ' || *token == '\t')) {
+				token++;
+				token_length--;
+			}
+			while (token_length != 0 && (token[token_length - 1U] == ' ' || token[token_length - 1U] == '\t'))
+				token_length--;
+		}
+		for (index = 0; names[index] != NULL; index++) {
+			if (http_policy_word(token, token_length, names[index]))
+				policy = (int)index + 1;
+		}
+		for (index = 0; form == NET_REFERRER_PARSE_META && legacy[index].name != NULL; index++) {
+			if (http_policy_word(token, token_length, legacy[index].name))
+				policy = legacy[index].policy;
+		}
+
+		/* The next token of a list. */
+		if (form != NET_REFERRER_PARSE_LIST || (end = memchr(text, ',', length)) == NULL)
+			break;
+		length -= (size_t)(end - text) + 1U;
+		text = end + 1;
+	}
+	return policy;
+}
+
+/*
+ * Gives the referrer policy (a NET_REFERRER_*; 0: none) the Referrer-Policy
+ * headers of a response set: the last known token of them all, in order.
+ * headers is the response's header lines ("Name: value", LF each).
+ */
+int
+net_http_referrer_policy_header(
+	const char *headers,
+	size_t length)
+{
+	static const char name[] = "referrer-policy:";
+	const char *line;
+	const char *end;
+	const char *value;
+	size_t line_length;
+	int policy;
+	int found;
+
+	policy = 0;
+	line = headers;
+	while (line != NULL && length != 0) {
+		end = memchr(line, '\n', length);
+		line_length = end == NULL ? length : (size_t)(end - line);
+		if (line_length > sizeof(name) - 1U && http_policy_word(line, sizeof(name) - 1U, name)) {
+			value = line + sizeof(name) - 1U;
+			found = net_referrer_policy_parse(value, line_length - (sizeof(name) - 1U), NET_REFERRER_PARSE_LIST);
+			if (found != 0)
+				policy = found;
+		}
+		if (end == NULL)
+			break;
+		length -= line_length + 1U;
+		line = end + 1;
+	}
+	return policy;
 }
 
 /* Tells whether a scheme is one HTTP fetches: http or https. */

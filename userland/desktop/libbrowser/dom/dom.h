@@ -412,6 +412,8 @@ struct dom_element {
 	uint16_t ns;
 	uint16_t tag;
 	uint32_t created;
+	/* The pass of the transition events of the last layout that had a box for the element (0 for none). */
+	uint32_t transition_box_pass;
 	struct dom_attribute *attributes;
 	size_t attribute_count;
 	size_t attribute_capacity;
@@ -454,6 +456,8 @@ struct dom_element {
 	int toggle_pending;
 	/* Native submission events suppress same-form reentrancy until dispatch completes. */
 	int firing_submission_events;
+	/* A form whose entry list is being constructed submits nothing and builds no other list until it ends. */
+	int constructing_entry_list;
 	/* An image's load is watched for its load or error event once its source is first seen. */
 	int image_watched;
 	/* A connected iframe retains its child realm until synchronous removal. */
@@ -634,6 +638,15 @@ struct dom_document {
 	struct vm_string *resource_mime;
 	/* What document.referrer reads (NULL: the empty string): the Referer the document's request carried. */
 	struct vm_string *referrer;
+	/*
+	 * The referrer policy of the document's requests (a NET_REFERRER_*; 0: none given): its response's
+	 * Referrer-Policy header, then each valid <meta name=referrer> met.  meta_generation grows when a subtree
+	 * with an HTML meta element goes in or out or a meta element's attribute changes; meta_scanned is the
+	 * generation the policy was last read from the meta elements at.
+	 */
+	int referrer_policy;
+	unsigned long meta_generation;
+	unsigned long meta_scanned;
 	/* The encoding the document was decoded from (a wb_encoding; 0 is UTF-8). */
 	int character_set;
 	/* The element the URL's fragment last named (:target), or NULL. */

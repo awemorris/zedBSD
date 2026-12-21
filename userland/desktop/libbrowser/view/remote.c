@@ -295,7 +295,7 @@ static void remote_before_unload_run(struct view_remote *remote, struct vm_agent
 static void remote_unload_answer(struct view_remote *remote, uint64_t serial);
 static void remote_terminate(struct view_remote *remote, uint32_t task);
 static void remote_set_agent(struct view_remote *remote, struct vm_agent *agent);
-static int remote_navigate_self(struct view_remote *remote, const char *url, int replace);
+static int remote_navigate_self(struct view_remote *remote, const char *url, int replace, const struct bind_origin *initiator);
 static char *remote_strdup(const char *text, size_t length);
 
 /* How the windows of the view's agent reach the frames (an iframe's proxy). */
@@ -2653,7 +2653,7 @@ remote_input(
 	found = 0;
 	error = page_click_control(page, pointer.x, pointer.y, &href, &found);
 	if (error == 0 && found && href.length != 0)
-		(void)remote_navigate_self(remote, wb_buffer_string(&href), 0);
+		(void)remote_navigate_self(remote, wb_buffer_string(&href), 0, NULL);
 	wb_buffer_release(&href);
 
 	/* The link the click landed in, by the frame's own window's activation. */
@@ -2697,23 +2697,31 @@ static void
 remote_script_navigation(
 	struct view_remote *remote)
 {
+	struct bind_origin initiator;
 	char *location;
+	int foreign;
 	int replace;
+	int policy;
 
-	/* The request. */
-	location = bind_take_navigation(remote->own->window, &replace);
+	/* The request, and the window whose script asked when it was another's. */
+	foreign = bind_navigation_initiator(remote->own->window, &initiator);
+	location = bind_take_navigation(remote->own->window, &replace, &policy);
 	if (location == NULL)
 		return;
-	(void)remote_navigate_self(remote, location, replace);
+	(void)remote_navigate_self(remote, location, replace, foreign ? &initiator : NULL);
 	free(location);
 }
 
-/* Asks the frame's parent to load a URL (resolved against the frame's page) into the iframe. */
+/*
+ * Asks the frame's parent to load a URL (resolved against the frame's page) into the iframe, as initiator's navigation
+ * (NULL: the frame's page's own).
+ */
 static int
 remote_navigate_self(
 	struct view_remote *remote,
 	const char *url,
-	int replace)
+	int replace,
+	const struct bind_origin *initiator)
 {
 	struct remote_up up;
 	struct wb_buffer path;
@@ -2739,7 +2747,9 @@ remote_navigate_self(
 	bind_tape_init(&up.tape);
 	up.url = remote_strdup(wb_buffer_string(&path), path.length);
 	wb_buffer_release(&path);
-	up.origin = remote_strdup(remote->own->origin.text, strlen(remote->own->origin.text));
+	if (initiator == NULL)
+		initiator = &remote->own->origin;
+	up.origin = remote_strdup(initiator->text, strlen(initiator->text));
 	if (up.url == NULL || up.origin == NULL) {
 		free(up.url);
 		free(up.origin);

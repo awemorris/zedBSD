@@ -640,7 +640,7 @@ int page_sheets_fire_links(struct page *page);
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
-int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late);
+int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies);
 int page_add_prefetched(struct page *page, const char *location, const char *final_url, int error, int response_status, const char *mime, const char *headers, size_t headers_length, const unsigned char *bytes, size_t length);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 
@@ -728,7 +728,6 @@ int page_paint_focus(struct page *page);
 int page_is_editing(struct page *page);
 int page_edit_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_activate_control(struct page *page, struct dom_element *element, int implicit, struct wb_buffer *href, int *found, int *handled);
-int page_submit_form(struct page *page, struct dom_element *form, struct dom_element *submitter, struct wb_buffer *href, int *found);
 int page_place_caret(struct page *page, int x, int y);
 int page_caret_to_end(struct page *page);
 int page_paint_caret(struct page *page);
@@ -784,9 +783,9 @@ size_t page_net_pending(const struct net_loader *loader);
 void page_net_wait(struct net_loader *loader, int timeout);
 void page_net_process(struct net_loader *loader);
 int page_net_is_remote(const char *location);
-int page_net_fetch(struct net_loader *loader, const char *location, int kind, const char *referrer, page_request_done done, void *context, struct net_request **request);
+int page_net_fetch(struct net_loader *loader, const char *location, int kind, const char *referrer, int policy, page_request_done done, void *context, struct net_request **request);
 int page_referrer_send(struct page *page, struct bind_window *window, struct wb_buffer *text, struct net_send *send);
-int page_set_referrer(struct page *page, const char *referrer, const char *url);
+int page_set_referrer(struct page *page, const char *referrer, int policy, const char *url);
 int page_referrer_text(struct page *page, struct wb_buffer *text);
 void page_net_cancel(struct net_request *request);
 int page_net_result(const struct net_request *request, const unsigned char **bytes, size_t *length, const char **url);
@@ -913,6 +912,7 @@ struct page_svg_paint {
 	const struct css_style *style;
 };
 uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
+uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
 const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, float x, float y);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);

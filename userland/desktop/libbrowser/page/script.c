@@ -192,7 +192,9 @@ static int script_scan_stylesheet(const struct wb_buffer *rel);
 static int script_scan_media_screen(const struct wb_buffer *media);
 static int script_scan_value(const unsigned char *bytes, size_t start, size_t end, struct wb_buffer *out);
 static int script_scan_type_runs(const struct wb_buffer *type);
-static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, struct wb_vector *locations, struct wb_vector *kinds, size_t *known);
+static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, int policy, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *policies, size_t *known);
+static int script_scan_policy(const unsigned char *bytes, size_t length, size_t start, int meta, struct wb_buffer *scratch);
+static int script_scan_value_is(const struct wb_buffer *value, const char *lower);
 static int script_scan_note(size_t count, size_t known, size_t tag, int deferred, const struct wb_vector *locations, struct wb_vector *offsets, struct wb_vector *late);
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length);
@@ -294,7 +296,10 @@ page_scripts_release(
  * script writes it) is read as before; one it finds that is not used is
  * only fetched.  locations receives a copy (char *) of each, which the
  * caller frees; kinds receives what each is for (an int, NET_FETCH_STYLE
- * or NET_FETCH_SCRIPT) at the same index.
+ * or NET_FETCH_SCRIPT) at the same index, and policies the referrer policy
+ * it is fetched with (an int, a NET_REFERRER_*: its referrerpolicy
+ * attribute, or the last valid <meta name=referrer> before it; 0 for
+ * neither, which leaves the response's header).
  *
  * An async script is not fetched ahead: the parser hands it to the loader
  * when it reaches it.  A deferred script is, but only the end of the parse
@@ -311,7 +316,8 @@ page_scan_scripts(
 	struct wb_vector *locations,
 	struct wb_vector *kinds,
 	struct wb_vector *offsets,
-	struct wb_vector *late)
+	struct wb_vector *late,
+	struct wb_vector *policies)
 {
 	struct wb_buffer src;
 	struct wb_buffer type;
@@ -320,6 +326,7 @@ page_scan_scripts(
 	const char *use;
 	size_t at;
 	size_t start;
+	size_t attributes;
 	size_t tag;
 	size_t end;
 	size_t tag_at;
@@ -335,6 +342,8 @@ page_scan_scripts(
 	int deferred;
 	int runs;
 	int found;
+	int meta;
+	int policy;
 	int error;
 
 	/* The markup from its start, with no src read yet. */
@@ -345,6 +354,7 @@ page_scan_scripts(
 	use = base;
 	based = 0;
 	at = 0;
+	meta = 0;
 	error = 0;
 
 	/* Each tag or comment, up to the end of the document or the most scripts. */
@@ -365,6 +375,7 @@ page_scan_scripts(
 			tag_at = at;
 			at += 5U;
 			start = at;
+			attributes = at;
 			wb_buffer_clear(&src);
 			wb_buffer_clear(&type);
 			error = script_scan_tag(bytes, length, &at, "rel", &type, &has_type, "href", &src, &has_src);
@@ -391,12 +402,23 @@ page_scan_scripts(
 			}
 			if (error == 0 && runs) {
 				count = locations->count;
-				error = script_scan_add(use, &src, NET_FETCH_STYLE, locations, kinds, &known);
+				policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
+				error = script_scan_add(use, &src, NET_FETCH_STYLE, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				if (error == 0)
 					error = script_scan_note(count, known, tag_at, 0, locations, offsets, late);
 			}
 			if (error != 0)
 				break;
+			continue;
+		}
+
+		/* A <meta name=referrer> with a valid content sets the policy of the fetches after it. */
+		found = script_scan_starts(bytes, length, at, "<meta");
+		if (found && script_scan_tag_end(bytes, length, at + 5U)) {
+			at += 5U;
+			policy = script_scan_policy(bytes, length, at, 1, &src_unused);
+			if (policy != 0)
+				meta = policy;
 			continue;
 		}
 
@@ -438,6 +460,7 @@ page_scan_scripts(
 		tag_at = at;
 		at += 7U;
 		start = at;
+		attributes = at;
 		wb_buffer_clear(&src);
 		wb_buffer_clear(&type);
 		error = script_scan_tag(bytes, length, &at, "src", &src, &has_src, "type", &type, &has_type);
@@ -476,7 +499,8 @@ page_scan_scripts(
 		/* A script that runs from a web URL is one to fetch ahead (an empty src loads nothing). */
 		if (has_src && runs && src.length != 0) {
 			count = locations->count;
-			error = script_scan_add(use, &src, NET_FETCH_SCRIPT, locations, kinds, &known);
+			policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
+			error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 			if (error == 0)
 				error = script_scan_note(count, known, tag_at, deferred, locations, offsets, late);
 			if (error != 0)
@@ -2045,6 +2069,7 @@ script_prepare_external(
 	struct net_url parsed;
 	char *location_final;
 	int remote;
+	int policy;
 	int blank;
 	int unresolved;
 	int allowed;
@@ -2169,6 +2194,9 @@ script_prepare_external(
 		/* The document of the window the script belongs to is the request's referrer (bytes holds its URL meanwhile). */
 		memset(&send, 0, sizeof(send));
 		error = page_referrer_send(page, window, &bytes, &send);
+		policy = bind_element_referrer_policy(script);
+		if (policy != 0)
+			send.referrer_policy = policy;
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_SCRIPT, &send, script_arrived, entry, &entry->request);
 	} else {
@@ -4200,8 +4228,10 @@ script_scan_add(
 	const char *base,
 	const struct wb_buffer *src,
 	int kind,
+	int policy,
 	struct wb_vector *locations,
 	struct wb_vector *kinds,
+	struct wb_vector *policies,
 	size_t *known_at)
 {
 	struct wb_buffer location;
@@ -4258,6 +4288,11 @@ script_scan_add(
 		return error;
 	}
 	error = wb_vector_push(kinds, &kind);
+	if (error == 0) {
+		error = wb_vector_push(policies, &policy);
+		if (error != 0)
+			wb_vector_pop(kinds);
+	}
 	if (error != 0) {
 		wb_vector_pop(locations);
 		free(copy);
@@ -4266,6 +4301,63 @@ script_scan_add(
 
 	/* Succeeded: the script is one to fetch ahead. */
 	return 0;
+}
+
+/* Tells whether an attribute's value is a lower-case word, ASCII case ignored. */
+static int
+script_scan_value_is(
+	const struct wb_buffer *value,
+	const char *lower)
+{
+	const char *text;
+	size_t index;
+	char c;
+
+	text = wb_buffer_string(value);
+	if (value->length != strlen(lower))
+		return 0;
+	for (index = 0; index < value->length; index++) {
+		c = text[index];
+		if (c >= 'A' && c <= 'Z')
+			c = (char)(c - 'A' + 'a');
+		if (c != lower[index])
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Reads the referrer policy of a tag whose attributes start at start: a
+ * meta's (meta set) content when its name is "referrer", or another's
+ * referrerpolicy attribute.  0 when there is none or it is not valid.
+ */
+static int
+script_scan_policy(
+	const unsigned char *bytes,
+	size_t length,
+	size_t start,
+	int meta,
+	struct wb_buffer *scratch)
+{
+	struct wb_buffer name;
+	int has_name;
+	int has_value;
+	int policy;
+
+	/* The attributes (an unclosed tag has none). */
+	wb_buffer_init(&name);
+	wb_buffer_clear(scratch);
+	policy = 0;
+	if (meta) {
+		if (script_scan_tag(bytes, length, &start, "name", &name, &has_name, "content", scratch, &has_value) == 0 && has_name &&
+		    has_value && script_scan_value_is(&name, "referrer"))
+			policy = net_referrer_policy_parse(wb_buffer_string(scratch), scratch->length, NET_REFERRER_PARSE_META);
+	} else {
+		if (script_scan_tag(bytes, length, &start, "referrerpolicy", scratch, &has_value, "referrerpolicy", &name, &has_name) == 0 && has_value)
+			policy = net_referrer_policy_parse(wb_buffer_string(scratch), scratch->length, NET_REFERRER_PARSE_TOKEN);
+	}
+	wb_buffer_release(&name);
+	return policy;
 }
 
 /* Runs the parser-inserted deferred scripts, in document order, once parsing has ended. */

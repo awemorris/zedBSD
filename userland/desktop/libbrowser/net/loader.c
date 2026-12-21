@@ -444,6 +444,7 @@ loader_start(
 			made->headers = strdup(send->headers);
 		if (send->referrer != NULL)
 			made->referrer = strdup(send->referrer);
+		made->referrer_policy = send->referrer_policy;
 		if (send->body != NULL && send->body_length > 0) {
 			made->body = malloc(send->body_length);
 			if (made->body != NULL) {
@@ -2927,6 +2928,7 @@ loader_prepare(
 	send.method = request->method;
 	send.headers = request->headers;
 	send.referrer = request->referrer;
+	send.referrer_policy = request->referrer_policy;
 	send.body = NULL;
 	if (request->has_body) {
 		send.body = (const unsigned char *)"";

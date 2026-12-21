@@ -71,7 +71,7 @@
         native.viewTransition(0);
         native.viewTransitionActive(0, []);
       }
-      if (wasPending) setTimeout(function () { callUpdate(t); }, 0);
+      if (wasPending) SET_TIMEOUT(function () { callUpdate(t); }, 0);
       t._ready.reject(reason);
       then.call(t._done.promise, function () { t._finished.resolve(undefined); }, function (e) { t._finished.reject(e); });
       if (!wasPending && !t._updated) callUpdate(t);
@@ -95,14 +95,14 @@
         return;
       }
       t._ready.resolve(undefined);
-      requestAnimationFrame(function () {
+      REQUEST_ANIMATION_FRAME(function () {
         // The transition ends when its animations have; one a script paused does not end.
         var tick = function () {
           if (t._phase === 'done') return;
-          if (typeof g.__vtPaused === 'function' && g.__vtPaused()) { setTimeout(tick, 100); return; }
+          if (typeof g.__vtPaused === 'function' && g.__vtPaused()) { SET_TIMEOUT(tick, 100); return; }
           finish(t);
         };
-        setTimeout(tick, Math.max(native.viewTransitionDuration(), typeof g.__vtAnimations === 'function' ? g.__vtAnimations() : 0));
+        SET_TIMEOUT(tick, Math.max(native.viewTransitionDuration(), typeof g.__vtAnimations === 'function' ? g.__vtAnimations() : 0));
       });
     }
     g.Document.prototype.startViewTransition = function startViewTransition(callbackOptions) {
@@ -132,23 +132,23 @@
       native.frameHold(1);
       then.call(t._done.promise, function () { native.frameHold(0); }, function () { native.frameHold(0); });
       // The next rendering opportunity: the old state is captured, then the callback runs and the new state is made.
-      requestAnimationFrame(function () {
+      REQUEST_ANIMATION_FRAME(function () {
         if (t._phase === 'done') return;
         if (!native.viewTransition(1)) {
           skip(t, new DOMException('Skipped view transition due to an invalid state.', 'InvalidStateError'));
           return;
         }
-        setTimeout(function () {
+        SET_TIMEOUT(function () {
           if (t._phase === 'done') return;
           // The new state is made before the page's own frame callbacks (the update callback's) run: this one is asked for first.
           var fired = false, waiting = false;
-          requestAnimationFrame(function () {
+          REQUEST_ANIMATION_FRAME(function () {
             fired = true;
             if (t._phase === 'done') return;
             if (t._updateDone === 1) activate(t); else waiting = true;
           });
           callUpdate(t);
-          then.call(t._done.promise, function () { if (fired && waiting) requestAnimationFrame(function () { activate(t); }); }, function (e) { skip(t, e); });
+          then.call(t._done.promise, function () { if (fired && waiting) REQUEST_ANIMATION_FRAME(function () { activate(t); }); }, function (e) { skip(t, e); });
         }, 0);
       });
       return t;

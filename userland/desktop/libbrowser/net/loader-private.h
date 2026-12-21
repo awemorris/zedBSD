@@ -254,6 +254,7 @@ struct net_request {
 	char *method;
 	char *headers;
 	char *referrer;
+	int referrer_policy;
 	unsigned char *body;
 	size_t body_length;
 	int has_body;
