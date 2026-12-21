@@ -102,6 +102,8 @@ static int prelude_incumbent_token(struct vm_realm *realm, vm_value this_value, 
 static int prelude_incumbent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_call_as(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_callback_natives(struct vm_realm *realm, struct vm_object *natives);
+static int prelude_navigation_judge(struct vm_realm *realm, struct bind_window *window, vm_value kind, const char *place, int *result);
+static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1870,6 +1872,127 @@ prelude_frame_find(
 	return status;
 }
 
+/*
+ * windowNavigate(w, url, replace): navigates the window w (one of this agent that this window's restricted views show)
+ * to url, read against this window's document's URL, as the window whose script asked does through w's location: its
+ * href set, its replace(), or the window's location set.  Gives -1 for a url that is no URL, the refusal
+ * (BIND_NAVIGATION_REFUSED_*) when that window may not navigate w, else 0: w is asked to load the place as a
+ * navigation its own script did not start, so that nothing of w runs and its navigate event does not fire.  A
+ * javascript: URL, and a local file for a page that is not one, navigate nowhere.
+ */
+static int
+prelude_window_navigate(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *target;
+	struct bind_window *source;
+	struct wb_buffer text;
+	struct wb_buffer base;
+	struct wb_buffer href;
+	struct wb_buffer origin;
+	struct wb_buffer url;
+	struct net_url base_url;
+	struct net_url place;
+	const char *saved_origin;
+	const char *saved_url;
+	unsigned saved_sandbox;
+	int saved_activation;
+	int saved_activated;
+	int saved_relation;
+	int relation;
+	int refusal;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_int32(0);
+	window = bind_window_of(realm);
+	target = prelude_view_target(realm, args, count, &status);
+	if (status != 0)
+		return status;
+	if (window == NULL || window->detached || window->document == NULL || target == NULL || target->detached)
+		return 0;
+
+	/* The place, read against this window's document's URL. */
+	wb_buffer_init(&text);
+	wb_buffer_init(&base);
+	wb_buffer_init(&href);
+	wb_buffer_init(&origin);
+	wb_buffer_init(&url);
+	memset(&base_url, 0, sizeof(base_url));
+	memset(&place, 0, sizeof(place));
+	status = prelude_utf8_argument(args, count, 1, &text, &present);
+	if (status == 0 && !present)
+		status = EINVAL;
+	if (status == 0)
+		status = bind_document_url(window->document, 1, &base);
+	if (status == 0)
+		status = net_url_parse(wb_buffer_string(&base), base.length, NULL, &base_url);
+	if (status == 0)
+		status = net_url_parse(wb_buffer_string(&text), text.length, &base_url, &place);
+	if (status == 0)
+		status = net_url_serialize(&place, 0, &href);
+	if (status == EINVAL) {
+		*result = vm_value_int32(-1);
+		status = 0;
+		goto done;
+	}
+	if (status != 0)
+		goto done;
+	if (strncmp(wb_buffer_string(&href), "javascript:", 11) == 0 ||
+	    (strncmp(wb_buffer_string(&href), "file:", 5) == 0 && strncmp(wb_buffer_string(&base), "file:", 5) != 0))
+		goto done;
+
+	/* Judged as the target's own navigation entry judges the window whose script asked (no script runs meanwhile). */
+	source = bind_window_incumbent(realm);
+	status = prelude_navigator_relation(realm, source, target, &relation);
+	if (status == 0)
+		status = prelude_navigator_identity(source, &origin, &url);
+	if (status != 0)
+		goto done;
+	saved_sandbox = target->navigator_sandbox;
+	saved_activation = target->navigator_activation;
+	saved_activated = target->navigator_activated;
+	saved_relation = target->navigator_relation;
+	saved_origin = target->navigator_origin;
+	saved_url = target->navigator_url;
+	target->navigator_sandbox = source->sandbox;
+	target->navigator_activation = source->navigation_activation;
+	target->navigator_activated = source->activated || source->navigation_activation;
+	target->navigator_relation = relation;
+	target->navigator_origin = wb_buffer_string(&origin);
+	target->navigator_url = wb_buffer_string(&url);
+	target->navigation_depth++;
+	refusal = 0;
+	status = prelude_navigation_judge(realm, target, VM_VALUE_UNDEFINED, wb_buffer_string(&href), &refusal);
+	target->navigation_depth--;
+	target->navigator_sandbox = saved_sandbox;
+	target->navigator_activation = saved_activation;
+	target->navigator_activated = saved_activated;
+	target->navigator_relation = saved_relation;
+	target->navigator_origin = saved_origin;
+	target->navigator_url = saved_url;
+	if (status == 0 && refusal != 0)
+		*result = vm_value_int32(refusal);
+	else if (status == 0)
+		status = bind_window_request_navigation(target, bind_window_origin(source), wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)));
+
+done:
+	net_url_release(&place);
+	net_url_release(&base_url);
+	wb_buffer_release(&text);
+	wb_buffer_release(&base);
+	wb_buffer_release(&href);
+	wb_buffer_release(&origin);
+	wb_buffer_release(&url);
+	return status;
+}
+
 /* setWindowWrapper(function): the function that makes this window's restricted view of another window. */
 static int
 prelude_set_window_wrapper(
@@ -2188,12 +2311,35 @@ bind_navigation_refusal(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
+	struct wb_buffer place;
+	int present;
+	int refusal;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	wb_buffer_init(&place);
+	status = prelude_utf8_argument(args, count, 1, &place, &present);
+	if (status == 0)
+		status = prelude_navigation_judge(realm, bind_window_of(realm), js_argument(args, count, 0), present ? wb_buffer_string(&place) : NULL, &refusal);
+	wb_buffer_release(&place);
+	if (status == 0)
+		*result = vm_value_int32(refusal);
+	return status;
+}
+
+/* What navigationRefusal tells, for the window navigated (or whose proxy of kind is) and the place (NULL: no string). */
+static int
+prelude_navigation_judge(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	vm_value kind,
+	const char *place,
+	int *result)
+{
 	struct wb_buffer origin;
 	struct wb_buffer url;
 	struct wb_buffer target;
 	unsigned sandbox;
-	vm_value kind;
 	int relation;
 	int activation;
 	int activated;
@@ -2202,9 +2348,6 @@ bind_navigation_refusal(
 	int refusal;
 	int status;
 
-	UNUSED_PARAMETER(this_value);
-	window = bind_window_of(realm);
-	kind = js_argument(args, count, 0);
 
 	/* Called outside a navigation entry: no other window's script asked, so the window's own sandbox applies to itself. */
 	sandbox = window->navigator_sandbox;
@@ -2263,25 +2406,21 @@ bind_navigation_refusal(
 	if (refusal == 0 && top == 1 && sandbox == 0U && !activated) {
 		wb_buffer_init(&origin);
 		wb_buffer_init(&url);
-		wb_buffer_init(&target);
 		status = 0;
 		if (window->navigation_depth == 0U)
 			status = prelude_navigator_identity(window, &origin, &url);
-		if (status == 0)
-			status = prelude_utf8_argument(args, count, 1, &target, &present);
 		if (status == 0) {
 			if (window->navigation_depth == 0U)
-				status = prelude_framebusting(realm, window, kind, present ? wb_buffer_string(&target) : NULL, &origin, &url, &refusal);
+				status = prelude_framebusting(realm, window, kind, place, &origin, &url, &refusal);
 			else
-				status = prelude_framebusting(realm, window, kind, present ? wb_buffer_string(&target) : NULL, NULL, NULL, &refusal);
+				status = prelude_framebusting(realm, window, kind, place, NULL, NULL, &refusal);
 		}
 		wb_buffer_release(&origin);
 		wb_buffer_release(&url);
-		wb_buffer_release(&target);
 		if (status != 0)
 			return status;
 	}
-	*result = vm_value_int32(refusal);
+	*result = refusal;
 	return 0;
 }
 
@@ -4889,6 +5028,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "frameFind", 3, prelude_frame_find, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameFind", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "windowNavigate", 3, prelude_window_navigate, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "windowNavigate", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setWindowWrapper", 1, prelude_set_window_wrapper, NULL, &function);
 	if (status == 0)
