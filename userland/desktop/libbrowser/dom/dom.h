@@ -751,6 +751,9 @@ struct dom_document {
 	 */
 	unsigned (*change_scope)(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 	void *change_scope_context;
+	/* While a child's removal is recorded: the child, and the node that followed it (NULL for the last), which tell its place. */
+	struct dom_node *removing;
+	struct dom_node *removing_next;
 	/* Told of a node that was taken out of the document's tree (with everything below it), so the style engine drops what it kept for it; NULL: nobody. */
 	void (*change_removed)(void *context, struct dom_node *node);
 	int (*attribute_styled)(void *context, const struct vm_string *name);

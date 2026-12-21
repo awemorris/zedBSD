@@ -6637,15 +6637,16 @@ cascade_change_scope(
 }
 
 /*
- * Marks for a new style what a child that came into an element can change by
- * selectors that count siblings or join them, when nothing counts from the
- * end by a number: the element siblings after the child's place (and what
- * is below them), whose places from the start and preceding siblings
- * changed; the nearest element before it (:last-child, :only-child) and the
- * nearest one of its type (:last-of-type, :only-of-type), with their
- * following siblings when selectors join siblings; and the element itself,
- * with its following siblings, when it may have been empty.  1 says the
- * child's place is not known (nothing is marked).
+ * Marks for a new style what a child that came into an element or went out
+ * of it can change by selectors that count siblings or join them, when
+ * nothing counts from the end by a number: the element siblings after the
+ * child's place (and what is below them), whose places from the start and
+ * preceding siblings changed; the nearest element before it (:last-child,
+ * :only-child) and the nearest one of its type (:last-of-type,
+ * :only-of-type), with their following siblings when selectors join
+ * siblings; and the element itself, with its following siblings, when it
+ * may have been empty or be empty now.  1 says the child's place is not
+ * known (nothing is marked).
  */
 static int
 cascade_children_mark(
@@ -6654,18 +6655,32 @@ cascade_children_mark(
 	unsigned features)
 {
 	const struct dom_character_data *text;
+	struct dom_document *document;
 	struct dom_node *node;
+	struct dom_node *next;
+	struct dom_node *previous;
 	struct dom_node *before;
 	struct dom_node *same;
 	unsigned siblings;
 	int empty;
 
-	/* Only a child that is now the element's own has a known place. */
-	if (child == NULL || child->parent != &element->node)
+	/* The child's place: where it is now, or, while its removal is recorded, where it was. */
+	if (child == NULL)
 		return 1;
+	document = element->node.document;
+	if (child->parent == &element->node) {
+		next = child->next;
+		previous = child->previous;
+	} else if (child->parent == NULL && document->removing == child &&
+	    (document->removing_next == NULL || document->removing_next->parent == &element->node)) {
+		next = document->removing_next;
+		previous = next != NULL ? next->previous : element->node.last_child;
+	} else {
+		return 1;
+	}
 	siblings = (features & CASCADE_FEATURE_SIBLING) != 0U ? DOM_CHANGED_STYLE_SIBLINGS : 0U;
 
-	/* The element was empty when no other child is an element or text with data (:empty). */
+	/* The element was empty, or is now, when no other child is an element or text with data (:empty). */
 	empty = 1;
 	for (node = element->node.first_child; node != NULL && empty; node = node->next) {
 		text = (const struct dom_character_data *)node;
@@ -6680,7 +6695,7 @@ cascade_children_mark(
 		return 0;
 
 	/* The first element after the place, with every sibling after it. */
-	for (node = child->next; node != NULL && node->type != DOM_ELEMENT; node = node->next)
+	for (node = next; node != NULL && node->type != DOM_ELEMENT; node = node->next)
 		;
 	if (node != NULL)
 		dom_changes_mark_style(node, DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS);
@@ -6690,7 +6705,7 @@ cascade_children_mark(
 		return 0;
 	before = NULL;
 	same = NULL;
-	for (node = child->previous; node != NULL && same == NULL; node = node->previous) {
+	for (node = previous; node != NULL && same == NULL; node = node->previous) {
 		if (node->type != DOM_ELEMENT)
 			continue;
 		if (before == NULL)

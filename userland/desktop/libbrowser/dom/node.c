@@ -430,6 +430,7 @@ dom_remove(
 	struct dom_node *child)
 {
 	struct dom_node *parent;
+	struct dom_node *next;
 
 	/* A detached node stays as it is. */
 	parent = child->parent;
@@ -452,6 +453,7 @@ dom_remove(
 		child->document->removed(child->document, child);
 
 	/* Joins its neighbours, or moves the parent's ends past it. */
+	next = child->next;
 	if (child->previous != NULL) {
 		child->previous->next = child->next;
 	} else {
@@ -477,8 +479,12 @@ dom_remove(
 	/* Repair old and new option owners after the complete removed subtree is detached. */
 	dom_select_tree_changed(child);
 
-	/* The tree changed: the document's style and layout are out of date. */
+	/* The tree changed: the document's style and layout are out of date (the child's place told while it is recorded). */
+	parent->document->removing = child;
+	parent->document->removing_next = next;
 	dom_note_change(parent, DOM_CHANGE_CHILDREN, child, NULL);
+	parent->document->removing = NULL;
+	parent->document->removing_next = NULL;
 
 	/* The slots the node leaves or holds are assigned again. */
 	dom_slots_removed(parent, child);
