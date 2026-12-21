@@ -276,7 +276,9 @@ static int list_vt_inline_left_out(const struct list_walk *walk, const struct la
 static void list_vt_image(struct list_walk *walk, const struct layout_box *box);
 static int list_vt_paint(struct list_walk *walk, const struct layout_box *capture);
 static void list_background_image(struct list_walk *walk, const struct layout_box *box, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box);
-static void list_background_layer(struct list_walk *walk, const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box);
+static void list_background_layer(struct list_walk *walk, const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box, uint32_t tint);
+static int list_mask_solid(const struct layout_box *box);
+static void list_mask(struct list_walk *walk, const struct layout_box *box);
 static const struct img_bitmap *list_gradient(struct list_walk *walk, const struct css_gradient *gradient, layout_unit width, layout_unit height);
 static void list_background_size(const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, int gradient, const struct list_area *area, layout_unit *width, layout_unit *height);
 static layout_unit list_background_length(const struct css_length *length, layout_unit whole);
@@ -738,8 +740,11 @@ paint_dump(
 
 		/* An image: its rectangle and its image's size. */
 		if (item->kind == PAINT_IMAGE) {
-			wb_buffer_printf(out, "image %.2f %.2f %.2f %.2f %dx%d\n", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
+			wb_buffer_printf(out, "image %.2f %.2f %.2f %.2f %dx%d", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
 			    (double)layout_to_px(item->width), (double)layout_to_px(item->height), item->image->width, item->image->height);
+			if (item->tint)
+				wb_buffer_printf(out, " mask #%08x", (unsigned)item->color);
+			wb_buffer_printf(out, "\n");
 			continue;
 		}
 
@@ -1668,6 +1673,11 @@ list_box_own(
 	if (box->style->background_more != NULL) {
 		css_background_layer(box->style, css_background_layer_count(box->style) - 1, &last_layer);
 		color_clip = last_layer.clip;
+	}
+	/* A box painted by its background color alone, under a mask, paints the mask's shape in that color. */
+	if (own && box != walk->canvas_box && list_mask_solid(box)) {
+		list_mask(walk, box);
+		return;
 	}
 	if (own && box != walk->canvas_box && (box->style->background_color >> 24) != 0) {
 		if (rounded) {
@@ -4064,6 +4074,83 @@ list_box_background(
 }
 
 /*
+ * Tells whether a box with a mask is painted by its background color alone (no background image, border, shadow,
+ * content or children that paint): its mask is then its color's shape (list_mask).  Other masked boxes are painted
+ * as if they had none.
+ */
+static int
+list_mask_solid(
+	const struct layout_box *box)
+{
+	const struct layout_box *child;
+	size_t index;
+	int side;
+
+	/* A box without a mask, or one that draws itself. */
+	if (box->style->mask_image == NULL && box->style->mask_gradient == NULL)
+		return 0;
+	if (box->control != DOM_CONTROL_NONE || box->replaced || box->vt_old != NULL || box->vt_new != NULL)
+		return 0;
+
+	/* Only the color: no background image, shadow, border or marker. */
+	if (layout_box_has_background(box) || box->style->shadow_count != 0 || box->marker_length != 0)
+		return 0;
+	for (side = 0; side < 4; side++) {
+		if (box->border[side] > 0 && (box->style->border_color[side] >> 24) != 0)
+			return 0;
+	}
+
+	/* No child paints: none, or text that is only white space. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->kind != LAYOUT_TEXT)
+			return 0;
+		for (index = 0; index < child->text_length; index++) {
+			if (child->text[index] != ' ' && child->text[index] != '\t' && child->text[index] != '\n' && child->text[index] != '\r')
+				return 0;
+		}
+	}
+	return 1;
+}
+
+/*
+ * Paints a box's background color through its mask: the mask's first layer is sized, placed and repeated in the
+ * border box as a background layer is, and each tile covers the color by its texels' alpha.  A mask image that is
+ * not there (loading, or failed) paints nothing.
+ */
+static void
+list_mask(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	struct css_background_layer layer;
+	struct list_area area;
+
+	/* A transparent color paints nothing. */
+	if ((box->style->background_color >> 24) == 0)
+		return;
+	if (box->style->mask_gradient == NULL && box->mask == NULL)
+		return;
+
+	/* The mask's layer, with the border box as its area. */
+	memset(&layer, 0, sizeof(layer));
+	layer.image = box->style->mask_image;
+	layer.density = box->style->mask_density;
+	layer.gradient = box->style->mask_gradient;
+	layer.repeat = box->style->mask_repeat;
+	layer.attachment = CSS_BACKGROUND_SCROLL;
+	layer.position[0] = box->style->mask_position[0];
+	layer.position[1] = box->style->mask_position[1];
+	layer.size_keyword = box->style->mask_size_keyword;
+	layer.size[0] = box->style->mask_size[0];
+	layer.size[1] = box->style->mask_size[1];
+	area.x = box->x;
+	area.y = box->y;
+	area.width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	area.height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	list_background_layer(walk, box, &layer, box->style->mask_gradient != NULL ? NULL : box->mask, &area, &area, NULL, box->style->background_color);
+}
+
+/*
  * Paints the canvas's background image (the root's, or the body's): placed
  * in the root's padding box and painted over the whole canvas.
  */
@@ -4125,7 +4212,7 @@ list_background_image(
 			if (box->background_layers != NULL)
 				image = box->background_layers[index];
 		}
-		list_background_layer(walk, box, &layer, image, area, painting, clip_box);
+		list_background_layer(walk, box, &layer, image, area, painting, clip_box, 0);
 	}
 }
 
@@ -4143,9 +4230,11 @@ list_background_layer(
 	const struct img_bitmap *image,
 	const struct list_area *area,
 	const struct list_area *painting,
-	const struct layout_box *clip_box)
+	const struct layout_box *clip_box,
+	uint32_t tint)
 {
 	struct img_bitmap gradient_size;
+	struct paint_item *item;
 	struct list_area fixed;
 	struct list_area clipped;
 	const struct list_area *positioning;
@@ -4158,6 +4247,7 @@ list_background_layer(
 	layout_unit x;
 	layout_unit y;
 	size_t tiles;
+	size_t at;
 	int repeat_x;
 	int repeat_y;
 	int gradient;
@@ -4245,7 +4335,13 @@ list_background_layer(
 	tiles = 0;
 	for (y = start_y; y < end_y && tiles < LIST_TILES_MAX; y += tile_height) {
 		for (x = start_x; x < end_x && tiles < LIST_TILES_MAX; x += tile_width) {
+			at = walk->list->items.count;
 			list_image_item(walk, NULL, image, x, y, tile_width, tile_height);
+			if (tint != 0 && walk->list->items.count > at) {
+				item = wb_vector_at(&walk->list->items, at);
+				item->tint = 1;
+				item->color = tint;
+			}
 			tiles++;
 		}
 	}

@@ -2691,8 +2691,12 @@ gpu_stage_image(
 	instance.atlas[0] = (float)atlas_x;
 	instance.atlas[1] = (float)atlas_y;
 	instance.atlas[2] = GPU_KIND_IMAGE;
-	/* The image's alpha scales its texels'. */
+	/* The image's alpha scales its texels'; a mask's texels cover the item's color. */
 	instance.color[3] = (float)(item->color >> 24) / 255.0f;
+	if (item->tint) {
+		gpu_color(item->color, instance.color);
+		instance.atlas[3] = 1.0f;
+	}
 	gpu_round(&instance, clip);
 
 	/* Adds it. */

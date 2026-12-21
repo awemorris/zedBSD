@@ -110,7 +110,10 @@ enum values_shorthand {
 	SHORT_TRANSLATE,
 	SHORT_ROTATE,
 	SHORT_SCALE,
-	SHORT_TRANSITION
+	SHORT_TRANSITION,
+	SHORT_MASK,
+	SHORT_MASK_POSITION,
+	SHORT_MASK_SIZE
 };
 
 /*
@@ -415,6 +418,16 @@ static const struct values_name values_names[] = {
 	{ "background", SHORT_BACKGROUND },
 	{ "background-position", SHORT_BACKGROUND_POSITION },
 	{ "background-size", SHORT_BACKGROUND_SIZE },
+	{ "mask-image", CSS_PROP_MASK_IMAGE },
+	{ "-webkit-mask-image", CSS_PROP_MASK_IMAGE },
+	{ "mask-repeat", CSS_PROP_MASK_REPEAT },
+	{ "-webkit-mask-repeat", CSS_PROP_MASK_REPEAT },
+	{ "mask-position", SHORT_MASK_POSITION },
+	{ "-webkit-mask-position", SHORT_MASK_POSITION },
+	{ "mask-size", SHORT_MASK_SIZE },
+	{ "-webkit-mask-size", SHORT_MASK_SIZE },
+	{ "mask", SHORT_MASK },
+	{ "-webkit-mask", SHORT_MASK },
 	{ "font", SHORT_FONT },
 	{ "text-decoration", SHORT_TEXT_DECORATION },
 	{ "list-style", SHORT_LIST_STYLE },
@@ -1031,6 +1044,26 @@ static const struct values_keyword values_attachment[] = {
 	{ NULL, 0 }
 };
 
+/* The words of the mask shorthand that are not kept: its boxes, compositing operators and modes. */
+static const struct values_keyword values_mask_words[] = {
+	{ "border-box", 0 },
+	{ "padding-box", 0 },
+	{ "content-box", 0 },
+	{ "margin-box", 0 },
+	{ "fill-box", 0 },
+	{ "stroke-box", 0 },
+	{ "view-box", 0 },
+	{ "no-clip", 0 },
+	{ "add", 0 },
+	{ "subtract", 0 },
+	{ "intersect", 0 },
+	{ "exclude", 0 },
+	{ "alpha", 0 },
+	{ "luminance", 0 },
+	{ "match-source", 0 },
+	{ NULL, 0 }
+};
+
 /* The keywords of background-position, as percentages of the room. */
 static const struct values_keyword values_position_keywords[] = {
 	{ "left", 0 },
@@ -1295,6 +1328,7 @@ static int values_hsl_function(const struct css_token *tokens, size_t count, uin
 static void values_wide_keyword(int property, const struct css_value *value, struct css_declaration *out, size_t *made);
 static int values_background(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_layer(struct css_parse *parse, const struct css_token *tokens, size_t count, int last, struct values_bg_layer *layer);
+static int values_layer_of(struct css_parse *parse, const struct css_token *tokens, size_t count, int last, int mask, struct values_bg_layer *layer);
 static int values_background_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_list_next(const struct css_token *tokens, size_t count, size_t *next, size_t *start, size_t *length);
 static int values_background_pairs(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
@@ -1336,6 +1370,8 @@ static int values_object_position(struct css_parse *parse, const struct css_toke
 static int values_size_parts(const struct css_token *const *parts, size_t count, struct css_value *width, struct css_value *height);
 static int values_background_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_size(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_mask_pair(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
+static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_takes_length(int property);
 static int values_flex(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_unitless_function(const struct css_token *tokens, size_t count);
@@ -1600,6 +1636,11 @@ css_parse_property(
 		return values_background_position(parse, tokens, count, out, out_count);
 	case SHORT_BACKGROUND_SIZE:
 		return values_background_size(parse, tokens, count, out, out_count);
+	case SHORT_MASK:
+		return values_mask(parse, tokens, count, out, out_count);
+	case SHORT_MASK_POSITION:
+	case SHORT_MASK_SIZE:
+		return values_mask_pair(parse, tokens, count, property == SHORT_MASK_SIZE, out, out_count);
 	case SHORT_TEXT_DECORATION:
 		return values_text_decoration(tokens, count, out, out_count);
 	case SHORT_LIST_STYLE:
@@ -2566,6 +2607,12 @@ values_single(
 	int is_safe;
 	int is_unsafe;
 	float flex_factor;
+
+	/* A mask longhand keeps its first layer, read in the background's grammar. */
+	if (property == CSS_PROP_MASK_IMAGE || property == CSS_PROP_MASK_REPEAT) {
+		count = values_split_at(tokens, count, CSS_TOKEN_COMMA, 0);
+		property = property == CSS_PROP_MASK_IMAGE ? CSS_PROP_BACKGROUND_IMAGE : CSS_PROP_BACKGROUND_REPEAT;
+	}
 
 	/* A logical side or size takes the grammar of a physical one. */
 	property = values_physical_grammar(property);
@@ -4498,6 +4545,22 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_WIDTH, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_HEIGHT, value);
 		return;
+	case SHORT_MASK_POSITION:
+		values_add(out, made, CSS_PROP_MASK_POSITION_X, value);
+		values_add(out, made, CSS_PROP_MASK_POSITION_Y, value);
+		return;
+	case SHORT_MASK_SIZE:
+		values_add(out, made, CSS_PROP_MASK_SIZE_WIDTH, value);
+		values_add(out, made, CSS_PROP_MASK_SIZE_HEIGHT, value);
+		return;
+	case SHORT_MASK:
+		values_add(out, made, CSS_PROP_MASK_IMAGE, value);
+		values_add(out, made, CSS_PROP_MASK_REPEAT, value);
+		values_add(out, made, CSS_PROP_MASK_POSITION_X, value);
+		values_add(out, made, CSS_PROP_MASK_POSITION_Y, value);
+		values_add(out, made, CSS_PROP_MASK_SIZE_WIDTH, value);
+		values_add(out, made, CSS_PROP_MASK_SIZE_HEIGHT, value);
+		return;
 	case SHORT_BACKGROUND:
 		values_add(out, made, CSS_PROP_BACKGROUND_COLOR, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, value);
@@ -4721,6 +4784,19 @@ values_background_layer(
 	int last,
 	struct values_bg_layer *layer)
 {
+	return values_layer_of(parse, tokens, count, last, 0, layer);
+}
+
+/* Reads one layer of the background shorthand, or of the mask shorthand (mask): no color or attachment, and its box, compositing and mode words are read and dropped. */
+static int
+values_layer_of(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	int last,
+	int mask,
+	struct values_bg_layer *layer)
+{
 	struct values_part positions[VALUES_POSITION_PARTS];
 	const struct css_token *sizes[2];
 	const struct css_token *repeats[2];
@@ -4840,8 +4916,16 @@ values_background_layer(
 			continue;
 		}
 
+		/* A mask's geometry box, compositing operator and mode are not kept. */
+		if (mask && values_keyword(values_mask_words, &tokens[index], &keyword)) {
+			index += rest;
+			continue;
+		}
+
 		/* The attachment controls whether positioning uses the box or the viewport. */
 		named = values_keyword(values_attachment, &tokens[index], &keyword);
+		if (mask)
+			named = 0;
 		if (named) {
 			if (attachment_seen)
 				return EINVAL;
@@ -4890,8 +4974,8 @@ values_background_layer(
 			continue;
 		}
 
-		/* Anything else must be the color. */
-		if (color_seen)
+		/* Anything else must be the color (a mask has none). */
+		if (color_seen || mask)
 			return EINVAL;
 		error = css_parse_color(&tokens[index], rest, &layer->color.color);
 		if (error != 0)
@@ -6551,6 +6635,54 @@ values_background_size(
 {
 	/* The two sides, for each layer. */
 	return values_background_pairs(parse, tokens, count, 1, out, made);
+}
+
+/* Parses mask-position (size is false) or mask-size (size is true) into its two longhands: the first layer's. */
+static int
+values_mask_pair(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	int size,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value first;
+	struct css_value second;
+	int error;
+
+	count = values_split_at(tokens, count, CSS_TOKEN_COMMA, 0);
+	error = values_background_pair_entry(parse, tokens, count, size, &first, &second);
+	if (error != 0)
+		return error;
+	values_add(out, made, size ? CSS_PROP_MASK_SIZE_WIDTH : CSS_PROP_MASK_POSITION_X, &first);
+	values_add(out, made, size ? CSS_PROP_MASK_SIZE_HEIGHT : CSS_PROP_MASK_POSITION_Y, &second);
+	return 0;
+}
+
+/* Parses the mask shorthand: its first layer's image, repeat, position and size, as a background layer's (its other words are dropped). */
+static int
+values_mask(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct values_bg_layer layer;
+	int error;
+
+	count = values_split_at(tokens, count, CSS_TOKEN_COMMA, 0);
+	error = values_layer_of(parse, tokens, count, 0, 1, &layer);
+	if (error != 0)
+		return error;
+	values_add(out, made, CSS_PROP_MASK_IMAGE, &layer.image);
+	values_add(out, made, CSS_PROP_MASK_REPEAT, &layer.repeat);
+	values_add(out, made, CSS_PROP_MASK_POSITION_X, &layer.x);
+	values_add(out, made, CSS_PROP_MASK_POSITION_Y, &layer.y);
+	values_add(out, made, CSS_PROP_MASK_SIZE_WIDTH, &layer.width);
+	values_add(out, made, CSS_PROP_MASK_SIZE_HEIGHT, &layer.height);
+	return 0;
 }
 
 /*

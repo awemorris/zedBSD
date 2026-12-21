@@ -2227,6 +2227,8 @@ software_image(
 			if (u > image->width - 1)
 				u = image->width - 1;
 			texel = image->pixels[(size_t)v * (size_t)image->width + (size_t)u];
+			if (item->tint)
+				texel = (item->color & 0x00ffffffU) | (texel & 0xff000000U);
 			if (fade != 255U)
 				texel = (texel & 0x00ffffffU) | ((((texel >> 24) * fade + 127U) / 255U) << 24);
 			if (clip->round_count > 0)

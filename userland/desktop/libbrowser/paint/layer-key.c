@@ -241,6 +241,7 @@ key_item(
 		hash = key_word(hash, (uint32_t)image->height);
 		hash = key_word(hash, (uint32_t)pixels);
 		hash = key_word(hash, image->layer);
+		hash = key_word(hash, (uint32_t)item->tint);
 		return hash;
 	}
 

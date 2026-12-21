@@ -475,6 +475,13 @@ enum css_property {
 	CSS_PROP_SCALE_Y,
 	CSS_PROP_SCALE_Z,
 	CSS_PROP_APPEARANCE,
+	/* The first layer of the mask: its image, repeat, position (x, y) and size (width, height), as the background's. */
+	CSS_PROP_MASK_IMAGE,
+	CSS_PROP_MASK_REPEAT,
+	CSS_PROP_MASK_POSITION_X,
+	CSS_PROP_MASK_POSITION_Y,
+	CSS_PROP_MASK_SIZE_WIDTH,
+	CSS_PROP_MASK_SIZE_HEIGHT,
 	CSS_PROP_COUNT
 };
 
