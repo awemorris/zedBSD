@@ -25,7 +25,10 @@ static void bounds_lines(const struct layout_box *box, const struct dom_node *no
 static void bounds_add(struct layout_rect *rect, int *found, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static const struct layout_box *bounds_start(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node);
 static const struct layout_box *bounds_find(const struct layout_box *box, const struct dom_node *node, int depth);
-static void bounds_line_walk(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max, size_t *count, int depth);
+static void bounds_line_walk(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, int culled, struct layout_rect *rects, size_t max, size_t *count, int depth);
+static int bounds_inline_boxed(const struct layout_box *box);
+static const struct layout_box *bounds_unit(const struct layout_box *piece, const struct dom_node *node);
+static void bounds_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 
 /*
  * Finds a node's rectangle in layout units from the document's top left.
@@ -359,9 +362,11 @@ bounds_add(
 }
 
 /*
- * Lists the rectangles an inline node takes: one for each line, the union of the fragments of the node and of
- * its descendants on that line (what getClientRects reports for an inline element).  Returns how many were
- * written to rects (at most max).
+ * Lists the rectangles an inline node takes (what getClientRects reports for an inline element).  An inline box
+ * that paints or places something of its own (bounds_inline_boxed) takes one rectangle on each line, the union of
+ * its pieces there.  Any other inline box makes no box of its own, and lists what its content makes instead: each
+ * run of a text node's pieces on a line, each forced line break, and each such boxed inline box below it on a line.
+ * Returns how many were written to rects (at most max).
  */
 size_t
 layout_node_line_rects(
@@ -373,28 +378,156 @@ layout_node_line_rects(
 {
 	const struct layout_box *start;
 	size_t count;
+	int culled;
+
+	/* Whether the node lists its content's pieces rather than its lines. */
+	culled = box != NULL && box->kind == LAYOUT_INLINE && box->node == node && !bounds_inline_boxed(box);
 
 	/* The part of the box tree that holds the node's lines, in order. */
 	count = 0;
 	start = bounds_start(tree, box, node);
 	if (start != NULL)
-		bounds_line_walk(start, node, rects, max, &count, 0);
+		bounds_line_walk(tree, start, node, culled, rects, max, &count, 0);
 
 	/* Succeeded: the rectangles of the lines. */
 	return count;
 }
 
-/* Adds the per-line rectangles of a block's lines, and of the blocks below it. */
+/*
+ * Tells whether an inline box has a box of its own on its lines: when it paints a background, a border, a shadow or
+ * an outline, has margins or padding, is positioned or painted in a layer of its own, or is the nearest inline box
+ * around an atomic piece of its line.
+ */
+static int
+bounds_inline_boxed(
+	const struct layout_box *box)
+{
+	const struct layout_box *child;
+	int side;
+
+	/* What it paints of its own. */
+	if ((box->style->background_color >> 24) != 0 || layout_box_has_background(box))
+		return 1;
+	if (box->style->outline_width > 0 || box->style->shadow_count > 0)
+		return 1;
+	for (side = 0; side < 4; side++) {
+		if (box->margin[side] != 0 || box->border[side] != 0 || box->padding[side] != 0)
+			return 1;
+	}
+
+	/* Positioned, or in a layer of its own. */
+	if (box->style->position != CSS_POSITION_STATIC || box->style->opacity < 1.0f || box->style->filter_count > 0)
+		return 1;
+
+	/* An atomic piece (a replaced box or an inline block) right inside it. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (!child->out_of_flow && !child->floating && (child->kind == LAYOUT_REPLACED || child->atomic))
+			return 1;
+	}
+
+	/* Succeeded: none, so it is culled into its content. */
+	return 0;
+}
+
+/* Finds what a piece of a culled node's line is listed as: the outermost boxed inline box around it below the node, else the piece's own box. */
+static const struct layout_box *
+bounds_unit(
+	const struct layout_box *piece,
+	const struct dom_node *node)
+{
+	const struct layout_box *up;
+	const struct layout_box *unit;
+
+	/* The boxes between the piece and the node's own. */
+	unit = piece;
+	for (up = piece->parent; up != NULL && up->kind == LAYOUT_INLINE && up->node != node; up = up->parent) {
+		if (bounds_inline_boxed(up))
+			unit = up;
+	}
+
+	/* Succeeded: the box the piece is listed with. */
+	return unit;
+}
+
+/* Finds the rectangle of the forced break that ends a line: empty, at the end of the line's pieces, as tall as the breaking box's font. */
+static void
+bounds_line_end(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	struct layout_rect *rect)
+{
+	const struct layout_fragment *fragment;
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit above;
+	layout_unit shift;
+	layout_unit end;
+	layout_unit left;
+	layout_unit top;
+	size_t item;
+	int seen;
+
+	/* Where the line's pieces end (the list marker is not one of them), on the left for a right-to-left block. */
+	left = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
+	top = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
+	end = 0;
+	seen = 0;
+	for (item = 0; item < line->fragment_count; item++) {
+		fragment = &line->fragments[item];
+		if (fragment->box == block)
+			continue;
+		if (block->style->direction == CSS_DIRECTION_RTL) {
+			if (!seen || fragment->x < end)
+				end = fragment->x;
+		} else if (!seen || fragment->x + fragment->width > end) {
+			end = fragment->x + fragment->width;
+		}
+		seen = 1;
+	}
+
+	/* The break is moved up or down with the last piece of its own inline box (none: on the baseline). */
+	shift = 0;
+	for (item = line->fragment_count; item > 0; item--) {
+		fragment = &line->fragments[item - 1U];
+		if (fragment->box != NULL && fragment->box->parent == line->break_box->parent) {
+			shift = fragment->shift;
+			break;
+		}
+	}
+
+	/* Vertical lines run down, across their line's band. */
+	if (block->vertical_inline) {
+		rect->x = left + line->y;
+		rect->y = top + line->left + end;
+		rect->width = line->height;
+		rect->height = 0;
+		return;
+	}
+
+	/* Succeeded: from the font's ascent above the baseline to its descent below. */
+	layout_strut(tree, line->break_box->style, &ascent, &descent, &above);
+	rect->x = left + line->left + end;
+	rect->y = top + line->y + line->baseline + shift - ascent;
+	rect->width = 0;
+	rect->height = ascent + descent;
+}
+
+/* Adds the rectangles of a block's lines, and of the blocks below it. */
 static void
 bounds_line_walk(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	const struct dom_node *node,
+	int culled,
 	struct layout_rect *rects,
 	size_t max,
 	size_t *count,
 	int depth)
 {
 	const struct layout_box *child;
+	const struct layout_box *unit;
+	const struct layout_box *previous;
 	const struct layout_line *line;
 	const struct layout_fragment *fragment;
 	struct layout_rect rect;
@@ -411,13 +544,14 @@ bounds_line_walk(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 
-	/* Each line of a block of lines gives the union of its fragments of the node. */
+	/* Each line of a block of lines gives the union of its fragments of the node, or of each run of one unit's. */
 	if (box->children_inline) {
 		left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
 		top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 		for (index = 0; index < box->line_count; index++) {
 			line = &box->lines[index];
 			found = 0;
+			previous = NULL;
 			memset(&rect, 0, sizeof(rect));
 			for (item = 0; item < line->fragment_count; item++) {
 				fragment = &line->fragments[item];
@@ -426,6 +560,16 @@ bounds_line_walk(
 					inside = dom_is_inclusive_ancestor(node, fragment->box->node);
 				if (!inside)
 					continue;
+
+				/* A culled node starts a rectangle where another unit's pieces start. */
+				unit = culled ? bounds_unit(fragment->box, node) : NULL;
+				if (unit != previous && found != 0) {
+					if (*count < max)
+						rects[(*count)++] = rect;
+					found = 0;
+					memset(&rect, 0, sizeof(rect));
+				}
+				previous = unit;
 				if (box->vertical_inline) {
 					x = left + line->y;
 					y = top + line->left + fragment->x;
@@ -436,14 +580,23 @@ bounds_line_walk(
 				y = top + line->y + line->baseline + fragment->shift - fragment->ascent;
 				bounds_add(&rect, &found, x, y, fragment->width, fragment->ascent + fragment->descent);
 			}
-			if (found != 0 && *count < max) {
-				rects[*count] = rect;
-				(*count)++;
+			if (found != 0 && *count < max)
+				rects[(*count)++] = rect;
+
+			/* A culled node lists the forced break of its own that ends the line. */
+			if (culled && line->break_box != NULL && line->break_box->node != NULL &&
+			    dom_is_inclusive_ancestor(node, line->break_box->node) && bounds_unit(line->break_box, node) == line->break_box &&
+			    *count < max) {
+				bounds_line_end(tree, box, line, &rect);
+				rects[(*count)++] = rect;
 			}
 		}
 	}
 
-	/* The blocks below, which may hold more lines of the node. */
-	for (child = box->first_child; child != NULL; child = child->next)
-		bounds_line_walk(child, node, rects, max, count, depth + 1);
+	/* The blocks below, which may hold more lines of the node: not an atomic piece, which is one piece of its line, nor a float or a positioned box. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->atomic || child->floating || child->out_of_flow)
+			continue;
+		bounds_line_walk(tree, child, node, culled, rects, max, count, depth + 1);
+	}
 }
