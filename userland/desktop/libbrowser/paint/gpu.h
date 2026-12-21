@@ -30,9 +30,23 @@
 /* The atlas's width and height, in texels (glyphs and images share it). */
 #define PAINT_GPU_ATLAS_SIZE	2048U
 
+/* The most groups drawn as pictures in one frame, nested or not (more are drawn flat). */
+#define PAINT_GPU_LAYERS_FRAME	32U
+
+/* The deepest nesting of groups drawn as pictures (deeper ones are drawn flat inside theirs). */
+#define PAINT_GPU_LAYER_DEPTH	8U
+
+/* The largest side of a group's picture in texels (a larger group is cut by its parent's clip). */
+#define PAINT_GPU_LAYER_EDGE	2048U
+
+/* The most bytes of group pictures kept: for a machine short of memory, and otherwise. */
+#define PAINT_GPU_LAYER_BUDGET_SMALL	((size_t)32U * 1024U * 1024U)
+#define PAINT_GPU_LAYER_BUDGET_DEFAULT	((size_t)64U * 1024U * 1024U)
+
 struct paint_gpu_slot;
 struct paint_gpu_image;
 struct paint_gpu_group;
+struct paint_gpu_layers;
 
 /*
  * The Vulkan objects of the GPU renderer.
@@ -103,6 +117,11 @@ struct paint_gpu {
 	struct wb_vector groups;
 	int full;
 
+	/* The pictures of groups, kept between frames (layer.h); NULL until the renderer is open. */
+	struct paint_gpu_layers *layers;
+	/* The number of the frame being staged, which the pictures' least-recently-used order counts in. */
+	uint64_t frame;
+
 	/* One command buffer and the fence its submission signals. */
 	VkCommandPool pool;
 	VkCommandBuffer command;
@@ -138,12 +157,13 @@ struct paint_offscreen {
 };
 
 /* The GPU renderer (vulkan.c). */
-VkResult paint_gpu_open(struct paint_gpu *gpu, VkInstance instance, VkPhysicalDevice physical, uint32_t family, VkDevice device, VkFormat format, VkImageLayout final_layout);
+VkResult paint_gpu_open(struct paint_gpu *gpu, VkInstance instance, VkPhysicalDevice physical, uint32_t family, VkDevice device, VkFormat format, VkImageLayout final_layout, size_t layer_budget);
 VkResult paint_gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, struct paint_video_state *video);
 VkResult paint_gpu_prepare_at(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 void paint_gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_list *list, VkFramebuffer framebuffer, VkExtent2D extent);
 VkResult paint_gpu_draw(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkFramebuffer framebuffer, VkExtent2D extent, VkSemaphore wait, VkSemaphore signal, struct paint_video_state *video);
 void paint_gpu_forget_glyphs(struct paint_gpu *gpu);
+void paint_gpu_frame_done(struct paint_gpu *gpu, int submitted);
 void paint_gpu_close(struct paint_gpu *gpu);
 
 /* The offscreen image (vulkan.c). */
