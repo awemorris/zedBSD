@@ -18,7 +18,9 @@
 # which the assembler turns into relocations or does not read, and without the
 # words written as data.  The texts of the encoder tests must all be accepted by
 # the assembler; a text of the table of pairs that the assembler does not know
-# (it knows only some of the instructions) is counted and left out.
+# (it knows only some of the instructions) is counted and left out.  The count
+# of those texts may not grow: it is the number the assembler refuses today, so
+# an assembler that loses an instruction fails the check.
 #
 # The last line printed is "roundtrip N" with the number of texts that went
 # round, when every one of them came back as the same bytes.
@@ -59,6 +61,9 @@ filter "$work/pairs-texts.all" > "$work/pairs-texts"
 
 failures=0
 refused=0
+
+# The most texts of the table of pairs the assembler may refuse.
+refused_limit=325
 
 # Takes each text alone: assembles it, and keeps it when the assembler accepts it.
 : > "$work/accepted"
@@ -144,6 +149,11 @@ if ! cmp -s "$work/first.sections" "$work/second.sections"; then
 	echo "FAIL: the bytes of the second assembly differ from the first"
 	diff "$work/first.sections" "$work/second.sections" | head -20
 	failures=$((failures + 1))
+fi
+
+if [ "$refused" -gt "$refused_limit" ]; then
+	echo "roundtrip: FAIL (the assembler refused $refused texts, more than the $refused_limit it refused before)"
+	exit 1
 fi
 
 if [ "$failures" -ne 0 ]; then

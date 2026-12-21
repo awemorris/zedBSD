@@ -35,7 +35,7 @@
 #include "userland/base/objdump/dis.h"
 #include "userland/base/objdump/dis-arm64.h"
 
-/* The size of the stack pointer and zero register number, which share the number 31. */
+/* The number of the stack pointer and of the zero register, which share the number 31. */
 #define A64_REG_31		31
 
 /* The values of the size class of a floating-point register: b, h, s, d and q. */
@@ -194,6 +194,9 @@ a64_decode(
  * Sorts a word into the groups of the instruction set by the bits 28 to 25 and
  * decodes it.  Returns 0, or -1 when the word is not an instruction that is
  * known.
+ *
+ * Values referenced: [ARMARM] chapter "A64 Instruction Set Encoding", the table
+ * "Top-level encodings for A64" (the op0 field, bits 28 to 25).
  */
 static int
 a64_decode_word(
@@ -232,6 +235,11 @@ a64_decode_word(
 
 /*
  * Decodes the data processing of an immediate, by the bits 25 to 23.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Immediate", the table of the
+ * encoding groups (the op0 field, bits 25 to 23) and the diagrams "PC-rel.
+ * addressing" (immlo in bits 30 to 29, immhi in bits 23 to 5, op in bit 31) and
+ * "Add/subtract (immediate, with tags)".
  */
 static int
 a64_decode_immediate(
@@ -291,6 +299,11 @@ a64_decode_immediate(
 /*
  * Decodes ADD, ADDS, SUB and SUBS of a 12-bit immediate, with the aliases MOV
  * (to and from the stack pointer), CMN and CMP.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Immediate", the diagram
+ * "Add/subtract (immediate)" (sf, op, S, sh, imm12, Rn, Rd), and the conditions
+ * of the aliases MOV (to or from SP), CMN and CMP in the instruction
+ * descriptions of ADD and SUB.
  */
 static int
 a64_decode_add_subtract_immediate(
@@ -349,6 +362,11 @@ a64_decode_add_subtract_immediate(
 /*
  * Decodes AND, ORR, EOR and ANDS of a bitmask immediate, with the aliases TST
  * and MOV.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Immediate", the diagram
+ * "Logical (immediate)" (sf, opc, N, immr, imms, Rn, Rd), the pseudocode
+ * function DecodeBitMasks, and the conditions of the aliases MOV (bitmask
+ * immediate) and TST in the instruction descriptions of ORR and ANDS.
  */
 static int
 a64_decode_logical_immediate(
@@ -399,6 +417,10 @@ a64_decode_logical_immediate(
 
 /*
  * Decodes MOVN, MOVZ and MOVK, with the alias MOV for the first two.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Immediate", the diagram "Move
+ * wide (immediate)" (sf, opc, hw, imm16, Rd), and the conditions of the alias
+ * MOV (wide immediate) in the instruction descriptions of MOVZ and MOVN.
  */
 static int
 a64_decode_move_wide(
@@ -493,6 +515,11 @@ a64_decode_move_wide(
 /*
  * Decodes SBFM, BFM and UBFM, with the aliases ASR, LSL, LSR, SXTB, SXTH, SXTW,
  * UXTB, UXTH, SBFIZ, SBFX, BFC, BFI, BFXIL, UBFIZ and UBFX.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Immediate", the diagram
+ * "Bitfield" (sf, opc, N, immr, imms, Rn, Rd), and the conditions of the aliases
+ * ASR, LSL, LSR, SXTB, SXTH, SXTW, UXTB, UXTH, SBFIZ, SBFX, BFC, BFI, BFXIL,
+ * UBFIZ and UBFX in the instruction descriptions of SBFM, BFM and UBFM.
  */
 static int
 a64_decode_bitfield(
@@ -631,6 +658,10 @@ a64_decode_bitfield(
 
 /*
  * Decodes EXTR, with the alias ROR of an immediate.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Immediate", the diagram
+ * "Extract" (sf, op21, N, o0, Rm, imms, Rn, Rd), and the alias ROR (immediate)
+ * in the instruction description of EXTR.
  */
 static int
 a64_decode_extract(
@@ -678,6 +709,13 @@ a64_decode_extract(
 
 /*
  * Decodes the branches, the exception generation and the system instructions.
+ *
+ * Values referenced: [ARMARM] "Branches, Exception Generating and System
+ * instructions", the table of the encoding groups (op0 in bits 31 to 29, op1 in
+ * bits 25 to 12, op2 in bits 4 to 0) and the diagrams "Unconditional branch
+ * (immediate)" (op, imm26), "Compare and branch (immediate)" (sf, op, imm19,
+ * Rt), "Test and branch (immediate)" (b5, op, b40, imm14, Rt) and "Conditional
+ * branch (immediate)" (imm19, o0, cond).
  */
 static int
 a64_decode_branch(
@@ -752,6 +790,9 @@ a64_decode_branch(
 /*
  * Decodes the instructions that generate an exception: SVC, HVC, SMC, BRK and
  * HLT, each with a 16-bit number.
+ *
+ * Values referenced: [ARMARM] "Branches, Exception Generating and System
+ * instructions", the diagram "Exception generation" (opc, imm16, op2, LL).
  */
 static int
 a64_decode_exception(
@@ -793,6 +834,10 @@ a64_decode_exception(
 /*
  * Decodes the system instructions: the hints, the barriers, the processor state
  * (MSR of an immediate), SYS and SYSL, and MRS and MSR of a system register.
+ *
+ * Values referenced: [ARMARM] "Branches, Exception Generating and System
+ * instructions", the diagrams "Hints", "Barriers", "PSTATE", "System
+ * instructions" and "System register move" (L, op0, op1, CRn, CRm, op2, Rt).
  */
 static int
 a64_decode_system(
@@ -835,6 +880,11 @@ a64_decode_system(
 /*
  * Decodes a hint: NOP, YIELD, WFE, WFI, SEV, SEVL and the others by their
  * names, and HINT with a number for the rest.
+ *
+ * Values referenced: [ARMARM] "Branches, Exception Generating and System
+ * instructions", the diagram "Hints" and the table of the hint numbers from CRm
+ * and op2 (NOP, YIELD, WFE, WFI, SEV, SEVL and the others), and the instruction
+ * description of HINT.
  */
 static int
 a64_decode_hint(
@@ -867,6 +917,10 @@ a64_decode_hint(
 
 /*
  * Decodes the barriers and CLREX: DSB, DMB, ISB, SB, SSBB, PSSBB and CLREX.
+ *
+ * Values referenced: [ARMARM] "Branches, Exception Generating and System
+ * instructions", the diagram "Barriers" (CRm, op2) and the instruction
+ * descriptions of DSB, DMB, ISB, SB, SSBB, PSSBB and CLREX.
  */
 static int
 a64_decode_barrier(
@@ -937,6 +991,10 @@ a64_decode_barrier(
 
 /*
  * Decodes MSR of an immediate to a field of the processor state.
+ *
+ * Values referenced: [ARMARM] "Branches, Exception Generating and System
+ * instructions", the diagram "PSTATE" (op1, CRm, op2) and the instruction
+ * description of MSR (immediate).
  */
 static int
 a64_decode_state(
@@ -970,6 +1028,10 @@ a64_decode_state(
 /*
  * Decodes MRS and MSR of a system register, which is written by its name or,
  * when the decoder has no name for it, by its five fields.
+ *
+ * Values referenced: [ARMARM] "Branches, Exception Generating and System
+ * instructions", the diagram "System register move" (L, o0, op1, CRn, CRm, op2,
+ * Rt) and the instruction descriptions of MRS and MSR (register).
  */
 static int
 a64_decode_system_register(
@@ -1029,6 +1091,10 @@ a64_decode_system_register(
 /*
  * Decodes SYS and SYSL, with the aliases IC, DC, AT and TLBI of the operations
  * that have a name.
+ *
+ * Values referenced: [ARMARM] "Branches, Exception Generating and System
+ * instructions", the diagram "System instructions" (L, op1, CRn, CRm, op2, Rt)
+ * and the instruction descriptions of SYS, SYSL, IC, DC, AT and TLBI.
  */
 static int
 a64_decode_system_operation(
@@ -1093,6 +1159,11 @@ a64_decode_system_operation(
 /*
  * Decodes the branches to a register: BR, BLR, RET, ERET and the forms that
  * authenticate the target (BRAA, BLRAA, RETAA, ERETAA and the others).
+ *
+ * Values referenced: [ARMARM] "Branches, Exception Generating and System
+ * instructions", the diagram "Unconditional branch (register)" (opc, op2, op3,
+ * Rn, op4) and the instruction descriptions of BR, BLR, RET, ERET and their
+ * pointer authentication forms.
  */
 static int
 a64_decode_branch_register(
@@ -1178,6 +1249,10 @@ a64_decode_branch_register(
 
 /*
  * Decodes the loads and stores, by the bits that tell their groups apart.
+ *
+ * Values referenced: [ARMARM] chapter "Loads and Stores", the table of the
+ * encoding groups (op0 in bits 31 to 28, op1 in bit 26, op2 in bits 24 to 23,
+ * op3 in bits 21 to 16, op4 in bits 11 to 10).
  */
 static int
 a64_decode_load_store(
@@ -1209,6 +1284,10 @@ a64_decode_load_store(
  * Decodes the exclusive and ordered loads and stores: STXR, STLXR, LDXR, LDAXR,
  * STXP, STLXP, LDXP, LDAXP, STLLR, STLR, LDLAR and LDAR, with their byte and
  * halfword forms.
+ *
+ * Values referenced: [ARMARM] "Loads and Stores", the diagram "Load/store
+ * exclusive" (size, o2, L, o1, Rs, o0, Rt2, Rn, Rt) and the instruction
+ * descriptions of the exclusive, ordered and limited-ordering loads and stores.
  */
 static int
 a64_decode_exclusive(
@@ -1275,6 +1354,10 @@ a64_decode_exclusive(
 /*
  * Decodes LDR, LDRSW and PRFM of a literal address: the register is loaded from
  * the word at an offset from the instruction.
+ *
+ * Values referenced: [ARMARM] "Loads and Stores", the diagram "Load register
+ * (literal)" (opc, V, imm19, Rt) and the instruction descriptions of LDR
+ * (literal), LDRSW (literal) and PRFM (literal).
  */
 static int
 a64_decode_literal(
@@ -1321,6 +1404,10 @@ a64_decode_literal(
 /*
  * Decodes LDP, STP, LDNP, STNP and LDPSW, in the offset, pre-index and
  * post-index modes.
+ *
+ * Values referenced: [ARMARM] "Loads and Stores", the diagrams "Load/store
+ * no-allocate pair (offset)" and "Load/store register pair" in the post-indexed,
+ * offset and pre-indexed forms (opc, V, L, imm7, Rt2, Rn, Rt).
  */
 static int
 a64_decode_pair(
@@ -1398,6 +1485,12 @@ a64_decode_pair(
  * Decodes the loads and stores of one register: LDR, STR and their byte,
  * halfword and signed forms, the unscaled forms (LDUR, STUR), the unprivileged
  * forms (LDTR, STTR), and PRFM.
+ *
+ * Values referenced: [ARMARM] "Loads and Stores", the diagrams "Load/store
+ * register" in the unscaled immediate, immediate post-indexed, unprivileged,
+ * immediate pre-indexed, register offset and unsigned immediate forms (size, V,
+ * opc, imm9 or imm12, Rn, Rt), and the instruction descriptions of the loads and
+ * stores of one register.
  */
 static int
 a64_decode_single(
@@ -1559,6 +1652,10 @@ a64_decode_single(
 /*
  * Decodes the data processing of registers, by the bits that tell the groups
  * apart.
+ *
+ * Values referenced: [ARMARM] chapter "Data Processing -- Register", the table
+ * of the encoding groups (op0 in bit 30, op1 in bit 28, op2 in bits 24 to 21,
+ * op3 in bits 15 to 10).
  */
 static int
 a64_decode_register(
@@ -1614,6 +1711,11 @@ a64_decode_register(
 /*
  * Decodes AND, BIC, ORR, ORN, EOR, EON, ANDS and BICS of a shifted register, with
  * the aliases MOV, MVN and TST.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Register", the diagram
+ * "Logical (shifted register)" (sf, opc, shift, N, Rm, imm6, Rn, Rd) and the
+ * conditions of the aliases MOV, MVN and TST in the instruction descriptions of
+ * ORR, ORN and ANDS.
  */
 static int
 a64_decode_logical_register(
@@ -1680,6 +1782,10 @@ a64_decode_logical_register(
 /*
  * Decodes ADD, ADDS, SUB and SUBS of a shifted register, with the aliases CMN,
  * CMP, NEG and NEGS.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Register", the diagram
+ * "Add/subtract (shifted register)" (sf, op, S, shift, Rm, imm6, Rn, Rd) and the
+ * aliases CMN, CMP, NEG and NEGS.
  */
 static int
 a64_decode_add_subtract_shifted(
@@ -1742,6 +1848,11 @@ a64_decode_add_subtract_shifted(
  * Decodes ADD, ADDS, SUB and SUBS of an extended register, with the aliases CMN
  * and CMP.  The extension is written LSL when it is the plain shift of the
  * register and the destination or the first source is the stack pointer.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Register", the diagram
+ * "Add/subtract (extended register)" (sf, op, S, opt, Rm, option, imm3, Rn, Rd)
+ * and the conditions of the preferred LSL extension and of the aliases CMN and
+ * CMP.
  */
 static int
 a64_decode_add_subtract_extended(
@@ -1805,6 +1916,10 @@ a64_decode_add_subtract_extended(
 
 /*
  * Decodes ADC, ADCS, SBC and SBCS, with the aliases NGC and NGCS.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Register", the diagram
+ * "Add/subtract (with carry)" (sf, op, S, Rm, Rn, Rd) and the aliases NGC and
+ * NGCS.
  */
 static int
 a64_decode_add_subtract_carry(
@@ -1847,6 +1962,10 @@ a64_decode_add_subtract_carry(
 
 /*
  * Decodes CCMN and CCMP of a register or of a 5-bit immediate.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Register", the diagrams
+ * "Conditional compare (register)" and "Conditional compare (immediate)" (sf,
+ * op, S, Rm or imm5, cond, Rn, nzcv).
  */
 static int
 a64_decode_conditional_compare(
@@ -1882,6 +2001,11 @@ a64_decode_conditional_compare(
 /*
  * Decodes CSEL, CSINC, CSINV and CSNEG, with the aliases CSET, CSETM, CINC, CINV
  * and CNEG that name the inverted condition.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Register", the diagram
+ * "Conditional select" (sf, op, S, Rm, cond, op2, Rn, Rd) and the conditions of
+ * the aliases CSET, CSETM, CINC, CINV and CNEG in the instruction descriptions
+ * of CSINC, CSINV and CSNEG.
  */
 static int
 a64_decode_conditional_select(
@@ -1962,6 +2086,10 @@ a64_decode_conditional_select(
 /*
  * Decodes the data processing with two sources: UDIV, SDIV, the shifts and
  * rotates by a register (LSL, LSR, ASR and ROR) and the CRC instructions.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Register", the diagram
+ * "Data-processing (2 source)" (sf, S, Rm, opcode, Rn, Rd) and the instruction
+ * descriptions of UDIV, SDIV, LSLV, LSRV, ASRV, RORV and the CRC32 instructions.
  */
 static int
 a64_decode_two_source(
@@ -2025,6 +2153,11 @@ a64_decode_two_source(
 /*
  * Decodes the data processing with one source: RBIT, REV16, REV32, REV, CLZ,
  * CLS and the pointer authentication instructions.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Register", the diagram
+ * "Data-processing (1 source)" (sf, S, opcode2, opcode, Rn, Rd) and the
+ * instruction descriptions of RBIT, REV16, REV32, REV, CLZ, CLS and the pointer
+ * authentication instructions.
  */
 static int
 a64_decode_one_source(
@@ -2092,6 +2225,10 @@ a64_decode_one_source(
 /*
  * Decodes the multiplies: MADD, MSUB, SMADDL, SMSUBL, SMULH, UMADDL, UMSUBL and
  * UMULH, with the aliases MUL, MNEG, SMULL, SMNEGL, UMULL and UMNEGL.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Register", the diagram
+ * "Data-processing (3 source)" (sf, op54, op31, Rm, o0, Ra, Rn, Rd) and the
+ * conditions of the aliases MUL, MNEG, SMULL, SMNEGL, UMULL and UMNEGL.
  */
 static int
 a64_decode_three_source(
@@ -2181,6 +2318,10 @@ a64_decode_three_source(
 /*
  * Decodes the scalar floating-point instructions.  The vector instructions of
  * the same group are not known.
+ *
+ * Values referenced: [ARMARM] chapter "Data Processing -- Scalar Floating-Point
+ * and Advanced SIMD", the table of the encoding groups (op0 in bits 31 to 28,
+ * op1 in bits 24 to 23, op2 in bits 22 to 19, op3 in bits 18 to 10).
  */
 static int
 a64_decode_floating_point(
@@ -2236,6 +2377,10 @@ a64_decode_floating_point(
  * Decodes the conversions between floating point and integer: SCVTF, UCVTF,
  * FMOV between a general and a floating-point register, and FCVTNS, FCVTNU,
  * FCVTAS, FCVTAU, FCVTPS, FCVTPU, FCVTMS, FCVTMU, FCVTZS and FCVTZU.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Scalar Floating-Point and
+ * Advanced SIMD", the diagram "Conversion between floating-point and integer"
+ * (sf, S, ptype, rmode, opcode, Rn, Rd).
  */
 static int
 a64_decode_fp_conversion(
@@ -2330,6 +2475,11 @@ a64_decode_fp_conversion(
 /*
  * Decodes the conversions between floating point and fixed point: SCVTF, UCVTF,
  * FCVTZS and FCVTZU with the number of fraction bits.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Scalar Floating-Point and
+ * Advanced SIMD", the diagram "Conversion between floating-point and
+ * fixed-point" (sf, S, ptype, rmode, opcode, scale, Rn, Rd), where the number of
+ * fraction bits is 64 - scale.
  */
 static int
 a64_decode_fp_fixed_point(
@@ -2381,6 +2531,10 @@ a64_decode_fp_fixed_point(
 /*
  * Decodes the floating-point operations with one source: FMOV, FABS, FNEG, FSQRT,
  * the FRINT instructions and FCVT between precisions.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Scalar Floating-Point and
+ * Advanced SIMD", the diagram "Floating-point data-processing (1 source)" (M, S,
+ * ptype, opcode, Rn, Rd).
  */
 static int
 a64_decode_fp_one_source(
@@ -2428,6 +2582,10 @@ a64_decode_fp_one_source(
 
 /*
  * Decodes FCMP and FCMPE of two registers or of a register and zero.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Scalar Floating-Point and
+ * Advanced SIMD", the diagram "Floating-point compare" (M, S, ptype, Rm, op, Rn,
+ * opcode2).
  */
 static int
 a64_decode_fp_compare(
@@ -2471,6 +2629,10 @@ a64_decode_fp_compare(
 /*
  * Decodes FMOV of an 8-bit floating-point immediate.  The value is
  * (-1)^s * (16 + f) / 16 * 2^e, with e from -3 to 4.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Scalar Floating-Point and
+ * Advanced SIMD", the diagram "Floating-point immediate" (M, S, ptype, imm8,
+ * imm5, Rd) and the pseudocode function VFPExpandImm.
  */
 static int
 a64_decode_fp_immediate(
@@ -2573,6 +2735,10 @@ a64_decode_fp_immediate(
 
 /*
  * Decodes FCCMP and FCCMPE.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Scalar Floating-Point and
+ * Advanced SIMD", the diagram "Floating-point conditional compare" (M, S, ptype,
+ * Rm, cond, Rn, op, nzcv).
  */
 static int
 a64_decode_fp_conditional_compare(
@@ -2603,6 +2769,10 @@ a64_decode_fp_conditional_compare(
 /*
  * Decodes the floating-point operations with two sources: FMUL, FDIV, FADD,
  * FSUB, FMAX, FMIN, FMAXNM, FMINNM and FNMUL.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Scalar Floating-Point and
+ * Advanced SIMD", the diagram "Floating-point data-processing (2 source)" (M, S,
+ * ptype, Rm, opcode, Rn, Rd).
  */
 static int
 a64_decode_fp_two_source(
@@ -2638,6 +2808,10 @@ a64_decode_fp_two_source(
 
 /*
  * Decodes FCSEL.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Scalar Floating-Point and
+ * Advanced SIMD", the diagram "Floating-point conditional select" (M, S, ptype,
+ * Rm, cond, Rn, Rd).
  */
 static int
 a64_decode_fp_conditional_select(
@@ -2669,6 +2843,10 @@ a64_decode_fp_conditional_select(
 
 /*
  * Decodes FMADD, FMSUB, FNMADD and FNMSUB.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Scalar Floating-Point and
+ * Advanced SIMD", the diagram "Floating-point data-processing (3 source)" (M, S,
+ * ptype, o1, Rm, o0, Ra, Rn, Rd).
  */
 static int
 a64_decode_fp_three_source(
@@ -2740,6 +2918,9 @@ a64_sign_extend(
  * rotated right by immr inside an element of the size the N bit and the
  * complement of imms give, and repeated to fill the register.  Returns 0, or -1
  * for the fields that are not a bitmask.
+ *
+ * Values referenced: [ARMARM] the pseudocode function DecodeBitMasks (immN,
+ * imms, immr), with R = immr AND levels.
  */
 static int
 a64_bitmask(
@@ -2810,6 +2991,10 @@ a64_bitmask(
 /*
  * Tells whether a value is made by one MOVZ or by one MOVN: only one 16-bit part
  * of it is not zero, or only one is not all ones.
+ *
+ * Values referenced: [ARMARM] the conditions of the alias MOV (wide immediate)
+ * in the instruction descriptions of MOVZ and MOVN, and of the alias MOV
+ * (bitmask immediate) in the one of ORR (immediate).
  */
 static int
 a64_wide_move_representable(
@@ -2851,6 +3036,10 @@ a64_wide_move_representable(
 /*
  * Returns the size class of the floating-point type field (0 single, 1 double, 3
  * half), or -1 for the type that is not allocated.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Scalar Floating-Point and
+ * Advanced SIMD", the ptype field of the floating-point diagrams (00 single, 01
+ * double, 11 half).
  */
 static int
 a64_fp_type_size(
@@ -2872,6 +3061,10 @@ a64_fp_type_size(
  * Writes a memory operand: the base register in brackets and the offset, with
  * the write-back mark of the pre-index form.  An offset of 0 is left out unless
  * show_zero says otherwise.
+ *
+ * Values referenced: [ARMARM] "Loads and Stores", the assembler symbols of the
+ * addressing modes of the load and store instructions (the offset, pre-indexed
+ * and post-indexed forms).
  */
 static void
 a64_memory_operand(
@@ -2897,6 +3090,10 @@ a64_memory_operand(
 /*
  * Writes the extension of a register inside a memory operand or after the
  * second source of ADD: a comma, the name and the amount.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Register" and "Loads and
+ * Stores", the option field (UXTB, UXTH, UXTW, LSL or UXTX, SXTB, SXTH, SXTW,
+ * SXTX) of the extended register forms.
  */
 static void
 a64_extended_register_operand(
@@ -2916,6 +3113,9 @@ a64_extended_register_operand(
 /*
  * Writes the shift of a shifted register: nothing for LSL by 0, otherwise a
  * comma, the shift and its amount.
+ *
+ * Values referenced: [ARMARM] "Data Processing -- Register", the shift field of
+ * the shifted register forms (LSL, LSR, ASR, ROR).
  */
 static void
 a64_shift_operand(
@@ -2936,6 +3136,10 @@ a64_shift_operand(
 /*
  * Writes the prefetch operation of PRFM: the name made of the type, the target
  * cache level and the policy, or the number when a field is not allocated.
+ *
+ * Values referenced: [ARMARM] the instruction description of PRFM, the table of
+ * the prefetch operation (type in bits 4 to 3, target in bits 2 to 1, policy in
+ * bit 0).
  */
 static void
 a64_prefetch_operand(

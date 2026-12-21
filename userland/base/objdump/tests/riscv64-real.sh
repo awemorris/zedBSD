@@ -24,8 +24,10 @@
 # The cut-off sections end in the middle of an instruction: one byte of a
 # compressed instruction, three bytes of a 32-bit instruction (each of which starts another 32-bit one), a return followed
 # by one byte that starts a longer instruction, and a compressed nop followed by
-# one byte.  The bytes that do not make a whole instruction must be written as
-# data, one byte at a time.
+# one byte, and three bytes of a 32-bit instruction whose second and third bytes
+# would be a compressed instruction if they were read from an odd address.  The
+# bytes that do not make a whole instruction must be written as data, one byte at
+# a time.
 #
 # The last line printed is "real N" with the number of objects listed.
 #
@@ -126,6 +128,8 @@ cat > "$work/cut.s" <<'EOS'
 .byte 0x67, 0x80, 0x00, 0x00, 0x7f
 .section .cut4, "ax"
 .byte 0x01, 0x00, 0x13
+.section .cut5, "ax"
+.byte 0x13, 0x14, 0x15
 EOS
 if ! "$as" --target=riscv64 -o "$work/cut.o" "$work/cut.s" > "$work/cut.log" 2>&1; then
 	cat "$work/cut.log"
@@ -134,7 +138,7 @@ if ! "$as" --target=riscv64 -o "$work/cut.o" "$work/cut.s" > "$work/cut.log" 2>&
 fi
 
 "$objdump" -d "$work/cut.o" | awk -F'\t' '/^    [0-9a-f]+:\t/ && $3 != "" { print $3 }' > "$work/cut.text"
-printf '.byte 0x01\n.byte 0x13\n.byte 0x03\n.byte 0x03\nret\n.byte 0x7f\nnop\n.byte 0x13\n' > "$work/cut.expected"
+printf '.byte 0x01\n.byte 0x13\n.byte 0x03\n.byte 0x03\nret\n.byte 0x7f\nnop\n.byte 0x13\n.byte 0x13\n.byte 0x14\n.byte 0x15\n' > "$work/cut.expected"
 if ! cmp -s "$work/cut.text" "$work/cut.expected"; then
 	echo "FAIL: the cut-off sections are not written as data"
 	diff "$work/cut.expected" "$work/cut.text"

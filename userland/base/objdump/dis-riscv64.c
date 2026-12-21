@@ -130,7 +130,15 @@ const struct objdump_disassembler objdump_disassembler_riscv64 = {
  * instruction (unless bits 4:2 are 111, which starts an instruction of 48 bits
  * or more), anything else is a compressed instruction of 16 bits.  An
  * instruction needs all of its bytes; with fewer the answer is a refusal, so
- * that the caller writes the first byte as data.
+ * that the caller writes the first byte as data.  An instruction starts on a
+ * multiple of 2, so a byte at an odd address is refused as well: it is the
+ * rest of an instruction that was cut off.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "Introduction", the section
+ * "Instruction Length Encoding" (bits 1:0 not 11 for 16 bits, bits 4:2 not 111
+ * for 32 bits, bits 5:0 = 011111 for 48 bits, bits 6:0 = 0111111 for 64 bits),
+ * and chapter "RV32I Base Integer Instruction Set", the requirement that
+ * instructions are aligned to 2 bytes.
  */
 static int
 rv_decode(
@@ -156,6 +164,12 @@ rv_decode(
 
 	/* Refuses the end of the bytes. */
 	if (length < 1) {
+		*consumed = 1;
+		return -1;
+	}
+
+	/* Refuses an address that is not a multiple of 2, where no instruction starts. */
+	if ((address & 1U) != 0) {
 		*consumed = 1;
 		return -1;
 	}
@@ -230,6 +244,9 @@ rv_decode(
  * Finds a 32-bit word in the table of instructions and writes it.  Returns 0,
  * or -1 when the word is not an instruction that is known.  The flag says that
  * the word is the expansion of a compressed instruction.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RV32/64G Instruction Set
+ * Listings", the table of the opcode map (the fixed bits of every instruction).
  */
 static int
 rv_decode_word(
@@ -273,6 +290,12 @@ rv_decode_word(
 /*
  * Writes the name and the operands of an instruction by the format of its
  * row.  Returns 0, or -1 when a field holds a reserved value.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RV32I Base Integer Instruction
+ * Set", the section "Base Instruction Formats" (R, I, S, B, U and J types), the
+ * section "Immediate Encoding Variants", and the chapters "RV64I Base Integer
+ * Instruction Set", "M", "A", "F", "D" and "Zicsr" for the operand order of each
+ * instruction.
  */
 static int
 rv_decode_operands(
@@ -485,6 +508,10 @@ rv_decode_operands(
 /*
  * Writes the rounding mode of a floating-point instruction when it is not the
  * default of the row.  Returns 0, or -1 for a reserved mode.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "F" Standard Extension, the
+ * section "Floating-Point Control and Status Register", the table "Rounding mode
+ * encoding" (rm field, bits 14:12).
  */
 static int
 rv_decode_rounding(
@@ -524,6 +551,11 @@ rv_decode_rounding(
  * be 0 (the other fence, fence.tso, has a row of its own) and neither set may
  * be empty (an empty successor set is the pause hint, which has a row of its
  * own).  A fence of every set is written without operands.  Returns 0, or -1.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RV32I Base Integer Instruction
+ * Set", the section "Memory Ordering Instructions" (fm in bits 31:28, pred in
+ * bits 27:24 and succ in bits 23:20, the bits i, o, r and w from the high bit to
+ * the low one) and the encoding of FENCE.TSO and of the pause hint.
  */
 static int
 rv_decode_fence(
@@ -574,6 +606,11 @@ rv_decode_fence(
  * Writes the operands of sfence.vma: none when both registers are x0, the
  * address register alone when the address space register is x0, both
  * otherwise.
+ *
+ * Values referenced: Volume II (Privileged Architecture) of the RISC-V
+ * Instruction Set Manual, chapter "Supervisor-Level ISA", the section
+ * "Supervisor Memory-Management Fence Instruction" (rs1 the address, rs2 the
+ * address space).
  */
 static void
 rv_decode_sfence(
@@ -603,6 +640,10 @@ rv_decode_sfence(
 /*
  * Adds the ordering suffix of an atomic instruction to its name: .aq, .rl or
  * .aqrl, from the bits 26 and 25.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "A" Standard Extension for Atomic
+ * Instructions, the section "Atomic Memory Operations" (aq in bit 26, rl in bit
+ * 25).
  */
 static void
 rv_decode_atomic(
@@ -629,6 +670,9 @@ rv_decode_atomic(
  * special values that have one.  Returns 1 when it was written, and 0 when the
  * instruction has no short spelling for these operands (the caller writes it
  * in full).
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RISC-V Assembly Programmer's
+ * Handbook", the table of pseudoinstructions.
  */
 static int
 rv_decode_alias(
@@ -688,6 +732,9 @@ rv_decode_alias(
 /*
  * The short spellings of the register-immediate instructions: nop, li and mv
  * (addi), not (xori with -1), seqz (sltiu with 1) and sext.w (addiw with 0).
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RISC-V Assembly Programmer's
+ * Handbook", the table of pseudoinstructions (NOP, LI, MV, NOT, SEQZ, SEXT.W).
  */
 static int
 rv_alias_immediate(
@@ -767,6 +814,9 @@ rv_alias_immediate(
 /*
  * The short spellings of the register-register instructions: mv (add from a
  * compressed move), neg (sub from x0) and snez (sltu against x0).
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RISC-V Assembly Programmer's
+ * Handbook", the table of pseudoinstructions (MV, NEG, SNEZ).
  */
 static int
 rv_alias_register(
@@ -815,6 +865,10 @@ rv_alias_register(
 /*
  * The short spellings of the conditional branches that compare with x0:
  * beqz, bnez, bltz, bgtz, bgez and blez.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RISC-V Assembly Programmer's
+ * Handbook", the table of pseudoinstructions (BEQZ, BNEZ, BLEZ, BGEZ, BLTZ,
+ * BGTZ).
  */
 static int
 rv_alias_branch(
@@ -873,6 +927,9 @@ rv_alias_branch(
 /*
  * The short spellings of the jumps: j (jal with x0), jal and jalr without the
  * register ra, jr and ret.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RISC-V Assembly Programmer's
+ * Handbook", the table of pseudoinstructions (J, JAL, JR, JALR, RET).
  */
 static int
 rv_alias_jump(
@@ -932,6 +989,10 @@ rv_alias_jump(
 /*
  * The short spellings of the sign injections of one register with itself:
  * fmv, fneg and fabs, with the .s or .d of the instruction's name.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RISC-V Assembly Programmer's
+ * Handbook", the table of pseudoinstructions (FMV.S, FNEG.S, FABS.S and the
+ * double-precision ones).
  */
 static int
 rv_alias_float(
@@ -978,6 +1039,10 @@ rv_alias_float(
  * The short spellings of the control and status register instructions that
  * discard their result or read without writing: csrr, csrw, csrs, csrc, csrwi,
  * csrsi and csrci.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "Zicsr", Control and Status
+ * Register Instructions, the table of the pseudoinstructions (CSRR, CSRW, CSRS,
+ * CSRC, CSRWI, CSRSI, CSRCI).
  */
 static int
 rv_alias_csr(
@@ -1045,6 +1110,10 @@ rv_alias_csr(
 /*
  * Expands a compressed instruction into the 32-bit instruction it stands for.
  * Returns 0, or -1 when the parcel is reserved or illegal.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "C" Standard Extension for
+ * Compressed Instructions, the section "Compressed 16-bit RVC Instruction
+ * Formats" (the quadrant is bits 1:0, the funct3 is bits 15:13).
  */
 static int
 rv_expand_compressed(
@@ -1076,6 +1145,12 @@ rv_expand_compressed(
  * Expands the compressed instructions of the quadrant 0: the loads and stores
  * through a register of x8 to x15 and the addition of an immediate to the stack
  * pointer.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "C" Standard Extension for
+ * Compressed Instructions, the section "Load and Store Instructions" and
+ * "Integer Computational Instructions" (C.ADDI4SPN, C.FLD, C.LW, C.LD, C.FSD,
+ * C.SW, C.SD), and the table of the register number encoding of the 3-bit fields
+ * (x8 to x15).
  */
 static int
 rv_expand_quadrant0(
@@ -1096,7 +1171,10 @@ rv_expand_quadrant0(
 
 	/* c.addi4spn: addi rd, sp, nzuimm, where the immediate is in bits 12:5 as nzuimm[5:4|9:6|2|3]. */
 	if (funct3 == 0) {
-		immediate = (rv_field(half, 12, 11) << 4) | (rv_field(half, 10, 7) << 6) | (rv_field(half, 6, 6) << 2) | (rv_field(half, 5, 5) << 3);
+		immediate = rv_field(half, 12, 11) << 4;
+		immediate |= rv_field(half, 10, 7) << 6;
+		immediate |= rv_field(half, 6, 6) << 2;
+		immediate |= rv_field(half, 5, 5) << 3;
 
 		/* A zero immediate is reserved, which makes the all-zero parcel illegal. */
 		if (immediate == 0)
@@ -1111,10 +1189,14 @@ rv_expand_quadrant0(
 		return -1;
 
 	/* The word-sized instructions have the offset bits 5:3 | 2 | 6, the doubleword and double ones 5:3 | 7:6. */
-	if (funct3 == 2 || funct3 == 6)
-		offset = (rv_field(half, 12, 10) << 3) | (rv_field(half, 6, 6) << 2) | (rv_field(half, 5, 5) << 6);
-	else
-		offset = (rv_field(half, 12, 10) << 3) | (rv_field(half, 6, 5) << 6);
+	if (funct3 == 2 || funct3 == 6) {
+		offset = rv_field(half, 12, 10) << 3;
+		offset |= rv_field(half, 6, 6) << 2;
+		offset |= rv_field(half, 5, 5) << 6;
+	} else {
+		offset = rv_field(half, 12, 10) << 3;
+		offset |= rv_field(half, 6, 5) << 6;
+	}
 
 	/* c.fld, c.lw and c.ld load; c.fsd, c.sw and c.sd store from rs2 of the field 4:2. */
 	if (funct3 == 1)
@@ -1138,6 +1220,11 @@ rv_expand_quadrant0(
  * Expands the compressed instructions of the quadrant 1: the additions of
  * immediates, the loads of constants, the arithmetic of x8 to x15, the jump
  * and the branches against zero.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "C" Standard Extension for
+ * Compressed Instructions, the sections "Integer Computational Instructions" and
+ * "Control Transfer Instructions" (C.NOP, C.ADDI, C.ADDIW, C.LI, C.ADDI16SP,
+ * C.LUI, C.J, C.BEQZ, C.BNEZ), and the instruction listing of quadrant 1.
  */
 static int
 rv_expand_quadrant1(
@@ -1180,7 +1267,12 @@ rv_expand_quadrant1(
 	/* c.addi16sp (rd 2) and c.lui: the immediate is nzimm[9|4|6|8:7|5] or nzimm[17|16:12], and 0 is reserved. */
 	if (funct3 == 3) {
 		if (rd == RV_REG_SP) {
-			offset = rv_sign_extend((uint64_t)((rv_field(half, 12, 12) << 9) | (rv_field(half, 6, 6) << 4) | (rv_field(half, 5, 5) << 6) | (rv_field(half, 4, 3) << 7) | (rv_field(half, 2, 2) << 5)), 10);
+			offset = rv_field(half, 12, 12) << 9;
+			offset |= rv_field(half, 6, 6) << 4;
+			offset |= rv_field(half, 5, 5) << 6;
+			offset |= rv_field(half, 4, 3) << 7;
+			offset |= rv_field(half, 2, 2) << 5;
+			offset = rv_sign_extend((uint64_t)offset, 10);
 			if (offset == 0)
 				return -1;
 
@@ -1201,14 +1293,27 @@ rv_expand_quadrant1(
 
 	/* c.j: jal x0, offset, where the offset is imm[11|4|9:8|10|6|7|3:1|5] of bits 12:2. */
 	if (funct3 == 5) {
-		offset = rv_sign_extend((uint64_t)((rv_field(half, 12, 12) << 11) | (rv_field(half, 11, 11) << 4) | (rv_field(half, 10, 9) << 8) | (rv_field(half, 8, 8) << 10) | (rv_field(half, 7, 7) << 6) | (rv_field(half, 6, 6) << 7) | (rv_field(half, 5, 3) << 1) | (rv_field(half, 2, 2) << 5)), 12);
+		offset = rv_field(half, 12, 12) << 11;
+		offset |= rv_field(half, 11, 11) << 4;
+		offset |= rv_field(half, 10, 9) << 8;
+		offset |= rv_field(half, 8, 8) << 10;
+		offset |= rv_field(half, 7, 7) << 6;
+		offset |= rv_field(half, 6, 6) << 7;
+		offset |= rv_field(half, 5, 3) << 1;
+		offset |= rv_field(half, 2, 2) << 5;
+		offset = rv_sign_extend((uint64_t)offset, 12);
 		*word = rv_encode_j(0, offset);
 		return 0;
 	}
 
 	/* c.beqz and c.bnez: the offset is offset[8|4:3] of bits 12:10 and offset[7:6|2:1|5] of bits 6:2. */
 	rs1 = rv_field(half, 9, 7) + 8;
-	offset = rv_sign_extend((uint64_t)((rv_field(half, 12, 12) << 8) | (rv_field(half, 11, 10) << 3) | (rv_field(half, 6, 5) << 6) | (rv_field(half, 4, 3) << 1) | (rv_field(half, 2, 2) << 5)), 9);
+	offset = rv_field(half, 12, 12) << 8;
+	offset |= rv_field(half, 11, 10) << 3;
+	offset |= rv_field(half, 6, 5) << 6;
+	offset |= rv_field(half, 4, 3) << 1;
+	offset |= rv_field(half, 2, 2) << 5;
+	offset = rv_sign_extend((uint64_t)offset, 9);
 	if (funct3 == 6)
 		*word = rv_encode_b(0, rs1, 0, offset);
 	else
@@ -1222,6 +1327,11 @@ rv_expand_quadrant1(
  * Expands the arithmetic group of the quadrant 1 (funct3 100): c.srli, c.srai,
  * c.andi, and the register operations c.sub, c.xor, c.or, c.and, c.subw and
  * c.addw, all on the registers x8 to x15.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "C" Standard Extension for
+ * Compressed Instructions, the section "Integer Computational Instructions"
+ * (C.SRLI, C.SRAI, C.ANDI, C.SUB, C.XOR, C.OR, C.AND, C.SUBW, C.ADDW), and the
+ * instruction listing of quadrant 1 (funct3 100).
  */
 static int
 rv_expand_arithmetic(
@@ -1291,6 +1401,12 @@ rv_expand_arithmetic(
  * Expands the compressed instructions of the quadrant 2: the shift, the loads
  * and stores relative to the stack pointer, the jumps through a register, the
  * move and the addition.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "C" Standard Extension for
+ * Compressed Instructions, the sections "Load and Store Instructions", "Control
+ * Transfer Instructions" and "Integer Computational Instructions" (C.SLLI,
+ * C.LWSP, C.LDSP, C.FLDSP, C.JR, C.MV, C.EBREAK, C.JALR, C.ADD, C.SWSP, C.SDSP,
+ * C.FSDSP), and the instruction listing of quadrant 2.
  */
 static int
 rv_expand_quadrant2(
@@ -1318,7 +1434,9 @@ rv_expand_quadrant2(
 		if (rd == 0)
 			return -1;
 
-		offset = (rv_field(half, 12, 12) << 5) | (rv_field(half, 6, 4) << 2) | (rv_field(half, 3, 2) << 6);
+		offset = rv_field(half, 12, 12) << 5;
+		offset |= rv_field(half, 6, 4) << 2;
+		offset |= rv_field(half, 3, 2) << 6;
 		*word = rv_encode_i(RV_OP_LOAD, 2, rd, RV_REG_SP, (int64_t)offset);
 		return 0;
 	}
@@ -1328,7 +1446,9 @@ rv_expand_quadrant2(
 		if (funct3 == 3 && rd == 0)
 			return -1;
 
-		offset = (rv_field(half, 12, 12) << 5) | (rv_field(half, 6, 5) << 3) | (rv_field(half, 4, 2) << 6);
+		offset = rv_field(half, 12, 12) << 5;
+		offset |= rv_field(half, 6, 5) << 3;
+		offset |= rv_field(half, 4, 2) << 6;
 		if (funct3 == 1)
 			*word = rv_encode_i(RV_OP_LOAD_FP, 3, rd, RV_REG_SP, (int64_t)offset);
 		else
@@ -1391,6 +1511,9 @@ rv_expand_quadrant2(
 
 /*
  * Builds an R-format word: funct7, rs2, rs1, funct3, rd and opcode.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RV32I Base Integer Instruction
+ * Set", the section "Base Instruction Formats" (R type).
  */
 static uint32_t
 rv_encode_r(
@@ -1406,6 +1529,9 @@ rv_encode_r(
 
 /*
  * Builds an I-format word: the 12-bit immediate in bits 31:20.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RV32I Base Integer Instruction
+ * Set", the section "Base Instruction Formats" (I type).
  */
 static uint32_t
 rv_encode_i(
@@ -1421,6 +1547,10 @@ rv_encode_i(
 /*
  * Builds an S-format word: the immediate bits 11:5 in bits 31:25 and 4:0 in
  * bits 11:7.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RV32I Base Integer Instruction
+ * Set", the sections "Base Instruction Formats" and "Immediate Encoding
+ * Variants" (S type).
  */
 static uint32_t
 rv_encode_s(
@@ -1440,6 +1570,10 @@ rv_encode_s(
 /*
  * Builds a branch word: the offset bits 12, 10:5, 4:1 and 11 in bits 31,
  * 30:25, 11:8 and 7.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RV32I Base Integer Instruction
+ * Set", the sections "Base Instruction Formats" and "Immediate Encoding
+ * Variants" (B type).
  */
 static uint32_t
 rv_encode_b(
@@ -1458,6 +1592,10 @@ rv_encode_b(
 /*
  * Builds a jal word: the offset bits 20, 10:1, 11 and 19:12 in bits 31, 30:21,
  * 20 and 19:12.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RV32I Base Integer Instruction
+ * Set", the sections "Base Instruction Formats" and "Immediate Encoding
+ * Variants" (J type).
  */
 static uint32_t
 rv_encode_j(
@@ -1473,6 +1611,9 @@ rv_encode_j(
 
 /*
  * Builds a U-format word: a 20-bit immediate in bits 31:12.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RV32I Base Integer Instruction
+ * Set", the section "Base Instruction Formats" (U type).
  */
 static uint32_t
 rv_encode_u(
@@ -1520,6 +1661,9 @@ rv_sign_extend(
 
 /*
  * The immediate of the I format: bits 31:20, signed.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RV32I Base Integer Instruction
+ * Set", the section "Immediate Encoding Variants" (I-immediate).
  */
 static int64_t
 rv_immediate_i(
@@ -1530,6 +1674,9 @@ rv_immediate_i(
 
 /*
  * The immediate of the S format: bits 31:25 and 11:7, signed.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RV32I Base Integer Instruction
+ * Set", the section "Immediate Encoding Variants" (S-immediate).
  */
 static int64_t
 rv_immediate_s(
@@ -1540,6 +1687,9 @@ rv_immediate_s(
 
 /*
  * The offset of a branch: bits 31, 7, 30:25 and 11:8 as imm[12|11|10:5|4:1], signed, always even.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RV32I Base Integer Instruction
+ * Set", the section "Immediate Encoding Variants" (B-immediate).
  */
 static int64_t
 rv_immediate_b(
@@ -1547,13 +1697,19 @@ rv_immediate_b(
 {
 	uint64_t value;
 
-	value = ((uint64_t)rv_field(word, 31, 31) << 12) | ((uint64_t)rv_field(word, 7, 7) << 11) | ((uint64_t)rv_field(word, 30, 25) << 5) | ((uint64_t)rv_field(word, 11, 8) << 1);
+	value = (uint64_t)rv_field(word, 31, 31) << 12;
+	value |= (uint64_t)rv_field(word, 7, 7) << 11;
+	value |= (uint64_t)rv_field(word, 30, 25) << 5;
+	value |= (uint64_t)rv_field(word, 11, 8) << 1;
 
 	return rv_sign_extend(value, 13);
 }
 
 /*
  * The offset of jal: bits 31, 19:12, 20 and 30:21 as imm[20|10:1|11|19:12], signed, always even.
+ *
+ * Values referenced: [RVISA] Volume I, chapter "RV32I Base Integer Instruction
+ * Set", the section "Immediate Encoding Variants" (J-immediate).
  */
 static int64_t
 rv_immediate_j(
@@ -1561,13 +1717,20 @@ rv_immediate_j(
 {
 	uint64_t value;
 
-	value = ((uint64_t)rv_field(word, 31, 31) << 20) | ((uint64_t)rv_field(word, 19, 12) << 12) | ((uint64_t)rv_field(word, 20, 20) << 11) | ((uint64_t)rv_field(word, 30, 21) << 1);
+	value = (uint64_t)rv_field(word, 31, 31) << 20;
+	value |= (uint64_t)rv_field(word, 19, 12) << 12;
+	value |= (uint64_t)rv_field(word, 20, 20) << 11;
+	value |= (uint64_t)rv_field(word, 30, 21) << 1;
 
 	return rv_sign_extend(value, 21);
 }
 
 /*
  * Returns the name of a control and status register, or NULL when it has none.
+ *
+ * Values referenced: Volume II (Privileged Architecture) of the RISC-V
+ * Instruction Set Manual, the tables of the control and status register address
+ * map; the table of names is in dis-riscv64-tables.c.
  */
 static const char *
 rv_csr_name(

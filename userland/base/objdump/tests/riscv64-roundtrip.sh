@@ -63,6 +63,9 @@ filter "$work/pairs-texts.all" > "$work/pairs-texts"
 failures=0
 refused=0
 
+# The most texts of the table of pairs the assembler may refuse.
+refused_limit=107
+
 # Takes each text alone: assembles it, and keeps it when the assembler accepts it.
 : > "$work/accepted"
 while IFS= read -r text; do
@@ -147,6 +150,11 @@ if ! cmp -s "$work/first.sections" "$work/second.sections"; then
 	echo "FAIL: the bytes of the second assembly differ from the first"
 	diff "$work/first.sections" "$work/second.sections" | head -20
 	failures=$((failures + 1))
+fi
+
+if [ "$refused" -gt "$refused_limit" ]; then
+	echo "roundtrip: FAIL (the assembler refused $refused texts, more than the $refused_limit it refused before)"
+	exit 1
 fi
 
 if [ "$failures" -ne 0 ]; then
