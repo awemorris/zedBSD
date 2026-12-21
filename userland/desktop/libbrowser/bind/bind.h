@@ -84,6 +84,7 @@ enum bind_location_part_index {
 struct css_canvas_font;
 struct css_engine;
 struct css_style;
+struct html_parser;
 struct text_system;
 
 /* Where the web faces a font names for a text are (fonts_load): all in or none named, some on their way, some not asked for, some failed. */
@@ -708,8 +709,16 @@ struct bind_host {
 	int (*pointer_capture)(void *context, struct dom_element *element, int32_t id, int op, int *answer);
 	/* Inserts into the active parser; ENOTSUP when no insertion point exists. */
 	int (*document_write)(void *context, const uint16_t *units, size_t length);
-	/* Opens the document's stream: 0 when the active parser is running a script (open then does nothing), ENOTSUP otherwise (may be NULL). */
-	int (*document_open)(void *context);
+	/*
+	 * Opens the document's stream: 0 with *replace 0 when the active parser is running a script (open then does nothing),
+	 * 0 with *replace 1 when there is no active parser (a script-created parser replaces the document), ENOTSUP while the
+	 * document's own parse goes on outside its scripts (may be NULL: ENOTSUP).
+	 */
+	int (*document_open)(void *context, int *replace);
+	/* Sets up a script-created parser of the document (its script and image hooks); NULL: it runs inline scripts only. */
+	int (*document_stream_start)(void *context, struct html_parser *parser);
+	/* Runs what follows the end of a script-created parser's input (DOMContentLoaded, the window's load); NULL: none. */
+	int (*document_stream_end)(void *context);
 	/* A media element's state and what a script asks of it (BIND_MEDIA_*); fills state. */
 	int (*media)(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 	/* Appends a media element's time ranges (BIND_MEDIA_BUFFERED, _SEEKABLE or _PLAYED) as pairs of doubles, start and end. */

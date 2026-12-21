@@ -27,6 +27,7 @@ static int document_writeln(struct vm_realm *realm, vm_value this_value, const v
 static int document_write_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result, int newline);
 static int document_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_close(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static void document_erase_listeners(struct bind_window *window);
 static int document_stream_open(struct bind_window *window);
 static int document_stream_finish(struct bind_window *window);
 static int document_stream_script(void *context, struct dom_element *script);
@@ -593,8 +594,8 @@ document_write_text(
 		return status;
 	}
 
-	/* Existing primary Page writes remain owned by the Page's active source parser. */
-	if (!window->owned) {
+	/* Existing primary Page writes remain owned by the Page's active source parser, unless a script opened its stream. */
+	if (!window->owned && window->document_parser == NULL) {
 		status = ENOTSUP;
 		if (window->host.document_write != NULL)
 			status = window->host.document_write(window->host.context, text.data, text.length);
@@ -898,6 +899,7 @@ document_open(
 	struct dom_document *document;
 	struct bind_window *window;
 	struct vm_cell *owner;
+	int replace;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -918,34 +920,39 @@ document_open(
 		return 0;
 	}
 
-	/* A primary Page's script run by its parser opens nothing and gets the document back. */
+	/* A script the document's script-created parser runs opens nothing and gets the document back. */
+	if (count < 3U && window != NULL && !window->detached && window->document_parser_depth != 0) {
+		*result = this_value;
+		return 0;
+	}
+
+	/* A primary Page's script run by its parser opens nothing; with no active parser, a script-created one replaces the document. */
+	replace = window != NULL && window->owned;
 	if (count < 3U && window != NULL && !window->owned && !window->detached) {
 		status = ENOTSUP;
 		if (window->host.document_open != NULL)
-			status = window->host.document_open(window->host.context);
-		if (status == 0) {
+			status = window->host.document_open(window->host.context, &replace);
+		if (status == 0 && !replace) {
 			*result = this_value;
 			return 0;
 		}
-		if (status != ENOTSUP)
+		if (status != 0 && status != ENOTSUP)
 			return status;
+		if (status != 0)
+			replace = 0;
 	}
 
-	/* Primary replacement and the separate Window.open overload have no child stream here. */
+	/* A primary Page's parse under way and the separate Window.open overload have no stream here. */
 	if (count >= 3U ||
 	    window == NULL ||
-	    !window->owned ||
+	    !replace ||
 	    window->detached) {
 		status = bind_throw_dom(realm, "NotSupportedError", "This Document has no managed HTML replacement stream.");
 		return status;
 	}
 
-	/* Parser script execution ignores open without discarding the current insertion point. */
+	/* Replacement allocations and mutation records retain the actual owner. */
 	*result = this_value;
-	if (window->document_parser_depth != 0)
-		return 0;
-
-	/* Replacement allocations and mutation records retain the actual child owner. */
 	owner = &window->realm->cell;
 	status = vm_heap_add_root(realm->heap, &owner);
 	if (status != 0)
@@ -1011,6 +1018,25 @@ document_close(
 	return 0;
 }
 
+/* Erases the listeners of the window's document, every node of it (shadow trees too) and the window. */
+static void
+document_erase_listeners(
+	struct bind_window *window)
+{
+	struct bind_listeners *listeners;
+	struct dom_node *node;
+
+	/* A removed listener does not run in a dispatch under way: it is looked up again before each call. */
+	for (node = &window->document->node; node != NULL; node = dom_shadow_following(node, &window->document->node)) {
+		listeners = (struct bind_listeners *)node->listeners;
+		if (listeners != NULL)
+			listeners->count = 0;
+	}
+	listeners = (struct bind_listeners *)window->listeners;
+	if (listeners != NULL)
+		listeners->count = 0;
+}
+
 /* Replaces actual children only after checked parser allocation succeeds. */
 static int
 document_stream_open(
@@ -1023,14 +1049,25 @@ document_stream_open(
 	status = html_parser_create(&parser, window->document, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	if (status != 0)
 		return status;
-	html_parser_set_script_hook(parser, document_stream_script, window);
-	html_parser_set_image_hook(parser, document_stream_image, window);
+	if (!window->owned && window->host.document_stream_start != NULL) {
+		status = window->host.document_stream_start(window->host.context, parser);
+		if (status != 0) {
+			html_parser_destroy(parser);
+			return status;
+		}
+	} else {
+		html_parser_set_script_hook(parser, document_stream_script, window);
+		html_parser_set_image_hook(parser, document_stream_image, window);
+	}
 	html_parser_destroy(window->document_parser);
 	window->document_parser = parser;
 	html_parser_transfer_ownership(parser);
 	window->document_parser_close = 0;
 	window->ready_state = "loading";
 	window->document->quirks = DOM_NO_QUIRKS;
+
+	/* The listeners and event handlers of the document, its nodes and its window are erased. */
+	document_erase_listeners(window);
 
 	/* Native removals repair ranges, iterators and nested frame retirement, and notify as one change. */
 	status = bind_replace_all(window->realm, &window->document->node, NULL);
@@ -1059,6 +1096,10 @@ document_stream_finish(
 	html_parser_destroy(window->document_parser);
 	window->document_parser = NULL;
 	window->document_parser_close = 0;
+
+	/* A primary Page's document runs the end of its parse (its readiness moves with it). */
+	if (status == 0 && !window->owned && window->host.document_stream_end != NULL)
+		return window->host.document_stream_end(window->host.context);
 	window->ready_state = "complete";
 	if (status != 0)
 		return status;

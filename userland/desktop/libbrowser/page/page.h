@@ -446,6 +446,8 @@ struct page {
 	int scripts_running;
 	/* How many external scripts are running (document.write is ignored in them once the parse has ended). */
 	int ignore_writes;
+	/* A script-created parser of the document was opened while the window's load was being dispatched. */
+	int stream_in_load;
 	struct wb_vector fonts;
 	uint32_t fonts_generation;
 	/* The last number given to a document's web fonts. */
