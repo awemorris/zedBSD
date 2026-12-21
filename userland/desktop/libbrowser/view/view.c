@@ -5338,6 +5338,8 @@ view_commit_document(
 		page->no_store = view->arrived_no_store;
 		page_sandbox_add(page, view->arrived_sandbox);
 		error = page_set_referrer(page, view->pending_referrer, url);
+		if (error != 0)
+			page_destroy(page);
 	}
 	free(view->pending_referrer);
 	view->pending_referrer = NULL;
