@@ -5335,8 +5335,9 @@ script_scan_policy(
 }
 
 /*
- * A parser-inserted deferred script waiting for the parse to end: its element, and its src as it was
- * when the parser reached it (a later change to the attribute does not change what is fetched); both are roots.
+ * A parser-inserted deferred script waiting for the parse to end: its element, and its src resolved against
+ * the document's base when the parser reached it (a later change to the attribute or to the base does not
+ * change what is fetched); both are roots.
  */
 struct page_deferred {
 	struct dom_element *element;
@@ -5351,6 +5352,8 @@ script_defer(
 	struct vm_string *src)
 {
 	struct page_deferred *entry;
+	struct wb_buffer href;
+	struct wb_buffer location;
 	int error;
 
 	entry = calloc(1, sizeof(*entry));
@@ -5363,7 +5366,28 @@ script_defer(
 		free(entry);
 		return error;
 	}
-	error = vm_heap_add_root(page->heap, (struct vm_cell **)&entry->src);
+
+	/*
+	 * The src is resolved now, as an absolute URL that resolves to itself when it runs; one that names nothing
+	 * or is no URL is kept as it is, and fails to load when it runs.
+	 */
+	wb_buffer_init(&href);
+	wb_buffer_init(&location);
+	error = vm_string_to_utf8(src, &href);
+	if (error == 0 && !page_url_blank(wb_buffer_string(&href))) {
+		error = page_resolve_href_url(page, wb_buffer_string(&href), &location);
+		if (error == 0) {
+			entry->src = vm_string_from_utf8(page->heap, wb_buffer_string(&location), location.length);
+			if (entry->src == NULL)
+				error = ENOMEM;
+		} else if (error != ENOMEM) {
+			error = 0;
+		}
+	}
+	wb_buffer_release(&href);
+	wb_buffer_release(&location);
+	if (error == 0)
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&entry->src);
 	if (error == 0)
 		error = wb_vector_push(&page->deferred_scripts, &entry);
 	if (error != 0) {
