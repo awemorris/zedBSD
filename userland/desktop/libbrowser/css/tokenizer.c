@@ -25,6 +25,9 @@
 /* The longest number the tokenizer converts, in characters. */
 #define LEX_NUMBER_MAX	64U
 
+/* The most digits a number may have to be converted exactly without strtod (below 2^53). */
+#define LEX_EXACT_DIGITS	15U
+
 /*
  * The state of one tokenization: the text, where the reading stands, and
  * the tokens made so far.
@@ -62,6 +65,7 @@ static void lex_comments(struct css_lexer *lexer);
 static void lex_string(struct css_lexer *lexer, int32_t quote);
 static void lex_numeric(struct css_lexer *lexer);
 static size_t lex_digits(struct css_lexer *lexer, char *text, size_t used);
+static double lex_number_value(const char *text, size_t used);
 static void lex_ident_like(struct css_lexer *lexer);
 static void lex_url(struct css_lexer *lexer);
 static void lex_bad_url(struct css_lexer *lexer);
@@ -790,7 +794,7 @@ lex_numeric(
 
 	/* Converts the number. */
 	text[used] = '\0';
-	value = strtod(text, NULL);
+	value = lex_number_value(text, used);
 
 	/* An identifier after it makes a dimension. */
 	starts = lex_starts_identifier(lexer, 0);
@@ -838,6 +842,53 @@ lex_digits(
 
 	/* Reports the length. */
 	return used;
+}
+
+/*
+ * Converts a number's text.  One without an exponent and with at most
+ * LEX_EXACT_DIGITS digits is its digits as a whole number divided by a
+ * power of ten, both exact, so the one rounding gives what strtod gives.
+ */
+static double
+lex_number_value(
+	const char *text,
+	size_t used)
+{
+	static const double powers[LEX_EXACT_DIGITS + 1U] = {
+		1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7,
+		1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15
+	};
+	double whole;
+	size_t digits;
+	size_t fraction;
+	size_t index;
+	int point;
+
+	/* Gathers the digits after the sign; an exponent or too many digits go to strtod. */
+	whole = 0;
+	digits = 0;
+	fraction = 0;
+	point = 0;
+	index = 0;
+	if (text[0] == '+' || text[0] == '-')
+		index = 1;
+	for (; index < used; index++) {
+		if (text[index] == '.') {
+			point = 1;
+			continue;
+		}
+		if (text[index] < '0' || text[index] > '9' || digits == LEX_EXACT_DIGITS)
+			return strtod(text, NULL);
+		whole = whole * 10 + (text[index] - '0');
+		digits++;
+		fraction += (size_t)point;
+	}
+
+	/* The quotient, with the sign. */
+	whole /= powers[fraction];
+	if (text[0] == '-')
+		whole = -whole;
+	return whole;
 }
 
 /* Consumes an identifier, a function or a URL. */
