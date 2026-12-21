@@ -38,10 +38,12 @@ union rt_vlanes {
 };
 
 /* Forward declarations. */
+#if defined(NOCT_USE_OPTIMIZER)
 #if defined(__WATCOMC__) || defined(NOCT_FORCE_SOFT_FMAF)
 static float noct_fmaf32_soft(float x, float y, float z);
 #endif
 static float noct_fmaf32(float x, float y, float z);
+#endif /* NOCT_USE_OPTIMIZER */
 
 /*
  * Make a string.

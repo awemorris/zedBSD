@@ -1389,6 +1389,7 @@ rt_visit_jmpiffalse_op(
 	return true;
 }
 
+#if defined(NOCT_USE_MULTITHREAD)
 /* Visits an OP_SAFEPOINT instruction. */
 static INLINE bool
 rt_visit_safepoint_op(
@@ -1405,7 +1406,9 @@ rt_visit_safepoint_op(
 
 	return true;
 }
+#endif /* NOCT_USE_MULTITHREAD */
 
+#if defined(NOCT_USE_OPTIMIZER)
 /* Visits an OP_PBASE instruction. */
 static INLINE bool
 rt_visit_pbase_op(
@@ -3428,6 +3431,7 @@ rt_visit_vgatheri32x4_checked_op(
 
 	return true;
 }
+#endif /* NOCT_USE_OPTIMIZER */
 
 /* Visits a single bytecode instruction. */
 static bool
