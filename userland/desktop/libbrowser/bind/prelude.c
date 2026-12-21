@@ -704,10 +704,11 @@ prelude_take_listeners(
 }
 
 /*
- * navigateTop(url, replace): asks the program to load the URL in place of
- * a top-level window's document (a later request replaces an earlier one
- * not yet carried out); whether the window is a top-level one (a frame's
- * is not, nor a detached one's).
+ * navigateTop(url, replace, policy): asks the program to load the URL in
+ * place of a top-level window's document (a later request replaces an
+ * earlier one not yet carried out), with the referrer policy its hyperlink
+ * asked for (a token; absent or "" for the document's); whether the window
+ * is a top-level one (a frame's is not, nor a detached one's).
  */
 static int
 prelude_navigate_top(
@@ -719,6 +720,7 @@ prelude_navigate_top(
 {
 	struct bind_window *window;
 	struct wb_buffer location;
+	struct wb_buffer policy;
 	char *copy;
 	int present;
 	int status;
@@ -749,6 +751,16 @@ prelude_navigate_top(
 	free(window->top_navigation);
 	window->top_navigation = copy;
 	window->top_navigation_replace = vm_to_boolean(js_argument(args, count, 1));
+
+	/* The hyperlink's referrer policy, if it named a known one. */
+	window->top_navigation_policy = 0;
+	wb_buffer_init(&policy);
+	status = prelude_utf8_argument(args, count, 2, &policy, &present);
+	if (status == 0 && present)
+		window->top_navigation_policy = net_referrer_policy_parse(wb_buffer_string(&policy), policy.length, NET_REFERRER_PARSE_TOKEN);
+	wb_buffer_release(&policy);
+	if (status != 0)
+		return status;
 	*result = vm_value_boolean(1);
 	return 0;
 }
@@ -756,25 +768,31 @@ prelude_navigate_top(
 /*
  * Takes the navigation a top-level window's script asked for: the URL
  * (the caller frees it), or NULL for none; *replace says whether it takes
- * the place of the current entry of the history.
+ * the place of the current entry of the history, and *policy is the
+ * referrer policy its hyperlink asked for (a NET_REFERRER_*; 0: the
+ * document's).
  */
 char *
 bind_take_navigation(
 	struct bind_window *window,
-	int *replace)
+	int *replace,
+	int *policy)
 {
 	char *location;
 
 	/* Nothing asked. */
 	*replace = 0;
+	*policy = 0;
 	if (window == NULL || window->top_navigation == NULL)
 		return NULL;
 
 	/* The request, handed over. */
 	location = window->top_navigation;
 	*replace = window->top_navigation_replace;
+	*policy = window->top_navigation_policy;
 	window->top_navigation = NULL;
 	window->top_navigation_replace = 0;
+	window->top_navigation_policy = 0;
 	return location;
 }
 
@@ -3953,26 +3971,51 @@ prelude_header_forbidden(
 }
 
 /*
- * Writes the Referer a script's request to target goes out with (strict-origin-when-cross-origin): the document's URL
- * without its fragment and credentials for the same origin, its origin for another, nothing from https to http, from
- * a document that is not a web one, or from an opaque origin.  An about:srcdoc document's requests go with the URL of
- * the document its frame is in (not its base URL).
+ * Writes the Referer a script's request to target goes out with: made from
+ * the document's URL (an about:srcdoc document's requests go with the URL
+ * of the document its frame is in, not its base URL), or from referrer when
+ * the request named one of the document's origin ("" for none, NULL for
+ * the document's), under policy (a NET_REFERRER_*; 0: the document's).
+ * Nothing is written from a document that is not a web one or from an
+ * opaque origin.
  */
 static int
 prelude_referer(
 	struct bind_window *window,
 	const struct net_url *target,
+	const char *referrer,
+	int policy,
 	struct wb_buffer *out)
 {
+	struct net_url own;
+	struct net_url given;
 	struct wb_buffer source;
 	struct wb_buffer text;
 	int error;
 
+	/* A request that asked for no Referer has none. */
+	if (referrer != NULL && referrer[0] == '\0')
+		return 0;
 	wb_buffer_init(&source);
 	wb_buffer_init(&text);
 	error = bind_window_referrer_url(window, &source);
+
+	/* A URL the script named stands for the document's when it is of the document's origin. */
+	if (error == 0 && referrer != NULL && source.length != 0) {
+		memset(&own, 0, sizeof(own));
+		memset(&given, 0, sizeof(given));
+		if (net_url_parse(wb_buffer_string(&source), source.length, NULL, &own) == 0 &&
+		    net_url_parse(referrer, strlen(referrer), NULL, &given) == 0 && net_url_same_origin(&own, &given)) {
+			wb_buffer_clear(&source);
+			error = wb_buffer_append_string(&source, referrer);
+		}
+		net_url_release(&own);
+		net_url_release(&given);
+	}
+	if (policy == 0)
+		policy = bind_window_referrer_policy(window);
 	if (error == 0)
-		error = net_http_referer(wb_buffer_string(&source), target, &text);
+		error = net_http_referer(wb_buffer_string(&source), target, policy, &text);
 	if (error == 0 && text.length != 0)
 		error = wb_buffer_printf(out, "Referer: %s\r\n", wb_buffer_string(&text));
 	wb_buffer_release(&source);
@@ -3983,8 +4026,9 @@ prelude_referer(
 /*
  * Writes the header lines a script's request goes out with into out: each of the script's lines (lines; NULL for
  * none) whose name is a token, whose value has no CR, LF or NUL and that is not a forbidden request-header, then the
- * Referer of the window's document.  frame_origin is what bind_window_request_origin gave (NULL: the page's own).
- * The host adds the Origin.  Returns 0 or ENOMEM.
+ * Referer of the window's document, or of the referrer and the policy the request named (prelude_referer).
+ * frame_origin is what bind_window_request_origin gave (NULL: the page's own).  The host adds the Origin.  Returns 0
+ * or ENOMEM.
  */
 static int
 prelude_request_headers(
@@ -3992,6 +4036,8 @@ prelude_request_headers(
 	const char *href,
 	const char *frame_origin,
 	const char *lines,
+	const char *referrer,
+	int policy,
 	struct wb_buffer *out)
 {
 	struct net_url target;
@@ -4041,14 +4087,16 @@ prelude_request_headers(
 		return 0;
 	memset(&target, 0, sizeof(target));
 	if (net_url_parse(href, strlen(href), NULL, &target) == 0 && net_http_is_web(target.scheme))
-		error = prelude_referer(window, &target, out);
+		error = prelude_referer(window, &target, referrer, policy, out);
 	net_url_release(&target);
 	return error;
 }
 
 /*
- * send(method, url, headers, body, callback, credentials, mode): starts a request; returns its number.
- * The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
+ * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy): starts a request; returns
+ * its number.  The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
+ * referrer is "about:client" or absent for the document, "" for none, or a URL of the document's origin;
+ * referrerPolicy is a referrer policy's token, or "" or absent for the document's.
  */
 static int
 prelude_send(
@@ -4067,9 +4115,13 @@ prelude_send(
 	struct wb_buffer body;
 	struct wb_buffer origin;
 	struct wb_buffer lines;
+	struct wb_buffer referrer;
+	struct wb_buffer policy;
 	vm_value callback;
 	void *handle;
 	unsigned long id;
+	int has_referrer;
+	int has_policy;
 	int has_origin;
 	int has_method;
 	int has_href;
@@ -4089,6 +4141,8 @@ prelude_send(
 	wb_buffer_init(&headers);
 	wb_buffer_init(&body);
 	wb_buffer_init(&lines);
+	wb_buffer_init(&referrer);
+	wb_buffer_init(&policy);
 	status = prelude_utf8_argument(args, count, 0, &method, &has_method);
 	if (status == 0)
 		status = prelude_utf8_argument(args, count, 1, &href, &has_href);
@@ -4100,6 +4154,12 @@ prelude_send(
 		status = prelude_choice_argument(realm, args, count, 5, prelude_credentials_names, 3, &credentials);
 	if (status == 0)
 		status = prelude_choice_argument(realm, args, count, 6, prelude_mode_names, 4, &mode);
+	if (status == 0)
+		status = prelude_utf8_argument(args, count, 7, &referrer, &has_referrer);
+	if (status == 0)
+		status = prelude_utf8_argument(args, count, 8, &policy, &has_policy);
+	if (status == 0 && has_referrer && strcmp(wb_buffer_string(&referrer), "about:client") == 0)
+		has_referrer = 0;
 	wb_buffer_init(&origin);
 	has_origin = 0;
 	if (status == 0)
@@ -4132,7 +4192,8 @@ prelude_send(
 		status = EACCES;
 		if (!prelude_method_forbidden(request.method))
 			status = prelude_request_headers(window, request.href, has_origin ? wb_buffer_string(&origin) : NULL,
-			    has_headers ? wb_buffer_string(&headers) : NULL, &lines);
+			    has_headers ? wb_buffer_string(&headers) : NULL, has_referrer ? wb_buffer_string(&referrer) : NULL,
+			    has_policy ? net_referrer_policy_parse(wb_buffer_string(&policy), policy.length, NET_REFERRER_PARSE_TOKEN) : 0, &lines);
 		request.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
 		request.body = has_body ? (const unsigned char *)(body.data == NULL ? "" : (const char *)body.data) : NULL;
 		request.body_length = body.length;
@@ -4171,6 +4232,8 @@ prelude_send(
 	wb_buffer_release(&body);
 	wb_buffer_release(&origin);
 	wb_buffer_release(&lines);
+	wb_buffer_release(&referrer);
+	wb_buffer_release(&policy);
 	return status;
 }
 
@@ -4366,7 +4429,7 @@ prelude_sync_send(
 		status = EACCES;
 		if (!prelude_method_forbidden(request.method))
 			status = prelude_request_headers(window, request.href, has_origin ? wb_buffer_string(&origin) : NULL,
-			    has_headers ? wb_buffer_string(&headers) : NULL, &lines);
+			    has_headers ? wb_buffer_string(&headers) : NULL, NULL, 0, &lines);
 		request.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
 		request.body = has_body ? (const unsigned char *)(body.data == NULL ? "" : (const char *)body.data) : NULL;
 		request.body_length = body.length;

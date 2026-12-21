@@ -110,7 +110,37 @@ struct net_send {
 	int credentials;
 	/* The URL the request's Referer is made from (NULL: none); a script's own Referer line wins. */
 	const char *referrer;
+	/* The referrer policy the Referer is made with (a NET_REFERRER_*; 0 is the default one). */
+	int referrer_policy;
 };
+
+/*
+ * The referrer policies (what a Referer holds of the URL it is made from):
+ * 0 is none given, which a document or an element leaves to what is above
+ * it and a request takes as strict-origin-when-cross-origin.
+ */
+enum net_referrer_policy {
+	NET_REFERRER_DEFAULT = 0,
+	NET_REFERRER_NO_REFERRER,
+	NET_REFERRER_NO_REFERRER_WHEN_DOWNGRADE,
+	NET_REFERRER_SAME_ORIGIN,
+	NET_REFERRER_ORIGIN,
+	NET_REFERRER_STRICT_ORIGIN,
+	NET_REFERRER_ORIGIN_WHEN_CROSS_ORIGIN,
+	NET_REFERRER_STRICT_ORIGIN_WHEN_CROSS_ORIGIN,
+	NET_REFERRER_UNSAFE_URL
+};
+
+/*
+ * How net_referrer_policy_parse reads its text: one token (an element's
+ * referrerpolicy attribute, a script's request), a comma-separated list
+ * whose last known token wins (the Referrer-Policy header), or one token
+ * or a legacy keyword (never, default, always, origin-when-crossorigin) of
+ * <meta name=referrer>.
+ */
+#define NET_REFERRER_PARSE_TOKEN 0
+#define NET_REFERRER_PARSE_LIST 1
+#define NET_REFERRER_PARSE_META 2
 
 /*
  * Whether a request carries and stores cookies (net_send credentials):
@@ -219,7 +249,9 @@ void net_http_framing_update(struct net_http_framing *framing, const unsigned ch
 int net_http_parse_response(struct net_cookie_jar *jar, const struct net_url *url, const struct wb_buffer *raw, struct net_response *response, struct wb_buffer *location);
 int net_http_is_redirect(int status);
 int net_http_is_web(const char *scheme);
-int net_http_referer(const char *source, const struct net_url *target, struct wb_buffer *out);
+int net_http_referer(const char *source, const struct net_url *target, int policy, struct wb_buffer *out);
+int net_referrer_policy_parse(const char *text, size_t length, int form);
+int net_http_referrer_policy_header(const char *headers, size_t length);
 void net_response_release(struct net_response *response);
 
 /* TLS for https (tls.c): libssl and libcrypto, linked. */

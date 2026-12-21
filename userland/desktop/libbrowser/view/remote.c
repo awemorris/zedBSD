@@ -2699,9 +2699,10 @@ remote_script_navigation(
 {
 	char *location;
 	int replace;
+	int policy;
 
 	/* The request. */
-	location = bind_take_navigation(remote->own->window, &replace);
+	location = bind_take_navigation(remote->own->window, &replace, &policy);
 	if (location == NULL)
 		return;
 	(void)remote_navigate_self(remote, location, replace);

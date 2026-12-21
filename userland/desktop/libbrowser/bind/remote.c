@@ -669,6 +669,7 @@ bind_window_request_navigation(
 	free(window->top_navigation);
 	window->top_navigation = copy;
 	window->top_navigation_replace = replace;
+	window->top_navigation_policy = 0;
 	return 0;
 }
 

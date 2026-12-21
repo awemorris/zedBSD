@@ -54,3 +54,22 @@
       writable: true, configurable: true, enumerable: true
     });
   })();
+
+  // ---- The referrerPolicy of img, link and iframe, reflected as the enumerated attribute (an unknown value reads as "").
+  (function () {
+    var REFERRER = ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin',
+      'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
+    [g.HTMLImageElement, g.HTMLLinkElement, g.HTMLIFrameElement].forEach(function (C) {
+      if (typeof C !== 'function' || 'referrerPolicy' in C.prototype) return;
+      Object.defineProperty(C.prototype, 'referrerPolicy', {
+        get: function () {
+          var v = this.getAttribute('referrerpolicy'), i;
+          if (v === null) return '';
+          i = REFERRER.indexOf(v.replace(/[A-Z]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) + 32); }));
+          return i >= 0 ? REFERRER[i] : '';
+        },
+        set: function (v) { this.setAttribute('referrerpolicy', v); },
+        configurable: true, enumerable: true
+      });
+    });
+  })();

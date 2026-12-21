@@ -603,6 +603,18 @@
   var METHODS = { DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };
   var CREDENTIALS = ['omit', 'same-origin', 'include'];
   var MODES = ['same-origin', 'no-cors', 'cors', 'navigate'];
+  // The referrer policies a Request may name, and its referrer: "" (none), or a URL that stands for the document
+  // ("about:client" for the document itself, and for a URL of another origin).
+  var REFERRER_POLICIES = ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin',
+    'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
+  function requestReferrer(value) {
+    var u;
+    value = String(value);
+    if (value === '') return '';
+    u = new g.URL(value, apiBase()).href;
+    if (u === 'about:client' || !native.ownsURL(u)) return 'about:client';
+    return u;
+  }
   class Request {
     constructor(input, init) {
       var src = input instanceof Request ? input : null, b, method, headers;
@@ -634,7 +646,10 @@
       hidden(this, '_mode', init.mode !== undefined ? String(init.mode) : (src ? src._mode : 'cors'));
       hidden(this, '_cache', init.cache !== undefined ? init.cache : (src ? src._cache : 'default'));
       hidden(this, '_redirect', init.redirect !== undefined ? init.redirect : (src ? src._redirect : 'follow'));
-      hidden(this, '_referrer', init.referrer !== undefined ? init.referrer : (src ? src._referrer : 'about:client'));
+      hidden(this, '_referrer', init.referrer !== undefined ? requestReferrer(init.referrer) : (src ? src._referrer : 'about:client'));
+      if (init.referrerPolicy !== undefined && REFERRER_POLICIES.indexOf(String(init.referrerPolicy)) < 0)
+        throw new TypeError("Failed to construct 'Request': The provided value '" + init.referrerPolicy + "' is not a valid enum value of type ReferrerPolicy.");
+      hidden(this, '_referrerPolicy', init.referrerPolicy !== undefined ? String(init.referrerPolicy) : (src ? src._referrerPolicy : ''));
       hidden(this, '_signal', init.signal !== undefined && init.signal !== null ? init.signal : (src ? src._signal : new g.AbortController().signal));
       hidden(this, '_keepalive', !!init.keepalive);
     }
@@ -646,6 +661,7 @@
     get cache() { return this._cache; }
     get redirect() { return this._redirect; }
     get referrer() { return this._referrer; }
+    get referrerPolicy() { return this._referrerPolicy; }
     get signal() { return this._signal; }
     get keepalive() { return this._keepalive; }
     get destination() { return ''; }
@@ -661,13 +677,13 @@
     try { new g.URL(url); } catch (e) { return true; }
     return native.ownsURL(String(url));
   }
-  function startRequest(method, url, headers, body, callback, credentials, mode) {
+  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
     id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer) {
       if (sync) { queued = [error, status, finalUrl, lines, buffer]; return; }
       callback(error, status, finalUrl, lines, buffer);
-    }, credentials, mode);
+    }, credentials, mode, referrer, referrerPolicy);
     sync = false;
     if (queued) Promise.resolve().then(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4]); });
     return id;
@@ -710,7 +726,7 @@
         }
         response._headers._guard = 'immutable';
         resolve(response);
-      }, request._credentials, request._mode);
+      }, request._credentials, request._mode, request._referrer, request._referrerPolicy);
       if (signal) {
         onabort = function () {
           if (finished) {

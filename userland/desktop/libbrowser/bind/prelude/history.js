@@ -508,6 +508,14 @@
     // The step a navigation under way adds to the top-level page's joint session history, recorded once this document is
     // left for it (a navigation replaced by another, or one whose response brings no document, adds none).
     var pendingJoint = null;
+    // The referrer policy a navigation from a hyperlink asks for ('' leaves the document's): none for rel=noreferrer, else its referrerpolicy.
+    function linkReferrerPolicy(el) {
+      var rel;
+      if (!el || el.namespaceURI !== 'http://www.w3.org/1999/xhtml' || (el.localName !== 'a' && el.localName !== 'area')) return '';
+      rel = el.getAttribute('rel');
+      if (rel !== null && /(^|[\t\n\f\r ])noreferrer([\t\n\f\r ]|$)/i.test(rel)) return 'no-referrer';
+      return el.getAttribute('referrerpolicy') || '';
+    }
     // Hands the entries to the document that loads next.  A state that cannot be cloned (a Blob, say) is left out of the
     // entries rather than the whole history.
     function putHandover(h) {
@@ -523,7 +531,7 @@
       frame = native.frameElement();
       if (o.formData || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
-      if (!frame) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push');
+      if (!frame) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement));
       old = entries[current];
       leave(old);
       censorEntries();

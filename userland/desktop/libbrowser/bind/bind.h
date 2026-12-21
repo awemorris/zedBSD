@@ -979,8 +979,12 @@ int bind_link_sheet_use(struct dom_element *element, const char *location, struc
 /* Appends the media text of a <style> or <link> that applies now (the CSSOM's, until the attribute changes); *present says there is one. */
 int bind_style_sheet_media(struct dom_element *element, struct wb_units *units, int *present);
 int bind_run_script(struct bind_window *window, const uint16_t *source, size_t length, const char *name);
-char *bind_take_navigation(struct bind_window *window, int *replace);
+char *bind_take_navigation(struct bind_window *window, int *replace, int *policy);
 int bind_window_referrer_url(struct bind_window *window, struct wb_buffer *out);
+int bind_window_referrer_policy(struct bind_window *window);
+int bind_document_referrer_policy(struct dom_document *document);
+int bind_element_referrer_policy(const struct dom_element *element);
+void bind_window_set_referrer_policy(struct bind_window *window, int policy);
 int bind_navigation_pending(const struct bind_window *window);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline);
 /* Runs a classic script fetched from url (resolved, absolute); its errors are muted for the page unless url is of the document's origin. */
