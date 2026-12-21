@@ -240,7 +240,9 @@ static void list_lines(struct list_walk *walk, const struct layout_box *box, con
 static void list_line_fragment(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit left, layout_unit top);
 static int list_fit_prefix(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit room, int least, size_t *units, layout_unit *width);
 static void list_line_ellipsis(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, layout_unit left, layout_unit top);
-static void list_inline_decoration(struct list_walk *walk, const struct layout_decoration *decoration, layout_unit left, layout_unit baseline, int outline);
+static void list_inline_decoration(struct list_walk *walk, const struct layout_box *block, size_t line_index, size_t item, layout_unit left,
+    layout_unit baseline, int outline);
+static layout_unit list_inline_span(const struct layout_decoration *decoration);
 static void list_inline_decoration_vertical(struct list_walk *walk, const struct layout_decoration *decoration, const struct layout_line *line,
     layout_unit left, layout_unit top, layout_unit height, int mode, int outline);
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
@@ -2277,7 +2279,7 @@ list_lines(
 			if (box->vertical_inline)
 				list_inline_decoration_vertical(walk, &line->decorations[item], line, left, top, box->height, box->vertical_inline, 0);
 			else
-				list_inline_decoration(walk, &line->decorations[item], left + line->left, top + line->y + line->baseline, 0);
+				list_inline_decoration(walk, box, index, item, left + line->left, top + line->y + line->baseline, 0);
 		}
 
 		/* A horizontal line that ends with an ellipsis paints its text its own way. */
@@ -2302,30 +2304,48 @@ list_lines(
 			if (box->vertical_inline)
 				list_inline_decoration_vertical(walk, &line->decorations[item], line, left, top, box->height, box->vertical_inline, 1);
 			else
-				list_inline_decoration(walk, &line->decorations[item], left + line->left, top + line->y + line->baseline, 1);
+				list_inline_decoration(walk, box, index, item, left + line->left, top + line->y + line->baseline, 1);
 		}
 	}
 }
 
-/* Paints an inline box's background and borders over the span it covers on one line, or (outline set) its outline around that span. */
+/*
+ * Paints an inline box's background and borders over the span it covers on one line (the item-th decoration of the
+ * block's line_index-th line), or (outline set) its outline around that span.  The background image is placed as if
+ * the box's spans on all the block's lines stood side by side in one unbroken box, then sliced (box-decoration-break:
+ * slice): a span is a piece of that box, not a box of its own.
+ */
 static void
 list_inline_decoration(
 	struct list_walk *walk,
-	const struct layout_decoration *decoration,
+	const struct layout_box *block,
+	size_t line_index,
+	size_t item,
 	layout_unit left,
 	layout_unit baseline,
 	int outline)
 {
+	const struct layout_decoration *decoration;
+	const struct layout_decoration *other;
+	const struct layout_line *line;
 	struct layout_box placed;
+	struct list_area area;
+	struct list_area painting;
+	layout_unit before;
+	layout_unit after;
+	layout_unit swap;
 	layout_unit x0;
 	layout_unit x1;
 	layout_unit top;
 	layout_unit side;
 	size_t first;
+	size_t index;
+	size_t at;
 	float opacity;
 	int visible;
 
 	/* A hidden box paints nothing of its own. */
+	decoration = &block->lines[line_index].decorations[item];
 	visible = decoration->box->style->visibility != LIST_VISIBILITY_HIDDEN;
 	if (!visible)
 		return;
@@ -2380,10 +2400,59 @@ list_inline_decoration(
 		    placed.border[CSS_LEFT] + placed.padding[CSS_LEFT] + placed.width + placed.padding[CSS_RIGHT] + placed.border[CSS_RIGHT],
 		    placed.border[CSS_TOP] + placed.padding[CSS_TOP] + placed.height + placed.padding[CSS_BOTTOM] + placed.border[CSS_BOTTOM],
 		    placed.style->background_color);
-	list_box_background(walk, &placed);
+	if (layout_box_has_background(&placed)) {
+		/* The box's spans on the other lines (a box with both its edges here has none): in its inline direction, the first line's comes first. */
+		before = 0;
+		after = 0;
+		for (index = 0; index < block->line_count && !(decoration->has_left && decoration->has_right); index++) {
+			if (index == line_index)
+				continue;
+			line = &block->lines[index];
+			for (at = 0; at < line->decoration_count; at++) {
+				other = &line->decorations[at];
+				if (other->box != decoration->box)
+					continue;
+				if (index < line_index)
+					before += list_inline_span(other);
+				else
+					after += list_inline_span(other);
+			}
+		}
+		if (placed.style->direction == CSS_DIRECTION_RTL) {
+			swap = before;
+			before = after;
+			after = swap;
+		}
+
+		/* This span's border box paints it; the padding box of the unbroken box places it. */
+		painting.x = x0;
+		painting.y = placed.y;
+		painting.width = x1 - x0;
+		painting.height = placed.border[CSS_TOP] + placed.padding[CSS_TOP] + placed.height + placed.padding[CSS_BOTTOM] + placed.border[CSS_BOTTOM];
+		area.x = x0 - before + decoration->box->border[CSS_LEFT];
+		area.y = placed.y + placed.border[CSS_TOP];
+		area.width = before + (x1 - x0) + after - decoration->box->border[CSS_LEFT] - decoration->box->border[CSS_RIGHT];
+		area.height = placed.padding[CSS_TOP] + placed.height + placed.padding[CSS_BOTTOM];
+		list_background_image(walk, &placed, &area, &painting, &placed);
+	}
 	list_borders(walk, &placed);
 	if (opacity < 1.0f)
 		list_fade(walk, first, opacity);
+}
+
+/* The width of the border box over an inline box's span on one line (its margins are outside it). */
+static layout_unit
+list_inline_span(
+	const struct layout_decoration *decoration)
+{
+	layout_unit width;
+
+	width = decoration->width;
+	if (decoration->has_left)
+		width -= decoration->box->margin[CSS_LEFT];
+	if (decoration->has_right)
+		width -= decoration->box->margin[CSS_RIGHT];
+	return width < 0 ? 0 : width;
 }
 
 /*
