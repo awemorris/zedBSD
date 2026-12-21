@@ -47,7 +47,7 @@
     var nonces = new WeakMap();
     var nonceObserver = typeof g.MutationObserver === 'function' ? new g.MutationObserver(forgetNonces) : null;
     function forgetNonces(records) {
-      for (var i = 0; i < records.length; i++) nonces.delete(records[i].target);
+      for (var i = 0; i < records.length; i++) WEAK_MAP_DELETE(nonces, MUTATION_RECORD_TARGET(records[i]));
     }
     function takeNonceRecords() {
       if (nonceObserver) forgetNonces(MUTATION_OBSERVER_TAKE_RECORDS(nonceObserver));
@@ -201,6 +201,13 @@
         return isEditable(this);
       }, undefined);
     }
+    // The nonce a script gave an element through its nonce property, for the content security policy's check of the script (null when it gave none).
+    native.setNonceReader(function (el) {
+      var v;
+      takeNonceRecords();
+      v = WEAK_MAP_GET(nonces, el);
+      return typeof v === 'string' ? v : null;
+    });
     if (typeof document === 'undefined') return;
     install(g.HTMLElement);
     installEditable(g.HTMLElement);

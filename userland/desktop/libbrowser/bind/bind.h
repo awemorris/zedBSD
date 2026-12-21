@@ -700,8 +700,8 @@ struct bind_host {
 	void (*view_transition_time_of)(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 	/* Notes the change of the elements with a running transition (the next frame computes their styles again); gives how many still run. */
 	int (*animation_tick)(void *context);
-	/* Loads, links and evaluates a module (a JSON module when json) at a URL for import(); gives its namespace, or throws. */
-	int (*import_module)(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
+	/* Loads, links and evaluates a module (a JSON module when json) a specifier names, resolved against a base URL, for import(); source_flags are the VM_SOURCE_* flags of the script that called import(). Gives its namespace, or throws. */
+	int (*import_module)(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
 	int (*view_transition_names)(void *context, struct wb_units *units);
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
@@ -908,7 +908,8 @@ enum bind_csp_kind {
 	BIND_CSP_OBJECT,
 	BIND_CSP_FRAME,
 	BIND_CSP_BASE,
-	BIND_CSP_FORM
+	BIND_CSP_FORM,
+	BIND_CSP_JAVASCRIPT_URL
 };
 
 /*
@@ -928,6 +929,7 @@ struct bind_csp_request {
 struct net_url;
 int bind_csp_add(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self);
 int bind_csp_check(struct bind_window *window, const struct bind_csp_request *request, int *allowed, struct wb_buffer *directive);
+int bind_csp_check_script(struct bind_window *window, struct dom_element *element, const char *url, const uint16_t *text, size_t text_length, int redirected, int *allowed, int *trusted);
 int bind_csp_inherit(struct bind_window *to, const struct bind_window *from);
 void bind_csp_release(struct bind_window *window);
 int bind_csp_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self, int redirected);
@@ -1020,9 +1022,9 @@ int bind_document_referrer_policy(struct dom_document *document);
 int bind_element_referrer_policy(const struct dom_element *element);
 void bind_window_set_referrer_policy(struct bind_window *window, int policy);
 int bind_navigation_pending(const struct bind_window *window);
-int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline);
+int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
 /* Runs a classic script fetched from url (resolved, absolute); its errors are muted for the page unless url is of the document's origin. */
-int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url);
+int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted);
 int bind_checkpoint(struct bind_window *window);
 void bind_window_terminated(struct bind_window *window);
 int bind_callback_status(struct bind_window *window, int status, const char *name);

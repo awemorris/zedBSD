@@ -20,6 +20,9 @@
   var SAFE_PROXY = Proxy, SAFE_WEAK_MAP = WeakMap, SAFE_MAP = Map, SAFE_DOM_EXCEPTION = g.DOMException, OBJECT_CREATE = Object.create;
   var WEAK_MAP_GET = UNCURRY(WeakMap.prototype.get), WEAK_MAP_SET = UNCURRY(WeakMap.prototype.set);
   var MAP_GET = UNCURRY(Map.prototype.get), MAP_SET = UNCURRY(Map.prototype.set);
+  var WEAK_MAP_DELETE = UNCURRY(WeakMap.prototype.delete);
+  // What the check of a script's nonce calls while the page's script is stopped in the middle of it (a page may replace these).
+  var MUTATION_RECORD_TARGET = typeof g.MutationRecord === 'function' ? UNCURRY(Object.getOwnPropertyDescriptor(g.MutationRecord.prototype, 'target').get) : null;
   // Object.prototype.hasOwnProperty and toString and Function.prototype.bind, called on an object without looking the method up on it.
   var OBJECT_HAS_OWN = UNCURRY(Object.prototype.hasOwnProperty), OBJECT_TO_STRING = UNCURRY(Object.prototype.toString), FUNCTION_BIND = UNCURRY(Function.prototype.bind);
   // The timers the prelude's own tasks are queued with (Window's methods do not read their this).
@@ -41,6 +44,10 @@
       REFLECT_OWN_KEYS = Reflect.ownKeys, REFLECT_GET_OWN_PROPERTY_DESCRIPTOR = Reflect.getOwnPropertyDescriptor,
       REFLECT_DEFINE_PROPERTY = Reflect.defineProperty, REFLECT_DELETE_PROPERTY = Reflect.deleteProperty, REFLECT_GET_PROTOTYPE_OF = Reflect.getPrototypeOf;
   var SYMBOL_TO_STRING_TAG = Symbol.toStringTag;
+  // What the check of a URL another window is navigated to makes (a page may replace the methods of strings and of regular expressions).
+  var REGEXP_TEST = UNCURRY(RegExp.prototype.test), STRING_SLICE = UNCURRY(String.prototype.slice), STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);
+  // What the loader of import() uses (a page may replace these globals while a script of it is running).
+  var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, OBJECT_KEYS = Object.keys;
   // The two functions animation.js gives view-transitions.js: how long the animations a script gave to the pseudo-elements still run, and whether
   // a script paused one of the transition's own animations.
   var vtAnimationsHook = null, vtPausedHook = null;

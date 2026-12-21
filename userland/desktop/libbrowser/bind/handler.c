@@ -107,6 +107,7 @@ static int handler_attribute_name(struct vm_heap *heap, const struct vm_string *
 static int handler_standalone_changed(struct dom_element *element, struct vm_string *type, int existed);
 static int handler_scope(struct bind_window *window, struct dom_element *element, struct vm_object **scope, struct vm_cell **root);
 static int handler_compile(struct bind_window *window, struct dom_node *node, struct vm_string *type, const struct vm_string *source, vm_value *handler);
+static int handler_policy(struct bind_window *window, struct dom_node *node, const struct vm_string *source, int *allowed);
 static int handler_scripting(struct bind_window *window, vm_value current);
 
 /*
@@ -943,6 +944,48 @@ handler_scope(
 }
 
 /*
+ * Asks the content security policies of the document an event handler attribute belongs to whether its text may be
+ * compiled (a handler is inline code, which 'unsafe-inline' or, with 'unsafe-hashes', a hash lets in).
+ */
+static int
+handler_policy(
+	struct bind_window *window,
+	struct dom_node *node,
+	const struct vm_string *source,
+	int *allowed)
+{
+	struct bind_csp_request request;
+	struct bind_window *view;
+	struct wb_units text;
+	int status;
+
+	/* The window of the attribute's document (the window's own for a handler of the window). */
+	*allowed = 1;
+	view = window->document->view;
+	if (node != NULL && node->document != NULL && node->document->view != NULL)
+		view = node->document->view;
+	if (view == NULL || view->csp_count == 0)
+		return 0;
+
+	/* The attribute's text is what a hash would be of. */
+	wb_units_init(&text);
+	status = vm_string_append_units(source, &text);
+	if (status != 0) {
+		wb_units_release(&text);
+		return status;
+	}
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_SCRIPT_ATTR;
+	request.text = text.data;
+	request.text_length = text.length;
+	if (node != NULL && node->type == DOM_ELEMENT)
+		request.element = (struct dom_element *)node;
+	status = bind_csp_check(view, &request, allowed, NULL);
+	wb_units_release(&text);
+	return status;
+}
+
+/*
  * Compiles a handler attribute's text into a function named for its
  * attribute, with the parameters of its target (the event; the window's
  * error handler has the five of its legacy form); null when it does not
@@ -972,7 +1015,16 @@ handler_compile(
 	vm_value metadata;
 	unsigned how;
 	size_t index;
+	int allowed;
 	int status;
+
+	/* A policy may refuse inline handlers: the handler is then null (reported once, as the caller drops the text). */
+	*handler = VM_VALUE_NULL;
+	status = handler_policy(window, node, source, &allowed);
+	if (status != 0)
+		return status;
+	if (!allowed)
+		return 0;
 
 	/* The parameters the target's handler is called with. */
 	parameters = "event";

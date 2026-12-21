@@ -482,6 +482,8 @@ struct bind_window {
 	struct vm_cell *submit_form;
 	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
 	struct vm_cell *violation_hook;
+	/* The prelude's function that reads the nonce a script gave an element through its nonce property (NULL until the prelude sets it). */
+	struct vm_cell *nonce_reader;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;
@@ -881,6 +883,7 @@ int bind_document_all(struct vm_realm *realm, vm_value receiver, const vm_value 
 /* URL resolution and frame helpers retain actual parent/child document ownership. */
 int bind_document_url(struct dom_document *document, int use_base, struct wb_buffer *out);
 int bind_inline_source(struct bind_window *window, vm_value *source);
+int bind_inline_source_flagged(struct bind_window *window, uint32_t flags, const char *base, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
 void bind_frame_name_start(struct dom_element *element);
 unsigned bind_frame_sandbox_flags(struct dom_element *element);

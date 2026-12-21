@@ -263,10 +263,11 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_html_all_collection_interface
 };
 
-static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind);
+static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind, int trusted);
 static int window_checkpoint_run(struct bind_window *window);
-static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, vm_value *completion);
+static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, int trusted, vm_value *completion);
 static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
+static int window_document_base(struct bind_window *window, struct vm_string **base);
 static int window_script_muted(struct bind_window *window, const char *url);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
@@ -805,7 +806,7 @@ bind_run_script(
 	int status;
 
 	/* A timer's string is a classic script of the document: its URL names it and its errors are not muted. */
-	status = bind_run_script_source(window, source, length, name, 1);
+	status = bind_run_script_source(window, source, length, name, 1, 0);
 	if (status != 0)
 		return status;
 
@@ -817,6 +818,7 @@ bind_run_script(
  * Runs a classic script with explicit native knowledge that its source is inline.
  *
  * Only actual inline loader paths set known_inline; diagnostic names never establish origin.
+ * trusted says a policy's nonce or 'strict-dynamic' let the script in: what it imports is let in too.
  *
  * The name must stay valid for the whole call, even when the script changes the document's URL;
  * a caller that takes it from mutable page state passes its own copy.
@@ -827,7 +829,8 @@ bind_run_script_source(
 	const uint16_t *source,
 	size_t length,
 	const char *name,
-	int known_inline)
+	int known_inline,
+	int trusted)
 {
 	void *unit;
 	int kind;
@@ -844,7 +847,7 @@ bind_run_script_source(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, name, kind);
+	status = window_script_run(window, source, length, name, kind, trusted);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -866,8 +869,28 @@ bind_inline_source(
 	struct bind_window *window,
 	vm_value *source)
 {
+	int status;
+
+	/* No flags: an ordinary script of the document. */
+	status = bind_inline_source_flagged(window, 0U, NULL, source);
+	return status;
+}
+
+/*
+ * Makes the metadata bind_inline_source does, with the given VM_SOURCE_* flags (a module the policies let in, for one) and the
+ * base URL its import() calls resolve against (NULL: the document's base at the time of the call).
+ */
+int
+bind_inline_source_flagged(
+	struct bind_window *window,
+	uint32_t flags,
+	const char *base_text,
+	vm_value *source)
+{
 	struct vm_script_source *made;
 	struct vm_string *url;
+	struct vm_string *base;
+	struct vm_cell *root;
 	struct wb_buffer text;
 	int status;
 
@@ -884,8 +907,21 @@ bind_inline_source(
 	if (url == NULL)
 		return ENOMEM;
 
+	/* The base URL, when one is given (the URL is kept alive meanwhile). */
+	base = NULL;
+	if (base_text != NULL) {
+		root = &url->cell;
+		status = vm_heap_add_root(window->realm->heap, &root);
+		if (status != 0)
+			return status;
+		base = vm_string_from_utf8(window->realm->heap, base_text, strlen(base_text));
+		vm_heap_remove_root(window->realm->heap, &root);
+		if (base == NULL)
+			return ENOMEM;
+	}
+
 	/* The metadata. */
-	made = vm_script_source_create(window->realm->heap, url, NULL, 0);
+	made = vm_script_source_create(window->realm->heap, url, base, flags);
 	if (made == NULL)
 		return ENOMEM;
 
@@ -900,14 +936,15 @@ bind_inline_source(
  *
  * The URL says where the script's errors are from, and whether they are
  * muted for the page (those of a script of another origin are).  It must
- * stay valid for the whole call.
+ * stay valid for the whole call.  trusted is as for bind_run_script_source.
  */
 int
 bind_run_script_external(
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
-	const char *url)
+	const char *url,
+	int trusted)
 {
 	void *unit;
 	int status;
@@ -918,7 +955,7 @@ bind_run_script_external(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, url, WINDOW_SCRIPT_EXTERNAL);
+	status = window_script_run(window, source, length, url, WINDOW_SCRIPT_EXTERNAL, trusted);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -936,7 +973,8 @@ window_script_run(
 	const uint16_t *source,
 	size_t length,
 	const char *name,
-	int kind)
+	int kind,
+	int trusted)
 {
 	vm_value completion;
 	int64_t started;
@@ -944,7 +982,7 @@ window_script_run(
 
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
-	status = window_run_source(window, source, length, kind, name, &completion);
+	status = window_run_source(window, source, length, kind, name, trusted, &completion);
 	if (!window->detached && window->host.script_time != NULL)
 		window->host.script_time(window->host.context, name, kind == WINDOW_SCRIPT_INLINE, wb_stats_now_us() - started);
 
@@ -1629,6 +1667,50 @@ cleanup:
 }
 
 /*
+ * Makes the string of the base URL of the window's document as it is now (the first <base href> against the document's URL),
+ * about:blank when it has none.  Returns 0 or ENOMEM.
+ */
+static int
+window_document_base(
+	struct bind_window *window,
+	struct vm_string **base)
+{
+	struct net_url url;
+	struct wb_buffer text;
+	int status;
+
+	/* The base, as the document's URL reflection finds it. */
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	status = bind_reflection_base(window->document, &url);
+	if (status == 0) {
+		status = net_url_serialize(&url, 0, &text);
+		net_url_release(&url);
+	}
+	if (status != 0) {
+		if (status == ENOMEM) {
+			wb_buffer_release(&text);
+			return status;
+		}
+		wb_buffer_clear(&text);
+		status = wb_buffer_append_string(&text, "about:blank");
+		if (status != 0) {
+			wb_buffer_release(&text);
+			return status;
+		}
+	}
+
+	/* The string. */
+	*base = vm_string_from_utf8(window->realm->heap, wb_buffer_string(&text), text.length);
+	wb_buffer_release(&text);
+	if (*base == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the base URL. */
+	return 0;
+}
+
+/*
  * Compiles real classic source and attaches embedding metadata before the first execution or publication.
  *
  * An inline script's metadata names the Document's URL; an external one's names url, and is muted
@@ -1642,6 +1724,7 @@ window_run_source(
 	size_t length,
 	int kind,
 	const char *url,
+	int trusted,
 	vm_value *completion)
 {
 	struct js_syntax_error syntax;
@@ -1698,6 +1781,9 @@ window_run_source(
 			flags = VM_SOURCE_MUTED;
 		}
 
+		if (trusted)
+			flags |= VM_SOURCE_CSP_TRUSTED;
+
 		/* The newborn metadata remains rooted while it is attached; its URL is copied into managed storage first. */
 		filename = vm_string_from_utf8(realm->heap, text, strlen(text));
 		if (filename == NULL) {
@@ -1706,8 +1792,14 @@ window_run_source(
 		}
 		roots[2] = &filename->cell;
 		base = NULL;
-		if (kind == WINDOW_SCRIPT_EXTERNAL)
+		if (kind == WINDOW_SCRIPT_EXTERNAL) {
 			base = filename;
+		} else {
+			/* The document's base now: a relative import() in the script resolves against it whatever <base> does later. */
+			status = window_document_base(window, &base);
+			if (status != 0)
+				goto cleanup;
+		}
 		origin = vm_script_source_create(realm->heap, filename, base, flags);
 		if (origin == NULL) {
 			status = ENOMEM;
@@ -3202,6 +3294,8 @@ window_trace(
 		vm_heap_mark(heap, window->submit_form);
 	if (window->violation_hook != NULL)
 		vm_heap_mark(heap, window->violation_hook);
+	if (window->nonce_reader != NULL)
+		vm_heap_mark(heap, window->nonce_reader);
 	if (window->animation_hook != NULL)
 		vm_heap_mark(heap, window->animation_hook);
 	if (window->transition_hook != NULL)

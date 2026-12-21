@@ -278,6 +278,8 @@ struct page_modules {
 	struct wb_vector scripts;
 	/* Graph calls under way: this is not released while it is nonzero. */
 	unsigned busy;
+	/* Whether the modules the graph is loading now come from a script that a policy's nonce or its 'strict-dynamic' let in (the modules they import are then let in too). */
+	int loading_trusted;
 };
 
 struct page {
@@ -643,7 +645,7 @@ int page_script_classic(const struct dom_element *script);
 int page_script_decode_text(const struct dom_element *element, const char *mime, size_t mime_length,
     const unsigned char *bytes, size_t length, struct wb_units *out);
 int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
-int page_import_module(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
+int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
 int page_deferred_run(struct page *page);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
 void page_deferred_release(struct page *page);

@@ -2708,10 +2708,11 @@ expr_call(
 }
 
 /*
- * Compiles import(specifier, options): a call of the page's loader with the
+ * Compiles import(specifier, options): a call of the realm's loader (the
+ * function its host set, which no script can name or replace) with the
  * specifier, the options (undefined when none) and, as a third argument, the
  * base URL of the script or module the call is in (undefined when it has
- * none), which the loader resolves the specifier against.
+ * none), which the specifier is resolved against.
  */
 static void
 expr_import_call(
@@ -2725,11 +2726,12 @@ expr_import_call(
 	uint32_t this_value;
 	uint32_t first;
 
-	/* The loader function, called with this undefined (as it is named, its lookup is a call's). */
+	/* The loader function, taken from the realm and not looked up by a name, called with this undefined. */
 	mark = fc->temp_top;
 	function = js_temp(fc);
 	this_value = js_temp(fc);
-	expr_callee_name(fc, node->first, function, this_value);
+	js_emit1(fc, VM_OP_LOAD_IMPORT_LOADER, function);
+	js_load_value(fc, this_value, VM_VALUE_UNDEFINED);
 
 	/* Three argument registers, taken together so they follow each other. */
 	first = js_temp(fc);
