@@ -16,7 +16,7 @@
     function wrap(name) {
       var d = proto && Object.getOwnPropertyDescriptor(proto, name);
       if (!d || !d.get || !d.set) return;
-      Object.defineProperty(proto, name, {
+      OBJECT_DEFINE_PROPERTY(proto, name, { __proto__: null,
         get: d.get,
         set: function (v) {
           var url;
@@ -27,7 +27,7 @@
               if (url !== undefined && !native.frameAttributeNavigate(this, url)) return;
             } catch (e) { }
           }
-          d.set.call(this, v);
+          REFLECT_APPLY(d.set, this, [v]);
         },
         configurable: true, enumerable: true
       });

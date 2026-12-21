@@ -44,10 +44,12 @@ static int window_post_message(struct vm_realm *realm, vm_value this_value, cons
 static int window_inner_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_named_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int window_frame_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
+static int window_frame_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
-/* Window's live document id names are virtual, unenumerable own properties. */
+/* Window's frames by index and live document id names (unenumerable) are virtual own properties. */
 static const struct vm_native_operations window_named_native = {
-	window_named_get_own, NULL, NULL, NULL, NULL
+	window_named_get_own, window_frame_keys, NULL, NULL, NULL
 };
 
 /*
@@ -2000,7 +2002,10 @@ bind_window_install(
 	return 0;
 }
 
-/* Exposes a unique connected HTML id without hiding an ordinary Window property. */
+/*
+ * Exposes the index-th frame of the document as a getter that keeps the index (making the frame's window can run the
+ * prelude, which this may not), and a unique connected HTML id without hiding an ordinary Window property.
+ */
 static int
 window_named_get_own(
 	struct vm_object *object,
@@ -2014,9 +2019,31 @@ window_named_get_own(
 	struct dom_element *named;
 	struct vm_string *name;
 	struct vm_string *id;
+	struct vm_function *getter;
+	struct vm_accessor *accessor;
 	int found;
 	int status;
 
+	if (vm_value_is_int32(key) && vm_value_as_int32(key) >= 0 && vm_value_is_cell(object->internal)) {
+		realm = (struct vm_realm *)vm_value_as_cell(object->internal);
+		window = bind_window_of(realm);
+		if (window == NULL || (unsigned)vm_value_as_int32(key) >= bind_window_frame_count(window))
+			return 0;
+
+		/* The stack the collector scans keeps the new cells until the caller's property does. */
+		status = js_builtin_function(realm, "", 0, window_frame_get, NULL, &getter);
+		if (status != 0)
+			return -status;
+		getter->data = key;
+		accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), VM_VALUE_UNDEFINED);
+		if (accessor == NULL)
+			return -ENOMEM;
+		property->temporary = vm_value_cell(accessor);
+		property->holder = object;
+		property->value = &property->temporary;
+		property->attributes = VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
+		return 1;
+	}
 	if (!vm_value_is_string(key) || !vm_value_is_cell(object->internal))
 		return 0;
 	name = (struct vm_string *)vm_value_as_cell(key);
@@ -2068,6 +2095,54 @@ window_named_get_own(
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE;
 	return 1;
+}
+
+/* Lists the indices of the document's frames first among the window's own keys. */
+static int
+window_frame_keys(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct wb_vector *keys)
+{
+	struct bind_window *window;
+	unsigned count;
+	unsigned index;
+	vm_value key;
+	int error;
+
+	UNUSED_PARAMETER(heap);
+	if (!vm_value_is_cell(object->internal))
+		return 0;
+	window = bind_window_of((struct vm_realm *)vm_value_as_cell(object->internal));
+	count = window != NULL ? bind_window_frame_count(window) : 0U;
+	for (index = 0; index < count; index++) {
+		key = vm_value_int32((int32_t)index);
+		error = wb_vector_push(keys, &key);
+		if (error != 0)
+			return error;
+	}
+	return 0;
+}
+
+/* The getter of window[n]: the n-th frame of the realm's window as that window sees it (undefined: none now). */
+static int
+window_frame_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return 0;
+	return bind_window_frame_at(realm, window, window, (unsigned)vm_value_as_int32(js_builtin_callee(realm)->data), result);
 }
 
 /*
@@ -3164,6 +3239,7 @@ window_release(
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
 	free(window->top_navigation);
+	free(window->top_navigation_referrer);
 	free(window);
 
 	/* Succeeded: the owner may now release its VM stack. */

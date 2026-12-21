@@ -529,6 +529,7 @@
 		kl_window_drag_fill;
 		kl_drop_frame;
 		kl_drop_caret;
+		kl_window_screen_size;
 		kl_window_vulkan_surface;
 		kl_window_vulkan_extensions;
 		kl_app_open;

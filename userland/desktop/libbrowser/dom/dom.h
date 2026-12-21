@@ -470,11 +470,12 @@ struct dom_element {
 	/* The origin of the window that navigated it there (the embedder's struct bind_origin, allocated; NULL: its document's window). */
 	void *child_initiator;
 	/*
-	 * What the frame's document being left hands to the next one: the tape (an array of plain items) of the session
-	 * history it writes, and its origin, serialized; NULL for none.  Only the frame's own documents reach them.
+	 * The session history of the frame: its entries (each with the origin of the document that made it) and the
+	 * navigation its document left for, kept by the embedder; NULL for none.  A document sees only the entries of
+	 * its own origin.
 	 */
-	struct vm_cell *frame_handover;
-	struct vm_string *frame_handover_origin;
+	void *frame_session;
+	void (*frame_session_free)(void *session);
 	/* The Navigation listeners a frame's initial about:blank document kept for the document that replaces it, and its origin. */
 	struct vm_cell *frame_listeners;
 	struct vm_string *frame_listeners_origin;
@@ -505,6 +506,8 @@ struct dom_element {
 	void *frame_remote;
 	/* That frame is loading a document (its parent's load waits for it). */
 	int frame_remote_loading;
+	/* The number windows of other agents name the iframe's browsing context by while it is the view's agent's (0: none given yet); never given again. */
+	uint64_t frame_number;
 	/* The target name of the iframe's browsing context (its window.name), and whether it has been taken from the name attribute yet. */
 	struct vm_string *frame_name;
 	int frame_named;
@@ -819,7 +822,9 @@ enum dom_change_kind {
 	/* The change reaches the whole document (the :target element). */
 	DOM_CHANGE_DOCUMENT,
 	/* The adopted sheets or the rules of a sheet changed: the style engine is made again. */
-	DOM_CHANGE_SHEETS
+	DOM_CHANGE_SHEETS,
+	/* The element's animated style (a running transition) is to be computed again for the next frame. */
+	DOM_CHANGE_ANIMATION
 };
 
 /*
@@ -912,6 +917,8 @@ int dom_is_host_including_inclusive_ancestor(const struct dom_node *ancestor, co
 int dom_form_listed(const struct dom_element *element);
 int dom_form_control_member(const struct dom_element *element);
 struct dom_element *dom_form_owner(const struct dom_element *element);
+struct dom_element *dom_form_reported_owner(const struct dom_element *element);
+struct dom_element *dom_label_control(const struct dom_element *label);
 int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, struct dom_element *element);
 struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
 void dom_form_past_names_prune(struct dom_element *form);

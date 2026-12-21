@@ -126,6 +126,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/cascade.c \
 	$(LIBBROWSER_DIR)/css/intern.c \
 	$(LIBBROWSER_DIR)/css/transform.c \
+	$(LIBBROWSER_DIR)/css/motion.c \
 	$(LIBBROWSER_DIR)/css/index.c \
 	$(LIBBROWSER_DIR)/css/media.c \
 	$(LIBBROWSER_DIR)/css/ua.c \
@@ -134,6 +135,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/frame-resource.c \
 	$(LIBBROWSER_DIR)/bind/csp.c \
 	$(LIBBROWSER_DIR)/bind/remote.c \
+	$(LIBBROWSER_DIR)/bind/session.c \
 	$(LIBBROWSER_DIR)/bind/svg-text.c \
 	$(LIBBROWSER_DIR)/bind/svg-length.c \
 	$(LIBBROWSER_DIR)/bind/style-context.c \

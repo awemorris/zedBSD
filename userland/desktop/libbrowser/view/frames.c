@@ -550,6 +550,9 @@ frames_detach(
 	if (frame == NULL)
 		return;
 
+	/* The frames of other agents name no window that runs on it any more, and what waits for it goes to the page's thread. */
+	view_remotes_runner_gone(frames->remotes, frame);
+
 	/* From the live list to the dead one. */
 	wb_mutex_lock(&frames->lock);
 

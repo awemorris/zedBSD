@@ -14,7 +14,7 @@
   }
   function vvHandlerAttribute(proto, type) {
     var wrapper = null;
-    Object.defineProperty(proto, 'on' + type, {
+    OBJECT_DEFINE_PROPERTY(proto, 'on' + type, { __proto__: null,
       get: function () { vvCheck(this); return vvHandlers[type]; },
       set: function (f) {
         var self = this;
@@ -56,6 +56,6 @@
       if (vvObject === null) vvObject = new VisualViewport(KEY);
       return vvObject;
     },
-    set: function (v) { Object.defineProperty(g, 'visualViewport', { value: v, writable: true, configurable: true, enumerable: true }); },
+    set: function (v) { OBJECT_DEFINE_PROPERTY(g, 'visualViewport', { __proto__: null, value: v, writable: true, configurable: true, enumerable: true }); },
     configurable: true, enumerable: true
   });

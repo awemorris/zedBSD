@@ -108,15 +108,15 @@
       try { EVENT_TARGET_DISPATCH(el, new FocusEvent(type === 'focus' ? 'focusin' : 'focusout', { relatedTarget: related, bubbles: true })); } catch (e) { /* no FocusEvent */ }
     }
     function member(P, name, value) {
-      Object.defineProperty(P, name, { value: value, writable: true, configurable: true, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, value: value, writable: true, configurable: true, enumerable: true });
     }
     function accessor(P, name, get, set) {
-      Object.defineProperty(P, name, { get: get, set: set, configurable: true, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: set, configurable: true, enumerable: true });
     }
     // Each including interface has its own functions, which take only its own elements.
     function install(C) {
       var P = C && C.prototype;
-      if (!P || Object.prototype.hasOwnProperty.call(P, 'focus')) return;
+      if (!P || OBJECT_HAS_OWN(P, 'focus')) return;
       function check(el) {
         if (!(el instanceof C)) throw new TypeError('Illegal invocation');
       }
@@ -179,7 +179,7 @@
     // HTMLElement's contentEditable (the enumerated attribute) and isContentEditable.
     function installEditable(C) {
       var P = C && C.prototype;
-      if (!P || Object.prototype.hasOwnProperty.call(P, 'contentEditable')) return;
+      if (!P || OBJECT_HAS_OWN(P, 'contentEditable')) return;
       function check(el) {
         if (!(el instanceof C)) throw new TypeError('Illegal invocation');
       }

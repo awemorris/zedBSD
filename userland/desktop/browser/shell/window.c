@@ -110,8 +110,9 @@ shell_window_open(
 	if (window->kui == NULL)
 		return -1;
 
-	/* The window's size as the first configure left it. */
+	/* The window's size as the first configure left it, and its scale. */
 	kl_window_size(window->kui, &window->width, &window->height);
+	window->scale = kl_window_scale(window->kui);
 
 	/* What the window's making left queued (its size is already known). */
 	for (;;) {
@@ -342,6 +343,11 @@ window_event(
 	case KL_WINDOW_RESIZE:
 		/* The size the compositor gave, drawn at from the next frame. */
 		kl_window_size(window->kui, &window->width, &window->height);
+		window->resized = 1;
+		break;
+	case KL_WINDOW_SCALE:
+		/* The scale the window is drawn at changed: its screen's size in CSS pixels changes with it. */
+		window->scale = input->code;
 		window->resized = 1;
 		break;
 	case KL_WINDOW_CLOSE:

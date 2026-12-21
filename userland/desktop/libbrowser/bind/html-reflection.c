@@ -20,6 +20,7 @@ static int button_value_get(struct vm_realm *realm, vm_value this_value, const v
 static int button_value_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int label_for_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int label_for_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int label_control_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int meta_http_equiv_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int meta_http_equiv_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int object_data_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -36,6 +37,8 @@ static const struct bind_attribute button_attributes[] = {
 /* A label's alias names its existing for content attribute. */
 static const struct bind_attribute label_attributes[] = {
 	{ "htmlFor", label_for_get, label_for_set },
+	{ "control", label_control_get, NULL },
+	{ "form", bind_label_form_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -586,7 +589,7 @@ bind_reflection_base(
 	return 0;
 }
 
-/* Reports an exact tagged listed control's form owner, or null (form). */
+/* Reports the form an exact tagged element's form attribute names, or null (form). */
 static int
 reflection_form_owner(
 	struct vm_realm *realm,
@@ -604,7 +607,7 @@ reflection_form_owner(
 		return error;
 
 	/* No owner is null. */
-	owner = dom_form_owner(element);
+	owner = dom_form_reported_owner(element);
 	if (owner == NULL) {
 		*result = VM_VALUE_NULL;
 		return 0;
@@ -614,7 +617,7 @@ reflection_form_owner(
 	return bind_wrap(NULL, &owner->node, result);
 }
 
-/* The listed controls' read-only form owner getters, one brand each. */
+/* The read-only form owner getters, one brand each. */
 #define FORM_OWNER(function, tag) \
 	int bind_##function##_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
 	{ \
@@ -625,10 +628,44 @@ reflection_form_owner(
 
 FORM_OWNER(button, DOM_TAG_BUTTON)
 FORM_OWNER(fieldset, DOM_TAG_FIELDSET)
+FORM_OWNER(label, DOM_TAG_LABEL)
+FORM_OWNER(legend, DOM_TAG_LEGEND)
 FORM_OWNER(object, DOM_TAG_OBJECT)
+FORM_OWNER(option, DOM_TAG_OPTION)
 FORM_OWNER(output, DOM_TAG_OUTPUT)
 FORM_OWNER(select, DOM_TAG_SELECT)
 FORM_OWNER(textarea, DOM_TAG_TEXTAREA)
+
+/* Reports a label's labeled control, or null (control). */
+static int
+label_control_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_element *control;
+	int error;
+
+	/* Requires an actual HTML label even when the getter is borrowed. */
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	error = reflection_this(realm, this_value, DOM_TAG_LABEL, &element);
+	if (error != 0)
+		return error;
+
+	/* No labeled control is null. */
+	control = dom_label_control(element);
+	if (control == NULL) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* Succeeded: the control's wrapper. */
+	return bind_wrap(NULL, &control->node, result);
+}
 
 /* Reports canonical button type, including the context-dependent Auto state. */
 static int

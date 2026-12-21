@@ -189,26 +189,27 @@
 
     // The rules inside a rule or a sheet, as a live list: size() is the number of rules now, at(i) the rule at an index.
     function makeList(size, at) {
-      var target = Object.create(g.CSSRuleList ? g.CSSRuleList.prototype : Object.prototype);
+      var target = OBJECT_CREATE(g.CSSRuleList ? g.CSSRuleList.prototype : Object.prototype);
       function isIndex(k) { return typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k); }
-      return new Proxy(target, {
+      return new SAFE_PROXY(target, {
+        __proto__: null,
         get: function (t, k, r) {
           if (k === 'length') return size();
           if (k === 'item') return function item(i) { i = i >>> 0; return i < size() ? at(i) : null; };
           if (isIndex(k)) return +k < size() ? at(+k) : undefined;
-          return Reflect.get(t, k, r);
+          return REFLECT_GET(t, k, r);
         },
-        has: function (t, k) { return isIndex(k) ? +k < size() : Reflect.has(t, k); },
+        has: function (t, k) { return isIndex(k) ? +k < size() : REFLECT_HAS(t, k); },
         getOwnPropertyDescriptor: function (t, k) {
-          if (isIndex(k) && +k < size()) return { value: at(+k), writable: false, enumerable: true, configurable: true };
-          return Reflect.getOwnPropertyDescriptor(t, k);
+          if (isIndex(k) && +k < size()) return { __proto__: null, value: at(+k), writable: false, enumerable: true, configurable: true };
+          return REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(t, k);
         },
         ownKeys: function (t) {
           var keys = [], i, n = size();
           for (i = 0; i < n; i++) keys.push(String(i));
-          return keys.concat(Reflect.ownKeys(t));
+          return keys.concat(REFLECT_OWN_KEYS(t));
         },
-        set: function (t, k, v, r) { return isIndex(k) ? false : Reflect.set(t, k, v, r); }
+        set: function (t, k, v, r) { return isIndex(k) ? false : REFLECT_SET(t, k, v, r); }
       });
     }
     // The list of an array of rule objects (a rule's own).
@@ -232,19 +233,20 @@
     }
     function declProxy(rule) {
       var st = scratchOf(rule).style;
-      return new Proxy(st, {
+      return new SAFE_PROXY(st, {
+        __proto__: null,
         get: function (t, k) {
-          var v = Reflect.get(t, k, t);
+          var v = REFLECT_GET(t, k, t);
           if (typeof v === 'function' && k !== 'constructor') {
             return function () {
-              var r = v.apply(t, arguments);
+              var r = REFLECT_APPLY(v, t, arguments);
               if (k === 'setProperty' || k === 'removeProperty') rule._commit();
               return r;
             };
           }
           return v;
         },
-        set: function (t, k, v) { var ok = Reflect.set(t, k, v, t); rule._commit(); return ok; }
+        set: function (t, k, v) { var ok = REFLECT_SET(t, k, v, t); rule._commit(); return ok; }
       });
     }
 
@@ -453,8 +455,9 @@
     // Descriptor blocks as written (font-face, property, counter-style, page).
     function descsOf(rule) {
       if (!rule._descObj) {
-        var list = rule._rawList, obj = Object.create(g.CSSStyleDeclaration ? g.CSSStyleDeclaration.prototype : Object.prototype);
-        hidden(rule, '_descObj', new Proxy(obj, {
+        var list = rule._rawList, obj = OBJECT_CREATE(g.CSSStyleDeclaration ? g.CSSStyleDeclaration.prototype : Object.prototype);
+        hidden(rule, '_descObj', new SAFE_PROXY(obj, {
+          __proto__: null,
           get: function (t, k, r) {
             var i;
             if (k === 'length') return list.length;
@@ -462,7 +465,7 @@
             if (k === 'getPropertyValue') return function (n) { n = String(n).toLowerCase(); for (i = 0; i < list.length; i++) if (list[i][0] === n) return list[i][1]; return ''; };
             if (k === 'item') return function (n) { return list[n >>> 0] ? list[n >>> 0][0] : ''; };
             if (typeof k === 'string' && !(k in t)) { var n = k.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); for (i = 0; i < list.length; i++) if (list[i][0] === n) return list[i][1]; return ''; }
-            return Reflect.get(t, k, r);
+            return REFLECT_GET(t, k, r);
           }
         }));
       }
@@ -644,7 +647,7 @@
     // --- The sheet's list
     var sheets = new WeakMap();
     function sheetMap(sheet) { var m = sheets.get(sheet); if (!m) { m = new Map(); sheets.set(sheet, m); } return m; }
-    function lengthOf(sheet) { return nativeRules.get.call(sheet).length; }
+    function lengthOf(sheet) { return REFLECT_APPLY(nativeRules.get, sheet, []).length; }
     function parseInfo(info) {
       var a = info.indexOf(' '), b = info.indexOf(' ', a + 1);
       return { id: +info.slice(0, a), type: +info.slice(a + 1, b), src: info.slice(b + 1) };
@@ -679,10 +682,10 @@
       }
       return l;
     }
-    Object.defineProperty(SheetProto, 'cssRules', { get: function () { nativeRules.get.call(this); return sheetList(this); }, enumerable: true, configurable: true });
+    Object.defineProperty(SheetProto, 'cssRules', { get: function () { REFLECT_APPLY(nativeRules.get, this, []); return sheetList(this); }, enumerable: true, configurable: true });
     Object.defineProperty(SheetProto, 'rules', {
       get: function () {
-        try { nativeRules.get.call(this); } catch (e) {
+        try { REFLECT_APPLY(nativeRules.get, this, []); } catch (e) {
           if (e && e.name === 'SecurityError') throw new DOMException("Failed to read the 'rules' property from 'CSSStyleSheet': Cannot access rules", 'SecurityError');
           throw e;
         }
@@ -694,7 +697,7 @@
     SheetProto.insertRule = function insertRule(rule, index) {
       var r = parseRule(String(rule));
       if (r.at === 'position-try' && !/^--[^\s,{}]+$/.test(r.prelude)) throw new DOMException('The input is not one supported CSS rule.', 'SyntaxError');
-      return arguments.length > 1 ? nativeInsert.call(this, rule, index) : nativeInsert.call(this, rule);
+      return arguments.length > 1 ? REFLECT_APPLY(nativeInsert, this, [rule, index]) : REFLECT_APPLY(nativeInsert, this, [rule]);
     };
     def(SheetProto, 'insertRule', SheetProto.insertRule);
 
@@ -739,8 +742,9 @@
         var l = lists.get(this), self = this;
         native.sheetMedia(this);
         if (l) return l;
-        l = new Proxy(Object.create(P), {
-          get: function (t, k, r) { if (typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k)) { var a = items(native.sheetMedia(self)); return +k < a.length ? a[+k] : undefined; } return Reflect.get(t, k, l); }
+        l = new SAFE_PROXY(OBJECT_CREATE(P), {
+          __proto__: null,
+          get: function (t, k, r) { if (typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k)) { var a = items(native.sheetMedia(self)); return +k < a.length ? a[+k] : undefined; } return REFLECT_GET(t, k, l); }
         });
         sheets.set(l, this);
         lists.set(this, l);
@@ -811,24 +815,25 @@
     def(proto, 'replace', function replace(text) {
       var self = this;
       return new SAFE_PROMISE(function (resolve, reject) {
-        try { replaceSync.call(self, text); resolve(self); } catch (e) { reject(e); }
+        try { REFLECT_APPLY(replaceSync, self, [text]); resolve(self); } catch (e) { reject(e); }
       });
     });
     function adopt(root, list) {
       var els = [], i;
       for (i = 0; i < list.length; i++) els.push(holders.get(list[i]));
-      native.sheetAdopt.apply(null, [root].concat(els));
+      REFLECT_APPLY(native.sheetAdopt, null, [root].concat(els));
     }
     function adoptedAccessor(P) {
       var store = new WeakMap(), views = new WeakMap();
       if (!P || Object.getOwnPropertyDescriptor(P, 'adoptedStyleSheets')) return;
-      Object.defineProperty(P, 'adoptedStyleSheets', {
+      OBJECT_DEFINE_PROPERTY(P, 'adoptedStyleSheets', { __proto__: null,
         get: function () {
           var root = this, view = views.get(root), list;
           if (view) return view;
           list = [];
           store.set(root, list);
-          view = new Proxy(list, {
+          view = new SAFE_PROXY(list, {
+            __proto__: null,
             set: function (t, k, v) {
               if (k !== 'length' && typeof k === 'string' && /^\d+$/.test(k) && !holders.has(v)) throw new TypeError("Failed to set an indexed property on 'ObservableArray': The provided value is not of type 'CSSStyleSheet'.");
               t[k] = v;

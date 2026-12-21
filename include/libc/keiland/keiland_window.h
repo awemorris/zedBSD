@@ -757,6 +757,17 @@ void kl_drop_frame(struct kl_canvas *canvas, const struct kl_theme *theme, float
 void kl_drop_caret(struct kl_canvas *canvas, const struct kl_theme *theme, float x, float y, float height);
 
 /*
+ * KL_VERSION 121: the size of the screen the window is on, in the units of
+ * the window's options (KL_SCALE_BASE: what a program at 100 % calls a
+ * pixel), whether or not the window follows the scale.  The screen is the
+ * last one the window entered, or the first one while it entered none.
+ * Returns 0, EINVAL, or ENOENT while the screen is not known.  A program
+ * asks again when it hears KL_WINDOW_RESIZE or KL_WINDOW_SCALE (or when a
+ * screen comes or goes).
+ */
+int kl_window_screen_size(const struct kl_window *window, int32_t *width, int32_t *height);
+
+/*
  * A Vulkan surface over a window shown with KL_PRESENT_NONE, for an
  * application drawing with its own Vulkan instance (which enabled the
  * extensions kl_window_vulkan_extensions names).  Declared for a program

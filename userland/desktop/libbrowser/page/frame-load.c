@@ -116,6 +116,7 @@ page_frames_init(
 	page->frames_running = 0;
 	wb_buffer_init(&page->embedder_urls);
 	wb_buffer_init(&page->embedder_origins);
+	wb_buffer_init(&page->cookie_site);
 
 	/* Succeeded: no resource task or temporary root exists yet. */
 	return;
@@ -580,6 +581,7 @@ page_frames_release(
 	page->frame_elements_valid = 0;
 	wb_buffer_release(&page->embedder_urls);
 	wb_buffer_release(&page->embedder_origins);
+	wb_buffer_release(&page->cookie_site);
 
 	/* Succeeded: loader completion cannot call this Page again. */
 	return;
@@ -1330,7 +1332,24 @@ release_urls:
 		}
 		load->response.status = 200;
 	} else if (remote && page->loader != NULL) {
-		error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_DOCUMENT, NULL, frame_load_done, load, &load->request);
+		/* A frame's navigation: its SameSite cookies by the site of the documents above it, started by the one that holds it. */
+		struct net_send send;
+		struct wb_buffer origins;
+		struct wb_buffer site;
+
+		memset(&send, 0, sizeof(send));
+		wb_buffer_init(&origins);
+		wb_buffer_init(&site);
+		page_cookie_send(page, element->node.document->view != NULL ? bind_window_origin(element->node.document->view)->text : NULL, &send);
+		if (send.cookie_site != NULL) {
+			error = frame_ancestor_origins(page, element, &origins);
+			if (error == 0)
+				send.cookie_site = page_cookie_site_of(&site, NULL, (const char *)origins.data, origins.length);
+		}
+		if (error == 0)
+			error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_DOCUMENT, &send, frame_load_done, load, &load->request);
+		wb_buffer_release(&origins);
+		wb_buffer_release(&site);
 		if (error != 0) {
 			wb_buffer_release(&location);
 			frame_load_release(load);
@@ -1796,8 +1815,7 @@ frame_load_drop_handover(
 		return;
 	if (element->child_navigation != NULL && element->child_navigation != element->child_source)
 		return;
-	element->frame_handover = NULL;
-	element->frame_handover_origin = NULL;
+	bind_session_drop_pending(element);
 }
 
 /* Publishes a verified supported parse before inline scripts and actual completion events. */
