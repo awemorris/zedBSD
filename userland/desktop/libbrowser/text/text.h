@@ -230,6 +230,8 @@ struct text_system {
 	uint64_t generation;
 	/* The fallback font's path while it is not opened yet (NULL: none, or opened or tried). */
 	char *fallback_path;
+	/* Tells whether two family keys that differ name one family (NULL: only the same key does); the owner sets it once the system is open. */
+	int (*family_same)(const void *left, const void *right);
 };
 
 /* Fonts (font.c). */

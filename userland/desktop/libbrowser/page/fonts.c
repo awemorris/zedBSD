@@ -57,6 +57,8 @@ struct page_font {
 	int entry;
 	struct wb_buffer data;
 	int state;
+	/* Read while a script ran: what came waits for the page's next turn (page_fonts_release_held). */
+	int held;
 	struct page *page;
 	struct net_request *request;
 	/* A frame document's face: the referrer its fetches carry (NULL: none) and its policy, as the document gave them when it was declared. */
@@ -86,6 +88,8 @@ static int fonts_add_face(struct page *page, struct dom_document *document, cons
 static int fonts_source_readable(const struct css_font_face *face, size_t index);
 static int fonts_url_ends(const struct vm_string *url, const char *ending);
 static int fonts_same(const struct page_font *left, const struct page_font *right);
+static uint16_t fonts_fold(uint16_t unit);
+static int fonts_family_units(const struct vm_string *family, const uint16_t *units, size_t length);
 static void fonts_start(struct page_font *font);
 static void fonts_next_source(struct page_font *font);
 static void fonts_read(struct page_font *font, const unsigned char *bytes, size_t length);
@@ -103,6 +107,7 @@ page_fonts_init(
 	wb_vector_init(&page->fonts, sizeof(struct page_font *));
 	page->fonts_generation = 0;
 	page->laid_out_fonts = 0;
+	page->fonts_held = 0;
 }
 
 /*
@@ -240,6 +245,10 @@ fonts_open_arrived(
 			}
 		}
 
+		/* A font read while a script ran is not opened or failed before the page's next turn. */
+		if (font->held)
+			continue;
+
 		/* A font that arrived is opened under its family. */
 		if (font->state == FONTS_ARRIVED) {
 			error = text_load_face(&page->text, font->entry, &font->data);
@@ -335,19 +344,15 @@ fonts_scan(
 {
 	struct page_font *face;
 	const struct page_font *best;
-	struct vm_string *family;
 	size_t member;
 	size_t index;
 
 	/* Each family's best composite, then its faces for the text. */
 	for (index = 0; index < font->family_count; index++) {
-		family = vm_atom_from_units(page->heap, font->family[index], font->family_length[index]);
-		if (family == NULL)
-			return ENOMEM;
 		best = NULL;
 		for (member = 0; member < page->fonts.count; member++) {
 			face = *(struct page_font **)wb_vector_at(&page->fonts, member);
-			if (face->scope != document->font_scope || face->family != family)
+			if (face->scope != document->font_scope || !fonts_family_units(face->family, font->family[index], font->family_length[index]))
 				continue;
 			if (best == NULL || (face->italic == font->italic && best->italic != font->italic) ||
 			    (face->italic == best->italic && fonts_weight_distance(face, font->weight) < fonts_weight_distance(best, font->weight)))
@@ -357,7 +362,7 @@ fonts_scan(
 			continue;
 		for (member = 0; member < page->fonts.count; member++) {
 			face = *(struct page_font **)wb_vector_at(&page->fonts, member);
-			if (face->scope != best->scope || face->family != best->family || face->italic != best->italic)
+			if (face->scope != best->scope || !page_fonts_family_same(face->family, best->family) || face->italic != best->italic)
 				continue;
 			if (face->weight_min != best->weight_min || face->weight_max != best->weight_max)
 				continue;
@@ -374,7 +379,7 @@ fonts_scan(
 				}
 				continue;
 			}
-			if (face->state == FONTS_WANTED || face->state == FONTS_FETCHING)
+			if (face->held || face->state == FONTS_WANTED || face->state == FONTS_FETCHING)
 				*coming = 1;
 			else if (face->state == FONTS_DECLARED)
 				*unasked = 1;
@@ -404,10 +409,13 @@ page_fonts_load(
 	int start,
 	int *state)
 {
+	struct css_engine *engine;
 	struct page *page;
 	int coming;
 	int unasked;
 	int failed;
+	int width;
+	int height;
 	int error;
 
 	page = context;
@@ -419,6 +427,15 @@ page_fonts_load(
 	/* The faces of the document's sheets as they are now (not while the page is laid out or painted). */
 	if (!page->laying_out && page->painting == 0 && !page->gate_verifying && document == page->document) {
 		error = page_update_styles(page);
+		if (error != 0)
+			return error;
+	}
+
+	/* A frame's document declares the faces of its sheets as its layout would (it may not have been laid out yet). */
+	if (!page->laying_out && page->painting == 0 && !page->gate_verifying && document != page->document && page_document_shown(page, document)) {
+		error = bind_window_child_styles(document->view, &engine, &width, &height);
+		if (error == 0 && engine != NULL)
+			error = page_fonts_add_frame(page, document, engine);
 		if (error != 0)
 			return error;
 	}
@@ -495,10 +512,39 @@ page_fonts_pending(
 
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
-		if (font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_ARRIVED)
+		if (font->held || font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_ARRIVED)
 			return 1;
 	}
 	return 0;
+}
+
+/*
+ * Lets the next layout have the fonts read while a script ran: what came
+ * for them is the page's next turn's, as a fetch that ends later is, so the
+ * queries of the script that met them keep the layout they had.  The page's
+ * thread calls it at each turn, before the timers.
+ */
+void
+page_fonts_release_held(
+	struct page *page)
+{
+	struct page_font *font;
+	size_t index;
+
+	/* Nothing waits. */
+	if (!page->fonts_held)
+		return;
+
+	/* Each font read meanwhile, then one more layout for them all. */
+	page->fonts_held = 0;
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		font->held = 0;
+	}
+	page->fonts_generation++;
+
+	/* They are open at once for a canvas (one that cannot be opened for want of memory is tried again at the next layout). */
+	(void)fonts_open_arrived(page);
 }
 
 /* Whether a web font of one document (its number for its fonts; 0: it declared none) is still on its way. */
@@ -518,7 +564,7 @@ page_fonts_pending_scope(
 			continue;
 		if (font->state == FONTS_DECLARED && font->entry < 0)
 			return 1;
-		if (font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_ARRIVED)
+		if (font->held || font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_ARRIVED)
 			return 1;
 	}
 	return 0;
@@ -753,7 +799,7 @@ fonts_same(
 	size_t index;
 	int differs;
 
-	if (left->scope != right->scope || left->family != right->family || left->italic != right->italic)
+	if (left->scope != right->scope || !page_fonts_family_same(left->family, right->family) || left->italic != right->italic)
 		return 0;
 	if (left->weight_min != right->weight_min || left->weight_max != right->weight_max)
 		return 0;
@@ -831,8 +877,69 @@ fonts_start(
 	/* The file's bytes were turned into the font's own. */
 	wb_buffer_release(&bytes);
 
+	/* Read while a script runs: the script's queries keep their layout, and the next turn lays the page out again (as a fetch that ends then would). */
+	if (vm_script_depth(page->heap) != 0) {
+		font->held = 1;
+		page->fonts_held = 1;
+		return;
+	}
+
 	/* The page was laid out before this font was read: it is laid out again. */
 	page->fonts_generation++;
+}
+
+/* An ASCII upper-case letter as its lower case (a family name is matched ignoring ASCII case). */
+static uint16_t
+fonts_fold(
+	uint16_t unit)
+{
+	if (unit >= 'A' && unit <= 'Z')
+		return (uint16_t)(unit + 0x20U);
+	return unit;
+}
+
+/*
+ * Tells whether two families (atoms: the text system's keys of the page's
+ * faces) name one family, ignoring ASCII case.
+ */
+int
+page_fonts_family_same(
+	const void *left,
+	const void *right)
+{
+	const struct vm_string *one;
+	const struct vm_string *other;
+	size_t index;
+
+	if (left == right)
+		return 1;
+	one = left;
+	other = right;
+	if (one->length != other->length)
+		return 0;
+	for (index = 0; index < one->length; index++) {
+		if (fonts_fold(vm_string_at(one, index)) != fonts_fold(vm_string_at(other, index)))
+			return 0;
+	}
+	return 1;
+}
+
+/* Tells whether a family (an atom) is the one a font's text names, ignoring ASCII case. */
+static int
+fonts_family_units(
+	const struct vm_string *family,
+	const uint16_t *units,
+	size_t length)
+{
+	size_t index;
+
+	if (family->length != length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		if (fonts_fold(vm_string_at(family, index)) != fonts_fold(units[index]))
+			return 0;
+	}
+	return 1;
 }
 
 /* Goes on to a font's next source, which waits to be fetched; with none left the font failed. */

@@ -460,6 +460,8 @@ struct page {
 	/* The last number given to a document's web fonts. */
 	uint32_t font_scopes;
 	uint32_t laid_out_fonts;
+	/* A web font was read while a script ran and waits for the page's next turn. */
+	int fonts_held;
 	uint32_t styling;
 	page_console console;
 	void *console_context;
@@ -702,6 +704,8 @@ int page_fonts_add_frame(struct page *page, struct dom_document *document, const
 int page_fonts_install(struct page *page);
 void page_fonts_fetch_wanted(struct page *page);
 int page_fonts_pending(const struct page *page);
+void page_fonts_release_held(struct page *page);
+int page_fonts_family_same(const void *left, const void *right);
 int page_fonts_load(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
 int page_fonts_pending_scope(const struct page *page, uint32_t scope);
 void page_fonts_release(struct page *page);
