@@ -273,7 +273,7 @@ targets):
 | File | Role | Main targets and products |
 |---|---|---|
 | `defaults.mk` | `ARCHITECTURE` and `BOARD`, the defaults of `CONFIG_*`, and the list of packages to include with `CONFIG_USERLAND_PROGRAMS +=` | (variables only) |
-| `libc.mk` | Reads `mk/libc.mk` and sets the platform's flags (`<ARCH>_LIBC_STATIC_CFLAGS`, `..._DYNAMIC_CFLAGS`) and rules | `libc-platform`. In `$(BUILD)/libc/`: `libc.a`, `libc.so`, `libm.a`, `libpthread.a`, `libdl.a`, `librt.a` and `libxnet.a` (empty archives: the C library carries their functions), `libutil.a`/`.so`, `ld.so` (`src/rtld`), `libc.o`, `crt0.o`, `crt1.o`, `libzedbsd-compiler-rt.a`/`.o` and `libclang_rt.builtins.a` |
+| `libc.mk` | Reads `mk/libc.mk` and sets the platform's flags (`<ARCH>_LIBC_STATIC_CFLAGS`, `..._DYNAMIC_CFLAGS`) and rules | `libc-platform`. In `$(BUILD)/libc/`: `libc.a`, `libc.so`, `libm.a`, `libpthread.a`, `libdl.a`, `librt.a` and `libxnet.a` (empty archives: the C library carries their functions), `libutil.a`/`.so`, `ld.so` (`src/rtld`), `libc.o`, `crt0.o`, `crt1.o`, `libzedbsd-compiler-rt.a`/`.o`, `libzedbsd-builtins.a` and `libclang_rt.builtins.a` |
 | `sysroot.mk` | Copies the public headers (`include/libc`, `include/uapi`) to `$(BUILD)/sysroot/usr/include`, and the libraries, crt files and linker scripts (`user.ld`, `vmunix.ld`) under `usr/lib`; shared libraries are also placed in `$(BUILD)/dynamic/`. Finally it links a small program as a check | `sysroot-platform`, stamp `$(BUILD)/sysroot/.zedbsd-sysroot-complete` |
 | `vmunix.mk` | Reads `mk/kernel.mk` and sets `KERN_CPPFLAGS` and `KERN_CFLAGS`, the HAL and platform kernel sources (`KERN_SOURCES`, `KERN_ASM`), the object list `VMUNIX_OBJS` and the link rule | `vmunix-platform`, `$(BUILD)/vmunix`. After linking, it checks that there are no unresolved symbols |
 | `firmware.mk` | Fetches firmware and device trees (an empty target on platforms that have none) | `firmware-platform`, `firmware-licenses-platform` |
@@ -373,11 +373,11 @@ The make files that read `gcc.mk` are `mk/toolchain.mk` (which `platform-macppc3
 
 This builds zedBSD's own C compiler and binary tools as host programs (cross tools), with the host compiler, and
 installs them into `build/zcc/bin/`: `cc`, `cpp`, `as` and `ld` (from `userland/base/cc`, by its
-`tests/build-host-tools.sh`) and `ar`, `nm`, `readelf`, `strip`, `objcopy` and `objdump` (from `userland/base/{ar,nm,readelf,strip,objcopy,objdump}`).
+`tests/build-host-tools.sh`) and `ar`, `ranlib`, `nm`, `readelf`, `strip`, `objcopy` and `objdump` (from `userland/base/{ar,ranlib,nm,readelf,strip,objcopy,objdump}`).
 
 | File | Contents |
 |---|---|
-| `zcc.mk` | `toolchain-zcc` (build the tools above) and the switch of the userland's commands: with `USERLAND_TOOLCHAIN=zcc`, `USERLAND_CC`, `USERLAND_AS`, `USERLAND_LD`, `USERLAND_AR`, `USERLAND_NM`, `USERLAND_READELF`, `USERLAND_STRIP`, `USERLAND_OBJCOPY` and `USERLAND_OBJDUMP` name these tools (`ranlib` is still LLVM's) |
+| `zcc.mk` | `toolchain-zcc` (build the tools above) and the switch of the userland's commands: with `USERLAND_TOOLCHAIN=zcc`, `USERLAND_CC`, `USERLAND_AS`, `USERLAND_LD`, `USERLAND_AR`, `USERLAND_RANLIB`, `USERLAND_NM`, `USERLAND_READELF`, `USERLAND_STRIP`, `USERLAND_OBJCOPY` and `USERLAND_OBJDUMP` name these tools |
 | `Makefile` | A stand-alone entry point (`make -C mk/toolchain-zcc`, which builds `toolchain-zcc`) |
 
 `USERLAND_TOOLCHAIN` (`llvm` by default, set in `mk/config.mk`) chooses the commands that build the userland programs in

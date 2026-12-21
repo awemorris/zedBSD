@@ -19,9 +19,10 @@
  * hole of a video layer is an instance too, drawn by a second pipeline
  * (the same with a blend that keeps the target by one minus the hole's
  * alpha), so the instances around it are drawn in calls of their own.  A
- * turned group is drawn in a picture of its own and composed over its parent;
- * a filtered group is drawn apart by the CPU renderer and staged as an image
- * of the atlas.
+ * turned or filtered group is drawn in a picture of its own, filtered by
+ * passes over pictures, and composed over its parent; a group that holds a
+ * backdrop filter, and the backdrop itself, are drawn apart by the CPU
+ * renderer and staged as an image of the atlas.
  */
 
 #include "paint/gpu.h"
@@ -57,6 +58,7 @@ _Static_assert(PAINT_GPU_ATLAS_SIZE == 2048U, "paint/shaders/display.frag names 
 #define GPU_KIND_IMAGE		2.0f
 #define GPU_KIND_VERTICAL_GLYPH	3.0f
 #define GPU_KIND_UP_GLYPH	4.0f
+#define GPU_KIND_ROUND_RECT	5.0f
 
 /*
  * One instance: the exact rectangle in pixels (left, top, right, bottom),
@@ -66,7 +68,10 @@ _Static_assert(PAINT_GPU_ATLAS_SIZE == 2048U, "paint/shaders/display.frag names 
  * scale x, scale y) and its size in texels (width, height, unused,
  * unused), and the rounded clip that cuts it: its rectangle in pixels
  * (right not past left: none) and its corners' horizontal and vertical
- * radii (top left, top right, bottom right, bottom left).
+ * radii (top left, top right, bottom right, bottom left); and, for a
+ * rounded rectangle (kind GPU_KIND_ROUND_RECT), its whole rectangle before
+ * it was cut to its clip (left, top, right, bottom), with its corners'
+ * horizontal radii in source and vertical ones in texels.
  */
 struct gpu_instance {
 	float rect[4];
@@ -77,6 +82,7 @@ struct gpu_instance {
 	float clip[4];
 	float radius_x[4];
 	float radius_y[4];
+	float shape[4];
 };
 
 /*
@@ -169,6 +175,7 @@ struct gpu_stager {
 #define GPU_LAYER_DONE		1
 #define GPU_LAYER_SKIP		2
 #define GPU_LAYER_FLAT		3
+#define GPU_LAYER_APART		4
 
 static VkResult gpu_pass(struct paint_gpu *gpu, VkImageLayout final_layout);
 static VkResult gpu_descriptors(struct paint_gpu *gpu);
@@ -333,12 +340,13 @@ paint_gpu_prepare_at(
 }
 
 /* The counters the staging of a frame adds to, put back when the frame is staged again. */
-#define GPU_STAGE_COUNTS	6U
+#define GPU_STAGE_COUNTS	7U
 static const enum wb_stat gpu_stage_counts[GPU_STAGE_COUNTS] = {
 	WB_STAT_GPU_GROUP_COUNT,
 	WB_STAT_GPU_GROUP_PIXELS,
 	WB_STAT_GPU_GROUP_FLAT_COUNT,
 	WB_STAT_GPU_GROUP_DROPPED_COUNT,
+	WB_STAT_GPU_GROUP_APART_COUNT,
 	WB_STAT_GPU_LAYER_RENDERS_COUNT,
 	WB_STAT_GPU_LAYER_HITS_COUNT,
 };
@@ -1233,7 +1241,7 @@ gpu_pipeline(
 	VkPipelineLayoutCreateInfo layout;
 	VkPipelineShaderStageCreateInfo stages[2];
 	VkVertexInputBindingDescription bindings[1];
-	VkVertexInputAttributeDescription attributes[9];
+	VkVertexInputAttributeDescription attributes[10];
 	VkPipelineVertexInputStateCreateInfo input;
 	VkPipelineInputAssemblyStateCreateInfo assembly;
 	VkPipelineViewportStateCreateInfo viewport;
@@ -1283,15 +1291,15 @@ gpu_pipeline(
 	stages[1].module = fragment;
 	stages[1].pName = "main";
 
-	/* One binding: a vertex is its corner (a vec4) and its item's eight vec4. */
+	/* One binding: a vertex is its corner (a vec4) and its item's nine vec4. */
 	memset(bindings, 0, sizeof(bindings));
 	bindings[0].binding = 0U;
 	bindings[0].stride = sizeof(struct gpu_vertex);
 	bindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-	/* The corner at location 0, and the item's rectangle, color, atlas place, image source, texels and rounded clip at 1 to 8. */
+	/* The corner at location 0, and the item's rectangle, color, atlas place, image source, texels and rounded clip and rounded shape at 1 to 9. */
 	memset(attributes, 0, sizeof(attributes));
-	for (index = 0U; index < 9U; index++) {
+	for (index = 0U; index < 10U; index++) {
 		attributes[index].location = index;
 		attributes[index].binding = 0U;
 		attributes[index].format = VK_FORMAT_R32G32B32A32_SFLOAT;
@@ -1303,7 +1311,7 @@ gpu_pipeline(
 	input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 	input.vertexBindingDescriptionCount = 1U;
 	input.pVertexBindingDescriptions = bindings;
-	input.vertexAttributeDescriptionCount = 9U;
+	input.vertexAttributeDescriptionCount = 10U;
 	input.pVertexAttributeDescriptions = attributes;
 	memset(&assembly, 0, sizeof(assembly));
 	assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -1491,6 +1499,48 @@ gpu_group_filtered(
 	return 0;
 }
 
+/* Reports whether a group's items hold a backdrop that is drawn (a picture does not draw it: the CPU renderer draws the group instead). */
+static int
+gpu_group_holds_backdrop(
+	const struct paint_list *list,
+	size_t start,
+	size_t end)
+{
+	const struct paint_item *item;
+	size_t index;
+
+	for (index = start + 1; index < end && index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_BACKDROP && paint_group_draws(item))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * What is done with a group no picture can be had for.  A group that only turns is drawn as it is (flat).  A
+ * filtered group of the page is drawn apart by the CPU renderer, as when no picture is made; one inside a picture
+ * cannot be (the picture is being drawn), and its items would show what the filters hide, so it is not drawn.
+ */
+static void
+gpu_layer_fallback(
+	const struct gpu_stager *stager,
+	int filtered,
+	int *outcome)
+{
+	if (!filtered) {
+		wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
+		*outcome = GPU_LAYER_FLAT;
+		return;
+	}
+	if (stager->depth == 0) {
+		wb_stats_add(WB_STAT_GPU_GROUP_APART_COUNT, 1);
+		*outcome = GPU_LAYER_APART;
+		return;
+	}
+	wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
+}
+
 /* The innermost level of the staging: the page, or the picture of the group last opened. */
 static struct gpu_level *
 gpu_level_top(
@@ -1630,15 +1680,21 @@ gpu_jobs_release(
 }
 
 /*
- * Opens a transformed group (one the page draws turned) as a picture of its own: the picture is the group's
- * rectangle, a pixel wider on each side, drawn unturned at one texel to a pixel; its key is looked up, and a
- * picture kept is only composed.  The group's items are staged in the picture's coordinates by the walk that
- * follows (a level is opened for them).
+ * Opens a transformed or filtered group (one the page draws turned or with
+ * filters) as a picture of its own: the picture is the group's rectangle,
+ * grown by as far as its filters spread it and a pixel wider on each side,
+ * drawn unturned at one texel to a pixel; its key is looked up, and a picture
+ * kept is only composed.  The group's items are staged in the picture's
+ * coordinates by the walk that follows (a level is opened for them); the
+ * passes of its filters are made here.
  *
  * group is the group's item in the current level's coordinates and group_scroll how far up the level's items
  * are scrolled (the page's scroll of the item; 0 in a picture).  outcome says what the caller does with the
  * group: GPU_LAYER_OPENED (stage its items now), GPU_LAYER_DONE (the picture is kept: skip its items),
- * GPU_LAYER_SKIP (it draws nothing: skip its items) or GPU_LAYER_FLAT (draw its items as they are, unturned).
+ * GPU_LAYER_SKIP (it draws nothing: skip its items), GPU_LAYER_FLAT (draw its items as they are, unturned; never
+ * for a filtered group, whose items would show what the filters hide) or GPU_LAYER_APART (a filtered group of the
+ * page that no picture can be had for: the CPU renderer draws it).  A filtered group inside a picture that no
+ * picture can be had for is drawn as nothing and counted.
  * Returns 0, or an errno (the host is out of memory).
  */
 static int
@@ -1660,6 +1716,7 @@ gpu_stage_layer(
 	const struct paint_clip *clip;
 	layout_unit shift_x;
 	layout_unit shift_y;
+	float map[4];
 	float origin_x;
 	float origin_y;
 	float determinant;
@@ -1686,6 +1743,10 @@ gpu_stage_layer(
 	int bounds_y;
 	int bounds_right;
 	int bounds_bottom;
+	int grow_left;
+	int grow_top;
+	int grow_right;
+	int grow_bottom;
 	int source_x;
 	int source_y;
 	int source_right;
@@ -1694,6 +1755,8 @@ gpu_stage_layer(
 	int height;
 	int cached;
 	int text;
+	int cut;
+	int filtered;
 	int error;
 	int k;
 
@@ -1704,18 +1767,37 @@ gpu_stage_layer(
 	clip = paint_clips_top(&parent->clips);
 	*outcome = GPU_LAYER_SKIP;
 
-	/* The map about its origin, as the CPU renderer reads it; one that turns the group to a line draws nothing. */
-	origin_x = layout_to_px(group->map_x);
-	origin_y = layout_to_px(group->map_y - group_scroll);
-	determinant = group->map[0] * group->map[3] - group->map[1] * group->map[2];
+	/* The map about its origin, as the CPU renderer reads it (a group that only filters does not move what it holds); one that turns the group to a line draws nothing. */
+	map[0] = 1.0f;
+	map[1] = 0.0f;
+	map[2] = 0.0f;
+	map[3] = 1.0f;
+	origin_x = 0.0f;
+	origin_y = 0.0f;
+	if (group->transformed) {
+		for (k = 0; k < 4; k++)
+			map[k] = group->map[k];
+		origin_x = layout_to_px(group->map_x);
+		origin_y = layout_to_px(group->map_y - group_scroll);
+	}
+	determinant = map[0] * map[3] - map[1] * map[2];
 	if (fabsf(determinant) < 1e-6f)
 		return 0;
 
-	/* The group's rectangle, and where its corners go. */
-	rect_left = layout_to_px(group->x);
-	rect_top = layout_to_px(group->y - group_scroll);
-	rect_right = layout_to_px(group->x + group->width);
-	rect_bottom = layout_to_px(group->y - group_scroll + group->height);
+	/* The filters spread the group's pixels past its rectangle: it grows by how far, before it is mapped. */
+	filtered = gpu_group_filtered(group);
+	grow_left = 0;
+	grow_top = 0;
+	grow_right = 0;
+	grow_bottom = 0;
+	if (filtered)
+		layer_filter_outset(group->filters, group->filter_count, &grow_left, &grow_top, &grow_right, &grow_bottom);
+
+	/* The group's rectangle, grown, and where its corners go. */
+	rect_left = layout_to_px(group->x) - (float)grow_left;
+	rect_top = layout_to_px(group->y - group_scroll) - (float)grow_top;
+	rect_right = layout_to_px(group->x + group->width) + (float)grow_right;
+	rect_bottom = layout_to_px(group->y - group_scroll + group->height) + (float)grow_bottom;
 	if (rect_right <= rect_left || rect_bottom <= rect_top)
 		return 0;
 	corner_x[0] = rect_left;
@@ -1731,8 +1813,8 @@ gpu_stage_layer(
 	right = 0.0f;
 	bottom = 0.0f;
 	for (k = 0; k < 4; k++) {
-		mapped_x = origin_x + group->map[0] * (corner_x[k] - origin_x) + group->map[2] * (corner_y[k] - origin_y);
-		mapped_y = origin_y + group->map[1] * (corner_x[k] - origin_x) + group->map[3] * (corner_y[k] - origin_y);
+		mapped_x = origin_x + map[0] * (corner_x[k] - origin_x) + map[2] * (corner_y[k] - origin_y);
+		mapped_y = origin_y + map[1] * (corner_x[k] - origin_x) + map[3] * (corner_y[k] - origin_y);
 		if (k == 0 || mapped_x < left)
 			left = mapped_x;
 		if (k == 0 || mapped_x > right)
@@ -1772,24 +1854,38 @@ gpu_stage_layer(
 	if (bounds_right <= bounds_x || bounds_bottom <= bounds_y)
 		return 0;
 
-	/* A picture inside pictures this deep is not made: the group is drawn as it is. */
+	/* A picture inside pictures this deep is not made: the group is drawn as it is, or (its filters would be lost) not at all. */
 	if (stager->depth >= PAINT_GPU_LAYER_DEPTH) {
-		wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
-		*outcome = GPU_LAYER_FLAT;
+		gpu_layer_fallback(stager, filtered, outcome);
 		return 0;
 	}
 
-	/* The group's picture: its rectangle and a pixel around it, so that it is the same wherever the page scrolls it or whatever map is put on it. */
+	/* The rooms for the levels of the staging are made when the first picture is to be drawn. */
+	if (gpu->levels == NULL) {
+		gpu->levels = malloc(PAINT_GPU_LAYER_DEPTH * sizeof(struct gpu_level));
+		if (gpu->levels == NULL)
+			return ENOMEM;
+	}
+	stager->nested = gpu->levels;
+
+	/*
+	 * The group's picture: its rectangle and a pixel around it, so that it is the same wherever the page scrolls it
+	 * or whatever map is put on it.  One too large (or much larger than the target) is cut to the part that is seen
+	 * (cut), and a filtered group that no picture can be had for is tried cut once.
+	 */
+	cut = 0;
+retry:
 	source_x = (int)floorf(rect_left) - 1;
 	source_y = (int)floorf(rect_top) - 1;
 	source_right = (int)ceilf(rect_right) + 1;
 	source_bottom = (int)ceilf(rect_bottom) + 1;
 	width = source_right - source_x;
 	height = source_bottom - source_y;
-
-	/* One too large (or much larger than the target) is cut to the part that is seen: the visible pixels put back by the map's inverse. */
-	if (width > (int)PAINT_GPU_LAYER_EDGE || height > (int)PAINT_GPU_LAYER_EDGE ||
-	    (double)width * (double)height > 4.0 * (double)parent->extent.width * (double)parent->extent.height) {
+	if (!cut && (width > (int)PAINT_GPU_LAYER_EDGE || height > (int)PAINT_GPU_LAYER_EDGE ||
+	    (double)width * (double)height > 4.0 * (double)parent->extent.width * (double)parent->extent.height))
+		cut = 1;
+	if (cut) {
+		/* The visible pixels put back by the map's inverse, cut to the rectangle, as wide again as the filters take pixels from. */
 		corner_x[0] = (float)bounds_x;
 		corner_y[0] = (float)bounds_y;
 		corner_x[1] = (float)bounds_right;
@@ -1799,8 +1895,8 @@ gpu_stage_layer(
 		corner_x[3] = (float)bounds_right;
 		corner_y[3] = (float)bounds_bottom;
 		for (k = 0; k < 4; k++) {
-			mapped_x = origin_x + (group->map[3] * (corner_x[k] - origin_x) - group->map[2] * (corner_y[k] - origin_y)) / determinant;
-			mapped_y = origin_y + (group->map[0] * (corner_y[k] - origin_y) - group->map[1] * (corner_x[k] - origin_x)) / determinant;
+			mapped_x = origin_x + (map[3] * (corner_x[k] - origin_x) - map[2] * (corner_y[k] - origin_y)) / determinant;
+			mapped_y = origin_y + (map[0] * (corner_y[k] - origin_y) - map[1] * (corner_x[k] - origin_x)) / determinant;
 			if (k == 0 || mapped_x < left)
 				left = mapped_x;
 			if (k == 0 || mapped_x > right)
@@ -1810,6 +1906,10 @@ gpu_stage_layer(
 			if (k == 0 || mapped_y > bottom)
 				bottom = mapped_y;
 		}
+		left -= (float)grow_right;
+		top -= (float)grow_bottom;
+		right += (float)grow_left;
+		bottom += (float)grow_top;
 		if (left < rect_left)
 			left = rect_left;
 		if (top < rect_top)
@@ -1827,21 +1927,12 @@ gpu_stage_layer(
 		width = source_right - source_x;
 		height = source_bottom - source_y;
 
-		/* Still larger than a picture can be: the group is drawn as it is. */
+		/* Still larger than a picture can be: the group is drawn as it is, or (its filters would be lost) not at all. */
 		if (width > (int)PAINT_GPU_LAYER_EDGE || height > (int)PAINT_GPU_LAYER_EDGE) {
-			wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
-			*outcome = GPU_LAYER_FLAT;
+			gpu_layer_fallback(stager, filtered, outcome);
 			return 0;
 		}
 	}
-
-	/* The rooms for the levels of the staging are made when the first picture is to be drawn. */
-	if (gpu->levels == NULL) {
-		gpu->levels = malloc(PAINT_GPU_LAYER_DEPTH * sizeof(struct gpu_level));
-		if (gpu->levels == NULL)
-			return ENOMEM;
-	}
-	stager->nested = gpu->levels;
 
 	/* What the group's items are shifted by: the picture's top left, and the scroll (the CPU renderer draws a turned group's items at the group's scroll). */
 	shift_x = parent->shift_x + layout_from_px((float)source_x);
@@ -1859,27 +1950,36 @@ gpu_stage_layer(
 	context.video = &stager->inner;
 	context.shift_y = shift_y;
 	input.context = &context;
+	input.turned = group->transformed;
 	key = layer_key(stager->list, index, end, &input, &text);
 
 	/* The picture: the kept one of the key, or one to draw. */
 	error = layer_take(gpu, key, (uint32_t)width, (uint32_t)height, text, &layer, &cached);
 	if (error != 0) {
-		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is. */
-		wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
-		*outcome = GPU_LAYER_FLAT;
+		/* A filtered group is tried once with only the part that is seen. */
+		if (filtered && !cut && error == ENOMEM) {
+			cut = 1;
+			goto retry;
+		}
+
+		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is, or (its filters would be lost) not at all. */
+		gpu_layer_fallback(stager, filtered, outcome);
 		return 0;
 	}
 
 	/* How the picture is composed over its parent. */
 	memset(&job, 0, sizeof(job));
+	wb_vector_init(&job.commands, sizeof(struct paint_gpu_command));
+	wb_vector_init(&job.stages, sizeof(struct paint_gpu_stage));
 	job.layer = layer;
+	job.source = layer;
 	job.cached = cached;
 	job.origin_x = source_x;
 	job.origin_y = source_y;
 	job.width = (uint32_t)width;
 	job.height = (uint32_t)height;
 	for (k = 0; k < 4; k++)
-		job.map[k] = group->map[k];
+		job.map[k] = map[k];
 	job.map_x = origin_x;
 	job.map_y = origin_y;
 	job.scissor[0] = bounds_x;
@@ -1897,7 +1997,18 @@ gpu_stage_layer(
 		job.radius_x[k] = box.radius_x[k];
 		job.radius_y[k] = box.radius_y[k];
 	}
-	wb_vector_init(&job.commands, sizeof(struct paint_gpu_command));
+
+	/* The passes of its filters, and the pictures they use. */
+	if (filtered) {
+		error = layer_filters(gpu, &job, group->filters, group->filter_count, group->transformed);
+		if (error != 0) {
+			/* The filters cannot be made: the pictures it took are given back, and the group is drawn another way. */
+			layer_job_release(&job);
+			layer_give_back(gpu, layer);
+			gpu_layer_fallback(stager, filtered, outcome);
+			return 0;
+		}
+	}
 
 	/* What the parent staged so far is drawn before the composition. */
 	error = gpu_level_flush(gpu, parent);
@@ -1955,9 +2066,11 @@ gpu_stage(
 	layout_unit item_scroll;
 	size_t index;
 	size_t end;
+	size_t whole;
 	int outcome;
 	int skipped;
 	int status;
+	int apart;
 
 	/* Starts the frame's instances, commands and jobs empty. */
 	wb_vector_clear(&gpu->staged);
@@ -2031,40 +2144,43 @@ gpu_stage(
 		}
 
 		/*
-		 * A group the page turns is drawn as a picture of its own, which is composed turned.  A filtered group is
-		 * drawn apart by the CPU renderer and staged as one image (a group inside a picture is not drawn).  A group
-		 * that changes nothing, or that holds a video a layer shows (the layer is a hole in the page, which a
-		 * picture cannot make), or that has no room for a picture, is only its items.
+		 * A group the page turns or filters is drawn as a picture of its own, which is composed turned and with its
+		 * filters applied (a picture inside a picture is drawn the same way).  A group that changes nothing, or that
+		 * holds a video a layer shows (the layer is a hole in the page, which a picture cannot make), or that has no
+		 * room for a picture, is only its items.  A group of the page that holds a backdrop filter is drawn apart by
+		 * the CPU renderer, which draws the page up to the backdrop inside it: a picture cannot.  So is a filtered group of
+ * the page that no picture can be had for.
 		 */
 		if (item->kind == PAINT_GROUP) {
 			if (!paint_group_draws(used))
 				continue;
 			end = paint_group_end(list, index, list->items.count);
+			whole = end;
+			apart = stager.depth == 0 && gpu_group_holds_backdrop(list, index, end + 1);
 
 			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
-			if (!gpu_group_filtered(used) && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
+			if (!apart && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
 				end = list->items.count;
 			if (gpu_group_shows_layer(list, index, end, level->video))
 				continue;
-			if (gpu_group_filtered(used)) {
-				if (stager.depth > 0) {
-					wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
-					index = end;
-					continue;
-				}
-				skipped = 0;
-				status = gpu_stage_group(gpu, list, text, scroll, index, end, extent, paint_clips_top(&level->clips), video, &skipped);
+			if (!apart) {
+				status = gpu_stage_layer(&stager, index, end, used, item_scroll, &outcome);
 				if (status != 0)
 					goto failed;
-				if (!skipped)
-					index = end;
-				continue;
+				if (outcome != GPU_LAYER_APART) {
+					if (outcome == GPU_LAYER_DONE || outcome == GPU_LAYER_SKIP)
+						index = end;
+					continue;
+				}
 			}
-			status = gpu_stage_layer(&stager, index, end, used, item_scroll, &outcome);
+
+			/* Drawn apart: a group of the page that holds a backdrop, or a filtered one that no picture could be had for. */
+			skipped = 0;
+			status = gpu_stage_group(gpu, list, text, scroll, index, whole, extent, paint_clips_top(&level->clips), video, &skipped);
 			if (status != 0)
 				goto failed;
-			if (outcome == GPU_LAYER_DONE || outcome == GPU_LAYER_SKIP)
-				index = end;
+			if (!skipped)
+				index = whole;
 			continue;
 		}
 
@@ -2182,8 +2298,8 @@ gpu_group_shows_layer(
 }
 
 /*
- * Stages a filtered group: drawn apart by the CPU renderer (the filters work on its pixels) and put on the page as an
- * image over the group's rectangle.  A backdrop item (start is end) is staged the same way: the page up to it drawn
+ * Stages a group of the page that holds a backdrop filter: drawn apart by the CPU renderer (the backdrop works on the
+ * pixels drawn before it) and put on the page as an image over the group's rectangle.  A backdrop item (start is end) is staged the same way: the page up to it drawn
  * again by the CPU renderer inside its rectangle, filtered, as an opaque image.  The same pixels as an earlier frame's
  * get the same serial, so the atlas keeps them.
  */
@@ -2366,6 +2482,7 @@ gpu_stage_rect(
 	const struct paint_clip *clip)
 {
 	struct gpu_instance instance;
+	int corner;
 	int error;
 
 	/* The rectangle in pixels, scrolled, as the CPU renderer measures it. */
@@ -2374,6 +2491,15 @@ gpu_stage_rect(
 	instance.rect[1] = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
 	instance.rect[2] = floorf(layout_to_px(item->x + item->width) + 0.5f);
 	instance.rect[3] = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+
+	/* A rounded one keeps its whole rectangle and its radii for the shader, which the cut to the clip below must not move. */
+	if (item->rounded) {
+		for (corner = 0; corner < 4; corner++) {
+			instance.shape[corner] = instance.rect[corner];
+			instance.source[corner] = layout_to_px(item->radius[corner][0]);
+			instance.texels[corner] = layout_to_px(item->radius[corner][1]);
+		}
+	}
 
 	/* Cut to the clip; a rectangle outside it draws nothing. */
 	if (instance.rect[0] < clip->left)
@@ -2393,7 +2519,7 @@ gpu_stage_rect(
 
 	/* Its color, kind and rounded clip. */
 	gpu_color(item->color, instance.color);
-	instance.atlas[2] = GPU_KIND_RECT;
+	instance.atlas[2] = item->rounded ? GPU_KIND_ROUND_RECT : GPU_KIND_RECT;
 	gpu_round(&instance, clip);
 
 	/* Adds it. */
@@ -2652,8 +2778,12 @@ gpu_stage_image(
 	instance.atlas[0] = (float)atlas_x;
 	instance.atlas[1] = (float)atlas_y;
 	instance.atlas[2] = GPU_KIND_IMAGE;
-	/* The image's alpha scales its texels'. */
+	/* The image's alpha scales its texels'; a mask's texels cover the item's color. */
 	instance.color[3] = (float)(item->color >> 24) / 255.0f;
+	if (item->tint) {
+		gpu_color(item->color, instance.color);
+		instance.atlas[3] = 1.0f;
+	}
 	gpu_round(&instance, clip);
 
 	/* Adds it. */

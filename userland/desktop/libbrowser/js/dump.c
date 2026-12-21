@@ -134,9 +134,6 @@ struct dump_check {
 	const uint16_t *source;
 	size_t length;
 	unsigned how;
-	/* Where each line of the source starts. */
-	uint32_t *lines;
-	size_t line_count;
 	/* The report, and how many functions were read again, and how many differed. */
 	struct wb_buffer *out;
 	size_t total;
@@ -145,8 +142,6 @@ struct dump_check {
 
 static int dump_check_list(struct dump_check *check, const struct js_node *list);
 static int dump_check_function(struct dump_check *check, const struct js_node *node);
-static int dump_check_lines(struct dump_check *check);
-static void dump_check_place(const struct dump_check *check, uint32_t offset, uint32_t *line, uint32_t *column);
 
 /*
  * Parses a source, and every function of it again by itself from its
@@ -177,90 +172,18 @@ js_dump_functions(
 	if (status != 0)
 		return status;
 
-	/* Where each line starts, for the place a function starts at. */
+	/* Each function. */
 	memset(&check, 0, sizeof(check));
 	check.source = source;
 	check.length = length;
 	check.how = how;
 	check.out = out;
-	status = dump_check_lines(&check);
-
-	/* Each function. */
-	if (status == 0)
-		status = dump_check_list(&check, program.root);
+	status = dump_check_list(&check, program.root);
 	if (status == 0)
 		status = wb_buffer_printf(out, "functions=%zu mismatches=%zu\n", check.total, check.bad);
-	free(check.lines);
 	js_program_release(&program);
 	*mismatches = check.bad;
 	return status;
-}
-
-/* Finds where each line of the source starts (the line terminators the lexer counts). */
-static int
-dump_check_lines(
-	struct dump_check *check)
-{
-	size_t index;
-	size_t count;
-	size_t at;
-	uint16_t unit;
-
-	/* The lines: after each line terminator (a CR and LF together are one). */
-	count = 1;
-	for (index = 0; index < check->length; index++) {
-		unit = check->source[index];
-		if (unit == '\r' && index + 1U < check->length && check->source[index + 1U] == '\n')
-			index++;
-		else if (unit != '\n' && unit != '\r' && unit != 0x2028U && unit != 0x2029U)
-			continue;
-		count++;
-	}
-	check->lines = malloc(count * sizeof(*check->lines));
-	if (check->lines == NULL)
-		return ENOMEM;
-
-	/* Their starts. */
-	at = 0;
-	check->lines[at++] = 0;
-	for (index = 0; index < check->length; index++) {
-		unit = check->source[index];
-		if (unit == '\r' && index + 1U < check->length && check->source[index + 1U] == '\n')
-			index++;
-		else if (unit != '\n' && unit != '\r' && unit != 0x2028U && unit != 0x2029U)
-			continue;
-		check->lines[at++] = (uint32_t)index + 1U;
-	}
-	check->line_count = count;
-
-	/* Succeeded. */
-	return 0;
-}
-
-/* Finds the line and the column (both from 1) of an offset in the source. */
-static void
-dump_check_place(
-	const struct dump_check *check,
-	uint32_t offset,
-	uint32_t *line,
-	uint32_t *column)
-{
-	size_t low;
-	size_t high;
-	size_t middle;
-
-	/* The last line that starts at or before the offset. */
-	low = 0;
-	high = check->line_count;
-	while (high - low > 1U) {
-		middle = low + (high - low) / 2U;
-		if (check->lines[middle] <= offset)
-			low = middle;
-		else
-			high = middle;
-	}
-	*line = (uint32_t)low + 1U;
-	*column = offset - check->lines[low] + 1U;
 }
 
 /* Checks the functions in a list of nodes, and in the nodes under them. */
@@ -305,8 +228,6 @@ dump_check_function(
 	struct wb_buffer after;
 	const char *left;
 	const char *right;
-	uint32_t line;
-	uint32_t column;
 	size_t at;
 	int status;
 
@@ -316,9 +237,8 @@ dump_check_function(
 	check->total++;
 
 	/* Its text parsed again where it started. */
-	dump_check_place(check, node->offset, &line, &column);
-	status = js_parse_lazy(check->source + node->offset, node->end - node->offset, node->offset, line, column,
-		js_function_context(node), &again, &error);
+	status = js_parse_lazy(check->source + node->offset, node->end - node->offset, node->offset, js_function_start_line(node),
+		js_function_start_column(node), js_function_context(node), &again, &error);
 	if (status == ENOMEM)
 		return ENOMEM;
 	if (status != 0) {
@@ -386,7 +306,8 @@ dump_node(
 	/* The operator: a property's kind, or a punctuator's spelling. */
 	if (error == 0 && (node->kind == JS_NODE_PROPERTY || node->kind == JS_NODE_METHOD) && node->op >= 0 && node->op <= JS_PROPERTY_CONSTRUCTOR)
 		error = wb_buffer_printf(out, " %s", dump_property_kinds[node->op]);
-	if (error == 0 && node->kind != JS_NODE_PROPERTY && node->kind != JS_NODE_METHOD && node->op > 0 && node->op < JS_PUNCTUATORS)
+	if (error == 0 && node->kind != JS_NODE_PROPERTY && node->kind != JS_NODE_METHOD && node->kind != JS_NODE_FUNCTION &&
+	    node->kind != JS_NODE_FUNCTION_DECLARATION && node->op > 0 && node->op < JS_PUNCTUATORS)
 		error = wb_buffer_printf(out, " %s", dump_operators[node->op]);
 
 	/* The flags. */

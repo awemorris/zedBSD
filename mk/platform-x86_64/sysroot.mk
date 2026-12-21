@@ -45,13 +45,13 @@ $(SYSROOT_COMPLETE_STAMP): $(HEADERS_INSTALLED_STAMP) $(LIBC_ALL_TARGETS)
 	cp -f $(LIBC_OUT_DIR)/libc.o $(SYSROOT_LIB)/
 	cp -f $(LIBC_OUT_DIR)/crt0.o $(LIBC_OUT_DIR)/crt1.o $(SYSROOT_LIB)/
 	cp -f $(LIBC_OUT_DIR)/libzedbsd-compiler-rt.a $(LIBC_OUT_DIR)/libzedbsd-compiler-rt.o $(SYSROOT_LIB)/
-	cp -f $(LIBC_OUT_DIR)/libclang_rt.builtins.a $(SYSROOT_LIB)/
+	cp -f $(LIBC_OUT_DIR)/libzedbsd-builtins.a $(LIBC_OUT_DIR)/libclang_rt.builtins.a $(SYSROOT_LIB)/
 	cp -f $(LIBC_OUT_DIR)/ld.so $(SYSROOT_LIB)/
 	cp -f $(LIBC_OUT_DIR)/libc.so $(LIBC_OUT_DIR)/libutil.so $(LIBC_OUT_DIR)/ld.so $(BUILD)/dynamic/
 	cp -f mk/platform-x86_64/user.ld mk/platform-x86_64/vmunix.ld $(SYSROOT_LIB)/zedbsd/x86_64/
 	@printf '%s\n' '#include <stdint.h>' 'volatile __int128 smoke_i = 3; volatile unsigned __int128 smoke_u = 3; volatile long double smoke_x = 3.0L;' 'int main(void) { long double a = (long double)smoke_i + (long double)smoke_u; __int128 b = (__int128)smoke_x; unsigned __int128 c = (unsigned __int128)smoke_x; return (int)sizeof(uintptr_t) + (int)(a - 6.0L) + (int)(b - 3) + (int)(c - 3); }' > $(SYSROOT)/smoke.c
 	$(CC) --target=x86_64-unknown-zedbsd --sysroot=$(SYSROOT) -m64 -march=x86-64 -mno-red-zone -DHAL_ARCH_X86_64 -DKERN_USER_ABI_LP64 -nostdinc -isystem $(SYSROOT_INC) -ffreestanding -fno-pic -fno-pie -fno-stack-protector -c $(SYSROOT)/smoke.c -o $(SYSROOT)/smoke.o
-	$(CC) --target=x86_64-unknown-zedbsd --sysroot=$(SYSROOT) -m64 -nostdlib -static -Wl,--build-id=none -Wl,-T,$(SYSROOT_LIB)/zedbsd/x86_64/user.ld $(SYSROOT_LIB)/crt0.o $(SYSROOT)/smoke.o -Wl,--start-group $(SYSROOT_LIB)/libc.a $(SYSROOT_LIB)/libzedbsd-compiler-rt.a $(SYSROOT_LIB)/libclang_rt.builtins.a -Wl,--end-group -o $(SYSROOT)/smoke.elf
+	$(CC) --target=x86_64-unknown-zedbsd --sysroot=$(SYSROOT) -m64 -nostdlib -static -Wl,--build-id=none -Wl,-T,$(SYSROOT_LIB)/zedbsd/x86_64/user.ld $(SYSROOT_LIB)/crt0.o $(SYSROOT)/smoke.o -Wl,--start-group $(SYSROOT_LIB)/libc.a $(SYSROOT_LIB)/libzedbsd-compiler-rt.a $(SYSROOT_LIB)/libzedbsd-builtins.a -Wl,--end-group -o $(SYSROOT)/smoke.elf
 	@$(READELF) -h $(SYSROOT)/smoke.elf | grep -F 'Advanced Micro Devices X86-64' >/dev/null
 	@if $(NM) -u $(SYSROOT)/smoke.elf | grep .; then \
 		echo "sysroot: smoke link retained undefined symbols" >&2; exit 1; \

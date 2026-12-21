@@ -16,6 +16,11 @@
  * Because cells never move, a pointer the collector only guessed at (a
  * stack word that merely looks like a pointer) costs nothing but a cell
  * kept a little longer.
+ *
+ * The blocks of cells whose finalize may wait (VM_CELL_LAZY_SWEEP, or no
+ * finalize at all) are not swept by the collection: their dead cells are
+ * finalized when an allocation takes the block, when the heap is idle
+ * (vm_heap_idle_sweep), or just before the next collection marks.
  */
 
 #include "vm/internal.h"
@@ -75,6 +80,9 @@
 /* The rounds of weak cells a collection runs before it indexes the ephemerons it waits on. */
 #define HEAP_WEAK_ROUNDS	2U
 
+/* How many cells the mark stack has room for at first (it doubles when full). */
+#define HEAP_MARK_STACK_MIN	1024U
+
 /* The most ephemerons an index holds, so that an index into it fits in 32 bits with room for its chains. */
 #define HEAP_EPHEMERON_MAX	(0x40000000U)
 
@@ -128,6 +136,11 @@ static void heap_ephemeron_release(struct vm_heap *heap);
 static void heap_sweep(struct vm_heap *heap);
 static void heap_sweep_blocks(struct vm_heap *heap);
 static void heap_sweep_large(struct vm_heap *heap);
+static void heap_finalize_dead(struct vm_heap *heap, struct vm_block *block);
+static void heap_chain_free(struct vm_heap *heap, struct vm_block *block);
+static void heap_sweep_unswept(struct vm_heap *heap, struct vm_block *block);
+static size_t heap_sweep_pending(struct vm_heap *heap, uint64_t budget_us);
+static void heap_release_empty(struct vm_heap *heap);
 static int heap_bit(const uint8_t *bits, uint32_t index);
 static void heap_set_bit(uint8_t *bits, uint32_t index);
 static void heap_clear_bit(uint8_t *bits, uint32_t index);
@@ -166,7 +179,6 @@ vm_heap_create(
 	created->highest = 0;
 	wb_vector_init(&created->roots, sizeof(struct vm_cell **));
 	wb_vector_init(&created->tracers, sizeof(struct vm_tracer_entry));
-	wb_vector_init(&created->mark_stack, sizeof(struct vm_cell *));
 	wb_vector_init(&created->weak, sizeof(struct vm_weak_entry));
 	vm_jobs_init(created);
 
@@ -258,7 +270,7 @@ vm_heap_destroy(
 	free(heap->block_set);
 	wb_vector_release(&heap->roots);
 	wb_vector_release(&heap->tracers);
-	wb_vector_release(&heap->mark_stack);
+	free(heap->mark_items);
 	wb_vector_release(&heap->weak);
 	heap_ephemeron_release(heap);
 	vm_jobs_release(heap);
@@ -410,7 +422,17 @@ vm_heap_alloc(
 	/* Takes a new block when the size class has no free cell of the type's kind. */
 	eager = type != NULL && type->finalize != NULL && (type->flags & VM_CELL_LAZY_SWEEP) == 0U;
 	free_list = &heap->free_lists[eager][size_class];
-	if (*free_list == NULL) {
+	while (*free_list == NULL) {
+		/* A block the last collection left unswept gives its free cells first. */
+		block = NULL;
+		if (!eager)
+			block = heap->unswept[size_class];
+		if (block != NULL) {
+			heap_sweep_unswept(heap, block);
+			continue;
+		}
+
+		/* None is left: a new block. */
 		error = heap_add_block(heap, size_class, eager);
 		if (error != 0)
 			return NULL;
@@ -420,7 +442,7 @@ vm_heap_alloc(
 	cell = *free_list;
 	*free_list = *(void **)cell;
 	block = heap_block_of(heap, (uintptr_t)cell);
-	index = (uint32_t)(((unsigned char *)cell - (unsigned char *)block - block->first_offset) / block->cell_size);
+	index = vm_block_cell_index(block, (uint32_t)((unsigned char *)cell - (unsigned char *)block - block->first_offset));
 	heap_set_bit(block->allocated, index);
 	block->used++;
 
@@ -464,6 +486,9 @@ vm_heap_collect(
 	}
 	heap->collecting = 1;
 	started = wb_stats_now_us();
+
+	/* The cells the last collection left unfinalized go first: a stale mark or a dead cell a stack word points at must not come back. */
+	(void)heap_sweep_pending(heap, 0);
 
 	/*
 	 * Spills the callee-saved registers into this frame, so a cell held only
@@ -513,9 +538,10 @@ vm_heap_mark(
 {
 	struct vm_block *block;
 	struct vm_large *large;
+	struct vm_cell **items;
+	size_t capacity;
 	uint32_t index;
 	int marked;
-	int error;
 
 	/* A missing reference marks nothing. */
 	if (cell == NULL)
@@ -524,13 +550,14 @@ vm_heap_mark(
 	/* Finds the cell's mark and stops when it is already set. */
 	block = heap_block_of(heap, (uintptr_t)cell);
 	if (block != NULL) {
-		index = (uint32_t)(((unsigned char *)cell - (unsigned char *)block - block->first_offset) / block->cell_size);
+		index = vm_block_cell_index(block, (uint32_t)((unsigned char *)cell - (unsigned char *)block - block->first_offset));
 		marked = heap_bit(block->marked, index);
 		if (marked)
 			return;
 
 		/* The mark says the cell is reached and queued; it is traced once. */
 		heap_set_bit(block->marked, index);
+		block->live++;
 	} else {
 		/* Only a registered large allocation is a GC cell; manual realms are external. */
 		large = heap_large_of(heap, (uintptr_t)cell);
@@ -543,12 +570,24 @@ vm_heap_mark(
 		large->marked = 1;
 	}
 
-	/* Queues the cell for tracing; a collector without memory cannot go on. */
-	error = wb_vector_push(&heap->mark_stack, &cell);
-	if (error != 0) {
-		fprintf(stderr, "browser: out of memory while collecting\n");
-		abort();
+	/* A string without a buffer refers to no cell, so there is nothing to trace. */
+	if (cell->type == &vm_string_type && (((const struct vm_string *)cell)->flags & VM_STRING_BUFFERED) == 0)
+		return;
+
+	/* Makes room for the cell when the stack is full; a collector without memory cannot go on. */
+	if (heap->mark_count == heap->mark_capacity) {
+		capacity = heap->mark_capacity == 0 ? HEAP_MARK_STACK_MIN : heap->mark_capacity * 2U;
+		items = realloc(heap->mark_items, capacity * sizeof(*items));
+		if (items == NULL) {
+			fprintf(stderr, "browser: out of memory while collecting\n");
+			abort();
+		}
+		heap->mark_items = items;
+		heap->mark_capacity = capacity;
 	}
+
+	/* Queues the cell for tracing. */
+	heap->mark_items[heap->mark_count++] = cell;
 }
 
 /*
@@ -615,7 +654,7 @@ vm_heap_is_marked(
 	/* A small cell's mark. */
 	block = heap_block_of(heap, (uintptr_t)cell);
 	if (block != NULL) {
-		index = (uint32_t)(((unsigned char *)cell - (unsigned char *)block - block->first_offset) / block->cell_size);
+		index = vm_block_cell_index(block, (uint32_t)((unsigned char *)cell - (unsigned char *)block - block->first_offset));
 		marked = heap_bit(block->marked, index);
 		return marked;
 	}
@@ -858,7 +897,7 @@ vm_heap_find_cell(
 			return NULL;
 
 		/* The cell at that offset must exist and be in use. */
-		index = (uint32_t)((offset - block->first_offset) / block->cell_size);
+		index = vm_block_cell_index(block, (uint32_t)(offset - block->first_offset));
 		if (index >= block->cell_count)
 			return NULL;
 		in_use = heap_bit(block->allocated, index);
@@ -1497,6 +1536,7 @@ heap_add_block(
 	/* Describes the block's cells. */
 	memset(block, 0, sizeof(*block));
 	block->cell_size = heap_class_sizes[size_class];
+	block->cell_recip = VM_CELL_RECIP(block->cell_size);
 	block->first_offset = (uint32_t)((sizeof(*block) + VM_CELL_ALIGN - 1U) & ~(size_t)(VM_CELL_ALIGN - 1U));
 	block->cell_count = (VM_BLOCK_SIZE - block->first_offset) / block->cell_size;
 	block->size_class = size_class;
@@ -1784,8 +1824,10 @@ heap_mark_roots(
 	size_t index;
 
 	/* Clears every mark left from the last collection. */
-	for (block = heap->blocks; block != NULL; block = block->next)
+	for (block = heap->blocks; block != NULL; block = block->next) {
 		memset(block->marked, 0, sizeof(block->marked));
+		block->live = 0;
+	}
 	for (index = 0; index < heap->large_count; index++)
 		heap->large[index]->marked = 0;
 
@@ -1934,9 +1976,8 @@ heap_drain(
 	struct vm_cell *cell;
 
 	/* Takes the most recently marked cell and lets its type mark what it refers to. */
-	while (heap->mark_stack.count > 0) {
-		cell = *(struct vm_cell **)wb_vector_at(&heap->mark_stack, heap->mark_stack.count - 1U);
-		wb_vector_pop(&heap->mark_stack);
+	while (heap->mark_count > 0) {
+		cell = heap->mark_items[--heap->mark_count];
 
 		/* Marks the values of the ephemerons that waited for this cell as their key. */
 		if (heap->ephemeron_indexing)
@@ -1992,7 +2033,7 @@ heap_settle_weak(
 			continue;
 
 		/* Ends when the visit marked nothing: no value waits to be traced. */
-		if (heap->mark_stack.count == 0)
+		if (heap->mark_count == 0)
 			break;
 
 		/* Traces what the visit marked; the cells it reaches may add weak cells. */
@@ -2163,22 +2204,52 @@ heap_sweep_blocks(
 	struct vm_cell *cell;
 	uint32_t index;
 	unsigned size_class;
+	size_t deferred_blocks;
+	size_t deferred_bytes;
 	int freed_block;
 	int in_use;
 	int marked;
 	int error;
 
-	/* The free lists are rebuilt from the blocks that stay. */
+	/* The free lists of the eager blocks are rebuilt from the blocks that stay; the lazy blocks give theirs when swept. */
 	for (size_class = 0; size_class < VM_SIZE_CLASSES; size_class++) {
 		heap->free_lists[0][size_class] = NULL;
 		heap->free_lists[1][size_class] = NULL;
+		heap->unswept[size_class] = NULL;
 	}
+	heap->unswept_blocks = 0;
+	deferred_blocks = 0;
+	deferred_bytes = 0;
 
 	/* Walks the blocks, keeping the link to each so an empty one can be unlinked. */
 	freed_block = 0;
 	link = &heap->blocks;
 	while (*link != NULL) {
 		block = *link;
+
+		/*
+		 * A lazy block keeps its dead cells for later: the mark counted the
+		 * live ones.  A block with no dead cell and no free cell is done.
+		 */
+		if (!block->eager) {
+			block->dead = block->used - block->live;
+			block->used = block->live;
+			heap->freed_cells += block->dead;
+			heap->live_bytes += (size_t)block->used * block->cell_size;
+			heap->live_cells += block->used;
+			link = &block->next;
+			if (block->dead == 0U && block->used == block->cell_count) {
+				block->state = VM_BLOCK_SWEPT;
+				continue;
+			}
+			block->state = VM_BLOCK_UNSWEPT;
+			block->unswept_next = heap->unswept[block->size_class];
+			heap->unswept[block->size_class] = block;
+			heap->unswept_blocks++;
+			deferred_blocks++;
+			deferred_bytes += (size_t)block->dead * block->cell_size;
+			continue;
+		}
 		block->used = 0;
 
 		/* Finalizes the cells in use that were not marked. */
@@ -2240,6 +2311,214 @@ heap_sweep_blocks(
 			abort();
 		}
 	}
+
+	/* What was left for later, against what is left of it at the next collection. */
+	wb_stats_add(WB_STAT_JS_GC_SWEEP_DEFERRED_BLOCKS, (int64_t)deferred_blocks);
+	wb_stats_add(WB_STAT_JS_GC_SWEEP_DEFERRED_BYTES, (int64_t)deferred_bytes);
+}
+
+/* Finalizes the dead cells of a lazy block (in use and not marked) and forgets them. */
+static void
+heap_finalize_dead(
+	struct vm_heap *heap,
+	struct vm_block *block)
+{
+	struct vm_cell *cell;
+	uint32_t dead;
+	uint32_t index;
+	uint32_t at;
+	unsigned bit;
+
+	/* A byte of the bitmaps at a time: most hold no dead cell. */
+	for (at = 0; at < (block->cell_count + 7U) / 8U; at++) {
+		dead = (uint32_t)block->allocated[at] & ~(uint32_t)block->marked[at] & 0xFFU;
+		if (dead == 0U)
+			continue;
+		for (bit = 0; bit < 8U; bit++) {
+			if ((dead & (1U << bit)) == 0U)
+				continue;
+
+			/* Lets the cell's type free what it owns. */
+			index = at * 8U + bit;
+			cell = (struct vm_cell *)heap_block_cell(block, index);
+			if (cell->type != NULL && cell->type->finalize != NULL)
+				cell->type->finalize(heap, cell);
+		}
+		block->allocated[at] = (uint8_t)(block->allocated[at] & ~dead);
+	}
+	block->dead = 0;
+}
+
+/* Chains the free cells of a swept block onto its class's list, the lowest address first. */
+static void
+heap_chain_free(
+	struct vm_heap *heap,
+	struct vm_block *block)
+{
+	uint32_t index;
+	int in_use;
+
+	/* Pushes each free cell, the highest first. */
+	index = block->cell_count;
+	while (index > 0) {
+		index--;
+		in_use = heap_bit(block->allocated, index);
+		if (in_use)
+			continue;
+		*(void **)heap_block_cell(block, index) = heap->free_lists[0][block->size_class];
+		heap->free_lists[0][block->size_class] = heap_block_cell(block, index);
+	}
+}
+
+/*
+ * Sweeps the first unswept block of a size class for an allocation: its dead
+ * cells are finalized and its free cells are on the list, even when it has no
+ * live cell (the allocation needs a block anyway).
+ */
+static void
+heap_sweep_unswept(
+	struct vm_heap *heap,
+	struct vm_block *block)
+{
+	int64_t started;
+
+	/* Leaves the class's unswept list. */
+	started = wb_stats_now_us();
+	heap->unswept[block->size_class] = block->unswept_next;
+	block->unswept_next = NULL;
+	heap->unswept_blocks--;
+
+	/* Finalizes, and gives the cells. */
+	heap_finalize_dead(heap, block);
+	block->state = VM_BLOCK_SWEPT;
+	heap_chain_free(heap, block);
+	wb_stats_add(WB_STAT_JS_GC_SWEEP_LAZY_US, wb_stats_now_us() - started);
+}
+
+/* Frees the blocks that a sweep found empty, and takes them out of the address set. */
+static void
+heap_release_empty(
+	struct vm_heap *heap)
+{
+	struct vm_block **link;
+	struct vm_block *block;
+	int error;
+
+	/* Walks the blocks, unlinking each empty one. */
+	link = &heap->blocks;
+	while (*link != NULL) {
+		block = *link;
+		if (block->state != VM_BLOCK_EMPTY) {
+			link = &block->next;
+			continue;
+		}
+		*link = block->next;
+		heap->block_count--;
+		wb_os_aligned_free(block);
+		wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)VM_BLOCK_SIZE);
+	}
+
+	/* The set must forget them; a set that cannot be rebuilt is fatal. */
+	error = heap_rebuild_block_set(heap);
+	if (error != 0) {
+		fprintf(stderr, "browser: out of memory while collecting\n");
+		abort();
+	}
+}
+
+/*
+ * Sweeps the unswept blocks, all of them (budget_us 0) or until the budget
+ * is spent, and frees the ones with no live cell.  Returns how many are left.
+ *
+ * The whole sweep runs at the start of a collection, which counts what was
+ * left of the last one's work.
+ */
+static size_t
+heap_sweep_pending(
+	struct vm_heap *heap,
+	uint64_t budget_us)
+{
+	struct vm_block *block;
+	uint64_t started;
+	int64_t began;
+	size_t left_bytes;
+	size_t left_blocks;
+	unsigned size_class;
+	int freed;
+
+	/* Nothing waits. */
+	if (heap->unswept_blocks == 0)
+		return 0;
+
+	/* What a collection finds left, counted before it is done. */
+	started = wb_os_monotonic_ns();
+	began = wb_stats_now_us();
+	if (budget_us == 0) {
+		left_blocks = 0;
+		left_bytes = 0;
+		for (size_class = 0; size_class < VM_SIZE_CLASSES; size_class++) {
+			for (block = heap->unswept[size_class]; block != NULL; block = block->unswept_next) {
+				left_blocks++;
+				left_bytes += (size_t)block->dead * block->cell_size;
+			}
+		}
+		wb_stats_add(WB_STAT_JS_GC_SWEEP_LEFT_BLOCKS, (int64_t)left_blocks);
+		wb_stats_add(WB_STAT_JS_GC_SWEEP_LEFT_BYTES, (int64_t)left_bytes);
+	}
+
+	/* Sweeps class by class. */
+	freed = 0;
+	for (size_class = 0; size_class < VM_SIZE_CLASSES; size_class++) {
+		while ((block = heap->unswept[size_class]) != NULL) {
+			/* The budget ends the sweep between two blocks. */
+			if (budget_us != 0 && (wb_os_monotonic_ns() - started) / 1000U >= budget_us)
+				goto done;
+			heap->unswept[size_class] = block->unswept_next;
+			block->unswept_next = NULL;
+			heap->unswept_blocks--;
+			heap_finalize_dead(heap, block);
+
+			/* An empty block goes back to the system; the others give their free cells. */
+			if (block->used == 0U) {
+				block->state = VM_BLOCK_EMPTY;
+				freed = 1;
+				continue;
+			}
+			block->state = VM_BLOCK_SWEPT;
+			heap_chain_free(heap, block);
+		}
+	}
+
+done:
+	if (freed)
+		heap_release_empty(heap);
+	if (budget_us != 0)
+		wb_stats_add(WB_STAT_JS_GC_SWEEP_LAZY_US, wb_stats_now_us() - began);
+	return heap->unswept_blocks;
+}
+
+/*
+ * Finalizes the dead cells of the blocks the last collection left for later,
+ * for about budget_us microseconds, while the program has nothing else to do.
+ * Returns how many blocks are still waiting.  A heap that is collecting or
+ * lent is left alone.
+ */
+size_t
+vm_heap_idle_sweep(
+	struct vm_heap *heap,
+	uint64_t budget_us)
+{
+	size_t left;
+
+	/* Only the thread that owns the heap sweeps it, between collections. */
+	if (heap->collecting || heap->lent != 0U || heap_borrower)
+		return heap->unswept_blocks;
+	if (budget_us == 0)
+		budget_us = 1;
+
+	/* A budget of time, the blocks one by one. */
+	left = heap_sweep_pending(heap, budget_us);
+	return left;
 }
 
 /* Sweeps the large cells: finalizes and frees the unmarked ones and closes the gaps. */

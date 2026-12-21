@@ -1441,7 +1441,7 @@ interpreter_property(
 			status = vm_delete(realm, registers[words[2]], key, strict, &value);
 		break;
 	case VM_OP_DEFINE_PROP:
-		status = vm_define_data(realm, registers[words[1]], run->code->constants[words[2]], registers[words[3]]);
+		status = vm_define_data_cached(realm, run->code, (uint32_t)(words - run->code->words), registers[words[1]], run->code->constants[words[2]], registers[words[3]]);
 		return status;
 	case VM_OP_DEFINE_ELEM:
 	case VM_OP_DEFINE_GETTER:

@@ -1303,6 +1303,18 @@ struct css_style {
 	struct css_length background_size[2];
 	/* The layers past the first of a multiple background (NULL when every list has one entry). */
 	const struct css_background_more *background_more;
+	/*
+	 * The mask's first layer (mask-image and the -webkit- names): its image's URL (an atom; NULL for none or a
+	 * gradient), its resolution, its gradient (in the engine's arena; NULL for none), and how it repeats, is placed and
+	 * is sized in the border box, as the background's fields are.
+	 */
+	struct vm_string *mask_image;
+	float mask_density;
+	const struct css_gradient *mask_gradient;
+	int mask_repeat;
+	struct css_length mask_position[2];
+	int mask_size_keyword;
+	struct css_length mask_size[2];
 
 	/*
 	 * The font.  font_size_keyword is 1 while the size still follows the

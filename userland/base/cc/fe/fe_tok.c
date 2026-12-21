@@ -142,6 +142,7 @@ static const struct keyword_entry keyword_table[] = {
 	{ "_Generic", FE_KW_GENERIC, KW_LEVEL_C99 },
 	{ "_Noreturn", FE_KW_NORETURN, KW_LEVEL_C11 },
 	{ "_Thread_local", FE_KW_THREAD_LOCAL, KW_LEVEL_C11 },
+	{ "__thread", FE_KW_THREAD_LOCAL, KW_LEVEL_ALL },
 	{ "bool", FE_KW_BOOL, KW_LEVEL_C23 },
 	{ "true", FE_KW_TRUE, KW_LEVEL_C23 },
 	{ "false", FE_KW_FALSE, KW_LEVEL_C23 },

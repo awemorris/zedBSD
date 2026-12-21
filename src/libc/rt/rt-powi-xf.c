@@ -15,6 +15,9 @@
  *
  * Values referenced: the names and types of the routines of the GCC manual "The GCC low-level runtime library", the
  * section "Soft float library routines".
+ *
+ * This file is a member of libzedbsd-builtins.a, which the system's C
+ * compiler and the zedBSD compiler both build and link.
  */
 
 /* A compiler that implements the standard pragma must not fuse a multiplication with an operation after it; GCC does not know it. */

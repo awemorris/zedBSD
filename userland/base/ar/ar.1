@@ -2,7 +2,7 @@
 .SH NAME
 ar \- create and maintain archives
 .SH SYNOPSIS
-\fBar\fR \fB\-\fR[\fBabciuVv\fR] \fB\-\fR[\fBdmpqrstx\fR] [\fIposition\fR] \fIarchive\fR [\fIfile\fR...]
+\fBar\fR \fB\-\fR[\fBabcDiUuVv\fR] \fB\-\fR[\fBdmpqrstx\fR] [\fIposition\fR] \fIarchive\fR [\fIfile\fR...]
 .SH DESCRIPTION
 Create and maintain an archive of files, such as a library of object files. The first word gives the operation and its modifiers; the leading \fB\-\fR may be left out.
 .PP
@@ -42,6 +42,12 @@ Do not warn when the archive is created.
 \fB\-u\fR
 With \fB\-r\fR, replace only files newer than the member.
 .TP
+\fB\-D\fR
+Write every member with the time 0, the owner 0:0 and the mode 0644, so that the same files always make the same archive. This is the default; the last of \fB\-D\fR and \fB\-U\fR wins.
+.TP
+\fB\-U\fR
+Keep the time, owner and mode of each file as the member's values (the opposite of \fB\-D\fR).
+.TP
 \fB\-v\fR
 Be verbose.
 .TP
@@ -65,4 +71,5 @@ ar \-t libx.a
 .RE
 .SH SEE ALSO
 .BR nm (1),
+.BR ranlib (1),
 .BR strings (1)

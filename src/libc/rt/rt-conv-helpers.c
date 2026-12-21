@@ -20,6 +20,9 @@
  * conversion from a 64-bit integer to the x87 type is also built for a
  * target with 32-bit registers, where the 128-bit helpers of the integer
  * files do not exist.
+ *
+ * This file is a member of libzedbsd-builtins.a, which the system's C
+ * compiler and the zedBSD compiler both build and link.
  */
 
 #include <stdint.h>

@@ -8255,7 +8255,7 @@ static uint32_t
 jit_detect_simd_caps(
 	void)
 {
-#if defined(__GNUC__)
+#if defined(__GNUC__) || defined(__ZEDBSD_CC__)
 	uint32_t a, b, c, d;
 	uint32_t xcr0_lo, xcr0_hi;
 	uint32_t caps;

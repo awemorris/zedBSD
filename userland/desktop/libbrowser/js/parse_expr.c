@@ -183,7 +183,8 @@ js_parse_assignment(
 /*
  * Parses a function after the function keyword (and its *): its name
  * (required for a declaration unless name_optional), parameters and body.
- * start is where its source text begins (its async or function keyword).
+ * start is where its source text begins (its async or function keyword),
+ * and line and column are the place of that offset.
  */
 struct js_node *
 js_parse_function(
@@ -191,7 +192,9 @@ js_parse_function(
 	uint32_t flags,
 	int declaration,
 	int name_optional,
-	uint32_t start)
+	uint32_t start,
+	uint32_t line,
+	uint32_t column)
 {
 	struct js_context saved;
 	struct js_node *function;
@@ -206,7 +209,10 @@ js_parse_function(
 	state = js_context_state(parser) | JS_LAZY_FORM_FUNCTION;
 	if (declaration)
 		state |= JS_LAZY_DECLARATION;
+	if (declaration && name_optional)
+		state |= JS_LAZY_NAME_OPTIONAL;
 	js_function_set_context(function, state);
+	js_function_set_start(function, line, column);
 	if (!declaration && parser->eager_hint != 0U && start == parser->eager_hint)
 		function->flags |= JS_FLAG_EAGER;
 
@@ -248,7 +254,8 @@ js_parse_function(
  * Parses a method (of an object literal or a class) after its key: its
  * parameters and body; kind is a js_property_kind.  key_flags are the
  * key's (JS_FLAG_COMPUTED for a computed one, which names nothing here).
- * start is where its source text begins (its first modifier or its key).
+ * start is where its source text begins (its first modifier or its key),
+ * and line and column are the place of that offset.
  * form is how the method is made again from its source text: the
  * JS_LAZY_FORM_ of an object literal's or a class's method, with
  * JS_LAZY_STATIC and JS_LAZY_DERIVED for a class's.
@@ -261,6 +268,8 @@ js_parse_method(
 	int kind,
 	uint32_t flags,
 	uint32_t start,
+	uint32_t line,
+	uint32_t column,
 	uint32_t form)
 {
 	struct js_context saved;
@@ -271,6 +280,7 @@ js_parse_method(
 	function = js_node_new(parser, JS_NODE_FUNCTION);
 	function->flags = flags | JS_FLAG_METHOD;
 	js_function_set_context(function, js_context_state(parser) | form);
+	js_function_set_start(function, line, column);
 	if ((key_flags & JS_FLAG_COMPUTED) == 0U && (key->kind == JS_NODE_IDENTIFIER || key->kind == JS_NODE_STRING)) {
 		function->text = key->text;
 		function->word = key->word;
@@ -743,6 +753,7 @@ expr_arrow(
 	function->column = column;
 	function->first = parameters;
 	js_function_set_context(function, js_context_state(parser) | JS_LAZY_FORM_ARROW);
+	js_function_set_start(function, line, column);
 	if (parser->eager_hint != 0U && start == parser->eager_hint)
 		function->flags |= JS_FLAG_EAGER;
 	super_property = parser->context.super_property;
@@ -1083,12 +1094,14 @@ expr_unary(
 		parser->eager_hint = parser->lexer.token.start;
 	node->first = expr_unary(parser);
 
-	/* Strict code cannot delete a plain name, or a private member. */
-	if (op == JS_P_DELETE && parser->context.strict && node->first->kind == JS_NODE_IDENTIFIER)
-		js_fail_at(parser, node->line, node->column, "delete of an unqualified identifier in strict code");
+	/* Strict code cannot delete a plain name (even in parentheses), and no code can delete a private member (even at the end of an optional chain). */
 	if (op == JS_P_DELETE) {
 		place = node->first;
 		while (place->kind == JS_NODE_PARENTHESIZED)
+			place = place->first;
+		if (parser->context.strict && place->kind == JS_NODE_IDENTIFIER)
+			js_fail_at(parser, node->line, node->column, "delete of an unqualified identifier in strict code");
+		if (place->kind == JS_NODE_OPTIONAL_CHAIN)
 			place = place->first;
 		if (place->kind == JS_NODE_MEMBER && place->second->kind == JS_NODE_PRIVATE_NAME)
 			js_fail_at(parser, node->line, node->column, "a private member cannot be deleted");
@@ -1606,17 +1619,19 @@ expr_word(
 	}
 
 	/* function and class expressions. */
+	line = token->line;
+	column = token->column;
 	start = token->start;
 	if (parser->lexer.token.keyword == JS_W_FUNCTION) {
 		js_next(parser);
 		if (parser->lexer.token.punctuator == JS_P_STAR) {
 			js_next(parser);
-			node = js_parse_function(parser, JS_FLAG_GENERATOR, 0, 1, start);
+			node = js_parse_function(parser, JS_FLAG_GENERATOR, 0, 1, start, line, column);
 			return node;
 		}
 
 		/* A plain function expression. */
-		node = js_parse_function(parser, 0, 0, 1, start);
+		node = js_parse_function(parser, 0, 0, 1, start, line, column);
 		return node;
 	}
 
@@ -1627,8 +1642,6 @@ expr_word(
 	}
 
 	/* async function, async arrow functions, or the name async; an arrow may only start an assignment. */
-	line = token->line;
-	column = token->column;
 	start = token->start;
 	can_arrow = 0;
 	if (start == parser->arrow_start)
@@ -1639,12 +1652,12 @@ expr_word(
 			js_next(parser);
 			if (parser->lexer.token.punctuator == JS_P_STAR) {
 				js_next(parser);
-				node = js_parse_function(parser, JS_FLAG_ASYNC | JS_FLAG_GENERATOR, 0, 1, start);
+				node = js_parse_function(parser, JS_FLAG_ASYNC | JS_FLAG_GENERATOR, 0, 1, start, line, column);
 				return node;
 			}
 
 			/* An async function expression. */
-			node = js_parse_function(parser, JS_FLAG_ASYNC, 0, 1, start);
+			node = js_parse_function(parser, JS_FLAG_ASYNC, 0, 1, start, line, column);
 			return node;
 		}
 
@@ -2060,7 +2073,7 @@ js_parse_property_definition(
 		if (kind == JS_PROPERTY_INIT)
 			kind = JS_PROPERTY_METHOD;
 		property->op = kind;
-		property->second = js_parse_method(parser, key, flags, kind, function_flags, property->offset, JS_LAZY_FORM_METHOD);
+		property->second = js_parse_method(parser, key, flags, kind, function_flags, property->offset, property->line, property->column, JS_LAZY_FORM_METHOD);
 		return property;
 	}
 

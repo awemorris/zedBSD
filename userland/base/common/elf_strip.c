@@ -123,6 +123,7 @@ struct strip_image {
 	unsigned shstrndx;
 	struct strip_segment *segments;
 	struct strip_section *sections;
+	int debug_only;
 	unsigned kept_count;
 	uint64_t fixed_end;
 	uint64_t new_shoff;
@@ -144,6 +145,7 @@ static unsigned strip_symbol_size(const struct strip_image *image);
 static unsigned strip_symbol_info_offset(const struct strip_image *image);
 static unsigned strip_symbol_shndx_offset(const struct strip_image *image);
 static unsigned strip_symbol_value_offset(const struct strip_image *image);
+static int strip_apply(const unsigned char *data, size_t size, int debug_only, unsigned char **out, size_t *out_size);
 static int strip_run(struct strip_image *image);
 static int strip_load_header(struct strip_image *image);
 static int strip_load_sections(struct strip_image *image);
@@ -151,7 +153,6 @@ static void strip_decode_section(const struct strip_image *image, const unsigned
 static int strip_load_segments(struct strip_image *image);
 static const char *strip_section_name(const struct strip_image *image, unsigned index);
 static int strip_has_bytes(const struct strip_section *section);
-static int strip_is_debug_name(const char *name);
 static int strip_overlaps_segment(const struct strip_image *image, const struct strip_section *section);
 static void strip_mark_fixed(struct strip_image *image);
 static int strip_mark_protected(struct strip_image *image);
@@ -188,6 +189,58 @@ elf_strip(
 	unsigned char **out,
 	size_t *out_size)
 {
+	int status;
+
+	/* Removes the debugging sections and the symbol table of a linked file. */
+	status = strip_apply(data, size, 0, out, out_size);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: *out is the stripped image or NULL for no change. */
+	return 0;
+}
+
+/*
+ * Removes the debugging sections of an ELF file and keeps the symbol table.
+ *
+ * Removes .debug*, .zdebug*, .line and .stab* and the relocation sections
+ * that apply to them.  Reads size bytes at data.  On success *out is a new
+ * malloc'd image of *out_size bytes, or NULL when nothing is removed.
+ * Returns 0, or -1 with errno: EINVAL for a file that is not ELF or not
+ * strippable, ENOTSUP for a form this implementation does not rewrite,
+ * ENOMEM.
+ */
+int
+elf_strip_debug(
+	const unsigned char *data,
+	size_t size,
+	unsigned char **out,
+	size_t *out_size)
+{
+	int status;
+
+	/* Removes only the debugging sections. */
+	status = strip_apply(data, size, 1, out, out_size);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: *out is the stripped image or NULL for no change. */
+	return 0;
+}
+
+/*
+ * Strips one file; debug_only keeps the symbol table of a linked file.
+ *
+ * Returns 0, or -1 with errno as elf_strip does.
+ */
+static int
+strip_apply(
+	const unsigned char *data,
+	size_t size,
+	int debug_only,
+	unsigned char **out,
+	size_t *out_size)
+{
 	struct strip_image image;
 	int status;
 	int saved_errno;
@@ -200,6 +253,7 @@ elf_strip(
 	memset(&image, 0, sizeof(image));
 	image.data = data;
 	image.size = size;
+	image.debug_only = debug_only;
 
 	/* Decides what to remove and builds the output image. */
 	status = strip_run(&image);
@@ -572,9 +626,13 @@ strip_has_bytes(
 	return 1;
 }
 
-/* Tells whether a section name is one of the debugging sections. */
-static int
-strip_is_debug_name(
+/*
+ * Tells whether a section name is one of the debugging sections.
+ *
+ * Those are .debug*, .zdebug*, .line and .stab*.
+ */
+int
+elf_strip_is_debug_name(
 	const char *name)
 {
 	int different;
@@ -594,13 +652,8 @@ strip_is_debug_name(
 	if (different == 0)
 		return 1;
 
-	/* The older stabs section. */
-	different = strcmp(name, ".stab");
-	if (different == 0)
-		return 1;
-
-	/* The strings of the older stabs section. */
-	different = strcmp(name, ".stabstr");
+	/* The older stabs sections and their strings. */
+	different = strncmp(name, ".stab", 5);
 	if (different == 0)
 		return 1;
 
@@ -817,7 +870,7 @@ strip_mark_candidates(
 
 		/* The name tells whether it is a debugging section. */
 		name = strip_section_name(image, index);
-		debug = strip_is_debug_name(name);
+		debug = elf_strip_is_debug_name(name);
 		if (debug)
 			section->remove = 1;
 	}
@@ -825,9 +878,13 @@ strip_mark_candidates(
 	/*
 	 * A linked file keeps only what the loader needs, as a link with the
 	 * option that omits symbols would.  The symbol table's own string table
-	 * goes with it.
+	 * goes with it.  Removing only the debugging sections keeps the symbols.
 	 */
 	for (index = 1; index < image->shnum; index++) {
+		/* The symbol table stays when only debugging information goes. */
+		if (image->debug_only)
+			break;
+
 		section = &image->sections[index];
 
 		/* Only linked files lose their symbol table; a linker still needs it otherwise. */
