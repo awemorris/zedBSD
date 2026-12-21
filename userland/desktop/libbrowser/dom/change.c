@@ -48,6 +48,8 @@ static int change_has_sheet(const struct dom_node *node, unsigned depth);
 static int change_has_tag(const struct dom_node *node, enum dom_tag tag, unsigned depth);
 static int change_svg_named(const struct dom_node *node);
 static int change_has_svg_id(const struct dom_node *node, unsigned depth);
+static int change_in_svg(const struct dom_node *node);
+static int change_has_svg(const struct dom_node *node, unsigned depth);
 static void change_clear_subtree(struct dom_node *root);
 
 /*
@@ -194,6 +196,14 @@ change_note(
 			document->svg_reference_generation++;
 		else if (change_svg_named(node))
 			document->svg_reference_generation++;
+	}
+
+	/* The markup of an inline svg: a change in or under an SVG element, or a subtree with an SVG element going in (it may have changed while it was out). */
+	if (kind == DOM_CHANGE_CHILDREN || kind == DOM_CHANGE_TEXT || kind == DOM_CHANGE_ATTRIBUTE) {
+		if (change_in_svg(node))
+			document->svg_markup_generation++;
+		else if (kind == DOM_CHANGE_CHILDREN && (child == NULL || (child->parent == node && change_has_svg(child, 0U))))
+			document->svg_markup_generation++;
 	}
 
 	/* The tables of embedding elements and of ids follow the shape of the tree: a subtree with such an element going in or out (a child not known may have one), or an id that changed (an attribute not known may be one). */
@@ -734,6 +744,44 @@ change_has_svg_id(
 		return 1;
 	for (child = node->first_child; child != NULL; child = child->next) {
 		if (change_has_svg_id(child, depth + 1U))
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a node is, or is under, an SVG element; too deep a tree says yes. */
+static int
+change_in_svg(
+	const struct dom_node *node)
+{
+	unsigned depth;
+
+	for (depth = 0U; node != NULL; node = node->parent, depth++) {
+		if (depth >= CHANGE_SCAN_DEPTH)
+			return 1;
+		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG)
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a subtree (and the shadow trees in it) has an SVG element; too deep a tree says yes. */
+static int
+change_has_svg(
+	const struct dom_node *node,
+	unsigned depth)
+{
+	const struct dom_node *child;
+
+	if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG)
+		return 1;
+	if (depth >= CHANGE_SCAN_DEPTH)
+		return 1;
+	if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->shadow_root != NULL &&
+	    change_has_svg(((const struct dom_element *)node)->shadow_root, depth + 1U))
+		return 1;
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (change_has_svg(child, depth + 1U))
 			return 1;
 	}
 	return 0;

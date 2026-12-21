@@ -91,6 +91,9 @@ struct page_image {
 	uint64_t markup_digest;
 	uint64_t style_digest;
 	uint32_t reference_generation;
+	/* The document and its svg_markup_generation the markup digest was last found right at (the digest is not worked out again while they stay). */
+	const struct dom_document *markup_document;
+	uint32_t markup_generation;
 	int inline_svg;
 	struct css_engine *svg_css;
 };
@@ -1144,6 +1147,7 @@ images_svg(
 	const struct css_style *style)
 {
 	struct page_image *image;
+	const struct dom_document *document;
 	struct page_svg_paint paint;
 	struct img_bitmap drawn;
 	char location[160];
@@ -1161,11 +1165,19 @@ images_svg(
 	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d", (const void *)element, (unsigned)paint.color,
 	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (double)paint.font_size, paint.font_weight,
 	    paint.monospace);
-	digest_markup = page_svg_markup_digest(element);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
-	generation = element->node.document->svg_reference_generation;
+	document = element->node.document;
+	if (image != NULL && image->markup_document == document && image->markup_generation == document->svg_markup_generation)
+		digest_markup = image->markup_digest;
+	else
+		digest_markup = page_svg_markup_digest(element);
+	generation = document->svg_reference_generation;
 	if (image != NULL)
 		image->svg_css = css;
+	if (image != NULL && image->markup_digest == digest_markup) {
+		image->markup_document = document;
+		image->markup_generation = document->svg_markup_generation;
+	}
 	if (image != NULL && image->markup_digest == digest_markup && image->reference_generation != generation && !page_svg_has_references(element))
 		image->reference_generation = generation;
 	if (image != NULL && image->markup_digest == digest_markup && image->style_digest == digest && image->reference_generation == generation) {
@@ -1177,6 +1189,8 @@ images_svg(
 	/* Its markup or style changed since: drawn again in place (a frame that holds the old pixels keeps them). */
 	if (image != NULL) {
 		image->markup_digest = digest_markup;
+		image->markup_document = document;
+		image->markup_generation = document->svg_markup_generation;
 		image->style_digest = digest;
 		image->reference_generation = generation;
 		error = page_svg_render(element, &drawn, 0, 0, &paint);
@@ -1209,6 +1223,8 @@ images_svg(
 	}
 	image->page = page;
 	image->markup_digest = digest_markup;
+	image->markup_document = document;
+	image->markup_generation = document->svg_markup_generation;
 	image->style_digest = digest;
 	image->reference_generation = generation;
 	image->inline_svg = 1;

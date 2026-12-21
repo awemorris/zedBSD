@@ -678,6 +678,8 @@ struct dom_document {
 	uint32_t tree_generation;
 	/* Grows when what an SVG reference by id (a <use>, a clip-path, a url(#id) paint) draws may change: an SVG element with an id goes in or out, an SVG element's id changes, or a node under an SVG element with an id changes (change.c). */
 	uint32_t svg_reference_generation;
+	/* Grows when the markup an inline svg's picture is drawn from may change: a node in or under an SVG element changes, goes in or out, or a subtree with an SVG element goes into the document (change.c). */
+	uint32_t svg_markup_generation;
 	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
 	unsigned long base_generation;
 	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (lookup.c). */
