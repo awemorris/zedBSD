@@ -451,6 +451,10 @@ range_extract_contents(
 	/* The output root owns all subsequent shells and moved native children. */
 	roots[4] = &fragment->cell;
 
+	/* What leaves a template's contents stays of their inert document. */
+	if (bind_template_inert(state->start.node))
+		fragment->flags |= DOM_NODE_TEMPLATE_INERT;
+
 	/* Equivalent nested intervals transfer original identities into the rooted output graph. */
 	status = range_extract_interval(realm, state, state->start, state->end, fragment, roots);
 	if (status != 0) {
@@ -595,9 +599,14 @@ range_extract_interval(
 				return status;
 			}
 
-			/* The complete shell joins the output graph before its nested selected interval. */
+			/* The complete shell joins the output graph before its nested selected interval; a copied image starts loading. */
 			roots[5] = &copy->cell;
 			dom_append_child(frame->output, copy);
+			status = bind_images_adopted(copy);
+			if (status != 0) {
+				wb_vector_release(&frames);
+				return status;
+			}
 			status = range_extract_prepare(realm, child_start, child_end, copy, &child_frame);
 			if (status != 0) {
 				wb_vector_release(&frames);
@@ -1089,6 +1098,15 @@ range_clone_contents(
 	/* Retain every copied shell and linked descendant before further allocation. */
 	roots[1] = &fragment->cell;
 	status = range_clone_interval(realm, state->start, state->end, fragment, &roots[2]);
+	if (status != 0) {
+		range_unroot(realm->heap, roots, 3);
+		return status;
+	}
+
+	/* A copy of a template's contents is of their inert document too; another one's images start loading. */
+	if (bind_template_inert(state->start.node))
+		fragment->flags |= DOM_NODE_TEMPLATE_INERT;
+	status = bind_images_adopted(fragment);
 	if (status != 0) {
 		range_unroot(realm->heap, roots, 3);
 		return status;

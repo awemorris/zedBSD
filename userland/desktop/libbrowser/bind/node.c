@@ -44,7 +44,6 @@ static int node_contains(struct vm_realm *realm, vm_value this_value, const vm_v
 static int node_compare_position(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_before(const struct dom_node *first, const struct dom_node *second);
 static int node_clone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int node_template_inert(const struct dom_node *node);
 static int node_link(struct vm_realm *realm, vm_value this_value, struct dom_node *linked, vm_value *result);
 static int node_prototype_index(const struct dom_node *node);
 static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, vm_value value);
@@ -1999,7 +1998,7 @@ node_clone(
 	copy_root = &clone->cell;
 
 	/* A copy of a template's contents is of their inert document too; another one's images start loading. */
-	if (node_template_inert(node))
+	if (bind_template_inert(node))
 		clone->flags |= DOM_NODE_TEMPLATE_INERT;
 	status = bind_images_adopted(clone);
 
@@ -2019,8 +2018,8 @@ node_clone(
  * Tells whether a node is of a template's inert contents document: a script
  * moved it there, or its shadow-including root is a template's contents.
  */
-static int
-node_template_inert(
+int
+bind_template_inert(
 	const struct dom_node *node)
 {
 	const struct dom_node *root;
@@ -2053,7 +2052,7 @@ bind_images_adopted(
 
 	/* The window of the document the subtree is of now. */
 	window = node->document->view;
-	if (window == NULL || window->detached || window->host.image == NULL || node_template_inert(node))
+	if (window == NULL || window->detached || window->host.image == NULL || bind_template_inert(node))
 		return 0;
 
 	/* Each image not watched before, in shadow-including tree order. */
