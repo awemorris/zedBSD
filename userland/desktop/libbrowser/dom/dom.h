@@ -40,6 +40,23 @@
 #define DOM_NODE_KEPT 0x0020U
 
 /*
+ * What a selector asked of an element's place among its siblings when the style engine matched it, recorded on
+ * the element (never cleared, so a mark may be left that no selector needs any more): whether it is the first
+ * child (:first-child, :only-child), the last (:last-child, :only-child), the first or the last of its type
+ * (:first-of-type, :last-of-type, :only-of-type), which element is just before it or the one before that (+, and
+ * + after another +), and anything before it (~, a third +, or its place from the start: :nth-child(),
+ * :nth-of-type()).  SCAN on a node says one of its children is marked PRECEDING or TYPE_FIRST.
+ */
+#define DOM_NODE_PLACE_FIRST 0x0040U
+#define DOM_NODE_PLACE_LAST 0x0080U
+#define DOM_NODE_PLACE_TYPE_FIRST 0x0100U
+#define DOM_NODE_PLACE_TYPE_LAST 0x0200U
+#define DOM_NODE_PLACE_PREVIOUS 0x0400U
+#define DOM_NODE_PLACE_PREVIOUS2 0x0800U
+#define DOM_NODE_PLACE_PRECEDING 0x1000U
+#define DOM_NODE_PLACE_SCAN 0x2000U
+
+/*
  * The kinds of node, numbered as the DOM's nodeType numbers them.
  */
 enum dom_node_type {
