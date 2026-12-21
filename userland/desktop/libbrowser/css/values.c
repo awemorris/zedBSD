@@ -2794,11 +2794,10 @@ values_single(
 		}
 
 		/* A reference: the url token, or the function through its closing parenthesis. */
-		if (tokens[0].type == CSS_TOKEN_URL || tokens[0].type == CSS_TOKEN_FUNCTION) {
+		if (tokens[0].type == CSS_TOKEN_URL ||
+		    (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url"))) {
 			used = 1;
 			if (tokens[0].type == CSS_TOKEN_FUNCTION) {
-				if (!css_ident_equal(&tokens[0], "url"))
-					return EINVAL;
 				while (used < count && tokens[used].type != CSS_TOKEN_CLOSE_PAREN)
 					used++;
 				if (used >= count)

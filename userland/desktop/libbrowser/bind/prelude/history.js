@@ -119,7 +119,7 @@
     }
     // The origin of this document ("null" for an opaque one and for a local file; it is not known yet while this runs).  An entry
     // of another document keeps the origin of that document, which wrote it in the entries it handed over.
-    function ownOrigin() { return String(native.origin()); }
+    function ownOrigin() { return SAFE_STRING(native.origin()); }
     // What the Navigation API shows of the session history: the current entry and the entries next to it, either way, of
     // this document's origin; an entry of another origin, and those beyond it, are kept only for History and its traversals.
     function shown(e, own) { return !e.hidden && (e.docId === docId || (own !== 'null' && e.origin === own)); }

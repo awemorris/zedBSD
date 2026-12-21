@@ -48,7 +48,10 @@
       REFLECT_DEFINE_PROPERTY = Reflect.defineProperty, REFLECT_DELETE_PROPERTY = Reflect.deleteProperty, REFLECT_GET_PROTOTYPE_OF = Reflect.getPrototypeOf;
   var SYMBOL_TO_STRING_TAG = Symbol.toStringTag;
   // What the check of a URL another window is navigated to makes (a page may replace the methods of strings and of regular expressions).
-  var REGEXP_TEST = UNCURRY(RegExp.prototype.test), STRING_SLICE = UNCURRY(String.prototype.slice), STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);
+  var REGEXP_EXEC = UNCURRY(RegExp.prototype.exec);
+  // RegExp.prototype.test looks up the expression's exec, which a page may replace; the built-in exec is called directly.
+  function REGEXP_TEST(re, s) { return REGEXP_EXEC(re, s) !== null; }
+  var STRING_SLICE = UNCURRY(String.prototype.slice), STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);
   var STRING_TO_LOWER_CASE = UNCURRY(String.prototype.toLowerCase);
   // What the loader of import() uses (a page may replace these globals while a script of it is running).
   var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, OBJECT_KEYS = Object.keys;

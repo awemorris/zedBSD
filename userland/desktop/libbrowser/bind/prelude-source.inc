@@ -46,7 +46,10 @@ static const char prelude_source_0[] =
 	"      REFLECT_DEFINE_PROPERTY = Reflect.defineProperty, REFLECT_DELETE_PROPERTY = Reflect.deleteProperty, REFLECT_GET_PROTOTYPE_OF = Reflect.getPrototypeOf;\n"
 	"  var SYMBOL_TO_STRING_TAG = Symbol.toStringTag;\n"
 	"  // What the check of a URL another window is navigated to makes (a page may replace the methods of strings and of regular expressions).\n"
-	"  var REGEXP_TEST = UNCURRY(RegExp.prototype.test), STRING_SLICE = UNCURRY(String.prototype.slice), STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);\n"
+	"  var REGEXP_EXEC = UNCURRY(RegExp.prototype.exec);\n"
+	"  // RegExp.prototype.test looks up the expression's exec, which a page may replace; the built-in exec is called directly.\n"
+	"  function REGEXP_TEST(re, s) { return REGEXP_EXEC(re, s) !== null; }\n"
+	"  var STRING_SLICE = UNCURRY(String.prototype.slice), STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);\n"
 	"  var STRING_TO_LOWER_CASE = UNCURRY(String.prototype.toLowerCase);\n"
 	"  // What the loader of import() uses (a page may replace these globals while a script of it is running).\n"
 	"  var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, OBJECT_KEYS = Object.keys;\n"
@@ -258,13 +261,13 @@ static const char prelude_source_0[] =
 	"        throw new TypeError(\"Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.\");\n"
 	"      }\n"
 	"      url = 'blob:' + native.origin() + '/' + objectUuid();\n"
-	"      if (g.Blob && object instanceof g.Blob) {\n"
+	"      if (g.Blob && object instanceof g.Blob) {\n";
+static const char prelude_source_1[] =
 	"        // The record is made before either table is filled, and the bytes are read once.\n"
 	"        bytes = object._bytes;\n"
 	"        record = ArrayBuffer.isView(bytes) ? [bytes, SAFE_STRING(object._type)] : null;\n"
 	"      }\n"
-	"      objectUrls.set(url, object);\n";
-static const char prelude_source_1[] =
+	"      objectUrls.set(url, object);\n"
 	"      if (record !== null) objectUrlBlobs[url] = record;\n"
 	"      return url;\n"
 	"    }\n"
@@ -564,7 +567,8 @@ static const char prelude_source_1[] =
 	"      if (transfer) for (i = 0; i < transfer.length; i++) if (transfer[i] !== null && typeof transfer[i] === 'object') ports.push(transfer[i]);\n"
 	"      stateOf(peer).queue.push({ data: data, ports: ports });\n"
 	"      portFlush(peer);\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_2[] =
 	"    start() { portStart(this); }\n"
 	"    close() { shut(this); }\n"
 	"  }\n"
@@ -574,8 +578,7 @@ static const char prelude_source_1[] =
 	"      return stateOf(x).neutered ? 2 : 1;\n"
 	"    },\n"
 	"    carry: function (p) { return portExport(p); },\n"
-	"    adopt: function (id) {\n";
-static const char prelude_source_2[] =
+	"    adopt: function (id) {\n"
 	"      var p = new MessagePort(KEY), s = stateOf(p), next;\n"
 	"      // An end this heap already stands for is not claimed again, and a claim that fails leaves the port closed without a number.\n"
 	"      next = MAP_HAS(remotePorts, id) ? 0 : native.portClaim(id);\n"
@@ -864,13 +867,13 @@ static const char prelude_source_2[] =
 	"    }\n"
 	"\n"
 	"    // Whether this window is a frame's (an iframe element of its own agent's, or one a frame of another agent shows it in: its\n"
-	"    // history comes with the frame once it is attached, adoptRemote), and whether it is one of another agent.\n"
+	"    // history comes with the frame once it is attached, adoptRemote), and whether it is one of another agent.\n";
+static const char prelude_source_3[] =
 	"    var framed = native.frameElement() !== null, remoteFrame = false;\n"
 	"    // The session history entries of this document, oldest first, and the current one.\n"
 	"    var entries = [];\n"
 	"    var current = 0;\n"
-	"    var classicState = null;\n";
-static const char prelude_source_3[] =
+	"    var classicState = null;\n"
 	"    // The document an entry belongs to: the entries of the documents that came before this one in its frame are carried over to it.\n"
 	"    var docId = uuid();\n"
 	"    var session = null;\n"
@@ -881,7 +884,7 @@ static const char prelude_source_3[] =
 	"    }\n"
 	"    // The origin of this document (\"null\" for an opaque one and for a local file; it is not known yet while this runs).  An entry\n"
 	"    // of another document keeps the origin of that document, which wrote it in the entries it handed over.\n"
-	"    function ownOrigin() { return String(native.origin()); }\n"
+	"    function ownOrigin() { return SAFE_STRING(native.origin()); }\n"
 	"    // What the Navigation API shows of the session history: the current entry and the entries next to it, either way, of\n"
 	"    // this document's origin; an entry of another origin, and those beyond it, are kept only for History and its traversals.\n"
 	"    function shown(e, own) { return !e.hidden && (e.docId === docId || (own !== 'null' && e.origin === own)); }\n"
@@ -1156,13 +1159,13 @@ static const char prelude_source_3[] =
 	"    // Focus: an intercepted navigation that finishes moves the focus to the autofocus candidate or the viewport,\n"
 	"    // unless something moved it while the navigation was under way.\n"
 	"    document.addEventListener('focusin', function () { if (ongoingEvent) focusChanged = true; }, true);\n"
-	"    document.addEventListener('focusout', function () { if (ongoingEvent) focusChanged = true; }, true);\n"
+	"    document.addEventListener('focusout', function () { if (ongoingEvent) focusChanged = true; }, true);\n";
+static const char prelude_source_4[] =
 	"    function resetFocus(n) {\n"
 	"      var changed = focusChanged, list, i, active;\n"
 	"      focusChanged = false;\n"
 	"      if (changed || n.focusReset === 'manual') return;\n"
-	"      list = document.querySelectorAll('[autofocus]');\n";
-static const char prelude_source_4[] =
+	"      list = document.querySelectorAll('[autofocus]');\n"
 	"      for (i = 0; i < list.length; i++) {\n"
 	"        if (list[i].disabled || typeof list[i].focus !== 'function') continue;\n"
 	"        list[i].focus();\n"
@@ -1437,15 +1440,15 @@ static const char prelude_source_4[] =
 	"      }\n"
 	"      intercepted = n.state !== 'none';\n"
 	"      if (!intercepted && !o.sameDocument) {\n"
-	"        // Another document: a frame loads it, and the document that comes carries on the entries; a top-level\n"
+	"        // Another document: a frame loads it, and the document that comes carries on the entries; a top-level\n";
+static const char prelude_source_5[] =
 	"        // window asks the program to load it.\n"
 	"        if (t) cleanUp(t);\n"
 	"        leaveForDocument(o);\n"
 	"        return;\n"
 	"      }\n"
 	"      if (intercepted) {\n"
-	"        from = nhe(entries[current]);\n";
-static const char prelude_source_5[] =
+	"        from = nhe(entries[current]);\n"
 	"        transition = new NavigationTransition(KEY, o.type, from);\n"
 	"        if (o.type === 'traverse') suppressScroll = true;\n"
 	"        if (o.type === 'push' || o.type === 'replace') updateURLAndHistory(o.url, o.classic || serialize(null), o.type);\n"
@@ -1696,10 +1699,10 @@ static const char prelude_source_5[] =
 	"        if (!active()) return earlyError(domError('InvalidStateError', \"Failed to execute 'back' on 'Navigation': The document is not fully active.\"));\n"
 	"        if (shownRange()[0] >= current) return earlyError(domError('InvalidStateError', \"Failed to execute 'back' on 'Navigation': Cannot go back.\"));\n"
 	"        return traverseToKey(entries[current - 1].key, options);\n"
-	"      }\n"
-	"      forward(options) {\n"
-	"        if (native.isOpaque()) return earlyError(domError('InvalidStateError', \"Failed to execute 'forward' on 'Navigation': The document has an opaque origin.\"));\n";
+	"      }\n";
 static const char prelude_source_6[] =
+	"      forward(options) {\n"
+	"        if (native.isOpaque()) return earlyError(domError('InvalidStateError', \"Failed to execute 'forward' on 'Navigation': The document has an opaque origin.\"));\n"
 	"        options = dictionary(options, 'NavigationOptions');\n"
 	"        if (!active()) return earlyError(domError('InvalidStateError', \"Failed to execute 'forward' on 'Navigation': The document is not fully active.\"));\n"
 	"        if (shownRange()[1] <= current) return earlyError(domError('InvalidStateError', \"Failed to execute 'forward' on 'Navigation': Cannot go forward.\"));\n"
@@ -1987,9 +1990,9 @@ static const char prelude_source_6[] =
 	"    function namedOther(w, u, entries) {\n"
 	"      if (/^\\s*javascript:/i.test(u)) return false;\n"
 	"      return otherOrigin(w, u, entries);\n"
-	"    }\n"
-	"    // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.\n";
+	"    }\n";
 static const char prelude_source_7[] =
+	"    // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.\n"
 	"    var SANDBOX_POPUPS = 0x1, SANDBOX_TOP = 0x2, SANDBOX_TOP_USER = 0x4, SANDBOX_FORMS = 0x10, SANDBOX_NAVIGATION = 0x200;\n"
 	"    // Whether this document's sandbox lets it navigate the top-level window (a user's navigation, or a script's).\n"
 	"    function topAllowed(user) {\n"
@@ -2256,11 +2259,11 @@ static const char prelude_source_7[] =
 	"      get elapsedTime() { return this._elapsed; }\n"
 	"      get pseudoElement() { return this._pseudo; }\n"
 	"    }\n"
-	"    tag(TransitionEvent, 'TransitionEvent');\n"
+	"    tag(TransitionEvent, 'TransitionEvent');\n";
+static const char prelude_source_8[] =
 	"    def(g, 'TransitionEvent', TransitionEvent);\n"
 	"  }\n"
-	"  (function () {\n";
-static const char prelude_source_8[] =
+	"  (function () {\n"
 	"    var SAFE_TRANSITION_EVENT = g.TransitionEvent;\n"
 	"    var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);\n"
 	"    var MAP_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);\n"
@@ -2517,9 +2520,9 @@ static const char prelude_source_8[] =
 	"    // The built-ins and the DOM members a submission reads, taken before any script of the page runs (a page may replace the globals\n"
 	"    // and the members of the prototypes; a form is submitted as its own state says all the same).\n"
 	"    var SUBMIT_UNCURRY = Function.prototype.bind.bind(Function.prototype.call);\n"
-	"    var SUBMIT_GET_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.getAttribute), SUBMIT_HAS_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.hasAttribute);\n"
-	"    var SUBMIT_IS_CONNECTED = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get);\n";
+	"    var SUBMIT_GET_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.getAttribute), SUBMIT_HAS_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.hasAttribute);\n";
 static const char prelude_source_9[] =
+	"    var SUBMIT_IS_CONNECTED = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get);\n"
 	"    var SUBMIT_LOWER = SUBMIT_UNCURRY(String.prototype.toLowerCase), SUBMIT_STRING = String;\n"
 	"    var SUBMIT_SET_TIMEOUT = SET_TIMEOUT;\n"
 	"    var shared = native.shared;\n"
@@ -2806,11 +2809,11 @@ static const char prelude_source_9[] =
 	"    }\n"
 	"    function install(C, extra) {\n"
 	"      var P, name;\n"
-	"      if (typeof C !== 'function') return;\n"
+	"      if (typeof C !== 'function') return;\n";
+static const char prelude_source_10[] =
 	"      P = C.prototype;\n"
 	"      OBJECT_DEFINE_PROPERTY(P, 'href', { __proto__: null,\n"
-	"        get: function () {\n";
-static const char prelude_source_10[] =
+	"        get: function () {\n"
 	"          var v = this.getAttribute('href'), u;\n"
 	"          if (v === null) return '';\n"
 	"          u = parsedHref(this);\n"
@@ -3110,11 +3113,11 @@ static const char prelude_source_10[] =
 	"        if (READONLY_TYPES.test(type) && el.hasAttribute('readonly')) return false;\n"
 	"      }\n"
 	"      if (name === 'textarea' && el.hasAttribute('readonly')) return false;\n"
-	"      if (name === 'button' && el.type !== 'submit') return false;\n"
+	"      if (name === 'button' && el.type !== 'submit') return false;\n";
+static const char prelude_source_11[] =
 	"      return true;\n"
 	"    }\n"
-	"    function mutable(el) {\n";
-static const char prelude_source_11[] =
+	"    function mutable(el) {\n"
 	"      return !native.controlDisabled(el) && !((local(el) === 'textarea' || READONLY_TYPES.test(inputType(el))) && el.hasAttribute('readonly'));\n"
 	"    }\n"
 	"    function radioGroupMissing(el) {\n"
