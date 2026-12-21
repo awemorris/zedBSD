@@ -1352,123 +1352,76 @@ prelude_window_frame(
 	return bind_window_frame_at(realm, bind_window_of(realm), target, (unsigned)index, result);
 }
 
-/* The iframe or frame element a value is, of any document (NULL for anything else). */
-static struct dom_element *
-prelude_frame_node(
-	struct vm_realm *realm,
-	const vm_value *args,
-	unsigned count)
-{
-	struct dom_node *node;
-
-	if (!vm_value_is_object(js_argument(args, count, 0)) || bind_this_node(realm, js_argument(args, count, 0), &node) != 0)
-		return NULL;
-	if (node->type != DOM_ELEMENT)
-		return NULL;
-	return (struct dom_element *)node;
-}
-
-/*
- * frameName(element): the target name of the browsing context an <iframe> element has (its window.name): the name
- * attribute until the context is made, then what the context holds.
- */
+/* Sets a data property of an object the prelude made to true. */
 static int
-prelude_frame_name(
+prelude_flag_set(
 	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
+	vm_value object,
+	const char *name)
 {
-	struct dom_element *element;
-	struct vm_string *name;
+	vm_value key;
+	int done;
 
-	UNUSED_PARAMETER(this_value);
-	element = prelude_frame_node(realm, args, count);
-	if (element == NULL) {
-		*result = VM_VALUE_NULL;
+	if (!vm_value_is_object(object))
 		return 0;
-	}
-
-	/* A context made takes the name it holds; before that the attribute is the name. */
-	name = element->frame_named ? element->frame_name : dom_attribute_ascii(element, "name");
-	if (name == NULL)
-		return bind_string(realm, "", result);
-	*result = vm_value_cell(name);
-	return 0;
-}
-
-/* frameHasWindow(element): whether an <iframe> element has a browsing context already (without making one). */
-static int
-prelude_frame_has_window(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct dom_element *element;
-
-	UNUSED_PARAMETER(this_value);
-	element = prelude_frame_node(realm, args, count);
-	*result = vm_value_boolean(element != NULL && (element->child_context != NULL || element->frame_remote != NULL));
-	return 0;
+	key = vm_key_from_ascii(realm->heap, name);
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	return vm_object_set(realm->heap, (struct vm_object *)vm_value_as_cell(object), key, VM_VALUE_TRUE, &done);
 }
 
 /*
- * frameNavigate(element, url): points the window an <iframe> or <frame> element of a document this window reaches
- * shows at the URL, as a navigation that window's script did not start (its navigate event does not fire); whether it
- * was (not for a frame of another agent, which its proxy navigates).
+ * frameFind(name, out, url): the window this window's navigation names (a frame's name or a top-level window's:
+ * this window, its descendants, then the frames of its tree that it may navigate; none when its sandbox allows no
+ * navigation of others), as this window sees it: its global or a restricted view, or the proxy of a frame of another
+ * agent; null when none.  A window it may not reach that url (a string, not null) names is pointed at the url at
+ * once, and out.navigated is set.
  */
 static int
-prelude_frame_navigate(
+prelude_frame_find(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
-	struct dom_element *element;
-	struct bind_window *window;
-	struct bind_window *owner;
-	struct bind_window *child;
+	struct bind_frame_found found;
+	struct bind_window *source;
 	struct wb_buffer location;
-	int relation;
+	vm_value name;
 	int present;
 	int started;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
-	*result = vm_value_boolean(0);
-	window = bind_window_of(realm);
-	element = prelude_frame_node(realm, args, count);
-	if (window == NULL || element == NULL || element->frame_remote != NULL || element->child_context == NULL)
+	*result = VM_VALUE_NULL;
+	source = bind_window_of(realm);
+	name = js_argument(args, count, 0);
+	if (source == NULL || source->detached || !vm_value_is_string(name))
 		return 0;
-	owner = element->node.document->view;
-	child = ((const struct vm_realm *)element->child_context)->host;
-	if (owner == NULL || owner->detached || !bind_window_reachable(window, owner) || child == NULL || child->frame != element)
-		return 0;
-
-	/* A sandboxed window navigates only itself and its descendants. */
-	if ((window->sandbox & BIND_SANDBOX_NAVIGATION) != 0U) {
-		status = prelude_navigator_relation(realm, window, child, &relation);
-		if (status != 0)
-			return status;
-		if (relation != BIND_NAVIGATOR_SELF)
-			return 0;
-	}
-
-	/* The frame loads it at its next scan. */
-	wb_buffer_init(&location);
-	status = prelude_utf8_argument(args, count, 1, &location, &present);
-	started = 0;
-	if (status == 0 && present)
-		status = bind_frame_navigate(child, wb_buffer_string(&location), location.length, &started);
-	wb_buffer_release(&location);
+	status = bind_frame_find(source, (struct vm_string *)vm_value_as_cell(name), &found);
 	if (status != 0)
 		return status;
-	*result = vm_value_boolean(started);
-	return 0;
+	if (found.element != NULL)
+		return bind_remote_child(source, found.element, result);
+	if (found.window == NULL)
+		return 0;
+	status = bind_window_view(realm, source, found.window, result);
+	if (status != 0)
+		return status;
+
+	/* The window of another origin that is a frame of this one's or of a descendant's is pointed at the url by this call, not by a script of its own. */
+	if (!vm_value_is_object(*result) || bind_window_reachable(source, found.window))
+		return 0;
+	wb_buffer_init(&location);
+	status = prelude_utf8_argument(args, count, 2, &location, &present);
+	started = 0;
+	if (status == 0 && present)
+		status = bind_frame_navigate(found.window, wb_buffer_string(&location), location.length, &started);
+	wb_buffer_release(&location);
+	if (status == 0 && started)
+		status = prelude_flag_set(realm, js_argument(args, count, 1), "navigated");
+	return status;
 }
 
 /* setWindowWrapper(function): the function that makes this window's restricted view of another window. */
@@ -3896,17 +3849,9 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "windowFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "frameName", 1, prelude_frame_name, NULL, &function);
+		status = js_builtin_function(realm, "frameFind", 3, prelude_frame_find, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "frameName", vm_value_cell(function), JS_BUILTIN_METHOD);
-	if (status == 0)
-		status = js_builtin_function(realm, "frameHasWindow", 1, prelude_frame_has_window, NULL, &function);
-	if (status == 0)
-		status = js_builtin_value(realm, natives, "frameHasWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
-	if (status == 0)
-		status = js_builtin_function(realm, "frameNavigate", 2, prelude_frame_navigate, NULL, &function);
-	if (status == 0)
-		status = js_builtin_value(realm, natives, "frameNavigate", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, natives, "frameFind", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setWindowWrapper", 1, prelude_set_window_wrapper, NULL, &function);
 	if (status == 0)

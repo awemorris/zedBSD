@@ -867,6 +867,13 @@ struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
 uint32_t bind_observer_generation(struct bind_window *window);
 int bind_frame_navigate(struct bind_window *window, const char *location, size_t length, int *started);
+/* What a name found among the frames: a window of this agent, or the element of a frame of another agent (neither: nothing). */
+struct bind_frame_found {
+	struct bind_window *window;
+	struct dom_element *element;
+};
+/* Finds the window or frame element a navigation of the source names, that the source may navigate. */
+int bind_frame_find(struct bind_window *source, struct vm_string *name, struct bind_frame_found *found);
 int bind_frame_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_frame_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_frame_closed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
