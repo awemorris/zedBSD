@@ -81,6 +81,7 @@ static int software_region(const struct paint_bitmap *bitmap, const struct paint
 static void software_blend(struct paint_bitmap *bitmap, int x, int y, uint32_t color, float coverage, int nearest);
 static uint32_t software_alpha(uint32_t alpha_byte, uint32_t target_alpha);
 static float software_overlap(float start, float end, int pixel);
+static void software_clip_plain(const struct paint_clip *clip, int y, float *from, float *to);
 
 /*
  * Allocates a bitmap of a size, cleared to black.
@@ -2013,6 +2014,8 @@ software_rect(
 	float band_bottom;
 	float corner_left;
 	float corner_right;
+	float plain_from;
+	float plain_to;
 	int corner;
 	int corner_row;
 	uint32_t *row;
@@ -2101,6 +2104,7 @@ software_rect(
 	 */
 	for (y = first_y; y < last_y; y++) {
 		coverage_y = software_overlap(top, bottom, y);
+		software_clip_plain(clip, y, &plain_from, &plain_to);
 		corner_row = item->rounded && !((float)y >= band_top && (float)(y + 1) <= band_bottom);
 		fast_x = inner_x;
 		fast_end = inner_end;
@@ -2125,7 +2129,7 @@ software_rect(
 				if (own < coverage_x)
 					coverage_x = own;
 			}
-			if (clip->round_count > 0)
+			if (!((float)x + 0.5f >= plain_from && (float)x + 0.5f < plain_to))
 				coverage_x *= paint_clip_cover(clip, x, y);
 			software_blend(bitmap, x, y, item->color, coverage_x, 1);
 		}
@@ -2158,6 +2162,8 @@ software_image(
 	float bottom;
 	float coverage_x;
 	float coverage_y;
+	float plain_from;
+	float plain_to;
 	uint32_t texel;
 	uint32_t fade;
 	int first_x;
@@ -2214,6 +2220,7 @@ software_image(
 	/* Each pixel: the texel under its centre, by the share of its square covered. */
 	for (y = first_y; y < last_y; y++) {
 		coverage_y = software_overlap(top, bottom, y);
+		software_clip_plain(clip, y, &plain_from, &plain_to);
 		v = (int)floorf(((float)y + 0.5f - origin_y) * scale_y);
 		if (v < 0)
 			v = 0;
@@ -2231,7 +2238,7 @@ software_image(
 				texel = (item->color & 0x00ffffffU) | (texel & 0xff000000U);
 			if (fade != 255U)
 				texel = (texel & 0x00ffffffU) | ((((texel >> 24) * fade + 127U) / 255U) << 24);
-			if (clip->round_count > 0)
+			if (!((float)x + 0.5f >= plain_from && (float)x + 0.5f < plain_to))
 				coverage_x *= paint_clip_cover(clip, x, y);
 			software_blend(bitmap, x, y, texel, coverage_x * coverage_y, 0);
 		}
@@ -2606,6 +2613,52 @@ software_alpha(
 	uint32_t target_alpha)
 {
 	return alpha_byte + (255U - alpha_byte) * target_alpha / 255U;
+}
+
+/*
+ * Finds the pixels of a row that no rounded corner of a clip reaches: those
+ * whose centres are in [*from, *to), for which paint_clip_cover is 1 (it is
+ * asked only of the others).  A row outside every corner's box is wholly
+ * plain; one with no rounded clip is too.
+ */
+static void
+software_clip_plain(
+	const struct paint_clip *clip,
+	int y,
+	float *from,
+	float *to)
+{
+	const struct paint_clip_round *round;
+	float centre;
+	float rx;
+	float ry;
+	int index;
+	int corner;
+
+	/* Every centre, until a corner's box holds the row. */
+	*from = -HUGE_VALF;
+	*to = HUGE_VALF;
+	centre = (float)y + 0.5f;
+	for (index = 0; index < clip->round_count; index++) {
+		round = &clip->round[index];
+		for (corner = 0; corner < 4; corner++) {
+			rx = round->radius[corner][0];
+			ry = round->radius[corner][1];
+			if (!(rx > 0.0f) || !(ry > 0.0f))
+				continue;
+
+			/* A corner's box holds the centres from its side to its ellipse's centre, as paint_clip_cover tests them. */
+			if (corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? (centre < round->top || centre >= round->top + ry) :
+			    (centre < round->bottom - ry || centre >= round->bottom))
+				continue;
+			if (corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT) {
+				if (round->left + rx > *from)
+					*from = round->left + rx;
+			} else if (round->right - rx < *to) {
+				*to = round->right - rx;
+			}
+		}
+	}
 }
 
 /* Measures how much of a pixel's span [pixel, pixel + 1) lies in [start, end). */
