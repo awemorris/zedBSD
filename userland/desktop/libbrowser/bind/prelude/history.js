@@ -1205,15 +1205,10 @@
     }
     // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.
     function navigateTarget(name, u, source, formData, user) {
-<<<<<<< HEAD
       // A script's navigation acts on the user's activation too while it is live (in a click's listener, or a timer soon after).
       var active = user === true || native.takeActivation(false) === true;
-      native.setNavigationActivation(active);
-      try { return navigateNamed(name, u, source, formData, active); } finally { native.setNavigationActivation(false); }
-=======
-      native.setNavigationActivation(user === true, linkReferrerPolicy(source));
-      try { return navigateNamed(name, u, source, formData, user); } finally { native.setNavigationActivation(false, ''); }
->>>>>>> agent/b2042
+      native.setNavigationActivation(active, linkReferrerPolicy(source));
+      try { return navigateNamed(name, u, source, formData, active); } finally { native.setNavigationActivation(false, ''); }
     }
     function navigateNamed(name, u, source, formData, user) {
       var w, f = native.sandboxFlags(), out = { navigated: false };

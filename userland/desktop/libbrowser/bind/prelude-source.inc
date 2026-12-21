@@ -1936,15 +1936,10 @@ static const char prelude_source_6[] =
 	"    }\n"
 	"    // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.\n"
 	"    function navigateTarget(name, u, source, formData, user) {\n"
-	"<<<<<<< HEAD\n"
 	"      // A script's navigation acts on the user's activation too while it is live (in a click's listener, or a timer soon after).\n"
 	"      var active = user === true || native.takeActivation(false) === true;\n"
-	"      native.setNavigationActivation(active);\n"
-	"      try { return navigateNamed(name, u, source, formData, active); } finally { native.setNavigationActivation(false); }\n"
-	"=======\n"
-	"      native.setNavigationActivation(user === true, linkReferrerPolicy(source));\n"
-	"      try { return navigateNamed(name, u, source, formData, user); } finally { native.setNavigationActivation(false, ''); }\n"
-	">>>>>>> agent/b2042\n"
+	"      native.setNavigationActivation(active, linkReferrerPolicy(source));\n"
+	"      try { return navigateNamed(name, u, source, formData, active); } finally { native.setNavigationActivation(false, ''); }\n"
 	"    }\n"
 	"    function navigateNamed(name, u, source, formData, user) {\n"
 	"      var w, f = native.sandboxFlags(), out = { navigated: false };\n"
@@ -1976,10 +1971,10 @@ static const char prelude_source_6[] =
 	"      if (w === true) return true;\n"
 	"      if (!w) return false;\n"
 	"      if (!startedURLAllowed(u)) return false;\n"
-	"      // The element that started it, for the navigate event of the window that is navigated.\n";
-static const char prelude_source_7[] =
+	"      // The element that started it, for the navigate event of the window that is navigated.\n"
 	"      if (source) OBJECT_DEFINE_PROPERTY(w, '__zedSource', { __proto__: null, value: source, writable: true, configurable: true, enumerable: false });\n"
-	"      if (formData) OBJECT_DEFINE_PROPERTY(w, '__zedForm', { __proto__: null, value: formData, writable: true, configurable: true, enumerable: false });\n"
+	"      if (formData) OBJECT_DEFINE_PROPERTY(w, '__zedForm', { __proto__: null, value: formData, writable: true, configurable: true, enumerable: false });\n";
+static const char prelude_source_7[] =
 	"      try { w.location.assign(u); } catch (e) {\n"
 	"        // Refused: the target's next navigation is not this one.\n"
 	"        try { if (source) delete w.__zedSource; if (formData) delete w.__zedForm; } catch (e2) { /* a window that cannot be reached holds neither */ }\n"
@@ -2256,11 +2251,11 @@ static const char prelude_source_7[] =
 	"    (function () {\n"
 	"      native.setFrameProxyMaker(function (element) {\n"
 	"        var proxy, last = null, boundWindow = null, bound = null, post, locWindow = null, locView = null;\n"
-	"        // The window of the element's document now; after the frame is removed, the last one it had (a window kept by a script goes on).\n";
-static const char prelude_source_8[] =
+	"        // The window of the element's document now; after the frame is removed, the last one it had (a window kept by a script goes on).\n"
 	"        function current() { var w = native.frameGlobal(element); if (w !== null) last = w; return w !== null ? w : last; }\n"
 	"        // Whether the element's window now (w) is out of this window's reach: a frame that is gone shows the same as one of another origin.\n"
-	"        function outside(w) { return w === null || native.windowOutOfReach(w); }\n"
+	"        function outside(w) { return w === null || native.windowOutOfReach(w); }\n";
+static const char prelude_source_8[] =
 	"        // A method of the window, bound to it (the same function each time while the window stays the frame's).\n"
 	"        // The name test reads the function's own name; the window is one this window reaches, whose scripts it already trusts as its own.\n"
 	"        function method(w, v) {\n"
@@ -2522,8 +2517,7 @@ static const char prelude_source_8[] =
 	"      fullVersionList: function () { return list(brandFulls); },\n"
 	"      mobile: function () { return false; },\n"
 	"      model: function () { return ''; },\n"
-	"      platform: function () { return osName; },\n";
-static const char prelude_source_9[] =
+	"      platform: function () { return osName; },\n"
 	"      platformVersion: function () { return osVersion; },\n"
 	"      uaFullVersion: function () { return build; },\n"
 	"      wow64: function () { return false; }\n"
@@ -2532,7 +2526,8 @@ static const char prelude_source_9[] =
 	"      if (!(self instanceof NavigatorUAData)) throw new TypeError('Illegal invocation');\n"
 	"    }\n"
 	"    class NavigatorUAData {\n"
-	"      constructor() {\n"
+	"      constructor() {\n";
+static const char prelude_source_9[] =
 	"        if (arguments[0] !== token) throw new TypeError('Illegal constructor');\n"
 	"      }\n"
 	"      get brands() { checkReceiver(this); return Object.freeze(values.brands()); }\n"
@@ -2832,14 +2827,14 @@ static const char prelude_source_9[] =
 	"        });\n"
 	"      }\n"
 	"    });\n"
-	"    if (g.HTMLTextAreaElement && !('type' in g.HTMLTextAreaElement.prototype))\n";
-static const char prelude_source_10[] =
+	"    if (g.HTMLTextAreaElement && !('type' in g.HTMLTextAreaElement.prototype))\n"
 	"      Object.defineProperty(g.HTMLTextAreaElement.prototype, 'type', { get: function () { return 'textarea'; }, configurable: true, enumerable: true });\n"
 	"    if (!g.HTMLSelectElement) return;\n"
 	"    var S = g.HTMLSelectElement.prototype;\n"
 	"    if (!('multiple' in S)) {\n"
 	"      Object.defineProperty(S, 'multiple', {\n"
-	"        get: function () { return this.hasAttribute('multiple'); },\n"
+	"        get: function () { return this.hasAttribute('multiple'); },\n";
+static const char prelude_source_10[] =
 	"        set: function (v) { if (v) this.setAttribute('multiple', ''); else this.removeAttribute('multiple'); },\n"
 	"        configurable: true, enumerable: true\n"
 	"      });\n"
@@ -3124,14 +3119,14 @@ static const char prelude_source_10[] =
 	"      if (!P || 'validity' in P) return;\n"
 	"      Object.defineProperty(P, 'validity', {\n"
 	"        get: function () {\n"
-	"          var s = WEAK_MAP_GET(STATE, control(this, 'validity'));\n";
-static const char prelude_source_11[] =
+	"          var s = WEAK_MAP_GET(STATE, control(this, 'validity'));\n"
 	"          if (s === undefined) { s = new ValidityState(TOKEN, this); WEAK_MAP_SET(STATE, this, s); }\n"
 	"          return s;\n"
 	"        },\n"
 	"        configurable: true, enumerable: true\n"
 	"      });\n"
-	"      Object.defineProperty(P, 'willValidate', { get: function () { return candidate(control(this, 'willValidate')); }, configurable: true, enumerable: true });\n"
+	"      Object.defineProperty(P, 'willValidate', { get: function () { return candidate(control(this, 'willValidate')); }, configurable: true, enumerable: true });\n";
+static const char prelude_source_11[] =
 	"      Object.defineProperty(P, 'validationMessage', { get: function () { return message(control(this, 'validationMessage')); }, configurable: true, enumerable: true });\n"
 	"      def(P, 'checkValidity', function checkValidity() { return check(control(this, 'checkValidity'))[0]; });\n"
 	"      def(P, 'reportValidity', function reportValidity() {\n"
@@ -3421,11 +3416,11 @@ static const char prelude_source_11[] =
 	"        if (name === 'script' || name === 'style' || name === 'iframe') continue;\n"
 	"        var s = getComputedStyle(element);\n"
 	"        if (s.display === 'none') continue;\n"
-	"        if (name === 'img' && element.complete && element.naturalWidth > 0 && element.namespaceURI === 'http://www.w3.org/1999/xhtml') {\n";
-static const char prelude_source_12[] =
+	"        if (name === 'img' && element.complete && element.naturalWidth > 0 && element.namespaceURI === 'http://www.w3.org/1999/xhtml') {\n"
 	"          if (shown(element)) image(candidates, element, element.currentSrc || element.src, element);\n"
 	"        } else if (name === 'video' && element.getAttribute('poster')) {\n"
-	"          var poster = picture(new URL(element.getAttribute('poster'), (document.baseURI || location.href)).href);\n"
+	"          var poster = picture(new URL(element.getAttribute('poster'), (document.baseURI || location.href)).href);\n";
+static const char prelude_source_12[] =
 	"          if (poster && shown(element)) image(candidates, element, poster.src, poster);\n"
 	"        } else if (name === 'image' && element.namespaceURI === 'http://www.w3.org/2000/svg') {\n"
 	"          var href = element.getAttribute('href') || element.getAttributeNS('http://www.w3.org/1999/xlink', 'href');\n"
@@ -3707,12 +3702,12 @@ static const char prelude_source_12[] =
 	"          n = r.target;\n"
 	"          if (n._ce && n._ce.observedAttributes.indexOf(r.attributeName) >= 0)\n"
 	"            callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, r.attributeNamespace === null ? n.getAttribute(r.attributeName) : n.getAttributeNS(r.attributeNamespace, r.attributeName), r.attributeNamespace]);\n"
-	"          continue;\n";
-static const char prelude_source_13[] =
+	"          continue;\n"
 	"        }\n"
 	"        for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);\n"
 	"        for (j = 0; j < r.addedNodes.length; j++) if (r.addedNodes[j].nodeType === 1 && r.addedNodes[j].isConnected) connectedTree(r.addedNodes[j]);\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_13[] =
 	"      for (i = 0; i < touched.length; i++) {\n"
 	"        e = touched[i];\n"
 	"        if (e.isConnected) connect(e); else disconnect(e);\n"
@@ -3992,8 +3987,7 @@ static const char prelude_source_13[] =
 	"          run = (run === null ? '' : run + ';') + body.slice(i, end + 1);\n"
 	"          i = end + 1;\n"
 	"        } else {\n"
-	"          run = (run === null ? '' : run + ';') + body.slice(i, j);\n";
-static const char prelude_source_14[] =
+	"          run = (run === null ? '' : run + ';') + body.slice(i, j);\n"
 	"          i = j + 1;\n"
 	"        }\n"
 	"      }\n"
@@ -4003,7 +3997,8 @@ static const char prelude_source_14[] =
 	"    // The pieces of a rule's source: its at-keyword (lower case, without the @), prelude and body.\n"
 	"    function parseRule(src) {\n"
 	"      var at = null, i = 0, j, end, m, body = null;\n"
-	"      src = trim(src);\n"
+	"      src = trim(src);\n";
+static const char prelude_source_14[] =
 	"      if (src[0] === '@') {\n"
 	"        m = /^@([-\\w\\\\]+)/.exec(src);\n"
 	"        at = m ? m[1].toLowerCase() : '';\n"
@@ -4335,8 +4330,7 @@ static const char prelude_source_14[] =
 	"      }\n"
 	"      removeProperty(name) {\n"
 	"        name = String(name).toLowerCase();\n"
-	"        for (var i = 0; i < this._list.length; i++) {\n";
-static const char prelude_source_15[] =
+	"        for (var i = 0; i < this._list.length; i++) {\n"
 	"          if (this._list[i][0] === name) {\n"
 	"            var old = this._list[i][1];\n"
 	"            this._list.splice(i, 1);\n"
@@ -4345,7 +4339,8 @@ static const char prelude_source_15[] =
 	"          }\n"
 	"        }\n"
 	"        return '';\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_15[] =
 	"      get cssText() { return this._list.map(function (d) { return d[0] + ': ' + d[1] + ';'; }).join(' '); }\n"
 	"      set cssText(text) {\n"
 	"        this._list.length = 0;\n"
@@ -4655,9 +4650,9 @@ static const char prelude_source_15[] =
 	"    function sheetOf(l) { var s = sheets.get(l); if (!s) throw new TypeError('Illegal invocation'); return s; }\n"
 	"    function text(l) { return items(native.sheetMedia(sheetOf(l))).join(', '); }\n"
 	"    Object.defineProperty(P, 'mediaText', { get: function () { return text(this); }, set: function (v) { native.sheetMediaSet(sheetOf(this), v === null ? '' : String(v)); }, enumerable: true, configurable: true });\n"
-	"    Object.defineProperty(P, 'length', { get: function () { return items(native.sheetMedia(sheetOf(this))).length; }, enumerable: true, configurable: true });\n";
+	"    Object.defineProperty(P, 'length', { get: function () { return items(native.sheetMedia(sheetOf(this))).length; }, enumerable: true, configurable: true });\n"
+	"    def(P, 'item', function item(i) { var l = items(native.sheetMedia(sheetOf(this))); i = i >>> 0; return i < l.length ? l[i] : null; });\n";
 static const char prelude_source_16[] =
-	"    def(P, 'item', function item(i) { var l = items(native.sheetMedia(sheetOf(this))); i = i >>> 0; return i < l.length ? l[i] : null; });\n"
 	"    def(P, 'appendMedium', function appendMedium(m) { var s = sheetOf(this), l = items(native.sheetMedia(s)); m = String(m).replace(/\\s+/g, ' ').replace(/^ | $/g, ''); if (m === '' || l.indexOf(m) >= 0) return; l.push(m); native.sheetMediaSet(s, l.join(', ')); });\n"
 	"    def(P, 'deleteMedium', function deleteMedium(m) { var s = sheetOf(this), l = items(native.sheetMedia(s)), i; m = String(m).replace(/\\s+/g, ' ').replace(/^ | $/g, ''); i = l.indexOf(m); if (i < 0) throw new DOMException(\"Failed to execute 'deleteMedium' on 'MediaList': Failed to delete '\" + m + \"'.\", 'NotFoundError'); l.splice(i, 1); native.sheetMediaSet(s, l.join(', ')); });\n"
 	"    def(P, 'toString', function toString() { return text(this); });\n"
@@ -4958,11 +4953,11 @@ static const char prelude_source_16[] =
 	"          visible = options.focusVisible;\n"
 	"          if (visible !== undefined) how = visible ? 2 : 3;\n"
 	"          if (options.preventScroll) how |= 256;\n"
-	"        }\n";
-static const char prelude_source_17[] =
+	"        }\n"
 	"        if (native.focus(this, how)) return;\n"
 	"        if (!this.isConnected || !canFocus(this) || old === this) return;\n"
-	"        focused = this;\n"
+	"        focused = this;\n";
+static const char prelude_source_17[] =
 	"        if (old) fire(old, 'blur', this);\n"
 	"        fire(this, 'focus', old);\n"
 	"      });\n"
