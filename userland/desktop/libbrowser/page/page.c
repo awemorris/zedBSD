@@ -2976,7 +2976,6 @@ page_xhtml_inline_scripts(
 	struct wb_vector scripts;
 	struct dom_node *walk;
 	struct dom_node **entry;
-	struct dom_node *saved;
 	struct vm_cell **roots;
 	struct bind_window *window;
 	size_t index;
@@ -2997,7 +2996,7 @@ page_xhtml_inline_scripts(
 				break;
 		}
 
-		/* No callbacks run until every original candidate and saved context can be rooted. */
+		/* No callbacks run until every original candidate can be rooted. */
 		walk = bind_following(walk, &page->document->node);
 	}
 
@@ -3013,14 +3012,8 @@ page_xhtml_inline_scripts(
 		return 0;
 	}
 
-	/* Reserve one extra stable slot for a currentScript replaced during nested evaluation. */
-	if (scripts.count == SIZE_MAX) {
-		wb_vector_release(&scripts);
-		return ENOMEM;
-	}
-
 	/* calloc rejects any slot-table multiplication overflow before publication. */
-	total = scripts.count + 1U;
+	total = scripts.count;
 	roots = calloc(total, sizeof(*roots));
 	if (roots == NULL) {
 		wb_vector_release(&scripts);
@@ -3029,15 +3022,10 @@ page_xhtml_inline_scripts(
 
 	/* A removed original candidate remains alive until the last earlier callback has finished. */
 	window = page->window;
-	saved = window->current_script;
 	for (index = 0; index < scripts.count; index++) {
 		entry = wb_vector_at(&scripts, index);
 		roots[index] = &(*entry)->cell;
 	}
-
-	/* Replacing the Window's traced currentScript must not lose an outer script's only edge. */
-	if (saved != NULL)
-		roots[scripts.count] = &saved->cell;
 
 	/* Each successful registration becomes an obligation for the shared cleanup path. */
 	registered = 0;
@@ -3062,9 +3050,7 @@ page_xhtml_inline_scripts(
 				continue;
 
 			/* The shared inline backend excludes external/module/data source and accepts text or CDATA. */
-			bind_window_set_current_script(window, *entry);
 			error = bind_run_inline_script(window, (struct dom_element *)*entry);
-			bind_window_set_current_script(window, saved);
 			if (error != 0)
 				break;
 		}

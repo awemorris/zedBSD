@@ -2480,6 +2480,7 @@ frame_load_inline(
 	struct wb_buffer bytes;
 	struct wb_buffer content_type;
 	struct wb_units units;
+	struct bind_script_scope scope;
 	int status;
 	int failed;
 	int canceled;
@@ -2571,9 +2572,11 @@ frame_load_inline(
 			error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
 		if (error == 0) {
 			if (!failed) {
-				bind_window_set_current_script(window, &script->node);
-				error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final));
-				bind_window_set_current_script(window, NULL);
+				error = bind_window_enter_script(window, script, &scope);
+				if (error == 0) {
+					error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final));
+					bind_window_leave_script(window, &scope);
+				}
 			}
 			if (error == 0 && !window->detached)
 				error = bind_fire_event(window, &script->node, failed ? "error" : "load", 0, &canceled);

@@ -728,15 +728,54 @@ bind_window_update_ready_state(
 }
 
 /*
- * Names the script element that is running (document.currentScript), or
- * none (NULL) when no classic script runs.
+ * Makes a classic script element the running one (document.currentScript)
+ * until bind_window_leave_script, keeping the one it replaces. A module
+ * (script NULL), and a script whose root is a shadow root or the contents of
+ * a template the parser is making a declarative shadow root, leave it null.
+ * Fails only when memory runs out.
  */
-void
-bind_window_set_current_script(
+int
+bind_window_enter_script(
 	struct bind_window *window,
-	struct dom_node *script)
+	struct dom_element *script,
+	struct bind_script_scope *scope)
 {
-	window->current_script = script;
+	struct dom_node *root;
+	int error;
+
+	/* The replaced one comes back afterwards, and the running one is kept alive while it runs. */
+	scope->saved = window->current_script != NULL ? &window->current_script->cell : NULL;
+	scope->running = script != NULL ? &script->node.cell : NULL;
+	error = vm_heap_add_root(window->realm->heap, &scope->saved);
+	if (error != 0)
+		return error;
+	error = vm_heap_add_root(window->realm->heap, &scope->running);
+	if (error != 0) {
+		vm_heap_remove_root(window->realm->heap, &scope->saved);
+		return error;
+	}
+
+	/* A script in a shadow tree is not named. */
+	window->current_script = NULL;
+	if (script != NULL) {
+		root = dom_tree_root(&script->node);
+		if (dom_fragment_host(root) == NULL)
+			window->current_script = &script->node;
+	}
+
+	/* Succeeded: the script is the running one. */
+	return 0;
+}
+
+/* Puts back the running script that bind_window_enter_script replaced. */
+void
+bind_window_leave_script(
+	struct bind_window *window,
+	struct bind_script_scope *scope)
+{
+	window->current_script = (struct dom_node *)scope->saved;
+	vm_heap_remove_root(window->realm->heap, &scope->running);
+	vm_heap_remove_root(window->realm->heap, &scope->saved);
 }
 
 /*
