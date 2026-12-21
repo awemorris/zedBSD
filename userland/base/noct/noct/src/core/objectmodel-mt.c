@@ -2351,8 +2351,6 @@ om_write_dict(
 	struct rt_value *val)
 {
 	struct rt_dict *dict;
-	struct rt_dict *frz;
-	struct rt_dict *frz_next;
 	struct rt_dict *newer;
 	size_t new_size;
 	size_t index;
@@ -2364,19 +2362,6 @@ om_write_dict(
 	bool found_slot;
 	bool locked;
 	bool ok;
-
-	/* Rejects writes to a frozen dictionary. */
-	frz = atomic_load_acquire_ptr((void **)&dict_val->val.dict);
-	frz_next = atomic_load_acquire_ptr((void **)&frz->newer);
-	while (frz_next != NULL) {
-		frz = frz_next;
-		frz_next = atomic_load_acquire_ptr((void **)&frz->newer);
-	}
-
-	if (frz->is_frozen) {
-		rt_error(env, N_TR("Dictionary is frozen."));
-		return false;
-	}
 
 	/* Ensures the key has a cached hash before probing. */
 	rt_cache_string_hash(key->val.str);
@@ -2410,6 +2395,20 @@ retry:
 	}
 
 in_place_write_phase:
+	/*
+	 * Rejects writes to a frozen dictionary.  The flag is read here, under
+	 * the write lock when shared, because Dict.freeze() sets it under the
+	 * same lock: a check made before the lock could pass and then let the
+	 * write land after the freeze returned.
+	 */
+	if (dict->is_frozen) {
+		if (locked)
+			sub_dict_write_unlock(env, dict);
+
+		rt_error(env, N_TR("Dictionary is frozen."));
+		return false;
+	}
+
 	/* Expands the dictionary when occupancy reaches 75 percent. */
 	if (dict->size >= dict->alloc_size / 4 * 3)
 		goto expand_phase;
@@ -2565,8 +2564,6 @@ om_erase_dict_entry(
 	struct rt_value *key)
 {
 	struct rt_dict *dict;
-	struct rt_dict *frz;
-	struct rt_dict *frz_next;
 	struct rt_dict *newer;
 	struct rt_value zero;
 	size_t index;
@@ -2575,19 +2572,6 @@ om_erase_dict_entry(
 	bool is_not_found;
 	bool locked;
 	bool ok;
-
-	/* Rejects removal from a frozen dictionary. */
-	frz = atomic_load_acquire_ptr((void **)&dict_val->val.dict);
-	frz_next = atomic_load_acquire_ptr((void **)&frz->newer);
-	while (frz_next != NULL) {
-		frz = frz_next;
-		frz_next = atomic_load_acquire_ptr((void **)&frz->newer);
-	}
-
-	if (frz->is_frozen) {
-		rt_error(env, N_TR("Dictionary is frozen."));
-		return false;
-	}
 
 	/* Ensures the key has a cached hash before probing. */
 	rt_cache_string_hash(key->val.str);
@@ -2621,6 +2605,20 @@ retry:
 	}
 
 in_place_write_phase:
+	/*
+	 * Rejects removal from a frozen dictionary.  The flag is read here, under
+	 * the write lock when shared, because Dict.freeze() sets it under the
+	 * same lock: a check made before the lock could pass and then let the
+	 * write land after the freeze returned.
+	 */
+	if (dict->is_frozen) {
+		if (locked)
+			sub_dict_write_unlock(env, dict);
+
+		rt_error(env, N_TR("Dictionary is frozen."));
+		return false;
+	}
+
 	/* Probes open-addressed slots for the matching key. */
 	index = key->val.str->hash & (uint32_t)(dict->alloc_size - 1);
 	is_not_found = true;
