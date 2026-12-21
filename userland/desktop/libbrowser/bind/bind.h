@@ -408,6 +408,25 @@ size_t bind_tape_ports(const struct bind_tape *tape, uint64_t *ids, size_t max);
 #define BIND_REMOTE_CHILD	0
 #define BIND_REMOTE_PARENT	1
 #define BIND_REMOTE_TOP		2
+#define BIND_REMOTE_WINDOW	3	/* a window of another agent named by its number */
+#define BIND_REMOTE_NOBODY	4	/* a message's source that is no window the receiver can name: null */
+
+/* What a window asks of itself (bind_remote_calls's self). */
+#define BIND_REMOTE_SELF_FRAME	0	/* the number of the frame of another agent the window is in (0: the view's agent) */
+#define BIND_REMOTE_SELF_PARENT	1	/* the number its parent has among its top's frames (0: its parent is its top) */
+
+/*
+ * What a message's sender is to the window it is delivered to: its parent or its top (kind), the frame an iframe
+ * element of the receiver's agent shows (BIND_REMOTE_CHILD, the element), a window of another agent named by its number
+ * (BIND_REMOTE_WINDOW, with via, BIND_REMOTE_PARENT or _TOP: whose frames the number is one of), or no window the
+ * receiver can name (BIND_REMOTE_NOBODY: null).
+ */
+struct bind_remote_source {
+	int kind;
+	uint64_t number;
+	int via;
+	struct dom_element *element;
+};
 
 /* What a caller asks of a window of another agent (bind_remote_calls's info). */
 #define BIND_REMOTE_CLOSED	0
@@ -417,7 +436,11 @@ size_t bind_tape_ports(const struct bind_tape *tape, uint64_t *ids, size_t max);
  * How a window reaches windows of other agents, the embedder's: a frame
  * of an iframe of its document (BIND_REMOTE_CHILD, by the frame's number,
  * which frame gives for an element), or, for the top-level window of such
- * a frame, its parent and its top (BIND_REMOTE_PARENT, _TOP; frame 0).
+ * a frame, its parent and its top (BIND_REMOTE_PARENT, _TOP; frame 0), or
+ * a window of another agent named by its number (BIND_REMOTE_WINDOW: the
+ * number slot gives for the index-th frame of the parent or of the top; 0
+ * for a frame that shows no window, ENOENT when there is none) and, of a
+ * window, what it is itself (self).
  * post takes a message's tape (it is the callee's then, released on either
  * outcome) with the origin it may go to ("*", or one serialized: "null"
  * goes to no window) and the sender's; navigate points the window at a URL (resolved already); info
@@ -453,6 +476,8 @@ struct bind_remote_calls {
 	int (*port_claim)(void *context, struct bind_window *window, uint64_t id, int64_t *next);
 	void (*port_close)(void *context, uint64_t id);
 	void (*port_forget)(void *context, struct bind_window *window);
+	int (*slot)(void *context, int kind, uint64_t frame, size_t index, uint64_t *number);
+	uint64_t (*self)(void *context, int which);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */
@@ -794,8 +819,8 @@ void bind_tape_release(struct bind_tape *tape);
 void bind_window_set_remote(struct bind_window *window, const struct bind_remote_calls *calls, void *context, int framed, int parent_is_top);
 /* Tells a framed window the origins of the documents of other agents that embed it, nearest first, each ended by LF. */
 int bind_window_set_embedder_origins(struct bind_window *window, const char *origins, size_t length);
-int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape, const char *origin, const char *target_origin, int source_kind,
-    struct dom_element *source_element);
+int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape, const char *origin, const char *target_origin,
+    const struct bind_remote_source *source);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
 int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *url, int replace);

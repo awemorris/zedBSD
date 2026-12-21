@@ -49,6 +49,8 @@ static int remote_post(struct vm_realm *realm, vm_value this_value, const vm_val
 static int remote_target_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_frame_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_make(struct bind_window *window, int kind, uint64_t frame, vm_value owner, vm_value *result);
@@ -64,7 +66,7 @@ static const char remote_source[] =
 	"  'use strict';\n"
 	"  function blocked() { return new DOMException('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }\n"
 	"  function fail(what) { return new DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
-	"  var CHILD = 0;\n"
+	"  var CHILD = 0, PARENT = 1, TOP = 2, WINDOW = 3, known = new Map();\n"
 	"  function write(value, transfer, source, what) {\n"
 	"    var tape = [], seen = new Map(), next = 0, list = [], ports = [], ids = [], i, t, kind;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
@@ -224,10 +226,24 @@ static const char remote_source[] =
 	"    \"The frame attempting navigation of the top-level window is sandboxed with the 'allow-top-navigation-by-user-activation' flag, but has no user activation (aka gesture).\",\n"
 	"    'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.',\n"
 	"    null, null];\n"
+	"  function index(k) { return typeof k === 'string' && String(+k >>> 0) === k ? +k : -1; }\n"
+	"  // The proxy of the window of another agent a number names: made once, from the proxy its relation goes through.\n"
+	"  function windowOf(n, from) { var p = known.get(n); if (p === undefined) { p = make(WINDOW, n, from); known.set(n, p); } return p; }\n"
+	"  function lookup(n, via) { return windowOf(n, via === TOP ? g.top : g.parent); }\n"
 	"  function make(kind, frame, owner) {\n"
 	"    var proxy, location, post, replace, noop;\n"
 	"    function closed() { return native.info(kind, frame, 0) !== 0; }\n"
+	"    function nth(i) {\n"
+	"      var r;\n"
+	"      if (kind !== PARENT && kind !== TOP) return undefined;\n"
+	"      if (i >= native.info(kind, frame, 1)) return undefined;\n"
+	"      r = native.frameAt(kind, frame, i);\n"
+	"      if (typeof r !== 'number') return r;\n"
+	"      if (r === native.self(1)) return g.parent;\n"
+	"      return windowOf(r, proxy);\n"
+	"    }\n"
 	"    function go(url, replacing, what) {\n"
+	"      if (kind === WINDOW) throw blocked();\n"
 	"      // One string, read once: the refusal judges the place the navigation goes to.\n"
 	"      var place = String(url), refusal = native.navigationRefusal(kind, place);\n"
 	"      if (refusal) {\n"
@@ -239,6 +255,7 @@ static const char remote_source[] =
 	"    }\n"
 	"    function relative(k) {\n"
 	"      if (kind === CHILD) return k === 'top' ? owner.top : owner;\n"
+	"      if (kind === WINDOW) return k === 'top' ? g.top : owner;\n"
 	"      return g.top;\n"
 	"    }\n"
 	"    post = { postMessage(message, options, transfer) {\n"
@@ -277,6 +294,7 @@ static const char remote_source[] =
 	"    });\n"
 	"    proxy = new Proxy(Object.create(null), {\n"
 	"      get: function (t, k) {\n"
+	"        var i, r;\n"
 	"        if (k === 'window' || k === 'self' || k === 'frames') return proxy;\n"
 	"        if (k === 'postMessage') return post;\n"
 	"        if (k === 'closed') return closed();\n"
@@ -287,11 +305,14 @@ static const char remote_source[] =
 	"        if (k === 'focus' || k === 'blur' || k === 'close') return noop;\n"
 	"        if (k === 'then' || k === Symbol.toPrimitive) return undefined;\n"
 	"        if (k === Symbol.toStringTag) return 'Window';\n"
+	"        i = index(k);\n"
+	"        if (i >= 0) { r = nth(i); if (r !== undefined) return r; }\n"
 	"        throw blocked();\n"
 	"      },\n"
 	"      set: native.navigationEntry(function (t, k, v) { if (k === 'location') { go(v, false, \"Failed to set the 'location' property on 'Window'\"); return true; } throw blocked(); }),\n"
 	"      has: function (t, k) { return k === 'postMessage' || k === 'closed' || k === 'length' || k === 'location' || k === 'window' ||\n"
-	"        k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'focus' || k === 'blur' || k === 'close'; },\n"
+	"        k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'focus' || k === 'blur' || k === 'close' ||\n"
+	"        (index(k) >= 0 && (kind === PARENT || kind === TOP) && index(k) < native.info(kind, frame, 1)); },\n"
 	"      ownKeys: function () { return []; },\n"
 	"      getOwnPropertyDescriptor: function () { throw blocked(); },\n"
 	"      defineProperty: function () { throw blocked(); },\n"
@@ -303,7 +324,7 @@ static const char remote_source[] =
 	"    });\n"
 	"    return proxy;\n"
 	"  }\n"
-	"  native.setRemote(make, write, read);\n"
+	"  native.setRemote(make, write, read, lookup);\n"
 	"})";
 
 /* Starts an empty tape. */
@@ -412,6 +433,8 @@ bind_remote_trace(
 		vm_heap_mark(heap, window->remote_write);
 	if (window->remote_read != NULL)
 		vm_heap_mark(heap, window->remote_read);
+	if (window->remote_lookup != NULL)
+		vm_heap_mark(heap, window->remote_lookup);
 	if (window->port_hooks != NULL)
 		vm_heap_mark(heap, window->port_hooks);
 	if (window->remote_parent != NULL)
@@ -497,14 +520,48 @@ bind_remote_relative(
 }
 
 /*
+ * Gives the proxy of the window of another agent a number names, as a window
+ * of that agent sees it (made once, by the window's prelude): via says whose
+ * frames the number is one of, its parent's (BIND_REMOTE_PARENT) or its top's.
+ * Reports 0 (null for a window the prelude cannot make), or why not.
+ */
+int
+bind_remote_lookup(
+	struct bind_window *window,
+	uint64_t number,
+	int via,
+	vm_value *result)
+{
+	vm_value args[2];
+	int status;
+
+	/* The prelude's lookup, run with the number. */
+	*result = VM_VALUE_NULL;
+	status = bind_remote_ready(window);
+	if (status != 0)
+		return status;
+	args[0] = vm_value_number((double)number);
+	args[1] = vm_value_int32(via);
+	status = vm_call(window->realm, vm_value_cell(window->remote_lookup), VM_VALUE_UNDEFINED, args, 2, result);
+	if (status == VM_THROWN) {
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+	if (status != 0)
+		*result = VM_VALUE_NULL;
+	return status;
+}
+
+/*
  * Delivers a message from a window of another agent to a window (a task
  * of the window's thread): unless the window's origin is not the one the
  * message may go to, its value is read from the tape into the window's
  * heap and a trusted MessageEvent with the sender's origin, its proxy as
  * the source and the message ports it carries is dispatched at the window.  The source is the proxy of
- * the sender as the window sees it: its parent's or its top's
- * (source_kind), or the frame an iframe element of its agent shows
- * (source_element).  Reports 0 (a message that may not go there, or whose
+ * the sender as the window sees it (struct bind_remote_source): its parent's
+ * or its top's, the frame an iframe element of its agent shows, a window of
+ * another agent its number names, or null.  Reports 0 (a message that may not go there, or whose
  * value could not be read, is dropped), or a fatal error.
  */
 int
@@ -513,8 +570,7 @@ bind_remote_deliver(
 	const struct bind_tape *tape,
 	const char *origin,
 	const char *target_origin,
-	int source_kind,
-	struct dom_element *source_element)
+	const struct bind_remote_source *from)
 {
 	struct vm_realm *realm;
 	struct bind_event *event;
@@ -596,10 +652,21 @@ bind_remote_deliver(
 		goto done;
 
 	/* The source as the window sees it. */
-	if (source_element != NULL)
-		status = bind_remote_child(window, source_element, &source);
-	else
-		status = bind_remote_relative(window, source_kind, &source);
+	source = VM_VALUE_NULL;
+	switch (from->kind) {
+	case BIND_REMOTE_CHILD:
+		status = bind_remote_child(window, from->element, &source);
+		break;
+	case BIND_REMOTE_WINDOW:
+		status = bind_remote_lookup(window, from->number, from->via, &source);
+		break;
+	case BIND_REMOTE_NOBODY:
+		status = 0;
+		break;
+	default:
+		status = bind_remote_relative(window, from->kind, &source);
+		break;
+	}
 	if (status != 0)
 		goto done;
 
@@ -701,13 +768,15 @@ bind_remote_ready(
 		unsigned length;
 		vm_native native;
 	} natives[] = {
-		{ "setRemote", 3, remote_set },
+		{ "setRemote", 4, remote_set },
 		{ "post", 5, remote_post },
 		{ "targetOrigin", 1, remote_target_origin },
 		{ "navigate", 4, remote_navigate },
 		{ "navigationEntry", 1, bind_navigation_entry },
 		{ "navigationRefusal", 2, bind_navigation_refusal },
 		{ "info", 3, remote_info },
+		{ "frameAt", 3, remote_frame_at },
+		{ "self", 1, remote_self },
 		{ "detach", 1, remote_detach },
 		{ "detached", 1, remote_detached },
 		{ "portKind", 1, bind_port_kind },
@@ -763,7 +832,7 @@ bind_remote_ready(
 	return 0;
 }
 
-/* setRemote(maker, write, read): the remote prelude's functions. */
+/* setRemote(maker, write, read, lookup): the remote prelude's functions. */
 static int
 remote_set(
 	struct vm_realm *realm,
@@ -777,7 +846,7 @@ remote_set(
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
-	for (index = 0; index < 3U; index++) {
+	for (index = 0; index < 4U; index++) {
 		if (!vm_value_is_callable(js_argument(args, count, index)))
 			return vm_throw_type_error(realm, "setRemote: a parameter is not a function.");
 	}
@@ -785,6 +854,7 @@ remote_set(
 	window->remote_maker = vm_value_as_cell(args[0]);
 	window->remote_write = vm_value_as_cell(args[1]);
 	window->remote_read = vm_value_as_cell(args[2]);
+	window->remote_lookup = vm_value_as_cell(args[3]);
 	return 0;
 }
 
@@ -1008,6 +1078,96 @@ remote_info(
 	if (window->host.remote == NULL || window->detached)
 		return 0;
 	*result = vm_value_int32(window->host.remote->info(window->host.remote_context, (int)kind, (uint64_t)frame, (int)what));
+	return 0;
+}
+
+/*
+ * frameAt(kind, frame, index): the index-th frame of the window's parent or top (kind): undefined when there is none, null
+ * when it shows no window, the window itself (as the script that asks sees it) when it is the frame the window is in, else
+ * the number that names it.
+ */
+static int
+remote_frame_at(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *root;
+	uint64_t number;
+	double kind;
+	double frame;
+	double index;
+	unsigned depth;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	status = vm_to_number(realm, js_argument(args, count, 0), &kind);
+	if (status == 0)
+		status = vm_to_number(realm, js_argument(args, count, 1), &frame);
+	if (status == 0)
+		status = vm_to_number(realm, js_argument(args, count, 2), &index);
+	if (status != 0)
+		return status;
+	if (window->host.remote == NULL || window->detached || window->host.remote->slot == NULL || index < 0.0)
+		return 0;
+
+	/* The embedder's number of the frame. */
+	number = 0;
+	status = window->host.remote->slot(window->host.remote_context, (int)kind, (uint64_t)frame, (size_t)index, &number);
+	if (status == ENOENT)
+		return 0;
+	if (status != 0)
+		return status;
+	if (number == 0) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* The frame the window is in is the window of the frame's page. */
+	if (window->host.remote->self != NULL && number == window->host.remote->self(window->host.remote_context, BIND_REMOTE_SELF_FRAME)) {
+		root = window;
+		for (depth = 0; root != NULL && !root->remote_framed && depth < 64U; depth++)
+			root = bind_window_frame_parent(root);
+		*result = VM_VALUE_NULL;
+		if (root == NULL || !root->remote_framed)
+			return 0;
+		return bind_window_view(realm, bind_window_incumbent(realm), root, result);
+	}
+
+	/* Any other: its number. */
+	*result = vm_value_number((double)number);
+	return 0;
+}
+
+/* self(which): what the window is itself (BIND_REMOTE_SELF_PARENT is the top-level window of a frame of another agent's only; else 0). */
+static int
+remote_self(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	double which;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_number(0.0);
+	window = bind_window_of(realm);
+	status = vm_to_number(realm, js_argument(args, count, 0), &which);
+	if (status != 0)
+		return status;
+	if (window->host.remote == NULL || window->host.remote->self == NULL || window->detached)
+		return 0;
+	if ((int)which == BIND_REMOTE_SELF_PARENT && !window->remote_framed)
+		return 0;
+	*result = vm_value_number((double)window->host.remote->self(window->host.remote_context, (int)which));
 	return 0;
 }
 
