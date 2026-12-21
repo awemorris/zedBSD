@@ -1298,41 +1298,52 @@
     def(g, 'AnimationEvent', AnimationEvent);
   }
   (function () {
-    var active = new Map(), pass = 0;
+    var SAFE_ANIMATION_EVENT = g.AnimationEvent;
+    var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);
+    // The animations that run: the element, to the state of its animation.  The hook runs in the layout, so it calls no method the page can
+    // replace and sets no index of an array (a setter the page put on Array.prototype would run); its timers are fields of the state.
+    var active = new SAFE_MAP(), pass = 0;
     function fire(element, type, name, seconds) {
-      element.dispatchEvent(new g.AnimationEvent(type, { bubbles: true, animationName: name, elapsedTime: seconds }));
+      element.dispatchEvent(new SAFE_ANIMATION_EVENT(type, { bubbles: true, animationName: name, elapsedTime: seconds }));
     }
+    // Stops an animation that runs: its timers go, and it is cancelled (the event comes after the layout, as the others do).
     function stop(element, state) {
-      var i;
-      for (i = 0; i < state.timers.length; i++) CLEAR_TIMEOUT(state.timers[i]);
-      active.delete(element);
-      if (!state.ended && state.started) fire(element, 'animationcancel', state.name, 0);
+      CLEAR_TIMEOUT(state.start);
+      CLEAR_TIMEOUT(state.end);
+      MAP_DELETE(active, element);
+      if (!state.ended && state.started) SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, 0); }, 0);
     }
     function begin(element, name, delay, duration, iterations) {
-      var state = { name: name, pass: pass, timers: [], started: false, ended: false };
-      active.set(element, state);
-      state.timers.push(SET_TIMEOUT(function () { state.started = true; fire(element, 'animationstart', name, 0); }, delay > 0 ? delay : 0));
-      if (isFinite(iterations) && iterations >= 0) {
-        state.timers.push(SET_TIMEOUT(function () {
+      var state = { name: name, pass: pass, start: 0, end: 0, started: false, ended: false };
+      MAP_SET(active, element, state);
+      state.start = SET_TIMEOUT(function () { state.started = true; fire(element, 'animationstart', name, 0); }, delay > 0 ? delay : 0);
+      if (iterations >= 0 && iterations < Infinity) {
+        state.end = SET_TIMEOUT(function () {
           state.ended = true;
           fire(element, 'animationend', name, duration * iterations / 1000);
-        }, (delay > 0 ? delay : 0) + duration * iterations));
+        }, (delay > 0 ? delay : 0) + duration * iterations);
       }
     }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
-      var state;
+      var state, first, last, item;
       if (op === 0) { pass++; return; }
       if (op === 1) {
-        state = active.get(element);
+        state = MAP_GET(active, element);
         if (state && state.name === name) { state.pass = pass; return; }
         if (state) stop(element, state);
         begin(element, name, delay, duration, iterations);
         return;
       }
-      Array.from(active.keys()).forEach(function (element) {
-        var s = active.get(element);
-        if (s && s.pass !== pass) stop(element, s);
+      // The end of a layout: the animations it did not report are gone (taken first, in a list of their own, then stopped).
+      first = null;
+      last = null;
+      MAP_FOR_EACH(active, function (s, element) {
+        if (s.pass === pass) return;
+        item = { element: element, state: s, next: null };
+        if (last === null) first = item; else last.next = item;
+        last = item;
       });
+      for (item = first; item !== null; item = item.next) stop(item.element, item.state);
     });
   })();
   // CSS transition events (transitionrun, transitionstart, transitionend, transitioncancel): after each layout the page compares, natively, the value of
@@ -1376,27 +1387,28 @@
     }
     // Stops a transition that runs: its timers go, and it is cancelled.
     function stop(element, number, state) {
-      var i;
-      for (i = 0; i < state.timers.length; i++) CLEAR_TIMEOUT(state.timers[i]);
-      state.timers = [];
+      CLEAR_TIMEOUT(state.run);
+      CLEAR_TIMEOUT(state.start);
+      CLEAR_TIMEOUT(state.end);
+      state.run = state.start = state.end = 0;
       remove(element, number);
       SET_TIMEOUT(function () { fire(element, 'transitioncancel', state.name, 0); }, 0);
     }
     function begin(element, name, number, delay, duration) {
-      var properties = MAP_GET(running, element), state = { name: name, timers: [] };
+      var properties = MAP_GET(running, element), state = { name: name, run: 0, start: 0, end: 0 };
       if (!properties) { properties = new SAFE_MAP(); MAP_SET(running, element, properties); }
       MAP_SET(properties, number, state);
       runningCount++;
       if (runningCount === 1) setLive();
-      state.timers[0] = SET_TIMEOUT(function () { fire(element, 'transitionrun', name, 0); }, 0);
-      state.timers[1] = SET_TIMEOUT(function () { fire(element, 'transitionstart', name, 0); }, delay > 0 ? delay : 0);
-      state.timers[2] = SET_TIMEOUT(function () {
+      state.run = SET_TIMEOUT(function () { fire(element, 'transitionrun', name, 0); }, 0);
+      state.start = SET_TIMEOUT(function () { fire(element, 'transitionstart', name, 0); }, delay > 0 ? delay : 0);
+      state.end = SET_TIMEOUT(function () {
         remove(element, number);
         fire(element, 'transitionend', name, duration / 1000);
       }, delay + duration > 0 ? delay + duration : 0);
     }
     native.setTransitionHook(function (op, element, name, number, delay, duration) {
-      var properties, state, gone, i;
+      var properties, state, first, last, item;
       if (op === 1) {
         properties = MAP_GET(running, element);
         state = properties ? MAP_GET(properties, number) : undefined;
@@ -1404,14 +1416,18 @@
         begin(element, name, number, delay, duration);
         return;
       }
-      // The end of a layout: the transitions whose property the layout did not give are gone.
-      gone = [];
+      // The end of a layout: the transitions whose property the layout did not give are gone (taken first, in a list of their own, then stopped).
+      first = null;
+      last = null;
       MAP_FOR_EACH(running, function (properties, element) {
         MAP_FOR_EACH(properties, function (state, number) {
-          if (!native.transitionSeen(element, number)) gone[gone.length] = { element: element, number: number, state: state };
+          if (native.transitionSeen(element, number)) return;
+          item = { element: element, number: number, state: state, next: null };
+          if (last === null) first = item; else last.next = item;
+          last = item;
         });
       });
-      for (i = 0; i < gone.length; i++) stop(gone[i].element, gone[i].number, gone[i].state);
+      for (item = first; item !== null; item = item.next) stop(item.element, item.number, item.state);
     });
   })();
     // What a window shows another that may not reach it (an opaque origin, another origin): postMessage, closed and the window's own names, and nothing else.
