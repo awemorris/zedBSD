@@ -14,6 +14,7 @@ It shows a model converted by `tools/fbx2mview.py` (format:
 /usr/bin/wayland --socket=/tmp/wayland-0 --width=640 --height=480 &
 /bin/mview --display=/tmp/wayland-0
 /bin/mview --display=/tmp/wayland-0 --model=/usr/share/mview/qs40 --token=run1 --timeout-s=300
+/bin/mview --direct --model=/usr/share/mview/qs40 --frames=600
 ```
 
 ## Options
@@ -31,11 +32,31 @@ It shows a model converted by `tools/fbx2mview.py` (format:
 | `--size=WxH` | the window's size when the compositor leaves it to the viewer (64–4096 each, default 640x480) |
 | `--content=none\|video\|game` | the content type the window says it shows (`wp_content_type_v1`, when the compositor offers it); `game` lets Keiland show a fullscreen window straight on the display (default `none`) |
 | `--present=fifo\|mailbox\|immediate` | the swapchain's presentation mode; FIFO when the surface does not offer the one asked (default `fifo`) |
-| `--copies=N` | draws N copies of the model (1–65536) side by side in a grid, the viewer moved back so the grid shows: a heavier scene for measuring (default 1).  Each copy's place is a per-instance vertex attribute (location 3) |
+| `--copies=N` | draws N copies of the model (1–65536) side by side in a grid, the viewer moved back so the grid shows: a heavier scene for measuring (default 1).  With `--direct`, 0 draws nothing: a frame of an empty render pass.  Each copy's place is a per-instance vertex attribute (location 3) |
 | `--draws=instanced\|each` | one instanced draw per material group for all copies (default), or each copy its own draws (16 per copy for qs40): many commands in one command buffer |
 | `--submits=N` | splits each frame into N command buffers submitted one by one (1–4096; the first clears, the last presents), the copies shared out among them |
 | `--inflight=N` | how many frames may be in flight (1–2, default 1): with 1 a frame waits for its own fence before the next is recorded; with 2 each frame has its own command buffers, fence and acquire semaphore and waits only for the frame two before it |
 | `--images=N` | the swapchain's image count (2–8, at least the surface's minimum); by default the surface's minimum, at least three.  Linux's RADV gives a Wayland mailbox swapchain four, so the measurements ask four on both systems |
+| `--depth=clear\|load` | `load` makes a frame load the depth image as the frame before left it instead of clearing it (the first frame still clears; one submission a frame), to tell the cost of a depth clear from the rest (default `clear`) |
+| `--color=clear\|load` | the same for the colour image (the first frame into each image of the chain clears; default `clear`) |
+| `--gpu-times` | with `--offscreen` or `--direct` and one frame in flight, prints the GPU's own time for each frame's stages from timestamps (see Log) |
+| `--direct` | no Wayland and no compositor: draws straight to the first display of the GPU through `VK_KHR_display`, at the display's first mode (or the mode `--size` names), the model turning about the vertical axis by the clock (36 degrees a second; there is no input).  Ends after `--frames` frames, `--timeout-s` or `--spin` seconds, or on SIGINT or SIGTERM, and gives the display back.  `--frames`, `--timeout-s`, `--spin`, `--shading`, `--present` and the measuring options apply; `--display`, `--windowed`, `--content` and `--offscreen` do not.  When another process (the compositor) holds the display it prints `mview: display held by another process (compositor?)` and exits with 1 |
+| `--offscreen` | no window: draws `--frames` frames (one when none is asked) of the first view at `--size` into images of its own and reads the last one back |
+| `--shot=FILE.ppm` | with `--offscreen`, writes the last frame as a binary PPM |
+| `--zoom=N` | with `--offscreen`, looks N times nearer than the framed view (1–64, default 1) |
+| `--look=XxY` | with `--offscreen`, centres the view on that pixel of the framed view (default the centre) |
+| `--shots=DIR` | with `--offscreen`, writes every frame to `DIR/mview-NNNN.ppm` (frame number from 0, at most 9999 frames); `DIR` must exist |
+| `--turn=DEG` | with `--offscreen`, turns the view DEG degrees about the vertical axis after each frame (-360 to 360, default 0) |
+| `--pitch=DEG` | with `--offscreen`, tilts the first view DEG degrees, positive looking down (-89 to 89, default 0) |
+| `--first=N` | with `--offscreen`, starts at frame N (0 to one less than `--frames`): the view is turned by `--turn` N times first, only the frames from N on are drawn, and `--shots` files and lines are numbered from N, so a run that failed can go on from the next frame |
+| `--texture=on\|off` | `off` draws without sampling any texture, for a device that cannot (see Rendering); not with `--shading=pixel` (default `on`) |
+| `--device=TEXT` | uses the first physical device whose name contains TEXT (default: the first one that can draw) |
+
+To turn the model and keep every frame, use the framed view: do not combine
+`--turn` with `--zoom` or `--look`.  With the framed view every vertex of the
+model stays inside the view volume at every yaw and pitch; zooming moves parts
+of the model out of the picture and in front of the near plane, and costs
+depth precision.
 
 ## Controls
 
@@ -55,11 +76,15 @@ synthesized. Without a `wl_seat` the viewer still renders, without input.
 ## Log
 
 ```
-MVIEW START run=<t> model=<dir> vertices=<n> triangles=<m> materials=<k> textures=<t>[ shading=pixel]
+MVIEW START run=<t> model=<dir> vertices=<n> triangles=<m> materials=<k> textures=<t>[ shading=pixel][ texture=off]
+MVIEW DEVICE run=<t> name=<deviceName> format=<VkFormat> depth=<VkFormat>
 MVIEW PRESENT run=<t> asked=<mode> mode=<mode> format=<VkFormat> images=<n> copies=<n> draws=instanced|each submits=<n> inflight=<n> content=<type> content_manager=0|1
 MVIEW INPUT run=<t> kind=motion|button|axis|key <event fields> yaw=<deg> pitch=<deg> distance=<d> pan=<x>,<y>
 MVIEW FRAME run=<t> frame=<n> yaw=<deg> pitch=<deg> distance=<d> pan=<x>,<y>
-MVIEW DONE run=<t> frames=<n> reason=quit|closed|timeout|frames
+MVIEW DISPLAY run=<t> width=<w> height=<h>
+MVIEW DIRECT run=<t> size=<w>x<h> copies=<n> frames=<n> fps=<f> ms=<avg> min=<ms> max=<ms>
+MVIEW SHOTS run=<t> frame=<n> yaw=<deg> checksum=<hex> file=<path>
+MVIEW DONE run=<t> frames=<n> reason=quit|closed|timeout|frames|spin|signal
 MVIEW FAILED run=<t> api=<operation> result=<VkResult> cleanup=<VkResult> errno=<e> frames=<n>
 ```
 
@@ -68,6 +93,24 @@ frame presented after the view changed; an unchanged view is not redrawn.
 Drag motions are coalesced into one `kind=motion` line per frame. A model that
 cannot be read prints `MVIEW MODEL ERROR` with the file, line and reason before
 `MVIEW FAILED api=mview_model_load`.
+
+`MVIEW DEVICE` is printed once, right after the renderer opens.  `MVIEW SHOTS`
+is printed for every frame an offscreen run writes (`--shots`), with the yaw
+the frame was drawn at and the checksum of its RGB bytes.  With `--shots` the
+time `MVIEW OFFSCREEN` reports for a frame includes reading it back and
+writing the file.
+
+With `--gpu-times` each frame prints `MVIEW GPU run=... frame=N clear_ms= draw_ms=
+end_ms= total_ms=`: from timestamps, the pass's start to the end of its clears,
+that to the last draw's end, and that to the pass's end.  After the run
+`MVIEW GPU SUMMARY` gives the average, least and most of each stage (and the
+total) over the frames after the first.  A device whose queue has no valid
+timestamp bits prints `MVIEW GPU ... unsupported` once instead.
+
+A `--direct` run prints `MVIEW DISPLAY` (the display mode's size) after the
+device, and `MVIEW DIRECT` at the end: the rate over the frames after the first
+in the same fields as `MVIEW OFFSCREEN`, followed by the stage times (the fence
+among them) that a spin reports.
 
 The first frame is deterministic (no time-based animation), and `R` restores
 every view parameter exactly, so the frame after `R` equals the first frame
@@ -102,7 +145,16 @@ pixel for pixel.
 - Textures are uploaded through one reused host-visible staging buffer (the
   Venus host-visible window is small) and mipmapped with `vkCmdBlitImage`, or
   with a CPU box filter when the format cannot be blitted with linear
-  filtering. Depth is D32 (or D24S8 / D32S8).
+  filtering. Depth is D32 (or D24S8 / D32S8 / D16, in that order of
+  preference). An offscreen run draws into B8G8R8A8 images, or R8G8B8A8 when
+  the device cannot draw into those.
+- `--texture=off` samples no texture, for a device that cannot.  Each material
+  is drawn in its colour times the mean colour of the opaque texels (alpha of
+  128 or more) of its texture, lit per vertex, with `shaders/plain.frag`.  A
+  cut-out triangle whose centre texel (the texel under the mean of its three
+  texture coordinates) is transparent is left out of the index list instead of
+  being discarded per fragment.  No texture is uploaded; every draw binds one
+  white texel.
 - Shaders are `shaders/*.vert|frag`, compiled offline by
   `shaders/regenerate.py` (glslc, spirv-val) into `shaders/*.spv` and
   `shaders.h`; `shaders/provenance.json` records tool versions and hashes.

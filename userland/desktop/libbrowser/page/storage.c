@@ -11,11 +11,16 @@
  *
  * An area belongs to an origin: an http or https page's origin, one for
  * every file: page, and one for the pages without either (about:blank),
- * which is never saved.  The areas belong to the page's instance
- * (storage/instance.h), whose pages run on one thread: a session area
- * lasts as long as the instance, and a local area is read from the
- * instance's storage backend the first time it is used and written back
- * (behind, through the instance's storage queue) after each change.  Its
+ * which is never saved.  A session area belongs to the page's view (its
+ * top-level browsing context, page_set_session_areas), whose pages and
+ * their frames see it and another view's do not, and lasts as long as the
+ * view; a local area belongs to the page's instance (storage/instance.h),
+ * which its views share.  The pages of the instance's views and their
+ * frames of other agents use both from threads of their own, one at a time
+ * under the instance's storage lock (each call of the table holds it).  A
+ * local area is read from the instance's storage backend the first time it
+ * is used and written back (behind, through the instance's storage queue)
+ * after each change.  Its
  * record (BROWSER_STORAGE_LOCAL, storage/records.h) is kept under the key
  * of the origin's bytes; the record holds the origin, so that a record of
  * another origin under the same key (a hash collision of a long origin)
@@ -47,15 +52,6 @@
 #define STORAGE_COLLISIONS	16U
 
 /*
- * What a page's scheme means for its storage (storage_scheme_kind).
- */
-enum storage_scheme {
-	STORAGE_SCHEME_OTHER,	/* about:blank and the like: the empty origin, never saved */
-	STORAGE_SCHEME_WEB,	/* http and https: the page's origin */
-	STORAGE_SCHEME_FILE	/* file: one origin for every file */
-};
-
-/*
  * One item: its key and its value, UTF-16 in memory of its own.
  */
 struct storage_item {
@@ -83,15 +79,21 @@ struct storage_area {
 	size_t bytes;
 };
 
-static int storage_length(void *context, int area, size_t *count);
-static int storage_key(void *context, int area, size_t index, struct wb_units *key, int *found);
-static int storage_get(void *context, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
-static int storage_set(void *context, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
-static int storage_remove(void *context, int area, const uint16_t *key, size_t key_length);
-static int storage_clear(void *context, int area);
-static int storage_area_of(struct page *page, int area, struct storage_area **found);
-static int storage_origin(struct page *page, char **origin, int *saved);
-static int storage_scheme_kind(const char *scheme);
+static int storage_length(void *context, const struct bind_origin *origin, int area, size_t *count);
+static int storage_key(void *context, const struct bind_origin *origin, int area, size_t index, struct wb_units *key, int *found);
+static int storage_get(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
+static int storage_set(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
+static int storage_remove(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length);
+static int storage_clear(void *context, const struct bind_origin *origin, int area);
+static int storage_call_length(void *context, const struct bind_origin *origin, int area, size_t *count);
+static int storage_call_key(void *context, const struct bind_origin *origin, int area, size_t index, struct wb_units *key, int *found);
+static int storage_call_get(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
+static int storage_call_set(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
+static int storage_call_remove(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length);
+static int storage_call_clear(void *context, const struct bind_origin *origin, int area);
+static struct wb_mutex *storage_lock(void *context);
+static int storage_area_of(struct page *page, const struct bind_origin *from, int area, struct storage_area **found);
+static int storage_origin(const struct bind_origin *from, char **origin, int *saved);
 static int storage_find(const struct storage_area *area, const uint16_t *key, size_t key_length, size_t *index);
 static int storage_compare(const uint16_t *left, size_t left_length, const uint16_t *right, size_t right_length);
 static int storage_insert(struct storage_area *area, size_t index, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
@@ -103,16 +105,17 @@ static int storage_load_item(void *context, const uint16_t *key, size_t key_leng
 static void storage_save(const struct storage_area *area);
 
 /*
- * The callbacks of the window's host for Web Storage.  The table is
- * constant for the life of the program.
+ * The callbacks of the window's host for Web Storage, each under the
+ * instance's storage lock.  The table is constant for the life of the
+ * program.
  */
 static const struct bind_storage_calls storage_calls = {
-	storage_length,
-	storage_key,
-	storage_get,
-	storage_set,
-	storage_remove,
-	storage_clear
+	storage_call_length,
+	storage_call_key,
+	storage_call_get,
+	storage_call_set,
+	storage_call_remove,
+	storage_call_clear
 };
 
 /*
@@ -127,7 +130,7 @@ page_storage_calls(void)
 }
 
 /*
- * Frees the Web Storage areas of an instance (a vector of
+ * Frees the Web Storage areas of an instance or a view (a vector of
  * struct storage_area pointers), leaving the vector empty.  Their records
  * stay in the storage.
  */
@@ -151,10 +154,236 @@ page_storage_release(
 	wb_vector_clear(areas);
 }
 
-/* Reports how many items an area of the page's origin has. */
+/*
+ * Copies the sessionStorage areas of a view into the (empty) areas of
+ * another view of the instance: the area of one origin, or all of them when
+ * origin is NULL.  A copy is deep and unsaved (a session area never is); the
+ * two views share nothing afterwards.  Takes the instance's storage lock.
+ * Returns 0 or ENOMEM (the areas copied before stay in the table).
+ */
+int
+page_storage_copy_session(
+	struct browser_instance *instance,
+	const struct wb_vector *from,
+	const char *origin,
+	struct wb_vector *to)
+{
+	struct storage_area *const *list;
+	struct storage_area *made;
+	const struct storage_item *items;
+	size_t index;
+	size_t item;
+	int error;
+
+	/* The areas, under the lock the pages' calls hold. */
+	error = 0;
+	wb_mutex_lock(&instance->storage_lock);
+
+	list = from->items;
+	for (index = 0; index < from->count && error == 0; index++) {
+		if (list[index]->area != BIND_STORAGE_SESSION)
+			continue;
+		if (origin != NULL && strcmp(list[index]->origin, origin) != 0)
+			continue;
+
+		/* A new area of the origin, with the items in their order. */
+		made = calloc(1, sizeof(*made));
+		if (made == NULL) {
+			error = ENOMEM;
+			break;
+		}
+		made->origin = strdup(list[index]->origin);
+		made->area = BIND_STORAGE_SESSION;
+		made->queue = instance->queue;
+		wb_vector_init(&made->items, sizeof(struct storage_item));
+		if (made->origin != NULL)
+			error = wb_vector_push(to, &made);
+		else
+			error = ENOMEM;
+		if (error != 0) {
+			free(made->origin);
+			wb_vector_release(&made->items);
+			free(made);
+			error = ENOMEM;
+			break;
+		}
+		items = list[index]->items.items;
+		for (item = 0; item < list[index]->items.count && error == 0; item++)
+			error = storage_insert(made, made->items.count, items[item].key, items[item].key_length, items[item].value, items[item].value_length);
+		made->bytes = list[index]->bytes;
+	}
+
+	wb_mutex_unlock(&instance->storage_lock);
+	return error;
+}
+
+/*
+ * Gives a page the sessionStorage areas of its view (a vector of
+ * struct storage_area pointers that outlives the page); a page without
+ * them keeps its session areas in its instance.
+ */
+void
+page_set_session_areas(
+	struct page *page,
+	struct wb_vector *areas)
+{
+	/* The areas the page's sessionStorage is found in from now on. */
+	page->session_areas = areas;
+}
+
+/*
+ * Finds the instance's storage lock of a page and takes it (NULL when the
+ * page has no instance for lack of memory).
+ */
+static struct wb_mutex *
+storage_lock(
+	void *context)
+{
+	struct browser_instance *instance;
+
+	/* The page's instance. */
+	instance = page_instance(context);
+	if (instance == NULL)
+		return NULL;
+
+	/* Succeeded: its lock, held. */
+	wb_mutex_lock(&instance->storage_lock);
+	return &instance->storage_lock;
+}
+
+/* Reports how many items an area has, under the instance's storage lock. */
+static int
+storage_call_length(
+	void *context,
+	const struct bind_origin *origin,
+	int area,
+	size_t *count)
+{
+	struct wb_mutex *lock;
+	int error;
+
+	/* The call, the lock held. */
+	lock = storage_lock(context);
+	if (lock == NULL)
+		return ENOMEM;
+	error = storage_length(context, origin, area, count);
+	wb_mutex_unlock(lock);
+	return error;
+}
+
+/* Reports the key at a place of an area, under the instance's storage lock. */
+static int
+storage_call_key(
+	void *context,
+	const struct bind_origin *origin,
+	int area,
+	size_t index,
+	struct wb_units *key,
+	int *found)
+{
+	struct wb_mutex *lock;
+	int error;
+
+	/* The call, the lock held. */
+	lock = storage_lock(context);
+	if (lock == NULL)
+		return ENOMEM;
+	error = storage_key(context, origin, area, index, key, found);
+	wb_mutex_unlock(lock);
+	return error;
+}
+
+/* Reports a key's value in an area, under the instance's storage lock. */
+static int
+storage_call_get(
+	void *context,
+	const struct bind_origin *origin,
+	int area,
+	const uint16_t *key,
+	size_t key_length,
+	struct wb_units *value,
+	int *found)
+{
+	struct wb_mutex *lock;
+	int error;
+
+	/* The call, the lock held. */
+	lock = storage_lock(context);
+	if (lock == NULL)
+		return ENOMEM;
+	error = storage_get(context, origin, area, key, key_length, value, found);
+	wb_mutex_unlock(lock);
+	return error;
+}
+
+/* Sets a key's value in an area, under the instance's storage lock. */
+static int
+storage_call_set(
+	void *context,
+	const struct bind_origin *origin,
+	int area,
+	const uint16_t *key,
+	size_t key_length,
+	const uint16_t *value,
+	size_t value_length)
+{
+	struct wb_mutex *lock;
+	int error;
+
+	/* The call, the lock held. */
+	lock = storage_lock(context);
+	if (lock == NULL)
+		return ENOMEM;
+	error = storage_set(context, origin, area, key, key_length, value, value_length);
+	wb_mutex_unlock(lock);
+	return error;
+}
+
+/* Removes a key from an area, under the instance's storage lock. */
+static int
+storage_call_remove(
+	void *context,
+	const struct bind_origin *origin,
+	int area,
+	const uint16_t *key,
+	size_t key_length)
+{
+	struct wb_mutex *lock;
+	int error;
+
+	/* The call, the lock held. */
+	lock = storage_lock(context);
+	if (lock == NULL)
+		return ENOMEM;
+	error = storage_remove(context, origin, area, key, key_length);
+	wb_mutex_unlock(lock);
+	return error;
+}
+
+/* Removes every item of an area, under the instance's storage lock. */
+static int
+storage_call_clear(
+	void *context,
+	const struct bind_origin *origin,
+	int area)
+{
+	struct wb_mutex *lock;
+	int error;
+
+	/* The call, the lock held. */
+	lock = storage_lock(context);
+	if (lock == NULL)
+		return ENOMEM;
+	error = storage_clear(context, origin, area);
+	wb_mutex_unlock(lock);
+	return error;
+}
+
+/* Reports how many items an area of the document's origin has. */
 static int
 storage_length(
 	void *context,
+	const struct bind_origin *origin,
 	int area,
 	size_t *count)
 {
@@ -162,7 +391,7 @@ storage_length(
 	int error;
 
 	/* The area. */
-	error = storage_area_of(context, area, &found);
+	error = storage_area_of(context, origin, area, &found);
 	if (error != 0)
 		return error;
 
@@ -175,6 +404,7 @@ storage_length(
 static int
 storage_key(
 	void *context,
+	const struct bind_origin *origin,
 	int area,
 	size_t index,
 	struct wb_units *key,
@@ -186,7 +416,7 @@ storage_key(
 
 	/* The area. */
 	*found = 0;
-	error = storage_area_of(context, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 
@@ -207,6 +437,7 @@ storage_key(
 static int
 storage_get(
 	void *context,
+	const struct bind_origin *origin,
 	int area,
 	const uint16_t *key,
 	size_t key_length,
@@ -221,7 +452,7 @@ storage_get(
 
 	/* The area. */
 	*found = 0;
-	error = storage_area_of(context, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 
@@ -246,6 +477,7 @@ storage_get(
 static int
 storage_set(
 	void *context,
+	const struct bind_origin *origin,
 	int area,
 	const uint16_t *key,
 	size_t key_length,
@@ -261,7 +493,7 @@ storage_set(
 	int error;
 
 	/* The area and where the key is, or goes. */
-	error = storage_area_of(context, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 	present = storage_find(storage, key, key_length, &index);
@@ -306,6 +538,7 @@ storage_set(
 static int
 storage_remove(
 	void *context,
+	const struct bind_origin *origin,
 	int area,
 	const uint16_t *key,
 	size_t key_length)
@@ -316,7 +549,7 @@ storage_remove(
 	int error;
 
 	/* The area. */
-	error = storage_area_of(context, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 
@@ -336,13 +569,14 @@ storage_remove(
 static int
 storage_clear(
 	void *context,
+	const struct bind_origin *origin,
 	int area)
 {
 	struct storage_area *storage;
 	int error;
 
 	/* The area. */
-	error = storage_area_of(context, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 
@@ -360,18 +594,21 @@ storage_clear(
 }
 
 /*
- * Finds the area of a kind for the page's origin in the page's instance,
- * made (and a local area read from the instance's storage) the first time.
+ * Finds the area of a kind for an origin (NULL: the page's), a session
+ * area in the page's view and a local one in its instance, made (and a
+ * local area read from the instance's storage) the first time.
  */
 static int
 storage_area_of(
 	struct page *page,
+	const struct bind_origin *from,
 	int area,
 	struct storage_area **found)
 {
 	struct browser_instance *instance;
 	struct storage_area **areas;
 	struct storage_area *made;
+	struct wb_vector *list;
 	char *origin;
 	size_t index;
 	int saved;
@@ -383,14 +620,19 @@ storage_area_of(
 	if (instance == NULL)
 		return ENOMEM;
 
-	/* The page's origin. */
-	error = storage_origin(page, &origin, &saved);
+	/* The origin. */
+	error = storage_origin(from != NULL ? from : &page->origin, &origin, &saved);
 	if (error != 0)
 		return error;
 
+	/* The areas of its kind: a session area is the view's. */
+	list = &instance->storage_areas;
+	if (area == BIND_STORAGE_SESSION && page->session_areas != NULL)
+		list = page->session_areas;
+
 	/* An area of the origin made before. */
-	areas = instance->storage_areas.items;
-	for (index = 0; index < instance->storage_areas.count; index++) {
+	areas = list->items;
+	for (index = 0; index < list->count; index++) {
 		if (areas[index]->area != area)
 			continue;
 		same = strcmp(areas[index]->origin, origin);
@@ -417,8 +659,8 @@ storage_area_of(
 	made->queue = instance->queue;
 	wb_vector_init(&made->items, sizeof(struct storage_item));
 
-	/* In the instance's table. */
-	error = wb_vector_push(&instance->storage_areas, &made);
+	/* In the table of its kind. */
+	error = wb_vector_push(list, &made);
 	if (error != 0) {
 		free(made->origin);
 		free(made);
@@ -435,84 +677,38 @@ storage_area_of(
 }
 
 /*
- * Finds the origin a page's storage belongs to (an allocated string):
- * an http or https page's origin, "file://" for a file: page, and the
- * empty string for any other; saved says whether its local area is kept
- * in a file.
+ * Finds the name an origin's storage belongs to (an allocated string):
+ * a tuple origin's text, "file://" for the file profile, and the
+ * empty string for any other (an opaque origin has none; the window's
+ * script is refused before it gets here); saved says whether
+ * its local area is kept in a file.
  */
 static int
 storage_origin(
-	struct page *page,
+	const struct bind_origin *from,
 	char **origin,
 	int *saved)
 {
-	struct net_url url;
-	struct wb_buffer text;
-	int kind;
-	int error;
+	const char *text;
 
-	/* No origin until one is found. */
-	*origin = NULL;
+	/* The origin of a document, fixed when it was made. */
 	*saved = 0;
-	wb_buffer_init(&text);
-
-	/* The page's URL; a page without one is the empty origin. */
-	error = page_url(page, &url);
-	if (error == ENOMEM)
-		return error;
-	if (error == 0) {
-		/* An http or https page has its origin, a file: page the one of every file. */
-		kind = storage_scheme_kind(url.scheme);
-		if (kind == STORAGE_SCHEME_WEB) {
-			error = net_url_component(&url, NET_URL_ORIGIN, &text);
-			*saved = 1;
-		} else if (kind == STORAGE_SCHEME_FILE) {
-			error = wb_buffer_append_string(&text, "file://");
-			*saved = 1;
-		}
-
-		/* The URL is done with. */
-		net_url_release(&url);
-	}
-
-	/* An origin that could not be written. */
-	if (error != 0) {
-		wb_buffer_release(&text);
-		return error;
+	text = "";
+	if (from->kind == BIND_ORIGIN_TUPLE) {
+		text = from->text;
+		*saved = 1;
+	} else if (from->kind == BIND_ORIGIN_FILE) {
+		text = "file://";
+		*saved = 1;
 	}
 
 	/* The origin's own copy. */
-	*origin = strdup(wb_buffer_string(&text));
-	wb_buffer_release(&text);
+	*origin = strdup(text);
 	if (*origin == NULL)
 		return ENOMEM;
 
 	/* Succeeded: the origin. */
 	return 0;
-}
-
-/* Tells what a URL's scheme means for its page's storage (a storage_scheme). */
-static int
-storage_scheme_kind(
-	const char *scheme)
-{
-	int differs;
-
-	/* http and https. */
-	differs = strcmp(scheme, "http");
-	if (differs == 0)
-		return STORAGE_SCHEME_WEB;
-	differs = strcmp(scheme, "https");
-	if (differs == 0)
-		return STORAGE_SCHEME_WEB;
-
-	/* file. */
-	differs = strcmp(scheme, "file");
-	if (differs == 0)
-		return STORAGE_SCHEME_FILE;
-
-	/* Any other. */
-	return STORAGE_SCHEME_OTHER;
 }
 
 /*

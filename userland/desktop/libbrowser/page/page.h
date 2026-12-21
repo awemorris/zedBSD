@@ -52,6 +52,7 @@ struct browser_instance;
 struct view_video;
 struct net_response;
 struct page_box_slot;
+struct page_transition_cache;
 struct net_url;
 
 /* A request's callback, as the loader calls it (net_request_done). */
@@ -128,7 +129,9 @@ struct page_cache_counts {
  * laid_out_images is compared with to lay the page out again.  instance
  * (the view's, borrowed; NULL until the view gives it, when the thread's
  * default instance is used, page_instance) holds the cookies and the Web
- * Storage areas the page sees.
+ * Storage areas the page sees, but for the sessionStorage areas, which are
+ * session_areas (the view's, borrowed, shared by the pages of its top-level
+ * browsing context; NULL: the instance's).
  *
  * The style sheets (sheets.c): sheets is the table of the page's parsed
  * sheets (<style> texts and fetched sheets, by location);
@@ -184,9 +187,17 @@ struct page_remote_response {
 	/* The origins of the documents that embed the frame, nearest first, each ended by LF ("null" for an opaque one). */
 	const char *ancestor_origins;
 	size_t ancestor_origins_length;
+	/* The response's header lines (one "Name: value" and LF each), which the document's Content-Security-Policies are read from (NULL or empty: none). */
+	const char *headers;
+	size_t headers_length;
+	/* The response's status code (0: none). */
+	int status;
 	/* The target name of the frame (its window.name), UTF-8 (NULL or empty: none). */
 	const char *name;
 	size_t name_length;
+	/* The URL of the document the request was sent from (NULL: none) and the referrer policy it was sent under (a NET_REFERRER_*; 0: none), which document.referrer reads. */
+	const char *referrer;
+	int referrer_policy;
 };
 
 /* How long the listeners of beforeunload of a frame of another agent have, in milliseconds (the page asking waits as long). */
@@ -272,6 +283,8 @@ struct page_modules {
 	struct wb_vector scripts;
 	/* Graph calls under way: this is not released while it is nonzero. */
 	unsigned busy;
+	/* Whether the modules the graph is loading now come from a script that a policy's nonce or its 'strict-dynamic' let in (the modules they import are then let in too). */
+	int loading_trusted;
 };
 
 struct page {
@@ -281,7 +294,19 @@ struct page {
 	struct bind_window *window;
 	/* Borrowed while page_load_html owns the live parser; NULL afterward. */
 	struct html_parser *parser;
+	/* The parser is reading text now (a feed or its end is under way), not waiting between feeds for what it is to read next. */
+	int parse_running;
+	/* The bytes of the document being parsed in pieces (page_load_start), how many of them were fed to the parser, and the encoding they are read in. */
+	struct wb_buffer parse_source;
+	size_t parse_fed;
+	/* The parse was aborted (the window's stop): the rest of the input is thrown away and the end of the parse does not run. */
+	int parse_aborted;
+	int parse_encoding;
 	struct css_engine *css;
+	/* The transitions of the elements' transforms that run, which the engine is told of whenever it is made (kept for as long as the document). */
+	struct css_motions *motions;
+	/* The engine css took the place of, kept until a layout is made of css, for what the styles changed from (NULL for none). */
+	struct css_engine *retired_css;
 	struct text_system text;
 	int text_open;
 	struct layout_tree layout;
@@ -300,12 +325,22 @@ struct page {
 	int gate_verifying;
 	/* How many display lists of this page are being built now (their iframes ask the geometry of the tree that stands; no layout may start then). */
 	int painting;
+	/* Set while the prelude is told the animations and transitions of the layout just made (its boxes are being walked; no layout may start then). */
+	int animations_syncing;
+	/* Set while a layout runs (one asked for meanwhile is not started, and what would run a script waits for page_set_time). */
+	int laying_out;
+	/* Set by a layout that found every sheet and web font in: page_set_time resolves document.fonts.ready. */
+	int fonts_ready_due;
+	/* Set by a layout of a frame's document whose fonts.ready is not resolved: page_set_time looks at the frames' documents. */
+	int frame_fonts_due;
 	/* How many works of this page are lent now (the caller of the outermost lend starts the fetches its works met). */
 	int lending;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
 	int frames_presented;
 	uint64_t frames;
 	char *base;
+	/* The document's origin, fixed when it is loaded (a script changing its URL does not change it); its headers' sandbox without allow-same-origin gives it an opaque one. */
+	struct bind_origin origin;
 	/* The document's base URL page_document_base found (NULL: none yet), the location (base) and the document's base generation it was found for. */
 	char *base_url;
 	char *base_url_location;
@@ -334,6 +369,13 @@ struct page {
 	uint32_t styled_visits;
 	uint32_t laid_out_visits;
 	struct wb_vector images;
+	/* The images by location and CORS mode: open addressing over a power of two slots, at most half used (NULL: none, the table is searched in turn). */
+	struct page_image **images_index;
+	size_t images_index_capacity;
+	/* The inline svg pictures in the table, how many the last sweep kept (page_images_sweep), and the number of the page's layout under way (a picture looked up in it stays). */
+	size_t images_svg_count;
+	size_t images_svg_kept;
+	uint32_t images_epoch;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
 	/* The locations and CORS modes (struct images_deferred, images.c) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
@@ -345,8 +387,11 @@ struct page {
 	/* The count of frames, shared with the page that embeds this one. */
 	struct bind_frame_tally *frame_tally;
 	struct browser_instance *instance;
+	struct wb_vector *session_areas;
 	uint32_t images_generation;
 	uint32_t laid_out_images;
+	/* The document's svg_reference_generation the inline svg elements were last marked at (page_svg_references_mark). */
+	uint32_t svg_reference_seen;
 	struct wb_vector sheets;
 	struct wb_vector link_events;
 	uint32_t sheets_generation;
@@ -374,6 +419,7 @@ struct page {
 	/* The page's own module scripts and their retained URL graph, and those of its in-process frames (struct page_modules *). */
 	struct page_modules modules;
 	struct wb_vector frame_modules;
+	/* The parser-inserted deferred scripts waiting for the parse to end (struct page_deferred *, script.c). */
 	struct wb_vector deferred_scripts;
 	struct wb_vector fetches;
 	/* The parser-blocking scripts the view fetched before the document was parsed (struct page_prefetched *). */
@@ -384,8 +430,14 @@ struct page {
 	struct wb_buffer embedder_urls;
 	/* The origins of the documents of another agent that embed this page's document, nearest first, each ended by LF (empty for a top-level page). */
 	struct wb_buffer embedder_origins;
-	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry). */
+	/* The site for cookies page_cookie_send last gave (a copy of the top-level origin, or "null"). */
+	struct wb_buffer cookie_site;
+	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry *, each allocated on its own). */
 	struct wb_vector frame_cache;
+	/* Non-zero while an entry of frame_cache is held on a stack (page_frames_prune lets none go). */
+	unsigned frame_cache_busy;
+	/* The paint_generation page_frames_prune last let go of the frames no painting since asked for. */
+	uint64_t frames_pruned;
 	/*
 	 * The iframe elements of the page's own document and how deep each is (struct frame_element), found by walking it when
 	 * its generation was frame_elements_generation: kept for as long as the document's generation stays, so that asking
@@ -401,8 +453,6 @@ struct page {
 	unsigned remote_loads;
 	/* The document came with Cache-Control: no-store (the view keeps no copy of it for Back and Forward). */
 	int no_store;
-	/* The document's headers sandbox it without allow-same-origin: its origin is opaque, its requests are of no origin's. */
-	int opaque;
 	/* The page is being closed for good (page_close): its synchronous requests fail at once. */
 	int closing;
 	/* The document's page is showing: set by its pageshow, cleared by its pagehide (HTML's page showing). */
@@ -413,16 +463,30 @@ struct page {
 	int scripts_running;
 	/* How many external scripts are running (document.write is ignored in them once the parse has ended). */
 	int ignore_writes;
+	/* A script-created parser of the document was opened while the window's load was being dispatched. */
+	int stream_in_load;
+	/* The page's own end has run its scripts and gone on to DOMContentLoaded and the window's load. */
+	int end_events;
+	/* How many script-created parses of the document have ended (one that ends in a listener runs the rest of the end). */
+	unsigned stream_ends;
+	/* How many script-created parses of the document have been opened (a deferred script or module that opened one stops the run of the rest). */
+	unsigned stream_opens;
+	/* A script opened the document before the page's own end reached DOMContentLoaded: that end runs no more scripts and fires no events (the end of the script-created parse does). */
+	int end_dropped;
 	struct wb_vector fonts;
 	uint32_t fonts_generation;
 	/* The last number given to a document's web fonts. */
 	uint32_t font_scopes;
 	uint32_t laid_out_fonts;
+	/* A web font was read while a script ran and waits for the page's next turn. */
+	int fonts_held;
 	uint32_t styling;
 	page_console console;
 	void *console_context;
 	const struct bind_authenticator_calls *authenticator;
 	void *authenticator_context;
+	/* Whether the program opens new windows for the page's requests (a request opens in place of the top-level document otherwise). */
+	int window_opener;
 	page_script_time script_time;
 	void *script_time_context;
 	struct dom_document *focus_document;
@@ -499,13 +563,17 @@ struct page {
 	int vt_active;
 	const struct vm_string *vt_types[8];
 	int vt_type_count;
+	/* The plans of the transition events (page.c). */
+	struct page_transition_cache *transition_cache;
 };
 
 /*
  * One input of the pointer for the page: its place in the document and in
  * the viewport (pixels), the DOM's button number, the modifiers held
- * (BIND_MOD_*), the buttons held (the DOM's bit for each), and a wheel's
- * distances in pixels.
+ * (BIND_MOD_*), the buttons held (the DOM's bit for each), a wheel's
+ * distances in pixels, and the count of the clicks in a row of a button's
+ * press and release (1 for a single click, 2 for a double click; the
+ * detail of mousedown, mouseup, click, auxclick and dblclick).
  */
 struct page_pointer {
 	int x;
@@ -517,6 +585,7 @@ struct page_pointer {
 	unsigned modifiers;
 	double delta_x;
 	double delta_y;
+	int clicks;
 };
 
 /* What a pointer did, for page_pointer_mouse. */
@@ -568,6 +637,9 @@ enum page_frame_verdict {
 int page_frame_policy_check(const char *headers, size_t headers_length, const char *url, size_t url_length, const char *ancestors, size_t ancestors_length, int *verdict, struct wb_buffer *message);
 /* The sandboxing flags the Content-Security-Policy headers of a document's response set (frame-policy.c). */
 unsigned page_policy_sandbox(const char *headers, size_t headers_length);
+int page_origin_sandboxed(const struct page *page);
+/* Gives a window the Content-Security-Policies a response's headers carry (frame-policy.c). */
+int page_policy_install(struct bind_window *window, int status, const char *headers, size_t headers_length, const char *self);
 /* Puts the page's document in the sandbox its headers set, before its first script runs (page.c). */
 void page_sandbox_add(struct page *page, unsigned flags);
 
@@ -575,6 +647,11 @@ void page_sandbox_add(struct page *page, unsigned flags);
 void page_frames_init(struct page *page);
 void page_frames_release(struct page *page);
 int page_frames_checkpoint(struct page *page);
+int page_frames_fonts_settle(struct page *page);
+void page_frames_fonts_unpainted(struct page *page, struct dom_document *document, const struct layout_tree *tree);
+struct page_image_marks;
+void page_frames_mark_images(struct page *page, struct page_image_marks *marks);
+void page_frames_prune(struct page *page);
 int page_frames_inserted(struct page *page, struct dom_node *node);
 void page_frames_size(struct page *page);
 void page_set_frame_tally(struct page *page, struct bind_frame_tally *tally);
@@ -586,7 +663,7 @@ int page_frames_resume(struct page *page);
 uint64_t page_frame_remote(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 void page_remote_loading(struct page *page, struct dom_element *element);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
-int page_remote_navigate(struct page *page, struct dom_element *element, const char *url);
+int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *url);
 int page_before_unload(struct page *page);
 
 /* Dynamic scripts (script.c). */
@@ -600,6 +677,10 @@ int page_module_enqueue(struct page *page, struct bind_window *window, struct do
 int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url);
 int page_module_run(struct page *page, struct bind_window *window, const char *url, struct dom_element *element);
 int page_modules_run(struct page *page, struct bind_window *window);
+/* Runs the page's own parser-inserted modules among the first end of its list that have not run (module.c). */
+int page_modules_run_before(struct page *page, size_t end);
+/* Drops the page's own parser-inserted modules that have not run (module.c). */
+void page_modules_drop(struct page *page);
 void page_modules_prune(struct page *page);
 int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);
@@ -612,8 +693,12 @@ int page_script_classic(const struct dom_element *script);
 int page_script_decode_text(const struct dom_element *element, const char *mime, size_t mime_length,
     const unsigned char *bytes, size_t length, struct wb_units *out);
 int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
-int page_import_module(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
+int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
 int page_deferred_run(struct page *page);
+/* Drops the deferred scripts still waiting, with their roots (script.c). */
+void page_deferred_release(struct page *page);
+int page_parse_abort(struct page *page);
+void page_scripts_abort(struct page *page);
 /* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether one has yet to run (script.c). */
 int page_scripts_run_ready(struct page *page);
 int page_scripts_pending(const struct page *page);
@@ -622,7 +707,7 @@ int page_sheets_fire_links(struct page *page);
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
-int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds);
+int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies);
 int page_add_prefetched(struct page *page, const char *location, const char *final_url, int error, int response_status, const char *mime, const char *headers, size_t headers_length, const unsigned char *bytes, size_t length);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 
@@ -636,6 +721,8 @@ int page_sheets_came(void *context, const struct wb_vector *numbers);
 void page_sheets_fetch_deferred(struct page *page);
 int page_sheets_frame_start(struct page *page, struct dom_document *document);
 int page_sheets_frame_pending(struct page *page, struct dom_document *document);
+int page_images_frame_start(struct page *page, struct dom_document *document);
+int page_images_frame_pending(const struct page *page, const struct dom_document *document);
 int page_sheets_frame_fire(struct page *page, struct bind_window *window);
 int page_sheets_pending(const struct page *page);
 int page_sheets_blocking(const struct page *page);
@@ -649,6 +736,10 @@ int page_fonts_add_frame(struct page *page, struct dom_document *document, const
 int page_fonts_install(struct page *page);
 void page_fonts_fetch_wanted(struct page *page);
 int page_fonts_pending(const struct page *page);
+void page_fonts_release_held(struct page *page);
+int page_fonts_family_same(const void *left, const void *right);
+int page_fonts_load(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
+int page_fonts_pending_scope(const struct page *page, uint32_t scope);
 void page_fonts_release(struct page *page);
 
 /* Scripts, events and time (script.c). */
@@ -708,7 +799,6 @@ int page_paint_focus(struct page *page);
 int page_is_editing(struct page *page);
 int page_edit_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_activate_control(struct page *page, struct dom_element *element, int implicit, struct wb_buffer *href, int *found, int *handled);
-int page_submit_form(struct page *page, struct dom_element *form, struct dom_element *submitter, struct wb_buffer *href, int *found);
 int page_place_caret(struct page *page, int x, int y);
 int page_caret_to_end(struct page *page);
 int page_paint_caret(struct page *page);
@@ -740,6 +830,7 @@ int page_resolve_href(struct page *page, const char *href, struct wb_buffer *out
 int page_resolve_href_url(struct page *page, const char *href, struct wb_buffer *out);
 int page_url_blank(const char *text);
 int page_may_open(const char *base, const char *href);
+int page_data_target(const char *base, const char *href);
 int page_resolve_document(const char *base, const char *href, struct wb_buffer *out);
 int page_record_visited(struct page *page, const struct wb_buffer *url);
 void page_images_init(struct page *page);
@@ -750,16 +841,33 @@ struct net_loader_client *page_client(const struct page *page);
 void page_set_instance(struct page *page, struct browser_instance *instance);
 struct browser_instance *page_instance(struct page *page);
 struct net_cookie_jar *page_cookies(struct page *page);
+int page_note_location(struct page *page, const char *location);
 int page_load_bytes(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length);
 int page_load_begin(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *finish);
 int page_load_finish(struct page *page);
+int page_load_start(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *pieces);
+int page_load_feed(struct page *page, size_t end);
+int page_load_end(struct page *page);
+void page_load_abort(struct page *page);
 int page_net_create(struct net_cookie_jar *jar, struct net_cache *cache, void (*notify)(void *context), void *context, struct net_loader **loader);
 void page_net_destroy(struct net_loader *loader);
 size_t page_net_pending(const struct net_loader *loader);
 void page_net_wait(struct net_loader *loader, int timeout);
 void page_net_process(struct net_loader *loader);
 int page_net_is_remote(const char *location);
-int page_net_fetch(struct net_loader *loader, const char *location, int kind, page_request_done done, void *context, struct net_request **request);
+int page_net_fetch(struct net_loader *loader, const char *location, int kind, const char *referrer, int policy, const struct net_send *cookies, page_request_done done, void *context, struct net_request **request);
+int page_net_fetch_send(struct net_loader *loader, const char *location, int kind, const struct net_send *send, page_request_done done, void *context, struct net_request **request);
+void page_cookie_send(struct page *page, const char *initiator, struct net_send *send);
+void page_window_cookie_send(struct page *page, struct bind_window *window, struct net_send *send);
+const char *page_cookie_initiator(struct page *page);
+const char *page_cookie_site_of(struct wb_buffer *out, const char *own, const char *lines, size_t length);
+int page_cookie_context(struct page *page, struct bind_window *window, const struct net_url *url);
+/* The origins of the documents of a window and of those that embed it, nearest first, each ended by LF (frame-load.c). */
+int page_window_ancestor_origins(struct page *page, struct bind_window *window, struct wb_buffer *out);
+int page_referrer_send(struct page *page, struct bind_window *window, struct wb_buffer *text, struct net_send *send);
+int page_set_referrer(struct page *page, const char *referrer, int policy, const char *url);
+int page_document_set_referrer(struct page *page, struct dom_document *document, const char *referrer, int policy, const char *url);
+int page_referrer_text(struct page *page, struct wb_buffer *text);
 void page_net_cancel(struct net_request *request);
 int page_net_result(const struct net_request *request, const unsigned char **bytes, size_t *length, const char **url);
 const char *page_net_reason(const struct net_request *request);
@@ -806,6 +914,7 @@ struct dom_document *page_frame_document(struct page *page, const struct dom_ele
 int page_frame_tree(struct page *page, const struct dom_document *document, struct layout_tree **tree, layout_unit *left, layout_unit *top);
 int page_box_content_origin(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, layout_unit *x, layout_unit *y);
 int page_frame_view_transition(void *context, struct dom_element *element, int step);
+void page_frame_removed(void *context, struct dom_element *element);
 double page_frame_view_transition_duration(void *context, struct dom_element *element);
 double page_transition_longest(const struct layout_box *box, int depth);
 int page_frame_capture(void *context, struct dom_element *element);
@@ -821,6 +930,8 @@ int page_view_transition(void *context, int step);
 int page_vt_pseudo_style(void *context, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 double page_view_transition_duration(void *context);
 void page_view_transition_time(void *context, double milliseconds);
+/* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
+int page_animation_tick(void *context);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 int page_view_transition_names(void *context, struct wb_units *units);
 void page_view_transition_style(void *context, int pseudo, const struct vm_string *name, const char *text);
@@ -860,10 +971,19 @@ struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, doub
 int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);
 
-/* Web Storage (storage.c): the window's calls, and the release of an instance's areas. */
+/* Web Storage (storage.c): the window's calls, the release of an instance's or a view's areas, and the view's sessionStorage areas a page uses. */
 const struct bind_storage_calls *page_storage_calls(void);
 void page_storage_release(struct wb_vector *areas);
+/* Copies the session areas of a view into another's (the origin's only, or all when origin is NULL), under the instance's storage lock. */
+int page_storage_copy_session(struct browser_instance *instance, const struct wb_vector *from, const char *origin, struct wb_vector *to);
+void page_set_session_areas(struct page *page, struct wb_vector *areas);
 void page_set_console(struct page *page, page_console console, void *context);
+
+/* Says whether the program opens new windows for the page's requests (page.c). */
+void page_set_window_opener(struct page *page, int opens);
+
+/* Gives the page's window its name (window.name), for a window the program opened for a page's request (page.c). */
+int page_set_window_name(struct page *page, const char *name);
 
 /* The program's authenticators for WebAuthn (NULL: the page has none), and the window calls that reach them (script.c). */
 void page_set_authenticator(struct page *page, const struct bind_authenticator_calls *calls, void *context);
@@ -879,17 +999,33 @@ struct page_svg_paint {
 	uint32_t stroke;
 	int fill_kind;
 	int stroke_kind;
-	/* The engine and the svg element's own style: the HTML inside a <foreignObject> is styled by them (both NULL for none). */
+	/* The engine and the svg element's own style: the SVG elements inside and the HTML inside a <foreignObject> are styled by them (both NULL for none). */
 	struct css_engine *css;
 	const struct css_style *style;
+	/* The font the svg's text inherits (its size, weight, whether it is monospace; 0 for the defaults) and the fonts it is drawn with (NULL: text is not drawn). */
+	float font_size;
+	int font_weight;
+	int monospace;
+	struct text_system *text;
 };
 uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
+uint64_t page_svg_markup_digest(const struct dom_element *svg);
+int page_svg_has_references(const struct dom_element *svg);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
+const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y);
+struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
+struct dom_node *page_hit_target(struct page *page, int x, int y);
+struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
-const struct img_bitmap *page_image_variant(void *context, const struct img_bitmap *image, int width, int height);
+const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
 const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);
 void page_images_release(struct page *page);
+void page_images_sweep(struct page *page);
+void page_image_marks_tree(struct page_image_marks *marks, const struct layout_tree *tree);
+void page_image_marks_list(struct page_image_marks *marks, const struct paint_list *list);
 int page_image_host(void *context, struct dom_element *element, int restart, struct bind_image *state);
+int page_images_inserted(struct page *page, struct dom_node *node);
+int page_image_parsed(void *context, struct dom_element *element);
 void page_canvas_changed(void *context, struct dom_element *element, int resized);
 const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *element, unsigned *flags);
 struct text_system *page_text_system(void *context);
@@ -910,6 +1046,15 @@ int page_origin_text(const struct page *page, struct wb_buffer *origin);
 int page_cors_allows(const struct page *page, const char *headers, size_t length, int credentials);
 int page_cors_allows_origin(const char *origin, const char *headers, size_t length, int credentials);
 int page_origin_owns(const char *origin, const char *url);
+/*
+ * The CORS mode an element's crossorigin attribute asks for (images.c): none
+ * (no attribute: no-cors, with cookies), anonymous (any other value: cookies
+ * only to the asking origin) or use-credentials (in any case: cookies go).
+ */
+#define PAGE_CORS_NONE		0
+#define PAGE_CORS_ANONYMOUS	1
+#define PAGE_CORS_CREDENTIALS	2
+int page_cors_mode(const struct dom_element *element);
 int page_media_timeout(const struct page *page);
 void page_media_process(struct page *page);
 int page_media_play(struct page *page, const struct dom_element *element, int play);
@@ -928,6 +1073,7 @@ int page_fetch(struct net_cookie_jar *jar, const char *base, const char *href, s
 /* Fresh response storage receives owned metadata/body, or an empty response on failure. */
 int page_fetch_response(struct net_cookie_jar *jar, const char *base, const char *href, struct net_response *response);
 int page_fetch_now(struct page *page, const char *href, int kind, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
+int page_window_fetch_now(struct page *page, struct bind_window *window, const char *href, int kind, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
 int page_fetch_response_now(struct page *page, const char *location, int kind, struct net_response *response);
 /* The same with a method, headers and body (send; NULL is a plain GET), for a synchronous XMLHttpRequest. */
 int page_send_response_now(struct page *page, const char *location, int kind, const struct net_send *send, struct net_response *response);

@@ -16,6 +16,9 @@
 #include <string.h>
 
 static int frame_document_base(struct dom_document *document, struct wb_buffer *out);
+static int frame_referrer_walk(const struct bind_window *window, struct wb_buffer *out, int *policy);
+static int frame_attribute_policy(const struct dom_element *element, const char *name, int form, struct wb_buffer *text);
+static int frame_document_origin(struct bind_window *parent, unsigned sandbox, struct dom_document *document, const struct bind_origin *initiator, int blocked, struct bind_origin *origin);
 
 /*
  * Copies the actual Document URL or its inherited blank fallback base (the base URL its parent had when it was made).
@@ -54,6 +57,188 @@ bind_document_url(
 
 	/* Succeeded: the caller owns the actual URL text. */
 	return 0;
+}
+
+/*
+ * Writes into out the URL of the document a request made by window is sent
+ * from: the window's document, or for an about:srcdoc one the document its
+ * frame is in.  Nothing is written when the window has no document of a
+ * known origin (NULL, opaque, or its frame's parent gone).
+ */
+int
+bind_window_referrer_url(
+	const struct bind_window *window,
+	struct wb_buffer *out)
+{
+	return frame_referrer_walk(window, out, NULL);
+}
+
+/*
+ * Gives the referrer policy of the requests window makes (a NET_REFERRER_*;
+ * 0: none given): its document's, or for an about:srcdoc one that gives
+ * none, that of the document its frame is in.
+ */
+int
+bind_window_referrer_policy(
+	const struct bind_window *window)
+{
+	struct wb_buffer scratch;
+	int policy;
+
+	policy = 0;
+	wb_buffer_init(&scratch);
+	(void)frame_referrer_walk(window, &scratch, &policy);
+	wb_buffer_release(&scratch);
+	return policy;
+}
+
+/*
+ * Walks from window to the document its requests are sent from (an
+ * about:srcdoc one's goes to the document its frame is in), writing that
+ * document's URL into out; *policy (NULL: not wanted) is the first referrer
+ * policy given on the way.
+ */
+static int
+frame_referrer_walk(
+	const struct bind_window *window,
+	struct wb_buffer *out,
+	int *policy)
+{
+	const struct bind_window *current;
+	int error;
+
+	current = window;
+	if (current == NULL || current->opaque)
+		return 0;
+	for (;;) {
+		if (policy != NULL && *policy == 0)
+			*policy = bind_document_referrer_policy(current->document);
+		wb_buffer_clear(out);
+		error = bind_document_url(current->document, 0, out);
+		if (error != 0 || !current->owned || current->frame == NULL || strncmp(wb_buffer_string(out), "about:srcdoc", 12U) != 0)
+			break;
+		current = current->frame->node.document->view;
+		if (current == NULL || current->detached || current->opaque) {
+			wb_buffer_clear(out);
+			break;
+		}
+	}
+	return error;
+}
+
+/*
+ * Gives a document's referrer policy (a NET_REFERRER_*; 0: none given):
+ * the last valid <meta name=referrer> of its tree once one was met (one
+ * that leaves takes nothing back), otherwise what its response's
+ * Referrer-Policy header set.  The meta elements are read again only after
+ * one of them changed.
+ */
+int
+bind_document_referrer_policy(
+	struct dom_document *document)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct wb_buffer text;
+	int policy;
+
+	/* Nothing changed among the meta elements since they were read. */
+	if (document == NULL)
+		return 0;
+	if (document->meta_scanned == document->meta_generation)
+		return document->referrer_policy;
+	document->meta_scanned = document->meta_generation;
+
+	/* Each HTML meta named referrer in tree order; the last valid content wins. */
+	wb_buffer_init(&text);
+	for (walk = bind_following(&document->node, &document->node); walk != NULL; walk = bind_following(walk, &document->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_META)
+			continue;
+		if (frame_attribute_policy(element, "name", -1, &text) != 1)
+			continue;
+		policy = frame_attribute_policy(element, "content", NET_REFERRER_PARSE_META, &text);
+		if (policy > 0)
+			document->referrer_policy = policy;
+	}
+	wb_buffer_release(&text);
+	return document->referrer_policy;
+}
+
+/* Sets the referrer policy the document of window got from its response's headers (a NET_REFERRER_*). */
+void
+bind_window_set_referrer_policy(
+	struct bind_window *window,
+	int policy)
+{
+	if (window != NULL && window->document != NULL)
+		window->document->referrer_policy = policy;
+}
+
+/* Sets the HTTP status code of the response the document of window came from (0: not from an HTTP response). */
+void
+bind_window_set_response_status(
+	struct bind_window *window,
+	int status)
+{
+	if (window != NULL)
+		window->response_status = status;
+}
+
+/*
+ * Gives the referrer policy an element's referrerpolicy attribute names (a
+ * NET_REFERRER_*; 0: none, or not a known one, which leaves the
+ * document's).
+ */
+int
+bind_element_referrer_policy(
+	const struct dom_element *element)
+{
+	struct wb_buffer text;
+	int policy;
+
+	wb_buffer_init(&text);
+	policy = frame_attribute_policy(element, "referrerpolicy", NET_REFERRER_PARSE_TOKEN, &text);
+	wb_buffer_release(&text);
+	return policy < 0 ? 0 : policy;
+}
+
+/*
+ * Reads an attribute of an element as a referrer policy in a form
+ * (NET_REFERRER_PARSE_*): the NET_REFERRER_* it names, 0 for none, or -1
+ * when the element has no such attribute.  With form -1 it tells instead
+ * whether the value is "referrer" (ASCII case ignored), 1 or 0.  text is
+ * scratch.
+ */
+static int
+frame_attribute_policy(
+	const struct dom_element *element,
+	const char *name,
+	int form,
+	struct wb_buffer *text)
+{
+	const struct vm_string *value;
+	const char *at;
+	size_t index;
+
+	value = dom_attribute_ascii(element, name);
+	if (value == NULL)
+		return -1;
+	wb_buffer_clear(text);
+	if (vm_string_to_utf8(value, text) != 0)
+		return 0;
+	if (form >= 0)
+		return net_referrer_policy_parse(wb_buffer_string(text), text->length, form);
+	at = wb_buffer_string(text);
+	if (text->length != 8U)
+		return 0;
+	for (index = 0; index < 8U; index++) {
+		if ((at[index] | 0x20) != "referrer"[index])
+			return 0;
+	}
+	return 1;
 }
 
 /*
@@ -185,12 +370,18 @@ bind_frame_retire(
 
 /*
  * Installs a complete actual child context before retiring its previous owner.
+ * The document's origin is decided first, from what it is made from, the
+ * window that navigated the frame to a blank document (initiator, if any) and
+ * whether it stands for a refused response (blocked), so its script never
+ * runs under another origin.
  */
 int
 bind_frame_install(
 	struct bind_window *parent,
 	struct dom_element *element,
 	struct dom_document *document,
+	const struct bind_origin *initiator,
+	int blocked,
 	struct bind_window **window)
 {
 	struct vm_cell *roots[4];
@@ -200,6 +391,7 @@ bind_frame_install(
 	struct bind_window *made;
 	struct bind_window *retired;
 	struct bind_host host;
+	struct bind_origin origin;
 	struct wb_buffer base;
 	unsigned index;
 	unsigned registered;
@@ -235,6 +427,10 @@ bind_frame_install(
 	if (error == 0 && parent->context_depth >= 64U)
 		error = EOVERFLOW;
 
+	/* The document's origin is decided once, now, from what it is made from; its URL changing later does not change it. */
+	if (error == 0)
+		error = frame_document_origin(parent, bind_frame_sandbox_flags(element) | parent->sandbox, document, initiator, blocked, &origin);
+
 	/* Create a separately collectible realm under the same tab heap and agent. */
 	realm = NULL;
 	made = NULL;
@@ -263,6 +459,7 @@ bind_frame_install(
 		host.intersections = parent->host.intersections;
 		host.frames_note = parent->host.frames_note;
 		host.node_rects = parent->host.node_rects;
+		host.fonts_load = parent->host.fonts_load;
 		host.user_agent = parent->host.user_agent;
 		host.checkpoint = parent->host.checkpoint;
 		host.node_inserted = parent->host.node_inserted;
@@ -271,9 +468,11 @@ bind_frame_install(
 		host.child_scroll_to = parent->host.child_scroll_to;
 		host.pointer_capture = parent->host.pointer_capture;
 		host.frame_count = parent->host.frame_count;
+		host.frame_removed = parent->host.frame_removed;
 		host.frame = element;
 		host.frame_tally = parent->host.frame_tally;
 		host.authenticator = parent->host.authenticator;
+		host.window_opener = parent->host.window_opener;
 		host.import_module = parent->host.import_module;
 		host.link_sheet = parent->host.link_sheet;
 		host.link_sheet_state = parent->host.link_sheet_state;
@@ -283,6 +482,10 @@ bind_frame_install(
 		/* A canvas measures and draws its text with the page's fonts, and the page that lays the frame out shows its changes. */
 		host.text_system = parent->host.text_system;
 		host.canvas_changed = parent->host.canvas_changed;
+
+		/* Its images are loaded, and drawn on its canvases, by the page that shows it. */
+		host.image = parent->host.image;
+		host.element_bitmap = parent->host.element_bitmap;
 
 		/* The page that keeps the parent's focus keeps the frame's too (the focus can go into its document). */
 		host.focused = parent->host.focused;
@@ -298,6 +501,9 @@ bind_frame_install(
 		host.cookie_get = parent->host.cookie_get;
 		host.cookie_set = parent->host.cookie_set;
 
+		/* Its Web Storage is the page's too, the areas of its document's origin. */
+		host.storage = parent->host.storage;
+
 		/* Where frames have threads of their own, its frames get threads too. */
 		if (parent->host.frame_attach != NULL) {
 			host.frame_attach = parent->host.frame_attach;
@@ -307,6 +513,9 @@ bind_frame_install(
 		/* Its frames of other agents are reached as the parent's are. */
 		host.remote = parent->host.remote;
 		host.remote_context = parent->host.remote_context;
+
+		/* Its origin is the window's before any script of it runs. */
+		host.origin = &origin;
 
 		/* Construct the independently retained owner with this complete abstract host adapter. */
 		error = bind_window_create(realm, document, &host, &made);
@@ -320,6 +529,10 @@ bind_frame_install(
 			if (made->base_url == NULL)
 				error = ENOMEM;
 		}
+
+		/* Such a document is under the policies its parent is under. */
+		if (error == 0)
+			error = bind_csp_inherit(made, parent);
 	}
 
 	/* Publish only after all fallible ownership initialization has succeeded. */
@@ -374,6 +587,64 @@ bind_frame_install(
 
 	/* Succeeded: the element owns a complete collectible child context. */
 	return 0;
+}
+
+/*
+ * Makes the origin of a frame's document made from a resource: an opaque one for a sandbox without allow-same-origin
+ * or for a refused response, the origin of the window that navigated the frame to an about:blank document, the
+ * parent's own for an initial about:blank or an about:srcdoc document, and the one its URL names for any other.
+ */
+static int
+frame_document_origin(
+	struct bind_window *parent,
+	unsigned sandbox,
+	struct dom_document *document,
+	const struct bind_origin *initiator,
+	int blocked,
+	struct bind_origin *origin)
+{
+	struct wb_buffer text;
+	struct net_url url;
+	int error;
+
+	/* A sandbox without allow-same-origin gives an origin no one shares. */
+	if ((sandbox & BIND_SANDBOX_ORIGIN) != 0 || blocked) {
+		bind_origin_opaque(origin);
+		return 0;
+	}
+
+	/* A blank document a window navigated the frame to has that window's origin. */
+	if (initiator != NULL) {
+		*origin = *initiator;
+		return 0;
+	}
+
+	/* A document made of nothing, or of a string, or an about:blank one, has its parent's origin. */
+	if (document->resource_url == NULL || vm_string_equal_ascii(document->resource_url, "about:srcdoc")) {
+		*origin = *bind_window_origin(parent);
+		return 0;
+	}
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	error = vm_string_to_utf8(document->resource_url, &text);
+	if (error == 0 && strncmp(wb_buffer_string(&text), "about:blank", 11U) == 0) {
+		wb_buffer_release(&text);
+		*origin = *bind_window_origin(parent);
+		return 0;
+	}
+
+	/* The origin its URL names; a URL that does not parse gives one of its own. */
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &url);
+	if (error == 0) {
+		error = bind_origin_of_url(&url, origin);
+	} else if (error != ENOMEM) {
+		bind_origin_opaque(origin);
+		error = 0;
+	}
+	net_url_release(&url);
+	wb_buffer_release(&text);
+	return error;
 }
 
 /*

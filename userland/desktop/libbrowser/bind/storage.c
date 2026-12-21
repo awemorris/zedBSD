@@ -11,7 +11,7 @@
  *
  * Each window has one Storage object per area, made when a script first
  * asks for it; its methods ask the host, which keeps the items of the
- * page's origin (page/storage.c).  The engine has no exotic objects, so
+ * document's origin (page/storage.c).  The engine has no exotic objects, so
  * the items are reached through the methods only: a property of the
  * object (localStorage.name) is an ordinary property, not an item.
  */
@@ -19,10 +19,13 @@
 #include "bind/internal.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
+static int storage_refuse(struct vm_realm *realm, struct bind_window *window, const char *name);
 static int storage_object(struct bind_window *window, int area, vm_value *result);
 static int storage_area_of(struct vm_realm *realm, vm_value this_value, int *area);
+static int storage_where(struct vm_realm *realm, struct bind_window *window, const struct bind_origin **origin, int *usable);
 static int storage_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int storage_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int storage_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -81,7 +84,11 @@ bind_local_storage(
 	/* The window's object for the area; a document of an opaque origin has no storage. */
 	window = bind_window_of(realm);
 	if (window->opaque)
-		return bind_throw_dom(realm, "SecurityError", "Failed to read the 'localStorage' property from 'Window': The document is sandboxed and lacks the 'allow-same-origin' flag.");
+		return storage_refuse(realm, window, "localStorage");
+	if (window->detached) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
 	status = storage_object(window, BIND_STORAGE_LOCAL, result);
 	if (status != 0)
 		return status;
@@ -111,13 +118,52 @@ bind_session_storage(
 	/* The window's object for the area; a document of an opaque origin has no storage. */
 	window = bind_window_of(realm);
 	if (window->opaque)
-		return bind_throw_dom(realm, "SecurityError", "Failed to read the 'sessionStorage' property from 'Window': The document is sandboxed and lacks the 'allow-same-origin' flag.");
+		return storage_refuse(realm, window, "sessionStorage");
+	if (window->detached) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
 	status = storage_object(window, BIND_STORAGE_SESSION, result);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the object. */
 	return 0;
+}
+
+/*
+ * Throws the SecurityError a window of an opaque origin gets for asking for its storage, which it has none of.  name
+ * is the attribute ("localStorage" or "sessionStorage").  The reason is chosen as for the document's cookie: its
+ * sandbox, its data: URL, or another opaque origin.
+ */
+static int
+storage_refuse(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	const char *name)
+{
+	struct wb_buffer url;
+	const char *reason;
+	char message[256];
+	int status;
+
+	/* Why it has none. */
+	reason = "Access is denied for this document.";
+	if ((window->sandbox & BIND_SANDBOX_ORIGIN) != 0) {
+		reason = "The document is sandboxed and lacks the 'allow-same-origin' flag.";
+	} else if (window->document != NULL) {
+		wb_buffer_init(&url);
+		status = bind_document_url(window->document, 0, &url);
+		if (status == 0 && strncmp(wb_buffer_string(&url), "data:", 5U) == 0)
+			reason = "Storage is disabled inside 'data:' URLs.";
+		wb_buffer_release(&url);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the error is thrown. */
+	snprintf(message, sizeof(message), "Failed to read the '%s' property from 'Window': %s", name, reason);
+	return bind_throw_dom(realm, "SecurityError", message);
 }
 
 /* Finds the window's Storage object of an area, made the first time. */
@@ -186,6 +232,31 @@ storage_area_of(
 	return 0;
 }
 
+/*
+ * Finds the origin whose areas the window's storage is; *usable is 0 when the host keeps none (it has no storage).  A
+ * window that left its frame, or whose origin is opaque, has no area: a SecurityError is thrown.
+ */
+static int
+storage_where(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	const struct bind_origin **origin,
+	int *usable)
+{
+	/* A host without storage keeps none. */
+	*usable = 0;
+	*origin = NULL;
+	if (window->host.storage == NULL)
+		return 0;
+
+	/* The origin of the window's document. */
+	if (window->detached || bind_window_origin(window)->kind == BIND_ORIGIN_OPAQUE)
+		return bind_throw_dom(realm, "SecurityError", "Access is denied for this document.");
+	*origin = bind_window_origin(window);
+	*usable = 1;
+	return 0;
+}
+
 /* Reads a value as a string's UTF-16 units. */
 static int
 storage_units(
@@ -218,7 +289,9 @@ storage_length(
 	vm_value *result)
 {
 	struct bind_window *window;
+	const struct bind_origin *origin;
 	size_t items;
+	int usable;
 	int area;
 	int status;
 
@@ -233,11 +306,11 @@ storage_length(
 
 	/* The host's count; a host without storage has none. */
 	items = 0;
-	if (window->host.storage != NULL) {
-		status = window->host.storage->length(window->host.context, area, &items);
-		if (status != 0)
-			return status;
-	}
+	status = storage_where(realm, window, &origin, &usable);
+	if (status == 0 && usable)
+		status = window->host.storage->length(window->host.context, origin, area, &items);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the count. */
 	*result = vm_value_number((double)items);
@@ -254,8 +327,10 @@ storage_key(
 	vm_value *result)
 {
 	struct bind_window *window;
+	const struct bind_origin *origin;
 	struct wb_units key;
 	uint32_t index;
+	int usable;
 	int found;
 	int area;
 	int status;
@@ -272,8 +347,9 @@ storage_key(
 	/* The host's key; a host without storage has none. */
 	found = 0;
 	wb_units_init(&key);
-	if (window->host.storage != NULL)
-		status = window->host.storage->key(window->host.context, area, index, &key, &found);
+	status = storage_where(realm, window, &origin, &usable);
+	if (status == 0 && usable)
+		status = window->host.storage->key(window->host.context, origin, area, index, &key, &found);
 	if (status != 0) {
 		wb_units_release(&key);
 		return status;
@@ -304,8 +380,10 @@ storage_get_item(
 	vm_value *result)
 {
 	struct bind_window *window;
+	const struct bind_origin *origin;
 	struct wb_units key;
 	struct wb_units value;
+	int usable;
 	int found;
 	int area;
 	int status;
@@ -325,8 +403,9 @@ storage_get_item(
 	/* The host's value; a host without storage has none. */
 	found = 0;
 	wb_units_init(&value);
-	if (window->host.storage != NULL)
-		status = window->host.storage->get(window->host.context, area, key.data, key.length, &value, &found);
+	status = storage_where(realm, window, &origin, &usable);
+	if (status == 0 && usable)
+		status = window->host.storage->get(window->host.context, origin, area, key.data, key.length, &value, &found);
 	wb_units_release(&key);
 	if (status != 0) {
 		wb_units_release(&value);
@@ -361,8 +440,10 @@ storage_set_item(
 	vm_value *result)
 {
 	struct bind_window *window;
+	const struct bind_origin *origin;
 	struct wb_units key;
 	struct wb_units value;
+	int usable;
 	int area;
 	int status;
 
@@ -384,8 +465,9 @@ storage_set_item(
 	}
 
 	/* The host keeps it; a host without storage drops it. */
-	if (window->host.storage != NULL)
-		status = window->host.storage->set(window->host.context, area, key.data, key.length, value.data, value.length);
+	status = storage_where(realm, window, &origin, &usable);
+	if (status == 0 && usable)
+		status = window->host.storage->set(window->host.context, origin, area, key.data, key.length, value.data, value.length);
 	wb_units_release(&key);
 	wb_units_release(&value);
 
@@ -413,7 +495,9 @@ storage_remove_item(
 	vm_value *result)
 {
 	struct bind_window *window;
+	const struct bind_origin *origin;
 	struct wb_units key;
+	int usable;
 	int area;
 	int status;
 
@@ -431,8 +515,9 @@ storage_remove_item(
 	}
 
 	/* The host forgets it. */
-	if (window->host.storage != NULL)
-		status = window->host.storage->remove(window->host.context, area, key.data, key.length);
+	status = storage_where(realm, window, &origin, &usable);
+	if (status == 0 && usable)
+		status = window->host.storage->remove(window->host.context, origin, area, key.data, key.length);
 	wb_units_release(&key);
 	if (status != 0)
 		return status;
@@ -451,6 +536,8 @@ storage_clear(
 	vm_value *result)
 {
 	struct bind_window *window;
+	const struct bind_origin *origin;
+	int usable;
 	int area;
 	int status;
 
@@ -465,11 +552,11 @@ storage_clear(
 		return status;
 
 	/* The host empties it. */
-	if (window->host.storage != NULL) {
-		status = window->host.storage->clear(window->host.context, area);
-		if (status != 0)
-			return status;
-	}
+	status = storage_where(realm, window, &origin, &usable);
+	if (status == 0 && usable)
+		status = window->host.storage->clear(window->host.context, origin, area);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the area is empty. */
 	return 0;

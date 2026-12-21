@@ -18,9 +18,10 @@
  * the resource, every export, every import and every mapping have let it
  * go, the mappings only after their unmaps passed.
  *
- * An import for the display (GPU_IMPORT_SCANOUT) is refused with ENOTSUP:
- * the device does not drive a display yet, and the caller copies its
- * frames instead.
+ * An import for the display (GPU_IMPORT_SCANOUT) is the same import: the
+ * display scans the memory where it is when it presents the blob.  It is
+ * refused with ENOTSUP only when the device has no display or the display
+ * cannot reach the memory, and the caller copies its frames instead.
  */
 
 #include <stddef.h>
@@ -35,6 +36,7 @@
 #include <uapi/gpu.h>
 #include <uapi/gpu-scanout.h>
 
+#include "display-scan.h"
 #include "ghci.h"
 
 /*
@@ -157,9 +159,11 @@ share_import(
 	if (share->device != device)
 		return EINVAL;
 
-	/* No display scans it; the caller copies instead. */
-	if ((flags & GPU_IMPORT_SCANOUT) != 0U)
-		return ENOTSUP;
+	/* A display scans only memory it reaches; otherwise the caller copies instead. */
+	if ((flags & GPU_IMPORT_SCANOUT) != 0U) {
+		if (!device->display.present || !ghci_scan_reachable(device, share->allocation))
+			return ENOTSUP;
+	}
 
 	/* The blob of the session. */
 	mutex_lock(&device->lock);

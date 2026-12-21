@@ -19,7 +19,22 @@
  * as the jar.  A cookie whose expiry has passed is removed when it is set,
  * when a request or a script would see it, and when the jar is opened.
  * A script (document.cookie) neither sees nor sets an HttpOnly cookie.
- * The SameSite attribute is not read yet.
+ * SameSite (Strict, Lax or None; anything else, or none, is Lax by
+ * default) decides which requests carry a cookie and which responses may
+ * set it, by how the request stands to the site of its cookies
+ * (net_cookie_context): a cross-site request carries only the None ones
+ * and sets nothing else; a top-level navigation from another site carries
+ * all but the Strict ones (with an unsafe method, only the None ones and
+ * those without SameSite set in the last two minutes) and may set any.
+ * A None cookie must be Secure.
+ * A Domain that is a public suffix makes a host-only cookie when it is
+ * the host itself, and no cookie otherwise.  Only a secure URL (https,
+ * wss, or a loopback host: localhost, a name under it, 127.0.0.0/8,
+ * [::1]) sets or gets a Secure cookie, and an insecure one may not set a
+ * cookie over a Secure one of its name.  A name starting with __Secure-
+ * (in any case) needs Secure; one starting with __Host- also needs no
+ * Domain and a Path of "/"; a cookie without a name may not have a value
+ * that starts with either.
  *
  * The jar keeps its persistent cookies in the instance's storage
  * (BROWSER_STORAGE_COOKIES, one record per cookie, storage/records.h): it
@@ -36,6 +51,7 @@
  */
 
 #include "net/net.h"
+#include "net/psl.h"
 #include "base/thread.h"
 #include "base/os-time.h"
 #include "storage/queue.h"
@@ -57,6 +73,9 @@
 
 /* The latest expiry kept, 9999-12-31 23:59:59.999 UTC in milliseconds: later ones are this. */
 #define COOKIE_EXPIRY_MAX	INT64_C(253402300799999)
+
+/* How long a cookie without SameSite still goes with a cross-site top-level POST (Lax with its unsafe methods). */
+#define COOKIE_LAX_UNSAFE_AGE	INT64_C(120000)
 
 /* Milliseconds in a second and in a day. */
 #define COOKIE_SECOND		INT64_C(1000)
@@ -115,8 +134,10 @@ static int cookie_load(struct net_cookie_jar *jar);
 static int cookie_load_one(struct net_cookie_jar *jar, const char *key, int64_t now);
 static int cookie_from_record(const struct wb_storage_cookie *record, const char *key, struct cookie *cookie);
 static void cookie_sort(struct net_cookie_jar *jar);
-static int cookie_store(struct net_cookie_jar *jar, const struct net_url *url, const char *header, size_t length, int from_script);
-static int cookie_pairs(struct net_cookie_jar *jar, const struct net_url *url, int for_script, struct wb_buffer *out);
+static int cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *header, size_t length, int from_script);
+static int cookie_pairs(struct net_cookie_jar *jar, const struct net_url *url, int context, int for_script, struct wb_buffer *out);
+static int cookie_sent(const struct cookie *cookie, int context, int64_t now);
+static const char *cookie_site_scheme(const char *scheme);
 static int64_t cookie_now(void);
 static int cookie_max_age(const char *value, size_t length, int64_t now, int64_t *expires);
 static int cookie_parse_date(const char *text, size_t length, int64_t *time);
@@ -139,6 +160,9 @@ static int cookie_path_matches(const char *request_path, const char *path);
 static void cookie_default_path(const char *request_path, struct wb_buffer *out);
 static int cookie_attribute(const char *text, size_t length, const char *name, const char **value, size_t *value_length);
 static void cookie_lower(char *text);
+static int cookie_secure_url(const struct net_url *url);
+static int cookie_prefixed(const char *text, const char *prefix);
+static int cookie_shadows_secure(const struct net_cookie_jar *jar, const struct cookie *cookie);
 
 /*
  * Opens a cookie jar over a storage queue, with the persistent cookies
@@ -219,6 +243,7 @@ int
 net_cookie_store(
 	struct net_cookie_jar *jar,
 	const struct net_url *url,
+	int context,
 	const char *header,
 	size_t length)
 {
@@ -231,7 +256,7 @@ net_cookie_store(
 	/* A response may set any cookie. */
 	wb_mutex_lock(&jar->lock);
 
-	error = cookie_store(jar, url, header, length, 0);
+	error = cookie_store(jar, url, context, header, length, 0);
 
 	wb_mutex_unlock(&jar->lock);
 
@@ -253,6 +278,7 @@ int
 net_cookie_store_script(
 	struct net_cookie_jar *jar,
 	const struct net_url *url,
+	int context,
 	const char *text,
 	size_t length)
 {
@@ -265,7 +291,7 @@ net_cookie_store_script(
 	/* A script may not touch the cookies only HTTP sees. */
 	wb_mutex_lock(&jar->lock);
 
-	error = cookie_store(jar, url, text, length, 1);
+	error = cookie_store(jar, url, context, text, length, 1);
 
 	wb_mutex_unlock(&jar->lock);
 
@@ -286,6 +312,7 @@ int
 net_cookie_header(
 	struct net_cookie_jar *jar,
 	const struct net_url *url,
+	int context,
 	struct wb_buffer *out)
 {
 	struct wb_buffer pairs;
@@ -301,7 +328,7 @@ net_cookie_header(
 	/* The name and value pairs of every cookie for the URL. */
 	wb_mutex_lock(&jar->lock);
 
-	error = cookie_pairs(jar, url, 0, &pairs);
+	error = cookie_pairs(jar, url, context, 0, &pairs);
 
 	wb_mutex_unlock(&jar->lock);
 
@@ -325,6 +352,7 @@ int
 net_cookie_string(
 	struct net_cookie_jar *jar,
 	const struct net_url *url,
+	int context,
 	struct wb_buffer *out)
 {
 	int error;
@@ -336,7 +364,7 @@ net_cookie_string(
 	/* The pairs a script may see. */
 	wb_mutex_lock(&jar->lock);
 
-	error = cookie_pairs(jar, url, 1, out);
+	error = cookie_pairs(jar, url, context, 1, out);
 
 	wb_mutex_unlock(&jar->lock);
 
@@ -535,6 +563,7 @@ static int
 cookie_store(
 	struct net_cookie_jar *jar,
 	const struct net_url *url,
+	int context,
 	const char *header,
 	size_t length,
 	int from_script)
@@ -555,6 +584,10 @@ cookie_store(
 	int64_t date_expires;
 	int has_max_age;
 	int has_expires;
+	unsigned same_site;
+	int path_given;
+	int secure_url;
+	int allowed;
 	int expired;
 	int matches;
 	int found;
@@ -585,6 +618,8 @@ cookie_store(
 	has_expires = 0;
 	max_age_expires = 0;
 	date_expires = 0;
+	same_site = WB_STORAGE_COOKIE_SAME_SITE_UNSET;
+	path_given = 0;
 	attributes = pair_end;
 	while (attributes < header + length) {
 		attributes++;
@@ -612,6 +647,7 @@ cookie_store(
 		if (found && value_length > 0 && *value == '/') {
 			free(cookie.path);
 			cookie.path = cookie_copy(value, value_length);
+			path_given = 1;
 		}
 
 		/* Max-Age: seconds from now (zero or less is already over); a later valid one replaces an earlier one. */
@@ -637,6 +673,18 @@ cookie_store(
 		found = cookie_attribute(attributes, (size_t)(next - attributes), "httponly", &value, &value_length);
 		if (found)
 			cookie.http_only = 1;
+
+		/* SameSite: Strict, Lax or None in any case; another value leaves it unset (Lax by default). A later one replaces an earlier one. */
+		found = cookie_attribute(attributes, (size_t)(next - attributes), "samesite", &value, &value_length);
+		if (found) {
+			same_site = WB_STORAGE_COOKIE_SAME_SITE_UNSET;
+			if (value_length == 6U && cookie_attribute(value, value_length, "strict", &value, &value_length))
+				same_site = WB_STORAGE_COOKIE_SAME_SITE_STRICT;
+			else if (value_length == 3U && cookie_attribute(value, value_length, "lax", &value, &value_length))
+				same_site = WB_STORAGE_COOKIE_SAME_SITE_LAX;
+			else if (value_length == 4U && cookie_attribute(value, value_length, "none", &value, &value_length))
+				same_site = WB_STORAGE_COOKIE_SAME_SITE_NONE;
+		}
 		attributes = next;
 	}
 
@@ -654,13 +702,29 @@ cookie_store(
 		expired = 1;
 	cookie.created = now;
 	cookie.used = now;
-	cookie.same_site = WB_STORAGE_COOKIE_SAME_SITE_UNSET;
+	cookie.same_site = same_site;
+
+	/* A None cookie must be Secure; any other is set only by a same-site request or a top-level navigation. */
+	if ((same_site == WB_STORAGE_COOKIE_SAME_SITE_NONE && !cookie.secure)
+	    || (same_site != WB_STORAGE_COOKIE_SAME_SITE_NONE && context == NET_COOKIE_CROSS_SITE)) {
+		cookie_free(&cookie);
+		return 0;
+	}
 
 	/* No Domain: the request's host alone; a Domain must cover the host. */
 	if (cookie.domain != NULL)
 		cookie_lower(cookie.domain);
 	if (cookie.domain == NULL && url->host != NULL) {
 		cookie.domain = cookie_copy(url->host, strlen(url->host));
+		cookie.host_only = 1;
+	}
+
+	/* A Domain that is a public suffix: a host-only cookie when it is the host itself, else no cookie. */
+	if (!cookie.host_only && cookie.domain != NULL && url->host != NULL && net_psl_registrable_domain(cookie.domain) == NULL) {
+		if (strcmp(cookie.domain, url->host) != 0) {
+			cookie_free(&cookie);
+			return 0;
+		}
 		cookie.host_only = 1;
 	}
 
@@ -685,6 +749,24 @@ cookie_store(
 	if (cookie.path == NULL) {
 		cookie_free(&cookie);
 		return ENOMEM;
+	}
+
+	/* Secure only from a secure URL; the prefixes; an insecure URL leaves a Secure cookie of the name alone. */
+	secure_url = cookie_secure_url(url);
+	allowed = 1;
+	if (cookie.secure && !secure_url)
+		allowed = 0;
+	if (cookie.name[0] == '\0' && (cookie_prefixed(cookie.value, "__secure-") || cookie_prefixed(cookie.value, "__host-")))
+		allowed = 0;
+	if (cookie_prefixed(cookie.name, "__secure-") && !cookie.secure)
+		allowed = 0;
+	if (cookie_prefixed(cookie.name, "__host-") && (!cookie.secure || !cookie.host_only || !path_given || strcmp(cookie.path, "/") != 0))
+		allowed = 0;
+	if (allowed && !secure_url && cookie_shadows_secure(jar, &cookie))
+		allowed = 0;
+	if (!allowed) {
+		cookie_free(&cookie);
+		return 0;
 	}
 
 	/* A script cannot set a cookie only HTTP may see. */
@@ -758,6 +840,7 @@ static int
 cookie_pairs(
 	struct net_cookie_jar *jar,
 	const struct net_url *url,
+	int context,
 	int for_script,
 	struct wb_buffer *out)
 {
@@ -765,7 +848,7 @@ cookie_pairs(
 	const char *host;
 	size_t index;
 	int64_t now;
-	int is_https;
+	int secure_url;
 	int written;
 	int matches;
 	int error;
@@ -775,7 +858,7 @@ cookie_pairs(
 	if (host == NULL)
 		return 0;
 	now = cookie_now();
-	is_https = !strcmp(url->scheme, "https");
+	secure_url = cookie_secure_url(url);
 	written = 0;
 	error = 0;
 	index = 0;
@@ -800,11 +883,13 @@ cookie_pairs(
 		if (!matches)
 			continue;
 		matches = cookie_path_matches(url->path, cookie->path);
-		if (!matches || (cookie->secure && !is_https))
+		if (!matches || (cookie->secure && !secure_url))
 			continue;
 
-		/* A script does not see an HttpOnly cookie. */
+		/* A script does not see an HttpOnly cookie; SameSite keeps it from some requests. */
 		if (for_script && cookie->http_only)
+			continue;
+		if (!cookie_sent(cookie, context, now))
 			continue;
 
 		/* "; " between them. */
@@ -826,6 +911,131 @@ cookie_pairs(
 
 	/* Succeeded: the pairs are written (or there was none). */
 	return 0;
+}
+
+/* Tells whether a cookie's SameSite lets it go with a request (or a script) in a context (a NET_COOKIE_*). */
+static int
+cookie_sent(
+	const struct cookie *cookie,
+	int context,
+	int64_t now)
+{
+	/* The same site carries every cookie. */
+	if (context == NET_COOKIE_SAME_SITE)
+		return 1;
+
+	/* A top-level navigation from another site with a safe method: all but the Strict ones. */
+	if (context == NET_COOKIE_LAX)
+		return cookie->same_site != WB_STORAGE_COOKIE_SAME_SITE_STRICT;
+
+	/* With an unsafe method: also the ones without SameSite that were set lately. */
+	if (context == NET_COOKIE_LAX_UNSAFE && cookie->same_site == WB_STORAGE_COOKIE_SAME_SITE_UNSET)
+		return now - cookie->created <= COOKIE_LAX_UNSAFE_AGE;
+
+	/* Otherwise only the None ones. */
+	return cookie->same_site == WB_STORAGE_COOKIE_SAME_SITE_NONE;
+}
+
+/*
+ * Works out how a request to a URL stands to the site of its cookies (a
+ * NET_COOKIE_*), on each of its hops: of the same site when its URL is of
+ * the site for cookies and of the site of the document that started it;
+ * otherwise a top-level navigation is Lax (with GET or HEAD) or Lax with
+ * an unsafe method, and anything else is cross-site.  No send, or one
+ * without a site and an initiator, is of the same site.
+ */
+int
+net_cookie_context(
+	const struct net_url *url,
+	const struct net_send *send)
+{
+	const char *method;
+	int same;
+
+	/* A request of the browser's own. */
+	if (send == NULL)
+		return NET_COOKIE_SAME_SITE;
+
+	/* The site for cookies (none: the URL's own) and the initiator (none: the browser) must both be of the URL's site. */
+	same = 1;
+	if (send->cookie_site != NULL && !net_site_same(send->cookie_site, url))
+		same = 0;
+	if (same && send->cookie_initiator != NULL && !net_site_same(send->cookie_initiator, url))
+		same = 0;
+	if (same)
+		return NET_COOKIE_SAME_SITE;
+
+	/* A top-level navigation from another site. */
+	if (send->cookie_top_level) {
+		method = send->method;
+		if (method == NULL || strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0)
+			return NET_COOKIE_LAX;
+		return NET_COOKIE_LAX_UNSAFE;
+	}
+
+	/* Anything else from another site. */
+	return NET_COOKIE_CROSS_SITE;
+}
+
+/*
+ * Tells whether a URL or an origin (text; "null" and anything else that
+ * does not parse is opaque, of no site) is of the same site as a URL: the
+ * same scheme (ws as http, wss as https) and the same registrable domain
+ * (an IP address, or a host that is a public suffix, the same host).
+ */
+int
+net_site_same(
+	const char *text,
+	const struct net_url *url)
+{
+	struct net_url other;
+	const char *mine;
+	const char *theirs;
+	size_t length;
+	int same;
+
+	/* An opaque origin is of no site; so are URLs without a host. */
+	memset(&other, 0, sizeof(other));
+	if (net_url_parse(text, strlen(text), NULL, &other) != 0)
+		return 0;
+	same = 0;
+	if (other.host == NULL || url->host == NULL || other.host[0] == '\0')
+		goto done;
+
+	/* The scheme. */
+	if (strcmp(cookie_site_scheme(other.scheme), cookie_site_scheme(url->scheme)) != 0)
+		goto done;
+
+	/* An IP address (its last character a digit, or in brackets) is its own site. */
+	length = strlen(url->host);
+	if (url->host[0] == '[' || (length != 0 && url->host[length - 1U] >= '0' && url->host[length - 1U] <= '9')) {
+		same = strcmp(other.host, url->host) == 0;
+		goto done;
+	}
+
+	/* The registrable domains, or the hosts themselves when either is a public suffix. */
+	mine = net_psl_registrable_domain(url->host);
+	theirs = net_psl_registrable_domain(other.host);
+	if (mine == NULL || theirs == NULL)
+		same = strcmp(other.host, url->host) == 0;
+	else
+		same = strcmp(mine, theirs) == 0;
+
+done:
+	net_url_release(&other);
+	return same;
+}
+
+/* The scheme a site is of: ws as http, wss as https, any other as it is. */
+static const char *
+cookie_site_scheme(
+	const char *scheme)
+{
+	if (strcmp(scheme, "ws") == 0)
+		return "http";
+	if (strcmp(scheme, "wss") == 0)
+		return "https";
+	return scheme;
 }
 
 /* Reports the wall clock in milliseconds since 1970-01-01 00:00 UTC, the unit of the cookies' times. */
@@ -1541,4 +1751,69 @@ cookie_lower(
 		if (*text >= 'A' && *text <= 'Z')
 			*text = (char)(*text + 0x20);
 	}
+}
+
+/* Tells whether a URL is secure for cookies: https or wss, or http or ws to a loopback host (localhost, a name under it, 127.0.0.0/8 or [::1]). */
+static int
+cookie_secure_url(
+	const struct net_url *url)
+{
+	const char *host;
+	size_t length;
+
+	/* The secure schemes. */
+	if (strcmp(url->scheme, "https") == 0 || strcmp(url->scheme, "wss") == 0)
+		return 1;
+	host = url->host;
+	if (host == NULL || (strcmp(url->scheme, "http") != 0 && strcmp(url->scheme, "ws") != 0))
+		return 0;
+
+	/* A loopback host (the URL parser writes an IPv4 address in dotted decimal and a host ending in a number is one). */
+	length = strlen(host);
+	if (strcmp(host, "localhost") == 0 || strcmp(host, "[::1]") == 0)
+		return 1;
+	if (length > 10U && strcmp(host + length - 10U, ".localhost") == 0)
+		return 1;
+	return strncmp(host, "127.", 4) == 0 && host[length - 1U] >= '0' && host[length - 1U] <= '9';
+}
+
+/* Tells whether a text starts with a prefix (given in lower case), ignoring the case of the text. */
+static int
+cookie_prefixed(
+	const char *text,
+	const char *prefix)
+{
+	int c;
+
+	/* Each byte of the prefix; a short text differs at its end. */
+	for (; *prefix != '\0'; prefix++, text++) {
+		c = (unsigned char)*text;
+		if (c >= 'A' && c <= 'Z')
+			c += 0x20;
+		if (c != (unsigned char)*prefix)
+			return 0;
+	}
+	return 1;
+}
+
+/* Tells whether the jar holds a Secure cookie of the cookie's name whose domain and path overlap its own. */
+static int
+cookie_shadows_secure(
+	const struct net_cookie_jar *jar,
+	const struct cookie *cookie)
+{
+	const struct cookie *old;
+	size_t index;
+
+	/* Each cookie of the jar. */
+	for (index = 0; index < jar->count; index++) {
+		old = &jar->cookies[index];
+		if (!old->secure || strcmp(old->name, cookie->name) != 0)
+			continue;
+		if (!cookie_domain_matches(old->domain, cookie->domain) && !cookie_domain_matches(cookie->domain, old->domain))
+			continue;
+		if (cookie_path_matches(cookie->path, old->path))
+			return 1;
+	}
+	return 0;
 }

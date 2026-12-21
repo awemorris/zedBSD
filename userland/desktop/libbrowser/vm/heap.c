@@ -19,6 +19,7 @@
  */
 
 #include "vm/internal.h"
+#include "vm/bytecode.h"
 #include "base/os-system.h"
 #include "base/os-time.h"
 #include "base/stats.h"
@@ -104,7 +105,7 @@ static uint32_t heap_task_last;
 
 static int heap_size_class(size_t size, unsigned *size_class);
 static void heap_unit_noted(struct vm_agent *agent);
-static int heap_add_block(struct vm_heap *heap, unsigned size_class);
+static int heap_add_block(struct vm_heap *heap, unsigned size_class, unsigned eager);
 static int heap_block_set_insert(struct vm_heap *heap, struct vm_block *block);
 static struct vm_block *heap_block_of(const struct vm_heap *heap, uintptr_t word);
 static int heap_rebuild_block_set(struct vm_heap *heap);
@@ -132,6 +133,11 @@ static void heap_set_bit(uint8_t *bits, uint32_t index);
 static void heap_clear_bit(uint8_t *bits, uint32_t index);
 static unsigned char *heap_block_cell(struct vm_block *block, uint32_t index);
 
+/* The names of the common keys, in the order of VM_COMMON_KEY_*. */
+static const char *const heap_common_key_names[VM_COMMON_KEY_COUNT] = {
+	"length", "prototype", "constructor", "name", "value", "done", "next", "then", "toString", "valueOf"
+};
+
 /*
  * Creates an empty heap.
  *
@@ -144,6 +150,7 @@ vm_heap_create(
 	size_t limit)
 {
 	struct vm_heap *created;
+	unsigned index;
 
 	/* Allocates the heap's record. */
 	created = calloc(1, sizeof(*created));
@@ -163,9 +170,29 @@ vm_heap_create(
 	wb_vector_init(&created->weak, sizeof(struct vm_weak_entry));
 	vm_jobs_init(created);
 
+	/* Makes the atoms of the common keys, which the atom table then keeps for the heap's life. */
+	for (index = 0; index < VM_COMMON_KEY_COUNT; index++) {
+		created->common_keys[index] = vm_atom_from_ascii(created, heap_common_key_names[index]);
+		if (created->common_keys[index] == NULL) {
+			vm_heap_destroy(created);
+			return ENOMEM;
+		}
+	}
+
 	/* Succeeded: the heap is ready for its first cell. */
 	*heap = created;
 	return 0;
+}
+
+/*
+ * The key of a common name, for the code outside the vm directory.
+ */
+vm_value
+vm_common_key_get(
+	struct vm_heap *heap,
+	unsigned which)
+{
+	return vm_common_key(heap, which);
 }
 
 /*
@@ -218,6 +245,9 @@ vm_heap_destroy(
 		wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)(HEAP_LARGE_HEADER + heap->large[item]->size));
 		wb_os_aligned_free(heap->large[item]);
 	}
+
+	/* What the global variable caches counted since the last entry from C is added. */
+	vm_global_ic_flush(heap);
 
 	/* The heap's last live bytes leave the process's sum. */
 	wb_stats_add(WB_STAT_JS_LIVE_BYTES, -(int64_t)heap->stats_live_bytes);
@@ -340,6 +370,7 @@ vm_heap_alloc(
 	unsigned size_class;
 	void **free_list;
 	uint32_t index;
+	unsigned eager;
 	int small;
 	int error;
 
@@ -354,6 +385,12 @@ vm_heap_alloc(
 	if (heap->limit != 0 && heap->live_bytes + size > heap->limit) {
 		if (heap->lent == 0U)
 			vm_heap_collect(heap);
+
+		/* Still past it: what the embedder keeps of its own is let go of, and the heap collects again. */
+		if (heap->live_bytes + size > heap->limit && heap->pressure != NULL && heap->lent == 0U && !heap_borrower) {
+			heap->pressure(heap->pressure_context);
+			vm_heap_collect(heap);
+		}
 		if (heap->live_bytes + size > heap->limit)
 			return NULL;
 	}
@@ -370,10 +407,11 @@ vm_heap_alloc(
 		return cell;
 	}
 
-	/* Takes a new block when the size class has no free cell. */
-	free_list = &heap->free_lists[size_class];
+	/* Takes a new block when the size class has no free cell of the type's kind. */
+	eager = type != NULL && type->finalize != NULL && (type->flags & VM_CELL_LAZY_SWEEP) == 0U;
+	free_list = &heap->free_lists[eager][size_class];
 	if (*free_list == NULL) {
-		error = heap_add_block(heap, size_class);
+		error = heap_add_block(heap, size_class, eager);
 		if (error != 0)
 			return NULL;
 	}
@@ -666,6 +704,45 @@ vm_heap_add_root(
 }
 
 /*
+ * Finds the code kept under a key, or NULL when none is.
+ */
+struct vm_code *
+vm_heap_kept_code(
+	struct vm_heap *heap,
+	const void *key)
+{
+	unsigned index;
+
+	for (index = 0; index < VM_KEPT_CODE_MAX; index++) {
+		if (heap->kept_codes[index] != NULL && heap->kept_keys[index] == key)
+			return heap->kept_codes[index];
+	}
+	return NULL;
+}
+
+/*
+ * Keeps compiled code under a key, alive as long as the heap.
+ *
+ * A full table keeps nothing; the caller still has the code to run.
+ */
+void
+vm_heap_keep_code(
+	struct vm_heap *heap,
+	const void *key,
+	struct vm_code *code)
+{
+	unsigned index;
+
+	for (index = 0; index < VM_KEPT_CODE_MAX; index++) {
+		if (heap->kept_codes[index] == NULL) {
+			heap->kept_keys[index] = key;
+			heap->kept_codes[index] = code;
+			return;
+		}
+	}
+}
+
+/*
  * Stops treating a slot as a root.
  */
 void
@@ -799,6 +876,22 @@ vm_heap_find_cell(
 
 	/* Succeeded: the word is inside a large cell. */
 	return heap_large_cell(large);
+}
+
+/*
+ * Sets what lets go of the cells the embedder keeps alive of its own (NULL:
+ * nothing) when an allocation would pass the limit after a collection; the
+ * heap collects again after it.  It runs inside the allocation and must not
+ * allocate from the heap or run script.
+ */
+void
+vm_heap_set_pressure(
+	struct vm_heap *heap,
+	vm_pressure pressure,
+	void *context)
+{
+	heap->pressure = pressure;
+	heap->pressure_context = context;
 }
 
 /*
@@ -1383,11 +1476,12 @@ vm_heap_cell_size(
 	return size;
 }
 
-/* Adds a block for a size class and puts all its cells on the class's free list. */
+/* Adds a block for a size class and kind and puts all its cells on the free list for them. */
 static int
 heap_add_block(
 	struct vm_heap *heap,
-	unsigned size_class)
+	unsigned size_class,
+	unsigned eager)
 {
 	struct vm_block *block;
 	void *memory;
@@ -1406,6 +1500,7 @@ heap_add_block(
 	block->first_offset = (uint32_t)((sizeof(*block) + VM_CELL_ALIGN - 1U) & ~(size_t)(VM_CELL_ALIGN - 1U));
 	block->cell_count = (VM_BLOCK_SIZE - block->first_offset) / block->cell_size;
 	block->size_class = size_class;
+	block->eager = eager;
 
 	/* Makes the block findable from a stack word. */
 	error = heap_block_set_insert(heap, block);
@@ -1425,8 +1520,8 @@ heap_add_block(
 	index = block->cell_count;
 	while (index > 0) {
 		index--;
-		*(void **)heap_block_cell(block, index) = heap->free_lists[size_class];
-		heap->free_lists[size_class] = heap_block_cell(block, index);
+		*(void **)heap_block_cell(block, index) = heap->free_lists[eager][size_class];
+		heap->free_lists[eager][size_class] = heap_block_cell(block, index);
 	}
 
 	/* Succeeded: the class has free cells. */
@@ -1701,6 +1796,12 @@ heap_mark_roots(
 	slots = heap->roots.items;
 	for (index = 0; index < heap->roots.count; index++)
 		vm_heap_mark(heap, *slots[index]);
+
+	/* The compiled sources kept for the realms of this heap. */
+	for (index = 0; index < VM_KEPT_CODE_MAX; index++) {
+		if (heap->kept_codes[index] != NULL)
+			vm_heap_mark(heap, &heap->kept_codes[index]->cell);
+	}
 
 	/* The agent's microtasks and the realms with rejections waiting. */
 	vm_jobs_trace(heap);
@@ -2068,8 +2169,10 @@ heap_sweep_blocks(
 	int error;
 
 	/* The free lists are rebuilt from the blocks that stay. */
-	for (size_class = 0; size_class < VM_SIZE_CLASSES; size_class++)
-		heap->free_lists[size_class] = NULL;
+	for (size_class = 0; size_class < VM_SIZE_CLASSES; size_class++) {
+		heap->free_lists[0][size_class] = NULL;
+		heap->free_lists[1][size_class] = NULL;
+	}
 
 	/* Walks the blocks, keeping the link to each so an empty one can be unlinked. */
 	freed_block = 0;
@@ -2119,8 +2222,8 @@ heap_sweep_blocks(
 				continue;
 
 			/* Pushes the free cell onto the list. */
-			*(void **)heap_block_cell(block, index) = heap->free_lists[block->size_class];
-			heap->free_lists[block->size_class] = heap_block_cell(block, index);
+			*(void **)heap_block_cell(block, index) = heap->free_lists[block->eager][block->size_class];
+			heap->free_lists[block->eager][block->size_class] = heap_block_cell(block, index);
 		}
 
 		/* Counts what stays. */

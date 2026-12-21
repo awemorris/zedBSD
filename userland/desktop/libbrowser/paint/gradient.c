@@ -13,6 +13,7 @@
  */
 
 #include "paint/paint.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <math.h>
@@ -75,6 +76,9 @@ paint_gradient_render(
 		gradient_fill_radial(gradient, width, height, bitmap);
 	else
 		gradient_fill_conic(gradient, width, height, bitmap);
+
+	/* The pixels drawn are counted. */
+	wb_stats_add(WB_STAT_PAINT_GRADIENT_PIXELS, (int64_t)count);
 
 	/* Succeeded: the bitmap is drawn. */
 	return 0;

@@ -151,7 +151,7 @@ svg_width_type(
 	void)
 {
 	/* Every width cache uses the same process-lifetime type descriptor for exact native branding. */
-	static const struct vm_cell_type type = { "svg-rect-width", svg_width_trace, NULL };
+	static const struct vm_cell_type type = { "svg-rect-width", svg_width_trace, NULL, 0 };
 
 	/* Succeeded: native brands compare this descriptor by identity. */
 	return &type;

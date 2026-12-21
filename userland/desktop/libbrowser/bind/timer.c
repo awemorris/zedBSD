@@ -35,7 +35,10 @@
 /* How long a round of timers runs before it ends for a waiting input or frame, in microseconds. */
 #define TIMER_ROUND_BUDGET_US 16000
 
-static int timer_add(struct vm_realm *realm, const vm_value *args, unsigned count, int repeat, vm_value *result);
+static int timer_string_allowed(struct bind_window *window, struct vm_string *code, int *allowed);
+static int timer_add(struct vm_realm *realm, const vm_value *args, unsigned count, int repeat, int own, vm_value *result);
+static int timer_clear(struct vm_realm *realm, const vm_value *args, unsigned count, int own, int animation);
+static int timer_frame_add(struct vm_realm *realm, const vm_value *args, unsigned count, int own, vm_value *result);
 static int timer_find_due(const struct bind_window *window, uint64_t limit, size_t *index);
 static int timer_run(struct bind_window *window, const struct bind_timer *timer);
 static int timer_run_due(struct bind_window *window);
@@ -333,12 +336,16 @@ bind_timers_trace(
 		timer = wb_vector_at(&window->timers, index);
 		vm_heap_mark_value(heap, timer->callback);
 		vm_heap_mark_value(heap, timer->arguments);
+		if (timer->incumbent != NULL && timer->incumbent->managed)
+			vm_heap_mark(heap, &timer->incumbent->cell);
 	}
 
 	/* The callbacks of the rendering update that is running. */
 	for (index = 0; index < window->frame_callbacks.count; index++) {
 		timer = wb_vector_at(&window->frame_callbacks, index);
 		vm_heap_mark_value(heap, timer->callback);
+		if (timer->incumbent != NULL && timer->incumbent->managed)
+			vm_heap_mark(heap, &timer->incumbent->cell);
 	}
 
 	/* Succeeded: every queued timer participates in this collection. */
@@ -362,7 +369,7 @@ bind_set_timeout(
 	UNUSED_PARAMETER(this_value);
 
 	/* A timer that runs once. */
-	status = timer_add(realm, args, count, 0, result);
+	status = timer_add(realm, args, count, 0, 0, result);
 	if (status != 0)
 		return status;
 
@@ -387,7 +394,7 @@ bind_set_interval(
 	UNUSED_PARAMETER(this_value);
 
 	/* A timer that repeats. */
-	status = timer_add(realm, args, count, 1, result);
+	status = timer_add(realm, args, count, 1, 0, result);
 	if (status != 0)
 		return status;
 
@@ -396,8 +403,8 @@ bind_set_interval(
 }
 
 /*
- * Cancels a timer by its number (clearTimeout, clearInterval,
- * cancelAnimationFrame share the numbers); an unknown number is ignored.
+ * Cancels a timer by its number (clearTimeout and clearInterval share the
+ * numbers; animation frames have their own); an unknown number is ignored.
  */
 int
 bind_clear_timer(
@@ -407,38 +414,81 @@ bind_clear_timer(
 	unsigned count,
 	vm_value *result)
 {
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	return timer_clear(realm, args, count, 0, 0);
+}
+
+/*
+ * Calls a function once after a delay for the browser's own scripts and
+ * reports the timer's number, one of its own that only clearOwnTimer
+ * knows (setOwnTimer(f, delay)).
+ */
+int
+bind_set_own_timer(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	if (!vm_value_is_callable(js_argument(args, count, 0)))
+		return vm_throw_type_error(realm, "setOwnTimer: the callback is not a function.");
+	return timer_add(realm, args, count, 0, 1, result);
+}
+
+/* Cancels a timer of the browser's own scripts by its number (clearOwnTimer(id)); an unknown number is ignored. */
+int
+bind_clear_own_timer(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	return timer_clear(realm, args, count, 1, 0);
+}
+
+/*
+ * Cancels the page's timer (own: 0) or the browser's own one (1), or the page's animation frame
+ * (animation: 1), with the number of the first argument.
+ */
+static int
+timer_clear(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	int own,
+	int animation)
+{
 	struct bind_window *window;
 	struct bind_timer *timer;
 	struct bind_timer *last;
-	vm_value argument;
-	double number;
 	uint32_t id;
 	size_t index;
 	int status;
 
-	UNUSED_PARAMETER(this_value);
-
-	/* Initializes the ignored result before resolving the caller's timer number. */
-	*result = VM_VALUE_UNDEFINED;
+	/*
+	 * The number is a WebIDL long: truncated and wrapped modulo 2^32
+	 * (ToInt32), NaN and the infinities becoming 0. The identifiers are
+	 * compared as the same 32 bits.
+	 */
 	window = bind_window_of(realm);
-	argument = js_argument(args, count, 0);
-
-	/* Converts the completed argument before deciding whether its number is valid. */
-	status = vm_to_number(realm, argument, &number);
+	status = vm_to_uint32(realm, js_argument(args, count, 0), &id);
 	if (status != 0)
 		return status;
 
-	/* Unknown and non-finite numbers have no cancellable timer identifier. */
-	if (!(number >= 1.0 && number <= 4294967295.0))
+	/* No timer has the number 0. */
+	if (id == 0)
 		return 0;
 
-	/* Truncates the accepted positive number to its ordinary timer identifier. */
-	id = (uint32_t)number;
-
 	/* A callback of the rendering update that is running is cancelled too (it stays in its place, empty). */
-	for (index = 0; index < window->frame_callbacks.count; index++) {
+	for (index = 0; animation && index < window->frame_callbacks.count; index++) {
 		timer = wb_vector_at(&window->frame_callbacks, index);
-		if (timer->id == id)
+		if (timer->id == id && timer->own == own)
 			timer->callback = VM_VALUE_EMPTY;
 	}
 
@@ -446,7 +496,7 @@ bind_clear_timer(
 	for (index = 0; index < window->timers.count; index++) {
 		/* Skips each unrelated timer without modifying the queue. */
 		timer = wb_vector_at(&window->timers, index);
-		if (timer->id != id)
+		if (timer->id != id || timer->own != own || timer->animation != animation)
 			continue;
 
 		/* The last stored timer occupies the canceled timer's former slot. */
@@ -472,13 +522,43 @@ bind_request_animation_frame(
 	unsigned count,
 	vm_value *result)
 {
+	UNUSED_PARAMETER(this_value);
+	return timer_frame_add(realm, args, count, 0, result);
+}
+
+/*
+ * Calls a function with the time at the next animation frame for the
+ * browser's own scripts and reports its number, one of its own that the
+ * page's cancelAnimationFrame does not reach (setOwnAnimationFrame(f)).
+ */
+int
+bind_set_own_animation_frame(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	if (!vm_value_is_callable(js_argument(args, count, 0)))
+		return vm_throw_type_error(realm, "setOwnAnimationFrame: the callback is not a function.");
+	return timer_frame_add(realm, args, count, 1, result);
+}
+
+/* Queues an animation frame of the page (own: 0) or of the browser's own scripts (1) and reports its number. */
+static int
+timer_frame_add(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	int own,
+	vm_value *result)
+{
 	struct bind_window *window;
 	struct bind_timer timer;
 	vm_value callback;
 	int callable;
 	int status;
-
-	UNUSED_PARAMETER(this_value);
 
 	/* The callback must be a function. */
 	window = bind_window_of(realm);
@@ -495,12 +575,14 @@ bind_request_animation_frame(
 
 	/* A timer one frame away that passes the time. */
 	memset(&timer, 0, sizeof(timer));
-	timer.id = window->next_timer_id;
+	timer.id = own ? window->next_own_animation_id : window->next_animation_id;
+	timer.own = own;
 	timer.animation = 1;
 	timer_frame_set(window, &timer);
 	timer.sequence = window->next_sequence;
 	timer.callback = callback;
 	timer.arguments = VM_VALUE_UNDEFINED;
+	timer.incumbent = vm_incumbent_realm(realm->heap);
 
 	/* Registers the completed animation timer before consuming its sequence numbers. */
 	status = wb_vector_push(&window->timers, &timer);
@@ -508,7 +590,10 @@ bind_request_animation_frame(
 		return status;
 
 	/* Only successful queue publication advances the next identifiers. */
-	window->next_timer_id++;
+	if (own)
+		window->next_own_animation_id++;
+	else
+		window->next_animation_id++;
 	window->next_sequence++;
 
 	/* Succeeded: the number is reported. */
@@ -516,6 +601,20 @@ bind_request_animation_frame(
 
 	/* Succeeded: the published animation timer has a script-visible identifier. */
 	return 0;
+}
+
+/* Cancels an animation frame by its number (cancelAnimationFrame); an unknown number is ignored. */
+int
+bind_cancel_animation_frame(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	return timer_clear(realm, args, count, 0, 1);
 }
 
 /* Says when an animation frame is due: one frame away, or, where frames are presented, as soon as the next present comes. */
@@ -578,6 +677,38 @@ bind_rendering_request(
 	return 0;
 }
 
+/* Asks the document's Content-Security-Policies whether a string may be made into code by a timer; a report-only policy reports and allows it. */
+static int
+timer_string_allowed(
+	struct bind_window *window,
+	struct vm_string *code,
+	int *allowed)
+{
+	struct bind_csp_request request;
+	struct wb_units source;
+	int status;
+
+	/* The string's text is what the report quotes. */
+	wb_units_init(&source);
+	status = vm_string_append_units(code, &source);
+	if (status != 0) {
+		wb_units_release(&source);
+		return status;
+	}
+
+	/* The check of a string made into code. */
+	*allowed = 1;
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_EVAL;
+	request.text = source.data;
+	request.text_length = source.length;
+	status = bind_csp_check(window, &request, allowed, NULL);
+	wb_units_release(&source);
+
+	/* Succeeded or failed: the verdict is in the caller's flag. */
+	return status;
+}
+
 /* Adds a timer of setTimeout or setInterval from their arguments (handler, delay, arguments...). */
 static int
 timer_add(
@@ -585,6 +716,7 @@ timer_add(
 	const vm_value *args,
 	unsigned count,
 	int repeat,
+	int own,
 	vm_value *result)
 {
 	struct bind_window *window;
@@ -595,6 +727,7 @@ timer_add(
 	vm_value delay_argument;
 	double delay;
 	int callable;
+	int allowed;
 	int status;
 
 	/* The handler: a function, or a string to run as a script. */
@@ -606,6 +739,16 @@ timer_add(
 		if (status != 0)
 			return status;
 		callback = vm_value_cell(code);
+
+		/* A policy that does not allow 'unsafe-eval' keeps a string from becoming a timer: its number is given, and nothing is queued. */
+		status = timer_string_allowed(window, code, &allowed);
+		if (status != 0)
+			return status;
+		if (!allowed) {
+			*result = vm_value_number((double)window->next_timer_id);
+			window->next_timer_id++;
+			return 0;
+		}
 	}
 
 	/* The delay: a number of milliseconds, zero when it is not one or is negative. */
@@ -632,7 +775,8 @@ timer_add(
 
 	/* The timer. */
 	memset(&timer, 0, sizeof(timer));
-	timer.id = window->next_timer_id;
+	timer.id = own ? window->next_own_timer_id : window->next_timer_id;
+	timer.own = own;
 	timer.repeat = repeat;
 	timer.due = bind_window_current_time(window) + delay;
 	timer.interval = delay;
@@ -645,6 +789,7 @@ timer_add(
 	timer.sequence = window->next_sequence;
 	timer.callback = callback;
 	timer.arguments = arguments;
+	timer.incumbent = vm_incumbent_realm(realm->heap);
 
 	/* Publishes the completed timer before consuming its identifiers. */
 	status = wb_vector_push(&window->timers, &timer);
@@ -652,7 +797,10 @@ timer_add(
 		return status;
 
 	/* Only successful queue publication advances the next identifiers. */
-	window->next_timer_id++;
+	if (own)
+		window->next_own_timer_id++;
+	else
+		window->next_timer_id++;
 	window->next_sequence++;
 
 	/* Succeeded: the number is reported. */
@@ -1015,6 +1163,7 @@ timer_run(
 	struct wb_units source;
 	vm_value arguments[TIMER_ARGUMENTS_MAX];
 	vm_value returned;
+	struct vm_incumbent_saved saved;
 	unsigned count;
 	int is_string;
 	int status;
@@ -1062,7 +1211,11 @@ timer_run(
 	 * could not report is said and the timer's microtasks still run; running
 	 * out of memory or a request to end stops.
 	 */
+	if (timer->incumbent != NULL)
+		vm_incumbent_enter(realm->heap, timer->incumbent, &saved);
 	status = vm_call(realm, timer->callback, vm_value_cell(realm->global), arguments, count, &returned);
+	if (timer->incumbent != NULL)
+		vm_incumbent_leave(realm->heap, &saved);
 	status = bind_callback_status(window, status, timer->animation ? "an animation frame" : "a timer");
 	if (status != 0)
 		return status;

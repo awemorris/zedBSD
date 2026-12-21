@@ -47,22 +47,22 @@ static void function_script_source_trace(struct vm_heap *heap, struct vm_cell *c
 
 /* The cell type of functions: objects that also hold their realm's objects through the realm's tracer. */
 const struct vm_cell_type vm_function_type = {
-	"function", function_trace, vm_object_finalize
+	"function", function_trace, vm_object_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /* The cell type of environments: they hold their parent and their slots. */
 const struct vm_cell_type vm_env_type = {
-	"environment", function_env_trace, NULL
+	"environment", function_env_trace, NULL, 0
 };
 
 /* The cell type of script source metadata: it keeps its script's URLs alive, and nothing else. */
 const struct vm_cell_type vm_script_source_type = {
-	"script source", function_script_source_trace, NULL
+	"script source", function_script_source_trace, NULL, 0
 };
 
 /* An import binding keeps the target module environment alive. */
 const struct vm_cell_type vm_import_binding_type = {
-	"import binding", function_import_trace, NULL
+	"import binding", function_import_trace, NULL, 0
 };
 
 static int function_retain(struct vm_realm *realm, const vm_value *values, unsigned value_count, const vm_value *args, unsigned count, struct function_roots *roots);
@@ -111,7 +111,7 @@ vm_function_create_native(
 	/* The acquisition count owns only slots successfully inserted into the heap registry. */
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			goto cleanup;
 
@@ -147,12 +147,8 @@ vm_function_create_native(
 	function->source = VM_VALUE_UNDEFINED;
 	function->scope = VM_VALUE_UNDEFINED;
 
-	/* Acquires the heap-owned length key before defining its configurable property. */
-	key = vm_key_from_ascii(heap, "length");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	/* The length key, then its configurable property. */
+	key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
 
 	/* Records the native argument count without writable or enumerable attributes. */
 	error = vm_object_define(heap, &function->object, key, vm_value_int32((int32_t)length), VM_PROPERTY_CONFIGURABLE);
@@ -168,13 +164,9 @@ vm_function_create_native(
 
 	/* Keeps the private name alive until its completed property owns it. */
 	roots[2] = &text->cell;
-	key = vm_key_from_ascii(heap, "name");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	key = vm_common_key(heap, VM_COMMON_KEY_NAME);
 
-	/* Publishes the name only after its key is available. */
+	/* Publishes the name. */
 	error = vm_object_define(heap, &function->object, key, vm_value_cell(text), VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
@@ -183,7 +175,7 @@ cleanup:
 	/* Releases only registrations acquired by this invocation on every outcome. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* Failed construction publishes no partially initialized result. */
@@ -228,7 +220,7 @@ vm_function_create(
 	/* Only completed registry insertions belong to the factory's cleanup path. */
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			goto cleanup;
 
@@ -270,13 +262,9 @@ vm_function_create(
 	/* Explicit length metadata excludes parameters after the first default or rest. */
 	if ((code->flags & VM_CODE_LENGTH) != 0U)
 		length = code->length;
-	key = vm_key_from_ascii(heap, "length");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
 
-	/* Defines the ordinary configurable length after acquiring its heap-owned key. */
+	/* Defines the ordinary configurable length. */
 	error = vm_object_define(heap, &function->object, key, vm_value_int32((int32_t)length), VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
@@ -296,12 +284,8 @@ vm_function_create(
 		name = vm_value_cell(code->name);
 	}
 
-	/* Acquires the property key before publishing the protected name. */
-	key = vm_key_from_ascii(heap, "name");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	/* The name key, with the protected name published next. */
+	key = vm_common_key(heap, VM_COMMON_KEY_NAME);
 
 	/* Completes the bytecode function's name property. */
 	error = vm_object_define(heap, &function->object, key, name, VM_PROPERTY_CONFIGURABLE);
@@ -312,7 +296,7 @@ cleanup:
 	/* No input or partially initialized function remains pinned after return. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* Failed construction publishes no partially initialized result. */
@@ -355,7 +339,7 @@ vm_closure_create(
 	/* Only completed environment/output registrations belong to cleanup. */
 	registered = 0;
 	for (index = 0; index < 2U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			goto cleanup;
 
@@ -405,7 +389,7 @@ cleanup:
 	/* Removes only this factory's successful root registrations. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* Failed construction publishes no partially initialized result. */
@@ -450,7 +434,7 @@ vm_env_create(
 		root = &parent->cell;
 
 	/* Acquire parent ownership before requesting the complete child allocation. */
-	error = vm_heap_add_root(heap, &root);
+	error = vm_heap_add_root_fast(heap, &root);
 	if (error != 0)
 		return NULL;
 
@@ -458,12 +442,12 @@ vm_env_create(
 	size = sizeof(*env) + slot_count * sizeof(vm_value);
 	env = vm_heap_alloc(heap, &vm_env_type, size);
 	if (env == NULL) {
-		vm_heap_remove_root(heap, &root);
+		vm_heap_remove_root_fast(heap, &root);
 		return NULL;
 	}
 
 	/* The checked child can retain its parent without any intervening allocation. */
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 
 	/* Publishes the parent and slot count without a further allocation. */
 	env->parent = parent;
@@ -502,11 +486,11 @@ vm_import_binding_create(
 	if (env == NULL || slot >= env->count)
 		return NULL;
 	root = &env->cell;
-	status = vm_heap_add_root(heap, &root);
+	status = vm_heap_add_root_fast(heap, &root);
 	if (status != 0)
 		return NULL;
 	binding = vm_heap_alloc(heap, &vm_import_binding_type, sizeof(*binding));
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 	if (binding == NULL)
 		return NULL;
 	binding->env = env;
@@ -615,13 +599,9 @@ vm_construct_prototype(
 	if (status != 0)
 		return status;
 
-	/* Acquires the heap-owned key while preserving the target and fallback. */
+	/* The prototype key, while the target and fallback are preserved. */
 	*prototype = fallback;
-	key = vm_key_from_ascii(realm->heap, "prototype");
-	if (key == VM_VALUE_EMPTY) {
-		status = ENOMEM;
-		goto cleanup;
-	}
+	key = vm_common_key(realm->heap, VM_COMMON_KEY_PROTOTYPE);
 
 	/* The getter may invoke script, reenter native code or collect the heap. */
 	status = vm_get(realm, new_target, key, &value);
@@ -1005,7 +985,7 @@ vm_script_source_create(
 		roots[1] = &base->cell;
 	registered = 0;
 	for (index = 0; index < 2U; index++) {
-		if (vm_heap_add_root(heap, &roots[index]) != 0)
+		if (vm_heap_add_root_fast(heap, &roots[index]) != 0)
 			break;
 		registered++;
 	}
@@ -1014,7 +994,7 @@ vm_script_source_create(
 		source = vm_heap_alloc(heap, &vm_script_source_type, sizeof(*source));
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 	if (source == NULL)
 		return NULL;
@@ -1112,7 +1092,7 @@ function_retain(
 
 	/* Registration uses ordinary C allocation, so no VM participant can collect during acquisition. */
 	for (index = 0; index < total; index++) {
-		status = vm_heap_add_root(roots->heap, &roots->cells[index]);
+		status = vm_heap_add_root_fast(roots->heap, &roots->cells[index]);
 		if (status != 0) {
 			function_release(roots);
 			return status;
@@ -1134,7 +1114,7 @@ function_release(
 	/* Remove registry pointers before releasing the C storage that contains them. */
 	while (roots->registered != 0) {
 		roots->registered--;
-		vm_heap_remove_root(roots->heap, &roots->cells[roots->registered]);
+		vm_heap_remove_root_fast(roots->heap, &roots->cells[roots->registered]);
 	}
 
 	/* Root storage is no longer referenced by the collector registry. */
@@ -1196,7 +1176,7 @@ function_proxy_invoke(
 	roots.handler = VM_VALUE_UNDEFINED;
 	roots.method = VM_VALUE_UNDEFINED;
 	roots.list = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, function_proxy_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, function_proxy_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -1288,7 +1268,7 @@ function_proxy_invoke(
 
 	/* Retire snapshots only after target or trap execution and all refusal reporting have finished. */
 cleanup:
-	vm_heap_remove_tracer(realm->heap, function_proxy_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, function_proxy_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -1473,6 +1453,20 @@ function_transfer_exception(
 	return;
 }
 
+/*
+ * Moves what a run in another realm threw to the realm that entered it
+ * from C (nothing for another status, or for the same realm).
+ */
+void
+vm_transfer_exception(
+	struct vm_realm *caller,
+	struct vm_realm *callee,
+	int status)
+{
+	/* The same transfer as a call into a foreign function. */
+	function_transfer_exception(caller, callee, status);
+}
+
 /* Marks a function's environment, code, data and collectible child realm. */
 static void
 function_trace(
@@ -1576,7 +1570,7 @@ function_add_prototype(
 	/* The closure factory owns its function while this helper protects the unpublished prototype. */
 	heap = realm->heap;
 	root = NULL;
-	error = vm_heap_add_root(heap, &root);
+	error = vm_heap_add_root_fast(heap, &root);
 	if (error != 0)
 		return error;
 
@@ -1590,23 +1584,15 @@ function_add_prototype(
 
 	/* The completed object remains protected until the function owns its property. */
 	root = &prototype->cell;
-	key = vm_key_from_ascii(heap, "constructor");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	key = vm_common_key(heap, VM_COMMON_KEY_CONSTRUCTOR);
 
 	/* Defines the reciprocal writable and configurable constructor property. */
 	error = vm_object_define(heap, prototype, key, vm_value_cell(function), VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
 
-	/* Acquires the heap-owned key before linking the private prototype to its function. */
-	key = vm_key_from_ascii(heap, "prototype");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	/* The prototype key, to link the private prototype to its function. */
+	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
 
 	/* Publishes the private prototype with the ordinary writable-only descriptor. */
 	error = vm_object_define(heap, &function->object, key, vm_value_cell(prototype), VM_PROPERTY_WRITABLE);
@@ -1615,7 +1601,7 @@ function_add_prototype(
 
 cleanup:
 	/* Releases the temporary prototype root on both failure and successful publication. */
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 	if (error != 0)
 		return error;
 
@@ -1643,7 +1629,7 @@ function_add_generator_prototype(
 	/* The closure factory owns its function while this helper protects the unpublished prototype. */
 	heap = realm->heap;
 	root = NULL;
-	error = vm_heap_add_root(heap, &root);
+	error = vm_heap_add_root_fast(heap, &root);
 	if (error != 0)
 		return error;
 
@@ -1663,11 +1649,7 @@ function_add_generator_prototype(
 
 	/* The completed object remains protected until the function owns its property. */
 	root = &prototype->cell;
-	key = vm_key_from_ascii(heap, "prototype");
-	if (key == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
 
 	/* Publishes the private prototype with the ordinary writable-only descriptor. */
 	error = vm_object_define(heap, &function->object, key, vm_value_cell(prototype), VM_PROPERTY_WRITABLE);
@@ -1676,7 +1658,7 @@ function_add_generator_prototype(
 
 cleanup:
 	/* Releases the temporary prototype root on both failure and successful publication. */
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 	if (error != 0)
 		return error;
 

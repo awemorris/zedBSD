@@ -95,4 +95,22 @@ int wb_os_local_offset(int64_t seconds, long *offset);
  */
 int wb_os_zone_name(int64_t seconds, char *buffer, size_t size);
 
+/* The longest zone identifier wb_os_zone_id writes, in bytes without the NUL. */
+#define WB_OS_ZONE_ID_MAX	63U
+
+/*
+ * Writes the IANA identifier of the local zone ("Asia/Tokyo"), as Intl's
+ * resolvedOptions().timeZone reports it.
+ *
+ * buffer: size bytes; receives NUL-terminated ASCII.
+ * POSIX: TZ when it is set and names a zone (a leading ':' dropped, a path
+ * reduced to its part after "zoneinfo/"), else the target of the
+ * /etc/localtime link after "zoneinfo/", else the first line of
+ * /etc/timezone.  Windows: none yet (ENOENT).
+ * Returns 0, EINVAL (buffer NULL or size 0), ERANGE (the identifier does not
+ * fit), ENOENT (no identifier is known: TZ holds a rule, or nothing names
+ * a zone); buffer holds the empty string on a failure.
+ */
+int wb_os_zone_id(char *buffer, size_t size);
+
 #endif

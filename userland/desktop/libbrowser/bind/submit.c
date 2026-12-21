@@ -50,7 +50,7 @@ bind_submit_event(
 
 	/* Continuation is suppressed until an actual event returns uncanceled. */
 	*canceled = 1;
-	if (form->firing_submission_events)
+	if (form->firing_submission_events || form->constructing_entry_list)
 		return 0;
 
 	/* Uses the actual current form Document's view when it owns one. */

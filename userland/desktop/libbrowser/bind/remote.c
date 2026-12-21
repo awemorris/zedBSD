@@ -23,8 +23,10 @@
  * ArrayBuffers and their views, references to an object met before), an
  * ArrayBuffer of the transfer list is copied and its sender's detached,
  * a MessagePort of the transfer list goes as the number of the end of a pair
- * the embedder keeps (the tape's head: how many, and their numbers; the port
- * is no more in the sender's heap) and anything else is a DataCloneError.
+ * the embedder keeps (the tape's head: how many, and their numbers, which the
+ * sender's window makes itself of the ends it exported, never the writer's
+ * script; the port is no more in the sender's heap) and anything else is a
+ * DataCloneError.
  * The receiver's heap reads the tape back (the ports as ports of its own) as
  * a task of its own thread.
  *
@@ -44,12 +46,22 @@
 /* The most items one message's tape may have. */
 #define REMOTE_TAPE_MAX		(1U << 22)
 
+/* The most ends one message may carry. */
+#define REMOTE_PORTS_MAX	4096U
+
+/* The message of the SecurityError for touching a window of another origin. */
+#define REMOTE_BLOCKED		"Blocked a frame from accessing a cross-origin frame."
+
 static int remote_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_target_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_frame_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_blocked(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_make(struct bind_window *window, int kind, uint64_t frame, vm_value owner, vm_value *result);
 static int remote_origin(struct bind_window *window, struct wb_buffer *origin);
 static int remote_utf8(struct vm_realm *realm, vm_value value, struct wb_buffer *out);
@@ -61,11 +73,11 @@ static int remote_utf8(struct vm_realm *realm, vm_value value, struct wb_buffer 
 static const char remote_source[] =
 	"(function (native, g) {\n"
 	"  'use strict';\n"
-	"  function blocked() { return new DOMException('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }\n"
+	"  var blocked = native.blocked;\n"
 	"  function fail(what) { return new DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
-	"  var CHILD = 0;\n"
+	"  var CHILD = 0, PARENT = 1, TOP = 2, WINDOW = 3, known = {__proto__: null};\n"
 	"  function write(value, transfer, source, what) {\n"
-	"    var tape = [], seen = new Map(), next = 0, list = [], ports = [], ids = [], i, t, kind;\n"
+	"    var tape = [], seen = new Map(), next = 0, list = [], ports = [], i, t, kind;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
 	"    if (transfer !== undefined && transfer !== null) {\n"
 	"      if (typeof transfer !== 'object' || typeof transfer[Symbol.iterator] !== 'function')\n"
@@ -149,9 +161,11 @@ static const char remote_source[] =
 	"      for (i = 0; i < keys.length; i++) { tape.push(keys[i]); put(x[keys[i]]); }\n"
 	"    }\n"
 	"    put(value);\n"
-	"    for (i = 0; i < ports.length; i++) ids.push(native.portExport(ports[i]));\n"
+	"    for (i = 0; i < ports.length; i++)\n"
+	"      if (native.portKind(ports[i]) === 2) throw new DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
+	"    for (i = 0; i < ports.length; i++) native.portExport(ports[i]);\n"
 	"    for (i = 0; i < list.length; i++) if (list[i] instanceof g.ArrayBuffer) native.detach(list[i]);\n"
-	"    return [ports.length].concat(ids, tape);\n"
+	"    return tape;\n"
 	"  }\n"
 	"  var HOLE = {};\n"
 	"  var ERRORS = { Error: g.Error, EvalError: g.EvalError, RangeError: g.RangeError, ReferenceError: g.ReferenceError,\n"
@@ -221,20 +235,38 @@ static const char remote_source[] =
 	"  var REFUSALS = [null,\n"
 	"    \"The frame attempting navigation of the top-level window is sandboxed, but the flag of 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' is not set.\",\n"
 	"    \"The frame attempting navigation of the top-level window is sandboxed with the 'allow-top-navigation-by-user-activation' flag, but has no user activation (aka gesture).\",\n"
-	"    'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.'];\n"
+	"    'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.',\n"
+	"    null, null];\n"
+	"  function index(k) { var n; if (typeof k !== 'string') return -1; n = +k >>> 0; return '' + n === k ? n : -1; }\n"
+	"  // The proxy of the window of another agent a number names: made once, from the proxy its relation goes through.\n"
+	"  function windowOf(n, from) { var p = known[n]; if (p === undefined) { p = make(WINDOW, n, from); known[n] = p; } return p; }\n"
+	"  function lookup(n, via) { return windowOf(n, via === TOP ? g.top : g.parent); }\n"
 	"  function make(kind, frame, owner) {\n"
 	"    var proxy, location, post, replace, noop;\n"
 	"    function closed() { return native.info(kind, frame, 0) !== 0; }\n"
+	"    function nth(i) {\n"
+	"      var r;\n"
+	"      if (kind !== PARENT && kind !== TOP) return undefined;\n"
+	"      if (i >= native.info(kind, frame, 1)) return undefined;\n"
+	"      r = native.frameAt(kind, frame, i);\n"
+	"      if (typeof r !== 'number') return r;\n"
+	"      if (r === native.self(1)) return g.parent;\n"
+	"      return windowOf(r, proxy);\n"
+	"    }\n"
 	"    function go(url, replacing, what) {\n"
-	"      var refusal = native.navigationRefusal(kind);\n"
+	"      if (kind === WINDOW) throw blocked();\n"
+	"      // One string, read once: the refusal judges the place the navigation goes to.\n"
+	"      var place = String(url), refusal = native.navigationRefusal(kind, place);\n"
 	"      if (refusal) {\n"
-	"        console.error(\"Unsafe attempt to initiate navigation for a frame of another origin from a sandboxed frame. \" + REFUSALS[refusal]);\n"
-	"        throw new DOMException(what + \": The current window does not have permission to navigate the target frame to '\" + String(url) + \"'.\", 'SecurityError');\n"
+	"        if (REFUSALS[refusal] !== null)\n"
+	"          console.error(\"Unsafe attempt to initiate navigation for a frame of another origin from a sandboxed frame. \" + REFUSALS[refusal]);\n"
+	"        throw new DOMException(what + \": The current window does not have permission to navigate the target frame to '\" + place + \"'.\", 'SecurityError');\n"
 	"      }\n"
-	"      native.navigate(kind, frame, String(url), replacing);\n"
+	"      native.navigate(kind, frame, place, replacing);\n"
 	"    }\n"
 	"    function relative(k) {\n"
 	"      if (kind === CHILD) return k === 'top' ? owner.top : owner;\n"
+	"      if (kind === WINDOW) return k === 'top' ? g.top : owner;\n"
 	"      return g.top;\n"
 	"    }\n"
 	"    post = { postMessage(message, options, transfer) {\n"
@@ -247,12 +279,8 @@ static const char remote_source[] =
 	"        if (options !== undefined) target = String(options);\n"
 	"        list = transfer;\n"
 	"      }\n"
-	"      if (target !== '*' && target !== '/') {\n"
-	"        try { target = new URL(target).origin; } catch (e) {\n"
-	"          throw new DOMException(\"Failed to execute 'postMessage' on 'Window': Invalid target origin '\" + target + \"' in a call to 'postMessage'.\", 'SyntaxError');\n"
-	"        }\n"
-	"      }\n"
-	"      native.post(kind, frame, write(message, list), target);\n"
+	"      if (target !== '*') target = native.targetOrigin(target);\n"
+	"      native.post(kind, frame, message, list, target);\n"
 	"    } }.postMessage;\n"
 	"    replace = native.navigationEntry(function (url) { go(url, true, \"Failed to execute 'replace' on 'Location'\"); });\n"
 	"    Object.defineProperty(replace, 'name', { value: 'replace', configurable: true });\n"
@@ -277,6 +305,7 @@ static const char remote_source[] =
 	"    });\n"
 	"    proxy = new Proxy(Object.create(null), {\n"
 	"      get: function (t, k) {\n"
+	"        var i, r;\n"
 	"        if (k === 'window' || k === 'self' || k === 'frames') return proxy;\n"
 	"        if (k === 'postMessage') return post;\n"
 	"        if (k === 'closed') return closed();\n"
@@ -287,11 +316,14 @@ static const char remote_source[] =
 	"        if (k === 'focus' || k === 'blur' || k === 'close') return noop;\n"
 	"        if (k === 'then' || k === Symbol.toPrimitive) return undefined;\n"
 	"        if (k === Symbol.toStringTag) return 'Window';\n"
+	"        i = index(k);\n"
+	"        if (i >= 0) { r = nth(i); if (r !== undefined) return r; }\n"
 	"        throw blocked();\n"
 	"      },\n"
 	"      set: native.navigationEntry(function (t, k, v) { if (k === 'location') { go(v, false, \"Failed to set the 'location' property on 'Window'\"); return true; } throw blocked(); }),\n"
 	"      has: function (t, k) { return k === 'postMessage' || k === 'closed' || k === 'length' || k === 'location' || k === 'window' ||\n"
-	"        k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'focus' || k === 'blur' || k === 'close'; },\n"
+	"        k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'focus' || k === 'blur' || k === 'close' ||\n"
+	"        (index(k) >= 0 && (kind === PARENT || kind === TOP) && index(k) < native.info(kind, frame, 1)); },\n"
 	"      ownKeys: function () { return []; },\n"
 	"      getOwnPropertyDescriptor: function () { throw blocked(); },\n"
 	"      defineProperty: function () { throw blocked(); },\n"
@@ -303,7 +335,7 @@ static const char remote_source[] =
 	"    });\n"
 	"    return proxy;\n"
 	"  }\n"
-	"  native.setRemote(make, write, read);\n"
+	"  native.setRemote(make, write, read, lookup);\n"
 	"})";
 
 /* Starts an empty tape. */
@@ -346,7 +378,7 @@ bind_tape_ports(
 	if (tape->items.count == 0)
 		return 0;
 	item = wb_vector_at(&tape->items, 0);
-	if (item->type != BIND_TAPE_NUMBER || item->number < 1.0 || item->number > 4096.0)
+	if (item->type != BIND_TAPE_NUMBER || item->number < 1.0 || item->number > (double)REMOTE_PORTS_MAX)
 		return 0;
 	count = (size_t)item->number;
 	if (count + 1U > tape->items.count)
@@ -381,6 +413,24 @@ bind_window_set_remote(
 	window->remote_parent_is_top = parent_is_top;
 }
 
+/* Keeps the origins of the documents of other agents that embed the window, nearest first, each ended by LF (the top-level window's is the last). */
+int
+bind_window_set_embedder_origins(
+	struct bind_window *window,
+	const char *origins,
+	size_t length)
+{
+	int error;
+
+	wb_buffer_clear(&window->embedder_origins);
+	if (length == 0)
+		return 0;
+	error = wb_buffer_append(&window->embedder_origins, origins, length);
+	if (error != 0)
+		return error;
+	return 0;
+}
+
 /* Marks what the remote prelude left in a window. */
 void
 bind_remote_trace(
@@ -394,6 +444,8 @@ bind_remote_trace(
 		vm_heap_mark(heap, window->remote_write);
 	if (window->remote_read != NULL)
 		vm_heap_mark(heap, window->remote_read);
+	if (window->remote_lookup != NULL)
+		vm_heap_mark(heap, window->remote_lookup);
 	if (window->port_hooks != NULL)
 		vm_heap_mark(heap, window->port_hooks);
 	if (window->remote_parent != NULL)
@@ -479,14 +531,48 @@ bind_remote_relative(
 }
 
 /*
+ * Gives the proxy of the window of another agent a number names, as a window
+ * of that agent sees it (made once, by the window's prelude): via says whose
+ * frames the number is one of, its parent's (BIND_REMOTE_PARENT) or its top's.
+ * Reports 0 (null for a window the prelude cannot make), or why not.
+ */
+int
+bind_remote_lookup(
+	struct bind_window *window,
+	uint64_t number,
+	int via,
+	vm_value *result)
+{
+	vm_value args[2];
+	int status;
+
+	/* The prelude's lookup, run with the number. */
+	*result = VM_VALUE_NULL;
+	status = bind_remote_ready(window);
+	if (status != 0)
+		return status;
+	args[0] = vm_value_number((double)number);
+	args[1] = vm_value_int32(via);
+	status = vm_call(window->realm, vm_value_cell(window->remote_lookup), VM_VALUE_UNDEFINED, args, 2, result);
+	if (status == VM_THROWN) {
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+	if (status != 0)
+		*result = VM_VALUE_NULL;
+	return status;
+}
+
+/*
  * Delivers a message from a window of another agent to a window (a task
  * of the window's thread): unless the window's origin is not the one the
  * message may go to, its value is read from the tape into the window's
  * heap and a trusted MessageEvent with the sender's origin, its proxy as
  * the source and the message ports it carries is dispatched at the window.  The source is the proxy of
- * the sender as the window sees it: its parent's or its top's
- * (source_kind), or the frame an iframe element of its agent shows
- * (source_element).  Reports 0 (a message that may not go there, or whose
+ * the sender as the window sees it (struct bind_remote_source): its parent's
+ * or its top's, the frame an iframe element of its agent shows, a window of
+ * another agent its number names, or null.  Reports 0 (a message that may not go there, or whose
  * value could not be read, is dropped), or a fatal error.
  */
 int
@@ -495,8 +581,7 @@ bind_remote_deliver(
 	const struct bind_tape *tape,
 	const char *origin,
 	const char *target_origin,
-	int source_kind,
-	struct dom_element *source_element)
+	const struct bind_remote_source *from)
 {
 	struct vm_realm *realm;
 	struct bind_event *event;
@@ -521,11 +606,10 @@ bind_remote_deliver(
 	}
 	realm = window->realm;
 	if (strcmp(target_origin, "*") != 0) {
+		/* "null" (an opaque origin, or the file profile) is never a window's of another agent. */
 		wb_buffer_init(&own);
 		status = remote_origin(window, &own);
-		if (status == 0 && strcmp(target_origin, "/") == 0)
-			target_origin = origin;
-		if (status != 0 || strcmp(wb_buffer_string(&own), target_origin) != 0) {
+		if (status != 0 || strcmp(target_origin, "null") == 0 || strcmp(wb_buffer_string(&own), target_origin) != 0) {
 			wb_buffer_release(&own);
 			bind_port_drop(window, tape);
 			return status == ENOMEM ? ENOMEM : 0;
@@ -579,10 +663,21 @@ bind_remote_deliver(
 		goto done;
 
 	/* The source as the window sees it. */
-	if (source_element != NULL)
-		status = bind_remote_child(window, source_element, &source);
-	else
-		status = bind_remote_relative(window, source_kind, &source);
+	source = VM_VALUE_NULL;
+	switch (from->kind) {
+	case BIND_REMOTE_CHILD:
+		status = bind_remote_child(window, from->element, &source);
+		break;
+	case BIND_REMOTE_WINDOW:
+		status = bind_remote_lookup(window, from->number, from->via, &source);
+		break;
+	case BIND_REMOTE_NOBODY:
+		status = 0;
+		break;
+	default:
+		status = bind_remote_relative(window, from->kind, &source);
+		break;
+	}
 	if (status != 0)
 		goto done;
 
@@ -630,28 +725,77 @@ done:
 int
 bind_window_request_navigation(
 	struct bind_window *window,
+	const struct bind_origin *initiator,
+	const char *referrer,
+	int referrer_policy,
 	const char *url,
 	int replace)
 {
 	char *copy;
+	char *from;
 	int started;
+	int status;
 
 	/* A window gone navigates nowhere. */
 	if (window->detached)
 		return 0;
 
-	/* A frame's. */
-	if (window->frame != NULL)
-		return bind_frame_navigate(window, url, strlen(url), &started);
+	/* A frame's, which replaces the frame's entry when asked to. */
+	if (window->frame != NULL) {
+		status = bind_frame_navigate(window, initiator, referrer, referrer_policy, url, strlen(url), &started);
+		if (status == 0 && started)
+			bind_session_ask(window->frame, replace);
+		return status;
+	}
 
 	/* A top-level window's, which the program takes (bind_take_navigation). */
 	copy = strdup(url);
-	if (copy == NULL)
+	from = initiator != NULL ? strdup(referrer != NULL ? referrer : "") : NULL;
+	if (copy == NULL || (initiator != NULL && from == NULL)) {
+		free(copy);
+		free(from);
 		return ENOMEM;
+	}
 	free(window->top_navigation);
+	free(window->top_navigation_referrer);
 	window->top_navigation = copy;
+	window->top_navigation_referrer = from;
 	window->top_navigation_replace = replace;
+	window->top_navigation_policy = 0;
+	if (initiator != NULL)
+		window->top_navigation_policy = referrer_policy != 0 ? referrer_policy : NET_REFERRER_STRICT_ORIGIN_WHEN_CROSS_ORIGIN;
+	window->top_navigation_foreign = initiator != NULL;
+	if (initiator != NULL)
+		window->top_navigation_initiator = *initiator;
 	return 0;
+}
+
+/*
+ * Tells whether the navigation a top-level window has not handed over yet (bind_take_navigation) was asked for by
+ * another window's script, and then gives that window's origin.
+ */
+int
+bind_navigation_initiator(
+	const struct bind_window *window,
+	struct bind_origin *origin)
+{
+	if (window == NULL || window->top_navigation == NULL || window->top_navigation_referrer == NULL)
+		return 0;
+	*origin = window->top_navigation_initiator;
+	return 1;
+}
+
+/* Appends the referrer URL the window whose script asked for a pending navigation gave (1; empty: none), else 0 (the page's own is used). */
+int
+bind_navigation_referrer(
+	const struct bind_window *window,
+	struct wb_buffer *out)
+{
+	if (window == NULL || window->top_navigation == NULL || window->top_navigation_referrer == NULL)
+		return 0;
+	/* A referrer that cannot be copied leaves none, not the page's own. */
+	(void)wb_buffer_append_string(out, window->top_navigation_referrer);
+	return 1;
 }
 
 /* Runs the remote prelude in a window the first time it needs it (its natives are this file's). */
@@ -664,14 +808,18 @@ bind_remote_ready(
 		unsigned length;
 		vm_native native;
 	} natives[] = {
-		{ "setRemote", 3, remote_set },
-		{ "post", 4, remote_post },
+		{ "setRemote", 4, remote_set },
+		{ "post", 5, remote_post },
+		{ "targetOrigin", 1, remote_target_origin },
 		{ "navigate", 4, remote_navigate },
 		{ "navigationEntry", 1, bind_navigation_entry },
-		{ "navigationRefusal", 1, bind_navigation_refusal },
+		{ "navigationRefusal", 2, bind_navigation_refusal },
 		{ "info", 3, remote_info },
+		{ "frameAt", 3, remote_frame_at },
+		{ "self", 1, remote_self },
 		{ "detach", 1, remote_detach },
 		{ "detached", 1, remote_detached },
+		{ "blocked", 0, remote_blocked },
 		{ "portKind", 1, bind_port_kind },
 		{ "portExport", 1, bind_port_export },
 		{ "portAdopt", 1, bind_port_adopt },
@@ -679,7 +827,6 @@ bind_remote_ready(
 	struct vm_realm *realm;
 	struct vm_object *object;
 	struct vm_function *function;
-	struct vm_string *source;
 	vm_value maker;
 	vm_value args[2];
 	vm_value ignored;
@@ -699,6 +846,8 @@ bind_remote_ready(
 	args[1] = vm_value_cell(realm->global);
 	for (index = 0; index < sizeof(natives) / sizeof(natives[0]); index++) {
 		status = js_builtin_function(realm, natives[index].name, natives[index].length, natives[index].native, NULL, &function);
+		if (status == 0 && natives[index].native == remote_blocked)
+			status = js_builtin_string(realm, REMOTE_BLOCKED, &function->data);
 		if (status == 0)
 			status = js_builtin_value(realm, object, natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 		if (status != 0)
@@ -706,10 +855,7 @@ bind_remote_ready(
 	}
 
 	/* The source, run with them. */
-	source = vm_string_from_utf8(realm->heap, remote_source, sizeof(remote_source) - 1U);
-	if (source == NULL)
-		return ENOMEM;
-	status = js_builtin_evaluate(realm, source, 1, &maker);
+	status = js_builtin_evaluate_static(realm, remote_source, remote_source, sizeof(remote_source) - 1U, 1, &maker);
 	if (status == 0)
 		status = vm_call(realm, maker, VM_VALUE_UNDEFINED, args, 2, &ignored);
 	if (status == VM_THROWN) {
@@ -725,7 +871,7 @@ bind_remote_ready(
 	return 0;
 }
 
-/* setRemote(maker, write, read): the remote prelude's functions. */
+/* setRemote(maker, write, read, lookup): the remote prelude's functions. */
 static int
 remote_set(
 	struct vm_realm *realm,
@@ -739,7 +885,7 @@ remote_set(
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
-	for (index = 0; index < 3U; index++) {
+	for (index = 0; index < 4U; index++) {
 		if (!vm_value_is_callable(js_argument(args, count, index)))
 			return vm_throw_type_error(realm, "setRemote: a parameter is not a function.");
 	}
@@ -747,10 +893,15 @@ remote_set(
 	window->remote_maker = vm_value_as_cell(args[0]);
 	window->remote_write = vm_value_as_cell(args[1]);
 	window->remote_read = vm_value_as_cell(args[2]);
+	window->remote_lookup = vm_value_as_cell(args[3]);
 	return 0;
 }
 
-/* post(kind, frame, tape, targetOrigin): a message written by the prelude, given to the embedder. */
+/*
+ * post(kind, frame, message, transfer, targetOrigin): a message given to the embedder.  The sender is the window whose
+ * script posts (HTML's incumbent), which may be another window than the proxy's of the same agent: the message is
+ * written by its prelude, in its realm, and its origin is the message's.
+ */
 static int
 remote_post(
 	struct vm_realm *realm,
@@ -760,7 +911,9 @@ remote_post(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct bind_window *sender;
 	struct bind_tape tape;
+	vm_value pass[2];
 	struct wb_buffer target;
 	struct wb_buffer origin;
 	double kind;
@@ -770,28 +923,43 @@ remote_post(
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
-	if (window->host.remote == NULL || window->detached)
-		return 0;
+	sender = bind_window_incumbent(realm);
+	if (sender->detached || sender->document == NULL)
+		sender = window;
 	status = vm_to_number(realm, js_argument(args, count, 0), &kind);
 	if (status == 0)
 		status = vm_to_number(realm, js_argument(args, count, 1), &frame);
+	if (status == 0)
+		status = bind_remote_ready(sender);
 	if (status != 0)
 		return status;
 
-	/* The tape, the origin it may go to and the sender's. */
+	/* The message and its transfer list written by the sender's prelude (its transfer list let go even when nothing is sent). */
+	pass[0] = js_argument(args, count, 2);
+	pass[1] = js_argument(args, count, 3);
 	bind_tape_init(&tape);
+	status = bind_remote_write(realm, sender, pass, 2, &tape);
+	if (status != 0)
+		return status;
+	if (window->host.remote == NULL || window->detached) {
+		bind_port_drop(sender, &tape);
+		bind_tape_release(&tape);
+		return 0;
+	}
+
+	/* The origin it may go to and the sender's. */
 	wb_buffer_init(&target);
 	wb_buffer_init(&origin);
-	status = bind_remote_tape_write(realm, js_argument(args, count, 2), &tape);
+	status = remote_utf8(realm, js_argument(args, count, 4), &target);
 	if (status == 0)
-		status = remote_utf8(realm, js_argument(args, count, 3), &target);
+		status = remote_origin(sender, &origin);
 	if (status == 0)
-		status = remote_origin(window, &origin);
-	if (status == 0)
-		status = window->host.remote->post(window->host.remote_context, window, (int)kind, (uint64_t)frame, &tape, wb_buffer_string(&target),
+		status = window->host.remote->post(window->host.remote_context, sender, (int)kind, (uint64_t)frame, &tape, wb_buffer_string(&target),
 		    wb_buffer_string(&origin));
-	else
+	else {
+		bind_port_drop(sender, &tape);
 		bind_tape_release(&tape);
+	}
 	wb_buffer_release(&target);
 	wb_buffer_release(&origin);
 
@@ -801,7 +969,48 @@ remote_post(
 	return status;
 }
 
-/* navigate(kind, frame, url, replace): the window pointed at a URL, resolved against the caller's document. */
+/*
+ * targetOrigin(text): the serialized origin a postMessage target origin
+ * other than '*' names, checked before the message is written (the
+ * sender's for '/', the sender being the window whose script posts;
+ * "null" for the file profile, or an opaque sender's).
+ */
+static int
+remote_target_origin(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *sender;
+	struct bind_origin origin;
+	struct vm_string *text;
+	struct vm_string *made;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	sender = bind_window_incumbent(realm);
+	if (sender->detached || sender->document == NULL)
+		sender = bind_window_of(realm);
+	status = bind_to_string(realm, js_argument(args, count, 0), &text);
+	if (status == 0)
+		status = bind_window_post_origin(realm, sender, text, &origin);
+	if (status != 0)
+		return status;
+	made = vm_string_from_utf8(realm->heap, origin.text, strlen(origin.text));
+	if (made == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(made);
+	return 0;
+}
+
+/*
+ * navigate(kind, frame, url, replace): the window pointed at a URL, resolved against the caller's document.  The caller is
+ * the window whose script navigates (HTML's incumbent), which may be another window than the proxy's of the same origin:
+ * its document's base URL is the base, and its origin is the navigation's initiator's.
+ */
 static int
 remote_navigate(
 	struct vm_realm *realm,
@@ -811,8 +1020,9 @@ remote_navigate(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct bind_window *caller;
 	struct wb_buffer text;
-	struct wb_buffer base;
+	struct wb_buffer page;
 	struct wb_buffer href;
 	struct net_url base_url;
 	struct net_url url;
@@ -826,6 +1036,9 @@ remote_navigate(
 	window = bind_window_of(realm);
 	if (window->host.remote == NULL || window->detached)
 		return 0;
+	caller = bind_window_incumbent(realm);
+	if (caller->document == NULL)
+		caller = window;
 	status = vm_to_number(realm, js_argument(args, count, 0), &kind);
 	if (status == 0)
 		status = vm_to_number(realm, js_argument(args, count, 1), &frame);
@@ -833,17 +1046,17 @@ remote_navigate(
 		return status;
 	replace = js_argument(args, count, 3) == VM_VALUE_TRUE;
 
-	/* The URL against the caller's document's. */
+	/* The URL against the caller's document's base URL (its first HTML <base href>, or its URL). */
 	wb_buffer_init(&text);
-	wb_buffer_init(&base);
+	wb_buffer_init(&page);
 	wb_buffer_init(&href);
 	memset(&base_url, 0, sizeof(base_url));
 	memset(&url, 0, sizeof(url));
 	status = remote_utf8(realm, js_argument(args, count, 2), &text);
 	if (status == 0)
-		status = bind_document_url(window->document, 1, &base);
+		status = bind_document_url(caller->document, 1, &page);
 	if (status == 0)
-		status = net_url_parse(wb_buffer_string(&base), base.length, NULL, &base_url);
+		status = bind_reflection_base(caller->document, &base_url);
 	if (status == 0) {
 		status = net_url_parse(wb_buffer_string(&text), text.length, &base_url, &url);
 		if (status == EINVAL) {
@@ -853,8 +1066,12 @@ remote_navigate(
 	}
 	if (status == 0)
 		status = net_url_serialize(&url, 0, &href);
+	/* A javascript: URL, and a local file for a page that is not one, navigate nowhere (as windowNavigate). */
+	if (status == 0 && (strncmp(wb_buffer_string(&href), "javascript:", 11) == 0 ||
+	    (strncmp(wb_buffer_string(&href), "file:", 5) == 0 && strncmp(wb_buffer_string(&page), "file:", 5) != 0)))
+		goto done;
 	if (status == 0)
-		status = window->host.remote->navigate(window->host.remote_context, window, (int)kind, (uint64_t)frame, wb_buffer_string(&href), replace);
+		status = window->host.remote->navigate(window->host.remote_context, caller, (int)kind, (uint64_t)frame, wb_buffer_string(&href), replace);
 	if (status == ENOENT)
 		status = 0;
 
@@ -862,7 +1079,7 @@ done:
 	net_url_release(&url);
 	net_url_release(&base_url);
 	wb_buffer_release(&text);
-	wb_buffer_release(&base);
+	wb_buffer_release(&page);
 	wb_buffer_release(&href);
 	return status;
 }
@@ -900,6 +1117,96 @@ remote_info(
 	return 0;
 }
 
+/*
+ * frameAt(kind, frame, index): the index-th frame of the window's parent or top (kind): undefined when there is none, null
+ * when it shows no window, the window itself (as the script that asks sees it) when it is the frame the window is in, else
+ * the number that names it.
+ */
+static int
+remote_frame_at(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *root;
+	uint64_t number;
+	double kind;
+	double frame;
+	double index;
+	unsigned depth;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	status = vm_to_number(realm, js_argument(args, count, 0), &kind);
+	if (status == 0)
+		status = vm_to_number(realm, js_argument(args, count, 1), &frame);
+	if (status == 0)
+		status = vm_to_number(realm, js_argument(args, count, 2), &index);
+	if (status != 0)
+		return status;
+	if (window->host.remote == NULL || window->detached || window->host.remote->slot == NULL || index < 0.0)
+		return 0;
+
+	/* The embedder's number of the frame. */
+	number = 0;
+	status = window->host.remote->slot(window->host.remote_context, (int)kind, (uint64_t)frame, (size_t)index, &number);
+	if (status == ENOENT)
+		return 0;
+	if (status != 0)
+		return status;
+	if (number == 0) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* The frame the window is in is the window of the frame's page. */
+	if (window->host.remote->self != NULL && number == window->host.remote->self(window->host.remote_context, BIND_REMOTE_SELF_FRAME)) {
+		root = window;
+		for (depth = 0; root != NULL && !root->remote_framed && depth < 64U; depth++)
+			root = bind_window_frame_parent(root);
+		*result = VM_VALUE_NULL;
+		if (root == NULL || !root->remote_framed)
+			return 0;
+		return bind_window_view(realm, bind_window_incumbent(realm), root, result);
+	}
+
+	/* Any other: its number. */
+	*result = vm_value_number((double)number);
+	return 0;
+}
+
+/* self(which): what the window is itself (BIND_REMOTE_SELF_PARENT is the top-level window of a frame of another agent's only; else 0). */
+static int
+remote_self(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	double which;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_number(0.0);
+	window = bind_window_of(realm);
+	status = vm_to_number(realm, js_argument(args, count, 0), &which);
+	if (status != 0)
+		return status;
+	if (window->host.remote == NULL || window->host.remote->self == NULL || window->detached)
+		return 0;
+	if ((int)which == BIND_REMOTE_SELF_PARENT && !window->remote_framed)
+		return 0;
+	*result = vm_value_number((double)window->host.remote->self(window->host.remote_context, (int)which));
+	return 0;
+}
+
 /* detach(buffer): an ArrayBuffer transferred with a message keeps no bytes. */
 static int
 remote_detach(
@@ -929,6 +1236,40 @@ remote_detached(
 	UNUSED_PARAMETER(this_value);
 	*result = js_typed_detached(js_argument(args, count, 0)) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 	return 0;
+}
+
+/* blocked(): the SecurityError a script gets when it reaches into a window of another origin (the function's data is the message). */
+static int
+remote_blocked(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *name;
+	vm_value message;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Without the interface it is thrown here (as an Error) instead. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->prototypes[BIND_DOM_EXCEPTION] == NULL) {
+		status = bind_throw_dom(realm, "SecurityError", REMOTE_BLOCKED);
+		return status;
+	}
+
+	/* Succeeded: the exception, for the caller to throw. */
+	name = vm_atom_from_ascii(realm->heap, "SecurityError");
+	if (name == NULL)
+		return ENOMEM;
+	message = js_builtin_callee(realm)->data;
+	status = bind_dom_exception(window, name, (struct vm_string *)vm_value_as_cell(message), result);
+	return status;
 }
 
 /* Makes a proxy of a window of another agent in a window's heap (the prelude run first). */
@@ -1027,6 +1368,92 @@ bind_remote_tape_write(
 	return 0;
 }
 
+/*
+ * Writes a message out of a window's heap with the window's writer (args are the writer's; an exception it throws is
+ * reported in the realm of caller) into a tape whose head the window makes itself: how many ends the writer carried,
+ * and their numbers in the order it carried them.  A write that runs inside it (a message the writer sends on the
+ * way) takes its own ends and leaves those before it.  The ends carried by a write that fails are closed.  Reports 0,
+ * or why not (the tape is empty then).
+ */
+int
+bind_remote_write(
+	struct vm_realm *caller,
+	struct bind_window *window,
+	const vm_value *args,
+	unsigned count,
+	struct bind_tape *tape)
+{
+	struct vm_realm *realm;
+	struct bind_tape_item item;
+	struct vm_cell *root;
+	vm_value written;
+	uint64_t *ids;
+	size_t mark;
+	size_t carried;
+	size_t index;
+	int status;
+
+	/* The writer, then the ends it carried, taken off the list at once (nothing it runs later can add to them). */
+	realm = window->realm;
+	mark = window->port_carried.count;
+	written = VM_VALUE_UNDEFINED;
+	status = vm_call(caller, vm_value_cell(window->remote_write), VM_VALUE_UNDEFINED, args, count, &written);
+	carried = window->port_carried.count > mark ? window->port_carried.count - mark : 0;
+	ids = NULL;
+	if (carried != 0) {
+		ids = malloc(carried * sizeof(*ids));
+		if (ids == NULL) {
+			for (index = 0; index < carried; index++) {
+				if (window->host.remote != NULL && window->host.remote->port_close != NULL)
+					window->host.remote->port_close(window->host.remote_context,
+					    *(uint64_t *)wb_vector_at(&window->port_carried, mark + index));
+			}
+			carried = 0;
+			if (status == 0)
+				status = ENOMEM;
+		} else {
+			memcpy(ids, wb_vector_at(&window->port_carried, mark), carried * sizeof(*ids));
+		}
+	}
+	window->port_carried.count = mark;
+	if (status == 0 && carried > REMOTE_PORTS_MAX)
+		status = bind_throw_dom(caller, "DataCloneError", "Too many message ports to be cloned.");
+	if (status == 0 && !vm_value_is_object(written))
+		status = EINVAL;
+
+	/* The head, then the writer's items. */
+	memset(&item, 0, sizeof(item));
+	item.type = BIND_TAPE_NUMBER;
+	item.number = (double)carried;
+	if (status == 0)
+		status = wb_vector_push(&tape->items, &item);
+	for (index = 0; status == 0 && index < carried; index++) {
+		item.number = (double)ids[index];
+		status = wb_vector_push(&tape->items, &item);
+	}
+	if (status == 0) {
+		root = NULL;
+		status = vm_heap_add_root(realm->heap, &root);
+		if (status == 0) {
+			root = vm_value_as_cell(written);
+			status = bind_remote_tape_write(realm, written, tape);
+			vm_heap_remove_root(realm->heap, &root);
+		}
+	}
+
+	/* A write that failed closes what it carried. */
+	if (status != 0) {
+		for (index = 0; index < carried; index++) {
+			if (window->host.remote != NULL && window->host.remote->port_close != NULL)
+				window->host.remote->port_close(window->host.remote_context, ids[index]);
+		}
+		bind_tape_release(tape);
+		bind_tape_init(tape);
+	}
+	free(ids);
+	return status;
+}
+
 /* Makes an array of a heap of a tape's items. */
 int
 bind_remote_tape_read(
@@ -1069,7 +1496,7 @@ bind_remote_tape_read(
 			value = VM_VALUE_UNDEFINED;
 			break;
 		}
-		status = vm_set(realm, *array, vm_value_int32((int32_t)index), value, 1);
+		status = vm_object_define(realm->heap, (struct vm_object *)vm_value_as_cell(*array), vm_value_int32((int32_t)index), value, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return status;
 	}
@@ -1084,16 +1511,7 @@ remote_origin(
 	struct bind_window *window,
 	struct wb_buffer *origin)
 {
-	vm_value value;
-	int status;
-
-	/* The location's origin. */
-	status = bind_location_part(window, BIND_LOCATION_ORIGIN, &value);
-	if (status != 0)
-		return status;
-	if (!vm_value_is_string(value))
-		return wb_buffer_append(origin, "null", 4);
-	return vm_string_to_utf8((struct vm_string *)vm_value_as_cell(value), origin);
+	return wb_buffer_append_string(origin, bind_window_origin(window)->text);
 }
 
 /* A value as a string, in UTF-8. */

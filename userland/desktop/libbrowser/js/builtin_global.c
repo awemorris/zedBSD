@@ -35,7 +35,7 @@ static int global_parse_float(struct vm_realm *realm, vm_value this_value, const
 static int global_is_nan(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_is_finite(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_eval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int global_evaluate(struct vm_realm *realm, const struct vm_string *source, int strict, vm_value metadata, vm_value *result);
+static int global_evaluate(struct vm_realm *realm, const struct vm_string *source, unsigned how, vm_value metadata, vm_value *result);
 static int global_direct_eval(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
 static int global_run_eval(struct vm_realm *realm, const struct vm_string *source, const struct vm_string *record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
 static uint32_t global_skip_space(const struct vm_string *string, uint32_t index);
@@ -95,7 +95,8 @@ js_builtin_install_global(
 /*
  * Evaluates source text as global code (strict when asked or when it says
  * so) and stores its completion value; a syntax error is thrown as a
- * SyntaxError.  The code carries no source metadata.
+ * SyntaxError.  The code carries no source metadata, and its functions no
+ * source text (they are the browser's own, written as native code).
  */
 int
 js_builtin_evaluate(
@@ -106,17 +107,155 @@ js_builtin_evaluate(
 {
 	int status;
 
-	/* The code of the browser itself says nowhere it was made. */
-	status = global_evaluate(realm, source, strict, VM_VALUE_UNDEFINED, result);
+	/* The code of the browser itself says nowhere it was made, nor what its functions' text is. */
+	status = global_evaluate(realm, source, (strict ? JS_PARSE_STRICT : 0U) | JS_PARSE_NO_SOURCE, VM_VALUE_UNDEFINED, result);
 	return status;
+}
+
+/*
+ * Runs the code kept under a key, as a script of the realm, and stores its
+ * completion value; the code is the heap's own, or is built from the
+ * template of the process.  ENOENT when nothing is kept for the key.
+ */
+int
+js_builtin_run_kept(
+	struct vm_realm *realm,
+	const void *key,
+	vm_value *result)
+{
+	const struct vm_template *template;
+	struct vm_code *code;
+	struct vm_cell *root;
+	struct vm_function *closure;
+	int status;
+
+	/* The compiled code, which does not depend on the realm it was compiled for. */
+	code = vm_heap_kept_code(realm->heap, key);
+	if (code != NULL) {
+		/* The heap keeps it alive. */
+		root = NULL;
+	} else {
+		/* A heap that has none builds it from the template of the process, when an earlier heap made one. */
+		template = vm_template_find(key);
+		if (template == NULL)
+			return ENOENT;
+		status = vm_template_instantiate(realm->heap, template, &code);
+		if (status != 0)
+			return status;
+
+		/* Keeps it alive until the closure holds it, since a full table of kept code keeps nothing. */
+		root = &code->cell;
+		status = vm_heap_add_root(realm->heap, &root);
+		if (status != 0)
+			return status;
+
+		/* Keeps it for the heap, as the heap that compiled it does. */
+		vm_heap_keep_code(realm->heap, key, code);
+	}
+
+	/* The program as a script of this realm. */
+	closure = vm_closure_create(realm, code, NULL);
+	if (root != NULL)
+		vm_heap_remove_root(realm->heap, &root);
+	if (closure == NULL)
+		return ENOMEM;
+	closure->source = VM_VALUE_UNDEFINED;
+	return vm_call(realm, vm_value_cell(closure), vm_value_cell(realm->global), NULL, 0, result);
+}
+
+/*
+ * Evaluates the browser's own source text as js_builtin_evaluate does, and
+ * keeps its compiled code in the realm's heap under a key, so that
+ * js_builtin_run_kept runs it in the other realms of the heap without
+ * parsing it again.  One key stands for one source and one strictness.
+ */
+int
+js_builtin_evaluate_keep(
+	struct vm_realm *realm,
+	const void *key,
+	const struct vm_string *source,
+	int strict,
+	vm_value *result)
+{
+	struct wb_units units;
+	struct js_program program;
+	struct js_syntax_error error;
+	struct vm_function *function;
+	char message[200];
+	int status;
+
+	/* The source's characters. */
+	wb_units_init(&units);
+	status = vm_string_append_units(source, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* The tree, then the code; the tree points into the characters, which are released after the code is made. */
+	*result = VM_VALUE_UNDEFINED;
+	status = js_parse(units.data, units.length, (strict ? JS_PARSE_STRICT : 0U) | JS_PARSE_NO_SOURCE, &program, &error);
+	if (status == 0) {
+		status = js_compile(realm, &program, &function, &error);
+		js_program_release(&program);
+	}
+	wb_units_release(&units);
+
+	/* A syntax error is a SyntaxError; what is not supported yet an Error. */
+	if (status == EINVAL && error.unsupported)
+		return vm_throw_error(realm, VM_ERROR_PLAIN, error.message);
+	if (status == EINVAL) {
+		snprintf(message, sizeof(message), "%s", error.message);
+		return vm_throw_error(realm, VM_ERROR_SYNTAX, message);
+	}
+	if (status != 0)
+		return status;
+
+	/* The code is kept for the other realms of the heap, then run in this one. */
+	vm_heap_keep_code(realm->heap, key, function->code);
+
+	/* The code is also published for the other heaps of the process; failing to is no fault, they compile it themselves. */
+	(void)vm_template_publish(key, function->code);
+	function->source = VM_VALUE_UNDEFINED;
+	return vm_call(realm, vm_value_cell(function), vm_value_cell(realm->global), NULL, 0, result);
+}
+
+/*
+ * Runs the browser's own source text, held in static storage, as a script of
+ * the realm: from the code kept for it when an earlier realm or heap made
+ * it, else by compiling it and keeping the code.  The key is the address of
+ * the static text, so that one key stands for one source and one strictness.
+ */
+int
+js_builtin_evaluate_static(
+	struct vm_realm *realm,
+	const void *key,
+	const char *text,
+	size_t size,
+	int strict,
+	vm_value *result)
+{
+	struct vm_string *source;
+	int status;
+
+	/* The code kept under the key, which runs without parsing the text again. */
+	status = js_builtin_run_kept(realm, key, result);
+	if (status != ENOENT)
+		return status;
+
+	/* The first time: the text is compiled and its code kept. */
+	source = vm_string_from_utf8(realm->heap, text, size);
+	if (source == NULL)
+		return ENOMEM;
+	return js_builtin_evaluate_keep(realm, key, source, strict, result);
 }
 
 /*
  * Evaluates source text made at run time (eval, the Function constructor) as
  * js_builtin_evaluate does, and gives the code the metadata of the script that
  * is running: its URL and whether its errors are muted, marked as made at run
- * time.  When the running script has none (the browser's own code), neither
- * does the new code.
+ * time.  When the running script has none (the browser's own code), the new
+ * code is marked as made at run time and has no URL and no trust.
  */
 int
 js_builtin_evaluate_dynamic(
@@ -131,15 +270,23 @@ js_builtin_evaluate_dynamic(
 	vm_value metadata;
 	int status;
 
-	/* The script that is running, which the code made here belongs to. */
-	parent = vm_script_source_of(vm_running_source(realm));
-	if (parent == NULL) {
-		status = global_evaluate(realm, source, strict, VM_VALUE_UNDEFINED, result);
-		return status;
+	/* The host may refuse to make code out of a string (a Content-Security-Policy without 'unsafe-eval'). */
+	if (realm->compile_strings != NULL) {
+		status = realm->compile_strings(realm, source);
+		if (status != 0)
+			return status;
 	}
 
+	/* The script that is running, which the code made here belongs to (none: it has no URL and no trust). */
+	parent = vm_script_source_of(vm_running_source(realm));
+	if (parent == NULL && realm->caller != NULL && realm->caller != realm)
+		parent = vm_script_source_of(vm_running_source(realm->caller));
+
 	/* Its metadata, kept while the code is compiled and run. */
-	made = vm_script_source_create(realm->heap, parent->url, parent->base, VM_SOURCE_DYNAMIC | (parent->flags & VM_SOURCE_MUTED));
+	if (parent != NULL)
+		made = vm_script_source_create(realm->heap, parent->url, parent->base, VM_SOURCE_DYNAMIC | (parent->flags & (VM_SOURCE_MUTED | VM_SOURCE_CSP_TRUSTED)));
+	else
+		made = vm_script_source_create(realm->heap, NULL, NULL, VM_SOURCE_DYNAMIC);
 	if (made == NULL)
 		return ENOMEM;
 	root = &made->cell;
@@ -147,7 +294,7 @@ js_builtin_evaluate_dynamic(
 	if (status != 0)
 		return status;
 	metadata = vm_value_cell(made);
-	status = global_evaluate(realm, source, strict, metadata, result);
+	status = global_evaluate(realm, source, strict ? JS_PARSE_STRICT : 0U, metadata, result);
 	vm_heap_remove_root(realm->heap, &root);
 	if (status != 0)
 		return status;
@@ -161,14 +308,13 @@ static int
 global_evaluate(
 	struct vm_realm *realm,
 	const struct vm_string *source,
-	int strict,
+	unsigned how,
 	vm_value metadata,
 	vm_value *result)
 {
 	struct wb_units units;
 	struct js_syntax_error error;
 	char message[200];
-	unsigned how;
 	int status;
 
 	/* The source's characters. */
@@ -194,9 +340,6 @@ global_evaluate(
 	}
 
 	/* The run, as a script of the realm. */
-	how = 0;
-	if (strict)
-		how = JS_PARSE_STRICT;
 	status = js_run_script_source(realm, units.data, units.length, how, metadata, result, &error);
 	wb_units_release(&units);
 
@@ -541,8 +684,15 @@ global_run_eval(
 	uint16_t flags;
 	int status;
 
-	/* The source's characters. */
+	/* The host may refuse to make code out of a string (a Content-Security-Policy without 'unsafe-eval'). */
 	*result = VM_VALUE_UNDEFINED;
+	if (realm->compile_strings != NULL) {
+		status = realm->compile_strings(realm, source);
+		if (status != 0)
+			return status;
+	}
+
+	/* The source's characters. */
 	wb_units_init(&units);
 	status = vm_string_append_units(source, &units);
 	if (status != 0) {
@@ -562,6 +712,8 @@ global_run_eval(
 			how |= JS_PARSE_SCOPED;
 		if ((flags & VM_EVAL_RECORD_NEW_TARGET) != 0U)
 			how |= JS_PARSE_NEW_TARGET;
+		if ((flags & VM_EVAL_RECORD_FIELD) != 0U)
+			how |= JS_PARSE_NO_ARGUMENTS;
 		if (env != VM_VALUE_UNDEFINED)
 			site.env = (struct vm_env *)vm_value_as_cell(env);
 	}
@@ -588,20 +740,26 @@ global_run_eval(
 	if (caller != NULL)
 		function->scope = caller->scope;
 
-	/* The code belongs to the script that is running, marked as made at run time. */
+	/*
+	 * The code belongs to the script that is running, marked as made at run time.  When none is known it has no URL and no
+	 * trust, and is no script's: the incumbent is looked for past it, as it is past code a script did not make.
+	 */
 	parent = vm_script_source_of(caller != NULL ? caller->source : vm_running_source(realm));
-	if (parent != NULL) {
-		root = &function->object.cell;
-		status = vm_heap_add_root(realm->heap, &root);
-		if (status != 0)
-			return status;
+	if (parent == NULL && caller == NULL && realm->caller != NULL && realm->caller != realm)
+		parent = vm_script_source_of(vm_running_source(realm->caller));
+	root = &function->object.cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	if (parent != NULL)
 		made = vm_script_source_create(realm->heap, parent->url, parent->base,
-		    VM_SOURCE_DYNAMIC | (parent->flags & VM_SOURCE_MUTED));
-		vm_heap_remove_root(realm->heap, &root);
-		if (made == NULL)
-			return ENOMEM;
-		function->source = vm_value_cell(made);
-	}
+		    VM_SOURCE_DYNAMIC | (parent->flags & (VM_SOURCE_MUTED | VM_SOURCE_CSP_TRUSTED | VM_SOURCE_NO_SCRIPT)));
+	else
+		made = vm_script_source_create(realm->heap, NULL, NULL, VM_SOURCE_DYNAMIC | VM_SOURCE_NO_SCRIPT);
+	vm_heap_remove_root(realm->heap, &root);
+	if (made == NULL)
+		return ENOMEM;
+	function->source = vm_value_cell(made);
 
 	/* The run. */
 	status = vm_call(realm, vm_value_cell(function), this_value, NULL, 0, result);

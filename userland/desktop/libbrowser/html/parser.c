@@ -117,6 +117,7 @@ html_parser_create_fragment(
 	if (error != 0)
 		return error;
 	p->context = context;
+	p->shadow_roots = 0;
 
 	/* The tokenizer's state is the one the context's content is read in. */
 	state = parser_fragment_state(context, scripting);
@@ -176,14 +177,14 @@ html_parser_fragment_root(
 
 /*
  * Sets whether a template with a shadowrootmode becomes a shadow root (the
- * default) or stays a template.
+ * default for a document's parser) or stays a template.
  */
 void
 html_parser_set_shadow_roots(
 	struct html_parser *p,
 	int allow)
 {
-	/* The choice is read when each template closes. */
+	/* The choice is read when each template opens. */
 	p->shadow_roots = allow != 0;
 }
 
@@ -199,6 +200,34 @@ html_parser_set_script_hook(
 	/* The hook and what it is given. */
 	p->script_hook = hook;
 	p->script_context = context;
+}
+
+/*
+ * Sets what starts loading the image of each img element the parser inserts.
+ */
+void
+html_parser_set_image_hook(
+	struct html_parser *p,
+	html_image_hook hook,
+	void *context)
+{
+	/* The hook and what it is given. */
+	p->image_hook = hook;
+	p->image_context = context;
+}
+
+/*
+ * Sets what reads the pragma of each meta element the parser inserts.
+ */
+void
+html_parser_set_meta_hook(
+	struct html_parser *p,
+	html_meta_hook hook,
+	void *context)
+{
+	/* The hook and what it is given. */
+	p->meta_hook = hook;
+	p->meta_context = context;
 }
 
 /* Transfers stack tracing to an owner that participates in the GC graph. */
@@ -264,6 +293,10 @@ html_parser_feed(
 {
 	int error;
 
+	/* Input given after an abort is thrown away. */
+	if (p->aborted)
+		return 0;
+
 	/* Appends the text to the input. */
 	error = html_input_append(&p->input, units, length);
 	if (error != 0)
@@ -299,6 +332,10 @@ html_parser_write(
 	/* A failed parser cannot safely expose another input boundary. */
 	if (p->failed)
 		return ENOMEM;
+
+	/* An aborted parser takes no more text. */
+	if (p->aborted)
+		return 0;
 
 	/* Only a parser executing a script has a supported insertion point. */
 	if (p->insertion_point == (size_t)-1 || p->stopped)
@@ -399,6 +436,38 @@ tb_run_script(
 }
 
 /*
+ * Tells the page of an img element the parser inserted, so that its image
+ * starts loading.
+ */
+void
+tb_image_inserted(
+	struct html_parser *p,
+	struct dom_element *image)
+{
+	/* An image in a template's contents, or under a node a script took out, is left for a later change. */
+	if (p->image_hook == NULL || image == NULL || !parser_script_connected(p, image))
+		return;
+	if (p->image_hook(p->image_context, image) != 0)
+		p->failed = 1;
+}
+
+/*
+ * Tells the page of a meta element the parser inserted, so that it reads the
+ * pragma the element gives.
+ */
+void
+tb_meta_inserted(
+	struct html_parser *p,
+	struct dom_element *meta)
+{
+	/* A meta element in a template's contents, or under a node a script took out, gives nothing. */
+	if (p->meta_hook == NULL || meta == NULL || !parser_script_connected(p, meta))
+		return;
+	if (p->meta_hook(p->meta_context, meta) != 0)
+		p->failed = 1;
+}
+
+/*
  * Ends the input and finishes the tree.
  */
 int
@@ -406,6 +475,10 @@ html_parser_finish(
 	struct html_parser *p)
 {
 	int error;
+
+	/* An aborted parse does not take its input's end. */
+	if (p->aborted)
+		return 0;
 
 	/* Closes the input and runs to end of file. */
 	html_input_close(&p->input);
@@ -418,6 +491,47 @@ html_parser_finish(
 }
 
 /*
+ * Aborts the parse (the standard's "abort a parser"): no token is taken any
+ * more, the input given later is thrown away, and the stack of open elements
+ * is emptied (at once, or when the running parse returns).
+ */
+void
+html_parser_abort(
+	struct html_parser *p)
+{
+	/* Stops the token loop for good. */
+	p->stopped = 1;
+	p->aborted = 1;
+
+	/* A parse still on the C stack empties the stack when it returns. */
+	if (p->run_depth == 0)
+		wb_vector_clear(&p->open);
+}
+
+/*
+ * Tells whether the parse was aborted.
+ */
+int
+html_parser_aborted(
+	const struct html_parser *p)
+{
+	/* The flag stays set for the parser's life. */
+	return p->aborted;
+}
+
+/*
+ * Tells whether the parser is still active: neither stopped at the end of
+ * its input nor aborted.
+ */
+int
+html_parser_active(
+	const struct html_parser *p)
+{
+	/* Both ways of ending set the stopped flag. */
+	return !p->stopped;
+}
+
+/*
  * Reports how many parse errors the tokenizer and the tree builder found.
  */
 size_t
@@ -426,6 +540,18 @@ html_parser_errors(
 {
 	/* Adds the two counts. */
 	return p->error_count + p->tokenizer.error_count;
+}
+
+/*
+ * Tells whether the parser is running a script it parsed (the standard's
+ * script nesting level above zero): only then has it an insertion point.
+ */
+int
+html_parser_running_script(
+	const struct html_parser *p)
+{
+	/* The point is published for the script hook and withdrawn after it. */
+	return p->insertion_point != (size_t)-1;
 }
 
 /*
@@ -2094,6 +2220,9 @@ parser_run(
 	struct dom_element *adjusted;
 	enum html_token_type type;
 
+	/* Counts the nesting, so an abort inside a hook waits for the outer run. */
+	p->run_depth++;
+
 	/* Takes one token after another. */
 	while (!p->stopped && !p->failed) {
 		/* A CDATA section may only open in foreign content. */
@@ -2127,6 +2256,11 @@ parser_run(
 		if (type == HTML_TOKEN_EOF)
 			break;
 	}
+
+	/* The outermost run empties the stack of an aborted parse. */
+	p->run_depth--;
+	if (p->aborted && p->run_depth == 0)
+		wb_vector_clear(&p->open);
 
 	/* Running out of memory is the one failure. */
 	if (p->failed)
@@ -2603,8 +2737,8 @@ parser_fragment_state(
 }
 
 /*
- * Tells whether the script is in the parser's document, counting the open
- * declarative shadow roots, whose content is still in a template here.
+ * Tells whether the script is in the parser's document, a shadow tree
+ * counting as the tree of its host.
  */
 static int
 parser_script_connected(
@@ -2612,10 +2746,7 @@ parser_script_connected(
 	struct dom_element *script)
 {
 	struct dom_node *node;
-	struct dom_element *open;
 	struct dom_shadow_root *shadow;
-	size_t index;
-	size_t count;
 
 	node = &script->node;
 	for (;;) {
@@ -2623,27 +2754,11 @@ parser_script_connected(
 			node = node->parent;
 		if (node->type == DOM_DOCUMENT)
 			return node == &p->document->node;
-		if (node->type != DOM_DOCUMENT_FRAGMENT)
-			return 0;
 
-		/* A shadow root that is already attached continues to its host. */
+		/* A shadow root continues to its host. */
 		shadow = dom_shadow_of(node);
-		if (shadow != NULL) {
-			node = &shadow->host->node;
-			continue;
-		}
-
-		/* Only an open template that becomes a shadow root continues to its host. */
-		count = tb_open_count(p);
-		open = NULL;
-		for (index = 0; index < count; index++) {
-			open = tb_open_at(p, index);
-			if (open->content == node)
-				break;
-			open = NULL;
-		}
-		if (open == NULL || tb_declarative_shadow_host(p, open, NULL) == NULL)
+		if (shadow == NULL)
 			return 0;
-		node = open->node.parent;
+		node = &shadow->host->node;
 	}
 }

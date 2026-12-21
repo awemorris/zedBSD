@@ -19,11 +19,13 @@
  * On the caller's GPU the view keeps the renderer (paint/gpu.h) and a
  * framebuffer for each of the caller's image views it drew into.
  *
- * An http or https page that arrived is not parsed at once when it names
- * parser-blocking scripts (<script src>) on the web: they are fetched
- * through the loader first, and the page is made once they all ended, so
- * that the parser finds them instead of reading each at once and blocking
- * the caller's window while the network works.
+ * An http or https page that arrived that names scripts (<script src>) or
+ * style sheets on the web has them fetched through the loader at once, and
+ * is parsed as far as the first of them that has not come (the scripts that
+ * came before it run meanwhile, as the parser reaches them), on as they
+ * come, so that the parser finds them instead of reading each at once and
+ * blocking the caller's window while the network works.  The page is shown
+ * once its parse ended, and its sheets came.
  *
  * The caller's input goes to the page as DOM events
  * (page/input.c); the view does the default actions the page's scripts
@@ -41,6 +43,7 @@
 #include "base/os-time.h"
 #include "base/stats.h"
 #include "base/thread.h"
+#include "bind/internal.h"
 #include "net/net.h"
 #include "page/page.h"
 #include "paint/gpu.h"
@@ -111,6 +114,11 @@
 
 /* How far the pointer may move between a press and its release for a click, in pixels. */
 #define VIEW_CLICK_SLOP		4.0f
+
+/* How soon (nanoseconds) and how near (pixels) a press must follow the one before for a click in a row, and how many count. */
+#define VIEW_CLICKS_NS		500000000U
+#define VIEW_CLICKS_SLOP	2.0f
+#define VIEW_CLICKS_MAX		3
 
 /* How much room is kept around an element the focus scrolls into view, in pixels. */
 #define VIEW_FOCUS_MARGIN	16
@@ -199,6 +207,10 @@ struct view_prefetch_script {
 	char *location;
 	char *final_url;
 	struct net_request *request;
+	/* Where its tag starts in the document, whether only the end of the parse needs it (a deferred script), and whether it ended. */
+	size_t offset;
+	int late;
+	int arrived;
 	int error;
 	int status;
 	struct wb_buffer mime;
@@ -219,8 +231,11 @@ struct view_prefetch_script {
  * page is read at once), the page being fetched (its location and how it
  * joins the history; NULL when none), the title shown, and the callbacks.
  * instance is the instance the view belongs to (the program's, or the
- * process's default), which counts it among its views; storage_told says
- * the view has told its console that the storage could not save.
+ * process's default), which counts it among its views; session_areas
+ * holds the sessionStorage areas of the view's pages and their frames
+ * (struct storage_area pointers of page/storage.c), which last as long as
+ * the view, as a top-level browsing context's do; storage_told says the
+ * view has told its console that the storage could not save.
  *
  * On the GPU: the caller's device (has_device says the caller lent one),
  * the renderer on it (opened at the first drawing, for the target's format
@@ -245,6 +260,15 @@ struct view_prefetch_script {
  * that went down (touch_answers, a ring that touch_answer_next counts the
  * places of) are kept for browser_view_touch_action.
  */
+/* How many fingers' frames the view remembers (the newest replace the oldest). */
+#define VIEW_TOUCH_FRAMES	16U
+
+/* The frame of another agent a finger went down into (0: the page), by the finger's number. */
+struct view_touch_frame {
+	uint32_t contact;
+	uint64_t frame;
+};
+
 /* A request for an authenticator the program has not answered: its number and the window that asked. */
 struct view_authentication {
 	struct view_authentication *next;
@@ -256,6 +280,8 @@ struct browser_view {
 	struct page *page;
 	char *path;
 	char *history[VIEW_HISTORY_MAX];
+	/* The URL each step's page was reached from (NULL: none), to send the same Referer again on Back, Forward and reload. */
+	char *history_referrer[VIEW_HISTORY_MAX];
 	size_t history_count;
 	size_t history_index;
 	layout_unit scroll_y;
@@ -276,18 +302,30 @@ struct browser_view {
 	struct net_loader *loader;
 	struct net_request *pending;
 	char *pending_path;
+	/* The URL of the document the load in flight was started from (NULL: none); its page reads it for document.referrer. */
+	char *pending_referrer;
+	/* The referrer policy that load's request is made with (a NET_REFERRER_*), for document.referrer too. */
+	int pending_referrer_policy;
 	int pending_step;
 	/* The history destination is published only when this pending page commits. */
 	size_t pending_index;
 	/*
-	 * The document that arrived and waits for its parser-blocking scripts
-	 *: its bytes and final URL (NULL when none waits), the
-	 * scripts fetched ahead (struct view_prefetch_script *) and how many
-	 * of them have not ended.  pending_path and the history's step stay
-	 * the page's until it is shown.
+	 * The document that arrived and is parsed as far as the scripts and
+	 * sheets it names allow (NULL when none): its page, its final URL, whether
+	 * its text may be fed in pieces, and the page whose feed is running now
+	 * (NULL when none; the page waiting for its sheets too while its timers
+	 * run; parsing_dead is that page once a stop or a new load let go of it
+	 * there: it is destroyed when they return, and a page let go of that is
+	 * not being fed goes at once).  prefetches are the scripts and sheets
+	 * fetched ahead (struct view_prefetch_script *), prefetch_waiting how
+	 * many of them have not ended.  pending_path and
+	 * the history's step stay the page's until it is shown.
 	 */
-	struct wb_buffer arrived;
-	char *arrived_url;
+	struct page *parsing;
+	char *parsing_url;
+	int parsing_pieces;
+	struct page *parsing_feeding;
+	struct page *parsing_dead;
 	struct wb_vector prefetches;
 	size_t prefetch_waiting;
 	struct wb_buffer title;
@@ -296,6 +334,9 @@ struct browser_view {
 	int has_device;
 	struct paint_gpu gpu;
 	int gpu_open;
+	/* Whether the frame recorded last was submitted (browser_view_submitted), and how far a test turns the page's turned groups (browser_view_turn_groups). */
+	int gpu_submitted;
+	float turn_degrees;
 	VkFormat gpu_format;
 	VkImageLayout gpu_layout;
 	struct view_framebuffer framebuffers[VIEW_FRAMEBUFFERS_MAX];
@@ -312,6 +353,10 @@ struct browser_view {
 	int drawn_frames_set;
 	/* The frame of another agent the pointer's press went into, which the keys go to (0: the page). */
 	uint64_t input_frame;
+	/* The frame of another agent the mouse's press went into, which has the mouse while a button is held (0: the page has it). */
+	uint64_t press_frame;
+	/* The frame of another agent the mouse's last input went to (0: the page), which is told when the mouse leaves it. */
+	uint64_t hover_frame;
 	struct paint_scene *scene;
 	uint64_t scene_generation;
 	float pointer_x;
@@ -321,13 +366,25 @@ struct browser_view {
 	unsigned buttons_down;
 	struct view_touch_answer touch_answers[VIEW_TOUCH_ANSWERS];
 	unsigned touch_answer_next;
+	/* Where each finger that went down went (a ring that touch_frame_next counts the places of), which its later input and its tap follow. */
+	struct view_touch_frame touch_frames[VIEW_TOUCH_FRAMES];
+	unsigned touch_frame_next;
 	struct view_scroll_answer scroll_answers[VIEW_SCROLL_ANSWERS];
 	unsigned scroll_answer_next;
 	float press_x;
 	float press_y;
+	/* The mouse's last press (its button, modifiers, place and time), the count of the clicks in a row it made, and the count the press or release under way tells the page. */
+	int clicks_button;
+	uint32_t clicks_modifiers;
+	float clicks_x;
+	float clicks_y;
+	uint64_t clicks_ns;
+	int clicks_last;
+	int clicks;
 	int has_focus;
 	uint32_t page_serial;
 	struct browser_instance *instance;
+	struct wb_vector session_areas;
 	int storage_told;
 	/* Ended requests whose callbacks the last browser_view_process left for the next one. */
 	int dispatch_left;
@@ -341,7 +398,15 @@ struct browser_view {
 	char *finishing_url;
 	/* Whether the document that arrived last came with no-store, the sandboxing flags its headers set, and the pages kept for Back and Forward, the oldest first. */
 	int arrived_no_store;
+	/* The status code of the document's response (0: none). */
+	int arrived_status;
 	unsigned arrived_sandbox;
+	/* A view opened for a page's request: the sandboxing flags its documents are born in, and the name its first document's window takes (NULL once taken, or for none). */
+	unsigned open_sandbox;
+	char *open_name;
+	/* The header lines of the document that arrived last (one "Name: value" and LF each), which its Content-Security-Policies are read from when its page is made (NULL for none). */
+	char *arrived_headers;
+	size_t arrived_headers_length;
 	struct view_kept kept[VIEW_KEPT_MAX];
 	size_t kept_count;
 	/* The page shown heard that the view closes (view_close_page): it does not hear it twice. */
@@ -414,8 +479,15 @@ static void view_stats_put(struct browser_stats *stats, const char *name, int64_
 static int view_pixels(const uint32_t *pixels, unsigned width, unsigned height, size_t stride);
 static int view_target(const struct browser_target *target);
 static uint64_t view_clock(void);
-static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index);
+static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
+static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy, const char *initiator);
 static void view_script_navigation(struct browser_view *view);
+static void view_script_navigation_of(struct browser_view *view, struct page *page, const char *from, int step, size_t history_index);
+static void view_parse_navigation(struct browser_view *view);
+static void view_script_open(struct browser_view *view);
+static int view_start_request(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator, const char *method, const char *content_type, const unsigned char *body, size_t body_length);
+static int view_open_options(struct browser_view *view, const struct browser_view_options *options);
+static void view_open_release(struct browser_view *view);
 static void view_finish_check(struct browser_view *view);
 static void view_keep(struct browser_view *view, struct page *page, size_t index);
 static void view_kept_remove(struct browser_view *view, size_t slot, int destroy);
@@ -423,15 +495,21 @@ static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, struct page **page);
 static int view_open_page(struct browser_view *view, const char *path, struct page **page);
 static int view_show_page(struct browser_view *view, struct page *page, const char *path, int step, size_t history_index);
-static int view_start_load(struct browser_view *view, const char *path, int step, size_t history_index);
+static int view_start_load(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
 static void view_document_arrived(void *context, struct net_request *request);
 static void view_stop_load(struct browser_view *view, int report);
-static int view_prefetch_start(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url);
+static int view_prefetch_start(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static void view_prefetch_arrived(void *context, struct net_request *request);
-static void view_prefetch_commit(struct browser_view *view);
+static void view_prefetch_hand(struct page *page, struct view_prefetch_script *script);
 static void view_prefetch_clear(struct browser_view *view);
 static void view_prefetch_free(struct wb_vector *scripts);
-static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_vector *scripts);
+static size_t view_parse_cut(const struct browser_view *view, int *complete);
+static int view_parse_due(const struct browser_view *view);
+static void view_parse_advance(struct browser_view *view);
+static void view_parse_discard(struct browser_view *view);
+static void view_parse_timers(struct browser_view *view);
+static int view_parse_timeout(const struct browser_view *view);
+static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
@@ -465,10 +543,16 @@ static int view_render_text(struct browser_view *view, struct text_bytes *const 
 static int view_render_place(const struct view_commit *commit, const struct view_draw *draw, struct paint_scroll *scroll);
 static void view_render_counted(struct browser_view *view, const struct view_commit *commit, int placed);
 static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
+static int view_turn_list(const struct paint_list *list, float degrees, struct paint_list *copy, const struct paint_list **used);
+static void view_gpu_frame_done(struct browser_view *view);
 static void view_trim_page_text(struct browser_view *view);
 static void view_render_frames(struct browser_view *view, const struct paint_scene *scene, struct paint_drawing *drawing);
-static uint64_t view_route_at(struct browser_view *view, float x, float y, struct page_pointer *pointer);
-static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y);
+static uint64_t view_route_at(struct browser_view *view, uint64_t frame, float x, float y, struct page_pointer *pointer);
+static const struct paint_item *view_route_frame_item(const struct paint_list *list, uint64_t frame);
+static int view_route_page_hits(struct browser_view *view, float x, float y, uint64_t frame);
+static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y, int held, uint32_t contact);
+static void view_route_leave(struct browser_view *view, float x, float y);
+static void view_route_over(struct browser_view *view, float x, float y, uint32_t modifiers);
 static void view_gpu_close(struct browser_view *view);
 static int view_framebuffer(struct browser_view *view, const struct browser_target *target, VkFramebuffer *framebuffer);
 static int view_gpu_failed(struct browser_view *view, const char *operation, VkResult result);
@@ -477,7 +561,9 @@ static void view_pointer_at(const struct browser_view *view, float x, float y, i
 static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
 static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers);
-static void view_follow_link(struct browser_view *view, const char *href);
+static void view_follow_link(struct browser_view *view, const char *href, const char *referrer, int referrer_policy, const char *initiator);
+static int view_refuses_top_data(struct browser_view *view, const char *href);
+static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
 static int view_key_default(struct browser_view *view, const char *key, uint32_t modifiers);
 static int view_key_named(const char *key);
@@ -497,9 +583,12 @@ static int view_draw_software_at(const struct paint_list *list, struct text_syst
 static void view_stats_gauges(struct browser_view *view);
 static uint32_t view_document_generation(const struct browser_view *view);
 static int view_pointer_button_run(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers, uint32_t contact);
+static void view_count_clicks(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers, uint32_t contact);
 static int view_button_effect(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers, uint32_t contact);
 static int view_touch_run(struct browser_view *view, int kind, uint32_t contact, float x, float y, uint32_t modifiers);
 static void view_touch_record(struct browser_view *view, uint32_t contact, unsigned actions);
+static void view_touch_frame_record(struct browser_view *view, uint32_t contact, uint64_t frame);
+static int view_touch_frame_of(const struct browser_view *view, uint32_t contact, uint64_t *frame);
 
 /*
  * Makes a view of an instance with its loader and no page.
@@ -560,6 +649,8 @@ browser_view_create(
 	if (made == NULL)
 		return ENOMEM;
 	made->instance = instance;
+	wb_vector_init(&made->session_areas, sizeof(void *));
+
 	error = wb_mutex_init(&made->render_lock);
 	if (error != 0) {
 		free(made);
@@ -600,7 +691,6 @@ browser_view_create(
 	made->press_button = -1;
 	made->has_focus = 1;
 	wb_buffer_init(&made->title);
-	wb_buffer_init(&made->arrived);
 	wb_vector_init(&made->prefetches, sizeof(struct view_prefetch_script *));
 	if (options->callbacks != NULL)
 		made->callbacks = *options->callbacks;
@@ -609,6 +699,16 @@ browser_view_create(
 	if (options->gpu != NULL) {
 		made->device = *options->gpu;
 		made->has_device = 1;
+	}
+
+	/* A view opened for a page's request takes its window's name, its sandbox and its sessionStorage from it. */
+	error = view_open_options(made, options);
+	if (error != 0) {
+		wb_vector_release(&made->session_areas);
+		wb_mutex_destroy(&made->stats_lock);
+		wb_mutex_destroy(&made->render_lock);
+		free(made);
+		return error;
 	}
 
 	/* A view that reads every page at once needs no loader; the instance counts it among its views. */
@@ -621,6 +721,7 @@ browser_view_create(
 	/* The loader of the http and https pages and images, with the instance's cookies, which wakes the program when it has news. */
 	error = page_net_create(instance->cookies, instance->cache, options->wake, options->wake_context, &made->loader);
 	if (error != 0) {
+		view_open_release(made);
 		wb_mutex_destroy(&made->stats_lock);
 		wb_mutex_destroy(&made->render_lock);
 		free(made);
@@ -645,6 +746,7 @@ view_close_page(
 	struct browser_view *view)
 {
 	struct vm_agent *agent;
+	struct bind_open_request asked;
 	struct page *page;
 
 	/* Once, and only for a page with a window. */
@@ -660,6 +762,10 @@ view_close_page(
 	vm_agent_set_deadline(agent, VIEW_UNLOAD_MS);
 	(void)page_close(page);
 	vm_agent_clear_deadline(agent);
+
+	/* A new window its listeners asked for is not opened. */
+	if (bind_take_open(page->window, &asked))
+		bind_open_request_release(&asked);
 }
 
 /*
@@ -675,9 +781,11 @@ view_before_unload(
 {
 	struct vm_agent *agent;
 	struct vm_agent *began;
+	struct bind_open_request asked;
 	struct page *page;
 	char *dropped;
 	int replace;
+	int policy;
 	int stopped;
 
 	/* Only a page with a window whose script still runs. */
@@ -696,9 +804,11 @@ view_before_unload(
 	vm_agent_clear_deadline(agent);
 	vm_agent_unit_end(began);
 
-	/* A navigation asked for while the page was being left is not taken. */
-	dropped = bind_take_navigation(page->window, &replace);
+	/* A navigation or a new window asked for while the page was being left is not taken. */
+	dropped = bind_take_navigation(page->window, &replace, &policy);
 	free(dropped);
+	if (bind_take_open(page->window, &asked))
+		bind_open_request_release(&asked);
 }
 
 /* Ends a view: its objects on the caller's GPU, a load under way, the page, the history and the loader, in that order. */
@@ -756,8 +866,11 @@ browser_view_destroy(
 	view_video_destroy(view->video);
 
 	/* The history's paths. */
-	for (index = 0; index < view->history_count; index++)
+	for (index = 0; index < view->history_count; index++) {
 		free(view->history[index]);
+		free(view->history_referrer[index]);
+	}
+	free(view->pending_referrer);
 
 	/* The iframes' threads ended with the pages; their clients, then the loader, once no page uses it, then the view. */
 	if (view->front != NULL)
@@ -765,7 +878,6 @@ browser_view_destroy(
 	if (view->loader != NULL)
 		page_net_destroy(view->loader);
 	wb_buffer_release(&view->title);
-	wb_buffer_release(&view->arrived);
 	view_prefetch_free(&view->prefetches);
 
 	/*
@@ -774,6 +886,9 @@ browser_view_destroy(
 	 * frames above have joined them.
 	 */
 	wb_mutex_destroy(&view->stats_lock);
+
+	/* The name a first document did not take, and the sessionStorage areas, once no page of the view uses them. */
+	view_open_release(view);
 
 	/* The instance has one view less: at none it may be destroyed. */
 	view->instance->view_count--;
@@ -828,7 +943,7 @@ browser_view_load(
 	wb_buffer_release(&base);
 	if (error == 0) {
 		view_before_unload(view);
-		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index);
+		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, NULL, 0, NULL);
 	}
 	wb_buffer_release(&path);
 	if (error != 0)
@@ -844,30 +959,59 @@ browser_view_follow(
 	struct browser_view *view,
 	const char *target)
 {
-	struct wb_buffer path;
-	int error;
 	int windowed;
 
 	/* A view of its own threads: the program's thread only queues the link's load. */
 	windowed = view_front_window(view);
-	if (windowed) {
-		error = view_front_load(view, target, 1);
-		return error;
-	}
+	if (windowed)
+		return view_front_load(view, target, 1);
+	return view_follow(view, target, 0, NULL, 0, NULL);
+}
+
+/*
+ * Follows a link to target as a new step of the history; one the page
+ * opened (from_page) is requested with the page's document as its
+ * referrer, under policy (a NET_REFERRER_*; 0: the document's), and as
+ * started by initiator (the origin of the window whose script asked, for
+ * the SameSite cookies; NULL: the page's document).
+ */
+static int
+view_follow(
+	struct browser_view *view,
+	const char *target,
+	int from_page,
+	const char *referrer_given,
+	int policy,
+	const char *initiator)
+{
+	struct wb_buffer path;
+	struct wb_buffer referrer;
+	int error;
 
 	/* The target's location, against the URL the page's scripts gave it last. */
 	(void)view_update_location(view);
 	wb_buffer_init(&path);
+	wb_buffer_init(&referrer);
 	error = page_resolve_document(view->path, target, &path);
+	if (error == 0 && from_page && referrer_given != NULL) {
+		error = wb_buffer_append_string(&referrer, referrer_given);
+	} else if (error == 0 && from_page && view->page != NULL) {
+		error = bind_window_referrer_url(view->page->window, &referrer);
+		if (policy == 0)
+			policy = bind_window_referrer_policy(view->page->window);
+	}
 	if (error != 0) {
 		wb_buffer_release(&path);
+		wb_buffer_release(&referrer);
 		return error;
 	}
 
 	/* Its page, as a new step of the history. */
 	view_before_unload(view);
-	error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index);
+	error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, policy,
+	    from_page && view->page != NULL ? (initiator != NULL ? initiator : page_cookie_initiator(view->page)) : NULL);
 	wb_buffer_release(&path);
+	wb_buffer_release(&referrer);
 	if (error != 0)
 		return error;
 
@@ -970,7 +1114,7 @@ browser_view_go(
 	}
 
 	/* Loads the destination without publishing its history index before success. */
-	error = view_navigate(view, view->history[index], VIEW_STEP_KEEP, index);
+	error = view_navigate(view, view->history[index], VIEW_STEP_KEEP, index, view->history_referrer[index], NET_REFERRER_UNSAFE_URL, NULL);
 	if (error != 0)
 		return error;
 
@@ -999,8 +1143,8 @@ browser_view_load_progress(
 	if (view->finishing != NULL)
 		return 900;
 
-	/* A document that arrived and waits for the scripts and sheets it names: halfway, and on as they come. */
-	if (view->arrived_url != NULL) {
+	/* A document that arrived and is parsed as the scripts and sheets it names come: halfway, and on as they come. */
+	if (view->parsing != NULL) {
 		total = view->prefetches.count;
 		if (total == 0)
 			return 500;
@@ -1246,12 +1390,12 @@ browser_view_timeout(
 		return -1;
 	}
 
-	/* Callbacks left by the last call, and a parsed document whose sheets came, are due at once. */
-	if (view->dispatch_left || (view->finishing != NULL && !page_sheets_blocking(view->finishing)))
+	/* Callbacks left by the last call, a document that can be parsed further, and a parsed document whose sheets came, are due at once. */
+	if (view->dispatch_left || view_parse_due(view) || (view->finishing != NULL && !page_sheets_blocking(view->finishing)))
 		return 0;
 
-	/* No page, nothing timed. */
-	timeout = -1;
+	/* The next timer of the document being parsed; with no page shown, nothing else is timed. */
+	timeout = view_parse_timeout(view);
 	if (view->page == NULL)
 		return timeout;
 
@@ -1339,6 +1483,12 @@ view_process_round(
 	phase = view_front_unit_begin(view, 1);
 	view_finish_check(view);
 	view_front_unit_end(phase);
+
+	/* The timers due of the document being parsed or waiting for its sheets, and a navigation its scripts asked for. */
+	phase = view_front_unit_begin(view, 1);
+	view_parse_timers(view);
+	view_parse_navigation(view);
+	view_front_unit_end(phase);
 	if (view->page == NULL)
 		return;
 
@@ -1371,9 +1521,14 @@ view_process_round(
 	if (view->page == NULL)
 		return;
 
-	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page. */
+	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page; a new window they asked for goes to the program. */
 	phase = view_front_unit_begin(view, 1);
 	(void)view_update_location(view);
+	view_script_open(view);
+	if (view->page == NULL) {
+		view_front_unit_end(phase);
+		return;
+	}
 	view_script_navigation(view);
 	view_front_unit_end(phase);
 	if (view->page == NULL)
@@ -1440,11 +1595,16 @@ view_page_time_sync(
 	page_advance_time(view->page, (double)(view_clock() - view->page_epoch));
 }
 
-/* Reports the clock of the page shown, in milliseconds since it began (its timers' time), for the iframes' threads. */
+/* Reports the clock of a page of the view, in milliseconds since it began (its timers' time), for the iframes' threads. */
 double
 view_page_time(
-	const struct browser_view *view)
+	const struct browser_view *view,
+	const struct page *page)
 {
+	/* A page not shown yet (parsed, or waiting for its sheets) counts from when it was made. */
+	if (page != view->page)
+		return (double)(view_clock() - view->open_epoch);
+
 	/* The view's clock less the page's start. */
 	return (double)(view_clock() - view->page_epoch);
 }
@@ -1666,7 +1826,7 @@ browser_view_pointer_move(
 	view->pointer_inside = 1;
 
 	/* Over a frame of another agent, the frame's move. */
-	routed = view_route_pointer(view, x, y, "mousemove", 0, modifiers, 0.0f, 0.0f);
+	routed = view_route_pointer(view, x, y, "mousemove", 0, modifiers, 0.0f, 0.0f, view->buttons_down != 0U, 0U);
 	if (routed)
 		return 0;
 
@@ -1816,26 +1976,43 @@ view_pointer_button_run(
 	float distance_x;
 	float distance_y;
 	const char *type;
+	unsigned before;
 	unsigned bit;
 	int clicked;
 	int canceled;
 	int error;
 	int routed;
+	int held;
+	int menu;
+
+	/* The count of the clicks in a row, which the page or the frame of another agent is told. */
+	view_count_clicks(view, x, y, button, pressed, modifiers, contact);
 
 	/* The buttons held, as the events of this press or release see them. */
 	bit = view_button_bit(button);
+	before = view->buttons_down;
 	if (pressed)
 		view->buttons_down |= bit;
 	else
 		view->buttons_down &= ~bit;
 
-	/* Over a frame of another agent, the frame's press or release (a press there sends it the keys too). */
+	/*
+	 * Over a frame of another agent, the frame's press or release (a press there sends it the keys too); while a
+	 * button is held, the input goes where the first press went, the page or a frame, wherever the pointer is.
+	 */
+	held = before != 0U;
 	if (pressed)
+		held = (before & ~bit) != 0U;
+	if (pressed && !held) {
 		view->input_frame = 0;
+		view->press_frame = 0;
+	}
 	type = "mouseup";
 	if (pressed)
 		type = "mousedown";
-	routed = view_route_pointer(view, x, y, type, button, modifiers, 0.0f, 0.0f);
+	routed = view_route_pointer(view, x, y, type, button, modifiers, 0.0f, 0.0f, held, contact);
+	if (view->buttons_down == 0U)
+		view->press_frame = 0;
 	if (routed) {
 		view->press_button = -1;
 		return 0;
@@ -1882,12 +2059,29 @@ view_pointer_button_run(
 			return error;
 	}
 
-	/* The press of the main button moves the focus, unless mousedown was canceled. */
+	/* The press of the main button moves the focus, unless mousedown was canceled (in the boxes the listeners left: no autofocus or fixup comes first). */
 	if (pressed &&
 	    !canceled &&
 	    button == BROWSER_BUTTON_PRIMARY &&
 	    view->page != NULL) {
+		error = view_update_page(view);
+		if (error != 0)
+			return error;
 		error = page_focus_at(view->page, pointer.x, pointer.y);
+		if (error != 0)
+			return error;
+	}
+
+	/*
+	 * The press of the secondary button is followed by contextmenu, even when mousedown was canceled (as on the
+	 * desktops that show their menu on the press); the program shows no menu of its own, so its cancel changes nothing.
+	 */
+	if (pressed && button == BROWSER_BUTTON_SECONDARY && view->page != NULL) {
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		view_pointer_at(view, x, y, button, modifiers, &pointer);
+		error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
 		if (error != 0)
 			return error;
 	}
@@ -1895,8 +2089,8 @@ view_pointer_button_run(
 	/* The page as the listeners and the focus left it is drawn again. */
 	view_changed(view);
 
-	/* A release that is not a click, or whose mouseup was canceled, does nothing more. */
-	if (!clicked || canceled)
+	/* A release that is not a click does nothing more (a canceled mouseup is still followed by its click). */
+	if (!clicked)
 		return 0;
 
 	/* The main button's click. */
@@ -1907,14 +2101,83 @@ view_pointer_button_run(
 		return 0;
 	}
 
-	/* The back and forward buttons step through the history (a failure goes to the load callback). */
-	if (button == BROWSER_BUTTON_BACK)
+	/* Any other button's click is auxclick. */
+	if (view->page != NULL) {
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		view_pointer_at(view, x, y, button, modifiers, &pointer);
+		error = page_mouse_event(view->page, "auxclick", &pointer, &menu);
+		if (error != 0)
+			return error;
+		view_changed(view);
+	}
+
+	/* The back and forward buttons step through the history unless mouseup was canceled (a failure goes to the load callback). */
+	if (!canceled && button == BROWSER_BUTTON_BACK)
 		(void)browser_view_go(view, -1);
-	if (button == BROWSER_BUTTON_FORWARD)
+	if (!canceled && button == BROWSER_BUTTON_FORWARD)
 		(void)browser_view_go(view, 1);
 
 	/* Succeeded: the button is carried out. */
 	return 0;
+}
+
+/*
+ * Counts the clicks in a row of a press or a release (view->clicks): a press of the mouse's button soon after its
+ * press before, near it and with the same modifiers, is the next of them (at most VIEW_CLICKS_MAX); its release keeps
+ * the press's count, and the release of another button is a click of its own.  A tap is one click.
+ */
+static void
+view_count_clicks(
+	struct browser_view *view,
+	float x,
+	float y,
+	int button,
+	int pressed,
+	uint32_t modifiers,
+	uint32_t contact)
+{
+	uint64_t now;
+	int again;
+
+	/* A tap is a click of its own, and the mouse's clicks start again after it. */
+	if (contact != 0U) {
+		view->clicks = 1;
+		view->clicks_last = 0;
+		return;
+	}
+
+	/* A release tells the count of its press. */
+	if (!pressed) {
+		view->clicks = 1;
+		if (view->clicks_last != 0 && button == view->clicks_button)
+			view->clicks = view->clicks_last;
+		return;
+	}
+
+	/* A press soon after the one before, near it, of the same button and modifiers, is the next click in a row. */
+	now = wb_os_monotonic_ns();
+	again = view->clicks_last != 0 &&
+		button == view->clicks_button &&
+		modifiers == view->clicks_modifiers &&
+		now - view->clicks_ns <= VIEW_CLICKS_NS &&
+		fabsf(x - view->clicks_x) <= VIEW_CLICKS_SLOP &&
+		fabsf(y - view->clicks_y) <= VIEW_CLICKS_SLOP;
+	view->clicks = 1;
+	if (again) {
+		view->clicks = view->clicks_last + 1;
+		if (view->clicks > VIEW_CLICKS_MAX)
+			view->clicks = VIEW_CLICKS_MAX;
+	}
+
+	/* The press is the one the next is measured from. */
+	view->clicks_button = button;
+	view->clicks_modifiers = modifiers;
+	view->clicks_x = x;
+	view->clicks_y = y;
+	view->clicks_ns = now;
+	view->clicks_last = view->clicks;
 }
 
 /* The pointer leaves the view: a press under way is no longer a click. */
@@ -1941,6 +2204,10 @@ browser_view_pointer_leave(
 	view->pointer_inside = 0;
 	view->press_button = -1;
 	view->buttons_down = 0U;
+	view->press_frame = 0;
+
+	/* The frame of another agent the pointer was over is left. */
+	view_route_leave(view, view->pointer_x, view->pointer_y);
 
 	/* The page's pointer leaves the element it was over. */
 	if (view->page != NULL) {
@@ -1998,6 +2265,9 @@ view_touch_run(
 	uint32_t modifiers)
 {
 	struct page_pointer pointer;
+	struct page_pointer routed;
+	struct view_frames *frames;
+	uint64_t frame;
 	unsigned actions;
 	int error;
 
@@ -2022,6 +2292,31 @@ view_touch_run(
 
 	/* The page's pointer events; the answer to a finger that went down is kept (the page's bits are the program's). */
 	view_pointer_at(view, x, y, 0, modifiers, &pointer);
+
+	/* A finger that went down into a frame of another agent keeps its input there, wherever it is (a finger down elsewhere is the page's). */
+	frame = 0;
+	if (kind == BROWSER_TOUCH_DOWN) {
+		frame = view_route_at(view, 0, x, y, &routed);
+	} else if (view_touch_frame_of(view, contact, &frame) && frame != 0) {
+		frame = view_route_at(view, frame, x, y, &routed);
+	}
+	if (frame != 0) {
+		routed.modifiers = view_bind_modifiers(modifiers);
+		frames = view_front_frames(view->front);
+		error = view_remotes_touch(view_frames_remotes(frames), frame, kind, contact, &routed);
+		if (error == 0) {
+			/* The frame's own touch-action is not read: the answer is the page's at the place of its iframe. */
+			if (kind == BROWSER_TOUCH_DOWN) {
+				view_touch_frame_record(view, contact, frame);
+				view_touch_record(view, contact, page_touch_action(view->page, pointer.x, pointer.y));
+			}
+			return 0;
+		}
+	}
+	if (kind == BROWSER_TOUCH_DOWN)
+		view_touch_frame_record(view, contact, 0);
+
+	/* The page's own pointer events. */
 	error = page_pointer_touch(view->page, kind, contact, &pointer, &actions);
 	if (kind == BROWSER_TOUCH_DOWN)
 		view_touch_record(view, contact, actions);
@@ -2049,6 +2344,43 @@ view_touch_record(
 	answer->contact = contact;
 	answer->actions = actions;
 	view->touch_answer_next++;
+}
+
+/* Keeps the frame of another agent a finger that went down went into (0: the page; the oldest of the ring goes). */
+static void
+view_touch_frame_record(
+	struct browser_view *view,
+	uint32_t contact,
+	uint64_t frame)
+{
+	struct view_touch_frame *place;
+
+	/* The next place of the ring. */
+	place = &view->touch_frames[view->touch_frame_next % VIEW_TOUCH_FRAMES];
+	place->contact = contact;
+	place->frame = frame;
+	view->touch_frame_next++;
+}
+
+/* Finds the frame of another agent (0: the page) a finger that went down went into: 1, or 0 when the ring has not the finger. */
+static int
+view_touch_frame_of(
+	const struct browser_view *view,
+	uint32_t contact,
+	uint64_t *frame)
+{
+	unsigned index;
+
+	/* The newest place for the number. */
+	for (index = 1; index <= VIEW_TOUCH_FRAMES && index <= view->touch_frame_next; index++) {
+		if (view->touch_frames[(view->touch_frame_next - index) % VIEW_TOUCH_FRAMES].contact == contact) {
+			*frame = view->touch_frames[(view->touch_frame_next - index) % VIEW_TOUCH_FRAMES].frame;
+			return 1;
+		}
+	}
+
+	/* Not known. */
+	return 0;
 }
 
 /* Reports what the page answered for a finger that went down (1), or that it has not (0). */
@@ -2283,7 +2615,7 @@ browser_view_wheel(
 	view_page_time_sync(view);
 
 	/* Over a frame of another agent, the frame's wheel. */
-	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y);
+	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y, 0, 0U);
 	if (routed)
 		return 0;
 
@@ -3178,6 +3510,8 @@ browser_view_draw(
 	VkSemaphore wait,
 	VkSemaphore signal)
 {
+	const struct paint_list *used;
+	struct paint_list turned;
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
 	VkResult result;
@@ -3219,7 +3553,12 @@ browser_view_draw(
 	extent.width = target->width;
 	extent.height = target->height;
 	view_gpu_glyphs(view, &view->page->text);
-	result = paint_gpu_draw(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), framebuffer, extent, wait, signal, NULL);
+	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
+	if (error != 0)
+		return error;
+	result = paint_gpu_draw(&view->gpu, used, &view->page->text, view_drawn_scroll(view), framebuffer, extent, wait, signal, NULL);
+	if (used == &turned)
+		wb_vector_release(&turned.items);
 	if (result != VK_SUCCESS) {
 		error = view_gpu_failed(view, view->gpu.operation, result);
 		return error;
@@ -3240,6 +3579,8 @@ browser_view_record(
 	const struct browser_target *target,
 	VkCommandBuffer commands)
 {
+	const struct paint_list *used;
+	struct paint_list turned;
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
 	VkResult result;
@@ -3280,18 +3621,29 @@ browser_view_record(
 	if (error != 0)
 		return error;
 
+	/* The frame recorded last, which the caller said whether it submitted, has finished: the pictures of groups it drew are there to find, or are given up. */
+	view_gpu_frame_done(view);
+
 	/* The frame's instances and atlas, written by the host now. */
 	extent.width = target->width;
 	extent.height = target->height;
 	view_gpu_glyphs(view, &view->page->text);
-	result = paint_gpu_prepare(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), extent, NULL);
+	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
+	if (error != 0)
+		return error;
+	result = paint_gpu_prepare(&view->gpu, used, &view->page->text, view_drawn_scroll(view), extent, NULL);
 	if (result != VK_SUCCESS) {
+		if (used == &turned)
+			wb_vector_release(&turned.items);
+		paint_gpu_frame_done(&view->gpu, 0);
 		error = view_gpu_failed(view, view->gpu.operation, result);
 		return error;
 	}
 
 	/* The pass, into the caller's command buffer. */
-	paint_gpu_record(&view->gpu, commands, &view->page->paint, framebuffer, extent);
+	paint_gpu_record(&view->gpu, commands, used, framebuffer, extent);
+	if (used == &turned)
+		wb_vector_release(&turned.items);
 
 	/* Succeeded: the caller's commands draw the page. */
 	return 0;
@@ -3342,6 +3694,108 @@ browser_view_render(
 		return error;
 
 	/* Succeeded: the caller's commands draw the frame. */
+	return 0;
+}
+
+/*
+ * Tells the view whether the frame it recorded last was submitted: the
+ * pictures of groups that frame drew are kept for the frames that follow
+ * only then (view_gpu_frame_done).
+ */
+void
+browser_view_submitted(
+	struct browser_view *view,
+	int submitted)
+{
+	/* The drawing's calls take turns (in a view of its own threads, the drawing thread's). */
+	wb_mutex_lock(&view->render_lock);
+
+	view->gpu_submitted = submitted != 0;
+
+	wb_mutex_unlock(&view->render_lock);
+}
+
+/* Sets how far the groups the page turns are turned further in the drawings that follow (a test's). */
+void
+browser_view_turn_groups(
+	struct browser_view *view,
+	float degrees)
+{
+	/* The drawing's calls take turns (in a view of its own threads, the drawing thread's). */
+	wb_mutex_lock(&view->render_lock);
+
+	view->turn_degrees = degrees;
+
+	wb_mutex_unlock(&view->render_lock);
+}
+
+/*
+ * Settles the pictures of groups the frame recorded last reserved: they were
+ * drawn when the caller said it submitted the frame, and hold nothing when it
+ * did not (the render lock is held).  The answer is used once.
+ */
+static void
+view_gpu_frame_done(
+	struct browser_view *view)
+{
+	paint_gpu_frame_done(&view->gpu, view->gpu_submitted);
+	view->gpu_submitted = 0;
+}
+
+/*
+ * Makes the list a drawing reads: the page's own, or (when a test turns the groups) a copy of its items in which
+ * each group that turns what it holds has its map turned by degrees about the group's origin.  *used is the list to
+ * draw; when it is copy, the caller releases copy->items after the drawing is recorded (nothing else of the copy
+ * is owned).
+ */
+static int
+view_turn_list(
+	const struct paint_list *list,
+	float degrees,
+	struct paint_list *copy,
+	const struct paint_list **used)
+{
+	struct paint_item item;
+	float radians;
+	float cosine;
+	float sine;
+	float a;
+	float b;
+	size_t index;
+	int error;
+
+	/* No turning: the list as it is. */
+	*used = list;
+	if (degrees == 0.0f)
+		return 0;
+
+	/* The items again, a group's map turned by the angle. */
+	radians = degrees * 3.14159265f / 180.0f;
+	cosine = cosf(radians);
+	sine = sinf(radians);
+	*copy = *list;
+	wb_vector_init(&copy->items, sizeof(struct paint_item));
+	for (index = 0; index < list->items.count; index++) {
+		item = *(const struct paint_item *)wb_vector_at(&list->items, index);
+		if (item.kind == PAINT_GROUP && item.transformed) {
+			a = item.map[0];
+			b = item.map[1];
+			item.map[0] = cosine * a - sine * b;
+			item.map[1] = sine * a + cosine * b;
+			a = item.map[2];
+			b = item.map[3];
+			item.map[2] = cosine * a - sine * b;
+			item.map[3] = sine * a + cosine * b;
+		}
+		error = wb_vector_push(&copy->items, &item);
+		if (error != 0) {
+			wb_vector_release(&copy->items);
+			return error;
+		}
+	}
+
+	/* Succeeded: the copy is what is drawn. */
+	*used = copy;
 	return 0;
 }
 
@@ -3600,6 +4054,7 @@ view_render_gpu(
 	struct paint_scene *scene;
 	struct paint_drawing drawing;
 	struct paint_video_state video;
+	struct paint_list turned;
 	const struct paint_list *list;
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
@@ -3623,6 +4078,10 @@ view_render_gpu(
 	error = view_render_text(view, drawing.faces, &changed);
 	if (error == 0)
 		error = view_gpu_ready(view, target);
+
+	/* The frame recorded last has finished (the caller waited for it): the pictures of groups it drew are there to find when it was submitted, and given up when it was not. */
+	if (error == 0)
+		view_gpu_frame_done(view);
 	if (error == 0 && changed)
 		paint_gpu_forget_glyphs(&view->gpu);
 	if (error == 0)
@@ -3638,12 +4097,22 @@ view_render_gpu(
 	extent.height = target->height;
 	list = paint_drawing_list(scene, &drawing);
 	view_gpu_glyphs(view, &view->render_text);
+	error = view_turn_list(list, view->turn_degrees, &turned, &list);
+	if (error != 0) {
+		paint_drawing_release(&drawing);
+		view_commit_release(commit);
+		return error;
+	}
 	if (view->video != NULL)
 		view_video_state_open(view->video, commit->serial, &video);
 	result = paint_gpu_prepare_at(&view->gpu, list, &view->render_text, &scroll, extent, view->video != NULL ? &video : NULL);
 	if (view->video != NULL)
 		view_video_state_close(view->video, &video, result == VK_SUCCESS);
 	if (result != VK_SUCCESS) {
+		/* The frame is not recorded: the pictures it reserved were not drawn. */
+		if (list == &turned)
+			wb_vector_release(&turned.items);
+		paint_gpu_frame_done(&view->gpu, 0);
 		paint_drawing_release(&drawing);
 		view_commit_release(commit);
 		error = view_gpu_failed(view, view->gpu.operation, result);
@@ -3652,6 +4121,8 @@ view_render_gpu(
 
 	/* The pass, into the caller's command buffer. */
 	paint_gpu_record(&view->gpu, commands, list, framebuffer, extent);
+	if (list == &turned)
+		wb_vector_release(&turned.items);
 
 	/* The frame is kept until the next drawing (the work recorded may still read what it put in the atlas), with its frames. */
 	view_commit_release(view->drawn);
@@ -3841,12 +4312,14 @@ view_gpu_glyphs(
 /*
  * Finds the frame of another agent at a place of the view (on the page's
  * own thread, by the frame items of the latest committed frame, as the
- * user saw them): its number (0: none, or a view of the caller's) and
- * the place in its viewport.
+ * user saw them), or the frame of a number wherever the place is (frame):
+ * its number (0: none, or a view of the caller's) and the place in its
+ * viewport, which is outside it for a frame of a number away from it.
  */
 static uint64_t
 view_route_at(
 	struct browser_view *view,
+	uint64_t frame,
 	float x,
 	float y,
 	struct page_pointer *pointer)
@@ -3857,11 +4330,6 @@ view_route_at(
 	struct paint_scroll scroll;
 	uint64_t found;
 	float document_y;
-	float left;
-	float top;
-	float right;
-	float bottom;
-	size_t index;
 
 	/* Only a view of its own threads has frames of other agents. */
 	if (view->front == NULL)
@@ -3882,36 +4350,96 @@ view_route_at(
 		scroll.pin_count = list->pin_count;
 	}
 
-	/* The last frame item under the place (the one painted on top). */
+	/* The last frame item under the place (the one painted on top), inside the clips it is drawn in (their rounded corners too), or the frame's own. */
 	found = 0;
-	for (index = 0; index < commit->scene->list.items.count; index++) {
-		item = wb_vector_at(&commit->scene->list.items, index);
-		if (item->kind != PAINT_FRAME)
-			continue;
-		document_y = y + layout_to_px(paint_item_scroll(&scroll, item));
-		left = layout_to_px(item->x);
-		top = layout_to_px(item->y);
-		right = left + layout_to_px(item->width);
-		bottom = top + layout_to_px(item->height);
-		if (x < left || x >= right || document_y < top || document_y >= bottom)
-			continue;
+	if (frame == 0)
+		item = paint_frame_at(list, &scroll, x, y);
+	else
+		item = view_route_frame_item(list, frame);
+	if (item != NULL) {
 		found = item->frame;
+		document_y = y + layout_to_px(paint_item_scroll(&scroll, item));
 		memset(pointer, 0, sizeof(*pointer));
-		pointer->client_x = (int)floorf(x - left);
-		pointer->client_y = (int)floorf(document_y - top);
+		pointer->client_x = (int)floorf(x - layout_to_px(item->x));
+		pointer->client_y = (int)floorf(document_y - layout_to_px(item->y));
 	}
 
 	/* Lets go of the frame. */
 	view_commit_release(commit);
 
+	/* The page's own hit test has the last word for a place: a box of the page over the frame, or an iframe the pointer passes through, keeps the input for the page. */
+	if (frame == 0 && found != 0 && !view_route_page_hits(view, x, y, found))
+		found = 0;
+
 	/* Reports the frame found, or none. */
 	return found;
 }
 
+/* Finds the frame item of a frame's number in a list (the last one painted), or NULL. */
+static const struct paint_item *
+view_route_frame_item(
+	const struct paint_list *list,
+	uint64_t frame)
+{
+	const struct paint_item *found;
+	const struct paint_item *item;
+	size_t index;
+
+	/* Each frame item. */
+	found = NULL;
+	for (index = 0; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_FRAME && item->frame == frame)
+			found = item;
+	}
+
+	/* The last one of the number, or none. */
+	return found;
+}
+
 /*
- * Hands a pointer's input at a place to the frame of another agent there:
- * 1 when one took it (a press makes it the keys' too), 0 when the place
- * is the page's.
+ * Tells whether the page's hit test at a place of the view (what the page
+ * would target there) finds the iframe that shows a frame of another agent
+ * (its number): not when a box of the page is painted over it there, or
+ * when the iframe lets the pointer through (pointer-events: none).  A view
+ * without a page, or whose page could not be laid out, leaves it to the
+ * frame items (1).
+ */
+static int
+view_route_page_hits(
+	struct browser_view *view,
+	float x,
+	float y,
+	uint64_t frame)
+{
+	struct page_pointer place;
+	struct dom_node *node;
+	int offset_x;
+	int offset_y;
+	int error;
+
+	/* No page to ask: the frame items decide. */
+	if (view->page == NULL)
+		return 1;
+	error = view_update(view);
+	if (error != 0)
+		return 1;
+
+	/* The node the page would target at the place (inside the documents of its own iframes too). */
+	view_pointer_at(view, x, y, 0, 0, &place);
+	node = page_hit_node(view->page, place.x, place.y, &offset_x, &offset_y);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+
+	/* Only the iframe of that frame takes it. */
+	return view_remote_parent_calls.frame(NULL, (const struct dom_element *)node) == frame;
+}
+
+/*
+ * Hands a pointer's input at a place to the frame of another agent there,
+ * or, while a mouse button is held (held), to the frame the press went
+ * into wherever the place is: 1 when one took it (a press makes it the
+ * keys' and the held mouse's too), 0 when the input is the page's.
  */
 static int
 view_route_pointer(
@@ -3922,36 +4450,125 @@ view_route_pointer(
 	int button,
 	uint32_t modifiers,
 	float delta_x,
-	float delta_y)
+	float delta_y,
+	int held,
+	uint32_t contact)
 {
 	struct page_pointer pointer;
 	struct view_frames *frames;
 	uint64_t frame;
 	int order;
+	int what;
 	int error;
 
-	/* The frame there. */
-	frame = view_route_at(view, x, y, &pointer);
+	/* A tap goes where its finger went down (none: the page), wherever it is. */
+	if (contact != 0U && view_touch_frame_of(view, contact, &frame)) {
+		if (frame != 0)
+			frame = view_route_at(view, frame, x, y, &pointer);
+	} else if (held) {
+		/* The frame that has the held mouse (none: the page has it, as it has once the frame is gone), or the frame there. */
+		frame = 0;
+		if (view->press_frame != 0)
+			frame = view_route_at(view, view->press_frame, x, y, &pointer);
+		view->press_frame = frame;
+	} else {
+		frame = view_route_at(view, 0, x, y, &pointer);
+	}
+
+	/* The mouse that goes elsewhere leaves the frame it was over. */
+	if (contact == 0U && frame != view->hover_frame) {
+		view_route_leave(view, x, y);
+		view->hover_frame = frame;
+		if (frame != 0)
+			view_route_over(view, x, y, modifiers);
+	}
 	if (frame == 0)
 		return 0;
 
-	/* Its input, as the page's would be (the DOM's button numbers are the view's). */
+	/* Its input, as the page's would be (the DOM's button numbers are the view's, and so are the buttons held and the clicks in a row). */
 	pointer.button = button;
+	pointer.buttons = view->buttons_down;
+	pointer.clicks = view->clicks;
 	pointer.modifiers = view_bind_modifiers(modifiers);
 	pointer.delta_x = (double)delta_x;
 	pointer.delta_y = (double)delta_y;
 	frames = view_front_frames(view->front);
-	error = view_remotes_pointer(view_frames_remotes(frames), frame, type, &pointer);
-	if (error == ENOENT)
-		return 0;
-
-	/* A press makes the frame the keys' too. */
 	order = strcmp(type, "mousedown");
-	if (order == 0)
+	if (contact != 0U) {
+		/* A tap's press or release is the frame's mouse events of the finger. */
+		what = VIEW_REMOTE_TAP_RELEASE;
+		if (order == 0)
+			what = VIEW_REMOTE_TAP_PRESS;
+		error = view_remotes_touch(view_frames_remotes(frames), frame, what, contact, &pointer);
+	} else {
+		error = view_remotes_pointer(view_frames_remotes(frames), frame, type, &pointer);
+	}
+	if (error == ENOENT) {
+		view->press_frame = 0;
+		return 0;
+	}
+
+	/* A press makes the frame the keys' and the held mouse's too. */
+	if (order == 0) {
 		view->input_frame = frame;
+		view->press_frame = frame;
+	}
 
 	/* Reports that the frame of another agent took the input. */
 	return 1;
+}
+
+/* Tells the frame of another agent the mouse was over (if any) that the mouse left it, at a place of the view. */
+static void
+view_route_leave(
+	struct browser_view *view,
+	float x,
+	float y)
+{
+	struct page_pointer pointer;
+	struct view_frames *frames;
+	uint64_t frame;
+
+	/* No frame has the mouse. */
+	frame = view->hover_frame;
+	view->hover_frame = 0;
+	if (frame == 0 || view->front == NULL)
+		return;
+
+	/* The place in its viewport (none when its frame item is gone), with no button held. */
+	memset(&pointer, 0, sizeof(pointer));
+	(void)view_route_at(view, frame, x, y, &pointer);
+	frames = view_front_frames(view->front);
+	(void)view_remotes_pointer(view_frames_remotes(frames), frame, "leave", &pointer);
+}
+
+/*
+ * Tells the page that the mouse went over the iframe of the frame of another
+ * agent at a place of the view: the page's pointer crosses to the iframe (out
+ * and leave for what it was over, over and enter for the iframe) and moves
+ * there once, as a move into the frame does in the page that has it.  The
+ * moves inside the frame are the frame's alone; the page's next move
+ * outside it crosses back from the iframe.
+ */
+static void
+view_route_over(
+	struct browser_view *view,
+	float x,
+	float y,
+	uint32_t modifiers)
+{
+	struct page_pointer pointer;
+	int canceled;
+
+	/* No page, or one that cannot be laid out, has nothing to tell. */
+	if (view->page == NULL || view_update(view) != 0)
+		return;
+
+	/* The page's move at the place, which is over the iframe. */
+	view_pointer_at(view, x, y, 0, modifiers, &pointer);
+	if (page_pointer_mouse(view->page, PAGE_POINTER_MOVE, &pointer, &canceled) != 0)
+		return;
+	view_changed(view);
 }
 
 /*
@@ -4155,7 +4772,7 @@ view_settle_state(
 	*wait = -1;
 
 	/* A page being fetched or made; none at all is the load's failure. */
-	fetching = view->pending != NULL || view->finishing != NULL || view->arrived_url != NULL || view->prefetch_waiting != 0;
+	fetching = view->pending != NULL || view->finishing != NULL || view->parsing != NULL || view->prefetch_waiting != 0;
 	if (view->page == NULL) {
 		if (fetching)
 			return 0;
@@ -4837,7 +5454,10 @@ view_navigate(
     struct browser_view *view,
     const char *path,
     int step,
-    size_t history_index)
+    size_t history_index,
+    const char *referrer,
+    int policy,
+    const char *initiator)
 {
 	struct page *page;
 	int background;
@@ -4857,7 +5477,7 @@ view_navigate(
 
 	/* Such a page is fetched; the page shown stays until it arrives. */
 	if (background) {
-		error = view_start_load(view, path, step, history_index);
+		error = view_start_load(view, path, step, history_index, referrer, policy, initiator);
 		if (error != 0)
 			return error;
 
@@ -4917,14 +5537,21 @@ view_make_page(
 	page_set_console(made, view_console, view);
 	page_set_script_time(made, view_script_time, view);
 	page_set_authenticator(made, &view_authenticator_calls, view);
+	page_set_window_opener(made, view->callbacks.open_window != NULL);
+
+	/* A view opened for a page's request: its documents are born in the sandbox the request left, and the first shown takes the window's name. */
+	page_sandbox_add(made, view->open_sandbox);
+	if (view->open_name != NULL)
+		(void)page_set_window_name(made, view->open_name);
 	view->open_epoch = view_clock();
 
 	/* Its scripts' time counts from here. */
 	page_advance_time(made, 0.0);
 
-	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage. */
+	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage and the view's sessionStorage. */
 	page_set_loader(made, view->loader);
 	page_set_instance(made, view->instance);
+	page_set_session_areas(made, &view->session_areas);
 
 	/* Its videos may be shown in the layers of the view's board. */
 	page_set_video(made, view->video);
@@ -4974,6 +5601,8 @@ view_make_remote_page(
 	page_set_script_time(made, view_script_time, view);
 	page_set_loader(made, view->loader);
 	page_set_instance(made, view->instance);
+	page_set_session_areas(made, &view->session_areas);
+	page_set_window_opener(made, view->callbacks.open_window != NULL);
 
 	/* Succeeded: the page is empty. */
 	*page = made;
@@ -5023,9 +5652,12 @@ view_show_page(
     int step,
     size_t history_index)
 {
+	struct wb_buffer referrer;
 	char *copy;
 	char *history_copy;
+	char *referrer_copy;
 	size_t index;
+	int error;
 
 	/* The page's own location (a URL's after its redirects) is kept for the history and for resolving links. */
 	if (page->base != NULL)
@@ -5042,12 +5674,29 @@ view_show_page(
 
 	/* Reserves the new history entry while every old page and forward step is still owned. */
 	history_copy = NULL;
+	referrer_copy = NULL;
 	if (step == VIEW_STEP_NEW || step == VIEW_STEP_REPLACE) {
 		history_copy = strdup(path);
 		if (history_copy == NULL) {
 			free(copy);
 			page_destroy(page);
 			return ENOMEM;
+		}
+
+		/* The step keeps the Referer its page was reached with. */
+		wb_buffer_init(&referrer);
+		error = page_referrer_text(page, &referrer);
+		if (error == 0 && referrer.length != 0) {
+			referrer_copy = strdup(wb_buffer_string(&referrer));
+			if (referrer_copy == NULL)
+				error = ENOMEM;
+		}
+		wb_buffer_release(&referrer);
+		if (error != 0) {
+			free(history_copy);
+			free(copy);
+			page_destroy(page);
+			return error;
 		}
 	}
 
@@ -5057,6 +5706,10 @@ view_show_page(
 	 */
 	if (view->gpu_open)
 		paint_gpu_forget_glyphs(&view->gpu);
+
+	/* The pictures of groups are the old page's too. */
+	if (view->gpu_open)
+		paint_gpu_forget_layers(&view->gpu);
 
 	/* The new page has the focus of the view's program as the view has it (it has no focused element to tell yet). */
 	(void)page_window_focus(page, view->has_focus);
@@ -5078,6 +5731,10 @@ view_show_page(
 		page_destroy(view->page);
 	}
 	view->page = page;
+
+	/* The name of the window is the first document shown's. */
+	free(view->open_name);
+	view->open_name = NULL;
 	view->page_serial++;
 	view->page_epoch = view->open_epoch;
 	free(view->path);
@@ -5087,8 +5744,10 @@ view_show_page(
 
 	/* A new step drops the steps after the one shown, and the oldest when the history is full. */
 	if (step == VIEW_STEP_NEW) {
-		for (index = view->history_index + 1U; index < view->history_count; index++)
+		for (index = view->history_index + 1U; index < view->history_count; index++) {
 			free(view->history[index]);
+			free(view->history_referrer[index]);
+		}
 		if (view->history_count != 0)
 			view->history_count = view->history_index + 1U;
 		for (index = view->kept_count; index > 0; index--) {
@@ -5097,7 +5756,9 @@ view_show_page(
 		}
 		if (view->history_count == VIEW_HISTORY_MAX) {
 			free(view->history[0]);
+			free(view->history_referrer[0]);
 			memmove(view->history, view->history + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history[0]));
+			memmove(view->history_referrer, view->history_referrer + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_referrer[0]));
 			view->history_count--;
 			for (index = view->kept_count; index > 0; index--) {
 				if (view->kept[index - 1U].index == 0)
@@ -5109,6 +5770,7 @@ view_show_page(
 
 		/* Records the new step. */
 		view->history[view->history_count] = history_copy;
+		view->history_referrer[view->history_count] = referrer_copy;
 		view->history_index = view->history_count;
 		view->history_count++;
 	} else if (step == VIEW_STEP_REPLACE) {
@@ -5118,7 +5780,9 @@ view_show_page(
 				view_kept_remove(view, index - 1U, 1);
 		}
 		free(view->history[history_index]);
+		free(view->history_referrer[history_index]);
 		view->history[history_index] = history_copy;
+		view->history_referrer[history_index] = referrer_copy;
 		view->history_index = history_index;
 	} else {
 		/* Publishes the destination only after its page has replaced the old one. */
@@ -5144,8 +5808,35 @@ view_start_load(
     struct browser_view *view,
     const char *path,
     int step,
-    size_t history_index)
+    size_t history_index,
+    const char *referrer,
+    int policy,
+    const char *initiator)
 {
+	return view_start_request(view, path, step, history_index, referrer, policy, initiator, NULL, NULL, NULL, 0);
+}
+
+/*
+ * Starts fetching an http or https page as view_start_load does, with the request's method (NULL: GET) and, for a
+ * POST, the body (of body_length bytes, possibly none) and its Content-Type (NULL or "": none).
+ */
+static int
+view_start_request(
+    struct browser_view *view,
+    const char *path,
+    int step,
+    size_t history_index,
+    const char *referrer,
+    int policy,
+    const char *initiator,
+    const char *method,
+    const char *content_type,
+    const unsigned char *body,
+    size_t body_length)
+{
+	static const unsigned char none[1] = { 0 };
+	struct net_send send;
+	struct wb_buffer headers;
 	char *copy;
 	int error;
 
@@ -5158,10 +5849,36 @@ view_start_load(
 		return ENOMEM;
 	view->arrived_no_store = 0;
 	view->arrived_sandbox = 0;
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
 
 	/* The request. */
-	error = page_net_fetch(view->loader, path, NET_FETCH_DOCUMENT, view_document_arrived, view, &view->pending);
+	free(view->pending_referrer);
+	view->pending_referrer = referrer != NULL ? strdup(referrer) : NULL;
+	view->pending_referrer_policy = policy;
+	memset(&send, 0, sizeof(send));
+	send.referrer = referrer;
+	send.referrer_policy = policy;
+	send.cookie_initiator = initiator;
+	send.cookie_top_level = 1;
+	wb_buffer_init(&headers);
+	error = 0;
+	if (method != NULL && strcmp(method, "POST") == 0) {
+		send.method = "POST";
+		send.body = body != NULL ? body : none;
+		send.body_length = body != NULL ? body_length : 0U;
+		if (content_type != NULL && content_type[0] != '\0') {
+			error = wb_buffer_printf(&headers, "Content-Type: %s\r\n", content_type);
+			send.headers = wb_buffer_string(&headers);
+		}
+	}
+	if (error == 0)
+		error = page_net_fetch_send(view->loader, path, NET_FETCH_DOCUMENT, &send, view_document_arrived, view, &view->pending);
+	wb_buffer_release(&headers);
 	if (error != 0) {
+		free(view->pending_referrer);
+		view->pending_referrer = NULL;
 		view_failed(view, path, error, "");
 		free(copy);
 		return error;
@@ -5224,30 +5941,49 @@ view_document_arrived(
 	mime = wb_buffer_string(&response->content_type);
 	mime_length = response->content_type.length;
 	view->arrived_no_store = response->no_store;
+	view->arrived_status = response->status;
 	view->arrived_sandbox = page_policy_sandbox((const char *)response->headers.data, response->headers.length);
+
+	/* The headers are kept for the page: its policies are read when it is made. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	if (response->headers.length != 0) {
+		view->arrived_headers = malloc(response->headers.length);
+		if (view->arrived_headers == NULL) {
+			path = view->pending_path;
+			view->pending_path = NULL;
+			view_failed(view, path, ENOMEM, "");
+			free(path);
+			return;
+		}
+		memcpy(view->arrived_headers, response->headers.data, response->headers.length);
+		view->arrived_headers_length = response->headers.length;
+	}
 
 	/* A strict XHTML document has no HTML parser-blocking script prefetch in this scope. */
 	error = page_document_content(mime, mime_length, &content);
 	if (error == 0 && content == DOM_CONTENT_XHTML) {
 		view_prefetch_clear(view);
-		view_commit_document(view, bytes, length, url, mime, mime_length, NULL);
+		view_commit_document(view, bytes, length, url, mime, mime_length);
 		return;
 	}
 
-	/* The scripts it names are fetched first; the document waits for them without blocking. */
-	error = view_prefetch_start(view, bytes, length, url);
-	if (error == 0 && view->prefetch_waiting != 0)
+	/* The scripts and sheets it names are fetched, and it is parsed as far as they allow without blocking. */
+	error = view_prefetch_start(view, bytes, length, url, mime, mime_length);
+	if (error == 0 && view->parsing != NULL) {
+		view_finish_check(view);
 		return;
+	}
 
-	/* No script to wait for (or no memory to wait with: the parser reads them at once): the page now. */
+	/* Nothing to wait for (or no memory to wait with: the parser reads them at once): the page now. */
 	view_prefetch_clear(view);
-	view_commit_document(view, bytes, length, url, mime, mime_length, NULL);
+	view_commit_document(view, bytes, length, url, mime, mime_length);
 }
 
 /*
  * Makes the document that arrived the page shown, in a new page at its
- * final URL, with the scripts fetched ahead for its parser (NULL for
- * none); a page that could not be made is reported and the page shown
+ * final URL; a page that could not be made is reported and the page shown
  * stays.  The load's location goes.
  */
 static void
@@ -5257,14 +5993,11 @@ view_commit_document(
 	size_t length,
 	const char *url,
 	const char *mime,
-	size_t mime_length,
-	struct wb_vector *scripts)
+	size_t mime_length)
 {
-	const struct view_prefetch_script *script;
 	struct page *page;
 	char *path;
 	size_t history_index;
-	size_t index;
 	int finish;
 	int step;
 	int error;
@@ -5280,22 +6013,19 @@ view_commit_document(
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
 		page_sandbox_add(page, view->arrived_sandbox);
-	}
 
-	/* The scripts fetched ahead, for its parser. */
-	if (error == 0 && scripts != NULL) {
-		for (index = 0; index < scripts->count; index++) {
-			script = *(const struct view_prefetch_script **)wb_vector_at(scripts, index);
-			error = page_add_prefetched(page, script->location, script->final_url, script->error, script->status, wb_buffer_string(&script->mime),
-			    (const char *)script->headers.data, script->headers.length, script->bytes.data, script->bytes.length);
-			if (error != 0)
-				break;
-		}
-
-		/* Destroys the page if prefetch loading failed. */
+		/* The Content-Security-Policies its response's headers carry, read before its first script runs. */
+		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
+		if (error == 0)
+			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, url);
 		if (error != 0)
 			page_destroy(page);
 	}
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	free(view->pending_referrer);
+	view->pending_referrer = NULL;
 
 	/* The document, at its final URL: an HTML one is parsed, and waits for its style sheets without blocking. */
 	finish = 0;
@@ -5479,6 +6209,8 @@ view_restore(
 	/* The atlas's glyphs are the page shown's; that page is kept in its turn. */
 	if (view->gpu_open)
 		paint_gpu_forget_glyphs(&view->gpu);
+	if (view->gpu_open)
+		paint_gpu_forget_layers(&view->gpu);
 	view_keep(view, view->page, view->history_index);
 
 	/* The page comes back with the view's focus, its scroll, and its clock going on from where it stopped. */
@@ -5528,8 +6260,11 @@ view_finish_check(
 	int step;
 	int error;
 
-	/* Nothing waits, or its sheets are still on their way. */
-	if (view->finishing == NULL)
+	/* The document that arrived is parsed as far as what came allows; at its end it is the one that waits. */
+	view_parse_advance(view);
+
+	/* Nothing waits, its timers run now (it waits for the next call), or its sheets are still on their way. */
+	if (view->finishing == NULL || view->finishing == view->parsing_feeding)
 		return;
 	pending = page_sheets_blocking(view->finishing);
 	if (pending && view_clock() - view->finishing_since < VIEW_SHEETS_WAIT_MS)
@@ -5558,32 +6293,47 @@ view_finish_check(
 }
 
 /*
- * Starts fetching the parser-blocking web scripts a document names
- *, keeping the document until they end.  prefetch_waiting says
- * how many were started (none: the document need not wait).  Returns 0,
- * or ENOMEM.
+ * Starts fetching the web scripts and style sheets a document names, and
+ * starts the parse of the document into a page (kept in view->parsing, with
+ * its URL) that view_parse_advance feeds as they come.  prefetch_waiting says
+ * how many were started; view->parsing stays NULL when the document names
+ * none (it need not wait).  Returns 0, or an error (memory, or a document the
+ * page cannot start: the caller reads it at once).
  */
 static int
 view_prefetch_start(
 	struct browser_view *view,
 	const unsigned char *bytes,
 	size_t length,
-	const char *url)
+	const char *url,
+	const char *mime,
+	size_t mime_length)
 {
+	struct net_send cookies;
 	struct view_prefetch_script *script;
 	struct wb_vector locations;
 	struct wb_vector kinds;
+	struct wb_vector offsets;
+	struct wb_vector late;
+	struct wb_vector policies;
+	struct page *page;
 	char *location;
+	char *copy;
 	size_t index;
+	int policy;
+	int pieces;
 	int error;
 
 	/* Nothing waits yet. */
 	view_prefetch_clear(view);
 
-	/* The scripts the document names (a failure to scan leaves the parser to read them). */
+	/* The scripts and sheets the document names (a failure to scan leaves the parser to read them). */
 	wb_vector_init(&locations, sizeof(char *));
 	wb_vector_init(&kinds, sizeof(int));
-	error = page_scan_scripts(url, bytes, length, &locations, &kinds);
+	wb_vector_init(&offsets, sizeof(size_t));
+	wb_vector_init(&late, sizeof(int));
+	wb_vector_init(&policies, sizeof(int));
+	error = page_scan_scripts(url, bytes, length, &locations, &kinds, &offsets, &late, &policies);
 
 	/* None: the document need not wait. */
 	if (error != 0 || locations.count == 0) {
@@ -5592,31 +6342,27 @@ view_prefetch_start(
 			free(location);
 		}
 
-		/* Releases the locations vector and the kinds. */
+		/* Releases the vectors. */
 		wb_vector_release(&locations);
 		wb_vector_release(&kinds);
+		wb_vector_release(&offsets);
+		wb_vector_release(&late);
+		wb_vector_release(&policies);
 		return error;
 	}
 
-	/* The document and its final URL, kept while it waits. */
-	error = wb_buffer_append(&view->arrived, bytes, length);
-	if (error == 0) {
-		view->arrived_url = strdup(url);
-		if (view->arrived_url == NULL)
-			error = ENOMEM;
-	}
-
-	/* A fetch for each script; one that cannot start is left to the parser. */
+	/* A fetch for each one, before the page is made (its requests need not wait for the realm); one that cannot start is left to the parser. */
+	error = 0;
 	for (index = 0; index < locations.count; index++) {
 		location = *(char **)wb_vector_at(&locations, index);
 
-		/* Without memory for the document the scripts only go. */
+		/* Without memory the locations only go. */
 		if (error != 0) {
 			free(location);
 			continue;
 		}
 
-		/* The script's entry, which owns its location from here. */
+		/* The entry, which owns its location from here. */
 		script = calloc(1, sizeof(*script));
 		if (script == NULL) {
 			free(location);
@@ -5624,9 +6370,11 @@ view_prefetch_start(
 			continue;
 		}
 
-		/* Initializes the script object with view and location. */
+		/* Initializes the entry with view and location, and where its tag is. */
 		script->view = view;
 		script->location = location;
+		script->offset = *(const size_t *)wb_vector_at(&offsets, index);
+		script->late = *(const int *)wb_vector_at(&late, index);
 		wb_buffer_init(&script->mime);
 		wb_buffer_init(&script->headers);
 		wb_buffer_init(&script->bytes);
@@ -5640,7 +6388,13 @@ view_prefetch_start(
 		}
 
 		/* Its request; one that does not start leaves the parser to read it (the entry is dropped). */
-		error = page_net_fetch(view->loader, location, *(const int *)wb_vector_at(&kinds, index), view_prefetch_arrived, script, &script->request);
+		policy = *(const int *)wb_vector_at(&policies, index);
+		if (policy == 0)
+			policy = net_http_referrer_policy_header(view->arrived_headers, view->arrived_headers_length);
+		memset(&cookies, 0, sizeof(cookies));
+		cookies.cookie_site = url;
+		cookies.cookie_initiator = (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0 ? "null" : url;
+		error = page_net_fetch(view->loader, location, *(const int *)wb_vector_at(&kinds, index), url, policy, &cookies, view_prefetch_arrived, script, &script->request);
 		if (error != 0) {
 			script->request = NULL;
 			view->prefetches.count--;
@@ -5651,27 +6405,79 @@ view_prefetch_start(
 		}
 
 		/*
-		 * One more script the document waits for; the count reaching zero
-		 * in view_prefetch_arrived shows the page.
+		 * One more the document waits for; the arrival of each lets the
+		 * parse go on (view_parse_advance).
 		 */
 		view->prefetch_waiting++;
 	}
 
-	/* Releases the locations vector and the kinds. */
+	/* Releases the vectors. */
 	wb_vector_release(&locations);
 	wb_vector_release(&kinds);
+	wb_vector_release(&offsets);
+	wb_vector_release(&late);
+	wb_vector_release(&policies);
 
-	/* Without memory the waiting ends: the scripts started are cancelled and the parser reads them. */
+	/* Without memory the waiting ends: the requests started are cancelled and the parser reads what it needs at once. */
 	if (error != 0) {
 		view_prefetch_clear(view);
 		return error;
 	}
 
-	/* Succeeded: the document waits for its scripts (or for none). */
+	/* The page the document is parsed into, in the sandbox its headers set, and its parse that waits for the first text. */
+	page = NULL;
+	copy = NULL;
+	pieces = 0;
+	error = view_make_page(view, &page);
+	if (error == 0) {
+		page->no_store = view->arrived_no_store;
+		page_sandbox_add(page, view->arrived_sandbox);
+
+		/* The Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
+		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
+		if (error == 0)
+			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, url);
+		if (error == 0)
+			error = page_load_start(page, bytes, length, url, mime, mime_length, &pieces);
+		if (error != 0)
+			page_destroy(page);
+	}
+	if (error == 0) {
+		copy = strdup(url);
+		if (copy == NULL) {
+			page_destroy(page);
+			error = ENOMEM;
+		}
+	}
+
+	/* A page that could not be made: the requests go, and the parser reads what it needs at once (the headers and the referrer are still wanted). */
+	if (error != 0) {
+		view_prefetch_clear(view);
+		return error;
+	}
+	view->parsing = page;
+	view->parsing_url = copy;
+	view->parsing_pieces = pieces;
+
+	/* What came before the page was made goes to it now (the rest goes as it comes). */
+	for (index = 0; index < view->prefetches.count; index++) {
+		script = *(struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
+		if (script->arrived)
+			view_prefetch_hand(page, script);
+	}
+
+	/* The page has what it was made with. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	free(view->pending_referrer);
+	view->pending_referrer = NULL;
+
+	/* Succeeded: the document is parsed as they come. */
 	return 0;
 }
 
-/* The loader's callback for a script fetched ahead: its result is kept, and the last one shows the page. */
+/* The loader's callback for a script or a sheet fetched ahead: its result goes to the page that parses, and the parse goes on at the next turn. */
 static void
 view_prefetch_arrived(
 	void *context,
@@ -5704,56 +6510,270 @@ view_prefetch_arrived(
 		error = wb_buffer_append(&script->bytes, bytes, length);
 	script->error = error;
 
-	/* One fewer to wait for; the last one makes the page. */
+	/* One fewer to wait for. */
+	script->arrived = 1;
 	script->view->prefetch_waiting--;
-	if (script->view->prefetch_waiting == 0)
-		view_prefetch_commit(script->view);
+
+	/* The page's table keeps it from here; before the page is made the entry keeps it (view_prefetch_start hands it over). */
+	if (script->view->parsing != NULL)
+		view_prefetch_hand(script->view->parsing, script);
 }
 
-/* Makes the document that waited for its scripts the page shown, then lets the scripts and the document go. */
+/* Gives the page the result of a resource fetched ahead (without memory for that the parser reads it at once), and lets the entry's copy go. */
 static void
-view_prefetch_commit(
+view_prefetch_hand(
+	struct page *page,
+	struct view_prefetch_script *script)
+{
+	(void)page_add_prefetched(page, script->location, script->final_url, script->error, script->status, wb_buffer_string(&script->mime),
+	    (const char *)script->headers.data, script->headers.length, script->bytes.data, script->bytes.length);
+	wb_buffer_release(&script->mime);
+	wb_buffer_release(&script->headers);
+	wb_buffer_release(&script->bytes);
+}
+
+/*
+ * Tells how far the parse of the document that arrived can go with what came:
+ * the offset of the first tag of a script or a sheet the parser needs when it
+ * reaches it that has not come (the document's length when none is missing).
+ * *complete says that all came, the deferred scripts too (the parse can end).
+ * Text that cannot be fed in pieces is fed once all came.
+ */
+static size_t
+view_parse_cut(
+	const struct browser_view *view,
+	int *complete)
+{
+	const struct view_prefetch_script *script;
+	size_t cut;
+	size_t index;
+
+	/* The whole document, until a resource that has not come. */
+	cut = view->parsing->parse_source.length;
+	*complete = 1;
+	for (index = 0; index < view->prefetches.count; index++) {
+		script = *(const struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
+		if (script->arrived)
+			continue;
+		*complete = 0;
+		if (!script->late && script->offset < cut)
+			cut = script->offset;
+	}
+
+	/* Text that is read only as a whole waits for all of them. */
+	if (!view->parsing_pieces && !*complete)
+		cut = 0;
+	return cut;
+}
+
+/* Tells whether the parse of the document that arrived has something to do now: more of it to feed, or its end. */
+static int
+view_parse_due(
+	const struct browser_view *view)
+{
+	size_t cut;
+	int complete;
+
+	/* None parses, or a feed is under way. */
+	if (view->parsing == NULL || view->parsing_feeding != NULL)
+		return 0;
+
+	/* An aborted parse has nothing more to wait for: its end is due. */
+	if (view->parsing->parse_aborted)
+		return 1;
+
+	/* Text that came and was not fed, or all of it fed and everything came. */
+	cut = view_parse_cut(view, &complete);
+	if (cut > view->parsing->parse_fed)
+		return 1;
+	return complete && cut == view->parsing->parse_source.length;
+}
+
+/*
+ * Goes on with the parse of the document that arrived as far as what came
+ * allows (its scripts run as the parser reaches them), and ends it once all
+ * came: the document then waits for its sheets like a parsed one
+ * (view_finish_check).  A failure is reported and the page shown stays.
+ */
+static void
+view_parse_advance(
 	struct browser_view *view)
 {
-	struct wb_buffer document;
-	struct wb_vector scripts;
+	struct page *page;
+	char *path;
 	char *url;
+	size_t cut;
+	int complete;
+	int error;
 
-	/*
-	 * The document, its URL and its scripts are taken from the view
-	 * first: the new page may start another load, which clears the view's.
-	 */
-	document = view->arrived;
-	wb_buffer_init(&view->arrived);
-	url = view->arrived_url;
-	view->arrived_url = NULL;
-	scripts = view->prefetches;
-	wb_vector_init(&view->prefetches, sizeof(struct view_prefetch_script *));
+	/* Nothing parses; or a feed is under way, whose scripts reached here again (the feed goes on by itself, and a page that arrived meanwhile waits for the next call). */
+	if (view->parsing == NULL || view->parsing_feeding != NULL)
+		return;
+	page = view->parsing;
+	view->parsing_feeding = page;
+	error = 0;
 
-	/* The page. */
-	view_commit_document(view, document.data, document.length, url, "text/html", 9, &scripts);
+	/* Its scripts read its clock as it is now. */
+	page_advance_time(page, (double)(view_clock() - view->open_epoch));
 
-	/* What it was made from goes (not the view's, which may hold a new load's). */
-	view_prefetch_free(&scripts);
-	wb_buffer_release(&document);
-	free(url);
+	/* Feeds what can be fed (what came during a feed may allow more). */
+	for (;;) {
+		/* A stop aborted the parse: it ends at once, without waiting for the resources fetched ahead. */
+		if (page->parse_aborted) {
+			error = page_load_end(page);
+			break;
+		}
+		cut = view_parse_cut(view, &complete);
+		if (cut > page->parse_fed) {
+			error = page_load_feed(page, cut);
+			if (error != 0 || view->parsing != page)
+				break;
+			continue;
+		}
+
+		/* The end, once the document's text is fed to its end and everything came. */
+		if (complete && cut == page->parse_source.length)
+			error = page_load_end(page);
+		break;
+	}
+	view->parsing_feeding = NULL;
+
+	/* A stop or a new load in the feed let the page go: it goes now (that was reported). */
+	if (view->parsing != page) {
+		if (view->parsing_dead == page) {
+			view->parsing_dead = NULL;
+			page_destroy(page);
+		}
+		return;
+	}
+
+	/* A failure: the page goes, and the caller hears of it. */
+	if (error != 0) {
+		url = view->parsing_url;
+		view->parsing_url = NULL;
+		view->parsing = NULL;
+		path = view->pending_path;
+		view->pending_path = NULL;
+		page_destroy(page);
+		view_prefetch_clear(view);
+		view_failed(view, url, error, "");
+		free(url);
+		free(path);
+		return;
+	}
+
+	/* Not at its end: it goes on when more comes. */
+	if (page->parser != NULL)
+		return;
+
+	/* Parsed: it waits for its sheets, which the scripts after the parse wait for (the resources fetched ahead were handed to the page). */
+	view->finishing = page;
+	view->finishing_url = view->parsing_url;
+	view->finishing_step = view->pending_step;
+	view->finishing_index = view->pending_index;
+	view->finishing_since = view_clock();
+	view->parsing = NULL;
+	view->parsing_url = NULL;
+	view_prefetch_clear(view);
 }
 
-/* Lets a waiting document and its scripts go, cancelling the scripts' requests still running. */
+/* Lets the document that is parsed go, with its page. */
+static void
+view_parse_discard(
+	struct browser_view *view)
+{
+	if (view->parsing == NULL)
+		return;
+
+	/* Its feed is under way: it goes when the feed returns (view_parse_advance); a page that is not being fed goes now. */
+	if (view->parsing == view->parsing_feeding) {
+		/* The rest of its scripts must not run. */
+		(void)page_parse_abort(view->parsing);
+		view->parsing_dead = view->parsing;
+		view->parsing = NULL;
+		free(view->parsing_url);
+		view->parsing_url = NULL;
+		return;
+	}
+	page_destroy(view->parsing);
+	view->parsing = NULL;
+	free(view->parsing_url);
+	view->parsing_url = NULL;
+}
+
+/*
+ * Runs the timers due of the document being parsed or waiting for its
+ * sheets, on its own clock: the event loop goes on while it waits for what
+ * it names.  A stop or a new load in them lets the page go as in its feed
+ * (view_parse_advance).
+ */
+static void
+view_parse_timers(
+	struct browser_view *view)
+{
+	struct page *page;
+	int error;
+
+	/* None parses or waits, or its feed is under way (the round after it runs them). */
+	page = view->parsing != NULL ? view->parsing : view->finishing;
+	if (page == NULL || view->parsing_feeding != NULL)
+		return;
+	view->parsing_feeding = page;
+	error = page_set_time(page, (double)(view_clock() - view->open_epoch));
+	view->parsing_feeding = NULL;
+
+	/* A stop or a new load in a timer let the page go: it goes now. */
+	if (view->parsing != page && view->finishing != page) {
+		if (view->parsing_dead == page) {
+			view->parsing_dead = NULL;
+			page_destroy(page);
+		}
+		return;
+	}
+
+	/* A script whose task was asked to end is no error of the page (the console said so). */
+	if (error != 0 && error != VM_TERMINATED && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+
+	/* A stop in a timer aborted the parse: it ends now, rather than when a script it waited for arrives. */
+	if (view->parsing == page && page->parse_aborted)
+		view_parse_advance(view);
+}
+
+/* Reports in how many milliseconds the next timer of the document being parsed or waiting for its sheets is due (-1: none). */
+static int
+view_parse_timeout(
+	const struct browser_view *view)
+{
+	struct page *page;
+	double due;
+	double wait;
+
+	/* None parses or waits, or it has no timer. */
+	page = view->parsing != NULL ? view->parsing : view->finishing;
+	if (page == NULL || !page_next_timer(page, &due))
+		return -1;
+
+	/* Its time to go, on its own clock. */
+	wait = due - (double)(view_clock() - view->open_epoch);
+	if (wait < 0.0)
+		wait = 0.0;
+	if (wait > VIEW_WAIT_MAX)
+		wait = VIEW_WAIT_MAX;
+	return (int)wait;
+}
+
+/* Lets the resources fetched ahead go, cancelling the requests still running. */
 static void
 view_prefetch_clear(
 	struct browser_view *view)
 {
-	/* The scripts, with their requests cancelled; the list stays for the next load. */
+	/* The entries, with their requests cancelled; the list stays for the next load. */
 	view_prefetch_free(&view->prefetches);
 	wb_vector_init(&view->prefetches, sizeof(struct view_prefetch_script *));
 
-	/* No script and no document wait. */
+	/* None is waited for. */
 	view->prefetch_waiting = 0;
-	wb_buffer_release(&view->arrived);
-	wb_buffer_init(&view->arrived);
-	free(view->arrived_url);
-	view->arrived_url = NULL;
 }
 
 /* Frees a list of scripts fetched ahead and the list's storage, cancelling their requests still running (their callbacks are not called). */
@@ -5787,29 +6807,40 @@ view_stop_load(
 	struct browser_view *view,
 	int report)
 {
-	/* Nothing loads: no request runs and no document waits for its scripts or its sheets. */
-	if (view->pending == NULL && view->arrived_url == NULL && view->finishing == NULL)
+	/* The headers of a document that arrived are no longer wanted. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+
+	/* Nothing loads: no request runs and no document is parsed or waits for its sheets. */
+	if (view->pending == NULL && view->parsing == NULL && view->finishing == NULL)
 		return;
 
-	/* A parsed document that waits for its sheets goes. */
+	/* A parsed document that waits for its sheets goes (when its timers return, if they run now). */
 	if (view->finishing != NULL) {
-		page_destroy(view->finishing);
+		if (view->finishing == view->parsing_feeding)
+			view->parsing_dead = view->finishing;
+		else
+			page_destroy(view->finishing);
 		view->finishing = NULL;
 		free(view->finishing_url);
 		view->finishing_url = NULL;
 	}
 
-	/* The request, or the scripts a document that arrived waits for. */
+	/* The request, or the resources a document that arrived is parsed with. */
 	if (view->pending != NULL)
 		page_net_cancel(view->pending);
 	view->pending = NULL;
 	view_prefetch_clear(view);
+	view_parse_discard(view);
 	if (report && view->callbacks.load != NULL)
 		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STOPPED, view->pending_path, 0, "");
 
-	/* The location kept for it goes too. */
+	/* The location and the referrer kept for it go too. */
 	free(view->pending_path);
 	view->pending_path = NULL;
+	free(view->pending_referrer);
+	view->pending_referrer = NULL;
 }
 
 /*
@@ -5940,6 +6971,8 @@ view_settle_network(
 {
 	uint64_t now;
 	size_t pending;
+	int wait;
+	int timer;
 
 	/* A view without a loader read everything at once. */
 	if (view->loader == NULL)
@@ -5956,10 +6989,16 @@ view_settle_network(
 		if (now >= deadline)
 			return ETIMEDOUT;
 
-		/* The news, waited for until the bound at most, then the callbacks, and a parsed document whose sheets came. */
-		page_net_wait(view->loader, (int)(deadline - now));
+		/* The news, waited for until the bound or the parsed document's next timer at most, then the callbacks, a parsed document whose sheets came, and the timers due. */
+		wait = (int)(deadline - now);
+		timer = view_parse_timeout(view);
+		if (timer >= 0 && timer < wait)
+			wait = timer;
+		page_net_wait(view->loader, wait);
 		page_net_process(view->loader);
 		view_finish_check(view);
+		view_parse_timers(view);
+		view_parse_navigation(view);
 	}
 
 	/* A parsed document that waited for nothing more. */
@@ -6439,7 +7478,8 @@ view_gpu_ready(
 		view->device.queue_family,
 		view->device.device,
 		target->format,
-		target->new_layout);
+		target->new_layout,
+		PAINT_GPU_LAYER_BUDGET_DEFAULT);
 	if (result != VK_SUCCESS) {
 		error = view_gpu_failed(view, view->gpu.operation, result);
 		paint_gpu_close(&view->gpu);
@@ -6578,10 +7618,11 @@ view_pointer_at(
 	pointer->x = pointer->client_x;
 	pointer->y = pointer->client_y + (int)(view->scroll_y / LAYOUT_UNIT);
 
-	/* The button and the modifiers. */
+	/* The button, the modifiers, and the clicks in a row of the press or release under way. */
 	pointer->button = button;
 	pointer->buttons = view->buttons_down;
 	pointer->modifiers = view_bind_modifiers(modifiers);
+	pointer->clicks = view->clicks;
 }
 
 /* The DOM's bit of a pointer button in the buttons held (main 1, secondary 2, middle 4, back 8, forward 16). */
@@ -6721,7 +7762,7 @@ view_click(
 	error = page_click_control(view->page, pointer.x, pointer.y, &href, &found);
 	if (error == 0 && found) {
 		view_changed(view);
-		view_follow_link(view, wb_buffer_string(&href));
+		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL);
 		wb_buffer_release(&href);
 		return 0;
 	}
@@ -6729,7 +7770,7 @@ view_click(
 	/* A control that changed (a checkbox) is drawn again. */
 	view_changed(view);
 
-	/* A link that names a browsing context to open in (it may be a frame's, or open here), or one to a fragment of the document, is followed by the page's script. */
+	/* A link that names a browsing context to open in (it may be a frame's, or open here), or one the page's window follows (its navigate event fires first), is followed by the page's script. */
 	if (error == 0) {
 		error = page_click_follow_targeted(view->page, pointer.x, pointer.y, &found);
 		if (error == 0 && found) {
@@ -6739,7 +7780,7 @@ view_click(
 		}
 	}
 
-	/* The link under the click, in the document's coordinates. */
+	/* The link under the click, in the document's coordinates, that the view follows itself (a download or a local file the page may not open, or any when the window's scripts were stopped). */
 	if (error == 0)
 		error = page_link_at(view->page, pointer.x, pointer.y, &href, &found);
 	if (error != 0) {
@@ -6749,7 +7790,7 @@ view_click(
 
 	/* The link, when there is one, is followed. */
 	if (found)
-		view_follow_link(view, wb_buffer_string(&href));
+		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL);
 	wb_buffer_release(&href);
 
 	/* Succeeded: the click was carried out. */
@@ -6757,36 +7798,254 @@ view_click(
 }
 
 /*
- * Carries out the navigation to another document a top-level page's
- * scripts asked for, as a link the program may allow or deny: a new step
- * of the history, or one in place of the step shown (location.replace,
- * and a navigation before the load event ends).
+ * Gives a view opened for a page's request what the request left it: the
+ * name its first document's window takes, the sandboxing flags its
+ * documents are born in (already set), and a copy of the sessionStorage of
+ * the view that asked, under the instance's storage lock.
+ */
+static int
+view_open_options(
+	struct browser_view *view,
+	const struct browser_view_options *options)
+{
+	int error;
+
+	/* The sandbox and the name, which the first document takes. */
+	view->open_sandbox = options->sandbox;
+	if (options->window_name != NULL && options->window_name[0] != '\0') {
+		view->open_name = strdup(options->window_name);
+		if (view->open_name == NULL)
+			return ENOMEM;
+	}
+
+	/* A copy of the opener's session areas (of its views of the same instance only). */
+	if (options->session_source == NULL)
+		return 0;
+	if (options->session_source->instance != view->instance) {
+		free(view->open_name);
+		view->open_name = NULL;
+		return EINVAL;
+	}
+	error = page_storage_copy_session(view->instance, &options->session_source->session_areas, options->session_origin, &view->session_areas);
+	if (error != 0) {
+		free(view->open_name);
+		view->open_name = NULL;
+		page_storage_release(&view->session_areas);
+	}
+	return error;
+}
+
+/* Lets go of what view_open_options gave a view: the name left and the session areas. */
+static void
+view_open_release(
+	struct browser_view *view)
+{
+	free(view->open_name);
+	view->open_name = NULL;
+	page_storage_release(&view->session_areas);
+	wb_vector_release(&view->session_areas);
+}
+
+/*
+ * Hands the program the new window the page's scripts asked for (the open_window callback), when it opens windows
+ * and the location is one the document that asked may open.
+ */
+static void
+view_script_open(
+	struct browser_view *view)
+{
+	struct bind_open_request asked;
+	struct browser_open_request request;
+	struct net_url target;
+	struct wb_buffer line;
+	struct wb_buffer referrer;
+
+	/* The request, if any. */
+	if (!bind_take_open(view->page->window, &asked))
+		return;
+
+	/* Not a script URL, which has no window to run in, nor a data: URL as a top-level document. */
+	if (view->callbacks.open_window == NULL || view_link_runs_script(asked.url) || view_refuses_top_data(view, asked.url)) {
+		bind_open_request_release(&asked);
+		return;
+	}
+
+	/* A document that is not a local file opens no local file (the console says so, as other browsers do); it is the asking document that counts, not the top's. */
+	if (!page_may_open(asked.base, asked.url)) {
+		wb_buffer_init(&line);
+		if (wb_buffer_printf(&line, "Not allowed to load local resource: %s", asked.url) == 0)
+			view_console(view, 2, wb_buffer_string(&line), line.length);
+		wb_buffer_release(&line);
+		bind_open_request_release(&asked);
+		return;
+	}
+
+	/* The Referer the first request carries: the asking document's location under the policy the request was made with. */
+	wb_buffer_init(&referrer);
+	if (net_url_parse(asked.url, strlen(asked.url), NULL, &target) == 0) {
+		(void)net_http_referer(asked.source, &target, asked.referrer_policy, &referrer);
+		net_url_release(&target);
+	}
+
+	/* The program opens the window. */
+	memset(&request, 0, sizeof(request));
+	request.url = asked.url;
+	request.name = asked.name;
+	request.referrer = wb_buffer_string(&referrer);
+	request.opener_origin = asked.opener_origin;
+	request.method = asked.method;
+	request.body = asked.body;
+	request.body_length = asked.body_length;
+	request.content_type = asked.content_type;
+	request.sandbox = asked.sandbox;
+	request.noopener = asked.noopener;
+	(void)view->callbacks.open_window(view->callbacks.context, view, &request);
+	wb_buffer_release(&referrer);
+	bind_open_request_release(&asked);
+}
+
+/*
+ * Opens a page's request for a new window (struct browser_open_request) in a view made for it, as the view's first
+ * step: the request's location, with its method and body, and the Referer it gives.  A view of its own threads only
+ * queues the load.
+ */
+int
+browser_view_open(
+	struct browser_view *view,
+	const struct browser_open_request *request)
+{
+	struct wb_buffer path;
+	const char *referrer;
+	int post;
+	int error;
+
+	/* The request, checked. */
+	if (view == NULL || request == NULL || request->url == NULL)
+		return EINVAL;
+	post = 0;
+	if (request->method != NULL) {
+		if (strcmp(request->method, "POST") == 0)
+			post = 1;
+		else if (strcmp(request->method, "GET") != 0)
+			return EINVAL;
+	}
+	if (post && request->content_type != NULL && strpbrk(request->content_type, "\r\n") != NULL)
+		return EINVAL;
+
+	/* A view of its own threads: the program's thread only queues the load. */
+	if (view_front_window(view))
+		return view_front_open(view, request);
+
+	/* The location, as a link would give it. */
+	wb_buffer_init(&path);
+	error = page_resolve_document("about:blank", request->url, &path);
+	if (error != 0) {
+		wb_buffer_release(&path);
+		return error;
+	}
+
+	/* The Referer is the request's already (under its policy), sent as it is. */
+	referrer = request->referrer != NULL && request->referrer[0] != '\0' ? request->referrer : NULL;
+	view_before_unload(view);
+	if (post && page_net_is_remote(wb_buffer_string(&path)) && view->loader != NULL)
+		error = view_start_request(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer, NET_REFERRER_UNSAFE_URL,
+		    request->opener_origin, "POST", request->content_type, request->body, request->body_length);
+	else
+		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer, NET_REFERRER_UNSAFE_URL, request->opener_origin);
+	wb_buffer_release(&path);
+	return error;
+}
+
+/*
+ * Carries out the navigation to another document the shown page's scripts
+ * asked for, as a link the program may allow or deny: a new step of the
+ * history, or one in place of the step shown (location.replace, and a
+ * navigation before the load event ends).
  */
 static void
 view_script_navigation(
 	struct browser_view *view)
 {
+	/* From the page shown's location, a replacing one in place of its step. */
+	view_script_navigation_of(view, view->page, view->path, VIEW_STEP_REPLACE, view->history_index);
+}
+
+/*
+ * Carries out the navigation the scripts of the document being made (parsed,
+ * or waiting for its sheets) asked for: it takes that load's place, in the
+ * history too (a step already there takes the new location).
+ */
+static void
+view_parse_navigation(
+	struct browser_view *view)
+{
+	/* None is made, or its feed or its timers run now (the round after them carries it out). */
+	if (view->parsing_feeding != NULL)
+		return;
+	if (view->parsing != NULL && bind_navigation_pending(view->parsing->window))
+		view_script_navigation_of(view, view->parsing, view->parsing_url, view->pending_step == VIEW_STEP_KEEP ? VIEW_STEP_REPLACE : view->pending_step,
+		    view->pending_index);
+	else if (view->finishing != NULL && bind_navigation_pending(view->finishing->window))
+		view_script_navigation_of(view, view->finishing, view->finishing_url,
+		    view->finishing_step == VIEW_STEP_KEEP ? VIEW_STEP_REPLACE : view->finishing_step, view->finishing_index);
+}
+
+/*
+ * Carries out the navigation a top-level page's scripts asked for: from is
+ * its location, and step and history_index where a replacing one goes (a
+ * page not shown yet has each one go there).
+ */
+static void
+view_script_navigation_of(
+	struct browser_view *view,
+	struct page *page,
+	const char *from,
+	int step,
+	size_t history_index)
+{
 	enum browser_policy policy;
+	struct bind_origin initiator;
 	struct wb_buffer path;
+	struct wb_buffer referrer;
+	struct wb_buffer given;
+	const char *started;
 	char *location;
 	int replace;
+	int referrer_policy;
+	int foreign;
 	int error;
 
-	/* The request, if any. */
-	location = bind_take_navigation(view->page->window, &replace);
-	if (location == NULL)
+	/* The request, if any, and the origin of another window whose script asked for it (asked before it is taken). */
+	wb_buffer_init(&given);
+	foreign = bind_navigation_referrer(page->window, &given);
+	started = NULL;
+	if (bind_navigation_initiator(page->window, &initiator))
+		started = initiator.text;
+	location = bind_take_navigation(page->window, &replace, &referrer_policy);
+	if (location == NULL) {
+		wb_buffer_release(&given);
 		return;
+	}
 
-	/* A new step is followed like a link, which the program hears of. */
-	if (!replace) {
-		view_follow_link(view, location);
+	/* A new step from the page shown is followed like a link, which the program hears of. */
+	if (!replace && page == view->page) {
+		view_follow_link(view, location, foreign ? wb_buffer_string(&given) : NULL, referrer_policy, started);
 		free(location);
+		wb_buffer_release(&given);
+		return;
+	}
+
+	/* A page opens no data: URL as the top-level document. */
+	if (view_refuses_top_data(view, location)) {
+		free(location);
+		wb_buffer_release(&given);
 		return;
 	}
 
 	/* A page that is not a local file opens no local file. */
-	if (!page_may_open(view->path, location)) {
+	if (!page_may_open(from, location)) {
 		free(location);
+		wb_buffer_release(&given);
 		return;
 	}
 
@@ -6796,28 +8055,61 @@ view_script_navigation(
 		policy = view->callbacks.link(view->callbacks.context, view, location);
 	if (policy != BROWSER_POLICY_ALLOW) {
 		free(location);
+		wb_buffer_release(&given);
 		return;
 	}
 
-	/* Its page, resolved against the page shown, in place of the step shown. */
+	/* Its page, resolved against the page's location. */
 	wb_buffer_init(&path);
-	error = page_resolve_document(view->path, location, &path);
+	error = page_resolve_document(from, location, &path);
 	free(location);
 	if (error == 0) {
-		view_before_unload(view);
-		(void)view_navigate(view, wb_buffer_string(&path), VIEW_STEP_REPLACE, view->history_index);
+		wb_buffer_init(&referrer);
+		if (foreign)
+			(void)wb_buffer_append_string(&referrer, wb_buffer_string(&given));
+		else
+			(void)bind_window_referrer_url(page->window, &referrer);
+		if (referrer_policy == 0)
+			referrer_policy = bind_window_referrer_policy(page->window);
+
+		/* The page's own origin, copied (the load lets a page not shown yet go before it reads it). */
+		if (started == NULL && page_cookie_initiator(page) != NULL) {
+			(void)snprintf(initiator.text, sizeof(initiator.text), "%s", page_cookie_initiator(page));
+			started = initiator.text;
+		}
+
+		/* The page shown hears beforeunload; a page not shown yet goes without it. */
+		if (page == view->page)
+			view_before_unload(view);
+		(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, referrer_policy, started);
+		wb_buffer_release(&referrer);
 	}
 	wb_buffer_release(&path);
+	wb_buffer_release(&given);
 }
 
-/* Follows a link a click or Enter opened, when the link callback allows it (a load that fails goes to the load callback). */
+/*
+ * Follows a link a click or Enter opened, when the link callback allows it (a load that fails goes to the load
+ * callback); initiator is the origin of another window whose script asked for it (NULL: the page's document).
+ */
 static void
 view_follow_link(
 	struct browser_view *view,
-	const char *href)
+	const char *href,
+	const char *referrer,
+	int referrer_policy,
+	const char *initiator)
 {
 	enum browser_policy policy;
 	struct wb_buffer line;
+
+	/* A javascript: URL loads nothing: it runs in the page's window, and not at all when the window's scripts do not run. */
+	if (view_link_runs_script(href))
+		return;
+
+	/* A page opens no data: URL as the top-level document (a download link's neither, as nothing is downloaded). */
+	if (view_refuses_top_data(view, href))
+		return;
 
 	/* A page that is not a local file opens no local file (the console says so, as other browsers do). */
 	if (!page_may_open(view->path, href)) {
@@ -6835,7 +8127,47 @@ view_follow_link(
 
 	/* An allowed link is followed. */
 	if (policy == BROWSER_POLICY_ALLOW)
-		(void)browser_view_follow(view, href);
+		(void)view_follow(view, href, 1, referrer, referrer_policy, initiator);
+}
+
+/*
+ * Tells whether a page asked for a data: URL as the top-level document, which only the program opens (a location the
+ * user typed): the console says so, as other browsers do.
+ */
+static int
+view_refuses_top_data(
+	struct browser_view *view,
+	const char *href)
+{
+	struct wb_buffer line;
+	int data;
+
+	/* Any other target is the caller's to follow. */
+	data = page_data_target(view->path, href);
+	if (!data)
+		return 0;
+
+	/* Refused, with the line other browsers write. */
+	wb_buffer_init(&line);
+	if (wb_buffer_printf(&line, "Not allowed to navigate top frame to data URL: %s", href) == 0)
+		view_console(view, 2, wb_buffer_string(&line), line.length);
+	wb_buffer_release(&line);
+	return 1;
+}
+
+/* Tells whether a link's href is a javascript: URL. */
+static int
+view_link_runs_script(
+	const char *href)
+{
+	struct net_url url;
+	int script;
+
+	if (net_url_parse(href, strlen(href), NULL, &url) != 0)
+		return 0;
+	script = strcmp(url.scheme, "javascript") == 0;
+	net_url_release(&url);
+	return script;
 }
 
 /*
@@ -7025,7 +8357,7 @@ view_activate(
 
 	/* The link, when there is one, is followed. */
 	if (found)
-		view_follow_link(view, wb_buffer_string(&href));
+		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL);
 	wb_buffer_release(&href);
 
 	/* Succeeded: the element is activated. */

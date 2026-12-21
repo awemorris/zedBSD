@@ -84,6 +84,7 @@ static void scope_visit_class(struct js_compiler *compiler, struct js_scope *sco
 static struct js_node *scope_default_constructor(struct js_compiler *compiler, struct js_node *node);
 static struct js_node *scope_new_node(struct js_compiler *compiler, int kind, const struct js_node *place);
 static const uint16_t *scope_field_key_name(struct js_compiler *compiler, struct js_node *member, uint32_t ordinal);
+static const uint16_t *scope_fields_name(struct js_compiler *compiler, size_t *length);
 static void scope_check_private_pair(struct js_compiler *compiler, const struct js_node *class_node, const struct js_node *member);
 static struct js_scope *scope_lexical_block(struct js_compiler *compiler, struct js_scope *parent, struct js_node *list, int switch_cases);
 static int scope_declare_lexicals(struct js_compiler *compiler, struct js_scope *scope, struct js_node *list);
@@ -108,19 +109,20 @@ static uint32_t scope_record_units(const struct js_function_compiler *fc, const 
 
 /*
  * The hidden binding of a function's this that its arrow functions read:
- * "#this", which no identifier can be.  A constant for the life of the
- * program.
+ * "#this.value", which no identifier or private name can be (neither
+ * holds a "." after its "#").  A constant for the life of the program.
  */
 const uint16_t js_this_name[JS_THIS_NAME_LENGTH] = {
-	'#', 't', 'h', 'i', 's'
+	'#', 't', 'h', 'i', 's', '.', 'v', 'a', 'l', 'u', 'e'
 };
 
 /*
  * The hidden binding of a method's home object that its arrow functions
- * read for super: "#home".  A constant for the life of the program.
+ * read for super: "#home.object".  A constant for the life of the
+ * program.
  */
 const uint16_t js_home_name[JS_HOME_NAME_LENGTH] = {
-	'#', 'h', 'o', 'm', 'e'
+	'#', 'h', 'o', 'm', 'e', '.', 'o', 'b', 'j', 'e', 'c', 't'
 };
 
 /*
@@ -138,18 +140,18 @@ const uint16_t js_import_meta_name[JS_IMPORT_META_NAME_LENGTH] = {
 
 /*
  * The hidden binding of a with statement's object, in the with's own
- * scope: "#with".  A constant for the life of the program.
+ * scope: "#with.object".  A constant for the life of the program.
  */
 const uint16_t js_with_name[JS_WITH_NAME_LENGTH] = {
-	'#', 'w', 'i', 't', 'h'
+	'#', 'w', 'i', 't', 'h', '.', 'o', 'b', 'j', 'e', 'c', 't'
 };
 
 /*
- * The hidden binding of a sloppy function's eval var object: "#eval".  A
- * constant for the life of the program.
+ * The hidden binding of a sloppy function's eval var object:
+ * "#eval.vars".  A constant for the life of the program.
  */
 const uint16_t js_eval_name[JS_EVAL_NAME_LENGTH] = {
-	'#', 'e', 'v', 'a', 'l'
+	'#', 'e', 'v', 'a', 'l', '.', 'v', 'a', 'r', 's'
 };
 
 /* The name of a derived class's default constructor's rest parameter (a constant for the life of the program). */
@@ -1764,9 +1766,10 @@ scope_block_function(
  * Resolves the names of a class and makes the scopes of its functions: its
  * heritage (outside), a scope with its own name for a named class
  * expression, its methods, its constructor (the default one made when it
- * has none) whose scope the instance fields' initializers are resolved in,
- * and a function for its static fields and blocks.  The constructor is
- * noted in the class node's third, the static function in its fourth.
+ * has none), a method that defines the instance fields (its initializers
+ * are resolved in that method's scope), and a function for its static
+ * fields and blocks.  The constructor is noted in the class node's third,
+ * the static function in its fourth.
  */
 static void
 scope_visit_class(
@@ -1778,13 +1781,17 @@ scope_visit_class(
 	struct js_node *member;
 	struct js_node *constructor;
 	struct js_node *statics;
+	struct js_node *fields;
 	struct js_function_info *info;
+	struct js_function_info *field_info;
 	struct js_binding *declared;
 	const uint16_t *private_text;
 	size_t private_length;
+	const uint16_t *fields_name;
+	size_t fields_length;
 	uint32_t computed;
-	struct js_function_info *saved;
 	int has_static;
+	int has_instance;
 	int has_private;
 	int named;
 
@@ -1799,22 +1806,33 @@ scope_visit_class(
 	if (node->text != NULL)
 		named = 1;
 	has_private = 0;
+	has_instance = 0;
 	for (member = node->second; member != NULL; member = member->next) {
 		if ((member->kind == JS_NODE_METHOD || member->kind == JS_NODE_FIELD) && member->first->kind == JS_NODE_PRIVATE_NAME)
 			has_private = 1;
 		if (member->kind == JS_NODE_FIELD && (member->flags & JS_FLAG_COMPUTED) != 0U)
 			has_private = 1;
+		if ((member->flags & JS_FLAG_STATIC) != 0U)
+			continue;
+		if (member->kind == JS_NODE_FIELD || (member->kind == JS_NODE_METHOD && member->first->kind == JS_NODE_PRIVATE_NAME))
+			has_instance = 1;
 	}
 
-	/* The class's scope, when it needs one. */
-	if (named || has_private) {
+	/* The class's scope, when it needs one (the instance fields' function is kept in it). */
+	if (named || has_private || has_instance) {
 		inner = scope_new(compiler, scope, scope->function, JS_SCOPE_BLOCK);
 		node->scope = inner;
 	}
 
-	/* Its own name. */
+	/* Its own name, and the function that defines the instance fields. */
 	if (named)
 		scope_declare(compiler, inner, node->text, node->text_length, JS_BINDING_CONST);
+	fields_name = NULL;
+	fields_length = 0;
+	if (has_instance) {
+		fields_name = scope_fields_name(compiler, &fields_length);
+		scope_declare(compiler, inner, fields_name, fields_length, JS_BINDING_CONST);
+	}
 
 	/*
 	 * Each private name is a const of the class's scope (a getter and a
@@ -1870,29 +1888,41 @@ scope_visit_class(
 	if (constructor == NULL)
 		constructor = scope_default_constructor(compiler, node);
 	node->third = constructor;
+
+	/* The class's source text is its constructor's. */
+	constructor->offset = node->offset;
+	constructor->end = node->end;
 	info = scope_function(compiler, inner, constructor, 0);
 	info->class_node = node;
 
 	/*
-	 * The instance fields' initializers run in the constructor, which also
-	 * uses the private names of the instance fields and methods (a use the
-	 * code pass makes, so the names are captured).
+	 * The instance fields' function (a method of the class's scope, whose
+	 * this is the new object and whose home is the prototype): it copies
+	 * the private methods and defines the fields, using their private
+	 * names, the computed names the class evaluated, and the initializers.
+	 * The constructor calls it through the class's hidden binding.
 	 */
-	for (member = node->second; member != NULL; member = member->next) {
-		if ((member->flags & JS_FLAG_STATIC) != 0U)
-			continue;
-		if (member->kind != JS_NODE_FIELD && member->kind != JS_NODE_METHOD)
-			continue;
-		if (member->first->kind == JS_NODE_PRIVATE_NAME)
-			scope_visit(compiler, info->scope, member->first);
-		if (member->kind == JS_NODE_FIELD && (member->flags & JS_FLAG_COMPUTED) != 0U)
-			scope_reference(compiler, info->scope, member->raw, member->raw_length);
-		if (member->kind == JS_NODE_FIELD && member->second != NULL) {
-			/* A new.target in the initializer is undefined, whichever arrow functions it is in. */
-			saved = compiler->field_function;
-			compiler->field_function = info;
-			scope_visit(compiler, info->scope, member->second);
-			compiler->field_function = saved;
+	info->field_init = NULL;
+	if (has_instance) {
+		fields = scope_new_node(compiler, JS_NODE_FUNCTION, node);
+		fields->flags = JS_FLAG_METHOD | JS_FLAG_STRICT | JS_FLAG_FIELD_INIT;
+		info->field_init = fields;
+		info->field_init_name = fields_name;
+		info->field_init_length = fields_length;
+		scope_reference(compiler, info->scope, fields_name, fields_length);
+		field_info = scope_function(compiler, inner, fields, 0);
+		field_info->class_node = node;
+		for (member = node->second; member != NULL; member = member->next) {
+			if ((member->flags & JS_FLAG_STATIC) != 0U)
+				continue;
+			if (member->kind != JS_NODE_FIELD && member->kind != JS_NODE_METHOD)
+				continue;
+			if (member->first->kind == JS_NODE_PRIVATE_NAME)
+				scope_visit(compiler, field_info->scope, member->first);
+			if (member->kind == JS_NODE_FIELD && (member->flags & JS_FLAG_COMPUTED) != 0U)
+				scope_reference(compiler, field_info->scope, member->raw, member->raw_length);
+			if (member->kind == JS_NODE_FIELD && member->second != NULL)
+				scope_visit(compiler, field_info->scope, member->second);
 		}
 	}
 
@@ -2002,6 +2032,45 @@ scope_field_key_name(
 	/* Succeeded: the name, kept on the node. */
 	member->raw = text;
 	member->raw_length = length + 1U;
+	return text;
+}
+
+/*
+ * Names the hidden const of a class's scope that keeps the function
+ * defining its instance fields: "#fields." and the number of the class
+ * among those with instance fields (the name has a "." so no identifier
+ * or private name is it; a number of its own so that a class nested in
+ * a computed key of this one's constructor does not hide it).
+ */
+static const uint16_t *
+scope_fields_name(
+	struct js_compiler *compiler,
+	size_t *length)
+{
+	static const char prefix[] = "#fields.";
+	uint16_t *text;
+	char digits[16];
+	size_t digit_count;
+	size_t prefix_count;
+	size_t index;
+
+	/* The number's digits. */
+	snprintf(digits, sizeof(digits), "%u", (unsigned)compiler->field_init_count);
+	compiler->field_init_count++;
+	digit_count = strlen(digits);
+	prefix_count = sizeof(prefix) - 1U;
+
+	/* The text, in the arena. */
+	text = wb_arena_alloc(compiler->arena, (prefix_count + digit_count) * sizeof(uint16_t));
+	if (text == NULL)
+		js_compile_out_of_memory(compiler);
+	for (index = 0; index < prefix_count; index++)
+		text[index] = (uint16_t)prefix[index];
+	for (index = 0; index < digit_count; index++)
+		text[prefix_count + index] = (uint16_t)digits[index];
+
+	/* Succeeded: the name. */
+	*length = prefix_count + digit_count;
 	return text;
 }
 
@@ -2284,11 +2353,11 @@ scope_direct_eval(
 	scope_arrow_this(compiler, scope);
 	scope_reference(compiler, scope, scope_arguments_name, SCOPE_ARGUMENTS_LENGTH);
 
-	/* The new.target the code sees: that of the nearest function around it that is not an arrow function (undefined in an instance field's initializer). */
+	/* The new.target the code sees: that of the nearest function around it that is not an arrow function (undefined in a class's field initializer or static block, where the code cannot use arguments either). */
 	owner = scope->function;
 	while (!owner->program && (owner->node->flags & JS_FLAG_ARROW) != 0U)
 		owner = owner->parent;
-	if (!owner->program && owner == compiler->field_function) {
+	if (!owner->program && (owner->node->flags & (JS_FLAG_FIELD_INIT | JS_FLAG_STATIC_INIT)) != 0U) {
 		node->flags |= JS_FLAG_EVAL_NEW_TARGET | JS_FLAG_FIELD_NEW_TARGET;
 	} else if (!owner->program) {
 		node->flags |= JS_FLAG_EVAL_NEW_TARGET;
@@ -2645,8 +2714,8 @@ scope_meta_property(
 	while (!owner->program && (owner->node->flags & JS_FLAG_ARROW) != 0U)
 		owner = owner->parent;
 
-	/* The constructor that runs an instance field's initializer: undefined. */
-	if (owner == compiler->field_function) {
+	/* The instance fields' function, which runs the initializers: undefined. */
+	if (!owner->program && (owner->node->flags & JS_FLAG_FIELD_INIT) != 0U) {
 		node->flags |= JS_FLAG_FIELD_NEW_TARGET;
 		return;
 	}

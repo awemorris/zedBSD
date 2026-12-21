@@ -1,0 +1,53 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The key of a group's picture: a 64-bit hash of what the group draws,
+ * which tells the GPU renderer that the picture it kept (layer.h) is still
+ * the picture the group would give.  It depends on the display list only
+ * (no Vulkan), so a host test builds it alone.
+ *
+ * Everything the picture's pixels depend on goes into the key: the kind and
+ * the place of each item inside the picture (relative to the picture's whole
+ * pixel origin, with its fraction, so that a move by a fraction of a pixel
+ * changes the key and a move by whole pixels does not change what is drawn),
+ * the colors, the fonts and glyphs, the images and the videos' pictures, the
+ * clips and the nested groups' filters and maps, the group's own filters,
+ * and the picture's scale and size.  The group's own place and map stay out:
+ * a group that only moves or turns keeps its picture.
+ */
+
+#ifndef KEILAND_BROWSER_PAINT_LAYER_KEY_H
+#define KEILAND_BROWSER_PAINT_LAYER_KEY_H
+
+#include "paint/paint.h"
+
+/*
+ * What a key is made against: where the picture is and how it is drawn.
+ * origin_x and origin_y are the whole pixel in the parent's pixels the
+ * picture's top left is at; width and height its size in texels and scale
+ * the texels to a pixel of the group; scroll_y the scroll every item of the
+ * group is drawn at (a group that is drawn apart draws all its items by the
+ * group's scroll).  video_serial (or NULL) gives the serial of the picture
+ * the CPU holds for a video item that is not a hole (0 when it holds none),
+ * which changes from frame to frame.
+ */
+struct layer_key_input {
+	int origin_x;
+	int origin_y;
+	uint32_t width;
+	uint32_t height;
+	float scale;
+	layout_unit scroll_y;
+	uint64_t (*video_serial)(void *context, const struct paint_item *video);
+	void *context;
+};
+
+/* The key of the group in list that starts at start and ends at end (layer-key.c). */
+uint64_t layer_key(const struct paint_list *list, size_t start, size_t end, const struct layer_key_input *input, int *text);
+
+#endif

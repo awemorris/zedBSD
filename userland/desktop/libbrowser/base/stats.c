@@ -95,6 +95,21 @@ static const char *const stats_names[] = {
 	"gpu.prepare.us",
 	"gpu.record.us",
 	"gpu.pipeline.us",
+	"gpu.pipeline.count",
+	"gpu.group.us",
+	"gpu.group.count",
+	"gpu.group.pixels",
+	"gpu.glyph.us",
+	"gpu.group.flat.count",
+	"gpu.group.dropped.count",
+	"gpu.layer.shapes.count",
+	"gpu.layer.disabled",
+	"gpu.layer.renders.count",
+	"gpu.layer.hits.count",
+	"gpu.layer.passes.count",
+	"gpu.layer.error",
+	"paint.gradient.pixels",
+	"shell.present.raf.us",
 	"cpu.draw.us",
 	"style.us",
 	"layout.us",
@@ -119,7 +134,10 @@ static const char *const stats_names[] = {
 	"layout.memo.same.count",
 	"layout.memo.measured.count",
 	"layout.memo.stretch.count",
-	"layout.gated.count"
+	"layout.gated.count",
+	"js.ic.global.hit.count",
+	"js.ic.global.miss.count",
+	"js.ic.global.giveup.count"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");

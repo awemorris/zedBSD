@@ -50,17 +50,17 @@ static void generator_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* The cell type of a generator's run: it holds its function, its frame's values and its promise. */
 const struct vm_cell_type vm_generator_type = {
-	"generator", generator_trace, generator_finalize
+	"generator", generator_trace, generator_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /* The delegate record keeps protocol values alive across suspension and reentrant collection. */
 static const struct vm_cell_type generator_delegate_type = {
-	"generator delegate", generator_delegate_trace, NULL
+	"generator delegate", generator_delegate_trace, NULL, 0
 };
 
 /* The cell type of an async generator's request. */
 static const struct vm_cell_type async_request_type = {
-	"async generator request", async_request_trace, NULL
+	"async generator request", async_request_trace, NULL, 0
 };
 
 static int async_generator_drain(struct vm_realm *realm, struct vm_generator *generator);
@@ -71,6 +71,7 @@ static struct vm_generator *generator_create(struct vm_realm *realm, struct vm_f
 static int generator_object(struct vm_realm *realm, struct vm_function *function, struct vm_generator *generator, vm_value *result);
 static int generator_settle(struct vm_realm *realm, struct vm_generator *generator, int status, vm_value value, int suspended);
 static void generator_end(struct vm_generator *generator);
+static int generator_run(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how, vm_value *result, int *suspended);
 
 /*
  * Tells whether a function's code is a generator's or an async function's,
@@ -160,7 +161,10 @@ vm_generator_call(
  * value it yields next (*done 0), or its return value (*done 1).  A
  * generator done, or not started and told to throw or return, does not
  * run.  direct_result identifies a yielded iterator result whose identity
- * the caller must preserve.  Returns 0, VM_THROWN or an errno value.
+ * the caller must preserve.  result_realm is the realm the iterator
+ * result is made in: the generator's function's for a yield (the yield
+ * runs there), realm for the end (the run has left the generator).
+ * Returns 0, VM_THROWN or an errno value.
  */
 int
 vm_generator_resume(
@@ -170,7 +174,8 @@ vm_generator_resume(
 	int how,
 	vm_value *result,
 	int *done,
-	int *direct_result)
+	int *direct_result,
+	struct vm_realm **result_realm)
 {
 	struct vm_generator *generator;
 	struct vm_object *object;
@@ -183,6 +188,7 @@ vm_generator_resume(
 	*result = VM_VALUE_UNDEFINED;
 	*done = 1;
 	*direct_result = 0;
+	*result_realm = realm;
 	is_object = vm_value_is_object(generator_value);
 	if (!is_object) {
 		status = vm_throw_type_error(realm, "next method called on incompatible receiver");
@@ -222,7 +228,7 @@ vm_generator_resume(
 
 	/* The run goes on from where it suspended. */
 	generator->state = VM_GENERATOR_RUNNING;
-	status = vm_interpret_resume(realm, generator, value, how, &yielded, &suspended);
+	status = generator_run(realm, generator, value, how, &yielded, &suspended);
 	if (status != 0) {
 		generator_end(generator);
 		return status;
@@ -234,6 +240,8 @@ vm_generator_resume(
 		*result = yielded;
 		*done = 0;
 		*direct_result = (int)generator->direct_result;
+		if (generator->function->realm != NULL)
+			*result_realm = generator->function->realm;
 		return 0;
 	}
 
@@ -262,7 +270,7 @@ vm_generator_continue(
 
 	/* The run from the await. */
 	generator->state = VM_GENERATOR_RUNNING;
-	status = vm_interpret_resume(realm, generator, value, how, &result, &suspended);
+	status = generator_run(realm, generator, value, how, &result, &suspended);
 
 	/* An async generator's step settles the request it serves, then goes on with the ones waiting. */
 	if ((generator->function->code->flags & VM_CODE_GENERATOR) != 0U) {
@@ -317,7 +325,7 @@ vm_delegate_start(
 	roots[3] = NULL;
 	registered = 0;
 	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -377,7 +385,7 @@ cleanup:
 	/* Release only registrations acquired before a possible failure. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Any failed native operation preserves its original error status. */
@@ -433,7 +441,7 @@ vm_delegate_step(
 	roots[4] = NULL;
 	registered = 0;
 	for (index = 0; index < 5U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -564,7 +572,7 @@ cleanup:
 	/* No native-only roots outlive their stack slots. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Any failed native operation preserves its original error status. */
@@ -756,7 +764,7 @@ generator_settle(
 		reason = realm->exception;
 		realm->exception = VM_VALUE_UNDEFINED;
 		generator->state = VM_GENERATOR_RUNNING;
-		status = vm_interpret_resume(realm, generator, reason, VM_RESUME_THROW, &value, &suspended);
+		status = generator_run(realm, generator, reason, VM_RESUME_THROW, &value, &suspended);
 	}
 
 	/* An await that could not be set up. */
@@ -764,6 +772,41 @@ generator_settle(
 		return status;
 
 	/* Succeeded: the function waits for its promise. */
+	return 0;
+}
+
+/*
+ * Resumes a suspended run in the realm of its function, whichever realm's
+ * next, throw, return or microtask resumes it: its global names, literals
+ * and errors are its own realm's.  What it throws is moved to realm, as a
+ * call into a foreign function moves it.  Stores the value returned,
+ * yielded or awaited; returns 0, VM_THROWN or an errno value.
+ */
+static int
+generator_run(
+	struct vm_realm *realm,
+	struct vm_generator *generator,
+	vm_value value,
+	int how,
+	vm_value *result,
+	int *suspended)
+{
+	struct vm_realm *owner;
+	int status;
+
+	/* The realm the generator's function was made in (the caller's when it has none). */
+	owner = generator->function->realm;
+	if (owner == NULL)
+		owner = realm;
+
+	/* The run, on the stack of that realm. */
+	status = vm_interpret_resume(owner, generator, value, how, result, suspended);
+	if (status != 0) {
+		vm_transfer_exception(realm, owner, status);
+		return status;
+	}
+
+	/* Succeeded: the value it returned or suspended with. */
 	return 0;
 }
 
@@ -840,7 +883,7 @@ vm_async_generator_enqueue(
 	if (status != 0)
 		return status;
 	root = vm_value_as_cell(made);
-	status = vm_heap_add_root(realm->heap, &root);
+	status = vm_heap_add_root_fast(realm->heap, &root);
 	if (status != 0)
 		return status;
 
@@ -892,7 +935,7 @@ done:
 
 cleanup:
 	/* The promise is no longer held by this frame alone. */
-	vm_heap_remove_root(realm->heap, &root);
+	vm_heap_remove_root_fast(realm->heap, &root);
 
 	/* Any failed native operation preserves its original error status. */
 	if (status != 0)
@@ -951,7 +994,7 @@ async_generator_drain(
 
 		/* Otherwise the run goes on from where it suspended. */
 		generator->state = VM_GENERATOR_RUNNING;
-		status = vm_interpret_resume(realm, generator, request->value, request->how, &result, &suspended);
+		status = generator_run(realm, generator, request->value, request->how, &result, &suspended);
 		status = async_generator_settle(realm, generator, status, result, suspended);
 		if (status != 0)
 			return status;
@@ -1013,7 +1056,7 @@ async_generator_settle(
 		/* The value's promise could not be had: the exception goes into the run at the await. */
 		reason = realm->exception;
 		realm->exception = VM_VALUE_UNDEFINED;
-		status = vm_interpret_resume(realm, generator, reason, VM_RESUME_THROW, &value, &suspended);
+		status = generator_run(realm, generator, reason, VM_RESUME_THROW, &value, &suspended);
 	}
 }
 
@@ -1059,7 +1102,7 @@ async_generator_complete(
 	roots[2] = NULL;
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -1104,7 +1147,7 @@ cleanup:
 	/* The registrations go in the reverse order. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Any failed native operation preserves its original error status. */

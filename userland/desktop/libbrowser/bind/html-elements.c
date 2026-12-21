@@ -50,8 +50,13 @@ const struct bind_interface bind_html_embed_element_interface = {
 	"HTMLEmbedElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
+static const struct bind_attribute field_set_attributes[] = {
+	{ "form", bind_fieldset_form_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
 const struct bind_interface bind_html_field_set_element_interface = {
-	"HTMLFieldSetElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"HTMLFieldSetElement", BIND_HTML_ELEMENT, 0, NULL, field_set_attributes, NULL, NULL
 };
 
 const struct bind_interface bind_html_font_element_interface = {
@@ -82,8 +87,13 @@ const struct bind_interface bind_html_html_element_interface = {
 	"HTMLHtmlElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
+static const struct bind_attribute legend_attributes[] = {
+	{ "form", bind_legend_form_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
 const struct bind_interface bind_html_legend_element_interface = {
-	"HTMLLegendElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"HTMLLegendElement", BIND_HTML_ELEMENT, 0, NULL, legend_attributes, NULL, NULL
 };
 
 const struct bind_interface bind_html_li_element_interface = {
@@ -116,6 +126,7 @@ const struct bind_interface bind_html_olist_element_interface = {
 
 static const struct bind_attribute output_attributes[] = {
 	{ "htmlFor", bind_output_for_list_get, bind_output_for_list_set },
+	{ "form", bind_output_form_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -145,10 +156,6 @@ const struct bind_interface bind_html_progress_element_interface = {
 
 const struct bind_interface bind_html_quote_element_interface = {
 	"HTMLQuoteElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
-};
-
-const struct bind_interface bind_html_slot_element_interface = {
-	"HTMLSlotElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
 const struct bind_interface bind_html_source_element_interface = {

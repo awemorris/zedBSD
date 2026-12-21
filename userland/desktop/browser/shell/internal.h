@@ -150,16 +150,17 @@ struct shell_video_frame {
 };
 
 /*
- * The window: libkeiland's application and its one window (shown with
+ * The window: one window of libkeiland's application (shown with
  * KL_PRESENT_NONE, the presenter drawing on its surface, or with
  * KL_PRESENT_SHM, the CPU presenter's memory shown), the size the
  * compositor gave it, and the input waiting for the main loop.  What is
  * done with the titlebar goes to the titlebar's queue (titlebar.c).
  *
- * One lives for the whole run.
+ * One lives as long as its window is open; the application is the
+ * program's and outlives every window.
  */
 struct shell_window {
-	/* The application (the connection to the compositor) and its window. */
+	/* The program's application (the connection to the compositor), which the window borrows and never closes, and its window. */
 	struct kl_app *app;
 	struct kl_window *kui;
 
@@ -168,15 +169,17 @@ struct shell_window {
 	uint32_t height;
 	int resized;
 
+	/*
+	 * The window's scale (96ths; KL_SCALE_BASE at 100 %), and the size of
+	 * its screen in the page's CSS pixels as the view was last told (0
+	 * while the screen is not known).
+	 */
+	unsigned scale;
+	int32_t screen_width;
+	int32_t screen_height;
+
 	/* Whether the compositor asked to close. */
 	int closed;
-
-	/* Whether the desktop's appearance (light or dark) changed since it was last taken. */
-	int themed;
-
-	/* Whether the desktop's language changed since it was last taken, and the one it changed to ("en", "ja", ...). */
-	int languaged;
-	char language[KL_TR_NAME_MAX + 1U];
 
 	/* The modifiers held (SHELL_MOD_*), and the pointer's place in the window. */
 	uint32_t modifiers;
@@ -191,9 +194,6 @@ struct shell_window {
 
 	/* The video under the window, whose caps the compositor's news changes (NULL when there is none). */
 	struct shell_video *video;
-
-	/* The diagnostic clock whose ticks the window times (NULL when it is not running). */
-	struct shell_latency *latency;
 
 	/* The inputs waiting, a ring: the oldest's slot and how many. */
 	struct shell_event events[SHELL_WINDOW_EVENTS];
@@ -564,6 +564,7 @@ struct shell_autopilot;
 /* What the script asks of the window's loop (the bits of the round's requests). */
 #define SHELL_AUTOPILOT_STATS	0x1U
 #define SHELL_AUTOPILOT_QUIT	0x2U
+#define SHELL_AUTOPILOT_CLOSE	0x4U
 
 /* The titlebar's controls. */
 #define SHELL_CONTROL_BACK	1U
@@ -646,14 +647,30 @@ struct shell_keys {
 	struct shell_key_request requests[SHELL_KEYS_MAX];
 };
 
-/* The window (window.c). */
-int shell_window_connect(struct shell_window *window, const char *display);
-int shell_window_open(struct shell_window *window, uint32_t width, uint32_t height, const char *title, unsigned present);
+/*
+ * What an application's dispatch heard besides its windows' input: the
+ * desktop's appearance changed, and the desktop's language changed (and the
+ * one it changed to).
+ */
+struct shell_app_news {
+	int themed;
+	int languaged;
+	char language[KL_TR_NAME_MAX + 1U];
+};
+
+/* Finds the window of the shell that a libkeiland window belongs to (NULL when none does, for a window that is gone). */
+typedef struct shell_window *(*shell_window_find)(void *context, struct kl_window *kui);
+
+/* The application and its windows (window.c). */
+int shell_app_open(struct kl_app **app, const char *display);
+int shell_app_dispatch(struct kl_app *app, int timeout, shell_window_find find, void *context, struct shell_latency *latency,
+    struct shell_app_news *news);
+void shell_app_close(struct kl_app *app);
+int shell_window_open(struct shell_window *window, struct kl_app *app, uint32_t width, uint32_t height, const char *title, unsigned present);
+int shell_window_pending(const struct shell_window *window);
 void shell_window_drop(struct shell_window *window);
-int shell_window_dispatch(struct shell_window *window, int timeout);
 int shell_window_take(struct shell_window *window, struct shell_event *event);
 void shell_window_title(struct shell_window *window, const char *title);
-void shell_window_close(struct shell_window *window);
 uint64_t shell_clock(void);
 
 /* The keys (keys.c). */
@@ -677,6 +694,7 @@ int shell_mail_round(struct shell_mail *mail, struct browser_view *view, struct 
 int shell_mail_timeout(const struct shell_mail *mail, uint64_t now_ms);
 void shell_mail_fill(struct shell_mail *mail, struct browser_view *view, struct shell_titlebar *titlebar);
 void shell_mail_field(struct shell_mail *mail, struct browser_view *view, struct shell_titlebar *titlebar, int error);
+void shell_mail_move(struct shell_mail *mail, struct shell_titlebar *from);
 void shell_mail_close(struct shell_mail *mail, struct shell_titlebar *titlebar);
 
 /* The requests for a security key (security-key.c). */
@@ -716,7 +734,7 @@ struct shell_cpu_frame *shell_render_cpu_frame(struct shell_render *render, int 
 int shell_render_status(struct shell_render *render, unsigned long *shown, uint32_t *width, uint32_t *height, double *drawn, uint64_t *shown_us);
 void shell_render_overlay(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
 void shell_render_place_overlay(const struct shell_overlay *overlay, uint32_t width, uint32_t height, struct kl_rect *place);
-void shell_render_stop(struct shell_render *render, struct shell_window *window);
+void shell_render_stop(struct shell_render *render, void (*pump)(void *context), void *context);
 void shell_render_close(struct shell_render *render);
 void shell_render_presented(struct shell_render *render, uint64_t copied_bytes);
 void shell_render_redraw(struct shell_render *render);
@@ -740,13 +758,14 @@ int shell_video_cpu_step(struct shell_video *video);
 void shell_video_frame_release(struct shell_video_frame *frame);
 
 /* The question about a page that does not respond (prompt.c). */
-void shell_prompt_open(struct shell_prompt *prompt, const struct browser_fonts *fonts, const char *language);
+void shell_prompt_catalogs(const char *language);
+void shell_prompt_open(struct shell_prompt *prompt, const struct browser_fonts *fonts);
 int shell_prompt_round(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, uint64_t now_ms);
 int shell_prompt_input(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, const struct shell_event *event,
     uint64_t now_ms);
 void shell_prompt_resize(struct shell_prompt *prompt, struct shell_render *render, uint32_t width, uint32_t height, uint64_t now_ms);
 void shell_prompt_redraw(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
-void shell_prompt_language(struct shell_prompt *prompt, struct shell_render *render, const char *language);
+void shell_prompt_language(struct shell_prompt *prompt, struct shell_render *render);
 void shell_prompt_close(struct shell_prompt *prompt);
 
 /* The diagnostic clock of the window's thread (latency.c). */
@@ -761,7 +780,9 @@ void shell_stats_line(struct shell_stats *stats, struct browser_view *view, stru
 
 /* The script of the window's input for the tests (autopilot.c). */
 int shell_autopilot_open(struct shell_autopilot **autopilot);
-int shell_autopilot_round(struct shell_autopilot *autopilot, struct shell_window *window, struct browser_view *view, uint64_t now_us, unsigned *requests);
+int shell_autopilot_round(struct shell_autopilot *autopilot, struct shell_window *window, struct browser_view *view, uint64_t now_us, unsigned opened,
+    unsigned *requests);
+unsigned shell_autopilot_target(const struct shell_autopilot *autopilot);
 void shell_autopilot_load(struct shell_autopilot *autopilot, enum browser_load_state load);
 void shell_autopilot_committed(struct shell_autopilot *autopilot);
 void shell_autopilot_rect(struct shell_autopilot *autopilot, const char *text, size_t length);

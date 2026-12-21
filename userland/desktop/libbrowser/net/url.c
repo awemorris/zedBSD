@@ -23,10 +23,15 @@
 #include "base/os-system.h"
 #include "base/thread.h"
 
+#include <browser/browser.h>
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__linux__)
+#include <sys/utsname.h>
+#endif
 
 /* The end of the input, as the parser's current character. */
 #define URL_EOF			(-1)
@@ -129,8 +134,24 @@ static const struct url_special url_specials[] = {
 static struct wb_once url_agent_once = WB_ONCE_INIT;
 static char url_agent[256];
 
+/*
+ * The user's language: what the program gave (as a normalized tag), whether
+ * the engine has read its language, and the lists made from it once.  The
+ * lock covers the first two.
+ */
+static struct wb_static_mutex url_language_lock = WB_STATIC_MUTEX_INIT;
+static char url_language_given[NET_LANGUAGE_TAG_MAX + 1U];
+static int url_language_is_given;
+static int url_language_is_read;
+static struct wb_once url_language_once = WB_ONCE_INIT;
+static char url_language_tags[NET_LANGUAGES_MAX][NET_LANGUAGE_TAG_MAX + 1U];
+static const char *url_language_pointers[NET_LANGUAGES_MAX];
+static size_t url_language_count;
+static char url_language_header[17U + NET_LANGUAGES_MAX * (NET_LANGUAGE_TAG_MAX + 7U) + 3U];
+
 static void url_parts_init(struct url_parts *parts);
 static void url_agent_make(void *argument);
+static void url_language_make(void *argument);
 static void url_parts_release(struct url_parts *parts);
 static int url_clean(const char *input, size_t length, struct wb_buffer *cleaned);
 static int url_step(struct url_parser *parser, int c);
@@ -513,6 +534,396 @@ net_user_agent(void)
 
 	/* Succeeded: the string lives as long as the program. */
 	return url_agent;
+}
+
+/*
+ * Gives the engine the user's language (<browser/browser.h>).
+ *
+ * Returns 0, EINVAL (NULL or not a language tag) or EBUSY (one was given
+ * already, or the engine has read its language).
+ */
+int
+browser_language_set(
+	const char *language)
+{
+	char tag[NET_LANGUAGE_TAG_MAX + 1U];
+	int error;
+
+	/* A language is needed, in a form the engine takes. */
+	if (language == NULL)
+		return EINVAL;
+	error = net_language_normalize(language, tag);
+	if (error != 0)
+		return error;
+
+	/* The lock of the given tag and the read flag. */
+	error = wb_static_mutex_lock(&url_language_lock);
+	if (error != 0)
+		return error;
+
+	/* Only once, and not after the engine took its language. */
+	if (url_language_is_given || url_language_is_read) {
+		wb_static_mutex_unlock(&url_language_lock);
+		return EBUSY;
+	}
+
+	/* Keeps the tag. */
+	memcpy(url_language_given, tag, strlen(tag) + 1U);
+	url_language_is_given = 1;
+	wb_static_mutex_unlock(&url_language_lock);
+
+	/* Succeeded: the language is kept. */
+	return 0;
+}
+
+/*
+ * Normalizes a language name into a BCP 47 tag of the form language,
+ * script and region: a POSIX locale name ("ja_JP.UTF-8") loses what follows
+ * a '.' or '@' and takes '-' for '_'; the language is lower case, the
+ * script (four letters) capitalized, the region (two letters or three
+ * digits) upper case.  A language alone that Chrome completes ("en", "zh")
+ * takes its region.  Returns 0, or EINVAL for a name that is not a tag of
+ * that form.
+ */
+int
+net_language_normalize(
+	const char *name,
+	char tag[NET_LANGUAGE_TAG_MAX + 1U])
+{
+	char text[NET_LANGUAGE_TAG_MAX + 1U];
+	char *part[3];
+	size_t length[3];
+	size_t count;
+	size_t total;
+	size_t index;
+	size_t at;
+	size_t position;
+	int has_region;
+
+	/* The name up to the encoding or the modifier. */
+	total = 0U;
+	while (name[total] != '\0' && name[total] != '.' && name[total] != '@') {
+		if (total >= NET_LANGUAGE_TAG_MAX)
+			return EINVAL;
+		text[total] = name[total] == '_' ? '-' : name[total];
+		total++;
+	}
+	text[total] = '\0';
+
+	/* The subtags: a language, then at most a script and a region. */
+	count = 0U;
+	position = 0U;
+	for (;;) {
+		if (count >= 3U)
+			return EINVAL;
+		part[count] = text + position;
+		at = position;
+		while (text[at] != '-' && text[at] != '\0')
+			at++;
+		length[count] = at - position;
+		if (length[count] == 0U)
+			return EINVAL;
+		count++;
+		if (text[at] == '\0')
+			break;
+		text[at] = '\0';
+		position = at + 1U;
+	}
+
+	/* The language: two or three letters, or five to eight. */
+	for (index = 0U; index < length[0]; index++) {
+		if (!((part[0][index] >= 'a' && part[0][index] <= 'z') || (part[0][index] >= 'A' && part[0][index] <= 'Z')))
+			return EINVAL;
+		if (part[0][index] >= 'A' && part[0][index] <= 'Z')
+			part[0][index] = (char)(part[0][index] - 'A' + 'a');
+	}
+	if (length[0] < 2U || length[0] == 4U || length[0] > 8U)
+		return EINVAL;
+
+	/* The script and the region, in that order. */
+	has_region = 0;
+	for (index = 1U; index < count; index++) {
+		if (length[index] == 4U && index == 1U) {
+			for (at = 0U; at < 4U; at++) {
+				char c = part[index][at];
+
+				if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+					return EINVAL;
+				if (at == 0U && c >= 'a' && c <= 'z')
+					c = (char)(c - 'a' + 'A');
+				else if (at != 0U && c >= 'A' && c <= 'Z')
+					c = (char)(c - 'A' + 'a');
+				part[index][at] = c;
+			}
+		} else if (length[index] == 2U) {
+			for (at = 0U; at < 2U; at++) {
+				char c = part[index][at];
+
+				if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+					return EINVAL;
+				if (c >= 'a' && c <= 'z')
+					c = (char)(c - 'a' + 'A');
+				part[index][at] = c;
+			}
+			has_region = 1;
+		} else if (length[index] == 3U) {
+			for (at = 0U; at < 3U; at++) {
+				if (part[index][at] < '0' || part[index][at] > '9')
+					return EINVAL;
+			}
+			has_region = 1;
+		} else {
+			return EINVAL;
+		}
+
+		/* A region is last. */
+		if (has_region && index + 1U != count)
+			return EINVAL;
+	}
+
+	/* The tag. */
+	total = 0U;
+	for (index = 0U; index < count; index++) {
+		if (index != 0U)
+			tag[total++] = '-';
+		memcpy(tag + total, part[index], length[index]);
+		total += length[index];
+	}
+	tag[total] = '\0';
+
+	/* A language alone that Chrome completes. */
+	if (count == 1U && strcmp(tag, "en") == 0)
+		memcpy(tag, "en-US", 6U);
+	else if (count == 1U && strcmp(tag, "zh") == 0)
+		memcpy(tag, "zh-CN", 6U);
+
+	/* Succeeded: the tag is written. */
+	return 0;
+}
+
+/* Adds a tag to the list unless it is there or the list is full. */
+static void
+url_language_add(
+	const char *tag,
+	size_t length)
+{
+	size_t index;
+
+	if (url_language_count >= NET_LANGUAGES_MAX || length > NET_LANGUAGE_TAG_MAX)
+		return;
+	for (index = 0U; index < url_language_count; index++) {
+		if (strlen(url_language_tags[index]) == length && memcmp(url_language_tags[index], tag, length) == 0)
+			return;
+	}
+	memcpy(url_language_tags[url_language_count], tag, length);
+	url_language_tags[url_language_count][length] = '\0';
+	url_language_pointers[url_language_count] = url_language_tags[url_language_count];
+	url_language_count++;
+}
+
+/*
+ * Makes the user's language and its lists the first time one is asked for:
+ * the tag the program gave, else the system's, else en-US; then the list
+ * Chrome makes of it (the tag, the language alone, then English) and the
+ * Accept-Language line of it.
+ */
+static void
+url_language_make(
+	void *argument)
+{
+	char tag[NET_LANGUAGE_TAG_MAX + 1U];
+	char name[64];
+	const char *dash;
+	size_t offset;
+	size_t index;
+	int locked;
+	int found;
+
+	UNUSED_PARAMETER(argument);
+
+	/* From now on the program cannot give a language. */
+	found = 0;
+	locked = wb_static_mutex_lock(&url_language_lock) == 0;
+	url_language_is_read = 1;
+	if (url_language_is_given) {
+		memcpy(tag, url_language_given, strlen(url_language_given) + 1U);
+		found = 1;
+	}
+	if (locked)
+		wb_static_mutex_unlock(&url_language_lock);
+
+	/* The system's language when none was given. */
+	if (!found && wb_os_language(name, sizeof(name)) == 0 && net_language_normalize(name, tag) == 0)
+		found = 1;
+	if (!found)
+		memcpy(tag, "en-US", 6U);
+
+	/* The list: the tag, its language alone, then English. */
+	url_language_count = 0U;
+	url_language_add(tag, strlen(tag));
+	dash = strchr(tag, '-');
+	if (dash != NULL)
+		url_language_add(tag, (size_t)(dash - tag));
+	if (strncmp(tag, "en", 2U) != 0 || (tag[2] != '-' && tag[2] != '\0')) {
+		url_language_add("en-US", 5U);
+		url_language_add("en", 2U);
+	}
+
+	/* The line: the first tag as it is, the others with falling weights. */
+	offset = (size_t)snprintf(url_language_header, sizeof(url_language_header), "Accept-Language: ");
+	for (index = 0U; index < url_language_count; index++) {
+		if (index == 0U)
+			offset += (size_t)snprintf(url_language_header + offset, sizeof(url_language_header) - offset, "%s", url_language_tags[index]);
+		else
+			offset += (size_t)snprintf(url_language_header + offset, sizeof(url_language_header) - offset, ",%s;q=0.%u", url_language_tags[index], (unsigned)(10U - index));
+	}
+	snprintf(url_language_header + offset, sizeof(url_language_header) - offset, "\r\n");
+}
+
+/* Reports the user's language as a tag ("ja", "en-US"); static, any thread may call this. */
+const char *
+net_language(void)
+{
+	wb_once_run(&url_language_once, url_language_make, NULL);
+	return url_language_pointers[0];
+}
+
+/* Reports the user's languages, most preferred first; returns their number and sets list to the static array. */
+size_t
+net_languages(
+	const char *const **list)
+{
+	wb_once_run(&url_language_once, url_language_make, NULL);
+	*list = url_language_pointers;
+	return url_language_count;
+}
+
+/* Reports the Accept-Language request line (with its CR LF) every request carries; static. */
+const char *
+net_accept_language(void)
+{
+	wb_once_run(&url_language_once, url_language_make, NULL);
+	return url_language_header;
+}
+
+/*
+ * Makes the list of brands the browser names itself by, in the order a
+ * Chromium browser puts them: the one that keeps servers from matching on a
+ * fixed list (the "greasy" brand, whose name, version and place follow from
+ * the major version) and Chromium.  The algorithm is that of Chromium's
+ * GenerateBrandVersionList in components/embedder_support/user_agent_utils.cc
+ * for a browser of the two brands.  Returns the number of brands.
+ */
+size_t
+net_agent_brands(
+	struct net_agent_brand out[3])
+{
+	static const char separators[] = { ' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_' };
+	static const char *const versions[] = { "8", "99", "24" };
+	static char grease_name[16];
+	unsigned seed;
+	unsigned grease;
+	unsigned chromium;
+
+	/* The greasy brand's name: "Not", a separator, "A", another separator and "Brand". */
+	seed = WB_AGENT_MAJOR_NUMBER;
+	snprintf(grease_name, sizeof(grease_name), "Not%cA%cBrand", separators[seed % 11U], separators[(seed + 1U) % 11U]);
+
+	/* The two take their places by the seed. */
+	grease = seed % 2U;
+	chromium = (seed + 1U) % 2U;
+	memset(out, 0, 3U * sizeof(out[0]));
+	out[grease].name = grease_name;
+	snprintf(out[grease].major, sizeof(out[grease].major), "%s", versions[seed % 3U]);
+	snprintf(out[grease].full, sizeof(out[grease].full), "%s.0.0.0", versions[seed % 3U]);
+	out[chromium].name = "Chromium";
+	snprintf(out[chromium].major, sizeof(out[chromium].major), "%s", WB_AGENT_MAJOR);
+	snprintf(out[chromium].full, sizeof(out[chromium].full), "%s", WB_AGENT_BUILD);
+
+	/* The count. */
+	return 2U;
+}
+
+/*
+ * Writes the brands as the header Sec-CH-UA (full 0: the major versions) or
+ * Sec-CH-UA-Full-Version-List (full 1) holds them: "A";v="x", "B";v="y".
+ * Returns 0 or ENOMEM.
+ */
+int
+net_agent_brand_header(
+	int full,
+	struct wb_buffer *out)
+{
+	struct net_agent_brand brands[3];
+	size_t count;
+	size_t index;
+	int error;
+
+	count = net_agent_brands(brands);
+	for (index = 0; index < count; index++) {
+		error = wb_buffer_printf(out, "%s\"%s\";v=\"%s\"", index == 0 ? "" : ", ", brands[index].name, full ? brands[index].full : brands[index].major);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the header is written. */
+	return 0;
+}
+
+/*
+ * Writes the version of the operating system the client hints state: the
+ * kernel's release up to its third number on Linux, and a fixed one where
+ * the system is not one (the release of such a system is not a Linux kernel's).
+ */
+void
+net_agent_platform_version(
+	char *out,
+	size_t size)
+{
+	out[0] = '\0';
+#if defined(__linux__)
+	{
+		struct utsname name;
+		int major;
+		int minor;
+		int patch;
+		int found;
+
+		if (uname(&name) == 0) {
+			patch = 0;
+			found = sscanf(name.release, "%d.%d.%d", &major, &minor, &patch);
+			if (found >= 2)
+				snprintf(out, size, "%d.%d.%d", major, minor, patch);
+		}
+	}
+#else
+	snprintf(out, size, "%s", WB_AGENT_PLATFORM_VERSION);
+#endif
+}
+
+/*
+ * Reports the processor's family ("x86", "arm" or "" for another) and its
+ * word ("64" or "32") as the client hints Sec-CH-UA-Arch and -Bitness say
+ * them, from the name navigator.platform ends with.
+ */
+void
+net_agent_machine(
+	const char **family,
+	const char **bits)
+{
+	const char *machine;
+
+	machine = wb_os_platform_name();
+	*family = "";
+	*bits = "64";
+	if (strstr(machine, "x86_64") != NULL || strstr(machine, "Win32") != NULL)
+		*family = "x86";
+	else if (strstr(machine, "aarch64") != NULL)
+		*family = "arm";
+	else if (strstr(machine, "i686") != NULL) {
+		*family = "x86";
+		*bits = "32";
+	}
 }
 
 /*

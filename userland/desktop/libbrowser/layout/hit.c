@@ -28,6 +28,7 @@
  * positioned inline boxes is hit where it is painted.
  */
 
+#include <math.h>
 #include <stdlib.h>
 
 #include "layout/layout.h"
@@ -477,19 +478,24 @@ list_sort_items(
 	}
 }
 
-/* Tells whether a box's border box holds a point. */
+/* Tells whether a box's border box holds a point (not outside its rounded corners). */
 static int
 hit_inside(
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y)
 {
+	layout_unit radius[4][2];
 	layout_unit width;
 	layout_unit height;
 
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	return x >= box->x && x < box->x + width && y >= box->y && y < box->y + height;
+	if (x < box->x || x >= box->x + width || y < box->y || y >= box->y + height)
+		return 0;
+	if (!layout_border_radii(box, radius))
+		return 1;
+	return layout_round_holds(box->x, box->y, width, height, radius, x, y);
 }
 
 /* Searches a block and its descendants for the text under a point. */
@@ -563,6 +569,9 @@ hit_lines(
 	layout_unit offset;
 	layout_unit dx;
 	layout_unit dy;
+	layout_unit piece_x;
+	layout_unit piece_y;
+	const struct layout_box *piece;
 	size_t index;
 	size_t item;
 
@@ -597,6 +606,17 @@ hit_lines(
 			/* Atomic content has a separately tested box; text the pointer passes through is not hit. */
 			if (fragment->box->atomic || !hit_target(fragment->box))
 				continue;
+
+			/* A transformed replaced piece of a horizontal line is hit in its border box, where its transform painted it. */
+			piece = fragment->box;
+			if (piece->kind == LAYOUT_REPLACED && box->vertical_inline == 0 && (piece->style->transform_set || piece->style->transform_own != 0)) {
+				piece_x = left + line->left + fragment->x + piece->margin[CSS_LEFT];
+				piece_y = top + line->y + line->baseline + fragment->shift - fragment->ascent + piece->margin[CSS_TOP];
+				if (x >= piece_x && x < piece_x + piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT] &&
+				    y >= piece_y && y < piece_y + piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM])
+					found = piece;
+				continue;
+			}
 
 			/* The run's logical advance maps to the physical y or x axis. */
 			if (box->vertical_inline) {
@@ -662,8 +682,6 @@ hit_flow_block(
 {
 	const struct layout_box *child;
 	const struct layout_box *found;
-	layout_unit width;
-	layout_unit height;
 	int inside;
 	int clipped;
 
@@ -682,9 +700,7 @@ hit_flow_block(
 		return;
 
 	/* The box itself is hit only inside its border box; its content only inside its padding box when it clips its overflow (on the axes it clips). */
-	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	inside = x >= box->x && x < box->x + width && y >= box->y && y < box->y + height;
+	inside = hit_inside(box, x, y);
 	clipped = hit_clipped_out(box, x, y);
 	if (!inside && clipped)
 		return;
@@ -890,10 +906,7 @@ hit_item(
 	/* An item over the point without text of its own covers the ones under it (one the pointer passes through does not), where its scale puts it. */
 	if (!text || !hit_target(item) || !hit_unscale(item, &x, &y))
 		return 0;
-	if (x >= item->x && x < item->x + item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->width + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT] &&
-	    y >= item->y && y < item->y + item->border[CSS_TOP] + item->padding[CSS_TOP] + item->height + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM])
-		return 1;
-	return 0;
+	return hit_inside(item, x, y);
 }
 
 /* Orders two items of a container as they paint: by order, then in document order. */
@@ -947,8 +960,6 @@ hit_turn(
 {
 	const struct layout_box *box;
 	const struct layout_box *found;
-	layout_unit width;
-	layout_unit height;
 
 	/* The point where the layer is painted, its ancestors' scales undone (it is painted apart from them). */
 	box = turn->box;
@@ -966,11 +977,7 @@ hit_turn(
 	}
 
 	/* The background: the box itself when its border box holds the point and a block is wanted. */
-	if (what != HIT_ANY || box->anchor_hidden || !hit_target(box) || !hit_unscale(box, &x, &y))
-		return NULL;
-	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	if (x < box->x || x >= box->x + width || y < box->y || y >= box->y + height)
+	if (what != HIT_ANY || box->anchor_hidden || !hit_target(box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y))
 		return NULL;
 	return box;
 }
@@ -1093,7 +1100,8 @@ hit_unclipped(
 /*
  * Tells whether a point is where a box that clips its overflow paints none of
  * its content: outside its padding box on an axis it clips (an axis left
- * visible beside clip is not clipped).
+ * visible beside clip is not clipped), or, clipped on both, outside the
+ * padding box's rounded corners.
  */
 static int
 hit_clipped_out(
@@ -1101,8 +1109,11 @@ hit_clipped_out(
 	layout_unit x,
 	layout_unit y)
 {
+	layout_unit radius[4][2];
 	layout_unit left;
 	layout_unit top;
+	layout_unit width;
+	layout_unit height;
 	unsigned axes;
 
 	/* A box that does not clip leaves its overflow everywhere. */
@@ -1113,20 +1124,24 @@ hit_clipped_out(
 	/* The padding box, on each axis the box clips. */
 	left = box->x + box->border[CSS_LEFT];
 	top = box->y + box->border[CSS_TOP];
-	if ((axes & LAYOUT_CLIP_X) != 0U &&
-	    (x < left || x >= left + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT]))
+	width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+	height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+	if ((axes & LAYOUT_CLIP_X) != 0U && (x < left || x >= left + width))
 		return 1;
-	if ((axes & LAYOUT_CLIP_Y) != 0U &&
-	    (y < top || y >= top + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM]))
+	if ((axes & LAYOUT_CLIP_Y) != 0U && (y < top || y >= top + height))
 		return 1;
-	return 0;
+
+	/* The corners are cut only where both axes are. */
+	if (axes != (LAYOUT_CLIP_X | LAYOUT_CLIP_Y) || !layout_padding_radii(box, radius))
+		return 0;
+	return !layout_round_holds(left, top, width, height, radius, x, y);
 }
 
 /*
  * Moves a point from where a box is painted to where it is laid out: the
- * painting scales what is painted for the box and inside it about its origin
- * (layout_paint_scale), so the point is scaled back.  Reports 0 when the box
- * is scaled to nothing, so that nothing in it is under the point.
+ * painting maps what is painted for the box and inside it about its origin
+ * (layout_paint_map), so the point is mapped back.  Reports 0 when the box
+ * is mapped to nothing, so that nothing in it is under the point.
  */
 static int
 hit_unscale(
@@ -1134,20 +1149,23 @@ hit_unscale(
 	layout_unit *x,
 	layout_unit *y)
 {
-	layout_unit origin_x;
-	layout_unit origin_y;
-	float scale_x;
-	float scale_y;
+	struct layout_paint_map map;
+	float determinant;
+	float dx;
+	float dy;
 
-	/* A box that the painting does not scale. */
-	if (!layout_paint_scale(box, &scale_x, &scale_y, &origin_x, &origin_y))
+	/* A box that the painting does not map. */
+	if (!layout_paint_map(box, &map))
 		return 1;
 
-	/* One scaled to nothing covers no point. */
-	if (scale_x <= 0.0f || scale_y <= 0.0f)
+	/* One mapped to nothing covers no point. */
+	determinant = map.a * map.d - map.b * map.c;
+	if (fabsf(determinant) < 1e-6f)
 		return 0;
-	*x = origin_x + (layout_unit)((float)(*x - origin_x) / scale_x);
-	*y = origin_y + (layout_unit)((float)(*y - origin_y) / scale_y);
+	dx = (float)(*x - map.origin_x);
+	dy = (float)(*y - map.origin_y);
+	*x = map.origin_x + (layout_unit)((map.d * dx - map.c * dy) / determinant);
+	*y = map.origin_y + (layout_unit)((map.a * dy - map.b * dx) / determinant);
 	return 1;
 }
 
@@ -1172,4 +1190,18 @@ hit_into(
 	if (!hit_into(box->parent, top, x, y))
 		return 0;
 	return hit_unscale(box->parent, x, y);
+}
+
+/*
+ * Moves a point from the page to where the box is laid out: the scales of the
+ * box's ancestors and of the box itself are undone.  Reports 0 when one of
+ * them is scaled to nothing, so that nothing in the box is under the point.
+ */
+int
+layout_point_into(
+	const struct layout_box *box,
+	layout_unit *x,
+	layout_unit *y)
+{
+	return hit_into(box, NULL, x, y) && hit_unscale(box, x, y);
 }

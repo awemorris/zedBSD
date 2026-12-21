@@ -210,6 +210,24 @@ shell_mail_timeout(
 }
 
 /*
+ * The window whose titlebar offers the codes is closing and another takes
+ * its place: the offer on its titlebar is taken back and the code forgotten,
+ * and the listening goes on.
+ */
+void
+shell_mail_move(
+	struct shell_mail *mail,
+	struct shell_titlebar *from)
+{
+	/* The offer on the old titlebar. */
+	if (mail->system != NULL && mail->code[0] != '\0')
+		shell_mail_withdraw(mail, from);
+
+	/* A question to the old window's page is not answered here any more. */
+	mail->asked = 0;
+}
+
+/*
  * Stops listening: an offer still shown is taken back.
  */
 void
@@ -370,8 +388,9 @@ shell_mail_withdraw(
 	struct shell_mail *mail,
 	struct shell_titlebar *titlebar)
 {
-	/* The titlebar's control. */
-	(void)shell_titlebar_offer_code(titlebar, NULL);
+	/* The titlebar's control (a window that is gone has none). */
+	if (titlebar != NULL)
+		(void)shell_titlebar_offer_code(titlebar, NULL);
 
 	/* The notification, when its number came. */
 	if (mail->notification != 0U)

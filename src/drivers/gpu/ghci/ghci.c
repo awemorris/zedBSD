@@ -39,6 +39,7 @@
 #include <uapi/gpu.h>
 #include <uapi/gpu-allocation.h>
 
+#include "display-scan.h"
 #include "ghci.h"
 
 /* The resources one session holds at most, and the largest. */
@@ -67,12 +68,17 @@ static int gpu_get_info(void *private_data, void *opaque, struct gpu_info *info)
 static int gpu_resource_create(void *private_data, void *opaque, const struct gpu_resource_create *request, void **result);
 static void gpu_resource_destroy(void *private_data, void *opaque, void *object);
 static int gpu_blob_create(void *private_data, void *opaque, const struct gpu_blob_create *request, void **result, uint32_t *resource_id);
+static int gpu_blob_create_placed(void *private_data, void *opaque, const struct gpu_blob_create_placed *request, void **result, uint32_t *resource_id);
+static int blob_make(struct ghci_device *device, struct ghci_session *session, const struct gpu_blob_create *request, const struct gpu_placement *placement, void **result, uint32_t *resource_id);
+static int placement_limit(const struct gpu_placement *placement, uint64_t *limit);
+static int placement_fits(const struct ghci_device *device, const struct ghci_allocation *allocation, const struct gpu_placement *placement, uint64_t limit);
+static void allocation_release(struct ghci_device *device, struct ghci_allocation *allocation);
 static int gpu_resource_read(void *private_data, void *opaque, void *object, uint64_t offset, void *buffer, uint32_t bytes);
 static int gpu_resource_write(void *private_data, void *opaque, void *object, uint64_t offset, const void *buffer, uint32_t bytes);
 static int gpu_resource_map(void *private_data, void *opaque, void *object, struct drv_gpu_mapping *mapping);
-static int resource_new(struct ghci_device *device, struct ghci_session *session, uint64_t bytes, int blob, uint32_t flags, struct ghci_resource **result);
+static int resource_new(struct ghci_device *device, struct ghci_session *session, uint64_t bytes, int blob, uint32_t flags, const struct gpu_placement *placement, struct ghci_resource **result);
 static int resource_range(const struct ghci_resource *resource, uint64_t offset, uint32_t bytes);
-static int memory_blob(struct ghci_device *device, struct ghci_session *session, const struct gpu_blob_create *request, struct ghci_resource **result);
+static int memory_blob(struct ghci_device *device, struct ghci_session *session, const struct gpu_blob_create *request, const struct gpu_placement *placement, struct ghci_resource **result);
 
 /*
  * The Vulkan executor (vk/).
@@ -777,6 +783,7 @@ register_device(
 	device->ops.resource_create = gpu_resource_create;
 	device->ops.resource_destroy = gpu_resource_destroy;
 	device->ops.blob_create = gpu_blob_create;
+	device->ops.blob_create_placed = gpu_blob_create_placed;
 	device->ops.resource_read = gpu_resource_read;
 	device->ops.resource_write = gpu_resource_write;
 	device->ops.resource_map = gpu_resource_map;
@@ -963,7 +970,7 @@ gpu_resource_create(
 	int error;
 
 	/* The memory and its record. */
-	error = resource_new(private_data, opaque, request->bytes, 0, 0U, &resource);
+	error = resource_new(private_data, opaque, request->bytes, 0, 0U, NULL, &resource);
 	if (error != 0)
 		return error;
 
@@ -1018,6 +1025,41 @@ gpu_blob_create(
 	void **result,
 	uint32_t *resource_id)
 {
+	/* No placement condition. */
+	return blob_make(private_data, opaque, request, NULL, result, resource_id);
+}
+
+/*
+ * Makes a blob that meets a placement.  The device's memory is one run
+ * of host addresses or one run of local memory, so a contiguous
+ * placement always holds; a coherent one cannot be promised.
+ */
+static int
+gpu_blob_create_placed(
+	void *private_data,
+	void *opaque,
+	const struct gpu_blob_create_placed *request,
+	void **result,
+	uint32_t *resource_id)
+{
+	struct gpu_blob_create blob;
+
+	/* The blob part carries the placed request's size; the rest of it is the plain request. */
+	blob = request->blob;
+	blob.size = sizeof(blob);
+	return blob_make(private_data, opaque, &blob, &request->placement, result, resource_id);
+}
+
+/* Makes one blob, checking its memory against a placement when one is given. */
+static int
+blob_make(
+	struct ghci_device *device,
+	struct ghci_session *session,
+	const struct gpu_blob_create *request,
+	const struct gpu_placement *placement,
+	void **result,
+	uint32_t *resource_id)
+{
 	struct ghci_resource *resource;
 	int error;
 
@@ -1027,7 +1069,7 @@ gpu_blob_create(
 
 	/* A blob of a VkDeviceMemory shows that memory; it needs the executor. */
 	if (request->blob_id != 0U) {
-		error = memory_blob(private_data, opaque, request, &resource);
+		error = memory_blob(device, session, request, placement, &resource);
 		if (error != 0)
 			return error;
 		*result = resource;
@@ -1036,7 +1078,7 @@ gpu_blob_create(
 	}
 
 	/* The memory and its record. */
-	error = resource_new(private_data, opaque, request->bytes, 1, request->flags, &resource);
+	error = resource_new(device, session, request->bytes, 1, request->flags, placement, &resource);
 	if (error != 0)
 		return error;
 
@@ -1044,6 +1086,78 @@ gpu_blob_create(
 	*result = resource;
 	*resource_id = resource->resource_id;
 	return 0;
+}
+
+/*
+ * Reduces a placement to the highest host address the memory may end at
+ * (inclusive, 0: no limit).  Returns 0, or ENOTSUP for a condition the
+ * device cannot meet.
+ */
+static int
+placement_limit(
+	const struct gpu_placement *placement,
+	uint64_t *limit)
+{
+	/* One run of memory is all there is, and the processor's caches are not snooped. */
+	if ((placement->flags & ~(GPU_PLACEMENT_DMA32 | GPU_PLACEMENT_CONTIGUOUS)) != 0U)
+		return ENOTSUP;
+
+	/* The nearer of the stated limit and the 32-bit range. */
+	*limit = placement->max_dma_address;
+	if ((placement->flags & GPU_PLACEMENT_DMA32) != 0U && (*limit == 0U || *limit > 0xffffffffULL))
+		*limit = 0xffffffffULL;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Checks memory against a placement whose limit placement_limit() gave.
+ * Returns 0, or ENOTSUP for memory that does not meet it.
+ */
+static int
+placement_fits(
+	const struct ghci_device *device,
+	const struct ghci_allocation *allocation,
+	const struct gpu_placement *placement,
+	uint64_t limit)
+{
+	/* The base is on the alignment. */
+	if (placement->alignment > 1U && (allocation->bus & (placement->alignment - 1U)) != 0U)
+		return ENOTSUP;
+
+	/* Host memory ends at or below the limit. */
+	if (allocation->kind == GHCI_MEMORY_HOST) {
+		if (allocation->bytes == 0U || allocation->bus + allocation->bytes < allocation->bus)
+			return ENOTSUP;
+		if (limit != 0U && allocation->bus + allocation->bytes - 1U > limit)
+			return ENOTSUP;
+		return 0;
+	}
+
+	/* Local memory is the display's own to read; no other device reaches it. */
+	if (!device->display.present || !ghci_scan_reachable(device, allocation))
+		return ENOTSUP;
+
+	/* Succeeded: the memory meets the placement. */
+	return 0;
+}
+
+/* Gives back memory that no record holds. */
+static void
+allocation_release(
+	struct ghci_device *device,
+	struct ghci_allocation *allocation)
+{
+	int error;
+
+	mutex_lock(&device->lock);
+
+	error = ghci_memory_free(device, allocation);
+	if (error != 0)
+		ghci_memory_quarantine(device, allocation);
+
+	mutex_unlock(&device->lock);
 }
 
 /* Copies bytes out of a resource of host memory; a client never reads local memory. */
@@ -1150,7 +1264,10 @@ gpu_resource_map(
 	return 0;
 }
 
-/* Makes the cleared host memory of a new resource of a session. */
+/*
+ * Makes the cleared host memory of a new resource of a session, meeting
+ * a placement when one is given.
+ */
 static int
 resource_new(
 	struct ghci_device *device,
@@ -1158,19 +1275,42 @@ resource_new(
 	uint64_t bytes,
 	int blob,
 	uint32_t flags,
+	const struct gpu_placement *placement,
 	struct ghci_resource **result)
 {
 	struct ghci_allocation *allocation;
+	uint64_t limit;
+	uint64_t end;
 	int error;
 
 	/* An empty or too large resource is refused. */
 	if (bytes == 0U || bytes > RESOURCE_BYTES_MAX)
 		return EINVAL;
 
+	/* The highest address the placement allows; the allocator takes the end. */
+	limit = 0U;
+	end = 0U;
+	if (placement != NULL) {
+		error = placement_limit(placement, &limit);
+		if (error != 0)
+			return error;
+		if (limit != 0U && limit != ~(uint64_t)0U)
+			end = limit + 1U;
+	}
+
 	/* The memory, below the GPU's limit. */
-	error = ghci_memory_alloc(device, bytes, 0U, &allocation);
+	error = ghci_memory_alloc(device, bytes, end, &allocation);
 	if (error != 0)
 		return error;
+
+	/* The memory must meet the placement; it goes if it does not. */
+	if (placement != NULL) {
+		error = placement_fits(device, allocation, placement, limit);
+		if (error != 0) {
+			allocation_release(device, allocation);
+			return error;
+		}
+	}
 
 	/* Its record, which holds it. */
 	mutex_lock(&device->lock);
@@ -1181,13 +1321,7 @@ resource_new(
 
 	/* A record that could not be made gives the memory back. */
 	if (error != 0) {
-		mutex_lock(&device->lock);
-
-		error = ghci_memory_free(device, allocation);
-		if (error != 0)
-			ghci_memory_quarantine(device, allocation);
-
-		mutex_unlock(&device->lock);
+		allocation_release(device, allocation);
 		return ENOMEM;
 	}
 
@@ -1214,18 +1348,28 @@ resource_range(
  * Makes the blob of one of the session's VkDeviceMemory objects: a
  * resource that shows the object's memory and holds it.  Returns 0,
  * ENOTSUP on a device without the executor, ENOENT for a blob id that
- * names no memory of the session, EINVAL for a size past the memory's, or
- * ENOMEM.
+ * names no memory of the session, EINVAL for a size past the memory's,
+ * ENOTSUP for memory that does not meet a placement, or ENOMEM.
  */
 static int
 memory_blob(
 	struct ghci_device *device,
 	struct ghci_session *session,
 	const struct gpu_blob_create *request,
+	const struct gpu_placement *placement,
 	struct ghci_resource **result)
 {
 	struct ghci_allocation *allocation;
+	uint64_t limit;
 	int error;
+
+	/* The highest address a placement allows. */
+	limit = 0U;
+	if (placement != NULL) {
+		error = placement_limit(placement, &limit);
+		if (error != 0)
+			return error;
+	}
 
 	/* Only the executor makes memory objects. */
 	if (device->executor_ops == NULL || session->vk == NULL)
@@ -1240,6 +1384,10 @@ memory_blob(
 		error = ENOENT;
 	} else if (request->bytes == 0U || request->bytes > allocation->bytes) {
 		error = EINVAL;
+	} else if (placement != NULL) {
+		error = placement_fits(device, allocation, placement, limit);
+		if (error == 0)
+			error = ghci_resource_add(device, session, allocation, 1, request->flags, result);
 	} else {
 		error = ghci_resource_add(device, session, allocation, 1, request->flags, result);
 	}

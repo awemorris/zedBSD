@@ -8,8 +8,7 @@
   if (typeof document !== 'undefined' && g.location && !g.navigation) (function () {
     var LocationProto = Object.getPrototypeOf(g.location);
     var hrefGetter = Object.getOwnPropertyDescriptor(LocationProto, 'href').get;
-    var then = Promise.prototype.then;
-    function docURL() { return hrefGetter.call(g.location); }
+    function docURL() { return REFLECT_APPLY(hrefGetter, g.location, []); }
     function noFrag(u) { var i = u.indexOf('#'); return i < 0 ? u : u.slice(0, i); }
     function frag(u) { var i = u.indexOf('#'); return i < 0 ? null : u.slice(i + 1); }
     // The errors the browser makes (not a script's) are told apart for navigateerror's filename.
@@ -28,10 +27,10 @@
     }
     function deferred() {
       var d = {};
-      d.promise = new Promise(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });
+      d.promise = new SAFE_PROMISE(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });
       return d;
     }
-    function markHandled(p) { then.call(p, undefined, function () {}); return p; }
+    function markHandled(p) { PROMISE_THEN(p, undefined, function () {}); return p; }
     function baseURL() {
       var b = document.querySelector('base[href]'), p;
       // The initial about:blank document of a frame takes the base URL of its creator, the frame's parent.
@@ -43,11 +42,20 @@
     }
     // URLs are parsed by the native parser (a page may replace URL's getters): its parts are href, origin, protocol,
     // username, password, host, hostname, port, pathname, search and hash.
-    function resolveURL(u) { var r = parseURL(String(u), String(baseURL())); return r ? r[0] : null; }
+    function resolveURL(u) { var r = parseURL(SAFE_STRING(u), SAFE_STRING(baseURL())); return r ? r[0] : null; }
+    // A URL Location's setters and methods are given is read against the base of the window whose script set it, which
+    // need not be this one.
+    function navigatorURL(u) {
+      var b = native.navigatorBase(), r;
+      if (b === null) return resolveURL(u);
+      r = parseURL(SAFE_STRING(u), SAFE_STRING(b));
+      return r ? r[0] : null;
+    }
     // Whether the document's URL can become u without loading another document: the same origin and credentials, and
     // besides http and https the same path (file) or the same path and query (any other scheme).
-    function canRewrite(u) {
-      var a = parseURL(String(u)), b = parseURL(docURL());
+    function canRewrite(u) { return rewritable(u, docURL()); }
+    function rewritable(u, d) {
+      var a = parseURL(SAFE_STRING(u)), b = parseURL(SAFE_STRING(d));
       if (!a || !b) return false;
       if (a[2] !== b[2] || a[3] !== b[3] || a[4] !== b[4] || a[5] !== b[5]) return false;
       if (a[2] === 'http:' || a[2] === 'https:') return true;
@@ -64,44 +72,65 @@
       if (typeof o !== 'object' && typeof o !== 'function') throw new TypeError("The provided value is not of type '" + what + "'.");
       return o;
     }
+    // The handlers of the objects' on<type> attributes: object -> (type -> { f: the function, t: native.incumbent() of the script that
+    // set it, l: the listener }). They are kept here, out of the page's reach, with the token.
+    var HANDLER_TABLES = new SAFE_WEAK_MAP();
     // An event handler IDL attribute (onnavigate and the like) over one listener.
     function handlerAttribute(proto, type) {
-      Object.defineProperty(proto, 'on' + type, {
-        get: function () { var h = this._handlers && this._handlers[type]; return h ? h.f : null; },
+      OBJECT_DEFINE_PROPERTY(proto, 'on' + type, { __proto__: null,
+        get: function () { var all = WEAK_MAP_GET(HANDLER_TABLES, this), h = all && all[type]; return h ? h.f : null; },
         set: function (v) {
-          var self = this, h;
-          if (!this._handlers) hidden(this, '_handlers', {});
-          h = this._handlers[type];
+          var self = this, h, all = WEAK_MAP_GET(HANDLER_TABLES, this);
+          if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(HANDLER_TABLES, this, all); }
+          h = all[type];
           if (typeof v !== 'function' && (typeof v !== 'object' || v === null)) v = null;
           if (v === null) {
-            if (h) { this.removeEventListener(type, h.l); delete this._handlers[type]; }
+            if (h) { EVENT_TARGET_REMOVE(this, type, h.l); delete all[type]; }
             return;
           }
-          if (h) { h.f = v; return; }
-          h = { f: v, l: null };
+          if (h) { h.f = v; h.t = native.incumbent(); return; }
+          h = { f: v, t: native.incumbent(), l: null };
           h.l = function (e) {
             if (typeof h.f !== 'function') return;
-            if (h.f.call(self, e) === false) e.preventDefault();
+            if (native.callAs(h.t, h.f, self, e) === false) e.preventDefault();
           };
-          this._handlers[type] = h;
-          EventTarget.prototype.addEventListener.call(this, type, h.l);
+          all[type] = h;
+          EVENT_TARGET_ADD(this, type, h.l);
           if (this === navigation) keepForReuse();
         },
         configurable: true, enumerable: true
       });
     }
 
+    // Whether this window is a frame's (an iframe element of its own agent's, or one a frame of another agent shows it in: its
+    // history comes with the frame once it is attached, adoptRemote), and whether it is one of another agent.
+    var framed = native.frameElement() !== null, remoteFrame = false;
     // The session history entries of this document, oldest first, and the current one.
     var entries = [];
     var current = 0;
     var classicState = null;
     // The document an entry belongs to: the entries of the documents that came before this one in its frame are carried over to it.
     var docId = uuid();
-    var handover = null;
+    var session = null;
+    // An entry of a frame has the handle its frame's history knows it by (0 in a top-level window, whose history is the program's).
     function makeEntry(url, navState, classic, from) {
       return { url: url, key: uuid(), id: uuid(), navState: navState, classic: classic, scroll: null,
-        scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false };
+        scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false, origin: 'null', h: native.historyHandle(), hidden: false };
     }
+    // The origin of this document ("null" for an opaque one and for a local file; it is not known yet while this runs).  An entry
+    // of another document keeps the origin of that document, which wrote it in the entries it handed over.
+    function ownOrigin() { return SAFE_STRING(native.origin()); }
+    // What the Navigation API shows of the session history: the current entry and the entries next to it, either way, of
+    // this document's origin; an entry of another origin, and those beyond it, are kept only for History and its traversals.
+    function shown(e, own) { return !e.hidden && (e.docId === docId || (own !== 'null' && e.origin === own)); }
+    function shownRange() {
+      var lo = current, hi = current, own = ownOrigin();
+      while (lo > 0 && shown(entries[lo - 1], own)) lo--;
+      while (hi < entries.length - 1 && shown(entries[hi + 1], own)) hi++;
+      return [lo, hi];
+    }
+    function apiIndex(e) { var i = entries.indexOf(e), r = shownRange(); return i < r[0] || i > r[1] ? -1 : i - r[0]; }
+    function findShown(key) { var e = findEntry(key); return e && apiIndex(e) >= 0 ? e : null; }
     // The first entry follows the document's URL until it is left (the URL is set after this runs).
     var loadedURL = null;
     function urlOf(entry) { return entry.url === null ? docURL() : entry.url; }
@@ -123,6 +152,10 @@
       } catch (e) { policy = ''; }
       for (i = 0; i < entries.length; i++) if (entries[i].docId === docId) entries[i].noRef = policy === 'no-referrer';
     }
+    function findHandle(h) {
+      for (var i = 0; i < entries.length; i++) if (entries[i].h === h) return entries[i];
+      return null;
+    }
     function findEntry(key) {
       for (var i = 0; i < entries.length; i++) if (entries[i].key === key) return entries[i];
       return null;
@@ -141,7 +174,7 @@
       get url() { var e = this.#e; return !active() ? '' : e.noRef && e.docId !== docId ? null : urlOf(e); }
       get key() { var e = this.#e; return active() ? e.key : ''; }
       get id() { var e = this.#e; return active() ? e.id : ''; }
-      get index() { var e = this.#e; return active() ? entries.indexOf(e) : -1; }
+      get index() { var e = this.#e; return active() ? apiIndex(e) : -1; }
       get sameDocument() { var e = this.#e; return active() && e.docId === docId; }
       getState() { return deserialize(this.#e.navState); }
       static { entryOf = function (h) { return h.#e; }; }
@@ -289,7 +322,7 @@
     var ongoingEvent = null;
     var ongoingTracker = null;
     var upcomingTracker = null;
-    var upcomingTraverse = new Map();
+    var upcomingTraverse = new SAFE_MAP();
     var transition = null;
     var focusChanged = false;
     var suppressScroll = false;
@@ -299,10 +332,10 @@
       return t;
     }
     function trackerResult(t) { return { committed: t.committed.promise, finished: t.finished.promise }; }
-    function earlyError(e) { return { committed: Promise.reject(e), finished: Promise.reject(e) }; }
+    function earlyError(e) { return { committed: PROMISE_REJECT(e), finished: PROMISE_REJECT(e) }; }
     function cleanUp(t) {
       if (ongoingTracker === t) ongoingTracker = null;
-      else if (t.key !== null && upcomingTraverse.get(t.key) === t) upcomingTraverse.delete(t.key);
+      else if (t.key !== null && MAP_GET(upcomingTraverse, t.key) === t) MAP_DELETE(upcomingTraverse, t.key);
     }
     function notifyCommitted(t, entry) {
       t.entry = entry;
@@ -320,7 +353,7 @@
     function fire(target, event, type) { return native.fire(target, event, type); }
     function fireError(e) {
       var filename = browserErrors.has(e) || loadedURL === null ? docURL() : loadedURL;
-      fire(navigation, new EVENT_INTERFACES.ErrorEvent('navigateerror', { error: e, message: errorMessage(e), filename: filename, lineno: 1, colno: 1 }), 'navigateerror');
+      fire(navigation, new EVENT_INTERFACES.ErrorEvent('navigateerror', { __proto__: null, error: e, message: errorMessage(e), filename: filename, lineno: 1, colno: 1 }), 'navigateerror');
     }
 
     // Aborts the navigate event under way (a new navigation, window.stop(), a canceled event).
@@ -386,28 +419,18 @@
     // Changing the current entry: a pushed entry drops those after the current one, a replacing entry keeps
     // its key; either way the entries that left are disposed of after currententrychange.
     // The joint session history of the top-level page: the pushes its frames make, so that its history.back() and length see them.
-    function joint() {
-      var t;
-      try {
-        t = g.top;
-        if (!t || t === g) return null;
-        if (!t.__zedJoint) Object.defineProperty(t, '__zedJoint', { value: { steps: [], pos: 0 }, configurable: true });
-        return t.__zedJoint;
-      } catch (e) { return null; }
-    }
+    // A frame's step goes to the top-level window's prelude through the natives (jointHook below keeps it); the top-level
+    // window's own push is a step of that sequence too (with no frame), so that its steps stay in the order they were made.
     function jointRecord(prev, key) {
-      var j = joint(), frame;
-      if (!j || initialBlank()) return;
-      frame = native.frameElement();
-      if (!frame) return;
-      j.steps.length = j.pos;
-      j.steps.push({ frame: frame, prev: prev, key: key });
-      j.pos++;
+      if (initialBlank()) return;
+      if (isTopLevel()) jointPush({ frame: null, prev: prev, key: key });
+      else native.jointRecord(prev, key);
     }
+    function isTopLevel() { return !framed; }
     function putEntry(entry, handling) {
       var disposed = [], removed, i;
       if (handling === 'push') {
-        jointRecord(entries[current].key, entry.key);
+        jointRecord(entries[current].h, entry.h);
         removed = entries.splice(current + 1);
         for (i = 0; i < removed.length; i++) if (removed[i].nhe) disposed.push(removed[i].nhe);
         entries.push(entry);
@@ -424,11 +447,11 @@
       if (ongoingTracker) notifyCommitted(ongoingTracker, nhe(entries[current]));
       if (transition) transition._c.resolve();
       // A frame still on its initial about:blank has entries and events disabled.
-      if (!initialBlank()) fire(navigation, new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: type, from: from }), 'currententrychange');
+      if (!initialBlank()) fire(navigation, new NavigationCurrentEntryChangeEvent('currententrychange', { __proto__: null, navigationType: type, from: from }), 'currententrychange');
       for (i = 0; i < disposed.length; i++) fire(disposed[i], new SAFE_EVENT('dispose'), 'dispose');
     }
     function queueHashChange(oldURL, newURL) {
-      setTimeout(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);
+      SET_TIMEOUT(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { __proto__: null, oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);
     }
     // The URL and history update steps: pushState(), replaceState() and intercepted navigations.
     function updateURLAndHistory(url, classic, handling) {
@@ -451,7 +474,7 @@
       classicState = null;
       native.setURL(url);
       entriesChanged(from, handling, disposed);
-      fire(g, new PopStateEvent('popstate', { state: classicState, hasUAVisualTransition: false }));
+      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { __proto__: null, state: classicState, hasUAVisualTransition: false }), 'popstate');
       scrollToFragment(url, false);
       if (frag(oldURL) !== frag(url)) queueHashChange(oldURL, url);
     }
@@ -460,10 +483,11 @@
       var old = entries[current], from = nhe(old), oldURL = docURL();
       leave(old);
       current = entries.indexOf(entry);
+      jointSync();
       native.setURL(entry.url);
       classicState = entry.classic ? deserialize(entry.classic) : null;
       entriesChanged(from, 'traverse', []);
-      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { state: classicState, hasUAVisualTransition: false }), 'popstate');
+      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { __proto__: null, state: classicState, hasUAVisualTransition: false }), 'popstate');
       if (entry.scrollMode === 'auto' && !suppressScroll) restoreScroll(entry);
       if (frag(oldURL) !== frag(entry.url)) queueHashChange(oldURL, entry.url);
     }
@@ -471,7 +495,7 @@
     function waitForAll(list, success, failure) {
       var left = list.length, rejected = false, i;
       for (i = 0; i < list.length; i++) {
-        then.call(list[i], function () { if (--left === 0 && !rejected) success(); },
+        PROMISE_THEN(list[i], function () { if (--left === 0 && !rejected) success(); },
           function (r) { if (rejected) return; rejected = true; failure(r); });
       }
     }
@@ -480,108 +504,121 @@
     // on its initial about:blank has no navigate events, activation or entry state of its own.
     function active() { return native.fullyActive(); }
     // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.
-    function neverSettles() { return { committed: new Promise(function () {}), finished: new Promise(function () {}) }; }
+    function neverSettles() { return { committed: new SAFE_PROMISE(function () {}), finished: new SAFE_PROMISE(function () {}) }; }
     function initialBlank() { return native.initialBlank(); }
-    // A navigation to another document in this frame: the entries as they will be, handed to the document that loads.
-    function packEntry(e) {
-      return { url: urlOf(e), key: e.key, id: e.id, navState: e.navState, classic: e.classic, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef };
+    // What a document hands back to its frame's history when it is left: its own document's entries as they are now, and only the handle of
+    // any other (the frame keeps those).
+    function writeEntry(e) {
+      if (e.hidden || e.docId !== docId) return e.h;
+      return [e.h, urlOf(e), e.key, e.id, e.scrollMode === 'manual', e.noRef, e.classic, e.navState];
     }
     // The step a navigation under way adds to the top-level page's joint session history, recorded once this document is
     // left for it (a navigation replaced by another, or one whose response brings no document, adds none).
     var pendingJoint = null;
+    // The referrer policy a navigation from a hyperlink asks for ('' leaves the document's): none for rel=noreferrer, else its referrerpolicy.
+    function linkReferrerPolicy(el) {
+      var rel;
+      if (!el || el.namespaceURI !== 'http://www.w3.org/1999/xhtml' || (el.localName !== 'a' && el.localName !== 'area')) return '';
+      rel = el.getAttribute('rel');
+      if (rel !== null && /(^|[\t\n\f\r ])noreferrer([\t\n\f\r ]|$)/i.test(rel)) return 'no-referrer';
+      return el.getAttribute('referrerpolicy') || '';
+    }
+    // Hands the history back to the frame with the navigation this document leaves for: the frame makes (or picks) the entry of the
+    // document that loads.  Gives the handle of the entry a push makes (or 1), 0 when nothing was handed.
+    function leaveFor(type, navState, target) {
+      var list = [], i;
+      for (i = 0; i < entries.length; i++) list[i] = writeEntry(entries[i]);
+      return native.historyLeave(type, list, current, navState, target, initialBlank());
+    }
     function leaveForDocument(o) {
-      var frame = null, list, target, index, old, h, step = null;
-      frame = native.frameElement();
+      var old, made, started, state = null;
       if (o.formData || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
-      if (!frame) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push');
+      if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null);
       old = entries[current];
       leave(old);
       censorEntries();
-      list = entries.slice();
-      index = current;
       if (initialBlank()) o = { type: 'replace', url: o.url, navState: null };
-      if (o.type === 'push') {
-        target = makeEntry(o.url, o.navState, null, old);
-        target.docId = uuid();
-        step = [old.key, target.key];
-        list.splice(current + 1);
-        list.push(target);
-        index = list.length - 1;
-      } else if (o.type === 'replace') {
-        target = makeEntry(o.url, o.navState !== null && o.navState !== undefined ? o.navState : old.navState, null, old);
-        target.docId = uuid();
-        target.key = old.key;
-        list[current] = target;
-      } else if (o.type === 'reload') {
-        if (o.navState !== undefined) old.navState = o.navState;
-      } else {
-        index = entries.indexOf(o.entry);
-      }
-      h = { url: o.url, type: o.type, current: index, from: initialBlank() ? null : packEntry(old), entries: list.map(packEntry) };
-      pendingJoint = step;
-      if (o.attribute) {
-        // The frame's element sets the source: the document loads from the attribute, with these entries.
-        Object.defineProperty(frame, '__zedNav', { value: h, writable: true, configurable: true, enumerable: false });
-        return true;
-      }
-      Object.defineProperty(frame, '__zedNav', { value: h, writable: true, configurable: true, enumerable: false });
-      if (native.navigateFrame(o.url)) return true;
-      delete frame.__zedNav;
+      if (o.type === 'push') state = o.navState;
+      else if (o.type === 'replace') state = o.navState !== null && o.navState !== undefined ? o.navState : old.navState;
+      else if (o.type === 'reload' && o.navState !== undefined) old.navState = o.navState;
+      made = leaveFor(o.type, state, o.type === 'traverse' ? o.entry.h : 0);
+      // A traversal needs the frame's history; another navigation without it starts the next document's history afresh.
+      if (!made && o.type === 'traverse') return false;
+      // A frame of another agent's step is recorded by the document that takes the history (this one's queue to the top ends with it).
+      pendingJoint = made && o.type === 'push' && !remoteFrame ? [old.h, made] : null;
+      // The frame's element sets the source: the document loads from the attribute.
+      if (o.attribute) return true;
+      started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(o.url, linkReferrerPolicy(o.sourceElement), o.sourceElement || null);
+      if (started) return true;
+      native.handoverClear();
       pendingJoint = null;
       return false;
     }
-    // The frame's element sets another source (the src or srcdoc attribute): the document that loads there gets this one's
-    // entries and one more, as for a navigation of its own (the old document learns of it when it is paged out).
+    // The frame's element sets another source (the src or srcdoc attribute): the document that loads there gets a new entry, as for a
+    // navigation of its own (the old document learns of it when it is paged out).
     // A document put in the pages kept for the history (persisted) is not left: nothing is handed over.
     g.addEventListener('pagehide', function (e) {
-      var frame, url, base, old, list, target, index;
+      var old, made;
+      // Only the browser's own pagehide leaves the document: one a page made and dispatched is no step and hands nothing over.
+      if (!native.eventTrusted(e)) return;
       if (pendingJoint) { jointRecord(pendingJoint[0], pendingJoint[1]); pendingJoint = null; }
       if (e.persisted) return;
-      frame = native.frameElement();
-      if (!frame || frame.__zedNav || initialBlank()) return;
-      if (frame.getAttribute('srcdoc') !== null) {
-        url = 'about:srcdoc';
-      } else if (frame.getAttribute('src') !== null) {
-        try { url = new URL(frame.getAttribute('src'), frame.ownerDocument.baseURI).href; } catch (e) { return; }
-      } else {
-        url = 'about:blank';
-      }
+      if (!framed || native.handoverPending() || initialBlank()) return;
       old = entries[current];
       leave(old);
       censorEntries();
-      list = entries.slice();
-      target = makeEntry(url, null, null, old);
-      target.docId = uuid();
-      jointRecord(old.key, target.key);
-      list.splice(current + 1);
-      list.push(target);
-      index = list.length - 1;
-      Object.defineProperty(frame, '__zedNav', { value: { url: url, type: 'push', current: index, from: packEntry(old), entries: list.map(packEntry) },
-        writable: true, configurable: true, enumerable: false });
+      // Another window's replace() of this frame's location replaces the entry (its state kept, as for the document's own).
+      if (native.handoverReplace()) { leaveFor('replace', old.navState, 0); return; }
+      made = leaveFor('push', null, 0);
+      if (made && !remoteFrame) jointRecord(old.h, made);
     });
-    // The document that was loaded after another of its frame: the entries are the ones that were handed over.
-    function unpackEntry(r) {
-      return { url: r.url, key: r.key, id: r.id, navState: r.navState ? { v: structuredClone(r.navState.v) } : null,
-        classic: r.classic ? { v: structuredClone(r.classic.v) } : null, scroll: null, scrollMode: r.scrollMode, nhe: null, docId: r.docId, noRef: !!r.noRef };
+    // The document that was loaded in a frame: the entries its frame's history shows it (read into this window's heap before any of
+    // its scripts ran); an entry of another origin is its handle alone.
+    function viewEntry(r) {
+      if (typeof r === 'number') {
+        return { url: '', key: null, id: null, navState: null, classic: null, scroll: null, scrollMode: 'auto', nhe: null, docId: -r, noRef: false,
+          origin: 'null', h: r, hidden: true };
+      }
+      return { url: r[1], key: r[2], id: r[3], navState: r[8], classic: r[7], scroll: null, scrollMode: r[5] ? 'manual' : 'auto', nhe: null,
+        docId: r[4], noRef: r[6], origin: r[9], h: r[0], hidden: false };
     }
-    function adoptHandover() {
-      var h = handover, i, fromEntry = null;
-      entries = h.entries.map(unpackEntry);
-      current = h.current;
+    // An entry this document's URL cannot become without a load is another document's.
+    function adoptSession(h) {
+      var i, e, url = docURL(), own, fromEntry = null, list = h[2], type = h[0], lo, hi;
+      for (i = 0; i < list.length; i++) entries[i] = viewEntry(list[i]);
+      current = h[1];
+      own = entries[current].origin;
       docId = entries[current].docId;
+      for (i = 0; i < entries.length; i++) {
+        e = entries[i];
+        if (i !== current && !e.hidden && e.docId === docId && !rewritable(e.url, url)) e.docId = uuid();
+      }
       entries[current].url = null;
       classicState = entries[current].classic ? deserialize(entries[current].classic) : null;
-      for (i = 0; h.from && i < entries.length; i++) if (entries[i].key === h.from.key && entries[i].id === h.from.id) fromEntry = entries[i];
-      if (!fromEntry && h.from) fromEntry = unpackEntry(h.from);
-      return new NavigationActivation(KEY, fromEntry ? nhe(fromEntry) : null, nhe(entries[current]), h.type);
+      if (typeof h[3] === 'number') {
+        for (i = 0; i < entries.length; i++) if (entries[i].h === h[3] && !entries[i].hidden) fromEntry = entries[i];
+        // An entry it lists is the activation's only while no entry of another origin lies between it and the current one.
+        if (fromEntry) {
+          lo = entries.indexOf(fromEntry);
+          hi = current;
+          if (lo > hi) { hi = lo; lo = current; }
+          for (i = lo; i <= hi; i++) if (!shown(entries[i], own)) fromEntry = null;
+        }
+      } else if (h[3] !== null) {
+        // An entry the frame's history no longer lists (the one a replacement took the place of) is another document's.
+        fromEntry = viewEntry(h[3]);
+        fromEntry.docId = uuid();
+      }
+      if (initialBlank()) return null;
+      return new NavigationActivation(KEY, fromEntry ? nhe(fromEntry) : null, nhe(entries[current]), type);
     }
 
     // Fires the navigate event of a navigation; o has the navigation's type, url, destination entry (a traversal),
     // navigation API state, classic history state (pushState), sameDocument, hashChange, the source element and
     // commit(), which carries out a navigation of this document that no listener intercepted.
     function fireNavigate(o) {
-      var t, controller, event, n, dispatched, intercepted, from, promises, i;
+      var t, controller, event, n, dispatched, intercepted, from, promises, i, listed;
       // A document with an opaque origin has no navigate events: a navigation is only carried out.
       if (native.isOpaque()) {
         upcomingTracker = null;
@@ -596,19 +633,22 @@
       }
       if (ongoingEvent) abortOngoing();
       if (o.type === 'traverse') {
-        t = upcomingTraverse.get(o.entry.key) || null;
-        if (t) upcomingTraverse.delete(o.entry.key);
+        t = MAP_GET(upcomingTraverse, o.entry.key) || null;
+        if (t) MAP_DELETE(upcomingTraverse, o.entry.key);
       } else {
         t = upcomingTracker;
         upcomingTracker = null;
       }
       ongoingTracker = t;
+      // An entry that is not in the entries this document is shown (one past an entry of another origin) has no key, id or state here.
+      listed = o.entry && apiIndex(o.entry) >= 0 ? o.entry : null;
       controller = new AbortController();
       event = new NavigateEvent('navigate', {
+        __proto__: null,
         cancelable: o.type !== 'traverse' || o.sameDocument,
         navigationType: o.type,
-        destination: new NavigationDestination(KEY, { url: o.url, entry: o.entry || null, index: o.entry ? entries.indexOf(o.entry) : -1,
-          navState: o.navState, sameDocument: o.sameDocument }),
+        destination: new NavigationDestination(KEY, { url: o.url, entry: listed, index: listed ? apiIndex(listed) : -1,
+          navState: listed || o.type !== 'traverse' ? o.navState : null, sameDocument: o.sameDocument }),
         canIntercept: canRewrite(o.url) && (o.type !== 'traverse' || o.sameDocument),
         userInitiated: !!o.user,
         hashChange: !!o.hashChange,
@@ -653,9 +693,9 @@
       }
       promises = [];
       for (i = 0; i < n.handlers.length; i++) {
-        try { promises.push(Promise.resolve(n.handlers[i]())); } catch (e) { promises.push(Promise.reject(e)); }
+        try { promises.push(PROMISE_RESOLVE(n.handlers[i]())); } catch (e) { promises.push(PROMISE_REJECT(e)); }
       }
-      if (!promises.length) promises.push(Promise.resolve());
+      if (!promises.length) promises.push(PROMISE_RESOLVE());
       waitForAll(promises, function () {
         if (controller.signal.aborted) return;
         if (ongoingEvent === event) ongoingEvent = null;
@@ -674,15 +714,40 @@
       });
     }
 
+    // A javascript: URL runs the rest of the URL, percent-decoded, as a script of this window in a task of its own
+    // (no navigate event).  A string it yields would become the document's content; that is not done here.
+    var evaluate = g.eval;
+    function percentDecode(s) {
+      return s.replace(/(?:%[0-9A-Fa-f]{2})+/g, function (m) {
+        var bytes, i;
+        try { return decodeURIComponent(m); } catch (e) { /* bytes that are not UTF-8 are decoded with replacement characters */ }
+        bytes = new Uint8Array(m.length / 3);
+        for (i = 0; i < bytes.length; i++) bytes[i] = parseInt(m.substr(i * 3 + 1, 2), 16);
+        return new TextDecoder().decode(bytes);
+      });
+    }
+    function runJavascriptURL(url) {
+      var source = percentDecode(url.slice(url.indexOf(':') + 1));
+      // Inline code: a policy that does not allow it stops the URL, quietly (the policy has said so).
+      if (!native.javascriptURLAllowed(source)) return;
+      SET_TIMEOUT(function () { evaluate(source); }, 0);
+    }
+    // Whether the policy of this window lets a URL it navigates another window to run: a javascript: URL runs in the window it is navigated in,
+    // but the window that started the navigation is the one whose policy says (the other window's own check stays, as well).
+    function startedURLAllowed(url) {
+      return !REGEXP_TEST(/^\s*javascript:/i, url) || native.javascriptURLAllowed(percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1)));
+    }
+
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
     // gets its navigate event.
     function navigateTo(url, o) {
       var handling = o.history, now = docURL(), f;
       if (o.sourceElement === undefined && g.__zedSource) { o.sourceElement = g.__zedSource; delete g.__zedSource; }
       if (o.formData === undefined && g.__zedForm) { o.formData = g.__zedForm; delete g.__zedForm; }
-      if (/^javascript:/i.test(url)) return;
-      // A page that is not a local file cannot navigate to one.
-      if (/^file:/i.test(url) && !/^file:/i.test(now)) return;
+      if (/^javascript:/i.test(url)) { runJavascriptURL(url); return; }
+      // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial
+      // about:blank document is not one, though its parent may be.
+      if (/^file:/i.test(url) && !native.navigatorLocal()) return;
       if (handling === 'auto') handling = url === now ? 'replace' : 'push';
       if (handling === 'reload') {
         fireNavigate({ type: 'reload', url: url, navState: o.navState, sameDocument: false, sourceElement: o.sourceElement });
@@ -701,13 +766,17 @@
     var NAVIGATION_REFUSALS = [null,
       "The frame attempting navigation of the top-level window is sandboxed, but the flag of 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' is not set.",
       "The frame attempting navigation of the top-level window is sandboxed with the 'allow-top-navigation-by-user-activation' flag, but has no user activation (aka gesture).",
-      'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.'];
+      'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.',
+      null, null];
     // Location's navigation (what names the setter or the method for the error): the window whose script asked must be allowed by its
     // sandbox to navigate this one; before the load event finishes, a new entry replaces the current one.
     function locationNavigate(url, handling, what) {
-      var refusal = native.navigationRefusal();
+      var refusal = native.navigationRefusal(undefined, url);
       if (refusal) {
-        console.error("Unsafe attempt to initiate navigation for frame with URL '" + docURL() + "' from a sandboxed frame. " + NAVIGATION_REFUSALS[refusal]);
+        // The texts of the last two refusals (a window that is not the top-level one, of no origin of the navigator's family; the top-level window
+        // of another origin, from a frame with no user activation) were told by the native.
+        if (NAVIGATION_REFUSALS[refusal] !== null)
+          console.error("Unsafe attempt to initiate navigation for frame with URL '" + docURL() + "' from a sandboxed frame. " + NAVIGATION_REFUSALS[refusal]);
         throw domError('SecurityError', what + ": The current window does not have permission to navigate the target frame to '" + url + "'.");
       }
       if (handling === 'auto' && !native.loadEnded()) handling = 'replace';
@@ -719,12 +788,19 @@
 
     // A traversal runs as a task, like the browser's own back and forward.
     function traverse(find) {
-      setTimeout(function () {
+      SET_TIMEOUT(function () {
         var entry = find(), t, same;
         if (!entry) return;
-        t = upcomingTraverse.get(entry.key) || null;
+        t = MAP_GET(upcomingTraverse, entry.key) || null;
         if (entry === entries[current]) { if (t) resolveFinished(t); return; }
         same = entry.docId === docId;
+        if (!shown(entry, ownOrigin())) {
+          // A document of another origin: it is loaded with no navigate event, which would tell its URL and key.
+          if (t) { MAP_DELETE(upcomingTraverse, entry.key); cleanUp(t); }
+          if (ongoingEvent) abortOngoing();
+          leaveForDocument({ type: 'traverse', url: '', entry: entry, navState: null });
+          return;
+        }
         fireNavigate({ type: 'traverse', url: entry.url, entry: entry, navState: entry.navState, sameDocument: same,
           hashChange: same && noFrag(entry.url) === noFrag(docURL()) && frag(entry.url) !== frag(docURL()),
           commit: function () { commitTraverse(entry); } });
@@ -732,14 +808,14 @@
     }
     function traverseToKey(key, options) {
       var entry = entries[current], t;
-      if (entry.key === key) return { committed: Promise.resolve(nhe(entry)), finished: Promise.resolve(nhe(entry)) };
-      t = upcomingTraverse.get(key);
+      if (entry.key === key) return { committed: PROMISE_RESOLVE(nhe(entry)), finished: PROMISE_RESOLVE(nhe(entry)) };
+      t = MAP_GET(upcomingTraverse, key);
       if (t) return trackerResult(t);
       t = makeTracker(options.info, null, key);
-      upcomingTraverse.set(key, t);
+      MAP_SET(upcomingTraverse, key, t);
       traverse(function () {
         var target = findEntry(key);
-        if (!target && upcomingTraverse.get(key) === t) rejectFinished(t, domError('InvalidStateError', 'The entry to traverse to is no longer in the session history.'));
+        if (!target && MAP_GET(upcomingTraverse, key) === t) rejectFinished(t, domError('InvalidStateError', 'The entry to traverse to is no longer in the session history.'));
         return target;
       });
       return trackerResult(t);
@@ -748,10 +824,10 @@
     // A frame's initial about:blank document is replaced by the document that loads in it, which keeps the window (the
     // Navigation's listeners and handlers stay): the ones set on the initial document wait on the frame element.
     function keepForReuse() {
-      var frame = native.frameElement();
+      var frame = native.frameElement(), all = WEAK_MAP_GET(HANDLER_TABLES, navigation), handlers = OBJECT_CREATE(null), type;
       if (!frame || !initialBlank()) return;
-      Object.defineProperty(frame, '__zedNavListeners', { value: { added: navigation._added || [], handlers: navigation._handlers || {} },
-        writable: true, configurable: true, enumerable: false });
+      if (all) for (type in all) handlers[type] = { f: all[type].f };
+      native.keepListeners({ added: navigation._added || [], handlers: handlers });
     }
 
     // The frame's element is about to load a source from an attribute: the navigate event fires, and false says a listener
@@ -759,10 +835,10 @@
     function attributeNavigate(url) {
       var frame = native.frameElement();
       if (!frame || !native.fullyActive()) return true;
-      delete frame.__zedNav;
+      native.handoverClear();
       pendingJoint = null;
       fireNavigate({ type: 'push', url: url, navState: null, sameDocument: false, attribute: true });
-      return !!frame.__zedNav || initialBlank();
+      return native.handoverPending() || initialBlank();
     }
     class Navigation extends EventTarget {
       constructor(key) {
@@ -776,7 +852,7 @@
           this._added.push({ type: type, callback: callback, options: options });
           keepForReuse();
         }
-        return EventTarget.prototype.addEventListener.apply(this, args);
+        return REFLECT_APPLY(EventTarget.prototype.addEventListener, this, args);
       }
       removeEventListener(type, callback, options) {
         var list = this._added, i;
@@ -785,9 +861,9 @@
             if (list[i].type === type && list[i].callback === callback) { list.splice(i, 1); break; }
           }
         }
-        return EventTarget.prototype.removeEventListener.apply(this, arguments);
+        return REFLECT_APPLY(EventTarget.prototype.removeEventListener, this, arguments);
       }
-      entries() { return native.fullyActive() && !native.isOpaque() ? entries.map(nhe) : []; }
+      entries() { var r; if (!native.fullyActive() || native.isOpaque()) return []; r = shownRange(); return entries.slice(r[0], r[1] + 1).map(nhe); }
       get currentEntry() { return native.fullyActive() && !native.isOpaque() ? nhe(entries[current]) : null; }
       updateCurrentEntry(options) {
         var state;
@@ -799,12 +875,12 @@
         if (options.state === undefined) throw new TypeError("Failed to execute 'updateCurrentEntry' on 'Navigation': required member state is undefined.");
         state = serialize(options.state);
         entries[current].navState = state;
-        fire(this, new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: null, from: nhe(entries[current]) }), 'currententrychange');
+        fire(this, new NavigationCurrentEntryChangeEvent('currententrychange', { __proto__: null, navigationType: null, from: nhe(entries[current]) }), 'currententrychange');
       }
       get transition() { return transition; }
       get activation() { return activation; }
-      get canGoBack() { return native.fullyActive() && !native.isOpaque() && current > 0; }
-      get canGoForward() { return native.fullyActive() && !native.isOpaque() && current < entries.length - 1; }
+      get canGoBack() { return native.fullyActive() && !native.isOpaque() && shownRange()[0] < current; }
+      get canGoForward() { return native.fullyActive() && !native.isOpaque() && shownRange()[1] > current; }
       navigate(url, options) {
         var handling, u, state = null, t;
         if (native.isOpaque()) return neverSettles();
@@ -847,40 +923,133 @@
         key = String(key);
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': The document is not fully active."));
-        if (!findEntry(key)) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': Invalid key."));
+        if (!findShown(key)) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': Invalid key."));
         return traverseToKey(key, options);
       }
       back(options) {
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document is not fully active."));
-        if (current <= 0) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': Cannot go back."));
+        if (shownRange()[0] >= current) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': Cannot go back."));
         return traverseToKey(entries[current - 1].key, options);
       }
       forward(options) {
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document is not fully active."));
-        if (current >= entries.length - 1) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': Cannot go forward."));
+        if (shownRange()[1] <= current) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': Cannot go forward."));
         return traverseToKey(entries[current + 1].key, options);
       }
     }
     ['navigate', 'navigatesuccess', 'navigateerror', 'currententrychange'].forEach(function (type) { handlerAttribute(Navigation.prototype, type); });
     tag(Navigation, 'Navigation');
 
-    // history.go() of the top-level page when its frames pushed entries: the latest step is undone (or redone) in its frame.
-    function jointGo(delta) {
-      var j = g.__zedJoint, step, win;
-      if (delta < 0 && j.pos > 0) step = j.steps[--j.pos];
-      else if (delta > 0 && j.pos < j.steps.length) step = j.steps[j.pos++];
-      else return false;
-      win = step.frame.isConnected ? step.frame.contentWindow : null;
-      if (!win || !win.navigation) return true;
-      setTimeout(function () {
-        try { win.navigation.traverseTo(delta < 0 ? step.prev : step.key); } catch (e) { }
-      }, 0);
-      return true;
+    // history.go() of the top-level page when its frames pushed entries: the steps are undone (or done again) in their frames, and
+    // in the page itself for the steps of its own pushes.  The steps are kept here, where no page's script reaches them: steps 0 to
+    // jointLength - 1 of a null-prototype object (nothing of the page's built-ins is called on them), jointPos of them done, in
+    // the order they were made.  Like a browser's session history it keeps the latest JOINT_MAX; jointBase is the number of the
+    // page's own entries before the first step kept, so that the page's own steps done are always the entries it is at.
+    var JOINT_MAX = 50;
+    var jointSteps = OBJECT_CREATE(null), jointLength = 0, jointPos = 0, jointBase = 0;
+    function jointPush(step) {
+      var i;
+      if (jointLength === 0) jointBase = current;
+      // A new step ends the ones that were undone (they and any older leftovers are dropped).
+      for (i = jointPos; i < jointLength; i++) delete jointSteps[i];
+      jointSteps[jointPos++] = step;
+      jointLength = jointPos;
+      if (jointLength > JOINT_MAX) {
+        if (jointSteps[0].frame === null) jointBase++;
+        for (i = 1; i < jointLength; i++) jointSteps[i - 1] = jointSteps[i];
+        delete jointSteps[--jointLength];
+        jointPos = jointLength;
+      }
     }
+    // How many of the steps done are of a frame or of the page itself.
+    function jointDone(ofFrame) {
+      var n = 0, i;
+      for (i = 0; i < jointPos; i++) if ((jointSteps[i].frame !== null) === ofFrame) n++;
+      return n;
+    }
+    // How many entries the frames' steps add to the session history: those undone are still in it (until a new step drops them).
+    function jointFrames() {
+      var n = 0, i;
+      for (i = 0; i < jointLength; i++) if (jointSteps[i].frame !== null) n++;
+      return n;
+    }
+    // The page's own traversal (any way it came) moves the position over the steps to the page's own entry it is at.
+    function jointSync() {
+      var own;
+      if (jointLength === 0) return;
+      own = jointBase + jointDone(false);
+      while (own > current && jointPos > 0) if (jointSteps[--jointPos].frame === null) own--;
+      while (own < current && jointPos < jointLength) if (jointSteps[jointPos++].frame === null) own++;
+    }
+    // The traversal of a frame's window to its entry of handle key, a step of the joint session history undone or done again.
+    function jointTraverseLater(frame, key) {
+      SET_TIMEOUT(function () { native.jointTraverse(frame, key); }, 0);
+    }
+    // Steps this window's joint session history by delta: |delta| steps are undone (or done again), each frame going to the entry
+    // before the oldest of its steps undone (or to that of the newest of its steps done again), and the page itself by as many of
+    // its own entries as its steps among them and those beyond the steps kept.  A delta out of range moves nothing.
+    function goJoint(delta) {
+      var back = delta < 0, left = back ? -delta : delta, pos = jointPos, own = 0, n = 0, step, i;
+      var frames = OBJECT_CREATE(null), keys = OBJECT_CREATE(null);
+      while (left > 0 && (back ? pos > 0 : pos < jointLength)) {
+        step = back ? jointSteps[--pos] : jointSteps[pos++];
+        left--;
+        if (step.frame === null) { own++; continue; }
+        for (i = 0; i < n; i++) if (frames[i] === step.frame) break;
+        if (i === n) frames[n++] = step.frame;
+        keys[i] = back ? step.prev : step.key;
+      }
+      own = back ? -(own + left) : own + left;
+      if (current + own < 0 || current + own >= entries.length) return;
+      jointPos = pos;
+      for (i = 0; i < n; i++) jointTraverseLater(frames[i], keys[i]);
+      if (own !== 0) traverse(function () { return entries[current + own] || null; });
+    }
+    // The frame of another agent's window takes the history once the frame has attached it (the embedder calls the joint hook (3)): its
+    // entries as the document sees them, the step the frame of another agent left for a push (recorded here, where it can reach the top).
+    function adoptRemote() {
+      var s, activated = null;
+      if (framed) return;
+      s = native.historyTake();
+      if (!s) return;
+      framed = true;
+      remoteFrame = true;
+      entries = [];
+      current = 0;
+      try { activated = adoptSession(s); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activated = null; }
+      if (!entries.length) {
+        entries.push(makeEntry(null, null, null, null));
+        activated = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
+      }
+      activation = activated;
+      if (s[4]) jointRecord(s[4][0], s[4][1]);
+    }
+    // The natives call this: (0, frame, prev, key) in a top-level window for a step one of its frames made, (1, handle) in a
+    // frame for a step its top-level window undoes or does again (the entry may be of another origin), (2) in a top-level window
+    // for the length of the joint session history, (3) in the window of a frame of another agent for its history, (4, delta) in a
+    // top-level window for a frame's history.go(delta).
+    native.setJointHook(function (op, a, b, c) {
+      var e;
+      if (op === 3) {
+        adoptRemote();
+        return;
+      }
+      if (op === 0) {
+        jointPush({ frame: a, prev: b, key: c });
+        return;
+      }
+      if (op === 2) return entries.length + jointFrames();
+      if (op === 4) {
+        goJoint(a | 0);
+        return;
+      }
+      e = findHandle(a);
+      if (e && native.fullyActive()) traverse(function () { return findHandle(a); });
+    });
     // History's steps over this window's session history.  A History object keeps its window's steps, so that a method of another
     // window's realm (the same class in form) called on it works on its document, as the standard's "this's associated Document" says.
     function notActive(what) {
@@ -888,15 +1057,14 @@
     }
     var historySteps = {
       length: function () {
-        var t, j;
+        var n;
         if (!native.fullyActive()) throw notActive("Failed to read the 'length' property from 'History'");
-        try {
-          t = g.top;
-          j = t && t.__zedJoint;
-          if (t && t !== g) return t.history.length;
-          if (j) return entries.length + j.pos;
-        } catch (e) { }
-        return entries.length;
+        // A frame is told the count by its top-level window's own record (no getter of a page is called).
+        if (framed) {
+          n = native.jointLength();
+          if (typeof n === 'number') return n;
+        }
+        return entries.length + jointFrames();
       },
       state: function () { return classicState; },
       scrollRestoration: function () {
@@ -910,8 +1078,10 @@
       go: function (delta, what) {
         if (!native.fullyActive()) throw notActive("Failed to execute '" + what + "' on 'History'");
         if (delta === 0) { locationReload(); return; }
-        if (g.top === g && g.__zedJoint && jointGo(delta)) return;
-        traverse(function () { return entries[current + delta] || null; });
+        // A frame steps through the joint session history its top-level window keeps (the step may be of another frame or
+        // of that window itself); alone only where there is none to ask.
+        if (framed && native.jointGo(delta)) return;
+        goJoint(delta);
       },
       pushOrReplace: function (data, url, handling) {
         if (!native.fullyActive()) throw notActive("Failed to execute '" + handling + "State' on 'History'");
@@ -919,13 +1089,13 @@
       }
     };
     function stepsOf(h) {
-      if (h === null || typeof h !== 'object' || !Object.prototype.hasOwnProperty.call(h, '__zedHistory')) throw new TypeError('Illegal invocation');
+      if (h === null || typeof h !== 'object' || !OBJECT_HAS_OWN(h, '__zedHistory')) throw new TypeError('Illegal invocation');
       return h.__zedHistory;
     }
     class History {
       constructor(key) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
-        Object.defineProperty(this, '__zedHistory', { value: historySteps });
+        OBJECT_DEFINE_PROPERTY(this, '__zedHistory', { __proto__: null, value: historySteps });
       }
       get length() { return stepsOf(this).length(); }
       get state() { return stepsOf(this).state(); }
@@ -963,16 +1133,16 @@
     // Location's setters and methods navigate (the getters read the document's URL), as entries that know which window's script called them.
     function navigationEntry(name, f) {
       var entry = native.navigationEntry(f);
-      Object.defineProperty(entry, 'name', { value: name, configurable: true });
+      OBJECT_DEFINE_PROPERTY(entry, 'name', { __proto__: null, value: name, configurable: true });
       return entry;
     }
     function setHref(v) {
-      var u = resolveURL(v);
+      var u = navigatorURL(v);
       if (u === null) throw invalid(v);
       locationNavigate(u, 'auto', "Failed to set the 'href' property on 'Location'");
     }
     function locationSetter(name, apply) {
-      Object.defineProperty(LocationProto, name, {
+      OBJECT_DEFINE_PROPERTY(LocationProto, name, { __proto__: null,
         get: Object.getOwnPropertyDescriptor(LocationProto, name).get,
         set: navigationEntry('set ' + name, function (v) { apply(String(v)); }),
         configurable: true, enumerable: true
@@ -996,12 +1166,12 @@
       });
     });
     def(LocationProto, 'assign', navigationEntry('assign', function (url) {
-      var u = resolveURL(url);
+      var u = navigatorURL(url);
       if (u === null) throw invalid(url);
       locationNavigate(u, 'auto', "Failed to execute 'assign' on 'Location'");
     }));
     def(LocationProto, 'replace', navigationEntry('replace', function (url) {
-      var u = resolveURL(url);
+      var u = navigatorURL(url);
       if (u === null) throw invalid(url);
       locationNavigate(u, 'replace', "Failed to execute 'replace' on 'Location'");
     }));
@@ -1016,7 +1186,7 @@
       dd = proto ? Object.getOwnPropertyDescriptor(proto, 'location') : null;
       if (dd && dd.get && dd.configurable) {
         Object.defineProperty(proto, 'location', { get: dd.get, set: navigationEntry('set location', function (v) {
-            var l = dd.get.call(this);
+            var l = REFLECT_APPLY(dd.get, this, []);
             if (l === loc) setHref(String(v));
             else if (l) l.href = v;
           }),
@@ -1034,59 +1204,24 @@
       } catch (e) { /* another origin */ }
       return null;
     }
-    // The window named in the frames of a window's document, and of the same-origin frames inside them (in tree order); skip is a window left out,
-    // and out (when given) takes the frame element of the window found.
-    function namedIn(w, name, skip, depth, out) {
-      var list, i, el, cw, found;
-      if (depth > 64) return null;
-      try { list = w.document.querySelectorAll('iframe, frame'); } catch (e) { return null; }
-      for (i = 0; i < list.length; i++) {
-        el = list[i];
-        if (native.frameName(el) === name) {
-          cw = el.contentWindow;
-          if (cw && cw !== skip) {
-            if (out) out.element = el;
-            return cw;
-          }
-          continue;
-        }
-        if (!native.frameHasWindow(el)) continue;
-        cw = el.contentWindow;
-        if (!cw || cw === skip || !sameOriginWindow(cw)) continue;
-        found = namedIn(cw, name, skip, depth + 1, out);
-        if (found) return found;
-      }
-      return null;
-    }
-    function namedFrame(name, out) {
-      var root, p, found;
+    // The window a name finds (a frame's name or a top-level window's): this window, its descendants, and the frames of its tree that it may
+    // navigate (see native.frameFind); a window it may not reach that u names is pointed at u at once (out.navigated).
+    function namedFrame(name, out, u) {
       if (typeof name !== 'string' || name === '' || /^_/.test(name)) return null;
-      if (g.name === name) return g;
-      found = namedIn(g, name, null, 0, out);
-      if (found) return found;
-      // A sandboxed document navigates no window but itself and its descendants (the top, by name too, needs allow-top-navigation).
-      if (native.sandboxFlags() & SANDBOX_NAVIGATION) return null;
-      // The top of the same-origin ancestors, and the frames of its whole tree besides this window's own.
-      root = g;
-      try {
-        for (p = g.parent; p && p !== root && sameOriginWindow(p); p = root.parent) root = p;
-      } catch (e) { /* another origin */ }
-      if (root === g) return null;
-      if (root.name === name) return root;
-      return namedIn(root, name, g, 0, out);
+      return native.frameFind(name, out, u === undefined ? null : u);
     }
-    // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).
-    function otherOrigin(w, u) {
-      if (!w || w === g) return null;
+    // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).  A submission that sends
+    // its entries (a POST, entries set) is not: the href would go there as a GET with no entries, and a POST is carried to no window here,
+    // so nothing is navigated, as a window of this origin is not by its own navigation with entries.
+    function otherOrigin(w, u, entries) {
+      if (!w || w === g || entries) return null;
       try { w.location.href = u; } catch (e) { return null; }
       return true;
     }
-    // A window of another origin that a name found, through its frame element (el, when the name was a frame's) or its location's href.
-    function namedOther(w, el, u) {
-      // A javascript: URL navigates only a window of the same origin.
+    // A window of another origin that a name found, through its location's href (a javascript: URL navigates only a window of the same origin).
+    function namedOther(w, u, entries) {
       if (/^\s*javascript:/i.test(u)) return false;
-      if (el && native.frameNavigate(el, u)) return true;
-      return otherOrigin(w, u);
+      return otherOrigin(w, u, entries);
     }
     // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.
     var SANDBOX_POPUPS = 0x1, SANDBOX_TOP = 0x2, SANDBOX_TOP_USER = 0x4, SANDBOX_FORMS = 0x10, SANDBOX_NAVIGATION = 0x200;
@@ -1105,38 +1240,58 @@
       console.error("Blocked opening '" + u + "' in a new window because " + why + '.');
       return false;
     }
-    // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.
-    function navigateTarget(name, u, source, formData, user) {
-      native.setNavigationActivation(user === true);
-      try { return navigateNamed(name, u, source, formData, user); } finally { native.setNavigationActivation(false); }
+    // A new top-level window for a name no window this one may navigate has (and for _blank): the user's activation is what lets a page open
+    // one, and the program is asked with what the request carries (the link's or form's rel and referrer policy, a POST's body); what the
+    // window's own state gives (its document, origin, sandbox) is told by the engine.  Where the program opens no windows, it is the
+    // top-level window that is navigated in its place, as that window's own navigation would be; that window is returned for the caller to
+    // navigate.  Returns true when the program was asked, false when nothing is opened.
+    var OPEN_GET_ATTRIBUTE = UNCURRY(Element.prototype.getAttribute), OPEN_STRING = String;
+    function openNew(name, u, user, extra, formData) {
+      var f = native.sandboxFlags();
+      if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
+      if (native.canOpenWindow())
+        return native.openWindow(u, name, false, extra.rel, extra.policy, null,
+            extra.post ? extra.post.body : undefined, extra.post ? extra.post.type : undefined) === true;
+      // A program that opens no windows: in place of the top-level page (a user's click), as before.
+      if (!user) return false;
+      if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
+      // The new window it stands for uses the user's activation up.
+      native.takeActivation(true);
+      return sameOriginWindow(g.top) || otherOrigin(g.top, u, formData);
     }
-    function navigateNamed(name, u, source, formData, user) {
-      var w, f = native.sandboxFlags(), found = { element: null };
+    // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.  extra (rel, policy,
+    // post) is what a new window is asked for with.
+    function navigateTarget(name, u, source, formData, user, extra) {
+      // A script's navigation acts on the user's activation too while it is live (in a click's listener, or a timer soon after).
+      var active = user === true || native.takeActivation(false) === true;
+      native.setNavigationActivation(active, linkReferrerPolicy(source));
+      try { return navigateNamed(name, u, source, formData, active, extra); } finally { native.setNavigationActivation(false, ''); }
+    }
+    function navigateNamed(name, u, source, formData, user, extra) {
+      var w, f = native.sandboxFlags(), out = { navigated: false };
       if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && g.parent === g.top)) {
         if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
-        w = sameOriginWindow(g.top) || (user ? otherOrigin(g.top, u) : null);
+        w = sameOriginWindow(g.top) || otherOrigin(g.top, u, formData);
       } else if (/^\s*_parent\s*$/i.test(name)) {
         if (f & SANDBOX_NAVIGATION) return sandboxRefused('the target is not its own descendant', u);
-        w = sameOriginWindow(g.parent) || (user ? otherOrigin(g.parent, u) : null);
+        w = sameOriginWindow(g.parent) || otherOrigin(g.parent, u, formData);
       } else {
-        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, found);
-        // A window of another origin (or of an opaque one) is navigated through its frame or its location's href; a window that a name found
-        // is never left for another (when it cannot be navigated, nothing is).
-        if (w && !sameOriginWindow(w)) return namedOther(w, found.element, u) === true;
-        // A user's click with no window to open it in opens it in place of the top-level page, as there is no new window here: a sandbox
-        // must allow popups, and the top's navigation too (allow-popups-to-escape-sandbox only spares a new window the sandbox, and the
-        // top-level page is not a new window).
-        if (!w && user) {
-          if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
-          if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
-          w = sameOriginWindow(g.top) || otherOrigin(g.top, u);
-        }
+        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, out, formData || /^\s*javascript:/i.test(u) ? null : u);
+        // A window of another origin (or of an opaque one) is navigated by the native that found it, or through its location's href (neither
+        // with a submission's entries); a window that a name found is never left for another (when it cannot be navigated, nothing is).
+        if (out.navigated) return true;
+        if (w && !sameOriginWindow(w)) return namedOther(w, u, formData) === true;
+        // No window to open it in: a new top-level window (the program's, or in place of the top-level page where it has none).
+        // A script URL is not a page to open in a new window: it runs in the window it is navigated in, and there is none.
+        if (!w && /^\s*javascript:/i.test(u)) return false;
+        if (!w) w = openNew(/^\s*_blank\s*$/i.test(name) ? '' : name, u, user, extra || {}, formData);
       }
       if (w === true) return true;
       if (!w) return false;
+      if (!startedURLAllowed(u)) return false;
       // The element that started it, for the navigate event of the window that is navigated.
-      if (source) Object.defineProperty(w, '__zedSource', { value: source, writable: true, configurable: true, enumerable: false });
-      if (formData) Object.defineProperty(w, '__zedForm', { value: formData, writable: true, configurable: true, enumerable: false });
+      if (source) OBJECT_DEFINE_PROPERTY(w, '__zedSource', { __proto__: null, value: source, writable: true, configurable: true, enumerable: false });
+      if (formData) OBJECT_DEFINE_PROPERTY(w, '__zedForm', { __proto__: null, value: formData, writable: true, configurable: true, enumerable: false });
       try { w.location.assign(u); } catch (e) {
         // Refused: the target's next navigation is not this one.
         try { if (source) delete w.__zedSource; if (formData) delete w.__zedForm; } catch (e2) { /* a window that cannot be reached holds neither */ }
@@ -1146,8 +1301,8 @@
     }
     (function () {
       var nativeOpen = g.open;
-      def(g, 'open', function open(url, name) {
-        var w, u, found = { element: null };
+      def(g, 'open', function open(url, name, features) {
+        var w, u, out = { navigated: false };
         // The window itself: a navigation of this one (none with no URL).
         if (typeof name === 'string' && /^\s*_self\s*$/i.test(name)) {
           u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);
@@ -1162,21 +1317,31 @@
           u = resolveURL(url);
           return u !== null && navigateTarget(name, u, null, undefined, false) ? w : null;
         }
-        w = namedFrame(name, found);
+        u = typeof name === 'string' && url !== undefined && url !== null && String(url) !== '' ? resolveURL(url) : null;
+        w = namedFrame(name, out, u === null || /^\s*javascript:/i.test(u) ? null : u);
         if (w) {
-          u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);
-          if (u !== null) {
-            if (sameOriginWindow(w)) { try { w.location.assign(u); } catch (e) { /* refused */ } }
-            else namedOther(w, found.element, u);
+          if (u !== null && !out.navigated) {
+            if (sameOriginWindow(w)) { if (startedURLAllowed(u)) { try { w.location.assign(u); } catch (e) { /* refused */ } } }
+            else namedOther(w, u);
           }
           return w;
         }
-        return typeof nativeOpen === 'function' ? nativeOpen.apply(this, arguments) : null;
+        // No window of that name: a new top-level window, which a script opens only within a user's activation and without an opener.  The
+        // window is not handed to the page (it is not in this view), so the page gets null, as it does for a window with no opener.
+        u = url !== undefined && url !== null && String(url) !== '' ? resolveURL(url) : null;
+        if (u !== null && !/^\s*javascript:/i.test(u)) {
+          if (native.sandboxFlags() & SANDBOX_POPUPS)
+            popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
+          else if (native.canOpenWindow())
+            native.openWindow(u, name === undefined ? '' : OPEN_STRING(name), true, null, null,
+                features === undefined || features === null ? null : OPEN_STRING(features));
+        }
+        return typeof nativeOpen === 'function' ? REFLECT_APPLY(nativeOpen, this, arguments) : null;
       });
     })();
 
-  // CSS animation events (animationstart, animationend, animationcancel): the page tells, after each layout, which elements have an animation
-  // (a name with @keyframes) and for how long; the events come at the animation's times, on the page's timers.
+  // CSS animation events (animationstart, animationiteration, animationend, animationcancel): the page tells, after each layout, which
+  // elements have an animation (a name with @keyframes) and for how long; the events come at the animation's times, on the page's timers.
   if (!g.AnimationEvent) {
     class AnimationEvent extends Event {
       constructor(type, init) {
@@ -1194,41 +1359,224 @@
     def(g, 'AnimationEvent', AnimationEvent);
   }
   (function () {
-    var active = new Map(), pass = 0;
+    var SAFE_ANIMATION_EVENT = g.AnimationEvent;
+    var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), FLOOR = Math.floor;
+    // The animations that run: the element, to the state of its animation.  The hook runs in the layout, so it calls no method the page can
+    // replace and sets no index of an array (a setter the page put on Array.prototype would run); its timers are fields of the state.
+    var active = new SAFE_MAP(), pass = 0;
     function fire(element, type, name, seconds) {
-      element.dispatchEvent(new g.AnimationEvent(type, { bubbles: true, animationName: name, elapsedTime: seconds }));
+      EVENT_TARGET_DISPATCH(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }));
     }
+    // Stops an animation that has not ended, in its delay too: its timers go, and it is cancelled at the time it has run (the event comes
+    // after the layout, as the others do).
     function stop(element, state) {
-      var i;
-      for (i = 0; i < state.timers.length; i++) clearTimeout(state.timers[i]);
-      active.delete(element);
-      if (!state.ended && state.started) fire(element, 'animationcancel', state.name, 0);
+      var seconds = elapsed(state) / 1000;
+      CLEAR_TIMEOUT(state.start);
+      CLEAR_TIMEOUT(state.end);
+      CLEAR_TIMEOUT(state.iteration);
+      MAP_DELETE(active, element);
+      if (!state.ended) SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
     }
-    function begin(element, name, delay, duration, iterations) {
-      var state = { name: name, pass: pass, timers: [], started: false, ended: false };
-      active.set(element, state);
-      state.timers.push(setTimeout(function () { state.started = true; fire(element, 'animationstart', name, 0); }, Math.max(delay, 0)));
-      if (isFinite(iterations) && iterations >= 0) {
-        state.timers.push(setTimeout(function () {
-          state.ended = true;
-          fire(element, 'animationend', name, duration * iterations / 1000);
-        }, Math.max(delay, 0) + duration * iterations));
+    // The time an animation has run, in milliseconds: it stands still while the animation is paused.
+    function now() { return PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0; }
+    function elapsed(state) { return state.held >= 0 ? state.held : now() - state.origin; }
+    // The time of all its iterations (none for an infinite count), and the iteration it is in at a time it has run (0 before its delay).
+    function span(state) { return state.iterations >= 0 ? state.duration * state.iterations : Infinity; }
+    function iteration(state, at) { return at > state.delay && state.duration > 0 ? FLOOR((at - state.delay) / state.duration) : 0; }
+    // Sets the timer of the next iteration a started animation begins while it runs: the one after the last told, or at once the one it is
+    // in when its time went past more than one (one event for them).
+    function iterate(element, state) {
+      var at, next;
+      CLEAR_TIMEOUT(state.iteration);
+      state.iteration = 0;
+      if (state.paused || !state.started || state.ended || !(state.duration > 0))
+        return;
+      at = elapsed(state);
+      next = iteration(state, at);
+      if (next <= state.iter) next = state.iter + 1;
+      if (state.iterations >= 0 && next >= state.iterations)
+        return;
+      at = state.delay + state.duration * next - at;
+      state.iteration = SET_TIMEOUT(function () {
+        state.iter = next;
+        fire(element, 'animationiteration', state.name, state.duration * next / 1000);
+        iterate(element, state);
+      }, at > 0 ? at : 0);
+    }
+    // Sets an animation's timers for the time it has run: its start until its delay is over, and its iterations and end while it runs (a
+    // paused one has none of them, and has its start only when its delay is already over, as its time does not move on to it).  A
+    // negative delay starts it at once, that far into its iterations.
+    function arm(element, state) {
+      var at = elapsed(state), wait;
+      CLEAR_TIMEOUT(state.start);
+      CLEAR_TIMEOUT(state.end);
+      state.start = 0;
+      state.end = 0;
+      if (!state.started) {
+        wait = state.delay - at;
+        if (!state.paused || wait <= 0)
+          state.start = SET_TIMEOUT(function () {
+            var seconds = state.delay < 0 ? (-state.delay < span(state) ? -state.delay : span(state)) / 1000 : 0;
+            if (state.again) seconds = span(state) / 1000;
+            state.started = true;
+            state.again = false;
+            state.iter = iteration(state, elapsed(state));
+            fire(element, 'animationstart', state.name, seconds);
+            iterate(element, state);
+          }, wait > 0 ? wait : 0);
       }
+      if (!state.paused && !state.ended && span(state) < Infinity) {
+        wait = state.delay + span(state) - at;
+        state.end = SET_TIMEOUT(function () {
+          state.ended = true;
+          CLEAR_TIMEOUT(state.iteration);
+          fire(element, 'animationend', state.name, span(state) / 1000);
+        }, wait > 0 ? wait : 0);
+      }
+      iterate(element, state);
+    }
+    function begin(element, name, delay, duration, iterations, paused) {
+      var state = { name: name, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
+        delay: delay, duration: duration, iterations: iterations, paused: paused, origin: now(), held: paused ? 0 : -1 };
+      MAP_SET(active, element, state);
+      arm(element, state);
+    }
+    // A transition of the page's transforms runs: a frame callback notes the elements' changes (so that the frame computes their styles again) until none runs.
+    var pumping = false;
+    function pump() {
+      if (native.animationTick()) REQUEST_ANIMATION_FRAME(pump);
+      else pumping = false;
     }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
-      var state;
-      if (op === 0) { pass++; return; }
-      if (op === 1) {
-        state = active.get(element);
-        if (state && state.name === name) { state.pass = pass; return; }
-        if (state) stop(element, state);
-        begin(element, name, delay, duration, iterations);
+      var state, first, last, item, paused = op >= 8;
+      if (paused) op -= 8;
+      // The times come from single floats: they are taken to the microsecond, as the page wrote them.
+      delay = FLOOR(delay * 1000 + 0.5) / 1000;
+      duration = FLOOR(duration * 1000 + 0.5) / 1000;
+      if (op === 3) {
+        if (!pumping) { pumping = true; REQUEST_ANIMATION_FRAME(pump); }
         return;
       }
-      Array.from(active.keys()).forEach(function (element) {
-        var s = active.get(element);
-        if (s && s.pass !== pass) stop(element, s);
+      if (op === 0) { pass++; return; }
+      // An element named with op 4 went out of the document since the last layout: what it ran is cancelled, and its animation starts anew.
+      if (op === 1 || op === 4) {
+        state = MAP_GET(active, element);
+        if (state && state.name === name && op === 1) {
+          state.pass = pass;
+          // Paused, its time is held; running again, it goes on from there.  A new delay, duration or count is taken from the time it has
+          // run (one that had ended and now has time left starts again).  Its timers are set again for the time it has run.
+          if (state.paused !== paused || state.delay !== delay || state.duration !== duration || state.iterations !== iterations) {
+            if (state.paused !== paused) {
+              if (paused) state.held = now() - state.origin;
+              else { state.origin = now() - state.held; state.held = -1; }
+              state.paused = paused;
+            }
+            state.delay = delay;
+            state.duration = duration;
+            state.iterations = iterations;
+            if (state.ended && elapsed(state) < delay + span(state)) { state.ended = false; state.started = false; state.again = true; }
+            arm(element, state);
+          }
+          return;
+        }
+        if (state) stop(element, state);
+        begin(element, name, delay, duration, iterations, paused);
+        return;
+      }
+      // The end of a layout: the animations it did not report are gone (taken first, in a list of their own, then stopped).
+      first = null;
+      last = null;
+      MAP_FOR_EACH(active, function (s, element) {
+        if (s.pass === pass) return;
+        item = { element: element, state: s, next: null };
+        if (last === null) first = item; else last.next = item;
+        last = item;
       });
+      for (item = first; item !== null; item = item.next) stop(item.element, item.state);
+    });
+  })();
+  // CSS transition events (transitionrun, transitionstart, transitionend, transitioncancel): after each layout the page compares, natively, the value of
+  // each property of the elements that have a transition with the one the layout before gave; only a property that changed calls this (op 1), and a layout
+  // ends with a call (op 2) only while transitions run, to drop the ones whose property the layout no longer gives (no value is moved between: the events
+  // are the transition).  The built-ins are the ones taken before any script of the page ran.
+  if (!g.TransitionEvent) {
+    class TransitionEvent extends Event {
+      constructor(type, init) {
+        super(type, init);
+        init = init || {};
+        hidden(this, '_property', init.propertyName === undefined ? '' : String(init.propertyName));
+        hidden(this, '_elapsed', init.elapsedTime === undefined ? 0 : +init.elapsedTime);
+        hidden(this, '_pseudo', init.pseudoElement === undefined ? '' : String(init.pseudoElement));
+      }
+      get propertyName() { return this._property; }
+      get elapsedTime() { return this._elapsed; }
+      get pseudoElement() { return this._pseudo; }
+    }
+    tag(TransitionEvent, 'TransitionEvent');
+    def(g, 'TransitionEvent', TransitionEvent);
+  }
+  (function () {
+    var SAFE_TRANSITION_EVENT = g.TransitionEvent;
+    var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);
+    var MAP_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
+    // The transitions that run: the element, to the properties (by number) of it, to the state of the transition.
+    var running = new SAFE_MAP(), runningCount = 0;
+    function fire(element, type, property, seconds) {
+      EVENT_TARGET_DISPATCH(element, new SAFE_TRANSITION_EVENT(type, { __proto__: null, bubbles: true, propertyName: property, elapsedTime: seconds }));
+    }
+    function setLive() { native.setTransitionLive(runningCount > 0); }
+    // Takes a transition out of the ones that run.
+    function remove(element, number) {
+      var properties = MAP_GET(running, element);
+      if (!properties) return;
+      MAP_DELETE(properties, number);
+      runningCount--;
+      if (MAP_SIZE(properties) === 0) MAP_DELETE(running, element);
+      if (runningCount === 0) setLive();
+    }
+    // Stops a transition that runs: its timers go, and it is cancelled.
+    function stop(element, number, state) {
+      CLEAR_TIMEOUT(state.run);
+      CLEAR_TIMEOUT(state.start);
+      CLEAR_TIMEOUT(state.end);
+      state.run = state.start = state.end = 0;
+      remove(element, number);
+      SET_TIMEOUT(function () { fire(element, 'transitioncancel', state.name, 0); }, 0);
+    }
+    function begin(element, name, number, delay, duration) {
+      var properties = MAP_GET(running, element), state = { name: name, run: 0, start: 0, end: 0 };
+      if (!properties) { properties = new SAFE_MAP(); MAP_SET(running, element, properties); }
+      MAP_SET(properties, number, state);
+      runningCount++;
+      if (runningCount === 1) setLive();
+      state.run = SET_TIMEOUT(function () { fire(element, 'transitionrun', name, 0); }, 0);
+      state.start = SET_TIMEOUT(function () { fire(element, 'transitionstart', name, 0); }, delay > 0 ? delay : 0);
+      state.end = SET_TIMEOUT(function () {
+        remove(element, number);
+        fire(element, 'transitionend', name, duration / 1000);
+      }, delay + duration > 0 ? delay + duration : 0);
+    }
+    native.setTransitionHook(function (op, element, name, number, delay, duration) {
+      var properties, state, first, last, item;
+      if (op === 1) {
+        properties = MAP_GET(running, element);
+        state = properties ? MAP_GET(properties, number) : undefined;
+        if (state) stop(element, number, state);
+        begin(element, name, number, delay, duration);
+        return;
+      }
+      // The end of a layout: the transitions whose property the layout did not give are gone (taken first, in a list of their own, then stopped).
+      first = null;
+      last = null;
+      MAP_FOR_EACH(running, function (properties, element) {
+        MAP_FOR_EACH(properties, function (state, number) {
+          if (native.transitionSeen(element, number)) return;
+          item = { element: element, number: number, state: state, next: null };
+          if (last === null) first = item; else last.next = item;
+          last = item;
+        });
+      });
+      for (item = first; item !== null; item = item.next) stop(item.element, item.number, item.state);
     });
   })();
     // What a window shows another that may not reach it (an opaque origin, another origin): postMessage, closed and the window's own names, and nothing else.
@@ -1238,13 +1586,59 @@
     function viewIndex(w, k) { return typeof k === 'string' && String(+k >>> 0) === k && +k < native.windowFrame(w); }
     function viewShown(w, k) {
       return viewIndex(w, k) || k === 'postMessage' || k === 'closed' || k === 'window' || k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'length' ||
-        k === 'focus' || k === 'blur' || k === 'close';
+        k === 'focus' || k === 'blur' || k === 'close' || k === 'location';
     }
     function viewBlocked() { return new SAFE_DOM_EXCEPTION('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }
     function viewNoop() {}
-    // The value of a shown name of the window w; self is the view or proxy of w, and post its postMessage.
-    function viewGet(w, k, self, post) {
+    // Location's navigation of the window w, as the window whose script asked (what names the setter or the method for the error).
+    function viewNavigate(w, url, replacing, what) {
+      var place = `${url}`, refusal = native.windowNavigate(w, place, replacing);
+      if (refusal < 0) throw new SAFE_DOM_EXCEPTION(what + ": '" + place + "' is not a valid URL.", 'SyntaxError');
+      if (refusal > 0) {
+        if (NAVIGATION_REFUSALS[refusal] !== null)
+          console.error('Unsafe attempt to initiate navigation for a frame of another origin from a sandboxed frame. ' + NAVIGATION_REFUSALS[refusal]);
+        throw new SAFE_DOM_EXCEPTION(what + ": The current window does not have permission to navigate the target frame to '" + place + "'.", 'SecurityError');
+      }
+    }
+    // The Location of the window w as a window that may not reach it sees it (HTML's cross-origin properties): its href can only be set
+    // and its replace() called; anything else is refused.
+    function viewLocation(w) {
+      var replace = { replace(url) { viewNavigate(w, url, true, "Failed to execute 'replace' on 'Location'"); } }.replace, loc;
+      loc = new SAFE_PROXY(OBJECT_CREATE(null), {
+        __proto__: null,
+        get: function (t, k) {
+          if (k === 'replace') return replace;
+          if (k === 'then') return undefined;
+          if (k === SYMBOL_TO_STRING_TAG) return 'Location';
+          throw viewBlocked();
+        },
+        set: function (t, k, v) {
+          if (k !== 'href') throw viewBlocked();
+          viewNavigate(w, v, false, "Failed to set the 'href' property on 'Location'");
+          return true;
+        },
+        has: function () { throw viewBlocked(); },
+        ownKeys: function () { return []; },
+        getOwnPropertyDescriptor: function () { throw viewBlocked(); },
+        defineProperty: function () { throw viewBlocked(); },
+        deleteProperty: function () { throw viewBlocked(); },
+        getPrototypeOf: function () { return null; },
+        setPrototypeOf: function () { return false; },
+        preventExtensions: function () { return false; },
+        isExtensible: function () { return true; }
+      });
+      return loc;
+    }
+    // The window's location set: its href set.
+    function viewSet(w, k, v) {
+      if (k !== 'location') throw viewBlocked();
+      viewNavigate(w, v, false, "Failed to set the 'location' property on 'Window'");
+      return true;
+    }
+    // The value of a shown name of the window w; self is the view or proxy of w, post its postMessage, and loc(w) its location.
+    function viewGet(w, k, self, post, loc) {
       if (k === 'postMessage') return post;
+      if (k === 'location') return loc(w);
       if (k === 'closed') return native.windowClosed(w);
       if (k === 'window' || k === 'self' || k === 'frames') return self;
       if (k === 'parent' || k === 'top') return native.windowRelative(w, k === 'top' ? 1 : 0);
@@ -1261,7 +1655,7 @@
     // The element keeps its proxy (bind/frame.c), and the proxy keeps the methods it binds to its current window.
     (function () {
       native.setFrameProxyMaker(function (element) {
-        var proxy, last = null, boundWindow = null, bound = null, post;
+        var proxy, last = null, boundWindow = null, bound = null, post, locWindow = null, locView = null;
         // The window of the element's document now; after the frame is removed, the last one it had (a window kept by a script goes on).
         function current() { var w = native.frameGlobal(element); if (w !== null) last = w; return w !== null ? w : last; }
         // Whether the element's window now (w) is out of this window's reach: a frame that is gone shows the same as one of another origin.
@@ -1276,6 +1670,8 @@
           if (!b) { b = function () { return REFLECT_APPLY(v, w, arguments); }; MAP_SET(bound, v, b); }
           return b;
         }
+        // The location of a window it may not reach (the same while the window stays the frame's).
+        function location(w) { if (locWindow !== w) { locWindow = w; locView = viewLocation(w); } return locView; }
         // The postMessage this window gives for a window it may not reach: it posts to whichever window the element shows when it is called.
         post = function postMessage(message, options) {
           var w = current();
@@ -1286,14 +1682,14 @@
           get: function (t, k) {
             var w = current();
             if (w === null) return k === 'closed' ? true : (k === 'postMessage' ? post : ((k === 'parent' || k === 'top') ? null : undefined));
-            if (native.windowOutOfReach(w)) return viewGet(w, k, proxy, post);
+            if (native.windowOutOfReach(w)) return viewGet(w, k, proxy, post, location);
             if (k === 'window' || k === 'self' || k === 'frames') return proxy;
             return method(w, REFLECT_GET(w, k));
           },
           set: function (t, k, v) {
             var w = current();
             if (w === null) return true;
-            if (native.windowOutOfReach(w)) throw viewBlocked();
+            if (native.windowOutOfReach(w)) return viewSet(w, k, v);
             return REFLECT_SET(w, k, v);
           },
           has: function (t, k) { var w = current(); if (w === null) return false; return native.windowOutOfReach(w) ? viewShown(w, k) : REFLECT_HAS(w, k); },
@@ -1320,13 +1716,13 @@
     (function () {
       var views = new SAFE_WEAK_MAP();
       function wrap(w) {
-        var view = WEAK_MAP_GET(views, w), post;
+        var view = WEAK_MAP_GET(views, w), post, loc = null;
         if (view) return view;
         post = function postMessage(message, options) { native.windowPost(w, message, options, arguments.length > 2 ? arguments[2] : undefined); };
         view = new SAFE_PROXY(OBJECT_CREATE(null), {
           __proto__: null,
-          get: function (t, k) { return viewGet(w, k, view, post); },
-          set: function () { throw viewBlocked(); },
+          get: function (t, k) { return viewGet(w, k, view, post, function () { return loc || (loc = viewLocation(w)); }); },
+          set: function (t, k, v) { return viewSet(w, k, v); },
           has: function (t, k) { return viewShown(w, k); },
           ownKeys: function () { return []; },
           getPrototypeOf: function () { return null; },
@@ -1341,14 +1737,7 @@
         return view;
       }
       native.setWindowWrapper(wrap);
-      if (!('origin' in g)) Object.defineProperty(g, 'origin', { get: function () { return native.isOpaque() ? 'null' : String(g.location.origin); }, configurable: true, enumerable: true });
-      if (native.isOpaque()) {
-        // No cookies and no storage for an opaque origin.
-        if (typeof document !== 'undefined') Object.defineProperty(document, 'cookie', { get: function () { return ''; }, set: function () {}, configurable: true });
-        ['localStorage', 'sessionStorage'].forEach(function (name) {
-          Object.defineProperty(g, name, { get: function () { throw new DOMException("Failed to read the '" + name + "' property from 'Window': Storage is disabled inside 'data:' URLs.", 'SecurityError'); }, configurable: true });
-        });
-      }
+      if (!('origin' in g)) Object.defineProperty(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });
     })();
     // A link a script clicks (an a or area element, or SVG's a) navigates; a download link only fires its navigate event.
     native.setHyperlinkFollower(function (link, user) {
@@ -1361,13 +1750,14 @@
       target = native.elementTarget(link, null);
       u = resolveURL(href);
       if (u === null) return;
-      download = !svg && link.hasAttribute('download') ? link.getAttribute('download') : null;
+      download = !svg && link.hasAttribute('download') && !/^javascript:/i.test(u) ? link.getAttribute('download') : null;
       if (download !== null) {
         fireNavigate({ type: 'push', url: u, navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });
         return;
       }
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
-        navigateTarget(target, u, link, undefined, user === true);
+        navigateTarget(target, u, link, undefined, user === true,
+            { rel: OPEN_GET_ATTRIBUTE(link, 'rel'), policy: svg ? null : OPEN_GET_ATTRIBUTE(link, 'referrerpolicy') });
         return;
       }
       navigateTo(u, { history: 'auto', navState: null, sourceElement: link, user: user === true });
@@ -1380,54 +1770,77 @@
       var i = url.indexOf('#'), hash = i < 0 ? '' : url.slice(i), base = i < 0 ? url : url.slice(0, i);
       return base.replace(/\?.*$/, '') + '?' + query + hash;
     }
-    // The entries of a form submitted with a submitter as a FormData (null without FormData); undefined when the form's entry list is
-    // being built already, which ends the submission.  A submitter the form does not own is left out.
+    // The built-ins and the DOM members a submission reads, taken before any script of the page runs (a page may replace the globals
+    // and the members of the prototypes; a form is submitted as its own state says all the same).
+    var SUBMIT_UNCURRY = Function.prototype.bind.bind(Function.prototype.call);
+    var SUBMIT_GET_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.getAttribute), SUBMIT_HAS_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.hasAttribute);
+    var SUBMIT_IS_CONNECTED = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get);
+    var SUBMIT_LOWER = SUBMIT_UNCURRY(String.prototype.toLowerCase), SUBMIT_STRING = String;
+    var SUBMIT_SET_TIMEOUT = SET_TIMEOUT;
+    var shared = native.shared;
+    // The entries of a form submitted with a submitter (an array of [name, string or File]); null when the form's entry list is
+    // being built already, which ends the submission.
     function formEntries(form, submitter) {
-      if (typeof g.FormData !== 'function') return null;
-      try { return new g.FormData(form, submitter && submitter.form === form ? submitter : null); } catch (e) { if (e instanceof DOMException && e.name === 'InvalidStateError') return undefined; throw e; }
+      if (typeof shared.entryList !== 'function') return [];
+      return shared.entryList(form, submitter, native.formCharset(form));
+    }
+    // The entries as the query of a GET.
+    function entriesQuery(form, list) {
+      var pairs = [], i, e;
+      for (i = 0; i < list.length; i++) { e = list[i]; pairs[i] = [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; }
+      return native.formQuery(form, pairs);
     }
     function submitForm(form, submitter, user) {
       function attr(name, own) {
-        return submitter && submitter.hasAttribute(name) ? submitter.getAttribute(name) : form.getAttribute(own);
+        return submitter && SUBMIT_HAS_ATTRIBUTE(submitter, name) ? SUBMIT_GET_ATTRIBUTE(submitter, name) : SUBMIT_GET_ATTRIBUTE(form, own);
       }
-      var action = attr('formaction', 'action'), method = String(attr('formmethod', 'method') || 'get').toLowerCase();
-      var target = native.elementTarget(form, submitter), u, data, query, source, handling;
-      if (!form.isConnected || method === 'dialog') return;
+      var action, method, target, u, data, list, source, handling, post = null, enctype, text, i, e;
+      if (native.entryListBusy(form)) return;
+      action = attr('formaction', 'action');
+      method = SUBMIT_LOWER(SUBMIT_STRING(attr('formmethod', 'method') || 'get'));
+      target = native.elementTarget(form, submitter);
+      if (!SUBMIT_IS_CONNECTED(form) || method === 'dialog') return;
       u = resolveURL(action === null || action === '' ? docURL() : action);
       if (u === null) return;
       if (native.sandboxFlags() & SANDBOX_FORMS) {
         console.error("Blocked form submission to '" + u + "' because the form's frame is sandboxed and the 'allow-forms' permission is not set.");
         return;
       }
+      list = formEntries(form, submitter);
+      if (list === null) return;
+      data = null;
+      if (method === 'post') data = shared.formData(list);
+      // A javascript: action runs as it is: the entries are not a query on a script.
+      else if (!/^javascript:/i.test(u)) u = withQuery(u, entriesQuery(form, list));
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
-        // Another window's navigation: a GET goes there with the entries as the query.
-        data = formEntries(form, submitter);
-        if (data === undefined) return;
-        if (method !== 'post') {
-          query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
-          u = withQuery(u, query);
-          data = null;
+        // Another window's navigation: a GET goes there with the entries as the query, and a POST with its body in the enctype asked.
+        if (method === 'post') {
+          enctype = SUBMIT_LOWER(SUBMIT_STRING(attr('formenctype', 'enctype') || ''));
+          if (enctype === 'multipart/form-data') {
+            post = shared.multipartBody(list);
+          } else if (enctype === 'text/plain') {
+            text = '';
+            for (i = 0; i < list.length; i++) { e = list[i]; text += e[0] + '=' + (typeof e[1] === 'string' ? e[1] : e[1].name) + '\r\n'; }
+            post = { body: text, type: 'text/plain' };
+          } else {
+            post = { body: entriesQuery(form, list), type: 'application/x-www-form-urlencoded' };
+          }
         }
-        setTimeout(function () { navigateTarget(target, u, submitter || form, data, user === true); }, 0);
+        SUBMIT_SET_TIMEOUT(function () {
+          navigateTarget(target, u, submitter || form, data, user === true,
+              { rel: SUBMIT_GET_ATTRIBUTE(form, 'rel'), policy: null, post: post });
+        }, 0);
         return;
       }
-      data = formEntries(form, submitter);
-      if (data === undefined) return;
       source = submitter || form;
       handling = native.loadEnded() ? 'auto' : 'replace';
-      if (method !== 'post') {
-        query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
-        u = withQuery(u, query);
-        data = null;
-      }
-      setTimeout(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data }); }, 0);
+      SUBMIT_SET_TIMEOUT(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data }); }, 0);
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
     native.setFormSubmitter(function (form, submitter, user) { submitForm(form, submitter, user); });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
       def(g.HTMLFormElement.prototype, 'submit', function submit() { submitForm(this, null); });
       def(g.HTMLFormElement.prototype, 'requestSubmit', function requestSubmit(submitter) {
-        var event;
         if (submitter !== undefined && submitter !== null) {
           if (!/^(submit|image)$/.test(submitter.type) || !/^(button|input)$/.test(submitter.localName))
             throw new TypeError("Failed to execute 'requestSubmit' on 'HTMLFormElement': The specified element is not a submit button.");
@@ -1436,21 +1849,18 @@
         } else {
           submitter = null;
         }
-        event = new (SAFE_SUBMIT_EVENT || SAFE_EVENT)('submit', { bubbles: true, cancelable: true, submitter: submitter });
-        if (fire(this, event, 'submit')) submitForm(this, submitter);
+        native.requestSubmit(this, submitter);
       });
     }
 
-    // window.stop() aborts the navigation under way (loading the document is not stopped).
-    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); });
+    // window.stop() aborts the navigation under way, then the loading of the document (its parser).
+    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); native.stopLoading(); });
 
     // A frame's earlier document leaves its entries on the frame element for the one that replaces it.
     (function () {
-      var frame = null, h;
-      frame = native.frameElement();
+      var frame = native.frameElement();
       if (!frame) return;
-      h = frame.__zedNav;
-      if (h) { delete frame.__zedNav; handover = h; }
+      session = native.historyTake();
     })();
     var navigation = new Navigation(KEY);
     // A frame whose document was loaded from a resource says so, so that its element can ask it before another source is set.
@@ -1459,23 +1869,23 @@
       if (frame && !initialBlank()) Object.defineProperty(frame, '__zedLoaded', { value: true, writable: true, configurable: true, enumerable: false });
     })();
     (function () {
-      var frame = native.frameElement(), kept, type, same = false;
+      var frame = native.frameElement(), kept, type;
       if (!frame) return;
-      kept = frame.__zedNavListeners;
-            if (!kept) return;
-      delete frame.__zedNavListeners;
-      try { same = new URL(frame.ownerDocument.URL).origin === new URL(g.document.URL).origin; } catch (e) { same = false; }
-      if (!same) return;
+      kept = native.takeListeners();
+      if (!kept) return;
       kept.added.forEach(function (a) { navigation.addEventListener(a.type, a.callback, a.options); });
       for (type in kept.handlers) {
         if (Object.prototype.hasOwnProperty.call(kept.handlers, type) && kept.handlers[type] && typeof kept.handlers[type].f === 'function')
           navigation['on' + type] = kept.handlers[type].f;
       }
     })();
-    var activation;
-    if (handover) {
-      activation = adoptHandover();
-    } else {
+    var activation = null;
+    if (session) {
+      try { activation = adoptSession(session); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activation = null; }
+      // The step a frame of another agent left for a push is this document's to record (the frame's own queue to the top ended with it).
+      if (session[4]) jointRecord(session[4][0], session[4][1]);
+    }
+    if (!entries.length) {
       entries.push(makeEntry(null, null, null, null));
       activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
     }

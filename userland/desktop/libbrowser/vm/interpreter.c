@@ -78,6 +78,8 @@
  * returning.  outer is the run of the same realm that was running when this
  * one began (NULL for the first), the one a native function called from
  * C entered this one from; the realm's running is the innermost.
+ * heap_outer is the run of any realm of the heap that was running when this
+ * one began, and the heap's running the innermost of those.
  */
 struct interpreter {
 	struct vm_realm *realm;
@@ -89,9 +91,12 @@ struct interpreter {
 	struct vm_generator *generator;
 	int suspended;
 	struct interpreter *outer;
+	struct interpreter *heap_outer;
 };
 
-static int interpreter_push(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, uint32_t *base);
+static int interpreter_push(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target, uint32_t *base);
+static int interpreter_materialize(struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, vm_value new_target);
+static void interpreter_materialize_trace(struct vm_heap *heap, void *context);
 static int interpreter_arguments(struct vm_realm *realm, struct vm_function *function, const vm_value *args, unsigned count, vm_value *arguments);
 static int interpreter_enter(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint64_t result_slot, vm_value new_target, struct interpreter *run);
 static int interpreter_suspend(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
@@ -141,7 +146,7 @@ struct interpreter_arguments_map {
 #define ARGUMENTS_UNMAPPED	0xffffffffU
 
 static const struct vm_cell_type interpreter_arguments_map_type = {
-	"arguments map", interpreter_arguments_map_trace, NULL
+	"arguments map", interpreter_arguments_map_trace, NULL, 0
 };
 
 static const struct vm_native_operations interpreter_arguments_operations = {
@@ -161,7 +166,7 @@ static vm_value interpreter_bits(double number);
 
 /* The cell type of a captured call stack: it keeps its frames' names and source metadata and its text. */
 const struct vm_cell_type vm_stack_trace_type = {
-	"stack trace", interpreter_stack_trace_trace, NULL
+	"stack trace", interpreter_stack_trace_trace, NULL, 0
 };
 
 /*
@@ -342,6 +347,7 @@ vm_interpret_resume(
 	wb_stats_js_enter();
 	status = interpreter_run(&run);
 	wb_stats_js_leave();
+	vm_global_ic_flush(realm->heap);
 	realm->heap->script_depth--;
 	realm->depth--;
 	*result = run.result;
@@ -374,6 +380,90 @@ vm_running_source(
 
 	/* Succeeded: what the function was made in. */
 	return function->source;
+}
+
+/*
+ * Finds the innermost frame of a page's script on the stack of any realm of the heap: the first one, from the innermost
+ * run out, whose code is not the browser's own (VM_CODE_BROWSER).  For the incumbent realm (for_realm), a frame of code
+ * that is no script's (VM_SOURCE_NO_SCRIPT) is gone past as well; for the source, it is the one found.  Returns its
+ * function and the realm of its run, or NULL when no such frame is on the stack since the callback that is running began.
+ */
+static struct vm_function *
+interpreter_incumbent_frame(
+	const struct vm_heap *heap,
+	int for_realm,
+	struct vm_realm **frame_realm)
+{
+	const struct vm_script_source *script;
+	const struct interpreter *run;
+	struct vm_function *function;
+	uint32_t base;
+	uint32_t caller;
+
+	/* The runs from the innermost out, each from its running frame to its entry frame. */
+	for (run = heap->running; run != NULL && run != heap->incumbent_floor; run = run->heap_outer) {
+		base = run->base;
+		for (;;) {
+			function = interpreter_function(run->realm, base);
+			if (function->code == NULL || (function->code->flags & VM_CODE_BROWSER) == 0U) {
+				script = for_realm ? vm_script_source_of(function->source) : NULL;
+				if (script == NULL || (script->flags & VM_SOURCE_NO_SCRIPT) == 0U) {
+					*frame_realm = run->realm;
+					return function;
+				}
+			}
+			caller = (uint32_t)run->realm->stack[base + FRAME_CALLER];
+			if (caller == 0U)
+				break;
+			base = caller - 1U;
+		}
+	}
+
+	/* No page's script runs since the callback began. */
+	*frame_realm = NULL;
+	return NULL;
+}
+
+/*
+ * Tells the incumbent realm (HTML's incumbent settings object): the realm of the innermost frame of a page's script
+ * (code that is not the browser's own, nor eval's code that is no script's) on the stack of any realm of the heap, else
+ * the realm of the script that queued the callback that is running, else NULL.
+ */
+struct vm_realm *
+vm_incumbent_realm(
+	const struct vm_heap *heap)
+{
+	struct vm_function *function;
+	struct vm_realm *frame_realm;
+
+	/* The page's frame, if any. */
+	function = interpreter_incumbent_frame(heap, 1, &frame_realm);
+	if (function != NULL)
+		return function->realm != NULL ? function->realm : frame_realm;
+
+	/* No page's script runs since the callback began. */
+	return heap->incumbent;
+}
+
+/*
+ * Tells the source metadata (an opaque value, as function->source is) of the innermost frame of a page's script on the
+ * stack of any realm of the heap; a frame of code that is no script's is not gone past, so what it imports has no trust.
+ * It is undefined when that frame has none, and when no page's script runs: what imports from there has no trust.
+ */
+vm_value
+vm_incumbent_source(
+	const struct vm_heap *heap)
+{
+	struct vm_function *function;
+	struct vm_realm *frame_realm;
+
+	/* The page's frame, if any. */
+	function = interpreter_incumbent_frame(heap, 0, &frame_realm);
+	if (function != NULL)
+		return function->source;
+
+	/* No page's script runs since the callback began. */
+	return VM_VALUE_UNDEFINED;
 }
 
 /*
@@ -414,7 +504,7 @@ vm_stack_capture(
 	if (name_key == VM_VALUE_EMPTY)
 		return ENOMEM;
 	key_root = vm_value_as_cell(name_key);
-	status = vm_heap_add_root(realm->heap, &key_root);
+	status = vm_heap_add_root_fast(realm->heap, &key_root);
 	if (status != 0)
 		return status;
 
@@ -425,14 +515,14 @@ vm_stack_capture(
 	/* The cell for them. */
 	made = vm_heap_alloc(realm->heap, &vm_stack_trace_type, sizeof(*made) + (size_t)count * sizeof(made->frames[0]));
 	if (made == NULL) {
-		vm_heap_remove_root(realm->heap, &key_root);
+		vm_heap_remove_root_fast(realm->heap, &key_root);
 		return ENOMEM;
 	}
 
 	/* The second walk fills it, in the same order (it allocates nothing, and writes no more than the cell has room for). */
 	made->count = count;
 	interpreter_walk(realm, name_key, skip, count, made, &count);
-	vm_heap_remove_root(realm->heap, &key_root);
+	vm_heap_remove_root_fast(realm->heap, &key_root);
 
 	/* Succeeded: the trace. */
 	*trace = made;
@@ -484,7 +574,7 @@ interpreter_enter(
 
 	/* The entry frame: no caller. */
 	run->entry = realm->stack_top;
-	status = interpreter_push(realm, function, this_value, args, count, 0, 0, result_slot, &run->base);
+	status = interpreter_push(realm, function, this_value, args, count, 0, 0, result_slot, new_target, &run->base);
 	if (status != 0)
 		return status;
 	realm->stack[run->base + FRAME_NEW_TARGET] = new_target;
@@ -497,6 +587,7 @@ interpreter_enter(
 	wb_stats_js_enter();
 	status = interpreter_run(run);
 	wb_stats_js_leave();
+	vm_global_ic_flush(realm->heap);
 	realm->heap->script_depth--;
 	realm->depth--;
 	if (status != 0) {
@@ -525,6 +616,7 @@ interpreter_push(
 	uint32_t caller,
 	uint32_t return_pc,
 	uint64_t result_slot,
+	vm_value new_target,
 	uint32_t *base)
 {
 	struct vm_code *code;
@@ -538,6 +630,13 @@ interpreter_push(
 	status = vm_termination_poll(realm->heap);
 	if (status != 0)
 		return status;
+
+	/* A stub is compiled by its first call, before the frame's size is known. */
+	if ((function->code->flags & VM_CODE_LAZY) != 0U) {
+		status = interpreter_materialize(function, this_value, args, count, new_target);
+		if (status != 0)
+			return status;
+	}
 
 	/* A frame that does not fit is a stack overflow for the script. */
 	code = function->code;
@@ -585,6 +684,90 @@ interpreter_push(
 	return 0;
 }
 
+/* What a stub's compile keeps alive for the caller: the this, new.target and the arguments, which only the caller holds. */
+struct interpreter_lazy_roots {
+	vm_value this_value;
+	vm_value new_target;
+	const vm_value *args;
+	unsigned count;
+};
+
+/*
+ * Compiles the stub a function's code is, at its first call.  The function
+ * is the realm's own (not the caller's); the compile may collect, and the
+ * arguments are still in the caller's registers or in a native call's
+ * array, since no frame holds them yet, so they are kept alive here.
+ * Returns 0 with the function's code filled in, or what the compile (or
+ * the stack's room) reported, with the stub as it was.
+ */
+static int
+interpreter_materialize(
+	struct vm_function *function,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value new_target)
+{
+	struct interpreter_lazy_roots roots;
+	struct vm_realm *realm;
+	struct vm_cell *root;
+	int status;
+
+	/* A realm without a compiler for stubs cannot have made one. */
+	realm = function->realm;
+	if (realm->lazy_compile == NULL)
+		return EINVAL;
+
+	/* The compile runs wherever the call is: native work must not be nearly out of its room (the parser and the compiler use the half that is left). */
+	status = vm_stack_check(realm);
+	if (status != 0)
+		return status;
+
+	/* The function, the this and the arguments live through the compile. */
+	root = &function->object.cell;
+	roots.this_value = this_value;
+	roots.new_target = new_target;
+	roots.args = args;
+	roots.count = count;
+	status = vm_heap_add_root_fast(realm->heap, &root);
+	if (status != 0)
+		return status;
+	status = vm_heap_add_tracer_fast(realm->heap, interpreter_materialize_trace, &roots);
+	if (status != 0) {
+		vm_heap_remove_root_fast(realm->heap, &root);
+		return status;
+	}
+
+	/* The compile, then what was kept is let go in the reverse order. */
+	status = realm->lazy_compile(realm, function->code);
+	vm_heap_remove_tracer_fast(realm->heap, interpreter_materialize_trace, &roots);
+	vm_heap_remove_root_fast(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* A compile that reports success has filled the stub in: its frame is sized from the code. */
+	if ((function->code->flags & VM_CODE_LAZY) != 0U)
+		return EINVAL;
+	return 0;
+}
+
+/* Marks the this, new.target and the arguments of a call whose stub is being compiled. */
+static void
+interpreter_materialize_trace(
+	struct vm_heap *heap,
+	void *context)
+{
+	const struct interpreter_lazy_roots *roots;
+	unsigned index;
+
+	/* The this, then each argument. */
+	roots = context;
+	vm_heap_mark_value(heap, roots->this_value);
+	vm_heap_mark_value(heap, roots->new_target);
+	for (index = 0; index < roots->count; index++)
+		vm_heap_mark_value(heap, roots->args[index]);
+}
+
 /*
  * Makes the arguments object of a call: an object from Object.prototype
  * with the arguments as its elements, its length, and (for sloppy code)
@@ -615,7 +798,7 @@ interpreter_arguments(
 	roots[2] = NULL;
 	registered = 0;
 	while (registered < 3U) {
-		error = vm_heap_add_root(realm->heap, &roots[registered]);
+		error = vm_heap_add_root_fast(realm->heap, &roots[registered]);
 		if (error != 0)
 			goto cleanup;
 		registered++;
@@ -698,7 +881,7 @@ cleanup:
 	/* The frame takes ownership of a successfully built arguments object. */
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Reports any failed allocation or property definition. */
@@ -719,6 +902,8 @@ interpreter_run(
 	/* This is the realm's innermost run until it ends; the one it was entered from is outside it. */
 	run->outer = run->realm->running;
 	run->realm->running = run;
+	run->heap_outer = run->realm->heap->running;
+	run->realm->heap->running = run;
 
 	/* One instruction after another. */
 	for (;;) {
@@ -748,6 +933,7 @@ interpreter_run(
 
 	/* The run is over: the run it was entered from is the innermost again. */
 	run->realm->running = run->outer;
+	run->realm->heap->running = run->heap_outer;
 	return status;
 }
 
@@ -959,6 +1145,7 @@ interpreter_step_js(
 	case VM_OP_SET_FUNCTION_NAME:
 	case VM_OP_LOAD_HOME:
 	case VM_OP_LOAD_SCRIPT_BASE:
+	case VM_OP_LOAD_IMPORT_LOADER:
 	case VM_OP_GET_SUPER:
 	case VM_OP_LOAD_SUPER_BASE:
 	case VM_OP_PUT_SUPER:
@@ -1488,10 +1675,10 @@ interpreter_scope(
 	switch (words[0]) {
 	case VM_OP_GET_GLOBAL:
 	case VM_OP_GET_GLOBAL_TYPEOF:
-		status = vm_get_global(realm, run->code->constants[words[2]], words[0] == VM_OP_GET_GLOBAL_TYPEOF, &value);
+		status = vm_get_global_cached(realm, run->code, (uint32_t)(words - run->code->words), run->code->constants[words[2]], words[0] == VM_OP_GET_GLOBAL_TYPEOF, &value);
 		break;
 	case VM_OP_PUT_GLOBAL:
-		status = vm_put_global(realm, run->code->constants[words[1]], registers[words[2]], strict);
+		status = vm_put_global_cached(realm, run->code, (uint32_t)(words - run->code->words), run->code->constants[words[1]], registers[words[2]], strict);
 		return status;
 	case VM_OP_DEFINE_GLOBAL_VAR:
 		status = vm_define_global_var(realm, run->code->constants[words[1]]);
@@ -1892,6 +2079,7 @@ interpreter_call(
 		    run->base + 1U,
 		    next,
 		    words[1],
+		    VM_VALUE_UNDEFINED,
 		    &base);
 		if (status != 0)
 			return status;
@@ -1998,6 +2186,7 @@ interpreter_construct(
 		    run->base + 1U,
 		    next,
 		    words[1] | FRAME_CONSTRUCT,
+		    registers[words[3]],
 		    &base);
 		if (status != 0)
 			return status;
@@ -2460,6 +2649,11 @@ interpreter_class(
 			value = vm_value_cell(script->base);
 		status = 0;
 		break;
+	case VM_OP_LOAD_IMPORT_LOADER:
+		/* The realm's loader of import(): kept in the realm, where no script can reach or replace it. */
+		value = realm->import_loader;
+		status = 0;
+		break;
 	case VM_OP_GET_SUPER:
 		status = vm_get_super(realm, registers[words[2]], &registers[words[3]], registers[words[4]], &value);
 		break;
@@ -2610,7 +2804,7 @@ interpreter_super_construct_array(
 	registered = 0;
 	status = 0;
 	for (index = 0; index < count; index++) {
-		status = vm_heap_add_root(run->realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(run->realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -2633,7 +2827,7 @@ cleanup:
 	/* Stops retaining copied cells after the super call returns. */
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(run->realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(run->realm->heap, &roots[registered]);
 	}
 
 	/* Native storage is no longer needed after the protected call. */
@@ -2666,7 +2860,7 @@ interpreter_args_rest(
 	if (status != 0)
 		return status;
 	iterator_root = vm_value_as_cell(iterator);
-	status = vm_heap_add_root(realm->heap, &iterator_root);
+	status = vm_heap_add_root_fast(realm->heap, &iterator_root);
 	if (status != 0)
 		return status;
 	for (index = 0; index < first; index++) {
@@ -2680,7 +2874,7 @@ interpreter_args_rest(
 
 cleanup:
 	/* The iterator is no longer needed after exhaustion or failure. */
-	vm_heap_remove_root(realm->heap, &iterator_root);
+	vm_heap_remove_root_fast(realm->heap, &iterator_root);
 	if (status != 0)
 		return status;
 

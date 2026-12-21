@@ -24,6 +24,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/vector.c \
 	$(LIBBROWSER_DIR)/base/utf.c \
 	$(LIBBROWSER_DIR)/base/hash.c \
+	$(LIBBROWSER_DIR)/base/digest.c \
 	$(LIBBROWSER_DIR)/base/file.c \
 	$(LIBBROWSER_DIR)/base/unicode.c \
 	$(LIBBROWSER_DIR)/base/unicode-case-table.c \
@@ -36,6 +37,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/function.c \
 	$(LIBBROWSER_DIR)/vm/realm.c \
 	$(LIBBROWSER_DIR)/vm/code.c \
+	$(LIBBROWSER_DIR)/vm/template.c \
 	$(LIBBROWSER_DIR)/vm/number.c \
 	$(LIBBROWSER_DIR)/vm/bigint.c \
 	$(LIBBROWSER_DIR)/vm/operation.c \
@@ -124,13 +126,17 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/gradient.c \
 	$(LIBBROWSER_DIR)/css/cascade.c \
 	$(LIBBROWSER_DIR)/css/intern.c \
+	$(LIBBROWSER_DIR)/css/transform.c \
+	$(LIBBROWSER_DIR)/css/motion.c \
 	$(LIBBROWSER_DIR)/css/index.c \
 	$(LIBBROWSER_DIR)/css/media.c \
 	$(LIBBROWSER_DIR)/css/ua.c \
 	$(LIBBROWSER_DIR)/bind/window.c \
 	$(LIBBROWSER_DIR)/bind/frame.c \
 	$(LIBBROWSER_DIR)/bind/frame-resource.c \
+	$(LIBBROWSER_DIR)/bind/csp.c \
 	$(LIBBROWSER_DIR)/bind/remote.c \
+	$(LIBBROWSER_DIR)/bind/session.c \
 	$(LIBBROWSER_DIR)/bind/svg-text.c \
 	$(LIBBROWSER_DIR)/bind/svg-length.c \
 	$(LIBBROWSER_DIR)/bind/style-context.c \
@@ -304,6 +310,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/paint/scene.c \
 	$(LIBBROWSER_DIR)/paint/gradient.c \
 	$(LIBBROWSER_DIR)/paint/software.c \
+	$(LIBBROWSER_DIR)/paint/layer-key.c \
+	$(LIBBROWSER_DIR)/paint/layer.c \
 	$(LIBBROWSER_DIR)/paint/vulkan.c
 
 LIBBROWSER_SOURCES := $(LIBBROWSER_SCRIPT_SOURCES) $(LIBBROWSER_ENGINE_SOURCES)

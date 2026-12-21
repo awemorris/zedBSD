@@ -42,7 +42,10 @@
  * The cells start at first_offset.  A cell is in use when its allocated
  * bit is set; the marked bits are only meaningful during a collection.
  * Free cells are chained through their first word in the heap's free list
- * for the block's size class.
+ * for the block's size class and kind: eager is 1 for the cells of types
+ * whose finalize runs at the collection and 0 for the cells that may be
+ * finalized later (VM_CELL_LAZY_SWEEP, or no finalize), and a block holds
+ * cells of one kind.
  */
 struct vm_block {
 	struct vm_block *next;
@@ -51,7 +54,7 @@ struct vm_block {
 	uint32_t first_offset;
 	uint32_t used;
 	uint32_t size_class;
-	uint32_t reserved;
+	uint32_t eager;
 	uint8_t allocated[VM_BLOCK_CELLS_MAX / 8U];
 	uint8_t marked[VM_BLOCK_CELLS_MAX / 8U];
 };
@@ -112,10 +115,13 @@ struct vm_atom_table {
 /*
  * A garbage-collected heap.
  */
+/* How many compiled sources a heap keeps. */
+#define VM_KEPT_CODE_MAX	16U
+
 struct vm_heap {
-	/* The blocks of small cells, and each size class's free cells. */
+	/* The blocks of small cells, and each size class's free cells (lazy kind first, then eager). */
 	struct vm_block *blocks;
-	void *free_lists[VM_SIZE_CLASSES];
+	void *free_lists[2][VM_SIZE_CLASSES];
 
 	/* The set of block addresses (open addressing, NULL is empty) for looking up stack words. */
 	struct vm_block **block_set;
@@ -140,6 +146,10 @@ struct vm_heap {
 
 	/* The bottom of the C stack the collector scans up to. */
 	const void *stack_base;
+
+	/* The compiled code of the embedder's own sources, kept to run again in other realms of this heap (keyed by the source's address). */
+	const void *kept_keys[VM_KEPT_CODE_MAX];
+	struct vm_code *kept_codes[VM_KEPT_CODE_MAX];
 
 	/* The roots: slots holding a cell, and tracers of subsystems. */
 	struct wb_vector roots;
@@ -174,6 +184,10 @@ struct vm_heap {
 	/* How deep the heap is lent to another thread (vm_heap_lend): no collection while it is. */
 	unsigned lent;
 
+	/* What lets go of cells the embedder keeps when the limit is reached (vm_heap_set_pressure), and its context. */
+	vm_pressure pressure;
+	void *pressure_context;
+
 	/* The counts for vm_heap_stats. */
 	size_t collections;
 	size_t freed_cells;
@@ -183,6 +197,9 @@ struct vm_heap {
 
 	/* The heap's atoms. */
 	struct vm_atom_table atoms;
+
+	/* The atoms of the keys asked for most often (VM_COMMON_KEY_*), made with the heap and as lasting as its atoms. */
+	struct vm_string *common_keys[VM_COMMON_KEY_COUNT];
 
 	/* The atoms of the one-unit strings below VM_CHAR_ATOMS, made when first asked for (the atom table keeps them alive). */
 	struct vm_string *char_atoms[VM_CHAR_ATOMS];
@@ -209,7 +226,28 @@ struct vm_heap {
 
 	/* How many runs of script (any realm's) are on the heap's thread's stack: HTML's JavaScript execution context stack is empty at 0. */
 	unsigned script_depth;
+
+	/*
+	 * The innermost run of the interpreter of any realm of the heap (NULL when none), and while a callback runs that
+	 * a script queued, the realm of that script (HTML's backup incumbent) with the run that was innermost when the
+	 * callback began: the runs from there out are not looked at for the incumbent (vm_incumbent_realm).
+	 */
+	struct interpreter *running;
+	struct vm_realm *incumbent;
+	struct interpreter *incumbent_floor;
+
+	/* How the global variable caches fared since they were last added to the process's counters: hits, misses looked at, misses given up on. */
+	uint64_t ic_global_counts[3];
 };
+
+/* The property key of a common name (VM_COMMON_KEY_*): no table probe and no allocation. */
+static PORTABLE_ALWAYS_INLINE vm_value
+vm_common_key(
+	const struct vm_heap *heap,
+	unsigned which)
+{
+	return vm_value_cell(heap->common_keys[which]);
+}
 
 /* The states of a generator (or of an async function's run). */
 #define VM_GENERATOR_START		0U
@@ -310,6 +348,11 @@ struct vm_promise {
  * iterator result of an async-from-sync iterator: on_fulfilled holds the
  * synchronous iterator, done is the result's done, and closes says a
  * rejection closes the iterator first.
+ *
+ * incumbent is the realm of the script that added a job to its promise's
+ * list (NULL for none), the incumbent of the job once it is queued.  It is
+ * marked when the realm is managed; an unmanaged realm is destroyed only
+ * just before its heap (the page's, the tool's), so it never outlives a job.
  */
 struct vm_promise_job {
 	struct vm_cell cell;
@@ -324,6 +367,7 @@ struct vm_promise_job {
 	vm_value resolve;
 	vm_value reject;
 	struct vm_generator *generator;
+	struct vm_realm *incumbent;
 };
 
 /*
@@ -363,12 +407,104 @@ vm_termination_poll(
 	return VM_TERMINATED;
 }
 
+/*
+ * The registration calls of the engine's own files, with the common case
+ * written in place: a root or tracer is added to the end of its list when
+ * the list has room and removed when it is the last one (a native
+ * function drops what it registered in the reverse order).  Any other
+ * case is the heap.c call, which does the same with the same result.
+ */
+static PORTABLE_ALWAYS_INLINE int
+vm_heap_add_root_fast(
+	struct vm_heap *heap,
+	struct vm_cell **slot)
+{
+	struct vm_cell ***slots;
+
+	/* A list with room takes the slot at its end. */
+	if (heap->roots.count < heap->roots.capacity) {
+		slots = heap->roots.items;
+		slots[heap->roots.count] = slot;
+		heap->roots.count++;
+		return 0;
+	}
+
+	/* A full list grows in the general call. */
+	return vm_heap_add_root(heap, slot);
+}
+
+static PORTABLE_ALWAYS_INLINE void
+vm_heap_remove_root_fast(
+	struct vm_heap *heap,
+	struct vm_cell **slot)
+{
+	struct vm_cell ***slots;
+
+	/* The last slot is dropped by shortening the list. */
+	slots = heap->roots.items;
+	if (heap->roots.count > 0 && slots[heap->roots.count - 1U] == slot) {
+		heap->roots.count--;
+		return;
+	}
+
+	/* Another slot is found by the general call. */
+	vm_heap_remove_root(heap, slot);
+}
+
+static PORTABLE_ALWAYS_INLINE int
+vm_heap_add_tracer_fast(
+	struct vm_heap *heap,
+	vm_tracer tracer,
+	void *context)
+{
+	struct vm_tracer_entry *entries;
+
+	/* A list with room takes the tracer at its end. */
+	if (heap->tracers.count < heap->tracers.capacity) {
+		entries = heap->tracers.items;
+		entries[heap->tracers.count].tracer = tracer;
+		entries[heap->tracers.count].context = context;
+		heap->tracers.count++;
+		return 0;
+	}
+
+	/* A full list grows in the general call. */
+	return vm_heap_add_tracer(heap, tracer, context);
+}
+
+static PORTABLE_ALWAYS_INLINE void
+vm_heap_remove_tracer_fast(
+	struct vm_heap *heap,
+	vm_tracer tracer,
+	void *context)
+{
+	struct vm_tracer_entry *entries;
+	size_t last;
+
+	/* The last tracer is dropped by shortening the list. */
+	entries = heap->tracers.items;
+	last = heap->tracers.count;
+	if (last > 0 && entries[last - 1U].tracer == tracer && entries[last - 1U].context == context) {
+		heap->tracers.count--;
+		return;
+	}
+
+	/* Another tracer is found by the general call. */
+	vm_heap_remove_tracer(heap, tracer, context);
+}
+
 /* Counts a script entered on a borrower thread, which never should be (heap.c). */
 void vm_borrower_entry(void);
+
+/* Queues a microtask with an incumbent taken earlier (realm.c). */
+int vm_enqueue_job_from(struct vm_realm *realm, vm_value callback, vm_value argument, struct vm_realm *incumbent);
 
 /* The interpreter's runs of generators (interpreter.c). */
 int vm_interpret_start(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, struct vm_generator *generator, vm_value *result, int *suspended);
 int vm_interpret_resume(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how, vm_value *result, int *suspended);
+
+/* Moves a foreign run's pending exception to the realm that entered it (function.c). */
+void vm_transfer_exception(struct vm_realm *caller, struct vm_realm *callee, int status);
 
 /* Generators (generator.c). */
 extern const struct vm_cell_type vm_generator_type;
@@ -391,6 +527,9 @@ int vm_jobs_add_rejection(struct vm_realm *realm, vm_value promise);
 /* The atom table (atom.c). */
 void vm_atom_table_trace(struct vm_heap *heap);
 void vm_atom_table_release(struct vm_heap *heap);
+
+/* Adds what the global variable caches counted to the process's counters (access.c). */
+void vm_global_ic_flush(struct vm_heap *heap);
 
 /* Strings (string.c). */
 size_t vm_heap_cell_size(size_t size);

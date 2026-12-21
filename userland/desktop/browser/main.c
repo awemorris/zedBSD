@@ -12,8 +12,11 @@
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
  *   browser --run [--width=N] [--height=N] [--screen=WxH] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
+ *   browser --dump=tokens [--module] FILE.js
+ *   browser --dump=ast-positions [--module] [--strict] FILE.js
+ *   browser --dump=ast-functions [--strict] FILE.js
  *   browser --js [--strict] FILE.js
- *   browser --dump=code [--strict] FILE.js
+ *   browser --dump=code|code-full [--strict] FILE.js
  *   browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] FILE
  *   browser --version | --help
  *
@@ -46,7 +49,8 @@
  * page settled in turn; without it the first page is the one used.
  *
  * --threads runs the page on the view's own threads (BROWSER_THREADING_OWN),
- * as the window does, instead of in the program's calls: the settle runs
+ * as the window does, instead of in the program's calls, and fetches as
+ * the window does (as with --async): the settle runs
  * the page on its own clock until it is at rest, a thread of the
  * program's stands in for the window's drawing (it draws each committed
  * frame and tells of its present, when the page's animation frames run),
@@ -54,7 +58,7 @@
  *
  * Since ws074-p057 the engine is libbrowser.so and the program uses it
  * through <browser/browser.h> only: the headless modes through a view, the
- * script modes (--js, --dump=ast, --dump=code) through the library's
+ * script modes (--js, --dump=ast, --dump=code, --dump=code-full) through the library's
  * script tools, and the window through shell/.
  * --ca-file (in any mode that loads a page) trusts the CA certificates of
  * a PEM file besides the system's roots for https (the tests' own CA).
@@ -115,6 +119,10 @@ enum main_mode {
 	MAIN_MODE_DUMP_AST,
 	MAIN_MODE_RUN_JS,
 	MAIN_MODE_DUMP_CODE,
+	MAIN_MODE_DUMP_TOKENS,
+	MAIN_MODE_DUMP_CODE_FULL,
+	MAIN_MODE_DUMP_AST_POSITIONS,
+	MAIN_MODE_DUMP_AST_FUNCTIONS,
 	MAIN_MODE_RENDER,
 	MAIN_MODE_RENDER_GPU,
 	MAIN_MODE_RUN_PAGE
@@ -134,6 +142,7 @@ struct main_options {
 	int threads;
 	int stats;
 	unsigned follow;
+	unsigned frames;
 	unsigned screen_width;
 	unsigned screen_height;
 };
@@ -194,6 +203,10 @@ static const struct main_dump_name main_dumps[] = {
 	{ "paint", MAIN_MODE_DUMP_PAINT },
 	{ "ast", MAIN_MODE_DUMP_AST },
 	{ "code", MAIN_MODE_DUMP_CODE },
+	{ "tokens", MAIN_MODE_DUMP_TOKENS },
+	{ "code-full", MAIN_MODE_DUMP_CODE_FULL },
+	{ "ast-positions", MAIN_MODE_DUMP_AST_POSITIONS },
+	{ "ast-functions", MAIN_MODE_DUMP_AST_FUNCTIONS },
 	{ NULL, MAIN_MODE_WINDOW }
 };
 
@@ -207,6 +220,7 @@ static void main_close(struct main_page *page);
 static void main_stats_start(struct main_page *page);
 static void main_stats_marks(struct main_page *page);
 static void main_stats_final(struct main_page *page);
+static void main_stats_drawn(struct main_page *page);
 static int main_drawer_start(struct main_page *page);
 static void main_drawer_stop(struct main_page *page);
 static void main_drawer_run(void *argument);
@@ -216,7 +230,8 @@ static int main_draw_gpu_frame(struct browser_view *view, const struct browser_g
 static void main_loaded(void *context, struct browser_view *view, enum browser_load_state state, const char *url, int error, const char *reason);
 static void main_console_out(void *context, struct browser_view *view, int level, const char *text, size_t length);
 static void main_console_err(void *context, struct browser_view *view, int level, const char *text, size_t length);
-static int main_draw_gpu(struct browser_view *view, int threads, uint32_t *pixels, unsigned width, unsigned height);
+static int main_draw_gpu(struct browser_view *view, int threads, unsigned frames, uint32_t *pixels, unsigned width, unsigned height);
+static int main_parse_frames(const char *text, unsigned *frames);
 static int main_write_ppm(const char *path, const uint32_t *pixels, unsigned width, unsigned height);
 static int main_parse_size(const char *text, unsigned *size);
 static int main_parse_screen(const char *text, unsigned *width, unsigned *height);
@@ -276,6 +291,18 @@ browser_main(
 		return status;
 	case MAIN_MODE_DUMP_CODE:
 		status = browser_script_tool(BROWSER_SCRIPT_DUMP_CODE, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
+		return status;
+	case MAIN_MODE_DUMP_TOKENS:
+		status = browser_script_tool(BROWSER_SCRIPT_DUMP_TOKENS, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
+		return status;
+	case MAIN_MODE_DUMP_CODE_FULL:
+		status = browser_script_tool(BROWSER_SCRIPT_DUMP_CODE_FULL, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
+		return status;
+	case MAIN_MODE_DUMP_AST_POSITIONS:
+		status = browser_script_tool(BROWSER_SCRIPT_DUMP_AST_POSITIONS, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
+		return status;
+	case MAIN_MODE_DUMP_AST_FUNCTIONS:
+		status = browser_script_tool(BROWSER_SCRIPT_DUMP_AST_FUNCTIONS, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
 		return status;
 	case MAIN_MODE_RUN_PAGE:
 		status = main_run_page(&options);
@@ -389,12 +416,15 @@ main_render(
 
 	/* Draws the page with the GPU renderer (which says why it failed), or with the CPU renderer. */
 	if (options->mode == MAIN_MODE_RENDER_GPU) {
-		error = main_draw_gpu(page.view, options->threads, pixels, width, height);
+		error = main_draw_gpu(page.view, options->threads, options->frames, pixels, width, height);
 	} else {
 		error = browser_view_draw_pixels(page.view, pixels, width, height, (size_t)width * sizeof(uint32_t));
 		if (error != 0)
 			fprintf(stderr, "browser: cannot draw %s: %s\n", options->shell.start, wb_os_error_text(error));
 	}
+
+	/* The counters the drawing moved (with --stats), as a line apart from the one before the drawing. */
+	main_stats_drawn(&page);
 
 	/* The view is no longer needed; a picture that could not be drawn is not written. */
 	main_close(&page);
@@ -492,14 +522,14 @@ main_open(
 
 	/*
 	 * With --threads, a view of its own threads, as the window's: it fetches
-	 * as the window does unless --async (its iframes' threads fetch through
-	 * the loader, which a view that reads every page at once has not), its
-	 * scripts' navigations are let through by the link callback and its
-	 * frames are drawn by the stand-in for the window's drawing.
+	 * as the window does, every http and https page without blocking (as
+	 * with --async; its iframes' threads fetch through the loader, which a
+	 * view that reads every page at once has not), its scripts' navigations
+	 * are let through by the link callback and its frames are drawn by the
+	 * stand-in for the window's drawing.
 	 */
 	if (options->threads) {
-		if (!options->async)
-			view_options.fetch = BROWSER_FETCH_DEFAULT;
+		view_options.fetch = BROWSER_FETCH_BACKGROUND;
 		callbacks.link = main_link;
 		view_options.threading = BROWSER_THREADING_OWN;
 		view_options.frame_wake = main_frame_wake;
@@ -716,6 +746,29 @@ main_stats_final(
 	stats_line_write(stderr, page->stats, "final", (uint64_t)(now - page->stats_start_us), NULL, 0U);
 }
 
+/* Writes the STATS line (drawn) of the counters after the page was drawn in a render mode, which the line before the drawing lacks (with --stats). */
+static void
+main_stats_drawn(
+	struct main_page *page)
+{
+	int64_t now;
+	int error;
+
+	/* Nothing is written without --stats. */
+	if (page->stats == NULL)
+		return;
+
+	/* The counters now. */
+	page->stats->version = BROWSER_STATS_VERSION;
+	error = browser_view_stats(page->view, page->stats);
+	if (error != 0)
+		return;
+
+	/* The line. */
+	now = stats_value(page->stats, "clock.now.us", page->stats_start_us);
+	stats_line_write(stderr, page->stats, "drawn", (uint64_t)(now - page->stats_start_us), NULL, 0U);
+}
+
 /* Starts the stand-in for the window's drawing thread of a view of its own threads; reports 0 or why not. */
 static int
 main_drawer_start(
@@ -865,9 +918,9 @@ main_loaded(
 	const char *reason)
 {
 	struct main_page *page;
+	const char *location;
 
 	UNUSED_PARAMETER(view);
-	UNUSED_PARAMETER(url);
 
 	/* A load that starts is counted (--follow sees whether a navigation was carried out). */
 	page = context;
@@ -878,8 +931,15 @@ main_loaded(
 	if (state != BROWSER_LOAD_FAILED)
 		return;
 
-	/* The line, by the location the command line gave. */
-	fprintf(stderr, "browser: cannot load %s: %s", page->options->shell.start, wb_os_error_text(error));
+	/*
+	 * The line, by the location that failed (a navigation of the page's
+	 * scripts, or the command line's); a failure that names none (a step
+	 * in the history) is said by the command line's.
+	 */
+	location = url;
+	if (location == NULL || location[0] == '\0')
+		location = page->options->shell.start;
+	fprintf(stderr, "browser: cannot load %s: %s", location, wb_os_error_text(error));
 	if (reason[0] != '\0')
 		fprintf(stderr, " (TLS: %s)", reason);
 	fputc('\n', stderr);
@@ -942,6 +1002,7 @@ static int
 main_draw_gpu(
 	struct browser_view *view,
 	int threads,
+	unsigned frames,
 	uint32_t *pixels,
 	unsigned width,
 	unsigned height)
@@ -950,6 +1011,7 @@ main_draw_gpu(
 	struct browser_gpu_failure failure;
 	struct browser_target target;
 	struct browser_gpu gpu;
+	unsigned frame;
 	int error;
 
 	/* The offscreen image and its device; a Vulkan call that failed is named. */
@@ -965,11 +1027,17 @@ main_draw_gpu(
 	/* The view draws into it with its device, and waits for the drawing. */
 	browser_offscreen_target(offscreen, &gpu, &target);
 	browser_view_set_gpu(view, &gpu);
-	if (threads) {
-		error = main_draw_gpu_frame(view, &gpu, &target);
-	} else {
-		error = browser_view_draw(view, &target, VK_NULL_HANDLE, VK_NULL_HANDLE);
+	error = 0;
+	for (frame = 0; error == 0 && frame < frames; frame++) {
+		/* The groups the page turns are turned a further ten degrees in each frame after the first (the page is the same, so what the first drew of them is kept). */
+		browser_view_turn_groups(view, 10.0f * (float)frame);
+		if (threads) {
+			error = main_draw_gpu_frame(view, &gpu, &target);
+		} else {
+			error = browser_view_draw(view, &target, VK_NULL_HANDLE, VK_NULL_HANDLE);
+		}
 	}
+	browser_view_turn_groups(view, 0.0f);
 	if (error == EIO) {
 		browser_view_gpu_failure(view, &failure);
 		fprintf(stderr, "browser: cannot draw on the GPU: %s failed (%d)\n", failure.operation, (int)failure.result);
@@ -1074,6 +1142,7 @@ main_draw_gpu_frame(
 	submit.commandBufferCount = 1;
 	submit.pCommandBuffers = &commands;
 	result = vkQueueSubmit(queue, 1, &submit, fence);
+	browser_view_submitted(view, result == VK_SUCCESS);
 	if (result == VK_SUCCESS)
 		result = vkWaitForFences(gpu->device, 1, &fence, VK_TRUE, UINT64_MAX);
 
@@ -1160,6 +1229,7 @@ main_parse(
 	options->shell.width = MAIN_DEFAULT_WIDTH;
 	options->shell.height = MAIN_DEFAULT_HEIGHT;
 	options->settle_budget = MAIN_SETTLE_BUDGET;
+	options->frames = 1U;
 
 	/* Takes each word in turn. */
 	for (index = 1; index < argc; index++) {
@@ -1271,6 +1341,15 @@ main_parse(
 
 			/* Keeps the number of links to follow. */
 			options->follow = (unsigned)(value[0] - '0');
+			continue;
+		}
+
+		/* How many times --render-gpu draws the page (a test of the pictures of its turned groups). */
+		value = main_value(argv[index], "--render-frames=");
+		if (value != NULL) {
+			error = main_parse_frames(value, &options->frames);
+			if (error != 0)
+				return error;
 			continue;
 		}
 
@@ -1498,6 +1577,32 @@ main_parse_screen(
 	return 0;
 }
 
+
+/* Reads the number of frames --render-frames draws: a whole number from 1 to 360. */
+static int
+main_parse_frames(
+	const char *text,
+	unsigned *frames)
+{
+	unsigned long value;
+	char *end;
+
+	/* Digits only, and not empty. */
+	if (text[0] < '0' || text[0] > '9') {
+		fprintf(stderr, "browser: --render-frames takes 1 to 360\n");
+		return EINVAL;
+	}
+	value = strtoul(text, &end, 10);
+	if (*end != '\0' || value < 1UL || value > 360UL) {
+		fprintf(stderr, "browser: --render-frames takes 1 to 360\n");
+		return EINVAL;
+	}
+
+	/* Keeps the number. */
+	*frames = (unsigned)value;
+	return 0;
+}
+
 /* Finds the value after name= in an argument, or NULL when the argument is another option. */
 static const char *
 main_value(
@@ -1529,10 +1634,13 @@ main_usage(
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
 		"       browser --run [--width=N] [--height=N] [--screen=WxH] FILE\n"
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
-		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
+		"                        [--mono-font=PATH] [--fallback-font=PATH] [--render-frames=1..360] FILE\n"
 		"       browser --dump=ast [--module] [--strict] FILE.js\n"
+		"       browser --dump=tokens [--module] FILE.js\n"
+		"       browser --dump=ast-positions [--module] [--strict] FILE.js\n"
+		"       browser --dump=ast-functions [--strict] FILE.js\n"
 		"       browser --js [--strict] FILE.js\n"
-		"       browser --dump=code [--strict] FILE.js\n"
+		"       browser --dump=code|code-full [--strict] FILE.js\n"
 		"       browser --version | --help\n"
 		"       headless page modes: [--settle-ms=0..60000] (default 5000) [--follow=0..9] (default 0) [--threads] [--stats]\n");
 }

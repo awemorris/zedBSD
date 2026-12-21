@@ -33,8 +33,11 @@
 /* Made by a document's parser (not a fragment's) and, for a script, not given up by it: a style sheet it links blocks the parser's scripts, and insertion does not prepare such a script. */
 #define DOM_NODE_PARSER_CREATED 0x0008U
 
-/* A script moved the node into a template's contents, whose inert document it stays of until it moves out again: a script element runs no more there. */
+/* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
+
+/* The node went into its document's list of kept subtrees once (dom_keep_removed); a mark left after it was let go only keeps more. */
+#define DOM_NODE_KEPT 0x0020U
 
 /*
  * The kinds of node, numbered as the DOM's nodeType numbers them.
@@ -388,6 +391,20 @@ struct dom_past_names {
 };
 
 /*
+ * What the layouts last reported of one property of an element that has a transition: a key of its value, the pass that reported it,
+ * the kind of that value for a transition (bind_computed_smooth's: 0 for auto or a keyword, which none moves), and the pass before
+ * which no transition runs from (0 when none: the pass whose walk made the record, or the pass that changed the value to or from one
+ * that cannot be moved, or to one of another kind).
+ */
+struct dom_transition_record {
+	int32_t property;
+	uint32_t pass;
+	double key;
+	uint32_t born;
+	uint32_t smooth;
+};
+
+/*
  * An element: its name, namespace and tag number, and its attributes (a
  * malloc'd array the element owns; the strings are traced through it).
  * content is a template's contents, a dom_template_content.  created is the
@@ -405,6 +422,10 @@ struct dom_element {
 	uint16_t ns;
 	uint16_t tag;
 	uint32_t created;
+	/* The pass of the transition events of the last layout that had a box for the element (0 for none). */
+	uint32_t transition_box_pass;
+	/* Whether the element went out of the document since a layout last named its animation (named again, the animation starts anew). */
+	uint8_t animation_left;
 	struct dom_attribute *attributes;
 	size_t attribute_count;
 	size_t attribute_capacity;
@@ -447,6 +468,8 @@ struct dom_element {
 	int toggle_pending;
 	/* Native submission events suppress same-form reentrancy until dispatch completes. */
 	int firing_submission_events;
+	/* A form whose entry list is being constructed submits nothing and builds no other list until it ends. */
+	int constructing_entry_list;
 	/* An image's load is watched for its load or error event once its source is first seen. */
 	int image_watched;
 	/* A connected iframe retains its child realm until synchronous removal. */
@@ -456,6 +479,21 @@ struct dom_element {
 	/* The source attribute as the last scan saw it, and where a script in the child navigated it (until the attribute changes). */
 	struct vm_string *child_attribute;
 	struct vm_string *child_navigation;
+	/* The origin of the window that navigated it there (the embedder's struct bind_origin, allocated; NULL: its document's window). */
+	void *child_initiator;
+	/* The URL of the document that navigated it there, and the referrer policy it gave (a NET_REFERRER_*; 0: none); NULL: no referrer. */
+	char *child_referrer;
+	int child_referrer_policy;
+	/*
+	 * The session history of the frame: its entries (each with the origin of the document that made it) and the
+	 * navigation its document left for, kept by the embedder; NULL for none.  A document sees only the entries of
+	 * its own origin.
+	 */
+	void *frame_session;
+	void (*frame_session_free)(void *session);
+	/* The Navigation listeners a frame's initial about:blank document kept for the document that replaces it, and its origin. */
+	struct vm_cell *frame_listeners;
+	struct vm_string *frame_listeners_origin;
 	uint64_t child_epoch;
 	/* The epoch that installed a real child; an older context is not current fallback content. */
 	uint64_t child_loaded_epoch;
@@ -471,12 +509,20 @@ struct dom_element {
 	 */
 	void *frame_thread;
 	int frame_refused;
+	/*
+	 * A slot's assigned nodes as they were last assigned (slot elements only): weak pointers that are only
+	 * compared with the nodes assigned now, never read, so that a change can be signalled (shadow.c).
+	 */
+	const struct dom_node **slot_nodes;
+	size_t slot_node_count;
 	/* The tally of the page's frames the element holds one of (NULL: none). */
 	void *frame_tally;
 	/* The browsing context of another agent the iframe shows (the embedder's; NULL for none), whose number the frame's window proxy names. */
 	void *frame_remote;
 	/* That frame is loading a document (its parent's load waits for it). */
 	int frame_remote_loading;
+	/* The number windows of other agents name the iframe's browsing context by while it is the view's agent's (0: none given yet); never given again. */
+	uint64_t frame_number;
 	/* The target name of the iframe's browsing context (its window.name), and whether it has been taken from the name attribute yet. */
 	struct vm_string *frame_name;
 	int frame_named;
@@ -490,6 +536,10 @@ struct dom_element {
 	/* The last position-try fallback that fit (1-based, 0 for the base position) and the list it was found in. */
 	int anchor_last;
 	uint32_t anchor_last_key;
+	/* The properties of the element's transition the last layouts reported (a native array of the binding's, freed with the element). */
+	struct dom_transition_record *transitions;
+	size_t transition_count;
+	size_t transition_capacity;
 };
 
 /*
@@ -514,6 +564,11 @@ struct dom_shadow_root {
 	int closed;
 	/* Whether a focus asked of the host goes to an element of the tree (delegatesFocus). */
 	int delegates_focus;
+	/* Whether cloning the host clones the tree (clonable), and whether getHTML may serialize it (serializable). */
+	int clonable;
+	int serializable;
+	/* Whether the parser made the root from a template and no attachShadow() has taken it since (declarative). */
+	int declarative;
 	int slot_manual;
 	/* The binding's SameObject styleSheets list. */
 	struct vm_object *style_sheets;
@@ -539,6 +594,17 @@ struct dom_doctype {
 	struct vm_string *name;
 	struct vm_string *public_id;
 	struct vm_string *system_id;
+};
+
+/*
+ * A subtree taken out of a document's trees that the document keeps, the serial it went at (dom_detach_serial), and
+ * how many nodes and character units (outside the heap) it holds.
+ */
+struct dom_kept {
+	struct dom_node *node;
+	uint64_t serial;
+	size_t nodes;
+	size_t units;
 };
 
 /*
@@ -601,9 +667,22 @@ struct dom_document {
 	struct vm_object *font_set;
 	struct vm_cell *font_ready;
 	int fonts_settled;
+	/* A frame's document the page laid out at least once (its fonts.ready waits for that layout). */
+	int fonts_laid_out;
 	/* Loaded Documents own their final URL and normalized declared MIME essence. */
 	struct vm_string *resource_url;
 	struct vm_string *resource_mime;
+	/* What document.referrer reads (NULL: the empty string): the Referer the document's request carried. */
+	struct vm_string *referrer;
+	/*
+	 * The referrer policy of the document's requests (a NET_REFERRER_*; 0: none given): its response's
+	 * Referrer-Policy header, then each valid <meta name=referrer> met.  meta_generation grows when a subtree
+	 * with an HTML meta element goes in or out or a meta element's attribute changes; meta_scanned is the
+	 * generation the policy was last read from the meta elements at.
+	 */
+	int referrer_policy;
+	unsigned long meta_generation;
+	unsigned long meta_scanned;
 	/* The encoding the document was decoded from (a wb_encoding; 0 is UTF-8). */
 	int character_set;
 	/* The element the URL's fragment last named (:target), or NULL. */
@@ -612,8 +691,35 @@ struct dom_document {
 	enum dom_quirks quirks;
 	uint32_t generation;
 	uint32_t quiet_generation;
+	/*
+	 * shape_generation grows with every change that may change which nodes a tree holds or in what order (a node
+	 * going in or out, the whole document, the adopted sheets, a subtree adopted away), in or out of the document,
+	 * but not with an attribute, characters, a state, a scroll, a resource or an animation.  listed_generation grows
+	 * with it and with every change of an attribute named class or name (or one not known).  The live lists remember
+	 * a position as of the one their members follow (collection.c).
+	 */
+	uint32_t shape_generation;
+	uint32_t listed_generation;
+	/*
+	 * While keep_removed is set (dom_keep_removed), the subtrees taken out of the document's trees that a layout
+	 * made before may hold (taken out of the document, or out of a subtree kept), oldest first: the document keeps
+	 * them alive, as a layout keeps no node alive, and how many nodes and character units they hold.  kept_lost is the serial at which
+	 * they were all let go and keeping stopped (too many, no memory, the heap full, or a node of the document taken
+	 * to another one): a layout begun before it may hold nodes that are gone.
+	 */
+	struct dom_kept *kept;
+	size_t kept_count;
+	size_t kept_room;
+	size_t kept_nodes;
+	size_t kept_units;
+	uint64_t kept_lost;
+	int keep_removed;
 	/* Grows only when what the lookup tables below hold may change: a subtree that goes in or out holds an HTML iframe or object or an element with a non-empty id, an attribute named id changes, or the whole document changes.  It is not a generation of the tree's shape in general: a child going in or out without those does not grow it. */
 	uint32_t tree_generation;
+	/* Grows when what an SVG reference by id (a <use>, a clip-path, a url(#id) paint) draws may change: an SVG element with an id goes in or out, an SVG element's id changes, or a node under an SVG element with an id changes (change.c). */
+	uint32_t svg_reference_generation;
+	/* Grows when the markup an inline svg's picture is drawn from may change: a node in or under an SVG element changes, goes in or out, or a subtree with an SVG element goes into the document (change.c). */
+	uint32_t svg_markup_generation;
 	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
 	unsigned long base_generation;
 	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (lookup.c). */
@@ -637,8 +743,13 @@ struct dom_document {
 	uint32_t change_full_style;
 	uint32_t change_full_layout;
 	uint32_t change_count;
-	/* Tells what a change of an element's attribute (the name given) or state (kind) can restyle; NULL: everything below it (DOM_RESTYLE_*). */
-	unsigned (*change_scope)(void *context, struct dom_element *element, int kind, const struct vm_string *attribute);
+	/*
+	 * Tells what a change of an element's attribute (the name given, and the value it had: the dom_attribute_absent for one it
+	 * did not have, NULL when it is not known), of its state (kind), or of its children (the child that came in or went out,
+	 * NULL when it is not known) can restyle; NULL: everything below it (DOM_RESTYLE_*).  It may mark other elements for a new
+	 * style (dom_changes_mark_style), and it runs before anything can be collected, so the strings it is given are good.
+	 */
+	unsigned (*change_scope)(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 	void *change_scope_context;
 	/* Told of a node that was taken out of the document's tree (with everything below it), so the style engine drops what it kept for it; NULL: nobody. */
 	void (*change_removed)(void *context, struct dom_node *node);
@@ -647,6 +758,11 @@ struct dom_document {
 	uint32_t compose_session;
 	/* Ordinary attribute commits lend snapshots until this hook roots them before allocating. */
 	int (*attribute_changed)(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
+	/*
+	 * Told of a slot whose assigned nodes changed (the DOM standard's signal a slot change); NULL: nobody.  It is
+	 * called in the middle of a change of the tree: it may not allocate a VM cell, collect, run a script or change a tree.
+	 */
+	void (*slot_changed)(struct dom_document *document, struct dom_element *slot);
 };
 
 /*
@@ -766,7 +882,9 @@ enum dom_change_kind {
 	/* The change reaches the whole document (the :target element). */
 	DOM_CHANGE_DOCUMENT,
 	/* The adopted sheets or the rules of a sheet changed: the style engine is made again. */
-	DOM_CHANGE_SHEETS
+	DOM_CHANGE_SHEETS,
+	/* The element's animated style (a running transition) is to be computed again for the next frame. */
+	DOM_CHANGE_ANIMATION
 };
 
 /*
@@ -786,7 +904,11 @@ typedef int (*dom_change_visit)(void *context, struct dom_node *node, unsigned b
 /* The record of the changes of a document's tree (change.c). */
 void dom_note_change(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute);
 /* The change of an element's attribute, with the attribute's namespace (DOM_NS_*): the layout bit is set only for one the layout reads (change.c). */
-void dom_note_attribute_change(struct dom_element *element, int ns, const struct vm_string *name);
+void dom_note_attribute_change(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
+/* Stands for the value of an attribute the element did not have, for old_value (it has no characters). */
+extern const struct vm_string *const dom_attribute_absent;
+/* Marks a node (an element a :has() is asked of) for a new style: bits are DOM_CHANGED_STYLE_BITS. */
+void dom_changes_mark_style(struct dom_node *node, unsigned bits);
 int dom_change_needs_sheets(const struct dom_document *document);
 int dom_changes_take_style(struct dom_document *document, dom_change_visit visit, void *context);
 void dom_changes_clear_layout(struct dom_document *document);
@@ -798,6 +920,7 @@ struct dom_shadow_root *dom_shadow_attach(struct dom_element *host, int closed, 
 struct dom_shadow_root *dom_shadow_of(const struct dom_node *node);
 struct dom_element *dom_shadow_host(const struct dom_node *node);
 struct dom_node *dom_tree_root(const struct dom_node *node);
+int dom_template_inert(const struct dom_node *node);
 int dom_can_attach_shadow(const struct dom_element *element);
 struct dom_element *dom_slot_first(const struct dom_node *shadow, const struct vm_string *name, const struct dom_node *skip);
 struct dom_element *dom_slot_of(const struct dom_node *node);
@@ -813,10 +936,18 @@ struct dom_node *dom_shadow_following(const struct dom_node *node, const struct 
 struct dom_node *dom_adopted_sheets(struct dom_node *root, int create);
 void dom_adopted_set(struct dom_node *root, struct dom_node **nodes, size_t count);
 int dom_assigned_to(const struct dom_element *slot, const struct dom_node *node);
+struct dom_node *dom_slot_next_assigned(const struct dom_element *slot, const struct dom_node *after);
+void dom_slots_inserted(struct dom_node *parent, struct dom_node *child);
+void dom_slots_removed(struct dom_node *parent, struct dom_node *child);
+void dom_slots_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name);
 int dom_adopt(struct dom_document *document, struct dom_node *node);
 void dom_append_child(struct dom_node *parent, struct dom_node *child);
 void dom_insert_before(struct dom_node *parent, struct dom_node *child, struct dom_node *reference);
 void dom_remove(struct dom_node *child);
+uint64_t dom_detach_serial(void);
+void dom_keep_removed(struct dom_document *document, int on);
+void dom_kept_release(struct dom_document *document, uint64_t serial);
+void dom_kept_lose(struct dom_document *document);
 int dom_text_append(struct dom_node *node, const uint16_t *units, size_t length);
 int dom_element_add_attribute(struct dom_element *element, int ns, struct vm_string *prefix, struct vm_string *name, struct vm_string *value);
 struct dom_attribute *dom_element_find_attribute(const struct dom_element *element, int ns, const struct vm_string *name);
@@ -855,6 +986,8 @@ int dom_is_host_including_inclusive_ancestor(const struct dom_node *ancestor, co
 int dom_form_listed(const struct dom_element *element);
 int dom_form_control_member(const struct dom_element *element);
 struct dom_element *dom_form_owner(const struct dom_element *element);
+struct dom_element *dom_form_reported_owner(const struct dom_element *element);
+struct dom_element *dom_label_control(const struct dom_element *label);
 int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, struct dom_element *element);
 struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
 void dom_form_past_names_prune(struct dom_element *form);

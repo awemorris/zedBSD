@@ -87,6 +87,11 @@ const struct bind_interface bind_html_style_element_interface = {
 	"HTMLStyleElement", BIND_HTML_ELEMENT, 0, NULL, cssom_style_attributes, NULL, NULL
 };
 
+/* An SVG style element has the same sheet accessor. */
+const struct bind_interface bind_svg_style_element_interface = {
+	"SVGStyleElement", BIND_SVG_ELEMENT, 0, NULL, cssom_style_attributes, NULL, NULL
+};
+
 /* Public sheet interfaces cannot be constructed through the current binding. */
 const struct bind_interface bind_style_sheet_interface = {
 	"StyleSheet", BIND_NO_PARENT, 0, NULL, cssom_sheet_attributes, NULL, NULL
@@ -802,7 +807,7 @@ cssom_type(
 	void)
 {
 	/* The descriptor lives for the process and gives every native CSSOM state the same private brand. */
-	static const struct vm_cell_type type = { "inline-cssom", cssom_trace, NULL };
+	static const struct vm_cell_type type = { "inline-cssom", cssom_trace, NULL, 0 };
 
 	/* Succeeded: callers compare actual private type identity. */
 	return &type;
@@ -1056,10 +1061,12 @@ cssom_member(
 	if (node->type != DOM_ELEMENT)
 		return 0;
 	element = (struct dom_element *)node;
-	if (element->ns != DOM_NS_HTML)
+	if (element->ns != DOM_NS_HTML && element->ns != DOM_NS_SVG)
 		return 0;
 	same = vm_string_equal_ascii(element->local_name, "style");
-	if (!same && element->tag == DOM_TAG_LINK)
+	if (same)
+		same = bind_style_type_css(element);
+	else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK)
 		same = bind_link_sheet_present(element);
 
 	/* Succeeded: actual native local identity decides eligibility. */
@@ -1076,7 +1083,7 @@ cssom_is_style(
 	if (node->type != DOM_ELEMENT)
 		return 0;
 	element = (struct dom_element *)node;
-	if (element->ns != DOM_NS_HTML)
+	if (element->ns != DOM_NS_HTML && element->ns != DOM_NS_SVG)
 		return 0;
 	return vm_string_equal_ascii(element->local_name, "style");
 }

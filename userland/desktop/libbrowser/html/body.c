@@ -289,9 +289,11 @@ body_start_tag(
 	case DOM_TAG_KEYGEN:
 	case DOM_TAG_WBR:
 		tb_reconstruct_formatting(p);
-		tb_insert_element(p, token, DOM_NS_HTML);
+		element = tb_insert_element(p, token, DOM_NS_HTML);
 		tb_pop(p);
 		p->frameset_ok = 0;
+		if (token->tag == DOM_TAG_IMG)
+			tb_image_inserted(p, element);
 		return;
 	case DOM_TAG_INPUT:
 		/* An input closes an open select (and is ignored in a select fragment). */
@@ -354,6 +356,7 @@ body_start_tag(
 		tb_add_missing_attributes(p, element, token);
 		tb_insert_node(p, &element->node, NULL);
 		p->frameset_ok = 0;
+		tb_image_inserted(p, element);
 		return;
 	case DOM_TAG_TEXTAREA:
 		/* Its text is RCDATA, without a leading line feed. */

@@ -117,6 +117,10 @@ enum bind_interface_index {
 	BIND_SVG_RECT_ELEMENT,
 	BIND_SVG_ANIMATED_LENGTH,
 	BIND_SVG_LENGTH,
+	BIND_SVG_A_ELEMENT,
+	BIND_SVG_USE_ELEMENT,
+	BIND_SVG_IMAGE_ELEMENT,
+	BIND_SVG_STYLE_ELEMENT,
 	BIND_HTML_MEDIA_ELEMENT,
 	BIND_HTML_VIDEO_ELEMENT,
 	BIND_HTML_AUDIO_ELEMENT,
@@ -243,6 +247,8 @@ struct bind_interface {
  * same time run in that order).  An animation frame of a window whose
  * frames are presented waits for a present too: it is due once the count
  * of presents reaches frame (0 for one that waits only for its time).
+ * incumbent is the realm of the script that made it (NULL for none), the
+ * incumbent while its callback runs.
  */
 struct bind_timer {
 	uint32_t id;
@@ -254,6 +260,9 @@ struct bind_timer {
 	uint64_t sequence;
 	vm_value callback;
 	vm_value arguments;
+	struct vm_realm *incumbent;
+	/* A timer of the browser's own scripts: its numbers are its own, and the page's clear functions do not see it. */
+	int own;
 };
 
 /* Window-owned C style storage and parser/request state use private definitions. */
@@ -271,7 +280,7 @@ struct bind_webauthn_pending;
 #define BIND_SANDBOX_ORIGIN		0x0008U
 #define BIND_SANDBOX_FORMS		0x0010U
 #define BIND_SANDBOX_SCRIPTS		0x0020U
-/* allow-popups-to-escape-sandbox: a new window would not inherit the sandbox. There is no new window: a popup opens in place of the top-level page, which needs BIND_SANDBOX_TOP or BIND_SANDBOX_TOP_USER clear whatever this says. */
+/* allow-popups-to-escape-sandbox: a new window is born in the sandbox of the window that opens it unless this is clear (the allow- token clears it). A program that opens no windows opens a popup in place of the top-level page instead, which needs BIND_SANDBOX_TOP or BIND_SANDBOX_TOP_USER clear whatever this says. */
 #define BIND_SANDBOX_ESCAPE		0x0040U
 #define BIND_SANDBOX_MODALS		0x0080U
 #define BIND_SANDBOX_DOWNLOADS		0x0100U
@@ -287,6 +296,8 @@ struct bind_webauthn_pending;
 #define BIND_NAVIGATION_REFUSED_TOP		1	/* the top-level window: neither allow-top-navigation nor allow-top-navigation-by-user-activation */
 #define BIND_NAVIGATION_REFUSED_TOP_USER	2	/* the top-level window: allow-top-navigation-by-user-activation, without a user's activation */
 #define BIND_NAVIGATION_REFUSED_OTHER		3	/* neither the window itself, a descendant of it, nor its top-level window */
+#define BIND_NAVIGATION_REFUSED_FRAMEBUST	4	/* the top-level window of another origin, from an unsandboxed frame with no user's activation (the console has been told) */
+#define BIND_NAVIGATION_REFUSED_FAMILIAL	5	/* another window that is not the top-level one: the navigator is of an origin neither it nor any ancestor of it has (the console has been told) */
 
 /* A scroll event a rendering update fires: its target (a document node or an element) and its kind. */
 #define BIND_SCROLL_EVENT	0
@@ -346,6 +357,10 @@ struct bind_window {
 	/* Active parse calls defer requested EOF until the outer native stack unwinds. */
 	unsigned document_parser_depth;
 	int document_parser_close;
+	/* The document's parser was aborted: from then on its document.open and document.write do nothing. */
+	int parser_aborted;
+	/* How many of the window's beforeunload, pagehide, visibilitychange (to hidden) and unload events are being dispatched (the document's unload counter). */
+	unsigned unload_depth;
 	struct vm_object *prototypes[BIND_INTERFACES];
 	struct vm_object *console;
 	struct vm_cell *listeners;
@@ -378,6 +393,11 @@ struct bind_window {
 	/* The document's generation the host's frames_note last saw. */
 	uint32_t frames_generation;
 	uint32_t next_timer_id;
+	uint32_t next_own_timer_id;
+	/* The numbers of requestAnimationFrame: their own, apart from the timers'. */
+	uint32_t next_animation_id;
+	/* The numbers of the browser's own animation frames, apart from the page's. */
+	uint32_t next_own_animation_id;
 	uint64_t next_sequence;
 	double now;
 	/* The window's time and the monotonic clock's reading in nanoseconds when it was last given (0: never, the time only moves when the page says so), and the last time the script was given. */
@@ -406,7 +426,9 @@ struct bind_window {
 	int dark;
 	/* A frame's document is holding its painting (a view transition's update callback is running): the page shows the last one. */
 	int frame_hold;
-	/* The frame's document has an opaque origin (a sandbox without allow-same-origin): its origin is null. */
+	/* The document's origin, fixed when the document is made; a later change of its URL does not change it. */
+	struct bind_origin origin;
+	/* The document's origin is an opaque one (always the same as the origin's kind): its origin is null. */
 	int opaque;
 	/* The document's active sandboxing flags (BIND_SANDBOX_*): its frame's sandbox and its parent's flags, fixed when it is made. */
 	unsigned sandbox;
@@ -418,10 +440,18 @@ struct bind_window {
 	unsigned navigator_sandbox;
 	int navigator_activation;
 	int navigator_relation;
+	/* The navigator itself, whose origin a document it navigates to about:blank takes. */
+	const struct bind_window *navigator;
+	/* The navigator's sticky activation (or a user's click now), its origin ("null" when opaque) and its document's URL; valid while the navigation entry runs. */
+	int navigator_activated;
+	const char *navigator_origin;
+	const char *navigator_url;
 	/* How many navigation entries of the window are running; with none, the window is its own navigator. */
 	unsigned navigation_depth;
 	/* Whether this window's script is navigating another window on a user's activation (a click or a submission) right now. */
 	int navigation_activation;
+	/* The referrer policy the hyperlink it follows then asks for (a NET_REFERRER_*; 0: its document's). */
+	int navigation_referrer_policy;
 	const char *ready_state;
 	/* Set once the window's load event has finished dispatching. */
 	int load_ended;
@@ -454,15 +484,46 @@ struct bind_window {
 	uint64_t mutation_notify_generation;
 	struct vm_cell *mutation_notify;
 	uint64_t mutation_priority;
+	/*
+	 * The slots whose assigned nodes changed since the notification was last run (the DOM standard's signal slots;
+	 * cells of slot elements, traced), and the ones the running notification fires slotchange at (traced).
+	 */
+	struct wb_vector slot_signals;
+	struct wb_vector slot_firing;
 	/* The prelude's function that follows a clicked hyperlink (NULL until the prelude sets it). */
 	struct vm_cell *follow_hyperlink;
 	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
 	struct vm_cell *submit_form;
+	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
+	struct vm_cell *violation_hook;
+	/* The HTTP status code of the response the document came from, which its violations report (0: not from an HTTP response). */
+	int response_status;
+	/* The prelude's function that fires a storage event another window of the origin queued here (NULL until the prelude sets it). */
+	struct vm_cell *storage_hook;
+	/* The prelude's function that reads the nonce a script gave an element through its nonce property (NULL until the prelude sets it). */
+	struct vm_cell *nonce_reader;
+	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
+	struct bind_csp_policy **csp;
+	size_t csp_count;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
 	int top_navigation_replace;
+	/* The referrer policy its hyperlink asked for (a NET_REFERRER_*; 0: the document's). */
+	int top_navigation_policy;
+	/* The origin of the window whose script asked for it when it was another window's (top_navigation_foreign; 0: its own). */
+	struct bind_origin top_navigation_initiator;
+	int top_navigation_foreign;
+	/* That window's referrer URL when it was another's (NULL: the window's own document's; "": none). */
+	char *top_navigation_referrer;
+	/* A top-level window's request for a new window, which the program carries out (NULL for none). */
+	struct bind_open_request *open_request;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *animation_hook;
+	/* The prelude's function that starts and stops the transition events of the page's elements (NULL until the prelude sets it). */
+	struct vm_cell *transition_hook;
+	/* The number of the pass of the page's layouts the transition events are on, and whether the prelude has transitions running. */
+	uint32_t transition_pass;
+	int transition_live;
 	/* The prelude's function that tells the media query lists whose result changed (NULL until the prelude sets it). */
 	struct vm_cell *media_query_hook;
 	/* The prelude's function that fires visualViewport's resize event (NULL until the prelude sets it). */
@@ -478,6 +539,17 @@ struct bind_window {
 	/* The prelude's function that fires the navigate event before the frame's element loads another source (NULL until the prelude sets it). */
 	struct vm_cell *attribute_navigator;
 	/*
+	 * The prelude's function of the joint session history (NULL until the prelude sets it): a top-level window's keeps
+	 * the steps its frames record, a frame's traverses to an entry when the top-level window undoes or redoes a step.
+	 */
+	struct vm_cell *joint_hook;
+	/* The accessor pair of isTrusted, which every event the window makes has as its own property (NULL until the interfaces are made). */
+	struct vm_cell *event_is_trusted;
+	/* The document of the frame's session history this window's document is (0 until it takes the history). */
+	uint64_t session_doc;
+	/* The session history of the frame of another agent this window is the top-level window of (the frame holds it; NULL for none). */
+	struct bind_session *remote_session;
+	/*
 	 * Windows of other agents (remote.c): the functions of the remote
 	 * prelude (the proxy maker, the message's writer and reader; NULL until
 	 * it runs), and for the top-level window of a frame of another agent
@@ -487,13 +559,34 @@ struct bind_window {
 	struct vm_cell *remote_maker;
 	struct vm_cell *remote_write;
 	struct vm_cell *remote_read;
+	struct vm_cell *remote_lookup;
 	/* The prelude's object of the message ports' hooks (port.c; NULL until the prelude sets it). */
 	struct vm_cell *port_hooks;
+	/* The numbers of the ends the writes that run in this window carried, in order (each write takes its own off the end). */
+	struct wb_vector port_carried;
 	int remote_framed;
 	int remote_parent_is_top;
 	struct vm_cell *remote_parent;
 	struct vm_cell *remote_top;
+	/* The origins of the documents of other agents that embed this window's document, nearest first, each ended by LF; the last is the top-level window's. */
+	struct wb_buffer embedder_origins;
+	/*
+	 * Whether the window has had a user's activation (sticky activation): a trusted keydown, mousedown, pointerdown or
+	 * pointerup of its document, which sets it in the windows of this agent that embed it too.
+	 */
+	int activated;
+	/*
+	 * The engine's monotonic time of the window's last user's activation (0 for none), and, in the outermost window of
+	 * this agent, the time its tree's last activation was consumed (a new window was opened on it).
+	 */
+	uint64_t activation_ns;
+	uint64_t activation_used_ns;
+	/* Greater than 0 while the window runs the listeners of its beforeunload event, in which it may open no windows. */
+	int dismissal;
 };
+
+/* A Content-Security-Policy a window is under (csp.c). */
+struct bind_csp_policy;
 
 /* One traced inline source owns its C model and original DOM Text until its final GC release. */
 struct bind_style_sheet {
@@ -526,7 +619,9 @@ struct net_url;
  * an object with handleEvent), its flags, and the document's generation
  * when it was added.  An event handler (onclick and the like) is a
  * listener too, marked handler, placed where it was first set; its
- * callback is null while the handler is null.
+ * callback is null while the handler is null.  incumbent is the realm of
+ * the script that added or set it (NULL for none), the incumbent while it
+ * runs.
  */
 struct bind_listener {
 	struct vm_string *type;
@@ -537,6 +632,7 @@ struct bind_listener {
 	int handler;
 	int inactive;
 	uint32_t generation;
+	struct vm_realm *incumbent;
 };
 
 /*
@@ -597,6 +693,16 @@ struct bind_event {
 	struct vm_string *key;
 	struct vm_string *code;
 	int repeat;
+	/* MouseEvent.screenX/screenY and movementX/movementY. */
+	double screen_x;
+	double screen_y;
+	int32_t movement_x;
+	int32_t movement_y;
+	/* KeyboardEvent's legacy numbers (charCode, keyCode), location and isComposing. */
+	uint32_t char_code;
+	uint32_t key_code;
+	uint32_t location;
+	int composing;
 	/* PageTransitionEvent.persisted. */
 	int persisted;
 	/* MouseEvent.relatedTarget: the other target of an enter or leave, or null. */
@@ -625,6 +731,10 @@ extern const struct bind_interface bind_svg_text_positioning_element_interface;
 extern const struct bind_interface bind_svg_text_element_interface;
 extern const struct bind_interface bind_svg_tspan_element_interface;
 extern const struct bind_interface bind_svg_text_path_element_interface;
+extern const struct bind_interface bind_svg_a_element_interface;
+extern const struct bind_interface bind_svg_use_element_interface;
+extern const struct bind_interface bind_svg_image_element_interface;
+extern const struct bind_interface bind_svg_style_element_interface;
 
 /* Scoped branded HTML reflected attributes (html-reflection.c). */
 extern const struct bind_interface bind_html_button_element_interface;
@@ -666,7 +776,6 @@ extern const struct bind_interface bind_html_picture_element_interface;
 extern const struct bind_interface bind_html_pre_element_interface;
 extern const struct bind_interface bind_html_progress_element_interface;
 extern const struct bind_interface bind_html_quote_element_interface;
-extern const struct bind_interface bind_html_slot_element_interface;
 extern const struct bind_interface bind_html_source_element_interface;
 extern const struct bind_interface bind_html_span_element_interface;
 extern const struct bind_interface bind_html_table_cell_element_interface;
@@ -817,6 +926,7 @@ int bind_document_all(struct vm_realm *realm, vm_value receiver, const vm_value 
 /* URL resolution and frame helpers retain actual parent/child document ownership. */
 int bind_document_url(struct dom_document *document, int use_base, struct wb_buffer *out);
 int bind_inline_source(struct bind_window *window, vm_value *source);
+int bind_inline_source_flagged(struct bind_window *window, uint32_t flags, const char *base, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
 void bind_frame_name_start(struct dom_element *element);
 unsigned bind_frame_sandbox_flags(struct dom_element *element);
@@ -825,22 +935,48 @@ int bind_document_scripting(const struct dom_document *document);
 int bind_window_view(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *target, vm_value *result);
 /* The Window a value is the global of (NULL for any other value), found without running any script. */
 int bind_window_of_global(struct vm_realm *realm, vm_value value, struct bind_window **window);
+/* Records a user's activation of the window, and of its ancestors of this agent. */
+void bind_window_activate(struct bind_window *window);
+/* Whether the window has transient activation (a user's activation of the last few seconds that is not consumed); consume uses it up. */
+int bind_window_activation_take(struct bind_window *window, int consume);
 /* A window's parent (or, with top set, its outermost ancestor) as the viewer sees it. */
 int bind_frame_relative(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, int top, vm_value *result);
 /* Queues a message for the target window as the sender posts it. */
 int bind_window_post(struct vm_realm *realm, struct bind_window *target, struct bind_window *sender, const vm_value *args, unsigned count);
+/* The origin a postMessage target origin other than '*' names (the sender's for '/'); a SyntaxError for text that is not a URL or names an opaque origin. */
+int bind_window_post_origin(struct vm_realm *realm, const struct bind_window *sender, const struct vm_string *target_origin, struct bind_origin *origin);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
-int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, struct bind_window **window);
+int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, struct bind_window **window);
 int bind_frame_initial(struct bind_window *parent, struct dom_element *element, struct bind_window **window);
 /* How many frames a window's document has (its window.length to another window), and the index-th as the viewer sees it. */
 unsigned bind_window_frame_count(struct bind_window *window);
+/* Each iframe element of a window's document, counted as bind_window_frame_count does, in one walk. */
+int bind_window_frame_each(struct bind_window *window, int (*visit)(struct dom_element *element, void *argument), void *argument);
+/* The window of the iframe of a window's document that has the number (a frame element's frame_number), made as a script's first look at it would; NULL when there is none or it shows a frame of another agent. */
+int bind_window_find_number(struct bind_window *window, uint64_t number, struct bind_window **found);
 int bind_window_frame_at(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, unsigned index, vm_value *result);
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
+/* The proxy of the window of another agent a number names, as the window sees it (via: the BIND_REMOTE_PARENT or _TOP proxy whose frames it is one of). */
+int bind_remote_lookup(struct bind_window *window, uint64_t number, int via, vm_value *result);
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_remote_ready(struct bind_window *window);
+/* A frame's session history, kept by its element (session.c). */
+struct bind_session;
+int bind_session_install(struct vm_realm *realm, struct vm_object *natives);
+void bind_session_reset(struct dom_element *element);
+struct bind_session *bind_session_share(struct dom_element *element);
+void bind_session_release(struct bind_session *session);
+int bind_session_attach(struct bind_window *window, struct bind_session *session);
+int bind_joint_record_frame(struct bind_window *top, struct dom_element *element, uint32_t prev, uint32_t key);
+int bind_joint_traverse_own(struct bind_window *window, uint32_t handle);
+int bind_joint_go_own(struct bind_window *top, int32_t delta);
+void bind_session_drop_pending(struct dom_element *element);
+void bind_session_ask(struct dom_element *element, int replace);
+int bind_session_pending(const struct dom_element *element);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
+int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
 int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -849,6 +985,8 @@ int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value 
 void bind_port_forget(struct bind_window *window);
 int bind_run_inline_script(struct bind_window *window, struct dom_element *script);
 int bind_reflection_base(struct dom_document *document, struct net_url *base);
+/* The realm's check of a string made into code (eval, Function): throws an EvalError when the Content-Security-Policy refuses it. */
+int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source);
 int bind_reflect_url_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
 int bind_reflect_url_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count, vm_value *result);
 int bind_object_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -866,7 +1004,14 @@ double bind_window_current_time(struct bind_window *window);
 struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
 uint32_t bind_observer_generation(struct bind_window *window);
-int bind_frame_navigate(struct bind_window *window, const char *location, size_t length, int *started);
+int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, int *started);
+/* What a name found among the frames: a window of this agent, or the element of a frame of another agent (neither: nothing). */
+struct bind_frame_found {
+	struct bind_window *window;
+	struct dom_element *element;
+};
+/* Finds the window or frame element a navigation of the source names, that the source may navigate. */
+int bind_frame_find(struct bind_window *source, struct vm_string *name, struct bind_frame_found *found);
 int bind_frame_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_frame_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_frame_closed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -885,6 +1030,29 @@ int bind_iframe_height_get(struct vm_realm *realm, vm_value this_value, const vm
 int bind_iframe_height_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_iframe_allow_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_iframe_allow_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_iframe_align_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_iframe_align_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_iframe_margin_width_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_iframe_margin_width_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_iframe_margin_height_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_iframe_margin_height_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_iframe_long_desc_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_iframe_long_desc_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_iframe_allow_fullscreen_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_iframe_allow_fullscreen_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_iframe_loading_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_iframe_loading_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* The listed controls' form owner getters (html-reflection.c). */
+int bind_button_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_fieldset_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_object_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_output_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_select_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_textarea_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_label_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_legend_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_option_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Native CSSOM getters and mutations operate on the traced source model. */
 int bind_cssom_document_sheets(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -909,6 +1077,8 @@ void bind_style_sheet_changed(struct bind_style_sheet *sheet);
 void bind_style_sheet_note(struct bind_style_sheet *sheet);
 /* The sheet of a <style> (its inline source) or of a <link> (the one the host's sheet makes); NULL when the element has none. */
 int bind_element_sheet_get(struct dom_element *element, struct bind_style_sheet **sheet);
+/* Tells whether a <style> element's type attribute lets its text be a sheet (absent, empty, or text/css in any case). */
+int bind_style_type_css(const struct dom_element *element);
 /* Tells whether a <link> has a sheet now (one came or failed, or an earlier one stays while a new one is awaited); makes none. */
 int bind_link_sheet_present(struct dom_element *element);
 /* The media text that applies to a sheet now. */
@@ -944,6 +1114,8 @@ void bind_report_message(struct bind_window *window, const char *message);
 void bind_mutation_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_mutation_disconnect(struct bind_window *window);
 void bind_mutation_release(struct bind_window *window);
+int bind_mutation_prepare(struct bind_window *window);
+void bind_mutation_slot_changed(struct dom_document *document, struct dom_element *slot);
 int bind_mutation_requeue(struct bind_window *window);
 int bind_mutation_attribute(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 int bind_character_data_replace(struct dom_node *node, size_t offset, size_t count, const uint16_t *units, size_t length);
@@ -960,11 +1132,15 @@ int bind_environment_children_mutation(struct bind_window *window, struct dom_no
 int bind_template_contents(struct dom_element *element, struct dom_node **contents);
 int bind_cssom_shadow_sheets(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_attach_shadow(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+extern const struct bind_interface bind_html_slot_element_interface;
+int bind_slot_name_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_slot_name_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_assigned_slot_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_shadow_root_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_root_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_inner_html_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_inner_html_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_set_html_unsafe(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_outer_html_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_outer_html_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_insert_adjacent_html(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1046,11 +1222,14 @@ int bind_scroll_to_fragment(struct bind_window *window, const struct wb_buffer *
 
 /* The window and the shared helpers (window.c). */
 struct bind_window *bind_window_of(struct vm_realm *realm);
+int bind_window_stop_loading(struct bind_window *window);
+struct bind_window *bind_window_incumbent(struct vm_realm *realm);
 int bind_window_set_target_name(struct bind_window *window, const char *utf8, size_t length);
 int bind_window_install(struct bind_window *window);
 int bind_throw_illegal(struct vm_realm *realm);
 int bind_illegal_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_string(struct vm_realm *realm, const char *ascii, vm_value *value);
+int bind_define_operation(struct vm_realm *realm, struct vm_object *object, const char *name, unsigned length, vm_native method);
 int bind_install_prelude(struct bind_window *window);
 void bind_requests_release(struct bind_window *window);
 void bind_requests_cancel(struct bind_window *window);
@@ -1064,6 +1243,20 @@ int bind_scroll_settle_due(const struct bind_window *window, double *due);
 void bind_scroll_watch(struct bind_window *window, vm_value target, const struct vm_string *type);
 void bind_scroll_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_animation_sync(struct bind_window *window, int op, struct dom_element *element, const struct vm_string *name, double delay, double duration, double iterations);
+/*
+ * The transition events (prelude.c): a pass of the page's layouts begins (the pass number is counted natively), a property of an element
+ * changed its value from the last pass (the prelude starts its events), and the pass ends (the prelude drops the transitions of the
+ * properties the pass did not report).  Nothing is called while no transition runs and no value changed.
+ */
+int bind_transition_enabled(const struct bind_window *window);
+uint32_t bind_transition_begin(struct bind_window *window);
+int bind_transition_start(struct bind_window *window, struct dom_element *element, const char *name, int property, double delay, double duration);
+int bind_transition_end(struct bind_window *window);
+/* A key of the resolved value of a property (a number bind_computed_property gives) of a laid-out style (computed.c): equal keys, equal values; 0 for a property not reported. */
+int bind_computed_property(const char *name, const char **canonical);
+int bind_computed_key(const struct css_style *style, int property, double *key);
+/* The kind of the value of such a property for a transition (computed.c): 0, or two different kinds, give none unless it allows the discrete. */
+int bind_computed_smooth(const struct css_style *style, int property);
 int bind_units(struct vm_realm *realm, const uint16_t *units, size_t length, vm_value *value);
 int bind_to_string(struct vm_realm *realm, vm_value value, struct vm_string **string);
 int bind_to_atom(struct vm_realm *realm, vm_value value, int lower, struct vm_string **atom);
@@ -1112,6 +1305,8 @@ int bind_validate_replace(struct vm_realm *realm, struct dom_node *parent, struc
 int bind_validate_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
 int bind_split_text(struct vm_realm *realm, struct dom_node *node, uint32_t offset, struct dom_node **created);
 int bind_clone_node(struct vm_realm *realm, struct dom_node *source, int deep, struct dom_node **created);
+int bind_template_inert(const struct dom_node *node);
+int bind_images_adopted(struct dom_node *node);
 int bind_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
 
 /*
@@ -1169,6 +1364,8 @@ int bind_navigator_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_implementation_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_array_push_node(struct bind_window *window, struct vm_object *array, struct dom_node *node);
 int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message);
+/* Makes a DOMException of a name with a message, as new DOMException does, in a window that has the interface (exception.c). */
+int bind_dom_exception(struct bind_window *window, struct vm_string *name, struct vm_string *message, vm_value *exception);
 int bind_navigation_entry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_navigation_refusal(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /* Makes a DOMRect (geometry.c). */
@@ -1206,6 +1403,7 @@ int bind_element_has_class(const struct dom_element *element, const struct vm_st
 /* Events (event.c). */
 struct bind_event *bind_event_of(vm_value value);
 int bind_event_create(struct bind_window *window, int interface, struct vm_string *type, vm_value *value, struct bind_event **event);
+int bind_event_install(struct bind_window *window);
 int bind_submit_event(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int *canceled);
 int bind_click(struct bind_window *window, struct dom_element *element);
 struct vm_string *bind_element_target(struct dom_element *element, struct dom_element *submitter, int *blank);
@@ -1216,6 +1414,7 @@ void bind_unit_end(void *unit);
 int bind_event_prepare(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);
 int bind_event_construct(struct vm_realm *realm, int interface, const vm_value *args, unsigned count, vm_value *result, struct bind_event **event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
+void bind_event_set_mouse(struct bind_event *event, const struct bind_mouse *mouse);
 int bind_event_init_related(struct vm_realm *realm, vm_value init, struct bind_event *event);
 int bind_event_is_mouse(int interface);
 
@@ -1243,7 +1442,11 @@ void bind_timers_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_set_timeout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_interval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clear_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_set_own_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_clear_own_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_request_animation_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_set_own_animation_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_cancel_animation_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Typed native table child operations (table.c). */
 int bind_table_caption_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);

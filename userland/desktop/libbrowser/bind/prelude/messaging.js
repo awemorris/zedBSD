@@ -4,30 +4,40 @@
 
   // ---- MessageChannel
   // The ports of this heap that stand for an end of a pair that crosses agents (the number of the end -> the port).
-  var remotePorts = new Map();
+  var remotePorts = new SAFE_MAP();
+  // A port's state is a record in a private field of the port, which a page can neither read nor write; stateOf gives the record
+  // of a port (and throws for what is not a port), isPort tells a port from anything else without running the page's code.
+  var stateOf, isPort;
   // A port's messages wait in its queue until the port is started (start(), or an onmessage handler set), then
   // each is a task of its own.
   function portFlush(port) {
-    if (port._pending || !port._started || port._queue.length === 0) return;
-    port._pending = true;
-    setTimeout(function () {
+    var s = stateOf(port);
+    if (s.pending || !s.started || s.queue.length === 0) return;
+    s.pending = true;
+    SET_TIMEOUT(function () {
       var item, ev;
-      port._pending = false;
-      while (port._open && port._queue.length !== 0) {
-        item = port._queue.shift();
+      s.pending = false;
+      while (s.open && s.queue.length !== 0) {
+        item = s.queue.shift();
         // A message that could not be written or read only takes its place in the order.
         if (item.failed) continue;
-        ev = new MessageEvent('message', { data: item.data, ports: item.ports });
-        port.dispatchEvent(ev);
+        ev = new MessageEvent('message', { __proto__: null, data: item.data, ports: item.ports });
+        EVENT_TARGET_DISPATCH(port, ev);
       }
     }, 0);
   }
+  function portStart(port) {
+    var s = stateOf(port);
+    if (s.neutered) return;
+    s.started = true;
+    portFlush(port);
+  }
   // Closes a port (and the end it is, when it crosses agents); the messages that wait in it let go of the ports they own.
   function shut(port) {
-    var queue = port._queue, early = port._early, i;
-    if (port._neutered || !port._open) return;
-    port._open = false; port._queue = []; port._early = null;
-    if (port._id !== 0) { native.portClose(port._id); remotePorts.delete(port._id); }
+    var s = stateOf(port), queue = s.queue, early = s.early, i;
+    if (s.neutered || !s.open) return;
+    s.open = false; s.queue = []; s.early = null;
+    if (s.id !== 0) { native.portClose(s.id); MAP_DELETE(remotePorts, s.id); }
     for (i = 0; i < queue.length; i++) dropItem(queue[i]);
     if (early !== null) early.forEach(dropItem);
   }
@@ -44,114 +54,126 @@
     }
     if (!written) dropItem(item);
   }
+  // The port's other end went to another agent: this port is the end the embedder keeps under that number, at home here.
+  function portGoRemote(port, id) {
+    var s = stateOf(port), next, queue = s.queue, i;
+    s.id = id; s.peer = null;
+    MAP_SET(remotePorts, id, port);
+    next = native.portClaim(id);
+    if (!next) { s.open = false; MAP_DELETE(remotePorts, id); return; }
+    // What waited here was numbered when the pair was opened: the numbers just before the one the registry hands out next.
+    for (i = 0; i < queue.length; i++) queue[i].seq = next - queue.length + i;
+    s.next = next;
+  }
+  // The port is carried in a message to another agent: its number there, and it is no more.
+  function portExport(port) {
+    var s = stateOf(port), move = s.id, ids = null, peer = s.peer, ps = peer !== null ? stateOf(peer) : null,
+        queued = s.queue, early = s.early, next = s.next, i;
+    // A port that was carried already (its writer ran the page's code since) cannot be carried again.
+    if (s.neutered) throw new SAFE_DOM_EXCEPTION('A MessagePort could not be cloned because it was detached.', 'DataCloneError');
+    // A pair that does not cross agents yet is opened first (nothing has changed when that throws).
+    if (move === 0) ids = native.portOpen(ps !== null && ps.open ? ps.queue.length : 0);
+    // The port is gone before anything below writes a message, which may run the page's code (that cannot carry it again).
+    s.neutered = true; s.open = false; s.queue = []; s.early = null; s.id = 0; s.peer = null;
+    if (ids === null) {
+      // The next home receives the messages from the first that did not reach a handler; what waited here is sent again under its numbers.
+      native.portMove(move, queued.length !== 0 ? queued[0].seq : next);
+      MAP_DELETE(remotePorts, move);
+      if (early !== null) early.forEach(function (item) { queued.push(item); });
+      for (i = 0; i < queued.length; i++) requeue(move, queued[i]);
+    } else {
+      if (ps !== null && ps.open) portGoRemote(peer, ids[0]); else native.portClose(ids[0]);
+      move = ids[1];
+      // What waited in this port goes on to its new home first.
+      for (i = 0; i < queued.length; i++) {
+        try { native.portPost(move ^ 1, queued[i].data, queued[i].ports); } catch (e) { /* a message that cannot be sent is lost */ }
+      }
+    }
+    return move;
+  }
   class MessagePort extends EventTarget {
+    #state;
+    static {
+      stateOf = function (port) { return port.#state; };
+      isPort = function (x) { return x !== null && typeof x === 'object' && #state in x; };
+    }
     constructor(key) {
       if (key !== KEY) throw new TypeError('Illegal constructor');
       super();
-      hidden(this, '_peer', null); hidden(this, '_open', true); hidden(this, '_onmessage', null);
-      hidden(this, '_started', false); hidden(this, '_pending', false); hidden(this, '_queue', []);
-      // The number of the end this port is, once it crosses agents (0: its pair is in this heap); whether it was transferred.
-      hidden(this, '_id', 0); hidden(this, '_neutered', false);
-      // The number of the next message of the end to put in the queue, and the messages that arrived before it (number -> message).
-      hidden(this, '_next', 1); hidden(this, '_early', null);
-      hidden(this, '_handler', null); hidden(this, '_onmessageerror', null);
+      // peer: the other port of the pair (null once it crosses agents); id: the number of the end this port is, once it crosses agents
+      // (0: its pair is in this heap); neutered: whether it was transferred; next: the number of the next message of the end to put in
+      // the queue; early: the messages that arrived before it (number -> message); handler: the onmessage handler, { f: the function,
+      // t: native.incumbent() of the script that set it, l: whether the listener is put }.
+      this.#state = {
+        peer: null, open: true, started: false, pending: false, queue: [], id: 0, neutered: false,
+        next: 1, early: null, handler: null, onmessageerror: null
+      };
     }
-    get onmessage() { return this._onmessage; }
+    get onmessage() { var h = this.#state.handler; return h ? h.f : null; }
     set onmessage(f) {
-      var self = this;
-      this._onmessage = typeof f === 'function' ? f : null;
+      var self = this, s = this.#state, h = s.handler;
+      if (h === null) { h = { f: null, t: null, l: false }; s.handler = h; }
+      h.f = typeof f === 'function' ? f : null;
+      h.t = h.f !== null ? native.incumbent() : null;
       // The handler is a listener of the message event, put in the order of the listeners when it is first set.
-      if (this._onmessage !== null && this._handler === null) {
-        hidden(this, '_handler', function (e) { var h = self._onmessage; if (typeof h === 'function') h.call(self, e); });
-        this.addEventListener('message', this._handler);
+      if (h.f !== null && !h.l) {
+        h.l = true;
+        EVENT_TARGET_ADD(this, 'message', function (e) { var c = s.handler; if (c && typeof c.f === 'function') native.callAs(c.t, c.f, self, e); });
       }
-      this.start();
+      portStart(this);
     }
-    get onmessageerror() { return this._onmessageerror; }
-    set onmessageerror(f) { this._onmessageerror = typeof f === 'function' ? f : null; }
+    get onmessageerror() { return this.#state.onmessageerror; }
+    set onmessageerror(f) { this.#state.onmessageerror = typeof f === 'function' ? f : null; }
     postMessage(data, transfer) {
-      var peer = this._peer, ports = [], i;
+      var s = this.#state, peer = s.peer, ports = [], i;
       if (arguments.length === 0)
         throw new TypeError("Failed to execute 'postMessage' on 'MessagePort': 1 argument required, but only 0 present.");
       // The transfer list (an array, or the options' transfer).
       if (transfer !== null && typeof transfer === 'object' && typeof transfer[Symbol.iterator] !== 'function') transfer = transfer.transfer;
       // A port that was transferred, or closed, sends nothing.
-      if (this._neutered || !this._open) return;
+      if (s.neutered || !s.open) return;
       // An end of a pair that crosses agents sends over the embedder's registry.
-      if (this._id !== 0) { native.portPost(this._id, data, transfer, this); return; }
+      if (s.id !== 0) { native.portPost(s.id, data, transfer, this); return; }
       if (!peer) return;
       if (transfer) for (i = 0; i < transfer.length; i++) if (transfer[i] !== null && typeof transfer[i] === 'object') ports.push(transfer[i]);
-      peer._queue.push({ data: data, ports: ports });
+      stateOf(peer).queue.push({ data: data, ports: ports });
       portFlush(peer);
     }
-    start() { if (this._neutered) return; this._started = true; portFlush(this); }
+    start() { portStart(this); }
     close() { shut(this); }
-    // The port's other end went to another agent: this port is the end the embedder keeps under that number, at home here.
-    _goRemote(id) {
-      var next, queue = this._queue, i;
-      this._id = id; this._peer = null;
-      remotePorts.set(id, this);
-      next = native.portClaim(id);
-      if (!next) { this._open = false; remotePorts.delete(id); return; }
-      // What waited here was numbered when the pair was opened: the numbers just before the one the registry hands out next.
-      for (i = 0; i < queue.length; i++) queue[i].seq = next - queue.length + i;
-      this._next = next;
-    }
-    // The port is carried in a message to another agent: its number there, and it is no more.
-    _export() {
-      var move = this._id, ids = null, peer = this._peer, queued = this._queue, early = this._early, next = this._next, i;
-      // A pair that does not cross agents yet is opened first (nothing has changed when that throws).
-      if (move === 0) ids = native.portOpen(peer !== null && peer._open ? peer._queue.length : 0);
-      // The port is gone before anything below writes a message, which may run the page's code (that cannot carry it again).
-      this._neutered = true; this._open = false; this._queue = []; this._early = null; this._id = 0; this._peer = null;
-      if (ids === null) {
-        // The next home receives the messages from the first that did not reach a handler; what waited here is sent again under its numbers.
-        native.portMove(move, queued.length !== 0 ? queued[0].seq : next);
-        remotePorts.delete(move);
-        if (early !== null) early.forEach(function (item) { queued.push(item); });
-        for (i = 0; i < queued.length; i++) requeue(move, queued[i]);
-      } else {
-        if (peer !== null && peer._open) peer._goRemote(ids[0]); else native.portClose(ids[0]);
-        move = ids[1];
-        // What waited in this port goes on to its new home first.
-        for (i = 0; i < queued.length; i++) {
-          try { native.portPost(move ^ 1, queued[i].data, queued[i].ports); } catch (e) { /* a message that cannot be sent is lost */ }
-        }
-      }
-      return move;
-    }
   }
   native.portHooks({
     kind: function (x) {
-      try {
-        if (Object.prototype.toString.call(x) !== '[object MessagePort]' || typeof x._export !== 'function') return 0;
-        return x._neutered ? 2 : 1;
-      } catch (e) { return 0; }
+      if (!isPort(x)) return 0;
+      return stateOf(x).neutered ? 2 : 1;
     },
-    carry: function (p) { return p._export(); },
+    carry: function (p) { return portExport(p); },
     adopt: function (id) {
-      var p = new MessagePort(KEY), next;
-      p._id = id;
-      remotePorts.set(id, p);
-      next = native.portClaim(id);
-      if (!next) { p._open = false; remotePorts.delete(id); } else p._next = next;
+      var p = new MessagePort(KEY), s = stateOf(p), next;
+      // An end this heap already stands for is not claimed again, and a claim that fails leaves the port closed without a number.
+      next = MAP_HAS(remotePorts, id) ? 0 : native.portClaim(id);
+      if (!next) { s.open = false; return p; }
+      s.id = id; s.next = next;
+      MAP_SET(remotePorts, id, p);
       return p;
     },
     // A message of the end under its number: the messages are put in the queue in the order of their numbers, whichever way they came.
     receive: function (id, seq, data, ports, failed) {
-      var port = remotePorts.get(id), item = { seq: seq, data: data, ports: ports || [], failed: failed === true, own: true };
-      if (!port || !port._open || seq < port._next) { dropItem(item); return; }
-      if (seq !== port._next) {
-        if (port._early === null) port._early = new Map();
-        if (port._early.has(seq)) dropItem(item); else port._early.set(seq, item);
+      var port = MAP_GET(remotePorts, id), item = { seq: seq, data: data, ports: ports || [], failed: failed === true, own: true }, s;
+      if (!port) { dropItem(item); return; }
+      s = stateOf(port);
+      if (!s.open || seq < s.next) { dropItem(item); return; }
+      if (seq !== s.next) {
+        if (s.early === null) s.early = new SAFE_MAP();
+        if (MAP_HAS(s.early, seq)) dropItem(item); else MAP_SET(s.early, seq, item);
         return;
       }
-      port._queue.push(item);
-      port._next++;
-      while (port._early !== null && port._early.has(port._next)) {
-        port._queue.push(port._early.get(port._next));
-        port._early.delete(port._next);
-        port._next++;
+      s.queue.push(item);
+      s.next++;
+      while (s.early !== null && MAP_HAS(s.early, s.next)) {
+        s.queue.push(MAP_GET(s.early, s.next));
+        MAP_DELETE(s.early, s.next);
+        s.next++;
       }
       portFlush(port);
     }
@@ -159,7 +181,7 @@
   class MessageChannel {
     constructor() {
       var a = new MessagePort(KEY), b = new MessagePort(KEY);
-      a._peer = b; b._peer = a;
+      stateOf(a).peer = b; stateOf(b).peer = a;
       this.port1 = a; this.port2 = b;
     }
   }
@@ -167,8 +189,54 @@
   tag(MessageChannel, 'MessageChannel');
   if (!g.MessageChannel) { def(g, 'MessagePort', MessagePort); def(g, 'MessageChannel', MessageChannel); }
   if (!g.requestIdleCallback) {
+    // The deadline an idle callback is given: the end of its idle period, on the clock of performance.now(), and whether it
+    // runs because its timeout passed.  Only the window makes one.
+    var idleNow = PERFORMANCE_NOW || Date.now;
+    // The timers of the idle callbacks that wait, by the callbacks' numbers, and the next number.
+    var idleTimers = new SAFE_MAP(), idleNext = 1;
+    class IdleDeadline {
+      #end; #timedOut;
+      constructor() {
+        if (arguments[0] !== KEY) throw new TypeError("Failed to construct 'IdleDeadline': Illegal constructor");
+        this.#end = arguments[1]; this.#timedOut = arguments[2];
+      }
+      get didTimeout() { if (!(#end in this)) throw new TypeError('Illegal invocation'); return this.#timedOut; }
+      timeRemaining() {
+        if (!(#end in this)) throw new TypeError('Illegal invocation');
+        var left = this.#end - idleNow();
+        return left > 0 ? left : 0;
+      }
+    }
+    // The members of an interface are enumerable, unlike those of a class.
+    REFLECT_DEFINE_PROPERTY(IdleDeadline.prototype, 'didTimeout', { __proto__: null, enumerable: true });
+    REFLECT_DEFINE_PROPERTY(IdleDeadline.prototype, 'timeRemaining', { __proto__: null, enumerable: true });
+    tag(IdleDeadline, 'IdleDeadline');
+    def(g, 'IdleDeadline', IdleDeadline);
+    // The arguments are converted as Web IDL converts them (a Function, then an IdleRequestOptions dictionary whose timeout
+    // is an unsigned long), so a call with a wrong one throws at once instead of failing later in the timer.
     def(g, 'requestIdleCallback', function requestIdleCallback(f) {
-      return setTimeout(function () { f({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 1);
+      var failed = "Failed to execute 'requestIdleCallback' on 'Window': ", options = arguments[1];
+      if (arguments.length < 1) throw new TypeError(failed + '1 argument required, but only 0 present.');
+      if (typeof f !== 'function') throw new TypeError(failed + "parameter 1 is not of type 'Function'.");
+      if (options !== undefined && options !== null) {
+        if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError(failed + "The provided value is not of type 'IdleRequestOptions'.");
+        var timeout = options.timeout;
+        if (timeout !== undefined) +timeout;
+      }
+      // The callback's number is one of the idle callbacks' own (not a timer's), and the timer it waits on is the browser's own.
+      var t = native.incumbent(), id = idleNext++;
+      MAP_SET(idleTimers, id, native.setOwnTimer(function () {
+        MAP_DELETE(idleTimers, id);
+        native.callAs(t, f, undefined, new IdleDeadline(KEY, idleNow() + 10, false));
+      }, 1));
+      return id;
     });
-    def(g, 'cancelIdleCallback', function cancelIdleCallback(id) { clearTimeout(id); });
+    def(g, 'cancelIdleCallback', function cancelIdleCallback(id) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'cancelIdleCallback' on 'Window': 1 argument required, but only 0 present.");
+      // The number is converted as Web IDL converts an unsigned long.
+      var key = id >>> 0, timer = MAP_GET(idleTimers, key);
+      if (timer === undefined) return;
+      MAP_DELETE(idleTimers, key);
+      native.clearOwnTimer(timer);
+    });
   }

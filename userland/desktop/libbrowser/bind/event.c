@@ -21,8 +21,10 @@
  */
 
 #include "bind/internal.h"
+#include "base/os-time.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -46,6 +48,7 @@ static int event_add_listener(struct vm_realm *realm, vm_value this_value, const
 static int event_remove_listener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_dispatch_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_construct_ui(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_construct_mouse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_construct_custom(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_construct_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -67,6 +70,7 @@ static int event_bubbles(struct vm_realm *realm, vm_value this_value, const vm_v
 static int event_cancelable(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_default_prevented(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_is_trusted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_define_is_trusted(struct bind_window *window, struct vm_object *object);
 static int event_time_stamp(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_prevent_default(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_stop_propagation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -87,6 +91,12 @@ static int event_init_custom(struct vm_realm *realm, vm_value this_value, const 
 static int event_init_mouse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_ui_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_view(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_source_capabilities(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_which(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_screen_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_screen_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_movement_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_movement_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_message_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_message_last_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -94,10 +104,10 @@ static int event_message_source(struct vm_realm *realm, vm_value this_value, con
 static int event_message_ports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The state of an event, which refers to its type, targets and detail. */
-static const struct vm_cell_type event_type_cell = { "event", event_trace, NULL };
+static const struct vm_cell_type event_type_cell = { "event", event_trace, NULL, 0 };
 
 /* The listeners of a target, which refer to their types and callbacks and own their array. */
-static const struct vm_cell_type listeners_type = { "event-listeners", listeners_trace, listeners_finalize };
+static const struct vm_cell_type listeners_type = { "event-listeners", listeners_trace, listeners_finalize, 0 };
 
 /*
  * The operations of EventTarget.  The table is constant for the life of
@@ -132,7 +142,6 @@ static const struct bind_attribute event_attributes[] = {
 	{ "cancelable", event_cancelable, NULL },
 	{ "composed", event_composed, NULL },
 	{ "defaultPrevented", event_default_prevented, NULL },
-	{ "isTrusted", event_is_trusted, NULL },
 	{ "timeStamp", event_time_stamp, NULL },
 	{ NULL, NULL, NULL }
 };
@@ -173,6 +182,8 @@ const struct bind_interface bind_event_interface = {
 static const struct bind_attribute ui_event_attributes[] = {
 	{ "view", event_view, NULL },
 	{ "detail", event_ui_detail, NULL },
+	{ "sourceCapabilities", event_source_capabilities, NULL },
+	{ "which", event_which, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -184,7 +195,7 @@ static const struct bind_operation ui_event_operations[] = {
 
 /* The UIEvent prototype contributes the legacy initializer and UI data views. */
 const struct bind_interface bind_ui_event_interface = {
-	"UIEvent", BIND_EVENT, 1, NULL, ui_event_attributes, ui_event_operations, NULL
+	"UIEvent", BIND_EVENT, 1, event_construct_ui, ui_event_attributes, ui_event_operations, NULL
 };
 
 /*
@@ -201,6 +212,10 @@ static const struct bind_attribute mouse_event_attributes[] = {
 	{ "offsetX", event_offset_x, NULL },
 	{ "offsetY", event_offset_y, NULL },
 	{ "button", event_button, NULL },
+	{ "screenX", event_screen_x, NULL },
+	{ "screenY", event_screen_y, NULL },
+	{ "movementX", event_movement_x, NULL },
+	{ "movementY", event_movement_y, NULL },
 	{ "relatedTarget", event_related_target, NULL },
 	{ "buttons", event_buttons, NULL },
 	{ "shiftKey", bind_event_shift_key, NULL },
@@ -299,13 +314,14 @@ static int event_error_scalar(struct vm_realm *realm, vm_value given, struct vm_
 static int event_is_ui(int interface);
 static int event_ui_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
 static int event_window_value(struct vm_realm *realm, vm_value given, vm_value *view);
+static int event_take_ui_init(struct vm_realm *realm, vm_value init, struct bind_event *event);
 static void event_initialize(struct bind_event *event, struct vm_string *type, int bubbles, int cancelable);
 static int event_build_path(struct bind_window *window, vm_value target, const struct bind_event *event, struct vm_object *path, int *empty);
 static int event_retargets(struct bind_window *window, vm_value target, const struct bind_event *event, const struct vm_object *path, struct vm_object *targets, struct vm_object *relateds);
 static int event_closed_bits(struct bind_window *window, const struct vm_object *path, struct vm_object **closed);
 static int event_path_closed(const struct bind_event *event, uint32_t index);
 static int event_invoke(struct bind_window *window, vm_value current, vm_value event_value, int phase, unsigned kinds);
-static int event_call_listener(struct bind_window *window, vm_value callback, vm_value current, vm_value event_value, int legacy_error, vm_value *returned);
+static int event_call_listener(struct bind_window *window, vm_value callback, struct vm_realm *incumbent, vm_value current, vm_value event_value, int legacy_error, vm_value *returned);
 static int event_is_window_error(struct bind_window *window, vm_value current, const struct bind_event *event, int handler);
 static int event_fire(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, const struct bind_mouse *mouse, vm_value related, int *canceled);
 
@@ -340,6 +356,59 @@ bind_event_of(
 
 	/* The state. */
 	return (struct bind_event *)cell;
+}
+
+/* Gives an event its own isTrusted accessor: enumerable, not configurable, and shared by every event of the window. */
+static int
+event_define_is_trusted(
+	struct bind_window *window,
+	struct vm_object *object)
+{
+	struct vm_heap *heap;
+	struct vm_cell *object_root;
+	vm_value key;
+	int status;
+
+	/* The wrapper stays alive while its property is added. */
+	heap = window->realm->heap;
+	object_root = &object->cell;
+	status = vm_heap_add_root(heap, &object_root);
+	if (status != 0)
+		return status;
+	key = vm_key_from_ascii(heap, "isTrusted");
+	status = ENOMEM;
+	if (key != VM_VALUE_EMPTY)
+		status = vm_object_define(heap, object, key, vm_value_cell(window->event_is_trusted), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE);
+	vm_heap_remove_root(heap, &object_root);
+	return status;
+}
+
+/*
+ * Makes the accessor of isTrusted that every event of the window has as
+ * its own property ([LegacyUnforgeable]), in place of one on Event's
+ * prototype.
+ */
+int
+bind_event_install(
+	struct bind_window *window)
+{
+	struct vm_function *getter;
+	struct vm_accessor *accessor;
+	int status;
+
+	/* The getter, named as the getter of an attribute is. */
+	status = js_builtin_function(window->realm, "get isTrusted", 0, event_is_trusted, NULL, &getter);
+	if (status != 0)
+		return status;
+
+	/* The pair, without a setter. */
+	accessor = vm_accessor_create(window->realm->heap, vm_value_cell(getter), VM_VALUE_UNDEFINED);
+	if (accessor == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the window holds the pair for the events it makes. */
+	window->event_is_trusted = &accessor->cell;
+	return 0;
 }
 
 /*
@@ -409,6 +478,15 @@ bind_event_create(
 	/* The wrapper now owns the event state through its internal slot. */
 	object->kind = VM_KIND_PLATFORM;
 	object->internal = vm_value_cell(state);
+
+	/* isTrusted is the event's own property, which a script cannot redefine or remove. */
+	if (window->event_is_trusted != NULL) {
+		status = event_define_is_trusted(window, object);
+		if (status != 0) {
+			vm_heap_remove_root(window->realm->heap, &state_root);
+			return status;
+		}
+	}
 	vm_heap_remove_root(window->realm->heap, &state_root);
 
 	/* Succeeded: the event is made. */
@@ -801,10 +879,16 @@ bind_fire_event(
 	unsigned flags,
 	int *canceled)
 {
+	int unloads;
 	int status;
 
-	/* A plain Event. */
+	/* A plain Event; while beforeunload or unload is dispatched, the document ignores document.open. */
+	unloads = target == NULL && (strcmp(type, "beforeunload") == 0 || strcmp(type, "unload") == 0);
+	if (unloads)
+		window->unload_depth++;
 	status = event_fire(window, target, BIND_EVENT, type, flags, NULL, VM_VALUE_NULL, canceled);
+	if (unloads)
+		window->unload_depth--;
 	if (status != 0)
 		return status;
 
@@ -827,6 +911,7 @@ bind_fire_page_transition(
 	vm_value event_value;
 	vm_value target_value;
 	int canceled;
+	int unloads;
 	int status;
 
 	/* The event and its target. */
@@ -837,13 +922,80 @@ bind_fire_page_transition(
 	/* Its persisted flag. */
 	event->persisted = persisted;
 
-	/* The dispatch. */
+	/* The dispatch; while pagehide is dispatched, kept or not, the document ignores document.open. */
+	unloads = strcmp(type, "pagehide") == 0;
+	if (unloads)
+		window->unload_depth++;
 	status = bind_dispatch(window, target_value, event_value, &canceled);
+	if (unloads)
+		window->unload_depth--;
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the event is dispatched. */
 	return 0;
+}
+
+/*
+ * Records a user's activation of a window: it and each ancestor of this agent have now had one (sticky activation).
+ */
+void
+bind_window_activate(
+	struct bind_window *window)
+{
+	struct bind_window *parent;
+	uint64_t now;
+	int depth;
+
+	/* The window, then its ancestors as far as this agent holds them. */
+	now = wb_os_monotonic_ns();
+	window->activated = 1;
+	window->activation_ns = now;
+	for (depth = 0; depth < 64 && window->parent_global != NULL; depth++) {
+		if (bind_window_of_global(window->realm, vm_value_cell(window->parent_global), &parent) != 0)
+			break;
+		if (parent == NULL || parent == window)
+			break;
+		parent->activated = 1;
+		parent->activation_ns = now;
+		window = parent;
+	}
+}
+
+/* How long a user's activation lasts, in nanoseconds (Chromium's five seconds). */
+#define EVENT_ACTIVATION_NS	5000000000ULL
+
+/*
+ * Tells whether a window has transient activation: a user's activation in the last few seconds that no new window
+ * has used up since.  With consume, one that it has is used up in the windows of this agent in its tree.
+ */
+int
+bind_window_activation_take(
+	struct bind_window *window,
+	int consume)
+{
+	struct bind_window *root;
+	struct bind_window *parent;
+	uint64_t now;
+	int depth;
+
+	/* The outermost window this agent holds, which keeps when the tree's activation was last used. */
+	root = window;
+	for (depth = 0; depth < 64 && root->parent_global != NULL; depth++) {
+		if (bind_window_of_global(root->realm, vm_value_cell(root->parent_global), &parent) != 0)
+			break;
+		if (parent == NULL || parent == root)
+			break;
+		root = parent;
+	}
+
+	/* Live: given, not too long ago, and after the last use. */
+	now = wb_os_monotonic_ns();
+	if (window->activation_ns == 0U || now - window->activation_ns > EVENT_ACTIVATION_NS || window->activation_ns <= root->activation_used_ns)
+		return 0;
+	if (consume)
+		root->activation_used_ns = now;
+	return 1;
 }
 
 /*
@@ -858,6 +1010,10 @@ bind_fire_mouse_event(
 	int *canceled)
 {
 	int status;
+
+	/* A press is the user's activation. */
+	if (strcmp(type, "mousedown") == 0)
+		bind_window_activate(window);
 
 	/* A MouseEvent at the pointer's place. */
 	status = event_fire(window, target, BIND_MOUSE_EVENT, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, mouse, VM_VALUE_NULL, canceled);
@@ -893,6 +1049,10 @@ bind_fire_mouse_event_ex(
 		if (status != 0)
 			return status;
 	}
+
+	/* A press is the user's activation. */
+	if (strcmp(type, "mousedown") == 0)
+		bind_window_activate(window);
 
 	/* A MouseEvent at the pointer's place. */
 	status = event_fire(window, target, BIND_MOUSE_EVENT, type, flags, mouse, related_value, canceled);
@@ -940,6 +1100,7 @@ bind_event_construct(
 	struct vm_cell *event_root;
 	struct vm_object *event_object;
 	struct vm_object *subclass;
+	vm_value init;
 	vm_value value;
 	int present;
 	int status;
@@ -955,6 +1116,13 @@ bind_event_construct(
 	status = bind_to_atom(realm, args[0], 0, &type);
 	if (status != 0)
 		return status;
+
+	/* The init is a dictionary: an object, or null or undefined for none. */
+	init = js_argument(args, count, 1);
+	if (!vm_value_is_object(init) && init != VM_VALUE_NULL && init != VM_VALUE_UNDEFINED) {
+		status = vm_throw_type_error(realm, "Failed to construct the event: The provided value is not of type 'EventInit'.");
+		return status;
+	}
 
 	/* The event. */
 	status = bind_event_create(window, interface, type, result, event);
@@ -973,18 +1141,25 @@ bind_event_construct(
 	event_object->prototype = subclass;
 
 	/* The init's flags. */
-	status = bind_get_option(realm, js_argument(args, count, 1), "bubbles", &present, &value);
+	status = bind_get_option(realm, init, "bubbles", &present, &value);
 	if (status != 0)
 		goto cleanup;
 	(*event)->bubbles = vm_to_boolean(value);
-	status = bind_get_option(realm, js_argument(args, count, 1), "cancelable", &present, &value);
+	status = bind_get_option(realm, init, "cancelable", &present, &value);
 	if (status != 0)
 		goto cleanup;
 	(*event)->cancelable = vm_to_boolean(value);
-	status = bind_get_option(realm, js_argument(args, count, 1), "composed", &present, &value);
+	status = bind_get_option(realm, init, "composed", &present, &value);
 	if (status != 0)
 		goto cleanup;
 	(*event)->composed = vm_to_boolean(value);
+
+	/* A UI-derived event also takes UIEventInit's detail (a long) and view (a Window or null). */
+	if (event_is_ui(interface)) {
+		status = event_take_ui_init(realm, init, *event);
+		if (status != 0)
+			goto cleanup;
+	}
 
 	/* The constructed wrapper now carries the initialized state. */
 cleanup:
@@ -1030,9 +1205,73 @@ bind_event_init_related(
 }
 
 /*
- * Takes a MouseEvent's init (clientX, clientY, button and the modifiers)
- * into an event made by a constructor; the page coordinates copy the
- * client ones, as there is no scroll to add.
+ * Takes a coordinate of an init (a restricted double: a number that is
+ * not NaN or infinite) when the init has it.
+ */
+static int
+event_init_coordinate(
+	struct vm_realm *realm,
+	vm_value init,
+	const char *name,
+	int *present,
+	double *number)
+{
+	vm_value value;
+	int status;
+
+	/* The member. */
+	status = bind_get_option(realm, init, name, present, &value);
+	if (status != 0)
+		return status;
+	if (!*present)
+		return 0;
+
+	/* A number that is finite. */
+	status = vm_to_number(realm, value, number);
+	if (status != 0)
+		return status;
+	if (!isfinite(*number)) {
+		status = vm_throw_type_error(realm, "Failed to construct the event: The provided double value is non-finite.");
+		return status;
+	}
+
+	/* Succeeded: the number is taken. */
+	return 0;
+}
+
+/*
+ * Takes a long member of an init (a number converted to 32 bits) when the
+ * init has it.
+ */
+static int
+event_init_long(
+	struct vm_realm *realm,
+	vm_value init,
+	const char *name,
+	int *present,
+	int32_t *number)
+{
+	vm_value value;
+	int status;
+
+	/* The member. */
+	status = bind_get_option(realm, init, name, present, &value);
+	if (status != 0)
+		return status;
+	if (!*present)
+		return 0;
+
+	/* Succeeded: the number is converted. */
+	status = vm_to_int32(realm, value, number);
+	return status;
+}
+
+/*
+ * Takes a MouseEvent's init into an event made by a constructor, in the
+ * order the dictionaries list their members: the modifiers, then button,
+ * buttons, clientX, clientY, movementX, movementY, relatedTarget, screenX
+ * and screenY.  The page coordinates copy the client ones, as there is
+ * no scroll to add.
  */
 int
 bind_event_init_mouse(
@@ -1042,56 +1281,102 @@ bind_event_init_mouse(
 {
 	vm_value value;
 	double number;
+	uint32_t whole;
+	int32_t signed_number;
 	int present;
 	int status;
 
-	/* The horizontal place. */
-	status = bind_get_option(realm, init, "clientX", &present, &value);
+	/* The modifiers (the parent dictionary's members come first). */
+	status = bind_event_init_modifiers(realm, init, event);
+	if (status != 0)
+		return status;
+
+	/* The button: a short. */
+	status = event_init_long(realm, init, "button", &present, &signed_number);
 	if (status != 0)
 		return status;
 	if (present) {
-		status = vm_to_number(realm, value, &number);
+		whole = (uint32_t)signed_number & 0xffffU;
+		if (whole >= 0x8000U)
+			event->mouse.button = (int)whole - 0x10000;
+		else
+			event->mouse.button = (int)whole;
+	}
+
+	/* The buttons: an unsigned short. */
+	status = bind_get_option(realm, init, "buttons", &present, &value);
+	if (status != 0)
+		return status;
+	if (present) {
+		status = vm_to_uint32(realm, value, &whole);
 		if (status != 0)
 			return status;
+		event->mouse.buttons = whole & 0xffffU;
+	}
+
+	/* The horizontal place. */
+	status = event_init_coordinate(realm, init, "clientX", &present, &number);
+	if (status != 0)
+		return status;
+	if (present) {
 		event->mouse.client_x = number;
 		event->mouse.page_x = number;
 	}
 
 	/* The vertical place. */
-	status = bind_get_option(realm, init, "clientY", &present, &value);
+	status = event_init_coordinate(realm, init, "clientY", &present, &number);
 	if (status != 0)
 		return status;
 	if (present) {
-		status = vm_to_number(realm, value, &number);
-		if (status != 0)
-			return status;
 		event->mouse.client_y = number;
 		event->mouse.page_y = number;
 	}
 
-	/* The button. */
-	status = bind_get_option(realm, init, "button", &present, &value);
+	/* The movement since the last event. */
+	status = event_init_long(realm, init, "movementX", &present, &signed_number);
 	if (status != 0)
 		return status;
-	if (present) {
-		status = vm_to_number(realm, value, &number);
-		if (status != 0)
-			return status;
-		event->mouse.button = (int)number;
-	}
+	if (present)
+		event->movement_x = signed_number;
+	status = event_init_long(realm, init, "movementY", &present, &signed_number);
+	if (status != 0)
+		return status;
+	if (present)
+		event->movement_y = signed_number;
 
 	/* The other target of a crossing: an event target or nothing. */
 	status = bind_event_init_related(realm, init, event);
 	if (status != 0)
 		return status;
 
-	/* The modifiers. */
-	status = bind_event_init_modifiers(realm, init, event);
+	/* The place on the screen. */
+	status = event_init_coordinate(realm, init, "screenX", &present, &number);
 	if (status != 0)
 		return status;
+	if (present)
+		event->screen_x = number;
+	status = event_init_coordinate(realm, init, "screenY", &present, &number);
+	if (status != 0)
+		return status;
+	if (present)
+		event->screen_y = number;
 
 	/* Succeeded: the init is taken. */
 	return 0;
+}
+
+/*
+ * Copies the pointer of a trusted event into it; the place on the screen
+ * is the place in the viewport, as the window sits at the screen's origin.
+ */
+void
+bind_event_set_mouse(
+	struct bind_event *event,
+	const struct bind_mouse *mouse)
+{
+	event->mouse = *mouse;
+	event->screen_x = mouse->client_x;
+	event->screen_y = mouse->client_y;
 }
 
 /*
@@ -1336,6 +1621,8 @@ listeners_trace(
 		vm_heap_mark_value(heap, listeners->items[index].callback);
 		if (listeners->items[index].source != NULL)
 			vm_heap_mark(heap, &listeners->items[index].source->cell);
+		if (listeners->items[index].incumbent != NULL && listeners->items[index].incumbent->managed)
+			vm_heap_mark(heap, &listeners->items[index].incumbent->cell);
 	}
 }
 
@@ -1490,6 +1777,7 @@ event_add_listener(
 	listener.source = NULL;
 	listener.inactive = 0;
 	listener.generation = window->document->generation;
+	listener.incumbent = vm_incumbent_realm(realm->heap);
 	status = bind_listeners_add(listeners, &listener, listeners->count);
 	if (status != 0)
 		return status;
@@ -1673,6 +1961,29 @@ event_construct(
 
 	/* The event with its type and init. */
 	status = bind_event_construct(realm, BIND_EVENT, args, count, result, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is made. */
+	return 0;
+}
+
+/* Makes a UIEvent (new UIEvent(type, init)); the shared constructor takes its view and detail. */
+static int
+event_construct_ui(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The event with its type and init. */
+	status = bind_event_construct(realm, BIND_UI_EVENT, args, count, result, &event);
 	if (status != 0)
 		return status;
 
@@ -3005,7 +3316,8 @@ event_init_mouse(
 	double client_y;
 	int32_t detail;
 	int32_t button;
-	int32_t screen;
+	int32_t screen_x;
+	int32_t screen_y;
 	int32_t place;
 	int bubbles;
 	int cancelable;
@@ -3048,11 +3360,11 @@ event_init_mouse(
 	if (error != 0)
 		return error;
 
-	/* The screen place (arguments 5 and 6) is converted and not kept. */
-	error = vm_to_int32(realm, js_argument(args, count, 5), &screen);
+	/* The screen place (arguments 5 and 6). */
+	error = vm_to_int32(realm, js_argument(args, count, 5), &screen_x);
 	if (error != 0)
 		return error;
-	error = vm_to_int32(realm, js_argument(args, count, 6), &screen);
+	error = vm_to_int32(realm, js_argument(args, count, 6), &screen_y);
 	if (error != 0)
 		return error;
 
@@ -3098,6 +3410,8 @@ event_init_mouse(
 	event->mouse.page_x = client_x;
 	event->mouse.page_y = client_y;
 	event->mouse.button = button;
+	event->screen_x = (double)screen_x;
+	event->screen_y = (double)screen_y;
 	event->related = related;
 	event->mouse.modifiers = 0;
 	if (shift)
@@ -3163,6 +3477,164 @@ event_view(
 	return 0;
 }
 
+/* Reports the device the event came from (sourceCapabilities): none is known. */
+static int
+event_source_capabilities(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a UI event has the attribute. */
+	error = event_ui_this(realm, this_value, &event);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: no device is described. */
+	*result = VM_VALUE_NULL;
+	return 0;
+}
+
+/* Reports the legacy number of the button or key (which). */
+static int
+event_which(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	uint32_t number;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a UI event has the attribute. */
+	error = event_ui_this(realm, this_value, &event);
+	if (error != 0)
+		return error;
+
+	/* A mouse event's button counts from 1, a key event's is its key code, any other has none. */
+	number = 0U;
+	if (bind_event_is_mouse(event->interface))
+		number = (uint32_t)(event->mouse.button + 1);
+	else if (event->interface == BIND_KEYBOARD_EVENT)
+		number = event->key_code;
+
+	/* Succeeded: the number is reported. */
+	*result = vm_value_number((double)number);
+	return 0;
+}
+
+/* Reports the pointer's horizontal place on the screen (screenX). */
+static int
+event_screen_x(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the place is reported. */
+	*result = vm_value_number(event->screen_x);
+	return 0;
+}
+
+/* Reports the pointer's vertical place on the screen (screenY). */
+static int
+event_screen_y(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the place is reported. */
+	*result = vm_value_number(event->screen_y);
+	return 0;
+}
+
+/* Reports the pointer's horizontal movement since the last event (movementX). */
+static int
+event_movement_x(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the movement is reported. */
+	*result = vm_value_int32(event->movement_x);
+	return 0;
+}
+
+/* Reports the pointer's vertical movement since the last event (movementY). */
+static int
+event_movement_y(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the movement is reported. */
+	*result = vm_value_int32(event->movement_y);
+	return 0;
+}
+
 /* Identifies the implemented interfaces that actually inherit UIEvent state. */
 static int
 event_is_ui(
@@ -3212,6 +3684,58 @@ event_ui_this(
 	}
 
 	/* Succeeded: the receiver has actual UI-derived state. */
+	return 0;
+}
+
+/*
+ * Takes UIEventInit's members in the dictionary's order (detail, then
+ * sourceCapabilities, then view) into a constructed UI-derived event; they
+ * are converted before any is stored, so a failed conversion leaves the
+ * defaults.
+ */
+static int
+event_take_ui_init(
+	struct vm_realm *realm,
+	vm_value init,
+	struct bind_event *event)
+{
+	vm_value value;
+	vm_value view;
+	int32_t detail;
+	int present;
+	int status;
+
+	/* The detail, a long: a missing member is 0. */
+	detail = 0;
+	status = bind_get_option(realm, init, "detail", &present, &value);
+	if (status != 0)
+		return status;
+	if (present) {
+		status = vm_to_int32(realm, value, &detail);
+		if (status != 0)
+			return status;
+	}
+
+	/* The source capabilities: only nothing can be given, as there is no InputDeviceCapabilities. */
+	status = bind_get_option(realm, init, "sourceCapabilities", &present, &value);
+	if (status != 0)
+		return status;
+	if (present && value != VM_VALUE_NULL && value != VM_VALUE_UNDEFINED) {
+		status = vm_throw_type_error(realm, "Failed to construct the event: The provided value is not of type 'InputDeviceCapabilities'.");
+		return status;
+	}
+
+	/* The view: missing, undefined and null name no Window. */
+	status = bind_get_option(realm, init, "view", &present, &value);
+	if (status != 0)
+		return status;
+	status = event_window_value(realm, value, &view);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event carries its view and detail. */
+	event->detail = vm_value_int32(detail);
+	event->view = view;
 	return 0;
 }
 
@@ -3798,6 +4322,7 @@ event_invoke(
 	struct bind_listener *listener;
 	struct vm_object *snapshot;
 	struct vm_cell *snapshot_root;
+	struct vm_realm *incumbent;
 	vm_value callback;
 	vm_value returned;
 	size_t index;
@@ -3874,6 +4399,7 @@ event_invoke(
 		present = bind_listeners_find(listeners, event->type, callback, capture, handler, &found);
 		if (!present)
 			continue;
+		incumbent = listeners->items[found].incumbent;
 		if (listeners->items[found].once)
 			event_forget_listener(listeners, found);
 
@@ -3883,7 +4409,7 @@ event_invoke(
 
 		/* Window's ErrorEvent handler uses its legacy five arguments and true cancellation. */
 		legacy_error = event_is_window_error(window, current, event, handler);
-		status = event_call_listener(window, callback, current, event_value, legacy_error, &returned);
+		status = event_call_listener(window, callback, incumbent, current, event_value, legacy_error, &returned);
 		if (status != 0)
 			goto cleanup;
 
@@ -3915,6 +4441,7 @@ static int
 event_call_listener(
 	struct bind_window *window,
 	vm_value callback,
+	struct vm_realm *incumbent,
 	vm_value current,
 	vm_value event_value,
 	int legacy_error,
@@ -3927,6 +4454,7 @@ event_call_listener(
 	vm_value arguments[5];
 	struct bind_event *event;
 	struct vm_string *empty;
+	struct vm_incumbent_saved saved;
 	unsigned argument_count;
 	int callable;
 	int status;
@@ -3934,6 +4462,8 @@ event_call_listener(
 	/* A function is called with the current target as this. */
 	*returned = VM_VALUE_UNDEFINED;
 	realm = window->realm;
+	if (incumbent != NULL)
+		vm_incumbent_enter(realm->heap, incumbent, &saved);
 	method = callback;
 	this_value = current;
 	callable = vm_value_is_callable(callback);
@@ -3942,8 +4472,11 @@ event_call_listener(
 	status = 0;
 	if (!callable) {
 		key = vm_key_from_ascii(realm->heap, "handleEvent");
-		if (key == VM_VALUE_EMPTY)
+		if (key == VM_VALUE_EMPTY) {
+			if (incumbent != NULL)
+				vm_incumbent_leave(realm->heap, &saved);
 			return ENOMEM;
+		}
 		status = vm_get(realm, callback, key, &method);
 		this_value = callback;
 		if (status == 0) {
@@ -3959,8 +4492,11 @@ event_call_listener(
 	if (status == 0 && legacy_error) {
 		event = bind_event_of(event_value);
 		empty = vm_atom_from_ascii(realm->heap, "");
-		if (empty == NULL)
+		if (empty == NULL) {
+			if (incumbent != NULL)
+				vm_incumbent_leave(realm->heap, &saved);
 			return ENOMEM;
+		}
 		arguments[0] = vm_value_cell(empty);
 		arguments[1] = vm_value_cell(empty);
 
@@ -3982,6 +4518,8 @@ event_call_listener(
 	/* Call with the exact native argument list after all defaults are ready. */
 	if (status == 0)
 		status = vm_call(realm, method, this_value, arguments, argument_count, returned);
+	if (incumbent != NULL)
+		vm_incumbent_leave(realm->heap, &saved);
 
 	/*
 	 * An exception or an error the engine could not report is said and the
@@ -4028,9 +4566,11 @@ event_fire(
 	if (status != 0)
 		return status;
 
-	/* The pointer, for a mouse event. */
-	if (mouse != NULL)
-		event->mouse = *mouse;
+	/* The pointer and the count of the clicks, for a mouse event. */
+	if (mouse != NULL) {
+		bind_event_set_mouse(event, mouse);
+		event->detail = vm_value_int32(mouse->detail);
+	}
 	event->related = related;
 
 	/* The dispatch. */

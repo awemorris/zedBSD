@@ -952,6 +952,12 @@ media_element_select_resource(
 	int answer;
 	int error;
 
+	/* An element of a template's inert contents fetches nothing: its source fails. */
+	if (dom_template_inert(&media->element->node)) {
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		return;
+	}
+
 	/* A srcObject: only a MediaSource is taken, by the script's side. */
 	if (text == NULL) {
 		answer = 0;

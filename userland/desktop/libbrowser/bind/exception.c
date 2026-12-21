@@ -53,7 +53,7 @@ static int exception_message_get(struct vm_realm *realm, vm_value this_value, co
 static int exception_code_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The state of a DOMException, which marks its strings. */
-static const struct vm_cell_type exception_state_type = { "dom-exception", exception_trace, NULL };
+static const struct vm_cell_type exception_state_type = { "dom-exception", exception_trace, NULL, 0 };
 
 /*
  * The names that have a legacy code.  The table is constant for the life
@@ -179,6 +179,17 @@ bind_throw_dom(
 	/* Succeeded: it is thrown. */
 	status = vm_throw(realm, exception);
 	return status;
+}
+
+/* Makes a DOMException of a name (one of WebIDL's) with a message, the same object new DOMException(message, name) makes. */
+int
+bind_dom_exception(
+	struct bind_window *window,
+	struct vm_string *name,
+	struct vm_string *message,
+	vm_value *exception)
+{
+	return exception_create(window, name, message, exception);
 }
 
 /* Marks a DOMException's name and message. */

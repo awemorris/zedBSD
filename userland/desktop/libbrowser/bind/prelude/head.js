@@ -8,9 +8,41 @@
 (function (native, g) {
   'use strict';
   var parseURL = native.parseURL;
-  function def(o, name, f) { Object.defineProperty(o, name, { value: f, writable: true, configurable: true, enumerable: false }); }
-  function hidden(o, name, v) { Object.defineProperty(o, name, { value: v, writable: true, configurable: true, enumerable: false }); }
-  function tag(C, name) { Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true }); }
+  // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
+  var OBJECT_DEFINE_PROPERTY = Object.defineProperty;
+  // A member of the web platform: enumerable as Web IDL makes it, but for an interface object or a namespace on the global object (a name
+  // that starts with a capital letter), a symbol and the prelude's own state (a name that starts with _). An interface object put on the
+  // global object is kept for publishMembers.
+  var INTERFACES = [];
+  function def(o, name, f) {
+    var global = o === g && typeof name === 'string' && name[0] >= 'A' && name[0] <= 'Z';
+    if (global && typeof f === 'function') INTERFACES[INTERFACES.length] = f;
+    OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: f, writable: true, configurable: true, enumerable: typeof name === 'string' && name[0] !== '_' && !global });
+  }
+  // Makes the members of the kept interfaces enumerable (a class's methods and accessors are not): the own string keys of the interface
+  // object and of its prototype, but not a function's length, name and prototype, the prototype's constructor, or the prelude's own
+  // state (a name that starts with _).
+  function publishMembers() {
+    var i, j, k, o, keys, key, d;
+    for (i = 0; i < INTERFACES.length; i++) {
+      for (j = 0; j < 2; j++) {
+        o = j === 0 ? INTERFACES[i] : INTERFACES[i].prototype;
+        if (o === null || (typeof o !== 'object' && typeof o !== 'function')) continue;
+        keys = REFLECT_OWN_KEYS(o);
+        for (k = 0; k < keys.length; k++) {
+          key = keys[k];
+          if (typeof key !== 'string' || key[0] === '_' || (j === 0 ? key === 'length' || key === 'name' || key === 'prototype' : key === 'constructor')) continue;
+          d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(o, key);
+          if (!d.enumerable && d.configurable) OBJECT_DEFINE_PROPERTY(o, key, { __proto__: null, enumerable: true });
+        }
+      }
+    }
+  }
+  // net.js, which runs after this, defines its members with the same def and publishes them when it ends.
+  native.shared.def = def;
+  native.shared.publishMembers = publishMembers;
+  function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
+  function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, SYMBOL_TO_STRING_TAG, { __proto__: null, value: name, configurable: true }); }
   var KEY = {};
 
   // The built-ins the window views use, taken before any script of the page runs (a page may replace the globals and the methods of the prototypes).
@@ -18,9 +50,71 @@
   var SAFE_PROXY = Proxy, SAFE_WEAK_MAP = WeakMap, SAFE_MAP = Map, SAFE_DOM_EXCEPTION = g.DOMException, OBJECT_CREATE = Object.create;
   var WEAK_MAP_GET = UNCURRY(WeakMap.prototype.get), WEAK_MAP_SET = UNCURRY(WeakMap.prototype.set);
   var MAP_GET = UNCURRY(Map.prototype.get), MAP_SET = UNCURRY(Map.prototype.set);
+  var WEAK_MAP_DELETE = UNCURRY(WeakMap.prototype.delete);
+  // What the check of a script's nonce calls while the page's script is stopped in the middle of it (a page may replace these).
+  var MUTATION_RECORD_TARGET = typeof g.MutationRecord === 'function' ? UNCURRY(Object.getOwnPropertyDescriptor(g.MutationRecord.prototype, 'target').get) : null;
+  // Object.prototype.hasOwnProperty and toString and Function.prototype.bind, called on an object without looking the method up on it.
+  var OBJECT_HAS_OWN = UNCURRY(Object.prototype.hasOwnProperty), OBJECT_TO_STRING = UNCURRY(Object.prototype.toString), FUNCTION_BIND = UNCURRY(Function.prototype.bind);
+  // The receiver check of Navigator's host getters, kept before a page can replace anything (it throws Illegal invocation for a non-Navigator this).
+  var NAVIGATOR_CHECK = g.Navigator ? UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get) : function () {};
+  // The timers and animation frames the prelude's own tasks are queued with: their own, with numbers a page's clearTimeout and
+  // cancelAnimationFrame do not reach (the natives do not read their this either).
+  var SET_TIMEOUT = native.setOwnTimer, CLEAR_TIMEOUT = native.clearOwnTimer, REQUEST_ANIMATION_FRAME = native.setOwnAnimationFrame;
+  // The microtask queue and the clock of the prelude's own tasks (natives that do not read their this either).
+  var QUEUE_MICROTASK = g.queueMicrotask, PERFORMANCE_NOW = g.performance ? g.performance.now : null;
+  // The promises the prelude makes, settles and waits for, the listeners it adds and the events it fires, the observers it
+  // watches the document with and the sets it keeps its state in.
+  var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);
+  var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),
+      EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);
+  var SAFE_MUTATION_OBSERVER = g.MutationObserver, MUTATION_OBSERVER_OBSERVE = SAFE_MUTATION_OBSERVER ? UNCURRY(SAFE_MUTATION_OBSERVER.prototype.observe) : null,
+      MUTATION_OBSERVER_TAKE_RECORDS = SAFE_MUTATION_OBSERVER ? UNCURRY(SAFE_MUTATION_OBSERVER.prototype.takeRecords) : null,
+      MUTATION_OBSERVER_DISCONNECT = SAFE_MUTATION_OBSERVER ? UNCURRY(SAFE_MUTATION_OBSERVER.prototype.disconnect) : null;
+  var SAFE_SET = Set, SET_ADD = UNCURRY(Set.prototype.add), SET_HAS = UNCURRY(Set.prototype.has), SET_DELETE = UNCURRY(Set.prototype.delete),
+      SET_FOR_EACH = UNCURRY(Set.prototype.forEach), SET_SIZE = UNCURRY(Reflect.getOwnPropertyDescriptor(Set.prototype, 'size').get),
+      MAP_HAS = UNCURRY(Map.prototype.has), MAP_DELETE = UNCURRY(Map.prototype.delete);
   var REFLECT_APPLY = Reflect.apply, REFLECT_GET = Reflect.get, REFLECT_SET = Reflect.set, REFLECT_HAS = Reflect.has,
       REFLECT_OWN_KEYS = Reflect.ownKeys, REFLECT_GET_OWN_PROPERTY_DESCRIPTOR = Reflect.getOwnPropertyDescriptor,
       REFLECT_DEFINE_PROPERTY = Reflect.defineProperty, REFLECT_DELETE_PROPERTY = Reflect.deleteProperty, REFLECT_GET_PROTOTYPE_OF = Reflect.getPrototypeOf;
   var SYMBOL_TO_STRING_TAG = Symbol.toStringTag;
+  // What the check of a URL another window is navigated to makes (a page may replace the methods of strings and of regular expressions).
+  var REGEXP_EXEC = UNCURRY(RegExp.prototype.exec);
+  // RegExp.prototype.test looks up the expression's exec, which a page may replace; the built-in exec is called directly.
+  function REGEXP_TEST(re, s) { return REGEXP_EXEC(re, s) !== null; }
+  var STRING_SLICE = UNCURRY(String.prototype.slice), STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);
+  var STRING_TO_LOWER_CASE = UNCURRY(String.prototype.toLowerCase);
+  // What the loader of import() uses (a page may replace these globals while a script of it is running).
+  var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, OBJECT_KEYS = Object.keys;
+  // The two functions animation.js gives view-transitions.js: how long the animations a script gave to the pseudo-elements still run, and whether
+  // a script paused one of the transition's own animations.
+  var vtAnimationsHook = null, vtPausedHook = null;
+  // The members of a set as an array, neither through the set's iterator nor through a setter a page may put on Array.prototype.
+  function setValues(s) {
+    var a = [], n = 0;
+    SET_FOR_EACH(s, function (v) { REFLECT_DEFINE_PROPERTY(a, n++, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); });
+    return a;
+  }
   // The Event interfaces of the events the browser fires (a page may replace the globals): the native ones here, the ones events.js makes or finds by name.
   var SAFE_EVENT = g.Event, SAFE_SUBMIT_EVENT = g.SubmitEvent, EVENT_INTERFACES = OBJECT_CREATE(null);
+  // The event handlers (onabort and the like) that objects of the prelude's classes call themselves, by object and type: each is
+  // { f: the function, t: native.incumbent() of the script that set it }, and callOwnHandler calls f with that script's realm as the
+  // incumbent (HTML's callback context), as the browser calls the handlers of its own objects.
+  var OWN_HANDLERS = new SAFE_WEAK_MAP();
+  function ownHandler(proto, type) {
+    REFLECT_DEFINE_PROPERTY(proto, 'on' + type, {
+      __proto__: null,
+      get: function () { var all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type]; return h ? h.f : null; },
+      set: function (v) {
+        var all = WEAK_MAP_GET(OWN_HANDLERS, this);
+        if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(OWN_HANDLERS, this, all); }
+        all[type] = typeof v === 'function' || (typeof v === 'object' && v !== null) ? { f: v, t: native.incumbent() } : null;
+      },
+      configurable: true, enumerable: true
+    });
+  }
+  function callOwnHandler(target, type, ev) {
+    var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];
+    if (h && typeof h.f === 'function') {
+      try { native.callAs(h.t, h.f, target, ev); } catch (e) { SET_TIMEOUT(function () { throw e; }, 0); }
+    }
+  }

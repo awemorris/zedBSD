@@ -42,7 +42,8 @@
  * vertex program makes of the slice.  The same device clears a colour
  * attachment with a draw too: the vertex program's triangle, and a
  * fragment program that writes the four push-constant words to colour 0
- * and reads no texture, sampler or buffer.
+ * and reads no texture, sampler or buffer.  The depth clear is the same
+ * draw with a fragment program that writes no colour.
  */
 
 #include <stddef.h>
@@ -160,6 +161,7 @@ static void build_resolve(struct meta_builder *builder, uint32_t samples);
 static void build_blit(struct meta_builder *builder);
 static void build_blit_3d(struct meta_builder *builder);
 static void build_clear(struct meta_builder *builder);
+static void build_clear_depth(struct meta_builder *builder);
 static uint32_t build_blit_depth(struct meta_builder *builder);
 static uint32_t build_blit_axis(struct meta_builder *builder, uint32_t position, uint32_t first_word, uint32_t size_word);
 static uint32_t ir_texture(struct meta_builder *builder, uint32_t first, uint32_t count, uint32_t message, uint32_t shape);
@@ -815,7 +817,7 @@ meta_build(
 		if (which == 0U)
 			build_vertex(builder, META_VERTEX_DEPTH);
 		else
-			build_clear(builder);
+			build_clear_depth(builder);
 		ir->push_bytes = GHCI_VK_META_CLEAR_WORDS * 4U;
 		break;
 	default:
@@ -1315,6 +1317,21 @@ build_clear(
 	builder->outputs[0].location = 0U;
 	builder->outputs[0].components = 4U;
 	builder->ir.output_count = 1U;
+}
+
+/*
+ * Writes the depth clear's fragment program: one that writes no colour.
+ * The depth is the vertex program's (a plane at the push constant's
+ * depth) and the colour stage writes no component, so the program has
+ * no output; the compiler gives it the all-ones sample mask every
+ * fragment program ends with, and nothing else.
+ */
+static void
+build_clear_depth(
+	struct meta_builder *builder)
+{
+	/* No output, no instruction. */
+	builder->ir.output_count = 0U;
 }
 
 /* Writes a blit's fragment program: the source sampled at level 0 at the coordinate of location 0, to colour 0. */
@@ -2008,7 +2025,9 @@ rows_place(
  * component of colour 0 written, one sample, the programs' registers,
  * varyings and fragment flags, and no vertex attribute.  The depth clear
  * is a draw that tests nothing (always passes), writes the depth, and
- * writes no component of colour.
+ * writes no component of colour (its fragment program has no colour
+ * output).  A fragment program always has the registers of the
+ * rasterizer's inputs, which is what the firmware requires of one.
  */
 static void
 meta_pso(

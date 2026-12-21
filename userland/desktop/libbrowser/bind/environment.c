@@ -36,21 +36,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#if !defined(_WIN32)
-#include <sys/utsname.h>
-#endif
 
 /* The colour depth of the screen, in bits per pixel (the surfaces are 32-bit, with 24 bits of colour). */
 #define ENVIRONMENT_COLOR_DEPTH	24
-
-/*
- * A string property of an interface's prototype that does not change for
- * the life of the program.
- */
-struct environment_string {
-	const char *name;
-	const char *value;
-};
 
 /*
  * A number property of an interface's prototype that does not change for
@@ -61,13 +49,25 @@ struct environment_number {
 	double value;
 };
 
+/* What a member of Navigator.prototype is (environment_navigator_member). */
+#define ENVIRONMENT_NAVIGATOR_TEXT	0	/* a string (the system's name where it has none) */
+#define ENVIRONMENT_NAVIGATOR_FLAG	1	/* a Boolean, true where the number is not zero */
+#define ENVIRONMENT_NAVIGATOR_NUMBER	2	/* a number */
+#define ENVIRONMENT_NAVIGATOR_NULL	3	/* null */
+#define ENVIRONMENT_NAVIGATOR_HOST	4	/* what its native getter reports */
+#define ENVIRONMENT_NAVIGATOR_METHOD	5	/* its native, a method whose length is the number */
+#define ENVIRONMENT_NAVIGATOR_FROZEN	6	/* a frozen array its native getter reports (environment_navigator_frozen) */
+
 /*
- * A Boolean property of an interface's prototype that does not change for
- * the life of the program.
+ * One member of Navigator.prototype: its name, what it is, and its string,
+ * number or native.
  */
-struct environment_flag {
+struct environment_navigator_member {
 	const char *name;
-	int value;
+	int kind;
+	const char *text;
+	double number;
+	vm_native native;
 };
 
 /*
@@ -106,7 +106,10 @@ struct environment_mark {
 	double start;
 };
 
-/* A genuine observer owns callback and pending mark references through its independently collectible wrapper. */
+/*
+ * A genuine observer owns callback and pending mark references through its independently collectible wrapper.
+ * incumbent is the realm of the script that made it (NULL for none), the incumbent while its callback runs.
+ */
 struct environment_performance_observer {
 	struct vm_cell cell;
 	struct environment_timeline *timeline;
@@ -116,6 +119,7 @@ struct environment_performance_observer {
 	int mode;
 	int active;
 	int dropped_required;
+	struct vm_realm *incumbent;
 };
 
 /* A delivered EntryList owns detached actual mark identities independently of its former observer. */
@@ -155,6 +159,8 @@ struct environment_resize_observation {
  * An IntersectionObserver's also: the threshold index each target last reported (int, parallel to targets; -1 before
  * the first), its root (an Element or a Document; VM_VALUE_NULL for the implicit root), the margins of the root and
  * of the scroll containers on the way, and its thresholds (double, ascending).
+ *
+ * incumbent is the realm of the script that made it (NULL for none), the incumbent while its callback runs.
  */
 struct environment_layout_observer {
 	struct vm_cell cell;
@@ -171,6 +177,7 @@ struct environment_layout_observer {
 	struct bind_margins root_margin;
 	struct bind_margins scroll_margin;
 	struct wb_vector thresholds;
+	struct vm_realm *incumbent;
 };
 
 /* What an IntersectionObserverEntry keeps: its numbers, its target and its three rectangles (DOMRects). */
@@ -265,10 +272,14 @@ static int environment_install_location(struct bind_window *window);
 static int environment_navigator_agent_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_app_version(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_user_agent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigator_language(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_languages(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigator_frozen(struct vm_realm *realm, struct vm_object *prototype, const struct environment_navigator_member *member);
 static int environment_navigator_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_java_enabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_send_beacon(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigator_constant(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigator_check(struct vm_realm *realm, vm_value this_value);
 static int environment_performance_now(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_time_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_nothing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -304,42 +315,37 @@ static const struct environment_part environment_location_parts[] = {
 };
 
 /*
- * The navigator's names that never change.  The table is constant for the
- * life of the program.
+ * The members of Navigator.prototype, in the order Chrome defines them: each
+ * attribute is an enumerable accessor that throws for anything but a
+ * navigator, and each operation an enumerable method.  The values that never
+ * change: cookies are kept, the network is taken to be there, nothing drives
+ * the browser, one processor runs the page's scripts and there are no touch
+ * points.  The table is constant for the life of the program.
  */
-static const struct environment_string environment_navigator_strings[] = {
-	{ "appCodeName", "Mozilla" },
-	{ "appName", "Netscape" },
-	{ "platform", NULL },
-	{ "product", "Gecko" },
-	{ "productSub", "20030107" },
-	{ "vendor", "Google Inc." },
-	{ "vendorSub", "" },
-	{ "language", "en-US" },
-	{ NULL, NULL }
-};
-
-/*
- * The navigator's flags: cookies are kept, the network is taken to be
- * there, and nothing drives the browser.  The table is constant for the
- * life of the program.
- */
-static const struct environment_flag environment_navigator_flags[] = {
-	{ "cookieEnabled", 1 },
-	{ "onLine", 1 },
-	{ "webdriver", 0 },
-	{ "pdfViewerEnabled", 0 },
-	{ NULL, 0 }
-};
-
-/*
- * The navigator's numbers: one processor for the page's scripts, and no
- * touch points.  The table is constant for the life of the program.
- */
-static const struct environment_number environment_navigator_numbers[] = {
-	{ "hardwareConcurrency", 1.0 },
-	{ "maxTouchPoints", 0.0 },
-	{ NULL, 0.0 }
+static const struct environment_navigator_member environment_navigator_members[] = {
+	{ "vendorSub", ENVIRONMENT_NAVIGATOR_TEXT, "", 0.0, NULL },
+	{ "productSub", ENVIRONMENT_NAVIGATOR_TEXT, "20030107", 0.0, NULL },
+	{ "vendor", ENVIRONMENT_NAVIGATOR_TEXT, "Google Inc.", 0.0, NULL },
+	{ "maxTouchPoints", ENVIRONMENT_NAVIGATOR_NUMBER, NULL, 0.0, NULL },
+	{ "doNotTrack", ENVIRONMENT_NAVIGATOR_NULL, NULL, 0.0, NULL },
+	{ "hardwareConcurrency", ENVIRONMENT_NAVIGATOR_NUMBER, NULL, 1.0, NULL },
+	{ "cookieEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 1.0, NULL },
+	{ "appCodeName", ENVIRONMENT_NAVIGATOR_TEXT, "Mozilla", 0.0, NULL },
+	{ "appName", ENVIRONMENT_NAVIGATOR_TEXT, "Netscape", 0.0, NULL },
+	{ "appVersion", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_app_version },
+	{ "platform", ENVIRONMENT_NAVIGATOR_TEXT, NULL, 0.0, NULL },
+	{ "product", ENVIRONMENT_NAVIGATOR_TEXT, "Gecko", 0.0, NULL },
+	{ "userAgent", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_user_agent },
+	{ "language", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_language },
+	{ "languages", ENVIRONMENT_NAVIGATOR_FROZEN, NULL, 0.0, environment_navigator_languages },
+	{ "onLine", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 1.0, NULL },
+	{ "webdriver", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
+	{ "plugins", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
+	{ "mimeTypes", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
+	{ "pdfViewerEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
+	{ "javaEnabled", ENVIRONMENT_NAVIGATOR_METHOD, NULL, 0.0, environment_navigator_java_enabled },
+	{ "sendBeacon", ENVIRONMENT_NAVIGATOR_METHOD, NULL, 1.0, environment_navigator_send_beacon },
+	{ NULL, 0, NULL, 0.0, NULL }
 };
 
 /*
@@ -367,34 +373,11 @@ static const char *const environment_timing_names[] = {
 };
 
 /*
- * The operations of Navigator.  The table is constant for the life of the
- * program.
- */
-static const struct bind_operation environment_navigator_operations[] = {
-	{ "javaEnabled", 0, environment_navigator_java_enabled },
-	{ "sendBeacon", 1, environment_navigator_send_beacon },
-	{ NULL, 0, NULL }
-};
-
-/*
- * The attributes of Navigator that depend on the host.  The table is
- * constant for the life of the program.
- */
-static const struct bind_attribute environment_navigator_attributes[] = {
-	{ "userAgent", environment_navigator_user_agent, NULL },
-	{ "appVersion", environment_navigator_app_version, NULL },
-	{ "languages", environment_navigator_languages, NULL },
-	{ "plugins", environment_navigator_list, NULL },
-	{ "mimeTypes", environment_navigator_list, NULL },
-	{ NULL, NULL, NULL }
-};
-
-/*
- * The Navigator interface (the names and flags are added to its
- * prototype by environment_install_navigator).
+ * The Navigator interface (its members are added to its prototype by
+ * environment_install_navigator).
  */
 const struct bind_interface bind_navigator_interface = {
-	"Navigator", BIND_NO_PARENT, 0, NULL, environment_navigator_attributes, environment_navigator_operations, NULL
+	"Navigator", BIND_NO_PARENT, 0, NULL, NULL, NULL, NULL
 };
 
 /*
@@ -407,12 +390,12 @@ const struct bind_interface bind_screen_interface = {
 
 /* Observer payloads retain their actual callback, relevant timeline and pending records until collection. */
 static const struct vm_cell_type environment_performance_observer_type = {
-	"performance-observer", environment_performance_observer_trace, environment_performance_observer_finalize
+	"performance-observer", environment_performance_observer_trace, environment_performance_observer_finalize, 0
 };
 
 /* Delivered snapshots retain and release their own detached native mark vector. */
 static const struct vm_cell_type environment_performance_list_type = {
-	"performance-entry-list", environment_performance_list_trace, environment_performance_list_finalize
+	"performance-entry-list", environment_performance_list_trace, environment_performance_list_finalize, 0
 };
 
 /* Only genuine native observer wrappers carry this private operation identity. */
@@ -425,9 +408,14 @@ static const struct vm_native_operations environment_performance_list_native = {
 	NULL, NULL, NULL, NULL, NULL
 };
 
+/* Only the window's navigator carries this operation identity, which its members' natives check. */
+static const struct vm_native_operations environment_navigator_native = {
+	NULL, NULL, NULL, NULL, NULL
+};
+
 /* Layout observers keep their callback through this payload of their object. */
 static const struct vm_cell_type environment_layout_observer_type = {
-	"layout-observer", environment_layout_observer_trace, environment_layout_observer_finalize
+	"layout-observer", environment_layout_observer_trace, environment_layout_observer_finalize, 0
 };
 
 /* Only the object a layout observer's constructor made carries this operation identity. */
@@ -437,7 +425,7 @@ static const struct vm_native_operations environment_layout_observer_native = {
 
 /* An entry keeps its target and rectangles through this payload of its object. */
 static const struct vm_cell_type environment_intersection_entry_type = {
-	"intersection-entry", environment_intersection_entry_trace, NULL
+	"intersection-entry", environment_intersection_entry_trace, NULL, 0
 };
 
 /* Only the object an observer's update made carries this operation identity. */
@@ -477,12 +465,12 @@ static const struct bind_attribute environment_entry_attributes[] = {
 
 /* A ResizeObserverEntry keeps its target, its rectangle and its sizes through this payload of its object. */
 static const struct vm_cell_type environment_resize_entry_type = {
-	"resize-entry", environment_resize_entry_trace, NULL
+	"resize-entry", environment_resize_entry_trace, NULL, 0
 };
 
 /* A ResizeObserverSize holds two numbers and no other value. */
 static const struct vm_cell_type environment_resize_size_type = {
-	"resize-size", NULL, NULL
+	"resize-size", NULL, NULL, 0
 };
 
 /* Only the object a ResizeObserver's update made carries this operation identity. */
@@ -573,12 +561,12 @@ const struct bind_interface bind_performance_observer_entry_list_interface = {
 
 /* The private timeline's type traces buffered wrappers and releases native vector storage. */
 static const struct vm_cell_type environment_timeline_type = {
-	"performance-timeline", environment_timeline_trace, environment_timeline_finalize
+	"performance-timeline", environment_timeline_trace, environment_timeline_finalize, 0
 };
 
 /* A mark's independently managed payload remains readable after its owner frame retires. */
 static const struct vm_cell_type environment_mark_type = {
-	"performance-mark", environment_mark_trace, NULL
+	"performance-mark", environment_mark_trace, NULL, 0
 };
 
 /* Distinct private native-operation identities brand ordinary extensible wrappers without virtual properties. */
@@ -689,9 +677,7 @@ static int environment_install_performance(struct bind_window *window);
 static int environment_install_image(struct bind_window *window);
 static int environment_install_window(struct bind_window *window);
 static int environment_instance(struct bind_window *window, int interface, const char *global, struct vm_object **object);
-static int environment_strings(struct vm_realm *realm, struct vm_object *object, const struct environment_string *table);
 static int environment_numbers(struct vm_realm *realm, struct vm_object *object, const struct environment_number *table);
-static int environment_flags(struct vm_realm *realm, struct vm_object *object, const struct environment_flag *table);
 static int environment_part_accessor(struct vm_realm *realm, struct vm_object *object, const char *name, vm_native getter, vm_native setter, int part);
 static int environment_empty_array(struct vm_realm *realm, vm_value *value);
 static int environment_screen_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -856,12 +842,16 @@ bind_environment_attribute_mutation(
 		handler_type = bind_handler_attribute_type(element, name);
 	existed = old_value != NULL;
 
-	/* An image whose source or CORS mode changed loads it again, its load or error event to follow. */
+	/*
+	 * An image whose source or CORS mode changed loads it again, its load or error event to follow.
+	 * One of a template's inert contents document does not load.
+	 */
 	if (window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML &&
 	    element->tag == DOM_TAG_IMG &&
 	    window->host.image != NULL &&
-	    (vm_string_equal_ascii(name, "src") || vm_string_equal_ascii(name, "crossorigin"))) {
+	    (vm_string_equal_ascii(name, "src") || vm_string_equal_ascii(name, "crossorigin")) &&
+	    !bind_template_inert(&element->node)) {
 		status = window->host.image(window->host.context, element, 1, NULL);
 		if (status != 0)
 			return status;
@@ -883,6 +873,14 @@ bind_environment_attribute_mutation(
 	status = bind_mutation_attribute(document, element, name, ns, namespace_uri, old_value);
 	if (status != 0)
 		return status;
+
+	/* A meta element whose pragma changed gives it again. */
+	if (window != NULL && ns == DOM_NS_NONE && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_META) &&
+	    (vm_string_equal_ascii(name, "http-equiv") || vm_string_equal_ascii(name, "content"))) {
+		status = bind_csp_meta(window, element);
+		if (status != 0)
+			return status;
+	}
 
 	/* A script element that gains a src is prepared, through the insertion hook. */
 	if (window != NULL && ns == DOM_NS_NONE && old_value == NULL &&
@@ -1115,38 +1113,65 @@ bind_scroll_to_url_fragment(
 	return 0;
 }
 
-/* Makes navigator with its names, flags and numbers. */
+/* Makes navigator with its members. */
 static int
 environment_install_navigator(
 	struct bind_window *window)
 {
+	const struct environment_navigator_member *member;
 	struct vm_realm *realm;
 	struct vm_object *prototype;
 	struct vm_object *navigator;
+	struct vm_function *function;
+	struct vm_property property;
+	vm_native getter;
+	vm_value constructor;
+	vm_value key;
+	int deleted;
+	int found;
 	int error;
 
-	/* The prototype carries what never changes. */
+	/* The members, in Chrome's order; an attribute's getter finds its member by its index. */
 	realm = window->realm;
 	prototype = window->prototypes[BIND_NAVIGATOR];
-	error = environment_strings(realm, prototype, environment_navigator_strings);
-	if (error != 0)
-		return error;
-	error = environment_flags(realm, prototype, environment_navigator_flags);
-	if (error != 0)
-		return error;
-	error = environment_numbers(realm, prototype, environment_navigator_numbers);
+	for (member = environment_navigator_members; member->name != NULL; member++) {
+		if (member->kind == ENVIRONMENT_NAVIGATOR_METHOD) {
+			error = js_builtin_function(realm, member->name, (unsigned)member->number, member->native, NULL, &function);
+			if (error == 0)
+				error = js_builtin_value(realm, prototype, member->name, vm_value_cell(function), JS_BUILTIN_METHOD | VM_PROPERTY_ENUMERABLE);
+		} else if (member->kind == ENVIRONMENT_NAVIGATOR_FROZEN) {
+			error = environment_navigator_frozen(realm, prototype, member);
+		} else {
+			getter = environment_navigator_constant;
+			if (member->kind == ENVIRONMENT_NAVIGATOR_HOST)
+				getter = member->native;
+			error = environment_part_accessor(realm, prototype, member->name, getter, NULL, (int)(member - environment_navigator_members));
+		}
+		if (error != 0)
+			return error;
+	}
+
+	/* The constructor follows the members, as in Chrome (the interface was made with it first). */
+	key = vm_key_from_ascii(realm->heap, "constructor");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	found = vm_object_get_own(prototype, key, &property);
+	if (found < 0)
+		return -found;
+	if (found == 0)
+		return EINVAL;
+	constructor = *property.value;
+	error = vm_object_delete(realm->heap, prototype, key, &deleted);
+	if (error == 0)
+		error = js_builtin_value(realm, prototype, "constructor", constructor, JS_BUILTIN_METHOD);
 	if (error != 0)
 		return error;
 
-	/* doNotTrack is null: the user has not said. */
-	error = js_builtin_value(realm, prototype, "doNotTrack", VM_VALUE_NULL, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-	if (error != 0)
-		return error;
-
-	/* The window's navigator. */
+	/* The window's navigator, which its members know by its identity. */
 	error = environment_instance(window, BIND_NAVIGATOR, "navigator", &navigator);
 	if (error != 0)
 		return error;
+	navigator->native_operations = &environment_navigator_native;
 
 	/* Succeeded: navigator is on the global object. */
 	return 0;
@@ -1552,9 +1577,9 @@ environment_install_crypto(
 	crypto = vm_object_create(realm->heap, realm->object_prototype);
 	if (crypto == NULL)
 		return ENOMEM;
-	error = js_builtin_method(realm, crypto, "getRandomValues", 1, environment_get_random_values);
+	error = bind_define_operation(realm, crypto, "getRandomValues", 1, environment_get_random_values);
 	if (error == 0)
-		error = js_builtin_method(realm, crypto, "randomUUID", 0, environment_random_uuid);
+		error = bind_define_operation(realm, crypto, "randomUUID", 0, environment_random_uuid);
 	if (error == 0)
 		error = js_builtin_value(realm, realm->global, "crypto", vm_value_cell(crypto), VM_PROPERTY_DEFAULT);
 	return error;
@@ -1565,7 +1590,6 @@ static int
 environment_install_structured_clone(
 	struct vm_realm *realm)
 {
-	struct vm_string *source;
 	struct vm_function *detach;
 	struct vm_function *detached;
 	vm_value maker;
@@ -1574,10 +1598,7 @@ environment_install_structured_clone(
 	int status;
 
 	/* The maker made by running its source. */
-	source = vm_string_from_utf8(realm->heap, environment_structured_clone, sizeof(environment_structured_clone) - 1U);
-	if (source == NULL)
-		return ENOMEM;
-	status = js_builtin_evaluate(realm, source, 0, &maker);
+	status = js_builtin_evaluate_static(realm, environment_structured_clone, environment_structured_clone, sizeof(environment_structured_clone) - 1U, 0, &maker);
 	if (status != 0) {
 		/* A failure to build it leaves the global without it. */
 		realm->exception = VM_VALUE_UNDEFINED;
@@ -1626,9 +1647,9 @@ environment_install_window(
 		return error;
 
 	/* Binary string conversion used by resource loaders. */
-	error = js_builtin_method(realm, global, "atob", 1, environment_atob);
+	error = bind_define_operation(realm, global, "atob", 1, environment_atob);
 	if (error == 0)
-		error = js_builtin_method(realm, global, "btoa", 1, environment_btoa);
+		error = bind_define_operation(realm, global, "btoa", 1, environment_btoa);
 	if (error == 0)
 		error = environment_install_structured_clone(realm);
 	if (error == 0)
@@ -1739,34 +1760,6 @@ bind_navigator_natives(
 	return 0;
 }
 
-/* Defines each string of a table on an object. */
-static int
-environment_strings(
-	struct vm_realm *realm,
-	struct vm_object *object,
-	const struct environment_string *table)
-{
-	const char *text;
-	vm_value value;
-	int error;
-
-	/* Each entry, a string that cannot be assigned (the system's name for an entry without a value). */
-	for (; table->name != NULL; table++) {
-		text = table->value;
-		if (text == NULL)
-			text = wb_os_platform_name();
-		error = bind_string(realm, text, &value);
-		if (error != 0)
-			return error;
-		error = js_builtin_value(realm, object, table->name, value, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-		if (error != 0)
-			return error;
-	}
-
-	/* Succeeded: the strings are defined. */
-	return 0;
-}
-
 /* Defines each number of a table on an object. */
 static int
 environment_numbers(
@@ -1784,30 +1777,6 @@ environment_numbers(
 	}
 
 	/* Succeeded: the numbers are defined. */
-	return 0;
-}
-
-/* Defines each flag of a table on an object. */
-static int
-environment_flags(
-	struct vm_realm *realm,
-	struct vm_object *object,
-	const struct environment_flag *table)
-{
-	vm_value value;
-	int error;
-
-	/* Each entry, a Boolean that cannot be assigned. */
-	for (; table->name != NULL; table++) {
-		value = VM_VALUE_FALSE;
-		if (table->value)
-			value = VM_VALUE_TRUE;
-		error = js_builtin_value(realm, object, table->name, value, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-		if (error != 0)
-			return error;
-	}
-
-	/* Succeeded: the flags are defined. */
 	return 0;
 }
 
@@ -1904,6 +1873,66 @@ environment_empty_array(
 	return 0;
 }
 
+/* Throws unless the value is a navigator (Chrome's TypeError for a member of Navigator used on anything else). */
+static int
+environment_navigator_check(
+	struct vm_realm *realm,
+	vm_value this_value)
+{
+	struct vm_object *object;
+
+	/* The window's navigator, of any window, carries the identity. */
+	if (vm_value_is_object(this_value)) {
+		object = (struct vm_object *)vm_value_as_cell(this_value);
+		if (object->native_operations == &environment_navigator_native)
+			return 0;
+	}
+
+	/* Anything else, the prototype itself included. */
+	return bind_throw_illegal(realm);
+}
+
+/* Reports a member of navigator that never changes (the getter's data: its index in the members). */
+static int
+environment_navigator_constant(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct environment_navigator_member *member;
+	const char *text;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
+
+	/* The member, by the getter's data. */
+	member = &environment_navigator_members[vm_value_as_int32(js_builtin_callee(realm)->data)];
+	switch (member->kind) {
+	case ENVIRONMENT_NAVIGATOR_TEXT:
+		text = member->text;
+		if (text == NULL)
+			text = wb_os_platform_name();
+		return bind_string(realm, text, result);
+	case ENVIRONMENT_NAVIGATOR_FLAG:
+		*result = member->number != 0.0 ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+		return 0;
+	case ENVIRONMENT_NAVIGATOR_NUMBER:
+		*result = vm_value_number(member->number);
+		return 0;
+	default:
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+}
+
 /* Reports navigator.userAgent: the User-Agent the host sends. */
 static int
 environment_navigator_user_agent(
@@ -1917,9 +1946,13 @@ environment_navigator_user_agent(
 	const char *agent;
 	int error;
 
-	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
 
 	/* A host that names no agent leaves it empty. */
 	window = bind_window_of(realm);
@@ -1950,9 +1983,13 @@ environment_navigator_app_version(
 	const char *slash;
 	int error;
 
-	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
 
 	/* The agent, from after the product's name. */
 	window = bind_window_of(realm);
@@ -1974,9 +2011,10 @@ environment_navigator_app_version(
 
 /*
  * Reports what navigator.userAgentData is made of, in one string the
- * prelude splits at the bars: the major version, the grease brand and its
- * major version, the processor's family, the width of its words in bits,
- * the operating system's version and its name.
+ * prelude splits at the bars: the major version and the full version of the
+ * engine, the processor's family, the width of its words in bits, the
+ * operating system's version and its name, the number of brands, and each
+ * brand's name, major version and full version.
  */
 static int
 environment_navigator_agent_data(
@@ -1986,11 +2024,14 @@ environment_navigator_agent_data(
 	unsigned count,
 	vm_value *result)
 {
-	char text[256];
-	const char *machine;
+	struct net_agent_brand brands[3];
+	char text[512];
 	const char *family;
 	const char *bits;
 	char version[64];
+	size_t length;
+	size_t number;
+	size_t index;
 	int error;
 
 	UNUSED_PARAMETER(this_value);
@@ -1998,49 +2039,17 @@ environment_navigator_agent_data(
 	UNUSED_PARAMETER(count);
 
 	/* The processor's family and its word, by the name navigator.platform ends with. */
-	machine = wb_os_platform_name();
-	family = "";
-	bits = "64";
-	if (strstr(machine, "x86_64") != NULL || strstr(machine, "Win32") != NULL)
-		family = "x86";
-	else if (strstr(machine, "aarch64") != NULL)
-		family = "arm";
-	else if (strstr(machine, "i686") != NULL) {
-		family = "x86";
-		bits = "32";
-	}
+	net_agent_machine(&family, &bits);
 
-	/* The kernel's release up to its third number (empty where the system does not tell). */
-	version[0] = '\0';
-#if !defined(_WIN32)
-	{
-		struct utsname name;
-		int major;
-		int minor;
-		int patch;
-		int found;
-
-		if (uname(&name) == 0) {
-			patch = 0;
-			found = sscanf(name.release, "%d.%d.%d", &major, &minor, &patch);
-			if (found >= 2)
-				snprintf(version, sizeof(version), "%d.%d.%d", major, minor, patch);
-		}
-	}
-#endif
+	/* The operating system's version. */
+	net_agent_platform_version(version, sizeof(version));
 
 	/* The fields, one string. */
-	snprintf(
-		text,
-		sizeof(text),
-		"%s|%s|%s|%s|%s|%s|%s",
-		WB_AGENT_MAJOR,
-		WB_AGENT_GREASE_BRAND,
-		WB_AGENT_GREASE_MAJOR,
-		family,
-		bits,
-		version,
-		WB_AGENT_PLATFORM);
+	length = (size_t)snprintf(text, sizeof(text), "%s|%s|%s|%s|%s|%s", WB_AGENT_MAJOR, WB_AGENT_BUILD, family, bits, version, WB_AGENT_PLATFORM);
+	number = net_agent_brands(brands);
+	length += (size_t)snprintf(text + length, sizeof(text) - length, "|%u", (unsigned)number);
+	for (index = 0; index < number && length < sizeof(text); index++)
+		length += (size_t)snprintf(text + length, sizeof(text) - length, "|%s|%s|%s", brands[index].name, brands[index].major, brands[index].full);
 	error = bind_string(realm, text, result);
 	if (error != 0)
 		return error;
@@ -2049,7 +2058,35 @@ environment_navigator_agent_data(
 	return 0;
 }
 
-/* Reports navigator.languages: the one language, in a new array. */
+/* Reports navigator.language: the user's language. */
+static int
+environment_navigator_language(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
+
+	/* The language the requests and Intl follow. */
+	error = bind_string(realm, net_language(), result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the language is reported. */
+	return 0;
+}
+
+/* Reports navigator.languages: the frozen array the getter keeps (the same one every time). */
 static int
 environment_navigator_languages(
 	struct vm_realm *realm,
@@ -2058,25 +2095,116 @@ environment_navigator_languages(
 	unsigned count,
 	vm_value *result)
 {
-	vm_value language;
 	int error;
 
-	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The language navigator.language names. */
-	error = bind_string(realm, "en-US", &language);
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
 	if (error != 0)
 		return error;
 
-	/* The array of it. */
-	error = js_builtin_array(realm, &language, 1, result);
-	if (error != 0)
-		return error;
+	/* The array was made with the getter. */
+	*result = js_builtin_callee(realm)->data;
 
 	/* Succeeded: the languages are reported. */
 	return 0;
+}
+
+/*
+ * Defines an attribute of navigator whose value is a frozen array of the
+ * user's languages, made once here: an accessor on the prototype whose
+ * getter (member's native) keeps the array in its data.
+ */
+static int
+environment_navigator_frozen(
+	struct vm_realm *realm,
+	struct vm_object *prototype,
+	const struct environment_navigator_member *member)
+{
+	const char *const *list;
+	struct vm_object *array;
+	struct vm_function *function;
+	struct vm_accessor *accessor;
+	struct vm_cell *roots[3];
+	char getter_name[80];
+	vm_value key;
+	vm_value value;
+	size_t number;
+	size_t index;
+	unsigned registered;
+	int done;
+	int status;
+
+	/* The languages, most preferred first. */
+	number = net_languages(&list);
+	for (index = 0U; index < 3U; index++)
+		roots[index] = NULL;
+	registered = 0U;
+	for (index = 0U; index < 3U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			goto cleanup;
+		registered++;
+	}
+
+	/* A real array, each language an enumerable own index. */
+	array = vm_array_create(realm->heap, realm->array_prototype);
+	if (array == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[0] = &array->cell;
+	for (index = 0U; index < number; index++) {
+		status = bind_string(realm, list[index], &value);
+		if (status != 0)
+			goto cleanup;
+		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), value, VM_PROPERTY_ENUMERABLE);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* The length cannot change, and nothing can be added. */
+	key = vm_key_from_ascii(realm->heap, "length");
+	if (key == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	status = vm_object_define(realm->heap, array, key, vm_value_int32((int32_t)number), 0U);
+	if (status != 0)
+		goto cleanup;
+	status = vm_object_prevent_extensions(array, &done);
+	if (status != 0)
+		goto cleanup;
+	if (!done) {
+		status = EINVAL;
+		goto cleanup;
+	}
+
+	/* The getter, which keeps the array. */
+	snprintf(getter_name, sizeof(getter_name), "get %s", member->name);
+	status = js_builtin_function(realm, getter_name, 0, member->native, NULL, &function);
+	if (status != 0)
+		goto cleanup;
+	roots[1] = &function->object.cell;
+	function->data = vm_value_cell(array);
+	accessor = vm_accessor_create(realm->heap, vm_value_cell(function), VM_VALUE_UNDEFINED);
+	if (accessor == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[2] = &accessor->cell;
+	status = js_builtin_value(realm, prototype, member->name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+
+cleanup:
+	while (registered > 0U) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* Succeeded or not: the accessor is defined. */
+	return status;
 }
 
 /* Reports navigator.plugins and navigator.mimeTypes: there are none. */
@@ -2090,9 +2218,13 @@ environment_navigator_list(
 {
 	int error;
 
-	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
 
 	/* An empty list. */
 	error = environment_empty_array(realm, result);
@@ -2112,10 +2244,15 @@ environment_navigator_java_enabled(
 	unsigned count,
 	vm_value *result)
 {
-	UNUSED_PARAMETER(realm);
-	UNUSED_PARAMETER(this_value);
+	int error;
+
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: false. */
 	*result = VM_VALUE_FALSE;
@@ -2137,7 +2274,10 @@ environment_navigator_send_beacon(
 	struct vm_string *url;
 	int error;
 
-	UNUSED_PARAMETER(this_value);
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
 
 	/* The URL is converted as the method's argument is, which may throw. */
 	error = bind_to_string(realm, js_argument(args, count, 0), &url);
@@ -2189,6 +2329,7 @@ environment_name_set(
 {
 	struct bind_window *window;
 	struct vm_string *name;
+	struct wb_buffer text;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -2209,6 +2350,16 @@ environment_name_set(
 		return 0;
 	}
 	window->target_name = name;
+
+	/* The top-level window of a frame of another agent tells its element, which keeps the name for the frame's next documents. */
+	if (window->remote_framed && window->host.remote != NULL && window->host.remote->name != NULL) {
+		wb_buffer_init(&text);
+		status = vm_string_to_utf8(name, &text);
+		if (status == 0)
+			(void)window->host.remote->name(window->host.remote_context, wb_buffer_string(&text), text.length);
+		wb_buffer_release(&text);
+		return status;
+	}
 	return 0;
 }
 
@@ -3935,6 +4086,8 @@ environment_layout_observer_trace(
 	vm_heap_mark_value(heap, observer->root);
 	if (observer->wrapper != NULL)
 		vm_heap_mark(heap, &observer->wrapper->cell);
+	if (observer->incumbent != NULL && observer->incumbent->managed)
+		vm_heap_mark(heap, &observer->incumbent->cell);
 
 	/* The targets are watched (or wait for the rendering update), the entries wait for the task that delivers them. */
 	items = observer->targets.items;
@@ -4062,6 +4215,7 @@ environment_layout_construct(
 			wb_vector_init(&observer->thresholds, sizeof(double));
 			observer->root = VM_VALUE_NULL;
 			observer->callback = callback;
+			observer->incumbent = vm_incumbent_realm(realm->heap);
 			observer->type = type;
 			observer->sequence = window->layout_sequence;
 			window->layout_sequence++;
@@ -5349,6 +5503,7 @@ environment_layout_deliver(
 	struct bind_window *window,
 	struct environment_layout_observer *observer)
 {
+	struct vm_incumbent_saved saved;
 	struct vm_realm *realm;
 	struct vm_cell *root;
 	vm_value arguments[2];
@@ -5367,10 +5522,14 @@ environment_layout_deliver(
 	if (status != 0)
 		return status;
 
-	/* The callback gets the entries and the observer, which is its this. */
+	/* The callback gets the entries and the observer, which is its this; the script that made the observer is the incumbent. */
 	arguments[0] = array;
 	arguments[1] = vm_value_cell(observer->wrapper);
+	if (observer->incumbent != NULL)
+		vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
 	status = vm_call(realm, observer->callback, arguments[1], arguments, 2, &ignored);
+	if (observer->incumbent != NULL)
+		vm_incumbent_leave(realm->heap, &saved);
 	vm_heap_remove_root(realm->heap, &root);
 
 	/* What it throws, or an error the engine could not report, is said; running out of memory or a request to end stops. */
@@ -6483,6 +6642,8 @@ environment_performance_observer_trace(
 	observer = (struct environment_performance_observer *)cell;
 	vm_heap_mark(heap, &observer->timeline->cell);
 	vm_heap_mark_value(heap, observer->callback);
+	if (observer->incumbent != NULL && observer->incumbent->managed)
+		vm_heap_mark(heap, &observer->incumbent->cell);
 
 	/* The callback's receiver is the genuine wrapper, never a reconstructed lookalike. */
 	if (observer->wrapper != NULL)
@@ -6717,6 +6878,7 @@ environment_performance_observer_construct(
 	/* Complete the traceable state before constructing another VM object. */
 	observer->timeline = timeline;
 	observer->callback = callback;
+	observer->incumbent = vm_incumbent_realm(realm->heap);
 	observer->wrapper = NULL;
 	observer->mode = 0;
 	observer->active = 0;
@@ -7291,6 +7453,7 @@ environment_performance_dispatch(
 	vm_value snapshot;
 	vm_value list;
 	vm_value wrapper;
+	struct vm_incumbent_saved saved;
 	vm_value callback_args[3];
 	vm_value returned;
 	unsigned index;
@@ -7383,7 +7546,11 @@ environment_performance_dispatch(
 		callback_args[0] = list;
 		callback_args[1] = wrapper;
 		callback_args[2] = vm_value_cell(options);
+		if (observer->incumbent != NULL)
+			vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
 		status = vm_call(realm, observer->callback, wrapper, callback_args, 3U, &returned);
+		if (observer->incumbent != NULL)
+			vm_incumbent_leave(realm->heap, &saved);
 		status = bind_callback_status(window, status, "a PerformanceObserver");
 
 		/* Running out of memory or a request to end cannot silently discard the remaining native task work. */

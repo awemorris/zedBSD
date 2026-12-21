@@ -18,6 +18,7 @@
 		browser_script_tool;
 		browser_threads_set;
 		browser_audio_set;
+		browser_language_set;
 	local:
 		*;
 };

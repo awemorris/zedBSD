@@ -69,10 +69,19 @@ struct paint_scene *view_remotes_scene(void *context, uint64_t frame, layout_uni
 /*
  * Hands a pointer's or a key's input to a frame (its viewport's place for
  * a pointer), on the page's own thread: type is the DOM's event type
- * ("mousemove", "mousedown", "mouseup", "wheel", "keydown", "keyup").
+ * ("mousemove", "mousedown", "mouseup", "wheel", "keydown", "keyup"), or "leave" when the mouse leaves the frame.
  * Reports 0, or ENOENT when it has ended.
  */
 int view_remotes_pointer(struct view_remotes *remotes, uint64_t frame, const char *type, const struct page_pointer *pointer);
+
+/*
+ * Hands a finger's input to a frame (its viewport's place), on the page's own thread: what is PAGE_TOUCH_DOWN to
+ * PAGE_TOUCH_CANCEL for the finger's pointer events, or VIEW_REMOTE_TAP_PRESS and VIEW_REMOTE_TAP_RELEASE for the
+ * mouse events of its tap; contact is the finger's number.  Reports 0, or ENOENT when the frame has ended.
+ */
+#define VIEW_REMOTE_TAP_PRESS 4
+#define VIEW_REMOTE_TAP_RELEASE 5
+int view_remotes_touch(struct view_remotes *remotes, uint64_t frame, int what, uint32_t contact, const struct page_pointer *pointer);
 int view_remotes_key(struct view_remotes *remotes, uint64_t frame, const char *type, const char *key, const char *code, int repeat, unsigned modifiers);
 
 /* The calls a page gives its iframes of other origins through (frames.c's table holds them). */
@@ -80,6 +89,8 @@ int view_remotes_load(void *context, struct page *page, struct dom_element *elem
 void view_remotes_close(void *context, struct dom_element *element);
 /* Finds again what of each frame of another agent the top-level viewport shows, and tells the frames it changed for. */
 void view_remotes_seen(void *context, struct page *page);
+/* A thread that ran windows of the view's agent ends: no frame's list names it, and its queued entries go to the page's thread. */
+void view_remotes_runner_gone(struct view_remotes *remotes, void *runner);
 uint64_t view_remotes_frame(void *context, const struct dom_element *element, int width, int height);
 void view_remotes_before_unload(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
 const struct bind_remote_calls *view_remotes_parent_calls(void);

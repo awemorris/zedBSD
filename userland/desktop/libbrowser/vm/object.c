@@ -45,27 +45,27 @@ static void object_accessor_trace(struct vm_heap *heap, struct vm_cell *cell);
 
 /* The cell type of plain objects: they hold their shape, prototype, slots and elements. */
 const struct vm_cell_type vm_object_type = {
-	"object", vm_object_trace, vm_object_finalize
+	"object", vm_object_trace, vm_object_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /* The cell type of arrays: plain objects whose length follows their elements. */
 const struct vm_cell_type vm_array_type = {
-	"array", vm_object_trace, vm_object_finalize
+	"array", vm_object_trace, vm_object_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /* The cell type of symbols: they hold their description. */
 const struct vm_cell_type vm_symbol_type = {
-	"symbol", object_symbol_trace, NULL
+	"symbol", object_symbol_trace, NULL, 0
 };
 
 /* The cell type of accessor pairs: they hold their getter and setter. */
 const struct vm_cell_type vm_accessor_type = {
-	"accessor", object_accessor_trace, NULL
+	"accessor", object_accessor_trace, NULL, 0
 };
 
 /* Proxy payloads share ordinary object storage and retain two additional managed edges. */
 static const struct vm_cell_type object_proxy_type = {
-	"proxy", object_proxy_trace, vm_object_finalize
+	"proxy", object_proxy_trace, vm_object_finalize, VM_CELL_LAZY_SWEEP
 };
 
 static int object_grow_slots(struct vm_object *object, uint32_t count);
@@ -306,7 +306,7 @@ vm_object_create(
 	registered = 0;
 	error = 0;
 	for (index = 0; index < 2U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			break;
 		registered++;
@@ -325,7 +325,7 @@ vm_object_create(
 	/* No factory-owned roots survive a failed or complete construction. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* Allocation or shape failure leaves no published object. */
@@ -360,7 +360,7 @@ vm_array_create(
 	registered = 0;
 	error = 0;
 	for (index = 0; index < 2U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			break;
 		registered++;
@@ -382,14 +382,10 @@ vm_array_create(
 			array->flags |= VM_OBJECT_ARRAY;
 			array->kind = VM_KIND_ARRAY;
 
-			/* Heap-owned atoms keep the key, while this root keeps the Array. */
-			key = vm_key_from_ascii(heap, "length");
-			if (key == VM_VALUE_EMPTY) {
-				error = ENOMEM;
-				break;
-			}
+			/* The heap keeps the key, while this root keeps the Array. */
+			key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
 
-			/* Store the zero length only after the key has a heap-owned atom. */
+			/* Stores the zero length. */
 			error = object_store_named(heap, array, key, vm_value_int32(0), VM_PROPERTY_WRITABLE);
 		} while (0);
 	}
@@ -397,7 +393,7 @@ vm_array_create(
 	/* Even a partially initialized Array becomes reclaimable after failure. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* Report the allocation or length-property failure through the existing NULL convention. */
@@ -448,7 +444,7 @@ vm_proxy_create(
 	roots[3] = NULL;
 	registered = 0;
 	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -498,7 +494,7 @@ cleanup:
 	/* Release only registrations actually acquired before a possible failure. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Preserve an abrupt outcome after releasing this frame's ownership. */
@@ -589,19 +585,19 @@ vm_symbol_create(
 	is_cell = vm_value_is_cell(description);
 	if (is_cell)
 		root = vm_value_as_cell(description);
-	error = vm_heap_add_root(heap, &root);
+	error = vm_heap_add_root_fast(heap, &root);
 	if (error != 0)
 		return NULL;
 	symbol = vm_heap_alloc(heap, &vm_symbol_type, sizeof(*symbol));
 	if (symbol == NULL) {
-		vm_heap_remove_root(heap, &root);
+		vm_heap_remove_root_fast(heap, &root);
 		return NULL;
 	}
 
 	/* The new symbol owns its description before temporary ownership ends. */
 	symbol->description = description;
 	symbol->private_name = 0;
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 
 	/* Succeeded: the symbol. */
 	return symbol;
@@ -635,7 +631,7 @@ vm_accessor_create(
 		roots[1] = vm_value_as_cell(setter);
 	registered = 0;
 	for (index = 0; index < 2U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			break;
 		registered++;
@@ -647,7 +643,7 @@ vm_accessor_create(
 		accessor = vm_heap_alloc(heap, &vm_accessor_type, sizeof(*accessor));
 	while (registered > 0U) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* A failed root or cell allocation publishes no partial pair. */
@@ -1113,10 +1109,10 @@ vm_array_set_length(
 	root = &array->cell;
 	wb_vector_init(&keys, sizeof(vm_value));
 	traced = 0;
-	error = vm_heap_add_root(heap, &root);
+	error = vm_heap_add_root_fast(heap, &root);
 	if (error != 0)
 		return error;
-	error = vm_heap_add_tracer(heap, object_array_keys_trace, &keys);
+	error = vm_heap_add_tracer_fast(heap, object_array_keys_trace, &keys);
 	if (error != 0)
 		goto cleanup;
 	traced = 1;
@@ -1176,9 +1172,9 @@ vm_array_set_length(
 cleanup:
 	/* Snapshot ownership ends on growth, complete shrink, partial refusal and native allocation errors alike. */
 	if (traced)
-		vm_heap_remove_tracer(heap, object_array_keys_trace, &keys);
+		vm_heap_remove_tracer_fast(heap, object_array_keys_trace, &keys);
 	wb_vector_release(&keys);
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 	if (error != 0)
 		return error;
 
@@ -1435,6 +1431,8 @@ vm_object_own_keys(
 	uint32_t index;
 	uint32_t first;
 	size_t beginning;
+	size_t native_end;
+	size_t native_kept;
 	size_t read;
 	size_t write;
 	size_t prior;
@@ -1454,6 +1452,7 @@ vm_object_own_keys(
 		if (error != 0)
 			return error;
 	}
+	native_end = keys->count;
 
 	/* The shape's keys in the order they were added. */
 	count = vm_shape_count(object->shape);
@@ -1533,23 +1532,36 @@ vm_object_own_keys(
 	if (error != 0)
 		return error;
 
-	/* Ordinary objects keep their existing enumeration cost and ordering. */
-	if (object->native_operations != NULL && object->native_operations->own_keys != NULL) {
-		/* Native and ordinary names may overlap; retain the first occurrence of each key. */
-		write = beginning;
-		for (read = beginning; read < keys->count; read++) {
+	/* Ordinary objects, and native ones that added no key, keep their existing enumeration cost and ordering. */
+	if (native_end > beginning) {
+		/* Native names may repeat among themselves; retain the first occurrence of each. */
+		native_kept = beginning;
+		for (read = beginning; read < native_end; read++) {
 			key = ((vm_value *)keys->items)[read];
-
-			/* A preceding occurrence wins over duplicate native or stored property keys. */
 			duplicate = 0;
-			for (prior = beginning; prior < write; prior++) {
+			for (prior = beginning; prior < native_kept; prior++) {
 				if (((vm_value *)keys->items)[prior] == key) {
 					duplicate = 1;
 					break;
 				}
 			}
+			if (!duplicate) {
+				((vm_value *)keys->items)[native_kept] = key;
+				native_kept++;
+			}
+		}
 
-			/* Only unique keys advance the compacted prefix and ordinary tail. */
+		/* Stored keys are unique among themselves, so each is compared with the native prefix only. */
+		write = native_kept;
+		for (read = native_end; read < keys->count; read++) {
+			key = ((vm_value *)keys->items)[read];
+			duplicate = 0;
+			for (prior = beginning; prior < native_kept; prior++) {
+				if (((vm_value *)keys->items)[prior] == key) {
+					duplicate = 1;
+					break;
+				}
+			}
 			if (!duplicate) {
 				((vm_value *)keys->items)[write] = key;
 				write++;
@@ -1770,7 +1782,7 @@ object_store_named(
 		roots[2] = vm_value_as_cell(value);
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			goto cleanup;
 		registered++;
@@ -1797,7 +1809,7 @@ cleanup:
 	/* Published storage owns the property after temporary roots end. */
 	while (registered > 0U) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* Report either complete publication or the allocation failure. */
@@ -1849,7 +1861,7 @@ object_reshape(
 	/* Fills them from the shape. */
 	vm_shape_keys(object->shape, keys, old_slots, old_attributes);
 	root = &object->cell;
-	error = vm_heap_add_root(heap, &root);
+	error = vm_heap_add_root_fast(heap, &root);
 	if (error != 0) {
 		free(keys);
 		free(old_slots);
@@ -1889,7 +1901,7 @@ object_reshape(
 	free(old_attributes);
 	if (error != 0) {
 		free(slots);
-		vm_heap_remove_root(heap, &root);
+		vm_heap_remove_root_fast(heap, &root);
 		return error;
 	}
 
@@ -1900,7 +1912,7 @@ object_reshape(
 	for (index = kept; index < object->slot_capacity; index++)
 		object->slots[index] = VM_VALUE_EMPTY;
 	object->shape = shape;
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 
 	/* Succeeded: the object has its new layout. */
 	return 0;

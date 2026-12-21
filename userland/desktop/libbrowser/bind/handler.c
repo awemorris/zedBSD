@@ -36,6 +36,7 @@
 #define HANDLER_WINDOW	0x4U	/* WindowEventHandlers: the window, and the body and frameset elements for it */
 #define HANDLER_REFLECT	0x8U	/* the ones of GlobalEventHandlers the body and frameset elements have for the window */
 #define HANDLER_DOCUMENT	0x10U	/* the document's own */
+#define HANDLER_SHADOW	0x20U	/* ShadowRoot's own */
 
 /*
  * An event type with a handler, and the sets it belongs to.
@@ -74,7 +75,7 @@ static const struct handler_type handler_types[] = {
 	{ "formdata", HANDLER_GLOBAL }, { "invalid", HANDLER_GLOBAL }, { "loadstart", HANDLER_GLOBAL },
 	{ "progress", HANDLER_GLOBAL }, { "ratechange", HANDLER_GLOBAL }, { "scrollend", HANDLER_GLOBAL },
 	{ "securitypolicyviolation", HANDLER_GLOBAL }, { "selectionchange", HANDLER_GLOBAL }, { "selectstart", HANDLER_GLOBAL },
-	{ "slotchange", HANDLER_GLOBAL }, { "stalled", HANDLER_GLOBAL }, { "suspend", HANDLER_GLOBAL },
+	{ "slotchange", HANDLER_GLOBAL | HANDLER_SHADOW }, { "stalled", HANDLER_GLOBAL }, { "suspend", HANDLER_GLOBAL },
 	{ "toggle", HANDLER_GLOBAL }, { "transitioncancel", HANDLER_GLOBAL }, { "transitionend", HANDLER_GLOBAL },
 	{ "transitionrun", HANDLER_GLOBAL }, { "transitionstart", HANDLER_GLOBAL }, { "animationcancel", HANDLER_GLOBAL },
 	{ "animationend", HANDLER_GLOBAL }, { "animationiteration", HANDLER_GLOBAL }, { "animationstart", HANDLER_GLOBAL },
@@ -106,6 +107,7 @@ static int handler_attribute_name(struct vm_heap *heap, const struct vm_string *
 static int handler_standalone_changed(struct dom_element *element, struct vm_string *type, int existed);
 static int handler_scope(struct bind_window *window, struct dom_element *element, struct vm_object **scope, struct vm_cell **root);
 static int handler_compile(struct bind_window *window, struct dom_node *node, struct vm_string *type, const struct vm_string *source, vm_value *handler);
+static int handler_policy(struct bind_window *window, struct dom_node *node, const struct vm_string *source, int *allowed);
 static int handler_scripting(struct bind_window *window, vm_value current);
 
 /*
@@ -240,6 +242,7 @@ handler_slot(
 	listener.handler = 1;
 	listener.inactive = 0;
 	listener.generation = element->created;
+	listener.incumbent = NULL;
 	status = bind_listeners_of(window, current, 1, listeners);
 	if (status != 0)
 		return status;
@@ -263,12 +266,14 @@ handler_append(
 	vm_value current,
 	struct vm_string *type,
 	vm_value callback,
-	struct vm_string *source)
+	struct vm_string *source,
+	struct vm_realm *incumbent)
 {
 	struct bind_listeners *listeners;
 	struct bind_listener listener;
 	int status;
 
+	listener.incumbent = incumbent;
 	listener.type = type;
 	listener.callback = callback;
 	listener.source = source;
@@ -360,6 +365,7 @@ bind_handler_prepare(
 	if (bind_listeners_find_handler(listeners, type, &index) && listeners->items[index].source == source) {
 		listeners->items[index].callback = compiled;
 		listeners->items[index].source = NULL;
+		listeners->items[index].incumbent = NULL;
 	}
 	return 0;
 }
@@ -482,7 +488,7 @@ bind_handler_attribute_changed(
 	}
 
 	/* Otherwise the handler goes at the end. */
-	return handler_append(window, current, type, VM_VALUE_NULL, attribute->value);
+	return handler_append(window, current, type, VM_VALUE_NULL, attribute->value, NULL);
 }
 
 /* Follows a change of an element's handler content attribute in a document without an active window. */
@@ -539,6 +545,7 @@ handler_standalone_changed(
 	listener.handler = 1;
 	listener.inactive = 0;
 	listener.generation = element->node.document->generation;
+	listener.incumbent = NULL;
 	status = bind_node_listeners(&element->node, 1, &listeners);
 	if (status != 0)
 		return status;
@@ -598,6 +605,9 @@ handler_target(
 		break;
 	case BIND_MATHML_ELEMENT:
 		branded = element != NULL && element->ns == DOM_NS_MATHML;
+		break;
+	case BIND_SHADOW_ROOT:
+		branded = dom_shadow_of(node) != NULL;
 		break;
 	default:
 		branded = element != NULL && element->ns == DOM_NS_HTML && bind_html_interface_of(element) == interface;
@@ -709,11 +719,12 @@ handler_set(
 	if (found && !listeners->items[index].inactive) {
 		listeners->items[index].callback = value;
 		listeners->items[index].source = NULL;
+		listeners->items[index].incumbent = vm_incumbent_realm(realm->heap);
 		return 0;
 	}
 	if (found)
 		bind_listeners_remove(listeners, index);
-	return handler_append(window, target, type, value, NULL);
+	return handler_append(window, target, type, value, NULL, vm_incumbent_realm(realm->heap));
 }
 
 /* Defines the accessor of one event handler (on and the type) whose functions keep the interface and the type's index. */
@@ -799,6 +810,8 @@ handler_interface_sets(
 	case BIND_HTML_BODY_ELEMENT:
 	case BIND_HTML_FRAME_SET_ELEMENT:
 		return HANDLER_WINDOW | HANDLER_REFLECT;
+	case BIND_SHADOW_ROOT:
+		return HANDLER_SHADOW;
 	default:
 		return HANDLER_GLOBAL | HANDLER_ELEMENT;
 	}
@@ -931,6 +944,48 @@ handler_scope(
 }
 
 /*
+ * Asks the content security policies of the document an event handler attribute belongs to whether its text may be
+ * compiled (a handler is inline code, which 'unsafe-inline' or, with 'unsafe-hashes', a hash lets in).
+ */
+static int
+handler_policy(
+	struct bind_window *window,
+	struct dom_node *node,
+	const struct vm_string *source,
+	int *allowed)
+{
+	struct bind_csp_request request;
+	struct bind_window *view;
+	struct wb_units text;
+	int status;
+
+	/* The window of the attribute's document (the window's own for a handler of the window). */
+	*allowed = 1;
+	view = window->document->view;
+	if (node != NULL && node->document != NULL && node->document->view != NULL)
+		view = node->document->view;
+	if (view == NULL || view->csp_count == 0)
+		return 0;
+
+	/* The attribute's text is what a hash would be of. */
+	wb_units_init(&text);
+	status = vm_string_append_units(source, &text);
+	if (status != 0) {
+		wb_units_release(&text);
+		return status;
+	}
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_SCRIPT_ATTR;
+	request.text = text.data;
+	request.text_length = text.length;
+	if (node != NULL && node->type == DOM_ELEMENT)
+		request.element = (struct dom_element *)node;
+	status = bind_csp_check(view, &request, allowed, NULL);
+	wb_units_release(&text);
+	return status;
+}
+
+/*
  * Compiles a handler attribute's text into a function named for its
  * attribute, with the parameters of its target (the event; the window's
  * error handler has the five of its legacy form); null when it does not
@@ -960,7 +1015,16 @@ handler_compile(
 	vm_value metadata;
 	unsigned how;
 	size_t index;
+	int allowed;
 	int status;
+
+	/* A policy may refuse inline handlers: the handler is then null (reported once, as the caller drops the text). */
+	*handler = VM_VALUE_NULL;
+	status = handler_policy(window, node, source, &allowed);
+	if (status != 0)
+		return status;
+	if (!allowed)
+		return 0;
 
 	/* The parameters the target's handler is called with. */
 	parameters = "event";

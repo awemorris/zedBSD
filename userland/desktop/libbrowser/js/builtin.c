@@ -254,6 +254,24 @@ js_builtin_accessor(
 	vm_native getter,
 	vm_native setter)
 {
+	/* The built-ins' accessors do not enumerate. */
+	return js_builtin_accessor_flags(realm, object, name, getter, setter, VM_PROPERTY_CONFIGURABLE);
+}
+
+/*
+ * Defines a native accessor with a getter and an optional setter.
+ *
+ * attributes holds the descriptor's enumerable and configurable flags.
+ */
+int
+js_builtin_accessor_flags(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	const char *name,
+	vm_native getter,
+	vm_native setter,
+	uint32_t attributes)
+{
 	struct vm_function *getter_function;
 	struct vm_function *setter_function;
 	struct vm_accessor *accessor;
@@ -295,7 +313,7 @@ js_builtin_accessor(
 		return ENOMEM;
 
 	/* Publishes the completed getter/setter pair under its actual property name. */
-	error = js_builtin_value(realm, object, name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+	error = js_builtin_value(realm, object, name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | attributes);
 	if (error != 0)
 		return error;
 
@@ -540,11 +558,9 @@ js_builtin_to_length(
 
 	/* The length property. */
 	*length = 0;
-	key = vm_key_from_ascii(realm->heap, "length");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LENGTH);
 
-	/* Reads length only after its native property key is available. */
+	/* Reads the length. */
 	status = vm_get(realm, object, key, &value);
 	if (status != 0)
 		return status;
@@ -581,11 +597,9 @@ js_builtin_length(
 
 	/* The length property. */
 	*length = 0;
-	key = vm_key_from_ascii(realm->heap, "length");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LENGTH);
 
-	/* Reads length only after its native property key is available. */
+	/* Reads the length. */
 	status = vm_get(realm, object, key, &value);
 	if (status != 0)
 		return status;

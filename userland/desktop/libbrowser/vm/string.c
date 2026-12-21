@@ -78,7 +78,7 @@ static const void *string_characters(const struct vm_string *string);
 const struct vm_cell_type vm_string_type = {
 	"string",
 	string_trace,
-	NULL
+	NULL, 0
 };
 
 /*
@@ -88,7 +88,7 @@ const struct vm_cell_type vm_string_type = {
 static const struct vm_cell_type string_buffer_type = {
 	"string buffer",
 	NULL,
-	NULL
+	NULL, 0
 };
 
 /*
@@ -370,10 +370,10 @@ string_concat_buffered(
 
 	/* Keeps the buffer while the header is allocated (that may collect, and the buffer is in no cell yet). */
 	guard = &buffer->cell;
-	if (vm_heap_add_root(heap, &guard) != 0)
+	if (vm_heap_add_root_fast(heap, &guard) != 0)
 		return NULL;
 	header = vm_heap_alloc(heap, &vm_string_type, sizeof(*header));
-	vm_heap_remove_root(heap, &guard);
+	vm_heap_remove_root_fast(heap, &guard);
 	if (header == NULL)
 		return NULL;
 

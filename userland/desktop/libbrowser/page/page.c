@@ -45,6 +45,9 @@
 /* The deepest element nesting the style dump descends (the parser caps nesting too). */
 #define PAGE_DUMP_DEPTH		512
 
+/* How deep the trees of shadow roots inside one another are followed when a subtree leaves the document. */
+#define PAGE_SHADOW_DEPTH_MAX	64U
+
 /* The number of the last display list any page painted (page->paint_generation), changed atomically: pages of several views paint on their own threads. */
 static uint64_t page_paint_next;
 
@@ -88,7 +91,15 @@ struct page_sticky_args {
 	layout_unit scroll_y;
 };
 
+/* A pass over the changed nodes: the node whose subtree it retired last, and whether its following siblings (with theirs) went too. */
+struct page_style_pass {
+	struct page *page;
+	const struct dom_node *covered;
+	int siblings;
+};
+
 static int page_gather_styles(struct page *page);
+static int page_layout_run(struct page *page, int width, int height);
 static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
 static void page_touch_actions_scan(struct page *page);
@@ -96,11 +107,14 @@ static int page_layout_verify(struct page *page, const struct page_layout_args *
 static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
 static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
+static void page_svg_references_mark(struct page *page);
 static void page_layout_count(struct page *page);
-static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute);
+static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
 static int page_style_visit(void *context, struct dom_node *node, unsigned bits);
+static int page_style_covered(const struct page_style_pass *pass, const struct dom_node *node);
 static int page_styles_reusable(const struct page *page);
+static void page_styles_settle(struct page *page);
 static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
 static int page_tree_work(void *argument);
@@ -108,11 +122,17 @@ static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
 static int page_sticky_work(void *argument);
 static void page_animations_sync(struct page *page);
+static double page_motion_clock(void *context);
+static void page_transition_cache_release(struct page *page);
 static int page_load_xhtml(struct page *page, const unsigned char *bytes, size_t length);
 static int page_xhtml_inline_scripts(struct page *page);
 static int page_xhtml_script_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
+static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, int *pieces);
+static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
+static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
+
 static int page_load_html_typed(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_finish_html(struct page *page, int started);
 static int page_file_xhtml(const char *path);
@@ -239,6 +259,9 @@ page_create(
 		return error;
 	}
 
+	/* An empty page has an origin of its own until a document is loaded. */
+	created->origin = *bind_window_origin(created->window);
+
 	/* Succeeded: the page is empty. */
 	*page = created;
 	return 0;
@@ -258,6 +281,9 @@ page_destroy(
 	if (page == NULL)
 		return;
 
+	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
+	page_load_abort(page);
+
 	/* Frees the display list, the layout, the fonts and the style engine, then every cell with the heap. */
 	if (page->painted)
 		paint_release(&page->paint);
@@ -271,6 +297,7 @@ page_destroy(
 		text_system_close(&page->text);
 	page_media_release(page);
 	page_images_release(page);
+	page_transition_cache_release(page);
 	page_cache_report(page);
 	page_autofocus_release(page);
 	if (page->document != NULL) {
@@ -278,7 +305,9 @@ page_destroy(
 		page->document->change_removed = NULL;
 	}
 	css_engine_destroy(page->css);
+	css_engine_destroy(page->retired_css);
 	css_engine_destroy(page->query_css);
+	css_motions_destroy(page->motions);
 	page_box_index_release(page);
 	page_sheets_release(page);
 	page_fonts_release(page);
@@ -350,53 +379,279 @@ page_parse_html(
 	const char *mime,
 	size_t mime_length)
 {
+	int pieces;
+	int error;
+
+	/* The parse in one piece: it starts, takes all the bytes and ends. */
+	error = page_parse_start(page, bytes, length, mime, mime_length, &pieces);
+	if (error == 0)
+		error = page_parse_end(page, bytes, length);
+	if (error != 0)
+		page_load_abort(page);
+	return error;
+}
+
+/*
+ * Starts the parse of an HTML document: decides the encoding it is read in
+ * (from all its bytes), and makes the parser that takes the text as
+ * page_parse_feed gives it.  *pieces says whether the text may be given in
+ * pieces cut before a "<": that reads the same as the whole only in the
+ * encodings that decode a prefix of the bytes the way they decode them all
+ * (UTF-8, the single-byte ones, and the two-byte ones whose second byte is
+ * never a "<", where a first byte before one is an error either way), not in
+ * GBK and gb18030 (a broken four-byte sequence reads differently), ISO-2022-JP
+ * (it keeps its state) nor UTF-16.
+ */
+static int
+page_parse_start(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const char *mime,
+	size_t mime_length,
+	int *pieces)
+{
 	struct html_parser *parser;
-	struct wb_units units;
+	size_t skip;
 	int encoding;
-	int used;
+	int marked;
 	int error;
 
 	/* The document's bytes are in hand, which a document read at once reports as its first bytes. */
 	page->fetched_us = wb_stats_now_us();
 
-	/* Decodes the text in the encoding the document is in; a byte order mark wins and is dropped. */
+	/* The encoding the document is in; a byte order mark wins (the decoder drops it). */
 	encoding = html_encoding_determine(bytes, length, mime, mime_length, WB_ENCODING_NONE);
-	wb_units_init(&units);
-	error = wb_encoding_decode(encoding, bytes, length, &units, &used);
-	if (error != 0) {
-		wb_units_release(&units);
-		return error;
-	}
+	marked = wb_encoding_bom(bytes, length, &skip);
+	if (marked != WB_ENCODING_NONE)
+		encoding = marked;
+	if (!wb_encoding_decodes(encoding))
+		encoding = WB_ENCODING_UTF_8;
+	page->parse_encoding = encoding;
+	page->parse_fed = 0;
 
 	/* The scripts the parser runs see the encoding as document.characterSet. */
-	page->document->character_set = used;
+	page->document->character_set = encoding;
+	*pieces = encoding == WB_ENCODING_UTF_8 || encoding == WB_ENCODING_X_USER_DEFINED ||
+	    encoding == WB_ENCODING_BIG5 || encoding == WB_ENCODING_EUC_JP || encoding == WB_ENCODING_SHIFT_JIS || encoding == WB_ENCODING_EUC_KR ||
+	    (encoding >= WB_ENCODING_SINGLE_BYTE_FIRST && encoding < WB_ENCODING_SINGLE_BYTE_FIRST + WB_ENCODING_SINGLE_BYTE_COUNT);
 
 	/* Parses the text into the document, with scripting unless its sandbox forbids scripts: each script runs when the parser reaches its end. */
 	error = html_parser_create(&parser, page->document, (page->window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
+	if (error != 0)
+		return error;
+
+	/* The page runs the scripts the parser reaches. */
+	html_parser_set_script_hook(parser, page_run_script_element, page);
+	html_parser_set_image_hook(parser, page_image_parsed, page);
+	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, page->window);
+	page->parser = parser;
+
+	/* Succeeded: the parser waits for the text. */
+	return 0;
+}
+
+/* Aborts the parse of the page's document under way (no event: the window's readiness is the caller's): 1 when there was one. */
+int
+page_parse_abort(
+	struct page *page)
+{
+	/* Only a parse that is still going on is aborted. */
+	if (page->parser == NULL || !html_parser_active(page->parser))
+		return 0;
+	html_parser_abort(page->parser);
+	page->parse_aborted = 1;
+
+	/* The deferred scripts never run, nor do the parser-inserted async ones still on their way. */
+	page_deferred_release(page);
+	page_scripts_abort(page);
+	return 1;
+}
+
+/* Gives the parser the text of the bytes up to end that it was not given yet (bytes is the whole document). */
+static int
+page_parse_feed(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t end)
+{
+	struct wb_units units;
+	int running;
+	int used;
+	int error;
+
+	/* Nothing new (an empty document is still given, once, as an empty text). */
+	if (end == page->parse_fed && end != 0)
+		return 0;
+
+	/* An aborted parse throws the rest of the input away. */
+	if (page->parse_aborted) {
+		page->parse_fed = end;
+		return 0;
+	}
+
+	/* The new bytes in the encoding the document is in. */
+	wb_units_init(&units);
+	error = wb_encoding_decode(page->parse_encoding, bytes + page->parse_fed, end - page->parse_fed, &units, &used);
 	if (error != 0) {
 		wb_units_release(&units);
 		return error;
 	}
 
-	/* The page runs the scripts the parser reaches. */
-	html_parser_set_script_hook(parser, page_run_script_element, page);
-	page->parser = parser;
-
-	/* Feeds it all and finishes. */
-	error = html_parser_feed(parser, units.data, units.length);
-	if (error == 0)
-		error = html_parser_finish(parser);
-	page->parser = NULL;
-	html_parser_destroy(parser);
+	/* The parser reads them, running the scripts it reaches. */
+	page->parse_fed = end;
+	running = page->parse_running;
+	page->parse_running = 1;
+	error = html_parser_feed(page->parser, units.data, units.length);
+	page->parse_running = running;
 	wb_units_release(&units);
+	return error;
+}
+
+/* Gives the parser the rest of the document and finishes the parse, which ends. */
+static int
+page_parse_end(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct html_parser *parser;
+	int running;
+	int error;
+
+	/* The rest, then the end of the input. */
+	error = page_parse_feed(page, bytes, length);
+	if (error == 0) {
+		running = page->parse_running;
+		page->parse_running = 1;
+		error = html_parser_finish(page->parser);
+		page->parse_running = running;
+	}
 	if (error != 0)
 		return error;
+
+	/* The parser is done with. */
+	parser = page->parser;
+	page->parser = NULL;
+	html_parser_destroy(parser);
 
 	/* The time the parse ended, for the view's marks. */
 	page->parse_end_us = wb_stats_now_us();
 
+	/* An aborted parse leaves the document complete as the abort made it. */
+	if (page->parse_aborted)
+		return 0;
+
+	/* The parse is over: the document is interactive before its deferred and async scripts run. */
+	error = bind_window_update_ready_state(page->window, "interactive");
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the document is parsed. */
 	return 0;
+}
+
+/*
+ * Starts loading an HTML document as page_load_begin does, but gives its
+ * text to the parser as the caller asks (page_load_feed), so that the
+ * parse can go as far as the resources it has by now and wait for the
+ * others.  The location, the bytes (copied) and the Content-Type are as
+ * page_load_begin takes them; an XHTML document is not loaded this way
+ * (EINVAL).  *pieces says whether the bytes may be fed in pieces cut before
+ * a "<"; when not, the whole of them is fed at once.  The parse ends with
+ * page_load_end; a page destroyed before is aborted.
+ */
+int
+page_load_start(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const char *location,
+	const char *mime,
+	size_t mime_length,
+	int *pieces)
+{
+	enum dom_document_content content;
+	int error;
+
+	/* An XHTML document is loaded whole. */
+	*pieces = 0;
+	if (mime != NULL) {
+		error = page_document_content(mime, mime_length, &content);
+		if (error == 0 && content == DOM_CONTENT_XHTML)
+			return EINVAL;
+	}
+
+	/* The location. */
+	error = page_note_location(page, location);
+	if (error != 0)
+		return error;
+
+	/* The parser, and the bytes it will be given from. */
+	error = page_parse_start(page, bytes, length, mime, mime_length, pieces);
+	if (error != 0)
+		return error;
+	error = wb_buffer_append(&page->parse_source, bytes, length);
+	if (error != 0) {
+		page_load_abort(page);
+		return error;
+	}
+
+	/* Succeeded: no byte was fed yet. */
+	return 0;
+}
+
+/*
+ * Gives the parser the bytes of the document up to end (a byte before a
+ * "<" when the bytes are fed in pieces), and starts loading the sheets it
+ * links so far.  The scripts the parser reaches run.
+ */
+int
+page_load_feed(
+	struct page *page,
+	size_t end)
+{
+	int error;
+
+	/* No parse under way, or a place past the document. */
+	if (page->parser == NULL)
+		return EINVAL;
+	if (end > page->parse_source.length)
+		end = page->parse_source.length;
+	error = page_parse_feed(page, page->parse_source.data, end);
+	if (error != 0)
+		return error;
+	return page_update_styles(page);
+}
+
+/* Gives the parser the rest of the document, ends the parse, and starts loading the sheets it links. */
+int
+page_load_end(
+	struct page *page)
+{
+	int error;
+
+	/* No parse under way. */
+	if (page->parser == NULL)
+		return EINVAL;
+	error = page_parse_end(page, page->parse_source.data, page->parse_source.length);
+	if (error != 0)
+		return error;
+	wb_buffer_release(&page->parse_source);
+	return page_update_styles(page);
+}
+
+/* Gives up the parse under way, if any (the document stays as far as it came). */
+void
+page_load_abort(
+	struct page *page)
+{
+	/* The parser, and the bytes it was to be given. */
+	if (page->parser != NULL) {
+		html_parser_destroy(page->parser);
+		page->parser = NULL;
+	}
+	wb_buffer_release(&page->parse_source);
 }
 
 /*
@@ -429,18 +684,20 @@ page_finish_html(
 		error = page_update_styles(page);
 	else
 		error = page_wait_sheets(page);
-	if (error != 0)
-		return error;
-	error = page_deferred_run(page);
-	if (error != 0)
-		return error;
-	error = page_scripts_run_ready(page);
-	if (error != 0)
-		return error;
-	error = page_modules_run(page, NULL);
-	if (error != 0)
-		return error;
-	error = page_fire_load(page);
+
+	/* An aborted parse has no end: no deferred script, no event, no load of what the document refers to. */
+	if (error == 0 && page->parse_aborted)
+		return page_gather_styles(page);
+	if (error == 0 && !page->end_dropped)
+		error = page_deferred_run(page);
+	if (error == 0 && !page->end_dropped)
+		error = page_scripts_run_ready(page);
+	if (error == 0 && !page->end_dropped)
+		error = page_modules_run(page, NULL);
+
+	/* A script that opened the document stopped this end: the end of that parse fires the events. */
+	if (error == 0 && !page->end_dropped)
+		error = page_fire_load(page);
 	if (error != 0)
 		return error;
 
@@ -451,6 +708,55 @@ page_finish_html(
 
 	/* Succeeded: the page holds the document and its styles. */
 	return 0;
+}
+
+/*
+ * Fixes the origin of the document the page is about to load, from the location it was given: it stays what it is
+ * when the document's URL changes later.  A document its headers sandbox without allow-same-origin has an opaque one already.
+ */
+static int
+page_origin_note(
+	struct page *page)
+{
+	struct bind_origin origin;
+	struct net_url url;
+	int error;
+
+	/* The sandbox the document's headers set gave it an origin of its own. */
+	if (page_origin_sandboxed(page))
+		return 0;
+
+	/* The origin the location names; a page without a location, or one that does not parse, has an origin of its own. */
+	memset(&url, 0, sizeof(url));
+	error = page_url(page, &url);
+	if (error == 0) {
+		error = bind_origin_of_url(&url, &origin);
+		net_url_release(&url);
+	} else if (error == EINVAL) {
+		bind_origin_opaque(&origin);
+		error = 0;
+	}
+	if (error != 0)
+		return error;
+
+	/* The page and its window keep it. */
+	page->origin = origin;
+	if (page->window != NULL)
+		bind_window_set_origin(page->window, &origin);
+	return 0;
+}
+
+/* Takes the location a document is fetched from as the page's, and fixes the origin from it. */
+int
+page_note_location(
+	struct page *page,
+	const char *location)
+{
+	free(page->base);
+	page->base = strdup(location);
+	if (page->base == NULL)
+		return ENOMEM;
+	return page_origin_note(page);
 }
 
 /*
@@ -473,6 +779,9 @@ page_load_bytes(
 	page->base = strdup(location);
 	if (page->base == NULL)
 		return ENOMEM;
+	error = page_origin_note(page);
+	if (error != 0)
+		return error;
 
 	/* The document. */
 	error = page_load_document(page, bytes, length, mime, mime_length);
@@ -504,10 +813,9 @@ page_load_begin(
 
 	/* The location. */
 	*finish = 0;
-	free(page->base);
-	page->base = strdup(location);
-	if (page->base == NULL)
-		return ENOMEM;
+	error = page_note_location(page, location);
+	if (error != 0)
+		return error;
 
 	/* An XHTML document is loaded at once. */
 	if (mime != NULL) {
@@ -555,6 +863,9 @@ page_load_file(
 	wb_buffer_release(&full);
 	if (page->base == NULL)
 		return ENOMEM;
+	error = page_origin_note(page);
+	if (error != 0)
+		return error;
 
 	/* Reads the file. */
 	wb_buffer_init(&buffer);
@@ -627,6 +938,8 @@ page_load_location(
 		if (page->base == NULL)
 			error = ENOMEM;
 	}
+	if (error == 0)
+		error = page_origin_note(page);
 
 	/* Why the fetch failed over TLS, for the load callback. */
 	snprintf(page->failure_reason, sizeof(page->failure_reason), "%s", response.reason);
@@ -635,6 +948,8 @@ page_load_location(
 	page->no_store = response.no_store;
 	if (error == 0)
 		page_sandbox_add(page, page_policy_sandbox((const char *)response.headers.data, response.headers.length));
+	if (error == 0)
+		error = page_policy_install(page->window, response.status, (const char *)response.headers.data, response.headers.length, page->base);
 	if (error == 0)
 		error = page_load_document(page, response.body.data, response.body.length,
 		wb_buffer_string(&response.content_type), response.content_type.length);
@@ -659,7 +974,18 @@ page_sandbox_add(
 {
 	bind_window_sandbox_add(page->window, flags);
 	if ((flags & BIND_SANDBOX_ORIGIN) != 0)
-		page->opaque = 1;
+		page->origin = *bind_window_origin(page->window);
+}
+
+/*
+ * Tells whether the document's headers sandbox it without allow-same-origin (its origin is an opaque one its requests
+ * name "null", rather than none).
+ */
+int
+page_origin_sandboxed(
+	const struct page *page)
+{
+	return page->window != NULL && (page->window->sandbox & BIND_SANDBOX_ORIGIN) != 0;
 }
 
 /*
@@ -862,6 +1188,24 @@ page_set_console(
 	page->console_context = context;
 }
 
+/* Gives the page's window its name. */
+int
+page_set_window_name(
+	struct page *page,
+	const char *name)
+{
+	return bind_window_set_target_name(page->window, name, strlen(name));
+}
+
+/* Says whether the program opens new windows for the page's requests. */
+void
+page_set_window_opener(
+	struct page *page,
+	int opens)
+{
+	page->window_opener = opens;
+}
+
 /* Gives the page the program's authenticators (the calls and what they get back); NULL calls: none. */
 void
 page_set_authenticator(
@@ -925,7 +1269,8 @@ page_load_resources(
 
 /*
  * Tells whether a frame, a style sheet, a web font or an image of the
- * document is still on its way (the window's load waits for them).
+ * document is still on its way, or an <img> has not heard its load or
+ * error yet (the window's load waits for them).
  */
 int
 page_load_waiting(
@@ -941,6 +1286,10 @@ page_load_waiting(
 	if (page_fonts_pending(page))
 		return 1;
 	if (page_images_pending(page))
+		return 1;
+
+	/* An image that came or failed, whose element's event has not fired yet. */
+	if (page_images_ready(page))
 		return 1;
 
 	/* The parser-inserted async scripts. */
@@ -971,6 +1320,7 @@ page_open_fonts(
 	}
 	if (error != 0)
 		return error;
+	page->text.family_same = page_fonts_family_same;
 
 	/* Succeeded: the fonts are open. */
 	page->text_open = 1;
@@ -981,10 +1331,34 @@ page_open_fonts(
  * Lays the page out for a viewport of width by height pixels (the fonts
  * must be open).  The styles, the fetches the document names and the
  * events are the page's thread's; the box tree is built on the style
- * thread (page_layout_work, lent).
+ * thread (page_layout_work, lent).  No script of the page runs in it: the
+ * events it meets wait for page_set_time.
  */
 int
 page_layout(
+	struct page *page,
+	int width,
+	int height)
+{
+	int error;
+
+	/* None inside another (a script the prelude runs asked a geometry question): the tree that stands answers. */
+	if (page->laying_out)
+		return 0;
+	page->laying_out = 1;
+	page->images_epoch++;
+	error = page_layout_run(page, width, height);
+
+	/* The inline svg pictures no box or item points at any more go (a layout the gate let stand made none). */
+	if (error == 0 && !page->layout_gated)
+		page_images_sweep(page);
+	page->laying_out = 0;
+	return error;
+}
+
+/* Lays the page out (page_layout, which runs it once at a time). */
+static int
+page_layout_run(
 	struct page *page,
 	int width,
 	int height)
@@ -1009,6 +1383,8 @@ page_layout(
 
 	/* No layout is the last one again until the gate says so. */
 	page->layout_gated = 0;
+	if (page->motions != NULL)
+		css_motions_layout_begin(page->motions);
 
 	/*
 	 * The layout: the old one is kept while the new one is made, for the
@@ -1045,6 +1421,9 @@ page_layout(
 	if (error != 0)
 		goto cleanup;
 
+	/* The inline svg elements that name an element by id, laid out (and drawn) again when such an element may have changed. */
+	page_svg_references_mark(page);
+
 	/* The styles of every element a tree is made of, made current before it (the previous layout is the one container sizes come from, so after it was moved aside). */
 	page->restyled = 0;
 	if (page_cache_mode() != PAGE_CACHE_OFF) {
@@ -1063,12 +1442,9 @@ page_layout(
 	args.height = height;
 	args.replaced = NULL;
 	if (page_layout_gate(page, width, height, &frames, &iframes)) {
-		/* The ready promise may allocate; retain the prior layout if it fails. */
-		if (!page_sheets_pending(page) && !page_fonts_pending(page)) {
-			error = bind_document_fonts_settle(page->document);
-			if (error != 0)
-				goto cleanup;
-		}
+		/* Every sheet and font is in: document.fonts.ready is resolved at the page's next turn (it may run a script). */
+		if (!page->document->fonts_settled && !page_sheets_pending(page) && !page_fonts_pending(page))
+			page->fonts_ready_due = 1;
 
 		/* What the page was laid out with, kept for a verify that fails. */
 		old_gathered = page->laid_out_gathered;
@@ -1131,6 +1507,10 @@ page_layout(
 			page->layout_serial++;
 		}
 
+		page_frames_fonts_unpainted(page, page->document, &page->layout);
+		page_styles_settle(page);
+		if (css_motions_running(page->motions))
+			page_animations_sync(page);
 		dom_changes_clear_layout(page->document);
 		page->layout_gated = 1;
 		page->cache.gated++;
@@ -1156,12 +1536,9 @@ page_layout(
 	if (error != 0)
 		goto cleanup;
 
-	/* The ready promise may allocate; retain the prior layout if it fails. */
-	if (!page_sheets_pending(page) && !page_fonts_pending(page)) {
-		error = bind_document_fonts_settle(page->document);
-		if (error != 0)
-			goto cleanup;
-	}
+	/* Every sheet and font is in: document.fonts.ready is resolved at the page's next turn (it may run a script). */
+	if (!page->document->fonts_settled && !page_sheets_pending(page) && !page_fonts_pending(page))
+		page->fonts_ready_due = 1;
 
 	/* The old layout is no longer needed. */
 	if (page->previous_laid_out) {
@@ -1169,9 +1546,14 @@ page_layout(
 		page->previous_laid_out = 0;
 	}
 
+	/* The painted frames of iframes the new layout no longer shows go, before the frames' generations are taken. */
+	page_frames_prune(page);
+
 	/* Only a complete layout advances observable generation and geometry caches. */
 	page->laid_out_generation = page_generation(page);
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
+	page_frames_fonts_unpainted(page, page->document, &page->layout);
+	page_styles_settle(page);
 	page_animations_sync(page);
 	page->laid_out_transition = page->transition_generation;
 	page->laid_out_visits = page->visits_generation;
@@ -1307,6 +1689,15 @@ page_lend_layout(
 	if (error != 0)
 		return error;
 
+	/* A frame's document laid out: its document.fonts.ready may be resolved at the page's next turn. */
+	if (document != page->document && !document->fonts_settled) {
+		document->fonts_laid_out = 1;
+		page->frame_fonts_due = 1;
+	}
+
+	/* The frames it gives no box to paint are not laid out by painting. */
+	page_frames_fonts_unpainted(page, document, tree);
+
 	/* Succeeded: the tree is laid out. */
 	return 0;
 }
@@ -1394,6 +1785,8 @@ page_layout_work(
 		page->previous_layout = page->layout;
 		page->previous_laid_out = 1;
 		memset(&page->layout, 0, sizeof(page->layout));
+		if (page->motions != NULL)
+			css_motions_layout_retry(page->motions);
 		css_engine_forget_styles(page->css);
 		page->cache.layouts++;
 		error = layout_build_reusing(&page->layout, NULL, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
@@ -1588,6 +1981,35 @@ page_layout_previous(
 	return &page->previous_layout;
 }
 
+/*
+ * Marks for a new layout every inline svg element whose picture names an
+ * element by id (page_svg_has_references), when what such a reference draws
+ * may have changed since the last marking (the document's
+ * svg_reference_generation): the box is built again, which draws the
+ * picture again (images.c), and the boxes around it are not taken from the
+ * previous tree.
+ */
+static void
+page_svg_references_mark(
+	struct page *page)
+{
+	struct dom_document *document;
+	struct dom_node *walk;
+	const struct dom_element *element;
+
+	document = page->document;
+	if (document == NULL || document->svg_reference_generation == page->svg_reference_seen)
+		return;
+	page->svg_reference_seen = document->svg_reference_generation;
+	for (walk = document->node.first_child; walk != NULL; walk = dom_shadow_following(walk, &document->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)walk;
+		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && page_svg_has_references(element))
+			dom_changes_mark_layout(walk);
+	}
+}
+
 /* Adds what the layout just built took from the previous tree to the page's counts. */
 static void
 page_layout_count(
@@ -1622,6 +2044,7 @@ page_engine_fresh(
 		css_engine_set_color_scheme(page->css, page->dark);
 		css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 		css_engine_set_container_lookup(page->css, page_container_size, page);
+		css_engine_set_motions(page->css, page->motions);
 		error = page_sheets_add(page);
 	}
 	*made = page->css;
@@ -1820,7 +2243,10 @@ page_list_work(
 	return 0;
 }
 
-/* Tells the prelude which boxes have a running animation (a name with @keyframes), for the animation events. */
+/*
+ * Tells the prelude which boxes have a running animation (a name with @keyframes), for the animation events: an element that went out
+ * of the document since it was last named is named so that its animation starts anew, and a paused one is named so (8 added to the op).
+ */
 static void
 page_animations_walk(
 	struct page *page,
@@ -1828,30 +2254,671 @@ page_animations_walk(
 	int depth)
 {
 	const struct layout_box *child;
+	struct dom_element *element;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	for (child = box; child != NULL; child = child->next) {
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->style->animation_name != NULL &&
 		    child->continuation == 0 && child->style->animation_duration > 0.0f &&
-		    css_engine_has_keyframes(page->css, child->style->animation_name))
-			bind_animation_sync(page->window, 1, (struct dom_element *)child->node, child->style->animation_name,
+		    css_engine_has_keyframes(page->css, child->style->animation_name)) {
+			element = (struct dom_element *)child->node;
+			bind_animation_sync(page->window, (element->animation_left ? 4 : 1) + (child->style->animation_paused ? 8 : 0), element,
+			    child->style->animation_name,
 			    (double)child->style->animation_delay * 1000.0, (double)child->style->animation_duration * 1000.0,
 			    (double)child->style->animation_iterations);
+			element->animation_left = 0U;
+		}
 		page_animations_walk(page, child->first_child, depth + 1);
 	}
 }
 
-/* Starts and stops the animation events for the elements the layout shows animated. */
+/* The most items of a transition longhand, the longest name of one, the entries one element's transition makes, and the plans kept. */
+#define PAGE_TRANSITION_ITEMS	32U
+#define PAGE_TRANSITION_NAME	40U
+#define PAGE_TRANSITION_ENTRIES	64U
+#define PAGE_TRANSITION_SLOTS	64U
+#define PAGE_TRANSITION_PROBES	4U
+#define PAGE_TRANSITION_ALL	19U
+
+/*
+ * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
+ * page's motions that moves its value (css_motion_channel's, -1: none), whether it allows the discrete values (allow-discrete: a change
+ * between values that cannot be moved has one too), and the delay and the duration in milliseconds.
+ */
+struct page_transition_entry {
+	int property;
+	int motion;
+	int discrete;
+	double delay;
+	double duration;
+	const char *name;
+};
+
+/* What the four longhands of a transition (the lists of a style) make: read once, then used by every element that has the same lists. */
+struct page_transition_plan {
+	const struct vm_string *properties;
+	const struct vm_string *durations;
+	const struct vm_string *delays;
+	const struct vm_string *behaviors;
+	int used;
+	size_t count;
+	struct page_transition_entry *entries;
+};
+
+/*
+ * The plans of a page, found by the four lists of a style (the lists are atoms, which the heap never frees or gives to another
+ * string, so the same pointers are the same lists), and the properties "all" stands for.  They are kept while the page's document is
+ * the one they were read for.
+ */
+struct page_transition_cache {
+	const struct dom_document *document;
+	size_t all_count;
+	int all_properties[PAGE_TRANSITION_ALL];
+	const char *all_names[PAGE_TRANSITION_ALL];
+	struct page_transition_plan plans[PAGE_TRANSITION_SLOTS];
+};
+
+/* The pass of the layouts being reported. */
+struct page_transition_pass {
+	struct page *page;
+	uint32_t number;
+	struct page_transition_cache *cache;
+};
+
+/* The entries being made for a plan. */
+struct page_transition_build {
+	const struct page_transition_cache *cache;
+	size_t count;
+	struct page_transition_entry entries[PAGE_TRANSITION_ENTRIES];
+};
+
+/* Frees the entries of a plan. */
+static void
+page_transition_plan_clear(
+	struct page_transition_plan *plan)
+{
+	free(plan->entries);
+	plan->entries = NULL;
+	plan->count = 0U;
+	plan->used = 0;
+}
+
+/* Frees the plans of a page. */
+static void
+page_transition_cache_release(
+	struct page *page)
+{
+	size_t index;
+
+	if (page->transition_cache == NULL)
+		return;
+	for (index = 0; index < PAGE_TRANSITION_SLOTS; index++)
+		page_transition_plan_clear(&page->transition_cache->plans[index]);
+	free(page->transition_cache);
+	page->transition_cache = NULL;
+}
+
+/* Gives the plans of a page (made on the first use, and emptied when the document is another one); NULL when there is no memory. */
+static struct page_transition_cache *
+page_transition_cache_of(
+	struct page *page)
+{
+	static const char *const everything[PAGE_TRANSITION_ALL] = {
+		"opacity", "transform", "color", "background-color", "visibility", "width", "height", "top", "right", "bottom", "left",
+		"margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left"
+	};
+	struct page_transition_cache *cache;
+	const char *name;
+	size_t index;
+	int property;
+
+	cache = page->transition_cache;
+	if (cache == NULL) {
+		cache = calloc(1, sizeof(*cache));
+		if (cache == NULL)
+			return NULL;
+		for (index = 0; index < PAGE_TRANSITION_ALL; index++) {
+			name = NULL;
+			property = bind_computed_property(everything[index], &name);
+			if (property < 0)
+				continue;
+			cache->all_properties[cache->all_count] = property;
+			cache->all_names[cache->all_count++] = name;
+		}
+		cache->document = page->document;
+		page->transition_cache = cache;
+	}
+	if (cache->document != page->document) {
+		for (index = 0; index < PAGE_TRANSITION_SLOTS; index++)
+			page_transition_plan_clear(&cache->plans[index]);
+		cache->document = page->document;
+	}
+	return cache;
+}
+
+/* Splits a comma-separated list of a transition longhand into its items as ASCII, without the whitespace around them; gives how many. */
+static size_t
+page_transition_split(
+	const struct vm_string *list,
+	char items[][PAGE_TRANSITION_NAME])
+{
+	size_t index;
+	size_t current;
+	size_t used;
+	uint16_t unit;
+
+	if (list == NULL || list->length == 0U)
+		return 0U;
+	current = 0U;
+	used = 0U;
+	items[0][0] = '\0';
+	for (index = 0; index < list->length; index++) {
+		unit = vm_string_at(list, index);
+		if (unit == ',') {
+			if (current + 1U >= PAGE_TRANSITION_ITEMS)
+				return current + 1U;
+			current++;
+			used = 0U;
+			items[current][0] = '\0';
+			continue;
+		}
+		if (unit == ' ' || unit > 0x7eU || used + 1U >= PAGE_TRANSITION_NAME)
+			continue;
+		items[current][used++] = (char)unit;
+		items[current][used] = '\0';
+	}
+	return current + 1U;
+}
+
+/* Reads a time of an item in milliseconds; the fallback when it has none. */
+static double
+page_transition_time(
+	const char *text,
+	double fallback)
+{
+	char *end;
+	double value;
+
+	value = strtod(text, &end);
+	if (end == text)
+		return fallback;
+	if (end[0] == 'm' && end[1] == 's')
+		return value;
+	return value * 1000.0;
+}
+
+/* Adds an entry of a property the engine reports. */
+static void
+page_transition_add_entry(
+	struct page_transition_build *build,
+	int property,
+	const char *name,
+	double delay,
+	double duration)
+{
+	struct page_transition_entry *entry;
+
+	if (build->count >= PAGE_TRANSITION_ENTRIES)
+		return;
+	entry = &build->entries[build->count++];
+	entry->property = property;
+	entry->motion = css_motion_channel(name);
+	entry->discrete = 0;
+	entry->delay = delay;
+	entry->duration = duration;
+	entry->name = name;
+}
+
+/* Adds the entry of a property name (a name the engine does not report has none). */
+static void
+page_transition_add(
+	struct page_transition_build *build,
+	const char *name,
+	double delay,
+	double duration)
+{
+	const char *canonical;
+	int property;
+
+	canonical = NULL;
+	property = bind_computed_property(name, &canonical);
+	if (property < 0)
+		return;
+	page_transition_add_entry(build, property, canonical, delay, duration);
+}
+
+/* Adds the entries of a property name of a transition (the longhands a name stands for: all, inset, margin and padding give theirs). */
+static void
+page_transition_expand(
+	struct page_transition_build *build,
+	const char *name,
+	double delay,
+	double duration)
+{
+	static const char *const sides[] = { "top", "right", "bottom", "left" };
+	char longhand[PAGE_TRANSITION_NAME + 16U];
+	size_t index;
+
+	if (name[0] == '\0' || strcmp(name, "none") == 0)
+		return;
+	if (strcmp(name, "all") == 0) {
+		for (index = 0; index < build->cache->all_count; index++)
+			page_transition_add_entry(build, build->cache->all_properties[index], build->cache->all_names[index], delay, duration);
+		return;
+	}
+	if (strcmp(name, "inset") == 0) {
+		for (index = 0; index < 4U; index++)
+			page_transition_add(build, sides[index], delay, duration);
+		return;
+	}
+	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
+		/* Written from the literal names, which the buffer always holds. */
+		for (index = 0; index < 4U; index++) {
+			snprintf(longhand, sizeof(longhand), "%s-%s", name[0] == 'm' ? "margin" : "padding", sides[index]);
+			page_transition_add(build, longhand, delay, duration);
+		}
+		return;
+	}
+	page_transition_add(build, name, delay, duration);
+}
+
+/* Reads the four lists of a style into a plan: the properties with a duration and a delay that make a positive time.  Gives ENOMEM when it cannot keep them. */
+static int
+page_transition_read(
+	const struct page_transition_cache *cache,
+	struct page_transition_plan *plan,
+	const struct css_style *style)
+{
+	char properties[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
+	char durations[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
+	char delays[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
+	char behaviors[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
+	struct page_transition_build build;
+	size_t property_count;
+	size_t duration_count;
+	size_t delay_count;
+	size_t behavior_count;
+	size_t count;
+	size_t index;
+	size_t first;
+	int discrete;
+	double duration;
+	double delay;
+
+	build.cache = cache;
+	build.count = 0U;
+	property_count = page_transition_split(style->transition_property, properties);
+	duration_count = page_transition_split(style->transition_duration, durations);
+	delay_count = page_transition_split(style->transition_delay, delays);
+	behavior_count = page_transition_split(style->transition_behavior, behaviors);
+	count = style->transition_property == NULL ? 1U : property_count;
+	if (duration_count == 0U)
+		count = 0U;
+	for (index = 0; index < count; index++) {
+		duration = page_transition_time(durations[index % duration_count], 0.0);
+		delay = delay_count == 0U ? 0.0 : page_transition_time(delays[index % delay_count], 0.0);
+		if (duration < 0.0 || duration + delay <= 0.0)
+			continue;
+		first = build.count;
+		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration);
+		discrete = behavior_count != 0U && strcmp(behaviors[index % behavior_count], "allow-discrete") == 0;
+		while (first < build.count)
+			build.entries[first++].discrete = discrete;
+	}
+	plan->entries = NULL;
+	if (build.count != 0U) {
+		plan->entries = malloc(build.count * sizeof(*plan->entries));
+		if (plan->entries == NULL) {
+			plan->count = 0U;
+			return ENOMEM;
+		}
+		memcpy(plan->entries, build.entries, build.count * sizeof(*plan->entries));
+	}
+	plan->count = build.count;
+	plan->properties = style->transition_property;
+	plan->durations = style->transition_duration;
+	plan->delays = style->transition_delay;
+	plan->behaviors = style->transition_behavior;
+	plan->used = 1;
+	return 0;
+}
+
+/* Mixes the four lists of a style into the slot the search of its plan starts at. */
+static size_t
+page_transition_slot(
+	const struct css_style *style)
+{
+	uint64_t hash;
+
+	hash = (uint64_t)(uintptr_t)style->transition_property;
+	hash = (hash ^ (hash >> 29)) * 0x9e3779b97f4a7c15ULL + (uint64_t)(uintptr_t)style->transition_duration;
+	hash = (hash ^ (hash >> 29)) * 0x9e3779b97f4a7c15ULL + (uint64_t)(uintptr_t)style->transition_delay;
+	hash = (hash ^ (hash >> 29)) * 0x9e3779b97f4a7c15ULL + (uint64_t)(uintptr_t)style->transition_behavior;
+	hash = (hash ^ (hash >> 32)) * 0xbf58476d1ce4e5b9ULL;
+	return (size_t)((hash >> 32) % PAGE_TRANSITION_SLOTS);
+}
+
+/* Finds the plan of the lists of a style: the one kept, or a new one (it replaces the first of the slots the search tried when none is free).  Gives ENOMEM when it cannot. */
+static int
+page_transition_plan(
+	struct page_transition_cache *cache,
+	const struct css_style *style,
+	const struct page_transition_plan **found)
+{
+	struct page_transition_plan *plan;
+	struct page_transition_plan *spare;
+	size_t base;
+	size_t index;
+
+	base = page_transition_slot(style);
+	spare = NULL;
+	for (index = 0; index < PAGE_TRANSITION_PROBES; index++) {
+		plan = &cache->plans[(base + index) % PAGE_TRANSITION_SLOTS];
+		if (!plan->used) {
+			if (spare == NULL)
+				spare = plan;
+			continue;
+		}
+		if (plan->properties == style->transition_property && plan->durations == style->transition_duration &&
+		    plan->delays == style->transition_delay && plan->behaviors == style->transition_behavior) {
+			*found = plan;
+			return 0;
+		}
+	}
+	if (spare == NULL) {
+		spare = &cache->plans[base];
+		page_transition_plan_clear(spare);
+	}
+	if (page_transition_read(cache, spare, style) != 0)
+		return ENOMEM;
+	*found = spare;
+	return 0;
+}
+
+/* Finds the record of a property of an element, or makes it (NULL when it cannot). */
+static struct dom_transition_record *
+page_transition_record(
+	struct dom_element *element,
+	int property,
+	int *added)
+{
+	struct dom_transition_record *grown;
+	size_t index;
+	size_t capacity;
+
+	*added = 0;
+	for (index = 0; index < element->transition_count; index++) {
+		if (element->transitions[index].property == property)
+			return &element->transitions[index];
+	}
+	if (element->transition_count == element->transition_capacity) {
+		capacity = element->transition_capacity == 0U ? 8U : element->transition_capacity * 2U;
+		grown = realloc(element->transitions, capacity * sizeof(*grown));
+		if (grown == NULL)
+			return NULL;
+		element->transitions = grown;
+		element->transition_capacity = capacity;
+	}
+	*added = 1;
+	element->transitions[element->transition_count].property = property;
+	element->transitions[element->transition_count].pass = 0U;
+	element->transitions[element->transition_count].key = 0.0;
+	element->transitions[element->transition_count].born = 0U;
+	element->transitions[element->transition_count].smooth = 0U;
+	return &element->transitions[element->transition_count++];
+}
+
+/* Drops the records the pass did not report (the properties that no longer have a transition). */
+static void
+page_transition_forget(
+	struct dom_element *element,
+	uint32_t pass)
+{
+	size_t index;
+	size_t kept;
+
+	kept = 0U;
+	for (index = 0; index < element->transition_count; index++) {
+		if (element->transitions[index].pass == pass)
+			element->transitions[kept++] = element->transitions[index];
+	}
+	element->transition_count = kept;
+	if (kept == 0U) {
+		free(element->transitions);
+		element->transitions = NULL;
+		element->transition_capacity = 0U;
+	}
+}
+
+/*
+ * Reports the properties of one box's transition: a property that was reported by the pass before and has another value now starts its
+ * events; the others are only remembered.  Gives the status of the prelude's call, or ENOMEM when a record cannot be kept.
+ */
+static int
+page_transition_report(
+	struct page_transition_pass *pass,
+	const struct layout_box *box,
+	const struct page_transition_plan *plan)
+{
+	const struct page_transition_entry *entry;
+	struct dom_transition_record *record;
+	const struct css_style *cascaded;
+	struct css_style unmoved;
+	struct dom_element *element;
+	const struct css_style *style;
+	size_t index;
+	double key;
+	uint32_t smooth;
+	int added;
+	int changed;
+	int status;
+
+	/* A value a running transition moves is the cascade's here: the transition's own frames are no change. */
+	element = (struct dom_element *)box->node;
+	cascaded = NULL;
+	for (index = 0; index < plan->count; index++) {
+		entry = &plan->entries[index];
+		if (entry->motion >= 0 && cascaded == NULL)
+			cascaded = css_motions_cascade_style(pass->page->motions, element, box->style, &unmoved) ? &unmoved : box->style;
+		style = entry->motion >= 0 ? cascaded : box->style;
+		if (!bind_computed_key(style, entry->property, &key))
+			continue;
+		record = page_transition_record(element, entry->property, &added);
+		if (record == NULL)
+			return ENOMEM;
+		if (record->pass == pass->number)
+			continue;
+
+		/*
+		 * The record is written before the call: the prelude's code runs in it.  A record made here marks that the element had none
+		 * since the pass before (it went out of the document and came back): a transition still running from before is stopped.  So
+		 * does a change between values that cannot be moved (auto and a length, two keywords, values of two kinds), which starts none
+		 * unless the transition allows the discrete values.
+		 */
+		smooth = (uint32_t)bind_computed_smooth(style, entry->property);
+		changed = !added && record->pass + 1U == pass->number && record->key != key;
+		if (changed && !entry->discrete && (record->smooth == 0U || record->smooth != smooth))
+			record->born = pass->number;
+		record->key = key;
+		record->smooth = smooth;
+		record->pass = pass->number;
+		if (added)
+			record->born = pass->number;
+		if (!changed || record->born == pass->number)
+			continue;
+		status = bind_transition_start(pass->page->window, element, entry->name, entry->property, entry->delay, entry->duration);
+		if (status != 0)
+			return status;
+	}
+	page_transition_forget(element, pass->number);
+	return 0;
+}
+
+/*
+ * The style of an element changes (told by the engine, with the style it kept and the one that takes its place): the properties that
+ * have a transition in the new style and a different value from the old one are recorded with the old value as the last pass's, so
+ * that the next pass starts their events.  Only an element that had a box in the last layout is looked at (an element that was not
+ * shown has no value to change from), and a property the last layout already reported keeps that report; nothing is recorded while the
+ * boxes are walked to tell the transitions (the walk writes the records of its pass then).  Runs no script.
+ */
+static void
+page_style_restyling(
+	void *context,
+	struct dom_element *element,
+	const struct css_style *before,
+	const struct css_style *after)
+{
+	const struct page_transition_plan *plan;
+	const struct page_transition_entry *entry;
+	struct dom_transition_record *record;
+	struct page_transition_cache *cache;
+	struct page *page;
+	size_t index;
+	uint32_t pass;
+	double from;
+	double to;
+	int moved;
+	int added;
+
+	page = context;
+	if (after->transition_duration == NULL)
+		return;
+	if (page->window == NULL || !bind_transition_enabled(page->window))
+		return;
+	pass = page->window->transition_pass;
+	if (pass == 0U || element->transition_box_pass != pass || page->animations_syncing)
+		return;
+	if (before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
+		return;
+	cache = page_transition_cache_of(page);
+	if (cache == NULL || page_transition_plan(cache, after, &plan) != 0)
+		return;
+	for (index = 0; index < plan->count; index++) {
+		entry = &plan->entries[index];
+
+		/* A value a running transition moves changed when the cascade's did (the styles have the transition's frames). */
+		moved = entry->motion >= 0 ? css_motions_moved(page->motions, element, entry->motion) : -1;
+		if (moved == 0 || !bind_computed_key(before, entry->property, &from))
+			continue;
+		if (moved < 0 && (!bind_computed_key(after, entry->property, &to) || from == to))
+			continue;
+		record = page_transition_record(element, entry->property, &added);
+		if (record == NULL)
+			return;
+		if (!added && record->pass == pass)
+			continue;
+		record->key = from;
+		record->smooth = (uint32_t)bind_computed_smooth(before, entry->property);
+		record->pass = pass;
+	}
+}
+
+/*
+ * Reports the boxes that have a transition (a duration and a delay that make a positive time) to the prelude, which starts the events of
+ * a property whose value changed.  Stops at a status the prelude's call gave (the page ended, or no memory).
+ */
+static int
+page_transitions_walk(
+	struct page_transition_pass *pass,
+	const struct layout_box *box,
+	int depth)
+{
+	const struct page_transition_plan *plan;
+	const struct layout_box *child;
+	struct dom_element *element;
+	int status;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	for (child = box; child != NULL; child = child->next) {
+		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0) {
+			element = (struct dom_element *)child->node;
+			element->transition_box_pass = pass->number;
+			if (child->style->transition_duration != NULL) {
+				status = page_transition_plan(pass->cache, child->style, &plan);
+				if (status == 0)
+					status = page_transition_report(pass, child, plan);
+				if (status != 0)
+					return status;
+			} else if (element->transition_count != 0U) {
+				/* Another box of the element may have reported in this pass. */
+				page_transition_forget(element, pass->number);
+			}
+		}
+		status = page_transitions_walk(pass, child->first_child, depth + 1);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
+/* Whether an element had a box in the walk of a transition pass (the pass is the context). */
+static int
+page_motion_shown(
+	void *context,
+	const struct dom_element *element)
+{
+	const struct page_transition_pass *pass;
+
+	pass = context;
+	return element->transition_box_pass == pass->number;
+}
+
+/* Starts and stops the animation and transition events for the elements the layout shows animated. */
 static void
 page_animations_sync(
 	struct page *page)
 {
+	struct page_transition_pass pass;
+
 	if (page->css == NULL || page->layout.root == NULL)
 		return;
+	page->animations_syncing = 1;
 	bind_animation_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
 	page_animations_walk(page, page->layout.root, 0);
 	bind_animation_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+
+	pass.cache = bind_transition_enabled(page->window) ? page_transition_cache_of(page) : NULL;
+	if (pass.cache != NULL) {
+		pass.page = page;
+		pass.number = bind_transition_begin(page->window);
+		if (page_transitions_walk(&pass, page->layout.root, 0) == 0) {
+			bind_transition_end(page->window);
+
+			/* An element with no box (it is display: none, or below an element that is) has no transition or animation going. */
+			css_motions_forget_unshown(page->motions, page_motion_shown, &pass);
+		}
+	}
+
+	/* A transition or animation that runs needs a frame after each one, until it ends. */
+	if (css_motions_running(page->motions))
+		bind_animation_sync(page->window, 3, NULL, NULL, 0.0, 0.0, 0.0);
+	page->animations_syncing = 0;
+}
+
+/* The time the transitions run by: the page's clock, in seconds. */
+static double
+page_motion_clock(
+	void *context)
+{
+	const struct page *page;
+
+	page = context;
+	return page->now / 1000.0;
+}
+
+/* Notes the change of the elements with a running transition, so that the frame that follows computes their styles again; gives how many still run. */
+int
+page_animation_tick(
+	void *context)
+{
+	struct page *page;
+
+	page = context;
+	if (page->motions == NULL)
+		return 0;
+	return css_motions_mark(page->motions);
 }
 
 /*
@@ -2282,6 +3349,7 @@ int
 page_update_styles(
 	struct page *page)
 {
+	struct page_style_pass pass;
 	int pending;
 	int everything;
 	int error;
@@ -2306,7 +3374,10 @@ page_update_styles(
 	if (page_styles_reusable(page)) {
 		/* A change that asks for every style retires them all (each is computed again and compared with the one kept). */
 		everything = page->document->change_full_style != 0U;
-		(void)dom_changes_take_style(page->document, page_style_visit, page);
+		pass.page = page;
+		pass.covered = NULL;
+		pass.siblings = 0;
+		(void)dom_changes_take_style(page->document, page_style_visit, &pass);
 		if (everything)
 			css_engine_invalidate(page->css, NULL, CSS_RESTYLE_RETIRE_ALL);
 		page->styled_generation = page_generation(page);
@@ -2347,30 +3418,73 @@ page_styles_reusable(
 	return 1;
 }
 
-/* Drops the styles the engine kept for what a changed node reaches (a style bit of the node means its subtree: the children inherit). */
+/* A layout was made of the engine's styles: what they changed from goes. */
+static void
+page_styles_settle(
+	struct page *page)
+{
+	if (page->css != NULL)
+		css_engine_settle(page->css);
+	css_engine_destroy(page->retired_css);
+	page->retired_css = NULL;
+}
+
+/*
+ * Drops the styles the engine kept for what a changed node reaches (a style bit of the node means its subtree: the children inherit).
+ * A node that an earlier one of the pass reached already is passed over: the nodes come in tree order, so what the last one reached
+ * (its subtree, and its following siblings' when they went too) is all that can hold the nodes after it.
+ */
 static int
 page_style_visit(
 	void *context,
 	struct dom_node *node,
 	unsigned bits)
 {
-	struct page *page;
+	struct page_style_pass *pass;
 	unsigned scope;
 
 	/* The document itself changed (its children): every style. */
-	page = context;
+	pass = context;
 	if (node->type == DOM_DOCUMENT) {
-		css_engine_invalidate(page->css, NULL, CSS_RESTYLE_ALL);
+		css_engine_invalidate(pass->page->css, NULL, CSS_RESTYLE_ALL);
+		pass->covered = node;
+		pass->siblings = 0;
 		return 0;
 	}
 
-	/* Only elements have styles. */
-	if (node->type != DOM_ELEMENT)
+	/* Only elements have styles, and the ones reached already are retired. */
+	if (node->type != DOM_ELEMENT || page_style_covered(pass, node))
 		return 0;
 	scope = CSS_RESTYLE_SUBTREE;
 	if ((bits & DOM_CHANGED_STYLE_SIBLINGS) != 0U)
 		scope |= CSS_RESTYLE_SIBLINGS;
-	css_engine_invalidate(page->css, (struct dom_element *)node, scope);
+	css_engine_invalidate(pass->page->css, (struct dom_element *)node, scope);
+	pass->covered = node;
+	pass->siblings = (scope & CSS_RESTYLE_SIBLINGS) != 0U;
+	return 0;
+}
+
+/* Tells whether what the pass retired last holds a node: the node is in its subtree, or in a following sibling's when those went too. */
+static int
+page_style_covered(
+	const struct page_style_pass *pass,
+	const struct dom_node *node)
+{
+	const struct dom_node *above;
+	const struct dom_node *covered;
+
+	/* Nothing retired yet. */
+	covered = pass->covered;
+	if (covered == NULL)
+		return 0;
+
+	/* The node or an ancestor of it is the one retired, or a sibling of it (one that comes later, as the node comes later). */
+	for (above = node; above != NULL; above = above->parent) {
+		if (above == covered)
+			return 1;
+		if (pass->siblings && covered->parent != NULL && above->parent == covered->parent)
+			return 1;
+	}
 	return 0;
 }
 
@@ -2393,7 +3507,9 @@ page_change_scope(
 	void *context,
 	struct dom_element *element,
 	int kind,
-	const struct vm_string *attribute)
+	const struct vm_string *attribute,
+	struct dom_node *child,
+	const struct vm_string *old_value)
 {
 	struct page *page;
 
@@ -2401,10 +3517,47 @@ page_change_scope(
 	page = context;
 	if (page->css == NULL)
 		return DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS | DOM_RESTYLE_LAYOUT;
-	return css_engine_change_scope(page->css, element, kind, attribute);
+	return css_engine_change_scope(page->css, element, kind, attribute, child, old_value);
 }
 
-/* Drops the styles the engine kept for a subtree that went out of the document (its elements may be made again at the same addresses). */
+/*
+ * Forgets what the layouts reported of the transitions of a subtree that went out of the document (the trees of its shadow roots
+ * too): an element put back has no value to change from, as one made new, and its animation starts anew when a layout names it.
+ */
+static void
+page_transitions_drop_tree(
+	struct dom_node *root,
+	unsigned depth)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	node = root;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			free(element->transitions);
+			element->transitions = NULL;
+			element->transition_count = 0U;
+			element->transition_capacity = 0U;
+			element->animation_left = 1U;
+			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
+				page_transitions_drop_tree(element->shadow_root, depth + 1U);
+		}
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		node = node == root ? NULL : node->next;
+	}
+}
+
+/*
+ * Drops the styles the engine kept and the transitions the layouts reported for a subtree that went out of the document (its elements
+ * may be made again at the same addresses).
+ */
 static void
 page_change_removed(
 	void *context,
@@ -2413,6 +3566,9 @@ page_change_removed(
 	struct page *page;
 
 	page = context;
+	if (page->motions != NULL)
+		css_motions_drop_tree(page->motions, node);
+	page_transitions_drop_tree(node, 0U);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);
 }
@@ -2547,7 +3703,6 @@ page_xhtml_inline_scripts(
 	struct wb_vector scripts;
 	struct dom_node *walk;
 	struct dom_node **entry;
-	struct dom_node *saved;
 	struct vm_cell **roots;
 	struct bind_window *window;
 	size_t index;
@@ -2568,7 +3723,7 @@ page_xhtml_inline_scripts(
 				break;
 		}
 
-		/* No callbacks run until every original candidate and saved context can be rooted. */
+		/* No callbacks run until every original candidate can be rooted. */
 		walk = bind_following(walk, &page->document->node);
 	}
 
@@ -2584,14 +3739,8 @@ page_xhtml_inline_scripts(
 		return 0;
 	}
 
-	/* Reserve one extra stable slot for a currentScript replaced during nested evaluation. */
-	if (scripts.count == SIZE_MAX) {
-		wb_vector_release(&scripts);
-		return ENOMEM;
-	}
-
 	/* calloc rejects any slot-table multiplication overflow before publication. */
-	total = scripts.count + 1U;
+	total = scripts.count;
 	roots = calloc(total, sizeof(*roots));
 	if (roots == NULL) {
 		wb_vector_release(&scripts);
@@ -2600,15 +3749,10 @@ page_xhtml_inline_scripts(
 
 	/* A removed original candidate remains alive until the last earlier callback has finished. */
 	window = page->window;
-	saved = window->current_script;
 	for (index = 0; index < scripts.count; index++) {
 		entry = wb_vector_at(&scripts, index);
 		roots[index] = &(*entry)->cell;
 	}
-
-	/* Replacing the Window's traced currentScript must not lose an outer script's only edge. */
-	if (saved != NULL)
-		roots[scripts.count] = &saved->cell;
 
 	/* Each successful registration becomes an obligation for the shared cleanup path. */
 	registered = 0;
@@ -2633,9 +3777,7 @@ page_xhtml_inline_scripts(
 				continue;
 
 			/* The shared inline backend excludes external/module/data source and accepts text or CDATA. */
-			bind_window_set_current_script(window, *entry);
 			error = bind_run_inline_script(window, (struct dom_element *)*entry);
-			bind_window_set_current_script(window, saved);
 			if (error != 0)
 				break;
 		}
@@ -2765,7 +3907,13 @@ page_gather_styles(
 
 	/* A new engine with the user agent's sheet. */
 	page_cache_fold(page);
-	css_engine_destroy(page->css);
+	if (page->retired_css == NULL && page->css != NULL) {
+		/* The styles of the last layout stay, for what the new ones change from. */
+		css_engine_set_restyling(page->css, NULL, NULL);
+		page->retired_css = page->css;
+	} else {
+		css_engine_destroy(page->css);
+	}
 	page->css = NULL;
 	error = css_engine_create(&page->css, page->heap);
 	if (error != 0)
@@ -2776,6 +3924,15 @@ page_gather_styles(
 	css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->css, page->dark);
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
+	css_engine_set_restyling(page->css, page_style_restyling, page);
+	css_engine_set_previous(page->css, page->retired_css);
+
+	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
+	if (page->motions == NULL) {
+		if (css_motions_create(&page->motions) == 0)
+			css_motions_set_clock(page->motions, page_motion_clock, page);
+	}
+	css_engine_set_motions(page->css, page->motions);
 
 	/* The document's sheets, parsed once and lent to the engine. */
 	error = page_sheets_add(page);
@@ -2796,7 +3953,7 @@ page_gather_styles(
 		css_engine_set_changed(page->css, page_style_changed, page);
 	}
 
-	/* The links whose sheets have arrived tell their scripts (a handler may change the document). */
+	/* The links whose sheets have arrived tell their scripts (a handler may change the document); a layout or a script leaves them to page_set_time. */
 	return page_sheets_fire_links(page);
 }
 

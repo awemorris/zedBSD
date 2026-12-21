@@ -48,7 +48,7 @@ static void async_record_trace(struct vm_heap *heap, struct vm_cell *cell);
 
 /* The cell type of the record. */
 static const struct vm_cell_type async_record_type = {
-	"async iterator record", async_record_trace, NULL
+	"async iterator record", async_record_trace, NULL, 0
 };
 
 /* Marks both protocol edges of a record. */
@@ -81,7 +81,7 @@ async_roots_open(
 		roots->slots[0] = &realm->cell;
 	roots->registered = 0;
 	for (index = 0; index < ASYNC_ROOTS_MAX; index++) {
-		status = vm_heap_add_root(realm->heap, &roots->slots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots->slots[index]);
 		if (status != 0)
 			return status;
 
@@ -102,7 +102,7 @@ async_roots_close(
 	/* Only the acquired registrations. */
 	while (roots->registered != 0U) {
 		roots->registered--;
-		vm_heap_remove_root(realm->heap, &roots->slots[roots->registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots->slots[roots->registered]);
 	}
 }
 

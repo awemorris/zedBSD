@@ -18,38 +18,164 @@ static int button_type_get(struct vm_realm *realm, vm_value this_value, const vm
 static int button_type_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int button_value_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int button_value_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int button_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int label_for_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int label_for_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int label_control_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int meta_http_equiv_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int meta_http_equiv_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int object_data_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int object_data_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
+static void reflection_url_release(struct net_url *base, struct net_url *parsed, struct wb_buffer *raw, struct wb_buffer *serialized);
+static int reflection_fallback_base(struct dom_document *document, struct net_url *base);
+static int reflection_url_text(struct vm_realm *realm, struct dom_element *element, struct vm_string *attribute, int fallback, vm_value *result);
+static int reflection_scalar(struct vm_realm *realm, struct vm_string *text, struct vm_string **scalar);
+static int reflection_this(struct vm_realm *realm, vm_value receiver, int tag, struct dom_element **element);
+static int reflection_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
+static int reflection_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count);
+static int reflection_equal_folded(const struct vm_string *text, const char *keyword);
+static int reflection_bool_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
+static int reflection_bool_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count);
+static int reflection_enum_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const char *const *keywords, vm_value *result);
+static int reflection_ulong_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
+static int reflection_ulong_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count);
+static int reflection_store(struct vm_realm *realm, struct dom_element *element, const char *name, const char *text);
+static int reflection_parse_ulong(const struct vm_string *text, uint32_t *number);
+
+/* A reflected boolean attribute: presence is true, and setting adds the empty attribute or removes it. */
+#define REFLECT_BOOLEAN(linkage, function, tag, attribute) \
+	linkage int function##_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		UNUSED_PARAMETER(args); \
+		UNUSED_PARAMETER(count); \
+		return reflection_bool_get(realm, this_value, tag, attribute, result); \
+	} \
+	linkage int function##_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		int error; \
+		error = reflection_bool_set(realm, this_value, tag, attribute, args, count); \
+		if (error == 0) \
+			*result = VM_VALUE_UNDEFINED; \
+		return error; \
+	}
+
+/* A reflected enumerated attribute limited to known keywords; the first keyword in the list is the missing and invalid default. */
+#define REFLECT_ENUMERATED(linkage, function, tag, attribute, keywords) \
+	linkage int function##_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		UNUSED_PARAMETER(args); \
+		UNUSED_PARAMETER(count); \
+		return reflection_enum_get(realm, this_value, tag, attribute, keywords, result); \
+	} \
+	linkage int function##_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		int error; \
+		error = reflection_set(realm, this_value, tag, attribute, args, count); \
+		if (error == 0) \
+			*result = VM_VALUE_UNDEFINED; \
+		return error; \
+	}
+
+/* A reflected unsigned long attribute: absent or unparseable reads as zero. */
+#define REFLECT_ULONG(linkage, function, tag, attribute) \
+	linkage int function##_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		UNUSED_PARAMETER(args); \
+		UNUSED_PARAMETER(count); \
+		return reflection_ulong_get(realm, this_value, tag, attribute, result); \
+	} \
+	linkage int function##_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		int error; \
+		error = reflection_ulong_set(realm, this_value, tag, attribute, args, count); \
+		if (error == 0) \
+			*result = VM_VALUE_UNDEFINED; \
+		return error; \
+	}
+
+/* A reflected URL attribute: the getter resolves against the document base. */
+#define REFLECT_URL(linkage, function, tag, attribute) \
+	linkage int function##_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		UNUSED_PARAMETER(args); \
+		UNUSED_PARAMETER(count); \
+		return bind_reflect_url_get(realm, this_value, tag, attribute, result); \
+	} \
+	linkage int function##_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		return bind_reflect_url_set(realm, this_value, tag, attribute, args, count, result); \
+	}
+
+/* A reflected string attribute of any one tag. */
+#define REFLECT_STRING(linkage, function, tag, attribute) \
+	linkage int function##_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		UNUSED_PARAMETER(args); \
+		UNUSED_PARAMETER(count); \
+		return reflection_get(realm, this_value, tag, attribute, result); \
+	} \
+	linkage int function##_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		int error; \
+		error = reflection_set(realm, this_value, tag, attribute, args, count); \
+		if (error == 0) \
+			*result = VM_VALUE_UNDEFINED; \
+		return error; \
+	}
+
 /* Button type and value are content-attribute views, not activation state. */
 static const struct bind_attribute button_attributes[] = {
 	{ "type", button_type_get, button_type_set },
 	{ "value", button_value_get, button_value_set },
-	{ "form", button_form_get, NULL },
+	{ "form", bind_button_form_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
 /* A label's alias names its existing for content attribute. */
 static const struct bind_attribute label_attributes[] = {
 	{ "htmlFor", label_for_get, label_for_set },
+	{ "control", label_control_get, NULL },
+	{ "form", bind_label_form_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
-/* The metadata alias preserves the raw http-equiv attribute text. */
-static const struct bind_attribute meta_attributes[] = {
-	{ "httpEquiv", meta_http_equiv_get, meta_http_equiv_set },
-	{ NULL, NULL, NULL }
-};
+/* The object members that only reflect a content attribute. */
+REFLECT_STRING(static, object_type, DOM_TAG_OBJECT, "type")
+REFLECT_STRING(static, object_name, DOM_TAG_OBJECT, "name")
+REFLECT_STRING(static, object_width, DOM_TAG_OBJECT, "width")
+REFLECT_STRING(static, object_height, DOM_TAG_OBJECT, "height")
+REFLECT_STRING(static, object_use_map, DOM_TAG_OBJECT, "usemap")
+REFLECT_STRING(static, object_align, DOM_TAG_OBJECT, "align")
+REFLECT_STRING(static, object_archive, DOM_TAG_OBJECT, "archive")
+REFLECT_STRING(static, object_border, DOM_TAG_OBJECT, "border")
+REFLECT_STRING(static, object_code, DOM_TAG_OBJECT, "code")
+REFLECT_STRING(static, object_code_type, DOM_TAG_OBJECT, "codetype")
+REFLECT_STRING(static, object_standby, DOM_TAG_OBJECT, "standby")
+REFLECT_URL(static, object_code_base, DOM_TAG_OBJECT, "codebase")
+REFLECT_BOOLEAN(static, object_declare, DOM_TAG_OBJECT, "declare")
+REFLECT_ULONG(static, object_hspace, DOM_TAG_OBJECT, "hspace")
+REFLECT_ULONG(static, object_vspace, DOM_TAG_OBJECT, "vspace")
 
 /* An object data getter serializes a URL while its setter preserves scalar attribute text. */
 static const struct bind_attribute object_attributes[] = {
 	{ "data", object_data_get, object_data_set },
+	{ "type", object_type_get, object_type_set },
+	{ "name", object_name_get, object_name_set },
+	{ "width", object_width_get, object_width_set },
+	{ "height", object_height_get, object_height_set },
+	{ "useMap", object_use_map_get, object_use_map_set },
+	{ "align", object_align_get, object_align_set },
+	{ "archive", object_archive_get, object_archive_set },
+	{ "border", object_border_get, object_border_set },
+	{ "code", object_code_get, object_code_set },
+	{ "codeBase", object_code_base_get, object_code_base_set },
+	{ "codeType", object_code_type_get, object_code_type_set },
+	{ "declare", object_declare_get, object_declare_set },
+	{ "hspace", object_hspace_get, object_hspace_set },
+	{ "vspace", object_vspace_get, object_vspace_set },
+	{ "standby", object_standby_get, object_standby_set },
 	{ "contentDocument", bind_object_document, NULL },
+	{ "form", bind_object_form_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -73,20 +199,6 @@ const struct bind_interface bind_html_button_element_interface = {
 const struct bind_interface bind_html_label_element_interface = {
 	"HTMLLabelElement", BIND_HTML_ELEMENT, 0, NULL, label_attributes, NULL, NULL
 };
-
-/* HTML metadata has no implicit network or parsing side effect in this binding. */
-const struct bind_interface bind_html_meta_element_interface = {
-	"HTMLMetaElement", BIND_HTML_ELEMENT, 0, NULL, meta_attributes, NULL, NULL
-};
-
-static void reflection_url_release(struct net_url *base, struct net_url *parsed, struct wb_buffer *raw, struct wb_buffer *serialized);
-static int reflection_fallback_base(struct dom_document *document, struct net_url *base);
-static int reflection_url_text(struct vm_realm *realm, struct dom_element *element, struct vm_string *attribute, int fallback, vm_value *result);
-static int reflection_scalar(struct vm_realm *realm, struct vm_string *text, struct vm_string **scalar);
-static int reflection_this(struct vm_realm *realm, vm_value receiver, int tag, struct dom_element **element);
-static int reflection_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
-static int reflection_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count);
-static int reflection_equal_folded(const struct vm_string *text, const char *keyword);
 
 /* HTMLLinkElement's reflected attributes (a script that builds a link sets href and rel before inserting it). */
 #define LINK_STRING(function, attribute) \
@@ -113,6 +225,52 @@ LINK_STRING(cross_origin, "crossorigin")
 LINK_STRING(integrity, "integrity")
 LINK_STRING(hreflang, "hreflang")
 LINK_STRING(sizes, "sizes")
+LINK_STRING(image_srcset, "imagesrcset")
+LINK_STRING(image_sizes, "imagesizes")
+LINK_STRING(charset, "charset")
+LINK_STRING(rev, "rev")
+LINK_STRING(target, "target")
+
+/* The fetch priority hints; a missing or invalid value is auto. */
+static const char *const link_fetch_priorities[] = { "auto", "high", "low", NULL };
+REFLECT_ENUMERATED(static, link_fetch_priority, DOM_TAG_LINK, "fetchpriority", link_fetch_priorities)
+
+/* HTMLMetaElement's reflected attributes besides http-equiv; a content change reaches the pragma through the attribute hook. */
+#define META_STRING(function, attribute) \
+	static int meta_##function##_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		UNUSED_PARAMETER(args); \
+		UNUSED_PARAMETER(count); \
+		return reflection_get(realm, this_value, DOM_TAG_META, attribute, result); \
+	} \
+	static int meta_##function##_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		int error; \
+		error = reflection_set(realm, this_value, DOM_TAG_META, attribute, args, count); \
+		if (error == 0) \
+			*result = VM_VALUE_UNDEFINED; \
+		return error; \
+	}
+
+META_STRING(name, "name")
+META_STRING(content, "content")
+META_STRING(media, "media")
+META_STRING(scheme, "scheme")
+
+/* Metadata reflects its raw content attributes, http-equiv through its httpEquiv alias. */
+static const struct bind_attribute meta_attributes[] = {
+	{ "name", meta_name_get, meta_name_set },
+	{ "httpEquiv", meta_http_equiv_get, meta_http_equiv_set },
+	{ "content", meta_content_get, meta_content_set },
+	{ "media", meta_media_get, meta_media_set },
+	{ "scheme", meta_scheme_get, meta_scheme_set },
+	{ NULL, NULL, NULL }
+};
+
+/* HTML metadata inherits the ordinary HTMLElement graph. */
+const struct bind_interface bind_html_meta_element_interface = {
+	"HTMLMetaElement", BIND_HTML_ELEMENT, 0, NULL, meta_attributes, NULL, NULL
+};
 
 /* HTMLIFrameElement's reflected attributes besides src (a script that builds a frame sets them as properties). */
 #define IFRAME_STRING(function, attribute) \
@@ -137,6 +295,46 @@ IFRAME_STRING(scrolling, "scrolling")
 IFRAME_STRING(width, "width")
 IFRAME_STRING(height, "height")
 IFRAME_STRING(allow, "allow")
+IFRAME_STRING(align, "align")
+IFRAME_STRING(margin_width, "marginwidth")
+IFRAME_STRING(margin_height, "marginheight")
+REFLECT_URL(, bind_iframe_long_desc, DOM_TAG_IFRAME, "longdesc")
+REFLECT_BOOLEAN(, bind_iframe_allow_fullscreen, DOM_TAG_IFRAME, "allowfullscreen")
+
+/* The loading modes; a missing or invalid value is eager. */
+static const char *const iframe_loadings[] = { "eager", "lazy", NULL };
+REFLECT_ENUMERATED(, bind_iframe_loading, DOM_TAG_IFRAME, "loading", iframe_loadings)
+
+/* HTMLSlotElement's name. */
+int
+bind_slot_name_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	return reflection_get(realm, this_value, DOM_TAG_SLOT, "name", result);
+}
+
+/* Sets HTMLSlotElement's name. */
+int
+bind_slot_name_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	error = reflection_set(realm, this_value, DOM_TAG_SLOT, "name", args, count);
+	if (error == 0)
+		*result = VM_VALUE_UNDEFINED;
+	return error;
+}
 
 static int
 link_href_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
@@ -163,6 +361,13 @@ static const struct bind_attribute link_attributes[] = {
 	{ "integrity", link_integrity_get, link_integrity_set },
 	{ "hreflang", link_hreflang_get, link_hreflang_set },
 	{ "sizes", link_sizes_get, link_sizes_set },
+	{ "fetchPriority", link_fetch_priority_get, link_fetch_priority_set },
+	{ "imageSrcset", link_image_srcset_get, link_image_srcset_set },
+	{ "imageSizes", link_image_sizes_get, link_image_sizes_set },
+	{ "blocking", bind_script_blocking_get, bind_script_blocking_set },
+	{ "charset", link_charset_get, link_charset_set },
+	{ "rev", link_rev_get, link_rev_set },
+	{ "target", link_target_get, link_target_set },
 	{ "sheet", bind_cssom_link_sheet, NULL },
 	{ NULL, NULL, NULL }
 };
@@ -555,29 +760,25 @@ bind_reflection_base(
 	return 0;
 }
 
-/* Reports the button's form owner, or null (form). */
+/* Reports the form an exact tagged element's form attribute names, or null (form). */
 static int
-button_form_get(
+reflection_form_owner(
 	struct vm_realm *realm,
 	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
+	int tag,
 	vm_value *result)
 {
 	struct dom_element *element;
 	struct dom_element *owner;
 	int error;
 
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* Requires an actual HTML button even when the getter is borrowed. */
-	error = reflection_this(realm, this_value, DOM_TAG_BUTTON, &element);
+	/* Requires the interface's actual HTML element even when the getter is borrowed. */
+	error = reflection_this(realm, this_value, tag, &element);
 	if (error != 0)
 		return error;
 
 	/* No owner is null. */
-	owner = dom_form_owner(element);
+	owner = dom_form_reported_owner(element);
 	if (owner == NULL) {
 		*result = VM_VALUE_NULL;
 		return 0;
@@ -585,6 +786,56 @@ button_form_get(
 
 	/* Succeeded: the owner's wrapper. */
 	return bind_wrap(NULL, &owner->node, result);
+}
+
+/* The read-only form owner getters, one brand each. */
+#define FORM_OWNER(function, tag) \
+	int bind_##function##_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		UNUSED_PARAMETER(args); \
+		UNUSED_PARAMETER(count); \
+		return reflection_form_owner(realm, this_value, tag, result); \
+	}
+
+FORM_OWNER(button, DOM_TAG_BUTTON)
+FORM_OWNER(fieldset, DOM_TAG_FIELDSET)
+FORM_OWNER(label, DOM_TAG_LABEL)
+FORM_OWNER(legend, DOM_TAG_LEGEND)
+FORM_OWNER(object, DOM_TAG_OBJECT)
+FORM_OWNER(option, DOM_TAG_OPTION)
+FORM_OWNER(output, DOM_TAG_OUTPUT)
+FORM_OWNER(select, DOM_TAG_SELECT)
+FORM_OWNER(textarea, DOM_TAG_TEXTAREA)
+
+/* Reports a label's labeled control, or null (control). */
+static int
+label_control_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_element *control;
+	int error;
+
+	/* Requires an actual HTML label even when the getter is borrowed. */
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	error = reflection_this(realm, this_value, DOM_TAG_LABEL, &element);
+	if (error != 0)
+		return error;
+
+	/* No labeled control is null. */
+	control = dom_label_control(element);
+	if (control == NULL) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* Succeeded: the control's wrapper. */
+	return bind_wrap(NULL, &control->node, result);
 }
 
 /* Reports canonical button type, including the context-dependent Auto state. */
@@ -1079,4 +1330,286 @@ reflection_equal_folded(
 
 	/* Succeeded: the attribute names this exact enumerated keyword. */
 	return 1;
+}
+
+/* Reports whether a branded element carries a content attribute (a reflected boolean). */
+static int
+reflection_bool_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	int tag,
+	const char *name,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int error;
+
+	/* Brands the actual node before reading its attribute. */
+	error = reflection_this(realm, receiver, tag, &element);
+	if (error != 0)
+		return error;
+
+	/* Presence alone is true, whatever the attribute's text. */
+	*result = vm_value_boolean(dom_attribute_ascii(element, name) != NULL);
+
+	/* Succeeded: the boolean follows the content attribute. */
+	return 0;
+}
+
+/* Adds the empty content attribute for a true value and removes it for a false one. */
+static int
+reflection_bool_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	int tag,
+	const char *name,
+	const vm_value *args,
+	unsigned count)
+{
+	struct dom_element *element;
+	int error;
+
+	/* Brands before the conversion, which runs no user code. */
+	error = reflection_this(realm, receiver, tag, &element);
+	if (error != 0)
+		return error;
+
+	/* True stores the canonical empty value; false removes the attribute. */
+	if (vm_to_boolean(js_argument(args, count, 0)))
+		return reflection_store(realm, element, name, "");
+	return reflection_store(realm, element, name, NULL);
+}
+
+/* Reports a limited-to-known-keywords attribute: the keyword it matches, else the first keyword. */
+static int
+reflection_enum_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	int tag,
+	const char *name,
+	const char *const *keywords,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *attribute;
+	unsigned index;
+	int error;
+
+	/* Brands the actual node before reading its attribute. */
+	error = reflection_this(realm, receiver, tag, &element);
+	if (error != 0)
+		return error;
+
+	/* A missing or unknown value keeps the default, the first keyword. */
+	attribute = dom_attribute_ascii(element, name);
+	for (index = 0; keywords[index] != NULL; index++) {
+		if (reflection_equal_folded(attribute, keywords[index]))
+			break;
+	}
+	if (keywords[index] == NULL)
+		index = 0;
+
+	/* Publishes the canonical keyword without changing the content attribute. */
+	error = bind_string(realm, keywords[index], result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the keyword names the attribute's state. */
+	return 0;
+}
+
+/* Parses a non-negative integer, accepting only the range of a signed 32-bit value. */
+static int
+reflection_parse_ulong(
+	const struct vm_string *text,
+	uint32_t *number)
+{
+	size_t index;
+	size_t length;
+	uint16_t unit;
+	uint32_t value;
+	int negative;
+	int digits;
+
+	/* Leading ASCII whitespace is skipped. */
+	length = text->length;
+	index = 0;
+	while (index < length) {
+		unit = vm_string_at(text, index);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\f' && unit != '\r')
+			break;
+		index++;
+	}
+
+	/* An optional sign precedes the digits. */
+	negative = 0;
+	if (index < length) {
+		unit = vm_string_at(text, index);
+		if (unit == '-') {
+			negative = 1;
+			index++;
+		} else if (unit == '+') {
+			index++;
+		}
+	}
+
+	/* The digits end at the first other unit; an overflow past the signed limit is an error. */
+	value = 0;
+	digits = 0;
+	while (index < length) {
+		unit = vm_string_at(text, index);
+		if (unit < '0' || unit > '9')
+			break;
+		value = value * 10U + (uint32_t)(unit - '0');
+		if (value > 2147483647U)
+			return 0;
+		digits++;
+		index++;
+	}
+
+	/* No digit is an error, and so is a negative number other than zero. */
+	if (digits == 0)
+		return 0;
+	if (negative && value != 0U)
+		return 0;
+
+	/* Succeeded: the number is in range. */
+	*number = value;
+	return 1;
+}
+
+/* Reports an unsigned long attribute: zero when it is absent or does not parse. */
+static int
+reflection_ulong_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	int tag,
+	const char *name,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *attribute;
+	uint32_t number;
+	int error;
+
+	/* Brands the actual node before reading its attribute. */
+	error = reflection_this(realm, receiver, tag, &element);
+	if (error != 0)
+		return error;
+
+	/* An absent or invalid value takes the default of zero. */
+	number = 0;
+	attribute = dom_attribute_ascii(element, name);
+	if (attribute != NULL) {
+		if (!reflection_parse_ulong(attribute, &number))
+			number = 0;
+	}
+
+	/* Succeeded: the parsed number. */
+	*result = vm_value_int32((int32_t)number);
+	return 0;
+}
+
+/* Stores an unsigned long after its WebIDL conversion; a value past the signed limit stores zero. */
+static int
+reflection_ulong_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	int tag,
+	const char *name,
+	const vm_value *args,
+	unsigned count)
+{
+	struct dom_element *element;
+	char digits[16];
+	uint32_t number;
+	unsigned position;
+	int error;
+
+	/* Brands before the conversion, which may run user code. */
+	error = reflection_this(realm, receiver, tag, &element);
+	if (error != 0)
+		return error;
+	error = vm_to_uint32(realm, js_argument(args, count, 0), &number);
+	if (error != 0)
+		return error;
+
+	/* A value past the signed limit cannot be read back, so the default is stored. */
+	if (number > 2147483647U)
+		number = 0;
+
+	/* Writes the decimal digits from the end of the buffer. */
+	position = sizeof(digits) - 1U;
+	digits[position] = '\0';
+	do {
+		position--;
+		digits[position] = (char)('0' + (number % 10U));
+		number /= 10U;
+	} while (number != 0U);
+
+	/* Succeeded when the attribute holds the digits. */
+	return reflection_store(realm, element, name, &digits[position]);
+}
+
+/* Stores constant ASCII text in a content attribute, or removes the attribute when there is no text. */
+static int
+reflection_store(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const char *name,
+	const char *text)
+{
+	struct vm_string *attribute;
+	struct vm_string *value;
+	struct vm_cell *roots[2];
+	unsigned index;
+	unsigned registered;
+	int error;
+
+	/* Allocates the attribute atom before changing the DOM. */
+	attribute = vm_atom_from_ascii(realm->heap, name);
+	if (attribute == NULL)
+		return ENOMEM;
+
+	/* The atom and the value stay live until the element owns them. */
+	roots[0] = &attribute->cell;
+	roots[1] = NULL;
+	registered = 0;
+	for (index = 0; index < 2U; index++) {
+		error = vm_heap_add_root(realm->heap, &roots[index]);
+		if (error != 0)
+			goto cleanup;
+
+		/* Cleanup owns only the slots acquired here. */
+		registered++;
+	}
+
+	/* No text removes the attribute through the ordinary DOM mutation path. */
+	if (text == NULL) {
+		error = dom_element_remove_attribute(element, attribute);
+		goto cleanup;
+	}
+
+	/* The text becomes the attribute through the ordinary DOM mutation path. */
+	value = vm_atom_from_ascii(realm->heap, text);
+	if (value == NULL) {
+		error = ENOMEM;
+		goto cleanup;
+	}
+	roots[1] = &value->cell;
+	error = dom_element_set_attribute(element, attribute, value);
+
+cleanup:
+	/* No temporary root slot survives either mutation or failure. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* A failed allocation or mutation reports its exact error. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the attribute follows the stored text. */
+	return 0;
 }

@@ -8,10 +8,10 @@
     var ANIM = {};
     function deferred() {
       var d = {};
-      d.promise = new Promise(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });
+      d.promise = new SAFE_PROMISE(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });
       return d;
     }
-    var all = new Set();
+    var all = new SAFE_SET();
     class Animation extends EventTarget {
       constructor(key, target, keyframes, options) {
         if (key !== ANIM) throw new TypeError('Illegal constructor');
@@ -28,14 +28,12 @@
         hidden(this, '_ready', deferred());
         hidden(this, '_finished', deferred());
         hidden(this, '_timer', 0);
-        hidden(this, '_start', performance.now());
+        hidden(this, '_start', PERFORMANCE_NOW());
         hidden(this, '_hold', null);
         this.id = o.id || '';
-        this.onfinish = null;
-        this.oncancel = null;
         this._ready.resolve(this);
-        this._finished.promise.then(undefined, function () {});
-        all.add(this);
+        PROMISE_THEN(this._finished.promise, undefined, function () {});
+        SET_ADD(all, this);
         this._arm();
       }
       _total() {
@@ -44,23 +42,23 @@
       }
       _arm() {
         var self = this, left;
-        if (this._timer) clearTimeout(this._timer);
+        if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
         if (this._state !== 'running') return;
         left = this._total() - this.currentTime;
         if (!isFinite(left)) return;
-        this._timer = setTimeout(function () { self._finish(); }, Math.max(0, left));
+        this._timer = SET_TIMEOUT(function () { self._finish(); }, Math.max(0, left));
       }
       _finish() {
         if (this._state === 'finished' || this._state === 'idle') return;
         this._state = 'finished';
         this._hold = this._total();
-        if (this._timer) clearTimeout(this._timer);
+        if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
         this._finished.resolve(this);
-        var ev = new Event('finish');
-        if (typeof this.onfinish === 'function') { try { this.onfinish.call(this, ev); } catch (e) { setTimeout(function () { throw e; }, 0); } }
-        this.dispatchEvent(ev);
+        var ev = new SAFE_EVENT('finish');
+        callOwnHandler(this, 'finish', ev);
+        EVENT_TARGET_DISPATCH(this, ev);
       }
       get effect() { var a = this; return { target: a._target, getTiming: function () { return Object.assign({}, a._timing); }, getComputedTiming: function () { return Object.assign({ endTime: a._total(), activeDuration: a._total() - a._timing.delay - a._timing.endDelay, currentIteration: 0, progress: 0 }, a._timing); }, getKeyframes: function () { return a._keyframes; } }; }
       get playState() { return this._state; }
@@ -72,25 +70,25 @@
       get currentTime() {
         if (this._state === 'idle') return null;
         if (this._hold !== null) return this._hold;
-        return performance.now() - this._start;
+        return PERFORMANCE_NOW() - this._start;
       }
-      set currentTime(v) { this._start = performance.now() - v; if (this._hold !== null) this._hold = v; this._arm(); }
+      set currentTime(v) { this._start = PERFORMANCE_NOW() - v; if (this._hold !== null) this._hold = v; this._arm(); }
       get timeline() { return document.timeline || null; }
-      play() { if (this._state === 'finished' || this._state === 'idle') { this._start = performance.now(); this._hold = null; this._finished = deferred(); this._finished.promise.then(undefined, function () {}); } else if (this._hold !== null) { this._start = performance.now() - this._hold; this._hold = null; } this._state = 'running'; this._arm(); }
-      pause() { if (this._state === 'running') { this._hold = this.currentTime; this._state = 'paused'; if (this._timer) clearTimeout(this._timer); this._timer = 0; } }
+      play() { if (this._state === 'finished' || this._state === 'idle') { this._start = PERFORMANCE_NOW(); this._hold = null; this._finished = deferred(); PROMISE_THEN(this._finished.promise, undefined, function () {}); } else if (this._hold !== null) { this._start = PERFORMANCE_NOW() - this._hold; this._hold = null; } this._state = 'running'; this._arm(); }
+      pause() { if (this._state === 'running') { this._hold = this.currentTime; this._state = 'paused'; if (this._timer) CLEAR_TIMEOUT(this._timer); this._timer = 0; } }
       finish() { this._finish(); }
       cancel() {
         if (this._state === 'idle') return;
         this._state = 'idle';
-        if (this._timer) clearTimeout(this._timer);
+        if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
         this._finished.reject(new DOMException('The animation was aborted', 'AbortError'));
         this._finished = deferred();
-        this._finished.promise.then(undefined, function () {});
-        all.delete(this);
-        var ev = new Event('cancel');
-        if (typeof this.oncancel === 'function') { try { this.oncancel.call(this, ev); } catch (e) { setTimeout(function () { throw e; }, 0); } }
-        this.dispatchEvent(ev);
+        PROMISE_THEN(this._finished.promise, undefined, function () {});
+        SET_DELETE(all, this);
+        var ev = new SAFE_EVENT('cancel');
+        callOwnHandler(this, 'cancel', ev);
+        EVENT_TARGET_DISPATCH(this, ev);
       }
       reverse() {}
       updatePlaybackRate() {}
@@ -98,13 +96,15 @@
       commitStyles() {}
     }
     tag(Animation, 'Animation');
+    ownHandler(Animation.prototype, 'finish');
+    ownHandler(Animation.prototype, 'cancel');
     def(g.Element.prototype, 'animate', function animate(keyframes, options) { return new Animation(ANIM, this, keyframes, options); });
     def(g.Element.prototype, 'getAnimations', function getAnimations() {
       var self = this;
-      return Array.from(all).filter(function (a) { return a._target === self && (a._state === 'running' || a._state === 'paused'); });
+      return setValues(all).filter(function (a) { return a._target === self && (a._state === 'running' || a._state === 'paused'); });
     });
     // The animations whose target is in the tree of a document or shadow root (not in the shadow trees inside it).
-    function animationsIn(root) { return Array.from(all).filter(function (a) { return (a._state === 'running' || a._state === 'paused') && a._target && a._target.getRootNode() === root; }); }
+    function animationsIn(root) { return setValues(all).filter(function (a) { return (a._state === 'running' || a._state === 'paused') && a._target && a._target.getRootNode() === root; }); }
     def(g.Document.prototype, 'getAnimations', function getAnimations() { return animationsIn(this); });
     if (typeof g.ShadowRoot === 'function') def(g.ShadowRoot.prototype, 'getAnimations', function getAnimations() { if (!(this instanceof g.ShadowRoot)) throw new TypeError('Illegal invocation'); return animationsIn(this); });
     def(g, 'Animation', Animation);
@@ -182,7 +182,7 @@
     function ease(timing, x) {
       var m;
       if (timing === 'linear' || !timing) return x;
-      m = /^cubic-bezier\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*,\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)$/.exec(timing);
+      m = /^cubic-bezier\(\s*([-\d.e+]+)\s*,\s*([-\d.e+]+)\s*,\s*([-\d.e+]+)\s*,\s*([-\d.e+]+)\s*\)$/.exec(timing);
       if (!m && timing === 'ease') m = [0, 0.25, 0.1, 0.25, 1];
       if (!m && timing === 'ease-in') m = [0, 0.42, 0, 1, 1];
       if (!m && timing === 'ease-out') m = [0, 0, 0, 0.58, 1];
@@ -202,7 +202,7 @@
         if (jump === 'start' || jump === 'jump-start') k++;
         if (jump === 'jump-both') k++;
         if (x >= 1) k = steps;
-        return Math.min(1, Math.max(0, k / (jump === 'jump-both' ? steps + 1 : steps)));
+        return Math.min(1, Math.max(0, k / (jump === 'jump-both' ? steps + 1 : jump === 'jump-none' && steps > 1 ? steps - 1 : steps)));
       }
       return x;
     }
@@ -255,14 +255,14 @@
     function refreshPseudo(anim) {
       var target = anim._pseudo, text = '';
       if (!target) return;
-      all.forEach(function (x) {
+      SET_FOR_EACH(all, function (x) {
         if (x._pseudo && x._pseudo.kind === target.kind && x._pseudo.name === target.name && x._state !== 'idle') text += pseudoDeclarations(x) + ' ';
       });
       native.viewTransitionStyle(target.kind, target.name, text.trim());
     }
     var plainAnimate = g.Element.prototype.animate;
     def(g.Element.prototype, 'animate', function animate(keyframes, options) {
-      var anim = plainAnimate.call(this, keyframes, options), pseudo = options && typeof options === 'object' ? vtPseudoOf(options.pseudoElement) : null;
+      var anim = REFLECT_APPLY(plainAnimate, this, [keyframes, options]), pseudo = options && typeof options === 'object' ? vtPseudoOf(options.pseudoElement) : null;
       if (pseudo && this === document.documentElement) {
         hidden(anim, '_pseudo', pseudo);
         refreshPseudo(anim);
@@ -272,7 +272,7 @@
     ['play', 'pause', 'finish', 'cancel', '_finish'].forEach(function (name) {
       var original = Animation.prototype[name];
       def(Animation.prototype, name, function () {
-        var r = original.apply(this, arguments);
+        var r = REFLECT_APPLY(original, this, arguments);
         if (this._pseudo) refreshPseudo(this);
         return r;
       });
@@ -281,22 +281,22 @@
       var desc = Object.getOwnPropertyDescriptor(Animation.prototype, 'currentTime');
       Object.defineProperty(Animation.prototype, 'currentTime', {
         get: desc.get,
-        set: function (v) { desc.set.call(this, v); if (this._pseudo) refreshPseudo(this); },
+        set: function (v) { REFLECT_APPLY(desc.set, this, [v]); if (this._pseudo) refreshPseudo(this); },
         configurable: true, enumerable: true
       });
     })();
 
     // How long the animations a script gave to the pseudo-elements of a view transition still run (the transition lasts until they end).
-    def(g, '__vtAnimations', function __vtAnimations() {
+    vtAnimationsHook = function vtAnimations() {
       var longest = 0;
-      all.forEach(function (x) {
+      SET_FOR_EACH(all, function (x) {
         var left;
         if (!x._pseudo || (x._state !== 'running' && x._state !== 'paused')) return;
         left = x._state === 'paused' ? Infinity : x._total() - x.currentTime;
         if (left > longest) longest = left;
       });
       return longest;
-    });
+    };
 
     // The UA's CSS animations of a view transition's pseudo-elements, as document.getAnimations() lists them: one per animation name the
     // pseudo-element's computed style has.  Their time is the transition's (a script setting it moves them all).
@@ -318,8 +318,8 @@
         this.id = '';
         this.onfinish = null;
         this.oncancel = null;
-        hidden(this, '_ready', Promise.resolve(this));
-        hidden(this, '_finished', new Promise(function () {}));
+        hidden(this, '_ready', PROMISE_RESOLVE(this));
+        hidden(this, '_finished', new SAFE_PROMISE(function () {}));
       }
       get effect() {
         var a = this, style = this._style;
@@ -365,7 +365,7 @@
         if (!line || sp < 0) return;
         name = line.slice(0, sp);
         ['group', 'image-pair', 'old', 'new'].forEach(function (kind) {
-          var pseudo = '::view-transition-' + kind + '(' + name + ')', cs = nativeGetComputedStyle.call(g, document.documentElement, pseudo), names = cs.animationName;
+          var pseudo = '::view-transition-' + kind + '(' + name + ')', cs = REFLECT_APPLY(nativeGetComputedStyle, g, [document.documentElement, pseudo]), names = cs.animationName;
           if (!names || names === 'none') return;
           names.split(',').forEach(function (n, i) {
             var key = pseudo + '#' + i + n.trim(), made = vtMade.get(key);
@@ -379,14 +379,14 @@
     }
     (function () {
       var original = g.Document.prototype.getAnimations;
-      def(g.Document.prototype, 'getAnimations', function getAnimations() { return original.apply(this, arguments).concat(viewTransitionAnimations()); });
+      def(g.Document.prototype, 'getAnimations', function getAnimations() { return REFLECT_APPLY(original, this, arguments).concat(viewTransitionAnimations()); });
     })();
     // Whether a script paused one of the UA animations of the view transition (the transition then does not end).
-    def(g, '__vtPaused', function __vtPaused() {
+    vtPausedHook = function vtPaused() {
       var paused = false;
       vtMade.forEach(function (x) { if (x._paused === true) paused = true; });
       return paused;
-    });
+    };
     // ---- The computed values of animated properties: CSS transitions, CSS animations and script animations (Element.animate) give a
     // property its value at the time getComputedStyle reads it.  A value is read from its computed text into a typed value, blended
     // (mixed, or added for the composite operations), and written back as the text the engine serializes for the same value.
@@ -725,7 +725,7 @@
       if (!st) { st = { last: {}, trans: {}, anim: null }; states.set(el, st); }
       return st;
     }
-    function nowSeconds() { return performance.now() / 1000; }
+    function nowSeconds() { return PERFORMANCE_NOW() / 1000; }
     // The progress an animation's timing gives: the iteration's progress (before the easing) and whether the effect is in force.
     function timingProgress(delay, duration, iterations, direction, fill, elapsed) {
       var local = elapsed - delay, iteration, p, current, forwards;
@@ -745,18 +745,15 @@
       forwards = direction === 'normal' || (direction === 'alternate' && current % 2 === 0) || (direction === 'alternate-reverse' && current % 2 === 1);
       return forwards ? p : 1 - p;
     }
-    // The easing function text of the engine's animation-timing-function and the transition's: "ease", "steps N position", "bezier a b c d".
+    // The easing function text of the engine's animation-timing-function and the transition's, as getComputedStyle gives them.
     function easeText(timing, x) {
-      var m = /^bezier ([-\d.e]+) ([-\d.e]+) ([-\d.e]+) ([-\d.e]+)$/.exec(timing || '');
-      if (m) return ease('cubic-bezier(' + m[1] + ',' + m[2] + ',' + m[3] + ',' + m[4] + ')', x);
-      m = /^steps (\d+) (\w+)$/.exec(timing || '');
-      if (m) return ease('steps(' + m[1] + ',' + (m[2] === 'end' ? 'end' : m[2] === 'start' ? 'start' : 'jump-' + m[2]) + ')', x);
       if (timing === 'step-start') return ease('steps(1,start)', x);
       if (timing === 'step-end') return ease('steps(1,end)', x);
       return ease(timing, x);
     }
     function firstOf(list) { return String(list).split(',')[0].trim(); }
-    function nth(list, i) { var items = String(list).split(','); return items[i % items.length].trim(); }
+    // The i-th item of a computed list (repeated as needed); a comma inside parentheses, as in cubic-bezier(), does not separate.
+    function nth(list, i) { var items = String(list).split(/,(?![^(]*\))/); return items[i % items.length].trim(); }
     function seconds(text) { var m = /^(-?[\d.]+(?:e-?\d+)?)(ms|s)$/.exec(text.trim()); return m ? (m[2] === 'ms' ? +m[1] / 1000 : +m[1]) : 0; }
     // The value a blend between two keyframe values gives at an eased progress, with a discrete flip at the halfway when they do not blend.
     var canonCache = new Map();
@@ -770,7 +767,7 @@
         e = document.createElement('div');
         e.style.setProperty(prop, text);
         holder.appendChild(e);
-        v = nativeGetComputedStyle.call(g, e).getPropertyValue(prop) || text;
+        v = REFLECT_APPLY(nativeGetComputedStyle, g, [e]).getPropertyValue(prop) || text;
         holder.removeChild(e);
       }
       canonCache.set(key, v);
@@ -801,10 +798,10 @@
       if (t === 'initial' || t === 'unset') return INITIAL_OF[prop] !== undefined ? INITIAL_OF[prop] : t;
       if (t === 'inherit') {
         parent = el.parentElement || el.parentNode;
-        if (parent && parent.nodeType === 1) return nativeGetComputedStyle.call(g, parent).getPropertyValue(prop);
+        if (parent && parent.nodeType === 1) return REFLECT_APPLY(nativeGetComputedStyle, g, [parent]).getPropertyValue(prop);
         return INITIAL_OF[prop] !== undefined ? INITIAL_OF[prop] : t;
       }
-      if (TYPE_OF[prop] === 'filter' && /currentcolor/i.test(t)) t = t.replace(/currentcolor/gi, nativeGetComputedStyle.call(g, el).getPropertyValue('color'));
+      if (TYPE_OF[prop] === 'filter' && /currentcolor/i.test(t)) t = t.replace(/currentcolor/gi, REFLECT_APPLY(nativeGetComputedStyle, g, [el]).getPropertyValue('color'));
       if (TYPE_OF[prop] !== undefined) {
         v = parseValue(TYPE_OF[prop], t);
         if (!v || (v.t === 'kw' && t !== 'none' && t !== 'auto' && t !== 'content')) return canonical(prop, t);
@@ -984,8 +981,8 @@
       value = transitionValue(el, prop, base, st, cs);
       v = cssAnimationValue(el, prop, value, st, cs);
       if (v !== null) value = v;
-      if (all.size !== 0) {
-        all.forEach(function (x) { if (x._target === el && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
+      if (SET_SIZE(all) !== 0) {
+        SET_FOR_EACH(all, function (x) { if (x._target === el && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
         for (a = 0; a < list.length; a++) {
           v = scriptValue(list[a], el, prop, value);
           if (v !== null) value = v;
@@ -1015,7 +1012,7 @@
           if (initial === null) throw domError('initialValue is required for a syntax other than *', 'SyntaxError');
           if (!independent(initial)) throw domError('The initial value is not computationally independent', 'SyntaxError');
         }
-        if (Object.prototype.hasOwnProperty.call(registered, name)) throw domError('The property is already registered', 'InvalidModificationError');
+        if (OBJECT_HAS_OWN(registered, name)) throw domError('The property is already registered', 'InvalidModificationError');
         registered[name] = { syntax: syntax, inherits: inherits, initial: initial };
       });
     }
@@ -1039,15 +1036,16 @@
         rule = findPropertyRule(rules, name);
         if (rule) { value = rule.initialValue; return value === null ? null : value.trim(); }
       }
-      if (Object.prototype.hasOwnProperty.call(registered, name)) return registered[name].initial;
+      if (OBJECT_HAS_OWN(registered, name)) return registered[name].initial;
       return null;
     }
     var nativeGetComputedStyle = g.getComputedStyle;
     if (typeof nativeGetComputedStyle === 'function') {
       def(g, 'getComputedStyle', function getComputedStyle(element, pseudo) {
-        var cs = nativeGetComputedStyle.apply(this, arguments);
+        var cs = REFLECT_APPLY(nativeGetComputedStyle, this, arguments);
         if (pseudo || !element || element.nodeType !== 1) return cs;
-        return new Proxy(cs, {
+        return new SAFE_PROXY(cs, {
+          __proto__: null,
           get: function (target, key) {
             var dashed;
             if (typeof key === 'string') {
@@ -1070,8 +1068,8 @@
               }
               if (key === 'cssText') return target.cssText;
             }
-            var v2 = Reflect.get(target, key, target);
-            return typeof v2 === 'function' ? v2.bind(target) : v2;
+            var v2 = REFLECT_GET(target, key, target);
+            return typeof v2 === 'function' ? FUNCTION_BIND(v2, target) : v2;
           }
         });
       });

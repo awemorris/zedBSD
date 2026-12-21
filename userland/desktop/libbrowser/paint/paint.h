@@ -69,6 +69,9 @@ enum paint_kind {
 /* The deepest nesting of clips the renderers keep (deeper clips are ignored). */
 #define PAINT_CLIP_DEPTH	64
 
+/* The most clips with rounded corners a drawing cuts by at once (paint_clip.round). */
+#define PAINT_CLIP_ROUNDS	4
+
 /* The axes a clip item leaves open (paint_item.open). */
 #define PAINT_CLIP_OPEN_X	0x1U
 #define PAINT_CLIP_OPEN_Y	0x2U
@@ -113,7 +116,7 @@ struct paint_item {
 	/* A backdrop item's filter functions (the box's style, kept by the page). */
 	const struct css_filter *filters;
 	int filter_count;
-	/* A backdrop item's rounded corners (horizontal and vertical radius of each, clockwise from the top left), when it has any. */
+	/* A backdrop's or a clip's rounded corners (horizontal and vertical radius of each, clockwise from the top left), when it has any. */
 	int rounded;
 	layout_unit radius[4][2];
 	/* A frame item's frame number (PAINT_FRAME). */
@@ -125,6 +128,11 @@ struct paint_item {
 	int video_height;
 	/* A clip's axes it leaves open (PAINT_CLIP_OPEN_*): its edges on them do not cut (PAINT_CLIP). */
 	unsigned open;
+	/* A group of a transformed box (PAINT_GROUP): what is in it is mapped by map (a, b, c, d: x' = a x + c y, y' = b x + d y) about the point (map_x, map_y). */
+	int transformed;
+	float map[4];
+	layout_unit map_x;
+	layout_unit map_y;
 };
 
 /*
@@ -246,7 +254,8 @@ struct paint_video_state {
 /*
  * A bitmap the CPU renderer draws into: width by height pixels, each
  * 0xAARRGGBB, rows top to bottom.  The alpha is opaque except in the holes
- * of the video layers (PAINT_VIDEO), where it is 0 with the colors
+ * of the video layers (PAINT_VIDEO), where it is 0 (between 0 and 255
+ * where the rounded corners of a clip cross a hole's pixel) with the colors
  * premultiplied by it.
  */
 struct paint_bitmap {
@@ -256,9 +265,24 @@ struct paint_bitmap {
 };
 
 /*
+ * A clip's rounded corners while a list is drawn: its rectangle in the
+ * target's pixels (the document scrolled) and each corner's radii,
+ * horizontal then vertical (CSS_TOP_LEFT and on).
+ */
+struct paint_clip_round {
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float radius[4][2];
+};
+
+/*
  * One clip while a list is drawn: its rectangle in the target's pixels
  * (the document scrolled), and the same rounded to whole pixels, which
- * glyphs (drawn on whole pixels) are clipped by.
+ * glyphs (drawn on whole pixels) are clipped by, and the rounded corners
+ * of the clips it is inside (the outermost first; those past
+ * PAINT_CLIP_ROUNDS do not cut).
  */
 struct paint_clip {
 	float left;
@@ -269,6 +293,8 @@ struct paint_clip {
 	int pixel_top;
 	int pixel_right;
 	int pixel_bottom;
+	int round_count;
+	struct paint_clip_round round[PAINT_CLIP_ROUNDS];
 };
 
 /*
@@ -341,6 +367,9 @@ void paint_clips_init(struct paint_clips *clips, int width, int height);
 void paint_clips_push(struct paint_clips *clips, const struct paint_item *item, layout_unit scroll_y);
 void paint_clips_pop(struct paint_clips *clips);
 const struct paint_clip *paint_clips_top(const struct paint_clips *clips);
+void paint_clip_round_span(const struct paint_clip_round *round, float y, float *left, float *right);
+float paint_clip_cover(const struct paint_clip *clip, int x, int y);
+const struct paint_item *paint_frame_at(const struct paint_list *list, const struct paint_scroll *scroll, float x, float y);
 
 /*
  * A filtered group drawn apart by the CPU renderer, in the target's pixels, straight alpha; the caller frees pixels.
@@ -363,6 +392,7 @@ const struct img_bitmap *paint_video_picture(const struct paint_item *item, layo
 int paint_group_draws(const struct paint_item *group);
 size_t paint_group_end(const struct paint_list *list, size_t start, size_t last);
 int paint_software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
+int paint_software_backdrop(const struct paint_list *list, struct text_system *text, size_t at, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_write_ppm(const struct paint_bitmap *bitmap, const char *path);
 uint32_t paint_canvas_pixel(uint32_t color);
 

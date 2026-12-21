@@ -172,6 +172,7 @@ enum vm_opcode {
 	VM_OP_IS_EVAL,		/* R dst, R value: whether the value is the realm's own eval function */
 	VM_OP_DIRECT_EVAL,	/* R dst, R source, R this (an arrow function's), R environment, C record of the call's scopes: a direct eval */
 	VM_OP_LOAD_SCRIPT_BASE,	/* R dst: the base URL (a string) of the script or module the running function was made in, undefined when it has none */
+	VM_OP_LOAD_IMPORT_LOADER,	/* R dst: the function the realm's host set to load the modules of import() calls (undefined when none was set) */
 
 	/* Wasm (raw values). */
 	VM_OP_I32_CONST,	/* R dst, I value */
@@ -241,6 +242,16 @@ struct vm_position {
  * itself (depth zero).  Shapes are never freed while the heap lives, and a
  * prototype is only compared with the receiver's current one, so nothing
  * the cache keeps needs marking.
+ *
+ * A global variable instruction (get_global, get_global_typeof, put_global)
+ * caches by the shape of the realm's lexicals (shapes[0]) and, when the
+ * name is a property of the global object, its shape (shapes[1]).  depth is
+ * one when the name is a lexical binding, whose slot is read unless it is
+ * still empty (not yet declared), and zero when it is an own data property
+ * of the global object.  reserved counts the times the name could not be
+ * cached (an accessor, a name the prototypes have, or none), after which the
+ * instruction stops trying for a while; such an entry has a depth that no
+ * read or write hits, and only the instruction whose tag it has counts in it.
  */
 #define VM_INLINE_CACHE_DEPTH_MAX	2U
 
@@ -257,9 +268,14 @@ struct vm_inline_cache {
  * A code unit: one function's instructions and what they refer to.
  *
  * The words, the constants and the handlers are malloc'd copies freed with
- * the cell; the constants are boxed values the cell keeps alive.  The
- * first parameter_count registers receive the arguments.  A code unit is
- * checked when it is made and never changes.
+ * the cell, except that a code unit marked VM_CODE_SHARED does not free its
+ * words, handlers and positions, which belong to a template of the process;
+ * the constants are boxed values the cell keeps alive.  The first
+ * parameter_count registers receive the arguments.  A code unit is checked
+ * when it is made (one made from a template was checked when its template's
+ * source was, and is not checked again) and never changes, except that a stub
+ * (VM_CODE_LAZY: a function parsed but not compiled) is filled in once, by
+ * its first call, with a unit that was checked (vm_code_fill).
  */
 struct vm_code {
 	struct vm_cell cell;
@@ -277,10 +293,18 @@ struct vm_code {
 	uint32_t arguments_register;
 	uint32_t length;
 	struct vm_string *name;
-	/* The property instructions' inline caches, made when the code first runs one (a table of cache_mask + 1 entries). */
+	/* A script function's source text: units [source_start, source_end) of source (NULL for none). */
+	struct vm_string *source;
+	uint32_t source_start;
+	uint32_t source_end;
+	/* The inline caches of the property and global variable instructions, made when the code first runs one (a table of cache_mask + 1 entries). */
 	struct vm_inline_cache *caches;
 	uint32_t cache_mask;
 	uint32_t cache_state;
+	/* A stub's way back to its source: the line and column of its text's start, and the parser's state there (the compiler defines its bits). */
+	uint32_t source_line;
+	uint32_t source_column;
+	uint32_t lazy_state;
 };
 
 /* The code is strict mode code (this is not replaced; a failed assignment throws). */
@@ -306,6 +330,20 @@ struct vm_code {
 
 /* An async function: a call runs the code up to its first await and returns a promise (ws074-p086). */
 #define VM_CODE_ASYNC		0x80U
+
+/* The browser's own code (the prelude and the like, compiled with no source text): not a page's script, whatever its function's source says. */
+#define VM_CODE_BROWSER		0x100U
+
+/* The words, the handlers and the positions belong to a template of the process (template.c), not to the cell, which does not free them. */
+#define VM_CODE_SHARED		0x200U
+
+/*
+ * The code is a stub: its function was parsed but not compiled, and its
+ * first call compiles it (realm->lazy_compile).  Until then it has no
+ * words, no handlers and no positions, and one constant: the record of the
+ * scopes around the function (VM_VALUE_EMPTY for none).
+ */
+#define VM_CODE_LAZY		0x400U
 
 /*
  * An environment: the variables of one function (or script) that the
@@ -336,13 +374,26 @@ extern const struct vm_opcode_info vm_opcodes[VM_OPCODE_COUNT];
 /* Code units (code.c). */
 extern const struct vm_cell_type vm_code_type;
 int vm_code_create(struct vm_heap *heap, const struct vm_code *model, struct vm_code **code, uint32_t *bad_offset);
+int vm_code_create_stub(struct vm_heap *heap, const struct vm_code *model, struct vm_code **code);
+int vm_code_fill(struct vm_heap *heap, struct vm_code *stub, const struct vm_code *model, uint32_t *bad_offset);
 int vm_code_dump(const struct vm_code *code, struct wb_buffer *out);
+int vm_code_dump_full(const struct vm_code *code, struct wb_buffer *out);
 int vm_code_position(const struct vm_code *code, uint32_t offset, uint32_t *line, uint32_t *column);
 struct vm_inline_cache *vm_code_cache(struct vm_code *code, uint32_t offset);
+
+/* Templates of the browser's own compiled code, which a new heap builds its code from (template.c). */
+struct vm_template;
+const struct vm_template *vm_template_find(const void *key);
+int vm_template_publish(const void *key, struct vm_code *code);
+int vm_template_instantiate(struct vm_heap *heap, const struct vm_template *template, struct vm_code **code);
 
 /* Property reads and writes through an instruction's inline cache (access.c). */
 int vm_get_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value base, vm_value key, vm_value *result);
 int vm_set_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value base, vm_value key, vm_value value, int strict);
+
+/* Global variable reads and writes through an instruction's inline cache (access.c). */
+int vm_get_global_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value key, int for_typeof, vm_value *result);
+int vm_put_global_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value key, vm_value value, int strict);
 
 /* Bytecode functions and environments (function.c). */
 extern const struct vm_cell_type vm_env_type;

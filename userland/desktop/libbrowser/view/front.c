@@ -96,7 +96,8 @@ enum front_kind {
 	FRONT_SETTLE,
 	FRONT_DUMP,
 	FRONT_FRAME,
-	FRONT_AUTHENTICATE
+	FRONT_AUTHENTICATE,
+	FRONT_OPEN
 };
 
 /* What a notification tells the program. */
@@ -109,7 +110,8 @@ enum front_note_kind {
 	FRONT_NOTE_SCRIPT_ERROR,
 	FRONT_NOTE_IMAGE,
 	FRONT_NOTE_FIELD,
-	FRONT_NOTE_AUTHENTICATE
+	FRONT_NOTE_AUTHENTICATE,
+	FRONT_NOTE_OPEN
 };
 
 /*
@@ -163,6 +165,7 @@ struct front_item {
 	char *typed;
 	struct front_call *call;
 	struct browser_authenticator_result *answer;
+	struct browser_open_request *open;
 	int64_t pushed_us;
 	int64_t stamp_us;
 };
@@ -190,6 +193,7 @@ struct front_note {
 	char *reason;
 	struct browser_image *image;
 	struct browser_authenticator_request *authentication;
+	struct browser_open_request *open;
 	float caret[4];
 };
 
@@ -273,6 +277,7 @@ struct view_front {
 	int wake_owed;
 	struct view_commit *latest;
 	int opportunity;
+	int64_t opportunity_us;
 	int heard;
 	int dirty;
 	uint64_t serial;
@@ -339,6 +344,8 @@ static enum browser_policy front_link(void *context, struct browser_view *view, 
 static void front_console(void *context, struct browser_view *view, int level, const char *text, size_t length);
 static void front_script_error(void *context, struct browser_view *view, int error);
 static void front_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
+static int front_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
+static struct browser_open_request *front_open_copy(const struct browser_open_request *request);
 static void front_tell(struct view_front *front, struct front_note *note);
 static int front_call(struct browser_view *view, int kind, struct front_call *call);
 static void front_answer(struct view_front *front, struct front_call *call, int error);
@@ -386,6 +393,8 @@ view_front_create(
 	front->inner.script_error = front_script_error;
 	if (front->program.authenticate != NULL)
 		front->inner.authenticate = front_authenticate;
+	if (front->program.open_window != NULL)
+		front->inner.open_window = front_open_window;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -423,6 +432,11 @@ view_front_create(
 	error = front->error;
 
 	wb_mutex_unlock(&front->lock);
+
+	/* What the program's options pointed at is its own (valid during this call only): the front keeps none of it. */
+	front->options.window_name = NULL;
+	front->options.session_source = NULL;
+	front->options.session_origin = NULL;
 
 	/* A view that could not be made ended its thread. */
 	if (error != 0) {
@@ -562,6 +576,32 @@ view_front_load(
 		item.kind = FRONT_FOLLOW;
 	item.text = front_copy(location);
 	if (item.text == NULL)
+		return ENOMEM;
+
+	/* The page shown goes away: its work stops first. */
+	front_navigation(view_front_of(view));
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the load is queued. */
+	return 0;
+}
+
+/* Queues the load of a page's request for a new window as the view's first step (a copy of the request is kept). */
+int
+view_front_open(
+	struct browser_view *view,
+	const struct browser_open_request *request)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry, with its own copy of the request. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_OPEN;
+	item.open = front_open_copy(request);
+	if (item.open == NULL)
 		return ENOMEM;
 
 	/* The page shown goes away: its work stops first. */
@@ -1579,6 +1619,9 @@ view_front_presented(
 	/* The chance, and the script thread wakes. */
 	wb_mutex_lock(&front->lock);
 
+	/* The time of the first present the thread has not taken yet, for the wait the animation frames have until it runs them. */
+	if (!front->opportunity)
+		front->opportunity_us = wb_stats_now_us();
 	front->opportunity = 1;
 	wb_cond_signal(&front->changed);
 
@@ -1900,6 +1943,7 @@ front_loop(
 	size_t index;
 	int64_t now;
 	int64_t waited;
+	int64_t opportunity_us;
 	int opportunity;
 	int changed;
 	int timeout;
@@ -1931,6 +1975,7 @@ front_loop(
 		front->presses = 0;
 		front->rung = 0;
 		opportunity = front->opportunity;
+		opportunity_us = front->opportunity_us;
 		front->opportunity = 0;
 		ending = front->ending;
 
@@ -2006,6 +2051,9 @@ front_loop(
 
 		/* A present came: the page's animation frames are due in the round, and the frame owed may be committed. */
 		if (opportunity) {
+			/* The wait is counted only for animation frames that wait for it (a present a remote frame's commit brought is no wait of this page). */
+			if (view_animation_waiting(front->view))
+				wb_stats_add(WB_STAT_SHELL_PRESENT_RAF_US, wb_stats_now_us() - opportunity_us);
 			front->present_seen = 1;
 			view_frame_opportunity(front->view);
 		}
@@ -2064,6 +2112,9 @@ front_execute(
 		break;
 	case FRONT_FOLLOW:
 		error = browser_view_follow(view, item->text);
+		break;
+	case FRONT_OPEN:
+		error = browser_view_open(view, item->open);
 		break;
 	case FRONT_GO:
 		error = browser_view_go(view, item->number);
@@ -2182,11 +2233,11 @@ front_execute(
 	if (error == 0 || error == VM_TERMINATED)
 		return;
 	memset(&note, 0, sizeof(note));
-	if (item->kind == FRONT_LOAD || item->kind == FRONT_FOLLOW || item->kind == FRONT_GO) {
+	if (item->kind == FRONT_LOAD || item->kind == FRONT_FOLLOW || item->kind == FRONT_GO || item->kind == FRONT_OPEN) {
 		note.kind = FRONT_NOTE_LOAD;
 		note.state = BROWSER_LOAD_FAILED;
 		note.error = error;
-		note.text = front_copy(item->text);
+		note.text = front_copy(item->kind == FRONT_OPEN ? item->open->url : item->text);
 		note.reason = front_copy("");
 		(void)front_note(front, &note);
 		return;
@@ -2910,7 +2961,9 @@ front_abort_waits(
 }
 
 /*
- * Adds a notification for the program (on the script thread); a console
+ * Adds a notification for the program (on the script thread, or a console
+ * line on an iframe's thread of another agent, which wakes the program
+ * itself: no round of the script thread may come to publish it); a console
  * line past the bound is only counted.  Reports 0 or ENOMEM (the
  * notification's strings and image are let go then).
  */
@@ -2919,6 +2972,10 @@ front_note(
 	struct view_front *front,
 	struct front_note *note)
 {
+	struct front_note *queued;
+	size_t index;
+	int elsewhere;
+	int wake;
 	int error;
 
 	/* A page committed, a load and a title wait for the state they tell of to be published. */
@@ -2930,6 +2987,8 @@ front_note(
 
 	/* The queue. */
 	error = 0;
+	wake = 0;
+	elsewhere = !wb_thread_is_current(&front->thread);
 	wb_mutex_lock(&front->lock);
 
 	if (note->kind == FRONT_NOTE_CONSOLE && front->notes.count >= FRONT_NOTES_MAX) {
@@ -2939,7 +2998,26 @@ front_note(
 		error = wb_vector_push(&front->notes, note);
 	}
 
+	/* From another thread, the program is woken as a publish would, unless a notification before waits for one. */
+	if (error == 0 && elsewhere && !note->held) {
+		for (index = 0; index < front->notes.count; index++) {
+			queued = wb_vector_at(&front->notes, index);
+			if (queued->held)
+				break;
+		}
+		if (index == front->notes.count) {
+			front->heard = 1;
+			wb_cond_broadcast(&front->answered);
+			if (!front->wake_owed) {
+				front->wake_owed = 1;
+				wake = 1;
+			}
+		}
+	}
+
 	wb_mutex_unlock(&front->lock);
+	if (wake && front->options.wake != NULL)
+		front->options.wake(front->options.wake_context);
 
 	/* A notification not queued is let go. */
 	if (error != 0) {
@@ -2961,6 +3039,8 @@ front_note_free(
 	free(note->reason);
 	free(note->authentication);
 	note->authentication = NULL;
+	free(note->open);
+	note->open = NULL;
 	if (note->image != NULL) {
 		browser_view_image_release(note->image);
 		free(note->image);
@@ -2983,6 +3063,8 @@ front_item_free(
 	free(item->typed);
 	free(item->answer);
 	item->answer = NULL;
+	free(item->open);
+	item->open = NULL;
 	item->text = NULL;
 	item->code = NULL;
 	item->typed = NULL;
@@ -3335,6 +3417,85 @@ front_authenticate(
 	(void)front_note(context, &note);
 }
 
+/* Copies a request for a new window, with its strings and body, in one block (freed with free). */
+static struct browser_open_request *
+front_open_copy(
+	const struct browser_open_request *request)
+{
+	struct browser_open_request *copy;
+	size_t url;
+	size_t name;
+	size_t referrer;
+	size_t origin;
+	size_t method;
+	size_t type;
+	const char *name_text;
+	const char *referrer_text;
+	const char *origin_text;
+	char *text;
+
+	/* The request and its strings in one block (a NULL name, referrer or origin is ""). */
+	url = strlen(request->url) + 1U;
+	name_text = request->name != NULL ? request->name : "";
+	referrer_text = request->referrer != NULL ? request->referrer : "";
+	origin_text = request->opener_origin != NULL ? request->opener_origin : "";
+	name = strlen(name_text) + 1U;
+	referrer = strlen(referrer_text) + 1U;
+	origin = strlen(origin_text) + 1U;
+	method = request->method != NULL ? strlen(request->method) + 1U : 0U;
+	type = request->content_type != NULL ? strlen(request->content_type) + 1U : 0U;
+	copy = malloc(sizeof(*copy) + url + name + referrer + origin + method + type + request->body_length);
+	if (copy == NULL)
+		return NULL;
+	memset(copy, 0, sizeof(*copy));
+	text = (char *)(copy + 1);
+	copy->url = memcpy(text, request->url, url);
+	text += url;
+	copy->name = memcpy(text, name_text, name);
+	text += name;
+	copy->referrer = memcpy(text, referrer_text, referrer);
+	text += referrer;
+	copy->opener_origin = memcpy(text, origin_text, origin);
+	text += origin;
+	if (method != 0U) {
+		copy->method = memcpy(text, request->method, method);
+		text += method;
+	}
+	if (type != 0U) {
+		copy->content_type = memcpy(text, request->content_type, type);
+		text += type;
+	}
+	if (request->body_length != 0U) {
+		copy->body = memcpy(text, request->body, request->body_length);
+		copy->body_length = request->body_length;
+	}
+	copy->sandbox = request->sandbox;
+	copy->noopener = request->noopener;
+	return copy;
+}
+
+/* A page asks for a new window (on the script thread): the program gets a copy of the request on its thread, and it is told it was made. */
+static int
+front_open_window(
+	void *context,
+	struct browser_view *view,
+	const struct browser_open_request *request)
+{
+	struct front_note note;
+	struct browser_open_request *copy;
+
+	UNUSED_PARAMETER(view);
+
+	/* The copy, and the notification. */
+	copy = front_open_copy(request);
+	if (copy == NULL)
+		return ENOMEM;
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_OPEN;
+	note.open = copy;
+	return front_note(context, &note);
+}
+
 /* A timer's script failed (on the script thread); a stopped one is no failure. */
 static void
 front_script_error(
@@ -3404,6 +3565,10 @@ front_tell(
 	case FRONT_NOTE_AUTHENTICATE:
 		if (calls->authenticate != NULL)
 			calls->authenticate(calls->context, view, note->authentication);
+		break;
+	case FRONT_NOTE_OPEN:
+		if (calls->open_window != NULL)
+			(void)calls->open_window(calls->context, view, note->open);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

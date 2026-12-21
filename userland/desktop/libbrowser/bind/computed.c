@@ -130,6 +130,9 @@ enum computed_property {
 	COMPUTED_OUTLINE_STYLE,
 	COMPUTED_OUTLINE_COLOR,
 	COMPUTED_TRANSFORM,
+	COMPUTED_TRANSLATE,
+	COMPUTED_ROTATE,
+	COMPUTED_SCALE,
 	COMPUTED_GRID_TEMPLATE_COLUMNS,
 	COMPUTED_TEXT_TRANSFORM,
 	COMPUTED_TEXT_DECORATION,
@@ -242,6 +245,7 @@ static int computed_write(struct bind_window *window, struct dom_element *elemen
 static int computed_layout_bound(int property);
 static int computed_write_used(const struct css_style *style, const struct bind_box *box, int found, int property, struct wb_units *out);
 static int computed_write_keyword(const struct css_style *style, int property, struct wb_units *out);
+static int computed_write_transform(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
 static int computed_overflow_axis(int own, int other);
 /* The zoom the style being written was laid out in (lengths are reported without it); each thread's own, as above. */
 static PORTABLE_THREAD_LOCAL float computed_zoom = 1.0f;
@@ -290,7 +294,7 @@ static int computed_backdrop_filter(const struct css_style *style, struct wb_uni
 static int computed_filter_list(const struct css_filter *filters, int count, struct wb_units *out);
 
 /* The state of a computed declaration, which marks its element's object. */
-static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL };
+static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL, 0 };
 
 /*
  * Properties the style engine does not read but the CSSOM still lists, with
@@ -340,9 +344,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "backface-visibility", "visible" },
 	{ "perspective", "none" },
 	{ "transform-style", "flat" },
-	{ "translate", "none" },
-	{ "rotate", "none" },
-	{ "scale", "none" },
 	{ "mask-image", "none" },
 	{ "quotes", "auto" },
 	{ "counter-reset", "none" },
@@ -503,6 +504,9 @@ static const struct computed_entry computed_entries[] = {
 	{ "outline-style", COMPUTED_OUTLINE_STYLE },
 	{ "outline-color", COMPUTED_OUTLINE_COLOR },
 	{ "transform", COMPUTED_TRANSFORM },
+	{ "translate", COMPUTED_TRANSLATE },
+	{ "rotate", COMPUTED_ROTATE },
+	{ "scale", COMPUTED_SCALE },
 	{ "grid-template-columns", COMPUTED_GRID_TEMPLATE_COLUMNS },
 	{ "grid-template-rows", COMPUTED_GRID_TEMPLATE_ROWS },
 	{ "grid-auto-flow", COMPUTED_GRID_AUTO_FLOW },
@@ -1479,6 +1483,109 @@ computed_grid_template(
 	return error;
 }
 
+/* Writes translate: none, or the x length, with the y one unless it is a zero in pixels, and the z one when it is not zero. */
+static int
+computed_write_translate(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int error;
+
+	if ((style->transform_own & CSS_OWN_TRANSLATE) == 0)
+		return computed_ascii("none", out);
+	error = computed_length(&style->translate_own[0], out);
+	if (error != 0)
+		return error;
+	if (style->translate_own[1].unit == CSS_UNIT_PX && style->translate_own[1].value == 0.0f && style->translate_own[1].offset == 0.0f &&
+	    style->translate_own_z == 0.0f)
+		return 0;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	error = computed_length(&style->translate_own[1], out);
+	if (error != 0 || style->translate_own_z == 0.0f)
+		return error;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	return computed_pixels(style->translate_own_z, out);
+}
+
+/* Writes scale: none, or the x factor, with the y one when it differs and the z one when it is not one. */
+static int
+computed_write_scale(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int error;
+
+	if ((style->transform_own & CSS_OWN_SCALE) == 0)
+		return computed_ascii("none", out);
+	error = computed_number(style->scale_own[0], out);
+	if (error != 0)
+		return error;
+	if (style->scale_own[2] == 1.0f && style->scale_own[0] == style->scale_own[1])
+		return 0;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	error = computed_number(style->scale_own[1], out);
+	if (error != 0 || style->scale_own[2] == 1.0f)
+		return error;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	return computed_number(style->scale_own[2], out);
+}
+
+/* Writes rotate: none, an angle alone for the z axis, an axis name with its angle for x, y or z, else the axis and the angle. */
+static int
+computed_write_rotate(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	const float *rotate;
+	float angle;
+	int index;
+	int error;
+
+	if ((style->transform_own & CSS_OWN_ROTATE) == 0)
+		return computed_ascii("none", out);
+	rotate = style->rotate_own;
+	angle = rotate[3];
+
+	/* One axis alone: its name, and the angle negated when the axis points the other way. */
+	index = -1;
+	if (rotate[1] == 0.0f && rotate[2] == 0.0f && rotate[0] != 0.0f)
+		index = 0;
+	else if (rotate[0] == 0.0f && rotate[2] == 0.0f && rotate[1] != 0.0f)
+		index = 1;
+	else if (rotate[0] == 0.0f && rotate[1] == 0.0f && rotate[2] != 0.0f)
+		index = 2;
+	if (index >= 0) {
+		if (rotate[index] < 0.0f)
+			angle = -angle;
+		if (index != 2) {
+			error = computed_ascii(index == 0 ? "x " : "y ", out);
+			if (error != 0)
+				return error;
+		}
+	} else {
+		for (index = 0; index < 3; index++) {
+			error = computed_number(rotate[index], out);
+			if (error != 0)
+				return error;
+			error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+		}
+	}
+	error = computed_number(angle, out);
+	if (error != 0)
+		return error;
+	return computed_ascii("deg", out);
+}
+
 /*
  * Writes the resolved value of a property of an element: nothing for an
  * element outside the document.
@@ -1644,6 +1751,7 @@ computed_layout_bound(
 	case COMPUTED_RIGHT:
 	case COMPUTED_BOTTOM:
 	case COMPUTED_LEFT:
+	case COMPUTED_TRANSFORM:
 	case COMPUTED_GRID_TEMPLATE_COLUMNS:
 	case COMPUTED_GRID_TEMPLATE_ROWS:
 	case COMPUTED_GRID_TEMPLATE:
@@ -2053,6 +2161,10 @@ computed_write_used(
 		return 0;
 	}
 
+	/* The transform is a matrix; its percentages are the box's. */
+	if (property == COMPUTED_TRANSFORM)
+		return computed_write_transform(style, box, found, out);
+
 	/* Every other property's computed value. */
 	error = computed_write_keyword(style, property, out);
 	if (error != 0)
@@ -2060,6 +2172,313 @@ computed_write_used(
 
 	/* Succeeded: the value is written. */
 	return 0;
+}
+
+/* Writes the six numbers of a matrix as matrix(a, b, c, d, e, f), its translation in the unzoomed pixels (the leading text is up to the caller). */
+static int
+computed_write_matrix(
+	const struct css_matrix *matrix,
+	struct wb_units *out)
+{
+	double values[6];
+	int error;
+	int index;
+
+	values[0] = (double)matrix->a;
+	values[1] = (double)matrix->b;
+	values[2] = (double)matrix->c;
+	values[3] = (double)matrix->d;
+	values[4] = (double)matrix->e / (double)computed_zoom;
+	values[5] = (double)matrix->f / (double)computed_zoom;
+	error = computed_ascii("matrix(", out);
+	for (index = 0; error == 0 && index < 6; index++) {
+		if (index > 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_number(values[index], out);
+	}
+	return error;
+}
+
+/*
+ * Writes transform: none, or the matrix of its functions (they alone: not the individual properties, not the origin).  A percentage is
+ * the box's, so with no box to measure it by (the element has none) the value is none.
+ */
+static int
+computed_write_transform(
+	const struct css_style *style,
+	const struct bind_box *box,
+	int found,
+	struct wb_units *out)
+{
+	struct css_matrix matrix;
+	int error;
+
+	if (!style->transform_set || !found)
+		return computed_ascii("none", out);
+	css_transform_list_matrix(style->transform_ops, style->transform_op_count, (float)box->width, (float)box->height, &matrix);
+	error = computed_write_matrix(&matrix, out);
+	if (error == 0)
+		error = computed_ascii(")", out);
+	return error;
+}
+
+/*
+ * Gives the number of a property (by its CSS name) of the ones bind_computed_key reports; -1 for any other.  The numbers are only for
+ * the caller to hand back.  The name the table has for it (it lives for the program, and is the name given) goes to canonical.
+ */
+int
+bind_computed_property(
+	const char *name,
+	const char **canonical)
+{
+	size_t index;
+	int property;
+
+	/* The property. */
+	for (index = 0; computed_entries[index].name != NULL; index++) {
+		if (strcmp(computed_entries[index].name, name) == 0)
+			break;
+	}
+	if (computed_entries[index].name == NULL)
+		return -1;
+	property = computed_entries[index].property;
+
+	/* Only the ones that need no element are keyed. */
+	if (property >= COMPUTED_RADIUS_FIRST && property <= COMPUTED_RADIUS_LAST)
+		return -1;
+	if (property >= COMPUTED_LOGICAL_FIRST && property <= COMPUTED_LOGICAL_LAST)
+		return -1;
+	if (canonical != NULL)
+		*canonical = computed_entries[index].name;
+	return property;
+}
+
+/* Mixes a number of bytes into an FNV-1a hash. */
+static uint64_t
+computed_hash_bytes(
+	uint64_t hash,
+	const void *data,
+	size_t size)
+{
+	const unsigned char *bytes;
+	size_t index;
+
+	bytes = data;
+	for (index = 0; index < size; index++) {
+		hash ^= (uint64_t)bytes[index];
+		hash *= 1099511628211ULL;
+	}
+	return hash;
+}
+
+/* Mixes a length (its value, unit and offset) into a hash. */
+static uint64_t
+computed_hash_length(
+	uint64_t hash,
+	const struct css_length *length)
+{
+	hash = computed_hash_bytes(hash, &length->value, sizeof(length->value));
+	hash = computed_hash_bytes(hash, &length->unit, sizeof(length->unit));
+	return computed_hash_bytes(hash, &length->offset, sizeof(length->offset));
+}
+
+/*
+ * Hashes the style's fields a property of the ones a transition most often names is made of; returns 0 for any other property (its
+ * text is hashed then).  The hash is of the specified value, as the text of it would be.
+ */
+static int
+computed_hash_fields(
+	const struct css_style *style,
+	int property,
+	uint64_t *hash)
+{
+	uint64_t value;
+	int side;
+
+	value = 14695981039346656037ULL;
+
+	/* The zoom scales only the lengths; a color, an opacity and a visibility are the same under any. */
+	if (property != COMPUTED_OPACITY && property != COMPUTED_COLOR && property != COMPUTED_BACKGROUND_COLOR && property != COMPUTED_VISIBILITY)
+		value = computed_hash_bytes(value, &style->zoom_eff, sizeof(style->zoom_eff));
+	if (property >= COMPUTED_MARGIN_TOP && property <= COMPUTED_MARGIN_LEFT) {
+		value = computed_hash_length(value, &style->margin[property - COMPUTED_MARGIN_TOP]);
+	} else if (property >= COMPUTED_PADDING_TOP && property <= COMPUTED_PADDING_LEFT) {
+		value = computed_hash_length(value, &style->padding[property - COMPUTED_PADDING_TOP]);
+	} else if (property >= COMPUTED_TOP && property <= COMPUTED_LEFT) {
+		/* A relative box's auto side follows the one across from it. */
+		side = property - COMPUTED_TOP;
+		value = computed_hash_length(value, &style->offset[side]);
+		if (style->position == CSS_POSITION_RELATIVE) {
+			value = computed_hash_bytes(value, &style->position, sizeof(style->position));
+			value = computed_hash_length(value, &style->offset[(side + 2) % 4]);
+		}
+	} else {
+		switch (property) {
+		case COMPUTED_WIDTH:
+			value = computed_hash_length(value, &style->width);
+			break;
+		case COMPUTED_HEIGHT:
+			value = computed_hash_length(value, &style->height);
+			break;
+		case COMPUTED_OPACITY:
+			value = computed_hash_bytes(value, &style->opacity, sizeof(style->opacity));
+			break;
+		case COMPUTED_COLOR:
+			value = computed_hash_bytes(value, &style->color, sizeof(style->color));
+			break;
+		case COMPUTED_BACKGROUND_COLOR:
+			value = computed_hash_bytes(value, &style->background_color, sizeof(style->background_color));
+			break;
+		case COMPUTED_VISIBILITY:
+			value = computed_hash_bytes(value, &style->visibility, sizeof(style->visibility));
+			break;
+		case COMPUTED_TRANSFORM:
+			value = computed_hash_bytes(value, &style->transform_set, sizeof(style->transform_set));
+			if (style->transform_set) {
+				value = computed_hash_bytes(value, &style->transform_op_count, sizeof(style->transform_op_count));
+				if (style->transform_ops != NULL)
+					value = computed_hash_bytes(value, style->transform_ops, (size_t)style->transform_op_count * sizeof(*style->transform_ops));
+			}
+			break;
+		default:
+			return 0;
+		}
+	}
+	*hash = value;
+	return 1;
+}
+
+/*
+ * Reports a key of the resolved value of a property (a number bind_computed_property gave) of a style the layout holds: equal keys are
+ * equal values.  Returns 0 for a property this pass does not report.  The values the layout alone decides (the used sizes) are their
+ * computed ones here.
+ */
+int
+bind_computed_key(
+	const struct css_style *style,
+	int property,
+	double *key)
+{
+	struct wb_units units;
+	struct bind_box box;
+	uint64_t hash;
+	size_t index;
+	int error;
+
+	/* The fields of the common ones are hashed as they are. */
+	if (computed_hash_fields(style, property, &hash)) {
+		*key = (double)(hash & 0xffffffffffffULL);
+		return 1;
+	}
+
+	/* The text of the others. */
+	memset(&box, 0, sizeof(box));
+	wb_units_init(&units);
+	computed_zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
+	error = computed_write_used(style, &box, 0, property, &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		return 0;
+	}
+
+	/* Its hash (FNV-1a, 48 bits, so that a number holds it). */
+	hash = 14695981039346656037ULL;
+	for (index = 0; index < units.length; index++)
+		hash = computed_hash_bytes(hash, &units.data[index], sizeof(units.data[index]));
+	wb_units_release(&units);
+	*key = (double)(hash & 0xffffffffffffULL);
+	return 1;
+}
+
+/*
+ * The kind of the value of a property, for a transition: 0 for a value no transition moves (auto, none, normal or a content size where
+ * a length goes, a keyword, a property of keywords, a gradient), and otherwise a kind; two values are moved between only when their
+ * kinds are the same (a line height's number and its length are not, nor two grid templates of different numbers of tracks).
+ */
+int
+bind_computed_smooth(
+	const struct css_style *style,
+	int property)
+{
+	/* The properties of keywords, as ranges: the first block but visibility, the styles, and the others that only change at once. */
+	static const short keywords[][2] = {
+		{ COMPUTED_DISPLAY, COMPUTED_CONTENT_VISIBILITY }, { COMPUTED_BORDER_TOP_STYLE, COMPUTED_BORDER_LEFT_STYLE },
+		{ COMPUTED_OUTLINE_STYLE, COMPUTED_OUTLINE_STYLE }, { COMPUTED_FONT_STYLE, COMPUTED_FONT_FAMILY },
+		{ COMPUTED_TEXT_ALIGN, COMPUTED_TEXT_ALIGN }, { COMPUTED_DIRECTION, COMPUTED_POINTER_EVENTS },
+		{ COMPUTED_LIST_STYLE_TYPE, COMPUTED_TABLE_LAYOUT }, { COMPUTED_COLUMN_FILL, COMPUTED_FLEX_WRAP },
+		{ COMPUTED_JUSTIFY_CONTENT, COMPUTED_ALIGN_CONTENT }, { COMPUTED_TEXT_TRANSFORM, COMPUTED_TEXT_TRANSFORM },
+		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_TEXT_ORIENTATION },
+		{ COMPUTED_GRID_AUTO_FLOW, COMPUTED_GRID_AREA }, { COMPUTED_FLEX_FLOW, COMPUTED_MIX_BLEND_MODE },
+		{ COMPUTED_CONTENT, COMPUTED_TOUCH_ACTION }
+	};
+	struct css_background_layer layer;
+	const struct css_length *length;
+	size_t index;
+	int layers;
+	int at;
+
+	if (property >= COMPUTED_MARGIN_TOP && property <= COMPUTED_MARGIN_LEFT)
+		length = &style->margin[property - COMPUTED_MARGIN_TOP];
+	else if (property >= COMPUTED_TOP && property <= COMPUTED_LEFT)
+		length = &style->offset[property - COMPUTED_TOP];
+	else if (property == COMPUTED_WIDTH || property == COMPUTED_HEIGHT)
+		length = property == COMPUTED_WIDTH ? &style->width : &style->height;
+	else if (property == COMPUTED_MIN_WIDTH || property == COMPUTED_MIN_HEIGHT)
+		length = property == COMPUTED_MIN_WIDTH ? &style->min_width : &style->min_height;
+	else if (property == COMPUTED_MAX_WIDTH || property == COMPUTED_MAX_HEIGHT)
+		length = property == COMPUTED_MAX_WIDTH ? &style->max_width : &style->max_height;
+	else if (property == COMPUTED_FLEX_BASIS)
+		length = &style->flex_basis;
+	else if (property == COMPUTED_ROW_GAP || property == COMPUTED_COLUMN_GAP)
+		length = property == COMPUTED_ROW_GAP ? &style->row_gap : &style->column_gap;
+	else
+		length = NULL;
+	if (length != NULL)
+		return length->unit == CSS_UNIT_PX || length->unit == CSS_UNIT_PERCENT;
+
+	/* The ones whose value decides. */
+	switch (property) {
+	case COMPUTED_VISIBILITY:
+		return 1;
+	case COMPUTED_Z_INDEX:
+		return !style->z_index_auto;
+	case COMPUTED_LINE_HEIGHT:
+		/* normal is moved to nothing, and a number only to a number. */
+		if (style->line_height.unit == CSS_UNIT_NORMAL)
+			return 0;
+		return style->line_height.unit == CSS_UNIT_NUMBER ? 2 : 1;
+	case COMPUTED_VERTICAL_ALIGN:
+		return style->vertical_align == CSS_VALIGN_LENGTH;
+	case COMPUTED_COLUMN_COUNT:
+		return style->multicol_count > 0;
+	case COMPUTED_COLUMN_WIDTH:
+		return style->multicol_width > 0.0f;
+	case COMPUTED_GRID_TEMPLATE_COLUMNS:
+		return style->columns != NULL && style->column_subgrid == NULL ? style->column_count + 1 : 0;
+	case COMPUTED_GRID_TEMPLATE_ROWS:
+		return style->rows != NULL && style->row_subgrid == NULL ? style->row_count + 1 : 0;
+	case COMPUTED_FILL:
+		return style->fill_kind != CSS_PAINT_NONE && style->fill_url == NULL;
+	case COMPUTED_STROKE:
+		return style->stroke_kind != CSS_PAINT_NONE && style->stroke_url == NULL;
+	case COMPUTED_BACKGROUND_IMAGE:
+		/* An image fades into an image; a gradient or none is moved to nothing. */
+		layers = css_background_layer_count(style);
+		for (at = 0; at < layers; at++) {
+			css_background_layer(style, at, &layer);
+			if (layer.gradient != NULL || layer.image == NULL)
+				return 0;
+		}
+		return layers > 0;
+	default:
+		break;
+	}
+	for (index = 0; index < sizeof(keywords) / sizeof(keywords[0]); index++) {
+		if (property >= keywords[index][0] && property <= keywords[index][1])
+			return 0;
+	}
+	return 1;
 }
 
 /* Writes a property's computed value (the ones that do not depend on the layout). */
@@ -2614,6 +3033,15 @@ computed_write_keyword(
 		break;
 	case COMPUTED_GRID_AREA:
 		error = css_grid_area_serialize(&style->grid_row, &style->grid_column, out);
+		break;
+	case COMPUTED_TRANSLATE:
+		error = computed_write_translate(style, out);
+		break;
+	case COMPUTED_ROTATE:
+		error = computed_write_rotate(style, out);
+		break;
+	case COMPUTED_SCALE:
+		error = computed_write_scale(style, out);
 		break;
 	default:
 		/* transform: the engine has none. */

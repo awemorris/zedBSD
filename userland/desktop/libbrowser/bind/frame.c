@@ -47,6 +47,12 @@ static const struct bind_attribute frame_attributes[] = {
 	{ "width", bind_iframe_width_get, bind_iframe_width_set },
 	{ "height", bind_iframe_height_get, bind_iframe_height_set },
 	{ "allow", bind_iframe_allow_get, bind_iframe_allow_set },
+	{ "loading", bind_iframe_loading_get, bind_iframe_loading_set },
+	{ "allowFullscreen", bind_iframe_allow_fullscreen_get, bind_iframe_allow_fullscreen_set },
+	{ "align", bind_iframe_align_get, bind_iframe_align_set },
+	{ "marginWidth", bind_iframe_margin_width_get, bind_iframe_margin_width_set },
+	{ "marginHeight", bind_iframe_margin_height_get, bind_iframe_margin_height_set },
+	{ "longDesc", bind_iframe_long_desc_get, bind_iframe_long_desc_set },
 	{ "sandbox", bind_sandbox_list_get, bind_sandbox_list_set },
 	{ NULL, NULL, NULL }
 };
@@ -69,8 +75,7 @@ static int frame_tree(struct dom_document *document);
 static int frame_window_this(struct vm_realm *realm, vm_value this_value, struct bind_window **window);
 static int frame_view_valid(vm_value value, struct bind_window *target);
 static int frame_view_refused(struct vm_realm *realm);
-static int frame_origin(struct bind_window *window, struct wb_buffer *origin);
-static int frame_web_origin(const struct wb_buffer *origin);
+static int frame_find_in(struct bind_window *source, struct bind_window *window, struct vm_string *name, struct bind_window *skip, unsigned depth, struct bind_frame_found *found);
 static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
@@ -276,47 +281,21 @@ frame_view_refused(
 }
 
 /*
- * Tells whether one window's scripts may reach another's objects: not when either is a sandboxed frame of an opaque
- * origin (unless they are the same window), nor when both have a web origin (a scheme, a host and a port) and the
- * two differ.  Windows without such an origin (local files, about:blank, documents made by scripts) keep the file
- * profile of one tab and reach each other.
+ * Tells whether one window's scripts may reach another's objects: when their documents have the same origin (a
+ * sandboxed frame without allow-same-origin has one of its own, which only its copies share), or are the same window.
+ * Windows of local files keep the file profile of one tab and reach each other.
  */
 int
 bind_window_reachable(
 	struct bind_window *viewer,
 	struct bind_window *target)
 {
-	struct wb_buffer one;
-	struct wb_buffer other;
-	int reachable;
-	int error;
-
-	/* A window reaches itself; an opaque origin reaches no other. */
+	/* A window reaches itself. */
 	if (viewer == target)
 		return 1;
-	if (viewer->opaque || target->opaque)
-		return 0;
 
-	/* Both origins, serialized. */
-	wb_buffer_init(&one);
-	wb_buffer_init(&other);
-	error = frame_origin(viewer, &one);
-	if (error == 0)
-		error = frame_origin(target, &other);
-
-	/* Two web origins must be equal; an origin that is not a web one ("null", or none) does not separate. */
-	reachable = 1;
-	if (error != 0)
-		reachable = 0;
-	if (error == 0 && frame_web_origin(&one) && frame_web_origin(&other)) {
-		if (one.length != other.length || memcmp(one.data, other.data, one.length) != 0)
-			reachable = 0;
-	}
-
-	/* The copies are released on either outcome. */
-	wb_buffer_release(&one);
-	wb_buffer_release(&other);
-	return reachable;
+	/* The others, when their origins are the same. */
+	return bind_origin_same(&viewer->origin, &target->origin);
 }
 
 /*
@@ -331,34 +310,27 @@ bind_frame_foreign(
 	const char *location,
 	size_t length)
 {
-	struct wb_buffer one;
 	struct wb_buffer other;
 	struct net_url url;
 	int foreign;
 	int error;
 
-	/* An opaque origin is no web one. */
-	if (parent->opaque)
+	/* Only a web origin is another's. */
+	if (parent->origin.kind != BIND_ORIGIN_TUPLE)
 		return 0;
 
-	/* Both origins, serialized. */
-	wb_buffer_init(&one);
+	/* The URL's origin. */
 	wb_buffer_init(&other);
 	memset(&url, 0, sizeof(url));
-	error = frame_origin(parent, &one);
-	if (error == 0)
-		error = net_url_parse(location, length, NULL, &url);
+	error = net_url_parse(location, length, NULL, &url);
 	if (error == 0)
 		error = net_url_component(&url, NET_URL_ORIGIN, &other);
 	foreign = 0;
-	if (error == 0 && frame_web_origin(&one) && frame_web_origin(&other)) {
-		if (one.length != other.length || memcmp(one.data, other.data, one.length) != 0)
-			foreign = 1;
-	}
+	if (error == 0 && strstr(wb_buffer_string(&other), "://") != NULL && strcmp(parent->origin.text, wb_buffer_string(&other)) != 0)
+		foreign = 1;
 
 	/* The copies are released on either outcome. */
 	net_url_release(&url);
-	wb_buffer_release(&one);
 	wb_buffer_release(&other);
 	return foreign;
 }
@@ -572,6 +544,7 @@ bind_frames_attach(
 	window->document->view = window;
 	window->document->removed = frame_removed;
 	window->document->attribute_changed = bind_environment_attribute_mutation;
+	window->document->slot_changed = bind_mutation_slot_changed;
 
 	/* Succeeded: wrapper creation and removal can find the actual owner. */
 	return;
@@ -603,6 +576,7 @@ bind_frames_release(
 	window->document->view = NULL;
 	window->document->removed = NULL;
 	window->document->attribute_changed = NULL;
+	window->document->slot_changed = NULL;
 
 	/* Succeeded: subsequent DOM removal cannot call the released primary host. */
 	return;
@@ -709,16 +683,23 @@ bind_window_frame_parent(
  * does when it navigates: the frame element's source attribute stays, and the
  * page loads the location into the frame at its next checkpoint.  Reports in
  * *started whether this window is a connected frame's (a top-level window is
- * navigated by its host).
+ * navigated by its host).  The navigation carries the URL of the document that
+ * made it (referrer; NULL or empty: none) and the referrer policy it gave (a
+ * NET_REFERRER_*; 0: none).
  */
 int
 bind_frame_navigate(
 	struct bind_window *window,
+	const struct bind_origin *initiator,
+	const char *referrer,
+	int referrer_policy,
 	const char *location,
 	size_t length,
 	int *started)
 {
 	struct vm_string *string;
+	struct bind_origin *copy;
+	char *from;
 
 	/* Only a connected frame can be pointed elsewhere. */
 	*started = 0;
@@ -729,11 +710,225 @@ bind_frame_navigate(
 	string = vm_string_from_utf8(window->realm->heap, location, length);
 	if (string == NULL)
 		return ENOMEM;
+	copy = NULL;
+	if (initiator != NULL) {
+		copy = malloc(sizeof(*copy));
+		if (copy == NULL)
+			return ENOMEM;
+		*copy = *initiator;
+	}
+	from = NULL;
+	if (referrer != NULL && referrer[0] != '\0') {
+		from = strdup(referrer);
+		if (from == NULL) {
+			free(copy);
+			return ENOMEM;
+		}
+	}
 	window->frame->child_navigation = string;
+	free(window->frame->child_initiator);
+	window->frame->child_initiator = copy;
+	free(window->frame->child_referrer);
+	window->frame->child_referrer = from;
+	window->frame->child_referrer_policy = referrer_policy;
 
 	/* Succeeded: the frame's next scan loads the location. */
 	*started = 1;
 	return 0;
+}
+
+/* The name a frame element gives the browsing context it holds: what the context holds once made, the name attribute before. */
+static struct vm_string *
+frame_element_name(
+	struct dom_element *element)
+{
+	return element->frame_named ? element->frame_name : dom_attribute_ascii(element, "name");
+}
+
+/* Tells whether a window's own name (its frame element's, or a top-level window's own) is the name. */
+static int
+frame_window_named(
+	struct bind_window *window,
+	const struct vm_string *name)
+{
+	const struct vm_string *own;
+
+	own = window->frame != NULL ? window->frame->frame_name : window->target_name;
+	return own != NULL && vm_string_equal(own, name);
+}
+
+/*
+ * Tells whether the source may navigate a target that starts the chain of windows start, start's parent, and so on
+ * to the top of this agent's tree: when the target or any of its ancestors is of the source's origin (the source
+ * itself among them, so its descendants are allowed).
+ */
+static int
+frame_may_navigate(
+	struct bind_window *source,
+	struct bind_window *start)
+{
+	struct bind_window *window;
+	unsigned depth;
+
+	depth = 0;
+	for (window = start; window != NULL && depth <= FRAME_MAX_DEPTH; window = bind_window_frame_parent(window)) {
+		if (bind_window_reachable(source, window))
+			return 1;
+		depth++;
+	}
+	return 0;
+}
+
+/* Tells the console that the source may not navigate the frame a name found (the target's URL is the target window's, or its frame element's). */
+static void
+frame_navigation_refused(
+	struct bind_window *source,
+	struct bind_window *target,
+	struct dom_element *element)
+{
+	struct wb_buffer from;
+	struct wb_buffer to;
+	struct wb_buffer text;
+	struct vm_string *src;
+
+	wb_buffer_init(&from);
+	wb_buffer_init(&to);
+	wb_buffer_init(&text);
+	if (source->document == NULL || bind_document_url(source->document, 0, &from) != 0)
+		goto done;
+	if (target != NULL && target->document != NULL) {
+		if (bind_document_url(target->document, 0, &to) != 0)
+			goto done;
+	} else {
+		src = element != NULL ? dom_attribute_ascii(element, "src") : NULL;
+		if ((src != NULL ? vm_string_to_utf8(src, &to) : wb_buffer_append_string(&to, "about:blank")) != 0)
+			goto done;
+	}
+	if (wb_buffer_printf(&text, "Unsafe attempt to initiate navigation for frame with URL '%s' from frame with URL '%s'. The frame attempting navigation is neither same-origin with the target, nor is it the target's parent or opener.",
+	    wb_buffer_string(&to), wb_buffer_string(&from)) != 0)
+		goto done;
+	bind_console(source, BIND_CONSOLE_ERROR, wb_buffer_string(&text));
+done:
+	wb_buffer_release(&text);
+	wb_buffer_release(&to);
+	wb_buffer_release(&from);
+}
+
+/*
+ * Searches the frames of a window's document, and those of the documents in them, in tree order, for the one named
+ * name that the source may navigate (the frame in skip, and what is in it, is left out).  A frame of another agent
+ * is found by its element.  A frame a name finds that the source may not navigate is reported to the console, and
+ * the search goes on.
+ */
+static int
+frame_find_in(
+	struct bind_window *source,
+	struct bind_window *window,
+	struct vm_string *name,
+	struct bind_window *skip,
+	unsigned depth,
+	struct bind_frame_found *found)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct bind_window *child;
+	struct vm_string *own;
+	int status;
+
+	if (depth > FRAME_MAX_DEPTH || window->detached || window->document == NULL)
+		return 0;
+	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+			continue;
+		element = (struct dom_element *)walk;
+		child = element->child_context != NULL ? ((const struct vm_realm *)element->child_context)->host : NULL;
+		if (child != NULL && (child == skip || child->detached))
+			continue;
+		own = frame_element_name(element);
+		if (element->frame_remote != NULL) {
+			if (own == NULL || !vm_string_equal(own, name))
+				continue;
+			if (!frame_may_navigate(source, window)) {
+				frame_navigation_refused(source, NULL, element);
+				continue;
+			}
+			found->element = element;
+			return 0;
+		}
+		if (own != NULL && vm_string_equal(own, name)) {
+			if (!frame_may_navigate(source, child != NULL ? child : window)) {
+				frame_navigation_refused(source, child, element);
+			} else {
+				/* A frame with no context yet gets its initial one, only once it is known to be allowed. */
+				if (child == NULL) {
+					status = bind_frame_initial(window, element, &child);
+					if (status != 0)
+						return status;
+				}
+				if (child != NULL) {
+					found->window = child;
+					return 0;
+				}
+			}
+		}
+		if (child == NULL)
+			continue;
+		status = frame_find_in(source, child, name, skip, depth + 1U, found);
+		if (status != 0 || found->window != NULL || found->element != NULL)
+			return status;
+	}
+	return 0;
+}
+
+/*
+ * Finds the window or frame element that a navigation of the source names, as the HTML standard's rules for choosing
+ * a navigable do: the source itself, its descendants, then (a sandbox that allows no navigation of others ends the
+ * search) the frames of the whole tree of this agent that the source may navigate.  *found holds the window, or the
+ * element of a frame of another agent, and neither when nothing is found.
+ */
+int
+bind_frame_find(
+	struct bind_window *source,
+	struct vm_string *name,
+	struct bind_frame_found *found)
+{
+	struct bind_window *root;
+	struct bind_window *parent;
+	unsigned depth;
+	int status;
+
+	found->window = NULL;
+	found->element = NULL;
+	if (source->detached)
+		return 0;
+	if (frame_window_named(source, name)) {
+		found->window = source;
+		return 0;
+	}
+	status = frame_find_in(source, source, name, NULL, 0, found);
+	if (status != 0 || found->window != NULL || found->element != NULL)
+		return status;
+	if ((source->sandbox & BIND_SANDBOX_NAVIGATION) != 0U)
+		return 0;
+
+	/* The top of this agent's tree: its own name first, then its frames but the source's. */
+	root = source;
+	for (depth = 0; depth <= FRAME_MAX_DEPTH; depth++) {
+		parent = bind_window_frame_parent(root);
+		if (parent == NULL)
+			break;
+		root = parent;
+	}
+	if (root == source)
+		return 0;
+	if (frame_window_named(root, name)) {
+		if (frame_may_navigate(source, root)) {
+			found->window = root;
+			return 0;
+		}
+		frame_navigation_refused(source, root, NULL);
+	}
+	return frame_find_in(source, root, name, source, 0, found);
 }
 
 /*
@@ -766,8 +961,8 @@ frame_remote_relative(
 /*
  * Reports the window a window's parent (or, with top set, its outermost ancestor) is as the viewer sees it: the global
  * of a window the viewer reaches, the viewer's restricted view of another, and a proxy for a window of another agent
- * (frame_remote_relative), the asking window's: the caller's when a script of another window reads the relation
- * directly, else the window of the realm.  The realm is the one whose native was called.
+ * (frame_remote_relative), the asking window's: the window whose script reads the relation, through built-ins or not
+ * (bind_window_incumbent), else the window of the realm.  The realm is the one whose native was called.
  */
 int
 bind_frame_relative(
@@ -782,11 +977,9 @@ bind_frame_relative(
 	struct vm_object *global;
 	int status;
 
-	/* The window whose script asked: the caller of the getter when it is of another realm, else the window of the realm. */
+	/* The window whose script asked (the window of the realm when no other window's did). */
 	*result = VM_VALUE_NULL;
-	asker = bind_window_of(realm);
-	if (realm->caller != NULL && realm->caller->host != NULL && realm->caller != realm)
-		asker = bind_window_of(realm->caller);
+	asker = bind_window_incumbent(realm);
 
 	/* The top-level window of a frame of another agent has its parent and top in other agents. */
 	if (window->remote_framed && !window->detached)
@@ -1174,6 +1367,81 @@ bind_window_frame_count(
 }
 
 /*
+ * Has a function look at each iframe element of a window's document, in the order window.frames has them, until it
+ * returns other than 0 (which this returns).  The function changes no tree.
+ */
+int
+bind_window_frame_each(
+	struct bind_window *window,
+	int (*visit)(struct dom_element *element, void *argument),
+	void *argument)
+{
+	struct dom_element *element;
+	struct dom_node *walk;
+	int status;
+
+	/* A window gone has no frames. */
+	if (window->detached || window->document == NULL)
+		return 0;
+	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+			continue;
+		element = (struct dom_element *)walk;
+		if (element->frame_refused && element->frame_remote == NULL)
+			continue;
+		status = visit(element, argument);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
+/* What bind_window_find_number looks for, and finds. */
+struct frame_number_search {
+	uint64_t number;
+	struct dom_element *element;
+};
+
+/* Stops at the iframe of the number, which shows no frame of another agent. */
+static int
+frame_number_visit(
+	struct dom_element *element,
+	void *argument)
+{
+	struct frame_number_search *search;
+
+	search = argument;
+	if (element->frame_number != search->number || element->frame_remote != NULL)
+		return 0;
+	search->element = element;
+	return 1;
+}
+
+/*
+ * Finds the window of the iframe of a window's document that has the number a frame element gives, as a script's first
+ * look at it would make it.  *found is NULL when there is none, or when the iframe shows a frame of another agent.
+ */
+int
+bind_window_find_number(
+	struct bind_window *window,
+	uint64_t number,
+	struct bind_window **found)
+{
+	struct frame_number_search search;
+
+	/* The iframes of the document, in order. */
+	*found = NULL;
+	if (number == 0)
+		return 0;
+	search.number = number;
+	search.element = NULL;
+	(void)bind_window_frame_each(window, frame_number_visit, &search);
+	if (search.element == NULL)
+		return 0;
+	return bind_frame_initial(window, search.element, found);
+}
+
+/*
  * Gives the index-th frame of a window's document as the viewer sees it (undefined when there is none).  A frame of
  * another agent is seen through its element's proxy only by a window that reaches the frame's parent.
  */
@@ -1255,7 +1523,7 @@ frame_create(
 	document->quirks = DOM_QUIRKS;
 	status = frame_tree(document);
 	if (status == 0)
-		status = bind_frame_install(parent, element, document, window);
+		status = bind_frame_install(parent, element, document, NULL, 0, window);
 	vm_heap_remove_root(caller->heap, &root);
 	if (status != 0)
 		return status;
@@ -1769,6 +2037,9 @@ frame_remove_subtree(
 			element->child_source = NULL;
 			element->child_attribute = NULL;
 			element->child_navigation = NULL;
+			bind_session_reset(element);
+			element->frame_listeners = NULL;
+			element->frame_listeners_origin = NULL;
 			element->frame_proxy = NULL;
 			element->frame_refused = 0;
 			element->frame_name = NULL;
@@ -1779,6 +2050,13 @@ frame_remove_subtree(
 			owner = element->node.document->view;
 			if ((element->frame_thread != NULL || element->frame_remote != NULL) && owner != NULL && owner->host.frame_detach != NULL)
 				owner->host.frame_detach(owner->host.context, element);
+
+			/* The page forgets the painted frame it kept for the element (its address may be used again). */
+			if (owner != NULL && owner->host.frame_removed != NULL && dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+				owner->host.frame_removed(owner->host.context, element);
+
+			/* A frame this element shows again is a new browsing context: no window names it by the old number. */
+			element->frame_number = 0;
 
 			/* Only published child contexts participate in synchronous retirement. */
 			if (element->child_context != NULL) {
@@ -1936,73 +2214,9 @@ frame_loaded_document(
 }
 
 /*
- * Copies a window's origin, serialized, into origin: a frame's is its resource's (an initial about:blank or a
- * srcdoc document has the origin of the document it was made from), a page's is its location's.
- */
-static int
-frame_origin(
-	struct bind_window *window,
-	struct wb_buffer *origin)
-{
-	struct wb_buffer href;
-	struct net_url url;
-	int error;
-
-	/* A page's origin is the host's. */
-	if (!window->owned) {
-		error = 0;
-		if (window->host.location != NULL)
-			error = window->host.location(window->host.context, BIND_LOCATION_ORIGIN, origin);
-		if (error != 0)
-			return error;
-		return 0;
-	}
-
-	/* A frame's URL, the inherited one for a blank or srcdoc document. */
-	wb_buffer_init(&href);
-	memset(&url, 0, sizeof(url));
-	error = bind_document_url(window->document, 1, &href);
-
-	/* Its origin. */
-	if (error == 0)
-		error = net_url_parse(wb_buffer_string(&href), href.length, NULL, &url);
-	if (error == 0)
-		error = net_url_component(&url, NET_URL_ORIGIN, origin);
-
-	/* The URL's copies are released on either outcome. */
-	net_url_release(&url);
-	wb_buffer_release(&href);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: origin holds the serialization. */
-	return 0;
-}
-
-/* Tells whether a serialized origin is a web one (scheme://host[:port]), not "null" or empty. */
-static int
-frame_web_origin(
-	const struct wb_buffer *origin)
-{
-	const char *separator;
-
-	/* An empty origin, or an opaque one, is not. */
-	if (origin->length == 0)
-		return 0;
-
-	/* A tuple origin names its scheme before "://". */
-	separator = strstr(wb_buffer_string(origin), "://");
-	if (separator == NULL)
-		return 0;
-
-	/* Succeeded: the origin is a web one. */
-	return 1;
-}
-
-/*
- * Writes the origin a window's requests are made from when it is not the page's own, and sets *given: "null" for an
- * opaque frame (a blank or srcdoc one takes its parent's), or a frame's web origin.  *given is 0 for the page's own
- * window and for a frame whose location has no web origin of its own (a file, or one that does not parse).
+ * Writes the origin a window's requests are made from when it is not the page's own, and sets *given: "null" for a
+ * document of an opaque origin, or a document's web origin.  *given is 0 for the page's own window (its page says it),
+ * and for a document of the file profile (the page's too).
  */
 int
 bind_window_request_origin(
@@ -2010,67 +2224,14 @@ bind_window_request_origin(
 	struct wb_buffer *origin,
 	int *given)
 {
-	struct bind_window *parent;
-	struct wb_buffer href;
-	struct wb_buffer text;
-	struct net_url url;
-	int inherits;
-	int error;
-
-	/* The page's own window, and the frames whose origin goes with another's, walked up; an opaque one (the page's too, which its headers sandbox) is "null". */
+	/* The page's own window, and a document of the file profile, are left to the page; an opaque one is "null". */
 	*given = 0;
-	for (;;) {
-		if (window->opaque) {
-			*given = 1;
-			return wb_buffer_append_string(origin, "null");
-		}
-		if (!window->owned)
-			return 0;
-		wb_buffer_init(&href);
-		error = bind_document_url(window->document, 0, &href);
-		inherits = error == 0 && (strncmp(wb_buffer_string(&href), "about:srcdoc", 12U) == 0 ||
-		    strncmp(wb_buffer_string(&href), "about:blank", 11U) == 0);
-		wb_buffer_release(&href);
-		if (error != 0)
-			return error;
-		if (!inherits)
-			break;
-		parent = window->frame != NULL ? window->frame->node.document->view : NULL;
-		if (parent == NULL || parent->detached) {
-			*given = 1;
-			return wb_buffer_append_string(origin, "null");
-		}
-		window = parent;
-	}
-
-	/* A frame's own resource: its web origin; the page's profile for a file; "null" for any other scheme. */
-	wb_buffer_init(&href);
-	wb_buffer_init(&text);
-	memset(&url, 0, sizeof(url));
-	error = bind_document_url(window->document, 0, &href);
-	if (error == 0)
-		error = net_url_parse(wb_buffer_string(&href), href.length, NULL, &url);
-	if (error == 0) {
-		if (net_http_is_web(url.scheme)) {
-			error = net_url_component(&url, NET_URL_ORIGIN, &text);
-			if (error == 0 && frame_web_origin(&text)) {
-				error = wb_buffer_append(origin, text.data, text.length);
-				if (error == 0)
-					*given = 1;
-			}
-		} else if (url.scheme != NULL && strcmp(url.scheme, "file") != 0) {
-			error = wb_buffer_append_string(origin, "null");
-			if (error == 0)
-				*given = 1;
-		}
-	} else if (error != ENOMEM) {
-		/* A location that does not parse (a local path) is left to the page. */
-		error = 0;
-	}
-	net_url_release(&url);
-	wb_buffer_release(&text);
-	wb_buffer_release(&href);
-	return error;
+	if (window->origin.kind == BIND_ORIGIN_FILE)
+		return 0;
+	if (!window->owned && window->origin.kind != BIND_ORIGIN_OPAQUE)
+		return 0;
+	*given = 1;
+	return wb_buffer_append_string(origin, window->origin.text);
 }
 
 /*

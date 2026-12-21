@@ -13,6 +13,7 @@
 #include "base/encoding.h"
 #include "bind/internal.h"
 #include "html/html.h"
+#include "net/net.h"
 
 #include <errno.h>
 #include <math.h>
@@ -26,9 +27,11 @@ static int document_writeln(struct vm_realm *realm, vm_value this_value, const v
 static int document_write_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result, int newline);
 static int document_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_close(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static void document_erase_listeners(struct bind_window *window);
 static int document_stream_open(struct bind_window *window);
 static int document_stream_finish(struct bind_window *window);
 static int document_stream_script(void *context, struct dom_element *script);
+static int document_stream_image(void *context, struct dom_element *image);
 static struct dom_element *document_html_child(const struct dom_document *document, int tag);
 static struct dom_node *document_find_title(const struct dom_document *document);
 static int document_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -56,7 +59,8 @@ static int document_create_comment(struct vm_realm *realm, vm_value this_value, 
 static int document_create_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_element_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_elements_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int document_cookie_window(struct dom_document *document, struct bind_window **window, struct wb_buffer *url);
+static int document_cookie_window(struct dom_document *document, struct bind_window **window, int *opaque, struct wb_buffer *url);
+static int document_cookie_refuse(struct vm_realm *realm, struct dom_document *document, const char *action);
 static int document_cookie_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_cookie_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -403,9 +407,12 @@ bind_run_inline_script(
 	struct dom_node *child;
 	struct dom_character_data *data;
 	struct wb_units text;
+	struct bind_script_scope scope;
 	size_t index;
 	int runs;
 	int same;
+	int allowed;
+	int trusted;
 	int status;
 
 	/* Mark parser preparation once, while treating external source as separate loading work. */
@@ -449,8 +456,16 @@ bind_run_inline_script(
 	}
 
 	/* The actual child interpreter supplies native document globals and nested insertion writes. */
+	allowed = 1;
+	trusted = 0;
 	if (status == 0)
-		status = bind_run_script_source(window, text.data, text.length, "(document stream)", 1);
+		status = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, &trusted);
+	if (status == 0 && allowed)
+		status = bind_window_enter_script(window, script, &scope);
+	if (status == 0 && allowed) {
+		status = bind_run_script_source(window, text.data, text.length, "(document stream)", 1, trusted);
+		bind_window_leave_script(window, &scope);
+	}
 	wb_units_release(&text);
 	if (status != 0)
 		return status;
@@ -515,6 +530,8 @@ document_write_text(
 	struct vm_cell *owner;
 	struct wb_units text;
 	unsigned index;
+	int replace;
+	int stream;
 	int status;
 
 	/* Native receiver and content kind precede any argument conversion side effects. */
@@ -579,12 +596,45 @@ document_write_text(
 		return status;
 	}
 
-	/* Existing primary Page writes remain owned by the Page's active source parser. */
-	if (!window->owned) {
+	/* A document whose parser was aborted takes no more text, and the write opens nothing. */
+	if (window->parser_aborted) {
+		wb_units_release(&text);
+		vm_heap_remove_root(realm->heap, &owner);
+		return 0;
+	}
+
+	/* Existing primary Page writes remain owned by the Page's active source parser, unless a script opened its stream. */
+	stream = window->owned || window->document_parser != NULL;
+	if (!stream) {
 		status = ENOTSUP;
 		if (window->host.document_write != NULL)
 			status = window->host.document_write(window->host.context, text.data, text.length);
-	} else {
+
+		/* With no insertion point, a document being unloaded ignores the write. */
+		if (status == ENOTSUP && (window->unloading || window->unload_depth != 0)) {
+			wb_units_release(&text);
+			vm_heap_remove_root(realm->heap, &owner);
+			return 0;
+		}
+
+		/* With no insertion point and no parse under way, the write opens the document as document.open does. */
+		if (status == ENOTSUP && window->host.document_open != NULL) {
+			status = window->host.document_open(window->host.context, &replace);
+			if (status == 0 && !replace)
+				status = ENOTSUP;
+			if (status == 0)
+				status = document_stream_open(window);
+			stream = status == 0;
+		}
+	}
+	if (stream) {
+		/* A child write without an input stream does nothing while its document is unloaded. */
+		if (window->document_parser == NULL && (window->unloading || window->unload_depth != 0)) {
+			wb_units_release(&text);
+			vm_heap_remove_root(realm->heap, &owner);
+			return 0;
+		}
+
 		/* A child write without an input stream starts actual replacement parsing. */
 		if (window->document_parser == NULL) {
 			status = document_stream_open(window);
@@ -877,6 +927,7 @@ document_open(
 	struct dom_document *document;
 	struct bind_window *window;
 	struct vm_cell *owner;
+	int replace;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -890,22 +941,52 @@ document_open(
 		return status;
 	}
 
-	/* Primary replacement and the separate Window.open overload have no child stream here. */
+	/* A document being unloaded (its beforeunload, pagehide, hiding or unload, or being left) opens nothing. */
 	window = document->view;
+	if (count < 3U && window != NULL && !window->detached && (window->unloading || window->unload_depth != 0)) {
+		*result = this_value;
+		return 0;
+	}
+
+	/* A document whose parser was aborted opens nothing and gets the document back. */
+	if (count < 3U && window != NULL && !window->detached && window->parser_aborted) {
+		*result = this_value;
+		return 0;
+	}
+
+	/* A script the document's script-created parser runs opens nothing and gets the document back. */
+	if (count < 3U && window != NULL && !window->detached && window->document_parser_depth != 0) {
+		*result = this_value;
+		return 0;
+	}
+
+	/* A primary Page's script run by its parser opens nothing; with no active parser, a script-created one replaces the document. */
+	replace = window != NULL && window->owned;
+	if (count < 3U && window != NULL && !window->owned && !window->detached) {
+		status = ENOTSUP;
+		if (window->host.document_open != NULL)
+			status = window->host.document_open(window->host.context, &replace);
+		if (status == 0 && !replace) {
+			*result = this_value;
+			return 0;
+		}
+		if (status != 0 && status != ENOTSUP)
+			return status;
+		if (status != 0)
+			replace = 0;
+	}
+
+	/* A primary Page's parse under way and the separate Window.open overload have no stream here. */
 	if (count >= 3U ||
 	    window == NULL ||
-	    !window->owned ||
+	    !replace ||
 	    window->detached) {
 		status = bind_throw_dom(realm, "NotSupportedError", "This Document has no managed HTML replacement stream.");
 		return status;
 	}
 
-	/* Parser script execution ignores open without discarding the current insertion point. */
+	/* Replacement allocations and mutation records retain the actual owner. */
 	*result = this_value;
-	if (window->document_parser_depth != 0)
-		return 0;
-
-	/* Replacement allocations and mutation records retain the actual child owner. */
 	owner = &window->realm->cell;
 	status = vm_heap_add_root(realm->heap, &owner);
 	if (status != 0)
@@ -971,6 +1052,25 @@ document_close(
 	return 0;
 }
 
+/* Erases the listeners of the window's document, every node of it (shadow trees too) and the window. */
+static void
+document_erase_listeners(
+	struct bind_window *window)
+{
+	struct bind_listeners *listeners;
+	struct dom_node *node;
+
+	/* A removed listener does not run in a dispatch under way: it is looked up again before each call. */
+	for (node = &window->document->node; node != NULL; node = dom_shadow_following(node, &window->document->node)) {
+		listeners = (struct bind_listeners *)node->listeners;
+		if (listeners != NULL)
+			listeners->count = 0;
+	}
+	listeners = (struct bind_listeners *)window->listeners;
+	if (listeners != NULL)
+		listeners->count = 0;
+}
+
 /* Replaces actual children only after checked parser allocation succeeds. */
 static int
 document_stream_open(
@@ -983,13 +1083,26 @@ document_stream_open(
 	status = html_parser_create(&parser, window->document, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	if (status != 0)
 		return status;
-	html_parser_set_script_hook(parser, document_stream_script, window);
+	if (!window->owned && window->host.document_stream_start != NULL) {
+		status = window->host.document_stream_start(window->host.context, parser);
+		if (status != 0) {
+			html_parser_destroy(parser);
+			return status;
+		}
+	} else {
+		html_parser_set_script_hook(parser, document_stream_script, window);
+		html_parser_set_image_hook(parser, document_stream_image, window);
+	}
+	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, window);
 	html_parser_destroy(window->document_parser);
 	window->document_parser = parser;
 	html_parser_transfer_ownership(parser);
 	window->document_parser_close = 0;
 	window->ready_state = "loading";
 	window->document->quirks = DOM_NO_QUIRKS;
+
+	/* The listeners and event handlers of the document, its nodes and its window are erased. */
+	document_erase_listeners(window);
 
 	/* Native removals repair ranges, iterators and nested frame retirement, and notify as one change. */
 	status = bind_replace_all(window->realm, &window->document->node, NULL);
@@ -1018,6 +1131,10 @@ document_stream_finish(
 	html_parser_destroy(window->document_parser);
 	window->document_parser = NULL;
 	window->document_parser_close = 0;
+
+	/* A primary Page's document runs the end of its parse (its readiness moves with it). */
+	if (status == 0 && !window->owned && !window->parser_aborted && window->host.document_stream_end != NULL)
+		return window->host.document_stream_end(window->host.context);
 	window->ready_state = "complete";
 	if (status != 0)
 		return status;
@@ -1040,6 +1157,31 @@ document_stream_script(
 		return error;
 
 	/* Succeeded: the production parser hook executed the supported inline text. */
+	return 0;
+}
+
+/*
+ * Starts the load of an <img> the script-created parser inserted, so that its
+ * load or error event follows even when a script takes it out; only running
+ * out of memory stops the parse.
+ */
+static int
+document_stream_image(
+	void *context,
+	struct dom_element *image)
+{
+	struct bind_window *window;
+	int error;
+
+	/* The actual Window owns the parser; an image watched before is on its way. */
+	window = context;
+	if (image->image_watched || window->host.image == NULL)
+		return 0;
+	error = window->host.image(window->host.context, image, 0, NULL);
+	if (error == ENOMEM)
+		return error;
+
+	/* Succeeded: the image is loaded, on its way, or fails on its own. */
 	return 0;
 }
 
@@ -1547,13 +1689,15 @@ bind_document_fonts_settle(
 /*
  * Finds whose cookies a document has: *window the window that shows it, whose host keeps them, and url the URL they
  * are for, left empty for the page's own document (the host's own URL).  *window is NULL when it has none: no window
- * shows it (it was made by a script, or its frame went), or its origin is opaque.  An about:blank or about:srcdoc
- * document has those of the document whose origin it takes.  0 or ENOMEM.
+ * shows it (it was made by a script, or its frame went), or its origin is opaque, when *opaque is also set.  An
+ * about:blank or about:srcdoc document has those of the document whose origin it takes, if that is its parent, else
+ * it has none.  0 or ENOMEM.
  */
 static int
 document_cookie_window(
 	struct dom_document *document,
 	struct bind_window **window,
+	int *opaque,
 	struct wb_buffer *url)
 {
 	struct bind_window *current;
@@ -1562,10 +1706,15 @@ document_cookie_window(
 
 	/* The window that shows the document, walked up while the document takes its parent's origin. */
 	*window = NULL;
+	*opaque = 0;
 	current = document->view;
 	for (;;) {
-		if (current == NULL || current->detached || current->opaque)
+		if (current == NULL || current->detached)
 			return 0;
+		if (current->opaque) {
+			*opaque = 1;
+			return 0;
+		}
 		if (!current->owned)
 			break;
 		wb_buffer_clear(url);
@@ -1576,7 +1725,12 @@ document_cookie_window(
 		if (strncmp(text, "about:srcdoc", 12U) != 0 && strncmp(text, "about:blank", 11U) != 0)
 			break;
 		wb_buffer_clear(url);
-		current = current->frame != NULL ? current->frame->node.document->view : NULL;
+
+		/* Only a parent of the same origin has them: a document another origin made blank has no cookies to see. */
+		if (current->frame == NULL || current->frame->node.document->view == NULL ||
+		    !bind_origin_same(bind_window_origin(current), bind_window_origin(current->frame->node.document->view)))
+			return 0;
+		current = current->frame->node.document->view;
 	}
 
 	/* Succeeded: the document's own window keeps them (its host is its page's). */
@@ -1585,8 +1739,45 @@ document_cookie_window(
 }
 
 /*
+ * Throws the SecurityError a document of an opaque origin gets for touching its cookies, which it has none of.
+ * action names the access ("read the 'cookie' property from" or "set the 'cookie' property on").
+ */
+static int
+document_cookie_refuse(
+	struct vm_realm *realm,
+	struct dom_document *document,
+	const char *action)
+{
+	struct bind_window *window;
+	struct wb_buffer url;
+	const char *reason;
+	char message[256];
+	int status;
+
+	/* Why it has none: its sandbox, its data: URL, or another opaque origin. */
+	window = document->view;
+	reason = "Access is denied for this document.";
+	if (window != NULL && (window->sandbox & BIND_SANDBOX_ORIGIN) != 0) {
+		reason = "The document is sandboxed and lacks the 'allow-same-origin' flag.";
+	} else {
+		wb_buffer_init(&url);
+		status = bind_document_url(document, 0, &url);
+		if (status == 0 && strncmp(wb_buffer_string(&url), "data:", 5U) == 0)
+			reason = "Cookies are disabled inside 'data:' URLs.";
+		wb_buffer_release(&url);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the error is thrown. */
+	snprintf(message, sizeof(message), "Failed to %s 'Document': %s", action, reason);
+	return bind_throw_dom(realm, "SecurityError", message);
+}
+
+/*
  * Reports the cookies a script may see for the document's URL, as the
- * host keeps them ("a=b; c=d", or the empty string) (cookie).
+ * host keeps them ("a=b; c=d", or the empty string) (cookie).  A
+ * document of an opaque origin gets a SecurityError.
  */
 static int
 document_cookie_get(
@@ -1601,6 +1792,7 @@ document_cookie_get(
 	struct wb_buffer url;
 	struct wb_buffer text;
 	struct vm_string *string;
+	int opaque;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -1614,9 +1806,11 @@ document_cookie_get(
 	/* The host writes the cookies of the document's URL. */
 	wb_buffer_init(&url);
 	wb_buffer_init(&text);
-	status = document_cookie_window(document, &window, &url);
+	status = document_cookie_window(document, &window, &opaque, &url);
+	if (status == 0 && opaque)
+		status = document_cookie_refuse(realm, document, "read the 'cookie' property from");
 	if (status == 0 && window != NULL && window->host.cookie_get != NULL)
-		status = window->host.cookie_get(window->host.context, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length, &text);
+		status = window->host.cookie_get(window->host.context, window, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length, &text);
 	wb_buffer_release(&url);
 	if (status != 0) {
 		wb_buffer_release(&text);
@@ -1634,7 +1828,7 @@ document_cookie_get(
 	return 0;
 }
 
-/* Sets one cookie of the document's URL, written as a Set-Cookie header would be (cookie). */
+/* Sets one cookie of the document's URL, written as a Set-Cookie header would be (cookie); a SecurityError for an opaque origin. */
 static int
 document_cookie_set(
 	struct vm_realm *realm,
@@ -1648,6 +1842,7 @@ document_cookie_set(
 	struct vm_string *value;
 	struct wb_buffer url;
 	struct wb_buffer text;
+	int opaque;
 	int status;
 
 	/* The document. */
@@ -1661,9 +1856,11 @@ document_cookie_set(
 	if (status != 0)
 		return status;
 
-	/* A document without cookies, or a host that keeps none, drops it. */
+	/* A document of an opaque origin is refused; one without cookies, or a host that keeps none, drops it. */
 	wb_buffer_init(&url);
-	status = document_cookie_window(document, &window, &url);
+	status = document_cookie_window(document, &window, &opaque, &url);
+	if (status == 0 && opaque)
+		status = document_cookie_refuse(realm, document, "set the 'cookie' property on");
 	if (status != 0 || window == NULL || window->host.cookie_set == NULL) {
 		wb_buffer_release(&url);
 		return status;
@@ -1673,7 +1870,7 @@ document_cookie_set(
 	wb_buffer_init(&text);
 	status = vm_string_to_utf8(value, &text);
 	if (status == 0)
-		status = window->host.cookie_set(window->host.context, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length,
+		status = window->host.cookie_set(window->host.context, window, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length,
 		    wb_buffer_string(&text), text.length);
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "cookie set: %.300s -> %d\n", text.data == NULL ? "" : wb_buffer_string(&text), status);
@@ -1739,6 +1936,10 @@ document_domain(
 	vm_value *result)
 {
 	struct dom_document *document;
+	struct bind_window *window;
+	struct vm_string *string;
+	struct wb_buffer text;
+	struct net_url url;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -1749,10 +1950,26 @@ document_domain(
 	if (status != 0)
 		return status;
 
-	/* The location's host name. */
-	status = bind_location_part(bind_window_of(realm), BIND_LOCATION_HOSTNAME, result);
-	if (status != 0)
+	/* The host name of the document's origin: a web origin's own, and none for any other. */
+	window = bind_window_of(realm);
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	status = 0;
+	if (window->origin.kind == BIND_ORIGIN_TUPLE) {
+		status = net_url_parse(window->origin.text, strlen(window->origin.text), NULL, &url);
+		if (status == 0)
+			status = net_url_component(&url, NET_URL_HOSTNAME, &text);
+	}
+	net_url_release(&url);
+	if (status != 0) {
+		wb_buffer_release(&text);
 		return status;
+	}
+	string = vm_string_from_utf8(realm->heap, wb_buffer_string(&text), text.length);
+	wb_buffer_release(&text);
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
 
 	/* Succeeded: the domain is reported. */
 	return 0;
@@ -1791,7 +2008,7 @@ document_location(
 	return 0;
 }
 
-/* Reports the page that led to the document: none is known in this pass (referrer). */
+/* Reports the URL the document's request was sent from (the empty string when there is none). */
 static int
 document_referrer(
 	struct vm_realm *realm,
@@ -1800,10 +2017,19 @@ document_referrer(
 	unsigned count,
 	vm_value *result)
 {
+	struct dom_document *document;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	if (document->referrer != NULL) {
+		*result = vm_value_cell(document->referrer);
+		return 0;
+	}
 
 	/* The empty string. */
 	status = document_constant_string(realm, this_value, "", result);
@@ -2151,10 +2377,12 @@ document_import_node(
 	if (status != 0)
 		return status;
 
-	/* The copy belongs to this document, and its object is made. */
+	/* The copy belongs to this document, its images start loading, and its object is made. */
 	status = 0;
 	if (clone->document != document)
 		status = dom_adopt(document, clone);
+	if (status == 0)
+		status = bind_images_adopted(clone);
 	if (status == 0)
 		status = bind_wrap(bind_window_of(realm), clone, result);
 	vm_heap_remove_root(realm->heap, &clone_root);
@@ -2176,6 +2404,7 @@ document_adopt_node(
 {
 	struct dom_document *document;
 	struct dom_node *node;
+	struct dom_node *walk;
 	struct dom_attr *attr;
 	struct vm_cell *node_root;
 	int status;
@@ -2219,6 +2448,13 @@ document_adopt_node(
 			status = dom_adopt(document, node);
 	} else if (status == 0) {
 		status = bind_adopt_with_removal(realm, &document->node, node);
+	}
+
+	/* A node that joined the document is no longer of a template's contents, and its images start loading. */
+	if (status == 0 && (node->type != DOM_DOCUMENT_FRAGMENT || dom_fragment_host(node) == NULL)) {
+		for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node))
+			walk->flags &= (uint16_t)~DOM_NODE_TEMPLATE_INERT;
+		status = bind_images_adopted(node);
 	}
 	vm_heap_remove_root(realm->heap, &node_root);
 	if (status != 0)

@@ -72,6 +72,9 @@
 /* The most entries the queue to the view's agent holds before a message for a message port's end is refused. */
 #define REMOTE_UP_MAX		4096U
 
+/* How far a button may go from its press, in the frame's pixels, and its release still be a click (as in the view). */
+#define REMOTE_CLICK_SLOP	4
+
 /* What waits in a frame's inbox. */
 enum remote_entry_kind {
 	REMOTE_ENTRY_LOAD,
@@ -79,16 +82,19 @@ enum remote_entry_kind {
 	REMOTE_ENTRY_POINTER,
 	REMOTE_ENTRY_KEY,
 	REMOTE_ENTRY_PORT,
-	REMOTE_ENTRY_BEFOREUNLOAD
+	REMOTE_ENTRY_BEFOREUNLOAD,
+	REMOTE_ENTRY_TRAVERSE,
+	REMOTE_ENTRY_TOUCH
 };
 
 /*
  * One entry of a frame's inbox: a response to show (url, mime, body), a
  * message (its tape, the sender's origin, the origin it may go to and what
- * the sender is to the frame), a message for a message port at home in the
+ * the sender is to the frame: its parent or top, or a window its number names, found among the frames of its parent
+ * (source_via BIND_REMOTE_PARENT) or its top (BIND_REMOTE_TOP)), a message for a message port at home in the
  * frame (its tape, the end's number and the message's number), a pointer's input (type, pointer)
- * or a key's (type, key, code, repeat, modifiers), or a beforeunload asked
- * for (its serial).
+ * or a key's (type, key, code, repeat, modifiers), or a finger's (touch, contact, pointer), or a beforeunload asked
+ * for (its serial), or a traversal to an entry of the frame's history (its handle).
  */
 struct remote_entry {
 	int kind;
@@ -101,38 +107,60 @@ struct remote_entry {
 	size_t ancestor_urls_length;
 	char *ancestor_origins;
 	size_t ancestor_origins_length;
+	/* The response's header lines, which its Content-Security-Policies are read from (NULL for none). */
+	char *headers;
+	size_t headers_length;
+	/* The response's status code (0: none). */
+	int status;
+	/* The URL of the document the response's request was sent from (NULL: none) and the referrer policy it was sent under. */
+	char *referrer;
+	int referrer_policy;
 	/* The frame's target name (a response). */
 	char *name;
 	struct bind_tape tape;
 	uint64_t port;
 	int64_t seq;
 	uint64_t serial;
+	uint32_t handle;
 	char *origin;
 	char *target;
 	int source;
+	uint64_t source_number;
+	int source_via;
 	char type[16];
 	struct page_pointer pointer;
 	char *key;
 	char *code;
 	int repeat;
 	unsigned modifiers;
+	/* A finger's input: what it did (PAGE_TOUCH_*, VIEW_REMOTE_TAP_*) and the finger's number. */
+	int touch;
+	uint32_t contact;
 };
 
 /* What waits for the view's agent. */
 enum remote_up_kind {
 	REMOTE_UP_MESSAGE,
+	REMOTE_UP_NAME,
 	REMOTE_UP_NAVIGATE,
+	REMOTE_UP_OPEN,
 	REMOTE_UP_LOADED,
-	REMOTE_UP_PORT
+	REMOTE_UP_PORT,
+	REMOTE_UP_JOINT
 };
 
 /*
  * One entry of the queue to the view's agent, of a frame: a message to its
- * parent or its top (target), a navigation of the frame itself (target
+ * parent or its top (target), or to a window of the view's agent that is one
+ * of the frames of its parent or its top (target BIND_REMOTE_WINDOW, the
+ * window the number of its element; nobody: the sender is no window the
+ * receiver can name), a navigation of the frame itself (target
  * BIND_REMOTE_CHILD), of its parent or of its top, or the end of its load;
  * the runner is the thread that delivers it.  A message for a message port
  * at home in a window of the view's agent has no frame (remote is NULL): its
- * tape, the end's number and the message's number.
+ * tape, the end's number and the message's number.  A step of the page's joint
+ * session history goes to the top (target BIND_REMOTE_TOP): its kind of step
+ * (a BIND_REMOTE_HISTORY_) and its two numbers.
  */
 struct remote_up {
 	struct view_remote *remote;
@@ -146,6 +174,34 @@ struct remote_up {
 	char *target_origin;
 	char *url;
 	int replace;
+	int op;
+	uint32_t a;
+	uint32_t b;
+	int32_t delta;
+	char *referrer;
+	int referrer_policy;
+	uint64_t window;
+	int nobody;
+	char *name;
+	char *source;
+	char *base;
+	char *method;
+	char *content_type;
+	unsigned char *body;
+	size_t body_length;
+	unsigned sandbox;
+	int noopener;
+};
+
+/*
+ * What a frame's window names a frame of its parent's or its top's document by: the number of the frame (the number of
+ * the iframe element for a window of the view's agent), the thread that runs a window of the view's agent, and the
+ * number of frames that window has.
+ */
+struct remote_slot {
+	uint64_t number;
+	void *runner;
+	int length;
 };
 
 /*
@@ -155,7 +211,7 @@ struct remote_up {
  * runner (the thread of its parent's document), loading (its parent waits
  * for its load).  Under the frames' lock: attached, width, height, sized
  * (the size changed since the frame laid out), the scene and its scroll,
- * frames_count, parent_count, top_count, parent_is_top.  Under its own
+ * frames_count, parent_slots, top_slots, parent_number, parent_is_top.  Under its own
  * lock: inbox, rung, ending, and what a settle reads of the frame: working
  * (a round under way), due_ns (when its next timer, image or navigation is
  * due on the monotonic clock, UINT64_MAX: none), requests (its client's
@@ -196,8 +252,18 @@ struct view_remote {
 	layout_unit scroll_x;
 	layout_unit scroll_y;
 	int frames_count;
-	int parent_count;
-	int top_count;
+	/*
+	 * The frames of its parent's document and its top's, as its window names them (struct remote_slot), the number
+	 * its parent's iframe has among its top's (0: its parent is its top), and the documents and their tree generations
+	 * the lists were made from (NULL: made again at the next look).  The view's agent's holder makes them.
+	 */
+	struct wb_vector parent_slots;
+	struct wb_vector top_slots;
+	uint64_t parent_number;
+	const struct dom_document *slots_parent_document;
+	const struct dom_document *slots_top_document;
+	uint32_t slots_parent_generation;
+	uint32_t slots_top_generation;
 	int parent_is_top;
 	int dark;
 	int screen_width;
@@ -207,6 +273,10 @@ struct view_remote {
 	uint64_t epoch_ns;
 	int laid_width;
 	int laid_height;
+	/* The frame's thread's: the button of the mouse's press under way (-1: none) and its place in the frame's viewport. */
+	int press_button;
+	int press_x;
+	int press_y;
 	struct vm_agent *agent;
 	struct wb_cond answered;
 	uint64_t unload_asked;
@@ -221,6 +291,8 @@ struct view_remote {
 	double seen[4];
 	int seen_any;
 	int seen_changed;
+	/* The history of the iframe's frame, shared with its element (held, so that the next document is told it). */
+	struct bind_session *session;
 };
 
 /* The frames of other agents of a view. */
@@ -239,11 +311,23 @@ struct view_remotes {
 static int remote_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 static int remote_navigate(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
 static int remote_info(void *context, int kind, uint64_t frame, int what);
+static int remote_history(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
 static uint64_t remote_frame_number(void *context, const struct dom_element *element);
 static int child_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 static int child_navigate(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
+static int child_open(void *context, struct bind_window *from, const struct bind_open_request *request);
 static int child_info(void *context, int kind, uint64_t frame, int what);
+static int child_history(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
 static uint64_t child_frame_number(void *context, const struct dom_element *element);
+static int child_slot(void *context, int kind, uint64_t frame, size_t index, uint64_t *number);
+static uint64_t child_self(void *context, int which);
+static int remote_slot_none(void *context, int kind, uint64_t frame, size_t index, uint64_t *number);
+static uint64_t remote_self_none(void *context, int which);
+static uint64_t remote_element_number(struct view_remotes *remotes, struct dom_element *element);
+static void remote_slots_refresh(struct view_remotes *remotes, struct view_remote *remote, int force);
+static void remote_slots_update(struct view_remotes *remotes, struct page *page, const struct view_remote *except, int force);
+static void remote_slots_stale(struct view_remotes *remotes, struct page *page);
+static const struct remote_slot *remote_slot_find(const struct view_remote *remote, uint64_t number, int *via);
 static int remote_port_open(void *context, uint64_t reserve, uint64_t *stay, uint64_t *move);
 static int remote_port_send(void *context, uint64_t id, struct bind_tape *tape);
 static int remote_port_requeue(void *context, uint64_t id, int64_t seq, struct bind_tape *tape);
@@ -258,6 +342,7 @@ static int child_port_move(void *context, uint64_t id, int64_t next);
 static int child_port_claim(void *context, struct bind_window *window, uint64_t id, int64_t *next);
 static void child_port_close(void *context, uint64_t id);
 static void child_port_forget(void *context, struct bind_window *window);
+static int child_name(void *context, const char *utf8, size_t length);
 static int remote_route_view(void *context, void *runner, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 static int remote_route_frame(void *context, uint64_t frame, uint64_t id, int64_t seq, struct bind_tape *tape, int bounded);
 static void remote_forget_page(struct view_remote *remote);
@@ -267,6 +352,7 @@ static struct view_remote *remote_find(struct view_remotes *remotes, uint64_t nu
 static int remote_queue(struct view_remote *remote, struct remote_entry *entry, int bounded);
 static int remote_up(struct view_remote *remote, struct remote_up *up);
 static void remote_up_free(struct remote_up *up);
+static int remote_deliver_open(struct bind_window *window, const struct remote_up *up);
 static void remote_drop_tape(struct view_remotes *remotes, const struct bind_tape *tape);
 static void remote_up_discard(struct view_remotes *remotes, struct remote_up *up);
 static void remote_entry_free(struct remote_entry *entry);
@@ -278,6 +364,8 @@ static void remote_round(struct view_remote *remote, struct wb_vector *taken);
 static void remote_unload(struct view_remote *remote);
 static void remote_show(struct view_remote *remote, struct remote_entry *entry);
 static void remote_input(struct view_remote *remote, struct remote_entry *entry);
+static void remote_click(struct view_remote *remote, const struct page_pointer *pointer);
+static void remote_menu(struct view_remote *remote, const struct page_pointer *pointer);
 static void remote_loaded_check(struct view_remote *remote);
 static void remote_script_navigation(struct view_remote *remote);
 static void remote_commit(struct view_remote *remote);
@@ -292,13 +380,16 @@ static void remote_before_unload_run(struct view_remote *remote, struct vm_agent
 static void remote_unload_answer(struct view_remote *remote, uint64_t serial);
 static void remote_terminate(struct view_remote *remote, uint32_t task);
 static void remote_set_agent(struct view_remote *remote, struct vm_agent *agent);
-static int remote_navigate_self(struct view_remote *remote, const char *url, int replace);
+static int remote_navigate_self(struct view_remote *remote, const char *url, int replace, const struct bind_origin *initiator, const char *referrer, int referrer_policy);
+static int remote_navigate_own(struct view_remote *remote, const char *url);
 static char *remote_strdup(const char *text, size_t length);
 
 /* How the windows of the view's agent reach the frames (an iframe's proxy). */
 const struct bind_remote_calls view_remote_parent_calls = {
 	remote_post,
 	remote_navigate,
+	NULL,
+	NULL,
 	remote_info,
 	remote_frame_number,
 	remote_port_open,
@@ -307,13 +398,18 @@ const struct bind_remote_calls view_remote_parent_calls = {
 	remote_port_move,
 	remote_port_claim,
 	remote_port_close,
-	remote_port_forget
+	remote_port_forget,
+	remote_slot_none,
+	remote_self_none,
+	remote_history
 };
 
 /* How the window of a frame's page reaches its parent and its top. */
 static const struct bind_remote_calls remote_child_calls = {
 	child_post,
 	child_navigate,
+	child_name,
+	child_open,
 	child_info,
 	child_frame_number,
 	child_port_open,
@@ -322,7 +418,10 @@ static const struct bind_remote_calls remote_child_calls = {
 	child_port_move,
 	child_port_claim,
 	child_port_close,
-	child_port_forget
+	child_port_forget,
+	child_slot,
+	child_self,
+	child_history
 };
 
 /* Where the messages of the message ports that cross agents go once their end is at home (ports.h). */
@@ -500,8 +599,17 @@ view_remotes_load(
 	entry.ancestor_urls_length = response->ancestor_urls != NULL ? response->ancestor_urls_length : 0;
 	entry.ancestor_origins = remote_strdup(response->ancestor_origins != NULL ? response->ancestor_origins : "", response->ancestor_origins != NULL ? response->ancestor_origins_length : 0);
 	entry.ancestor_origins_length = response->ancestor_origins != NULL ? response->ancestor_origins_length : 0;
+	if (response->headers != NULL && response->headers_length != 0) {
+		entry.headers = remote_strdup(response->headers, response->headers_length);
+		entry.headers_length = response->headers_length;
+	}
+	if (response->referrer != NULL)
+		entry.referrer = remote_strdup(response->referrer, strlen(response->referrer));
+	entry.referrer_policy = response->referrer_policy;
+	entry.status = response->status;
 	bind_tape_init(&entry.tape);
-	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL || (response->name != NULL && entry.name == NULL)) {
+	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL || (response->name != NULL && entry.name == NULL) ||
+	    (response->headers != NULL && response->headers_length != 0 && entry.headers == NULL) || (response->referrer != NULL && entry.referrer == NULL)) {
 		remote_entry_free(&entry);
 		return ENOMEM;
 	}
@@ -513,10 +621,7 @@ view_remotes_load(
 	/* The frame the iframe has shows it next (its relatives' frames counted again). */
 	remote = element->frame_remote;
 	if (remote != NULL) {
-		wb_mutex_lock(&remotes->lock);
-		remote->parent_count = remote_count_document(element->node.document);
-		remote->top_count = remote_count_document(page->document);
-		wb_mutex_unlock(&remotes->lock);
+		remote_slots_refresh(remotes, remote, 1);
 		error = remote_queue(remote, &entry, 0);
 		if (error != 0)
 			return error;
@@ -557,9 +662,9 @@ view_remotes_load(
 	remote->screen_height = page->screen_height;
 	remote->tally = page->frame_tally;
 	bind_frame_tally_retain(remote->tally);
-	remote->parent_count = remote_count_document(element->node.document);
-	remote->top_count = remote_count_document(page->document);
 	wb_vector_init(&remote->inbox, sizeof(struct remote_entry));
+	wb_vector_init(&remote->parent_slots, sizeof(struct remote_slot));
+	wb_vector_init(&remote->top_slots, sizeof(struct remote_slot));
 
 	/* What of it the top-level viewport shows to begin with. */
 	page_frame_seen(page, element, remote->seen, &remote->seen_any);
@@ -571,6 +676,12 @@ view_remotes_load(
 		error = wb_cond_init(&remote->answered);
 	if (error == 0)
 		error = net_loader_client_open(page->loader, remote_notify, remote, &remote->client);
+	if (error == 0) {
+		/* The history of the frame goes on in this agent (the document it takes the history). */
+		remote->session = bind_session_share(element);
+		if (remote->session == NULL)
+			error = ENOMEM;
+	}
 	if (error == 0)
 		error = wb_vector_push(&remote->inbox, &entry);
 	if (error != 0) {
@@ -591,6 +702,9 @@ view_remotes_load(
 		return error;
 	}
 
+	/* Its own list of the frames its window names is made before its thread reads it (no relative's names it yet). */
+	remote_slots_refresh(remotes, remote, 1);
+
 	/* Its thread, which shows the response. */
 	stack = REMOTE_STACK_64;
 	if (sizeof(void *) < 8U)
@@ -606,9 +720,15 @@ view_remotes_load(
 		return error;
 	}
 
-	/* Succeeded: the iframe shows the frame; its parent waits for its load. */
+	/* The iframe shows the frame from now: its relatives' lists name it. */
 	element->frame_remote = remote;
 	element->frame_proxy = NULL;
+	remote_slots_update(remotes, page, remote, 1);
+
+	/* Succeeded: the iframe shows the frame; its parent waits for its load. */
+
+	element->frame_listeners = NULL;
+	element->frame_listeners_origin = NULL;
 	remote->loading = 1;
 	page_remote_loading(page, element);
 	return 0;
@@ -625,17 +745,74 @@ view_remotes_close(
 	void *context,
 	struct dom_element *element)
 {
+	struct view_remotes *remotes;
 	struct view_remote *remote;
+	struct page *page;
 
 	UNUSED_PARAMETER(context);
 
-	/* The frame, no more the iframe's, then its end. */
+	/* The frame, no more the iframe's, then its end (the frames beside it name the iframe by its own number from their next look). */
 	remote = element->frame_remote;
 	if (remote == NULL)
 		return;
+	remotes = remote->remotes;
+	page = remote->page;
 	element->frame_remote = NULL;
 	element->frame_proxy = NULL;
 	remote_end(remote);
+	if (page != NULL)
+		remote_slots_stale(remotes, page);
+}
+
+/*
+ * A thread that ran windows of the view's agent ends (the view's agent held): no frame's list of its relatives names it
+ * as the runner of a window any more, and what waits in the queue for it goes to the page's own thread, which finds no
+ * window to give it to.
+ */
+void
+view_remotes_runner_gone(
+	struct view_remotes *remotes,
+	void *runner)
+{
+	struct view_remote *remote;
+	struct remote_slot *slot;
+	struct remote_up *up;
+	size_t index;
+	size_t at;
+	int moved;
+
+	/* Under the lock: the lists and the queue. */
+	if (remotes == NULL || runner == NULL)
+		return;
+	moved = 0;
+	wb_mutex_lock(&remotes->lock);
+
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		for (at = 0; at < remote->parent_slots.count; at++) {
+			slot = wb_vector_at(&remote->parent_slots, at);
+			if (slot->runner == runner)
+				slot->runner = NULL;
+		}
+		for (at = 0; at < remote->top_slots.count; at++) {
+			slot = wb_vector_at(&remote->top_slots, at);
+			if (slot->runner == runner)
+				slot->runner = NULL;
+		}
+	}
+	for (index = 0; index < remotes->up.count; index++) {
+		up = wb_vector_at(&remotes->up, index);
+		if (up->runner == runner) {
+			up->runner = NULL;
+			moved = 1;
+		}
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+
+	/* The page's thread takes them. */
+	if (moved)
+		view_frames_ring(remotes->frames, NULL);
 }
 
 /*
@@ -890,6 +1067,14 @@ view_remotes_seen(
 	remotes = view_frames_remotes(context);
 	if (remotes == NULL || remotes->seeing)
 		return;
+
+	/* The lists of the frames' relatives, made again when a document changed. */
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		if (remote->page == page && remote->element != NULL)
+			remote_slots_refresh(remotes, remote, 0);
+	}
+
 	/* A layout that is out of date is not done here; the one that follows tells again. */
 	if (page_needs_layout(page))
 		return;
@@ -940,6 +1125,24 @@ remote_seen_give(
  * own thread is NULL), each a task of the view's agent: a message to the
  * frame's parent or top, a navigation, the end of a load.
  */
+/* The origin a window of another agent that navigates a frame has, from its serialization: a web origin's, else an opaque one. */
+static void
+remote_initiator(
+	const char *text,
+	struct bind_origin *origin)
+{
+	struct net_url url;
+
+	memset(&url, 0, sizeof(url));
+	if (text != NULL && strstr(text, "://") != NULL && net_url_parse(text, strlen(text), NULL, &url) == 0 &&
+	    bind_origin_of_url(&url, origin) == 0 && origin->kind == BIND_ORIGIN_TUPLE) {
+		net_url_release(&url);
+		return;
+	}
+	net_url_release(&url);
+	bind_origin_opaque(origin);
+}
+
 void
 view_remotes_deliver(
 	struct view_remotes *remotes,
@@ -949,8 +1152,12 @@ view_remotes_deliver(
 	struct remote_up *up;
 	struct view_remote *remote;
 	struct bind_window *window;
+	struct bind_window *found;
+	struct bind_origin initiator;
+	struct bind_remote_source source;
 	struct dom_element *element;
 	struct vm_agent *agent;
+	struct vm_string *name;
 	size_t index;
 	size_t kept;
 	int pushed;
@@ -1008,18 +1215,60 @@ view_remotes_deliver(
 		vm_agent_task_begin(agent);
 		error = 0;
 		delivered = 1;
+
+		/* A window of the view's agent that its number names: a frame of the frame's parent's document or of its top's. */
+		if (up->target == BIND_REMOTE_WINDOW) {
+			window = NULL;
+			found = NULL;
+			if (element->node.document->view != NULL)
+				(void)bind_window_find_number(element->node.document->view, up->window, &found);
+			if (found == NULL && remote->page->window != NULL && remote->page->window != element->node.document->view)
+				(void)bind_window_find_number(remote->page->window, up->window, &found);
+			window = found;
+		}
 		switch (up->kind) {
 		case REMOTE_UP_MESSAGE:
-			if (window != NULL)
-				error = bind_remote_deliver(window, &up->tape, up->origin, up->target_origin, BIND_REMOTE_CHILD, element);
-			else
+			if (window != NULL) {
+				memset(&source, 0, sizeof(source));
+				source.kind = BIND_REMOTE_CHILD;
+				source.element = element;
+
+				/* A sender that the receiver cannot reach the proxy of (another origin's, or a window inside the frame) is nobody. */
+				if (up->target == BIND_REMOTE_WINDOW && (up->nobody || !bind_window_reachable(window, element->node.document->view)))
+					source.kind = BIND_REMOTE_NOBODY;
+				error = bind_remote_deliver(window, &up->tape, up->origin, up->target_origin, &source);
+			} else {
 				delivered = 0;
+			}
+
+			break;
+		case REMOTE_UP_NAME:
+			name = vm_string_from_utf8(element->node.document->heap, up->url, strlen(up->url));
+			if (name == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			element->frame_name = name;
+			element->frame_named = 1;
 			break;
 		case REMOTE_UP_NAVIGATE:
-			if (up->target == BIND_REMOTE_CHILD)
-				error = page_remote_navigate(remote->page, element, up->url);
-			else if (window != NULL)
-				error = bind_window_request_navigation(window, up->url, up->replace);
+			remote_initiator(up->origin, &initiator);
+			if (up->target == BIND_REMOTE_CHILD) {
+				/* Before the load can start: the document it pages out reads the kind. */
+				bind_session_ask(element, up->replace);
+				error = page_remote_navigate(remote->page, element, &initiator, up->referrer, up->referrer_policy, up->url);
+			} else if (window != NULL)
+				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace);
+			break;
+		case REMOTE_UP_JOINT:
+			if (up->op == BIND_REMOTE_HISTORY_RECORD)
+				error = bind_joint_record_frame(window, element, up->a, up->b);
+			else if (up->op == BIND_REMOTE_HISTORY_GO)
+				error = bind_joint_go_own(window, up->delta);
+			break;
+		case REMOTE_UP_OPEN:
+			if (window != NULL)
+				error = remote_deliver_open(window, up);
 			break;
 		case REMOTE_UP_LOADED:
 			if (remote->loading) {
@@ -1116,6 +1365,39 @@ view_remotes_pointer(
 	memset(&entry, 0, sizeof(entry));
 	entry.kind = REMOTE_ENTRY_POINTER;
 	snprintf(entry.type, sizeof(entry.type), "%s", type);
+	entry.pointer = *pointer;
+	bind_tape_init(&entry.tape);
+
+	/* To the frame, if it is there. */
+	error = ENOENT;
+	wb_mutex_lock(&remotes->lock);
+
+	remote = remote_find(remotes, frame);
+	if (remote != NULL)
+		error = remote_queue(remote, &entry, 1);
+
+	wb_mutex_unlock(&remotes->lock);
+	return error;
+}
+
+/* Hands a finger's input to a frame (the page's own thread). */
+int
+view_remotes_touch(
+	struct view_remotes *remotes,
+	uint64_t frame,
+	int what,
+	uint32_t contact,
+	const struct page_pointer *pointer)
+{
+	struct view_remote *remote;
+	struct remote_entry entry;
+	int error;
+
+	/* The entry. */
+	memset(&entry, 0, sizeof(entry));
+	entry.kind = REMOTE_ENTRY_TOUCH;
+	entry.touch = what;
+	entry.contact = contact;
 	entry.pointer = *pointer;
 	bind_tape_init(&entry.tape);
 
@@ -1344,9 +1626,9 @@ remote_post(
 	struct view_remotes *remotes;
 	struct view_remote *remote;
 	struct remote_entry entry;
+	const struct remote_slot *slot;
+	struct page *page;
 	int error;
-
-	UNUSED_PARAMETER(from);
 
 	/* The entry: the tape is the frame's from now on. */
 	remotes = view_frames_remotes(context);
@@ -1356,7 +1638,7 @@ remote_post(
 	bind_tape_init(tape);
 	entry.origin = remote_strdup(origin, strlen(origin));
 	entry.target = remote_strdup(target_origin, strlen(target_origin));
-	entry.source = BIND_REMOTE_PARENT;
+	entry.source = BIND_REMOTE_NOBODY;
 	if (kind != BIND_REMOTE_CHILD || entry.origin == NULL || entry.target == NULL) {
 		remote_entry_discard(remotes, &entry);
 
@@ -1366,14 +1648,36 @@ remote_post(
 		return ENOMEM;
 	}
 
-	/* The sender is the frame's parent, or its top seen from a deeper frame. */
-	error = ENOENT;
+	/* The frame's page's frames, whose lists of the frames they name are made again first if a document changed (their scripts may name one before the next look). */
 	wb_mutex_lock(&remotes->lock);
 
 	remote = remote_find(remotes, frame);
+	page = remote != NULL ? remote->page : NULL;
+
+	wb_mutex_unlock(&remotes->lock);
+	if (remote == NULL) {
+		remote_entry_discard(remotes, &entry);
+		return ENOENT;
+	}
+	if (page != NULL)
+		remote_slots_update(remotes, page, NULL, 0);
+	error = ENOENT;
+	wb_mutex_lock(&remotes->lock);
+
+	/* The sender is the frame's parent or its top, or a frame of either that the frame names by a number (anything else: nobody). */
+	remote = remote_find(remotes, frame);
 	if (remote != NULL) {
-		if (!remote->parent_is_top && from->frame == NULL)
+		if (remote->element != NULL && from == remote->element->node.document->view) {
+			entry.source = BIND_REMOTE_PARENT;
+		} else if (remote->page != NULL && from == remote->page->window) {
 			entry.source = BIND_REMOTE_TOP;
+		} else if (from->frame != NULL && from->frame->frame_number != 0) {
+			slot = remote_slot_find(remote, from->frame->frame_number, &entry.source_via);
+			if (slot != NULL) {
+				entry.source = BIND_REMOTE_WINDOW;
+				entry.source_number = slot->number;
+			}
+		}
 		error = remote_queue(remote, &entry, 1);
 	}
 
@@ -1396,10 +1700,9 @@ remote_navigate(
 	struct view_remotes *remotes;
 	struct view_remote *remote;
 	struct dom_element *element;
+	struct wb_buffer referrer;
 	struct page *page;
-
-	UNUSED_PARAMETER(from);
-	UNUSED_PARAMETER(replace);
+	int error;
 
 	/* The frame (the view's agent is held: its element and page are the caller's to read). */
 	remotes = view_frames_remotes(context);
@@ -1414,7 +1717,16 @@ remote_navigate(
 	wb_mutex_unlock(&remotes->lock);
 	if (element == NULL || page == NULL)
 		return ENOENT;
-	return page_remote_navigate(page, element, url);
+	wb_buffer_init(&referrer);
+	error = from != NULL ? bind_window_referrer_url(from, &referrer) : 0;
+	/* The kind first, before the load can start: the document it pages out reads it. */
+	if (error == 0) {
+		bind_session_ask(element, replace);
+		error = page_remote_navigate(page, element, from != NULL ? bind_window_origin(from) : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL,
+		    from != NULL ? bind_window_referrer_policy(from) : 0, url);
+	}
+	wb_buffer_release(&referrer);
+	return error;
 }
 
 /* What a proxy of the view's agent asks of a frame: whether it ended, how many frames its document has. */
@@ -1444,6 +1756,45 @@ remote_info(
 	return value;
 }
 
+/* A traversal the page's top-level window asks of the frame an iframe shows (a step undone or done again): queued for the frame's thread. */
+static int
+remote_history(
+	void *context,
+	struct bind_window *from,
+	int op,
+	uint64_t frame,
+	uint32_t a,
+	uint32_t b)
+{
+	struct view_remotes *remotes;
+	struct view_remote *remote;
+	struct remote_entry entry;
+	int error;
+
+	UNUSED_PARAMETER(from);
+	UNUSED_PARAMETER(b);
+	if (op != BIND_REMOTE_HISTORY_TRAVERSE)
+		return ENOENT;
+
+	/* The entry, for the frame under the frames' lock. */
+	remotes = view_frames_remotes(context);
+	memset(&entry, 0, sizeof(entry));
+	entry.kind = REMOTE_ENTRY_TRAVERSE;
+	entry.handle = a;
+	bind_tape_init(&entry.tape);
+	error = ENOENT;
+	wb_mutex_lock(&remotes->lock);
+
+	remote = remote_find(remotes, frame);
+	if (remote != NULL)
+		error = remote_queue(remote, &entry, 1);
+
+	wb_mutex_unlock(&remotes->lock);
+	if (error != 0)
+		remote_entry_discard(remotes, &entry);
+	return error;
+}
+
 /* The number of the frame an iframe of the view's agent shows (0: none). */
 static uint64_t
 remote_frame_number(
@@ -1461,6 +1812,83 @@ remote_frame_number(
 	return remote->number;
 }
 
+/*
+ * postMessage of a frame's window to a frame of the same relatives (the number of the window of its parent's document
+ * or its top's that its window names): another frame of other agents has it in its inbox, a window of the view's agent
+ * has it queued for the thread that runs that window.  The sender is the frame's window itself, or, when another window
+ * of the frame's page posts, nobody.
+ */
+static int
+child_post_window(
+	struct view_remote *remote,
+	struct bind_window *from,
+	uint64_t frame,
+	struct bind_tape *tape,
+	const char *target_origin,
+	const char *origin)
+{
+	struct view_remotes *remotes;
+	struct view_remote *target;
+	struct remote_entry entry;
+	struct remote_up up;
+	const struct remote_slot *slot;
+	int own;
+	int error;
+
+	/* The sender is the frame's own window, or nobody the receiver can name; the tape is ours from now on. */
+	remotes = remote->remotes;
+	own = from != NULL && remote->own != NULL && from == remote->own->window;
+	memset(&entry, 0, sizeof(entry));
+	entry.kind = REMOTE_ENTRY_MESSAGE;
+	entry.tape = *tape;
+	bind_tape_init(tape);
+	entry.origin = remote_strdup(origin, strlen(origin));
+	entry.target = remote_strdup(target_origin, strlen(target_origin));
+	entry.source = BIND_REMOTE_NOBODY;
+	if (entry.origin == NULL || entry.target == NULL) {
+		remote_entry_discard(remotes, &entry);
+		return ENOMEM;
+	}
+
+	/* A frame of other agents has the message in its inbox (one that is the sender itself is no window to send to). */
+	error = ENOENT;
+	wb_mutex_lock(&remotes->lock);
+
+	target = remote_find(remotes, frame);
+	if (target != NULL && target != remote) {
+		if (own) {
+			slot = remote_slot_find(target, remote->number, &entry.source_via);
+			if (slot != NULL) {
+				entry.source = BIND_REMOTE_WINDOW;
+				entry.source_number = remote->number;
+			}
+		}
+		error = remote_queue(target, &entry, 1);
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+	if (target != NULL) {
+		if (error != 0)
+			remote_entry_discard(remotes, &entry);
+		return error;
+	}
+
+	/* Else a window of the view's agent, which the thread that runs it delivers to. */
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_MESSAGE;
+	up.target = BIND_REMOTE_WINDOW;
+	up.window = frame;
+	up.nobody = !own;
+	up.tape = entry.tape;
+	bind_tape_init(&entry.tape);
+	up.origin = entry.origin;
+	up.target_origin = entry.target;
+	entry.origin = NULL;
+	entry.target = NULL;
+	remote_entry_free(&entry);
+	return remote_up(remote, &up);
+}
+
 /* postMessage of a frame's window to its parent or top: queued for the thread that runs that window. */
 static int
 child_post(
@@ -1476,11 +1904,10 @@ child_post(
 	struct remote_up up;
 	int error;
 
-	UNUSED_PARAMETER(from);
-	UNUSED_PARAMETER(frame);
-
 	/* The entry: the tape is the queue's from now on. */
 	remote = context;
+	if (kind == BIND_REMOTE_WINDOW)
+		return child_post_window(remote, from, frame, tape, target_origin, origin);
 	if (kind != BIND_REMOTE_PARENT && kind != BIND_REMOTE_TOP)
 		return ENOENT;
 	memset(&up, 0, sizeof(up));
@@ -1519,8 +1946,9 @@ child_navigate(
 {
 	struct view_remote *remote;
 	struct remote_up up;
+	struct wb_buffer referrer;
+	int error;
 
-	UNUSED_PARAMETER(from);
 	UNUSED_PARAMETER(frame);
 
 	/* The entry. */
@@ -1533,12 +1961,135 @@ child_navigate(
 	up.replace = replace;
 	bind_tape_init(&up.tape);
 	up.url = remote_strdup(url, strlen(url));
+	up.origin = remote_strdup(bind_window_origin(from)->text, strlen(bind_window_origin(from)->text));
+	wb_buffer_init(&referrer);
+	error = bind_window_referrer_url(from, &referrer);
+	up.referrer = error == 0 ? remote_strdup(wb_buffer_string(&referrer), referrer.length) : NULL;
+	wb_buffer_release(&referrer);
+	up.referrer_policy = from->navigation_referrer_policy != 0 ? from->navigation_referrer_policy : bind_window_referrer_policy(from);
+	if (up.url == NULL || up.origin == NULL || up.referrer == NULL) {
+		free(up.url);
+		free(up.origin);
+		free(up.referrer);
+		return ENOMEM;
+	}
+	return remote_up(remote, &up);
+}
+
+/* A frame's window names itself (window.name): its element keeps the name, which the frame's next documents are given. */
+static int
+child_name(
+	void *context,
+	const char *utf8,
+	size_t length)
+{
+	struct view_remote *remote;
+	struct remote_up up;
+
+	/* The entry, to the iframe's agent behind the frame's navigations asked later. */
+	remote = context;
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_NAME;
+	up.target = BIND_REMOTE_CHILD;
+	bind_tape_init(&up.tape);
+	up.url = remote_strdup(utf8, length);
 	if (up.url == NULL)
 		return ENOMEM;
 	return remote_up(remote, &up);
 }
 
-/* What a frame's window asks of its parent or top: never closed while it is shown, and their frames' counts. */
+/*
+ * A frame's window asks the program for a new window, through the view's agent that holds its top.  The location of
+ * the document that asks, its origin and the sandbox the window is born in are told again from the asking window
+ * (from), not taken from what the request says.
+ */
+static int
+child_open(
+	void *context,
+	struct bind_window *from,
+	const struct bind_open_request *request)
+{
+	struct view_remote *remote;
+	struct bind_open_request own;
+	struct remote_up up;
+	int error;
+
+	/* A page that is not a local file opens no local file, and nor does the document that asks. */
+	remote = context;
+	if (!page_may_open(remote->own->base, request->url))
+		return EACCES;
+	memset(&own, 0, sizeof(own));
+	error = bind_open_request_fill(from, &own);
+	if (error != 0)
+		return error;
+	if (!page_may_open(own.base, request->url)) {
+		free(own.source);
+		free(own.base);
+		free(own.opener_origin);
+		return EACCES;
+	}
+
+	/* The entry, which the thread that runs the top's document delivers. */
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_OPEN;
+	up.target = BIND_REMOTE_TOP;
+	up.noopener = request->noopener;
+	up.sandbox = own.sandbox;
+	up.referrer_policy = request->referrer_policy;
+	bind_tape_init(&up.tape);
+	up.url = remote_strdup(request->url, strlen(request->url));
+	up.name = remote_strdup(request->name, strlen(request->name));
+	up.source = own.source;
+	up.base = own.base;
+	up.origin = own.opener_origin;
+	if (request->method != NULL) {
+		up.method = remote_strdup(request->method, strlen(request->method));
+		up.content_type = remote_strdup(request->content_type != NULL ? request->content_type : "", request->content_type != NULL ? strlen(request->content_type) : 0U);
+		up.body_length = request->body_length;
+		if (request->body_length != 0U) {
+			up.body = malloc(request->body_length);
+			if (up.body != NULL)
+				memcpy(up.body, request->body, request->body_length);
+		}
+	}
+	if (up.url == NULL || up.name == NULL || (request->method != NULL && (up.method == NULL || up.content_type == NULL)) ||
+	    (request->body_length != 0U && up.body == NULL)) {
+		remote_up_free(&up);
+		return ENOMEM;
+	}
+	return remote_up(remote, &up);
+}
+
+/* Hands the new window a frame asked for to the top-level window it is for (the program takes it from there). */
+static int
+remote_deliver_open(
+	struct bind_window *window,
+	const struct remote_up *up)
+{
+	struct bind_open_request request;
+
+	/* A window leaving, or running its beforeunload listeners, opens nothing: bind_window_request_open refuses it. */
+	memset(&request, 0, sizeof(request));
+	request.url = up->url;
+	request.name = up->name;
+	request.source = up->source;
+	request.base = up->base;
+	request.opener_origin = up->origin;
+	request.method = up->method;
+	request.content_type = up->content_type;
+	request.body = up->body;
+	request.body_length = up->body_length;
+	request.sandbox = up->sandbox;
+	request.noopener = up->noopener;
+	request.referrer_policy = up->referrer_policy;
+	return bind_window_request_open(window, &request);
+}
+
+/*
+ * What a frame's window asks of its parent or top (never closed while it is shown), their frames' counts, and of a
+ * window its number names (a frame of other agents, or a window of the view's agent among the frames of its parent or
+ * its top) whether it is gone and how many frames it has.
+ */
 static int
 child_info(
 	void *context,
@@ -1547,20 +2098,146 @@ child_info(
 	int what)
 {
 	struct view_remote *remote;
+	struct view_remote *other;
+	const struct remote_slot *slot;
 	int value;
+
+	/* Under the lock. */
+	remote = context;
+	if (kind != BIND_REMOTE_WINDOW && what == BIND_REMOTE_CLOSED)
+		return 0;
+	wb_mutex_lock(&remote->remotes->lock);
+
+	if (kind == BIND_REMOTE_WINDOW) {
+		/* Gone when neither a live frame nor one of the lists has it. */
+		other = remote_find(remote->remotes, frame);
+		slot = remote_slot_find(remote, frame, NULL);
+		if (what == BIND_REMOTE_CLOSED)
+			value = other == NULL && slot == NULL ? 1 : 0;
+		else
+			value = other != NULL ? other->frames_count : (slot != NULL ? slot->length : 0);
+	} else {
+		value = (int)(kind == BIND_REMOTE_TOP ? remote->top_slots.count : remote->parent_slots.count);
+	}
+
+	wb_mutex_unlock(&remote->remotes->lock);
+	return value;
+}
+
+/* The number of the index-th frame of a frame's parent's document or its top's (the lists' ends: ENOENT). */
+static int
+child_slot(
+	void *context,
+	int kind,
+	uint64_t frame,
+	size_t index,
+	uint64_t *number)
+{
+	struct view_remote *remote;
+	const struct wb_vector *slots;
+	int error;
 
 	UNUSED_PARAMETER(frame);
 
 	/* Under the lock. */
 	remote = context;
-	if (what == BIND_REMOTE_CLOSED)
-		return 0;
+	if (kind != BIND_REMOTE_PARENT && kind != BIND_REMOTE_TOP)
+		return ENOENT;
 	wb_mutex_lock(&remote->remotes->lock);
 
-	value = kind == BIND_REMOTE_TOP ? remote->top_count : remote->parent_count;
+	slots = kind == BIND_REMOTE_TOP ? &remote->top_slots : &remote->parent_slots;
+	error = ENOENT;
+	if (index < slots->count) {
+		*number = ((const struct remote_slot *)wb_vector_at(slots, index))->number;
+		error = 0;
+	}
 
 	wb_mutex_unlock(&remote->remotes->lock);
-	return value;
+	return error;
+}
+
+/* What a frame's window is itself: the frame's number, and the number its parent's iframe has among its top's frames. */
+static uint64_t
+child_self(
+	void *context,
+	int which)
+{
+	struct view_remote *remote;
+	uint64_t number;
+
+	/* The frame's number never changes; the parent's is under the lock. */
+	remote = context;
+	if (which == BIND_REMOTE_SELF_FRAME)
+		return remote->number;
+	wb_mutex_lock(&remote->remotes->lock);
+
+	number = remote->parent_number;
+
+	wb_mutex_unlock(&remote->remotes->lock);
+	return number;
+}
+
+/* A window of the view's agent has no frame of the frame's relatives to name by a number (the slots are for the frames' windows). */
+static int
+remote_slot_none(
+	void *context,
+	int kind,
+	uint64_t frame,
+	size_t index,
+	uint64_t *number)
+{
+	UNUSED_PARAMETER(context);
+	UNUSED_PARAMETER(kind);
+	UNUSED_PARAMETER(frame);
+	UNUSED_PARAMETER(index);
+	UNUSED_PARAMETER(number);
+	return ENOENT;
+}
+
+/* A window of the view's agent is no frame of another agent. */
+static uint64_t
+remote_self_none(
+	void *context,
+	int which)
+{
+	UNUSED_PARAMETER(context);
+	UNUSED_PARAMETER(which);
+	return 0;
+}
+
+/* A step of the page's joint session history a frame made, or its history.go(): queued for the top-level window of the view's agent. */
+static int
+child_history(
+	void *context,
+	struct bind_window *from,
+	int op,
+	uint64_t frame,
+	uint32_t a,
+	uint32_t b)
+{
+	struct view_remote *remote;
+	struct remote_up up;
+
+	UNUSED_PARAMETER(from);
+	UNUSED_PARAMETER(frame);
+	if (op != BIND_REMOTE_HISTORY_RECORD && op != BIND_REMOTE_HISTORY_GO)
+		return ENOENT;
+	remote = context;
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_JOINT;
+	up.target = BIND_REMOTE_TOP;
+	up.op = op;
+	up.a = a;
+	up.b = b;
+	if (op == BIND_REMOTE_HISTORY_GO) {
+		/* The step is a signed number carried in the unsigned argument. */
+		if (a <= (uint32_t)INT32_MAX)
+			up.delta = (int32_t)a;
+		else
+			up.delta = -(int32_t)(UINT32_MAX - a) - 1;
+	}
+	bind_tape_init(&up.tape);
+	return remote_up(remote, &up);
 }
 
 /* A frame's page has no frames of other agents (its iframes keep its agent). */
@@ -1715,8 +2392,17 @@ remote_port_send(
 	uint64_t id,
 	struct bind_tape *tape)
 {
-	/* The view's registry. */
-	return remote_ports_send(view_frames_remotes(context), id, tape);
+	struct view_remotes *remotes;
+	struct view_remote *remote;
+	size_t index;
+
+	/* The frames' lists are made again if a document changed (the message may reach a frame that names a window by them), then the view's registry. */
+	remotes = view_frames_remotes(context);
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		remote_slots_refresh(remotes, remote, 0);
+	}
+	return remote_ports_send(remotes, id, tape);
 }
 
 static int
@@ -2008,6 +2694,201 @@ remote_round_port(
 	(void)bind_port_deliver(window, entry->port, entry->seq, &entry->tape);
 }
 
+/* Gives an iframe element of the view's agent the number windows of other agents name its window by, if it has none yet. */
+static uint64_t
+remote_element_number(
+	struct view_remotes *remotes,
+	struct dom_element *element)
+{
+	uint64_t number;
+
+	/* From the frames' counter, so that it is no other frame's; kept for good. */
+	wb_mutex_lock(&remotes->lock);
+
+	if (element->frame_number == 0)
+		element->frame_number = remotes->next_number++;
+	number = element->frame_number;
+
+	wb_mutex_unlock(&remotes->lock);
+	return number;
+}
+
+/* What a list of a frame's relatives' frames is made with. */
+struct remote_slots_make {
+	struct view_remotes *remotes;
+	struct view_remote *remote;
+	struct wb_vector *slots;
+};
+
+/* Adds an iframe element's slot to a list. */
+static int
+remote_slots_visit(
+	struct dom_element *element,
+	void *argument)
+{
+	struct remote_slots_make *make;
+	struct remote_slot slot;
+	struct bind_window *child;
+
+	/* The frame itself, another frame of other agents, or a window of the view's agent. */
+	make = argument;
+	memset(&slot, 0, sizeof(slot));
+	if (element == make->remote->element) {
+		slot.number = make->remote->number;
+	} else if (element->frame_remote != NULL) {
+		slot.number = ((const struct view_remote *)element->frame_remote)->number;
+	} else {
+		slot.number = remote_element_number(make->remotes, element);
+		slot.runner = bind_element_runner(element);
+		child = bind_frame_child(&element->node);
+		if (child != NULL)
+			slot.length = (int)bind_window_frame_count(child);
+	}
+	return wb_vector_push(make->slots, &slot);
+}
+
+/*
+ * Makes again the lists of the frames of a frame's parent's document and its top's, which its window names by number
+ * (the view's agent held), unless nothing changed in the documents since they were made (force: whatever they were made
+ * of).  A list that cannot be made stays as it was.
+ */
+static void
+remote_slots_refresh(
+	struct view_remotes *remotes,
+	struct view_remote *remote,
+	int force)
+{
+	struct remote_slots_make make;
+	struct bind_window *parent;
+	struct bind_window *top;
+	struct wb_vector parent_slots;
+	struct wb_vector top_slots;
+	struct wb_vector old_parent;
+	struct wb_vector old_top;
+	uint64_t parent_number;
+	int error;
+
+	/* The windows the lists are of. */
+	if (remote->element == NULL || remote->page == NULL)
+		return;
+	parent = remote->element->node.document->view;
+	top = remote->page->window;
+	if (parent == NULL || top == NULL || parent->detached || top->detached || parent->document == NULL || top->document == NULL)
+		return;
+	if (!force && remote->slots_parent_document == parent->document && remote->slots_top_document == top->document &&
+	    remote->slots_parent_generation == parent->document->tree_generation && remote->slots_top_generation == top->document->tree_generation)
+		return;
+
+	/* The lists, each in one walk; the number its parent's iframe has among its top's frames. */
+	wb_vector_init(&parent_slots, sizeof(struct remote_slot));
+	wb_vector_init(&top_slots, sizeof(struct remote_slot));
+	make.remotes = remotes;
+	make.remote = remote;
+	make.slots = &parent_slots;
+	error = bind_window_frame_each(parent, remote_slots_visit, &make);
+	if (error == 0) {
+		make.slots = &top_slots;
+		error = bind_window_frame_each(top, remote_slots_visit, &make);
+	}
+	if (error != 0) {
+		wb_vector_release(&parent_slots);
+		wb_vector_release(&top_slots);
+		return;
+	}
+	parent_number = 0;
+	if (parent != top && parent->frame != NULL)
+		parent_number = remote_element_number(remotes, parent->frame);
+
+	/* Swapped in under the lock, the old ones let go outside it. */
+	wb_mutex_lock(&remotes->lock);
+
+	old_parent = remote->parent_slots;
+	old_top = remote->top_slots;
+	remote->parent_slots = parent_slots;
+	remote->top_slots = top_slots;
+	remote->parent_number = parent_number;
+	remote->slots_parent_document = parent->document;
+	remote->slots_top_document = top->document;
+	remote->slots_parent_generation = parent->document->tree_generation;
+	remote->slots_top_generation = top->document->tree_generation;
+
+	wb_mutex_unlock(&remotes->lock);
+	wb_vector_release(&old_parent);
+	wb_vector_release(&old_top);
+}
+
+/* Makes the lists of every frame of a page again but one (the iframes a frame names changed; not force: only if a document changed). */
+static void
+remote_slots_update(
+	struct view_remotes *remotes,
+	struct page *page,
+	const struct view_remote *except,
+	int force)
+{
+	struct view_remote *remote;
+	size_t index;
+
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		if (remote != except && remote->page == page && remote->element != NULL)
+			remote_slots_refresh(remotes, remote, force);
+	}
+}
+
+/* Marks the lists of every frame of a page as made of nothing: the next look makes them again. */
+static void
+remote_slots_stale(
+	struct view_remotes *remotes,
+	struct page *page)
+{
+	struct view_remote *remote;
+	size_t index;
+
+	wb_mutex_lock(&remotes->lock);
+
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		if (remote->page == page) {
+			remote->slots_parent_document = NULL;
+			remote->slots_top_document = NULL;
+		}
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+}
+
+/* Finds a frame's relative that a number names, among the frames of its parent's document (*via: BIND_REMOTE_PARENT) or its top's (BIND_REMOTE_TOP); NULL for none (the frames' lock held). */
+static const struct remote_slot *
+remote_slot_find(
+	const struct view_remote *remote,
+	uint64_t number,
+	int *via)
+{
+	const struct remote_slot *slot;
+	size_t index;
+
+	/* Its parent's first. */
+	for (index = 0; index < remote->parent_slots.count; index++) {
+		slot = wb_vector_at(&remote->parent_slots, index);
+		if (slot->number == number) {
+			if (via != NULL)
+				*via = BIND_REMOTE_PARENT;
+			return slot;
+		}
+	}
+	for (index = 0; index < remote->top_slots.count; index++) {
+		slot = wb_vector_at(&remote->top_slots, index);
+		if (slot->number == number) {
+			if (via != NULL)
+				*via = BIND_REMOTE_TOP;
+			return slot;
+		}
+	}
+
+	/* Neither has it. */
+	return NULL;
+}
+
 /* Finds a live frame by its number (the frames' lock held). */
 static struct view_remote *
 remote_find(
@@ -2062,6 +2943,7 @@ remote_up(
 	struct remote_up *up)
 {
 	struct view_remotes *remotes;
+	const struct remote_slot *slot;
 	int error;
 
 	/* The entry holds the frame. */
@@ -2070,9 +2952,14 @@ remote_up(
 	wb_mutex_lock(&remotes->lock);
 
 	error = ENOENT;
-	if (remote->attached) {
+	slot = NULL;
+	if (up->target == BIND_REMOTE_WINDOW)
+		slot = remote_slot_find(remote, up->window, NULL);
+	if (remote->attached && (up->target != BIND_REMOTE_WINDOW || slot != NULL)) {
 		up->runner = NULL;
-		if (up->target != BIND_REMOTE_TOP)
+		if (up->target == BIND_REMOTE_WINDOW)
+			up->runner = slot->runner;
+		else if (up->target != BIND_REMOTE_TOP)
 			up->runner = remote->runner;
 		portable_atomic_fetch_add(&remote->refs, 1U, PORTABLE_RELAXED);
 		error = wb_vector_push(&remotes->up, up);
@@ -2105,6 +2992,13 @@ remote_up_free(
 	free(up->origin);
 	free(up->target_origin);
 	free(up->url);
+	free(up->name);
+	free(up->source);
+	free(up->base);
+	free(up->method);
+	free(up->content_type);
+	free(up->body);
+	free(up->referrer);
 	if (up->remote != NULL)
 		remote_release(up->remote);
 	up->remote = NULL;
@@ -2179,6 +3073,8 @@ remote_entry_free(
 	free(entry->body);
 	free(entry->ancestor_urls);
 	free(entry->ancestor_origins);
+	free(entry->headers);
+	free(entry->referrer);
 	bind_tape_release(&entry->tape);
 	free(entry->origin);
 	free(entry->target);
@@ -2345,6 +3241,7 @@ remote_round(
 	struct wb_vector *taken)
 {
 	struct remote_entry *entry;
+	struct bind_remote_source source;
 	struct vm_agent *agent;
 	uint64_t now;
 	size_t index;
@@ -2376,12 +3273,19 @@ remote_round(
 		/* Runs the entry as one task of the frame's agent. */
 		agent = vm_heap_agent(remote->own->heap);
 		vm_agent_task_begin(agent);
-		if (entry->kind == REMOTE_ENTRY_MESSAGE)
-			(void)bind_remote_deliver(remote->own->window, &entry->tape, entry->origin, entry->target, entry->source, NULL);
+		if (entry->kind == REMOTE_ENTRY_MESSAGE) {
+			memset(&source, 0, sizeof(source));
+			source.kind = entry->source;
+			source.number = entry->source_number;
+			source.via = entry->source_via;
+			(void)bind_remote_deliver(remote->own->window, &entry->tape, entry->origin, entry->target, &source);
+		}
 		else if (entry->kind == REMOTE_ENTRY_PORT)
 			remote_round_port(remote, entry);
 		else if (entry->kind == REMOTE_ENTRY_BEFOREUNLOAD)
 			remote_before_unload_run(remote, agent);
+		else if (entry->kind == REMOTE_ENTRY_TRAVERSE)
+			(void)bind_joint_traverse_own(remote->own->window, entry->handle);
 		else
 			remote_input(remote, entry);
 		vm_agent_task_end(agent);
@@ -2489,6 +3393,11 @@ remote_show(
 	if (remote->tally != NULL)
 		page_set_frame_tally(made, remote->tally);
 	bind_window_set_remote(made->window, &remote_child_calls, remote, 1, parent_is_top);
+	error = bind_window_set_embedder_origins(made->window, (const char *)made->embedder_origins.data, made->embedder_origins.length);
+	if (error != 0) {
+		page_destroy(made);
+		return;
+	}
 	remote_seen_give(remote, made, 0);
 	remote->own = made;
 	remote->told = 0;
@@ -2496,6 +3405,7 @@ remote_show(
 	page_advance_time(made, 0.0);
 	remote->laid_width = 0;
 	remote->laid_height = 0;
+	remote->press_button = -1;
 	remote_set_agent(remote, vm_heap_agent(made->heap));
 
 	/* The document, its scripts run (one asked to end is no error). */
@@ -2503,7 +3413,19 @@ remote_show(
 	vm_agent_task_begin(agent);
 	if (entry->name != NULL && entry->name[0] != '\0')
 		(void)bind_window_set_target_name(made->window, entry->name, strlen(entry->name));
-	error = page_load_bytes(made, entry->body, entry->length, entry->url, entry->mime, entry->mime_length);
+
+	/* The Content-Security-Policies of its response's headers, before its first script runs. */
+	error = page_policy_install(made->window, entry->status, entry->headers, entry->headers_length, entry->url);
+	if (error == 0)
+		error = page_set_referrer(made, entry->referrer, entry->referrer_policy, entry->url);
+
+	/* The frame's history, which the document takes as it is made (its URL and origin are the response's). */
+	if (error == 0)
+		error = page_note_location(made, entry->url);
+	if (error == 0)
+		error = bind_session_attach(made->window, remote->session);
+	if (error == 0)
+		error = page_load_bytes(made, entry->body, entry->length, entry->url, entry->mime, entry->mime_length);
 	vm_agent_task_end(agent);
 	(void)error;
 }
@@ -2545,7 +3467,7 @@ remote_unload_answer(
 	wb_mutex_unlock(&remote->lock);
 }
 
-/* A pointer's or a key's input for a frame's page (its task begun). */
+/* A pointer's, a finger's or a key's input for a frame's page (its task begun). */
 static void
 remote_input(
 	struct view_remote *remote,
@@ -2553,12 +3475,11 @@ remote_input(
 {
 	struct page_pointer pointer;
 	struct bind_key key;
-	struct wb_buffer href;
 	struct page *page;
+	unsigned actions;
 	int canceled;
-	int found;
+	int clicked;
 	int order;
-	int error;
 
 	/* The page's document's place of the pointer. */
 	page = remote->own;
@@ -2577,42 +3498,124 @@ remote_input(
 		return;
 	}
 
-	/* A wheel, a move, a press (the focus moves there), a release and its click (a link followed is the frame's navigation). */
+	/* A finger: its pointer events (the browser's answers are the parent's), or the mouse events of its tap. */
+	if (entry->kind == REMOTE_ENTRY_TOUCH) {
+		if (entry->touch <= PAGE_TOUCH_CANCEL) {
+			(void)page_pointer_touch(page, entry->touch, entry->contact, &pointer, &actions);
+			return;
+		}
+		canceled = 0;
+		if (entry->touch == VIEW_REMOTE_TAP_PRESS) {
+			(void)page_pointer_compat(page, PAGE_POINTER_PRESS, entry->contact, &pointer, &canceled);
+			if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY)
+				(void)page_focus_at(page, pointer.x, pointer.y);
+			remote_menu(remote, &pointer);
+			return;
+		}
+		(void)page_pointer_compat(page, PAGE_POINTER_RELEASE, entry->contact, &pointer, &canceled);
+		remote_click(remote, &pointer);
+		return;
+	}
+
+	/* A wheel goes to the element under it. */
 	order = strcmp(entry->type, "wheel");
 	if (order == 0) {
 		(void)page_wheel_event(page, &pointer, &canceled);
 		return;
 	}
 
-	/* Tells the page of the mouse event, and moves the focus to a press. */
-	(void)page_mouse_event(page, entry->type, &pointer, &canceled);
-	order = strcmp(entry->type, "mousedown");
+	/* The mouse leaves the frame: out and leave for the element it was over. */
+	order = strcmp(entry->type, "leave");
 	if (order == 0) {
-		(void)page_focus_at(page, pointer.x, pointer.y);
+		remote->press_button = -1;
+		(void)page_pointer_mouse(page, PAGE_POINTER_LEAVE, &pointer, &canceled);
 		return;
 	}
 
-	/* Ends the click here unless the button went up. */
+	/* A move: the boundary events, pointermove and mousemove (to the element that captures the pointer, if one does). */
+	order = strcmp(entry->type, "mousemove");
+	if (order == 0) {
+		(void)page_pointer_mouse(page, PAGE_POINTER_MOVE, &pointer, &canceled);
+		return;
+	}
+
+	/* A press: pointerdown and mousedown; it remembers its button and place, and the main button's moves the focus unless it was canceled. */
+	order = strcmp(entry->type, "mousedown");
+	if (order == 0) {
+		(void)page_pointer_mouse(page, PAGE_POINTER_PRESS, &pointer, &canceled);
+		remote->press_button = pointer.button;
+		remote->press_x = pointer.client_x;
+		remote->press_y = pointer.client_y;
+		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY)
+			(void)page_focus_at(page, pointer.x, pointer.y);
+		remote_menu(remote, &pointer);
+		return;
+	}
 	order = strcmp(entry->type, "mouseup");
 	if (order != 0)
 		return;
 
-	/* Clicks where the button went up, which a script may cancel. */
-	(void)page_mouse_event(page, "click", &pointer, &canceled);
+	/* A release is a click when the same button went down nearly there; any release ends the press. */
+	clicked = 0;
+	if (remote->press_button == pointer.button &&
+	    abs(pointer.client_x - remote->press_x) <= REMOTE_CLICK_SLOP && abs(pointer.client_y - remote->press_y) <= REMOTE_CLICK_SLOP)
+		clicked = 1;
+	remote->press_button = -1;
+
+	/* The release (pointerup and mouseup), then the click, even when mouseup was canceled. */
+	(void)page_pointer_mouse(page, PAGE_POINTER_RELEASE, &pointer, &canceled);
+	if (clicked)
+		remote_click(remote, &pointer);
+}
+
+/* The contextmenu that follows the press of the secondary button, even a canceled one (the program shows no menu of its own). */
+static void
+remote_menu(
+	struct view_remote *remote,
+	const struct page_pointer *pointer)
+{
+	int canceled;
+
+	if (pointer->button == BROWSER_BUTTON_SECONDARY)
+		(void)page_mouse_event(remote->own, "contextmenu", pointer, &canceled);
+}
+
+/*
+ * The click where a button or a finger went up (the pointer's place in the frame's document), which a script may
+ * cancel, and what it follows; any other button's click is auxclick, which follows nothing.
+ */
+static void
+remote_click(
+	struct view_remote *remote,
+	const struct page_pointer *pointer)
+{
+	struct wb_buffer href;
+	struct page *page;
+	int canceled;
+	int found;
+	int error;
+
+	/* The click, which a script may cancel. */
+	page = remote->own;
+	if (pointer->button != BROWSER_BUTTON_PRIMARY) {
+		(void)page_mouse_event(page, "auxclick", pointer, &canceled);
+		return;
+	}
+	(void)page_mouse_event(page, "click", pointer, &canceled);
 	if (canceled)
 		return;
 
 	/* Follows the link under the click, which is the frame's navigation. */
 	wb_buffer_init(&href);
 	found = 0;
-	error = page_click_control(page, pointer.x, pointer.y, &href, &found);
+	error = page_click_control(page, pointer->x, pointer->y, &href, &found);
 	if (error == 0 && found && href.length != 0)
-		(void)remote_navigate_self(remote, wb_buffer_string(&href), 0);
+		(void)remote_navigate_own(remote, wb_buffer_string(&href));
 	wb_buffer_release(&href);
 
 	/* The link the click landed in, by the frame's own window's activation. */
 	if (error == 0 && !found)
-		(void)page_click_follow(page, pointer.x, pointer.y, 0, &found);
+		(void)page_click_follow(page, pointer->x, pointer->y, 0, &found);
 }
 
 /* Tells the parent's agent once that the frame's document loaded (its window's load ran). */
@@ -2651,23 +3654,64 @@ static void
 remote_script_navigation(
 	struct view_remote *remote)
 {
+	struct bind_origin initiator;
+	struct wb_buffer referrer;
 	char *location;
+	int foreign;
+	int given;
 	int replace;
+	int policy;
 
-	/* The request. */
-	location = bind_take_navigation(remote->own->window, &replace);
-	if (location == NULL)
+	/* The request, and the window whose script asked when it was another's (its referrer is taken before the request is). */
+	foreign = bind_navigation_initiator(remote->own->window, &initiator);
+	wb_buffer_init(&referrer);
+	given = bind_navigation_referrer(remote->own->window, &referrer);
+	location = bind_take_navigation(remote->own->window, &replace, &policy);
+	if (location == NULL) {
+		wb_buffer_release(&referrer);
 		return;
-	(void)remote_navigate_self(remote, location, replace);
+	}
+
+	/* The document of the window that asked is the referrer, else this frame's own. */
+	if (!given)
+		(void)bind_window_referrer_url(remote->own->window, &referrer);
+	if (policy == 0)
+		policy = bind_window_referrer_policy(remote->own->window);
+	(void)remote_navigate_self(remote, location, replace, foreign ? &initiator : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, policy);
+	wb_buffer_release(&referrer);
 	free(location);
 }
 
-/* Asks the frame's parent to load a URL (resolved against the frame's page) into the iframe. */
+/* Asks the frame's parent to load a URL into the iframe as the frame's own document's navigation, which that document is the referrer of. */
+static int
+remote_navigate_own(
+	struct view_remote *remote,
+	const char *url)
+{
+	struct wb_buffer referrer;
+	int error;
+
+	wb_buffer_init(&referrer);
+	error = bind_window_referrer_url(remote->own->window, &referrer);
+	if (error == 0)
+		error = remote_navigate_self(remote, url, 0, NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, bind_window_referrer_policy(remote->own->window));
+	wb_buffer_release(&referrer);
+	return error;
+}
+
+/*
+ * Asks the frame's parent to load a URL (resolved against the frame's page) into the iframe, as initiator's navigation
+ * (NULL: the frame's page's own), with the URL of the document that started it as its referrer (NULL: none) under
+ * referrer_policy (a NET_REFERRER_*; 0: none).
+ */
 static int
 remote_navigate_self(
 	struct view_remote *remote,
 	const char *url,
-	int replace)
+	int replace,
+	const struct bind_origin *initiator,
+	const char *referrer,
+	int referrer_policy)
 {
 	struct remote_up up;
 	struct wb_buffer path;
@@ -2693,8 +3737,17 @@ remote_navigate_self(
 	bind_tape_init(&up.tape);
 	up.url = remote_strdup(wb_buffer_string(&path), path.length);
 	wb_buffer_release(&path);
-	if (up.url == NULL)
+	if (initiator == NULL)
+		initiator = &remote->own->origin;
+	up.origin = remote_strdup(initiator->text, strlen(initiator->text));
+	up.referrer = referrer != NULL ? remote_strdup(referrer, strlen(referrer)) : NULL;
+	up.referrer_policy = referrer_policy;
+	if (up.url == NULL || up.origin == NULL || (referrer != NULL && up.referrer == NULL)) {
+		free(up.url);
+		free(up.origin);
+		free(up.referrer);
 		return ENOMEM;
+	}
 	return remote_up(remote, &up);
 }
 
@@ -2893,12 +3946,15 @@ remote_release(
 		remote_entry_free(entry);
 	}
 
-	/* Releases the table of the entries and the loader's client. */
+	/* Releases the table of the entries, the lists of the frames it names and the loader's client. */
 	wb_vector_release(&remote->inbox);
+	wb_vector_release(&remote->parent_slots);
+	wb_vector_release(&remote->top_slots);
 	if (remote->client != NULL)
 		net_loader_client_close(remote->client);
 	paint_scene_release(remote->scene);
 	bind_frame_tally_release(remote->tally);
+	bind_session_release(remote->session);
 	wb_cond_destroy(&remote->changed);
 	wb_cond_destroy(&remote->answered);
 	wb_mutex_destroy(&remote->lock);

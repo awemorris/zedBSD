@@ -11,6 +11,7 @@
 
 #include "wsi-internal.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -186,6 +187,7 @@ vulkan_wsi_shared_image_create_layout(
 	VkImageSubresource subresource;
 	VkSubresourceLayout layout;
 	VkFormatProperties properties;
+	const char *host_images;
 	uint32_t type;
 	VkResult error;
 
@@ -274,11 +276,33 @@ vulkan_wsi_shared_image_create_layout(
 		goto selected;
 	}
 
+	/*
+	 * A trial asks for host memory: the image is then cleared and drawn
+	 * with the processor's help rather than in the GPU's local memory.
+	 * A device with no such type for this image keeps the first type below.
+	 */
+	type = device->physical->memory.memoryTypeCount;
+	host_images = getenv("VULKAN_ZEDBSD_WSI_HOST_IMAGES");
+	if (host_images != NULL && host_images[0] == '1') {
+		for (type = 0U; type < device->physical->memory.memoryTypeCount; type++) {
+			VkMemoryPropertyFlags flags =
+			    device->physical->memory.memoryTypes[type].propertyFlags;
+			if ((requirements.memoryTypeBits & (1U << type)) != 0U &&
+			    (flags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+			              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
+			    (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+			     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+				break;
+		}
+	}
+
 	/* Select the first actual memory type compatible with this image's requirements. */
-	for (type = 0U; type < device->physical->memory.memoryTypeCount; type++) {
-		/* The renderer's compatibility mask determines which allocation type may be bound. */
-		if ((requirements.memoryTypeBits & (1U << type)) != 0U)
-			break;
+	if (type == device->physical->memory.memoryTypeCount) {
+		for (type = 0U; type < device->physical->memory.memoryTypeCount; type++) {
+			/* The renderer's compatibility mask determines which allocation type may be bound. */
+			if ((requirements.memoryTypeBits & (1U << type)) != 0U)
+				break;
+		}
 	}
 
 	/* No compatible memory type leaves the already-created image on the cleanup path. */

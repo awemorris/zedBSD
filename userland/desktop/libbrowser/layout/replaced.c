@@ -7,8 +7,9 @@
 
 /*
  * The size of a replaced box (CSS 2 §10.3.2 and §10.6.2, for <img>): the
- * width and height the style gives, or else the element's width and
- * height attributes (their presentational hints), and for what neither
+ * width and height the style gives (the element's width and height
+ * attributes are presentational hints in it; an svg's attributes are read
+ * here when the style leaves a side auto), and for what neither
  * gives the image's own size, or the other side through the image's ratio.
  * max-width and max-height shrink it keeping the ratio.  An element with
  * no image and no size is empty.
@@ -20,10 +21,15 @@
 #define REPLACED_VIDEO_WIDTH	300
 #define REPLACED_VIDEO_HEIGHT	150
 
+/* A containing width at least this wide is the room a max-content width is measured in, less the frames around the box. */
+#define REPLACED_MEASURE_ROOM	((layout_unit)1 << 23)
+
 static int replaced_attribute(const struct layout_box *box, const char *name, layout_unit *value);
+static int replaced_svg_length(const struct layout_box *box, const struct vm_string *text, size_t index, layout_unit *value);
 static int replaced_length(const struct css_length *length, layout_unit containing, layout_unit *value);
 static layout_unit replaced_content_size(const struct layout_box *box, layout_unit size, int first, int second);
 static int replaced_is_video(const struct layout_box *box);
+static int replaced_is_svg(const struct layout_box *box);
 static int replaced_is_bare_svg(const struct layout_box *box);
 static int replaced_flex_main(const struct layout_box *box);
 static void replaced_limit_ratio(layout_unit *width, layout_unit *height, layout_unit min_width, layout_unit max_width, layout_unit min_height, layout_unit max_height);
@@ -114,11 +120,15 @@ layout_replaced_size(
 	/* The width: the style's (less the frame when it sizes the border box), or the attribute's. */
 	width = 0;
 	width_given = replaced_length(&box->style->width, containing_width, &width);
+
+	/* A percentage width has no basis while the content is measured in a very wide room: it is auto there. */
+	if (containing_width >= REPLACED_MEASURE_ROOM && box->style->width.unit == CSS_UNIT_PERCENT)
+		width_given = 0;
 	if (width_given)
 		width = replaced_content_size(box, width, CSS_LEFT, CSS_RIGHT);
 
-	/* Only an unresolved non-control width falls back to the real content attribute. */
-	if (!width_given && box->control == DOM_CONTROL_NONE && !layout_replaced_is_canvas(box))
+	/* Only an svg's unresolved width falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
+	if (!width_given && box->style->width.unit != CSS_UNIT_PERCENT && replaced_is_svg(box))
 		width_given = replaced_attribute(box, sideways ? "height" : "width", &width);
 
 	/* The height: the style's (a percentage only with a definite containing height), or the attribute's. */
@@ -130,8 +140,8 @@ layout_replaced_size(
 	if (height_given)
 		height = replaced_content_size(box, height, CSS_TOP, CSS_BOTTOM);
 
-	/* Only an unresolved non-control height falls back to the real content attribute. */
-	if (!height_given && box->control == DOM_CONTROL_NONE && !layout_replaced_is_canvas(box))
+	/* Only an svg's unresolved height falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
+	if (!height_given && box->style->height.unit != CSS_UNIT_PERCENT && replaced_is_svg(box))
 		height_given = replaced_attribute(box, sideways ? "width" : "height", &height);
 
 	/*
@@ -201,7 +211,7 @@ layout_replaced_size(
 		max_width = -1;
 
 	/* A percentage width limit has no basis while the content is measured in a very wide room: it is no limit. */
-	if (containing_width >= ((layout_unit)1 << 24)) {
+	if (containing_width >= REPLACED_MEASURE_ROOM) {
 		if (box->style->min_width.unit == CSS_UNIT_PERCENT)
 			min_width = 0;
 		if (box->style->max_width.unit == CSS_UNIT_PERCENT)
@@ -309,7 +319,7 @@ layout_replaced_size(
 	return;
 }
 
-/* Reads leading attribute digits as pixels, reporting absence when no initial digit exists. */
+/* Reads leading attribute digits as pixels (an svg's as an SVG length), reporting absence when no initial digit exists. */
 static int
 replaced_attribute(
 	const struct layout_box *box,
@@ -322,6 +332,7 @@ replaced_attribute(
 	uint16_t unit;
 	size_t index;
 	int64_t number;
+	int negative;
 	int same;
 
 	/* The element's attribute of that name. */
@@ -343,7 +354,7 @@ replaced_attribute(
 	if (attribute == NULL)
 		return 0;
 
-	/* Spaces before the number are skipped. */
+	/* ASCII white space before the number is skipped (the same set an SVG length allows after it). */
 	text = attribute->value;
 	index = 0;
 	unit = 0;
@@ -351,9 +362,23 @@ replaced_attribute(
 		unit = vm_string_at(text, index);
 		if (unit != 0x20U &&
 		    unit != 0x09U &&
-		    unit != 0x0aU)
+		    unit != 0x0aU &&
+		    unit != 0x0cU &&
+		    unit != 0x0dU)
 			break;
 		index++;
+	}
+
+	/* An svg's width and height are lengths with units, not HTML dimensions. */
+	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
+		return replaced_svg_length(box, text, index, value);
+
+	/* A canvas's are non-negative integers: a sign may come first, but a minus only before zero. */
+	negative = 0;
+	if (index < text->length && (unit == '+' || unit == '-') && layout_replaced_is_canvas(box)) {
+		negative = unit == '-';
+		index++;
+		unit = index < text->length ? vm_string_at(text, index) : 0;
 	}
 
 	/* A value that starts with no digit gives no size. */
@@ -375,8 +400,113 @@ replaced_attribute(
 		index++;
 	}
 
+	/* Below zero is no size. */
+	if (negative && number != 0)
+		return 0;
+
 	/* Succeeded: the attribute's pixels. */
 	*value = (layout_unit)(number * LAYOUT_UNIT);
+	return 1;
+}
+
+/*
+ * Reads an SVG length from index: a number with an optional unit, em and ex
+ * by the element's font size.  A percentage, a unit that needs the root or
+ * the viewport, or anything else after the number gives no size.
+ */
+static int
+replaced_svg_length(
+	const struct layout_box *box,
+	const struct vm_string *text,
+	size_t index,
+	layout_unit *value)
+{
+	static const char names[][3] = { "", "px", "in", "cm", "mm", "pt", "pc", "q", "em", "ex" };
+	static const float sizes[] = { 1.0f, 1.0f, 96.0f, 96.0f / 2.54f, 96.0f / 25.4f, 96.0f / 72.0f, 16.0f, 96.0f / 101.6f };
+	char name[3];
+	double number;
+	double scale;
+	size_t digits;
+	size_t at;
+	size_t length;
+	float size;
+	int negative;
+	int exponent;
+	int sign;
+	uint16_t unit;
+
+	/* The sign, the digits before the point, and those after it (a point with no digit after it ends the number). */
+	negative = index < text->length && vm_string_at(text, index) == '-';
+	if (index < text->length && (vm_string_at(text, index) == '-' || vm_string_at(text, index) == '+'))
+		index++;
+	number = 0.0;
+	digits = 0;
+	for (; index < text->length && (unit = vm_string_at(text, index)) >= '0' && unit <= '9'; index++, digits++)
+		number = number * 10.0 + (unit - '0');
+	if (index + 1U < text->length && vm_string_at(text, index) == '.' &&
+	    vm_string_at(text, index + 1U) >= '0' && vm_string_at(text, index + 1U) <= '9') {
+		scale = 0.1;
+		for (index++; index < text->length && (unit = vm_string_at(text, index)) >= '0' && unit <= '9'; index++, digits++) {
+			number += (unit - '0') * scale;
+			scale *= 0.1;
+		}
+	}
+	if (digits == 0)
+		return 0;
+
+	/* An exponent only when a digit follows the e and its sign (4em is ems). */
+	at = index + 1U;
+	sign = at < text->length && vm_string_at(text, at) == '-' ? -1 : 1;
+	if (at < text->length && (vm_string_at(text, at) == '-' || vm_string_at(text, at) == '+'))
+		at++;
+	if (index < text->length && (vm_string_at(text, index) | 0x20U) == 'e' &&
+	    at < text->length && vm_string_at(text, at) >= '0' && vm_string_at(text, at) <= '9') {
+		exponent = 0;
+		for (index = at; index < text->length && (unit = vm_string_at(text, index)) >= '0' && unit <= '9'; index++) {
+			if (exponent < 100)
+				exponent = exponent * 10 + (unit - '0');
+		}
+		for (; exponent > 0 && number > 0.0 && number < 1e9; exponent--)
+			number = sign > 0 ? number * 10.0 : number / 10.0;
+	}
+
+	/* The unit's letters in lower case, then only spaces. */
+	length = 0;
+	while (index < text->length && length < 3U && ((unit = vm_string_at(text, index) | 0x20U) >= 'a' && unit <= 'z')) {
+		name[length++] = (char)unit;
+		index++;
+	}
+	for (; index < text->length; index++) {
+		unit = vm_string_at(text, index);
+		if (unit != 0x20U && unit != 0x09U && unit != 0x0aU && unit != 0x0cU && unit != 0x0dU)
+			return 0;
+	}
+	if (length > 2U)
+		return 0;
+	while (length < 3U)
+		name[length++] = '\0';
+
+	/* The unit's size in pixels (absolute ones zoomed, ems already in the font size). */
+	size = -1.0f;
+	for (at = 0; at < sizeof(names) / sizeof(names[0]); at++) {
+		if (name[0] != names[at][0] || name[1] != names[at][1])
+			continue;
+		if (at < sizeof(sizes) / sizeof(sizes[0]))
+			size = sizes[at] * box->style->zoom_eff;
+		else
+			size = names[at][1] == 'm' ? box->style->font_size : box->style->font_size * 0.5f;
+	}
+	if (size < 0.0f)
+		return 0;
+
+	/* A negative length is no room, and no page needs more than a million pixels. */
+	if (negative)
+		number = 0.0;
+	if (number > 1000000.0)
+		number = 1000000.0;
+
+	/* Succeeded: the attribute's pixels. */
+	*value = layout_from_px((float)number * size);
 	return 1;
 }
 
@@ -487,19 +617,29 @@ layout_replaced_is_canvas(
 	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS;
 }
 
+/* Tells whether a box is an <svg>'s. */
+static int
+replaced_is_svg(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	/* An element's box. */
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	return element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG;
+}
+
 /* Tells whether a box is an inline <svg>'s with no width and no height attribute (only its viewBox's ratio). */
 static int
 replaced_is_bare_svg(
 	const struct layout_box *box)
 {
-	const struct dom_element *element;
 	layout_unit ignored;
 
 	/* An svg element's box. */
-	if (box->node == NULL || box->node->type != DOM_ELEMENT)
-		return 0;
-	element = (const struct dom_element *)box->node;
-	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
+	if (!replaced_is_svg(box))
 		return 0;
 
 	/* No ratio, no filling of the width. */

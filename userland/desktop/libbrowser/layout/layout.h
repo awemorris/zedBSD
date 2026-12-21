@@ -65,11 +65,14 @@ enum layout_box_kind {
  */
 typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 
+struct layout_box;
+
 /*
  * Finds a vector picture drawn at the pixel size it is shown at (the picture
- * itself when it cannot be); the page supplies it for the painting.
+ * itself when it cannot be), for the box that shows it; the page supplies it
+ * for the painting.
  */
-typedef const struct img_bitmap *(*layout_image_variant)(void *context, const struct img_bitmap *image, int width, int height);
+typedef const struct img_bitmap *(*layout_image_variant)(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
 
 /*
  * Finds the decoded image a style's URL names (a background image; NULL
@@ -227,11 +230,14 @@ struct layout_memo {
 #define LAYOUT_TABLE_SPAN_MAX	1000
 
 /*
- * A table's column elements (box.c, read by table.c): each one's width and
- * the first of the columns it stands for (it stands for span of them).
+ * A table's column elements (box.c, read by table.c): each one's width, the
+ * width of the column group it is in (auto for none, which an auto layout
+ * gives a column of no width of its own), and the first of the columns it
+ * stands for (it stands for span of them).
  */
 struct layout_table_column {
 	struct css_length width;
+	struct css_length group;
 	int first;
 	int span;
 };
@@ -554,6 +560,9 @@ struct layout_box {
 	uint64_t born;
 	layout_unit abs_x;
 	layout_unit abs_y;
+	/* How far the box's own transform moved its border box from where the layout placed it: the translation, and the shift a scale the layout did makes. */
+	layout_unit transform_dx;
+	layout_unit transform_dy;
 	/* What the flex container the box is an item of remembers of its last layout (flex.c; NULL: nothing). */
 	struct layout_memo *memo;
 };
@@ -779,8 +788,14 @@ int layout_is_layered(const struct layout_box *box);
 /* The most clipping boxes a layer is clipped or searched inside of: what the renderers keep (PAINT_CLIP_DEPTH). */
 #define LAYOUT_CLIP_DEPTH	64
 int layout_z_index_applies(const struct layout_box *box);
-int layout_plain_scale(const struct layout_box *box, float *scale_x, float *scale_y);
 int layout_paint_scale(const struct layout_box *box, float *scale_x, float *scale_y, layout_unit *origin_x, layout_unit *origin_y);
+/* The map the painting applies to a box and what is inside it: p' = origin + L (p - origin), L being x' = a x + c y and y' = b x + d y; the origin is in the document's layout units. */
+struct layout_paint_map {
+	float a, b, c, d;
+	layout_unit origin_x, origin_y;
+};
+int layout_paint_map(const struct layout_box *box, struct layout_paint_map *out);
+int layout_paint_map_plain(const struct layout_paint_map *map);
 int layout_layer_clips(const struct layout_box *layer, const struct layout_box **around, int max);
 void layout_inline_offset(const struct layout_box *box, const struct layout_box *block, layout_unit *dx, layout_unit *dy);
 int layout_contains_absolute(const struct layout_box *box);
@@ -884,6 +899,10 @@ int layout_clips(const struct layout_box *box);
 #define LAYOUT_CLIP_X	0x1U
 #define LAYOUT_CLIP_Y	0x2U
 unsigned layout_clip_axes(const struct layout_box *box);
+/* A box's corner radii (horizontal then vertical, CSS_TOP_LEFT and on) at its border box and at its padding box, and whether a rounded rectangle holds a point. */
+int layout_border_radii(const struct layout_box *box, layout_unit radius[4][2]);
+int layout_padding_radii(const struct layout_box *box, layout_unit radius[4][2]);
+int layout_round_holds(layout_unit left, layout_unit top, layout_unit width, layout_unit height, const layout_unit radius[4][2], layout_unit x, layout_unit y);
 int layout_position(struct layout_tree *tree);
 int layout_position_box(struct layout_tree *tree, struct layout_box *box);
 /* Scroll containers' offsets (scroll.c): the content of each moves by its scroll, and a box anchored inside one follows it. */
@@ -979,11 +998,13 @@ int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);
 struct dom_node *layout_hit_node(const struct layout_tree *tree, layout_unit x, layout_unit y);
 int layout_hit_elements(const struct layout_tree *tree, layout_unit x, layout_unit y, struct wb_vector *elements, struct dom_node **target);
+int layout_point_into(const struct layout_box *box, layout_unit *x, layout_unit *y);
 int layout_node_bounds(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);
 int layout_node_bounds_from(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect);
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
 void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);
+layout_unit layout_leading_above(layout_unit leading);
 int layout_caret_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t offset, struct layout_rect *rect);
 int layout_position_at(const struct layout_tree *tree, const struct dom_node *root, layout_unit x, layout_unit y, struct dom_node **node, size_t *offset);
 size_t layout_text_rects(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max);
@@ -1014,6 +1035,8 @@ size_t layout_shown_source(const struct layout_shown *shown, size_t unit);
 /* Form controls (control.c). */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 int layout_control_line(struct text_system *text, const struct css_style *style, layout_unit *line, layout_unit *ascent);
+int layout_control_text_line(struct text_system *text, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
+void layout_control_select_inset(const struct css_style *style, layout_unit *start, layout_unit *end);
 int layout_units_width(struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, layout_unit *width);
 
 /*

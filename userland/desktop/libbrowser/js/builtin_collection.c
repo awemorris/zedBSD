@@ -112,12 +112,12 @@ static int collection_rehash(struct collection_table *table, uint32_t bucket_cou
 
 /* The cell type of a collection's table: it holds its keys and values. */
 static const struct vm_cell_type collection_type = {
-	"collection", collection_trace, collection_finalize
+	"collection", collection_trace, collection_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /* The cell type of a weak collection's table: it marks nothing itself, and the heap settles it after the strong marks. */
 static const struct vm_cell_type collection_weak_type = {
-	"weak collection", collection_weak_trace, collection_finalize
+	"weak collection", collection_weak_trace, collection_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /* The weak part of a weak collection's table: the heap's calls to mark the values of reached keys and to drop the rest. */

@@ -12,6 +12,7 @@
 
 #include "dom/dom.h"
 #include "base/stats.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -27,28 +28,28 @@ static void doctype_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void attr_trace(struct vm_heap *heap, struct vm_cell *cell);
 
 /* A document, which refers to its children like any node. */
-static const struct vm_cell_type document_type = { "document", node_trace, document_finalize };
+static const struct vm_cell_type document_type = { "document", node_trace, document_finalize, 0 };
 
 /* A document fragment (a template's contents, a fragment being parsed). */
-static const struct vm_cell_type fragment_type = { "document-fragment", node_trace, NULL };
+static const struct vm_cell_type fragment_type = { "document-fragment", node_trace, NULL, 0 };
 static void template_content_trace(struct vm_heap *heap, struct vm_cell *cell);
-static const struct vm_cell_type template_content_type = { "template-content", template_content_trace, NULL };
+static const struct vm_cell_type template_content_type = { "template-content", template_content_trace, NULL, 0 };
 
 /* A shadow root, which also refers to its host. */
 static void shadow_trace(struct vm_heap *heap, struct vm_cell *cell);
-static const struct vm_cell_type shadow_type = { "shadow-root", shadow_trace, NULL };
+static const struct vm_cell_type shadow_type = { "shadow-root", shadow_trace, NULL, 0 };
 
 /* An element, which also refers to its names, attributes and template contents. */
-static const struct vm_cell_type element_type = { "element", element_trace, element_finalize };
+static const struct vm_cell_type element_type = { "element", element_trace, element_finalize, 0 };
 
 /* A native character node owns its C data buffer and traces its optional PI target. */
-static const struct vm_cell_type character_data_type = { "character-data", character_data_trace, character_data_finalize };
+static const struct vm_cell_type character_data_type = { "character-data", character_data_trace, character_data_finalize, 0 };
 
 /* A DOCTYPE node, which also refers to its strings. */
-static const struct vm_cell_type doctype_type = { "document-type", doctype_trace, NULL };
+static const struct vm_cell_type doctype_type = { "document-type", doctype_trace, NULL, 0 };
 
 /* An Attr, which also refers to its owner element and its names and value. */
-static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL };
+static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL, 0 };
 
 static void node_style_reset(struct dom_node *node);
 static void node_style_reset_tree(struct dom_node *root);
@@ -56,7 +57,22 @@ static struct dom_node *node_alloc(struct dom_document *document, const struct v
 static struct dom_node *character_data_create(struct dom_document *document, int node_type, const uint16_t *units, size_t length);
 static int node_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value, int *committed);
 static int node_attribute_notify(struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
-static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name);
+static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
+static void node_keep(struct dom_document *document, const struct dom_node *parent, struct dom_node *child);
+
+/*
+ * The most subtrees, nodes in them and character units of their text (held outside the heap) a document keeps for
+ * the layouts made before (more are lost: kept_lost).
+ */
+#define NODE_KEPT_MAX 4096U
+#define NODE_KEPT_NODES_MAX 16384U
+#define NODE_KEPT_UNITS_MAX 4194304U
+
+/*
+ * The serial of the last node taken out of any document's tree, and of the last loss of kept subtrees.  It only
+ * increases, for the life of the program; any thread takes one with an atomic increment.
+ */
+static uint64_t node_detach_serial;
 
 /*
  * Makes an empty document in a heap, in no-quirks mode.
@@ -401,6 +417,9 @@ dom_insert_before(
 
 	/* The tree changed: the document's style and layout are out of date. */
 	dom_note_change(parent, DOM_CHANGE_CHILDREN, child, NULL);
+
+	/* The slots the node goes into or holds are assigned again. */
+	dom_slots_inserted(parent, child);
 }
 
 /*
@@ -416,6 +435,14 @@ dom_remove(
 	parent = child->parent;
 	if (parent == NULL)
 		return;
+
+	/* A layout made before may hold it: the document keeps it while asked to. */
+	if (parent->document->keep_removed)
+		node_keep(parent->document, parent, child);
+
+	/* A node taken out of a template's contents stays of their inert document. */
+	if (dom_template_inert(parent))
+		child->flags |= DOM_NODE_TEMPLATE_INERT;
 
 	/* Repairs weak traversal positions while every original DOM link remains available. */
 	dom_removal_notify(child->document, child);
@@ -452,6 +479,150 @@ dom_remove(
 
 	/* The tree changed: the document's style and layout are out of date. */
 	dom_note_change(parent, DOM_CHANGE_CHILDREN, child, NULL);
+
+	/* The slots the node leaves or holds are assigned again. */
+	dom_slots_removed(parent, child);
+}
+
+/*
+ * Keeps a node a parent loses for the layouts made before, when one may hold it: the parent is in the document's
+ * trees, or in a subtree the document keeps.  More than the document may keep are lost (kept_lost).
+ */
+static void
+node_keep(
+	struct dom_document *document,
+	const struct dom_node *parent,
+	struct dom_node *child)
+{
+	const struct dom_element *element;
+	const struct dom_node *walk;
+	struct dom_kept *grown;
+	size_t nodes;
+	size_t units;
+	size_t room;
+	int heavy;
+
+	/* Up the shadow-including ancestors, to the document or a kept subtree. */
+	walk = parent;
+	while (walk != NULL && (walk->flags & DOM_NODE_KEPT) == 0U && walk != &document->node) {
+		if (walk->parent != NULL)
+			walk = walk->parent;
+		else
+			walk = dom_shadow_of(walk) != NULL ? &dom_shadow_of(walk)->host->node : NULL;
+	}
+	if (walk == NULL)
+		return;
+
+	/*
+	 * The nodes it holds and the units of their text, counted no further than the budget left; an element that
+	 * holds more outside the heap (a canvas, an image, a media element or a plugin) is not kept.
+	 */
+	nodes = 0;
+	units = 0;
+	heavy = 0;
+	walk = child;
+	while (walk != NULL && !heavy && document->kept_nodes + nodes <= NODE_KEPT_NODES_MAX &&
+	    document->kept_units + units <= NODE_KEPT_UNITS_MAX) {
+		nodes++;
+		if (walk->type == DOM_TEXT || walk->type == DOM_CDATA_SECTION || walk->type == DOM_COMMENT ||
+		    walk->type == DOM_PROCESSING_INSTRUCTION)
+			units += ((const struct dom_character_data *)walk)->data.capacity;
+		if (walk->type == DOM_ELEMENT) {
+			element = (const struct dom_element *)walk;
+			if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_CANVAS || element->tag == DOM_TAG_IMG ||
+			    element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO || element->tag == DOM_TAG_OBJECT ||
+			    element->tag == DOM_TAG_EMBED))
+				heavy = 1;
+			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE)
+				heavy = 1;
+		}
+		if (walk->first_child != NULL) {
+			walk = walk->first_child;
+			continue;
+		}
+		while (walk != child && walk->next == NULL)
+			walk = walk->parent;
+		walk = walk == child ? NULL : walk->next;
+	}
+
+	/* Room for one more within the budget; none left loses them all (the layouts begun before are no longer read). */
+	if (heavy || document->kept_nodes + nodes > NODE_KEPT_NODES_MAX || document->kept_units + units > NODE_KEPT_UNITS_MAX) {
+		dom_kept_lose(document);
+		return;
+	}
+	if (document->kept_count == document->kept_room) {
+		room = document->kept_room != 0 ? document->kept_room * 2U : 16U;
+		grown = NULL;
+		if (room <= NODE_KEPT_MAX)
+			grown = realloc(document->kept, room * sizeof(*grown));
+		if (grown == NULL) {
+			dom_kept_lose(document);
+			return;
+		}
+		document->kept = grown;
+		document->kept_room = room;
+	}
+	document->kept[document->kept_count].node = child;
+	document->kept[document->kept_count].serial = portable_atomic_add_fetch(&node_detach_serial, 1U, PORTABLE_RELAXED);
+	document->kept[document->kept_count].nodes = nodes;
+	document->kept[document->kept_count].units = units;
+	document->kept_count++;
+	document->kept_nodes += nodes;
+	document->kept_units += units;
+	child->flags |= DOM_NODE_KEPT;
+}
+
+/* The serial of the last node any document kept or lost (a layout begun now holds none taken out later). */
+uint64_t
+dom_detach_serial(void)
+{
+	return portable_atomic_load(&node_detach_serial, PORTABLE_RELAXED);
+}
+
+/* Keeps the subtrees taken out of a document's trees from now on (on), or stops and lets all it kept go (off). */
+void
+dom_keep_removed(
+	struct dom_document *document,
+	int on)
+{
+	document->keep_removed = on;
+	if (!on) {
+		document->kept_count = 0;
+		document->kept_nodes = 0;
+		document->kept_units = 0;
+	}
+}
+
+/*
+ * Lets go of all a document kept and stops keeping: the layouts begun before may no longer be read (kept_lost), and
+ * one begun later keeps again (dom_keep_removed).
+ */
+void
+dom_kept_lose(
+	struct dom_document *document)
+{
+	document->kept_lost = portable_atomic_add_fetch(&node_detach_serial, 1U, PORTABLE_RELAXED);
+	dom_keep_removed(document, 0);
+}
+
+/* Lets go of the subtrees a document kept that went out at a serial or before it. */
+void
+dom_kept_release(
+	struct dom_document *document,
+	uint64_t serial)
+{
+	size_t index;
+
+	index = 0;
+	while (index < document->kept_count && document->kept[index].serial <= serial) {
+		document->kept_nodes -= document->kept[index].nodes;
+		document->kept_units -= document->kept[index].units;
+		index++;
+	}
+	if (index == 0)
+		return;
+	memmove(document->kept, document->kept + index, (document->kept_count - index) * sizeof(*document->kept));
+	document->kept_count -= index;
 }
 
 /*
@@ -553,7 +724,7 @@ dom_element_add_attribute(
 		dom_select_attribute_changed(element, name, 0, 1);
 
 	/* The attributes changed: the document's style is out of date (unless no style can see the attribute). */
-	node_attribute_changed(element, ns, name);
+	node_attribute_changed(element, ns, name, dom_attribute_absent);
 
 	/* Succeeded: the attribute is the element's last. */
 	return 0;
@@ -800,7 +971,7 @@ dom_element_remove_attribute_record(
 	element->attribute_count--;
 	if (old_ns == DOM_NS_NONE)
 		dom_select_attribute_changed(element, old_name, 1, 0);
-	node_attribute_changed(element, old_ns, old_name);
+	node_attribute_changed(element, old_ns, old_name, old_value);
 
 	/* The retired strings are borrowed only until the hook establishes its temporary roots. */
 	error = node_attribute_notify(element, old_name, old_ns, old_uri, old_value);
@@ -834,7 +1005,7 @@ dom_element_change_attribute(
 	record->value = value;
 	if (ns == DOM_NS_NONE)
 		dom_select_attribute_changed(element, name, 1, 1);
-	node_attribute_changed(element, ns, name);
+	node_attribute_changed(element, ns, name, old_value);
 
 	/* The retired value is borrowed only until the hook establishes its temporary roots. */
 	error = node_attribute_notify(element, name, ns, uri, old_value);
@@ -899,7 +1070,7 @@ dom_element_attach_attr(
 		attr->owner = element;
 		if (existing->ns == DOM_NS_NONE)
 			dom_select_attribute_changed(element, existing->name, 1, 1);
-		node_attribute_changed(element, existing->ns, existing->name);
+		node_attribute_changed(element, existing->ns, existing->name, old_value);
 		*replaced = old;
 		error = node_attribute_notify(element, existing->name, existing->ns, existing->namespace_uri, old_value);
 		if (error != 0)
@@ -1222,6 +1393,8 @@ document_finalize(
 	document = (struct dom_document *)cell;
 	dom_removal_release(document);
 	dom_lookup_release(document);
+	free(document->kept);
+	document->kept = NULL;
 
 	/* Succeeded: this Document no longer owns a removal registry. */
 	return;
@@ -1240,7 +1413,7 @@ node_style_reset(
 	element = (struct dom_element *)node;
 
 	/* DOM owns no CSS model storage and therefore never finalizes a retired binding state. */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE)
+	if ((element->ns == DOM_NS_HTML || element->ns == DOM_NS_SVG) && element->tag == DOM_TAG_STYLE)
 		element->style_sheet = NULL;
 
 	/* Succeeded: any current inline source can be rebuilt without affecting saved old handles. */
@@ -1288,6 +1461,7 @@ node_trace(
 	struct vm_cell *cell)
 {
 	struct dom_node *node;
+	size_t index;
 
 	/* Marks the script's object for the node and its listeners. */
 	node = (struct dom_node *)cell;
@@ -1315,11 +1489,17 @@ node_trace(
 
 	/* Script-created Documents retain cached binding objects without raw Window owners. */
 	if (node->type == DOM_DOCUMENT) {
+		/* The subtrees it keeps for the layouts made before. */
+		for (index = 0; index < node->document->kept_count; index++)
+			vm_heap_mark(heap, &node->document->kept[index].node->cell);
+
 		/* Loaded metadata survives with any node retaining its owning Document. */
 		if (node->document->resource_url != NULL)
 			vm_heap_mark(heap, &node->document->resource_url->cell);
 		if (node->document->resource_mime != NULL)
 			vm_heap_mark(heap, &node->document->resource_mime->cell);
+		if (node->document->referrer != NULL)
+			vm_heap_mark(heap, &node->document->referrer->cell);
 		if (node->document->target != NULL)
 			vm_heap_mark(heap, &node->document->target->cell);
 
@@ -1412,6 +1592,10 @@ element_trace(
 		vm_heap_mark(heap, &element->child_attribute->cell);
 	if (element->child_navigation != NULL)
 		vm_heap_mark(heap, &element->child_navigation->cell);
+	if (element->frame_listeners != NULL)
+		vm_heap_mark(heap, element->frame_listeners);
+	if (element->frame_listeners_origin != NULL)
+		vm_heap_mark(heap, &element->frame_listeners_origin->cell);
 
 	/* The exact inline source remains live with its Element, independently of the rounded attribute. */
 	if (element->inline_style_source != NULL)
@@ -1522,6 +1706,12 @@ element_finalize(
 	/* The strings are cells of their own; only the array and a control's state are the element's. */
 	element = (struct dom_element *)cell;
 	free(element->attributes);
+	free(element->child_initiator);
+	free(element->child_referrer);
+	if (element->frame_session_free != NULL)
+		element->frame_session_free(element->frame_session);
+	free(element->transitions);
+	free(element->slot_nodes);
 	if (element->past_names != NULL) {
 		free(element->past_names->entries);
 		free(element->past_names);
@@ -1685,6 +1875,28 @@ dom_tree_root(
 	return (struct dom_node *)node;
 }
 
+/*
+ * Tells whether a node is of a template's inert contents document: it is
+ * marked so, or its shadow-including root is a template's contents.
+ */
+int
+dom_template_inert(
+	const struct dom_node *node)
+{
+	const struct dom_node *root;
+	const struct dom_element *host;
+
+	/* A node marked when it went into or out of a template's contents. */
+	if ((node->flags & DOM_NODE_TEMPLATE_INERT) != 0)
+		return 1;
+
+	/* Otherwise its shadow-including root tells: a template's contents are the fragment roots that are not shadow roots. */
+	root = dom_tree_root(node);
+	for (host = dom_shadow_host(root); host != NULL; host = dom_shadow_host(root))
+		root = dom_tree_root(&host->node);
+	return (root->flags & DOM_NODE_TEMPLATE_INERT) != 0 || dom_fragment_host(root) != NULL;
+}
+
 /* Tells whether an element may host a shadow tree (HTML elements other than the few that must not). */
 int
 dom_can_attach_shadow(
@@ -1821,7 +2033,7 @@ node_set_attribute(
 			element->node.document->generation++;
 			element->node.document->quiet_generation++;
 		} else {
-			node_attribute_changed(element, DOM_NS_NONE, name);
+			node_attribute_changed(element, DOM_NS_NONE, name, old_value);
 		}
 	} else {
 		/* Append publishes all native attribute edges before any notification can allocate. */
@@ -1881,13 +2093,15 @@ node_attribute_notify(
  * Counts a change to an element's attribute in its document's generation,
  * and in the quiet part of it when the attribute is a data-* one of no
  * namespace that the page says no style sheet names (which is not recorded
- * as a change); any other is recorded (dom_note_change).
+ * as a change); any other is recorded (dom_note_change), with the value
+ * the attribute had (dom_attribute_absent for none).
  */
 static void
 node_attribute_changed(
 	struct dom_element *element,
 	int ns,
-	const struct vm_string *name)
+	const struct vm_string *name,
+	const struct vm_string *old_value)
 {
 	static const char prefix[] = "data-";
 	struct dom_document *document;
@@ -1895,6 +2109,9 @@ node_attribute_changed(
 	uint16_t unit;
 	int styled;
 	int quiet;
+
+	/* A slot attribute moves its element to another slot; a slot's name takes other nodes. */
+	dom_slots_attribute_changed(element, ns, name);
 
 	/* Only a data-* attribute of no namespace on a page that can tell can be quiet. */
 	document = element->node.document;
@@ -1922,5 +2139,5 @@ node_attribute_changed(
 	}
 
 	/* Every other change makes the document's generation grow and is recorded. */
-	dom_note_attribute_change(element, ns, name);
+	dom_note_attribute_change(element, ns, name, old_value);
 }

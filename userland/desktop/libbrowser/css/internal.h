@@ -184,6 +184,7 @@ enum css_value_kind {
 	CSS_VALUE_CONTENT,
 	CSS_VALUE_SHADOWS,
 	CSS_VALUE_FILTERS,
+	CSS_VALUE_TRANSFORMS,
 	CSS_VALUE_INSET,
 	CSS_VALUE_SHAPE,
 	CSS_VALUE_TRACKS,
@@ -368,10 +369,7 @@ enum css_property {
 	CSS_PROP_TEXT_ORIENTATION,
 	CSS_PROP_OVERFLOW_INLINE,
 	CSS_PROP_OVERFLOW_BLOCK,
-	CSS_PROP_TRANSFORM_X,
-	CSS_PROP_TRANSFORM_Y,
-	CSS_PROP_TRANSFORM_SCALE_X,
-	CSS_PROP_TRANSFORM_SCALE_Y,
+	CSS_PROP_TRANSFORM_LIST,
 	CSS_PROP_TRANSFORM_ORIGIN_X,
 	CSS_PROP_TRANSFORM_ORIGIN_Y,
 	CSS_PROP_ASPECT_RATIO,
@@ -453,7 +451,30 @@ enum css_property {
 	CSS_PROP_TOUCH_ACTION,
 	CSS_PROP_FILL,
 	CSS_PROP_STROKE,
+	CSS_PROP_FILL_OPACITY,
+	CSS_PROP_STROKE_OPACITY,
+	CSS_PROP_STROKE_WIDTH,
+	CSS_PROP_STROKE_LINECAP,
+	CSS_PROP_STROKE_LINEJOIN,
+	CSS_PROP_STROKE_MITERLIMIT,
+	CSS_PROP_FILL_RULE,
+	CSS_PROP_TEXT_ANCHOR,
+	CSS_PROP_DOMINANT_BASELINE,
+	CSS_PROP_STOP_COLOR,
+	CSS_PROP_STOP_OPACITY,
 	CSS_PROP_TABLE_LAYOUT,
+	/* The individual transform properties: translate (x, y, z), rotate (axis and angle) and scale (x, y, z). */
+	CSS_PROP_TRANSLATE_X,
+	CSS_PROP_TRANSLATE_Y,
+	CSS_PROP_TRANSLATE_Z,
+	CSS_PROP_ROTATE_X,
+	CSS_PROP_ROTATE_Y,
+	CSS_PROP_ROTATE_Z,
+	CSS_PROP_ROTATE_ANGLE,
+	CSS_PROP_SCALE_X,
+	CSS_PROP_SCALE_Y,
+	CSS_PROP_SCALE_Z,
+	CSS_PROP_APPEARANCE,
 	CSS_PROP_COUNT
 };
 
@@ -487,6 +508,8 @@ struct css_token {
 struct css_simple {
 	int kind;
 	struct vm_string *name;
+	/* A type or attribute selector's name as written (an XML document's names match it with case; name is folded). */
+	struct vm_string *exact;
 	struct vm_string *value;
 	int match;
 	int case_insensitive;
@@ -578,6 +601,7 @@ struct css_value {
 	const struct css_content *content;
 	const struct css_shadow_list *shadows;
 	const struct css_filter_list *filters;
+	const struct css_transform_list *transforms;
 	const struct css_declared_inset *inset;
 	const struct css_declared_shape *shape;
 	const struct css_track_list *tracks;
@@ -687,6 +711,22 @@ struct css_declared_filter {
 /* A declared filter list, kept in the parse's arena (none is an empty list). */
 struct css_filter_list {
 	struct css_declared_filter filters[CSS_FILTERS];
+	size_t count;
+};
+
+/*
+ * One declared transform function, as css_transform_op has it (the lengths are declared: units not yet resolved; a perspective keeps
+ * its distance in length[0], with the keyword none for no distance).
+ */
+struct css_declared_transform {
+	int kind;
+	struct css_value length[3];
+	float number[6];
+};
+
+/* A declared transform: its functions in order, kept in the parse's arena (none is an empty list). */
+struct css_transform_list {
+	const struct css_declared_transform *ops;
 	size_t count;
 };
 
@@ -871,6 +911,45 @@ struct css_keyframes_rule {
 #define CASCADE_FEATURE_NTH_OF		0x4U
 #define CASCADE_FEATURE_STRUCTURE	0x8U
 #define CASCADE_FEATURE_UA_STRUCTURE	0x10U
+/* A :has() whose change cannot be traced to its anchors: one inside another :has(), a :host(), ::slotted() or :nth-child(of S), an @scope root or limit, or a pseudo-class that looks at the document. */
+#define CASCADE_FEATURE_HAS_NESTED	0x20U
+
+/* What one :has() looks at (css_has_entry's flags). */
+#define CSS_HAS_SIBLING		0x1U	/* a relative selector joins siblings (+ or ~) */
+#define CSS_HAS_STATE		0x2U	/* a pseudo-class that reads the state of an element (:checked, :defined) */
+#define CSS_HAS_TEXT		0x4U	/* :empty, which the text of an element decides */
+#define CSS_HAS_ANYATTR		0x8U	/* attributes that cannot be listed (:disabled, :lang, :read-only, :link) */
+#define CSS_HAS_ANYELEM		0x10U	/* a compound that names no tag, class, id or attribute (:has(> *)), which any element can match */
+#define CSS_HAS_NESTED		0x20U	/* only while the arguments are read: the :has() cannot be traced */
+#define CSS_HAS_STRUCT		0x40U	/* the place among siblings or whether there are children (:first-child, :nth-child, :empty), which a child coming in or going out changes */
+
+/* One name a :has() argument looks at: a tag (the element's local name), a class, an id or an attribute (all atoms). */
+enum css_has_kind {
+	CSS_HAS_TAG,
+	CSS_HAS_CLASS,
+	CSS_HAS_ID,
+	CSS_HAS_ATTRIBUTE
+};
+
+struct css_has_name {
+	int kind;
+	struct vm_string *name;
+};
+
+/*
+ * One :has() of a sheet (index.c): the compound it stands in (the element
+ * it is asked of), what it looks at (CSS_HAS_*), how deep below the anchor
+ * its arguments reach when each of them is a chain of child combinators
+ * (0 when one is not), and the names its arguments mention.  Everything
+ * lives in the sheet's arena.
+ */
+struct css_has_entry {
+	const struct css_compound *anchor;
+	unsigned flags;
+	unsigned child_depth;
+	const struct css_has_name *names;
+	size_t name_count;
+};
 
 struct css_sheet {
 	struct wb_arena arena;
@@ -909,6 +988,9 @@ struct css_sheet {
 	 * every selector of the sheet again.
 	 */
 	unsigned features;
+	/* The :has() of the sheet that can be traced (css_has_entry), found with the features. */
+	struct css_has_entry *has_entries;
+	size_t has_entry_count;
 };
 
 /*

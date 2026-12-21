@@ -113,7 +113,7 @@ static void shape_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* The cell type of shapes: they hold their parent, their key and the shapes made from them. */
 static const struct vm_cell_type shape_type = {
-	"shape", shape_trace, shape_finalize
+	"shape", shape_trace, shape_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /*
@@ -138,7 +138,7 @@ vm_shape_root(
 
 	/* The heap keeps it (and through it every shape) as a root. */
 	heap->root_shape = root;
-	error = vm_heap_add_root(heap, (struct vm_cell **)&heap->root_shape);
+	error = vm_heap_add_root_fast(heap, (struct vm_cell **)&heap->root_shape);
 	if (error != 0) {
 		heap->root_shape = NULL;
 		return NULL;

@@ -33,13 +33,25 @@
 /* The room a textarea keeps for its scroll bar, in pixels, as in Chromium. */
 #define CONTROL_SCROLLBAR	15
 
-/* The room a select keeps at its right for its arrow, in pixels. */
-#define CONTROL_ARROW_ROOM	20
+/*
+ * The room a themed select keeps inside its content box, in pixels at its
+ * zoom: before its label, and after it for a pixel and its arrow, as in
+ * Chromium's theme.
+ */
+#define CONTROL_SELECT_START	4
+#define CONTROL_SELECT_END	16
+
+/* How a control's line is measured: by its line-height, as a normal line, or one font height (ascent and descent). */
+#define CONTROL_LINE_STYLE	0
+#define CONTROL_LINE_NORMAL	1
+#define CONTROL_LINE_FONT	2
 
 /* The character whose advance stands for a character's width: the digit zero, as UTF-16. */
 static const uint16_t control_zero[1] = { 0x30U };
 
 static long control_number(const struct dom_element *element, const char *name, long fallback);
+static int control_line(struct text_system *text, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
+static layout_unit control_select_padding(const struct css_style *style);
 static int control_widest_option(struct layout_tree *tree, struct dom_element *select, const struct text_font *font, int kind, layout_unit *widest);
 
 /*
@@ -61,6 +73,8 @@ layout_control_measure(
 	layout_unit average;
 	layout_unit extra;
 	layout_unit width;
+	layout_unit start;
+	layout_unit end;
 	long count;
 	long rows;
 	int average_pixels;
@@ -87,7 +101,7 @@ layout_control_measure(
 
 	/* The text's font, its line and where its baseline is in the line. */
 	layout_font_of(tree, box->style, &font);
-	error = layout_control_line(tree->text, box->style, &line, &ascent);
+	error = layout_control_text_line(tree->text, box, &line, &ascent);
 	if (error != 0)
 		return error;
 
@@ -130,14 +144,15 @@ layout_control_measure(
 		return 0;
 	}
 
-	/* A select is as wide as its widest option and its arrow, and one line tall. */
+	/* A select is as wide as its widest option (in whole pixels) and the room around it, and one line tall. */
 	if (box->control == DOM_CONTROL_SELECT) {
 		error = control_widest_option(tree, element, &font, box->style->text_transform, &width);
 		if (error != 0)
 			return error;
-		box->natural_width = width + CONTROL_ARROW_ROOM * LAYOUT_UNIT;
-		box->natural_height = line;
-		box->control_baseline = ascent;
+		layout_control_select_inset(box->style, &start, &end);
+		box->natural_width = (width + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT + start + end;
+		box->natural_height = line + 2 * control_select_padding(box->style);
+		box->control_baseline = ascent + control_select_padding(box->style);
 		box->has_baseline = 1;
 		return 0;
 	}
@@ -176,6 +191,84 @@ layout_control_line(
 	layout_unit *line,
 	layout_unit *ascent)
 {
+	return control_line(text, style, CONTROL_LINE_STYLE, line, ascent);
+}
+
+/*
+ * Measures the line a control's own text is set in, as layout_control_line
+ * does, except that a text field whose height is given sets its text in a
+ * normal line (Chromium's inner editor drops the line-height there, and
+ * the line is centered in the content box).
+ */
+int
+layout_control_text_line(
+	struct text_system *text,
+	const struct layout_box *box,
+	layout_unit *line,
+	layout_unit *ascent)
+{
+	int kind;
+
+	/* A text field with a height of its own. */
+	kind = CONTROL_LINE_STYLE;
+	if ((box->control == DOM_CONTROL_TEXT || box->control == DOM_CONTROL_PASSWORD) &&
+	    box->style->height.unit != CSS_UNIT_AUTO)
+		kind = CONTROL_LINE_NORMAL;
+
+	/*
+	 * A select's line is one font height: a themed select drops its
+	 * line-height, and a normal line-height is the font's height without
+	 * its line gap.
+	 */
+	if (box->control == DOM_CONTROL_SELECT &&
+	    (box->style->appearance != CSS_APPEARANCE_NONE || box->style->line_height.unit == CSS_UNIT_NORMAL))
+		kind = CONTROL_LINE_FONT;
+	return control_line(text, box->style, kind, line, ascent);
+}
+
+/*
+ * Finds the room a themed select keeps above and below its line inside its
+ * content box: one pixel at its zoom, cut to whole pixels as Chromium's
+ * theme cuts it; none for a select drawn without the theme.
+ */
+static layout_unit
+control_select_padding(
+	const struct css_style *style)
+{
+	if (style->appearance == CSS_APPEARANCE_NONE)
+		return 0;
+	return (layout_unit)(int)style->zoom_eff * LAYOUT_UNIT;
+}
+
+/*
+ * Finds the room a select keeps inside its content box before its label
+ * and after it (for its arrow), cut to whole pixels at its zoom as
+ * Chromium's theme cuts them; none for a select drawn without the theme.
+ */
+void
+layout_control_select_inset(
+	const struct css_style *style,
+	layout_unit *start,
+	layout_unit *end)
+{
+	if (style->appearance == CSS_APPEARANCE_NONE) {
+		*start = 0;
+		*end = 0;
+		return;
+	}
+	*start = (layout_unit)(int)(CONTROL_SELECT_START * style->zoom_eff) * LAYOUT_UNIT;
+	*end = (layout_unit)(int)(CONTROL_SELECT_END * style->zoom_eff) * LAYOUT_UNIT;
+}
+
+/* Measures a control's line under its style's line-height, as a normal line, or as one font height, as kind says. */
+static int
+control_line(
+	struct text_system *text,
+	const struct css_style *style,
+	int kind,
+	layout_unit *line,
+	layout_unit *ascent)
+{
 	struct text_font font;
 	struct text_metrics metrics;
 	layout_unit height;
@@ -197,14 +290,16 @@ layout_control_line(
 	/* The line: normal, a multiple of the font size, or a length. */
 	content = (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT;
 	height = (layout_unit)metrics.line_height * LAYOUT_UNIT;
-	if (style->line_height.unit == CSS_UNIT_NUMBER)
+	if (kind == CONTROL_LINE_FONT)
+		height = content;
+	if (kind == CONTROL_LINE_STYLE && style->line_height.unit == CSS_UNIT_NUMBER)
 		height = layout_from_px(style->line_height.value * style->font_size);
-	if (style->line_height.unit == CSS_UNIT_PX)
+	if (kind == CONTROL_LINE_STYLE && style->line_height.unit == CSS_UNIT_PX)
 		height = layout_from_px(style->line_height.value);
 
-	/* Half the leading above the ascent. */
+	/* Half the leading (to whole pixels) above the ascent. */
 	*line = height;
-	*ascent = (layout_unit)metrics.ascent * LAYOUT_UNIT + (height - content) / 2;
+	*ascent = (layout_unit)metrics.ascent * LAYOUT_UNIT + layout_leading_above(height - content);
 
 	/* Succeeded: the line is measured. */
 	return 0;

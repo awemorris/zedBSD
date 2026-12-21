@@ -26,7 +26,7 @@ static int sheet_link_href(struct dom_element *element, struct vm_string **out);
 static int sheet_link_get(struct dom_element *element, struct bind_style_sheet **sheet);
 
 /* This descriptor owns traced state storage without registering a permanent root; <style> and <link> sheets share it. */
-static const struct vm_cell_type sheet_type = { "inline-style-source", sheet_trace, sheet_finalize };
+static const struct vm_cell_type sheet_type = { "inline-style-source", sheet_trace, sheet_finalize, 0 };
 
 /*
  * Obtains the actual current source state of a connected HTML style element.
@@ -47,10 +47,10 @@ bind_style_sheet_get(
 
 	/* Only genuine connected HTML style elements can have a current inline source. */
 	*sheet = NULL;
-	if (element == NULL || element->ns != DOM_NS_HTML)
+	if (element == NULL || (element->ns != DOM_NS_HTML && element->ns != DOM_NS_SVG))
 		return 0;
 	same = vm_string_equal_ascii(element->local_name, "style");
-	if (!same)
+	if (!same || !bind_style_type_css(element))
 		return 0;
 	connected = dom_is_connected(&element->node) || element->constructed_sheet;
 	if (!connected)
@@ -329,9 +329,6 @@ sheet_link_state(
 	struct bind_link_state *state)
 {
 	struct bind_window *window;
-	struct bind_window *top;
-	int depth;
-	int error;
 
 	memset(state, 0, sizeof(*state));
 	state->status = BIND_LINK_NONE;
@@ -342,20 +339,7 @@ sheet_link_state(
 	window = element->node.document->view;
 	if (window == NULL || window->detached || window->host.link_sheet_state == NULL)
 		return 0;
-	error = window->host.link_sheet_state(window->host.context, element, state);
-	if (error != 0)
-		return error;
-
-	/*
-	 * The host decides cleanness against the page's origin; a link of a frame that cannot reach the page's window (an
-	 * opaque origin, another web origin) shows the page's origin's sheet text to scripts of another origin.
-	 */
-	top = window;
-	for (depth = 0; depth < 64 && top->frame != NULL && top->frame->node.document->view != NULL; depth++)
-		top = top->frame->node.document->view;
-	if (state->clean && !bind_window_reachable(window, top))
-		state->clean = 0;
-	return 0;
+	return window->host.link_sheet_state(window->host.context, element, state);
 }
 
 /*
@@ -456,6 +440,31 @@ sheet_link_get(
 		return error;
 	*sheet = made;
 	return 0;
+}
+
+/* Tells whether a <style> element's type names CSS: no type, an empty one, or text/css in any case. */
+int
+bind_style_type_css(
+	const struct dom_element *element)
+{
+	static const char css_type[] = "text/css";
+	struct vm_string *type;
+	uint16_t unit;
+	size_t index;
+
+	type = dom_attribute_ascii(element, "type");
+	if (type == NULL || type->length == 0)
+		return 1;
+	if (type->length != sizeof(css_type) - 1)
+		return 0;
+	for (index = 0; index < sizeof(css_type) - 1; index++) {
+		unit = vm_string_at(type, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit += 'a' - 'A';
+		if (unit != (unsigned char)css_type[index])
+			return 0;
+	}
+	return 1;
 }
 
 /* Obtains the sheet of a <style> or <link> element. */

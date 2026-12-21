@@ -6,7 +6,7 @@
   // The program's authenticators answer (the natives webauthnAvailable, webauthnBegin and webauthnCancel); a program
   // without any has neither navigator.credentials nor the interfaces.  The request and the answer travel as records of
   // items (a tag byte, four bytes of length, the bytes): see bind/webauthn.c for the tags.
-  var waSetTimeout = g.setTimeout, waClearTimeout = g.clearTimeout;
+  var waSetTimeout = SET_TIMEOUT, waClearTimeout = CLEAR_TIMEOUT;
   var WA_KEY = {};
   var waCurrent = null;
   var waContainer = null;
@@ -39,7 +39,7 @@
   // An enumeration the specification has a client ignore the unknown values of: the fallback stands for one.
   function waEnum(v, table, fallback) {
     var s = String(v);
-    return Object.prototype.hasOwnProperty.call(table, s) ? table[s] : fallback;
+    return OBJECT_HAS_OWN(table, s) ? table[s] : fallback;
   }
 
   // UTF-8 (TextEncoder is not there yet when the prelude runs).
@@ -316,10 +316,10 @@
       json.type = this.type;
       return json;
     }
-    static isUserVerifyingPlatformAuthenticatorAvailable() { return Promise.resolve(false); }
-    static isConditionalMediationAvailable() { return Promise.resolve(false); }
+    static isUserVerifyingPlatformAuthenticatorAvailable() { return PROMISE_RESOLVE(false); }
+    static isConditionalMediationAvailable() { return PROMISE_RESOLVE(false); }
     static getClientCapabilities() {
-      return Promise.resolve({ conditionalCreate: false, conditionalGet: false, hybridTransport: false, passkeyPlatformAuthenticator: false,
+      return PROMISE_RESOLVE({ conditionalCreate: false, conditionalGet: false, hybridTransport: false, passkeyPlatformAuthenticator: false,
         userVerifyingPlatformAuthenticator: false, relatedOrigins: false, signalAllAcceptedCredentials: false, signalCurrentUserDetails: false,
         signalUnknownCredential: false, 'extension:appid': true, 'extension:credProps': true });
     }
@@ -336,9 +336,9 @@
       if (o.allowCredentials) o.allowCredentials = o.allowCredentials.map(function (d) { return Object.assign({}, d, { id: waFromBase64url(d.id) }); });
       return o;
     }
-    static signalUnknownCredential() { return Promise.resolve(); }
-    static signalAllAcceptedCredentials() { return Promise.resolve(); }
-    static signalCurrentUserDetails() { return Promise.resolve(); }
+    static signalUnknownCredential() { return PROMISE_RESOLVE(); }
+    static signalAllAcceptedCredentials() { return PROMISE_RESOLVE(); }
+    static signalCurrentUserDetails() { return PROMISE_RESOLVE(); }
   }
   tag(PublicKeyCredential, 'PublicKeyCredential');
 
@@ -369,7 +369,7 @@
 
   // Runs one request: the options' record, then the answer.
   function waRun(create, pk, signal, extras) {
-    return new Promise(function (resolve, reject) {
+    return new SAFE_PROMISE(function (resolve, reject) {
       var record = [], begun, items, request = { id: 0, timer: null, signal: signal, cleanup: null }, clientData, finished = false;
       if (signal && signal.aborted) { reject(signal.reason); return; }
       if (waCurrent !== null) { reject(waError('OperationError', 'A request is already pending.')); return; }
@@ -381,7 +381,7 @@
         if (finished) return;
         finished = true;
         if (request.timer !== null) waClearTimeout(request.timer);
-        if (signal && request.onabort) signal.removeEventListener('abort', request.onabort);
+        if (signal && request.onabort) EVENT_TARGET_REMOVE(signal, 'abort', request.onabort);
         if (waCurrent === request) waCurrent = null;
         if (items[10]) { reject(waError(waString(items[10]), items[11] ? waString(items[11]) : '')); return; }
         resolve(waCredential(create, waBuffer(clientData), items, extras));
@@ -390,7 +390,7 @@
         if (finished) return;
         finished = true;
         if (request.timer !== null) waClearTimeout(request.timer);
-        if (signal && request.onabort) signal.removeEventListener('abort', request.onabort);
+        if (signal && request.onabort) EVENT_TARGET_REMOVE(signal, 'abort', request.onabort);
         if (waCurrent === request) waCurrent = null;
         native.webauthnCancel(request.id);
         reject(error);
@@ -404,7 +404,7 @@
       request.timer = waSetTimeout(function () { request.timer = null; stop(waError('NotAllowedError', 'The operation either timed out or was not allowed.')); }, waTimeout(pk.timeout));
       if (signal) {
         request.onabort = function () { stop(signal.reason); };
-        signal.addEventListener('abort', request.onabort);
+        EVENT_TARGET_ADD(signal, 'abort', request.onabort);
       }
     });
   }
@@ -417,41 +417,42 @@
         o = waDictionary(options, 'options');
         signal = o.signal;
         if (o.publicKey === undefined) {
-          if (o.password || o.federated || o.identity || o.otp) return Promise.resolve(null);
-          return Promise.reject(waError('NotSupportedError', 'Only PublicKey requests are supported.'));
+          if (o.password || o.federated || o.identity || o.otp) return PROMISE_RESOLVE(null);
+          return PROMISE_REJECT(waError('NotSupportedError', 'Only PublicKey requests are supported.'));
         }
         pk = waDictionary(o.publicKey, 'publicKey');
         if (o.mediation !== undefined && String(o.mediation) === 'conditional')
-          return Promise.reject(waError('NotSupportedError', 'Conditional mediation is not supported.'));
+          return PROMISE_REJECT(waError('NotSupportedError', 'Conditional mediation is not supported.'));
         return waRun(false, pk, signal, extras);
       } catch (e) {
-        return Promise.reject(e);
+        return PROMISE_REJECT(e);
       }
     }
     create(options) {
       var o, pk, extras = {};
       try {
         o = waDictionary(options, 'options');
-        if (o.publicKey === undefined) return Promise.reject(waError('NotSupportedError', 'Only PublicKey requests are supported.'));
+        if (o.publicKey === undefined) return PROMISE_REJECT(waError('NotSupportedError', 'Only PublicKey requests are supported.'));
         pk = waDictionary(o.publicKey, 'publicKey');
         return waRun(true, pk, o.signal, extras);
       } catch (e) {
-        return Promise.reject(e);
+        return PROMISE_REJECT(e);
       }
     }
     store(credential) {
-      if (!(credential instanceof Credential)) return Promise.reject(new TypeError("Failed to execute 'store' on 'CredentialsContainer': parameter 1 is not of type 'Credential'."));
-      return Promise.reject(waError('NotSupportedError', 'Storing credentials is not supported.'));
+      if (!(credential instanceof Credential)) return PROMISE_REJECT(new TypeError("Failed to execute 'store' on 'CredentialsContainer': parameter 1 is not of type 'Credential'."));
+      return PROMISE_REJECT(waError('NotSupportedError', 'Storing credentials is not supported.'));
     }
-    preventSilentAccess() { return Promise.resolve(); }
+    preventSilentAccess() { return PROMISE_RESOLVE(); }
   }
   tag(CredentialsContainer, 'CredentialsContainer');
 
   // The interfaces and navigator.credentials exist while the program has authenticators and the page is in a secure context.
   function waExpose(name, value) {
-    Object.defineProperty(g, name, {
+    INTERFACES[INTERFACES.length] = value;
+    OBJECT_DEFINE_PROPERTY(g, name, { __proto__: null,
       get: function () { return waAvailable() ? value : undefined; },
-      set: function (v) { Object.defineProperty(g, name, { value: v, writable: true, configurable: true, enumerable: false }); },
+      set: function (v) { OBJECT_DEFINE_PROPERTY(g, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); },
       configurable: true, enumerable: false
     });
   }
@@ -462,10 +463,11 @@
   waExpose('AuthenticatorAttestationResponse', AuthenticatorAttestationResponse);
   waExpose('AuthenticatorAssertionResponse', AuthenticatorAssertionResponse);
   if (g.navigator) Object.defineProperty(g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator), 'credentials', {
-    get: function credentials() {
+    get: Object.getOwnPropertyDescriptor({ get credentials() {
+      NAVIGATOR_CHECK(this);
       if (!waAvailable()) return undefined;
       if (waContainer === null) waContainer = new CredentialsContainer(WA_KEY);
       return waContainer;
-    },
+    } }, 'credentials').get,
     enumerable: true, configurable: true
   });

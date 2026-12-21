@@ -83,9 +83,10 @@ extern const uint16_t js_import_meta_name[JS_IMPORT_META_NAME_LENGTH];
 /*
  * The name of the hidden binding of a sloppy function that holds the
  * object its direct eval code declares vars in (undefined until the first
- * is declared), and its length.
+ * is declared, "#eval.vars"), and its length: no identifier or private
+ * name can be it.
  */
-#define JS_EVAL_NAME_LENGTH	5U
+#define JS_EVAL_NAME_LENGTH	10U
 extern const uint16_t js_eval_name[JS_EVAL_NAME_LENGTH];
 
 /*
@@ -111,21 +112,26 @@ extern const uint16_t js_eval_name[JS_EVAL_NAME_LENGTH];
 
 /*
  * The name of the hidden binding that keeps a with statement's object, in
- * the with's own scope (a name no identifier can have), and its length.
+ * the with's own scope ("#with.object"), and its length: no identifier or
+ * private name can be it.
  */
-#define JS_WITH_NAME_LENGTH	5U
+#define JS_WITH_NAME_LENGTH	12U
 extern const uint16_t js_with_name[JS_WITH_NAME_LENGTH];
 
-/* The name of the hidden binding that keeps a method's home object for the arrow functions inside it, and its length. */
-#define JS_HOME_NAME_LENGTH	5U
+/*
+ * The name of the hidden binding that keeps a method's home object for
+ * the arrow functions inside it ("#home.object"), and its length: no
+ * identifier or private name can be it.
+ */
+#define JS_HOME_NAME_LENGTH	12U
 extern const uint16_t js_home_name[JS_HOME_NAME_LENGTH];
 
 /*
  * The name of the hidden binding that keeps a function's this for the
- * arrow functions inside it (a name no identifier can have), and its
- * length.
+ * arrow functions inside it ("#this.value"), and its length: no
+ * identifier or private name can be it.
  */
-#define JS_THIS_NAME_LENGTH	5U
+#define JS_THIS_NAME_LENGTH	11U
 extern const uint16_t js_this_name[JS_THIS_NAME_LENGTH];
 
 /* The kinds of scope. */
@@ -240,6 +246,11 @@ struct js_function_info {
 	struct js_global_lexical *global_lexicals;
 	struct js_node *rest;
 	struct js_node *class_node;
+	/* A class's constructor: the function that defines the instance fields (NULL without any). */
+	struct js_node *field_init;
+	/* The hidden binding of the class's scope that keeps that function ("#fields." and a number of its own: no identifier or private name can be it). */
+	const uint16_t *field_init_name;
+	size_t field_init_length;
 	int simple_parameters;
 	uint32_t length;
 	int program;
@@ -367,13 +378,19 @@ struct js_compiler {
 	/* The module being compiled, or NULL. */
 	struct js_module *module;
 	uint32_t module_env_count;
-	/* While the scope pass visits an instance field's initializer: the constructor whose code runs it. */
-	struct js_function_info *field_function;
+	/* The classes with instance fields so far (each one's hidden name has its own number). */
+	uint32_t field_init_count;
 	int scoped;
+	/* Compiling the browser's own code. */
+	int browser;
 	int has_with;
 	/* Compiling the code of an eval (direct when record is the record of its call's scopes). */
 	int eval_code;
 	const struct vm_string *eval_record;
+	/* The parsed source, and the string of it that the functions' code units share (made for the first one). */
+	const uint16_t *source;
+	size_t source_length;
+	struct vm_string *source_string;
 };
 
 /* Failing (compile.c). */
@@ -436,6 +453,7 @@ void js_init_binding(struct js_function_compiler *fc, const uint16_t *name, size
 void js_bind_pattern(struct js_function_compiler *fc, struct js_node *target, uint32_t value, int mode);
 void js_compile_class(struct js_function_compiler *fc, struct js_node *node, uint32_t target, const uint16_t *name, size_t length);
 void js_compile_fields(struct js_function_compiler *fc, struct js_node *class_node, int statics);
+void js_compile_field_init_call(struct js_function_compiler *fc, uint32_t object);
 void js_scope_enter(struct js_function_compiler *fc, struct js_scope *scope, struct js_scope **saved_scope, uint32_t *saved_env);
 void js_scope_leave(struct js_function_compiler *fc, struct js_scope *saved_scope, uint32_t saved_env);
 const uint16_t *js_private_name(struct js_compiler *compiler, struct js_node *node, size_t *length);

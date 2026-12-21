@@ -97,16 +97,18 @@ static int input_rendered(const struct layout_tree *tree, const struct dom_node 
 static struct dom_node *input_next(const struct dom_node *node, const struct dom_node *root);
 static int input_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
 static int input_is_button(const struct dom_node *node);
-static int input_link_in_document(struct page *page, const char *href);
+static int input_link_by_window(struct page *page, const struct dom_node *node, const char *href);
+static int input_link_downloads(struct page *page, const struct dom_node *node);
 static int input_compare_stops(const struct input_stop *left, const struct input_stop *right);
 static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
 static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
 static int input_activate_control(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 
 /*
- * Fires a mouse event of a type (mousedown, mouseup, click) at the element
- * under a point of the page; *canceled says whether a listener canceled
- * its default action.
+ * Fires a mouse event of a type (click, auxclick, contextmenu) at the
+ * element under a point of the page; *canceled says whether a listener
+ * canceled its default action.  The click of a double click is followed by
+ * dblclick at the same element, whose cancel changes nothing of the click.
  */
 int
 page_mouse_event(
@@ -117,6 +119,7 @@ page_mouse_event(
 {
 	struct bind_mouse mouse;
 	struct dom_node *target;
+	int ignored;
 	int error;
 
 	/* The element under the point, or the document's root element. */
@@ -135,7 +138,21 @@ page_mouse_event(
 	mouse.buttons = pointer->buttons;
 	mouse.modifiers = pointer->modifiers;
 	page_input_frame_point(page, target, pointer->x, pointer->y, &mouse);
+
+	/* A click carries the count of the clicks in a row; contextmenu carries none. */
+	if (strcmp(type, "contextmenu") != 0)
+		mouse.detail = pointer->clicks;
+
+	/* The element stays while the listeners of the click run, for the dblclick after it. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
+	if (error != 0)
+		return error;
 	error = bind_fire_mouse_event(page_input_window(page, target), target, type, &mouse, canceled);
+
+	/* The second click in a row is a double click (the third is not). */
+	if (error == 0 && mouse.detail == 2 && strcmp(type, "click") == 0)
+		error = bind_fire_mouse_event(page_input_window(page, target), target, "dblclick", &mouse, &ignored);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
 
@@ -1148,7 +1165,7 @@ page_activate_focused(
 	if (kind != DOM_CONTROL_NONE) {
 		error = input_activate_control(page, element, href, found);
 
-		/* The view navigates the page only: a submission in an iframe's document navigated that document's window (page_activate_control). */
+		/* The view navigates the page only: a form's submission is done by its own window's script side (page_activate_control). */
 		if (element->node.document != page->document)
 			*found = 0;
 		return error;
@@ -1175,9 +1192,9 @@ page_activate_focused(
 	if (canceled)
 		*found = 0;
 
-	/* A link in an iframe's document, one that names a browsing context to open in, or one to a fragment of the document, is followed by its document's window (as a click there is), not the view. */
+	/* A link in an iframe's document, one that names a browsing context to open in, or one the page's window follows, is followed by its document's window (as a click there is), not the view. */
 	if (*found && (element->node.document != page->document || bind_click_targeted(element) ||
-	    input_link_in_document(page, wb_buffer_string(href)))) {
+	    input_link_by_window(page, &element->node, wb_buffer_string(href)))) {
 		*found = 0;
 		error = bind_click_follow(window, element, 1);
 		if (error != 0)
@@ -1191,8 +1208,9 @@ page_activate_focused(
 /*
  * Carries out the activation of the form control a click landed on at a
  * point of the page (the click itself was fired and not canceled): a
- * checkbox or radio button changes, a submit button submits its form, with
- * the location to go to in href and *found set.
+ * checkbox or radio button changes, a submit button submits its form (the
+ * form's window does it through its script side, so *found stays 0 and
+ * href is not used).
  */
 int
 page_click_control(
@@ -1263,8 +1281,8 @@ page_click_follow(
 /*
  * Follows a link of the page's own document by the activation of the
  * page's window when the window navigates it: one that names a browsing
- * context to open in, or one to a fragment of the document itself (which
- * scrolls, and loads nothing).
+ * context to open in, or one the window follows (input_link_by_window),
+ * which fires its navigate event first.
  */
 int
 page_click_follow_targeted(
@@ -1286,7 +1304,7 @@ page_click_follow_targeted(
 	if (!bind_click_targeted((struct dom_element *)target)) {
 		wb_buffer_init(&href);
 		error = input_link_of(page, target, &href, &found);
-		inside = error == 0 && found && input_link_in_document(page, wb_buffer_string(&href));
+		inside = error == 0 && found && input_link_by_window(page, target, wb_buffer_string(&href));
 		wb_buffer_release(&href);
 		if (error != 0)
 			return error;
@@ -1585,7 +1603,10 @@ page_input_window(
 	return page->window;
 }
 
-/* For a target in an iframe's document: the point's place in that document. */
+/*
+ * For a target in an iframe's document: the point's place in that document, measured from where the page shows that
+ * document, so a point outside its iframe (the pointer leaving it, or captured by an element in it) is placed there too.
+ */
 void
 page_input_frame_point(
 	struct page *page,
@@ -1594,15 +1615,18 @@ page_input_frame_point(
 	int y,
 	struct bind_mouse *mouse)
 {
-	struct dom_node *hit;
+	struct layout_tree *tree;
+	layout_unit left;
+	layout_unit top;
 	int offset_x;
 	int offset_y;
 
-	if (target == NULL || target->document == page->document)
+	if (target == NULL || target->document == NULL || target->document == page->document)
 		return;
-	hit = page_hit_node(page, x, y, &offset_x, &offset_y);
-	if (hit == NULL)
+	if (!page_frame_tree(page, target->document, &tree, &left, &top))
 		return;
+	offset_x = (int)layout_to_px(left);
+	offset_y = (int)layout_to_px(top);
 	mouse->page_x = (double)(x - offset_x);
 	mouse->page_y = (double)(y - offset_y);
 	mouse->client_x = mouse->page_x - target->document->scroll_x;
@@ -1618,15 +1642,16 @@ page_input_element_at(
 	int deep)
 {
 	struct dom_node *node;
-	int offset_x;
-	int offset_y;
 
-	/* The deepest box under the point, which may be text (in an iframe's document when the point is in one). */
+	/* The deepest box under the point, which may be text (in an iframe's document when the point is in one); on an image map's img, the area. */
 	node = NULL;
-	if (page->laid_out && deep)
-		node = page_hit_node(page, x, y, &offset_x, &offset_y);
-	else if (page->laid_out)
-		node = layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
+	if (page->laid_out && deep) {
+		node = page_hit_target(page, x, y);
+	} else if (page->laid_out) {
+		node = page_hit_svg(&page->layout, layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT),
+		    (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
+		node = page_hit_image_map(&page->layout, node, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
+	}
 
 	/* Text's element is its parent in the flat tree. */
 	while (node != NULL && node->type != DOM_ELEMENT)
@@ -2368,7 +2393,7 @@ input_next_including(
 	return NULL;
 }
 
-/* Finds the link a node is in (the node itself or an ancestor: an HTML <a href>, or an SVG <a>) and writes its target. */
+/* Finds the link a node is in (the node itself or an ancestor: an HTML <a href> or <area href>, or an SVG <a>) and writes its target. */
 static int
 input_link_of(
 	struct page *page,
@@ -2386,8 +2411,8 @@ input_link_of(
 	/* The node, then its ancestors. */
 	*found = 0;
 	for (depth = 0; node != NULL && depth < INPUT_DEPTH; depth++) {
-		/* An HTML <a> with an href is the link. */
-		is_link = dom_element_is(node, DOM_NS_HTML, DOM_TAG_A);
+		/* An HTML <a> or <area> with an href is the link. */
+		is_link = dom_element_is(node, DOM_NS_HTML, DOM_TAG_A) || dom_element_is(node, DOM_NS_HTML, DOM_TAG_AREA);
 		if (is_link) {
 			present = input_has_attribute(page, (const struct dom_element *)node, "href", &attribute);
 			if (present)
@@ -2435,21 +2460,25 @@ input_link_of(
 }
 
 /*
- * Tells whether a link's absolute URL is a fragment of the page's own
- * document (the document's URL apart from the fragment, with one), which
- * the page's window navigates to without loading; a window whose scripts
- * were stopped navigates nothing, so the view loads it.
+ * Tells whether the page's window follows a link of its own document (at
+ * node, with its absolute URL), as a script's click does: its navigate
+ * event fires, then a fragment of the document is navigated to there
+ * without a load, and another document is asked of the program.  The view
+ * follows the link itself when the window's scripts were stopped (nothing
+ * would navigate), and for a download and a local file the page may not
+ * open (it says so in the console).  A javascript: URL runs in the window.
  */
 static int
-input_link_in_document(
+input_link_by_window(
 	struct page *page,
+	const struct dom_node *node,
 	const char *href)
 {
 	struct net_url current;
 	struct net_url target;
 	struct wb_buffer left;
 	struct wb_buffer right;
-	int same;
+	int followed;
 	int error;
 
 	/* Only a window whose scripts run navigates. */
@@ -2466,19 +2495,50 @@ input_link_in_document(
 		return 0;
 	}
 
-	/* A fragment, and the same URL without the fragments. */
-	same = 0;
+	/* The window downloads nothing; a javascript: URL runs there even for a download link. */
+	if (strcmp(target.scheme, "javascript") != 0 && input_link_downloads(page, node)) {
+		net_url_release(&current);
+		net_url_release(&target);
+		return 0;
+	}
+
+	/* A fragment of the document (the same URL without the fragments), a javascript: URL, or another document the page may open. */
 	wb_buffer_init(&left);
 	wb_buffer_init(&right);
-	if (target.fragment != NULL &&
-	    net_url_serialize(&current, 1, &left) == 0 &&
-	    net_url_serialize(&target, 1, &right) == 0)
-		same = strcmp(wb_buffer_string(&left), wb_buffer_string(&right)) == 0;
+	followed = 0;
+	if (net_url_serialize(&current, 1, &left) == 0 && net_url_serialize(&target, 1, &right) == 0) {
+		if (target.fragment != NULL && strcmp(wb_buffer_string(&left), wb_buffer_string(&right)) == 0)
+			followed = 1;
+		else
+			followed = strcmp(target.scheme, "javascript") == 0 || page_may_open(wb_buffer_string(&left), href);
+	}
 	wb_buffer_release(&left);
 	wb_buffer_release(&right);
 	net_url_release(&current);
 	net_url_release(&target);
-	return same;
+	return followed;
+}
+
+/* Tells whether the HTML link that is a node or its nearest ancestor downloads its target (it has a download attribute). */
+static int
+input_link_downloads(
+	struct page *page,
+	const struct dom_node *node)
+{
+	struct dom_attribute *attribute;
+	int depth;
+
+	/* The node, then its ancestors, to the first link. */
+	for (depth = 0; node != NULL && depth < INPUT_DEPTH; depth++) {
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_A) && input_has_attribute(page, (const struct dom_element *)node, "href", &attribute))
+			return input_has_attribute(page, (const struct dom_element *)node, "download", &attribute);
+		if (node->type == DOM_ELEMENT && input_svg_link(page, (const struct dom_element *)node, &attribute))
+			return 0;
+		node = dom_event_parent(node, node, 1);
+	}
+
+	/* No link. */
+	return 0;
 }
 
 /* Tells whether a node is a button (a <button>, or an input of a button's type). */

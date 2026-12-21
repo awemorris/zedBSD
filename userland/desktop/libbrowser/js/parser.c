@@ -32,6 +32,7 @@
 
 static struct js_node *parser_program(struct js_parser *parser);
 static int parser_run(const uint16_t *source, size_t length, unsigned how, struct js_program *program, struct js_syntax_error *error);
+static int parser_run_lazy(const uint16_t *units, size_t length, uint32_t origin, uint32_t line, uint32_t column, uint32_t state, struct js_program *program, struct js_syntax_error *error);
 
 /*
  * Parses a script (or a module, with JS_PARSE_MODULE) into a tree.
@@ -87,6 +88,11 @@ parser_run(
 	parser->arena = &program->arena;
 	parser->error = error;
 	program->scoped = (how & JS_PARSE_SCOPED) != 0U;
+	program->browser = (how & JS_PARSE_NO_SOURCE) != 0U;
+	if ((how & JS_PARSE_NO_SOURCE) == 0U) {
+		program->source = source;
+		program->source_length = length;
+	}
 	parser->module = 0;
 	if ((how & JS_PARSE_MODULE) != 0U)
 		parser->module = 1;
@@ -99,6 +105,8 @@ parser_run(
 		parser->context.in_async = 1;
 	if ((how & JS_PARSE_NEW_TARGET) != 0U)
 		parser->context.new_target = 1;
+	if ((how & JS_PARSE_NO_ARGUMENTS) != 0U)
+		parser->context.no_arguments = 1;
 
 	/* The lexer, before the jump point (its buffers are freed on both ways out). */
 	js_lexer_init(&parser->lexer, parser, source, length, parser->module);
@@ -121,6 +129,193 @@ parser_run(
 
 	/* Succeeded: the tree. */
 	return 0;
+}
+
+/*
+ * Parses the source text of one function again by itself: units are that
+ * text (the part of the whole source from origin on, length units), which
+ * starts on a line and in a column of the whole source, and state is what
+ * the function's node kept of where it was parsed (js_function_context).
+ * The program's root is the function's node, with the positions it had in
+ * the whole source.  Returns 0, EINVAL with *error (the text is not that
+ * function, or has a syntax error) or ENOMEM.
+ */
+int
+js_parse_lazy(
+	const uint16_t *units,
+	size_t length,
+	uint32_t origin,
+	uint32_t line,
+	uint32_t column,
+	uint32_t state,
+	struct js_program *program,
+	struct js_syntax_error *error)
+{
+	int64_t started;
+	int status;
+
+	/* Parses, and counts what it took. */
+	started = wb_stats_now_us();
+	status = parser_run_lazy(units, length, origin, line, column, state, program, error);
+	wb_stats_add(WB_STAT_JS_PARSE_US, wb_stats_now_us() - started);
+	wb_stats_add(WB_STAT_JS_PARSE_BYTES, (int64_t)length * 2);
+
+	/* Succeeded or not: the parse's own result. */
+	return status;
+}
+
+/* Parses a function's source text again (js_parse_lazy without the counting). */
+static int
+parser_run_lazy(
+	const uint16_t *units,
+	size_t length,
+	uint32_t origin,
+	uint32_t line,
+	uint32_t column,
+	uint32_t state,
+	struct js_program *program,
+	struct js_syntax_error *error)
+{
+	struct js_parser *parser;
+	struct js_node *root;
+	struct js_node *node;
+	uint32_t form;
+	int constructors;
+	int jumped;
+
+	/* An empty tree and no error yet. */
+	memset(program, 0, sizeof(*program));
+	memset(error, 0, sizeof(*error));
+	wb_arena_init(&program->arena, PARSER_ARENA_BLOCK);
+
+	/* The parser lives in the arena too. */
+	parser = wb_arena_zalloc(&program->arena, sizeof(*parser));
+	if (parser == NULL) {
+		wb_arena_release(&program->arena);
+		return ENOMEM;
+	}
+	parser->arena = &program->arena;
+	parser->error = error;
+
+	/* The context the function was parsed in, and the lexer at its first unit. */
+	js_context_restore(parser, state);
+	form = state & JS_LAZY_FORM_MASK;
+	parser->derived = (state & JS_LAZY_DERIVED) != 0U;
+	js_lexer_init_at(&parser->lexer, parser, units, length, parser->module, origin, line, column);
+
+	/* A syntax error comes back here. */
+	jumped = setjmp(parser->failure);
+	if (jumped) {
+		js_lexer_release(&parser->lexer);
+		wb_arena_release(&program->arena);
+		memset(&program->arena, 0, sizeof(program->arena));
+		return EINVAL;
+	}
+
+	/* The first token (where an expression may start), then the construct the function is in. */
+	js_lexer_next(&parser->lexer, 1);
+	root = NULL;
+	constructors = 0;
+	if (form == JS_LAZY_FORM_FUNCTION && (state & JS_LAZY_DECLARATION) != 0U) {
+		root = js_parse_statement_list_item(parser);
+	} else if (form == JS_LAZY_FORM_FUNCTION || form == JS_LAZY_FORM_ARROW) {
+		root = js_parse_assignment(parser);
+	} else if (form == JS_LAZY_FORM_METHOD) {
+		node = js_parse_property_definition(parser);
+		root = node->second;
+	} else if (form == JS_LAZY_FORM_CLASS_METHOD) {
+		node = js_parse_class_element(parser, &constructors, (state & JS_LAZY_STATIC) != 0U);
+		root = NULL;
+		if (node->kind == JS_NODE_METHOD)
+			root = node->second;
+	} else {
+		js_fail(parser, "not a function's source text");
+	}
+
+	/* It must be one function that is all of the text. */
+	if (root == NULL || (root->kind != JS_NODE_FUNCTION && root->kind != JS_NODE_FUNCTION_DECLARATION))
+		js_fail(parser, "not a function's source text");
+	if (root->offset != origin || root->end != origin + (uint32_t)length || parser->lexer.token.kind != JS_TOKEN_END)
+		js_fail(parser, "not a function's source text");
+	js_lexer_release(&parser->lexer);
+
+	/* Succeeded: the function. */
+	program->root = root;
+	return 0;
+}
+
+/*
+ * Packs the parser's context and whether it parses a module into the bits
+ * of JS_LAZY_*.
+ */
+uint32_t
+js_context_state(
+	const struct js_parser *parser)
+{
+	const struct js_context *context;
+	uint32_t state;
+
+	/* Each of the context's flags is a bit. */
+	context = &parser->context;
+	state = 0;
+	if (parser->module)
+		state |= JS_LAZY_MODULE;
+	if (context->in_function)
+		state |= JS_LAZY_IN_FUNCTION;
+	if (context->in_generator)
+		state |= JS_LAZY_IN_GENERATOR;
+	if (context->in_async)
+		state |= JS_LAZY_IN_ASYNC;
+	if (context->in_class_field)
+		state |= JS_LAZY_IN_CLASS_FIELD;
+	if (context->in_static_block)
+		state |= JS_LAZY_IN_STATIC_BLOCK;
+	if (context->no_arguments)
+		state |= JS_LAZY_NO_ARGUMENTS;
+	if (context->strict)
+		state |= JS_LAZY_STRICT;
+	if (context->super_call)
+		state |= JS_LAZY_SUPER_CALL;
+	if (context->super_property)
+		state |= JS_LAZY_SUPER_PROPERTY;
+	if (context->new_target)
+		state |= JS_LAZY_NEW_TARGET;
+	if (context->in_iteration)
+		state |= JS_LAZY_IN_ITERATION;
+	if (context->in_switch)
+		state |= JS_LAZY_IN_SWITCH;
+
+	/* The bits. */
+	return state;
+}
+
+/*
+ * Sets the parser's context (with no labels) and whether it parses a module
+ * from the bits of JS_LAZY_*.
+ */
+void
+js_context_restore(
+	struct js_parser *parser,
+	uint32_t state)
+{
+	struct js_context *context;
+
+	/* Each bit is one of the context's flags. */
+	context = &parser->context;
+	memset(context, 0, sizeof(*context));
+	parser->module = (state & JS_LAZY_MODULE) != 0U;
+	context->in_function = (state & JS_LAZY_IN_FUNCTION) != 0U;
+	context->in_generator = (state & JS_LAZY_IN_GENERATOR) != 0U;
+	context->in_async = (state & JS_LAZY_IN_ASYNC) != 0U;
+	context->in_class_field = (state & JS_LAZY_IN_CLASS_FIELD) != 0U;
+	context->in_static_block = (state & JS_LAZY_IN_STATIC_BLOCK) != 0U;
+	context->no_arguments = (state & JS_LAZY_NO_ARGUMENTS) != 0U;
+	context->strict = (state & JS_LAZY_STRICT) != 0U;
+	context->super_call = (state & JS_LAZY_SUPER_CALL) != 0U;
+	context->super_property = (state & JS_LAZY_SUPER_PROPERTY) != 0U;
+	context->new_target = (state & JS_LAZY_NEW_TARGET) != 0U;
+	context->in_iteration = (state & JS_LAZY_IN_ITERATION) != 0U;
+	context->in_switch = (state & JS_LAZY_IN_SWITCH) != 0U;
 }
 
 /*
@@ -250,16 +445,19 @@ js_next_regexp(
 	struct js_parser *parser)
 {
 	struct js_lexer *lexer;
+	uint32_t previous_end;
 	int newline_before;
 
-	/* A token read as something else first is read again from its start. */
+	/* A token read as something else first is read again from its start (the token before stays the same). */
 	lexer = &parser->lexer;
 	if (lexer->token.kind == JS_TOKEN_PUNCTUATOR &&
 	    (lexer->token.punctuator == JS_P_SLASH || lexer->token.punctuator == JS_P_SLASH_ASSIGN)) {
 		newline_before = lexer->token.newline_before;
-		lexer->position = lexer->token.start;
+		previous_end = lexer->previous_end;
+		lexer->position = lexer->token.start - lexer->origin;
 		js_lexer_next(lexer, 1);
 		lexer->token.newline_before = newline_before;
+		lexer->previous_end = previous_end;
 	}
 }
 
@@ -391,19 +589,17 @@ js_text_is(
 	size_t length,
 	const char *word)
 {
-	size_t word_length;
 	size_t index;
 
-	/* The lengths must agree. */
-	word_length = strlen(word);
-	if (word_length != length)
-		return 0;
-
-	/* Then every character. */
+	/* Every character, the word ending no sooner (most words differ at the first, and are passed over without being measured). */
 	for (index = 0; index < length; index++) {
-		if (text[index] != (uint16_t)(unsigned char)word[index])
+		if (word[index] == '\0' || text[index] != (uint16_t)(unsigned char)word[index])
 			return 0;
 	}
+
+	/* Nor later. */
+	if (word[length] != '\0')
+		return 0;
 
 	/* The same word. */
 	return 1;

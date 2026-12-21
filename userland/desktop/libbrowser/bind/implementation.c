@@ -36,7 +36,7 @@ static int implementation_settle(struct dom_node *root, int connected, int depth
 
 /* Implementation cells trace their associated graph until the last wrapper is dropped. */
 static const struct vm_cell_type implementation_type = {
-    "dom-implementation", implementation_trace, NULL};
+    "dom-implementation", implementation_trace, NULL, 0};
 
 /* The immutable operation table describes only the implemented creation foundation. */
 static const struct bind_operation implementation_operations[] = {

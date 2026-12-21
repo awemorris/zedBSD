@@ -28,6 +28,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -68,6 +69,7 @@ static void geometry_lines_overflow(const struct layout_box *box, layout_unit *l
 static int geometry_layout(struct page *page);
 static const struct layout_box *geometry_first_box(struct page *page, const struct dom_node *node);
 static int geometry_own_place(const struct layout_box *box);
+static void geometry_scale_rect(const struct layout_box *box, struct layout_rect *rect);
 static const struct layout_box *geometry_box_lookup(void *context, const struct dom_node *node);
 static int geometry_index(struct page *page);
 static size_t geometry_count_boxes(const struct layout_box *box, int depth);
@@ -797,8 +799,9 @@ page_node_rects(
 	if (found == 0)
 		return 0;
 
-	/* The rectangles in pixels. */
+	/* The rectangles in pixels, where they are painted. */
 	for (index = 0; index < found; index++) {
+		geometry_scale_rect(first, &lines[index]);
 		rects[index].x = layout_to_px(lines[index].x);
 		rects[index].y = layout_to_px(lines[index].y);
 		rects[index].width = layout_to_px(lines[index].width);
@@ -1066,6 +1069,56 @@ page_scroll(
 }
 
 /*
+ * Puts the SVG elements under a point inside an inline svg, from the one drawn there up to the svg's child, in front of
+ * the svg in the list a point's hit lists, and makes the one drawn there the click's target in place of the svg.
+ */
+static int
+geometry_svg_elements(
+	const struct layout_tree *tree,
+	layout_unit x,
+	layout_unit y,
+	struct wb_vector *elements,
+	struct dom_node **target)
+{
+	struct dom_node *first;
+	struct dom_node *hit;
+	struct dom_node *walk;
+	struct dom_node *none;
+	size_t count;
+	size_t extra;
+	size_t index;
+
+	if (elements->count == 0)
+		return 0;
+	first = *(struct dom_node **)wb_vector_at(elements, 0);
+	hit = page_hit_svg(tree, first, x, y);
+	if (hit == first)
+		return 0;
+
+	/* The chain from the element drawn there up to the svg, which is not in it. */
+	extra = 0;
+	for (walk = hit; walk != NULL && walk != first; walk = dom_flat_parent(walk))
+		extra++;
+	if (walk == NULL)
+		return 0;
+
+	/* Room in front, then the chain. */
+	count = elements->count;
+	none = NULL;
+	for (index = 0; index < extra; index++) {
+		if (wb_vector_push(elements, &none) != 0)
+			return ENOMEM;
+	}
+	for (index = count; index > 0; index--)
+		*(struct dom_node **)wb_vector_at(elements, index - 1 + extra) = *(struct dom_node **)wb_vector_at(elements, index - 1);
+	for (walk = hit, index = 0; index < extra; walk = dom_flat_parent(walk), index++)
+		*(struct dom_node **)wb_vector_at(elements, index) = walk;
+	if (*target == first)
+		*target = hit;
+	return 0;
+}
+
+/*
  * Lists the elements at a point in viewport coordinates, from the top (flat tree elements, not retargeted), and gives
  * the element a click there targets.
  * ENOENT when the point is outside the viewport or there is no current layout.
@@ -1079,6 +1132,7 @@ page_elements_at(
 	struct dom_node **target)
 {
 	struct page *page;
+	int status;
 
 	page = context;
 	if (!(x >= 0.0) || !(y >= 0.0) || x >= page->viewport_width || y >= page->viewport_height)
@@ -1087,7 +1141,12 @@ page_elements_at(
 		return ENOENT;
 	x += page->scroll_x;
 	y += page->scroll_y;
-	return layout_hit_elements(&page->layout, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT), elements, target);
+	status = layout_hit_elements(&page->layout, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT), elements, target);
+	if (status == 0)
+		status = geometry_svg_elements(&page->layout, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT), elements, target);
+	if (status == 0 && *target != NULL)
+		*target = page_hit_image_map(&page->layout, *target, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT));
+	return status;
 }
 
 /*
@@ -1135,6 +1194,10 @@ page_child_elements_at(
 		status = ENOENT;
 	if (status == 0)
 		status = layout_hit_elements(&tree, (layout_unit)((x + document->scroll_x) * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * LAYOUT_UNIT), elements, target);
+	if (status == 0)
+		status = geometry_svg_elements(&tree, (layout_unit)((x + document->scroll_x) * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * LAYOUT_UNIT), elements, target);
+	if (status == 0 && *target != NULL)
+		*target = page_hit_image_map(&tree, *target, (layout_unit)((x + document->scroll_x) * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * LAYOUT_UNIT));
 	layout_release(&tree);
 	vm_heap_remove_root(page->heap, &root);
 	return status;
@@ -1552,9 +1615,12 @@ geometry_tree_box(
 	struct bind_box *box)
 {
 	struct layout_rect rect;
+	const struct layout_box *up;
 	int own;
 	int found;
 	int block;
+	int fixed;
+	int held;
 
 	/* A block's own border box differs from the union of ordinary inline fragments. */
 	own = geometry_own_place(first);
@@ -1577,6 +1643,19 @@ geometry_tree_box(
 	box->y = layout_to_px(rect.y);
 	box->width = layout_to_px(rect.width);
 	box->height = layout_to_px(rect.height);
+
+	/* Where it is painted, under the scales around it. */
+	geometry_scale_rect(first, &rect);
+	box->drawn.x = layout_to_px(rect.x);
+	box->drawn.y = layout_to_px(rect.y);
+	box->drawn.width = layout_to_px(rect.width);
+	box->drawn.height = layout_to_px(rect.height);
+
+	/* How far the transforms of it and its ancestors moved it. */
+	for (up = first; up != NULL; up = up->parent) {
+		box->moved_x += layout_to_px(up->transform_dx);
+		box->moved_y += layout_to_px(up->transform_dy);
+	}
 
 	/* The first box: a block (or a replaced or atomic box) has a client area and borders, an inline box not. */
 	block = 0;
@@ -1617,6 +1696,25 @@ geometry_tree_box(
 		box->inset[1] = layout_to_px(first->used_inset[1]);
 		box->inset[2] = layout_to_px(first->used_inset[2]);
 		box->inset[3] = layout_to_px(first->used_inset[3]);
+
+		/* How the layout places it and what it places (layout_containing_box). */
+		box->contains_fixed = layout_contains_fixed(first);
+		box->contains_absolute = layout_contains_absolute(first) ||
+		    (first->kind == LAYOUT_INLINE && first->style->position != CSS_POSITION_STATIC);
+		if (first->out_of_flow)
+			box->out_of_flow = first->style->position == CSS_POSITION_FIXED ? CSS_POSITION_FIXED : CSS_POSITION_ABSOLUTE;
+		/* Fixed to the viewport: the outermost fixed box out of the flow around it has no box above it that contains it. */
+		fixed = 0;
+		held = 0;
+		for (up = first; up != NULL; up = up->parent) {
+			if (up->out_of_flow && up->style->position == CSS_POSITION_FIXED) {
+				fixed = 1;
+				held = 0;
+			} else if (fixed && layout_contains_fixed(up)) {
+				held = 1;
+			}
+		}
+		box->viewport_fixed = fixed && !held;
 	}
 
 	/* What a block scrolls over. */
@@ -2083,8 +2181,8 @@ geometry_layout(
 	int changed;
 	int error;
 
-	/* A gated layout being verified, or display lists being built: the tree that stands answers (a layout started now would free or move the boxes being read). */
-	if (page->gate_verifying || page->painting != 0)
+	/* A gated layout being verified, display lists being built, or a layout under way: the tree that stands answers (a layout started now would free or move the boxes being read). */
+	if (page->gate_verifying || page->painting != 0 || page->laying_out)
 		return page->laid_out;
 
 	/* A page laid out as it is now. */
@@ -2192,6 +2290,76 @@ geometry_own_place(
 
 	/* Succeeded: a replaced box that stands as a block. */
 	return 1;
+}
+
+/*
+ * Moves a rectangle of a box's layout (its border box or a part of its content) to where it is painted: its corners
+ * are mapped by the transform of the box and then of each ancestor, about each one's origin, as the painting maps them,
+ * and the rectangle is the bounds of where they land.
+ */
+static void
+geometry_scale_rect(
+	const struct layout_box *box,
+	struct layout_rect *rect)
+{
+	const struct layout_box *up;
+	struct layout_paint_map map;
+	float corner_x[4];
+	float corner_y[4];
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float dx;
+	float dy;
+	int index;
+	int mapped;
+
+	/* The corners. */
+	corner_x[0] = (float)rect->x;
+	corner_y[0] = (float)rect->y;
+	corner_x[1] = (float)(rect->x + rect->width);
+	corner_y[1] = (float)rect->y;
+	corner_x[2] = (float)rect->x;
+	corner_y[2] = (float)(rect->y + rect->height);
+	corner_x[3] = (float)(rect->x + rect->width);
+	corner_y[3] = (float)(rect->y + rect->height);
+
+	/* The box, then each ancestor that maps what is inside it. */
+	mapped = 0;
+	for (up = box; up != NULL; up = up->parent) {
+		if (!layout_paint_map(up, &map))
+			continue;
+		mapped = 1;
+		for (index = 0; index < 4; index++) {
+			dx = corner_x[index] - (float)map.origin_x;
+			dy = corner_y[index] - (float)map.origin_y;
+			corner_x[index] = (float)map.origin_x + map.a * dx + map.c * dy;
+			corner_y[index] = (float)map.origin_y + map.b * dx + map.d * dy;
+		}
+	}
+	if (!mapped)
+		return;
+
+	/* The bounds of the mapped corners. */
+	left = corner_x[0];
+	right = corner_x[0];
+	top = corner_y[0];
+	bottom = corner_y[0];
+	for (index = 1; index < 4; index++) {
+		if (corner_x[index] < left)
+			left = corner_x[index];
+		if (corner_x[index] > right)
+			right = corner_x[index];
+		if (corner_y[index] < top)
+			top = corner_y[index];
+		if (corner_y[index] > bottom)
+			bottom = corner_y[index];
+	}
+	rect->x = (layout_unit)lroundf(left);
+	rect->y = (layout_unit)lroundf(top);
+	rect->width = (layout_unit)lroundf(right) - rect->x;
+	rect->height = (layout_unit)lroundf(bottom) - rect->y;
 }
 
 /*

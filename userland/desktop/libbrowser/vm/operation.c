@@ -191,7 +191,7 @@ vm_to_bigint(
 	roots.source = value;
 	roots.primitive = VM_VALUE_UNDEFINED;
 	wb_buffer_init(&text);
-	status = vm_heap_add_tracer(realm->heap, operation_bigint_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, operation_bigint_trace, &roots);
 	if (status != 0)
 		return status;
 	status = vm_to_primitive(realm, value, VM_HINT_NUMBER, &roots.primitive);
@@ -263,7 +263,7 @@ vm_to_bigint(
 cleanup:
 	/* Neither the transient primitive nor its native parsing buffer escapes this frame's conversion lifetime. */
 	wb_buffer_release(&text);
-	vm_heap_remove_tracer(realm->heap, operation_bigint_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, operation_bigint_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -1375,17 +1375,17 @@ vm_error_stack_define(
 
 	/* The pair is held while the key is made and the property is published. */
 	accessor_root = &accessor->cell;
-	status = vm_heap_add_root(realm->heap, &accessor_root);
+	status = vm_heap_add_root_fast(realm->heap, &accessor_root);
 	if (status != 0)
 		return status;
 	key = vm_key_from_ascii(realm->heap, "stack");
 	if (key == VM_VALUE_EMPTY) {
-		vm_heap_remove_root(realm->heap, &accessor_root);
+		vm_heap_remove_root_fast(realm->heap, &accessor_root);
 		return ENOMEM;
 	}
 	status = vm_object_define(realm->heap, error_object, key, vm_value_cell(accessor),
 	    VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
-	vm_heap_remove_root(realm->heap, &accessor_root);
+	vm_heap_remove_root_fast(realm->heap, &accessor_root);
 
 	/* Reports the definition. */
 	return status;

@@ -38,7 +38,7 @@ static const struct layout_box *link_image_box(const struct layout_tree *tree, c
 /*
  * Finds the link under a point of the page (pixels from the top left of
  * the document) and writes its href as UTF-8; *found says whether there
- * was one.  The link is the nearest <a> among the ancestors of the node a
+ * was one.  The link is the nearest <a> or <area> among the ancestors of the node a
  * click there would target, not only of the text under the point.
  */
 int
@@ -50,6 +50,7 @@ page_link_at(
 	int *found)
 {
 	const struct dom_node *node;
+	struct dom_node *hit;
 	const struct dom_attribute *attribute;
 	struct wb_buffer absolute;
 	struct vm_string *name;
@@ -65,7 +66,9 @@ page_link_at(
 		return 0;
 
 	/* The node under the point, as a click's target is found. */
-	node = layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
+	hit = page_hit_svg(&page->layout, layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT),
+	    (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
+	node = page_hit_image_map(&page->layout, hit, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
 	if (node == NULL)
 		return 0;
 
@@ -74,12 +77,22 @@ page_link_at(
 	if (name == NULL)
 		return ENOMEM;
 
-	/* The nearest <a> with an href among its inclusive ancestors. */
+	/* The nearest <a> or <area> with an href among its inclusive ancestors. */
 	for (depth = 0; node != NULL && depth < LINK_DEPTH; depth++) {
-		/* An HTML <a> element with an href is the link. */
-		is_link = dom_element_is(node, DOM_NS_HTML, DOM_TAG_A);
+		/* An HTML <a> or <area> element with an href is the link. */
+		is_link = dom_element_is(node, DOM_NS_HTML, DOM_TAG_A) || dom_element_is(node, DOM_NS_HTML, DOM_TAG_AREA);
 		if (is_link) {
 			attribute = dom_element_find_attribute((const struct dom_element *)node, DOM_NS_NONE, name);
+			if (attribute != NULL)
+				break;
+		}
+
+		/* So is an SVG <a> with an href, or else an xlink:href. */
+		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG &&
+		    vm_string_equal_ascii(((const struct dom_element *)node)->local_name, "a")) {
+			attribute = dom_element_find_attribute((const struct dom_element *)node, DOM_NS_NONE, name);
+			if (attribute == NULL)
+				attribute = dom_element_find_attribute((const struct dom_element *)node, DOM_NS_XLINK, name);
 			if (attribute != NULL)
 				break;
 		}
@@ -225,6 +238,33 @@ page_may_open(
 
 	/* Succeeded: only a file: target is refused. */
 	return !file;
+}
+
+/*
+ * Tells whether a page's target resolves to a data: URL, which a page may not open as the top-level document (the
+ * program does, as a location the user typed); a target that does not resolve is not one.
+ */
+int
+page_data_target(
+	const char *base,
+	const char *href)
+{
+	struct net_url target;
+	int data;
+
+	/* The target, against the page's location when there is one. */
+	if (href == NULL)
+		return 0;
+	if (base != NULL) {
+		if (link_resolve(base, href, &target) != 0)
+			return 0;
+	} else if (net_url_parse(href, strlen(href), NULL, &target) != 0)
+		return 0;
+	data = link_named(target.scheme, "data");
+	net_url_release(&target);
+
+	/* Succeeded: whether the target is a data: URL. */
+	return data;
 }
 
 /* Tells whether a URL attribute's value names nothing: it is empty, or only HTML spaces (TAB, LF, FF, CR, SPACE). */

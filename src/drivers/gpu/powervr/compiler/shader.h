@@ -120,7 +120,14 @@ enum powervr_shader_descriptor_part {
 	 * words from row to row and from slice to slice), asked for by the
 	 * binding with DRV_GPU_SPIRV_IMAGE_INFO_BINDING set.
 	 */
-	POWERVR_SHADER_PART_IMAGE_SHAPE
+	POWERVR_SHADER_PART_IMAGE_SHAPE,
+
+	/*
+	 * The range of a storage buffer's descriptor in bytes (one word;
+	 * VK_WHOLE_SIZE is already the rest of the buffer when the
+	 * descriptor is written).
+	 */
+	POWERVR_SHADER_PART_BUFFER_RANGE
 };
 
 /*

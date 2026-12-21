@@ -18,6 +18,8 @@
 #include "base/os-error.h"
 #include "base/stats.h"
 #include "base/os-time.h"
+#include "base/os-file.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -27,7 +29,7 @@
 /* The longest console line kept for one call, in bytes (the rest is cut). */
 #define WINDOW_CONSOLE_MAX	(64U * 1024U)
 
-/* How a classic script reached the window: only a diagnostic name (a timer's string, a document stream), which gives its functions no source metadata. */
+/* How a classic script reached the window: only a diagnostic name, which gives its functions no source metadata. */
 #define WINDOW_SCRIPT_UNKNOWN	0
 
 /* A script of the document itself, whose errors are the page's to see. */
@@ -42,10 +44,18 @@ static int window_post_message(struct vm_realm *realm, vm_value this_value, cons
 static int window_inner_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_named_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int window_frame_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
+static int window_frame_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int window_index_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int window_index_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int window_prevent_extensions(struct vm_object *object, int *allowed);
 
-/* Window's live document id names are virtual, unenumerable own properties. */
+/*
+ * Window's frames by index and live document id names (unenumerable) are virtual own properties; as the WindowProxy
+ * does, the window refuses to define any array index, to delete the index of a frame it has and to prevent extensions.
+ */
 static const struct vm_native_operations window_named_native = {
-	window_named_get_own, NULL, NULL, NULL, NULL
+	window_named_get_own, window_frame_keys, window_index_define, window_index_delete, window_prevent_extensions
 };
 
 /*
@@ -79,7 +89,7 @@ static const struct bind_operation window_operations[] = {
 	{ "clearTimeout", 0, bind_clear_timer },
 	{ "clearInterval", 0, bind_clear_timer },
 	{ "requestAnimationFrame", 1, bind_request_animation_frame },
-	{ "cancelAnimationFrame", 1, bind_clear_timer },
+	{ "cancelAnimationFrame", 1, bind_cancel_animation_frame },
 	{ "queueMicrotask", 1, window_queue_microtask },
 	{ "postMessage", 1, window_post_message },
 	{ "getComputedStyle", 1, bind_get_computed_style },
@@ -182,6 +192,10 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_svg_rect_element_interface,
 	&bind_svg_animated_length_interface,
 	&bind_svg_length_interface,
+	&bind_svg_a_element_interface,
+	&bind_svg_use_element_interface,
+	&bind_svg_image_element_interface,
+	&bind_svg_style_element_interface,
 	&bind_html_media_element_interface,
 	&bind_html_video_element_interface,
 	&bind_html_audio_element_interface,
@@ -256,16 +270,16 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_html_all_collection_interface
 };
 
-static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind);
+static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind, int trusted);
 static int window_checkpoint_run(struct bind_window *window);
-static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, vm_value *completion);
+static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, int trusted, vm_value *completion);
 static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
+static int window_document_base(struct bind_window *window, struct vm_string **base);
 static int window_script_muted(struct bind_window *window, const char *url);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
 static int window_define_tag(struct vm_realm *realm, struct vm_object *object, const char *name);
 static int window_make_interface(struct bind_window *window, int index, struct vm_function **constructors);
-static int window_enumerate_dom_member(struct vm_realm *realm, struct vm_object *prototype, const char *name);
 static int window_define_globals(struct bind_window *window);
 static int window_make_console(struct bind_window *window);
 static int window_console_write(struct vm_realm *realm, int level, const vm_value *args, unsigned count, vm_value *result);
@@ -339,17 +353,33 @@ bind_window_create(
 		else
 			made->sandbox = BIND_SANDBOX_ALL;
 	}
+	/* Until its document's origin is told (bind_window_set_origin), it has one of its own that no one shares; a sandbox without allow-same-origin says so at once. */
+	bind_origin_opaque(&made->origin);
 	made->opaque = (made->sandbox & BIND_SANDBOX_ORIGIN) != 0;
+
+	/* An origin the host decided is the window's before its script can run. */
+	if (host->origin != NULL)
+		bind_window_set_origin(made, host->origin);
+	made->host.origin = NULL;
+
+	/* A string made into code is checked against the document's Content-Security-Policies. */
+	realm->compile_strings = bind_csp_compile_strings;
 	made->next_timer_id = 1;
+	made->next_own_timer_id = 1;
+	made->next_animation_id = 1;
+	made->next_own_animation_id = 1;
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
+	wb_vector_init(&made->port_carried, sizeof(uint64_t));
 	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
 	wb_vector_init(&made->layout_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->layout_serving, sizeof(struct vm_cell *));
 	wb_vector_init(&made->scroll_pending, sizeof(struct bind_scroll_pending));
 	wb_vector_init(&made->mutation_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->mutation_notifying, sizeof(struct vm_cell *));
+	wb_vector_init(&made->slot_signals, sizeof(struct vm_cell *));
+	wb_vector_init(&made->slot_firing, sizeof(struct vm_cell *));
 
 	/* Lets the heap see the cells the window holds. */
 	error = vm_heap_add_tracer(realm->heap, window_trace, made);
@@ -363,6 +393,13 @@ bind_window_create(
 
 	/* The interfaces and the window's own properties. */
 	error = bind_window_install(made);
+	if (error != 0) {
+		bind_window_destroy(made);
+		return error;
+	}
+
+	/* The notification a slot's change queues is made now, as no VM cell may be made when a slot changes. */
+	error = bind_mutation_prepare(made);
 	if (error != 0) {
 		bind_window_destroy(made);
 		return error;
@@ -395,9 +432,15 @@ bind_window_sandbox_add(
 	struct bind_window *window,
 	unsigned flags)
 {
+	struct bind_origin origin;
+
 	window->sandbox |= flags & BIND_SANDBOX_ALL;
-	if ((window->sandbox & BIND_SANDBOX_ORIGIN) != 0)
-		window->opaque = 1;
+
+	/* A document without allow-same-origin has an origin of its own, apart from the one its URL names. */
+	if ((window->sandbox & BIND_SANDBOX_ORIGIN) != 0 && (flags & BIND_SANDBOX_ORIGIN) != 0) {
+		bind_origin_opaque(&origin);
+		bind_window_set_origin(window, &origin);
+	}
 }
 
 /*
@@ -518,6 +561,40 @@ bind_window_set_load_ended(
 }
 
 /*
+ * Stops the loading of the window's document (window.stop): aborts its
+ * parser, if one is active, and makes the document complete without the
+ * events that follow a parse. Returns the readiness event's status.
+ */
+int
+bind_window_stop_loading(
+	struct bind_window *window)
+{
+	int aborted;
+
+	/* A window that is gone, or whose parse was aborted before, has nothing to stop. */
+	aborted = 0;
+	if (window->detached || window->parser_aborted)
+		return 0;
+
+	/* A frame's own parse and a script-created one belong to the window; the page's own parse to the host. */
+	if (window->document_parser != NULL) {
+		if (html_parser_active(window->document_parser)) {
+			html_parser_abort(window->document_parser);
+			aborted = 1;
+		}
+	} else if (window->host.stop_parser != NULL) {
+		aborted = window->host.stop_parser(window->host.context, window);
+	}
+	if (!aborted)
+		return 0;
+
+	/* The flag is set before the event, so a listener's write does nothing. */
+	window->parser_aborted = 1;
+	bind_window_set_load_ended(window);
+	return bind_window_update_ready_state(window, "complete");
+}
+
+/*
  * Records that the window's document is being left for another one in its
  * frame, whose pagehide event is to be fired.
  */
@@ -540,6 +617,7 @@ bind_window_set_hidden(
 	int hidden)
 {
 	int canceled;
+	int status;
 
 	/* The flag is 0 or 1. */
 	hidden = hidden != 0;
@@ -548,9 +626,19 @@ bind_window_set_hidden(
 	if (window->hidden == hidden)
 		return 0;
 
-	/* The state changes, and the document hears it (bubbling, not cancelable). */
+	/*
+	 * The state changes, and the document hears it (bubbling, not
+	 * cancelable).  A document is hidden only as it is unloaded, after its
+	 * pagehide, so it opens no new stream (document.open, or a write that
+	 * would open one) while it hears that.
+	 */
 	window->hidden = hidden;
-	return bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
+	if (hidden)
+		window->unload_depth++;
+	status = bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
+	if (hidden)
+		window->unload_depth--;
+	return status;
 }
 
 /*
@@ -703,15 +791,54 @@ bind_window_update_ready_state(
 }
 
 /*
- * Names the script element that is running (document.currentScript), or
- * none (NULL) when no classic script runs.
+ * Makes a classic script element the running one (document.currentScript)
+ * until bind_window_leave_script, keeping the one it replaces. A module
+ * (script NULL), and a script whose root is a shadow root or the contents of
+ * a template the parser is making a declarative shadow root, leave it null.
+ * Fails only when memory runs out.
  */
-void
-bind_window_set_current_script(
+int
+bind_window_enter_script(
 	struct bind_window *window,
-	struct dom_node *script)
+	struct dom_element *script,
+	struct bind_script_scope *scope)
 {
-	window->current_script = script;
+	struct dom_node *root;
+	int error;
+
+	/* The replaced one comes back afterwards, and the running one is kept alive while it runs. */
+	scope->saved = window->current_script != NULL ? &window->current_script->cell : NULL;
+	scope->running = script != NULL ? &script->node.cell : NULL;
+	error = vm_heap_add_root(window->realm->heap, &scope->saved);
+	if (error != 0)
+		return error;
+	error = vm_heap_add_root(window->realm->heap, &scope->running);
+	if (error != 0) {
+		vm_heap_remove_root(window->realm->heap, &scope->saved);
+		return error;
+	}
+
+	/* A script in a shadow tree is not named. */
+	window->current_script = NULL;
+	if (script != NULL) {
+		root = dom_tree_root(&script->node);
+		if (dom_fragment_host(root) == NULL)
+			window->current_script = &script->node;
+	}
+
+	/* Succeeded: the script is the running one. */
+	return 0;
+}
+
+/* Puts back the running script that bind_window_enter_script replaced. */
+void
+bind_window_leave_script(
+	struct bind_window *window,
+	struct bind_script_scope *scope)
+{
+	window->current_script = (struct dom_node *)scope->saved;
+	vm_heap_remove_root(window->realm->heap, &scope->running);
+	vm_heap_remove_root(window->realm->heap, &scope->saved);
 }
 
 /*
@@ -732,8 +859,8 @@ bind_run_script(
 {
 	int status;
 
-	/* Unverified script origins retain no disclosure authority merely from a diagnostic name. */
-	status = bind_run_script_source(window, source, length, name, 0);
+	/* A timer's string is a classic script of the document: its URL names it and its errors are not muted. */
+	status = bind_run_script_source(window, source, length, name, 1, 0);
 	if (status != 0)
 		return status;
 
@@ -745,6 +872,7 @@ bind_run_script(
  * Runs a classic script with explicit native knowledge that its source is inline.
  *
  * Only actual inline loader paths set known_inline; diagnostic names never establish origin.
+ * trusted says a policy's nonce or 'strict-dynamic' let the script in: what it imports is let in too.
  *
  * The name must stay valid for the whole call, even when the script changes the document's URL;
  * a caller that takes it from mutable page state passes its own copy.
@@ -755,7 +883,8 @@ bind_run_script_source(
 	const uint16_t *source,
 	size_t length,
 	const char *name,
-	int known_inline)
+	int known_inline,
+	int trusted)
 {
 	void *unit;
 	int kind;
@@ -772,7 +901,7 @@ bind_run_script_source(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, name, kind);
+	status = window_script_run(window, source, length, name, kind, trusted);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -794,8 +923,28 @@ bind_inline_source(
 	struct bind_window *window,
 	vm_value *source)
 {
+	int status;
+
+	/* No flags: an ordinary script of the document. */
+	status = bind_inline_source_flagged(window, 0U, NULL, source);
+	return status;
+}
+
+/*
+ * Makes the metadata bind_inline_source does, with the given VM_SOURCE_* flags (a module the policies let in, for one) and the
+ * base URL its import() calls resolve against (NULL: the document's base at the time of the call).
+ */
+int
+bind_inline_source_flagged(
+	struct bind_window *window,
+	uint32_t flags,
+	const char *base_text,
+	vm_value *source)
+{
 	struct vm_script_source *made;
 	struct vm_string *url;
+	struct vm_string *base;
+	struct vm_cell *root;
 	struct wb_buffer text;
 	int status;
 
@@ -812,8 +961,21 @@ bind_inline_source(
 	if (url == NULL)
 		return ENOMEM;
 
+	/* The base URL, when one is given (the URL is kept alive meanwhile). */
+	base = NULL;
+	if (base_text != NULL) {
+		root = &url->cell;
+		status = vm_heap_add_root(window->realm->heap, &root);
+		if (status != 0)
+			return status;
+		base = vm_string_from_utf8(window->realm->heap, base_text, strlen(base_text));
+		vm_heap_remove_root(window->realm->heap, &root);
+		if (base == NULL)
+			return ENOMEM;
+	}
+
 	/* The metadata. */
-	made = vm_script_source_create(window->realm->heap, url, NULL, 0);
+	made = vm_script_source_create(window->realm->heap, url, base, flags);
 	if (made == NULL)
 		return ENOMEM;
 
@@ -828,14 +990,15 @@ bind_inline_source(
  *
  * The URL says where the script's errors are from, and whether they are
  * muted for the page (those of a script of another origin are).  It must
- * stay valid for the whole call.
+ * stay valid for the whole call.  trusted is as for bind_run_script_source.
  */
 int
 bind_run_script_external(
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
-	const char *url)
+	const char *url,
+	int trusted)
 {
 	void *unit;
 	int status;
@@ -846,7 +1009,7 @@ bind_run_script_external(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, url, WINDOW_SCRIPT_EXTERNAL);
+	status = window_script_run(window, source, length, url, WINDOW_SCRIPT_EXTERNAL, trusted);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -864,7 +1027,8 @@ window_script_run(
 	const uint16_t *source,
 	size_t length,
 	const char *name,
-	int kind)
+	int kind,
+	int trusted)
 {
 	vm_value completion;
 	int64_t started;
@@ -872,7 +1036,7 @@ window_script_run(
 
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
-	status = window_run_source(window, source, length, kind, name, &completion);
+	status = window_run_source(window, source, length, kind, name, trusted, &completion);
 	if (!window->detached && window->host.script_time != NULL)
 		window->host.script_time(window->host.context, name, kind == WINDOW_SCRIPT_INLINE, wb_stats_now_us() - started);
 
@@ -1557,6 +1721,50 @@ cleanup:
 }
 
 /*
+ * Makes the string of the base URL of the window's document as it is now (the first <base href> against the document's URL),
+ * about:blank when it has none.  Returns 0 or ENOMEM.
+ */
+static int
+window_document_base(
+	struct bind_window *window,
+	struct vm_string **base)
+{
+	struct net_url url;
+	struct wb_buffer text;
+	int status;
+
+	/* The base, as the document's URL reflection finds it. */
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	status = bind_reflection_base(window->document, &url);
+	if (status == 0) {
+		status = net_url_serialize(&url, 0, &text);
+		net_url_release(&url);
+	}
+	if (status != 0) {
+		if (status == ENOMEM) {
+			wb_buffer_release(&text);
+			return status;
+		}
+		wb_buffer_clear(&text);
+		status = wb_buffer_append_string(&text, "about:blank");
+		if (status != 0) {
+			wb_buffer_release(&text);
+			return status;
+		}
+	}
+
+	/* The string. */
+	*base = vm_string_from_utf8(window->realm->heap, wb_buffer_string(&text), text.length);
+	wb_buffer_release(&text);
+	if (*base == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the base URL. */
+	return 0;
+}
+
+/*
  * Compiles real classic source and attaches embedding metadata before the first execution or publication.
  *
  * An inline script's metadata names the Document's URL; an external one's names url, and is muted
@@ -1570,6 +1778,7 @@ window_run_source(
 	size_t length,
 	int kind,
 	const char *url,
+	int trusted,
 	vm_value *completion)
 {
 	struct js_syntax_error syntax;
@@ -1626,6 +1835,9 @@ window_run_source(
 			flags = VM_SOURCE_MUTED;
 		}
 
+		if (trusted)
+			flags |= VM_SOURCE_CSP_TRUSTED;
+
 		/* The newborn metadata remains rooted while it is attached; its URL is copied into managed storage first. */
 		filename = vm_string_from_utf8(realm->heap, text, strlen(text));
 		if (filename == NULL) {
@@ -1634,8 +1846,14 @@ window_run_source(
 		}
 		roots[2] = &filename->cell;
 		base = NULL;
-		if (kind == WINDOW_SCRIPT_EXTERNAL)
+		if (kind == WINDOW_SCRIPT_EXTERNAL) {
 			base = filename;
+		} else {
+			/* The document's base now: a relative import() in the script resolves against it whatever <base> does later. */
+			status = window_document_base(window, &base);
+			if (status != 0)
+				goto cleanup;
+		}
 		origin = vm_script_source_create(realm->heap, filename, base, flags);
 		if (origin == NULL) {
 			status = ENOMEM;
@@ -1715,7 +1933,7 @@ window_throw_syntax(
 
 /*
  * Tells whether the errors of a script fetched from a URL are muted for the page: they are unless the
- * URL is of the Document's origin (both web URLs of one origin, or both local files), or is
+ * URL is of the document's origin (a web URL of its tuple, or a local file of the file profile), or is
  * a data: or blob: URL the page made itself.  A URL that does not parse is muted.
  */
 static int
@@ -1723,62 +1941,8 @@ window_script_muted(
 	struct bind_window *window,
 	const char *url)
 {
-	struct wb_buffer document_text;
-	struct wb_buffer script_origin;
-	struct wb_buffer document_origin;
-	struct net_url script;
-	struct net_url document;
-	int web;
-	int muted;
-	int status;
-
-	/* A script the page made itself is its own. */
-	if (strncmp(url, "data:", 5U) == 0 || strncmp(url, "blob:", 5U) == 0)
-		return 0;
-
-	/* Both URLs, parsed. */
-	muted = 1;
-	wb_buffer_init(&document_text);
-	wb_buffer_init(&script_origin);
-	wb_buffer_init(&document_origin);
-	memset(&script, 0, sizeof(script));
-	memset(&document, 0, sizeof(document));
-	status = bind_document_url(window->document, 0, &document_text);
-	if (status == 0)
-		status = net_url_parse(url, strlen(url), NULL, &script);
-	if (status == 0)
-		status = net_url_parse(wb_buffer_string(&document_text), document_text.length, NULL, &document);
-	if (status != 0)
-		goto cleanup;
-
-	/* Two local files are of one origin. */
-	if (strcmp(script.scheme, "file") == 0 && strcmp(document.scheme, "file") == 0) {
-		muted = 0;
-		goto cleanup;
-	}
-
-	/* Two web URLs are when their origins are the same. */
-	web = net_http_is_web(script.scheme) && net_http_is_web(document.scheme);
-	if (!web)
-		goto cleanup;
-	status = net_url_component(&script, NET_URL_ORIGIN, &script_origin);
-	if (status == 0)
-		status = net_url_component(&document, NET_URL_ORIGIN, &document_origin);
-	if (status != 0)
-		goto cleanup;
-	if (script_origin.length == document_origin.length && memcmp(script_origin.data, document_origin.data, script_origin.length) == 0)
-		muted = 0;
-
-cleanup:
-	/* The parsed copies are released on every path. */
-	net_url_release(&script);
-	net_url_release(&document);
-	wb_buffer_release(&script_origin);
-	wb_buffer_release(&document_origin);
-	wb_buffer_release(&document_text);
-
-	/* Succeeded: whether the errors are muted. */
-	return muted;
+	/* Its own: what the document's origin owns (a data: or blob: URL too); a URL that does not parse is muted. */
+	return !bind_origin_owns_url(&window->origin, url);
 }
 
 /*
@@ -1807,6 +1971,26 @@ bind_window_of(
 {
 	/* The realm keeps it as its host's data. */
 	return realm->host;
+}
+
+/*
+ * The window whose script asked for what a native of the realm does (HTML's incumbent): the window of the innermost
+ * page's script that runs, else of the script that queued the callback that runs, else of the realm that called the
+ * native, and the realm's own window when that is no other window's.  A built-in or the browser's own code between the
+ * script and the native does not change it.
+ */
+struct bind_window *
+bind_window_incumbent(
+	struct vm_realm *realm)
+{
+	struct vm_realm *incumbent;
+
+	incumbent = vm_incumbent_realm(realm->heap);
+	if (incumbent == NULL)
+		incumbent = realm->caller;
+	if (incumbent != NULL && incumbent != realm && incumbent->host != NULL)
+		return bind_window_of(incumbent);
+	return bind_window_of(realm);
 }
 
 /*
@@ -1850,6 +2034,11 @@ bind_window_install(
 			return error;
 	}
 
+	/* The isTrusted accessor each event has of its own. */
+	error = bind_event_install(window);
+	if (error != 0)
+		return error;
+
 	/* The global object is a Window, whose prototype chain passes through the WindowProperties object. */
 	properties = vm_object_create(window->realm->heap, window->prototypes[BIND_EVENT_TARGET]);
 	if (properties == NULL)
@@ -1868,12 +2057,17 @@ bind_window_install(
 	/* The global object can find its owning realm during live named lookup. */
 	window->realm->global->internal = vm_value_cell(window->realm);
 	window->realm->global->native_operations = &window_named_native;
+	/* A string name finds a stored property of the window before it asks the document. */
+	window->realm->global->flags |= VM_OBJECT_STRINGS_ORDINARY_FIRST;
 
 	/* Succeeded: the window is installed. */
 	return 0;
 }
 
-/* Exposes a unique connected HTML id without hiding an ordinary Window property. */
+/*
+ * Exposes the index-th frame of the document as a getter that keeps the index (making the frame's window can run the
+ * prelude, which this may not), and a unique connected HTML id without hiding an ordinary Window property.
+ */
 static int
 window_named_get_own(
 	struct vm_object *object,
@@ -1887,9 +2081,31 @@ window_named_get_own(
 	struct dom_element *named;
 	struct vm_string *name;
 	struct vm_string *id;
+	struct vm_function *getter;
+	struct vm_accessor *accessor;
 	int found;
 	int status;
 
+	if (vm_value_is_int32(key) && vm_value_as_int32(key) >= 0 && vm_value_is_cell(object->internal)) {
+		realm = (struct vm_realm *)vm_value_as_cell(object->internal);
+		window = bind_window_of(realm);
+		if (window == NULL || (unsigned)vm_value_as_int32(key) >= bind_window_frame_count(window))
+			return 0;
+
+		/* The stack the collector scans keeps the new cells until the caller's property does. */
+		status = js_builtin_function(realm, "", 0, window_frame_get, NULL, &getter);
+		if (status != 0)
+			return -status;
+		getter->data = key;
+		accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), VM_VALUE_UNDEFINED);
+		if (accessor == NULL)
+			return -ENOMEM;
+		property->temporary = vm_value_cell(accessor);
+		property->holder = object;
+		property->value = &property->temporary;
+		property->attributes = VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
+		return 1;
+	}
 	if (!vm_value_is_string(key) || !vm_value_is_cell(object->internal))
 		return 0;
 	name = (struct vm_string *)vm_value_as_cell(key);
@@ -1941,6 +2157,106 @@ window_named_get_own(
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE;
 	return 1;
+}
+
+/* Lists the indices of the document's frames first among the window's own keys. */
+static int
+window_frame_keys(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct wb_vector *keys)
+{
+	struct bind_window *window;
+	unsigned count;
+	unsigned index;
+	vm_value key;
+	int error;
+
+	UNUSED_PARAMETER(heap);
+	if (!vm_value_is_cell(object->internal))
+		return 0;
+	window = bind_window_of((struct vm_realm *)vm_value_as_cell(object->internal));
+	count = window != NULL ? bind_window_frame_count(window) : 0U;
+	for (index = 0; index < count; index++) {
+		key = vm_value_int32((int32_t)index);
+		error = wb_vector_push(keys, &key);
+		if (error != 0)
+			return error;
+	}
+	return 0;
+}
+
+/* The getter of window[n]: the n-th frame of the realm's window as that window sees it (undefined: none now). */
+static int
+window_frame_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return 0;
+	return bind_window_frame_at(realm, window, window, (unsigned)vm_value_as_int32(js_builtin_callee(realm)->data), result);
+}
+
+/* Refuses the definition of every array index, a frame's or not; other keys are defined as usual. */
+static int
+window_index_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	uint32_t index;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(object);
+	UNUSED_PARAMETER(descriptor);
+	*done = 0;
+	*handled = bind_legacy_index_key(key, &index);
+	return 0;
+}
+
+/* Refuses to delete the index of a frame the window has now; any other array index has nothing to delete. */
+static int
+window_index_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	struct bind_window *window;
+	uint32_t index;
+
+	UNUSED_PARAMETER(heap);
+	*handled = bind_legacy_index_key(key, &index);
+	if (!*handled)
+		return 0;
+	window = vm_value_is_cell(object->internal) ? bind_window_of((struct vm_realm *)vm_value_as_cell(object->internal)) : NULL;
+	*deleted = window == NULL || index >= bind_window_frame_count(window);
+	return 0;
+}
+
+/* Refuses to make the window non-extensible, as the WindowProxy does (Object.freeze and seal then throw). */
+static int
+window_prevent_extensions(
+	struct vm_object *object,
+	int *allowed)
+{
+	UNUSED_PARAMETER(object);
+	*allowed = 0;
+	return 0;
 }
 
 /*
@@ -2132,38 +2448,32 @@ bind_get_option(
 	return 0;
 }
 
-/* Refines a just-published native IDL member's enumerable flag without changing its native value or other flags. */
-static int
-window_enumerate_dom_member(
+/*
+ * Defines a WebIDL operation (of an interface, a namespace or the global
+ * object): a native method, enumerable, writable and configurable.
+ */
+int
+bind_define_operation(
 	struct vm_realm *realm,
-	struct vm_object *prototype,
-	const char *name)
+	struct vm_object *object,
+	const char *name,
+	unsigned length,
+	vm_native method)
 {
-	struct vm_property property;
-	vm_value key;
-	int found;
-	int status;
+	struct vm_function *function;
+	int error;
 
-	/* The existing native member owns its actual key and accessor or method value. */
-	key = vm_key_from_ascii(realm->heap, name);
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+	/* The function. */
+	error = js_builtin_function(realm, name, length, method, NULL, &function);
+	if (error != 0)
+		return error;
 
-	/* A failed lookup cannot publish a partially refined native interface. */
-	found = vm_object_get_own(prototype, key, &property);
-	if (found < 0)
-		return -found;
+	/* The property. */
+	error = js_builtin_value(realm, object, name, vm_value_cell(function), JS_BUILTIN_METHOD | VM_PROPERTY_ENUMERABLE);
+	if (error != 0)
+		return error;
 
-	/* A missing generated member indicates incomplete native interface publication. */
-	if (found == 0)
-		return EINVAL;
-
-	/* Preserve genuine function/accessor identities and every descriptor flag except enumerability. */
-	status = vm_object_define(realm->heap, prototype, key, *property.value, property.attributes | VM_PROPERTY_ENUMERABLE);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the scoped Range member has its required native enumerable descriptor. */
+	/* Succeeded: the operation is defined. */
 	return 0;
 }
 
@@ -2237,21 +2547,12 @@ window_make_interface(
 		return ENOMEM;
 	window->prototypes[index] = prototype;
 
-	/* The attributes, accessors on the prototype. */
+	/* The attributes, accessors on the prototype, enumerable and configurable as WebIDL's are. */
 	for (attribute = table->attributes; attribute != NULL && attribute->name != NULL; attribute++) {
-		error = js_builtin_accessor(realm, prototype, attribute->name, attribute->getter, attribute->setter);
+		error = js_builtin_accessor_flags(realm, prototype, attribute->name, attribute->getter, attribute->setter,
+		    VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 		if (error != 0)
 			return error;
-
-		/* Scoped native IDL attributes enumerate on their relevant prototype. */
-		if (index == BIND_ABSTRACT_RANGE ||
-		    index == BIND_RANGE ||
-		    index == BIND_ERROR_EVENT ||
-		    index == BIND_HTML_SCRIPT_ELEMENT) {
-			error = window_enumerate_dom_member(realm, prototype, attribute->name);
-			if (error != 0)
-				return error;
-		}
 	}
 
 	/* Every interface prototype supplies its WebIDL class label. */
@@ -2259,18 +2560,11 @@ window_make_interface(
 	if (error != 0)
 		return error;
 
-	/* The operations, methods on the prototype. */
+	/* The operations, methods on the prototype, enumerable, writable and configurable as WebIDL's are. */
 	for (operation = table->operations; operation != NULL && operation->name != NULL; operation++) {
-		error = js_builtin_method(realm, prototype, operation->name, operation->length, operation->method);
+		error = bind_define_operation(realm, prototype, operation->name, operation->length, operation->method);
 		if (error != 0)
 			return error;
-
-		/* Range and the concrete Text split use the enumerable writable configurable WebIDL descriptor. */
-		if (index == BIND_RANGE || index == BIND_TEXT) {
-			error = window_enumerate_dom_member(realm, prototype, operation->name);
-			if (error != 0)
-				return error;
-		}
 	}
 
 	/* HTML elements, the document and the window have the event handler attributes (the body and frameset elements the window's). */
@@ -2280,7 +2574,8 @@ window_make_interface(
 	    index == BIND_DOCUMENT ||
 	    index == BIND_WINDOW ||
 	    index == BIND_HTML_BODY_ELEMENT ||
-	    index == BIND_HTML_FRAME_SET_ELEMENT) {
+	    index == BIND_HTML_FRAME_SET_ELEMENT ||
+	    index == BIND_SHADOW_ROOT) {
 		error = bind_define_handlers(window, prototype, index);
 		if (error != 0)
 			return error;
@@ -2385,15 +2680,15 @@ window_make_console(
 	window->console = console;
 
 	/* Its methods, one per level. */
-	error = js_builtin_method(realm, console, "log", 0, window_console_log);
+	error = bind_define_operation(realm, console, "log", 0, window_console_log);
 	if (error == 0)
-		error = js_builtin_method(realm, console, "info", 0, window_console_info);
+		error = bind_define_operation(realm, console, "info", 0, window_console_info);
 	if (error == 0)
-		error = js_builtin_method(realm, console, "warn", 0, window_console_warn);
+		error = bind_define_operation(realm, console, "warn", 0, window_console_warn);
 	if (error == 0)
-		error = js_builtin_method(realm, console, "error", 0, window_console_error);
+		error = bind_define_operation(realm, console, "error", 0, window_console_error);
 	if (error == 0)
-		error = js_builtin_method(realm, console, "debug", 0, window_console_debug);
+		error = bind_define_operation(realm, console, "debug", 0, window_console_debug);
 	if (error != 0)
 		return error;
 
@@ -2694,9 +2989,7 @@ window_post_message(
 
 	/* The sender is the window whose script called this one (this window when none did): its origin and its global. */
 	*result = VM_VALUE_UNDEFINED;
-	sender = bind_window_of(realm);
-	if (realm->caller != NULL && realm->caller->host != NULL && realm->caller != realm)
-		sender = bind_window_of(realm->caller);
+	sender = bind_window_incumbent(realm);
 	return bind_window_post(realm, bind_window_of(realm), sender, args, count);
 }
 
@@ -2719,8 +3012,8 @@ bind_window_post(
 	struct vm_string *target_origin;
 	struct vm_string *origin;
 	struct vm_cell *roots[4];
+	struct bind_origin wanted;
 	vm_value option;
-	vm_value origin_value;
 	vm_value event_value;
 	vm_value timer_args[2];
 	vm_value ignored;
@@ -2769,18 +3062,24 @@ bind_window_post(
 		roots[0] = &target_origin->cell;
 	}
 
-	/* '*' and '/' allow this window; an exact origin does too. */
-	status = bind_location_part(window, BIND_LOCATION_ORIGIN, &origin_value);
-	if (status != 0)
-		goto cleanup;
-	origin = (struct vm_string *)vm_value_as_cell(origin_value);
-	roots[1] = &origin->cell;
-	allowed = target_origin == NULL || vm_string_equal_ascii(target_origin, "*") ||
-	    vm_string_equal_ascii(target_origin, "/") || vm_string_equal(target_origin, origin);
+	/* No target origin and '*' allow any window; '/' and a URL allow a window of the origin they name. */
+	allowed = target_origin == NULL || vm_string_equal_ascii(target_origin, "*");
+	if (!allowed) {
+		status = bind_window_post_origin(realm, sender, target_origin, &wanted);
+		if (status != 0)
+			goto cleanup;
+		allowed = bind_origin_same(&wanted, &window->origin);
+	}
 	if (!allowed) {
 		status = 0;
 		goto cleanup;
 	}
+	origin = vm_string_from_utf8(realm->heap, window->origin.text, strlen(window->origin.text));
+	if (origin == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[1] = &origin->cell;
 
 	/* The message event carries the value in this realm and names this page as its source. */
 	type = vm_atom_from_ascii(realm->heap, "message");
@@ -2799,10 +3098,11 @@ bind_window_post(
 	/* The event names the sender's origin and its global. */
 	event->origin = origin;
 	if (sender != window) {
-		status = bind_location_part(sender, BIND_LOCATION_ORIGIN, &origin_value);
-		if (status != 0)
+		event->origin = vm_string_from_utf8(realm->heap, sender->origin.text, strlen(sender->origin.text));
+		if (event->origin == NULL) {
+			status = ENOMEM;
 			goto cleanup;
-		event->origin = (struct vm_string *)vm_value_as_cell(origin_value);
+		}
 	}
 	status = bind_window_view(realm, window, sender, &event->source);
 	if (status != 0)
@@ -2841,6 +3141,55 @@ cleanup:
 
 	/* Succeeded: the message is waiting in the task queue. */
 	return 0;
+}
+
+/*
+ * Gives the origin a postMessage target origin other than '*' names: the
+ * sender's for '/', a URL's for any other.  Throws a SyntaxError when the
+ * text is not a URL or names an opaque origin.
+ */
+int
+bind_window_post_origin(
+	struct vm_realm *realm,
+	const struct bind_window *sender,
+	const struct vm_string *target_origin,
+	struct bind_origin *origin)
+{
+	struct wb_buffer text;
+	struct wb_buffer message;
+	struct net_url url;
+	int error;
+
+	/* '/' is the sender's own origin, an opaque one too. */
+	if (vm_string_equal_ascii(target_origin, "/")) {
+		*origin = sender->origin;
+		return 0;
+	}
+
+	/* Any other text is a URL, whose origin it names. */
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	error = vm_string_to_utf8(target_origin, &text);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &url);
+	if (error == 0)
+		error = bind_origin_of_url(&url, origin);
+	net_url_release(&url);
+
+	/* No URL ("null" among them), or one whose origin no window can be the same as. */
+	if (error == EINVAL || (error == 0 && origin->kind == BIND_ORIGIN_OPAQUE)) {
+		wb_buffer_init(&message);
+		error = wb_buffer_append_string(&message, "Failed to execute 'postMessage' on 'Window': Invalid target origin '");
+		if (error == 0)
+			error = wb_buffer_append(&message, text.data, text.length);
+		if (error == 0)
+			error = wb_buffer_append_string(&message, "' in a call to 'postMessage'.");
+		if (error == 0)
+			error = bind_throw_dom(realm, "SyntaxError", wb_buffer_string(&message));
+		wb_buffer_release(&message);
+	}
+	wb_buffer_release(&text);
+	return error;
 }
 
 /* Dispatches the MessageEvent kept by a postMessage task. */
@@ -2979,7 +3328,15 @@ window_release(
 
 	/* Timer storage contains values, but releasing it reads none of them. */
 	wb_vector_release(&window->timers);
+	wb_vector_release(&window->port_carried);
+	wb_buffer_release(&window->embedder_origins);
+	bind_csp_release(window);
 	free(window->top_navigation);
+	free(window->top_navigation_referrer);
+	if (window->open_request != NULL) {
+		bind_open_request_release(window->open_request);
+		free(window->open_request);
+	}
 	free(window);
 
 	/* Succeeded: the owner may now release its VM stack. */
@@ -3030,8 +3387,16 @@ window_trace(
 		vm_heap_mark(heap, window->follow_hyperlink);
 	if (window->submit_form != NULL)
 		vm_heap_mark(heap, window->submit_form);
+	if (window->violation_hook != NULL)
+		vm_heap_mark(heap, window->violation_hook);
+	if (window->storage_hook != NULL)
+		vm_heap_mark(heap, window->storage_hook);
+	if (window->nonce_reader != NULL)
+		vm_heap_mark(heap, window->nonce_reader);
 	if (window->animation_hook != NULL)
 		vm_heap_mark(heap, window->animation_hook);
+	if (window->transition_hook != NULL)
+		vm_heap_mark(heap, window->transition_hook);
 	if (window->media_hook != NULL)
 		vm_heap_mark(heap, window->media_hook);
 	if (window->object_url_reader != NULL)
@@ -3046,6 +3411,10 @@ window_trace(
 		vm_heap_mark(heap, window->frame_proxy_maker);
 	if (window->attribute_navigator != NULL)
 		vm_heap_mark(heap, window->attribute_navigator);
+	if (window->joint_hook != NULL)
+		vm_heap_mark(heap, window->joint_hook);
+	if (window->event_is_trusted != NULL)
+		vm_heap_mark(heap, window->event_is_trusted);
 	bind_remote_trace(heap, window);
 	if (window->listeners != NULL)
 		vm_heap_mark(heap, window->listeners);
@@ -3056,4 +3425,140 @@ window_trace(
 		vm_heap_mark(heap, &window->local_storage->cell);
 	if (window->session_storage != NULL)
 		vm_heap_mark(heap, &window->session_storage->cell);
+}
+
+/*
+ * Makes a new opaque origin: the same as nothing but its copies.
+ */
+void
+bind_origin_opaque(
+	struct bind_origin *origin)
+{
+	static uint64_t next;
+
+	/* A number no other opaque origin of the process has. */
+	memset(origin, 0, sizeof(*origin));
+	origin->kind = BIND_ORIGIN_OPAQUE;
+	origin->id = portable_atomic_add_fetch(&next, 1, PORTABLE_RELAXED);
+	snprintf(origin->text, sizeof(origin->text), "null");
+}
+
+/*
+ * Makes the origin of a document made from a URL: a web URL's tuple, the
+ * profile local files share, the creator's tuple for a blob: URL, and an
+ * opaque origin for any other (a data: or about: URL).  Returns 0.
+ */
+int
+bind_origin_of_url(
+	const struct net_url *url,
+	struct bind_origin *origin)
+{
+	struct wb_buffer text;
+	int error;
+
+	/* A local file is of the profile every local file shares. */
+	if (url->scheme != NULL && strcmp(url->scheme, "file") == 0) {
+		memset(origin, 0, sizeof(*origin));
+		origin->kind = BIND_ORIGIN_FILE;
+		snprintf(origin->text, sizeof(origin->text), "null");
+		return 0;
+	}
+
+	/* A web URL's origin, and a blob: URL's of one. */
+	if (url->scheme != NULL && (net_http_is_web(url->scheme) || strcmp(url->scheme, "blob") == 0)) {
+		wb_buffer_init(&text);
+		error = net_url_component(url, NET_URL_ORIGIN, &text);
+		if (error == 0 && strstr(wb_buffer_string(&text), "://") != NULL && text.length < sizeof(origin->text)) {
+			memset(origin, 0, sizeof(*origin));
+			origin->kind = BIND_ORIGIN_TUPLE;
+			memcpy(origin->text, text.data, text.length);
+			origin->text[text.length] = '\0';
+			wb_buffer_release(&text);
+			return 0;
+		}
+		wb_buffer_release(&text);
+	}
+
+	/* Any other URL's document has an origin of its own. */
+	bind_origin_opaque(origin);
+	return 0;
+}
+
+/*
+ * Tells whether two origins are the same.
+ */
+int
+bind_origin_same(
+	const struct bind_origin *a,
+	const struct bind_origin *b)
+{
+	if (a->kind != b->kind)
+		return 0;
+	if (a->kind == BIND_ORIGIN_TUPLE)
+		return strcmp(a->text, b->text) == 0;
+	if (a->kind == BIND_ORIGIN_FILE)
+		return 1;
+	return a->id != 0 && a->id == b->id;
+}
+
+/*
+ * Tells whether a URL is of an origin's own: a data: or blob: URL always;
+ * a local file (an absolute path, or a file: URL) when the origin is the
+ * file profile; a web URL when it has the origin's tuple.
+ */
+int
+bind_origin_owns_url(
+	const struct bind_origin *origin,
+	const char *url)
+{
+	struct wb_buffer text;
+	struct net_url parsed;
+	int own;
+	int error;
+
+	if (strncmp(url, "data:", 5U) == 0 || strncmp(url, "blob:", 5U) == 0)
+		return 1;
+
+	/* A local file's path. */
+	if (wb_os_path_is_absolute(url))
+		return origin->kind == BIND_ORIGIN_FILE;
+
+	/* Any other URL, by its scheme. */
+	memset(&parsed, 0, sizeof(parsed));
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error != 0)
+		return 0;
+	own = 0;
+	if (parsed.scheme != NULL && strcmp(parsed.scheme, "file") == 0) {
+		own = origin->kind == BIND_ORIGIN_FILE;
+	} else if (parsed.scheme != NULL && net_http_is_web(parsed.scheme) && origin->kind == BIND_ORIGIN_TUPLE) {
+		wb_buffer_init(&text);
+		error = net_url_component(&parsed, NET_URL_ORIGIN, &text);
+		own = error == 0 && strcmp(wb_buffer_string(&text), origin->text) == 0;
+		wb_buffer_release(&text);
+	}
+	net_url_release(&parsed);
+	return own;
+}
+
+/*
+ * The origin of a window's document.
+ */
+const struct bind_origin *
+bind_window_origin(
+	const struct bind_window *window)
+{
+	return &window->origin;
+}
+
+/*
+ * Gives a window's document its origin.
+ */
+void
+bind_window_set_origin(
+	struct bind_window *window,
+	const struct bind_origin *origin)
+{
+	window->origin = *origin;
+	window->opaque = origin->kind == BIND_ORIGIN_OPAQUE;
 }

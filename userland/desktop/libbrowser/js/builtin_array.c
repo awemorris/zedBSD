@@ -2440,11 +2440,7 @@ array_set_length(
 	status = vm_heap_add_root(realm->heap, &object_root);
 	if (status != 0)
 		return status;
-	key = vm_key_from_ascii(realm->heap, "length");
-	if (key == VM_VALUE_EMPTY) {
-		vm_heap_remove_root(realm->heap, &object_root);
-		return ENOMEM;
-	}
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LENGTH);
 
 	/* The receiver remains live through its length setter. */
 	status = vm_set(realm, object, key, vm_value_number(length), 1);

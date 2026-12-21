@@ -34,17 +34,29 @@ struct frame_load {
 	int error;
 	int blank;
 	int srcdoc;
+	/* A blank load a window navigated to: that window's origin, which the document takes (initiated). */
+	struct bind_origin initiator;
+	int initiated;
 	/* The response was refused for a frame (a header forbids it), and an empty document stands in its place. */
 	int blocked;
+	/* The URL the request asked for (empty for a blank or srcdoc document), to tell a redirect's end from it. */
+	struct wb_buffer requested;
 	/* The origins of the documents that embed the frame, nearest first, each ended by LF (found when the response came). */
 	struct wb_buffer ancestor_origins;
 	/* The load completed the initial about:blank document in place (no pageshow, as in other browsers). */
 	int in_place;
 	/* The document is parsed and its DOMContentLoaded fired; its load waits for its own frames. */
 	int parsed;
+	/* The URL of the document its request was sent from (allocated; NULL: none) and the referrer policy it was sent under, which document.referrer reads. */
+	char *referrer;
+	int referrer_policy;
 };
 
-/* The painted frame of an iframe the page keeps (the last one made), for a frame whose painting is held. */
+/*
+ * The painted frame of an iframe the page keeps (the last one made), for a frame whose painting is held.  The page's
+ * cache holds each entry by pointer: an entry stays where it is while the cache grows (a tree being built and a
+ * caller on the stack point into it), and goes only when page_frames_prune or page_frames_release frees it.
+ */
 struct frame_cache_entry {
 	const struct dom_element *element;
 	struct paint_frame *frame;
@@ -52,6 +64,19 @@ struct frame_cache_entry {
 	struct layout_transition transition;
 	int on;
 	unsigned generation;
+	/*
+	 * The document the frame was made of (a root of the page's heap, as the frame's tree keeps no node alive) and
+	 * the detach serial when it was begun: the document keeps what is taken out of it later (frame_cache_settle).
+	 */
+	struct dom_document *document;
+	uint64_t stamp;
+	/* Whether a painting of the page asked for the frame since page_frames_prune last looked. */
+	int seen;
+	/* Whether a hit test painted the frame again (frame_hit_repaint), and the page's paint_generation then. */
+	int repainted;
+	uint64_t repainted_at;
+	/* The epoch of the context the element showed when the entry was last made current (a document that replaced it makes the entry start again). */
+	uint64_t epoch;
 };
 
 /* An iframe element of the page's own document, and how deep it is in it (the depth the walk of the generations counts from). */
@@ -60,6 +85,17 @@ struct frame_element {
 	int depth;
 };
 
+/* The entry at a place of the page's frame cache. */
+static struct frame_cache_entry *
+frame_cache_at(
+	const struct page *page,
+	size_t index)
+{
+	return *(struct frame_cache_entry **)wb_vector_at(&page->frame_cache, index);
+}
+
+static void frame_cache_settle(struct page *page, struct dom_document *document);
+static struct layout_tree *frame_cache_tree(const struct frame_cache_entry *entry, const struct dom_element *element);
 static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
 static int frame_load_drain(struct page *page, int error);
@@ -68,8 +104,9 @@ static int frame_load_asks(struct dom_element *element, struct vm_string *target
 static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
 static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
-static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source);
+static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
 static int frame_load_blank(const struct vm_string *source);
+static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_path_blank(const char *path);
 static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
 static int frame_iframe_inserted(struct page *page, struct dom_element *element);
@@ -80,8 +117,11 @@ static int frame_ancestor_urls(struct page *page, struct dom_element *element, s
 static int frame_window_origin(struct bind_window *window, struct wb_buffer *out);
 static int frame_ancestor_origins(struct page *page, struct dom_element *element, struct wb_buffer *out);
 static int frame_load_embedding(struct frame_load *load);
+static int frame_load_refuse(struct frame_load *load);
+static int frame_load_csp(struct dom_element *element, const char *url, int redirected, int *allowed);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
+static void frame_load_drop_handover(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document);
@@ -105,12 +145,13 @@ page_frames_init(
 {
 	/* Stable allocated records, rather than movable vector slots, own VM root addresses. */
 	wb_vector_init(&page->frame_loads, sizeof(struct frame_load *));
-	wb_vector_init(&page->frame_cache, sizeof(struct frame_cache_entry));
+	wb_vector_init(&page->frame_cache, sizeof(struct frame_cache_entry *));
 	wb_vector_init(&page->frame_elements, sizeof(struct frame_element));
 	page->frame_elements_valid = 0;
 	page->frames_running = 0;
 	wb_buffer_init(&page->embedder_urls);
 	wb_buffer_init(&page->embedder_origins);
+	wb_buffer_init(&page->cookie_site);
 
 	/* Succeeded: no resource task or temporary root exists yet. */
 	return;
@@ -442,9 +483,13 @@ frame_unload_fire(
 		window = *(struct bind_window **)wb_vector_at(windows, index);
 		if (window->detached)
 			continue;
+
+		/* No window opens while its listeners run (nor in the microtasks they queue). */
+		bind_window_dismissal(window, 1);
 		error = bind_fire_event(window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
 		if (error == 0)
 			error = bind_checkpoint(window);
+		bind_window_dismissal(window, 0);
 	}
 
 	/* The frames of other agents, all at once. */
@@ -565,16 +610,22 @@ page_frames_release(
 
 	/* The painted frames the page kept. */
 	for (index = 0; index < page->frame_cache.count; index++) {
-		paint_frame_release(((struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->frame);
-		layout_transition_release(&((struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->transition);
+		paint_frame_release(frame_cache_at(page, index)->frame);
+		layout_transition_release(&frame_cache_at(page, index)->transition);
+		if (frame_cache_at(page, index)->document != NULL)
+			dom_keep_removed(frame_cache_at(page, index)->document, 0);
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&frame_cache_at(page, index)->document);
+		free(frame_cache_at(page, index));
 	}
 	wb_vector_release(&page->frame_cache);
+	vm_heap_set_pressure(page->heap, NULL, NULL);
 
 	/* The iframe elements it found in its document. */
 	wb_vector_release(&page->frame_elements);
 	page->frame_elements_valid = 0;
 	wb_buffer_release(&page->embedder_urls);
 	wb_buffer_release(&page->embedder_origins);
+	wb_buffer_release(&page->cookie_site);
 
 	/* Succeeded: loader completion cannot call this Page again. */
 	return;
@@ -592,8 +643,11 @@ page_frames_checkpoint(
 	int status;
 	int error;
 
-	/* Parser-time primary checkpoints and reentrant child callbacks defer to a stable outer task. */
-	if (page->frames_running || page->parser != NULL)
+	/*
+	 * Checkpoints inside the parser's run (its scripts') and reentrant child callbacks defer to a stable outer task; a parse
+	 * that waits between feeds (for a script on its way) lets the frames it has reached so far load.
+	 */
+	if (page->frames_running || page->parse_running)
 		return 0;
 
 	/* Scanning starts actual requests; their borrowed completion callbacks only copy C bytes. */
@@ -639,6 +693,130 @@ page_frames_checkpoint(
 
 	/* Succeeded: the finite completed-task snapshot has a terminal outcome. */
 	return 0;
+}
+
+/* Finds a frame's document under a window whose fonts.ready can be resolved: laid out, its sheets and web fonts in (NULL: none). */
+static struct dom_document *
+frame_fonts_ready(
+	struct page *page,
+	struct bind_window *window,
+	unsigned depth)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+	struct dom_document *document;
+	struct dom_document *found;
+
+	if (window->detached || window->document == NULL || depth >= 64U)
+		return NULL;
+	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child != NULL && !child->detached && child->document != NULL) {
+			document = child->document;
+			if (!document->fonts_settled && document->fonts_laid_out && document->view == child &&
+			    !page_sheets_frame_pending(page, document) && !page_fonts_pending_scope(page, document->font_scope))
+				return document;
+			found = frame_fonts_ready(page, child, depth + 1U);
+			if (found != NULL)
+				return found;
+		}
+	}
+	return NULL;
+}
+
+/*
+ * Tells whether the document of a frame or of a frame under it still waits for its first layout; told to take them,
+ * takes them all as laid out, since no painting lays out a frame whose box is not painted.
+ */
+static int
+frame_fonts_unlaid(
+	struct page *page,
+	struct bind_window *window,
+	unsigned depth,
+	int take)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+	struct dom_document *document;
+	int found;
+
+	if (window->detached || window->document == NULL || depth >= 64U)
+		return 0;
+	document = window->document;
+	found = !document->fonts_settled && !document->fonts_laid_out && document->view == window;
+	if (found && !take)
+		return 1;
+	if (found) {
+		document->fonts_laid_out = 1;
+		page->frame_fonts_due = 1;
+	}
+	for (walk = dom_embedder_first(&cursor, document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child != NULL && frame_fonts_unlaid(page, child, depth + 1U, take) && !take)
+			return 1;
+	}
+	return found;
+}
+
+/*
+ * After a document is laid out into a tree: the documents of its frames that the tree gives no box to paint (none, an
+ * empty one or a hidden one) are never laid out by painting, so their document.fonts.ready waits for no layout.
+ */
+void
+page_frames_fonts_unpainted(
+	struct page *page,
+	struct dom_document *document,
+	const struct layout_tree *tree)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+	const struct layout_box *box;
+
+	for (walk = dom_embedder_first(&cursor, document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		/* Only a frame with a document under it that still waits for its first layout is looked for in the tree. */
+		child = bind_frame_child(&walk->node);
+		if (child == NULL || !frame_fonts_unlaid(page, child, 0U, 0))
+			continue;
+		box = layout_box_of(tree, &walk->node);
+		if (box != NULL && box->width > 0 && box->height > 0 && box->style->visibility == 0)
+			continue;
+		(void)frame_fonts_unlaid(page, child, 0U, 1);
+	}
+}
+
+/*
+ * Resolves document.fonts.ready of the frames' documents a layout left for the page's turn, one at a time (resolving
+ * it may run a script, which may change the frames), then runs the microtasks.
+ */
+int
+page_frames_fonts_settle(
+	struct page *page)
+{
+	struct dom_document *document;
+	unsigned count;
+	int error;
+
+	if (!page->frame_fonts_due)
+		return 0;
+	page->frame_fonts_due = 0;
+	if (page->window == NULL)
+		return 0;
+	for (count = 0; count < 64U; count++) {
+		document = frame_fonts_ready(page, page->window, 0U);
+		if (document == NULL)
+			break;
+		error = bind_document_fonts_settle(document);
+		if (error != 0)
+			return error;
+	}
+	if (count == 64U)
+		page->frame_fonts_due = 1;
+	if (count == 0)
+		return 0;
+	return bind_checkpoint(page->window);
 }
 
 /* Tells whether a URL path is blank, ignoring case, or blank followed by a slash. */
@@ -925,6 +1103,8 @@ frame_load_release(
 	vm_heap_remove_root(load->page->heap, (struct vm_cell **)&load->element);
 	net_response_release(&load->response);
 	wb_buffer_release(&load->ancestor_origins);
+	wb_buffer_release(&load->requested);
+	free(load->referrer);
 	free(load);
 
 	/* Succeeded: neither loader nor heap retains this task record. */
@@ -994,6 +1174,21 @@ frame_load_done(
 }
 
 /*
+ * The window that navigated a frame, as its load takes it: the origin the navigation kept, or one no one shares
+ * (stored in unknown) when none was kept, so a blank document of such a navigation is never given another's origin.
+ */
+static const struct bind_origin *
+frame_load_scripted(
+	const struct dom_element *element,
+	struct bind_origin *unknown)
+{
+	if (element->child_initiator != NULL)
+		return element->child_initiator;
+	bind_origin_opaque(unknown);
+	return unknown;
+}
+
+/*
  * Walks each actual active Document iteratively, descending only bounded child contexts.
  * asked gathers the elements whose documents are to hear beforeunload before their load starts
  * (neither started nor walked now); NULL starts every load.
@@ -1012,6 +1207,7 @@ frame_load_scan(
 	struct vm_string *source;
 	struct vm_realm *child;
 	struct bind_window *nested;
+	struct bind_origin unknown;
 	int same;
 	int error;
 
@@ -1065,19 +1261,20 @@ frame_load_scan(
 		/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
 		if (!element->child_load_seen && element->child_navigation != NULL) {
 			element->child_attribute = source;
-			error = frame_load_start(page, element, element->child_navigation);
+			error = frame_load_start(page, element, element->child_navigation, frame_load_scripted(element, &unknown));
 			if (error != 0)
 				return error;
 		} else if (!element->child_load_seen || !same) {
 			/* A changed attribute replaces where a script in the child navigated it. */
 			element->child_attribute = source;
 			element->child_navigation = NULL;
-			error = frame_load_start(page, element, source);
+			bind_session_ask(element, 0);
+			error = frame_load_start(page, element, source, NULL);
 			if (error != 0)
 				return error;
 		} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
 			/* The child navigated itself: its new location loads, the attribute unchanged. */
-			error = frame_load_start(page, element, element->child_navigation);
+			error = frame_load_start(page, element, element->child_navigation, frame_load_scripted(element, &unknown));
 			if (error != 0)
 				return error;
 		}
@@ -1117,12 +1314,43 @@ frame_load_blank(
 	return 1;
 }
 
-/* Starts one real source attempt with a stable native owner and copied complete URL. */
+/*
+ * Tells whether a navigation of an iframe to about:srcdoc may load the
+ * srcdoc text again, which gets its parent's origin: a window of the
+ * parent's origin started it, or the element's sandbox gives what loads
+ * there an opaque origin.  A window of another origin does not run the
+ * parent's srcdoc as the parent.
+ */
+static int
+frame_srcdoc_again(
+	struct dom_element *element,
+	const struct bind_origin *initiator)
+{
+	struct bind_window *parent;
+
+	/* Only a frame of a live document. */
+	parent = element->node.document->view;
+	if (parent == NULL || parent->detached)
+		return 0;
+
+	/* Whatever the element's sandbox holds has an opaque origin. */
+	if ((bind_frame_sandbox_flags(element) & BIND_SANDBOX_ORIGIN) != 0U)
+		return 1;
+	return bind_origin_same(initiator, bind_window_origin(parent));
+}
+
+/*
+ * Starts one real source attempt with a stable native owner and copied
+ * complete URL.  initiator is the origin of the window that navigated the
+ * frame to source (NULL: source is the element's attribute); such a source
+ * is a URL, which loads the srcdoc text only when it is about:srcdoc.
+ */
 static int
 frame_load_start(
 	struct page *page,
 	struct dom_element *element,
-	struct vm_string *source)
+	struct vm_string *source,
+	const struct bind_origin *initiator)
 {
 	struct frame_load *load;
 	struct net_url base;
@@ -1132,6 +1360,7 @@ frame_load_start(
 	int blank;
 	int srcdoc;
 	int allowed;
+	int permitted;
 	int recursive;
 	int remote;
 	int error;
@@ -1155,7 +1384,14 @@ frame_load_start(
 	element->child_load_seen = 1;
 	element->child_epoch++;
 	blank = 0;
-	srcdoc = element->tag == DOM_TAG_IFRAME && dom_attribute_ascii(element, "srcdoc") != NULL;
+	srcdoc = initiator == NULL && element->tag == DOM_TAG_IFRAME && dom_attribute_ascii(element, "srcdoc") != NULL;
+
+	/* A navigation to about:srcdoc (a traversal back to that entry, say) loads the attribute's text again, where it may. */
+	if (initiator != NULL && element->tag == DOM_TAG_IFRAME && dom_attribute_ascii(element, "srcdoc") != NULL &&
+	    vm_string_equal_ascii(source, "about:srcdoc") && frame_srcdoc_again(element, initiator)) {
+		srcdoc = 1;
+		source = dom_attribute_ascii(element, "srcdoc");
+	}
 	if (srcdoc) {
 		/* The document is the attribute's text, given as the frame's own resource. */
 		blank = 0;
@@ -1177,6 +1413,7 @@ frame_load_start(
 	memset(&parsed, 0, sizeof(parsed));
 	error = 0;
 	allowed = blank || srcdoc;
+	permitted = 1;
 	if (!blank && !srcdoc) {
 		error = vm_string_to_utf8(source, &raw);
 		if (error != 0)
@@ -1210,6 +1447,13 @@ frame_load_start(
 			if (recursive)
 				allowed = 0;
 		}
+
+		/* The embedding document's policies may refuse the URL: the frame then shows an empty document, and nothing is fetched. */
+		if (allowed) {
+			error = frame_load_csp(element, wb_buffer_string(&location), 0, &permitted);
+			if (error != 0)
+				goto release_urls;
+		}
 	}
 
 release_urls:
@@ -1238,8 +1482,13 @@ release_urls:
 	load->epoch = element->child_epoch;
 	load->blank = blank;
 	load->srcdoc = srcdoc;
+	if (blank && initiator != NULL) {
+		load->initiator = *initiator;
+		load->initiated = 1;
+	}
 	net_response_init(&load->response);
 	wb_buffer_init(&load->ancestor_origins);
+	wb_buffer_init(&load->requested);
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&load->element);
 	if (error != 0) {
 		wb_buffer_release(&location);
@@ -1250,8 +1499,24 @@ release_urls:
 
 	/* Real asynchronous web loading is required; no synchronous HTTP fallback blocks the Page. */
 	remote = page_net_is_remote(wb_buffer_string(&location));
+	if (!blank && !srcdoc)
+		error = wb_buffer_append(&load->requested, location.data, location.length);
+	if (error != 0) {
+		wb_buffer_release(&location);
+		frame_load_release(load);
+		return error;
+	}
 	if (blank) {
 		load->ready = 1;
+	} else if (!permitted) {
+		/* A refused URL is not fetched: an empty document stands for it at once. */
+		load->ready = 1;
+		error = frame_load_refuse(load);
+		if (error != 0) {
+			wb_buffer_release(&location);
+			frame_load_release(load);
+			return error;
+		}
 	} else if (srcdoc) {
 		/* The srcdoc text is the response: HTML at about:srcdoc. */
 		load->ready = 1;
@@ -1267,7 +1532,50 @@ release_urls:
 		}
 		load->response.status = 200;
 	} else if (remote && page->loader != NULL) {
-		error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_DOCUMENT, NULL, frame_load_done, load, &load->request);
+		/* A frame's navigation: its SameSite cookies by the site of the documents above it, started by the one that holds it. */
+		struct net_send send;
+		struct wb_buffer origins;
+		struct wb_buffer site;
+		struct wb_buffer parent;
+		int policy;
+
+		memset(&send, 0, sizeof(send));
+		wb_buffer_init(&origins);
+		wb_buffer_init(&site);
+		wb_buffer_init(&parent);
+
+		/*
+		 * The document that holds the frame is the referrer of a load its source attribute starts, under the
+		 * iframe's referrerpolicy when it names a valid one; a navigation of the frame's own document carries the
+		 * referrer and policy of the document that started it.  The request is for a nested document.
+		 */
+		error = page_referrer_send(page, element->node.document->view, &parent, &send);
+		if (initiator != NULL) {
+			send.referrer = element->child_referrer;
+			if (element->child_referrer_policy != 0)
+				send.referrer_policy = element->child_referrer_policy;
+		} else if (element->tag == DOM_TAG_IFRAME) {
+			policy = bind_element_referrer_policy(element);
+			if (policy != 0)
+				send.referrer_policy = policy;
+		}
+		send.frame = 1;
+		if (error == 0 && send.referrer != NULL) {
+			load->referrer = strdup(send.referrer);
+			if (load->referrer == NULL)
+				error = ENOMEM;
+		}
+		load->referrer_policy = send.referrer_policy;
+		if (error == 0 && send.cookie_site != NULL) {
+			error = frame_ancestor_origins(page, element, &origins);
+			if (error == 0)
+				send.cookie_site = page_cookie_site_of(&site, NULL, (const char *)origins.data, origins.length);
+		}
+		if (error == 0)
+			error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_DOCUMENT, &send, frame_load_done, load, &load->request);
+		wb_buffer_release(&origins);
+		wb_buffer_release(&site);
+		wb_buffer_release(&parent);
 		if (error != 0) {
 			wb_buffer_release(&location);
 			frame_load_release(load);
@@ -1305,7 +1613,7 @@ release_urls:
 /*
  * Checks actual native origin before requests and again against their final redirect URL; with foreign
  * (an iframe), a web page may also embed a web page of another origin, whose Window its scripts reach
- * only across origins.
+ * only across origins, and any page may embed a data: document, which has an opaque origin.
  */
 static int
 frame_load_allowed(
@@ -1374,6 +1682,10 @@ frame_load_allowed(
 		if (foreign && net_http_is_web(child.scheme))
 			*allowed = 1;
 	}
+
+	/* A data: document is embedded under any owner, with an opaque origin of its own (frame_document_origin), never the owner's. */
+	if (foreign && strcmp(child.scheme, "data") == 0)
+		*allowed = 1;
 
 release_origins:
 
@@ -1575,40 +1887,13 @@ frame_ancestor_urls(
 	return error;
 }
 
-/* Writes the origin of a window's document into out ("null" when it has none, or an opaque one). */
+/* Writes the origin of a window's document into out ("null" for an opaque one, and for the profile of local files). */
 static int
 frame_window_origin(
 	struct bind_window *window,
 	struct wb_buffer *out)
 {
-	struct wb_buffer origin;
-	int error;
-
-	/* The window says it as its location object does. */
-	wb_buffer_init(&origin);
-	if (window->owned) {
-		error = bind_frame_location(window, BIND_LOCATION_ORIGIN, &origin);
-	} else if (window->host.location != NULL) {
-		error = window->host.location(window->host.context, BIND_LOCATION_ORIGIN, &origin);
-	} else {
-		error = ENOENT;
-	}
-
-	/* A window with no origin to give is opaque to whoever asks. */
-	if (error == ENOMEM) {
-		wb_buffer_release(&origin);
-		return ENOMEM;
-	}
-	if (error != 0 || origin.length == 0)
-		error = wb_buffer_append(out, "null", 4U);
-	else
-		error = wb_buffer_append(out, origin.data, origin.length);
-	wb_buffer_release(&origin);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: out ends with the origin. */
-	return 0;
+	return wb_buffer_append_string(out, bind_window_origin(window)->text);
 }
 
 /* Gives the origins of the documents that embed the element's frame, nearest first, each ended by LF. */
@@ -1618,13 +1903,33 @@ frame_ancestor_origins(
 	struct dom_element *element,
 	struct wb_buffer *out)
 {
-	struct bind_window *window;
-	unsigned depth;
 	int error;
 
-	/* Walks as far up as the URLs do. */
+	/* As far up as the windows go. */
+	error = page_window_ancestor_origins(page, element->node.document->view, out);
+	if (error == ENOENT)
+		error = 0;
+	return error;
+}
+
+/*
+ * Gives the origins of the documents of a window and of those that embed it, nearest first, each ended by LF, the
+ * page's own embedders last.  ENOENT when the way up stops before the page's own window (a window without its
+ * document, or one taken out), out holding what was found; or ENOMEM.
+ */
+int
+page_window_ancestor_origins(
+	struct page *page,
+	struct bind_window *window,
+	struct wb_buffer *out)
+{
+	unsigned depth;
+	int whole;
+	int error;
+
+	/* Walks as far up as the windows do. */
 	error = 0;
-	window = element->node.document->view;
+	whole = 0;
 	depth = 0;
 	while (window != NULL && !window->detached && window->document != NULL && depth <= 64U) {
 		error = frame_window_origin(window, out);
@@ -1632,8 +1937,10 @@ frame_ancestor_origins(
 			error = wb_buffer_append(out, "\n", 1);
 		if (error != 0)
 			return error;
-		if (window->frame == NULL)
+		if (window->frame == NULL) {
+			whole = 1;
 			break;
+		}
 		window = window->frame->node.document->view;
 		depth++;
 	}
@@ -1644,8 +1951,8 @@ frame_ancestor_origins(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: out holds every embedding origin. */
-	return 0;
+	/* Succeeded: out holds every embedding origin, or what there is of them. */
+	return whole ? 0 : ENOENT;
 }
 
 /*
@@ -1685,6 +1992,17 @@ frame_load_embedding(
 	wb_buffer_release(&message);
 
 	/* An empty HTML document stands for the refused response. */
+	return frame_load_refuse(load);
+}
+
+/* Makes an empty HTML document of no one's origin stand for a document the frame may not show. */
+static int
+frame_load_refuse(
+	struct frame_load *load)
+{
+	int error;
+
+	/* The response is replaced by an empty one. */
 	load->blocked = 1;
 	wb_buffer_clear(&load->response.body);
 	wb_buffer_clear(&load->response.headers);
@@ -1699,6 +2017,36 @@ frame_load_embedding(
 
 	/* Succeeded: the frame shows an empty document. */
 	return 0;
+}
+
+/*
+ * Asks the policies of the document that embeds an iframe whether it may show a URL (frame-src, else child-src, else
+ * default-src); redirected says the URL is where a redirect ended.  A violation is told to that document.
+ */
+static int
+frame_load_csp(
+	struct dom_element *element,
+	const char *url,
+	int redirected,
+	int *allowed)
+{
+	struct bind_csp_request request;
+	struct bind_window *parent;
+
+	/* Only an iframe's document is governed so (an object's data is another directive's). */
+	*allowed = 1;
+	if (element->tag != DOM_TAG_IFRAME)
+		return 0;
+	parent = element->node.document->view;
+	if (parent == NULL || parent->detached)
+		return 0;
+
+	/* The embedding window's policies answer. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_FRAME;
+	request.url = url;
+	request.redirected = redirected;
+	return bind_csp_check(parent, &request, allowed, NULL);
 }
 
 /* Validates generation, actual source, active owner and connection without running script. */
@@ -1744,6 +2092,21 @@ frame_load_current(
 	return 1;
 }
 
+/* A load that ends with no document drops the history its frame's document left for it, unless a later navigation of the frame waits. */
+static void
+frame_load_drop_handover(
+	struct frame_load *load)
+{
+	struct dom_element *element;
+
+	element = load->element;
+	if (!frame_load_current(load))
+		return;
+	if (element->child_navigation != NULL && element->child_navigation != element->child_source)
+		return;
+	bind_session_drop_pending(element);
+}
+
 /* Publishes a verified supported parse before inline scripts and actual completion events. */
 static int
 frame_load_activate(
@@ -1767,6 +2130,7 @@ frame_load_activate(
 	int foreign;
 	unsigned flags;
 	unsigned policy;
+	int permitted;
 	int current;
 	int waiting;
 	int error;
@@ -1775,6 +2139,7 @@ frame_load_activate(
 	if (load->error != 0) {
 		if (load->error == ENOMEM)
 			return ENOMEM;
+		frame_load_drop_handover(load);
 		return 0;
 	}
 	if (load->element->tag == DOM_TAG_OBJECT && !load->blank &&
@@ -1783,22 +2148,37 @@ frame_load_activate(
 
 	/* Redirects must retain the verified actual origin before any parsed DOM is exposed. */
 	policy = 0;
-	if (!load->blank && !load->srcdoc) {
+	if (!load->blank && !load->srcdoc && !load->blocked) {
 		error = frame_load_allowed(load->element->node.document, &load->response.url, load->element->tag == DOM_TAG_IFRAME, &allowed);
 		if (error != 0)
 			return error;
-		if (!allowed)
+		if (!allowed) {
+			frame_load_drop_handover(load);
 			return 0;
+		}
 
 		/* A redirect that ends at a document the frame would show for a second time among its ancestors ends there. */
 		error = frame_load_recursive(load->page, load->element, &load->response.url, &recursive);
 		if (error != 0)
 			return error;
-		if (recursive)
+		if (recursive) {
+			frame_load_drop_handover(load);
 			return 0;
+		}
+
+		/* A redirect's end is asked of the embedding document's policies again (with its path not compared). */
+		permitted = 1;
+		if (strcmp(wb_buffer_string(&load->requested), wb_buffer_string(&load->response.url)) != 0) {
+			error = frame_load_csp(load->element, wb_buffer_string(&load->response.url), 1, &permitted);
+			if (error != 0)
+				return error;
+		}
 
 		/* The headers may forbid the document to be shown in a frame: it then stays an empty one of this agent. */
-		error = frame_load_embedding(load);
+		if (permitted)
+			error = frame_load_embedding(load);
+		else
+			error = frame_load_refuse(load);
 		if (error != 0)
 			return error;
 
@@ -1865,6 +2245,14 @@ frame_load_activate(
 			window = NULL;
 	}
 
+	/* Nor is one of another origin than the window that navigated it to about:blank. */
+	if (window != NULL && load->initiated && !bind_origin_same(&load->initiator, bind_window_origin(window)))
+		window = NULL;
+
+	/* Nor, when the parent's attribute points the frame at about:blank, one that another origin's window made its own. */
+	if (window != NULL && !load->initiated && parent != NULL && (window->sandbox & BIND_SANDBOX_ORIGIN) == 0U && !bind_origin_same(bind_window_origin(window), bind_window_origin(parent)))
+		window = NULL;
+
 	/* Existing initial blank ownership is distinct from replacement of a loaded resource. */
 	if (load->blank && window != NULL) {
 		load->in_place = 1;
@@ -1881,8 +2269,10 @@ frame_load_activate(
 		error = frame_load_parse(load, &document);
 		if (error != 0) {
 			/* Unsupported MIME/ordinary refusal still creates no accessible child. */
-			if (error == ENOTSUP || error == EINVAL)
+			if (error == ENOTSUP || error == EINVAL) {
 				error = 0;
+				frame_load_drop_handover(load);
+			}
 			goto release_roots;
 		}
 
@@ -1892,6 +2282,13 @@ frame_load_activate(
 			error = frame_load_metadata(load, document);
 			if (error != 0)
 				goto release_roots;
+
+			/* What document.referrer reads: the Referer its request carried. */
+			if (load->referrer != NULL) {
+				error = page_document_set_referrer(load->page, document, load->referrer, load->referrer_policy, wb_buffer_string(&load->response.url));
+				if (error != 0)
+					goto release_roots;
+			}
 		}
 
 		/*
@@ -1939,17 +2336,21 @@ frame_load_activate(
 				goto release_roots;
 		}
 
-		/* Installs the actual parsed graph, never an earlier blank substitute. */
-		error = bind_frame_install(parent, load->element, document, &window);
+		/* Installs the actual parsed graph, never an earlier blank substitute; a sandbox its headers set without allow-same-origin makes its origin opaque from the start, before the prelude runs. */
+		error = bind_frame_install(parent, load->element, document, load->initiated ? &load->initiator : NULL,
+		    load->blocked || (policy & BIND_SANDBOX_ORIGIN) != 0, &window);
 		if (error != 0)
 			goto release_roots;
 
-		/* A document that stands for a refused response has an origin no one shares. */
-		if (load->blocked)
-			window->opaque = 1;
-
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);
+
+		/* The Content-Security-Policies its headers carry, before its scripts run (a blank or srcdoc document has none of its own: it inherits its parent's). */
+		if (!load->blank && !load->srcdoc) {
+			error = page_policy_install(window, load->response.status, (const char *)load->response.headers.data, load->response.headers.length, wb_buffer_string(&load->response.url));
+			if (error != 0)
+				goto release_roots;
+		}
 
 		/* Roots the executing child realm before the parser can invoke scripts. */
 		roots[1] = &window->realm->cell;
@@ -1977,7 +2378,7 @@ frame_load_activate(
 		}
 
 		/* The document's modules run once it is parsed, before its DOMContentLoaded. */
-		if (error == 0 && !window->detached)
+		if (error == 0 && !window->detached && !window->parser_aborted)
 			error = page_modules_run(load->page, window);
 
 		/* A parser or interpreter failure suppresses completion events. */
@@ -1995,8 +2396,15 @@ frame_load_activate(
 				goto release_roots;
 		}
 
+		/* A document whose parse a script stopped has no DOMContentLoaded and no load, nor its frame's. */
+		if (window->parser_aborted)
+			goto release_roots;
+
 		/* The sheets its links name start loading; its load waits for them. */
 		error = page_sheets_frame_start(load->page, window->document);
+		if (error != 0)
+			goto release_roots;
+		error = page_images_frame_start(load->page, window->document);
 		if (error != 0)
 			goto release_roots;
 		error = frame_load_events(window);
@@ -2132,6 +2540,11 @@ frame_load_remote(
 	response.ancestor_urls_length = ancestors.length;
 	response.ancestor_origins = (const char *)load->ancestor_origins.data;
 	response.ancestor_origins_length = load->ancestor_origins.length;
+	response.headers = (const char *)load->response.headers.data;
+	response.headers_length = load->response.headers.length;
+	response.status = load->response.status;
+	response.referrer = load->referrer;
+	response.referrer_policy = load->referrer_policy;
 	error = load->page->frame_calls->remote_load(load->page->frame_calls_context, load->page, load->element, &response);
 	wb_buffer_release(&ancestors);
 	wb_buffer_release(&name);
@@ -2229,21 +2642,48 @@ page_remote_loaded(
  * Points an iframe that shows a frame of another agent at a URL (its
  * document's script, a window that may navigate it): the page loads it as
  * a script's navigation of a frame, at its next checkpoint, into a frame of
- * another agent or of its own as its origin says.  The page's tasks are held.
+ * another agent or of its own as its origin says.  The navigation carries the
+ * URL of the document that made it (referrer; NULL or empty: none) and the
+ * referrer policy it gave (a NET_REFERRER_*; 0: none).  The page's tasks are held.
  */
 int
 page_remote_navigate(
 	struct page *page,
 	struct dom_element *element,
+	const struct bind_origin *initiator,
+	const char *referrer,
+	int referrer_policy,
 	const char *url)
 {
 	struct vm_string *string;
+	struct bind_origin *copy;
+	char *from;
 
 	/* The location is a string of the heap, which the element keeps alive. */
 	string = vm_string_from_utf8(page->heap, url, strlen(url));
 	if (string == NULL)
 		return ENOMEM;
+	copy = NULL;
+	if (initiator != NULL) {
+		copy = malloc(sizeof(*copy));
+		if (copy == NULL)
+			return ENOMEM;
+		*copy = *initiator;
+	}
+	from = NULL;
+	if (referrer != NULL && referrer[0] != '\0') {
+		from = strdup(referrer);
+		if (from == NULL) {
+			free(copy);
+			return ENOMEM;
+		}
+	}
 	element->child_navigation = string;
+	free(element->child_initiator);
+	element->child_initiator = copy;
+	free(element->child_referrer);
+	element->child_referrer = from;
+	element->child_referrer_policy = referrer_policy;
 
 	/* Started at the next checkpoint (this one, unless one runs). */
 	return page_frames_checkpoint(page);
@@ -2418,6 +2858,8 @@ frame_load_html(
 	window->document_parser = parser;
 	html_parser_transfer_ownership(parser);
 	html_parser_set_script_hook(parser, frame_load_inline, window);
+	html_parser_set_image_hook(parser, page_image_parsed, window->host.context);
+	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, window);
 	window->document_parser_depth++;
 	active = 1;
 	error = html_parser_feed(parser, units.data, units.length);
@@ -2464,9 +2906,12 @@ frame_load_inline(
 	struct wb_buffer bytes;
 	struct wb_buffer content_type;
 	struct wb_units units;
+	struct bind_script_scope scope;
 	int status;
 	int failed;
 	int canceled;
+	int allowed;
+	int trusted;
 	int error;
 
 	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
@@ -2536,8 +2981,16 @@ frame_load_inline(
 			error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
 		if (error == 0)
 			error = net_url_serialize(&parsed, 0, &location);
+
+		/* A policy may refuse the script's URL: it is then a script that could not be fetched, and nothing is fetched. */
+		trusted = 0;
+		if (error == 0) {
+			error = bind_csp_check_script(window, script, wb_buffer_string(&location), NULL, 0, 0, &allowed, &trusted);
+			if (error == 0 && !allowed)
+				error = EACCES;
+		}
 		if (error == 0)
-			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
+			error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)
@@ -2555,9 +3008,11 @@ frame_load_inline(
 			error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
 		if (error == 0) {
 			if (!failed) {
-				bind_window_set_current_script(window, &script->node);
-				error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final));
-				bind_window_set_current_script(window, NULL);
+				error = bind_window_enter_script(window, script, &scope);
+				if (error == 0) {
+					error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final), trusted);
+					bind_window_leave_script(window, &scope);
+				}
 			}
 			if (error == 0 && !window->detached)
 				error = bind_fire_event(window, &script->node, failed ? "error" : "load", 0, &canceled);
@@ -2757,6 +3212,10 @@ frame_load_waiting(
 	if (page_sheets_frame_pending(page, window->document))
 		return 1;
 
+	/* An image it shows has not come, or its element has not heard its load or error yet. */
+	if (page_images_frame_pending(page, window->document))
+		return 1;
+
 	/* Nothing is on its way. */
 	return 0;
 }
@@ -2878,11 +3337,298 @@ frame_cache_find(
 	size_t index;
 
 	for (index = 0; index < page->frame_cache.count; index++) {
-		entry = wb_vector_at(&page->frame_cache, index);
+		entry = frame_cache_at(page, index);
 		if (entry->element == element)
 			return entry;
 	}
 	return NULL;
+}
+
+/* Marks the pictures the painted documents the page keeps for its iframes point at (their trees and lists), for page_images_sweep. */
+void
+page_frames_mark_images(
+	struct page *page,
+	struct page_image_marks *marks)
+{
+	struct frame_cache_entry *entry;
+	size_t index;
+
+	for (index = 0; index < page->frame_cache.count; index++) {
+		entry = frame_cache_at(page, index);
+		if (entry->frame == NULL)
+			continue;
+		if (entry->frame->tree != NULL)
+			page_image_marks_tree(marks, entry->frame->tree);
+		page_image_marks_list(marks, &entry->frame->list);
+	}
+}
+
+/* An entry of the page's frame cache by the address of its element, for page_frames_prune. */
+struct frame_cache_key {
+	uintptr_t address;
+	size_t index;
+};
+
+/* Orders the keys by address. */
+static int
+frame_cache_key_compare(
+	const void *left,
+	const void *right)
+{
+	uintptr_t a;
+	uintptr_t b;
+
+	a = ((const struct frame_cache_key *)left)->address;
+	b = ((const struct frame_cache_key *)right)->address;
+	return a < b ? -1 : (a > b ? 1 : 0);
+}
+
+/* Marks the entries whose element is the node of a box of a tree, queueing the ones newly marked (0, or ENOMEM). */
+static int
+frame_cache_mark_tree(
+	const struct layout_tree *tree,
+	const struct frame_cache_key *keys,
+	size_t count,
+	unsigned char *live,
+	size_t *queue,
+	size_t *queued,
+	struct wb_vector *boxes)
+{
+	const struct layout_box *box;
+	const struct layout_box *child;
+	const struct frame_cache_key *found;
+	struct frame_cache_key key;
+
+	if (tree->root == NULL)
+		return 0;
+	wb_vector_clear(boxes);
+	box = tree->root;
+	if (wb_vector_push(boxes, &box) != 0)
+		return ENOMEM;
+	while (boxes->count != 0) {
+		box = *(const struct layout_box **)wb_vector_at(boxes, boxes->count - 1U);
+		wb_vector_pop(boxes);
+		if (box->node != NULL) {
+			key.address = (uintptr_t)box->node;
+			found = bsearch(&key, keys, count, sizeof(*keys), frame_cache_key_compare);
+			if (found != NULL && !live[found->index]) {
+				live[found->index] = 1;
+				queue[(*queued)++] = found->index;
+			}
+		}
+		for (child = box->first_child; child != NULL; child = child->next) {
+			if (wb_vector_push(boxes, &child) != 0)
+				return ENOMEM;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Lets go of the painted documents the page keeps for iframes it no longer shows (after a layout, before its
+ * generations are taken): an entry stays while its element has a box in the page's layout, or in the kept tree of
+ * an entry that stays (an iframe inside an iframe).  The elements are compared by address alone, as one taken out
+ * of its document may be gone.  Nothing goes while an entry is held on a stack (frame_cache_busy).
+ */
+void
+page_frames_prune(
+	struct page *page)
+{
+	struct frame_cache_entry *entry;
+	struct frame_cache_key *keys;
+	struct bind_window *window;
+	struct wb_vector boxes;
+	unsigned char *live;
+	unsigned char *known;
+	size_t *queue;
+	size_t queued;
+	size_t before;
+	size_t count;
+	size_t index;
+	size_t found;
+	size_t kept;
+	int error;
+
+	/* None inside a lend or a painting (skipping only puts it off to the next layout). */
+	count = page->frame_cache.count;
+	if (count == 0 || !page->laid_out || page->lending != 0 || page->painting != 0 || page->frame_cache_busy != 0)
+		return;
+	keys = calloc(count, sizeof(*keys));
+	live = calloc(count, sizeof(*live));
+	known = calloc(count, sizeof(*known));
+	queue = calloc(count, sizeof(*queue));
+	if (keys == NULL || live == NULL || known == NULL || queue == NULL) {
+		free(keys);
+		free(live);
+		free(known);
+		free(queue);
+		return;
+	}
+	for (index = 0; index < count; index++) {
+		entry = frame_cache_at(page, index);
+		keys[index].address = (uintptr_t)(const void *)entry->element;
+		keys[index].index = index;
+	}
+	qsort(keys, count, sizeof(*keys), frame_cache_key_compare);
+
+	/*
+	 * The iframes of the page's layout, then of the frames that stay, until no more are found.  Those of the page's
+	 * layout just made, and of a frame that may be read (frame_cache_tree), are known to be alive.
+	 */
+	wb_vector_init(&boxes, sizeof(const struct layout_box *));
+	queued = 0;
+	error = frame_cache_mark_tree(&page->layout, keys, count, live, queue, &queued, &boxes);
+	for (index = 0; index < queued; index++)
+		known[queue[index]] = 1;
+	for (index = 0; error == 0 && index < queued; index++) {
+		entry = frame_cache_at(page, queue[index]);
+		if (entry->frame == NULL || entry->frame->tree == NULL)
+			continue;
+		before = queued;
+		error = frame_cache_mark_tree(entry->frame->tree, keys, count, live, queue, &queued, &boxes);
+		if (known[queue[index]] && frame_cache_tree(entry, entry->element) != NULL) {
+			for (found = before; found < queued; found++)
+				known[queue[found]] = 1;
+		}
+	}
+	wb_vector_release(&boxes);
+
+	/*
+	 * After a painting, the frames it did not ask for, and those of a document the iframe no longer shows, go too
+	 * (their entries stay), unless the frame's painting is held: what their documents kept for them goes with them,
+	 * as it does for an entry whose frame went when its element showed another document (frame_cache_refresh).
+	 */
+	if (error == 0 && page->paint_generation != page->frames_pruned) {
+		for (index = 0; index < count; index++) {
+			entry = frame_cache_at(page, index);
+			if (live[index] && entry->frame == NULL && entry->document != NULL) {
+				frame_cache_settle(page, entry->document);
+				entry->document = NULL;
+			}
+			if (!live[index] || !known[index] || entry->frame == NULL)
+				continue;
+			window = bind_frame_child(&entry->element->node);
+			if (window != NULL && window->frame_hold)
+				continue;
+			if (entry->seen && window != NULL && !window->detached && window->document == entry->document)
+				continue;
+			paint_frame_release(entry->frame);
+			entry->frame = NULL;
+			frame_cache_settle(page, entry->document);
+			entry->document = NULL;
+		}
+		for (index = 0; index < count; index++)
+			frame_cache_at(page, index)->seen = 0;
+		page->frames_pruned = page->paint_generation;
+	}
+
+	/* The others go (all stay when memory ran out), with what their documents kept for them; the ones that stay keep their order. */
+	if (error == 0) {
+		for (index = 0; index < count; index++) {
+			entry = frame_cache_at(page, index);
+			if (!live[index]) {
+				paint_frame_release(entry->frame);
+				entry->frame = NULL;
+			}
+		}
+		for (index = 0; index < count; index++) {
+			entry = frame_cache_at(page, index);
+			if (!live[index])
+				frame_cache_settle(page, entry->document);
+		}
+		kept = 0;
+		for (index = 0; index < count; index++) {
+			entry = frame_cache_at(page, index);
+			if (!live[index]) {
+				layout_transition_release(&entry->transition);
+				vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->document);
+				free(entry);
+				continue;
+			}
+			if (kept != index)
+				*(struct frame_cache_entry **)wb_vector_at(&page->frame_cache, kept) = entry;
+			kept++;
+		}
+		page->frame_cache.count = kept;
+	}
+	free(keys);
+	free(live);
+	free(known);
+	free(queue);
+}
+
+/*
+ * Gives the tree of the frame an entry keeps when its nodes may be read: the frame was made of the document the
+ * iframe shows now, and that document kept every subtree taken out of it since the frame was begun (NULL otherwise,
+ * as for a frame not painted yet).  Its nodes are then in the document or in what it keeps, so alive, though some
+ * may be out of the document now (as for the page's own layout between a script and the next layout).
+ */
+static struct layout_tree *
+frame_cache_tree(
+	const struct frame_cache_entry *entry,
+	const struct dom_element *element)
+{
+	struct bind_window *window;
+
+	if (entry == NULL || entry->frame == NULL || entry->frame->tree == NULL || entry->document == NULL)
+		return NULL;
+	window = bind_frame_child(&element->node);
+	if (window == NULL || window->detached || window->document != entry->document || entry->document->kept_lost > entry->stamp)
+		return NULL;
+	return entry->frame->tree;
+}
+
+/*
+ * Tells a document to keep what is taken out of it for as long as a frame the page keeps of it was begun before
+ * (the oldest such frame's serial), or to stop when the page keeps none of it that may be read (one begun before
+ * the document lost what it kept is not read again).
+ */
+static void
+frame_cache_settle(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct frame_cache_entry *entry;
+	uint64_t oldest;
+	size_t index;
+	int kept;
+
+	if (document == NULL)
+		return;
+	kept = 0;
+	oldest = UINT64_MAX;
+	for (index = 0; index < page->frame_cache.count; index++) {
+		entry = frame_cache_at(page, index);
+		if (entry->frame == NULL || entry->document != document || entry->stamp < document->kept_lost)
+			continue;
+		kept = 1;
+		if (entry->stamp < oldest)
+			oldest = entry->stamp;
+	}
+	if (!kept)
+		dom_keep_removed(document, 0);
+	else
+		dom_kept_release(document, oldest);
+}
+
+/*
+ * Lets every document the page keeps frames of go of what it kept for them, when the page's heap is full (the frames
+ * are then not read until painted again: frame_cache_tree).
+ */
+static void
+frame_cache_pressure(
+	void *context)
+{
+	struct page *page;
+	struct frame_cache_entry *entry;
+	size_t index;
+
+	page = context;
+	for (index = 0; index < page->frame_cache.count; index++) {
+		entry = frame_cache_at(page, index);
+		if (entry->document != NULL && entry->document->keep_removed)
+			dom_kept_lose(entry->document);
+	}
 }
 
 /* Finds the entry the page keeps for an iframe, making an empty one when it has none (NULL when memory runs out). */
@@ -2892,16 +3638,75 @@ frame_cache_get(
 	const struct dom_element *element)
 {
 	struct frame_cache_entry *entry;
-	struct frame_cache_entry made;
 
 	entry = frame_cache_find(page, element);
 	if (entry != NULL)
 		return entry;
-	memset(&made, 0, sizeof(made));
-	made.element = element;
-	if (wb_vector_push(&page->frame_cache, &made) != 0)
+	entry = calloc(1, sizeof(*entry));
+	if (entry == NULL)
 		return NULL;
-	return frame_cache_find(page, element);
+	entry->element = element;
+	entry->epoch = element->child_loaded_epoch;
+	if (vm_heap_add_root(page->heap, (struct vm_cell **)&entry->document) != 0) {
+		free(entry);
+		return NULL;
+	}
+	if (wb_vector_push(&page->frame_cache, &entry) != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->document);
+		free(entry);
+		return NULL;
+	}
+	vm_heap_set_pressure(page->heap, frame_cache_pressure, page);
+	return entry;
+}
+
+/*
+ * An iframe element is leaving its document: its entry stops naming an element (the address may be used again by
+ * another).  Only the address is compared, nothing is read from the element.  The entry stays (it may be on a
+ * stack) and goes at the next prune.  The iframes of the document it showed leave through their own calls.
+ */
+void
+page_frame_removed(
+	void *context,
+	struct dom_element *element)
+{
+	struct frame_cache_entry *entry;
+
+	entry = frame_cache_find(context, element);
+	if (entry != NULL)
+		entry->element = NULL;
+}
+
+/* Starts an entry again when a document replaced the one its element showed (the frame kept is the old document's picture). */
+static void
+frame_cache_refresh(
+	struct frame_cache_entry *entry,
+	const struct dom_element *element)
+{
+	if (entry->epoch == element->child_loaded_epoch)
+		return;
+	if (entry->on) {
+		layout_transition_release(&entry->transition);
+		entry->on = 0;
+	}
+	paint_frame_release(entry->frame);
+	entry->frame = NULL;
+	entry->generation++;
+	entry->epoch = element->child_loaded_epoch;
+}
+
+/* frame_cache_get, for the document the element shows now. */
+static struct frame_cache_entry *
+frame_cache_current(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct frame_cache_entry *entry;
+
+	entry = frame_cache_get(page, element);
+	if (entry != NULL)
+		frame_cache_refresh(entry, element);
+	return entry;
 }
 
 /*
@@ -2991,21 +3796,32 @@ frame_tree(
  * page's cache (NULL out when the frame has no document or cascade yet; otherwise a reference the caller releases).
  */
 static int
-frame_make(
+frame_make_held(
 	struct page *page,
 	const struct dom_element *element,
 	layout_unit width,
 	layout_unit height,
 	float zoom,
+	struct dom_document *document,
+	uint64_t stamp,
+	struct dom_document **old,
 	struct paint_frame **out)
 {
 	struct layout_tree *tree;
 	struct paint_frame *frame;
 	struct frame_cache_entry *entry;
+	struct bind_window *window;
+	struct bind_window *window0;
+	uint64_t epoch0;
 	int status;
 
 	*out = NULL;
-	entry = frame_cache_get(page, element);
+	*old = NULL;
+	entry = frame_cache_current(page, element);
+
+	/* The context the frame is made for: a script the lends let run may replace it (the tree is then of a document that is gone). */
+	window0 = bind_frame_child(&element->node);
+	epoch0 = element->child_loaded_epoch;
 	status = frame_tree(page, element, width, height, zoom, entry != NULL && entry->on ? &entry->transition : NULL, &tree);
 	if (status != 0 || tree == NULL)
 		return status;
@@ -3018,8 +3834,16 @@ frame_make(
 	frame->tree = tree;
 	frame->refs = 1U;
 	status = page_lend_paint(page, &frame->list, tree);
+
+	/* A script the lends let run may have taken the iframe out, or shown another document in it: it shows nothing then. */
+	window = bind_frame_child(&element->node);
+	if (status == 0 && (window == NULL || window != window0 || element->child_loaded_epoch != epoch0 || window->detached ||
+	    window->document == NULL)) {
+		paint_frame_release(frame);
+		return 0;
+	}
 	if (status == 0)
-		status = page_paint_frame_focus(page, &frame->list, tree, bind_frame_child(&element->node)->document);
+		status = page_paint_frame_focus(page, &frame->list, tree, window->document);
 	if (status != 0) {
 		paint_frame_release(frame);
 		return status;
@@ -3031,9 +3855,51 @@ frame_make(
 		portable_atomic_fetch_add(&frame->refs, 1U, PORTABLE_RELAXED);
 		paint_frame_release(entry->frame);
 		entry->frame = frame;
+		*old = entry->document;
+		entry->document = document;
+		entry->stamp = stamp;
 	}
 	*out = frame;
 	return 0;
+}
+
+/* frame_make, with the page's frame cache held (no entry goes while it runs). */
+static int
+frame_make(
+	struct page *page,
+	const struct dom_element *element,
+	layout_unit width,
+	layout_unit height,
+	float zoom,
+	struct paint_frame **out)
+{
+	struct bind_window *window;
+	struct dom_document *document;
+	struct dom_document *old;
+	uint64_t stamp;
+	int status;
+
+	/*
+	 * The document keeps what is taken out of it from before the frame is begun (a script the lends let run may
+	 * take nodes out of it), unless it is of another heap: then the frame is not read (frame_cache_tree).
+	 */
+	document = NULL;
+	window = bind_frame_child(&element->node);
+	if (window != NULL && !window->detached && window->document != NULL && window->document->heap == page->heap) {
+		document = window->document;
+		dom_keep_removed(document, 1);
+	}
+	stamp = dom_detach_serial();
+
+	page->frame_cache_busy++;
+	status = frame_make_held(page, element, width, height, zoom, document, stamp, &old, out);
+	page->frame_cache_busy--;
+
+	/* What the frames the page keeps no longer need goes. */
+	frame_cache_settle(page, document);
+	if (old != document)
+		frame_cache_settle(page, old);
+	return status;
 }
 
 /*
@@ -3053,6 +3919,7 @@ page_frame_paint(
 	struct page *page;
 	struct bind_window *window;
 	struct frame_cache_entry *entry;
+	int status;
 
 	page = context;
 	*out = NULL;
@@ -3060,12 +3927,19 @@ page_frame_paint(
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
 	entry = frame_cache_find(page, element);
+	if (entry != NULL)
+		frame_cache_refresh(entry, element);
 	if (window->frame_hold && entry != NULL && entry->frame != NULL) {
+		entry->seen = 1;
 		portable_atomic_fetch_add(&entry->frame->refs, 1U, PORTABLE_RELAXED);
 		*out = entry->frame;
 		return 0;
 	}
-	return frame_make(page, element, width, height, zoom, out);
+	status = frame_make(page, element, width, height, zoom, out);
+	entry = frame_cache_find(page, element);
+	if (entry != NULL)
+		entry->seen = 1;
+	return status;
 }
 
 /* Paints the document an <iframe> shows as it is now and keeps it (the frame is then asked to hold it). */
@@ -3298,7 +4172,7 @@ frame_elements_sum(
 
 	/* The frames the page painted. */
 	for (index = 0; index < page->frame_cache.count; index++)
-		sum += ((const struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->generation;
+		sum += frame_cache_at(page, index)->generation;
 	return sum;
 }
 
@@ -3347,7 +4221,7 @@ page_frames_generation_count(
 	} else {
 		sum = frame_generation_walk(&page->document->node, 0, iframes);
 		for (index = 0; index < page->frame_cache.count; index++)
-			sum += ((const struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->generation;
+			sum += frame_cache_at(page, index)->generation;
 	}
 
 	/* A sheet of a frame's link came or failed: the frames are laid out again. */
@@ -3358,7 +4232,7 @@ page_frames_generation_count(
 		whole_iframes = 0;
 		whole = frame_generation_walk(&page->document->node, 0, &whole_iframes);
 		for (index = 0; index < page->frame_cache.count; index++)
-			whole += ((const struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->generation;
+			whole += frame_cache_at(page, index)->generation;
 		whole += page->frame_sheets_generation;
 		if (whole != sum || whole_iframes != *iframes) {
 			page->cache.mismatches++;
@@ -3368,32 +4242,88 @@ page_frames_generation_count(
 	return sum;
 }
 
+/* How many times a hit test paints an iframe again whose kept frame may not be read (a script may run meanwhile). */
+#define FRAME_HIT_REPAINTS 4
+
+/*
+ * Paints again the document of an iframe whose kept frame may not be read (frame_cache_tree), in a box of a layout,
+ * for a hit test outside a painting, a lend and a held painting, once while the page's painting stays the same (a
+ * hit test then finds the iframe itself): 1 when the frame may be read now.
+ */
+static int
+frame_hit_repaint(
+	struct page *page,
+	const struct dom_element *element,
+	const struct layout_box *box)
+{
+	struct frame_cache_entry *entry;
+	struct bind_window *window;
+	struct paint_frame *frame;
+	layout_unit width;
+	layout_unit height;
+	float zoom;
+	int status;
+
+	entry = frame_cache_find(page, element);
+	if (entry != NULL && entry->repainted && entry->repainted_at == page->paint_generation)
+		return 0;
+	if (page->painting != 0 || page->lending != 0 || page->frame_cache_busy != 0 || vm_thread_is_borrower())
+		return 0;
+	window = bind_frame_child(&element->node);
+	if (window == NULL || window->detached || window->document == NULL || window->document->heap != page->heap ||
+	    window->frame_hold)
+		return 0;
+	width = box->width;
+	height = box->height;
+	zoom = box->style->zoom_eff;
+	if (width <= 0 || height <= 0)
+		return 0;
+	status = frame_make(page, element, width, height, zoom, &frame);
+	entry = frame_cache_find(page, element);
+	if (entry != NULL) {
+		entry->repainted = 1;
+		entry->repainted_at = page->paint_generation;
+	}
+	if (status != 0 || frame == NULL)
+		return 0;
+	paint_frame_release(frame);
+	return frame_cache_tree(entry, element) != NULL;
+}
+
 /*
  * Finds the node under a point of the page (document coordinates in pixels), going into the documents of the iframes
  * it is in: the node (text too), how far the point's document is from the page's top left (a frame's content box)
- * and the layout the node is in (the page's, or its frame's).  NULL when the page has no box there.
+ * and the layout the node is in (the page's, or its frame's).  NULL when the page has no box there; in an iframe where
+ * its document has none, that document's root element; an iframe whose kept frame may not be read (frame_cache_tree)
+ * is itself the node, as one not painted yet.  With image_maps a point on an img with an image map is the
+ * area of the map it is in, as an event's target is.
  */
-struct dom_node *
-page_hit_node_in(
+static struct dom_node *
+frame_hit_node(
 	struct page *page,
 	int x,
 	int y,
 	int *offset_x,
 	int *offset_y,
-	const struct layout_tree **found)
+	const struct layout_tree **found,
+	int image_maps)
 {
 	const struct layout_tree *tree;
+	const struct layout_tree *frame_tree;
 	const struct layout_box *box;
 	const struct dom_element *element;
-	struct frame_cache_entry *entry;
+	struct dom_document *shown;
 	struct dom_node *node;
 	struct dom_node *inner;
 	layout_unit px;
 	layout_unit py;
+	layout_unit frame_x;
+	layout_unit frame_y;
 	layout_unit left;
 	layout_unit top;
 	layout_unit origin_x;
 	layout_unit origin_y;
+	int repaints;
 	int depth;
 
 	*offset_x = 0;
@@ -3407,36 +4337,97 @@ page_hit_node_in(
 	node = layout_hit_node(tree, px, py);
 	left = 0;
 	top = 0;
+	repaints = 0;
 	for (depth = 0; node != NULL && depth < PAGE_FRAME_DEPTH; depth++) {
 		element = (const struct dom_element *)node;
 		if (node->type != DOM_ELEMENT || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
 			break;
-		entry = frame_cache_find(page, element);
+		frame_tree = frame_cache_tree(frame_cache_find(page, element), element);
 		box = layout_box_of(tree, node);
-		if (entry == NULL || entry->frame == NULL || entry->frame->tree == NULL || box == NULL)
+
+		/* A kept frame that may not be read is painted again, and the walk starts over (the paint may run a script). */
+		if (frame_tree == NULL && box != NULL && repaints < FRAME_HIT_REPAINTS && frame_hit_repaint(page, element, box)) {
+			repaints++;
+			if (!page->laid_out)
+				return NULL;
+			tree = &page->layout;
+			px = (layout_unit)x * LAYOUT_UNIT;
+			py = (layout_unit)y * LAYOUT_UNIT;
+			node = layout_hit_node(tree, px, py);
+			left = 0;
+			top = 0;
+			depth = -1;
+			continue;
+		}
+		if (frame_tree == NULL || box == NULL)
 			break;
 		if (!page_box_content_origin(tree, box, node, &origin_x, &origin_y))
 			break;
 
 		/* The point in the frame's own document: from its content box. */
-		px -= origin_x;
-		py -= origin_y;
-		if (px < 0 || py < 0 || px >= box->width || py >= box->height)
+		frame_x = px - origin_x;
+		frame_y = py - origin_y;
+		if (frame_x < 0 || frame_y < 0 || frame_x >= box->width || frame_y >= box->height)
 			break;
-		tree = entry->frame->tree;
-		px += tree->scroll_x;
-		py += tree->scroll_y;
-		inner = layout_hit_node(tree, px, py);
+		frame_x += frame_tree->scroll_x;
+		frame_y += frame_tree->scroll_y;
+		inner = layout_hit_node(frame_tree, frame_x, frame_y);
+
+		/* Where the frame's document has no box, its root element, as for the page's own (page_input_element_at). */
+		if (inner == NULL) {
+			shown = page_frame_document(page, element);
+			for (inner = shown != NULL ? shown->node.first_child : NULL; inner != NULL; inner = inner->next) {
+				if (inner->type == DOM_ELEMENT)
+					break;
+			}
+		}
+
+		/* A document without one: the iframe, in the layout it is in. */
 		if (inner == NULL)
 			break;
+		tree = frame_tree;
+		px = frame_x;
+		py = frame_y;
 		left += origin_x - tree->scroll_x;
 		top += origin_y - tree->scroll_y;
 		node = inner;
 	}
+
+	/* Inside an inline svg, the SVG element drawn at the point. */
+	node = page_hit_svg(tree, node, px, py);
+	if (image_maps)
+		node = page_hit_image_map(tree, node, px, py);
 	*offset_x = (int)layout_to_px(left);
 	*offset_y = (int)layout_to_px(top);
 	*found = tree;
 	return node;
+}
+
+/* Finds the node under a point of the page, as frame_hit_node does without the areas of image maps. */
+struct dom_node *
+page_hit_node_in(
+	struct page *page,
+	int x,
+	int y,
+	int *offset_x,
+	int *offset_y,
+	const struct layout_tree **found)
+{
+	return frame_hit_node(page, x, y, offset_x, offset_y, found, 0);
+}
+
+/* Finds the node an event at a point of the page (document coordinates in pixels) targets: the area of an image map where the point is in one. */
+struct dom_node *
+page_hit_target(
+	struct page *page,
+	int x,
+	int y)
+{
+	const struct layout_tree *found;
+	int offset_x;
+	int offset_y;
+
+	return frame_hit_node(page, x, y, &offset_x, &offset_y, &found, 1);
 }
 
 /*
@@ -3526,8 +4517,8 @@ page_frame_tree(
 	const struct dom_element *chain[PAGE_FRAME_DEPTH + 1];
 	const struct dom_document *walk;
 	struct layout_tree *at;
+	struct layout_tree *frame;
 	const struct layout_box *box;
-	struct frame_cache_entry *entry;
 	struct dom_element *owner;
 	layout_unit origin_x;
 	layout_unit origin_y;
@@ -3562,12 +4553,12 @@ page_frame_tree(
 	while (count > 0) {
 		count--;
 		box = layout_box_of(at, &chain[count]->node);
-		entry = frame_cache_find(page, chain[count]);
-		if (box == NULL || entry == NULL || entry->frame == NULL || entry->frame->tree == NULL)
+		frame = frame_cache_tree(frame_cache_find(page, chain[count]), chain[count]);
+		if (box == NULL || frame == NULL)
 			return 0;
 		if (!page_box_content_origin(at, box, &chain[count]->node, &origin_x, &origin_y))
 			return 0;
-		at = entry->frame->tree;
+		at = frame;
 		*left += origin_x - at->scroll_x;
 		*top += origin_y - at->scroll_y;
 	}
@@ -3799,38 +4790,62 @@ page_hit_node(
 }
 
 /* The view transition of a frame's document, as the page's is (page_view_transition): steps 1 (capture the old state), 2 (the new state, shown), 0 (end). */
-int
-page_frame_view_transition(
-	void *context,
+static int
+frame_view_transition_held(
+	struct page *page,
 	struct dom_element *element,
 	int step)
 {
-	struct page *page;
 	struct frame_cache_entry *entry;
 	struct layout_transition_name *name;
 	struct layout_tree *tree;
+	struct bind_window *window;
+	struct bind_window *window0;
 	const struct layout_box *box;
+	uint64_t epoch0;
 	size_t index;
 	int error;
 
-	page = context;
-	entry = frame_cache_get(page, element);
+	entry = frame_cache_current(page, element);
 	if (entry == NULL)
 		return 0;
 	if (step == 0 || step == 1) {
 		if (entry->on) {
+			/* A frame painted while the transition was shown draws its captured images, which go with it: it is not given again. */
+			if (entry->transition.show) {
+				paint_frame_release(entry->frame);
+				entry->frame = NULL;
+				frame_cache_settle(page, entry->document);
+				entry->document = NULL;
+			}
 			layout_transition_release(&entry->transition);
 			entry->on = 0;
 			entry->generation++;
 		}
 		if (step == 0)
 			return 1;
+		window0 = bind_frame_child(&element->node);
+		epoch0 = element->child_loaded_epoch;
 		error = frame_tree(page, element, 0, 0, 0.0f, NULL, &tree);
 		if (error != 0 || tree == NULL || tree->root == NULL) {
 			if (tree != NULL) {
 				layout_release(tree);
 				free(tree);
 			}
+			return 0;
+		}
+
+		/* Found again (a script the lend let run may have taken the iframe out, or shown another document in it: nothing is kept then). */
+		window = bind_frame_child(&element->node);
+		if (window == NULL || window != window0 || element->child_loaded_epoch != epoch0 || window->detached) {
+			layout_release(tree);
+			free(tree);
+			return 0;
+		}
+		entry = frame_cache_get(page, element);
+		if (entry == NULL) {
+			layout_release(tree);
+			free(tree);
 			return 0;
 		}
 		entry->on = 1;
@@ -3886,20 +4901,35 @@ page_frame_view_transition(
 	return 1;
 }
 
-/* The milliseconds until the animations of a frame's shown transition tree have all ended. */
-double
-page_frame_view_transition_duration(
+/* page_frame_view_transition, with the page's frame cache held (no entry goes while it runs). */
+int
+page_frame_view_transition(
 	void *context,
-	struct dom_element *element)
+	struct dom_element *element,
+	int step)
 {
 	struct page *page;
+	int result;
+
+	page = context;
+	page->frame_cache_busy++;
+	result = frame_view_transition_held(page, element, step);
+	page->frame_cache_busy--;
+	return result;
+}
+
+/* The milliseconds until the animations of a frame's shown transition tree have all ended, the cache held. */
+static double
+frame_view_transition_duration_held(
+	struct page *page,
+	struct dom_element *element)
+{
 	struct frame_cache_entry *entry;
 	struct layout_tree *tree;
 	double longest;
 
-	page = context;
 	entry = frame_cache_find(page, element);
-	if (entry == NULL || !entry->on)
+	if (entry == NULL || !entry->on || entry->epoch != element->child_loaded_epoch)
 		return 0.0;
 	if (frame_tree(page, element, 0, 0, 0.0f, &entry->transition, &tree) != 0 || tree == NULL)
 		return 0.0;
@@ -3907,6 +4937,22 @@ page_frame_view_transition_duration(
 	layout_release(tree);
 	free(tree);
 	return longest;
+}
+
+/* The milliseconds until the animations of a frame's shown transition tree have all ended. */
+double
+page_frame_view_transition_duration(
+	void *context,
+	struct dom_element *element)
+{
+	struct page *page;
+	double result;
+
+	page = context;
+	page->frame_cache_busy++;
+	result = frame_view_transition_duration_held(page, element);
+	page->frame_cache_busy--;
+	return result;
 }
 
 /* Tells whether the page holds no frame at all (none of its own agent's, none of another's), so that nothing below it needs a look. */

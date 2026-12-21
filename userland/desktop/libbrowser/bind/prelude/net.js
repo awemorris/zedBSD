@@ -4,8 +4,9 @@
 
 // The network objects of the web platform written in the page's own language: fetch, Headers,
 // Request, Response, Blob, File, FileReader, FormData, TextEncoder, TextDecoder, XMLHttpRequest, sendBeacon.
-// bind/prelude.c runs this over a few natives: send(method, url, headerLines, body, callback, credentials, mode) starts a
-// request (the page's loader; callback(error, status, url, headerLines, bodyBuffer) is called on the page's event loop; the body
+// bind/prelude.c runs this over a few natives: send(method, url, headerLines, body, callback, credentials, mode, referrer,
+// referrerPolicy, redirect) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer, type) is
+// called on the page's event loop, type 0 basic, 1 cors, 2 opaque, 3 opaqueredirect; the body
 // of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; a response's body is an ArrayBuffer),
 // cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode)
 // a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer], and
@@ -17,13 +18,47 @@
 // tools/gen-prelude.py makes bind/prelude-net.inc from this file.
 (function (native, g) {
   'use strict';
-  function def(o, name, f) { Object.defineProperty(o, name, { value: f, writable: true, configurable: true, enumerable: false }); }
-  function hidden(o, name, v) { Object.defineProperty(o, name, { value: v, writable: true, configurable: true, enumerable: false }); }
-  function tag(C, name) { Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true }); }
+  // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
+  var OBJECT_DEFINE_PROPERTY = Object.defineProperty;
+  // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).
+  var def = native.shared.def;
+  function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
+  function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true }); }
   function lower(s) { return String(s).toLowerCase(); }
   // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.
   function apiBase() { return g.document ? g.document.baseURI : g.location.href; }
+  // The URL class and its getters as they are before a page's scripts run (a page may replace the global and the members of its prototype):
+  // the address a request goes to is made and read through them.
+  var SAFE_URL = g.URL, URL_HREF = SAFE_URL ? Function.prototype.call.bind(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'href').get) : null,
+      URL_PROTOCOL = SAFE_URL ? Function.prototype.call.bind(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'protocol').get) : null;
+  function absoluteURL(url, base) { return URL_HREF(new SAFE_URL(url, base)); }
+  // Whether a URL is of a web resource (http or https).
+  function isWebURL(url, base) { var p = URL_PROTOCOL(new SAFE_URL(url, base)); return p === 'http:' || p === 'https:'; }
   var KEY = {};
+  // The timers this file's own tasks are queued with: timers of their own, with numbers a page's clearTimeout does not reach.
+  var SET_TIMEOUT = native.setOwnTimer, CLEAR_TIMEOUT = native.clearOwnTimer;
+  // The microtask queue, the promises, the listeners and the events of this file's own tasks, taken as the timers are.
+  var UNCURRY = Function.prototype.bind.bind(Function.prototype.call), QUEUE_MICROTASK = g.queueMicrotask, SAFE_EVENT = g.Event, REFLECT_APPLY = Reflect.apply;
+  var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);
+  var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),
+      EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);
+  // The event handlers (onload and the like) that XMLHttpRequest and FileReader call themselves (fire below), by object and type: each
+  // is { f: the function, t: native.incumbent() of the script that set it }, and fire calls f with that script's realm as the
+  // incumbent (HTML's callback context), as the browser calls the handlers of its own objects.
+  var OWN_HANDLERS = new WeakMap(), OBJECT_CREATE = Object.create, WEAK_MAP_GET = Function.prototype.call.bind(WeakMap.prototype.get), WEAK_MAP_SET = Function.prototype.call.bind(WeakMap.prototype.set);
+  function ownHandlers(proto, types) {
+    types.forEach(function (type) {
+      OBJECT_DEFINE_PROPERTY(proto, 'on' + type, { __proto__: null,
+        get: function () { var all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type]; return h ? h.f : null; },
+        set: function (v) {
+          var all = WEAK_MAP_GET(OWN_HANDLERS, this);
+          if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(OWN_HANDLERS, this, all); }
+          all[type] = typeof v === 'function' || (typeof v === 'object' && v !== null) ? { f: v, t: native.incumbent() } : null;
+        },
+        configurable: true, enumerable: true
+      });
+    });
+  }
   var STATUS_TEXT = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently',
     302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request',
     401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 408: 'Request Timeout', 409: 'Conflict',
@@ -166,7 +201,16 @@
     }
     Object.keys(init).forEach(function (k) { self.append(k, init[k]); });
   }
-  function requestHeaders(init) { var h = new Headers(); h._guard = 'request'; fillHeaders(h, init); return h; }
+  // The headers a no-cors request may carry (the no-CORS-safelisted request-headers of Fetch): these names, with a
+  // CORS-safelisted value (at most 128 bytes, none of the unsafe bytes, a Content-Type of a form or plain text).
+  var NO_CORS_NAMES = ['accept', 'accept-language', 'content-language', 'content-type'];
+  function noCorsSafelisted(n, v) {
+    if (NO_CORS_NAMES.indexOf(n) < 0 || v.length > 128) return false;
+    if (n === 'accept-language' || n === 'content-language') return /^[0-9A-Za-z *,\-.;=]*$/.test(v);
+    if (/[\x00-\x08\x0a-\x1f"():<>?@\[\\\]{}\x7f]/.test(v)) return false;
+    return n === 'accept' || ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'].indexOf(lower(v.split(';')[0].replace(/^[\t ]+|[\t ]+$/g, ''))) >= 0;
+  }
+  function requestHeaders(init, guard) { var h = new Headers(); h._guard = guard || 'request'; fillHeaders(h, init); return h; }
   function responseHeaders(init) { var h = new Headers(); h._guard = 'response'; fillHeaders(h, init); return h; }
   // A page may neither read nor write the cookies of a response, and the headers of a response from the network are read-only.
   var FORBIDDEN_RESPONSE = ['set-cookie', 'set-cookie2'];
@@ -193,10 +237,11 @@
       if (!headersWrite(this, 'append', n)) return;
       if (this._guard === 'request' && forbiddenHeader(n, v)) return;
       p = this._index.get(n);
+      if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, p !== undefined ? p[1] + ', ' + v : v)) return;
       if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }
       headersPush(this, n, v);
     }
-    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }
+    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; if (this._guard === 'request-no-cors' && NO_CORS_NAMES.indexOf(n) < 0 && n !== 'range') return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }
     get(name) {
       var n = normName(name), p = this._index.get(n);
       if (p === undefined) return null;
@@ -210,6 +255,7 @@
       var n = normName(name), v = normValue(value), i, p = [n, v], found = false, out = [];
       if (!headersWrite(this, 'set', n)) return;
       if (this._guard === 'request' && forbiddenHeader(n, v)) return;
+      if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, v)) return;
       if (!this._index.has(n)) { headersPush(this, n, v); return; }
       for (i = 0; i < this._list.length; i++) {
         if (this._list[i][0] === n) { if (!found) { out.push(p); found = true; } }
@@ -219,7 +265,7 @@
       this._index.set(n, p);
     }
     _sorted() { return this._list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }
-    forEach(fn, thisArg) { var self = this; this._sorted().forEach(function (p) { fn.call(thisArg, p[1], p[0], self); }); }
+    forEach(fn, thisArg) { var self = this; this._sorted().forEach(function (p) { REFLECT_APPLY(fn, thisArg, [p[1], p[0], self]); }); }
     entries() { return this._sorted()[Symbol.iterator](); }
     keys() { return this._sorted().map(function (p) { return p[0]; })[Symbol.iterator](); }
     values() { return this._sorted().map(function (p) { return p[1]; })[Symbol.iterator](); }
@@ -270,9 +316,9 @@
     }
     get size() { return this._bytes.length; }
     get type() { return this._type; }
-    text() { return Promise.resolve(utf8Decode(this._bytes)); }
-    arrayBuffer() { return Promise.resolve(copyBytes(this._bytes).buffer); }
-    bytes() { return Promise.resolve(copyBytes(this._bytes)); }
+    text() { return PROMISE_RESOLVE(utf8Decode(this._bytes)); }
+    arrayBuffer() { return PROMISE_RESOLVE(copyBytes(this._bytes).buffer); }
+    bytes() { return PROMISE_RESOLVE(copyBytes(this._bytes)); }
     slice(start, end, type) {
       var n = this._bytes.length, s = start === undefined ? 0 : Math.trunc(Number(start)) || 0, e = end === undefined ? n : Math.trunc(Number(end)) || 0;
       if (s < 0) s = Math.max(n + s, 0);
@@ -297,98 +343,170 @@
 
   // ---- FormData
   var HTML_NS = 'http://www.w3.org/1999/xhtml';
-  // A form's listed controls come from the native getter (a control named "elements" hides the form's own member); null for
-  // anything that is not a form.
-  var formElements = g.HTMLFormElement ? Object.getOwnPropertyDescriptor(g.HTMLFormElement.prototype, 'elements') : undefined;
-  function controlsOf(form) {
-    if (formElements && formElements.get) {
-      try { return formElements.get.call(form); } catch (e) { return null; }
-    }
-    return form !== null && typeof form === 'object' && form.elements ? form.elements : null;
+  // The built-ins and the DOM members the entry list uses, taken before any script of the page runs: a page may replace the
+  // globals and the members of the prototypes, and a form's entries are its controls' own state all the same.
+  var UNCURRY = Function.prototype.bind.bind(Function.prototype.call);
+  function getterOf(C, name) {
+    var d = C ? Object.getOwnPropertyDescriptor(C.prototype, name) : undefined;
+    return d && d.get ? UNCURRY(d.get) : function () { return undefined; };
   }
-  function isHTML(el, name) { return el.namespaceURI === HTML_NS && (name === undefined || el.localName === name); }
+  function methodOf(C, name) {
+    var d = C ? Object.getOwnPropertyDescriptor(C.prototype, name) : undefined;
+    return d && typeof d.value === 'function' ? UNCURRY(d.value) : function () { return null; };
+  }
+  var STRING_LOWER = UNCURRY(String.prototype.toLowerCase), SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError;
+  var SAFE_DOM_EXCEPTION = g.DOMException, SAFE_UINT8_ARRAY = Uint8Array, DATE_NOW = Date.now, OBJECT_CREATE = Object.create;
+  var WEAK_SET_HAS, WEAK_SET_ADD, SAFE_WEAK_SET = WeakSet;
+  WEAK_SET_HAS = UNCURRY(WeakSet.prototype.has);
+  WEAK_SET_ADD = UNCURRY(WeakSet.prototype.add);
+  var FORM_ELEMENTS = getterOf(g.HTMLFormElement, 'elements'), COLLECTION_LENGTH = getterOf(g.HTMLCollection, 'length');
+  var NAMESPACE_URI = getterOf(g.Element, 'namespaceURI'), LOCAL_NAME = getterOf(g.Element, 'localName');
+  var GET_ATTRIBUTE = methodOf(g.Element, 'getAttribute'), HAS_ATTRIBUTE = methodOf(g.Element, 'hasAttribute');
+  var PARENT_ELEMENT = getterOf(g.Node, 'parentElement'), COMPARE_POSITION = methodOf(g.Node, 'compareDocumentPosition');
+  var NODE_TYPE = getterOf(g.Node, 'nodeType');
+  var INPUT_VALUE = getterOf(g.HTMLInputElement, 'value'), INPUT_CHECKED = getterOf(g.HTMLInputElement, 'checked');
+  var INPUT_FORM = getterOf(g.HTMLInputElement, 'form'), BUTTON_FORM = getterOf(g.HTMLButtonElement, 'form');
+  var TEXTAREA_VALUE = getterOf(g.HTMLTextAreaElement, 'value'), BUTTON_VALUE = getterOf(g.HTMLButtonElement, 'value');
+  var SELECT_OPTIONS = getterOf(g.HTMLSelectElement, 'options');
+  var OPTION_SELECTED = getterOf(g.HTMLOptionElement, 'selected'), OPTION_VALUE = getterOf(g.HTMLOptionElement, 'value');
+  function lowerOf(s) { return STRING_LOWER(SAFE_STRING(s)); }
+  // A form's listed controls in tree order as an array (the native getter: a control named "elements" hides the form's own
+  // member); null for anything that is not a form.
+  function controlsOf(form) {
+    var c, n, i, out = [];
+    try { c = FORM_ELEMENTS(form); } catch (e) { return null; }
+    if (c === null || c === undefined) return null;
+    n = COLLECTION_LENGTH(c);
+    for (i = 0; i < n; i++) out[i] = c[i];
+    return out;
+  }
+  function isHTML(el, name) { return NAMESPACE_URI(el) === HTML_NS && (name === undefined || LOCAL_NAME(el) === name); }
+  function typeOf(el) { var t = GET_ATTRIBUTE(el, 'type'); return t === null ? '' : lowerOf(t); }
   // A submit button: a button whose type is not button or reset (a missing or unknown type submits), or an input of type submit or image.
   function isSubmitButton(el) {
-    var type = lower(el.getAttribute('type') || '');
+    var type = typeOf(el);
     if (isHTML(el, 'button')) return type !== 'button' && type !== 'reset';
     return isHTML(el, 'input') && (type === 'submit' || type === 'image');
   }
   // An option is disabled by its own attribute or by an optgroup it is a child of.
   function optionDisabled(o) {
-    var p = o.parentElement;
-    return o.hasAttribute('disabled') || (p !== null && isHTML(p, 'optgroup') && p.hasAttribute('disabled'));
+    var p = PARENT_ELEMENT(o);
+    return HAS_ATTRIBUTE(o, 'disabled') || (p !== null && isHTML(p, 'optgroup') && HAS_ATTRIBUTE(p, 'disabled'));
   }
+  // An entry, added at the end of a list without the methods of Array.prototype.
+  function add(list, name, value) { list[list.length] = [name, value]; }
   // The entries an image button adds when it submits: its name as a prefix, and the position of a click at the origin.
   function imageEntries(list, image) {
-    var name = image.getAttribute('name') || '', prefix = name === '' ? '' : name + '.';
-    list.push([prefix + 'x', '0'], [prefix + 'y', '0']);
+    var name = GET_ATTRIBUTE(image, 'name'), prefix = name === null || name === '' ? '' : name + '.';
+    add(list, prefix + 'x', '0');
+    add(list, prefix + 'y', '0');
   }
-  // The forms whose entry list is being constructed (a formdata listener may not construct it again).
-  var constructing = new WeakSet();
+  // The File of a file control with no file chosen: empty, without a name, of type application/octet-stream.
+  function emptyFile() {
+    var f = OBJECT_CREATE(File.prototype);
+    hidden(f, '_bytes', new SAFE_UINT8_ARRAY(0));
+    hidden(f, '_type', 'application/octet-stream');
+    hidden(f, '_name', '');
+    hidden(f, '_modified', DATE_NOW());
+    return f;
+  }
+  // The FormData objects made here (a brand the page cannot give another object).
+  var formDatas = new SAFE_WEAK_SET();
+  function isFormData(v) { return v !== null && (typeof v === 'object' || typeof v === 'function') && WEAK_SET_HAS(formDatas, v); }
+  // A FormData over a list of entries (taken as they are).
+  function formDataOf(list) { var fd = new FormData(); fd._entries = list; return fd; }
+  // A copy of the entries a FormData holds after its formdata listeners, each [string, string or File].
+  function copyEntries(entries) {
+    var out = [], i, n, e, v;
+    if (entries === null || typeof entries !== 'object') return out;
+    n = entries.length;
+    for (i = 0; i < n; i++) {
+      e = entries[i];
+      if (e === null || typeof e !== 'object') continue;
+      v = e[1];
+      add(out, SAFE_STRING(e[0]), v instanceof Blob ? v : SAFE_STRING(v));
+    }
+    return out;
+  }
   // The HTML Standard's "constructing the entry list" of a form with a submitter (null for none): the entries of its submittable
   // controls in tree order, then the formdata event, whose FormData the listeners may change.  charset is the encoding's name a hidden
-  // control named _charset_ gives.  Returns null when the form's list is being constructed already.
+  // control named _charset_ gives.  Returns null when the form's list is being constructed already (the native mark, which the
+  // submission and requestSubmit() ask too); the mark is held by the native that fires the formdata event, which takes it off
+  // whatever happens there (a script the browser stops runs no finally clause).
   function entryList(form, submitter, charset) {
-    var list = [], fd, controls, image;
-    if (constructing.has(form)) return null;
-    constructing.add(form);
-    try {
-      controls = Array.from(controlsOf(form) || []);
-      // An image button is not among the listed controls: its entries go before the first control that follows it.
-      // A disabled image button adds nothing.
-      image = submitter !== null && isHTML(submitter, 'input') && lower(submitter.getAttribute('type') || '') === 'image' &&
-        !native.controlDisabled(submitter) ? submitter : null;
-      controls.forEach(function (el) {
-        var name, type;
-        if (image !== null && (image.compareDocumentPosition(el) & 4)) { imageEntries(list, image); image = null; }
-        if (!isHTML(el)) return;
-        if (el.localName !== 'input' && el.localName !== 'button' && el.localName !== 'select' && el.localName !== 'textarea') return;
-        type = lower(el.getAttribute('type') || '');
-        if (native.controlDisabled(el)) return;
-        if ((el.localName === 'button' || (el.localName === 'input' && /^(submit|reset|button|image)$/.test(type))) && el !== submitter) return;
-        if (el.localName === 'input' && (type === 'checkbox' || type === 'radio') && !el.checked) return;
-        name = el.getAttribute('name');
-        if (name === null || name === '') return;
-        if (el.localName === 'select') {
-          Array.from(el.options).forEach(function (o) { if (o.selected && !optionDisabled(o)) list.push([name, o.value]); });
-        } else if (el.localName === 'input' && (type === 'checkbox' || type === 'radio')) {
-          list.push([name, el.hasAttribute('value') ? el.getAttribute('value') : 'on']);
-        } else if (el.localName === 'input' && type === 'file') {
-          list.push([name, new File([], '', { type: 'application/octet-stream' })]);
-        } else if (el.localName === 'input' && type === 'hidden' && lower(name) === '_charset_') {
-          list.push([name, charset]);
-        } else if (el.localName === 'input' && type === 'submit' && !el.hasAttribute('value')) {
-          list.push([name, 'Submit']);
-        } else {
-          list.push([name, String(el.value)]);
+    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, fd;
+    if (native.entryListBusy(form)) return null;
+    controls = controlsOf(form) || [];
+    // An image button is not among the listed controls: its entries go before the first control that follows it.
+    // A disabled image button adds nothing.
+    image = submitter !== null && isHTML(submitter, 'input') && typeOf(submitter) === 'image' &&
+      !native.controlDisabled(submitter) ? submitter : null;
+    for (i = 0; i < controls.length; i++) {
+      el = controls[i];
+      if (image !== null && (COMPARE_POSITION(image, el) & 4)) { imageEntries(list, image); image = null; }
+      if (!isHTML(el)) continue;
+      local = LOCAL_NAME(el);
+      if (local !== 'input' && local !== 'button' && local !== 'select' && local !== 'textarea') continue;
+      type = typeOf(el);
+      if (native.controlDisabled(el)) continue;
+      if ((local === 'button' || (local === 'input' && (type === 'submit' || type === 'reset' || type === 'button' || type === 'image'))) &&
+        el !== submitter) continue;
+      if (local === 'input' && (type === 'checkbox' || type === 'radio') && !INPUT_CHECKED(el)) continue;
+      name = GET_ATTRIBUTE(el, 'name');
+      if (name === null || name === '') continue;
+      if (local === 'select') {
+        options = SELECT_OPTIONS(el);
+        n = COLLECTION_LENGTH(options);
+        for (j = 0; j < n; j++) {
+          o = options[j];
+          if (OPTION_SELECTED(o) && !optionDisabled(o)) add(list, name, OPTION_VALUE(o));
         }
-      });
-      if (image !== null) imageEntries(list, image);
-      fd = new FormData();
-      fd._entries = list;
-      native.fire(form, new FormDataEvent('formdata', { bubbles: true, formData: fd }), 'formdata');
-      return fd._entries.slice();
-    } finally {
-      constructing.delete(form);
+      } else if (local === 'input' && (type === 'checkbox' || type === 'radio')) {
+        value = GET_ATTRIBUTE(el, 'value');
+        add(list, name, value === null ? 'on' : value);
+      } else if (local === 'input' && type === 'file') {
+        add(list, name, emptyFile());
+      } else if (local === 'input' && type === 'hidden' && lowerOf(name) === '_charset_') {
+        add(list, name, charset);
+      } else if (local === 'input' && type === 'submit' && !HAS_ATTRIBUTE(el, 'value')) {
+        add(list, name, 'Submit');
+      } else {
+        value = local === 'textarea' ? TEXTAREA_VALUE(el) : (local === 'button' ? BUTTON_VALUE(el) : INPUT_VALUE(el));
+        add(list, name, SAFE_STRING(value));
+      }
     }
+    if (image !== null) imageEntries(list, image);
+    fd = formDataOf(list);
+    native.fireFormData(form, new FormDataEvent('formdata', { __proto__: null, bubbles: true, formData: fd }));
+    return copyEntries(fd._entries);
   }
+  // What the submission of the page's window uses (the object only the two preludes see): the entry list of a form, and a FormData
+  // over a list for the navigate event of a POST.
+  native.shared.entryList = entryList;
+  native.shared.formData = formDataOf;
+  // The multipart body of a submission's entries as bytes, and its Content-Type (the form's POST to a new window).
+  native.shared.multipartBody = function (list) {
+    var boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);
+    return { body: multipart(formDataOf(list), boundary), type: 'multipart/form-data; boundary=' + boundary };
+  };
   class FormData {
     constructor() {
       var form = arguments[0], submitter = arguments.length > 1 ? arguments[1] : null, list;
       hidden(this, '_entries', []);
+      WEAK_SET_ADD(formDatas, this);
       if (form === undefined) return;
-      if (controlsOf(form) === null) throw new TypeError("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
+      if (controlsOf(form) === null) throw new SAFE_TYPE_ERROR("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
       if (submitter === undefined) submitter = null;
       if (submitter !== null) {
-        if (typeof submitter !== 'object' || submitter.nodeType !== 1 || !isHTML(submitter))
-          throw new TypeError("Failed to construct 'FormData': parameter 2 is not of type 'HTMLElement'.");
+        if (typeof submitter !== 'object' || NODE_TYPE(submitter) !== 1 || !isHTML(submitter))
+          throw new SAFE_TYPE_ERROR("Failed to construct 'FormData': parameter 2 is not of type 'HTMLElement'.");
         if (!isSubmitButton(submitter))
-          throw new TypeError("Failed to construct 'FormData': The specified element is not a submit button.");
-        if (submitter.form !== form)
-          throw new DOMException("Failed to construct 'FormData': The specified element is not owned by this form element.", 'NotFoundError');
+          throw new SAFE_TYPE_ERROR("Failed to construct 'FormData': The specified element is not a submit button.");
+        if ((isHTML(submitter, 'button') ? BUTTON_FORM(submitter) : INPUT_FORM(submitter)) !== form)
+          throw new SAFE_DOM_EXCEPTION("Failed to construct 'FormData': The specified element is not owned by this form element.", 'NotFoundError');
       }
       list = entryList(form, submitter, 'UTF-8');
-      if (list === null) throw new DOMException("Failed to construct 'FormData': The form is constructing entry list.", 'InvalidStateError');
+      if (list === null) throw new SAFE_DOM_EXCEPTION("Failed to construct 'FormData': The form is constructing entry list.", 'InvalidStateError');
       this._entries = list;
     }
     _make(name, value, filename) {
@@ -412,7 +530,7 @@
       if (!done) out.push(made);
       this._entries = out;
     }
-    forEach(fn, thisArg) { var self = this; this._entries.slice().forEach(function (e) { fn.call(thisArg, e[1], e[0], self); }); }
+    forEach(fn, thisArg) { var self = this; this._entries.slice().forEach(function (e) { REFLECT_APPLY(fn, thisArg, [e[1], e[0], self]); }); }
     entries() { return this._entries.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }
     keys() { return this._entries.map(function (e) { return e[0]; })[Symbol.iterator](); }
     values() { return this._entries.map(function (e) { return e[1]; })[Symbol.iterator](); }
@@ -423,7 +541,7 @@
   // The event a form's entry list is built under; its formData is the FormData the listeners may change.
   class FormDataEvent extends Event {
     constructor(type, init) {
-      if (init === undefined || init === null || !(init.formData instanceof FormData))
+      if (init === undefined || init === null || !isFormData(init.formData))
         throw new TypeError("Failed to construct 'FormDataEvent': required member formData is undefined.");
       super(type, init);
       hidden(this, '_formData', init.formData);
@@ -488,13 +606,13 @@
       return stream;
     }
     function consume(self) {
-      if (self._used) return Promise.reject(new TypeError('Body has already been consumed.'));
-      if (self._stream && (self._stream.locked || self._stream._disturbed)) return Promise.reject(new TypeError('Body is unusable: Body has already been read'));
+      if (self._used) return PROMISE_REJECT(new TypeError('Body has already been consumed.'));
+      if (self._stream && (self._stream.locked || self._stream._disturbed)) return PROMISE_REJECT(new TypeError('Body is unusable: Body has already been read'));
       if (self._body !== null) self._used = true;
-      return Promise.resolve(self._body);
+      return PROMISE_RESOLVE(self._body);
     }
-    Object.defineProperty(P, 'bodyUsed', { get: function () { return this._body !== null && (!!this._used || (!!this._stream && this._stream._disturbed)); }, configurable: true });
-    Object.defineProperty(P, 'body', {
+    OBJECT_DEFINE_PROPERTY(P, 'bodyUsed', { __proto__: null, get: function () { return this._body !== null && (!!this._used || (!!this._stream && this._stream._disturbed)); }, configurable: true });
+    OBJECT_DEFINE_PROPERTY(P, 'body', { __proto__: null,
       get: function () {
         if (this._body === null) return null;
         if (!this._stream) {
@@ -505,17 +623,17 @@
       },
       configurable: true
     });
-    def(P, 'text', function text() { return consume(this).then(bodyText); });
-    def(P, 'json', function json() { return consume(this).then(function (src) { return JSON.parse(bodyText(src)); }); });
-    def(P, 'arrayBuffer', function arrayBuffer() { return consume(this).then(function (src) { return bodyBytes(src).buffer; }); });
-    def(P, 'bytes', function bytes() { return consume(this).then(bodyBytes); });
+    def(P, 'text', function text() { return PROMISE_THEN(consume(this), bodyText); });
+    def(P, 'json', function json() { return PROMISE_THEN(consume(this), function (src) { return JSON.parse(bodyText(src)); }); });
+    def(P, 'arrayBuffer', function arrayBuffer() { return PROMISE_THEN(consume(this), function (src) { return bodyBytes(src).buffer; }); });
+    def(P, 'bytes', function bytes() { return PROMISE_THEN(consume(this), bodyBytes); });
     def(P, 'blob', function blob() {
       var type = this.headers.get('content-type') || '';
-      return consume(this).then(function (src) { return new Blob([src === null ? '' : src], { type: type }); });
+      return PROMISE_THEN(consume(this), function (src) { return new Blob([src === null ? '' : src], { type: type }); });
     });
     def(P, 'formData', function formData() {
       var type = lower(this.headers.get('content-type') || '');
-      return consume(this).then(function (src) {
+      return PROMISE_THEN(consume(this), function (src) {
         var fd = new FormData(), p;
         if (type.indexOf('application/x-www-form-urlencoded') !== 0) throw new TypeError('Failed to fetch');
         p = new g.URLSearchParams(bodyText(src));
@@ -528,11 +646,17 @@
   // ---- Response
   class Response {
     constructor(body, init) {
-      var b = extractBody(body), status, headers;
-      init = init || {};
-      status = init.status === undefined ? 200 : Number(init.status);
+      var b = extractBody(body), status, statusText, headers;
+      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Response': The provided value is not of type 'ResponseInit'.");
+      if (init === undefined || init === null) init = { __proto__: null };
+      // The members are read once each in the order of their names, and status is converted as an unsigned short (modulo 65536).
+      headers = init.headers;
+      status = init.status;
+      status = status === undefined ? 200 : status & 0xffff;
+      statusText = init.statusText;
+      statusText = statusText === undefined ? '' : SAFE_STRING(statusText);
       if (status < 200 || status > 599) throw new RangeError("Failed to construct 'Response': The status provided (" + status + ') is outside the range [200, 599].');
-      headers = responseHeaders(init.headers);
+      headers = responseHeaders(headers);
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       hidden(this, '_body', b.src);
       hidden(this, '_used', false);
@@ -542,7 +666,7 @@
       hidden(this, '_aborted', false);
       hidden(this, '_abortReason', undefined);
       hidden(this, '_status', status);
-      hidden(this, '_statusText', init.statusText === undefined ? (STATUS_TEXT[status] || '') : String(init.statusText));
+      hidden(this, '_statusText', statusText);
       hidden(this, '_headers', headers);
       hidden(this, '_url', '');
       hidden(this, '_redirected', false);
@@ -558,21 +682,26 @@
     clone() {
       var r;
       if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed))) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
-      r = new Response(null, { status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });
+      r = new Response(null, { __proto__: null, status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });
       this._cloned = r._cloned = true;
       r._headers._guard = this._headers._guard;
       r._body = this._body; r._url = this._url; r._redirected = this._redirected; r._type = this._type; r._status = this._status;
       return r;
     }
-    static error() { var r = new Response(null, { status: 200 }); r._status = 0; r._type = 'error'; r._headers._guard = 'immutable'; return r; }
+    static error() { var r = new Response(null, { __proto__: null, status: 200 }); r._status = 0; r._type = 'error'; r._headers._guard = 'immutable'; return r; }
     static json(data, init) {
       var r = new Response(JSON.stringify(data), init);
       if (!(init && init.headers && new Headers(init.headers).has('content-type'))) r._headers.set('content-type', 'application/json');
       return r;
     }
     static redirect(url, status) {
-      var r = new Response(null, { status: status === undefined ? 302 : status });
-      r._headers.set('location', new g.URL(url, apiBase()).href);
+      var r, href;
+      // The status is an unsigned short too, and only a redirect's is allowed; the URL is parsed before the status is judged.
+      status = status === undefined ? 302 : status & 0xffff;
+      href = absoluteURL(url, apiBase());
+      if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) throw new RangeError("Failed to execute 'redirect' on 'Response': Invalid status code");
+      r = new Response(null, { __proto__: null, status: status });
+      r._headers.set('location', href);
       r._headers._guard = 'immutable';
       return r;
     }
@@ -586,16 +715,36 @@
   var METHODS = { DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };
   var CREDENTIALS = ['omit', 'same-origin', 'include'];
   var MODES = ['same-origin', 'no-cors', 'cors', 'navigate'];
+  var REDIRECTS = ['follow', 'error', 'manual'];
+  // The referrer policies a Request may name, and its referrer: "" (none), or a URL that stands for the document
+  // ("about:client" for the document itself, and for a URL of another origin).
+  var REFERRER_POLICIES = ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin',
+    'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
+  function requestReferrer(value) {
+    var u;
+    value = String(value);
+    if (value === '') return '';
+    u = absoluteURL(value, apiBase());
+    if (u === 'about:client' || !native.ownsURL(u)) return 'about:client';
+    return u;
+  }
   class Request {
     constructor(input, init) {
-      var src = input instanceof Request ? input : null, b, method, headers;
-      init = init || {};
-      hidden(this, '_url', new g.URL(src ? src._url : String(input), apiBase()).href);
+      var src = input instanceof Request ? input : null, b, method, headers, mode;
+      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
+      if (init === undefined || init === null) init = { __proto__: null };
+      hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));
       method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');
       if (METHODS[method.toUpperCase()]) method = method.toUpperCase();
       if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' is not a valid HTTP method.");
       if (/^(connect|trace|track)$/i.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' HTTP method is unsupported.");
-      headers = requestHeaders(init.headers !== undefined ? init.headers : (src ? src._headers : undefined));
+      if (init.mode !== undefined && (MODES.indexOf(String(init.mode)) < 0 || String(init.mode) === 'navigate'))
+        throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '" + init.mode + "'.");
+      mode = init.mode !== undefined ? String(init.mode) : (src ? (src._mode === 'navigate' ? 'same-origin' : src._mode) : 'cors');
+      // A no-cors request has only a safelisted method and the no-CORS-safelisted headers.
+      if (mode === 'no-cors' && method !== 'GET' && method !== 'HEAD' && method !== 'POST')
+        throw new TypeError("Failed to construct 'Request': '" + method + "' is unsupported in no-cors mode.");
+      headers = requestHeaders(init.headers !== undefined ? init.headers : (src ? src._headers : undefined), mode === 'no-cors' ? 'request-no-cors' : 'request');
       hidden(this, '_method', method);
       hidden(this, '_headers', headers);
       b = init.body !== undefined ? extractBody(init.body) : (src ? { src: src._body, type: null } : { src: null, type: null });
@@ -603,8 +752,6 @@
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (init.credentials !== undefined && CREDENTIALS.indexOf(String(init.credentials)) < 0)
         throw new TypeError("Failed to construct 'Request': The provided value '" + init.credentials + "' is not a valid enum value of type RequestCredentials.");
-      if (init.mode !== undefined && (MODES.indexOf(String(init.mode)) < 0 || String(init.mode) === 'navigate'))
-        throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '" + init.mode + "'.");
       hidden(this, '_body', b.src);
       hidden(this, '_used', false);
       hidden(this, '_stream', null);
@@ -614,10 +761,15 @@
       hidden(this, '_abortReason', undefined);
       if (src && b.src !== null && init.body === undefined) src._cloned = this._cloned = true;
       hidden(this, '_credentials', init.credentials !== undefined ? String(init.credentials) : (src ? src._credentials : 'same-origin'));
-      hidden(this, '_mode', init.mode !== undefined ? String(init.mode) : (src ? src._mode : 'cors'));
+      hidden(this, '_mode', mode);
       hidden(this, '_cache', init.cache !== undefined ? init.cache : (src ? src._cache : 'default'));
-      hidden(this, '_redirect', init.redirect !== undefined ? init.redirect : (src ? src._redirect : 'follow'));
-      hidden(this, '_referrer', init.referrer !== undefined ? init.referrer : (src ? src._referrer : 'about:client'));
+      if (init.redirect !== undefined && REDIRECTS.indexOf(String(init.redirect)) < 0)
+        throw new TypeError("Failed to construct 'Request': The provided value '" + init.redirect + "' is not a valid enum value of type RequestRedirect.");
+      hidden(this, '_redirect', init.redirect !== undefined ? String(init.redirect) : (src ? src._redirect : 'follow'));
+      hidden(this, '_referrer', init.referrer !== undefined ? requestReferrer(init.referrer) : (src ? src._referrer : 'about:client'));
+      if (init.referrerPolicy !== undefined && REFERRER_POLICIES.indexOf(String(init.referrerPolicy)) < 0)
+        throw new TypeError("Failed to construct 'Request': The provided value '" + init.referrerPolicy + "' is not a valid enum value of type ReferrerPolicy.");
+      hidden(this, '_referrerPolicy', init.referrerPolicy !== undefined ? String(init.referrerPolicy) : (src ? src._referrerPolicy : ''));
       hidden(this, '_signal', init.signal !== undefined && init.signal !== null ? init.signal : (src ? src._signal : new g.AbortController().signal));
       hidden(this, '_keepalive', !!init.keepalive);
     }
@@ -629,6 +781,7 @@
     get cache() { return this._cache; }
     get redirect() { return this._redirect; }
     get referrer() { return this._referrer; }
+    get referrerPolicy() { return this._referrerPolicy; }
     get signal() { return this._signal; }
     get keepalive() { return this._keepalive; }
     get destination() { return ''; }
@@ -640,23 +793,20 @@
   def(g, 'Request', Request);
 
   // ---- fetch
-  function sameOrigin(url) {
-    try { return new g.URL(url).origin === g.location.origin; } catch (e) { return true; }
-  }
-  function startRequest(method, url, headers, body, callback, credentials, mode) {
+  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
-    id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer) {
-      if (sync) { queued = [error, status, finalUrl, lines, buffer]; return; }
-      callback(error, status, finalUrl, lines, buffer);
-    }, credentials, mode);
+    id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {
+      if (sync) { queued = [error, status, finalUrl, lines, buffer, type]; return; }
+      callback(error, status, finalUrl, lines, buffer, type);
+    }, credentials, mode, referrer, referrerPolicy, redirect);
     sync = false;
-    if (queued) Promise.resolve().then(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4]); });
+    if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
   }
   function networkError() { return new TypeError('Failed to fetch'); }
   def(g, 'fetch', function fetch(input, init) {
-    return new Promise(function (resolve, reject) {
+    return new SAFE_PROMISE(function (resolve, reject) {
       var request, signal, headers, body, id, finished = false, onabort, abortReason, response;
       try { request = new Request(input, init); } catch (e) { reject(e); return; }
       signal = request._signal;
@@ -665,34 +815,35 @@
       headers = new Headers(request._headers);
       body = request._body;
       if (/^(data|blob|file):/i.test(request._url)) headers = new Headers();
-      id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer) {
+      id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {
         if (finished) return;
         finished = true;
-        if (error !== 0) { if (signal && onabort) signal.removeEventListener('abort', onabort); reject(networkError()); return; }
-        if (status === 0 && request._mode === 'no-cors') {
-          // Another origin's response to a no-cors request: opaque (no status, headers, URL or body).
-          if (signal && onabort) signal.removeEventListener('abort', onabort);
-          response = new Response(null, { status: 200, headers: new Headers() });
+        if (error !== 0) { if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort); reject(networkError()); return; }
+        if (type === 2 || type === 3) {
+          // Another origin's response to a no-cors request (opaque), or a redirect of the manual mode (opaqueredirect, its
+          // URL kept): no status, headers or body.
+          if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
+          response = new Response(null, { __proto__: null, status: 200, headers: new Headers() });
           response._headers._guard = 'immutable';
-          response._status = 0; response._statusText = ''; response._url = ''; response._type = 'opaque';
+          response._status = 0; response._statusText = ''; response._url = type === 3 ? finalUrl : ''; response._type = type === 3 ? 'opaqueredirect' : 'opaque';
           resolve(response);
           return;
         }
-        response = new Response(null, { status: status < 200 ? 200 : status, headers: new Headers() });
+        response = new Response(null, { __proto__: null, status: status < 200 ? 200 : status, headers: new Headers() });
         if (!(status === 204 || status === 205 || status === 304 || request._method === 'HEAD')) { response._body = new Uint8Array(buffer); response._owned = true; }
-        if (signal && onabort && response._body === null) signal.removeEventListener('abort', onabort);
+        if (signal && onabort && response._body === null) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
         response._status = status;
         response._statusText = STATUS_TEXT[status] || '';
         response._headers = parseHeaderLines(lines);
         response._url = finalUrl;
         response._redirected = finalUrl !== request._url.split('#')[0] && finalUrl !== request._url;
-        response._type = sameOrigin(request._url) && sameOrigin(finalUrl) ? 'basic' : 'cors';
+        response._type = type === 1 ? 'cors' : 'basic';
         if (response._headers.get('content-type') === null && /^data:/i.test(request._url)) {
           response._headers.set('content-type', dataUrlType(request._url));
         }
         response._headers._guard = 'immutable';
         resolve(response);
-      }, request._credentials, request._mode);
+      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect);
       if (signal) {
         onabort = function () {
           if (finished) {
@@ -708,7 +859,7 @@
           native.cancel(id);
           reject(abortReason());
         };
-        signal.addEventListener('abort', onabort);
+        EVENT_TARGET_ADD(signal, 'abort', onabort);
       }
     });
   });
@@ -716,34 +867,20 @@
     def(g.navigator, 'sendBeacon', function sendBeacon(url, data) {
       var b = extractBody(data), h = new Headers();
       if (b.type && !(data instanceof Blob && !data.type)) h.set('content-type', b.type);
-      try { startRequest('POST', new g.URL(String(url), apiBase()).href, headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }
+      try { startRequest('POST', absoluteURL(SAFE_STRING(url), apiBase()), headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }
       return true;
     });
   }
 
-  // ---- ProgressEvent and XMLHttpRequest
-  if (!g.ProgressEvent) {
-    class ProgressEvent extends Event {
-      constructor(type, init) {
-        super(type, init);
-        init = init || {};
-        hidden(this, '_loaded', init.loaded || 0); hidden(this, '_total', init.total || 0); hidden(this, '_computable', !!init.lengthComputable);
-      }
-      get loaded() { return this._loaded; }
-      get total() { return this._total; }
-      get lengthComputable() { return this._computable; }
-    }
-    tag(ProgressEvent, 'ProgressEvent');
-    def(g, 'ProgressEvent', ProgressEvent);
-  }
+  // ---- XMLHttpRequest (its events are of the ProgressEvent the prelude defines first)
   var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];
   function fire(target, type, loaded) {
-    var ev = type === 'readystatechange' ? new Event(type) : new g.ProgressEvent(type, { loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded });
-    var handler = target['on' + type];
-    if (typeof handler === 'function') {
-      try { handler.call(target, ev); } catch (e) { setTimeout(function () { throw e; }, 0); }
+    var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded });
+    var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];
+    if (h && typeof h.f === 'function') {
+      try { native.callAs(h.t, h.f, target, ev); } catch (e) { SET_TIMEOUT(function () { throw e; }, 0); }
     }
-    target.dispatchEvent(ev);
+    EVENT_TARGET_DISPATCH(target, ev);
   }
   function setState(xhr, state) {
     xhr._state = state;
@@ -752,15 +889,13 @@
   // ---- FileReader (File API): reads a Blob in a later task and reports it through progress events
   function latin1(bytes) {
     var parts = [], i;
-    for (i = 0; i < bytes.length; i += 8192) parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)));
+    for (i = 0; i < bytes.length; i += 8192) parts.push(REFLECT_APPLY(String.fromCharCode, null, bytes.subarray(i, i + 8192)));
     return parts.join('');
   }
   var READER_EVENTS = ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend'];
   class FileReader extends EventTarget {
     constructor() {
       super();
-      var self = this;
-      READER_EVENTS.forEach(function (t) { hidden(self, 'on' + t, null); });
       hidden(this, '_state', 0); hidden(this, '_result', null); hidden(this, '_error', null); hidden(this, '_run', 0);
     }
     get readyState() { return this._state; }
@@ -772,7 +907,7 @@
       if (this._state === 1) throw new DOMException("Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.", 'InvalidStateError');
       this._state = 1; this._result = null; this._error = null;
       run = ++this._run;
-      setTimeout(function () {
+      SET_TIMEOUT(function () {
         var bytes = blob._bytes, n = bytes.length, result;
         if (self._run !== run) return;
         fire(self, 'loadstart', 0);
@@ -806,18 +941,18 @@
     Object.defineProperty(FileReader.prototype, c[0], { value: c[1], enumerable: true });
   });
   tag(FileReader, 'FileReader');
+  ownHandlers(FileReader.prototype, READER_EVENTS);
   if (!g.FileReader) def(g, 'FileReader', FileReader);
 
   class XMLHttpRequestEventTarget extends EventTarget {
     constructor() {
       super();
-      var self = this;
-      XHR_EVENTS.forEach(function (t) { hidden(self, 'on' + t, null); });
     }
   }
   class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}
   tag(XMLHttpRequestEventTarget, 'XMLHttpRequestEventTarget');
   tag(XMLHttpRequestUpload, 'XMLHttpRequestUpload');
+  ownHandlers(XMLHttpRequestEventTarget.prototype, XHR_EVENTS);
   class XMLHttpRequest extends XMLHttpRequestEventTarget {
     constructor() {
       super();
@@ -842,7 +977,6 @@
       hidden(this, '_timer', 0);
       hidden(this, '_mime', '');
       hidden(this, '_upload', new XMLHttpRequestUpload());
-      hidden(this, 'onreadystatechange', null);
     }
     get readyState() { return this._state; }
     get status() { return this._status; }
@@ -932,7 +1066,7 @@
       if (METHODS[m.toUpperCase()]) m = m.toUpperCase();
       this._abortQuiet();
       this._method = m;
-      this._url = new g.URL(String(url), apiBase()).href;
+      this._url = absoluteURL(SAFE_STRING(url), apiBase());
       this._async = async === undefined ? true : !!async;
       this._headers = new Headers();
       this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false;
@@ -957,12 +1091,12 @@
     }
     _abortQuiet() {
       if (this._id) { native.cancel(this._id); this._id = 0; }
-      if (this._timer) { clearTimeout(this._timer); this._timer = 0; }
+      if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }
     }
     _finish(error, status, finalUrl, lines, buffer) {
       var kind = error !== 0 ? 'error' : 'load', length;
       this._id = 0;
-      if (this._timer) { clearTimeout(this._timer); this._timer = 0; }
+      if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }
       if (error === 0) {
         this._status = status;
         this._statusText = STATUS_TEXT[status] || '';
@@ -996,7 +1130,7 @@
       fire(this, 'loadstart');
       if (!this._async) {
         // A web resource is requested with its method, headers and body, and its status and headers are reported.
-        if (native.syncSend && /^https?:/i.test(new URL(this._url, g.location.href).href)) {
+        if (native.syncSend && isWebURL(this._url, g.location.href)) {
           got = native.syncSend(this._method, this._url, headerLines(headers), b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');
           if (got === null) { this._finish(1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
           this._finish(0, got[0], got[1], got[2], got[3]);
@@ -1009,7 +1143,7 @@
         return;
       }
       if (this._timeout > 0) {
-        this._timer = setTimeout(function () {
+        this._timer = SET_TIMEOUT(function () {
           self._timer = 0;
           if (self._id) { native.cancel(self._id); self._id = 0; }
           self._status = 0; self._clear();
@@ -1040,8 +1174,10 @@
     Object.defineProperty(XMLHttpRequest.prototype, n, { value: i, enumerable: true });
   });
   tag(XMLHttpRequest, 'XMLHttpRequest');
+  ownHandlers(XMLHttpRequest.prototype, ['readystatechange']);
   def(g, 'XMLHttpRequestEventTarget', XMLHttpRequestEventTarget);
   def(g, 'XMLHttpRequestUpload', XMLHttpRequestUpload);
   def(g, 'XMLHttpRequest', XMLHttpRequest);
+  native.shared.publishMembers();
 })
 

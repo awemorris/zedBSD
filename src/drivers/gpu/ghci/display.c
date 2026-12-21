@@ -84,14 +84,17 @@
 
 /*
  * What copies a copied present into a frame: nothing (the GPU offers no
- * copied route), the blitter, or the driver's copy program (the
- * executor's copy_rows).  Both reach the frames through their mappings
- * into session 0.
+ * copied route), the blitter, the driver's copy program (the executor's
+ * copy_rows), or the processor.  The blitter and the program reach the
+ * frames through their mappings into session 0.  The processor is
+ * chosen for one present only, when the storage and the frame are both
+ * host memory it can reach; copy_route never names it.
  */
 enum copy_engine {
 	COPY_NONE = 0,
 	COPY_BLITTER,
-	COPY_PROGRAM
+	COPY_PROGRAM,
+	COPY_PROCESSOR
 };
 
 static int display_query(void *private_data, void *opaque, struct gpu_display_info *request);
@@ -185,6 +188,7 @@ static int present_shared(struct ghci_device *device, void *opaque, struct ghci_
 static int present_copied(struct ghci_device *device, void *opaque, struct ghci_allocation *memory, unsigned mode, uint32_t format, struct gpu_display_present *request);
 static int copy_by_blitter(struct ghci_device *device, struct ghci_allocation *memory, const struct gpu_display_present *request, const struct ghci_mapping *frame_map);
 static int copy_by_program(struct ghci_device *device, struct ghci_allocation *memory, const struct gpu_display_present *request, const struct ghci_mapping *frame_map);
+static int copy_by_processor(struct ghci_device *device, struct ghci_allocation *memory, const struct gpu_display_present *request, struct ghci_allocation *frame);
 static void memory_let_go(struct ghci_device *device, struct ghci_allocation *memory);
 static int cursor_surface_free(const struct ghci_display *display);
 static int cursor_rows(struct ghci_allocation *memory, const struct gpu_display_cursor_image *request, uint8_t *staging);
@@ -1091,8 +1095,9 @@ buffer_take(
 /*
  * Takes the driver's buffers once: on a GPU that copies frames, two
  * frames any mode fits in that a copied present fills (local memory on a
- * discrete GPU), mapped into session 0 for the blitter or the copy
- * program; and, with a cursor plane, two cursor surfaces in host memory,
+ * discrete GPU when the blitter fills them, host memory otherwise, so
+ * that the processor can fill them), mapped into session 0 for the
+ * blitter or the copy program; and, with a cursor plane, two cursor surfaces in host memory,
  * which the processor writes.  They stay until the detach.  The caller
  * holds no lock of the device.
  */
@@ -1106,6 +1111,7 @@ buffers_take(
 	uint64_t bytes;
 	unsigned index;
 	int mapped;
+	int local;
 	int error;
 
 	/* What copies a frame; a GPU that copies none has no frames. */
@@ -1114,10 +1120,13 @@ buffers_take(
 	if (error != 0)
 		return error;
 
-	/* Each frame holds a frame of any mode, with rows on the memory line, in local memory when there is some. */
+	/* Each frame holds a frame of any mode, with rows on the memory line; local memory when the blitter fills it, host memory when the processor or the program may. */
 	bytes = ghci_scan_frame_bytes(display);
+	local = 0;
+	if (engine == COPY_BLITTER)
+		local = 1;
 	for (index = 0U; index < 2U && engine != COPY_NONE; index++) {
-		error = buffer_take(device, &display->frames[index], bytes, 1);
+		error = buffer_take(device, &display->frames[index], bytes, local);
 		if (error != 0)
 			return error;
 	}
@@ -1269,9 +1278,11 @@ present_shared(
 /*
  * Records a copied present: once every present before it was placed and
  * plane 0 has no flip placed, the GPU copies the storage into the
- * driver's frame not on the screen, which is then recorded.  The storage
- * is not borrowed after the call.  ENOTSUP on a GPU that offers no copied
- * route (nothing of the GPU copies frames; the processor never does).
+ * driver's frame not on the screen, which is then recorded.  Where the
+ * storage and the frame are both host memory the processor copies the
+ * rows itself instead.  The storage is not borrowed after the call.
+ * ENOTSUP on a GPU that offers no copied route (nothing of the GPU
+ * copies frames).
  */
 static int
 present_copied(
@@ -1285,6 +1296,7 @@ present_copied(
 	struct ghci_display *display;
 	struct ghci_display_image image;
 	struct ghci_mapping *frame_map;
+	struct ghci_allocation *frame_memory;
 	enum copy_engine engine;
 	uint64_t deadline;
 	uint64_t mark;
@@ -1305,6 +1317,7 @@ present_copied(
 	deadline = clock_ticks() + kern_ms_to_ticks(GHCI_DISPLAY_ADOPTION_MS);
 	frame = -1;
 	frame_map = NULL;
+	frame_memory = NULL;
 	for (;;) {
 		mark = ghci_scan_mark(device);
 		mutex_lock(&device->display_lock);
@@ -1325,6 +1338,7 @@ present_copied(
 				frame = 1;
 			display->copy_frame_busy = frame;
 			frame_map = display->frame_maps[frame];
+			frame_memory = display->frames[frame];
 		}
 
 		mutex_unlock(&device->display_lock);
@@ -1346,8 +1360,14 @@ present_copied(
 	if (error != 0)
 		return error;
 
-	/* The copy into the frame, outside the display's lock: the blitter's or the copy program's. */
-	if (engine == COPY_BLITTER)
+	/* Storage and frame both in host memory the processor reaches: it copies the rows itself. */
+	if (engine == COPY_PROGRAM && memory->kind == GHCI_MEMORY_HOST && memory->view != NULL && frame_memory->kind == GHCI_MEMORY_HOST && frame_memory->view != NULL)
+		engine = COPY_PROCESSOR;
+
+	/* The copy into the frame, outside the display's lock: the processor's, the blitter's or the copy program's. */
+	if (engine == COPY_PROCESSOR)
+		error = copy_by_processor(device, memory, request, frame_memory);
+	else if (engine == COPY_BLITTER)
 		error = copy_by_blitter(device, memory, request, frame_map);
 	else
 		error = copy_by_program(device, memory, request, frame_map);
@@ -1510,6 +1530,55 @@ copy_by_program(
 	/* Reports a copy that did not finish. */
 	if (error != 0)
 		return error;
+
+	/* Succeeded: the rows are in the frame. */
+	return 0;
+}
+
+/*
+ * Copies a present's rows into a frame by the processor, through the
+ * views of both: one copy when the rows lie as the frame's do, one a row
+ * otherwise.  Both are host memory.  Returns 0, or EINVAL for rows
+ * outside the storage or the frame.
+ */
+static int
+copy_by_processor(
+	struct ghci_device *device,
+	struct ghci_allocation *memory,
+	const struct gpu_display_present *request,
+	struct ghci_allocation *frame)
+{
+	uint64_t source;
+	uint64_t last;
+	uint32_t stride;
+	uint32_t row_bytes;
+	uint32_t row;
+
+	(void)device;
+
+	/* The rows must lie inside the storage and the frame, the last row's end included. */
+	stride = ghci_scan_stride(request->width);
+	row_bytes = request->width * GHCI_DISPLAY_PIXEL_BYTES;
+	if (request->height == 0U || row_bytes > request->stride || row_bytes > stride)
+		return EINVAL;
+	last = (uint64_t)(request->height - 1U) * request->stride;
+	if (request->offset > memory->bytes || last > memory->bytes - request->offset || row_bytes > memory->bytes - request->offset - last)
+		return EINVAL;
+	last = (uint64_t)(request->height - 1U) * stride;
+	if (last > frame->bytes || row_bytes > frame->bytes - last)
+		return EINVAL;
+
+	/* One copy when the rows lie as the frame's do. */
+	if (request->stride == stride) {
+		kern_memcpy(frame->view, memory->view + request->offset, (size_t)(last + row_bytes));
+		return 0;
+	}
+
+	/* One a row otherwise. */
+	for (row = 0U; row < request->height; row++) {
+		source = request->offset + (uint64_t)row * request->stride;
+		kern_memcpy(frame->view + (uint64_t)row * stride, memory->view + source, row_bytes);
+	}
 
 	/* Succeeded: the rows are in the frame. */
 	return 0;

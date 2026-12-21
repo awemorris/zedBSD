@@ -53,13 +53,20 @@ dom_adopt(
 	if (status != 0)
 		return status;
 
-	/* Original Document observers repair references while every old link still exists. */
+	/*
+	 * Original Document observers repair references while every old link still exists.  What the origin keeps for
+	 * its layouts made before stops being its own (the nodes go on in another Document's trees): it lets all go.
+	 */
 	origin = node->document;
+	if (origin->keep_removed)
+		dom_kept_lose(origin);
 	dom_remove(node);
 
 	/* A rootless subtree leaves its Document without a removal, so cached collections over it must still go stale. */
 	origin->generation++;
 	origin->quiet_generation++;
+	origin->shape_generation++;
+	origin->listed_generation++;
 
 	/* Transfers the prepared subtree without replacing its native identities. */
 	status = adopt_tree(document, node);

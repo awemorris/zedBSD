@@ -19,19 +19,25 @@ static int shadow_this(struct vm_realm *realm, vm_value this_value, struct dom_s
 static int shadow_mode_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_host_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_delegates_focus_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int shadow_false_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int shadow_clonable_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int shadow_serializable_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_active_element_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_element_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_elements_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_slot_assignment_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int slot_assigned_nodes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int slot_assigned_elements(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int slot_assigned(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result, int elements);
+static int slot_append(struct bind_window *window, struct vm_object *array, const struct dom_element *slot, int flatten, int elements);
+static int slot_append_node(struct bind_window *window, struct vm_object *array, struct dom_node *node, int flatten, int elements);
 
 /* The attributes of ShadowRoot (the fragment's ParentNode ones are inherited). */
 static const struct bind_attribute shadow_attributes[] = {
 	{ "mode", shadow_mode_get, NULL },
 	{ "host", shadow_host_get, NULL },
 	{ "delegatesFocus", shadow_delegates_focus_get, NULL },
-	{ "clonable", shadow_false_get, NULL },
-	{ "serializable", shadow_false_get, NULL },
+	{ "clonable", shadow_clonable_get, NULL },
+	{ "serializable", shadow_serializable_get, NULL },
 	{ "slotAssignment", shadow_slot_assignment_get, NULL },
 	{ "innerHTML", bind_inner_html_get, bind_inner_html_set },
 	{ "styleSheets", bind_cssom_shadow_sheets, NULL },
@@ -43,12 +49,31 @@ static const struct bind_attribute shadow_attributes[] = {
 static const struct bind_operation shadow_operations[] = {
 	{ "elementFromPoint", 2, shadow_element_from_point },
 	{ "elementsFromPoint", 2, shadow_elements_from_point },
+	{ "setHTMLUnsafe", 1, bind_set_html_unsafe },
 	{ NULL, 0, NULL }
 };
 
 /* The ShadowRoot interface. */
 const struct bind_interface bind_shadow_root_interface = {
 	"ShadowRoot", BIND_DOCUMENT_FRAGMENT, 0, NULL, shadow_attributes, shadow_operations, NULL
+};
+
+/* The attributes of HTMLSlotElement. */
+static const struct bind_attribute slot_attributes[] = {
+	{ "name", bind_slot_name_get, bind_slot_name_set },
+	{ NULL, NULL, NULL }
+};
+
+/* The operations of HTMLSlotElement. */
+static const struct bind_operation slot_operations[] = {
+	{ "assignedNodes", 0, slot_assigned_nodes },
+	{ "assignedElements", 0, slot_assigned_elements },
+	{ NULL, 0, NULL }
+};
+
+/* The HTMLSlotElement interface. */
+const struct bind_interface bind_html_slot_element_interface = {
+	"HTMLSlotElement", BIND_HTML_ELEMENT, 0, NULL, slot_attributes, slot_operations, NULL
 };
 
 /* Finds the shadow root a method's this value stands for, throwing a TypeError otherwise. */
@@ -214,9 +239,9 @@ shadow_delegates_focus_get(
 	return 0;
 }
 
-/* Reports false (the flags no shadow root of this engine has). */
+/* Reports whether cloning the host clones the tree (clonable). */
 static int
-shadow_false_get(
+shadow_clonable_get(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -231,7 +256,28 @@ shadow_false_get(
 	status = shadow_this(realm, this_value, &root);
 	if (status != 0)
 		return status;
-	*result = vm_value_boolean(0);
+	*result = vm_value_boolean(root->clonable != 0);
+	return 0;
+}
+
+/* Reports whether getHTML may serialize the tree (serializable). */
+static int
+shadow_serializable_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_shadow_root *root;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = shadow_this(realm, this_value, &root);
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(root->serializable != 0);
 	return 0;
 }
 
@@ -257,6 +303,8 @@ shadow_host_get(
 
 /*
  * Gives an element a shadow root ({ mode: "open" | "closed" }) and reports it.
+ * A root the parser made from a declarative template is handed over once,
+ * emptied, when the mode is the same.
  * https://dom.spec.whatwg.org/#dom-element-attachshadow
  */
 int
@@ -267,11 +315,14 @@ bind_attach_shadow(
 	unsigned count,
 	vm_value *result)
 {
+	struct dom_element *element;
 	struct dom_node *node;
 	struct dom_shadow_root *root;
 	struct vm_string *mode;
 	vm_value value;
 	int delegates_focus;
+	int serializable;
+	int clonable;
 	int present;
 	int closed;
 	int status;
@@ -284,7 +335,11 @@ bind_attach_shadow(
 	/* The mode is required, and one of two words. */
 	if (!vm_value_is_object(js_argument(args, count, 0)))
 		return vm_throw_type_error(realm, "Failed to execute 'attachShadow' on 'Element': The provided value is not of type 'ShadowRootInit'.");
-	/* The members in the dictionary's order: delegatesFocus, then mode. */
+	/* The members in the dictionary's order: clonable, delegatesFocus, mode, then serializable. */
+	status = bind_get_option(realm, js_argument(args, count, 0), "clonable", &present, &value);
+	if (status != 0)
+		return status;
+	clonable = vm_to_boolean(value);
 	status = bind_get_option(realm, js_argument(args, count, 0), "delegatesFocus", &present, &value);
 	if (status != 0)
 		return status;
@@ -303,13 +358,35 @@ bind_attach_shadow(
 		closed = 1;
 	else
 		return vm_throw_type_error(realm, "Failed to execute 'attachShadow' on 'Element': The provided value is not a valid ShadowRootMode.");
+	status = bind_get_option(realm, js_argument(args, count, 0), "serializable", &present, &value);
+	if (status != 0)
+		return status;
+	serializable = vm_to_boolean(value);
 
-	/* Not every element may host one, and one that has one cannot get another. */
-	if (!dom_can_attach_shadow((struct dom_element *)node))
+	/* A root the parser made is handed over once, emptied, when the mode is the same. */
+	element = (struct dom_element *)node;
+	if (element->shadow_root != NULL) {
+		root = dom_shadow_of(element->shadow_root);
+		if (root == NULL || !root->declarative || root->closed != closed)
+			return bind_throw_dom(realm, "NotSupportedError", "Shadow root cannot be created on a host which already hosts a shadow tree.");
+		status = bind_frames_unload(&root->node, 0);
+		if (status != 0)
+			return status;
+		status = bind_replace_all(realm, &root->node, NULL);
+		if (status != 0)
+			return status;
+		root->declarative = 0;
+		return bind_wrap(bind_window_of(realm), &root->node, result);
+	}
+
+	/* Not every element may host one. */
+	if (!dom_can_attach_shadow(element))
 		return bind_throw_dom(realm, "NotSupportedError", "This element does not support attachShadow");
-	root = dom_shadow_attach((struct dom_element *)node, closed, delegates_focus);
+	root = dom_shadow_attach(element, closed, delegates_focus);
 	if (root == NULL)
 		return ENOMEM;
+	root->clonable = clonable;
+	root->serializable = serializable;
 	return bind_wrap(bind_window_of(realm), &root->node, result);
 }
 
@@ -401,4 +478,143 @@ bind_get_root_node(
 	while (composed && dom_shadow_host(node) != NULL)
 		node = dom_tree_root(&dom_shadow_host(node)->node);
 	return bind_wrap(bind_window_of(realm), node, result);
+}
+
+/*
+ * Reports the nodes assigned to a slot, or with { flatten: true } the nodes it shows through the slots
+ * assigned to it and their fallback content (assignedNodes).
+ * https://html.spec.whatwg.org/multipage/scripting.html#dom-slot-assignednodes
+ */
+static int
+slot_assigned_nodes(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return slot_assigned(realm, this_value, args, count, result, 0);
+}
+
+/* Reports the elements of assignedNodes (assignedElements). */
+static int
+slot_assigned_elements(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return slot_assigned(realm, this_value, args, count, result, 1);
+}
+
+/* Makes the array of assignedNodes or assignedElements (elements set). */
+static int
+slot_assigned(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result,
+	int elements)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct vm_object *array;
+	struct vm_cell *array_root;
+	vm_value options;
+	vm_value value;
+	int present;
+	int flatten;
+	int status;
+
+	/* The slot. */
+	node = bind_node_of(this_value);
+	if (!dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT))
+		return bind_throw_illegal(realm);
+
+	/* The options: a dictionary, or undefined or null for the defaults. */
+	flatten = 0;
+	options = js_argument(args, count, 0);
+	if (options != VM_VALUE_UNDEFINED && options != VM_VALUE_NULL) {
+		if (!vm_value_is_object(options))
+			return vm_throw_type_error(realm, elements ?
+			    "Failed to execute 'assignedElements' on 'HTMLSlotElement': The provided value is not of type 'AssignedNodesOptions'." :
+			    "Failed to execute 'assignedNodes' on 'HTMLSlotElement': The provided value is not of type 'AssignedNodesOptions'.");
+		status = bind_get_option(realm, options, "flatten", &present, &value);
+		if (status != 0)
+			return status;
+		flatten = present && vm_to_boolean(value);
+	}
+
+	/* A new array each time. */
+	window = bind_window_of(realm);
+	status = bind_array_create(realm, &array);
+	if (status != 0)
+		return status;
+	array_root = &array->cell;
+	status = vm_heap_add_root(realm->heap, &array_root);
+	if (status != 0)
+		return status;
+	status = slot_append(window, array, (struct dom_element *)node, flatten, elements);
+	vm_heap_remove_root(realm->heap, &array_root);
+	if (status != 0)
+		return status;
+	*result = vm_value_cell(array);
+	return 0;
+}
+
+/*
+ * Appends a slot's assigned nodes to an array; flattened, a slot of a shadow tree among them is replaced by
+ * its own, and a slot with none by its fallback content (find flattened slottables).
+ */
+static int
+slot_append(
+	struct bind_window *window,
+	struct vm_object *array,
+	const struct dom_element *slot,
+	int flatten,
+	int elements)
+{
+	struct dom_node *node;
+	int status;
+
+	/* A slot outside a shadow tree has none, even flattened. */
+	if (dom_shadow_of(dom_tree_root(&slot->node)) == NULL)
+		return 0;
+	node = dom_slot_next_assigned(slot, NULL);
+
+	/* Flattened, a slot that has none shows its children that could be assigned. */
+	if (node == NULL && flatten) {
+		for (node = slot->node.first_child; node != NULL; node = node->next) {
+			if (node->type != DOM_ELEMENT && node->type != DOM_TEXT)
+				continue;
+			status = slot_append_node(window, array, node, flatten, elements);
+			if (status != 0)
+				return status;
+		}
+		return 0;
+	}
+	for (; node != NULL; node = dom_slot_next_assigned(slot, node)) {
+		status = slot_append_node(window, array, node, flatten, elements);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
+/* Appends one node of a slot (a slot of a shadow tree in its place when flattened) to an array. */
+static int
+slot_append_node(
+	struct bind_window *window,
+	struct vm_object *array,
+	struct dom_node *node,
+	int flatten,
+	int elements)
+{
+	if (flatten && dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT) && dom_shadow_of(dom_tree_root(node)) != NULL)
+		return slot_append(window, array, (struct dom_element *)node, flatten, elements);
+	if (elements && node->type != DOM_ELEMENT)
+		return 0;
+	return bind_array_push_node(window, array, node);
 }

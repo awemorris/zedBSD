@@ -117,6 +117,7 @@ static const unsigned char *font_table(const struct wb_buffer *data, const char 
 static int font_weight_distance(const struct text_composite *composite, int weight);
 static void font_want(struct text_system *system, int entry);
 static int font_range_contains(const struct text_family *family, uint32_t code_point);
+static int font_family_is(const struct text_system *system, const void *key, const void *family);
 static unsigned font_composite_find(struct text_system *system, int composite, uint32_t code_point, int *face_index);
 static unsigned font_own_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int *face_index);
 
@@ -371,7 +372,7 @@ text_declare_face(
 	/* The composite of the same family, weights and style, or a new one. */
 	composite = NULL;
 	for (index = 0; index < system->composite_count; index++) {
-		if (system->composites[index].scope != scope || system->composites[index].family != family)
+		if (system->composites[index].scope != scope || !font_family_is(system, system->composites[index].family, family))
 			continue;
 		if (system->composites[index].weight_min != weight_min || system->composites[index].weight_max != weight_max)
 			continue;
@@ -594,7 +595,7 @@ text_select_family(
 	best_distance = 0;
 	for (index = 0; index < system->composite_count; index++) {
 		entry = &system->composites[index];
-		if (entry->scope != scope || entry->family != family || entry->live == 0)
+		if (entry->scope != scope || entry->live == 0 || !font_family_is(system, entry->family, family))
 			continue;
 
 		/* How well the composite fits. */
@@ -651,6 +652,20 @@ text_select_family(
 
 	/* The family has the composite. */
 	return 1;
+}
+
+/* Tells whether a composite's family key is the family asked for (the same key, or one the owner says names it). */
+static int
+font_family_is(
+	const struct text_system *system,
+	const void *key,
+	const void *family)
+{
+	if (key == family)
+		return 1;
+	if (system->family_same == NULL)
+		return 0;
+	return system->family_same(key, family);
 }
 
 /* Makes a declared face wanted when nothing has asked for it yet. */
@@ -924,6 +939,48 @@ text_font_char_widths(
 	*maximum = (int)((float)(x_max - x_min) * scale + 0.5f);
 
 	/* Succeeded: the widths are reported. */
+	return 0;
+}
+
+/*
+ * Reports a font's x-height in pixels, unrounded, as Chromium's font code
+ * takes it: the OS/2 table's sxHeight scaled to the font's size.  Returns
+ * ENOENT when the face lacks the tables or the OS/2 table is too old to
+ * carry the value.
+ */
+int
+text_font_x_height(
+	struct text_system *system,
+	const struct text_font *font,
+	float *x_height)
+{
+	const unsigned char *head;
+	const unsigned char *os2;
+	struct text_face *face;
+	unsigned units_per_em;
+	unsigned version;
+	int x_height_units;
+
+	/* The two tables of the face's file. */
+	face = &system->faces[font->face];
+	if (face->bytes == NULL)
+		return ENOENT;
+	head = font_table(&face->bytes->data, "head", 44U);
+	os2 = font_table(&face->bytes->data, "OS/2", 88U);
+	if (head == NULL || os2 == NULL)
+		return ENOENT;
+
+	/* unitsPerEm from head, version and sxHeight from OS/2 (big-endian); version 2 is the first with sxHeight. */
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	version = ((unsigned)os2[0] << 8) | (unsigned)os2[1];
+	x_height_units = (int)(int16_t)(((unsigned)os2[86] << 8) | (unsigned)os2[87]);
+	if (version < 2U || units_per_em == 0 || x_height_units <= 0)
+		return ENOENT;
+
+	/* Scaled to the size and left fractional. */
+	*x_height = (float)x_height_units * font->size / (float)units_per_em;
+
+	/* Succeeded: the x-height is reported. */
 	return 0;
 }
 

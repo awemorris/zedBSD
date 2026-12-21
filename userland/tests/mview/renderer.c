@@ -22,12 +22,20 @@
 #include "mview.h"
 #include "shaders.h"
 
+#include "userland/tests/vkdemo/display.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* The longest a GPU wait may take before the frame is reported as failed. */
 #define RENDERER_GPU_TIMEOUT	10000000000ULL
+
+/*
+ * The longest an offscreen GPU wait may take.  A device that fills a clear
+ * one pixel at a time in firmware needs several seconds for one frame.
+ */
+#define RENDERER_OFFSCREEN_TIMEOUT	60000000000ULL
 
 /* The smallest staging buffer; larger uploads of buffers are split into pieces. */
 #define RENDERER_STAGING_MIN	(1024U * 1024U)
@@ -49,14 +57,19 @@
 #define RENDERER_PASS_FIRST		1U
 #define RENDERER_PASS_MIDDLE		2U
 #define RENDERER_PASS_LAST		3U
+#define RENDERER_PASS_LOAD		4U
 
 static VkResult renderer_device(struct mview_renderer *renderer);
+static VkResult renderer_display_surface(struct mview_renderer *renderer, VkPhysicalDevice physical);
 static VkResult renderer_formats(struct mview_renderer *renderer);
 static VkResult renderer_swapchain(struct mview_renderer *renderer, VkSwapchainKHR old);
 static VkResult renderer_pass(struct mview_renderer *renderer);
 static VkResult renderer_depth(struct mview_renderer *renderer);
+static VkImageAspectFlags renderer_depth_aspect(VkFormat format);
 static VkResult renderer_targets(struct mview_renderer *renderer);
 static VkResult renderer_offscreen_images(struct mview_renderer *renderer);
+static VkResult renderer_queries(struct mview_renderer *renderer);
+static void renderer_stamp(struct mview_renderer *renderer, uint32_t query, VkPipelineStageFlagBits stage);
 static void renderer_targets_free(struct mview_renderer *renderer);
 static VkResult renderer_commands(struct mview_renderer *renderer);
 static VkResult renderer_layout(struct mview_renderer *renderer);
@@ -72,9 +85,11 @@ static VkResult renderer_begin(struct mview_renderer *renderer);
 static uint64_t renderer_cycles(void);
 static void renderer_stage(struct mview_renderer *renderer, enum mview_stage stage, uint64_t *mark);
 static VkResult renderer_finish(struct mview_renderer *renderer);
+static uint64_t renderer_timeout(const struct mview_renderer *renderer);
 static VkResult renderer_upload_buffer(struct mview_renderer *renderer, struct mview_buffer *buffer, const void *data, VkDeviceSize bytes, VkBufferUsageFlags usage);
 static VkResult renderer_upload_texture(struct mview_renderer *renderer, struct mview_image *image, const uint8_t *pixels, uint32_t width, uint32_t height);
 static VkResult renderer_descriptors(struct mview_renderer *renderer);
+static VkResult renderer_load_plain(struct mview_renderer *renderer, const struct mview_model *model);
 static void renderer_barrier(VkCommandBuffer command, VkImage image, uint32_t level, uint32_t count, VkImageLayout old_layout, VkImageLayout new_layout, VkAccessFlags source_access, VkAccessFlags destination_access, VkPipelineStageFlags source_stage, VkPipelineStageFlags destination_stage);
 static void renderer_record(struct mview_renderer *renderer, const struct mview_model *model, const struct mview_camera *camera, uint32_t image, uint32_t part);
 static VkResult renderer_pass_kind(struct mview_renderer *renderer, uint32_t kind, VkRenderPass *pass);
@@ -89,8 +104,21 @@ static void renderer_buffer_free(struct mview_renderer *renderer, struct mview_b
  * Creates the device, swapchain, pass, depth image, pipelines and commands.
  *
  * Without a window (window NULL) the viewer draws offscreen at width by
- * height into images of its own, with no surface or swapchain.  Model
- * resources are created separately by mview_renderer_load.
+ * height into images of its own, with no surface or swapchain.  A nonzero
+ * direct draws to a display of the physical device instead (no window, no
+ * compositor): width and height name the mode wanted, and 0 by 0 takes the
+ * first mode of the display.  Model resources are created separately by
+ * mview_renderer_load.
+ *
+ * A nonzero plain colours the model without sampling any texture (see
+ * mview_model_plain).  A device that is not NULL restricts the choice of
+ * physical device to the first whose name contains that text.
+ *
+ * A nonzero depth_load or color_load makes a frame load the depth or colour
+ * image as the frame before left it instead of clearing it (one submission
+ * a frame only; the first frame into each image still clears).  A nonzero
+ * gpu_times asks for the GPU's timestamps of each frame's stages; a device
+ * without valid timestamp bits leaves them off and sets gpu_unsupported.
  */
 VkResult
 mview_renderer_open(
@@ -105,7 +133,13 @@ mview_renderer_open(
 	uint32_t submits,
 	uint32_t inflight,
 	int cull_all,
-	uint32_t images)
+	uint32_t images,
+	int plain,
+	const char *device,
+	int direct,
+	int depth_load,
+	int color_load,
+	int gpu_times)
 {
 	VkApplicationInfo application;
 	VkInstanceCreateInfo instance;
@@ -115,7 +149,8 @@ mview_renderer_open(
 
 	/* Initializes renderer ownership, the configured native image extent and the shading. */
 	memset(renderer, 0, sizeof(*renderer));
-	renderer->offscreen = window == NULL;
+	renderer->direct = direct;
+	renderer->offscreen = window == NULL && direct == 0;
 	renderer->extent.width = width;
 	renderer->extent.height = height;
 	if (window != NULL) {
@@ -131,10 +166,15 @@ mview_renderer_open(
 	renderer->slot = 0U;
 	renderer->cull_all = cull_all;
 	renderer->images = images;
+	renderer->plain = plain;
+	renderer->device_match = device;
+	renderer->depth_load = depth_load;
+	renderer->color_load = color_load;
+	renderer->gpu_times = gpu_times;
 
 	/* The application requests only standard instance extensions. */
 	extensions[0] = VK_KHR_SURFACE_EXTENSION_NAME;
-	extensions[1] = VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
+	extensions[1] = direct != 0 ? VK_KHR_DISPLAY_EXTENSION_NAME : VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
 
 	/* Declares the application and its standard Vulkan version. */
 	memset(&application, 0, sizeof(application));
@@ -142,7 +182,7 @@ mview_renderer_open(
 	application.pApplicationName = "mview";
 	application.apiVersion = VK_API_VERSION_1_0;
 
-	/* Requests the standard surface and Wayland instance extensions. */
+	/* Requests the standard surface and Wayland (or display) instance extensions. */
 	memset(&instance, 0, sizeof(instance));
 	instance.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 	instance.pApplicationInfo = &application;
@@ -155,8 +195,8 @@ mview_renderer_open(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* This is the only native-window description supplied to Vulkan. */
-	if (!renderer->offscreen) {
+	/* This is the only native-window description supplied to Vulkan; a direct run's surface is made with the device chosen. */
+	if (!renderer->offscreen && !renderer->direct) {
 		memset(&surface, 0, sizeof(surface));
 		surface.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
 		surface.display = window->display;
@@ -167,8 +207,13 @@ mview_renderer_open(
 			return error;
 	}
 
-	/* Selects a graphics queue with presentation support for this surface (any graphics queue offscreen). */
+	/* Selects a graphics queue with presentation support for this surface (any graphics queue offscreen; a direct run takes a display of the device too). */
 	error = renderer_device(renderer);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Creates the timestamp queries when they are asked for and the queue can write them. */
+	error = renderer_queries(renderer);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -223,7 +268,8 @@ mview_renderer_open(
  * Uploads the model's geometry and textures to device-local memory.
  *
  * Every upload goes through one staging buffer that is sized for the largest
- * single texture and reused, waiting for each copy before the next.
+ * single texture and reused, waiting for each copy before the next.  The
+ * plain colouring uploads no model texture at all.
  */
 VkResult
 mview_renderer_load(
@@ -236,6 +282,16 @@ mview_renderer_load(
 	uint32_t index;
 	uint32_t levels;
 	VkResult error;
+
+	/* The plain colouring samples no model texture, so it takes its own path. */
+	if (renderer->plain != 0) {
+		error = renderer_load_plain(renderer, model);
+		if (error != VK_SUCCESS)
+			return error;
+
+		/* Succeeded: the model is resident without its textures. */
+		return VK_SUCCESS;
+	}
 
 	/* A texture larger than the device allows cannot be created. */
 	for (index = 0U; index < model->texture_count; index++) {
@@ -363,7 +419,7 @@ mview_renderer_draw(
 		renderer->fence = renderer->slot_fences[renderer->slot];
 		renderer->acquired = renderer->slot_acquired[renderer->slot];
 		renderer->operation = "vkWaitForFences";
-		error = vkWaitForFences(renderer->device, 1U, &renderer->fence, VK_TRUE, RENDERER_GPU_TIMEOUT);
+		error = vkWaitForFences(renderer->device, 1U, &renderer->fence, VK_TRUE, renderer_timeout(renderer));
 		if (error != VK_SUCCESS)
 			return error;
 		renderer_stage(renderer, MVIEW_STAGE_FENCE, &mark);
@@ -458,7 +514,7 @@ mview_renderer_draw(
 	/* Command-buffer reuse is ordered by the rendering fence whatever the present did (with one frame in flight, here). */
 	if (renderer->inflight <= 1U) {
 		renderer->operation = "vkWaitForFences";
-		error = vkWaitForFences(renderer->device, 1U, &renderer->fence, VK_TRUE, RENDERER_GPU_TIMEOUT);
+		error = vkWaitForFences(renderer->device, 1U, &renderer->fence, VK_TRUE, renderer_timeout(renderer));
 		if (error != VK_SUCCESS)
 			return error;
 		renderer_stage(renderer, MVIEW_STAGE_FENCE, &mark);
@@ -501,6 +557,7 @@ mview_renderer_recreate(
 	renderer->swapchain = VK_NULL_HANDLE;
 	renderer_targets_free(renderer);
 	renderer_image_free(renderer, &renderer->depth);
+	renderer->depth_primed = 0;
 	renderer->extent.width = width;
 	renderer->extent.height = height;
 
@@ -591,6 +648,12 @@ mview_renderer_close(
 		free(renderer->textures);
 		renderer->textures = NULL;
 
+		/* The plain colouring's index groups and colours. */
+		free(renderer->plain_groups);
+		renderer->plain_groups = NULL;
+		free(renderer->plain_colors);
+		renderer->plain_colors = NULL;
+
 		/* Geometry, staging and scene buffers. */
 		renderer_buffer_free(renderer, &renderer->vertices);
 		renderer_buffer_free(renderer, &renderer->indices);
@@ -608,6 +671,10 @@ mview_renderer_close(
 		renderer_targets_free(renderer);
 		renderer_image_free(renderer, &renderer->depth);
 
+		/* The timestamp queries are done with once the device is idle. */
+		if (renderer->queries != VK_NULL_HANDLE)
+			vkDestroyQueryPool(renderer->device, renderer->queries, NULL);
+
 		/* The pool owns the application's sole command buffer. */
 		if (renderer->pool != VK_NULL_HANDLE)
 			vkDestroyCommandPool(renderer->device, renderer->pool, NULL);
@@ -619,6 +686,8 @@ mview_renderer_close(
 			if (renderer->part_passes[index] != VK_NULL_HANDLE)
 				vkDestroyRenderPass(renderer->device, renderer->part_passes[index], NULL);
 		}
+		if (renderer->load_pass != VK_NULL_HANDLE)
+			vkDestroyRenderPass(renderer->device, renderer->load_pass, NULL);
 		free(renderer->commands);
 
 		/* The acquire semaphores have no future render submission to serve; the final completion wait consumed the fences' purpose. */
@@ -698,6 +767,20 @@ renderer_device(
 
 	/* Searches each physical device until one exposes a usable graphics/present queue. */
 	for (index = 0U; index < count; index++) {
+		/* A device whose name does not contain the asked-for text is passed over. */
+		if (renderer->device_match != NULL) {
+			vkGetPhysicalDeviceProperties(devices[index], &properties);
+			if (strstr(properties.deviceName, renderer->device_match) == NULL)
+				continue;
+		}
+
+		/* A direct run needs a display on the device; one without is passed over. */
+		if (renderer->direct) {
+			error = renderer_display_surface(renderer, devices[index]);
+			if (error != VK_SUCCESS)
+				continue;
+		}
+
 		/* Enumerates this device's queue families before allocating their descriptions. */
 		family_count = 0U;
 		vkGetPhysicalDeviceQueueFamilyProperties(devices[index], &family_count, NULL);
@@ -730,6 +813,7 @@ renderer_device(
 			if (error == VK_SUCCESS && supported != VK_FALSE) {
 				renderer->physical = devices[index];
 				renderer->family = family;
+				renderer->timestamp_bits = families[family].timestampValidBits;
 				break;
 			}
 		}
@@ -738,6 +822,12 @@ renderer_device(
 		free(families);
 		if (renderer->physical != VK_NULL_HANDLE)
 			break;
+
+		/* A display surface of a device with no usable queue goes with the device. */
+		if (renderer->direct && renderer->surface != VK_NULL_HANDLE) {
+			vkDestroySurfaceKHR(renderer->instance, renderer->surface, NULL);
+			renderer->surface = VK_NULL_HANDLE;
+		}
 	}
 
 	/* Enumeration storage is no longer needed after selecting or exhausting the inventory. */
@@ -749,6 +839,13 @@ renderer_device(
 	vkGetPhysicalDeviceMemoryProperties(renderer->physical, &renderer->memory);
 	vkGetPhysicalDeviceProperties(renderer->physical, &properties);
 	renderer->max_texture_side = properties.limits.maxImageDimension2D;
+	renderer->timestamp_period = properties.limits.timestampPeriod;
+	if (properties.limits.timestampComputeAndGraphics == VK_FALSE)
+		renderer->timestamp_bits = 0U;
+
+	/* The chosen device's name is kept for the log, always terminated. */
+	memcpy(renderer->device_name, properties.deviceName, sizeof(renderer->device_name));
+	renderer->device_name[sizeof(renderer->device_name) - 1U] = '\0';
 
 	/* The standard type table has a fixed capacity that a device may not exceed. */
 	if (renderer->memory.memoryTypeCount > VK_MAX_MEMORY_TYPES)
@@ -785,6 +882,93 @@ renderer_device(
 }
 
 /*
+ * Makes the surface of the first display of the physical device that takes
+ * one, at the mode of the extent asked for (the display's first mode when
+ * the extent is 0 by 0), and takes the surface's size as the extent.
+ */
+static VkResult
+renderer_display_surface(
+	struct mview_renderer *renderer,
+	VkPhysicalDevice physical)
+{
+	VkDisplayPropertiesKHR *displays;
+	VkDisplayModePropertiesKHR mode;
+	struct vkdemo_display opened;
+	uint32_t display_count;
+	uint32_t mode_count;
+	uint32_t index;
+	uint32_t width;
+	uint32_t height;
+	VkResult error;
+
+	/* Sizes the display list of this device. */
+	renderer->operation = "vkGetPhysicalDeviceDisplayPropertiesKHR";
+	display_count = 0U;
+	error = vkGetPhysicalDeviceDisplayPropertiesKHR(physical, &display_count, NULL);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* A device with no display cannot show a direct run. */
+	if (display_count == 0U)
+		return VK_ERROR_INITIALIZATION_FAILED;
+
+	/* Holds the displays while one is tried. */
+	displays = calloc(display_count, sizeof(*displays));
+	if (displays == NULL)
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+	/* A changed list is not read past its allocation. */
+	error = vkGetPhysicalDeviceDisplayPropertiesKHR(physical, &display_count, displays);
+	if (error != VK_SUCCESS) {
+		free(displays);
+		return error;
+	}
+
+	/* Tries each display in turn; the first that takes a surface is the one. */
+	error = VK_ERROR_INITIALIZATION_FAILED;
+	for (index = 0U; index < display_count; index++) {
+		/* The viewer draws an unrotated full-plane image. */
+		if ((displays[index].supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) == 0U)
+			continue;
+
+		/* The size asked for, or else the display's first mode. */
+		width = renderer->extent.width;
+		height = renderer->extent.height;
+		if (width == 0U || height == 0U) {
+			/* One entry is enough: the first mode is the display's own. */
+			mode_count = 1U;
+			error = vkGetDisplayModePropertiesKHR(physical, displays[index].display, &mode_count, &mode);
+			if (error != VK_SUCCESS && error != VK_INCOMPLETE)
+				continue;
+			if (mode_count == 0U)
+				continue;
+			width = mode.parameters.visibleRegion.width;
+			height = mode.parameters.visibleRegion.height;
+		}
+
+		/* The surface of that size on the display. */
+		renderer->operation = "vkCreateDisplayPlaneSurfaceKHR";
+		error = vkdemo_display_open_on(renderer->instance, physical, displays[index].display, width, height, &opened);
+		if (error != VK_SUCCESS)
+			continue;
+
+		/* The chain is made by the viewer itself, so only the surface is kept. */
+		renderer->surface = opened.surface;
+		renderer->extent.width = width;
+		renderer->extent.height = height;
+		break;
+	}
+
+	/* The display handles are owned by Vulkan; only their list goes. */
+	free(displays);
+	if (renderer->surface == VK_NULL_HANDLE)
+		return error != VK_SUCCESS ? error : VK_ERROR_INITIALIZATION_FAILED;
+
+	/* Succeeded: the renderer holds a display surface. */
+	return VK_SUCCESS;
+}
+
+/*
  * Chooses the depth format and decides how texture mipmaps are made.
  *
  * Textures use the swapchain's encoding: an sRGB swapchain samples sRGB
@@ -795,10 +979,11 @@ static VkResult
 renderer_formats(
 	struct mview_renderer *renderer)
 {
-	static const VkFormat depth_formats[3] = {
+	static const VkFormat depth_formats[4] = {
 		VK_FORMAT_D32_SFLOAT,
 		VK_FORMAT_D24_UNORM_S8_UINT,
-		VK_FORMAT_D32_SFLOAT_S8_UINT
+		VK_FORMAT_D32_SFLOAT_S8_UINT,
+		VK_FORMAT_D16_UNORM
 	};
 	VkFormatProperties properties;
 	VkFormatFeatureFlags blit;
@@ -806,7 +991,7 @@ renderer_formats(
 
 	/* The first depth format usable as an optimal-tiled attachment is chosen. */
 	renderer->depth_format = VK_FORMAT_UNDEFINED;
-	for (index = 0U; index < 3U; index++) {
+	for (index = 0U; index < sizeof(depth_formats) / sizeof(depth_formats[0]); index++) {
 		vkGetPhysicalDeviceFormatProperties(renderer->physical, depth_formats[index], &properties);
 		if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0U) {
 			renderer->depth_format = depth_formats[index];
@@ -995,7 +1180,8 @@ renderer_swapchain(
 /*
  * Creates the colour images an offscreen viewer draws into in place of a
  * swapchain's: --images of them (three by default), B8G8R8A8 UNORM like
- * the swapchain the viewer prefers, copied back by mview_renderer_read.
+ * the swapchain the viewer prefers (R8G8B8A8 UNORM when the device cannot
+ * draw into that), copied back by mview_renderer_read.
  */
 static VkResult
 renderer_offscreen_images(
@@ -1005,9 +1191,15 @@ renderer_offscreen_images(
 	uint32_t index;
 	VkResult error;
 
-	/* The viewer's preferred swapchain format, when it can be drawn into and copied from. */
+	/* The viewer's preferred swapchain format when it can be drawn into, else the same bytes in the other order. */
 	renderer->format = VK_FORMAT_B8G8R8A8_UNORM;
 	vkGetPhysicalDeviceFormatProperties(renderer->physical, renderer->format, &properties);
+	if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) == 0U) {
+		renderer->format = VK_FORMAT_R8G8B8A8_UNORM;
+		vkGetPhysicalDeviceFormatProperties(renderer->physical, renderer->format, &properties);
+	}
+
+	/* Neither order can be drawn into. */
 	renderer->operation = "offscreen format";
 	if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) == 0U)
 		return VK_ERROR_FORMAT_NOT_SUPPORTED;
@@ -1044,6 +1236,102 @@ renderer_offscreen_images(
 
 	/* Succeeded: the images stand in for a swapchain's. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Creates the timestamp queries (--gpu-times): four stamps of a frame (its
+ * start, the end of the pass's clears, the last draw's end and the pass's
+ * end).  The queue must have valid timestamp bits and the device a nonzero
+ * period; otherwise the stamps stay off and gpu_unsupported says so.  A
+ * device that cannot make the pool is treated the same way.
+ */
+static VkResult
+renderer_queries(
+	struct mview_renderer *renderer)
+{
+	VkQueryPoolCreateInfo create;
+	VkResult error;
+
+	/* Nothing is asked for. */
+	if (renderer->gpu_times == 0)
+		return VK_SUCCESS;
+
+	/* A queue with no valid timestamp bits, or a device with no tick period, cannot give times. */
+	if (renderer->timestamp_bits == 0U || renderer->timestamp_period <= 0.0f) {
+		renderer->gpu_times = 0;
+		renderer->gpu_unsupported = 1;
+		return VK_SUCCESS;
+	}
+
+	/* One pool of four timestamp queries. */
+	memset(&create, 0, sizeof(create));
+	create.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+	create.queryType = VK_QUERY_TYPE_TIMESTAMP;
+	create.queryCount = 4U;
+	renderer->operation = "vkCreateQueryPool";
+	error = vkCreateQueryPool(renderer->device, &create, NULL, &renderer->queries);
+	if (error != VK_SUCCESS) {
+		renderer->queries = VK_NULL_HANDLE;
+		renderer->gpu_times = 0;
+		renderer->gpu_unsupported = 1;
+	}
+
+	/* Succeeded: the stamps are on, or off with the reason recorded. */
+	return VK_SUCCESS;
+}
+
+/* Writes one timestamp of the current command buffer. */
+static void
+renderer_stamp(
+	struct mview_renderer *renderer,
+	uint32_t query,
+	VkPipelineStageFlagBits stage)
+{
+	vkCmdWriteTimestamp(renderer->command, stage, renderer->queries, query);
+
+	/* Succeeded: the stamp is recorded. */
+	return;
+}
+
+/*
+ * Gives the last frame's GPU time (--gpu-times) in milliseconds: the clear
+ * (the pass's start to the end of its clears), the draw (the end of the
+ * clears to the last draw's end) and the end (the last draw's end to the
+ * pass's end).  Returns zero, or nonzero when the stamps are off or their
+ * results are not there.  The frame's fence must have been waited on (one
+ * frame in flight).
+ */
+int
+mview_renderer_gpu_times(
+	struct mview_renderer *renderer,
+	double *clear_ms,
+	double *draw_ms,
+	double *end_ms)
+{
+	uint64_t value[4];
+	uint64_t mask;
+	double scale;
+	VkResult error;
+
+	/* Without queries there is nothing to read. */
+	if (renderer->queries == VK_NULL_HANDLE)
+		return -1;
+
+	/* The four values, waiting for them (their submission's fence has been waited on). */
+	error = vkGetQueryPoolResults(renderer->device, renderer->queries, 0U, 4U, sizeof(value), value, sizeof(value[0]),
+				      VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+	if (error != VK_SUCCESS)
+		return -1;
+
+	/* Only the valid bits count; the counter may wrap inside them. */
+	mask = renderer->timestamp_bits >= 64U ? ~(uint64_t)0 : (((uint64_t)1 << renderer->timestamp_bits) - 1U);
+	scale = (double)renderer->timestamp_period / 1000000.0;
+	*clear_ms = (double)((value[1] - value[0]) & mask) * scale;
+	*draw_ms = (double)((value[2] - value[1]) & mask) * scale;
+	*end_ms = (double)((value[3] - value[2]) & mask) * scale;
+
+	/* Succeeded: the three stages. */
+	return 0;
 }
 
 /*
@@ -1112,6 +1400,7 @@ mview_renderer_read(
 	uint32_t row;
 	uint32_t pixels;
 	uint8_t rgb[3];
+	int swapped;
 	FILE *file;
 	VkResult error;
 
@@ -1173,12 +1462,21 @@ mview_renderer_read(
 		fprintf(file, "P6\n%u %u\n255\n", renderer->extent.width, renderer->extent.height);
 	}
 	hash = 2166136261U;
+
+	/* B8G8R8A8 holds blue first; R8G8B8A8 holds red first. */
+	swapped = renderer->format != VK_FORMAT_R8G8B8A8_UNORM;
 	for (row = 0U; row < renderer->extent.height; row++) {
 		pixel = (const uint8_t *)rows + (VkDeviceSize)row * stride;
 		for (index = 0U; index < renderer->extent.width; index++, pixel += 4) {
-			rgb[0] = pixel[2];
-			rgb[1] = pixel[1];
-			rgb[2] = pixel[0];
+			if (swapped != 0) {
+				rgb[0] = pixel[2];
+				rgb[1] = pixel[1];
+				rgb[2] = pixel[0];
+			} else {
+				rgb[0] = pixel[0];
+				rgb[1] = pixel[1];
+				rgb[2] = pixel[2];
+			}
 			hash = (hash ^ rgb[0]) * 16777619U;
 			hash = (hash ^ rgb[1]) * 16777619U;
 			hash = (hash ^ rgb[2]) * 16777619U;
@@ -1215,6 +1513,13 @@ renderer_pass(
 	if (error != VK_SUCCESS)
 		return error;
 
+	/* The pass that loads what the frame before left (--depth=load, --color=load). */
+	if (renderer->depth_load != 0 || renderer->color_load != 0) {
+		error = renderer_pass_kind(renderer, RENDERER_PASS_LOAD, &renderer->load_pass);
+		if (error != VK_SUCCESS)
+			return error;
+	}
+
 	/* A frame of one submission needs no other. */
 	if (renderer->submits <= 1U)
 		return VK_SUCCESS;
@@ -1235,7 +1540,11 @@ renderer_pass(
  * keep colour for presentation), the first part (clear, keep both for the
  * next part), a middle part (load and keep both) or the last part (load,
  * keep colour for presentation).  Passes of every kind are compatible, so
- * the framebuffers serve them all.
+ * the framebuffers serve them all.  A fifth kind is the whole frame that
+ * loads the colour image, the depth image or both as the frame before left
+ * them (the whole-frame pass clears the others); a run that loads keeps the
+ * depth image's contents with the clearing pass too, so the load pass may
+ * follow it.
  */
 static VkResult
 renderer_pass_kind(
@@ -1273,6 +1582,22 @@ renderer_pass_kind(
 	attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 	attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+	/* A whole frame that loads keeps its depth image for the frame after. */
+	if (renderer->depth_load != 0)
+		attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+	/* The frame that loads starts from the layouts the frame before left. */
+	if (kind == RENDERER_PASS_LOAD) {
+		if (renderer->color_load != 0) {
+			attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+			attachments[0].initialLayout = renderer->offscreen ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+		}
+		if (renderer->depth_load != 0) {
+			attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+			attachments[1].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		}
+	}
 
 	/* A part after the first loads what the part before kept. */
 	if (kind == RENDERER_PASS_MIDDLE || kind == RENDERER_PASS_LAST) {
@@ -1312,6 +1637,12 @@ renderer_pass_kind(
 	dependency.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 	dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
+	/* A load reads what the frame before wrote. */
+	if (kind == RENDERER_PASS_LOAD) {
+		dependency.srcAccessMask |= VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		dependency.dstAccessMask |= VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+	}
+
 	/* Publishes both attachments and the single subpass as one render pass. */
 	memset(&create, 0, sizeof(create));
 	create.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
@@ -1330,6 +1661,21 @@ renderer_pass_kind(
 	return VK_SUCCESS;
 }
 
+/* Reports the aspects of a depth format: depth, and stencil when the format has it. */
+static VkImageAspectFlags
+renderer_depth_aspect(
+	VkFormat format)
+{
+	/* A format with a stencil part is viewed with both of its aspects. */
+	if (format == VK_FORMAT_D16_UNORM_S8_UINT ||
+	    format == VK_FORMAT_D24_UNORM_S8_UINT ||
+	    format == VK_FORMAT_D32_SFLOAT_S8_UINT)
+		return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+
+	/* Any other depth format is depth alone. */
+	return VK_IMAGE_ASPECT_DEPTH_BIT;
+}
+
 /* Creates the depth image at the current extent. */
 static VkResult
 renderer_depth(
@@ -1339,9 +1685,7 @@ renderer_depth(
 	VkResult error;
 
 	/* A combined depth-stencil attachment is viewed with both of its aspects. */
-	aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
-	if (renderer->depth_format != VK_FORMAT_D32_SFLOAT)
-		aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
+	aspect = renderer_depth_aspect(renderer->depth_format);
 
 	/* One depth image serves every swapchain image because frames never overlap. */
 	error = renderer_image(
@@ -1666,8 +2010,8 @@ renderer_layout(
 			return error;
 	}
 
-	/* The copies' places: one mapped per-instance vertex buffer, written when the grid's shift changes. */
-	error = renderer_buffer(renderer, &renderer->instances, (VkDeviceSize)renderer->copies * RENDERER_INSTANCE_STRIDE, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 1);
+	/* The copies' places: one mapped per-instance vertex buffer (room for one even when no copy is drawn), written when the grid's shift changes. */
+	error = renderer_buffer(renderer, &renderer->instances, (VkDeviceSize)(renderer->copies != 0U ? renderer->copies : 1U) * RENDERER_INSTANCE_STRIDE, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 1);
 	if (error != VK_SUCCESS)
 		return error;
 	renderer->instance_basis[0] = -1.0f;
@@ -1731,6 +2075,14 @@ renderer_pipelines(
 		fragment_bytes = sizeof(mview_fragment_shader);
 		cutout_words = mview_cutout_shader;
 		cutout_bytes = sizeof(mview_cutout_shader);
+	}
+
+	/* The plain colouring samples no texture, so opaque, blended and cut-out materials share one fragment stage. */
+	if (renderer->plain != 0) {
+		fragment_words = mview_plain_fragment_shader;
+		fragment_bytes = sizeof(mview_plain_fragment_shader);
+		cutout_words = mview_plain_fragment_shader;
+		cutout_bytes = sizeof(mview_plain_fragment_shader);
 	}
 
 	/* The vertex stage is shared by every pipeline. */
@@ -2247,7 +2599,7 @@ renderer_finish(
 
 	/* The staging buffer may be overwritten only after the copy has read it. */
 	renderer->operation = "vkWaitForFences";
-	error = vkWaitForFences(renderer->device, 1U, &renderer->fence, VK_TRUE, RENDERER_GPU_TIMEOUT);
+	error = vkWaitForFences(renderer->device, 1U, &renderer->fence, VK_TRUE, renderer_timeout(renderer));
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -2618,6 +2970,98 @@ renderer_descriptors(
 	return VK_SUCCESS;
 }
 
+/*
+ * Uploads the geometry for the plain colouring: the vertices, the index list
+ * with the cut-out triangles that are transparent at their centre left out,
+ * and one white texel for every draw to bind.  The groups and the colours
+ * stay with the renderer until it closes.
+ */
+static VkResult
+renderer_load_plain(
+	struct mview_renderer *renderer,
+	const struct mview_model *model)
+{
+	static const uint8_t white[4] = { 255U, 255U, 255U, 255U };
+	uint32_t *indices;
+	VkResult error;
+
+	/* Creates the one mapped staging buffer, of the smallest size. */
+	error = renderer_buffer(renderer, &renderer->staging, RENDERER_STAGING_MIN, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 1);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Uploads every vertex of every mesh. */
+	error = renderer_upload_buffer(
+		renderer,
+		&renderer->vertices,
+		model->vertices,
+		(VkDeviceSize)model->vertex_count * sizeof(struct mview_vertex),
+		VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Holds the index list the plain colouring keeps. */
+	indices = calloc((size_t)model->triangle_count * 3U, sizeof(*indices));
+	if (indices == NULL) {
+		renderer->operation = "calloc";
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	}
+
+	/* Holds the groups over that list. */
+	renderer->plain_groups = calloc(model->group_count, sizeof(*renderer->plain_groups));
+	if (renderer->plain_groups == NULL) {
+		renderer->operation = "calloc";
+		free(indices);
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	}
+	renderer->plain_group_count = model->group_count;
+
+	/* Holds each material's colour. */
+	renderer->plain_colors = calloc(model->material_count, sizeof(*renderer->plain_colors));
+	if (renderer->plain_colors == NULL) {
+		renderer->operation = "calloc";
+		free(indices);
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	}
+	renderer->plain_color_count = model->material_count;
+
+	/* Chooses the triangles to keep and each group's and material's colour. */
+	mview_model_plain(model, indices, renderer->plain_groups, renderer->plain_colors);
+
+	/* Uploads the whole list; the groups say which part of it to draw. */
+	error = renderer_upload_buffer(
+		renderer,
+		&renderer->indices,
+		indices,
+		(VkDeviceSize)model->triangle_count * 3U * sizeof(uint32_t),
+		VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+	free(indices);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* One image, a white texel, which every draw binds. */
+	renderer->textures = calloc(1U, sizeof(*renderer->textures));
+	if (renderer->textures == NULL) {
+		renderer->operation = "calloc";
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	}
+	renderer->texture_count = 1U;
+	error = renderer_upload_texture(renderer, &renderer->textures[0], white, 1U, 1U);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Binds the white image to the one descriptor set. */
+	error = renderer_descriptors(renderer);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Every upload has finished, so the host-visible staging buffer goes now. */
+	renderer_buffer_free(renderer, &renderer->staging);
+
+	/* Succeeded: the geometry and the white texel are resident. */
+	return VK_SUCCESS;
+}
+
 /* Records one image layout transition over a range of mip levels. */
 static void
 renderer_barrier(
@@ -2677,6 +3121,7 @@ renderer_record(
 	struct mview_camera view;
 	const struct mview_material *material;
 	const struct mview_group *group;
+	const float *color;
 	uint32_t pipeline;
 	uint32_t texture;
 	uint32_t index;
@@ -2701,6 +3146,13 @@ renderer_record(
 	memset(&pass, 0, sizeof(pass));
 	pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
 	pass.renderPass = renderer->pass;
+	if (renderer->load_pass != VK_NULL_HANDLE && renderer->submits <= 1U) {
+		/* Loads once every image that is loaded has been drawn into; the frames until then clear and prime them. */
+		if ((renderer->depth_load == 0 || renderer->depth_primed != 0) && (renderer->color_load == 0 || renderer->targets[image].primed != 0))
+			pass.renderPass = renderer->load_pass;
+		renderer->depth_primed = 1;
+		renderer->targets[image].primed = 1;
+	}
 	if (renderer->submits > 1U) {
 		/* A part of a frame of several submissions: the first clears, the last presents. */
 		pass.renderPass = renderer->part_passes[1];
@@ -2713,7 +3165,16 @@ renderer_record(
 	pass.renderArea.extent = renderer->extent;
 	pass.clearValueCount = 2U;
 	pass.pClearValues = clear;
+	if (renderer->queries != VK_NULL_HANDLE && part == 0U) {
+		/* The frame's stamps start from fresh queries; the first is taken before anything of the frame runs. */
+		vkCmdResetQueryPool(renderer->command, renderer->queries, 0U, 4U);
+		renderer_stamp(renderer, 0U, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+	}
 	vkCmdBeginRenderPass(renderer->command, &pass, VK_SUBPASS_CONTENTS_INLINE);
+
+	/* The pass's clears are done once everything the pass began with has finished. */
+	if (renderer->queries != VK_NULL_HANDLE && part == 0U)
+		renderer_stamp(renderer, 1U, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
 
 	/* The viewport and scissor cover the whole current extent. */
 	memset(&viewport, 0, sizeof(viewport));
@@ -2778,7 +3239,13 @@ renderer_record(
 		draws = first;
 	for (copy = first; copy < draws; copy++) {
 		for (index = 0U; index < model->group_count; index++) {
+			/* The plain colouring draws the groups of its own index list, and skips the ones with no triangle left. */
 			group = &model->groups[index];
+			if (renderer->plain != 0) {
+				group = &renderer->plain_groups[index];
+				if (group->count == 0U)
+					continue;
+			}
 			material = &model->materials[group->material];
 
 			/* Consecutive groups of the same kind keep the bound pipeline. */
@@ -2788,16 +3255,21 @@ renderer_record(
 				vkCmdBindPipeline(renderer->command, VK_PIPELINE_BIND_POINT_GRAPHICS, bound);
 			}
 
-			/* An untextured material samples the white texture after the model's own. */
+			/* An untextured material samples the white texture after the model's own; the plain colouring has only that one. */
 			texture = model->texture_count;
 			if (material->texture >= 0)
 				texture = (uint32_t)material->texture;
+			if (renderer->plain != 0)
+				texture = 0U;
 
 			/* Binds the material's texture. */
 			vkCmdBindDescriptorSets(renderer->command, VK_PIPELINE_BIND_POINT_GRAPHICS, renderer->layout, 0U, 1U, &renderer->sets[texture], 0U, NULL);
 
-			/* Pushes the transforms with this material's colour. */
-			memcpy(push.color, material->color, sizeof(push.color));
+			/* Pushes the transforms with this material's colour, which the plain colouring has already mixed with its texture's. */
+			color = material->color;
+			if (renderer->plain != 0)
+				color = renderer->plain_colors[group->material];
+			memcpy(push.color, color, sizeof(push.color));
 			vkCmdPushConstants(
 				renderer->command,
 				renderer->layout,
@@ -2811,8 +3283,16 @@ renderer_record(
 		}
 	}
 
+	/* The last draw has finished (the last part's stamps end the frame). */
+	if (renderer->queries != VK_NULL_HANDLE && part + 1U == renderer->submits)
+		renderer_stamp(renderer, 2U, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+
 	/* Ends the pass, which leaves the image ready to present. */
 	vkCmdEndRenderPass(renderer->command);
+
+	/* The pass's end (its stores and the image's layout change) has finished. */
+	if (renderer->queries != VK_NULL_HANDLE && part + 1U == renderer->submits)
+		renderer_stamp(renderer, 3U, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
 
 	/* Succeeded: the frame is recorded. */
 	return;
@@ -3039,6 +3519,19 @@ renderer_buffer_free(
 
 	/* Succeeded: the buffer is released. */
 	return;
+}
+
+/* Reports how long a wait for the GPU may take: longer offscreen, where one frame may take seconds. */
+static uint64_t
+renderer_timeout(
+	const struct mview_renderer *renderer)
+{
+	/* An offscreen or direct run draws on a device that may be slow to clear. */
+	if (renderer->offscreen || renderer->direct)
+		return RENDERER_OFFSCREEN_TIMEOUT;
+
+	/* A window waits as long as it always has. */
+	return RENDERER_GPU_TIMEOUT;
 }
 
 /*

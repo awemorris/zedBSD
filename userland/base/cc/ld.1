@@ -162,6 +162,14 @@ the sections named
 .B .data.rel.ro
 and the thread-local, initialization and termination sections go to their
 own.
+The members of
+.B .init_array
+and
+.B .fini_array
+are in the order of the priority that a section name such as
+.BI .init_array. N
+carries, the lowest first, then the members without a priority; members of
+the same priority keep the order of the inputs.
 A section whose name is a C identifier keeps its name and its permissions, so
 that the symbols
 .BI __start_ name
@@ -567,8 +575,9 @@ identifier is made, and a shared object may leave names to the loader.
 Accepted; they change nothing (see
 .BR Inputs ).
 .SH "LINKER-DEFINED SYMBOLS"
-The linker defines these names when an input refers to one and no input
-defines it.
+The linker defines these names when an input refers to one and no object
+defines it; its own definition replaces that of a shared object, since each
+output has its own.
 Each is global with hidden visibility, so that it is bound inside the output.
 .TP
 .B _GLOBAL_OFFSET_TABLE_
@@ -579,6 +588,10 @@ The start of the dynamic section (not in a static executable).
 .TP
 .B __ehdr_start
 The address of the ELF header.
+.TP
+.B __dso_handle
+The address of the ELF header, which the C++ run-time uses to name the
+output that registers a destructor.
 .TP
 .B __preinit_array_start
 .TQ

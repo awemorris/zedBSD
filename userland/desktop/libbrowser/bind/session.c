@@ -1,0 +1,1445 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * A frame's session history, kept by its element where no script reaches
+ * it: every entry's URL, keys, origin and states.  The document a frame
+ * shows gets the entries of its own origin (and those of its own document)
+ * as they are, and only an opaque number (the entry's handle) for any
+ * other; it hands its own document's entries back when it is left, with the
+ * handles of the others, which it can neither read nor forge.  The
+ * navigation it leaves for (a new entry, the current one replaced, a reload
+ * or a traversal to a handle) is carried out when the next document takes
+ * the history: that document's origin and URL make the entry.
+ */
+
+#include "bind/internal.h"
+#include "js/builtin.h"
+#include "net/net.h"
+#include "base/os-system.h"
+#include "base/thread.h"
+#include "userland/desktop/portable.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The navigation a document left for (bind_session's pending). */
+#define SESSION_NONE		0
+#define SESSION_PUSH		1
+#define SESSION_REPLACE		2
+#define SESSION_RELOAD		3
+#define SESSION_TRAVERSE	4
+
+/* The most entries a frame's history keeps, and the longest key or id a document may give. */
+#define SESSION_MAX		0xffffU
+#define SESSION_KEY_MAX		128U
+
+struct session_entry {
+	uint32_t handle;
+	/* The document the entry belongs to (entries of one document share it). */
+	uint64_t doc;
+	/* The origin of that document, serialized ("null" for an opaque one, which is no other's). */
+	char *origin;
+	char *url;
+	char *key;
+	char *id;
+	int manual;
+	int no_referrer;
+	int has_classic;
+	int has_state;
+	struct bind_tape classic;
+	struct bind_tape state;
+};
+
+/*
+ * A frame's history is shared by its element and, while another agent shows the frame, that agent's frame (refs counts
+ * the holds).  Either agent's thread reaches it, so it has a lock of its own, a leaf: nothing else is locked and no
+ * page's script runs while it is held.
+ */
+struct bind_session {
+	struct wb_mutex lock;
+	unsigned refs;
+	/* The document that took the history last: only its window may change it. */
+	uint64_t live_doc;
+	/* A push the document of another agent left for: the step (the entry it left) that the document taking the history records. */
+	int joint_by_taker;
+	uint32_t joint_prev;
+	struct session_entry *entries;
+	size_t count;
+	size_t current;
+	uint32_t next_handle;
+	/* The first handle the document now showing may have reserved (the ones below it were made before it took the history). */
+	uint32_t doc_handle_base;
+	uint64_t next_doc;
+	/* The navigation the frame's document left for: its kind, the entry it makes or goes to, the origin that asked and its state. */
+	int pending;
+	uint32_t target;
+	int no_from;
+	char *pending_origin;
+	int has_pending_state;
+	struct bind_tape pending_state;
+	/* The navigation another window asked of the frame (its location set through a proxy) replaces the entry. */
+	int asked_replace;
+};
+
+static const char *const session_types[] = { "push", "push", "replace", "reload", "traverse" };
+
+static void
+session_entry_release(
+	struct session_entry *entry)
+{
+	free(entry->origin);
+	free(entry->url);
+	free(entry->key);
+	free(entry->id);
+	if (entry->has_classic)
+		bind_tape_release(&entry->classic);
+	if (entry->has_state)
+		bind_tape_release(&entry->state);
+	memset(entry, 0, sizeof(*entry));
+}
+
+static void
+session_drop_pending(
+	struct bind_session *session)
+{
+	session->pending = SESSION_NONE;
+	session->target = 0;
+	session->no_from = 0;
+	session->joint_by_taker = 0;
+	session->joint_prev = 0;
+	session->asked_replace = 0;
+	free(session->pending_origin);
+	session->pending_origin = NULL;
+	if (session->has_pending_state)
+		bind_tape_release(&session->pending_state);
+	session->has_pending_state = 0;
+}
+
+static struct bind_session *
+session_create(void)
+{
+	struct bind_session *session;
+
+	session = calloc(1, sizeof(*session));
+	if (session == NULL)
+		return NULL;
+	if (wb_mutex_init(&session->lock) != 0) {
+		free(session);
+		return NULL;
+	}
+	session->next_handle = 1;
+	session->refs = 1U;
+	return session;
+}
+
+/* Lets go of a hold on a session; the last frees it. */
+static void
+session_release(
+	void *pointer)
+{
+	struct bind_session *session;
+	size_t index;
+
+	session = pointer;
+	if (session == NULL)
+		return;
+	if (portable_atomic_sub_fetch(&session->refs, 1U, PORTABLE_ACQ_REL) != 0U)
+		return;
+	for (index = 0; index < session->count; index++)
+		session_entry_release(&session->entries[index]);
+	free(session->entries);
+	session_drop_pending(session);
+	wb_mutex_destroy(&session->lock);
+	free(session);
+}
+
+/* Lets go of the history an element keeps (the frame left its document). */
+void
+bind_session_reset(
+	struct dom_element *element)
+{
+	session_release(element->frame_session);
+	element->frame_session = NULL;
+	element->frame_session_free = NULL;
+}
+
+/*
+ * The history an element keeps, made when there is none, for the frame of another agent the element shows; held once
+ * more (NULL when it cannot be made).  bind_session_release lets go of that hold.
+ */
+struct bind_session *
+bind_session_share(
+	struct dom_element *element)
+{
+	struct bind_session *session;
+
+	session = element->frame_session;
+	if (session == NULL) {
+		session = session_create();
+		if (session == NULL)
+			return NULL;
+		element->frame_session = session;
+		element->frame_session_free = session_release;
+	}
+	portable_atomic_fetch_add(&session->refs, 1U, PORTABLE_RELAXED);
+	return session;
+}
+
+void
+bind_session_release(
+	struct bind_session *session)
+{
+	session_release(session);
+}
+
+/* A load that brings no document: the navigation its frame's document left for is not carried out. */
+void
+bind_session_drop_pending(
+	struct dom_element *element)
+{
+	struct bind_session *session;
+
+	session = element->frame_session;
+	if (session == NULL)
+		return;
+	wb_mutex_lock(&session->lock);
+	session_drop_pending(session);
+	wb_mutex_unlock(&session->lock);
+}
+
+/*
+ * A navigation of the frame that another window asked for (replace: its location's replace()), or a load from the
+ * element's source (0): the frame's document that leaves without handing its history over leaves for that kind.
+ */
+void
+bind_session_ask(
+	struct dom_element *element,
+	int replace)
+{
+	struct bind_session *session;
+
+	session = element->frame_session;
+	if (session == NULL)
+		return;
+	wb_mutex_lock(&session->lock);
+	session->asked_replace = replace != 0;
+	wb_mutex_unlock(&session->lock);
+}
+
+int
+bind_session_pending(
+	const struct dom_element *element)
+{
+	struct bind_session *session;
+	int pending;
+
+	session = element->frame_session;
+	if (session == NULL)
+		return 0;
+	wb_mutex_lock(&session->lock);
+	pending = session->pending != SESSION_NONE;
+	wb_mutex_unlock(&session->lock);
+	return pending;
+}
+
+static char *
+session_strdup(
+	const char *text,
+	size_t length)
+{
+	char *copy;
+
+	copy = malloc(length + 1U);
+	if (copy == NULL)
+		return NULL;
+	memcpy(copy, text, length);
+	copy[length] = '\0';
+	return copy;
+}
+
+/* A version 4 UUID, for the keys and ids of the entries the history makes. */
+static char *
+session_uuid(void)
+{
+	static const char hex[] = "0123456789abcdef";
+	unsigned char bytes[16];
+	char text[37];
+	unsigned i;
+	unsigned at;
+
+	if (wb_os_random(bytes, sizeof(bytes)) != 0)
+		return NULL;
+	bytes[6] = (unsigned char)((bytes[6] & 0x0fU) | 0x40U);
+	bytes[8] = (unsigned char)((bytes[8] & 0x3fU) | 0x80U);
+	at = 0;
+	for (i = 0; i < 16U; i++) {
+		if (i == 4U || i == 6U || i == 8U || i == 10U)
+			text[at++] = '-';
+		text[at++] = hex[bytes[i] >> 4];
+		text[at++] = hex[bytes[i] & 15U];
+	}
+	return session_strdup(text, at);
+}
+
+/* Whether a document of origin may see the entries of another: the same origin, and not an opaque one. */
+static int
+session_same_origin(
+	const char *a,
+	const char *b)
+{
+	return a != NULL && b != NULL && strcmp(a, "null") != 0 && strcmp(a, b) == 0;
+}
+
+/* The window that shows the element's document now (none: NULL). */
+static struct bind_window *
+session_shown_window(
+	struct dom_element *element)
+{
+	const struct vm_realm *context;
+
+	context = (const struct vm_realm *)element->child_context;
+	return context != NULL ? context->host : NULL;
+}
+
+/* The history of the frame a window's document is in: its element's, or the one the frame of another agent shares (none: NULL). */
+static struct bind_session *
+session_of(
+	const struct bind_window *window)
+{
+	if (window->frame != NULL)
+		return window->frame->frame_session;
+	if (window->remote_framed)
+		return window->remote_session;
+	return NULL;
+}
+
+/* The window that may change its frame's history: the frame's current document's, which took it (the session's lock held). */
+static struct bind_session *
+session_writer(
+	struct bind_window *window)
+{
+	struct bind_session *session;
+
+	session = session_of(window);
+	if (session == NULL || window->detached || window->session_doc == 0 || window->session_doc != session->live_doc)
+		return NULL;
+	if (window->frame != NULL && session_shown_window(window->frame) != window)
+		return NULL;
+	return session;
+}
+
+static int
+session_find(
+	const struct bind_session *session,
+	uint32_t handle,
+	size_t *at)
+{
+	size_t index;
+
+	for (index = 0; index < session->count; index++) {
+		if (session->entries[index].handle == handle) {
+			*at = index;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* A state as a tape of plain items, written in the window's heap by the remote prelude; a state that cannot be written is none (*has 0). */
+static int
+session_tape_of(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	vm_value value,
+	struct bind_tape *tape,
+	int *has)
+{
+	const struct bind_tape_item *head;
+	int status;
+
+	*has = 0;
+	if (!vm_value_is_object(value))
+		return 0;
+	status = bind_remote_ready(window);
+	if (status != 0)
+		return status == ENOMEM ? status : 0;
+	bind_tape_init(tape);
+	status = bind_remote_write(realm, window, &value, 1, tape);
+	head = tape->items.count == 0 ? NULL : wb_vector_at(&tape->items, 0);
+	if (status == 0 && (head == NULL || head->type != BIND_TAPE_NUMBER || head->number != 0.0)) {
+		bind_port_drop(window, tape);
+		status = EINVAL;
+	}
+	if (status != 0) {
+		bind_tape_release(tape);
+		if (status == VM_THROWN)
+			realm->exception = VM_VALUE_UNDEFINED;
+		return status == ENOMEM ? status : 0;
+	}
+	*has = 1;
+	return 0;
+}
+
+/* A state read back into the window's heap (null for none). */
+static int
+session_value_of(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	int has,
+	const struct bind_tape *tape,
+	vm_value *value)
+{
+	struct vm_cell *root;
+	vm_value array;
+	vm_value read;
+	int status;
+
+	*value = VM_VALUE_NULL;
+	if (!has)
+		return 0;
+	status = bind_remote_ready(window);
+	if (status != 0)
+		return status == ENOMEM ? status : 0;
+	status = bind_remote_tape_read(realm, tape, &array);
+	if (status != 0)
+		return status;
+	root = vm_value_as_cell(array);
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
+	/* The reader gives [value, ports]. */
+	if (status == 0 && vm_value_is_object(read))
+		status = vm_get(realm, read, vm_value_int32(0), value);
+	vm_heap_remove_root(realm->heap, &root);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		*value = VM_VALUE_NULL;
+		status = 0;
+	}
+	return status;
+}
+
+static int
+session_string(
+	struct vm_realm *realm,
+	const char *text,
+	vm_value *value)
+{
+	struct vm_string *string;
+
+	string = vm_string_from_utf8(realm->heap, text, strlen(text));
+	if (string == NULL)
+		return ENOMEM;
+	*value = vm_value_cell(string);
+	return 0;
+}
+
+/* An entry as the window sees it: [handle, url, key, id, document, manual, noReferrer, classic, state, origin]. */
+static int
+session_entry_value(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	const struct session_entry *entry,
+	vm_value *result)
+{
+	vm_value fields[10];
+	struct vm_cell *root;
+	unsigned index;
+	int status;
+
+	for (index = 0; index < 10U; index++)
+		fields[index] = VM_VALUE_UNDEFINED;
+	status = js_builtin_array(realm, fields, 10, result);
+	if (status != 0)
+		return status;
+	root = vm_value_as_cell(*result);
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	fields[0] = vm_value_number((double)entry->handle);
+	status = session_string(realm, entry->url, &fields[1]);
+	if (status == 0)
+		status = vm_set(realm, *result, vm_value_int32(1), fields[1], 1);
+	if (status == 0)
+		status = session_string(realm, entry->key, &fields[2]);
+	if (status == 0)
+		status = vm_set(realm, *result, vm_value_int32(2), fields[2], 1);
+	if (status == 0)
+		status = session_string(realm, entry->id, &fields[3]);
+	if (status == 0)
+		status = vm_set(realm, *result, vm_value_int32(3), fields[3], 1);
+	if (status == 0)
+		status = session_value_of(realm, window, entry->has_classic, &entry->classic, &fields[7]);
+	if (status == 0)
+		status = vm_set(realm, *result, vm_value_int32(7), fields[7], 1);
+	if (status == 0)
+		status = session_value_of(realm, window, entry->has_state, &entry->state, &fields[8]);
+	if (status == 0)
+		status = vm_set(realm, *result, vm_value_int32(8), fields[8], 1);
+	if (status == 0)
+		status = session_string(realm, entry->origin, &fields[9]);
+	if (status == 0)
+		status = vm_set(realm, *result, vm_value_int32(9), fields[9], 1);
+	if (status == 0)
+		status = vm_set(realm, *result, vm_value_int32(0), fields[0], 1);
+	if (status == 0)
+		status = vm_set(realm, *result, vm_value_int32(4), vm_value_number((double)entry->doc), 1);
+	if (status == 0)
+		status = vm_set(realm, *result, vm_value_int32(5), vm_value_boolean(entry->manual), 1);
+	if (status == 0)
+		status = vm_set(realm, *result, vm_value_int32(6), vm_value_boolean(entry->no_referrer), 1);
+	vm_heap_remove_root(realm->heap, &root);
+	return status;
+}
+
+/* Whether a document (its origin and its document's number) is shown an entry: one of its own document, or of its origin. */
+static int
+session_shown(
+	const struct session_entry *entry,
+	const char *origin,
+	uint64_t doc)
+{
+	return entry->doc == doc || session_same_origin(origin, entry->origin);
+}
+
+/* A new entry of a document: a new handle unless one is given, new keys. */
+static int
+session_entry_make(
+	struct bind_session *session,
+	uint32_t handle,
+	uint64_t doc,
+	const char *origin,
+	const char *url,
+	struct session_entry *entry)
+{
+	memset(entry, 0, sizeof(*entry));
+	entry->handle = handle != 0 ? handle : session->next_handle++;
+	entry->doc = doc;
+	entry->origin = session_strdup(origin, strlen(origin));
+	entry->url = session_strdup(url, strlen(url));
+	entry->key = session_uuid();
+	entry->id = session_uuid();
+	if (entry->origin == NULL || entry->url == NULL || entry->key == NULL || entry->id == NULL) {
+		session_entry_release(entry);
+		return ENOMEM;
+	}
+	return 0;
+}
+
+static int
+session_append(
+	struct bind_session *session,
+	struct session_entry *entry)
+{
+	struct session_entry *grown;
+
+	if (session->count >= SESSION_MAX)
+		return ENOSPC;
+	grown = realloc(session->entries, (session->count + 1U) * sizeof(*grown));
+	if (grown == NULL)
+		return ENOMEM;
+	session->entries = grown;
+	session->entries[session->count++] = *entry;
+	memset(entry, 0, sizeof(*entry));
+	return 0;
+}
+
+/*
+ * The document that loads in the frame takes the history: the navigation the document before it left for makes
+ * or picks its entry (none left: a history of its entry alone), which gets the document's origin and URL.  joint is
+ * the step the document records when a document of another agent left for a push (the entry it left, the entry made;
+ * 0 for none).  The session's lock is held.
+ */
+static int
+session_commit(
+	struct bind_session *session,
+	const char *origin,
+	const char *url,
+	uint64_t *doc,
+	struct session_entry *from,
+	int *type,
+	uint32_t *joint)
+{
+	struct session_entry made;
+	struct session_entry *entry;
+	size_t at;
+	size_t index;
+	int same;
+	int status;
+
+	*type = SESSION_PUSH;
+	joint[0] = 0;
+	joint[1] = 0;
+	memset(from, 0, sizeof(*from));
+	if (session->pending == SESSION_NONE || session->count == 0 ||
+	    (session->pending == SESSION_TRAVERSE && !session_find(session, session->target, &at))) {
+		for (index = 0; index < session->count; index++)
+			session_entry_release(&session->entries[index]);
+		session->count = 0;
+		session->current = 0;
+		session_drop_pending(session);
+		status = session_entry_make(session, 0, ++session->next_doc, origin, url, &made);
+		if (status == 0)
+			status = session_append(session, &made);
+		if (status != 0)
+			return status;
+		*doc = session->entries[0].doc;
+		return 0;
+	}
+	*type = session->pending;
+	same = session_same_origin(origin, session->pending_origin);
+	if (!session->no_from)
+		from->handle = session->entries[session->current].handle;
+	switch (session->pending) {
+	case SESSION_PUSH:
+		for (index = session->current + 1U; index < session->count; index++)
+			session_entry_release(&session->entries[index]);
+		session->count = session->current + 1U;
+		status = session_entry_make(session, session->target, ++session->next_doc, origin, url, &made);
+		if (status == 0 && same && session->has_pending_state) {
+			made.state = session->pending_state;
+			made.has_state = 1;
+			session->has_pending_state = 0;
+		}
+		if (status == 0)
+			status = session_append(session, &made);
+		if (status != 0)
+			return status;
+		session->current = session->count - 1U;
+		if (session->joint_by_taker) {
+			joint[0] = session->joint_prev;
+			joint[1] = session->entries[session->current].handle;
+		}
+		break;
+	case SESSION_REPLACE:
+		status = session_entry_make(session, session->target, ++session->next_doc, origin, url, &made);
+		if (status != 0)
+			return status;
+		entry = &session->entries[session->current];
+		if (session_same_origin(origin, entry->origin)) {
+			free(made.key);
+			made.key = session_strdup(entry->key, strlen(entry->key));
+			if (made.key == NULL) {
+				session_entry_release(&made);
+				return ENOMEM;
+			}
+		}
+		if (same && session->has_pending_state) {
+			made.state = session->pending_state;
+			made.has_state = 1;
+			session->has_pending_state = 0;
+		}
+		/* The entry replaced is the one the activation comes from. */
+		*from = *entry;
+		if (session->no_from)
+			session_entry_release(from);
+		*entry = made;
+		break;
+	case SESSION_RELOAD:
+	case SESSION_TRAVERSE:
+		if (session->pending == SESSION_TRAVERSE)
+			session_find(session, session->target, &session->current);
+		entry = &session->entries[session->current];
+		if (session->pending == SESSION_RELOAD && same && session->has_pending_state) {
+			if (entry->has_state)
+				bind_tape_release(&entry->state);
+			entry->state = session->pending_state;
+			entry->has_state = 1;
+			session->has_pending_state = 0;
+		}
+		/* An entry whose document comes back with another origin is that origin's own: nothing of the one before. */
+		if (!session_same_origin(origin, entry->origin)) {
+			uint32_t handle;
+
+			handle = entry->handle;
+			session_entry_release(entry);
+			status = session_entry_make(session, handle, ++session->next_doc, origin, url, entry);
+			if (status != 0)
+				return status;
+		} else {
+			free(entry->url);
+			entry->url = session_strdup(url, strlen(url));
+			if (entry->url == NULL)
+				return ENOMEM;
+		}
+		break;
+	}
+	session_drop_pending(session);
+	*doc = session->entries[session->current].doc;
+	return 0;
+}
+
+/*
+ * historyTake(): the frame's history as this window's document sees it, once, when the document is loaded:
+ * [type, current, entries, from, joint], where an entry the document may see is [handle, url, key, id, document,
+ * manual, noReferrer, classic, state, origin] and any other is its handle alone; from is the entry the frame left
+ * (an entry, a handle when it is still listed, or null); joint is [the entry a document of another agent left, the
+ * entry made] when the document is to record that push as a step, else null.  Null for a window that is not a
+ * frame's (a frame of another agent takes it when it is attached to the history, bind_session_attach).
+ */
+static int
+session_take(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct bind_session *session;
+	struct session_entry from;
+	struct wb_buffer url;
+	struct vm_cell *roots[4];
+	vm_value parts[5];
+	vm_value list;
+	vm_value item;
+	vm_value pair[2];
+	const char *origin;
+	uint64_t doc;
+	uint32_t joint[2];
+	size_t index;
+	size_t at;
+	int type;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window->detached || window->session_doc != 0)
+		return 0;
+	element = window->frame;
+	if (element != NULL) {
+		session = element->frame_session;
+		if (session == NULL) {
+			session = session_create();
+			if (session == NULL)
+				return ENOMEM;
+			element->frame_session = session;
+			element->frame_session_free = session_release;
+		}
+	} else if (window->remote_framed && window->remote_session != NULL) {
+		session = window->remote_session;
+	} else {
+		return 0;
+	}
+
+	/* The entry of this document, by its origin and URL. */
+	origin = bind_window_origin(window)->text;
+	wb_buffer_init(&url);
+	status = bind_document_url(window->document, 0, &url);
+	if (status != 0) {
+		wb_buffer_release(&url);
+		return status;
+	}
+
+	/* The history is read and written under its lock, which no script of the page runs in (this document has none yet). */
+	wb_mutex_lock(&session->lock);
+	status = session_commit(session, origin, wb_buffer_string(&url), &doc, &from, &type, joint);
+	wb_buffer_release(&url);
+	if (status != 0) {
+		wb_mutex_unlock(&session->lock);
+		session_entry_release(&from);
+		return status;
+	}
+	window->session_doc = doc;
+	session->live_doc = doc;
+	session->doc_handle_base = session->next_handle;
+
+	/* What the document sees of it. */
+	roots[0] = NULL;
+	roots[1] = NULL;
+	roots[2] = NULL;
+	roots[3] = NULL;
+	status = js_builtin_array(realm, NULL, 0, &list);
+	if (status == 0) {
+		roots[0] = vm_value_as_cell(list);
+		status = vm_heap_add_root(realm->heap, &roots[0]);
+	}
+	for (index = 0; status == 0 && index < session->count; index++) {
+		if (session_shown(&session->entries[index], origin, doc))
+			status = session_entry_value(realm, window, &session->entries[index], &item);
+		else
+			item = vm_value_number((double)session->entries[index].handle);
+		if (status == 0)
+			status = vm_set(realm, list, vm_value_int32((int32_t)index), item, 1);
+	}
+	parts[0] = VM_VALUE_NULL;
+	parts[3] = VM_VALUE_NULL;
+	parts[4] = VM_VALUE_NULL;
+	if (status == 0)
+		status = session_string(realm, session_types[type], &parts[0]);
+	if (status == 0 && vm_value_is_cell(parts[0])) {
+		roots[3] = vm_value_as_cell(parts[0]);
+		status = vm_heap_add_root(realm->heap, &roots[3]);
+		if (status != 0)
+			roots[3] = NULL;
+	}
+	if (status == 0 && from.handle != 0) {
+		if (from.url == NULL) {
+			/* Still listed: the document finds it by its handle (when it may see it). */
+			if (session_find(session, from.handle, &at) && session_shown(&session->entries[at], origin, 0))
+				parts[3] = vm_value_number((double)from.handle);
+		} else if (session_same_origin(origin, from.origin)) {
+			status = session_entry_value(realm, window, &from, &parts[3]);
+		}
+	}
+	if (status == 0 && vm_value_is_object(parts[3])) {
+		roots[1] = vm_value_as_cell(parts[3]);
+		status = vm_heap_add_root(realm->heap, &roots[1]);
+		if (status != 0)
+			roots[1] = NULL;
+	}
+	if (status == 0 && joint[1] != 0) {
+		pair[0] = vm_value_number((double)joint[0]);
+		pair[1] = vm_value_number((double)joint[1]);
+		status = js_builtin_array(realm, pair, 2, &parts[4]);
+		if (status == 0) {
+			roots[2] = vm_value_as_cell(parts[4]);
+			status = vm_heap_add_root(realm->heap, &roots[2]);
+			if (status != 0)
+				roots[2] = NULL;
+		}
+	}
+	parts[1] = vm_value_number((double)session->current);
+	parts[2] = list;
+	if (status == 0)
+		status = js_builtin_array(realm, parts, 5, result);
+	wb_mutex_unlock(&session->lock);
+	if (roots[3] != NULL)
+		vm_heap_remove_root(realm->heap, &roots[3]);
+	if (roots[2] != NULL)
+		vm_heap_remove_root(realm->heap, &roots[2]);
+	if (roots[1] != NULL)
+		vm_heap_remove_root(realm->heap, &roots[1]);
+	if (roots[0] != NULL)
+		vm_heap_remove_root(realm->heap, &roots[0]);
+	session_entry_release(&from);
+	if (status != 0 && status != ENOMEM) {
+		if (status == VM_THROWN)
+			realm->exception = VM_VALUE_UNDEFINED;
+		*result = VM_VALUE_NULL;
+		status = 0;
+	}
+	return status;
+}
+
+/* A number argument as a handle (0: none). */
+static uint32_t
+session_handle_of(
+	vm_value value)
+{
+	double number;
+
+	if (!vm_value_is_number(value))
+		return 0;
+	number = vm_value_as_number(value);
+	if (!(number >= 1.0 && number <= 4294967295.0) || number != (double)(uint32_t)number)
+		return 0;
+	return (uint32_t)number;
+}
+
+static int
+session_string_field(
+	struct vm_realm *realm,
+	vm_value item,
+	int index,
+	size_t max,
+	char **out)
+{
+	struct wb_buffer text;
+	vm_value value;
+	int status;
+
+	*out = NULL;
+	status = vm_get(realm, item, vm_value_int32(index), &value);
+	if (status != 0)
+		return status;
+	if (!vm_value_is_string(value))
+		return EINVAL;
+	wb_buffer_init(&text);
+	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(value), &text);
+	if (status == 0 && max != 0 && text.length > max)
+		status = EINVAL;
+	if (status == 0) {
+		*out = session_strdup(wb_buffer_string(&text), text.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_buffer_release(&text);
+	return status;
+}
+
+/* Whether a document of url may have an entry of target (its origin and credentials, as pushState asks). */
+static int
+session_rewritable(
+	const char *document,
+	const char *target)
+{
+	struct net_url from;
+	struct net_url to;
+	int ok;
+
+	if (net_url_parse(document, strlen(document), NULL, &from) != 0)
+		return 0;
+	ok = 0;
+	if (net_url_parse(target, strlen(target), NULL, &to) == 0) {
+		ok = net_url_rewritable(&from, &to);
+		net_url_release(&to);
+	}
+	net_url_release(&from);
+	return ok;
+}
+
+static int
+session_handle_compare(
+	const void *left,
+	const void *right)
+{
+	uint32_t a;
+	uint32_t b;
+
+	a = *(const uint32_t *)left;
+	b = *(const uint32_t *)right;
+	return a < b ? -1 : a > b;
+}
+
+/* One item of the entries a document hands back: a handle, or an entry of its own document read into item. */
+struct session_item {
+	uint32_t handle;
+	int own;
+	struct session_entry entry;
+};
+
+static void
+session_items_release(
+	struct session_item *items,
+	size_t count)
+{
+	size_t index;
+
+	for (index = 0; index < count; index++)
+		session_entry_release(&items[index].entry);
+	free(items);
+}
+
+/*
+ * historyLeave(type, entries, current, state, target, noFrom): the document hands back the history as it is now
+ * (a handle for an entry of another document, [handle, url, key, id, manual, noReferrer, classic, state] for one of
+ * its own) and the navigation it leaves for (type, the navigation's state, the handle a traversal goes to, and
+ * whether the entry it leaves is none an activation names).  Gives the handle of the entry a push or a replacement
+ * makes (1 for the others), 0 when refused.  An entry of another document keeps what the frame holds, and its own
+ * document's entries take its origin; the handles must come in the frame's order, each once.
+ */
+static int
+session_leave(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_session *session;
+	struct bind_session *writer;
+	struct session_item *items;
+	struct session_entry *list;
+	char *pending_origin;
+	uint32_t *reserved;
+	struct bind_tape state;
+	struct wb_buffer text;
+	struct wb_buffer docurl;
+	vm_value entries;
+	vm_value length_value;
+	vm_value item;
+	vm_value value;
+	const char *origin;
+	double length;
+	double number;
+	size_t total;
+	size_t index;
+	size_t at;
+	size_t current;
+	size_t held;
+	long last;
+	uint32_t target;
+	int target_listed;
+	int valid;
+	int has_state;
+	int type;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_number(0.0);
+	window = bind_window_of(realm);
+	session = session_of(window);
+	if (session == NULL)
+		return 0;
+	wb_mutex_lock(&session->lock);
+	writer = session_writer(window);
+	wb_mutex_unlock(&session->lock);
+	if (writer == NULL)
+		return 0;
+
+	/* The kind of navigation. */
+	wb_buffer_init(&text);
+	type = SESSION_NONE;
+	if (vm_value_is_string(js_argument(args, count, 0)) &&
+	    vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(js_argument(args, count, 0)), &text) == 0) {
+		for (index = 1; index < sizeof(session_types) / sizeof(session_types[0]); index++)
+			if (strcmp(wb_buffer_string(&text), session_types[index]) == 0)
+				type = (int)index;
+	}
+	wb_buffer_release(&text);
+	entries = js_argument(args, count, 1);
+	if (type == SESSION_NONE || !vm_value_is_object(entries) || !vm_value_is_number(js_argument(args, count, 2)))
+		return 0;
+	number = vm_value_as_number(js_argument(args, count, 2));
+	target = session_handle_of(js_argument(args, count, 4));
+	if (type == SESSION_TRAVERSE && target == 0)
+		return 0;
+
+	/* Everything is read (the document's script may run while its states are written) before the frame's history changes. */
+	status = vm_get(realm, entries, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
+	if (status == 0)
+		status = vm_to_number(realm, length_value, &length);
+	if (status != 0)
+		goto thrown;
+	if (!(length >= 1.0 && length <= (double)SESSION_MAX) || !(number >= 0.0 && number < length) || number != (double)(size_t)number)
+		return 0;
+	total = (size_t)length;
+	current = (size_t)number;
+	items = calloc(total, sizeof(*items));
+	if (items == NULL)
+		return ENOMEM;
+	has_state = 0;
+	for (index = 0; index < total && status == 0; index++) {
+		status = vm_get(realm, entries, vm_value_int32((int32_t)index), &item);
+		if (status != 0)
+			break;
+		if (vm_value_is_number(item)) {
+			items[index].handle = session_handle_of(item);
+			if (items[index].handle == 0)
+				status = EINVAL;
+			continue;
+		}
+		if (!vm_value_is_object(item)) {
+			status = EINVAL;
+			break;
+		}
+		items[index].own = 1;
+		status = vm_get(realm, item, vm_value_int32(0), &value);
+		if (status == 0) {
+			items[index].handle = session_handle_of(value);
+			if (items[index].handle == 0)
+				status = EINVAL;
+		}
+		if (status == 0)
+			status = session_string_field(realm, item, 1, 0, &items[index].entry.url);
+		if (status == 0)
+			status = session_string_field(realm, item, 2, SESSION_KEY_MAX, &items[index].entry.key);
+		if (status == 0)
+			status = session_string_field(realm, item, 3, SESSION_KEY_MAX, &items[index].entry.id);
+		if (status == 0)
+			status = vm_get(realm, item, vm_value_int32(4), &value);
+		if (status == 0) {
+			items[index].entry.manual = value == VM_VALUE_TRUE;
+			status = vm_get(realm, item, vm_value_int32(5), &value);
+		}
+		if (status == 0) {
+			items[index].entry.no_referrer = value == VM_VALUE_TRUE;
+			status = vm_get(realm, item, vm_value_int32(6), &value);
+		}
+		if (status == 0)
+			status = session_tape_of(realm, window, value, &items[index].entry.classic, &items[index].entry.has_classic);
+		if (status == 0)
+			status = vm_get(realm, item, vm_value_int32(7), &value);
+		if (status == 0)
+			status = session_tape_of(realm, window, value, &items[index].entry.state, &items[index].entry.has_state);
+	}
+	if (status == 0 && type != SESSION_TRAVERSE)
+		status = session_tape_of(realm, window, js_argument(args, count, 3), &state, &has_state);
+	if (status != 0) {
+		session_items_release(items, total);
+		if (has_state)
+			bind_tape_release(&state);
+		goto thrown;
+	}
+
+	/* Each entry: one of another document as the frame holds it, one of this document with this document's origin. */
+	origin = bind_window_origin(window)->text;
+	wb_buffer_init(&docurl);
+	status = bind_document_url(window->document, 0, &docurl);
+	if (status != 0) {
+		wb_buffer_release(&docurl);
+		goto refused;
+	}
+
+	/* The script that wrote the states may have taken the window out of its frame, or navigated it. */
+	wb_mutex_lock(&session->lock);
+	if (session_writer(window) == NULL) {
+		wb_buffer_release(&docurl);
+		goto refused_locked;
+	}
+	/* A navigation left for earlier is not carried out, whatever becomes of this one. */
+	session_drop_pending(session);
+	reserved = calloc(total, sizeof(*reserved));
+	if (reserved == NULL) {
+		wb_buffer_release(&docurl);
+		wb_mutex_unlock(&session->lock);
+		session_items_release(items, total);
+		if (has_state)
+			bind_tape_release(&state);
+		return ENOMEM;
+	}
+	held = 0;
+	target_listed = 0;
+	last = -1;
+	for (index = 0; index < total; index++) {
+		if (items[index].handle == target)
+			target_listed = 1;
+		if (session_find(session, items[index].handle, &at)) {
+			if ((long)at <= last || (items[index].own && session->entries[at].doc != window->session_doc))
+				break;
+			last = (long)at;
+		} else if (!items[index].own || items[index].handle < session->doc_handle_base || items[index].handle >= session->next_handle) {
+			break;
+		} else {
+			reserved[held++] = items[index].handle;
+		}
+		if (items[index].own && !session_rewritable(wb_buffer_string(&docurl), items[index].entry.url))
+			break;
+	}
+	wb_buffer_release(&docurl);
+	valid = index == total;
+	if (valid) {
+		/* A handle the document reserved is made into one entry only. */
+		qsort(reserved, held, sizeof(*reserved), session_handle_compare);
+		for (index = 1; index < held; index++)
+			if (reserved[index] == reserved[index - 1])
+				valid = 0;
+	}
+	free(reserved);
+	if (!valid || !items[current].own || (type == SESSION_TRAVERSE && !target_listed))
+		goto refused_locked;
+	list = calloc(total, sizeof(*list));
+	if (list == NULL) {
+		wb_mutex_unlock(&session->lock);
+		session_items_release(items, total);
+		if (has_state)
+			bind_tape_release(&state);
+		return ENOMEM;
+	}
+	/* Whatever can fail comes before the frame's history changes. */
+	pending_origin = session_strdup(origin, strlen(origin));
+	if (pending_origin == NULL)
+		status = ENOMEM;
+	for (index = 0; index < total && status == 0; index++) {
+		if (items[index].own) {
+			items[index].entry.origin = session_strdup(origin, strlen(origin));
+			if (items[index].entry.origin == NULL)
+				status = ENOMEM;
+		}
+	}
+	if (status != 0) {
+		free(pending_origin);
+		free(list);
+		wb_mutex_unlock(&session->lock);
+		session_items_release(items, total);
+		if (has_state)
+			bind_tape_release(&state);
+		return status;
+	}
+	for (index = 0; index < total; index++) {
+		if (!items[index].own) {
+			session_find(session, items[index].handle, &at);
+			list[index] = session->entries[at];
+			memset(&session->entries[at], 0, sizeof(session->entries[at]));
+			continue;
+		}
+		list[index] = items[index].entry;
+		memset(&items[index].entry, 0, sizeof(items[index].entry));
+		list[index].handle = items[index].handle;
+		list[index].doc = window->session_doc;
+	}
+	for (index = 0; index < session->count; index++)
+		session_entry_release(&session->entries[index]);
+	free(session->entries);
+	session->entries = list;
+	session->count = total;
+	session->current = current;
+
+	/* The navigation, carried out when the next document takes the history. */
+	session->pending = type;
+	session->no_from = js_argument(args, count, 5) == VM_VALUE_TRUE;
+	session->pending_origin = pending_origin;
+	if (has_state) {
+		session->pending_state = state;
+		session->has_pending_state = 1;
+	}
+	if (type == SESSION_TRAVERSE) {
+		session->target = target;
+		*result = vm_value_number(1.0);
+	} else if (type == SESSION_RELOAD) {
+		*result = vm_value_number(1.0);
+	} else {
+		session->target = session->next_handle++;
+		*result = vm_value_number((double)session->target);
+	}
+
+	/* A push by a frame of another agent is a step of the page's joint history, which the document that takes the history records. */
+	if (type == SESSION_PUSH && window->frame == NULL) {
+		session->joint_by_taker = 1;
+		session->joint_prev = session->entries[current].handle;
+	}
+	wb_mutex_unlock(&session->lock);
+	session_items_release(items, total);
+	return 0;
+
+refused_locked:
+	wb_mutex_unlock(&session->lock);
+refused:
+	session_items_release(items, total);
+	if (has_state)
+		bind_tape_release(&state);
+	return 0;
+
+thrown:
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	return status == ENOMEM ? status : 0;
+}
+
+/* historyHandle(): a handle for an entry this window's document makes (0 for a window that is not a frame's). */
+static int
+session_handle(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_session *session;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = vm_value_number(0.0);
+	window = bind_window_of(realm);
+	session = session_of(window);
+	if (session == NULL)
+		return 0;
+	wb_mutex_lock(&session->lock);
+	if (session_writer(window) != NULL)
+		*result = vm_value_number((double)session->next_handle++);
+	wb_mutex_unlock(&session->lock);
+	return 0;
+}
+
+/* historyNavigate(handle): points the frame at the URL of its entry of that handle (the document need not know it); whether it was. */
+static int
+session_navigate(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	const struct bind_window *navigator;
+	struct bind_session *session;
+	struct wb_buffer referrer;
+	char *url;
+	size_t at;
+	int found;
+	int started;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(0);
+	window = bind_window_of(realm);
+	session = session_of(window);
+	if (session == NULL)
+		return 0;
+	wb_mutex_lock(&session->lock);
+	url = NULL;
+	found = session_writer(window) != NULL && session_find(session, session_handle_of(js_argument(args, count, 0)), &at);
+	if (found)
+		url = session_strdup(session->entries[at].url, strlen(session->entries[at].url));
+	wb_mutex_unlock(&session->lock);
+	if (!found)
+		return 0;
+	if (url == NULL)
+		return ENOMEM;
+	navigator = window;
+	if (window->navigation_depth != 0U && window->navigator != NULL)
+		navigator = window->navigator;
+	started = 0;
+	if (window->frame != NULL) {
+		status = bind_frame_navigate(window, bind_window_origin(navigator), NULL, 0, url, strlen(url), &started);
+	} else {
+		wb_buffer_init(&referrer);
+		status = navigator != window ? bind_window_referrer_url(navigator, &referrer) : 0;
+		if (status == 0)
+			status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
+			    wb_buffer_string(&referrer), navigator != window ? bind_window_referrer_policy(navigator) : 0, url, 0);
+		wb_buffer_release(&referrer);
+		started = status == 0;
+	}
+	free(url);
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(started);
+	return 0;
+}
+
+/* handoverPending(): whether the frame's document left for a navigation not carried out yet; handoverClear() drops it. */
+static int
+session_pending_native(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_session *session;
+	int pending;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	window = bind_window_of(realm);
+	session = session_of(window);
+	pending = 0;
+	if (session != NULL) {
+		wb_mutex_lock(&session->lock);
+		pending = session->pending != SESSION_NONE;
+		wb_mutex_unlock(&session->lock);
+	}
+	*result = vm_value_boolean(pending);
+	return 0;
+}
+
+/* handoverReplace(): whether the navigation another window asked of the frame replaces its entry (bind_session_ask). */
+static int
+session_replace_native(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_session *session;
+	int replace;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	session = session_of(bind_window_of(realm));
+	replace = 0;
+	if (session != NULL) {
+		wb_mutex_lock(&session->lock);
+		replace = session->asked_replace;
+		wb_mutex_unlock(&session->lock);
+	}
+	*result = vm_value_boolean(replace);
+	return 0;
+}
+
+static int
+session_clear_native(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_session *session;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	session = session_of(window);
+	if (session == NULL)
+		return 0;
+	wb_mutex_lock(&session->lock);
+	if (session_writer(window) != NULL)
+		session_drop_pending(session);
+	wb_mutex_unlock(&session->lock);
+	return 0;
+}
+
+/*
+ * Gives the window of a frame of another agent the history the frame's element keeps (the session is held by the
+ * frame, which outlives the window), and has the window's prelude take it, through its joint hook as (3).  An
+ * exception the prelude throws is its own; only a lack of memory is reported.
+ */
+int
+bind_session_attach(
+	struct bind_window *window,
+	struct bind_session *session)
+{
+	vm_value argument;
+	vm_value returned;
+	int status;
+
+	window->remote_session = session;
+	if (window->detached || window->joint_hook == NULL)
+		return 0;
+	argument = vm_value_int32(3);
+	status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, &argument, 1, &returned);
+	if (status == VM_THROWN) {
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	return status == ENOMEM ? status : 0;
+}
+
+/* Puts the natives of the frame's session history on the prelude's object of natives. */
+int
+bind_session_install(
+	struct vm_realm *realm,
+	struct vm_object *natives)
+{
+	static const struct {
+		const char *name;
+		unsigned length;
+		vm_native native;
+	} list[] = {
+		{ "historyTake", 0, session_take },
+		{ "historyLeave", 6, session_leave },
+		{ "historyHandle", 0, session_handle },
+		{ "historyNavigate", 1, session_navigate },
+		{ "handoverPending", 0, session_pending_native },
+		{ "handoverReplace", 0, session_replace_native },
+		{ "handoverClear", 0, session_clear_native }
+	};
+	struct vm_function *function;
+	size_t index;
+	int status;
+
+	for (index = 0; index < sizeof(list) / sizeof(list[0]); index++) {
+		status = js_builtin_function(realm, list[index].name, list[index].length, list[index].native, NULL, &function);
+		if (status == 0)
+			status = js_builtin_value(realm, natives, list[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}

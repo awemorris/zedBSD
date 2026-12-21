@@ -6,38 +6,46 @@
   // A secure context: https, a file, or a host that is the machine itself (localhost, 127.x.x.x, ::1).
   // The page's address is not known when this runs (the window starts at about:blank), so it is asked at each use.
   function secureContext() {
-    var host = String(location.hostname || '').toLowerCase();
+    var host = STRING_TO_LOWER_CASE(SAFE_STRING(location.hostname || ''));
     if (location.protocol === 'https:' || location.protocol === 'file:') return true;
     if (location.protocol !== 'http:') return false;
-    return host === 'localhost' || /\.localhost$/.test(host) || /^127\.\d+\.\d+\.\d+$/.test(host) || host === '[::1]';
+    return host === 'localhost' || REGEXP_TEST(/\.localhost$/, host) || REGEXP_TEST(/^127\.\d+\.\d+\.\d+$/, host) || host === '[::1]';
   }
   if (!('isSecureContext' in g)) {
     Object.defineProperty(g, 'isSecureContext', {
       get: function isSecureContext() { return secureContext(); },
-      set: function (v) { Object.defineProperty(g, 'isSecureContext', { value: v, writable: true, configurable: true, enumerable: true }); },
+      set: function (v) { OBJECT_DEFINE_PROPERTY(g, 'isSecureContext', { __proto__: null, value: v, writable: true, configurable: true, enumerable: true }); },
       configurable: true, enumerable: true
     });
   }
   // navigator.userAgentData: the browser's brands, as the Sec-CH-UA headers say them (undefined outside a secure context).
   if (g.navigator) (function () {
-    var info = String(native.agentData()).split('|');
-    var major = info[0], greaseBrand = info[1], greaseMajor = info[2], family = info[3], bits = info[4], osVersion = info[5], osName = info[6];
+    var info = SAFE_STRING(native.agentData()).split('|');
+    var build = info[1], family = info[2], bits = info[3], osVersion = info[4], osName = info[5];
+    var brandNames = [], brandMajors = [], brandFulls = [], at;
+    for (at = 0; at < +info[6]; at++) {
+      brandNames.push(info[7 + at * 3]);
+      brandMajors.push(info[8 + at * 3]);
+      brandFulls.push(info[9 + at * 3]);
+    }
     var token = {};
     var order = ['architecture', 'bitness', 'brands', 'formFactors', 'fullVersionList', 'mobile', 'model', 'platform', 'platformVersion', 'uaFullVersion', 'wow64'];
-    function list(grease, chrome) {
-      return [{ brand: greaseBrand, version: grease }, { brand: 'Chromium', version: chrome }, { brand: 'Google Chrome', version: chrome }];
+    function list(versions) {
+      var out = [], i;
+      for (i = 0; i < brandNames.length; i++) out.push({ brand: brandNames[i], version: versions[i] });
+      return out;
     }
     var values = {
       architecture: function () { return family; },
       bitness: function () { return bits; },
-      brands: function () { return list(greaseMajor, major); },
+      brands: function () { return list(brandMajors); },
       formFactors: function () { return ['Desktop']; },
-      fullVersionList: function () { return list(greaseMajor + '.0.0.0', major + '.0.0.0'); },
+      fullVersionList: function () { return list(brandFulls); },
       mobile: function () { return false; },
       model: function () { return ''; },
       platform: function () { return osName; },
       platformVersion: function () { return osVersion; },
-      uaFullVersion: function () { return major + '.0.0.0'; },
+      uaFullVersion: function () { return build; },
       wow64: function () { return false; }
     };
     function checkReceiver(self) {
@@ -63,9 +71,9 @@
             if (order[i] === 'brands' || order[i] === 'mobile' || order[i] === 'platform' || asked.indexOf(order[i]) >= 0) out[order[i]] = values[order[i]]();
           }
           // The answer comes after the calls that fail, as a browser's does (it asks its process for the values).
-          return new Promise(function (resolve) { Promise.resolve().then(function () { resolve(out); }); });
+          return new SAFE_PROMISE(function (resolve) { QUEUE_MICROTASK(function () { resolve(out); }); });
         } catch (e) {
-          return Promise.reject(e);
+          return PROMISE_REJECT(e);
         }
       }
       toJSON() {
@@ -83,7 +91,8 @@
     tag(NavigatorUAData, 'NavigatorUAData');
     def(g, 'NavigatorUAData', NavigatorUAData);
     Object.defineProperty(g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator), 'userAgentData', {
-      get: function userAgentData() { return secureContext() ? new NavigatorUAData(token) : undefined; }, enumerable: true, configurable: true
+      get: Object.getOwnPropertyDescriptor({ get userAgentData() { NAVIGATOR_CHECK(this); return secureContext() ? new NavigatorUAData(token) : undefined; } }, 'userAgentData').get,
+      enumerable: true, configurable: true
     });
   })();
   if (!g.open) def(g, 'open', function open() { return null; });

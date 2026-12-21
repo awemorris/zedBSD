@@ -163,6 +163,8 @@ struct vm_agent {
 #define VM_OBJECT_TYPED_BIGINT 0x4U
 /* An object that behaves as undefined under typeof, ToBoolean and == (document.all). */
 #define VM_OBJECT_HTMLDDA 0x8U
+/* An object whose native view answers a string key only when the object stores no such property (the window): a cache may read the stored one. */
+#define VM_OBJECT_STRINGS_ORDINARY_FIRST 0x10U
 
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
 #define VM_HINT_DEFAULT 0
@@ -359,11 +361,23 @@ struct interpreter;
  * frees what a dead cell owns outside the heap and must not allocate in
  * the heap.  Either may be NULL.  A type lives as long as the program:
  * cells point to it.
+ *
+ * flags is 0 for most types (written by leaving the member out).
+ * VM_CELL_LAZY_SWEEP says a dead cell's finalize may run well after the
+ * collection that found it dead, on whichever thread allocates: it only
+ * frees what the cell itself owns with free, reads no other cell (not even
+ * a dead one), touches nothing that belongs to a thread (a thread-local, a
+ * table of the main thread, a lock), and neither allocates in the heap nor
+ * collects.  A type without a finalize has nothing to run and is lazy
+ * without the flag.
  */
+#define VM_CELL_LAZY_SWEEP	0x1U
+
 struct vm_cell_type {
 	const char *name;
 	void (*trace)(struct vm_heap *heap, struct vm_cell *cell);
 	void (*finalize)(struct vm_heap *heap, struct vm_cell *cell);
+	unsigned flags;
 };
 
 /*
@@ -433,6 +447,12 @@ struct vm_string_buffered {
  * A function that marks cells a subsystem holds outside the heap.
  */
 typedef void (*vm_tracer)(struct vm_heap *heap, void *context);
+
+/*
+ * A function that lets go of cells an embedder keeps alive of its own, run
+ * when the heap's limit is reached (vm_heap_set_pressure).
+ */
+typedef void (*vm_pressure)(void *context);
 
 /*
  * The part a cell with weak references (a table of ephemerons) takes in a
@@ -630,6 +650,15 @@ struct vm_function {
 /* The code was made at run time (eval, the Function constructor): positions in it are inside that code's own text. */
 #define VM_SOURCE_DYNAMIC	0x2U
 
+/* The script was let in by a policy's nonce or 'strict-dynamic': what it imports is let in too. */
+#define VM_SOURCE_CSP_TRUSTED	0x4U
+
+/*
+ * The code is no script's (eval's code when no script is known to have made it): it does not stand for its realm as the
+ * incumbent, so the one that is looked for goes on past it, out to the frame that called it.
+ */
+#define VM_SOURCE_NO_SCRIPT	0x8U
+
 /*
  * The metadata of the script a function was made in (a classic script, an
  * event handler, code made at run time).
@@ -687,9 +716,9 @@ struct vm_stack_trace {
  * compiler's): the calling code is strict, it is scoped (its names may
  * be its function's scope objects'), it is an arrow function (its this
  * is passed in a register), a function that is not an arrow function is
- * around the call (the code may write new.target), and the call is in an
- * instance field's initializer (its new.target is undefined; set along
- * with the one before).
+ * around the call (the code may write new.target), and the call is in a
+ * class's field initializer or static block (its new.target is undefined
+ * and it cannot use arguments; set along with the one before).
  */
 #define VM_EVAL_RECORD_STRICT	0x1U
 #define VM_EVAL_RECORD_SCOPED	0x2U
@@ -705,6 +734,21 @@ struct vm_stack_trace {
  * stores the completion value.
  */
 typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
+
+/*
+ * Compiles a stub (a function parsed but not compiled, VM_CODE_LAZY) at its
+ * first call: fills it with its code (vm_code_fill).  Returns 0, VM_THROWN
+ * with the exception the compile raised, or an error number.  On a failure
+ * the stub is as it was.
+ */
+struct vm_code;
+typedef int (*vm_lazy_compile)(struct vm_realm *realm, struct vm_code *stub);
+
+/*
+ * Asks the host whether a string may be compiled as code (eval and the Function constructor): 0 allows it, VM_THROWN
+ * means the host threw the error that refuses it, and ENOMEM is a failure to ask.
+ */
+typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source);
 
 /* An array Array.prototype.join or toLocaleString is joining, on the C stack of the call, with the one it is nested in. */
 struct vm_join_frame {
@@ -755,6 +799,12 @@ struct vm_realm {
 	struct vm_object *intrinsics[VM_INTRINSICS];
 	/* What runs a direct eval of the intrinsic eval (NULL until the global functions are installed). */
 	vm_direct_eval direct_eval;
+	/* What compiles a stub at its first call (NULL: the realm has no stubs). */
+	vm_lazy_compile lazy_compile;
+	/* The host's check of a string made into code (NULL: any string may be). */
+	vm_compile_strings compile_strings;
+	/* The function an import() call calls (undefined until the host sets it), which only the host's code can reach. */
+	vm_value import_loader;
 	struct vm_symbol *symbols[VM_SYMBOLS];
 	struct vm_object *lexicals;
 	vm_value exception;
@@ -795,11 +845,14 @@ struct vm_realm {
  * reaction, or the resolution of a promise with a thenable) with its
  * argument.  realm is the realm the job runs in (the one of the handler
  * it calls), and VM_VALUE_EMPTY as callback marks a job that was dropped.
+ * incumbent is the realm of the script that queued it (NULL for none), the
+ * incumbent while it runs unless a script runs in it.
  */
 struct vm_job {
 	vm_value callback;
 	vm_value argument;
 	struct vm_realm *realm;
+	struct vm_realm *incumbent;
 };
 
 /*
@@ -842,12 +895,15 @@ int vm_stack_check(struct vm_realm *realm);
 void *vm_heap_alloc(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
 void vm_heap_collect(struct vm_heap *heap);
 void vm_heap_set_stress(struct vm_heap *heap, int on);
+void vm_heap_set_pressure(struct vm_heap *heap, vm_pressure pressure, void *context);
 void vm_heap_mark(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_mark_word(struct vm_heap *heap, uintptr_t word);
 void vm_heap_add_weak(struct vm_heap *heap, struct vm_cell *cell, const struct vm_weak_type *type);
 void vm_heap_mark_ephemeron(struct vm_heap *heap, struct vm_cell *key, vm_value value);
 int vm_heap_is_marked(struct vm_heap *heap, struct vm_cell *cell);
 int vm_heap_add_root(struct vm_heap *heap, struct vm_cell **slot);
+struct vm_code *vm_heap_kept_code(struct vm_heap *heap, const void *key);
+void vm_heap_keep_code(struct vm_heap *heap, const void *key, struct vm_code *code);
 void vm_heap_remove_root(struct vm_heap *heap, struct vm_cell **slot);
 int vm_heap_add_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);
 void vm_heap_remove_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);
@@ -917,6 +973,25 @@ int vm_key_array_index(vm_value key, uint32_t *index);
 int vm_key_from_string(struct vm_heap *heap, struct vm_string *string, vm_value *key);
 vm_value vm_key_from_ascii(struct vm_heap *heap, const char *ascii);
 
+/*
+ * The keys the engine asks for most often, made as atoms when a heap is created and kept as long as it lives
+ * (heap.c).  vm_common_key_get is for the code outside the vm directory; inside it, vm_common_key is the same read inline.
+ */
+enum {
+	VM_COMMON_KEY_LENGTH,
+	VM_COMMON_KEY_PROTOTYPE,
+	VM_COMMON_KEY_CONSTRUCTOR,
+	VM_COMMON_KEY_NAME,
+	VM_COMMON_KEY_VALUE,
+	VM_COMMON_KEY_DONE,
+	VM_COMMON_KEY_NEXT,
+	VM_COMMON_KEY_THEN,
+	VM_COMMON_KEY_TO_STRING,
+	VM_COMMON_KEY_VALUE_OF,
+	VM_COMMON_KEY_COUNT
+};
+vm_value vm_common_key_get(struct vm_heap *heap, unsigned which);
+
 /* Objects (object.c). */
 struct vm_object *vm_object_create(struct vm_heap *heap, struct vm_object *prototype);
 struct vm_object *vm_array_create(struct vm_heap *heap, struct vm_object *prototype);
@@ -969,6 +1044,16 @@ extern const struct vm_cell_type vm_stack_trace_type;
 struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm_string *url, struct vm_string *base, uint32_t flags);
 const struct vm_script_source *vm_script_source_of(vm_value source);
 vm_value vm_running_source(const struct vm_realm *realm);
+struct vm_realm *vm_incumbent_realm(const struct vm_heap *heap);
+vm_value vm_incumbent_source(const struct vm_heap *heap);
+
+/* What vm_incumbent_enter replaced, for vm_incumbent_leave to put back. */
+struct vm_incumbent_saved {
+	struct vm_realm *incumbent;
+	struct interpreter *floor;
+};
+void vm_incumbent_enter(struct vm_heap *heap, struct vm_realm *incumbent, struct vm_incumbent_saved *saved);
+void vm_incumbent_leave(struct vm_heap *heap, const struct vm_incumbent_saved *saved);
 int vm_stack_capture(struct vm_realm *realm, uint32_t limit, vm_value skip, struct vm_stack_trace **trace);
 
 /* Realms (realm.c). */
@@ -1114,7 +1199,7 @@ int vm_promise_run_job(struct vm_realm *realm, vm_value job, vm_value argument);
 
 /* Generators and async functions (generator.c). */
 int vm_generator_call(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-int vm_generator_resume(struct vm_realm *realm, vm_value generator, vm_value value, int how, vm_value *result, int *done, int *direct_result);
+int vm_generator_resume(struct vm_realm *realm, vm_value generator, vm_value value, int how, vm_value *result, int *done, int *direct_result, struct vm_realm **result_realm);
 int vm_async_generator_enqueue(struct vm_realm *realm, vm_value generator, int how, vm_value value, vm_value *promise);
 int vm_delegate_start(struct vm_realm *realm, vm_value iterable, vm_value *result);
 int vm_delegate_step(struct vm_realm *realm, vm_value state, vm_value sent, int how, vm_value *result, int *outcome);

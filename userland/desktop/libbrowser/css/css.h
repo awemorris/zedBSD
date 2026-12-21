@@ -57,7 +57,7 @@ enum css_filter_kind {
 
 /*
  * One filter function of a style: blur's amount is in pixels, hue-rotate's in degrees, the others' a number (1 is 100%);
- * drop-shadow's offsets, blur and color (it is kept for the computed style and not drawn).
+ * drop-shadow's offsets, blur and color.
  */
 struct css_filter {
 	int kind;
@@ -560,6 +560,12 @@ enum css_text_overflow {
 	CSS_TEXT_OVERFLOW_ELLIPSIS
 };
 
+/* The computed keywords of appearance: a control drawn by the theme, or none (drawn by its CSS alone). */
+enum css_appearance {
+	CSS_APPEARANCE_AUTO,
+	CSS_APPEARANCE_NONE
+};
+
 /* The computed keywords of word-break retained by each native style. */
 enum css_word_break {
 	CSS_WORD_BREAK_NORMAL,
@@ -753,6 +759,37 @@ struct css_length {
 	float value;
 	int unit;
 	float offset;
+};
+
+/* How many functions one transform may hold (more makes the declaration invalid). */
+#define CSS_TRANSFORMS 32
+
+/* The kinds of transform function the computed style keeps (the other functions are written as one of these). */
+enum css_transform_kind {
+	CSS_TRANSFORM_TRANSLATE,
+	CSS_TRANSFORM_SCALE,
+	CSS_TRANSFORM_ROTATE,
+	CSS_TRANSFORM_ROTATE3D,
+	CSS_TRANSFORM_SKEW,
+	CSS_TRANSFORM_MATRIX,
+	CSS_TRANSFORM_PERSPECTIVE
+};
+
+/*
+ * One function of a computed transform.  TRANSLATE keeps x and y in length (pixels, or a percentage of the border box that may
+ * carry an offset) and z in number[0] (pixels); SCALE keeps x, y and z; ROTATE keeps the angle in degrees in number[0]; ROTATE3D
+ * the axis x, y, z and the angle; SKEW the angles x and y; MATRIX a to f (e and f in pixels); PERSPECTIVE the distance in pixels
+ * (zero for none).  Unused fields stay zero, so equal functions are equal bytes.
+ */
+struct css_transform_op {
+	int kind;
+	struct css_length length[2];
+	float number[6];
+};
+
+/* A matrix of the plane: x' = a x + c y + e and y' = b x + d y + f (pixels). */
+struct css_matrix {
+	float a, b, c, d, e, f;
 };
 
 /*
@@ -1034,6 +1071,11 @@ enum css_table_layout {
 	CSS_TABLE_LAYOUT_FIXED
 };
 
+/* The individual transform properties that are not none (css_style.transform_own). */
+#define CSS_OWN_TRANSLATE 1
+#define CSS_OWN_ROTATE 2
+#define CSS_OWN_SCALE 4
+
 /*
  * The computed style of one element: every property this pass knows, with
  * lengths in pixels where they do not depend on the layout.  Colors are
@@ -1144,6 +1186,27 @@ struct css_style {
 	uint32_t stroke_color;
 	int fill_kind;
 	int stroke_kind;
+	/*
+	 * The paint server of fill and stroke (inherited): the atom of the url() as written, or NULL for none; when it is set, the kind and
+	 * the color above are its fallback.  The SVG properties that go with them (all inherited): the opacities, the stroke's width and
+	 * miter limit, the line cap (0 butt, 1 round, 2 square), the line join (0 miter, 1 round, 2 bevel), the fill rule (0 nonzero, 1
+	 * evenodd), the text anchor (0 start, 1 middle, 2 end) and the dominant baseline (0 auto, 1 alphabetic, 2 middle, 3 central, 4
+	 * hanging, 5 mathematical, 6 ideographic, 7 text-before-edge, 8 text-after-edge).
+	 */
+	float fill_opacity;
+	float stroke_opacity;
+	struct css_length stroke_width;
+	float stroke_miterlimit;
+	int stroke_linecap;
+	int stroke_linejoin;
+	int fill_rule;
+	int text_anchor;
+	int dominant_baseline;
+	struct vm_string *fill_url;
+	struct vm_string *stroke_url;
+	/* A gradient stop's color (currentcolor made the element's color) and opacity (neither inherited). */
+	uint32_t stop_color;
+	float stop_opacity;
 	/* One inherited sharp text shadow; blur and lists are added by a later phase. */
 	struct css_shadow text_shadow;
 	int text_shadow_set;
@@ -1208,15 +1271,26 @@ struct css_style {
 	int background_attachment;
 	struct css_length background_position[2];
 
-	/* The translation of transform (x and y: pixels, or a percentage of the border box); the other transform functions are not applied. */
-	struct css_length transform_translate[2];
+	/* The functions of transform in order (the engine's shared values, css/intern.h, or a layout box's own copy; NULL for none). */
+	const struct css_transform_op *transform_ops;
+	int transform_op_count;
 
-	/* The scale of transform (its value, one is no scale) and transform-origin (pixels or a percentage of the border box); a box with no children and no lines is scaled about it. */
-	struct css_length transform_scale[2];
+	/* transform-origin (pixels or a percentage of the border box); a box with no children and no lines is scaled about it. */
 	struct css_length transform_origin[2];
 
 	/* Whether transform is anything but none (the box then contains its descendants out of the flow). */
 	int transform_set;
+
+	/*
+	 * The individual transform properties, applied in the order translate, rotate, scale and then transform: the
+	 * translation (x and y in pixels, or a percentage of the border box; z in pixels), the rotation (its axis and its
+	 * angle in degrees; it is not painted), the scale (one is no scale), and which of them are not none.
+	 */
+	struct css_length translate_own[2];
+	float translate_own_z;
+	float rotate_own[4];
+	float scale_own[3];
+	int transform_own;
 
 	/* aspect-ratio: the ratio as width over height (zero for none), and whether auto came with it (the initial value is auto alone). */
 	float aspect_ratio;
@@ -1271,6 +1345,7 @@ struct css_style {
 	int white_space;
 	int text_transform;
 	int text_overflow;
+	int appearance;
 	int word_break;
 	int overflow_wrap;
 	int cursor;
@@ -1375,6 +1450,8 @@ struct css_style {
  * agent's sheet and the author's, in document order.
  */
 struct css_engine;
+struct css_motions;
+struct css_intern;
 
 /*
  * One parsed author style sheet (a <style> element's text, or a sheet a
@@ -1529,7 +1606,7 @@ void css_engine_forget_styles(struct css_engine *engine);
  * trees (after a display list was built).  Returns how many were freed.
  */
 size_t css_engine_sweep_values(struct css_engine *engine);
-/* What a change of an element's attribute (kind DOM_CHANGE_ATTRIBUTE, the name given) or state (DOM_CHANGE_STATE) can restyle: CSS_RESTYLE_*. */
+/* What a change of an element's attribute (kind DOM_CHANGE_ATTRIBUTE, the name given and the value it had), state (DOM_CHANGE_STATE) or children (the child that came in or went out) can restyle: CSS_RESTYLE_*. Elements a :has() is asked of are marked for a new style (dom_changes_mark_style). */
 #define CSS_RESTYLE_NONE	DOM_RESTYLE_NONE
 #define CSS_RESTYLE_SUBTREE	DOM_RESTYLE_SUBTREE
 #define CSS_RESTYLE_SIBLINGS	DOM_RESTYLE_SIBLINGS
@@ -1540,7 +1617,7 @@ size_t css_engine_sweep_values(struct css_engine *engine);
 #define CSS_RESTYLE_DROP	0x10U
 /* Alone: every kept style is retired (computed again when asked for and compared with the kept one), none is forgotten. */
 #define CSS_RESTYLE_RETIRE_ALL	0x20U
-unsigned css_engine_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute);
+unsigned css_engine_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 void css_engine_invalidate(struct css_engine *engine, struct dom_element *element, unsigned scope);
 int css_engine_style_current(struct css_engine *engine, const struct dom_element *element);
 /* Brings an element's kept style up to date (computing it into scratch when stale or new) and gives the kept one: 0, ENOENT when the engine keeps none for it, or the error of the computation. */
@@ -1551,19 +1628,105 @@ uint64_t css_engine_restyle_hits(const struct css_engine *engine);
 uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 /* Sets the function told of an element whose style came out different from the one kept (or had none kept). */
 void css_engine_set_changed(struct css_engine *engine, void (*changed)(void *context, struct dom_element *element), void *context);
+/*
+ * Sets the function told, just before the engine keeps a style in place of another one it kept for an element, of both (the style
+ * change of CSS transitions).  It does not run script, and it may be called on the style thread.
+ */
+void css_engine_set_restyling(struct css_engine *engine, void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after), void *context);
+/*
+ * Sets the motions (the running transitions of the page's elements) the engine's computed styles are changed by.  They belong to
+ * the page, which keeps them as it makes its engine again; NULL: the styles are the cascade's alone.
+ */
+void css_engine_set_motions(struct css_engine *engine, struct css_motions *motions);
+/*
+ * Sets the engine this one takes the place of: until css_engine_settle, a style the new engine keeps for the first time is told to the
+ * restyling function with the style the previous engine kept for the element as the one before.  The previous engine must stay until then.
+ */
+void css_engine_set_previous(struct css_engine *engine, struct css_engine *previous);
+/* Lets go of the styles kept for what the next ones change from (the engine set previous, and the styles of a whole drop): a layout is done. */
+void css_engine_settle(struct css_engine *engine);
 /* How many styles the engine keeps now. */
 uint64_t css_engine_kept_styles(const struct css_engine *engine);
 uint64_t css_engine_detached_styles(const struct css_engine *engine);
 /* How many styles the engine computed, how many it gave from the ones it kept and how many it dropped, since it was made. */
 void css_engine_counts(const struct css_engine *engine, uint64_t *computed, uint64_t *hits, uint64_t *dropped);
 void css_engine_set_view_transition(struct css_engine *engine, int active, const struct vm_string *const *types, int count);
+
+/* The properties the table moves (css_motion_channel names them); css_motions_animation_apply's masks have a bit for each. */
+enum css_motion_kind {
+	CSS_MOTION_TRANSFORM,
+	CSS_MOTION_TRANSLATE,
+	CSS_MOTION_SCALE,
+	CSS_MOTION_CHANNELS
+};
+
+/*
+ * The transitions of transform, translate, scale and the lengths (width, height, their minimums and maximums, margins, paddings
+ * and offsets) (css/motion.c).  A table of the elements that have one, which the page
+ * keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has now,
+ * from the time of the clock the page runs on.
+ */
+int css_motions_create(struct css_motions **motions);
+void css_motions_destroy(struct css_motions *motions);
+/* Sets the clock the transitions run by, in seconds (without one, the monotonic clock). */
+void css_motions_set_clock(struct css_motions *motions, double (*clock)(void *context), void *context);
+/* Starts, runs and ends the transitions of an element's style (just computed from the cascade); gives ENOMEM when it cannot. */
+int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, struct css_style *style);
+/* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
+void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
+/* Notes the change of every element with a running transition (its style is to be computed again); gives how many still run. */
+int css_motions_mark(struct css_motions *motions);
+/* Whether any transition runs. */
+int css_motions_running(const struct css_motions *motions);
+/* A layout begins: the records made from now on belong to it. */
+void css_motions_layout_begin(struct css_motions *motions);
+/* The layout is made again (a container's size was not known): forgets the records that layout made. */
+void css_motions_layout_retry(struct css_motions *motions);
+/* The channel of a property's name the table moves (transform, translate, scale or a length); -1 for any other. */
+int css_motion_channel(const char *name);
+/* What the last computation of an element's style found of a channel's value from the cascade: 1 changed, 0 the same, -1 not known. */
+int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);
+/* Copies a style with the cascade's values in place of the element's running transitions'; gives 0, copying nothing, when none runs. */
+int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
+/* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
+void css_motions_forget_unshown(struct css_motions *motions, int (*shown)(void *context, const struct dom_element *element), void *context);
+/* The progress (0 to 1) an element's animation has by the clock; 0 when it has no effect now. */
+int css_motions_animation_progress(struct css_motions *motions, struct dom_element *element, const struct css_style *style, float *progress);
+/* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
+void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int mask, int moves);
+/* Mixes a channel's value in two styles into a style; ENOMEM leaves it as it was. */
+int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_style *out);
+/* Whether a channel has the same value in two styles. */
+int css_motion_style_equal(int channel, const struct css_style *a, const struct css_style *b);
+/* The value of a timing function (a transition-timing-function item as text) at a progress from 0 to 1. */
+float css_timing_ease(float progress, const char *text);
 int css_engine_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);
+/*
+ * Computes the style of an element shown in a copy of the subtree under root (root itself or below it), as an
+ * SVG <use> shows the element it names: the selectors see no parent and no sibling of root, it inherits from the
+ * parent's style given, and the engine neither gives nor keeps a style for it.
+ */
+int css_engine_compute_copy(struct css_engine *engine, struct dom_element *element, const struct dom_element *root, const struct css_style *parent, struct css_style *style);
 int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct css_style *element_style, struct css_style *style);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
 int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, const struct css_style *parent, struct css_style *style);
 void css_initial_style(struct css_style *style);
+
+/* The matrices of transforms (css/transform.c); width and height are the border box in pixels, for the percentages. */
+void css_matrix_identity(struct css_matrix *out);
+/* out = left x right: right applies to a point first (out may be either of them). */
+void css_matrix_multiply(const struct css_matrix *left, const struct css_matrix *right, struct css_matrix *out);
+/* Gives 0 when the determinant is nearly zero (out is then not written). */
+int css_matrix_invert(const struct css_matrix *matrix, struct css_matrix *out);
+void css_matrix_point(const struct css_matrix *matrix, float x, float y, float *out_x, float *out_y);
+/* Whether the matrix only scales (and moves) along the axes. */
+int css_matrix_is_scale(const struct css_matrix *matrix);
+/* The matrix of the functions in order alone (no individual property, no origin). */
+void css_transform_list_matrix(const struct css_transform_op *ops, int count, float width, float height, struct css_matrix *out);
+/* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
+void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
 /* Whether a box of a style is the containing block of the fixed boxes inside it (root: the box is the document's root). */
 int css_style_contains_fixed(const struct css_style *style, int root);
 /* How many layers a style's background has (the length of its background-image list; at least one). */

@@ -428,101 +428,23 @@ transition_sort(
 	wb_vector_release(&order);
 }
 
-/* Solves a cubic bezier easing (control points x1 y1 x2 y2) at a progress. */
-static float
-transition_bezier(
-	float progress,
-	float x1,
-	float y1,
-	float x2,
-	float y2)
-{
-	float low;
-	float high;
-	float mid;
-	float x;
-	int step;
-
-	/* Solves x(t) = progress by bisection; then y(t). */
-	low = 0.0f;
-	high = 1.0f;
-	mid = progress;
-	for (step = 0; step < 40; step++) {
-		mid = (low + high) / 2.0f;
-		x = 3.0f * (1.0f - mid) * (1.0f - mid) * mid * x1 + 3.0f * (1.0f - mid) * mid * mid * x2 + mid * mid * mid;
-		if (x < progress)
-			low = mid;
-		else
-			high = mid;
-	}
-	return 3.0f * (1.0f - mid) * (1.0f - mid) * mid * y1 + 3.0f * (1.0f - mid) * mid * mid * y2 + mid * mid * mid;
-}
-
-/* Applies a timing function (the style's text; NULL is ease) to a progress from 0 to 1. */
+/* Applies a timing function (the style's text, its computed form; NULL is ease) to a progress from 0 to 1. */
 static float
 transition_ease(
 	float progress,
 	const struct vm_string *timing)
 {
-	char text[64];
+	char text[96];
 	size_t index;
 	size_t length;
-	float a;
-	float b;
-	float c;
-	float d;
-	int steps;
-	char position[8];
-	char *end;
-	float step;
 
 	if (timing == NULL)
-		return transition_bezier(progress, 0.25f, 0.1f, 0.25f, 1.0f);
+		return css_timing_ease(progress, "ease");
 	length = timing->length < sizeof(text) - 1U ? timing->length : sizeof(text) - 1U;
 	for (index = 0; index < length; index++)
 		text[index] = (char)vm_string_at(timing, index);
 	text[length] = '\0';
-	if (strcmp(text, "linear") == 0)
-		return progress;
-	if (strcmp(text, "ease-in") == 0)
-		return transition_bezier(progress, 0.42f, 0.0f, 1.0f, 1.0f);
-	if (strcmp(text, "ease-out") == 0)
-		return transition_bezier(progress, 0.0f, 0.0f, 0.58f, 1.0f);
-	if (strcmp(text, "ease-in-out") == 0)
-		return transition_bezier(progress, 0.42f, 0.0f, 0.58f, 1.0f);
-	if (strcmp(text, "step-start") == 0)
-		return 1.0f;
-	if (strcmp(text, "step-end") == 0)
-		return progress >= 1.0f ? 1.0f : 0.0f;
-	if (strncmp(text, "bezier ", 7) == 0) {
-		a = strtof(text + 7, &end);
-		b = strtof(end, &end);
-		c = strtof(end, &end);
-		d = strtof(end, &end);
-		return transition_bezier(progress, a, b, c, d);
-	}
-	if (strncmp(text, "steps ", 6) == 0) {
-		steps = (int)strtol(text + 6, &end, 10);
-		while (*end == ' ')
-			end++;
-		strncpy(position, end, sizeof(position) - 1U);
-		position[sizeof(position) - 1U] = '\0';
-		if (steps < 1)
-			return progress;
-		step = (float)(int)(progress * (float)steps);
-		if (progress >= 1.0f)
-			step = (float)steps;
-		if (strcmp(position, "start") == 0) {
-			step = progress >= 1.0f ? (float)steps : step + 1.0f;
-			return step / (float)steps;
-		}
-		if (strcmp(position, "both") == 0)
-			return (step + (progress >= 1.0f ? 0.0f : 1.0f)) / (float)(steps + 1);
-		if (strcmp(position, "none") == 0)
-			return steps > 1 ? step / (float)(steps - 1) : progress;
-		return step / (float)steps;
-	}
-	return progress;
+	return css_timing_ease(progress, text);
 }
 
 /* The seconds the animations of a name's pseudo-element (0 group, 1 pair, 2 old, 3 new) have run. */

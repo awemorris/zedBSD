@@ -136,6 +136,12 @@ struct html_parser {
 	/* What runs a script element when its end tag is parsed (NULL: nothing runs). */
 	html_script_hook script_hook;
 	void *script_context;
+	/* What starts loading an img element's image when it is inserted (NULL: nothing). */
+	html_image_hook image_hook;
+	void *image_context;
+	/* What reads the pragma of a meta element when it is inserted (NULL: nothing). */
+	html_meta_hook meta_hook;
+	void *meta_context;
 	/* The current script's input boundary, or SIZE_MAX outside a script hook. */
 	size_t insertion_point;
 	/* Reentrant writes on the C stack; the parser refuses excessive nesting. */
@@ -145,6 +151,10 @@ struct html_parser {
 	int stopped;
 	size_t error_count;
 
+	/* Whether the parse was aborted (stopped is then set too), and how deep the running parse is nested. */
+	int aborted;
+	unsigned run_depth;
+
 	/* Whether memory ran out; the parse then stops. */
 	int failed;
 };
@@ -152,7 +162,8 @@ struct html_parser {
 /* The token loop and shared algorithms (parser.c). */
 void tb_process(struct html_parser *p, const struct tb_token *token);
 void tb_run_script(struct html_parser *p, struct dom_element *script);
-struct dom_element *tb_declarative_shadow_host(struct html_parser *p, struct dom_element *template, int *closed);
+void tb_image_inserted(struct html_parser *p, struct dom_element *image);
+void tb_meta_inserted(struct html_parser *p, struct dom_element *meta);
 void tb_process_in_mode(struct html_parser *p, int mode, const struct tb_token *token);
 void tb_error(struct html_parser *p);
 struct dom_element *tb_current(const struct html_parser *p);

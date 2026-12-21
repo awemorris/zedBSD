@@ -19,6 +19,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,7 +70,7 @@ static int box_table_fix(struct layout_tree *tree, struct layout_box *box);
 static int box_table_children(struct layout_tree *tree, struct layout_box *box);
 static int box_wrap_tables(struct layout_tree *tree, struct layout_box *box);
 static int box_table_column(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent);
-static int box_table_column_add(struct layout_tree *tree, struct layout_box *table, const struct css_length *width, int span);
+static int box_table_column_add(struct layout_tree *tree, struct layout_box *table, const struct css_length *width, const struct css_length *group, int span);
 static int box_column_span(const struct dom_element *element);
 static int box_is_table_part(const struct layout_box *box);
 static struct layout_box *box_anonymous_of(struct layout_tree *tree, const struct layout_box *parent, int display);
@@ -82,6 +83,7 @@ static void box_relative_offset(const struct layout_box *box, layout_unit *dx, l
 static void box_relative_within(const struct layout_box *box, const struct layout_box *containing, layout_unit *dx, layout_unit *dy);
 static void box_inline_relative(struct layout_box *block);
 static void box_transform_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
+static void box_replaced_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy, layout_unit *grow);
 static void box_apply_scale(const struct layout_tree *tree, struct layout_box *box);
 static void box_static_inline(const struct layout_box *block, struct layout_box *box, layout_unit x, layout_unit y, size_t *breaks);
 static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
@@ -422,9 +424,11 @@ layout_absolute(
 
 	/* The box's border box moves by the parent's content origin, and by its offsets when it is relative. */
 	box_relative_offset(box, &dx, &dy);
-	box_transform_offset(box, &dx, &dy);
-	box->x += x + dx;
-	box->y += y + dy;
+	box->transform_dx = 0;
+	box->transform_dy = 0;
+	box_transform_offset(box, &box->transform_dx, &box->transform_dy);
+	box->x += x + dx + box->transform_dx;
+	box->y += y + dy + box->transform_dy;
 
 	/* Its children are relative to its content box. */
 	content_x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
@@ -549,35 +553,115 @@ layout_z_index_applies(
 }
 
 /*
- * Reports a box's transform scale when it is a plain one that changes
- * something (what scales the items painted for the box): 0 when it is not.
+ * Reports the scale the transform properties give a box: the scale of the
+ * matrix they make (one when the matrix turns or skews).
  */
-int
-layout_plain_scale(
-	const struct layout_box *box,
+static void
+box_scale_of(
+	const struct css_style *style,
 	float *scale_x,
 	float *scale_y)
 {
-	const struct css_length *scale;
+	struct css_matrix matrix;
 
-	/* Only a plain scale. */
-	scale = box->style->transform_scale;
-	if (scale[0].unit != CSS_UNIT_PX || scale[1].unit != CSS_UNIT_PX)
+	/* The linear part of the matrix does not depend on the box's size. */
+	*scale_x = 1.0f;
+	*scale_y = 1.0f;
+	css_transform_own_matrix(style, 0.0f, 0.0f, &matrix);
+	if (css_matrix_is_scale(&matrix)) {
+		*scale_x = matrix.a;
+		*scale_y = matrix.d;
+	}
+}
+
+/* Resolves a translation: pixels, or a percentage of the whole (with the pixels a calculation adds). */
+static layout_unit
+box_length_of(
+	const struct css_length *length,
+	layout_unit whole)
+{
+	if (length->unit == CSS_UNIT_PX)
+		return layout_from_px(length->value);
+	if (length->unit == CSS_UNIT_PERCENT)
+		return (layout_unit)((float)whole * length->value / 100.0f) + layout_from_px(length->offset);
+	return 0;
+}
+
+/*
+ * Gives the linear part of the matrix the transform properties make (it does not depend on the box's size) and
+ * reports whether it is not the identity (beyond the rounding of a turn by a whole turn).
+ */
+static int
+box_linear_part(
+	const struct css_style *style,
+	struct css_matrix *matrix)
+{
+	css_transform_own_matrix(style, 0.0f, 0.0f, matrix);
+	return fabsf(matrix->a - 1.0f) >= 1e-5f || fabsf(matrix->d - 1.0f) >= 1e-5f || fabsf(matrix->b) >= 1e-5f || fabsf(matrix->c) >= 1e-5f;
+}
+
+/*
+ * Reports the map the painting applies to what is painted for a box and
+ * inside it (the linear part of its transform about its transform-origin in
+ * the document): a block with content and a linear part that is not the
+ * identity, or a block with nothing inside that the layout did not scale
+ * (a plain scale was done there); 0 when the painting maps nothing.
+ */
+int
+layout_paint_map(
+	const struct layout_box *box,
+	struct layout_paint_map *out)
+{
+	const struct css_length *origin;
+	struct css_matrix matrix;
+	layout_unit width;
+	layout_unit height;
+
+	/* A block whose transform has a linear part. */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return 0;
-	*scale_x = scale[0].value;
-	*scale_y = scale[1].value;
-	if ((*scale_x == 1.0f && *scale_y == 1.0f) || *scale_x < 0 || *scale_y < 0)
+	if (!box_linear_part(box->style, &matrix))
+		return 0;
+	out->a = matrix.a;
+	out->b = matrix.b;
+	out->c = matrix.c;
+	out->d = matrix.d;
+
+	/* A plain scale of a box with nothing inside was done by the layout. */
+	if (box->first_child == NULL && box->lines == NULL && layout_paint_map_plain(out))
 		return 0;
 
-	/* One that scales. */
+	/* The origin, from the border box's top left. */
+	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	origin = box->style->transform_origin;
+	out->origin_x = 0;
+	out->origin_y = 0;
+	if (origin[0].unit == CSS_UNIT_PX)
+		out->origin_x = layout_from_px(origin[0].value);
+	else if (origin[0].unit == CSS_UNIT_PERCENT)
+		out->origin_x = (layout_unit)((float)width * origin[0].value / 100.0f) + layout_from_px(origin[0].offset);
+	if (origin[1].unit == CSS_UNIT_PX)
+		out->origin_y = layout_from_px(origin[1].value);
+	else if (origin[1].unit == CSS_UNIT_PERCENT)
+		out->origin_y = (layout_unit)((float)height * origin[1].value / 100.0f) + layout_from_px(origin[1].offset);
+	out->origin_x += box->x;
+	out->origin_y += box->y;
 	return 1;
+}
+
+/* Tells whether a map only scales along the axes, by factors that are not negative. */
+int
+layout_paint_map_plain(
+	const struct layout_paint_map *map)
+{
+	return fabsf(map->b) < 1e-5f && fabsf(map->c) < 1e-5f && map->a >= 0.0f && map->d >= 0.0f;
 }
 
 /*
  * Reports the scale the painting applies to what is painted for a box and
- * inside it, and its transform-origin in the document: a block with content
- * and a plain scale (the layout scaled a box that has nothing inside, and
- * an inline box is not transformed); 0 when the painting scales nothing.
+ * inside it, and its transform-origin in the document, when the map of the
+ * box is a plain scale; 0 when it is not (or the painting maps nothing).
  */
 int
 layout_paint_scale(
@@ -587,53 +671,30 @@ layout_paint_scale(
 	layout_unit *origin_x,
 	layout_unit *origin_y)
 {
-	const struct css_length *origin;
-	layout_unit width;
-	layout_unit height;
+	struct layout_paint_map map;
 
-	/* A block with content and a plain scale. */
-	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+	if (!layout_paint_map(box, &map) || !layout_paint_map_plain(&map))
 		return 0;
-	if (box->first_child == NULL && box->lines == NULL)
-		return 0;
-	if (!layout_plain_scale(box, scale_x, scale_y))
-		return 0;
-
-	/* The origin, from the border box's top left. */
-	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	origin = box->style->transform_origin;
-	*origin_x = 0;
-	*origin_y = 0;
-	if (origin[0].unit == CSS_UNIT_PX)
-		*origin_x = layout_from_px(origin[0].value);
-	else if (origin[0].unit == CSS_UNIT_PERCENT)
-		*origin_x = (layout_unit)((float)width * origin[0].value / 100.0f) + layout_from_px(origin[0].offset);
-	if (origin[1].unit == CSS_UNIT_PX)
-		*origin_y = layout_from_px(origin[1].value);
-	else if (origin[1].unit == CSS_UNIT_PERCENT)
-		*origin_y = (layout_unit)((float)height * origin[1].value / 100.0f) + layout_from_px(origin[1].offset);
-	*origin_x += box->x;
-	*origin_y += box->y;
-
-	/* One that scales. */
+	*scale_x = map.a;
+	*scale_y = map.d;
+	*origin_x = map.origin_x;
+	*origin_y = map.origin_y;
 	return 1;
 }
 
 /*
  * Tells whether a box applies an effect to what is painted for it and its
  * content (and not to the layers inside it, which are painted in their own
- * turns): a scale, a filter, a clip-path inset() or a clip: rect().
+ * turns): a transform that scales, turns or skews, a filter, a clip-path inset() or a clip: rect().
  */
 static int
 layout_paints_effect(
 	const struct layout_box *box)
 {
-	float scale_x;
-	float scale_y;
+	struct css_matrix matrix;
 
-	/* A transform scale. */
-	if (layout_plain_scale(box, &scale_x, &scale_y))
+	/* A transform with a linear part. */
+	if (box_linear_part(box->style, &matrix))
 		return 1;
 
 	/* A filter (the root's is not applied), a clip-path inset(), a clip: rect() of a positioned box. */
@@ -668,7 +729,7 @@ layout_makes_context(
 	/* The effects that paint the box and its content as one. */
 	style = box->style;
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_inset ||
-	    style->transform_set || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0)
+	    style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0)
 		return 1;
 
 	/* Layout or paint containment. */
@@ -842,6 +903,168 @@ layout_clip_axes(
 	if (box->style->overflow_y == CSS_OVERFLOW_VISIBLE && box->style->overflow_x == CSS_OVERFLOW_CLIP)
 		axes &= ~LAYOUT_CLIP_Y;
 	return axes;
+}
+
+/*
+ * Finds the radii of a box's border box corners in layout units (CSS_TOP_LEFT
+ * and on, horizontal then vertical; a percentage is of the border box's width
+ * or height), shrunk together when two on a side would overlap.  A corner is
+ * round only when both of its radii are.  Reports whether any corner is round.
+ */
+int
+layout_border_radii(
+	const struct layout_box *box,
+	layout_unit radius[4][2])
+{
+	const struct css_length *length;
+	layout_unit whole[2];
+	float factor;
+	float room;
+	int corner;
+	int axis;
+	int round;
+
+	/* The border box's width and height. */
+	whole[0] = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	whole[1] = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+
+	/* Each radius: pixels, or a percentage of the width (horizontal) or the height (vertical). */
+	round = 0;
+	for (corner = 0; corner < 4; corner++) {
+		for (axis = 0; axis < 2; axis++) {
+			length = &box->style->radius[corner][axis];
+			radius[corner][axis] = 0;
+			if (length->unit == CSS_UNIT_PX)
+				radius[corner][axis] = layout_from_px(length->value);
+			if (length->unit == CSS_UNIT_PERCENT)
+				radius[corner][axis] = (layout_unit)((float)whole[axis] * length->value / 100.0f) + layout_from_px(length->offset);
+			if (radius[corner][axis] < 0)
+				radius[corner][axis] = 0;
+		}
+		if (radius[corner][0] == 0 || radius[corner][1] == 0) {
+			radius[corner][0] = 0;
+			radius[corner][1] = 0;
+		} else {
+			round = 1;
+		}
+	}
+
+	/* A square box needs no shape. */
+	if (!round)
+		return 0;
+
+	/* The radii shrink by the same factor until no two on a side overlap. */
+	factor = 1.0f;
+	room = (float)whole[0] / (float)(radius[CSS_TOP_LEFT][0] + radius[CSS_TOP_RIGHT][0] + 1);
+	if (room < factor)
+		factor = room;
+	room = (float)whole[0] / (float)(radius[CSS_BOTTOM_LEFT][0] + radius[CSS_BOTTOM_RIGHT][0] + 1);
+	if (room < factor)
+		factor = room;
+	room = (float)whole[1] / (float)(radius[CSS_TOP_LEFT][1] + radius[CSS_BOTTOM_LEFT][1] + 1);
+	if (room < factor)
+		factor = room;
+	room = (float)whole[1] / (float)(radius[CSS_TOP_RIGHT][1] + radius[CSS_BOTTOM_RIGHT][1] + 1);
+	if (room < factor)
+		factor = room;
+	if (factor < 1.0f) {
+		for (corner = 0; corner < 4; corner++) {
+			radius[corner][0] = (layout_unit)((float)radius[corner][0] * factor);
+			radius[corner][1] = (layout_unit)((float)radius[corner][1] * factor);
+		}
+	}
+
+	/* The box has round corners. */
+	return 1;
+}
+
+/*
+ * Finds the radii of a box's padding box corners: the border box's less the
+ * borders beside them (none below 0).  Reports whether any corner is round.
+ */
+int
+layout_padding_radii(
+	const struct layout_box *box,
+	layout_unit radius[4][2])
+{
+	int corner;
+	int round;
+
+	/* A square border box has a square padding box. */
+	if (!layout_border_radii(box, radius))
+		return 0;
+
+	/* Each radius less the border on its side; a corner with a radius of 0 is square. */
+	round = 0;
+	for (corner = 0; corner < 4; corner++) {
+		radius[corner][0] -= corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? box->border[CSS_LEFT] : box->border[CSS_RIGHT];
+		radius[corner][1] -= corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? box->border[CSS_TOP] : box->border[CSS_BOTTOM];
+		if (radius[corner][0] <= 0 || radius[corner][1] <= 0) {
+			radius[corner][0] = 0;
+			radius[corner][1] = 0;
+		} else {
+			round = 1;
+		}
+	}
+	return round;
+}
+
+/*
+ * Tells whether a rectangle with rounded corners (radii as layout_border_radii
+ * gives them) holds a point: inside the rectangle, and, in a corner's square,
+ * the pixel at the point (the point and a pixel right and down) reaching
+ * inside the corner's ellipse, as a pointer's pixel is tested against a curve.
+ */
+int
+layout_round_holds(
+	layout_unit left,
+	layout_unit top,
+	layout_unit width,
+	layout_unit height,
+	const layout_unit radius[4][2],
+	layout_unit x,
+	layout_unit y)
+{
+	float across;
+	float down;
+	layout_unit centre_x;
+	layout_unit centre_y;
+	layout_unit near_x;
+	layout_unit near_y;
+	int corner;
+	int right;
+	int bottom;
+
+	/* Outside the rectangle. */
+	if (x < left || x >= left + width || y < top || y >= top + height)
+		return 0;
+
+	/* Each round corner: a point in its square must be inside its ellipse. */
+	for (corner = 0; corner < 4; corner++) {
+		if (radius[corner][0] <= 0 || radius[corner][1] <= 0)
+			continue;
+		right = corner == CSS_TOP_RIGHT || corner == CSS_BOTTOM_RIGHT;
+		bottom = corner == CSS_BOTTOM_RIGHT || corner == CSS_BOTTOM_LEFT;
+		centre_x = right ? left + width - radius[corner][0] : left + radius[corner][0];
+		centre_y = bottom ? top + height - radius[corner][1] : top + radius[corner][1];
+		if (right ? x < centre_x : x >= centre_x)
+			continue;
+		if (bottom ? y < centre_y : y >= centre_y)
+			continue;
+		near_x = x;
+		if (!right)
+			near_x = x + LAYOUT_UNIT < centre_x ? x + LAYOUT_UNIT : centre_x;
+		near_y = y;
+		if (!bottom)
+			near_y = y + LAYOUT_UNIT < centre_y ? y + LAYOUT_UNIT : centre_y;
+		across = (float)(near_x - centre_x) / (float)radius[corner][0];
+		down = (float)(near_y - centre_y) / (float)radius[corner][1];
+		if (across * across + down * down > 1.0f)
+			return 0;
+	}
+
+	/* Inside every corner. */
+	return 1;
 }
 
 /*
@@ -1124,14 +1347,17 @@ box_build_element(
 {
 	struct css_style *style;
 	struct layout_box *box;
+	const struct img_bitmap *image;
 	int out_of_flow;
 	int floating;
 	int replaced;
 	int is_control;
+	int is_bare;
 	int is_iframe;
 	int is_loaded_object;
 	int atomic;
 	int kind;
+	int control;
 	int error;
 
 	/* Boxes past the depth limit are dropped. */
@@ -1187,8 +1413,9 @@ box_build_element(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BR)
 		kind = LAYOUT_LINE_BREAK;
 
-	/* An <img>, a <video>, or an <object> whose data decoded as an image, is a replaced box. */
+	/* An <img>, a <video>, or an <object> whose data decoded as an image, is a replaced box (the image of an <svg> or an <object> is kept for its box). */
 	replaced = 0;
+	image = NULL;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG)
 		replaced = 1;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
@@ -1196,9 +1423,11 @@ box_build_element(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS)
 		replaced = 1;
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && tree->image_lookup != NULL)
-		replaced = tree->image_lookup(tree->image_context, css, element, style) != NULL;
+		image = tree->image_lookup(tree->image_context, css, element, style);
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT && tree->image_lookup != NULL)
-		replaced = tree->image_lookup(tree->image_context, css, element, style) != NULL;
+		image = tree->image_lookup(tree->image_context, css, element, style);
+	if (image != NULL)
+		replaced = 1;
 	if (replaced && (kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK))
 		kind = LAYOUT_REPLACED;
 
@@ -1214,6 +1443,20 @@ box_build_element(
 		is_control = 1;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SELECT)
 		is_control = 1;
+
+	/*
+	 * A checkbox or a radio button whose appearance is none is not the
+	 * theme's square: it is an empty box sized and drawn by its style alone,
+	 * whose ::before and ::after boxes are its only content.
+	 */
+	is_bare = 0;
+	if (is_control && style->appearance == CSS_APPEARANCE_NONE) {
+		control = dom_control_kind(element);
+		if (control == DOM_CONTROL_CHECKBOX || control == DOM_CONTROL_RADIO) {
+			is_control = 0;
+			is_bare = 1;
+		}
+	}
 	if (is_control) {
 		replaced = 1;
 		if (kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK)
@@ -1268,10 +1511,12 @@ box_build_element(
 	box->floating = floating;
 	box->atomic = atomic;
 
-	/* A replaced box shows its element's image, and has no children. */
+	/* A replaced box shows its element's image (the one found above, or looked up now), and has no children. */
 	if (replaced && !is_control) {
 		box->replaced = 1;
-		if (tree->image_lookup != NULL)
+		if (image != NULL)
+			box->image = image;
+		else if (tree->image_lookup != NULL)
 			box->image = tree->image_lookup(tree->image_context, css, element, box->style);
 	}
 
@@ -1309,9 +1554,11 @@ box_build_element(
 	error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_BEFORE);
 	if (error != 0)
 		return error;
-	error = box_build_children(tree, css, &element->node, box->style, box, depth + 1);
-	if (error != 0)
-		return error;
+	if (!is_bare) {
+		error = box_build_children(tree, css, &element->node, box->style, box, depth + 1);
+		if (error != 0)
+			return error;
+	}
 	error = box_details_content(tree, css, element, box);
 	if (error != 0)
 		return error;
@@ -1412,6 +1659,8 @@ box_first_line(
 			kept->auto_row_count = 0;
 			kept->filters = NULL;
 			kept->filter_count = 0;
+			kept->transform_ops = NULL;
+			kept->transform_op_count = 0;
 			kept->backdrop_filters = NULL;
 			kept->backdrop_filter_count = 0;
 			kept->shadows = NULL;
@@ -1828,6 +2077,7 @@ box_build_transition(
 	struct css_style *pair_style;
 	struct css_style *image_style;
 	struct css_style *group_own;
+	struct css_transform_op *moved;
 	struct css_style *image_own;
 	struct layout_box *top;
 	struct layout_box *group;
@@ -1892,10 +2142,21 @@ box_build_transition(
 		if (group_own->height.unit == CSS_UNIT_AUTO)
 			box_transition_px(&group_own->height, rect.height);
 		/* The UA moves the group to its rectangle by a transform, which the author's rules replace. */
-		if (group_own->transform_translate[0].value == CSS_VT_TRANSLATE_PENDING)
-			group_own->transform_translate[0].value = layout_to_px(rect.x);
-		if (group_own->transform_translate[1].value == CSS_VT_TRANSLATE_PENDING)
-			group_own->transform_translate[1].value = layout_to_px(rect.y);
+		if (group_own->transform_op_count == 1 && group_own->transform_ops[0].kind == CSS_TRANSFORM_TRANSLATE &&
+		    (group_own->transform_ops[0].length[0].value == CSS_VT_TRANSLATE_PENDING ||
+		    group_own->transform_ops[0].length[1].value == CSS_VT_TRANSLATE_PENDING)) {
+			moved = wb_arena_alloc(&tree->arena, sizeof(*moved));
+			if (moved == NULL) {
+				free(root_style);
+				return ENOMEM;
+			}
+			*moved = group_own->transform_ops[0];
+			if (moved->length[0].value == CSS_VT_TRANSLATE_PENDING)
+				moved->length[0].value = layout_to_px(rect.x);
+			if (moved->length[1].value == CSS_VT_TRANSLATE_PENDING)
+				moved->length[1].value = layout_to_px(rect.y);
+			group_own->transform_ops = moved;
+		}
 		group_width = group_own->width.unit == CSS_UNIT_PX ? group_own->width.value : layout_to_px(rect.width);
 		group_height = group_own->height.unit == CSS_UNIT_PX ? group_own->height.value : layout_to_px(rect.height);
 
@@ -2181,6 +2442,7 @@ box_own_effects(
 	struct css_style *style)
 {
 	struct css_filter *filters;
+	struct css_transform_op *ops;
 	struct css_shadow *shadows;
 
 	/* The filters. */
@@ -2199,6 +2461,15 @@ box_own_effects(
 			return ENOMEM;
 		memcpy(filters, style->backdrop_filters, (size_t)style->backdrop_filter_count * sizeof(*filters));
 		style->backdrop_filters = filters;
+	}
+
+	/* The functions of transform. */
+	if (style->transform_ops != NULL && style->transform_op_count > 0) {
+		ops = wb_arena_alloc(&tree->arena, (size_t)style->transform_op_count * sizeof(*ops));
+		if (ops == NULL)
+			return ENOMEM;
+		memcpy(ops, style->transform_ops, (size_t)style->transform_op_count * sizeof(*ops));
+		style->transform_ops = ops;
 	}
 
 	/* The box shadows. */
@@ -2981,7 +3252,7 @@ box_wrap_tables(
 	return 0;
 }
 
-/* Records a column element (or a column group's columns) of a table for its fixed layout. */
+/* Records a column element (or a column group's columns) of a table for its layout. */
 static int
 box_table_column(
 	struct layout_tree *tree,
@@ -3001,7 +3272,7 @@ box_table_column(
 
 	/* A column, or a group of no columns of its own. */
 	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP))
-		return box_table_column_add(tree, parent, &style->width, box_column_span(element));
+		return box_table_column_add(tree, parent, &style->width, NULL, box_column_span(element));
 	own = malloc(sizeof(*own));
 	if (own == NULL)
 		return ENOMEM;
@@ -3013,21 +3284,22 @@ box_table_column(
 		error = css_engine_compute(css, (struct dom_element *)child, style, own);
 		if (error != 0 || own->display != CSS_DISPLAY_TABLE_COLUMN)
 			continue;
-		error = box_table_column_add(tree, parent, &own->width, box_column_span((struct dom_element *)child));
+		error = box_table_column_add(tree, parent, &own->width, &style->width, box_column_span((struct dom_element *)child));
 		count++;
 	}
 	free(own);
 	if (error == 0 && count == 0)
-		error = box_table_column_add(tree, parent, &style->width, box_column_span(element));
+		error = box_table_column_add(tree, parent, &style->width, NULL, box_column_span(element));
 	return error;
 }
 
-/* Appends a column element to a table's. */
+/* Appends a column element (in a column group of a width, or none) to a table's. */
 static int
 box_table_column_add(
 	struct layout_tree *tree,
 	struct layout_box *table,
 	const struct css_length *width,
+	const struct css_length *group,
 	int span)
 {
 	struct layout_table_columns *columns;
@@ -3052,6 +3324,10 @@ box_table_column_add(
 		columns->room = columns->room == 0 ? 4U : columns->room * 2U;
 	}
 	columns->items[columns->count].width = *width;
+	memset(&columns->items[columns->count].group, 0, sizeof(columns->items[columns->count].group));
+	columns->items[columns->count].group.unit = CSS_UNIT_AUTO;
+	if (group != NULL)
+		columns->items[columns->count].group = *group;
 	columns->items[columns->count].first = columns->columns;
 	columns->items[columns->count].span = span;
 	columns->count++;
@@ -3257,8 +3533,9 @@ box_apply_scale(
 	struct layout_box *box)
 {
 	struct layout_box *child;
-	const struct css_length *scale;
 	const struct css_length *origin;
+	float scale_x;
+	float scale_y;
 	layout_unit frame_x;
 	layout_unit frame_y;
 	layout_unit border_width;
@@ -3267,6 +3544,8 @@ box_apply_scale(
 	layout_unit origin_y;
 	layout_unit new_width;
 	layout_unit new_height;
+	layout_unit shift_x;
+	layout_unit shift_y;
 	layout_unit minimum;
 	int index;
 
@@ -3274,16 +3553,14 @@ box_apply_scale(
 		if (!layout_reuse_frozen(tree, child))
 			box_apply_scale(tree, child);
 	}
-	scale = box->style->transform_scale;
 	if (box->first_child != NULL || box->lines != NULL)
 		return;
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
 		return;
-	if (scale[0].unit != CSS_UNIT_PX || scale[1].unit != CSS_UNIT_PX)
+	box_scale_of(box->style, &scale_x, &scale_y);
+	if (scale_x == 1.0f && scale_y == 1.0f)
 		return;
-	if (scale[0].value == 1.0f && scale[1].value == 1.0f)
-		return;
-	if (scale[0].value < 0 || scale[1].value < 0)
+	if (scale_x < 0 || scale_y < 0)
 		return;
 	origin = box->style->transform_origin;
 	frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
@@ -3304,16 +3581,24 @@ box_apply_scale(
 		origin_y = (layout_unit)((float)border_height * origin[1].value / 100.0f) + layout_from_px(origin[1].offset);
 
 	/* The scaled box, its border no thinner than a pixel. */
-	new_width = (layout_unit)((float)border_width * scale[0].value);
-	new_height = (layout_unit)((float)border_height * scale[1].value);
-	box->x += origin_x - (layout_unit)((float)origin_x * scale[0].value);
-	box->y += origin_y - (layout_unit)((float)origin_y * scale[1].value);
+	new_width = (layout_unit)((float)border_width * scale_x);
+	new_height = (layout_unit)((float)border_height * scale_y);
+	shift_x = origin_x - (layout_unit)((float)origin_x * scale_x);
+	shift_y = origin_y - (layout_unit)((float)origin_y * scale_y);
+	box->x += shift_x;
+	box->y += shift_y;
+
+	/* A replaced piece of a line had the shift put in its fragment already (box_inline_relative). */
+	if (box->kind != LAYOUT_REPLACED || box->parent == NULL || !box->parent->children_inline) {
+		box->transform_dx += shift_x;
+		box->transform_dy += shift_y;
+	}
 	minimum = LAYOUT_UNIT;
 	for (index = 0; index < 4; index++) {
 		if (box->border[index] > 0) {
 			layout_unit scaled;
 
-			scaled = (layout_unit)((float)box->border[index] * scale[index % 2 == 0 ? 1 : 0].value);
+			scaled = (layout_unit)((float)box->border[index] * (index % 2 == 0 ? scale_y : scale_x));
 			box->border[index] = scaled < minimum ? minimum : scaled;
 		}
 	}
@@ -3324,9 +3609,10 @@ box_apply_scale(
 }
 
 /*
- * Resolves the translation of a box's transform: pixels, or a percentage of
- * the box's own border box.  It moves the box and its descendants as a
- * relative offset does (rotation, scale and skew are not applied).
+ * Resolves the translation of a box's translate property and transform:
+ * pixels, or a percentage of the box's own border box.  It moves the box and
+ * its descendants as a relative offset does (rotation and skew are not
+ * applied).
  */
 static void
 box_transform_offset(
@@ -3334,24 +3620,64 @@ box_transform_offset(
 	layout_unit *dx,
 	layout_unit *dy)
 {
-	const struct css_length *translate;
+	struct css_matrix matrix;
 	layout_unit border_width;
 	layout_unit border_height;
 
 	/* Only a block-level box or an atomic one is transformed. */
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
 		return;
-	translate = box->style->transform_translate;
+	if (box->style->transform_op_count == 0 && box->style->transform_own == 0)
+		return;
 	border_width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	border_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	if (translate[0].unit == CSS_UNIT_PX)
-		*dx += layout_from_px(translate[0].value);
-	else if (translate[0].unit == CSS_UNIT_PERCENT)
-		*dx += (layout_unit)((float)border_width * translate[0].value / 100.0f) + layout_from_px(translate[0].offset);
-	if (translate[1].unit == CSS_UNIT_PX)
-		*dy += layout_from_px(translate[1].value);
-	else if (translate[1].unit == CSS_UNIT_PERCENT)
-		*dy += (layout_unit)((float)border_height * translate[1].value / 100.0f) + layout_from_px(translate[1].offset);
+
+	/* The matrix's translation moves the box; the linear part acts about transform-origin, once the box has moved. */
+	css_transform_own_matrix(box->style, layout_to_px(border_width), layout_to_px(border_height), &matrix);
+	*dx += layout_from_px(matrix.e);
+	*dy += layout_from_px(matrix.f);
+}
+
+/*
+ * Resolves how the transform of an inline replaced box (a piece of its line,
+ * which the layout does not place as a block) moves its border box: by the
+ * translation, and by where its scale about transform-origin puts the top
+ * left (box_apply_scale scales its size afterwards); grow is how much taller
+ * the scale makes it.
+ */
+static void
+box_replaced_offset(
+	const struct layout_box *box,
+	layout_unit *dx,
+	layout_unit *dy,
+	layout_unit *grow)
+{
+	const struct css_length *origin;
+	float scale_x;
+	float scale_y;
+	layout_unit border_width;
+	layout_unit border_height;
+	layout_unit origin_x;
+	layout_unit origin_y;
+
+	/* The translation. */
+	*dx = 0;
+	*dy = 0;
+	*grow = 0;
+	box_transform_offset(box, dx, dy);
+
+	/* The scale moves the top left toward or away from the origin, as box_apply_scale scales the box. */
+	box_scale_of(box->style, &scale_x, &scale_y);
+	if ((scale_x == 1.0f && scale_y == 1.0f) || scale_x < 0 || scale_y < 0)
+		return;
+	border_width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	border_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	origin = box->style->transform_origin;
+	origin_x = box_length_of(&origin[0], border_width);
+	origin_y = box_length_of(&origin[1], border_height);
+	*dx += origin_x - (layout_unit)((float)origin_x * scale_x);
+	*dy += origin_y - (layout_unit)((float)origin_y * scale_y);
+	*grow = (layout_unit)((float)border_height * scale_y) - border_height;
 }
 
 /* Resolves a relatively positioned box's offsets: left (or minus right), top (or minus bottom); zero otherwise. */
@@ -3373,6 +3699,9 @@ box_inline_relative(
 	struct layout_line *line;
 	layout_unit dx;
 	layout_unit dy;
+	layout_unit moved_x;
+	layout_unit moved_y;
+	layout_unit grow;
 	size_t index;
 	size_t at;
 
@@ -3381,14 +3710,24 @@ box_inline_relative(
 		line = &block->lines[index];
 		for (at = 0; at < line->fragment_count; at++) {
 			layout_inline_offset(line->fragments[at].box, block, &dx, &dy);
+
+			/* A replaced piece of a horizontal line moves by its transform too. */
+			grow = 0;
+			if (line->fragments[at].box->kind == LAYOUT_REPLACED && block->vertical_inline == 0) {
+				box_replaced_offset(line->fragments[at].box, &moved_x, &moved_y, &grow);
+				line->fragments[at].box->transform_dx = moved_x;
+				line->fragments[at].box->transform_dy = moved_y;
+				dx += moved_x;
+				dy += moved_y;
+			}
 			line->fragments[at].x += dx;
 			line->fragments[at].shift += dy;
 
 			/* The line's hit band widens to where its fragments are painted. */
 			if (dy < line->relative_low)
 				line->relative_low = dy;
-			if (dy > line->relative_high)
-				line->relative_high = dy;
+			if (dy + grow > line->relative_high)
+				line->relative_high = dy + grow;
 		}
 		for (at = 0; at < line->decoration_count; at++) {
 			layout_inline_offset(line->decorations[at].box, block, &dx, &dy);

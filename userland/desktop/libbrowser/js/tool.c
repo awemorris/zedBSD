@@ -9,8 +9,10 @@
  * The script tools of the test suites (<browser/browser.h>, browser_script_tool;
  * moved out of /usr/bin/browser's main.c when the engine became libbrowser,
  * ws074-p057): a JavaScript file run in a realm of its own with print (the
- * test262 runner's --js), its syntax tree (--dump=ast), or its compiled
- * code (--dump=code), written to standard output.  What goes wrong is
+ * test262 runner's --js), its syntax tree (--dump=ast), its compiled
+ * code (--dump=code), its tokens (--dump=tokens), its tree with where each node is
+ * (--dump=ast-positions), or the check that each function parsed again by itself has the
+ * tree it has in the whole (--dump=ast-functions), written to standard output.  What goes wrong is
  * written to standard error in the forms the runners read.
  */
 
@@ -27,12 +29,14 @@
 /* The most live bytes a script run by the tool may keep in its heap. */
 #define TOOL_HEAP_LIMIT		((size_t)1024U * 1024U * 1024U)
 
-static int tool_dump_ast(const char *path, unsigned how);
+static int tool_dump_ast(const char *path, unsigned how, int positions);
+static int tool_dump_functions(const char *path, unsigned how);
+static int tool_dump_tokens(const char *path, unsigned how);
 static int tool_run(const char *path, unsigned how, int dump_code, const void *stack_base);
 static int tool_run_script(struct vm_realm *realm, const char *path, const struct wb_units *units, unsigned how, vm_value *completion, struct js_syntax_error *error);
 static int tool_report(struct vm_realm *realm, const char *path, int status, const struct js_syntax_error *error);
 static void tool_report_job(struct vm_realm *realm, vm_value exception, void *context);
-static int tool_dump_code(struct vm_realm *realm, const struct wb_units *units, unsigned how, struct js_syntax_error *error);
+static int tool_dump_code(struct vm_realm *realm, const struct wb_units *units, unsigned how, int full, struct js_syntax_error *error);
 static int tool_dump_unit(const struct vm_code *code, struct wb_buffer *out);
 static int tool_read(const char *path, struct wb_units *units);
 static int tool_define_hooks(struct vm_realm *realm);
@@ -66,13 +70,31 @@ browser_script_tool(
 
 	/* The syntax tree. */
 	if (tool == BROWSER_SCRIPT_DUMP_AST) {
-		status = tool_dump_ast(path, how);
+		status = tool_dump_ast(path, how, 0);
+		return status;
+	}
+
+	/* The syntax tree with where each node is, and the check that each function parsed again by itself has the tree it has in the whole. */
+	if (tool == BROWSER_SCRIPT_DUMP_AST_POSITIONS) {
+		status = tool_dump_ast(path, how, 1);
+		return status;
+	}
+	if (tool == BROWSER_SCRIPT_DUMP_AST_FUNCTIONS) {
+		status = tool_dump_functions(path, how);
+		return status;
+	}
+
+	/* The tokens. */
+	if (tool == BROWSER_SCRIPT_DUMP_TOKENS) {
+		status = tool_dump_tokens(path, how);
 		return status;
 	}
 
 	/* A run, or the dump of the code. */
 	if (tool == BROWSER_SCRIPT_DUMP_CODE)
 		status = tool_run(path, how, 1, stack_base);
+	else if (tool == BROWSER_SCRIPT_DUMP_CODE_FULL)
+		status = tool_run(path, how, 2, stack_base);
 	else
 		status = tool_run(path, how, 0, stack_base);
 
@@ -84,7 +106,8 @@ browser_script_tool(
 static int
 tool_dump_ast(
 	const char *path,
-	unsigned how)
+	unsigned how,
+	int positions)
 {
 	struct wb_buffer out;
 	struct wb_units units;
@@ -120,7 +143,10 @@ tool_dump_ast(
 
 	/* The tree as text, written when it could be made. */
 	wb_buffer_init(&out);
-	status = js_dump(program.root, &out);
+	if (positions)
+		status = js_dump_positions(program.root, &out);
+	else
+		status = js_dump(program.root, &out);
 	if (status == 0)
 		fwrite(wb_buffer_string(&out), 1, out.length, stdout);
 
@@ -132,6 +158,81 @@ tool_dump_ast(
 		return 1;
 
 	/* Succeeded: the tree is written. */
+	return 0;
+}
+
+/* Parses a script and each of its functions again by itself, and writes what differs (exit status 1 when something does). */
+static int
+tool_dump_functions(
+	const char *path,
+	unsigned how)
+{
+	struct wb_buffer out;
+	struct wb_units units;
+	struct js_syntax_error error;
+	size_t mismatches;
+	int status;
+
+	/* A check needs a file. */
+	if (path == NULL) {
+		fprintf(stderr, "browser: a file to parse is needed\n");
+		return 2;
+	}
+
+	/* The file, as UTF-16. */
+	status = tool_read(path, &units);
+	if (status != 0)
+		return 1;
+
+	/* The check; a syntax error of the whole source is its answer too. */
+	wb_buffer_init(&out);
+	status = js_dump_functions(units.data, units.length, how, &out, &error, &mismatches);
+	fwrite(wb_buffer_string(&out), 1, out.length, stdout);
+	if (status == EINVAL)
+		printf("SyntaxError: %s:%u:%u: %s\n", path, error.line, error.column, error.message);
+	wb_buffer_release(&out);
+	wb_units_release(&units);
+	if (status != 0 || mismatches != 0)
+		return 1;
+
+	/* Succeeded: every function has its tree. */
+	return 0;
+}
+
+/* Reads a script into tokens and writes them, then its syntax error if it has one (exit status 1). */
+static int
+tool_dump_tokens(
+	const char *path,
+	unsigned how)
+{
+	struct wb_buffer out;
+	struct wb_units units;
+	struct js_syntax_error error;
+	int status;
+
+	/* A dump needs a file. */
+	if (path == NULL) {
+		fprintf(stderr, "browser: a file to read is needed\n");
+		return 2;
+	}
+
+	/* The file, as UTF-16. */
+	status = tool_read(path, &units);
+	if (status != 0)
+		return 1;
+
+	/* The tokens, up to the end or the syntax error. */
+	wb_buffer_init(&out);
+	status = js_dump_tokens(units.data, units.length, how, &out, &error);
+	fwrite(wb_buffer_string(&out), 1, out.length, stdout);
+	if (status == EINVAL)
+		printf("SyntaxError: %s:%u:%u: %s\n", path, error.line, error.column, error.message);
+	wb_buffer_release(&out);
+	wb_units_release(&units);
+	if (status != 0)
+		return 1;
+
+	/* Succeeded: the tokens are written. */
 	return 0;
 }
 
@@ -201,13 +302,13 @@ tool_run(
 	}
 
 	/* The run, or the dump of the code. */
-	if (dump_code)
-		status = tool_dump_code(realm, &units, how, &error);
+	if (dump_code != 0)
+		status = tool_dump_code(realm, &units, how, dump_code == 2, &error);
 	else
 		status = tool_run_script(realm, path, &units, how, &completion, &error);
 
 	/* The microtasks the script queued (its promises' reactions and awaits, ws074-p086). */
-	if (!dump_code && status == 0)
+	if (dump_code == 0 && status == 0)
 		status = vm_run_jobs(realm, tool_report_job, NULL, NULL);
 
 	/* The source is no longer needed; why the script did not run to its end is said. */
@@ -466,6 +567,7 @@ tool_dump_code(
 	struct vm_realm *realm,
 	const struct wb_units *units,
 	unsigned how,
+	int full,
 	struct js_syntax_error *error)
 {
 	struct js_program program;
@@ -486,7 +588,10 @@ tool_dump_code(
 
 	/* The units as text, written when they could be made. */
 	wb_buffer_init(&out);
-	status = tool_dump_unit(function->code, &out);
+	if (full)
+		status = vm_code_dump_full(function->code, &out);
+	else
+		status = tool_dump_unit(function->code, &out);
 	if (status == 0)
 		fwrite(wb_buffer_string(&out), 1, out.length, stdout);
 	wb_buffer_release(&out);

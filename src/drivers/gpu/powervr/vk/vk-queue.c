@@ -232,7 +232,7 @@ static int build_command_buffer(struct submission *build, const struct powervr_v
 static int build_dispatch(struct submission *build, const uint32_t *groups);
 static int dispatch_kernels(struct submission *build, const struct powervr_vk_pipeline *pipeline, const uint32_t *groups, struct powervr_shader_workspace *workspace, struct powervr_shader_program *program, uint8_t *code);
 static int build_shared(struct submission *build, const struct powervr_shader_program *program, const uint32_t *groups, uint32_t *values);
-static int build_storage_image(struct submission *build, const struct powervr_shader_request *request, uint32_t *values);
+static int build_set_words(struct submission *build, const struct powervr_shader_request *request, uint32_t *values);
 static int build_set_buffer(const struct submission *build, const struct powervr_shader_request *request, uint64_t *address);
 static void build_bind_sets(struct submission *build, const struct powervr_vk_record *entry);
 static int build_workgroup_memory(struct submission *build, const struct powervr_shader_program *program, const uint32_t *groups, uint64_t *address);
@@ -1277,8 +1277,8 @@ build_shared(
 
 		switch (request->kind) {
 		case POWERVR_SHADER_REQUEST_DESCRIPTOR:
-			/* A storage image's texel address or shape: the words of its descriptor in the set. */
-			error = build_storage_image(build, request, values);
+			/* A storage image's texel address or shape, or a storage buffer's range: the words of its descriptor in the set. */
+			error = build_set_words(build, request, values);
 			if (error == 0)
 				break;
 			if (error != ENOENT)
@@ -1454,14 +1454,13 @@ build_set_buffer(
 }
 
 /*
- * Works out the shared words of a request for a storage image's part:
- * its texels' address (the first two words of its descriptor) or its
- * shape (the descriptor's shape words), read from the bound set's
- * memory, where the descriptor update wrote them.  ENOENT for a request
- * that is not a storage image's.
+ * Works out the shared words of a request for a descriptor's part that
+ * lies in the bound set's memory, where the descriptor update wrote it:
+ * a storage image's texel address or shape, or a storage buffer's range.
+ * ENOENT for a request that is neither.
  */
 static int
-build_storage_image(
+build_set_words(
 	struct submission *build,
 	const struct powervr_shader_request *request,
 	uint32_t *values)
@@ -1473,13 +1472,21 @@ build_storage_image(
 	uint32_t at;
 	int error;
 
-	/* A request of a bound set's storage image binding. */
+	/* A request of a bound set's binding. */
 	binding = request->binding & ~DRV_GPU_SPIRV_IMAGE_INFO_BINDING;
 	if (request->set >= POWERVR_VK_SETS_MAX || binding >= POWERVR_SET_BINDINGS_MAX)
 		return ENOENT;
 	set = build->sets[request->set];
-	if (set == NULL || set->layout.bindings[binding].type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+	if (set == NULL)
 		return ENOENT;
+
+	/* A storage image's part, or a storage buffer's range. */
+	if (set->layout.bindings[binding].type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
+		if (request->part != POWERVR_SHADER_PART_BUFFER_RANGE)
+			return ENOENT;
+	} else if (set->layout.bindings[binding].type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
+		return ENOENT;
+	}
 
 	/* The part's place in the set's memory, with room for its words. */
 	error = powervr_set_descriptor_offset(&set->layout, request->binding, request->array_index, request->part, &offset);
@@ -1495,7 +1502,7 @@ build_storage_image(
 						 (uint32_t)set->bytes[at + 2U] << 16 | (uint32_t)set->bytes[at + 3U] << 24;
 	}
 
-	/* Succeeded: the storage image's words. */
+	/* Succeeded: the descriptor's words. */
 	return 0;
 }
 

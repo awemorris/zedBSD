@@ -70,6 +70,7 @@
 #define OP_STORE			62U
 #define OP_ACCESS_CHAIN			65U
 #define OP_IN_BOUNDS_ACCESS_CHAIN	66U
+#define OP_ARRAY_LENGTH			68U
 #define OP_DECORATE			71U
 #define OP_MEMBER_DECORATE		72U
 #define OP_VECTOR_EXTRACT_DYNAMIC	77U
@@ -93,6 +94,7 @@
 #define OP_IMAGE			100U
 #define OP_IMAGE_QUERY_SIZE_LOD		103U
 #define OP_IMAGE_QUERY_SIZE		104U
+#define OP_IMAGE_QUERY_LEVELS		106U
 #define OP_CONVERT_F_TO_U		109U
 #define OP_CONVERT_F_TO_S		110U
 #define OP_CONVERT_S_TO_F		111U
@@ -448,6 +450,9 @@
 
 /* The largest composite one result may be, in words. */
 #define COMPOSITE_MAX			16U
+
+/* The most words a register variable's run-time index selects among (two indexes made one). */
+#define SHADER_SPIRV_INDEX_WORDS	64U
 
 /* The float words the reader writes as constants. */
 #define FLOAT_ZERO			0x00000000U

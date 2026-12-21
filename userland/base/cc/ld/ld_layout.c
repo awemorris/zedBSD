@@ -57,6 +57,8 @@
 static int classify_input(struct lk_ctx *ctx, struct lk_input_section *input, const char **name, enum lk_section_rank *rank, uint32_t *type, uint64_t *flags);
 static int place_member(struct lk_output_section *output, struct lk_input_section *input);
 static void sort_outputs(struct lk_ctx *ctx);
+static int sort_by_priority(struct lk_output_section *output);
+static unsigned long section_priority(const char *name);
 static unsigned count_program_headers(const struct lk_ctx *ctx);
 static uint64_t align_up(uint64_t value, uint64_t align);
 static uint64_t place_part(struct lk_ctx *ctx, enum lk_section_rank first, enum lk_section_rank last, uint64_t address);
@@ -162,6 +164,18 @@ lk_assign_sections(
 	/* Reports that some section was refused. */
 	if (failed != 0)
 		return -1;
+
+	/* The start-up and termination functions run in the order of their priorities. */
+	for (index = 0; index < ctx->outputs.count; index++) {
+		output = *(struct lk_output_section **)zc_vec_at(&ctx->outputs, index);
+		if (output->rank != LK_RANK_INIT_ARRAY && output->rank != LK_RANK_FINI_ARRAY)
+			continue;
+		status = sort_by_priority(output);
+		if (status != 0) {
+			zc_error(ctx->diag, NULL, "the output section %s becomes too large", output->name);
+			return -1;
+		}
+	}
 
 	/* Succeeded: every kept input section has an output section and an offset in it. */
 	return 0;
@@ -572,6 +586,81 @@ place_member(
 
 	/* Succeeded: the member is placed. */
 	return 0;
+}
+
+/*
+ * Puts the members of an init or fini array in the order of the priorities
+ * their section names carry, the members without one last, and places them
+ * again; equal priorities keep the link order.  Returns -1 when the section
+ * would become too large.
+ */
+static int
+sort_by_priority(
+	struct lk_output_section *output)
+{
+	struct lk_input_section **items;
+	struct lk_input_section *moving;
+	unsigned long priority;
+	uint64_t align;
+	uint64_t offset;
+	size_t count;
+	size_t index;
+	size_t position;
+
+	/* Moves each member back past the members of a higher priority (an insertion sort, which is stable). */
+	items = output->members.items;
+	count = output->members.count;
+	for (index = 1; index < count; index++) {
+		moving = items[index];
+		priority = section_priority(moving->section->name);
+		position = index;
+		while (position > 0 && section_priority(items[position - 1]->section->name) > priority) {
+			items[position] = items[position - 1];
+			position--;
+		}
+		items[position] = moving;
+	}
+
+	/* Gives the members their offsets again in the new order; the alignment of the section stays. */
+	output->size = 0;
+	for (index = 0; index < count; index++) {
+		align = items[index]->section->align;
+		if (align == 0)
+			align = 1;
+		offset = align_up(output->size, align);
+		if (offset > LK_EXTENT_MAX - items[index]->section->size)
+			return -1;
+		items[index]->offset = offset;
+		output->size = offset + items[index]->section->size;
+	}
+
+	/* Succeeded: the members are in order and placed. */
+	return 0;
+}
+
+/* The priority a section's name carries after its last dot ("name.N"), or 65536 (after every priority) when it carries none or one larger than an int holds. */
+static unsigned long
+section_priority(
+	const char *name)
+{
+	const char *digits;
+	unsigned long value;
+
+	/* The number is what follows the last dot, and is all decimal digits. */
+	digits = strrchr(name, '.');
+	if (digits == NULL || digits[1] == '\0')
+		return 65536UL;
+	value = 0;
+	for (digits++; *digits != '\0'; digits++) {
+		if (*digits < '0' || *digits > '9')
+			return 65536UL;
+		if (value > (0x7fffffffUL - (unsigned long)(*digits - '0')) / 10UL)
+			return 65536UL;
+		value = value * 10UL + (unsigned long)(*digits - '0');
+	}
+
+	/* Succeeded: the section's priority. */
+	return value;
 }
 
 /* Stable by rank (insertion sort over the vec). */
@@ -1086,7 +1175,8 @@ place_synthetic(
 		section = find_rank(ctx, LK_RANK_DYNAMIC);
 		if (section == NULL)
 			data_start_place(ctx, &section, &value);
-	} else if (strcmp(name, "__ehdr_start") == 0) {
+	} else if (strcmp(name, "__ehdr_start") == 0 || strcmp(name, "__dso_handle") == 0) {
+		/* The C++ run-time names each output by its __dso_handle, which is the address of its ELF header. */
 		value = ctx->base;
 	} else if (strcmp(name, "__preinit_array_start") == 0 || strcmp(name, "__preinit_array_end") == 0) {
 		section = find_rank(ctx, LK_RANK_PREINIT_ARRAY);

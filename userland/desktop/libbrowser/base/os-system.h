@@ -123,6 +123,21 @@ const char *wb_os_platform_name(void);
 const char *wb_os_user_agent_system(void);
 
 /*
+ * Writes the language the user's system names into buffer, as the system
+ * spells it (a POSIX locale name such as "ja_JP.UTF-8", or a Windows locale
+ * name such as "ja-JP"), for the engine to normalize.
+ *
+ * POSIX: the first of LC_ALL, LC_MESSAGES and LANG that is not empty; the
+ * locale "C", "POSIX" or one starting with "C." names no language.
+ * Windows: GetUserDefaultLocaleName.
+ * buffer: receives the NUL-terminated name.
+ * size:   its capacity in bytes, at least 1.
+ * Returns 0, EINVAL (buffer NULL or size 0), ENOENT (the system names no
+ * language) or ERANGE (the name does not fit).
+ */
+int wb_os_language(char *buffer, size_t size);
+
+/*
  * Writes the directory of the bundled read-only data (fonts, pages) into
  * buffer, without a trailing separator.
  *

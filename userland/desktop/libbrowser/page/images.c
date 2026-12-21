@@ -21,11 +21,13 @@
  */
 
 #include "page/page.h"
+#include "bind/internal.h"
 #include "net/net.h"
 #include "base/os-file.h"
 
 #include <ctype.h>
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,9 +49,9 @@
  * the page's origin) and use-credentials (cookies go, and the response must
  * allow them).
  */
-#define IMAGES_MODE_NONE		0
-#define IMAGES_MODE_ANONYMOUS		1
-#define IMAGES_MODE_CREDENTIALS		2
+#define IMAGES_MODE_NONE		PAGE_CORS_NONE
+#define IMAGES_MODE_ANONYMOUS		PAGE_CORS_ANONYMOUS
+#define IMAGES_MODE_CREDENTIALS		PAGE_CORS_CREDENTIALS
 
 /*
  * One image of the page: the location its source resolved to (the key),
@@ -67,13 +69,18 @@ struct page_image_variant {
 struct page_image {
 	char *location;
 	int mode;
+	/* The hash of the location and mode the index finds the image by. */
+	uint32_t location_hash;
 	struct img_bitmap bitmap;
 	int failed;
 	/*
-	 * Where the picture came from against the page: of the page's own origin (or inline, as a data: URL), and whether its
-	 * response let the page's origin read it (Access-Control-Allow-Origin) without and with credentials.
+	 * The URL the picture ended at after redirects (NULL: not known, of another origin to every document), each
+	 * document that shows it deciding by its own origin whether it is its own.  A picture asked for with a CORS mode is
+	 * the requester's (the origin that asked, which the table tells it by), and its response's leave to that origin
+	 * to read it (Access-Control-Allow-Origin) without and with credentials.
 	 */
-	int same_origin;
+	char *final_url;
+	struct bind_origin requester;
 	int cors_anonymous;
 	int cors_credentials;
 	struct page *page;
@@ -83,39 +90,83 @@ struct page_image {
 	size_t markup_length;
 	struct page_image_variant **variants;
 	size_t variant_count;
+	/* An inline svg's: the digests of the markup and of the page's style its bitmap was drawn from, the document's svg_reference_generation then, and the engine that styles it (drawn again at the size it is laid out at). */
+	uint64_t markup_digest;
+	uint64_t style_digest;
+	uint32_t reference_generation;
+	/* The document and its svg_markup_generation the markup digest was last found right at (the digest is not worked out again while they stay). */
+	const struct dom_document *markup_document;
+	uint32_t markup_generation;
+	int inline_svg;
+	struct css_engine *svg_css;
+	/* An inline svg's: the page's layout it was last looked up in (images_epoch), and whether a sweep found a box or an item that points at it. */
+	uint32_t epoch;
+	int marked;
 };
+
+/*
+ * What a sweep of the inline svg pictures found pointing at them: each one's
+ * bitmap and drawings by address (open addressing, a power of two slots at
+ * most half used), and the boxes still to be walked.  failed is set when
+ * memory ran out, and nothing is freed then.
+ */
+struct images_mark_slot {
+	const struct img_bitmap *bitmap;
+	struct page_image *image;
+};
+
+struct page_image_marks {
+	struct images_mark_slot *slots;
+	size_t capacity;
+	struct wb_vector boxes;
+	int failed;
+};
+
+/* How many inline svg pictures more than twice the ones the last sweep kept the table holds before it is swept again. */
+#define IMAGES_SWEEP_SLACK	64U
 
 /* An <img> (a root of the page's heap while it is watched) and the location whose event it waits for. */
 struct page_image_watch {
 	struct dom_element *element;
 	char *location;
 	int mode;
+	struct bind_origin requester;
 };
 
-/* A location and CORS mode a work lent to the style thread met new, for the page's thread to fetch. */
+/* A location and CORS mode a work lent to the style thread met new, for the page's thread to fetch, and the window of the document that asked (NULL: the page's). */
 struct images_deferred {
 	char *location;
 	int mode;
+	int policy;
+	struct bind_window *window;
 };
 
 static int images_walk(struct page *page, const struct dom_node *node, const struct vm_string *src, const struct vm_string *data, int depth);
 static int images_source(struct page *page, const struct dom_element *element, const struct vm_string *src, struct wb_buffer *location, int *found);
 static int images_mode(const struct dom_element *element);
-static struct page_image *images_find(const struct page *page, const char *location, int mode);
+static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester);
+static uint32_t images_index_hash(const char *location, int mode);
+static void images_index_add(struct page *page, struct page_image *image);
+static void images_index_make(struct page *page);
+static struct images_mark_slot *images_mark_slot(const struct page_image_marks *marks, const struct img_bitmap *bitmap);
+static void images_mark(struct page_image_marks *marks, const struct img_bitmap *bitmap);
+static const struct bind_origin *images_element_origin(const struct page *page, const struct dom_element *element);
+static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
 static int images_load(struct page *page, const struct dom_element *element, const struct vm_string *src);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
-static int images_fetch(struct page *page, const char *location, int mode, struct page_image **loaded);
-static void images_origin_record(struct page *page, struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
+static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, struct page_image **loaded);
+static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
+static void images_svg_paint(struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
 static const char *images_header_value(const char *headers, size_t length, const char *name, size_t *value_length);
-static int images_clean(const struct page_image *image);
+static int images_clean(const struct page_image *image, const struct bind_origin *origin);
 static void images_cors_check(struct page *page, struct page_image *image);
 static struct page_image *images_of_element(struct page *page, const struct dom_element *element);
-static int images_defer(struct page *page, const char *location, int mode);
+static int images_defer(struct page *page, const char *location, int mode, int policy, struct bind_window *window);
 static void images_arrived(void *context, struct net_request *request);
 static int images_decode(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
 static void images_free(struct page_image *image);
-static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode);
+static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester);
 static void images_unwatch(struct page *page, struct page_image_watch *watch);
 
 /*
@@ -127,6 +178,11 @@ page_images_init(
 {
 	/* No image yet, no element waiting for one and none for the page's thread to fetch. */
 	wb_vector_init(&page->images, sizeof(struct page_image *));
+	page->images_index = NULL;
+	page->images_index_capacity = 0;
+	page->images_svg_count = 0;
+	page->images_svg_kept = 0;
+	page->images_epoch = 0;
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 }
@@ -156,7 +212,7 @@ page_images_fetch_deferred(
 		wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 		for (index = 0; index < taken.count; index++) {
 			deferred = wb_vector_at(&taken, index);
-			error = images_fetch(page, deferred->location, deferred->mode, &image);
+			error = images_fetch(page, deferred->location, deferred->mode, &page->origin, deferred->policy, deferred->window, &image);
 			/* One decided at once (an object URL's Blob, or a request that could not start) gets no loader's callback. */
 			if (error == 0 && image->request == NULL)
 				settled = 1;
@@ -199,6 +255,42 @@ page_load_images(
 		return error;
 
 	/* Succeeded: every image the document names is in the table. */
+	return 0;
+}
+
+/*
+ * Starts the images of a frame's document (and of the frames below it) as
+ * its parsing ends, so that its load waits for them.
+ */
+int
+page_images_frame_start(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct vm_string *src;
+	struct vm_string *data;
+
+	src = vm_atom_from_ascii(page->heap, "src");
+	data = vm_atom_from_ascii(page->heap, "data");
+	if (src == NULL || data == NULL)
+		return ENOMEM;
+	return images_walk(page, &document->node, src, data, 0);
+}
+
+/* Tells whether an <img> of a frame's document still waits for its load or error event. */
+int
+page_images_frame_pending(
+	const struct page *page,
+	const struct dom_document *document)
+{
+	struct page_image_watch *watch;
+	size_t index;
+
+	for (index = 0; index < page->image_watches.count; index++) {
+		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
+		if (watch->element->node.document == document)
+			return 1;
+	}
 	return 0;
 }
 
@@ -250,7 +342,7 @@ page_image_of(
 	}
 
 	/* The image of that location, when it was decoded (not while it is fetched). */
-	image = images_find(page, wb_buffer_string(&location), images_mode(element));
+	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
 	wb_buffer_release(&location);
 	if (image == NULL || image->failed || image->request != NULL)
 		return NULL;
@@ -302,7 +394,7 @@ page_image_by_url(
 	}
 
 	/* The image of that location, loaded now when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &image);
+	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, &image);
 	wb_buffer_release(&location);
 	if (error != 0 || image->failed || image->request != NULL)
 		return NULL;
@@ -343,8 +435,11 @@ page_images_release(
 		images_free(image);
 	}
 
-	/* The table itself. */
+	/* The table itself, and its index. */
 	wb_vector_release(&page->images);
+	free(page->images_index);
+	page->images_index = NULL;
+	page->images_index_capacity = 0;
 }
 
 /* Loads the images of a node's element descendants (and its own, when it is an <img> or <object>). */
@@ -358,6 +453,7 @@ images_walk(
 {
 	const struct dom_element *element;
 	const struct dom_node *child;
+	const struct bind_window *window;
 	int error;
 
 	/* Stops at the depth the parser stops at. */
@@ -386,6 +482,16 @@ images_walk(
 			if (error != 0)
 				return error;
 		}
+
+		/* The document of an iframe of this agent shows its images too (one of another agent loads its own). */
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
+			window = ((const struct vm_realm *)element->child_context)->host;
+			if (window != NULL && !window->detached && window->document != NULL) {
+				error = images_walk(page, &window->document->node, src, data, depth + 1);
+				if (error != 0)
+					return error;
+			}
+		}
 	}
 
 	/* The children, in document order. */
@@ -399,10 +505,38 @@ images_walk(
 	return 0;
 }
 
+/* Tells the origin of an element's document: its window's, or the page's for a document without one. */
+static const struct bind_origin *
+images_element_origin(
+	const struct page *page,
+	const struct dom_element *element)
+{
+	const struct bind_window *window;
+
+	window = element->node.document->view;
+	if (window == NULL || element->node.document == page->document)
+		return &page->origin;
+	return bind_window_origin(window);
+}
+
+/* Tells the window an element's document makes its requests from: a frame's, or NULL for the page's own document (or one without a live window). */
+static struct bind_window *
+images_element_window(
+	const struct page *page,
+	const struct dom_element *element)
+{
+	struct bind_window *window;
+
+	window = element->node.document->view;
+	if (window == NULL || window->detached || element->node.document == page->document)
+		return NULL;
+	return window;
+}
+
 /*
- * Writes an element's source resolved against the page's location;
- * *found is 0 for an element with no source (or a page with no location
- * to resolve it against).
+ * Writes an element's source resolved against its document's base URL (the
+ * page's, or a frame document's own); *found is 0 for an element with no
+ * source (or a document with no location to resolve it against).
  */
 static int
 images_source(
@@ -413,7 +547,10 @@ images_source(
 	int *found)
 {
 	const struct dom_attribute *attribute;
+	struct dom_document *document;
 	struct wb_buffer href;
+	struct wb_buffer base;
+	struct net_url url;
 	int error;
 
 	/* The src attribute, when there is one and the page has a location. */
@@ -436,8 +573,23 @@ images_source(
 		return 0;
 	}
 
-	/* The location it names; a source that is not a URL has none. */
-	error = page_resolve_href(page, wb_buffer_string(&href), location);
+	/* The location it names, against its document's base; a source that is not a URL has none. */
+	document = element->node.document;
+	if (document == page->document) {
+		error = page_resolve_href(page, wb_buffer_string(&href), location);
+	} else {
+		wb_buffer_init(&base);
+		error = bind_reflection_base(document, &url);
+		if (error == 0) {
+			error = net_url_serialize(&url, 0, &base);
+			net_url_release(&url);
+		} else if (error != ENOMEM) {
+			error = EINVAL;
+		}
+		if (error == 0)
+			error = page_resolve_location(wb_buffer_string(&base), wb_buffer_string(&href), location);
+		wb_buffer_release(&base);
+	}
 	wb_buffer_release(&href);
 	if (error == EINVAL)
 		return 0;
@@ -458,13 +610,26 @@ static int
 images_mode(
 	const struct dom_element *element)
 {
+	/* An <object> has no crossorigin attribute. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+		return IMAGES_MODE_NONE;
+	return page_cors_mode(element);
+}
+
+/*
+ * Tells the CORS mode an element's crossorigin attribute asks for: none
+ * without the attribute, use-credentials for that value in any case, and
+ * anonymous for any other value.
+ */
+int
+page_cors_mode(
+	const struct dom_element *element)
+{
 	static const char credentials[] = "use-credentials";
 	const struct vm_string *value;
 	size_t index;
 
-	/* An <object> has no crossorigin attribute; neither has an <img> without one. */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
-		return IMAGES_MODE_NONE;
+	/* No attribute: no CORS. */
 	value = dom_attribute_ascii(element, "crossorigin");
 	if (value == NULL)
 		return IMAGES_MODE_NONE;
@@ -487,27 +652,124 @@ images_mode(
 	return IMAGES_MODE_CREDENTIALS;
 }
 
-/* Finds an image of the table by its location and CORS mode. */
+/*
+ * Finds an image of the table by its location and CORS mode, and for a CORS
+ * mode by the origin that asks for it (its response answers that origin).
+ */
 static struct page_image *
 images_find(
 	const struct page *page,
 	const char *location,
-	int mode)
+	int mode,
+	const struct bind_origin *requester)
 {
 	struct page_image *image;
 	size_t index;
+	size_t mask;
+	uint32_t hash;
 	int differs;
+
+	/* By the index, when there is one: the first of the location's entries in the table is the first its slots meet. */
+	if (page->images_index != NULL) {
+		hash = images_index_hash(location, mode);
+		mask = page->images_index_capacity - 1U;
+		for (index = hash & mask; page->images_index[index] != NULL; index = (index + 1U) & mask) {
+			image = page->images_index[index];
+			if (image->location_hash != hash || image->mode != mode || strcmp(image->location, location) != 0)
+				continue;
+			if (mode != IMAGES_MODE_NONE && (requester == NULL || strcmp(image->requester.text, requester->text) != 0))
+				continue;
+			return image;
+		}
+		return NULL;
+	}
 
 	/* Each image of the table. */
 	for (index = 0; index < page->images.count; index++) {
 		image = *(struct page_image **)wb_vector_at(&page->images, index);
 		differs = strcmp(image->location, location);
-		if (differs == 0 && image->mode == mode)
-			return image;
+		if (differs != 0 || image->mode != mode)
+			continue;
+		if (mode != IMAGES_MODE_NONE && (requester == NULL || strcmp(image->requester.text, requester->text) != 0))
+			continue;
+		return image;
 	}
 
 	/* The location is not in the table. */
 	return NULL;
+}
+
+/* Hashes a location (a long one by its length and its ends) and a CORS mode for the index. */
+static uint32_t
+images_index_hash(
+	const char *location,
+	int mode)
+{
+	size_t length;
+	uint32_t hash;
+
+	length = strlen(location);
+	if (length <= 256U)
+		hash = wb_hash_bytes(location, length);
+	else
+		hash = wb_hash_bytes(location, 128U) ^ (wb_hash_bytes(location + length - 128U, 128U) * 31U) ^ (uint32_t)length;
+	return hash ^ ((uint32_t)mode * 0x9e3779b9U);
+}
+
+/*
+ * Puts an image just pushed into the table into the index, which is made
+ * again twice as large (from every image of the table) when it would be
+ * more than half full.  Without memory there is no index, and the table is
+ * searched in turn until the next image tries again.
+ */
+static void
+images_index_add(
+	struct page *page,
+	struct page_image *image)
+{
+	size_t mask;
+	size_t at;
+
+	/* Made again, large enough, when it would be more than half full: every image of the table goes in, this one too. */
+	image->location_hash = images_index_hash(image->location, image->mode);
+	if (page->images_index == NULL || page->images.count * 2U > page->images_index_capacity) {
+		images_index_make(page);
+		return;
+	}
+
+	/* In the first free slot from its hash's. */
+	mask = page->images_index_capacity - 1U;
+	for (at = image->location_hash & mask; page->images_index[at] != NULL; at = (at + 1U) & mask)
+		continue;
+	page->images_index[at] = image;
+}
+
+/* Makes the index again from every image of the table, in the order of the table (none without memory). */
+static void
+images_index_make(
+	struct page *page)
+{
+	struct page_image *entry;
+	size_t capacity;
+	size_t index;
+	size_t at;
+
+	capacity = 64U;
+	while (capacity < page->images.count * 2U)
+		capacity *= 2U;
+	free(page->images_index);
+	page->images_index = calloc(capacity, sizeof(*page->images_index));
+	page->images_index_capacity = page->images_index != NULL ? capacity : 0;
+	if (page->images_index == NULL)
+		return;
+
+	/* Each in the first free slot from its hash's. */
+	for (index = 0; index < page->images.count; index++) {
+		entry = *(struct page_image **)wb_vector_at(&page->images, index);
+		for (at = entry->location_hash & (capacity - 1U); page->images_index[at] != NULL; at = (at + 1U) & (capacity - 1U))
+			continue;
+		page->images_index[at] = entry;
+	}
 }
 
 /*
@@ -534,7 +796,8 @@ images_load(
 	}
 
 	/* The location's image, fetched when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), &known);
+	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
+	    images_element_window(page, element), &known);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -545,32 +808,36 @@ images_load(
 
 /*
  * Finds a location's image in the table, or fetches and decodes it into
- * a new entry (a failure to fetch or decode is remembered in the entry).
+ * a new entry (a failure to fetch or decode is remembered in the entry);
+ * policy is the referrer policy its element names (a NET_REFERRER_*; 0:
+ * the document's), and window that of the document that asks (NULL: the
+ * page's), its referrer, which only the first fetch of a location uses.
  */
 static int
 images_fetch(
 	struct page *page,
 	const char *location,
 	int mode,
+	const struct bind_origin *requester,
+	int policy,
+	struct bind_window *window,
 	struct page_image **loaded)
 {
 	struct page_image *image;
 	struct page_image *known;
 	struct wb_buffer bytes;
 	struct wb_buffer final;
-	struct wb_buffer origin;
 	struct net_response response;
 	struct net_send send;
 	const struct net_send *with;
-	char header[320];
-	int web;
+	char header[BIND_ORIGIN_TEXT_MAX + 16];
 	int borrower;
 	int remote;
 	int blob;
 	int error;
 
 	/* A location loaded before, well or not, is not fetched again. */
-	known = images_find(page, location, mode);
+	known = images_find(page, location, mode, requester);
 	if (known != NULL) {
 		*loaded = known;
 		return 0;
@@ -581,7 +848,7 @@ images_fetch(
 	borrower = vm_thread_is_borrower();
 	blob = strncmp(location, "blob:", 5U) == 0;
 	if ((page->loader != NULL && remote && borrower) || (blob && borrower)) {
-		error = images_defer(page, location, mode);
+		error = images_defer(page, location, mode, policy, window);
 		if (error != 0)
 			return error;
 		return EAGAIN;
@@ -602,26 +869,21 @@ images_fetch(
 	/* An http or https image with a loader is fetched without blocking; it waits in the table meanwhile. */
 	image->page = page;
 	image->mode = mode;
+	image->requester = *requester;
 	/*
 	 * An image asked for with a crossorigin attribute tells its server which origin asks, so that it may say whether the image may be read;
-	 * an anonymous one sends cookies only while the request stays in the page's origin.
+	 * an anonymous one sends cookies only while the request stays in the requester's origin.
 	 */
 	with = NULL;
 	memset(&send, 0, sizeof(send));
 	if (mode == IMAGES_MODE_ANONYMOUS && remote)
-		send.credentials = page_url_own_origin(page, location) ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
+		send.credentials = bind_origin_owns_url(requester, location) ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
 	header[0] = '\0';
 	if (mode != IMAGES_MODE_NONE && remote && page->base != NULL) {
-		wb_buffer_init(&origin);
-		web = 0;
-		if (page->opaque) {
-			snprintf(header, sizeof(header), "Origin: null\r\n");
-			send.headers = header;
-		} else if (images_origin_text(page->base, &web, &origin) == 0 && web) {
-			snprintf(header, sizeof(header), "Origin: %s\r\n", wb_buffer_string(&origin));
+		if (requester->kind == BIND_ORIGIN_TUPLE || (requester == &page->origin ? page_origin_sandboxed(page) : requester->kind == BIND_ORIGIN_OPAQUE)) {
+			snprintf(header, sizeof(header), "Origin: %s\r\n", requester->text);
 			send.headers = header;
 		}
-		wb_buffer_release(&origin);
 	}
 	if (send.headers != NULL || send.credentials != NET_CREDENTIALS_INCLUDE)
 		with = &send;
@@ -634,12 +896,18 @@ images_fetch(
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
 		if (error == 0)
-			images_origin_record(page, image, image->location, NULL, 0);
+			images_origin_record(image, image->location, NULL, 0);
 		wb_buffer_release(&bytes);
 		if (error != 0)
 			image->failed = 1;
 	} else if (page->loader != NULL && remote) {
-		error = net_loader_client_send(page_client(page), image->location, NET_FETCH_IMAGE, with, images_arrived, image, &image->request);
+		wb_buffer_init(&bytes);
+		error = page_referrer_send(page, window, &bytes, &send);
+		if (policy != 0)
+			send.referrer_policy = policy;
+		if (error == 0)
+			error = net_loader_client_send(page_client(page), image->location, NET_FETCH_IMAGE, &send, images_arrived, image, &image->request);
+		wb_buffer_release(&bytes);
 		if (error != 0)
 			image->failed = 1;
 	} else if (remote) {
@@ -653,7 +921,7 @@ images_fetch(
 		if (error == 0)
 			error = images_decode(page, image, response.body.data, response.body.length);
 		if (error == 0)
-			images_origin_record(page, image, response.url.length != 0 ? wb_buffer_string(&response.url) : image->location, (const char *)response.headers.data, response.headers.length);
+			images_origin_record(image, response.url.length != 0 ? wb_buffer_string(&response.url) : image->location, (const char *)response.headers.data, response.headers.length);
 		net_response_release(&response);
 		if (error != 0)
 			image->failed = 1;
@@ -667,7 +935,7 @@ images_fetch(
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
 		if (error == 0)
-			images_origin_record(page, image, final.length != 0 ? wb_buffer_string(&final) : image->location, NULL, 0);
+			images_origin_record(image, final.length != 0 ? wb_buffer_string(&final) : image->location, NULL, 0);
 		wb_buffer_release(&bytes);
 		wb_buffer_release(&final);
 		if (error != 0)
@@ -681,6 +949,7 @@ images_fetch(
 		images_free(image);
 		return error;
 	}
+	images_index_add(page, image);
 
 	/* Succeeded: the image is in the table. */
 	*loaded = image;
@@ -692,7 +961,9 @@ static int
 images_defer(
 	struct page *page,
 	const char *location,
-	int mode)
+	int mode,
+	int policy,
+	struct bind_window *window)
 {
 	struct images_deferred *kept;
 	struct images_deferred entry;
@@ -715,6 +986,8 @@ images_defer(
 		return ENOMEM;
 	entry.location = copy;
 	entry.mode = mode;
+	entry.policy = policy;
+	entry.window = window;
 	error = wb_vector_push(&page->images_deferred, &entry);
 	if (error != 0) {
 		free(copy);
@@ -763,6 +1036,7 @@ images_free(
 	}
 	free(image->variants);
 	free(image->markup);
+	free(image->final_url);
 	free(image->location);
 	img_bitmap_release(&image->bitmap);
 	free(image);
@@ -781,6 +1055,7 @@ images_free(
 const struct img_bitmap *
 page_image_variant(
 	void *context,
+	const struct layout_box *box,
 	const struct img_bitmap *base,
 	int width,
 	int height)
@@ -790,6 +1065,8 @@ page_image_variant(
 	struct page_image_variant **grown;
 	struct page_image_variant *made;
 	struct img_bitmap drawn;
+	struct page_svg_paint paint;
+	const struct dom_element *element;
 	size_t index;
 	int error;
 
@@ -808,8 +1085,18 @@ page_image_variant(
 			break;
 		image = NULL;
 	}
-	if (image == NULL || image->markup == NULL)
+	if (image == NULL || (image->markup == NULL && !image->inline_svg))
 		return base;
+
+	/* An inline svg is the picture of its own box only, drawn in a viewport of the box's size. */
+	element = NULL;
+	if (image->inline_svg) {
+		if (box == NULL || box->image != base || box->node == NULL || box->node->type != DOM_ELEMENT)
+			return base;
+		element = (const struct dom_element *)box->node;
+		if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
+			return base;
+	}
 
 	/* One drawn before. */
 	for (index = 0; index < image->variant_count; index++) {
@@ -821,7 +1108,11 @@ page_image_variant(
 
 	/* A new drawing; the bitmap keeps its natural size's description. */
 	memset(&drawn, 0, sizeof(drawn));
-	error = page_svg_decode(page, image->markup, image->markup_length, &drawn, width, height);
+	if (element != NULL) {
+		images_svg_paint(&page->text, image->svg_css, box->style, &paint);
+		error = page_svg_render(element, &drawn, width, height, &paint);
+	} else
+		error = page_svg_decode(page, image->markup, image->markup_length, &drawn, width, height);
 	if (error != 0)
 		return base;
 	made = malloc(sizeof(*made));
@@ -867,7 +1158,7 @@ images_arrived(
 	if (error == 0)
 		error = images_decode(image->page, image, response->body.data, response->body.length);
 	if (error == 0)
-		images_origin_record(image->page, image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, (const char *)response->headers.data, response->headers.length);
+		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, (const char *)response->headers.data, response->headers.length);
 	if (error != 0)
 		image->failed = 1;
 	else
@@ -878,12 +1169,107 @@ images_arrived(
 	dom_note_change(&image->page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 }
 
+/* Finds the paint the page's style gives an inline svg: black fill, no stroke when it has no style. */
+static void
+images_svg_paint(
+	struct text_system *text,
+	struct css_engine *css,
+	const struct css_style *style,
+	struct page_svg_paint *paint)
+{
+	memset(paint, 0, sizeof(*paint));
+	paint->color = 0xff000000U;
+	paint->fill = 0xff000000U;
+	paint->fill_kind = CSS_PAINT_COLOR;
+	paint->stroke_kind = CSS_PAINT_NONE;
+	paint->text = text;
+	if (style != NULL) {
+		/* The size in CSS pixels: the svg's user units, which its drawing scales by the zoom. */
+		paint->font_size = style->font_size / (style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f);
+		paint->font_weight = style->font_weight;
+		paint->monospace = style->generic_family == CSS_FAMILY_MONOSPACE;
+		paint->color = style->color;
+		paint->fill = style->fill_color;
+		paint->stroke = style->stroke_color;
+		paint->fill_kind = style->fill_kind;
+		paint->stroke_kind = style->stroke_kind;
+		paint->css = css;
+		paint->style = style;
+	}
+}
+
+/*
+ * Finds what a point of a layout hits inside an inline svg, when the node
+ * hit there is one drawn as a picture: the SVG element drawn topmost at the
+ * point (the picture is drawn at the svg's content box size), or the svg
+ * itself where no shape is.  Any other node is returned as it is.
+ */
+struct dom_node *
+page_hit_svg(
+	const struct layout_tree *tree,
+	struct dom_node *node,
+	layout_unit x,
+	layout_unit y)
+{
+	const struct layout_box *box;
+	const struct dom_element *element;
+	const struct dom_element *hit;
+	struct page_svg_paint paint;
+	struct page *page;
+	struct page_image *image;
+	struct css_engine *css;
+	size_t index;
+	layout_unit left;
+	layout_unit top;
+	float picture_x;
+	float picture_y;
+
+	/* Only an svg element drawn as a replaced box's picture. */
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return node;
+	element = (const struct dom_element *)node;
+	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
+		return node;
+	box = layout_box_of(tree, node);
+	if (box == NULL || !box->replaced || box->image == NULL || box->width <= 0 || box->height <= 0)
+		return node;
+	if (!page_box_content_origin(tree, box, node, &left, &top))
+		return node;
+
+	/* The point where the box is laid out, the scales it is painted in undone; none is under a box scaled to nothing. */
+	if (!layout_point_into(box, &x, &y))
+		return node;
+
+	/* The point in the picture's pixels; outside the content box (on the padding or border) it is the svg's. */
+	if (x < left || y < top || x >= left + box->width || y >= top + box->height)
+		return node;
+	picture_x = layout_to_px(x - left);
+	picture_y = layout_to_px(y - top);
+
+	/* The element drawn there, with the paint and the engine the picture was drawn with, in a viewport of the box's size. */
+	page = tree->image_context;
+	css = NULL;
+	for (index = 0; page != NULL && index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (&image->bitmap == box->image && image->inline_svg) {
+			css = image->svg_css;
+			break;
+		}
+	}
+	images_svg_paint(tree->text, css, box->style, &paint);
+	hit = page_svg_hit(element, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), picture_x, picture_y);
+	if (hit == NULL)
+		return node;
+	return (struct dom_node *)&hit->node;
+}
+
 /*
  * Finds the bitmap of an inline <svg> element, drawing it the first time (the
  * table keeps it under the element's address and the paint its style gives
- * it, and for HTML inside a <foreignObject> the style the page gives that, so
- * a change of color or of that style is drawn again as another entry; a later
- * change of the svg's markup is not drawn again).  NULL for one that could not be drawn.
+ * it, so a change of color or of the paint is drawn again as another entry; a
+ * change of the svg's markup, or of the style the page gives the elements
+ * inside it (and the HTML inside a <foreignObject>), is drawn again into the
+ * same entry, whose bitmap the layout points at).  NULL for one that could not be drawn.
  */
 static const struct img_bitmap *
 images_svg(
@@ -893,35 +1279,71 @@ images_svg(
 	const struct css_style *style)
 {
 	struct page_image *image;
+	const struct dom_document *document;
 	struct page_svg_paint paint;
+	struct img_bitmap drawn;
 	char location[160];
 	uint64_t digest;
+	uint64_t digest_markup;
+	size_t index;
+	uint32_t generation;
 	int error;
 
-	/* The paint the page's style gives the svg: black fill, no stroke when it has none. */
-	memset(&paint, 0, sizeof(paint));
-	paint.color = 0xff000000U;
-	paint.fill = 0xff000000U;
-	paint.fill_kind = CSS_PAINT_COLOR;
-	paint.stroke_kind = CSS_PAINT_NONE;
-	if (style != NULL) {
-		paint.color = style->color;
-		paint.fill = style->fill_color;
-		paint.stroke = style->stroke_color;
-		paint.fill_kind = style->fill_kind;
-		paint.stroke_kind = style->stroke_kind;
-		paint.css = css;
-		paint.style = style;
-	}
+	/* The paint the page's style gives the svg. */
+	images_svg_paint(&page->text, css, style, &paint);
 
-	/* Drawn before: the key has the paint and, for HTML inside a <foreignObject>, what the page's style gives it (0 when there is none). */
+	/* Drawn before: the key has the paint; what the page's style gives the elements inside (0 when nothing) is compared as the markup is. */
 	digest = page_svg_style_digest(element, &paint);
-	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%016llx", (const void *)element, (unsigned)paint.color,
-	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (unsigned long long)digest);
-	image = images_find(page, location, IMAGES_MODE_NONE);
+	/* The key starts with a space, which no resolved URL does, so a URL lookup never finds an inline svg. */
+	snprintf(location, sizeof(location), " svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%g", (const void *)element, (unsigned)paint.color,
+	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (double)paint.font_size, paint.font_weight,
+	    paint.monospace, style != NULL ? (double)style->zoom_eff : 1.0);
+	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
+	document = element->node.document;
+	if (image != NULL && image->markup_document == document && image->markup_generation == document->svg_markup_generation)
+		digest_markup = image->markup_digest;
+	else
+		digest_markup = page_svg_markup_digest(element);
+	generation = document->svg_reference_generation;
 	if (image != NULL) {
+		image->svg_css = css;
+		image->epoch = page->images_epoch;
+	}
+	if (image != NULL && image->markup_digest == digest_markup) {
+		image->markup_document = document;
+		image->markup_generation = document->svg_markup_generation;
+	}
+	if (image != NULL && image->markup_digest == digest_markup && image->reference_generation != generation && !page_svg_has_references(element))
+		image->reference_generation = generation;
+	if (image != NULL && image->markup_digest == digest_markup && image->style_digest == digest && image->reference_generation == generation) {
 		if (image->failed)
 			return NULL;
+		return &image->bitmap;
+	}
+
+	/* Its markup or style changed since: drawn again in place (a frame that holds the old pixels keeps them). */
+	if (image != NULL) {
+		image->markup_digest = digest_markup;
+		image->markup_document = document;
+		image->markup_generation = document->svg_markup_generation;
+		image->style_digest = digest;
+		image->reference_generation = generation;
+		error = page_svg_render(element, &drawn, 0, 0, &paint);
+		if (error != 0) {
+			image->failed = 1;
+			return NULL;
+		}
+		img_bitmap_release(&image->bitmap);
+		image->bitmap = drawn;
+		image->failed = 0;
+
+		/* The drawings at the sizes it was laid out at, each again in its place. */
+		for (index = 0; index < image->variant_count; index++) {
+			if (page_svg_render(element, &drawn, image->variants[index]->width, image->variants[index]->height, &paint) != 0)
+				continue;
+			img_bitmap_release(&image->variants[index]->bitmap);
+			image->variants[index]->bitmap = drawn;
+		}
 		return &image->bitmap;
 	}
 
@@ -935,6 +1357,14 @@ images_svg(
 		return NULL;
 	}
 	image->page = page;
+	image->markup_digest = digest_markup;
+	image->markup_document = document;
+	image->markup_generation = document->svg_markup_generation;
+	image->style_digest = digest;
+	image->reference_generation = generation;
+	image->inline_svg = 1;
+	image->svg_css = css;
+	image->epoch = page->images_epoch;
 	error = page_svg_render(element, &image->bitmap, 0, 0, &paint);
 	if (error != 0)
 		image->failed = 1;
@@ -945,9 +1375,181 @@ images_svg(
 		images_free(image);
 		return NULL;
 	}
+	images_index_add(page, image);
+	page->images_svg_count++;
 	if (image->failed)
 		return NULL;
 	return &image->bitmap;
+}
+
+/* Finds a bitmap's slot among the marks: its own, or the empty one where it would be. */
+static struct images_mark_slot *
+images_mark_slot(
+	const struct page_image_marks *marks,
+	const struct img_bitmap *bitmap)
+{
+	size_t mask;
+	size_t at;
+
+	mask = marks->capacity - 1U;
+	at = (size_t)(((uint64_t)(uintptr_t)bitmap * 0x9e3779b97f4a7c15ULL) >> 20) & mask;
+	while (marks->slots[at].bitmap != NULL && marks->slots[at].bitmap != bitmap)
+		at = (at + 1U) & mask;
+	return &marks->slots[at];
+}
+
+/* Marks the inline svg picture a bitmap is of (or one of its drawings); any other bitmap is no picture of a sweep's. */
+static void
+images_mark(
+	struct page_image_marks *marks,
+	const struct img_bitmap *bitmap)
+{
+	struct images_mark_slot *slot;
+
+	if (bitmap == NULL)
+		return;
+	slot = images_mark_slot(marks, bitmap);
+	if (slot->image != NULL)
+		slot->image->marked = 1;
+}
+
+/* Marks the pictures the boxes of a tree show, every box from its root down. */
+void
+page_image_marks_tree(
+	struct page_image_marks *marks,
+	const struct layout_tree *tree)
+{
+	const struct layout_box *box;
+	const struct layout_box *child;
+
+	if (marks->failed || tree->root == NULL)
+		return;
+	wb_vector_clear(&marks->boxes);
+	box = tree->root;
+	if (wb_vector_push(&marks->boxes, &box) != 0) {
+		marks->failed = 1;
+		return;
+	}
+	while (marks->boxes.count != 0) {
+		box = *(const struct layout_box **)wb_vector_at(&marks->boxes, marks->boxes.count - 1U);
+		wb_vector_pop(&marks->boxes);
+		images_mark(marks, box->image);
+		for (child = box->first_child; child != NULL; child = child->next) {
+			if (wb_vector_push(&marks->boxes, &child) != 0) {
+				marks->failed = 1;
+				return;
+			}
+		}
+	}
+}
+
+/* Marks the pictures the items of a display list draw. */
+void
+page_image_marks_list(
+	struct page_image_marks *marks,
+	const struct paint_list *list)
+{
+	const struct paint_item *item;
+	size_t index;
+
+	for (index = 0; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		images_mark(marks, item->image);
+	}
+}
+
+/*
+ * Frees the inline svg pictures nothing points at any more (their elements
+ * left the document, or their paint changed), once there are twice as many
+ * as the last sweep kept and more.  A picture stays while a box of a tree
+ * the page keeps (its layout, the one before while a layout runs, and the
+ * trees of the documents its iframes were painted in) shows it or one of
+ * its drawings, while an item of the display list not taken yet or of an
+ * iframe's painted document draws it, and when it was looked up in the
+ * layout under way.  A scene holds its own records and pixels, so one being
+ * drawn needs none of them.  Not while a work is lent, a list is built or a
+ * layout is verified: their boxes and items are not all the page's yet.
+ */
+void
+page_images_sweep(
+	struct page *page)
+{
+	struct page_image_marks marks;
+	struct images_mark_slot *slot;
+	struct page_image *image;
+	size_t count;
+	size_t index;
+	size_t variant;
+	size_t kept;
+	size_t svg;
+
+	if (page->lending != 0 || page->painting != 0 || page->gate_verifying || page->animations_syncing)
+		return;
+	if (page->images_svg_count <= page->images_svg_kept * 2U + IMAGES_SWEEP_SLACK)
+		return;
+
+	/* Each inline svg picture's bitmap and drawings, by address. */
+	count = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->inline_svg)
+			count += 1U + image->variant_count;
+	}
+	marks.capacity = 16U;
+	while (marks.capacity < count * 2U)
+		marks.capacity *= 2U;
+	marks.slots = calloc(marks.capacity, sizeof(*marks.slots));
+	if (marks.slots == NULL)
+		return;
+	wb_vector_init(&marks.boxes, sizeof(const struct layout_box *));
+	marks.failed = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (!image->inline_svg)
+			continue;
+		image->marked = 0;
+		slot = images_mark_slot(&marks, &image->bitmap);
+		slot->bitmap = &image->bitmap;
+		slot->image = image;
+		for (variant = 0; variant < image->variant_count; variant++) {
+			slot = images_mark_slot(&marks, &image->variants[variant]->bitmap);
+			slot->bitmap = &image->variants[variant]->bitmap;
+			slot->image = image;
+		}
+	}
+
+	/* What points at them. */
+	if (page->laid_out)
+		page_image_marks_tree(&marks, &page->layout);
+	if (page->previous_laid_out)
+		page_image_marks_tree(&marks, &page->previous_layout);
+	/* A layout that was not gated has released the paint already; this guards other callers. */
+	if (page->painted && !page->paint_taken)
+		page_image_marks_list(&marks, &page->paint);
+	page_frames_mark_images(page, &marks);
+	wb_vector_release(&marks.boxes);
+	free(marks.slots);
+	if (marks.failed)
+		return;
+
+	/* The ones nothing points at go; the others keep their order (the index finds a location's first entry first). */
+	kept = 0;
+	svg = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->inline_svg && !image->marked && image->epoch != page->images_epoch) {
+			images_free(image);
+			continue;
+		}
+		if (image->inline_svg)
+			svg++;
+		*(struct page_image **)wb_vector_at(&page->images, kept) = image;
+		kept++;
+	}
+	page->images.count = kept;
+	page->images_svg_count = svg;
+	page->images_svg_kept = svg;
+	images_index_make(page);
 }
 
 /*
@@ -1001,11 +1603,11 @@ page_image_host(
 	int found;
 	int error;
 
-	/* Nothing is known of an element of another document. */
+	/* Nothing is known of an element of a document the page does not show (its own, or that of one of its frames). */
 	page = context;
 	if (state != NULL)
 		memset(state, 0, sizeof(*state));
-	if (element->node.document != page->document)
+	if (!page_document_shown(page, element->node.document))
 		return 0;
 
 	/* The source's location; an image without one has nothing to load. */
@@ -1018,7 +1620,7 @@ page_image_host(
 		/* An image with a src attribute that names nothing fails at once, and its error event fires. */
 		if (dom_element_find_attribute(element, DOM_NS_NONE, src) != NULL && page->base != NULL) {
 			if (restart || !element->image_watched)
-				error = images_watch(page, element, IMAGES_NO_LOCATION, IMAGES_MODE_NONE);
+				error = images_watch(page, element, IMAGES_NO_LOCATION, IMAGES_MODE_NONE, images_element_origin(page, element));
 			if (error == 0 && state != NULL)
 				state->state = BIND_IMAGE_BROKEN;
 		}
@@ -1031,9 +1633,10 @@ page_image_host(
 	}
 
 	/* Its image, fetched when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), &image);
+	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
+	    images_element_window(page, element), &image);
 	if (error == 0 && (restart || !element->image_watched))
-		error = images_watch(page, element, wb_buffer_string(&location), images_mode(element));
+		error = images_watch(page, element, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -1054,6 +1657,53 @@ page_image_host(
 }
 
 /*
+ * Starts the load of each <img> in a subtree a script put into a document
+ * the page shows, in shadow-including tree order, so that its load or error
+ * event follows even when the image is taken out again before a layout.
+ */
+int
+page_images_inserted(
+	struct page *page,
+	struct dom_node *node)
+{
+	struct dom_node *walk;
+	int error;
+
+	/* Each image not watched before; the walk runs no script, so the subtree stays as it is. */
+	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || ((struct dom_element *)walk)->image_watched)
+			continue;
+		error = page_image_host(page, (struct dom_element *)walk, 0, NULL);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the subtree's images are loaded or on their way. */
+	return 0;
+}
+
+/*
+ * Starts the load of an <img> the parser inserted into a document the page
+ * shows (the parser's image hook; its context is the page), so that its load
+ * or error event follows even when a script takes it out before a layout.
+ */
+int
+page_image_parsed(
+	void *context,
+	struct dom_element *element)
+{
+	int error;
+
+	/* Only running out of memory stops the parse; an image that cannot load fails on its own. */
+	if (element->image_watched)
+		return 0;
+	error = page_image_host(context, element, 0, NULL);
+	if (error == ENOMEM)
+		return error;
+	return 0;
+}
+
+/*
  * Fires the load or error event of each watched <img> whose image is
  * decoded or failed by now, in the order they were watched.
  */
@@ -1064,17 +1714,20 @@ page_images_checkpoint(
 	struct page_image_watch *watch;
 	struct page_image *image;
 	struct dom_element *element;
+	struct bind_window *window;
 	struct vm_cell *root;
 	const char *type;
 	size_t index;
 	int canceled;
+	int framed;
 	int error;
 
 	/* Each watched element whose image is done, taken off the list before its listeners run. */
 	index = 0;
+	framed = 0;
 	while (index < page->image_watches.count) {
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
-		image = images_find(page, watch->location, watch->mode);
+		image = images_find(page, watch->location, watch->mode, &watch->requester);
 		if (image != NULL && image->request != NULL) {
 			index++;
 			continue;
@@ -1091,10 +1744,20 @@ page_images_checkpoint(
 			return error;
 		images_unwatch(page, watch);
 		error = 0;
-		if (page->window != NULL)
-			error = bind_fire_event(page->window, &element->node, type, 0U, &canceled);
+		window = element->node.document->view;
+		if (element->node.document != page->document)
+			framed = 1;
+		if (window != NULL && !window->detached)
+			error = bind_fire_event(window, &element->node, type, 0U, &canceled);
 		vm_heap_remove_root(page->heap, &root);
 		if (error == ENOMEM)
+			return error;
+	}
+
+	/* A frame's document that waited for its images completes now (its load, then its element's). */
+	if (framed) {
+		error = page_frames_checkpoint(page);
+		if (error != 0)
 			return error;
 	}
 
@@ -1136,7 +1799,7 @@ page_images_waiting(
 	/* Any watched element whose image is fetched. */
 	for (index = 0; index < page->image_watches.count; index++) {
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
-		image = images_find(page, watch->location, watch->mode);
+		image = images_find(page, watch->location, watch->mode, &watch->requester);
 		if (image != NULL && image->request != NULL)
 			return 1;
 	}
@@ -1155,7 +1818,7 @@ page_images_ready(
 	/* Any watched element whose image is decoded or failed. */
 	for (index = 0; index < page->image_watches.count; index++) {
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
-		image = images_find(page, watch->location, watch->mode);
+		image = images_find(page, watch->location, watch->mode, &watch->requester);
 		if (image == NULL || image->request == NULL)
 			return 1;
 	}
@@ -1168,7 +1831,8 @@ images_watch(
 	struct page *page,
 	struct dom_element *element,
 	const char *location,
-	int mode)
+	int mode,
+	const struct bind_origin *requester)
 {
 	struct page_image_watch *watch;
 	char *copy;
@@ -1188,6 +1852,7 @@ images_watch(
 			free(watch->location);
 			watch->location = copy;
 			watch->mode = mode;
+			watch->requester = *requester;
 			return 0;
 		}
 	}
@@ -1201,6 +1866,7 @@ images_watch(
 	watch->element = element;
 	watch->location = copy;
 	watch->mode = mode;
+	watch->requester = *requester;
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&watch->element);
 	if (error == 0) {
 		error = wb_vector_push(&page->image_watches, &watch);
@@ -1329,61 +1995,39 @@ images_header_value(
 }
 
 /*
- * Notes where a picture came from (the URL it ended at after redirects)
- * against the page's origin, and what its response said of letting that
- * origin read it: what a canvas needs to know whether drawing the picture
- * keeps the canvas's pixels readable.  A picture whose origin cannot be
- * told is of another one.
+ * Notes where a picture came from (the URL it ended at after redirects;
+ * each document that shows it decides by its own origin whether it is its
+ * own) and, for one asked for with a CORS mode, what its response said of
+ * letting the requester's origin read it: what a canvas needs to know whether
+ * drawing the picture keeps the canvas's pixels readable.  A picture whose
+ * URL cannot be kept is of another origin to every document.
  */
 static void
 images_origin_record(
-	struct page *page,
 	struct page_image *image,
 	const char *final_url,
 	const char *headers,
 	size_t headers_length)
 {
 	struct wb_buffer target;
-	struct wb_buffer owner;
 	int target_web;
-	int owner_web;
-	int same;
 
 	/* Nothing is known until it is told. */
-	image->same_origin = 0;
+	free(image->final_url);
+	image->final_url = strdup(final_url);
 	image->cors_anonymous = 0;
 	image->cors_credentials = 0;
 
-	/* A data: URL's bytes are the page's own, and so are those of an object URL the page made. */
-	if (strncmp(final_url, "data:", 5U) == 0 || strncmp(final_url, "blob:", 5U) == 0) {
-		image->same_origin = 1;
-		return;
-	}
-	if (page->base == NULL)
+	/* Another origin's picture says in its response whether the requester's origin may read it. */
+	if (image->mode == IMAGES_MODE_NONE || headers == NULL)
 		return;
 	wb_buffer_init(&target);
-	wb_buffer_init(&owner);
 	target_web = 0;
-	owner_web = 0;
-	if (images_origin_text(final_url, &target_web, &target) != 0 || images_origin_text(page->base, &owner_web, &owner) != 0)
-		goto done;
-
-	/* A local file of a local page is the profile the page's frames have; the same web origin is the page's (none is an opaque page's). */
-	same = !page->opaque && strcmp(wb_buffer_string(&target), wb_buffer_string(&owner)) == 0;
-	if ((same && !target_web && strcmp(wb_buffer_string(&target), "file") == 0) || (same && target_web && owner_web)) {
-		image->same_origin = 1;
-		goto done;
+	if (images_origin_text(final_url, &target_web, &target) == 0 && target_web) {
+		image->cors_anonymous = page_cors_allows_origin(image->requester.text, headers, headers_length, 0);
+		image->cors_credentials = page_cors_allows_origin(image->requester.text, headers, headers_length, 1);
 	}
-
-	/* Another origin's picture says in its response whether the page's origin may read it. */
-	if (headers == NULL || !target_web)
-		goto done;
-	image->cors_anonymous = page_cors_allows(page, headers, headers_length, 0);
-	image->cors_credentials = page_cors_allows(page, headers, headers_length, 1);
-
-done:
 	wb_buffer_release(&target);
-	wb_buffer_release(&owner);
 }
 
 /*
@@ -1395,26 +2039,8 @@ page_origin_text(
 	const struct page *page,
 	struct wb_buffer *origin)
 {
-	struct wb_buffer text;
-	int web;
-	int error;
-
-	/* A web page's origin; any other page's, and one its headers sandbox, is opaque. */
-	if (page->opaque)
-		return wb_buffer_append_string(origin, "null");
-	web = 0;
-	wb_buffer_init(&text);
-	error = page->base != NULL ? images_origin_text(page->base, &web, &text) : EINVAL;
-	if (error == ENOMEM) {
-		wb_buffer_release(&text);
-		return error;
-	}
-	if (error == 0 && web)
-		error = wb_buffer_append(origin, text.data, text.length);
-	else
-		error = wb_buffer_append_string(origin, "null");
-	wb_buffer_release(&text);
-	return error;
+	/* A web page's origin; any other page's, and one its headers sandbox, is opaque ("null"). */
+	return wb_buffer_append_string(origin, page->origin.text);
 }
 
 /*
@@ -1506,30 +2132,7 @@ page_url_own_origin(
 	const struct page *page,
 	const char *url)
 {
-	struct wb_buffer target;
-	struct wb_buffer owner;
-	int target_web;
-	int owner_web;
-	int same;
-	int own;
-
-	if (strncmp(url, "data:", 5U) == 0 || strncmp(url, "blob:", 5U) == 0)
-		return 1;
-	if (page->base == NULL || page->opaque)
-		return 0;
-	own = 0;
-	wb_buffer_init(&target);
-	wb_buffer_init(&owner);
-	target_web = 0;
-	owner_web = 0;
-	if (images_origin_text(url, &target_web, &target) == 0 && images_origin_text(page->base, &owner_web, &owner) == 0) {
-		same = strcmp(wb_buffer_string(&target), wb_buffer_string(&owner)) == 0;
-		if ((same && !target_web && strcmp(wb_buffer_string(&target), "file") == 0) || (same && target_web && owner_web))
-			own = 1;
-	}
-	wb_buffer_release(&target);
-	wb_buffer_release(&owner);
-	return own;
+	return bind_origin_owns_url(&page->origin, url);
 }
 
 /*
@@ -1540,10 +2143,11 @@ page_url_own_origin(
  */
 static int
 images_clean(
-	const struct page_image *image)
+	const struct page_image *image,
+	const struct bind_origin *origin)
 {
-	/* The page's own picture. */
-	if (image->same_origin)
+	/* The document's own picture. */
+	if (image->final_url != NULL && bind_origin_owns_url(origin, image->final_url))
 		return 1;
 
 	/* Another's, read by the mode it was fetched with: credentials need a server that allows them. */
@@ -1570,7 +2174,7 @@ images_cors_check(
 	struct wb_buffer origin;
 
 	/* Only a request made with a CORS mode can fail on it. */
-	if (image->mode == IMAGES_MODE_NONE || images_clean(image))
+	if (image->mode == IMAGES_MODE_NONE || images_clean(image, &image->requester))
 		return;
 	image->failed = 1;
 
@@ -1579,7 +2183,7 @@ images_cors_check(
 		return;
 	wb_buffer_init(&origin);
 	wb_buffer_init(&message);
-	if (page_origin_text(page, &origin) == 0 && wb_buffer_printf(&message, "Access to the image at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
+	if (wb_buffer_append_string(&origin, image->requester.text) == 0 && wb_buffer_printf(&message, "Access to the image at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
 	    image->location, wb_buffer_string(&origin)) == 0)
 		bind_console(page->window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
 	wb_buffer_release(&message);
@@ -1608,7 +2212,7 @@ images_of_element(
 		wb_buffer_release(&location);
 		return NULL;
 	}
-	image = images_find(page, wb_buffer_string(&location), images_mode(element));
+	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
 	wb_buffer_release(&location);
 	return image;
 }
@@ -1637,7 +2241,7 @@ page_element_bitmap(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return page_media_picture(page, element, flags);
 
-	/* Only an <img> of this page's document has a picture here. */
+	/* Only an <img> of a document the page shows has a picture here. */
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
 		return NULL;
 	error = page_image_host(page, element, 0, &state);
@@ -1656,7 +2260,7 @@ page_element_bitmap(
 	image = images_of_element(page, element);
 	if (image == NULL || image->failed || image->request != NULL)
 		return NULL;
-	if (!images_clean(image))
+	if (!images_clean(image, images_element_origin(page, element)))
 		*flags |= BIND_PICTURE_TAINTED;
 	return &image->bitmap;
 }
@@ -1670,4 +2274,295 @@ page_text_system(
 
 	page = context;
 	return &page->text;
+}
+
+/* The most numbers of an area's coords the hit test reads (a polygon's points two by two). */
+#define IMAGES_MAP_COORDS	512
+
+/* The shapes of an image map's area. */
+enum images_shape {
+	IMAGES_SHAPE_RECT,
+	IMAGES_SHAPE_CIRCLE,
+	IMAGES_SHAPE_POLY,
+	IMAGES_SHAPE_DEFAULT
+};
+
+/* Tells whether a string is an ASCII word in any case (the word is in lower case). */
+static int
+images_equal_folded(
+	const struct vm_string *string,
+	const char *ascii)
+{
+	uint16_t unit;
+	size_t length;
+	size_t index;
+
+	length = strlen(ascii);
+	if (string->length != length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		unit = vm_string_at(string, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		if (unit != (unsigned char)ascii[index])
+			return 0;
+	}
+	return 1;
+}
+
+/* Tells whether a string's characters from start are those of another string as a whole. */
+static int
+images_equal_from(
+	const struct vm_string *string,
+	size_t start,
+	const struct vm_string *other)
+{
+	size_t index;
+
+	if (other == NULL || string->length - start != other->length)
+		return 0;
+	for (index = 0; index < other->length; index++) {
+		if (vm_string_at(string, start + index) != vm_string_at(other, index))
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Finds the map an img's usemap names (a hash-name reference: what follows the first "#"), the first map element in
+ * tree order of the img's tree whose id or name is that name exactly.  NULL for none.
+ */
+static const struct dom_element *
+images_map_of(
+	const struct dom_element *image)
+{
+	const struct vm_string *usemap;
+	const struct dom_element *element;
+	const struct dom_node *root;
+	const struct dom_node *walk;
+	size_t start;
+
+	usemap = dom_attribute_ascii(image, "usemap");
+	if (usemap == NULL)
+		return NULL;
+	for (start = 0; start < usemap->length && vm_string_at(usemap, start) != '#'; start++)
+		;
+	if (start == usemap->length)
+		return NULL;
+	start++;
+	if (start == usemap->length)
+		return NULL;
+	for (root = &image->node; root->parent != NULL; root = root->parent)
+		;
+	for (walk = bind_following(root, root); walk != NULL; walk = bind_following(walk, root)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)walk;
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_MAP)
+			continue;
+		if (images_equal_from(usemap, start, dom_attribute_ascii(element, "id")) ||
+		    images_equal_from(usemap, start, dom_attribute_ascii(element, "name")))
+			return element;
+	}
+	return NULL;
+}
+
+/*
+ * Reads an area's coords as a list of numbers: tokens between ASCII whitespace, commas and semicolons, each the number
+ * its start makes (an optional sign, digits, a fraction), or 0 when it starts with none.  Returns how many were read.
+ */
+static size_t
+images_map_coords(
+	const struct vm_string *coords,
+	double *numbers,
+	size_t room)
+{
+	size_t count;
+	size_t index;
+	uint16_t unit;
+	double value;
+	double scale;
+	int negative;
+	int digits;
+
+	count = 0;
+	index = 0;
+	while (coords != NULL && index < coords->length && count < room) {
+		unit = vm_string_at(coords, index);
+		if (unit == ' ' || unit == '\t' || unit == '\n' || unit == '\f' || unit == '\r' || unit == ',' || unit == ';') {
+			index++;
+			continue;
+		}
+		negative = 0;
+		if (unit == '-' || unit == '+') {
+			negative = unit == '-';
+			index++;
+		}
+		value = 0.0;
+		digits = 0;
+		while (index < coords->length && (unit = vm_string_at(coords, index)) >= '0' && unit <= '9') {
+			value = value * 10.0 + (double)(unit - '0');
+			digits = 1;
+			index++;
+		}
+		if (index < coords->length && vm_string_at(coords, index) == '.') {
+			index++;
+			scale = 0.1;
+			while (index < coords->length && (unit = vm_string_at(coords, index)) >= '0' && unit <= '9') {
+				value += scale * (double)(unit - '0');
+				scale /= 10.0;
+				digits = 1;
+				index++;
+			}
+		}
+		numbers[count++] = digits && negative ? -value : (digits ? value : 0.0);
+		while (index < coords->length) {
+			unit = vm_string_at(coords, index);
+			if (unit == ' ' || unit == '\t' || unit == '\n' || unit == '\f' || unit == '\r' || unit == ',' || unit == ';')
+				break;
+			index++;
+		}
+	}
+	return count;
+}
+
+/* Tells whether a point (CSS pixels from the img's border box) is in an area's shape; *shape gets the shape. */
+static int
+images_area_holds(
+	const struct dom_element *area,
+	double x,
+	double y,
+	enum images_shape *shape)
+{
+	const struct vm_string *value;
+	double numbers[IMAGES_MAP_COORDS];
+	double left;
+	double right;
+	double top;
+	double bottom;
+	double dx;
+	double dy;
+	size_t count;
+	size_t index;
+	size_t last;
+	int inside;
+
+	*shape = IMAGES_SHAPE_RECT;
+	value = dom_attribute_ascii(area, "shape");
+	if (value != NULL) {
+		if (images_equal_folded(value, "default"))
+			*shape = IMAGES_SHAPE_DEFAULT;
+		else if (images_equal_folded(value, "circle") || images_equal_folded(value, "circ"))
+			*shape = IMAGES_SHAPE_CIRCLE;
+		else if (images_equal_folded(value, "poly") || images_equal_folded(value, "polygon"))
+			*shape = IMAGES_SHAPE_POLY;
+	}
+	if (*shape == IMAGES_SHAPE_DEFAULT)
+		return 1;
+	count = images_map_coords(dom_attribute_ascii(area, "coords"), numbers, IMAGES_MAP_COORDS);
+	switch (*shape) {
+	case IMAGES_SHAPE_CIRCLE:
+		if (count < 3 || numbers[2] <= 0.0)
+			return 0;
+		dx = x - numbers[0];
+		dy = y - numbers[1];
+		return dx * dx + dy * dy <= numbers[2] * numbers[2];
+	case IMAGES_SHAPE_POLY:
+		count &= ~(size_t)1;
+		if (count < 6)
+			return 0;
+		inside = 0;
+		last = count - 2;
+		for (index = 0; index < count; last = index, index += 2) {
+			/* A point on an edge is in the polygon. */
+			dx = numbers[index] - numbers[last];
+			dy = numbers[index + 1] - numbers[last + 1];
+			if (dx * (y - numbers[last + 1]) == dy * (x - numbers[last]) &&
+			    x >= (numbers[last] < numbers[index] ? numbers[last] : numbers[index]) &&
+			    x <= (numbers[last] < numbers[index] ? numbers[index] : numbers[last]) &&
+			    y >= (numbers[last + 1] < numbers[index + 1] ? numbers[last + 1] : numbers[index + 1]) &&
+			    y <= (numbers[last + 1] < numbers[index + 1] ? numbers[index + 1] : numbers[last + 1]))
+				return 1;
+			if ((numbers[index + 1] > y) != (numbers[last + 1] > y) &&
+			    x < (numbers[last] - numbers[index]) * (y - numbers[index + 1]) / (numbers[last + 1] - numbers[index + 1]) + numbers[index])
+				inside = !inside;
+		}
+		return inside;
+	default:
+		if (count < 4)
+			return 0;
+		left = numbers[0] < numbers[2] ? numbers[0] : numbers[2];
+		right = numbers[0] < numbers[2] ? numbers[2] : numbers[0];
+		top = numbers[1] < numbers[3] ? numbers[1] : numbers[3];
+		bottom = numbers[1] < numbers[3] ? numbers[3] : numbers[1];
+		return x >= left && x <= right && y >= top && y <= bottom;
+	}
+}
+
+/*
+ * Finds what a point of a layout hits on an img with an image map: the first area of the map in tree order whose
+ * shape holds the point (in CSS pixels from the top left of the img's border box), or else the map's first default
+ * area when no shaped area holds it.  The img itself where it has no map; any other node is returned as it is.
+ */
+struct dom_node *
+page_hit_image_map(
+	const struct layout_tree *tree,
+	struct dom_node *node,
+	layout_unit x,
+	layout_unit y)
+{
+	const struct layout_box *box;
+	const struct dom_element *element;
+	const struct dom_element *map;
+	const struct dom_element *area;
+	const struct dom_element *fallback;
+	const struct dom_node *walk;
+	enum images_shape shape;
+	layout_unit left;
+	layout_unit top;
+	double map_x;
+	double map_y;
+	int inside;
+
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return node;
+	element = (const struct dom_element *)node;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+		return node;
+	map = images_map_of(element);
+	if (map == NULL)
+		return node;
+	box = layout_box_of(tree, node);
+	if (box == NULL || !box->replaced || box->width <= 0 || box->height <= 0)
+		return node;
+	if (!page_box_content_origin(tree, box, node, &left, &top))
+		return node;
+	if (!layout_point_into(box, &x, &y))
+		return node;
+
+	/* The coordinates count from the border box, which starts before the padding and the border. */
+	left -= box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	top -= box->border[CSS_TOP] + box->padding[CSS_TOP];
+	map_x = (double)layout_to_px(x - left);
+	map_y = (double)layout_to_px(y - top);
+
+	fallback = NULL;
+	for (walk = bind_following(&map->node, &map->node); walk != NULL; walk = bind_following(walk, &map->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		area = (const struct dom_element *)walk;
+		if (area->ns != DOM_NS_HTML || area->tag != DOM_TAG_AREA)
+			continue;
+		inside = images_area_holds(area, map_x, map_y, &shape);
+		if (shape == IMAGES_SHAPE_DEFAULT) {
+			if (fallback == NULL)
+				fallback = area;
+			continue;
+		}
+		if (inside)
+			return (struct dom_node *)&area->node;
+	}
+	if (fallback != NULL)
+		return (struct dom_node *)&fallback->node;
+	return node;
 }

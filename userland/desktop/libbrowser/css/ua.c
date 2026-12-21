@@ -19,6 +19,9 @@
 /*
  * The sheet's text.  Elements that are not rendered are display: none;
  * the block elements, the headings and the lists get their usual margins.
+ * Every rule is in the HTML namespace: the cascade applies the sheet to
+ * HTML elements only, so [hidden], [popover], [dir] and the element names
+ * do not reach SVG or MathML elements.
  */
 const char css_user_agent_sheet[] =
 	"html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form, header, hr,"
@@ -107,7 +110,7 @@ const char css_user_agent_sheet[] =
 	" box-sizing: border-box; }\n"
 	"input[type=radio] { margin: 3px 3px 0 5px; padding: 0; border: none; background-color: transparent;"
 	" box-sizing: border-box; }\n"
-	"select { padding: 0 0 0 3px; border: 1px outset #767676; background-color: white; }\n"
+	"select { border: 1px outset #767676; background-color: white; }\n"
 	"textarea { font-family: monospace; padding: 2px; border: 1px solid #767676; background-color: white;"
 	" white-space: pre-wrap; overflow-wrap: break-word; }\n"
 	"textarea[wrap=\"off\" i] { white-space: pre; overflow-wrap: normal; }\n"

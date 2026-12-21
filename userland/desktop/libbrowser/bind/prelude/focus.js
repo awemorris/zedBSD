@@ -47,10 +47,10 @@
     var nonces = new WeakMap();
     var nonceObserver = typeof g.MutationObserver === 'function' ? new g.MutationObserver(forgetNonces) : null;
     function forgetNonces(records) {
-      for (var i = 0; i < records.length; i++) nonces.delete(records[i].target);
+      for (var i = 0; i < records.length; i++) WEAK_MAP_DELETE(nonces, MUTATION_RECORD_TARGET(records[i]));
     }
     function takeNonceRecords() {
-      if (nonceObserver) forgetNonces(nonceObserver.takeRecords());
+      if (nonceObserver) forgetNonces(MUTATION_OBSERVER_TAKE_RECORDS(nonceObserver));
     }
     // The tabindex attribute by the rules for parsing integers, or null when it is absent, not a number or out of a long's range.
     function parsedTabIndex(el) {
@@ -103,20 +103,20 @@
     }
     function fire(el, type, related) {
       var ev;
-      try { ev = new FocusEvent(type, { relatedTarget: related, bubbles: false }); } catch (e) { ev = new Event(type); }
-      el.dispatchEvent(ev);
-      try { el.dispatchEvent(new FocusEvent(type === 'focus' ? 'focusin' : 'focusout', { relatedTarget: related, bubbles: true })); } catch (e) { /* no FocusEvent */ }
+      try { ev = new FocusEvent(type, { __proto__: null, relatedTarget: related, bubbles: false }); } catch (e) { ev = new SAFE_EVENT(type); }
+      EVENT_TARGET_DISPATCH(el, ev);
+      try { EVENT_TARGET_DISPATCH(el, new FocusEvent(type === 'focus' ? 'focusin' : 'focusout', { __proto__: null, relatedTarget: related, bubbles: true })); } catch (e) { /* no FocusEvent */ }
     }
     function member(P, name, value) {
-      Object.defineProperty(P, name, { value: value, writable: true, configurable: true, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, value: value, writable: true, configurable: true, enumerable: true });
     }
     function accessor(P, name, get, set) {
-      Object.defineProperty(P, name, { get: get, set: set, configurable: true, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: set, configurable: true, enumerable: true });
     }
     // Each including interface has its own functions, which take only its own elements.
     function install(C) {
       var P = C && C.prototype;
-      if (!P || Object.prototype.hasOwnProperty.call(P, 'focus')) return;
+      if (!P || OBJECT_HAS_OWN(P, 'focus')) return;
       function check(el) {
         if (!(el instanceof C)) throw new TypeError('Illegal invocation');
       }
@@ -148,7 +148,7 @@
         v = '' + v;
         takeNonceRecords();
         nonces.set(this, v);
-        if (nonceObserver) nonceObserver.observe(this, { attributes: true, attributeFilter: ['nonce'] });
+        if (nonceObserver) MUTATION_OBSERVER_OBSERVE(nonceObserver, this, { attributes: true, attributeFilter: ['nonce'] });
       });
       member(P, 'focus', function focus() {
         var old = focused, options = arguments[0], how = 1, visible;
@@ -179,7 +179,7 @@
     // HTMLElement's contentEditable (the enumerated attribute) and isContentEditable.
     function installEditable(C) {
       var P = C && C.prototype;
-      if (!P || Object.prototype.hasOwnProperty.call(P, 'contentEditable')) return;
+      if (!P || OBJECT_HAS_OWN(P, 'contentEditable')) return;
       function check(el) {
         if (!(el instanceof C)) throw new TypeError('Illegal invocation');
       }
@@ -201,6 +201,13 @@
         return isEditable(this);
       }, undefined);
     }
+    // The nonce a script gave an element through its nonce property, for the content security policy's check of the script (null when it gave none).
+    native.setNonceReader(function (el) {
+      var v;
+      takeNonceRecords();
+      v = WEAK_MAP_GET(nonces, el);
+      return typeof v === 'string' ? v : null;
+    });
     if (typeof document === 'undefined') return;
     install(g.HTMLElement);
     installEditable(g.HTMLElement);

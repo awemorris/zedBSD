@@ -37,7 +37,7 @@
 /* How deep the search for style and link elements goes before it says there may be one. */
 #define CHANGE_SCAN_DEPTH	512U
 
-static void change_note(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns);
+static void change_note(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns, const struct vm_string *old_value);
 static int change_attribute_direct(const struct dom_element *element, int ns, const struct vm_string *name);
 static int change_name_is(const struct vm_string *name, const char *ascii);
 static int change_name_has_prefix(const struct vm_string *name, const char *ascii);
@@ -45,7 +45,11 @@ static struct dom_node *change_anchor(struct dom_node *node, int *connected);
 static void change_mark(struct dom_node *node, unsigned bits);
 static int change_is_sheet(const struct dom_node *node);
 static int change_has_sheet(const struct dom_node *node, unsigned depth);
-static int change_has_base(const struct dom_node *node, unsigned depth);
+static int change_has_tag(const struct dom_node *node, enum dom_tag tag, unsigned depth);
+static int change_svg_named(const struct dom_node *node);
+static int change_has_svg_id(const struct dom_node *node, unsigned depth);
+static int change_in_svg(const struct dom_node *node);
+static int change_has_svg(const struct dom_node *node, unsigned depth);
 static void change_clear_subtree(struct dom_node *root);
 
 /*
@@ -75,17 +79,34 @@ dom_note_change(
 	const struct vm_string *attribute)
 {
 	/* The namespace of a changed attribute is not known here: it counts as one the layout reads. */
-	change_note(node, kind, child, attribute, -1);
+	change_note(node, kind, child, attribute, -1, NULL);
 }
 
-/* Records the change of an element's attribute with its namespace (DOM_NS_*), which tells whether the layout can read it. */
+/* Stands for the value of an attribute the element did not have (it has no characters, and is never read as a string cell). */
+static const struct vm_string change_absent_value;
+const struct vm_string *const dom_attribute_absent = &change_absent_value;
+
+/*
+ * Records the change of an element's attribute with its namespace (DOM_NS_*), which tells whether the layout can read it, and the
+ * value it had (dom_attribute_absent when it had none, NULL when that is not known).
+ */
 void
 dom_note_attribute_change(
 	struct dom_element *element,
 	int ns,
-	const struct vm_string *name)
+	const struct vm_string *name,
+	const struct vm_string *old_value)
 {
-	change_note(&element->node, DOM_CHANGE_ATTRIBUTE, NULL, name, ns);
+	change_note(&element->node, DOM_CHANGE_ATTRIBUTE, NULL, name, ns, old_value);
+}
+
+/* Marks a node for a new style (its bits and the ancestors' that say something is below). */
+void
+dom_changes_mark_style(
+	struct dom_node *node,
+	unsigned bits)
+{
+	change_mark(node, bits & DOM_CHANGED_STYLE_BITS);
 }
 
 /* Records a change (dom_note_change); ns is the attribute's namespace, or -1 when it is not known. */
@@ -95,7 +116,8 @@ change_note(
 	enum dom_change_kind kind,
 	struct dom_node *child,
 	const struct vm_string *attribute,
-	int ns)
+	int ns,
+	const struct vm_string *old_value)
 {
 	struct dom_document *document;
 	struct dom_node *anchor;
@@ -108,6 +130,16 @@ change_note(
 	document = node->document;
 	if (kind != DOM_CHANGE_RESOURCE)
 		document->generation++;
+
+	/* What the live lists hold: the shape of a tree (in the document or not), and the attributes they select by. */
+	if (kind == DOM_CHANGE_ATTRIBUTE) {
+		if (attribute == NULL || change_name_is(attribute, "class") || change_name_is(attribute, "name"))
+			document->listed_generation++;
+	} else if (kind != DOM_CHANGE_RESOURCE && kind != DOM_CHANGE_TEXT && kind != DOM_CHANGE_STATE &&
+	    kind != DOM_CHANGE_SCROLL && kind != DOM_CHANGE_ANIMATION) {
+		document->shape_generation++;
+		document->listed_generation++;
+	}
 
 	/* A change that reaches the whole document. */
 	if (kind == DOM_CHANGE_DOCUMENT) {
@@ -148,6 +180,10 @@ change_note(
 		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_LINK
 		    && attribute != NULL && (vm_string_equal_ascii(attribute, "disabled") || vm_string_equal_ascii(attribute, "rel") || vm_string_equal_ascii(attribute, "crossorigin")))
 			((struct dom_element *)node)->style_sheet = NULL;
+
+		/* A style element whose type changed has a new sheet (or none), made from its text when it is next read. */
+		if (change_is_sheet(node) && ((struct dom_element *)node)->tag == DOM_TAG_STYLE && attribute != NULL && vm_string_equal_ascii(attribute, "type"))
+			((struct dom_element *)node)->style_sheet = NULL;
 	}
 
 	/* A comment has no box and no style: nothing needs computing again. */
@@ -167,11 +203,39 @@ change_note(
 
 	/* The document's base URL follows the HTML base elements: a subtree with one going in or out (a child not known may have one), or one's attribute changing. */
 	if (kind == DOM_CHANGE_CHILDREN) {
-		if (child == NULL || change_has_base(child, 0U))
+		if (child == NULL || change_has_tag(child, DOM_TAG_BASE, 0U))
 			document->base_generation++;
 	} else if (kind == DOM_CHANGE_ATTRIBUTE) {
 		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_BASE)
 			document->base_generation++;
+	}
+
+	/* The document's referrer policy follows its HTML meta elements in the same way. */
+	if (kind == DOM_CHANGE_CHILDREN) {
+		if (child == NULL || change_has_tag(child, DOM_TAG_META, 0U))
+			document->meta_generation++;
+	} else if (kind == DOM_CHANGE_ATTRIBUTE) {
+		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_META)
+			document->meta_generation++;
+	}
+
+	/* What an SVG reference by id draws: an SVG element with an id going in or out (a child not known may be one), an SVG element's id changing, or a change under an SVG element with an id. */
+	if (kind != DOM_CHANGE_SCROLL && kind != DOM_CHANGE_RESOURCE) {
+		if (kind == DOM_CHANGE_CHILDREN && (child == NULL || change_has_svg_id(child, 0U)))
+			document->svg_reference_generation++;
+		else if (kind == DOM_CHANGE_ATTRIBUTE && node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_SVG &&
+		    (attribute == NULL || change_name_is(attribute, "id")))
+			document->svg_reference_generation++;
+		else if (change_svg_named(node))
+			document->svg_reference_generation++;
+	}
+
+	/* The markup of an inline svg: a change in or under an SVG element, or a subtree with an SVG element going in (it may have changed while it was out). */
+	if (kind == DOM_CHANGE_CHILDREN || kind == DOM_CHANGE_TEXT || kind == DOM_CHANGE_ATTRIBUTE) {
+		if (change_in_svg(node))
+			document->svg_markup_generation++;
+		else if (kind == DOM_CHANGE_CHILDREN && (child == NULL || (child->parent == node && change_has_svg(child, 0U))))
+			document->svg_markup_generation++;
 	}
 
 	/* The tables of embedding elements and of ids follow the shape of the tree: a subtree with such an element going in or out (a child not known may have one), or an id that changed (an attribute not known may be one). */
@@ -210,7 +274,7 @@ change_note(
 		/* The parent's other children may match a different :nth-child or sibling selector now, unless the engine says no selector can. */
 		scope = DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS;
 		if (document->change_scope != NULL && node->type == DOM_ELEMENT)
-			scope = document->change_scope(document->change_scope_context, (struct dom_element *)node, (int)kind, NULL);
+			scope = document->change_scope(document->change_scope_context, (struct dom_element *)node, (int)kind, NULL, child, NULL);
 		bits = DOM_CHANGED_LAYOUT;
 		if ((scope & DOM_RESTYLE_ALL) != 0U)
 			document->change_full_style = 1;
@@ -232,7 +296,7 @@ change_note(
 		if (parent != NULL) {
 			scope = DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS;
 			if (document->change_scope != NULL && parent->type == DOM_ELEMENT)
-				scope = document->change_scope(document->change_scope_context, (struct dom_element *)parent, (int)kind, NULL);
+				scope = document->change_scope(document->change_scope_context, (struct dom_element *)parent, (int)kind, NULL, NULL, NULL);
 			bits = DOM_CHANGED_LAYOUT;
 			if ((scope & DOM_RESTYLE_ALL) != 0U)
 				document->change_full_style = 1;
@@ -247,7 +311,7 @@ change_note(
 		/* Selectors look at attributes and states of the element, its ancestors and its preceding siblings: what they can restyle, unless the engine says. */
 		scope = DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS;
 		if (document->change_scope != NULL && node->type == DOM_ELEMENT)
-			scope = document->change_scope(document->change_scope_context, (struct dom_element *)node, (int)kind, attribute);
+			scope = document->change_scope(document->change_scope_context, (struct dom_element *)node, (int)kind, attribute, NULL, old_value);
 		bits = 0U;
 		if ((scope & DOM_RESTYLE_ALL) != 0U) {
 			document->change_full_style = 1;
@@ -267,6 +331,7 @@ change_note(
 		break;
 
 	case DOM_CHANGE_SHADOW:
+	case DOM_CHANGE_ANIMATION:
 		change_mark(node, DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_LAYOUT);
 		break;
 
@@ -629,10 +694,11 @@ change_has_sheet(
 	return 0;
 }
 
-/* Tells whether a subtree (and the shadow trees in it) has an HTML base element; too deep a tree says yes. */
+/* Tells whether a subtree (and the shadow trees in it) has an HTML element of a tag (base, meta); too deep a tree says yes. */
 static int
-change_has_base(
+change_has_tag(
 	const struct dom_node *node,
+	enum dom_tag tag,
 	unsigned depth)
 {
 	const struct dom_node *child;
@@ -641,7 +707,7 @@ change_has_base(
 	/* The node itself. */
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BASE)
+		if (element->ns == DOM_NS_HTML && element->tag == tag)
 			return 1;
 	}
 	if (depth >= CHANGE_SCAN_DEPTH)
@@ -650,13 +716,104 @@ change_has_base(
 	/* Its shadow tree. */
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
-		if (element->shadow_root != NULL && change_has_base(element->shadow_root, depth + 1U))
+		if (element->shadow_root != NULL && change_has_tag(element->shadow_root, tag, depth + 1U))
 			return 1;
 	}
 
 	/* Its children. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		if (change_has_base(child, depth + 1U))
+		if (change_has_tag(child, tag, depth + 1U))
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a node is, or is under, an SVG element with an id (going up through SVG elements only); too deep a tree says yes. */
+static int
+change_svg_named(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+	const struct vm_string *id;
+	unsigned depth;
+
+	for (depth = 0U; node != NULL; node = node->parent, depth++) {
+		if (depth >= CHANGE_SCAN_DEPTH)
+			return 1;
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)node;
+		if (element->ns != DOM_NS_SVG || node->parent == NULL || node->parent->type != DOM_ELEMENT ||
+		    ((const struct dom_element *)node->parent)->ns != DOM_NS_SVG)
+			return 0;
+		id = dom_attribute_ascii(element, "id");
+		if (id != NULL && id->length != 0U)
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a subtree has an SVG element with an id; too deep a tree says yes. */
+static int
+change_has_svg_id(
+	const struct dom_node *node,
+	unsigned depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+	const struct vm_string *id;
+
+	if (node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)node;
+		if (element->ns == DOM_NS_SVG && node->parent != NULL && node->parent->type == DOM_ELEMENT &&
+		    ((const struct dom_element *)node->parent)->ns == DOM_NS_SVG) {
+			id = dom_attribute_ascii(element, "id");
+			if (id != NULL && id->length != 0U)
+				return 1;
+		}
+	}
+	if (depth >= CHANGE_SCAN_DEPTH)
+		return 1;
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (change_has_svg_id(child, depth + 1U))
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a node is, or is under, an SVG element; too deep a tree says yes. */
+static int
+change_in_svg(
+	const struct dom_node *node)
+{
+	unsigned depth;
+
+	for (depth = 0U; node != NULL; node = node->parent, depth++) {
+		if (depth >= CHANGE_SCAN_DEPTH)
+			return 1;
+		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG)
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a subtree (and the shadow trees in it) has an SVG element; too deep a tree says yes. */
+static int
+change_has_svg(
+	const struct dom_node *node,
+	unsigned depth)
+{
+	const struct dom_node *child;
+
+	if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG)
+		return 1;
+	if (depth >= CHANGE_SCAN_DEPTH)
+		return 1;
+	if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->shadow_root != NULL &&
+	    change_has_svg(((const struct dom_element *)node)->shadow_root, depth + 1U))
+		return 1;
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (change_has_svg(child, depth + 1U))
 			return 1;
 	}
 	return 0;

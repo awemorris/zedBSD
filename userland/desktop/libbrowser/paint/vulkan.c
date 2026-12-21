@@ -17,12 +17,16 @@
  * to) gives the CPU renderer's picture.  The instances are drawn in the
  * list's order in one call, and Vulkan blends them in that order.  The
  * hole of a video layer is an instance too, drawn by a second pipeline
- * (the same without blending), so the instances around it are drawn in
- * calls of their own.  A filtered group is drawn apart by the CPU renderer
- * and staged as an image of the atlas.
+ * (the same with a blend that keeps the target by one minus the hole's
+ * alpha), so the instances around it are drawn in calls of their own.  A
+ * turned group is drawn in a picture of its own and composed over its parent;
+ * a filtered group is drawn apart by the CPU renderer and staged as an image
+ * of the atlas.
  */
 
 #include "paint/gpu.h"
+#include "paint/layer-key.h"
+#include "paint/layer.h"
 #include "paint/shaders.h"
 
 #include "base/os-system.h"
@@ -60,7 +64,9 @@ _Static_assert(PAINT_GPU_ATLAS_SIZE == 2048U, "paint/shaders/display.frag names 
  * place with the kind (u, v in texels, kind, unused), and for an image
  * the unclipped rectangle's top left with its texels to a pixel (x, y,
  * scale x, scale y) and its size in texels (width, height, unused,
- * unused).
+ * unused), and the rounded clip that cuts it: its rectangle in pixels
+ * (right not past left: none) and its corners' horizontal and vertical
+ * radii (top left, top right, bottom right, bottom left).
  */
 struct gpu_instance {
 	float rect[4];
@@ -68,6 +74,9 @@ struct gpu_instance {
 	float atlas[4];
 	float source[4];
 	float texels[4];
+	float clip[4];
+	float radius_x[4];
+	float radius_y[4];
 };
 
 /*
@@ -120,7 +129,47 @@ struct paint_gpu_group {
 /* The most group pictures remembered at once. */
 #define GPU_GROUPS_MAX	256U
 
-static VkResult gpu_memory(VkPhysicalDevice physical, VkDevice device, const VkMemoryRequirements *requirements, VkMemoryPropertyFlags wanted, VkDeviceMemory *memory, const char **operation);
+/*
+ * One level of the staging: the page, or the picture of a group that is open.  Its items are cut by its own clips,
+ * its instances end up in the commands it fills (the page's, or the picture's job's), and the items of a picture
+ * are moved by shift_x and shift_y (the layout's units) to the picture's coordinates.  range is the first instance
+ * not in a command yet, end the index of the item that ends the group, extent the picture's size, and video what
+ * the items see of the video layers (a picture has no hole in it).
+ */
+struct gpu_level {
+	struct paint_clips clips;
+	struct wb_vector *commands;
+	size_t range;
+	size_t end;
+	layout_unit shift_x;
+	layout_unit shift_y;
+	VkExtent2D extent;
+	struct paint_video_state *video;
+	struct paint_gpu_job job;
+};
+
+/*
+ * What one staging of a frame keeps: the page's level and the levels of the groups drawn as pictures that are
+ * open (the last depth of them), and the video state the keys of pictures and the items in them see (the page's
+ * pictures without its holes).
+ */
+struct gpu_stager {
+	struct paint_gpu *gpu;
+	const struct paint_list *list;
+	struct text_system *text;
+	const struct paint_scroll *scroll;
+	struct gpu_level page;
+	struct gpu_level *nested;
+	size_t depth;
+	struct paint_video_state inner;
+};
+
+/* What opening a group as a picture asks of the walk over the list (gpu_stage_layer). */
+#define GPU_LAYER_OPENED	0
+#define GPU_LAYER_DONE		1
+#define GPU_LAYER_SKIP		2
+#define GPU_LAYER_FLAT		3
+
 static VkResult gpu_pass(struct paint_gpu *gpu, VkImageLayout final_layout);
 static VkResult gpu_descriptors(struct paint_gpu *gpu);
 static VkResult gpu_atlas(struct paint_gpu *gpu);
@@ -132,12 +181,14 @@ static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list
 static int gpu_stage_group(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, size_t start, size_t end, VkExtent2D extent, const struct paint_clip *clip, const struct paint_video_state *video, int *skipped);
 static int gpu_group_shows_layer(const struct paint_list *list, size_t start, size_t end, const struct paint_video_state *video);
 static uint64_t gpu_group_hash(const uint32_t *pixels, size_t count);
-static VkResult gpu_module(struct paint_gpu *gpu, const uint32_t *code, size_t size, VkShaderModule *module);
 static VkResult gpu_commands(struct paint_gpu *gpu);
 static int gpu_stage(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 static int gpu_stage_rect(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
 static int gpu_stage_text(struct paint_gpu *gpu, const struct paint_item *item, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
-static int gpu_stage_video(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip, struct paint_video_state *video);
+static int gpu_stage_video(struct paint_gpu *gpu, struct gpu_level *level, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
+static int gpu_stage_layer(struct gpu_stager *stager, size_t index, size_t end, const struct paint_item *group, layout_unit group_scroll, int *outcome);
+static void gpu_jobs_release(struct paint_gpu *gpu);
+static void gpu_bind(struct paint_gpu *gpu, VkCommandBuffer commands, VkExtent2D extent);
 static int gpu_stage_image(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
 static int gpu_place(struct paint_gpu *gpu, const struct text_glyph *glyph, uint32_t *x, uint32_t *y);
 static int gpu_place_image(struct paint_gpu *gpu, const struct img_bitmap *image, uint32_t *x, uint32_t *y);
@@ -149,6 +200,7 @@ static int gpu_slots_grow(struct paint_gpu *gpu);
 static void gpu_atlas_reset(struct paint_gpu *gpu);
 static int gpu_atlas_empty(const struct paint_gpu *gpu);
 static void gpu_color(uint32_t color, float *out);
+static void gpu_round(struct gpu_instance *instance, const struct paint_clip *clip);
 static void gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, VkFramebuffer framebuffer, VkExtent2D extent, uint32_t canvas);
 static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, const char **operation);
 static VkResult offscreen_device(struct paint_offscreen *offscreen);
@@ -157,9 +209,12 @@ static VkResult offscreen_commands(struct paint_offscreen *offscreen);
 
 /*
  * Makes the renderer's objects on a device: the pass for a color format
- * that ends in a layout, the pipeline, the atlas and the buffers.  Every
- * pipeline the renderer draws with is made here, so that
- * browser_view_prepare_gpu makes them all before the first frame.
+ * that ends in a layout, the pipeline, the atlas and the buffers, and the
+ * pool of the pictures of groups (at most layer_budget bytes of them are
+ * kept).  Every pipeline the renderer draws with is made here, so that
+ * browser_view_prepare_gpu makes them all before the first frame.  A pool
+ * that cannot be made does not fail the renderer: groups are then drawn
+ * without pictures.
  */
 VkResult
 paint_gpu_open(
@@ -169,7 +224,8 @@ paint_gpu_open(
 	uint32_t family,
 	VkDevice device,
 	VkFormat format,
-	VkImageLayout final_layout)
+	VkImageLayout final_layout,
+	size_t layer_budget)
 {
 	VkResult error;
 	int64_t started;
@@ -183,7 +239,8 @@ paint_gpu_open(
 	gpu->format = format;
 	vkGetDeviceQueue(device, family, 0U, &gpu->queue);
 	wb_vector_init(&gpu->staged, sizeof(struct gpu_instance));
-	wb_vector_init(&gpu->holes, sizeof(size_t));
+	wb_vector_init(&gpu->commands, sizeof(struct paint_gpu_command));
+	wb_vector_init(&gpu->jobs, sizeof(struct paint_gpu_job));
 	wb_vector_init(&gpu->images, sizeof(struct paint_gpu_image));
 	wb_vector_init(&gpu->groups, sizeof(struct paint_gpu_group));
 
@@ -218,6 +275,9 @@ paint_gpu_open(
 	error = gpu_commands(gpu);
 	if (error != VK_SUCCESS)
 		return error;
+
+	/* The pictures of groups, with the pipelines that compose and blur them; a pool that failed switched itself off and the frames are drawn without it. */
+	(void)layer_pool_open(gpu, layer_budget);
 
 	/* Succeeded: display lists can be drawn. */
 	return VK_SUCCESS;
@@ -272,6 +332,17 @@ paint_gpu_prepare_at(
 	return error;
 }
 
+/* The counters the staging of a frame adds to, put back when the frame is staged again. */
+#define GPU_STAGE_COUNTS	6U
+static const enum wb_stat gpu_stage_counts[GPU_STAGE_COUNTS] = {
+	WB_STAT_GPU_GROUP_COUNT,
+	WB_STAT_GPU_GROUP_PIXELS,
+	WB_STAT_GPU_GROUP_FLAT_COUNT,
+	WB_STAT_GPU_GROUP_DROPPED_COUNT,
+	WB_STAT_GPU_LAYER_RENDERS_COUNT,
+	WB_STAT_GPU_LAYER_HITS_COUNT,
+};
+
 /* Makes a frame ready to record (paint_gpu_prepare without the counting). */
 static VkResult
 gpu_prepare(
@@ -282,9 +353,15 @@ gpu_prepare(
 	VkExtent2D extent,
 	struct paint_video_state *video)
 {
+	int64_t counts[GPU_STAGE_COUNTS];
+	size_t count;
 	int status;
 	int fresh;
 	VkResult error;
+
+	/* The last frame has finished: the pictures over the budget go, and the new frame is counted. */
+	layer_frame_end(gpu);
+	layer_frame_begin(gpu);
 
 	/* An atlas that filled up in the last frame, or whose glyphs were forgotten, starts over. */
 	if (gpu->full)
@@ -292,11 +369,16 @@ gpu_prepare(
 
 	/* The frame's instances, with any new glyph copied into the atlas. */
 	fresh = gpu_atlas_empty(gpu);
+	for (count = 0; count < GPU_STAGE_COUNTS; count++)
+		counts[count] = wb_stats_get(gpu_stage_counts[count]);
 	status = gpu_stage(gpu, list, text, scroll, extent, video);
 
-	/* The atlas filled up with earlier frames' glyphs: it starts over, and the frame is staged again from an empty atlas. */
+	/* The atlas filled up with earlier frames' glyphs: it starts over, and the frame is staged again from an empty atlas (the pictures it took are given back first). */
 	if (status == 0 && gpu->full && !fresh) {
 		gpu_atlas_reset(gpu);
+		layer_frame_reset(gpu);
+		for (count = 0; count < GPU_STAGE_COUNTS; count++)
+			wb_stats_set(gpu_stage_counts[count], counts[count]);
 		status = gpu_stage(gpu, list, text, scroll, extent, video);
 	}
 
@@ -305,6 +387,10 @@ gpu_prepare(
 		gpu->operation = "staging the display list";
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
+
+	/* What did not fit the atlas is left out of the pictures drawn in this frame: they are not kept as the pictures of their groups. */
+	if (gpu->full)
+		layer_frame_discard(gpu);
 
 	/* A buffer large enough for them. */
 	if (gpu->staged.count > gpu->instance_capacity) {
@@ -316,6 +402,11 @@ gpu_prepare(
 	/* The instances into the buffer. */
 	if (gpu->staged.count != 0)
 		gpu_vertices(gpu);
+
+	/* The compositions of the frame's pictures. */
+	error = layer_stage(gpu);
+	if (error != VK_SUCCESS)
+		return error;
 
 	/* Succeeded: the frame can be recorded. */
 	return VK_SUCCESS;
@@ -404,6 +495,9 @@ paint_gpu_draw(
 	if (error != VK_SUCCESS)
 		return error;
 
+	/* The frame ran: the pictures it reserved are drawn (a frame that failed above leaves them reserved, which the next frame's start gives up). */
+	paint_gpu_frame_done(gpu, 1);
+
 	/* Succeeded: the framebuffer holds the page. */
 	return VK_SUCCESS;
 }
@@ -411,7 +505,7 @@ paint_gpu_draw(
 /*
  * Forgets the glyphs placed in the atlas (the text system they came from
  * was closed, and its bitmaps' memory may be used again): the atlas starts
- * over at the next frame.
+ * over at the next frame, and the pictures of groups that hold glyphs go.
  */
 void
 paint_gpu_forget_glyphs(
@@ -419,6 +513,20 @@ paint_gpu_forget_glyphs(
 {
 	/* The next frame resets the atlas before it stages anything. */
 	gpu->full = 1;
+
+	/* The pictures drawn with the faces that changed are given up at the end of the frame that may still read them. */
+	layer_forget_text(gpu);
+}
+
+/*
+ * Gives up every picture of groups the renderer kept (the page changed): they
+ * go at the end of the frame that may still read them.
+ */
+void
+paint_gpu_forget_layers(
+	struct paint_gpu *gpu)
+{
+	layer_forget_all(gpu);
 }
 
 /*
@@ -432,6 +540,9 @@ paint_gpu_close(
 	if (gpu->device != VK_NULL_HANDLE) {
 		(void)vkDeviceWaitIdle(gpu->device);
 		gpu_instances_free(gpu);
+
+		/* The pictures of groups and their objects. */
+		layer_pool_close(gpu);
 
 		/* The drawing objects. */
 		if (gpu->pipeline != VK_NULL_HANDLE)
@@ -469,7 +580,10 @@ paint_gpu_close(
 
 	/* The host's tables. */
 	wb_vector_release(&gpu->staged);
-	wb_vector_release(&gpu->holes);
+	gpu_jobs_release(gpu);
+	wb_vector_release(&gpu->commands);
+	wb_vector_release(&gpu->jobs);
+	free(gpu->levels);
 	wb_vector_release(&gpu->images);
 	wb_vector_release(&gpu->groups);
 	free(gpu->slots);
@@ -558,7 +672,7 @@ paint_offscreen_read(
 	/* Its memory, which the host reads. */
 	if (error == VK_SUCCESS) {
 		vkGetBufferMemoryRequirements(offscreen->device, buffer, &requirements);
-		error = gpu_memory(
+		error = paint_gpu_memory(
 			offscreen->physical,
 			offscreen->device,
 			&requirements,
@@ -699,9 +813,12 @@ paint_offscreen_close(
 	memset(offscreen, 0, sizeof(*offscreen));
 }
 
-/* Allocates memory of the first allowed type that has the wanted properties. */
-static VkResult
-gpu_memory(
+/*
+ * Allocates memory of the first allowed type that has the wanted properties,
+ * counted as the process's GPU memory (the caller gives it back when it frees it).
+ */
+VkResult
+paint_gpu_memory(
 	VkPhysicalDevice physical,
 	VkDevice device,
 	const VkMemoryRequirements *requirements,
@@ -747,6 +864,34 @@ gpu_memory(
 	return VK_SUCCESS;
 }
 
+/*
+ * Fills in the two dependencies of every render pass of the renderer (its own and the pictures'), which two passes
+ * must have alike to be compatible: what an earlier pass of the frame read of the image (a picture sampled) is done
+ * before the pass writes it, and the pass's drawing is done before a later shader reads the image or a copy reads
+ * it out.
+ */
+void
+paint_gpu_dependencies(
+	VkSubpassDependency *dependencies)
+{
+	/* The reads of the image before the pass are done before it is written. */
+	memset(dependencies, 0, 2U * sizeof(*dependencies));
+	dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+	dependencies[0].dstSubpass = 0U;
+	dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+	/* The drawing is done before a shader of a later pass reads the image, or a copy out of it starts. */
+	dependencies[1].srcSubpass = 0U;
+	dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+	dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+	dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+}
+
 /* Makes the pass: one color attachment, cleared to the canvas, left in the final layout. */
 static VkResult
 gpu_pass(
@@ -756,7 +901,7 @@ gpu_pass(
 	VkAttachmentDescription attachment;
 	VkAttachmentReference reference;
 	VkSubpassDescription subpass;
-	VkSubpassDependency dependency;
+	VkSubpassDependency dependencies[2];
 	VkRenderPassCreateInfo create;
 	VkResult error;
 
@@ -779,14 +924,8 @@ gpu_pass(
 	subpass.colorAttachmentCount = 1U;
 	subpass.pColorAttachments = &reference;
 
-	/* The drawing finishes before a copy out of the image starts. */
-	memset(&dependency, 0, sizeof(dependency));
-	dependency.srcSubpass = 0U;
-	dependency.dstSubpass = VK_SUBPASS_EXTERNAL;
-	dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-	dependency.dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
-	dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-	dependency.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	/* The dependencies every pass of the renderer has (the pictures' pass has the same: the passes are compatible only so). */
+	paint_gpu_dependencies(dependencies);
 
 	/* The pass. */
 	memset(&create, 0, sizeof(create));
@@ -795,8 +934,8 @@ gpu_pass(
 	create.pAttachments = &attachment;
 	create.subpassCount = 1U;
 	create.pSubpasses = &subpass;
-	create.dependencyCount = 1U;
-	create.pDependencies = &dependency;
+	create.dependencyCount = 2U;
+	create.pDependencies = dependencies;
 	gpu->operation = "vkCreateRenderPass";
 	error = vkCreateRenderPass(gpu->device, &create, NULL, &gpu->pass);
 	if (error != VK_SUCCESS)
@@ -915,7 +1054,7 @@ gpu_atlas(
 
 	/* Its memory, which the host sees and keeps coherent. */
 	vkGetImageMemoryRequirements(gpu->device, gpu->atlas, &requirements);
-	error = gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &gpu->atlas_memory, &gpu->operation);
+	error = paint_gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &gpu->atlas_memory, &gpu->operation);
 	if (error != VK_SUCCESS)
 		return error;
 	gpu->atlas_memory_bytes = (size_t)requirements.size;
@@ -1036,7 +1175,7 @@ gpu_instances(
 
 	/* Its memory. */
 	vkGetBufferMemoryRequirements(gpu->device, gpu->instances, &requirements);
-	error = gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &gpu->instance_memory, &gpu->operation);
+	error = paint_gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &gpu->instance_memory, &gpu->operation);
 	if (error != VK_SUCCESS)
 		return error;
 	gpu->instance_memory_bytes = (size_t)requirements.size;
@@ -1094,7 +1233,7 @@ gpu_pipeline(
 	VkPipelineLayoutCreateInfo layout;
 	VkPipelineShaderStageCreateInfo stages[2];
 	VkVertexInputBindingDescription bindings[1];
-	VkVertexInputAttributeDescription attributes[6];
+	VkVertexInputAttributeDescription attributes[9];
 	VkPipelineVertexInputStateCreateInfo input;
 	VkPipelineInputAssemblyStateCreateInfo assembly;
 	VkPipelineViewportStateCreateInfo viewport;
@@ -1108,12 +1247,12 @@ gpu_pipeline(
 	VkResult error;
 
 	/* The vertex shader module. */
-	error = gpu_module(gpu, paint_display_vert, sizeof(paint_display_vert), &vertex);
+	error = paint_gpu_module(gpu, paint_display_vert, sizeof(paint_display_vert), &vertex);
 	if (error != VK_SUCCESS)
 		return error;
 
 	/* The fragment module; the vertex module goes when it cannot be made. */
-	error = gpu_module(gpu, paint_display_frag, sizeof(paint_display_frag), &fragment);
+	error = paint_gpu_module(gpu, paint_display_frag, sizeof(paint_display_frag), &fragment);
 	if (error != VK_SUCCESS) {
 		vkDestroyShaderModule(gpu->device, vertex, NULL);
 		return error;
@@ -1144,15 +1283,15 @@ gpu_pipeline(
 	stages[1].module = fragment;
 	stages[1].pName = "main";
 
-	/* One binding: a vertex is its corner (a vec4) and its item's five vec4. */
+	/* One binding: a vertex is its corner (a vec4) and its item's eight vec4. */
 	memset(bindings, 0, sizeof(bindings));
 	bindings[0].binding = 0U;
 	bindings[0].stride = sizeof(struct gpu_vertex);
 	bindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-	/* The corner at location 0, and the item's rectangle, color, atlas place, image source and texels at 1 to 5. */
+	/* The corner at location 0, and the item's rectangle, color, atlas place, image source, texels and rounded clip at 1 to 8. */
 	memset(attributes, 0, sizeof(attributes));
-	for (index = 0U; index < 6U; index++) {
+	for (index = 0U; index < 9U; index++) {
 		attributes[index].location = index;
 		attributes[index].binding = 0U;
 		attributes[index].format = VK_FORMAT_R32G32B32A32_SFLOAT;
@@ -1164,7 +1303,7 @@ gpu_pipeline(
 	input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 	input.vertexBindingDescriptionCount = 1U;
 	input.pVertexBindingDescriptions = bindings;
-	input.vertexAttributeDescriptionCount = 6U;
+	input.vertexAttributeDescriptionCount = 9U;
 	input.pVertexAttributeDescriptions = attributes;
 	memset(&assembly, 0, sizeof(assembly));
 	assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -1223,9 +1362,10 @@ gpu_pipeline(
 		gpu->operation = "vkCreateGraphicsPipelines";
 		error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->pipeline);
 
-		/* The holes of video layers are the same pipeline without blending: a hole's color replaces the target's. */
+		/* The holes of video layers are the same pipeline that clears: the target is kept by one minus the hole's alpha. */
 		if (error == VK_SUCCESS) {
-			blend_attachment.blendEnable = VK_FALSE;
+			blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+			blend_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
 			error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->hole_pipeline);
 		}
 	}
@@ -1236,13 +1376,16 @@ gpu_pipeline(
 	if (error != VK_SUCCESS)
 		return error;
 
+	/* The pipelines made are counted. */
+	wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 2);
+
 	/* Succeeded: the pipeline. */
 	return VK_SUCCESS;
 }
 
 /* Makes a shader module from SPIR-V words. */
-static VkResult
-gpu_module(
+VkResult
+paint_gpu_module(
 	struct paint_gpu *gpu,
 	const uint32_t *code,
 	size_t size,
@@ -1308,6 +1451,492 @@ gpu_commands(
 	return VK_SUCCESS;
 }
 
+/* Keeps what a key needs of the frame to find the CPU's picture of a video: its state and the shift the group's items are drawn with. */
+struct gpu_key_context {
+	struct paint_video_state *video;
+	layout_unit shift_y;
+};
+
+/* The key of a group asks for the serial of the picture the CPU holds for a video that is not a hole. */
+static uint64_t
+gpu_key_video(
+	void *context,
+	const struct paint_item *item)
+{
+	const struct gpu_key_context *known;
+	const struct img_bitmap *picture;
+
+	/* The picture at the size the video is drawn at inside the group; none means the serial 0. */
+	known = context;
+	picture = paint_video_picture(item, known->shift_y, known->video);
+	if (picture == NULL)
+		return 0;
+
+	/* Succeeded: the picture's serial. */
+	return picture->serial;
+}
+
+/* Reports whether a group has a filter that is drawn (a url is not). */
+static int
+gpu_group_filtered(
+	const struct paint_item *group)
+{
+	int index;
+
+	/* Any function but a url. */
+	for (index = 0; index < group->filter_count; index++) {
+		if (group->filters[index].kind != CSS_FILTER_URL)
+			return 1;
+	}
+	return 0;
+}
+
+/* The innermost level of the staging: the page, or the picture of the group last opened. */
+static struct gpu_level *
+gpu_level_top(
+	struct gpu_stager *stager)
+{
+	if (stager->depth == 0)
+		return &stager->page;
+	return &stager->nested[stager->depth - 1U];
+}
+
+/* Ends the range of instances a level has staged so far as a command of its own. */
+static int
+gpu_level_flush(
+	struct paint_gpu *gpu,
+	struct gpu_level *level)
+{
+	struct paint_gpu_command command;
+
+	/* Nothing was staged since the last command. */
+	if (gpu->staged.count <= level->range)
+		return 0;
+
+	/* The instances from the range's start to the last one. */
+	command.kind = GPU_COMMAND_RANGE;
+	command.first = level->range;
+	command.count = gpu->staged.count - level->range;
+	level->range = gpu->staged.count;
+	return wb_vector_push(level->commands, &command);
+}
+
+/* Makes the instance just staged at an index a hole: the range before it ends, and the next range starts after it. */
+static int
+gpu_level_hole(
+	struct gpu_level *level,
+	size_t index)
+{
+	struct paint_gpu_command command;
+	int error;
+
+	/* The instances before it. */
+	if (index > level->range) {
+		command.kind = GPU_COMMAND_RANGE;
+		command.first = level->range;
+		command.count = index - level->range;
+		error = wb_vector_push(level->commands, &command);
+		if (error != 0)
+			return error;
+	}
+
+	/* The hole itself. */
+	command.kind = GPU_COMMAND_HOLE;
+	command.first = index;
+	command.count = 1U;
+	level->range = index + 1U;
+	return wb_vector_push(level->commands, &command);
+}
+
+/* Gives a job of the frame to the list of jobs and the composition of it to the level that holds it (its parent). */
+static int
+gpu_level_compose(
+	struct paint_gpu *gpu,
+	struct gpu_level *parent,
+	struct paint_gpu_job *job)
+{
+	struct paint_gpu_command command;
+	int error;
+
+	/* The job joins the frame's, after the jobs of the groups inside it. */
+	error = wb_vector_push(&gpu->jobs, job);
+	if (error != 0) {
+		layer_job_release(job);
+		return error;
+	}
+
+	/* The parent composes it at this point of its drawing. */
+	command.kind = GPU_COMMAND_LAYER;
+	command.first = gpu->jobs.count - 1U;
+	command.count = 1U;
+	error = wb_vector_push(parent->commands, &command);
+	if (error != 0)
+		return error;
+
+	/* What the parent stages next is a range of its own again, after the instances of the picture. */
+	parent->range = gpu->staged.count;
+	return 0;
+}
+
+/* Ends the group drawn as a picture that was opened last: its drawing is complete, and its parent composes it. */
+static int
+gpu_level_close(
+	struct gpu_stager *stager)
+{
+	struct gpu_level *level;
+	struct gpu_level *parent;
+	struct paint_gpu *gpu;
+	int error;
+
+	/* The instances left in the picture's last range. */
+	gpu = stager->gpu;
+	level = gpu_level_top(stager);
+	error = gpu_level_flush(gpu, level);
+	if (error != 0)
+		return error;
+
+	/* The picture is closed; its job goes to the frame's. */
+	stager->depth--;
+	parent = gpu_level_top(stager);
+	error = gpu_level_compose(gpu, parent, &level->job);
+	memset(&level->job, 0, sizeof(level->job));
+	return error;
+}
+
+/* Gives up the pictures still open (the staging failed), freeing what they hold. */
+static void
+gpu_stager_release(
+	struct gpu_stager *stager)
+{
+	/* Each open level's commands. */
+	while (stager->depth > 0) {
+		layer_job_release(&stager->nested[stager->depth - 1U].job);
+		stager->depth--;
+	}
+}
+
+/* Frees the jobs of the last frame and the commands of the frame, leaving them empty. */
+static void
+gpu_jobs_release(
+	struct paint_gpu *gpu)
+{
+	size_t index;
+
+	/* Each job's commands. */
+	for (index = 0; index < gpu->jobs.count; index++)
+		layer_job_release(wb_vector_at(&gpu->jobs, index));
+	wb_vector_clear(&gpu->jobs);
+	wb_vector_clear(&gpu->commands);
+}
+
+/*
+ * Opens a transformed group (one the page draws turned) as a picture of its own: the picture is the group's
+ * rectangle, a pixel wider on each side, drawn unturned at one texel to a pixel; its key is looked up, and a
+ * picture kept is only composed.  The group's items are staged in the picture's coordinates by the walk that
+ * follows (a level is opened for them).
+ *
+ * group is the group's item in the current level's coordinates and group_scroll how far up the level's items
+ * are scrolled (the page's scroll of the item; 0 in a picture).  outcome says what the caller does with the
+ * group: GPU_LAYER_OPENED (stage its items now), GPU_LAYER_DONE (the picture is kept: skip its items),
+ * GPU_LAYER_SKIP (it draws nothing: skip its items) or GPU_LAYER_FLAT (draw its items as they are, unturned).
+ * Returns 0, or an errno (the host is out of memory).
+ */
+static int
+gpu_stage_layer(
+	struct gpu_stager *stager,
+	size_t index,
+	size_t end,
+	const struct paint_item *group,
+	layout_unit group_scroll,
+	int *outcome)
+{
+	struct gpu_key_context context;
+	struct layer_key_input input;
+	struct paint_gpu_job job;
+	struct paint_gpu *gpu;
+	struct gpu_instance box;
+	struct gpu_level *parent;
+	struct gpu_level *level;
+	const struct paint_clip *clip;
+	layout_unit shift_x;
+	layout_unit shift_y;
+	float origin_x;
+	float origin_y;
+	float determinant;
+	float corner_x[4];
+	float corner_y[4];
+	float rect_left;
+	float rect_top;
+	float rect_right;
+	float rect_bottom;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float mapped_x;
+	float mapped_y;
+	float box_left;
+	float box_top;
+	float box_right;
+	float box_bottom;
+	uint64_t key;
+	int64_t started;
+	size_t layer;
+	int bounds_x;
+	int bounds_y;
+	int bounds_right;
+	int bounds_bottom;
+	int source_x;
+	int source_y;
+	int source_right;
+	int source_bottom;
+	int width;
+	int height;
+	int cached;
+	int text;
+	int error;
+	int k;
+
+	/* The time of the group's opening is counted with the groups'. */
+	started = wb_stats_now_us();
+	gpu = stager->gpu;
+	parent = gpu_level_top(stager);
+	clip = paint_clips_top(&parent->clips);
+	*outcome = GPU_LAYER_SKIP;
+
+	/* The map about its origin, as the CPU renderer reads it; one that turns the group to a line draws nothing. */
+	origin_x = layout_to_px(group->map_x);
+	origin_y = layout_to_px(group->map_y - group_scroll);
+	determinant = group->map[0] * group->map[3] - group->map[1] * group->map[2];
+	if (fabsf(determinant) < 1e-6f)
+		return 0;
+
+	/* The group's rectangle, and where its corners go. */
+	rect_left = layout_to_px(group->x);
+	rect_top = layout_to_px(group->y - group_scroll);
+	rect_right = layout_to_px(group->x + group->width);
+	rect_bottom = layout_to_px(group->y - group_scroll + group->height);
+	if (rect_right <= rect_left || rect_bottom <= rect_top)
+		return 0;
+	corner_x[0] = rect_left;
+	corner_y[0] = rect_top;
+	corner_x[1] = rect_right;
+	corner_y[1] = rect_top;
+	corner_x[2] = rect_left;
+	corner_y[2] = rect_bottom;
+	corner_x[3] = rect_right;
+	corner_y[3] = rect_bottom;
+	left = 0.0f;
+	top = 0.0f;
+	right = 0.0f;
+	bottom = 0.0f;
+	for (k = 0; k < 4; k++) {
+		mapped_x = origin_x + group->map[0] * (corner_x[k] - origin_x) + group->map[2] * (corner_y[k] - origin_y);
+		mapped_y = origin_y + group->map[1] * (corner_x[k] - origin_x) + group->map[3] * (corner_y[k] - origin_y);
+		if (k == 0 || mapped_x < left)
+			left = mapped_x;
+		if (k == 0 || mapped_x > right)
+			right = mapped_x;
+		if (k == 0 || mapped_y < top)
+			top = mapped_y;
+		if (k == 0 || mapped_y > bottom)
+			bottom = mapped_y;
+	}
+
+	box_left = left;
+	box_top = top;
+	box_right = right;
+	box_bottom = bottom;
+
+	/* Where it is seen: the whole pixels the mapped rectangle touches, inside the clip and the target. */
+	bounds_x = (int)floorf(left);
+	bounds_y = (int)floorf(top);
+	bounds_right = (int)ceilf(right);
+	bounds_bottom = (int)ceilf(bottom);
+	if (bounds_x < clip->pixel_left)
+		bounds_x = clip->pixel_left;
+	if (bounds_y < clip->pixel_top)
+		bounds_y = clip->pixel_top;
+	if (bounds_right > clip->pixel_right)
+		bounds_right = clip->pixel_right;
+	if (bounds_bottom > clip->pixel_bottom)
+		bounds_bottom = clip->pixel_bottom;
+	if (bounds_x < 0)
+		bounds_x = 0;
+	if (bounds_y < 0)
+		bounds_y = 0;
+	if (bounds_right > (int)parent->extent.width)
+		bounds_right = (int)parent->extent.width;
+	if (bounds_bottom > (int)parent->extent.height)
+		bounds_bottom = (int)parent->extent.height;
+	if (bounds_right <= bounds_x || bounds_bottom <= bounds_y)
+		return 0;
+
+	/* A picture inside pictures this deep is not made: the group is drawn as it is. */
+	if (stager->depth >= PAINT_GPU_LAYER_DEPTH) {
+		wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
+		*outcome = GPU_LAYER_FLAT;
+		return 0;
+	}
+
+	/* The group's picture: its rectangle and a pixel around it, so that it is the same wherever the page scrolls it or whatever map is put on it. */
+	source_x = (int)floorf(rect_left) - 1;
+	source_y = (int)floorf(rect_top) - 1;
+	source_right = (int)ceilf(rect_right) + 1;
+	source_bottom = (int)ceilf(rect_bottom) + 1;
+	width = source_right - source_x;
+	height = source_bottom - source_y;
+
+	/* One too large (or much larger than the target) is cut to the part that is seen: the visible pixels put back by the map's inverse. */
+	if (width > (int)PAINT_GPU_LAYER_EDGE || height > (int)PAINT_GPU_LAYER_EDGE ||
+	    (double)width * (double)height > 4.0 * (double)parent->extent.width * (double)parent->extent.height) {
+		corner_x[0] = (float)bounds_x;
+		corner_y[0] = (float)bounds_y;
+		corner_x[1] = (float)bounds_right;
+		corner_y[1] = (float)bounds_y;
+		corner_x[2] = (float)bounds_x;
+		corner_y[2] = (float)bounds_bottom;
+		corner_x[3] = (float)bounds_right;
+		corner_y[3] = (float)bounds_bottom;
+		for (k = 0; k < 4; k++) {
+			mapped_x = origin_x + (group->map[3] * (corner_x[k] - origin_x) - group->map[2] * (corner_y[k] - origin_y)) / determinant;
+			mapped_y = origin_y + (group->map[0] * (corner_y[k] - origin_y) - group->map[1] * (corner_x[k] - origin_x)) / determinant;
+			if (k == 0 || mapped_x < left)
+				left = mapped_x;
+			if (k == 0 || mapped_x > right)
+				right = mapped_x;
+			if (k == 0 || mapped_y < top)
+				top = mapped_y;
+			if (k == 0 || mapped_y > bottom)
+				bottom = mapped_y;
+		}
+		if (left < rect_left)
+			left = rect_left;
+		if (top < rect_top)
+			top = rect_top;
+		if (right > rect_right)
+			right = rect_right;
+		if (bottom > rect_bottom)
+			bottom = rect_bottom;
+		if (right <= left || bottom <= top)
+			return 0;
+		source_x = (int)floorf(left) - 1;
+		source_y = (int)floorf(top) - 1;
+		source_right = (int)ceilf(right) + 1;
+		source_bottom = (int)ceilf(bottom) + 1;
+		width = source_right - source_x;
+		height = source_bottom - source_y;
+
+		/* Still larger than a picture can be: the group is drawn as it is. */
+		if (width > (int)PAINT_GPU_LAYER_EDGE || height > (int)PAINT_GPU_LAYER_EDGE) {
+			wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
+			*outcome = GPU_LAYER_FLAT;
+			return 0;
+		}
+	}
+
+	/* The rooms for the levels of the staging are made when the first picture is to be drawn. */
+	if (gpu->levels == NULL) {
+		gpu->levels = malloc(PAINT_GPU_LAYER_DEPTH * sizeof(struct gpu_level));
+		if (gpu->levels == NULL)
+			return ENOMEM;
+	}
+	stager->nested = gpu->levels;
+
+	/* What the group's items are shifted by: the picture's top left, and the scroll (the CPU renderer draws a turned group's items at the group's scroll). */
+	shift_x = parent->shift_x + layout_from_px((float)source_x);
+	shift_y = parent->shift_y + layout_from_px((float)source_y) + group_scroll;
+
+	/* The key: what the picture is drawn from, the group's place and map left out. */
+	memset(&input, 0, sizeof(input));
+	input.origin_x = (int)(shift_x / LAYOUT_UNIT);
+	input.origin_y = 0;
+	input.width = (uint32_t)width;
+	input.height = (uint32_t)height;
+	input.scale = 1.0f;
+	input.scroll_y = shift_y;
+	input.video_serial = gpu_key_video;
+	context.video = &stager->inner;
+	context.shift_y = shift_y;
+	input.context = &context;
+	key = layer_key(stager->list, index, end, &input, &text);
+
+	/* The picture: the kept one of the key, or one to draw. */
+	error = layer_take(gpu, key, (uint32_t)width, (uint32_t)height, text, &layer, &cached);
+	if (error != 0) {
+		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is. */
+		wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
+		*outcome = GPU_LAYER_FLAT;
+		return 0;
+	}
+
+	/* How the picture is composed over its parent. */
+	memset(&job, 0, sizeof(job));
+	job.layer = layer;
+	job.cached = cached;
+	job.origin_x = source_x;
+	job.origin_y = source_y;
+	job.width = (uint32_t)width;
+	job.height = (uint32_t)height;
+	for (k = 0; k < 4; k++)
+		job.map[k] = group->map[k];
+	job.map_x = origin_x;
+	job.map_y = origin_y;
+	job.scissor[0] = bounds_x;
+	job.scissor[1] = bounds_y;
+	job.scissor[2] = bounds_right;
+	job.scissor[3] = bounds_bottom;
+	memset(&box, 0, sizeof(box));
+	box.rect[0] = box_left;
+	box.rect[1] = box_top;
+	box.rect[2] = box_right;
+	box.rect[3] = box_bottom;
+	gpu_round(&box, clip);
+	for (k = 0; k < 4; k++) {
+		job.clip[k] = box.clip[k];
+		job.radius_x[k] = box.radius_x[k];
+		job.radius_y[k] = box.radius_y[k];
+	}
+	wb_vector_init(&job.commands, sizeof(struct paint_gpu_command));
+
+	/* What the parent staged so far is drawn before the composition. */
+	error = gpu_level_flush(gpu, parent);
+	if (error != 0) {
+		layer_job_release(&job);
+		return error;
+	}
+
+	/* A picture kept is only composed. */
+	if (cached) {
+		wb_stats_add(WB_STAT_GPU_LAYER_HITS_COUNT, 1);
+		*outcome = GPU_LAYER_DONE;
+		error = gpu_level_compose(gpu, parent, &job);
+		wb_stats_add(WB_STAT_GPU_GROUP_US, wb_stats_now_us() - started);
+		return error;
+	}
+
+	/* Otherwise its items are staged next, in a level of their own. */
+	wb_stats_add(WB_STAT_GPU_LAYER_RENDERS_COUNT, 1);
+	wb_stats_add(WB_STAT_GPU_GROUP_COUNT, 1);
+	level = &stager->nested[stager->depth];
+	paint_clips_init(&level->clips, width, height);
+	level->job = job;
+	level->commands = &level->job.commands;
+	level->range = gpu->staged.count;
+	level->end = end;
+	level->shift_x = shift_x;
+	level->shift_y = shift_y;
+	level->extent.width = (uint32_t)width;
+	level->extent.height = (uint32_t)height;
+	level->video = &stager->inner;
+	stager->depth++;
+	*outcome = GPU_LAYER_OPENED;
+	wb_stats_add(WB_STAT_GPU_GROUP_US, wb_stats_now_us() - started);
+
+	/* Succeeded: the group's items are staged in its picture. */
+	return 0;
+}
+
 /* Turns a display list into the frame's instances; nonzero when the host ran out of memory. */
 static int
 gpu_stage(
@@ -1318,60 +1947,141 @@ gpu_stage(
 	VkExtent2D extent,
 	struct paint_video_state *video)
 {
+	struct gpu_stager stager;
+	struct gpu_level *level;
+	struct paint_item shifted;
 	const struct paint_item *item;
-	struct paint_clips clips;
+	const struct paint_item *used;
 	layout_unit item_scroll;
 	size_t index;
 	size_t end;
+	int outcome;
 	int skipped;
 	int status;
 
-	/* Starts the frame's instances empty, and no hole is made yet. */
+	/* Starts the frame's instances, commands and jobs empty. */
 	wb_vector_clear(&gpu->staged);
-	wb_vector_clear(&gpu->holes);
+	gpu_jobs_release(gpu);
 	if (video != NULL)
 		video->count = 0;
 
+	/* The page is the first level, drawn into the target; the pictures of groups are opened above it. */
+	stager.gpu = gpu;
+	stager.list = list;
+	stager.text = text;
+	stager.scroll = scroll;
+	stager.nested = NULL;
+	stager.depth = 0;
+	memset(&stager.inner, 0, sizeof(stager.inner));
+	if (video != NULL) {
+		stager.inner.picture = video->picture;
+		stager.inner.picture_context = video->picture_context;
+	}
+	level = &stager.page;
+	paint_clips_init(&level->clips, (int)extent.width, (int)extent.height);
+	level->commands = &gpu->commands;
+	level->range = 0;
+	level->end = 0;
+	level->shift_x = 0;
+	level->shift_y = 0;
+	level->extent = extent;
+	level->video = video;
+	memset(&level->job, 0, sizeof(level->job));
+
 	/* Each item in painting order, cut to the clips the list starts and ends. */
-	paint_clips_init(&clips, (int)extent.width, (int)extent.height);
 	for (index = 0; index < list->items.count; index++) {
+		/* The end of the group drawn as a picture that is open: the picture is complete. */
+		if (stager.depth > 0 && index == gpu_level_top(&stager)->end) {
+			while (stager.depth > 0 && index == gpu_level_top(&stager)->end) {
+				status = gpu_level_close(&stager);
+				if (status != 0)
+					goto failed;
+			}
+			continue;
+		}
+
+		/* An item of the page at its scroll, or of a picture at the picture's coordinates (every item at the group's scroll, taken off with the picture's origin). */
+		level = gpu_level_top(&stager);
 		item = wb_vector_at(&list->items, index);
-		item_scroll = paint_item_scroll(scroll, item);
+		used = item;
+		item_scroll = 0;
+		if (stager.depth == 0) {
+			item_scroll = paint_item_scroll(scroll, item);
+		} else {
+			shifted = *item;
+			shifted.x -= level->shift_x;
+			shifted.y -= level->shift_y;
+			if (item->kind == PAINT_GROUP) {
+				shifted.map_x -= level->shift_x;
+				shifted.map_y -= level->shift_y;
+			}
+			used = &shifted;
+		}
 
 		/* A clip starts. */
 		if (item->kind == PAINT_CLIP) {
-			paint_clips_push(&clips, item, item_scroll);
+			paint_clips_push(&level->clips, used, item_scroll);
 			continue;
 		}
 
 		/* The end of a clip. */
 		if (item->kind == PAINT_UNCLIP) {
-			paint_clips_pop(&clips);
+			paint_clips_pop(&level->clips);
 			continue;
 		}
 
 		/*
-		 * A filtered group is drawn apart by the CPU renderer and staged as one image.  A group that changes nothing, or
-		 * that holds a video a layer shows (the layer is a hole in the page, which the CPU drawing cannot make), or that
-		 * the CPU has no memory to draw, is only its items.
+		 * A group the page turns is drawn as a picture of its own, which is composed turned.  A filtered group is
+		 * drawn apart by the CPU renderer and staged as one image (a group inside a picture is not drawn).  A group
+		 * that changes nothing, or that holds a video a layer shows (the layer is a hole in the page, which a
+		 * picture cannot make), or that has no room for a picture, is only its items.
 		 */
 		if (item->kind == PAINT_GROUP) {
-			if (!paint_group_draws(item))
+			if (!paint_group_draws(used))
 				continue;
 			end = paint_group_end(list, index, list->items.count);
-			if (gpu_group_shows_layer(list, index, end, video))
+
+			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
+			if (!gpu_group_filtered(used) && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
+				end = list->items.count;
+			if (gpu_group_shows_layer(list, index, end, level->video))
 				continue;
-			skipped = 0;
-			status = gpu_stage_group(gpu, list, text, scroll, index, end, extent, paint_clips_top(&clips), video, &skipped);
+			if (gpu_group_filtered(used)) {
+				if (stager.depth > 0) {
+					wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
+					index = end;
+					continue;
+				}
+				skipped = 0;
+				status = gpu_stage_group(gpu, list, text, scroll, index, end, extent, paint_clips_top(&level->clips), video, &skipped);
+				if (status != 0)
+					goto failed;
+				if (!skipped)
+					index = end;
+				continue;
+			}
+			status = gpu_stage_layer(&stager, index, end, used, item_scroll, &outcome);
 			if (status != 0)
-				return status;
-			if (!skipped)
+				goto failed;
+			if (outcome == GPU_LAYER_DONE || outcome == GPU_LAYER_SKIP)
 				index = end;
 			continue;
 		}
 
-		/* A backdrop filter works on pixels already drawn; the GPU path draws none of it. */
-		if (item->kind == PAINT_BACKDROP || item->kind == PAINT_GROUP_END)
+		/* A backdrop filter works on pixels already drawn: the CPU renderer draws its rectangle again, staged as one image (one that changes nothing is skipped).  Inside a picture it is not drawn. */
+		if (item->kind == PAINT_BACKDROP) {
+			if (!paint_group_draws(used))
+				continue;
+			if (stager.depth > 0) {
+				wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
+				continue;
+			}
+			status = gpu_stage_group(gpu, list, text, scroll, index, index, extent, paint_clips_top(&level->clips), video, &skipped);
+			if (status != 0)
+				goto failed;
+			continue;
+		}
+		if (item->kind == PAINT_GROUP_END)
 			continue;
 
 		/* A frame committed apart that the drawing did not resolve shows nothing. */
@@ -1380,36 +2090,52 @@ gpu_stage(
 
 		/* A rectangle is one instance. */
 		if (item->kind == PAINT_RECT) {
-			status = gpu_stage_rect(gpu, item, item_scroll, extent, paint_clips_top(&clips));
+			status = gpu_stage_rect(gpu, used, item_scroll, level->extent, paint_clips_top(&level->clips));
 			if (status != 0)
-				return status;
+				goto failed;
 			continue;
 		}
 
 		/* A video is one instance: a hole or a black rectangle. */
 		if (item->kind == PAINT_VIDEO) {
-			status = gpu_stage_video(gpu, item, item_scroll, extent, paint_clips_top(&clips), video);
+			status = gpu_stage_video(gpu, level, used, item_scroll, paint_clips_top(&level->clips));
 			if (status != 0)
-				return status;
+				goto failed;
 			continue;
 		}
 
 		/* An image is one instance. */
 		if (item->kind == PAINT_IMAGE) {
-			status = gpu_stage_image(gpu, item, item_scroll, extent, paint_clips_top(&clips));
+			status = gpu_stage_image(gpu, used, item_scroll, level->extent, paint_clips_top(&level->clips));
 			if (status != 0)
-				return status;
+				goto failed;
 			continue;
 		}
 
 		/* A text run is one instance a glyph. */
-		status = gpu_stage_text(gpu, item, text, item_scroll, extent, paint_clips_top(&clips));
+		status = gpu_stage_text(gpu, used, text, item_scroll, level->extent, paint_clips_top(&level->clips));
 		if (status != 0)
-			return status;
+			goto failed;
 	}
+
+	/* A group that was not closed ends with the list. */
+	while (stager.depth > 0) {
+		status = gpu_level_close(&stager);
+		if (status != 0)
+			goto failed;
+	}
+
+	/* The page's last range of instances. */
+	status = gpu_level_flush(gpu, &stager.page);
+	if (status != 0)
+		goto failed;
 
 	/* Succeeded: the instances are staged. */
 	return 0;
+
+failed:
+	gpu_stager_release(&stager);
+	return status;
 }
 
 /* Hashes pixels: 64-bit FNV-1a over each pixel as one word. */
@@ -1457,7 +2183,9 @@ gpu_group_shows_layer(
 
 /*
  * Stages a filtered group: drawn apart by the CPU renderer (the filters work on its pixels) and put on the page as an
- * image over the group's rectangle.  The same pixels as an earlier frame's get the same serial, so the atlas keeps them.
+ * image over the group's rectangle.  A backdrop item (start is end) is staged the same way: the page up to it drawn
+ * again by the CPU renderer inside its rectangle, filtered, as an opaque image.  The same pixels as an earlier frame's
+ * get the same serial, so the atlas keeps them.
  */
 static int
 gpu_stage_group(
@@ -1475,14 +2203,19 @@ gpu_stage_group(
 	const struct paint_item *group;
 	struct paint_group_picture picture;
 	struct paint_video_state inner;
+	struct paint_clip plain;
 	struct paint_gpu_group *known;
 	struct paint_gpu_group entry;
 	struct paint_item shown;
 	struct img_bitmap image;
 	layout_unit group_scroll;
 	uint64_t hash;
+	int64_t started;
 	size_t index;
 	int status;
+
+	/* The time of the whole staging of the group is counted. */
+	started = wb_stats_now_us();
 
 	/* The group's items see the same video pictures as the page does; there is no layer hole in a group. */
 	memset(&inner, 0, sizeof(inner));
@@ -1491,16 +2224,27 @@ gpu_stage_group(
 		inner.picture_context = video->picture_context;
 	}
 	*skipped = 0;
-	status = paint_software_group(list, text, start, end, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
+	group = wb_vector_at(&list->items, start);
+	if (group->kind == PAINT_BACKDROP)
+		status = paint_software_backdrop(list, text, start, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
+	else
+		status = paint_software_group(list, text, start, end, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
 	if (status == ENOMEM) {
-		/* No memory to draw it apart: the caller stages its items as they are. */
+		/* No memory to draw it apart: the caller stages its items as they are (a backdrop is left out). */
 		*skipped = 1;
+		wb_stats_add(WB_STAT_GPU_GROUP_US, wb_stats_now_us() - started);
 		return 0;
 	}
 	if (status != 0)
 		return status;
-	if (picture.width == 0)
+	if (picture.width == 0) {
+		wb_stats_add(WB_STAT_GPU_GROUP_US, wb_stats_now_us() - started);
 		return 0;
+	}
+
+	/* A picture the CPU drew is counted, with its pixels. */
+	wb_stats_add(WB_STAT_GPU_GROUP_COUNT, 1);
+	wb_stats_add(WB_STAT_GPU_GROUP_PIXELS, (int64_t)picture.width * (int64_t)picture.height);
 
 	/* Its serial: the one of the same pixels in an earlier frame, or a new one. */
 	hash = gpu_group_hash(picture.pixels, (size_t)picture.width * (size_t)picture.height);
@@ -1527,8 +2271,7 @@ gpu_stage_group(
 		}
 	}
 
-	/* The picture as an image over the group's rectangle (already scrolled, so the item's scroll goes back in). */
-	group = wb_vector_at(&list->items, start);
+	/* The picture as an image over the group's rectangle (already scrolled, so the item's scroll goes back in); the corners of its clips are cut into it already. */
 	group_scroll = paint_item_scroll(scroll, group);
 	image.pixels = picture.pixels;
 	image.width = picture.width;
@@ -1541,10 +2284,13 @@ gpu_stage_group(
 	shown.height = layout_from_px((float)picture.height);
 	shown.color = 0xff000000U;
 	shown.image = &image;
-	status = gpu_stage_image(gpu, &shown, group_scroll, extent, clip);
+	plain = *clip;
+	plain.round_count = 0;
+	status = gpu_stage_image(gpu, &shown, group_scroll, extent, &plain);
 
 	/* The atlas holds a copy of the texels already. */
 	free(picture.pixels);
+	wb_stats_add(WB_STAT_GPU_GROUP_US, wb_stats_now_us() - started);
 	return status;
 }
 
@@ -1552,12 +2298,13 @@ gpu_stage_group(
 static int
 gpu_stage_video(
 	struct paint_gpu *gpu,
+	struct gpu_level *level,
 	const struct paint_item *item,
 	layout_unit scroll_y,
-	VkExtent2D extent,
-	const struct paint_clip *clip,
-	struct paint_video_state *video)
+	const struct paint_clip *clip)
 {
+	struct paint_video_state *video;
+	VkExtent2D extent;
 	const struct img_bitmap *picture;
 	struct gpu_instance instance;
 	struct paint_item black;
@@ -1568,6 +2315,10 @@ gpu_stage_video(
 	int last_x;
 	int last_y;
 	int error;
+
+	/* The level the video is in: its size, and the layers it may show. */
+	video = level->video;
+	extent = level->extent;
 
 	/* No layer: the picture the CPU holds as an image, or the video's rectangle in black. */
 	if (!paint_video_hole(item, scroll_y, clip, video, &first_x, &first_y, &last_x, &last_y)) {
@@ -1584,18 +2335,20 @@ gpu_stage_video(
 		return gpu_stage_rect(gpu, &black, scroll_y, extent, clip);
 	}
 
-	/* The hole: its whole pixels, transparent, written without blending. */
+	/* The hole: its whole pixels, an opaque rectangle cut by the clip's rounded corners that clears what it covers. */
 	memset(&instance, 0, sizeof(instance));
 	instance.rect[0] = (float)first_x;
 	instance.rect[1] = (float)first_y;
 	instance.rect[2] = (float)last_x;
 	instance.rect[3] = (float)last_y;
+	instance.color[3] = 1.0f;
 	instance.atlas[2] = GPU_KIND_RECT;
+	gpu_round(&instance, clip);
 	index = gpu->staged.count;
 	error = wb_vector_push(&gpu->staged, &instance);
 	if (error != 0)
 		return error;
-	error = wb_vector_push(&gpu->holes, &index);
+	error = gpu_level_hole(level, index);
 	if (error != 0)
 		return error;
 
@@ -1638,9 +2391,10 @@ gpu_stage_rect(
 	if (instance.rect[3] <= 0.0f || instance.rect[1] >= (float)extent.height)
 		return 0;
 
-	/* Its color and kind. */
+	/* Its color, kind and rounded clip. */
 	gpu_color(item->color, instance.color);
 	instance.atlas[2] = GPU_KIND_RECT;
+	gpu_round(&instance, clip);
 
 	/* Adds it. */
 	error = wb_vector_push(&gpu->staged, &instance);
@@ -1663,6 +2417,7 @@ gpu_stage_text(
 {
 	struct gpu_instance instance;
 	struct text_glyph glyph;
+	int64_t started;
 	uint32_t atlas_x;
 	uint32_t atlas_y;
 	int baseline;
@@ -1729,12 +2484,14 @@ gpu_stage_text(
 			continue;
 
 		/* Its bitmap and its place in the atlas, only for a glyph inside the clip; a glyph the full atlas cannot take is left out of this frame. */
+		started = wb_stats_now_us();
 		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
 		if (error != 0)
 			return error;
 		if (glyph.bitmap == NULL)
 			continue;
 		placed = gpu_place(gpu, &glyph, &atlas_x, &atlas_y);
+		wb_stats_add(WB_STAT_GPU_GLYPH_US, wb_stats_now_us() - started);
 		if (!placed)
 			continue;
 
@@ -1743,6 +2500,7 @@ gpu_stage_text(
 		instance.rect[1] = (float)top;
 		instance.rect[2] = (float)right;
 		instance.rect[3] = (float)bottom;
+		gpu_round(&instance, clip);
 		if (item->vertical) {
 			instance.atlas[0] = (float)atlas_x;
 			instance.atlas[1] = (float)atlas_y;
@@ -1775,7 +2533,7 @@ gpu_place(
 {
 	struct paint_gpu_slot *slot;
 	const uint8_t *source;
-	uint8_t *target;
+	uint32_t *target;
 	uint32_t width;
 	uint32_t height;
 	uint32_t left;
@@ -1811,9 +2569,9 @@ gpu_place(
 	wb_stats_add(WB_STAT_GPU_ATLAS_UPLOAD_BYTES, (int64_t)width * (int64_t)height * 4);
 	for (row = 0U; row < height; row++) {
 		source = glyph->bitmap + (size_t)row * width;
-		target = gpu->atlas_map + (size_t)(top + row) * gpu->atlas_pitch + (size_t)left * 4U;
+		target = (uint32_t *)(void *)(gpu->atlas_map + (size_t)(top + row) * gpu->atlas_pitch + (size_t)left * 4U);
 		for (column = 0U; column < width; column++)
-			memset(target + (size_t)column * 4U, source[column], 4U);
+			target[column] = (uint32_t)source[column] * 0x01010101U;
 	}
 
 	/* Records the place. */
@@ -1896,6 +2654,7 @@ gpu_stage_image(
 	instance.atlas[2] = GPU_KIND_IMAGE;
 	/* The image's alpha scales its texels'. */
 	instance.color[3] = (float)(item->color >> 24) / 255.0f;
+	gpu_round(&instance, clip);
 
 	/* Adds it. */
 	error = wb_vector_push(&gpu->staged, &instance);
@@ -2230,6 +2989,56 @@ gpu_atlas_empty(
 	return gpu->slot_count == 0 && gpu->images.count == 0 && gpu->shelf_x == 0U && gpu->shelf_y == 0U;
 }
 
+/*
+ * Gives an instance the rounded clip that cuts it: the innermost of the
+ * clips' rounded corners whose corner squares its rectangle reaches (the
+ * fragment shader cuts by one; the others' corners it reaches are not cut).
+ */
+static void
+gpu_round(
+	struct gpu_instance *instance,
+	const struct paint_clip *clip)
+{
+	const struct paint_clip_round *round;
+	float corner_left;
+	float corner_top;
+	int index;
+	int corner;
+
+	/* None by default. */
+	memset(instance->clip, 0, sizeof(instance->clip));
+	memset(instance->radius_x, 0, sizeof(instance->radius_x));
+	memset(instance->radius_y, 0, sizeof(instance->radius_y));
+
+	/* The innermost whose corner square the rectangle overlaps. */
+	for (index = clip->round_count - 1; index >= 0; index--) {
+		round = &clip->round[index];
+		for (corner = 0; corner < 4; corner++) {
+			if (round->radius[corner][0] <= 0.0f || round->radius[corner][1] <= 0.0f)
+				continue;
+			corner_left = corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? round->left : round->right - round->radius[corner][0];
+			corner_top = corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? round->top : round->bottom - round->radius[corner][1];
+			if (instance->rect[0] < corner_left + round->radius[corner][0] && instance->rect[2] > corner_left &&
+			    instance->rect[1] < corner_top + round->radius[corner][1] && instance->rect[3] > corner_top)
+				break;
+		}
+		if (corner < 4)
+			break;
+	}
+	if (index < 0)
+		return;
+
+	/* Its rectangle and radii, clockwise from the top left. */
+	instance->clip[0] = round->left;
+	instance->clip[1] = round->top;
+	instance->clip[2] = round->right;
+	instance->clip[3] = round->bottom;
+	for (corner = 0; corner < 4; corner++) {
+		instance->radius_x[corner] = round->radius[corner][0];
+		instance->radius_y[corner] = round->radius[corner][1];
+	}
+}
+
 /* Converts a 0xAARRGGBB color to red, green, blue and alpha from 0 to 1. */
 static void
 gpu_color(
@@ -2243,7 +3052,67 @@ gpu_color(
 	out[3] = (float)(color >> 24) / 255.0f;
 }
 
-/* Records a frame into a command buffer the caller began: the atlas made visible to the shader, then the pass with every instance. */
+/* Binds what the instances are drawn with: the pipeline, the atlas, the buffer and the target's size. */
+static void
+gpu_bind(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands,
+	VkExtent2D extent)
+{
+	VkBuffer buffers[1];
+	VkDeviceSize offsets[1];
+	float size[4];
+
+	/* The target's size is what the vertex shader divides by. */
+	size[0] = (float)extent.width;
+	size[1] = (float)extent.height;
+	size[2] = 0.0f;
+	size[3] = 0.0f;
+	buffers[0] = gpu->instances;
+	offsets[0] = 0U;
+	vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
+	vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &gpu->set, 0U, NULL);
+	vkCmdBindVertexBuffers(commands, 0U, 1U, buffers, offsets);
+	vkCmdPushConstants(commands, gpu->layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(size), size);
+}
+
+/*
+ * Records the commands of a drawing of an extent into a render pass that is begun, in order: the instances between
+ * the holes are blended, each hole is written as it is, and a picture is composed (which leaves the renderer's
+ * pipeline unbound, so it is bound again after).
+ */
+void
+paint_gpu_commands_record(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands,
+	const struct wb_vector *list,
+	VkExtent2D extent)
+{
+	const struct paint_gpu_command *command;
+	size_t index;
+
+	/* Nothing to draw. */
+	if (list->count == 0)
+		return;
+
+	/* Each command in the order the walk over the items made them. */
+	gpu_bind(gpu, commands, extent);
+	for (index = 0; index < list->count; index++) {
+		command = wb_vector_at(list, index);
+		if (command->kind == GPU_COMMAND_RANGE) {
+			vkCmdDraw(commands, (uint32_t)(command->count * GPU_CORNERS), 1U, (uint32_t)(command->first * GPU_CORNERS), 0U);
+		} else if (command->kind == GPU_COMMAND_HOLE) {
+			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->hole_pipeline);
+			vkCmdDraw(commands, GPU_CORNERS, 1U, (uint32_t)(command->first * GPU_CORNERS), 0U);
+			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
+		} else {
+			layer_record_composite(gpu, commands, command->first, extent);
+			gpu_bind(gpu, commands, extent);
+		}
+	}
+}
+
+/* Records a frame into a command buffer the caller began: the atlas made visible to the shader, the pictures of groups drawn, then the pass with every instance. */
 static void
 gpu_record(
 	struct paint_gpu *gpu,
@@ -2257,12 +3126,6 @@ gpu_record(
 	VkClearValue clear;
 	VkViewport viewport;
 	VkRect2D scissor;
-	VkBuffer buffers[1];
-	VkDeviceSize offsets[1];
-	float size[4];
-	size_t first;
-	size_t hole;
-	size_t index;
 
 	/* The host's writes to the atlas before the shader reads it (the first frame also leaves the preinitialized layout). */
 	memset(&barrier, 0, sizeof(barrier));
@@ -2281,6 +3144,9 @@ gpu_record(
 	barrier.subresourceRange.layerCount = 1U;
 	vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
 	gpu->atlas_ready = 1;
+
+	/* The pictures of the groups that are drawn again, each in a pass of its own, before the page reads them. */
+	layer_record(gpu, commands);
 
 	/* The pass, cleared to the canvas pixel (exact in an 8-bit target). */
 	memset(&clear, 0, sizeof(clear));
@@ -2307,33 +3173,8 @@ gpu_record(
 	vkCmdSetViewport(commands, 0U, 1U, &viewport);
 	vkCmdSetScissor(commands, 0U, 1U, &scissor);
 
-	/* Every instance of the square, in the list's order. */
-	if (gpu->staged.count != 0) {
-		size[0] = (float)extent.width;
-		size[1] = (float)extent.height;
-		size[2] = 0.0f;
-		size[3] = 0.0f;
-		buffers[0] = gpu->instances;
-		offsets[0] = 0U;
-		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
-		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &gpu->set, 0U, NULL);
-		vkCmdBindVertexBuffers(commands, 0U, 1U, buffers, offsets);
-		vkCmdPushConstants(commands, gpu->layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(size), size);
-
-		/* The instances between the holes are blended; each hole is written as it is. */
-		first = 0;
-		for (index = 0; index < gpu->holes.count; index++) {
-			hole = *(const size_t *)wb_vector_at(&gpu->holes, index);
-			if (hole > first)
-				vkCmdDraw(commands, (uint32_t)((hole - first) * GPU_CORNERS), 1U, (uint32_t)(first * GPU_CORNERS), 0U);
-			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->hole_pipeline);
-			vkCmdDraw(commands, GPU_CORNERS, 1U, (uint32_t)(hole * GPU_CORNERS), 0U);
-			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
-			first = hole + 1U;
-		}
-		if (gpu->staged.count > first)
-			vkCmdDraw(commands, (uint32_t)((gpu->staged.count - first) * GPU_CORNERS), 1U, (uint32_t)(first * GPU_CORNERS), 0U);
-	}
+	/* Every command of the page, in the list's order. */
+	paint_gpu_commands_record(gpu, commands, &gpu->commands, extent);
 
 	/* The pass ends with the image in the final layout. */
 	vkCmdEndRenderPass(commands);
@@ -2531,7 +3372,7 @@ offscreen_image(
 
 	/* Its memory, of any type the image takes. */
 	vkGetImageMemoryRequirements(offscreen->device, offscreen->image, &requirements);
-	error = gpu_memory(offscreen->physical, offscreen->device, &requirements, 0U, &offscreen->memory, &offscreen->operation);
+	error = paint_gpu_memory(offscreen->physical, offscreen->device, &requirements, 0U, &offscreen->memory, &offscreen->operation);
 	if (error != VK_SUCCESS)
 		return error;
 	offscreen->memory_bytes = (size_t)requirements.size;

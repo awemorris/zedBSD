@@ -138,6 +138,7 @@ static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box
 static void inline_add_replaced(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *box);
 static int inline_first_baseline(const struct layout_box *box, layout_unit *baseline, int depth);
+static layout_unit inline_control_baseline(const struct layout_box *box);
 static int inline_row_synthesized(const struct layout_box *row, layout_unit *baseline);
 static int inline_items_baseline(const struct layout_box *box, layout_unit *baseline, int last, int vertical);
 static int inline_is_legend(const struct layout_box *box, const struct layout_box *child);
@@ -149,7 +150,7 @@ static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, in
 static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, unsigned char *before, unsigned char *after);
 static void inline_align(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, struct inline_reach *reach, size_t count, layout_unit *above, layout_unit *below);
 static layout_unit inline_shift(struct layout_tree *tree, const struct layout_box *box, const struct css_style *style, const struct inline_reach *reach);
-static layout_unit inline_x_height(struct layout_tree *tree, const struct css_style *style);
+static layout_unit inline_half_x_height(struct layout_tree *tree, const struct css_style *style);
 static const struct css_style *inline_align_style(const struct layout_fragment *fragment, const struct layout_box *block);
 static void inline_place_atomics(const struct layout_line *line);
 static void inline_replaced_extent(const struct layout_box *box, layout_unit *above, layout_unit *below);
@@ -945,6 +946,14 @@ inline_last_baseline(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
+	/* A form control drawn as a replaced box: its text's (a textarea gives a block around it none, as a box that scrolls). */
+	if (box->replaced && box->control != DOM_CONTROL_NONE) {
+		if (!box->has_baseline || box->control == DOM_CONTROL_TEXTAREA)
+			return 0;
+		*baseline = inline_control_baseline(box);
+		return 1;
+	}
+
 	/* A flex or grid container's: its last row's or line's (when its items know where they were put). */
 	if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
@@ -1009,8 +1018,9 @@ inline_last_baseline(
 
 /*
  * Measures how far an inline replaced box reaches above and below the
- * baseline: an image's whole margin box stands on it; a form control's
- * text's baseline is on it, the rest of its margin box below.
+ * baseline: an image's whole margin box stands on it, a checkbox's or a
+ * radio button's border box; a form control's text's baseline is on it,
+ * the rest of its margin box below.
  */
 static void
 inline_replaced_extent(
@@ -1023,16 +1033,48 @@ inline_replaced_extent(
 	/* The margin box. */
 	height = inline_margin_height(box);
 
-	/* An image, or a control without text, is all above the baseline. */
-	if (!box->has_baseline) {
+	/*
+	 * An image, or a control without text, is all above the baseline; so is
+	 * a textarea, whose bottom margin edge stands on the line's baseline as
+	 * a box that scrolls does.
+	 */
+	if (!box->has_baseline || box->control == DOM_CONTROL_TEXTAREA) {
 		*above = height;
 		*below = 0;
+
+		/* A checkbox or a radio button stands on its border box's bottom: its bottom margin is below the baseline. */
+		if (box->control == DOM_CONTROL_CHECKBOX || box->control == DOM_CONTROL_RADIO) {
+			*below = box->margin[CSS_BOTTOM];
+			*above = height - *below;
+		}
 		return;
 	}
 
 	/* A control's text baseline is its margin, border and padding above its content, and its text's baseline in it. */
-	*above = box->margin[CSS_TOP] + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->control_baseline;
+	*above = box->margin[CSS_TOP] + box->border[CSS_TOP] + box->padding[CSS_TOP] + inline_control_baseline(box);
 	*below = height - *above;
+}
+
+/*
+ * Finds a control's text baseline below its content box's top: a
+ * textarea's first line is at the top, the one line of any other control
+ * drawn as a replaced box is centered in the content box's height (a
+ * <button>'s baseline is its laid out content's already).
+ */
+static layout_unit
+inline_control_baseline(
+	const struct layout_box *box)
+{
+	layout_unit room;
+
+	if (!box->replaced || box->control == DOM_CONTROL_TEXTAREA)
+		return box->control_baseline;
+
+	/* A select too short for its line keeps the line at its top. */
+	room = box->height - box->natural_height;
+	if (room < 0 && box->control == DOM_CONTROL_SELECT)
+		room = 0;
+	return box->control_baseline + room / 2;
 }
 
 /* Measures a box's margin box height. */
@@ -2670,7 +2712,7 @@ inline_shift(
 {
 	struct text_metrics metrics;
 	struct text_font font;
-	layout_unit x_height;
+	layout_unit half_x;
 	layout_unit line_above;
 	layout_unit line_below;
 	layout_unit shift;
@@ -2681,8 +2723,8 @@ inline_shift(
 	switch (style->vertical_align) {
 	case CSS_VALIGN_MIDDLE:
 		/* The piece's middle goes to half the parent's x-height above the baseline. */
-		x_height = inline_x_height(tree, box->style);
-		shift = (reach->above - reach->below) / 2 - x_height / 2;
+		half_x = inline_half_x_height(tree, box->style);
+		shift = (reach->above - reach->below) / 2 - half_x;
 		break;
 	case CSS_VALIGN_TEXT_TOP:
 	case CSS_VALIGN_TEXT_BOTTOM:
@@ -2729,26 +2771,32 @@ inline_shift(
 }
 
 /*
- * Measures a style's font's x-height: how far the top of an "x" is above
- * the baseline, or half the font size when the glyph cannot be drawn.
+ * Measures half of a style's font's x-height: how far the middle of an
+ * "x" is above the baseline.  The x-height is the font's own measure,
+ * unrounded, as Chromium takes it; when the font has none, the top of the
+ * drawn "x" stands for it, or a quarter of the font size when the glyph
+ * cannot be drawn.
  */
 static layout_unit
-inline_x_height(
+inline_half_x_height(
 	struct layout_tree *tree,
 	const struct css_style *style)
 {
 	struct text_font font;
 	struct text_glyph glyph;
+	float x_height;
 	int error;
 
-	/* The drawn "x" of the style's font. */
+	/* The font's own x-height, halved and rounded to a layout unit. */
 	layout_font_of(tree, style, &font);
+	if (text_font_x_height(tree->text, &font, &x_height) == 0)
+		return layout_from_px(x_height / 2.0f);
+
+	/* Otherwise the drawn "x" of the style's font, its top above the baseline. */
 	error = text_glyph(tree->text, &font, 'x', 1, &glyph);
 	if (error != 0 || glyph.top <= 0)
-		return layout_from_px(style->font_size / 2.0f);
-
-	/* Its top above the baseline. */
-	return (layout_unit)glyph.top * LAYOUT_UNIT;
+		return layout_from_px(style->font_size / 4.0f);
+	return (layout_unit)glyph.top * LAYOUT_UNIT / 2;
 }
 
 /*
@@ -2896,10 +2944,27 @@ inline_font_extent(
 	if (style->line_height.unit == CSS_UNIT_PX)
 		height = layout_from_px(style->line_height.value);
 
-	/* Half the leading goes above, half below. */
+	/* Half the leading goes above (to whole pixels), the rest below. */
 	leading = height - content;
-	*above = (layout_unit)metrics.ascent * LAYOUT_UNIT + leading / 2;
+	*above = (layout_unit)metrics.ascent * LAYOUT_UNIT + layout_leading_above(leading);
 	*below = height - *above;
+}
+
+/*
+ * Returns the part of a line's leading (its height less the glyphs' own
+ * height, negative when the line is shorter) that goes above the ascent:
+ * half of it, floored to a whole pixel as in Chromium, so a baseline sits on
+ * the same pixel there; the rest goes below.
+ */
+layout_unit
+layout_leading_above(layout_unit leading)
+{
+	layout_unit half;
+
+	half = leading / 2;
+	if (half >= 0)
+		return half / LAYOUT_UNIT * LAYOUT_UNIT;
+	return -((-half + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT);
 }
 
 /*
@@ -3017,7 +3082,7 @@ inline_room(
 		*width = 0;
 }
 
-/* Tells whether an inline box paints something of its own: a background, a border or padding. */
+/* Tells whether an inline box paints something of its own: a background, a border, padding or an outline. */
 static int
 inline_decorated(
 	const struct layout_box *box)
@@ -3025,6 +3090,8 @@ inline_decorated(
 	int side;
 
 	if ((box->style->background_color >> 24) != 0 || layout_box_has_background(box))
+		return 1;
+	if (box->style->outline_width > 0)
 		return 1;
 	for (side = 0; side < 4; side++) {
 		if (box->border[side] != 0 || box->padding[side] != 0)
@@ -3321,7 +3388,7 @@ inline_first_baseline(
 	if (box->control != DOM_CONTROL_NONE) {
 		if (!box->has_baseline)
 			return 0;
-		*baseline = box->control_baseline;
+		*baseline = inline_control_baseline(box);
 		return 1;
 	}
 
@@ -3354,9 +3421,9 @@ inline_first_baseline(
 		return 1;
 	}
 
-	/* A block of blocks: the first child in the flow that has one, below where that child's content starts. */
+	/* A block of blocks: the first child in the flow that has one (of the replaced ones, a control), below where that child's content starts. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE || child->replaced)
+		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE || (child->replaced && child->control == DOM_CONTROL_NONE))
 			continue;
 		if (inline_is_legend(box, child))
 			continue;
@@ -3373,9 +3440,25 @@ inline_first_baseline(
 }
 
 /*
+ * Finds a replaced box's baseline as a distance below the top of its border
+ * box: a control's text's (its first line's in a textarea).  Reports whether
+ * it has one (an image or a control without text has none).
+ */
+static int
+inline_replaced_baseline(
+	const struct layout_box *box,
+	layout_unit *baseline)
+{
+	if (box->control == DOM_CONTROL_NONE || !box->has_baseline)
+		return 0;
+	*baseline = box->border[CSS_TOP] + box->padding[CSS_TOP] + inline_control_baseline(box);
+	return 1;
+}
+
+/*
  * Finds a laid out box's first baseline as a distance below the top of its
- * border box.  Reports whether it has one (a replaced box or a box without
- * lines has none).
+ * border box.  Reports whether it has one (an image, a control without
+ * text or a box without lines has none).
  */
 int
 layout_first_baseline(
@@ -3384,9 +3467,9 @@ layout_first_baseline(
 {
 	layout_unit inner;
 
-	/* A replaced box has no baseline of its own. */
+	/* A replaced box has no baseline of its own, but a control's text does. */
 	if (box->replaced)
-		return 0;
+		return inline_replaced_baseline(box, baseline);
 	if (!inline_first_baseline(box, &inner, 0))
 		return 0;
 
@@ -3584,9 +3667,9 @@ layout_last_baseline(
 {
 	layout_unit inner;
 
-	/* A replaced box has no baseline of its own. */
+	/* A replaced box has no baseline of its own, but a control's text does. */
 	if (box->replaced)
-		return 0;
+		return inline_replaced_baseline(box, baseline);
 	if (!inline_last_baseline(box, &inner, 0))
 		return 0;
 

@@ -68,6 +68,18 @@ const struct bind_interface bind_svg_tspan_element_interface = {
 const struct bind_interface bind_svg_text_path_element_interface = {
     "SVGTextPathElement", BIND_SVG_TEXT_CONTENT_ELEMENT, 0, NULL, NULL, NULL, NULL};
 
+/* SVG a, use and image are graphics elements whose href the prelude reflects. */
+const struct bind_interface bind_svg_a_element_interface = {
+    "SVGAElement", BIND_SVG_GRAPHICS_ELEMENT, 0, NULL, NULL, NULL, NULL};
+
+/* Exact SVG use nodes have their own interface. */
+const struct bind_interface bind_svg_use_element_interface = {
+    "SVGUseElement", BIND_SVG_GRAPHICS_ELEMENT, 0, NULL, NULL, NULL, NULL};
+
+/* Exact SVG image nodes have their own interface. */
+const struct bind_interface bind_svg_image_element_interface = {
+    "SVGImageElement", BIND_SVG_GRAPHICS_ELEMENT, 0, NULL, NULL, NULL, NULL};
+
 static int svg_text_this(struct vm_realm *realm, vm_value receiver, struct dom_element **element);
 static int svg_text_count(struct bind_window *window, struct dom_element *element, struct vm_cell **cursor, size_t *count);
 static int svg_text_style(struct bind_window *window, struct dom_element *element, struct css_style *style);
@@ -103,6 +115,18 @@ bind_svg_node_interface(
 	same = vm_string_equal_ascii(element->local_name, "rect");
 	if (same)
 		return BIND_SVG_RECT_ELEMENT;
+
+	/* The link, use and image nodes have their own interfaces with an href. */
+	if (vm_string_equal_ascii(element->local_name, "a"))
+		return BIND_SVG_A_ELEMENT;
+	if (vm_string_equal_ascii(element->local_name, "use"))
+		return BIND_SVG_USE_ELEMENT;
+	if (vm_string_equal_ascii(element->local_name, "image"))
+		return BIND_SVG_IMAGE_ELEMENT;
+
+	/* A style element has its sheet. */
+	if (vm_string_equal_ascii(element->local_name, "style"))
+		return BIND_SVG_STYLE_ELEMENT;
 
 	/* Succeeded: other SVG nodes retain their genuine generic SVG identity. */
 	return BIND_SVG_ELEMENT;
