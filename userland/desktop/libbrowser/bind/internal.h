@@ -469,6 +469,11 @@ struct bind_window {
 	struct vm_cell *follow_hyperlink;
 	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
 	struct vm_cell *submit_form;
+	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
+	struct vm_cell *violation_hook;
+	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
+	struct bind_csp_policy **csp;
+	size_t csp_count;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
 	int top_navigation_replace;
@@ -512,6 +517,9 @@ struct bind_window {
 	 */
 	int activated;
 };
+
+/* A Content-Security-Policy a window is under (csp.c). */
+struct bind_csp_policy;
 
 /* One traced inline source owns its C model and original DOM Text until its final GC release. */
 struct bind_style_sheet {
@@ -872,6 +880,8 @@ int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value 
 void bind_port_forget(struct bind_window *window);
 int bind_run_inline_script(struct bind_window *window, struct dom_element *script);
 int bind_reflection_base(struct dom_document *document, struct net_url *base);
+/* The realm's check of a string made into code (eval, Function): throws an EvalError when the Content-Security-Policy refuses it. */
+int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source);
 int bind_reflect_url_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
 int bind_reflect_url_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count, vm_value *result);
 int bind_object_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);

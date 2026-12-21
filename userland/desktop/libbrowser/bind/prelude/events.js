@@ -17,3 +17,36 @@
     def(g, p[0], C);
     EVENT_INTERFACES[p[0]] = C;
   });
+
+  // SecurityPolicyViolationEvent: what a Content-Security-Policy violation tells the document (the fields are read-only, their defaults are empty text and 0, and the disposition "enforce").
+  (function () {
+    var FIELDS = ['documentURI', 'referrer', 'blockedURI', 'violatedDirective', 'effectiveDirective', 'originalPolicy', 'sourceFile', 'sample',
+      'disposition', 'statusCode', 'lineNumber', 'columnNumber'];
+    var NUMBERS = { statusCode: true, lineNumber: true, columnNumber: true };
+    var values = new SAFE_WEAK_MAP();
+    var C = class extends SAFE_EVENT {
+      constructor(type, init) {
+        super(type, init);
+        var held = OBJECT_CREATE(null);
+        FIELDS.forEach(function (k) {
+          var x = init === undefined || init === null ? undefined : init[k];
+          if (NUMBERS[k]) held[k] = x === undefined ? 0 : x >>> 0;
+          else if (k === 'disposition') held[k] = x === undefined ? 'enforce' : String(x);
+          else held[k] = x === undefined ? '' : String(x);
+        });
+        WEAK_MAP_SET(values, this, held);
+      }
+    };
+    FIELDS.forEach(function (k) {
+      Object.defineProperty(C.prototype, k, { get: function () { return WEAK_MAP_GET(values, this)[k]; }, enumerable: true, configurable: true });
+    });
+    Object.defineProperty(C, 'name', { value: 'SecurityPolicyViolationEvent' });
+    tag(C, 'SecurityPolicyViolationEvent');
+    def(g, 'SecurityPolicyViolationEvent', C);
+    // The violation of a policy comes as a task, with the target (or null for the document) and the fields in the order above.
+    native.setViolationHook(function (target, f) {
+      (target || g.document).dispatchEvent(new C('securitypolicyviolation', { bubbles: true, composed: true, documentURI: f[0], referrer: f[1], blockedURI: f[2],
+        violatedDirective: f[3], effectiveDirective: f[4], originalPolicy: f[5], sourceFile: f[6], sample: f[7], disposition: f[8], statusCode: f[9],
+        lineNumber: f[10], columnNumber: f[11] }));
+    });
+  })();

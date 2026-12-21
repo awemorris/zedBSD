@@ -1019,11 +1019,13 @@ timer_run(
 	struct vm_realm *realm;
 	struct vm_object *array;
 	struct wb_units source;
+	struct bind_csp_request request;
 	vm_value arguments[TIMER_ARGUMENTS_MAX];
 	vm_value returned;
 	struct vm_incumbent_saved saved;
 	unsigned count;
 	int is_string;
+	int allowed;
 	int status;
 
 	/* A string runs as a script. */
@@ -1036,6 +1038,22 @@ timer_run(
 		if (status != 0) {
 			wb_units_release(&source);
 			return status;
+		}
+
+		/* A policy that does not allow 'unsafe-eval' keeps a string from running; the timer then does nothing. */
+		allowed = 1;
+		memset(&request, 0, sizeof(request));
+		request.kind = BIND_CSP_EVAL;
+		request.text = source.data;
+		request.text_length = source.length;
+		status = bind_csp_check(window, &request, &allowed, NULL);
+		if (status != 0) {
+			wb_units_release(&source);
+			return status;
+		}
+		if (!allowed) {
+			wb_units_release(&source);
+			return 0;
 		}
 
 		/* Runs only a completely copied source buffer through the production interpreter. */

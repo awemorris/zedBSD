@@ -850,6 +850,47 @@ const struct bind_origin *bind_window_origin(const struct bind_window *window);
 void bind_window_set_origin(struct bind_window *window, const struct bind_origin *origin);
 /* The sandboxing flags a list of sandbox tokens sets: a sandbox attribute's value, or a policy's sandbox directive's (frame.c). */
 unsigned bind_sandbox_tokens_flags(const char *text, size_t length);
+
+/*
+ * The Content-Security-Policy of a document (csp.c).  A check asks whether one action the document's policies govern
+ * is allowed, says so to the console and with a securitypolicyviolation event, and tells the caller what it may do.
+ */
+enum bind_csp_kind {
+	BIND_CSP_SCRIPT_ELEM,
+	BIND_CSP_SCRIPT_ATTR,
+	BIND_CSP_EVAL,
+	BIND_CSP_STYLE_ELEM,
+	BIND_CSP_STYLE_ATTR,
+	BIND_CSP_IMG,
+	BIND_CSP_FONT,
+	BIND_CSP_MEDIA,
+	BIND_CSP_CONNECT,
+	BIND_CSP_OBJECT,
+	BIND_CSP_FRAME,
+	BIND_CSP_BASE,
+	BIND_CSP_FORM
+};
+
+/*
+ * What one check asks about: the kind of action, its URL (absolute, UTF-8; NULL for an inline source and for eval),
+ * whether the URL is the end of a redirect (its path is not compared then), the inline text (UTF-16) whose hash a
+ * policy may name, and the element that asks (its nonce, whether the parser made it, the target of the event), or NULL.
+ */
+struct bind_csp_request {
+	enum bind_csp_kind kind;
+	const char *url;
+	int redirected;
+	const uint16_t *text;
+	size_t text_length;
+	struct dom_element *element;
+};
+
+struct net_url;
+int bind_csp_add(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self);
+int bind_csp_check(struct bind_window *window, const struct bind_csp_request *request, int *allowed, struct wb_buffer *directive);
+int bind_csp_inherit(struct bind_window *to, const struct bind_window *from);
+void bind_csp_release(struct bind_window *window);
+int bind_csp_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self, int redirected);
 void bind_window_set_time(struct bind_window *window, double now);
 /* Moves the window's time and its frames' (the nested ones too) forward without running a timer or a script. */
 void bind_window_advance_time(struct bind_window *window, double now);

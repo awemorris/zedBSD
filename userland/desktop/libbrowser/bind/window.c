@@ -345,6 +345,9 @@ bind_window_create(
 	/* Until its document's origin is told (bind_window_set_origin), it has one of its own that no one shares; a sandbox without allow-same-origin says so at once. */
 	bind_origin_opaque(&made->origin);
 	made->opaque = (made->sandbox & BIND_SANDBOX_ORIGIN) != 0;
+
+	/* A string made into code is checked against the document's Content-Security-Policies. */
+	realm->compile_strings = bind_csp_compile_strings;
 	made->next_timer_id = 1;
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
@@ -3001,6 +3004,7 @@ window_release(
 	/* Timer storage contains values, but releasing it reads none of them. */
 	wb_vector_release(&window->timers);
 	wb_buffer_release(&window->embedder_origins);
+	bind_csp_release(window);
 	free(window->top_navigation);
 	free(window);
 
@@ -3052,6 +3056,8 @@ window_trace(
 		vm_heap_mark(heap, window->follow_hyperlink);
 	if (window->submit_form != NULL)
 		vm_heap_mark(heap, window->submit_form);
+	if (window->violation_hook != NULL)
+		vm_heap_mark(heap, window->violation_hook);
 	if (window->animation_hook != NULL)
 		vm_heap_mark(heap, window->animation_hook);
 	if (window->media_hook != NULL)
