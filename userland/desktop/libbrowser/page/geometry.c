@@ -1191,6 +1191,8 @@ page_child_elements_at(
 		status = ENOENT;
 	if (status == 0)
 		status = layout_hit_elements(&tree, (layout_unit)((x + document->scroll_x) * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * LAYOUT_UNIT), elements, target);
+	if (status == 0)
+		status = geometry_svg_elements(&tree, (layout_unit)((x + document->scroll_x) * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * LAYOUT_UNIT), elements, target);
 	layout_release(&tree);
 	vm_heap_remove_root(page->heap, &root);
 	return status;

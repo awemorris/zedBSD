@@ -945,6 +945,10 @@ page_hit_svg(
 	if (!page_box_content_origin(tree, box, node, &left, &top))
 		return node;
 
+	/* The point where the box is laid out, the scales it is painted in undone; none is under a box scaled to nothing. */
+	if (!layout_point_into(box, &x, &y))
+		return node;
+
 	/* The point in the picture's pixels; outside the content box (on the padding or border) it is the svg's. */
 	if (x < left || y < top || x >= left + box->width || y >= top + box->height)
 		return node;
