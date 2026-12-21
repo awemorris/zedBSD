@@ -1294,7 +1294,8 @@ images_svg(
 
 	/* Drawn before: the key has the paint; what the page's style gives the elements inside (0 when nothing) is compared as the markup is. */
 	digest = page_svg_style_digest(element, &paint);
-	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%g", (const void *)element, (unsigned)paint.color,
+	/* The key starts with a space, which no resolved URL does, so a URL lookup never finds an inline svg. */
+	snprintf(location, sizeof(location), " svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%g", (const void *)element, (unsigned)paint.color,
 	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (double)paint.font_size, paint.font_weight,
 	    paint.monospace, style != NULL ? (double)style->zoom_eff : 1.0);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
@@ -1522,6 +1523,7 @@ page_images_sweep(
 		page_image_marks_tree(&marks, &page->layout);
 	if (page->previous_laid_out)
 		page_image_marks_tree(&marks, &page->previous_layout);
+	/* A layout that was not gated has released the paint already; this guards other callers. */
 	if (page->painted && !page->paint_taken)
 		page_image_marks_list(&marks, &page->paint);
 	page_frames_mark_images(page, &marks);
@@ -1530,7 +1532,7 @@ page_images_sweep(
 	if (marks.failed)
 		return;
 
-	/* The ones nothing points at go; the others keep their order (the index finds the first of a location's first). */
+	/* The ones nothing points at go; the others keep their order (the index finds a location's first entry first). */
 	kept = 0;
 	svg = 0;
 	for (index = 0; index < page->images.count; index++) {
