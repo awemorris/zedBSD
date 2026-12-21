@@ -10,7 +10,9 @@
  * moved out of /usr/bin/browser's main.c when the engine became libbrowser,
  * ws074-p057): a JavaScript file run in a realm of its own with print (the
  * test262 runner's --js), its syntax tree (--dump=ast), its compiled
- * code (--dump=code), or its tokens (--dump=tokens), written to standard output.  What goes wrong is
+ * code (--dump=code), its tokens (--dump=tokens), its tree with where each node is
+ * (--dump=ast-positions), or the check that each function parsed again by itself has the
+ * tree it has in the whole (--dump=ast-functions), written to standard output.  What goes wrong is
  * written to standard error in the forms the runners read.
  */
 
@@ -27,7 +29,8 @@
 /* The most live bytes a script run by the tool may keep in its heap. */
 #define TOOL_HEAP_LIMIT		((size_t)1024U * 1024U * 1024U)
 
-static int tool_dump_ast(const char *path, unsigned how);
+static int tool_dump_ast(const char *path, unsigned how, int positions);
+static int tool_dump_functions(const char *path, unsigned how);
 static int tool_dump_tokens(const char *path, unsigned how);
 static int tool_run(const char *path, unsigned how, int dump_code, const void *stack_base);
 static int tool_run_script(struct vm_realm *realm, const char *path, const struct wb_units *units, unsigned how, vm_value *completion, struct js_syntax_error *error);
@@ -67,7 +70,17 @@ browser_script_tool(
 
 	/* The syntax tree. */
 	if (tool == BROWSER_SCRIPT_DUMP_AST) {
-		status = tool_dump_ast(path, how);
+		status = tool_dump_ast(path, how, 0);
+		return status;
+	}
+
+	/* The syntax tree with where each node is, and the check that each function parsed again by itself has the tree it has in the whole. */
+	if (tool == BROWSER_SCRIPT_DUMP_AST_POSITIONS) {
+		status = tool_dump_ast(path, how, 1);
+		return status;
+	}
+	if (tool == BROWSER_SCRIPT_DUMP_AST_FUNCTIONS) {
+		status = tool_dump_functions(path, how);
 		return status;
 	}
 
@@ -93,7 +106,8 @@ browser_script_tool(
 static int
 tool_dump_ast(
 	const char *path,
-	unsigned how)
+	unsigned how,
+	int positions)
 {
 	struct wb_buffer out;
 	struct wb_units units;
@@ -129,7 +143,10 @@ tool_dump_ast(
 
 	/* The tree as text, written when it could be made. */
 	wb_buffer_init(&out);
-	status = js_dump(program.root, &out);
+	if (positions)
+		status = js_dump_positions(program.root, &out);
+	else
+		status = js_dump(program.root, &out);
 	if (status == 0)
 		fwrite(wb_buffer_string(&out), 1, out.length, stdout);
 
@@ -141,6 +158,44 @@ tool_dump_ast(
 		return 1;
 
 	/* Succeeded: the tree is written. */
+	return 0;
+}
+
+/* Parses a script and each of its functions again by itself, and writes what differs (exit status 1 when something does). */
+static int
+tool_dump_functions(
+	const char *path,
+	unsigned how)
+{
+	struct wb_buffer out;
+	struct wb_units units;
+	struct js_syntax_error error;
+	size_t mismatches;
+	int status;
+
+	/* A check needs a file. */
+	if (path == NULL) {
+		fprintf(stderr, "browser: a file to parse is needed\n");
+		return 2;
+	}
+
+	/* The file, as UTF-16. */
+	status = tool_read(path, &units);
+	if (status != 0)
+		return 1;
+
+	/* The check; a syntax error of the whole source is its answer too. */
+	wb_buffer_init(&out);
+	status = js_dump_functions(units.data, units.length, how, &out, &error, &mismatches);
+	fwrite(wb_buffer_string(&out), 1, out.length, stdout);
+	if (status == EINVAL)
+		printf("SyntaxError: %s:%u:%u: %s\n", path, error.line, error.column, error.message);
+	wb_buffer_release(&out);
+	wb_units_release(&units);
+	if (status != 0 || mismatches != 0)
+		return 1;
+
+	/* Succeeded: every function has its tree. */
 	return 0;
 }
 

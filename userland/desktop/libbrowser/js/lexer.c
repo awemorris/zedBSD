@@ -230,6 +230,7 @@ static int lexer_hex(uint32_t unit);
 static void lexer_fail(struct js_lexer *lexer, const char *message);
 static int lexer_line_ends(const struct js_lexer *lexer);
 static int lexer_has_char(const char *text, size_t length, char wanted);
+static void lexer_next(struct js_lexer *lexer, int regexp_allowed);
 
 /*
  * Starts a lexer at the beginning of a source; a hashbang comment on the
@@ -243,15 +244,8 @@ js_lexer_init(
 	size_t length,
 	int module)
 {
-	/* The source, from its first character on line 1, and empty buffers. */
-	memset(lexer, 0, sizeof(*lexer));
-	wb_units_init(&lexer->cooked);
-	wb_units_init(&lexer->raw);
-	lexer->source = source;
-	lexer->length = (uint32_t)length;
-	lexer->line = 1;
-	lexer->module = module;
-	lexer->parser = parser;
+	/* The source, from its first character on line 1. */
+	js_lexer_init_at(lexer, parser, source, length, module, 0U, 1U, 1U);
 
 	/* A hashbang (#!) at the very start is a comment to the end of its line. */
 	if (length >= 2U && source[0] == '#' && source[1] == '!')
@@ -259,11 +253,60 @@ js_lexer_init(
 }
 
 /*
+ * Starts a lexer in the middle of a source: the units are the part of it
+ * that begins at origin, on a line and in a column.  Every position the
+ * tokens report is a position in the whole source (the unit's index in the
+ * part plus origin), and the lines and columns follow from the first.
+ */
+void
+js_lexer_init_at(
+	struct js_lexer *lexer,
+	struct js_parser *parser,
+	const uint16_t *source,
+	size_t length,
+	int module,
+	uint32_t origin,
+	uint32_t line,
+	uint32_t column)
+{
+	/* The part and empty buffers. */
+	memset(lexer, 0, sizeof(*lexer));
+	wb_units_init(&lexer->cooked);
+	wb_units_init(&lexer->raw);
+	lexer->source = source;
+	lexer->length = (uint32_t)length;
+	lexer->origin = origin;
+	lexer->line = line;
+	lexer->module = module;
+	lexer->parser = parser;
+
+	/* The first unit is in the column: its line started before it (an unsigned wrap, exact for the columns taken from it). */
+	lexer->line_start = 0U - (column - 1U);
+}
+
+/*
  * Reads the next token; regexp_allowed says whether a / there starts a
- * regular expression (it does where an expression can start).
+ * regular expression (it does where an expression can start).  The
+ * token's start and end are positions in the whole source.
  */
 void
 js_lexer_next(
+	struct js_lexer *lexer,
+	int regexp_allowed)
+{
+	/* The token, with its positions in the part the lexer reads. */
+	lexer_next(lexer, regexp_allowed);
+
+	/* Its place in the whole source. */
+	if (lexer->origin != 0U) {
+		lexer->token.start += lexer->origin;
+		lexer->token.end += lexer->origin;
+	}
+}
+
+/* Reads the next token (js_lexer_next, before its positions are moved by the origin). */
+static void
+lexer_next(
 	struct js_lexer *lexer,
 	int regexp_allowed)
 {
@@ -401,7 +444,7 @@ js_lexer_template_continue(
 	start = token->start;
 	line = token->line;
 	column = token->column;
-	lexer->position = token->end;
+	lexer->position = token->end - lexer->origin;
 	memset(token, 0, sizeof(*token));
 	token->start = start;
 	token->line = line;
@@ -409,6 +452,7 @@ js_lexer_template_continue(
 
 	/* Reads it. */
 	lexer_template(lexer, token);
+	token->end += lexer->origin;
 }
 
 /*

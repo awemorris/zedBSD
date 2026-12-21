@@ -13,6 +13,8 @@
  *   browser --run [--width=N] [--height=N] [--screen=WxH] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
  *   browser --dump=tokens [--module] FILE.js
+ *   browser --dump=ast-positions [--module] [--strict] FILE.js
+ *   browser --dump=ast-functions [--strict] FILE.js
  *   browser --js [--strict] FILE.js
  *   browser --dump=code|code-full [--strict] FILE.js
  *   browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] FILE
@@ -119,6 +121,8 @@ enum main_mode {
 	MAIN_MODE_DUMP_CODE,
 	MAIN_MODE_DUMP_TOKENS,
 	MAIN_MODE_DUMP_CODE_FULL,
+	MAIN_MODE_DUMP_AST_POSITIONS,
+	MAIN_MODE_DUMP_AST_FUNCTIONS,
 	MAIN_MODE_RENDER,
 	MAIN_MODE_RENDER_GPU,
 	MAIN_MODE_RUN_PAGE
@@ -200,6 +204,8 @@ static const struct main_dump_name main_dumps[] = {
 	{ "code", MAIN_MODE_DUMP_CODE },
 	{ "tokens", MAIN_MODE_DUMP_TOKENS },
 	{ "code-full", MAIN_MODE_DUMP_CODE_FULL },
+	{ "ast-positions", MAIN_MODE_DUMP_AST_POSITIONS },
+	{ "ast-functions", MAIN_MODE_DUMP_AST_FUNCTIONS },
 	{ NULL, MAIN_MODE_WINDOW }
 };
 
@@ -289,6 +295,12 @@ browser_main(
 		return status;
 	case MAIN_MODE_DUMP_CODE_FULL:
 		status = browser_script_tool(BROWSER_SCRIPT_DUMP_CODE_FULL, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
+		return status;
+	case MAIN_MODE_DUMP_AST_POSITIONS:
+		status = browser_script_tool(BROWSER_SCRIPT_DUMP_AST_POSITIONS, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
+		return status;
+	case MAIN_MODE_DUMP_AST_FUNCTIONS:
+		status = browser_script_tool(BROWSER_SCRIPT_DUMP_AST_FUNCTIONS, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
 		return status;
 	case MAIN_MODE_RUN_PAGE:
 		status = main_run_page(&options);
@@ -1578,6 +1590,8 @@ main_usage(
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
 		"       browser --dump=ast [--module] [--strict] FILE.js\n"
 		"       browser --dump=tokens [--module] FILE.js\n"
+		"       browser --dump=ast-positions [--module] [--strict] FILE.js\n"
+		"       browser --dump=ast-functions [--strict] FILE.js\n"
 		"       browser --js [--strict] FILE.js\n"
 		"       browser --dump=code|code-full [--strict] FILE.js\n"
 		"       browser --version | --help\n"
