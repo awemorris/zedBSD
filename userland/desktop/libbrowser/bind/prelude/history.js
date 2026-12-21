@@ -1306,8 +1306,18 @@
         }, (delay > 0 ? delay : 0) + duration * iterations);
       }
     }
+    // A transition of the page's transforms runs: a frame callback notes the elements' changes (so that the frame computes their styles again) until none runs.
+    var pumping = false;
+    function pump() {
+      if (native.animationTick()) REQUEST_ANIMATION_FRAME(pump);
+      else pumping = false;
+    }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
       var state, first, last, item;
+      if (op === 3) {
+        if (!pumping) { pumping = true; REQUEST_ANIMATION_FRAME(pump); }
+        return;
+      }
       if (op === 0) { pass++; return; }
       if (op === 1) {
         state = MAP_GET(active, element);

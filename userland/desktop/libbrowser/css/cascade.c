@@ -221,6 +221,8 @@ struct css_engine {
 	/* Told of the style kept before and the one that takes its place, just before it does. */
 	void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 	void *restyling_context;
+	/* The page's running transitions, which change the styles the cascade gave (NULL: none). */
+	struct css_motions *motions;
 	/*
 	 * What a style changes from when the engine keeps it again since the last layout (css_engine_settle): the styles kept before all
 	 * were dropped at once, and those of the engine this one took the place of (css_engine_set_previous).
@@ -1237,6 +1239,15 @@ css_engine_set_restyling(
 	engine->restyling_context = context;
 }
 
+/* Sets the page's transitions that change the computed styles of the elements (they outlive the engine). */
+void
+css_engine_set_motions(
+	struct css_engine *engine,
+	struct css_motions *motions)
+{
+	engine->motions = motions;
+}
+
 /* Sets the engine this one takes the place of (it outlives the setting until css_engine_settle), or none. */
 void
 css_engine_set_previous(
@@ -1416,6 +1427,13 @@ css_engine_compute(
 	error = cascade_paint_color(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
 	if (error != 0)
 		return error;
+
+	/* A running transition of the element's transform shows its value now in place of the cascade's. */
+	if (!cascade_animation_suppressed && engine->motions != NULL) {
+		error = css_motions_apply(engine->motions, engine->intern, element, style);
+		if (error != 0)
+			return error;
+	}
 
 	/* Whether a query container's size went into it. */
 	engine->compute_contained = engine->container_lookups != lookups;
