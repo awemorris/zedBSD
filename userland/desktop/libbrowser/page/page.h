@@ -957,6 +957,7 @@ const struct img_bitmap *page_image_variant(void *context, const struct layout_b
 const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);
 void page_images_release(struct page *page);
 int page_image_host(void *context, struct dom_element *element, int restart, struct bind_image *state);
+int page_images_inserted(struct page *page, struct dom_node *node);
 void page_canvas_changed(void *context, struct dom_element *element, int resized);
 const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *element, unsigned *flags);
 struct text_system *page_text_system(void *context);
