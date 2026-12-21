@@ -660,8 +660,30 @@ vm_set_cached(
 /* How many times a global variable instruction may find nothing to cache before it stops trying. */
 #define ACCESS_GLOBAL_GIVE_UP	16U
 
-/* The most a global variable instruction counts its failures to cache. */
-#define ACCESS_GLOBAL_COUNT_MAX	255U
+/* How many times an instruction that has stopped trying reads the general way before it tries once more. */
+#define ACCESS_GLOBAL_RETRY	256U
+
+/* The depth of an entry that holds only the count of failures: no read or write hits it. */
+#define ACCESS_GLOBAL_DEPTH_NONE	2U
+
+/*
+ * Tells whether an instruction has stopped trying to cache its name, and
+ * counts the read or write that it leaves to the general path.  Only the
+ * entry made for the instruction itself says so: an entry of another
+ * instruction that shares it has counted that instruction's failures.  After
+ * ACCESS_GLOBAL_RETRY such reads it tries again.
+ */
+static int
+access_global_given_up(
+	struct vm_inline_cache *cache,
+	uint32_t offset)
+{
+	if (cache->tag != offset + 1U || cache->reserved < ACCESS_GLOBAL_GIVE_UP ||
+	    cache->reserved >= ACCESS_GLOBAL_GIVE_UP + ACCESS_GLOBAL_RETRY)
+		return 0;
+	cache->reserved++;
+	return 1;
+}
 
 /*
  * Tells whether a global object's own stored properties are what a read of
@@ -754,9 +776,17 @@ access_global_fill(
 	}
 
 none:
-	/* An accessor, a name the prototypes have or none, a read-only one when writing. */
-	if (cache->reserved < ACCESS_GLOBAL_COUNT_MAX)
+	/* An accessor, a name the prototypes have or none, a read-only one when writing: the entry takes the count. */
+	if (cache->tag != offset + 1U) {
+		cache->tag = offset + 1U;
+		cache->reserved = 1U;
+	} else if (cache->reserved < ACCESS_GLOBAL_GIVE_UP) {
 		cache->reserved++;
+	} else {
+		cache->reserved = ACCESS_GLOBAL_GIVE_UP;
+	}
+	cache->depth = ACCESS_GLOBAL_DEPTH_NONE;
+	cache->shapes[0] = NULL;
 	return NULL;
 }
 
@@ -796,7 +826,7 @@ vm_get_global_cached(
 
 	/* The entry made for this instruction, while the lexicals have not changed. */
 	if (cache->tag == offset + 1U && lexicals->shape == cache->shapes[0]) {
-		if (cache->depth != 0U) {
+		if (cache->depth == 1U) {
 			/* A binding not yet declared is the general path's error. */
 			value = lexicals->slots[cache->slot];
 			if (value != VM_VALUE_EMPTY) {
@@ -804,7 +834,7 @@ vm_get_global_cached(
 				*result = value;
 				return 0;
 			}
-		} else if (global->shape == cache->shapes[1] && access_global_plain(global)) {
+		} else if (cache->depth == 0U && global->shape == cache->shapes[1] && access_global_plain(global)) {
 			heap->ic_global_counts[0]++;
 			*result = global->slots[cache->slot];
 			return 0;
@@ -812,7 +842,7 @@ vm_get_global_cached(
 	}
 
 	/* An instruction that has found nothing to remember again and again stops looking. */
-	if (cache->reserved >= ACCESS_GLOBAL_GIVE_UP) {
+	if (access_global_given_up(cache, offset)) {
 		heap->ic_global_counts[2]++;
 		status = vm_get_global(realm, key, for_typeof, result);
 		return status;
@@ -865,14 +895,14 @@ vm_put_global_cached(
 
 	/* The entry made for this instruction, while the lexicals have not changed. */
 	if (cache->tag == offset + 1U && lexicals->shape == cache->shapes[0]) {
-		if (cache->depth != 0U) {
+		if (cache->depth == 1U) {
 			/* A binding not yet declared is the general path's error. */
 			if (lexicals->slots[cache->slot] != VM_VALUE_EMPTY) {
 				heap->ic_global_counts[0]++;
 				lexicals->slots[cache->slot] = value;
 				return 0;
 			}
-		} else if (global->shape == cache->shapes[1] && access_global_plain(global)) {
+		} else if (cache->depth == 0U && global->shape == cache->shapes[1] && access_global_plain(global)) {
 			heap->ic_global_counts[0]++;
 			global->slots[cache->slot] = value;
 			return 0;
@@ -880,7 +910,7 @@ vm_put_global_cached(
 	}
 
 	/* An instruction that has found nothing to remember again and again stops looking. */
-	if (cache->reserved >= ACCESS_GLOBAL_GIVE_UP) {
+	if (access_global_given_up(cache, offset)) {
 		heap->ic_global_counts[2]++;
 		status = vm_put_global(realm, key, value, strict);
 		return status;
