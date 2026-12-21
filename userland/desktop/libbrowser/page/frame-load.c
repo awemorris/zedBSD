@@ -52,7 +52,11 @@ struct frame_load {
 	int referrer_policy;
 };
 
-/* The painted frame of an iframe the page keeps (the last one made), for a frame whose painting is held. */
+/*
+ * The painted frame of an iframe the page keeps (the last one made), for a frame whose painting is held.  The page's
+ * cache holds each entry by pointer: an entry stays where it is while the cache grows (a tree being built and a
+ * caller on the stack point into it), and goes only when page_frames_prune or page_frames_release frees it.
+ */
 struct frame_cache_entry {
 	const struct dom_element *element;
 	struct paint_frame *frame;
@@ -67,6 +71,15 @@ struct frame_element {
 	const struct dom_element *element;
 	int depth;
 };
+
+/* The entry at a place of the page's frame cache. */
+static struct frame_cache_entry *
+frame_cache_at(
+	const struct page *page,
+	size_t index)
+{
+	return *(struct frame_cache_entry **)wb_vector_at(&page->frame_cache, index);
+}
 
 static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
@@ -117,7 +130,7 @@ page_frames_init(
 {
 	/* Stable allocated records, rather than movable vector slots, own VM root addresses. */
 	wb_vector_init(&page->frame_loads, sizeof(struct frame_load *));
-	wb_vector_init(&page->frame_cache, sizeof(struct frame_cache_entry));
+	wb_vector_init(&page->frame_cache, sizeof(struct frame_cache_entry *));
 	wb_vector_init(&page->frame_elements, sizeof(struct frame_element));
 	page->frame_elements_valid = 0;
 	page->frames_running = 0;
@@ -582,8 +595,9 @@ page_frames_release(
 
 	/* The painted frames the page kept. */
 	for (index = 0; index < page->frame_cache.count; index++) {
-		paint_frame_release(((struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->frame);
-		layout_transition_release(&((struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->transition);
+		paint_frame_release(frame_cache_at(page, index)->frame);
+		layout_transition_release(&frame_cache_at(page, index)->transition);
+		free(frame_cache_at(page, index));
 	}
 	wb_vector_release(&page->frame_cache);
 
@@ -3300,7 +3314,7 @@ frame_cache_find(
 	size_t index;
 
 	for (index = 0; index < page->frame_cache.count; index++) {
-		entry = wb_vector_at(&page->frame_cache, index);
+		entry = frame_cache_at(page, index);
 		if (entry->element == element)
 			return entry;
 	}
@@ -3317,7 +3331,7 @@ page_frames_mark_images(
 	size_t index;
 
 	for (index = 0; index < page->frame_cache.count; index++) {
-		entry = wb_vector_at(&page->frame_cache, index);
+		entry = frame_cache_at(page, index);
 		if (entry->frame == NULL)
 			continue;
 		if (entry->frame->tree != NULL)
@@ -3422,7 +3436,7 @@ page_frames_prune(
 		return;
 	}
 	for (index = 0; index < count; index++) {
-		entry = wb_vector_at(&page->frame_cache, index);
+		entry = frame_cache_at(page, index);
 		keys[index].address = (uintptr_t)(const void *)entry->element;
 		keys[index].index = index;
 	}
@@ -3433,7 +3447,7 @@ page_frames_prune(
 	queued = 0;
 	error = frame_cache_mark_tree(&page->layout, keys, count, live, queue, &queued, &boxes);
 	for (index = 0; error == 0 && index < queued; index++) {
-		entry = wb_vector_at(&page->frame_cache, queue[index]);
+		entry = frame_cache_at(page, queue[index]);
 		if (entry->frame != NULL && entry->frame->tree != NULL)
 			error = frame_cache_mark_tree(entry->frame->tree, keys, count, live, queue, &queued, &boxes);
 	}
@@ -3443,14 +3457,15 @@ page_frames_prune(
 	if (error == 0) {
 		kept = 0;
 		for (index = 0; index < count; index++) {
-			entry = wb_vector_at(&page->frame_cache, index);
+			entry = frame_cache_at(page, index);
 			if (!live[index]) {
 				paint_frame_release(entry->frame);
 				layout_transition_release(&entry->transition);
+				free(entry);
 				continue;
 			}
 			if (kept != index)
-				*(struct frame_cache_entry *)wb_vector_at(&page->frame_cache, kept) = *entry;
+				*(struct frame_cache_entry **)wb_vector_at(&page->frame_cache, kept) = entry;
 			kept++;
 		}
 		page->frame_cache.count = kept;
@@ -3467,16 +3482,19 @@ frame_cache_get(
 	const struct dom_element *element)
 {
 	struct frame_cache_entry *entry;
-	struct frame_cache_entry made;
 
 	entry = frame_cache_find(page, element);
 	if (entry != NULL)
 		return entry;
-	memset(&made, 0, sizeof(made));
-	made.element = element;
-	if (wb_vector_push(&page->frame_cache, &made) != 0)
+	entry = calloc(1, sizeof(*entry));
+	if (entry == NULL)
 		return NULL;
-	return frame_cache_find(page, element);
+	entry->element = element;
+	if (wb_vector_push(&page->frame_cache, &entry) != 0) {
+		free(entry);
+		return NULL;
+	}
+	return entry;
 }
 
 /*
@@ -3899,7 +3917,7 @@ frame_elements_sum(
 
 	/* The frames the page painted. */
 	for (index = 0; index < page->frame_cache.count; index++)
-		sum += ((const struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->generation;
+		sum += frame_cache_at(page, index)->generation;
 	return sum;
 }
 
@@ -3948,7 +3966,7 @@ page_frames_generation_count(
 	} else {
 		sum = frame_generation_walk(&page->document->node, 0, iframes);
 		for (index = 0; index < page->frame_cache.count; index++)
-			sum += ((const struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->generation;
+			sum += frame_cache_at(page, index)->generation;
 	}
 
 	/* A sheet of a frame's link came or failed: the frames are laid out again. */
@@ -3959,7 +3977,7 @@ page_frames_generation_count(
 		whole_iframes = 0;
 		whole = frame_generation_walk(&page->document->node, 0, &whole_iframes);
 		for (index = 0; index < page->frame_cache.count; index++)
-			whole += ((const struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->generation;
+			whole += frame_cache_at(page, index)->generation;
 		whole += page->frame_sheets_generation;
 		if (whole != sum || whole_iframes != *iframes) {
 			page->cache.mismatches++;
@@ -4472,6 +4490,11 @@ frame_view_transition_held(
 		return 0;
 	if (step == 0 || step == 1) {
 		if (entry->on) {
+			/* A frame painted while the transition was shown draws its captured images, which go with it: it is not given again. */
+			if (entry->transition.show) {
+				paint_frame_release(entry->frame);
+				entry->frame = NULL;
+			}
 			layout_transition_release(&entry->transition);
 			entry->on = 0;
 			entry->generation++;
