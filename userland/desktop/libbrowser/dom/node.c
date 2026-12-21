@@ -1246,7 +1246,7 @@ node_style_reset(
 	element = (struct dom_element *)node;
 
 	/* DOM owns no CSS model storage and therefore never finalizes a retired binding state. */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE)
+	if ((element->ns == DOM_NS_HTML || element->ns == DOM_NS_SVG) && element->tag == DOM_TAG_STYLE)
 		element->style_sheet = NULL;
 
 	/* Succeeded: any current inline source can be rebuilt without affecting saved old handles. */

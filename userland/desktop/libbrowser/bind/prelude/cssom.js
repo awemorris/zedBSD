@@ -763,8 +763,8 @@
       configurable: true, enumerable: true
     });
   }
-  // HTMLStyleElement.media and HTMLLinkElement.media reflect the media attribute (which sheets the page uses depends on it).
-  ['HTMLStyleElement', 'HTMLLinkElement'].forEach(function (name) {
+  // HTMLStyleElement.media, HTMLLinkElement.media and SVGStyleElement.media reflect the media attribute (which sheets the page uses depends on it).
+  ['HTMLStyleElement', 'HTMLLinkElement', 'SVGStyleElement'].forEach(function (name) {
     var C = g[name];
     if (typeof C !== 'function' || !C.prototype || Object.getOwnPropertyDescriptor(C.prototype, 'media')) return;
     Object.defineProperty(C.prototype, 'media', {

@@ -47,7 +47,7 @@ bind_style_sheet_get(
 
 	/* Only genuine connected HTML style elements can have a current inline source. */
 	*sheet = NULL;
-	if (element == NULL || element->ns != DOM_NS_HTML)
+	if (element == NULL || (element->ns != DOM_NS_HTML && element->ns != DOM_NS_SVG))
 		return 0;
 	same = vm_string_equal_ascii(element->local_name, "style");
 	if (!same)

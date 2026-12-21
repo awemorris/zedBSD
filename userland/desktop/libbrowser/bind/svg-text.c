@@ -124,6 +124,10 @@ bind_svg_node_interface(
 	if (vm_string_equal_ascii(element->local_name, "image"))
 		return BIND_SVG_IMAGE_ELEMENT;
 
+	/* A style element has its sheet. */
+	if (vm_string_equal_ascii(element->local_name, "style"))
+		return BIND_SVG_STYLE_ELEMENT;
+
 	/* Succeeded: other SVG nodes retain their genuine generic SVG identity. */
 	return BIND_SVG_ELEMENT;
 }
