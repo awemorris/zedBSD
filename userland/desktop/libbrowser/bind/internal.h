@@ -1468,6 +1468,8 @@ int bind_table_row_insert(struct vm_realm *realm, vm_value receiver, const vm_va
 int bind_table_row_delete(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_section_row_insert(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_section_row_delete(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_row_cell_insert(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_row_cell_delete(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_row_index(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_row_section_index(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 struct dom_node *bind_table_row_next(struct dom_node *table, struct dom_node *previous);
