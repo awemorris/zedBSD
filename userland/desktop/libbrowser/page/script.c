@@ -4130,6 +4130,9 @@ page_set_time(
 		page->now = now;
 	bind_window_set_time(page->window, page->now);
 
+	/* The web fonts read while a script ran come before the timers. */
+	page_fonts_release_held(page);
+
 	/* The timers due by then. */
 	error = bind_run_timers(page->window);
 	if (error != 0)
@@ -4190,7 +4193,7 @@ page_next_timer(
 	found = bind_next_timer(page->window, due);
 
 	/* What a layout left for page_set_time is due at once. */
-	if (page->link_events.count != 0 || page->fonts_ready_due || page->frame_fonts_due) {
+	if (page->link_events.count != 0 || page->fonts_ready_due || page->frame_fonts_due || page->fonts_held) {
 		if (!found || *due > page->now)
 			*due = page->now;
 		found = 1;

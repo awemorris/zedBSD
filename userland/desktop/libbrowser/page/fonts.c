@@ -57,6 +57,8 @@ struct page_font {
 	int entry;
 	struct wb_buffer data;
 	int state;
+	/* Read while a script ran: what came waits for the page's next turn (page_fonts_release_held). */
+	int held;
 	struct page *page;
 	struct net_request *request;
 	/* A frame document's face: the referrer its fetches carry (NULL: none) and its policy, as the document gave them when it was declared. */
@@ -103,6 +105,7 @@ page_fonts_init(
 	wb_vector_init(&page->fonts, sizeof(struct page_font *));
 	page->fonts_generation = 0;
 	page->laid_out_fonts = 0;
+	page->fonts_held = 0;
 }
 
 /*
@@ -240,6 +243,10 @@ fonts_open_arrived(
 			}
 		}
 
+		/* A font read while a script ran is not opened or failed before the page's next turn. */
+		if (font->held)
+			continue;
+
 		/* A font that arrived is opened under its family. */
 		if (font->state == FONTS_ARRIVED) {
 			error = text_load_face(&page->text, font->entry, &font->data);
@@ -374,7 +381,7 @@ fonts_scan(
 				}
 				continue;
 			}
-			if (face->state == FONTS_WANTED || face->state == FONTS_FETCHING)
+			if (face->held || face->state == FONTS_WANTED || face->state == FONTS_FETCHING)
 				*coming = 1;
 			else if (face->state == FONTS_DECLARED)
 				*unasked = 1;
@@ -495,10 +502,39 @@ page_fonts_pending(
 
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
-		if (font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_ARRIVED)
+		if (font->held || font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_ARRIVED)
 			return 1;
 	}
 	return 0;
+}
+
+/*
+ * Lets the next layout have the fonts read while a script ran: what came
+ * for them is the page's next turn's, as a fetch that ends later is, so the
+ * queries of the script that met them keep the layout they had.  The page's
+ * thread calls it at each turn, before the timers.
+ */
+void
+page_fonts_release_held(
+	struct page *page)
+{
+	struct page_font *font;
+	size_t index;
+
+	/* Nothing waits. */
+	if (!page->fonts_held)
+		return;
+
+	/* Each font read meanwhile, then one more layout for them all. */
+	page->fonts_held = 0;
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		font->held = 0;
+	}
+	page->fonts_generation++;
+
+	/* They are open at once for a canvas (one that cannot be opened for want of memory is tried again at the next layout). */
+	(void)fonts_open_arrived(page);
 }
 
 /* Whether a web font of one document (its number for its fonts; 0: it declared none) is still on its way. */
@@ -518,7 +554,7 @@ page_fonts_pending_scope(
 			continue;
 		if (font->state == FONTS_DECLARED && font->entry < 0)
 			return 1;
-		if (font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_ARRIVED)
+		if (font->held || font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_ARRIVED)
 			return 1;
 	}
 	return 0;
@@ -830,6 +866,13 @@ fonts_start(
 
 	/* The file's bytes were turned into the font's own. */
 	wb_buffer_release(&bytes);
+
+	/* Read while a script runs: the script's queries keep their layout, and the next turn lays the page out again (as a fetch that ends then would). */
+	if (vm_script_depth(page->heap) != 0) {
+		font->held = 1;
+		page->fonts_held = 1;
+		return;
+	}
 
 	/* The page was laid out before this font was read: it is laid out again. */
 	page->fonts_generation++;
