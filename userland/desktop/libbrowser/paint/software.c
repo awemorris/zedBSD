@@ -1186,7 +1186,8 @@ software_group_split(
  * Draws the items of a filtered group apart from the page: twice, over black and over white, which gives each pixel's
  * color and coverage (the bitmaps have no alpha).  The filter functions work on that color.  The result is the group's
  * rectangle (cut to the clip) as a color (three floats per pixel) and a coverage for each pixel, which the caller frees;
- * a rectangle of no pixels gives a width of 0.
+ * a rectangle of no pixels gives a width of 0.  The filters take what the group holds whole: the part drawn reaches
+ * past the clip and the target by as far as they take pixels from, and only their result is cut.
  */
 static int
 software_group_colors(
@@ -1208,14 +1209,26 @@ software_group_colors(
 	const struct paint_item *group;
 	const struct software_memo_entry *entry;
 	struct software_memo memo;
+	struct paint_list shifted;
+	struct paint_scroll moved;
 	struct paint_item grown;
-	struct paint_clip region;
+	struct paint_item item;
 	struct paint_video_state inner;
 	struct paint_bitmap dark;
 	struct paint_bitmap light;
+	layout_unit group_scroll;
+	layout_unit shift_x;
+	float *source_colors;
+	float *source_alpha;
 	float *pixels;
 	float *alpha;
 	size_t at;
+	int source_x;
+	int source_y;
+	int source_right;
+	int source_bottom;
+	int source_width;
+	int source_height;
 	int count;
 	int index;
 	int error;
@@ -1224,6 +1237,7 @@ software_group_colors(
 	int right;
 	int bottom;
 	int flat;
+	int x;
 	int y;
 
 	*width = 0;
@@ -1240,83 +1254,135 @@ software_group_colors(
 			return error;
 	}
 
-	/* The rectangle the filters spread the group's pixels over. */
+	/* The rectangle the filters spread the group's pixels over, and the part of it in the result. */
 	grown = *group;
+	group_scroll = paint_item_scroll(scroll, group);
 	software_filter_outset(group->filters, group->filter_count, &left, &top, &right, &bottom);
 	grown.x -= layout_from_px((float)left);
 	grown.y -= layout_from_px((float)top);
 	grown.width += layout_from_px((float)(left + right));
 	grown.height += layout_from_px((float)(top + bottom));
-	if (!software_region(bitmap, &grown, paint_item_scroll(scroll, group), clip, first_x, first_y, width, height))
+	if (!software_region(bitmap, &grown, group_scroll, clip, first_x, first_y, width, height))
 		return 0;
 
-	/* The group's items over black and over white, drawn inside its rectangle only. */
-	error = paint_bitmap_create(&dark, bitmap->width, bitmap->height);
-	if (error != 0)
-		return error;
-	error = paint_bitmap_create(&light, bitmap->width, bitmap->height);
-	if (error != 0) {
-		paint_bitmap_release(&dark);
-		return error;
+	/*
+	 * The part drawn apart: the result's as wide again as the filters take pixels from (a side by how far they spread
+	 * toward the other, as a drop shadow comes from away from its offset), cut to the rectangle only.  One too large
+	 * to draw is the result's.
+	 */
+	source_x = (int)floorf(layout_to_px(grown.x) + 0.5f);
+	source_y = (int)floorf(layout_to_px(grown.y - group_scroll) + 0.5f);
+	source_right = (int)floorf(layout_to_px(grown.x + grown.width) + 0.5f);
+	source_bottom = (int)floorf(layout_to_px(grown.y - group_scroll + grown.height) + 0.5f);
+	if (source_x < *first_x - right)
+		source_x = *first_x - right;
+	if (source_y < *first_y - bottom)
+		source_y = *first_y - bottom;
+	if (source_right > *first_x + *width + left)
+		source_right = *first_x + *width + left;
+	if (source_bottom > *first_y + *height + top)
+		source_bottom = *first_y + *height + top;
+	if (source_x > *first_x || source_y > *first_y || source_right < *first_x + *width || source_bottom < *first_y + *height ||
+	    (double)(source_right - source_x) * (double)(source_bottom - source_y) > 4096.0 * 4096.0) {
+		source_x = *first_x;
+		source_y = *first_y;
+		source_right = *first_x + *width;
+		source_bottom = *first_y + *height;
 	}
-	for (y = *first_y; y < *first_y + *height; y++) {
-		for (index = *first_x; index < *first_x + *width; index++) {
-			at = (size_t)y * (size_t)bitmap->width + (size_t)index;
-			dark.pixels[at] = 0xff000000U;
-			light.pixels[at] = 0xffffffffU;
+	source_width = source_right - source_x;
+	source_height = source_bottom - source_y;
+
+	/* What the group holds, moved so that the part's top left is the origin (each item keeps its own scroll). */
+	shift_x = layout_from_px((float)source_x);
+	memset(&shifted, 0, sizeof(shifted));
+	wb_vector_init(&shifted.items, sizeof(struct paint_item));
+	for (index = (int)start + 1; (size_t)index < end; index++) {
+		item = *(const struct paint_item *)wb_vector_at(&list->items, (size_t)index);
+		item.x -= shift_x;
+		if (item.kind == PAINT_GROUP)
+			item.map_x -= shift_x;
+		error = wb_vector_push(&shifted.items, &item);
+		if (error != 0) {
+			wb_vector_release(&shifted.items);
+			return error;
 		}
 	}
-	region = *clip;
-	region.left = (float)*first_x;
-	region.top = (float)*first_y;
-	region.right = (float)(*first_x + *width);
-	region.bottom = (float)(*first_y + *height);
-	region.pixel_left = *first_x;
-	region.pixel_top = *first_y;
-	region.pixel_right = *first_x + *width;
-	region.pixel_bottom = *first_y + *height;
+	moved = *scroll;
+	moved.scroll_y += layout_from_px((float)source_y);
+
+	/* The group's items over black and over white, the whole part drawn. */
+	error = paint_bitmap_create(&dark, source_width, source_height);
+	if (error != 0) {
+		wb_vector_release(&shifted.items);
+		return error;
+	}
+	error = paint_bitmap_create(&light, source_width, source_height);
+	if (error != 0) {
+		paint_bitmap_release(&dark);
+		wb_vector_release(&shifted.items);
+		return error;
+	}
+	for (index = 0; index < source_width * source_height; index++) {
+		dark.pixels[index] = 0xff000000U;
+		light.pixels[index] = 0xffffffffU;
+	}
 	memset(&inner, 0, sizeof(inner));
 	if (video != NULL) {
 		inner.picture = video->picture;
 		inner.picture_context = video->picture_context;
 	}
 	wb_vector_init(&memo.entries, sizeof(struct software_memo_entry));
-	error = software_items(list, text, start + 1, end, scroll, &dark, &inner, &memo, &region);
+	error = software_items(&shifted, text, 0, shifted.items.count, &moved, &dark, &inner, &memo, NULL);
 	if (error == 0)
-		error = software_items(list, text, start + 1, end, scroll, &light, &inner, &memo, &region);
+		error = software_items(&shifted, text, 0, shifted.items.count, &moved, &light, &inner, &memo, NULL);
 	for (index = 0; (size_t)index < memo.entries.count; index++) {
 		entry = wb_vector_at(&memo.entries, (size_t)index);
 		free(entry->colors);
 		free(entry->coverage);
 	}
 	wb_vector_release(&memo.entries);
+	wb_vector_release(&shifted.items);
 
-	/* Each pixel's color and alpha, from how far white shows through. */
+	/* Each pixel's color and alpha, from how far white shows through, filtered over the whole part. */
+	count = source_width * source_height;
+	source_colors = malloc((size_t)count * 3U * sizeof(float));
+	source_alpha = malloc((size_t)count * sizeof(float));
 	count = *width * *height;
 	pixels = malloc((size_t)count * 3U * sizeof(float));
 	alpha = malloc((size_t)count * sizeof(float));
-	if (error == 0 && (pixels == NULL || alpha == NULL))
+	if (error == 0 && (source_colors == NULL || source_alpha == NULL || pixels == NULL || alpha == NULL))
 		error = ENOMEM;
-	if (error != 0) {
-		free(pixels);
-		free(alpha);
-		paint_bitmap_release(&dark);
-		paint_bitmap_release(&light);
-		*width = 0;
-		*height = 0;
-		return error;
+	if (error == 0) {
+		software_group_split(&dark, &light, 0, 0, source_width, source_height, source_colors, source_alpha);
+		error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count);
 	}
-	software_group_split(&dark, &light, *first_x, *first_y, *width, *height, pixels, alpha);
-	error = software_filter_colors(pixels, alpha, *width, *height, group->filters, group->filter_count);
 	paint_bitmap_release(&dark);
 	paint_bitmap_release(&light);
 	if (error != 0) {
+		free(source_colors);
+		free(source_alpha);
 		free(pixels);
 		free(alpha);
 		*width = 0;
 		*height = 0;
 		return error;
 	}
+
+	/* The result: the part cut to the result's rectangle, and the clips' rounded corners cut it. */
+	for (y = 0; y < *height; y++) {
+		for (x = 0; x < *width; x++) {
+			index = y * *width + x;
+			at = (size_t)(*first_y - source_y + y) * (size_t)source_width + (size_t)(*first_x - source_x + x);
+			pixels[3 * index] = source_colors[3U * at];
+			pixels[3 * index + 1] = source_colors[3U * at + 1U];
+			pixels[3 * index + 2] = source_colors[3U * at + 2U];
+			alpha[index] = source_alpha[at];
+			if (clip->round_count > 0)
+				alpha[index] *= paint_clip_cover(clip, *first_x + x, *first_y + y);
+		}
+	}
+	free(source_colors);
+	free(source_alpha);
 	*colors = pixels;
 	*coverage = alpha;
 	return 0;
