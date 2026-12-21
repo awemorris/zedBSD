@@ -1173,3 +1173,17 @@ hit_into(
 		return 0;
 	return hit_unscale(box->parent, x, y);
 }
+
+/*
+ * Moves a point from the page to where the box is laid out: the scales of the
+ * box's ancestors and of the box itself are undone.  Reports 0 when one of
+ * them is scaled to nothing, so that nothing in the box is under the point.
+ */
+int
+layout_point_into(
+	const struct layout_box *box,
+	layout_unit *x,
+	layout_unit *y)
+{
+	return hit_into(box, NULL, x, y) && hit_unscale(box, x, y);
+}

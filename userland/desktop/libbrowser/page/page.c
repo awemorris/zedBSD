@@ -1905,7 +1905,171 @@ page_animations_walk(
 	}
 }
 
-/* Starts and stops the animation events for the elements the layout shows animated. */
+/* Counts the items of a comma-separated list of a transition longhand. */
+static size_t
+page_transition_count(
+	const struct vm_string *list)
+{
+	size_t index;
+	size_t count;
+
+	if (list == NULL || list->length == 0U)
+		return 0U;
+	count = 1U;
+	for (index = 0; index < list->length; index++) {
+		if (vm_string_at(list, index) == ',')
+			count++;
+	}
+	return count;
+}
+
+/* Copies an item (by its number; past the last the list repeats) of the list as ASCII, without the whitespace around it. */
+static int
+page_transition_item(
+	const struct vm_string *list,
+	size_t number,
+	char *text,
+	size_t size)
+{
+	size_t index;
+	size_t current;
+	size_t used;
+	uint16_t unit;
+
+	if (page_transition_count(list) == 0U)
+		return 0;
+	number %= page_transition_count(list);
+	current = 0U;
+	used = 0U;
+	for (index = 0; index < list->length; index++) {
+		unit = vm_string_at(list, index);
+		if (unit == ',') {
+			current++;
+			continue;
+		}
+		if (current != number || unit == ' ' || unit > 0x7eU)
+			continue;
+		if (used + 1U >= size)
+			return 0;
+		text[used++] = (char)unit;
+	}
+	text[used] = '\0';
+	return used > 0U;
+}
+
+/* Reads a time of a list (by the item's number) in seconds; the default when the list has none. */
+static double
+page_transition_time(
+	const struct vm_string *list,
+	size_t number,
+	double fallback)
+{
+	char text[32];
+	char *end;
+	double value;
+
+	if (list == NULL || !page_transition_item(list, number, text, sizeof(text)))
+		return fallback;
+	value = strtod(text, &end);
+	if (end == text)
+		return fallback;
+	if (end[0] == 'm' && end[1] == 's')
+		value /= 1000.0;
+	return value;
+}
+
+/* Tells the prelude the key of one property of an element that has a transition (a name the engine does not report has none). */
+static void
+page_transition_property(
+	struct page *page,
+	const struct layout_box *box,
+	const char *name,
+	double delay,
+	double duration)
+{
+	double key;
+
+	if (bind_computed_key(box->style, name, &key))
+		bind_transition_sync(page->window, 1, (struct dom_element *)box->node, name, key, delay * 1000.0, duration * 1000.0);
+}
+
+/* Tells the prelude the properties of an element's transition (the longhands a name stands for: all, margin and padding give theirs). */
+static void
+page_transition_names(
+	struct page *page,
+	const struct layout_box *box,
+	const char *name,
+	double delay,
+	double duration)
+{
+	static const char *const everything[] = {
+		"opacity", "transform", "color", "background-color", "visibility", "width", "height", "top", "right", "bottom", "left",
+		"margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left", NULL
+	};
+	static const char *const sides[] = { "top", "right", "bottom", "left" };
+	char longhand[32];
+	size_t index;
+
+	if (strcmp(name, "none") == 0)
+		return;
+	if (strcmp(name, "all") == 0) {
+		for (index = 0; everything[index] != NULL; index++)
+			page_transition_property(page, box, everything[index], delay, duration);
+		return;
+	}
+	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
+		for (index = 0; index < 4U; index++) {
+			snprintf(longhand, sizeof(longhand), "%s-%s", name, sides[index]);
+			page_transition_property(page, box, longhand, delay, duration);
+		}
+		return;
+	}
+	page_transition_property(page, box, name, delay, duration);
+}
+
+/*
+ * Tells the prelude which properties of the boxes have a transition (a duration and a delay that make a positive time), with a key of
+ * each one's value now; the prelude starts the transition events when a key changes.
+ */
+static void
+page_transitions_walk(
+	struct page *page,
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+	char name[64];
+	size_t count;
+	size_t index;
+	size_t durations;
+	double duration;
+	double delay;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+	for (child = box; child != NULL; child = child->next) {
+		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0 &&
+		    child->style->transition_duration != NULL) {
+			durations = page_transition_count(child->style->transition_duration);
+			count = child->style->transition_property == NULL ? 1U : page_transition_count(child->style->transition_property);
+			if (durations == 0U)
+				count = 0U;
+			for (index = 0; index < count; index++) {
+				duration = page_transition_time(child->style->transition_duration, index, 0.0);
+				delay = page_transition_time(child->style->transition_delay, index, 0.0);
+				if (duration < 0.0 || duration + delay <= 0.0)
+					continue;
+				if (child->style->transition_property == NULL)
+					page_transition_names(page, child, "all", delay, duration);
+				else if (page_transition_item(child->style->transition_property, index, name, sizeof(name)))
+					page_transition_names(page, child, name, delay, duration);
+			}
+		}
+		page_transitions_walk(page, child->first_child, depth + 1);
+	}
+}
+
+/* Starts and stops the animation and transition events for the elements the layout shows animated. */
 static void
 page_animations_sync(
 	struct page *page)
@@ -1915,6 +2079,9 @@ page_animations_sync(
 	bind_animation_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
 	page_animations_walk(page, page->layout.root, 0);
 	bind_animation_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_transition_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
+	page_transitions_walk(page, page->layout.root, 0);
+	bind_transition_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
 }
 
 /*

@@ -13,6 +13,8 @@
 
 #include "dom/dom.h"
 
+#include <stdlib.h>
+
 /* Tells whether a string is the empty one (an absent slot name is the same). */
 static int
 shadow_name_empty(
@@ -154,6 +156,240 @@ dom_assigned_to(
 	const struct dom_node *node)
 {
 	return dom_slot_of(node) == slot;
+}
+
+/*
+ * Reports the node of a slot's host after a node (the first for NULL) that is assigned to the slot, or NULL: the
+ * DOM standard's find slottables, one node at a time.  A slot outside a shadow tree has none.
+ */
+struct dom_node *
+dom_slot_next_assigned(
+	const struct dom_element *slot,
+	const struct dom_node *after)
+{
+	struct dom_shadow_root *shadow;
+	struct dom_node *node;
+
+	shadow = dom_shadow_of(dom_tree_root(&slot->node));
+	if (shadow == NULL)
+		return NULL;
+	node = after != NULL ? after->next : shadow->host->node.first_child;
+	for (; node != NULL; node = node->next) {
+		if (dom_slot_of(node) == slot)
+			return node;
+	}
+	return NULL;
+}
+
+/* Tells the document that a slot's assigned nodes changed (the DOM standard's signal a slot change). */
+static void
+shadow_slot_signal(
+	struct dom_element *slot)
+{
+	struct dom_document *document;
+
+	document = slot->node.document;
+	if (document->slot_changed != NULL)
+		document->slot_changed(document, slot);
+}
+
+/*
+ * Assigns a slot's nodes again (the DOM standard's assign slottables): a slot whose assigned nodes differ
+ * from the ones it had is signalled.
+ */
+static void
+shadow_slot_assign(
+	struct dom_element *slot)
+{
+	const struct dom_node **nodes;
+	const struct dom_node *node;
+	size_t count;
+	size_t index;
+	int same;
+
+	/* The nodes assigned now, compared with the ones remembered. */
+	count = 0;
+	same = 1;
+	for (node = dom_slot_next_assigned(slot, NULL); node != NULL; node = dom_slot_next_assigned(slot, node)) {
+		if (count >= slot->slot_node_count || slot->slot_nodes[count] != node)
+			same = 0;
+		count++;
+	}
+	if (same && count == slot->slot_node_count)
+		return;
+
+	/* The new list is remembered; when memory runs out none is, and the next change is signalled again. */
+	free(slot->slot_nodes);
+	slot->slot_nodes = NULL;
+	slot->slot_node_count = 0;
+	if (count != 0) {
+		nodes = malloc(count * sizeof(*nodes));
+		if (nodes != NULL) {
+			index = 0;
+			for (node = dom_slot_next_assigned(slot, NULL); node != NULL && index < count; node = dom_slot_next_assigned(slot, node))
+				nodes[index++] = node;
+			slot->slot_nodes = nodes;
+			slot->slot_node_count = index;
+		}
+	}
+	shadow_slot_signal(slot);
+}
+
+/* Assigns the nodes of every slot of a subtree (root included) again, in tree order (assign slottables for a tree). */
+static void
+shadow_assign_tree(
+	struct dom_node *root)
+{
+	struct dom_node *node;
+
+	node = root;
+	while (node != NULL) {
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT))
+			shadow_slot_assign((struct dom_element *)node);
+
+		/* The next node in tree order, without leaving the subtree. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		node = node == root ? NULL : node->next;
+	}
+}
+
+/* Tells whether a subtree (its root included) holds a slot element. */
+static int
+shadow_has_slot(
+	const struct dom_node *root)
+{
+	const struct dom_node *node;
+
+	node = root;
+	while (node != NULL) {
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT))
+			return 1;
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		node = node == root ? NULL : node->next;
+	}
+	return 0;
+}
+
+/* Reports the host a node is a child of, or NULL. */
+static struct dom_element *
+shadow_host_of_parent(
+	struct dom_node *parent)
+{
+	struct dom_element *element;
+
+	if (parent == NULL || parent->type != DOM_ELEMENT)
+		return NULL;
+	element = (struct dom_element *)parent;
+	return element->shadow_root != NULL ? element : NULL;
+}
+
+/* Signals a slot of a shadow tree whose fallback content changed while nothing is assigned to it. */
+static void
+shadow_fallback_changed(
+	struct dom_node *parent)
+{
+	struct dom_element *slot;
+
+	if (!dom_element_is(parent, DOM_NS_HTML, DOM_TAG_SLOT))
+		return;
+	slot = (struct dom_element *)parent;
+	if (dom_shadow_of(dom_tree_root(parent)) == NULL)
+		return;
+	if (dom_slot_next_assigned(slot, NULL) == NULL)
+		shadow_slot_signal(slot);
+}
+
+/* Assigns slots again after a node was inserted into parent (the slot steps of the DOM standard's insert). */
+void
+dom_slots_inserted(
+	struct dom_node *parent,
+	struct dom_node *child)
+{
+	struct dom_element *host;
+	struct dom_element *slot;
+	struct dom_node *root;
+
+	/* A node put into a host joins its slot. */
+	host = shadow_host_of_parent(parent);
+	if (host != NULL) {
+		slot = dom_slot_of(child);
+		if (slot != NULL)
+			shadow_slot_assign(slot);
+	}
+
+	/* A node put into an empty slot of a shadow tree changes what it shows. */
+	shadow_fallback_changed(parent);
+
+	/* Slots that come into a shadow tree take the nodes of their names. */
+	if (!shadow_has_slot(child))
+		return;
+	root = dom_tree_root(parent);
+	if (dom_shadow_of(root) != NULL)
+		shadow_assign_tree(root);
+}
+
+/* Assigns slots again after a node was taken out of parent (the slot steps of the DOM standard's remove). */
+void
+dom_slots_removed(
+	struct dom_node *parent,
+	struct dom_node *child)
+{
+	struct dom_element *host;
+	struct dom_element *slot;
+	struct dom_node *root;
+
+	/* A node taken from a host leaves the slot it was assigned to. */
+	host = shadow_host_of_parent(parent);
+	if (host != NULL && (child->type == DOM_ELEMENT || child->type == DOM_TEXT)) {
+		slot = dom_slot_first(host->shadow_root, dom_slot_name(child), NULL);
+		if (slot != NULL)
+			shadow_slot_assign(slot);
+	}
+
+	/* A node taken from an empty slot of a shadow tree changes what it shows. */
+	shadow_fallback_changed(parent);
+
+	/* The slots that leave lose their nodes (first, as other browsers do), and the slots that stay may take them. */
+	if (!shadow_has_slot(child))
+		return;
+	shadow_assign_tree(child);
+	root = dom_tree_root(parent);
+	if (dom_shadow_of(root) != NULL)
+		shadow_assign_tree(root);
+}
+
+/* Assigns slots again after an element's slot attribute or a slot's name changed. */
+void
+dom_slots_attribute_changed(
+	struct dom_element *element,
+	int ns,
+	const struct vm_string *name)
+{
+	struct dom_element *host;
+	struct dom_node *root;
+
+	if (ns != DOM_NS_NONE)
+		return;
+	if (vm_string_equal_ascii(name, "slot")) {
+		host = shadow_host_of_parent(element->node.parent);
+		if (host != NULL)
+			shadow_assign_tree(host->shadow_root);
+	}
+	if (vm_string_equal_ascii(name, "name") && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SLOT)) {
+		root = dom_tree_root(&element->node);
+		if (dom_shadow_of(root) != NULL)
+			shadow_assign_tree(root);
+	}
 }
 
 /*

@@ -219,8 +219,11 @@ struct view_prefetch_script {
  * page is read at once), the page being fetched (its location and how it
  * joins the history; NULL when none), the title shown, and the callbacks.
  * instance is the instance the view belongs to (the program's, or the
- * process's default), which counts it among its views; storage_told says
- * the view has told its console that the storage could not save.
+ * process's default), which counts it among its views; session_areas
+ * holds the sessionStorage areas of the view's pages and their frames
+ * (struct storage_area pointers of page/storage.c), which last as long as
+ * the view, as a top-level browsing context's do; storage_told says the
+ * view has told its console that the storage could not save.
  *
  * On the GPU: the caller's device (has_device says the caller lent one),
  * the renderer on it (opened at the first drawing, for the target's format
@@ -333,6 +336,7 @@ struct browser_view {
 	int has_focus;
 	uint32_t page_serial;
 	struct browser_instance *instance;
+	struct wb_vector session_areas;
 	int storage_told;
 	/* Ended requests whose callbacks the last browser_view_process left for the next one. */
 	int dispatch_left;
@@ -487,6 +491,7 @@ static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
 static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers);
 static void view_follow_link(struct browser_view *view, const char *href);
+static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
 static int view_key_default(struct browser_view *view, const char *key, uint32_t modifiers);
 static int view_key_named(const char *key);
@@ -569,6 +574,7 @@ browser_view_create(
 	if (made == NULL)
 		return ENOMEM;
 	made->instance = instance;
+	wb_vector_init(&made->session_areas, sizeof(void *));
 	error = wb_mutex_init(&made->render_lock);
 	if (error != 0) {
 		free(made);
@@ -788,6 +794,10 @@ browser_view_destroy(
 	 * frames above have joined them.
 	 */
 	wb_mutex_destroy(&view->stats_lock);
+
+	/* The sessionStorage areas, once no page of the view uses them. */
+	page_storage_release(&view->session_areas);
+	wb_vector_release(&view->session_areas);
 
 	/* The instance has one view less: at none it may be destroyed. */
 	view->instance->view_count--;
@@ -4950,9 +4960,10 @@ view_make_page(
 	/* Its scripts' time counts from here. */
 	page_advance_time(made, 0.0);
 
-	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage. */
+	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage and the view's sessionStorage. */
 	page_set_loader(made, view->loader);
 	page_set_instance(made, view->instance);
+	page_set_session_areas(made, &view->session_areas);
 
 	/* Its videos may be shown in the layers of the view's board. */
 	page_set_video(made, view->video);
@@ -5002,6 +5013,7 @@ view_make_remote_page(
 	page_set_script_time(made, view_script_time, view);
 	page_set_loader(made, view->loader);
 	page_set_instance(made, view->instance);
+	page_set_session_areas(made, &view->session_areas);
 
 	/* Succeeded: the page is empty. */
 	*page = made;
@@ -6848,7 +6860,7 @@ view_click(
 		}
 	}
 
-	/* The link under the click, in the document's coordinates, that the view follows itself (a download, a javascript: URL or a local file the page may not open, or any when the window's scripts were stopped). */
+	/* The link under the click, in the document's coordinates, that the view follows itself (a download or a local file the page may not open, or any when the window's scripts were stopped). */
 	if (error == 0)
 		error = page_link_at(view->page, pointer.x, pointer.y, &href, &found);
 	if (error != 0) {
@@ -6932,6 +6944,10 @@ view_follow_link(
 	enum browser_policy policy;
 	struct wb_buffer line;
 
+	/* A javascript: URL loads nothing: it runs in the page's window, and not at all when the window's scripts do not run. */
+	if (view_link_runs_script(href))
+		return;
+
 	/* A page that is not a local file opens no local file (the console says so, as other browsers do). */
 	if (!page_may_open(view->path, href)) {
 		wb_buffer_init(&line);
@@ -6949,6 +6965,21 @@ view_follow_link(
 	/* An allowed link is followed. */
 	if (policy == BROWSER_POLICY_ALLOW)
 		(void)view_follow(view, href, 1);
+}
+
+/* Tells whether a link's href is a javascript: URL. */
+static int
+view_link_runs_script(
+	const char *href)
+{
+	struct net_url url;
+	int script;
+
+	if (net_url_parse(href, strlen(href), NULL, &url) != 0)
+		return 0;
+	script = strcmp(url.scheme, "javascript") == 0;
+	net_url_release(&url);
+	return script;
 }
 
 /*
