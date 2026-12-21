@@ -263,7 +263,9 @@ struct vm_inline_cache {
  * the constants are boxed values the cell keeps alive.  The first
  * parameter_count registers receive the arguments.  A code unit is checked
  * when it is made (one made from a template was checked when its template's
- * source was, and is not checked again) and never changes.
+ * source was, and is not checked again) and never changes, except that a stub
+ * (VM_CODE_LAZY: a function parsed but not compiled) is filled in once, by
+ * its first call, with a unit that was checked (vm_code_fill).
  */
 struct vm_code {
 	struct vm_cell cell;
@@ -289,6 +291,10 @@ struct vm_code {
 	struct vm_inline_cache *caches;
 	uint32_t cache_mask;
 	uint32_t cache_state;
+	/* A stub's way back to its source: the line and column of its text's start, and the parser's state there (the compiler defines its bits). */
+	uint32_t source_line;
+	uint32_t source_column;
+	uint32_t lazy_state;
 };
 
 /* The code is strict mode code (this is not replaced; a failed assignment throws). */
@@ -322,6 +328,14 @@ struct vm_code {
 #define VM_CODE_SHARED		0x200U
 
 /*
+ * The code is a stub: its function was parsed but not compiled, and its
+ * first call compiles it (realm->lazy_compile).  Until then it has no
+ * words, no handlers and no positions, and one constant: the record of the
+ * scopes around the function (VM_VALUE_EMPTY for none).
+ */
+#define VM_CODE_LAZY		0x400U
+
+/*
  * An environment: the variables of one function (or script) that the
  * functions made inside it can see, since those outlive the frame.
  *
@@ -350,7 +364,10 @@ extern const struct vm_opcode_info vm_opcodes[VM_OPCODE_COUNT];
 /* Code units (code.c). */
 extern const struct vm_cell_type vm_code_type;
 int vm_code_create(struct vm_heap *heap, const struct vm_code *model, struct vm_code **code, uint32_t *bad_offset);
+int vm_code_create_stub(struct vm_heap *heap, const struct vm_code *model, struct vm_code **code);
+int vm_code_fill(struct vm_heap *heap, struct vm_code *stub, const struct vm_code *model, uint32_t *bad_offset);
 int vm_code_dump(const struct vm_code *code, struct wb_buffer *out);
+int vm_code_dump_full(const struct vm_code *code, struct wb_buffer *out);
 int vm_code_position(const struct vm_code *code, uint32_t offset, uint32_t *line, uint32_t *column);
 struct vm_inline_cache *vm_code_cache(struct vm_code *code, uint32_t offset);
 

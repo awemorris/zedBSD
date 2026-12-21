@@ -14,7 +14,7 @@
  *   browser --dump=ast [--module] [--strict] FILE.js
  *   browser --dump=tokens [--module] FILE.js
  *   browser --js [--strict] FILE.js
- *   browser --dump=code [--strict] FILE.js
+ *   browser --dump=code|code-full [--strict] FILE.js
  *   browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] FILE
  *   browser --version | --help
  *
@@ -56,7 +56,7 @@
  *
  * Since ws074-p057 the engine is libbrowser.so and the program uses it
  * through <browser/browser.h> only: the headless modes through a view, the
- * script modes (--js, --dump=ast, --dump=code) through the library's
+ * script modes (--js, --dump=ast, --dump=code, --dump=code-full) through the library's
  * script tools, and the window through shell/.
  * --ca-file (in any mode that loads a page) trusts the CA certificates of
  * a PEM file besides the system's roots for https (the tests' own CA).
@@ -118,6 +118,7 @@ enum main_mode {
 	MAIN_MODE_RUN_JS,
 	MAIN_MODE_DUMP_CODE,
 	MAIN_MODE_DUMP_TOKENS,
+	MAIN_MODE_DUMP_CODE_FULL,
 	MAIN_MODE_RENDER,
 	MAIN_MODE_RENDER_GPU,
 	MAIN_MODE_RUN_PAGE
@@ -198,6 +199,7 @@ static const struct main_dump_name main_dumps[] = {
 	{ "ast", MAIN_MODE_DUMP_AST },
 	{ "code", MAIN_MODE_DUMP_CODE },
 	{ "tokens", MAIN_MODE_DUMP_TOKENS },
+	{ "code-full", MAIN_MODE_DUMP_CODE_FULL },
 	{ NULL, MAIN_MODE_WINDOW }
 };
 
@@ -283,6 +285,9 @@ browser_main(
 		return status;
 	case MAIN_MODE_DUMP_TOKENS:
 		status = browser_script_tool(BROWSER_SCRIPT_DUMP_TOKENS, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
+		return status;
+	case MAIN_MODE_DUMP_CODE_FULL:
+		status = browser_script_tool(BROWSER_SCRIPT_DUMP_CODE_FULL, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
 		return status;
 	case MAIN_MODE_RUN_PAGE:
 		status = main_run_page(&options);
@@ -1547,7 +1552,7 @@ main_usage(
 		"       browser --dump=ast [--module] [--strict] FILE.js\n"
 		"       browser --dump=tokens [--module] FILE.js\n"
 		"       browser --js [--strict] FILE.js\n"
-		"       browser --dump=code [--strict] FILE.js\n"
+		"       browser --dump=code|code-full [--strict] FILE.js\n"
 		"       browser --version | --help\n"
 		"       headless page modes: [--settle-ms=0..60000] (default 5000) [--follow=0..9] (default 0) [--threads] [--stats]\n");
 }

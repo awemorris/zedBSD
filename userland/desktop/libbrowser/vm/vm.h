@@ -722,6 +722,15 @@ struct vm_stack_trace {
 typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
 
 /*
+ * Compiles a stub (a function parsed but not compiled, VM_CODE_LAZY) at its
+ * first call: fills it with its code (vm_code_fill).  Returns 0, VM_THROWN
+ * with the exception the compile raised, or an error number.  On a failure
+ * the stub is as it was.
+ */
+struct vm_code;
+typedef int (*vm_lazy_compile)(struct vm_realm *realm, struct vm_code *stub);
+
+/*
  * Asks the host whether a string may be compiled as code (eval and the Function constructor): 0 allows it, VM_THROWN
  * means the host threw the error that refuses it, and ENOMEM is a failure to ask.
  */
@@ -776,6 +785,8 @@ struct vm_realm {
 	struct vm_object *intrinsics[VM_INTRINSICS];
 	/* What runs a direct eval of the intrinsic eval (NULL until the global functions are installed). */
 	vm_direct_eval direct_eval;
+	/* What compiles a stub at its first call (NULL: the realm has no stubs). */
+	vm_lazy_compile lazy_compile;
 	/* The host's check of a string made into code (NULL: any string may be). */
 	vm_compile_strings compile_strings;
 	/* The function an import() call calls (undefined until the host sets it), which only the host's code can reach. */

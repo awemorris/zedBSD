@@ -33,7 +33,7 @@ static int tool_run(const char *path, unsigned how, int dump_code, const void *s
 static int tool_run_script(struct vm_realm *realm, const char *path, const struct wb_units *units, unsigned how, vm_value *completion, struct js_syntax_error *error);
 static int tool_report(struct vm_realm *realm, const char *path, int status, const struct js_syntax_error *error);
 static void tool_report_job(struct vm_realm *realm, vm_value exception, void *context);
-static int tool_dump_code(struct vm_realm *realm, const struct wb_units *units, unsigned how, struct js_syntax_error *error);
+static int tool_dump_code(struct vm_realm *realm, const struct wb_units *units, unsigned how, int full, struct js_syntax_error *error);
 static int tool_dump_unit(const struct vm_code *code, struct wb_buffer *out);
 static int tool_read(const char *path, struct wb_units *units);
 static int tool_define_hooks(struct vm_realm *realm);
@@ -80,6 +80,8 @@ browser_script_tool(
 	/* A run, or the dump of the code. */
 	if (tool == BROWSER_SCRIPT_DUMP_CODE)
 		status = tool_run(path, how, 1, stack_base);
+	else if (tool == BROWSER_SCRIPT_DUMP_CODE_FULL)
+		status = tool_run(path, how, 2, stack_base);
 	else
 		status = tool_run(path, how, 0, stack_base);
 
@@ -245,13 +247,13 @@ tool_run(
 	}
 
 	/* The run, or the dump of the code. */
-	if (dump_code)
-		status = tool_dump_code(realm, &units, how, &error);
+	if (dump_code != 0)
+		status = tool_dump_code(realm, &units, how, dump_code == 2, &error);
 	else
 		status = tool_run_script(realm, path, &units, how, &completion, &error);
 
 	/* The microtasks the script queued (its promises' reactions and awaits, ws074-p086). */
-	if (!dump_code && status == 0)
+	if (dump_code == 0 && status == 0)
 		status = vm_run_jobs(realm, tool_report_job, NULL, NULL);
 
 	/* The source is no longer needed; why the script did not run to its end is said. */
@@ -510,6 +512,7 @@ tool_dump_code(
 	struct vm_realm *realm,
 	const struct wb_units *units,
 	unsigned how,
+	int full,
 	struct js_syntax_error *error)
 {
 	struct js_program program;
@@ -530,7 +533,10 @@ tool_dump_code(
 
 	/* The units as text, written when they could be made. */
 	wb_buffer_init(&out);
-	status = tool_dump_unit(function->code, &out);
+	if (full)
+		status = vm_code_dump_full(function->code, &out);
+	else
+		status = tool_dump_unit(function->code, &out);
 	if (status == 0)
 		fwrite(wb_buffer_string(&out), 1, out.length, stdout);
 	wb_buffer_release(&out);
