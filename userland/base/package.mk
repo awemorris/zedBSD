@@ -234,9 +234,12 @@ STANDALONE_STATIC_PROGRAM_LDFLAGS = \
 	-nostdlib -static -Wl,--gc-sections \
 	-Wl,-z,separate-code,-z,stack-size=0x100000
 STANDALONE_STATIC_PROGRAM_CRT = $(STANDALONE_SYSROOT)/usr/lib/crt0.o
+# The compiler runtime archive: the platform's own where it is built, the
+# toolchain's copy elsewhere.
+STANDALONE_BUILTINS_LIB = $(if $(filter x86_64,$(PLATFORM) $(STANDALONE_PLATFORM_DIR)),libzedbsd-builtins.a,libclang_rt.builtins.a)
 STANDALONE_STATIC_PROGRAM_LIBS = \
 	-L"$(STANDALONE_LIB_DIR)" -L"$(STANDALONE_SYSROOT)/usr/lib" -Wl,--start-group \
-	-l:libm.a -l:libc.a -l:libzedbsd-compiler-rt.a -l:libclang_rt.builtins.a \
+	-l:libm.a -l:libc.a -l:libzedbsd-compiler-rt.a -l:$(STANDALONE_BUILTINS_LIB) \
 	-Wl,--end-group
 
 # A dynamically linked program: a PIE that loads /lib/libc.so through /lib/ld.so.

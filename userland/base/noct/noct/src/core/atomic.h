@@ -14,7 +14,7 @@
 
 #define CPU_RELAX_BASE_INITIALIZER	((uint64_t)(int64_t)-1)
 
-#if defined(__GNUC__)
+#if defined(__GNUC__) || defined(__ZEDBSD_CC__)
 
 /* Atomically loads an integer with relaxed ordering. */
 static INLINE int

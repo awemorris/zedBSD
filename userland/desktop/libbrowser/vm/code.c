@@ -450,7 +450,7 @@ vm_code_position(
 }
 
 /*
- * Makes the table of inline caches: about two entries for each property or global
+ * Makes the table of inline caches: about two entries for each property, define or global
  * variable instruction, a power of two.  Without memory the unit runs uncached.
  */
 static void
@@ -461,14 +461,14 @@ code_make_caches(
 	uint32_t sites;
 	uint32_t size;
 
-	/* Counts the property and global variable instructions. */
+	/* Counts the property, define and global variable instructions. */
 	code->cache_state = 1U;
 	sites = 0;
 	offset = 0;
 	while (offset < code->word_count) {
 		if (code->words[offset] == VM_OP_GET_PROP || code->words[offset] == VM_OP_PUT_PROP ||
 		    code->words[offset] == VM_OP_GET_GLOBAL || code->words[offset] == VM_OP_GET_GLOBAL_TYPEOF ||
-		    code->words[offset] == VM_OP_PUT_GLOBAL)
+		    code->words[offset] == VM_OP_PUT_GLOBAL || code->words[offset] == VM_OP_DEFINE_PROP)
 			sites++;
 		offset += 1U + vm_opcodes[code->words[offset]].operand_count;
 	}

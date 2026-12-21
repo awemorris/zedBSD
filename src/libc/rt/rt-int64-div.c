@@ -18,6 +18,9 @@
  * value divided by -1 gives the most negative value and a zero remainder.  A
  * shift count of 64 or more gives zero, or the sign for an arithmetic right
  * shift.  A negative count is out of range as well.
+ *
+ * This file is a member of libzedbsd-builtins.a, which the system's C
+ * compiler and the zedBSD compiler both build and link.
  */
 
 #include <stdint.h>

@@ -13,6 +13,9 @@
  * value divided by -1 gives the most negative value and a zero remainder.
  * The code uses no division and no wider arithmetic, so it never calls
  * itself on a target that has neither.
+ *
+ * This file is a member of libzedbsd-builtins.a, which the system's C
+ * compiler and the zedBSD compiler both build and link.
  */
 
 #include <stddef.h>

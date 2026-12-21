@@ -43,33 +43,48 @@ layout(location = 4) flat in vec4 item_radius_y;
 
 layout(location = 0) out vec4 color;
 
-// How far a corner's curve is in from the clip's side at a height, given how far
-// down the corner the height is (0 at its straight end, 1 at the clip's edge).
-float inset(float radius, float down)
+// The share of a pixel one corner of a rounded rectangle leaves (1 outside the
+// corner's box): the pixel's centre c, the corner's ellipse centre e and radii r,
+// and the corner's box from low to high.  The distance of the centre to the
+// ellipse to first order, d = g / (2 sqrt(q)) with g the ellipse's implicit
+// function in the unit circle and q the squared length of its gradient in pixels,
+// gives a ramp of half a pixel each side of the curve: paint/vector/vec-rrect.c's
+// formula, which the CPU renderer evaluates.
+float corner(vec2 c, vec2 e, vec2 r, vec2 low, vec2 high)
 {
-	down = min(down, 1.0);
-	return radius * (1.0 - sqrt(1.0 - down * down));
+	float share = 1.0;
+	if (r.x > 0.0 && r.y > 0.0 && c.x >= low.x && c.x < high.x && c.y >= low.y && c.y < high.y) {
+		vec2 uv = (c - e) / r;
+		float g = uv.x * uv.x + uv.y * uv.y - 1.0;
+		float q = uv.x * uv.x / (r.x * r.x) + uv.y * uv.y / (r.y * r.y);
+		float d = -0.5 * min(r.x, r.y);
+		if (q > 0.0)
+			d = g / (2.0 * sqrt(q));
+		share = clamp(0.5 - d, 0.0, 1.0);
+	}
+	return share;
 }
 
-// The share of a pixel the rounded clip leaves (1 without one): the part of its
-// row at its middle between the corners' curves, as the CPU renderer cuts it.
+// The share of a pixel the four corners of a rounded rectangle leave: the box
+// (left, top, right, bottom) and its corners' horizontal and vertical radii (top
+// left, top right, bottom right, bottom left), each corner's share the least.
+float corners(vec2 pixel, vec4 box, vec4 rx, vec4 ry)
+{
+	vec2 c = pixel + 0.5;
+	float share = corner(c, vec2(box.x + rx.x, box.y + ry.x), vec2(rx.x, ry.x), box.xy, vec2(box.x + rx.x, box.y + ry.x));
+	share = min(share, corner(c, vec2(box.z - rx.y, box.y + ry.y), vec2(rx.y, ry.y), vec2(box.z - rx.y, box.y), vec2(box.z, box.y + ry.y)));
+	share = min(share, corner(c, vec2(box.z - rx.z, box.w - ry.z), vec2(rx.z, ry.z), vec2(box.z - rx.z, box.w - ry.z), box.zw));
+	share = min(share, corner(c, vec2(box.x + rx.w, box.w - ry.w), vec2(rx.w, ry.w), vec2(box.x, box.w - ry.w), vec2(box.x + rx.w, box.w)));
+	return share;
+}
+
+// The share of a pixel the rounded clip's corners leave (1 without one), as the
+// CPU renderer cuts it; the clip's straight edges are the rectangle clip's.
 float rounded(vec2 pixel)
 {
 	float share = 1.0;
-	if (item_clip.z > item_clip.x) {
-		float y = pixel.y + 0.5;
-		float left = item_clip.x;
-		float right = item_clip.z;
-		if (item_radius_x.x > 0.0 && item_radius_y.x > 0.0 && y < item_clip.y + item_radius_y.x)
-			left = max(left, item_clip.x + inset(item_radius_x.x, (item_clip.y + item_radius_y.x - y) / item_radius_y.x));
-		if (item_radius_x.y > 0.0 && item_radius_y.y > 0.0 && y < item_clip.y + item_radius_y.y)
-			right = min(right, item_clip.z - inset(item_radius_x.y, (item_clip.y + item_radius_y.y - y) / item_radius_y.y));
-		if (item_radius_x.z > 0.0 && item_radius_y.z > 0.0 && y > item_clip.w - item_radius_y.z)
-			right = min(right, item_clip.z - inset(item_radius_x.z, (y - (item_clip.w - item_radius_y.z)) / item_radius_y.z));
-		if (item_radius_x.w > 0.0 && item_radius_y.w > 0.0 && y > item_clip.w - item_radius_y.w)
-			left = max(left, item_clip.x + inset(item_radius_x.w, (y - (item_clip.w - item_radius_y.w)) / item_radius_y.w));
-		share = clamp(min(right, pixel.x + 1.0) - max(left, pixel.x), 0.0, 1.0);
-	}
+	if (item_clip.z > item_clip.x)
+		share = corners(pixel, item_clip, item_radius_x, item_radius_y);
 	return share;
 }
 

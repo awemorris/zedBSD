@@ -1121,6 +1121,29 @@ test_builtin_gnu_extensions(void)
 	check_expression_type("x86_64", "", "__builtin_unwind_init()", "void");
 	CHECK_U64(errors_of("x86_64", "void f(void) { __builtin_unwind_init(1); }\n", 0), 1);
 
+	/* clear_cache takes two object pointers and has no value; x86_64 and i386 emit no call, arm64 calls the library function. */
+	check_expression_type("x86_64", "char b[8];", "__builtin___clear_cache(b, b + 8)", "void");
+	CHECK_U64(errors_of("x86_64", "void f(char *p) { __builtin___clear_cache(p, p + 8); }\n", 0), 0);
+	CHECK_U64(errors_of("x86_64", "void f(char *p) { __builtin___clear_cache(p); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(char *p) { __builtin___clear_cache(p, 8); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void g(void); void f(char *p) { __builtin___clear_cache(g, p); }\n", 0), 1);
+	status = fe_test_run("x86_64", "int main(void) { char b[8]; int n = 0; __builtin___clear_cache(b, b + (n++, 8)); return n == 1 ? 0 : 1; }\n", &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+	status = open_unit(&unit, "x86_64", "void f(char *p) { __builtin___clear_cache(p, p + 8); }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "f", IR_CALL), 0);
+	fe_test_close(&unit);
+	status = open_unit(&unit, "arm64", "void f(char *p) { __builtin___clear_cache(p, p + 8); }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "f", IR_CALL), 1);
+	CHECK(find_object(&unit, "__clear_cache") != NULL);
+	fe_test_close(&unit);
+
 	/* An overflow builtin gives an int-sized _Bool and takes an integer pointer that is not const. */
 	check_expression_type("x86_64", "int r;", "__builtin_add_overflow(1, 2, &r)", "_Bool");
 	check_expression_type("x86_64", "unsigned char r;", "__builtin_mul_overflow(1L, 2u, &r)", "_Bool");
@@ -1173,6 +1196,12 @@ test_builtin_gnu_extensions(void)
 	/* The standard spelling still takes a type only. */
 	CHECK_U64(errors_of("x86_64", "long x; unsigned long a = _Alignof x;\n", 0), 1);
 	CHECK_U64(errors_of("x86_64", "long x; unsigned long a = __alignof__ x;\n", 0), 0);
+
+	/* The GNU spelling __thread is the storage class _Thread_local, with the same constraints. */
+	CHECK_U64(errors_of("x86_64", "static __thread int t; int f(void) { return t; }\n", 0), 0);
+	CHECK_U64(errors_of("x86_64", "extern __thread long e; long g(void) { return e; }\n", 0), 0);
+	CHECK_U64(errors_of("x86_64", "int f(void) { __thread int t = 0; return t; }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "static __thread _Thread_local int t;\n", 0), 1);
 
 	/* A constructor is listed in .init_array, a destructor in .fini_array, with the priority in the name. */
 	status = open_unit(&unit, "x86_64",
