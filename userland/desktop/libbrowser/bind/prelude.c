@@ -48,6 +48,7 @@ struct prelude_piece {
 /* The parts of a URL in the order the prelude reads them (enum net_url_part). */
 #define PRELUDE_URL_PARTS	11
 
+static int prelude_compile(struct bind_window *window, const struct prelude_piece *pieces, size_t count, vm_value *function);
 static int prelude_set_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_keep_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -6340,10 +6341,43 @@ prelude_run(
 	vm_value first)
 {
 	struct vm_realm *realm;
-	struct vm_string *source;
 	vm_value function;
 	vm_value arguments[2];
 	vm_value ignored;
+	int status;
+
+	/* A heap keeps the compiled code of a source, which each of its realms runs without parsing the text again. */
+	realm = window->realm;
+	status = js_builtin_run_kept(realm, pieces, &function);
+	if (status == ENOENT)
+		status = prelude_compile(window, pieces, count, &function);
+	if (status != 0) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		return status == ENOMEM ? status : 0;
+	}
+	arguments[0] = first;
+	arguments[1] = vm_value_cell(realm->global);
+	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 2, &ignored);
+	if (status != 0) {
+		/* A failure of the prelude leaves the rest of the page working. */
+		if (getenv("BROWSER_NET_DUMP") != NULL && status == VM_THROWN)
+			bind_report_exception(window, realm->exception);
+		realm->exception = VM_VALUE_UNDEFINED;
+		return status == ENOMEM ? status : 0;
+	}
+	return 0;
+}
+
+/* Compiles a prelude source (its pieces, in order) for the heap to keep, and runs it to get its function. */
+static int
+prelude_compile(
+	struct bind_window *window,
+	const struct prelude_piece *pieces,
+	size_t count,
+	vm_value *function)
+{
+	struct vm_realm *realm;
+	struct vm_string *source;
 	char *text;
 	size_t size;
 	size_t index;
@@ -6368,22 +6402,8 @@ prelude_run(
 	free(text);
 	if (source == NULL)
 		return ENOMEM;
-	status = js_builtin_evaluate(realm, source, 0, &function);
-	if (status != 0) {
-		realm->exception = VM_VALUE_UNDEFINED;
-		return 0;
-	}
-	arguments[0] = first;
-	arguments[1] = vm_value_cell(realm->global);
-	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 2, &ignored);
-	if (status != 0) {
-		/* A failure of the prelude leaves the rest of the page working. */
-		if (getenv("BROWSER_NET_DUMP") != NULL && status == VM_THROWN)
-			bind_report_exception(window, realm->exception);
-		realm->exception = VM_VALUE_UNDEFINED;
-		return status == ENOMEM ? status : 0;
-	}
-	return 0;
+	status = js_builtin_evaluate_keep(realm, pieces, source, 0, function);
+	return status;
 }
 
 /* Installs the prelude's objects on the window's global object. */

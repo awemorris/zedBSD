@@ -1404,15 +1404,17 @@ const char *
 css_property_name(
 	size_t index)
 {
-	size_t at;
+	static size_t count;
 
-	/* Counts up to the index, stopping at the table's end. */
-	for (at = 0; at < index; at++) {
-		if (values_names[at].name == NULL)
-			return NULL;
+	/* Counts the table once. */
+	if (count == 0) {
+		while (values_names[count].name != NULL)
+			count++;
 	}
 
 	/* Succeeded: the name, or NULL at the end. */
+	if (index >= count)
+		return NULL;
 	return values_names[index].name;
 }
 

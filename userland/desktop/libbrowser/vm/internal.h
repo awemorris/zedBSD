@@ -112,6 +112,9 @@ struct vm_atom_table {
 /*
  * A garbage-collected heap.
  */
+/* How many compiled sources a heap keeps. */
+#define VM_KEPT_CODE_MAX	8U
+
 struct vm_heap {
 	/* The blocks of small cells, and each size class's free cells. */
 	struct vm_block *blocks;
@@ -140,6 +143,10 @@ struct vm_heap {
 
 	/* The bottom of the C stack the collector scans up to. */
 	const void *stack_base;
+
+	/* The compiled code of the embedder's own sources, kept to run again in other realms of this heap (keyed by the source's address). */
+	const void *kept_keys[VM_KEPT_CODE_MAX];
+	struct vm_code *kept_codes[VM_KEPT_CODE_MAX];
 
 	/* The roots: slots holding a cell, and tracers of subsystems. */
 	struct wb_vector roots;
