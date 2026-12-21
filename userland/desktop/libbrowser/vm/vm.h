@@ -706,6 +706,12 @@ struct vm_stack_trace {
  */
 typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
 
+/*
+ * Asks the host whether a string may be compiled as code (eval and the Function constructor): 0 allows it, VM_THROWN
+ * means the host threw the error that refuses it, and ENOMEM is a failure to ask.
+ */
+typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source);
+
 /* An array Array.prototype.join or toLocaleString is joining, on the C stack of the call, with the one it is nested in. */
 struct vm_join_frame {
 	const struct vm_join_frame *outer;
@@ -755,6 +761,8 @@ struct vm_realm {
 	struct vm_object *intrinsics[VM_INTRINSICS];
 	/* What runs a direct eval of the intrinsic eval (NULL until the global functions are installed). */
 	vm_direct_eval direct_eval;
+	/* The host's check of a string made into code (NULL: any string may be). */
+	vm_compile_strings compile_strings;
 	struct vm_symbol *symbols[VM_SYMBOLS];
 	struct vm_object *lexicals;
 	vm_value exception;
@@ -795,11 +803,14 @@ struct vm_realm {
  * reaction, or the resolution of a promise with a thenable) with its
  * argument.  realm is the realm the job runs in (the one of the handler
  * it calls), and VM_VALUE_EMPTY as callback marks a job that was dropped.
+ * incumbent is the realm of the script that queued it (NULL for none), the
+ * incumbent while it runs unless a script runs in it.
  */
 struct vm_job {
 	vm_value callback;
 	vm_value argument;
 	struct vm_realm *realm;
+	struct vm_realm *incumbent;
 };
 
 /*
@@ -969,6 +980,15 @@ extern const struct vm_cell_type vm_stack_trace_type;
 struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm_string *url, struct vm_string *base, uint32_t flags);
 const struct vm_script_source *vm_script_source_of(vm_value source);
 vm_value vm_running_source(const struct vm_realm *realm);
+struct vm_realm *vm_incumbent_realm(const struct vm_heap *heap);
+
+/* What vm_incumbent_enter replaced, for vm_incumbent_leave to put back. */
+struct vm_incumbent_saved {
+	struct vm_realm *incumbent;
+	struct interpreter *floor;
+};
+void vm_incumbent_enter(struct vm_heap *heap, struct vm_realm *incumbent, struct vm_incumbent_saved *saved);
+void vm_incumbent_leave(struct vm_heap *heap, const struct vm_incumbent_saved *saved);
 int vm_stack_capture(struct vm_realm *realm, uint32_t limit, vm_value skip, struct vm_stack_trace **trace);
 
 /* Realms (realm.c). */

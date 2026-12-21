@@ -277,6 +277,10 @@ struct vm_code {
 	uint32_t arguments_register;
 	uint32_t length;
 	struct vm_string *name;
+	/* A script function's source text: units [source_start, source_end) of source (NULL for none). */
+	struct vm_string *source;
+	uint32_t source_start;
+	uint32_t source_end;
 	/* The property instructions' inline caches, made when the code first runs one (a table of cache_mask + 1 entries). */
 	struct vm_inline_cache *caches;
 	uint32_t cache_mask;
