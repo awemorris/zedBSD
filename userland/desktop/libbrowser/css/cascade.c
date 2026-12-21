@@ -6769,6 +6769,7 @@ cascade_apply(
 	const struct css_value *value;
 	struct css_style initial;
 	struct css_grid_place *place;
+	struct css_length length;
 	int property;
 	int inherited;
 	int side;
@@ -7161,7 +7162,13 @@ cascade_apply(
 		style->translate_own[1] = value->kind == CSS_VALUE_KEYWORD ? cascade_zero_length() : cascade_length(engine, value, style->font_size);
 		break;
 	case CSS_PROP_TRANSLATE_Z:
-		style->translate_own_z = value->kind == CSS_VALUE_KEYWORD ? 0.0f : cascade_length(engine, value, style->font_size).value;
+		/* Only a length in pixels moves in depth. */
+		style->translate_own_z = 0.0f;
+		if (value->kind != CSS_VALUE_KEYWORD) {
+			length = cascade_length(engine, value, style->font_size);
+			if (length.unit == CSS_UNIT_PX)
+				style->translate_own_z = length.value;
+		}
 		break;
 	case CSS_PROP_ROTATE_X:
 	case CSS_PROP_ROTATE_Y:
