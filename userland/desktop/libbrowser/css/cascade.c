@@ -2481,6 +2481,7 @@ cascade_presentational(
 	int row_group;
 	int text_align;
 	int font;
+	int dimension;
 	int error;
 
 	/* Classifies the elements that accept each old HTML attribute. */
@@ -2502,17 +2503,24 @@ cascade_presentational(
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H6);
 	font = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_FONT);
 
-	/* Width applies to tables and cells. */
+	/* The embedded content whose width and height map to the dimension properties (a canvas's are its bitmap's size). */
+	dimension = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_VIDEO) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_EMBED) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OBJECT);
+
+	/* Width applies to tables, cells and embedded content. */
 	wb_units_init(&units);
 	error = 0;
-	if (table || cell) {
+	if (table || cell || dimension) {
 		value = dom_attribute_ascii(element, "width");
 		if (value != NULL)
 			error = cascade_hint_length(&units, "width", value);
 	}
 
-	/* Height applies to tables, rows and cells. */
-	if (error == 0 && (table || cell || row)) {
+	/* Height applies to tables, rows, cells and embedded content. */
+	if (error == 0 && (table || cell || row || dimension)) {
 		value = dom_attribute_ascii(element, "height");
 		if (value != NULL)
 			error = cascade_hint_length(&units, "height", value);
@@ -2619,7 +2627,11 @@ cascade_hint_ascii(
 	return error;
 }
 
-/* Appends a nonnegative integer HTML dimension as px or a percentage. */
+/*
+ * Appends an HTML dimension value as px or a percentage: digits, an optional
+ * fraction and an optional percent sign right after them; what follows is
+ * ignored.
+ */
 static int
 cascade_hint_length(
 	struct wb_units *units,
@@ -2656,35 +2668,21 @@ cascade_hint_length(
 	if (last == first)
 		return 0;
 
-	/* Skips spaces between the number and an optional percent sign. */
-	while (index < value->length) {
-		unit = vm_string_at(value, index);
-		if (unit != ' ')
-			break;
+	/* Takes a fraction after a full stop; a full stop without digits is not part of the number. */
+	if (index < value->length && vm_string_at(value, index) == '.') {
 		index++;
-	}
-
-	/* Takes the percent sign when one is present. */
-	percent = 0;
-	if (index < value->length) {
-		unit = vm_string_at(value, index);
-		if (unit == '%') {
-			percent = 1;
+		while (index < value->length) {
+			unit = vm_string_at(value, index);
+			if (unit < '0' || unit > '9')
+				break;
 			index++;
 		}
+		if (index > last + 1U)
+			last = index;
 	}
 
-	/* Only spaces may follow the value. */
-	while (index < value->length) {
-		unit = vm_string_at(value, index);
-		if (unit != ' ')
-			break;
-		index++;
-	}
-
-	/* Rejects anything other than the parsed dimension. */
-	if (index != value->length)
-		return 0;
+	/* Takes the percent sign when one follows. */
+	percent = index < value->length && vm_string_at(value, index) == '%';
 
 	/* Writes the property, the sanitized number and its unit. */
 	error = cascade_hint_ascii(units, property);
