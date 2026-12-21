@@ -181,6 +181,17 @@ bind_throw_dom(
 	return status;
 }
 
+/* Makes a DOMException of a name (one of WebIDL's) with a message, the same object new DOMException(message, name) makes. */
+int
+bind_dom_exception(
+	struct bind_window *window,
+	struct vm_string *name,
+	struct vm_string *message,
+	vm_value *exception)
+{
+	return exception_create(window, name, message, exception);
+}
+
 /* Marks a DOMException's name and message. */
 static void
 exception_trace(
