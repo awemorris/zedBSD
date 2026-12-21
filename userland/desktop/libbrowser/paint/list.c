@@ -148,6 +148,8 @@ struct list_walk {
 	const struct layout_box *groups[16];
 	/* The index of each open group's PAINT_GROUP item, which is fitted to what it holds when it ends. */
 	size_t group_items[16];
+	/* How many clips were added around each open group (those of the boxes around a box that turns what is in it, which cut it as it is drawn). */
+	int group_clips[16];
 	int group_depth;
 	/* Whether the walk gives the items the pins of their boxes (only the normal pass of paint_build_items; a copy of the walk and a walk without a source tree never do), the runs of items that have one pin, and the pin of the run now. */
 	int pinning;
@@ -203,6 +205,7 @@ static void list_layer_groups(struct list_walk *walk, const struct layout_box *l
 static int list_filter_grouped(const struct layout_box *box);
 static int list_box_turns(const struct layout_box *box);
 static int list_effect_grouped(const struct layout_box *box);
+static const struct layout_box *list_turned_open(const struct list_walk *walk);
 static int list_paints_whole(const struct layout_box *box);
 static int list_box_grouped(const struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int part);
 static void list_filter_items(struct list_walk *walk, const struct layout_box *box, const struct css_filter *filters, int filter_count, int kind);
@@ -1276,6 +1279,7 @@ list_groups_close(
 {
 	const struct layout_box *up;
 	struct paint_item item;
+	int clips;
 	int error;
 
 	while (walk->group_depth > 0) {
@@ -1294,6 +1298,10 @@ list_groups_close(
 		error = wb_vector_push(&walk->list->items, &item);
 		if (error != 0)
 			walk->error = error;
+
+		/* The clips around a group that turns what is in it end after it. */
+		for (clips = walk->group_clips[walk->group_depth]; clips > 0; clips--)
+			list_unclip(walk);
 	}
 }
 
@@ -1311,6 +1319,19 @@ list_box_turns(const struct layout_box *box)
 	struct layout_paint_map map;
 
 	return layout_paint_map(box, &map) && !layout_paint_map_plain(&map);
+}
+
+/* Finds the box of the innermost open group of the loop that turns what is in it (NULL: none). */
+static const struct layout_box *
+list_turned_open(const struct list_walk *walk)
+{
+	int open;
+
+	for (open = walk->group_depth; open > 0; open--) {
+		if (list_box_turns(walk->groups[open - 1]))
+			return walk->groups[open - 1];
+	}
+	return NULL;
 }
 
 /* Tells whether a box's painting is a group: a filter's or a transform's that turns it. */
@@ -1355,6 +1376,11 @@ list_layer_groups(
 	}
 	while (count > 0 && walk->group_depth < 16 && walk->error == 0) {
 		count--;
+
+		/* A box that turns what is in it is cut by the clips around it after it is turned: they start before its group (those not already around a group open). */
+		walk->group_clips[walk->group_depth] = 0;
+		if (list_box_turns(chain[count]))
+			walk->group_clips[walk->group_depth] = list_layer_clips(walk, chain[count], NULL, 1);
 		list_pin_box(walk, chain[count]);
 		walk->group_items[walk->group_depth] = walk->list->items.count;
 		list_group_begin(walk, chain[count]);
@@ -2696,6 +2722,10 @@ list_frame(
 		item = *source;
 		item.x += x - frame->tree->scroll_x;
 		item.y += y - frame->tree->scroll_y;
+		if (item.kind == PAINT_GROUP && item.transformed) {
+			item.map_x += x - frame->tree->scroll_x;
+			item.map_y += y - frame->tree->scroll_y;
+		}
 		item.layer_ok = 0;
 		error = wb_vector_push(&walk->list->items, &item);
 		if (error != 0)
@@ -5094,7 +5124,8 @@ _Static_assert(LAYOUT_CLIP_DEPTH == PAINT_CLIP_DEPTH, "a layer keeps the clips t
  * inside one escapes what it escapes),
  * the outermost first, each scaled as the content of its box is (up to top,
  * as list_layer_scale), and reports how many were added (push zero only
- * counts them).
+ * counts them).  Those around the box of an open group that turns what is in
+ * it were added before that group (list_layer_groups) and are left out.
  */
 static int
 list_layer_clips(
@@ -5104,12 +5135,24 @@ list_layer_clips(
 	int push)
 {
 	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
+	const struct layout_box *turned;
+	const struct layout_box *up;
 	size_t at;
 	int count;
 	int clips;
 
-	/* The clipping ancestors it does not escape, nearest first. */
+	/* The clipping ancestors it does not escape, nearest first, up to the box of the open group that turns (its own clip is inside the group). */
 	count = layout_layer_clips(layer, around, LAYOUT_CLIP_DEPTH);
+	turned = list_turned_open(walk);
+	if (turned != NULL) {
+		for (clips = 0; clips < count; clips++) {
+			for (up = turned->parent; up != NULL && up != around[clips]; up = up->parent)
+				;
+			if (up != NULL)
+				break;
+		}
+		count = clips;
+	}
 
 	/* The clips, the outermost first, each moved as the box of the clip is. */
 	for (clips = count; push && clips > 0; clips--) {
@@ -5459,11 +5502,24 @@ list_vt_remap(
 {
 	struct paint_item *item;
 	size_t index;
+	float scale_x;
+	float scale_y;
 
+	/* The scale on each axis (a map goes through it as list_scale has it). */
+	scale_x = from->width > 0 ? (float)dw / (float)from->width : 1.0f;
+	scale_y = from->height > 0 ? (float)dh / (float)from->height : 1.0f;
 	for (index = first; index < list->items.count; index++) {
 		item = wb_vector_at(&list->items, index);
 		item->x = dx + list_vt_scale(item->x - from->x, dw, from->width);
 		item->y = dy + list_vt_scale(item->y - from->y, dh, from->height);
+		if (item->kind == PAINT_GROUP && item->transformed) {
+			item->map_x = dx + list_vt_scale(item->map_x - from->x, dw, from->width);
+			item->map_y = dy + list_vt_scale(item->map_y - from->y, dh, from->height);
+			if (scale_x > 0.0f && scale_y > 0.0f) {
+				item->map[1] = item->map[1] * scale_y / scale_x;
+				item->map[2] = item->map[2] * scale_x / scale_y;
+			}
+		}
 		if (item->kind != PAINT_TEXT) {
 			item->width = list_vt_scale(item->width, dw, from->width);
 			item->height = list_vt_scale(item->height, dh, from->height);

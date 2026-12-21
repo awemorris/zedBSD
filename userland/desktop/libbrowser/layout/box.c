@@ -587,7 +587,7 @@ box_length_of(
 
 /*
  * Gives the linear part of the matrix the transform properties make (it does not depend on the box's size) and
- * reports whether it is not the identity.
+ * reports whether it is not the identity (beyond the rounding of a turn by a whole turn).
  */
 static int
 box_linear_part(
@@ -595,7 +595,7 @@ box_linear_part(
 	struct css_matrix *matrix)
 {
 	css_transform_own_matrix(style, 0.0f, 0.0f, matrix);
-	return matrix->a != 1.0f || matrix->d != 1.0f || fabsf(matrix->b) >= 1e-5f || fabsf(matrix->c) >= 1e-5f;
+	return fabsf(matrix->a - 1.0f) >= 1e-5f || fabsf(matrix->d - 1.0f) >= 1e-5f || fabsf(matrix->b) >= 1e-5f || fabsf(matrix->c) >= 1e-5f;
 }
 
 /*

@@ -56,7 +56,7 @@ static int software_backdrop(struct paint_bitmap *bitmap, const struct paint_ite
 static size_t software_group_end(const struct paint_list *list, size_t start, size_t last);
 static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, struct software_memo *memo, const struct paint_clip *base);
 static void software_group_split(const struct paint_bitmap *dark, const struct paint_bitmap *light, int first_x, int first_y, int width, int height, float *pixels, float *alpha);
-static int software_group_turned(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, int *first_x, int *first_y, int *width, int *height, float **colors, float **coverage);
+static int software_group_turned(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, int *first_x, int *first_y, int *width, int *height, float **colors, float **coverage, int *flat);
 static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, struct software_memo *memo);
 static void software_group_over(struct paint_bitmap *bitmap, int first_x, int first_y, int width, int height, const float *pixels, const float *alpha);
 static void software_filter_colors(float *pixels, float *alpha, int count, const struct css_filter *filters, int filter_count);
@@ -733,6 +733,7 @@ software_group_colors(
 	int count;
 	int index;
 	int error;
+	int flat;
 	int y;
 
 	*width = 0;
@@ -741,9 +742,13 @@ software_group_colors(
 	*coverage = NULL;
 	group = wb_vector_at(&list->items, start);
 
-	/* A group that turns what it holds is drawn by its map. */
-	if (group->transformed)
-		return software_group_turned(list, text, start, end, scroll, bitmap, clip, video, first_x, first_y, width, height, colors, coverage);
+	/* A group that turns what it holds is drawn by its map (one too large to draw apart is drawn as it is, not turned). */
+	if (group->transformed) {
+		flat = 0;
+		error = software_group_turned(list, text, start, end, scroll, bitmap, clip, video, first_x, first_y, width, height, colors, coverage, &flat);
+		if (error != 0 || !flat)
+			return error;
+	}
 	if (!software_region(bitmap, group, paint_item_scroll(scroll, group), clip, first_x, first_y, width, height))
 		return 0;
 
@@ -817,7 +822,8 @@ software_group_colors(
  * software_group_colors gives a group: its rectangle mapped (cut to the clip) as colors and a coverage for each pixel.
  * What the group holds is drawn unmapped into a bitmap of the part of its rectangle that maps into the result (over
  * black and over white), and each pixel of the result takes the color where the map's inverse puts it there, by the
- * four pixels around that point.  A rectangle that maps to nothing gives a width of 0.
+ * four pixels around that point.  A rectangle that maps to nothing gives a width of 0; one whose part is too large
+ * to draw apart gives a width of 0 and sets flat (the caller draws the group as it is).
  */
 static int
 software_group_turned(
@@ -834,7 +840,8 @@ software_group_turned(
 	int *width,
 	int *height,
 	float **colors,
-	float **coverage)
+	float **coverage,
+	int *flat)
 {
 	const struct paint_item *group;
 	const struct software_memo_entry *entry;
@@ -992,8 +999,12 @@ software_group_turned(
 	source_y = (int)floorf(top) - 1;
 	source_width = (int)ceilf(right) + 1 - source_x;
 	source_height = (int)ceilf(bottom) + 1 - source_y;
-	if (source_width <= 0 || source_height <= 0 || (double)source_width * (double)source_height > 4096.0 * 4096.0)
+	if (source_width <= 0 || source_height <= 0)
 		return 0;
+	if ((double)source_width * (double)source_height > 4096.0 * 4096.0) {
+		*flat = 1;
+		return 0;
+	}
 
 	/* What the group holds, moved so that the part's top left is the origin, apart from the scroll. */
 	shift_x = layout_from_px((float)source_x);
