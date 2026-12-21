@@ -2906,9 +2906,9 @@ script_document_stream_start(
 
 /*
  * Runs the end of a script-created parse of the page's document: it is interactive, its deferred and ready
- * scripts and modules run, then DOMContentLoaded and the window's load as after the page's own parse.  Before
- * the page's own load ended (opened in one of its scripts or listeners), only DOMContentLoaded fires here:
- * the page's own end runs the rest.
+ * scripts and modules run, then DOMContentLoaded and the window's load as after the page's own parse.  Opened
+ * in a listener of the window's load, or in one of the page's scripts before its own end reached its events,
+ * only DOMContentLoaded fires here: that dispatch, or the page's own end, runs the rest.
  */
 static int
 script_document_stream_end(
@@ -2920,12 +2920,13 @@ script_document_stream_end(
 
 	/* The written text is parsed: the document is interactive. */
 	page = context;
+	page->stream_ends++;
 	error = bind_window_update_ready_state(page->window, "interactive");
 	if (error != 0)
 		return error;
 
-	/* The page's own end is still to come or under way. */
-	if (!page->window->load_ended) {
+	/* The window's load being dispatched, or the page's own end still to reach its events, runs the rest. */
+	if (!page->window->load_ended && (page->stream_in_load || !page->end_events)) {
 		error = bind_fire_event(page->window, &page->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
 		if (error == 0 && page->stream_in_load)
 			error = bind_window_update_ready_state(page->window, "complete");
@@ -2934,7 +2935,8 @@ script_document_stream_end(
 		return error;
 	}
 
-	/* The end as after the page's own parse. */
+	/* The end as after the page's own parse; a window's load the page's own end held back is this end's now. */
+	page->load_pending = 0;
 	error = page_wait_sheets(page);
 	if (error == 0)
 		error = page_deferred_run(page);
@@ -3814,11 +3816,14 @@ int
 page_fire_load(
 	struct page *page)
 {
+	unsigned ends;
 	int canceled;
 	int present;
 	int error;
 
 	/* The document is interactive (an HTML one since its parse ended), and its DOMContentLoaded bubbles to the window. */
+	page->end_events = 1;
+	ends = page->stream_ends;
 	error = bind_window_update_ready_state(page->window, "interactive");
 	if (error != 0)
 		return error;
@@ -3828,6 +3833,10 @@ page_fire_load(
 	page->dcl_us = wb_stats_now_us();
 	if (error != 0)
 		return error;
+
+	/* A script-created parse of the document that ended in its listeners ran the rest of the end. */
+	if (page->stream_ends != ends)
+		return 0;
 
 	/* The document is parsed and its DOMContentLoaded listeners ran: the URL's fragment is scrolled to. */
 	error = bind_scroll_to_url_fragment(page->window, &present);

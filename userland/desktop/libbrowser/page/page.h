@@ -455,6 +455,10 @@ struct page {
 	int ignore_writes;
 	/* A script-created parser of the document was opened while the window's load was being dispatched. */
 	int stream_in_load;
+	/* The page's own end has run its scripts and gone on to DOMContentLoaded and the window's load. */
+	int end_events;
+	/* How many script-created parses of the document have ended (one that ends in a listener runs the rest of the end). */
+	unsigned stream_ends;
 	struct wb_vector fonts;
 	uint32_t fonts_generation;
 	/* The last number given to a document's web fonts. */

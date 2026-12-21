@@ -35,6 +35,8 @@ struct page_inline_module {
 	int dynamic;
 	/* A policy's nonce or 'strict-dynamic' let the root in: the modules it imports are let in too. */
 	int trusted;
+	/* Run at the end of a parse: the end of a later script-created parse does not run it again. */
+	int ran;
 };
 
 static struct bind_window *modules_window(const struct page_modules *m);
@@ -574,8 +576,9 @@ page_modules_run(
 		if (m->window != NULL && m->window->detached)
 			break;
 		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
-		if (entry->dynamic)
+		if (entry->dynamic || entry->ran)
 			continue;
+		entry->ran = 1;
 		status = module_run_root(m, entry->url, entry->external ? entry->element : NULL);
 		if (status != 0)
 			return status;
