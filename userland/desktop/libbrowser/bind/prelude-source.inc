@@ -25,8 +25,9 @@ static const char prelude_source_0[] =
 	"  var OBJECT_HAS_OWN = UNCURRY(Object.prototype.hasOwnProperty), OBJECT_TO_STRING = UNCURRY(Object.prototype.toString), FUNCTION_BIND = UNCURRY(Function.prototype.bind);\n"
 	"  // The receiver check of Navigator's host getters, kept before a page can replace anything (it throws Illegal invocation for a non-Navigator this).\n"
 	"  var NAVIGATOR_CHECK = g.Navigator ? UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get) : function () {};\n"
-	"  // The timers the prelude's own tasks are queued with (Window's methods do not read their this).\n"
-	"  var SET_TIMEOUT = g.setTimeout, CLEAR_TIMEOUT = g.clearTimeout, REQUEST_ANIMATION_FRAME = g.requestAnimationFrame;\n"
+	"  // The timers the prelude's own tasks are queued with: timers of their own, with numbers a page's clearTimeout does not reach\n"
+	"  // (the natives do not read their this either).\n"
+	"  var SET_TIMEOUT = native.setOwnTimer, CLEAR_TIMEOUT = native.clearOwnTimer, REQUEST_ANIMATION_FRAME = g.requestAnimationFrame;\n"
 	"  // The microtask queue and the clock of the prelude's own tasks (natives that do not read their this either).\n"
 	"  var QUEUE_MICROTASK = g.queueMicrotask, PERFORMANCE_NOW = g.performance ? g.performance.now : null;\n"
 	"  // The promises the prelude makes, settles and waits for, the listeners it adds and the events it fires, the observers it\n"
@@ -265,10 +266,10 @@ static const char prelude_source_0[] =
 	"      if (record !== null) objectUrlBlobs[url] = record;\n"
 	"      return url;\n"
 	"    }\n"
-	"    static revokeObjectURL(url) {\n"
-	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'revokeObjectURL' on 'URL': 1 argument required, but only 0 present.\");\n"
-	"      var key = String(url);\n";
+	"    static revokeObjectURL(url) {\n";
 static const char prelude_source_1[] =
+	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'revokeObjectURL' on 'URL': 1 argument required, but only 0 present.\");\n"
+	"      var key = String(url);\n"
 	"      objectUrls.delete(key);\n"
 	"      delete objectUrlBlobs[key];\n"
 	"    }\n"
@@ -574,11 +575,11 @@ static const char prelude_source_1[] =
 	"    carry: function (p) { return portExport(p); },\n"
 	"    adopt: function (id) {\n"
 	"      var p = new MessagePort(KEY), s = stateOf(p), next;\n"
-	"      // An end this heap already stands for is not claimed again, and a claim that fails leaves the port closed without a number.\n"
+	"      // An end this heap already stands for is not claimed again, and a claim that fails leaves the port closed without a number.\n";
+static const char prelude_source_2[] =
 	"      next = MAP_HAS(remotePorts, id) ? 0 : native.portClaim(id);\n"
 	"      if (!next) { s.open = false; return p; }\n"
-	"      s.id = id; s.next = next;\n";
-static const char prelude_source_2[] =
+	"      s.id = id; s.next = next;\n"
 	"      MAP_SET(remotePorts, id, p);\n"
 	"      return p;\n"
 	"    },\n"
@@ -871,10 +872,10 @@ static const char prelude_source_2[] =
 	"    // The document an entry belongs to: the entries of the documents that came before this one in its frame are carried over to it.\n"
 	"    var docId = uuid();\n"
 	"    var session = null;\n"
-	"    // An entry of a frame has the handle its frame's history knows it by (0 in a top-level window, whose history is the program's).\n"
-	"    function makeEntry(url, navState, classic, from) {\n"
-	"      return { url: url, key: uuid(), id: uuid(), navState: navState, classic: classic, scroll: null,\n";
+	"    // An entry of a frame has the handle its frame's history knows it by (0 in a top-level window, whose history is the program's).\n";
 static const char prelude_source_3[] =
+	"    function makeEntry(url, navState, classic, from) {\n"
+	"      return { url: url, key: uuid(), id: uuid(), navState: navState, classic: classic, scroll: null,\n"
 	"        scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false, origin: 'null', h: native.historyHandle(), hidden: false };\n"
 	"    }\n"
 	"    // The origin of this document (\"null\" for an opaque one and for a local file; it is not known yet while this runs).  An entry\n"
@@ -1166,13 +1167,13 @@ static const char prelude_source_3[] =
 	"        if (document.activeElement === list[i]) return;\n"
 	"      }\n"
 	"      active = document.activeElement;\n"
-	"      if (active && active !== document.body && typeof active.blur === 'function') active.blur();\n"
+	"      if (active && active !== document.body && typeof active.blur === 'function') active.blur();\n";
+static const char prelude_source_4[] =
 	"    }\n"
 	"    function finish(event, fulfilled) {\n"
 	"      var n = navOf(event);\n"
 	"      if (n.state === 'none') return;\n"
-	"      resetFocus(n);\n";
-static const char prelude_source_4[] =
+	"      resetFocus(n);\n"
 	"      if (fulfilled && n.state !== 'scrolled' && n.scroll !== 'manual') processScroll(event);\n"
 	"      n.state = 'finished';\n"
 	"    }\n"
@@ -1455,10 +1456,10 @@ static const char prelude_source_4[] =
 	"      }\n"
 	"      if (!promises.length) promises.push(PROMISE_RESOLVE());\n"
 	"      waitForAll(promises, function () {\n"
-	"        if (controller.signal.aborted) return;\n"
-	"        if (ongoingEvent === event) ongoingEvent = null;\n"
-	"        finish(event, true);\n";
+	"        if (controller.signal.aborted) return;\n";
 static const char prelude_source_5[] =
+	"        if (ongoingEvent === event) ongoingEvent = null;\n"
+	"        finish(event, true);\n"
 	"        fire(navigation, new SAFE_EVENT('navigatesuccess'), 'navigatesuccess');\n"
 	"        if (t) resolveFinished(t);\n"
 	"        if (transition) { transition._f.resolve(); transition = null; }\n"
