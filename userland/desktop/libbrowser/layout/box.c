@@ -1352,10 +1352,12 @@ box_build_element(
 	int floating;
 	int replaced;
 	int is_control;
+	int is_bare;
 	int is_iframe;
 	int is_loaded_object;
 	int atomic;
 	int kind;
+	int control;
 	int error;
 
 	/* Boxes past the depth limit are dropped. */
@@ -1441,6 +1443,20 @@ box_build_element(
 		is_control = 1;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SELECT)
 		is_control = 1;
+
+	/*
+	 * A checkbox or a radio button whose appearance is none is not the
+	 * theme's square: it is an empty box sized and drawn by its style alone,
+	 * whose ::before and ::after boxes are its only content.
+	 */
+	is_bare = 0;
+	if (is_control && style->appearance == CSS_APPEARANCE_NONE) {
+		control = dom_control_kind(element);
+		if (control == DOM_CONTROL_CHECKBOX || control == DOM_CONTROL_RADIO) {
+			is_control = 0;
+			is_bare = 1;
+		}
+	}
 	if (is_control) {
 		replaced = 1;
 		if (kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK)
@@ -1538,9 +1554,11 @@ box_build_element(
 	error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_BEFORE);
 	if (error != 0)
 		return error;
-	error = box_build_children(tree, css, &element->node, box->style, box, depth + 1);
-	if (error != 0)
-		return error;
+	if (!is_bare) {
+		error = box_build_children(tree, css, &element->node, box->style, box, depth + 1);
+		if (error != 0)
+			return error;
+	}
 	error = box_details_content(tree, css, element, box);
 	if (error != 0)
 		return error;
