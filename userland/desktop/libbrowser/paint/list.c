@@ -3353,6 +3353,7 @@ list_select(
 	struct dom_element *option;
 	struct wb_units label;
 	struct layout_shown shown;
+	layout_unit room;
 	layout_unit top;
 	layout_unit arrow_x;
 	layout_unit arrow_y;
@@ -3376,8 +3377,11 @@ list_select(
 		return;
 	}
 
-	/* The label on the line, clipped to the room left of the arrow. */
-	top = content->y + (content->height - line) / 2;
+	/* The label on the line (at the top when the select is too short for it), clipped to the room left of the arrow. */
+	room = content->height - box->natural_height;
+	if (room < 0)
+		room = 0;
+	top = content->y + room / 2 + (box->natural_height - line) / 2;
 	list_clip_rect(walk, content);
 	list_text_run(walk, font, box->style->color, shown.text.data, shown.text.length, content->x, top + ascent);
 	list_unclip(walk);

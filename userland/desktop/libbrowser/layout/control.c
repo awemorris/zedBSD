@@ -36,11 +36,17 @@
 /* The room a select keeps at its right for its arrow, in pixels. */
 #define CONTROL_ARROW_ROOM	20
 
+/* How a control's line is measured: by its line-height, as a normal line, or one font height (ascent and descent). */
+#define CONTROL_LINE_STYLE	0
+#define CONTROL_LINE_NORMAL	1
+#define CONTROL_LINE_FONT	2
+
 /* The character whose advance stands for a character's width: the digit zero, as UTF-16. */
 static const uint16_t control_zero[1] = { 0x30U };
 
 static long control_number(const struct dom_element *element, const char *name, long fallback);
-static int control_line(struct text_system *text, const struct css_style *style, int normal, layout_unit *line, layout_unit *ascent);
+static int control_line(struct text_system *text, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
+static layout_unit control_select_padding(const struct css_style *style);
 static int control_widest_option(struct layout_tree *tree, struct dom_element *select, const struct text_font *font, int kind, layout_unit *widest);
 
 /*
@@ -137,8 +143,8 @@ layout_control_measure(
 		if (error != 0)
 			return error;
 		box->natural_width = width + CONTROL_ARROW_ROOM * LAYOUT_UNIT;
-		box->natural_height = line;
-		box->control_baseline = ascent;
+		box->natural_height = line + 2 * control_select_padding(box->style);
+		box->control_baseline = ascent + control_select_padding(box->style);
 		box->has_baseline = 1;
 		return 0;
 	}
@@ -177,7 +183,7 @@ layout_control_line(
 	layout_unit *line,
 	layout_unit *ascent)
 {
-	return control_line(text, style, 0, line, ascent);
+	return control_line(text, style, CONTROL_LINE_STYLE, line, ascent);
 }
 
 /*
@@ -193,22 +199,45 @@ layout_control_text_line(
 	layout_unit *line,
 	layout_unit *ascent)
 {
-	int normal;
+	int kind;
 
 	/* A text field with a height of its own. */
-	normal = 0;
+	kind = CONTROL_LINE_STYLE;
 	if ((box->control == DOM_CONTROL_TEXT || box->control == DOM_CONTROL_PASSWORD) &&
 	    box->style->height.unit != CSS_UNIT_AUTO)
-		normal = 1;
-	return control_line(text, box->style, normal, line, ascent);
+		kind = CONTROL_LINE_NORMAL;
+
+	/*
+	 * A select's line is one font height: a themed select drops its
+	 * line-height, and a normal line-height is the font's height without
+	 * its line gap.
+	 */
+	if (box->control == DOM_CONTROL_SELECT &&
+	    (box->style->appearance != CSS_APPEARANCE_NONE || box->style->line_height.unit == CSS_UNIT_NORMAL))
+		kind = CONTROL_LINE_FONT;
+	return control_line(text, box->style, kind, line, ascent);
 }
 
-/* Measures a control's line under its style's line-height, or a normal line when normal is set. */
+/*
+ * Finds the room a themed select keeps above and below its line inside its
+ * content box: one pixel at its zoom, cut to whole pixels as Chromium's
+ * theme cuts it; none for a select drawn without the theme.
+ */
+static layout_unit
+control_select_padding(
+	const struct css_style *style)
+{
+	if (style->appearance == CSS_APPEARANCE_NONE)
+		return 0;
+	return (layout_unit)(int)style->zoom_eff * LAYOUT_UNIT;
+}
+
+/* Measures a control's line under its style's line-height, as a normal line, or as one font height, as kind says. */
 static int
 control_line(
 	struct text_system *text,
 	const struct css_style *style,
-	int normal,
+	int kind,
 	layout_unit *line,
 	layout_unit *ascent)
 {
@@ -233,9 +262,11 @@ control_line(
 	/* The line: normal, a multiple of the font size, or a length. */
 	content = (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT;
 	height = (layout_unit)metrics.line_height * LAYOUT_UNIT;
-	if (!normal && style->line_height.unit == CSS_UNIT_NUMBER)
+	if (kind == CONTROL_LINE_FONT)
+		height = content;
+	if (kind == CONTROL_LINE_STYLE && style->line_height.unit == CSS_UNIT_NUMBER)
 		height = layout_from_px(style->line_height.value * style->font_size);
-	if (!normal && style->line_height.unit == CSS_UNIT_PX)
+	if (kind == CONTROL_LINE_STYLE && style->line_height.unit == CSS_UNIT_PX)
 		height = layout_from_px(style->line_height.value);
 
 	/* Half the leading (to whole pixels) above the ascent. */

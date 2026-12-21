@@ -320,6 +320,8 @@ static const struct values_name values_names[] = {
 	{ "page-break-after", CSS_PROP_BREAK_AFTER },
 	{ "page-break-inside", CSS_PROP_BREAK_INSIDE },
 	{ "text-overflow", CSS_PROP_TEXT_OVERFLOW },
+	{ "appearance", CSS_PROP_APPEARANCE },
+	{ "-webkit-appearance", CSS_PROP_APPEARANCE },
 	{ "word-break", CSS_PROP_WORD_BREAK },
 	{ "overflow-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "word-wrap", CSS_PROP_OVERFLOW_WRAP },
@@ -894,6 +896,25 @@ static const struct values_keyword values_text_transform[] = {
 static const struct values_keyword values_text_overflow[] = {
 	{ "clip", CSS_TEXT_OVERFLOW_CLIP },
 	{ "ellipsis", CSS_TEXT_OVERFLOW_ELLIPSIS },
+	{ NULL, 0 }
+};
+
+/* The keywords of appearance: none, or a theme's drawing (every other keyword draws a control as auto does). */
+static const struct values_keyword values_appearance[] = {
+	{ "none", CSS_APPEARANCE_NONE },
+	{ "auto", CSS_APPEARANCE_AUTO },
+	{ "menulist-button", CSS_APPEARANCE_AUTO },
+	{ "textfield", CSS_APPEARANCE_AUTO },
+	{ "searchfield", CSS_APPEARANCE_AUTO },
+	{ "textarea", CSS_APPEARANCE_AUTO },
+	{ "push-button", CSS_APPEARANCE_AUTO },
+	{ "button", CSS_APPEARANCE_AUTO },
+	{ "checkbox", CSS_APPEARANCE_AUTO },
+	{ "radio", CSS_APPEARANCE_AUTO },
+	{ "menulist", CSS_APPEARANCE_AUTO },
+	{ "listbox", CSS_APPEARANCE_AUTO },
+	{ "meter", CSS_APPEARANCE_AUTO },
+	{ "progress-bar", CSS_APPEARANCE_AUTO },
 	{ NULL, 0 }
 };
 
@@ -3454,6 +3475,9 @@ values_single(
 		break;
 	case CSS_PROP_TEXT_OVERFLOW:
 		table = values_text_overflow;
+		break;
+	case CSS_PROP_APPEARANCE:
+		table = values_appearance;
 		break;
 	case CSS_PROP_WORD_BREAK:
 		table = values_word_break;

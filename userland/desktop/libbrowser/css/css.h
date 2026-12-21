@@ -560,6 +560,12 @@ enum css_text_overflow {
 	CSS_TEXT_OVERFLOW_ELLIPSIS
 };
 
+/* The computed keywords of appearance: a control drawn by the theme, or none (drawn by its CSS alone). */
+enum css_appearance {
+	CSS_APPEARANCE_AUTO,
+	CSS_APPEARANCE_NONE
+};
+
 /* The computed keywords of word-break retained by each native style. */
 enum css_word_break {
 	CSS_WORD_BREAK_NORMAL,
@@ -1339,6 +1345,7 @@ struct css_style {
 	int white_space;
 	int text_transform;
 	int text_overflow;
+	int appearance;
 	int word_break;
 	int overflow_wrap;
 	int cursor;

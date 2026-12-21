@@ -1058,9 +1058,16 @@ static layout_unit
 inline_control_baseline(
 	const struct layout_box *box)
 {
+	layout_unit room;
+
 	if (!box->replaced || box->control == DOM_CONTROL_TEXTAREA)
 		return box->control_baseline;
-	return box->control_baseline + (box->height - box->natural_height) / 2;
+
+	/* A select too short for its line keeps the line at its top. */
+	room = box->height - box->natural_height;
+	if (room < 0 && box->control == DOM_CONTROL_SELECT)
+		room = 0;
+	return box->control_baseline + room / 2;
 }
 
 /* Measures a box's margin box height. */

@@ -2400,6 +2400,7 @@ css_initial_style(
 	style->white_space = CSS_WHITE_SPACE_NORMAL;
 	style->text_transform = CSS_TEXT_TRANSFORM_NONE;
 	style->text_overflow = CSS_TEXT_OVERFLOW_CLIP;
+	style->appearance = CSS_APPEARANCE_AUTO;
 	style->word_break = CSS_WORD_BREAK_NORMAL;
 	style->overflow_wrap = CSS_OVERFLOW_WRAP_NORMAL;
 	style->cursor = CSS_CURSOR_AUTO;
@@ -8625,6 +8626,9 @@ cascade_apply(
 	case CSS_PROP_TEXT_OVERFLOW:
 		style->text_overflow = value->keyword;
 		break;
+	case CSS_PROP_APPEARANCE:
+		style->appearance = value->keyword;
+		break;
 	case CSS_PROP_WORD_BREAK:
 		style->word_break = value->keyword;
 		break;
@@ -9441,6 +9445,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_OVERFLOW:
 		style->text_overflow = parent->text_overflow;
+		break;
+	case CSS_PROP_APPEARANCE:
+		style->appearance = parent->appearance;
 		break;
 	case CSS_PROP_WORD_BREAK:
 		style->word_break = parent->word_break;
