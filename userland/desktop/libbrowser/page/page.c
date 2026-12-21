@@ -1600,6 +1600,12 @@ page_lend_layout(
 	if (error != 0)
 		return error;
 
+	/* A frame's document laid out: its document.fonts.ready may be resolved at the page's next turn. */
+	if (document != page->document && !document->fonts_settled) {
+		document->fonts_laid_out = 1;
+		page->frame_fonts_due = 1;
+	}
+
 	/* Succeeded: the tree is laid out. */
 	return 0;
 }
