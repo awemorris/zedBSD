@@ -283,6 +283,101 @@ bind_csp_add(
 }
 
 /*
+ * Gives a window the policy a meta element of its document carries in a Content-Security-Policy pragma.
+ *
+ * It is called when the element goes into the document's tree and when its http-equiv or content attribute changes;
+ * each call adds the policy again, and nothing takes it away.  Only an element under a head element counts; a
+ * report-only pragma is refused, as the console tells.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_meta(
+	struct bind_window *window,
+	struct dom_element *meta)
+{
+	struct vm_string *attribute;
+	struct dom_node *node;
+	struct wb_buffer equiv;
+	struct wb_buffer content;
+	struct wb_buffer self;
+	int report_only;
+	int error;
+
+	/* Only a meta element in the tree of a live window's document gives a pragma. */
+	if (window == NULL || window->detached || meta == NULL || !dom_element_is(&meta->node, DOM_NS_HTML, DOM_TAG_META))
+		return 0;
+	if (meta->node.document != window->document || dom_tree_root(&meta->node) != &window->document->node)
+		return 0;
+
+	/* The pragma is one of the two policies', and the element has a content attribute. */
+	attribute = dom_attribute_ascii(meta, "http-equiv");
+	if (attribute == NULL)
+		return 0;
+	wb_buffer_init(&equiv);
+	error = vm_string_to_utf8(attribute, &equiv);
+	if (error != 0) {
+		wb_buffer_release(&equiv);
+		return error;
+	}
+	report_only = -1;
+	if (csp_equal(wb_buffer_string(&equiv), equiv.length, "content-security-policy"))
+		report_only = 0;
+	else if (csp_equal(wb_buffer_string(&equiv), equiv.length, "content-security-policy-report-only"))
+		report_only = 1;
+	wb_buffer_release(&equiv);
+	attribute = dom_attribute_ascii(meta, "content");
+	if (report_only < 0 || attribute == NULL)
+		return 0;
+	wb_buffer_init(&content);
+	error = vm_string_to_utf8(attribute, &content);
+	if (error != 0) {
+		wb_buffer_release(&content);
+		return error;
+	}
+
+	/* An element with no head element above it gives nothing. */
+	for (node = meta->node.parent; node != NULL; node = node->parent) {
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_HEAD))
+			break;
+	}
+	if (node == NULL) {
+		error = csp_console(window, BIND_CONSOLE_ERROR, "The Content Security Policy '", wb_buffer_string(&content),
+		    "' was delivered via a <meta> element outside the document's <head>, which is disallowed. The policy has been ignored.");
+		wb_buffer_release(&content);
+		return error;
+	}
+
+	/* A policy that only reports may not come from a meta element. */
+	if (report_only) {
+		error = csp_console(window, BIND_CONSOLE_ERROR, "The report-only Content Security Policy '", wb_buffer_string(&content),
+		    "' was delivered via a <meta> element, which is disallowed. The policy has been ignored.");
+		wb_buffer_release(&content);
+		return error;
+	}
+
+	/* 'self' is the document's origin; the document's URL for a local file; none for an opaque origin. */
+	wb_buffer_init(&self);
+	error = 0;
+	if (window->origin.kind == BIND_ORIGIN_TUPLE)
+		error = wb_buffer_append_string(&self, window->origin.text);
+	else if (window->origin.kind == BIND_ORIGIN_FILE)
+		error = bind_document_url(window->document, 0, &self);
+	if (error == 0)
+		error = bind_csp_add(window, wb_buffer_string(&content), content.length, 0, 1, self.length != 0 ? wb_buffer_string(&self) : NULL);
+	wb_buffer_release(&self);
+	wb_buffer_release(&content);
+	return error;
+}
+
+/* The parser's hook for a meta element it inserted; context is the document's window. */
+int
+bind_csp_meta_parsed(
+	void *context,
+	struct dom_element *meta)
+{
+	return bind_csp_meta(context, meta);
+}
+
+/*
  * Asks whether the action a request describes is allowed by the window's policies.
  *
  * allowed is 0 when some policy that enforces refuses it.  A violation of any policy, a reporting one included, is

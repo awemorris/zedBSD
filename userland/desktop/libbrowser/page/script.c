@@ -271,7 +271,9 @@ static void script_fetch_unlink(struct page_fetch_request *entry);
 static int script_node_inserted(void *context, struct dom_node *node);
 static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
-static int script_document_open(void *context);
+static int script_document_open(void *context, int *replace);
+static int script_document_stream_start(void *context, struct html_parser *parser);
+static int script_document_stream_end(void *context);
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
 static int script_inert(const struct dom_node *node);
 static int script_defer(struct page *page, struct dom_element *script, struct vm_string *src);
@@ -807,6 +809,8 @@ page_start_scripts(
 	host.pointer_capture = page_pointer_capture;
 	host.document_write = script_document_write;
 	host.document_open = script_document_open;
+	host.document_stream_start = script_document_stream_start;
+	host.document_stream_end = script_document_stream_end;
 	host.media = page_media_host;
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
@@ -821,6 +825,7 @@ page_start_scripts(
 	host.view_transition = page_view_transition;
 	host.view_transition_duration = page_view_transition_duration;
 	host.view_transition_style = page_view_transition_style;
+	host.fonts_load = page_fonts_load;
 	host.view_transition_time = page_view_transition_time;
 	host.animation_tick = page_animation_tick;
 	host.view_transition_time_of = page_view_transition_time_of;
@@ -2855,20 +2860,93 @@ script_document_write(
 	return 0;
 }
 
-/* Opens the document's stream from a script: nothing happens while the parser runs one of its scripts. */
+/*
+ * Opens the document's stream from a script: nothing happens while the parser runs one of its scripts;
+ * once the parse is over, a script-created parser replaces the document.
+ */
 static int
 script_document_open(
-	void *context)
+	void *context,
+	int *replace)
 {
 	struct page *page;
 
 	/* The parser's own script keeps its insertion point, and open returns the document. */
 	page = context;
+	*replace = 0;
 	if (page->parser != NULL && html_parser_running_script(page->parser))
 		return 0;
 
-	/* Replacing a primary Page's document is not implemented. */
-	return ENOTSUP;
+	/* Aborting the page's own parse under way is not implemented. */
+	if (page->parser != NULL)
+		return ENOTSUP;
+
+	/* Succeeded: a script-created parser replaces the document. */
+	*replace = 1;
+	return 0;
+}
+
+/* Gives a script-created parser of the page's document the page's hooks, as its own parser has them. */
+static int
+script_document_stream_start(
+	void *context,
+	struct html_parser *parser)
+{
+	struct page *page;
+
+	/* Its scripts and images go as the page's own parser's do. */
+	page = context;
+	html_parser_set_script_hook(parser, page_run_script_element, page);
+	html_parser_set_image_hook(parser, page_image_parsed, page);
+
+	/* Opened while the window's load is being dispatched, the end of its input fires no load of its own. */
+	page->stream_in_load = !page->window->load_ended && strcmp(page->window->ready_state, "complete") == 0;
+	return 0;
+}
+
+/*
+ * Runs the end of a script-created parse of the page's document: it is interactive, its deferred and ready
+ * scripts and modules run, then DOMContentLoaded and the window's load as after the page's own parse.  Before
+ * the page's own load ended (opened in one of its scripts or listeners), only DOMContentLoaded fires here:
+ * the page's own end runs the rest.
+ */
+static int
+script_document_stream_end(
+	void *context)
+{
+	struct page *page;
+	int canceled;
+	int error;
+
+	/* The written text is parsed: the document is interactive. */
+	page = context;
+	error = bind_window_update_ready_state(page->window, "interactive");
+	if (error != 0)
+		return error;
+
+	/* The page's own end is still to come or under way. */
+	if (!page->window->load_ended) {
+		error = bind_fire_event(page->window, &page->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
+		if (error == 0 && page->stream_in_load)
+			error = bind_window_update_ready_state(page->window, "complete");
+		if (error == 0)
+			error = page_update_styles(page);
+		return error;
+	}
+
+	/* The end as after the page's own parse. */
+	error = page_wait_sheets(page);
+	if (error == 0)
+		error = page_deferred_run(page);
+	if (error == 0)
+		error = page_scripts_run_ready(page);
+	if (error == 0)
+		error = page_modules_run(page, NULL);
+	if (error == 0)
+		error = page_fire_load(page);
+	if (error == 0)
+		error = page_update_styles(page);
+	return error;
 }
 
 /*
@@ -2970,6 +3048,13 @@ script_walk_inserted(
 	script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
 	if (script) {
 		error = script_prepare_dynamic(page, window, (struct dom_element *)node);
+		if (error != 0)
+			return error;
+	}
+
+	/* A meta element gives its pragma. */
+	if (window != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_META)) {
+		error = bind_csp_meta(window, (struct dom_element *)node);
 		if (error != 0)
 			return error;
 	}

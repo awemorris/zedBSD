@@ -24,6 +24,13 @@ static const char prelude_net_source_0[] =
 	"  function lower(s) { return String(s).toLowerCase(); }\n"
 	"  // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.\n"
 	"  function apiBase() { return g.document ? g.document.baseURI : g.location.href; }\n"
+	"  // The URL class and its getters as they are before a page's scripts run (a page may replace the global and the members of its prototype):\n"
+	"  // the address a request goes to is made and read through them.\n"
+	"  var SAFE_URL = g.URL, URL_HREF = SAFE_URL ? Function.prototype.call.bind(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'href').get) : null,\n"
+	"      URL_PROTOCOL = SAFE_URL ? Function.prototype.call.bind(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'protocol').get) : null;\n"
+	"  function absoluteURL(url, base) { return URL_HREF(new SAFE_URL(url, base)); }\n"
+	"  // Whether a URL is of a web resource (http or https).\n"
+	"  function isWebURL(url, base) { var p = URL_PROTOCOL(new SAFE_URL(url, base)); return p === 'http:' || p === 'https:'; }\n"
 	"  var KEY = {};\n"
 	"  // The timers this file's own tasks are queued with: timers of their own, with numbers a page's clearTimeout does not reach.\n"
 	"  var SET_TIMEOUT = native.setOwnTimer, CLEAR_TIMEOUT = native.clearOwnTimer;\n"
@@ -234,7 +241,8 @@ static const char prelude_net_source_0[] =
 	"    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; if (this._guard === 'request-no-cors' && NO_CORS_NAMES.indexOf(n) < 0 && n !== 'range') return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }\n"
 	"    get(name) {\n"
 	"      var n = normName(name), p = this._index.get(n);\n"
-	"      if (p === undefined) return null;\n"
+	"      if (p === undefined) return null;\n";
+static const char prelude_net_source_1[] =
 	"      // The entries of set-cookie are kept apart (getSetCookie lists them), but a get joins them like any other name.\n"
 	"      if (n === 'set-cookie') return this._list.filter(function (q) { return q[0] === n; }).map(function (q) { return q[1]; }).join(', ');\n"
 	"      return p[1];\n"
@@ -244,8 +252,7 @@ static const char prelude_net_source_0[] =
 	"    set(name, value) {\n"
 	"      var n = normName(name), v = normValue(value), i, p = [n, v], found = false, out = [];\n"
 	"      if (!headersWrite(this, 'set', n)) return;\n"
-	"      if (this._guard === 'request' && forbiddenHeader(n, v)) return;\n";
-static const char prelude_net_source_1[] =
+	"      if (this._guard === 'request' && forbiddenHeader(n, v)) return;\n"
 	"      if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, v)) return;\n"
 	"      if (!this._index.has(n)) { headersPush(this, n, v); return; }\n"
 	"      for (i = 0; i < this._list.length; i++) {\n"
@@ -512,7 +519,8 @@ static const char prelude_net_source_1[] =
 	"      for (i = 0; i < this._entries.length; i++) {\n"
 	"        if (this._entries[i][0] === made[0]) { if (!done) { out.push(made); done = true; } }\n"
 	"        else out.push(this._entries[i]);\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_net_source_2[] =
 	"      if (!done) out.push(made);\n"
 	"      this._entries = out;\n"
 	"    }\n"
@@ -523,8 +531,7 @@ static const char prelude_net_source_1[] =
 	"  }\n"
 	"  def(FormData.prototype, Symbol.iterator, FormData.prototype.entries);\n"
 	"  tag(FormData, 'FormData');\n"
-	"  if (!g.FormData) def(g, 'FormData', FormData);\n";
-static const char prelude_net_source_2[] =
+	"  if (!g.FormData) def(g, 'FormData', FormData);\n"
 	"  // The event a form's entry list is built under; its formData is the FormData the listeners may change.\n"
 	"  class FormDataEvent extends Event {\n"
 	"    constructor(type, init) {\n"
@@ -685,7 +692,7 @@ static const char prelude_net_source_2[] =
 	"      var r, href;\n"
 	"      // The status is an unsigned short too, and only a redirect's is allowed; the URL is parsed before the status is judged.\n"
 	"      status = status === undefined ? 302 : status & 0xffff;\n"
-	"      href = new g.URL(url, apiBase()).href;\n"
+	"      href = absoluteURL(url, apiBase());\n"
 	"      if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) throw new RangeError(\"Failed to execute 'redirect' on 'Response': Invalid status code\");\n"
 	"      r = new Response(null, { __proto__: null, status: status });\n"
 	"      r._headers.set('location', href);\n"
@@ -711,7 +718,7 @@ static const char prelude_net_source_2[] =
 	"    var u;\n"
 	"    value = String(value);\n"
 	"    if (value === '') return '';\n"
-	"    u = new g.URL(value, apiBase()).href;\n"
+	"    u = absoluteURL(value, apiBase());\n"
 	"    if (u === 'about:client' || !native.ownsURL(u)) return 'about:client';\n"
 	"    return u;\n"
 	"  }\n"
@@ -720,7 +727,7 @@ static const char prelude_net_source_2[] =
 	"      var src = input instanceof Request ? input : null, b, method, headers, mode;\n"
 	"      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value is not of type 'RequestInit'.\");\n"
 	"      if (init === undefined || init === null) init = { __proto__: null };\n"
-	"      hidden(this, '_url', new g.URL(src ? src._url : String(input), apiBase()).href);\n"
+	"      hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));\n"
 	"      method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');\n"
 	"      if (METHODS[method.toUpperCase()]) method = method.toUpperCase();\n"
 	"      if (!/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/.test(method)) throw new TypeError(\"Failed to construct 'Request': '\" + method + \"' is not a valid HTTP method.\");\n"
@@ -780,7 +787,8 @@ static const char prelude_net_source_2[] =
 	"  def(g, 'Request', Request);\n"
 	"\n"
 	"  // ---- fetch\n"
-	"  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect) {\n"
+	"  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect) {\n";
+static const char prelude_net_source_3[] =
 	"    // A completion inside the call that started the request (a data: URL, a refused request) comes later.\n"
 	"    var sync = true, queued = null, id;\n"
 	"    id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {\n"
@@ -791,8 +799,7 @@ static const char prelude_net_source_2[] =
 	"    if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });\n"
 	"    return id;\n"
 	"  }\n"
-	"  function networkError() { return new TypeError('Failed to fetch'); }\n";
-static const char prelude_net_source_3[] =
+	"  function networkError() { return new TypeError('Failed to fetch'); }\n"
 	"  def(g, 'fetch', function fetch(input, init) {\n"
 	"    return new SAFE_PROMISE(function (resolve, reject) {\n"
 	"      var request, signal, headers, body, id, finished = false, onabort, abortReason, response;\n"
@@ -855,7 +862,7 @@ static const char prelude_net_source_3[] =
 	"    def(g.navigator, 'sendBeacon', function sendBeacon(url, data) {\n"
 	"      var b = extractBody(data), h = new Headers();\n"
 	"      if (b.type && !(data instanceof Blob && !data.type)) h.set('content-type', b.type);\n"
-	"      try { startRequest('POST', new g.URL(String(url), apiBase()).href, headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }\n"
+	"      try { startRequest('POST', absoluteURL(SAFE_STRING(url), apiBase()), headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }\n"
 	"      return true;\n"
 	"    });\n"
 	"  }\n"
@@ -1054,7 +1061,7 @@ static const char prelude_net_source_3[] =
 	"      if (METHODS[m.toUpperCase()]) m = m.toUpperCase();\n"
 	"      this._abortQuiet();\n"
 	"      this._method = m;\n"
-	"      this._url = new g.URL(String(url), apiBase()).href;\n"
+	"      this._url = absoluteURL(SAFE_STRING(url), apiBase());\n"
 	"      this._async = async === undefined ? true : !!async;\n"
 	"      this._headers = new Headers();\n"
 	"      this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false;\n"
@@ -1066,7 +1073,8 @@ static const char prelude_net_source_3[] =
 	"      if (forbiddenHeader(n, v)) return;\n"
 	"      this._headers.append(n, v);\n"
 	"    }\n"
-	"    overrideMimeType(mime) {\n"
+	"    overrideMimeType(mime) {\n";
+static const char prelude_net_source_4[] =
 	"      if (this._state >= 3) throw new DOMException(\"Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.\", 'InvalidStateError');\n"
 	"      this._mime = String(mime);\n"
 	"    }\n"
@@ -1081,8 +1089,7 @@ static const char prelude_net_source_3[] =
 	"      if (this._id) { native.cancel(this._id); this._id = 0; }\n"
 	"      if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }\n"
 	"    }\n"
-	"    _finish(error, status, finalUrl, lines, buffer) {\n";
-static const char prelude_net_source_4[] =
+	"    _finish(error, status, finalUrl, lines, buffer) {\n"
 	"      var kind = error !== 0 ? 'error' : 'load', length;\n"
 	"      this._id = 0;\n"
 	"      if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }\n"
@@ -1119,7 +1126,7 @@ static const char prelude_net_source_4[] =
 	"      fire(this, 'loadstart');\n"
 	"      if (!this._async) {\n"
 	"        // A web resource is requested with its method, headers and body, and its status and headers are reported.\n"
-	"        if (native.syncSend && /^https?:/i.test(new URL(this._url, g.location.href).href)) {\n"
+	"        if (native.syncSend && isWebURL(this._url, g.location.href)) {\n"
 	"          got = native.syncSend(this._method, this._url, headerLines(headers), b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');\n"
 	"          if (got === null) { this._finish(1); throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': Failed to load '\" + this._url + \"'.\", 'NetworkError'); }\n"
 	"          this._finish(0, got[0], got[1], got[2], got[3]);\n"

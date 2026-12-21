@@ -37,6 +37,7 @@ static int input_key_repeat(struct vm_realm *realm, vm_value this_value, const v
 static int input_key_location(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_key_composing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_key_number(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_key_char(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_delta_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_delta_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_delta_zero(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -48,6 +49,7 @@ static int input_event_this(struct vm_realm *realm, vm_value this_value, struct 
 static int input_modifier(struct vm_realm *realm, vm_value this_value, unsigned modifier, vm_value *result);
 static int input_init_string(struct vm_realm *realm, vm_value init, const char *name, struct vm_string **string);
 static int input_init_number(struct vm_realm *realm, vm_value init, const char *name, double *number);
+static int input_init_unsigned(struct vm_realm *realm, vm_value init, const char *name, uint32_t *number);
 static int input_string_code(const struct vm_string *code);
 
 /*
@@ -117,8 +119,8 @@ static const struct bind_attribute keyboard_event_attributes[] = {
 	{ "repeat", input_key_repeat, NULL },
 	{ "location", input_key_location, NULL },
 	{ "isComposing", input_key_composing, NULL },
+	{ "charCode", input_key_char, NULL },
 	{ "keyCode", input_key_number, NULL },
-	{ "which", input_key_number, NULL },
 	{ "shiftKey", bind_event_shift_key, NULL },
 	{ "ctrlKey", bind_event_ctrl_key, NULL },
 	{ "altKey", bind_event_alt_key, NULL },
@@ -239,6 +241,9 @@ bind_fire_key_event(
 		return ENOMEM;
 	event->code = name;
 
+	/* The legacy number of the key's code. */
+	event->key_code = (uint32_t)input_string_code(event->code);
+
 	/* Whether it repeats, and the modifiers held. */
 	event->repeat = key->repeat;
 	event->mouse.modifiers = key->modifiers;
@@ -283,7 +288,7 @@ bind_fire_wheel_event(
 		return status;
 
 	/* The pointer and the distances. */
-	event->mouse = *mouse;
+	bind_event_set_mouse(event, mouse);
 
 	/* The dispatch. */
 	status = bind_dispatch(window, target_value, event_value, canceled);
@@ -436,8 +441,10 @@ bind_event_meta_key(
 }
 
 /*
- * Takes the modifiers of an event's init (shiftKey, ctrlKey, altKey and
- * metaKey) into an event made by a constructor.
+ * Takes the modifiers of an event's init (EventModifierInit's members, in
+ * the dictionary's order: altKey, ctrlKey, metaKey, modifierAltGraph,
+ * modifierCapsLock, modifierFn, modifierNumLock, modifierScrollLock,
+ * modifierSymbol and shiftKey) into an event made by a constructor.
  */
 int
 bind_event_init_modifiers(
@@ -445,8 +452,14 @@ bind_event_init_modifiers(
 	vm_value init,
 	struct bind_event *event)
 {
-	static const char *const names[4] = { "shiftKey", "ctrlKey", "altKey", "metaKey" };
-	static const unsigned flags[4] = { BIND_MOD_SHIFT, BIND_MOD_CTRL, BIND_MOD_ALT, BIND_MOD_META };
+	static const char *const names[10] = {
+		"altKey", "ctrlKey", "metaKey", "modifierAltGraph", "modifierCapsLock",
+		"modifierFn", "modifierNumLock", "modifierScrollLock", "modifierSymbol", "shiftKey"
+	};
+	static const unsigned flags[10] = {
+		BIND_MOD_ALT, BIND_MOD_CTRL, BIND_MOD_META, BIND_MOD_ALTGRAPH, BIND_MOD_CAPSLOCK,
+		BIND_MOD_FN, BIND_MOD_NUMLOCK, BIND_MOD_SCROLLLOCK, BIND_MOD_SYMBOL, BIND_MOD_SHIFT
+	};
 	vm_value value;
 	int present;
 	int held;
@@ -454,7 +467,7 @@ bind_event_init_modifiers(
 	int status;
 
 	/* Each modifier the init says was held. */
-	for (index = 0; index < 4; index++) {
+	for (index = 0; index < 10; index++) {
 		status = bind_get_option(realm, init, names[index], &present, &value);
 		if (status != 0)
 			return status;
@@ -556,7 +569,7 @@ input_key_repeat(
 	return 0;
 }
 
-/* Reports where the key is on the keyboard (location: every key is standard in this pass). */
+/* Reports where the key is on the keyboard (location). */
 static int
 input_key_location(
 	struct vm_realm *realm,
@@ -576,12 +589,12 @@ input_key_location(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the standard location. */
-	*result = vm_value_int32(0);
+	/* Succeeded: the location is reported. */
+	*result = vm_value_number((double)event->location);
 	return 0;
 }
 
-/* Reports whether the key is part of a composition (isComposing: there is no input method yet). */
+/* Reports whether the key is part of a composition (isComposing). */
 static int
 input_key_composing(
 	struct vm_realm *realm,
@@ -601,15 +614,12 @@ input_key_composing(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: never composing. */
-	*result = VM_VALUE_FALSE;
+	/* Succeeded: the flag is reported. */
+	*result = vm_value_boolean(event->composing);
 	return 0;
 }
 
-/*
- * Reports the key's legacy number (keyCode, which): a letter's capital,
- * a digit's character, a named key's number, or 0.
- */
+/* Reports the key's legacy number (keyCode). */
 static int
 input_key_number(
 	struct vm_realm *realm,
@@ -619,7 +629,6 @@ input_key_number(
 	vm_value *result)
 {
 	struct bind_event *event;
-	int number;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -630,13 +639,33 @@ input_key_number(
 	if (status != 0)
 		return status;
 
-	/* An event without a code has no number. */
-	number = 0;
-	if (event->code != NULL)
-		number = input_string_code(event->code);
+	/* Succeeded: the number is reported. */
+	*result = vm_value_number((double)event->key_code);
+	return 0;
+}
+
+/* Reports the legacy number of the character a key typed (charCode). */
+static int
+input_key_char(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = input_event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the number is reported. */
-	*result = vm_value_int32(number);
+	*result = vm_value_number((double)event->char_code);
 	return 0;
 }
 
@@ -740,7 +769,11 @@ input_related_target(
 	return 0;
 }
 
-/* Makes a KeyboardEvent (new KeyboardEvent(type, init)) with the init's key, code, repeat and modifiers. */
+/*
+ * Makes a KeyboardEvent (new KeyboardEvent(type, init)) with the init's
+ * members, taken in the order of the dictionaries: the modifiers, then
+ * charCode, code, isComposing, key, keyCode, location and repeat.
+ */
 static int
 input_construct_keyboard(
 	struct vm_realm *realm,
@@ -767,9 +800,14 @@ input_construct_keyboard(
 	if (status != 0)
 		return status;
 
-	/* The key. */
+	/* The modifiers. */
 	init = js_argument(args, count, 1);
-	status = input_init_string(realm, init, "key", &event->key);
+	status = bind_event_init_modifiers(realm, init, event);
+	if (status != 0)
+		goto cleanup;
+
+	/* The legacy number of the character. */
+	status = input_init_unsigned(realm, init, "charCode", &event->char_code);
 	if (status != 0)
 		goto cleanup;
 
@@ -778,16 +816,32 @@ input_construct_keyboard(
 	if (status != 0)
 		goto cleanup;
 
+	/* Whether it is part of a composition. */
+	status = bind_get_option(realm, init, "isComposing", &present, &value);
+	if (status != 0)
+		goto cleanup;
+	event->composing = vm_to_boolean(value);
+
+	/* The key. */
+	status = input_init_string(realm, init, "key", &event->key);
+	if (status != 0)
+		goto cleanup;
+
+	/* The legacy number of the key. */
+	status = input_init_unsigned(realm, init, "keyCode", &event->key_code);
+	if (status != 0)
+		goto cleanup;
+
+	/* Where the key is on the keyboard. */
+	status = input_init_unsigned(realm, init, "location", &event->location);
+	if (status != 0)
+		goto cleanup;
+
 	/* Whether it repeats. */
 	status = bind_get_option(realm, init, "repeat", &present, &value);
 	if (status != 0)
 		goto cleanup;
 	event->repeat = vm_to_boolean(value);
-
-	/* The modifiers. */
-	status = bind_event_init_modifiers(realm, init, event);
-	if (status != 0)
-		goto cleanup;
 
 	/* The initialized event now belongs to the constructor's caller. */
 cleanup:
@@ -972,6 +1026,34 @@ input_init_number(
 
 	/* Its number. */
 	status = vm_to_number(realm, value, number);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the number is taken. */
+	return 0;
+}
+
+/* Takes an unsigned long member of an event's init, when it is there (it stays as it was otherwise). */
+static int
+input_init_unsigned(
+	struct vm_realm *realm,
+	vm_value init,
+	const char *name,
+	uint32_t *number)
+{
+	vm_value value;
+	int present;
+	int status;
+
+	/* The member. */
+	status = bind_get_option(realm, init, name, &present, &value);
+	if (status != 0)
+		return status;
+	if (!present)
+		return 0;
+
+	/* Its number. */
+	status = vm_to_uint32(realm, value, number);
 	if (status != 0)
 		return status;
 

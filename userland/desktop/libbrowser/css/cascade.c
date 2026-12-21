@@ -1923,6 +1923,17 @@ cascade_compute(
 		style->fill_kind = parent->fill_kind;
 		style->stroke_color = parent->stroke_color;
 		style->stroke_kind = parent->stroke_kind;
+		style->fill_url = parent->fill_url;
+		style->stroke_url = parent->stroke_url;
+		style->fill_opacity = parent->fill_opacity;
+		style->stroke_opacity = parent->stroke_opacity;
+		style->stroke_width = parent->stroke_width;
+		style->stroke_miterlimit = parent->stroke_miterlimit;
+		style->stroke_linecap = parent->stroke_linecap;
+		style->stroke_linejoin = parent->stroke_linejoin;
+		style->fill_rule = parent->fill_rule;
+		style->text_anchor = parent->text_anchor;
+		style->dominant_baseline = parent->dominant_baseline;
 		style->font_size = parent->font_size;
 		style->font_size_keyword = parent->font_size_keyword;
 		style->font_weight = parent->font_weight;
@@ -2275,6 +2286,11 @@ css_initial_style(
 	style->fill_color = 0xff000000U;
 	style->fill_kind = CSS_PAINT_COLOR;
 	style->stroke_kind = CSS_PAINT_NONE;
+	style->fill_opacity = 1.0f;
+	style->stroke_opacity = 1.0f;
+	style->stroke_width.value = 1.0f;
+	style->stroke_width.unit = CSS_UNIT_PX;
+	style->stroke_miterlimit = 4.0f;
 	style->background_color = 0;
 	style->background_image = NULL;
 	style->background_more = NULL;
@@ -2604,7 +2620,7 @@ cascade_presentational(
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
 
-	/* An SVG element's fill, stroke, color, opacity, font and visibility attributes are presentation attributes: declarations of specificity zero. */
+	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule and text anchor attributes are presentation attributes: declarations of specificity zero. */
 	if (error == 0 && element->ns == DOM_NS_SVG) {
 		value = dom_attribute_ascii(element, "fill");
 		if (value != NULL)
@@ -2630,6 +2646,33 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "visibility");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_value(&units, "visibility", value);
+		value = dom_attribute_ascii(element, "fill-opacity");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "fill-opacity", value);
+		value = dom_attribute_ascii(element, "stroke-opacity");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "stroke-opacity", value);
+		value = dom_attribute_ascii(element, "stroke-width");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_svg_length(&units, "stroke-width", value);
+		value = dom_attribute_ascii(element, "stroke-linecap");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "stroke-linecap", value);
+		value = dom_attribute_ascii(element, "stroke-linejoin");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "stroke-linejoin", value);
+		value = dom_attribute_ascii(element, "stroke-miterlimit");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "stroke-miterlimit", value);
+		value = dom_attribute_ascii(element, "fill-rule");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "fill-rule", value);
+		value = dom_attribute_ascii(element, "text-anchor");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "text-anchor", value);
+		value = dom_attribute_ascii(element, "dominant-baseline");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "dominant-baseline", value);
 	}
 
 	/* An svg element's width and height are presentation attributes too, so a percentage is one of the containing block. */
@@ -7048,6 +7091,15 @@ cascade_apply(
 		if (property == CSS_PROP_COLOR ||
 		    property == CSS_PROP_FILL ||
 		    property == CSS_PROP_STROKE ||
+		    property == CSS_PROP_FILL_OPACITY ||
+		    property == CSS_PROP_STROKE_OPACITY ||
+		    property == CSS_PROP_STROKE_WIDTH ||
+		    property == CSS_PROP_STROKE_LINECAP ||
+		    property == CSS_PROP_STROKE_LINEJOIN ||
+		    property == CSS_PROP_STROKE_MITERLIMIT ||
+		    property == CSS_PROP_FILL_RULE ||
+		    property == CSS_PROP_TEXT_ANCHOR ||
+		    property == CSS_PROP_DOMINANT_BASELINE ||
 		    property == CSS_PROP_FONT_SIZE ||
 		    property == CSS_PROP_FONT_WEIGHT ||
 		    property == CSS_PROP_FONT_STYLE ||
@@ -7684,11 +7736,51 @@ cascade_apply(
 		style->fill_color = value->kind == CSS_VALUE_COLOR ? value->color : 0U;
 		style->fill_kind = value->kind != CSS_VALUE_COLOR ? CSS_PAINT_NONE :
 		    value->color == CSS_CURRENT_COLOR ? CSS_PAINT_CURRENT : CSS_PAINT_COLOR;
+		style->fill_url = NULL;
+		/* A reference keeps its fallback as the color and kind. */
+		if (value->kind == CSS_VALUE_URL) {
+			style->fill_url = value->url;
+			style->fill_kind = value->keyword;
+			style->fill_color = value->keyword == CSS_PAINT_NONE ? 0U : value->color;
+		}
 		break;
 	case CSS_PROP_STROKE:
 		style->stroke_color = value->kind == CSS_VALUE_COLOR ? value->color : 0U;
 		style->stroke_kind = value->kind != CSS_VALUE_COLOR ? CSS_PAINT_NONE :
 		    value->color == CSS_CURRENT_COLOR ? CSS_PAINT_CURRENT : CSS_PAINT_COLOR;
+		style->stroke_url = NULL;
+		if (value->kind == CSS_VALUE_URL) {
+			style->stroke_url = value->url;
+			style->stroke_kind = value->keyword;
+			style->stroke_color = value->keyword == CSS_PAINT_NONE ? 0U : value->color;
+		}
+		break;
+	case CSS_PROP_FILL_OPACITY:
+		style->fill_opacity = value->number;
+		break;
+	case CSS_PROP_STROKE_OPACITY:
+		style->stroke_opacity = value->number;
+		break;
+	case CSS_PROP_STROKE_MITERLIMIT:
+		style->stroke_miterlimit = value->number;
+		break;
+	case CSS_PROP_STROKE_WIDTH:
+		style->stroke_width = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_STROKE_LINECAP:
+		style->stroke_linecap = value->keyword;
+		break;
+	case CSS_PROP_STROKE_LINEJOIN:
+		style->stroke_linejoin = value->keyword;
+		break;
+	case CSS_PROP_FILL_RULE:
+		style->fill_rule = value->keyword;
+		break;
+	case CSS_PROP_TEXT_ANCHOR:
+		style->text_anchor = value->keyword;
+		break;
+	case CSS_PROP_DOMINANT_BASELINE:
+		style->dominant_baseline = value->keyword;
 		break;
 	case CSS_PROP_BOX_SHADOW:
 		cascade_shadows(engine, style, value);
@@ -8369,10 +8461,39 @@ cascade_inherit(
 	case CSS_PROP_FILL:
 		style->fill_color = parent->fill_color;
 		style->fill_kind = parent->fill_kind;
+		style->fill_url = parent->fill_url;
 		break;
 	case CSS_PROP_STROKE:
 		style->stroke_color = parent->stroke_color;
 		style->stroke_kind = parent->stroke_kind;
+		style->stroke_url = parent->stroke_url;
+		break;
+	case CSS_PROP_FILL_OPACITY:
+		style->fill_opacity = parent->fill_opacity;
+		break;
+	case CSS_PROP_STROKE_OPACITY:
+		style->stroke_opacity = parent->stroke_opacity;
+		break;
+	case CSS_PROP_STROKE_WIDTH:
+		style->stroke_width = parent->stroke_width;
+		break;
+	case CSS_PROP_STROKE_LINECAP:
+		style->stroke_linecap = parent->stroke_linecap;
+		break;
+	case CSS_PROP_STROKE_LINEJOIN:
+		style->stroke_linejoin = parent->stroke_linejoin;
+		break;
+	case CSS_PROP_STROKE_MITERLIMIT:
+		style->stroke_miterlimit = parent->stroke_miterlimit;
+		break;
+	case CSS_PROP_FILL_RULE:
+		style->fill_rule = parent->fill_rule;
+		break;
+	case CSS_PROP_TEXT_ANCHOR:
+		style->text_anchor = parent->text_anchor;
+		break;
+	case CSS_PROP_DOMINANT_BASELINE:
+		style->dominant_baseline = parent->dominant_baseline;
 		break;
 	default:
 		break;
@@ -9087,10 +9208,31 @@ cascade_animation_motion(
 	return 1;
 }
 
+/* Whether a keyframe of an @keyframes rule sets a filter, a backdrop-filter or grid tracks (the cascade mixes those after the clock). */
+static int
+cascade_animation_paints(
+	const struct css_keyframes_rule *rule)
+{
+	size_t index;
+	size_t declaration;
+	int property;
+
+	for (index = 0; index < rule->frame_count; index++) {
+		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
+			property = rule->frames[index].declarations[declaration].property;
+			if (property == CSS_PROP_FILTER || property == CSS_PROP_BACKDROP_FILTER ||
+			    property == CSS_PROP_GRID_TEMPLATE_COLUMNS || property == CSS_PROP_GRID_TEMPLATE_ROWS)
+				return 1;
+		}
+	}
+	return 0;
+}
+
 /*
  * Applies the opacity and the transform, translate and scale an @keyframes animation gives by the page's clock (the table of the
- * element's motions keeps when the animation began), and tells the table whether the page is to go on asking for frames.  Returns 0,
- * changing nothing, when it could not (no memory).
+ * element's motions keeps when the animation began), and tells the table whether the page is to go on asking for frames.  *got gets
+ * whether the animation has an effect now and *progress where it is (for the properties the caller mixes).  Returns 0, changing
+ * nothing, when it could not (no memory).
  */
 static int
 cascade_animation_clocked(
@@ -9099,34 +9241,36 @@ cascade_animation_clocked(
 	struct css_style *style,
 	const struct css_style *parent,
 	const struct css_keyframes_rule *rule,
-	struct css_style *scratch)
+	struct css_style *scratch,
+	float *progress,
+	int *got)
 {
 	struct css_style *work;
-	float progress;
-	int got;
 	int channel;
 	int mask;
 	int moves;
 	int more;
 
 	/* The alternate cascade for a visited link is thrown away but its color, so it takes no part in the clock. */
+	*got = 0;
 	if (engine->visited_pass)
 		return 1;
 	work = malloc(3U * sizeof(*work));
 	if (work == NULL)
 		return 0;
-	got = css_motions_animation_progress(engine->motions, element, style, &progress);
+	*got = css_motions_animation_progress(engine->motions, element, style, progress);
 
 	/* Whether the opacity moves is read from the style before the keyframes change it. */
 	(void)cascade_animation_motion(engine, style, parent, rule, work, scratch, -1, 0, 0.0f, &moves);
+	moves |= cascade_animation_paints(rule);
 	mask = 0;
 	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
-		if (cascade_animation_motion(engine, style, parent, rule, work, scratch, channel, got, progress, &more) && got)
+		if (cascade_animation_motion(engine, style, parent, rule, work, scratch, channel, *got, *progress, &more) && *got)
 			mask |= 1 << channel;
 		moves |= more;
 	}
-	if (got)
-		cascade_animation_opacity(engine, style, parent, rule, scratch, progress);
+	if (*got)
+		cascade_animation_opacity(engine, style, parent, rule, scratch, *progress);
 	css_motions_animation_apply(engine->motions, element, mask, moves);
 	free(work);
 	return 1;
@@ -9135,8 +9279,8 @@ cascade_animation_clocked(
 /*
  * Applies an @keyframes animation: its opacity, transform, translate and scale by the clock of the page's motions (where it
  * has them; else its opacity where the animation is shown without a clock), and its backdrop-filter, filter and grid tracks at the
- * start of the page's time: the animation's progress with its delay and duration (linear), mixed between the keyframes around it,
- * the style's own value standing in for a missing 0% or 100%.  Other properties of the keyframes are not applied.
+ * same progress, mixed between the keyframes around it by the timing function of the keyframe before it, the style's own value
+ * standing in for a missing 0% or 100%.  Other properties of the keyframes are not applied.
  */
 static void
 cascade_animation(
@@ -9149,6 +9293,7 @@ cascade_animation(
 	const struct cascade_sheet *sheets;
 	const struct css_keyframes_rule *rule;
 	const struct css_keyframe *frame;
+	const struct css_keyframe *from_frame;
 	struct css_style *scratch;
 	const struct css_filter *own;
 	const struct css_filter *filter_items;
@@ -9183,6 +9328,7 @@ cascade_animation(
 	int track;
 	int error;
 	int clocked;
+	int got;
 
 	/* Only an animation with a name. */
 	if (cascade_animation_suppressed || style->animation_name == NULL)
@@ -9204,19 +9350,21 @@ cascade_animation(
 	scratch = malloc(sizeof(*scratch));
 	if (scratch == NULL)
 		return;
+	got = 0;
+	progress = 0.0f;
 	clocked = pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && engine->motions != NULL &&
-	    cascade_animation_clocked(engine, element, style, parent, rule, scratch);
-	if (!clocked && cascade_animation_settled(style, &progress))
-		cascade_animation_opacity(engine, style, parent, rule, scratch, progress);
+	    cascade_animation_clocked(engine, element, style, parent, rule, scratch, &progress, &got);
+	if (!clocked) {
+		got = cascade_animation_settled(style, &progress);
+		if (got)
+			cascade_animation_opacity(engine, style, parent, rule, scratch, progress);
+	}
 
-	/* The filters and tracks only of an animation with a length that has begun. */
-	if (style->animation_duration <= 0.0f || style->animation_delay > 0.0f) {
+	/* The filters and tracks only of an animation with an effect now. */
+	if (!got) {
 		free(scratch);
 		return;
 	}
-	progress = -style->animation_delay / style->animation_duration;
-	if (progress > 1.0f)
-		progress = 1.0f;
 
 	/* backdrop-filter, then filter. */
 	for (pass = 0; pass < 2; pass++) {
@@ -9226,6 +9374,7 @@ cascade_animation(
 		to_offset = 1.0f;
 		found_from = 0;
 		found_to = 0;
+		from_frame = NULL;
 		from_count = pass == 0 ? style->backdrop_filter_count : style->filter_count;
 		to_count = from_count;
 		cascade_filters_copy(from, own, from_count);
@@ -9242,6 +9391,7 @@ cascade_animation(
 				if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
 					from_offset = frame->offset;
 					found_from = 1;
+					from_frame = frame;
 					from_count = pass == 0 ? scratch->backdrop_filter_count : scratch->filter_count;
 					cascade_filters_copy(from, pass == 0 ? scratch->backdrop_filters : scratch->filters, from_count);
 				}
@@ -9255,7 +9405,9 @@ cascade_animation(
 		}
 		if (!found_from && !found_to)
 			continue;
+		/* An easing that overshoots is held to the ends: past them a filter's amount or a track's size may have no value (a negative blur). */
 		share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
+		share = cascade_animation_ease(style, from_frame, share);
 		if (share < 0.0f)
 			share = 0.0f;
 		if (share > 1.0f)
@@ -9284,6 +9436,7 @@ cascade_animation(
 		to_offset = 1.0f;
 		found_from = 0;
 		found_to = 0;
+		from_frame = NULL;
 		from_tracks_count = own_count;
 		to_tracks_count = own_count;
 		cascade_tracks_copy(from_copy, own_tracks, own_count);
@@ -9300,6 +9453,7 @@ cascade_animation(
 				if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
 					from_offset = frame->offset;
 					found_from = 1;
+					from_frame = frame;
 					from_tracks_count = pass == 0 ? scratch->column_count : scratch->row_count;
 					cascade_tracks_copy(from_copy, from_tracks, from_tracks_count);
 				}
@@ -9313,7 +9467,9 @@ cascade_animation(
 		}
 		if (!found_from && !found_to)
 			continue;
+		/* An easing that overshoots is held to the ends: past them a filter's amount or a track's size may have no value (a negative blur). */
 		share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
+		share = cascade_animation_ease(style, from_frame, share);
 		if (share < 0.0f)
 			share = 0.0f;
 		if (share > 1.0f)

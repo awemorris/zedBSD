@@ -26,6 +26,13 @@
   function lower(s) { return String(s).toLowerCase(); }
   // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.
   function apiBase() { return g.document ? g.document.baseURI : g.location.href; }
+  // The URL class and its getters as they are before a page's scripts run (a page may replace the global and the members of its prototype):
+  // the address a request goes to is made and read through them.
+  var SAFE_URL = g.URL, URL_HREF = SAFE_URL ? Function.prototype.call.bind(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'href').get) : null,
+      URL_PROTOCOL = SAFE_URL ? Function.prototype.call.bind(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'protocol').get) : null;
+  function absoluteURL(url, base) { return URL_HREF(new SAFE_URL(url, base)); }
+  // Whether a URL is of a web resource (http or https).
+  function isWebURL(url, base) { var p = URL_PROTOCOL(new SAFE_URL(url, base)); return p === 'http:' || p === 'https:'; }
   var KEY = {};
   // The timers this file's own tasks are queued with: timers of their own, with numbers a page's clearTimeout does not reach.
   var SET_TIMEOUT = native.setOwnTimer, CLEAR_TIMEOUT = native.clearOwnTimer;
@@ -685,7 +692,7 @@
       var r, href;
       // The status is an unsigned short too, and only a redirect's is allowed; the URL is parsed before the status is judged.
       status = status === undefined ? 302 : status & 0xffff;
-      href = new g.URL(url, apiBase()).href;
+      href = absoluteURL(url, apiBase());
       if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) throw new RangeError("Failed to execute 'redirect' on 'Response': Invalid status code");
       r = new Response(null, { __proto__: null, status: status });
       r._headers.set('location', href);
@@ -711,7 +718,7 @@
     var u;
     value = String(value);
     if (value === '') return '';
-    u = new g.URL(value, apiBase()).href;
+    u = absoluteURL(value, apiBase());
     if (u === 'about:client' || !native.ownsURL(u)) return 'about:client';
     return u;
   }
@@ -720,7 +727,7 @@
       var src = input instanceof Request ? input : null, b, method, headers, mode;
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
       if (init === undefined || init === null) init = { __proto__: null };
-      hidden(this, '_url', new g.URL(src ? src._url : String(input), apiBase()).href);
+      hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));
       method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');
       if (METHODS[method.toUpperCase()]) method = method.toUpperCase();
       if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' is not a valid HTTP method.");
@@ -854,7 +861,7 @@
     def(g.navigator, 'sendBeacon', function sendBeacon(url, data) {
       var b = extractBody(data), h = new Headers();
       if (b.type && !(data instanceof Blob && !data.type)) h.set('content-type', b.type);
-      try { startRequest('POST', new g.URL(String(url), apiBase()).href, headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }
+      try { startRequest('POST', absoluteURL(SAFE_STRING(url), apiBase()), headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }
       return true;
     });
   }
@@ -1053,7 +1060,7 @@
       if (METHODS[m.toUpperCase()]) m = m.toUpperCase();
       this._abortQuiet();
       this._method = m;
-      this._url = new g.URL(String(url), apiBase()).href;
+      this._url = absoluteURL(SAFE_STRING(url), apiBase());
       this._async = async === undefined ? true : !!async;
       this._headers = new Headers();
       this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false;
@@ -1117,7 +1124,7 @@
       fire(this, 'loadstart');
       if (!this._async) {
         // A web resource is requested with its method, headers and body, and its status and headers are reported.
-        if (native.syncSend && /^https?:/i.test(new URL(this._url, g.location.href).href)) {
+        if (native.syncSend && isWebURL(this._url, g.location.href)) {
           got = native.syncSend(this._method, this._url, headerLines(headers), b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');
           if (got === null) { this._finish(1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
           this._finish(0, got[0], got[1], got[2], got[3]);

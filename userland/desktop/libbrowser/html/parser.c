@@ -216,6 +216,20 @@ html_parser_set_image_hook(
 	p->image_context = context;
 }
 
+/*
+ * Sets what reads the pragma of each meta element the parser inserts.
+ */
+void
+html_parser_set_meta_hook(
+	struct html_parser *p,
+	html_meta_hook hook,
+	void *context)
+{
+	/* The hook and what it is given. */
+	p->meta_hook = hook;
+	p->meta_context = context;
+}
+
 /* Transfers stack tracing to an owner that participates in the GC graph. */
 void
 html_parser_transfer_ownership(
@@ -426,6 +440,22 @@ tb_image_inserted(
 	if (p->image_hook == NULL || image == NULL || !parser_script_connected(p, image))
 		return;
 	if (p->image_hook(p->image_context, image) != 0)
+		p->failed = 1;
+}
+
+/*
+ * Tells the page of a meta element the parser inserted, so that it reads the
+ * pragma the element gives.
+ */
+void
+tb_meta_inserted(
+	struct html_parser *p,
+	struct dom_element *meta)
+{
+	/* A meta element in a template's contents, or under a node a script took out, gives nothing. */
+	if (p->meta_hook == NULL || meta == NULL || !parser_script_connected(p, meta))
+		return;
+	if (p->meta_hook(p->meta_context, meta) != 0)
 		p->failed = 1;
 }
 

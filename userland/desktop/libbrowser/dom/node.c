@@ -420,6 +420,10 @@ dom_remove(
 	if (parent == NULL)
 		return;
 
+	/* A node taken out of a template's contents stays of their inert document. */
+	if (dom_template_inert(parent))
+		child->flags |= DOM_NODE_TEMPLATE_INERT;
+
 	/* Repairs weak traversal positions while every original DOM link remains available. */
 	dom_removal_notify(child->document, child);
 
@@ -1246,7 +1250,7 @@ node_style_reset(
 	element = (struct dom_element *)node;
 
 	/* DOM owns no CSS model storage and therefore never finalizes a retired binding state. */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE)
+	if ((element->ns == DOM_NS_HTML || element->ns == DOM_NS_SVG) && element->tag == DOM_TAG_STYLE)
 		element->style_sheet = NULL;
 
 	/* Succeeded: any current inline source can be rebuilt without affecting saved old handles. */
@@ -1701,6 +1705,28 @@ dom_tree_root(
 	while (node->parent != NULL)
 		node = node->parent;
 	return (struct dom_node *)node;
+}
+
+/*
+ * Tells whether a node is of a template's inert contents document: it is
+ * marked so, or its shadow-including root is a template's contents.
+ */
+int
+dom_template_inert(
+	const struct dom_node *node)
+{
+	const struct dom_node *root;
+	const struct dom_element *host;
+
+	/* A node marked when it went into or out of a template's contents. */
+	if ((node->flags & DOM_NODE_TEMPLATE_INERT) != 0)
+		return 1;
+
+	/* Otherwise its shadow-including root tells: a template's contents are the fragment roots that are not shadow roots. */
+	root = dom_tree_root(node);
+	for (host = dom_shadow_host(root); host != NULL; host = dom_shadow_host(root))
+		root = dom_tree_root(&host->node);
+	return (root->flags & DOM_NODE_TEMPLATE_INERT) != 0 || dom_fragment_host(root) != NULL;
 }
 
 /* Tells whether an element may host a shadow tree (HTML elements other than the few that must not). */

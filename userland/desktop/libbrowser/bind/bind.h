@@ -38,12 +38,19 @@
 
 /*
  * The modifier keys an input event says were held (shiftKey, ctrlKey,
- * altKey and metaKey of MouseEvent and KeyboardEvent).
+ * altKey and metaKey of MouseEvent and KeyboardEvent, and the other
+ * modifiers EventModifierInit names).
  */
 #define BIND_MOD_SHIFT 0x01U
 #define BIND_MOD_CTRL 0x02U
 #define BIND_MOD_ALT 0x04U
 #define BIND_MOD_META 0x08U
+#define BIND_MOD_ALTGRAPH 0x10U
+#define BIND_MOD_CAPSLOCK 0x20U
+#define BIND_MOD_FN 0x40U
+#define BIND_MOD_NUMLOCK 0x80U
+#define BIND_MOD_SCROLLLOCK 0x100U
+#define BIND_MOD_SYMBOL 0x200U
 
 /*
  * The levels of the console's methods, which the host may show apart.
@@ -81,9 +88,19 @@ enum bind_location_part_index {
 	BIND_LOCATION_HASH
 };
 
+struct css_canvas_font;
 struct css_engine;
 struct css_style;
+struct html_parser;
 struct text_system;
+
+/* Where the web faces a font names for a text are (fonts_load): all in or none named, some on their way, some not asked for, some failed. */
+enum bind_fonts_state {
+	BIND_FONTS_IN,
+	BIND_FONTS_COMING,
+	BIND_FONTS_UNASKED,
+	BIND_FONTS_FAILED
+};
 
 /* What element_bitmap says of a picture besides its pixels. */
 #define BIND_PICTURE_BROKEN	0x1U
@@ -699,8 +716,16 @@ struct bind_host {
 	int (*pointer_capture)(void *context, struct dom_element *element, int32_t id, int op, int *answer);
 	/* Inserts into the active parser; ENOTSUP when no insertion point exists. */
 	int (*document_write)(void *context, const uint16_t *units, size_t length);
-	/* Opens the document's stream: 0 when the active parser is running a script (open then does nothing), ENOTSUP otherwise (may be NULL). */
-	int (*document_open)(void *context);
+	/*
+	 * Opens the document's stream: 0 with *replace 0 when the active parser is running a script (open then does nothing),
+	 * 0 with *replace 1 when there is no active parser (a script-created parser replaces the document), ENOTSUP while the
+	 * document's own parse goes on outside its scripts (may be NULL: ENOTSUP).
+	 */
+	int (*document_open)(void *context, int *replace);
+	/* Sets up a script-created parser of the document (its script and image hooks); NULL: it runs inline scripts only. */
+	int (*document_stream_start)(void *context, struct html_parser *parser);
+	/* Runs what follows the end of a script-created parser's input (DOMContentLoaded, the window's load); NULL: none. */
+	int (*document_stream_end)(void *context);
 	/* A media element's state and what a script asks of it (BIND_MEDIA_*); fills state. */
 	int (*media)(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 	/* Appends a media element's time ranges (BIND_MEDIA_BUFFERED, _SEEKABLE or _PLAYED) as pairs of doubles, start and end. */
@@ -740,6 +765,8 @@ struct bind_host {
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
 	int (*view_transition_names)(void *context, struct wb_units *units);
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
+	/* Tells where the web faces of a document that a font names for a text's code points are (enum bind_fonts_state), fetching those not asked for when start.  0 or ENOMEM. */
+	int (*fonts_load)(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
 	/*
 	 * The focus of the window's document, which the page keeps (both may be NULL: the window's scripts keep it
 	 * themselves).  focused gives a document's active element (the element that has the focus, or the iframe of the
@@ -966,6 +993,8 @@ int bind_csp_add(struct bind_window *window, const char *text, size_t length, in
 int bind_csp_check(struct bind_window *window, const struct bind_csp_request *request, int *allowed, struct wb_buffer *directive);
 int bind_csp_check_script(struct bind_window *window, struct dom_element *element, const char *url, const uint16_t *text, size_t text_length, int redirected, int *allowed, int *trusted);
 int bind_csp_inherit(struct bind_window *to, const struct bind_window *from);
+int bind_csp_meta(struct bind_window *window, struct dom_element *meta);
+int bind_csp_meta_parsed(void *context, struct dom_element *meta);
 void bind_csp_release(struct bind_window *window);
 int bind_csp_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self, int redirected);
 void bind_window_set_time(struct bind_window *window, double now);

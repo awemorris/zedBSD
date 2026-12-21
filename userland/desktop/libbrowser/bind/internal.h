@@ -120,6 +120,7 @@ enum bind_interface_index {
 	BIND_SVG_A_ELEMENT,
 	BIND_SVG_USE_ELEMENT,
 	BIND_SVG_IMAGE_ELEMENT,
+	BIND_SVG_STYLE_ELEMENT,
 	BIND_HTML_MEDIA_ELEMENT,
 	BIND_HTML_VIDEO_ELEMENT,
 	BIND_HTML_AUDIO_ELEMENT,
@@ -684,6 +685,16 @@ struct bind_event {
 	struct vm_string *key;
 	struct vm_string *code;
 	int repeat;
+	/* MouseEvent.screenX/screenY and movementX/movementY. */
+	double screen_x;
+	double screen_y;
+	int32_t movement_x;
+	int32_t movement_y;
+	/* KeyboardEvent's legacy numbers (charCode, keyCode), location and isComposing. */
+	uint32_t char_code;
+	uint32_t key_code;
+	uint32_t location;
+	int composing;
 	/* PageTransitionEvent.persisted. */
 	int persisted;
 	/* MouseEvent.relatedTarget: the other target of an enter or leave, or null. */
@@ -715,6 +726,7 @@ extern const struct bind_interface bind_svg_text_path_element_interface;
 extern const struct bind_interface bind_svg_a_element_interface;
 extern const struct bind_interface bind_svg_use_element_interface;
 extern const struct bind_interface bind_svg_image_element_interface;
+extern const struct bind_interface bind_svg_style_element_interface;
 
 /* Scoped branded HTML reflected attributes (html-reflection.c). */
 extern const struct bind_interface bind_html_button_element_interface;
@@ -1219,6 +1231,8 @@ int bind_transition_end(struct bind_window *window);
 /* A key of the resolved value of a property (a number bind_computed_property gives) of a laid-out style (computed.c): equal keys, equal values; 0 for a property not reported. */
 int bind_computed_property(const char *name, const char **canonical);
 int bind_computed_key(const struct css_style *style, int property, double *key);
+/* Whether the value of such a property is one a transition can move (computed.c): one that is not gives no transition unless it allows the discrete. */
+int bind_computed_smooth(const struct css_style *style, int property);
 int bind_units(struct vm_realm *realm, const uint16_t *units, size_t length, vm_value *value);
 int bind_to_string(struct vm_realm *realm, vm_value value, struct vm_string **string);
 int bind_to_atom(struct vm_realm *realm, vm_value value, int lower, struct vm_string **atom);
@@ -1374,6 +1388,7 @@ void bind_unit_end(void *unit);
 int bind_event_prepare(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);
 int bind_event_construct(struct vm_realm *realm, int interface, const vm_value *args, unsigned count, vm_value *result, struct bind_event **event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
+void bind_event_set_mouse(struct bind_event *event, const struct bind_mouse *mouse);
 int bind_event_init_related(struct vm_realm *realm, vm_value init, struct bind_event *event);
 int bind_event_is_mouse(int interface);
 

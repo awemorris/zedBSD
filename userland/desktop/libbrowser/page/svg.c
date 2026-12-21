@@ -104,6 +104,9 @@
 /* The most opacity layers drawn at once; a deeper one fades its paints instead. */
 #define SVG_FADE_DEPTH		4
 
+/* The longest paint server id kept (the text of its url() after the #; a space stands for a reference with no id). */
+#define SVG_REF_MAX		64
+
 /* A fill rule. */
 enum svg_rule {
 	SVG_NONZERO,
@@ -171,9 +174,9 @@ struct svg_style {
 	enum svg_baseline align;
 	/* visibility is hidden (or collapse): its own paints are not drawn, though its children's may be. */
 	int invisible;
-	/* The fill and the stroke are a paint server (url()) the markup names, which the page's CSS does not give. */
-	int fill_server;
-	int stroke_server;
+	/* The id of the paint server (a gradient) the fill and the stroke name with a url(); empty for a plain paint. */
+	char fill_ref[SVG_REF_MAX];
+	char stroke_ref[SVG_REF_MAX];
 	/* The element's computed style, for its children's: one the engine keeps, or the style of a <use>'s copy of the element (valid until the element is drawn) (NULL: none). */
 	const struct css_style *css;
 };
@@ -321,6 +324,8 @@ static int svg_matrix_invert(const struct svg_matrix *matrix, struct svg_matrix 
 static int svg_css_style(struct svg_run *run, struct dom_element *node, struct css_style *scratch, const struct css_style **out);
 static const struct css_style *svg_css_of(struct svg_run *run, const struct dom_element *element, const struct css_style *parent, struct css_style **copy, const struct css_style **kept);
 static void svg_css_apply(struct svg_style *style, const struct css_style *computed, int *hidden);
+static void svg_ref_copy(char *out, const char *text);
+static void svg_ref_from_atom(char *out, const struct vm_string *url);
 static uint64_t svg_hash_paint(uint64_t hash, const struct css_style *computed);
 static int svg_draw_foreign(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_draw_foreign_block(struct svg_canvas *canvas, const struct svg_matrix *matrix, const struct svg_style *style, const struct css_style *block, const float box[4], const float clip[4]);
@@ -335,7 +340,7 @@ static int svg_stroke(struct svg_canvas *canvas, const struct svg_shape *shape, 
 static void svg_composite_row(struct svg_canvas *canvas, int row, uint32_t color, float alpha, const struct svg_source *source);
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
 static const struct dom_element *svg_find_id(const struct dom_node *node, const char *id, int depth);
-static uint32_t svg_gradient_color(const struct dom_element *svg, const char *reference, uint32_t fallback, int *found);
+static uint32_t svg_gradient_color(const struct dom_element *svg, const char *identifier, uint32_t fallback, int *found);
 static float svg_parse_attribute_number(const struct dom_element *element, const char *name, float font_size, float fallback);
 static float svg_percent_length(const char *text, const char *name, float fallback);
 static int svg_view_box_read(const struct dom_element *element, float box[4]);
@@ -435,6 +440,7 @@ svg_render(
 	float natural_y;
 	float stretch_x;
 	float stretch_y;
+	float zoom;
 	int have_view;
 	int no_size;
 	int has_width;
@@ -556,6 +562,11 @@ svg_render(
 			stretch_y = height / natural_y;
 	}
 
+	/* An inline svg drawn under a zoom: a user unit is a CSS pixel, which the zoom makes larger (a viewBox already meets the size shown). */
+	zoom = 1.0f;
+	if (!stretch && out_width > 0 && out_height > 0 && paint != NULL && paint->style != NULL && paint->style->zoom_eff > 0.0f)
+		zoom = paint->style->zoom_eff;
+
 	/* A size larger than a bitmap's bound is scaled down, keeping the ratio. */
 	shrink = 1.0f;
 	if (out_width <= 0 && width > (float)SVG_SIDE_MAX)
@@ -576,8 +587,8 @@ svg_render(
 	matrix.d = 1.0f;
 	matrix.e = 0.0f;
 	matrix.f = 0.0f;
-	scale_x = shrink * stretch_x;
-	scale_y = shrink * stretch_y;
+	scale_x = shrink * stretch_x * zoom;
+	scale_y = shrink * stretch_y * zoom;
 	shift_x = 0.0f;
 	shift_y = 0.0f;
 	if (have_view) {
@@ -651,8 +662,8 @@ svg_render(
 	style.baseline = SVG_BASELINE_AUTO;
 	style.align = SVG_BASELINE_AUTO;
 	style.invisible = 0;
-	style.fill_server = 0;
-	style.stroke_server = 0;
+	style.fill_ref[0] = '\0';
+	style.stroke_ref[0] = '\0';
 	style.css = run.scratch != NULL ? run.root_style : NULL;
 
 	/* The page's CSS has settled the root's color, fill and stroke; the rest of its presentation attributes are read here. */
@@ -681,10 +692,10 @@ svg_render(
 		svg_style_read(svg, &style, &hidden_root, 0);
 	}
 
-	/* The children, in document order; the root's opacity (an image's) fades the whole picture at the end. */
+	/* The children, in document order; the root's opacity (an image's) fades the whole picture at the end (a hit test's is not faded). */
 	root_opacity = style.opacity;
 	style.opacity = 1.0f;
-	error = root_opacity > 0.0f ? svg_walk(&canvas, &svg->node, &matrix, &style, 0) : 0;
+	error = root_opacity > 0.0f || hit != NULL ? svg_walk(&canvas, &svg->node, &matrix, &style, 0) : 0;
 	free(run.scratch);
 	run.scratch = NULL;
 	if (hit != NULL) {
@@ -948,34 +959,42 @@ svg_paint_shape(
 	const struct svg_matrix *matrix,
 	const struct svg_style *style)
 {
-	struct wb_buffer buffer;
-	const char *text;
 	const struct dom_element *root;
 	const struct dom_node *top;
 	uint32_t color;
 	float alpha;
 	int found;
 	int error;
+	struct svg_style hit_style;
 
 	/* A hidden element paints nothing, and so is not hit. */
 	if (style->invisible)
 		return 0;
+
+	/* A hit test finds a paint that is not none however faint it is drawn: the opacities do not count. */
+	if (canvas->run->hit_mode) {
+		hit_style = *style;
+		hit_style.fill_opacity = 1.0f;
+		hit_style.stroke_opacity = 1.0f;
+		hit_style.opacity = 1.0f;
+		style = &hit_style;
+	}
 	error = 0;
 	/* A gradient fill takes its first stop's color, looked up from the outermost svg. */
 	color = style->fill_current ? style->color : style->fill;
 	alpha = style->fill_opacity * style->opacity;
-	wb_buffer_init(&buffer);
-	text = svg_attribute(element, "fill", &buffer);
-	if (text != NULL && strncmp(text, "url(", 4) == 0) {
+	root = NULL;
+	if (style->fill_ref[0] != '\0' || style->stroke_ref[0] != '\0') {
 		top = &element->node;
 		while (top->parent != NULL && top->parent->type == DOM_ELEMENT)
 			top = top->parent;
 		root = (const struct dom_element *)top;
-		color = svg_gradient_color(root, text, color, &found);
+	}
+	if (style->fill_ref[0] != '\0') {
+		color = svg_gradient_color(root, style->fill_ref, color, &found);
 		if (!found)
 			alpha = 0.0f;
 	}
-	wb_buffer_release(&buffer);
 
 	/* Filled. */
 	canvas->run->hit_covered = 0;
@@ -986,18 +1005,11 @@ svg_paint_shape(
 	if (error == 0 && !style->stroke_none && style->stroke_width > 0.0f) {
 		color = style->stroke_current ? style->color : style->stroke;
 		alpha = style->stroke_opacity * style->opacity;
-		wb_buffer_init(&buffer);
-		text = svg_attribute(element, "stroke", &buffer);
-		if (text != NULL && strncmp(text, "url(", 4) == 0) {
-			top = &element->node;
-			while (top->parent != NULL && top->parent->type == DOM_ELEMENT)
-				top = top->parent;
-			root = (const struct dom_element *)top;
-			color = svg_gradient_color(root, text, color, &found);
+		if (style->stroke_ref[0] != '\0') {
+			color = svg_gradient_color(root, style->stroke_ref, color, &found);
 			if (!found)
 				alpha = 0.0f;
 		}
-		wb_buffer_release(&buffer);
 		if (alpha > 0.0f)
 			error = svg_stroke(canvas, shape, matrix, style, color, alpha);
 	}
@@ -1646,11 +1658,11 @@ svg_draw_text(
 	return error;
 }
 
-/* Finds the first stop's color of the gradient a url(#id) names; found is 0 when none is. */
+/* Finds the first stop's color of the gradient an id names; found is 0 when none is. */
 static uint32_t
 svg_gradient_color(
 	const struct dom_element *svg,
-	const char *reference,
+	const char *identifier,
 	uint32_t fallback,
 	int *found)
 {
@@ -1658,25 +1670,12 @@ svg_gradient_color(
 	const struct dom_node *child;
 	const struct dom_element *stop;
 	struct wb_buffer buffer;
-	char identifier[128];
 	const char *text;
-	size_t length;
 	uint32_t color;
 	int current;
 	int none;
 
-	/* The id inside url(#...). */
 	*found = 0;
-	text = strchr(reference, '#');
-	if (text == NULL)
-		return fallback;
-	text++;
-	length = 0;
-	while (text[length] != '\0' && text[length] != ')' && text[length] != '\'' && text[length] != '"' && length < sizeof(identifier) - 1U) {
-		identifier[length] = text[length];
-		length++;
-	}
-	identifier[length] = '\0';
 
 	/* The gradient element, and its first stop. */
 	gradient = svg_find_id(&svg->node, identifier, 0);
@@ -2119,6 +2118,72 @@ svg_parse_color(
 	return 0;
 }
 
+/*
+ * Keeps the id a paint server reference names: the text after the first # up to a
+ * parenthesis, a quote or a space.  A reference without an id is kept as a single
+ * space, which names no element, so that what it paints is nothing.
+ */
+static void
+svg_ref_copy(
+	char *out,
+	const char *text)
+{
+	size_t length;
+
+	text = strchr(text, '#');
+	if (text == NULL) {
+		out[0] = ' ';
+		out[1] = '\0';
+		return;
+	}
+	text++;
+	length = 0;
+	while (text[length] != '\0' && text[length] != ')' && text[length] != '\'' && text[length] != '"' &&
+	    text[length] != ' ' && length < SVG_REF_MAX - 1U) {
+		out[length] = text[length];
+		length++;
+	}
+	out[length] = '\0';
+	if (length == 0) {
+		out[0] = ' ';
+		out[1] = '\0';
+	}
+}
+
+/* Keeps the id a computed style's paint server reference (an atom of the url as written) names: the text after its last #; a reference that has none, or is not ASCII, is kept as a space. */
+static void
+svg_ref_from_atom(
+	char *out,
+	const struct vm_string *url)
+{
+	char text[SVG_REF_MAX];
+	size_t hash;
+	size_t length;
+	size_t index;
+	uint16_t unit;
+
+	out[0] = ' ';
+	out[1] = '\0';
+	hash = url->length;
+	for (index = 0; index < url->length; index++) {
+		if (vm_string_at(url, index) == '#')
+			hash = index;
+	}
+	if (hash >= url->length)
+		return;
+	length = 0;
+	for (index = hash + 1U; index < url->length; index++) {
+		unit = vm_string_at(url, index);
+		if (unit >= 0x80U || length >= SVG_REF_MAX - 1U)
+			return;
+		text[length++] = (char)unit;
+	}
+	if (length == 0)
+		return;
+	memcpy(out, text, length);
+	out[length] = '\0';
+}
+
 /* Applies one presentation property to a style. */
 static void
 svg_style_apply(
@@ -2136,9 +2201,9 @@ svg_style_apply(
 		if (strncmp(value, "url(", 4) == 0) {
 			style->fill_none = 0;
 			style->fill_current = 0;
-			style->fill_server = 1;
+			svg_ref_copy(style->fill_ref, value);
 		} else if (svg_parse_color(value, &color, &none, &current)) {
-			style->fill_server = 0;
+			style->fill_ref[0] = '\0';
 			style->fill_none = none;
 			style->fill_current = current;
 			if (!none && !current)
@@ -2162,9 +2227,9 @@ svg_style_apply(
 		if (strncmp(value, "url(", 4) == 0) {
 			style->stroke_none = 0;
 			style->stroke_current = 0;
-			style->stroke_server = 1;
+			svg_ref_copy(style->stroke_ref, value);
 		} else if (svg_parse_color(value, &color, &none, &current)) {
-			style->stroke_server = 0;
+			style->stroke_ref[0] = '\0';
 			style->stroke_none = none;
 			style->stroke_current = current;
 			if (!none && !current)
@@ -3409,10 +3474,10 @@ svg_css_of(
 }
 
 /*
- * Takes an SVG element's color, fill, stroke, font, visibility and display from its computed
+ * Takes an SVG element's color, fill, stroke and their properties, text
+ * anchor and baseline, font, visibility and display from its computed
  * style, where the page's style sheets, its style attribute and its
- * presentation attributes meet; a paint server its markup names is kept, as
- * is a display="none" attribute.
+ * presentation attributes meet; a display="none" attribute is kept.
  */
 static void
 svg_css_apply(
@@ -3420,21 +3485,51 @@ svg_css_apply(
 	const struct css_style *computed,
 	int *hidden)
 {
+	float zoom;
+
+	/* The engine's lengths are under the zoom; user units are not. */
+	zoom = computed->zoom_eff > 0.0f ? computed->zoom_eff : 1.0f;
 	style->color = computed->color;
-	if (!style->fill_server) {
+	if (computed->fill_url != NULL) {
+		svg_ref_from_atom(style->fill_ref, computed->fill_url);
+		style->fill_none = 0;
+		style->fill_current = 0;
+	} else {
+		style->fill_ref[0] = '\0';
 		style->fill_none = computed->fill_kind == CSS_PAINT_NONE;
 		style->fill_current = computed->fill_kind == CSS_PAINT_CURRENT;
 		if (computed->fill_kind == CSS_PAINT_COLOR)
 			style->fill = computed->fill_color;
 	}
-	if (!style->stroke_server) {
+	if (computed->stroke_url != NULL) {
+		svg_ref_from_atom(style->stroke_ref, computed->stroke_url);
+		style->stroke_none = 0;
+		style->stroke_current = 0;
+	} else {
+		style->stroke_ref[0] = '\0';
 		style->stroke_none = computed->stroke_kind == CSS_PAINT_NONE;
 		style->stroke_current = computed->stroke_kind == CSS_PAINT_CURRENT;
 		if (computed->stroke_kind == CSS_PAINT_COLOR)
 			style->stroke = computed->stroke_color;
 	}
+	style->fill_opacity = computed->fill_opacity;
+	style->stroke_opacity = computed->stroke_opacity;
+	style->stroke_miterlimit = computed->stroke_miterlimit;
+	style->stroke_cap = computed->stroke_linecap;
+	style->stroke_join = computed->stroke_linejoin;
+	style->rule = computed->fill_rule != 0 ? SVG_EVENODD : SVG_NONZERO;
+	style->anchor = computed->text_anchor;
+	if (computed->dominant_baseline >= 0 && computed->dominant_baseline <= (int)SVG_BASELINE_BOTTOM)
+		style->baseline = (enum svg_baseline)computed->dominant_baseline;
+	if (computed->stroke_width.unit == CSS_UNIT_PX) {
+		style->stroke_width = computed->stroke_width.value / zoom;
+	} else if (computed->stroke_width.unit == CSS_UNIT_PERCENT) {
+		/* A percentage is of the viewport's normalized diagonal. */
+		style->stroke_width = computed->stroke_width.value *
+		    sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
+	}
 	if (computed->font_size > 0.0f)
-		style->font_size = computed->font_size;
+		style->font_size = computed->font_size / zoom;
 	if (computed->font_weight > 0)
 		style->font_weight = computed->font_weight;
 	style->monospace = computed->generic_family == CSS_FAMILY_MONOSPACE;
@@ -3457,6 +3552,18 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->fill_kind, sizeof(computed->fill_kind));
 	hash = svg_hash_bytes(hash, &computed->stroke_color, sizeof(computed->stroke_color));
 	hash = svg_hash_bytes(hash, &computed->stroke_kind, sizeof(computed->stroke_kind));
+	hash = svg_hash_bytes(hash, &computed->fill_url, sizeof(computed->fill_url));
+	hash = svg_hash_bytes(hash, &computed->stroke_url, sizeof(computed->stroke_url));
+	hash = svg_hash_bytes(hash, &computed->fill_opacity, sizeof(computed->fill_opacity));
+	hash = svg_hash_bytes(hash, &computed->stroke_opacity, sizeof(computed->stroke_opacity));
+	hash = svg_hash_bytes(hash, &computed->stroke_width.value, sizeof(computed->stroke_width.value));
+	hash = svg_hash_bytes(hash, &computed->stroke_width.unit, sizeof(computed->stroke_width.unit));
+	hash = svg_hash_bytes(hash, &computed->stroke_miterlimit, sizeof(computed->stroke_miterlimit));
+	hash = svg_hash_bytes(hash, &computed->stroke_linecap, sizeof(computed->stroke_linecap));
+	hash = svg_hash_bytes(hash, &computed->stroke_linejoin, sizeof(computed->stroke_linejoin));
+	hash = svg_hash_bytes(hash, &computed->fill_rule, sizeof(computed->fill_rule));
+	hash = svg_hash_bytes(hash, &computed->text_anchor, sizeof(computed->text_anchor));
+	hash = svg_hash_bytes(hash, &computed->dominant_baseline, sizeof(computed->dominant_baseline));
 	hash = svg_hash_bytes(hash, &computed->opacity, sizeof(computed->opacity));
 	hash = svg_hash_bytes(hash, &computed->font_size, sizeof(computed->font_size));
 	hash = svg_hash_bytes(hash, &computed->font_weight, sizeof(computed->font_weight));
@@ -4675,12 +4782,12 @@ svg_draw_faded(
 	int error;
 
 	opacity = style->opacity * inherited;
-	if (opacity <= 0.0f)
-		return 0;
 	if (canvas->run->hit_mode) {
 		style->opacity = opacity;
 		return svg_draw_target(canvas, element, use, matrix, style, depth);
 	}
+	if (opacity <= 0.0f)
+		return 0;
 	if (clip != NULL) {
 		style->opacity = 1.0f;
 		return svg_draw_clipped(canvas, element, matrix, style, clip, opacity, depth);

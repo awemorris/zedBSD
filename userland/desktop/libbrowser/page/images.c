@@ -68,6 +68,8 @@ struct page_image_variant {
 struct page_image {
 	char *location;
 	int mode;
+	/* The hash of the location and mode the index finds the image by. */
+	uint32_t location_hash;
 	struct img_bitmap bitmap;
 	int failed;
 	/*
@@ -118,6 +120,8 @@ static int images_walk(struct page *page, const struct dom_node *node, const str
 static int images_source(struct page *page, const struct dom_element *element, const struct vm_string *src, struct wb_buffer *location, int *found);
 static int images_mode(const struct dom_element *element);
 static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester);
+static uint32_t images_index_hash(const char *location, int mode);
+static void images_index_add(struct page *page, struct page_image *image);
 static const struct bind_origin *images_element_origin(const struct page *page, const struct dom_element *element);
 static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
 static int images_load(struct page *page, const struct dom_element *element, const struct vm_string *src);
@@ -146,6 +150,8 @@ page_images_init(
 {
 	/* No image yet, no element waiting for one and none for the page's thread to fetch. */
 	wb_vector_init(&page->images, sizeof(struct page_image *));
+	page->images_index = NULL;
+	page->images_index_capacity = 0;
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 }
@@ -398,8 +404,11 @@ page_images_release(
 		images_free(image);
 	}
 
-	/* The table itself. */
+	/* The table itself, and its index. */
 	wb_vector_release(&page->images);
+	free(page->images_index);
+	page->images_index = NULL;
+	page->images_index_capacity = 0;
 }
 
 /* Loads the images of a node's element descendants (and its own, when it is an <img> or <object>). */
@@ -625,7 +634,24 @@ images_find(
 {
 	struct page_image *image;
 	size_t index;
+	size_t mask;
+	uint32_t hash;
 	int differs;
+
+	/* By the index, when there is one: the first of the location's entries in the table is the first its slots meet. */
+	if (page->images_index != NULL) {
+		hash = images_index_hash(location, mode);
+		mask = page->images_index_capacity - 1U;
+		for (index = hash & mask; page->images_index[index] != NULL; index = (index + 1U) & mask) {
+			image = page->images_index[index];
+			if (image->location_hash != hash || image->mode != mode || strcmp(image->location, location) != 0)
+				continue;
+			if (mode != IMAGES_MODE_NONE && (requester == NULL || strcmp(image->requester.text, requester->text) != 0))
+				continue;
+			return image;
+		}
+		return NULL;
+	}
 
 	/* Each image of the table. */
 	for (index = 0; index < page->images.count; index++) {
@@ -640,6 +666,66 @@ images_find(
 
 	/* The location is not in the table. */
 	return NULL;
+}
+
+/* Hashes a location (a long one by its length and its ends) and a CORS mode for the index. */
+static uint32_t
+images_index_hash(
+	const char *location,
+	int mode)
+{
+	size_t length;
+	uint32_t hash;
+
+	length = strlen(location);
+	if (length <= 256U)
+		hash = wb_hash_bytes(location, length);
+	else
+		hash = wb_hash_bytes(location, 128U) ^ (wb_hash_bytes(location + length - 128U, 128U) * 31U) ^ (uint32_t)length;
+	return hash ^ ((uint32_t)mode * 0x9e3779b9U);
+}
+
+/*
+ * Puts an image just pushed into the table into the index, which is made
+ * again twice as large (from every image of the table) when it would be
+ * more than half full.  Without memory there is no index, and the table is
+ * searched in turn until the next image tries again.
+ */
+static void
+images_index_add(
+	struct page *page,
+	struct page_image *image)
+{
+	struct page_image *entry;
+	size_t capacity;
+	size_t index;
+	size_t count;
+	size_t at;
+
+	image->location_hash = images_index_hash(image->location, image->mode);
+	count = 1;
+	capacity = page->images_index_capacity;
+	if (page->images_index == NULL || page->images.count * 2U > capacity) {
+		/* Made again, large enough: every image of the table goes in, this one too. */
+		if (capacity < 64U)
+			capacity = 64U;
+		while (capacity < page->images.count * 2U)
+			capacity *= 2U;
+		free(page->images_index);
+		page->images_index = calloc(capacity, sizeof(*page->images_index));
+		page->images_index_capacity = page->images_index != NULL ? capacity : 0;
+		if (page->images_index == NULL)
+			return;
+		count = page->images.count;
+	}
+
+	/* Each in the first free slot from its hash's, in the order of the table. */
+	for (index = page->images.count - count; index < page->images.count; index++) {
+		entry = *(struct page_image **)wb_vector_at(&page->images, index);
+		for (at = entry->location_hash & (capacity - 1U); page->images_index[at] != NULL; at = (at + 1U) & (capacity - 1U))
+			continue;
+		page->images_index[at] = entry;
+	}
 }
 
 /*
@@ -819,6 +905,7 @@ images_fetch(
 		images_free(image);
 		return error;
 	}
+	images_index_add(page, image);
 
 	/* Succeeded: the image is in the table. */
 	*loaded = image;
@@ -1053,7 +1140,8 @@ images_svg_paint(
 	paint->stroke_kind = CSS_PAINT_NONE;
 	paint->text = text;
 	if (style != NULL) {
-		paint->font_size = style->font_size;
+		/* The size in CSS pixels: the svg's user units, which its drawing scales by the zoom. */
+		paint->font_size = style->font_size / (style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f);
 		paint->font_weight = style->font_weight;
 		paint->monospace = style->generic_family == CSS_FAMILY_MONOSPACE;
 		paint->color = style->color;
@@ -1162,9 +1250,9 @@ images_svg(
 
 	/* Drawn before: the key has the paint; what the page's style gives the elements inside (0 when nothing) is compared as the markup is. */
 	digest = page_svg_style_digest(element, &paint);
-	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d", (const void *)element, (unsigned)paint.color,
+	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%g", (const void *)element, (unsigned)paint.color,
 	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (double)paint.font_size, paint.font_weight,
-	    paint.monospace);
+	    paint.monospace, style != NULL ? (double)style->zoom_eff : 1.0);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
 	document = element->node.document;
 	if (image != NULL && image->markup_document == document && image->markup_generation == document->svg_markup_generation)
@@ -1239,6 +1327,7 @@ images_svg(
 		images_free(image);
 		return NULL;
 	}
+	images_index_add(page, image);
 	if (image->failed)
 		return NULL;
 	return &image->bitmap;

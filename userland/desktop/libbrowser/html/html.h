@@ -173,6 +173,13 @@ typedef int (*html_script_hook)(void *context, struct dom_element *script);
  */
 typedef int (*html_image_hook)(void *context, struct dom_element *image);
 
+/*
+ * What the parser calls when it inserts a meta element into the document's
+ * tree, its attributes set: the page reads the pragma it gives (a policy of
+ * the document's).  Runs no script.  Returns zero or ENOMEM.
+ */
+typedef int (*html_meta_hook)(void *context, struct dom_element *meta);
+
 /* The input stream (input.c). */
 void html_input_init(struct html_input *input);
 int html_input_append(struct html_input *input, const uint16_t *units, size_t length);
@@ -193,6 +200,7 @@ int html_parser_create_fragment(struct html_parser **parser, struct dom_element 
 struct dom_element *html_parser_fragment_root(const struct html_parser *parser);
 void html_parser_set_script_hook(struct html_parser *parser, html_script_hook hook, void *context);
 void html_parser_set_image_hook(struct html_parser *parser, html_image_hook hook, void *context);
+void html_parser_set_meta_hook(struct html_parser *parser, html_meta_hook hook, void *context);
 void html_parser_set_shadow_roots(struct html_parser *parser, int allow);
 /* Owned parsers are traced by their Window, rather than permanently rooting it. */
 void html_parser_transfer_ownership(struct html_parser *parser);

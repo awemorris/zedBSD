@@ -49,6 +49,7 @@
   var SYMBOL_TO_STRING_TAG = Symbol.toStringTag;
   // What the check of a URL another window is navigated to makes (a page may replace the methods of strings and of regular expressions).
   var REGEXP_TEST = UNCURRY(RegExp.prototype.test), STRING_SLICE = UNCURRY(String.prototype.slice), STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);
+  var STRING_TO_LOWER_CASE = UNCURRY(String.prototype.toLowerCase);
   // What the loader of import() uses (a page may replace these globals while a script of it is running).
   var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, OBJECT_KEYS = Object.keys;
   // The two functions animation.js gives view-transitions.js: how long the animations a script gave to the pseudo-elements still run, and whether

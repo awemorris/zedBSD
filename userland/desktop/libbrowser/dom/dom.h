@@ -33,7 +33,7 @@
 /* Made by a document's parser (not a fragment's) and, for a script, not given up by it: a style sheet it links blocks the parser's scripts, and insertion does not prepare such a script. */
 #define DOM_NODE_PARSER_CREATED 0x0008U
 
-/* A script moved the node into a template's contents, whose inert document it stays of until it moves out again: a script element runs no more there. */
+/* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
 
 /*
@@ -388,14 +388,16 @@ struct dom_past_names {
 };
 
 /*
- * What the layouts last reported of one property of an element that has a transition: a key of its value, the pass that reported it, and
- * the pass whose walk made the record (0 when made otherwise; a record the walk made has no transition running from before it).
+ * What the layouts last reported of one property of an element that has a transition: a key of its value, the pass that reported it,
+ * whether that value is one a transition can move (not auto, not a keyword), and the pass before which no transition runs from
+ * (0 when none: the pass whose walk made the record, or the pass that changed the value to or from one that cannot be moved).
  */
 struct dom_transition_record {
 	int32_t property;
 	uint32_t pass;
 	double key;
 	uint32_t born;
+	uint32_t smooth;
 };
 
 /*
@@ -871,6 +873,7 @@ struct dom_shadow_root *dom_shadow_attach(struct dom_element *host, int closed, 
 struct dom_shadow_root *dom_shadow_of(const struct dom_node *node);
 struct dom_element *dom_shadow_host(const struct dom_node *node);
 struct dom_node *dom_tree_root(const struct dom_node *node);
+int dom_template_inert(const struct dom_node *node);
 int dom_can_attach_shadow(const struct dom_element *element);
 struct dom_element *dom_slot_first(const struct dom_node *shadow, const struct vm_string *name, const struct dom_node *skip);
 struct dom_element *dom_slot_of(const struct dom_node *node);

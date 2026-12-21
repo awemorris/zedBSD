@@ -373,10 +373,11 @@ style_context_gather(
 	root = &window->document->node;
 	walk = bind_following(root, root);
 	while (error == 0 && walk != NULL) {
-		/* Only HTML style and link elements contribute author sheets. */
+		/* HTML style and link elements and SVG style elements contribute author sheets. */
 		if (walk->type == DOM_ELEMENT) {
 			element = (struct dom_element *)walk;
-			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE)
+			if ((element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) ||
+			    (element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "style")))
 				error = style_context_add(context, element);
 			else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK &&
 			    window->host.link_sheet != NULL && text.length != 0)

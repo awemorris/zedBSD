@@ -871,6 +871,14 @@ bind_environment_attribute_mutation(
 	if (status != 0)
 		return status;
 
+	/* A meta element whose pragma changed gives it again. */
+	if (window != NULL && ns == DOM_NS_NONE && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_META) &&
+	    (vm_string_equal_ascii(name, "http-equiv") || vm_string_equal_ascii(name, "content"))) {
+		status = bind_csp_meta(window, element);
+		if (status != 0)
+			return status;
+	}
+
 	/* A script element that gains a src is prepared, through the insertion hook. */
 	if (window != NULL && ns == DOM_NS_NONE && old_value == NULL &&
 	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SCRIPT &&
