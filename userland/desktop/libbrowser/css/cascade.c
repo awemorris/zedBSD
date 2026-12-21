@@ -525,6 +525,7 @@ static float cascade_font_size(struct css_engine *engine, const struct css_value
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
 static void cascade_families(struct css_style *style, const struct css_value *value);
 static int cascade_monospace_only(const struct css_style *style);
+static int cascade_generic_is(const struct vm_string *family, const char *generic);
 static void cascade_monospace_size(struct css_style *style, const struct css_style *parent, const struct css_declaration *font_size);
 static int cascade_name_same(const struct css_token *token, const struct vm_string *name);
 
@@ -10944,9 +10945,9 @@ cascade_families(
 	style->family_count = value->family_count;
 	for (index = 0; index < value->family_count; index++) {
 		style->families[index] = value->families[index];
-		monospace = vm_string_equal_ascii(value->families[index], "monospace");
-		sans_serif = vm_string_equal_ascii(value->families[index], "sans-serif");
-		serif = vm_string_equal_ascii(value->families[index], "serif");
+		monospace = cascade_generic_is(value->families[index], "monospace");
+		sans_serif = cascade_generic_is(value->families[index], "sans-serif");
+		serif = cascade_generic_is(value->families[index], "serif");
 		if (monospace) {
 			style->generic_family = CSS_FAMILY_MONOSPACE;
 		} else if (sans_serif) {
@@ -10989,11 +10990,39 @@ cascade_monospace_only(
 		return 0;
 
 	/* That name must be the generic monospace. */
-	monospace = vm_string_equal_ascii(style->families[0], "monospace");
+	monospace = cascade_generic_is(style->families[0], "monospace");
 	if (!monospace)
 		return 0;
 
 	/* The family is monospace alone. */
+	return 1;
+}
+
+/* Tells whether a family name is a generic family's keyword (lowercase ASCII), which matches in any ASCII case. */
+static int
+cascade_generic_is(
+	const struct vm_string *family,
+	const char *generic)
+{
+	uint16_t unit;
+	size_t length;
+	size_t index;
+
+	/* The lengths must agree. */
+	length = strlen(generic);
+	if (family->length != length)
+		return 0;
+
+	/* Each unit, an ASCII capital read as its small letter. */
+	for (index = 0; index < length; index++) {
+		unit = vm_string_at(family, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + 0x20U);
+		if (unit != (unsigned char)generic[index])
+			return 0;
+	}
+
+	/* Every unit agrees. */
 	return 1;
 }
 

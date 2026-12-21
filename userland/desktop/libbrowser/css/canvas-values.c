@@ -455,6 +455,7 @@ canvas_font_family_add(
 	size_t index;
 	size_t kept;
 	uint32_t code;
+	int keyword;
 	int plain;
 
 	/* A generic family decides the family the text is set in. */
@@ -478,8 +479,9 @@ canvas_font_family_add(
 	if (*used != 0U)
 		canvas_text_append(text, used, ", ", 2U);
 	plain = canvas_name_plain(units, length);
-	if (quoted && (canvas_name_is(units, length, "serif") || canvas_name_is(units, length, "sans-serif") || canvas_name_is(units, length, "monospace") ||
-	    canvas_name_is(units, length, "cursive") || canvas_name_is(units, length, "fantasy") || canvas_name_is(units, length, "system-ui")))
+	keyword = canvas_name_is(units, length, "serif") || canvas_name_is(units, length, "sans-serif") || canvas_name_is(units, length, "monospace") ||
+	    canvas_name_is(units, length, "cursive") || canvas_name_is(units, length, "fantasy") || canvas_name_is(units, length, "system-ui");
+	if (quoted && keyword)
 		plain = 0;
 	if (!plain)
 		canvas_text_append(text, used, "\"", 1U);
@@ -489,6 +491,9 @@ canvas_font_family_add(
 			code = 0x10000U + ((code - 0xd800U) << 10) + (units[index + 1U] - 0xdc00U);
 			index++;
 		}
+		/* A generic family's keyword reads in small letters. */
+		if (keyword && !quoted && code >= 'A' && code <= 'Z')
+			code += 0x20U;
 		if (code == '"' || code == '\\') {
 			one[0] = '\\';
 			one[1] = (char)code;
@@ -562,7 +567,7 @@ canvas_name_plain(
 	return 1;
 }
 
-/* Tells whether a family name spells an ASCII word exactly. */
+/* Tells whether a family name spells a lowercase ASCII word, in any ASCII case. */
 static int
 canvas_name_is(
 	const uint16_t *units,
@@ -570,9 +575,13 @@ canvas_name_is(
 	const char *word)
 {
 	size_t index;
+	uint16_t unit;
 
 	for (index = 0; index < length; index++) {
-		if (word[index] == '\0' || units[index] != (uint16_t)(unsigned char)word[index])
+		unit = units[index];
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + 0x20U);
+		if (word[index] == '\0' || unit != (uint16_t)(unsigned char)word[index])
 			return 0;
 	}
 	return word[length] == '\0';
