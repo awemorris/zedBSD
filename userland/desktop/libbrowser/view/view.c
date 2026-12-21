@@ -85,6 +85,9 @@
  */
 #define VIEW_DISPATCH_NS	50000000U
 
+/* How long the end of a round spends finalizing the dead cells the last collection left (vm_heap_idle_sweep), in microseconds. */
+#define VIEW_IDLE_SWEEP_US	1000U
+
 /* The same when an input or a frame owed waits for the script thread, in nanoseconds. */
 #define VIEW_DISPATCH_BUSY_NS	16000000U
 
@@ -1447,6 +1450,10 @@ browser_view_process(
 	/* The round of work, then the navigation's marks the page reached in it. */
 	view_process_round(view);
 	view_stats_poll(view);
+
+	/* The round is over: the dead cells the last collection left unfinalized, for a moment. */
+	if (view->page != NULL)
+		(void)vm_heap_idle_sweep(view->page->heap, VIEW_IDLE_SWEEP_US);
 }
 
 /* Does the round of a view that runs on this thread (browser_view_process). */
