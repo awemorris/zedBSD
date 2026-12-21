@@ -35,10 +35,10 @@
  * with one rounded rectangle (its corners anti-aliased by area, the same
  * formula in both renderers) and borders each pixel row of its corners with
  * a rectangle as wide as the curve at the row's middle (the straight part
- * between them is one rectangle); a
- * shadow is its box's shape spread and offset, blurred by stacking
- * translucent copies grown and shrunk by up to its blur radius; an outline
- * is four rectangles around the border box; and a box's opacity scales the
+ * between them is one rectangle); a shadow is its box's shape spread and
+ * offset, blurred by stacking translucent copies grown and shrunk by up to
+ * its blur radius; an outline is four rectangles around the border box; and
+ * a box's opacity scales the
  * alpha of the rectangles, text and images painted for it and its content
  * (an inline box's own background and borders, and an inline block, float or
  * inline replaced box inside it, with the opacity of the inline boxes around
@@ -49,7 +49,6 @@
  */
 
 #include "paint/paint.h"
-#include "vector/vec-rrect.h"
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
 
@@ -944,10 +943,71 @@ paint_clip_round_span(
 }
 
 /*
+ * Measures how much of a pixel one corner of a clip's rounded rectangle
+ * leaves (1 outside the corner's box): the formula of the fragment shader's
+ * corner function, which the rectangle clip's own edges do not repeat.
+ */
+static float
+paint_clip_corner_cover(
+	const struct paint_clip_round *round,
+	int corner,
+	float cx,
+	float cy)
+{
+	float rx;
+	float ry;
+	float ex;
+	float ey;
+	float u;
+	float v;
+	float g;
+	float q;
+	float d;
+	float smaller;
+	float share;
+	int far_x;
+	int far_y;
+
+	/* A square corner leaves everything. */
+	rx = round->radius[corner][0];
+	ry = round->radius[corner][1];
+	if (!(rx > 0.0f) || !(ry > 0.0f))
+		return 1.0f;
+
+	/* The ellipse's centre, by the side the corner is on, and the corner's box between it and the corner. */
+	far_x = corner == CSS_TOP_RIGHT || corner == CSS_BOTTOM_RIGHT;
+	far_y = corner == CSS_BOTTOM_RIGHT || corner == CSS_BOTTOM_LEFT;
+	ex = far_x ? round->right - rx : round->left + rx;
+	ey = far_y ? round->bottom - ry : round->top + ry;
+	if (far_x ? (cx < ex || cx >= round->right) : (cx < round->left || cx >= ex))
+		return 1.0f;
+	if (far_y ? (cy < ey || cy >= round->bottom) : (cy < round->top || cy >= ey))
+		return 1.0f;
+
+	/* The distance of the centre to the ellipse to first order, as a ramp of half a pixel each side of the curve. */
+	u = (cx - ex) / rx;
+	v = (cy - ey) / ry;
+	g = u * u + v * v - 1.0f;
+	q = u * u / (rx * rx) + v * v / (ry * ry);
+	if (q > 0.0f) {
+		d = g / (2.0f * sqrtf(q));
+	} else {
+		smaller = rx < ry ? rx : ry;
+		d = -0.5f * smaller;
+	}
+	share = 0.5f - d;
+	if (!(share > 0.0f))
+		return 0.0f;
+	return share > 1.0f ? 1.0f : share;
+}
+
+/*
  * Measures how much of a pixel the rounded corners of the clips around it
- * leave (1 with none): the least of the clips' coverages of the pixel, each
- * by the closed formula of a rounded rectangle (the distance of the pixel's
- * centre to the curve to first order, as the fragment shader computes it).
+ * leave (1 with none): the least of the clips' corners' coverages of the
+ * pixel, each by the closed formula of a rounded corner (the distance of the
+ * pixel's centre to the curve to first order, as the fragment shader
+ * computes it).  The straight edges are the clip rectangle's, which cuts
+ * the pixel by its own overlap.
  */
 float
 paint_clip_cover(
@@ -955,7 +1015,6 @@ paint_clip_cover(
 	int x,
 	int y)
 {
-	struct vec_rrect shape;
 	float cover;
 	float one;
 	int index;
@@ -963,17 +1022,11 @@ paint_clip_cover(
 
 	cover = 1.0f;
 	for (index = 0; index < clip->round_count; index++) {
-		shape.rect.left = clip->round[index].left;
-		shape.rect.top = clip->round[index].top;
-		shape.rect.right = clip->round[index].right;
-		shape.rect.bottom = clip->round[index].bottom;
 		for (corner = 0; corner < 4; corner++) {
-			shape.radii[corner][0] = clip->round[index].radius[corner][0];
-			shape.radii[corner][1] = clip->round[index].radius[corner][1];
+			one = paint_clip_corner_cover(&clip->round[index], corner, (float)x + 0.5f, (float)y + 0.5f);
+			if (one < cover)
+				cover = one;
 		}
-		one = vec_rrect_coverage(&shape, (float)x, (float)y);
-		if (one < cover)
-			cover = one;
 	}
 	return cover;
 }
@@ -4818,6 +4871,8 @@ list_round_fill(
 {
 	struct paint_item item;
 	int corner;
+
+	/* Nothing to fill: an empty shape, a color without alpha, or an error already met. */
 	if (walk->error != 0 || shape->width <= 0 || shape->height <= 0 || (color >> 24) == 0)
 		return;
 	memset(&item, 0, sizeof(item));

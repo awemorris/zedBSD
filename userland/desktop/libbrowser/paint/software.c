@@ -2011,9 +2011,15 @@ software_rect(
 	struct vec_rrect shape;
 	float band_top;
 	float band_bottom;
+	float corner_left;
+	float corner_right;
 	int corner;
+	int corner_row;
 	uint32_t *row;
 	int opaque;
+	int fast;
+	int fast_x;
+	int fast_end;
 	int inner_x;
 	int inner_end;
 	int first_x;
@@ -2065,15 +2071,19 @@ software_rect(
 	 * An opaque color without the clips' corners gives a pixel wholly
 	 * inside the rectangle the color itself (the blend of a whole coverage
 	 * of alpha 255 is exactly the color), so those pixels are stored
-	 * outright: the columns [inner_x, inner_end) of a row wholly inside.
+	 * outright: the columns [fast_x, fast_end) of a row wholly inside.
 	 */
 	opaque = (item->color >> 24) == 255U && clip->round_count == 0;
 	band_top = shape.rect.top;
 	band_bottom = shape.rect.bottom;
+	corner_left = shape.rect.left;
+	corner_right = shape.rect.right;
 	if (item->rounded) {
-		/* A rounded rectangle's corners reach as far down as its larger radii. */
+		/* A rounded rectangle's corners reach as far down and in as its larger radii. */
 		band_top += shape.radii[0][1] > shape.radii[1][1] ? shape.radii[0][1] : shape.radii[1][1];
 		band_bottom -= shape.radii[2][1] > shape.radii[3][1] ? shape.radii[2][1] : shape.radii[3][1];
+		corner_left += shape.radii[0][0] > shape.radii[3][0] ? shape.radii[0][0] : shape.radii[3][0];
+		corner_right -= shape.radii[1][0] > shape.radii[2][0] ? shape.radii[1][0] : shape.radii[2][0];
 	}
 	inner_x = (int)ceilf(left);
 	inner_end = (int)floorf(right);
@@ -2085,23 +2095,32 @@ software_rect(
 	/*
 	 * Each pixel takes the color by the share of its square the rectangle
 	 * covers (less what its own rounded corners and the clips' corners
-	 * leave).
+	 * leave).  Only a pixel in a row of the corners' bands and in the
+	 * columns they reach has a centre in a corner's box, so only those
+	 * pixels ask for the rounded rectangle's own coverage.
 	 */
 	for (y = first_y; y < last_y; y++) {
 		coverage_y = software_overlap(top, bottom, y);
-		if (opaque && coverage_y >= 1.0f && inner_x < inner_end && (float)y >= band_top && (float)(y + 1) <= band_bottom) {
-			for (x = first_x; x < inner_x; x++)
-				software_blend(bitmap, x, y, item->color, software_overlap(left, right, x), 1);
-			row = &bitmap->pixels[(size_t)y * (size_t)bitmap->width];
-			for (x = inner_x; x < inner_end; x++)
-				row[x] = item->color;
-			for (x = inner_end; x < last_x; x++)
-				software_blend(bitmap, x, y, item->color, software_overlap(left, right, x), 1);
-			continue;
+		corner_row = item->rounded && !((float)y >= band_top && (float)(y + 1) <= band_bottom);
+		fast_x = inner_x;
+		fast_end = inner_end;
+		if (corner_row) {
+			if (fast_x < (int)ceilf(corner_left))
+				fast_x = (int)ceilf(corner_left);
+			if (fast_end > (int)floorf(corner_right))
+				fast_end = (int)floorf(corner_right);
 		}
+		fast = opaque && coverage_y >= 1.0f && fast_x < fast_end;
 		for (x = first_x; x < last_x; x++) {
+			if (fast && x == fast_x) {
+				row = &bitmap->pixels[(size_t)y * (size_t)bitmap->width];
+				for (; x < fast_end; x++)
+					row[x] = item->color;
+				x--;
+				continue;
+			}
 			coverage_x = software_overlap(left, right, x) * coverage_y;
-			if (item->rounded) {
+			if (corner_row && ((float)x < corner_left || (float)(x + 1) > corner_right)) {
 				float own = vec_rrect_coverage(&shape, (float)x, (float)y);
 				if (own < coverage_x)
 					coverage_x = own;

@@ -65,29 +65,26 @@ float corner(vec2 c, vec2 e, vec2 r, vec2 low, vec2 high)
 	return share;
 }
 
-// The share of a pixel a rounded rectangle covers: the box (left, top, right,
-// bottom) and its corners' horizontal and vertical radii (top left, top right,
-// bottom right, bottom left); the rectangle's overlap with the pixel, cut by each
-// corner.
-float rrect(vec2 pixel, vec4 box, vec4 rx, vec4 ry)
+// The share of a pixel the four corners of a rounded rectangle leave: the box
+// (left, top, right, bottom) and its corners' horizontal and vertical radii (top
+// left, top right, bottom right, bottom left), each corner's share the least.
+float corners(vec2 pixel, vec4 box, vec4 rx, vec4 ry)
 {
-	vec2 overlap = clamp(min(box.zw, pixel + 1.0) - max(box.xy, pixel), 0.0, 1.0);
-	float share = overlap.x * overlap.y;
 	vec2 c = pixel + 0.5;
-	share = min(share, corner(c, vec2(box.x + rx.x, box.y + ry.x), vec2(rx.x, ry.x), box.xy, vec2(box.x + rx.x, box.y + ry.x)));
+	float share = corner(c, vec2(box.x + rx.x, box.y + ry.x), vec2(rx.x, ry.x), box.xy, vec2(box.x + rx.x, box.y + ry.x));
 	share = min(share, corner(c, vec2(box.z - rx.y, box.y + ry.y), vec2(rx.y, ry.y), vec2(box.z - rx.y, box.y), vec2(box.z, box.y + ry.y)));
 	share = min(share, corner(c, vec2(box.z - rx.z, box.w - ry.z), vec2(rx.z, ry.z), vec2(box.z - rx.z, box.w - ry.z), box.zw));
 	share = min(share, corner(c, vec2(box.x + rx.w, box.w - ry.w), vec2(rx.w, ry.w), vec2(box.x, box.w - ry.w), vec2(box.x + rx.w, box.w)));
 	return share;
 }
 
-// The share of a pixel the rounded clip leaves (1 without one), as the CPU
-// renderer cuts it.
+// The share of a pixel the rounded clip's corners leave (1 without one), as the
+// CPU renderer cuts it; the clip's straight edges are the rectangle clip's.
 float rounded(vec2 pixel)
 {
 	float share = 1.0;
 	if (item_clip.z > item_clip.x)
-		share = rrect(pixel, item_clip, item_radius_x, item_radius_y);
+		share = corners(pixel, item_clip, item_radius_x, item_radius_y);
 	return share;
 }
 
