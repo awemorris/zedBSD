@@ -1624,6 +1624,8 @@ element_trace(
 	/* The exact inline source remains live with its Element, independently of the rounded attribute. */
 	if (element->inline_style_source != NULL)
 		vm_heap_mark(heap, &element->inline_style_source->cell);
+	if (element->inline_style_cache != NULL)
+		vm_heap_mark(heap, &element->inline_style_cache->cell);
 
 	/* A reachable native style element retains its current binding-owned source model. */
 	if (element->style_sheet != NULL)

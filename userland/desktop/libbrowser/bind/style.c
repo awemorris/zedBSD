@@ -88,8 +88,10 @@ const struct bind_interface bind_css_style_declaration_interface = {
 };
 
 static int style_element(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
-static int style_read(struct vm_realm *realm, struct dom_element *element, struct style_list *list);
-static int style_parse(struct vm_realm *realm, const uint16_t *units, size_t length, struct style_list *list);
+static int style_read(struct vm_realm *realm, struct dom_element *element, struct style_list *list, int change, int *exact, vm_value *key);
+static int style_parse(struct vm_realm *realm, const uint16_t *units, size_t length, struct style_list *list, int *clean);
+static int style_cache_store(struct vm_realm *realm, struct dom_element *element, const struct style_list *list, vm_value key, int exact);
+static int style_round_trips(const struct vm_string *text, int name);
 static int style_parse_one(struct vm_realm *realm, const uint16_t *units, size_t start, size_t end, struct style_list *list);
 static void style_trim(const uint16_t *units, size_t *start, size_t *end);
 static int style_strip_important(const uint16_t *units, size_t start, size_t *end);
@@ -121,7 +123,7 @@ static int style_canonical_comments(struct vm_realm *realm, struct vm_string *va
 static int style_canonical_anchor(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_box_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
 static int style_grid_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
-static int style_grid_expand(struct vm_realm *realm, struct style_list *list, const struct vm_string *name);
+static int style_grid_expand(struct vm_realm *realm, struct style_list *list, const struct vm_string *name, int *expanded);
 static int style_grid_remove_covered(struct vm_realm *realm, struct style_list *list, const struct vm_string *name, int *removed);
 static int style_decoration_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
 static int style_decoration_expand(struct vm_realm *realm, struct style_list *list);
@@ -499,53 +501,244 @@ style_element(
 	return 0;
 }
 
-/* Reads the declarations of an element's style attribute (none without the attribute). */
+/*
+ * Reads the declarations of an element's style attribute (none without the
+ * attribute).  The element keeps the declarations a reader read from a
+ * source, and later reads from the same source share them; a read that
+ * means to change them (change) takes them over, so the element keeps
+ * nothing until the change is written back.  exact (when given) tells
+ * whether writing the declarations as text and reading it back gives the
+ * same declarations, and key (when given) is the source they were read
+ * from.
+ */
 static int
 style_read(
 	struct vm_realm *realm,
 	struct dom_element *element,
-	struct style_list *list)
+	struct style_list *list,
+	int change,
+	int *exact,
+	vm_value *key)
 {
 	struct dom_attribute *attribute;
 	struct vm_string *style_atom;
 	struct vm_string *source;
+	struct vm_object *cache;
 	struct wb_units units;
+	vm_value from;
+	unsigned index;
+	int clean;
 	int status;
+
+	/* CSSOM's exact source is authoritative until an external attribute change reparses it. */
+	source = element->inline_style_source;
+	if (source == NULL) {
+		style_atom = vm_atom_from_ascii(realm->heap, "style");
+		if (style_atom == NULL)
+			return ENOMEM;
+
+		/* A declaration block without a current style attribute is empty. */
+		attribute = dom_element_find_attribute(element, DOM_NS_NONE, style_atom);
+		if (attribute != NULL)
+			source = attribute->value;
+	}
+	from = VM_VALUE_NULL;
+	if (source != NULL)
+		from = vm_value_cell(source);
+	if (key != NULL)
+		*key = from;
+
+	/* The declarations read before from the same source. */
+	cache = element->inline_style_cache;
+	if (cache != NULL && cache->elements[0] == from) {
+		list->rooted = 0;
+		for (index = 0; index < 3U; index++) {
+			list->roots[index] = vm_value_as_cell(cache->elements[index + 1U]);
+			status = vm_heap_add_root(realm->heap, &list->roots[index]);
+			if (status != 0) {
+				style_list_release(realm, list);
+				return status;
+			}
+			list->rooted++;
+		}
+		list->names = (struct vm_object *)list->roots[0];
+		list->values = (struct vm_object *)list->roots[1];
+		list->priorities = (struct vm_object *)list->roots[2];
+		if (exact != NULL)
+			*exact = vm_to_boolean(cache->elements[4]);
+
+		/* The one who changes them writes them back (or leaves the element with nothing kept). */
+		if (change)
+			cache->elements[0] = VM_VALUE_UNDEFINED;
+		return 0;
+	}
 
 	/* Empty lists. */
 	status = style_list_create(realm, list);
 	if (status != 0)
 		return status;
 
-	/* CSSOM's exact source is authoritative until an external attribute change reparses it. */
-	source = element->inline_style_source;
-	if (source == NULL) {
-		style_atom = vm_atom_from_ascii(realm->heap, "style");
-		if (style_atom == NULL) {
-			style_list_release(realm, list);
-			return ENOMEM;
-		}
-
-		/* A declaration block without a current style attribute is empty. */
-		attribute = dom_element_find_attribute(element, DOM_NS_NONE, style_atom);
-		if (attribute == NULL)
-			return 0;
-		source = attribute->value;
-	}
-
 	/* Its characters, cut into declarations. */
-	wb_units_init(&units);
-	status = vm_string_append_units(source, &units);
-	if (status == 0)
-		status = style_parse(realm, units.data, units.length, list);
-	wb_units_release(&units);
-	if (status != 0) {
-		style_list_release(realm, list);
-		return status;
+	clean = 1;
+	if (source != NULL) {
+		wb_units_init(&units);
+		status = vm_string_append_units(source, &units);
+		if (status == 0)
+			status = style_parse(realm, units.data, units.length, list, &clean);
+		wb_units_release(&units);
+		if (status != 0) {
+			style_list_release(realm, list);
+			return status;
+		}
+	}
+	if (exact != NULL)
+		*exact = clean;
+
+	/* A reader shares them with the later readers. */
+	if (!change) {
+		status = style_cache_store(realm, element, list, from, clean);
+		if (status != 0) {
+			style_list_release(realm, list);
+			return status;
+		}
 	}
 
 	/* Succeeded: the declarations. */
 	return 0;
+}
+
+/*
+ * Keeps declarations as the ones an element's style reads from a source.
+ * The slots of the element's array are the source, the three arrays and
+ * whether the declarations are exact; the source is kept as a cell, so it
+ * cannot be taken for another string of the same address.
+ */
+static int
+style_cache_store(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const struct style_list *list,
+	vm_value key,
+	int exact)
+{
+	struct vm_object *cache;
+	struct vm_cell *root;
+	int32_t index;
+	int status;
+
+	/* The element's array, made the first time. */
+	cache = element->inline_style_cache;
+	if (cache == NULL) {
+		status = bind_array_create(realm, &cache);
+		if (status != 0)
+			return status;
+		root = &cache->cell;
+		status = vm_heap_add_root(realm->heap, &root);
+		if (status != 0)
+			return status;
+		for (index = 0; index < 5 && status == 0; index++)
+			status = vm_object_define(realm->heap, cache, vm_value_int32(index), VM_VALUE_UNDEFINED, VM_PROPERTY_DEFAULT);
+		vm_heap_remove_root(realm->heap, &root);
+		if (status != 0)
+			return status;
+		element->inline_style_cache = cache;
+		vm_heap_barrier(realm->heap, &element->node.cell, cache);
+	}
+
+	/* Succeeded: the declarations and the source they stand for (stored with no allocation before the barrier). */
+	cache->elements[1] = vm_value_cell(list->names);
+	cache->elements[2] = vm_value_cell(list->values);
+	cache->elements[3] = vm_value_cell(list->priorities);
+	cache->elements[4] = vm_value_boolean(exact);
+	cache->elements[0] = key;
+	vm_heap_barrier_owner(realm->heap, &cache->cell);
+	return 0;
+}
+
+/*
+ * Tells whether a property name or a value is written and read back as the
+ * declaration it is: it is not empty, has no whitespace at either end, has
+ * no semicolon outside parentheses and quotes (and no colon in a name),
+ * leaves no parenthesis or quote open, and (a value) does not end in
+ * "!important".
+ */
+static int
+style_round_trips(
+	const struct vm_string *text,
+	int name)
+{
+	const unsigned char *narrow;
+	const uint16_t *wide;
+	uint16_t unit;
+	uint16_t quote;
+	size_t length;
+	size_t at;
+	size_t back;
+	int depth;
+
+	/* Whitespace at an end. */
+	length = text->length;
+	if (length == 0)
+		return 0;
+	narrow = NULL;
+	wide = NULL;
+	if ((text->flags & VM_STRING_WIDE) != 0)
+		wide = vm_string_units(text);
+	else
+		narrow = vm_string_latin1(text);
+	if (style_is_space(wide != NULL ? wide[0] : narrow[0]) || style_is_space(wide != NULL ? wide[length - 1U] : narrow[length - 1U]))
+		return 0;
+
+	/* The characters as the cutting into declarations reads them. */
+	quote = 0;
+	depth = 0;
+	for (at = 0; at < length; at++) {
+		unit = wide != NULL ? wide[at] : narrow[at];
+		if (quote != 0) {
+			if (unit == '\\')
+				at++;
+			else if (unit == quote)
+				quote = 0;
+		} else if (unit == '"' || unit == '\'') {
+			quote = unit;
+		} else if (unit == '(') {
+			depth++;
+		} else if (unit == ')' && depth > 0) {
+			depth--;
+		} else if (unit == ';' && depth == 0) {
+			return 0;
+		} else if (unit == ':' && name) {
+			return 0;
+		}
+	}
+	if (quote != 0 || depth != 0)
+		return 0;
+	if (name)
+		return 1;
+
+	/* A value that ends in "!important" is read as the priority. */
+	if (length >= 10U) {
+		static const char word[] = "important";
+		size_t index;
+
+		for (index = 0; index < 9U; index++) {
+			unit = wide != NULL ? wide[length - 9U + index] : narrow[length - 9U + index];
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit + 0x20U);
+			if (unit != (uint16_t)word[index])
+				break;
+		}
+		if (index == 9U) {
+			back = length - 9U;
+			while (back > 0 && style_is_space(wide != NULL ? wide[back - 1U] : narrow[back - 1U]))
+				back--;
+			if (back > 0 && (wide != NULL ? wide[back - 1U] : narrow[back - 1U]) == '!')
+				return 0;
+		}
+	}
+
+	/* Succeeded: the text reads back as itself. */
+	return 1;
 }
 
 /*
@@ -557,7 +750,8 @@ style_parse(
 	struct vm_realm *realm,
 	const uint16_t *units,
 	size_t length,
-	struct style_list *list)
+	struct style_list *list,
+	int *clean)
 {
 	size_t start;
 	size_t at;
@@ -603,7 +797,8 @@ style_parse(
 		at++;
 	}
 
-	/* Succeeded: every declaration is read. */
+	/* Succeeded: every declaration is read, the last one cut in the open or not. */
+	*clean = quote == 0 && depth == 0;
 	return 0;
 }
 
@@ -973,7 +1168,9 @@ style_set(
 	uint32_t index;
 	uint32_t later;
 	unsigned registered;
+	int expanded;
 	int present;
+	int exact;
 	int valid;
 	int status;
 
@@ -1031,10 +1228,12 @@ style_set(
 		goto roots_cleanup;
 	roots[1] = &value->cell;
 
-	/* The declarations as they are. */
-	status = style_read(realm, element, &list);
+	/* The declarations as they are, whether they read back as they are written once the property is in them. */
+	status = style_read(realm, element, &list, 1, &exact, NULL);
 	if (status != 0)
 		goto roots_cleanup;
+	if (exact)
+		exact = style_round_trips(name, 1) && style_round_trips(value, 0);
 	if (vm_string_equal_ascii(name, "text-decoration")) {
 		/* A later shorthand replaces all four earlier longhand values. */
 		index = 0U;
@@ -1052,17 +1251,21 @@ style_set(
 		}
 	}
 	if (style_decoration_longhand(name)) {
+		exact = 0;
 		status = style_decoration_expand(realm, &list);
 		if (status != 0)
 			goto cleanup;
 	}
 
 	/* A grid shorthand replaces its earlier longhands; a longhand splits a grid shorthand that sets it. */
+	expanded = 0;
 	status = style_grid_remove_covered(realm, &list, name, &present);
 	if (status == 0)
-		status = style_grid_expand(realm, &list, name);
+		status = style_grid_expand(realm, &list, name, &expanded);
 	if (status != 0)
 		goto cleanup;
+	if (expanded)
+		exact = 0;
 
 	/* A property not there is appended. */
 	present = style_find(&list, name, &index);
@@ -1074,6 +1277,8 @@ style_set(
 		/* Otherwise its first declaration takes the value and the later ones go. */
 		list.values->elements[index] = vm_value_cell(value);
 		list.priorities->elements[index] = vm_value_boolean(important);
+		vm_heap_barrier_value(realm->heap, &list.values->cell, list.values->elements[index]);
+		vm_heap_barrier_value(realm->heap, &list.priorities->cell, list.priorities->elements[index]);
 		later = index + 1U;
 		while (later < list.names->length) {
 			present = vm_string_equal((const struct vm_string *)vm_value_as_cell(list.names->elements[later]), name);
@@ -1089,8 +1294,10 @@ style_set(
 		}
 	}
 
-	/* Succeeded: the attribute holds the declarations. */
+	/* Succeeded: the attribute holds the declarations, which the element keeps unless another change came in between. */
 	status = style_write(realm, element, &list, &written);
+	if (status == 0 && exact && element->inline_style_source == written)
+		status = style_cache_store(realm, element, &list, vm_value_cell(written), 1);
 
 cleanup:
 	/* The serialized attribute now owns the values; no caller root remains. */
@@ -1126,8 +1333,11 @@ style_remove(
 	struct vm_cell *name_root;
 	struct vm_string *written;
 	uint32_t index;
+	vm_value key;
 	int present;
 	int removed;
+	int expanded;
+	int exact;
 	int decoration;
 	int old_registered;
 	int status;
@@ -1139,7 +1349,7 @@ style_remove(
 		return status;
 
 	/* The declarations as they are. */
-	status = style_read(realm, element, &list);
+	status = style_read(realm, element, &list, 1, &exact, &key);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &name_root);
 		return status;
@@ -1157,6 +1367,7 @@ style_remove(
 		goto cleanup;
 	old_root = vm_value_as_cell(*old_value);
 	decoration = style_decoration_longhand(name);
+	expanded = decoration;
 	if (decoration) {
 		status = style_decoration_expand(realm, &list);
 		if (status != 0)
@@ -1165,7 +1376,7 @@ style_remove(
 
 	/* A grid longhand comes out of a shorthand that sets it; a grid shorthand takes its longhands with it. */
 	removed = 0;
-	status = style_grid_expand(realm, &list, name);
+	status = style_grid_expand(realm, &list, name, &expanded);
 	if (status != 0)
 		goto cleanup;
 	status = style_grid_remove_covered(realm, &list, name, &removed);
@@ -1190,12 +1401,17 @@ style_remove(
 		removed = 1;
 	}
 
-	/* Nothing removed leaves the attribute as it is. */
-	if (!removed)
+	/* Nothing removed leaves the attribute as it is, and the declarations (if they were not split) what the element keeps. */
+	if (!removed) {
+		if (!expanded)
+			status = style_cache_store(realm, element, &list, key, exact);
 		goto cleanup;
+	}
 
-	/* Succeeded: the attribute holds the rest. */
+	/* Succeeded: the attribute holds the rest, which the element keeps unless another change came in between. */
 	status = style_write(realm, element, &list, &written);
+	if (status == 0 && exact && !expanded && element->inline_style_source == written)
+		status = style_cache_store(realm, element, &list, vm_value_cell(written), 1);
 
 cleanup:
 	/* The caller receives a value after the transient list is no longer used. */
@@ -1344,6 +1560,9 @@ style_list_remove_at(
 		list->values->elements[at] = list->values->elements[at + 1U];
 		list->priorities->elements[at] = list->priorities->elements[at + 1U];
 	}
+	vm_heap_barrier_owner(realm->heap, &list->names->cell);
+	vm_heap_barrier_owner(realm->heap, &list->values->cell);
+	vm_heap_barrier_owner(realm->heap, &list->priorities->cell);
 
 	/* The names are one shorter. */
 	status = vm_array_set_length(realm->heap, list->names, length - 1U);
@@ -2677,7 +2896,8 @@ static int
 style_grid_expand(
 	struct vm_realm *realm,
 	struct style_list *list,
-	const struct vm_string *name)
+	const struct vm_string *name,
+	int *expanded)
 {
 	const char *const *longhands;
 	struct vm_string *shorthand;
@@ -2724,6 +2944,8 @@ style_grid_expand(
 		}
 
 		/* The shorthand goes and its longhands come in its place at the end. */
+		if (status == 0)
+			*expanded = 1;
 		if (status == 0)
 			status = style_list_remove_at(realm, list, (uint32_t)index);
 		for (part = 0; part < count && status == 0; part++) {
@@ -2999,7 +3221,7 @@ style_css_text_get(
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = style_read(realm, element, &list);
+	status = style_read(realm, element, &list, 0, NULL, NULL);
 	if (status != 0)
 		return status;
 
@@ -3042,6 +3264,7 @@ style_css_text_set(
 	struct vm_cell *text_root;
 	struct wb_units units;
 	uint32_t index;
+	int clean;
 	int given_live;
 	int kept_live;
 	int text_live;
@@ -3073,7 +3296,7 @@ style_css_text_set(
 	vm_heap_remove_root(realm->heap, &text_root);
 	text_live = 0;
 	if (status == 0)
-		status = style_parse(realm, units.data, units.length, &given);
+		status = style_parse(realm, units.data, units.length, &given, &clean);
 	wb_units_release(&units);
 	if (status != 0)
 		goto cleanup;
@@ -3104,6 +3327,8 @@ style_css_text_set(
 
 	/* Succeeded: the attribute holds them. */
 	status = style_write(realm, element, &kept, &written);
+	if (status == 0 && clean && element->inline_style_source == written)
+		status = style_cache_store(realm, element, &kept, vm_value_cell(written), 1);
 
 cleanup:
 	/* Each temporary list and converted input leaves the root set. */
@@ -3146,7 +3371,7 @@ style_length(
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = style_read(realm, element, &list);
+	status = style_read(realm, element, &list, 0, NULL, NULL);
 	if (status != 0)
 		return status;
 
@@ -3192,7 +3417,7 @@ style_item(
 	status = vm_to_uint32(realm, js_argument(args, count, 0), &index);
 	if (status != 0)
 		return status;
-	status = style_read(realm, element, &list);
+	status = style_read(realm, element, &list, 0, NULL, NULL);
 	if (status != 0)
 		return status;
 
@@ -3258,7 +3483,7 @@ style_get_property_value(
 	status = vm_heap_add_root(realm->heap, &name_root);
 	if (status != 0)
 		return status;
-	status = style_read(realm, element, &list);
+	status = style_read(realm, element, &list, 0, NULL, NULL);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &name_root);
 		return status;
@@ -3352,7 +3577,7 @@ style_get_property_priority(
 	status = vm_heap_add_root(realm->heap, &name_root);
 	if (status != 0)
 		return status;
-	status = style_read(realm, element, &list);
+	status = style_read(realm, element, &list, 0, NULL, NULL);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &name_root);
 		return status;
@@ -3531,7 +3756,7 @@ style_native_name(
 	}
 
 	/* Succeeded: the declarations item reads. */
-	status = style_read(realm, (struct dom_element *)node, &list);
+	status = style_read(realm, (struct dom_element *)node, &list, 0, NULL, NULL);
 	if (status != 0)
 		return status;
 	*length = list.names->length;
@@ -3713,7 +3938,7 @@ style_member_get(
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = style_read(realm, element, &list);
+	status = style_read(realm, element, &list, 0, NULL, NULL);
 	if (status != 0)
 		return status;
 
