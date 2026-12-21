@@ -107,7 +107,7 @@ static int interpreter_operator(struct vm_realm *realm, const uint32_t *words, c
 static int interpreter_unary(struct vm_realm *realm, uint32_t opcode, vm_value operand, vm_value *value);
 static int interpreter_property(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_scope(struct interpreter *run, const uint32_t *words, vm_value *registers);
-static int interpreter_env(vm_value value, uint32_t hops, uint32_t slot, vm_value **place);
+static int interpreter_env(vm_value value, uint32_t hops, uint32_t slot, vm_value **place, struct vm_env **owner);
 static int interpreter_step_wasm(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_call(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_construct(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
@@ -123,7 +123,8 @@ static int interpreter_super_construct_array(struct interpreter *run, vm_value a
 static int interpreter_args_rest(struct vm_realm *realm, vm_value arguments, uint32_t first, vm_value *result);
 static int interpreter_map_arguments(struct vm_realm *realm, vm_value arguments, vm_value env, vm_value slots, uint32_t count);
 static void interpreter_arguments_map_trace(struct vm_heap *heap, struct vm_cell *cell);
-static int interpreter_arguments_slot(struct vm_object *object, vm_value key, uint32_t *index, vm_value **place);
+struct interpreter_arguments_map;
+static int interpreter_arguments_slot(struct vm_object *object, vm_value key, uint32_t *index, vm_value **place, struct interpreter_arguments_map **owner);
 static void interpreter_arguments_unmap(struct vm_object *object, uint32_t index);
 static int interpreter_arguments_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int interpreter_arguments_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
@@ -133,10 +134,12 @@ static int interpreter_arguments_delete(struct vm_heap *heap, struct vm_object *
  * The map of an arguments object that follows its function's parameters
  * (its internal value): the environment that holds them, how many indices
  * it covers and how many still follow, then for each index its slot in the
- * environment (ARGUMENTS_UNMAPPED once it no longer follows).
+ * environment (ARGUMENTS_UNMAPPED once it no longer follows).  heap is the
+ * heap of both, for the write barrier of a store made without a realm.
  */
 struct interpreter_arguments_map {
 	struct vm_cell cell;
+	struct vm_heap *heap;
 	struct vm_env *env;
 	uint32_t count;
 	uint32_t mapped;
@@ -146,7 +149,7 @@ struct interpreter_arguments_map {
 #define ARGUMENTS_UNMAPPED	0xffffffffU
 
 static const struct vm_cell_type interpreter_arguments_map_type = {
-	"arguments map", interpreter_arguments_map_trace, NULL, 0
+	"arguments map", interpreter_arguments_map_trace, NULL, VM_CELL_SIZED
 };
 
 static const struct vm_native_operations interpreter_arguments_operations = {
@@ -166,7 +169,7 @@ static vm_value interpreter_bits(double number);
 
 /* The cell type of a captured call stack: it keeps its frames' names and source metadata and its text. */
 const struct vm_cell_type vm_stack_trace_type = {
-	"stack trace", interpreter_stack_trace_trace, NULL, 0
+	"stack trace", interpreter_stack_trace_trace, NULL, VM_CELL_SIZED
 };
 
 /*
@@ -1463,8 +1466,10 @@ interpreter_property(
 		object = (struct vm_object *)vm_value_as_cell(registers[words[1]]);
 		value = registers[words[2]];
 		is_object = vm_value_is_object(value);
-		if (is_object)
+		if (is_object) {
 			object->prototype = (struct vm_object *)vm_value_as_cell(value);
+			vm_heap_barrier_value(realm->heap, &object->cell, value);
+		}
 		if (value == VM_VALUE_NULL)
 			object->prototype = NULL;
 		return 0;
@@ -1661,6 +1666,7 @@ interpreter_scope(
 	struct vm_cell *cell;
 	vm_value *frame;
 	vm_value *place;
+	struct vm_env *place_env;
 	vm_value value;
 	int is_cell;
 	int has;
@@ -1706,7 +1712,7 @@ interpreter_scope(
 		break;
 	case VM_OP_EVAL_VARS:
 		/* The function's eval var object, made (without a prototype) the first time eval code declares a var. */
-		status = interpreter_env(registers[words[2]], words[3], words[4], &place);
+		status = interpreter_env(registers[words[2]], words[3], words[4], &place, &place_env);
 		if (status != 0)
 			return status;
 		value = *place;
@@ -1716,6 +1722,7 @@ interpreter_scope(
 				return ENOMEM;
 			value = vm_value_cell(made);
 			*place = value;
+			vm_heap_barrier(realm->heap, &place_env->cell, made);
 		}
 		break;
 	case VM_OP_IS_EVAL:
@@ -1749,7 +1756,7 @@ interpreter_scope(
 		return status;
 	case VM_OP_NEW_ENV:
 		/* The parent is an environment or undefined. */
-		status = interpreter_env(registers[words[2]], 0, 0, &place);
+		status = interpreter_env(registers[words[2]], 0, 0, &place, &place_env);
 		if (status != 0)
 			return status;
 		parent = NULL;
@@ -1762,7 +1769,7 @@ interpreter_scope(
 		status = 0;
 		break;
 	case VM_OP_GET_ENV:
-		status = interpreter_env(registers[words[2]], words[3], words[4], &place);
+		status = interpreter_env(registers[words[2]], words[3], words[4], &place, &place_env);
 		if (status != 0)
 			return status;
 		value = *place;
@@ -1785,10 +1792,11 @@ interpreter_scope(
 		status = 0;
 		break;
 	case VM_OP_PUT_ENV:
-		status = interpreter_env(registers[words[1]], words[2], words[3], &place);
+		status = interpreter_env(registers[words[1]], words[2], words[3], &place, &place_env);
 		if (status != 0)
 			return status;
 		*place = registers[words[4]];
+		vm_heap_barrier_value(realm->heap, &place_env->cell, registers[words[4]]);
 		return 0;
 	case VM_OP_LOAD_CLOSURE_ENV:
 		/* The running function's environment, undefined for none. */
@@ -1822,7 +1830,7 @@ interpreter_scope(
 		break;
 	case VM_OP_NEW_CLOSURE:
 		/* The environment is one or undefined; the constant is a code unit (the checker saw to it). */
-		status = interpreter_env(registers[words[3]], 0, 0, &place);
+		status = interpreter_env(registers[words[3]], 0, 0, &place, &place_env);
 		if (status != 0)
 			return status;
 		env = NULL;
@@ -1835,6 +1843,8 @@ interpreter_scope(
 		/* New closures retain the actual defining function's opaque source before publication. */
 		closure->source = function->source;
 		closure->scope = function->scope;
+		vm_heap_barrier_value(realm->heap, &closure->object.cell, closure->source);
+		vm_heap_barrier_value(realm->heap, &closure->object.cell, closure->scope);
 		value = vm_value_cell(closure);
 		break;
 	default:
@@ -1861,7 +1871,8 @@ interpreter_env(
 	vm_value value,
 	uint32_t hops,
 	uint32_t slot,
-	vm_value **place)
+	vm_value **place,
+	struct vm_env **owner)
 {
 	struct vm_env *env;
 	struct vm_cell *cell;
@@ -1869,6 +1880,7 @@ interpreter_env(
 
 	/* undefined is no environment, which only a check accepts. */
 	*place = NULL;
+	*owner = NULL;
 	if (value == VM_VALUE_UNDEFINED) {
 		if (hops == 0 && slot == 0)
 			return 0;
@@ -1899,8 +1911,9 @@ interpreter_env(
 		return EINVAL;
 	}
 
-	/* Succeeded: the slot. */
+	/* Succeeded: the slot, and the environment that holds it (for the write barrier). */
 	*place = &vm_env_slots(env)[slot];
+	*owner = env;
 	return 0;
 }
 
@@ -2376,6 +2389,7 @@ interpreter_suspend(
 	generator->pc = next;
 	generator->value_register = words[2];
 	generator->how_register = words[3];
+	vm_heap_barrier_owner(run->realm->heap, &generator->cell);
 
 	/* Only delegated results bypass the built-in generator method's result wrapper. */
 	generator->direct_result = 0;
@@ -2668,8 +2682,10 @@ interpreter_class(
 		/* Only a bytecode function keeps a home object in its data. */
 		if (vm_value_is_object(registers[words[1]])) {
 			function = (struct vm_function *)vm_value_as_cell(registers[words[1]]);
-			if (function->object.kind == VM_KIND_FUNCTION && function->code != NULL)
+			if (function->object.kind == VM_KIND_FUNCTION && function->code != NULL) {
 				function->data = registers[words[2]];
+				vm_heap_barrier_value(realm->heap, &function->object.cell, registers[words[2]]);
+			}
 		}
 		return 0;
 	case VM_OP_SUPER_CONSTRUCT:
@@ -3038,6 +3054,8 @@ interpreter_walk(
 				frame = &trace->frames[*count];
 				frame->name = interpreter_frame_name(function, name_key);
 				frame->source = function->source;
+				vm_heap_barrier(realm->heap, &trace->cell, frame->name);
+				vm_heap_barrier_value(realm->heap, &trace->cell, frame->source);
 				frame->line = 0;
 				frame->column = 0;
 				vm_code_position(function->code, pc, &frame->line, &frame->column);
@@ -3184,6 +3202,7 @@ interpreter_map_arguments(
 	map = vm_heap_alloc(realm->heap, &interpreter_arguments_map_type, sizeof(*map) + (size_t)count * sizeof(uint32_t));
 	if (map == NULL)
 		return ENOMEM;
+	map->heap = realm->heap;
 	map->env = (struct vm_env *)vm_value_as_cell(env);
 	map->count = count;
 	map->mapped = mapped;
@@ -3194,10 +3213,11 @@ interpreter_map_arguments(
 			map->slots[index] = (uint32_t)unit - 1U;
 	}
 
-	/* The object reads and writes through it. */
+	/* The object reads and writes through it (the object may be older than the map). */
 	object = (struct vm_object *)vm_value_as_cell(arguments);
 	object->internal = vm_value_cell(&map->cell);
 	object->native_operations = &interpreter_arguments_operations;
+	vm_heap_barrier(realm->heap, &object->cell, map);
 	return 0;
 }
 
@@ -3220,7 +3240,8 @@ interpreter_arguments_slot(
 	struct vm_object *object,
 	vm_value key,
 	uint32_t *index,
-	vm_value **place)
+	vm_value **place,
+	struct interpreter_arguments_map **owner)
 {
 	struct interpreter_arguments_map *map;
 
@@ -3232,6 +3253,7 @@ interpreter_arguments_slot(
 	if (map->slots[*index] >= map->env->count)
 		return 0;
 	*place = &vm_env_slots(map->env)[map->slots[*index]];
+	*owner = map;
 	return 1;
 }
 
@@ -3259,11 +3281,12 @@ interpreter_arguments_get_own(
 	vm_value key,
 	struct vm_property *property)
 {
+	struct interpreter_arguments_map *map;
 	vm_value *place;
 	uint32_t index;
 	int found;
 
-	if (!interpreter_arguments_slot(object, key, &index, &place))
+	if (!interpreter_arguments_slot(object, key, &index, &place, &map))
 		return 0;
 	found = vm_object_get_own_ordinary(object, key, property);
 	if (found <= 0 || (property->attributes & VM_PROPERTY_ACCESSOR) != 0U)
@@ -3283,19 +3306,22 @@ interpreter_arguments_define(
 	int *handled,
 	int *done)
 {
+	struct interpreter_arguments_map *map;
 	vm_value *place;
 	uint32_t index;
 	int status;
 
 	*handled = 0;
 	*done = 0;
-	if (!interpreter_arguments_slot(object, key, &index, &place))
+	if (!interpreter_arguments_slot(object, key, &index, &place, &map))
 		return 0;
 
 	/* Without a realm (an assignment from C), the parameter takes the value and the ordinary write follows. */
 	if (realm == NULL) {
-		if ((descriptor->has & VM_HAS_VALUE) != 0U)
+		if ((descriptor->has & VM_HAS_VALUE) != 0U) {
 			*place = descriptor->value;
+			vm_heap_barrier_value(map->heap, &map->env->cell, descriptor->value);
+		}
 		return 0;
 	}
 
@@ -3310,8 +3336,10 @@ interpreter_arguments_define(
 		interpreter_arguments_unmap(object, index);
 		return 0;
 	}
-	if ((descriptor->has & VM_HAS_VALUE) != 0U)
+	if ((descriptor->has & VM_HAS_VALUE) != 0U) {
 		*place = descriptor->value;
+		vm_heap_barrier_value(map->heap, &map->env->cell, descriptor->value);
+	}
 	if ((descriptor->has & VM_HAS_WRITABLE) != 0U && (descriptor->attributes & VM_PROPERTY_WRITABLE) == 0U)
 		interpreter_arguments_unmap(object, index);
 	return 0;
@@ -3326,6 +3354,7 @@ interpreter_arguments_delete(
 	int *handled,
 	int *deleted)
 {
+	struct interpreter_arguments_map *map;
 	struct vm_property property;
 	vm_value *place;
 	uint32_t index;
@@ -3333,7 +3362,7 @@ interpreter_arguments_delete(
 
 	UNUSED_PARAMETER(heap);
 	*handled = 0;
-	if (!interpreter_arguments_slot(object, key, &index, &place))
+	if (!interpreter_arguments_slot(object, key, &index, &place, &map))
 		return 0;
 	found = vm_object_get_own_ordinary(object, key, &property);
 	if (found > 0 && (property.attributes & VM_PROPERTY_CONFIGURABLE) == 0U) {

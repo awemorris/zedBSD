@@ -58,6 +58,9 @@
 #define VM_BLOCK_EMPTY		2U
 
 struct vm_block {
+	/* The cards of the write barrier (VM_HEAP_CARD_*: dirty 0, clean 0xFF), and 1 when every card is clean. */
+	uint8_t cards[VM_HEAP_CARDS];
+	uint8_t clean;
 	struct vm_block *next;
 	uint32_t cell_size;
 	uint32_t cell_count;
@@ -73,6 +76,12 @@ struct vm_block {
 	uint8_t allocated[VM_BLOCK_CELLS_MAX / 8U];
 	uint8_t marked[VM_BLOCK_CELLS_MAX / 8U];
 };
+
+/* The barrier's inline code finds the cards and the clean byte at the block's start without the structure. */
+_Static_assert(offsetof(struct vm_block, cards) == 0, "the cards begin the block");
+_Static_assert(offsetof(struct vm_block, clean) == VM_HEAP_CARDS_CLEAN, "the clean byte follows the cards");
+_Static_assert(VM_BLOCK_SIZE == VM_HEAP_BLOCK_MASK + 1U, "the barrier's block mask is the block size");
+_Static_assert((VM_BLOCK_SIZE >> VM_HEAP_CARD_SHIFT) == VM_HEAP_CARDS, "the cards cover the block");
 
 /*
  * The reciprocal of a cell size, for the index of a cell: 0xFFFFFFFF divided
@@ -95,6 +104,42 @@ vm_block_cell_index(
 }
 
 /*
+ * Gives the cells of a block whose first byte lies in a card: their indexes
+ * run from *first up to (not including) *end, an empty range when no cell
+ * starts there.  A store into a cell dirties the card of the cell's start,
+ * so these are the cells a dirty card stands for.  The ends are the ceilings
+ * of the card's bounds over the cell size, which the reciprocal gives (the
+ * distances stay far below the range where it is exact).
+ */
+static __inline void
+vm_block_card_cells(
+	const struct vm_block *block,
+	uint32_t card,
+	uint32_t *first,
+	uint32_t *end)
+{
+	uint32_t start;
+	uint32_t stop;
+
+	/* The card's bytes, which may lie before the first cell. */
+	start = card << VM_HEAP_CARD_SHIFT;
+	stop = start + (1U << VM_HEAP_CARD_SHIFT);
+	*first = 0;
+	*end = 0;
+	if (stop <= block->first_offset)
+		return;
+
+	/* The first cell starting at or after each bound, the last one cut at the block's cells. */
+	if (start > block->first_offset)
+		*first = vm_block_cell_index(block, start - block->first_offset + block->cell_size - 1U);
+	*end = vm_block_cell_index(block, stop - block->first_offset + block->cell_size - 1U);
+	if (*end > block->cell_count)
+		*end = block->cell_count;
+	if (*first > *end)
+		*first = *end;
+}
+
+/*
  * A cell too large for a block, with its own allocation.
  *
  * The header comes first and the cell follows at an aligned offset; the
@@ -103,7 +148,8 @@ vm_block_cell_index(
 struct vm_large {
 	size_t size;
 	int marked;
-	int reserved;
+	uint8_t card;
+	uint8_t reserved[3];
 };
 
 /*
@@ -147,6 +193,9 @@ struct vm_atom_table {
 	size_t count;
 };
 
+/* The most pairs of types the check of the barrier names once each when it only reports. */
+#define VM_VERIFY_PAIRS		64U
+
 /*
  * A garbage-collected heap.
  */
@@ -154,6 +203,9 @@ struct vm_atom_table {
 #define VM_KEPT_CODE_MAX	16U
 
 struct vm_heap {
+	/* The ranges of the write barrier (vm.h); first, so that the barrier's inline code reads them without the structure. */
+	struct vm_heap_head head;
+
 	/* The blocks of small cells, and each size class's free cells (lazy kind first, then eager). */
 	struct vm_block *blocks;
 	void *free_lists[2][VM_SIZE_CLASSES];
@@ -194,6 +246,9 @@ struct vm_heap {
 	struct wb_vector roots;
 	struct wb_vector tracers;
 
+	/* The cells traced whole by every collection of the young cells, whose writes need no barrier (vm_heap_scan_always). */
+	struct wb_vector always;
+
 	/* The cells marked and not yet traced: the stack's items, how many there are and how many it has room for. */
 	struct vm_cell **mark_items;
 	size_t mark_count;
@@ -222,6 +277,25 @@ struct vm_heap {
 	/* Whether every allocation collects first (a test's way to meet the collector at each point). */
 	int stress;
 
+	/*
+	 * The check of the write barrier (vm_heap_set_verify): its mode
+	 * (VM_GC_VERIFY_*), whether the cards are trusted (they are from the
+	 * first collection after the check began, or from the start when it
+	 * began with the heap), the collection every so many allocations it
+	 * asks for (the bytes allocated between two, 0: the usual
+	 * threshold), the cell whose slots the check reads with its card,
+	 * how many unremembered slots it found, and the pairs of types it
+	 * named already when it only reports.
+	 */
+	int verify;
+	int verify_armed;
+	size_t verify_every;
+	struct vm_cell *verify_owner;
+	const uint8_t *verify_card;
+	size_t verify_violations;
+	const struct vm_cell_type *verify_pairs[VM_VERIFY_PAIRS][2];
+	size_t verify_pair_count;
+
 	/* How deep the heap is lent to another thread (vm_heap_lend): no collection while it is. */
 	unsigned lent;
 
@@ -235,6 +309,10 @@ struct vm_heap {
 
 	/* The live bytes the last collection left, as added to the process's counter. */
 	size_t stats_live_bytes;
+
+	/* How long the last collection took, in microseconds, and 1 while a collection runs because the heap's thread waits (vm_heap_idle_collect). */
+	int64_t last_collect_us;
+	int idle_collect;
 
 	/* The heap's atoms. */
 	struct vm_atom_table atoms;

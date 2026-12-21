@@ -1422,6 +1422,7 @@ vm_error_capture(
 	if (status != 0)
 		return status;
 	error_object->internal = vm_value_cell(trace);
+	vm_heap_barrier(realm->heap, &error_object->cell, trace);
 
 	/* Succeeded: the stack is kept. */
 	return 0;

@@ -69,6 +69,9 @@
 #define FRONT_STACK_64		(8U * 1024U * 1024U)
 #define FRONT_STACK_32		(2U * 1024U * 1024U)
 
+/* How far away the next timer must be for a collection that is due soon to run while the script thread waits, in milliseconds. */
+#define FRONT_IDLE_COLLECT_MS	30
+
 /* What an entry of the mailbox asks the script thread. */
 enum front_kind {
 	FRONT_LOAD,
@@ -1948,6 +1951,7 @@ front_loop(
 	int changed;
 	int timeout;
 	int ending;
+	int idle;
 
 	/* The view's counters, which the round's tasks and waits are noted in. */
 	stats = view_stats_of(front->view);
@@ -2080,6 +2084,23 @@ front_loop(
 		if (front->settling != NULL)
 			front_settled(front, &timeout);
 		front_commit_deadline(front, &timeout);
+
+		/*
+		 * Nothing queued and no timer soon: a collection the page's
+		 * allocations will soon start runs now, not at the next input
+		 * (the time it took is then taken off the wait).
+		 */
+		if (timeout < 0 || timeout >= FRONT_IDLE_COLLECT_MS) {
+			wb_mutex_lock(&front->lock);
+			idle = front->items.count == 0 && !front->rung && !front->ending && !front->opportunity;
+			wb_mutex_unlock(&front->lock);
+			if (idle && view_idle_collect(front->view, timeout)) {
+				timeout = browser_view_timeout(front->view);
+				if (front->settling != NULL)
+					front_settled(front, &timeout);
+				front_commit_deadline(front, &timeout);
+			}
+		}
 		view_frames_leave(front->frames);
 	}
 }

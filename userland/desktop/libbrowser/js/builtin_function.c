@@ -445,6 +445,9 @@ function_bind(
 	bound->data = data_array;
 	bound->bound_target = this_value;
 	bound->object.prototype = prototype;
+	vm_heap_barrier_value(realm->heap, &bound->object.cell, data_array);
+	vm_heap_barrier_value(realm->heap, &bound->object.cell, this_value);
+	vm_heap_barrier(realm->heap, &bound->object.cell, &prototype->cell);
 
 	/* Its length and name from the target's. */
 	name = VM_VALUE_UNDEFINED;

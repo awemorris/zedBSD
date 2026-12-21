@@ -373,6 +373,23 @@ struct interpreter;
  */
 #define VM_CELL_LAZY_SWEEP	0x1U
 
+/*
+ * VM_CELL_SIZED says a cell of the type may be larger than a block's
+ * cells (its size varies, or is past VM_SMALL_MAX): the write barrier
+ * looks for its card among the large cells, and a type with a trace but
+ * without the flag never gets a large cell (the heap aborts; a type without
+ * a trace has no references, so its cells are never a barrier's owner).
+ */
+#define VM_CELL_SIZED		0x2U
+
+/*
+ * VM_CELL_PRETENURE says the cells of the type are never young: they are
+ * made among the old cells and are not moved.  A store of one needs no
+ * barrier (its owner may still need one for its other stores), and the
+ * check of the barrier takes such a cell for an old one.
+ */
+#define VM_CELL_PRETENURE	0x4U
+
 struct vm_cell_type {
 	const char *name;
 	void (*trace)(struct vm_heap *heap, struct vm_cell *cell);
@@ -469,6 +486,42 @@ struct vm_weak_type {
 	void (*visit)(struct vm_heap *heap, struct vm_cell *cell);
 	void (*clear)(struct vm_heap *heap, struct vm_cell *cell);
 };
+
+/*
+ * The ranges the write barrier compares with, at the start of every heap
+ * (struct vm_heap begins with it): a value whose bits fall in the target
+ * range may be a cell some collection moves or frees on its own, and an
+ * owner in the owner range is traced whole by that collection.  Both
+ * ranges are empty while the heap has no young cells, so the barrier
+ * returns at its first compare.  slow_flags is 0, or VM_CELL_SIZED while
+ * the barrier is checked (vm_heap_set_verify): then every owner takes the
+ * slow path, which makes sure it is a cell of the heap.
+ */
+struct vm_heap_head {
+	uintptr_t target_base;
+	uintptr_t target_size;
+	uintptr_t owner_base;
+	uintptr_t owner_size;
+	unsigned slow_flags;
+};
+
+/*
+ * The cards of the write barrier: a block (64 KiB, aligned) begins with one
+ * byte for each 512 bytes of it, 0 when a cell that starts in that part was
+ * written since the cards were last cleaned and 0xFF when not, and then a
+ * byte that is 0 when any card is dirty.
+ */
+#define VM_HEAP_BLOCK_MASK	0xFFFFU
+#define VM_HEAP_CARD_SHIFT	9U
+#define VM_HEAP_CARDS		128U
+#define VM_HEAP_CARDS_CLEAN	128U
+#define VM_HEAP_CARD_DIRTY	0x00U
+#define VM_HEAP_CARD_CLEAN	0xFFU
+
+/* The modes of the check of the write barrier (vm_heap_set_verify, the environment's VM_GC_VERIFY). */
+#define VM_GC_VERIFY_OFF	0
+#define VM_GC_VERIFY_ABORT	1
+#define VM_GC_VERIFY_REPORT	2
 
 /*
  * What the heap has done, for tests and diagnostics.
@@ -895,6 +948,7 @@ int vm_stack_check(struct vm_realm *realm);
 void *vm_heap_alloc(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
 void vm_heap_collect(struct vm_heap *heap);
 size_t vm_heap_idle_sweep(struct vm_heap *heap, uint64_t budget_us);
+int vm_heap_idle_collect(struct vm_heap *heap, int64_t wait_us);
 void vm_heap_set_stress(struct vm_heap *heap, int on);
 void vm_heap_set_pressure(struct vm_heap *heap, vm_pressure pressure, void *context);
 void vm_heap_mark(struct vm_heap *heap, struct vm_cell *cell);
@@ -910,6 +964,13 @@ int vm_heap_add_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);
 void vm_heap_remove_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);
 struct vm_cell *vm_heap_find_cell(struct vm_heap *heap, uintptr_t word);
 void vm_heap_stats(const struct vm_heap *heap, struct vm_heap_stats *stats);
+
+/* The write barrier's slow path, the cells traced whole, and the check of the barrier (heap.c). */
+void vm_heap_barrier_sized(struct vm_heap *heap, struct vm_cell *owner);
+int vm_heap_scan_always(struct vm_heap *heap, struct vm_cell *cell);
+void vm_heap_scan_always_remove(struct vm_heap *heap, struct vm_cell *cell);
+void vm_heap_set_verify(struct vm_heap *heap, int mode, size_t every);
+size_t vm_heap_verify_violations(const struct vm_heap *heap);
 
 /* The tasks of an agent and their termination from another thread (heap.c). */
 void vm_agent_init(struct vm_agent *agent);
@@ -1009,7 +1070,7 @@ int vm_object_find(struct vm_object *object, vm_value key, struct vm_property *p
 int vm_object_lookup_ends(const struct vm_object *object, vm_value key, int *ends);
 int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
 /* Adds a property for which the caller has the shape that names it and its slot: room for the slot, then the value and the shape.  ENOMEM leaves the object as it was. */
-int vm_object_add_shaped(struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
+int vm_object_add_shaped(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
 int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);
 int vm_object_set(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, int *done);
 int vm_object_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *deleted);
@@ -1459,6 +1520,98 @@ vm_value_as_cell(
 {
 	/* The pointer. */
 	return (struct vm_cell *)(uintptr_t)value;
+}
+
+/*
+ * Dirties the card of an owner cell (a block's card, or the large cell's
+ * through vm_heap_barrier_sized), unless the owner is traced whole by every
+ * collection of the young cells.  The barriers below call it.
+ */
+static __inline void
+vm_heap_barrier_card(
+	struct vm_heap *heap,
+	struct vm_cell *owner)
+{
+	const struct vm_heap_head *head;
+	uintptr_t block;
+
+	/* A young owner is traced by every collection of the young cells. */
+	head = (const struct vm_heap_head *)(const void *)heap;
+	if ((uintptr_t)owner - head->owner_base < head->owner_size)
+		return;
+
+	/* A type whose cells may be large keeps the card in the large cell's header (and every owner goes there while checked). */
+	if (((owner->type->flags | head->slow_flags) & VM_CELL_SIZED) != 0U) {
+		vm_heap_barrier_sized(heap, owner);
+		return;
+	}
+
+	/* The card the owner starts in, and the block's summary. */
+	block = (uintptr_t)owner & ~(uintptr_t)VM_HEAP_BLOCK_MASK;
+	((uint8_t *)block)[((uintptr_t)owner & VM_HEAP_BLOCK_MASK) >> VM_HEAP_CARD_SHIFT] = VM_HEAP_CARD_DIRTY;
+	((uint8_t *)block)[VM_HEAP_CARDS_CLEAN] = 0U;
+}
+
+/*
+ * The write barrier after values were copied into an owner cell in bulk
+ * (a memcpy, a memmove, a table's growth): remembers the owner whatever the
+ * values were, while the heap has young cells.
+ */
+static __inline void
+vm_heap_barrier_owner(
+	struct vm_heap *heap,
+	struct vm_cell *owner)
+{
+	const struct vm_heap_head *head;
+
+	/* No young cell can be referred to while the target range is empty. */
+	head = (const struct vm_heap_head *)(const void *)heap;
+	if (head->target_size == 0U)
+		return;
+
+	/* The owner's card. */
+	vm_heap_barrier_card(heap, owner);
+}
+
+/*
+ * The write barrier, after a value was stored in a slot of an owner cell:
+ * remembers the owner when the value may be a young cell and the owner is
+ * not young.  Numbers, the small constants and NULL fall outside every
+ * target range, so no test of the value's kind comes first.
+ */
+static __inline void
+vm_heap_barrier_value(
+	struct vm_heap *heap,
+	struct vm_cell *owner,
+	vm_value value)
+{
+	const struct vm_heap_head *head;
+
+	/* Not a young cell. */
+	head = (const struct vm_heap_head *)(const void *)heap;
+	if ((uintptr_t)value - head->target_base >= head->target_size)
+		return;
+
+	/* The owner's card. */
+	vm_heap_barrier_card(heap, owner);
+}
+
+/* The write barrier after a cell pointer (or NULL) was stored in a slot of an owner cell. */
+static __inline void
+vm_heap_barrier(
+	struct vm_heap *heap,
+	struct vm_cell *owner,
+	const void *cell)
+{
+	const struct vm_heap_head *head;
+
+	/* Not a young cell. */
+	head = (const struct vm_heap_head *)(const void *)heap;
+	if ((uintptr_t)cell - head->target_base >= head->target_size)
+		return;
+
+	/* The owner's card. */
+	vm_heap_barrier_card(heap, owner);
 }
 
 #endif

@@ -129,6 +129,7 @@ vm_generator_call(
 		status = vm_promise_create(realm, NULL, &generator->promise);
 		if (status != 0)
 			return status;
+		vm_heap_barrier_value(realm->heap, &generator->cell, generator->promise);
 		status = vm_interpret_start(realm, function, this_value, args, count, generator, &value, &suspended);
 		status = generator_settle(realm, generator, status, value, suspended);
 		if (status != 0)
@@ -360,6 +361,7 @@ vm_delegate_start(
 	if (status != 0)
 		goto cleanup;
 	state->iterator = made;
+	vm_heap_barrier_value(realm->heap, &state->cell, made);
 	is_object = vm_value_is_object(made);
 	if (!is_object) {
 		status = vm_throw_type_error(realm, "yield* iterator is not an object");
@@ -377,6 +379,7 @@ vm_delegate_start(
 	status = vm_get(realm, made, key, &state->next);
 	if (status != 0)
 		goto cleanup;
+	vm_heap_barrier_value(realm->heap, &state->cell, state->next);
 
 	/* Publish the complete record only after both protocol reads succeeded. */
 	*result = vm_value_cell(state);
@@ -916,10 +919,12 @@ vm_async_generator_enqueue(
 	request->promise = made;
 	if (generator->queue_last != NULL) {
 		generator->queue_last->next = request;
+		vm_heap_barrier(realm->heap, &generator->queue_last->cell, request);
 	} else {
 		generator->queue_first = request;
 	}
 	generator->queue_last = request;
+	vm_heap_barrier(realm->heap, &generator->cell, request);
 
 	/* A generator that is not running goes on with the queue now. */
 	if (generator->state != VM_GENERATOR_RUNNING && generator->state != VM_GENERATOR_AWAITING_RETURN) {
@@ -1088,6 +1093,7 @@ async_generator_complete(
 	if (request == NULL)
 		return 0;
 	generator->queue_first = request->next;
+	vm_heap_barrier(realm->heap, &generator->cell, request->next);
 	if (generator->queue_first == NULL)
 		generator->queue_last = NULL;
 	request->next = NULL;

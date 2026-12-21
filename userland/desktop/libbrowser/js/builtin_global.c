@@ -739,8 +739,10 @@ global_run_eval(
 		return status;
 
 	/* A direct eval's code sees its caller's scope objects, and is reported as its source. */
-	if (caller != NULL)
+	if (caller != NULL) {
 		function->scope = caller->scope;
+		vm_heap_barrier_value(realm->heap, &function->object.cell, function->scope);
+	}
 
 	/*
 	 * The code belongs to the script that is running, marked as made at run time.  When none is known it has no URL and no
@@ -762,6 +764,7 @@ global_run_eval(
 	if (made == NULL)
 		return ENOMEM;
 	function->source = vm_value_cell(made);
+	vm_heap_barrier(realm->heap, &function->object.cell, &made->cell);
 
 	/* The run. */
 	status = vm_call(realm, vm_value_cell(function), this_value, NULL, 0, result);

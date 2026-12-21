@@ -316,6 +316,7 @@ vm_async_delegate_start(
 		goto cleanup;
 	}
 	record->iterator = made;
+	vm_heap_barrier_value(realm->heap, &record->cell, made);
 	key = vm_key_from_ascii(realm->heap, "next");
 	if (key == VM_VALUE_EMPTY) {
 		status = ENOMEM;
@@ -325,6 +326,7 @@ vm_async_delegate_start(
 	if (status != 0)
 		goto cleanup;
 	record->next = next;
+	vm_heap_barrier_value(realm->heap, &record->cell, next);
 
 	/* A synchronous iterator is wrapped, and the wrapper's own next is what the delegation calls. */
 	if (sync) {
@@ -332,12 +334,14 @@ vm_async_delegate_start(
 		if (status != 0)
 			goto cleanup;
 		record->iterator = made;
+		vm_heap_barrier_value(realm->heap, &record->cell, made);
 		wrapper = (struct vm_object *)vm_value_as_cell(made);
 		roots.slots[4] = &wrapper->cell;
 		status = vm_get(realm, made, key, &next);
 		if (status != 0)
 			goto cleanup;
 		record->next = next;
+		vm_heap_barrier_value(realm->heap, &record->cell, next);
 	}
 
 	/* Publish the complete record only after both protocol reads succeeded. */

@@ -162,8 +162,10 @@ error_install_kind(
 	constructor->data = vm_value_int32(kind);
 
 	/* A native error's constructor inherits from Error. */
-	if (base != NULL)
+	if (base != NULL) {
 		constructor->object.prototype = &base->object;
+		vm_heap_barrier(realm->heap, &constructor->object.cell, &base->object.cell);
+	}
 
 	/* Succeeded: the kind is installed. */
 	*made = constructor;
@@ -399,6 +401,7 @@ error_stack_get(
 		if (status != 0)
 			return status;
 		trace->text = text;
+		vm_heap_barrier(realm->heap, &trace->cell, &text->cell);
 		trace->count = 0;
 	}
 
@@ -419,8 +422,6 @@ error_stack_set(
 	struct vm_object *object;
 	int is_object;
 
-	UNUSED_PARAMETER(realm);
-
 	/* Only an error keeps the value. */
 	*result = VM_VALUE_UNDEFINED;
 	is_object = vm_value_is_object(this_value);
@@ -430,6 +431,7 @@ error_stack_set(
 	if (object->kind != VM_KIND_ERROR)
 		return 0;
 	object->internal = js_argument(args, count, 0);
+	vm_heap_barrier_value(realm->heap, &object->cell, object->internal);
 
 	/* Succeeded: the value is kept. */
 	return 0;

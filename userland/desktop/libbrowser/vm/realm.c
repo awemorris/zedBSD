@@ -31,7 +31,7 @@ static void realm_cell_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* A managed realm owns its C stack and host until no cell reaches it. */
 static const struct vm_cell_type realm_type = {
-    "realm", realm_cell_trace, realm_cell_finalize, 0};
+    "realm", realm_cell_trace, realm_cell_finalize, VM_CELL_PRETENURE};
 
 /* The descriptions of the well-known symbols, in the order of enum vm_well_known. */
 static const char *const realm_symbol_names[VM_SYMBOLS] = {
@@ -679,6 +679,7 @@ realm_fill(
 	if (prototype_function == NULL)
 		return ENOMEM;
 	prototype_function->object.prototype = realm->object_prototype;
+	vm_heap_barrier(realm->heap, &prototype_function->object.cell, realm->object_prototype);
 	realm->function_prototype = &prototype_function->object;
 
 	/* Array.prototype: an array whose prototype is Object.prototype. */
@@ -744,6 +745,13 @@ realm_create(
 	/* No state has been published if the realm record could not be made. */
 	if (made == NULL)
 		return ENOMEM;
+
+	/* A managed realm is traced whole by every collection of the young cells, so the stores into it take no barrier. */
+	if (managed) {
+		error = vm_heap_scan_always(heap, &made->cell);
+		if (error != 0)
+			return error;
+	}
 
 	/* Initializes state that both partial and final cleanup can release. */
 	made->heap = heap;
@@ -832,10 +840,9 @@ realm_cell_finalize(
 {
 	struct vm_realm *realm;
 
-	UNUSED_PARAMETER(heap);
-
-	/* Host cleanup may use the C realm record, so it runs before stack cleanup. */
+	/* Host cleanup may use the C realm record, so it runs before stack cleanup; the heap stops tracing the realm whole. */
 	realm = (struct vm_realm *)cell;
+	vm_heap_scan_always_remove(heap, cell);
 	if (realm->host_release != NULL)
 		realm->host_release(realm->host);
 

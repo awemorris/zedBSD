@@ -88,6 +88,9 @@
 /* How long the end of a round spends finalizing the dead cells the last collection left (vm_heap_idle_sweep), in microseconds. */
 #define VIEW_IDLE_SWEEP_US	1000U
 
+/* How far away the page's next work must be for a collection that is due soon to run at the end of a round, in milliseconds. */
+#define VIEW_IDLE_COLLECT_MS	30
+
 /* The same when an input or a frame owed waits for the script thread, in nanoseconds. */
 #define VIEW_DISPATCH_BUSY_NS	16000000U
 
@@ -1440,6 +1443,7 @@ browser_view_process(
 	struct browser_view *view)
 {
 	int windowed;
+	int timeout;
 
 	/* A view of its own threads: the program's side only (the state and the callbacks). */
 	windowed = view_front_window(view);
@@ -1452,9 +1456,38 @@ browser_view_process(
 	view_process_round(view);
 	view_stats_poll(view);
 
-	/* The round is over: the dead cells the last collection left unfinalized, for a moment. */
+	/*
+	 * The round is over.  A view that is the program's own (the script
+	 * thread of a view with its own threads collects before its wait) runs
+	 * a collection due soon now when nothing is due before a while, then
+	 * the dead cells the last collection left unfinalized, for a moment.
+	 */
+	if (view->page != NULL && view_front_of(view) == NULL) {
+		timeout = browser_view_timeout(view);
+		if (timeout < 0 || timeout >= VIEW_IDLE_COLLECT_MS)
+			(void)view_idle_collect(view, timeout);
+	}
 	if (view->page != NULL)
 		(void)vm_heap_idle_sweep(view->page->heap, VIEW_IDLE_SWEEP_US);
+}
+
+/* Collects the page's heap while the view waits at most wait_ms (negative: no bound), when its collection is due soon; whether it did. */
+int
+view_idle_collect(
+	struct browser_view *view,
+	int wait_ms)
+{
+	int64_t wait_us;
+	int collected;
+
+	/* No page, no heap. */
+	if (view->page == NULL)
+		return 0;
+	wait_us = -1;
+	if (wait_ms >= 0)
+		wait_us = (int64_t)wait_ms * 1000;
+	collected = vm_heap_idle_collect(view->page->heap, wait_us);
+	return collected;
 }
 
 /* Does the round of a view that runs on this thread (browser_view_process). */

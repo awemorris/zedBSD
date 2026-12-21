@@ -1412,6 +1412,7 @@ promise_data_function(
 	if (status != 0)
 		return status;
 	made->data = data;
+	vm_heap_barrier_value(realm->heap, &made->object.cell, data);
 
 	/* Succeeded: the function. */
 	*function = vm_value_cell(made);

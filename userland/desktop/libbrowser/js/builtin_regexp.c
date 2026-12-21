@@ -1770,6 +1770,7 @@ regexp_initialize(
 	state->flags = flags_string;
 	state->program = program;
 	object->internal = vm_value_cell(state);
+	vm_heap_barrier(realm->heap, &object->cell, &state->cell);
 
 	/* lastIndex starts at 0. */
 	error = regexp_set(realm, vm_value_cell(object), "lastIndex", vm_value_int32(0));

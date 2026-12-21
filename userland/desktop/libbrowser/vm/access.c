@@ -96,7 +96,7 @@ static int access_instanceof(struct vm_realm *realm, vm_value value, vm_value co
 static void access_keys_trace(struct vm_heap *heap, void *context);
 static int access_property_key_list(struct vm_realm *realm, vm_value source, struct wb_vector *keys);
 static int access_proxy_own_keys(struct vm_realm *realm, struct vm_proxy *proxy, struct wb_vector *keys);
-static int access_set_prototype(struct vm_object *object, struct vm_object *prototype);
+static int access_set_prototype(struct vm_heap *heap, struct vm_object *object, struct vm_object *prototype);
 static int access_proxy_get_prototype(struct vm_realm *realm, struct vm_proxy *proxy, vm_value *prototype);
 static int access_proxy_set_prototype(struct vm_realm *realm, struct vm_proxy *proxy, vm_value prototype, int *done);
 static int access_proxy_delete(struct vm_realm *realm, struct vm_proxy *proxy, vm_value key, int *deleted);
@@ -263,7 +263,7 @@ vm_set_prototype(
 		status = access_proxy_set_prototype(realm, (struct vm_proxy *)object, roots.receiver, done);
 	} else {
 		status = 0;
-		*done = access_set_prototype(object, prototype);
+		*done = access_set_prototype(realm->heap, object, prototype);
 	}
 
 	/* An abrupt trap cannot leak requested-prototype ownership or native recursion depth. */
@@ -632,6 +632,7 @@ vm_set_cached(
 	if (cache != NULL && cache->tag == offset + 1U && object->shape == cache->shapes[0] &&
 	    access_cache_plain(object) && object->kind != VM_KIND_TYPED_ARRAY && (object->flags & VM_OBJECT_ARRAY) == 0U) {
 		object->slots[cache->slot] = value;
+		vm_heap_barrier_value(realm->heap, &object->cell, value);
 		return 0;
 	}
 
@@ -900,11 +901,13 @@ vm_put_global_cached(
 			if (lexicals->slots[cache->slot] != VM_VALUE_EMPTY) {
 				heap->ic_global_counts[0]++;
 				lexicals->slots[cache->slot] = value;
+				vm_heap_barrier_value(heap, &lexicals->cell, value);
 				return 0;
 			}
 		} else if (cache->depth == 0U && global->shape == cache->shapes[1] && access_global_plain(global)) {
 			heap->ic_global_counts[0]++;
 			global->slots[cache->slot] = value;
+			vm_heap_barrier_value(heap, &global->cell, value);
 			return 0;
 		}
 	}
@@ -1584,7 +1587,7 @@ vm_define_data_cached(
 
 	/* An object of the shape the entry was made for (which has no such key): the shape that has it, with the value in the next slot.  No room for the slot leaves the object as it is and goes the general way. */
 	if (cache->tag == offset + 1U && target->shape == cache->shapes[0]) {
-		if (vm_object_add_shaped(target, cache->shapes[1], cache->slot, value) == 0)
+		if (vm_object_add_shaped(realm->heap, target, cache->shapes[1], cache->slot, value) == 0)
 			return 0;
 		goto general;
 	}
@@ -1767,6 +1770,7 @@ vm_put_global(
 	/* A let takes the new one. */
 	if (found) {
 		*property.value = value;
+		vm_heap_barrier_value(realm->heap, &property.holder->cell, value);
 		return 0;
 	}
 
@@ -1969,6 +1973,7 @@ vm_init_global_lexical(
 
 	/* Succeeded: the binding has its value. */
 	*property.value = value;
+	vm_heap_barrier_value(realm->heap, &property.holder->cell, value);
 	return 0;
 }
 
@@ -2019,6 +2024,7 @@ vm_to_object(
 	if (status != 0)
 		return status;
 	wrapper->internal = value;
+	vm_heap_barrier_value(realm->heap, &wrapper->cell, value);
 
 	/* Its kind by the primitive's type; a string's characters and length are its own properties. */
 	is_string = vm_value_is_string(value);
@@ -2521,6 +2527,7 @@ vm_for_in_next(
 			wb_vector_clear(&state->keys);
 			state->index = 0;
 			status = vm_own_property_keys(realm, (struct vm_object *)vm_value_as_cell(state->object), &state->keys);
+			vm_heap_barrier_owner(realm->heap, &state->cell);
 			if (status != 0)
 				goto cleanup;
 
@@ -2555,6 +2562,7 @@ vm_for_in_next(
 			status = wb_vector_push(&state->visited, &canonical);
 			if (status != 0)
 				goto cleanup;
+			vm_heap_barrier_value(realm->heap, &state->cell, canonical);
 			if ((descriptor.attributes & VM_PROPERTY_ENUMERABLE) == 0U)
 				continue;
 
@@ -2572,6 +2580,7 @@ vm_for_in_next(
 		if (status != 0)
 			goto cleanup;
 		state->object = prototype;
+		vm_heap_barrier_value(realm->heap, &state->cell, prototype);
 
 		/* The completed level no longer owns remaining keys; the next iteration must load its successor. */
 		wb_vector_clear(&state->keys);
@@ -5337,6 +5346,7 @@ cleanup:
 /* Sets an object's prototype when allowed (OrdinarySetPrototypeOf): not for a non-extensible object, and never into a cycle. */
 static int
 access_set_prototype(
+	struct vm_heap *heap,
 	struct vm_object *object,
 	struct vm_object *prototype)
 {
@@ -5362,6 +5372,7 @@ access_set_prototype(
 
 	/* Succeeded: the ordinary object now uses its accepted prototype. */
 	object->prototype = prototype;
+	vm_heap_barrier(heap, &object->cell, prototype);
 	return 1;
 }
 

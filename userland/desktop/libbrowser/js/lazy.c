@@ -368,6 +368,7 @@ lazy_keep_failure(
 	constants[1] = vm_value_cell(string);
 	stub->constants = constants;
 	stub->constant_count = 2U;
+	vm_heap_barrier_owner(realm->heap, &stub->cell);
 	stub->flags |= VM_CODE_LAZY_FAILED;
 	if (syntax)
 		stub->flags |= VM_CODE_LAZY_SYNTAX;
