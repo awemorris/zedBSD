@@ -818,6 +818,7 @@ input_construct_keyboard(
 	status = input_init_string(realm, init, "code", &event->code);
 	if (status != 0)
 		goto cleanup;
+	vm_heap_barrier(realm->heap, &event->cell, event->code);
 
 	/* Whether it is part of a composition. */
 	status = bind_get_option(realm, init, "isComposing", &present, &value);
@@ -829,6 +830,7 @@ input_construct_keyboard(
 	status = input_init_string(realm, init, "key", &event->key);
 	if (status != 0)
 		goto cleanup;
+	vm_heap_barrier(realm->heap, &event->cell, event->key);
 
 	/* The legacy number of the key. */
 	status = input_init_unsigned(realm, init, "keyCode", &event->key_code);

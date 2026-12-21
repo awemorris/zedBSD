@@ -743,6 +743,8 @@ bind_listeners_of(
 		*slot = vm_heap_alloc(window->realm->heap, &listeners_type, sizeof(struct bind_listeners));
 		if (*slot == NULL)
 			return ENOMEM;
+		if (node != NULL)
+			dom_node_barrier(node, *slot);
 	}
 
 	/* Succeeded: the listeners (or NULL) are found. */
@@ -2176,6 +2178,7 @@ event_construct_message(
 		status = js_builtin_array(realm, NULL, 0, &event->ports);
 		if (status != 0)
 			goto cleanup;
+		vm_heap_barrier_value(realm->heap, &event->cell, event->ports);
 	}
 
 	/* The message fields are now stored on its traced event state. */
@@ -2352,6 +2355,7 @@ event_construct_error(
 		status = event_error_scalar(realm, member, &event->error_filename);
 		if (status != 0)
 			goto cleanup;
+		vm_heap_barrier(realm->heap, &event->cell, event->error_filename);
 	}
 
 	/* Line numbers use ordinary WebIDL unsigned-long modulo conversion. */
@@ -2376,6 +2380,7 @@ event_construct_error(
 		status = bind_to_string(realm, member, &event->error_message);
 		if (status != 0)
 			goto cleanup;
+		vm_heap_barrier(realm->heap, &event->cell, event->error_message);
 	}
 
 	/* Only after argument conversion does subclass construction consult new.target.prototype. */

@@ -852,8 +852,10 @@ bind_remote_ready(
 	args[1] = vm_value_cell(realm->global);
 	for (index = 0; index < sizeof(natives) / sizeof(natives[0]); index++) {
 		status = js_builtin_function(realm, natives[index].name, natives[index].length, natives[index].native, NULL, &function);
-		if (status == 0 && natives[index].native == remote_blocked)
+		if (status == 0 && natives[index].native == remote_blocked) {
 			status = js_builtin_string(realm, REMOTE_BLOCKED, &function->data);
+			vm_heap_barrier_value(realm->heap, &function->object.cell, function->data);
+		}
 		if (status == 0)
 			status = js_builtin_value(realm, object, natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 		if (status != 0)
