@@ -85,7 +85,7 @@ struct strip_segment {
  * bytes keep their file offset, protect means the section may not be
  * removed, and remove means it is left out of the output.  group_drop marks a
  * section group, and its members, that only holds debugging sections and goes
- * as a whole.
+ * as a whole; in a member it holds the number of its group.
  */
 struct strip_section {
 	uint32_t name;
@@ -164,7 +164,7 @@ static int strip_protect_group_members(struct strip_image *image, const struct s
 static int strip_mark_debug_groups(struct strip_image *image);
 static int strip_group_is_debug(const struct strip_image *image, const struct strip_section *group);
 static int strip_settle_groups(struct strip_image *image);
-static int strip_is_group_signature(const struct strip_section *section, unsigned info);
+static int strip_is_group_signature(const struct strip_image *image, const struct strip_section *section, const struct strip_section *table, uint64_t symbol);
 static void strip_mark_candidates(struct strip_image *image);
 static int strip_is_loose_relocation(const struct strip_section *section);
 static int strip_info_is_section(const struct strip_section *section);
@@ -824,7 +824,7 @@ strip_protect_symbol_targets(
 			continue;
 
 		/* The signature of a group that goes is dropped with it. */
-		if (strip_is_group_signature(&image->sections[shndx], info))
+		if (strip_is_group_signature(image, &image->sections[shndx], table, index))
 			continue;
 
 		/* Any other symbol would be left naming nothing. */
@@ -876,8 +876,7 @@ strip_protect_group_members(
  * Marks the section groups that hold debugging sections only.
  *
  * Removing the debugging sections of such a group leaves an empty group, so
- * the group goes with them.  Only a debugging-only strip of a relocatable
- * file does this.
+ * the group goes with them.  Only a relocatable file does this.
  */
 static int
 strip_mark_debug_groups(
@@ -891,8 +890,8 @@ strip_mark_debug_groups(
 	uint32_t member;
 	int debug;
 
-	/* Linked files and full strips keep their groups as they are. */
-	if (!image->debug_only || image->type != ET_REL)
+	/* Only a relocatable file keeps its symbol table and its groups. */
+	if (image->type != ET_REL)
 		return 0;
 
 	/* Looks at every section group. */
@@ -915,11 +914,11 @@ strip_mark_debug_groups(
 
 		/* Marks the group and its members. */
 		words = image->data + group->offset;
-		group->group_drop = 1;
+		group->group_drop = (int)index;
 		group->remove = 1;
 		for (item = 1; item < count; item++) {
 			member = get32(words + item * 4U, image->little);
-			image->sections[member].group_drop = 1;
+			image->sections[member].group_drop = (int)index;
 		}
 	}
 
@@ -1030,22 +1029,30 @@ strip_settle_groups(
 }
 
 /*
- * Tells whether a symbol is the signature of a group that goes.
+ * Tells whether a symbol is the signature of the group, that goes, whose
+ * section it lies in.
  *
- * The signature is a local symbol with no type that lies in the group or in
- * one of its members, and is of no use once they are gone.
+ * The signature of a group is the symbol its sh_info names in the symbol
+ * table its sh_link names.  It is of no use once the group is gone, and no
+ * other symbol of the group's sections is dropped with it.
  */
 static int
 strip_is_group_signature(
+	const struct strip_image *image,
 	const struct strip_section *section,
-	unsigned info)
+	const struct strip_section *table,
+	uint64_t symbol)
 {
-	/* Only a section of a group that goes. */
-	if (!section->group_drop)
-		return 0;
+	const struct strip_section *group;
 
-	/* Only a local symbol with no type. */
-	return (info >> 4) == STB_LOCAL && (info & 0xfU) == 0U;
+	/* Only a section of a group that goes. */
+	if (section->group_drop <= 0)
+		return 0;
+	group = &image->sections[section->group_drop];
+
+	/* Only the symbol the group names, in the table it names. */
+	return group->link == (unsigned)(table - image->sections) &&
+	       group->info == symbol;
 }
 
 /* Chooses the sections to remove before dependencies are settled. */
@@ -1656,7 +1663,7 @@ strip_remap_symbols(
 		kind = info & 0xfU;
 		if (image->type != ET_REL ||
 		    ((bind != STB_LOCAL || kind != STT_SECTION) &&
-		     !strip_is_group_signature(&image->sections[shndx], info))) {
+		     !strip_is_group_signature(image, &image->sections[shndx], table, index))) {
 			errno = ENOTSUP;
 			return -1;
 		}

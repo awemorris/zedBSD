@@ -628,7 +628,7 @@ needs_name_table(
 	if (member->special)
 		return 0;
 
-	/* A name that does not fit the 16-byte field with its slash, or has a slash. */
+	/* A name that does not fit the 16-byte field with its slash, or has a slash or a space. */
 	return strlen(member->name) > 15 || strchr(member->name, '/') != NULL ||
 	       strchr(member->name, ' ') != NULL;
 }

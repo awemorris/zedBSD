@@ -39,6 +39,7 @@ fi
 "$zcc/as" -o "$work/debug.o" "$script_dir/fixtures/debug.s" || fail "assembling the fixture"
 "$zcc/ld" -static -o "$work/debug.exe" "$work/debug.o" || fail "linking the executable"
 "$zcc/as" -o "$work/group.o" "$script_dir/fixtures/group.s" || fail "assembling the group fixture"
+"$zcc/as" -o "$work/label.o" "$script_dir/fixtures/label.s" || fail "assembling the label fixture"
 
 # Builds the command.
 cflags="-std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -I $root"
@@ -63,6 +64,7 @@ cd "$cli" || fail "entering the work directory"
 cp "$work/debug.o" debug.o
 cp "$work/debug.exe" debug.exe
 cp "$work/group.o" group.o
+cp "$work/label.o" label.o
 
 # The fixture has what the tests remove.
 step
@@ -193,6 +195,23 @@ if has_section gg.o .rela.debug_info; then fail "-g removes the .rela.debug_info
 has_section gg.o .text.f || fail "-g keeps the member of the group of code"
 "$zcc/ld" -static -o gg-linked gg.o || fail "the stripped group object is linkable"
 "$strip" -g gg.o || fail "strip -g of a stripped group object ran"
+
+# strip with no option treats a relocatable object as -g does.
+step
+cp group.o gn.o
+"$strip" gn.o || fail "strip of the group object ran"
+if has_section gn.o .debug_info; then fail "strip removes the .debug_info of a group"; fi
+[ "$("$readelf" -S gn.o | grep -c ' .group ')" = 1 ] || fail "strip removes the debugging group and keeps the group of code"
+
+# A label of a debugging section that a kept relocation names keeps the group:
+# the label is not turned into an absolute symbol.
+step
+cp label.o gl.o
+"$strip" -g gl.o || fail "strip -g of the label object ran"
+has_section gl.o .debug_str || fail "-g keeps the section a kept relocation names"
+[ "$("$readelf" -S gl.o | grep -c ' .group ')" = 1 ] || fail "-g keeps the group of the label"
+if "$readelf" -s gl.o | grep ' ABS lbl$' > /dev/null; then fail "the label is not made absolute"; fi
+"$readelf" -s gl.o | grep ' lbl$' > /dev/null || fail "the label stays"
 
 # The usage errors.
 step

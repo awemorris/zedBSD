@@ -45,6 +45,7 @@ gcc $cflags -o "$work/ar" "$root/userland/base/ar/main.c" "$common/archive.c" \
 ar=$work/ar
 cli=$work/cli
 checks=0
+skipped=0
 
 step() {
 	checks=$((checks + 1))
@@ -63,6 +64,37 @@ header() {
 	index_size=$(field "$1" 56 10 | tr -d ' ')
 	next=$((8 + 60 + index_size + index_size % 2))
 	field "$1" "$next" 60
+}
+
+# be32 ARCHIVE OFFSET: the big-endian number of 4 bytes at the offset.
+be32() {
+	set -- $(field "$1" "$2" 4 | od -An -tu1)
+	echo $(( ($1 << 24) + ($2 << 16) + ($3 << 8) + $4 ))
+}
+
+# index_ok ARCHIVE: every offset of the symbol index, which comes first, names
+# the header of a member that is not an index or a name table.
+index_ok() {
+	count=$(be32 "$1" 68)
+	i=0
+	while [ "$i" -lt "$count" ]; do
+		off=$(be32 "$1" $((72 + i * 4)))
+		[ "$(field "$1" $((off + 58)) 2 | od -An -c | tr -d ' ')" = '`\n' ] || return 1
+		[ "$(field "$1" "$off" 2)" != "//" ] || return 1
+		[ "$(field "$1" "$off" 16)" != "/               " ] || return 1
+		i=$((i + 1))
+	done
+}
+
+# is_gnu TOOL: the tool is a GNU binutils program (not the zcc one or LLVM's).
+is_gnu() {
+	command -v "$1" > /dev/null 2>&1 && "$1" --version 2> /dev/null | grep GNU > /dev/null
+}
+
+# skip WHAT: reports a check that was not run, and counts it.
+skip() {
+	skipped=$((skipped + 1))
+	echo "ar-tests: skipped $1"
 }
 
 cd "$cli" || fail "entering the work directory"
@@ -140,8 +172,8 @@ mkdir ex
 cmp ex/x.o x.o > /dev/null || fail "the extracted member is the object"
 
 # A name longer than 15 bytes goes in the "//" name table, not in front of the
-# member, and the member header holds its offset.  GNU ar and nm read it when
-# they are installed.
+# member, and the member header holds its offset.  The checks with a GNU tool
+# are skipped, and reported, when the host has none.
 step
 cp x.o long_member_name_of_x.o
 cp x.o s.o
@@ -156,13 +188,18 @@ table_size=$(field long.a $((next + 48)) 10 | tr -d ' ')
 [ "$(field long.a $((next + 60)) 24)" = "long_member_name_of_x.o/" ] || fail "the name table holds the name"
 printf 's.o\nlong_member_name_of_x.o\n' > long.expected
 "$ar" t long.a | cmp - long.expected > /dev/null || fail "ar t lists the long name"
-if command -v ar > /dev/null 2>&1; then
+index_ok long.a || fail "an offset of the index names no member header"
+
+# GNU ar and nm read it, and the offsets of the index are right.
+if is_gnu ar && is_gnu nm; then
+	step
 	ar t long.a | cmp - long.expected > /dev/null || fail "GNU ar lists the long name"
-fi
-if command -v nm > /dev/null 2>&1 && nm -s long.a > /dev/null 2>&1; then
-	nm -s long.a | grep 'f in long_member_name_of_x.o' > /dev/null || fail "GNU nm finds f in the member with the long name"
-	nm -s long.a | grep 'f in s.o' > /dev/null || fail "GNU nm finds f in the member before it"
+	nm -s long.a > long.nm 2>&1 || fail "GNU nm reads the archive"
+	grep 'f in long_member_name_of_x.o' long.nm > /dev/null || fail "GNU nm finds f in the member with the long name"
+	grep 'f in s.o' long.nm > /dev/null || fail "GNU nm finds f in the member before it"
+else
+	skip "the GNU ar and nm check (no GNU ar or nm)"
 fi
 
-echo "ar-tests: PASS ($checks checks)"
+echo "ar-tests: PASS ($checks checks, $skipped skipped)"
 exit 0
