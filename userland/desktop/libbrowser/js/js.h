@@ -28,6 +28,7 @@
 #define JS_PARSE_SCOPED		0x4U
 #define JS_PARSE_NEW_TARGET	0x8U	/* eval code whose top level may use new.target */
 #define JS_PARSE_NO_SOURCE	0x10U	/* the browser's own code: its functions keep no source text (toString says native code) */
+#define JS_PARSE_NO_ARGUMENTS	0x20U	/* eval code whose top level may not use arguments (its call is in a class's field initializer or static block) */
 
 /*
  * The kinds of syntax-tree node.  The comment of each names what its
@@ -142,7 +143,7 @@ enum js_node_kind {
 #define JS_FLAG_ANNEX_B_VAR	0x400000U	/* set by the compiler: a block's function declaration in sloppy code whose var takes the function when the declaration runs */
 #define JS_FLAG_EVAL_NEW_TARGET	0x200000U	/* made by the compiler: a direct eval's call whose code may write new.target */
 #define JS_FLAG_FIELD_INIT	0x800000U	/* made by the compiler: the function that defines a class's instance fields (and its private methods) on this */
-#define JS_FLAG_FIELD_NEW_TARGET	0x100000U	/* made by the compiler: a new.target in an instance field's initializer, or a direct eval's call in one (the code's new.target is undefined) */
+#define JS_FLAG_FIELD_NEW_TARGET	0x100000U	/* made by the compiler: a new.target in an instance field's initializer, or a direct eval's call in a class's field initializer or static block (the code's new.target is undefined, and it cannot use arguments) */
 
 /* The kinds of property and method (op of JS_NODE_PROPERTY and JS_NODE_METHOD). */
 enum js_property_kind {

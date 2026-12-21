@@ -714,9 +714,9 @@ struct vm_stack_trace {
  * compiler's): the calling code is strict, it is scoped (its names may
  * be its function's scope objects'), it is an arrow function (its this
  * is passed in a register), a function that is not an arrow function is
- * around the call (the code may write new.target), and the call is in an
- * instance field's initializer (its new.target is undefined; set along
- * with the one before).
+ * around the call (the code may write new.target), and the call is in a
+ * class's field initializer or static block (its new.target is undefined
+ * and it cannot use arguments; set along with the one before).
  */
 #define VM_EVAL_RECORD_STRICT	0x1U
 #define VM_EVAL_RECORD_SCOPED	0x2U
