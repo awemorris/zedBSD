@@ -97,7 +97,8 @@ static int input_rendered(const struct layout_tree *tree, const struct dom_node 
 static struct dom_node *input_next(const struct dom_node *node, const struct dom_node *root);
 static int input_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
 static int input_is_button(const struct dom_node *node);
-static int input_link_in_document(struct page *page, const char *href);
+static int input_link_by_window(struct page *page, const struct dom_node *node, const char *href);
+static int input_link_downloads(struct page *page, const struct dom_node *node);
 static int input_compare_stops(const struct input_stop *left, const struct input_stop *right);
 static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
 static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
@@ -1175,9 +1176,9 @@ page_activate_focused(
 	if (canceled)
 		*found = 0;
 
-	/* A link in an iframe's document, one that names a browsing context to open in, or one to a fragment of the document, is followed by its document's window (as a click there is), not the view. */
+	/* A link in an iframe's document, one that names a browsing context to open in, or one the page's window follows, is followed by its document's window (as a click there is), not the view. */
 	if (*found && (element->node.document != page->document || bind_click_targeted(element) ||
-	    input_link_in_document(page, wb_buffer_string(href)))) {
+	    input_link_by_window(page, &element->node, wb_buffer_string(href)))) {
 		*found = 0;
 		error = bind_click_follow(window, element, 1);
 		if (error != 0)
@@ -1263,8 +1264,8 @@ page_click_follow(
 /*
  * Follows a link of the page's own document by the activation of the
  * page's window when the window navigates it: one that names a browsing
- * context to open in, or one to a fragment of the document itself (which
- * scrolls, and loads nothing).
+ * context to open in, or one the window follows (input_link_by_window),
+ * which fires its navigate event first.
  */
 int
 page_click_follow_targeted(
@@ -1286,7 +1287,7 @@ page_click_follow_targeted(
 	if (!bind_click_targeted((struct dom_element *)target)) {
 		wb_buffer_init(&href);
 		error = input_link_of(page, target, &href, &found);
-		inside = error == 0 && found && input_link_in_document(page, wb_buffer_string(&href));
+		inside = error == 0 && found && input_link_by_window(page, target, wb_buffer_string(&href));
 		wb_buffer_release(&href);
 		if (error != 0)
 			return error;
@@ -2435,25 +2436,31 @@ input_link_of(
 }
 
 /*
- * Tells whether a link's absolute URL is a fragment of the page's own
- * document (the document's URL apart from the fragment, with one), which
- * the page's window navigates to without loading; a window whose scripts
- * were stopped navigates nothing, so the view loads it.
+ * Tells whether the page's window follows a link of its own document (at
+ * node, with its absolute URL), as a script's click does: its navigate
+ * event fires, then a fragment of the document is navigated to there
+ * without a load, and another document is asked of the program.  The view
+ * follows the link itself when the window's scripts were stopped (nothing
+ * would navigate), and for a download, a javascript: URL and a local file
+ * the page may not open (it says so in the console).
  */
 static int
-input_link_in_document(
+input_link_by_window(
 	struct page *page,
+	const struct dom_node *node,
 	const char *href)
 {
 	struct net_url current;
 	struct net_url target;
 	struct wb_buffer left;
 	struct wb_buffer right;
-	int same;
+	int followed;
 	int error;
 
-	/* Only a window whose scripts run navigates. */
+	/* Only a window whose scripts run navigates, and it downloads nothing. */
 	if (page->window == NULL || bind_window_was_terminated(page->window))
+		return 0;
+	if (input_link_downloads(page, node))
 		return 0;
 
 	/* The page's URL, and the link's against it. */
@@ -2466,19 +2473,43 @@ input_link_in_document(
 		return 0;
 	}
 
-	/* A fragment, and the same URL without the fragments. */
-	same = 0;
+	/* A fragment of the document (the same URL without the fragments), or another document the page may open. */
 	wb_buffer_init(&left);
 	wb_buffer_init(&right);
-	if (target.fragment != NULL &&
-	    net_url_serialize(&current, 1, &left) == 0 &&
-	    net_url_serialize(&target, 1, &right) == 0)
-		same = strcmp(wb_buffer_string(&left), wb_buffer_string(&right)) == 0;
+	followed = 0;
+	if (net_url_serialize(&current, 1, &left) == 0 && net_url_serialize(&target, 1, &right) == 0) {
+		if (target.fragment != NULL && strcmp(wb_buffer_string(&left), wb_buffer_string(&right)) == 0)
+			followed = 1;
+		else
+			followed = strcmp(target.scheme, "javascript") != 0 && page_may_open(wb_buffer_string(&left), href);
+	}
 	wb_buffer_release(&left);
 	wb_buffer_release(&right);
 	net_url_release(&current);
 	net_url_release(&target);
-	return same;
+	return followed;
+}
+
+/* Tells whether the HTML link that is a node or its nearest ancestor downloads its target (it has a download attribute). */
+static int
+input_link_downloads(
+	struct page *page,
+	const struct dom_node *node)
+{
+	struct dom_attribute *attribute;
+	int depth;
+
+	/* The node, then its ancestors, to the first link. */
+	for (depth = 0; node != NULL && depth < INPUT_DEPTH; depth++) {
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_A) && input_has_attribute(page, (const struct dom_element *)node, "href", &attribute))
+			return input_has_attribute(page, (const struct dom_element *)node, "download", &attribute);
+		if (node->type == DOM_ELEMENT && input_svg_link(page, (const struct dom_element *)node, &attribute))
+			return 0;
+		node = dom_event_parent(node, node, 1);
+	}
+
+	/* No link. */
+	return 0;
 }
 
 /* Tells whether a node is a button (a <button>, or an input of a button's type). */
