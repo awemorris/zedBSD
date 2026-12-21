@@ -44,6 +44,7 @@ static int node_contains(struct vm_realm *realm, vm_value this_value, const vm_v
 static int node_compare_position(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_before(const struct dom_node *first, const struct dom_node *second);
 static int node_clone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int node_template_inert(const struct dom_node *node);
 static int node_link(struct vm_realm *realm, vm_value this_value, struct dom_node *linked, vm_value *result);
 static int node_prototype_index(const struct dom_node *node);
 static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, vm_value value);
@@ -1997,14 +1998,74 @@ node_clone(
 	/* Retain the native result across wrapper allocation. */
 	copy_root = &clone->cell;
 
+	/* A copy of a template's contents is of their inert document too; another one's images start loading. */
+	if (node_template_inert(node))
+		clone->flags |= DOM_NODE_TEMPLATE_INERT;
+	status = bind_images_adopted(clone);
+
 	/* Current native ownership determines the wrapper even through a borrowed method. */
-	status = bind_wrap(window, clone, result);
+	if (status == 0)
+		status = bind_wrap(window, clone, result);
 	vm_heap_remove_root(realm->heap, &copy_root);
 	vm_heap_remove_root(realm->heap, &source_root);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the caller receives an independent complete node graph. */
+	return 0;
+}
+
+/*
+ * Tells whether a node is of a template's inert contents document: a script
+ * moved it there, or its shadow-including root is a template's contents.
+ */
+static int
+node_template_inert(
+	const struct dom_node *node)
+{
+	const struct dom_node *root;
+	const struct dom_element *host;
+
+	/* A node marked when it went into a template's contents. */
+	if ((node->flags & DOM_NODE_TEMPLATE_INERT) != 0)
+		return 1;
+
+	/* Otherwise its shadow-including root tells: a template's contents are the fragment roots that are not shadow roots. */
+	root = dom_tree_root(node);
+	for (host = dom_shadow_host(root); host != NULL; host = dom_shadow_host(root))
+		root = dom_tree_root(&host->node);
+	return (root->flags & DOM_NODE_TEMPLATE_INERT) != 0 || dom_fragment_host(root) != NULL;
+}
+
+/*
+ * Starts the load of each <img> in a subtree that a script copied or adopted
+ * without putting it into a tree, so that its load or error event follows.
+ * Nothing loads in a document without a live window or in a template's
+ * contents.
+ */
+int
+bind_images_adopted(
+	struct dom_node *node)
+{
+	struct bind_window *window;
+	struct dom_node *walk;
+	int status;
+
+	/* The window of the document the subtree is of now. */
+	window = node->document->view;
+	if (window == NULL || window->detached || window->host.image == NULL || node_template_inert(node))
+		return 0;
+
+	/* Each image not watched before, in shadow-including tree order. */
+	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || ((struct dom_element *)walk)->image_watched)
+			continue;
+		status = window->host.image(window->host.context, (struct dom_element *)walk, 0, NULL);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the subtree's images are loaded or on their way. */
 	return 0;
 }
 
