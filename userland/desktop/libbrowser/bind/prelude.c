@@ -54,6 +54,7 @@ static int prelude_take_listeners(struct vm_realm *realm, vm_value this_value, c
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_navigator_local(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fully_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_initial_blank(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -90,6 +91,7 @@ static int prelude_set_joint_hook(struct vm_realm *realm, vm_value this_value, c
 static int prelude_joint_record(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_traverse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_joint_go(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_closed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_relative(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -552,6 +554,45 @@ prelude_load_ended(
 	window = bind_window_of(realm);
 	*result = vm_value_boolean(window->load_ended);
 	return 0;
+}
+
+/*
+ * navigatorLocal(): whether the document of the window whose script started the running navigation (this window's own,
+ * outside a navigation entry) is a local file, an initial blank one judged by the base it took from its parent.
+ */
+static int
+prelude_navigator_local(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct wb_buffer url;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Another window's script: its URL, kept for as long as the entry runs. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(0);
+	if (window->navigation_depth != 0U && window->navigator_url != NULL) {
+		*result = vm_value_boolean(strncmp(window->navigator_url, "file:", 5) == 0);
+		return 0;
+	}
+
+	/* This window's own document. */
+	if (window->document == NULL)
+		return 0;
+	wb_buffer_init(&url);
+	status = bind_document_url(window->document, 1, &url);
+	if (status == 0)
+		*result = vm_value_boolean(strncmp(wb_buffer_string(&url), "file:", 5) == 0);
+	wb_buffer_release(&url);
+	return status;
 }
 
 /* fullyActive(): whether the window's document is the active one of a connected frame or of the top-level view (not a removed frame's). */
@@ -1663,6 +1704,49 @@ prelude_joint_record(
 	arguments[2] = js_argument(args, count, 0);
 	arguments[3] = js_argument(args, count, 1);
 	status = vm_call(realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 4, result);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	*result = vm_value_boolean(status == 0);
+	return status;
+}
+
+/*
+ * jointGo(delta): has this frame's top-level window traverse its joint session history by delta (a frame's history.go(),
+ * back() and forward() step through the history of the whole page), through that window's joint hook.  False says nothing
+ * was asked (a top-level window, a tree under a frame of another agent, a delta that is no number): the frame goes alone.
+ */
+static int
+prelude_joint_go(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *top;
+	vm_value arguments[2];
+	vm_value returned;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_FALSE;
+	window = bind_window_of(realm);
+	if (window == NULL || window->frame == NULL || window->detached || window->top_global == NULL ||
+	    !vm_value_is_number(js_argument(args, count, 0)))
+		return 0;
+	status = bind_window_of_global(realm, vm_value_cell(window->top_global), &top);
+	if (status != 0)
+		return status;
+	if (top == NULL || top == window || top->detached || top->remote_framed || top->joint_hook == NULL)
+		return 0;
+
+	/* The top-level window's hook steps: (4, delta); an exception it throws is the top-level window's own. */
+	arguments[0] = vm_value_int32(4);
+	arguments[1] = js_argument(args, count, 0);
+	status = vm_call(realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
 	if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
 		status = 0;
@@ -5121,6 +5205,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "loadEnded", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "navigatorLocal", 0, prelude_navigator_local, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "navigatorLocal", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "fullyActive", 0, prelude_fully_active, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "fullyActive", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -5292,6 +5380,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "jointLength", 0, prelude_joint_length, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "jointLength", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "jointGo", 1, prelude_joint_go, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "jointGo", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "windowPost", 4, prelude_window_post, NULL, &function);
 	if (status == 0)

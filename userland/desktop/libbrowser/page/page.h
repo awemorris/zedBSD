@@ -292,6 +292,8 @@ struct page {
 	size_t parse_fed;
 	int parse_encoding;
 	struct css_engine *css;
+	/* The engine css took the place of, kept until a layout is made of css, for what the styles changed from (NULL for none). */
+	struct css_engine *retired_css;
 	struct text_system text;
 	int text_open;
 	struct layout_tree layout;

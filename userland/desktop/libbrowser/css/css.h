@@ -1603,6 +1603,13 @@ void css_engine_set_changed(struct css_engine *engine, void (*changed)(void *con
  * change of CSS transitions).  It does not run script, and it may be called on the style thread.
  */
 void css_engine_set_restyling(struct css_engine *engine, void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after), void *context);
+/*
+ * Sets the engine this one takes the place of: until css_engine_settle, a style the new engine keeps for the first time is told to the
+ * restyling function with the style the previous engine kept for the element as the one before.  The previous engine must stay until then.
+ */
+void css_engine_set_previous(struct css_engine *engine, struct css_engine *previous);
+/* Lets go of the styles kept for what the next ones change from (the engine set previous, and the styles of a whole drop): a layout is done. */
+void css_engine_settle(struct css_engine *engine);
 /* How many styles the engine keeps now. */
 uint64_t css_engine_kept_styles(const struct css_engine *engine);
 uint64_t css_engine_detached_styles(const struct css_engine *engine);

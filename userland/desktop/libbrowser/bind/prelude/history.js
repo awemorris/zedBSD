@@ -725,8 +725,9 @@
       if (o.sourceElement === undefined && g.__zedSource) { o.sourceElement = g.__zedSource; delete g.__zedSource; }
       if (o.formData === undefined && g.__zedForm) { o.formData = g.__zedForm; delete g.__zedForm; }
       if (/^javascript:/i.test(url)) { runJavascriptURL(url); return; }
-      // A page that is not a local file cannot navigate to one.
-      if (/^file:/i.test(url) && !/^file:/i.test(now)) return;
+      // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial
+      // about:blank document is not one, though its parent may be.
+      if (/^file:/i.test(url) && !native.navigatorLocal()) return;
       if (handling === 'auto') handling = url === now ? 'replace' : 'push';
       if (handling === 'reload') {
         fireNavigate({ type: 'reload', url: url, navState: o.navState, sameDocument: false, sourceElement: o.sourceElement });
@@ -944,10 +945,16 @@
         jointPos = jointLength;
       }
     }
-    // How many of the steps done are of a frame (for the length) or of the page itself.
+    // How many of the steps done are of a frame or of the page itself.
     function jointDone(ofFrame) {
       var n = 0, i;
       for (i = 0; i < jointPos; i++) if ((jointSteps[i].frame !== null) === ofFrame) n++;
+      return n;
+    }
+    // How many entries the frames' steps add to the session history: those undone are still in it (until a new step drops them).
+    function jointFrames() {
+      var n = 0, i;
+      for (i = 0; i < jointLength; i++) if (jointSteps[i].frame !== null) n++;
       return n;
     }
     // The page's own traversal (any way it came) moves the position over the steps to the page's own entry it is at.
@@ -969,16 +976,25 @@
       SET_TIMEOUT(function () { native.jointTraverse(step.frame, key); }, 0);
       return true;
     }
+    // Steps this window's joint session history by delta (only the latest step of a frame is undone or done again).
+    function goJoint(delta) {
+      if (jointGo(delta)) return;
+      traverse(function () { return entries[current + delta] || null; });
+    }
     // The natives call this: (0, frame, prev, key) in a top-level window for a step one of its frames made, (1, handle) in a
     // frame for a step its top-level window undoes or does again (the entry may be of another origin), (2) in a top-level window
-    // for the length of the joint session history.
+    // for the length of the joint session history, (4, delta) in a top-level window for a frame's history.go(delta).
     native.setJointHook(function (op, a, b, c) {
       var e;
       if (op === 0) {
         jointPush({ frame: a, prev: b, key: c });
         return;
       }
-      if (op === 2) return entries.length + jointDone(true);
+      if (op === 2) return entries.length + jointFrames();
+      if (op === 4) {
+        goJoint(a | 0);
+        return;
+      }
       e = findHandle(a);
       if (e && native.fullyActive()) traverse(function () { return findHandle(a); });
     });
@@ -996,7 +1012,7 @@
           n = native.jointLength();
           if (typeof n === 'number') return n;
         }
-        return entries.length + jointDone(true);
+        return entries.length + jointFrames();
       },
       state: function () { return classicState; },
       scrollRestoration: function () {
@@ -1010,8 +1026,10 @@
       go: function (delta, what) {
         if (!native.fullyActive()) throw notActive("Failed to execute '" + what + "' on 'History'");
         if (delta === 0) { locationReload(); return; }
-        if (jointGo(delta)) return;
-        traverse(function () { return entries[current + delta] || null; });
+        // A frame steps through the joint session history its top-level window keeps (the step may be of another frame or
+        // of that window itself); alone only where there is none to ask.
+        if (native.frameElement() !== null && native.jointGo(delta)) return;
+        goJoint(delta);
       },
       pushOrReplace: function (data, url, handling) {
         if (!native.fullyActive()) throw notActive("Failed to execute '" + handling + "State' on 'History'");
