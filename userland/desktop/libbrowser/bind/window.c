@@ -280,7 +280,6 @@ static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
 static int window_define_tag(struct vm_realm *realm, struct vm_object *object, const char *name);
 static int window_make_interface(struct bind_window *window, int index, struct vm_function **constructors);
-static int window_enumerate_dom_member(struct vm_realm *realm, struct vm_object *prototype, const char *name);
 static int window_define_globals(struct bind_window *window);
 static int window_make_console(struct bind_window *window);
 static int window_console_write(struct vm_realm *realm, int level, const vm_value *args, unsigned count, vm_value *result);
@@ -2413,38 +2412,32 @@ bind_get_option(
 	return 0;
 }
 
-/* Refines a just-published native IDL member's enumerable flag without changing its native value or other flags. */
-static int
-window_enumerate_dom_member(
+/*
+ * Defines a WebIDL operation (of an interface, a namespace or the global
+ * object): a native method, enumerable, writable and configurable.
+ */
+int
+bind_define_operation(
 	struct vm_realm *realm,
-	struct vm_object *prototype,
-	const char *name)
+	struct vm_object *object,
+	const char *name,
+	unsigned length,
+	vm_native method)
 {
-	struct vm_property property;
-	vm_value key;
-	int found;
-	int status;
+	struct vm_function *function;
+	int error;
 
-	/* The existing native member owns its actual key and accessor or method value. */
-	key = vm_key_from_ascii(realm->heap, name);
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+	/* The function. */
+	error = js_builtin_function(realm, name, length, method, NULL, &function);
+	if (error != 0)
+		return error;
 
-	/* A failed lookup cannot publish a partially refined native interface. */
-	found = vm_object_get_own(prototype, key, &property);
-	if (found < 0)
-		return -found;
+	/* The property. */
+	error = js_builtin_value(realm, object, name, vm_value_cell(function), JS_BUILTIN_METHOD | VM_PROPERTY_ENUMERABLE);
+	if (error != 0)
+		return error;
 
-	/* A missing generated member indicates incomplete native interface publication. */
-	if (found == 0)
-		return EINVAL;
-
-	/* Preserve genuine function/accessor identities and every descriptor flag except enumerability. */
-	status = vm_object_define(realm->heap, prototype, key, *property.value, property.attributes | VM_PROPERTY_ENUMERABLE);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the scoped Range member has its required native enumerable descriptor. */
+	/* Succeeded: the operation is defined. */
 	return 0;
 }
 
@@ -2518,21 +2511,12 @@ window_make_interface(
 		return ENOMEM;
 	window->prototypes[index] = prototype;
 
-	/* The attributes, accessors on the prototype. */
+	/* The attributes, accessors on the prototype, enumerable and configurable as WebIDL's are. */
 	for (attribute = table->attributes; attribute != NULL && attribute->name != NULL; attribute++) {
-		error = js_builtin_accessor(realm, prototype, attribute->name, attribute->getter, attribute->setter);
+		error = js_builtin_accessor_flags(realm, prototype, attribute->name, attribute->getter, attribute->setter,
+		    VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 		if (error != 0)
 			return error;
-
-		/* Scoped native IDL attributes enumerate on their relevant prototype. */
-		if (index == BIND_ABSTRACT_RANGE ||
-		    index == BIND_RANGE ||
-		    index == BIND_ERROR_EVENT ||
-		    index == BIND_HTML_SCRIPT_ELEMENT) {
-			error = window_enumerate_dom_member(realm, prototype, attribute->name);
-			if (error != 0)
-				return error;
-		}
 	}
 
 	/* Every interface prototype supplies its WebIDL class label. */
@@ -2540,18 +2524,11 @@ window_make_interface(
 	if (error != 0)
 		return error;
 
-	/* The operations, methods on the prototype. */
+	/* The operations, methods on the prototype, enumerable, writable and configurable as WebIDL's are. */
 	for (operation = table->operations; operation != NULL && operation->name != NULL; operation++) {
-		error = js_builtin_method(realm, prototype, operation->name, operation->length, operation->method);
+		error = bind_define_operation(realm, prototype, operation->name, operation->length, operation->method);
 		if (error != 0)
 			return error;
-
-		/* Range and the concrete Text split use the enumerable writable configurable WebIDL descriptor. */
-		if (index == BIND_RANGE || index == BIND_TEXT) {
-			error = window_enumerate_dom_member(realm, prototype, operation->name);
-			if (error != 0)
-				return error;
-		}
 	}
 
 	/* HTML elements, the document and the window have the event handler attributes (the body and frameset elements the window's). */
@@ -2667,15 +2644,15 @@ window_make_console(
 	window->console = console;
 
 	/* Its methods, one per level. */
-	error = js_builtin_method(realm, console, "log", 0, window_console_log);
+	error = bind_define_operation(realm, console, "log", 0, window_console_log);
 	if (error == 0)
-		error = js_builtin_method(realm, console, "info", 0, window_console_info);
+		error = bind_define_operation(realm, console, "info", 0, window_console_info);
 	if (error == 0)
-		error = js_builtin_method(realm, console, "warn", 0, window_console_warn);
+		error = bind_define_operation(realm, console, "warn", 0, window_console_warn);
 	if (error == 0)
-		error = js_builtin_method(realm, console, "error", 0, window_console_error);
+		error = bind_define_operation(realm, console, "error", 0, window_console_error);
 	if (error == 0)
-		error = js_builtin_method(realm, console, "debug", 0, window_console_debug);
+		error = bind_define_operation(realm, console, "debug", 0, window_console_debug);
 	if (error != 0)
 		return error;
 

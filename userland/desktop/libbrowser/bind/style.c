@@ -259,7 +259,7 @@ bind_style_install(
 		if (status != 0)
 			return status;
 	}
-	status = js_builtin_method(window->realm, css, "supports", 2, style_css_supports);
+	status = bind_define_operation(window->realm, css, "supports", 2, style_css_supports);
 	if (status != 0)
 		return status;
 
