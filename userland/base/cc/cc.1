@@ -1871,7 +1871,7 @@ In a function the keyword also begins a statement: basic asm
 .BR volatile ,
 which a basic statement is not unless written), and extended asm
 .RB \(lq "__asm__ volatile (" " string " ": outputs : inputs : clobbers );" \(rq
-for x86_64 and riscv64 only (on another target it is an error).
+for x86_64, arm64 and riscv64 only (on another target it is an error).
 Each operand is a constraint string and an expression in parentheses, with an
 optional name in square brackets that the template can use as
 .BR %[ name ] .
@@ -2005,6 +2005,125 @@ and
 .B gp
 and
 .B tp
+cannot be clobbered.
+.PP
+On arm64 the constraint letters are
+.B r
+(a general register),
+.B w
+(a floating-point and vector register, for a
+.B float
+or a
+.BR double ;
+a
+.B "long double"
+cannot be in one),
+.B m
+(memory, written
+.BR [reg] ),
+.B i
+and
+.B n
+(an integer constant expression, written as a decimal number without a
+.BR # ),
+and the digits
+.B 0
+to
+.BR 9 ;
+an output begins with
+.B =
+or
+.BR + ,
+and
+.B &
+marks an early output.
+The registers are taken in the order the compiler allocates them
+.RB ( x9
+to
+.BR x14 ,
+.B x0
+to
+.BR x8 ,
+.B x19
+to
+.BR x28 ;
+.B v16
+to
+.BR v29 ,
+.B v0
+to
+.BR v15 ),
+so a clobber keeps a register out of the operands and a callee-saved
+register named in the clobbers (x19 to x28, and the low 64 bits of v8 to
+v15) is saved and restored by the function.
+A general register is written by its
+.B x
+name, and the modifier
+.B w
+writes the
+.B w
+name (the modifier
+.B x
+is the default); a floating-point register is written by the size of its type
+.RB ( s
+for a
+.BR float ,
+.B d
+for a
+.BR double ),
+and the modifiers
+.BR b ,
+.BR h ,
+.BR s ,
+.B d
+and
+.B q
+write the name of that size.
+The modifier
+.B c
+writes a constant without punctuation; a constant is written without a
+.BR # ,
+so a template writes
+.B #%2
+where the instruction needs one.
+An input of 32 bits or fewer is moved with a 32-bit move, so the bits of the
+register above the 32nd are zero; the bits above the width of an 8-bit or
+16-bit input are not defined, so a template that reads them must extend the
+value itself.
+A clobber is a register by its name
+.B x0
+to
+.BR x30 ,
+.B w0
+to
+.BR w30 ,
+.B lr
+(x30),
+.B v0
+to
+.BR v31 ,
+or
+.BR b ,
+.BR h ,
+.BR s ,
+.B d
+or
+.B q
+followed by the number,
+.B memory
+or
+.BR cc ;
+the stack pointer
+.RB ( sp ,
+.BR wsp ),
+the frame pointer
+.RB ( x29 ,
+.BR fp ),
+the platform register
+.RB ( x18 )
+and the zero register
+.RB ( xzr ,
+.BR wzr )
 cannot be clobbered.
 .PP
 At most 30 operands and 32 clobbers are accepted.
@@ -2219,9 +2338,13 @@ The assembler does not count the data directives in text
 .B .rept
 and the like) when it estimates the length of a branch.
 .PP
-Inline assembly is read, checked and compiled for x86_64 and riscv64 only; the compiler
+Inline assembly is read, checked and compiled for x86_64, arm64 and riscv64 only; the compiler
 chooses the registers of the operands that name no register in its own
 order, and the assembler has not every instruction an asm template may use.
+On arm64 a floating-point register operand cannot hold a
+.BR "long double" ,
+and the assembler has no vector instructions, so the register of such an operand
+is written by its size and not as a vector arrangement.
 The plain word
 .B asm
 is not a keyword.

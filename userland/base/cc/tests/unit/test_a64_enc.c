@@ -956,7 +956,7 @@ static const struct a64_vector fp_vectors[] = {
 };
 
 /*
- * SVC, BRK, NOP, WFE, MRS of tpidr_el0, DMB and CLREX.
+ * SVC, BRK, the hints, MRS and MSR, the barriers, DC and IC.
  */
 static const struct a64_vector system_vectors[] = {
 	{ "svc #0", 0xD4000001U, "SVC imm16=0: 0xD4000001" },
@@ -977,7 +977,57 @@ static const struct a64_vector system_vectors[] = {
 	{ "dmb st", 0xD5033EBFU, "DMB with CRm=0b1110: 0xD50330BF | 14<<8" },
 	{ "dmb osh", 0xD50333BFU, "DMB with CRm=0b0011: 0xD50330BF | 3<<8" },
 	{ "dmb nshld", 0xD50335BFU, "DMB with CRm=0b0101: 0xD50330BF | 5<<8" },
-	{ "clrex", 0xD5033F5FU, "CLREX with CRm=15: 0xD503305F | 15<<8" }
+	{ "clrex", 0xD5033F5FU, "CLREX with CRm=15: 0xD503305F | 15<<8" },
+	{ "mrs x0, cntvct_el0", 0xD53BE040U, "MRS CNTVCT_EL0: 0xD5200000 | 3<<19 | 3<<16 | 14<<12 | 0<<8 | 2<<5 | 0" },
+	{ "mrs x1, cntfrq_el0", 0xD53BE001U, "MRS CNTFRQ_EL0: op2=0, Rt=1" },
+	{ "mrs x2, cntpct_el0", 0xD53BE022U, "MRS CNTPCT_EL0: op2=1, Rt=2" },
+	{ "mrs x3, tpidr_el0", 0xD53BD043U, "MRS TPIDR_EL0, Rt=3" },
+	{ "mrs x4, tpidrro_el0", 0xD53BD064U, "MRS TPIDRRO_EL0: op2=3, Rt=4" },
+	{ "mrs x5, ctr_el0", 0xD53B0025U, "MRS CTR_EL0: CRn=0 op2=1, Rt=5" },
+	{ "mrs x6, dczid_el0", 0xD53B00E6U, "MRS DCZID_EL0: CRn=0 op2=7, Rt=6" },
+	{ "mrs x7, fpcr", 0xD53B4407U, "MRS FPCR: CRn=4 CRm=4 op2=0, Rt=7" },
+	{ "mrs x8, fpsr", 0xD53B4428U, "MRS FPSR: CRn=4 CRm=4 op2=1, Rt=8" },
+	{ "mrs x9, nzcv", 0xD53B4209U, "MRS NZCV: CRn=4 CRm=2 op2=0, Rt=9" },
+	{ "mrs x30, cntvct_el0", 0xD53BE05EU, "MRS CNTVCT_EL0 with Rt=30" },
+	{ "mrs x9, cntvct_el0", 0xD53BE049U, "MRS CNTVCT_EL0 with Rt=9" },
+	{ "mrs x9, cntfrq_el0", 0xD53BE009U, "MRS CNTFRQ_EL0 with Rt=9" },
+	{ "mrs x9, tpidr_el0", 0xD53BD049U, "MRS TPIDR_EL0 with Rt=9" },
+	{ "mrs xzr, tpidr_el0", 0xD53BD05FU, "MRS with Rt=31 (the zero register)" },
+	{ "mrs x0, s3_3_c14_c0_2", 0xD53BE040U, "the general form of CNTVCT_EL0" },
+	{ "mrs x0, s3_0_c0_c0_0", 0xD5380000U, "the general form with op1=0: 3<<19 | 0<<16" },
+	{ "mrs x0, s2_0_c0_c0_0", 0xD5300000U, "the general form with op0=2: 2<<19" },
+	{ "mrs x12, s3_7_c15_c15_7", 0xD53FFFECU, "the general form with every field at its maximum, Rt=12" },
+	{ "msr tpidr_el0, x0", 0xD51BD040U, "MSR TPIDR_EL0: 0xD5000000 | 3<<19 | 3<<16 | 13<<12 | 2<<5 | 0" },
+	{ "msr fpcr, x1", 0xD51B4401U, "MSR FPCR, Rt=1" },
+	{ "msr fpsr, x2", 0xD51B4422U, "MSR FPSR, Rt=2" },
+	{ "msr nzcv, x3", 0xD51B4203U, "MSR NZCV, Rt=3" },
+	{ "msr s3_3_c13_c0_2, x30", 0xD51BD05EU, "the general form of TPIDR_EL0, Rt=30" },
+	{ "msr s2_3_c4_c5_6, x7", 0xD51345C7U, "the general form with op0=2: 0xD5000000 | 2<<19 | 3<<16 | 4<<12 | 5<<8 | 6<<5 | 7" },
+	{ "isb", 0xD5033FDFU, "ISB with CRm=15: 0xD50330DF | 15<<8" },
+	{ "dsb ish", 0xD5033B9FU, "DSB with CRm=0b1011: 0xD503309F | 11<<8" },
+	{ "dsb sy", 0xD5033F9FU, "DSB with CRm=0b1111" },
+	{ "dsb ishst", 0xD5033A9FU, "DSB with CRm=0b1010" },
+	{ "dsb ishld", 0xD503399FU, "DSB with CRm=0b1001" },
+	{ "dsb osh", 0xD503339FU, "DSB with CRm=0b0011" },
+	{ "yield", 0xD503203FU, "HINT #1: 0xD503201F | 1<<5" },
+	{ "wfi", 0xD503207FU, "HINT #3: 0xD503201F | 3<<5" },
+	{ "sev", 0xD503209FU, "HINT #4: 0xD503201F | 4<<5" },
+	{ "sevl", 0xD50320BFU, "HINT #5: 0xD503201F | 5<<5" },
+	{ "hint #0", 0xD503201FU, "HINT #0 is NOP" },
+	{ "hint #1", 0xD503203FU, "HINT #1 is YIELD" },
+	{ "hint #5", 0xD50320BFU, "HINT #5 is SEVL" },
+	{ "hint #34", 0xD503245FU, "HINT #34: 0xD503201F | 34<<5" },
+	{ "hint #127", 0xD5032FFFU, "HINT #127: 0xD503201F | 127<<5" },
+	{ "dc civac, x0", 0xD50B7E20U, "DC CIVAC: SYS op1=3 CRn=7 CRm=14 op2=1: 0xD5080000 | 3<<16 | 7<<12 | 14<<8 | 1<<5 | 0" },
+	{ "dc cvau, x1", 0xD50B7B21U, "DC CVAU: CRm=11, Rt=1" },
+	{ "dc cvac, x2", 0xD50B7A22U, "DC CVAC: CRm=10, Rt=2" },
+	{ "dc zva, x4", 0xD50B7424U, "DC ZVA: CRm=4, Rt=4" },
+	{ "ic ivau, x5", 0xD50B7525U, "IC IVAU: CRm=5, Rt=5" },
+	{ "dc cvau, x30", 0xD50B7B3EU, "DC CVAU with Rt=30" },
+	{ "dc cvau, x9", 0xD50B7B29U, "DC CVAU with Rt=9" },
+	{ "ic ivau, x9", 0xD50B7529U, "IC IVAU with Rt=9" },
+	{ "add w9, w9, 40", 0x1100A129U, "ADD of an immediate written without the hash: the same word as #40" },
+	{ "mov x9, 40", 0xD2800509U, "MOVZ x9, #40 written without the hash" }
 };
 
 /*
@@ -1240,7 +1290,7 @@ static const struct patch_case patch_cases[] = {
  */
 static const char *const rejected_texts[] = {
 	/* Unknown mnemonics, and mnemonics of other architectures or outside the table. */
-	"foo x0, x1", "mov", "movs x0, x1", "adds x0, x1, #1", "lsl", "ldr", "wfi", "isb", "tbz x0, #3, 1f", "ldxr x0, [x1]", "ubfx x0, x1, #1, #3",
+	"foo x0, x1", "mov", "movs x0, x1", "adds x0, x1, #1", "lsl", "ldr", "tbz x0, #3, 1f", "ldxr x0, [x1]", "ubfx x0, x1, #1, #3",
 	"b.zz 1f", "b.nv 1f", "b.cond 1f", "bne 1f", "bgt 1f",
 
 	/* Wrong operand counts and shapes. */
@@ -1297,7 +1347,7 @@ static const char *const rejected_texts[] = {
 	"ldr x0, [x1], #8!", "ldp x0, x1, [sp, x2]", "stp x0, x1, [sp], x2", "ret,", "ret x30,", "mov x0, x1,", "bl", "b.eq", "svc #", "svc #0 #1", "add x0, x1, x2 x3",
 	"add x0, x1, #1 + ", "add x0, x1, x2, x3, x4, x5", "add x0, x1, :lo12_lo12_lo12_lo12_lo12_lo12_lo12_lo12:foo", "add x0, x1, :lo12:foo@got", "add x0, x1, #(1", "mov x0, #0x", "mov x0, #1e", "add X0, X1, #1", "ADD x0, x1, #1", "add x0, x1, #1, LSL #12", "mov x0, XZR", "ldr x0, [SP]", "cset w0, EQ",
 	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "ldr b0, [x0]", "ldr h0, [x0]", "fmov h0, h1", "fadd h0, h1, h2",
-	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, TPIDR_EL0", "mrs x0, tpidr_el1", "mrs x0, cntvct_el0", "msr tpidr_el0, x0",
+	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, TPIDR_EL0", "mrs x0, tpidr_el1", 
 	"fmov d0, #1.0", "fcmp d0, #0.0", "fadd d0, d1, #1", "ldr d0, =1.0", "ldr x0, =foo", "adr x0, foo, lsl #1", "clrex #3", "clrex x0",
 
 	/* Directives and sentences for the wrong target. */
@@ -2238,15 +2288,18 @@ test_a64_enc_fp(void)
 }
 
 /*
- * Checks svc, brk, wfe, nop, mrs of tpidr_el0, dmb and clrex.
+ * Checks svc, brk, the hints, mrs, msr, the barriers, dc and ic.
  */
 static void
 test_a64_enc_system(void)
 {
 	static const char *const refused[] = {
-		"svc #65536", "svc #-1", "svc", "svc x0", "brk #-1", "brk #foo", "brk", "wfi", "wfe #1", "nop #0", "mrs x0", "mrs w0, tpidr_el0",
-		"mrs x0, tpidr_el1", "mrs x0, TPIDR_EL0", "mrs tpidr_el0, x0", "msr tpidr_el0, x0", "dmb", "dmb #11", "dmb isb", "dmb ISH", "dmb ish, sy", "clrex #3",
-		"clrex x0", "isb", "sev", "yield"
+		"svc #65536", "svc #-1", "svc", "svc x0", "brk #-1", "brk #foo", "brk", "wfe #1", "nop #0", "mrs x0", "mrs w0, tpidr_el0",
+		"mrs x0, tpidr_el1", "mrs x0, TPIDR_EL0", "mrs tpidr_el0, x0", "dmb", "dmb #11", "dmb isb", "dmb ISH", "dmb ish, sy", "clrex #3",
+		"clrex x0",
+		"mrs x0, s1_0_c0_c0_0", "mrs x0, s3_8_c0_c0_0", "mrs x0, s3_0_c16_c0_0", "mrs x0, CNTVCT_EL0", "msr cntvct_el0, w0", "mrs w0, cntvct_el0",
+		"dsb", "dsb #11", "isb sy", "isb #3", "yield x0", "hint #128", "hint x0", "hint", "wfi x0", "sev #1",
+		"dc zzz, x0", "ic civac, x0", "dc civac", "dc civac, w0", "ic ivau, sp", "dc ivau, x0", "dc x0, x1", "msr tpidr_el0, #1", "msr x0, x1"
 	};
 	char text[TEXT_SIZE];
 	unsigned immediate;
@@ -3147,6 +3200,20 @@ test_a64_enc_errors(void)
 }
 
 /*
+ * The operations of dc and ic and the field the SYS word holds for each, worked out from the SYS encoding (op1 at 18:16, CRn at 15:12, CRm at 11:8, op2 at 7:5, so the field at 18:5 is op1<<11 | CRn<<7 | CRm<<3 | op2).
+ */
+static const struct {
+	const char *name;
+	unsigned value;
+} sysop_table[] = {
+	{ "civac", (3U << 11) | (7U << 7) | (14U << 3) | 1U },
+	{ "cvac", (3U << 11) | (7U << 7) | (10U << 3) | 1U },
+	{ "cvau", (3U << 11) | (7U << 7) | (11U << 3) | 1U },
+	{ "zva", (3U << 11) | (7U << 7) | (4U << 3) | 1U },
+	{ "ivau", (3U << 11) | (7U << 7) | (5U << 3) | 1U }
+};
+
+/*
  * What one operand of a shape of instruction is: the shapes below are lists of these.
  */
 enum shape_operand {
@@ -3166,7 +3233,8 @@ enum shape_operand {
 	SO_REG0, SO_REG1, SO_REG2, SO_REG3, SO_REG4,	/* [base, index{, lsl #n}] */
 	SO_BASE,					/* [base] */
 	SO_COND, SO_TGT26, SO_TGT19, SO_TGTADR, SO_TGTPAGE,
-	SO_IMM16SVC, SO_SYSREG, SO_BARRIER
+	SO_IMM16SVC, SO_SYSREG, SO_BARRIER, SO_HINT, SO_SYSOPDC, SO_SYSOPIC,
+	SO_BARRIERNAME					/* a barrier option that has a name: not CRm 0 or 4, which are other instructions of DSB's encoding */
 };
 
 /*
@@ -3415,6 +3483,16 @@ static const struct shape shapes[] = {
 	{ "clrex", { SO_END } },
 	{ "mrs", { SO_X, SO_SYSREG, SO_END } },
 	{ "dmb", { SO_BARRIER, SO_END } },
+	{ "msr", { SO_SYSREG, SO_X, SO_END } },
+	{ "dsb", { SO_BARRIERNAME, SO_END } },
+	{ "isb", { SO_END } },
+	{ "yield", { SO_END } },
+	{ "wfi", { SO_END } },
+	{ "sev", { SO_END } },
+	{ "sevl", { SO_END } },
+	{ "hint", { SO_HINT, SO_END } },
+	{ "dc", { SO_SYSOPDC, SO_X, SO_END } },
+	{ "ic", { SO_SYSOPIC, SO_X, SO_END } },
 	{ "fmov", { SO_S, SO_S, SO_END } },
 	{ "fneg", { SO_S, SO_S, SO_END } },
 	{ "fcmp", { SO_S, SO_S, SO_END } },
@@ -3754,7 +3832,28 @@ make_shape_operand(
 
 	case SO_SYSREG:
 		operand->kind = A64_OPD_SYSREG;
-		operand->value = 0xDE82;
+		operand->value = ((2U + next_random() % 2U) << 14) | (next_random() % 16384U);
+		break;
+
+	case SO_BARRIERNAME:
+		operand->kind = A64_OPD_BARRIER;
+		operand->value = 1 + next_random() % 15;
+		if (operand->value == 4)
+			operand->value = 15;
+		break;
+
+	case SO_HINT:
+		*operand = make_immediate(next_random() % 128);
+		break;
+
+	case SO_SYSOPDC:
+		operand->kind = A64_OPD_SYSOP;
+		operand->value = sysop_table[next_random() % 4].value;
+		break;
+
+	case SO_SYSOPIC:
+		operand->kind = A64_OPD_SYSOP;
+		operand->value = sysop_table[4].value;
 		break;
 
 	case SO_BARRIER:
@@ -3801,6 +3900,7 @@ operands_equal(
 	case A64_OPD_COND:
 	case A64_OPD_SYSREG:
 	case A64_OPD_BARRIER:
+	case A64_OPD_SYSOP:
 		return left->value == right->value;
 
 	default:
@@ -3895,7 +3995,17 @@ format_operand(
 		break;
 
 	case A64_OPD_SYSREG:
-		strcpy(out, operand->value == 0xDE82 ? "tpidr_el0" : "sysreg?");
+		sprintf(out, "s%u_%u_c%u_c%u_%u", (operand->value >> 14) & 3U, (operand->value >> 11) & 7U, (operand->value >> 7) & 15U, (operand->value >> 3) & 15U, operand->value & 7U);
+		break;
+
+	case A64_OPD_SYSOP:
+		strcpy(out, "?");
+		for (number = 0;
+		     number < sizeof(sysop_table) / sizeof(sysop_table[0]);
+		     number++) {
+			if (sysop_table[number].value == operand->value)
+				strcpy(out, sysop_table[number].name);
+		}
 		break;
 
 	case A64_OPD_BARRIER:
@@ -4114,7 +4224,15 @@ static const struct known_word known_words[] = {
 	{ 0x9E6703E0U, "fmov d0, xzr" },
 	{ 0x1E222020U, "fcmp s1, s2" },
 	{ 0x1E22C041U, "fcvt d1, s2" },
-	{ 0xD53BD040U, "mrs x0, tpidr_el0" },
+	{ 0xD53BD040U, "mrs x0, s3_3_c13_c0_2" },
+	{ 0xD51BD040U, "msr s3_3_c13_c0_2, x0" },
+	{ 0xD503207FU, "wfi" },
+	{ 0xD503203FU, "yield" },
+	{ 0xD503233FU, "hint #25" },
+	{ 0xD5033F9FU, "dsb barrier 15" },
+	{ 0xD5033FDFU, "isb" },
+	{ 0xD50B7B21U, "dc cvau, x1" },
+	{ 0xD50B7525U, "ic ivau, x5" },
 	{ 0xD5033BBFU, "dmb barrier 11" },
 	{ 0xD5033F5FU, "clrex" },
 	{ 0xC85FFD2CU, "ldaxr x12, [x9]" },
@@ -4137,10 +4255,9 @@ static const struct known_word known_words[] = {
 static const uint32_t unknown_words[] = {
 	0x00000000U,	/* reserved */
 	0xFFFFFFFFU,	/* unallocated */
-	0xD503207FU,	/* HINT #3 (WFI) */
-	0xD503233FU,	/* HINT #25 (PACIASP) */
-	0xD5033F9FU,	/* DSB SY */
-	0xD5033FDFU,	/* ISB */
+	0xD500409FU,	/* MSR SPSEL, #0: the PSTATE form */
+	0xD5087640U,	/* DC ISW, x0: an operation of EL1 */
+	0xD508751FU,	/* IC IALLU */
 	0x71000400U,	/* SUBS w0, w0, #1: the flags are set and the destination is not the zero register */
 	0x31000400U,	/* ADDS w0, w0, #1 */
 	0x72000400U,	/* ANDS w0, w0, #bitmask */
@@ -4177,7 +4294,7 @@ static const uint32_t unknown_words[] = {
 	0xD4400001U,	/* HLT-like exception */
 	0xD61F0400U,	/* BR with a non-zero op3 field */
 	0xD6BF0000U,	/* an unallocated branch-register opcode */
-	0xD5300000U | (1U << 5),	/* MRS of another system register */
+	0xD5280000U,	/* SYSL: op0 = 1 with L = 1 */
 	0x54000010U,	/* B.cond with bit 4 set (BC.cond) */
 	0x54FFFFEFU,	/* B.cond with the condition NV */
 	0x36000000U,	/* TBZ: not in the subset */
@@ -4350,7 +4467,8 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"ldurh", "sturb", "sturh", "ldursw", "ldp", "stp", "b", "bl", "br", "blr", "ret", "cbz", "cbnz", "svc", "brk", "wfe", "nop", "mrs", "fmov", "fadd",
 		"fsub", "fmul", "fdiv", "fneg", "fcmp", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt", "ldar", "ldarb", "ldarh", "stlr", "stlrb", "stlrh", "ldaxr",
 		"ldaxrb", "ldaxrh", "stlxr", "stlxrb", "stlxrh", "clrex", "dmb", "b.eq", "b.ne", "b.hs", "b.lo", "b.mi", "b.pl", "b.vs", "b.vc", "b.hi", "b.ls",
-		"b.ge", "b.lt", "b.gt", "b.le", "b.al", "b.cs", "b.cc"
+		"b.ge", "b.lt", "b.gt", "b.le", "b.al", "b.cs", "b.cc",
+		"msr", "isb", "dsb", "yield", "wfi", "sev", "sevl", "hint", "dc", "ic"
 	};
 	unsigned index;
 

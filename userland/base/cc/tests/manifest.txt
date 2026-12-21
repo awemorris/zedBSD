@@ -423,6 +423,7 @@ tests/unit/fe_testlib.h
 tests/unit/lk_fake32.c
 tests/unit/lk_fake32.h
 tests/unit/test_a64_abi.c
+tests/unit/test_a64_asm.c
 tests/unit/test_a64_c17.c
 tests/unit/test_a64_emit.c
 tests/unit/test_a64_enc.c

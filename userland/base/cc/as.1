@@ -420,9 +420,45 @@ The condition codes, the options of the barrier instructions
 .RB ( sy ,
 .BR ish ,
 .BR ld ,
-and the others) and the system register
-.B tpidr_el0
-are names that are read as such where an instruction expects them.
+and the others) and the names of the system registers are names that are read
+as such where an instruction expects them.
+The system registers that have a name are
+.BR tpidr_el0 ,
+.BR tpidrro_el0 ,
+.BR cntfrq_el0 ,
+.BR cntpct_el0 ,
+.BR cntvct_el0 ,
+.BR ctr_el0 ,
+.BR dczid_el0 ,
+.BR nzcv ,
+.B fpcr
+and
+.BR fpsr ;
+any other system register, including those of EL1 and above, is written
+.BI s op0 _ op1 _c CRn _c CRm _ op2
+in lower case (op0 is 2 or 3, op1 and op2 0 to 7, CRn and CRm 0 to 15), as in
+.BR "mrs x0, s3_0_c13_c0_4" ,
+and the assembler does not check whether it can be read or written.
+The operations of
+.B dc
+are
+.BR civac ,
+.BR cvac ,
+.B cvau
+and
+.BR zva ,
+and that of
+.B ic
+is
+.BR ivau ;
+they are names only as the first operand of those two instructions.
+A constant needs no
+.BR # ,
+so
+.B mov x9, 40
+and
+.B add w9, w9, 40
+are written as with it.
 The target of a branch and of
 .B adr
 and
@@ -448,7 +484,22 @@ The instructions known are those the compiler writes and the system's
 assembly sources use: integer arithmetic and logic, loads and stores
 (including the exclusive and the acquire and release forms), branches, scalar
 floating-point arithmetic and conversions, barriers and a few system
-instructions.
+instructions:
+.BR mrs ,
+.BR msr ,
+.BR isb ,
+.BR dsb ,
+.BR dmb ,
+.BR clrex ,
+.BR hint ,
+.BR yield ,
+.BR wfe ,
+.BR wfi ,
+.BR sev ,
+.BR sevl ,
+.B dc
+and
+.BR ic .
 Vector instructions are unknown.
 .SS "riscv64"
 Registers are

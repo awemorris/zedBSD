@@ -1111,6 +1111,180 @@ test_a64_emit_c17_forms(void)
 	fixture_close(&fx);
 }
 
+/* Checks the text of an inline assembly statement: what the operands, the modifiers and the escapes become, and the end of the line. */
+static void
+test_a64_emit_asm(void)
+{
+	static const struct cg_asm_operand operands[] = {
+		{ CG_ASM_REG, A64_X9, 8, 0 },
+		{ CG_ASM_REG, A64_X10, 4, 0 },
+		{ CG_ASM_MEM, A64_X11, 8, 0 },
+		{ CG_ASM_IMM, CG_REG_NONE, 0, -40 },
+		{ CG_ASM_REG, A64_V16, 8, 0 },
+		{ CG_ASM_REG, A64_V17, 4, 0 }
+	};
+	struct text_case {
+		const char *name;
+		const char *text;
+		int is_basic;
+		const char *expected;
+	};
+	static const struct text_case cases[] = {
+		{ "general register of eight bytes", "mov %0, %0", 0, "\tmov x9, x9" },
+		{ "general register of four bytes", "mov %1, %1", 0, "\tmov x10, x10" },
+		{ "modifier w", "add %w0, %w1, #1", 0, "\tadd w9, w10, #1" },
+		{ "modifier x", "add %x1, %x1, #1", 0, "\tadd x10, x10, #1" },
+		{ "memory", "ldr x0, %2", 0, "\tldr x0, [x11]" },
+		{ "constant", "add x0, x0, #%3", 0, "\tadd x0, x0, #-40" },
+		{ "constant without hash", "add x0, x0, %3", 0, "\tadd x0, x0, -40" },
+		{ "modified constant", "add x0, x0, %c3", 0, "\tadd x0, x0, -40" },
+		{ "vector of eight bytes", "fmov %4, %4", 0, "\tfmov d16, d16" },
+		{ "vector of four bytes", "fmov %5, %5", 0, "\tfmov s17, s17" },
+		{ "modifier b", "x %b4", 0, "\tx b16" },
+		{ "modifier h", "x %h4", 0, "\tx h16" },
+		{ "modifier s", "x %s4", 0, "\tx s16" },
+		{ "modifier d", "x %d5", 0, "\tx d17" },
+		{ "modifier q", "x %q4", 0, "\tx q16" },
+		{ "percent", "mrs x0, 100%%", 0, "\tmrs x0, 100%" },
+		{ "newline ends", "mov %0, %0\n", 0, "\tmov x9, x9" },
+		{ "two lines", "mov %0, %0\nmov %1, %1", 0, "\tmov x9, x9\nmov x10, x10" },
+		{ "semicolon", "mov %0, %0; mov %1, %1", 0, "\tmov x9, x9; mov x10, x10" },
+		{ "basic", "isb", 1, "\tisb" },
+		{ "basic percent", "mov x0, 100%%", 1, "\tmov x0, 100%%" },
+		{ "empty", "", 0, NULL }
+	};
+	static const char *const header_and_return[] = { ".L@F.0:", "\tret", NULL };
+	struct cg_asm description;
+	struct fixture fx;
+	struct cg_inst *inst;
+	const char *lines[4];
+	unsigned count;
+	unsigned number;
+
+	count = (unsigned)(sizeof(cases) / sizeof(cases[0]));
+	for (number = 0;
+	     number < count;
+	     number++) {
+		memset(&description, 0, sizeof(description));
+		description.text = cases[number].text;
+		description.is_basic = cases[number].is_basic;
+		description.operand_count = (unsigned)(sizeof(operands) / sizeof(operands[0]));
+		description.operands = operands;
+
+		fixture_open(&fx);
+		inst = cg_append(fx.block, A64_ASM, 0, NULL);
+		inst->inline_asm = &description;
+		add_return(fx.block);
+
+		/* An empty text writes nothing at all. */
+		if (cases[number].expected == NULL) {
+			expect_text(cases[number].name, &fx, header_and_return);
+		} else {
+			lines[0] = ".L@F.0:";
+			lines[1] = cases[number].expected;
+			lines[2] = "\tret";
+			lines[3] = NULL;
+			expect_text(cases[number].name, &fx, lines);
+		}
+
+		fixture_close(&fx);
+	}
+}
+
+/* Builds a function of padding moves and one inline assembly statement, followed by the branches of build_branchy_function. */
+static void
+build_asm_function(
+	struct fixture *fx,
+	struct cg_asm *description,
+	unsigned padding)
+{
+	struct cg_inst *inst;
+
+	/* The statement, then the padding and the branches. */
+	inst = cg_append(fx->block, A64_ASM, 0, NULL);
+	inst->inline_asm = description;
+	build_branchy_function(fx, padding);
+}
+
+/* Checks the words an inline assembly statement counts for in the size of a function: none for an empty text, eight for each line. */
+static void
+test_a64_emit_asm_words(void)
+{
+	static const char *const near_tail[] = {
+		"\tb.eq\t.L@F.1",
+		"\tcbnz\tw0, .L@F.1",
+		"\tb\t.L@F.2",
+		".L@F.1:",
+		"\tret",
+		".L@F.2:",
+		"\tret",
+		NULL
+	};
+	static const char *const far_tail[] = {
+		"\tb.ne\t.L@F.c0",
+		"\tb\t.L@F.1",
+		".L@F.c0:",
+		"\tcbz\tw0, .L@F.c1",
+		"\tb\t.L@F.1",
+		".L@F.c1:",
+		"\tb\t.L@F.2",
+		".L@F.1:",
+		"\tret",
+		".L@F.2:",
+		"\tret",
+		NULL
+	};
+	static const struct cg_asm_operand no_operands[1] = { { CG_ASM_IMM, CG_REG_NONE, 0, 0 } };
+	struct word_case {
+		const char *name;
+		const char *text;
+		unsigned words;
+	};
+	static const struct word_case cases[] = {
+		{ "empty", "", 0 },
+		{ "one line", "isb", 8 },
+		{ "two lines by newline", "isb\nisb", 16 },
+		{ "two lines by semicolon", "isb; isb", 16 },
+		{ "three lines", "isb\nisb; isb", 24 }
+	};
+	struct cg_asm description;
+	struct zc_buf text;
+	struct zc_buf tail;
+	struct fixture fx;
+	unsigned number;
+	unsigned side;
+	int ends;
+
+	/* The function is large past 245760 words: the statement takes its words from the 245753 of padding that reach the limit exactly, so one less is near and one more is far. */
+	for (number = 0;
+	     number < sizeof(cases) / sizeof(cases[0]);
+	     number++) {
+		for (side = 0;
+		     side < 2;
+		     side++) {
+			memset(&description, 0, sizeof(description));
+			description.text = cases[number].text;
+			description.is_basic = 1;
+			description.operands = no_operands;
+
+			fixture_open(&fx);
+			build_asm_function(&fx, &description, 245753U - cases[number].words + side);
+			zc_buf_init(&text);
+			a64_emit_body(&fx.func, &fx.module, &text);
+			zc_buf_init(&tail);
+			expand_lines(&tail, side == 0 ? near_tail : far_tail, fx.function_symbol);
+			ends = text_ends_with(&text, (const char *)tail.data);
+			if (!ends)
+				printf("  in case %s, side %u\n", cases[number].name, side);
+
+			CHECK(ends);
+			zc_buf_free(&tail);
+			zc_buf_free(&text);
+			fixture_close(&fx);
+		}
+	}
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1130,6 +1304,8 @@ main(void)
 	test_a64_emit_opcodes_text();
 	test_a64_emit_simple_forms();
 	test_a64_emit_c17_forms();
+	test_a64_emit_asm();
+	test_a64_emit_asm_words();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_a64_emit");
