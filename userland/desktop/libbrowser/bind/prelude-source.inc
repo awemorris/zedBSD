@@ -2139,12 +2139,6 @@ static const char prelude_source_7[] =
 	"      }\n"
 	"      native.setWindowWrapper(wrap);\n"
 	"      if (!('origin' in g)) Object.defineProperty(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });\n"
-	"      if (native.isOpaque()) {\n"
-	"        // No storage for an opaque origin (its document's cookie accessors throw on their own).\n"
-	"        ['localStorage', 'sessionStorage'].forEach(function (name) {\n"
-	"          Object.defineProperty(g, name, { get: function () { throw new DOMException(\"Failed to read the '\" + name + \"' property from 'Window': Storage is disabled inside 'data:' URLs.\", 'SecurityError'); }, configurable: true });\n"
-	"        });\n"
-	"      }\n"
 	"    })();\n"
 	"    // A link a script clicks (an a or area element, or SVG's a) navigates; a download link only fires its navigate event.\n"
 	"    native.setHyperlinkFollower(function (link, user) {\n"
@@ -2311,8 +2305,7 @@ static const char prelude_source_7[] =
 	"    }\n"
 	"    var values = {\n"
 	"      architecture: function () { return family; },\n"
-	"      bitness: function () { return bits; },\n";
-static const char prelude_source_8[] =
+	"      bitness: function () { return bits; },\n"
 	"      brands: function () { return list(greaseMajor, major); },\n"
 	"      formFactors: function () { return ['Desktop']; },\n"
 	"      fullVersionList: function () { return list(greaseMajor + '.0.0.0', major + '.0.0.0'); },\n"
@@ -2320,7 +2313,8 @@ static const char prelude_source_8[] =
 	"      model: function () { return ''; },\n"
 	"      platform: function () { return osName; },\n"
 	"      platformVersion: function () { return osVersion; },\n"
-	"      uaFullVersion: function () { return major + '.0.0.0'; },\n"
+	"      uaFullVersion: function () { return major + '.0.0.0'; },\n";
+static const char prelude_source_8[] =
 	"      wow64: function () { return false; }\n"
 	"    };\n"
 	"    function checkReceiver(self) {\n"
@@ -2622,8 +2616,7 @@ static const char prelude_source_8[] =
 	"        Object.defineProperty(P, 'disabled', {\n"
 	"          get: function () { return this.hasAttribute('disabled'); },\n"
 	"          set: function (v) { if (v) this.setAttribute('disabled', ''); else this.removeAttribute('disabled'); },\n"
-	"          configurable: true, enumerable: true\n";
-static const char prelude_source_9[] =
+	"          configurable: true, enumerable: true\n"
 	"        });\n"
 	"      }\n"
 	"    });\n"
@@ -2632,7 +2625,8 @@ static const char prelude_source_9[] =
 	"    if (!g.HTMLSelectElement) return;\n"
 	"    var S = g.HTMLSelectElement.prototype;\n"
 	"    if (!('multiple' in S)) {\n"
-	"      Object.defineProperty(S, 'multiple', {\n"
+	"      Object.defineProperty(S, 'multiple', {\n";
+static const char prelude_source_9[] =
 	"        get: function () { return this.hasAttribute('multiple'); },\n"
 	"        set: function (v) { if (v) this.setAttribute('multiple', ''); else this.removeAttribute('multiple'); },\n"
 	"        configurable: true, enumerable: true\n"
@@ -2916,15 +2910,15 @@ static const char prelude_source_9[] =
 	"    CONTROLS.forEach(function (name) {\n"
 	"      var P = g[name] && g[name].prototype;\n"
 	"      if (!P || 'validity' in P) return;\n"
-	"      Object.defineProperty(P, 'validity', {\n";
-static const char prelude_source_10[] =
+	"      Object.defineProperty(P, 'validity', {\n"
 	"        get: function () {\n"
 	"          var s = WEAK_MAP_GET(STATE, control(this, 'validity'));\n"
 	"          if (s === undefined) { s = new ValidityState(TOKEN, this); WEAK_MAP_SET(STATE, this, s); }\n"
 	"          return s;\n"
 	"        },\n"
 	"        configurable: true, enumerable: true\n"
-	"      });\n"
+	"      });\n";
+static const char prelude_source_10[] =
 	"      Object.defineProperty(P, 'willValidate', { get: function () { return candidate(control(this, 'willValidate')); }, configurable: true, enumerable: true });\n"
 	"      Object.defineProperty(P, 'validationMessage', { get: function () { return message(control(this, 'validationMessage')); }, configurable: true, enumerable: true });\n"
 	"      def(P, 'checkValidity', function checkValidity() { return check(control(this, 'checkValidity'))[0]; });\n"
@@ -3216,12 +3210,12 @@ static const char prelude_source_10[] =
 	"          var u = texts.get(h);\n"
 	"          texts.set(h, u ? [Math.min(u[0], r[0]), Math.min(u[1], r[1]), Math.max(u[2], r[2]), Math.max(u[3], r[3])] : r);\n"
 	"          continue;\n"
-	"        }\n";
-static const char prelude_source_11[] =
+	"        }\n"
 	"        var name = node.localName, element = node;\n"
 	"        if (name === 'script' || name === 'style' || name === 'iframe') continue;\n"
 	"        var s = getComputedStyle(element);\n"
-	"        if (s.display === 'none') continue;\n"
+	"        if (s.display === 'none') continue;\n";
+static const char prelude_source_11[] =
 	"        if (name === 'img' && element.complete && element.naturalWidth > 0 && element.namespaceURI === 'http://www.w3.org/1999/xhtml') {\n"
 	"          if (shown(element)) image(candidates, element, element.currentSrc || element.src, element);\n"
 	"        } else if (name === 'video' && element.getAttribute('poster')) {\n"
@@ -3504,9 +3498,9 @@ static const char prelude_source_11[] =
 	"      for (i = 0; i < records.length; i++) {\n"
 	"        r = records[i];\n"
 	"        if (r.type === 'attributes') {\n"
-	"          n = r.target;\n";
+	"          n = r.target;\n"
+	"          if (n._ce && n._ce.observedAttributes.indexOf(r.attributeName) >= 0)\n";
 static const char prelude_source_12[] =
-	"          if (n._ce && n._ce.observedAttributes.indexOf(r.attributeName) >= 0)\n"
 	"            callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, r.attributeNamespace === null ? n.getAttribute(r.attributeName) : n.getAttributeNS(r.attributeNamespace, r.attributeName), r.attributeNamespace]);\n"
 	"          continue;\n"
 	"        }\n"
@@ -3787,9 +3781,9 @@ static const char prelude_source_12[] =
 	"          end = matchBlock(body, j);\n"
 	"          items.push({ rule: body.slice(i, end + 1) });\n"
 	"          i = end + 1;\n"
-	"        } else if (body[j] === '{') {\n";
+	"        } else if (body[j] === '{') {\n"
+	"          end = matchBlock(body, j);\n";
 static const char prelude_source_13[] =
-	"          end = matchBlock(body, j);\n"
 	"          run = (run === null ? '' : run + ';') + body.slice(i, end + 1);\n"
 	"          i = end + 1;\n"
 	"        } else {\n"
