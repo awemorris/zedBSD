@@ -2332,7 +2332,7 @@ list_replaced_vertical(
 
 /*
  * Paints an inline replaced box whose margin box starts at a point: its
- * background, its borders and its image.
+ * background, its borders, its image and its outline.
  */
 static void
 list_replaced(
@@ -2360,9 +2360,10 @@ list_replaced(
 	placed.x = x + box->margin[CSS_LEFT];
 	placed.y = y + box->margin[CSS_TOP];
 
-	/* A form control draws itself from its state. */
+	/* A form control draws itself from its state, its outline over it. */
 	if (box->control != DOM_CONTROL_NONE) {
 		list_control(walk, &placed);
+		list_outline(walk, &placed);
 		if (opacity < 1.0f)
 			list_fade(walk, first, opacity);
 		return;
@@ -2393,6 +2394,9 @@ list_replaced(
 
 	/* The document an <iframe> shows. */
 	list_frame(walk, box, placed.x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], placed.y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
+
+	/* The outline over all of it. */
+	list_outline(walk, &placed);
 	if (opacity < 1.0f)
 		list_fade(walk, first, opacity);
 }
