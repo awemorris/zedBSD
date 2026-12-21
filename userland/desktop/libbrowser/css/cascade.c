@@ -451,6 +451,7 @@ static int cascade_margin_property(int property, int writing_mode, int direction
 static void cascade_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
 static struct css_length cascade_flex_basis(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_length(struct css_engine *engine, const struct css_value *value, float font_size);
+static struct css_length cascade_zero_length(void);
 static const struct css_shape *cascade_shape(struct css_engine *engine, const struct css_declared_shape *declared, float font_size);
 static void cascade_shadows(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_filters(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_filter **filters, int *count);
@@ -2147,6 +2148,12 @@ css_initial_style(
 	style->transform_scale[0].value = 1.0f;
 	style->transform_scale[0].offset = 0;
 	style->transform_scale[1] = style->transform_scale[0];
+	style->translate_own[0].unit = CSS_UNIT_PX;
+	style->translate_own[1].unit = CSS_UNIT_PX;
+	style->rotate_own[2] = 1.0f;
+	style->scale_own[0] = 1.0f;
+	style->scale_own[1] = 1.0f;
+	style->scale_own[2] = 1.0f;
 	style->position_area = -1;
 	style->position_visibility = 2;
 	style->zoom = 1.0f;
@@ -2226,7 +2233,7 @@ css_style_contains_fixed(
 	int root)
 {
 	/* A transform, or a will-change that names a property that makes one. */
-	if (style->transform_set || (style->will_change_contains & 1) != 0)
+	if (style->transform_set || style->transform_own != 0 || (style->will_change_contains & 1) != 0)
 		return 1;
 
 	/* A filter or a backdrop filter, except the root's. */
@@ -7140,6 +7147,51 @@ cascade_apply(
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
 		style->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X] = cascade_length(engine, value, style->font_size);
 		break;
+	case CSS_PROP_TRANSLATE_X:
+		/* none is no translation. */
+		if (value->kind == CSS_VALUE_KEYWORD) {
+			style->translate_own[0] = cascade_zero_length();
+			style->transform_own &= ~CSS_OWN_TRANSLATE;
+		} else {
+			style->translate_own[0] = cascade_length(engine, value, style->font_size);
+			style->transform_own |= CSS_OWN_TRANSLATE;
+		}
+		break;
+	case CSS_PROP_TRANSLATE_Y:
+		style->translate_own[1] = value->kind == CSS_VALUE_KEYWORD ? cascade_zero_length() : cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_TRANSLATE_Z:
+		style->translate_own_z = value->kind == CSS_VALUE_KEYWORD ? 0.0f : cascade_length(engine, value, style->font_size).value;
+		break;
+	case CSS_PROP_ROTATE_X:
+	case CSS_PROP_ROTATE_Y:
+	case CSS_PROP_ROTATE_Z:
+		style->rotate_own[property - CSS_PROP_ROTATE_X] = value->number;
+		break;
+	case CSS_PROP_ROTATE_ANGLE:
+		/* none is no rotation. */
+		if (value->kind == CSS_VALUE_KEYWORD) {
+			style->rotate_own[3] = 0.0f;
+			style->transform_own &= ~CSS_OWN_ROTATE;
+		} else {
+			style->rotate_own[3] = value->number;
+			style->transform_own |= CSS_OWN_ROTATE;
+		}
+		break;
+	case CSS_PROP_SCALE_X:
+		/* none is no scale. */
+		if (value->kind == CSS_VALUE_KEYWORD) {
+			style->scale_own[0] = 1.0f;
+			style->transform_own &= ~CSS_OWN_SCALE;
+		} else {
+			style->scale_own[0] = value->number;
+			style->transform_own |= CSS_OWN_SCALE;
+		}
+		break;
+	case CSS_PROP_SCALE_Y:
+	case CSS_PROP_SCALE_Z:
+		style->scale_own[property - CSS_PROP_SCALE_X] = value->number;
+		break;
 	case CSS_PROP_BORDER_COLLAPSE:
 		style->border_collapse = value->keyword;
 		break;
@@ -7887,6 +7939,30 @@ cascade_inherit(
 	case CSS_PROP_TRANSFORM_ORIGIN_X:
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
 		style->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X] = parent->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X];
+		break;
+	case CSS_PROP_TRANSLATE_X:
+	case CSS_PROP_TRANSLATE_Y:
+		style->translate_own[property - CSS_PROP_TRANSLATE_X] = parent->translate_own[property - CSS_PROP_TRANSLATE_X];
+		if (property == CSS_PROP_TRANSLATE_X)
+			style->transform_own = (style->transform_own & ~CSS_OWN_TRANSLATE) | (parent->transform_own & CSS_OWN_TRANSLATE);
+		break;
+	case CSS_PROP_TRANSLATE_Z:
+		style->translate_own_z = parent->translate_own_z;
+		break;
+	case CSS_PROP_ROTATE_X:
+	case CSS_PROP_ROTATE_Y:
+	case CSS_PROP_ROTATE_Z:
+	case CSS_PROP_ROTATE_ANGLE:
+		style->rotate_own[property - CSS_PROP_ROTATE_X] = parent->rotate_own[property - CSS_PROP_ROTATE_X];
+		if (property == CSS_PROP_ROTATE_ANGLE)
+			style->transform_own = (style->transform_own & ~CSS_OWN_ROTATE) | (parent->transform_own & CSS_OWN_ROTATE);
+		break;
+	case CSS_PROP_SCALE_X:
+	case CSS_PROP_SCALE_Y:
+	case CSS_PROP_SCALE_Z:
+		style->scale_own[property - CSS_PROP_SCALE_X] = parent->scale_own[property - CSS_PROP_SCALE_X];
+		if (property == CSS_PROP_SCALE_X)
+			style->transform_own = (style->transform_own & ~CSS_OWN_SCALE) | (parent->transform_own & CSS_OWN_SCALE);
 		break;
 	case CSS_PROP_BORDER_SPACING_X:
 	case CSS_PROP_BORDER_SPACING_Y:
@@ -9816,6 +9892,18 @@ cascade_flex_basis(
 
 	/* Succeeded: mixed expressions defer their range check until use. */
 	return basis;
+}
+
+/* Reports the length of zero pixels. */
+static struct css_length
+cascade_zero_length(void)
+{
+	struct css_length length;
+
+	length.value = 0;
+	length.unit = CSS_UNIT_PX;
+	length.offset = 0;
+	return length;
 }
 
 /* Converts a declared length to a computed one: pixels, a percentage or a keyword. */

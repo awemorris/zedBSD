@@ -549,6 +549,43 @@ layout_z_index_applies(
 }
 
 /*
+ * Reports the scale the transform properties give a box: the scale property
+ * times the scale of transform (one for a transform scale that is not
+ * plain).
+ */
+static void
+box_scale_of(
+	const struct css_style *style,
+	float *scale_x,
+	float *scale_y)
+{
+	const struct css_length *scale;
+
+	scale = style->transform_scale;
+	*scale_x = 1.0f;
+	*scale_y = 1.0f;
+	if (scale[0].unit == CSS_UNIT_PX && scale[1].unit == CSS_UNIT_PX) {
+		*scale_x = scale[0].value;
+		*scale_y = scale[1].value;
+	}
+	*scale_x *= style->scale_own[0];
+	*scale_y *= style->scale_own[1];
+}
+
+/* Resolves a translation: pixels, or a percentage of the whole (with the pixels a calculation adds). */
+static layout_unit
+box_length_of(
+	const struct css_length *length,
+	layout_unit whole)
+{
+	if (length->unit == CSS_UNIT_PX)
+		return layout_from_px(length->value);
+	if (length->unit == CSS_UNIT_PERCENT)
+		return (layout_unit)((float)whole * length->value / 100.0f) + layout_from_px(length->offset);
+	return 0;
+}
+
+/*
  * Reports a box's transform scale when it is a plain one that changes
  * something (what scales the items painted for the box): 0 when it is not.
  */
@@ -558,14 +595,8 @@ layout_plain_scale(
 	float *scale_x,
 	float *scale_y)
 {
-	const struct css_length *scale;
-
-	/* Only a plain scale. */
-	scale = box->style->transform_scale;
-	if (scale[0].unit != CSS_UNIT_PX || scale[1].unit != CSS_UNIT_PX)
-		return 0;
-	*scale_x = scale[0].value;
-	*scale_y = scale[1].value;
+	/* The scale the transform properties make. */
+	box_scale_of(box->style, scale_x, scale_y);
 	if ((*scale_x == 1.0f && *scale_y == 1.0f) || *scale_x < 0 || *scale_y < 0)
 		return 0;
 
@@ -668,7 +699,7 @@ layout_makes_context(
 	/* The effects that paint the box and its content as one. */
 	style = box->style;
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_inset ||
-	    style->transform_set || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0)
+	    style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0)
 		return 1;
 
 	/* Layout or paint containment. */
@@ -3419,8 +3450,9 @@ box_apply_scale(
 	struct layout_box *box)
 {
 	struct layout_box *child;
-	const struct css_length *scale;
 	const struct css_length *origin;
+	float scale_x;
+	float scale_y;
 	layout_unit frame_x;
 	layout_unit frame_y;
 	layout_unit border_width;
@@ -3436,16 +3468,14 @@ box_apply_scale(
 		if (!layout_reuse_frozen(tree, child))
 			box_apply_scale(tree, child);
 	}
-	scale = box->style->transform_scale;
 	if (box->first_child != NULL || box->lines != NULL)
 		return;
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
 		return;
-	if (scale[0].unit != CSS_UNIT_PX || scale[1].unit != CSS_UNIT_PX)
+	box_scale_of(box->style, &scale_x, &scale_y);
+	if (scale_x == 1.0f && scale_y == 1.0f)
 		return;
-	if (scale[0].value == 1.0f && scale[1].value == 1.0f)
-		return;
-	if (scale[0].value < 0 || scale[1].value < 0)
+	if (scale_x < 0 || scale_y < 0)
 		return;
 	origin = box->style->transform_origin;
 	frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
@@ -3466,16 +3496,16 @@ box_apply_scale(
 		origin_y = (layout_unit)((float)border_height * origin[1].value / 100.0f) + layout_from_px(origin[1].offset);
 
 	/* The scaled box, its border no thinner than a pixel. */
-	new_width = (layout_unit)((float)border_width * scale[0].value);
-	new_height = (layout_unit)((float)border_height * scale[1].value);
-	box->x += origin_x - (layout_unit)((float)origin_x * scale[0].value);
-	box->y += origin_y - (layout_unit)((float)origin_y * scale[1].value);
+	new_width = (layout_unit)((float)border_width * scale_x);
+	new_height = (layout_unit)((float)border_height * scale_y);
+	box->x += origin_x - (layout_unit)((float)origin_x * scale_x);
+	box->y += origin_y - (layout_unit)((float)origin_y * scale_y);
 	minimum = LAYOUT_UNIT;
 	for (index = 0; index < 4; index++) {
 		if (box->border[index] > 0) {
 			layout_unit scaled;
 
-			scaled = (layout_unit)((float)box->border[index] * scale[index % 2 == 0 ? 1 : 0].value);
+			scaled = (layout_unit)((float)box->border[index] * (index % 2 == 0 ? scale_y : scale_x));
 			box->border[index] = scaled < minimum ? minimum : scaled;
 		}
 	}
@@ -3486,9 +3516,10 @@ box_apply_scale(
 }
 
 /*
- * Resolves the translation of a box's transform: pixels, or a percentage of
- * the box's own border box.  It moves the box and its descendants as a
- * relative offset does (rotation, scale and skew are not applied).
+ * Resolves the translation of a box's translate property and transform:
+ * pixels, or a percentage of the box's own border box.  It moves the box and
+ * its descendants as a relative offset does (rotation and skew are not
+ * applied).
  */
 static void
 box_transform_offset(
@@ -3497,6 +3528,10 @@ box_transform_offset(
 	layout_unit *dy)
 {
 	const struct css_length *translate;
+	float scale_x;
+	float scale_y;
+	layout_unit moved_x;
+	layout_unit moved_y;
 	layout_unit border_width;
 	layout_unit border_height;
 
@@ -3506,14 +3541,20 @@ box_transform_offset(
 	translate = box->style->transform_translate;
 	border_width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	border_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	if (translate[0].unit == CSS_UNIT_PX)
-		*dx += layout_from_px(translate[0].value);
-	else if (translate[0].unit == CSS_UNIT_PERCENT)
-		*dx += (layout_unit)((float)border_width * translate[0].value / 100.0f) + layout_from_px(translate[0].offset);
-	if (translate[1].unit == CSS_UNIT_PX)
-		*dy += layout_from_px(translate[1].value);
-	else if (translate[1].unit == CSS_UNIT_PERCENT)
-		*dy += (layout_unit)((float)border_height * translate[1].value / 100.0f) + layout_from_px(translate[1].offset);
+
+	/* The translate property moves the box first; the scale property then scales the translation of transform. */
+	*dx += box_length_of(&box->style->translate_own[0], border_width);
+	*dy += box_length_of(&box->style->translate_own[1], border_height);
+	scale_x = box->style->scale_own[0];
+	scale_y = box->style->scale_own[1];
+	moved_x = box_length_of(&translate[0], border_width);
+	moved_y = box_length_of(&translate[1], border_height);
+	if (scale_x != 1.0f)
+		moved_x = (layout_unit)((float)moved_x * scale_x);
+	if (scale_y != 1.0f)
+		moved_y = (layout_unit)((float)moved_y * scale_y);
+	*dx += moved_x;
+	*dy += moved_y;
 }
 
 /* Resolves a relatively positioned box's offsets: left (or minus right), top (or minus bottom); zero otherwise. */

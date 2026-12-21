@@ -454,6 +454,17 @@ enum css_property {
 	CSS_PROP_FILL,
 	CSS_PROP_STROKE,
 	CSS_PROP_TABLE_LAYOUT,
+	/* The individual transform properties: translate (x, y, z), rotate (axis and angle) and scale (x, y, z). */
+	CSS_PROP_TRANSLATE_X,
+	CSS_PROP_TRANSLATE_Y,
+	CSS_PROP_TRANSLATE_Z,
+	CSS_PROP_ROTATE_X,
+	CSS_PROP_ROTATE_Y,
+	CSS_PROP_ROTATE_Z,
+	CSS_PROP_ROTATE_ANGLE,
+	CSS_PROP_SCALE_X,
+	CSS_PROP_SCALE_Y,
+	CSS_PROP_SCALE_Z,
 	CSS_PROP_COUNT
 };
 
