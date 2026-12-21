@@ -18,6 +18,9 @@
  * the recovery of infinities).  Values referenced: the names and types of the routines of the GCC manual "The GCC low-level
  * runtime library", the section "Routines for complex arithmetic"; Intel 64 and IA-32 Architectures Software Developer's
  * Manual, Volume 1, 4.2.2 and 8.2 (the double extended-precision format).
+ *
+ * This file is a member of libzedbsd-builtins.a, which the system's C
+ * compiler and the zedBSD compiler both build and link.
  */
 
 #include <stdint.h>

@@ -7,6 +7,9 @@
 
 /*
  * Internal declarations shared by the compiler runtime's integer files.
+ *
+ * This file is a member of libzedbsd-builtins.a, which the system's C
+ * compiler and the zedBSD compiler both build and link.
  */
 
 #ifndef RT_H
