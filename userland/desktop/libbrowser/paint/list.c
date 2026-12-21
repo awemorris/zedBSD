@@ -200,6 +200,8 @@ static void list_group_end(struct list_walk *walk, size_t start);
 static void list_group_fit(struct list_walk *walk, size_t start);
 static void list_group_turned_bounds(const struct paint_item *group, layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height);
 static void list_group_begin(struct list_walk *walk, const struct layout_box *box);
+static int list_backdrop_before(const struct layout_box *box);
+static void list_group_backdrop(struct list_walk *walk, const struct layout_box *box, int around);
 static void list_groups_close(struct list_walk *walk, const struct layout_box *layer);
 static void list_layer_groups(struct list_walk *walk, const struct layout_box *layer);
 static int list_filter_grouped(const struct layout_box *box);
@@ -1193,6 +1195,8 @@ list_box_part(
 
 	/* The box's filter works on its painting apart from the page: the group starts here and ends after it. */
 	grouped = list_box_grouped(walk, box, layer, part);
+	if (grouped && (part == LIST_BOX_FULL || part == LIST_BOX_DECORATION || part == LIST_FLOW_BLOCKS))
+		list_group_backdrop(walk, box, 0);
 	group_at = walk->list->items.count;
 	if (grouped)
 		list_group_begin(walk, box);
@@ -1216,8 +1220,6 @@ list_box_part(
 	/* The box's filter group ends with its painting. */
 	if (grouped)
 		list_group_end(walk, group_at);
-	else if (part != LIST_BOX_DECORATION && box->style->filter_count != 0 && box->parent != NULL && box->style->backdrop_filter_count != 0)
-		list_filter_items(walk, box, box->style->filters, box->style->filter_count, PAINT_BACKDROP);
 }
 
 /* Tells whether a box's painting is its own filter group (a layer's is the loop's when the loop makes the groups). */
@@ -1305,11 +1307,91 @@ list_groups_close(
 	}
 }
 
-/* Tells whether a box's filter makes a group of its painting (not the root's; a box with a backdrop filter filters over what is painted so far). */
+/* Tells whether a box's filter makes a group of its painting (not the root's). */
 static int
 list_filter_grouped(const struct layout_box *box)
 {
-	return box->style->filter_count != 0 && box->parent != NULL && box->style->backdrop_filter_count == 0;
+	return box->style->filter_count != 0 && box->parent != NULL;
+}
+
+/* Tells whether a box's backdrop is drawn before its filter group starts (a group is drawn apart and sees nothing under it); one that turns keeps it inside. */
+static int
+list_backdrop_before(const struct layout_box *box)
+{
+	int grouped;
+	int turns;
+
+	/* Only a box with a backdrop filter whose own filter makes a group. */
+	if (box->style->backdrop_filter_count == 0)
+		return 0;
+	grouped = list_filter_grouped(box);
+	if (!grouped)
+		return 0;
+
+	/* A group that turns what is in it keeps the backdrop inside. */
+	turns = list_box_turns(box);
+	if (turns)
+		return 0;
+	return 1;
+}
+
+/*
+ * Adds the backdrop of a box whose filter makes a group, before the group:
+ * the backdrop filter, then the box's own filter over the same shape, as
+ * the group filters what is painted inside it.  around tells that the
+ * clips, the scales and the opacity of the box's ancestors are not in force
+ * here (a layer's group opened by the loop) and are applied to it.
+ */
+static void
+list_group_backdrop(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	int around)
+{
+	size_t first;
+	size_t at;
+	int clips;
+	int clipped;
+	int before;
+	float fade;
+
+	/* Only a box whose backdrop goes before its group, and that paints its own. */
+	before = list_backdrop_before(box);
+	if (!before || box->style->visibility == LIST_VISIBILITY_HIDDEN || walk->error != 0)
+		return;
+
+	/* A layer's backdrop is cut by the clips around it, as its painting is; one faded away paints none. */
+	fade = 1.0f;
+	clips = 0;
+	if (around) {
+		fade = list_layer_opacity(box, NULL);
+		if (fade <= LIST_OPACITY_NONE)
+			return;
+		clips = list_layer_clips(walk, box, NULL, 1);
+		list_pin_box(walk, box);
+	}
+
+	/* The backdrop filter inside the box's clip-path, then its own filter where a backdrop was drawn. */
+	first = walk->list->items.count;
+	clipped = list_clip_path(walk, box);
+	at = walk->list->items.count;
+	list_backdrop(walk, box);
+	if (walk->list->items.count > at)
+		list_filter_items(walk, box, box->style->filters, box->style->filter_count, PAINT_BACKDROP);
+	if (clipped)
+		list_unclip(walk);
+
+	/* Scaled and faded as the box's painting is. */
+	list_scale(walk, first, box);
+	if (around)
+		list_layer_scale(walk, first, box, NULL);
+	fade *= box->style->opacity;
+	if (fade < 1.0f)
+		list_fade(walk, first, fade);
+	while (clips > 0) {
+		list_unclip(walk);
+		clips--;
+	}
 }
 
 /* Tells whether a box's transform maps what is painted for it and inside it by more than a plain scale (a group maps it). */
@@ -1382,6 +1464,10 @@ list_layer_groups(
 		if (list_box_turns(chain[count]))
 			walk->group_clips[walk->group_depth] = list_layer_clips(walk, chain[count], NULL, 1);
 		list_pin_box(walk, chain[count]);
+
+		/* The backdrop of the layer's own group (a group opened again for a layer inside has had it). */
+		if (chain[count] == layer)
+			list_group_backdrop(walk, chain[count], 1);
 		walk->group_items[walk->group_depth] = walk->list->items.count;
 		list_group_begin(walk, chain[count]);
 		if (walk->error != 0)
@@ -1483,6 +1569,7 @@ list_box_own(
 	int rounded;
 	int visible;
 	int own;
+	int before;
 	int clips;
 	size_t clip_at;
 	int color_clip;
@@ -1505,8 +1592,9 @@ list_box_own(
 	if (own)
 		list_shadows(walk, box);
 
-	/* The backdrop filter works on what is drawn so far, under the box's own background. */
-	if (own && box->style->backdrop_filter_count != 0 && box->parent != NULL)
+	/* The backdrop filter works on what is drawn so far, under the box's own background (one whose filter makes a group drew it before the group). */
+	before = list_backdrop_before(box);
+	if (own && box->style->backdrop_filter_count != 0 && box->parent != NULL && !before)
 		list_backdrop(walk, box);
 
 	/* The background fills the border box, rounded as its corners are, unless it went to the canvas. */
@@ -4284,7 +4372,7 @@ list_rect(
 		walk->error = error;
 }
 
-/* Adds the backdrop filter of a box (or its own filter, after it is painted): its border box, with the filter functions. */
+/* Adds the backdrop filter of a box: its border box, with the filter functions. */
 static void
 list_backdrop(
 	struct list_walk *walk,
