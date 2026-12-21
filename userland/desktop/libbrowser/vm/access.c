@@ -1530,6 +1530,98 @@ vm_define_data(
 }
 
 /*
+ * Tells whether an object takes a new data property the way an object
+ * literal's does: an extensible ordinary object that is not an array and
+ * has no native view (the objects vm_define_data defines on at once).
+ */
+static int
+access_define_plain(
+	const struct vm_object *object)
+{
+	/* The kind, the view and the flags are not part of the shape, so they are checked on every use. */
+	if (object->kind != VM_KIND_OBJECT || object->native_operations != NULL)
+		return 0;
+	if ((object->flags & (VM_OBJECT_NOT_EXTENSIBLE | VM_OBJECT_ARRAY)) != 0U)
+		return 0;
+	return 1;
+}
+
+/*
+ * Defines a data property for the define_prop instruction at a word offset
+ * of a code unit (an object literal's property, or a class field's on its
+ * this): when the object has the shape an earlier definition found, the
+ * property is added at once, by storing the value and the shape that has
+ * the key; otherwise the general definition, whose result is remembered.
+ *
+ * The receiver of a class field is any object (an array, a Proxy, an
+ * arguments object, a native view), so every use checks that it is a plain
+ * extensible object.  A key that is not a string, or that names an array
+ * element, is never remembered.
+ */
+int
+vm_define_data_cached(
+	struct vm_realm *realm,
+	struct vm_code *code,
+	uint32_t offset,
+	vm_value object,
+	vm_value key,
+	vm_value value)
+{
+	struct vm_inline_cache *cache;
+	struct vm_object *target;
+	struct vm_shape *before;
+	struct vm_shape *after;
+	uint32_t attributes;
+	uint32_t index;
+	uint32_t slot;
+	int status;
+
+	/* Only a plain object that takes the key as a new named property can be remembered. */
+	target = (struct vm_object *)vm_value_as_cell(object);
+	cache = vm_code_cache(code, offset);
+	if (cache == NULL || !access_define_plain(target) || !vm_value_is_string(key) || vm_value_is_array_index(key, &index))
+		goto general;
+
+	/* An object of the shape the entry was made for (which has no such key): the shape that has it, with the value in the next slot.  No room for the slot leaves the object as it is and goes the general way. */
+	if (cache->tag == offset + 1U && target->shape == cache->shapes[0]) {
+		if (vm_object_add_shaped(target, cache->shapes[1], cache->slot, value) == 0)
+			return 0;
+		goto general;
+	}
+
+	/* An object that has the key already is defined the general way. */
+	before = target->shape;
+	if (vm_shape_find(before, key, &slot, &attributes))
+		goto general;
+
+	/* The general definition, which may allocate the shape. */
+	status = vm_define_data(realm, object, key, value);
+	if (status != 0)
+		return status;
+
+	/* Remembers a definition that only added the key as a data property with every attribute (what is there after it, whichever way it came). */
+	after = target->shape;
+	slot = vm_shape_count(before);
+	if (after == before || vm_shape_count(after) != slot + 1U)
+		return 0;
+	if (!vm_shape_find(after, key, &index, &attributes) || index != slot || attributes != VM_PROPERTY_DEFAULT)
+		return 0;
+	cache->tag = offset + 1U;
+	cache->slot = slot;
+	cache->depth = 0;
+	cache->reserved = 0;
+	cache->shapes[0] = before;
+	cache->shapes[1] = after;
+
+	/* Succeeded: the next object of this shape takes the property by its slot. */
+	return 0;
+
+general:
+	status = vm_define_data(realm, object, key, value);
+	return status;
+}
+
+/*
  * Defines the getter (or, with setter, the setter) of an object literal's
  * accessor property, keeping the other half when the property is an
  * accessor already.
