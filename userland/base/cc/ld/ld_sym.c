@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <fnmatch.h>
 
 #include "lib/zc.h"
 #include "lib/zc_elf.h"
@@ -75,6 +76,8 @@ static void take_common(struct lk_symbol *symbol, struct lk_file *file, uint32_t
 static int section_exists(const struct lk_ctx *ctx, const char *name);
 static int member_is_needed(const struct lk_ctx *ctx, const struct lk_archive *archive, size_t member);
 static void mark_dynamic_needs(struct lk_ctx *ctx);
+static int export_list_matches(const struct lk_ctx *ctx, const char *name);
+static int export_list_read(struct lk_ctx *ctx, const char *path);
 
 /*
  * Adds one file's symbols to the table by the resolution rules: strong over weak over common, the first of equals kept, duplicates of strong definitions an error; COMDAT groups already kept are discarded.
@@ -332,10 +335,10 @@ lk_symbol_is_preemptible(
 	if (symbol->version_local != 0)
 		return 0;
 
-	/* -Bsymbolic binds every symbol of the shared object to itself; -Bsymbolic-functions its functions. */
-	if (ctx->options->symbolic != 0)
+	/* -Bsymbolic binds every symbol of the shared object to itself; -Bsymbolic-functions its functions; but a name an export list names stays replaceable. */
+	if (ctx->options->symbolic != 0 && export_list_matches(ctx, symbol->name) == 0)
 		return 0;
-	if (ctx->options->symbolic_functions != 0 && symbol->type == ZC_STT_FUNC)
+	if (ctx->options->symbolic_functions != 0 && symbol->type == ZC_STT_FUNC && export_list_matches(ctx, symbol->name) == 0)
 		return 0;
 
 	/* Another module may define the same name first. */
@@ -1002,12 +1005,161 @@ mark_dynamic_needs(
 			continue;
 		}
 
-		/* An executable exports all of them under -E, and otherwise the names a shared object also has (it finds the executable's definition first). */
+		/* An executable exports all of them under -E, the names the export lists have, and otherwise the names a shared object also has (it finds the executable's definition first). */
 		if (ctx->options->export_dynamic != 0)
 			symbol->needs |= LK_NEED_DYNSYM;
 		else if (symbol->referenced_by_shared != 0)
 			symbol->needs |= LK_NEED_DYNSYM;
+		else if (export_list_matches(ctx, symbol->name) != 0)
+			symbol->needs |= LK_NEED_DYNSYM;
 	}
+}
+
+/*
+ * Reads each --export-dynamic-symbol-list file of the options into ctx->export_patterns: one name (a glob) a line, an empty line and a `#' comment skipped.  0, or -1 after a diagnostic (a file that cannot be read).
+ */
+int
+lk_export_lists_load(
+	struct lk_ctx *ctx)
+{
+	const char *path;
+	size_t index;
+	int failed;
+	int status;
+
+	/* Each file in the order given; a file that cannot be read is reported and the others are still read. */
+	failed = 0;
+	for (index = 0; index < ctx->options->export_dynamic_lists.count; index++) {
+		path = *(const char **)zc_vec_at(&ctx->options->export_dynamic_lists, index);
+		status = export_list_read(ctx, path);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* Reports whether every file was read. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the names are in the table. */
+	return 0;
+}
+
+/* Reads one list file: 0 or -1 after a diagnostic.  The text is either one name a line, or a list of names between braces, each ended by a semicolon; comments (`#` to the end of the line, and C comments) are blanks in both. */
+static int
+export_list_read(
+	struct lk_ctx *ctx,
+	const char *path)
+{
+	struct zc_buf contents;
+	const char **slot;
+	const char *name;
+	unsigned char *text;
+	size_t length;
+	size_t position;
+	size_t start;
+	size_t end;
+	int braces;
+	int error;
+
+	/* Reads the whole file. */
+	zc_buf_init(&contents);
+	error = zc_file_read(path, &contents);
+	if (error != 0) {
+		zc_error(ctx->diag, NULL, "%s: cannot read: %s", path, strerror(error));
+		zc_buf_free(&contents);
+		return -1;
+	}
+
+	/* Comments become blanks (a newline stays one), so what is left is names and separators. */
+	text = contents.data;
+	length = contents.length;
+	for (position = 0; position < length; position++) {
+		if (text[position] == '#') {
+			while (position < length && text[position] != '\n') {
+				text[position] = ' ';
+				position++;
+			}
+		} else if (text[position] == '/' && position + 1U < length && text[position + 1U] == '*') {
+			text[position] = ' ';
+			text[position + 1U] = ' ';
+			position += 2U;
+			while (position < length && !(text[position] == '*' && position + 1U < length && text[position + 1U] == '/')) {
+				if (text[position] != '\n')
+					text[position] = ' ';
+				position++;
+			}
+			if (position < length) {
+				text[position] = ' ';
+				if (position + 1U < length)
+					text[position + 1U] = ' ';
+				position++;
+			}
+		}
+	}
+
+	/* A list that starts with an opening brace is the form `{ name; ... };`; any other is a name a line. */
+	braces = 0;
+	for (position = 0; position < length; position++) {
+		if (text[position] == ' ' || text[position] == '\t' || text[position] == '\r' || text[position] == '\n')
+			continue;
+		if (text[position] == '{')
+			braces = 1;
+		break;
+	}
+
+	/* Takes the names: they end at a blank or a separator (a semicolon or a brace) in the form with braces, and at the end of the line in the other. */
+	position = 0;
+	while (position < length) {
+		while (position < length && (text[position] == ' ' || text[position] == '\t' || text[position] == '\r' || text[position] == '\n' ||
+		    (braces != 0 && (text[position] == ';' || text[position] == '{' || text[position] == '}'))))
+			position++;
+		start = position;
+		while (position < length && text[position] != '\n') {
+			if (braces != 0 && (text[position] == ' ' || text[position] == '\t' || text[position] == '\r' || text[position] == ';' || text[position] == '{' || text[position] == '}'))
+				break;
+			position++;
+		}
+		end = position;
+
+		/* In the form of a name a line, the blanks at the end of the line are not part of the name. */
+		while (end > start && (text[end - 1U] == ' ' || text[end - 1U] == '\t' || text[end - 1U] == '\r'))
+			end--;
+		if (end == start)
+			continue;
+
+		/* The name, kept in the link's arena. */
+		name = zc_arena_strndup(&ctx->arena, (const char *)text + start, end - start);
+		slot = zc_vec_push(&ctx->export_patterns);
+		*slot = name;
+	}
+
+	/* The bytes were copied, so they can go. */
+	zc_buf_free(&contents);
+
+	/* Succeeded: the file's names are in the table. */
+	return 0;
+}
+
+/* Tells whether a name is one the export lists name (a glob each): 1 or 0. */
+static int
+export_list_matches(
+	const struct lk_ctx *ctx,
+	const char *name)
+{
+	const char *pattern;
+	size_t index;
+	int status;
+
+	/* Each pattern in turn. */
+	for (index = 0; index < ctx->export_patterns.count; index++) {
+		pattern = *(const char **)zc_vec_at(&ctx->export_patterns, index);
+		status = fnmatch(pattern, name, 0);
+		if (status == 0)
+			return 1;
+	}
+
+	/* No pattern matches. */
+	return 0;
 }
 
 /* Checks that the entry symbol is defined. */

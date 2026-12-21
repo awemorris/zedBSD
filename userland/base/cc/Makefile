@@ -128,8 +128,10 @@ cc_SRCS := \
 	ld/ld_input.c \
 	ld/ld_layout.c \
 	ld/ld_link.c \
+	ld/ld_map.c \
 	ld/ld_out.c \
 	ld/ld_reloc.c \
+	ld/ld_relocatable.c \
 	ld/ld_sym.c \
 	ld/ld_tls.c \
 	ld/ld_version.c \
@@ -252,8 +254,10 @@ c89_SRCS := \
 	ld/ld_input.c \
 	ld/ld_layout.c \
 	ld/ld_link.c \
+	ld/ld_map.c \
 	ld/ld_out.c \
 	ld/ld_reloc.c \
+	ld/ld_relocatable.c \
 	ld/ld_sym.c \
 	ld/ld_tls.c \
 	ld/ld_version.c \
@@ -376,8 +380,10 @@ c99_SRCS := \
 	ld/ld_input.c \
 	ld/ld_layout.c \
 	ld/ld_link.c \
+	ld/ld_map.c \
 	ld/ld_out.c \
 	ld/ld_reloc.c \
+	ld/ld_relocatable.c \
 	ld/ld_sym.c \
 	ld/ld_tls.c \
 	ld/ld_version.c \
@@ -500,8 +506,10 @@ c17_SRCS := \
 	ld/ld_input.c \
 	ld/ld_layout.c \
 	ld/ld_link.c \
+	ld/ld_map.c \
 	ld/ld_out.c \
 	ld/ld_reloc.c \
+	ld/ld_relocatable.c \
 	ld/ld_sym.c \
 	ld/ld_tls.c \
 	ld/ld_version.c \
@@ -624,8 +632,10 @@ c11_SRCS := \
 	ld/ld_input.c \
 	ld/ld_layout.c \
 	ld/ld_link.c \
+	ld/ld_map.c \
 	ld/ld_out.c \
 	ld/ld_reloc.c \
+	ld/ld_relocatable.c \
 	ld/ld_sym.c \
 	ld/ld_tls.c \
 	ld/ld_version.c \
@@ -748,8 +758,10 @@ c23_SRCS := \
 	ld/ld_input.c \
 	ld/ld_layout.c \
 	ld/ld_link.c \
+	ld/ld_map.c \
 	ld/ld_out.c \
 	ld/ld_reloc.c \
+	ld/ld_relocatable.c \
 	ld/ld_sym.c \
 	ld/ld_tls.c \
 	ld/ld_version.c \
@@ -822,8 +834,10 @@ ld_SRCS := \
 	ld/ld_input.c \
 	ld/ld_layout.c \
 	ld/ld_link.c \
+	ld/ld_map.c \
 	ld/ld_out.c \
 	ld/ld_reloc.c \
+	ld/ld_relocatable.c \
 	ld/ld_sym.c \
 	ld/ld_tls.c \
 	ld/ld_version.c \

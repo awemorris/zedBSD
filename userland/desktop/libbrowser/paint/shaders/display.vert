@@ -15,7 +15,8 @@ layout(location = 0) in vec4 corner;
 
 // The item: its exact rectangle in pixels (left, top,
 // right, bottom), its straight color, the atlas place of a glyph or an image
-// (u, v in texels) with its kind (z: 0 rectangle, 1 glyph, 2 image, 3 sideways glyph, 4 the other way, 5 rounded rectangle),
+// (u, v in texels) with its kind (z: 0 rectangle, 1 glyph, 2 image, 3 sideways glyph, 4 the other way, 5 rounded rectangle)
+// and, for an image, whether it is a mask (w: 1 when its alpha covers the color, 0 when its texels are shown),
 // and for an image where it starts (x, y, the unclipped rectangle's top left)
 // with its texels to a pixel (z, w), its size in texels (x, y), and the rounded
 // clip that cuts it: its rectangle in pixels (none when z is not past x) and its

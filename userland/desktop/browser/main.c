@@ -15,8 +15,8 @@
  *   browser --dump=tokens [--module] FILE.js
  *   browser --dump=ast-positions [--module] [--strict] FILE.js
  *   browser --dump=ast-functions [--strict] FILE.js
- *   browser --js [--strict] FILE.js
- *   browser --dump=code|code-full [--strict] FILE.js
+ *   browser --js [--strict] [--lazy-all] FILE.js
+ *   browser --dump=code|code-full [--strict] [--lazy-all] FILE.js
  *   browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] FILE
  *   browser --version | --help
  *
@@ -1310,6 +1310,13 @@ main_parse(
 			continue;
 		}
 
+		/* Every function that can be is compiled when it is first called (and, for a dump of the code, all of them before it is written). */
+		differs = strcmp(argv[index], "--lazy-all");
+		if (differs == 0) {
+			options->parse |= BROWSER_SCRIPT_LAZY_ALL;
+			continue;
+		}
+
 		/* The headless modes run the page on the view's own threads, as the window does. */
 		differs = strcmp(argv[index], "--threads");
 		if (differs == 0) {
@@ -1639,8 +1646,8 @@ main_usage(
 		"       browser --dump=tokens [--module] FILE.js\n"
 		"       browser --dump=ast-positions [--module] [--strict] FILE.js\n"
 		"       browser --dump=ast-functions [--strict] FILE.js\n"
-		"       browser --js [--strict] FILE.js\n"
-		"       browser --dump=code|code-full [--strict] FILE.js\n"
+		"       browser --js [--strict] [--lazy-all] FILE.js\n"
+		"       browser --dump=code|code-full [--strict] [--lazy-all] FILE.js\n"
 		"       browser --version | --help\n"
 		"       headless page modes: [--settle-ms=0..60000] (default 5000) [--follow=0..9] (default 0) [--threads] [--stats]\n");
 }

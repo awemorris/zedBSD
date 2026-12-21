@@ -17,6 +17,7 @@
  */
 
 #include "js/js.h"
+#include "js/lazy.h"
 #include "vm/bytecode.h"
 #include "base/os-error.h"
 
@@ -90,6 +91,12 @@ browser_script_tool(
 		status = tool_dump_tokens(path, how);
 		return status;
 	}
+
+	/* How functions are compiled: a dump of the code is of the whole compile unless --lazy-all asks for stubs (all compiled before it is written); a run goes by the environment unless it does. */
+	if (tool == BROWSER_SCRIPT_DUMP_CODE || tool == BROWSER_SCRIPT_DUMP_CODE_FULL)
+		js_lazy_set_mode((flags & BROWSER_SCRIPT_LAZY_ALL) != 0U ? JS_LAZY_MODE_ALL : JS_LAZY_MODE_OFF);
+	else if ((flags & BROWSER_SCRIPT_LAZY_ALL) != 0U)
+		js_lazy_set_mode(JS_LAZY_MODE_ALL);
 
 	/* A run, or the dump of the code. */
 	if (tool == BROWSER_SCRIPT_DUMP_CODE)
@@ -606,6 +613,7 @@ tool_dump_code(
 {
 	struct js_program program;
 	struct vm_function *function;
+	struct vm_cell *root;
 	struct wb_buffer out;
 	int status;
 
@@ -619,6 +627,18 @@ tool_dump_code(
 	js_program_release(&program);
 	if (status != 0)
 		return status;
+
+	/* With stubs, each is compiled before the code is written (the function is kept meanwhile). */
+	if (js_lazy_mode() == JS_LAZY_MODE_ALL) {
+		root = &function->object.cell;
+		status = vm_heap_add_root(realm->heap, &root);
+		if (status != 0)
+			return status;
+		status = js_lazy_compile_all(realm, function->code);
+		vm_heap_remove_root(realm->heap, &root);
+		if (status != 0)
+			return status;
+	}
 
 	/* The units as text, written when they could be made. */
 	wb_buffer_init(&out);

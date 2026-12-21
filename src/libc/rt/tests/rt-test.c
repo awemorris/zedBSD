@@ -46,6 +46,24 @@
 #define TEST_PAIR 0
 #endif
 
+/*
+ * The type that has the IEEE 754 binary128 format, which the binary128 functions are called with.
+ *
+ * The test is built on a host whose long double is not that format, so the build names another type of the format with
+ * RT_TF_TYPE (the same macro the runtime uses).  Without either the binary128 functions are not tested.
+ */
+#if defined(RT_TF_TYPE)
+typedef RT_TF_TYPE test_tf;
+#define TEST_TF_COMPLEX RT_TF_TYPE _Complex
+#define TEST_HAS_TF 1
+#elif defined(__LDBL_MANT_DIG__) && __LDBL_MANT_DIG__ == 113
+typedef long double test_tf;
+#define TEST_TF_COMPLEX long double _Complex
+#define TEST_HAS_TF 1
+#else
+#define TEST_HAS_TF 0
+#endif
+
 /* The longest line of the table. */
 #define LINE_SIZE 1024
 
@@ -90,7 +108,8 @@ enum kind {
 enum format {
 	FORMAT_BINARY32,	/* float */
 	FORMAT_BINARY64,	/* double */
-	FORMAT_X87		/* long double of x86, ten bytes of its storage */
+	FORMAT_X87,		/* long double of x86, ten bytes of its storage */
+	FORMAT_BINARY128	/* the binary128 type, sixteen bytes */
 };
 
 /* The shapes of the floating-point arithmetic functions under test. */
@@ -161,6 +180,12 @@ typedef test_tu (*f64_to_tu_fn)(double);
 typedef test_tu (*x87_to_tu_fn)(long double);
 typedef uint64_t (*x87_to_u64_fn)(long double);
 typedef uint32_t (*x87_to_u32_fn)(long double);
+#if TEST_HAS_TF
+typedef test_tf (*tu_to_tf_fn)(test_tu);
+typedef test_tu (*tf_to_tu_fn)(test_tf);
+typedef TEST_TF_COMPLEX (*complex128_fn)(test_tf, test_tf, test_tf, test_tf);
+typedef test_tf (*powi128_fn)(test_tf, int);
+#endif
 typedef float _Complex (*complex32_fn)(float, float, float, float);
 typedef double _Complex (*complex64_fn)(double, double, double, double);
 typedef long double _Complex (*complex80_fn)(long double, long double, long double, long double);
@@ -259,6 +284,15 @@ double _Complex __muldc3(double a, double b, double c, double d);
 double _Complex __divdc3(double a, double b, double c, double d);
 long double _Complex __mulxc3(long double a, long double b, long double c, long double d);
 long double _Complex __divxc3(long double a, long double b, long double c, long double d);
+#if TEST_HAS_TF
+test_tf __floattitf(test_tu a);
+test_tf __floatuntitf(test_tu a);
+test_tu __fixtfti(test_tf a);
+test_tu __fixunstfti(test_tf a);
+TEST_TF_COMPLEX __multc3(test_tf a, test_tf b, test_tf c, test_tf d);
+TEST_TF_COMPLEX __divtc3(test_tf a, test_tf b, test_tf c, test_tf d);
+test_tf __powitf2(test_tf a, int b);
+#endif
 float __powisf2(float a, int b);
 double __powidf2(double a, int b);
 long double __powixf2(long double a, int b);
@@ -364,6 +398,12 @@ static const struct conv_entry conv_entries[] = {
 	{ "__fixunsxfsi", 0, FORMAT_X87, 32, (generic_fn)__fixunsxfsi },
 	{ "__fixxfti", 0, FORMAT_X87, 128, (generic_fn)__fixxfti },
 	{ "__fixunsxfti", 0, FORMAT_X87, 128, (generic_fn)__fixunsxfti },
+#if TEST_HAS_TF
+	{ "__floattitf", 1, FORMAT_BINARY128, 128, (generic_fn)__floattitf },
+	{ "__floatuntitf", 1, FORMAT_BINARY128, 128, (generic_fn)__floatuntitf },
+	{ "__fixtfti", 0, FORMAT_BINARY128, 128, (generic_fn)__fixtfti },
+	{ "__fixunstfti", 0, FORMAT_BINARY128, 128, (generic_fn)__fixunstfti },
+#endif
 };
 
 /*
@@ -379,6 +419,11 @@ static const struct fp_entry fp_entries[] = {
 	{ "__powisf2", FP_POWI, FORMAT_BINARY32, (generic_fn)__powisf2 },
 	{ "__powidf2", FP_POWI, FORMAT_BINARY64, (generic_fn)__powidf2 },
 	{ "__powixf2", FP_POWI, FORMAT_X87, (generic_fn)__powixf2 },
+#if TEST_HAS_TF
+	{ "__multc3", FP_COMPLEX, FORMAT_BINARY128, (generic_fn)__multc3 },
+	{ "__divtc3", FP_COMPLEX, FORMAT_BINARY128, (generic_fn)__divtc3 },
+	{ "__powitf2", FP_POWI, FORMAT_BINARY128, (generic_fn)__powitf2 },
+#endif
 };
 
 /* Forward declarations. */
@@ -399,6 +444,10 @@ static long double value_to_x87(struct value value);
 static struct value f32_to_value(float number);
 static struct value f64_to_value(double number);
 static struct value x87_to_value(long double number);
+#if TEST_HAS_TF
+static test_tf value_to_tf(struct value value);
+static struct value tf_to_value(test_tf number);
+#endif
 static int arity_in(enum kind kind);
 static int arity_out(enum kind kind);
 static int takes_pointer(enum kind kind);
@@ -536,6 +585,15 @@ check_float_formats(void)
 		return 1;
 	}
 
+#if TEST_HAS_TF
+	/* The binary128 type must have a 113-bit significand and at least sixteen bytes of storage. */
+	if (sizeof(test_tf) < 16) {
+		fprintf(stderr, "rt-test: the binary128 type has fewer than sixteen bytes\n");
+
+		return 1;
+	}
+#endif
+
 	/* The formats are the expected ones. */
 	return 0;
 }
@@ -632,6 +690,76 @@ value_to_x87(
 	return holder.number;
 }
 
+#if TEST_HAS_TF
+
+/*
+ * Builds a binary128 number from a table value: the low half in the first eight bytes and the high half in the next eight.
+ */
+static test_tf
+value_to_tf(
+	struct value value)
+{
+	union {
+		test_tf number;
+		unsigned char bytes[sizeof(test_tf)];
+	} holder;
+	size_t index;
+
+	/* Clears the storage. */
+	for (index = 0;
+	     index < sizeof(holder.bytes);
+	     index++)
+		holder.bytes[index] = 0;
+
+	/* Stores the low half and the high half, least significant byte first. */
+	for (index = 0;
+	     index < 8;
+	     index++)
+		holder.bytes[index] = (unsigned char)((value.low >> (8 * index)) & 0xFF);
+	for (index = 0;
+	     index < 8;
+	     index++)
+		holder.bytes[8 + index] = (unsigned char)((value.high >> (8 * index)) & 0xFF);
+
+	/* Reports the number. */
+	return holder.number;
+}
+
+/*
+ * Reports the sixteen bytes of a binary128 number as a table value.
+ */
+static struct value
+tf_to_value(
+	test_tf number)
+{
+	union {
+		test_tf number;
+		unsigned char bytes[sizeof(test_tf)];
+	} holder;
+	struct value value;
+	int index;
+
+	/* Copies the number out. */
+	holder.number = number;
+
+	/* Reads the low half and the high half, least significant byte first. */
+	value.low = 0;
+	for (index = 7;
+	     index >= 0;
+	     index--)
+		value.low = (value.low << 8) | holder.bytes[index];
+	value.high = 0;
+	for (index = 7;
+	     index >= 0;
+	     index--)
+		value.high = (value.high << 8) | holder.bytes[8 + index];
+
+	/* Reports the value. */
+	return value;
+}
+
+#endif
+
 /*
  * Reports the bit pattern of a float as a table value.
  */
@@ -727,6 +855,10 @@ call_conv_entry(
 	x87_to_tu_fn x87_to_tu;
 	x87_to_u64_fn x87_to_u64;
 	x87_to_u32_fn x87_to_u32;
+#if TEST_HAS_TF
+	tu_to_tf_fn tu_to_tf;
+	tf_to_tu_fn tf_to_tu;
+#endif
 
 	/* Starts with an empty output. */
 	out->low = 0;
@@ -740,6 +872,11 @@ call_conv_entry(
 		} else if (entry->format == FORMAT_BINARY64) {
 			tu_to_f64 = (tu_to_f64_fn)entry->function;
 			*out = f64_to_value(tu_to_f64(to_tu(in)));
+#if TEST_HAS_TF
+		} else if (entry->format == FORMAT_BINARY128) {
+			tu_to_tf = (tu_to_tf_fn)entry->function;
+			*out = tf_to_value(tu_to_tf(to_tu(in)));
+#endif
 		} else if (entry->width == 64) {
 			u64_to_x87 = (u64_to_x87_fn)entry->function;
 			*out = x87_to_value(u64_to_x87(in.low));
@@ -758,6 +895,11 @@ call_conv_entry(
 	} else if (entry->format == FORMAT_BINARY64) {
 		f64_to_tu = (f64_to_tu_fn)entry->function;
 		*out = from_tu(f64_to_tu(value_to_f64(in)));
+#if TEST_HAS_TF
+	} else if (entry->format == FORMAT_BINARY128) {
+		tf_to_tu = (tf_to_tu_fn)entry->function;
+		*out = from_tu(tf_to_tu(value_to_tf(in)));
+#endif
 	} else if (entry->width == 128) {
 		x87_to_tu = (x87_to_tu_fn)entry->function;
 		*out = from_tu(x87_to_tu(value_to_x87(in)));
@@ -816,6 +958,9 @@ run_conv_vector(
 			actual.low &= width_mask(32);
 		} else if (entry->format == FORMAT_X87) {
 			actual.high &= 0xFFFF;
+			if (actual.high != expected.high)
+				match = 0;
+		} else if (entry->format == FORMAT_BINARY128) {
 			if (actual.high != expected.high)
 				match = 0;
 		}
@@ -891,6 +1036,15 @@ call_fp_entry(
 	powi32_fn powi32;
 	powi64_fn powi64;
 	powi80_fn powi80;
+#if TEST_HAS_TF
+	complex128_fn complex128;
+	powi128_fn powi128;
+	TEST_TF_COMPLEX result128;
+	union {
+		TEST_TF_COMPLEX number;
+		test_tf parts[2];
+	} holder128;
+#endif
 	float _Complex result32;
 	double _Complex result64;
 	long double _Complex result80;
@@ -920,6 +1074,11 @@ call_fp_entry(
 		} else if (entry->format == FORMAT_BINARY64) {
 			powi64 = (powi64_fn)entry->function;
 			out[0] = f64_to_value(powi64(value_to_f64(in[0]), exponent));
+#if TEST_HAS_TF
+		} else if (entry->format == FORMAT_BINARY128) {
+			powi128 = (powi128_fn)entry->function;
+			out[0] = tf_to_value(powi128(value_to_tf(in[0]), exponent));
+#endif
 		} else {
 			powi80 = (powi80_fn)entry->function;
 			out[0] = x87_to_value(powi80(value_to_x87(in[0]), exponent));
@@ -941,6 +1100,14 @@ call_fp_entry(
 		holder64.number = result64;
 		out[0] = f64_to_value(holder64.parts[0]);
 		out[1] = f64_to_value(holder64.parts[1]);
+#if TEST_HAS_TF
+	} else if (entry->format == FORMAT_BINARY128) {
+		complex128 = (complex128_fn)entry->function;
+		result128 = complex128(value_to_tf(in[0]), value_to_tf(in[1]), value_to_tf(in[2]), value_to_tf(in[3]));
+		holder128.number = result128;
+		out[0] = tf_to_value(holder128.parts[0]);
+		out[1] = tf_to_value(holder128.parts[1]);
+#endif
 	} else {
 		complex80 = (complex80_fn)entry->function;
 		result80 = complex80(value_to_x87(in[0]), value_to_x87(in[1]), value_to_x87(in[2]), value_to_x87(in[3]));
@@ -973,6 +1140,16 @@ value_is_nan(
 		if (((value.low >> 52) & 0x7FF) != 0x7FF)
 			return 0;
 		if ((value.low & UINT64_C(0xFFFFFFFFFFFFF)) == 0)
+			return 0;
+
+		return 1;
+	}
+
+	/* binary128: the same with fifteen exponent bits and a 112-bit fraction. */
+	if (format == FORMAT_BINARY128) {
+		if (((value.high >> 48) & 0x7FFF) != 0x7FFF)
+			return 0;
+		if ((value.high & UINT64_C(0xFFFFFFFFFFFF)) == 0 && value.low == 0)
 			return 0;
 
 		return 1;
@@ -1016,6 +1193,10 @@ fp_values_match(
 		return 0;
 	if (format == FORMAT_X87) {
 		if ((actual.high & 0xFFFF) != expected.high)
+			return 0;
+	}
+	if (format == FORMAT_BINARY128) {
+		if (actual.high != expected.high)
 			return 0;
 	}
 

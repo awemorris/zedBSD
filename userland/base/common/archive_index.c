@@ -189,6 +189,7 @@ make_index_member(
 	size_t data_size;
 	size_t allocation;
 	size_t member_offset;
+	size_t table_size;
 	size_t stored;
 	size_t length;
 	size_t member;
@@ -221,8 +222,21 @@ make_index_member(
 	/* The first word is the symbol count. */
 	put_be32(index_member->data, (uint32_t)symbol_count);
 
-	/* The first member starts after the magic, the index header and the index. */
-	member_offset = 8U + 60U + data_size + (data_size & 1U);
+	/* The name table, when there is one, follows the index. */
+	table_size = archive_name_table_size(archive);
+	if (table_size == SIZE_MAX || table_size > SIZE_MAX - 60U - 1U) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+	if (table_size)
+		table_size += 60U + (table_size & 1U);
+
+	/* The first member starts after the magic, the index and the name table. */
+	if (data_size > SIZE_MAX - 8U - 60U - 1U - table_size) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+	member_offset = 8U + 60U + data_size + (data_size & 1U) + table_size;
 
 	/* Stores, for every symbol, the offset of the member that defines it. */
 	item = 0;
@@ -312,31 +326,10 @@ static size_t
 stored_member_size(
 	const struct archive_member *member)
 {
-	const char *spaced;
-	size_t name_length;
-	size_t stored;
-
-	/* Starts from the contents. */
-	name_length = strlen(member->name);
-	stored = member->size;
-
-	/* Finds out whether the name has to be stored in front of the contents. */
-	spaced = strchr(member->name, ' ');
-
-	/* A name that does not fit the header is stored in front of the contents. */
-	if (name_length > 15U || spaced != NULL) {
-		name_length = archive_stored_name_length(name_length);
-		if (name_length == SIZE_MAX || stored > SIZE_MAX - name_length)
-			return SIZE_MAX;
-
-		/* The name takes room in front of the contents. */
-		stored += name_length;
-	}
-
 	/* Refuses a size that overflows once the header and the padding are added. */
-	if (stored > SIZE_MAX - 60U - (stored & 1U))
+	if (member->size > SIZE_MAX - 60U - (member->size & 1U))
 		return SIZE_MAX;
 
 	/* The header, the contents and one padding byte for an odd size. */
-	return 60U + stored + (stored & 1U);
+	return 60U + member->size + (member->size & 1U);
 }

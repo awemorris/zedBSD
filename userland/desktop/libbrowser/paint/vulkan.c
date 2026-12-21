@@ -19,9 +19,13 @@
  * hole of a video layer is an instance too, drawn by a second pipeline
  * (the same with a blend that keeps the target by one minus the hole's
  * alpha), so the instances around it are drawn in calls of their own.  A
- * turned group is drawn in a picture of its own and composed over its parent;
- * a filtered group is drawn apart by the CPU renderer and staged as an image
- * of the atlas.
+ * turned or filtered group is drawn in a picture of its own, filtered by
+ * passes over pictures, and composed over its parent.  A backdrop filter of
+ * the page divides the frame: the pixels drawn so far are copied out of the
+ * target, filtered in pictures and drawn over themselves again.  A group that
+ * holds a backdrop filter, and a backdrop that cannot be drawn so (the target
+ * cannot be copied out of, or no picture is to be had), are drawn apart by the
+ * CPU renderer and staged as an image of the atlas.
  */
 
 #include "paint/gpu.h"
@@ -174,8 +178,14 @@ struct gpu_stager {
 #define GPU_LAYER_DONE		1
 #define GPU_LAYER_SKIP		2
 #define GPU_LAYER_FLAT		3
+#define GPU_LAYER_APART		4
 
 static VkResult gpu_pass(struct paint_gpu *gpu, VkImageLayout final_layout);
+static VkResult gpu_pass_make(struct paint_gpu *gpu, VkAttachmentLoadOp load, VkImageLayout initial, VkImageLayout final_layout, VkRenderPass *pass);
+static void gpu_pass_split(struct paint_gpu *gpu, VkImageLayout final_layout);
+static size_t gpu_commands_run(struct paint_gpu *gpu, VkCommandBuffer commands, const struct wb_vector *list, size_t first, VkExtent2D extent);
+static int gpu_region(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, VkExtent2D extent, int *first_x, int *first_y, int *width, int *height);
+static int gpu_stage_backdrop(struct gpu_stager *stager, const struct paint_item *item, layout_unit item_scroll, const struct paint_clip *clip, int *outcome);
 static VkResult gpu_descriptors(struct paint_gpu *gpu);
 static VkResult gpu_atlas(struct paint_gpu *gpu);
 static void gpu_vertices(struct paint_gpu *gpu);
@@ -242,6 +252,7 @@ paint_gpu_open(
 	gpu->family = family;
 	gpu->device = device;
 	gpu->format = format;
+	gpu->final_layout = final_layout;
 	vkGetDeviceQueue(device, family, 0U, &gpu->queue);
 	wb_vector_init(&gpu->staged, sizeof(struct gpu_instance));
 	wb_vector_init(&gpu->commands, sizeof(struct paint_gpu_command));
@@ -249,10 +260,11 @@ paint_gpu_open(
 	wb_vector_init(&gpu->images, sizeof(struct paint_gpu_image));
 	wb_vector_init(&gpu->groups, sizeof(struct paint_gpu_group));
 
-	/* The pass that draws into the caller's images. */
+	/* The pass that draws into the caller's images, and the ones that divide a frame at a backdrop filter (a frame is drawn without them if they cannot be made). */
 	error = gpu_pass(gpu, final_layout);
 	if (error != VK_SUCCESS)
 		return error;
+	gpu_pass_split(gpu, final_layout);
 
 	/* The sampler and the set the atlas is bound through. */
 	error = gpu_descriptors(gpu);
@@ -338,14 +350,16 @@ paint_gpu_prepare_at(
 }
 
 /* The counters the staging of a frame adds to, put back when the frame is staged again. */
-#define GPU_STAGE_COUNTS	6U
+#define GPU_STAGE_COUNTS	8U
 static const enum wb_stat gpu_stage_counts[GPU_STAGE_COUNTS] = {
 	WB_STAT_GPU_GROUP_COUNT,
 	WB_STAT_GPU_GROUP_PIXELS,
 	WB_STAT_GPU_GROUP_FLAT_COUNT,
 	WB_STAT_GPU_GROUP_DROPPED_COUNT,
+	WB_STAT_GPU_GROUP_APART_COUNT,
 	WB_STAT_GPU_LAYER_RENDERS_COUNT,
 	WB_STAT_GPU_LAYER_HITS_COUNT,
+	WB_STAT_GPU_BACKDROP_COUNT,
 };
 
 /* Makes a frame ready to record (paint_gpu_prepare without the counting). */
@@ -562,6 +576,12 @@ paint_gpu_close(
 			vkDestroyDescriptorSetLayout(gpu->device, gpu->set_layout, NULL);
 		if (gpu->sampler != VK_NULL_HANDLE)
 			vkDestroySampler(gpu->device, gpu->sampler, NULL);
+		if (gpu->split_first != VK_NULL_HANDLE)
+			vkDestroyRenderPass(gpu->device, gpu->split_first, NULL);
+		if (gpu->split_middle != VK_NULL_HANDLE)
+			vkDestroyRenderPass(gpu->device, gpu->split_middle, NULL);
+		if (gpu->split_last != VK_NULL_HANDLE)
+			vkDestroyRenderPass(gpu->device, gpu->split_last, NULL);
 		if (gpu->pass != VK_NULL_HANDLE)
 			vkDestroyRenderPass(gpu->device, gpu->pass, NULL);
 
@@ -871,8 +891,8 @@ paint_gpu_memory(
 
 /*
  * Fills in the two dependencies of every render pass of the renderer (its own and the pictures'), which two passes
- * must have alike to be compatible: what an earlier pass of the frame read of the image (a picture sampled) is done
- * before the pass writes it, and the pass's drawing is done before a later shader reads the image or a copy reads
+ * must have alike to be compatible: what an earlier pass of the frame read of the image (a picture sampled, or the
+ * pixels of a backdrop copied out) is done before the pass writes it, and the pass's drawing is done before a later shader reads the image or a copy reads
  * it out.
  */
 void
@@ -883,9 +903,9 @@ paint_gpu_dependencies(
 	memset(dependencies, 0, 2U * sizeof(*dependencies));
 	dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
 	dependencies[0].dstSubpass = 0U;
-	dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
 	dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-	dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
 	dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 
 	/* The drawing is done before a shader of a later pass reads the image, or a copy out of it starts. */
@@ -903,6 +923,52 @@ gpu_pass(
 	struct paint_gpu *gpu,
 	VkImageLayout final_layout)
 {
+	return gpu_pass_make(gpu, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_UNDEFINED, final_layout, &gpu->pass);
+}
+
+/*
+ * Makes the passes a frame is drawn in when a backdrop filter divides it: the
+ * pixels the filter reads are copied out of the image between two passes, so
+ * the image is in the transfer source layout there.  The first clears, a
+ * middle one (for a frame with more than one backdrop) keeps what is drawn,
+ * the last keeps it too and leaves the final layout.  They are compatible with
+ * the frame's own pass.  When one cannot be made none is kept, and backdrops
+ * are drawn apart.
+ */
+static void
+gpu_pass_split(
+	struct paint_gpu *gpu,
+	VkImageLayout final_layout)
+{
+	VkResult error;
+
+	error = gpu_pass_make(gpu, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, &gpu->split_first);
+	if (error == VK_SUCCESS)
+		error = gpu_pass_make(gpu, VK_ATTACHMENT_LOAD_OP_LOAD, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, &gpu->split_middle);
+	if (error == VK_SUCCESS)
+		error = gpu_pass_make(gpu, VK_ATTACHMENT_LOAD_OP_LOAD, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, final_layout, &gpu->split_last);
+	if (error == VK_SUCCESS)
+		return;
+
+	/* None is kept. */
+	if (gpu->split_first != VK_NULL_HANDLE)
+		vkDestroyRenderPass(gpu->device, gpu->split_first, NULL);
+	if (gpu->split_middle != VK_NULL_HANDLE)
+		vkDestroyRenderPass(gpu->device, gpu->split_middle, NULL);
+	gpu->split_first = VK_NULL_HANDLE;
+	gpu->split_middle = VK_NULL_HANDLE;
+	gpu->split_last = VK_NULL_HANDLE;
+}
+
+/* Makes a pass: one color attachment that starts in a layout, is cleared or loaded, and is kept and left in the final layout. */
+static VkResult
+gpu_pass_make(
+	struct paint_gpu *gpu,
+	VkAttachmentLoadOp load,
+	VkImageLayout initial,
+	VkImageLayout final_layout,
+	VkRenderPass *pass)
+{
 	VkAttachmentDescription attachment;
 	VkAttachmentReference reference;
 	VkSubpassDescription subpass;
@@ -910,15 +976,15 @@ gpu_pass(
 	VkRenderPassCreateInfo create;
 	VkResult error;
 
-	/* The target, cleared at the start and kept at the end. */
+	/* The target, cleared (or loaded) at the start and kept at the end. */
 	memset(&attachment, 0, sizeof(attachment));
 	attachment.format = gpu->format;
 	attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-	attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+	attachment.loadOp = load;
 	attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 	attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 	attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-	attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	attachment.initialLayout = initial;
 	attachment.finalLayout = final_layout;
 
 	/* The one subpass. */
@@ -942,9 +1008,12 @@ gpu_pass(
 	create.dependencyCount = 2U;
 	create.pDependencies = dependencies;
 	gpu->operation = "vkCreateRenderPass";
-	error = vkCreateRenderPass(gpu->device, &create, NULL, &gpu->pass);
-	if (error != VK_SUCCESS)
+	error = vkCreateRenderPass(gpu->device, &create, NULL, pass);
+	if (error != VK_SUCCESS) {
+		/* The handle is undefined after a failure: none is kept. */
+		*pass = VK_NULL_HANDLE;
 		return error;
+	}
 
 	/* Succeeded: the pass. */
 	return VK_SUCCESS;
@@ -1496,9 +1565,9 @@ gpu_group_filtered(
 	return 0;
 }
 
-/* Reports whether a group's items hold a filtered group or a backdrop that is drawn (a picture does not draw them). */
+/* Reports whether a group's items hold a backdrop that is drawn (a picture does not draw it: the CPU renderer draws the group instead). */
 static int
-gpu_group_holds_filter(
+gpu_group_holds_backdrop(
 	const struct paint_list *list,
 	size_t start,
 	size_t end)
@@ -1508,12 +1577,34 @@ gpu_group_holds_filter(
 
 	for (index = start + 1; index < end && index < list->items.count; index++) {
 		item = wb_vector_at(&list->items, index);
-		if (item->kind == PAINT_GROUP && paint_group_draws(item) && gpu_group_filtered(item))
-			return 1;
 		if (item->kind == PAINT_BACKDROP && paint_group_draws(item))
 			return 1;
 	}
 	return 0;
+}
+
+/*
+ * What is done with a group no picture can be had for.  A group that only turns is drawn as it is (flat).  A
+ * filtered group of the page is drawn apart by the CPU renderer, as when no picture is made; one inside a picture
+ * cannot be (the picture is being drawn), and its items would show what the filters hide, so it is not drawn.
+ */
+static void
+gpu_layer_fallback(
+	const struct gpu_stager *stager,
+	int filtered,
+	int *outcome)
+{
+	if (!filtered) {
+		wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
+		*outcome = GPU_LAYER_FLAT;
+		return;
+	}
+	if (stager->depth == 0) {
+		wb_stats_add(WB_STAT_GPU_GROUP_APART_COUNT, 1);
+		*outcome = GPU_LAYER_APART;
+		return;
+	}
+	wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
 }
 
 /* The innermost level of the staging: the page, or the picture of the group last opened. */
@@ -1590,8 +1681,8 @@ gpu_level_compose(
 		return error;
 	}
 
-	/* The parent composes it at this point of its drawing. */
-	command.kind = GPU_COMMAND_LAYER;
+	/* The parent composes it (or, for a backdrop, divides its drawing and filters what is drawn) at this point. */
+	command.kind = job->backdrop ? GPU_COMMAND_BACKDROP : GPU_COMMAND_LAYER;
 	command.first = gpu->jobs.count - 1U;
 	command.count = 1U;
 	error = wb_vector_push(parent->commands, &command);
@@ -1655,15 +1746,21 @@ gpu_jobs_release(
 }
 
 /*
- * Opens a transformed group (one the page draws turned) as a picture of its own: the picture is the group's
- * rectangle, a pixel wider on each side, drawn unturned at one texel to a pixel; its key is looked up, and a
- * picture kept is only composed.  The group's items are staged in the picture's coordinates by the walk that
- * follows (a level is opened for them).
+ * Opens a transformed or filtered group (one the page draws turned or with
+ * filters) as a picture of its own: the picture is the group's rectangle,
+ * grown by as far as its filters spread it and a pixel wider on each side,
+ * drawn unturned at one texel to a pixel; its key is looked up, and a picture
+ * kept is only composed.  The group's items are staged in the picture's
+ * coordinates by the walk that follows (a level is opened for them); the
+ * passes of its filters are made here.
  *
  * group is the group's item in the current level's coordinates and group_scroll how far up the level's items
  * are scrolled (the page's scroll of the item; 0 in a picture).  outcome says what the caller does with the
  * group: GPU_LAYER_OPENED (stage its items now), GPU_LAYER_DONE (the picture is kept: skip its items),
- * GPU_LAYER_SKIP (it draws nothing: skip its items) or GPU_LAYER_FLAT (draw its items as they are, unturned).
+ * GPU_LAYER_SKIP (it draws nothing: skip its items), GPU_LAYER_FLAT (draw its items as they are, unturned; never
+ * for a filtered group, whose items would show what the filters hide) or GPU_LAYER_APART (a filtered group of the
+ * page that no picture can be had for: the CPU renderer draws it).  A filtered group inside a picture that no
+ * picture can be had for is drawn as nothing and counted.
  * Returns 0, or an errno (the host is out of memory).
  */
 static int
@@ -1685,6 +1782,7 @@ gpu_stage_layer(
 	const struct paint_clip *clip;
 	layout_unit shift_x;
 	layout_unit shift_y;
+	float map[4];
 	float origin_x;
 	float origin_y;
 	float determinant;
@@ -1711,6 +1809,10 @@ gpu_stage_layer(
 	int bounds_y;
 	int bounds_right;
 	int bounds_bottom;
+	int grow_left;
+	int grow_top;
+	int grow_right;
+	int grow_bottom;
 	int source_x;
 	int source_y;
 	int source_right;
@@ -1719,6 +1821,8 @@ gpu_stage_layer(
 	int height;
 	int cached;
 	int text;
+	int cut;
+	int filtered;
 	int error;
 	int k;
 
@@ -1729,18 +1833,37 @@ gpu_stage_layer(
 	clip = paint_clips_top(&parent->clips);
 	*outcome = GPU_LAYER_SKIP;
 
-	/* The map about its origin, as the CPU renderer reads it; one that turns the group to a line draws nothing. */
-	origin_x = layout_to_px(group->map_x);
-	origin_y = layout_to_px(group->map_y - group_scroll);
-	determinant = group->map[0] * group->map[3] - group->map[1] * group->map[2];
+	/* The map about its origin, as the CPU renderer reads it (a group that only filters does not move what it holds); one that turns the group to a line draws nothing. */
+	map[0] = 1.0f;
+	map[1] = 0.0f;
+	map[2] = 0.0f;
+	map[3] = 1.0f;
+	origin_x = 0.0f;
+	origin_y = 0.0f;
+	if (group->transformed) {
+		for (k = 0; k < 4; k++)
+			map[k] = group->map[k];
+		origin_x = layout_to_px(group->map_x);
+		origin_y = layout_to_px(group->map_y - group_scroll);
+	}
+	determinant = map[0] * map[3] - map[1] * map[2];
 	if (fabsf(determinant) < 1e-6f)
 		return 0;
 
-	/* The group's rectangle, and where its corners go. */
-	rect_left = layout_to_px(group->x);
-	rect_top = layout_to_px(group->y - group_scroll);
-	rect_right = layout_to_px(group->x + group->width);
-	rect_bottom = layout_to_px(group->y - group_scroll + group->height);
+	/* The filters spread the group's pixels past its rectangle: it grows by how far, before it is mapped. */
+	filtered = gpu_group_filtered(group);
+	grow_left = 0;
+	grow_top = 0;
+	grow_right = 0;
+	grow_bottom = 0;
+	if (filtered)
+		layer_filter_outset(group->filters, group->filter_count, &grow_left, &grow_top, &grow_right, &grow_bottom);
+
+	/* The group's rectangle, grown, and where its corners go. */
+	rect_left = layout_to_px(group->x) - (float)grow_left;
+	rect_top = layout_to_px(group->y - group_scroll) - (float)grow_top;
+	rect_right = layout_to_px(group->x + group->width) + (float)grow_right;
+	rect_bottom = layout_to_px(group->y - group_scroll + group->height) + (float)grow_bottom;
 	if (rect_right <= rect_left || rect_bottom <= rect_top)
 		return 0;
 	corner_x[0] = rect_left;
@@ -1756,8 +1879,8 @@ gpu_stage_layer(
 	right = 0.0f;
 	bottom = 0.0f;
 	for (k = 0; k < 4; k++) {
-		mapped_x = origin_x + group->map[0] * (corner_x[k] - origin_x) + group->map[2] * (corner_y[k] - origin_y);
-		mapped_y = origin_y + group->map[1] * (corner_x[k] - origin_x) + group->map[3] * (corner_y[k] - origin_y);
+		mapped_x = origin_x + map[0] * (corner_x[k] - origin_x) + map[2] * (corner_y[k] - origin_y);
+		mapped_y = origin_y + map[1] * (corner_x[k] - origin_x) + map[3] * (corner_y[k] - origin_y);
 		if (k == 0 || mapped_x < left)
 			left = mapped_x;
 		if (k == 0 || mapped_x > right)
@@ -1797,24 +1920,38 @@ gpu_stage_layer(
 	if (bounds_right <= bounds_x || bounds_bottom <= bounds_y)
 		return 0;
 
-	/* A picture inside pictures this deep is not made: the group is drawn as it is. */
+	/* A picture inside pictures this deep is not made: the group is drawn as it is, or (its filters would be lost) not at all. */
 	if (stager->depth >= PAINT_GPU_LAYER_DEPTH) {
-		wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
-		*outcome = GPU_LAYER_FLAT;
+		gpu_layer_fallback(stager, filtered, outcome);
 		return 0;
 	}
 
-	/* The group's picture: its rectangle and a pixel around it, so that it is the same wherever the page scrolls it or whatever map is put on it. */
+	/* The rooms for the levels of the staging are made when the first picture is to be drawn. */
+	if (gpu->levels == NULL) {
+		gpu->levels = malloc(PAINT_GPU_LAYER_DEPTH * sizeof(struct gpu_level));
+		if (gpu->levels == NULL)
+			return ENOMEM;
+	}
+	stager->nested = gpu->levels;
+
+	/*
+	 * The group's picture: its rectangle and a pixel around it, so that it is the same wherever the page scrolls it
+	 * or whatever map is put on it.  One too large (or much larger than the target) is cut to the part that is seen
+	 * (cut), and a filtered group that no picture can be had for is tried cut once.
+	 */
+	cut = 0;
+retry:
 	source_x = (int)floorf(rect_left) - 1;
 	source_y = (int)floorf(rect_top) - 1;
 	source_right = (int)ceilf(rect_right) + 1;
 	source_bottom = (int)ceilf(rect_bottom) + 1;
 	width = source_right - source_x;
 	height = source_bottom - source_y;
-
-	/* One too large (or much larger than the target) is cut to the part that is seen: the visible pixels put back by the map's inverse. */
-	if (width > (int)PAINT_GPU_LAYER_EDGE || height > (int)PAINT_GPU_LAYER_EDGE ||
-	    (double)width * (double)height > 4.0 * (double)parent->extent.width * (double)parent->extent.height) {
+	if (!cut && (width > (int)PAINT_GPU_LAYER_EDGE || height > (int)PAINT_GPU_LAYER_EDGE ||
+	    (double)width * (double)height > 4.0 * (double)parent->extent.width * (double)parent->extent.height))
+		cut = 1;
+	if (cut) {
+		/* The visible pixels put back by the map's inverse, cut to the rectangle, as wide again as the filters take pixels from. */
 		corner_x[0] = (float)bounds_x;
 		corner_y[0] = (float)bounds_y;
 		corner_x[1] = (float)bounds_right;
@@ -1824,8 +1961,8 @@ gpu_stage_layer(
 		corner_x[3] = (float)bounds_right;
 		corner_y[3] = (float)bounds_bottom;
 		for (k = 0; k < 4; k++) {
-			mapped_x = origin_x + (group->map[3] * (corner_x[k] - origin_x) - group->map[2] * (corner_y[k] - origin_y)) / determinant;
-			mapped_y = origin_y + (group->map[0] * (corner_y[k] - origin_y) - group->map[1] * (corner_x[k] - origin_x)) / determinant;
+			mapped_x = origin_x + (map[3] * (corner_x[k] - origin_x) - map[2] * (corner_y[k] - origin_y)) / determinant;
+			mapped_y = origin_y + (map[0] * (corner_y[k] - origin_y) - map[1] * (corner_x[k] - origin_x)) / determinant;
 			if (k == 0 || mapped_x < left)
 				left = mapped_x;
 			if (k == 0 || mapped_x > right)
@@ -1835,6 +1972,10 @@ gpu_stage_layer(
 			if (k == 0 || mapped_y > bottom)
 				bottom = mapped_y;
 		}
+		left -= (float)grow_right;
+		top -= (float)grow_bottom;
+		right += (float)grow_left;
+		bottom += (float)grow_top;
 		if (left < rect_left)
 			left = rect_left;
 		if (top < rect_top)
@@ -1852,21 +1993,12 @@ gpu_stage_layer(
 		width = source_right - source_x;
 		height = source_bottom - source_y;
 
-		/* Still larger than a picture can be: the group is drawn as it is. */
+		/* Still larger than a picture can be: the group is drawn as it is, or (its filters would be lost) not at all. */
 		if (width > (int)PAINT_GPU_LAYER_EDGE || height > (int)PAINT_GPU_LAYER_EDGE) {
-			wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
-			*outcome = GPU_LAYER_FLAT;
+			gpu_layer_fallback(stager, filtered, outcome);
 			return 0;
 		}
 	}
-
-	/* The rooms for the levels of the staging are made when the first picture is to be drawn. */
-	if (gpu->levels == NULL) {
-		gpu->levels = malloc(PAINT_GPU_LAYER_DEPTH * sizeof(struct gpu_level));
-		if (gpu->levels == NULL)
-			return ENOMEM;
-	}
-	stager->nested = gpu->levels;
 
 	/* What the group's items are shifted by: the picture's top left, and the scroll (the CPU renderer draws a turned group's items at the group's scroll). */
 	shift_x = parent->shift_x + layout_from_px((float)source_x);
@@ -1884,27 +2016,36 @@ gpu_stage_layer(
 	context.video = &stager->inner;
 	context.shift_y = shift_y;
 	input.context = &context;
+	input.turned = group->transformed;
 	key = layer_key(stager->list, index, end, &input, &text);
 
 	/* The picture: the kept one of the key, or one to draw. */
 	error = layer_take(gpu, key, (uint32_t)width, (uint32_t)height, text, &layer, &cached);
 	if (error != 0) {
-		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is. */
-		wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
-		*outcome = GPU_LAYER_FLAT;
+		/* A filtered group is tried once with only the part that is seen. */
+		if (filtered && !cut && error == ENOMEM) {
+			cut = 1;
+			goto retry;
+		}
+
+		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is, or (its filters would be lost) not at all. */
+		gpu_layer_fallback(stager, filtered, outcome);
 		return 0;
 	}
 
 	/* How the picture is composed over its parent. */
 	memset(&job, 0, sizeof(job));
+	wb_vector_init(&job.commands, sizeof(struct paint_gpu_command));
+	wb_vector_init(&job.stages, sizeof(struct paint_gpu_stage));
 	job.layer = layer;
+	job.source = layer;
 	job.cached = cached;
 	job.origin_x = source_x;
 	job.origin_y = source_y;
 	job.width = (uint32_t)width;
 	job.height = (uint32_t)height;
 	for (k = 0; k < 4; k++)
-		job.map[k] = group->map[k];
+		job.map[k] = map[k];
 	job.map_x = origin_x;
 	job.map_y = origin_y;
 	job.scissor[0] = bounds_x;
@@ -1922,7 +2063,18 @@ gpu_stage_layer(
 		job.radius_x[k] = box.radius_x[k];
 		job.radius_y[k] = box.radius_y[k];
 	}
-	wb_vector_init(&job.commands, sizeof(struct paint_gpu_command));
+
+	/* The passes of its filters, and the pictures they use. */
+	if (filtered) {
+		error = layer_filters(gpu, &job, group->filters, group->filter_count, group->transformed);
+		if (error != 0) {
+			/* The filters cannot be made: the pictures it took are given back, and the group is drawn another way. */
+			layer_job_release(&job);
+			layer_give_back(gpu, layer);
+			gpu_layer_fallback(stager, filtered, outcome);
+			return 0;
+		}
+	}
 
 	/* What the parent staged so far is drawn before the composition. */
 	error = gpu_level_flush(gpu, parent);
@@ -1962,6 +2114,186 @@ gpu_stage_layer(
 	return 0;
 }
 
+/*
+ * Finds the pixels of an item's rectangle (as the box's edges snap), cut to a clip and the target; reports whether any
+ * is left.  The CPU renderer finds the same (software_region): a backdrop changes the part cut to the clip and reads the
+ * whole rectangle within the target.
+ */
+static int
+gpu_region(
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	const struct paint_clip *clip,
+	VkExtent2D extent,
+	int *first_x,
+	int *first_y,
+	int *width,
+	int *height)
+{
+	float left;
+	float top;
+	float right;
+	float bottom;
+	int last_x;
+	int last_y;
+
+	left = layout_to_px(item->x);
+	top = layout_to_px(item->y - scroll_y);
+	right = layout_to_px(item->x + item->width);
+	bottom = layout_to_px(item->y - scroll_y + item->height);
+	if (clip != NULL) {
+		if (left < clip->left)
+			left = clip->left;
+		if (top < clip->top)
+			top = clip->top;
+		if (right > clip->right)
+			right = clip->right;
+		if (bottom > clip->bottom)
+			bottom = clip->bottom;
+	}
+	*first_x = (int)floorf(left + 0.5f);
+	*first_y = (int)floorf(top + 0.5f);
+	last_x = (int)floorf(right + 0.5f);
+	last_y = (int)floorf(bottom + 0.5f);
+	if (*first_x < 0)
+		*first_x = 0;
+	if (*first_y < 0)
+		*first_y = 0;
+	if (last_x > (int)extent.width)
+		last_x = (int)extent.width;
+	if (last_y > (int)extent.height)
+		last_y = (int)extent.height;
+	*width = last_x - *first_x;
+	*height = last_y - *first_y;
+	if (*width <= 0 || *height <= 0) {
+		*width = 0;
+		*height = 0;
+		return 0;
+	}
+	return 1;
+}
+
+/*
+ * Stages a backdrop filter of the page: its job divides the frame there (what is drawn so far is copied out, filtered
+ * in pictures and drawn over itself again by the item's opacity and shape).  outcome is GPU_LAYER_DONE when it is
+ * staged or draws nothing, and GPU_LAYER_APART when it cannot be drawn this way (the target cannot be copied out of,
+ * the rectangle is larger than a picture, no picture is to be had): the CPU renderer draws it.
+ * Returns 0, or an errno (the host is out of memory).
+ */
+static int
+gpu_stage_backdrop(
+	struct gpu_stager *stager,
+	const struct paint_item *item,
+	layout_unit item_scroll,
+	const struct paint_clip *clip,
+	int *outcome)
+{
+	struct paint_gpu_job job;
+	struct gpu_instance box;
+	struct paint_gpu *gpu;
+	int64_t started;
+	float alpha;
+	int first_x;
+	int first_y;
+	int width;
+	int height;
+	int read_x;
+	int read_y;
+	int read_width;
+	int read_height;
+	int corner;
+	int error;
+
+	/* What it changes is the pixels cut to the clip; what its filters read is the whole rectangle within the target. */
+	started = wb_stats_now_us();
+	gpu = stager->gpu;
+	*outcome = GPU_LAYER_DONE;
+	alpha = (float)(item->color >> 24) / 255.0f;
+	if (alpha <= 0.0f || layer_backdrop_count(item->filters, item->filter_count) == 0)
+		return 0;
+	if (!gpu_region(item, item_scroll, clip, stager->page.extent, &first_x, &first_y, &width, &height))
+		return 0;
+	if (!gpu_region(item, item_scroll, NULL, stager->page.extent, &read_x, &read_y, &read_width, &read_height))
+		return 0;
+
+	/* The frame can be divided, and the rectangle fits a picture. */
+	if (!gpu->target_copy || gpu->split_first == VK_NULL_HANDLE || !layer_backdrop_ready(gpu) ||
+	    read_width > (int)PAINT_GPU_LAYER_EDGE || read_height > (int)PAINT_GPU_LAYER_EDGE) {
+		wb_stats_add(WB_STAT_GPU_GROUP_APART_COUNT, 1);
+		*outcome = GPU_LAYER_APART;
+		return 0;
+	}
+
+	/* The passes of its filters, in pictures of the rectangle's size. */
+	memset(&job, 0, sizeof(job));
+	wb_vector_init(&job.commands, sizeof(struct paint_gpu_command));
+	wb_vector_init(&job.stages, sizeof(struct paint_gpu_stage));
+	error = layer_backdrop(gpu, &job, item->filters, item->filter_count, (uint32_t)read_width, (uint32_t)read_height);
+	if (error != 0) {
+		layer_job_release(&job);
+		wb_stats_add(WB_STAT_GPU_GROUP_APART_COUNT, 1);
+		*outcome = GPU_LAYER_APART;
+		return 0;
+	}
+
+	/* Where the pixels come from, and where the filtered ones go: the part cut to the clip, composed with no map. */
+	job.grab[0] = read_x;
+	job.grab[1] = read_y;
+	job.grab[2] = read_width;
+	job.grab[3] = read_height;
+	job.origin_x = first_x;
+	job.origin_y = first_y;
+	job.width = (uint32_t)width;
+	job.height = (uint32_t)height;
+	job.part_x = first_x - read_x;
+	job.part_y = first_y - read_y;
+	job.map[0] = 1.0f;
+	job.map[3] = 1.0f;
+	job.scissor[0] = first_x;
+	job.scissor[1] = first_y;
+	job.scissor[2] = first_x + width;
+	job.scissor[3] = first_y + height;
+	job.opacity = alpha;
+
+	/* The clip's rounded corners cut the composition; the item's own corners cover it (its edges snapped to pixels). */
+	memset(&box, 0, sizeof(box));
+	box.rect[0] = (float)first_x;
+	box.rect[1] = (float)first_y;
+	box.rect[2] = (float)(first_x + width);
+	box.rect[3] = (float)(first_y + height);
+	gpu_round(&box, clip);
+	for (corner = 0; corner < 4; corner++) {
+		job.clip[corner] = box.clip[corner];
+		job.radius_x[corner] = box.radius_x[corner];
+		job.radius_y[corner] = box.radius_y[corner];
+	}
+	if (item->rounded) {
+		job.shape[0] = floorf(layout_to_px(item->x) + 0.5f);
+		job.shape[1] = floorf(layout_to_px(item->y - item_scroll) + 0.5f);
+		job.shape[2] = floorf(layout_to_px(item->x + item->width) + 0.5f);
+		job.shape[3] = floorf(layout_to_px(item->y - item_scroll + item->height) + 0.5f);
+		for (corner = 0; corner < 4; corner++) {
+			job.shape_x[corner] = layout_to_px(item->radius[corner][0]);
+			job.shape_y[corner] = layout_to_px(item->radius[corner][1]);
+		}
+	}
+
+	/* What the page staged so far is drawn before it, and it divides the frame there. */
+	error = gpu_level_flush(gpu, &stager->page);
+	if (error != 0) {
+		layer_job_release(&job);
+		return error;
+	}
+	error = gpu_level_compose(gpu, &stager->page, &job);
+	if (error != 0)
+		return error;
+	wb_stats_add(WB_STAT_GPU_BACKDROP_COUNT, 1);
+	wb_stats_add(WB_STAT_GPU_GROUP_US, wb_stats_now_us() - started);
+
+	/* Succeeded: the backdrop is staged. */
+	return 0;
+}
+
 /* Turns a display list into the frame's instances; nonzero when the host ran out of memory. */
 static int
 gpu_stage(
@@ -1980,6 +2312,7 @@ gpu_stage(
 	layout_unit item_scroll;
 	size_t index;
 	size_t end;
+	size_t whole;
 	int outcome;
 	int skipped;
 	int status;
@@ -2057,47 +2390,52 @@ gpu_stage(
 		}
 
 		/*
-		 * A group the page turns is drawn as a picture of its own, which is composed turned.  A filtered group is
-		 * drawn apart by the CPU renderer and staged as one image (a group inside a picture is not drawn).  A group
-		 * that changes nothing, or that holds a video a layer shows (the layer is a hole in the page, which a
-		 * picture cannot make), or that has no room for a picture, is only its items.
+		 * A group the page turns or filters is drawn as a picture of its own, which is composed turned and with its
+		 * filters applied (a picture inside a picture is drawn the same way).  A group that changes nothing, or that
+		 * holds a video a layer shows (the layer is a hole in the page, which a picture cannot make), or that has no
+		 * room for a picture, is only its items.  A group of the page that holds a backdrop filter is drawn apart by
+		 * the CPU renderer, which draws the page up to the backdrop inside it: a picture cannot.  So is a filtered group of
+ * the page that no picture can be had for.
 		 */
 		if (item->kind == PAINT_GROUP) {
 			if (!paint_group_draws(used))
 				continue;
 			end = paint_group_end(list, index, list->items.count);
-
-			/* A turned group of the page that holds a filtered group or a backdrop is drawn apart by the CPU renderer, as a filtered group is. */
-			apart = gpu_group_filtered(used) || (stager.depth == 0 && gpu_group_holds_filter(list, index, end + 1));
+			whole = end;
+			apart = stager.depth == 0 && gpu_group_holds_backdrop(list, index, end + 1);
 
 			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
 			if (!apart && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
 				end = list->items.count;
 			if (gpu_group_shows_layer(list, index, end, level->video))
 				continue;
-			if (apart) {
-				if (stager.depth > 0) {
-					wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
-					index = end;
-					continue;
-				}
-				skipped = 0;
-				status = gpu_stage_group(gpu, list, text, scroll, index, end, extent, paint_clips_top(&level->clips), video, &skipped);
+			if (!apart) {
+				status = gpu_stage_layer(&stager, index, end, used, item_scroll, &outcome);
 				if (status != 0)
 					goto failed;
-				if (!skipped)
-					index = end;
-				continue;
+				if (outcome != GPU_LAYER_APART) {
+					if (outcome == GPU_LAYER_DONE || outcome == GPU_LAYER_SKIP)
+						index = end;
+					continue;
+				}
 			}
-			status = gpu_stage_layer(&stager, index, end, used, item_scroll, &outcome);
+
+			/* Drawn apart: a group of the page that holds a backdrop, or a filtered one that no picture could be had for. */
+			skipped = 0;
+			status = gpu_stage_group(gpu, list, text, scroll, index, whole, extent, paint_clips_top(&level->clips), video, &skipped);
 			if (status != 0)
 				goto failed;
-			if (outcome == GPU_LAYER_DONE || outcome == GPU_LAYER_SKIP)
-				index = end;
+			if (!skipped)
+				index = whole;
 			continue;
 		}
 
-		/* A backdrop filter works on pixels already drawn: the CPU renderer draws its rectangle again, staged as one image (one that changes nothing is skipped).  Inside a picture it is not drawn. */
+		/*
+		 * A backdrop filter works on pixels already drawn: the page's frame is divided there, the pixels are copied out,
+		 * filtered in pictures and drawn over themselves.  When that cannot be (the target cannot be copied out of, or no
+		 * picture is to be had) the CPU renderer draws the rectangle again, staged as one image.  Inside a picture it is not
+		 * drawn.
+		 */
 		if (item->kind == PAINT_BACKDROP) {
 			if (!paint_group_draws(used))
 				continue;
@@ -2105,6 +2443,11 @@ gpu_stage(
 				wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
 				continue;
 			}
+			status = gpu_stage_backdrop(&stager, used, item_scroll, paint_clips_top(&level->clips), &outcome);
+			if (status != 0)
+				goto failed;
+			if (outcome != GPU_LAYER_APART)
+				continue;
 			status = gpu_stage_group(gpu, list, text, scroll, index, index, extent, paint_clips_top(&level->clips), video, &skipped);
 			if (status != 0)
 				goto failed;
@@ -2211,8 +2554,8 @@ gpu_group_shows_layer(
 }
 
 /*
- * Stages a filtered group: drawn apart by the CPU renderer (the filters work on its pixels) and put on the page as an
- * image over the group's rectangle.  A backdrop item (start is end) is staged the same way: the page up to it drawn
+ * Stages a group of the page that holds a backdrop filter: drawn apart by the CPU renderer (the backdrop works on the
+ * pixels drawn before it) and put on the page as an image over the group's rectangle.  A backdrop item (start is end) is staged the same way: the page up to it drawn
  * again by the CPU renderer inside its rectangle, filtered, as an opaque image.  The same pixels as an earlier frame's
  * get the same serial, so the atlas keeps them.
  */
@@ -2691,8 +3034,12 @@ gpu_stage_image(
 	instance.atlas[0] = (float)atlas_x;
 	instance.atlas[1] = (float)atlas_y;
 	instance.atlas[2] = GPU_KIND_IMAGE;
-	/* The image's alpha scales its texels'. */
+	/* The image's alpha scales its texels'; a mask's texels cover the item's color. */
 	instance.color[3] = (float)(item->color >> 24) / 255.0f;
+	if (item->tint) {
+		gpu_color(item->color, instance.color);
+		instance.atlas[3] = 1.0f;
+	}
 	gpu_round(&instance, clip);
 
 	/* Adds it. */
@@ -3029,9 +3376,11 @@ gpu_atlas_empty(
 }
 
 /*
- * Gives an instance the rounded clip that cuts it: the innermost of the
- * clips' rounded corners whose corner squares its rectangle reaches (the
- * fragment shader cuts by one; the others' corners it reaches are not cut).
+ * Gives an instance the rounded clip that cuts it: of the clips' rounded
+ * corners whose corner squares its rectangle reaches, those of the clip
+ * whose reached corners are the largest (the innermost of equals), which
+ * for corners at the same place cut what the smaller ones cut (the fragment
+ * shader cuts by one; the others' corners it reaches are not cut).
  */
 static void
 gpu_round(
@@ -3041,6 +3390,9 @@ gpu_round(
 	const struct paint_clip_round *round;
 	float corner_left;
 	float corner_top;
+	float area;
+	float best_area;
+	int best;
 	int index;
 	int corner;
 
@@ -3049,9 +3401,12 @@ gpu_round(
 	memset(instance->radius_x, 0, sizeof(instance->radius_x));
 	memset(instance->radius_y, 0, sizeof(instance->radius_y));
 
-	/* The innermost whose corner square the rectangle overlaps. */
+	/* The one whose corner squares the rectangle overlaps are the largest, the innermost first. */
+	best = -1;
+	best_area = 0.0f;
 	for (index = clip->round_count - 1; index >= 0; index--) {
 		round = &clip->round[index];
+		area = 0.0f;
 		for (corner = 0; corner < 4; corner++) {
 			if (round->radius[corner][0] <= 0.0f || round->radius[corner][1] <= 0.0f)
 				continue;
@@ -3059,13 +3414,16 @@ gpu_round(
 			corner_top = corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? round->top : round->bottom - round->radius[corner][1];
 			if (instance->rect[0] < corner_left + round->radius[corner][0] && instance->rect[2] > corner_left &&
 			    instance->rect[1] < corner_top + round->radius[corner][1] && instance->rect[3] > corner_top)
-				break;
+				area += round->radius[corner][0] * round->radius[corner][1];
 		}
-		if (corner < 4)
-			break;
+		if (area > best_area) {
+			best = index;
+			best_area = area;
+		}
 	}
-	if (index < 0)
+	if (best < 0)
 		return;
+	round = &clip->round[best];
 
 	/* Its rectangle and radii, clockwise from the top left. */
 	instance->clip[0] = round->left;
@@ -3118,7 +3476,8 @@ gpu_bind(
 /*
  * Records the commands of a drawing of an extent into a render pass that is begun, in order: the instances between
  * the holes are blended, each hole is written as it is, and a picture is composed (which leaves the renderer's
- * pipeline unbound, so it is bound again after).
+ * pipeline unbound, so it is bound again after).  A backdrop filter divides a frame and is not drawn here: the
+ * pictures' own drawings hold none.
  */
 void
 paint_gpu_commands_record(
@@ -3127,17 +3486,42 @@ paint_gpu_commands_record(
 	const struct wb_vector *list,
 	VkExtent2D extent)
 {
+	size_t first;
+
+	/* Up to each backdrop, which is left out, and on from the command after it. */
+	first = 0;
+	while (first < list->count) {
+		first = gpu_commands_run(gpu, commands, list, first, extent);
+		first++;
+	}
+}
+
+/*
+ * Records the commands of a list from the one at first up to the next backdrop filter (a command that divides the
+ * frame) or the end, into a render pass that is begun.  Returns the index of the backdrop's command, or the number of
+ * commands when it ran to the end.
+ */
+static size_t
+gpu_commands_run(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands,
+	const struct wb_vector *list,
+	size_t first,
+	VkExtent2D extent)
+{
 	const struct paint_gpu_command *command;
 	size_t index;
 
 	/* Nothing to draw. */
-	if (list->count == 0)
-		return;
+	if (first >= list->count)
+		return list->count;
 
 	/* Each command in the order the walk over the items made them. */
 	gpu_bind(gpu, commands, extent);
-	for (index = 0; index < list->count; index++) {
+	for (index = first; index < list->count; index++) {
 		command = wb_vector_at(list, index);
+		if (command->kind == GPU_COMMAND_BACKDROP)
+			return index;
 		if (command->kind == GPU_COMMAND_RANGE) {
 			vkCmdDraw(commands, (uint32_t)(command->count * GPU_CORNERS), 1U, (uint32_t)(command->first * GPU_CORNERS), 0U);
 		} else if (command->kind == GPU_COMMAND_HOLE) {
@@ -3149,6 +3533,7 @@ paint_gpu_commands_record(
 			gpu_bind(gpu, commands, extent);
 		}
 	}
+	return list->count;
 }
 
 /* Records a frame into a command buffer the caller began: the atlas made visible to the shader, the pictures of groups drawn, then the pass with every instance. */
@@ -3165,6 +3550,10 @@ gpu_record(
 	VkClearValue clear;
 	VkViewport viewport;
 	VkRect2D scissor;
+	size_t backdrops;
+	size_t segment;
+	size_t index;
+	size_t job;
 
 	/* The host's writes to the atlas before the shader reads it (the first frame also leaves the preinitialized layout). */
 	memset(&barrier, 0, sizeof(barrier));
@@ -3193,14 +3582,6 @@ gpu_record(
 	clear.color.float32[1] = (float)((canvas >> 8) & 0xffU) / 255.0f;
 	clear.color.float32[2] = (float)(canvas & 0xffU) / 255.0f;
 	clear.color.float32[3] = 1.0f;
-	memset(&pass, 0, sizeof(pass));
-	pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-	pass.renderPass = gpu->pass;
-	pass.framebuffer = framebuffer;
-	pass.renderArea.extent = extent;
-	pass.clearValueCount = 1U;
-	pass.pClearValues = &clear;
-	vkCmdBeginRenderPass(commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
 
 	/* The whole target is the viewport. */
 	memset(&viewport, 0, sizeof(viewport));
@@ -3209,14 +3590,48 @@ gpu_record(
 	viewport.maxDepth = 1.0f;
 	memset(&scissor, 0, sizeof(scissor));
 	scissor.extent = extent;
-	vkCmdSetViewport(commands, 0U, 1U, &viewport);
-	vkCmdSetScissor(commands, 0U, 1U, &scissor);
 
-	/* Every command of the page, in the list's order. */
-	paint_gpu_commands_record(gpu, commands, &gpu->commands, extent);
+	/* A backdrop filter divides the frame: one pass up to it, and another from it (after its pixels are copied out and filtered). */
+	backdrops = 0;
+	for (index = 0; index < gpu->commands.count; index++) {
+		if (((const struct paint_gpu_command *)wb_vector_at(&gpu->commands, index))->kind == GPU_COMMAND_BACKDROP)
+			backdrops++;
+	}
+	index = 0;
+	segment = 0;
+	job = 0;
+	for (;;) {
+		memset(&pass, 0, sizeof(pass));
+		pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+		pass.renderPass = gpu->pass;
+		if (backdrops > 0 && segment == 0)
+			pass.renderPass = gpu->split_first;
+		else if (segment > 0)
+			pass.renderPass = segment == backdrops ? gpu->split_last : gpu->split_middle;
+		pass.framebuffer = framebuffer;
+		pass.renderArea.extent = extent;
+		pass.clearValueCount = 1U;
+		pass.pClearValues = &clear;
+		vkCmdBeginRenderPass(commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
+		vkCmdSetViewport(commands, 0U, 1U, &viewport);
+		vkCmdSetScissor(commands, 0U, 1U, &scissor);
 
-	/* The pass ends with the image in the final layout. */
-	vkCmdEndRenderPass(commands);
+		/* The filtered pixels are drawn over the page first, then the commands up to the next backdrop. */
+		if (segment > 0)
+			layer_record_composite(gpu, commands, job, extent);
+		index = gpu_commands_run(gpu, commands, &gpu->commands, index, extent);
+
+		/* The pass ends with the image in the layout the next one starts in (the final layout after the last). */
+		vkCmdEndRenderPass(commands);
+		if (index >= gpu->commands.count)
+			break;
+
+		/* The pixels drawn so far are copied out and filtered. */
+		job = ((const struct paint_gpu_command *)wb_vector_at(&gpu->commands, index))->first;
+		layer_record_backdrop(gpu, commands, job);
+		index++;
+		segment++;
+	}
 }
 
 /* Submits a command buffer after wait, signalling signal, and waits for its fence. */

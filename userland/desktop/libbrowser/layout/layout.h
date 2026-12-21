@@ -404,6 +404,9 @@ struct layout_box {
 	 */
 	const struct img_bitmap **background_layers;
 
+	/* The mask image the style names, decoded (NULL when there is none, or it could not be had). */
+	const struct img_bitmap *mask;
+
 	/* A flex item's margin box along its container's main axis before it flexed (flex.c). */
 	layout_unit flex_hypothetical;
 

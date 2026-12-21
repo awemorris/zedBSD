@@ -111,7 +111,8 @@ void main()
 		place = clamp(place, vec2(0.0), item_texels.xy - 1.0);
 		vec4 texel = fetch(floor(item_atlas.xy) + place);
 		float alpha = texel.a * item_color.a * overlap.x * overlap.y * rounded(pixel);
-		color = vec4(texel.rgb * alpha, alpha);
+		vec3 shade = item_atlas.w > 0.5 ? item_color.rgb : texel.rgb;
+		color = vec4(shade * alpha, alpha);
 	} else {
 		if (item_atlas.z < 0.5) {
 			// A rectangle: the overlap of [pixel, pixel + 1) with it, on each axis.

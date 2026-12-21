@@ -54,7 +54,7 @@ static void index_features_selector(const struct css_selector *selector, unsigne
 static unsigned index_features(const struct css_sheet *sheet);
 static int index_has_build(struct css_sheet *sheet);
 static int index_has_selector(struct css_sheet *sheet, struct wb_vector *list, const struct css_selector *selector, int special, unsigned *features);
-static int index_has_make(struct css_sheet *sheet, struct wb_vector *list, const struct css_compound *anchor, const struct css_simple *has, unsigned *features);
+static int index_has_make(struct css_sheet *sheet, struct wb_vector *list, const struct css_compound *anchor, const struct css_simple *has, int alone, unsigned *features);
 static int index_has_arguments(const struct css_selector *selector, unsigned *flags, struct wb_vector *names);
 static int index_has_name(struct wb_vector *names, int kind, struct vm_string *name);
 
@@ -459,6 +459,8 @@ index_features_selector(
 					/* An "of S" counts the siblings that match S, before and after the element. */
 					if (simple->argument_count != 0)
 						*features |= CASCADE_FEATURE_NTH_OF;
+					if (simple->pseudo == CSS_PSEUDO_NTH_LAST_CHILD || simple->pseudo == CSS_PSEUDO_NTH_LAST_OF_TYPE)
+						*features |= CASCADE_FEATURE_NTH_LAST;
 					*features |= CASCADE_FEATURE_STRUCTURE;
 					break;
 				case CSS_PSEUDO_FIRST_CHILD:
@@ -584,8 +586,10 @@ index_has_build(
 
 /*
  * Walks a selector for the :has() in it.  special says the selector is
- * one a :has() cannot be traced in (an @scope's root, the argument of
- * :host(), ::slotted() or :nth-child(of S), another :has()).
+ * one a :has() cannot be traced in (1: an @scope's root, the argument of
+ * :host(), ::slotted() or :nth-child(of S), another :has()), or the argument
+ * of an :is() or :not() (2: traced, but what follows its compound in the
+ * selector around it is not known here).
  */
 static int
 index_has_selector(
@@ -601,6 +605,7 @@ index_has_selector(
 	size_t at;
 	size_t argument;
 	int inner;
+	int alone;
 	int error;
 
 	/* Walks the compounds of the selector. */
@@ -612,10 +617,15 @@ index_has_selector(
 			simple = &compound->simples[at];
 			if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_HAS) {
 				/* Its own entry, unless it is somewhere it cannot be traced. */
-				if (special) {
+				if (special == 1) {
 					*features |= CASCADE_FEATURE_HAS_NESTED;
 				} else {
-					error = index_has_make(sheet, list, compound, simple, features);
+					/* Whether a + or ~ follows the compound (in an :is() or :not() it may). */
+					alone = special == 0;
+					if (index + 1U < selector->count && (selector->compounds[index + 1U].combinator == CSS_COMBINATOR_NEXT ||
+					    selector->compounds[index + 1U].combinator == CSS_COMBINATOR_SUBSEQUENT))
+						alone = 0;
+					error = index_has_make(sheet, list, compound, simple, alone, features);
 					if (error != 0)
 						return error;
 				}
@@ -630,7 +640,7 @@ index_has_selector(
 			}
 
 			/* :is() and :not() ask of the element they are on (or, in a selector of theirs, of one it relates to): the :has() in them has the compound it is written in as its anchor. */
-			inner = special;
+			inner = special == 0 ? 2 : special;
 			if (simple->kind != CSS_SIMPLE_PSEUDO_CLASS || (simple->pseudo != CSS_PSEUDO_IS && simple->pseudo != CSS_PSEUDO_NOT))
 				inner = 1;
 
@@ -645,13 +655,17 @@ index_has_selector(
 	return 0;
 }
 
-/* Makes the entry of one :has() in the compound anchor, or marks the features when it cannot be traced. */
+/*
+ * Makes the entry of one :has() in the compound anchor, or marks the features when it cannot be traced.  alone says
+ * that no + or ~ follows the anchor's compound in its selector.
+ */
 static int
 index_has_make(
 	struct css_sheet *sheet,
 	struct wb_vector *list,
 	const struct css_compound *anchor,
 	const struct css_simple *has,
+	int alone,
 	unsigned *features)
 {
 	struct css_has_entry entry;
@@ -664,12 +678,14 @@ index_has_make(
 	size_t at;
 	int all_child;
 	int one_child;
+	int all_sibling;
 	int error;
 
 	/* What each argument looks at, and how deep the chains of child combinators reach. */
 	flags = 0U;
 	depth = 0U;
 	all_child = 1;
+	all_sibling = has->argument_count != 0;
 	wb_vector_init(&found, sizeof(struct css_has_name));
 
 	/* Reads what each argument looks at, and how deep its chain of child combinators reaches. */
@@ -677,10 +693,14 @@ index_has_make(
 		selector = &has->arguments[index];
 		one_child = selector->count != 0;
 
-		/* Looks for a combinator that is not a child. */
+		/* Looks for a combinator that is not a child, and for one that does not join siblings. */
+		if (selector->count == 0)
+			all_sibling = 0;
 		for (at = 0; at < selector->count; at++) {
 			if (selector->compounds[at].combinator != CSS_COMBINATOR_CHILD)
 				one_child = 0;
+			if (selector->compounds[at].combinator != CSS_COMBINATOR_NEXT && selector->compounds[at].combinator != CSS_COMBINATOR_SUBSEQUENT)
+				all_sibling = 0;
 		}
 		if (!one_child)
 			all_child = 0;
@@ -699,6 +719,12 @@ index_has_make(
 		wb_vector_release(&found);
 		return 0;
 	}
+
+	/* Where the anchor stands from what changes, and whether its following siblings depend on it. */
+	if (all_sibling)
+		flags |= CSS_HAS_SIBLINGS_ONLY;
+	if (alone)
+		flags |= CSS_HAS_ANCHOR_ALONE;
 
 	/* The entry, its names in the arena. */
 	entry.anchor = anchor;

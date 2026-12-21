@@ -8,7 +8,9 @@
 // through them in order, the CPU renderer's way: a 3 by 3 matrix and an offset, each
 // result cut to 0 to 1, and the alpha scaled by the function's own factor (an
 // opacity function).  Mode 2 is a shadow: the tint's color over the layer's
-// alpha times the tint's.  The result is premultiplied, cut by the rounded corners
+// alpha times the tint's.  Mode 3 is a backdrop's filtered pixels: opaque, covered
+// by the opacity and by the rounded corners of the item's own shape.  The result is
+// premultiplied, cut by the rounded corners
 // of the clip around it as the main pipeline's items are (the same steps).  The
 // block's functions are indexed at run time (memory is, a push constant is not),
 // and there is no early return: an optimizer turns one into a break out of a
@@ -27,11 +29,16 @@ layout(set = 1, binding = 0) uniform Functions {
 } functions;
 
 // The target's size (unused here), the mode and opacity, the tint, and in x of
-// the last the number of functions.
+// the extra the number of functions; of a backdrop (mode 3) the item's own shape:
+// its rectangle in pixels (none when z is not past x) and its corners' horizontal
+// and vertical radii.
 layout(push_constant) uniform Frame {
 	vec4 size;
 	vec4 tint;
 	vec4 extra;
+	vec4 shape;
+	vec4 shape_x;
+	vec4 shape_y;
 } frame;
 
 layout(location = 0) noperspective in vec2 pixel_position;
@@ -95,7 +102,13 @@ void main()
 	float opacity = frame.size.w;
 	vec4 result;
 
-	if (mode > 1.5) {
+	if (mode > 2.5) {
+		// A backdrop: the pixels are opaque, covered by the item's opacity and its own rounded corners.
+		float cover = opacity;
+		if (frame.shape.z > frame.shape.x)
+			cover = cover * corners(floor(pixel_position), frame.shape, frame.shape_x, frame.shape_y);
+		result = vec4(texel.rgb, 1.0) * cover;
+	} else if (mode > 1.5) {
 		// A shadow: the tint over the layer's alpha.
 		float alpha = frame.tint.a * texel.a;
 		result = vec4(frame.tint.rgb * alpha, alpha);

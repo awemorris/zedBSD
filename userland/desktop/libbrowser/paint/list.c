@@ -216,6 +216,7 @@ static void list_filter_items(struct list_walk *walk, const struct layout_box *b
 static void list_fade(struct list_walk *walk, size_t first, float opacity);
 static void list_scale(struct list_walk *walk, size_t first, const struct layout_box *box);
 static int list_border_shape(const struct layout_box *box, struct list_shape *shape);
+static int list_clip_shape(const struct layout_box *box, int clip, struct list_shape *shape);
 static void list_round_fill(struct list_walk *walk, const struct list_shape *shape, uint32_t color);
 static void list_round_fill_around(struct list_walk *walk, const struct list_shape *shape, uint32_t color, const struct list_shape *hole);
 static void list_rect_around(struct list_walk *walk, const struct list_area *area, uint32_t color, const struct list_shape *hole);
@@ -276,7 +277,9 @@ static int list_vt_inline_left_out(const struct list_walk *walk, const struct la
 static void list_vt_image(struct list_walk *walk, const struct layout_box *box);
 static int list_vt_paint(struct list_walk *walk, const struct layout_box *capture);
 static void list_background_image(struct list_walk *walk, const struct layout_box *box, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box);
-static void list_background_layer(struct list_walk *walk, const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box);
+static void list_background_layer(struct list_walk *walk, const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box, uint32_t tint);
+static int list_mask_solid(const struct layout_box *box);
+static void list_mask(struct list_walk *walk, const struct layout_box *box);
 static const struct img_bitmap *list_gradient(struct list_walk *walk, const struct css_gradient *gradient, layout_unit width, layout_unit height);
 static void list_background_size(const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, int gradient, const struct list_area *area, layout_unit *width, layout_unit *height);
 static layout_unit list_background_length(const struct css_length *length, layout_unit whole);
@@ -738,8 +741,11 @@ paint_dump(
 
 		/* An image: its rectangle and its image's size. */
 		if (item->kind == PAINT_IMAGE) {
-			wb_buffer_printf(out, "image %.2f %.2f %.2f %.2f %dx%d\n", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
+			wb_buffer_printf(out, "image %.2f %.2f %.2f %.2f %dx%d", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
 			    (double)layout_to_px(item->width), (double)layout_to_px(item->height), item->image->width, item->image->height);
+			if (item->tint)
+				wb_buffer_printf(out, " mask #%08x", (unsigned)item->color);
+			wb_buffer_printf(out, "\n");
 			continue;
 		}
 
@@ -1627,8 +1633,7 @@ list_box_own(
 {
 	struct css_background_layer last_layer;
 	struct list_shape shape;
-	layout_unit width;
-	layout_unit height;
+	struct list_shape fill;
 	int rounded;
 	int visible;
 	int own;
@@ -1660,40 +1665,23 @@ list_box_own(
 	if (own && box->style->backdrop_filter_count != 0 && box->parent != NULL && !before)
 		list_backdrop(walk, box);
 
-	/* The background fills the border box, rounded as its corners are, unless it went to the canvas. */
-	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	/* The background fills the area its background-clip leaves of the border box, rounded as that is, unless it went to the canvas. */
 	rounded = list_border_shape(box, &shape);
 	color_clip = box->style->background_clip;
 	if (box->style->background_more != NULL) {
 		css_background_layer(box->style, css_background_layer_count(box->style) - 1, &last_layer);
 		color_clip = last_layer.clip;
 	}
+	/* A box painted by its background color alone, under a mask, paints the mask's shape in that color. */
+	if (own && box != walk->canvas_box && list_mask_solid(box)) {
+		list_mask(walk, box);
+		return;
+	}
 	if (own && box != walk->canvas_box && (box->style->background_color >> 24) != 0) {
-		if (rounded) {
-			list_round_fill(walk, &shape, box->style->background_color);
-		} else if (color_clip == 0) {
-			list_rect(walk, box->x, box->y, width, height, box->style->background_color);
-		} else {
-			layout_unit inset_x;
-			layout_unit inset_y;
-
-			/* background-clip: the padding box inside the borders, the content box inside the padding too. */
-			inset_x = box->border[CSS_LEFT];
-			inset_y = box->border[CSS_TOP];
-			width -= box->border[CSS_LEFT] + box->border[CSS_RIGHT];
-			height -= box->border[CSS_TOP] + box->border[CSS_BOTTOM];
-			if (color_clip == 2) {
-				inset_x += box->padding[CSS_LEFT];
-				inset_y += box->padding[CSS_TOP];
-				width -= box->padding[CSS_LEFT] + box->padding[CSS_RIGHT];
-				height -= box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
-			}
-			if (width > 0 && height > 0)
-				list_rect(walk, box->x + inset_x, box->y + inset_y, width, height, box->style->background_color);
-			width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-			height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-		}
+		if (list_clip_shape(box, color_clip, &fill))
+			list_round_fill(walk, &fill, box->style->background_color);
+		else
+			list_rect(walk, fill.x, fill.y, fill.width, fill.height, box->style->background_color);
 	}
 
 	/* The background image over the color, unless it went to the canvas. */
@@ -4064,6 +4052,83 @@ list_box_background(
 }
 
 /*
+ * Tells whether a box with a mask is painted by its background color alone (no background image, border, shadow,
+ * content or children that paint): its mask is then its color's shape (list_mask).  Other masked boxes are painted
+ * as if they had none.
+ */
+static int
+list_mask_solid(
+	const struct layout_box *box)
+{
+	const struct layout_box *child;
+	size_t index;
+	int side;
+
+	/* A box without a mask, or one that draws itself. */
+	if (box->style->mask_image == NULL && box->style->mask_gradient == NULL)
+		return 0;
+	if (box->control != DOM_CONTROL_NONE || box->replaced || box->vt_old != NULL || box->vt_new != NULL)
+		return 0;
+
+	/* Only the color: no background image, shadow, border or marker. */
+	if (layout_box_has_background(box) || box->style->shadow_count != 0 || box->marker_length != 0)
+		return 0;
+	for (side = 0; side < 4; side++) {
+		if (box->border[side] > 0 && (box->style->border_color[side] >> 24) != 0)
+			return 0;
+	}
+
+	/* No child paints: none, or text that is only white space. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->kind != LAYOUT_TEXT)
+			return 0;
+		for (index = 0; index < child->text_length; index++) {
+			if (child->text[index] != ' ' && child->text[index] != '\t' && child->text[index] != '\n' && child->text[index] != '\r')
+				return 0;
+		}
+	}
+	return 1;
+}
+
+/*
+ * Paints a box's background color through its mask: the mask's first layer is sized, placed and repeated in the
+ * border box as a background layer is, and each tile covers the color by its texels' alpha.  A mask image that is
+ * not there (loading, or failed) paints nothing.
+ */
+static void
+list_mask(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	struct css_background_layer layer;
+	struct list_area area;
+
+	/* A transparent color paints nothing. */
+	if ((box->style->background_color >> 24) == 0)
+		return;
+	if (box->style->mask_gradient == NULL && box->mask == NULL)
+		return;
+
+	/* The mask's layer, with the border box as its area. */
+	memset(&layer, 0, sizeof(layer));
+	layer.image = box->style->mask_image;
+	layer.density = box->style->mask_density;
+	layer.gradient = box->style->mask_gradient;
+	layer.repeat = box->style->mask_repeat;
+	layer.attachment = CSS_BACKGROUND_SCROLL;
+	layer.position[0] = box->style->mask_position[0];
+	layer.position[1] = box->style->mask_position[1];
+	layer.size_keyword = box->style->mask_size_keyword;
+	layer.size[0] = box->style->mask_size[0];
+	layer.size[1] = box->style->mask_size[1];
+	area.x = box->x;
+	area.y = box->y;
+	area.width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	area.height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	list_background_layer(walk, box, &layer, box->style->mask_gradient != NULL ? NULL : box->mask, &area, &area, NULL, box->style->background_color);
+}
+
+/*
  * Paints the canvas's background image (the root's, or the body's): placed
  * in the root's padding box and painted over the whole canvas.
  */
@@ -4125,7 +4190,7 @@ list_background_image(
 			if (box->background_layers != NULL)
 				image = box->background_layers[index];
 		}
-		list_background_layer(walk, box, &layer, image, area, painting, clip_box);
+		list_background_layer(walk, box, &layer, image, area, painting, clip_box, 0);
 	}
 }
 
@@ -4143,9 +4208,12 @@ list_background_layer(
 	const struct img_bitmap *image,
 	const struct list_area *area,
 	const struct list_area *painting,
-	const struct layout_box *clip_box)
+	const struct layout_box *clip_box,
+	uint32_t tint)
 {
 	struct img_bitmap gradient_size;
+	struct paint_item *item;
+	struct list_shape shape;
 	struct list_area fixed;
 	struct list_area clipped;
 	const struct list_area *positioning;
@@ -4158,9 +4226,11 @@ list_background_layer(
 	layout_unit x;
 	layout_unit y;
 	size_t tiles;
+	size_t at;
 	int repeat_x;
 	int repeat_y;
 	int gradient;
+	int rounded;
 
 	/* A zero-sized positioning area still places a canvas image. */
 	if (walk->error != 0)
@@ -4240,12 +4310,25 @@ list_background_layer(
 		end_y = painting->y + painting->height;
 	}
 
-	/* The tiles, inside the painting area, up to a number no page needs. */
+	/* The tiles, inside the painting area (a box's rounded as the area its background-clip leaves is), up to a number no page needs. */
+	rounded = box != walk->canvas_box && list_clip_shape(box, clip_box != NULL ? layer->clip : 0, &shape);
+	at = walk->list->items.count;
 	list_clip_rect(walk, painting);
+	if (rounded && walk->list->items.count > at) {
+		item = wb_vector_at(&walk->list->items, at);
+		item->rounded = 1;
+		memcpy(item->radius, shape.radius, sizeof(item->radius));
+	}
 	tiles = 0;
 	for (y = start_y; y < end_y && tiles < LIST_TILES_MAX; y += tile_height) {
 		for (x = start_x; x < end_x && tiles < LIST_TILES_MAX; x += tile_width) {
+			at = walk->list->items.count;
 			list_image_item(walk, NULL, image, x, y, tile_width, tile_height);
+			if (tint != 0 && walk->list->items.count > at) {
+				item = wb_vector_at(&walk->list->items, at);
+				item->tint = 1;
+				item->color = tint;
+			}
 			tiles++;
 		}
 	}
@@ -4860,6 +4943,52 @@ list_border_shape(
 
 	/* Its corners. */
 	return layout_border_radii(box, shape->radius);
+}
+
+/*
+ * Finds the area of a box that a background-clip leaves (0: the border box,
+ * 1: the padding box, 2: the content box), its corners' radii the border
+ * box's less the borders and paddings beside them, a corner cut to 0 on
+ * either axis square (as layout_padding_radii).  Reports whether any corner
+ * is round.
+ */
+static int
+list_clip_shape(
+	const struct layout_box *box,
+	int clip,
+	struct list_shape *shape)
+{
+	layout_unit inset[4];
+	int round;
+	int corner;
+	int side;
+
+	/* The border box is the shape itself. */
+	round = list_border_shape(box, shape);
+	if (clip == 0)
+		return round;
+
+	/* Inside the borders, and the paddings too for the content box. */
+	for (side = 0; side < 4; side++)
+		inset[side] = box->border[side] + (clip == 2 ? box->padding[side] : 0);
+	shape->x += inset[CSS_LEFT];
+	shape->y += inset[CSS_TOP];
+	shape->width -= inset[CSS_LEFT] + inset[CSS_RIGHT];
+	shape->height -= inset[CSS_TOP] + inset[CSS_BOTTOM];
+
+	/* Each radius less the inset on its sides. */
+	round = 0;
+	for (corner = 0; corner < 4; corner++) {
+		shape->radius[corner][0] -= corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? inset[CSS_LEFT] : inset[CSS_RIGHT];
+		shape->radius[corner][1] -= corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? inset[CSS_TOP] : inset[CSS_BOTTOM];
+		if (shape->radius[corner][0] <= 0 || shape->radius[corner][1] <= 0) {
+			shape->radius[corner][0] = 0;
+			shape->radius[corner][1] = 0;
+		} else {
+			round = 1;
+		}
+	}
+	return round;
 }
 
 /* Fills a rounded shape with one rounded rectangle, whose corners the renderers anti-alias. */

@@ -135,6 +135,7 @@ BASE_PROGS := \
 	xargs \
 	zcat \
 	readelf \
+	ranlib \
 	objdump
 
 PACKAGE_PROGS := \

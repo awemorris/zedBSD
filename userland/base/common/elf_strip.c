@@ -83,7 +83,9 @@ struct strip_segment {
  *
  * An instance lives as long as the image it belongs to.  fixed means the
  * bytes keep their file offset, protect means the section may not be
- * removed, and remove means it is left out of the output.
+ * removed, and remove means it is left out of the output.  group_drop marks a
+ * section group, and its members, that only holds debugging sections and goes
+ * as a whole; in a member it holds the number of its group.
  */
 struct strip_section {
 	uint32_t name;
@@ -97,6 +99,7 @@ struct strip_section {
 	int fixed;
 	int protect;
 	int remove;
+	int group_drop;
 	unsigned new_index;
 	uint64_t new_offset;
 };
@@ -123,6 +126,7 @@ struct strip_image {
 	unsigned shstrndx;
 	struct strip_segment *segments;
 	struct strip_section *sections;
+	int debug_only;
 	unsigned kept_count;
 	uint64_t fixed_end;
 	uint64_t new_shoff;
@@ -144,6 +148,7 @@ static unsigned strip_symbol_size(const struct strip_image *image);
 static unsigned strip_symbol_info_offset(const struct strip_image *image);
 static unsigned strip_symbol_shndx_offset(const struct strip_image *image);
 static unsigned strip_symbol_value_offset(const struct strip_image *image);
+static int strip_apply(const unsigned char *data, size_t size, int debug_only, unsigned char **out, size_t *out_size);
 static int strip_run(struct strip_image *image);
 static int strip_load_header(struct strip_image *image);
 static int strip_load_sections(struct strip_image *image);
@@ -151,12 +156,15 @@ static void strip_decode_section(const struct strip_image *image, const unsigned
 static int strip_load_segments(struct strip_image *image);
 static const char *strip_section_name(const struct strip_image *image, unsigned index);
 static int strip_has_bytes(const struct strip_section *section);
-static int strip_is_debug_name(const char *name);
 static int strip_overlaps_segment(const struct strip_image *image, const struct strip_section *section);
 static void strip_mark_fixed(struct strip_image *image);
 static int strip_mark_protected(struct strip_image *image);
 static int strip_protect_symbol_targets(struct strip_image *image, const struct strip_section *table);
 static int strip_protect_group_members(struct strip_image *image, const struct strip_section *group);
+static int strip_mark_debug_groups(struct strip_image *image);
+static int strip_group_is_debug(const struct strip_image *image, const struct strip_section *group);
+static int strip_settle_groups(struct strip_image *image);
+static int strip_is_group_signature(const struct strip_image *image, const struct strip_section *section, const struct strip_section *table, uint64_t symbol);
 static void strip_mark_candidates(struct strip_image *image);
 static int strip_is_loose_relocation(const struct strip_section *section);
 static int strip_info_is_section(const struct strip_section *section);
@@ -188,6 +196,58 @@ elf_strip(
 	unsigned char **out,
 	size_t *out_size)
 {
+	int status;
+
+	/* Removes the debugging sections and the symbol table of a linked file. */
+	status = strip_apply(data, size, 0, out, out_size);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: *out is the stripped image or NULL for no change. */
+	return 0;
+}
+
+/*
+ * Removes the debugging sections of an ELF file and keeps the symbol table.
+ *
+ * Removes .debug*, .zdebug*, .line and .stab* and the relocation sections
+ * that apply to them.  Reads size bytes at data.  On success *out is a new
+ * malloc'd image of *out_size bytes, or NULL when nothing is removed.
+ * Returns 0, or -1 with errno: EINVAL for a file that is not ELF or not
+ * strippable, ENOTSUP for a form this implementation does not rewrite,
+ * ENOMEM.
+ */
+int
+elf_strip_debug(
+	const unsigned char *data,
+	size_t size,
+	unsigned char **out,
+	size_t *out_size)
+{
+	int status;
+
+	/* Removes only the debugging sections. */
+	status = strip_apply(data, size, 1, out, out_size);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: *out is the stripped image or NULL for no change. */
+	return 0;
+}
+
+/*
+ * Strips one file; debug_only keeps the symbol table of a linked file.
+ *
+ * Returns 0, or -1 with errno as elf_strip does.
+ */
+static int
+strip_apply(
+	const unsigned char *data,
+	size_t size,
+	int debug_only,
+	unsigned char **out,
+	size_t *out_size)
+{
 	struct strip_image image;
 	int status;
 	int saved_errno;
@@ -200,6 +260,7 @@ elf_strip(
 	memset(&image, 0, sizeof(image));
 	image.data = data;
 	image.size = size;
+	image.debug_only = debug_only;
 
 	/* Decides what to remove and builds the output image. */
 	status = strip_run(&image);
@@ -263,6 +324,10 @@ strip_run(
 	/* Chooses what to remove and settles what that drags along. */
 	strip_mark_candidates(image);
 	strip_settle_removals(image);
+
+	/* A group that only partly goes stays whole, which may need more settling. */
+	while (strip_settle_groups(image))
+		strip_settle_removals(image);
 
 	/* A file that loses nothing is left as it is. */
 	removed = strip_count_removed(image);
@@ -572,9 +637,13 @@ strip_has_bytes(
 	return 1;
 }
 
-/* Tells whether a section name is one of the debugging sections. */
-static int
-strip_is_debug_name(
+/*
+ * Tells whether a section name is one of the debugging sections.
+ *
+ * Those are .debug*, .zdebug*, .line and .stab*.
+ */
+int
+elf_strip_is_debug_name(
 	const char *name)
 {
 	int different;
@@ -594,13 +663,8 @@ strip_is_debug_name(
 	if (different == 0)
 		return 1;
 
-	/* The older stabs section. */
-	different = strcmp(name, ".stab");
-	if (different == 0)
-		return 1;
-
-	/* The strings of the older stabs section. */
-	different = strcmp(name, ".stabstr");
+	/* The older stabs sections and their strings. */
+	different = strncmp(name, ".stab", 5);
 	if (different == 0)
 		return 1;
 
@@ -686,6 +750,11 @@ strip_mark_protected(
 	image->sections[0].protect = 1;
 	image->sections[image->shstrndx].protect = 1;
 
+	/* A group of debugging sections only is dropped as a whole. */
+	status = strip_mark_debug_groups(image);
+	if (status != 0)
+		return -1;
+
 	/* Looks at every symbol table and section group for sections they name. */
 	for (index = 1; index < image->shnum; index++) {
 		section = &image->sections[index];
@@ -754,6 +823,10 @@ strip_protect_symbol_targets(
 		if (bind == STB_LOCAL && kind == STT_SECTION)
 			continue;
 
+		/* The signature of a group that goes is dropped with it. */
+		if (strip_is_group_signature(image, &image->sections[shndx], table, index))
+			continue;
+
 		/* Any other symbol would be left naming nothing. */
 		image->sections[shndx].protect = 1;
 	}
@@ -772,6 +845,10 @@ strip_protect_group_members(
 	uint64_t count;
 	uint64_t index;
 	uint32_t member;
+
+	/* The members of a group that goes need not stay. */
+	if (group->group_drop)
+		return 0;
 
 	/* A group is a flags word followed by section numbers. */
 	words = image->data + group->offset;
@@ -793,6 +870,189 @@ strip_protect_group_members(
 
 	/* Succeeded: the group's members are marked. */
 	return 0;
+}
+
+/*
+ * Marks the section groups that hold debugging sections only.
+ *
+ * Removing the debugging sections of such a group leaves an empty group, so
+ * the group goes with them.  Only a relocatable file does this.
+ */
+static int
+strip_mark_debug_groups(
+	struct strip_image *image)
+{
+	struct strip_section *group;
+	const unsigned char *words;
+	uint64_t count;
+	uint64_t item;
+	unsigned index;
+	uint32_t member;
+	int debug;
+
+	/* Only a relocatable file keeps its symbol table and its groups. */
+	if (image->type != ET_REL)
+		return 0;
+
+	/* Looks at every section group. */
+	for (index = 1; index < image->shnum; index++) {
+		group = &image->sections[index];
+		if (group->type != SHT_GROUP)
+			continue;
+
+		/* A group needs a flags word and at least one member. */
+		count = group->size / 4U;
+		if (count < 2U)
+			continue;
+
+		/* The group goes only when each of its members is debugging. */
+		debug = strip_group_is_debug(image, group);
+		if (debug < 0)
+			return -1;
+		if (!debug)
+			continue;
+
+		/* Marks the group and its members. */
+		words = image->data + group->offset;
+		group->group_drop = (int)index;
+		group->remove = 1;
+		for (item = 1; item < count; item++) {
+			member = get32(words + item * 4U, image->little);
+			image->sections[member].group_drop = (int)index;
+		}
+	}
+
+	/* Succeeded: the groups that go are marked. */
+	return 0;
+}
+
+/* Tells whether every member of a group is a debugging section or its relocations. */
+static int
+strip_group_is_debug(
+	const struct strip_image *image,
+	const struct strip_section *group)
+{
+	const struct strip_section *section;
+	const unsigned char *words;
+	uint64_t count;
+	uint64_t item;
+	uint32_t member;
+	unsigned target;
+	int debug;
+	int loose;
+
+	/* A group is a flags word followed by section numbers. */
+	words = image->data + group->offset;
+	count = group->size / 4U;
+
+	/* Looks at each member after the flags word. */
+	for (item = 1; item < count; item++) {
+		member = get32(words + item * 4U, image->little);
+
+		/* A member that is not a section is corrupt. */
+		if (member == 0U || member >= image->shnum) {
+			errno = EINVAL;
+			return -1;
+		}
+		section = &image->sections[member];
+
+		/* A section the loader maps is not debugging information. */
+		if ((section->flags & SHF_ALLOC) != 0U)
+			return 0;
+
+		/* A debugging section by its name. */
+		debug = elf_strip_is_debug_name(strip_section_name(image, member));
+		if (debug)
+			continue;
+
+		/* Relocations of a debugging section go with it. */
+		loose = strip_is_loose_relocation(section);
+		target = section->info;
+		if (!loose || target == 0U || target >= image->shnum)
+			return 0;
+		debug = elf_strip_is_debug_name(strip_section_name(image, target));
+		if (!debug)
+			return 0;
+	}
+
+	/* Every member is debugging information. */
+	return 1;
+}
+
+/* Keeps a group together with its members when only part of it could go. */
+static int
+strip_settle_groups(
+	struct strip_image *image)
+{
+	struct strip_section *group;
+	const unsigned char *words;
+	uint64_t count;
+	uint64_t item;
+	unsigned index;
+	uint32_t member;
+	int changed;
+	int split;
+
+	/* Looks at each group that was meant to go. */
+	changed = 0;
+	for (index = 1; index < image->shnum; index++) {
+		group = &image->sections[index];
+		if (group->type != SHT_GROUP || !group->group_drop)
+			continue;
+
+		/* The group and its members stay or go together. */
+		words = image->data + group->offset;
+		count = group->size / 4U;
+		split = 0;
+		for (item = 1; item < count; item++) {
+			member = get32(words + item * 4U, image->little);
+			if (image->sections[member].remove != group->remove)
+				split = 1;
+		}
+		if (!split)
+			continue;
+
+		/* The whole group stays. */
+		group->remove = 0;
+		group->protect = 1;
+		group->group_drop = 0;
+		for (item = 1; item < count; item++) {
+			member = get32(words + item * 4U, image->little);
+			image->sections[member].protect = 1;
+			image->sections[member].group_drop = 0;
+		}
+		changed = 1;
+	}
+
+	/* Reports whether the removals have to be settled again. */
+	return changed;
+}
+
+/*
+ * Tells whether a symbol is the signature of the group, that goes, whose
+ * section it lies in.
+ *
+ * The signature of a group is the symbol its sh_info names in the symbol
+ * table its sh_link names.  It is of no use once the group is gone, and no
+ * other symbol of the group's sections is dropped with it.
+ */
+static int
+strip_is_group_signature(
+	const struct strip_image *image,
+	const struct strip_section *section,
+	const struct strip_section *table,
+	uint64_t symbol)
+{
+	const struct strip_section *group;
+
+	/* Only a section of a group that goes. */
+	if (section->group_drop <= 0)
+		return 0;
+	group = &image->sections[section->group_drop];
+
+	/* Only the symbol the group names, in the table it names. */
+	return group->link == (unsigned)(table - image->sections) &&
+	       group->info == symbol;
 }
 
 /* Chooses the sections to remove before dependencies are settled. */
@@ -817,7 +1077,7 @@ strip_mark_candidates(
 
 		/* The name tells whether it is a debugging section. */
 		name = strip_section_name(image, index);
-		debug = strip_is_debug_name(name);
+		debug = elf_strip_is_debug_name(name);
 		if (debug)
 			section->remove = 1;
 	}
@@ -825,9 +1085,13 @@ strip_mark_candidates(
 	/*
 	 * A linked file keeps only what the loader needs, as a link with the
 	 * option that omits symbols would.  The symbol table's own string table
-	 * goes with it.
+	 * goes with it.  Removing only the debugging sections keeps the symbols.
 	 */
 	for (index = 1; index < image->shnum; index++) {
+		/* The symbol table stays when only debugging information goes. */
+		if (image->debug_only)
+			break;
+
 		section = &image->sections[index];
 
 		/* Only linked files lose their symbol table; a linker still needs it otherwise. */
@@ -1390,15 +1654,16 @@ strip_remap_symbols(
 
 		/*
 		 * A local section symbol of a removed section is only used by
-		 * relocations of removed sections, so it becomes an absolute
-		 * symbol with no value.  Any other symbol would be left naming
-		 * nothing.
+		 * relocations of removed sections, and the signature of a group
+		 * that went is of no use, so each becomes an absolute symbol
+		 * with no value.  Any other symbol would be left naming nothing.
 		 */
 		info = entry[info_offset];
 		bind = info >> 4;
 		kind = info & 0xfU;
-		if (image->type != ET_REL || bind != STB_LOCAL ||
-		    kind != STT_SECTION) {
+		if (image->type != ET_REL ||
+		    ((bind != STB_LOCAL || kind != STT_SECTION) &&
+		     !strip_is_group_signature(image, &image->sections[shndx], table, index))) {
 			errno = ENOTSUP;
 			return -1;
 		}

@@ -209,7 +209,7 @@ zc_elf_write_rel(
 
 		/* Describes this section by what produces it. */
 		if (index < section_count) {
-			/* A section of the object keeps its own header values; the writer sets no link or info for it, except a group's. */
+			/* A section of the object keeps its own header values; the writer sets no link or info for it, except a group's and the link of a section ordered by its link. */
 			section = zc_vec_at(&obj->sections, index);
 			header->type = section->type;
 			header->flags = section->flags;
@@ -226,6 +226,10 @@ zc_elf_write_rel(
 			/* A member of a group carries the group flag. */
 			if (section->group != ZC_OBJ_NONE)
 				header->flags |= ZC_SHF_GROUP;
+
+			/* A section ordered by its link names the section of its place, which is a section of the object. */
+			if ((section->flags & ZC_SHF_LINK_ORDER) != 0 && section->link < section_count)
+				header->link = section->link;
 
 			/* A group lists the flags word and then its members (the object's, then their relocation sections), in the file's byte order. */
 			if (section->type == ZC_SHT_GROUP) {

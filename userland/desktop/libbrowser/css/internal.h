@@ -475,6 +475,13 @@ enum css_property {
 	CSS_PROP_SCALE_Y,
 	CSS_PROP_SCALE_Z,
 	CSS_PROP_APPEARANCE,
+	/* The first layer of the mask: its image, repeat, position (x, y) and size (width, height), as the background's. */
+	CSS_PROP_MASK_IMAGE,
+	CSS_PROP_MASK_REPEAT,
+	CSS_PROP_MASK_POSITION_X,
+	CSS_PROP_MASK_POSITION_Y,
+	CSS_PROP_MASK_SIZE_WIDTH,
+	CSS_PROP_MASK_SIZE_HEIGHT,
 	CSS_PROP_COUNT
 };
 
@@ -913,6 +920,8 @@ struct css_keyframes_rule {
 #define CASCADE_FEATURE_UA_STRUCTURE	0x10U
 /* A :has() whose change cannot be traced to its anchors: one inside another :has(), a :host(), ::slotted() or :nth-child(of S), an @scope root or limit, or a pseudo-class that looks at the document. */
 #define CASCADE_FEATURE_HAS_NESTED	0x20U
+/* A selector counts the siblings after an element by a number (:nth-last-child, :nth-last-of-type). */
+#define CASCADE_FEATURE_NTH_LAST	0x40U
 
 /* What one :has() looks at (css_has_entry's flags). */
 #define CSS_HAS_SIBLING		0x1U	/* a relative selector joins siblings (+ or ~) */
@@ -922,6 +931,8 @@ struct css_keyframes_rule {
 #define CSS_HAS_ANYELEM		0x10U	/* a compound that names no tag, class, id or attribute (:has(> *)), which any element can match */
 #define CSS_HAS_NESTED		0x20U	/* only while the arguments are read: the :has() cannot be traced */
 #define CSS_HAS_STRUCT		0x40U	/* the place among siblings or whether there are children (:first-child, :nth-child, :empty), which a child coming in or going out changes */
+#define CSS_HAS_SIBLINGS_ONLY	0x80U	/* every relative selector joins siblings only (each combinator + or ~): the anchor is a sibling of what it looks at */
+#define CSS_HAS_ANCHOR_ALONE	0x100U	/* no + or ~ follows the anchor's compound in its selector: the anchor's following siblings match as they did */
 
 /* One name a :has() argument looks at: a tag (the element's local name), a class, an id or an attribute (all atoms). */
 enum css_has_kind {

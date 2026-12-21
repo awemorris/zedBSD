@@ -28,7 +28,7 @@
  * the caller prints one ".byte 0x.." and moves 1 byte on.
  */
 struct objdump_disassembler {
-	const char *name;	/* "x86_64", "none" */
+	const char *name;	/* "x86_64", "arm64", "riscv64", "none" */
 	int (*decode)(const unsigned char *bytes, size_t length, uint64_t address, char *text, size_t text_size, size_t *consumed);
 };
 
@@ -52,5 +52,23 @@ extern const struct objdump_disassembler objdump_disassembler_none;
  * AT&T spelling the zedBSD assembler reads.
  */
 extern const struct objdump_disassembler objdump_disassembler_x86_64;
+
+/*
+ * The decoder of arm64 code: the integer, load and store, branch and system
+ * instructions and the scalar floating-point instructions of A64.  The
+ * instruction is always four bytes: a word it does not know is written as
+ * ".word", and only an instruction cut off by the end of the bytes is refused.
+ */
+extern const struct objdump_disassembler objdump_disassembler_arm64;
+
+/*
+ * The decoder of riscv64 code: the RV64GC instructions (the compressed ones
+ * written under the name of the instruction they stand for) and the privileged
+ * instructions sret, mret, wfi and sfence.vma.  An instruction is 2 or 4
+ * bytes: a word it does not know is written as ".word" and a parcel it does
+ * not know as ".short", and only an instruction cut off by the end of the
+ * bytes is refused.
+ */
+extern const struct objdump_disassembler objdump_disassembler_riscv64;
 
 #endif

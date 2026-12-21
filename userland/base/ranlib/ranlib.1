@@ -1,0 +1,44 @@
+.TH RANLIB 1
+.SH NAME
+ranlib \- build the symbol index of an archive
+.SH SYNOPSIS
+\fBranlib\fR [\fB\-DUt\fR] \fIarchive\fR...
+.SH DESCRIPTION
+Build again the symbol index of each \fIarchive\fR, so that the linker can find the object file that defines a symbol, and write the archive in place of the old one. It does what \fBar \-s\fR does, and the archive keeps its permissions. An archive that has an index has it replaced; an archive that has none gets one.
+.PP
+By default every member is written with the time 0, the owner 0:0 and the mode 0644, so that the same members always make the same archive.
+.SH OPTIONS
+.TP
+\fB\-D\fR
+Write every member with the time 0, the owner 0:0 and the mode 0644. This is the default; the last of \fB\-D\fR and \fB\-U\fR wins.
+.TP
+\fB\-U\fR
+Keep the time, owner and mode that each member has.
+.TP
+\fB\-t\fR
+Accepted and does nothing: the index is made on every run.
+.SH OPERANDS
+.TP
+\fIarchive\fR
+An archive of object files.
+.SH EXIT STATUS
+.TP
+0
+Every \fIarchive\fR was indexed.
+.TP
+1
+An \fIarchive\fR could not be read, is not an archive, or could not be rewritten. The other archives are still processed.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Index a library:
+.RS
+.EX
+ar \-rc libx.a a.o b.o
+ranlib libx.a
+.EE
+.RE
+.SH SEE ALSO
+.BR ar (1),
+.BR nm (1)

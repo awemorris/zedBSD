@@ -38,6 +38,7 @@ int archive_write_atomic(const char *path, const struct archive_file *archive);
 void archive_free(struct archive_file *archive);
 int archive_build_symbol_index(struct archive_file *archive);
 const char *archive_basename(const char *path);
-size_t archive_stored_name_length(size_t name_length);
+size_t archive_name_table_size(const struct archive_file *archive);
+void archive_drop_special_members(struct archive_file *archive);
 
 #endif

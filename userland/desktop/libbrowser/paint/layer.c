@@ -17,11 +17,13 @@
 #include "base/stats.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* The bytes of the push constants the layer shaders share: the frame's size, a tint and the counts. */
-#define LAYER_PUSH_BYTES	48U
+/* The bytes of the push constants the layer shaders share: the frame's size, a tint and the counts, and a backdrop's own shape. */
+#define LAYER_PUSH_BYTES	96U
+#define LAYER_PUSH_FLOATS	24U
 
 static VkResult layer_objects(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_pass(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
@@ -39,6 +41,26 @@ static VkResult layer_buffer(struct paint_gpu *gpu, VkDeviceSize size, VkBufferU
 static int layer_slot(struct paint_gpu *gpu, struct paint_gpu_layers *layers, size_t *index);
 static int layer_evict(struct paint_gpu *gpu, struct paint_gpu_layers *layers, int current);
 static uint32_t layer_round(uint32_t value);
+static int layer_acquire(struct paint_gpu *gpu, uint64_t key, uint32_t width, uint32_t height, int text, int temp, size_t *index, int *cached);
+static int layer_rank(const struct paint_gpu_layer *layer);
+struct layer_build;
+static int build_temp(struct layer_build *build, uint32_t width, uint32_t height, size_t *index);
+static int build_target(struct layer_build *build, int last, uint32_t width, uint32_t height, size_t *index);
+static int build_block(struct layer_build *build, uint32_t *offset, float **data);
+static int build_stage(struct layer_build *build, const struct paint_gpu_stage *stage);
+static void build_undo(struct layer_build *build);
+static void build_pass(struct paint_gpu_stage *stage, int kind, size_t source, size_t target, uint32_t width, uint32_t height);
+static int build_color(struct layer_build *build, const struct css_filter *const *functions, int count, size_t source, uint32_t width, uint32_t height, int last, size_t *result);
+static int build_blur(struct layer_build *build, size_t source, uint32_t width, uint32_t height, float sigma, int last, size_t *result);
+static int build_shadow(struct layer_build *build, const struct css_filter *filter, size_t source, uint32_t width, uint32_t height, int last, size_t *result);
+static void layer_quad(float *vertex, const float *rect, const float *part, const struct paint_gpu_layer *layer);
+static void layer_begin(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_layer *layer, uint32_t width, uint32_t height);
+static void layer_draw(struct paint_gpu *gpu, VkCommandBuffer commands, VkPipeline pipeline, size_t picture, uint32_t block, size_t quad, const float *push);
+static void layer_record_stage(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_stage *stage);
+static int build_other(struct layer_build *build, size_t grab, size_t *spare, int *spare_taken, size_t current, uint32_t width, uint32_t height, size_t *target);
+static void layer_barrier(VkCommandBuffer commands, const struct paint_gpu_layer *layer, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags source_stage, VkPipelineStageFlags target_stage, VkAccessFlags source_access, VkAccessFlags target_access);
+
+_Static_assert(CSS_FILTERS <= LAYER_FUNCTIONS, "a composition applies every color function a filter list can end with");
 
 /*
  * Makes the pool of pictures for a renderer: the render pass and the samplers
@@ -142,6 +164,88 @@ layer_take(
 	size_t *index,
 	int *cached)
 {
+	return layer_acquire(gpu, key, width, height, text, 0, index, cached);
+}
+
+/*
+ * Takes a picture for one pass of a filter of the frame being staged: one
+ * that no key names, drawn whatever it held, and kept until a later frame
+ * needs a picture of the size again.  It is reserved for the frame.  The
+ * results are those of layer_take, with ENOMEM also when the frame has taken
+ * LAYER_TEMPS_FRAME of them.
+ */
+int
+layer_take_temp(
+	struct paint_gpu *gpu,
+	uint32_t width,
+	uint32_t height,
+	size_t *index)
+{
+	int cached;
+
+	return layer_acquire(gpu, 0, width, height, 0, 1, index, &cached);
+}
+
+/*
+ * Gives back a picture the frame being staged took and will not draw (the
+ * group that wanted it is drawn without): it is free again.  A kept picture
+ * that was only found (it is drawn) stays, and the frame does not count it.
+ */
+void
+layer_give_back(
+	struct paint_gpu *gpu,
+	size_t index)
+{
+	struct paint_gpu_layer *layer;
+	struct paint_gpu_layers *layers;
+
+	/* Only a picture reserved by this frame can be given back. */
+	layers = gpu->layers;
+	if (layers == NULL || index >= layers->table.count)
+		return;
+	layer = wb_vector_at(&layers->table, index);
+	if (layer->state == LAYER_DRAWN && !layer->temp) {
+		if (layers->taken > 0)
+			layers->taken--;
+		return;
+	}
+	if (layer->state != LAYER_RESERVED)
+		return;
+
+	/* The frame's count of pictures goes down with it. */
+	if (layer->temp) {
+		if (layers->temps > 0)
+			layers->temps--;
+	} else if (layers->taken > 0) {
+		layers->taken--;
+	}
+	layer_free(layer);
+}
+
+/* Orders the pictures that can be drawn over: a free one first, then a filter's pass picture (it holds nothing worth keeping), then a group's. */
+static int
+layer_rank(
+	const struct paint_gpu_layer *layer)
+{
+	if (layer->state == LAYER_FREE)
+		return 0;
+	if (layer->temp)
+		return 1;
+	return 2;
+}
+
+/* Takes a picture for a key (layer_take) or for a pass of a filter (layer_take_temp). */
+static int
+layer_acquire(
+	struct paint_gpu *gpu,
+	uint64_t key,
+	uint32_t width,
+	uint32_t height,
+	int text,
+	int temp,
+	size_t *index,
+	int *cached)
+{
 	struct paint_gpu_layer *layer;
 	struct paint_gpu_layer *best;
 	struct paint_gpu_layer *stale;
@@ -163,14 +267,16 @@ layer_take(
 	if (width == 0U || height == 0U || width > PAINT_GPU_LAYER_EDGE || height > PAINT_GPU_LAYER_EDGE)
 		return EINVAL;
 
-	/* A frame composes only so many pictures. */
-	if (layers->taken >= PAINT_GPU_LAYERS_FRAME)
+	/* A frame composes only so many pictures, and a frame's filters take only so many for their passes. */
+	if (temp && layers->temps >= LAYER_TEMPS_FRAME)
+		return ENOMEM;
+	if (!temp && layers->taken >= PAINT_GPU_LAYERS_FRAME)
 		return ENOMEM;
 
 	/* A drawn picture of the same key and size is the one wanted. */
-	for (slot = 0; slot < layers->table.count; slot++) {
+	for (slot = 0; !temp && slot < layers->table.count; slot++) {
 		layer = wb_vector_at(&layers->table, slot);
-		if (layer->state != LAYER_DRAWN)
+		if (layer->state != LAYER_DRAWN || layer->temp)
 			continue;
 		if (layer->key != key)
 			continue;
@@ -188,7 +294,10 @@ layer_take(
 
 	/*
 	 * An image of the same rounded size that nothing needs is drawn over: a free one, or a drawn one that neither
-	 * this frame nor the last took (the last frame's groups are drawn again by the next).
+	 * this frame nor the last took (the last frame's groups are drawn again by the next); a filter's pass picture
+	 * of the last frame is wanted again by the passes of this one, and no other frame's group wants it.  That the
+	 * last frame's pass pictures are written again assumes the frame before has finished on the device (one frame
+	 * is in flight): with more, a pass would write what the device still reads.
 	 */
 	round_width = layer_round(width);
 	round_height = layer_round(height);
@@ -200,21 +309,23 @@ layer_take(
 			continue;
 		if (layer->width != round_width || layer->height != round_height)
 			continue;
-		if (layer->state == LAYER_DRAWN && layer->used + 1U >= gpu->frame)
+		if (layer->state == LAYER_DRAWN && layer->used >= gpu->frame)
+			continue;
+		if (layer->state == LAYER_DRAWN && !(temp && layer->temp) && layer->used + 1U >= gpu->frame)
 			continue;
 		if (best == NULL ||
-		    (best->state == LAYER_DRAWN && layer->state == LAYER_FREE) ||
-		    (best->state == layer->state && layer->used < best->used)) {
+		    layer_rank(layer) < layer_rank(best) ||
+		    (layer_rank(layer) == layer_rank(best) && layer->used < best->used)) {
 			best = layer;
 			best_index = slot;
 		}
 	}
 
-	/* A drawn picture is given up for the new one only when the budget has no room for another image. */
+	/* A drawn picture of a group is given up for the new one only when the budget has no room for another image. */
 	estimate = (size_t)round_width * (size_t)round_height * 4U;
 	stale = NULL;
 	stale_index = 0;
-	if (best != NULL && best->state == LAYER_DRAWN && layers->bytes + estimate <= layers->budget && layer_room(layers)) {
+	if (best != NULL && best->state == LAYER_DRAWN && !best->temp && layers->bytes + estimate <= layers->budget && layer_room(layers)) {
 		stale = best;
 		stale_index = best_index;
 		best = NULL;
@@ -239,14 +350,18 @@ layer_take(
 	best->picture_height = height;
 	best->text = text;
 	best->discard = 0;
+	best->temp = temp;
 	best->used = gpu->frame;
 	best->stamp = wb_stats_now_us();
 	best->state = LAYER_RESERVED;
-	layers->taken++;
+	if (temp)
+		layers->temps++;
+	else
+		layers->taken++;
 	*index = best_index;
 	*cached = 0;
 
-	/* Succeeded: the group has a picture to draw. */
+	/* Succeeded: the picture to draw. */
 	return 0;
 }
 
@@ -345,6 +460,7 @@ layer_free(
 	layer->key = 0;
 	layer->text = 0;
 	layer->discard = 0;
+	layer->temp = 0;
 }
 
 /*
@@ -369,6 +485,9 @@ layer_frame_begin(
 	if (layers == NULL)
 		return;
 	layers->taken = 0;
+	layers->temps = 0;
+	layers->blocks = 0;
+	layers->quads = 0;
 
 	/* A reserved picture that was never reported as submitted holds nothing to trust. */
 	for (index = 0; index < layers->table.count; index++) {
@@ -531,7 +650,15 @@ layer_objects(
 	struct paint_gpu_layers *layers)
 {
 	VkSamplerCreateInfo sampler;
+	VkFormatProperties properties;
 	VkResult error;
+
+	/*
+	 * Whether a picture can be copied into (a backdrop's pixels are): its image is then made for it.  Only the
+	 * transfer bit is taken: a device that reports no such bit gets no such usage, or every layer image could be refused.
+	 */
+	vkGetPhysicalDeviceFormatProperties(gpu->physical, gpu->format, &properties);
+	layers->transfer = (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0U;
 
 	/* The pass the pictures are drawn in. */
 	error = layer_pass(gpu, layers);
@@ -707,6 +834,7 @@ layer_pipelines(
 	VkShaderModule vertex;
 	VkShaderModule composite;
 	VkShaderModule blur;
+	VkShaderModule mirror;
 	VkResult error;
 
 	/* The layout: a picture in set 0, the uniform block in set 1, the push constants for both stages. */
@@ -747,6 +875,15 @@ layer_pipelines(
 	error = layer_pipeline(gpu, layers, vertex, composite, &layers->composite);
 	if (error == VK_SUCCESS)
 		error = layer_pipeline(gpu, layers, vertex, blur, &layers->blur);
+
+	/* The backdrop's blur is made last, and without it only the backdrops are drawn apart: the pictures stay. */
+	if (error == VK_SUCCESS && paint_gpu_module(gpu, paint_mirror_frag, sizeof(paint_mirror_frag), &mirror) == VK_SUCCESS) {
+		if (layer_pipeline(gpu, layers, vertex, mirror, &layers->mirror) == VK_SUCCESS)
+			wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
+		else
+			layers->mirror = VK_NULL_HANDLE;
+		vkDestroyShaderModule(gpu->device, mirror, NULL);
+	}
 
 	/* The modules are not needed once the pipelines are made. */
 	vkDestroyShaderModule(gpu->device, blur, NULL);
@@ -912,8 +1049,11 @@ layer_objects_free(
 	layers->uniform_buffer = VK_NULL_HANDLE;
 	layers->uniform_memory = VK_NULL_HANDLE;
 	layers->uniform_set = VK_NULL_HANDLE;
+	layers->uniform_map = NULL;
 
 	/* The device's objects, children before the objects they were made from. */
+	if (layers->mirror != VK_NULL_HANDLE)
+		vkDestroyPipeline(gpu->device, layers->mirror, NULL);
 	if (layers->blur != VK_NULL_HANDLE)
 		vkDestroyPipeline(gpu->device, layers->blur, NULL);
 	if (layers->composite != VK_NULL_HANDLE)
@@ -932,6 +1072,7 @@ layer_objects_free(
 		vkDestroyRenderPass(gpu->device, layers->pass, NULL);
 
 	/* Nothing is left to destroy twice. */
+	layers->mirror = VK_NULL_HANDLE;
 	layers->blur = VK_NULL_HANDLE;
 	layers->composite = VK_NULL_HANDLE;
 	layers->layout = VK_NULL_HANDLE;
@@ -987,6 +1128,8 @@ layer_create(
 	image.samples = VK_SAMPLE_COUNT_1_BIT;
 	image.tiling = VK_IMAGE_TILING_OPTIMAL;
 	image.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+	if (layers->transfer)
+		image.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 	image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	gpu->operation = "vkCreateImage";
@@ -1166,7 +1309,8 @@ layer_slot(
 
 /*
  * Gives up the picture used longest ago, destroying its objects: free ones go
- * before drawn ones, and a reserved picture never.  A picture drawn in the
+ * first, then the passes' pictures of the filters (nothing is kept in them),
+ * then the groups' drawn ones, and a reserved picture never.  A picture drawn in the
  * frame being staged is kept unless current says it is over (the frame has
  * finished: its pictures are the oldest in use but still not wanted before a
  * budget is met).  Returns 1 when a picture was given up, 0 when there is
@@ -1191,8 +1335,8 @@ layer_evict(
 		if (layer->state == LAYER_DRAWN && !current && layer->used >= gpu->frame)
 			continue;
 		if (oldest == NULL ||
-		    (oldest->state == LAYER_DRAWN && layer->state == LAYER_FREE) ||
-		    (oldest->state == layer->state && layer->used < oldest->used))
+		    layer_rank(layer) < layer_rank(oldest) ||
+		    (layer_rank(layer) == layer_rank(oldest) && layer->used < oldest->used))
 			oldest = layer;
 	}
 
@@ -1242,6 +1386,7 @@ layer_buffers(
 	if (error != VK_SUCCESS)
 		return error;
 	memset(map, 0, LAYER_UNIFORM_BYTES);
+	layers->uniform_map = map;
 
 	/* The vertices: a quad of six for each composition the frame can hold. */
 	error = layer_buffer(gpu, (VkDeviceSize)LAYER_QUADS_MAX * 6U * LAYER_VERTEX_BYTES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &layers->vertex_buffer, &layers->vertex_memory, &layers->vertex_memory_bytes, &layers->vertex_map);
@@ -1340,6 +1485,9 @@ layer_frame_reset(
 	if (layers == NULL)
 		return;
 	layers->taken = 0;
+	layers->temps = 0;
+	layers->blocks = 0;
+	layers->quads = 0;
 
 	/* A reserved picture holds nothing yet. */
 	for (index = 0; index < layers->table.count; index++) {
@@ -1350,19 +1498,573 @@ layer_frame_reset(
 	}
 }
 
-/* Frees what a job holds: the commands that draw its picture. */
+/*
+ * What making the passes of one group's filters keeps: the pictures and the
+ * blocks and quads it took, so that all are given back when the passes cannot
+ * be made whole.
+ */
+struct layer_build {
+	struct paint_gpu *gpu;
+	struct paint_gpu_layers *layers;
+	struct paint_gpu_job *job;
+	size_t held[LAYER_TEMPS_FRAME];
+	size_t held_count;
+	size_t stages;
+	size_t blocks;
+	size_t quads;
+};
+
+/* Takes a picture of a size for a pass of the filters; it is given back with the others when the build fails. */
+static int
+build_temp(
+	struct layer_build *build,
+	uint32_t width,
+	uint32_t height,
+	size_t *index)
+{
+	int error;
+
+	/* The picture, and a note of it. */
+	error = layer_take_temp(build->gpu, width, height, index);
+	if (error != 0)
+		return error;
+	build->held[build->held_count++] = *index;
+
+	/* Succeeded: the picture. */
+	return 0;
+}
+
+/* Takes the picture a pass draws into: the group's own result when the pass makes it, and a picture of the passes' otherwise. */
+static int
+build_target(
+	struct layer_build *build,
+	int last,
+	uint32_t width,
+	uint32_t height,
+	size_t *index)
+{
+	/* The result. */
+	if (last) {
+		*index = build->job->layer;
+		return 0;
+	}
+
+	/* Another picture of the passes'. */
+	return build_temp(build, width, height, index);
+}
+
+/* Takes a block of the uniform buffer, zeroed: its offset in bytes and where it is written. */
+static int
+build_block(
+	struct layer_build *build,
+	uint32_t *offset,
+	float **data)
+{
+	struct paint_gpu_layers *layers;
+
+	/* The frame has so many. */
+	layers = build->layers;
+	if (layers->blocks >= LAYER_BLOCKS_MAX)
+		return ENOMEM;
+	*offset = (uint32_t)(layers->blocks * LAYER_BLOCK_BYTES);
+	*data = layers->uniform_map + (size_t)*offset / sizeof(float);
+	memset(*data, 0, LAYER_BLOCK_BYTES);
+	layers->blocks++;
+
+	/* Succeeded: the block. */
+	return 0;
+}
+
+/* Adds a pass to the group's, with the quads it draws. */
+static int
+build_stage(
+	struct layer_build *build,
+	const struct paint_gpu_stage *stage)
+{
+	struct paint_gpu_layers *layers;
+	size_t quads;
+	int error;
+
+	/* The frame has room for so many quads. */
+	layers = build->layers;
+	quads = 1U;
+	if (stage->kind == LAYER_STAGE_SHADOW)
+		quads = 2U;
+	if (layers->quads + quads > LAYER_STAGE_QUADS_MAX)
+		return ENOMEM;
+
+	/* The pass. */
+	error = wb_vector_push(&build->job->stages, stage);
+	if (error != 0)
+		return error;
+	layers->quads += quads;
+
+	/* Succeeded: the pass. */
+	return 0;
+}
+
+/* Gives back everything a build took (the group is drawn without its filters, or not at all). */
+static void
+build_undo(
+	struct layer_build *build)
+{
+	size_t index;
+
+	/* The pictures. */
+	for (index = 0; index < build->held_count; index++)
+		layer_give_back(build->gpu, build->held[index]);
+	build->held_count = 0;
+
+	/* The passes, blocks and quads. */
+	build->job->stages.count = build->stages;
+	build->layers->blocks = build->blocks;
+	build->layers->quads = build->quads;
+	build->job->functions = 0;
+	build->job->source = build->job->layer;
+}
+
+/* Starts a pass over a whole picture of a size: it draws what the source picture of that size holds. */
+static void
+build_pass(
+	struct paint_gpu_stage *stage,
+	int kind,
+	size_t source,
+	size_t target,
+	uint32_t width,
+	uint32_t height)
+{
+	memset(stage, 0, sizeof(*stage));
+	stage->kind = kind;
+	stage->source = source;
+	stage->target = target;
+	stage->width = width;
+	stage->height = height;
+	stage->rect[2] = (float)width;
+	stage->rect[3] = (float)height;
+	stage->source_rect[2] = (float)width;
+	stage->source_rect[3] = (float)height;
+}
+
+/* Makes the pass of up to LAYER_FUNCTIONS color functions in a row: the picture to a picture. */
+static int
+build_color(
+	struct layer_build *build,
+	const struct css_filter *const *functions,
+	int count,
+	size_t source,
+	uint32_t width,
+	uint32_t height,
+	int last,
+	size_t *result)
+{
+	struct paint_gpu_stage stage;
+	size_t target;
+	uint32_t block;
+	float *data;
+	int index;
+	int error;
+
+	/* Where the functions go, and where the result is drawn. */
+	error = build_block(build, &block, &data);
+	if (error != 0)
+		return error;
+	error = build_target(build, last, width, height, &target);
+	if (error != 0)
+		return error;
+	for (index = 0; index < count; index++)
+		layer_filter_function(functions[index], data + (size_t)index * LAYER_FUNCTION_FLOATS);
+
+	/* The pass. */
+	build_pass(&stage, LAYER_STAGE_COLOR, source, target, width, height);
+	stage.block = block;
+	stage.functions = count;
+	error = build_stage(build, &stage);
+	if (error != 0)
+		return error;
+	*result = target;
+
+	/* Succeeded: the picture with the functions applied. */
+	return 0;
+}
+
+/*
+ * Makes the passes of a blur of a standard deviation over a picture of a size
+ * and gives the picture that holds the result (the source itself when the
+ * deviation blurs nothing).  A kernel of more taps than a pass reads is made
+ * by blurring a picture made half as large, as many times as it takes, and
+ * making that picture as large again.
+ */
+static int
+build_blur(
+	struct layer_build *build,
+	size_t source,
+	uint32_t width,
+	uint32_t height,
+	float sigma,
+	int last,
+	size_t *result)
+{
+	struct paint_gpu_stage stage;
+	float weights[LAYER_KERNEL_TAPS];
+	float reduced;
+	size_t current;
+	size_t across;
+	size_t target;
+	uint32_t block;
+	uint32_t part_width;
+	uint32_t part_height;
+	uint32_t next_width;
+	uint32_t next_height;
+	float *data;
+	int first;
+	int taps;
+	int halves;
+	int groups;
+	int index;
+	int error;
+
+	/* The kernel: of the smallest picture it fits a pass in. */
+	halves = 0;
+	reduced = sigma;
+	for (;;) {
+		taps = layer_blur_kernel(reduced, weights, LAYER_KERNEL_TAPS, &first);
+		if (taps <= LAYER_KERNEL_TAPS || halves >= 4)
+			break;
+		halves++;
+		reduced = sigma / (float)(1 << halves);
+	}
+	if (taps == 0 || taps > LAYER_KERNEL_TAPS) {
+		*result = source;
+		return 0;
+	}
+
+	/* The picture made smaller, a half at a time. */
+	current = source;
+	part_width = width;
+	part_height = height;
+	for (index = 0; index < halves; index++) {
+		next_width = (part_width + 1U) / 2U;
+		next_height = (part_height + 1U) / 2U;
+		error = build_temp(build, next_width, next_height, &target);
+		if (error != 0)
+			return error;
+		build_pass(&stage, LAYER_STAGE_COPY, current, target, next_width, next_height);
+		stage.source_rect[2] = (float)part_width;
+		stage.source_rect[3] = (float)part_height;
+		error = build_stage(build, &stage);
+		if (error != 0)
+			return error;
+		current = target;
+		part_width = next_width;
+		part_height = next_height;
+	}
+
+	/* The weights, four to a vector (the last vector's rest is zero). */
+	error = build_block(build, &block, &data);
+	if (error != 0)
+		return error;
+	groups = (taps + 3) / 4;
+	memcpy(data, weights, (size_t)taps * sizeof(float));
+
+	/* Along the rows into a picture of the passes', then down the columns. */
+	error = build_temp(build, part_width, part_height, &across);
+	if (error != 0)
+		return error;
+	build_pass(&stage, LAYER_STAGE_BLUR, current, across, part_width, part_height);
+	stage.block = block;
+	stage.functions = groups;
+	stage.tap = (float)first;
+	error = build_stage(build, &stage);
+	if (error != 0)
+		return error;
+	error = build_target(build, last && halves == 0, part_width, part_height, &target);
+	if (error != 0)
+		return error;
+	build_pass(&stage, LAYER_STAGE_BLUR, across, target, part_width, part_height);
+	stage.block = block;
+	stage.functions = groups;
+	stage.tap = (float)first;
+	stage.vertical = 1;
+	error = build_stage(build, &stage);
+	if (error != 0)
+		return error;
+
+	/* The smaller picture made as large as the group's again. */
+	if (halves > 0) {
+		current = target;
+		error = build_target(build, last, width, height, &target);
+		if (error != 0)
+			return error;
+		build_pass(&stage, LAYER_STAGE_COPY, current, target, width, height);
+		stage.source_rect[2] = (float)part_width;
+		stage.source_rect[3] = (float)part_height;
+		error = build_stage(build, &stage);
+		if (error != 0)
+			return error;
+	}
+	*result = target;
+
+	/* Succeeded: the blurred picture. */
+	return 0;
+}
+
+/*
+ * Makes the passes of a drop shadow: the picture's coverage (laid in a wider
+ * picture, so that the blur has room to spread where the offset takes it from)
+ * blurred, and the picture over it in the shadow's color, moved by the offset
+ * (rounded to whole pixels).  A shadow moved past the picture shows none, and
+ * the picture is the result.
+ */
+static int
+build_shadow(
+	struct layer_build *build,
+	const struct css_filter *filter,
+	size_t source,
+	uint32_t width,
+	uint32_t height,
+	int last,
+	size_t *result)
+{
+	struct paint_gpu_stage stage;
+	float sigma;
+	size_t shade;
+	size_t target;
+	uint32_t wide;
+	uint32_t high;
+	int shift_x;
+	int shift_y;
+	int pad_x;
+	int pad_y;
+	int first;
+	int error;
+
+	/* A shadow moved past the picture (or by a length that is not a number) shows none of it. */
+	if (!(fabsf(filter->dx) < (float)(width - 2U) && fabsf(filter->dy) < (float)(height - 2U))) {
+		*result = source;
+		return 0;
+	}
+	shift_x = (int)floorf(filter->dx + 0.5f);
+	shift_y = (int)floorf(filter->dy + 0.5f);
+
+	/* The coverage as it is, shifted: where the shadow is read from. */
+	sigma = layer_sigma(filter->blur);
+	shade = source;
+	build_pass(&stage, LAYER_STAGE_SHADOW, source, 0, width, height);
+	stage.shade_rect[0] = (float)-shift_x;
+	stage.shade_rect[1] = (float)-shift_y;
+	stage.shade_rect[2] = (float)width - (float)shift_x;
+	stage.shade_rect[3] = (float)height - (float)shift_y;
+
+	/* Blurred: in a picture wider than the group's by the blur's reach and the offset. */
+	if (layer_blur_kernel(sigma, NULL, 0, &first) != 0) {
+		pad_x = (int)ceilf(3.0f * sigma) + (shift_x < 0 ? -shift_x : shift_x);
+		pad_y = (int)ceilf(3.0f * sigma) + (shift_y < 0 ? -shift_y : shift_y);
+		wide = width + 2U * (uint32_t)pad_x;
+		high = height + 2U * (uint32_t)pad_y;
+		error = build_temp(build, wide, high, &target);
+		if (error != 0)
+			return error;
+		build_pass(&stage, LAYER_STAGE_COPY, source, target, wide, high);
+		stage.rect[0] = (float)pad_x;
+		stage.rect[1] = (float)pad_y;
+		stage.rect[2] = (float)pad_x + (float)width;
+		stage.rect[3] = (float)pad_y + (float)height;
+		stage.source_rect[2] = (float)width;
+		stage.source_rect[3] = (float)height;
+		error = build_stage(build, &stage);
+		if (error != 0)
+			return error;
+		error = build_blur(build, target, wide, high, sigma, 0, &shade);
+		if (error != 0)
+			return error;
+		build_pass(&stage, LAYER_STAGE_SHADOW, source, 0, width, height);
+		stage.shade_rect[0] = (float)(pad_x - shift_x);
+		stage.shade_rect[1] = (float)(pad_y - shift_y);
+		stage.shade_rect[2] = (float)(pad_x - shift_x) + (float)width;
+		stage.shade_rect[3] = (float)(pad_y - shift_y) + (float)height;
+	}
+
+	/* The shadow under the picture. */
+	error = build_target(build, last, width, height, &target);
+	if (error != 0)
+		return error;
+	stage.shade = shade;
+	stage.target = target;
+	stage.tint[0] = (float)((filter->color >> 16) & 0xffU) / 255.0f;
+	stage.tint[1] = (float)((filter->color >> 8) & 0xffU) / 255.0f;
+	stage.tint[2] = (float)(filter->color & 0xffU) / 255.0f;
+	stage.tint[3] = (float)(filter->color >> 24) / 255.0f;
+	error = build_stage(build, &stage);
+	if (error != 0)
+		return error;
+	*result = target;
+
+	/* Succeeded: the picture with its shadow. */
+	return 0;
+}
+
+/*
+ * Makes the passes that give a filtered group's picture its filters (turned
+ * says the group's map is not the identity).  The color functions the list
+ * ends with are applied as the picture is composed
+ * (job->functions of them, in a block at job->block, the picture being kept
+ * without them); the ones before them, and the blurs and shadows, are passes
+ * from the picture the group's items are drawn into (job->source, a picture
+ * of the passes') to the result in job->layer.  A picture kept (job->cached)
+ * has its passes done and needs only the functions.  The job's layer is the
+ * one the result goes in, already taken.
+ *
+ * Returns 0, or ENOMEM and the like when a picture, block or quad could not
+ * be had (everything this took is given back: the group is drawn without it).
+ */
+int
+layer_filters(
+	struct paint_gpu *gpu,
+	struct paint_gpu_job *job,
+	const struct css_filter *filters,
+	int count,
+	int turned)
+{
+	const struct css_filter *used[CSS_FILTERS];
+	struct layer_build build;
+	struct paint_gpu_stage stage;
+	struct paint_gpu_layers *layers;
+	float *data;
+	size_t current;
+	uint32_t width;
+	uint32_t height;
+	int functions;
+	int trail;
+	int lead;
+	int next;
+	int last;
+	int index;
+	int error;
+
+	/* The functions drawn (a url is not). */
+	layers = gpu->layers;
+	functions = 0;
+	for (index = 0; index < count && index < CSS_FILTERS; index++) {
+		if (filters[index].kind == CSS_FILTER_URL)
+			continue;
+		used[functions++] = &filters[index];
+	}
+
+	/* The color functions the list ends with go with the composition (unless the picture is turned: the CPU renderer applies them before it resamples the picture, which the composition would do after). */
+	trail = 0;
+	while (!turned && trail < functions && layer_filter_is_color(used[functions - 1 - trail]))
+		trail++;
+	lead = functions - trail;
+
+	/* What it takes is given back if a part cannot be had. */
+	memset(&build, 0, sizeof(build));
+	build.gpu = gpu;
+	build.layers = layers;
+	build.job = job;
+	build.stages = job->stages.count;
+	build.blocks = layers->blocks;
+	build.quads = layers->quads;
+	job->source = job->layer;
+	job->functions = 0;
+	if (layers->uniform_map == NULL)
+		return ENOTSUP;
+
+	/* The trailing functions: in a block of the uniform buffer, applied as the picture is composed. */
+	if (trail > 0) {
+		error = build_block(&build, &job->block, &data);
+		if (error != 0)
+			return error;
+		for (index = 0; index < trail; index++)
+			layer_filter_function(used[lead + index], data + (size_t)index * LAYER_FUNCTION_FLOATS);
+		job->functions = trail;
+	}
+
+	/* A picture kept, or one with only the trailing functions: nothing before them to draw. */
+	if (job->cached || lead == 0)
+		return 0;
+
+	/* The group's items go in a picture of the passes', and the passes carry it to the result. */
+	width = job->width;
+	height = job->height;
+	error = build_temp(&build, width, height, &current);
+	if (error != 0)
+		goto failed;
+	job->source = current;
+	index = 0;
+	while (index < lead) {
+		next = index + 1;
+		if (layer_filter_is_color(used[index])) {
+			while (next < lead && next - index < LAYER_FUNCTIONS && layer_filter_is_color(used[next]))
+				next++;
+		}
+		last = next == lead;
+		if (layer_filter_is_color(used[index]))
+			error = build_color(&build, used + index, next - index, current, width, height, last, &current);
+		else if (used[index]->kind == CSS_FILTER_BLUR)
+			error = build_blur(&build, current, width, height, layer_sigma(used[index]->amount), last, &current);
+		else
+			error = build_shadow(&build, used[index], current, width, height, last, &current);
+		if (error != 0)
+			goto failed;
+		index = next;
+	}
+
+	/* The passes that blur or shadow nothing left the result in a picture of the passes': it is carried to the group's. */
+	if (current != job->layer) {
+		build_pass(&stage, LAYER_STAGE_COPY, current, job->layer, width, height);
+		error = build_stage(&build, &stage);
+		if (error != 0)
+			goto failed;
+	}
+
+	/* Succeeded: the passes. */
+	return 0;
+
+failed:
+	build_undo(&build);
+	return error;
+}
+
+/* Frees what a job holds: the commands that draw its picture and the passes of its filters. */
 void
 layer_job_release(
 	struct paint_gpu_job *job)
 {
 	wb_vector_release(&job->commands);
+	wb_vector_release(&job->stages);
+}
+
+/* Writes the six vertices of a quad over a rectangle of a target (pixels), showing a rectangle of a picture (texels), with no clip. */
+static void
+layer_quad(
+	float *vertex,
+	const float *rect,
+	const float *part,
+	const struct paint_gpu_layer *layer)
+{
+	static const float corners[6][2] = {
+		{0.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, 1.0f},
+		{1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}
+	};
+	size_t corner;
+
+	/* Each corner: where it is drawn, and the point of the picture it shows (the image is a multiple of a step wider). */
+	for (corner = 0; corner < 6U; corner++) {
+		vertex[0] = rect[0] + corners[corner][0] * (rect[2] - rect[0]);
+		vertex[1] = rect[1] + corners[corner][1] * (rect[3] - rect[1]);
+		vertex[2] = (part[0] + corners[corner][0] * (part[2] - part[0])) / (float)layer->width;
+		vertex[3] = (part[1] + corners[corner][1] * (part[3] - part[1])) / (float)layer->height;
+		memset(vertex + 4, 0, 12U * sizeof(float));
+		vertex += LAYER_VERTEX_BYTES / sizeof(float);
+	}
 }
 
 /*
- * Writes the compositions of the frame's jobs, a quad of six vertices each in
- * the jobs' order: the picture's corners put where the group's map takes them
- * in the parent's pixels, and the part of the picture's image they show.
- * Counts the shapes the pictures have.
+ * Writes the quads of the frame's jobs, six vertices each: for each job in
+ * order, the quads of the passes of its filters, then its composition (the
+ * picture's corners put where the group's map takes them in the parent's
+ * pixels, and the part of the picture's image they show).  Counts the shapes
+ * the pictures have.
  */
 VkResult
 layer_stage(
@@ -1372,18 +2074,22 @@ layer_stage(
 		{0.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, 1.0f},
 		{1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}
 	};
-	const struct paint_gpu_job *job;
+	struct paint_gpu_job *job;
+	struct paint_gpu_stage *stage;
 	const struct paint_gpu_layer *layer;
 	const struct paint_gpu_layer *other;
 	struct paint_gpu_layers *layers;
+	float *vertices;
 	float *vertex;
 	float x;
 	float y;
 	size_t index;
+	size_t pass;
 	size_t corner;
 	size_t known;
 	size_t shapes;
 	size_t earlier;
+	size_t quad;
 
 	/* No pool, no pictures to compose. */
 	layers = gpu->layers;
@@ -1406,12 +2112,32 @@ layer_stage(
 	}
 	wb_stats_set(WB_STAT_GPU_LAYER_SHAPES_COUNT, (int64_t)shapes);
 
-	/* A composition for each job, within the room the buffer was made with. */
-	if (gpu->jobs.count > LAYER_QUADS_MAX)
-		return VK_ERROR_OUT_OF_HOST_MEMORY;
-	vertex = layers->vertex_map;
+	/* A quad for each pass of a filter and each composition, within the room the buffer was made with. */
+	vertices = layers->vertex_map;
+	quad = 0;
 	for (index = 0; index < gpu->jobs.count; index++) {
 		job = wb_vector_at(&gpu->jobs, index);
+		for (pass = 0; pass < job->stages.count; pass++) {
+			stage = wb_vector_at(&job->stages, pass);
+			if (quad + (stage->kind == LAYER_STAGE_SHADOW ? 2U : 1U) > LAYER_QUADS_MAX)
+				return VK_ERROR_OUT_OF_HOST_MEMORY;
+			stage->quad = quad;
+
+			/* A shadow draws the shade's quad, then the picture's. */
+			if (stage->kind == LAYER_STAGE_SHADOW) {
+				layer = wb_vector_at(&layers->table, stage->shade);
+				layer_quad(vertices + quad * 6U * LAYER_VERTEX_BYTES / sizeof(float), stage->rect, stage->shade_rect, layer);
+				quad++;
+			}
+			layer = wb_vector_at(&layers->table, stage->source);
+			layer_quad(vertices + quad * 6U * LAYER_VERTEX_BYTES / sizeof(float), stage->rect, stage->source_rect, layer);
+			quad++;
+		}
+		if (quad + 1U > LAYER_QUADS_MAX)
+			return VK_ERROR_OUT_OF_HOST_MEMORY;
+		job->quad = quad;
+		vertex = vertices + quad * 6U * LAYER_VERTEX_BYTES / sizeof(float);
+		quad++;
 		layer = wb_vector_at(&layers->table, job->layer);
 		for (corner = 0; corner < 6U; corner++) {
 			/* The corner in the parent's pixels before the map, then where the map puts it. */
@@ -1421,8 +2147,8 @@ layer_stage(
 			vertex[1] = job->map_y + job->map[1] * (x - job->map_x) + job->map[3] * (y - job->map_y);
 
 			/* The part of the image the picture fills (the image is a multiple of a step wider). */
-			vertex[2] = corners[corner][0] * (float)job->width / (float)layer->width;
-			vertex[3] = corners[corner][1] * (float)job->height / (float)layer->height;
+			vertex[2] = ((float)job->part_x + corners[corner][0] * (float)job->width) / (float)layer->width;
+			vertex[3] = ((float)job->part_y + corners[corner][1] * (float)job->height) / (float)layer->height;
 
 			/* The clip that cuts it, the same at every corner. */
 			for (known = 0; known < 4U; known++) {
@@ -1434,15 +2160,160 @@ layer_stage(
 		}
 	}
 
-	/* Succeeded: the compositions are written. */
+	/* Succeeded: the quads are written. */
 	return VK_SUCCESS;
+}
+
+/* Begins the pass that draws into a picture (every texel of its image is cleared) with a viewport and scissor of a size. */
+static void
+layer_begin(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands,
+	const struct paint_gpu_layer *layer,
+	uint32_t width,
+	uint32_t height)
+{
+	VkRenderPassBeginInfo pass;
+	VkClearValue clear;
+	VkViewport viewport;
+	VkRect2D scissor;
+
+	/* The pass clears the whole image, so the part past the picture is transparent for the sampler's edge. */
+	memset(&clear, 0, sizeof(clear));
+	memset(&pass, 0, sizeof(pass));
+	pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+	pass.renderPass = gpu->layers->pass;
+	pass.framebuffer = layer->framebuffer;
+	pass.renderArea.extent.width = layer->width;
+	pass.renderArea.extent.height = layer->height;
+	pass.clearValueCount = 1U;
+	pass.pClearValues = &clear;
+	vkCmdBeginRenderPass(commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
+
+	/* The picture's size is the viewport: its pixels are the picture's texels. */
+	memset(&viewport, 0, sizeof(viewport));
+	viewport.width = (float)width;
+	viewport.height = (float)height;
+	viewport.maxDepth = 1.0f;
+	memset(&scissor, 0, sizeof(scissor));
+	scissor.extent.width = width;
+	scissor.extent.height = height;
+	vkCmdSetViewport(commands, 0U, 1U, &viewport);
+	vkCmdSetScissor(commands, 0U, 1U, &scissor);
+}
+
+/*
+ * Binds the pipeline of the layers (a composition's or a blur's) with a
+ * picture to read, the uniform block at an offset, the frame's quads and the
+ * push constants (the target's size, the mode and opacity, the tint and the
+ * counts), and draws a quad.
+ */
+static void
+layer_draw(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands,
+	VkPipeline pipeline,
+	size_t picture,
+	uint32_t block,
+	size_t quad,
+	const float *push)
+{
+	const struct paint_gpu_layer *layer;
+	struct paint_gpu_layers *layers;
+	VkDescriptorSet sets[2];
+	VkBuffer buffers[1];
+	VkDeviceSize offsets[1];
+
+	/* The picture's set and the uniform block's, with the block's offset. */
+	layers = gpu->layers;
+	layer = wb_vector_at(&layers->table, picture);
+	sets[0] = layer->set;
+	sets[1] = layers->uniform_set;
+	buffers[0] = layers->vertex_buffer;
+	offsets[0] = 0U;
+	vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+	vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layers->layout, 0U, 2U, sets, 1U, &block);
+	vkCmdBindVertexBuffers(commands, 0U, 1U, buffers, offsets);
+	vkCmdPushConstants(commands, layers->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0U, LAYER_PUSH_BYTES, push);
+	vkCmdDraw(commands, 6U, 1U, (uint32_t)(quad * 6U), 0U);
+}
+
+/* Records one pass of a filter: a picture drawn from another (or two), in a pass of its own. */
+static void
+layer_record_stage(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands,
+	const struct paint_gpu_stage *stage)
+{
+	const struct paint_gpu_layer *source;
+	struct paint_gpu_layers *layers;
+	float push[LAYER_PUSH_FLOATS];
+
+	/* The target is cleared and drawn over its picture's size. */
+	layers = gpu->layers;
+	layer_begin(gpu, commands, wb_vector_at(&layers->table, stage->target), stage->width, stage->height);
+
+	/* The target's size is what the vertex shader divides by; the rest of the constants are for the fragment's. */
+	memset(push, 0, sizeof(push));
+	push[0] = (float)stage->width;
+	push[1] = (float)stage->height;
+	if (stage->kind == LAYER_STAGE_COLOR) {
+		/* The functions of the block, in order. */
+		push[2] = 1.0f;
+		push[3] = 1.0f;
+		push[8] = (float)stage->functions;
+		layer_draw(gpu, commands, layers->composite, stage->source, stage->block, stage->quad, push);
+	} else if (stage->kind == LAYER_STAGE_COPY) {
+		/* The picture as it is. */
+		push[3] = 1.0f;
+		layer_draw(gpu, commands, layers->composite, stage->source, 0U, stage->quad, push);
+	} else if (stage->kind == LAYER_STAGE_BLUR) {
+		/* The first tap, and the step along the axis in the source image's coordinates. */
+		source = wb_vector_at(&layers->table, stage->source);
+		push[8] = (float)stage->functions;
+		push[9] = stage->tap;
+		if (stage->vertical)
+			push[11] = 1.0f / (float)source->height;
+		else
+			push[10] = 1.0f / (float)source->width;
+		layer_draw(gpu, commands, layers->blur, stage->source, stage->block, stage->quad, push);
+	} else if (stage->kind == LAYER_STAGE_BOX) {
+		/* The region's size and the image's, the taps and the first one's offset, and the axis. */
+		source = wb_vector_at(&layers->table, stage->source);
+		push[4] = (float)stage->width;
+		push[5] = (float)stage->height;
+		push[6] = (float)source->width;
+		push[7] = (float)source->height;
+		push[8] = (float)stage->functions;
+		push[9] = stage->tap;
+		if (stage->vertical)
+			push[11] = 1.0f;
+		else
+			push[10] = 1.0f;
+		layer_draw(gpu, commands, layers->mirror, stage->source, 0U, stage->quad, push);
+	} else {
+		/* The shade in the shadow's color, then the picture over it. */
+		push[2] = 2.0f;
+		push[3] = 1.0f;
+		push[4] = stage->tint[0];
+		push[5] = stage->tint[1];
+		push[6] = stage->tint[2];
+		push[7] = stage->tint[3];
+		layer_draw(gpu, commands, layers->composite, stage->shade, 0U, stage->quad, push);
+		push[2] = 0.0f;
+		memset(push + 4, 0, 4U * sizeof(float));
+		layer_draw(gpu, commands, layers->composite, stage->source, 0U, stage->quad + 1U, push);
+	}
+	vkCmdEndRenderPass(commands);
+	wb_stats_add(WB_STAT_GPU_LAYER_PASSES_COUNT, 1);
 }
 
 /*
  * Records the drawing of the pictures that are drawn again, in the order of
  * the jobs (the pictures inside a picture first): each in a pass of its own,
- * cleared to transparent, over the picture's size.  A picture that is kept
- * is not drawn.  Called in the command buffer before the page's pass.
+ * cleared to transparent, over the picture's size, then the passes of its
+ * filters.  A picture that is kept is not drawn.  Called in the command buffer
+ * before the page's pass.
  */
 void
 layer_record(
@@ -1452,12 +2323,9 @@ layer_record(
 	const struct paint_gpu_job *job;
 	const struct paint_gpu_layer *layer;
 	struct paint_gpu_layers *layers;
-	VkRenderPassBeginInfo pass;
-	VkClearValue clear;
-	VkViewport viewport;
-	VkRect2D scissor;
 	VkExtent2D extent;
 	size_t index;
+	size_t pass;
 
 	/* No pool, no pictures. */
 	layers = gpu->layers;
@@ -1467,46 +2335,30 @@ layer_record(
 	/* Each picture to draw. */
 	for (index = 0; index < gpu->jobs.count; index++) {
 		job = wb_vector_at(&gpu->jobs, index);
-		if (job->cached)
+		if (job->cached || job->backdrop)
 			continue;
-		layer = wb_vector_at(&layers->table, job->layer);
-
-		/* The pass clears the whole image, so the part past the picture is transparent for the sampler's edge. */
-		memset(&clear, 0, sizeof(clear));
-		memset(&pass, 0, sizeof(pass));
-		pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-		pass.renderPass = layers->pass;
-		pass.framebuffer = layer->framebuffer;
-		pass.renderArea.extent.width = layer->width;
-		pass.renderArea.extent.height = layer->height;
-		pass.clearValueCount = 1U;
-		pass.pClearValues = &clear;
-		vkCmdBeginRenderPass(commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
-
-		/* The picture's size is the viewport: its pixels are the picture's texels. */
-		extent.width = job->width;
-		extent.height = job->height;
-		memset(&viewport, 0, sizeof(viewport));
-		viewport.width = (float)extent.width;
-		viewport.height = (float)extent.height;
-		viewport.maxDepth = 1.0f;
-		memset(&scissor, 0, sizeof(scissor));
-		scissor.extent = extent;
-		vkCmdSetViewport(commands, 0U, 1U, &viewport);
-		vkCmdSetScissor(commands, 0U, 1U, &scissor);
+		layer = wb_vector_at(&layers->table, job->source);
+		layer_begin(gpu, commands, layer, job->width, job->height);
 
 		/* The picture's own commands, the pictures inside it composed among them. */
+		extent.width = job->width;
+		extent.height = job->height;
 		paint_gpu_commands_record(gpu, commands, &job->commands, extent);
 		vkCmdEndRenderPass(commands);
 		wb_stats_add(WB_STAT_GPU_LAYER_PASSES_COUNT, 1);
+
+		/* The filters' passes carry it to the picture that is composed. */
+		for (pass = 0; pass < job->stages.count; pass++)
+			layer_record_stage(gpu, commands, wb_vector_at(&job->stages, pass));
 	}
 }
 
 /*
  * Records the composition of a job's picture over the drawing in a render pass
- * that is begun, of an extent: the picture's quad, cut by the parent's clip.
- * It leaves the pipeline, the sets, the buffer and the push constants those of
- * the composition, so the caller binds its own again.
+ * that is begun, of an extent: the picture's quad, cut by the parent's clip,
+ * with the color functions the filters end with.  It leaves the pipeline, the
+ * sets, the buffer and the push constants those of the composition, so the
+ * caller binds its own again.
  */
 void
 layer_record_composite(
@@ -1516,37 +2368,33 @@ layer_record_composite(
 	VkExtent2D extent)
 {
 	const struct paint_gpu_job *job;
-	const struct paint_gpu_layer *layer;
 	struct paint_gpu_layers *layers;
-	VkDescriptorSet sets[2];
-	VkBuffer buffers[1];
-	VkDeviceSize offsets[1];
 	VkRect2D scissor;
-	uint32_t dynamic;
-	float push[12];
+	float push[LAYER_PUSH_FLOATS];
+	int index;
 
 	/* The picture and where it goes. */
 	layers = gpu->layers;
 	job = wb_vector_at(&gpu->jobs, job_index);
-	layer = wb_vector_at(&layers->table, job->layer);
 
-	/* The picture as it is, at full opacity: the target's size, mode 0 and the opacity, an empty tint and no functions. */
+	/* The target's size, the mode (the picture as it is, or through the functions), the opacity, an empty tint and the number of functions. */
 	memset(push, 0, sizeof(push));
 	push[0] = (float)extent.width;
 	push[1] = (float)extent.height;
-	push[2] = 0.0f;
+	push[2] = job->functions > 0 ? 1.0f : 0.0f;
 	push[3] = 1.0f;
+	push[8] = (float)job->functions;
 
-	/* The picture's set and the uniform block's, with the block's first offset. */
-	sets[0] = layer->set;
-	sets[1] = layers->uniform_set;
-	dynamic = 0U;
-	buffers[0] = layers->vertex_buffer;
-	offsets[0] = 0U;
-	vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layers->composite);
-	vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layers->layout, 0U, 2U, sets, 1U, &dynamic);
-	vkCmdBindVertexBuffers(commands, 0U, 1U, buffers, offsets);
-	vkCmdPushConstants(commands, layers->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0U, sizeof(push), push);
+	/* A backdrop's pixels are opaque, covered by the item's opacity and its own shape. */
+	if (job->backdrop) {
+		push[2] = 3.0f;
+		push[3] = job->opacity;
+		for (index = 0; index < 4; index++) {
+			push[12 + index] = job->shape[index];
+			push[16 + index] = job->shape_x[index];
+			push[20 + index] = job->shape_y[index];
+		}
+	}
 
 	/* Cut by the parent's clip, in whole pixels as the CPU renderer cuts the picture of a group. */
 	scissor.offset.x = job->scissor[0];
@@ -1554,11 +2402,285 @@ layer_record_composite(
 	scissor.extent.width = (uint32_t)(job->scissor[2] - job->scissor[0]);
 	scissor.extent.height = (uint32_t)(job->scissor[3] - job->scissor[1]);
 	vkCmdSetScissor(commands, 0U, 1U, &scissor);
-	vkCmdDraw(commands, 6U, 1U, (uint32_t)(job_index * 6U), 0U);
+	layer_draw(gpu, commands, layers->composite, job->layer, job->functions > 0 ? job->block : 0U, job->quad, push);
 
 	/* The scissor is the whole drawing again for what follows. */
 	scissor.offset.x = 0;
 	scissor.offset.y = 0;
 	scissor.extent = extent;
 	vkCmdSetScissor(commands, 0U, 1U, &scissor);
+}
+
+/*
+ * Tells whether backdrop filters can be drawn on the device: the pictures can be
+ * copied into, the blur of a backdrop has its pipeline and the uniform block is
+ * mapped.
+ */
+int
+layer_backdrop_ready(
+	const struct paint_gpu *gpu)
+{
+	const struct paint_gpu_layers *layers;
+
+	layers = gpu->layers;
+	if (layers == NULL || layers->disabled || !layers->transfer)
+		return 0;
+	if (layers->mirror == VK_NULL_HANDLE || layers->uniform_map == NULL)
+		return 0;
+	return 1;
+}
+
+/*
+ * Takes the picture a pass of a backdrop's filters draws into: the one that
+ * holds what was copied or the spare, whichever the pass does not read (the
+ * spare is taken when it is first wanted).  Returns 0, or what layer_take_temp
+ * returns.
+ */
+static int
+build_other(
+	struct layer_build *build,
+	size_t grab,
+	size_t *spare,
+	int *spare_taken,
+	size_t current,
+	uint32_t width,
+	uint32_t height,
+	size_t *target)
+{
+	int error;
+
+	/* The copied picture is free again once the passes have gone on from it. */
+	if (current != grab) {
+		*target = grab;
+		return 0;
+	}
+
+	/* The spare. */
+	if (!*spare_taken) {
+		error = build_temp(build, width, height, spare);
+		if (error != 0)
+			return error;
+		*spare_taken = 1;
+	}
+	*target = *spare;
+	return 0;
+}
+
+/*
+ * Makes the passes of a backdrop's filters over the picture of width by height
+ * texels that the drawing so far is copied into, and sets the job to compose
+ * the result (job->layer): the color functions of the list in order and a blur
+ * as three boxes along each axis with the edges mirrored (the CPU renderer's
+ * way; an opacity, a drop shadow and a url do nothing to an opaque backdrop).
+ * The caller says where the pixels come from and go (grab, origin and the rest
+ * of the job).  Returns 0, or ENOTSUP, EINVAL (nothing changes the backdrop) or
+ * ENOMEM and the like when a picture, block or quad could not be had
+ * (everything this took is given back: the caller draws the backdrop another
+ * way).
+ */
+int
+layer_backdrop(
+	struct paint_gpu *gpu,
+	struct paint_gpu_job *job,
+	const struct css_filter *filters,
+	int count,
+	uint32_t width,
+	uint32_t height)
+{
+	const struct css_filter *used[CSS_FILTERS];
+	struct layer_build build;
+	struct paint_gpu_stage stage;
+	struct paint_gpu_layers *layers;
+	float *data;
+	size_t grab;
+	size_t spare;
+	size_t current;
+	size_t target;
+	uint32_t block;
+	int boxes[3][2];
+	int spare_taken;
+	int functions;
+	int next;
+	int box;
+	int axis;
+	int index;
+	int error;
+
+	/* The pictures can take a copy, and the frame has room for another picture. */
+	layers = gpu->layers;
+	if (!layer_backdrop_ready(gpu))
+		return ENOTSUP;
+	if (layers->taken >= PAINT_GPU_LAYERS_FRAME)
+		return ENOMEM;
+
+	/* The functions that change a backdrop. */
+	functions = 0;
+	for (index = 0; index < count && index < CSS_FILTERS; index++) {
+		if (filters[index].kind == CSS_FILTER_URL || filters[index].kind == CSS_FILTER_DROP_SHADOW || filters[index].kind == CSS_FILTER_OPACITY)
+			continue;
+		if (filters[index].kind == CSS_FILTER_BLUR && layer_box_blur(filters[index].amount, boxes) == 0)
+			continue;
+		used[functions++] = &filters[index];
+	}
+	if (functions == 0)
+		return EINVAL;
+
+	/* What it takes is given back if a part cannot be had. */
+	memset(&build, 0, sizeof(build));
+	build.gpu = gpu;
+	build.layers = layers;
+	build.job = job;
+	build.stages = job->stages.count;
+	build.blocks = layers->blocks;
+	build.quads = layers->quads;
+
+	/* The picture the drawing is copied into. */
+	error = build_temp(&build, width, height, &grab);
+	if (error != 0)
+		goto failed;
+	job->source = grab;
+	job->layer = grab;
+	current = grab;
+	spare = 0;
+	spare_taken = 0;
+
+	/* Each function in order: the color functions in a row in one pass, a blur in six. */
+	index = 0;
+	while (index < functions) {
+		error = build_other(&build, grab, &spare, &spare_taken, current, width, height, &target);
+		if (error != 0)
+			goto failed;
+		if (layer_filter_is_color(used[index])) {
+			next = index + 1;
+			while (next < functions && next - index < LAYER_FUNCTIONS && layer_filter_is_color(used[next]))
+				next++;
+			error = build_block(&build, &block, &data);
+			if (error != 0)
+				goto failed;
+			for (box = 0; box < next - index; box++)
+				layer_filter_function(used[index + box], data + (size_t)box * LAYER_FUNCTION_FLOATS);
+			build_pass(&stage, LAYER_STAGE_COLOR, current, target, width, height);
+			stage.block = block;
+			stage.functions = next - index;
+			error = build_stage(&build, &stage);
+			if (error != 0)
+				goto failed;
+			current = target;
+			index = next;
+			continue;
+		}
+
+		/* Three boxes along the rows, then three down the columns. */
+		(void)layer_box_blur(used[index]->amount, boxes);
+		for (axis = 0; axis < 2; axis++) {
+			for (box = 0; box < 3; box++) {
+				if (axis > 0 || box > 0) {
+					error = build_other(&build, grab, &spare, &spare_taken, current, width, height, &target);
+					if (error != 0)
+						goto failed;
+				}
+				build_pass(&stage, LAYER_STAGE_BOX, current, target, width, height);
+				stage.functions = boxes[box][0] + boxes[box][1] + 1;
+				stage.tap = (float)-boxes[box][0];
+				stage.vertical = axis;
+				error = build_stage(&build, &stage);
+				if (error != 0)
+					goto failed;
+				current = target;
+			}
+		}
+		index++;
+	}
+
+	/* The result is composed over the target. */
+	job->layer = current;
+	job->backdrop = 1;
+	layers->taken++;
+
+	/* Succeeded: the passes. */
+	return 0;
+
+failed:
+	build_undo(&build);
+	return error;
+}
+
+/* Puts an image of a picture from one layout to another between two stages, the whole of it. */
+static void
+layer_barrier(
+	VkCommandBuffer commands,
+	const struct paint_gpu_layer *layer,
+	VkImageLayout from,
+	VkImageLayout to,
+	VkPipelineStageFlags source_stage,
+	VkPipelineStageFlags target_stage,
+	VkAccessFlags source_access,
+	VkAccessFlags target_access)
+{
+	VkImageMemoryBarrier barrier;
+
+	memset(&barrier, 0, sizeof(barrier));
+	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barrier.srcAccessMask = source_access;
+	barrier.dstAccessMask = target_access;
+	barrier.oldLayout = from;
+	barrier.newLayout = to;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.image = layer->image;
+	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barrier.subresourceRange.levelCount = 1U;
+	barrier.subresourceRange.layerCount = 1U;
+	vkCmdPipelineBarrier(commands, source_stage, target_stage, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
+}
+
+/*
+ * Records a backdrop's copy and passes between two passes of the page: the part of the
+ * target the job names (it is in the transfer source layout) is copied into the job's
+ * picture, and the passes of the filters carry it to the picture that is composed.
+ */
+void
+layer_record_backdrop(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands,
+	size_t job_index)
+{
+	const struct paint_gpu_job *job;
+	const struct paint_gpu_layer *layer;
+	struct paint_gpu_layers *layers;
+	VkImageCopy copy;
+	size_t pass;
+
+	/* The picture the pixels go into. */
+	layers = gpu->layers;
+	job = wb_vector_at(&gpu->jobs, job_index);
+	layer = wb_vector_at(&layers->table, job->source);
+
+	/* The picture is the copy's destination (what it held is not wanted) once what read or drew it before is done. */
+	layer_barrier(commands, layer, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+	    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+	    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+
+	/* The pixels the filters read. */
+	memset(&copy, 0, sizeof(copy));
+	copy.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	copy.srcSubresource.layerCount = 1U;
+	copy.srcOffset.x = job->grab[0];
+	copy.srcOffset.y = job->grab[1];
+	copy.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	copy.dstSubresource.layerCount = 1U;
+	copy.extent.width = (uint32_t)job->grab[2];
+	copy.extent.height = (uint32_t)job->grab[3];
+	copy.extent.depth = 1U;
+	vkCmdCopyImage(commands, gpu->target_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layer->image,
+	    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &copy);
+
+	/* The picture is read by the passes that follow. */
+	layer_barrier(commands, layer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+	    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+	    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+
+	/* The filters' passes. */
+	for (pass = 0; pass < job->stages.count; pass++)
+		layer_record_stage(gpu, commands, wb_vector_at(&job->stages, pass));
 }

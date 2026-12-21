@@ -75,29 +75,28 @@ COMPILER_RT_SOURCES := \
 	$(LIBM_SOURCES) \
 	src/libc/float-parse.c
 
-LLVM_BUILTIN_NAMES := \
-	absvdi2.c absvsi2.c absvti2.c \
-	addvdi3.c addvsi3.c addvti3.c \
-	ashldi3.c ashlti3.c ashrdi3.c ashrti3.c \
-	bswapdi2.c bswapsi2.c clzdi2.c clzsi2.c clzti2.c \
-	cmpdi2.c cmpti2.c ctzdi2.c ctzsi2.c ctzti2.c \
-	divdi3.c divmoddi4.c divmodsi4.c divmodti4.c divsi3.c divti3.c \
-	ffsdi2.c ffssi2.c ffsti2.c int_util.c lshrdi3.c lshrti3.c \
-	moddi3.c modsi3.c modti3.c \
-	muldi3.c mulodi4.c mulosi4.c muloti4.c multi3.c \
-	mulvdi3.c mulvsi3.c mulvti3.c \
-	negdi2.c negti2.c negvdi2.c negvsi2.c negvti2.c \
-	paritydi2.c paritysi2.c parityti2.c \
-	popcountdi2.c popcountsi2.c popcountti2.c \
-	subvdi3.c subvsi3.c subvti3.c ucmpdi2.c ucmpti2.c \
-	udivdi3.c udivmoddi4.c udivmodsi4.c udivmodti4.c \
-	udivsi3.c udivti3.c umoddi3.c umodsi3.c umodti3.c \
-	floattitf.c floatuntitf.c fixtfti.c fixunstfti.c \
-	floattidf.c floattisf.c floatuntidf.c floatuntisf.c \
-	fixdfti.c fixsfti.c fixunsdfti.c fixunssfti.c \
-	clear_cache.c
+# The compiler runtime: the integer functions use no floating-point register
+# (a kernel may link them), the others carry the conversions, the complex
+# arithmetic and the powers.
+# The instruction cache function is part of the integer group: it uses no floating-point
+# register either.
+RT_INT_SOURCES := \
+	src/libc/rt/rt-helpers.c \
+	src/libc/rt/rt-int32.c \
+	src/libc/rt/rt-int64.c \
+	src/libc/rt/rt-int64-div.c \
+	src/libc/rt/rt-int128.c \
+	src/libc/rt/rt-trapv.c \
+	src/libc/rt/rt-cache-arm64.c
 
-LLVM_BUILTIN_DIR := $(REPO_ROOT)/build/llvm-source/compiler-rt/lib/builtins
+RT_FP_SOURCES := \
+	src/libc/rt/rt-conv-helpers.c \
+	src/libc/rt/rt-conv.c \
+	src/libc/rt/rt-conv-tf.c \
+	src/libc/rt/rt-complex.c \
+	src/libc/rt/rt-complex-tf.c \
+	src/libc/rt/rt-powi.c \
+	src/libc/rt/rt-powi-tf.c
 
 CRT0_SRC := src/libc/crt/crt0-aarch64.S
 CRT1_SRC := src/libc/crt/crt1-aarch64.S
@@ -208,15 +207,32 @@ $(LIBC_OUT_DIR)/libzedbsd-compiler-rt.o: $(LIBC_OUT_DIR)/libzedbsd-compiler-rt.a
 	@mkdir -p $(dir $@)
 	$(LD) -r --whole-archive $< --no-whole-archive -o $@
 
-BUILTIN_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/builtins/%.o,$(LLVM_BUILTIN_NAMES))
-$(BUILTIN_OBJS): $(LIBC_OBJ_DIR)/builtins/%.o: $(LLVM_BUILTIN_DIR)/%.c
-	@mkdir -p $(dir $@)
-	$(CC) $(ARM64_LIBC_STATIC_CFLAGS) -Wno-unused-parameter -I$(LLVM_BUILTIN_DIR) -c $< -o $@
+# The runtime objects are position-independent, so that the archive links into
+# a static program, a PIE and a shared object.
+ARM64_RT_LIBC_STATIC_CFLAGS := $(filter-out -fno-pic -fno-pie,$(ARM64_LIBC_STATIC_CFLAGS)) -fPIC -Isrc/libc/rt
+# The integer members must not use a floating-point register.
+ARM64_RT_INT_LIBC_STATIC_CFLAGS := $(ARM64_RT_LIBC_STATIC_CFLAGS) -mgeneral-regs-only
 
-$(LIBC_OUT_DIR)/libclang_rt.builtins.a: $(BUILTIN_OBJS)
+RT_INT_OBJS := $(patsubst src/libc/rt/%.c,$(LIBC_OBJ_DIR)/rt/%.o,$(RT_INT_SOURCES))
+RT_FP_OBJS := $(patsubst src/libc/rt/%.c,$(LIBC_OBJ_DIR)/rt/%.o,$(RT_FP_SOURCES))
+
+$(RT_INT_OBJS): $(LIBC_OBJ_DIR)/rt/%.o: src/libc/rt/%.c src/libc/rt/rt.h
+	@mkdir -p $(dir $@)
+	$(CC) $(ARM64_RT_INT_LIBC_STATIC_CFLAGS) -c $< -o $@
+
+$(RT_FP_OBJS): $(LIBC_OBJ_DIR)/rt/%.o: src/libc/rt/%.c src/libc/rt/rt.h
+	@mkdir -p $(dir $@)
+	$(CC) $(ARM64_RT_LIBC_STATIC_CFLAGS) -c $< -o $@
+
+$(LIBC_OUT_DIR)/libzedbsd-builtins.a: $(RT_INT_OBJS) $(RT_FP_OBJS)
 	@mkdir -p $(dir $@)
 	@rm -f $@
 	$(AR) rcsD $@ $^
+
+# The same archive under the name the compiler driver looks for.
+$(LIBC_OUT_DIR)/libclang_rt.builtins.a: $(LIBC_OUT_DIR)/libzedbsd-builtins.a
+	@mkdir -p $(dir $@)
+	cp -f $< $@
 
 #
 # CRT objects
@@ -267,6 +283,7 @@ LIBC_ALL_TARGETS := \
 	$(LIBC_OUT_DIR)/crt1.o \
 	$(LIBC_OUT_DIR)/libzedbsd-compiler-rt.a \
 	$(LIBC_OUT_DIR)/libzedbsd-compiler-rt.o \
+	$(LIBC_OUT_DIR)/libzedbsd-builtins.a \
 	$(LIBC_OUT_DIR)/libclang_rt.builtins.a
 
 .PHONY: libc-platform

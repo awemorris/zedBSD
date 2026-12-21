@@ -30,6 +30,8 @@ struct options {
 	int reverse;
 	int portable;
 	int undefined;
+	int defined;
+	int print_size;
 	int dynamic;
 	char radix;
 };
@@ -37,6 +39,7 @@ struct options {
 static struct options options = {.radix = 'x'};
 
 static void usage(void);
+static void translate_long_options(int argc, char **argv);
 static int process_file(const char *path, int multiple);
 static int display_object(const void *data, size_t size, const char *file, const char *member, int multiple);
 static void print_value(uint64_t value, unsigned bits);
@@ -56,7 +59,8 @@ main(
 
 	/* Parse each command-line option. */
 	failed = 0;
-	while ((ch = getopt(argc, argv, "ADAPglnopruvt:")) != -1) {
+	translate_long_options(argc, argv);
+	while ((ch = getopt(argc, argv, "ADAPglnopSUruvt:")) != -1) {
 		/* Dispatch the selected operation case. */
 		switch (ch) {
 		case 'A':
@@ -87,6 +91,12 @@ main(
 		case 'u':
 			options.undefined = 1;
 			break;
+		case 'U':
+			options.defined = 1;
+			break;
+		case 'S':
+			options.print_size = 1;
+			break;
 		case 't':
 			/* Handles a failed strlen operation. */
 			if (strlen(optarg) != 1 || !strchr("dox", optarg[0])) {
@@ -103,6 +113,14 @@ main(
 			/* Reports operation failure. */
 			return 2;
 		}
+	}
+
+	/* Writing only the undefined and only the defined symbols cannot both hold. */
+	if (options.undefined && options.defined) {
+		usage();
+
+		/* Reports operation failure. */
+		return 2;
 	}
 
 	/* Validates the command-line arguments. */
@@ -127,7 +145,49 @@ static void
 usage(
 	void)
 {
-	fprintf(stderr, "usage: nm [-APglnopruv] [-t d|o|x] [file ...]\n");
+	fprintf(stderr, "usage: nm [-APglnopSUuv] [-t d|o|x] [file ...]\n");
+}
+
+/*
+ * Replaces each long option with the short option of the same meaning, in
+ * place, so that getopt reads it.  The words after "--" are operands and are
+ * left as they are.
+ */
+static void
+translate_long_options(
+	int argc,
+	char **argv)
+{
+	static const struct {
+		const char *name;
+		char *short_form;
+	} table[] = {
+		{"--defined-only", "-U"},
+		{"--dynamic", "-D"},
+		{"--extern-only", "-g"},
+		{"--undefined-only", "-u"},
+		{"--print-size", "-S"}
+	};
+	size_t entry;
+	int index;
+	int different;
+
+	/* Looks at each word up to the end of the options. */
+	for (index = 1; index < argc; index++) {
+		/* The words after "--" are not options. */
+		different = strcmp(argv[index], "--");
+		if (different == 0)
+			break;
+
+		/* Replaces the word when it is a long option that is known. */
+		for (entry = 0; entry < sizeof(table) / sizeof(table[0]); entry++) {
+			different = strcmp(argv[index], table[entry].name);
+			if (different == 0) {
+				argv[index] = table[entry].short_form;
+				break;
+			}
+		}
+	}
 }
 
 /* Supports the process file operation. */
@@ -264,7 +324,8 @@ display_object(
 		/* Handles the symbol condition. */
 		if (!*symbol->name ||
 		    (options.external && symbol->binding == 0) ||
-		    (options.undefined && symbol->section != 0))
+		    (options.undefined && symbol->section != 0) ||
+		    (options.defined && symbol->section == 0))
 			continue;
 
 		/* Checks the selected options. */
@@ -286,6 +347,17 @@ display_object(
 				printf("%*s", table.bits == 64 ? 16 : 8, "");
 			else
 				print_value(symbol->value, table.bits);
+
+			/* Writes the size after the value of a defined symbol. */
+			if (options.print_size) {
+				putchar(' ');
+				if (symbol->section == 0)
+					printf("%*s", table.bits == 64 ? 16 : 8, "");
+				else
+					print_value(symbol->size, table.bits);
+			}
+
+			/* Writes the type letter and the name. */
 			printf(" %c %s\n", symbol->letter, symbol->name);
 		}
 	}

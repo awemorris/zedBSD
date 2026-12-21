@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		7
+#define BROWSER_API_VERSION		8
 
 /* A view, opaque to the program. */
 struct browser_view;
@@ -717,7 +717,10 @@ struct browser_gpu {
  * it as a color attachment, its format (8-bit UNORM; the renderer blends
  * the stored values), the layout the drawing leaves it in, and its size in
  * pixels.  The view clears the whole image first, so whatever layout it
- * was in will do.
+ * was in will do.  usage is the usage flags the image was made with: a
+ * backdrop-filter is drawn on the GPU when the image can be copied out of
+ * (VK_IMAGE_USAGE_TRANSFER_SRC_BIT), and by the CPU when it cannot.
+ * (BROWSER_API_VERSION 8: the target gained usage.)
  */
 struct browser_target {
 	VkImage image;
@@ -726,6 +729,7 @@ struct browser_target {
 	VkImageLayout new_layout;
 	uint32_t width;
 	uint32_t height;
+	VkImageUsageFlags usage;
 };
 
 /* Why a Vulkan call of the engine failed: the call (or the step) and what it returned. */
@@ -1524,6 +1528,7 @@ int browser_add_ca_file(const char *path);
  */
 #define BROWSER_SCRIPT_STRICT		0x01U
 #define BROWSER_SCRIPT_MODULE		0x02U
+#define BROWSER_SCRIPT_LAZY_ALL		0x04U
 
 /* What a script tool does with the file: runs it, or writes its syntax tree, its code or its tokens. */
 enum browser_script_tool {

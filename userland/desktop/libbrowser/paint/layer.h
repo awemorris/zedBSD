@@ -30,6 +30,7 @@
 #define KEILAND_BROWSER_PAINT_LAYER_H
 
 #include "paint/gpu.h"
+#include "paint/layer-filter.h"
 
 /*
  * The states of a picture: no Vulkan object at all (an unused place in the
@@ -58,12 +59,25 @@
  */
 #define LAYER_VERTEX_BYTES	64U
 
-/* The bytes of the uniform buffer, and of the block a shader reads from it (a blur's sixty-four vectors). */
-#define LAYER_UNIFORM_BYTES	16384U
+/*
+ * The uniform buffer holds blocks a shader reads by dynamic offset (a blur's
+ * sixty-four vectors of weights, or a composition's color functions): each
+ * block LAYER_BLOCK_BYTES apart, and the frame has room for LAYER_BLOCKS_MAX.
+ */
 #define LAYER_BLOCK_BYTES	1024U
+#define LAYER_BLOCKS_MAX	64U
+#define LAYER_UNIFORM_BYTES	(LAYER_BLOCK_BYTES * LAYER_BLOCKS_MAX)
 
-/* The most compositions (and blur passes) a frame holds: six vertices each. */
-#define LAYER_QUADS_MAX	(PAINT_GPU_LAYERS_FRAME * 4U)
+/*
+ * The most quads a frame holds, six vertices each: a composition for each
+ * picture the frame draws (at most PAINT_GPU_LAYERS_FRAME), and the quads of
+ * the passes of the filters (LAYER_STAGE_QUADS_MAX).
+ */
+#define LAYER_STAGE_QUADS_MAX	160U
+#define LAYER_QUADS_MAX		(PAINT_GPU_LAYERS_FRAME + LAYER_STAGE_QUADS_MAX)
+
+/* The most pictures a frame's filters take for their passes (between a group's own picture and its result). */
+#define LAYER_TEMPS_FRAME	128U
 
 /* The sizes of pictures are rounded up to a multiple of this many texels. */
 #define LAYER_STEP	64U
@@ -71,20 +85,66 @@
 /*
  * The kinds of command a frame's drawing is made of, in the order they are
  * drawn: a range of instances, a hole (an instance written as it is, over what
- * is under it), and the composition of a group's picture (a job).
+ * is under it), the composition of a group's picture (a job), and a backdrop
+ * filter (a job too): the drawing so far is copied out, filtered, and drawn
+ * over itself again.
  */
 #define GPU_COMMAND_RANGE	0
 #define GPU_COMMAND_HOLE	1
 #define GPU_COMMAND_LAYER	2
+#define GPU_COMMAND_BACKDROP	3
 
 /*
  * One command: a range is count instances from the instance first; a hole is
- * the one instance first; a composition is the job first.
+ * the one instance first; a composition or a backdrop is the job first.
  */
 struct paint_gpu_command {
 	int kind;
 	size_t first;
 	size_t count;
+};
+
+/*
+ * The kinds of pass the picture of a filtered group goes through before it is
+ * composed over its parent: color functions (picture to picture), the picture
+ * put as it is at a place and size of another (to reduce, enlarge or pad it),
+ * one axis of a blur, a shadow laid under the picture, and one box of the
+ * blur of a backdrop (its edges mirrored).
+ */
+#define LAYER_STAGE_COLOR	0
+#define LAYER_STAGE_COPY	1
+#define LAYER_STAGE_BLUR	2
+#define LAYER_STAGE_SHADOW	3
+#define LAYER_STAGE_BOX		4
+
+/*
+ * One pass of the filters: draws a quad over the part rect (x0, y0, x1, y1, in
+ * texels) of the picture target (a size width by height) showing the part
+ * source_rect of the picture source.  A shadow draws a second quad, the
+ * picture over it: the shade (the picture of the blurred coverage) shows its
+ * part shade_rect in the color tint (straight, red green blue alpha).  block
+ * is the offset in the uniform buffer of the color functions (functions of
+ * them) or the blur's weights (functions vectors of them), tap the offset of a
+ * blur's first tap and vertical says its axis.  A box has functions taps from
+ * the offset tap, over a region of width by height texels.  quad is the first of the
+ * stage's quads in the frame's vertices (a shadow has two).
+ */
+struct paint_gpu_stage {
+	int kind;
+	size_t source;
+	size_t shade;
+	size_t target;
+	uint32_t width;
+	uint32_t height;
+	float rect[4];
+	float source_rect[4];
+	float shade_rect[4];
+	float tint[4];
+	uint32_t block;
+	int functions;
+	float tap;
+	int vertical;
+	size_t quad;
 };
 
 /*
@@ -99,10 +159,25 @@ struct paint_gpu_command {
  * The composition is cut to the scissor (the parent's clip in whole pixels)
  * and by the rounded corners of clip (its rectangle) with its radii.  commands
  * are what draws the picture (struct paint_gpu_command), the compositions of
- * the groups inside it among them.
+ * the groups inside it among them.  A filtered group is drawn into source (its
+ * own picture, or a picture of the passes' when filters come before the last
+ * color functions), and stages are the passes (struct paint_gpu_stage) that
+ * make the picture of layer from it; functions color functions, in the
+ * uniform block at block, are applied as the picture is composed.  quad is
+ * the composition's place in the frame's quads.
+ *
+ * A backdrop filter is a job too (backdrop is set): source is the picture the
+ * drawing so far is copied into (the part of the target grab says: left, top,
+ * width and height in pixels), stages carry it to layer, and layer is composed
+ * over the target at origin_x and origin_y, width by height pixels of it (what
+ * the clip leaves of the rectangle), from part_x and part_y texels in; the
+ * pixels are opaque, covered by opacity and by the rounded corners of shape
+ * (its rectangle and its corners' radii) as well as the clip's.  Its passes
+ * are recorded where the frame is divided, not with the pictures'.
  */
 struct paint_gpu_job {
 	size_t layer;
+	size_t source;
 	int cached;
 	int origin_x;
 	int origin_y;
@@ -116,6 +191,18 @@ struct paint_gpu_job {
 	float radius_x[4];
 	float radius_y[4];
 	struct wb_vector commands;
+	struct wb_vector stages;
+	int functions;
+	uint32_t block;
+	size_t quad;
+	int backdrop;
+	int grab[4];
+	int part_x;
+	int part_y;
+	float opacity;
+	float shape[4];
+	float shape_x[4];
+	float shape_y[4];
 };
 
 /*
@@ -128,8 +215,9 @@ struct paint_gpu_job {
  * last took or composed it and stamp the time of that, microseconds.  text says
  * the picture holds glyphs, which go when the text system's faces change.
  * discard says the frame that reserved it drew it incomplete (the atlas was
- * full), so that it must not be kept as the picture of its key.  Owned by the
- * pool.
+ * full), so that it must not be kept as the picture of its key.  temp says it
+ * is a picture of a filter's pass, which no key names: a later frame draws it
+ * again whatever it holds.  Owned by the pool.
  */
 struct paint_gpu_layer {
 	uint64_t key;
@@ -149,6 +237,7 @@ struct paint_gpu_layer {
 	int state;
 	int text;
 	int discard;
+	int temp;
 };
 
 /*
@@ -157,6 +246,9 @@ struct paint_gpu_layer {
  * index, which does not change while it lives).  bytes is the memory of the
  * pictures that exist, kept under budget.  taken is how many pictures the
  * frame being staged took or found, kept under PAINT_GPU_LAYERS_FRAME.
+ * temps, blocks and quads are how many pictures, uniform blocks and quads the
+ * frame's filters have taken, kept under LAYER_TEMPS_FRAME, LAYER_BLOCKS_MAX
+ * and LAYER_STAGE_QUADS_MAX.
  * disabled is set when the objects could not be made, or a picture could not
  * be: the renderer then draws without pictures (error is the Vulkan result of
  * the one that failed).  forget_text asks the next frame to drop the pictures
@@ -167,6 +259,9 @@ struct paint_gpu_layers {
 	size_t bytes;
 	size_t budget;
 	size_t taken;
+	size_t temps;
+	size_t blocks;
+	size_t quads;
 	int disabled;
 	int forget_text;
 	int forget_all;
@@ -183,12 +278,17 @@ struct paint_gpu_layers {
 	/* A picture composed over its parent, and one axis of a blur of a picture into another. */
 	VkPipeline composite;
 	VkPipeline blur;
+	/* One box of a backdrop's blur, mirroring the pixels at the edges of the region (none when it could not be made). */
+	VkPipeline mirror;
+	/* The pictures can be copied into (a backdrop's pixels are). */
+	int transfer;
 
 	/* The uniform block the two pipelines read by dynamic offset: its buffer (host-visible, zeroed) and the set that names it. */
 	VkDescriptorSet uniform_set;
 	VkBuffer uniform_buffer;
 	VkDeviceMemory uniform_memory;
 	size_t uniform_memory_bytes;
+	float *uniform_map;
 
 	/* The frame's compositions: a quad each, six vertices of LAYER_VERTEX_BYTES, in the order of the jobs (host-visible and mapped). */
 	VkBuffer vertex_buffer;
@@ -201,6 +301,9 @@ struct paint_gpu_layers {
 VkResult layer_pool_open(struct paint_gpu *gpu, size_t budget);
 void layer_pool_close(struct paint_gpu *gpu);
 int layer_take(struct paint_gpu *gpu, uint64_t key, uint32_t width, uint32_t height, int text, size_t *index, int *cached);
+int layer_take_temp(struct paint_gpu *gpu, uint32_t width, uint32_t height, size_t *index);
+void layer_give_back(struct paint_gpu *gpu, size_t index);
+int layer_filters(struct paint_gpu *gpu, struct paint_gpu_job *job, const struct css_filter *filters, int count, int turned);
 void layer_frame_begin(struct paint_gpu *gpu);
 void layer_frame_end(struct paint_gpu *gpu);
 void layer_forget_text(struct paint_gpu *gpu);
@@ -211,6 +314,9 @@ VkResult layer_stage(struct paint_gpu *gpu);
 void layer_record(struct paint_gpu *gpu, VkCommandBuffer commands);
 void layer_record_composite(struct paint_gpu *gpu, VkCommandBuffer commands, size_t job, VkExtent2D extent);
 void layer_job_release(struct paint_gpu_job *job);
+int layer_backdrop_ready(const struct paint_gpu *gpu);
+int layer_backdrop(struct paint_gpu *gpu, struct paint_gpu_job *job, const struct css_filter *filters, int count, uint32_t width, uint32_t height);
+void layer_record_backdrop(struct paint_gpu *gpu, VkCommandBuffer commands, size_t job);
 
 /* The renderer's helpers the layers share (vulkan.c). */
 VkResult paint_gpu_memory(VkPhysicalDevice physical, VkDevice device, const VkMemoryRequirements *requirements, VkMemoryPropertyFlags wanted, VkDeviceMemory *memory, const char **operation);

@@ -2,17 +2,25 @@
 .SH NAME
 strip \- remove unnecessary information from object and executable files
 .SH SYNOPSIS
-\fBstrip\fR \fIfile\fR...
+\fBstrip\fR [\fB\-gSs\fR] [\fB\-o\fR \fIoutput\fR] \fIfile\fR...
 .SH DESCRIPTION
 Remove from each \fIfile\fR the information that is not needed to run it. A \fIfile\fR is an ELF relocatable object, executable or shared object, or an archive of such files. The file is replaced; it keeps its permissions, and a file with nothing to remove is not touched.
 .PP
-From every kind of file the debugging sections are removed, with the relocations that apply to them. From an executable or a shared object the symbol table and its strings are removed as well, so the effect is that of linking with \fBc17 \-s\fR. A relocatable object keeps its symbol table, which a later link needs.
+From every kind of file the debugging sections are removed, with the relocations that apply to them. From an executable or a shared object the symbol table and its strings are removed as well, so the effect is that of linking with \fBc17 \-s\fR, unless \fB\-g\fR is given. A relocatable object keeps its symbol table, which a later link needs. A section group that holds debugging sections only is removed with them; its signature symbol stays as a local symbol of the absolute section, so that the symbol numbers do not change.
 .PP
-In an archive the same is done to each object. A member that is not an ELF file is kept as it is. If the archive had a symbol index, a new one is written; the table of long names is dropped, because the archive writer stores long names with each member.
+In an archive the same is done to each object. A member that is not an ELF file is kept as it is. If the archive had a symbol index, a new one is written; the table of long names is written again from the names of the members.
 .PP
 The stripped file keeps the layout of everything the program loader maps, so it runs as before, but a debugger can no longer show names or lines for it.
 .SH OPTIONS
-None.
+.TP
+\fB\-s\fR, \fB\-\-strip\-all\fR, \fB\-\-strip\-unneeded\fR
+Remove the debugging sections and, from an executable or a shared object, the symbol table. This is the default.
+.TP
+\fB\-g\fR, \fB\-S\fR, \fB\-\-strip\-debug\fR
+Remove only the debugging sections (\fB.debug*\fR, \fB.zdebug*\fR, \fB.line\fR and \fB.stab*\fR) and the relocations that apply to them. The symbol table stays.
+.TP
+\fB\-o\fR \fIoutput\fR
+Write the result to \fIoutput\fR and leave the \fIfile\fR as it is. It is allowed with one \fIfile\fR only. When there is nothing to remove, \fIoutput\fR is a copy of the \fIfile\fR.
 .SH OPERANDS
 .TP
 \fIfile\fR
@@ -35,6 +43,20 @@ Strip a program after it is built:
 .EX
 cc \-g \-o prog prog.c
 strip prog
+.EE
+.RE
+.PP
+Remove only the debugging information of a program:
+.RS
+.EX
+strip \-g prog
+.EE
+.RE
+.PP
+Write a stripped copy and keep the original:
+.RS
+.EX
+strip \-o prog.stripped prog
 .EE
 .RE
 .PP

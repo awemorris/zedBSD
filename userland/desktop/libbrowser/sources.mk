@@ -56,6 +56,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/scope.c \
 	$(LIBBROWSER_DIR)/js/emit.c \
 	$(LIBBROWSER_DIR)/js/compile.c \
+	$(LIBBROWSER_DIR)/js/lazy.c \
 	$(LIBBROWSER_DIR)/js/module_graph.c \
 	$(LIBBROWSER_DIR)/js/compile_expr.c \
 	$(LIBBROWSER_DIR)/js/script.c \
@@ -311,6 +312,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/paint/gradient.c \
 	$(LIBBROWSER_DIR)/paint/software.c \
 	$(LIBBROWSER_DIR)/paint/layer-key.c \
+	$(LIBBROWSER_DIR)/paint/layer-filter.c \
 	$(LIBBROWSER_DIR)/paint/layer.c \
 	$(LIBBROWSER_DIR)/paint/vulkan.c
 

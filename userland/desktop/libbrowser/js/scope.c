@@ -33,6 +33,7 @@
  */
 
 #include "js/compile.h"
+#include "js/lazy.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -52,6 +53,11 @@ static struct js_function_info *scope_function(struct js_compiler *compiler, str
 static struct js_scope *scope_new(struct js_compiler *compiler, struct js_scope *parent, struct js_function_info *function, int kind);
 static struct js_binding *scope_find(const struct js_scope *scope, const uint16_t *name, size_t length);
 static uint32_t scope_hash(const uint16_t *name, size_t length);
+static struct js_binding *scope_restored_find(const struct js_scope *scope, const uint16_t *name, size_t length);
+static int scope_in_record(const struct js_scope *scope);
+static uint32_t scope_function_depth(const struct js_function_info *function);
+static uint32_t scope_function_flags(const struct js_function_info *function);
+static struct js_scope_record *scope_record_make(struct js_compiler *compiler, struct js_scope *scope, struct js_scope_record *parent);
 static void scope_index(struct js_compiler *compiler, struct js_scope *scope);
 static struct js_binding *scope_declare(struct js_compiler *compiler, struct js_scope *scope, const uint16_t *name, size_t length, int kind);
 struct scope_enclosing {
@@ -84,7 +90,7 @@ static void scope_visit_class(struct js_compiler *compiler, struct js_scope *sco
 static struct js_node *scope_default_constructor(struct js_compiler *compiler, struct js_node *node);
 static struct js_node *scope_new_node(struct js_compiler *compiler, int kind, const struct js_node *place);
 static const uint16_t *scope_field_key_name(struct js_compiler *compiler, struct js_node *member, uint32_t ordinal);
-static const uint16_t *scope_fields_name(struct js_compiler *compiler, size_t *length);
+static const uint16_t *scope_fields_name(struct js_compiler *compiler, const struct js_node *class_node, size_t *length);
 static void scope_check_private_pair(struct js_compiler *compiler, const struct js_node *class_node, const struct js_node *member);
 static struct js_scope *scope_lexical_block(struct js_compiler *compiler, struct js_scope *parent, struct js_node *list, int switch_cases);
 static int scope_declare_lexicals(struct js_compiler *compiler, struct js_scope *scope, struct js_node *list);
@@ -410,7 +416,7 @@ scope_function(
 	node->scope = info->scope;
 
 	/* A declaration in a block that has a scope is made when the block is entered. */
-	if (node->kind == JS_NODE_FUNCTION_DECLARATION && parent != NULL && js_scope_has_env_kind(parent)) {
+	if (node->kind == JS_NODE_FUNCTION_DECLARATION && parent != NULL && parent->restored == NULL && js_scope_has_env_kind(parent)) {
 		node->flags |= JS_FLAG_BLOCK_FUNCTION;
 		scope_block_function(compiler, parent, node);
 	}
@@ -521,6 +527,10 @@ scope_find(
 	uint32_t slot;
 	int same;
 
+	/* A scope put back around a stub's code is looked up in its record. */
+	if (scope->restored != NULL)
+		return scope_restored_find(scope, name, length);
+
 	/* A scope of many bindings probes its index from the name's hash to a free slot. */
 	if (scope->index != NULL) {
 		slot = scope_hash(name, length) & scope->index_mask;
@@ -628,6 +638,10 @@ scope_declare(
 	binding = scope_find(scope, name, length);
 	if (binding != NULL)
 		return binding;
+
+	/* The scopes around a stub's code are as the whole script's compile left them: whatever the code declares in them was declared then. */
+	if (scope->restored != NULL)
+		js_compile_fail(compiler, NULL, "internal error: a name is declared in a scope around a function compiled later");
 
 	/* A new binding at the front of the scope's list. */
 	binding = wb_arena_zalloc(compiler->arena, sizeof(*binding));
@@ -1830,7 +1844,7 @@ scope_visit_class(
 	fields_name = NULL;
 	fields_length = 0;
 	if (has_instance) {
-		fields_name = scope_fields_name(compiler, &fields_length);
+		fields_name = scope_fields_name(compiler, node, &fields_length);
 		scope_declare(compiler, inner, fields_name, fields_length, JS_BINDING_CONST);
 	}
 
@@ -2037,26 +2051,28 @@ scope_field_key_name(
 
 /*
  * Names the hidden const of a class's scope that keeps the function
- * defining its instance fields: "#fields." and the number of the class
- * among those with instance fields (the name has a "." so no identifier
- * or private name is it; a number of its own so that a class nested in
- * a computed key of this one's constructor does not hide it).
+ * defining its instance fields: "#fields." and the offset of the class in
+ * its source (the name has a "." so no identifier or private name is it;
+ * a number of its own so that a class nested in a computed key of this
+ * one's constructor does not hide it; the offset, not a count, so that a
+ * function compiled later from its own source range names the classes in
+ * it as the compile of the whole script does).
  */
 static const uint16_t *
 scope_fields_name(
 	struct js_compiler *compiler,
+	const struct js_node *class_node,
 	size_t *length)
 {
 	static const char prefix[] = "#fields.";
 	uint16_t *text;
-	char digits[16];
+	char digits[24];
 	size_t digit_count;
 	size_t prefix_count;
 	size_t index;
 
 	/* The number's digits. */
-	snprintf(digits, sizeof(digits), "%u", (unsigned)compiler->field_init_count);
-	compiler->field_init_count++;
+	snprintf(digits, sizeof(digits), "%lu", (unsigned long)class_node->offset);
 	digit_count = strlen(digits);
 	prefix_count = sizeof(prefix) - 1U;
 
@@ -2348,6 +2364,10 @@ scope_direct_eval(
 	struct js_scope *search;
 	struct js_binding *binding;
 	uint16_t flags;
+
+	/* The function and the functions around it have an eval in them (none of them is compiled later). */
+	for (function = scope->function; function != NULL; function = function->parent)
+		function->contains_eval = 1;
 
 	/* The this and the arguments the code sees. */
 	scope_arrow_this(compiler, scope);
@@ -2747,4 +2767,342 @@ scope_eval_flags(
 	if (compiler->eval_record == NULL)
 		return 0;
 	return vm_string_at(compiler->eval_record, 0);
+}
+
+/*
+ * Finds the binding a scope put back around a stub's code declares for a
+ * name, from the record it was made from.  The binding is made the first
+ * time its name is found and is the same one every time after.
+ */
+static struct js_binding *
+scope_restored_find(
+	const struct js_scope *scope,
+	const uint16_t *name,
+	size_t length)
+{
+	struct js_lazy_restored *restored;
+	const struct js_scope_record *record;
+	const struct js_record_binding *entry;
+	struct js_binding **chunk;
+	struct js_binding *binding;
+	uint32_t slot;
+	uint32_t number;
+
+	/* A record with no bindings declares nothing. */
+	restored = scope->restored;
+	record = restored->record;
+	if (record->count == 0U)
+		return NULL;
+
+	/* The index probes from the name's hash to an empty entry. */
+	slot = scope_hash(name, length) & record->mask;
+	for (number = record->index[slot]; number != 0U; number = record->index[slot]) {
+		entry = &record->bindings[number - 1U];
+		if (js_text_equal(record->names + entry->name_offset, entry->name_length, name, length)) {
+			/* The chunk of the bindings made that holds its, made the first time one of its bindings is found. */
+			if (restored->chunks == NULL) {
+				restored->chunks = wb_arena_zalloc(restored->compiler->arena, ((record->count + JS_LAZY_CHUNK - 1U) / JS_LAZY_CHUNK) * sizeof(*restored->chunks));
+				if (restored->chunks == NULL)
+					js_compile_out_of_memory(restored->compiler);
+			}
+			chunk = restored->chunks[(number - 1U) / JS_LAZY_CHUNK];
+			if (chunk == NULL) {
+				chunk = wb_arena_zalloc(restored->compiler->arena, JS_LAZY_CHUNK * sizeof(*chunk));
+				if (chunk == NULL)
+					js_compile_out_of_memory(restored->compiler);
+				restored->chunks[(number - 1U) / JS_LAZY_CHUNK] = chunk;
+			}
+
+			/* The binding made for it before. */
+			binding = chunk[(number - 1U) % JS_LAZY_CHUNK];
+			if (binding != NULL)
+				return binding;
+
+			/* The first time: a binding of a scope the code around lives in an environment of. */
+			binding = wb_arena_zalloc(restored->compiler->arena, sizeof(*binding));
+			if (binding == NULL)
+				js_compile_out_of_memory(restored->compiler);
+			binding->name = record->names + entry->name_offset;
+			binding->length = entry->name_length;
+			binding->kind = entry->kind;
+			binding->captured = 1;
+			binding->in_env = 1;
+			binding->location = entry->location;
+			chunk[(number - 1U) % JS_LAZY_CHUNK] = binding;
+			return binding;
+		}
+		slot = (slot + 1U) & record->mask;
+	}
+
+	/* The scope does not declare it. */
+	return NULL;
+}
+
+/*
+ * Tells whether a scope is one of the record of the scopes around a stub:
+ * a function's own scope and a named function expression's are (the
+ * functions' marks go with them), a block's or catch clause's only with an
+ * environment (its bindings are all in registers otherwise, and a function
+ * that used one would have captured it).
+ */
+static int
+scope_in_record(
+	const struct js_scope *scope)
+{
+	/* One put back around a stub already. */
+	if (scope->restored != NULL)
+		return 1;
+
+	/* A block or a catch clause without an environment passes none and declares none in one. */
+	if (js_scope_has_env_kind(scope))
+		return scope->has_env;
+	return 1;
+}
+
+/* Counts the functions between a function and the program. */
+static uint32_t
+scope_function_depth(
+	const struct js_function_info *function)
+{
+	uint32_t depth;
+
+	depth = 0;
+	for (function = function->parent; function != NULL; function = function->parent)
+		depth++;
+	return depth;
+}
+
+/* The flags a record keeps of a function. */
+static uint32_t
+scope_function_flags(
+	const struct js_function_info *function)
+{
+	uint32_t flags;
+
+	flags = 0;
+	if (function->has_env)
+		flags |= JS_EVAL_RECORD_HAS_ENV;
+	if (function->strict)
+		flags |= JS_EVAL_RECORD_STRICT;
+	if (function->program) {
+		flags |= JS_EVAL_RECORD_PROGRAM;
+	} else {
+		if ((function->node->flags & JS_FLAG_ARROW) != 0U)
+			flags |= JS_EVAL_RECORD_ARROW;
+		if ((function->node->flags & JS_FLAG_FIELD_INIT) != 0U)
+			flags |= JS_LAZY_RECORD_FIELD_INIT;
+		if ((function->node->flags & JS_FLAG_STATIC_INIT) != 0U)
+			flags |= JS_LAZY_RECORD_STATIC_INIT;
+	}
+	return flags;
+}
+
+/* Makes the record of one scope: its bindings that live in an environment, and the marks of its function. */
+static struct js_scope_record *
+scope_record_make(
+	struct js_compiler *compiler,
+	struct js_scope *scope,
+	struct js_scope_record *parent)
+{
+	struct js_scope_record *record;
+	const struct js_binding *binding;
+	struct js_record_binding *entry;
+	uint32_t count;
+	uint32_t names_length;
+	uint32_t offset;
+	uint32_t number;
+	uint32_t slot;
+
+	/* How many bindings the environment holds, and the length of their names. */
+	count = 0;
+	names_length = 0;
+	for (binding = scope->bindings; binding != NULL; binding = binding->next) {
+		if (!binding->in_env)
+			continue;
+		count++;
+		names_length += (uint32_t)binding->length;
+	}
+
+	/* The record, with room for them. */
+	record = js_lazy_record_new(compiler, parent, count, names_length);
+	record->depth = scope_function_depth(scope->function);
+	record->function_flags = scope_function_flags(scope->function);
+	record->kind = (uint32_t)scope->kind;
+	record->has_env = (uint32_t)scope->has_env;
+
+	/* Each of them, and its entry in the index. */
+	offset = 0;
+	number = 0;
+	for (binding = scope->bindings; binding != NULL; binding = binding->next) {
+		if (!binding->in_env)
+			continue;
+		entry = &record->bindings[number];
+		entry->name_offset = offset;
+		entry->name_length = (uint32_t)binding->length;
+		entry->location = binding->location;
+		entry->kind = (uint16_t)binding->kind;
+		if (binding->length != 0U)
+			memcpy(record->names + offset, binding->name, binding->length * sizeof(uint16_t));
+		offset += (uint32_t)binding->length;
+		slot = scope_hash(binding->name, binding->length) & record->mask;
+		while (record->index[slot] != 0U)
+			slot = (slot + 1U) & record->mask;
+		record->index[slot] = number + 1U;
+		number++;
+	}
+
+	/* Succeeded: the record. */
+	return record;
+}
+
+/*
+ * Reports the record of the scopes around a function whose own scope is
+ * given (NULL when nothing is around it): the scopes of the functions
+ * around it, out to the program's, that a record keeps.  Each scope's
+ * record is made once and shared by every stub inside it, and a scope put
+ * back around code compiled later has its own.
+ */
+struct js_scope_record *
+js_scope_record_of(
+	struct js_compiler *compiler,
+	struct js_scope *scope)
+{
+	struct js_scope *chain;
+	struct js_scope **pending;
+	struct js_scope_record *record;
+	size_t count;
+	size_t index;
+
+	/* The scopes around the function, from the first that is another function's. */
+	chain = scope->parent;
+	while (chain != NULL && chain->function == scope->function)
+		chain = chain->parent;
+
+	/* Outwards to a scope that has its record already, counting the scopes that need one. */
+	count = 0;
+	record = NULL;
+	for (; chain != NULL; chain = chain->parent) {
+		if (!scope_in_record(chain))
+			continue;
+		if (chain->restored != NULL) {
+			record = (struct js_scope_record *)chain->restored->record;
+			break;
+		}
+		if (chain->record_cache != NULL) {
+			record = chain->record_cache;
+			break;
+		}
+		count++;
+	}
+	if (count == 0U)
+		return record;
+
+	/* The scopes that need one, from the inside out, in an array. */
+	pending = wb_arena_alloc(compiler->arena, count * sizeof(*pending));
+	if (pending == NULL)
+		js_compile_out_of_memory(compiler);
+	index = 0;
+	chain = scope->parent;
+	while (chain != NULL && chain->function == scope->function)
+		chain = chain->parent;
+	for (; chain != NULL && index < count; chain = chain->parent) {
+		if (!scope_in_record(chain))
+			continue;
+		pending[index++] = chain;
+	}
+
+	/* Made from the outside in, each with the record around it. */
+	while (index > 0U) {
+		index--;
+		record = scope_record_make(compiler, pending[index], record);
+		pending[index]->record_cache = record;
+	}
+
+	/* Succeeded: the innermost's record. */
+	return record;
+}
+
+/*
+ * Puts back the scopes a record names, each as a scope of a function marked
+ * outer, as the scopes around a direct eval's call are: the innermost is
+ * the parent of the stub's function's scope.  Their bindings are looked up
+ * in the records when a name is used.
+ */
+struct js_scope *
+js_scope_restore(
+	struct js_compiler *compiler,
+	const struct js_scope_record *record)
+{
+	struct js_function_info *function;
+	struct js_function_info *previous;
+	struct js_lazy_restored *restored;
+	struct js_scope *innermost;
+	struct js_scope *last;
+	struct js_scope *scope;
+	uint32_t depth;
+
+	/* Each record out from the innermost. */
+	innermost = NULL;
+	last = NULL;
+	function = NULL;
+	previous = NULL;
+	depth = 0;
+	for (; record != NULL; record = record->parent) {
+		/* A new depth is another function. */
+		if (function == NULL || record->depth != depth) {
+			depth = record->depth;
+			function = wb_arena_zalloc(compiler->arena, sizeof(*function));
+			if (function == NULL)
+				js_compile_out_of_memory(compiler);
+			function->node = wb_arena_zalloc(compiler->arena, sizeof(*function->node));
+			if (function->node == NULL)
+				js_compile_out_of_memory(compiler);
+			function->outer = 1;
+			function->has_env = (record->function_flags & JS_EVAL_RECORD_HAS_ENV) != 0U;
+			function->strict = (record->function_flags & JS_EVAL_RECORD_STRICT) != 0U;
+			function->program = (record->function_flags & JS_EVAL_RECORD_PROGRAM) != 0U;
+			function->node->kind = function->program ? JS_NODE_PROGRAM : JS_NODE_FUNCTION;
+			if ((record->function_flags & JS_EVAL_RECORD_ARROW) != 0U)
+				function->node->flags |= JS_FLAG_ARROW;
+			if ((record->function_flags & JS_LAZY_RECORD_FIELD_INIT) != 0U)
+				function->node->flags |= JS_FLAG_FIELD_INIT;
+			if ((record->function_flags & JS_LAZY_RECORD_STATIC_INIT) != 0U)
+				function->node->flags |= JS_FLAG_STATIC_INIT;
+			if (previous != NULL)
+				previous->parent = function;
+			previous = function;
+		}
+
+		/* Its scope, which names what the record names. */
+		scope = scope_new(compiler, NULL, function, (int)record->kind);
+		scope->has_env = record->has_env != 0U;
+		if (scope->kind == JS_SCOPE_FUNCTION)
+			function->scope = scope;
+		restored = wb_arena_zalloc(compiler->arena, sizeof(*restored));
+		if (restored == NULL)
+			js_compile_out_of_memory(compiler);
+		restored->compiler = compiler;
+		restored->record = record;
+		scope->restored = restored;
+		if (last != NULL) {
+			last->parent = scope;
+		} else {
+			innermost = scope;
+		}
+		last = scope;
+	}
+
+	/* Succeeded: the innermost scope. */
+	return innermost;
+}
+
+/* Runs the scope pass over the function of a stub, inside the scopes put back around it. */
+struct js_function_info *
+js_scope_analyze_stub(
+	struct js_compiler *compiler,
+	struct js_scope *outer,
+	struct js_node *root)
+{
+	/* The function is not the program: its scope's parent is the innermost put-back scope. */
+	return scope_function(compiler, outer, root, 0);
 }

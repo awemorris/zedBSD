@@ -38,6 +38,7 @@ static int move_members(struct archive_file *archive, const char *anchor, int af
 static size_t position(const struct archive_file *archive, const char *name, int after);
 static int read_regular(const char *path, struct archive_member *member);
 static int insert(struct archive_file *archive, size_t index, struct archive_member *member);
+static void make_deterministic(struct archive_file *archive);
 
 /*
  * Runs the ar command.
@@ -57,7 +58,6 @@ main(
 	unsigned char *claimed;
 	unsigned char *taken;
 	size_t i_index_for;
-	size_t i_index_for1;
 	struct archive_file archive = {0};
 	char operation;
 	const char *position_name;
@@ -65,8 +65,10 @@ main(
 	const char *archive_path;
 	int after, before, create_silent, update, verbose;
 	int modify, failed;
+	int deterministic;
 	int index_status;
 	int argi;
+	int dashed;
 
 	operation = 0;
 	position_name = NULL;
@@ -77,7 +79,8 @@ main(
 	verbose = 0;
 	modify = 0;
 	failed = 0;
-	argi = 2;
+	deterministic = 1;
+	argi = 1;
 
 	/* Validates the command-line arguments. */
 	if (argc < 3) {
@@ -87,60 +90,79 @@ main(
 		return 2;
 	}
 
-	/* Process each element required by the operation. */
-	options = argv[1][0] == '-' ? argv[1] + 1 : argv[1];
-	for (; *options; options++) {
-		/* Dispatch the selected command-line option. */
-		switch (*options) {
-		case 'a':
-			after = 1;
+	/*
+	 * A first word without a leading dash is the key of the operation and
+	 * its modifiers.  With a dash, every word of dashed options before the
+	 * operands is read, so that "-r -c" is "-rc".
+	 */
+	dashed = argv[1][0] == '-';
+	do {
+		/* Handles the end of the options. */
+		if (dashed && !strcmp(argv[argi], "--")) {
+			argi++;
 			break;
-		case 'b':
-		case 'i':
-			before = 1;
-			break;
-		case 'c':
-			create_silent = 1;
-			break;
-		case 'u':
-			update = 1;
-			break;
-		case 'v':
-			verbose = 1;
-			break;
-		case 'V':
-			puts(ZEDBSD_OS_NAME " ar 1");
+		}
+		options = argv[argi++] + dashed;
+		for (; *options; options++) {
+			/* Dispatch the selected command-line option. */
+			switch (*options) {
+			case 'a':
+				after = 1;
+				break;
+			case 'b':
+			case 'i':
+				before = 1;
+				break;
+			case 'c':
+				create_silent = 1;
+				break;
+			case 'u':
+				update = 1;
+				break;
+			case 'D':
+				deterministic = 1;
+				break;
+			case 'U':
+				deterministic = 0;
+				break;
+			case 'v':
+				verbose = 1;
+				break;
+			case 'V':
+				puts(ZEDBSD_OS_NAME " ar 1");
 
-			/* Reports successful completion. */
-			return 0;
-		case 's':
-			/* Validates the selected operation. */
-			if (!operation)
-				operation = 's';
-			break;
-		case 'd':
-		case 'm':
-		case 'p':
-		case 'q':
-		case 'r':
-		case 't':
-		case 'x':
-			/* Validates the selected operation. */
-			if (operation && operation != 's') {
+				/* Reports successful completion. */
+				return 0;
+			case 's':
+				/* Validates the selected operation. */
+				if (!operation)
+					operation = 's';
+				break;
+			case 'd':
+			case 'm':
+			case 'p':
+			case 'q':
+			case 'r':
+			case 't':
+			case 'x':
+				/* Validates the selected operation. */
+				if (operation && operation != 's') {
+					usage();
+
+					/* Reports operation failure. */
+					return 2;
+				}
+				operation = *options;
+				break;
+			default:
 				usage();
 
 				/* Reports operation failure. */
 				return 2;
 			}
-			operation = *options;
-			break;
-		default:
-			usage();
-
-			/* Reports operation failure. */
-			return 2;
 		}
-	}
+	} while (dashed && argi < argc && argv[argi][0] == '-' &&
+		 argv[argi][1] != '\0');
 
 	/* Validates the selected operation. */
 	if (!operation ||
@@ -252,14 +274,7 @@ main(
 	 * explicit, deterministic rewrite operation.
 	 */
 
-	/* Process each remaining element. */
-	for (i_index_for1 = 0; i_index_for1 < archive.count;) {
-		/* Handles the archive condition. */
-		if (archive.members[i_index_for1].special)
-			remove_at(&archive, i_index_for1);
-		else
-			i_index_for1++;
-	}
+	archive_drop_special_members(&archive);
 
 	/* Validates the selected operation. */
 	if (operation == 'd') {
@@ -362,6 +377,10 @@ main(
 		modify = 0;
 	}
 
+	/* Writes the members without the time and the owner when asked. */
+	if (deterministic && (modify || operation == 's'))
+		make_deterministic(&archive);
+
 	/* Handles a failed archive write atomic operation. */
 	if ((modify || operation == 's') &&
 	    archive_write_atomic(archive_path, &archive)) {
@@ -374,6 +393,31 @@ main(
 	return failed;
 }
 
+/*
+ * Gives every member of the archive the time 0, the owner 0:0 and the mode
+ * 0644, so that the same members always make the same archive.
+ */
+static void
+make_deterministic(
+	struct archive_file *archive)
+{
+	struct archive_member *member;
+	size_t i_index_for;
+
+	/* Process each member. */
+	for (i_index_for = 0; i_index_for < archive->count; i_index_for++) {
+		member = &archive->members[i_index_for];
+
+		/* Leaves the special members to the writer. */
+		if (member->special)
+			continue;
+		member->mtime = 0;
+		member->uid = 0;
+		member->gid = 0;
+		member->mode = 0644;
+	}
+}
+
 /* Supports the usage operation. */
 static void
 usage(
@@ -381,7 +425,7 @@ usage(
 {
 	fprintf(
 	    stderr,
-	    "usage: ar -[abciuVv] -[dmpqrstx] [position] archive [file ...]\n");
+	    "usage: ar -[abcDiUuVv] -[dmpqrstx] [position] archive [file ...]\n");
 }
 
 /* Supports the error path operation. */

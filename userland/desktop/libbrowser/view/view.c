@@ -542,6 +542,7 @@ static const struct bind_authenticator_calls view_authenticator_calls = {
 static void view_script_time(void *context, const char *name, int known_inline, int64_t microseconds);
 static void view_storage_failed(struct browser_view *view, int error);
 static int view_gpu_ready(struct browser_view *view, const struct browser_target *target);
+static void view_gpu_target(struct browser_view *view, const struct browser_target *target);
 static void view_framebuffers_release(struct browser_view *view);
 static int view_render_gpu(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands, uint64_t *serial);
 static int view_render_cpu(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
@@ -5385,6 +5386,7 @@ browser_offscreen_target(
 	target->new_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 	target->width = offscreen->offscreen.extent.width;
 	target->height = offscreen->offscreen.extent.height;
+	target->usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 }
 
 /*
@@ -7507,8 +7509,10 @@ view_gpu_ready(
 	}
 
 	/* A renderer for this kind of target is there. */
-	if (view->gpu_open)
+	if (view->gpu_open) {
+		view_gpu_target(view, target);
 		return 0;
+	}
 
 	/* The renderer on the caller's device, its pass for the target's format and final layout. */
 	result = paint_gpu_open(
@@ -7530,7 +7534,18 @@ view_gpu_ready(
 	view->gpu_open = 1;
 	view->gpu_format = target->format;
 	view->gpu_layout = target->new_layout;
+	view_gpu_target(view, target);
 	return 0;
+}
+
+/* Tells the renderer the image it draws into now, and whether a backdrop-filter can copy the page out of it (none is known before the first frame). */
+static void
+view_gpu_target(
+	struct browser_view *view,
+	const struct browser_target *target)
+{
+	view->gpu.target_image = target->image;
+	view->gpu.target_copy = (target->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0U;
 }
 
 /* Releases the renderer and the framebuffers on the caller's device, once the device has finished with them. */

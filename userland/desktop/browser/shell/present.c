@@ -350,6 +350,11 @@ shell_present_frame(
 	target.new_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 	target.width = present->extent.width;
 	target.height = present->extent.height;
+	target.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+	if (present->copy)
+		target.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	if (present->copy_source)
+		target.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 	status = browser_view_render(view, &target, present->command, serial);
 	if (status != 0) {
 		browser_view_gpu_failure(view, &failure);
@@ -701,6 +706,13 @@ present_swapchain(
 	if ((capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0U) {
 		create.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 		present->copy = 1;
+	}
+
+	/* And out of them, for a backdrop-filter. */
+	present->copy_source = 0;
+	if ((capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0U) {
+		create.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+		present->copy_source = 1;
 	}
 	create.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	create.preTransform = capabilities.currentTransform;

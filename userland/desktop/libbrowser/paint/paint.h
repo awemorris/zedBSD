@@ -113,6 +113,8 @@ struct paint_item {
 	const struct paint_glyph *glyphs;
 	size_t glyph_count;
 	const struct img_bitmap *image;
+	/* An image that is a mask: its texels' alpha covers the item's color (their colors are unused). */
+	int tint;
 	/* A backdrop item's filter functions (the box's style, kept by the page). */
 	const struct css_filter *filters;
 	int filter_count;

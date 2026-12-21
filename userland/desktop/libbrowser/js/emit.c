@@ -585,8 +585,34 @@ js_temp(
 }
 
 /*
+ * Reports the string of the source that the compile's code units (and its
+ * stubs) share, made the first time it is asked for; NULL when the compile
+ * has no source.
+ */
+struct vm_string *
+js_emit_source(
+	struct js_compiler *compiler)
+{
+	/* Made already, or the source of the stub being compiled. */
+	if (compiler->source_string != NULL)
+		return compiler->source_string;
+
+	/* None to make one from. */
+	if (compiler->source == NULL)
+		return NULL;
+
+	/* Made once for the program. */
+	compiler->source_string = vm_string_from_units(compiler->realm->heap, compiler->source, compiler->source_length);
+	if (compiler->source_string == NULL)
+		js_compile_out_of_memory(compiler);
+	return compiler->source_string;
+}
+
+/*
  * Finishes a function's code unit: patches the jumps and handlers, makes
- * the checked code unit with its name and flags, and frees the lists.
+ * the checked code unit with its name and flags, and frees the lists.  The
+ * function of the stub being compiled is the stub's own: the unit is
+ * compiled into it.
  */
 struct vm_code *
 js_emit_finish(
@@ -607,6 +633,7 @@ js_emit_finish(
 	uint32_t bad_offset;
 	size_t index;
 	char message[160];
+	int lazy_root;
 	int error;
 
 	/* Each jump's offset, from its instruction's start to its label. */
@@ -623,10 +650,16 @@ js_emit_finish(
 		handler->handler = emit_label_offset(fc, handler->handler);
 	}
 
-	/* The name. */
-	string = vm_string_from_units(fc->compiler->realm->heap, name, name_length);
-	if (string == NULL)
-		js_compile_out_of_memory(fc->compiler);
+	/* The name (the stub being compiled keeps its own). */
+	compiler = fc->compiler;
+	lazy_root = compiler->lazy_root != NULL && fc->info->node == compiler->lazy_root_node;
+	if (lazy_root) {
+		string = compiler->lazy_root->name;
+	} else {
+		string = vm_string_from_units(compiler->realm->heap, name, name_length);
+		if (string == NULL)
+			js_compile_out_of_memory(compiler);
+	}
 
 	/* The model of the unit. */
 	memset(&model, 0, sizeof(model));
@@ -645,27 +678,26 @@ js_emit_finish(
 	model.length = fc->info->length;
 	model.name = string;
 
-	/* A function's source text, a range of the source string (made once for the program). */
+	/* A function's source text, a range of the source string (made once for the program, or the stub's own). */
 	node = fc->info->node;
-	compiler = fc->compiler;
-	if (!fc->info->program && node->end > node->offset && compiler->source != NULL && node->end <= compiler->source_length) {
-		if (compiler->source_string == NULL) {
-			compiler->source_string = vm_string_from_units(compiler->realm->heap, compiler->source, compiler->source_length);
-			if (compiler->source_string == NULL)
-				js_compile_out_of_memory(compiler);
-		}
-		model.source = compiler->source_string;
+	if (!fc->info->program && node->end > node->offset && (compiler->source != NULL || compiler->source_string != NULL) && node->end <= compiler->source_length) {
+		model.source = js_emit_source(compiler);
 		model.source_start = node->offset;
 		model.source_end = node->end;
 	}
 
-	/* The checked unit (a unit that fails the check is the compiler's fault). */
-	error = vm_code_create(fc->compiler->realm->heap, &model, &code, &bad_offset);
+	/* The stub being compiled takes the unit: all or nothing (a unit that fails the check is the compiler's fault). */
+	if (lazy_root) {
+		code = compiler->lazy_root;
+		error = vm_code_fill(compiler->realm->heap, code, &model, &bad_offset);
+	} else {
+		error = vm_code_create(compiler->realm->heap, &model, &code, &bad_offset);
+	}
 	if (error == ENOMEM)
-		js_compile_out_of_memory(fc->compiler);
+		js_compile_out_of_memory(compiler);
 	if (error != 0) {
 		snprintf(message, sizeof(message), "internal error: the compiler wrote code that does not pass the check (word %u)", bad_offset);
-		js_compile_fail(fc->compiler, fc->info->node, message);
+		js_compile_fail(compiler, fc->info->node, message);
 	}
 
 	/* The lists are no longer needed. */
