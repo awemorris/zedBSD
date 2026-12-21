@@ -138,7 +138,7 @@ vm_shape_root(
 
 	/* The heap keeps it (and through it every shape) as a root. */
 	heap->root_shape = root;
-	error = vm_heap_add_root(heap, (struct vm_cell **)&heap->root_shape);
+	error = vm_heap_add_root_fast(heap, (struct vm_cell **)&heap->root_shape);
 	if (error != 0) {
 		heap->root_shape = NULL;
 		return NULL;

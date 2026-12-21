@@ -111,7 +111,7 @@ vm_function_create_native(
 	/* The acquisition count owns only slots successfully inserted into the heap registry. */
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			goto cleanup;
 
@@ -183,7 +183,7 @@ cleanup:
 	/* Releases only registrations acquired by this invocation on every outcome. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* Failed construction publishes no partially initialized result. */
@@ -228,7 +228,7 @@ vm_function_create(
 	/* Only completed registry insertions belong to the factory's cleanup path. */
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			goto cleanup;
 
@@ -312,7 +312,7 @@ cleanup:
 	/* No input or partially initialized function remains pinned after return. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* Failed construction publishes no partially initialized result. */
@@ -355,7 +355,7 @@ vm_closure_create(
 	/* Only completed environment/output registrations belong to cleanup. */
 	registered = 0;
 	for (index = 0; index < 2U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			goto cleanup;
 
@@ -405,7 +405,7 @@ cleanup:
 	/* Removes only this factory's successful root registrations. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* Failed construction publishes no partially initialized result. */
@@ -450,7 +450,7 @@ vm_env_create(
 		root = &parent->cell;
 
 	/* Acquire parent ownership before requesting the complete child allocation. */
-	error = vm_heap_add_root(heap, &root);
+	error = vm_heap_add_root_fast(heap, &root);
 	if (error != 0)
 		return NULL;
 
@@ -458,12 +458,12 @@ vm_env_create(
 	size = sizeof(*env) + slot_count * sizeof(vm_value);
 	env = vm_heap_alloc(heap, &vm_env_type, size);
 	if (env == NULL) {
-		vm_heap_remove_root(heap, &root);
+		vm_heap_remove_root_fast(heap, &root);
 		return NULL;
 	}
 
 	/* The checked child can retain its parent without any intervening allocation. */
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 
 	/* Publishes the parent and slot count without a further allocation. */
 	env->parent = parent;
@@ -502,11 +502,11 @@ vm_import_binding_create(
 	if (env == NULL || slot >= env->count)
 		return NULL;
 	root = &env->cell;
-	status = vm_heap_add_root(heap, &root);
+	status = vm_heap_add_root_fast(heap, &root);
 	if (status != 0)
 		return NULL;
 	binding = vm_heap_alloc(heap, &vm_import_binding_type, sizeof(*binding));
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 	if (binding == NULL)
 		return NULL;
 	binding->env = env;
@@ -1005,7 +1005,7 @@ vm_script_source_create(
 		roots[1] = &base->cell;
 	registered = 0;
 	for (index = 0; index < 2U; index++) {
-		if (vm_heap_add_root(heap, &roots[index]) != 0)
+		if (vm_heap_add_root_fast(heap, &roots[index]) != 0)
 			break;
 		registered++;
 	}
@@ -1014,7 +1014,7 @@ vm_script_source_create(
 		source = vm_heap_alloc(heap, &vm_script_source_type, sizeof(*source));
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 	if (source == NULL)
 		return NULL;
@@ -1112,7 +1112,7 @@ function_retain(
 
 	/* Registration uses ordinary C allocation, so no VM participant can collect during acquisition. */
 	for (index = 0; index < total; index++) {
-		status = vm_heap_add_root(roots->heap, &roots->cells[index]);
+		status = vm_heap_add_root_fast(roots->heap, &roots->cells[index]);
 		if (status != 0) {
 			function_release(roots);
 			return status;
@@ -1134,7 +1134,7 @@ function_release(
 	/* Remove registry pointers before releasing the C storage that contains them. */
 	while (roots->registered != 0) {
 		roots->registered--;
-		vm_heap_remove_root(roots->heap, &roots->cells[roots->registered]);
+		vm_heap_remove_root_fast(roots->heap, &roots->cells[roots->registered]);
 	}
 
 	/* Root storage is no longer referenced by the collector registry. */
@@ -1196,7 +1196,7 @@ function_proxy_invoke(
 	roots.handler = VM_VALUE_UNDEFINED;
 	roots.method = VM_VALUE_UNDEFINED;
 	roots.list = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, function_proxy_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, function_proxy_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -1288,7 +1288,7 @@ function_proxy_invoke(
 
 	/* Retire snapshots only after target or trap execution and all refusal reporting have finished. */
 cleanup:
-	vm_heap_remove_tracer(realm->heap, function_proxy_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, function_proxy_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -1590,7 +1590,7 @@ function_add_prototype(
 	/* The closure factory owns its function while this helper protects the unpublished prototype. */
 	heap = realm->heap;
 	root = NULL;
-	error = vm_heap_add_root(heap, &root);
+	error = vm_heap_add_root_fast(heap, &root);
 	if (error != 0)
 		return error;
 
@@ -1629,7 +1629,7 @@ function_add_prototype(
 
 cleanup:
 	/* Releases the temporary prototype root on both failure and successful publication. */
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 	if (error != 0)
 		return error;
 
@@ -1657,7 +1657,7 @@ function_add_generator_prototype(
 	/* The closure factory owns its function while this helper protects the unpublished prototype. */
 	heap = realm->heap;
 	root = NULL;
-	error = vm_heap_add_root(heap, &root);
+	error = vm_heap_add_root_fast(heap, &root);
 	if (error != 0)
 		return error;
 
@@ -1690,7 +1690,7 @@ function_add_generator_prototype(
 
 cleanup:
 	/* Releases the temporary prototype root on both failure and successful publication. */
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 	if (error != 0)
 		return error;
 

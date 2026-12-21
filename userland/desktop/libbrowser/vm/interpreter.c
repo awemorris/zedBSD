@@ -501,7 +501,7 @@ vm_stack_capture(
 	if (name_key == VM_VALUE_EMPTY)
 		return ENOMEM;
 	key_root = vm_value_as_cell(name_key);
-	status = vm_heap_add_root(realm->heap, &key_root);
+	status = vm_heap_add_root_fast(realm->heap, &key_root);
 	if (status != 0)
 		return status;
 
@@ -512,14 +512,14 @@ vm_stack_capture(
 	/* The cell for them. */
 	made = vm_heap_alloc(realm->heap, &vm_stack_trace_type, sizeof(*made) + (size_t)count * sizeof(made->frames[0]));
 	if (made == NULL) {
-		vm_heap_remove_root(realm->heap, &key_root);
+		vm_heap_remove_root_fast(realm->heap, &key_root);
 		return ENOMEM;
 	}
 
 	/* The second walk fills it, in the same order (it allocates nothing, and writes no more than the cell has room for). */
 	made->count = count;
 	interpreter_walk(realm, name_key, skip, count, made, &count);
-	vm_heap_remove_root(realm->heap, &key_root);
+	vm_heap_remove_root_fast(realm->heap, &key_root);
 
 	/* Succeeded: the trace. */
 	*trace = made;
@@ -702,7 +702,7 @@ interpreter_arguments(
 	roots[2] = NULL;
 	registered = 0;
 	while (registered < 3U) {
-		error = vm_heap_add_root(realm->heap, &roots[registered]);
+		error = vm_heap_add_root_fast(realm->heap, &roots[registered]);
 		if (error != 0)
 			goto cleanup;
 		registered++;
@@ -785,7 +785,7 @@ cleanup:
 	/* The frame takes ownership of a successfully built arguments object. */
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Reports any failed allocation or property definition. */
@@ -2706,7 +2706,7 @@ interpreter_super_construct_array(
 	registered = 0;
 	status = 0;
 	for (index = 0; index < count; index++) {
-		status = vm_heap_add_root(run->realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(run->realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -2729,7 +2729,7 @@ cleanup:
 	/* Stops retaining copied cells after the super call returns. */
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(run->realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(run->realm->heap, &roots[registered]);
 	}
 
 	/* Native storage is no longer needed after the protected call. */
@@ -2762,7 +2762,7 @@ interpreter_args_rest(
 	if (status != 0)
 		return status;
 	iterator_root = vm_value_as_cell(iterator);
-	status = vm_heap_add_root(realm->heap, &iterator_root);
+	status = vm_heap_add_root_fast(realm->heap, &iterator_root);
 	if (status != 0)
 		return status;
 	for (index = 0; index < first; index++) {
@@ -2776,7 +2776,7 @@ interpreter_args_rest(
 
 cleanup:
 	/* The iterator is no longer needed after exhaustion or failure. */
-	vm_heap_remove_root(realm->heap, &iterator_root);
+	vm_heap_remove_root_fast(realm->heap, &iterator_root);
 	if (status != 0)
 		return status;
 
