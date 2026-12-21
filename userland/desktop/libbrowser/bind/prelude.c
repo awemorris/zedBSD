@@ -2902,7 +2902,8 @@ prelude_header_forbidden(
 /*
  * Writes the Referer a script's request to target goes out with (strict-origin-when-cross-origin): the document's URL
  * without its fragment and credentials for the same origin, its origin for another, nothing from https to http, from
- * a document that is not a web one, or from an opaque origin.
+ * a document that is not a web one, or from an opaque origin.  An about:srcdoc document's requests go with the URL of
+ * the document its frame is in (not its base URL).
  */
 static int
 prelude_referer(
@@ -2910,13 +2911,27 @@ prelude_referer(
 	const struct net_url *target,
 	struct wb_buffer *out)
 {
+	struct bind_window *current;
 	struct net_url source;
 	struct wb_buffer text;
 	int error;
 
 	wb_buffer_init(&text);
 	memset(&source, 0, sizeof(source));
-	error = bind_document_url(window->document, 1, &text);
+
+	/* The document's own URL, that of the document an about:srcdoc one's frame is in, walked up. */
+	current = window;
+	for (;;) {
+		wb_buffer_clear(&text);
+		error = bind_document_url(current->document, 0, &text);
+		if (error != 0 || !current->owned || current->frame == NULL || strncmp(wb_buffer_string(&text), "about:srcdoc", 12U) != 0)
+			break;
+		current = current->frame->node.document->view;
+		if (current == NULL || current->detached || current->opaque) {
+			wb_buffer_clear(&text);
+			break;
+		}
+	}
 	if (error == 0 && text.length != 0 && net_url_parse(wb_buffer_string(&text), text.length, NULL, &source) == 0 &&
 	    net_http_is_web(source.scheme)) {
 		source.username[0] = '\0';
