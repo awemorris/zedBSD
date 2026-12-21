@@ -12,6 +12,7 @@
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
  *   browser --run [--width=N] [--height=N] [--screen=WxH] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
+ *   browser --dump=tokens [--module] FILE.js
  *   browser --js [--strict] FILE.js
  *   browser --dump=code [--strict] FILE.js
  *   browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] FILE
@@ -116,6 +117,7 @@ enum main_mode {
 	MAIN_MODE_DUMP_AST,
 	MAIN_MODE_RUN_JS,
 	MAIN_MODE_DUMP_CODE,
+	MAIN_MODE_DUMP_TOKENS,
 	MAIN_MODE_RENDER,
 	MAIN_MODE_RENDER_GPU,
 	MAIN_MODE_RUN_PAGE
@@ -195,6 +197,7 @@ static const struct main_dump_name main_dumps[] = {
 	{ "paint", MAIN_MODE_DUMP_PAINT },
 	{ "ast", MAIN_MODE_DUMP_AST },
 	{ "code", MAIN_MODE_DUMP_CODE },
+	{ "tokens", MAIN_MODE_DUMP_TOKENS },
 	{ NULL, MAIN_MODE_WINDOW }
 };
 
@@ -277,6 +280,9 @@ browser_main(
 		return status;
 	case MAIN_MODE_DUMP_CODE:
 		status = browser_script_tool(BROWSER_SCRIPT_DUMP_CODE, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
+		return status;
+	case MAIN_MODE_DUMP_TOKENS:
+		status = browser_script_tool(BROWSER_SCRIPT_DUMP_TOKENS, options.shell.start, options.parse, PORTABLE_FRAME_ADDRESS());
 		return status;
 	case MAIN_MODE_RUN_PAGE:
 		status = main_run_page(&options);
@@ -1539,6 +1545,7 @@ main_usage(
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
 		"       browser --dump=ast [--module] [--strict] FILE.js\n"
+		"       browser --dump=tokens [--module] FILE.js\n"
 		"       browser --js [--strict] FILE.js\n"
 		"       browser --dump=code [--strict] FILE.js\n"
 		"       browser --version | --help\n"

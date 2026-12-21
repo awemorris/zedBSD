@@ -8,11 +8,16 @@
 /*
  * The syntax tree as text, for the tests and for debugging
  * (`browser --dump=ast FILE.js`): one node a line, indented by
- * its depth, with its kind, operator, flags, text or number.
+ * its depth, with its kind, operator, flags, text or number.  The
+ * lexer's tokens as text (`browser --dump=tokens FILE.js`): one token a
+ * line with every field, to check that a change of the lexer reads the
+ * same tokens.
  */
 
 #include "js/internal.h"
 
+#include <errno.h>
+#include <setjmp.h>
 #include <string.h>
 
 /* The deepest node written (the parser caps nesting at a smaller depth anyway). */
@@ -222,4 +227,190 @@ dump_text(
 
 	/* Succeeded: the text is written. */
 	return 0;
+}
+
+/* The size of the stack of the open template substitutions the token dump follows. */
+#define DUMP_TEMPLATES_MAX	64U
+
+static int dump_token(const struct js_token *token, struct wb_buffer *out);
+static int dump_units(const char *label, const uint16_t *text, size_t length, struct wb_buffer *out);
+static int dump_regexp_allowed(const struct js_token *token, int started);
+
+/*
+ * Reads a source into tokens and writes each as a line with every field of
+ * the token (where it starts and ends, its line and column, its flags, its
+ * word, its text and raw units in hexadecimal, its number).  Where a / may
+ * start a regular expression is guessed from the token before; the guess
+ * matters only in that it is the same for every run.  A syntax error ends
+ * the list after the tokens before it.
+ *
+ * Returns 0, EINVAL with *error describing the syntax error, or ENOMEM.
+ */
+int
+js_dump_tokens(
+	const uint16_t *source,
+	size_t length,
+	unsigned how,
+	struct wb_buffer *out,
+	struct js_syntax_error *error)
+{
+	struct wb_arena arena;
+	struct js_parser *parser;
+	struct js_token *token;
+	unsigned depth[DUMP_TEMPLATES_MAX];
+	unsigned open;
+	int started;
+	int status;
+	int allowed;
+	int jumped;
+
+	/* The parser the lexer reports its errors to, in an arena. */
+	memset(error, 0, sizeof(*error));
+	wb_arena_init(&arena, 64U * 1024U);
+	parser = wb_arena_zalloc(&arena, sizeof(*parser));
+	if (parser == NULL) {
+		wb_arena_release(&arena);
+		return ENOMEM;
+	}
+	parser->arena = &arena;
+	parser->error = error;
+	if ((how & JS_PARSE_MODULE) != 0U)
+		parser->module = 1;
+	js_lexer_init(&parser->lexer, parser, source, length, parser->module);
+
+	/* A syntax error comes back here. */
+	jumped = setjmp(parser->failure);
+	if (jumped) {
+		js_lexer_release(&parser->lexer);
+		wb_arena_release(&arena);
+		return EINVAL;
+	}
+
+	/* Each token to the end. */
+	token = &parser->lexer.token;
+	started = 0;
+	open = 0;
+	status = 0;
+	for (;;) {
+		/* The next token. */
+		allowed = dump_regexp_allowed(token, started);
+		js_lexer_next(&parser->lexer, allowed);
+		started = 1;
+		status = dump_token(token, out);
+		if (status != 0 || token->kind == JS_TOKEN_END)
+			break;
+
+		/* A template part with a substitution to come opens one; its } is read as the next part. */
+		if (token->kind == JS_TOKEN_TEMPLATE && !token->template_tail && open < DUMP_TEMPLATES_MAX)
+			depth[open++] = 0;
+		if (token->kind == JS_TOKEN_PUNCTUATOR && token->punctuator == JS_P_LBRACE && open > 0)
+			depth[open - 1U]++;
+		if (token->kind == JS_TOKEN_PUNCTUATOR && token->punctuator == JS_P_RBRACE && open > 0) {
+			if (depth[open - 1U] > 0) {
+				depth[open - 1U]--;
+			} else {
+				js_lexer_template_continue(&parser->lexer);
+				status = dump_token(token, out);
+				if (status != 0)
+					break;
+				if (token->template_tail)
+					open--;
+			}
+		}
+	}
+
+	/* The lexer and the arena are no longer needed. */
+	js_lexer_release(&parser->lexer);
+	wb_arena_release(&arena);
+	return status;
+}
+
+/* Guesses whether a / after a token starts a regular expression. */
+static int
+dump_regexp_allowed(
+	const struct js_token *token,
+	int started)
+{
+	/* The start of the source. */
+	if (!started)
+		return 1;
+
+	/* After a value, a / divides; after an operator, it starts an expression. */
+	if (token->kind == JS_TOKEN_PUNCTUATOR) {
+		if (token->punctuator == JS_P_RPAREN || token->punctuator == JS_P_RBRACKET || token->punctuator == JS_P_RBRACE)
+			return 0;
+		if (token->punctuator == JS_P_INCREMENT || token->punctuator == JS_P_DECREMENT)
+			return 0;
+		return 1;
+	}
+
+	/* The words that are followed by an expression. */
+	if (token->kind == JS_TOKEN_IDENTIFIER) {
+		switch (token->keyword) {
+		case JS_W_RETURN:
+		case JS_W_TYPEOF:
+		case JS_W_INSTANCEOF:
+		case JS_W_IN:
+		case JS_W_OF:
+		case JS_W_NEW:
+		case JS_W_DELETE:
+		case JS_W_VOID:
+		case JS_W_THROW:
+		case JS_W_CASE:
+		case JS_W_DO:
+		case JS_W_ELSE:
+		case JS_W_YIELD:
+		case JS_W_AWAIT:
+			return 1;
+		default:
+			return 0;
+		}
+	}
+
+	/* A literal is a value. */
+	return 0;
+}
+
+/* Writes a token's fields as one line. */
+static int
+dump_token(
+	const struct js_token *token,
+	struct wb_buffer *out)
+{
+	int error;
+
+	/* The numbers. */
+	error = wb_buffer_printf(out, "kind=%d punct=%d word=%d kw=%d start=%u end=%u line=%u col=%u nl=%d esc=%d oct=%d tail=%d inv=%d num=%.17g",
+		token->kind, token->punctuator, token->word, token->keyword, (unsigned)token->start, (unsigned)token->end,
+		(unsigned)token->line, (unsigned)token->column, token->newline_before, token->escaped, token->legacy_octal,
+		token->template_tail, token->invalid_cooked, token->number);
+
+	/* The texts. */
+	if (error == 0)
+		error = dump_units(" text", token->text, token->text_length, out);
+	if (error == 0)
+		error = dump_units(" raw", token->raw, token->raw_length, out);
+	if (error == 0)
+		error = wb_buffer_append_string(out, "\n");
+	return error;
+}
+
+/* Writes a text's units in hexadecimal (and nothing but the length for no text). */
+static int
+dump_units(
+	const char *label,
+	const uint16_t *text,
+	size_t length,
+	struct wb_buffer *out)
+{
+	size_t index;
+	int error;
+
+	/* The label and the length, then each unit. */
+	error = wb_buffer_printf(out, "%s=%zu:", label, length);
+	if (text == NULL && error == 0)
+		error = wb_buffer_append_string(out, "-");
+	for (index = 0; error == 0 && text != NULL && index < length; index++)
+		error = wb_buffer_printf(out, "%04x", (unsigned)text[index]);
+	return error;
 }
