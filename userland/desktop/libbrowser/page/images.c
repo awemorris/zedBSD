@@ -1116,8 +1116,10 @@ page_hit_svg(
 	css = NULL;
 	for (index = 0; page != NULL && index < page->images.count; index++) {
 		image = *(struct page_image **)wb_vector_at(&page->images, index);
-		if (&image->bitmap == box->image && image->inline_svg)
+		if (&image->bitmap == box->image && image->inline_svg) {
 			css = image->svg_css;
+			break;
+		}
 	}
 	images_svg_paint(tree->text, css, box->style, &paint);
 	hit = page_svg_hit(element, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), picture_x, picture_y);
@@ -1129,10 +1131,10 @@ page_hit_svg(
 /*
  * Finds the bitmap of an inline <svg> element, drawing it the first time (the
  * table keeps it under the element's address and the paint its style gives
- * it, and for HTML inside a <foreignObject> the style the page gives that, so
- * a change of color or of that style is drawn again as another entry; a
- * change of the svg's markup is drawn again into the same entry, whose bitmap
- * the layout points at).  NULL for one that could not be drawn.
+ * it, so a change of color or of the paint is drawn again as another entry; a
+ * change of the svg's markup, or of the style the page gives the elements
+ * inside it (and the HTML inside a <foreignObject>), is drawn again into the
+ * same entry, whose bitmap the layout points at).  NULL for one that could not be drawn.
  */
 static const struct img_bitmap *
 images_svg(

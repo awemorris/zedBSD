@@ -249,6 +249,8 @@ struct css_engine {
 	struct dom_node *sheet_scope;
 	int scope_any;
 	int shadow_scopes;
+	/* The top of the copy being styled (css_engine_compute_copy): the selectors see no parent and no sibling of it (NULL: none). */
+	const struct dom_element *copy_root;
 	const struct dom_element *scope_bypass;
 	/* The shadow tree the declaration being applied came from (NULL: the document's). */
 	const struct dom_node *apply_tree;
@@ -1481,6 +1483,39 @@ css_engine_compute(
 
 	/* Succeeded: the style is computed. */
 	return 0;
+}
+
+/*
+ * Computes the style of an element shown in a copy of the subtree under root,
+ * as css_engine_compute does but matched as if root had no parent and no
+ * siblings, from the parent's style given: the style is neither taken from
+ * nor kept in the engine's table, and no one is told of it.
+ */
+int
+css_engine_compute_copy(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct dom_element *root,
+	const struct css_style *parent,
+	struct css_style *style)
+{
+	const struct dom_element *saved;
+	size_t container_uses;
+	int container_missed;
+	int error;
+
+	/* The cascade and the paint color, with what they record of the element put back. */
+	saved = engine->copy_root;
+	container_uses = engine->container_uses.count;
+	container_missed = engine->container_missed;
+	engine->copy_root = root;
+	error = cascade_compute(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
+	if (error == 0)
+		error = cascade_paint_color(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
+	engine->copy_root = saved;
+	engine->container_uses.count = container_uses;
+	engine->container_missed = container_missed;
+	return error;
 }
 
 /* Tells whether two styles are the same in everything but the custom properties (the field is the last one, and is told apart by its offset). */
@@ -5032,12 +5067,12 @@ cascade_selector_matches(
 		/* Otherwise no descendant relation holds. */
 		return 0;
 	case CSS_COMBINATOR_NEXT:
-		other = cascade_previous_element(element);
+		other = element != engine->copy_root ? cascade_previous_element(element) : NULL;
 		if (other == NULL || other == anchor)
 			return 0;
 		return cascade_selector_matches(engine, other, selector, index - 1U, anchor);
 	case CSS_COMBINATOR_SUBSEQUENT:
-		for (other = cascade_previous_element(element); other != NULL && other != anchor; other = cascade_previous_element(other)) {
+		for (other = element != engine->copy_root ? cascade_previous_element(element) : NULL; other != NULL && other != anchor; other = cascade_previous_element(other)) {
 			matches = cascade_selector_matches(engine, other, selector, index - 1U, anchor);
 			if (matches)
 				return 1;
@@ -5370,11 +5405,15 @@ cascade_pseudo_class(
 	case CSS_PSEUDO_HOST_CONTEXT:
 		return cascade_host_matches(engine, element, simple);
 	case CSS_PSEUDO_FIRST_CHILD:
+		if (element == engine->copy_root)
+			return 1;
 		return cascade_previous_element(element) == NULL && element->node.parent != NULL && element->node.parent->type != DOM_DOCUMENT;
 	case CSS_PSEUDO_LAST_CHILD:
+		if (element == engine->copy_root)
+			return 1;
 		return cascade_next_element(element) == NULL && element->node.parent != NULL && element->node.parent->type != DOM_DOCUMENT;
 	case CSS_PSEUDO_ONLY_CHILD:
-		return cascade_previous_element(element) == NULL && cascade_next_element(element) == NULL;
+		return element == engine->copy_root || (cascade_previous_element(element) == NULL && cascade_next_element(element) == NULL);
 	case CSS_PSEUDO_LANG:
 		/* The nearest declared language controls both this element and its descendants. */
 		matches = cascade_language(element, simple->value);
@@ -5680,9 +5719,9 @@ cascade_nth(
 	if (of_selector && !cascade_any_matches(engine, element, simple))
 		return 0;
 
-	/* The places before and after the element (1 for the first). */
+	/* The places before and after the element (1 for the first); the top of a copy stands alone. */
 	place = 1;
-	for (node = element->node.previous; node != NULL; node = node->previous) {
+	for (node = element != engine->copy_root ? element->node.previous : NULL; node != NULL; node = node->previous) {
 		if (node->type != DOM_ELEMENT)
 			continue;
 		other = (struct dom_element *)node;
@@ -5694,7 +5733,7 @@ cascade_nth(
 
 	/* The places after it, counted the same way. */
 	after = 1;
-	for (node = element->node.next; node != NULL; node = node->next) {
+	for (node = element != engine->copy_root ? element->node.next : NULL; node != NULL; node = node->next) {
 		if (node->type != DOM_ELEMENT)
 			continue;
 		other = (struct dom_element *)node;
@@ -6539,7 +6578,7 @@ cascade_selector_parent(
 	struct dom_node *parent;
 
 	parent = element->node.parent;
-	if (parent == NULL)
+	if (parent == NULL || element == engine->copy_root)
 		return NULL;
 	if (parent->type == DOM_ELEMENT)
 		return (struct dom_element *)parent;
