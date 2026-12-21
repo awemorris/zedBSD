@@ -473,8 +473,8 @@ struct dom_element {
 	 * What the frame's document being left hands to the next one: the tape (an array of plain items) of the session
 	 * history it writes, and its origin, serialized; NULL for none.  Only the frame's own documents reach them.
 	 */
-	struct vm_cell *frame_handover;
-	struct vm_string *frame_handover_origin;
+	void *frame_session;
+	void (*frame_session_free)(void *session);
 	/* The Navigation listeners a frame's initial about:blank document kept for the document that replaces it, and its origin. */
 	struct vm_cell *frame_listeners;
 	struct vm_string *frame_listeners_origin;
