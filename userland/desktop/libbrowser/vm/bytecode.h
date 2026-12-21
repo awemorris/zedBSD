@@ -350,6 +350,15 @@ struct vm_code {
 #define VM_CODE_LAZY		0x400U
 
 /*
+ * A stub whose compile failed for what the source says (not for want of
+ * memory): the stub keeps the message as a second constant (a string), and
+ * a later call throws the same kind of error at once without parsing again.
+ * VM_CODE_LAZY_SYNTAX says the kind is a SyntaxError, else an Error.
+ */
+#define VM_CODE_LAZY_FAILED	0x800U
+#define VM_CODE_LAZY_SYNTAX	0x1000U
+
+/*
  * An environment: the variables of one function (or script) that the
  * functions made inside it can see, since those outlive the frame.
  *
