@@ -432,6 +432,8 @@ struct page {
 	struct wb_buffer cookie_site;
 	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry). */
 	struct wb_vector frame_cache;
+	/* Non-zero while an entry of frame_cache is held on a stack (page_frames_prune lets none go). */
+	unsigned frame_cache_busy;
 	/*
 	 * The iframe elements of the page's own document and how deep each is (struct frame_element), found by walking it when
 	 * its generation was frame_elements_generation: kept for as long as the document's generation stays, so that asking
