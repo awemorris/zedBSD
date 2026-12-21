@@ -1858,6 +1858,7 @@ script_request_sync(
 	send.body = request->body;
 	send.body_length = request->body_length;
 	send.credentials = access.credentials;
+	page_cookie_send(page, access.origin[0] != '\0' ? access.origin : NULL, &send);
 	net_response_init(&response);
 	error = page_send_response_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT_API, &send, &response);
 	wb_buffer_release(&lines);
@@ -1950,6 +1951,7 @@ script_request(
 			send.body = request->body;
 			send.body_length = request->body_length;
 			send.credentials = access.credentials;
+			page_cookie_send(page, access.origin[0] != '\0' ? access.origin : NULL, &send);
 
 			/* A request that needs a preflight keeps what it sends, and its OPTIONS goes first. */
 			arrived = script_fetch_arrived;
@@ -2021,6 +2023,7 @@ script_request(
 		send.body = request->body;
 		send.body_length = request->body_length;
 		send.credentials = access.credentials;
+		page_cookie_send(page, access.origin[0] != '\0' ? access.origin : NULL, &send);
 		net_response_init(&response);
 		error = script_preflight_now(page, request, &access, wb_buffer_string(&location));
 		if (error == 0)
@@ -2185,6 +2188,7 @@ script_preflight_arrived(
 		send.body = entry->has_body ? (entry->body != NULL ? entry->body : (const unsigned char *)"") : NULL;
 		send.body_length = entry->body_length;
 		send.credentials = entry->access.credentials;
+		page_cookie_send(entry->page, entry->access.origin[0] != '\0' ? entry->access.origin : NULL, &send);
 		error = net_loader_client_send(page_client(entry->page), entry->location, NET_FETCH_SCRIPT_API, &send, script_fetch_arrived, entry,
 		    &entry->request);
 		if (error == 0)
@@ -4093,7 +4097,7 @@ script_cookie_get(
 		return 0;
 
 	/* The jar's pairs for the URL. */
-	error = net_cookie_string(page_cookies(context), &url, out);
+	error = net_cookie_string(page_cookies(context), &url, page_cookie_context(context, &url), out);
 	net_url_release(&url);
 	if (error != 0)
 		return error;
@@ -4122,7 +4126,7 @@ script_cookie_set(
 		return 0;
 
 	/* The jar keeps it, unless it would touch an HttpOnly cookie. */
-	error = net_cookie_store_script(page_cookies(context), &url, text, length);
+	error = net_cookie_store_script(page_cookies(context), &url, page_cookie_context(context, &url), text, length);
 	net_url_release(&url);
 	if (error != 0)
 		return error;

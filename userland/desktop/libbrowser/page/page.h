@@ -405,6 +405,8 @@ struct page {
 	struct wb_buffer embedder_urls;
 	/* The origins of the documents of another agent that embed this page's document, nearest first, each ended by LF (empty for a top-level page). */
 	struct wb_buffer embedder_origins;
+	/* The site for cookies page_cookie_send last gave (a copy of the top-level origin, or "null"). */
+	struct wb_buffer cookie_site;
 	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry). */
 	struct wb_vector frame_cache;
 	/*
@@ -789,7 +791,11 @@ size_t page_net_pending(const struct net_loader *loader);
 void page_net_wait(struct net_loader *loader, int timeout);
 void page_net_process(struct net_loader *loader);
 int page_net_is_remote(const char *location);
-int page_net_fetch(struct net_loader *loader, const char *location, int kind, const char *referrer, int policy, page_request_done done, void *context, struct net_request **request);
+int page_net_fetch(struct net_loader *loader, const char *location, int kind, const char *referrer, int policy, const struct net_send *cookies, page_request_done done, void *context, struct net_request **request);
+void page_cookie_send(struct page *page, const char *initiator, struct net_send *send);
+const char *page_cookie_initiator(struct page *page);
+const char *page_cookie_site_of(struct wb_buffer *out, const char *own, const char *lines, size_t length);
+int page_cookie_context(struct page *page, const struct net_url *url);
 int page_referrer_send(struct page *page, struct bind_window *window, struct wb_buffer *text, struct net_send *send);
 int page_set_referrer(struct page *page, const char *referrer, int policy, const char *url);
 int page_referrer_text(struct page *page, struct wb_buffer *text);
