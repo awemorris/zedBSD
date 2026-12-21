@@ -3972,8 +3972,9 @@ page_frames_generation_count(
 /*
  * Finds the node under a point of the page (document coordinates in pixels), going into the documents of the iframes
  * it is in: the node (text too), how far the point's document is from the page's top left (a frame's content box)
- * and the layout the node is in (the page's, or its frame's).  NULL when the page has no box there.  With image_maps
- * a point on an img with an image map is the area of the map it is in, as an event's target is.
+ * and the layout the node is in (the page's, or its frame's).  NULL when the page has no box there; in an iframe where
+ * its document has none, that document's root element.  With image_maps a point on an img with an image map is the
+ * area of the map it is in, as an event's target is.
  */
 static struct dom_node *
 frame_hit_node(
@@ -3986,13 +3987,17 @@ frame_hit_node(
 	int image_maps)
 {
 	const struct layout_tree *tree;
+	const struct layout_tree *frame_tree;
 	const struct layout_box *box;
 	const struct dom_element *element;
 	struct frame_cache_entry *entry;
+	struct dom_document *shown;
 	struct dom_node *node;
 	struct dom_node *inner;
 	layout_unit px;
 	layout_unit py;
+	layout_unit frame_x;
+	layout_unit frame_y;
 	layout_unit left;
 	layout_unit top;
 	layout_unit origin_x;
@@ -4022,16 +4027,30 @@ frame_hit_node(
 			break;
 
 		/* The point in the frame's own document: from its content box. */
-		px -= origin_x;
-		py -= origin_y;
-		if (px < 0 || py < 0 || px >= box->width || py >= box->height)
+		frame_x = px - origin_x;
+		frame_y = py - origin_y;
+		if (frame_x < 0 || frame_y < 0 || frame_x >= box->width || frame_y >= box->height)
 			break;
-		tree = entry->frame->tree;
-		px += tree->scroll_x;
-		py += tree->scroll_y;
-		inner = layout_hit_node(tree, px, py);
+		frame_tree = entry->frame->tree;
+		frame_x += frame_tree->scroll_x;
+		frame_y += frame_tree->scroll_y;
+		inner = layout_hit_node(frame_tree, frame_x, frame_y);
+
+		/* Where the frame's document has no box, its root element, as for the page's own (page_input_element_at). */
+		if (inner == NULL) {
+			shown = page_frame_document(page, element);
+			for (inner = shown != NULL ? shown->node.first_child : NULL; inner != NULL; inner = inner->next) {
+				if (inner->type == DOM_ELEMENT)
+					break;
+			}
+		}
+
+		/* A document without one: the iframe, in the layout it is in. */
 		if (inner == NULL)
 			break;
+		tree = frame_tree;
+		px = frame_x;
+		py = frame_y;
 		left += origin_x - tree->scroll_x;
 		top += origin_y - tree->scroll_y;
 		node = inner;
