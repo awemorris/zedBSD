@@ -663,6 +663,52 @@ test_asm_roundtrip_riscv64(void)
 	zc_buf_free(&first);
 }
 
+/*
+ * Checks that the asm of arm64 reads, verifies and prints as itself: the
+ * letter w, the letter r with a clobber of a register of AAPCS64.
+ */
+static void
+test_asm_roundtrip_arm64(void)
+{
+	static const char text[] =
+		"func $f global (i64 v1) -> void {\n"
+		"  slot s0 size 8 align 8 taken\n"
+		"  slot s1 size 8 align 8 taken\n"
+		"b0:\n"
+		"  v2 = slotaddr s0\n"
+		"  v3 = slotaddr s1\n"
+		"  asm \"mrs %0, cntvct_el0\" (out r.i64 [v2]) !volatile\n"
+		"  asm \"fmov %d0, %1\" (out w.f64 [v3], in r.i64 v1) clobber(\"x0\", \"v31\") !volatile\n"
+		"  ret\n"
+		"}\n";
+	struct zc_buf first;
+	struct zc_buf second;
+	int status;
+
+	/* The text reads and verifies, and prints as itself. */
+	status = read_and_print(&zc_target_arm64, text, sizeof(text) - 1, &first);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	CHECK_U64(first.length, sizeof(text) - 1);
+	if (first.length == sizeof(text) - 1)
+		CHECK_MEM(first.data, text, first.length);
+
+	/* The printed text reads and prints as itself. */
+	status = read_and_print(&zc_target_arm64, (const char *)first.data, first.length, &second);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(second.length, first.length);
+		if (second.length == first.length)
+			CHECK_MEM(second.data, first.data, first.length);
+
+		zc_buf_free(&second);
+	}
+
+	zc_buf_free(&first);
+}
+
 /* Checks parse errors. */
 static void
 test_parse_errors(void)
@@ -1587,6 +1633,7 @@ main(void)
 	test_frontend_roundtrip();
 	test_asm_roundtrip();
 	test_asm_roundtrip_riscv64();
+	test_asm_roundtrip_arm64();
 	test_parse_errors();
 	test_pointer_roundtrip();
 	test_frame_roundtrip();

@@ -185,6 +185,7 @@ static void expect_errors_on(const char *target, const char *source, const char 
 static void expect_ir_on(const char *target, const char *source, const char *const *needles);
 static void expect_clobbers_on(const char *target, const char *source, const char *const *names, unsigned count);
 static void expect_riscv64_error(const char *body, const char *text);
+static void expect_arm64_error(const char *body, const char *text);
 static void expect_ok(const char *body);
 static void expect_translated(const char *source);
 static const struct ir_func *find_function(const struct ir_module *module, const char *name);
@@ -200,6 +201,7 @@ static void test_cross_cutting_errors(void);
 static void test_translation_cpuid(void);
 static void test_translation_forms(void);
 static void test_riscv64_asm(void);
+static void test_arm64_asm(void);
 
 /*
  * Opens source under a target and standard: 0, or -1.
@@ -362,6 +364,22 @@ expect_riscv64_error(
 
 	build_body(&source, DECLARATIONS, body);
 	expect_errors_on("riscv64", (const char *)source.data, text);
+	zc_buf_free(&source);
+}
+
+/*
+ * Checks that a statement is a mistake on arm64 with a part of the
+ * diagnostic.
+ */
+static void
+expect_arm64_error(
+	const char *body,
+	const char *text)
+{
+	struct zc_buf source;
+
+	build_body(&source, DECLARATIONS, body);
+	expect_errors_on("arm64", (const char *)source.data, text);
 	zc_buf_free(&source);
 }
 
@@ -742,7 +760,7 @@ test_cross_cutting_errors(void)
 	int status;
 
 	/* Another target has no asm statements yet. */
-	status = open_source(&unit, "arm64", "void f(void)\n{ __asm__(\"nop\"); }\n", FE_STD_C89, 0);
+	status = open_source(&unit, "i386", "void f(void)\n{ __asm__(\"nop\"); }\n", FE_STD_C89, 0);
 	if (status == 0) {
 		status = fe_test_compile(&unit);
 		CHECK_I64(status, -1);
@@ -1092,6 +1110,149 @@ test_riscv64_asm(void)
 }
 
 /*
+ * The asm statements of arm64: the letters r, w, m, i, n and the digits, the
+ * names of AAPCS64 in a clobber, the registers the compiler keeps, and the
+ * letters and modifiers of the other targets that this one does not have.
+ */
+static void
+test_arm64_asm(void)
+{
+	static const char *const mrs_needles[] = {
+		"asm \"mrs %0, cntvct_el0\" (out r.i64 [v", "]) !volatile", NULL
+	};
+	static const char *const float_needles[] = {
+		"asm \"fadd %d0, %d1, %d2\" (out w.f64 [v", "in w.f64 v", "in w.f64 v", NULL
+	};
+	static const char *const mixed_needles[] = {
+		"out r.i32 [v", "in 0.i32 v", "in i.i32 40", "in m.void [v", NULL
+	};
+	static const char *const constant_needles[] = {
+		"asm \"mov %0, %c1\" (out r.i32 [v", "in i.i32 5", NULL
+	};
+	static const char *const names[] = { "x10", "v10", "x30", "v8", "x16" };
+	static const char *const stack[] = { "sp", "wsp", "x29", "w29", "fp" };
+	static const char *const reserved[] = { "x18", "w18", "xzr", "wzr" };
+	static const char *const unknown_names[] = { "rax", "t0", "f10", "x31", "v32" };
+	static const char *const unknown_letters[] = { "=f", "=x", "=a", "=I", "=Q" };
+	static const char *const unknown_inputs[] = { "f", "x", "a", "I", "Q", "K" };
+	struct fe_test_unit unit;
+	const struct ir_func *func;
+	const struct ir_inst *inst;
+	const struct ir_block *block;
+	uint32_t position;
+	struct zc_buf body;
+	unsigned index;
+	int status;
+
+	/* mrs: one register output. */
+	expect_ir_on("arm64", "void f(void)\n{ unsigned long t; __asm__ volatile(\"mrs %0, cntvct_el0\" : \"=r\"(t)); }\n", mrs_needles);
+
+	/* A floating register: three w operands of a double. */
+	expect_ir_on("arm64", "void f(void)\n{ double d, a, b; __asm__(\"fadd %d0, %d1, %d2\" : \"=w\"(d) : \"w\"(a), \"w\"(b)); }\n", float_needles);
+
+	/* A match, an immediate and a memory input. */
+	expect_ir_on("arm64", "void f(int *p)\n{ int x, y; __asm__(\"add %w0, %w1, #%2\" : \"=r\"(x) : \"0\"(y), \"i\"(40), \"m\"(*p)); }\n", mixed_needles);
+
+	/* The names of AAPCS64 come out as x and v names. */
+	expect_clobbers_on("arm64", "void f(void)\n{ __asm__(\"nop\" : : : \"w10\", \"d10\", \"lr\", \"q8\", \"x16\", \"cc\", \"memory\"); }\n", names, 5);
+
+	/* The memory clobber is a flag of the statement, and cc is dropped. */
+	status = open_source(&unit, "arm64", "void f(void)\n{ __asm__(\"nop\" : : : \"w10\", \"d10\", \"lr\", \"q8\", \"x16\", \"cc\", \"memory\"); }\n", FE_STD_C89, 0);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, 0);
+		func = find_function(&unit.module, "f");
+		inst = NULL;
+		if (func != NULL)
+			inst = find_asm(func, 0, &block, &position);
+
+		CHECK(inst != NULL);
+		if (inst != NULL)
+			CHECK((inst->inline_asm->flags & IR_ASM_MEMORY) != 0);
+
+		fe_test_close(&unit);
+	}
+
+	/* The registers the compiler keeps and the frame cannot be clobbered. */
+	for (index = 0; index < sizeof(stack) / sizeof(stack[0]); index++) {
+		zc_buf_init(&body);
+		zc_buf_puts(&body, "__asm__(\"x\" : : : \"");
+		zc_buf_puts(&body, stack[index]);
+		zc_buf_puts(&body, "\");");
+		zc_buf_putc(&body, 0);
+		expect_arm64_error((const char *)body.data, "is the stack pointer or the frame pointer");
+		zc_buf_free(&body);
+	}
+
+	for (index = 0; index < sizeof(reserved) / sizeof(reserved[0]); index++) {
+		zc_buf_init(&body);
+		zc_buf_puts(&body, "__asm__(\"x\" : : : \"");
+		zc_buf_puts(&body, reserved[index]);
+		zc_buf_puts(&body, "\");");
+		zc_buf_putc(&body, 0);
+		expect_arm64_error((const char *)body.data, "is a register the compiler reserves");
+		zc_buf_free(&body);
+	}
+
+	/* The registers of the other targets are no registers here. */
+	for (index = 0; index < sizeof(unknown_names) / sizeof(unknown_names[0]); index++) {
+		zc_buf_init(&body);
+		zc_buf_puts(&body, "__asm__(\"x\" : : : \"");
+		zc_buf_puts(&body, unknown_names[index]);
+		zc_buf_puts(&body, "\");");
+		zc_buf_putc(&body, 0);
+		expect_arm64_error((const char *)body.data, "unknown asm clobber");
+		zc_buf_free(&body);
+	}
+
+	/* The letters of the other targets and the letters this tree does not take. */
+	for (index = 0; index < sizeof(unknown_letters) / sizeof(unknown_letters[0]); index++) {
+		zc_buf_init(&body);
+		zc_buf_puts(&body, "__asm__(\"x\" : \"");
+		zc_buf_puts(&body, unknown_letters[index]);
+		zc_buf_puts(&body, "\"(a));");
+		zc_buf_putc(&body, 0);
+		expect_arm64_error((const char *)body.data, "unsupported asm constraint");
+		zc_buf_free(&body);
+	}
+
+	for (index = 0; index < sizeof(unknown_inputs) / sizeof(unknown_inputs[0]); index++) {
+		zc_buf_init(&body);
+		zc_buf_puts(&body, "__asm__(\"x\" : : \"");
+		zc_buf_puts(&body, unknown_inputs[index]);
+		zc_buf_puts(&body, "\"(a));");
+		zc_buf_putc(&body, 0);
+		expect_arm64_error((const char *)body.data, "unsupported asm constraint");
+		zc_buf_free(&body);
+	}
+
+	/* A modifier that is not in the table. */
+	expect_arm64_error("__asm__(\"%k0\" : \"=r\"(a));", "unsupported asm operand modifier");
+	expect_arm64_error("__asm__(\"%z0\" : \"=r\"(a));", "unsupported asm operand modifier");
+
+	/* The modifiers of a general register do not fit a floating one, and the other way round. */
+	expect_arm64_error("__asm__(\"%w0\" : \"=w\"(z));", "the asm operand modifier 'w' does not fit operand 0");
+	expect_arm64_error("__asm__(\"%x0\" : \"=w\"(z));", "the asm operand modifier 'x' does not fit operand 0");
+	expect_arm64_error("__asm__(\"%s0\" : \"=r\"(a));", "the asm operand modifier 's' does not fit operand 0");
+	expect_arm64_error("__asm__(\"%q0\" : \"=r\"(a));", "the asm operand modifier 'q' does not fit operand 0");
+	expect_arm64_error("__asm__(\"%b0\" : \"=r\"(a));", "the asm operand modifier 'b' does not fit operand 0");
+	expect_arm64_error("__asm__(\"%h0\" : \"=r\"(a));", "the asm operand modifier 'h' does not fit operand 0");
+	expect_arm64_error("__asm__(\"%d0\" : \"=r\"(a));", "the asm operand modifier 'd' does not fit operand 0");
+
+	/* The modifier c fits an immediate and not a register. */
+	expect_ir_on("arm64", "void f(void)\n{ unsigned a; __asm__(\"mov %0, %c1\" : \"=r\"(a) : \"i\"(5)); }\n", constant_needles);
+	expect_arm64_error("__asm__(\"mov %0, %c1\" : \"=r\"(a) : \"r\"(b));", "the asm operand modifier 'c' does not fit operand 1");
+
+	/* A floating output holds a floating type and a register output an integer. */
+	expect_arm64_error("__asm__(\"x\" : \"=w\"(a));", "the type of asm operand 0 does not fit its constraint");
+	expect_arm64_error("__asm__(\"x\" : \"=r\"(z));", "the type of asm operand 0 does not fit its constraint");
+
+	/* A long double fits no register letter. */
+	expect_arm64_error("long double ld; __asm__(\"x\" : \"=w\"(ld));", "the type of asm operand 0 does not fit its constraint");
+	expect_arm64_error("long double ld; __asm__(\"x\" : : \"w\"(ld));", "the type of asm operand 0 does not fit its constraint");
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1109,6 +1270,7 @@ main(void)
 	test_translation_cpuid();
 	test_translation_forms();
 	test_riscv64_asm();
+	test_arm64_asm();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_asm_stmt");

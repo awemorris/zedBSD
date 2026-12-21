@@ -210,8 +210,9 @@ struct ir_asm_operand {
  * (one of the modifiers of the target's table) and a decimal operand number
  * name an operand.  operands holds the outputs first (output_count of
  * them), then the inputs.  clobbers are the canonical register names of the
- * target's table ("rax" to "r15", "xmm0" to "xmm15" on x86_64).  Everything
- * lives in the module arena.
+ * target's table ("rax" to "r15", "xmm0" to "xmm15" on x86_64; "x0" to "x30",
+ * "v0" to "v31" on arm64).
+ * Everything lives in the module arena.
  */
 struct ir_asm {
 	const char *text;
@@ -228,7 +229,7 @@ struct ir_asm {
  * target's table, m, i, n and the digits.  The text form of the IR reads
  * these; which of them a target allows is the table's (ir_asm_target).
  */
-#define IR_ASM_LETTERS		"rabcdSDxfmin0123456789"
+#define IR_ASM_LETTERS		"rabcdSDxfwmin0123456789"
 
 /*
  * Whether the asm may clobber a register.
