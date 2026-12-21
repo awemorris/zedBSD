@@ -1403,55 +1403,61 @@
       var i = url.indexOf('#'), hash = i < 0 ? '' : url.slice(i), base = i < 0 ? url : url.slice(0, i);
       return base.replace(/\?.*$/, '') + '?' + query + hash;
     }
-    // The entries of a form submitted with a submitter as a FormData (null without FormData); undefined when the form's entry list is
-    // being built already, which ends the submission.  A submitter the form does not own is left out.
+    // The built-ins and the DOM members a submission reads, taken before any script of the page runs (a page may replace the globals
+    // and the members of the prototypes; a form is submitted as its own state says all the same).
+    var SUBMIT_UNCURRY = Function.prototype.bind.bind(Function.prototype.call);
+    var SUBMIT_GET_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.getAttribute), SUBMIT_HAS_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.hasAttribute);
+    var SUBMIT_IS_CONNECTED = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get);
+    var SUBMIT_LOWER = SUBMIT_UNCURRY(String.prototype.toLowerCase), SUBMIT_STRING = String;
+    var SUBMIT_SET_TIMEOUT = g.setTimeout;
+    var shared = native.shared;
+    // The entries of a form submitted with a submitter (an array of [name, string or File]); null when the form's entry list is
+    // being built already, which ends the submission.
     function formEntries(form, submitter) {
-      if (typeof g.FormData !== 'function') return null;
-      try { return new g.FormData(form, submitter && submitter.form === form ? submitter : null); } catch (e) { if (e instanceof DOMException && e.name === 'InvalidStateError') return undefined; throw e; }
+      return shared.entryList(form, submitter, native.formCharset(form));
+    }
+    // The entries as the query of a GET.
+    function entriesQuery(form, list) {
+      var pairs = [], i, e;
+      for (i = 0; i < list.length; i++) { e = list[i]; pairs[i] = [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; }
+      return native.formQuery(form, pairs);
     }
     function submitForm(form, submitter, user) {
       function attr(name, own) {
-        return submitter && submitter.hasAttribute(name) ? submitter.getAttribute(name) : form.getAttribute(own);
+        return submitter && SUBMIT_HAS_ATTRIBUTE(submitter, name) ? SUBMIT_GET_ATTRIBUTE(submitter, name) : SUBMIT_GET_ATTRIBUTE(form, own);
       }
-      var action = attr('formaction', 'action'), method = String(attr('formmethod', 'method') || 'get').toLowerCase();
-      var target = native.elementTarget(form, submitter), u, data, query, source, handling;
-      if (!form.isConnected || method === 'dialog') return;
+      var action, method, target, u, data, list, source, handling;
+      if (native.entryListBusy(form)) return;
+      action = attr('formaction', 'action');
+      method = SUBMIT_LOWER(SUBMIT_STRING(attr('formmethod', 'method') || 'get'));
+      target = native.elementTarget(form, submitter);
+      if (!SUBMIT_IS_CONNECTED(form) || method === 'dialog') return;
       u = resolveURL(action === null || action === '' ? docURL() : action);
       if (u === null) return;
       if (native.sandboxFlags() & SANDBOX_FORMS) {
         console.error("Blocked form submission to '" + u + "' because the form's frame is sandboxed and the 'allow-forms' permission is not set.");
         return;
       }
+      list = formEntries(form, submitter);
+      if (list === null) return;
+      data = null;
+      if (method === 'post') data = shared.formData(list);
+      // A javascript: action runs as it is: the entries are not a query on a script.
+      else if (!/^javascript:/i.test(u)) u = withQuery(u, entriesQuery(form, list));
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
         // Another window's navigation: a GET goes there with the entries as the query.
-        data = formEntries(form, submitter);
-        if (data === undefined) return;
-        if (method !== 'post') {
-          query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
-          // A javascript: action runs as it is: the entries are not a query on a script.
-          if (!/^javascript:/i.test(u)) u = withQuery(u, query);
-          data = null;
-        }
-        setTimeout(function () { navigateTarget(target, u, submitter || form, data, user === true); }, 0);
+        SUBMIT_SET_TIMEOUT(function () { navigateTarget(target, u, submitter || form, data, user === true); }, 0);
         return;
       }
-      data = formEntries(form, submitter);
-      if (data === undefined) return;
       source = submitter || form;
       handling = native.loadEnded() ? 'auto' : 'replace';
-      if (method !== 'post') {
-        query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
-        if (!/^javascript:/i.test(u)) u = withQuery(u, query);
-        data = null;
-      }
-      setTimeout(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data }); }, 0);
+      SUBMIT_SET_TIMEOUT(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data }); }, 0);
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
     native.setFormSubmitter(function (form, submitter, user) { submitForm(form, submitter, user); });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
       def(g.HTMLFormElement.prototype, 'submit', function submit() { submitForm(this, null); });
       def(g.HTMLFormElement.prototype, 'requestSubmit', function requestSubmit(submitter) {
-        var event;
         if (submitter !== undefined && submitter !== null) {
           if (!/^(submit|image)$/.test(submitter.type) || !/^(button|input)$/.test(submitter.localName))
             throw new TypeError("Failed to execute 'requestSubmit' on 'HTMLFormElement': The specified element is not a submit button.");
@@ -1460,8 +1466,7 @@
         } else {
           submitter = null;
         }
-        event = new (SAFE_SUBMIT_EVENT || SAFE_EVENT)('submit', { bubbles: true, cancelable: true, submitter: submitter });
-        if (fire(this, event, 'submit')) submitForm(this, submitter);
+        native.requestSubmit(this, submitter);
       });
     }
 

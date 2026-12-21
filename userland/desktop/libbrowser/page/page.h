@@ -717,7 +717,6 @@ int page_paint_focus(struct page *page);
 int page_is_editing(struct page *page);
 int page_edit_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_activate_control(struct page *page, struct dom_element *element, int implicit, struct wb_buffer *href, int *found, int *handled);
-int page_submit_form(struct page *page, struct dom_element *form, struct dom_element *submitter, struct wb_buffer *href, int *found);
 int page_place_caret(struct page *page, int x, int y);
 int page_caret_to_end(struct page *page);
 int page_paint_caret(struct page *page);
