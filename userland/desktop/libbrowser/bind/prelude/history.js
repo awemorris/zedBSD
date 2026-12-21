@@ -1254,9 +1254,10 @@
       });
     });
   })();
-  // CSS transition events (transitionrun, transitionstart, transitionend, transitioncancel): the page tells, after each layout, the properties of the
-  // elements that have a transition (a duration and a delay that make a time) with a key of each one's value; a key that differs from the one the
-  // last layout gave (of an element and a property it already gave) starts a transition (no value is moved between: the events are the transition).
+  // CSS transition events (transitionrun, transitionstart, transitionend, transitioncancel): after each layout the page compares, natively, the value of
+  // each property of the elements that have a transition with the one the layout before gave; only a property that changed calls this (op 1), and a layout
+  // ends with a call (op 2) only while transitions run, to drop the ones whose property the layout no longer gives (no value is moved between: the events
+  // are the transition).  The built-ins are the ones taken before any script of the page ran.
   if (!g.TransitionEvent) {
     class TransitionEvent extends Event {
       constructor(type, init) {
@@ -1274,53 +1275,62 @@
     def(g, 'TransitionEvent', TransitionEvent);
   }
   (function () {
-    var tracked = new Map(), pass = 0;
+    var SAFE_TRANSITION_EVENT = g.TransitionEvent, SET_TIMEOUT = setTimeout, CLEAR_TIMEOUT = clearTimeout;
+    var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);
+    var MAP_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
+    // The transitions that run: the element, to the properties (by number) of it, to the state of the transition.
+    var running = new SAFE_MAP(), runningCount = 0;
     function fire(element, type, property, seconds) {
-      element.dispatchEvent(new g.TransitionEvent(type, { bubbles: true, propertyName: property, elapsedTime: seconds }));
+      element.dispatchEvent(new SAFE_TRANSITION_EVENT(type, { bubbles: true, propertyName: property, elapsedTime: seconds }));
     }
-    // Stops a transition's timers; one that was running is cancelled.
-    function stop(element, property, state) {
+    function setLive() { native.setTransitionLive(runningCount > 0); }
+    // Takes a transition out of the ones that run.
+    function remove(element, number) {
+      var properties = MAP_GET(running, element);
+      if (!properties) return;
+      MAP_DELETE(properties, number);
+      runningCount--;
+      if (MAP_SIZE(properties) === 0) MAP_DELETE(running, element);
+      if (runningCount === 0) setLive();
+    }
+    // Stops a transition that runs: its timers go, and it is cancelled.
+    function stop(element, number, state) {
       var i;
-      for (i = 0; i < state.timers.length; i++) clearTimeout(state.timers[i]);
+      for (i = 0; i < state.timers.length; i++) CLEAR_TIMEOUT(state.timers[i]);
       state.timers = [];
-      if (state.live) {
-        state.live = false;
-        setTimeout(function () { fire(element, 'transitioncancel', property, 0); }, 0);
-      }
+      remove(element, number);
+      SET_TIMEOUT(function () { fire(element, 'transitioncancel', state.name, 0); }, 0);
     }
-    function begin(element, property, state, delay, duration) {
-      state.live = true;
-      state.timers.push(setTimeout(function () { fire(element, 'transitionrun', property, 0); }, 0));
-      state.timers.push(setTimeout(function () { fire(element, 'transitionstart', property, 0); }, Math.max(delay, 0)));
-      state.timers.push(setTimeout(function () {
-        state.live = false;
-        fire(element, 'transitionend', property, duration / 1000);
-      }, Math.max(delay + duration, 0)));
+    function begin(element, name, number, delay, duration) {
+      var properties = MAP_GET(running, element), state = { name: name, timers: [] };
+      if (!properties) { properties = new SAFE_MAP(); MAP_SET(running, element, properties); }
+      MAP_SET(properties, number, state);
+      runningCount++;
+      if (runningCount === 1) setLive();
+      state.timers[0] = SET_TIMEOUT(function () { fire(element, 'transitionrun', name, 0); }, 0);
+      state.timers[1] = SET_TIMEOUT(function () { fire(element, 'transitionstart', name, 0); }, Math.max(delay, 0));
+      state.timers[2] = SET_TIMEOUT(function () {
+        remove(element, number);
+        fire(element, 'transitionend', name, duration / 1000);
+      }, Math.max(delay + duration, 0));
     }
-    native.setTransitionHook(function (op, element, property, key, delay, duration) {
-      var properties, state;
-      if (op === 0) { pass++; return; }
+    native.setTransitionHook(function (op, element, name, number, delay, duration) {
+      var properties, state, gone, i;
       if (op === 1) {
-        properties = tracked.get(element);
-        if (!properties) { properties = new Map(); tracked.set(element, properties); }
-        state = properties.get(property);
-        if (!state) { properties.set(property, { key: key, pass: pass, timers: [], live: false }); return; }
-        state.pass = pass;
-        if (state.key !== key) {
-          stop(element, property, state);
-          state.key = key;
-          begin(element, property, state, delay, duration);
-        }
+        properties = MAP_GET(running, element);
+        state = properties ? MAP_GET(properties, number) : undefined;
+        if (state) stop(element, number, state);
+        begin(element, name, number, delay, duration);
         return;
       }
-      Array.from(tracked.keys()).forEach(function (element) {
-        var properties = tracked.get(element);
-        Array.from(properties.keys()).forEach(function (property) {
-          var s = properties.get(property);
-          if (s.pass !== pass) { stop(element, property, s); properties.delete(property); }
+      // The end of a layout: the transitions whose property the layout did not give are gone.
+      gone = [];
+      MAP_FOR_EACH(running, function (properties, element) {
+        MAP_FOR_EACH(properties, function (state, number) {
+          if (!native.transitionSeen(element, number)) gone[gone.length] = { element: element, number: number, state: state };
         });
-        if (properties.size === 0) tracked.delete(element);
       });
+      for (i = 0; i < gone.length; i++) stop(gone[i].element, gone[i].number, gone[i].state);
     });
   })();
     // What a window shows another that may not reach it (an opaque origin, another origin): postMessage, closed and the window's own names, and nothing else.

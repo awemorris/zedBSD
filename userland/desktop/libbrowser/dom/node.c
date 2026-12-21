@@ -1532,6 +1532,7 @@ element_finalize(
 	/* The strings are cells of their own; only the array and a control's state are the element's. */
 	element = (struct dom_element *)cell;
 	free(element->attributes);
+	free(element->transitions);
 	if (element->past_names != NULL) {
 		free(element->past_names->entries);
 		free(element->past_names);

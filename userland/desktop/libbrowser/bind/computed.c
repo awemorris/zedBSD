@@ -2233,21 +2233,15 @@ computed_write_transform(
 }
 
 /*
- * Reports a key of the resolved value of a property (by its CSS name) of a style the layout holds: equal keys are equal values.
- * Returns 0 for a property this pass does not report.  The values the layout alone decides (the used sizes) are their computed ones here.
+ * Gives the number of a property (by its CSS name) of the ones bind_computed_key reports; -1 for any other.  The numbers are only for
+ * the caller to hand back.
  */
 int
-bind_computed_key(
-	const struct css_style *style,
-	const char *name,
-	double *key)
+bind_computed_property(
+	const char *name)
 {
-	struct wb_units units;
-	struct bind_box box;
-	uint64_t hash;
 	size_t index;
 	int property;
-	int error;
 
 	/* The property. */
 	for (index = 0; computed_entries[index].name != NULL; index++) {
@@ -2255,16 +2249,134 @@ bind_computed_key(
 			break;
 	}
 	if (computed_entries[index].name == NULL)
-		return 0;
+		return -1;
 	property = computed_entries[index].property;
 
 	/* Only the ones that need no element are keyed. */
 	if (property >= COMPUTED_RADIUS_FIRST && property <= COMPUTED_RADIUS_LAST)
-		return 0;
+		return -1;
 	if (property >= COMPUTED_LOGICAL_FIRST && property <= COMPUTED_LOGICAL_LAST)
-		return 0;
+		return -1;
+	return property;
+}
 
-	/* Its text. */
+/* Mixes a number of bytes into an FNV-1a hash. */
+static uint64_t
+computed_hash_bytes(
+	uint64_t hash,
+	const void *data,
+	size_t size)
+{
+	const unsigned char *bytes;
+	size_t index;
+
+	bytes = data;
+	for (index = 0; index < size; index++) {
+		hash ^= (uint64_t)bytes[index];
+		hash *= 1099511628211ULL;
+	}
+	return hash;
+}
+
+/* Mixes a length (its value, unit and offset) into a hash. */
+static uint64_t
+computed_hash_length(
+	uint64_t hash,
+	const struct css_length *length)
+{
+	hash = computed_hash_bytes(hash, &length->value, sizeof(length->value));
+	hash = computed_hash_bytes(hash, &length->unit, sizeof(length->unit));
+	return computed_hash_bytes(hash, &length->offset, sizeof(length->offset));
+}
+
+/*
+ * Hashes the style's fields a property of the ones a transition most often names is made of; returns 0 for any other property (its
+ * text is hashed then).  The hash is of the specified value, as the text of it would be.
+ */
+static int
+computed_hash_fields(
+	const struct css_style *style,
+	int property,
+	uint64_t *hash)
+{
+	uint64_t value;
+	int side;
+
+	value = 14695981039346656037ULL;
+	value = computed_hash_bytes(value, &style->zoom_eff, sizeof(style->zoom_eff));
+	if (property >= COMPUTED_MARGIN_TOP && property <= COMPUTED_MARGIN_LEFT) {
+		value = computed_hash_length(value, &style->margin[property - COMPUTED_MARGIN_TOP]);
+	} else if (property >= COMPUTED_PADDING_TOP && property <= COMPUTED_PADDING_LEFT) {
+		value = computed_hash_length(value, &style->padding[property - COMPUTED_PADDING_TOP]);
+	} else if (property >= COMPUTED_TOP && property <= COMPUTED_LEFT) {
+		/* A relative box's auto side follows the one across from it. */
+		side = property - COMPUTED_TOP;
+		value = computed_hash_length(value, &style->offset[side]);
+		if (style->position == CSS_POSITION_RELATIVE) {
+			value = computed_hash_bytes(value, &style->position, sizeof(style->position));
+			value = computed_hash_length(value, &style->offset[(side + 2) % 4]);
+		}
+	} else {
+		switch (property) {
+		case COMPUTED_WIDTH:
+			value = computed_hash_length(value, &style->width);
+			break;
+		case COMPUTED_HEIGHT:
+			value = computed_hash_length(value, &style->height);
+			break;
+		case COMPUTED_OPACITY:
+			value = computed_hash_bytes(value, &style->opacity, sizeof(style->opacity));
+			break;
+		case COMPUTED_COLOR:
+			value = computed_hash_bytes(value, &style->color, sizeof(style->color));
+			break;
+		case COMPUTED_BACKGROUND_COLOR:
+			value = computed_hash_bytes(value, &style->background_color, sizeof(style->background_color));
+			break;
+		case COMPUTED_VISIBILITY:
+			value = computed_hash_bytes(value, &style->visibility, sizeof(style->visibility));
+			break;
+		case COMPUTED_TRANSFORM:
+			value = computed_hash_bytes(value, &style->transform_set, sizeof(style->transform_set));
+			if (style->transform_set) {
+				value = computed_hash_length(value, &style->transform_scale[0]);
+				value = computed_hash_length(value, &style->transform_scale[1]);
+				value = computed_hash_length(value, &style->transform_translate[0]);
+				value = computed_hash_length(value, &style->transform_translate[1]);
+			}
+			break;
+		default:
+			return 0;
+		}
+	}
+	*hash = value;
+	return 1;
+}
+
+/*
+ * Reports a key of the resolved value of a property (a number bind_computed_property gave) of a style the layout holds: equal keys are
+ * equal values.  Returns 0 for a property this pass does not report.  The values the layout alone decides (the used sizes) are their
+ * computed ones here.
+ */
+int
+bind_computed_key(
+	const struct css_style *style,
+	int property,
+	double *key)
+{
+	struct wb_units units;
+	struct bind_box box;
+	uint64_t hash;
+	size_t index;
+	int error;
+
+	/* The fields of the common ones are hashed as they are. */
+	if (computed_hash_fields(style, property, &hash)) {
+		*key = (double)(hash & 0xffffffffffffULL);
+		return 1;
+	}
+
+	/* The text of the others. */
 	memset(&box, 0, sizeof(box));
 	wb_units_init(&units);
 	computed_zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
@@ -2276,10 +2388,8 @@ bind_computed_key(
 
 	/* Its hash (FNV-1a, 48 bits, so that a number holds it). */
 	hash = 14695981039346656037ULL;
-	for (index = 0; index < units.length; index++) {
-		hash ^= (uint64_t)units.data[index];
-		hash *= 1099511628211ULL;
-	}
+	for (index = 0; index < units.length; index++)
+		hash = computed_hash_bytes(hash, &units.data[index], sizeof(units.data[index]));
 	wb_units_release(&units);
 	*key = (double)(hash & 0xffffffffffffULL);
 	return 1;
