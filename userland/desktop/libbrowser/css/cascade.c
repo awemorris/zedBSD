@@ -48,6 +48,8 @@
 #define CASCADE_HAS_VISITS	4096U
 #define CASCADE_HAS_WORDS	24U
 #define CASCADE_HAS_RUN	32U
+/* How many children of a parent that gained or lost one a :has() looks at one by one before the parent is marked instead (marking it restyles everything below it). */
+#define CASCADE_HAS_CHILD_RUN	1024U
 #define CASCADE_HAS_BUDGET	16384U
 
 /* The most declarations one pending declaration expands into (a shorthand's longhands). */
@@ -7299,7 +7301,7 @@ cascade_has_mark(
 			/* Marks the children of the parent. */
 			for (sibling = node->first_child; sibling != NULL; sibling = sibling->next) {
 				run++;
-				if (run > CASCADE_HAS_RUN) {
+				if (run > CASCADE_HAS_CHILD_RUN) {
 					dom_changes_mark_style(node, bits);
 					break;
 				}
