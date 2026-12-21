@@ -2628,7 +2628,7 @@ parse_asm_inst(
 
 			skip_blanks(state);
 			letter = peek(state);
-			if (strchr("rabcdSDxmin0123456789", letter) == NULL || letter == '\0') {
+			if (strchr(IR_ASM_LETTERS, letter) == NULL || letter == '\0') {
 				parse_error(state, "expected an asm operand letter");
 				return -1;
 			}

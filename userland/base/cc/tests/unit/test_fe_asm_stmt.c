@@ -181,6 +181,10 @@ static void build_body(struct zc_buf *source, const char *prelude, const char *b
 static void check_dump(const char *body, const char *expected);
 static void expect_error(const char *body, const char *text);
 static void expect_errors_in(const char *source, const char *text);
+static void expect_errors_on(const char *target, const char *source, const char *text);
+static void expect_ir_on(const char *target, const char *source, const char *const *needles);
+static void expect_clobbers_on(const char *target, const char *source, const char *const *names, unsigned count);
+static void expect_riscv64_error(const char *body, const char *text);
 static void expect_ok(const char *body);
 static void expect_translated(const char *source);
 static const struct ir_func *find_function(const struct ir_module *module, const char *name);
@@ -195,6 +199,7 @@ static void test_tree_statements(void);
 static void test_cross_cutting_errors(void);
 static void test_translation_cpuid(void);
 static void test_translation_forms(void);
+static void test_riscv64_asm(void);
 
 /*
  * Opens source under a target and standard: 0, or -1.
@@ -316,10 +321,22 @@ expect_errors_in(
 	const char *source,
 	const char *text)
 {
+	expect_errors_on("x86_64", source, text);
+}
+
+/*
+ * Checks that a unit is refused on a target and its diagnostics contain text.
+ */
+static void
+expect_errors_on(
+	const char *target,
+	const char *source,
+	const char *text)
+{
 	struct fe_test_unit unit;
 	int status;
 
-	status = open_source(&unit, "x86_64", source, FE_STD_C89, 0);
+	status = open_source(&unit, target, source, FE_STD_C89, 0);
 	if (status != 0)
 		return;
 
@@ -328,6 +345,105 @@ expect_errors_in(
 	CHECK(fe_test_diag_contains(&unit, text) != 0);
 	if (fe_test_diag_contains(&unit, text) == 0)
 		printf("  source: %s", source);
+
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks that a statement is a mistake on riscv64 with a part of the
+ * diagnostic.
+ */
+static void
+expect_riscv64_error(
+	const char *body,
+	const char *text)
+{
+	struct zc_buf source;
+
+	build_body(&source, DECLARATIONS, body);
+	expect_errors_on("riscv64", (const char *)source.data, text);
+	zc_buf_free(&source);
+}
+
+/*
+ * Checks that a unit translates on a target to IR that passes the checks of
+ * the IR, and that the printed IR holds each of the needles in order of
+ * appearance anywhere.
+ */
+static void
+expect_ir_on(
+	const char *target,
+	const char *source,
+	const char *const *needles)
+{
+	struct fe_test_unit unit;
+	struct zc_buf text;
+	unsigned index;
+	int status;
+
+	status = open_source(&unit, target, source, FE_STD_C89, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		printf("  source: %s", source);
+		fe_test_close(&unit);
+		return;
+	}
+
+	CHECK_I64(ir_verify(&unit.module, &unit.diag), 0);
+	zc_buf_init(&text);
+	ir_print(&unit.module, &text);
+	zc_buf_putc(&text, 0);
+	for (index = 0; needles[index] != NULL; index++) {
+		CHECK(strstr((const char *)text.data, needles[index]) != NULL);
+		if (strstr((const char *)text.data, needles[index]) == NULL)
+			printf("  missing: %s\n  in: %s\n", needles[index], (const char *)text.data);
+	}
+
+	zc_buf_free(&text);
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks the clobbers of the first asm statement of f on a target.
+ */
+static void
+expect_clobbers_on(
+	const char *target,
+	const char *source,
+	const char *const *names,
+	unsigned count)
+{
+	struct fe_test_unit unit;
+	const struct ir_func *func;
+	const struct ir_inst *inst;
+	const struct ir_block *block;
+	uint32_t position;
+	unsigned index;
+	int status;
+
+	status = open_source(&unit, target, source, FE_STD_C89, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	func = find_function(&unit.module, "f");
+	inst = NULL;
+	if (status == 0 && func != NULL)
+		inst = find_asm(func, 0, &block, &position);
+
+	CHECK(inst != NULL);
+	if (inst != NULL) {
+		CHECK_U64(inst->inline_asm->clobber_count, count);
+		if (inst->inline_asm->clobber_count == count) {
+			for (index = 0; index < count; index++)
+				CHECK_STR(inst->inline_asm->clobbers[index], names[index]);
+		}
+	}
 
 	fe_test_close(&unit);
 }
@@ -865,6 +981,117 @@ test_translation_forms(void)
 }
 
 /*
+ * The asm statements of riscv64: the letters r, f, m, i, n and the digits,
+ * the names of the psABI in a clobber, the registers the compiler keeps, and
+ * the letters and modifiers of x86_64 that this target does not have.
+ */
+static void
+test_riscv64_asm(void)
+{
+	static const char *const rdtime_needles[] = {
+		"asm \"rdtime %0\" (out r.i64 [v", "]) !volatile", NULL
+	};
+	static const char *const float_needles[] = {
+		"asm \"fadd.d %0,%1,%2\" (out f.f64 [v", "in f.f64 v", NULL
+	};
+	static const char *const mixed_needles[] = {
+		"out r.i32 [v", "in 0.i32 v", "in i.i32 40", "in m.void [v", NULL
+	};
+	static const char *const constant_needles[] = {
+		"asm \"li %0, %c1\" (out r.i32 [v", "in i.i32 5", NULL
+	};
+	static const char *const names[] = { "a0", "fa0", "ra", "s11", "t6" };
+	static const char *const reserved[] = { "zero", "gp", "tp", "x0", "x3", "x4" };
+	static const char *const stack[] = { "sp", "fp", "s0", "x2", "x8" };
+	static const char *const unknown_letters[] = { "=a", "=x", "=S", "=D", "=b", "=I", "=J", "=K", "=A", "=v" };
+	static const char *const unknown_inputs[] = { "a", "x", "I", "J", "K", "A", "vr" };
+	static const char *const unknown_modifiers[] = { "%k0", "%q0", "%w0", "%b0", "%z0", "%i0" };
+	struct zc_buf body;
+	unsigned index;
+
+	/* rdtime: one register output. */
+	expect_ir_on("riscv64", "void f(void)\n{ unsigned long t; __asm__ volatile(\"rdtime %0\" : \"=r\"(t)); }\n", rdtime_needles);
+
+	/* A floating register: three f operands of a double. */
+	expect_ir_on("riscv64", "void f(void)\n{ double d, a, b; __asm__(\"fadd.d %0,%1,%2\" : \"=f\"(d) : \"f\"(a), \"f\"(b)); }\n", float_needles);
+
+	/* A match, an immediate and a memory input. */
+	expect_ir_on("riscv64", "void f(int *p)\n{ int x, y; __asm__(\"addiw %0, %1, %2\" : \"=r\"(x) : \"0\"(y), \"i\"(40), \"m\"(*p)); }\n", mixed_needles);
+
+	/* The names of the psABI and the x names come out as the psABI's names. */
+	expect_clobbers_on("riscv64", "void f(void)\n{ __asm__(\"nop\" : : : \"x10\", \"f10\", \"ra\", \"s11\", \"x31\", \"cc\", \"memory\"); }\n", names, 5);
+
+	/* The registers the compiler keeps and the frame cannot be clobbered. */
+	for (index = 0; index < sizeof(reserved) / sizeof(reserved[0]); index++) {
+		zc_buf_init(&body);
+		zc_buf_puts(&body, "__asm__(\"x\" : : : \"");
+		zc_buf_puts(&body, reserved[index]);
+		zc_buf_puts(&body, "\");");
+		zc_buf_putc(&body, 0);
+		expect_riscv64_error((const char *)body.data, "is a register the compiler reserves");
+		zc_buf_free(&body);
+	}
+
+	for (index = 0; index < sizeof(stack) / sizeof(stack[0]); index++) {
+		zc_buf_init(&body);
+		zc_buf_puts(&body, "__asm__(\"x\" : : : \"");
+		zc_buf_puts(&body, stack[index]);
+		zc_buf_puts(&body, "\");");
+		zc_buf_putc(&body, 0);
+		expect_riscv64_error((const char *)body.data, "is the stack pointer or the frame pointer");
+		zc_buf_free(&body);
+	}
+
+	/* A register of x86_64 is no register here. */
+	expect_riscv64_error("__asm__(\"x\" : : : \"rax\");", "unknown asm clobber 'rax'");
+	expect_riscv64_error("__asm__(\"x\" : : : \"xmm0\");", "unknown asm clobber 'xmm0'");
+
+	/* The letters of x86_64 and the letters this tree does not take. */
+	for (index = 0; index < sizeof(unknown_letters) / sizeof(unknown_letters[0]); index++) {
+		zc_buf_init(&body);
+		zc_buf_puts(&body, "__asm__(\"x\" : \"");
+		zc_buf_puts(&body, unknown_letters[index]);
+		zc_buf_puts(&body, "\"(a));");
+		zc_buf_putc(&body, 0);
+		expect_riscv64_error((const char *)body.data, "unsupported asm constraint");
+		zc_buf_free(&body);
+	}
+
+	for (index = 0; index < sizeof(unknown_inputs) / sizeof(unknown_inputs[0]); index++) {
+		zc_buf_init(&body);
+		zc_buf_puts(&body, "__asm__(\"x\" : : \"");
+		zc_buf_puts(&body, unknown_inputs[index]);
+		zc_buf_puts(&body, "\"(a));");
+		zc_buf_putc(&body, 0);
+		expect_riscv64_error((const char *)body.data, "unsupported asm constraint");
+		zc_buf_free(&body);
+	}
+
+	/* The modifiers of x86_64 and the generic ones this tree does not take. */
+	for (index = 0; index < sizeof(unknown_modifiers) / sizeof(unknown_modifiers[0]); index++) {
+		zc_buf_init(&body);
+		zc_buf_puts(&body, "__asm__(\"");
+		zc_buf_puts(&body, unknown_modifiers[index]);
+		zc_buf_puts(&body, "\" : \"=r\"(a));");
+		zc_buf_putc(&body, 0);
+		expect_riscv64_error((const char *)body.data, "unsupported asm operand modifier");
+		zc_buf_free(&body);
+	}
+
+	/* The modifier c fits an immediate and not a register. */
+	expect_ir_on("riscv64", "void f(void)\n{ unsigned a; __asm__(\"li %0, %c1\" : \"=r\"(a) : \"i\"(5)); }\n", constant_needles);
+	expect_riscv64_error("__asm__(\"li %0, %c1\" : \"=r\"(a) : \"r\"(b));", "the asm operand modifier 'c' does not fit operand 1");
+
+	/* A floating output holds a floating type and a register output an integer. */
+	expect_riscv64_error("__asm__(\"x\" : \"=f\"(a));", "the type of asm operand 0 does not fit its constraint");
+	expect_riscv64_error("__asm__(\"x\" : \"=r\"(z));", "the type of asm operand 0 does not fit its constraint");
+
+	/* x86_64 has no f. */
+	expect_error("__asm__(\"x\" : \"=f\"(z));", "unsupported asm constraint '=f'");
+	expect_error("__asm__(\"x\" : : \"f\"(z));", "unsupported asm constraint 'f'");
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -881,6 +1108,7 @@ main(void)
 	test_cross_cutting_errors();
 	test_translation_cpuid();
 	test_translation_forms();
+	test_riscv64_asm();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_asm_stmt");
