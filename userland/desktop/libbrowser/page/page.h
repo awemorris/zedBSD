@@ -1020,6 +1020,7 @@ int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
 const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);
 void page_images_release(struct page *page);
+void page_images_engine_moved(struct page *page, const struct css_engine *from, struct css_engine *to);
 void page_images_sweep(struct page *page);
 void page_image_marks_tree(struct page_image_marks *marks, const struct layout_tree *tree);
 void page_image_marks_list(struct page_image_marks *marks, const struct paint_list *list);
