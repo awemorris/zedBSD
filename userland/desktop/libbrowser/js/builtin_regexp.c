@@ -94,6 +94,8 @@ static int regexp_builtin_exec(struct vm_realm *realm, vm_value regexp, struct v
 static int regexp_result(struct vm_realm *realm, const struct js_regexp_program *program, struct vm_string *string, const size_t *captures, vm_value *result);
 static int regexp_exec_generic(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *result);
 static int regexp_flags_text(struct vm_realm *realm, vm_value regexp, unsigned *flags);
+static int regexp_flags_plain(struct vm_realm *realm, vm_value regexp);
+static int regexp_getter_is(struct vm_realm *realm, struct vm_object *object, const char *name, vm_native getter);
 static int regexp_get(struct vm_realm *realm, vm_value object, const char *name, vm_value *value);
 static int regexp_set(struct vm_realm *realm, vm_value object, const char *name, vm_value value);
 static int regexp_to_length(struct vm_realm *realm, vm_value value, double *length);
@@ -2086,10 +2088,20 @@ regexp_flags_text(
 	vm_value regexp,
 	unsigned *flags)
 {
+	struct regexp_state *state;
 	struct vm_string *text;
 	size_t index;
 	uint16_t unit;
+	int plain;
 	int error;
+
+	/* Where reading flags runs only the built-in getters, the state's flags are what they report. */
+	plain = regexp_flags_plain(realm, regexp);
+	if (plain) {
+		state = regexp_state_of(regexp);
+		*flags = js_regexp_flags(state->program) & (JS_REGEXP_GLOBAL | JS_REGEXP_UNICODE | JS_REGEXP_UNICODE_SETS | JS_REGEXP_STICKY);
+		return 0;
+	}
 
 	/* The flags property as a string. */
 	error = regexp_get_string(realm, regexp, "flags", &text);
@@ -2112,6 +2124,98 @@ regexp_flags_text(
 
 	/* Succeeded: the flags. */
 	return 0;
+}
+
+/*
+ * Tells whether getting a regular expression's flags property would only
+ * run RegExp.prototype's own built-in getters: an initialized RegExp of the
+ * realm's prototype with no own property but lastIndex, where flags and
+ * each flag are still the getters this file installed.
+ */
+static int
+regexp_flags_plain(
+	struct vm_realm *realm,
+	vm_value regexp)
+{
+	const struct regexp_flag *flag;
+	struct regexp_state *state;
+	struct vm_object *prototype;
+	struct vm_object *object;
+	uint32_t own;
+	int same;
+
+	/* An initialized RegExp. */
+	state = regexp_state_of(regexp);
+	if (state == NULL)
+		return 0;
+
+	/* Of the realm's prototype, with lastIndex its only own property, so the lookups go on to the prototype. */
+	object = (struct vm_object *)vm_value_as_cell(regexp);
+	prototype = realm->intrinsics[VM_INTRINSIC_REGEXP_PROTOTYPE];
+	if (object->prototype != prototype ||
+	    object->native_operations != NULL ||
+	    prototype->native_operations != NULL)
+		return 0;
+	own = vm_shape_count(object->shape);
+	if (own != 1U)
+		return 0;
+
+	/* The prototype's flags getter. */
+	same = regexp_getter_is(realm, prototype, "flags", regexp_get_flags);
+	if (!same)
+		return 0;
+
+	/* And each flag's, which the flags getter reads. */
+	for (flag = regexp_flags; flag->name != NULL; flag++) {
+		same = regexp_getter_is(realm, prototype, flag->name, flag->getter);
+		if (!same)
+			return 0;
+	}
+
+	/* Succeeded: nothing a script gave would run. */
+	return 1;
+}
+
+/* Tells whether an object's own property of an ASCII name is an accessor whose getter is a native one. */
+static int
+regexp_getter_is(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	const char *name,
+	vm_native getter)
+{
+	struct vm_property property;
+	struct vm_accessor *accessor;
+	struct vm_function *function;
+	struct vm_cell *cell;
+	vm_value key;
+	int is_object;
+	int found;
+
+	/* An own accessor of the name. */
+	key = vm_key_from_ascii(realm->heap, name);
+	if (key == VM_VALUE_EMPTY)
+		return 0;
+	found = vm_object_get_own_ordinary(object, key, &property);
+	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) == 0U)
+		return 0;
+
+	/* Whose getter is a function. */
+	accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
+	is_object = vm_value_is_object(accessor->getter);
+	if (!is_object)
+		return 0;
+	cell = vm_value_as_cell(accessor->getter);
+	if (cell->type != &vm_function_type)
+		return 0;
+
+	/* The native one. */
+	function = (struct vm_function *)cell;
+	if (function->native != getter)
+		return 0;
+
+	/* Succeeded: it is. */
+	return 1;
 }
 
 /* Reads a property by an ASCII name. */

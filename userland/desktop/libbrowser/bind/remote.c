@@ -49,6 +49,9 @@
 /* The most ends one message may carry. */
 #define REMOTE_PORTS_MAX	4096U
 
+/* The message of the SecurityError for touching a window of another origin. */
+#define REMOTE_BLOCKED		"Blocked a frame from accessing a cross-origin frame."
+
 static int remote_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_target_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -58,6 +61,7 @@ static int remote_frame_at(struct vm_realm *realm, vm_value this_value, const vm
 static int remote_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_blocked(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_make(struct bind_window *window, int kind, uint64_t frame, vm_value owner, vm_value *result);
 static int remote_origin(struct bind_window *window, struct wb_buffer *origin);
 static int remote_utf8(struct vm_realm *realm, vm_value value, struct wb_buffer *out);
@@ -69,7 +73,7 @@ static int remote_utf8(struct vm_realm *realm, vm_value value, struct wb_buffer 
 static const char remote_source[] =
 	"(function (native, g) {\n"
 	"  'use strict';\n"
-	"  function blocked() { return new DOMException('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }\n"
+	"  var blocked = native.blocked;\n"
 	"  function fail(what) { return new DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"  var CHILD = 0, PARENT = 1, TOP = 2, WINDOW = 3, known = {__proto__: null};\n"
 	"  function write(value, transfer, source, what) {\n"
@@ -815,6 +819,7 @@ bind_remote_ready(
 		{ "self", 1, remote_self },
 		{ "detach", 1, remote_detach },
 		{ "detached", 1, remote_detached },
+		{ "blocked", 0, remote_blocked },
 		{ "portKind", 1, bind_port_kind },
 		{ "portExport", 1, bind_port_export },
 		{ "portAdopt", 1, bind_port_adopt },
@@ -842,6 +847,8 @@ bind_remote_ready(
 	args[1] = vm_value_cell(realm->global);
 	for (index = 0; index < sizeof(natives) / sizeof(natives[0]); index++) {
 		status = js_builtin_function(realm, natives[index].name, natives[index].length, natives[index].native, NULL, &function);
+		if (status == 0 && natives[index].native == remote_blocked)
+			status = js_builtin_string(realm, REMOTE_BLOCKED, &function->data);
 		if (status == 0)
 			status = js_builtin_value(realm, object, natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 		if (status != 0)
@@ -1233,6 +1240,40 @@ remote_detached(
 	UNUSED_PARAMETER(this_value);
 	*result = js_typed_detached(js_argument(args, count, 0)) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 	return 0;
+}
+
+/* blocked(): the SecurityError a script gets when it reaches into a window of another origin (the function's data is the message). */
+static int
+remote_blocked(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *name;
+	vm_value message;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Without the interface it is thrown here (as an Error) instead. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->prototypes[BIND_DOM_EXCEPTION] == NULL) {
+		status = bind_throw_dom(realm, "SecurityError", REMOTE_BLOCKED);
+		return status;
+	}
+
+	/* Succeeded: the exception, for the caller to throw. */
+	name = vm_atom_from_ascii(realm->heap, "SecurityError");
+	if (name == NULL)
+		return ENOMEM;
+	message = js_builtin_callee(realm)->data;
+	status = bind_dom_exception(window, name, (struct vm_string *)vm_value_as_cell(message), result);
+	return status;
 }
 
 /* Makes a proxy of a window of another agent in a window's heap (the prelude run first). */
