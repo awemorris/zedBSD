@@ -275,6 +275,8 @@ struct css_engine {
 	int (*visited_lookup)(void *, struct dom_element *);
 	void *visited_context;
 	int visited_pass;
+	/* Whether the cascade being made looked at a link's :link or :visited (only then can the visited pass give another color). */
+	int visited_looked;
 };
 
 /*
@@ -445,7 +447,8 @@ static int cascade_any_relative(struct css_engine *engine, struct dom_element *e
 static int cascade_nth(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_is_form_element(const struct dom_element *element);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
-static int cascade_paint_color(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
+static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
+static int cascade_paint_color(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo, int looked);
 static int cascade_compound_matches(struct css_engine *engine, struct dom_element *element, const struct css_compound *compound);
 static int cascade_simple_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive, int html_type);
@@ -1431,12 +1434,7 @@ css_engine_compute(
 	engine->stat_computed++;
 	lookups = engine->container_lookups;
 	missed = engine->container_missed;
-	error = cascade_compute(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
-	if (error != 0)
-		return error;
-
-	/* A second cascade supplies paint color without changing script-visible style or geometry. */
-	error = cascade_paint_color(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
+	error = cascade_compute_painted(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
 	if (error != 0)
 		return error;
 
@@ -1517,9 +1515,7 @@ css_engine_compute_copy(
 	container_uses = engine->container_uses.count;
 	container_missed = engine->container_missed;
 	engine->copy_root = root;
-	error = cascade_compute(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
-	if (error == 0)
-		error = cascade_paint_color(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
+	error = cascade_compute_painted(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
 	engine->copy_root = saved;
 	engine->container_uses.count = container_uses;
 	engine->container_missed = container_missed;
@@ -1649,13 +1645,8 @@ css_engine_compute_pseudo(
 {
 	int error;
 
-	/* The pseudo-element's rules. */
-	error = cascade_compute(engine, element, element_style, style, pseudo);
-	if (error != 0)
-		return error;
-
-	/* A pseudo-element inherits the paint color of its owner, even if visited. */
-	error = cascade_paint_color(engine, element, element_style, style, pseudo);
+	/* The pseudo-element's rules, and its paint color (it inherits its owner's, even if visited). */
+	error = cascade_compute_painted(engine, element, element_style, style, pseudo);
 	if (error != 0)
 		return error;
 
@@ -1796,14 +1787,46 @@ css_engine_compute_vt_pseudo(
 	return error;
 }
 
-/* Computes only the alternate color and restores all cascade bookkeeping. */
+/*
+ * Computes the style of an element (or of its pseudo-element) from the
+ * cascade, and then the color it paints with (cascade_paint_color), told
+ * whether this cascade looked at a link's :link or :visited.  What a
+ * computation this one is part of looked at is kept.
+ */
+static int
+cascade_compute_painted(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_style *parent,
+	struct css_style *style,
+	int pseudo)
+{
+	int outer;
+	int looked;
+	int error;
+
+	/* What this cascade looks at, apart from what the computation around it looked at. */
+	outer = engine->visited_looked;
+	engine->visited_looked = 0;
+	error = cascade_compute(engine, element, parent, style, pseudo);
+	looked = engine->visited_looked;
+	engine->visited_looked = outer | looked;
+	if (error != 0)
+		return error;
+
+	/* The color it paints with. */
+	return cascade_paint_color(engine, element, parent, style, pseudo, looked);
+}
+
+/* Computes only the alternate color and restores all cascade bookkeeping; looked tells whether the ordinary cascade looked at a link's :link or :visited. */
 static int
 cascade_paint_color(
 	struct css_engine *engine,
 	struct dom_element *element,
 	const struct css_style *parent,
 	struct css_style *style,
-	int pseudo)
+	int pseudo,
+	int looked)
 {
 	struct css_style visited;
 	struct css_style visited_parent;
@@ -1818,6 +1841,10 @@ cascade_paint_color(
 	/* With no observed history the ordinary cascade paints unchanged. */
 	style->paint_color = style->color;
 	if (engine->visited_lookup == NULL)
+		return 0;
+
+	/* Nor can the alternate cascade give another color when it would match as the ordinary one did (no link's :link or :visited was looked at) from a parent that paints its own color. */
+	if (!looked && (parent == NULL || parent->paint_color == parent->color))
 		return 0;
 
 	/* Children inherit only the alternate color, not alternate dimensions or content. */
@@ -5521,8 +5548,11 @@ cascade_pseudo_class(
 		/* Script-visible matching is intentionally always unvisited. */
 		if (simple->pseudo == CSS_PSEUDO_ANY_LINK)
 			return 1;
-		if (!engine->visited_pass)
+		if (!engine->visited_pass) {
+			/* The visited pass may match it otherwise, and give another color (cascade_paint_color). */
+			engine->visited_looked = 1;
 			return simple->pseudo == CSS_PSEUDO_LINK;
+		}
 
 		/* The visited pass uses only navigations the owning page observed. */
 		matches = engine->visited_lookup(engine->visited_context, element);
