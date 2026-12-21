@@ -892,6 +892,7 @@ const void *vm_heap_stack_base(const struct vm_heap *heap);
 int vm_stack_check(struct vm_realm *realm);
 void *vm_heap_alloc(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
 void vm_heap_collect(struct vm_heap *heap);
+size_t vm_heap_idle_sweep(struct vm_heap *heap, uint64_t budget_us);
 void vm_heap_set_stress(struct vm_heap *heap, int on);
 void vm_heap_set_pressure(struct vm_heap *heap, vm_pressure pressure, void *context);
 void vm_heap_mark(struct vm_heap *heap, struct vm_cell *cell);

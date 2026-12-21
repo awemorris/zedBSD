@@ -46,7 +46,17 @@
  * whose finalize runs at the collection and 0 for the cells that may be
  * finalized later (VM_CELL_LAZY_SWEEP, or no finalize), and a block holds
  * cells of one kind.
+ *
+ * live counts the cells the last mark reached.  A block of the lazy kind is
+ * not swept by the collection that leaves it: its dead cells (dead, still
+ * set in allocated and not in marked) are finalized later, when the block is
+ * unswept and taken by an allocation or the idle sweep (state, below), or
+ * before the next mark.
  */
+#define VM_BLOCK_SWEPT		0U
+#define VM_BLOCK_UNSWEPT	1U
+#define VM_BLOCK_EMPTY		2U
+
 struct vm_block {
 	struct vm_block *next;
 	uint32_t cell_size;
@@ -55,6 +65,10 @@ struct vm_block {
 	uint32_t used;
 	uint32_t size_class;
 	uint32_t eager;
+	uint32_t live;
+	uint32_t dead;
+	uint32_t state;
+	struct vm_block *unswept_next;
 	uint8_t allocated[VM_BLOCK_CELLS_MAX / 8U];
 	uint8_t marked[VM_BLOCK_CELLS_MAX / 8U];
 };
@@ -122,6 +136,10 @@ struct vm_heap {
 	/* The blocks of small cells, and each size class's free cells (lazy kind first, then eager). */
 	struct vm_block *blocks;
 	void *free_lists[2][VM_SIZE_CLASSES];
+
+	/* The blocks of the lazy kind the last collection left unswept, by size class, and how many there are. */
+	struct vm_block *unswept[VM_SIZE_CLASSES];
+	size_t unswept_blocks;
 
 	/* The set of block addresses (open addressing, NULL is empty) for looking up stack words. */
 	struct vm_block **block_set;
