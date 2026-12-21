@@ -338,6 +338,8 @@ static const struct values_name values_names[] = {
 	{ "fill-rule", CSS_PROP_FILL_RULE },
 	{ "text-anchor", CSS_PROP_TEXT_ANCHOR },
 	{ "dominant-baseline", CSS_PROP_DOMINANT_BASELINE },
+	{ "stop-color", CSS_PROP_STOP_COLOR },
+	{ "stop-opacity", CSS_PROP_STOP_OPACITY },
 	{ "filter", CSS_PROP_FILTER },
 	{ "-webkit-filter", CSS_PROP_FILTER },
 	{ "-webkit-backdrop-filter", CSS_PROP_BACKDROP_FILTER },
@@ -2834,6 +2836,7 @@ values_single(
 	if (property == CSS_PROP_COLOR ||
 	    property == CSS_PROP_BACKGROUND_COLOR ||
 	    property == CSS_PROP_TEXT_DECORATION_COLOR ||
+	    property == CSS_PROP_STOP_COLOR ||
 	    (property >= CSS_PROP_BORDER_TOP_COLOR && property <= CSS_PROP_BORDER_LEFT_COLOR)) {
 		error = css_parse_color(tokens, count, &value->color);
 		if (error != 0)
@@ -3566,8 +3569,9 @@ values_single(
 		return 0;
 	}
 
-	/* opacity (and the SVG fill and stroke opacities): a number or a percentage, held between 0 and 1. */
-	if (property == CSS_PROP_OPACITY || property == CSS_PROP_FILL_OPACITY || property == CSS_PROP_STROKE_OPACITY) {
+	/* opacity (and the SVG fill, stroke and stop opacities): a number or a percentage, held between 0 and 1. */
+	if (property == CSS_PROP_OPACITY || property == CSS_PROP_FILL_OPACITY || property == CSS_PROP_STROKE_OPACITY ||
+	    property == CSS_PROP_STOP_OPACITY) {
 		value->kind = CSS_VALUE_NUMBER;
 		if (tokens[0].type == CSS_TOKEN_NUMBER) {
 			value->number = (float)tokens[0].number;

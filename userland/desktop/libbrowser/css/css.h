@@ -1198,6 +1198,9 @@ struct css_style {
 	int dominant_baseline;
 	struct vm_string *fill_url;
 	struct vm_string *stroke_url;
+	/* A gradient stop's color (currentcolor made the element's color) and opacity (neither inherited). */
+	uint32_t stop_color;
+	float stop_opacity;
 	/* One inherited sharp text shadow; blur and lists are added by a later phase. */
 	struct css_shadow text_shadow;
 	int text_shadow_set;

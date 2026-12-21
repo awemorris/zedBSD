@@ -20,7 +20,8 @@
  * come from the page's CSS (which also reads the root's attributes), and
  * currentColor is the element's color.  Clip paths are drawn; masks and
  * filters are not.  The style sheets' rules reach the svg's descendants (their
- * color, fill, stroke, opacity, display, font-size and font-weight) and the
+ * color, fill, stroke, opacity, display, font-size, font-weight and a gradient
+ * stop's color and opacity) and the
  * HTML inside a <foreignObject>; an element drawn for a <use> is styled as the
  * use's copy of it.
  *
@@ -380,7 +381,7 @@ static struct dom_element *svg_find_root(struct dom_node *node, int depth);
 static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height);
 static int svg_image_sheets(struct page *page, struct dom_node *node, struct css_engine **engine, int depth);
 static const struct dom_element *svg_find_id(const struct dom_node *node, const char *id, int depth);
-static enum svg_server svg_gradient_resolve(const struct dom_element *root, const char *ref, uint32_t current_color, const float bbox[4], const struct svg_matrix *matrix, struct svg_gradient *gradient, struct svg_matrix *inverse, uint32_t *solid);
+static enum svg_server svg_gradient_resolve(struct svg_run *run, const struct dom_element *root, const char *ref, uint32_t current_color, const float bbox[4], const struct svg_matrix *matrix, struct svg_gradient *gradient, struct svg_matrix *inverse, uint32_t *solid);
 static void svg_gradient_at(const struct svg_gradient *gradient, float x, float y, float out[4]);
 static void svg_shape_user_bbox(const struct svg_shape *shape, const struct svg_matrix *matrix, float bbox[4]);
 static int svg_paint_fallback(const char *value, uint32_t *color, int *current);
@@ -1050,7 +1051,7 @@ svg_paint_shape(
 
 	/* A paint server's fill: a gradient is looked up per pixel; a reference that leads nowhere paints its fallback, or nothing. */
 	if (style->fill_ref[0] != '\0') {
-		server = svg_gradient_resolve(root, style->fill_ref, style->color, bbox, matrix, &gradient, &source.inverse, &solid);
+		server = svg_gradient_resolve(canvas->run, root, style->fill_ref, style->color, bbox, matrix, &gradient, &source.inverse, &solid);
 		if (server == SVG_SERVER_NONE || (server == SVG_SERVER_INVALID && !style->fill_fallback))
 			alpha = 0.0f;
 		else if (server == SVG_SERVER_SOLID)
@@ -1074,7 +1075,7 @@ svg_paint_shape(
 		use = NULL;
 		if (style->stroke_ref[0] != '\0') {
 			memset(&source, 0, sizeof(source));
-			server = svg_gradient_resolve(root, style->stroke_ref, style->color, bbox, matrix, &gradient, &source.inverse, &solid);
+			server = svg_gradient_resolve(canvas->run, root, style->stroke_ref, style->color, bbox, matrix, &gradient, &source.inverse, &solid);
 			if (server == SVG_SERVER_NONE || (server == SVG_SERVER_INVALID && !style->stroke_fallback))
 				alpha = 0.0f;
 			else if (server == SVG_SERVER_SOLID)
@@ -1893,10 +1894,36 @@ svg_gradient_coordinate(
 	return value;
 }
 
-/* Reads a stop's color, opacity and offset (the attribute, then the style attribute) into straight r, g, b and a; the offset is no less than the previous one. */
+/* Reads a number or a percentage (as a fraction) that stands alone: only white space around it, or a semicolon after it in a style attribute. */
+static int
+svg_fraction(
+	const char *text,
+	int in_style,
+	float *value)
+{
+	const char *cursor;
+
+	cursor = text;
+	if (!svg_lone_number(&cursor, value))
+		return 0;
+	if (*cursor == '%') {
+		*value /= 100.0f;
+		cursor++;
+	}
+	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\f' || *cursor == '\r')
+		cursor++;
+	return *cursor == '\0' || (in_style && *cursor == ';');
+}
+
+/*
+ * Reads a stop's color, opacity and offset into straight r, g, b and a; the
+ * offset is no less than the previous one.  The color and opacity are its
+ * computed style's (NULL: its attributes', then its style attribute's).
+ */
 static void
 svg_gradient_stop(
 	const struct dom_element *stop,
+	const struct css_style *computed,
 	uint32_t current_color,
 	float *offset,
 	float rgba[4])
@@ -1919,7 +1946,7 @@ svg_gradient_stop(
 	color = 0xff000000U;
 	current = 0;
 	opacity = 1.0f;
-	for (pass = 0; pass < 2; pass++) {
+	for (pass = 0; computed == NULL && pass < 2; pass++) {
 		wb_buffer_init(&buffer);
 		text = svg_attribute(stop, pass == 0 ? "stop-color" : "style", &buffer);
 		value = text;
@@ -1949,40 +1976,34 @@ svg_gradient_stop(
 	}
 
 	/* The opacity: stop-opacity, a number or a percentage. */
-	for (pass = 0; pass < 2; pass++) {
+	for (pass = 0; computed == NULL && pass < 2; pass++) {
 		wb_buffer_init(&buffer);
 		text = svg_attribute(stop, pass == 0 ? "stop-opacity" : "style", &buffer);
 		value = text;
 		if (pass == 1 && text != NULL)
 			value = strstr(text, "stop-opacity:") != NULL ? strstr(text, "stop-opacity:") + 13 : NULL;
-		if (value != NULL) {
-			cursor = value;
-			if (svg_number(&cursor, &number)) {
-				if (*cursor == '%')
-					number /= 100.0f;
-				if (number < 0.0f)
-					number = 0.0f;
-				if (number > 1.0f)
-					number = 1.0f;
-				opacity = number;
-			}
+		if (value != NULL && svg_fraction(value, pass == 1, &number)) {
+			if (number < 0.0f)
+				number = 0.0f;
+			if (number > 1.0f)
+				number = 1.0f;
+			opacity = number;
 		}
 		wb_buffer_release(&buffer);
 	}
 
-	/* The offset: a number or a percentage, kept inside [0, 1] and no less than the one before. */
+	/* The computed style, where the sheets, the style attribute and the attributes meet, gives both when there is one. */
+	if (computed != NULL) {
+		color = computed->stop_color;
+		opacity = computed->stop_opacity;
+	}
+
+	/* The offset: a number or a percentage, kept inside [0, 1] and no less than the one before; anything else is 0. */
 	number = 0.0f;
 	wb_buffer_init(&buffer);
 	text = svg_attribute(stop, "offset", &buffer);
-	if (text != NULL) {
-		cursor = text;
-		if (svg_number(&cursor, &number)) {
-			if (*cursor == '%')
-				number /= 100.0f;
-		} else {
-			number = 0.0f;
-		}
-	}
+	if (text != NULL && !svg_fraction(text, 0, &number))
+		number = 0.0f;
 	wb_buffer_release(&buffer);
 	if (!(number >= 0.0f))
 		number = 0.0f;
@@ -2008,6 +2029,7 @@ svg_gradient_stop(
  */
 static enum svg_server
 svg_gradient_resolve(
+	struct svg_run *run,
 	const struct dom_element *root,
 	const char *ref,
 	uint32_t current_color,
@@ -2021,6 +2043,7 @@ svg_gradient_resolve(
 	const struct dom_element *stops;
 	const struct dom_element *next;
 	const struct dom_node *child;
+	const struct css_style *computed;
 	struct wb_buffer buffer;
 	struct svg_matrix transform;
 	struct svg_matrix local;
@@ -2107,7 +2130,9 @@ svg_gradient_resolve(
 		for (child = stops->node.first_child; child != NULL && gradient->count < SVG_GRADIENT_STOPS; child = child->next) {
 			if (child->type != DOM_ELEMENT || !svg_name_is((const struct dom_element *)child, "stop"))
 				continue;
-			svg_gradient_stop((const struct dom_element *)child, current_color, &offset, rgba);
+			if (run->scratch == NULL || svg_css_style(run, (struct dom_element *)child, run->scratch, &computed) != 0)
+				computed = NULL;
+			svg_gradient_stop((const struct dom_element *)child, computed, current_color, &offset, rgba);
 			gradient->offsets[gradient->count] = offset;
 			memcpy(gradient->colors[gradient->count], rgba, sizeof(rgba));
 			gradient->count++;
@@ -3964,8 +3989,10 @@ svg_matrix_invert(
  * Gets the computed style of an HTML element inside the svg: the styles of
  * the elements from the root down to it are worked out in turn (the engine
  * keeps them for later), two scratch styles taking turns so that a parent's
- * is not overwritten.  ENOENT when the picture has no engine, or the element
- * is not below the root within the limit.
+ * is not overwritten; for an element outside the root (a gradient's stop in
+ * another svg of the page), from the document's element down.  ENOENT when
+ * the picture has no engine, or the element is not in the document within
+ * the limit.
  */
 static int
 svg_css_style(
@@ -3983,23 +4010,23 @@ svg_css_style(
 	int turn;
 	int error;
 
-	/* The ancestors up to the root, the nearest first. */
+	/* The ancestors up to the root (for an element outside it, up to the document), the nearest first. */
 	if (run->css == NULL || run->root_style == NULL || run->root == NULL)
 		return ENOENT;
 	count = 0;
 	up = &node->node;
-	while (up != NULL && up != &run->root->node) {
-		if (up->type != DOM_ELEMENT || count >= SVG_ANCESTORS_MAX)
+	while (up != NULL && up != &run->root->node && up->type == DOM_ELEMENT) {
+		if (count >= SVG_ANCESTORS_MAX)
 			return ENOENT;
 		chain[count] = (struct dom_element *)up;
 		count++;
 		up = up->parent;
 	}
-	if (up == NULL)
+	if (up == NULL || (up != &run->root->node && up->type != DOM_DOCUMENT))
 		return ENOENT;
 
-	/* Each one's style from the root's down. */
-	parent = run->root_style;
+	/* Each one's style from the root's down (from none at the document's element). */
+	parent = up == &run->root->node ? run->root_style : NULL;
 	turn = 0;
 	for (index = count - 1; index >= 0; index--) {
 		error = css_engine_restyle(run->css, chain[index], parent, &scratch[turn], &got);
@@ -4162,6 +4189,8 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->font_weight, sizeof(computed->font_weight));
 	hash = svg_hash_bytes(hash, &computed->generic_family, sizeof(computed->generic_family));
 	hash = svg_hash_bytes(hash, &computed->visibility, sizeof(computed->visibility));
+	hash = svg_hash_bytes(hash, &computed->stop_color, sizeof(computed->stop_color));
+	hash = svg_hash_bytes(hash, &computed->stop_opacity, sizeof(computed->stop_opacity));
 	return svg_hash_bytes(hash, &none, sizeof(none));
 }
 
