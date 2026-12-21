@@ -2234,11 +2234,12 @@ computed_write_transform(
 
 /*
  * Gives the number of a property (by its CSS name) of the ones bind_computed_key reports; -1 for any other.  The numbers are only for
- * the caller to hand back.
+ * the caller to hand back.  The name the table has for it (it lives for the program, and is the name given) goes to canonical.
  */
 int
 bind_computed_property(
-	const char *name)
+	const char *name,
+	const char **canonical)
 {
 	size_t index;
 	int property;
@@ -2257,6 +2258,8 @@ bind_computed_property(
 		return -1;
 	if (property >= COMPUTED_LOGICAL_FIRST && property <= COMPUTED_LOGICAL_LAST)
 		return -1;
+	if (canonical != NULL)
+		*canonical = computed_entries[index].name;
 	return property;
 }
 
@@ -2303,7 +2306,10 @@ computed_hash_fields(
 	int side;
 
 	value = 14695981039346656037ULL;
-	value = computed_hash_bytes(value, &style->zoom_eff, sizeof(style->zoom_eff));
+
+	/* The zoom scales only the lengths; a color, an opacity and a visibility are the same under any. */
+	if (property != COMPUTED_OPACITY && property != COMPUTED_COLOR && property != COMPUTED_BACKGROUND_COLOR && property != COMPUTED_VISIBILITY)
+		value = computed_hash_bytes(value, &style->zoom_eff, sizeof(style->zoom_eff));
 	if (property >= COMPUTED_MARGIN_TOP && property <= COMPUTED_MARGIN_LEFT) {
 		value = computed_hash_length(value, &style->margin[property - COMPUTED_MARGIN_TOP]);
 	} else if (property >= COMPUTED_PADDING_TOP && property <= COMPUTED_PADDING_LEFT) {

@@ -1234,12 +1234,12 @@
     function begin(element, name, delay, duration, iterations) {
       var state = { name: name, pass: pass, timers: [], started: false, ended: false };
       active.set(element, state);
-      state.timers.push(setTimeout(function () { state.started = true; fire(element, 'animationstart', name, 0); }, Math.max(delay, 0)));
+      state.timers.push(setTimeout(function () { state.started = true; fire(element, 'animationstart', name, 0); }, delay > 0 ? delay : 0));
       if (isFinite(iterations) && iterations >= 0) {
         state.timers.push(setTimeout(function () {
           state.ended = true;
           fire(element, 'animationend', name, duration * iterations / 1000);
-        }, Math.max(delay, 0) + duration * iterations));
+        }, (delay > 0 ? delay : 0) + duration * iterations));
       }
     }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
@@ -1312,11 +1312,11 @@
       runningCount++;
       if (runningCount === 1) setLive();
       state.timers[0] = SET_TIMEOUT(function () { fire(element, 'transitionrun', name, 0); }, 0);
-      state.timers[1] = SET_TIMEOUT(function () { fire(element, 'transitionstart', name, 0); }, Math.max(delay, 0));
+      state.timers[1] = SET_TIMEOUT(function () { fire(element, 'transitionstart', name, 0); }, delay > 0 ? delay : 0);
       state.timers[2] = SET_TIMEOUT(function () {
         remove(element, number);
         fire(element, 'transitionend', name, duration / 1000);
-      }, Math.max(delay + duration, 0));
+      }, delay + duration > 0 ? delay + duration : 0);
     }
     native.setTransitionHook(function (op, element, name, number, delay, duration) {
       var properties, state, gone, i;

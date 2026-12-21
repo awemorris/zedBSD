@@ -1138,7 +1138,7 @@ uint32_t bind_transition_begin(struct bind_window *window);
 int bind_transition_start(struct bind_window *window, struct dom_element *element, const char *name, int property, double delay, double duration);
 int bind_transition_end(struct bind_window *window);
 /* A key of the resolved value of a property (a number bind_computed_property gives) of a laid-out style (computed.c): equal keys, equal values; 0 for a property not reported. */
-int bind_computed_property(const char *name);
+int bind_computed_property(const char *name, const char **canonical);
 int bind_computed_key(const struct css_style *style, int property, double *key);
 int bind_units(struct vm_realm *realm, const uint16_t *units, size_t length, vm_value *value);
 int bind_to_string(struct vm_realm *realm, vm_value value, struct vm_string **string);

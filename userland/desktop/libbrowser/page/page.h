@@ -52,6 +52,7 @@ struct browser_instance;
 struct view_video;
 struct net_response;
 struct page_box_slot;
+struct page_transition_cache;
 struct net_url;
 
 /* A request's callback, as the loader calls it (net_request_done). */
@@ -509,6 +510,8 @@ struct page {
 	int vt_active;
 	const struct vm_string *vt_types[8];
 	int vt_type_count;
+	/* The plans of the transition events (page.c). */
+	struct page_transition_cache *transition_cache;
 };
 
 /*
