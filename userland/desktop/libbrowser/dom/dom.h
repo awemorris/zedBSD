@@ -418,6 +418,8 @@ struct dom_element {
 	uint32_t created;
 	/* The pass of the transition events of the last layout that had a box for the element (0 for none). */
 	uint32_t transition_box_pass;
+	/* Whether the element went out of the document since a layout last named its animation (named again, the animation starts anew). */
+	uint8_t animation_left;
 	struct dom_attribute *attributes;
 	size_t attribute_count;
 	size_t attribute_capacity;
