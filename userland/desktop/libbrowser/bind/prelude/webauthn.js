@@ -462,10 +462,11 @@
   waExpose('AuthenticatorAttestationResponse', AuthenticatorAttestationResponse);
   waExpose('AuthenticatorAssertionResponse', AuthenticatorAssertionResponse);
   if (g.navigator) Object.defineProperty(g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator), 'credentials', {
-    get: function credentials() {
+    get: Object.getOwnPropertyDescriptor({ get credentials() {
+      NAVIGATOR_CHECK(this);
       if (!waAvailable()) return undefined;
       if (waContainer === null) waContainer = new CredentialsContainer(WA_KEY);
       return waContainer;
-    },
+    } }, 'credentials').get,
     enumerable: true, configurable: true
   });

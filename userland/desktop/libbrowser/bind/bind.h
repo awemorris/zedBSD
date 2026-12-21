@@ -310,6 +310,11 @@ struct bind_image {
 #define BIND_MODE_NO_CORS		2
 #define BIND_MODE_NAVIGATE		3
 
+/* What a request does with a redirect (bind_request.redirect, from the request's redirect mode).  0 is the default. */
+#define BIND_REDIRECT_FOLLOW		0
+#define BIND_REDIRECT_ERROR		1
+#define BIND_REDIRECT_MANUAL		2
+
 /*
  * A request a script makes (fetch and XMLHttpRequest): the
  * method, the URL (resolved by the host against the page), the header lines
@@ -322,6 +327,8 @@ struct bind_image {
  * request is made from when it is not the page's own (a frame's: "null" for
  * an opaque one, or scheme://host[:port]); NULL for the page's.  window is
  * the window whose document makes the request (NULL: the page's own).
+ * redirect (a BIND_REDIRECT_*) says whether a redirect is followed, fails the
+ * request, or is the response (an opaque redirect).
  */
 struct bind_request {
 	const char *method;
@@ -333,14 +340,22 @@ struct bind_request {
 	int mode;
 	const char *origin;
 	struct bind_window *window;
+	int redirect;
 };
+
+/* The type of a request's response (as Response.type names it). */
+#define BIND_RESPONSE_BASIC		0
+#define BIND_RESPONSE_CORS		1
+#define BIND_RESPONSE_OPAQUE		2
+#define BIND_RESPONSE_OPAQUE_REDIRECT	3
 
 /*
  * Completion of a request: the error (0 when a response came), its status,
- * final URL, header lines ("Name: value" each ending in LF) and body.
+ * final URL, header lines ("Name: value" each ending in LF), body and type
+ * (a BIND_RESPONSE_*: basic when every hop stayed in the request's origin).
  */
 typedef void (*bind_request_done)(void *context, int error, int status, const char *url,
-				  const char *headers, const unsigned char *bytes, size_t length);
+				  const char *headers, const unsigned char *bytes, size_t length, int type);
 
 /*
  * What the window asks of its host: where the console's lines go (one

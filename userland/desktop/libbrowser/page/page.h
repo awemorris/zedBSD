@@ -322,6 +322,8 @@ struct page {
 	int laying_out;
 	/* Set by a layout that found every sheet and web font in: page_set_time resolves document.fonts.ready. */
 	int fonts_ready_due;
+	/* Set by a layout of a frame's document whose fonts.ready is not resolved: page_set_time looks at the frames' documents. */
+	int frame_fonts_due;
 	/* How many works of this page are lent now (the caller of the outermost lend starts the fetches its works met). */
 	int lending;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
@@ -608,6 +610,7 @@ void page_sandbox_add(struct page *page, unsigned flags);
 void page_frames_init(struct page *page);
 void page_frames_release(struct page *page);
 int page_frames_checkpoint(struct page *page);
+int page_frames_fonts_settle(struct page *page);
 int page_frames_inserted(struct page *page, struct dom_node *node);
 void page_frames_size(struct page *page);
 void page_set_frame_tally(struct page *page, struct bind_frame_tally *tally);
@@ -686,6 +689,7 @@ int page_fonts_add_frame(struct page *page, struct dom_document *document, const
 int page_fonts_install(struct page *page);
 void page_fonts_fetch_wanted(struct page *page);
 int page_fonts_pending(const struct page *page);
+int page_fonts_pending_scope(const struct page *page, uint32_t scope);
 void page_fonts_release(struct page *page);
 
 /* Scripts, events and time (script.c). */

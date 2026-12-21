@@ -4,8 +4,9 @@
 
 // The network objects of the web platform written in the page's own language: fetch, Headers,
 // Request, Response, Blob, File, FileReader, FormData, TextEncoder, TextDecoder, XMLHttpRequest, sendBeacon.
-// bind/prelude.c runs this over a few natives: send(method, url, headerLines, body, callback, credentials, mode) starts a
-// request (the page's loader; callback(error, status, url, headerLines, bodyBuffer) is called on the page's event loop; the body
+// bind/prelude.c runs this over a few natives: send(method, url, headerLines, body, callback, credentials, mode, referrer,
+// referrerPolicy, redirect) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer, type) is
+// called on the page's event loop, type 0 basic, 1 cors, 2 opaque, 3 opaqueredirect; the body
 // of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; a response's body is an ArrayBuffer),
 // cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode)
 // a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer], and
@@ -690,6 +691,7 @@
   var METHODS = { DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };
   var CREDENTIALS = ['omit', 'same-origin', 'include'];
   var MODES = ['same-origin', 'no-cors', 'cors', 'navigate'];
+  var REDIRECTS = ['follow', 'error', 'manual'];
   // The referrer policies a Request may name, and its referrer: "" (none), or a URL that stands for the document
   // ("about:client" for the document itself, and for a URL of another origin).
   var REFERRER_POLICIES = ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin',
@@ -736,7 +738,9 @@
       hidden(this, '_credentials', init.credentials !== undefined ? String(init.credentials) : (src ? src._credentials : 'same-origin'));
       hidden(this, '_mode', mode);
       hidden(this, '_cache', init.cache !== undefined ? init.cache : (src ? src._cache : 'default'));
-      hidden(this, '_redirect', init.redirect !== undefined ? init.redirect : (src ? src._redirect : 'follow'));
+      if (init.redirect !== undefined && REDIRECTS.indexOf(String(init.redirect)) < 0)
+        throw new TypeError("Failed to construct 'Request': The provided value '" + init.redirect + "' is not a valid enum value of type RequestRedirect.");
+      hidden(this, '_redirect', init.redirect !== undefined ? String(init.redirect) : (src ? src._redirect : 'follow'));
       hidden(this, '_referrer', init.referrer !== undefined ? requestReferrer(init.referrer) : (src ? src._referrer : 'about:client'));
       if (init.referrerPolicy !== undefined && REFERRER_POLICIES.indexOf(String(init.referrerPolicy)) < 0)
         throw new TypeError("Failed to construct 'Request': The provided value '" + init.referrerPolicy + "' is not a valid enum value of type ReferrerPolicy.");
@@ -764,19 +768,15 @@
   def(g, 'Request', Request);
 
   // ---- fetch
-  function sameOrigin(url) {
-    try { new g.URL(url); } catch (e) { return true; }
-    return native.ownsURL(String(url));
-  }
-  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy) {
+  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
-    id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer) {
-      if (sync) { queued = [error, status, finalUrl, lines, buffer]; return; }
-      callback(error, status, finalUrl, lines, buffer);
-    }, credentials, mode, referrer, referrerPolicy);
+    id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {
+      if (sync) { queued = [error, status, finalUrl, lines, buffer, type]; return; }
+      callback(error, status, finalUrl, lines, buffer, type);
+    }, credentials, mode, referrer, referrerPolicy, redirect);
     sync = false;
-    if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4]); });
+    if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
   }
   function networkError() { return new TypeError('Failed to fetch'); }
@@ -790,16 +790,17 @@
       headers = new Headers(request._headers);
       body = request._body;
       if (/^(data|blob|file):/i.test(request._url)) headers = new Headers();
-      id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer) {
+      id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {
         if (finished) return;
         finished = true;
         if (error !== 0) { if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort); reject(networkError()); return; }
-        if (status === 0 && request._mode === 'no-cors') {
-          // Another origin's response to a no-cors request: opaque (no status, headers, URL or body).
+        if (type === 2 || type === 3) {
+          // Another origin's response to a no-cors request (opaque), or a redirect of the manual mode (opaqueredirect, its
+          // URL kept): no status, headers or body.
           if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
           response = new Response(null, { status: 200, headers: new Headers() });
           response._headers._guard = 'immutable';
-          response._status = 0; response._statusText = ''; response._url = ''; response._type = 'opaque';
+          response._status = 0; response._statusText = ''; response._url = type === 3 ? finalUrl : ''; response._type = type === 3 ? 'opaqueredirect' : 'opaque';
           resolve(response);
           return;
         }
@@ -811,13 +812,13 @@
         response._headers = parseHeaderLines(lines);
         response._url = finalUrl;
         response._redirected = finalUrl !== request._url.split('#')[0] && finalUrl !== request._url;
-        response._type = sameOrigin(request._url) && sameOrigin(finalUrl) ? 'basic' : 'cors';
+        response._type = type === 1 ? 'cors' : 'basic';
         if (response._headers.get('content-type') === null && /^data:/i.test(request._url)) {
           response._headers.set('content-type', dataUrlType(request._url));
         }
         response._headers._guard = 'immutable';
         resolve(response);
-      }, request._credentials, request._mode, request._referrer, request._referrerPolicy);
+      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect);
       if (signal) {
         onabort = function () {
           if (finished) {

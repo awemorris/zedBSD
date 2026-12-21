@@ -91,7 +91,8 @@
     tag(NavigatorUAData, 'NavigatorUAData');
     def(g, 'NavigatorUAData', NavigatorUAData);
     Object.defineProperty(g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator), 'userAgentData', {
-      get: function userAgentData() { return secureContext() ? new NavigatorUAData(token) : undefined; }, enumerable: true, configurable: true
+      get: Object.getOwnPropertyDescriptor({ get userAgentData() { NAVIGATOR_CHECK(this); return secureContext() ? new NavigatorUAData(token) : undefined; } }, 'userAgentData').get,
+      enumerable: true, configurable: true
     });
   })();
   if (!g.open) def(g, 'open', function open() { return null; });

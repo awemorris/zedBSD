@@ -1378,8 +1378,16 @@ gpu_stage(
 			continue;
 		}
 
-		/* A backdrop filter works on pixels already drawn; the GPU path draws none of it. */
-		if (item->kind == PAINT_BACKDROP || item->kind == PAINT_GROUP_END)
+		/* A backdrop filter works on pixels already drawn: the CPU renderer draws its rectangle again, staged as one image (one that changes nothing is skipped). */
+		if (item->kind == PAINT_BACKDROP) {
+			if (!paint_group_draws(item))
+				continue;
+			status = gpu_stage_group(gpu, list, text, scroll, index, index, extent, paint_clips_top(&clips), video, &skipped);
+			if (status != 0)
+				return status;
+			continue;
+		}
+		if (item->kind == PAINT_GROUP_END)
 			continue;
 
 		/* A frame committed apart that the drawing did not resolve shows nothing. */
@@ -1465,7 +1473,9 @@ gpu_group_shows_layer(
 
 /*
  * Stages a filtered group: drawn apart by the CPU renderer (the filters work on its pixels) and put on the page as an
- * image over the group's rectangle.  The same pixels as an earlier frame's get the same serial, so the atlas keeps them.
+ * image over the group's rectangle.  A backdrop item (start is end) is staged the same way: the page up to it drawn
+ * again by the CPU renderer inside its rectangle, filtered, as an opaque image.  The same pixels as an earlier frame's
+ * get the same serial, so the atlas keeps them.
  */
 static int
 gpu_stage_group(
@@ -1500,9 +1510,13 @@ gpu_stage_group(
 		inner.picture_context = video->picture_context;
 	}
 	*skipped = 0;
-	status = paint_software_group(list, text, start, end, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
+	group = wb_vector_at(&list->items, start);
+	if (group->kind == PAINT_BACKDROP)
+		status = paint_software_backdrop(list, text, start, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
+	else
+		status = paint_software_group(list, text, start, end, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
 	if (status == ENOMEM) {
-		/* No memory to draw it apart: the caller stages its items as they are. */
+		/* No memory to draw it apart: the caller stages its items as they are (a backdrop is left out). */
 		*skipped = 1;
 		return 0;
 	}
@@ -1537,7 +1551,6 @@ gpu_stage_group(
 	}
 
 	/* The picture as an image over the group's rectangle (already scrolled, so the item's scroll goes back in); the corners of its clips are cut into it already. */
-	group = wb_vector_at(&list->items, start);
 	group_scroll = paint_item_scroll(scroll, group);
 	image.pixels = picture.pixels;
 	image.width = picture.width;
