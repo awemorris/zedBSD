@@ -2604,7 +2604,7 @@ cascade_presentational(
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
 
-	/* An SVG element's fill, stroke, color and opacity attributes are presentation attributes: declarations of specificity zero. */
+	/* An SVG element's fill, stroke, color, opacity, font and visibility attributes are presentation attributes: declarations of specificity zero. */
 	if (error == 0 && element->ns == DOM_NS_SVG) {
 		value = dom_attribute_ascii(element, "fill");
 		if (value != NULL)
@@ -2624,6 +2624,12 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "font-weight");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_value(&units, "font-weight", value);
+		value = dom_attribute_ascii(element, "font-family");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "font-family", value);
+		value = dom_attribute_ascii(element, "visibility");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "visibility", value);
 	}
 
 	/* An svg element's width and height are presentation attributes too, so a percentage is one of the containing block. */
@@ -2821,7 +2827,7 @@ cascade_hint_color(
 	return error;
 }
 
-/* Appends the value of a presentation attribute as one declaration, trimmed; a value that could end it or start another is not a hint. */
+/* Appends the value of a presentation attribute as one declaration, trimmed; a value that could end it or start another (an unclosed quote among them) is not a hint. */
 static int
 cascade_hint_value(
 	struct wb_units *units,
@@ -2832,6 +2838,7 @@ cascade_hint_value(
 	size_t last;
 	size_t index;
 	uint16_t unit;
+	uint16_t quote;
 	int depth;
 	int error;
 
@@ -2857,6 +2864,7 @@ cascade_hint_value(
 
 	/* Rejects what could end the declaration, start a block or a comment, or escape, and unbalanced parentheses. */
 	depth = 0;
+	quote = 0;
 	for (index = first; index < last; index++) {
 		unit = vm_string_at(value, index);
 		if (unit == '(')
@@ -2865,13 +2873,17 @@ cascade_hint_value(
 			depth--;
 		if (depth < 0)
 			return 0;
-		if (unit == ';' || unit == '{' || unit == '}' || unit == '!' || unit == '\\' ||
-		    unit == '"' || unit == '\'' || unit < ' ')
+		if (unit == ';' || unit == '{' || unit == '}' || unit == '!' || unit == '\\' || unit < ' ')
 			return 0;
+		/* A quoted name (a font family's) is closed by the same quote. */
+		if ((unit == '"' || unit == '\'') && quote == 0)
+			quote = unit;
+		else if (unit == quote)
+			quote = 0;
 		if (unit == '/' && index + 1U < last && vm_string_at(value, index + 1U) == '*')
 			return 0;
 	}
-	if (depth != 0)
+	if (depth != 0 || quote != 0)
 		return 0;
 
 	/* Writes the declaration. */
