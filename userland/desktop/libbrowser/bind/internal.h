@@ -356,6 +356,8 @@ struct bind_window {
 	/* Active parse calls defer requested EOF until the outer native stack unwinds. */
 	unsigned document_parser_depth;
 	int document_parser_close;
+	/* How many of the window's beforeunload, pagehide and unload events are being dispatched (the document's unload counter). */
+	unsigned unload_depth;
 	struct vm_object *prototypes[BIND_INTERFACES];
 	struct vm_object *console;
 	struct vm_cell *listeners;

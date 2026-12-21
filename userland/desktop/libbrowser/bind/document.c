@@ -903,8 +903,14 @@ document_open(
 		return status;
 	}
 
-	/* A primary Page's script run by its parser opens nothing and gets the document back. */
+	/* A document being unloaded (its beforeunload, pagehide or unload, or being left) opens nothing. */
 	window = document->view;
+	if (count < 3U && window != NULL && !window->detached && (window->unloading || window->unload_depth != 0)) {
+		*result = this_value;
+		return 0;
+	}
+
+	/* A primary Page's script run by its parser opens nothing and gets the document back. */
 	if (count < 3U && window != NULL && !window->owned && !window->detached) {
 		status = ENOTSUP;
 		if (window->host.document_open != NULL)
