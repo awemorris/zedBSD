@@ -10,15 +10,6 @@
  * command: the 32-bit instructions with the bits that fix each of them, the
  * names of the registers and of the rounding modes, and the names of the
  * control and status registers.
- *
- * Values referenced: [RVISA] The RISC-V Instruction Set Manual, Volume I:
- * Unprivileged Architecture, chapter "RV32/64G Instruction Set Listings" for
- * the fields of every instruction, the chapter "Zicsr" and "Zifencei" for
- * the control and status register instructions and fence.i, and the chapter
- * "Zihintpause"; [RVPRIV] Volume II: Privileged Architecture, the
- * instruction listing of the machine-level ISA and the control and status
- * register address map; [RVPSABI] the RISC-V ELF psABI specification,
- * chapter "Register Convention" for the ABI names of the registers.
  */
 
 #include "userland/base/objdump/dis-riscv64.h"
@@ -350,7 +341,7 @@ const struct dis_rv_form dis_rv_forms[] = {
 	/*
 	 * The environment calls, the privileged instructions and the Zicsr instructions (SYSTEM, opcode 1110011).  sfence.vma has funct7 0001001 and rd = 0; its two registers are the operands.
 	 *
-	 * Values referenced: [RVISA] Volume I, chapter "RV32/64G Instruction Set Listings" and [RVPRIV] Volume II, chapter "Machine-Level ISA" (the privileged instruction listing).
+	 * Values referenced: [RVISA] Volume I, chapter "RV32/64G Instruction Set Listings" and chapter "Zicsr", Control and Status Register Instructions; Volume II (Privileged Architecture) of the RISC-V Instruction Set Manual, chapter "Machine-Level ISA", the privileged instruction listing.
 	 */
 	{ DIS_RV_MASK_ALL, 0x00000073U, "ecall", DIS_RV_FMT_NONE, DIS_RV_RM_NONE, DIS_RV_ALIAS_NONE },
 	{ DIS_RV_MASK_ALL, 0x00100073U, "ebreak", DIS_RV_FMT_NONE, DIS_RV_RM_NONE, DIS_RV_ALIAS_NONE },
@@ -372,7 +363,8 @@ const struct dis_rv_form dis_rv_forms[] = {
 /*
  * The names of the control and status registers.
  *
- * Values referenced: [RVPRIV] "Control and Status Register Listing" of the
+ * Values referenced: Volume II (Privileged Architecture) of the RISC-V
+ * Instruction Set Manual, "Control and Status Register Listing" of the
  * machine-level ISA chapter and the supervisor-level ISA chapter; [RVISA]
  * Volume I, chapter "Zicsr" and the counter CSRs of "Zicntr" and "Zihpm";
  * the debug registers of the debug specification's CSR table.  Only the

@@ -61,6 +61,7 @@ extern const struct objdump_disassembler objdump_disassembler_x86_64;
  */
 extern const struct objdump_disassembler objdump_disassembler_arm64;
 
+/*
  * The decoder of riscv64 code: the RV64GC instructions (the compressed ones
  * written under the name of the instruction they stand for) and the privileged
  * instructions sret, mret, wfi and sfence.vma.  An instruction is 2 or 4
