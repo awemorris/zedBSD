@@ -2257,6 +2257,14 @@ style_shorthand_longhands(
 	const struct vm_string *name)
 {
 	const char *const *longhands;
+	uint16_t first;
+
+	/* The shorthands begin with g (grid), f (flex) or p (position-try). */
+	if (name->length == 0)
+		return NULL;
+	first = vm_string_at(name, 0);
+	if (first != 'g' && first != 'f' && first != 'p')
+		return NULL;
 
 	/* A grid shorthand, else a flex one, else position-try. */
 	longhands = css_grid_shorthand_longhands(name);
@@ -2475,8 +2483,9 @@ style_canonical_anchor(
 
 	/* Other than the position-* properties, only a function's arguments are reordered. */
 	*out = value;
-	if (!vm_string_equal_ascii(name, "position-try") && !vm_string_equal_ascii(name, "position-try-fallbacks") &&
-	    !vm_string_equal_ascii(name, "position-visibility") && !vm_string_equal_ascii(name, "position-area")) {
+	if (!style_name_starts(name, "position-") ||
+	    (!vm_string_equal_ascii(name, "position-try") && !vm_string_equal_ascii(name, "position-try-fallbacks") &&
+	    !vm_string_equal_ascii(name, "position-visibility") && !vm_string_equal_ascii(name, "position-area"))) {
 		for (at = 0; at < value->length; at++) {
 			if (vm_string_at(value, at) == '(')
 				break;
