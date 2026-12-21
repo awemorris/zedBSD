@@ -3404,8 +3404,9 @@ page_frames_prune(
 	size_t kept;
 	int error;
 
+	/* None inside a lend or a painting (skipping only puts it off to the next layout). */
 	count = page->frame_cache.count;
-	if (count == 0 || !page->laid_out)
+	if (count == 0 || !page->laid_out || page->lending != 0 || page->painting != 0)
 		return;
 	for (index = 0; index < count; index++) {
 		if (((struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->on)
