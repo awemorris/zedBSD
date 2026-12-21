@@ -446,7 +446,7 @@
       for (i = 0; i < disposed.length; i++) fire(disposed[i], new SAFE_EVENT('dispose'), 'dispose');
     }
     function queueHashChange(oldURL, newURL) {
-      setTimeout(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);
+      SET_TIMEOUT(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);
     }
     // The URL and history update steps: pushState(), replaceState() and intercepted navigations.
     function updateURLAndHistory(url, classic, handling) {
@@ -753,7 +753,7 @@
     }
     function runJavascriptURL(url) {
       var source = percentDecode(url.slice(url.indexOf(':') + 1));
-      setTimeout(function () { evaluate(source); }, 0);
+      SET_TIMEOUT(function () { evaluate(source); }, 0);
     }
 
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
@@ -805,7 +805,7 @@
 
     // A traversal runs as a task, like the browser's own back and forward.
     function traverse(find) {
-      setTimeout(function () {
+      SET_TIMEOUT(function () {
         var entry = find(), t, same;
         if (!entry) return;
         t = upcomingTraverse.get(entry.key) || null;
@@ -969,7 +969,7 @@
       else return false;
       win = step.frame.isConnected ? step.frame.contentWindow : null;
       if (!win) return true;
-      setTimeout(function () {
+      SET_TIMEOUT(function () {
         try { stepsOf(win.history).traverseKey(delta < 0 ? step.prev : step.key); } catch (e) { }
       }, 0);
       return true;
@@ -1264,16 +1264,16 @@
     }
     function stop(element, state) {
       var i;
-      for (i = 0; i < state.timers.length; i++) clearTimeout(state.timers[i]);
+      for (i = 0; i < state.timers.length; i++) CLEAR_TIMEOUT(state.timers[i]);
       active.delete(element);
       if (!state.ended && state.started) fire(element, 'animationcancel', state.name, 0);
     }
     function begin(element, name, delay, duration, iterations) {
       var state = { name: name, pass: pass, timers: [], started: false, ended: false };
       active.set(element, state);
-      state.timers.push(setTimeout(function () { state.started = true; fire(element, 'animationstart', name, 0); }, delay > 0 ? delay : 0));
+      state.timers.push(SET_TIMEOUT(function () { state.started = true; fire(element, 'animationstart', name, 0); }, delay > 0 ? delay : 0));
       if (isFinite(iterations) && iterations >= 0) {
-        state.timers.push(setTimeout(function () {
+        state.timers.push(SET_TIMEOUT(function () {
           state.ended = true;
           fire(element, 'animationend', name, duration * iterations / 1000);
         }, (delay > 0 ? delay : 0) + duration * iterations));
@@ -1316,7 +1316,7 @@
     def(g, 'TransitionEvent', TransitionEvent);
   }
   (function () {
-    var SAFE_TRANSITION_EVENT = g.TransitionEvent, SET_TIMEOUT = setTimeout, CLEAR_TIMEOUT = clearTimeout;
+    var SAFE_TRANSITION_EVENT = g.TransitionEvent;
     var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);
     var MAP_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
     // The transitions that run: the element, to the properties (by number) of it, to the state of the transition.

@@ -26,6 +26,8 @@
   // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.
   function apiBase() { return g.document ? g.document.baseURI : g.location.href; }
   var KEY = {};
+  // The timers this file's own tasks are queued with, taken before any script of the page runs (a page may replace the globals).
+  var SET_TIMEOUT = g.setTimeout, CLEAR_TIMEOUT = g.clearTimeout;
   // The event handlers (onload and the like) that XMLHttpRequest and FileReader call themselves (fire below), by object and type: each
   // is { f: the function, t: native.incumbent() of the script that set it }, and fire calls f with that script's realm as the
   // incumbent (HTML's callback context), as the browser calls the handlers of its own objects.
@@ -844,7 +846,7 @@
     var ev = type === 'readystatechange' ? new Event(type) : new g.ProgressEvent(type, { loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded });
     var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];
     if (h && typeof h.f === 'function') {
-      try { native.callAs(h.t, h.f, target, ev); } catch (e) { setTimeout(function () { throw e; }, 0); }
+      try { native.callAs(h.t, h.f, target, ev); } catch (e) { SET_TIMEOUT(function () { throw e; }, 0); }
     }
     target.dispatchEvent(ev);
   }
@@ -873,7 +875,7 @@
       if (this._state === 1) throw new DOMException("Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.", 'InvalidStateError');
       this._state = 1; this._result = null; this._error = null;
       run = ++this._run;
-      setTimeout(function () {
+      SET_TIMEOUT(function () {
         var bytes = blob._bytes, n = bytes.length, result;
         if (self._run !== run) return;
         fire(self, 'loadstart', 0);
@@ -1057,12 +1059,12 @@
     }
     _abortQuiet() {
       if (this._id) { native.cancel(this._id); this._id = 0; }
-      if (this._timer) { clearTimeout(this._timer); this._timer = 0; }
+      if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }
     }
     _finish(error, status, finalUrl, lines, buffer) {
       var kind = error !== 0 ? 'error' : 'load', length;
       this._id = 0;
-      if (this._timer) { clearTimeout(this._timer); this._timer = 0; }
+      if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }
       if (error === 0) {
         this._status = status;
         this._statusText = STATUS_TEXT[status] || '';
@@ -1109,7 +1111,7 @@
         return;
       }
       if (this._timeout > 0) {
-        this._timer = setTimeout(function () {
+        this._timer = SET_TIMEOUT(function () {
           self._timer = 0;
           if (self._id) { native.cancel(self._id); self._id = 0; }
           self._status = 0; self._clear();

@@ -42,18 +42,18 @@
       }
       _arm() {
         var self = this, left;
-        if (this._timer) clearTimeout(this._timer);
+        if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
         if (this._state !== 'running') return;
         left = this._total() - this.currentTime;
         if (!isFinite(left)) return;
-        this._timer = setTimeout(function () { self._finish(); }, Math.max(0, left));
+        this._timer = SET_TIMEOUT(function () { self._finish(); }, Math.max(0, left));
       }
       _finish() {
         if (this._state === 'finished' || this._state === 'idle') return;
         this._state = 'finished';
         this._hold = this._total();
-        if (this._timer) clearTimeout(this._timer);
+        if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
         this._finished.resolve(this);
         var ev = new Event('finish');
@@ -75,12 +75,12 @@
       set currentTime(v) { this._start = performance.now() - v; if (this._hold !== null) this._hold = v; this._arm(); }
       get timeline() { return document.timeline || null; }
       play() { if (this._state === 'finished' || this._state === 'idle') { this._start = performance.now(); this._hold = null; this._finished = deferred(); this._finished.promise.then(undefined, function () {}); } else if (this._hold !== null) { this._start = performance.now() - this._hold; this._hold = null; } this._state = 'running'; this._arm(); }
-      pause() { if (this._state === 'running') { this._hold = this.currentTime; this._state = 'paused'; if (this._timer) clearTimeout(this._timer); this._timer = 0; } }
+      pause() { if (this._state === 'running') { this._hold = this.currentTime; this._state = 'paused'; if (this._timer) CLEAR_TIMEOUT(this._timer); this._timer = 0; } }
       finish() { this._finish(); }
       cancel() {
         if (this._state === 'idle') return;
         this._state = 'idle';
-        if (this._timer) clearTimeout(this._timer);
+        if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
         this._finished.reject(new DOMException('The animation was aborted', 'AbortError'));
         this._finished = deferred();
