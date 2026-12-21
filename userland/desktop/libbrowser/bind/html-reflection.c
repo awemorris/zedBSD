@@ -18,7 +18,6 @@ static int button_type_get(struct vm_realm *realm, vm_value this_value, const vm
 static int button_type_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int button_value_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int button_value_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int button_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int label_for_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int label_for_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int meta_http_equiv_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -30,7 +29,7 @@ static int object_data_set(struct vm_realm *realm, vm_value this_value, const vm
 static const struct bind_attribute button_attributes[] = {
 	{ "type", button_type_get, button_type_set },
 	{ "value", button_value_get, button_value_set },
-	{ "form", button_form_get, NULL },
+	{ "form", bind_button_form_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -50,6 +49,7 @@ static const struct bind_attribute meta_attributes[] = {
 static const struct bind_attribute object_attributes[] = {
 	{ "data", object_data_get, object_data_set },
 	{ "contentDocument", bind_object_document, NULL },
+	{ "form", bind_object_form_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -586,24 +586,20 @@ bind_reflection_base(
 	return 0;
 }
 
-/* Reports the button's form owner, or null (form). */
+/* Reports an exact tagged listed control's form owner, or null (form). */
 static int
-button_form_get(
+reflection_form_owner(
 	struct vm_realm *realm,
 	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
+	int tag,
 	vm_value *result)
 {
 	struct dom_element *element;
 	struct dom_element *owner;
 	int error;
 
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* Requires an actual HTML button even when the getter is borrowed. */
-	error = reflection_this(realm, this_value, DOM_TAG_BUTTON, &element);
+	/* Requires the interface's actual HTML element even when the getter is borrowed. */
+	error = reflection_this(realm, this_value, tag, &element);
 	if (error != 0)
 		return error;
 
@@ -617,6 +613,22 @@ button_form_get(
 	/* Succeeded: the owner's wrapper. */
 	return bind_wrap(NULL, &owner->node, result);
 }
+
+/* The listed controls' read-only form owner getters, one brand each. */
+#define FORM_OWNER(function, tag) \
+	int bind_##function##_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		UNUSED_PARAMETER(args); \
+		UNUSED_PARAMETER(count); \
+		return reflection_form_owner(realm, this_value, tag, result); \
+	}
+
+FORM_OWNER(button, DOM_TAG_BUTTON)
+FORM_OWNER(fieldset, DOM_TAG_FIELDSET)
+FORM_OWNER(object, DOM_TAG_OBJECT)
+FORM_OWNER(output, DOM_TAG_OUTPUT)
+FORM_OWNER(select, DOM_TAG_SELECT)
+FORM_OWNER(textarea, DOM_TAG_TEXTAREA)
 
 /* Reports canonical button type, including the context-dependent Auto state. */
 static int
