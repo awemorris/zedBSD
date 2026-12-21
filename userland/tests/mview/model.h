@@ -190,9 +190,27 @@ struct mview_input {
 	int quit;
 };
 
+/* The alpha, out of 255, from which a texel counts as opaque: the cut-out test's 0.5. */
+#define MVIEW_PLAIN_ALPHA_MIN	128U
+
 /* The model owns every array it reads; free releases them after any failure. */
 int mview_model_load(struct mview_model *model, const char *directory);
 void mview_model_free(struct mview_model *model);
+
+/*
+ * Prepares the plain colouring, which samples no texture: each material's
+ * colour times the mean of its texture's opaque texels (alpha >= 128),
+ * and the index list with every cut-out triangle whose centroid texel is
+ * transparent left out.
+ *
+ * indices receives model->triangle_count * 3 entries: the kept indices of
+ * each group in group order, the rest zero.  groups receives
+ * model->group_count entries: the same materials, first and count over
+ * indices (a count may be 0).  colors receives model->material_count
+ * colours (alpha is the material's own).  The caller allocates all three.
+ * Returns the number of indices kept.  The model must have loaded.
+ */
+uint32_t mview_model_plain(const struct mview_model *model, uint32_t *indices, struct mview_group *groups, float (*colors)[4]);
 
 /* The camera is plain arithmetic, shared by the renderer and the input handler. */
 void mview_camera_fit(struct mview_camera *camera, const float minimum[3], const float maximum[3], uint32_t width, uint32_t height);
