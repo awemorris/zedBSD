@@ -364,6 +364,7 @@ void paint_clips_pop(struct paint_clips *clips);
 const struct paint_clip *paint_clips_top(const struct paint_clips *clips);
 void paint_clip_round_span(const struct paint_clip_round *round, float y, float *left, float *right);
 float paint_clip_cover(const struct paint_clip *clip, int x, int y);
+const struct paint_item *paint_frame_at(const struct paint_list *list, const struct paint_scroll *scroll, float x, float y);
 
 /*
  * A filtered group drawn apart by the CPU renderer, in the target's pixels, straight alpha; the caller frees pixels.

@@ -51,6 +51,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -951,6 +952,87 @@ paint_clip_cover(
 	if (high <= low)
 		return 0.0f;
 	return high - low;
+}
+
+/*
+ * Tells whether a point of the target (in pixels) is inside a clip: inside
+ * its rectangle and inside the curves of the rounded corners it keeps.
+ */
+static int
+paint_clip_holds(
+	const struct paint_clip *clip,
+	float x,
+	float y)
+{
+	float from;
+	float to;
+	int index;
+
+	/* Outside the rectangle. */
+	if (x < clip->left || x >= clip->right || y < clip->top || y >= clip->bottom)
+		return 0;
+
+	/* Outside a rounded corner's curve on the point's row. */
+	for (index = 0; index < clip->round_count; index++) {
+		paint_clip_round_span(&clip->round[index], y, &from, &to);
+		if (x < from || x >= to)
+			return 0;
+	}
+
+	/* Inside every edge and curve. */
+	return 1;
+}
+
+/*
+ * Finds the frame item (PAINT_FRAME) a point of the target (in pixels, the
+ * list drawn at a scroll) is on: the last painted there whose box and
+ * clips (with their rounded corners, as the renderers cut it) hold the
+ * point; NULL when none does.
+ */
+const struct paint_item *
+paint_frame_at(
+	const struct paint_list *list,
+	const struct paint_scroll *scroll,
+	float x,
+	float y)
+{
+	const struct paint_item *found;
+	const struct paint_item *item;
+	struct paint_clips clips;
+	layout_unit item_scroll;
+	float left;
+	float top;
+	size_t index;
+
+	/* The clips are followed over the whole list, which the target does not bound. */
+	paint_clips_init(&clips, INT_MAX, INT_MAX);
+	found = NULL;
+	for (index = 0; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		item_scroll = paint_item_scroll(scroll, item);
+		if (item->kind == PAINT_CLIP) {
+			paint_clips_push(&clips, item, item_scroll);
+			continue;
+		}
+		if (item->kind == PAINT_UNCLIP) {
+			paint_clips_pop(&clips);
+			continue;
+		}
+		if (item->kind != PAINT_FRAME)
+			continue;
+
+		/* A frame whose box or clips leave the point out does not take it. */
+		left = layout_to_px(item->x);
+		top = layout_to_px(item->y - item_scroll);
+		if (x < left || x >= left + layout_to_px(item->width) || y < top || y >= top + layout_to_px(item->height))
+			continue;
+		if (!paint_clip_holds(paint_clips_top(&clips), x, y))
+			continue;
+		found = item;
+	}
+
+	/* The frame painted last there, or none. */
+	return found;
 }
 
 /*
