@@ -613,8 +613,8 @@ style_read(
 	if (exact != NULL)
 		*exact = clean;
 
-	/* A reader shares them with the later readers. */
-	if (!change) {
+	/* A reader shares them with the later readers (an element with no source has nothing worth keeping). */
+	if (!change && source != NULL) {
 		status = style_cache_store(realm, element, list, from, clean);
 		if (status != 0) {
 			style_list_release(realm, list);
@@ -713,6 +713,10 @@ style_round_trips(
 	depth = 0;
 	for (at = 0; at < length; at++) {
 		unit = wide != NULL ? wide[at] : narrow[at];
+
+		/* A name is cut at its first colon wherever it stands. */
+		if (unit == ':' && name)
+			return 0;
 		if (quote != 0) {
 			if (unit == '\\')
 				at++;
@@ -725,8 +729,6 @@ style_round_trips(
 		} else if (unit == ')' && depth > 0) {
 			depth--;
 		} else if (unit == ';' && depth == 0) {
-			return 0;
-		} else if (unit == ':' && name) {
 			return 0;
 		}
 	}
@@ -1316,7 +1318,7 @@ style_set(
 	/* Succeeded: the attribute holds the declarations, which the element keeps unless another change came in between. */
 	status = style_write(realm, element, &list, &written);
 	if (status == 0 && exact && element->inline_style_source == written)
-		status = style_cache_store(realm, element, &list, vm_value_cell(written), 1);
+		(void)style_cache_store(realm, element, &list, vm_value_cell(written), 1);
 
 cleanup:
 	/* The serialized attribute now owns the values; no caller root remains. */
@@ -1422,15 +1424,15 @@ style_remove(
 
 	/* Nothing removed leaves the attribute as it is, and the declarations (if they were not split) what the element keeps. */
 	if (!removed) {
-		if (!expanded)
-			status = style_cache_store(realm, element, &list, key, exact);
+		if (!expanded && key != VM_VALUE_NULL)
+			(void)style_cache_store(realm, element, &list, key, exact);
 		goto cleanup;
 	}
 
 	/* Succeeded: the attribute holds the rest, which the element keeps unless another change came in between. */
 	status = style_write(realm, element, &list, &written);
 	if (status == 0 && exact && !expanded && element->inline_style_source == written)
-		status = style_cache_store(realm, element, &list, vm_value_cell(written), 1);
+		(void)style_cache_store(realm, element, &list, vm_value_cell(written), 1);
 
 cleanup:
 	/* The caller receives a value after the transient list is no longer used. */
@@ -3392,7 +3394,7 @@ style_css_text_set(
 	/* Succeeded: the attribute holds them. */
 	status = style_write(realm, element, &kept, &written);
 	if (status == 0 && clean && element->inline_style_source == written)
-		status = style_cache_store(realm, element, &kept, vm_value_cell(written), 1);
+		(void)style_cache_store(realm, element, &kept, vm_value_cell(written), 1);
 
 cleanup:
 	/* Each temporary list and converted input leaves the root set. */
