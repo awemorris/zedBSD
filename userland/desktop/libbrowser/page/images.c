@@ -1140,7 +1140,8 @@ images_svg_paint(
 	paint->stroke_kind = CSS_PAINT_NONE;
 	paint->text = text;
 	if (style != NULL) {
-		paint->font_size = style->font_size;
+		/* The size in CSS pixels: the svg's user units, which its drawing scales by the zoom. */
+		paint->font_size = style->font_size / (style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f);
 		paint->font_weight = style->font_weight;
 		paint->monospace = style->generic_family == CSS_FAMILY_MONOSPACE;
 		paint->color = style->color;
@@ -1249,9 +1250,9 @@ images_svg(
 
 	/* Drawn before: the key has the paint; what the page's style gives the elements inside (0 when nothing) is compared as the markup is. */
 	digest = page_svg_style_digest(element, &paint);
-	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d", (const void *)element, (unsigned)paint.color,
+	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%g", (const void *)element, (unsigned)paint.color,
 	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (double)paint.font_size, paint.font_weight,
-	    paint.monospace);
+	    paint.monospace, style != NULL ? (double)style->zoom_eff : 1.0);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
 	document = element->node.document;
 	if (image != NULL && image->markup_document == document && image->markup_generation == document->svg_markup_generation)
