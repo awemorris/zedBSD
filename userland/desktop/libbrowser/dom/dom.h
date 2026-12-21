@@ -506,6 +506,8 @@ struct dom_element {
 	void *frame_remote;
 	/* That frame is loading a document (its parent's load waits for it). */
 	int frame_remote_loading;
+	/* The number windows of other agents name the iframe's browsing context by while it is the view's agent's (0: none given yet); never given again. */
+	uint64_t frame_number;
 	/* The target name of the iframe's browsing context (its window.name), and whether it has been taken from the name attribute yet. */
 	struct vm_string *frame_name;
 	int frame_named;
@@ -663,6 +665,8 @@ struct dom_document {
 	uint32_t quiet_generation;
 	/* Grows only when what the lookup tables below hold may change: a subtree that goes in or out holds an HTML iframe or object or an element with a non-empty id, an attribute named id changes, or the whole document changes.  It is not a generation of the tree's shape in general: a child going in or out without those does not grow it. */
 	uint32_t tree_generation;
+	/* Grows when what an SVG reference by id (a <use>, a clip-path, a url(#id) paint) draws may change: an SVG element with an id goes in or out, an SVG element's id changes, or a node under an SVG element with an id changes (change.c). */
+	uint32_t svg_reference_generation;
 	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
 	unsigned long base_generation;
 	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (lookup.c). */
@@ -820,7 +824,9 @@ enum dom_change_kind {
 	/* The change reaches the whole document (the :target element). */
 	DOM_CHANGE_DOCUMENT,
 	/* The adopted sheets or the rules of a sheet changed: the style engine is made again. */
-	DOM_CHANGE_SHEETS
+	DOM_CHANGE_SHEETS,
+	/* The element's animated style (a running transition) is to be computed again for the next frame. */
+	DOM_CHANGE_ANIMATION
 };
 
 /*
@@ -913,6 +919,8 @@ int dom_is_host_including_inclusive_ancestor(const struct dom_node *ancestor, co
 int dom_form_listed(const struct dom_element *element);
 int dom_form_control_member(const struct dom_element *element);
 struct dom_element *dom_form_owner(const struct dom_element *element);
+struct dom_element *dom_form_reported_owner(const struct dom_element *element);
+struct dom_element *dom_label_control(const struct dom_element *label);
 int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, struct dom_element *element);
 struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
 void dom_form_past_names_prune(struct dom_element *form);

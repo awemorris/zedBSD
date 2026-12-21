@@ -69,6 +69,8 @@
   function portExport(port) {
     var s = stateOf(port), move = s.id, ids = null, peer = s.peer, ps = peer !== null ? stateOf(peer) : null,
         queued = s.queue, early = s.early, next = s.next, i;
+    // A port that was carried already (its writer ran the page's code since) cannot be carried again.
+    if (s.neutered) throw new SAFE_DOM_EXCEPTION('A MessagePort could not be cloned because it was detached.', 'DataCloneError');
     // A pair that does not cross agents yet is opened first (nothing has changed when that throws).
     if (move === 0) ids = native.portOpen(ps !== null && ps.open ? ps.queue.length : 0);
     // The port is gone before anything below writes a message, which may run the page's code (that cannot carry it again).

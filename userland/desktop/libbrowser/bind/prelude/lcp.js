@@ -254,7 +254,7 @@
         SET_ADD(observers, this);
         if (types.indexOf(TYPE) >= 0) {
           this._lcpWanted = true;
-          if (fresh && options.buffered && buffer.length) { this._lcpPending.push.apply(this._lcpPending, buffer); deliver(this); }
+          if (fresh && options.buffered && buffer.length) { REFLECT_APPLY(this._lcpPending.push, this._lcpPending, buffer); deliver(this); }
         }
         if (types.indexOf('paint') >= 0) {
           this._paintWanted = true;

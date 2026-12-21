@@ -630,6 +630,15 @@ struct vm_function {
 /* The code was made at run time (eval, the Function constructor): positions in it are inside that code's own text. */
 #define VM_SOURCE_DYNAMIC	0x2U
 
+/* The script was let in by a policy's nonce or 'strict-dynamic': what it imports is let in too. */
+#define VM_SOURCE_CSP_TRUSTED	0x4U
+
+/*
+ * The code is no script's (eval's code when no script is known to have made it): it does not stand for its realm as the
+ * incumbent, so the one that is looked for goes on past it, out to the frame that called it.
+ */
+#define VM_SOURCE_NO_SCRIPT	0x8U
+
 /*
  * The metadata of the script a function was made in (a classic script, an
  * event handler, code made at run time).
@@ -763,6 +772,8 @@ struct vm_realm {
 	vm_direct_eval direct_eval;
 	/* The host's check of a string made into code (NULL: any string may be). */
 	vm_compile_strings compile_strings;
+	/* The function an import() call calls (undefined until the host sets it), which only the host's code can reach. */
+	vm_value import_loader;
 	struct vm_symbol *symbols[VM_SYMBOLS];
 	struct vm_object *lexicals;
 	vm_value exception;
@@ -981,6 +992,7 @@ struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm
 const struct vm_script_source *vm_script_source_of(vm_value source);
 vm_value vm_running_source(const struct vm_realm *realm);
 struct vm_realm *vm_incumbent_realm(const struct vm_heap *heap);
+vm_value vm_incumbent_source(const struct vm_heap *heap);
 
 /* What vm_incumbent_enter replaced, for vm_incumbent_leave to put back. */
 struct vm_incumbent_saved {

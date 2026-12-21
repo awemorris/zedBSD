@@ -97,6 +97,7 @@ static int page_layout_verify(struct page *page, const struct page_layout_args *
 static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
 static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
+static void page_svg_references_mark(struct page *page);
 static void page_layout_count(struct page *page);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute);
 static void page_change_removed(void *context, struct dom_node *node);
@@ -110,6 +111,7 @@ static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
 static int page_sticky_work(void *argument);
 static void page_animations_sync(struct page *page);
+static double page_motion_clock(void *context);
 static void page_transition_cache_release(struct page *page);
 static int page_load_xhtml(struct page *page, const unsigned char *bytes, size_t length);
 static int page_xhtml_inline_scripts(struct page *page);
@@ -294,6 +296,7 @@ page_destroy(
 	css_engine_destroy(page->css);
 	css_engine_destroy(page->retired_css);
 	css_engine_destroy(page->query_css);
+	css_motions_destroy(page->motions);
 	page_box_index_release(page);
 	page_sheets_release(page);
 	page_fonts_release(page);
@@ -1331,6 +1334,9 @@ page_layout_run(
 	if (error != 0)
 		goto cleanup;
 
+	/* The inline svg elements that name an element by id, laid out (and drawn) again when such an element may have changed. */
+	page_svg_references_mark(page);
+
 	/* The styles of every element a tree is made of, made current before it (the previous layout is the one container sizes come from, so after it was moved aside). */
 	page->restyled = 0;
 	if (page_cache_mode() != PAGE_CACHE_OFF) {
@@ -1870,6 +1876,35 @@ page_layout_previous(
 	return &page->previous_layout;
 }
 
+/*
+ * Marks for a new layout every inline svg element whose picture names an
+ * element by id (page_svg_has_references), when what such a reference draws
+ * may have changed since the last marking (the document's
+ * svg_reference_generation): the box is built again, which draws the
+ * picture again (images.c), and the boxes around it are not taken from the
+ * previous tree.
+ */
+static void
+page_svg_references_mark(
+	struct page *page)
+{
+	struct dom_document *document;
+	struct dom_node *walk;
+	const struct dom_element *element;
+
+	document = page->document;
+	if (document == NULL || document->svg_reference_generation == page->svg_reference_seen)
+		return;
+	page->svg_reference_seen = document->svg_reference_generation;
+	for (walk = document->node.first_child; walk != NULL; walk = dom_shadow_following(walk, &document->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)walk;
+		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && page_svg_has_references(element))
+			dom_changes_mark_layout(walk);
+	}
+}
+
 /* Adds what the layout just built took from the previous tree to the page's counts. */
 static void
 page_layout_count(
@@ -1904,6 +1939,7 @@ page_engine_fresh(
 		css_engine_set_color_scheme(page->css, page->dark);
 		css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 		css_engine_set_container_lookup(page->css, page_container_size, page);
+		css_engine_set_motions(page->css, page->motions);
 		error = page_sheets_add(page);
 	}
 	*made = page->css;
@@ -2132,9 +2168,13 @@ page_animations_walk(
 #define PAGE_TRANSITION_PROBES	4U
 #define PAGE_TRANSITION_ALL	19U
 
-/* One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), and the delay and the duration in milliseconds. */
+/*
+ * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
+ * page's motions that moves its value (css_motion_channel's, -1: none), and the delay and the duration in milliseconds.
+ */
 struct page_transition_entry {
 	int property;
+	int motion;
 	double delay;
 	double duration;
 	const char *name;
@@ -2307,6 +2347,7 @@ page_transition_add_entry(
 		return;
 	entry = &build->entries[build->count++];
 	entry->property = property;
+	entry->motion = css_motion_channel(name);
 	entry->delay = delay;
 	entry->duration = duration;
 	entry->name = name;
@@ -2527,6 +2568,8 @@ page_transition_report(
 {
 	const struct page_transition_entry *entry;
 	struct dom_transition_record *record;
+	const struct css_style *cascaded;
+	struct css_style unmoved;
 	struct dom_element *element;
 	size_t index;
 	double key;
@@ -2534,10 +2577,14 @@ page_transition_report(
 	int changed;
 	int status;
 
+	/* A value a running transition moves is the cascade's here: the transition's own frames are no change. */
 	element = (struct dom_element *)box->node;
+	cascaded = NULL;
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
-		if (!bind_computed_key(box->style, entry->property, &key))
+		if (entry->motion >= 0 && cascaded == NULL)
+			cascaded = css_motions_cascade_style(pass->page->motions, element, box->style, &unmoved) ? &unmoved : box->style;
+		if (!bind_computed_key(entry->motion >= 0 ? cascaded : box->style, entry->property, &key))
 			continue;
 		record = page_transition_record(element, entry->property, &added);
 		if (record == NULL)
@@ -2582,6 +2629,7 @@ page_style_restyling(
 	uint32_t pass;
 	double from;
 	double to;
+	int moved;
 	int added;
 
 	page = context;
@@ -2599,7 +2647,12 @@ page_style_restyling(
 		return;
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
-		if (!bind_computed_key(before, entry->property, &from) || !bind_computed_key(after, entry->property, &to) || from == to)
+
+		/* A value a running transition moves changed when the cascade's did (the styles have the transition's frames). */
+		moved = entry->motion >= 0 ? css_motions_moved(page->motions, element, entry->motion) : -1;
+		if (moved == 0 || !bind_computed_key(before, entry->property, &from))
+			continue;
+		if (moved < 0 && (!bind_computed_key(after, entry->property, &to) || from == to))
 			continue;
 		record = page_transition_record(element, entry->property, &added);
 		if (record == NULL)
@@ -2663,6 +2716,10 @@ page_animations_sync(
 	bind_animation_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
 	page_animations_walk(page, page->layout.root, 0);
 	bind_animation_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+
+	/* A transition that runs needs a frame after each one, until it ends. */
+	if (css_motions_running(page->motions))
+		bind_animation_sync(page->window, 3, NULL, NULL, 0.0, 0.0, 0.0);
 	pass.cache = bind_transition_enabled(page->window) ? page_transition_cache_of(page) : NULL;
 	if (pass.cache != NULL) {
 		pass.page = page;
@@ -2671,6 +2728,30 @@ page_animations_sync(
 			bind_transition_end(page->window);
 	}
 	page->animations_syncing = 0;
+}
+
+/* The time the transitions run by: the page's clock, in seconds. */
+static double
+page_motion_clock(
+	void *context)
+{
+	const struct page *page;
+
+	page = context;
+	return page->now / 1000.0;
+}
+
+/* Notes the change of the elements with a running transition, so that the frame that follows computes their styles again; gives how many still run. */
+int
+page_animation_tick(
+	void *context)
+{
+	struct page *page;
+
+	page = context;
+	if (page->motions == NULL)
+		return 0;
+	return css_motions_mark(page->motions);
 }
 
 /*
@@ -3243,6 +3324,8 @@ page_change_removed(
 	struct page *page;
 
 	page = context;
+	if (page->motions != NULL)
+		css_motions_drop_tree(page->motions, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);
 }
@@ -3601,6 +3684,13 @@ page_gather_styles(
 	css_engine_set_restyling(page->css, page_style_restyling, page);
 	css_engine_set_previous(page->css, page->retired_css);
 
+	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
+	if (page->motions == NULL) {
+		if (css_motions_create(&page->motions) == 0)
+			css_motions_set_clock(page->motions, page_motion_clock, page);
+	}
+	css_engine_set_motions(page->css, page->motions);
+
 	/* The document's sheets, parsed once and lent to the engine. */
 	error = page_sheets_add(page);
 	if (error != 0)
@@ -3620,9 +3710,7 @@ page_gather_styles(
 		css_engine_set_changed(page->css, page_style_changed, page);
 	}
 
-	/* The links whose sheets have arrived tell their scripts (a handler may change the document); a layout leaves them to page_set_time. */
-	if (page->laying_out)
-		return 0;
+	/* The links whose sheets have arrived tell their scripts (a handler may change the document); a layout or a script leaves them to page_set_time. */
 	return page_sheets_fire_links(page);
 }
 

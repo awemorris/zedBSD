@@ -65,11 +65,14 @@ enum layout_box_kind {
  */
 typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 
+struct layout_box;
+
 /*
  * Finds a vector picture drawn at the pixel size it is shown at (the picture
- * itself when it cannot be); the page supplies it for the painting.
+ * itself when it cannot be), for the box that shows it; the page supplies it
+ * for the painting.
  */
-typedef const struct img_bitmap *(*layout_image_variant)(void *context, const struct img_bitmap *image, int width, int height);
+typedef const struct img_bitmap *(*layout_image_variant)(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
 
 /*
  * Finds the decoded image a style's URL names (a background image; NULL

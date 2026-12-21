@@ -114,7 +114,41 @@ struct net_send {
 	const char *referrer;
 	/* The referrer policy the Referer is made with (a NET_REFERRER_*; 0 is the default one). */
 	int referrer_policy;
+	/*
+	 * What its SameSite cookies are judged by (net_cookie_context): the site
+	 * for cookies, the URL or origin of the top-level document above the
+	 * document that makes it ("null" when a document between them is of
+	 * another site; NULL: the request's own URL, as for a top-level
+	 * navigation), the origin of the document that started it ("null" for an
+	 * opaque one; NULL: the browser, the same site), and whether it
+	 * navigates the top-level document.
+	 */
+	const char *cookie_site;
+	const char *cookie_initiator;
+	int cookie_top_level;
+	/* The request's mode, what Sec-Fetch-Mode says (a NET_MODE_*; 0 follows from what it is for). */
+	int mode;
+	/* Whether it loads a document nested in another (an iframe). */
+	int frame;
 };
+
+/* The modes of a request (net_send). */
+#define NET_MODE_CORS		1
+#define NET_MODE_NO_CORS	2
+#define NET_MODE_SAME_ORIGIN	3
+#define NET_MODE_NAVIGATE	4
+
+/*
+ * How a request, or a document's script, stands to the site of its
+ * cookies (net_cookie_context): the same site (every cookie), a top-level
+ * navigation from another site with a safe method (not the Strict ones),
+ * one with another method (the None ones, and those without SameSite set
+ * in the last two minutes), or any other cross-site one (the None ones).
+ */
+#define NET_COOKIE_SAME_SITE	0
+#define NET_COOKIE_LAX		1
+#define NET_COOKIE_LAX_UNSAFE	2
+#define NET_COOKIE_CROSS_SITE	3
 
 /*
  * The referrer policies (what a Referer holds of the URL it is made from):
@@ -231,6 +265,17 @@ int net_url_rewritable(const struct net_url *document, const struct net_url *tar
 int net_url_file_path(const struct net_url *url, struct wb_buffer *out);
 int net_url_from_file_path(const char *path, struct wb_buffer *out);
 const char *net_user_agent(void);
+
+/* A brand the browser names itself by (net_agent_brands): its name, its major version and its full version. */
+struct net_agent_brand {
+	const char *name;
+	char major[8];
+	char full[24];
+};
+size_t net_agent_brands(struct net_agent_brand out[3]);
+int net_agent_brand_header(int full, struct wb_buffer *out);
+void net_agent_machine(const char **family, const char **bits);
+void net_agent_platform_version(char *out, size_t size);
 int net_percent_decode(const char *text, size_t length, struct wb_buffer *out);
 
 /* Hosts (host.c). */
@@ -256,7 +301,7 @@ int net_http_request_text_send(struct net_cookie_jar *jar, const struct net_url 
 void net_response_init(struct net_response *response);
 void net_http_framing_init(struct net_http_framing *framing);
 void net_http_framing_update(struct net_http_framing *framing, const unsigned char *raw, size_t length);
-int net_http_parse_response(struct net_cookie_jar *jar, const struct net_url *url, const struct wb_buffer *raw, struct net_response *response, struct wb_buffer *location);
+int net_http_parse_response(struct net_cookie_jar *jar, const struct net_url *url, int cookie_context, const struct wb_buffer *raw, struct net_response *response, struct wb_buffer *location);
 int net_http_is_redirect(int status);
 int net_http_is_web(const char *scheme);
 int net_http_referer(const char *source, const struct net_url *target, int policy, struct wb_buffer *out);
@@ -338,10 +383,12 @@ void net_request_take_response(struct net_request *request, struct net_response 
 /* Cookies (cookie.c): an instance's jar over its storage queue; a NULL jar keeps and sends nothing. */
 int net_cookie_jar_open(struct wb_storage_queue *queue, struct net_cookie_jar **jar);
 void net_cookie_jar_close(struct net_cookie_jar *jar);
-int net_cookie_store(struct net_cookie_jar *jar, const struct net_url *url, const char *header, size_t length);
-int net_cookie_header(struct net_cookie_jar *jar, const struct net_url *url, struct wb_buffer *out);
-int net_cookie_store_script(struct net_cookie_jar *jar, const struct net_url *url, const char *text, size_t length);
-int net_cookie_string(struct net_cookie_jar *jar, const struct net_url *url, struct wb_buffer *out);
+int net_cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *header, size_t length);
+int net_cookie_header(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
+int net_cookie_store_script(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *text, size_t length);
+int net_cookie_string(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
+int net_cookie_context(const struct net_url *url, const struct net_send *send);
+int net_site_same(const char *text, const struct net_url *url);
 
 /* The persistent HTTP cache (cache.c): an instance's index of the responses its storage keeps. */
 int net_cache_open(struct wb_storage_queue *queue, size_t limit, struct net_cache **cache);

@@ -33,6 +33,8 @@ struct page_inline_module {
 	int credentials;
 	/* Inserted by a script: it runs as a task of its own, not after the parse. */
 	int dynamic;
+	/* A policy's nonce or 'strict-dynamic' let the root in: the modules it imports are let in too. */
+	int trusted;
 };
 
 static struct bind_window *modules_window(const struct page_modules *m);
@@ -49,6 +51,7 @@ static int module_meta(void *context, const char *url, struct vm_object *meta);
 static int module_meta_resolve(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int module_json_mime(const struct wb_buffer *type);
 static int module_add(struct page_modules *m, struct dom_element *script, int dynamic, char **copy);
+static int module_csp_check(struct page_modules *m, struct dom_element *script, const char *url, const struct wb_units *text, int *root_trusted);
 static int module_graph_ensure(struct page_modules *m);
 static int module_run_root(struct page_modules *m, const char *url, struct dom_element *element);
 static int module_fetch_response(struct page_modules *m, const char *url, struct net_response *response);
@@ -56,6 +59,7 @@ static int module_fetch_blob(struct page_modules *m, const char *url, struct net
 static int module_response_at(const char *url, const struct net_response *response, int *same);
 static struct vm_string *module_url_string(struct vm_heap *heap, const char *url);
 static int module_specifier_relative(const char *specifier);
+static int module_resolve_text(struct page_modules *m, const char *base, const char *href, struct wb_buffer *url);
 static int module_ascii_equal(const char *text, const char *lower);
 static int module_javascript_mime(const struct wb_buffer *type);
 static void module_report(struct page_modules *m, const char *url,
@@ -69,7 +73,7 @@ page_modules_init(
 	page->modules.page = page;
 	wb_vector_init(&page->modules.scripts, sizeof(struct page_inline_module *));
 	wb_vector_init(&page->frame_modules, sizeof(struct page_modules *));
-	wb_vector_init(&page->deferred_scripts, sizeof(struct dom_element *));
+	wb_vector_init(&page->deferred_scripts, sizeof(void *));
 }
 
 /* Gives the window a module state runs scripts in. */
@@ -267,6 +271,7 @@ page_modules_release(
 	}
 	wb_vector_release(&page->frame_modules);
 	modules_release(&page->modules);
+	page_deferred_release(page);
 	wb_vector_release(&page->deferred_scripts);
 }
 
@@ -306,6 +311,58 @@ page_module_prepare(
 	if (status != 0)
 		return status;
 	return module_add(m, script, 1, url);
+}
+
+/*
+ * Asks the policies of the module state's window whether a module script (its URL, or its inline text) may load.
+ *
+ * root_trusted is given for a script an element named: it is set to whether a policy's nonce or 'strict-dynamic'
+ * let the script in (the modules it imports are then let in too).  Returns 0 when it may, EACCES when a policy
+ * refuses it, or ENOMEM.
+ */
+static int
+module_csp_check(
+	struct page_modules *m,
+	struct dom_element *script,
+	const char *url,
+	const struct wb_units *text,
+	int *root_trusted)
+{
+	struct bind_window *window;
+	struct wb_buffer from_path;
+	const char *named;
+	int allowed;
+	int trusted;
+	int status;
+
+	/* A window under no policy lets every module load. */
+	if (root_trusted != NULL)
+		*root_trusted = 0;
+	window = modules_window(m);
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* A local file's path is named by its file: URL, which the policies' sources are matched against. */
+	wb_buffer_init(&from_path);
+	named = url;
+	status = 0;
+	if (url != NULL && wb_os_path_is_absolute(url)) {
+		status = net_url_from_file_path(url, &from_path);
+		if (status == 0)
+			named = wb_buffer_string(&from_path);
+	}
+	allowed = 1;
+	trusted = 0;
+	if (status == 0)
+		status = bind_csp_check_script(window, script, named, text != NULL ? text->data : NULL, text != NULL ? text->length : 0, 0, &allowed, &trusted);
+	wb_buffer_release(&from_path);
+	if (status != 0)
+		return status;
+	if (!allowed)
+		return EACCES;
+	if (root_trusted != NULL && trusted && script != NULL)
+		*root_trusted = 1;
+	return 0;
 }
 
 /* Saves one module script's root (its source, or its src's URL) in the page's list; a copy of the root's URL goes to *copy when it is given. */
@@ -369,6 +426,10 @@ module_add(
 					entry->element = script;
 				if (entry->url == NULL)
 					status = ENOMEM;
+
+				/* A policy may refuse the root: it is then no module to run (a script inserted by DOM operations hears error). */
+				if (status == 0 && !blank)
+					status = module_csp_check(m, script, entry->url, NULL, &entry->trusted);
 			}
 			for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
 				if (script->attributes[integrity].ns != DOM_NS_NONE ||
@@ -421,7 +482,7 @@ module_add(
 			}
 
 			/* A src that does not resolve is no module to run. */
-			if (status == EINVAL || status == ENOENT)
+			if (status == EINVAL || status == ENOENT || status == EACCES)
 				return 0;
 			return status;
 		}
@@ -431,6 +492,17 @@ module_add(
 			continue;
 		data = (const struct dom_character_data *)child;
 		status = wb_units_append(&entry->source, data->data.data, data->data.length);
+	}
+
+	/* A policy may refuse an inline root: it is then no module to run. */
+	if (status == 0)
+		status = module_csp_check(m, script, NULL, &entry->source, &entry->trusted);
+	if (status == EACCES) {
+		wb_buffer_release(&url);
+		wb_buffer_release(&base_text);
+		wb_units_release(&entry->source);
+		free(entry);
+		return 0;
 	}
 
 	/* A fragment identifies each root while relative imports retain the document URL. */
@@ -554,8 +626,9 @@ module_graph_ensure(
 
 /*
  * Gives the metadata of a module's code: a module fetched from a URL says it
- * is from there, and imports resolve against it.  An inline module has none:
- * its imports resolve against the document's base URL at the time of the call.
+ * is from there, and imports resolve against it.  An inline module is named by
+ * the document's URL (trusted when a policy let it in), and its imports
+ * resolve against the document's base URL as it was when the module was queued.
  */
 static int
 module_source(
@@ -570,21 +643,25 @@ module_source(
 	struct vm_realm *realm;
 	size_t index;
 
-	/* An inline module's root has no URL of its own. */
+	/* An inline module's root has no URL of its own: it is named by the document's URL, and is trusted when a policy let in the script that loads it. */
 	m = context;
 	realm = modules_realm(m);
 	*source = VM_VALUE_UNDEFINED;
 	for (index = 0; index < m->scripts.count; index++) {
 		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
-		if (!entry->external && strcmp(entry->url, url) == 0)
-			return 0;
+		if (!entry->external && strcmp(entry->url, url) == 0) {
+			if (modules_window(m) == NULL)
+				return 0;
+			return bind_inline_source_flagged(modules_window(m),
+			    (m->loading_trusted && modules_window(m)->csp_count != 0) ? VM_SOURCE_CSP_TRUSTED : 0U, entry->base, source);
+		}
 	}
 
 	/* Any other module was fetched from its URL (an absolute one); its errors are not muted, as modules are read with CORS. */
 	text = module_url_string(realm->heap, url);
 	if (text == NULL)
 		return ENOMEM;
-	made = vm_script_source_create(realm->heap, text, text, 0);
+	made = vm_script_source_create(realm->heap, text, text, m->loading_trusted ? VM_SOURCE_CSP_TRUSTED : 0U);
 	if (made == NULL)
 		return ENOMEM;
 
@@ -721,8 +798,12 @@ module_run_root(
 	const char *url,
 	struct dom_element *element)
 {
+	struct page_inline_module *entry;
+	struct page_inline_module *found;
 	struct js_syntax_error syntax;
 	struct bind_window *window;
+	size_t index;
+	int saved;
 	int canceled;
 	int blank;
 	int status;
@@ -735,9 +816,26 @@ module_run_root(
 	window = modules_window(m);
 	m->busy++;
 
+	/* What the graph loads is trusted when the policies let this root in by a nonce or 'strict-dynamic'. */
+	saved = m->loading_trusted;
+	m->loading_trusted = 0;
+	found = NULL;
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+		if (element != NULL && entry->element == element) {
+			found = entry;
+			break;
+		}
+		if (found == NULL && strcmp(entry->url, url) == 0)
+			found = entry;
+	}
+	if (found != NULL)
+		m->loading_trusted = found->trusted;
+
 	/* A src that names nothing has no URL: nothing is fetched and the element hears error. */
 	blank = url[0] == '\0';
 	status = blank ? ENOENT : js_module_graph_run(m->graph, url, &syntax);
+	m->loading_trusted = saved;
 	if (status == ENOMEM) {
 		m->busy--;
 		return status;
@@ -758,19 +856,22 @@ module_run_root(
 	return status;
 }
 
-/* Loads a module for import(): through the calling window's graph (a SyntaxError or TypeError is thrown for a module that does not load). */
+/* Loads a module for import(): through the calling window's graph (a SyntaxError or TypeError is thrown for a module that does not load); the specifier is resolved against the base URL, and source_flags are those of the script that called it. */
 int
 page_import_module(
 	void *context,
 	struct bind_window *window,
-	const char *url,
+	const char *specifier,
+	const char *base,
 	int json,
+	unsigned source_flags,
 	vm_value *namespace_object)
 {
 	struct js_syntax_error syntax;
 	struct page_modules *m;
 	struct wb_buffer key;
 	struct page *page;
+	int saved;
 	int status;
 
 	page = context;
@@ -788,15 +889,20 @@ page_import_module(
 	if (status != 0)
 		return status;
 
-	/* The graph names a local file as a static import does: by its path. */
+	/* The graph names a module as a static import's does: a local file by its path. */
 	wb_buffer_init(&key);
-	status = page_resolve_location(url, url, &key);
-	if (status == ENOMEM) {
+	status = module_resolve_text(m, base, specifier, &key);
+	if (status != 0) {
 		wb_buffer_release(&key);
 		return status;
 	}
 	m->busy++;
-	status = js_module_graph_import(m->graph, status == 0 ? wb_buffer_string(&key) : url, json, &syntax, namespace_object);
+
+	/* import() is trusted as the script that called it is: it was let in by a nonce or 'strict-dynamic'. */
+	saved = m->loading_trusted;
+	m->loading_trusted = (source_flags & VM_SOURCE_CSP_TRUSTED) != 0U;
+	status = js_module_graph_import(m->graph, wb_buffer_string(&key), json, &syntax, namespace_object);
+	m->loading_trusted = saved;
 	m->busy--;
 	wb_buffer_release(&key);
 	if (status == 0 || status == VM_THROWN || status == ENOMEM)
@@ -819,31 +925,45 @@ module_resolve(
 	size_t length,
 	struct wb_buffer *url)
 {
-	struct page_modules *m;
-	struct net_url parsed;
 	struct wb_buffer href;
+	int status;
+
+	wb_buffer_init(&href);
+	status = wb_units_to_utf8(specifier, length, &href);
+	if (status == 0)
+		status = module_resolve_text(context, base, wb_buffer_string(&href), url);
+	wb_buffer_release(&href);
+	return status;
+}
+
+/* Resolves a specifier (UTF-8) as module_resolve does; one that names no URL throws a TypeError. */
+static int
+module_resolve_text(
+	struct page_modules *m,
+	const char *base,
+	const char *href,
+	struct wb_buffer *url)
+{
+	struct net_url parsed;
 	struct wb_buffer message;
 	int status;
 
-	m = context;
-	wb_buffer_init(&href);
-	status = wb_units_to_utf8(specifier, length, &href);
-	if (status == 0 && !module_specifier_relative(wb_buffer_string(&href))) {
+	status = 0;
+	if (!module_specifier_relative(href)) {
 		memset(&parsed, 0, sizeof(parsed));
-		status = net_url_parse(wb_buffer_string(&href), href.length, NULL, &parsed);
+		status = net_url_parse(href, strlen(href), NULL, &parsed);
 		if (status == 0)
 			net_url_release(&parsed);
 	}
 	if (status == 0)
-		status = page_resolve_location(base, wb_buffer_string(&href), url);
+		status = page_resolve_location(base, href, url);
 	if (status != 0 && status != ENOMEM) {
 		wb_buffer_init(&message);
-		status = wb_buffer_printf(&message, "Failed to resolve module specifier \"%s\"", wb_buffer_string(&href));
+		status = wb_buffer_printf(&message, "Failed to resolve module specifier \"%s\"", href);
 		if (status == 0)
 			status = vm_throw_error(modules_realm(m), VM_ERROR_TYPE, wb_buffer_string(&message));
 		wb_buffer_release(&message);
 	}
-	wb_buffer_release(&href);
 	return status;
 }
 
@@ -862,12 +982,30 @@ module_fetch(
 	size_t index;
 	int status;
 	int same;
+	int root;
 
 	m = context;
 	for (index = 0; index < m->scripts.count; index++) {
 		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
 		if (!entry->external && strcmp(entry->url, url) == 0)
 			return wb_units_append(source, entry->source.data, entry->source.length);
+	}
+
+	/* A module no element named is checked unless the script that loads it was let in by a nonce or 'strict-dynamic', which trusts what it imports. */
+	if (!m->loading_trusted) {
+		root = 0;
+		for (index = 0; index < m->scripts.count; index++) {
+			entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+			if (entry->external && strcmp(entry->url, url) == 0)
+				root = 1;
+		}
+		if (!root) {
+			status = module_csp_check(m, NULL, url, NULL, NULL);
+			if (status == EACCES)
+				return EINVAL;
+			if (status != 0)
+				return status;
+		}
 	}
 
 	status = module_fetch_response(m, url, &response);

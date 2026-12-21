@@ -482,6 +482,8 @@ struct bind_window {
 	struct vm_cell *submit_form;
 	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
 	struct vm_cell *violation_hook;
+	/* The prelude's function that reads the nonce a script gave an element through its nonce property (NULL until the prelude sets it). */
+	struct vm_cell *nonce_reader;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;
@@ -493,6 +495,8 @@ struct bind_window {
 	/* The origin of the window whose script asked for it when it was another window's (top_navigation_foreign; 0: its own). */
 	struct bind_origin top_navigation_initiator;
 	int top_navigation_foreign;
+	/* That window's referrer URL when it was another's (NULL: the window's own document's; "": none). */
+	char *top_navigation_referrer;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *animation_hook;
 	/* The prelude's function that starts and stops the transition events of the page's elements (NULL until the prelude sets it). */
@@ -533,8 +537,11 @@ struct bind_window {
 	struct vm_cell *remote_maker;
 	struct vm_cell *remote_write;
 	struct vm_cell *remote_read;
+	struct vm_cell *remote_lookup;
 	/* The prelude's object of the message ports' hooks (port.c; NULL until the prelude sets it). */
 	struct vm_cell *port_hooks;
+	/* The numbers of the ends the writes that run in this window carried, in order (each write takes its own off the end). */
+	struct wb_vector port_carried;
 	int remote_framed;
 	int remote_parent_is_top;
 	struct vm_cell *remote_parent;
@@ -878,6 +885,7 @@ int bind_document_all(struct vm_realm *realm, vm_value receiver, const vm_value 
 /* URL resolution and frame helpers retain actual parent/child document ownership. */
 int bind_document_url(struct dom_document *document, int use_base, struct wb_buffer *out);
 int bind_inline_source(struct bind_window *window, vm_value *source);
+int bind_inline_source_flagged(struct bind_window *window, uint32_t flags, const char *base, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
 void bind_frame_name_start(struct dom_element *element);
 unsigned bind_frame_sandbox_flags(struct dom_element *element);
@@ -900,9 +908,15 @@ int bind_frame_install(struct bind_window *parent, struct dom_element *element, 
 int bind_frame_initial(struct bind_window *parent, struct dom_element *element, struct bind_window **window);
 /* How many frames a window's document has (its window.length to another window), and the index-th as the viewer sees it. */
 unsigned bind_window_frame_count(struct bind_window *window);
+/* Each iframe element of a window's document, counted as bind_window_frame_count does, in one walk. */
+int bind_window_frame_each(struct bind_window *window, int (*visit)(struct dom_element *element, void *argument), void *argument);
+/* The window of the iframe of a window's document that has the number (a frame element's frame_number), made as a script's first look at it would; NULL when there is none or it shows a frame of another agent. */
+int bind_window_find_number(struct bind_window *window, uint64_t number, struct bind_window **found);
 int bind_window_frame_at(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, unsigned index, vm_value *result);
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
+/* The proxy of the window of another agent a number names, as the window sees it (via: the BIND_REMOTE_PARENT or _TOP proxy whose frames it is one of). */
+int bind_remote_lookup(struct bind_window *window, uint64_t number, int via, vm_value *result);
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_remote_ready(struct bind_window *window);
 /* A frame's session history, kept by its element (session.c). */
@@ -918,6 +932,7 @@ int bind_joint_go_own(struct bind_window *top, int32_t delta);
 void bind_session_drop_pending(struct dom_element *element);
 int bind_session_pending(const struct dom_element *element);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
+int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
 int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -979,6 +994,9 @@ int bind_object_form_get(struct vm_realm *realm, vm_value this_value, const vm_v
 int bind_output_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_select_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_textarea_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_label_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_legend_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_option_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Native CSSOM getters and mutations operate on the traced source model. */
 int bind_cssom_document_sheets(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);

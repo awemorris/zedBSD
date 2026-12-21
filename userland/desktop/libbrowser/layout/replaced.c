@@ -7,8 +7,9 @@
 
 /*
  * The size of a replaced box (CSS 2 §10.3.2 and §10.6.2, for <img>): the
- * width and height the style gives, or else the element's width and
- * height attributes (their presentational hints), and for what neither
+ * width and height the style gives (the element's width and height
+ * attributes are presentational hints in it; an svg's attributes are read
+ * here when the style leaves a side auto), and for what neither
  * gives the image's own size, or the other side through the image's ratio.
  * max-width and max-height shrink it keeping the ratio.  An element with
  * no image and no size is empty.
@@ -20,10 +21,14 @@
 #define REPLACED_VIDEO_WIDTH	300
 #define REPLACED_VIDEO_HEIGHT	150
 
+/* A containing width at least this wide is the room a max-content width is measured in, less the frames around the box. */
+#define REPLACED_MEASURE_ROOM	((layout_unit)1 << 23)
+
 static int replaced_attribute(const struct layout_box *box, const char *name, layout_unit *value);
 static int replaced_length(const struct css_length *length, layout_unit containing, layout_unit *value);
 static layout_unit replaced_content_size(const struct layout_box *box, layout_unit size, int first, int second);
 static int replaced_is_video(const struct layout_box *box);
+static int replaced_is_svg(const struct layout_box *box);
 static int replaced_is_bare_svg(const struct layout_box *box);
 static int replaced_flex_main(const struct layout_box *box);
 static void replaced_limit_ratio(layout_unit *width, layout_unit *height, layout_unit min_width, layout_unit max_width, layout_unit min_height, layout_unit max_height);
@@ -114,11 +119,15 @@ layout_replaced_size(
 	/* The width: the style's (less the frame when it sizes the border box), or the attribute's. */
 	width = 0;
 	width_given = replaced_length(&box->style->width, containing_width, &width);
+
+	/* A percentage width has no basis while the content is measured in a very wide room: it is auto there. */
+	if (containing_width >= REPLACED_MEASURE_ROOM && box->style->width.unit == CSS_UNIT_PERCENT)
+		width_given = 0;
 	if (width_given)
 		width = replaced_content_size(box, width, CSS_LEFT, CSS_RIGHT);
 
-	/* Only an unresolved non-control width falls back to the real content attribute. */
-	if (!width_given && box->control == DOM_CONTROL_NONE && !layout_replaced_is_canvas(box))
+	/* Only an svg's unresolved width falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
+	if (!width_given && box->style->width.unit != CSS_UNIT_PERCENT && replaced_is_svg(box))
 		width_given = replaced_attribute(box, sideways ? "height" : "width", &width);
 
 	/* The height: the style's (a percentage only with a definite containing height), or the attribute's. */
@@ -130,8 +139,8 @@ layout_replaced_size(
 	if (height_given)
 		height = replaced_content_size(box, height, CSS_TOP, CSS_BOTTOM);
 
-	/* Only an unresolved non-control height falls back to the real content attribute. */
-	if (!height_given && box->control == DOM_CONTROL_NONE && !layout_replaced_is_canvas(box))
+	/* Only an svg's unresolved height falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
+	if (!height_given && box->style->height.unit != CSS_UNIT_PERCENT && replaced_is_svg(box))
 		height_given = replaced_attribute(box, sideways ? "width" : "height", &height);
 
 	/*
@@ -201,7 +210,7 @@ layout_replaced_size(
 		max_width = -1;
 
 	/* A percentage width limit has no basis while the content is measured in a very wide room: it is no limit. */
-	if (containing_width >= ((layout_unit)1 << 24)) {
+	if (containing_width >= REPLACED_MEASURE_ROOM) {
 		if (box->style->min_width.unit == CSS_UNIT_PERCENT)
 			min_width = 0;
 		if (box->style->max_width.unit == CSS_UNIT_PERCENT)
@@ -487,19 +496,29 @@ layout_replaced_is_canvas(
 	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS;
 }
 
+/* Tells whether a box is an <svg>'s. */
+static int
+replaced_is_svg(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	/* An element's box. */
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	return element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG;
+}
+
 /* Tells whether a box is an inline <svg>'s with no width and no height attribute (only its viewBox's ratio). */
 static int
 replaced_is_bare_svg(
 	const struct layout_box *box)
 {
-	const struct dom_element *element;
 	layout_unit ignored;
 
 	/* An svg element's box. */
-	if (box->node == NULL || box->node->type != DOM_ELEMENT)
-		return 0;
-	element = (const struct dom_element *)box->node;
-	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
+	if (!replaced_is_svg(box))
 		return 0;
 
 	/* No ratio, no filling of the width. */

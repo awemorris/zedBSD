@@ -365,6 +365,54 @@ kl_window_follow_scale(
 }
 
 /*
+ * Reports the size of the monitor the window is on in the units of its
+ * options, whatever the dpi (KL_VERSION 121): the monitor's pixels times 96
+ * over the window's dpi.  Returns 0, EINVAL, or ENOENT when the monitor
+ * cannot be read.
+ */
+int
+kl_window_screen_size(
+	const struct kl_window *window,
+	int32_t *width,
+	int32_t *height)
+{
+	MONITORINFO monitor;
+	HMONITOR place;
+	unsigned dpi;
+	BOOL done;
+	int64_t pixels_wide;
+	int64_t pixels_high;
+
+	/* A window, and somewhere to put the size. */
+	if (window == NULL || window->frame == NULL || width == NULL || height == NULL)
+		return EINVAL;
+
+	/* The monitor it is on. */
+	place = MonitorFromWindow(window->frame, MONITOR_DEFAULTTONEAREST);
+	if (place == NULL)
+		return ENOENT;
+	memset(&monitor, 0, sizeof(monitor));
+	monitor.cbSize = sizeof(monitor);
+	done = GetMonitorInfoW(place, &monitor);
+	if (!done)
+		return ENOENT;
+
+	/* Its size, in units. */
+	dpi = window->dpi;
+	if (dpi == 0U)
+		dpi = 96U;
+	pixels_wide = (int64_t)monitor.rcMonitor.right - (int64_t)monitor.rcMonitor.left;
+	pixels_high = (int64_t)monitor.rcMonitor.bottom - (int64_t)monitor.rcMonitor.top;
+	if (pixels_wide <= 0 || pixels_high <= 0)
+		return ENOENT;
+
+	/* Succeeded: the pixels times 96 over the dpi, rounded. */
+	*width = (int32_t)((pixels_wide * 96 + (int64_t)dpi / 2) / (int64_t)dpi);
+	*height = (int32_t)((pixels_high * 96 + (int64_t)dpi / 2) / (int64_t)dpi);
+	return 0;
+}
+
+/*
  * Keeps whether the window defers its configures (KL_VERSION 109).
  * Windows sends none: the content's size is the window's own, and
  * nothing ever waits for an acknowledgement.  Returns 0, or EINVAL.

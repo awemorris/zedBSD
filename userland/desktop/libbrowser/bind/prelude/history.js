@@ -8,7 +8,7 @@
   if (typeof document !== 'undefined' && g.location && !g.navigation) (function () {
     var LocationProto = Object.getPrototypeOf(g.location);
     var hrefGetter = Object.getOwnPropertyDescriptor(LocationProto, 'href').get;
-    function docURL() { return hrefGetter.call(g.location); }
+    function docURL() { return REFLECT_APPLY(hrefGetter, g.location, []); }
     function noFrag(u) { var i = u.indexOf('#'); return i < 0 ? u : u.slice(0, i); }
     function frag(u) { var i = u.indexOf('#'); return i < 0 ? null : u.slice(i + 1); }
     // The errors the browser makes (not a script's) are told apart for navigateerror's filename.
@@ -69,7 +69,7 @@
     var HANDLER_TABLES = new SAFE_WEAK_MAP();
     // An event handler IDL attribute (onnavigate and the like) over one listener.
     function handlerAttribute(proto, type) {
-      Object.defineProperty(proto, 'on' + type, {
+      OBJECT_DEFINE_PROPERTY(proto, 'on' + type, { __proto__: null,
         get: function () { var all = WEAK_MAP_GET(HANDLER_TABLES, this), h = all && all[type]; return h ? h.f : null; },
         set: function (v) {
           var self = this, h, all = WEAK_MAP_GET(HANDLER_TABLES, this);
@@ -717,7 +717,14 @@
     }
     function runJavascriptURL(url) {
       var source = percentDecode(url.slice(url.indexOf(':') + 1));
+      // Inline code: a policy that does not allow it stops the URL, quietly (the policy has said so).
+      if (!native.javascriptURLAllowed(source)) return;
       SET_TIMEOUT(function () { evaluate(source); }, 0);
+    }
+    // Whether the policy of this window lets a URL it navigates another window to run: a javascript: URL runs in the window it is navigated in,
+    // but the window that started the navigation is the one whose policy says (the other window's own check stays, as well).
+    function startedURLAllowed(url) {
+      return !REGEXP_TEST(/^\s*javascript:/i, url) || native.javascriptURLAllowed(percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1)));
     }
 
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
@@ -834,7 +841,7 @@
           this._added.push({ type: type, callback: callback, options: options });
           keepForReuse();
         }
-        return EventTarget.prototype.addEventListener.apply(this, args);
+        return REFLECT_APPLY(EventTarget.prototype.addEventListener, this, args);
       }
       removeEventListener(type, callback, options) {
         var list = this._added, i;
@@ -843,7 +850,7 @@
             if (list[i].type === type && list[i].callback === callback) { list.splice(i, 1); break; }
           }
         }
-        return EventTarget.prototype.removeEventListener.apply(this, arguments);
+        return REFLECT_APPLY(EventTarget.prototype.removeEventListener, this, arguments);
       }
       entries() { var r; if (!native.fullyActive() || native.isOpaque()) return []; r = shownRange(); return entries.slice(r[0], r[1] + 1).map(nhe); }
       get currentEntry() { return native.fullyActive() && !native.isOpaque() ? nhe(entries[current]) : null; }
@@ -926,8 +933,8 @@
     ['navigate', 'navigatesuccess', 'navigateerror', 'currententrychange'].forEach(function (type) { handlerAttribute(Navigation.prototype, type); });
     tag(Navigation, 'Navigation');
 
-    // history.go() of the top-level page when its frames pushed entries: the latest step is undone (or redone) in its frame, or
-    // in the page itself for a step of its own push.  The steps are kept here, where no page's script reaches them: steps 0 to
+    // history.go() of the top-level page when its frames pushed entries: the steps are undone (or done again) in their frames, and
+    // in the page itself for the steps of its own pushes.  The steps are kept here, where no page's script reaches them: steps 0 to
     // jointLength - 1 of a null-prototype object (nothing of the page's built-ins is called on them), jointPos of them done, in
     // the order they were made.  Like a browser's session history it keeps the latest JOINT_MAX; jointBase is the number of the
     // page's own entries before the first step kept, so that the page's own steps done are always the entries it is at.
@@ -967,21 +974,29 @@
       while (own > current && jointPos > 0) if (jointSteps[--jointPos].frame === null) own--;
       while (own < current && jointPos < jointLength) if (jointSteps[jointPos++].frame === null) own++;
     }
-    // Whether the step is of a frame, which it was asked to undo or do again; false for the page's own, which the caller traverses.
-    function jointGo(delta) {
-      var step, key;
-      if (delta < 0 && jointPos > 0) step = jointSteps[--jointPos];
-      else if (delta > 0 && jointPos < jointLength) step = jointSteps[jointPos++];
-      else return false;
-      if (step.frame === null) return false;
-      key = delta < 0 ? step.prev : step.key;
-      SET_TIMEOUT(function () { native.jointTraverse(step.frame, key); }, 0);
-      return true;
+    // The traversal of a frame's window to its entry of handle key, a step of the joint session history undone or done again.
+    function jointTraverseLater(frame, key) {
+      SET_TIMEOUT(function () { native.jointTraverse(frame, key); }, 0);
     }
-    // Steps this window's joint session history by delta (only the latest step of a frame is undone or done again).
+    // Steps this window's joint session history by delta: |delta| steps are undone (or done again), each frame going to the entry
+    // before the oldest of its steps undone (or to that of the newest of its steps done again), and the page itself by as many of
+    // its own entries as its steps among them and those beyond the steps kept.  A delta out of range moves nothing.
     function goJoint(delta) {
-      if (jointGo(delta)) return;
-      traverse(function () { return entries[current + delta] || null; });
+      var back = delta < 0, left = back ? -delta : delta, pos = jointPos, own = 0, n = 0, step, i;
+      var frames = OBJECT_CREATE(null), keys = OBJECT_CREATE(null);
+      while (left > 0 && (back ? pos > 0 : pos < jointLength)) {
+        step = back ? jointSteps[--pos] : jointSteps[pos++];
+        left--;
+        if (step.frame === null) { own++; continue; }
+        for (i = 0; i < n; i++) if (frames[i] === step.frame) break;
+        if (i === n) frames[n++] = step.frame;
+        keys[i] = back ? step.prev : step.key;
+      }
+      own = back ? -(own + left) : own + left;
+      if (current + own < 0 || current + own >= entries.length) return;
+      jointPos = pos;
+      for (i = 0; i < n; i++) jointTraverseLater(frames[i], keys[i]);
+      if (own !== 0) traverse(function () { return entries[current + own] || null; });
     }
     // The frame of another agent's window takes the history once the frame has attached it (the embedder calls the joint hook (3)): its
     // entries as the document sees them, the step the frame of another agent left for a push (recorded here, where it can reach the top).
@@ -1063,13 +1078,13 @@
       }
     };
     function stepsOf(h) {
-      if (h === null || typeof h !== 'object' || !Object.prototype.hasOwnProperty.call(h, '__zedHistory')) throw new TypeError('Illegal invocation');
+      if (h === null || typeof h !== 'object' || !OBJECT_HAS_OWN(h, '__zedHistory')) throw new TypeError('Illegal invocation');
       return h.__zedHistory;
     }
     class History {
       constructor(key) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
-        Object.defineProperty(this, '__zedHistory', { value: historySteps });
+        OBJECT_DEFINE_PROPERTY(this, '__zedHistory', { __proto__: null, value: historySteps });
       }
       get length() { return stepsOf(this).length(); }
       get state() { return stepsOf(this).state(); }
@@ -1107,7 +1122,7 @@
     // Location's setters and methods navigate (the getters read the document's URL), as entries that know which window's script called them.
     function navigationEntry(name, f) {
       var entry = native.navigationEntry(f);
-      Object.defineProperty(entry, 'name', { value: name, configurable: true });
+      OBJECT_DEFINE_PROPERTY(entry, 'name', { __proto__: null, value: name, configurable: true });
       return entry;
     }
     function setHref(v) {
@@ -1116,7 +1131,7 @@
       locationNavigate(u, 'auto', "Failed to set the 'href' property on 'Location'");
     }
     function locationSetter(name, apply) {
-      Object.defineProperty(LocationProto, name, {
+      OBJECT_DEFINE_PROPERTY(LocationProto, name, { __proto__: null,
         get: Object.getOwnPropertyDescriptor(LocationProto, name).get,
         set: navigationEntry('set ' + name, function (v) { apply(String(v)); }),
         configurable: true, enumerable: true
@@ -1160,7 +1175,7 @@
       dd = proto ? Object.getOwnPropertyDescriptor(proto, 'location') : null;
       if (dd && dd.get && dd.configurable) {
         Object.defineProperty(proto, 'location', { get: dd.get, set: navigationEntry('set location', function (v) {
-            var l = dd.get.call(this);
+            var l = REFLECT_APPLY(dd.get, this, []);
             if (l === loc) setHref(String(v));
             else if (l) l.href = v;
           }),
@@ -1246,9 +1261,10 @@
       }
       if (w === true) return true;
       if (!w) return false;
+      if (!startedURLAllowed(u)) return false;
       // The element that started it, for the navigate event of the window that is navigated.
-      if (source) Object.defineProperty(w, '__zedSource', { value: source, writable: true, configurable: true, enumerable: false });
-      if (formData) Object.defineProperty(w, '__zedForm', { value: formData, writable: true, configurable: true, enumerable: false });
+      if (source) OBJECT_DEFINE_PROPERTY(w, '__zedSource', { __proto__: null, value: source, writable: true, configurable: true, enumerable: false });
+      if (formData) OBJECT_DEFINE_PROPERTY(w, '__zedForm', { __proto__: null, value: formData, writable: true, configurable: true, enumerable: false });
       try { w.location.assign(u); } catch (e) {
         // Refused: the target's next navigation is not this one.
         try { if (source) delete w.__zedSource; if (formData) delete w.__zedForm; } catch (e2) { /* a window that cannot be reached holds neither */ }
@@ -1278,12 +1294,12 @@
         w = namedFrame(name, out, u === null || /^\s*javascript:/i.test(u) ? null : u);
         if (w) {
           if (u !== null && !out.navigated) {
-            if (sameOriginWindow(w)) { try { w.location.assign(u); } catch (e) { /* refused */ } }
+            if (sameOriginWindow(w)) { if (startedURLAllowed(u)) { try { w.location.assign(u); } catch (e) { /* refused */ } } }
             else namedOther(w, u);
           }
           return w;
         }
-        return typeof nativeOpen === 'function' ? nativeOpen.apply(this, arguments) : null;
+        return typeof nativeOpen === 'function' ? REFLECT_APPLY(nativeOpen, this, arguments) : null;
       });
     })();
 
@@ -1332,8 +1348,18 @@
         }, (delay > 0 ? delay : 0) + duration * iterations);
       }
     }
+    // A transition of the page's transforms runs: a frame callback notes the elements' changes (so that the frame computes their styles again) until none runs.
+    var pumping = false;
+    function pump() {
+      if (native.animationTick()) REQUEST_ANIMATION_FRAME(pump);
+      else pumping = false;
+    }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
       var state, first, last, item;
+      if (op === 3) {
+        if (!pumping) { pumping = true; REQUEST_ANIMATION_FRAME(pump); }
+        return;
+      }
       if (op === 0) { pass++; return; }
       if (op === 1) {
         state = MAP_GET(active, element);

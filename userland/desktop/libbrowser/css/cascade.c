@@ -221,6 +221,8 @@ struct css_engine {
 	/* Told of the style kept before and the one that takes its place, just before it does. */
 	void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 	void *restyling_context;
+	/* The page's running transitions, which change the styles the cascade gave (NULL: none). */
+	struct css_motions *motions;
 	/*
 	 * What a style changes from when the engine keeps it again since the last layout (css_engine_settle): the styles kept before all
 	 * were dropped at once, and those of the engine this one took the place of (css_engine_set_previous).
@@ -382,6 +384,7 @@ static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_equal(const struct vm_string *value, const char *keyword);
 static int cascade_hint_keywords(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
 static int cascade_element_keys(struct css_engine *engine, struct dom_element *element, struct vm_string **id);
@@ -1236,6 +1239,15 @@ css_engine_set_restyling(
 	engine->restyling_context = context;
 }
 
+/* Sets the page's transitions that change the computed styles of the elements (they outlive the engine). */
+void
+css_engine_set_motions(
+	struct css_engine *engine,
+	struct css_motions *motions)
+{
+	engine->motions = motions;
+}
+
 /* Sets the engine this one takes the place of (it outlives the setting until css_engine_settle), or none. */
 void
 css_engine_set_previous(
@@ -1415,6 +1427,13 @@ css_engine_compute(
 	error = cascade_paint_color(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
 	if (error != 0)
 		return error;
+
+	/* A running transition of the element's transform shows its value now in place of the cascade's. */
+	if (!cascade_animation_suppressed && engine->motions != NULL) {
+		error = css_motions_apply(engine->motions, engine->intern, element, style);
+		if (error != 0)
+			return error;
+	}
 
 	/* Whether a query container's size went into it. */
 	engine->compute_contained = engine->container_lookups != lookups;
@@ -2462,6 +2481,7 @@ cascade_presentational(
 	int row_group;
 	int text_align;
 	int font;
+	int dimension;
 	int error;
 
 	/* Classifies the elements that accept each old HTML attribute. */
@@ -2483,17 +2503,24 @@ cascade_presentational(
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H6);
 	font = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_FONT);
 
-	/* Width applies to tables and cells. */
+	/* The embedded content whose width and height map to the dimension properties (a canvas's are its bitmap's size). */
+	dimension = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_VIDEO) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_EMBED) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OBJECT);
+
+	/* Width applies to tables, cells and embedded content. */
 	wb_units_init(&units);
 	error = 0;
-	if (table || cell) {
+	if (table || cell || dimension) {
 		value = dom_attribute_ascii(element, "width");
 		if (value != NULL)
 			error = cascade_hint_length(&units, "width", value);
 	}
 
-	/* Height applies to tables, rows and cells. */
-	if (error == 0 && (table || cell || row)) {
+	/* Height applies to tables, rows, cells and embedded content. */
+	if (error == 0 && (table || cell || row || dimension)) {
 		value = dom_attribute_ascii(element, "height");
 		if (value != NULL)
 			error = cascade_hint_length(&units, "height", value);
@@ -2540,6 +2567,16 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "opacity");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_value(&units, "opacity", value);
+	}
+
+	/* An svg element's width and height are presentation attributes too, so a percentage is one of the containing block. */
+	if (error == 0 && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
+		value = dom_attribute_ascii(element, "width");
+		if (value != NULL)
+			error = cascade_hint_svg_length(&units, "width", value);
+		value = dom_attribute_ascii(element, "height");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_svg_length(&units, "height", value);
 	}
 
 	/* A line break's clear attribute clears the floats beside it. */
@@ -2590,7 +2627,11 @@ cascade_hint_ascii(
 	return error;
 }
 
-/* Appends a nonnegative integer HTML dimension as px or a percentage. */
+/*
+ * Appends an HTML dimension value as px or a percentage: digits, an optional
+ * fraction and an optional percent sign right after them; what follows is
+ * ignored.
+ */
 static int
 cascade_hint_length(
 	struct wb_units *units,
@@ -2627,35 +2668,21 @@ cascade_hint_length(
 	if (last == first)
 		return 0;
 
-	/* Skips spaces between the number and an optional percent sign. */
-	while (index < value->length) {
-		unit = vm_string_at(value, index);
-		if (unit != ' ')
-			break;
+	/* Takes a fraction after a full stop; a full stop without digits is not part of the number. */
+	if (index < value->length && vm_string_at(value, index) == '.') {
 		index++;
-	}
-
-	/* Takes the percent sign when one is present. */
-	percent = 0;
-	if (index < value->length) {
-		unit = vm_string_at(value, index);
-		if (unit == '%') {
-			percent = 1;
+		while (index < value->length) {
+			unit = vm_string_at(value, index);
+			if (unit < '0' || unit > '9')
+				break;
 			index++;
 		}
+		if (index > last + 1U)
+			last = index;
 	}
 
-	/* Only spaces may follow the value. */
-	while (index < value->length) {
-		unit = vm_string_at(value, index);
-		if (unit != ' ')
-			break;
-		index++;
-	}
-
-	/* Rejects anything other than the parsed dimension. */
-	if (index != value->length)
-		return 0;
+	/* Takes the percent sign when one follows. */
+	percent = index < value->length && vm_string_at(value, index) == '%';
 
 	/* Writes the property, the sanitized number and its unit. */
 	error = cascade_hint_ascii(units, property);
@@ -2791,6 +2818,60 @@ cascade_hint_value(
 		error = wb_units_append_code_point(units, vm_string_at(value, index));
 	if (error == 0)
 		error = cascade_hint_ascii(units, ";");
+	return error;
+}
+
+/* Appends an SVG length attribute: a bare number is in pixels, anything else is CSS text. */
+static int
+cascade_hint_svg_length(
+	struct wb_units *units,
+	const char *property,
+	const struct vm_string *value)
+{
+	size_t first;
+	size_t last;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* Trims the ASCII whitespace around the value. */
+	first = 0;
+	while (first < value->length) {
+		unit = vm_string_at(value, first);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		first++;
+	}
+	last = value->length;
+	while (last > first) {
+		unit = vm_string_at(value, last - 1U);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		last--;
+	}
+
+	/* An empty value is not a hint. */
+	if (first == last)
+		return 0;
+
+	/* A value with a unit, a percent sign or a keyword is given to the CSS parser as it is. */
+	for (index = first; index < last; index++) {
+		unit = vm_string_at(value, index);
+		if ((unit < '0' || unit > '9') && unit != '.' && unit != '+' && unit != '-' && unit != 'e' && unit != 'E')
+			return cascade_hint_value(units, property, value);
+	}
+
+	/* A bare number ends in a digit, and is in pixels. */
+	unit = vm_string_at(value, last - 1U);
+	if (unit < '0' || unit > '9')
+		return 0;
+	error = cascade_hint_ascii(units, property);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ":");
+	for (index = first; index < last && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, "px;");
 	return error;
 }
 

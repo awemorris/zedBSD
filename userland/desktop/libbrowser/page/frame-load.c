@@ -116,6 +116,7 @@ page_frames_init(
 	page->frames_running = 0;
 	wb_buffer_init(&page->embedder_urls);
 	wb_buffer_init(&page->embedder_origins);
+	wb_buffer_init(&page->cookie_site);
 
 	/* Succeeded: no resource task or temporary root exists yet. */
 	return;
@@ -580,6 +581,7 @@ page_frames_release(
 	page->frame_elements_valid = 0;
 	wb_buffer_release(&page->embedder_urls);
 	wb_buffer_release(&page->embedder_origins);
+	wb_buffer_release(&page->cookie_site);
 
 	/* Succeeded: loader completion cannot call this Page again. */
 	return;
@@ -1330,7 +1332,30 @@ release_urls:
 		}
 		load->response.status = 200;
 	} else if (remote && page->loader != NULL) {
-		error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_DOCUMENT, NULL, frame_load_done, load, &load->request);
+		/* A frame's navigation: its SameSite cookies by the site of the documents above it, started by the one that holds it. */
+		struct net_send send;
+		struct wb_buffer origins;
+		struct wb_buffer site;
+		struct wb_buffer parent;
+
+		memset(&send, 0, sizeof(send));
+		wb_buffer_init(&origins);
+		wb_buffer_init(&site);
+		wb_buffer_init(&parent);
+
+		/* The document that holds the frame is the request's referrer, and the request is for a nested document. */
+		error = page_referrer_send(page, element->node.document->view, &parent, &send);
+		send.frame = 1;
+		if (error == 0 && send.cookie_site != NULL) {
+			error = frame_ancestor_origins(page, element, &origins);
+			if (error == 0)
+				send.cookie_site = page_cookie_site_of(&site, NULL, (const char *)origins.data, origins.length);
+		}
+		if (error == 0)
+			error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_DOCUMENT, &send, frame_load_done, load, &load->request);
+		wb_buffer_release(&origins);
+		wb_buffer_release(&site);
+		wb_buffer_release(&parent);
 		if (error != 0) {
 			wb_buffer_release(&location);
 			frame_load_release(load);
@@ -1658,13 +1683,33 @@ frame_ancestor_origins(
 	struct dom_element *element,
 	struct wb_buffer *out)
 {
-	struct bind_window *window;
-	unsigned depth;
 	int error;
 
-	/* Walks as far up as the URLs do. */
+	/* As far up as the windows go. */
+	error = page_window_ancestor_origins(page, element->node.document->view, out);
+	if (error == ENOENT)
+		error = 0;
+	return error;
+}
+
+/*
+ * Gives the origins of the documents of a window and of those that embed it, nearest first, each ended by LF, the
+ * page's own embedders last.  ENOENT when the way up stops before the page's own window (a window without its
+ * document, or one taken out), out holding what was found; or ENOMEM.
+ */
+int
+page_window_ancestor_origins(
+	struct page *page,
+	struct bind_window *window,
+	struct wb_buffer *out)
+{
+	unsigned depth;
+	int whole;
+	int error;
+
+	/* Walks as far up as the windows do. */
 	error = 0;
-	window = element->node.document->view;
+	whole = 0;
 	depth = 0;
 	while (window != NULL && !window->detached && window->document != NULL && depth <= 64U) {
 		error = frame_window_origin(window, out);
@@ -1672,8 +1717,10 @@ frame_ancestor_origins(
 			error = wb_buffer_append(out, "\n", 1);
 		if (error != 0)
 			return error;
-		if (window->frame == NULL)
+		if (window->frame == NULL) {
+			whole = 1;
 			break;
+		}
 		window = window->frame->node.document->view;
 		depth++;
 	}
@@ -1684,8 +1731,8 @@ frame_ancestor_origins(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: out holds every embedding origin. */
-	return 0;
+	/* Succeeded: out holds every embedding origin, or what there is of them. */
+	return whole ? 0 : ENOENT;
 }
 
 /*
@@ -2558,6 +2605,8 @@ frame_load_inline(
 	int status;
 	int failed;
 	int canceled;
+	int allowed;
+	int trusted;
 	int error;
 
 	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
@@ -2627,8 +2676,16 @@ frame_load_inline(
 			error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
 		if (error == 0)
 			error = net_url_serialize(&parsed, 0, &location);
+
+		/* A policy may refuse the script's URL: it is then a script that could not be fetched, and nothing is fetched. */
+		trusted = 0;
+		if (error == 0) {
+			error = bind_csp_check_script(window, script, wb_buffer_string(&location), NULL, 0, 0, &allowed, &trusted);
+			if (error == 0 && !allowed)
+				error = EACCES;
+		}
 		if (error == 0)
-			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
+			error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)
@@ -2648,7 +2705,7 @@ frame_load_inline(
 			if (!failed) {
 				error = bind_window_enter_script(window, script, &scope);
 				if (error == 0) {
-					error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final));
+					error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final), trusted);
 					bind_window_leave_script(window, &scope);
 				}
 			}

@@ -159,3 +159,32 @@ net_psl_registrable_suffix(
 		return 0;
 	return suffix_labels > public_labels;
 }
+
+/* The registrable domain of a domain. */
+const char *
+net_psl_registrable_domain(
+	const char *domain)
+{
+	const char *cursor;
+	size_t public_labels;
+	size_t labels;
+	size_t index;
+
+	/* The labels of the domain, and how many the public suffix and one more make. */
+	public_labels = net_psl_suffix_labels(domain);
+	if (public_labels == 0)
+		return NULL;
+	labels = 1;
+	for (index = 0; domain[index] != '\0'; index++) {
+		if (domain[index] == '.')
+			labels++;
+	}
+	if (labels <= public_labels)
+		return NULL;
+
+	/* Where the last public_labels + 1 labels start. */
+	cursor = domain;
+	for (index = labels - (public_labels + 1U); index > 0; index--)
+		cursor = strchr(cursor, '.') + 1;
+	return cursor;
+}

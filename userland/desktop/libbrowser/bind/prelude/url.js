@@ -101,7 +101,7 @@
       this._l = l.map(function (x) { return x[0]; });
       this._changed();
     }
-    forEach(f, thisArg) { this._l.slice().forEach(function (e) { f.call(thisArg, e[1], e[0], this); }, this); }
+    forEach(f, thisArg) { this._l.slice().forEach(function (e) { REFLECT_APPLY(f, thisArg, [e[1], e[0], this]); }, this); }
     keys() { return this._l.map(function (e) { return e[0]; })[Symbol.iterator](); }
     values() { return this._l.map(function (e) { return e[1]; })[Symbol.iterator](); }
     entries() { return this._l.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }

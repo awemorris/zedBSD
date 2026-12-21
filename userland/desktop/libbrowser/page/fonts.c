@@ -59,6 +59,12 @@ struct page_font {
 	int state;
 	struct page *page;
 	struct net_request *request;
+	/* A frame document's face: the referrer its fetches carry (NULL: none) and its policy, as the document gave them when it was declared. */
+	int framed;
+	char *referrer;
+	int referrer_policy;
+	/* The origin of that document, the initiator of its fetches' cookies (NULL: the page's). */
+	char *initiator;
 };
 
 /*
@@ -75,7 +81,7 @@ enum fonts_state {
 	FONTS_FAILED
 };
 
-static int fonts_add_face(struct page *page, uint32_t scope, const struct css_font_face *face, int own);
+static int fonts_add_face(struct page *page, struct dom_document *document, const struct css_font_face *face);
 static int fonts_source_readable(const struct css_font_face *face, size_t index);
 static int fonts_url_ends(const struct vm_string *url, const char *ending);
 static int fonts_same(const struct page_font *left, const struct page_font *right);
@@ -125,7 +131,7 @@ page_fonts_add_sheet(
 
 	/* Each rule's face. */
 	for (index = 0; index < count; index++) {
-		error = fonts_add_face(page, document->font_scope, css_sheet_font_face(sheet, index), document == page->document);
+		error = fonts_add_face(page, document, css_sheet_font_face(sheet, index));
 		if (error != 0)
 			return error;
 	}
@@ -319,30 +325,32 @@ page_fonts_release(
 }
 
 /*
- * Declares one @font-face rule's face: nothing when it has no source this
- * pass reads or the page has it already; otherwise an entry that waits
- * until a character needs it.
+ * Declares one @font-face rule's face of a document: nothing when it has
+ * no source this pass reads or the page has it already; otherwise an entry
+ * that waits until a character needs it.
  */
 static int
 fonts_add_face(
 	struct page *page,
-	uint32_t scope,
-	const struct css_font_face *face,
-	int own)
+	struct dom_document *document,
+	const struct css_font_face *face)
 {
 	struct wb_buffer resolved;
 	struct page_font *font;
 	struct page_font *other;
 	struct wb_buffer location;
+	struct net_send send;
 	size_t index;
 	int same;
+	int own;
 	int error;
 
 	/* The new entry, for the face's family, weights, style and unicode-range. */
+	own = document == page->document;
 	font = calloc(1, sizeof(*font));
 	if (font == NULL)
 		return ENOMEM;
-	font->scope = scope;
+	font->scope = document->font_scope;
 	font->family = face->family;
 	font->weight_min = face->weight_min;
 	font->weight_max = face->weight_max;
@@ -411,6 +419,32 @@ fonts_add_face(
 		if (same) {
 			fonts_free(font);
 			return 0;
+		}
+	}
+
+	/* A frame document's face is asked for as that document asks now (it may be gone when a character needs the face). */
+	if (!own) {
+		font->framed = 1;
+		error = 0;
+		wb_buffer_init(&location);
+		memset(&send, 0, sizeof(send));
+		if (page_document_shown(page, document))
+			error = page_referrer_send(page, document->view, &location, &send);
+		if (error == 0 && send.referrer != NULL) {
+			font->referrer = strdup(send.referrer);
+			if (font->referrer == NULL)
+				error = ENOMEM;
+		}
+		if (error == 0 && page_document_shown(page, document)) {
+			font->initiator = strdup(bind_window_origin(document->view)->text);
+			if (font->initiator == NULL)
+				error = ENOMEM;
+		}
+		font->referrer_policy = send.referrer_policy;
+		wb_buffer_release(&location);
+		if (error != 0) {
+			fonts_free(font);
+			return error;
 		}
 	}
 
@@ -548,6 +582,11 @@ fonts_start(
 		memset(&send, 0, sizeof(send));
 		wb_buffer_init(&bytes);
 		error = page_referrer_send(page, NULL, &bytes, &send);
+		if (font->framed) {
+			send.referrer = font->referrer;
+			send.referrer_policy = font->referrer_policy;
+			page_cookie_send(page, font->initiator, &send);
+		}
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), location, NET_FETCH_FONT, &send, fonts_arrived, font, &font->request);
 		wb_buffer_release(&bytes);
@@ -656,5 +695,7 @@ fonts_free(
 	for (index = 0; index < font->source_count; index++)
 		free(font->sources[index]);
 	free(font->ranges);
+	free(font->referrer);
+	free(font->initiator);
 	free(font);
 }

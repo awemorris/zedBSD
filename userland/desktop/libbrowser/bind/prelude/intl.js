@@ -20,9 +20,9 @@
         if (!(this instanceof C)) return new C(l, o);
         hidden(this, '_l', locales(l));
         hidden(this, '_o', o || {});
-        if (init) init.call(this);
+        if (init) REFLECT_APPLY(init, this, []);
       };
-      Object.defineProperty(C, 'name', { value: name });
+      OBJECT_DEFINE_PROPERTY(C, 'name', { __proto__: null, value: name });
       Object.keys(methods).forEach(function (k) { def(C.prototype, k, methods[k]); });
       def(C, 'supportedLocalesOf', function (l) { return Array.isArray(l) ? l : [l]; });
       return C;

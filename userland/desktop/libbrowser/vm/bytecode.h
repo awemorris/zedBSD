@@ -172,6 +172,7 @@ enum vm_opcode {
 	VM_OP_IS_EVAL,		/* R dst, R value: whether the value is the realm's own eval function */
 	VM_OP_DIRECT_EVAL,	/* R dst, R source, R this (an arrow function's), R environment, C record of the call's scopes: a direct eval */
 	VM_OP_LOAD_SCRIPT_BASE,	/* R dst: the base URL (a string) of the script or module the running function was made in, undefined when it has none */
+	VM_OP_LOAD_IMPORT_LOADER,	/* R dst: the function the realm's host set to load the modules of import() calls (undefined when none was set) */
 
 	/* Wasm (raw values). */
 	VM_OP_I32_CONST,	/* R dst, I value */
@@ -310,6 +311,9 @@ struct vm_code {
 
 /* An async function: a call runs the code up to its first await and returns a promise (ws074-p086). */
 #define VM_CODE_ASYNC		0x80U
+
+/* The browser's own code (the prelude and the like, compiled with no source text): not a page's script, whatever its function's source says. */
+#define VM_CODE_BROWSER		0x100U
 
 /*
  * An environment: the variables of one function (or script) that the

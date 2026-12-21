@@ -4341,6 +4341,21 @@ kl_window_repeat_wait(
 }
 
 /* Not on Android. */
+int
+kl_window_screen_size(
+	const struct kl_window *window,
+	int32_t *width,
+	int32_t *height)
+{
+	(void)window;
+	(void)width;
+	(void)height;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
 struct wl_seat *
 kl_window_seat(
 	const struct kl_window *window)

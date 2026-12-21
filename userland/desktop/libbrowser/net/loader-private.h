@@ -255,6 +255,14 @@ struct net_request {
 	char *headers;
 	char *referrer;
 	int referrer_policy;
+	/* What its SameSite cookies are judged by (net_send), and the context of the hop being sent (a NET_COOKIE_*). */
+	char *cookie_site;
+	char *cookie_initiator;
+	int cookie_top_level;
+	int cookie_context;
+	/* What Sec-Fetch-* say of it (net_send). */
+	int mode;
+	int frame;
 	unsigned char *body;
 	size_t body_length;
 	int has_body;

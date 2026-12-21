@@ -28,6 +28,7 @@
 #include "base/os-net.h"
 #include "base/os-time.h"
 #include "base/stats.h"
+#include "base/thread.h"
 #include "userland/desktop/portable.h"
 
 #include <zlib/zlib.h>
@@ -147,12 +148,15 @@ static int http_send_all(const struct http_connection *connection, const unsigne
 static int http_receive_all(const struct http_connection *connection, struct wb_buffer *raw);
 static int http_receive(const struct http_connection *connection, unsigned char *bytes, size_t length, size_t *received);
 static int http_is_web(const char *scheme);
-static int http_header(struct net_cookie_jar *jar, const struct net_url *url, const char *line, size_t length, struct net_response *response, struct wb_buffer *location, struct http_headers *headers);
+static int http_header(struct net_cookie_jar *jar, const struct net_url *url, int cookie_context, const char *line, size_t length, struct net_response *response, struct wb_buffer *location, struct http_headers *headers);
 static int http_header_value(const char *line, size_t length, const char *name, const char **value, size_t *value_length);
 static int http_dechunk(const unsigned char *body, size_t length, struct wb_buffer *out);
 static void http_cache_control(const char *value, size_t length, struct net_response *response);
 static int http_find_header(const unsigned char *raw, size_t end, const char *name, const char **value, size_t *value_length);
 static int http_case_differs(const char *text, const char *name, size_t length);
+static void http_hint_store(const struct net_url *url, const char *value, size_t length);
+static int http_hint_lines(const struct net_url *url, struct wb_buffer *request);
+static int http_fetch_lines(const struct net_url *url, int kind, const struct net_send *send, struct wb_buffer *request);
 
 /*
  * Fetches a URL with GET, following redirects: fills the response (its
@@ -433,6 +437,274 @@ http_accept_encoding(
 	return "Accept-Encoding: gzip, deflate\r\n";
 }
 
+/* The origins whose Accept-CH is kept, and the longest origin kept. */
+#define HTTP_HINT_ORIGINS	32U
+#define HTTP_HINT_ORIGIN_MAX	256U
+
+/* The client hints a site can ask for with Accept-CH (the bits of an origin's mask). */
+#define HTTP_HINT_ARCH			0x01U
+#define HTTP_HINT_BITNESS		0x02U
+#define HTTP_HINT_FULL_VERSION		0x04U
+#define HTTP_HINT_FULL_VERSION_LIST	0x08U
+#define HTTP_HINT_MODEL			0x10U
+#define HTTP_HINT_WOW64			0x20U
+#define HTTP_HINT_FORM_FACTORS		0x40U
+#define HTTP_HINT_PLATFORM_VERSION	0x80U
+
+/* An origin and the hints it asked for, and when (a count) it asked last. */
+struct http_hint_entry {
+	char origin[HTTP_HINT_ORIGIN_MAX];
+	unsigned mask;
+	unsigned long when;
+};
+
+static struct wb_static_mutex http_hint_lock = WB_STATIC_MUTEX_INIT;
+static struct http_hint_entry http_hint_entries[HTTP_HINT_ORIGINS];
+static unsigned long http_hint_clock;
+
+/* The tokens of Accept-CH this browser answers, and the bit each is. */
+static const struct {
+	const char *name;
+	unsigned bit;
+} http_hint_names[] = {
+	{ "sec-ch-ua-arch", HTTP_HINT_ARCH },
+	{ "sec-ch-ua-bitness", HTTP_HINT_BITNESS },
+	{ "sec-ch-ua-full-version", HTTP_HINT_FULL_VERSION },
+	{ "sec-ch-ua-full-version-list", HTTP_HINT_FULL_VERSION_LIST },
+	{ "sec-ch-ua-model", HTTP_HINT_MODEL },
+	{ "sec-ch-ua-wow64", HTTP_HINT_WOW64 },
+	{ "sec-ch-ua-form-factors", HTTP_HINT_FORM_FACTORS },
+	{ "sec-ch-ua-platform-version", HTTP_HINT_PLATFORM_VERSION },
+	{ NULL, 0 }
+};
+
+/* Writes the key of an https URL's origin: the scheme, the host and the port (the default one too). */
+static void
+http_hint_origin(
+	const struct net_url *url,
+	char *origin,
+	size_t size)
+{
+	snprintf(origin, size, "https://%s:%d", url->host != NULL ? url->host : "", url->port >= 0 ? url->port : 443);
+}
+
+/* Keeps what a response of an https origin asked for in Accept-CH (value: its comma separated tokens), replacing what the origin asked for before. */
+static void
+http_hint_store(
+	const struct net_url *url,
+	const char *value,
+	size_t length)
+{
+	struct http_hint_entry *entry;
+	char origin[HTTP_HINT_ORIGIN_MAX];
+	size_t index;
+	size_t start;
+	size_t end;
+	size_t stop;
+	unsigned mask;
+	int error;
+
+	/* The tokens it names that this browser answers. */
+	mask = 0;
+	start = 0;
+	while (start < length) {
+		stop = start;
+		while (stop < length && value[stop] != ',')
+			stop++;
+		end = stop;
+		while (start < end && (value[start] == ' ' || value[start] == '\t'))
+			start++;
+		while (end > start && (value[end - 1U] == ' ' || value[end - 1U] == '\t'))
+			end--;
+		for (index = 0; http_hint_names[index].name != NULL; index++) {
+			if (strlen(http_hint_names[index].name) == end - start && http_case_differs(value + start, http_hint_names[index].name, end - start) == 0)
+				mask |= http_hint_names[index].bit;
+		}
+		start = stop + 1U;
+	}
+
+	/* Its entry: the one it has, else a free one, else the oldest. */
+	http_hint_origin(url, origin, sizeof(origin));
+	error = wb_static_mutex_lock(&http_hint_lock);
+	if (error != 0)
+		return;
+	entry = NULL;
+	for (index = 0; index < HTTP_HINT_ORIGINS; index++) {
+		if (strcmp(http_hint_entries[index].origin, origin) == 0) {
+			entry = &http_hint_entries[index];
+			break;
+		}
+	}
+	for (index = 0; entry == NULL && index < HTTP_HINT_ORIGINS; index++) {
+		if (http_hint_entries[index].origin[0] == '\0')
+			entry = &http_hint_entries[index];
+	}
+	for (index = 0; entry == NULL && index < HTTP_HINT_ORIGINS; index++) {
+		if (entry == NULL || http_hint_entries[index].when < entry->when)
+			entry = &http_hint_entries[index];
+	}
+	snprintf(entry->origin, sizeof(entry->origin), "%s", origin);
+	entry->mask = mask;
+	http_hint_clock++;
+	entry->when = http_hint_clock;
+	wb_static_mutex_unlock(&http_hint_lock);
+}
+
+/* Writes the client hints an https origin asked for, one header line each (none for an origin that asked for none). */
+static int
+http_hint_lines(
+	const struct net_url *url,
+	struct wb_buffer *request)
+{
+	char origin[HTTP_HINT_ORIGIN_MAX];
+	char version[64];
+	const char *family;
+	const char *bits;
+	size_t index;
+	unsigned mask;
+	int error;
+
+	/* What the origin asked for. */
+	http_hint_origin(url, origin, sizeof(origin));
+	mask = 0;
+	if (wb_static_mutex_lock(&http_hint_lock) != 0)
+		return 0;
+	for (index = 0; index < HTTP_HINT_ORIGINS; index++) {
+		if (strcmp(http_hint_entries[index].origin, origin) == 0)
+			mask = http_hint_entries[index].mask;
+	}
+	wb_static_mutex_unlock(&http_hint_lock);
+	if (mask == 0)
+		return 0;
+
+	/* The lines, in the order a Chromium browser writes them. */
+	net_agent_machine(&family, &bits);
+	error = 0;
+	if (mask & HTTP_HINT_ARCH)
+		error = wb_buffer_printf(request, "sec-ch-ua-arch: \"%s\"\r\n", family);
+	if (error == 0 && (mask & HTTP_HINT_BITNESS))
+		error = wb_buffer_printf(request, "sec-ch-ua-bitness: \"%s\"\r\n", bits);
+	if (error == 0 && (mask & HTTP_HINT_FULL_VERSION))
+		error = wb_buffer_append_string(request, "sec-ch-ua-full-version: \"" WB_AGENT_BUILD "\"\r\n");
+	if (error == 0 && (mask & HTTP_HINT_FULL_VERSION_LIST)) {
+		error = wb_buffer_append_string(request, "sec-ch-ua-full-version-list: ");
+		if (error == 0)
+			error = net_agent_brand_header(1, request);
+		if (error == 0)
+			error = wb_buffer_append_string(request, "\r\n");
+	}
+	if (error == 0 && (mask & HTTP_HINT_MODEL))
+		error = wb_buffer_append_string(request, "sec-ch-ua-model: \"\"\r\n");
+	if (error == 0 && (mask & HTTP_HINT_WOW64))
+		error = wb_buffer_append_string(request, "sec-ch-ua-wow64: ?0\r\n");
+	if (error == 0 && (mask & HTTP_HINT_FORM_FACTORS))
+		error = wb_buffer_append_string(request, "sec-ch-ua-form-factors: \"Desktop\"\r\n");
+	if (error == 0 && (mask & HTTP_HINT_PLATFORM_VERSION)) {
+		net_agent_platform_version(version, sizeof(version));
+		error = wb_buffer_printf(request, "sec-ch-ua-platform-version: \"%s\"\r\n", version);
+	}
+
+	/* Succeeded or ran out of memory. */
+	return error;
+}
+
+/*
+ * Writes the Sec-Fetch-Site, -Mode, -User and -Dest lines of a request
+ * for a kind of fetch.  The site is judged against the document the request
+ * comes from (its referrer, else the origin that started it); a request that
+ * comes from none is "none" for a document (the user typed it) and
+ * "cross-site" otherwise.  A redirect chain is not followed for its worst
+ * site.
+ */
+static int
+http_fetch_lines(
+	const struct net_url *url,
+	int kind,
+	const struct net_send *send,
+	struct wb_buffer *request)
+{
+	struct net_url other;
+	const char *initiator;
+	const char *site;
+	const char *mode;
+	const char *destination;
+	int frame;
+
+	/* The site. */
+	initiator = NULL;
+	frame = 0;
+	if (send != NULL) {
+		initiator = send->referrer != NULL ? send->referrer : send->cookie_initiator;
+		frame = send->frame;
+	}
+	site = kind == NET_FETCH_DOCUMENT ? "none" : "cross-site";
+	if (initiator != NULL) {
+		site = "cross-site";
+		memset(&other, 0, sizeof(other));
+		if (net_url_parse(initiator, strlen(initiator), NULL, &other) == 0) {
+			if (net_url_same_origin(&other, url))
+				site = "same-origin";
+			else if (net_site_same(initiator, url))
+				site = "same-site";
+		}
+		net_url_release(&other);
+	}
+
+	/* The mode and the destination. */
+	mode = "no-cors";
+	destination = "empty";
+	switch (kind) {
+	case NET_FETCH_DOCUMENT:
+		mode = "navigate";
+		destination = frame ? "iframe" : "document";
+		break;
+	case NET_FETCH_IMAGE:
+		destination = "image";
+		break;
+	case NET_FETCH_STYLE:
+		destination = "style";
+		break;
+	case NET_FETCH_SCRIPT:
+		destination = "script";
+		break;
+	case NET_FETCH_FONT:
+		mode = "cors";
+		destination = "font";
+		break;
+	case NET_FETCH_MEDIA:
+		destination = "video";
+		break;
+	default:
+		mode = "cors";
+		break;
+	}
+	if (send != NULL && send->mode != 0) {
+		switch (send->mode) {
+		case NET_MODE_CORS:
+			mode = "cors";
+			break;
+		case NET_MODE_NO_CORS:
+			mode = "no-cors";
+			break;
+		case NET_MODE_SAME_ORIGIN:
+			mode = "same-origin";
+			break;
+		default:
+			mode = "navigate";
+			break;
+		}
+	}
+
+	/* The lines; a top-level document is taken as one the user asked for. */
+	return wb_buffer_printf(
+	    request,
+	    "Sec-Fetch-Site: %s\r\nSec-Fetch-Mode: %s\r\n%sSec-Fetch-Dest: %s\r\n",
+	    site,
+	    mode,
+	    kind == NET_FETCH_DOCUMENT && !frame ? "Sec-Fetch-User: ?1\r\n" : "",
+	    destination);
+}
+
 /*
  * The same, with what a script's request adds (send: the method, the
  * headers and the body; NULL for a plain GET).  For the script kind the
@@ -468,16 +740,26 @@ net_http_request_text_send(
 		error = wb_buffer_printf(request, " HTTP/1.1\r\nHost: %s", url->host);
 	if (error == 0 && url->port >= 0)
 		error = wb_buffer_printf(request, ":%d", url->port);
+	if (error == 0 && kind == NET_FETCH_DOCUMENT)
+		error = wb_buffer_append_string(request, "\r\nUpgrade-Insecure-Requests: 1");
 	if (error == 0)
 		error = wb_buffer_printf(request, "\r\nUser-Agent: %s\r\n", net_user_agent());
 
 	/* The low entropy client hints, which a secure connection carries (never plain http). */
-	if (error == 0 && strcmp(url->scheme, "https") == 0)
-		error = wb_buffer_append_string(
-			request,
-			"sec-ch-ua: " WB_AGENT_HINT_BRANDS "\r\n"
-			"sec-ch-ua-mobile: ?0\r\n"
-			"sec-ch-ua-platform: \"" WB_AGENT_PLATFORM "\"\r\n");
+	if (error == 0 && strcmp(url->scheme, "https") == 0) {
+		error = wb_buffer_append_string(request, "sec-ch-ua: ");
+		if (error == 0)
+			error = net_agent_brand_header(0, request);
+		if (error == 0)
+			error = wb_buffer_append_string(
+				request,
+				"\r\nsec-ch-ua-mobile: ?0\r\n"
+				"sec-ch-ua-platform: \"" WB_AGENT_PLATFORM "\"\r\n");
+
+		/* The others, for a site that asked for them. */
+		if (error == 0)
+			error = http_hint_lines(url, request);
+	}
 
 	/* The fixed headers; a script's request keeps its own Accept and Accept-Language. */
 	if (error == 0 && kind == NET_FETCH_SCRIPT_API) {
@@ -490,6 +772,10 @@ net_http_request_text_send(
 		if (error == 0)
 			error = wb_buffer_append_string(request, NET_HTTP_LANGUAGE);
 	}
+
+	/* What the request is for, as Sec-Fetch-* say it. */
+	if (error == 0 && strcmp(url->scheme, "https") == 0)
+		error = http_fetch_lines(url, kind, send, request);
 
 	/* The content codings: one line, unless the extra lines give their own. */
 	coding = http_accept_encoding(send, extra);
@@ -517,7 +803,7 @@ net_http_request_text_send(
 
 	/* The cookies for the URL, and the end of the headers. */
 	if (error == 0)
-		error = net_cookie_header(jar, url, request);
+		error = net_cookie_header(jar, url, net_cookie_context(url, send), request);
 	if (error == 0)
 		error = wb_buffer_append_string(request, "\r\n");
 	if (error == 0 && send != NULL && send->body != NULL)
@@ -987,7 +1273,7 @@ http_request(
 
 	/* The response. */
 	if (error == 0)
-		error = net_http_parse_response(jar, url, &raw, response, location);
+		error = net_http_parse_response(jar, url, net_cookie_context(url, send), &raw, response, location);
 	wb_buffer_release(&raw);
 	if (error != 0) {
 		wb_buffer_release(&url_text);
@@ -1270,6 +1556,7 @@ int
 net_http_parse_response(
 	struct net_cookie_jar *jar,
 	const struct net_url *url,
+	int cookie_context,
 	const struct wb_buffer *raw,
 	struct net_response *response,
 	struct wb_buffer *location)
@@ -1321,7 +1608,7 @@ net_http_parse_response(
 		}
 
 		/* The header, then the next line. */
-		error = http_header(jar, url, line, line_length, response, location, &headers);
+		error = http_header(jar, url, cookie_context, line, line_length, response, location, &headers);
 		line = newline + 1;
 	}
 
@@ -1359,6 +1646,7 @@ static int
 http_header(
 	struct net_cookie_jar *jar,
 	const struct net_url *url,
+	int cookie_context,
 	const char *line,
 	size_t length,
 	struct net_response *response,
@@ -1420,10 +1708,15 @@ http_header(
 		error = wb_buffer_append(location, value, value_length);
 	}
 
+	/* The client hints a secure site asks for. */
+	found = http_header_value(line, length, "accept-ch", &value, &value_length);
+	if (found && strcmp(url->scheme, "https") == 0)
+		http_hint_store(url, value, value_length);
+
 	/* A cookie to keep. */
 	found = http_header_value(line, length, "set-cookie", &value, &value_length);
 	if (found && error == 0)
-		error = net_cookie_store(jar, url, value, value_length);
+		error = net_cookie_store(jar, url, cookie_context, value, value_length);
 
 	/* What caching the response may do. */
 	found = http_header_value(line, length, "cache-control", &value, &value_length);

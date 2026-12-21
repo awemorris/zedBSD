@@ -27,6 +27,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__linux__)
+#include <sys/utsname.h>
+#endif
 
 /* The end of the input, as the parser's current character. */
 #define URL_EOF			(-1)
@@ -513,6 +516,126 @@ net_user_agent(void)
 
 	/* Succeeded: the string lives as long as the program. */
 	return url_agent;
+}
+
+/*
+ * Makes the list of brands the browser names itself by, in the order a
+ * Chromium browser puts them: the one that keeps servers from matching on a
+ * fixed list (the "greasy" brand, whose name, version and place follow from
+ * the major version) and Chromium.  The algorithm is that of Chromium's
+ * GenerateBrandVersionList in components/embedder_support/user_agent_utils.cc
+ * for a browser of the two brands.  Returns the number of brands.
+ */
+size_t
+net_agent_brands(
+	struct net_agent_brand out[3])
+{
+	static const char separators[] = { ' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_' };
+	static const char *const versions[] = { "8", "99", "24" };
+	static char grease_name[16];
+	unsigned seed;
+	unsigned grease;
+	unsigned chromium;
+
+	/* The greasy brand's name: "Not", a separator, "A", another separator and "Brand". */
+	seed = WB_AGENT_MAJOR_NUMBER;
+	snprintf(grease_name, sizeof(grease_name), "Not%cA%cBrand", separators[seed % 11U], separators[(seed + 1U) % 11U]);
+
+	/* The two take their places by the seed. */
+	grease = seed % 2U;
+	chromium = (seed + 1U) % 2U;
+	memset(out, 0, 3U * sizeof(out[0]));
+	out[grease].name = grease_name;
+	snprintf(out[grease].major, sizeof(out[grease].major), "%s", versions[seed % 3U]);
+	snprintf(out[grease].full, sizeof(out[grease].full), "%s.0.0.0", versions[seed % 3U]);
+	out[chromium].name = "Chromium";
+	snprintf(out[chromium].major, sizeof(out[chromium].major), "%s", WB_AGENT_MAJOR);
+	snprintf(out[chromium].full, sizeof(out[chromium].full), "%s", WB_AGENT_BUILD);
+
+	/* The count. */
+	return 2U;
+}
+
+/*
+ * Writes the brands as the header Sec-CH-UA (full 0: the major versions) or
+ * Sec-CH-UA-Full-Version-List (full 1) holds them: "A";v="x", "B";v="y".
+ * Returns 0 or ENOMEM.
+ */
+int
+net_agent_brand_header(
+	int full,
+	struct wb_buffer *out)
+{
+	struct net_agent_brand brands[3];
+	size_t count;
+	size_t index;
+	int error;
+
+	count = net_agent_brands(brands);
+	for (index = 0; index < count; index++) {
+		error = wb_buffer_printf(out, "%s\"%s\";v=\"%s\"", index == 0 ? "" : ", ", brands[index].name, full ? brands[index].full : brands[index].major);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the header is written. */
+	return 0;
+}
+
+/*
+ * Writes the version of the operating system the client hints state: the
+ * kernel's release up to its third number on Linux, and a fixed one where
+ * the system is not one (the release of such a system is not a Linux kernel's).
+ */
+void
+net_agent_platform_version(
+	char *out,
+	size_t size)
+{
+	out[0] = '\0';
+#if defined(__linux__)
+	{
+		struct utsname name;
+		int major;
+		int minor;
+		int patch;
+		int found;
+
+		if (uname(&name) == 0) {
+			patch = 0;
+			found = sscanf(name.release, "%d.%d.%d", &major, &minor, &patch);
+			if (found >= 2)
+				snprintf(out, size, "%d.%d.%d", major, minor, patch);
+		}
+	}
+#else
+	snprintf(out, size, "%s", WB_AGENT_PLATFORM_VERSION);
+#endif
+}
+
+/*
+ * Reports the processor's family ("x86", "arm" or "" for another) and its
+ * word ("64" or "32") as the client hints Sec-CH-UA-Arch and -Bitness say
+ * them, from the name navigator.platform ends with.
+ */
+void
+net_agent_machine(
+	const char **family,
+	const char **bits)
+{
+	const char *machine;
+
+	machine = wb_os_platform_name();
+	*family = "";
+	*bits = "64";
+	if (strstr(machine, "x86_64") != NULL || strstr(machine, "Win32") != NULL)
+		*family = "x86";
+	else if (strstr(machine, "aarch64") != NULL)
+		*family = "arm";
+	else if (strstr(machine, "i686") != NULL) {
+		*family = "x86";
+		*bits = "32";
+	}
 }
 
 /*
