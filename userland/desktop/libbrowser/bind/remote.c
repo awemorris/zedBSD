@@ -737,7 +737,7 @@ bind_window_request_navigation(
 
 	/* A frame's. */
 	if (window->frame != NULL)
-		return bind_frame_navigate(window, initiator, url, strlen(url), &started);
+		return bind_frame_navigate(window, initiator, referrer, referrer_policy, url, strlen(url), &started);
 
 	/* A top-level window's, which the program takes (bind_take_navigation). */
 	copy = strdup(url);

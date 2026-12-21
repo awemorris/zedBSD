@@ -582,6 +582,22 @@ page_set_referrer(
 	int policy,
 	const char *url)
 {
+	return page_document_set_referrer(page, page->document, referrer, policy, url);
+}
+
+/*
+ * Sets what document.referrer of a document of the page reads (a frame's
+ * too), as page_set_referrer does for the page's own.  Returns 0 or an errno
+ * value.
+ */
+int
+page_document_set_referrer(
+	struct page *page,
+	struct dom_document *document,
+	const char *referrer,
+	int policy,
+	const char *url)
+{
 	struct net_url target;
 	struct wb_buffer text;
 	int error;
@@ -597,8 +613,8 @@ page_set_referrer(
 	if (error == 0)
 		error = net_http_referer(referrer, &target, policy, &text);
 	if (error == 0 && text.length != 0) {
-		page->document->referrer = vm_string_from_utf8(page->heap, wb_buffer_string(&text), text.length);
-		if (page->document->referrer == NULL)
+		document->referrer = vm_string_from_utf8(page->heap, wb_buffer_string(&text), text.length);
+		if (document->referrer == NULL)
 			error = ENOMEM;
 	}
 	net_url_release(&target);
