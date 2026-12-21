@@ -5010,7 +5010,7 @@ static const char prelude_source_16[] =
 	"    function ease(timing, x) {\n"
 	"      var m;\n"
 	"      if (timing === 'linear' || !timing) return x;\n"
-	"      m = /^cubic-bezier\\(\\s*([-\\d.]+)\\s*,\\s*([-\\d.]+)\\s*,\\s*([-\\d.]+)\\s*,\\s*([-\\d.]+)\\s*\\)$/.exec(timing);\n"
+	"      m = /^cubic-bezier\\(\\s*([-\\d.e+]+)\\s*,\\s*([-\\d.e+]+)\\s*,\\s*([-\\d.e+]+)\\s*,\\s*([-\\d.e+]+)\\s*\\)$/.exec(timing);\n"
 	"      if (!m && timing === 'ease') m = [0, 0.25, 0.1, 0.25, 1];\n"
 	"      if (!m && timing === 'ease-in') m = [0, 0.42, 0, 1, 1];\n"
 	"      if (!m && timing === 'ease-out') m = [0, 0, 0, 0.58, 1];\n"
@@ -5030,7 +5030,7 @@ static const char prelude_source_16[] =
 	"        if (jump === 'start' || jump === 'jump-start') k++;\n"
 	"        if (jump === 'jump-both') k++;\n"
 	"        if (x >= 1) k = steps;\n"
-	"        return Math.min(1, Math.max(0, k / (jump === 'jump-both' ? steps + 1 : steps)));\n"
+	"        return Math.min(1, Math.max(0, k / (jump === 'jump-both' ? steps + 1 : jump === 'jump-none' && steps > 1 ? steps - 1 : steps)));\n"
 	"      }\n"
 	"      return x;\n"
 	"    }\n"
@@ -5575,18 +5575,15 @@ static const char prelude_source_18[] =
 	"      forwards = direction === 'normal' || (direction === 'alternate' && current % 2 === 0) || (direction === 'alternate-reverse' && current % 2 === 1);\n"
 	"      return forwards ? p : 1 - p;\n"
 	"    }\n"
-	"    // The easing function text of the engine's animation-timing-function and the transition's: \"ease\", \"steps N position\", \"bezier a b c d\".\n"
+	"    // The easing function text of the engine's animation-timing-function and the transition's, as getComputedStyle gives them.\n"
 	"    function easeText(timing, x) {\n"
-	"      var m = /^bezier ([-\\d.e]+) ([-\\d.e]+) ([-\\d.e]+) ([-\\d.e]+)$/.exec(timing || '');\n"
-	"      if (m) return ease('cubic-bezier(' + m[1] + ',' + m[2] + ',' + m[3] + ',' + m[4] + ')', x);\n"
-	"      m = /^steps (\\d+) (\\w+)$/.exec(timing || '');\n"
-	"      if (m) return ease('steps(' + m[1] + ',' + (m[2] === 'end' ? 'end' : m[2] === 'start' ? 'start' : 'jump-' + m[2]) + ')', x);\n"
 	"      if (timing === 'step-start') return ease('steps(1,start)', x);\n"
 	"      if (timing === 'step-end') return ease('steps(1,end)', x);\n"
 	"      return ease(timing, x);\n"
 	"    }\n"
 	"    function firstOf(list) { return String(list).split(',')[0].trim(); }\n"
-	"    function nth(list, i) { var items = String(list).split(','); return items[i % items.length].trim(); }\n"
+	"    // The i-th item of a computed list (repeated as needed); a comma inside parentheses, as in cubic-bezier(), does not separate.\n"
+	"    function nth(list, i) { var items = String(list).split(/,(?![^(]*\\))/); return items[i % items.length].trim(); }\n"
 	"    function seconds(text) { var m = /^(-?[\\d.]+(?:e-?\\d+)?)(ms|s)$/.exec(text.trim()); return m ? (m[2] === 'ms' ? +m[1] / 1000 : +m[1]) : 0; }\n"
 	"    // The value a blend between two keyframe values gives at an eased progress, with a discrete flip at the halfway when they do not blend.\n"
 	"    var canonCache = new Map();\n"
@@ -5739,12 +5736,12 @@ static const char prelude_source_18[] =
 	"      duration = seconds(cs.getPropertyValue('animation-duration'));\n"
 	"      delay = seconds(cs.getPropertyValue('animation-delay'));\n"
 	"      iterations = cs.getPropertyValue('animation-iteration-count');\n"
-	"      iterations = iterations === 'infinite' ? -1 : +iterations;\n";
-static const char prelude_source_19[] =
+	"      iterations = iterations === 'infinite' ? -1 : +iterations;\n"
 	"      direction = cs.getPropertyValue('animation-direction');\n"
 	"      fill = cs.getPropertyValue('animation-fill-mode');\n"
 	"      timing = cs.getPropertyValue('animation-timing-function');\n"
-	"      elapsed = nowSeconds() - a.start;\n"
+	"      elapsed = nowSeconds() - a.start;\n";
+static const char prelude_source_19[] =
 	"      if (cs.getPropertyValue('animation-play-state') === 'paused') {\n"
 	"        if (a.pausedAt === undefined) a.pausedAt = elapsed;\n"
 	"        elapsed = a.pausedAt;\n"
@@ -6040,11 +6037,11 @@ static const char prelude_source_19[] =
 	"    class DOMParser {\n"
 	"      constructor() { parsers.add(this); }\n"
 	"      parseFromString(string, type) {\n"
-	"        if (!parsers.has(this)) throw new TypeError('Illegal invocation');\n";
-static const char prelude_source_20[] =
+	"        if (!parsers.has(this)) throw new TypeError('Illegal invocation');\n"
 	"        if (arguments.length < 2) throw new TypeError(\"Failed to execute 'parseFromString' on 'DOMParser': 2 arguments required, but only \" + arguments.length + ' present.');\n"
 	"        string = String(string);\n"
-	"        type = String(type);\n"
+	"        type = String(type);\n";
+static const char prelude_source_20[] =
 	"        if (TYPES.indexOf(type) < 0) throw new TypeError(\"Failed to execute 'parseFromString' on 'DOMParser': The provided value '\" + type + \"' is not a valid enum value of type DOMParserSupportedType.\");\n"
 	"        return native.parseDocument(string, type, false);\n"
 	"      }\n"
@@ -6340,11 +6337,11 @@ static const char prelude_source_20[] =
 	"          while (j < n && isDigit(src[j])) j++;\n"
 	"          if (j < n && src[j] === '.') { j++; while (j < n && isDigit(src[j])) j++; }\n"
 	"          toks.push({ k: 'num', v: parseFloat(src.slice(i, j)) });\n"
-	"          i = j;\n";
-static const char prelude_source_21[] =
+	"          i = j;\n"
 	"        } else if (c === '.' && d === '.') { toks.push({ k: 'op', v: '..' }); i += 2; }\n"
 	"        else if (c === '/' && d === '/') { toks.push({ k: 'op', v: '//' }); i += 2; }\n"
-	"        else if (c === '!' && d === '=') { toks.push({ k: 'op', v: '!=' }); i += 2; }\n"
+	"        else if (c === '!' && d === '=') { toks.push({ k: 'op', v: '!=' }); i += 2; }\n";
+static const char prelude_source_21[] =
 	"        else if ((c === '<' || c === '>') && d === '=') { toks.push({ k: 'op', v: c + '=' }); i += 2; }\n"
 	"        else if (c === ':' && d === ':') { toks.push({ k: 'op', v: '::' }); i += 2; }\n"
 	"        else if ('/.@*[](),=<>|'.indexOf(c) >= 0) { toks.push({ k: 'op', v: c }); i++; }\n"
@@ -6726,15 +6723,15 @@ static const char prelude_source_21[] =
 	"        case '!=': return a !== b;\n"
 	"        case '<': return a < b;\n"
 	"        case '>': return a > b;\n"
-	"        case '<=': return a <= b;\n";
-static const char prelude_source_22[] =
+	"        case '<=': return a <= b;\n"
 	"        default: return a >= b;\n"
 	"      }\n"
 	"    }\n"
 	"    function compare(op, a, b) {\n"
 	"      var eq = op === '=' || op === '!=', i, j, as = Array.isArray(a), bs = Array.isArray(b);\n"
 	"      if (as && bs) {\n"
-	"        for (i = 0; i < a.length; i++) {\n"
+	"        for (i = 0; i < a.length; i++) {\n";
+static const char prelude_source_22[] =
 	"          for (j = 0; j < b.length; j++) {\n"
 	"            if (eq ? compareAtoms(op, stringValue(a[i]), stringValue(b[j])) : compareAtoms(op, toNum(stringValue(a[i])), toNum(stringValue(b[j])))) return true;\n"
 	"          }\n"
@@ -7054,10 +7051,10 @@ static const char prelude_source_22[] =
 	"      name = node.localName;\n"
 	"      count = name === 'p' ? 2 : (blockLevel[d] === 1 ? 1 : 0);\n"
 	"      if (count) items.push(count);\n"
-	"      if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml') items.push({ text: '\\n', collapsible: false });\n";
-static const char prelude_source_23[] =
+	"      if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml') items.push({ text: '\\n', collapsible: false });\n"
 	"      for (var c = node.firstChild; c; c = c.nextSibling) collect(c, items, cache);\n"
-	"      if (d === 'table-cell' && sibling(node, cellOnly, cache)) items.push({ text: '\\t', collapsible: false });\n"
+	"      if (d === 'table-cell' && sibling(node, cellOnly, cache)) items.push({ text: '\\t', collapsible: false });\n";
+static const char prelude_source_23[] =
 	"      if (d === 'table-row' && rowFollows(node, cache)) items.push({ text: '\\n', collapsible: false });\n"
 	"      if (count) items.push(count);\n"
 	"    };\n"
@@ -7310,11 +7307,11 @@ static const char prelude_source_23[] =
 	"      },\n"
 	"      createImageData(first, second = undefined, third = undefined) {\n"
 	"        var m = 'createImageData', image, sw, sh;\n"
-	"        native.canvasAttributes(this);\n";
-static const char prelude_source_24[] =
+	"        native.canvasAttributes(this);\n"
 	"        if (arguments.length < 1) throw new TypeError(\"Failed to execute 'createImageData' on '\" + O + \"': 1 argument required, but only 0 present.\");\n"
 	"        image = imageOf(first);\n"
-	"        if (image !== undefined) {\n"
+	"        if (image !== undefined) {\n";
+static const char prelude_source_24[] =
 	"          settingsSpace(second, O, m);\n"
 	"          return new ImageData(image.width, image.height);\n"
 	"        }\n"
@@ -7557,10 +7554,10 @@ static const char prelude_source_24[] =
 	"\n"
 	"    // Image smoothing: whether pictures drawn scaled are blended (on by default) and the quality asked of it (low, medium or high; low by default).  A value the attribute cannot take is ignored.\n"
 	"    var QUALITIES = ['low', 'medium', 'high'];\n"
-	"    var smoothingAttributes = {\n";
-static const char prelude_source_25[] =
+	"    var smoothingAttributes = {\n"
 	"      get imageSmoothingEnabled() { native.canvasAttributes(this); return native.canvasOp(this, OP.smoothingGet, 0) !== 0; },\n"
-	"      set imageSmoothingEnabled(value) { native.canvasAttributes(this); call(this, OP.smoothingSet, [0, value ? 1 : 0]); },\n"
+	"      set imageSmoothingEnabled(value) { native.canvasAttributes(this); call(this, OP.smoothingSet, [0, value ? 1 : 0]); },\n";
+static const char prelude_source_25[] =
 	"      get imageSmoothingQuality() { native.canvasAttributes(this); return QUALITIES[native.canvasOp(this, OP.smoothingGet, 1)]; },\n"
 	"      set imageSmoothingQuality(value) { var i = QUALITIES.indexOf(String(value)); native.canvasAttributes(this); if (i >= 0) call(this, OP.smoothingSet, [1, i]); }\n"
 	"    };\n"
@@ -7870,8 +7867,7 @@ static const char prelude_source_25[] =
 	"  native.setMediaHook(function (what, element, text) {\n"
 	"    var list, object;\n"
 	"    try {\n"
-	"      if (what === 1) {\n";
-static const char prelude_source_26[] =
+	"      if (what === 1) {\n"
 	"        list = function () { element.dispatchEvent(new mediaEvent(text)); };\n"
 	"        if (mediaHeld !== null) mediaHeld.push(list);\n"
 	"        else mediaPost(list);\n"
@@ -7879,7 +7875,8 @@ static const char prelude_source_26[] =
 	"      }\n"
 	"      if (what === 2) {\n"
 	"        list = mediaPending.get(element);\n"
-	"        if (!list || list.length === 0) return 0;\n"
+	"        if (!list || list.length === 0) return 0;\n";
+static const char prelude_source_26[] =
 	"        mediaPending.set(element, []);\n"
 	"        mediaPost(function () {\n"
 	"          var i, message = mediaSettleMessages[text] || 'The play() request failed.';\n"
@@ -8160,11 +8157,11 @@ static const char prelude_source_26[] =
 	"  function mediaCapDecode(config) {\n"
 	"    var type, video, audio, use, answer = 3, copy = {};\n"
 	"    config = mediaCapDictionary(config, 'MediaDecodingConfiguration');\n"
-	"    type = config.type;\n";
-static const char prelude_source_27[] =
+	"    type = config.type;\n"
 	"    if (type === undefined) throw new TypeError(\"Failed to execute 'decodingInfo' on 'MediaCapabilities': Failed to read the 'type' property from 'MediaDecodingConfiguration': Required member is undefined.\");\n"
 	"    type = String(type);\n"
-	"    if (type !== 'file' && type !== 'media-source' && type !== 'webrtc') {\n"
+	"    if (type !== 'file' && type !== 'media-source' && type !== 'webrtc') {\n";
+static const char prelude_source_27[] =
 	"      throw new TypeError(\"Failed to execute 'decodingInfo' on 'MediaCapabilities': The provided value '\" + type + \"' is not a valid enum value of type MediaDecodingType.\");\n"
 	"    }\n"
 	"    if (config.video === undefined && config.audio === undefined) {\n"
@@ -8479,11 +8476,11 @@ static const char prelude_source_27[] =
 	"      this._windowEnd = Infinity;\n"
 	"    }\n"
 	"    changeType(type) {\n"
-	"      var ms = this._parent, text;\n";
-static const char prelude_source_28[] =
+	"      var ms = this._parent, text;\n"
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'changeType' on 'SourceBuffer': 1 argument required, but only 0 present.\");\n"
 	"      text = String(type);\n"
-	"      if (text === '') throw new TypeError(\"Failed to execute 'changeType' on 'SourceBuffer': The type provided is empty.\");\n"
+	"      if (text === '') throw new TypeError(\"Failed to execute 'changeType' on 'SourceBuffer': The type provided is empty.\");\n";
+static const char prelude_source_28[] =
 	"      if (this._id === 0 || ms === null) throw mseDOM(\"Failed to execute 'changeType' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n"
 	"      if (this._updating) throw mseDOM(\"Failed to execute 'changeType' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.\", 'InvalidStateError');\n"
 	"      if (native.mediaType(text, 1) !== 2) throw mseDOM(\"Failed to execute 'changeType' on 'SourceBuffer': The type provided ('\" + text + \"') is unsupported.\", 'NotSupportedError');\n"
@@ -8783,11 +8780,11 @@ static const char prelude_source_28[] =
 	"  function waCreateRecord(pk, out) {\n"
 	"    var rp, user, params, algs = [], i, p, sel, ext, rk;\n"
 	"    if (pk.rp === undefined) throw new TypeError(\"The 'rp' member of PublicKeyCredentialCreationOptions is required.\");\n"
-	"    if (pk.user === undefined) throw new TypeError(\"The 'user' member of PublicKeyCredentialCreationOptions is required.\");\n";
-static const char prelude_source_29[] =
+	"    if (pk.user === undefined) throw new TypeError(\"The 'user' member of PublicKeyCredentialCreationOptions is required.\");\n"
 	"    if (pk.challenge === undefined) throw new TypeError(\"The 'challenge' member of PublicKeyCredentialCreationOptions is required.\");\n"
 	"    if (pk.pubKeyCredParams === undefined) throw new TypeError(\"The 'pubKeyCredParams' member of PublicKeyCredentialCreationOptions is required.\");\n"
-	"    rp = waDictionary(pk.rp, 'rp');\n"
+	"    rp = waDictionary(pk.rp, 'rp');\n";
+static const char prelude_source_29[] =
 	"    if (rp.name === undefined) throw new TypeError(\"The 'name' member of PublicKeyCredentialRpEntity is required.\");\n"
 	"    user = waDictionary(pk.user, 'user');\n"
 	"    if (user.id === undefined || user.name === undefined || user.displayName === undefined)\n"
@@ -9086,8 +9083,7 @@ static const char prelude_source_29[] =
 	"  waExpose('AuthenticatorAssertionResponse', AuthenticatorAssertionResponse);\n"
 	"  if (g.navigator) Object.defineProperty(g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator), 'credentials', {\n"
 	"    get: function credentials() {\n"
-	"      if (!waAvailable()) return undefined;\n";
-static const char prelude_source_30[] =
+	"      if (!waAvailable()) return undefined;\n"
 	"      if (waContainer === null) waContainer = new CredentialsContainer(WA_KEY);\n"
 	"      return waContainer;\n"
 	"    },\n"
@@ -9126,5 +9122,4 @@ static const struct prelude_piece prelude_source[] = {
 	{ prelude_source_27, sizeof(prelude_source_27) - 1U },
 	{ prelude_source_28, sizeof(prelude_source_28) - 1U },
 	{ prelude_source_29, sizeof(prelude_source_29) - 1U },
-	{ prelude_source_30, sizeof(prelude_source_30) - 1U },
 };

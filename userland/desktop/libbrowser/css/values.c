@@ -1230,6 +1230,8 @@ static int values_view_transition_class(struct css_parse *parse, const struct cs
 static int values_effect_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation_single(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_animation_one(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static void values_ident_text(const struct css_token *token, int property_name, char *text, size_t size);
 static int values_transition(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_repeat_parts(const struct css_token *const *parts, size_t count, struct css_value *value);
 static int values_declared_text(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_track_list *list);
@@ -4765,8 +4767,9 @@ values_function_length(
 }
 
 /*
- * Reads a timing function (a keyword, steps() or cubic-bezier()) into the text the style keeps: the keyword,
- * "steps N position" or "bezier a b c d".  Returns the number of tokens it used (0: not one).
+ * Reads a timing function (a keyword, steps() or cubic-bezier()) into the text the style keeps, its computed form:
+ * the keyword, "steps(N)" or "steps(N, position)" (step-start and step-end as steps) or "cubic-bezier(a, b, c, d)".
+ * Returns the number of tokens it used (0: not one).
  */
 static size_t
 values_timing(
@@ -4781,6 +4784,7 @@ values_timing(
 	size_t end;
 	const char *position;
 	static const char *const keywords[] = { "ease", "linear", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end" };
+	static const char *const forms[] = { "ease", "linear", "ease-in", "ease-out", "ease-in-out", "steps(1, start)", "steps(1)" };
 	size_t word;
 
 	if (count == 0)
@@ -4788,7 +4792,7 @@ values_timing(
 	if (tokens[0].type == CSS_TOKEN_IDENT) {
 		for (word = 0; word < sizeof(keywords) / sizeof(keywords[0]); word++) {
 			if (css_ident_equal(&tokens[0], keywords[word])) {
-				snprintf(text, size, "%s", keywords[word]);
+				snprintf(text, size, "%s", forms[word]);
 				return 1;
 			}
 		}
@@ -4802,25 +4806,27 @@ values_timing(
 	if (end >= count)
 		return 0;
 	found = 0;
-	position = "end";
+	position = "";
 	for (index = 1; index < end; index++) {
 		if (tokens[index].type == CSS_TOKEN_NUMBER && found < 4)
 			number[found++] = tokens[index].number;
 		else if (tokens[index].type == CSS_TOKEN_IDENT) {
-			if (css_ident_equal(&tokens[index], "start") || css_ident_equal(&tokens[index], "jump-start"))
-				position = "start";
+			if (css_ident_equal(&tokens[index], "start"))
+				position = ", start";
+			else if (css_ident_equal(&tokens[index], "jump-start"))
+				position = ", jump-start";
 			else if (css_ident_equal(&tokens[index], "jump-none"))
-				position = "none";
+				position = ", jump-none";
 			else if (css_ident_equal(&tokens[index], "jump-both"))
-				position = "both";
+				position = ", jump-both";
 		}
 	}
 	if (css_ident_equal(&tokens[0], "steps") && found == 1 && number[0] >= 1) {
-		snprintf(text, size, "steps %d %s", (int)number[0], position);
+		snprintf(text, size, "steps(%d%s)", (int)number[0], position);
 		return end + 1U;
 	}
 	if (css_ident_equal(&tokens[0], "cubic-bezier") && found == 4 && number[0] >= 0 && number[0] <= 1 && number[2] >= 0 && number[2] <= 1) {
-		snprintf(text, size, "bezier %g %g %g %g", number[0], number[1], number[2], number[3]);
+		snprintf(text, size, "cubic-bezier(%g, %g, %g, %g)", number[0], number[1], number[2], number[3]);
 		return end + 1U;
 	}
 	return 0;
@@ -4893,7 +4899,7 @@ values_animation_single(
 	}
 
 	if (property == CSS_PROP_ANIMATION_TIMING_FUNCTION) {
-		char text[64];
+		char text[96];
 		size_t used;
 
 		used = values_timing(tokens, count, text, sizeof(text));
@@ -4976,12 +4982,41 @@ const char *const css_blend_names[] = {
 };
 
 /*
- * Parses the animation shorthand of one animation: a duration, then a delay, a timing function, an iteration count, a
+ * Parses the animation shorthand: animations separated by commas.  The style keeps one animation, the first; the
+ * others are checked and left out.
+ */
+static int
+values_animation(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_declaration scratch[VALUES_EXPANSION_MAX];
+	size_t start;
+	size_t end;
+	size_t used;
+	int error;
+
+	end = values_split_at(tokens, count, CSS_TOKEN_COMMA, 0);
+	error = values_animation_one(parse, tokens, end, out, made);
+	while (error == 0 && end < count) {
+		start = end + 1U;
+		end = start + values_split_at(tokens + start, count - start, CSS_TOKEN_COMMA, 0);
+		used = 0;
+		error = values_animation_one(parse, tokens + start, end - start, scratch, &used);
+	}
+	return error;
+}
+
+/*
+ * Parses one animation of the animation shorthand: a duration, then a delay, a timing function, an iteration count, a
  * direction, a fill mode, a play state and a name in any order (the composition is not kept).  Every longhand it makes
  * is reset first.
  */
 static int
-values_animation(
+values_animation_one(
 	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
@@ -4998,14 +5033,16 @@ values_animation(
 	float delay;
 	int state;
 	int error;
-	char timing[64];
+	char timing[96];
 	size_t used;
 	int have_timing;
 	float iterations;
 	int direction;
 	const char *fill;
+	int any;
 
 	fill = NULL;
+	any = 0;
 	have_timing = 0;
 	iterations = 1.0f;
 	direction = 0;
@@ -5020,6 +5057,7 @@ values_animation(
 	for (index = 0; index < count; index++) {
 		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
 			continue;
+		any = 1;
 		if (tokens[index].type == CSS_TOKEN_COMMA)
 			return EINVAL;
 		if (values_time(&tokens[index], &seconds)) {
@@ -5088,6 +5126,8 @@ values_animation(
 			return error;
 		values_add(out, made, CSS_PROP_ANIMATION_NAME, &value);
 	}
+	if (!any)
+		return EINVAL;
 	if (have_name != 2) {
 		memset(&value, 0, sizeof(value));
 		value.kind = CSS_VALUE_KEYWORD;
@@ -5128,6 +5168,30 @@ values_animation(
 	value.number = iterations;
 	values_add(out, made, CSS_PROP_ANIMATION_ITERATION_COUNT, &value);
 	return 0;
+}
+
+/*
+ * Copies an identifier as ASCII text in lower case, as its computed value has it; a custom one (starting with --) and, for
+ * a property name, the name of no property keep their case.
+ */
+static void
+values_ident_text(
+	const struct css_token *token,
+	int property_name,
+	char *text,
+	size_t size)
+{
+	size_t used;
+	int lower;
+
+	lower = !(token->length >= 2 && token->text[0] == '-' && token->text[1] == '-') &&
+	    (!property_name || css_property_lookup(token) >= 0 || css_ident_equal(token, "all") || css_ident_equal(token, "none"));
+	for (used = 0; used < token->length && used + 1U < size; used++) {
+		text[used] = (char)token->text[used];
+		if (lower && text[used] >= 'A' && text[used] <= 'Z')
+			text[used] = (char)(text[used] - 'A' + 'a');
+	}
+	text[used] = '\0';
 }
 
 /* Whether an identifier is one of the words (a NULL-ended list). */
@@ -5209,11 +5273,8 @@ values_effect_list(
 			    css_ident_equal(&tokens[start], "unset") || css_ident_equal(&tokens[start], "default") ||
 			    (css_ident_equal(&tokens[start], "none") && (items != 0 || index <= count)))
 				error = EINVAL;
-			else {
-				for (used = 0; used < tokens[start].length && used < 95; used++)
-					text[used] = (char)tokens[start].text[used];
-				text[used] = '\0';
-			}
+			else
+				values_ident_text(&tokens[start], 1, text, sizeof(text));
 		} else if (property == CSS_PROP_TRANSITION_DURATION || property == CSS_PROP_TRANSITION_DELAY) {
 			if (end - start != 1 || !values_time(&tokens[start], &seconds) ||
 			    (property == CSS_PROP_TRANSITION_DURATION && seconds < 0))
@@ -5229,11 +5290,8 @@ values_effect_list(
 
 			if (end - start != 1 || !values_word_in(&tokens[start], words))
 				error = EINVAL;
-			else {
-				for (used = 0; used < tokens[start].length && used < 95; used++)
-					text[used] = (char)tokens[start].text[used];
-				text[used] = '\0';
-			}
+			else
+				values_ident_text(&tokens[start], 0, text, sizeof(text));
 		}
 		if (error != 0)
 			break;
@@ -5351,9 +5409,7 @@ values_transition(
 			have[part] = 1;
 			if (part == 0)
 				none = css_ident_equal(&tokens[index], "none");
-			for (used = 0; used < tokens[index].length && used < sizeof(text[0]) - 1U; used++)
-				text[part][used] = (char)tokens[index].text[used];
-			text[part][used] = '\0';
+			values_ident_text(&tokens[index], part == 0, text[part], sizeof(text[part]));
 		}
 		if (error != 0)
 			break;
