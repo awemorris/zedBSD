@@ -1035,7 +1035,8 @@ software_round_span(
 }
 
 /*
- * Applies a backdrop item's filter functions to the pixels drawn so far inside its rectangle (cut to the clip).
+ * Applies a backdrop item's filter functions to the pixels drawn so far inside its rectangle: the filters read the
+ * whole rectangle (within the bitmap), and only the part cut to the clip is changed.
  */
 static int
 software_backdrop(
@@ -1044,6 +1045,7 @@ software_backdrop(
 	layout_unit scroll_y,
 	const struct paint_clip *clip)
 {
+	struct paint_clip whole;
 	float *pixels;
 	float cover;
 	float pixel_cover;
@@ -1053,27 +1055,37 @@ software_backdrop(
 	int first_y;
 	int width;
 	int height;
+	int read_x;
+	int read_y;
+	int read_width;
+	int read_height;
 	int index;
 	int count;
 	int error;
 	int x;
 	int y;
 
+	/* The pixels it changes are cut to the clip; the filter reads the whole rectangle (what is drawn outside the clip is behind it too). */
 	if (!software_region(bitmap, item, scroll_y, clip, &first_x, &first_y, &width, &height))
 		return 0;
+	memset(&whole, 0, sizeof(whole));
+	whole.right = (float)bitmap->width;
+	whole.bottom = (float)bitmap->height;
+	if (!software_region(bitmap, item, scroll_y, &whole, &read_x, &read_y, &read_width, &read_height))
+		return 0;
 
-	/* The region as floats in 0..1, three channels a pixel. */
-	pixels = malloc((size_t)width * (size_t)height * 3U * sizeof(float));
+	/* The rectangle as floats in 0..1, three channels a pixel. */
+	pixels = malloc((size_t)read_width * (size_t)read_height * 3U * sizeof(float));
 	if (pixels == NULL)
 		return ENOMEM;
-	count = width * height;
+	count = read_width * read_height;
 	for (index = 0; index < count; index++) {
-		pixel = bitmap->pixels[(size_t)(first_y + index / width) * (size_t)bitmap->width + (size_t)(first_x + index % width)];
+		pixel = bitmap->pixels[(size_t)(read_y + index / read_width) * (size_t)bitmap->width + (size_t)(read_x + index % read_width)];
 		pixels[3 * index] = (float)((pixel >> 16) & 0xffU) / 255.0f;
 		pixels[3 * index + 1] = (float)((pixel >> 8) & 0xffU) / 255.0f;
 		pixels[3 * index + 2] = (float)(pixel & 0xffU) / 255.0f;
 	}
-	error = software_filter_colors(pixels, NULL, width, height, item->filters, item->filter_count);
+	error = software_filter_colors(pixels, NULL, read_width, read_height, item->filters, item->filter_count);
 	if (error != 0) {
 		free(pixels);
 		return error;
@@ -1087,7 +1099,7 @@ software_backdrop(
 			float green;
 			float blue;
 
-			index = y * width + x;
+			index = (first_y - read_y + y) * read_width + (first_x - read_x + x);
 			red = pixels[3 * index];
 			green = pixels[3 * index + 1];
 			blue = pixels[3 * index + 2];
@@ -1943,8 +1955,9 @@ paint_software_group(
 }
 
 /*
- * Draws the page up to a backdrop item, and the item's filter over it, inside the item's rectangle (cut to the clip) into
- * an opaque picture in the target's pixels.  A rectangle of no pixels gives a width of 0.  The caller frees the pixels.
+ * Draws the page up to a backdrop item inside the item's whole rectangle (within the target), and the item's filter over
+ * it, into an opaque picture of the rectangle cut to the clip, in the target's pixels.  A rectangle of no pixels gives a
+ * width of 0.  The caller frees the pixels.
  */
 int
 paint_software_backdrop(
@@ -1964,11 +1977,15 @@ paint_software_backdrop(
 	struct paint_clip region;
 	layout_unit item_scroll;
 	uint32_t canvas;
+	int read_x;
+	int read_y;
+	int read_width;
+	int read_height;
 	int x;
 	int y;
 	int error;
 
-	/* Its rectangle in the target. */
+	/* Its rectangle in the target: the part cut to the clip it changes, and the whole that its filter reads. */
 	memset(out, 0, sizeof(*out));
 	item = wb_vector_at(&list->items, at);
 	item_scroll = paint_item_scroll(scroll, item);
@@ -1976,27 +1993,33 @@ paint_software_backdrop(
 	target.height = target_height;
 	if (!software_region(&target, item, item_scroll, clip, &out->x, &out->y, &out->width, &out->height))
 		return 0;
+	memset(&region, 0, sizeof(region));
+	region.right = (float)target_width;
+	region.bottom = (float)target_height;
+	if (!software_region(&target, item, item_scroll, &region, &read_x, &read_y, &read_width, &read_height)) {
+		memset(out, 0, sizeof(*out));
+		return 0;
+	}
 
-	/* What is painted before it, over the canvas, drawn inside that rectangle only (the earlier items' own clips apply). */
+	/* What is painted before it, over the canvas, drawn inside the whole rectangle only (the earlier items' own clips apply). */
 	error = paint_bitmap_create(&target, target_width, target_height);
 	if (error != 0) {
 		memset(out, 0, sizeof(*out));
 		return error;
 	}
 	canvas = paint_canvas_pixel(list->canvas_color);
-	for (y = out->y; y < out->y + out->height; y++) {
-		for (x = out->x; x < out->x + out->width; x++)
+	for (y = read_y; y < read_y + read_height; y++) {
+		for (x = read_x; x < read_x + read_width; x++)
 			target.pixels[(size_t)y * (size_t)target_width + (size_t)x] = canvas;
 	}
-	memset(&region, 0, sizeof(region));
-	region.left = (float)out->x;
-	region.top = (float)out->y;
-	region.right = (float)(out->x + out->width);
-	region.bottom = (float)(out->y + out->height);
-	region.pixel_left = out->x;
-	region.pixel_top = out->y;
-	region.pixel_right = out->x + out->width;
-	region.pixel_bottom = out->y + out->height;
+	region.left = (float)read_x;
+	region.top = (float)read_y;
+	region.right = (float)(read_x + read_width);
+	region.bottom = (float)(read_y + read_height);
+	region.pixel_left = read_x;
+	region.pixel_top = read_y;
+	region.pixel_right = read_x + read_width;
+	region.pixel_bottom = read_y + read_height;
 	memset(&inner, 0, sizeof(inner));
 	if (video != NULL) {
 		inner.picture = video->picture;
