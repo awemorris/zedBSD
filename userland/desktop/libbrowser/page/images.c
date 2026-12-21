@@ -87,8 +87,9 @@ struct page_image {
 	size_t markup_length;
 	struct page_image_variant **variants;
 	size_t variant_count;
-	/* An inline svg's: the digest of the markup its bitmap was drawn from, the document's svg_reference_generation then, and the engine that styles it (drawn again at the size it is laid out at). */
+	/* An inline svg's: the digests of the markup and of the page's style its bitmap was drawn from, the document's svg_reference_generation then, and the engine that styles it (drawn again at the size it is laid out at). */
 	uint64_t markup_digest;
+	uint64_t style_digest;
 	uint32_t reference_generation;
 	int inline_svg;
 	struct css_engine *svg_css;
@@ -1079,6 +1080,10 @@ page_hit_svg(
 	const struct dom_element *element;
 	const struct dom_element *hit;
 	struct page_svg_paint paint;
+	struct page *page;
+	struct page_image *image;
+	struct css_engine *css;
+	size_t index;
 	layout_unit left;
 	layout_unit top;
 	float picture_x;
@@ -1106,8 +1111,15 @@ page_hit_svg(
 	picture_x = layout_to_px(x - left);
 	picture_y = layout_to_px(y - top);
 
-	/* The element drawn there, with the paint the picture was drawn with, in a viewport of the box's size. */
-	images_svg_paint(tree->text, NULL, box->style, &paint);
+	/* The element drawn there, with the paint and the engine the picture was drawn with, in a viewport of the box's size. */
+	page = tree->image_context;
+	css = NULL;
+	for (index = 0; page != NULL && index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (&image->bitmap == box->image && image->inline_svg)
+			css = image->svg_css;
+	}
+	images_svg_paint(tree->text, css, box->style, &paint);
 	hit = page_svg_hit(element, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), picture_x, picture_y);
 	if (hit == NULL)
 		return node;
@@ -1142,11 +1154,11 @@ images_svg(
 	/* The paint the page's style gives the svg. */
 	images_svg_paint(&page->text, css, style, &paint);
 
-	/* Drawn before: the key has the paint and, for HTML inside a <foreignObject>, what the page's style gives it (0 when there is none). */
+	/* Drawn before: the key has the paint; what the page's style gives the elements inside (0 when nothing) is compared as the markup is. */
 	digest = page_svg_style_digest(element, &paint);
-	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%016llx", (const void *)element, (unsigned)paint.color,
+	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d", (const void *)element, (unsigned)paint.color,
 	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (double)paint.font_size, paint.font_weight,
-	    paint.monospace, (unsigned long long)digest);
+	    paint.monospace);
 	digest_markup = page_svg_markup_digest(element);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
 	generation = element->node.document->svg_reference_generation;
@@ -1154,15 +1166,16 @@ images_svg(
 		image->svg_css = css;
 	if (image != NULL && image->markup_digest == digest_markup && image->reference_generation != generation && !page_svg_has_references(element))
 		image->reference_generation = generation;
-	if (image != NULL && image->markup_digest == digest_markup && image->reference_generation == generation) {
+	if (image != NULL && image->markup_digest == digest_markup && image->style_digest == digest && image->reference_generation == generation) {
 		if (image->failed)
 			return NULL;
 		return &image->bitmap;
 	}
 
-	/* Its markup changed since: drawn again in place (a frame that holds the old pixels keeps them). */
+	/* Its markup or style changed since: drawn again in place (a frame that holds the old pixels keeps them). */
 	if (image != NULL) {
 		image->markup_digest = digest_markup;
+		image->style_digest = digest;
 		image->reference_generation = generation;
 		error = page_svg_render(element, &drawn, 0, 0, &paint);
 		if (error != 0) {
@@ -1194,6 +1207,7 @@ images_svg(
 	}
 	image->page = page;
 	image->markup_digest = digest_markup;
+	image->style_digest = digest;
 	image->reference_generation = generation;
 	image->inline_svg = 1;
 	image->svg_css = css;
