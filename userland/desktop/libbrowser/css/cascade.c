@@ -481,6 +481,7 @@ static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
 static void cascade_children_changed(struct dom_node *element, unsigned *marks);
+static void cascade_empty_mark(struct dom_element *element, const struct dom_node *except, unsigned siblings);
 static int cascade_selector_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector, size_t index, struct dom_element *anchor);
 static int cascade_selector_test(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
 static int cascade_anchored(struct dom_element *element, int combinator, struct dom_element *anchor);
@@ -6781,6 +6782,8 @@ cascade_change_scope(
 	const struct vm_string *old_value)
 {
 	static const char *const prefixes[] = { "aria-", "data-" };
+	const struct dom_document *document;
+	const struct dom_node *text;
 	unsigned features;
 	unsigned scope;
 	size_t which;
@@ -6806,10 +6809,23 @@ cascade_change_scope(
 		if (!counting && (kind != DOM_CHANGE_CHILDREN || (features & CASCADE_FEATURE_SIBLING) == 0U))
 			return CSS_RESTYLE_NONE;
 
+		/* Text whose data became empty or stopped being so may make the element empty or no longer, which the siblings after it may look at (:empty + x). */
+		if (kind == DOM_CHANGE_TEXT) {
+			document = element->node.document;
+			text = document->text_changing;
+			if ((features & CASCADE_FEATURE_SIBLING) != 0U && (text == NULL || text->parent != &element->node ||
+			    (text->type == DOM_TEXT && (((const struct dom_character_data *)text)->data.length == 0) != (document->text_was_empty != 0))))
+				cascade_empty_mark(element, text, DOM_CHANGED_STYLE_SIBLINGS);
+			return CSS_RESTYLE_SUBTREE;
+		}
+
 		/* A child whose place is known reaches only the siblings around that place (none counts from the end by a number). */
-		if (kind == DOM_CHANGE_CHILDREN && !details && (features & CASCADE_FEATURE_NTH_LAST) == 0U &&
-		    cascade_children_mark(element, child, features) == 0)
+		if (!details && (features & CASCADE_FEATURE_NTH_LAST) == 0U && cascade_children_mark(element, child, features) == 0)
 			return CSS_RESTYLE_NONE;
+
+		/* Otherwise everything below the element, and the siblings after it when it may have been empty or be empty now. */
+		if ((features & CASCADE_FEATURE_SIBLING) != 0U)
+			cascade_empty_mark(element, child, DOM_CHANGED_STYLE_SIBLINGS);
 		return CSS_RESTYLE_SUBTREE;
 	}
 
@@ -6860,7 +6876,6 @@ cascade_children_mark(
 	struct dom_node *child,
 	unsigned features)
 {
-	const struct dom_character_data *text;
 	struct dom_document *document;
 	struct dom_node *node;
 	struct dom_node *next;
@@ -6877,7 +6892,6 @@ cascade_children_mark(
 	unsigned marks;
 	int structure;
 	int scan;
-	int empty;
 
 	/* The child's place: where it is now, or, while its removal is recorded, where it was. */
 	if (child == NULL)
@@ -6895,15 +6909,8 @@ cascade_children_mark(
 	}
 	siblings = (features & CASCADE_FEATURE_SIBLING) != 0U ? DOM_CHANGED_STYLE_SIBLINGS : 0U;
 
-	/* The element was empty, or is now, when no other child is an element or text with data (:empty). */
-	empty = 1;
-	for (node = element->node.first_child; node != NULL && empty; node = node->next) {
-		text = (const struct dom_character_data *)node;
-		if (node != child && (node->type == DOM_ELEMENT || (node->type == DOM_TEXT && text->data.length != 0)))
-			empty = 0;
-	}
-	if (empty)
-		dom_changes_mark_style(&element->node, DOM_CHANGED_STYLE_SUBTREE | siblings);
+	/* The element was empty, or is now (:empty). */
+	cascade_empty_mark(element, child, siblings);
 
 	/* Text or a comment is not counted among the siblings, nor joined to them. */
 	if (child->type != DOM_ELEMENT)
@@ -6979,6 +6986,29 @@ cascade_children_mark(
 	if (marks > CASCADE_CHILDREN_MARKS)
 		dom_changes_mark_style(&element->node, DOM_CHANGED_STYLE_SUBTREE);
 	return 0;
+}
+
+/*
+ * Marks an element for a new style with what is below it (and its following siblings, siblings being
+ * DOM_CHANGED_STYLE_SIBLINGS) when no child of it but except is an element or text with data: whether it
+ * is empty (:empty) may have changed with except.  A NULL except is a child not known, which may be any.
+ */
+static void
+cascade_empty_mark(
+	struct dom_element *element,
+	const struct dom_node *except,
+	unsigned siblings)
+{
+	const struct dom_character_data *text;
+	const struct dom_node *node;
+
+	/* Another child that is an element or text with data keeps it from being empty, before and after. */
+	for (node = except != NULL ? element->node.first_child : NULL; node != NULL; node = node->next) {
+		text = (const struct dom_character_data *)node;
+		if (node != except && (node->type == DOM_ELEMENT || (node->type == DOM_TEXT && text->data.length != 0)))
+			return;
+	}
+	dom_changes_mark_style(&element->node, DOM_CHANGED_STYLE_SUBTREE | siblings);
 }
 
 /*

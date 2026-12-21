@@ -771,6 +771,9 @@ struct dom_document {
 	/* While a child's removal is recorded: the child, and the node that followed it (NULL for the last), which tell its place. */
 	struct dom_node *removing;
 	struct dom_node *removing_next;
+	/* While a change of a text's data is recorded: the text, and whether its data was empty before (which :empty asks). */
+	struct dom_node *text_changing;
+	int text_was_empty;
 	/* Told of a node that was taken out of the document's tree (with everything below it), so the style engine drops what it kept for it; NULL: nobody. */
 	void (*change_removed)(void *context, struct dom_node *node);
 	int (*attribute_styled)(void *context, const struct vm_string *name);
