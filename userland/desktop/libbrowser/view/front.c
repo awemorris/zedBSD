@@ -277,6 +277,7 @@ struct view_front {
 	int wake_owed;
 	struct view_commit *latest;
 	int opportunity;
+	int64_t opportunity_us;
 	int heard;
 	int dirty;
 	uint64_t serial;
@@ -1618,6 +1619,9 @@ view_front_presented(
 	/* The chance, and the script thread wakes. */
 	wb_mutex_lock(&front->lock);
 
+	/* The time of the first present the thread has not taken yet, for the wait the animation frames have until it runs them. */
+	if (!front->opportunity)
+		front->opportunity_us = wb_stats_now_us();
 	front->opportunity = 1;
 	wb_cond_signal(&front->changed);
 
@@ -1939,6 +1943,7 @@ front_loop(
 	size_t index;
 	int64_t now;
 	int64_t waited;
+	int64_t opportunity_us;
 	int opportunity;
 	int changed;
 	int timeout;
@@ -1970,6 +1975,7 @@ front_loop(
 		front->presses = 0;
 		front->rung = 0;
 		opportunity = front->opportunity;
+		opportunity_us = front->opportunity_us;
 		front->opportunity = 0;
 		ending = front->ending;
 
@@ -2045,6 +2051,7 @@ front_loop(
 
 		/* A present came: the page's animation frames are due in the round, and the frame owed may be committed. */
 		if (opportunity) {
+			wb_stats_add(WB_STAT_SHELL_PRESENT_RAF_US, wb_stats_now_us() - opportunity_us);
 			front->present_seen = 1;
 			view_frame_opportunity(front->view);
 		}

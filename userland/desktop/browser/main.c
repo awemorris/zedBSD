@@ -213,6 +213,7 @@ static void main_close(struct main_page *page);
 static void main_stats_start(struct main_page *page);
 static void main_stats_marks(struct main_page *page);
 static void main_stats_final(struct main_page *page);
+static void main_stats_drawn(struct main_page *page);
 static int main_drawer_start(struct main_page *page);
 static void main_drawer_stop(struct main_page *page);
 static void main_drawer_run(void *argument);
@@ -407,6 +408,9 @@ main_render(
 		if (error != 0)
 			fprintf(stderr, "browser: cannot draw %s: %s\n", options->shell.start, wb_os_error_text(error));
 	}
+
+	/* The counters the drawing moved (with --stats), as a line apart from the one before the drawing. */
+	main_stats_drawn(&page);
 
 	/* The view is no longer needed; a picture that could not be drawn is not written. */
 	main_close(&page);
@@ -726,6 +730,29 @@ main_stats_final(
 	stats_marks_write(stderr, page->stats, &page->stats_nav, page->stats_written);
 	now = stats_value(page->stats, "clock.now.us", page->stats_start_us);
 	stats_line_write(stderr, page->stats, "final", (uint64_t)(now - page->stats_start_us), NULL, 0U);
+}
+
+/* Writes the STATS line (drawn) of the counters after the page was drawn in a render mode, which the line before the drawing lacks (with --stats). */
+static void
+main_stats_drawn(
+	struct main_page *page)
+{
+	int64_t now;
+	int error;
+
+	/* Nothing is written without --stats. */
+	if (page->stats == NULL)
+		return;
+
+	/* The counters now. */
+	page->stats->version = BROWSER_STATS_VERSION;
+	error = browser_view_stats(page->view, page->stats);
+	if (error != 0)
+		return;
+
+	/* The line. */
+	now = stats_value(page->stats, "clock.now.us", page->stats_start_us);
+	stats_line_write(stderr, page->stats, "drawn", (uint64_t)(now - page->stats_start_us), NULL, 0U);
 }
 
 /* Starts the stand-in for the window's drawing thread of a view of its own threads; reports 0 or why not. */
