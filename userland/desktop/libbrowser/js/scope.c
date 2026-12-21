@@ -2783,6 +2783,7 @@ scope_restored_find(
 	struct js_lazy_restored *restored;
 	const struct js_scope_record *record;
 	const struct js_record_binding *entry;
+	struct js_binding **chunk;
 	struct js_binding *binding;
 	uint32_t slot;
 	uint32_t number;
@@ -2798,13 +2799,22 @@ scope_restored_find(
 	for (number = record->index[slot]; number != 0U; number = record->index[slot]) {
 		entry = &record->bindings[number - 1U];
 		if (js_text_equal(record->names + entry->name_offset, entry->name_length, name, length)) {
-			/* The binding made for it before. */
-			if (restored->bindings == NULL) {
-				restored->bindings = wb_arena_zalloc(restored->compiler->arena, record->count * sizeof(*restored->bindings));
-				if (restored->bindings == NULL)
+			/* The chunk of the bindings made that holds its, made the first time one of its bindings is found. */
+			if (restored->chunks == NULL) {
+				restored->chunks = wb_arena_zalloc(restored->compiler->arena, ((record->count + JS_LAZY_CHUNK - 1U) / JS_LAZY_CHUNK) * sizeof(*restored->chunks));
+				if (restored->chunks == NULL)
 					js_compile_out_of_memory(restored->compiler);
 			}
-			binding = restored->bindings[number - 1U];
+			chunk = restored->chunks[(number - 1U) / JS_LAZY_CHUNK];
+			if (chunk == NULL) {
+				chunk = wb_arena_zalloc(restored->compiler->arena, JS_LAZY_CHUNK * sizeof(*chunk));
+				if (chunk == NULL)
+					js_compile_out_of_memory(restored->compiler);
+				restored->chunks[(number - 1U) / JS_LAZY_CHUNK] = chunk;
+			}
+
+			/* The binding made for it before. */
+			binding = chunk[(number - 1U) % JS_LAZY_CHUNK];
 			if (binding != NULL)
 				return binding;
 
@@ -2818,7 +2828,7 @@ scope_restored_find(
 			binding->captured = 1;
 			binding->in_env = 1;
 			binding->location = entry->location;
-			restored->bindings[number - 1U] = binding;
+			chunk[(number - 1U) % JS_LAZY_CHUNK] = binding;
 			return binding;
 		}
 		slot = (slot + 1U) & record->mask;
