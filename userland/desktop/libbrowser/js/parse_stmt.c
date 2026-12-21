@@ -1065,9 +1065,13 @@ stmt_function_declaration(
 	struct js_node *node;
 	uint32_t flags;
 	uint32_t start;
+	uint32_t line;
+	uint32_t column;
 
 	/* async, function, and *. */
 	start = parser->lexer.token.start;
+	line = parser->lexer.token.line;
+	column = parser->lexer.token.column;
 	flags = 0;
 	if (async_function) {
 		flags |= JS_FLAG_ASYNC;
@@ -1082,7 +1086,7 @@ stmt_function_declaration(
 	}
 
 	/* The rest. */
-	node = js_parse_function(parser, flags, 1, 0, start);
+	node = js_parse_function(parser, flags, 1, 0, start, line, column);
 
 	/* Succeeded: the declaration. */
 	return node;
@@ -1105,6 +1109,8 @@ js_parse_class_element(
 	uint32_t flags;
 	uint32_t function_flags;
 	uint32_t start;
+	uint32_t line;
+	uint32_t column;
 	uint32_t form;
 	int kind;
 	int named;
@@ -1129,6 +1135,8 @@ js_parse_class_element(
 
 	/* The modifiers: async, *, get, set (a method's source text starts at the first, after static). */
 	start = parser->lexer.token.start;
+	line = parser->lexer.token.line;
+	column = parser->lexer.token.column;
 	kind = JS_PROPERTY_METHOD;
 	function_flags = 0;
 	if (parser->lexer.token.keyword == JS_W_ASYNC) {
@@ -1192,7 +1200,7 @@ js_parse_class_element(
 			form |= JS_LAZY_STATIC;
 		if (parser->derived)
 			form |= JS_LAZY_DERIVED;
-		member->second = js_parse_method(parser, key, flags, kind, function_flags, start, form);
+		member->second = js_parse_method(parser, key, flags, kind, function_flags, start, line, column, form);
 		return member;
 	}
 
@@ -1372,6 +1380,18 @@ stmt_import_specifier(
 /* The name of the hidden binding that holds the value of export default expression. */
 static const uint16_t stmt_default_name[] = { '*', 'd', 'e', 'f', 'a', 'u', 'l', 't', '*' };
 
+/* Names an anonymous function or class that is the default export after the hidden binding that holds it. */
+void
+js_name_default_export(
+	struct js_node *node)
+{
+	/* A name it already has stays. */
+	if (node->text != NULL)
+		return;
+	node->text = stmt_default_name;
+	node->text_length = sizeof(stmt_default_name) / sizeof(stmt_default_name[0]);
+}
+
 /* Parses an export declaration. */
 static struct js_node *
 stmt_export(
@@ -1383,6 +1403,8 @@ stmt_export(
 	struct js_node *declarator;
 	uint32_t flags;
 	uint32_t start;
+	uint32_t line;
+	uint32_t column;
 	int lexical;
 	int async_function;
 
@@ -1415,6 +1437,8 @@ stmt_export(
 		async_function = stmt_is_async_function(parser);
 		flags = 0;
 		start = parser->lexer.token.start;
+		line = parser->lexer.token.line;
+		column = parser->lexer.token.column;
 		if (parser->lexer.token.keyword == JS_W_FUNCTION) {
 			js_next(parser);
 			if (parser->lexer.token.punctuator == JS_P_STAR) {
@@ -1423,7 +1447,7 @@ stmt_export(
 			}
 
 			/* The function (a default export may have no name). */
-			node->first = js_parse_function(parser, flags, 1, 1, start);
+			node->first = js_parse_function(parser, flags, 1, 1, start, line, column);
 		} else if (async_function) {
 			js_next(parser);
 			js_next(parser);
@@ -1434,7 +1458,7 @@ stmt_export(
 			}
 
 			/* The async function. */
-			node->first = js_parse_function(parser, flags, 1, 1, start);
+			node->first = js_parse_function(parser, flags, 1, 1, start, line, column);
 		} else if (parser->lexer.token.keyword == JS_W_CLASS) {
 			node->first = js_parse_class(parser, 2);
 		} else {
@@ -1452,10 +1476,8 @@ stmt_export(
 		}
 
 		/* An anonymous function or class is bound to the hidden name, and is named default. */
-		if ((node->flags & JS_FLAG_DEFAULT) != 0U && node->first->text == NULL) {
-			node->first->text = stmt_default_name;
-			node->first->text_length = sizeof(stmt_default_name) / sizeof(stmt_default_name[0]);
-		}
+		if ((node->flags & JS_FLAG_DEFAULT) != 0U)
+			js_name_default_export(node->first);
 
 		/* The default export. */
 		return node;

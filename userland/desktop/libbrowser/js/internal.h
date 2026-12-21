@@ -14,6 +14,7 @@
 
 #include "js/js.h"
 
+#include <assert.h>
 #include <setjmp.h>
 
 /* The kinds of token. */
@@ -265,6 +266,7 @@ struct js_parser {
 #define JS_LAZY_NEW_TARGET		0x00020000U
 #define JS_LAZY_IN_ITERATION		0x00040000U
 #define JS_LAZY_IN_SWITCH		0x00080000U
+#define JS_LAZY_NAME_OPTIONAL		0x00100000U	/* a function declaration that may have no name (export default function () {}) */
 
 /* The state of a function's node (JS_LAZY_*); the node must be a function's. */
 static __inline uint32_t
@@ -272,6 +274,7 @@ js_function_context(
 	const struct js_node *node)
 {
 	/* The bits kept in raw_length. */
+	assert(node->kind == JS_NODE_FUNCTION || node->kind == JS_NODE_FUNCTION_DECLARATION);
 	return (uint32_t)node->raw_length;
 }
 
@@ -282,7 +285,46 @@ js_function_set_context(
 	uint32_t state)
 {
 	/* In raw_length; raw stays NULL. */
+	assert(node->kind == JS_NODE_FUNCTION || node->kind == JS_NODE_FUNCTION_DECLARATION);
 	node->raw_length = (size_t)state;
+}
+
+/*
+ * Where a function's source text starts (its first keyword or modifier, or
+ * an arrow's first token), counted as the lexer does: its line and column,
+ * both from 1.  The node's own line and column are those of a token inside
+ * it (a name, or a parenthesis).  A function's node has no operator and no
+ * number, so they are kept there.
+ */
+static __inline uint32_t
+js_function_start_line(
+	const struct js_node *node)
+{
+	/* In op. */
+	assert(node->kind == JS_NODE_FUNCTION || node->kind == JS_NODE_FUNCTION_DECLARATION);
+	return (uint32_t)node->op;
+}
+
+static __inline uint32_t
+js_function_start_column(
+	const struct js_node *node)
+{
+	/* In number (exact for a 32-bit value). */
+	assert(node->kind == JS_NODE_FUNCTION || node->kind == JS_NODE_FUNCTION_DECLARATION);
+	return (uint32_t)node->number;
+}
+
+/* Keeps where a function's source text starts in its node. */
+static __inline void
+js_function_set_start(
+	struct js_node *node,
+	uint32_t line,
+	uint32_t column)
+{
+	/* In op and number. */
+	assert(node->kind == JS_NODE_FUNCTION || node->kind == JS_NODE_FUNCTION_DECLARATION);
+	node->op = (int)line;
+	node->number = (double)column;
 }
 
 /* The lexer (lexer.c). */
@@ -333,8 +375,9 @@ struct js_node *js_parse_assignment(struct js_parser *parser);
 struct js_node *js_parse_lhs(struct js_parser *parser);
 struct js_node *js_parse_expression_cover(struct js_parser *parser);
 int js_next_is_name(struct js_parser *parser, int star);
-struct js_node *js_parse_function(struct js_parser *parser, uint32_t flags, int declaration, int name_optional, uint32_t start);
-struct js_node *js_parse_method(struct js_parser *parser, struct js_node *key, uint32_t key_flags, int kind, uint32_t flags, uint32_t start, uint32_t form);
+void js_name_default_export(struct js_node *node);
+struct js_node *js_parse_function(struct js_parser *parser, uint32_t flags, int declaration, int name_optional, uint32_t start, uint32_t line, uint32_t column);
+struct js_node *js_parse_method(struct js_parser *parser, struct js_node *key, uint32_t key_flags, int kind, uint32_t flags, uint32_t start, uint32_t line, uint32_t column, uint32_t form);
 struct js_node *js_parse_property_definition(struct js_parser *parser);
 struct js_node *js_parse_identifier_reference(struct js_parser *parser);
 int js_is_binding_identifier(const struct js_parser *parser);
