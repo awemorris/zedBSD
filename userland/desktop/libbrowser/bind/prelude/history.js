@@ -1391,13 +1391,59 @@
     function viewIndex(w, k) { return typeof k === 'string' && String(+k >>> 0) === k && +k < native.windowFrame(w); }
     function viewShown(w, k) {
       return viewIndex(w, k) || k === 'postMessage' || k === 'closed' || k === 'window' || k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'length' ||
-        k === 'focus' || k === 'blur' || k === 'close';
+        k === 'focus' || k === 'blur' || k === 'close' || k === 'location';
     }
     function viewBlocked() { return new SAFE_DOM_EXCEPTION('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }
     function viewNoop() {}
-    // The value of a shown name of the window w; self is the view or proxy of w, and post its postMessage.
-    function viewGet(w, k, self, post) {
+    // Location's navigation of the window w, as the window whose script asked (what names the setter or the method for the error).
+    function viewNavigate(w, url, replacing, what) {
+      var place = `${url}`, refusal = native.windowNavigate(w, place, replacing);
+      if (refusal < 0) throw new SAFE_DOM_EXCEPTION(what + ": '" + place + "' is not a valid URL.", 'SyntaxError');
+      if (refusal > 0) {
+        if (NAVIGATION_REFUSALS[refusal] !== null)
+          console.error('Unsafe attempt to initiate navigation for a frame of another origin from a sandboxed frame. ' + NAVIGATION_REFUSALS[refusal]);
+        throw new SAFE_DOM_EXCEPTION(what + ": The current window does not have permission to navigate the target frame to '" + place + "'.", 'SecurityError');
+      }
+    }
+    // The Location of the window w as a window that may not reach it sees it (HTML's cross-origin properties): its href can only be set
+    // and its replace() called; anything else is refused.
+    function viewLocation(w) {
+      var replace = { replace(url) { viewNavigate(w, url, true, "Failed to execute 'replace' on 'Location'"); } }.replace, loc;
+      loc = new SAFE_PROXY(OBJECT_CREATE(null), {
+        __proto__: null,
+        get: function (t, k) {
+          if (k === 'replace') return replace;
+          if (k === 'then') return undefined;
+          if (k === SYMBOL_TO_STRING_TAG) return 'Location';
+          throw viewBlocked();
+        },
+        set: function (t, k, v) {
+          if (k !== 'href') throw viewBlocked();
+          viewNavigate(w, v, false, "Failed to set the 'href' property on 'Location'");
+          return true;
+        },
+        has: function () { throw viewBlocked(); },
+        ownKeys: function () { return []; },
+        getOwnPropertyDescriptor: function () { throw viewBlocked(); },
+        defineProperty: function () { throw viewBlocked(); },
+        deleteProperty: function () { throw viewBlocked(); },
+        getPrototypeOf: function () { return null; },
+        setPrototypeOf: function () { return false; },
+        preventExtensions: function () { return false; },
+        isExtensible: function () { return true; }
+      });
+      return loc;
+    }
+    // The window's location set: its href set.
+    function viewSet(w, k, v) {
+      if (k !== 'location') throw viewBlocked();
+      viewNavigate(w, v, false, "Failed to set the 'location' property on 'Window'");
+      return true;
+    }
+    // The value of a shown name of the window w; self is the view or proxy of w, post its postMessage, and loc(w) its location.
+    function viewGet(w, k, self, post, loc) {
       if (k === 'postMessage') return post;
+      if (k === 'location') return loc(w);
       if (k === 'closed') return native.windowClosed(w);
       if (k === 'window' || k === 'self' || k === 'frames') return self;
       if (k === 'parent' || k === 'top') return native.windowRelative(w, k === 'top' ? 1 : 0);
@@ -1414,7 +1460,7 @@
     // The element keeps its proxy (bind/frame.c), and the proxy keeps the methods it binds to its current window.
     (function () {
       native.setFrameProxyMaker(function (element) {
-        var proxy, last = null, boundWindow = null, bound = null, post;
+        var proxy, last = null, boundWindow = null, bound = null, post, locWindow = null, locView = null;
         // The window of the element's document now; after the frame is removed, the last one it had (a window kept by a script goes on).
         function current() { var w = native.frameGlobal(element); if (w !== null) last = w; return w !== null ? w : last; }
         // Whether the element's window now (w) is out of this window's reach: a frame that is gone shows the same as one of another origin.
@@ -1429,6 +1475,8 @@
           if (!b) { b = function () { return REFLECT_APPLY(v, w, arguments); }; MAP_SET(bound, v, b); }
           return b;
         }
+        // The location of a window it may not reach (the same while the window stays the frame's).
+        function location(w) { if (locWindow !== w) { locWindow = w; locView = viewLocation(w); } return locView; }
         // The postMessage this window gives for a window it may not reach: it posts to whichever window the element shows when it is called.
         post = function postMessage(message, options) {
           var w = current();
@@ -1439,14 +1487,14 @@
           get: function (t, k) {
             var w = current();
             if (w === null) return k === 'closed' ? true : (k === 'postMessage' ? post : ((k === 'parent' || k === 'top') ? null : undefined));
-            if (native.windowOutOfReach(w)) return viewGet(w, k, proxy, post);
+            if (native.windowOutOfReach(w)) return viewGet(w, k, proxy, post, location);
             if (k === 'window' || k === 'self' || k === 'frames') return proxy;
             return method(w, REFLECT_GET(w, k));
           },
           set: function (t, k, v) {
             var w = current();
             if (w === null) return true;
-            if (native.windowOutOfReach(w)) throw viewBlocked();
+            if (native.windowOutOfReach(w)) return viewSet(w, k, v);
             return REFLECT_SET(w, k, v);
           },
           has: function (t, k) { var w = current(); if (w === null) return false; return native.windowOutOfReach(w) ? viewShown(w, k) : REFLECT_HAS(w, k); },
@@ -1473,13 +1521,13 @@
     (function () {
       var views = new SAFE_WEAK_MAP();
       function wrap(w) {
-        var view = WEAK_MAP_GET(views, w), post;
+        var view = WEAK_MAP_GET(views, w), post, loc = null;
         if (view) return view;
         post = function postMessage(message, options) { native.windowPost(w, message, options, arguments.length > 2 ? arguments[2] : undefined); };
         view = new SAFE_PROXY(OBJECT_CREATE(null), {
           __proto__: null,
-          get: function (t, k) { return viewGet(w, k, view, post); },
-          set: function () { throw viewBlocked(); },
+          get: function (t, k) { return viewGet(w, k, view, post, function () { return loc || (loc = viewLocation(w)); }); },
+          set: function (t, k, v) { return viewSet(w, k, v); },
           has: function (t, k) { return viewShown(w, k); },
           ownKeys: function () { return []; },
           getPrototypeOf: function () { return null; },
