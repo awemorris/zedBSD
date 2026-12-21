@@ -18,6 +18,8 @@ static int form_html(const struct dom_element *element, int tag);
 static struct dom_node *form_root(struct dom_node *node);
 static struct dom_node *form_next(struct dom_node *node, struct dom_node *root);
 static int form_image(const struct dom_element *element);
+static int form_html_node(const struct dom_node *node, int tag);
+static int form_labelable(const struct dom_element *element);
 static void form_past_remove(struct dom_past_names *names, size_t index);
 static int form_edit_state(const struct dom_element *element);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
@@ -240,6 +242,101 @@ dom_form_owner(
 }
 
 /*
+ * Finds a label's labeled control.  With a for attribute it is the first
+ * element of the label's tree whose ID is the attribute's value, when that
+ * element is labelable; a label in neither a document nor a shadow tree
+ * labels nothing by ID.  Without one it is the label's first labelable
+ * descendant in tree order.
+ */
+struct dom_element *
+dom_label_control(
+	const struct dom_element *label)
+{
+	struct dom_node *self;
+	struct dom_node *root;
+	struct dom_node *node;
+	struct dom_element *candidate;
+	struct vm_string *reference;
+	struct vm_string *id;
+	int connected;
+
+	/* Without a for attribute, the first labelable descendant. */
+	self = (struct dom_node *)&label->node;
+	reference = dom_attribute_ascii(label, "for");
+	if (reference == NULL) {
+		for (node = form_next(self, self); node != NULL; node = form_next(node, self)) {
+			if (node->type == DOM_ELEMENT && form_labelable((struct dom_element *)node))
+				return (struct dom_element *)node;
+		}
+		return NULL;
+	}
+
+	/* An ID is looked up only in a document or a shadow tree; no element has the empty ID. */
+	root = form_root(self);
+	connected = dom_is_connected(self);
+	if ((!connected && dom_shadow_of(root) == NULL) || reference->length == 0)
+		return NULL;
+
+	/* The first element in tree order with the ID decides, labelable or not. */
+	for (node = root; node != NULL; node = form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		candidate = (struct dom_element *)node;
+		id = dom_attribute_ascii(candidate, "id");
+		if (id != NULL && vm_string_equal(id, reference)) {
+			if (!form_labelable(candidate))
+				return NULL;
+			return candidate;
+		}
+	}
+
+	/* No element has the ID. */
+	return NULL;
+}
+
+/*
+ * Finds the form an element's form IDL attribute reports: a legend's parent
+ * fieldset's form owner, an option's select's (the option's parent, or its
+ * parent optgroup's parent), a label's labeled control's, and otherwise the
+ * element's own form owner.
+ */
+struct dom_element *
+dom_form_reported_owner(
+	const struct dom_element *element)
+{
+	struct dom_node *parent;
+	struct dom_element *control;
+
+	/* A legend reports for its parent fieldset only. */
+	parent = element->node.parent;
+	if (form_html(element, DOM_TAG_LEGEND)) {
+		if (!form_html_node(parent, DOM_TAG_FIELDSET))
+			return NULL;
+		return dom_form_owner((const struct dom_element *)parent);
+	}
+
+	/* An option reports for the select it is in, directly or through one optgroup. */
+	if (form_html(element, DOM_TAG_OPTION)) {
+		if (form_html_node(parent, DOM_TAG_OPTGROUP))
+			parent = parent->parent;
+		if (!form_html_node(parent, DOM_TAG_SELECT))
+			return NULL;
+		return dom_form_owner((const struct dom_element *)parent);
+	}
+
+	/* A label reports for its labeled control (meter and progress have no owner). */
+	if (form_html(element, DOM_TAG_LABEL)) {
+		control = dom_label_control(element);
+		if (control == NULL)
+			return NULL;
+		return dom_form_owner(control);
+	}
+
+	/* Succeeded: a listed control reports its own owner. */
+	return dom_form_owner(element);
+}
+
+/*
  * Maps a name to the one element it found in a form's past names map,
  * replacing an entry with the same name (the new entry is the youngest).
  */
@@ -376,6 +473,47 @@ form_html(
 
 	/* Succeeded: both actual namespace and case-sensitive local name identify this role. */
 	return 1;
+}
+
+/* Tells whether a node, which may be NULL, is an actual HTML element of the tag. */
+static int
+form_html_node(
+	const struct dom_node *node,
+	int tag)
+{
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	return form_html((const struct dom_element *)node, tag);
+}
+
+/* Tells whether an element is labelable: a button, meter, output, progress, select, textarea, or an input that is not hidden. */
+static int
+form_labelable(
+	const struct dom_element *element)
+{
+	struct vm_string *type;
+
+	switch (element->tag) {
+	case DOM_TAG_INPUT:
+		if (!form_html(element, DOM_TAG_INPUT))
+			return 0;
+		type = dom_attribute_ascii(element, "type");
+		if (type != NULL && form_equal_folded(type, "hidden"))
+			return 0;
+		return 1;
+	case DOM_TAG_BUTTON:
+	case DOM_TAG_METER:
+	case DOM_TAG_OUTPUT:
+	case DOM_TAG_PROGRESS:
+	case DOM_TAG_SELECT:
+	case DOM_TAG_TEXTAREA:
+		return form_html(element, element->tag);
+	default:
+		break;
+	}
+
+	/* Other elements (and the unimplemented form-associated custom elements) are not labelable. */
+	return 0;
 }
 
 /* Finds the root of the element's own tree (a shadow root for a node in a shadow tree). */

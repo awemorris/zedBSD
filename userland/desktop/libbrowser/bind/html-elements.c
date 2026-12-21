@@ -87,8 +87,13 @@ const struct bind_interface bind_html_html_element_interface = {
 	"HTMLHtmlElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
+static const struct bind_attribute legend_attributes[] = {
+	{ "form", bind_legend_form_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
 const struct bind_interface bind_html_legend_element_interface = {
-	"HTMLLegendElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"HTMLLegendElement", BIND_HTML_ELEMENT, 0, NULL, legend_attributes, NULL, NULL
 };
 
 const struct bind_interface bind_html_li_element_interface = {
