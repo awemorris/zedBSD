@@ -83,6 +83,9 @@ static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_v
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_attribute_navigator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_attribute_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_joint_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_joint_record(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_joint_traverse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_closed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_relative(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1675,6 +1678,116 @@ prelude_frame_attribute_navigate(
 	/* Succeeded: false when a listener cancelled the navigation. */
 	*result = vm_value_boolean(vm_to_boolean(returned));
 	return 0;
+}
+
+/* setJointHook(function): the function of this window's prelude that the joint session history's natives call. */
+static int
+prelude_set_joint_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setJointHook: parameter 1 is not a function.");
+	bind_window_of(realm)->joint_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/*
+ * jointRecord(prev, key): adds a step to the joint session history of this frame's top-level window (the frame left
+ * its entry prev for key).  The top-level window's joint hook keeps it, where no page's script reaches it.  A top-level
+ * window, a tree under a frame of another agent, and keys that are no strings add none.
+ */
+static int
+prelude_joint_record(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *top;
+	vm_value arguments[4];
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_FALSE;
+	window = bind_window_of(realm);
+	if (window == NULL || window->frame == NULL || window->detached || window->top_global == NULL ||
+	    !vm_value_is_string(js_argument(args, count, 0)) || !vm_value_is_string(js_argument(args, count, 1)))
+		return 0;
+	status = bind_window_of_global(realm, vm_value_cell(window->top_global), &top);
+	if (status != 0)
+		return status;
+	if (top == NULL || top == window || top->detached || top->remote_framed || top->joint_hook == NULL)
+		return 0;
+
+	/* The top-level window's hook keeps the step: (0, the frame's element, prev, key). */
+	arguments[0] = vm_value_int32(0);
+	status = bind_wrap(window, &window->frame->node, &arguments[1]);
+	if (status != 0)
+		return status;
+	arguments[2] = js_argument(args, count, 0);
+	arguments[3] = js_argument(args, count, 1);
+	status = vm_call(realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 4, result);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	*result = vm_value_boolean(status == 0);
+	return status;
+}
+
+/*
+ * jointTraverse(element, key): has the window of the document an <iframe> element shows, of any origin, traverse to its
+ * entry of key (a step of this top-level window's joint session history undone or done again), through that window's
+ * joint hook.  The element's window must have this window as its top; false says nothing was asked.
+ */
+static int
+prelude_joint_traverse(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct bind_window *window;
+	struct bind_window *child;
+	const struct vm_realm *context;
+	vm_value arguments[2];
+	vm_value returned;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_FALSE;
+	window = bind_window_of(realm);
+	node = bind_node_of(js_argument(args, count, 0));
+	if (window == NULL || node == NULL || node->type != DOM_ELEMENT || !vm_value_is_string(js_argument(args, count, 1)))
+		return 0;
+	context = (const struct vm_realm *)((struct dom_element *)node)->child_context;
+	child = context != NULL ? context->host : NULL;
+	if (child == NULL || child == window || child->detached || child->joint_hook == NULL || child->top_global != window->realm->global)
+		return 0;
+
+	/* The frame's hook traverses: (1, key); an exception it throws is the frame's own. */
+	arguments[0] = vm_value_int32(1);
+	arguments[1] = js_argument(args, count, 1);
+	status = vm_call(realm, vm_value_cell(child->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	*result = vm_value_boolean(status == 0);
+	return status;
 }
 
 /*
@@ -5015,6 +5128,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "frameAttributeNavigate", 2, prelude_frame_attribute_navigate, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameAttributeNavigate", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setJointHook", 1, prelude_set_joint_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setJointHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "jointRecord", 2, prelude_joint_record, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "jointRecord", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "jointTraverse", 2, prelude_joint_traverse, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "jointTraverse", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "windowPost", 4, prelude_window_post, NULL, &function);
 	if (status == 0)

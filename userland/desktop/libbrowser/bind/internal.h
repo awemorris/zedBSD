@@ -512,6 +512,11 @@ struct bind_window {
 	/* The prelude's function that fires the navigate event before the frame's element loads another source (NULL until the prelude sets it). */
 	struct vm_cell *attribute_navigator;
 	/*
+	 * The prelude's function of the joint session history (NULL until the prelude sets it): a top-level window's keeps
+	 * the steps its frames record, a frame's traverses to an entry when the top-level window undoes or redoes a step.
+	 */
+	struct vm_cell *joint_hook;
+	/*
 	 * Windows of other agents (remote.c): the functions of the remote
 	 * prelude (the proxy maker, the message's writer and reader; NULL until
 	 * it runs), and for the top-level window of a frame of another agent
