@@ -36,9 +36,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#if !defined(_WIN32)
-#include <sys/utsname.h>
-#endif
 
 /* The colour depth of the screen, in bits per pixel (the surfaces are 32-bit, with 24 bits of colour). */
 #define ENVIRONMENT_COLOR_DEPTH	24
@@ -1981,9 +1978,10 @@ environment_navigator_app_version(
 
 /*
  * Reports what navigator.userAgentData is made of, in one string the
- * prelude splits at the bars: the major version, the grease brand and its
- * major version, the processor's family, the width of its words in bits,
- * the operating system's version and its name.
+ * prelude splits at the bars: the major version and the full version of the
+ * engine, the processor's family, the width of its words in bits, the
+ * operating system's version and its name, the number of brands, and each
+ * brand's name, major version and full version.
  */
 static int
 environment_navigator_agent_data(
@@ -1993,11 +1991,14 @@ environment_navigator_agent_data(
 	unsigned count,
 	vm_value *result)
 {
-	char text[256];
-	const char *machine;
+	struct net_agent_brand brands[3];
+	char text[512];
 	const char *family;
 	const char *bits;
 	char version[64];
+	size_t length;
+	size_t number;
+	size_t index;
 	int error;
 
 	UNUSED_PARAMETER(this_value);
@@ -2005,49 +2006,17 @@ environment_navigator_agent_data(
 	UNUSED_PARAMETER(count);
 
 	/* The processor's family and its word, by the name navigator.platform ends with. */
-	machine = wb_os_platform_name();
-	family = "";
-	bits = "64";
-	if (strstr(machine, "x86_64") != NULL || strstr(machine, "Win32") != NULL)
-		family = "x86";
-	else if (strstr(machine, "aarch64") != NULL)
-		family = "arm";
-	else if (strstr(machine, "i686") != NULL) {
-		family = "x86";
-		bits = "32";
-	}
+	net_agent_machine(&family, &bits);
 
-	/* The kernel's release up to its third number (empty where the system does not tell). */
-	version[0] = '\0';
-#if !defined(_WIN32)
-	{
-		struct utsname name;
-		int major;
-		int minor;
-		int patch;
-		int found;
-
-		if (uname(&name) == 0) {
-			patch = 0;
-			found = sscanf(name.release, "%d.%d.%d", &major, &minor, &patch);
-			if (found >= 2)
-				snprintf(version, sizeof(version), "%d.%d.%d", major, minor, patch);
-		}
-	}
-#endif
+	/* The operating system's version. */
+	net_agent_platform_version(version, sizeof(version));
 
 	/* The fields, one string. */
-	snprintf(
-		text,
-		sizeof(text),
-		"%s|%s|%s|%s|%s|%s|%s",
-		WB_AGENT_MAJOR,
-		WB_AGENT_GREASE_BRAND,
-		WB_AGENT_GREASE_MAJOR,
-		family,
-		bits,
-		version,
-		WB_AGENT_PLATFORM);
+	length = (size_t)snprintf(text, sizeof(text), "%s|%s|%s|%s|%s|%s", WB_AGENT_MAJOR, WB_AGENT_BUILD, family, bits, version, WB_AGENT_PLATFORM);
+	number = net_agent_brands(brands);
+	length += (size_t)snprintf(text + length, sizeof(text) - length, "|%u", (unsigned)number);
+	for (index = 0; index < number && length < sizeof(text); index++)
+		length += (size_t)snprintf(text + length, sizeof(text) - length, "|%s|%s|%s", brands[index].name, brands[index].major, brands[index].full);
 	error = bind_string(realm, text, result);
 	if (error != 0)
 		return error;
