@@ -3620,9 +3620,7 @@ page_gather_styles(
 		css_engine_set_changed(page->css, page_style_changed, page);
 	}
 
-	/* The links whose sheets have arrived tell their scripts (a handler may change the document); a layout leaves them to page_set_time. */
-	if (page->laying_out)
-		return 0;
+	/* The links whose sheets have arrived tell their scripts (a handler may change the document); a layout or a script leaves them to page_set_time. */
 	return page_sheets_fire_links(page);
 }
 
