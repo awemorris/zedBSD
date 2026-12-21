@@ -27,6 +27,7 @@
 #include "layout/layout.h"
 
 struct layout_pin;
+struct vec_rrect;
 
 /*
  * The kinds of display item.
@@ -75,6 +76,22 @@ enum paint_kind {
 /* The axes a clip item leaves open (paint_item.open). */
 #define PAINT_CLIP_OPEN_X	0x1U
 #define PAINT_CLIP_OPEN_Y	0x2U
+
+/* How many standard deviations past its shape a blurred box shadow is drawn (the Gaussian holds 0.13% beyond). */
+#define PAINT_SHADOW_REACH	3
+
+/*
+ * A blurred box shadow's rounded rectangle (in the list's arena, shared by
+ * its pieces): its size, its corners (horizontal and vertical radius of
+ * each, clockwise from the top left) and the Gaussian's standard deviation
+ * (half the CSS blur radius, > 0).
+ */
+struct paint_shadow {
+	layout_unit width;
+	layout_unit height;
+	layout_unit radius[4][2];
+	layout_unit deviation;
+};
 
 /*
  * One glyph of a text item: the code point it draws (the text system
@@ -135,6 +152,10 @@ struct paint_item {
 	float map[4];
 	layout_unit map_x;
 	layout_unit map_y;
+	/* A rectangle that shows a piece of a blurred box shadow (NULL: a plain one): the shadow, whose rounded rectangle's top left is (x + shadow_x, y + shadow_y), so that moving the item moves it. */
+	const struct paint_shadow *shadow;
+	layout_unit shadow_x;
+	layout_unit shadow_y;
 };
 
 /*
@@ -366,6 +387,7 @@ int paint_add_rect(struct paint_list *list, layout_unit x, layout_unit y, layout
 int paint_gradient_render(struct wb_arena *arena, const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
 int paint_dump(const struct paint_list *list, struct wb_buffer *out);
 void paint_clips_init(struct paint_clips *clips, int width, int height);
+void paint_shadow_shape(const struct paint_item *item, layout_unit scroll_y, struct vec_rrect *shape);
 void paint_clips_push(struct paint_clips *clips, const struct paint_item *item, layout_unit scroll_y);
 void paint_clips_pop(struct paint_clips *clips);
 const struct paint_clip *paint_clips_top(const struct paint_clips *clips);

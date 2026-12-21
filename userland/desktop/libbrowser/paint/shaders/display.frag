@@ -9,7 +9,10 @@
 // cut by the rounded corners of the clip around it, as the CPU renderer cuts them
 // (one clip's: paint/vulkan.c picks it), each corner's share by area from a
 // formula both renderers evaluate.  A rounded rectangle (kind 5) is also cut by
-// its own corners, from its whole rectangle before the clip cut it.  The color goes out premultiplied (its
+// its own corners, from its whole rectangle before the clip cut it.  A piece of a blurred
+// shadow (kind 6) covers a pixel by the share of the shadow's rounded rectangle (item_shape,
+// item_source and item_texels, not on whole pixels) that a Gaussian of deviation item_atlas.x
+// centred on the pixel covers, in the same steps as paint/software.c's.  The color goes out premultiplied (its
 // alpha times the coverage, and the color times that), and the blend state
 // (one, one minus source alpha) mixes it over the target.  The atlas is read
 // through a nearest sampler at a texel's centre (no texelFetch, which the
@@ -97,6 +100,71 @@ float rounded(vec2 pixel)
 	return share;
 }
 
+// The error function, by Abramowitz and Stegun's formula 7.1.26, as paint/vector/vec-rrect.c's
+// vec_erf evaluates it.
+float shadow_erf(float x)
+{
+	float m = abs(x);
+	float t = 1.0 / (1.0 + 0.3275911 * m);
+	float p = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t;
+	float v = clamp(1.0 - p * exp2(-(m * m) * 1.44269504), 0.0, 1.0);
+	return x < 0.0 ? -v : v;
+}
+
+// How far in from its side a rounded rectangle's edge is at the height y: the top
+// corner's ellipse (its horizontal and vertical radius in upper) above its centre,
+// else the bottom corner's (lower) below its centre.
+float shadow_inset(float y, float top, float bottom, vec2 upper, vec2 lower)
+{
+	float inset = 0.0;
+	if (upper.y > 0.0 && y < top + upper.y) {
+		float d = (top + upper.y - y) / upper.y;
+		inset = upper.x * (1.0 - sqrt(max(0.0, 1.0 - d * d)));
+	} else if (lower.y > 0.0 && y > bottom - lower.y) {
+		float d = (y - (bottom - lower.y)) / lower.y;
+		inset = lower.x * (1.0 - sqrt(max(0.0, 1.0 - d * d)));
+	}
+	return inset;
+}
+
+// The share of a pixel's centre that a rounded rectangle (box, and its corners' radii rx
+// and ry) blurred by a Gaussian of deviation sigma covers: where the three-deviation
+// window meets no corner on one axis, the product of two error functions' differences;
+// else the Gaussian's weight summed over 8 rows of the window, each row's span integrated
+// along x exactly.
+float shadow(vec2 pixel, vec4 box, vec4 rx, vec4 ry, float sigma)
+{
+	float k = 0.70710678 / sigma;
+	vec2 c = pixel + 0.5;
+	float reach = 3.0 * sigma;
+	float band_top = box.y + max(ry.x, ry.y);
+	float band_bottom = box.w - max(ry.z, ry.w);
+	float band_left = box.x + max(rx.x, rx.w);
+	float band_right = box.z - max(rx.y, rx.z);
+	float y_from = max(box.y, c.y - reach);
+	float y_to = min(box.w, c.y + reach);
+	float value = 0.0;
+	if (y_to > y_from) {
+		if ((y_from >= band_top && y_to <= band_bottom) ||
+		    (max(box.x, c.x - reach) >= band_left && min(box.z, c.x + reach) <= band_right)) {
+			value = 0.25 * (shadow_erf((box.z - c.x) * k) - shadow_erf((box.x - c.x) * k)) *
+			    (shadow_erf((box.w - c.y) * k) - shadow_erf((box.y - c.y) * k));
+		} else {
+			float stride = (y_to - y_from) / 8.0;
+			float sum = 0.0;
+			for (int row = 0; row < 8; row++) {
+				float y = y_from + stride * (float(row) + 0.5);
+				float left = box.x + shadow_inset(y, box.y, box.w, vec2(rx.x, ry.x), vec2(rx.w, ry.w));
+				float right = box.z - shadow_inset(y, box.y, box.w, vec2(rx.y, ry.y), vec2(rx.z, ry.z));
+				float t = (y - c.y) * k;
+				sum += (shadow_erf((right - c.x) * k) - shadow_erf((left - c.x) * k)) * exp2(-(t * t) * 1.44269504);
+			}
+			value = sum * stride * k * 0.28209479;
+		}
+	}
+	return clamp(value, 0.0, 1.0);
+}
+
 void main()
 {
 	vec2 pixel = floor(pixel_position);
@@ -120,6 +188,12 @@ void main()
 			vec2 high = min(item_rect.zw, pixel + 1.0);
 			vec2 overlap = clamp(high - low, 0.0, 1.0);
 			coverage = overlap.x * overlap.y;
+		} else if (item_atlas.z > 5.5) {
+			// A piece of a blurred shadow: the overlap with the quad's rectangle, and the shadow's Gaussian coverage.
+			vec2 low = max(item_rect.xy, pixel);
+			vec2 high = min(item_rect.zw, pixel + 1.0);
+			vec2 overlap = clamp(high - low, 0.0, 1.0);
+			coverage = overlap.x * overlap.y * shadow(pixel, item_shape, item_source, item_texels, item_atlas.x);
 		} else if (item_atlas.z > 4.5) {
 			// A rounded rectangle: the overlap with the quad's rectangle (cut to its clip), and the share its own corners leave.
 			vec2 low = max(item_rect.xy, pixel);

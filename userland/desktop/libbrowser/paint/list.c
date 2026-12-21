@@ -36,8 +36,8 @@
  * formula in both renderers) and borders each pixel row of its corners with
  * a rectangle as wide as the curve at the row's middle (the straight part
  * between them is one rectangle); a shadow is its box's shape spread and
- * offset, blurred by stacking translucent copies grown and shrunk by up to
- * its blur radius; an outline is four rectangles around the border box; and
+ * offset, blurred by the renderer (it computes each pixel's share of the
+ * shape under a Gaussian of half the blur radius); an outline is four rectangles around the border box; and
  * a box's opacity scales the
  * alpha of the rectangles, text and images painted for it and its content
  * (an inline box's own background and borders, and an inline block, float or
@@ -50,6 +50,7 @@
 
 #include "paint/paint.h"
 #include "base/stats.h"
+#include "vector/vec-rrect.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -69,9 +70,6 @@
 
 /* An opacity at or under which a box and its content are not painted at all. */
 #define LIST_OPACITY_NONE	0.002f
-
-/* How many translucent copies a blurred shadow is stacked from. */
-#define LIST_SHADOW_LAYERS	10
 
 /* The most tiles one background image is painted in (a tiny tile over a huge page stops there). */
 #define LIST_TILES_MAX		16384U
@@ -109,17 +107,6 @@
 #define LIST_ARROW_RIGHT	14
 #define LIST_ARROW_ROWS		5
 #define LIST_ARROW_WIDTH	9
-
-/*
- * How far each copy of a blurred shadow is grown, in standard deviations
- * of the blur (a blur radius is two of them): the normal distribution's
- * quantiles at the middles of ten equal shares, so that the share of
- * copies covering a point at a distance outside the shape is the Gaussian
- * blur's there.
- */
-static const float list_shadow_quantiles[LIST_SHADOW_LAYERS] = {
-	1.645f, 1.036f, 0.674f, 0.385f, 0.126f, -0.126f, -0.385f, -0.674f, -1.036f, -1.645f
-};
 
 /* The smallest video, in pixels, that a layer below the window shows. */
 #define LIST_VIDEO_WIDTH_MIN	160.0f
@@ -711,6 +698,15 @@ paint_dump(
 				for (corner = 0; corner < 4; corner++)
 					wb_buffer_printf(out, " %.2f/%.2f", (double)layout_to_px(item->radius[corner][0]),
 					    (double)layout_to_px(item->radius[corner][1]));
+			}
+			if (item->shadow != NULL) {
+				wb_buffer_printf(out, " shadow %.2f %.2f %.2f %.2f deviation %.2f radius",
+				    (double)layout_to_px(item->shadow_x), (double)layout_to_px(item->shadow_y),
+				    (double)layout_to_px(item->shadow->width), (double)layout_to_px(item->shadow->height),
+				    (double)layout_to_px(item->shadow->deviation));
+				for (corner = 0; corner < 4; corner++)
+					wb_buffer_printf(out, " %.2f/%.2f", (double)layout_to_px(item->shadow->radius[corner][0]),
+					    (double)layout_to_px(item->shadow->radius[corner][1]));
 			}
 			wb_buffer_append_string(out, "\n");
 			continue;
@@ -5479,10 +5475,11 @@ list_shadows(
 
 /*
  * Paints one outer shadow: the border box's shape moved by the offset and
- * grown by the spread, and when it is blurred, translucent copies grown
- * and shrunk by the blur's quantiles, which together fade from the full
- * color inside to nothing outside as a Gaussian blur does, half at the
- * edge.
+ * grown by the spread.  A sharp one is the shape in the color; a blurred one
+ * is the rectangle around the shape, as far out as the blur reaches, in
+ * pieces that leave out the border box's whole pixels, each carrying the
+ * shape so that the renderer computes the Gaussian blur of it at each pixel
+ * (half the color at the edge, fading to nothing outside).
  */
 static void
 list_shadow(
@@ -5491,13 +5488,15 @@ list_shadow(
 	const struct css_shadow *shadow)
 {
 	struct list_shape moved;
-	struct list_shape layer;
+	struct list_area area;
+	struct paint_shadow *shape;
+	struct paint_item *item;
 	layout_unit blur;
-	layout_unit amount;
-	uint32_t color;
-	float alpha;
-	float share;
-	int index;
+	layout_unit reach;
+	size_t first;
+	size_t index;
+	int corner;
+	int axis;
 
 	/* A transparent shadow paints nothing. */
 	if ((shadow->color >> 24) == 0)
@@ -5519,17 +5518,70 @@ list_shadow(
 		return;
 	}
 
-	/* Each copy's alpha, so that all of them together make the color's. */
-	alpha = (float)(shadow->color >> 24) / 255.0f;
-	share = 1.0f - powf(1.0f - alpha, 1.0f / (float)LIST_SHADOW_LAYERS);
-	color = (shadow->color & 0x00ffffffU) | ((uint32_t)(share * 255.0f + 0.5f) << 24);
+	/* A blurred shadow of an empty shape, or after an error, paints nothing. */
+	if (walk->error != 0 || moved.width <= 0 || moved.height <= 0)
+		return;
 
-	/* The copies, grown by the quantiles of a deviation of half the blur radius. */
-	for (index = 0; index < LIST_SHADOW_LAYERS && walk->error == 0; index++) {
-		amount = (layout_unit)((float)blur * 0.5f * list_shadow_quantiles[index]);
-		list_grow_shape(&moved, amount, &layer);
-		list_round_fill_around(walk, &layer, color, border);
+	/* The shape, which the pieces share. */
+	shape = wb_arena_alloc(&walk->list->arena, sizeof(*shape));
+	if (shape == NULL) {
+		walk->error = ENOMEM;
+		return;
 	}
+	shape->width = moved.width;
+	shape->height = moved.height;
+	for (corner = 0; corner < 4; corner++) {
+		for (axis = 0; axis < 2; axis++)
+			shape->radius[corner][axis] = moved.radius[corner][axis];
+	}
+	shape->deviation = blur / 2;
+	if (shape->deviation <= 0)
+		shape->deviation = 1;
+
+	/* The rectangle the shape reaches, in pieces around the border box. */
+	reach = shape->deviation * PAINT_SHADOW_REACH;
+	area.x = moved.x - reach;
+	area.y = moved.y - reach;
+	area.width = moved.width + 2 * reach;
+	area.height = moved.height + 2 * reach;
+	first = walk->list->items.count;
+	list_rect_around(walk, &area, shadow->color, border);
+
+	/* Each piece knows where the shape is from its own place. */
+	for (index = first; index < walk->list->items.count; index++) {
+		item = wb_vector_at(&walk->list->items, index);
+		item->shadow = shape;
+		item->shadow_x = moved.x - item->x;
+		item->shadow_y = moved.y - item->y;
+	}
+}
+
+/*
+ * Finds a blurred shadow piece's rounded rectangle in pixels, scrolled:
+ * normalized, as the renderers integrate the Gaussian over it.
+ */
+void
+paint_shadow_shape(
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	struct vec_rrect *shape)
+{
+	const struct paint_shadow *shadow;
+	int corner;
+
+	/* The rectangle from the piece's own place. */
+	shadow = item->shadow;
+	shape->rect.left = layout_to_px(item->x + item->shadow_x);
+	shape->rect.top = layout_to_px(item->y - scroll_y + item->shadow_y);
+	shape->rect.right = shape->rect.left + layout_to_px(shadow->width);
+	shape->rect.bottom = shape->rect.top + layout_to_px(shadow->height);
+
+	/* Its corners. */
+	for (corner = 0; corner < 4; corner++) {
+		shape->radii[corner][0] = layout_to_px(shadow->radius[corner][0]);
+		shape->radii[corner][1] = layout_to_px(shadow->radius[corner][1]);
+	}
+	vec_rrect_normalize(shape);
 }
 
 /* Grows a shape by an amount on every side (shrinks it when the amount is negative), its radii with it. */

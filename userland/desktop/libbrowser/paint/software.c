@@ -36,6 +36,9 @@
 /* The largest standard deviation a blur is drawn with, in pixels (a wider one looks the same on a screen). */
 #define SOFTWARE_BLUR_SIGMA_MAX	128.0f
 
+/* How many rows a blurred shadow's coverage is summed over where the window meets a corner (the midpoint rule). */
+#define SOFTWARE_SHADOW_ROWS	8
+
 /* The farthest a drop shadow's offset grows a group's rectangle, in pixels (a farther one is off any screen). */
 #define SOFTWARE_SHIFT_MAX	16384.0f
 
@@ -59,6 +62,9 @@ struct software_memo {
 };
 
 static void software_rect(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
+static void software_shadow_rect(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
+static void software_shadow_span(const struct vec_rrect *shape, float y, float *left, float *right);
+static float software_shadow_cover(const struct vec_rrect *shape, float sigma, float px, float py);
 static int software_text(struct paint_bitmap *bitmap, struct text_system *text, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_image(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_video(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video);
@@ -2032,6 +2038,12 @@ software_rect(
 	int x;
 	int y;
 
+	/* A piece of a blurred shadow takes its coverage from the shadow. */
+	if (item->shadow != NULL) {
+		software_shadow_rect(bitmap, item, scroll_y, clip);
+		return;
+	}
+
 	/* The rectangle in pixels, scrolled, and cut to the clip. */
 	left = floorf(layout_to_px(item->x) + 0.5f);
 	top = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
@@ -2134,6 +2146,192 @@ software_rect(
 			software_blend(bitmap, x, y, item->color, coverage_x, 1);
 		}
 	}
+}
+
+/*
+ * Fills a piece of a blurred shadow: the pixels of the rectangle (on whole
+ * pixels, cut to the clip) take the color by the share of the shadow's shape
+ * that a Gaussian centred on the pixel covers.
+ */
+static void
+software_shadow_rect(
+	struct paint_bitmap *bitmap,
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	const struct paint_clip *clip)
+{
+	struct vec_rrect shape;
+	float sigma;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float coverage_x;
+	float coverage_y;
+	float plain_from;
+	float plain_to;
+	int first_x;
+	int last_x;
+	int first_y;
+	int last_y;
+	int x;
+	int y;
+
+	/* The rectangle in pixels, scrolled, and cut to the clip. */
+	left = floorf(layout_to_px(item->x) + 0.5f);
+	top = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
+	bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	if (left < clip->left)
+		left = clip->left;
+	if (top < clip->top)
+		top = clip->top;
+	if (right > clip->right)
+		right = clip->right;
+	if (bottom > clip->bottom)
+		bottom = clip->bottom;
+	if (right <= left || bottom <= top)
+		return;
+
+	/* The pixels it touches, within the bitmap. */
+	first_x = (int)floorf(left);
+	last_x = (int)ceilf(right);
+	first_y = (int)floorf(top);
+	last_y = (int)ceilf(bottom);
+	if (first_x < 0)
+		first_x = 0;
+	if (first_y < 0)
+		first_y = 0;
+	if (last_x > bitmap->width)
+		last_x = bitmap->width;
+	if (last_y > bitmap->height)
+		last_y = bitmap->height;
+
+	/* The shadow's shape and deviation. */
+	paint_shadow_shape(item, scroll_y, &shape);
+	sigma = layout_to_px(item->shadow->deviation);
+
+	/* Each pixel by the shadow's coverage there (and the clips' corners'). */
+	for (y = first_y; y < last_y; y++) {
+		coverage_y = software_overlap(top, bottom, y);
+		software_clip_plain(clip, y, &plain_from, &plain_to);
+		for (x = first_x; x < last_x; x++) {
+			coverage_x = software_overlap(left, right, x) * coverage_y;
+			if (coverage_x <= 0.0f)
+				continue;
+			coverage_x *= software_shadow_cover(&shape, sigma, (float)x, (float)y);
+			if (!((float)x + 0.5f >= plain_from && (float)x + 0.5f < plain_to))
+				coverage_x *= paint_clip_cover(clip, x, y);
+			software_blend(bitmap, x, y, item->color, coverage_x, 1);
+		}
+	}
+}
+
+/* Finds the left and right of a rounded rectangle at a height (each side's corner ellipse in its band). */
+static void
+software_shadow_span(
+	const struct vec_rrect *shape,
+	float y,
+	float *left,
+	float *right)
+{
+	float d;
+
+	*left = shape->rect.left;
+	*right = shape->rect.right;
+
+	/* The left: the top left corner above its centre, else the bottom left one below its. */
+	if (shape->radii[0][1] > 0.0f && y < shape->rect.top + shape->radii[0][1]) {
+		d = (shape->rect.top + shape->radii[0][1] - y) / shape->radii[0][1];
+		*left = shape->rect.left + shape->radii[0][0] * (1.0f - sqrtf(fmaxf(0.0f, 1.0f - d * d)));
+	} else if (shape->radii[3][1] > 0.0f && y > shape->rect.bottom - shape->radii[3][1]) {
+		d = (y - (shape->rect.bottom - shape->radii[3][1])) / shape->radii[3][1];
+		*left = shape->rect.left + shape->radii[3][0] * (1.0f - sqrtf(fmaxf(0.0f, 1.0f - d * d)));
+	}
+
+	/* The right, with the top right and bottom right corners. */
+	if (shape->radii[1][1] > 0.0f && y < shape->rect.top + shape->radii[1][1]) {
+		d = (shape->rect.top + shape->radii[1][1] - y) / shape->radii[1][1];
+		*right = shape->rect.right - shape->radii[1][0] * (1.0f - sqrtf(fmaxf(0.0f, 1.0f - d * d)));
+	} else if (shape->radii[2][1] > 0.0f && y > shape->rect.bottom - shape->radii[2][1]) {
+		d = (y - (shape->rect.bottom - shape->radii[2][1])) / shape->radii[2][1];
+		*right = shape->rect.right - shape->radii[2][0] * (1.0f - sqrtf(fmaxf(0.0f, 1.0f - d * d)));
+	}
+}
+
+/*
+ * Measures the share of a pixel's centre that a rounded rectangle blurred by
+ * a Gaussian of standard deviation sigma covers: the Gaussian's weight
+ * inside the rectangle, within PAINT_SHADOW_REACH deviations of the centre.
+ * Where the window meets no corner on one axis the rectangle is a plain one
+ * there and the weight is a product of two error functions; otherwise the
+ * rows of the window are summed by the midpoint rule, each row's span
+ * integrated along x exactly.  The shader evaluates the same steps.
+ */
+static float
+software_shadow_cover(
+	const struct vec_rrect *shape,
+	float sigma,
+	float px,
+	float py)
+{
+	float k;
+	float cx;
+	float cy;
+	float reach;
+	float band_top;
+	float band_bottom;
+	float band_left;
+	float band_right;
+	float from;
+	float to;
+	float step;
+	float sum;
+	float value;
+	float left;
+	float right;
+	float y;
+	float t;
+	int row;
+
+	/* The window of rows the Gaussian reaches inside the rectangle. */
+	k = 0.70710678f / sigma;
+	cx = px + 0.5f;
+	cy = py + 0.5f;
+	reach = (float)PAINT_SHADOW_REACH * sigma;
+	band_top = shape->rect.top + fmaxf(shape->radii[0][1], shape->radii[1][1]);
+	band_bottom = shape->rect.bottom - fmaxf(shape->radii[2][1], shape->radii[3][1]);
+	band_left = shape->rect.left + fmaxf(shape->radii[0][0], shape->radii[3][0]);
+	band_right = shape->rect.right - fmaxf(shape->radii[1][0], shape->radii[2][0]);
+	from = fmaxf(shape->rect.top, cy - reach);
+	to = fminf(shape->rect.bottom, cy + reach);
+	if (!(to > from))
+		return 0.0f;
+
+	/* The window meets no corner on one axis: the product of the two axes' shares. */
+	if ((from >= band_top && to <= band_bottom) ||
+	    (fmaxf(shape->rect.left, cx - reach) >= band_left && fminf(shape->rect.right, cx + reach) <= band_right)) {
+		value = 0.25f * (vec_erf((shape->rect.right - cx) * k) - vec_erf((shape->rect.left - cx) * k)) *
+		    (vec_erf((shape->rect.bottom - cy) * k) - vec_erf((shape->rect.top - cy) * k));
+	} else {
+		/* The midpoint rule over the rows of the window. */
+		step = (to - from) / (float)SOFTWARE_SHADOW_ROWS;
+		sum = 0.0f;
+		for (row = 0; row < SOFTWARE_SHADOW_ROWS; row++) {
+			y = from + step * ((float)row + 0.5f);
+			software_shadow_span(shape, y, &left, &right);
+			t = (y - cy) * k;
+			sum += (vec_erf((right - cx) * k) - vec_erf((left - cx) * k)) * vec_exp(-t * t);
+		}
+		value = sum * step * k * 0.28209479f;
+	}
+
+	/* Within 0 and 1. */
+	if (value < 0.0f)
+		value = 0.0f;
+	if (value > 1.0f)
+		value = 1.0f;
+	return value;
 }
 
 /*

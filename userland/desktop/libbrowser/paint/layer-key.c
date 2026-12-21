@@ -193,6 +193,7 @@ key_item(
 	uint32_t scroll_y;
 	size_t glyph;
 	int pixels;
+	int corner;
 
 	/* The picture's origin in the layout's units, which every position is taken from (as unsigned words, whose differences wrap instead of overflowing). */
 	origin_x = (uint32_t)input->origin_x * (uint32_t)LAYOUT_UNIT;
@@ -300,7 +301,21 @@ key_item(
 		return hash;
 	}
 
-	/* A rectangle: its place, color and rounded corners are all. */
+	/* A rectangle: its place, color and rounded corners, and the blurred shadow it shows a piece of. */
 	hash = key_radius(hash, item);
+	if (item->shadow != NULL) {
+		hash = key_word(hash, 1U);
+		hash = key_word(hash, (uint32_t)item->shadow_x);
+		hash = key_word(hash, (uint32_t)item->shadow_y);
+		hash = key_word(hash, (uint32_t)item->shadow->width);
+		hash = key_word(hash, (uint32_t)item->shadow->height);
+		for (corner = 0; corner < 4; corner++) {
+			hash = key_word(hash, (uint32_t)item->shadow->radius[corner][0]);
+			hash = key_word(hash, (uint32_t)item->shadow->radius[corner][1]);
+		}
+		hash = key_word(hash, (uint32_t)item->shadow->deviation);
+	} else {
+		hash = key_word(hash, 0U);
+	}
 	return hash;
 }
