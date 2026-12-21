@@ -73,6 +73,15 @@ struct paint_scene *view_remotes_scene(void *context, uint64_t frame, layout_uni
  * Reports 0, or ENOENT when it has ended.
  */
 int view_remotes_pointer(struct view_remotes *remotes, uint64_t frame, const char *type, const struct page_pointer *pointer);
+
+/*
+ * Hands a finger's input to a frame (its viewport's place), on the page's own thread: what is PAGE_TOUCH_DOWN to
+ * PAGE_TOUCH_CANCEL for the finger's pointer events, or VIEW_REMOTE_TAP_PRESS and VIEW_REMOTE_TAP_RELEASE for the
+ * mouse events of its tap; contact is the finger's number.  Reports 0, or ENOENT when the frame has ended.
+ */
+#define VIEW_REMOTE_TAP_PRESS 4
+#define VIEW_REMOTE_TAP_RELEASE 5
+int view_remotes_touch(struct view_remotes *remotes, uint64_t frame, int what, uint32_t contact, const struct page_pointer *pointer);
 int view_remotes_key(struct view_remotes *remotes, uint64_t frame, const char *type, const char *key, const char *code, int repeat, unsigned modifiers);
 
 /* The calls a page gives its iframes of other origins through (frames.c's table holds them). */

@@ -80,7 +80,8 @@ enum remote_entry_kind {
 	REMOTE_ENTRY_KEY,
 	REMOTE_ENTRY_PORT,
 	REMOTE_ENTRY_BEFOREUNLOAD,
-	REMOTE_ENTRY_TRAVERSE
+	REMOTE_ENTRY_TRAVERSE,
+	REMOTE_ENTRY_TOUCH
 };
 
 /*
@@ -89,7 +90,7 @@ enum remote_entry_kind {
  * the sender is to the frame: its parent or top, or a window its number names, found among the frames of its parent
  * (source_via BIND_REMOTE_PARENT) or its top (BIND_REMOTE_TOP)), a message for a message port at home in the
  * frame (its tape, the end's number and the message's number), a pointer's input (type, pointer)
- * or a key's (type, key, code, repeat, modifiers), or a beforeunload asked
+ * or a key's (type, key, code, repeat, modifiers), or a finger's (touch, contact, pointer), or a beforeunload asked
  * for (its serial), or a traversal to an entry of the frame's history (its handle).
  */
 struct remote_entry {
@@ -124,6 +125,9 @@ struct remote_entry {
 	char *code;
 	int repeat;
 	unsigned modifiers;
+	/* A finger's input: what it did (PAGE_TOUCH_*, VIEW_REMOTE_TAP_*) and the finger's number. */
+	int touch;
+	uint32_t contact;
 };
 
 /* What waits for the view's agent. */
@@ -336,6 +340,7 @@ static void remote_round(struct view_remote *remote, struct wb_vector *taken);
 static void remote_unload(struct view_remote *remote);
 static void remote_show(struct view_remote *remote, struct remote_entry *entry);
 static void remote_input(struct view_remote *remote, struct remote_entry *entry);
+static void remote_click(struct view_remote *remote, const struct page_pointer *pointer);
 static void remote_loaded_check(struct view_remote *remote);
 static void remote_script_navigation(struct view_remote *remote);
 static void remote_commit(struct view_remote *remote);
@@ -1322,6 +1327,39 @@ view_remotes_pointer(
 	memset(&entry, 0, sizeof(entry));
 	entry.kind = REMOTE_ENTRY_POINTER;
 	snprintf(entry.type, sizeof(entry.type), "%s", type);
+	entry.pointer = *pointer;
+	bind_tape_init(&entry.tape);
+
+	/* To the frame, if it is there. */
+	error = ENOENT;
+	wb_mutex_lock(&remotes->lock);
+
+	remote = remote_find(remotes, frame);
+	if (remote != NULL)
+		error = remote_queue(remote, &entry, 1);
+
+	wb_mutex_unlock(&remotes->lock);
+	return error;
+}
+
+/* Hands a finger's input to a frame (the page's own thread). */
+int
+view_remotes_touch(
+	struct view_remotes *remotes,
+	uint64_t frame,
+	int what,
+	uint32_t contact,
+	const struct page_pointer *pointer)
+{
+	struct view_remote *remote;
+	struct remote_entry entry;
+	int error;
+
+	/* The entry. */
+	memset(&entry, 0, sizeof(entry));
+	entry.kind = REMOTE_ENTRY_TOUCH;
+	entry.touch = what;
+	entry.contact = contact;
 	entry.pointer = *pointer;
 	bind_tape_init(&entry.tape);
 
@@ -3284,7 +3322,7 @@ remote_unload_answer(
 	wb_mutex_unlock(&remote->lock);
 }
 
-/* A pointer's or a key's input for a frame's page (its task begun). */
+/* A pointer's, a finger's or a key's input for a frame's page (its task begun). */
 static void
 remote_input(
 	struct view_remote *remote,
@@ -3292,12 +3330,10 @@ remote_input(
 {
 	struct page_pointer pointer;
 	struct bind_key key;
-	struct wb_buffer href;
 	struct page *page;
+	unsigned actions;
 	int canceled;
-	int found;
 	int order;
-	int error;
 
 	/* The page's document's place of the pointer. */
 	page = remote->own;
@@ -3313,6 +3349,25 @@ remote_input(
 		key.repeat = entry->repeat;
 		key.modifiers = entry->modifiers;
 		(void)page_key_event(page, entry->type, &key, &canceled);
+		return;
+	}
+
+	/* A finger: its pointer events (the browser's answers are the parent's), or the mouse events of its tap. */
+	if (entry->kind == REMOTE_ENTRY_TOUCH) {
+		if (entry->touch <= PAGE_TOUCH_CANCEL) {
+			(void)page_pointer_touch(page, entry->touch, entry->contact, &pointer, &actions);
+			return;
+		}
+		canceled = 0;
+		if (entry->touch == VIEW_REMOTE_TAP_PRESS) {
+			(void)page_pointer_compat(page, PAGE_POINTER_PRESS, entry->contact, &pointer, &canceled);
+			if (!canceled)
+				(void)page_focus_at(page, pointer.x, pointer.y);
+			return;
+		}
+		(void)page_pointer_compat(page, PAGE_POINTER_RELEASE, entry->contact, &pointer, &canceled);
+		if (!canceled)
+			remote_click(remote, &pointer);
 		return;
 	}
 
@@ -3336,22 +3391,39 @@ remote_input(
 	if (order != 0)
 		return;
 
-	/* Clicks where the button went up, which a script may cancel. */
-	(void)page_mouse_event(page, "click", &pointer, &canceled);
+	/* Clicks where the button went up. */
+	remote_click(remote, &pointer);
+}
+
+/* The click where a button or a finger went up (the pointer's place in the frame's document), which a script may cancel, and what it follows. */
+static void
+remote_click(
+	struct view_remote *remote,
+	const struct page_pointer *pointer)
+{
+	struct wb_buffer href;
+	struct page *page;
+	int canceled;
+	int found;
+	int error;
+
+	/* The click, which a script may cancel. */
+	page = remote->own;
+	(void)page_mouse_event(page, "click", pointer, &canceled);
 	if (canceled)
 		return;
 
 	/* Follows the link under the click, which is the frame's navigation. */
 	wb_buffer_init(&href);
 	found = 0;
-	error = page_click_control(page, pointer.x, pointer.y, &href, &found);
+	error = page_click_control(page, pointer->x, pointer->y, &href, &found);
 	if (error == 0 && found && href.length != 0)
 		(void)remote_navigate_self(remote, wb_buffer_string(&href), 0, NULL);
 	wb_buffer_release(&href);
 
 	/* The link the click landed in, by the frame's own window's activation. */
 	if (error == 0 && !found)
-		(void)page_click_follow(page, pointer.x, pointer.y, 0, &found);
+		(void)page_click_follow(page, pointer->x, pointer->y, 0, &found);
 }
 
 /* Tells the parent's agent once that the frame's document loaded (its window's load ran). */
