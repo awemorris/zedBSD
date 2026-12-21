@@ -852,7 +852,11 @@ remote_target_origin(
 	return 0;
 }
 
-/* navigate(kind, frame, url, replace): the window pointed at a URL, resolved against the caller's document. */
+/*
+ * navigate(kind, frame, url, replace): the window pointed at a URL, resolved against the caller's document.  The caller is
+ * the window whose script navigates (HTML's incumbent), which may be another window than the proxy's of the same origin:
+ * its document's URL is the base, and its origin is the navigation's initiator's.
+ */
 static int
 remote_navigate(
 	struct vm_realm *realm,
@@ -862,6 +866,7 @@ remote_navigate(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct bind_window *caller;
 	struct wb_buffer text;
 	struct wb_buffer base;
 	struct wb_buffer href;
@@ -877,6 +882,9 @@ remote_navigate(
 	window = bind_window_of(realm);
 	if (window->host.remote == NULL || window->detached)
 		return 0;
+	caller = bind_window_incumbent(realm);
+	if (caller->document == NULL)
+		caller = window;
 	status = vm_to_number(realm, js_argument(args, count, 0), &kind);
 	if (status == 0)
 		status = vm_to_number(realm, js_argument(args, count, 1), &frame);
@@ -892,7 +900,7 @@ remote_navigate(
 	memset(&url, 0, sizeof(url));
 	status = remote_utf8(realm, js_argument(args, count, 2), &text);
 	if (status == 0)
-		status = bind_document_url(window->document, 1, &base);
+		status = bind_document_url(caller->document, 1, &base);
 	if (status == 0)
 		status = net_url_parse(wb_buffer_string(&base), base.length, NULL, &base_url);
 	if (status == 0) {
@@ -905,7 +913,7 @@ remote_navigate(
 	if (status == 0)
 		status = net_url_serialize(&url, 0, &href);
 	if (status == 0)
-		status = window->host.remote->navigate(window->host.remote_context, window, (int)kind, (uint64_t)frame, wb_buffer_string(&href), replace);
+		status = window->host.remote->navigate(window->host.remote_context, caller, (int)kind, (uint64_t)frame, wb_buffer_string(&href), replace);
 	if (status == ENOENT)
 		status = 0;
 
