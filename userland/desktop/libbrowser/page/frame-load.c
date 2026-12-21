@@ -998,6 +998,21 @@ frame_load_done(
 }
 
 /*
+ * The window that navigated a frame, as its load takes it: the origin the navigation kept, or one no one shares
+ * (stored in unknown) when none was kept, so a blank document of such a navigation is never given another's origin.
+ */
+static const struct bind_origin *
+frame_load_scripted(
+	const struct dom_element *element,
+	struct bind_origin *unknown)
+{
+	if (element->child_initiator != NULL)
+		return element->child_initiator;
+	bind_origin_opaque(unknown);
+	return unknown;
+}
+
+/*
  * Walks each actual active Document iteratively, descending only bounded child contexts.
  * asked gathers the elements whose documents are to hear beforeunload before their load starts
  * (neither started nor walked now); NULL starts every load.
@@ -1016,6 +1031,7 @@ frame_load_scan(
 	struct vm_string *source;
 	struct vm_realm *child;
 	struct bind_window *nested;
+	struct bind_origin unknown;
 	int same;
 	int error;
 
@@ -1069,7 +1085,7 @@ frame_load_scan(
 		/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
 		if (!element->child_load_seen && element->child_navigation != NULL) {
 			element->child_attribute = source;
-			error = frame_load_start(page, element, element->child_navigation, element->child_initiator);
+			error = frame_load_start(page, element, element->child_navigation, frame_load_scripted(element, &unknown));
 			if (error != 0)
 				return error;
 		} else if (!element->child_load_seen || !same) {
@@ -1081,7 +1097,7 @@ frame_load_scan(
 				return error;
 		} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
 			/* The child navigated itself: its new location loads, the attribute unchanged. */
-			error = frame_load_start(page, element, element->child_navigation, element->child_initiator);
+			error = frame_load_start(page, element, element->child_navigation, frame_load_scripted(element, &unknown));
 			if (error != 0)
 				return error;
 		}
@@ -1314,7 +1330,7 @@ release_urls:
 /*
  * Checks actual native origin before requests and again against their final redirect URL; with foreign
  * (an iframe), a web page may also embed a web page of another origin, whose Window its scripts reach
- * only across origins.
+ * only across origins, and any page may embed a data: document, which has an opaque origin.
  */
 static int
 frame_load_allowed(
@@ -1383,6 +1399,10 @@ frame_load_allowed(
 		if (foreign && net_http_is_web(child.scheme))
 			*allowed = 1;
 	}
+
+	/* A data: document is embedded under any owner, with an opaque origin of its own (frame_document_origin), never the owner's. */
+	if (foreign && strcmp(child.scheme, "data") == 0)
+		*allowed = 1;
 
 release_origins:
 
@@ -1751,7 +1771,6 @@ frame_load_activate(
 	struct bind_window *parent;
 	struct bind_window *leaving;
 	struct bind_window *window;
-	struct bind_origin origin;
 	struct vm_realm *realm;
 	struct vm_cell *roots[2];
 	unsigned index;
@@ -1873,6 +1892,10 @@ frame_load_activate(
 	if (window != NULL && load->initiated && !bind_origin_same(&load->initiator, bind_window_origin(window)))
 		window = NULL;
 
+	/* Nor, when the parent's attribute points the frame at about:blank, one that another origin's window made its own. */
+	if (window != NULL && !load->initiated && parent != NULL && (window->sandbox & BIND_SANDBOX_ORIGIN) == 0U && !bind_origin_same(bind_window_origin(window), bind_window_origin(parent)))
+		window = NULL;
+
 	/* Existing initial blank ownership is distinct from replacement of a loaded resource. */
 	if (load->blank && window != NULL) {
 		load->in_place = 1;
@@ -1950,19 +1973,9 @@ frame_load_activate(
 		}
 
 		/* Installs the actual parsed graph, never an earlier blank substitute. */
-		error = bind_frame_install(parent, load->element, document, &window);
+		error = bind_frame_install(parent, load->element, document, load->initiated ? &load->initiator : NULL, load->blocked, &window);
 		if (error != 0)
 			goto release_roots;
-
-		/* A document that stands for a refused response has an origin no one shares. */
-		if (load->blocked) {
-			bind_origin_opaque(&origin);
-			bind_window_set_origin(window, &origin);
-		}
-
-		/* An about:blank document a window navigated to has that window's origin (a sandbox's opaque one stays). */
-		if (load->initiated && (window->sandbox & BIND_SANDBOX_ORIGIN) == 0U)
-			bind_window_set_origin(window, &load->initiator);
 
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);
@@ -3469,6 +3482,9 @@ page_hit_node_in(
 		top += origin_y - tree->scroll_y;
 		node = inner;
 	}
+
+	/* Inside an inline svg, the SVG element drawn at the point. */
+	node = page_hit_svg(tree, node, px, py);
 	*offset_x = (int)layout_to_px(left);
 	*offset_y = (int)layout_to_px(top);
 	*found = tree;

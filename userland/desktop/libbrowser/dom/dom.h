@@ -482,6 +482,12 @@ struct dom_element {
 	 */
 	void *frame_thread;
 	int frame_refused;
+	/*
+	 * A slot's assigned nodes as they were last assigned (slot elements only): weak pointers that are only
+	 * compared with the nodes assigned now, never read, so that a change can be signalled (shadow.c).
+	 */
+	const struct dom_node **slot_nodes;
+	size_t slot_node_count;
 	/* The tally of the page's frames the element holds one of (NULL: none). */
 	void *frame_tally;
 	/* The browsing context of another agent the iframe shows (the embedder's; NULL for none), whose number the frame's window proxy names. */
@@ -660,6 +666,11 @@ struct dom_document {
 	uint32_t compose_session;
 	/* Ordinary attribute commits lend snapshots until this hook roots them before allocating. */
 	int (*attribute_changed)(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
+	/*
+	 * Told of a slot whose assigned nodes changed (the DOM standard's signal a slot change); NULL: nobody.  It is
+	 * called in the middle of a change of the tree: it may not allocate a VM cell, collect, run a script or change a tree.
+	 */
+	void (*slot_changed)(struct dom_document *document, struct dom_element *slot);
 };
 
 /*
@@ -826,6 +837,10 @@ struct dom_node *dom_shadow_following(const struct dom_node *node, const struct 
 struct dom_node *dom_adopted_sheets(struct dom_node *root, int create);
 void dom_adopted_set(struct dom_node *root, struct dom_node **nodes, size_t count);
 int dom_assigned_to(const struct dom_element *slot, const struct dom_node *node);
+struct dom_node *dom_slot_next_assigned(const struct dom_element *slot, const struct dom_node *after);
+void dom_slots_inserted(struct dom_node *parent, struct dom_node *child);
+void dom_slots_removed(struct dom_node *parent, struct dom_node *child);
+void dom_slots_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name);
 int dom_adopt(struct dom_document *document, struct dom_node *node);
 void dom_append_child(struct dom_node *parent, struct dom_node *child);
 void dom_insert_before(struct dom_node *parent, struct dom_node *child, struct dom_node *reference);

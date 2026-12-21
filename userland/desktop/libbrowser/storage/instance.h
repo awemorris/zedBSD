@@ -52,11 +52,13 @@ struct net_cache;
  * queue:         the storage thread and queue over the backend (a queue
  *                without a backend when the instance has none).
  * cookies:       the cookie jar, over queue.
- * storage_areas: the Web Storage areas its pages made (page/storage.c
+ * storage_areas: the local Web Storage areas its pages made (and the
+ *                session areas of a page without a view; page/storage.c
  *                owns what the pointers point to), and their items, used
  *                under storage_lock.
- * storage_lock:  the lock of storage_areas, which page/storage.c holds
- *                for each call of a page's window on the local area only.
+ * storage_lock:  the lock of storage_areas and of its views' session
+ *                areas (struct browser_view's session_areas), which
+ *                page/storage.c holds for each call of a page's window.
  * cache:        the persistent HTTP cache, over queue (net/cache.c); NULL
  *                for an instance without a backend, which keeps nothing.
  * cache_limit:   bytes of the persistent HTTP cache.

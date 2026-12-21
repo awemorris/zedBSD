@@ -541,6 +541,8 @@ struct bind_sheet_waits {
 
 struct bind_host {
 	void *context;
+	/* The origin the window's document runs with from the moment its script can first run (NULL: one no one shares until told); read only while the window is made. */
+	const struct bind_origin *origin;
 	void (*console)(void *context, int level, const char *text, size_t length);
 	const char *user_agent;
 	int (*location)(void *context, int part, struct wb_buffer *out);

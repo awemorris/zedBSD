@@ -11,13 +11,16 @@
  *
  * An area belongs to an origin: an http or https page's origin, one for
  * every file: page, and one for the pages without either (about:blank),
- * which is never saved.  The areas belong to the page's instance
- * (storage/instance.h); its pages and their frames of other agents use
- * them from threads of their own, one at a time under the instance's
- * storage lock (each call of the table holds it): a session area
- * lasts as long as the instance, and a local area is read from the
- * instance's storage backend the first time it is used and written back
- * (behind, through the instance's storage queue) after each change.  Its
+ * which is never saved.  A session area belongs to the page's view (its
+ * top-level browsing context, page_set_session_areas), whose pages and
+ * their frames see it and another view's do not, and lasts as long as the
+ * view; a local area belongs to the page's instance (storage/instance.h),
+ * which its views share.  The pages of the instance's views and their
+ * frames of other agents use both from threads of their own, one at a time
+ * under the instance's storage lock (each call of the table holds it).  A
+ * local area is read from the instance's storage backend the first time it
+ * is used and written back (behind, through the instance's storage queue)
+ * after each change.  Its
  * record (BROWSER_STORAGE_LOCAL, storage/records.h) is kept under the key
  * of the origin's bytes; the record holds the origin, so that a record of
  * another origin under the same key (a hash collision of a long origin)
@@ -127,7 +130,7 @@ page_storage_calls(void)
 }
 
 /*
- * Frees the Web Storage areas of an instance (a vector of
+ * Frees the Web Storage areas of an instance or a view (a vector of
  * struct storage_area pointers), leaving the vector empty.  Their records
  * stay in the storage.
  */
@@ -149,6 +152,20 @@ page_storage_release(
 
 	/* The vector holds none. */
 	wb_vector_clear(areas);
+}
+
+/*
+ * Gives a page the sessionStorage areas of its view (a vector of
+ * struct storage_area pointers that outlives the page); a page without
+ * them keeps its session areas in its instance.
+ */
+void
+page_set_session_areas(
+	struct page *page,
+	struct wb_vector *areas)
+{
+	/* The areas the page's sessionStorage is found in from now on. */
+	page->session_areas = areas;
 }
 
 /*
@@ -514,8 +531,9 @@ storage_clear(
 }
 
 /*
- * Finds the area of a kind for an origin (NULL: the page's) in the page's instance,
- * made (and a local area read from the instance's storage) the first time.
+ * Finds the area of a kind for an origin (NULL: the page's), a session
+ * area in the page's view and a local one in its instance, made (and a
+ * local area read from the instance's storage) the first time.
  */
 static int
 storage_area_of(
@@ -527,6 +545,7 @@ storage_area_of(
 	struct browser_instance *instance;
 	struct storage_area **areas;
 	struct storage_area *made;
+	struct wb_vector *list;
 	char *origin;
 	size_t index;
 	int saved;
@@ -543,9 +562,14 @@ storage_area_of(
 	if (error != 0)
 		return error;
 
+	/* The areas of its kind: a session area is the view's. */
+	list = &instance->storage_areas;
+	if (area == BIND_STORAGE_SESSION && page->session_areas != NULL)
+		list = page->session_areas;
+
 	/* An area of the origin made before. */
-	areas = instance->storage_areas.items;
-	for (index = 0; index < instance->storage_areas.count; index++) {
+	areas = list->items;
+	for (index = 0; index < list->count; index++) {
 		if (areas[index]->area != area)
 			continue;
 		same = strcmp(areas[index]->origin, origin);
@@ -572,8 +596,8 @@ storage_area_of(
 	made->queue = instance->queue;
 	wb_vector_init(&made->items, sizeof(struct storage_item));
 
-	/* In the instance's table. */
-	error = wb_vector_push(&instance->storage_areas, &made);
+	/* In the table of its kind. */
+	error = wb_vector_push(list, &made);
 	if (error != 0) {
 		free(made->origin);
 		free(made);

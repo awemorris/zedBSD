@@ -188,7 +188,8 @@ static int script_scan_stylesheet(const struct wb_buffer *rel);
 static int script_scan_media_screen(const struct wb_buffer *media);
 static int script_scan_value(const unsigned char *bytes, size_t start, size_t end, struct wb_buffer *out);
 static int script_scan_type_runs(const struct wb_buffer *type);
-static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, struct wb_vector *locations, struct wb_vector *kinds);
+static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, struct wb_vector *locations, struct wb_vector *kinds, size_t *known);
+static int script_scan_note(size_t count, size_t known, size_t tag, int deferred, const struct wb_vector *locations, struct wb_vector *offsets, struct wb_vector *late);
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
@@ -290,6 +291,13 @@ page_scripts_release(
  * only fetched.  locations receives a copy (char *) of each, which the
  * caller frees; kinds receives what each is for (an int, NET_FETCH_STYLE
  * or NET_FETCH_SCRIPT) at the same index.
+ *
+ * An async script is not fetched ahead: the parser hands it to the loader
+ * when it reaches it.  A deferred script is, but only the end of the parse
+ * needs it.  offsets receives where each one's tag starts in the bytes (a
+ * size_t) and late whether only the end of the parse needs it (an int, 1 for
+ * a deferred script), at the same index: the parse can go as far as the first
+ * tag of one the parse needs that has not come.
  */
 int
 page_scan_scripts(
@@ -297,7 +305,9 @@ page_scan_scripts(
 	const unsigned char *bytes,
 	size_t length,
 	struct wb_vector *locations,
-	struct wb_vector *kinds)
+	struct wb_vector *kinds,
+	struct wb_vector *offsets,
+	struct wb_vector *late)
 {
 	struct wb_buffer src;
 	struct wb_buffer type;
@@ -308,11 +318,17 @@ page_scan_scripts(
 	size_t start;
 	size_t tag;
 	size_t end;
+	size_t tag_at;
+	size_t count;
+	size_t known;
 	int based;
 	int has_src;
 	int has_type;
 	int has_nomodule;
+	int has_async;
+	int has_defer;
 	int has_disabled;
+	int deferred;
 	int runs;
 	int found;
 	int error;
@@ -342,6 +358,7 @@ page_scan_scripts(
 		/* A style sheet's link: its href, when its rel names a style sheet that is not an alternate one (an unclosed tag ends the document). */
 		found = script_scan_starts(bytes, length, at, "<link");
 		if (found && script_scan_tag_end(bytes, length, at + 5U)) {
+			tag_at = at;
 			at += 5U;
 			start = at;
 			wb_buffer_clear(&src);
@@ -368,8 +385,12 @@ page_scan_scripts(
 				error = script_scan_tag(bytes, length, &tag, "crossorigin", &src_unused, &has_disabled, "media", &type, &has_type);
 				runs = error == 0 && !has_disabled;
 			}
-			if (error == 0 && runs)
-				error = script_scan_add(use, &src, NET_FETCH_STYLE, locations, kinds);
+			if (error == 0 && runs) {
+				count = locations->count;
+				error = script_scan_add(use, &src, NET_FETCH_STYLE, locations, kinds, &known);
+				if (error == 0)
+					error = script_scan_note(count, known, tag_at, 0, locations, offsets, late);
+			}
 			if (error != 0)
 				break;
 			continue;
@@ -410,6 +431,7 @@ page_scan_scripts(
 		}
 
 		/* The tag's attributes: its src and whether its type runs (no type runs; an unclosed tag ends the document). */
+		tag_at = at;
 		at += 7U;
 		start = at;
 		wb_buffer_clear(&src);
@@ -425,19 +447,34 @@ page_scan_scripts(
 		if (has_type)
 			runs = script_scan_type_runs(&type);
 
-		/* A classic script with a nomodule attribute does not run: it is not fetched ahead. */
+		/* A classic script with a nomodule attribute does not run, and an async one is handed to the loader by the parser: neither is fetched ahead. */
+		deferred = 0;
 		if (has_src && runs && src.length != 0) {
 			wb_buffer_clear(&type);
 			wb_buffer_clear(&src_unused);
-			error = script_scan_tag(bytes, length, &start, "nomodule", &src_unused, &has_nomodule, "type", &type, &has_type);
+			error = script_scan_tag(bytes, length, &start, "nomodule", &src_unused, &has_nomodule, "async", &type, &has_async);
 			if (error != 0)
 				break;
-			runs = !has_nomodule;
+			runs = !has_nomodule && !has_async;
+
+			/* A deferred one is needed when the parse ends, not before. */
+			if (runs) {
+				start = tag_at + 7U;
+				wb_buffer_clear(&type);
+				wb_buffer_clear(&src_unused);
+				error = script_scan_tag(bytes, length, &start, "defer", &src_unused, &has_defer, "type", &type, &has_type);
+				if (error != 0)
+					break;
+				deferred = has_defer;
+			}
 		}
 
 		/* A script that runs from a web URL is one to fetch ahead (an empty src loads nothing). */
 		if (has_src && runs && src.length != 0) {
-			error = script_scan_add(use, &src, NET_FETCH_SCRIPT, locations, kinds);
+			count = locations->count;
+			error = script_scan_add(use, &src, NET_FETCH_SCRIPT, locations, kinds, &known);
+			if (error == 0)
+				error = script_scan_note(count, known, tag_at, deferred, locations, offsets, late);
 			if (error != 0)
 				break;
 		}
@@ -459,6 +496,36 @@ page_scan_scripts(
 
 	/* Succeeded: locations holds the scripts to fetch ahead. */
 	return 0;
+}
+
+/*
+ * Notes where the tag of the resource script_scan_add just added starts (when
+ * locations grew past count) and whether only the end of the parse needs it.
+ */
+static int
+script_scan_note(
+	size_t count,
+	size_t known,
+	size_t tag,
+	int deferred,
+	const struct wb_vector *locations,
+	struct wb_vector *offsets,
+	struct wb_vector *late)
+{
+	int error;
+
+	/* A resource already named is needed as early as the earlier tag needs it: late only when both are; one that is not fetched adds nothing. */
+	if (locations->count == count) {
+		if (known != (size_t)-1 && !deferred)
+			*(int *)wb_vector_at(late, known) = 0;
+		return 0;
+	}
+
+	/* Its place and when it is needed, at the same index as its location. */
+	error = wb_vector_push(offsets, &tag);
+	if (error != 0)
+		return error;
+	return wb_vector_push(late, &deferred);
 }
 
 /*
@@ -1669,6 +1736,12 @@ script_document_write(
 
 	/* The parser keeps the written prefix ahead of its unread source. */
 	error = html_parser_write(page->parser, units, length);
+
+	/* The same script, run while the parse waits for what is fetched ahead, has no insertion point: ignored too. */
+	if (error == ENOTSUP && page->ignore_writes > 0) {
+		bind_console(page->window, BIND_CONSOLE_WARN, "document.write was ignored: a script that runs after the parse cannot write into the document");
+		return 0;
+	}
 	if (error != 0)
 		return error;
 
@@ -4027,7 +4100,8 @@ script_scan_add(
 	const struct wb_buffer *src,
 	int kind,
 	struct wb_vector *locations,
-	struct wb_vector *kinds)
+	struct wb_vector *kinds,
+	size_t *known_at)
 {
 	struct wb_buffer location;
 	const char *known;
@@ -4038,6 +4112,7 @@ script_scan_add(
 	int error;
 
 	/* A src that names nothing is fetched from nowhere. */
+	*known_at = (size_t)-1;
 	if (page_url_blank(wb_buffer_string(src)))
 		return 0;
 
@@ -4063,6 +4138,7 @@ script_scan_add(
 		known = *(const char **)wb_vector_at(locations, index);
 		same = strcmp(known, wb_buffer_string(&location));
 		if (same == 0) {
+			*known_at = index;
 			wb_buffer_release(&location);
 			return 0;
 		}

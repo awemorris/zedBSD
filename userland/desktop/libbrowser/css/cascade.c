@@ -1964,7 +1964,7 @@ cascade_compute(
 	/* The fallbacks of anchor positioning with their @position-try rules applied. */
 	cascade_try_styles(engine, style, parent);
 
-	/* The filters an @keyframes animation gives at the start of the page's time. */
+	/* The opacity and filters an @keyframes animation gives. */
 	cascade_animation(engine, style, parent);
 
 	/* The writing mode of a table's row groups, rows and columns is the table's (and so is their direction in a vertical table, whose columns the table orders). */
@@ -6769,6 +6769,7 @@ cascade_apply(
 	const struct css_value *value;
 	struct css_style initial;
 	struct css_grid_place *place;
+	struct css_length length;
 	int property;
 	int inherited;
 	int side;
@@ -7161,7 +7162,13 @@ cascade_apply(
 		style->translate_own[1] = value->kind == CSS_VALUE_KEYWORD ? cascade_zero_length() : cascade_length(engine, value, style->font_size);
 		break;
 	case CSS_PROP_TRANSLATE_Z:
-		style->translate_own_z = value->kind == CSS_VALUE_KEYWORD ? 0.0f : cascade_length(engine, value, style->font_size).value;
+		/* Only a length in pixels moves in depth. */
+		style->translate_own_z = 0.0f;
+		if (value->kind != CSS_VALUE_KEYWORD) {
+			length = cascade_length(engine, value, style->font_size);
+			if (length.unit == CSS_UNIT_PX)
+				style->translate_own_z = length.value;
+		}
 		break;
 	case CSS_PROP_ROTATE_X:
 	case CSS_PROP_ROTATE_Y:
@@ -8472,9 +8479,113 @@ css_animation_is_off(void)
 }
 
 /*
- * Applies an @keyframes animation's backdrop-filter and filter at the start of the page's time: the animation's
- * progress with its delay and duration (linear), mixed between the keyframes around it, the style's own value standing
- * in for a missing 0% or 100%.  Other properties of the keyframes are not applied.
+ * The progress through the keyframes (0 to 1) at which an animation is shown without a clock: a finite running one
+ * as ended, a paused one at the start of the page's time (a running infinite one has none), with its iterations and direction.  Returns 0
+ * when it has no effect there (it does not fill that way).  The fill is the first item of animation-fill-mode.
+ */
+static int
+cascade_animation_settled(
+	const struct css_style *style,
+	float *progress)
+{
+	const struct vm_string *fill;
+	float at;
+	long whole;
+	int forwards;
+	int backwards;
+	int reverse;
+
+	/* The keywords are matched without case: a longhand keeps the case it was written in. */
+	fill = style->animation_fill_mode;
+	backwards = fill != NULL && (vm_string_at(fill, 0) | 0x20) == 'b';
+	forwards = fill != NULL &&
+	    ((vm_string_at(fill, 0) | 0x20) == 'f' || (backwards && (vm_string_at(fill, 1) | 0x20) == 'o'));
+	at = style->animation_duration > 0.0f ? -style->animation_delay / style->animation_duration : 0.0f;
+	/* A running infinite one has no settled place without a clock: its start may hide what it blinks. */
+	if (style->animation_iterations < 0.0f && !style->animation_paused)
+		return 0;
+	if (style->animation_iterations >= 0.0f && (!style->animation_paused || at >= style->animation_iterations)) {
+		/* Ended: the end of the last iteration, or where a fractional count stops. */
+		if (!forwards)
+			return 0;
+		at = style->animation_iterations;
+		whole = (long)at;
+		at -= (float)whole;
+		if (at == 0.0f && whole > 0) {
+			at = 1.0f;
+			whole--;
+		}
+	} else if (style->animation_duration <= 0.0f) {
+		return 0;
+	} else if (at < 0.0f) {
+		/* Before its delay. */
+		if (!backwards)
+			return 0;
+		at = 0.0f;
+		whole = 0;
+	} else {
+		whole = (long)at;
+		at -= (float)whole;
+	}
+	reverse = style->animation_direction == 1 || (style->animation_direction == 2 && (whole & 1) != 0) ||
+	    (style->animation_direction == 3 && (whole & 1) == 0);
+	*progress = reverse ? 1.0f - at : at;
+	return 1;
+}
+
+/* Applies an @keyframes rule's opacity at a progress, mixed between the keyframes around it (the style's own value for a missing end). */
+static void
+cascade_animation_opacity(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct css_keyframes_rule *rule,
+	struct css_style *scratch,
+	float progress)
+{
+	const struct css_keyframe *frame;
+	float from;
+	float to;
+	float from_offset;
+	float to_offset;
+	float share;
+	size_t index;
+	size_t declaration;
+
+	from = style->opacity;
+	to = style->opacity;
+	from_offset = 0.0f;
+	to_offset = 1.0f;
+	for (index = 0; index < rule->frame_count; index++) {
+		frame = &rule->frames[index];
+		for (declaration = 0; declaration < frame->declaration_count; declaration++) {
+			if (frame->declarations[declaration].property != CSS_PROP_OPACITY)
+				continue;
+			*scratch = *style;
+			cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
+			if (frame->offset <= progress && frame->offset >= from_offset) {
+				from_offset = frame->offset;
+				from = scratch->opacity;
+			}
+			if (frame->offset >= progress && frame->offset <= to_offset) {
+				to_offset = frame->offset;
+				to = scratch->opacity;
+			}
+		}
+	}
+	share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
+	style->opacity = from + (to - from) * share;
+	if (style->opacity < 0.0f)
+		style->opacity = 0.0f;
+	if (style->opacity > 1.0f)
+		style->opacity = 1.0f;
+}
+
+/*
+ * Applies an @keyframes animation: its opacity where the animation is shown without a clock, and its backdrop-filter
+ * and filter at the start of the page's time: the animation's progress with its delay and duration (linear), mixed
+ * between the keyframes around it, the style's own value standing in for a missing 0% or 100%.  Other properties of
+ * the keyframes are not applied.
  */
 static void
 cascade_animation(
@@ -8519,12 +8630,9 @@ cascade_animation(
 	int track;
 	int error;
 
-	/* Only an animation with a name and a length that has begun. */
-	if (cascade_animation_suppressed || style->animation_name == NULL || style->animation_duration <= 0.0f || style->animation_delay > 0.0f)
+	/* Only an animation with a name. */
+	if (cascade_animation_suppressed || style->animation_name == NULL)
 		return;
-	progress = -style->animation_delay / style->animation_duration;
-	if (progress > 1.0f)
-		progress = 1.0f;
 
 	/* The last @keyframes rule of the name. */
 	rule = NULL;
@@ -8542,6 +8650,17 @@ cascade_animation(
 	scratch = malloc(sizeof(*scratch));
 	if (scratch == NULL)
 		return;
+	if (cascade_animation_settled(style, &progress))
+		cascade_animation_opacity(engine, style, parent, rule, scratch, progress);
+
+	/* The filters and tracks only of an animation with a length that has begun. */
+	if (style->animation_duration <= 0.0f || style->animation_delay > 0.0f) {
+		free(scratch);
+		return;
+	}
+	progress = -style->animation_delay / style->animation_duration;
+	if (progress > 1.0f)
+		progress = 1.0f;
 
 	/* backdrop-filter, then filter. */
 	for (pass = 0; pass < 2; pass++) {

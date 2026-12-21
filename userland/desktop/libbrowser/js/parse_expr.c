@@ -1674,6 +1674,13 @@ expr_word(
 			return item;
 		}
 
+		/* async => ...: the name async is the only parameter (expr_arrow rejects a line break before =>). */
+		if (parser->lexer.token.punctuator == JS_P_ARROW && can_arrow) {
+			js_check_binding_name(parser, node);
+			node = expr_arrow(parser, node, 0, start, line, column);
+			return node;
+		}
+
 		/* The name async itself. */
 		return node;
 	}

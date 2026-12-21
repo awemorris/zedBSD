@@ -711,13 +711,30 @@
       });
     }
 
+    // A javascript: URL runs the rest of the URL, percent-decoded, as a script of this window in a task of its own
+    // (no navigate event).  A string it yields would become the document's content; that is not done here.
+    var evaluate = g.eval;
+    function percentDecode(s) {
+      return s.replace(/(?:%[0-9A-Fa-f]{2})+/g, function (m) {
+        var bytes, i;
+        try { return decodeURIComponent(m); } catch (e) { /* bytes that are not UTF-8 are decoded with replacement characters */ }
+        bytes = new Uint8Array(m.length / 3);
+        for (i = 0; i < bytes.length; i++) bytes[i] = parseInt(m.substr(i * 3 + 1, 2), 16);
+        return new TextDecoder().decode(bytes);
+      });
+    }
+    function runJavascriptURL(url) {
+      var source = percentDecode(url.slice(url.indexOf(':') + 1));
+      setTimeout(function () { evaluate(source); }, 0);
+    }
+
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
     // gets its navigate event.
     function navigateTo(url, o) {
       var handling = o.history, now = docURL(), f;
       if (o.sourceElement === undefined && g.__zedSource) { o.sourceElement = g.__zedSource; delete g.__zedSource; }
       if (o.formData === undefined && g.__zedForm) { o.formData = g.__zedForm; delete g.__zedForm; }
-      if (/^javascript:/i.test(url)) return;
+      if (/^javascript:/i.test(url)) { runJavascriptURL(url); return; }
       // A page that is not a local file cannot navigate to one.
       if (/^file:/i.test(url) && !/^file:/i.test(now)) return;
       if (handling === 'auto') handling = url === now ? 'replace' : 'push';
@@ -1074,46 +1091,11 @@
       } catch (e) { /* another origin */ }
       return null;
     }
-    // The window named in the frames of a window's document, and of the same-origin frames inside them (in tree order); skip is a window left out,
-    // and out (when given) takes the frame element of the window found.
-    function namedIn(w, name, skip, depth, out) {
-      var list, i, el, cw, found;
-      if (depth > 64) return null;
-      try { list = w.document.querySelectorAll('iframe, frame'); } catch (e) { return null; }
-      for (i = 0; i < list.length; i++) {
-        el = list[i];
-        if (native.frameName(el) === name) {
-          cw = el.contentWindow;
-          if (cw && cw !== skip) {
-            if (out) out.element = el;
-            return cw;
-          }
-          continue;
-        }
-        if (!native.frameHasWindow(el)) continue;
-        cw = el.contentWindow;
-        if (!cw || cw === skip || !sameOriginWindow(cw)) continue;
-        found = namedIn(cw, name, skip, depth + 1, out);
-        if (found) return found;
-      }
-      return null;
-    }
-    function namedFrame(name, out) {
-      var root, p, found;
+    // The window a name finds (a frame's name or a top-level window's): this window, its descendants, and the frames of its tree that it may
+    // navigate (see native.frameFind); a window it may not reach that u names is pointed at u at once (out.navigated).
+    function namedFrame(name, out, u) {
       if (typeof name !== 'string' || name === '' || /^_/.test(name)) return null;
-      if (g.name === name) return g;
-      found = namedIn(g, name, null, 0, out);
-      if (found) return found;
-      // A sandboxed document navigates no window but itself and its descendants (the top, by name too, needs allow-top-navigation).
-      if (native.sandboxFlags() & SANDBOX_NAVIGATION) return null;
-      // The top of the same-origin ancestors, and the frames of its whole tree besides this window's own.
-      root = g;
-      try {
-        for (p = g.parent; p && p !== root && sameOriginWindow(p); p = root.parent) root = p;
-      } catch (e) { /* another origin */ }
-      if (root === g) return null;
-      if (root.name === name) return root;
-      return namedIn(root, name, g, 0, out);
+      return native.frameFind(name, out, u === undefined ? null : u);
     }
     // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).
     function otherOrigin(w, u) {
@@ -1121,11 +1103,9 @@
       try { w.location.href = u; } catch (e) { return null; }
       return true;
     }
-    // A window of another origin that a name found, through its frame element (el, when the name was a frame's) or its location's href.
-    function namedOther(w, el, u) {
-      // A javascript: URL navigates only a window of the same origin.
+    // A window of another origin that a name found, through its location's href (a javascript: URL navigates only a window of the same origin).
+    function namedOther(w, u) {
       if (/^\s*javascript:/i.test(u)) return false;
-      if (el && native.frameNavigate(el, u)) return true;
       return otherOrigin(w, u);
     }
     // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.
@@ -1151,7 +1131,7 @@
       try { return navigateNamed(name, u, source, formData, user); } finally { native.setNavigationActivation(false); }
     }
     function navigateNamed(name, u, source, formData, user) {
-      var w, f = native.sandboxFlags(), found = { element: null };
+      var w, f = native.sandboxFlags(), out = { navigated: false };
       if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && g.parent === g.top)) {
         if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
         w = sameOriginWindow(g.top) || otherOrigin(g.top, u);
@@ -1159,13 +1139,16 @@
         if (f & SANDBOX_NAVIGATION) return sandboxRefused('the target is not its own descendant', u);
         w = sameOriginWindow(g.parent) || otherOrigin(g.parent, u);
       } else {
-        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, found);
-        // A window of another origin (or of an opaque one) is navigated through its frame or its location's href; a window that a name found
-        // is never left for another (when it cannot be navigated, nothing is).
-        if (w && !sameOriginWindow(w)) return namedOther(w, found.element, u) === true;
+        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, out, /^\s*javascript:/i.test(u) ? null : u);
+        // A window of another origin (or of an opaque one) is navigated by the native that found it, or through its location's href; a
+        // window that a name found is never left for another (when it cannot be navigated, nothing is).
+        if (out.navigated) return true;
+        if (w && !sameOriginWindow(w)) return namedOther(w, u) === true;
         // A user's click with no window to open it in opens it in place of the top-level page, as there is no new window here: a sandbox
         // must allow popups, and the top's navigation too (allow-popups-to-escape-sandbox only spares a new window the sandbox, and the
         // top-level page is not a new window).
+        // A script URL is not a page to open in place of the top-level page: it runs in the window it is navigated in, and there is none.
+        if (!w && user && /^javascript:/i.test(u)) return false;
         if (!w && user) {
           if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
           if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
@@ -1187,7 +1170,7 @@
     (function () {
       var nativeOpen = g.open;
       def(g, 'open', function open(url, name) {
-        var w, u, found = { element: null };
+        var w, u, out = { navigated: false };
         // The window itself: a navigation of this one (none with no URL).
         if (typeof name === 'string' && /^\s*_self\s*$/i.test(name)) {
           u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);
@@ -1202,12 +1185,12 @@
           u = resolveURL(url);
           return u !== null && navigateTarget(name, u, null, undefined, false) ? w : null;
         }
-        w = namedFrame(name, found);
+        u = typeof name === 'string' && url !== undefined && url !== null && String(url) !== '' ? resolveURL(url) : null;
+        w = namedFrame(name, out, u === null || /^\s*javascript:/i.test(u) ? null : u);
         if (w) {
-          u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);
-          if (u !== null) {
+          if (u !== null && !out.navigated) {
             if (sameOriginWindow(w)) { try { w.location.assign(u); } catch (e) { /* refused */ } }
-            else namedOther(w, found.element, u);
+            else namedOther(w, u);
           }
           return w;
         }
@@ -1268,6 +1251,75 @@
       Array.from(active.keys()).forEach(function (element) {
         var s = active.get(element);
         if (s && s.pass !== pass) stop(element, s);
+      });
+    });
+  })();
+  // CSS transition events (transitionrun, transitionstart, transitionend, transitioncancel): the page tells, after each layout, the properties of the
+  // elements that have a transition (a duration and a delay that make a time) with a key of each one's value; a key that differs from the one the
+  // last layout gave (of an element and a property it already gave) starts a transition (no value is moved between: the events are the transition).
+  if (!g.TransitionEvent) {
+    class TransitionEvent extends Event {
+      constructor(type, init) {
+        super(type, init);
+        init = init || {};
+        hidden(this, '_property', init.propertyName === undefined ? '' : String(init.propertyName));
+        hidden(this, '_elapsed', init.elapsedTime === undefined ? 0 : +init.elapsedTime);
+        hidden(this, '_pseudo', init.pseudoElement === undefined ? '' : String(init.pseudoElement));
+      }
+      get propertyName() { return this._property; }
+      get elapsedTime() { return this._elapsed; }
+      get pseudoElement() { return this._pseudo; }
+    }
+    tag(TransitionEvent, 'TransitionEvent');
+    def(g, 'TransitionEvent', TransitionEvent);
+  }
+  (function () {
+    var tracked = new Map(), pass = 0;
+    function fire(element, type, property, seconds) {
+      element.dispatchEvent(new g.TransitionEvent(type, { bubbles: true, propertyName: property, elapsedTime: seconds }));
+    }
+    // Stops a transition's timers; one that was running is cancelled.
+    function stop(element, property, state) {
+      var i;
+      for (i = 0; i < state.timers.length; i++) clearTimeout(state.timers[i]);
+      state.timers = [];
+      if (state.live) {
+        state.live = false;
+        setTimeout(function () { fire(element, 'transitioncancel', property, 0); }, 0);
+      }
+    }
+    function begin(element, property, state, delay, duration) {
+      state.live = true;
+      state.timers.push(setTimeout(function () { fire(element, 'transitionrun', property, 0); }, 0));
+      state.timers.push(setTimeout(function () { fire(element, 'transitionstart', property, 0); }, Math.max(delay, 0)));
+      state.timers.push(setTimeout(function () {
+        state.live = false;
+        fire(element, 'transitionend', property, duration / 1000);
+      }, Math.max(delay + duration, 0)));
+    }
+    native.setTransitionHook(function (op, element, property, key, delay, duration) {
+      var properties, state;
+      if (op === 0) { pass++; return; }
+      if (op === 1) {
+        properties = tracked.get(element);
+        if (!properties) { properties = new Map(); tracked.set(element, properties); }
+        state = properties.get(property);
+        if (!state) { properties.set(property, { key: key, pass: pass, timers: [], live: false }); return; }
+        state.pass = pass;
+        if (state.key !== key) {
+          stop(element, property, state);
+          state.key = key;
+          begin(element, property, state, delay, duration);
+        }
+        return;
+      }
+      Array.from(tracked.keys()).forEach(function (element) {
+        var properties = tracked.get(element);
+        Array.from(properties.keys()).forEach(function (property) {
+          var s = properties.get(property);
+          if (s.pass !== pass) { stop(element, property, s); properties.delete(property); }
+        });
+        if (properties.size === 0) tracked.delete(element);
       });
     });
   })();
@@ -1401,7 +1453,7 @@
       target = native.elementTarget(link, null);
       u = resolveURL(href);
       if (u === null) return;
-      download = !svg && link.hasAttribute('download') ? link.getAttribute('download') : null;
+      download = !svg && link.hasAttribute('download') && !/^javascript:/i.test(u) ? link.getAttribute('download') : null;
       if (download !== null) {
         fireNavigate({ type: 'push', url: u, navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });
         return;
@@ -1445,7 +1497,8 @@
         if (data === undefined) return;
         if (method !== 'post') {
           query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
-          u = withQuery(u, query);
+          // A javascript: action runs as it is: the entries are not a query on a script.
+          if (!/^javascript:/i.test(u)) u = withQuery(u, query);
           data = null;
         }
         setTimeout(function () { navigateTarget(target, u, submitter || form, data, user === true); }, 0);
@@ -1457,7 +1510,7 @@
       handling = native.loadEnded() ? 'auto' : 'replace';
       if (method !== 'post') {
         query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
-        u = withQuery(u, query);
+        if (!/^javascript:/i.test(u)) u = withQuery(u, query);
         data = null;
       }
       setTimeout(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data }); }, 0);
