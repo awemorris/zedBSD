@@ -105,9 +105,10 @@ static int input_scope_order(struct page *page, struct layout_tree *tree, struct
 static int input_activate_control(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 
 /*
- * Fires a mouse event of a type (mousedown, mouseup, click) at the element
- * under a point of the page; *canceled says whether a listener canceled
- * its default action.
+ * Fires a mouse event of a type (click, auxclick, contextmenu) at the
+ * element under a point of the page; *canceled says whether a listener
+ * canceled its default action.  The click of a double click is followed by
+ * dblclick at the same element, whose cancel changes nothing of the click.
  */
 int
 page_mouse_event(
@@ -118,6 +119,7 @@ page_mouse_event(
 {
 	struct bind_mouse mouse;
 	struct dom_node *target;
+	int ignored;
 	int error;
 
 	/* The element under the point, or the document's root element. */
@@ -136,7 +138,21 @@ page_mouse_event(
 	mouse.buttons = pointer->buttons;
 	mouse.modifiers = pointer->modifiers;
 	page_input_frame_point(page, target, pointer->x, pointer->y, &mouse);
+
+	/* A click carries the count of the clicks in a row; contextmenu carries none. */
+	if (strcmp(type, "contextmenu") != 0)
+		mouse.detail = pointer->clicks;
+
+	/* The element stays while the listeners of the click run, for the dblclick after it. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
+	if (error != 0)
+		return error;
 	error = bind_fire_mouse_event(page_input_window(page, target), target, type, &mouse, canceled);
+
+	/* The second click in a row is a double click (the third is not). */
+	if (error == 0 && mouse.detail == 2 && strcmp(type, "click") == 0)
+		error = bind_fire_mouse_event(page_input_window(page, target), target, "dblclick", &mouse, &ignored);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
 

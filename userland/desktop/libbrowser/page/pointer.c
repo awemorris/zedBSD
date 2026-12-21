@@ -312,6 +312,10 @@ pointer_mouse_event(
 	mouse.buttons = buttons;
 	mouse.modifiers = input->modifiers;
 	page_input_frame_point(page, target, input->x, input->y, &mouse);
+
+	/* A press and a release carry the count of the clicks in a row; the moves and the boundary events carry none. */
+	if (strcmp(type, "mousedown") == 0 || strcmp(type, "mouseup") == 0)
+		mouse.detail = input->clicks;
 	error = bind_fire_mouse_event_ex(page_input_window(page, target), target, type, flags, &mouse, related, canceled);
 	if (error != 0)
 		return error;

@@ -115,6 +115,11 @@
 /* How far the pointer may move between a press and its release for a click, in pixels. */
 #define VIEW_CLICK_SLOP		4.0f
 
+/* How soon (nanoseconds) and how near (pixels) a press must follow the one before for a click in a row, and how many count. */
+#define VIEW_CLICKS_NS		500000000U
+#define VIEW_CLICKS_SLOP	2.0f
+#define VIEW_CLICKS_MAX		3
+
 /* How much room is kept around an element the focus scrolls into view, in pixels. */
 #define VIEW_FOCUS_MARGIN	16
 
@@ -365,6 +370,14 @@ struct browser_view {
 	unsigned scroll_answer_next;
 	float press_x;
 	float press_y;
+	/* The mouse's last press (its button, modifiers, place and time), the count of the clicks in a row it made, and the count the press or release under way tells the page. */
+	int clicks_button;
+	uint32_t clicks_modifiers;
+	float clicks_x;
+	float clicks_y;
+	uint64_t clicks_ns;
+	int clicks_last;
+	int clicks;
 	int has_focus;
 	uint32_t page_serial;
 	struct browser_instance *instance;
@@ -558,6 +571,7 @@ static int view_draw_software_at(const struct paint_list *list, struct text_syst
 static void view_stats_gauges(struct browser_view *view);
 static uint32_t view_document_generation(const struct browser_view *view);
 static int view_pointer_button_run(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers, uint32_t contact);
+static void view_count_clicks(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers, uint32_t contact);
 static int view_button_effect(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers, uint32_t contact);
 static int view_touch_run(struct browser_view *view, int kind, uint32_t contact, float x, float y, uint32_t modifiers);
 static void view_touch_record(struct browser_view *view, uint32_t contact, unsigned actions);
@@ -1935,6 +1949,9 @@ view_pointer_button_run(
 	int held;
 	int menu;
 
+	/* The count of the clicks in a row, which the page or the frame of another agent is told. */
+	view_count_clicks(view, x, y, button, pressed, modifiers, contact);
+
 	/* The buttons held, as the events of this press or release see them. */
 	bit = view_button_bit(button);
 	before = view->buttons_down;
@@ -2065,6 +2082,63 @@ view_pointer_button_run(
 
 	/* Succeeded: the button is carried out. */
 	return 0;
+}
+
+/*
+ * Counts the clicks in a row of a press or a release (view->clicks): a press of the mouse's button soon after its
+ * press before, near it and with the same modifiers, is the next of them (at most VIEW_CLICKS_MAX); its release keeps
+ * the press's count, and the release of another button is a click of its own.  A tap is one click.
+ */
+static void
+view_count_clicks(
+	struct browser_view *view,
+	float x,
+	float y,
+	int button,
+	int pressed,
+	uint32_t modifiers,
+	uint32_t contact)
+{
+	uint64_t now;
+	int again;
+
+	/* A tap is a click of its own, and the mouse's clicks start again after it. */
+	if (contact != 0U) {
+		view->clicks = 1;
+		view->clicks_last = 0;
+		return;
+	}
+
+	/* A release tells the count of its press. */
+	if (!pressed) {
+		view->clicks = 1;
+		if (view->clicks_last != 0 && button == view->clicks_button)
+			view->clicks = view->clicks_last;
+		return;
+	}
+
+	/* A press soon after the one before, near it, of the same button and modifiers, is the next click in a row. */
+	now = wb_os_monotonic_ns();
+	again = view->clicks_last != 0 &&
+		button == view->clicks_button &&
+		modifiers == view->clicks_modifiers &&
+		now - view->clicks_ns <= VIEW_CLICKS_NS &&
+		fabsf(x - view->clicks_x) <= VIEW_CLICKS_SLOP &&
+		fabsf(y - view->clicks_y) <= VIEW_CLICKS_SLOP;
+	view->clicks = 1;
+	if (again) {
+		view->clicks = view->clicks_last + 1;
+		if (view->clicks > VIEW_CLICKS_MAX)
+			view->clicks = VIEW_CLICKS_MAX;
+	}
+
+	/* The press is the one the next is measured from. */
+	view->clicks_button = button;
+	view->clicks_modifiers = modifiers;
+	view->clicks_x = x;
+	view->clicks_y = y;
+	view->clicks_ns = now;
+	view->clicks_last = view->clicks;
 }
 
 /* The pointer leaves the view: a press under way is no longer a click. */
@@ -4233,9 +4307,10 @@ view_route_pointer(
 	if (frame == 0)
 		return 0;
 
-	/* Its input, as the page's would be (the DOM's button numbers are the view's, and so are the buttons held). */
+	/* Its input, as the page's would be (the DOM's button numbers are the view's, and so are the buttons held and the clicks in a row). */
 	pointer.button = button;
 	pointer.buttons = view->buttons_down;
+	pointer.clicks = view->clicks;
 	pointer.modifiers = view_bind_modifiers(modifiers);
 	pointer.delta_x = (double)delta_x;
 	pointer.delta_y = (double)delta_y;
@@ -7294,10 +7369,11 @@ view_pointer_at(
 	pointer->x = pointer->client_x;
 	pointer->y = pointer->client_y + (int)(view->scroll_y / LAYOUT_UNIT);
 
-	/* The button and the modifiers. */
+	/* The button, the modifiers, and the clicks in a row of the press or release under way. */
 	pointer->button = button;
 	pointer->buttons = view->buttons_down;
 	pointer->modifiers = view_bind_modifiers(modifiers);
+	pointer->clicks = view->clicks;
 }
 
 /* The DOM's bit of a pointer button in the buttons held (main 1, secondary 2, middle 4, back 8, forward 16). */

@@ -829,7 +829,8 @@ int bind_webauthn_complete(struct bind_window *window, uint64_t id, const struct
  * bind_fire_wheel_event: the point in the viewport and in the document,
  * in CSS pixels, the DOM's button number (0 is the main button), the
  * buttons held (the DOM's bit for each), the modifiers held (BIND_MOD_*),
- * and a wheel event's distances in pixels.
+ * a wheel event's distances in pixels, and the UIEvent's detail (a press's,
+ * a release's or a click's count of the clicks in a row, 0 for the others).
  */
 struct bind_mouse {
 	double client_x;
@@ -841,6 +842,7 @@ struct bind_mouse {
 	unsigned modifiers;
 	double delta_x;
 	double delta_y;
+	int detail;
 };
 
 /*
