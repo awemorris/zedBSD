@@ -116,6 +116,7 @@ static int prelude_callback_natives(struct vm_realm *realm, struct vm_object *na
 static int prelude_navigation_judge(struct vm_realm *realm, struct bind_window *window, vm_value kind, const char *place, int *result);
 static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2204,7 +2205,7 @@ prelude_window_navigate(
 	saved_navigator = target->navigator;
 	target->navigator = source;
 	target->navigator_sandbox = source->sandbox;
-	target->navigator_activation = source->navigation_activation;
+	target->navigator_activation = source->navigation_activation || bind_window_activation_take(source, 0);
 	target->navigator_activated = source->activated || source->navigation_activation;
 	target->navigator_relation = relation;
 	target->navigator_origin = wb_buffer_string(&origin);
@@ -2374,7 +2375,7 @@ prelude_navigation_call(
 	saved_origin = window->navigator_origin;
 	saved_url = window->navigator_url;
 	window->navigator_sandbox = source->sandbox;
-	window->navigator_activation = source->navigation_activation;
+	window->navigator_activation = source->navigation_activation || bind_window_activation_take(source, 0);
 	window->navigator_activated = source->activated || source->navigation_activation;
 	window->navigator_relation = relation;
 	window->navigator_origin = wb_buffer_string(&origin);
@@ -2611,7 +2612,7 @@ prelude_navigation_judge(
 	if (window->navigation_depth == 0U) {
 		sandbox = window->sandbox;
 		relation = BIND_NAVIGATOR_SELF;
-		activation = window->navigation_activation;
+		activation = window->navigation_activation || bind_window_activation_take(window, 0);
 		activated = window->activated || window->navigation_activation;
 	}
 
@@ -2961,6 +2962,20 @@ prelude_set_navigation_activation(
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 	bind_window_of(realm)->navigation_activation = js_argument(args, count, 0) == VM_VALUE_TRUE;
+	return 0;
+}
+
+/* takeActivation(consume): whether this window has transient activation; with consume true, one it has is used up. */
+static int
+prelude_take_activation(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(bind_window_activation_take(bind_window_of(realm), js_argument(args, count, 0) == VM_VALUE_TRUE));
 	return 0;
 }
 
@@ -5604,6 +5619,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setNavigationActivation", 1, prelude_set_navigation_activation, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setNavigationActivation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "takeActivation", 1, prelude_take_activation, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "takeActivation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "isOpaque", 0, prelude_is_opaque, NULL, &function);
 	if (status == 0)

@@ -21,6 +21,7 @@
  */
 
 #include "bind/internal.h"
+#include "base/os-time.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -854,18 +855,58 @@ bind_window_activate(
 	struct bind_window *window)
 {
 	struct bind_window *parent;
+	uint64_t now;
 	int depth;
 
 	/* The window, then its ancestors as far as this agent holds them. */
+	now = wb_os_monotonic_ns();
 	window->activated = 1;
+	window->activation_ns = now;
 	for (depth = 0; depth < 64 && window->parent_global != NULL; depth++) {
 		if (bind_window_of_global(window->realm, vm_value_cell(window->parent_global), &parent) != 0)
 			break;
 		if (parent == NULL || parent == window)
 			break;
 		parent->activated = 1;
+		parent->activation_ns = now;
 		window = parent;
 	}
+}
+
+/* How long a user's activation lasts, in nanoseconds (Chromium's five seconds). */
+#define EVENT_ACTIVATION_NS	5000000000ULL
+
+/*
+ * Tells whether a window has transient activation: a user's activation in the last few seconds that no new window
+ * has used up since.  With consume, one that it has is used up in the windows of this agent in its tree.
+ */
+int
+bind_window_activation_take(
+	struct bind_window *window,
+	int consume)
+{
+	struct bind_window *root;
+	struct bind_window *parent;
+	uint64_t now;
+	int depth;
+
+	/* The outermost window this agent holds, which keeps when the tree's activation was last used. */
+	root = window;
+	for (depth = 0; depth < 64 && root->parent_global != NULL; depth++) {
+		if (bind_window_of_global(root->realm, vm_value_cell(root->parent_global), &parent) != 0)
+			break;
+		if (parent == NULL || parent == root)
+			break;
+		root = parent;
+	}
+
+	/* Live: given, not too long ago, and after the last use. */
+	now = wb_os_monotonic_ns();
+	if (window->activation_ns == 0U || now - window->activation_ns > EVENT_ACTIVATION_NS || window->activation_ns <= root->activation_used_ns)
+		return 0;
+	if (consume)
+		root->activation_used_ns = now;
+	return 1;
 }
 
 /*
