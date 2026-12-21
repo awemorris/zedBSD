@@ -13,6 +13,11 @@
  * thread that wants it waits on freed.  A frame's thread that is told to
  * end while it waits for the agent stops waiting, so that the thread that
  * holds the agent may join it (an iframe leaves its document in a task).
+ * The page's own thread goes first when it waits, but once it gave the
+ * agent back, a frame's thread that waits has it once before the page's
+ * own takes it again: a page whose rounds come one after another (an
+ * animation, a long script after each present) would otherwise keep the
+ * frames from it for as long as that lasts.
  *
  * A frame's thread waits on its own condition for its news (the network's,
  * work another thread left it) or its next timer, takes the agent, runs
@@ -86,6 +91,10 @@ struct view_frame {
 /*
  * The frames of a view.  Under lock: held and holder (the agent),
  * top_waiting (the page's own thread waits for it: it goes there next),
+ * frame_waiting (how many frames' threads wait for it), frame_holds (how
+ * many times a frame's thread took it) and top_mark (frame_holds when the
+ * page's own thread last gave it back: a frame that waits has its turn
+ * while they are the same),
  * and the lists' changes (the holder changes them; another thread reads them under
  * lock only): live (struct view_frame *, the iframes with a thread) and
  * dead (ended, to be joined and emptied).
@@ -100,6 +109,9 @@ struct view_frames {
 	struct wb_cond freed;
 	int held;
 	int top_waiting;
+	size_t frame_waiting;
+	uint64_t frame_holds;
+	uint64_t top_mark;
 	struct view_frame *holder;
 	struct wb_vector live;
 	struct wb_vector dead;
@@ -794,9 +806,15 @@ frames_acquire(
 	/* Waits while another thread holds it, and a frame's thread while the page's own waits for it too (the page is laid out and shown there). */
 	wb_mutex_lock(&frames->lock);
 
+	/* The page's own thread lets a frame's thread that waits have it once since the page's own gave it back. */
 	ending = 0;
-	if (frame == NULL)
+	if (frame == NULL) {
+		while (frames->frame_waiting != 0 && frames->frame_holds == frames->top_mark)
+			wb_cond_wait(&frames->freed, &frames->lock);
 		frames->top_waiting++;
+	} else {
+		frames->frame_waiting++;
+	}
 	for (;;) {
 		if (frame != NULL)
 			ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
@@ -805,14 +823,20 @@ frames_acquire(
 		wb_cond_wait(&frames->freed, &frames->lock);
 	}
 
-	/* The page's own thread is no longer waiting for it. */
+	/* The caller is no longer waiting for it. */
 	if (frame == NULL)
 		frames->top_waiting--;
+	else
+		frames->frame_waiting--;
 
-	/* Holds it for the caller, unless the frame was told to end. */
+	/* Holds it for the caller, unless the frame was told to end (the page's own thread may wait for that frame's turn). */
 	if (!ending) {
 		frames->held = 1;
 		frames->holder = frame;
+		if (frame != NULL)
+			frames->frame_holds++;
+	} else {
+		wb_cond_broadcast(&frames->freed);
 	}
 
 	wb_mutex_unlock(&frames->lock);
@@ -835,9 +859,11 @@ frames_release(
 	if (frames_current != NULL)
 		frames->ring_top(frames->context);
 
-	/* The agent goes. */
+	/* The agent goes; from the page's own thread, a frame's thread that waits has it next. */
 	wb_mutex_lock(&frames->lock);
 
+	if (frames->holder == NULL)
+		frames->top_mark = frames->frame_holds;
 	frames->held = 0;
 	frames->holder = NULL;
 	wb_cond_broadcast(&frames->freed);

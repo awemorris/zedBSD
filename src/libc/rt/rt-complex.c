@@ -21,6 +21,9 @@
  * Procedure referenced: ISO/IEC 9899:2018 Annex G.5.1 EXAMPLE 1 and 2 (the product and the quotient of complex numbers, and
  * the recovery of infinities).  Values referenced: the names and types of the routines of the GCC manual "The GCC low-level
  * runtime library", the section "Routines for complex arithmetic"; IEEE 754-2019 3.4 (the layouts of binary32 and binary64).
+ *
+ * This file is a member of libzedbsd-builtins.a, which the system's C
+ * compiler and the zedBSD compiler both build and link.
  */
 
 #include <stdint.h>
@@ -277,6 +280,7 @@ __divsc3(
 			x = infinity * numerator_real;
 			y = infinity * numerator_imaginary;
 		} else if (is_inf_float(scale) &&
+			   scale > 0 &&
 			   is_finite_float(a) &&
 			   is_finite_float(b)) {
 			/* A finite dividend over an infinite divisor: boxes the infinity and the quotient is a zero. */
@@ -482,6 +486,7 @@ __divdc3(
 			x = infinity * numerator_real;
 			y = infinity * numerator_imaginary;
 		} else if (is_inf_double(scale) &&
+			   scale > 0 &&
 			   is_finite_double(a) &&
 			   is_finite_double(b)) {
 			/* A finite dividend over an infinite divisor: boxes the infinity and the quotient is a zero. */

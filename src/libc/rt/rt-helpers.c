@@ -13,6 +13,9 @@
  * target with 32-bit registers.  The helpers live in a member of their own so
  * that the member holding the 64-bit division entry points keeps exactly the
  * set of names the C library defines for the same job.
+ *
+ * This file is a member of libzedbsd-builtins.a, which the system's C
+ * compiler and the zedBSD compiler both build and link.
  */
 
 #include <stdint.h>

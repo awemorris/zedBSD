@@ -91,6 +91,7 @@ $(NOCT_ARTIFACT): $(NOCT_SRC)/CMakeLists.txt
 		cmake -B $(NOCT_BUILD_DIR) \
 			-DCMAKE_C_COMPILER="$(CC)" \
 			-DCMAKE_ASM_COMPILER="$(CC)" \
+			$(if $(filter command line,$(origin AR)),-DCMAKE_AR="$(AR)" -DCMAKE_RANLIB="$(RANLIB)") \
 			-DCMAKE_C_FLAGS="$(strip $(NOCT_CPPFLAGS) $(NOCT_CFLAGS))" \
 			-DCMAKE_ASM_FLAGS="$(strip $(NOCT_CPPFLAGS) $(NOCT_CFLAGS))" \
 			-DCMAKE_EXE_LINKER_FLAGS="-L$(BUILD)/dynamic" \

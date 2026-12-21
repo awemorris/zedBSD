@@ -899,7 +899,7 @@ def complex_divide(fmt, a, b, c, d):
             imaginary = fp_sub(fmt, fp_mul(fmt, b, c), fp_mul(fmt, a, d))
             x = fp_mul(fmt, POSITIVE_INFINITY, real)
             y = fp_mul(fmt, POSITIVE_INFINITY, imaginary)
-        elif fp_is_inf(scale) and fp_is_finite(a) and fp_is_finite(b):
+        elif fp_is_inf(scale) and not scale[1] and fp_is_finite(a) and fp_is_finite(b):
             c = fp_unit(c)
             d = fp_unit(d)
             real = fp_add(fmt, fp_mul(fmt, a, c), fp_mul(fmt, b, d))
@@ -1014,6 +1014,15 @@ HAND_DIVIDE = [
     ("2", "+0", "+0", "+0", "+inf", "nan"),
     # (inf, 0) / (inf, 0): neither recovery applies.
     ("+inf", "+0", "+inf", "+0", "nan", "nan"),
+    # (1, 1) / (0, NaN): the largest magnitude of the divisor is 0, so the scale is -inf, not +inf; no recovery applies and the
+    # NaN of the divisor stays.
+    ("1", "1", "+0", "nan", "nan", "nan"),
+    # (1, 1) / (NaN, 0): the same with the parts of the divisor exchanged.
+    ("1", "1", "nan", "+0", "nan", "nan"),
+    # (0, 0) / (0, NaN): a zero dividend does not change that.
+    ("+0", "+0", "+0", "nan", "nan", "nan"),
+    # (1, 1) / (inf, NaN): the scale is +inf, the divisor is boxed to (1, 0); both parts are 0 * 1 = +0.
+    ("1", "1", "+inf", "nan", "+0", "+0"),
     # (inf, inf) / (2, 0): the divisor is scaled to (1, 0); the dividend is boxed to (1, 1); both parts are inf.
     ("+inf", "+inf", "2", "+0", "+inf", "+inf"),
     # (inf, inf) / (-4, 0): the divisor is scaled to (-1, 0); both parts are inf * -1.

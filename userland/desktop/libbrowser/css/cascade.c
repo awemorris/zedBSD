@@ -2405,6 +2405,11 @@ css_initial_style(
 	style->background_size_keyword = CSS_BACKGROUND_SIZE_LENGTHS;
 	style->background_size[0].unit = CSS_UNIT_AUTO;
 	style->background_size[1].unit = CSS_UNIT_AUTO;
+	style->mask_density = 1.0f;
+	style->mask_position[0].unit = CSS_UNIT_PERCENT;
+	style->mask_position[1].unit = CSS_UNIT_PERCENT;
+	style->mask_size[0].unit = CSS_UNIT_AUTO;
+	style->mask_size[1].unit = CSS_UNIT_AUTO;
 	style->font_size = CASCADE_DEFAULT_FONT_SIZE;
 	style->font_size_keyword = 1;
 	style->font_weight = 400;
@@ -8395,6 +8400,37 @@ cascade_apply(
 		/* Each of these has a value for every layer of the background. */
 		cascade_background(engine, style, property, value);
 		break;
+	case CSS_PROP_MASK_IMAGE:
+		style->mask_image = NULL;
+		style->mask_gradient = NULL;
+		style->mask_density = 1.0f;
+		if (value->kind == CSS_VALUE_URL) {
+			style->mask_image = value->url;
+			if (value->number > 0.0f)
+				style->mask_density = value->number;
+		}
+		if (value->kind == CSS_VALUE_GRADIENT)
+			style->mask_gradient = cascade_gradient(engine, value->gradient, style->font_size);
+		break;
+	case CSS_PROP_MASK_REPEAT:
+		style->mask_repeat = value->keyword;
+		break;
+	case CSS_PROP_MASK_POSITION_X:
+	case CSS_PROP_MASK_POSITION_Y:
+		style->mask_position[property - CSS_PROP_MASK_POSITION_X] = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_MASK_SIZE_WIDTH:
+		style->mask_size_keyword = CSS_BACKGROUND_SIZE_LENGTHS;
+		if (value->kind == CSS_VALUE_KEYWORD && (value->keyword == CSS_BACKGROUND_SIZE_CONTAIN || value->keyword == CSS_BACKGROUND_SIZE_COVER)) {
+			style->mask_size_keyword = value->keyword;
+			style->mask_size[0].unit = CSS_UNIT_AUTO;
+			break;
+		}
+		style->mask_size[0] = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_MASK_SIZE_HEIGHT:
+		style->mask_size[1] = cascade_length(engine, value, style->font_size);
+		break;
 	case CSS_PROP_FONT_SIZE:
 		/* The root measures against the default size, on the keyword scale. */
 		parent_size = CASCADE_DEFAULT_FONT_SIZE;
@@ -9268,6 +9304,25 @@ cascade_inherit(
 	case CSS_PROP_BACKGROUND_SIZE_HEIGHT:
 		style->background_size[1] = parent->background_size[1];
 		cascade_background_inherit(engine, style, parent, property);
+		break;
+	case CSS_PROP_MASK_IMAGE:
+		style->mask_image = parent->mask_image;
+		style->mask_density = parent->mask_density;
+		style->mask_gradient = parent->mask_gradient;
+		break;
+	case CSS_PROP_MASK_REPEAT:
+		style->mask_repeat = parent->mask_repeat;
+		break;
+	case CSS_PROP_MASK_POSITION_X:
+	case CSS_PROP_MASK_POSITION_Y:
+		style->mask_position[property - CSS_PROP_MASK_POSITION_X] = parent->mask_position[property - CSS_PROP_MASK_POSITION_X];
+		break;
+	case CSS_PROP_MASK_SIZE_WIDTH:
+		style->mask_size_keyword = parent->mask_size_keyword;
+		style->mask_size[0] = parent->mask_size[0];
+		break;
+	case CSS_PROP_MASK_SIZE_HEIGHT:
+		style->mask_size[1] = parent->mask_size[1];
 		break;
 	case CSS_PROP_FONT_SIZE:
 		style->font_size = parent->font_size;

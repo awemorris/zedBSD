@@ -12,6 +12,9 @@
  * own.  Here a 64-bit value is handled as two 32-bit halves wherever a
  * 64-bit operation could turn into a call back into the runtime on a target
  * with 32-bit registers.
+ *
+ * This file is a member of libzedbsd-builtins.a, which the system's C
+ * compiler and the zedBSD compiler both build and link.
  */
 
 #include <stdint.h>

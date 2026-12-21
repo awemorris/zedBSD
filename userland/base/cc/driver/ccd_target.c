@@ -168,7 +168,11 @@ ccd_target_paths(
 	paths->static_libraries[0] = sysroot_path(options, "/usr/lib/libm.a");
 	paths->static_libraries[1] = sysroot_path(options, "/usr/lib/libc.a");
 	paths->static_libraries[2] = sysroot_path(options, "/usr/lib/libzedbsd-compiler-rt.a");
-	paths->static_libraries[3] = sysroot_path(options, "/usr/lib/libclang_rt.builtins.a");
+
+	/* The compiler runtime is the zedBSD archive; a sysroot that has no such archive (an older one) has the toolchain's copy. */
+	paths->static_libraries[3] = sysroot_path(options, "/usr/lib/libzedbsd-builtins.a");
+	if (zc_file_exists(paths->static_libraries[3]) == 0)
+		paths->static_libraries[3] = sysroot_path(options, "/usr/lib/libclang_rt.builtins.a");
 
 	/* The shared C library of a dynamic program. */
 	paths->shared_libc = sysroot_path(options, "/usr/lib/libc.so");

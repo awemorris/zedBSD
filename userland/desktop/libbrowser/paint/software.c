@@ -20,6 +20,7 @@
  */
 
 #include "paint/paint.h"
+#include "vector/vec-rrect.h"
 
 #include <errno.h>
 #include <math.h>
@@ -983,59 +984,9 @@ software_drop_shadow(
 	return 0;
 }
 
-/* How far a row of a rounded backdrop reaches: its left and right ends in layout units (y in layout units). */
-static void
-software_round_span(
-	const struct paint_item *item,
-	float y,
-	float *left,
-	float *right)
-{
-	static const int corners[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
-	float x0;
-	float x1;
-	float y0;
-	float y1;
-	float radius_x;
-	float radius_y;
-	float down;
-	float inset;
-	int corner;
-
-	x0 = (float)item->x;
-	x1 = (float)(item->x + item->width);
-	y0 = (float)item->y;
-	y1 = (float)(item->y + item->height);
-	*left = x0;
-	*right = x1;
-	for (corner = 0; corner < 4; corner++) {
-		radius_x = (float)item->radius[corner][0];
-		radius_y = (float)item->radius[corner][1];
-		if (radius_x <= 0.0f || radius_y <= 0.0f)
-			continue;
-		if (corners[corner][1] == 0) {
-			if (y >= y0 + radius_y)
-				continue;
-			down = (y0 + radius_y - y) / radius_y;
-		} else {
-			if (y <= y1 - radius_y)
-				continue;
-			down = (y - (y1 - radius_y)) / radius_y;
-		}
-		if (down > 1.0f)
-			down = 1.0f;
-		inset = radius_x * (1.0f - sqrtf(1.0f - down * down));
-		if (corners[corner][0] == 0) {
-			if (x0 + inset > *left)
-				*left = x0 + inset;
-		} else if (x1 - inset < *right) {
-			*right = x1 - inset;
-		}
-	}
-}
-
 /*
- * Applies a backdrop item's filter functions to the pixels drawn so far inside its rectangle (cut to the clip).
+ * Applies a backdrop item's filter functions to the pixels drawn so far inside its rectangle: the filters read the
+ * whole rectangle (within the bitmap), and only the part cut to the clip is changed.
  */
 static int
 software_backdrop(
@@ -1044,6 +995,8 @@ software_backdrop(
 	layout_unit scroll_y,
 	const struct paint_clip *clip)
 {
+	struct paint_clip whole;
+	struct vec_rrect shape;
 	float *pixels;
 	float cover;
 	float pixel_cover;
@@ -1053,27 +1006,48 @@ software_backdrop(
 	int first_y;
 	int width;
 	int height;
+	int read_x;
+	int read_y;
+	int read_width;
+	int read_height;
 	int index;
 	int count;
 	int error;
+	int corner;
 	int x;
 	int y;
 
+	/* The item's own shape, its edges snapped to pixels as a rectangle's are (a square one when it is not rounded). */
+	shape.rect.left = floorf(layout_to_px(item->x) + 0.5f);
+	shape.rect.top = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+	shape.rect.right = floorf(layout_to_px(item->x + item->width) + 0.5f);
+	shape.rect.bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	for (corner = 0; corner < 4; corner++) {
+		shape.radii[corner][0] = item->rounded ? layout_to_px(item->radius[corner][0]) : 0.0f;
+		shape.radii[corner][1] = item->rounded ? layout_to_px(item->radius[corner][1]) : 0.0f;
+	}
+
+	/* The pixels it changes are cut to the clip; the filter reads the whole rectangle (what is drawn outside the clip is behind it too). */
 	if (!software_region(bitmap, item, scroll_y, clip, &first_x, &first_y, &width, &height))
 		return 0;
+	memset(&whole, 0, sizeof(whole));
+	whole.right = (float)bitmap->width;
+	whole.bottom = (float)bitmap->height;
+	if (!software_region(bitmap, item, scroll_y, &whole, &read_x, &read_y, &read_width, &read_height))
+		return 0;
 
-	/* The region as floats in 0..1, three channels a pixel. */
-	pixels = malloc((size_t)width * (size_t)height * 3U * sizeof(float));
+	/* The rectangle as floats in 0..1, three channels a pixel. */
+	pixels = malloc((size_t)read_width * (size_t)read_height * 3U * sizeof(float));
 	if (pixels == NULL)
 		return ENOMEM;
-	count = width * height;
+	count = read_width * read_height;
 	for (index = 0; index < count; index++) {
-		pixel = bitmap->pixels[(size_t)(first_y + index / width) * (size_t)bitmap->width + (size_t)(first_x + index % width)];
+		pixel = bitmap->pixels[(size_t)(read_y + index / read_width) * (size_t)bitmap->width + (size_t)(read_x + index % read_width)];
 		pixels[3 * index] = (float)((pixel >> 16) & 0xffU) / 255.0f;
 		pixels[3 * index + 1] = (float)((pixel >> 8) & 0xffU) / 255.0f;
 		pixels[3 * index + 2] = (float)(pixel & 0xffU) / 255.0f;
 	}
-	error = software_filter_colors(pixels, NULL, width, height, item->filters, item->filter_count);
+	error = software_filter_colors(pixels, NULL, read_width, read_height, item->filters, item->filter_count);
 	if (error != 0) {
 		free(pixels);
 		return error;
@@ -1087,7 +1061,7 @@ software_backdrop(
 			float green;
 			float blue;
 
-			index = y * width + x;
+			index = (first_y - read_y + y) * read_width + (first_x - read_x + x);
 			red = pixels[3 * index];
 			green = pixels[3 * index + 1];
 			blue = pixels[3 * index + 2];
@@ -1105,25 +1079,8 @@ software_backdrop(
 				blue = 1.0f;
 			pixel = bitmap->pixels[(size_t)(first_y + y) * (size_t)bitmap->width + (size_t)(first_x + x)];
 			pixel_cover = cover;
-			if (item->rounded) {
-				float row_left;
-				float row_right;
-				float inside;
-				float edge;
-
-				/* The share of the pixel inside the shape: the span at its row's middle, as a rounded box's rows are drawn. */
-				inside = 0.0f;
-				software_round_span(item, (float)layout_from_px((float)(first_y + y) + 0.5f) + (float)scroll_y, &row_left, &row_right);
-				edge = ((float)layout_from_px((float)(first_x + x) + 1.0f) - row_left) / (float)LAYOUT_UNIT;
-				inside = (row_right - (float)layout_from_px((float)(first_x + x))) / (float)LAYOUT_UNIT;
-				if (edge < inside)
-					inside = edge;
-				if (inside > 1.0f)
-					inside = 1.0f;
-				if (inside < 0.0f)
-					inside = 0.0f;
-				pixel_cover *= inside;
-			}
+			if (item->rounded)
+				pixel_cover *= vec_rrect_coverage(&shape, (float)(first_x + x), (float)(first_y + y));
 			if (clip->round_count > 0)
 				pixel_cover *= paint_clip_cover(clip, first_x + x, first_y + y);
 			if (pixel_cover < 1.0f) {
@@ -1943,8 +1900,9 @@ paint_software_group(
 }
 
 /*
- * Draws the page up to a backdrop item, and the item's filter over it, inside the item's rectangle (cut to the clip) into
- * an opaque picture in the target's pixels.  A rectangle of no pixels gives a width of 0.  The caller frees the pixels.
+ * Draws the page up to a backdrop item inside the item's whole rectangle (within the target), and the item's filter over
+ * it, into an opaque picture of the rectangle cut to the clip, in the target's pixels.  A rectangle of no pixels gives a
+ * width of 0.  The caller frees the pixels.
  */
 int
 paint_software_backdrop(
@@ -1964,11 +1922,15 @@ paint_software_backdrop(
 	struct paint_clip region;
 	layout_unit item_scroll;
 	uint32_t canvas;
+	int read_x;
+	int read_y;
+	int read_width;
+	int read_height;
 	int x;
 	int y;
 	int error;
 
-	/* Its rectangle in the target. */
+	/* Its rectangle in the target: the part cut to the clip it changes, and the whole that its filter reads. */
 	memset(out, 0, sizeof(*out));
 	item = wb_vector_at(&list->items, at);
 	item_scroll = paint_item_scroll(scroll, item);
@@ -1976,27 +1938,33 @@ paint_software_backdrop(
 	target.height = target_height;
 	if (!software_region(&target, item, item_scroll, clip, &out->x, &out->y, &out->width, &out->height))
 		return 0;
+	memset(&region, 0, sizeof(region));
+	region.right = (float)target_width;
+	region.bottom = (float)target_height;
+	if (!software_region(&target, item, item_scroll, &region, &read_x, &read_y, &read_width, &read_height)) {
+		memset(out, 0, sizeof(*out));
+		return 0;
+	}
 
-	/* What is painted before it, over the canvas, drawn inside that rectangle only (the earlier items' own clips apply). */
+	/* What is painted before it, over the canvas, drawn inside the whole rectangle only (the earlier items' own clips apply). */
 	error = paint_bitmap_create(&target, target_width, target_height);
 	if (error != 0) {
 		memset(out, 0, sizeof(*out));
 		return error;
 	}
 	canvas = paint_canvas_pixel(list->canvas_color);
-	for (y = out->y; y < out->y + out->height; y++) {
-		for (x = out->x; x < out->x + out->width; x++)
+	for (y = read_y; y < read_y + read_height; y++) {
+		for (x = read_x; x < read_x + read_width; x++)
 			target.pixels[(size_t)y * (size_t)target_width + (size_t)x] = canvas;
 	}
-	memset(&region, 0, sizeof(region));
-	region.left = (float)out->x;
-	region.top = (float)out->y;
-	region.right = (float)(out->x + out->width);
-	region.bottom = (float)(out->y + out->height);
-	region.pixel_left = out->x;
-	region.pixel_top = out->y;
-	region.pixel_right = out->x + out->width;
-	region.pixel_bottom = out->y + out->height;
+	region.left = (float)read_x;
+	region.top = (float)read_y;
+	region.right = (float)(read_x + read_width);
+	region.bottom = (float)(read_y + read_height);
+	region.pixel_left = read_x;
+	region.pixel_top = read_y;
+	region.pixel_right = read_x + read_width;
+	region.pixel_bottom = read_y + read_height;
 	memset(&inner, 0, sizeof(inner));
 	if (video != NULL) {
 		inner.picture = video->picture;
@@ -2040,8 +2008,18 @@ software_rect(
 	float bottom;
 	float coverage_x;
 	float coverage_y;
+	struct vec_rrect shape;
+	float band_top;
+	float band_bottom;
+	float corner_left;
+	float corner_right;
+	int corner;
+	int corner_row;
 	uint32_t *row;
 	int opaque;
+	int fast;
+	int fast_x;
+	int fast_end;
 	int inner_x;
 	int inner_end;
 	int first_x;
@@ -2056,6 +2034,14 @@ software_rect(
 	top = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
 	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
 	bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	shape.rect.left = left;
+	shape.rect.top = top;
+	shape.rect.right = right;
+	shape.rect.bottom = bottom;
+	for (corner = 0; corner < 4; corner++) {
+		shape.radii[corner][0] = item->rounded ? layout_to_px(item->radius[corner][0]) : 0.0f;
+		shape.radii[corner][1] = item->rounded ? layout_to_px(item->radius[corner][1]) : 0.0f;
+	}
 	if (left < clip->left)
 		left = clip->left;
 	if (top < clip->top)
@@ -2085,9 +2071,20 @@ software_rect(
 	 * An opaque color without the clips' corners gives a pixel wholly
 	 * inside the rectangle the color itself (the blend of a whole coverage
 	 * of alpha 255 is exactly the color), so those pixels are stored
-	 * outright: the columns [inner_x, inner_end) of a row wholly inside.
+	 * outright: the columns [fast_x, fast_end) of a row wholly inside.
 	 */
 	opaque = (item->color >> 24) == 255U && clip->round_count == 0;
+	band_top = shape.rect.top;
+	band_bottom = shape.rect.bottom;
+	corner_left = shape.rect.left;
+	corner_right = shape.rect.right;
+	if (item->rounded) {
+		/* A rounded rectangle's corners reach as far down and in as its larger radii. */
+		band_top += shape.radii[0][1] > shape.radii[1][1] ? shape.radii[0][1] : shape.radii[1][1];
+		band_bottom -= shape.radii[2][1] > shape.radii[3][1] ? shape.radii[2][1] : shape.radii[3][1];
+		corner_left += shape.radii[0][0] > shape.radii[3][0] ? shape.radii[0][0] : shape.radii[3][0];
+		corner_right -= shape.radii[1][0] > shape.radii[2][0] ? shape.radii[1][0] : shape.radii[2][0];
+	}
 	inner_x = (int)ceilf(left);
 	inner_end = (int)floorf(right);
 	if (inner_x < first_x)
@@ -2095,24 +2092,42 @@ software_rect(
 	if (inner_end > last_x)
 		inner_end = last_x;
 
-	/* Each pixel takes the color by the share of its square the rectangle covers (and the clips' corners leave). */
+	/*
+	 * Each pixel takes the color by the share of its square the rectangle
+	 * covers (less what its own rounded corners and the clips' corners
+	 * leave).  Only a pixel in a row of the corners' bands and in the
+	 * columns they reach has a centre in a corner's box, so only those
+	 * pixels ask for the rounded rectangle's own coverage.
+	 */
 	for (y = first_y; y < last_y; y++) {
 		coverage_y = software_overlap(top, bottom, y);
-		if (opaque && coverage_y >= 1.0f && inner_x < inner_end) {
-			for (x = first_x; x < inner_x; x++)
-				software_blend(bitmap, x, y, item->color, software_overlap(left, right, x), 1);
-			row = &bitmap->pixels[(size_t)y * (size_t)bitmap->width];
-			for (x = inner_x; x < inner_end; x++)
-				row[x] = item->color;
-			for (x = inner_end; x < last_x; x++)
-				software_blend(bitmap, x, y, item->color, software_overlap(left, right, x), 1);
-			continue;
+		corner_row = item->rounded && !((float)y >= band_top && (float)(y + 1) <= band_bottom);
+		fast_x = inner_x;
+		fast_end = inner_end;
+		if (corner_row) {
+			if (fast_x < (int)ceilf(corner_left))
+				fast_x = (int)ceilf(corner_left);
+			if (fast_end > (int)floorf(corner_right))
+				fast_end = (int)floorf(corner_right);
 		}
+		fast = opaque && coverage_y >= 1.0f && fast_x < fast_end;
 		for (x = first_x; x < last_x; x++) {
-			coverage_x = software_overlap(left, right, x);
+			if (fast && x == fast_x) {
+				row = &bitmap->pixels[(size_t)y * (size_t)bitmap->width];
+				for (; x < fast_end; x++)
+					row[x] = item->color;
+				x--;
+				continue;
+			}
+			coverage_x = software_overlap(left, right, x) * coverage_y;
+			if (corner_row && ((float)x < corner_left || (float)(x + 1) > corner_right)) {
+				float own = vec_rrect_coverage(&shape, (float)x, (float)y);
+				if (own < coverage_x)
+					coverage_x = own;
+			}
 			if (clip->round_count > 0)
 				coverage_x *= paint_clip_cover(clip, x, y);
-			software_blend(bitmap, x, y, item->color, coverage_x * coverage_y, 1);
+			software_blend(bitmap, x, y, item->color, coverage_x, 1);
 		}
 	}
 }
@@ -2212,6 +2227,8 @@ software_image(
 			if (u > image->width - 1)
 				u = image->width - 1;
 			texel = image->pixels[(size_t)v * (size_t)image->width + (size_t)u];
+			if (item->tint)
+				texel = (item->color & 0x00ffffffU) | (texel & 0xff000000U);
 			if (fade != 255U)
 				texel = (texel & 0x00ffffffU) | ((((texel >> 24) * fade + 127U) / 255U) << 24);
 			if (clip->round_count > 0)

@@ -2036,6 +2036,8 @@ expr_delete(
 
 	/* A property. */
 	place = expr_unwrap(operand);
+	if (place->kind == JS_NODE_OPTIONAL_CHAIN && place->first->kind == JS_NODE_MEMBER && place->first->second->kind == JS_NODE_PRIVATE_NAME)
+		js_compile_fail(fc->compiler, place->first, "Private fields can not be deleted");
 	if (place->kind == JS_NODE_MEMBER) {
 		if (place->second->kind == JS_NODE_PRIVATE_NAME)
 			js_compile_fail(fc->compiler, place, "Private fields can not be deleted");

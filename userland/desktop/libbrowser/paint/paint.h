@@ -113,10 +113,12 @@ struct paint_item {
 	const struct paint_glyph *glyphs;
 	size_t glyph_count;
 	const struct img_bitmap *image;
+	/* An image that is a mask: its texels' alpha covers the item's color (their colors are unused). */
+	int tint;
 	/* A backdrop item's filter functions (the box's style, kept by the page). */
 	const struct css_filter *filters;
 	int filter_count;
-	/* A backdrop's or a clip's rounded corners (horizontal and vertical radius of each, clockwise from the top left), when it has any. */
+	/* A backdrop's, a clip's or a rectangle's rounded corners (a rounded rectangle does not cover outside its curves; horizontal and vertical radius of each, clockwise from the top left), when it has any. */
 	int rounded;
 	layout_unit radius[4][2];
 	/* A frame item's frame number (PAINT_FRAME). */

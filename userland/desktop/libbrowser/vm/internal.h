@@ -46,7 +46,17 @@
  * whose finalize runs at the collection and 0 for the cells that may be
  * finalized later (VM_CELL_LAZY_SWEEP, or no finalize), and a block holds
  * cells of one kind.
+ *
+ * live counts the cells the last mark reached.  A block of the lazy kind is
+ * not swept by the collection that leaves it: its dead cells (dead, still
+ * set in allocated and not in marked) are finalized later, when the block is
+ * unswept and taken by an allocation or the idle sweep (state, below), or
+ * before the next mark.
  */
+#define VM_BLOCK_SWEPT		0U
+#define VM_BLOCK_UNSWEPT	1U
+#define VM_BLOCK_EMPTY		2U
+
 struct vm_block {
 	struct vm_block *next;
 	uint32_t cell_size;
@@ -55,9 +65,34 @@ struct vm_block {
 	uint32_t used;
 	uint32_t size_class;
 	uint32_t eager;
+	uint32_t live;
+	uint32_t dead;
+	uint32_t state;
+	uint32_t cell_recip;
+	struct vm_block *unswept_next;
 	uint8_t allocated[VM_BLOCK_CELLS_MAX / 8U];
 	uint8_t marked[VM_BLOCK_CELLS_MAX / 8U];
 };
+
+/*
+ * The reciprocal of a cell size, for the index of a cell: 0xFFFFFFFF divided
+ * by the size, plus one, which is 2^32 divided by the size rounded up.
+ */
+#define VM_CELL_RECIP(cell_size)	(0xFFFFFFFFU / (uint32_t)(cell_size) + 1U)
+
+/*
+ * Tells the index of the cell that a byte distance from the block's first
+ * cell falls in: the distance divided by the cell size, by a multiplication
+ * (the distance is below the block's size, so the product is exact).
+ */
+static __inline uint32_t
+vm_block_cell_index(
+	const struct vm_block *block,
+	uint32_t distance)
+{
+	/* Multiplies by the reciprocal and drops the fraction. */
+	return (uint32_t)(((uint64_t)distance * block->cell_recip) >> 32);
+}
 
 /*
  * A cell too large for a block, with its own allocation.
@@ -123,6 +158,10 @@ struct vm_heap {
 	struct vm_block *blocks;
 	void *free_lists[2][VM_SIZE_CLASSES];
 
+	/* The blocks of the lazy kind the last collection left unswept, by size class, and how many there are. */
+	struct vm_block *unswept[VM_SIZE_CLASSES];
+	size_t unswept_blocks;
+
 	/* The set of block addresses (open addressing, NULL is empty) for looking up stack words. */
 	struct vm_block **block_set;
 	size_t block_set_capacity;
@@ -155,8 +194,10 @@ struct vm_heap {
 	struct wb_vector roots;
 	struct wb_vector tracers;
 
-	/* The cells marked and not yet traced. */
-	struct wb_vector mark_stack;
+	/* The cells marked and not yet traced: the stack's items, how many there are and how many it has room for. */
+	struct vm_cell **mark_items;
+	size_t mark_count;
+	size_t mark_capacity;
 
 	/* The cells with weak references the running collection reached (struct vm_weak_entry). */
 	struct wb_vector weak;
