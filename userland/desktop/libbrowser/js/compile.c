@@ -1913,6 +1913,9 @@ js_compile_function(
 	if ((node->flags & JS_FLAG_STATIC_INIT) != 0U) {
 		/* A class's static function: its static fields and blocks. */
 		js_compile_fields(fc, info->class_node, 1);
+	} else if ((node->flags & JS_FLAG_FIELD_INIT) != 0U) {
+		/* A class's instance fields' function. */
+		js_compile_fields(fc, info->class_node, 0);
 	} else if (info->program) {
 		js_compile_statements(fc, node->first);
 	} else if ((node->flags & JS_FLAG_EXPRESSION_BODY) != 0U) {
@@ -2212,6 +2215,8 @@ compile_prologue(
 	struct js_scope *scope;
 	struct js_binding *binding;
 	uint32_t this_value;
+	uint32_t saved_line;
+	uint32_t saved_column;
 	uint32_t callee;
 	uint32_t opcode;
 
@@ -2237,7 +2242,7 @@ compile_prologue(
 
 		/* A derived class's constructor has no this yet: its super call stores it (compile_super_this). */
 		if (opcode == VM_OP_LOAD_THIS && info->class_node != NULL && info->class_node->first != NULL &&
-		    (info->node->flags & JS_FLAG_STATIC_INIT) == 0U)
+		    (info->node->flags & (JS_FLAG_STATIC_INIT | JS_FLAG_FIELD_INIT)) == 0U)
 			continue;
 		if (binding->in_env) {
 			this_value = js_temp(fc);
@@ -2283,12 +2288,19 @@ compile_prologue(
 	/* The let and const of the body cannot be used before their declarations run. */
 	compile_lexicals_empty(fc, info->scope);
 
+	/* A base class's constructor defines the instance fields before its parameters take their values (a derived one after its super call). */
+	if (info->field_init != NULL && info->class_node->first == NULL) {
+		js_emit_at(fc, info->class_node, &saved_line, &saved_column);
+		this_value = js_temp(fc);
+		js_emit1(fc, VM_OP_LOAD_THIS, this_value);
+		js_compile_field_init_call(fc, this_value);
+		fc->temp_top--;
+		fc->line = saved_line;
+		fc->column = saved_column;
+	}
+
 	/* The parameters that are defaults, patterns or a rest take their arguments. */
 	compile_parameters(fc);
-
-	/* A base class's constructor defines the instance fields first (a derived one after its super call). */
-	if (info->class_node != NULL && info->class_node->first == NULL && (info->node->flags & JS_FLAG_STATIC_INIT) == 0U)
-		js_compile_fields(fc, info->class_node, 0);
 
 	/* The function declarations, made before anything runs. */
 	compile_hoisted(fc);
@@ -2413,7 +2425,7 @@ compile_flags(
 		flags |= VM_CODE_LENGTH;
 
 	/* A class's constructor (not its static function) is one only new may run, derived when the class extends. */
-	if (info->class_node != NULL && (info->node->flags & JS_FLAG_STATIC_INIT) == 0U) {
+	if (info->class_node != NULL && (info->node->flags & (JS_FLAG_STATIC_INIT | JS_FLAG_FIELD_INIT)) == 0U) {
 		flags |= VM_CODE_CLASS | VM_CODE_CONSTRUCTOR;
 		if (info->class_node->first != NULL)
 			flags |= VM_CODE_DERIVED;

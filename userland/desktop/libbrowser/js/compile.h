@@ -246,6 +246,11 @@ struct js_function_info {
 	struct js_global_lexical *global_lexicals;
 	struct js_node *rest;
 	struct js_node *class_node;
+	/* A class's constructor: the function that defines the instance fields (NULL without any). */
+	struct js_node *field_init;
+	/* The hidden binding of the class's scope that keeps that function ("#fields." and a number of its own: no identifier or private name can be it). */
+	const uint16_t *field_init_name;
+	size_t field_init_length;
 	int simple_parameters;
 	uint32_t length;
 	int program;
@@ -373,8 +378,8 @@ struct js_compiler {
 	/* The module being compiled, or NULL. */
 	struct js_module *module;
 	uint32_t module_env_count;
-	/* While the scope pass visits an instance field's initializer: the constructor whose code runs it. */
-	struct js_function_info *field_function;
+	/* The classes with instance fields so far (each one's hidden name has its own number). */
+	uint32_t field_init_count;
 	int scoped;
 	/* Compiling the browser's own code. */
 	int browser;
@@ -448,6 +453,7 @@ void js_init_binding(struct js_function_compiler *fc, const uint16_t *name, size
 void js_bind_pattern(struct js_function_compiler *fc, struct js_node *target, uint32_t value, int mode);
 void js_compile_class(struct js_function_compiler *fc, struct js_node *node, uint32_t target, const uint16_t *name, size_t length);
 void js_compile_fields(struct js_function_compiler *fc, struct js_node *class_node, int statics);
+void js_compile_field_init_call(struct js_function_compiler *fc, uint32_t object);
 void js_scope_enter(struct js_function_compiler *fc, struct js_scope *scope, struct js_scope **saved_scope, uint32_t *saved_env);
 void js_scope_leave(struct js_function_compiler *fc, struct js_scope *saved_scope, uint32_t saved_env);
 const uint16_t *js_private_name(struct js_compiler *compiler, struct js_node *node, size_t *length);

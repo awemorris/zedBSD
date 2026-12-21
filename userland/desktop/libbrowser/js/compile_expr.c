@@ -670,6 +670,8 @@ js_compile_class(
 	struct js_scope *saved_scope;
 	struct vm_code *code;
 	struct js_node *member;
+	struct js_node *field_init;
+	struct js_function_info *info;
 	uint32_t saved_env;
 	uint32_t mark;
 	uint32_t parent;
@@ -713,6 +715,17 @@ js_compile_class(
 	/* The prototype from the heritage, and the constructor's own prototype. */
 	js_emit3(fc, VM_OP_CLASS_SETUP, prototype, constructor, parent);
 
+	/* The instance fields' function, a method of the prototype that the constructor calls. */
+	info = node->third->scope->function;
+	field_init = info->field_init;
+	if (field_init != NULL) {
+		code = js_compile_function(fc->compiler, fc, field_init, NULL, 0);
+		constant = js_constant(fc, vm_value_cell(code));
+		js_emit3(fc, VM_OP_NEW_CLOSURE, statics, constant, fc->env_register);
+		js_emit2(fc, VM_OP_SET_HOME, statics, prototype);
+		js_init_binding(fc, info->field_init_name, info->field_init_length, statics);
+	}
+
 	/* In order: the methods and accessors (on the prototype or, static, on the constructor) and the computed field names. */
 	for (member = node->second; member != NULL; member = member->next) {
 		if (member->kind == JS_NODE_FIELD && (member->flags & JS_FLAG_COMPUTED) != 0U) {
@@ -749,9 +762,10 @@ js_compile_class(
 }
 
 /*
- * Defines a class's fields on this: the instance fields in a constructor,
- * or (statics) the static fields in the static function, where the static
- * blocks run in order among them.
+ * Defines a class's fields on this: the instance fields (and the private
+ * methods) in the function the constructor calls, or (statics) the static
+ * fields in the static function, where the static blocks run in order
+ * among them.
  */
 void
 js_compile_fields(
@@ -779,7 +793,7 @@ js_compile_fields(
 	key = js_temp(fc);
 	expr_this(fc, object);
 
-	/* An instance first gets the private methods and accessors the prototype (the constructor's home object) keeps. */
+	/* An instance first gets the private methods and accessors the prototype (this function's home object) keeps. */
 	for (member = class_node->second; member != NULL && !statics; member = member->next) {
 		if (member->kind != JS_NODE_METHOD || (member->flags & JS_FLAG_STATIC) != 0U)
 			continue;
@@ -857,6 +871,29 @@ js_compile_fields(
 	}
 
 	/* The temporaries are free again. */
+	fc->temp_top = mark;
+}
+
+/*
+ * Calls a class's instance fields' function, which its constructor's
+ * scope sees in the class's hidden binding, with a register's object as
+ * this.
+ */
+void
+js_compile_field_init_call(
+	struct js_function_compiler *fc,
+	uint32_t object)
+{
+	uint32_t mark;
+	uint32_t function;
+	uint32_t first;
+
+	/* The function, called with no arguments (from a register of the frame); its result is not used. */
+	mark = fc->temp_top;
+	function = js_temp(fc);
+	first = js_temp(fc);
+	js_load_binding(fc, fc->info->field_init_name, fc->info->field_init_length, function);
+	js_emit5(fc, VM_OP_CALL, function, function, object, first, 0);
 	fc->temp_top = mark;
 }
 
@@ -1012,7 +1049,8 @@ expr_super_call(
 		js_store_binding(fc, node, js_this_name, JS_THIS_NAME_LENGTH, target);
 
 	/* The instance fields, on the object just made. */
-	js_compile_fields(fc, fc->info->class_node, 0);
+	if (fc->info->field_init != NULL)
+		js_compile_field_init_call(fc, target);
 }
 
 /* Reads new.target, or import.meta. */
