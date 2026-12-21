@@ -1174,6 +1174,12 @@ test_builtin_gnu_extensions(void)
 	CHECK_U64(errors_of("x86_64", "long x; unsigned long a = _Alignof x;\n", 0), 1);
 	CHECK_U64(errors_of("x86_64", "long x; unsigned long a = __alignof__ x;\n", 0), 0);
 
+	/* The GNU spelling __thread is the storage class _Thread_local, with the same constraints. */
+	CHECK_U64(errors_of("x86_64", "static __thread int t; int f(void) { return t; }\n", 0), 0);
+	CHECK_U64(errors_of("x86_64", "extern __thread long e; long g(void) { return e; }\n", 0), 0);
+	CHECK_U64(errors_of("x86_64", "int f(void) { __thread int t = 0; return t; }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "static __thread _Thread_local int t;\n", 0), 1);
+
 	/* A constructor is listed in .init_array, a destructor in .fini_array, with the priority in the name. */
 	status = open_unit(&unit, "x86_64",
 	                   "__attribute__((constructor)) static void c(void) { }\n"
