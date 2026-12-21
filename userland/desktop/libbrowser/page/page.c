@@ -2336,8 +2336,9 @@ page_transition_expand(
 		return;
 	}
 	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
+		/* Written from the literal names, which the buffer always holds. */
 		for (index = 0; index < 4U; index++) {
-			snprintf(longhand, sizeof(longhand), "%s-%s", name, sides[index]);
+			snprintf(longhand, sizeof(longhand), "%s-%s", name[0] == 'm' ? "margin" : "padding", sides[index]);
 			page_transition_add(build, longhand, delay, duration);
 		}
 		return;
