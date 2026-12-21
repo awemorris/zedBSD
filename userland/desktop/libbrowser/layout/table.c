@@ -373,8 +373,11 @@ table_collect(
 	/* The rows among the table's children, and in its row groups: the head's first, the foot's last. */
 	for (pass = 0; pass < 3; pass++) {
 		for (child = box->first_child; child != NULL; child = child->next) {
-			if (child->out_of_flow)
+			if (child->out_of_flow) {
+				child->static_x = 0;
+				child->static_y = 0;
 				continue;
+			}
 			if (child->style->display == CSS_DISPLAY_TABLE_ROW) {
 				if (pass != 1)
 					continue;
@@ -390,6 +393,10 @@ table_collect(
 			if (table_group_pass(child) != pass)
 				continue;
 			for (row = child->first_child; row != NULL; row = row->next) {
+				if (row->out_of_flow) {
+					row->static_x = 0;
+					row->static_y = 0;
+				}
 				if (row->out_of_flow || row->style->display != CSS_DISPLAY_TABLE_ROW)
 					continue;
 				error = table_collect_row(row, state);
@@ -446,6 +453,10 @@ table_collect_row(
 	/* Its cells. */
 	column = 0;
 	for (child = row->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow) {
+			child->static_x = 0;
+			child->static_y = 0;
+		}
 		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
 			continue;
 		cell.span = table_span(child, "colspan");

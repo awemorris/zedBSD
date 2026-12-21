@@ -671,6 +671,9 @@ flex_pack_box(
 	if (unrecorded) {
 		copy.reuse_recorded = 0;
 		copy.reuse_plain = 0;
+		copy.reuse_sealed = 0;
+		copy.reuse_escape = 0;
+		copy.reuse_oof = 0;
 		copy.reuse_skipped = 0;
 	}
 

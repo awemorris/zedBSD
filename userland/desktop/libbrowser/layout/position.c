@@ -42,6 +42,33 @@
 #include <errno.h>
 #include <string.h>
 
+static uint32_t position_pass_serial;
+
+/* Makes the document tall enough for the boxes out of the flow below a box that kept its layout (they were placed by the tree it came from, and moved with it). */
+static void
+position_frozen_extent(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+	layout_unit bottom_edge;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow) {
+			bottom_edge = child->y + child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height + child->padding[CSS_BOTTOM] +
+			    child->border[CSS_BOTTOM] + child->margin[CSS_BOTTOM];
+			if (bottom_edge > tree->document_height)
+				tree->document_height = bottom_edge;
+		}
+		if ((child->kind == LAYOUT_BLOCK || child->kind == LAYOUT_ANONYMOUS_BLOCK) && child->reuse_recorded && !child->out_of_flow && !child->reuse_oof)
+			continue;
+		position_frozen_extent(tree, child, depth + 1);
+	}
+}
+
 /* The width a box is laid out in to measure its content's widest line (262144 pixels). */
 #define POSITION_MEASURE_WIDTH	((layout_unit)1 << 24)
 
@@ -127,7 +154,7 @@ layout_position(
 	port.y = tree->scroll_y;
 
 	/* Walks from the root, whose own containing block is the viewport (a new pass: no box is placed yet). */
-	tree->position_pass++;
+	tree->position_pass = (int)(portable_atomic_add_fetch(&position_pass_serial, 1, PORTABLE_RELAXED) & 0x7fffffff);
 	error = position_walk(tree, tree->root, &viewport, &port, 0);
 	if (error != 0)
 		return error;
@@ -1029,8 +1056,11 @@ position_walk(
 			return error;
 
 		/* Its descendants (not those of a box that was taken from the previous tree, plain all the way down). */
-		if (layout_reuse_frozen(tree, child))
+		if (layout_reuse_frozen(tree, child)) {
+			if (child->reuse_oof)
+				position_frozen_extent(tree, child, 0);
 			continue;
+		}
 		error = position_walk(tree, child, inner, viewport, depth + 1);
 		if (error != 0)
 			return error;

@@ -418,7 +418,11 @@ layout_absolute(
 
 	/* A block that kept what it was laid out with has its content moved to where it is. */
 	if (box->reuse_skipped) {
-		layout_reuse_shift(box, x, y);
+		box_relative_offset(box, &dx, &dy);
+		box->transform_dx = 0;
+		box->transform_dy = 0;
+		box_transform_offset(box, &box->transform_dx, &box->transform_dy);
+		layout_reuse_shift(box, x + dx + box->transform_dx, y + dy + box->transform_dy);
 		return;
 	}
 

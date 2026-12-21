@@ -76,9 +76,12 @@ static int reuse_note(struct layout_reuse *reuse, struct layout_box *box);
 static void reuse_note_children(struct layout_reuse *reuse, const struct layout_box *box, int depth);
 static int reuse_local_ok(const struct layout_box *box);
 static int reuse_plain_below(const struct layout_box *box, int depth);
+static int reuse_sealed_local(const struct layout_box *box);
+static int reuse_sealed_below(const struct layout_box *box, int depth, int placed_later, int *escape, int *oof);
+static int reuse_whole(const struct layout_box *box);
 static size_t reuse_slot(const struct reuse_entry *table, size_t capacity, const struct dom_node *node);
 static struct reuse_entry *reuse_find(const struct layout_reuse *reuse, const struct dom_node *node);
-static unsigned reuse_inputs(const struct layout_tree *tree, const struct layout_box *box, int own_context);
+static unsigned reuse_inputs(const struct layout_tree *tree, const struct layout_box *box, int own_context, int recording);
 static int reuse_allowed(const struct layout_tree *tree, const struct layout_box *box);
 static void reuse_shift_blocks(struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static void reuse_shift_inlines(struct layout_box *first, layout_unit x, layout_unit y, int depth);
@@ -127,6 +130,7 @@ layout_reuse_open(
 		return ENOMEM;
 	}
 	tree->reuse = reuse;
+	tree->reuse_sealed_ok = previous->viewport_width == tree->viewport_width && previous->viewport_height == tree->viewport_height;
 	return 0;
 }
 
@@ -172,7 +176,7 @@ layout_reuse_frozen(
 	const struct layout_tree *tree,
 	const struct layout_box *box)
 {
-	return tree->reuse_boxes != 0 && box->born != tree->serial && box->reuse_recorded && box->reuse_plain;
+	return tree->reuse_boxes != 0 && box->born != tree->serial && box->reuse_recorded && reuse_whole(box);
 }
 
 /*
@@ -360,7 +364,8 @@ static unsigned
 reuse_inputs(
 	const struct layout_tree *tree,
 	const struct layout_box *box,
-	int own_context)
+	int own_context,
+	int recording)
 {
 	unsigned inputs;
 
@@ -376,8 +381,14 @@ reuse_inputs(
 	inputs |= (unsigned)tree->logical_mode << 8;
 
 	/* A block in its parent's formatting context lays out around the floats there are. */
-	if (!own_context && tree->floats != NULL && tree->floats->count != 0)
-		inputs |= 16U;
+	if (!own_context && tree->floats != NULL) {
+		if (recording) {
+			if (box->reuse_float_entry || layout_floats_bottom(tree) > box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM])
+				inputs |= 16U;
+		} else if (layout_floats_bottom(tree) > 0) {
+			inputs |= 16U;
+		}
+	}
 	return inputs;
 }
 
@@ -398,9 +409,141 @@ layout_reuse_record(
 		return;
 	box->reuse_width = containing_width;
 	box->reuse_height = tree->containing_height;
-	box->reuse_inputs = reuse_inputs(tree, box, own_context);
+	box->reuse_inputs = reuse_inputs(tree, box, own_context, 1);
 	box->reuse_recorded = 1;
 	box->reuse_plain = reuse_local_ok(box) && reuse_plain_below(box, 0);
+	box->reuse_escape = 0;
+	box->reuse_oof = 0;
+	box->reuse_sealed = box->reuse_plain;
+	if (!box->reuse_plain && reuse_sealed_local(box)) {
+		int escape;
+		int oof;
+
+		escape = 0;
+		oof = 0;
+		box->reuse_sealed = reuse_sealed_below(box, 0, 0, &escape, &oof);
+		box->reuse_oof = oof;
+		box->reuse_escape = box->out_of_flow || (escape && !layout_contains_absolute(box));
+	}
+}
+
+/* Tells whether a recorded box may be taken and kept whole: plain, or sealed with every box out of the flow below it held by a containing block in it. */
+static int
+reuse_whole(
+	const struct layout_box *box)
+{
+	return box->reuse_plain || (box->reuse_sealed && !box->reuse_escape && !box->atomic);
+}
+
+/* Tells whether a box, on its own, lays out from its containing block alone when all around it is laid out again: plain flow, or a flex, grid or table box, or a relatively positioned one. */
+static int
+reuse_sealed_local(
+	const struct layout_box *box)
+{
+	double x;
+	double y;
+	int display;
+
+	switch (box->kind) {
+	case LAYOUT_BLOCK:
+	case LAYOUT_ANONYMOUS_BLOCK:
+	case LAYOUT_INLINE:
+	case LAYOUT_TEXT:
+	case LAYOUT_LINE_BREAK:
+	case LAYOUT_REPLACED:
+		break;
+	default:
+		return 0;
+	}
+	if (box->style->position != CSS_POSITION_STATIC && box->style->position != CSS_POSITION_RELATIVE && box->style->position != CSS_POSITION_ABSOLUTE)
+		return 0;
+	if (box->out_of_flow && box->style->position != CSS_POSITION_ABSOLUTE)
+		return 0;
+	if (box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK || box->kind == LAYOUT_INLINE) {
+		display = box->style->display;
+		switch (display) {
+		case CSS_DISPLAY_BLOCK:
+		case CSS_DISPLAY_INLINE:
+		case CSS_DISPLAY_INLINE_BLOCK:
+		case CSS_DISPLAY_LIST_ITEM:
+		case CSS_DISPLAY_FLEX:
+		case CSS_DISPLAY_INLINE_FLEX:
+		case CSS_DISPLAY_GRID:
+		case CSS_DISPLAY_INLINE_GRID:
+		case CSS_DISPLAY_TABLE:
+		case CSS_DISPLAY_INLINE_TABLE:
+		case CSS_DISPLAY_TABLE_ROW:
+		case CSS_DISPLAY_TABLE_ROW_GROUP:
+		case CSS_DISPLAY_TABLE_CELL:
+		case CSS_DISPLAY_TABLE_CAPTION:
+			break;
+		default:
+			return 0;
+		}
+	}
+	if ((box->pseudo != 0 && box->style->animation_name != NULL) || box->logical_root != 0)
+		return 0;
+	if (box->first_line_style != NULL || box->physical_style != NULL || box->try_base != NULL)
+		return 0;
+	if (box->vt_tree != 0 || box->vt_old != NULL || box->vt_new != NULL)
+		return 0;
+	if (box->anchored != 0 || box->anchor_box != NULL || box->cb_set != 0)
+		return 0;
+	if (box->subgrid_column_span != 0 || box->subgrid_row_span != 0 || box->grid_orthogonal != 0)
+		return 0;
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style->shape_outside != NULL)
+		return 0;
+	if ((box->style->transform_set != 0 || box->style->transform_own != 0) && box->first_child == NULL && box->lines == NULL) {
+		struct css_matrix matrix;
+
+		css_transform_own_matrix(box->style, 0.0f, 0.0f, &matrix);
+		if (css_matrix_is_scale(&matrix) && (matrix.a != 1.0 || matrix.d != 1.0))
+			return 0;
+	}
+	if ((box->style->content_visibility != 0 && box->style->content_visibility != 2) || box->style->container_type != 0)
+		return 0;
+	if (box->control != 0)
+		return 0;
+	if (layout_scroll_offset(box, &x, &y))
+		return 0;
+	return 1;
+}
+
+/* Tells whether everything below a box lays out from the box alone: the blocks by what they recorded (by looking when they recorded nothing), the others by looking. */
+static int
+reuse_sealed_below(
+	const struct layout_box *box,
+	int depth,
+	int placed_later,
+	int *escape,
+	int *oof)
+{
+	const struct layout_box *child;
+	int below;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if ((child->kind == LAYOUT_BLOCK || child->kind == LAYOUT_ANONYMOUS_BLOCK) && child->reuse_recorded && !child->out_of_flow && !placed_later) {
+			if (!child->reuse_sealed)
+				return 0;
+			if (child->reuse_escape)
+				*escape = 1;
+			if (child->reuse_oof)
+				*oof = 1;
+			continue;
+		}
+		if (!reuse_sealed_local(child))
+			return 0;
+		below = 0;
+		if (child->first_child != NULL && !reuse_sealed_below(child, depth + 1, placed_later || child->out_of_flow, &below, oof))
+			return 0;
+		if (child->out_of_flow)
+			*oof = 1;
+		if (child->out_of_flow || (below && !layout_contains_absolute(child)))
+			*escape = 1;
+	}
+	return 1;
 }
 
 /* Tells whether everything below a box is plain flow: the blocks by what they recorded, the inline boxes by looking. */
@@ -437,7 +580,7 @@ reuse_allowed(
 	const struct dom_document *document;
 
 	/* A block in the flow, not the root, laid out for real. */
-	if (tree->measuring != 0 || box->kind != LAYOUT_BLOCK || box->parent == NULL || box->out_of_flow || box->replaced)
+	if (tree->measuring != 0 || tree->in_columns != 0 || box->kind != LAYOUT_BLOCK || box->parent == NULL || box->out_of_flow || box->replaced)
 		return 0;
 	if (box->node == NULL || box->node->type != DOM_ELEMENT)
 		return 0;
@@ -497,12 +640,12 @@ layout_reuse_take(
 	if (dom_tree_root(&element->node) != &document->node)
 		return NULL;
 
-	/* The element's one box in the previous tree, a plain block that was laid out, without an animation. */
+	/* The element's one box in the previous tree, a block that was laid out and lays out again from what it is given alone (plain, or sealed in a viewport of the same size), without an animation. */
 	entry = reuse_find(tree->reuse, &element->node);
 	if (entry == NULL || entry->ambiguous)
 		return NULL;
 	box = entry->box;
-	if (!box->reuse_recorded || !box->reuse_plain || box->kind != LAYOUT_BLOCK || box->out_of_flow || box->replaced)
+	if (!box->reuse_recorded || !(box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok)) || box->kind != LAYOUT_BLOCK || box->out_of_flow || box->replaced)
 		return NULL;
 	if (box->style->animation_name != NULL)
 		return NULL;
@@ -541,19 +684,19 @@ layout_reuse_graft(
 	box->reuse_skipped = 0;
 	if (!reuse_allowed(tree, box))
 		return 0;
-	if (!box->reuse_recorded || !box->reuse_plain)
+	if (!box->reuse_recorded || !reuse_whole(box))
 		return 0;
 	/*
-	 * A block in its parent's context has its lines and clearance made by the floats there are, not only by whether
-	 * there are any, and floats of its own join that context: it keeps what it has only where there were none (the
-	 * record is made after its own floats are in) and there are none.
+	 * A block in its parent's context has its lines and clearance made by the floats there are: it keeps what it has
+	 * only where no float of that context reached into it as it was laid out, none of its own reached out below it,
+	 * and none reaches below its top now.
 	 */
-	if (!own_context && ((box->reuse_inputs | reuse_inputs(tree, box, own_context)) & 16U) != 0U)
+	if (!own_context && ((box->reuse_inputs | reuse_inputs(tree, box, own_context, 0)) & 16U) != 0U)
 		return 0;
 
 	/* The same box laid out with the same things given. */
 	if (box->reuse_width != containing_width || box->reuse_height != tree->containing_height ||
-	    box->reuse_inputs != reuse_inputs(tree, box, own_context))
+	    box->reuse_inputs != reuse_inputs(tree, box, own_context, 0))
 		return 0;
 	box->reuse_skipped = 1;
 	tree->reuse_grafts++;
@@ -635,7 +778,7 @@ reuse_shift_inlines(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	for (child = first; child != NULL; child = child->next) {
-		if (child->floating != CSS_FLOAT_NONE || child->atomic) {
+		if (child->floating != CSS_FLOAT_NONE || child->atomic || child->out_of_flow) {
 			child->x += x;
 			child->y += y;
 			child->abs_x += x;
