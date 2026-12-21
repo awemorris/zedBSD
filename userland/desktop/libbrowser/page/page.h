@@ -894,6 +894,8 @@ struct page_svg_paint {
 };
 uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
+const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, float x, float y);
+struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 const struct img_bitmap *page_image_variant(void *context, const struct img_bitmap *image, int width, int height);
 const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);

@@ -104,6 +104,7 @@ static int images_mode(const struct dom_element *element);
 static struct page_image *images_find(const struct page *page, const char *location, int mode);
 static int images_load(struct page *page, const struct dom_element *element, const struct vm_string *src);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
+static void images_svg_paint(struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
 static int images_fetch(struct page *page, const char *location, int mode, struct page_image **loaded);
 static void images_origin_record(struct page *page, struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
@@ -887,6 +888,77 @@ images_arrived(
 	dom_note_change(&image->page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 }
 
+/* Finds the paint the page's style gives an inline svg: black fill, no stroke when it has no style. */
+static void
+images_svg_paint(
+	struct css_engine *css,
+	const struct css_style *style,
+	struct page_svg_paint *paint)
+{
+	memset(paint, 0, sizeof(*paint));
+	paint->color = 0xff000000U;
+	paint->fill = 0xff000000U;
+	paint->fill_kind = CSS_PAINT_COLOR;
+	paint->stroke_kind = CSS_PAINT_NONE;
+	if (style != NULL) {
+		paint->color = style->color;
+		paint->fill = style->fill_color;
+		paint->stroke = style->stroke_color;
+		paint->fill_kind = style->fill_kind;
+		paint->stroke_kind = style->stroke_kind;
+		paint->css = css;
+		paint->style = style;
+	}
+}
+
+/*
+ * Finds what a point of a layout hits inside an inline svg, when the node
+ * hit there is one drawn as a picture: the SVG element drawn topmost at the
+ * point (the picture is stretched over the svg's content box), or the svg
+ * itself where no shape is.  Any other node is returned as it is.
+ */
+struct dom_node *
+page_hit_svg(
+	const struct layout_tree *tree,
+	struct dom_node *node,
+	layout_unit x,
+	layout_unit y)
+{
+	const struct layout_box *box;
+	const struct dom_element *element;
+	const struct dom_element *hit;
+	struct page_svg_paint paint;
+	layout_unit left;
+	layout_unit top;
+	float picture_x;
+	float picture_y;
+
+	/* Only an svg element drawn as a replaced box's picture. */
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return node;
+	element = (const struct dom_element *)node;
+	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
+		return node;
+	box = layout_box_of(tree, node);
+	if (box == NULL || !box->replaced || box->image == NULL || box->width <= 0 || box->height <= 0)
+		return node;
+	if (!page_box_content_origin(tree, box, node, &left, &top))
+		return node;
+
+	/* The point in the picture's pixels; outside the content box (on the padding or border) it is the svg's. */
+	if (x < left || y < top || x >= left + box->width || y >= top + box->height)
+		return node;
+	picture_x = (float)(x - left) * (float)box->image->width / (float)box->width;
+	picture_y = (float)(y - top) * (float)box->image->height / (float)box->height;
+
+	/* The element drawn there, with the paint the picture was drawn with. */
+	images_svg_paint(NULL, box->style, &paint);
+	hit = page_svg_hit(element, &paint, picture_x, picture_y);
+	if (hit == NULL)
+		return node;
+	return (struct dom_node *)&hit->node;
+}
+
 /*
  * Finds the bitmap of an inline <svg> element, drawing it the first time (the
  * table keeps it under the element's address and the paint its style gives
@@ -907,21 +979,8 @@ images_svg(
 	uint64_t digest;
 	int error;
 
-	/* The paint the page's style gives the svg: black fill, no stroke when it has none. */
-	memset(&paint, 0, sizeof(paint));
-	paint.color = 0xff000000U;
-	paint.fill = 0xff000000U;
-	paint.fill_kind = CSS_PAINT_COLOR;
-	paint.stroke_kind = CSS_PAINT_NONE;
-	if (style != NULL) {
-		paint.color = style->color;
-		paint.fill = style->fill_color;
-		paint.stroke = style->stroke_color;
-		paint.fill_kind = style->fill_kind;
-		paint.stroke_kind = style->stroke_kind;
-		paint.css = css;
-		paint.style = style;
-	}
+	/* The paint the page's style gives the svg. */
+	images_svg_paint(css, style, &paint);
 
 	/* Drawn before: the key has the paint and, for HTML inside a <foreignObject>, what the page's style gives it (0 when there is none). */
 	digest = page_svg_style_digest(element, &paint);

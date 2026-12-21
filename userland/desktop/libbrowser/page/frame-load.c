@@ -3442,6 +3442,9 @@ page_hit_node_in(
 		top += origin_y - tree->scroll_y;
 		node = inner;
 	}
+
+	/* Inside an inline svg, the SVG element drawn at the point. */
+	node = page_hit_svg(tree, node, px, py);
 	*offset_x = (int)layout_to_px(left);
 	*offset_y = (int)layout_to_px(top);
 	*found = tree;
