@@ -1674,7 +1674,7 @@
     var SUBMIT_GET_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.getAttribute), SUBMIT_HAS_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.hasAttribute);
     var SUBMIT_IS_CONNECTED = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get);
     var SUBMIT_LOWER = SUBMIT_UNCURRY(String.prototype.toLowerCase), SUBMIT_STRING = String;
-    var SUBMIT_SET_TIMEOUT = g.setTimeout;
+    var SUBMIT_SET_TIMEOUT = SET_TIMEOUT;
     var shared = native.shared;
     // The entries of a form submitted with a submitter (an array of [name, string or File]); null when the form's entry list is
     // being built already, which ends the submission.

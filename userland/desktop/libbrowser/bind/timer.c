@@ -38,6 +38,7 @@
 static int timer_string_allowed(struct bind_window *window, struct vm_string *code, int *allowed);
 static int timer_add(struct vm_realm *realm, const vm_value *args, unsigned count, int repeat, int own, vm_value *result);
 static int timer_clear(struct vm_realm *realm, const vm_value *args, unsigned count, int own, int animation);
+static int timer_frame_add(struct vm_realm *realm, const vm_value *args, unsigned count, int own, vm_value *result);
 static int timer_find_due(const struct bind_window *window, uint64_t limit, size_t *index);
 static int timer_run(struct bind_window *window, const struct bind_timer *timer);
 static int timer_run_due(struct bind_window *window);
@@ -487,7 +488,7 @@ timer_clear(
 	/* A callback of the rendering update that is running is cancelled too (it stays in its place, empty). */
 	for (index = 0; animation && index < window->frame_callbacks.count; index++) {
 		timer = wb_vector_at(&window->frame_callbacks, index);
-		if (timer->id == id)
+		if (timer->id == id && timer->own == own)
 			timer->callback = VM_VALUE_EMPTY;
 	}
 
@@ -521,13 +522,43 @@ bind_request_animation_frame(
 	unsigned count,
 	vm_value *result)
 {
+	UNUSED_PARAMETER(this_value);
+	return timer_frame_add(realm, args, count, 0, result);
+}
+
+/*
+ * Calls a function with the time at the next animation frame for the
+ * browser's own scripts and reports its number, one of its own that the
+ * page's cancelAnimationFrame does not reach (setOwnAnimationFrame(f)).
+ */
+int
+bind_set_own_animation_frame(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	if (!vm_value_is_callable(js_argument(args, count, 0)))
+		return vm_throw_type_error(realm, "setOwnAnimationFrame: the callback is not a function.");
+	return timer_frame_add(realm, args, count, 1, result);
+}
+
+/* Queues an animation frame of the page (own: 0) or of the browser's own scripts (1) and reports its number. */
+static int
+timer_frame_add(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	int own,
+	vm_value *result)
+{
 	struct bind_window *window;
 	struct bind_timer timer;
 	vm_value callback;
 	int callable;
 	int status;
-
-	UNUSED_PARAMETER(this_value);
 
 	/* The callback must be a function. */
 	window = bind_window_of(realm);
@@ -544,7 +575,8 @@ bind_request_animation_frame(
 
 	/* A timer one frame away that passes the time. */
 	memset(&timer, 0, sizeof(timer));
-	timer.id = window->next_animation_id;
+	timer.id = own ? window->next_own_animation_id : window->next_animation_id;
+	timer.own = own;
 	timer.animation = 1;
 	timer_frame_set(window, &timer);
 	timer.sequence = window->next_sequence;
@@ -558,7 +590,10 @@ bind_request_animation_frame(
 		return status;
 
 	/* Only successful queue publication advances the next identifiers. */
-	window->next_animation_id++;
+	if (own)
+		window->next_own_animation_id++;
+	else
+		window->next_animation_id++;
 	window->next_sequence++;
 
 	/* Succeeded: the number is reported. */

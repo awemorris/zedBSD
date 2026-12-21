@@ -393,6 +393,8 @@ struct bind_window {
 	uint32_t next_own_timer_id;
 	/* The numbers of requestAnimationFrame: their own, apart from the timers'. */
 	uint32_t next_animation_id;
+	/* The numbers of the browser's own animation frames, apart from the page's. */
+	uint32_t next_own_animation_id;
 	uint64_t next_sequence;
 	double now;
 	/* The window's time and the monotonic clock's reading in nanoseconds when it was last given (0: never, the time only moves when the page says so), and the last time the script was given. */
@@ -1399,6 +1401,7 @@ int bind_clear_timer(struct vm_realm *realm, vm_value this_value, const vm_value
 int bind_set_own_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clear_own_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_request_animation_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_set_own_animation_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_cancel_animation_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Typed native table child operations (table.c). */

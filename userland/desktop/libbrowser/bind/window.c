@@ -367,6 +367,7 @@ bind_window_create(
 	made->next_timer_id = 1;
 	made->next_own_timer_id = 1;
 	made->next_animation_id = 1;
+	made->next_own_animation_id = 1;
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
