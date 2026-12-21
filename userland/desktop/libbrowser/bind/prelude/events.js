@@ -17,6 +17,7 @@
     function ulong(x) { return x >>> 0; }
     function slong(x) { return x | 0; }
     function ushort(x) { return x & 0xffff; }
+    function time(x) { return x === undefined || x === null ? null : +x; }
     function disposition(x) {
       x = `${x}`;
       if (x !== 'enforce' && x !== 'report') throw new SAFE_TYPE_ERROR("The provided value '" + x + "' is not a valid enum value of type SecurityPolicyViolationEventDisposition.");
@@ -64,6 +65,7 @@
     }
     make('ErrorEvent', [['colno', ulong, 0], ['error', any, undefined], ['filename', usv, ''], ['lineno', ulong, 0], ['message', text, '']]);
     make('ProgressEvent', [['lengthComputable', bool, false], ['loaded', finite, 0], ['total', finite, 0]]);
+    make('AnimationPlaybackEvent', [['currentTime', time, null], ['timelineTime', time, null]]);
     make('HashChangeEvent', [['newURL', usv, ''], ['oldURL', usv, '']]);
     make('PopStateEvent', [['hasUAVisualTransition', bool, false], ['state', any, null]]);
     make('StorageEvent', [['key', nullable, null], ['newValue', nullable, null], ['oldValue', nullable, null], ['storageArea', storage, null], ['url', usv, '']]);

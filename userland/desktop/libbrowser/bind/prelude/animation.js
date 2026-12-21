@@ -14,7 +14,8 @@
     var all = new SAFE_SET();
     // The brand of a KeyframeEffect (the ones its constructor made) and the check of an Element, which no script of the page can fake.
     var SAFE_WEAK_SET = WeakSet, KE_ADD = UNCURRY(WeakSet.prototype.add), KE_HAS = UNCURRY(WeakSet.prototype.has);
-    var NODE_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'nodeType').get);
+    var NODE_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'nodeType').get), NODE_CONTAINS = UNCURRY(g.Node.prototype.contains);
+    var IS_ARRAY = Array.isArray;
     var effects = new SAFE_WEAK_SET();
     function isKeyframeEffect(v) { return v !== null && typeof v === 'object' && KE_HAS(effects, v); }
     function isElement(v) {
@@ -150,6 +151,7 @@
         hidden(this, '_timer', 0);
         hidden(this, '_start', 0);
         hidden(this, '_hold', null);
+        hidden(this, '_replace', 'active');
         this.id = '';
         this._ready.resolve(this);
         PROMISE_THEN(this._finished.promise, undefined, function () {});
@@ -171,8 +173,11 @@
             this._state = 'running';
             this._finished = deferred();
             PROMISE_THEN(this._finished.promise, undefined, function () {});
+            if (this._replace === 'removed') this._replace = 'active';
+            SET_ADD(all, this);
           } else this._hold = total;
         }
+        keepRelevant(this);
         this._arm();
       }
       _total() {
@@ -198,10 +203,11 @@
         var ev = new SAFE_EVENT('finish');
         callOwnHandler(this, 'finish', ev);
         EVENT_TARGET_DISPATCH(this, ev);
+        finishedRelevance(this);
       }
       get playState() { return this._state; }
       get pending() { return false; }
-      get replaceState() { return 'active'; }
+      get replaceState() { return this._replace; }
       get ready() { return this._ready.promise; }
       get finished() { return this._finished.promise; }
       get startTime() { return this._state === 'idle' ? null : this._start; }
@@ -230,10 +236,72 @@
       }
       reverse() {}
       updatePlaybackRate() {}
-      persist() {}
+      persist() {
+        var was = this._replace;
+        this._replace = 'persisted';
+        if (was === 'removed' && (this._state === 'running' || this._state === 'paused' || this._state === 'finished')) SET_ADD(all, this);
+      }
       commitStyles() {}
     }
     tag(Animation, 'Animation');
+    // Whether an animation's effect is in force after its end (a finished animation that is not has no part in the page: it is not relevant).
+    function fillsAfter(anim) { var fill = anim._timing.fill; return fill === 'forwards' || fill === 'both'; }
+    // The pseudo-element an animation's effect targets (null for the element itself).
+    function effectPseudo(anim) { return anim._effect ? anim._effect._pseudo : null; }
+    function isRelevant(anim) { var state = anim._state; return state === 'running' || state === 'paused' || (state === 'finished' && fillsAfter(anim)); }
+    // A finished animation stays in the list of the animations only while its fill holds its effect (and it was not replaced).
+    function keepRelevant(anim) {
+      if (anim._state !== 'finished') return;
+      if (!fillsAfter(anim)) SET_DELETE(all, anim);
+      else if (anim._replace !== 'removed') SET_ADD(all, anim);
+    }
+    // The names of the properties the keyframes of an animation give, as the keys of an object.
+    function animatedNames(anim) {
+      var frames = anim._keyframes, list = IS_ARRAY(frames) ? frames : [frames], names = OBJECT_CREATE(null), i, j, keys, f;
+      for (i = 0; i < list.length; i++) {
+        f = list[i];
+        if (f === null || typeof f !== 'object') continue;
+        keys = OBJECT_KEYS(f);
+        for (j = 0; j < keys.length; j++) if (keys[j] !== 'offset' && keys[j] !== 'easing' && keys[j] !== 'composite') names[keys[j]] = 1;
+      }
+      return names;
+    }
+    // https://drafts.csswg.org/web-animations-1/#removing-replaced-animations: a finished animation whose fill holds its effect is removed
+    // when later ones of the same target (and pseudo-element), whose fill holds theirs and that replace what is under them, give all its properties.
+    function removeReplaced(anim) {
+      var pool = setValues(all), group = [], later = OBJECT_CREATE(null), gone = [], i, j, a, keys, covered, tl, ev, PlaybackEvent;
+      if (anim._target === null) return;
+      for (i = 0; i < pool.length; i++) {
+        a = pool[i];
+        if (a._state === 'finished' && a._target === anim._target && effectPseudo(a) === effectPseudo(anim) && a._timeline === anim._timeline &&
+            a._composite === 'replace' && fillsAfter(a)) group[group.length] = a;
+      }
+      for (i = group.length - 1; i >= 0; i--) {
+        a = group[i];
+        keys = OBJECT_KEYS(animatedNames(a));
+        covered = i < group.length - 1 && a._replace === 'active';
+        for (j = 0; covered && j < keys.length; j++) if (later[keys[j]] !== 1) covered = false;
+        if (covered) gone[gone.length] = a;
+        for (j = 0; j < keys.length; j++) later[keys[j]] = 1;
+      }
+      for (i = 0; i < gone.length; i++) {
+        gone[i]._replace = 'removed';
+        SET_DELETE(all, gone[i]);
+      }
+      PlaybackEvent = EVENT_INTERFACES.AnimationPlaybackEvent;
+      for (i = gone.length - 1; i >= 0; i--) {
+        a = gone[i];
+        tl = a._timeline;
+        ev = new PlaybackEvent('remove', { __proto__: null, currentTime: a.currentTime, timelineTime: tl && typeof tl._origin === 'number' ? PERFORMANCE_NOW() - tl._origin : null });
+        callOwnHandler(a, 'remove', ev);
+        EVENT_TARGET_DISPATCH(a, ev);
+      }
+    }
+    function finishedRelevance(anim) {
+      if (anim._state !== 'finished') return;
+      if (!fillsAfter(anim)) SET_DELETE(all, anim);
+      else removeReplaced(anim);
+    }
     // The body of play() and of the effect setter, which the constructor and Element.animate use (a page may replace the methods on the prototype).
     function playAnimation(anim) {
       SET_ADD(all, anim);
@@ -253,18 +321,25 @@
     }
     ownHandler(Animation.prototype, 'finish');
     ownHandler(Animation.prototype, 'cancel');
+    ownHandler(Animation.prototype, 'remove');
     def(g.Element.prototype, 'animate', function animate(keyframes, options) {
       var o = options !== null && typeof options === 'object' ? options : {}, anim = new Animation(new KeyframeEffect(this, keyframes, options), o.timeline === undefined ? documentTimeline(document) : o.timeline);
       if (o.id !== undefined) anim.id = String(o.id);
       playAnimation(anim);
       return anim;
     });
-    def(g.Element.prototype, 'getAnimations', function getAnimations() {
-      var self = this;
-      return setValues(all).filter(function (a) { return a._target === self && (a._state === 'running' || a._state === 'paused'); });
+    // The animations of an element (not those of its pseudo-elements), and with subtree the ones of its pseudo-elements and of its descendants too.
+    def(g.Element.prototype, 'getAnimations', function getAnimations(options) {
+      var self = this, subtree = options !== null && typeof options === 'object' && !!options.subtree, pool = setValues(all), out = [], i, a;
+      for (i = 0; i < pool.length; i++) {
+        a = pool[i];
+        if (!isRelevant(a) || a._target === null) continue;
+        if (subtree ? NODE_CONTAINS(self, a._target) : a._target === self && effectPseudo(a) === null) out[out.length] = a;
+      }
+      return out;
     });
     // The animations whose target is in the tree of a document or shadow root (not in the shadow trees inside it).
-    function animationsIn(root) { return setValues(all).filter(function (a) { return (a._state === 'running' || a._state === 'paused') && a._target && a._target.getRootNode() === root; }); }
+    function animationsIn(root) { return setValues(all).filter(function (a) { return isRelevant(a) && a._target && a._target.getRootNode() === root; }); }
     def(g.Document.prototype, 'getAnimations', function getAnimations() { return animationsIn(this); });
     if (typeof g.ShadowRoot === 'function') def(g.ShadowRoot.prototype, 'getAnimations', function getAnimations() { if (!(this instanceof g.ShadowRoot)) throw new TypeError('Illegal invocation'); return animationsIn(this); });
     def(g, 'Animation', Animation);
@@ -413,11 +488,9 @@
       return p < 0.5 ? a : b;
     }
     function pseudoDeclarations(anim) {
-      var p = effectProgress(anim), frames = anim._keyframes, names = {}, text = [], i, key, list, a, b;
+      var p = effectProgress(anim), names, text = [], i, key, list, a, b;
       if (p === null) return '';
-      (Array.isArray(frames) ? frames : [frames]).forEach(function (f) {
-        if (f) Object.keys(f).forEach(function (k) { if (k !== 'offset' && k !== 'easing' && k !== 'composite') names[k] = 1; });
-      });
+      names = animatedNames(anim);
       for (key in names) {
         list = propertyFrames(anim, key).filter(function (f) { return f.value !== null; });
         if (list.length === 0) continue;
@@ -1158,7 +1231,7 @@
       v = cssAnimationValue(el, prop, value, st, cs);
       if (v !== null) value = v;
       if (SET_SIZE(all) !== 0) {
-        SET_FOR_EACH(all, function (x) { if (x._target === el && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
+        SET_FOR_EACH(all, function (x) { if (x._target === el && effectPseudo(x) === null && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
         for (a = 0; a < list.length; a++) {
           v = scriptValue(list[a], el, prop, value);
           if (v !== null) value = v;
