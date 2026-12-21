@@ -252,7 +252,7 @@ static const char remote_source[] =
 	"        list = transfer;\n"
 	"      }\n"
 	"      if (target !== '*') target = native.targetOrigin(target);\n"
-	"      native.post(kind, frame, write(message, list), target);\n"
+	"      native.post(kind, frame, message, list, target);\n"
 	"    } }.postMessage;\n"
 	"    replace = native.navigationEntry(function (url) { go(url, true, \"Failed to execute 'replace' on 'Location'\"); });\n"
 	"    Object.defineProperty(replace, 'name', { value: 'replace', configurable: true });\n"
@@ -684,7 +684,7 @@ bind_remote_ready(
 		vm_native native;
 	} natives[] = {
 		{ "setRemote", 3, remote_set },
-		{ "post", 4, remote_post },
+		{ "post", 5, remote_post },
 		{ "targetOrigin", 1, remote_target_origin },
 		{ "navigate", 4, remote_navigate },
 		{ "navigationEntry", 1, bind_navigation_entry },
@@ -770,7 +770,11 @@ remote_set(
 	return 0;
 }
 
-/* post(kind, frame, tape, targetOrigin): a message written by the prelude, given to the embedder. */
+/*
+ * post(kind, frame, message, transfer, targetOrigin): a message given to the embedder.  The sender is the window whose
+ * script posts (HTML's incumbent), which may be another window than the proxy's of the same agent: the message is
+ * written by its prelude, in its realm, and its origin is the message's.
+ */
 static int
 remote_post(
 	struct vm_realm *realm,
@@ -780,7 +784,11 @@ remote_post(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct bind_window *sender;
 	struct bind_tape tape;
+	struct vm_cell *root;
+	vm_value pass[2];
+	vm_value written;
 	struct wb_buffer target;
 	struct wb_buffer origin;
 	double kind;
@@ -790,30 +798,50 @@ remote_post(
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
-	if (window->host.remote == NULL || window->detached)
-		return 0;
+	sender = bind_window_incumbent(realm);
+	if (sender->detached || sender->document == NULL)
+		sender = window;
 	status = vm_to_number(realm, js_argument(args, count, 0), &kind);
 	if (status == 0)
 		status = vm_to_number(realm, js_argument(args, count, 1), &frame);
+	if (status == 0)
+		status = bind_remote_ready(sender);
 	if (status != 0)
 		return status;
+
+	/* The message and its transfer list written by the sender's prelude (its transfer list let go even when nothing is sent). */
+	root = NULL;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	pass[0] = js_argument(args, count, 2);
+	pass[1] = js_argument(args, count, 3);
+	status = vm_call(realm, vm_value_cell(sender->remote_write), VM_VALUE_UNDEFINED, pass, 2, &written);
+	if (status == 0 && vm_value_is_object(written))
+		root = vm_value_as_cell(written);
+	if (status == 0 && (window->host.remote == NULL || window->detached)) {
+		vm_heap_remove_root(realm->heap, &root);
+		return 0;
+	}
 
 	/* The tape, the origin it may go to and the sender's. */
 	bind_tape_init(&tape);
 	wb_buffer_init(&target);
 	wb_buffer_init(&origin);
-	status = bind_remote_tape_write(realm, js_argument(args, count, 2), &tape);
 	if (status == 0)
-		status = remote_utf8(realm, js_argument(args, count, 3), &target);
+		status = bind_remote_tape_write(realm, written, &tape);
 	if (status == 0)
-		status = remote_origin(window, &origin);
+		status = remote_utf8(realm, js_argument(args, count, 4), &target);
 	if (status == 0)
-		status = window->host.remote->post(window->host.remote_context, window, (int)kind, (uint64_t)frame, &tape, wb_buffer_string(&target),
+		status = remote_origin(sender, &origin);
+	if (status == 0)
+		status = window->host.remote->post(window->host.remote_context, sender, (int)kind, (uint64_t)frame, &tape, wb_buffer_string(&target),
 		    wb_buffer_string(&origin));
 	else
 		bind_tape_release(&tape);
 	wb_buffer_release(&target);
 	wb_buffer_release(&origin);
+	vm_heap_remove_root(realm->heap, &root);
 
 	/* A window gone takes no message: nothing happens. */
 	if (status == ENOENT)
@@ -824,7 +852,8 @@ remote_post(
 /*
  * targetOrigin(text): the serialized origin a postMessage target origin
  * other than '*' names, checked before the message is written (the
- * sender's for '/'; "null" for the file profile, or an opaque sender's).
+ * sender's for '/', the sender being the window whose script posts;
+ * "null" for the file profile, or an opaque sender's).
  */
 static int
 remote_target_origin(
@@ -834,6 +863,7 @@ remote_target_origin(
 	unsigned count,
 	vm_value *result)
 {
+	struct bind_window *sender;
 	struct bind_origin origin;
 	struct vm_string *text;
 	struct vm_string *made;
@@ -841,9 +871,12 @@ remote_target_origin(
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
+	sender = bind_window_incumbent(realm);
+	if (sender->detached || sender->document == NULL)
+		sender = bind_window_of(realm);
 	status = bind_to_string(realm, js_argument(args, count, 0), &text);
 	if (status == 0)
-		status = bind_window_post_origin(realm, bind_window_of(realm), text, &origin);
+		status = bind_window_post_origin(realm, sender, text, &origin);
 	if (status != 0)
 		return status;
 	made = vm_string_from_utf8(realm->heap, origin.text, strlen(origin.text));
