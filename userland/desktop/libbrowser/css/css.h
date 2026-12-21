@@ -1624,6 +1624,14 @@ uint64_t css_engine_detached_styles(const struct css_engine *engine);
 void css_engine_counts(const struct css_engine *engine, uint64_t *computed, uint64_t *hits, uint64_t *dropped);
 void css_engine_set_view_transition(struct css_engine *engine, int active, const struct vm_string *const *types, int count);
 
+/* The properties the table moves (css_motion_channel names them); css_motions_animation_apply's masks have a bit for each. */
+enum css_motion_kind {
+	CSS_MOTION_TRANSFORM,
+	CSS_MOTION_TRANSLATE,
+	CSS_MOTION_SCALE,
+	CSS_MOTION_CHANNELS
+};
+
 /*
  * The transitions of transform, translate and scale (css/motion.c).  A table of the elements that have one, which the page
  * keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has now,
@@ -1647,6 +1655,16 @@ int css_motion_channel(const char *name);
 int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);
 /* Copies a style with the cascade's values in place of the element's running transitions'; gives 0, copying nothing, when none runs. */
 int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
+/* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
+void css_motions_forget_unshown(struct css_motions *motions, int (*shown)(void *context, const struct dom_element *element), void *context);
+/* The progress (0 to 1) an element's animation has by the clock; 0 when it has no effect now. */
+int css_motions_animation_progress(struct css_motions *motions, struct dom_element *element, const struct css_style *style, float *progress);
+/* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
+void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int mask, int moves);
+/* Mixes a channel's value in two styles into a style; ENOMEM leaves it as it was. */
+int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_style *out);
+/* Whether a channel has the same value in two styles. */
+int css_motion_style_equal(int channel, const struct css_style *a, const struct css_style *b);
 /* The value of a timing function (a transition-timing-function item as text) at a progress from 0 to 1. */
 float css_timing_ease(float progress, const char *text);
 int css_engine_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);
