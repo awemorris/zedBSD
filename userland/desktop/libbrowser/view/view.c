@@ -522,6 +522,7 @@ static const struct paint_item *view_route_frame_item(const struct paint_list *l
 static int view_route_page_hits(struct browser_view *view, float x, float y, uint64_t frame);
 static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y, int held, uint32_t contact);
 static void view_route_leave(struct browser_view *view, float x, float y);
+static void view_route_over(struct browser_view *view, float x, float y, uint32_t modifiers);
 static void view_gpu_close(struct browser_view *view);
 static int view_framebuffer(struct browser_view *view, const struct browser_target *target, VkFramebuffer *framebuffer);
 static int view_gpu_failed(struct browser_view *view, const char *operation, VkResult result);
@@ -4188,6 +4189,8 @@ view_route_pointer(
 	if (contact == 0U && frame != view->hover_frame) {
 		view_route_leave(view, x, y);
 		view->hover_frame = frame;
+		if (frame != 0)
+			view_route_over(view, x, y, modifiers);
 	}
 	if (frame == 0)
 		return 0;
@@ -4246,6 +4249,35 @@ view_route_leave(
 	(void)view_route_at(view, frame, x, y, &pointer);
 	frames = view_front_frames(view->front);
 	(void)view_remotes_pointer(view_frames_remotes(frames), frame, "leave", &pointer);
+}
+
+/*
+ * Tells the page that the mouse went over the iframe of the frame of another
+ * agent at a place of the view: the page's pointer crosses to the iframe (out
+ * and leave for what it was over, over and enter for the iframe) and moves
+ * there once, as a move into the frame does in the page that has it.  The
+ * moves inside the frame are the frame's alone; the page's next move
+ * outside it crosses back from the iframe.
+ */
+static void
+view_route_over(
+	struct browser_view *view,
+	float x,
+	float y,
+	uint32_t modifiers)
+{
+	struct page_pointer pointer;
+	int canceled;
+
+	/* No page, or one that cannot be laid out, has nothing to tell. */
+	if (view->page == NULL || view_update(view) != 0)
+		return;
+
+	/* The page's move at the place, which is over the iframe. */
+	view_pointer_at(view, x, y, 0, modifiers, &pointer);
+	if (page_pointer_mouse(view->page, PAGE_POINTER_MOVE, &pointer, &canceled) != 0)
+		return;
+	view_changed(view);
 }
 
 /*
