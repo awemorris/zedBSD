@@ -351,6 +351,7 @@ static void remote_unload(struct view_remote *remote);
 static void remote_show(struct view_remote *remote, struct remote_entry *entry);
 static void remote_input(struct view_remote *remote, struct remote_entry *entry);
 static void remote_click(struct view_remote *remote, const struct page_pointer *pointer);
+static void remote_menu(struct view_remote *remote, const struct page_pointer *pointer);
 static void remote_loaded_check(struct view_remote *remote);
 static void remote_script_navigation(struct view_remote *remote);
 static void remote_commit(struct view_remote *remote);
@@ -3389,8 +3390,9 @@ remote_input(
 		canceled = 0;
 		if (entry->touch == VIEW_REMOTE_TAP_PRESS) {
 			(void)page_pointer_compat(page, PAGE_POINTER_PRESS, entry->contact, &pointer, &canceled);
-			if (!canceled)
+			if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY)
 				(void)page_focus_at(page, pointer.x, pointer.y);
+			remote_menu(remote, &pointer);
 			return;
 		}
 		(void)page_pointer_compat(page, PAGE_POINTER_RELEASE, entry->contact, &pointer, &canceled);
@@ -3430,15 +3432,16 @@ remote_input(
 		remote->press_y = pointer.client_y;
 		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY)
 			(void)page_focus_at(page, pointer.x, pointer.y);
+		remote_menu(remote, &pointer);
 		return;
 	}
 	order = strcmp(entry->type, "mouseup");
 	if (order != 0)
 		return;
 
-	/* A release is a click when the main button went down nearly there; any release ends the press. */
+	/* A release is a click when the same button went down nearly there; any release ends the press. */
 	clicked = 0;
-	if (pointer.button == BROWSER_BUTTON_PRIMARY && remote->press_button == pointer.button &&
+	if (remote->press_button == pointer.button &&
 	    abs(pointer.client_x - remote->press_x) <= REMOTE_CLICK_SLOP && abs(pointer.client_y - remote->press_y) <= REMOTE_CLICK_SLOP)
 		clicked = 1;
 	remote->press_button = -1;
@@ -3449,7 +3452,22 @@ remote_input(
 		remote_click(remote, &pointer);
 }
 
-/* The click where a button or a finger went up (the pointer's place in the frame's document), which a script may cancel, and what it follows. */
+/* The contextmenu that follows the press of the secondary button, even a canceled one (the program shows no menu of its own). */
+static void
+remote_menu(
+	struct view_remote *remote,
+	const struct page_pointer *pointer)
+{
+	int canceled;
+
+	if (pointer->button == BROWSER_BUTTON_SECONDARY)
+		(void)page_mouse_event(remote->own, "contextmenu", pointer, &canceled);
+}
+
+/*
+ * The click where a button or a finger went up (the pointer's place in the frame's document), which a script may
+ * cancel, and what it follows; any other button's click is auxclick, which follows nothing.
+ */
 static void
 remote_click(
 	struct view_remote *remote,
@@ -3463,6 +3481,10 @@ remote_click(
 
 	/* The click, which a script may cancel. */
 	page = remote->own;
+	if (pointer->button != BROWSER_BUTTON_PRIMARY) {
+		(void)page_mouse_event(page, "auxclick", pointer, &canceled);
+		return;
+	}
 	(void)page_mouse_event(page, "click", pointer, &canceled);
 	if (canceled)
 		return;

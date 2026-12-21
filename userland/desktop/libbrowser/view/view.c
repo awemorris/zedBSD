@@ -1921,6 +1921,7 @@ view_pointer_button_run(
 	int error;
 	int routed;
 	int held;
+	int menu;
 
 	/* The buttons held, as the events of this press or release see them. */
 	bit = view_button_bit(button);
@@ -2003,6 +2004,20 @@ view_pointer_button_run(
 			return error;
 	}
 
+	/*
+	 * The press of the secondary button is followed by contextmenu, even when mousedown was canceled (as on the
+	 * desktops that show their menu on the press); the program shows no menu of its own, so its cancel changes nothing.
+	 */
+	if (pressed && button == BROWSER_BUTTON_SECONDARY && view->page != NULL) {
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		view_pointer_at(view, x, y, button, modifiers, &pointer);
+		error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
+		if (error != 0)
+			return error;
+	}
+
 	/* The page as the listeners and the focus left it is drawn again. */
 	view_changed(view);
 
@@ -2016,6 +2031,18 @@ view_pointer_button_run(
 		if (error != 0)
 			return error;
 		return 0;
+	}
+
+	/* Any other button's click is auxclick. */
+	if (view->page != NULL) {
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		view_pointer_at(view, x, y, button, modifiers, &pointer);
+		error = page_mouse_event(view->page, "auxclick", &pointer, &canceled);
+		if (error != 0)
+			return error;
+		view_changed(view);
 	}
 
 	/* The back and forward buttons step through the history (a failure goes to the load callback). */
