@@ -46,6 +46,7 @@
 
 static int remote_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_target_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -247,11 +248,7 @@ static const char remote_source[] =
 	"        if (options !== undefined) target = String(options);\n"
 	"        list = transfer;\n"
 	"      }\n"
-	"      if (target !== '*' && target !== '/') {\n"
-	"        try { target = new URL(target).origin; } catch (e) {\n"
-	"          throw new DOMException(\"Failed to execute 'postMessage' on 'Window': Invalid target origin '\" + target + \"' in a call to 'postMessage'.\", 'SyntaxError');\n"
-	"        }\n"
-	"      }\n"
+	"      if (target !== '*') target = native.targetOrigin(target);\n"
 	"      native.post(kind, frame, write(message, list), target);\n"
 	"    } }.postMessage;\n"
 	"    replace = native.navigationEntry(function (url) { go(url, true, \"Failed to execute 'replace' on 'Location'\"); });\n"
@@ -521,11 +518,10 @@ bind_remote_deliver(
 	}
 	realm = window->realm;
 	if (strcmp(target_origin, "*") != 0) {
+		/* "null" (an opaque origin, or the file profile) is never a window's of another agent. */
 		wb_buffer_init(&own);
 		status = remote_origin(window, &own);
-		if (status == 0 && strcmp(target_origin, "/") == 0)
-			target_origin = origin;
-		if (status != 0 || strcmp(wb_buffer_string(&own), target_origin) != 0) {
+		if (status != 0 || strcmp(target_origin, "null") == 0 || strcmp(wb_buffer_string(&own), target_origin) != 0) {
 			wb_buffer_release(&own);
 			bind_port_drop(window, tape);
 			return status == ENOMEM ? ENOMEM : 0;
@@ -666,6 +662,7 @@ bind_remote_ready(
 	} natives[] = {
 		{ "setRemote", 3, remote_set },
 		{ "post", 4, remote_post },
+		{ "targetOrigin", 1, remote_target_origin },
 		{ "navigate", 4, remote_navigate },
 		{ "navigationEntry", 1, bind_navigation_entry },
 		{ "navigationRefusal", 1, bind_navigation_refusal },
@@ -799,6 +796,38 @@ remote_post(
 	if (status == ENOENT)
 		status = 0;
 	return status;
+}
+
+/*
+ * targetOrigin(text): the serialized origin a postMessage target origin
+ * other than '*' names, checked before the message is written (the
+ * sender's for '/'; "null" for the file profile, or an opaque sender's).
+ */
+static int
+remote_target_origin(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_origin origin;
+	struct vm_string *text;
+	struct vm_string *made;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_to_string(realm, js_argument(args, count, 0), &text);
+	if (status == 0)
+		status = bind_window_post_origin(realm, bind_window_of(realm), text, &origin);
+	if (status != 0)
+		return status;
+	made = vm_string_from_utf8(realm->heap, origin.text, strlen(origin.text));
+	if (made == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(made);
+	return 0;
 }
 
 /* navigate(kind, frame, url, replace): the window pointed at a URL, resolved against the caller's document. */

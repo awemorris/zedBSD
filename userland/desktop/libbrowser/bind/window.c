@@ -41,7 +41,6 @@
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, const vm_value *args, unsigned count, vm_value *ports);
 static int window_post_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int window_post_origin(struct vm_realm *realm, const struct bind_window *sender, const struct vm_string *target_origin, struct bind_origin *origin);
 static int window_inner_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_named_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -2747,7 +2746,7 @@ bind_window_post(
 	/* No target origin and '*' allow any window; '/' and a URL allow a window of the origin they name. */
 	allowed = target_origin == NULL || vm_string_equal_ascii(target_origin, "*");
 	if (!allowed) {
-		status = window_post_origin(realm, sender, target_origin, &wanted);
+		status = bind_window_post_origin(realm, sender, target_origin, &wanted);
 		if (status != 0)
 			goto cleanup;
 		allowed = bind_origin_same(&wanted, &window->origin);
@@ -2830,14 +2829,15 @@ cleanup:
  * sender's for '/', a URL's for any other.  Throws a SyntaxError when the
  * text is not a URL or names an opaque origin.
  */
-static int
-window_post_origin(
+int
+bind_window_post_origin(
 	struct vm_realm *realm,
 	const struct bind_window *sender,
 	const struct vm_string *target_origin,
 	struct bind_origin *origin)
 {
 	struct wb_buffer text;
+	struct wb_buffer message;
 	struct net_url url;
 	int error;
 
@@ -2856,11 +2856,20 @@ window_post_origin(
 	if (error == 0)
 		error = bind_origin_of_url(&url, origin);
 	net_url_release(&url);
-	wb_buffer_release(&text);
 
 	/* No URL ("null" among them), or one whose origin no window can be the same as. */
-	if (error == EINVAL || (error == 0 && origin->kind == BIND_ORIGIN_OPAQUE))
-		return bind_throw_dom(realm, "SyntaxError", "Invalid target origin in a call to 'postMessage'.");
+	if (error == EINVAL || (error == 0 && origin->kind == BIND_ORIGIN_OPAQUE)) {
+		wb_buffer_init(&message);
+		error = wb_buffer_append_string(&message, "Failed to execute 'postMessage' on 'Window': Invalid target origin '");
+		if (error == 0)
+			error = wb_buffer_append(&message, text.data, text.length);
+		if (error == 0)
+			error = wb_buffer_append_string(&message, "' in a call to 'postMessage'.");
+		if (error == 0)
+			error = bind_throw_dom(realm, "SyntaxError", wb_buffer_string(&message));
+		wb_buffer_release(&message);
+	}
+	wb_buffer_release(&text);
 	return error;
 }
 

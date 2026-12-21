@@ -409,8 +409,8 @@ size_t bind_tape_ports(const struct bind_tape *tape, uint64_t *ids, size_t max);
  * which frame gives for an element), or, for the top-level window of such
  * a frame, its parent and its top (BIND_REMOTE_PARENT, _TOP; frame 0).
  * post takes a message's tape (it is the callee's then, released on either
- * outcome) with the origin it may go to ("*", "/" or one) and the
- * sender's; navigate points the window at a URL (resolved already); info
+ * outcome) with the origin it may go to ("*", or one serialized: "null"
+ * goes to no window) and the sender's; navigate points the window at a URL (resolved already); info
  * tells whether it is closed or how many frames it has.  The calls are
  * made on the caller's thread with its agent held.
  *
