@@ -116,11 +116,13 @@
  * (empty when it gave none), which the page that says why the start page
  * did not open shows (BUG-320).  start is the start page (the options'
  * string) and started says a page was shown: a load that fails before
- * opens that page.  failure_page is that page's data: URL as the view
- * keeps it (NULL until it is shown), owned until the view is gone, while
- * failure_wanted says it was asked for and is not shown yet, and
- * failure_location the start page it stands for: while the page is shown
- * the titlebar shows that location, and reload tries it again.  search is
+ * opens that page.  A later page that cannot be opened (an http, https or
+ * file location the page or the user asked for) opens such a page too, as
+ * a new step after the page shown.  failure_page is that page's data: URL
+ * as the view keeps it (NULL until it is shown), owned until the view is
+ * gone, while failure_wanted says it was asked for and is not shown yet,
+ * and failure_location (owned) the location it stands for: while the page
+ * is shown the titlebar shows that location, and reload tries it again.  search is
  * the URL a search for typed words begins with (the options').
  *
  * instance is the engine's instance the view belongs to, which keeps the
@@ -177,7 +179,7 @@ struct shell_state {
 	int started;
 	char *failure_page;
 	int failure_wanted;
-	const char *failure_location;
+	char *failure_location;
 	struct shell_stats stats;
 	struct shell_autopilot *autopilot;
 	struct kl_app *wake_app;
@@ -238,6 +240,7 @@ static void shell_touch_round(struct shell_state *state);
 static void shell_touch_page(struct shell_state *state, const struct shell_touch_page *made);
 static int shell_open_failure(struct shell_state *state, const char *location, int failure);
 static int shell_failure_shown(const struct shell_state *state);
+static int shell_failure_for(const char *url);
 static int shell_failure_page(const char *location, const char *reason, struct shell_text *page);
 static int shell_text_append(struct shell_text *text, const char *bytes, size_t length);
 static int shell_text_escaped(struct shell_text *text, const char *string);
@@ -1591,6 +1594,8 @@ shell_release(
 	/* The URL of the page that said why the start page did not open, which no view shows any more. */
 	free(state->failure_page);
 	state->failure_page = NULL;
+	free(state->failure_location);
+	state->failure_location = NULL;
 
 	/* The location shown last. */
 	free(state->shown);
@@ -1678,13 +1683,21 @@ shell_load(
 	if (state == BROWSER_LOAD_FAILED)
 		snprintf(shell->load_failure, sizeof(shell->load_failure), "%s", reason);
 
-	/* The start page failed before any page was shown: the page that says why, once (BUG-320). */
+	/*
+	 * The page that says why: for the start page that failed before any
+	 * page was shown, once (BUG-320), and for a later page that could not
+	 * be opened, as a new step after the page shown, unless one is coming
+	 * already.
+	 */
+	failed = 0;
 	if (state == BROWSER_LOAD_FAILED && !shell->started && shell->failure_location == NULL) {
 		failed = shell_open_failure(shell, shell->start, error);
-		if (failed != 0) {
-			printf("ZBROWSER ERROR failure-page error=%s\n", wb_os_error_text(failed));
-			fflush(stdout);
-		}
+	} else if (state == BROWSER_LOAD_FAILED && shell->started && !shell->failure_wanted && shell_failure_for(url)) {
+		failed = shell_open_failure(shell, url, error);
+	}
+	if (failed != 0) {
+		printf("ZBROWSER ERROR failure-page error=%s\n", wb_os_error_text(failed));
+		fflush(stdout);
 	}
 
 	/* The titlebar shows the location of a load as it starts, and the page's again when it stops or fails. */
@@ -2091,7 +2104,13 @@ shell_open_failure(
 {
 	struct shell_text page;
 	char reason[SHELL_FAILURE_MAX + 128U];
+	char *copy;
 	int error;
+
+	/* The location kept for the titlebar and the reload (the caller's string may not outlive the call). */
+	copy = strdup(location);
+	if (copy == NULL)
+		return ENOMEM;
 
 	/* The error in words, with what the view said beyond its number (for example, the certificate's). */
 	if (state->load_failure[0] != '\0') {
@@ -2105,21 +2124,24 @@ shell_open_failure(
 	error = shell_failure_page(location, reason, &page);
 	if (error != 0) {
 		free(page.bytes);
+		free(copy);
 		return error;
 	}
 
-	/* The page asked for in the start page's place. */
+	/* The page asked for in the location's place. */
 	error = browser_view_load(state->view, page.bytes);
 	if (error != 0) {
 		free(page.bytes);
+		free(copy);
 		return error;
 	}
 
 	/* The URL built is the view's now. */
 	free(page.bytes);
 
-	/* The start page it stands for, which the titlebar and the reload use; the page is waited for. */
-	state->failure_location = location;
+	/* The location it stands for, which the titlebar and the reload use; the page is waited for. */
+	free(state->failure_location);
+	state->failure_location = copy;
 	state->failure_wanted = 1;
 
 	/* Succeeded: the window opens on the page that says why. */
@@ -2148,6 +2170,38 @@ shell_failure_shown(
 
 	/* Succeeded: that page is the one shown. */
 	return 1;
+}
+
+/*
+ * Tells whether a location that failed to open, after a page was shown,
+ * gets the page that says why: an http, https or file location.  Other
+ * schemes (mailto:, a scheme nobody handles, a data: URL such as that page
+ * itself) leave the page shown, as other browsers do.
+ */
+static int
+shell_failure_for(
+	const char *url)
+{
+	static const char *const schemes[] = { "http:", "https:", "file:" };
+	size_t index;
+	size_t at;
+
+	/* No location, no page. */
+	if (url == NULL)
+		return 0;
+
+	/* The location's scheme among them, in either case. */
+	for (index = 0; index < sizeof(schemes) / sizeof(schemes[0]); index++) {
+		for (at = 0; schemes[index][at] != '\0'; at++) {
+			if (tolower((unsigned char)url[at]) != schemes[index][at])
+				break;
+		}
+		if (schemes[index][at] == '\0')
+			return 1;
+	}
+
+	/* Any other scheme. */
+	return 0;
 }
 
 /* Builds the data: URL of the page that says why the location did not open, with the reason; nonzero on failure. */
