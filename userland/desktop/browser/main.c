@@ -866,9 +866,9 @@ main_loaded(
 	const char *reason)
 {
 	struct main_page *page;
+	const char *location;
 
 	UNUSED_PARAMETER(view);
-	UNUSED_PARAMETER(url);
 
 	/* A load that starts is counted (--follow sees whether a navigation was carried out). */
 	page = context;
@@ -879,8 +879,15 @@ main_loaded(
 	if (state != BROWSER_LOAD_FAILED)
 		return;
 
-	/* The line, by the location the command line gave. */
-	fprintf(stderr, "browser: cannot load %s: %s", page->options->shell.start, wb_os_error_text(error));
+	/*
+	 * The line, by the location that failed (a navigation of the page's
+	 * scripts, or the command line's); a failure that names none (a step
+	 * in the history) is said by the command line's.
+	 */
+	location = url;
+	if (location == NULL || location[0] == '\0')
+		location = page->options->shell.start;
+	fprintf(stderr, "browser: cannot load %s: %s", location, wb_os_error_text(error));
 	if (reason[0] != '\0')
 		fprintf(stderr, " (TLS: %s)", reason);
 	fputc('\n', stderr);
