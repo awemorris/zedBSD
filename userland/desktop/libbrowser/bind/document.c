@@ -13,6 +13,7 @@
 #include "base/encoding.h"
 #include "bind/internal.h"
 #include "html/html.h"
+#include "net/net.h"
 
 #include <errno.h>
 #include <math.h>
@@ -1739,6 +1740,10 @@ document_domain(
 	vm_value *result)
 {
 	struct dom_document *document;
+	struct bind_window *window;
+	struct vm_string *string;
+	struct wb_buffer text;
+	struct net_url url;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -1749,10 +1754,26 @@ document_domain(
 	if (status != 0)
 		return status;
 
-	/* The location's host name. */
-	status = bind_location_part(bind_window_of(realm), BIND_LOCATION_HOSTNAME, result);
-	if (status != 0)
+	/* The host name of the document's origin: a web origin's own, and none for any other. */
+	window = bind_window_of(realm);
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	status = 0;
+	if (window->origin.kind == BIND_ORIGIN_TUPLE) {
+		status = net_url_parse(window->origin.text, strlen(window->origin.text), NULL, &url);
+		if (status == 0)
+			status = net_url_component(&url, NET_URL_HOSTNAME, &text);
+	}
+	net_url_release(&url);
+	if (status != 0) {
+		wb_buffer_release(&text);
 		return status;
+	}
+	string = vm_string_from_utf8(realm->heap, wb_buffer_string(&text), text.length);
+	wb_buffer_release(&text);
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
 
 	/* Succeeded: the domain is reported. */
 	return 0;

@@ -18,6 +18,8 @@
 #include "base/os-error.h"
 #include "base/stats.h"
 #include "base/os-time.h"
+#include "base/os-file.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -339,6 +341,8 @@ bind_window_create(
 		else
 			made->sandbox = BIND_SANDBOX_ALL;
 	}
+	/* Until its document's origin is told (bind_window_set_origin), it has one of its own that no one shares; a sandbox without allow-same-origin says so at once. */
+	bind_origin_opaque(&made->origin);
 	made->opaque = (made->sandbox & BIND_SANDBOX_ORIGIN) != 0;
 	made->next_timer_id = 1;
 	made->device_scale = 1.0;
@@ -395,9 +399,15 @@ bind_window_sandbox_add(
 	struct bind_window *window,
 	unsigned flags)
 {
+	struct bind_origin origin;
+
 	window->sandbox |= flags & BIND_SANDBOX_ALL;
-	if ((window->sandbox & BIND_SANDBOX_ORIGIN) != 0)
-		window->opaque = 1;
+
+	/* A document without allow-same-origin has an origin of its own, apart from the one its URL names. */
+	if ((window->sandbox & BIND_SANDBOX_ORIGIN) != 0 && (flags & BIND_SANDBOX_ORIGIN) != 0) {
+		bind_origin_opaque(&origin);
+		bind_window_set_origin(window, &origin);
+	}
 }
 
 /*
@@ -1715,7 +1725,7 @@ window_throw_syntax(
 
 /*
  * Tells whether the errors of a script fetched from a URL are muted for the page: they are unless the
- * URL is of the Document's origin (both web URLs of one origin, or both local files), or is
+ * URL is of the document's origin (a web URL of its tuple, or a local file of the file profile), or is
  * a data: or blob: URL the page made itself.  A URL that does not parse is muted.
  */
 static int
@@ -1723,62 +1733,8 @@ window_script_muted(
 	struct bind_window *window,
 	const char *url)
 {
-	struct wb_buffer document_text;
-	struct wb_buffer script_origin;
-	struct wb_buffer document_origin;
-	struct net_url script;
-	struct net_url document;
-	int web;
-	int muted;
-	int status;
-
-	/* A script the page made itself is its own. */
-	if (strncmp(url, "data:", 5U) == 0 || strncmp(url, "blob:", 5U) == 0)
-		return 0;
-
-	/* Both URLs, parsed. */
-	muted = 1;
-	wb_buffer_init(&document_text);
-	wb_buffer_init(&script_origin);
-	wb_buffer_init(&document_origin);
-	memset(&script, 0, sizeof(script));
-	memset(&document, 0, sizeof(document));
-	status = bind_document_url(window->document, 0, &document_text);
-	if (status == 0)
-		status = net_url_parse(url, strlen(url), NULL, &script);
-	if (status == 0)
-		status = net_url_parse(wb_buffer_string(&document_text), document_text.length, NULL, &document);
-	if (status != 0)
-		goto cleanup;
-
-	/* Two local files are of one origin. */
-	if (strcmp(script.scheme, "file") == 0 && strcmp(document.scheme, "file") == 0) {
-		muted = 0;
-		goto cleanup;
-	}
-
-	/* Two web URLs are when their origins are the same. */
-	web = net_http_is_web(script.scheme) && net_http_is_web(document.scheme);
-	if (!web)
-		goto cleanup;
-	status = net_url_component(&script, NET_URL_ORIGIN, &script_origin);
-	if (status == 0)
-		status = net_url_component(&document, NET_URL_ORIGIN, &document_origin);
-	if (status != 0)
-		goto cleanup;
-	if (script_origin.length == document_origin.length && memcmp(script_origin.data, document_origin.data, script_origin.length) == 0)
-		muted = 0;
-
-cleanup:
-	/* The parsed copies are released on every path. */
-	net_url_release(&script);
-	net_url_release(&document);
-	wb_buffer_release(&script_origin);
-	wb_buffer_release(&document_origin);
-	wb_buffer_release(&document_text);
-
-	/* Succeeded: whether the errors are muted. */
-	return muted;
+	/* Its own: what the document's origin owns (a data: or blob: URL too); a URL that does not parse is muted. */
+	return !bind_origin_owns_url(&window->origin, url);
 }
 
 /*
@@ -2720,7 +2676,6 @@ bind_window_post(
 	struct vm_string *origin;
 	struct vm_cell *roots[4];
 	vm_value option;
-	vm_value origin_value;
 	vm_value event_value;
 	vm_value timer_args[2];
 	vm_value ignored;
@@ -2770,10 +2725,11 @@ bind_window_post(
 	}
 
 	/* '*' and '/' allow this window; an exact origin does too. */
-	status = bind_location_part(window, BIND_LOCATION_ORIGIN, &origin_value);
-	if (status != 0)
+	origin = vm_string_from_utf8(realm->heap, window->origin.text, strlen(window->origin.text));
+	if (origin == NULL) {
+		status = ENOMEM;
 		goto cleanup;
-	origin = (struct vm_string *)vm_value_as_cell(origin_value);
+	}
 	roots[1] = &origin->cell;
 	allowed = target_origin == NULL || vm_string_equal_ascii(target_origin, "*") ||
 	    vm_string_equal_ascii(target_origin, "/") || vm_string_equal(target_origin, origin);
@@ -2799,10 +2755,11 @@ bind_window_post(
 	/* The event names the sender's origin and its global. */
 	event->origin = origin;
 	if (sender != window) {
-		status = bind_location_part(sender, BIND_LOCATION_ORIGIN, &origin_value);
-		if (status != 0)
+		event->origin = vm_string_from_utf8(realm->heap, sender->origin.text, strlen(sender->origin.text));
+		if (event->origin == NULL) {
+			status = ENOMEM;
 			goto cleanup;
-		event->origin = (struct vm_string *)vm_value_as_cell(origin_value);
+		}
 	}
 	status = bind_window_view(realm, window, sender, &event->source);
 	if (status != 0)
@@ -3056,4 +3013,140 @@ window_trace(
 		vm_heap_mark(heap, &window->local_storage->cell);
 	if (window->session_storage != NULL)
 		vm_heap_mark(heap, &window->session_storage->cell);
+}
+
+/*
+ * Makes a new opaque origin: the same as nothing but its copies.
+ */
+void
+bind_origin_opaque(
+	struct bind_origin *origin)
+{
+	static uint64_t next;
+
+	/* A number no other opaque origin of the process has. */
+	memset(origin, 0, sizeof(*origin));
+	origin->kind = BIND_ORIGIN_OPAQUE;
+	origin->id = portable_atomic_add_fetch(&next, 1, PORTABLE_RELAXED);
+	snprintf(origin->text, sizeof(origin->text), "null");
+}
+
+/*
+ * Makes the origin of a document made from a URL: a web URL's tuple, the
+ * profile local files share, the creator's tuple for a blob: URL, and an
+ * opaque origin for any other (a data: or about: URL).  Returns 0.
+ */
+int
+bind_origin_of_url(
+	const struct net_url *url,
+	struct bind_origin *origin)
+{
+	struct wb_buffer text;
+	int error;
+
+	/* A local file is of the profile every local file shares. */
+	if (url->scheme != NULL && strcmp(url->scheme, "file") == 0) {
+		memset(origin, 0, sizeof(*origin));
+		origin->kind = BIND_ORIGIN_FILE;
+		snprintf(origin->text, sizeof(origin->text), "null");
+		return 0;
+	}
+
+	/* A web URL's origin, and a blob: URL's of one. */
+	if (url->scheme != NULL && (net_http_is_web(url->scheme) || strcmp(url->scheme, "blob") == 0)) {
+		wb_buffer_init(&text);
+		error = net_url_component(url, NET_URL_ORIGIN, &text);
+		if (error == 0 && strstr(wb_buffer_string(&text), "://") != NULL && text.length < sizeof(origin->text)) {
+			memset(origin, 0, sizeof(*origin));
+			origin->kind = BIND_ORIGIN_TUPLE;
+			memcpy(origin->text, text.data, text.length);
+			origin->text[text.length] = '\0';
+			wb_buffer_release(&text);
+			return 0;
+		}
+		wb_buffer_release(&text);
+	}
+
+	/* Any other URL's document has an origin of its own. */
+	bind_origin_opaque(origin);
+	return 0;
+}
+
+/*
+ * Tells whether two origins are the same.
+ */
+int
+bind_origin_same(
+	const struct bind_origin *a,
+	const struct bind_origin *b)
+{
+	if (a->kind != b->kind)
+		return 0;
+	if (a->kind == BIND_ORIGIN_TUPLE)
+		return strcmp(a->text, b->text) == 0;
+	if (a->kind == BIND_ORIGIN_FILE)
+		return 1;
+	return a->id != 0 && a->id == b->id;
+}
+
+/*
+ * Tells whether a URL is of an origin's own: a data: or blob: URL always;
+ * a local file (an absolute path, or a file: URL) when the origin is the
+ * file profile; a web URL when it has the origin's tuple.
+ */
+int
+bind_origin_owns_url(
+	const struct bind_origin *origin,
+	const char *url)
+{
+	struct wb_buffer text;
+	struct net_url parsed;
+	int own;
+	int error;
+
+	if (strncmp(url, "data:", 5U) == 0 || strncmp(url, "blob:", 5U) == 0)
+		return 1;
+
+	/* A local file's path. */
+	if (wb_os_path_is_absolute(url))
+		return origin->kind == BIND_ORIGIN_FILE;
+
+	/* Any other URL, by its scheme. */
+	memset(&parsed, 0, sizeof(parsed));
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error != 0)
+		return 0;
+	own = 0;
+	if (parsed.scheme != NULL && strcmp(parsed.scheme, "file") == 0) {
+		own = origin->kind == BIND_ORIGIN_FILE;
+	} else if (parsed.scheme != NULL && net_http_is_web(parsed.scheme) && origin->kind == BIND_ORIGIN_TUPLE) {
+		wb_buffer_init(&text);
+		error = net_url_component(&parsed, NET_URL_ORIGIN, &text);
+		own = error == 0 && strcmp(wb_buffer_string(&text), origin->text) == 0;
+		wb_buffer_release(&text);
+	}
+	net_url_release(&parsed);
+	return own;
+}
+
+/*
+ * The origin of a window's document.
+ */
+const struct bind_origin *
+bind_window_origin(
+	const struct bind_window *window)
+{
+	return &window->origin;
+}
+
+/*
+ * Gives a window's document its origin.
+ */
+void
+bind_window_set_origin(
+	struct bind_window *window,
+	const struct bind_origin *origin)
+{
+	window->origin = *origin;
+	window->opaque = origin->kind == BIND_ORIGIN_OPAQUE;
 }

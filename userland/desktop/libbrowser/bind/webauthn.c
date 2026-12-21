@@ -421,9 +421,9 @@ webauthn_permission(
 			break;
 		wb_buffer_init(&child_origin);
 		wb_buffer_init(&parent_origin);
-		error = webauthn_location(child, BIND_LOCATION_ORIGIN, &child_origin);
+		error = wb_buffer_append_string(&child_origin, bind_window_origin(child)->text);
 		if (error == 0)
-			error = webauthn_location(parent, BIND_LOCATION_ORIGIN, &parent_origin);
+			error = wb_buffer_append_string(&parent_origin, bind_window_origin(parent)->text);
 		if (error == 0 && (child_origin.length != parent_origin.length || memcmp(child_origin.data, parent_origin.data, child_origin.length) != 0 ||
 		    strcmp(wb_buffer_string(&child_origin), "null") == 0)) {
 			/* A frame of another origin: its allow attribute must give the feature. */
@@ -445,7 +445,7 @@ webauthn_permission(
 
 	/* The top window's origin, for the client data of a frame of another origin. */
 	if (error == 0 && *cross_origin)
-		error = webauthn_location(child, BIND_LOCATION_ORIGIN, top_origin);
+		error = wb_buffer_append_string(top_origin, bind_window_origin(child)->text);
 	return error;
 }
 
@@ -871,7 +871,7 @@ webauthn_native_begin(
 	}
 
 	/* The origin of the document: a web origin, in a secure context. */
-	error = webauthn_location(window, BIND_LOCATION_ORIGIN, &origin);
+	error = wb_buffer_append_string(&origin, bind_window_origin(window)->text);
 	if (error == 0)
 		error = webauthn_location(window, BIND_LOCATION_HOSTNAME, &hostname);
 	if (error == 0)
