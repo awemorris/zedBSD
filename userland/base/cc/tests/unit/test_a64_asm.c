@@ -208,7 +208,9 @@ expect_assembles(
  * Values referenced: [ARMARM] MRS (bits 31:20 are 0xD53 for op0 = 3, then op1 at 18:16, CRn at 15:12, CRm at 11:8, op2 at 7:5 and Rt at 4:0;
  * CNTVCT_EL0 is 3,3,14,0,2, CNTFRQ_EL0 is 3,3,14,0,0, TPIDR_EL0 is 3,3,13,0,2), the hints (HINT #1 is YIELD: 0xD503201F | 1 << 5), ISB (CRm 15:
  * 0xD5033FDF), DSB (0xD503309F | CRm << 8, ISH is 0b1011), SYS (DC CVAU is op1 3, CRn 7, CRm 11, op2 1: 0xD5080000 | 3 << 16 | 7 << 12 | 11 << 8 | 1 << 5;
- * IC IVAU has CRm 5), FADD (double: 0x1E602800 | Rm << 16 | Rn << 5 | Rd), ADD (immediate, 32-bit: 0x11000000 | imm12 << 10 | Rn << 5 | Rd) and RET (0xD65F03C0).
+ * IC IVAU has CRm 5), FADD (double: 0x1E602800 | Rm << 16 | Rn << 5 | Rd; single: 0x1E202800 | the same fields), ADD (immediate, 32-bit: 0x11000000 | imm12 << 10 | Rn << 5 | Rd),
+ * ADD (shifted register, 64-bit: 0x8B000000 | Rm << 16 | Rn << 5 | Rd), LDR (unsigned offset, 64-bit: 0xF9400000 | imm12 << 10 | Rn << 5 | Rt, with imm12 the offset over 8), STR (the same with 0xF9000000),
+ * STP and LDP of x29 and x30 at [sp] (0xA9000000 and 0xA9400000 | Rt2 << 10 | Rn << 5 | Rt), BL (0x94000000 | imm26, +4 bytes is 1) and RET (0xD65F03C0).
  */
 static void
 test_text_of_statements(void)
@@ -225,6 +227,11 @@ test_text_of_statements(void)
 	static const char *const add_pieces[] = { "\tadd w9, w9, #40\n", NULL };
 	static const char *const empty_pieces[] = { "\tret\n", NULL };
 	static const char *const clobber_pieces[] = { "\tnop\n", NULL };
+	static const char *const memory_pieces[] = { "\tldr x9, [x10]\n", NULL };
+	static const char *const single_pieces[] = { "\tfadd s16, s16, s16\n", NULL };
+	static const char *const single_default_pieces[] = { "\tfadd s16, s17, s18\n", NULL };
+	static const char *const saved_pieces[] = { "\tstr\tx19, ", "\tstr\tx20, ", "\tadd x19, x19, x20\n", "\tldr\tx19, ", "\tldr\tx20, ", NULL };
+	static const char *const link_pieces[] = { "\tstp\tx29, x30, [sp]\n", "\tbl 1f\n", "\tldp\tx29, x30, [sp]\n", NULL };
 	static const struct statement_case cases[] = {
 		{ "cntvct", "unsigned long f(void){unsigned long t;__asm__ volatile(\"mrs %0, cntvct_el0\":\"=r\"(t));return t;}\n", time_pieces, { 0xD53BE049U } },
 		{ "cntfrq", "unsigned long f(void){unsigned long t;__asm__ volatile(\"mrs %0, cntfrq_el0\":\"=r\"(t));return t;}\n", frequency_pieces, { 0xD53BE009U } },
@@ -237,7 +244,12 @@ test_text_of_statements(void)
 		{ "fadd", "double f(double a,double b){double d;__asm__(\"fadd %d0, %d1, %d2\":\"=w\"(d):\"w\"(a),\"w\"(b));return d;}\n", fadd_pieces, { 0x1E722A30U } },
 		{ "add", "int f(int y){int x;__asm__(\"add %w0, %w1, #%2\":\"=r\"(x):\"0\"(y),\"i\"(40));return x;}\n", add_pieces, { 0x1100A129U } },
 		{ "empty", "void f(void){__asm__ volatile(\"\":::\"memory\");}\n", empty_pieces, { 0xD65F03C0U } },
-		{ "clobber", "void f(void){__asm__ volatile(\"nop\":::\"x19\",\"v8\");}\n", clobber_pieces, { 0xD503201FU } }
+		{ "clobber", "void f(void){__asm__ volatile(\"nop\":::\"x19\",\"v8\");}\n", clobber_pieces, { 0xD503201FU } },
+		{ "memory", "unsigned long f(unsigned long *p){unsigned long x;__asm__(\"ldr %0, %1\":\"=r\"(x):\"m\"(*p));return x;}\n", memory_pieces, { 0xF9400149U } },
+		{ "single", "float f(float a){__asm__(\"fadd %s0, %s0, %s0\":\"+w\"(a));return a;}\n", single_pieces, { 0x1E302A10U } },
+		{ "single default", "float f(float a,float b){float d;__asm__(\"fadd %0, %1, %2\":\"=w\"(d):\"w\"(a),\"w\"(b));return d;}\n", single_default_pieces, { 0x1E322A30U } },
+		{ "callee saved", "unsigned long f(unsigned long a,unsigned long b){unsigned long x=a,y=b;__asm__ volatile(\"add %0, %0, %1\":\"+r\"(x),\"+r\"(y)::\"x0\",\"x1\",\"x2\",\"x3\",\"x4\",\"x5\",\"x6\",\"x7\",\"x8\",\"x9\",\"x10\",\"x11\",\"x12\",\"x13\",\"x14\");return x+y;}\n", saved_pieces, { 0x8B140273U, 0xF9000BB3U, 0xF9400BB3U } },
+		{ "link register", "void f(void){__asm__ volatile(\"bl 1f\\n1:\":::\"lr\");}\n", link_pieces, { 0x94000001U, 0xA9007BFDU, 0xA9407BFDU } }
 	};
 	struct fe_test_unit unit;
 	struct zc_buf text;
