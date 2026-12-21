@@ -214,6 +214,7 @@ static void list_round_span(const struct list_shape *shape, layout_unit y, layou
 static void list_round_borders(struct list_walk *walk, const struct layout_box *box, const struct list_shape *outer);
 static void list_shadows(struct list_walk *walk, const struct layout_box *box);
 static void list_shadow(struct list_walk *walk, const struct list_shape *border, const struct css_shadow *shadow);
+static struct paint_shadow *list_shadow_scaled(struct wb_arena *arena, const struct paint_shadow *source, float scale_x, float scale_y);
 static void list_grow_shape(const struct list_shape *shape, layout_unit amount, struct list_shape *grown);
 static void list_outline(struct list_walk *walk, const struct layout_box *box);
 static float list_inline_opacity(const struct layout_box *box);
@@ -4881,6 +4882,10 @@ list_scale(
 {
 	struct paint_item *item;
 	struct paint_glyph *glyphs;
+	const struct paint_shadow *shadow_from;
+	struct paint_shadow *shadow_to;
+	layout_unit shadow_x;
+	layout_unit shadow_y;
 	layout_unit origin_x;
 	layout_unit origin_y;
 	float scale_x;
@@ -4894,14 +4899,38 @@ list_scale(
 		return;
 
 	/* Each item. */
+	shadow_from = NULL;
+	shadow_to = NULL;
 	for (index = first; index < walk->list->items.count; index++) {
 		item = wb_vector_at(&walk->list->items, index);
 		if (item->kind == PAINT_UNCLIP)
 			continue;
 		if (item->kind == PAINT_TEXT && item->vertical)
 			continue;
+
+		/* A blurred shadow's piece scales its shadow too (the pieces of one shadow share the scaled copy), and its place from the box's corner. */
+		if (item->shadow != NULL) {
+			if (item->shadow != shadow_from) {
+				shadow_to = list_shadow_scaled(&walk->list->arena, item->shadow, scale_x, scale_y);
+				if (shadow_to == NULL) {
+					walk->error = ENOMEM;
+					return;
+				}
+				shadow_from = item->shadow;
+			}
+			shadow_x = origin_x + (layout_unit)((float)(item->x + item->shadow_x - origin_x) * scale_x);
+			shadow_y = origin_y + (layout_unit)((float)(item->y + item->shadow_y - origin_y) * scale_y);
+			item->shadow = shadow_to;
+		} else {
+			shadow_x = 0;
+			shadow_y = 0;
+		}
 		item->x = origin_x + (layout_unit)((float)(item->x - origin_x) * scale_x);
 		item->y = origin_y + (layout_unit)((float)(item->y - origin_y) * scale_y);
+		if (item->shadow != NULL) {
+			item->shadow_x = shadow_x - item->x;
+			item->shadow_y = shadow_y - item->y;
+		}
 
 		/* A group's map is applied before this scale, so the scale goes through it: the same map as the scaled group draws it. */
 		if (item->kind == PAINT_GROUP && item->transformed && scale_x > 0.0f && scale_y > 0.0f) {
@@ -5473,6 +5502,51 @@ list_shadows(
 	}
 }
 
+/* Brings a length in layout units that may be too large into the range of one. */
+static layout_unit
+list_shadow_unit(
+	int64_t value)
+{
+	if (value > INT32_MAX)
+		return INT32_MAX;
+	if (value < INT32_MIN)
+		return INT32_MIN;
+	return (layout_unit)value;
+}
+
+/*
+ * Makes a copy of a blurred shadow's rounded rectangle in an arena, scaled by the two scales (the standard
+ * deviation by the geometric mean of them, kept within its range).  NULL when there is no memory.
+ */
+static struct paint_shadow *
+list_shadow_scaled(
+	struct wb_arena *arena,
+	const struct paint_shadow *source,
+	float scale_x,
+	float scale_y)
+{
+	struct paint_shadow *shape;
+	float mean;
+	int corner;
+
+	shape = wb_arena_alloc(arena, sizeof(*shape));
+	if (shape == NULL)
+		return NULL;
+	shape->width = (layout_unit)((float)source->width * scale_x);
+	shape->height = (layout_unit)((float)source->height * scale_y);
+	for (corner = 0; corner < 4; corner++) {
+		shape->radius[corner][0] = (layout_unit)((float)source->radius[corner][0] * scale_x);
+		shape->radius[corner][1] = (layout_unit)((float)source->radius[corner][1] * scale_y);
+	}
+	mean = sqrtf(fabsf(scale_x * scale_y));
+	shape->deviation = (layout_unit)((float)source->deviation * mean);
+	if (shape->deviation <= 0)
+		shape->deviation = 1;
+	if (shape->deviation > PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT)
+		shape->deviation = PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT;
+	return shape;
+}
+
 /*
  * Paints one outer shadow: the border box's shape moved by the offset and
  * grown by the spread.  A sharp one is the shape in the color; a blurred one
@@ -5492,7 +5566,7 @@ list_shadow(
 	struct paint_shadow *shape;
 	struct paint_item *item;
 	layout_unit blur;
-	layout_unit reach;
+	int64_t reach;
 	size_t first;
 	size_t index;
 	int corner;
@@ -5537,13 +5611,15 @@ list_shadow(
 	shape->deviation = blur / 2;
 	if (shape->deviation <= 0)
 		shape->deviation = 1;
+	if (shape->deviation > PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT)
+		shape->deviation = PAINT_SHADOW_DEVIATION_MAX * LAYOUT_UNIT;
 
-	/* The rectangle the shape reaches, in pieces around the border box. */
-	reach = shape->deviation * PAINT_SHADOW_REACH;
-	area.x = moved.x - reach;
-	area.y = moved.y - reach;
-	area.width = moved.width + 2 * reach;
-	area.height = moved.height + 2 * reach;
+	/* The rectangle the shape reaches, in pieces around the border box (a size that does not fit stops at the most). */
+	reach = (int64_t)shape->deviation * PAINT_SHADOW_REACH;
+	area.x = list_shadow_unit((int64_t)moved.x - reach);
+	area.y = list_shadow_unit((int64_t)moved.y - reach);
+	area.width = list_shadow_unit((int64_t)moved.width + 2 * reach);
+	area.height = list_shadow_unit((int64_t)moved.height + 2 * reach);
 	first = walk->list->items.count;
 	list_rect_around(walk, &area, shadow->color, border);
 
@@ -6084,8 +6160,8 @@ list_vt_scale(
 	return (layout_unit)((int64_t)value * to / from);
 }
 
-/* Moves the items from an index on, painted in a source rectangle, into a destination one. */
-static void
+/* Moves the items from an index on, painted in a source rectangle, into a destination one.  0, or ENOMEM. */
+static int
 list_vt_remap(
 	struct paint_list *list,
 	size_t first,
@@ -6096,6 +6172,10 @@ list_vt_remap(
 	layout_unit dh)
 {
 	struct paint_item *item;
+	const struct paint_shadow *shadow_from;
+	struct paint_shadow *shadow_to;
+	layout_unit shadow_x;
+	layout_unit shadow_y;
 	size_t index;
 	float scale_x;
 	float scale_y;
@@ -6103,10 +6183,31 @@ list_vt_remap(
 	/* The scale on each axis (a map goes through it as list_scale has it). */
 	scale_x = from->width > 0 ? (float)dw / (float)from->width : 1.0f;
 	scale_y = from->height > 0 ? (float)dh / (float)from->height : 1.0f;
+	shadow_from = NULL;
+	shadow_to = NULL;
 	for (index = first; index < list->items.count; index++) {
 		item = wb_vector_at(&list->items, index);
+
+		/* A blurred shadow's piece scales its shadow too (the pieces of one shadow share the scaled copy). */
+		shadow_x = 0;
+		shadow_y = 0;
+		if (item->shadow != NULL) {
+			if (item->shadow != shadow_from) {
+				shadow_to = list_shadow_scaled(&list->arena, item->shadow, scale_x, scale_y);
+				if (shadow_to == NULL)
+					return ENOMEM;
+				shadow_from = item->shadow;
+			}
+			shadow_x = dx + list_vt_scale(item->x + item->shadow_x - from->x, dw, from->width);
+			shadow_y = dy + list_vt_scale(item->y + item->shadow_y - from->y, dh, from->height);
+			item->shadow = shadow_to;
+		}
 		item->x = dx + list_vt_scale(item->x - from->x, dw, from->width);
 		item->y = dy + list_vt_scale(item->y - from->y, dh, from->height);
+		if (item->shadow != NULL) {
+			item->shadow_x = shadow_x - item->x;
+			item->shadow_y = shadow_y - item->y;
+		}
 		if (item->kind == PAINT_GROUP && item->transformed) {
 			item->map_x = dx + list_vt_scale(item->map_x - from->x, dw, from->width);
 			item->map_y = dy + list_vt_scale(item->map_y - from->y, dh, from->height);
@@ -6120,6 +6221,7 @@ list_vt_remap(
 			item->height = list_vt_scale(item->height, dh, from->height);
 		}
 	}
+	return 0;
 }
 
 /*
@@ -6184,6 +6286,8 @@ list_vt_image(
 	struct paint_glyph *glyphs;
 	struct img_bitmap *record;
 	struct css_filter *filters;
+	const struct paint_shadow *shadow_from;
+	struct paint_shadow *shadow_to;
 	struct layout_rect from;
 	layout_unit dx;
 	layout_unit dy;
@@ -6227,6 +6331,8 @@ list_vt_image(
 	list_vt_fit(box, &from, &left, &top, &width, &height);
 
 	first = walk->list->items.count;
+	shadow_from = NULL;
+	shadow_to = NULL;
 	if (snapshot != NULL) {
 		for (index = 0; index < snapshot->count && walk->error == 0; index++) {
 			item = snapshot->items[index];
@@ -6258,6 +6364,20 @@ list_vt_image(
 				memcpy(filters, item.filters, (size_t)item.filter_count * sizeof(*filters));
 				item.filters = filters;
 			}
+
+			/* A blurred shadow is copied too (the pieces of one shadow share the copy). */
+			if (item.shadow != NULL) {
+				if (item.shadow != shadow_from) {
+					shadow_to = wb_arena_alloc(&walk->list->arena, sizeof(*shadow_to));
+					if (shadow_to == NULL) {
+						walk->error = ENOMEM;
+						return;
+					}
+					*shadow_to = *item.shadow;
+					shadow_from = item.shadow;
+				}
+				item.shadow = shadow_to;
+			}
 			error = wb_vector_push(&walk->list->items, &item);
 			if (error != 0)
 				walk->error = error;
@@ -6269,7 +6389,9 @@ list_vt_image(
 			return;
 		}
 	}
-	list_vt_remap(walk->list, first, &from, dx + left, dy + top, width, height);
+	error = list_vt_remap(walk->list, first, &from, dx + left, dy + top, width, height);
+	if (error != 0)
+		walk->error = error;
 }
 
 /*
@@ -6307,7 +6429,7 @@ snapshot_image(
 }
 
 /*
- * Makes the images and the filters the items of a snapshot point at the snapshot's own, so that nothing of the
+ * Makes the images, the filters and the shadows the items of a snapshot point at the snapshot's own, so that nothing of the
  * list they were painted into is needed any more.  Items that show the same bitmap (the tiles of a repeated
  * background) share one record of the snapshot's; an item whose bitmap cannot be kept is left out.  0, or ENOMEM.
  */
@@ -6320,8 +6442,11 @@ snapshot_own(
 		struct img_bitmap *own;
 	} *seen;
 	struct paint_item *item;
+	const struct paint_shadow *shadow_from;
+	struct paint_shadow *shadow_to;
 	size_t images;
 	size_t filters;
+	size_t shadows;
 	size_t used;
 	size_t index;
 	size_t kept;
@@ -6331,8 +6456,11 @@ snapshot_own(
 
 	images = 0;
 	filters = 0;
+	shadows = 0;
 	for (index = 0; index < snapshot->count; index++) {
 		item = &snapshot->items[index];
+		if (item->shadow != NULL)
+			shadows++;
 		if (item->image != NULL)
 			images++;
 		if (item->filters != NULL && item->filter_count > 0)
@@ -6340,20 +6468,33 @@ snapshot_own(
 	}
 	snapshot->images = calloc(images == 0 ? 1 : images, sizeof(*snapshot->images));
 	snapshot->filters = calloc(filters == 0 ? 1 : filters, sizeof(*snapshot->filters));
+	snapshot->shadows = calloc(shadows == 0 ? 1 : shadows, sizeof(*snapshot->shadows));
 
 	/* The bitmaps seen so far, by address (open addressing; a record NULL is a bitmap that could not be kept). */
 	slots = 16;
 	while (slots < images * 2)
 		slots *= 2;
 	seen = calloc(slots, sizeof(*seen));
-	if (snapshot->images == NULL || snapshot->filters == NULL || seen == NULL) {
+	if (snapshot->images == NULL || snapshot->filters == NULL || snapshot->shadows == NULL || seen == NULL) {
 		free(seen);
 		return ENOMEM;
 	}
 	used = 0;
 	kept = 0;
+	shadow_from = NULL;
+	shadow_to = NULL;
 	for (index = 0; index < snapshot->count; index++) {
 		item = &snapshot->items[index];
+
+		/* A blurred shadow is the snapshot's own (the pieces of one shadow share one). */
+		if (item->shadow != NULL) {
+			if (item->shadow != shadow_from) {
+				shadow_from = item->shadow;
+				shadow_to = &snapshot->shadows[snapshot->shadow_count++];
+				*shadow_to = *item->shadow;
+			}
+			item->shadow = shadow_to;
+		}
 		if (item->filters != NULL && item->filter_count > 0) {
 			memcpy(&snapshot->filters[used], item->filters, (size_t)item->filter_count * sizeof(*item->filters));
 			item->filters = &snapshot->filters[used];
@@ -6495,6 +6636,7 @@ paint_snapshot_release(
 		img_bitmap_release(&snapshot->images[index]);
 	free(snapshot->images);
 	free(snapshot->filters);
+	free(snapshot->shadows);
 	free(snapshot->items);
 	free(snapshot->glyphs);
 	free(snapshot);

@@ -80,6 +80,9 @@ enum paint_kind {
 /* How many standard deviations past its shape a blurred box shadow is drawn (the Gaussian holds 0.13% beyond). */
 #define PAINT_SHADOW_REACH	3
 
+/* The most a shadow's standard deviation is, in pixels (a larger blur is drawn as this one). */
+#define PAINT_SHADOW_DEVIATION_MAX	128
+
 /*
  * A blurred box shadow's rounded rectangle (in the list's arena, shared by
  * its pieces): its size, its corners (horizontal and vertical radius of
@@ -337,7 +340,7 @@ struct paint_clips {
  * with their glyphs, where they were and the size of the border box they belong to.  The items point only at
  * what the snapshot owns: every image record is one of images (items that showed the same bitmap share one) and
  * keeps its pixels by a hold (a record without a hold has no pixels either: a video's stand-in), every filter
- * list is a part of filters.
+ * list is a part of filters, every blurred shadow is one of shadows.
  */
 struct paint_snapshot {
 	struct paint_item *items;
@@ -348,6 +351,8 @@ struct paint_snapshot {
 	size_t image_count;
 	struct css_filter *filters;
 	size_t filter_count;
+	struct paint_shadow *shadows;
+	size_t shadow_count;
 	layout_unit x;
 	layout_unit y;
 	layout_unit width;
