@@ -138,7 +138,7 @@ enum js_node_kind {
 #define JS_FLAG_METHOD		0x10000U
 #define JS_FLAG_BLOCK_FUNCTION	0x20000U	/* set by the compiler: a function declaration made when its block is entered */
 #define JS_FLAG_STATIC_INIT	0x40000U	/* made by the compiler: the function that runs a class's static fields and blocks */
-#define JS_FLAG_IMPORT_CALL	0x80000U	/* made by the parser: the call that stands for import(); the compiler adds the base URL and the source flags of the script or module as a third and a fourth argument */
+#define JS_FLAG_IMPORT_CALL	0x80000U	/* made by the parser: the call that stands for import(); the compiler calls the realm's loader of import() with the specifier, the options and the base URL of the script or module */
 #define JS_FLAG_ANNEX_B_VAR	0x400000U	/* set by the compiler: a block's function declaration in sloppy code whose var takes the function when the declaration runs */
 #define JS_FLAG_EVAL_NEW_TARGET	0x200000U	/* made by the compiler: a direct eval's call whose code may write new.target */
 #define JS_FLAG_FIELD_NEW_TARGET	0x100000U	/* made by the compiler: a new.target in an instance field's initializer, or a direct eval's call in one (the code's new.target is undefined) */

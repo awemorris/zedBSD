@@ -989,6 +989,32 @@ prelude_event_trusted(
 	return 0;
 }
 
+/* Appends the base URL of a document (the first HTML <base href> against its URL, or the URL), serialized; about:blank for no document. */
+static int
+prelude_document_base_text(
+	struct dom_document *document,
+	struct wb_buffer *text)
+{
+	struct net_url url;
+	int status;
+
+	/* The base, as the document's URL reflection finds it; about:blank when there is none. */
+	status = 0;
+	if (document != NULL) {
+		memset(&url, 0, sizeof(url));
+		status = bind_reflection_base(document, &url);
+		if (status == 0) {
+			status = net_url_serialize(&url, 0, text);
+			net_url_release(&url);
+		}
+	}
+	if (document == NULL || (status != 0 && status != ENOMEM)) {
+		wb_buffer_clear(text);
+		status = wb_buffer_append_string(text, "about:blank");
+	}
+	return status;
+}
+
 /* documentBase(node): the base URL of a node's document (the first HTML <base href> against its URL, or the URL), serialized; about:blank for a value that is no node. */
 static int
 prelude_document_base(
@@ -1000,7 +1026,6 @@ prelude_document_base(
 {
 	struct dom_node *node;
 	struct dom_document *document;
-	struct net_url url;
 	struct wb_buffer text;
 	struct vm_string *string;
 	int status;
@@ -1015,21 +1040,9 @@ prelude_document_base(
 	else if (node != NULL)
 		document = node->document;
 
-	/* The base, as the document's URL reflection finds it; about:blank when there is none. */
+	/* Its base URL. */
 	wb_buffer_init(&text);
-	status = 0;
-	if (document != NULL) {
-		memset(&url, 0, sizeof(url));
-		status = bind_reflection_base(document, &url);
-		if (status == 0) {
-			status = net_url_serialize(&url, 0, &text);
-			net_url_release(&url);
-		}
-	}
-	if (document == NULL || (status != 0 && status != ENOMEM)) {
-		wb_buffer_clear(&text);
-		status = wb_buffer_append_string(&text, "about:blank");
-	}
+	status = prelude_document_base_text(document, &text);
 	if (status != 0) {
 		wb_buffer_release(&text);
 		return status;
@@ -3669,7 +3682,12 @@ prelude_view_transition_duration(
 	return 0;
 }
 
-/* importModule(url, json, flags): the namespace of the module at the URL, loaded for import() from a script whose source has the flags; a failure is thrown. */
+/*
+ * importModule(specifier, json, referrer): the namespace of the module the specifier names, loaded for import().  The
+ * specifier is resolved against the referrer (the base URL of the script or module the import() is in) or, when that is
+ * undefined, the document's base URL.  Whether the module is let in as the script's own is decided here, from the source
+ * of the page's script that is running (what the loader's caller could say is not asked).  A failure is thrown.
+ */
 static int
 prelude_import_module(
 	struct vm_realm *realm,
@@ -3678,9 +3696,10 @@ prelude_import_module(
 	unsigned count,
 	vm_value *result)
 {
+	const struct vm_script_source *script;
 	struct bind_window *window;
-	struct wb_buffer href;
-	vm_value flags;
+	struct wb_buffer specifier;
+	struct wb_buffer base;
 	unsigned source_flags;
 	int present;
 	int status;
@@ -3690,19 +3709,53 @@ prelude_import_module(
 	window = bind_window_of(realm);
 	if (window->host.import_module == NULL)
 		return vm_throw_error(realm, VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
-	wb_buffer_init(&href);
-	status = prelude_utf8_argument(args, count, 0, &href, &present);
+
+	/* The specifier. */
+	wb_buffer_init(&specifier);
+	wb_buffer_init(&base);
+	status = prelude_utf8_argument(args, count, 0, &specifier, &present);
 	if (status != 0 || !present) {
-		wb_buffer_release(&href);
+		wb_buffer_release(&specifier);
 		return status;
 	}
-	source_flags = 0U;
-	flags = js_argument(args, count, 2);
-	if (vm_value_is_number(flags))
-		source_flags = (unsigned)vm_value_as_number(flags);
-	status = window->host.import_module(window->host.context, window, wb_buffer_string(&href), js_argument(args, count, 1) == vm_value_boolean(1), source_flags, result);
-	wb_buffer_release(&href);
+
+	/* The base: the referrer, else the document's. */
+	status = prelude_utf8_argument(args, count, 2, &base, &present);
+	if (status == 0 && !present)
+		status = prelude_document_base_text(window->document, &base);
+	if (status != 0) {
+		wb_buffer_release(&specifier);
+		wb_buffer_release(&base);
+		return status;
+	}
+
+	/* The flags of the source of the page's script that called import(). */
+	script = vm_script_source_of(vm_incumbent_source(realm->heap));
+	source_flags = script != NULL ? script->flags : 0U;
+	status = window->host.import_module(window->host.context, window, wb_buffer_string(&specifier), wb_buffer_string(&base),
+	    js_argument(args, count, 1) == vm_value_boolean(1), source_flags, result);
+	wb_buffer_release(&specifier);
+	wb_buffer_release(&base);
 	return status;
+}
+
+/* setImportLoader(function): the function every import() of the realm calls; only the first one set is kept, and no script can read it back. */
+static int
+prelude_set_import_loader(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value loader;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	loader = js_argument(args, count, 0);
+	if (realm->import_loader == VM_VALUE_UNDEFINED && vm_value_is_callable(loader))
+		realm->import_loader = loader;
+	return 0;
 }
 
 /* animationOff(flag): a computed style is read without the value an @keyframes animation gives its filters and grid tracks. */
@@ -5514,6 +5567,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "importModule", 3, prelude_import_module, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "importModule", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setImportLoader", 1, prelude_set_import_loader, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setImportLoader", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "animationOff", 1, prelude_animation_off, NULL, &function);
 	if (status == 0)

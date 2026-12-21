@@ -766,6 +766,8 @@ struct vm_realm {
 	vm_direct_eval direct_eval;
 	/* The host's check of a string made into code (NULL: any string may be). */
 	vm_compile_strings compile_strings;
+	/* The function an import() call calls (undefined until the host sets it), which only the host's code can reach. */
+	vm_value import_loader;
 	struct vm_symbol *symbols[VM_SYMBOLS];
 	struct vm_object *lexicals;
 	vm_value exception;
@@ -984,6 +986,7 @@ struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm
 const struct vm_script_source *vm_script_source_of(vm_value source);
 vm_value vm_running_source(const struct vm_realm *realm);
 struct vm_realm *vm_incumbent_realm(const struct vm_heap *heap);
+vm_value vm_incumbent_source(const struct vm_heap *heap);
 
 /* What vm_incumbent_enter replaced, for vm_incumbent_leave to put back. */
 struct vm_incumbent_saved {

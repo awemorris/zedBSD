@@ -630,7 +630,7 @@ int page_script_classic(const struct dom_element *script);
 int page_script_decode_text(const struct dom_element *element, const char *mime, size_t mime_length,
     const unsigned char *bytes, size_t length, struct wb_units *out);
 int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
-int page_import_module(void *context, struct bind_window *window, const char *url, int json, unsigned source_flags, vm_value *namespace_object);
+int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
 int page_deferred_run(struct page *page);
 /* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether one has yet to run (script.c). */
 int page_scripts_run_ready(struct page *page);

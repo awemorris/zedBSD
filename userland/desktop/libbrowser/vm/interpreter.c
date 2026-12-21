@@ -412,6 +412,37 @@ vm_incumbent_realm(
 }
 
 /*
+ * Tells the source metadata (an opaque value, as function->source is) of the innermost frame of a page's script on the
+ * stack of any realm of the heap, the one vm_incumbent_realm takes its realm from; undefined when no page's script runs.
+ */
+vm_value
+vm_incumbent_source(
+	const struct vm_heap *heap)
+{
+	const struct interpreter *run;
+	struct vm_function *function;
+	uint32_t base;
+	uint32_t caller;
+
+	/* The runs from the innermost out, each from its running frame to its entry frame. */
+	for (run = heap->running; run != NULL && run != heap->incumbent_floor; run = run->heap_outer) {
+		base = run->base;
+		for (;;) {
+			function = interpreter_function(run->realm, base);
+			if (function->source != VM_VALUE_UNDEFINED)
+				return function->source;
+			caller = (uint32_t)run->realm->stack[base + FRAME_CALLER];
+			if (caller == 0U)
+				break;
+			base = caller - 1U;
+		}
+	}
+
+	/* No page's script runs since the callback began. */
+	return VM_VALUE_UNDEFINED;
+}
+
+/*
  * Captures the call stack of the realm: its innermost frame first, at most
  * limit frames (and at most INTERPRETER_STACK_MAX).
  *
@@ -997,7 +1028,7 @@ interpreter_step_js(
 	case VM_OP_SET_FUNCTION_NAME:
 	case VM_OP_LOAD_HOME:
 	case VM_OP_LOAD_SCRIPT_BASE:
-	case VM_OP_LOAD_SCRIPT_FLAGS:
+	case VM_OP_LOAD_IMPORT_LOADER:
 	case VM_OP_GET_SUPER:
 	case VM_OP_LOAD_SUPER_BASE:
 	case VM_OP_PUT_SUPER:
@@ -2499,11 +2530,9 @@ interpreter_class(
 			value = vm_value_cell(script->base);
 		status = 0;
 		break;
-	case VM_OP_LOAD_SCRIPT_FLAGS:
-		/* The flags of the source metadata of the script or module the running code was made in. */
-		function = interpreter_function(realm, run->base);
-		script = vm_script_source_of(function->source);
-		value = vm_value_number(script != NULL ? (double)script->flags : 0.0);
+	case VM_OP_LOAD_IMPORT_LOADER:
+		/* The realm's loader of import(): kept in the realm, where no script can reach or replace it. */
+		value = realm->import_loader;
 		status = 0;
 		break;
 	case VM_OP_GET_SUPER:

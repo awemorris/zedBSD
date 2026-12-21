@@ -1408,7 +1408,7 @@ expr_import(
 	parser->no_in = no_in;
 	js_expect(parser, JS_P_RPAREN);
 
-	/* The expression is a call of the loader the page's prelude defines, with the specifier and the options; the compiler adds the base URL and the source flags of the script or module as a third and a fourth argument. */
+	/* The expression is a call node whose callee stands for the loader (the compiler calls the realm's loader, not what the name is bound to), with the specifier and the options; the compiler adds the base URL of the script or module as a third argument. */
 	{
 		static const char loader[] = "__zedImport";
 		struct js_node *callee;

@@ -336,7 +336,7 @@ bind_csp_check_script(
 	return error;
 }
 
-/* Does the work of bind_csp_check; trusted (optional) tells whether every enforcing policy let the action in by trust. */
+/* Does the work of bind_csp_check; trusted (optional) tells whether at least one enforcing policy answered and every one that did let the action in by trust. */
 static int
 csp_check_run(
 	struct bind_window *window,
@@ -350,17 +350,21 @@ csp_check_run(
 	const struct csp_kind *kind;
 	const struct csp_entry *entry;
 	size_t index;
+	size_t answered;
 	int position;
 	int permitted;
 	int picked;
 	int error;
 
-	/* A window under no policy allows everything. */
+	/* A window under no policy allows everything (no policy let it in by trust). */
 	*allowed = 1;
 	if (trusted != NULL)
 		*trusted = 1;
-	if (window == NULL || window->csp_count == 0)
+	if (window == NULL || window->csp_count == 0) {
+		if (trusted != NULL)
+			*trusted = 0;
 		return 0;
+	}
 
 	/* Prepares the state the policies share. */
 	memset(&check, 0, sizeof(check));
@@ -370,6 +374,7 @@ csp_check_run(
 	wb_buffer_init(&check.utf8);
 	kind = &csp_kinds[request->kind];
 	error = 0;
+	answered = 0;
 
 	/* Asks each policy in turn. */
 	for (index = 0; index < window->csp_count && error == 0; index++) {
@@ -380,6 +385,8 @@ csp_check_run(
 		if (!picked)
 			continue;
 		entry = &policy->entries[kind->chain[position]];
+		if (!policy->report_only)
+			answered++;
 
 		/* Whether the directive allows it. */
 		error = csp_policy_decide(&check, policy, entry, &permitted);
@@ -416,6 +423,10 @@ csp_check_run(
 	wb_buffer_release(&check.utf8);
 	if (error != 0)
 		return error;
+
+	/* No enforcing policy answered: nothing let it in by trust. */
+	if (trusted != NULL && answered == 0)
+		*trusted = 0;
 
 	/* Succeeded: allowed says what the policies decided. */
 	return 0;

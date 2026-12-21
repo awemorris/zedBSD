@@ -760,6 +760,11 @@
       if (!native.javascriptURLAllowed(source)) return;
       SET_TIMEOUT(function () { evaluate(source); }, 0);
     }
+    // Whether the policy of this window lets a URL it navigates another window to run: a javascript: URL runs in the window it is navigated in,
+    // but the window that started the navigation is the one whose policy says (the other window's own check stays, as well).
+    function startedURLAllowed(url) {
+      return !/^\s*javascript:/i.test(url) || native.javascriptURLAllowed(percentDecode(url.slice(url.indexOf(':') + 1)));
+    }
 
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
     // gets its navigate event.
@@ -1240,6 +1245,7 @@
       }
       if (w === true) return true;
       if (!w) return false;
+      if (!startedURLAllowed(u)) return false;
       // The element that started it, for the navigate event of the window that is navigated.
       if (source) Object.defineProperty(w, '__zedSource', { value: source, writable: true, configurable: true, enumerable: false });
       if (formData) Object.defineProperty(w, '__zedForm', { value: formData, writable: true, configurable: true, enumerable: false });
@@ -1272,7 +1278,7 @@
         w = namedFrame(name, out, u === null || /^\s*javascript:/i.test(u) ? null : u);
         if (w) {
           if (u !== null && !out.navigated) {
-            if (sameOriginWindow(w)) { try { w.location.assign(u); } catch (e) { /* refused */ } }
+            if (sameOriginWindow(w)) { if (startedURLAllowed(u)) { try { w.location.assign(u); } catch (e) { /* refused */ } } }
             else namedOther(w, u);
           }
           return w;

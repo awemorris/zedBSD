@@ -59,6 +59,7 @@ static int module_fetch_blob(struct page_modules *m, const char *url, struct net
 static int module_response_at(const char *url, const struct net_response *response, int *same);
 static struct vm_string *module_url_string(struct vm_heap *heap, const char *url);
 static int module_specifier_relative(const char *specifier);
+static int module_resolve_text(struct page_modules *m, const char *base, const char *href, struct wb_buffer *url);
 static int module_ascii_equal(const char *text, const char *lower);
 static int module_javascript_mime(const struct wb_buffer *type);
 static void module_report(struct page_modules *m, const char *url,
@@ -795,6 +796,7 @@ module_run_root(
 	struct dom_element *element)
 {
 	struct page_inline_module *entry;
+	struct page_inline_module *found;
 	struct js_syntax_error syntax;
 	struct bind_window *window;
 	size_t index;
@@ -814,13 +816,18 @@ module_run_root(
 	/* What the graph loads is trusted when the policies let this root in by a nonce or 'strict-dynamic'. */
 	saved = m->loading_trusted;
 	m->loading_trusted = 0;
+	found = NULL;
 	for (index = 0; index < m->scripts.count; index++) {
 		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
-		if (strcmp(entry->url, url) == 0) {
-			m->loading_trusted = entry->trusted;
+		if (element != NULL && entry->element == element) {
+			found = entry;
 			break;
 		}
+		if (found == NULL && strcmp(entry->url, url) == 0)
+			found = entry;
 	}
+	if (found != NULL)
+		m->loading_trusted = found->trusted;
 
 	/* A src that names nothing has no URL: nothing is fetched and the element hears error. */
 	blank = url[0] == '\0';
@@ -846,12 +853,13 @@ module_run_root(
 	return status;
 }
 
-/* Loads a module for import(): through the calling window's graph (a SyntaxError or TypeError is thrown for a module that does not load); source_flags are those of the script that called it. */
+/* Loads a module for import(): through the calling window's graph (a SyntaxError or TypeError is thrown for a module that does not load); the specifier is resolved against the base URL, and source_flags are those of the script that called it. */
 int
 page_import_module(
 	void *context,
 	struct bind_window *window,
-	const char *url,
+	const char *specifier,
+	const char *base,
 	int json,
 	unsigned source_flags,
 	vm_value *namespace_object)
@@ -878,10 +886,10 @@ page_import_module(
 	if (status != 0)
 		return status;
 
-	/* The graph names a local file as a static import does: by its path. */
+	/* The graph names a module as a static import's does: a local file by its path. */
 	wb_buffer_init(&key);
-	status = page_resolve_location(url, url, &key);
-	if (status == ENOMEM) {
+	status = module_resolve_text(m, base, specifier, &key);
+	if (status != 0) {
 		wb_buffer_release(&key);
 		return status;
 	}
@@ -890,7 +898,7 @@ page_import_module(
 	/* import() is trusted as the script that called it is: it was let in by a nonce or 'strict-dynamic'. */
 	saved = m->loading_trusted;
 	m->loading_trusted = (source_flags & VM_SOURCE_CSP_TRUSTED) != 0U;
-	status = js_module_graph_import(m->graph, status == 0 ? wb_buffer_string(&key) : url, json, &syntax, namespace_object);
+	status = js_module_graph_import(m->graph, wb_buffer_string(&key), json, &syntax, namespace_object);
 	m->loading_trusted = saved;
 	m->busy--;
 	wb_buffer_release(&key);
@@ -914,31 +922,45 @@ module_resolve(
 	size_t length,
 	struct wb_buffer *url)
 {
-	struct page_modules *m;
-	struct net_url parsed;
 	struct wb_buffer href;
+	int status;
+
+	wb_buffer_init(&href);
+	status = wb_units_to_utf8(specifier, length, &href);
+	if (status == 0)
+		status = module_resolve_text(context, base, wb_buffer_string(&href), url);
+	wb_buffer_release(&href);
+	return status;
+}
+
+/* Resolves a specifier (UTF-8) as module_resolve does; one that names no URL throws a TypeError. */
+static int
+module_resolve_text(
+	struct page_modules *m,
+	const char *base,
+	const char *href,
+	struct wb_buffer *url)
+{
+	struct net_url parsed;
 	struct wb_buffer message;
 	int status;
 
-	m = context;
-	wb_buffer_init(&href);
-	status = wb_units_to_utf8(specifier, length, &href);
-	if (status == 0 && !module_specifier_relative(wb_buffer_string(&href))) {
+	status = 0;
+	if (!module_specifier_relative(href)) {
 		memset(&parsed, 0, sizeof(parsed));
-		status = net_url_parse(wb_buffer_string(&href), href.length, NULL, &parsed);
+		status = net_url_parse(href, strlen(href), NULL, &parsed);
 		if (status == 0)
 			net_url_release(&parsed);
 	}
 	if (status == 0)
-		status = page_resolve_location(base, wb_buffer_string(&href), url);
+		status = page_resolve_location(base, href, url);
 	if (status != 0 && status != ENOMEM) {
 		wb_buffer_init(&message);
-		status = wb_buffer_printf(&message, "Failed to resolve module specifier \"%s\"", wb_buffer_string(&href));
+		status = wb_buffer_printf(&message, "Failed to resolve module specifier \"%s\"", href);
 		if (status == 0)
 			status = vm_throw_error(modules_realm(m), VM_ERROR_TYPE, wb_buffer_string(&message));
 		wb_buffer_release(&message);
 	}
-	wb_buffer_release(&href);
 	return status;
 }
 
