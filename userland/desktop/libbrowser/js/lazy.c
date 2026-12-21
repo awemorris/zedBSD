@@ -20,7 +20,7 @@
 #include <string.h>
 
 /* What the environment variable BROWSER_JS_LAZY asks for when it is set to 1, and what a program does without it. */
-#define LAZY_DEFAULT_MODE	JS_LAZY_MODE_OFF
+#define LAZY_DEFAULT_MODE	JS_LAZY_MODE_ON
 
 /* The mode in force: -1 until it is first asked for (read and written through portable_atomic, since any thread may be the first to ask). */
 static int lazy_mode = -1;
