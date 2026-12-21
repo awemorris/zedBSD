@@ -221,14 +221,16 @@ static const char remote_source[] =
 	"  var REFUSALS = [null,\n"
 	"    \"The frame attempting navigation of the top-level window is sandboxed, but the flag of 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' is not set.\",\n"
 	"    \"The frame attempting navigation of the top-level window is sandboxed with the 'allow-top-navigation-by-user-activation' flag, but has no user activation (aka gesture).\",\n"
-	"    'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.'];\n"
+	"    'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.',\n"
+	"    null];\n"
 	"  function make(kind, frame, owner) {\n"
 	"    var proxy, location, post, replace, noop;\n"
 	"    function closed() { return native.info(kind, frame, 0) !== 0; }\n"
 	"    function go(url, replacing, what) {\n"
-	"      var refusal = native.navigationRefusal(kind);\n"
+	"      var refusal = native.navigationRefusal(kind, String(url));\n"
 	"      if (refusal) {\n"
-	"        console.error(\"Unsafe attempt to initiate navigation for a frame of another origin from a sandboxed frame. \" + REFUSALS[refusal]);\n"
+	"        if (REFUSALS[refusal] !== null)\n"
+	"          console.error(\"Unsafe attempt to initiate navigation for a frame of another origin from a sandboxed frame. \" + REFUSALS[refusal]);\n"
 	"        throw new DOMException(what + \": The current window does not have permission to navigate the target frame to '\" + String(url) + \"'.\", 'SecurityError');\n"
 	"      }\n"
 	"      native.navigate(kind, frame, String(url), replacing);\n"
@@ -379,6 +381,24 @@ bind_window_set_remote(
 	window->host.remote_context = context;
 	window->remote_framed = framed;
 	window->remote_parent_is_top = parent_is_top;
+}
+
+/* Keeps the origins of the documents of other agents that embed the window, nearest first, each ended by LF (the top-level window's is the last). */
+int
+bind_window_set_embedder_origins(
+	struct bind_window *window,
+	const char *origins,
+	size_t length)
+{
+	int error;
+
+	wb_buffer_clear(&window->embedder_origins);
+	if (length == 0)
+		return 0;
+	error = wb_buffer_append(&window->embedder_origins, origins, length);
+	if (error != 0)
+		return error;
+	return 0;
 }
 
 /* Marks what the remote prelude left in a window. */
@@ -668,7 +688,7 @@ bind_remote_ready(
 		{ "post", 4, remote_post },
 		{ "navigate", 4, remote_navigate },
 		{ "navigationEntry", 1, bind_navigation_entry },
-		{ "navigationRefusal", 1, bind_navigation_refusal },
+		{ "navigationRefusal", 2, bind_navigation_refusal },
 		{ "info", 3, remote_info },
 		{ "detach", 1, remote_detach },
 		{ "detached", 1, remote_detached },

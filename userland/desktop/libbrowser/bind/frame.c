@@ -69,7 +69,6 @@ static int frame_tree(struct dom_document *document);
 static int frame_window_this(struct vm_realm *realm, vm_value this_value, struct bind_window **window);
 static int frame_view_valid(vm_value value, struct bind_window *target);
 static int frame_view_refused(struct vm_realm *realm);
-static int frame_origin(struct bind_window *window, struct wb_buffer *origin);
 static int frame_web_origin(const struct wb_buffer *origin);
 static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root);
@@ -300,9 +299,9 @@ bind_window_reachable(
 	/* Both origins, serialized. */
 	wb_buffer_init(&one);
 	wb_buffer_init(&other);
-	error = frame_origin(viewer, &one);
+	error = bind_window_origin(viewer, &one);
 	if (error == 0)
-		error = frame_origin(target, &other);
+		error = bind_window_origin(target, &other);
 
 	/* Two web origins must be equal; an origin that is not a web one ("null", or none) does not separate. */
 	reachable = 1;
@@ -345,7 +344,7 @@ bind_frame_foreign(
 	wb_buffer_init(&one);
 	wb_buffer_init(&other);
 	memset(&url, 0, sizeof(url));
-	error = frame_origin(parent, &one);
+	error = bind_window_origin(parent, &one);
 	if (error == 0)
 		error = net_url_parse(location, length, NULL, &url);
 	if (error == 0)
@@ -1939,8 +1938,8 @@ frame_loaded_document(
  * Copies a window's origin, serialized, into origin: a frame's is its resource's (an initial about:blank or a
  * srcdoc document has the origin of the document it was made from), a page's is its location's.
  */
-static int
-frame_origin(
+int
+bind_window_origin(
 	struct bind_window *window,
 	struct wb_buffer *origin)
 {

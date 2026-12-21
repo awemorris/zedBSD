@@ -847,6 +847,28 @@ bind_fire_page_transition(
 }
 
 /*
+ * Records a user's activation of a window: it and each ancestor of this agent have now had one (sticky activation).
+ */
+void
+bind_window_activate(
+	struct bind_window *window)
+{
+	struct bind_window *parent;
+	int depth;
+
+	/* The window, then its ancestors as far as this agent holds them. */
+	window->activated = 1;
+	for (depth = 0; depth < 64 && window->parent_global != NULL; depth++) {
+		if (bind_window_of_global(window->realm, vm_value_cell(window->parent_global), &parent) != 0)
+			break;
+		if (parent == NULL || parent == window)
+			break;
+		parent->activated = 1;
+		window = parent;
+	}
+}
+
+/*
  * Fires a trusted mouse event (it bubbles and can be canceled) at a node.
  */
 int
@@ -858,6 +880,10 @@ bind_fire_mouse_event(
 	int *canceled)
 {
 	int status;
+
+	/* A press is the user's activation. */
+	if (strcmp(type, "mousedown") == 0)
+		bind_window_activate(window);
 
 	/* A MouseEvent at the pointer's place. */
 	status = event_fire(window, target, BIND_MOUSE_EVENT, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, mouse, VM_VALUE_NULL, canceled);
@@ -893,6 +919,10 @@ bind_fire_mouse_event_ex(
 		if (status != 0)
 			return status;
 	}
+
+	/* A press is the user's activation. */
+	if (strcmp(type, "mousedown") == 0)
+		bind_window_activate(window);
 
 	/* A MouseEvent at the pointer's place. */
 	status = event_fire(window, target, BIND_MOUSE_EVENT, type, flags, mouse, related_value, canceled);

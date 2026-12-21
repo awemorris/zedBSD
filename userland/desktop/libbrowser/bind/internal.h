@@ -287,6 +287,7 @@ struct bind_webauthn_pending;
 #define BIND_NAVIGATION_REFUSED_TOP		1	/* the top-level window: neither allow-top-navigation nor allow-top-navigation-by-user-activation */
 #define BIND_NAVIGATION_REFUSED_TOP_USER	2	/* the top-level window: allow-top-navigation-by-user-activation, without a user's activation */
 #define BIND_NAVIGATION_REFUSED_OTHER		3	/* neither the window itself, a descendant of it, nor its top-level window */
+#define BIND_NAVIGATION_REFUSED_FRAMEBUST	4	/* the top-level window of another origin, from an unsandboxed frame with no user's activation (the console has been told) */
 
 /* A scroll event a rendering update fires: its target (a document node or an element) and its kind. */
 #define BIND_SCROLL_EVENT	0
@@ -418,6 +419,10 @@ struct bind_window {
 	unsigned navigator_sandbox;
 	int navigator_activation;
 	int navigator_relation;
+	/* The navigator's sticky activation (or a user's click now), its origin ("null" when opaque) and its document's URL; valid while the navigation entry runs. */
+	int navigator_activated;
+	const char *navigator_origin;
+	const char *navigator_url;
 	/* How many navigation entries of the window are running; with none, the window is its own navigator. */
 	unsigned navigation_depth;
 	/* Whether this window's script is navigating another window on a user's activation (a click or a submission) right now. */
@@ -493,6 +498,13 @@ struct bind_window {
 	int remote_parent_is_top;
 	struct vm_cell *remote_parent;
 	struct vm_cell *remote_top;
+	/* The origins of the documents of other agents that embed this window's document, nearest first, each ended by LF; the last is the top-level window's. */
+	struct wb_buffer embedder_origins;
+	/*
+	 * Whether the window has had a user's activation (sticky activation): a trusted keydown, mousedown, pointerdown or
+	 * pointerup of its document, which sets it in the windows of this agent that embed it too.
+	 */
+	int activated;
 };
 
 /* One traced inline source owns its C model and original DOM Text until its final GC release. */
@@ -825,6 +837,10 @@ int bind_document_scripting(const struct dom_document *document);
 int bind_window_view(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *target, vm_value *result);
 /* The Window a value is the global of (NULL for any other value), found without running any script. */
 int bind_window_of_global(struct vm_realm *realm, vm_value value, struct bind_window **window);
+/* Copies a window's origin, serialized, into origin (the document's own, even when sandboxed to an opaque one). */
+int bind_window_origin(struct bind_window *window, struct wb_buffer *origin);
+/* Records a user's activation of the window, and of its ancestors of this agent. */
+void bind_window_activate(struct bind_window *window);
 /* A window's parent (or, with top set, its outermost ancestor) as the viewer sees it. */
 int bind_frame_relative(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, int top, vm_value *result);
 /* Queues a message for the target window as the sender posts it. */
