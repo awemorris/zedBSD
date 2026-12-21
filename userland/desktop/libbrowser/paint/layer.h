@@ -41,6 +41,9 @@
 #define LAYER_RESERVED	2
 #define LAYER_DRAWN	3
 
+/* A picture nobody drew for this long (microseconds) is destroyed. */
+#define LAYER_IDLE_US	2000000
+
 /*
  * The most pictures the pool keeps (and so the most descriptor sets it makes):
  * a frame's, the intermediate ones of its filters, and older ones kept for the
@@ -122,8 +125,11 @@ struct paint_gpu_job {
  * of the image, which is the picture's rounded up to a multiple of
  * LAYER_STEP (pictures of a few shapes are kept, because the PowerVR renders
  * each shape of framebuffer in a target of its own).  used is the frame that
- * last took or composed it.  text says the picture holds glyphs, which go
- * when the text system's faces change.  Owned by the pool.
+ * last took or composed it and stamp the time of that, microseconds.  text says
+ * the picture holds glyphs, which go when the text system's faces change.
+ * discard says the frame that reserved it drew it incomplete (the atlas was
+ * full), so that it must not be kept as the picture of its key.  Owned by the
+ * pool.
  */
 struct paint_gpu_layer {
 	uint64_t key;
@@ -139,8 +145,10 @@ struct paint_gpu_layer {
 	/* The picture bound for sampling (binding 0, the linear sampler). */
 	VkDescriptorSet set;
 	uint64_t used;
+	int64_t stamp;
 	int state;
 	int text;
+	int discard;
 };
 
 /*
@@ -149,9 +157,10 @@ struct paint_gpu_layer {
  * index, which does not change while it lives).  bytes is the memory of the
  * pictures that exist, kept under budget.  taken is how many pictures the
  * frame being staged took or found, kept under PAINT_GPU_LAYERS_FRAME.
- * disabled is set when the objects could not be made: the renderer then draws
- * without pictures.  forget_text asks the next frame to drop the pictures that
- * hold glyphs.
+ * disabled is set when the objects could not be made, or a picture could not
+ * be: the renderer then draws without pictures (error is the Vulkan result of
+ * the one that failed).  forget_text asks the next frame to drop the pictures
+ * that hold glyphs, forget_all to drop every picture.
  */
 struct paint_gpu_layers {
 	struct wb_vector table;
@@ -160,6 +169,8 @@ struct paint_gpu_layers {
 	size_t taken;
 	int disabled;
 	int forget_text;
+	int forget_all;
+	VkResult error;
 
 	/* The render pass a picture is drawn in: cleared to transparent, left readable by a shader. */
 	VkRenderPass pass;
@@ -193,6 +204,8 @@ int layer_take(struct paint_gpu *gpu, uint64_t key, uint32_t width, uint32_t hei
 void layer_frame_begin(struct paint_gpu *gpu);
 void layer_frame_end(struct paint_gpu *gpu);
 void layer_forget_text(struct paint_gpu *gpu);
+void layer_forget_all(struct paint_gpu *gpu);
+void layer_frame_discard(struct paint_gpu *gpu);
 void layer_frame_reset(struct paint_gpu *gpu);
 VkResult layer_stage(struct paint_gpu *gpu);
 void layer_record(struct paint_gpu *gpu, VkCommandBuffer commands);

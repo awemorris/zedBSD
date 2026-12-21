@@ -332,6 +332,17 @@ paint_gpu_prepare_at(
 	return error;
 }
 
+/* The counters the staging of a frame adds to, put back when the frame is staged again. */
+#define GPU_STAGE_COUNTS	6U
+static const enum wb_stat gpu_stage_counts[GPU_STAGE_COUNTS] = {
+	WB_STAT_GPU_GROUP_COUNT,
+	WB_STAT_GPU_GROUP_PIXELS,
+	WB_STAT_GPU_GROUP_FLAT_COUNT,
+	WB_STAT_GPU_GROUP_DROPPED_COUNT,
+	WB_STAT_GPU_LAYER_RENDERS_COUNT,
+	WB_STAT_GPU_LAYER_HITS_COUNT,
+};
+
 /* Makes a frame ready to record (paint_gpu_prepare without the counting). */
 static VkResult
 gpu_prepare(
@@ -342,6 +353,8 @@ gpu_prepare(
 	VkExtent2D extent,
 	struct paint_video_state *video)
 {
+	int64_t counts[GPU_STAGE_COUNTS];
+	size_t count;
 	int status;
 	int fresh;
 	VkResult error;
@@ -356,24 +369,28 @@ gpu_prepare(
 
 	/* The frame's instances, with any new glyph copied into the atlas. */
 	fresh = gpu_atlas_empty(gpu);
+	for (count = 0; count < GPU_STAGE_COUNTS; count++)
+		counts[count] = wb_stats_get(gpu_stage_counts[count]);
 	status = gpu_stage(gpu, list, text, scroll, extent, video);
 
 	/* The atlas filled up with earlier frames' glyphs: it starts over, and the frame is staged again from an empty atlas (the pictures it took are given back first). */
 	if (status == 0 && gpu->full && !fresh) {
 		gpu_atlas_reset(gpu);
 		layer_frame_reset(gpu);
+		for (count = 0; count < GPU_STAGE_COUNTS; count++)
+			wb_stats_set(gpu_stage_counts[count], counts[count]);
 		status = gpu_stage(gpu, list, text, scroll, extent, video);
 	}
-
-	/* A picture's image or set could not be made: the call that failed is named. */
-	if (status == EIO)
-		return VK_ERROR_UNKNOWN;
 
 	/* Still full: the frame alone needs more than the atlas; what did not fit is left out, and the next frame starts over. */
 	if (status != 0) {
 		gpu->operation = "staging the display list";
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
+
+	/* What did not fit the atlas is left out of the pictures drawn in this frame: they are not kept as the pictures of their groups. */
+	if (gpu->full)
+		layer_frame_discard(gpu);
 
 	/* A buffer large enough for them. */
 	if (gpu->staged.count > gpu->instance_capacity) {
@@ -499,6 +516,17 @@ paint_gpu_forget_glyphs(
 
 	/* The pictures drawn with the faces that changed are given up at the end of the frame that may still read them. */
 	layer_forget_text(gpu);
+}
+
+/*
+ * Gives up every picture of groups the renderer kept (the page changed): they
+ * go at the end of the frame that may still read them.
+ */
+void
+paint_gpu_forget_layers(
+	struct paint_gpu *gpu)
+{
+	layer_forget_all(gpu);
 }
 
 /*
@@ -1611,7 +1639,7 @@ gpu_jobs_release(
  * are scrolled (the page's scroll of the item; 0 in a picture).  outcome says what the caller does with the
  * group: GPU_LAYER_OPENED (stage its items now), GPU_LAYER_DONE (the picture is kept: skip its items),
  * GPU_LAYER_SKIP (it draws nothing: skip its items) or GPU_LAYER_FLAT (draw its items as they are, unturned).
- * Returns 0, or an errno (the host is out of memory, or EIO when Vulkan failed: gpu->operation names the call).
+ * Returns 0, or an errno (the host is out of memory).
  */
 static int
 gpu_stage_layer(
@@ -1835,8 +1863,6 @@ gpu_stage_layer(
 
 	/* The picture: the kept one of the key, or one to draw. */
 	error = layer_take(gpu, key, (uint32_t)width, (uint32_t)height, text, &layer, &cached);
-	if (error == EIO)
-		return EIO;
 	if (error != 0) {
 		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is. */
 		wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
@@ -2014,6 +2040,10 @@ gpu_stage(
 			if (!paint_group_draws(used))
 				continue;
 			end = paint_group_end(list, index, list->items.count);
+
+			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
+			if (!gpu_group_filtered(used) && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
+				end = list->items.count;
 			if (gpu_group_shows_layer(list, index, end, level->video))
 				continue;
 			if (gpu_group_filtered(used)) {

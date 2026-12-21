@@ -29,7 +29,10 @@ static VkResult layer_sets(struct paint_gpu *gpu, struct paint_gpu_layers *layer
 static VkResult layer_pipelines(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_pipeline(struct paint_gpu *gpu, struct paint_gpu_layers *layers, VkShaderModule vertex, VkShaderModule fragment, VkPipeline *pipeline);
 static void layer_objects_free(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
-static VkResult layer_create(struct paint_gpu *gpu, struct paint_gpu_layers *layers, struct paint_gpu_layer *layer, uint32_t width, uint32_t height);
+static VkResult layer_create(struct paint_gpu *gpu, struct paint_gpu_layers *layers, struct paint_gpu_layer *layer, uint32_t width, uint32_t height, int evict);
+static int layer_new(struct paint_gpu *gpu, struct paint_gpu_layers *layers, uint32_t width, uint32_t height, size_t estimate, int evict, size_t *index);
+static int layer_room(const struct paint_gpu_layers *layers);
+static void layer_free(struct paint_gpu_layer *layer);
 static void layer_destroy(struct paint_gpu *gpu, struct paint_gpu_layers *layers, struct paint_gpu_layer *layer);
 static VkResult layer_buffers(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_buffer(struct paint_gpu *gpu, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer *buffer, VkDeviceMemory *memory, size_t *bytes, void **map);
@@ -116,16 +119,18 @@ layer_pool_close(
  * Takes the picture of a group for the frame being staged: the one kept under
  * key (cached is then 1: its pixels are there, filters applied, and only its
  * composition is to be drawn), or another that is free or the least recently
- * used, to be drawn again (cached is 0; the picture is reserved for the frame
- * and is not a picture to find until the frame was submitted).  width and
- * height are the picture's size in texels; text says it holds glyphs.  index
- * is the picture's place in the pool.
+ * used and not wanted by the last frame (cached is then 0 and the frame draws
+ * it; it is reserved: it holds the group's picture only once the frame was
+ * submitted, and is not a picture to find until then).  width and height are
+ * the picture's size in texels; text says it holds glyphs.  index is the
+ * picture's place in the pool.
  *
  * Returns 0, ENOMEM when the budget, the frame's number of pictures or the
  * device's memory has no room (the caller draws the group without a picture),
- * ENOTSUP when pictures are off, EINVAL for a size past
- * PAINT_GPU_LAYER_EDGE, or EIO when Vulkan failed (gpu->operation names the
- * call).
+ * ENOTSUP when pictures are off (also when a picture could not be made for
+ * another reason: the pictures are then switched off, the Vulkan result is
+ * kept in the pool and counted), or EINVAL for a size past
+ * PAINT_GPU_LAYER_EDGE.
  */
 int
 layer_take(
@@ -139,16 +144,15 @@ layer_take(
 {
 	struct paint_gpu_layer *layer;
 	struct paint_gpu_layer *best;
+	struct paint_gpu_layer *stale;
 	struct paint_gpu_layers *layers;
 	size_t best_index;
+	size_t stale_index;
 	size_t slot;
 	size_t estimate;
-	size_t reclaimable;
 	uint32_t round_width;
 	uint32_t round_height;
-	VkResult created;
 	int error;
-	int evicted;
 
 	/* Pictures are off. */
 	layers = gpu->layers;
@@ -173,6 +177,7 @@ layer_take(
 		if (layer->picture_width != width || layer->picture_height != height)
 			continue;
 		layer->used = gpu->frame;
+		layer->stamp = wb_stats_now_us();
 		layers->taken++;
 		*index = slot;
 		*cached = 1;
@@ -181,7 +186,10 @@ layer_take(
 		return 0;
 	}
 
-	/* An image of the same rounded size that nothing needs this frame is drawn over: the free ones first, then the least recently used. */
+	/*
+	 * An image of the same rounded size that nothing needs is drawn over: a free one, or a drawn one that neither
+	 * this frame nor the last took (the last frame's groups are drawn again by the next).
+	 */
 	round_width = layer_round(width);
 	round_height = layer_round(height);
 	best = NULL;
@@ -192,7 +200,7 @@ layer_take(
 			continue;
 		if (layer->width != round_width || layer->height != round_height)
 			continue;
-		if (layer->state == LAYER_DRAWN && layer->used >= gpu->frame)
+		if (layer->state == LAYER_DRAWN && layer->used + 1U >= gpu->frame)
 			continue;
 		if (best == NULL ||
 		    (best->state == LAYER_DRAWN && layer->state == LAYER_FREE) ||
@@ -202,10 +210,73 @@ layer_take(
 		}
 	}
 
-	/* None to reuse: a new image, when the budget has room for it after the oldest pictures are given up. */
+	/* A drawn picture is given up for the new one only when the budget has no room for another image. */
+	estimate = (size_t)round_width * (size_t)round_height * 4U;
+	stale = NULL;
+	stale_index = 0;
+	if (best != NULL && best->state == LAYER_DRAWN && layers->bytes + estimate <= layers->budget && layer_room(layers)) {
+		stale = best;
+		stale_index = best_index;
+		best = NULL;
+	}
+
+	/* A new image, when the budget has room for it after the oldest pictures are given up (none are, when one can be reused instead). */
 	if (best == NULL) {
-		/* What the pictures that can be given up would free: if that does not make room, none are given up for nothing. */
-		estimate = (size_t)round_width * (size_t)round_height * 4U;
+		error = layer_new(gpu, layers, round_width, round_height, estimate, stale == NULL, &best_index);
+		if (error == 0) {
+			best = wb_vector_at(&layers->table, best_index);
+		} else if (error == ENOMEM && stale != NULL) {
+			best = stale;
+			best_index = stale_index;
+		} else {
+			return error;
+		}
+	}
+
+	/* The picture is reserved for this frame: it is drawn by the frame, and nothing finds it until the frame was submitted. */
+	best->key = key;
+	best->picture_width = width;
+	best->picture_height = height;
+	best->text = text;
+	best->discard = 0;
+	best->used = gpu->frame;
+	best->stamp = wb_stats_now_us();
+	best->state = LAYER_RESERVED;
+	layers->taken++;
+	*index = best_index;
+	*cached = 0;
+
+	/* Succeeded: the group has a picture to draw. */
+	return 0;
+}
+
+/*
+ * Makes the image of a new picture, of the rounded size width by height, in a
+ * place of the table: the pool's budget is made room in first when evict says
+ * the oldest pictures may be given up for it (estimate is the memory it will
+ * take, to see that giving them up can help).  Returns 0 with the place in
+ * index, ENOMEM when there is no room for it, or ENOTSUP after a Vulkan call
+ * failed (the pictures are switched off: the group is drawn without one).
+ */
+static int
+layer_new(
+	struct paint_gpu *gpu,
+	struct paint_gpu_layers *layers,
+	uint32_t width,
+	uint32_t height,
+	size_t estimate,
+	int evict,
+	size_t *index)
+{
+	struct paint_gpu_layer *layer;
+	size_t reclaimable;
+	size_t slot;
+	size_t place;
+	VkResult created;
+	int error;
+
+	/* What the pictures that can be given up would free: if that does not make room, none are given up for nothing. */
+	if (evict) {
 		reclaimable = 0;
 		for (slot = 0; slot < layers->table.count; slot++) {
 			layer = wb_vector_at(&layers->table, slot);
@@ -217,41 +288,63 @@ layer_take(
 		}
 		if (layers->bytes - reclaimable + estimate > layers->budget)
 			return ENOMEM;
-
-		/* The oldest pictures go until the new one fits. */
-		while (layers->bytes + estimate > layers->budget) {
-			evicted = layer_evict(gpu, layers, 0);
-			if (!evicted)
-				return ENOMEM;
-		}
-
-		/* A place in the table for it. */
-		error = layer_slot(gpu, layers, &best_index);
-		if (error != 0)
-			return error;
-		best = wb_vector_at(&layers->table, best_index);
-
-		/* The image, its view, framebuffer and descriptor set. */
-		created = layer_create(gpu, layers, best, round_width, round_height);
-		if (created == VK_ERROR_OUT_OF_DEVICE_MEMORY || created == VK_ERROR_OUT_OF_HOST_MEMORY)
-			return ENOMEM;
-		if (created != VK_SUCCESS)
-			return EIO;
 	}
 
-	/* The picture is reserved for this frame: it is drawn by the frame, and nothing finds it until the frame was submitted. */
-	best->key = key;
-	best->picture_width = width;
-	best->picture_height = height;
-	best->text = text;
-	best->used = gpu->frame;
-	best->state = LAYER_RESERVED;
-	layers->taken++;
-	*index = best_index;
-	*cached = 0;
+	/* A place in the table for it. */
+	if (!evict && !layer_room(layers))
+		return ENOMEM;
+	error = layer_slot(gpu, layers, &place);
+	if (error != 0)
+		return error;
+	layer = wb_vector_at(&layers->table, place);
 
-	/* Succeeded: the group has a picture to draw. */
+	/* The image, its view, framebuffer and descriptor set; the budget is judged by the memory the image really takes. */
+	created = layer_create(gpu, layers, layer, width, height, evict);
+	if (created == VK_ERROR_OUT_OF_DEVICE_MEMORY || created == VK_ERROR_OUT_OF_HOST_MEMORY ||
+	    created == VK_ERROR_FRAGMENTED_POOL || created == VK_ERROR_OUT_OF_POOL_MEMORY)
+		return ENOMEM;
+	if (created != VK_SUCCESS) {
+		/* The pictures are off from now on, and the call that failed is kept. */
+		layers->disabled = 1;
+		layers->error = created;
+		wb_stats_set(WB_STAT_GPU_LAYER_DISABLED, 1);
+		wb_stats_set(WB_STAT_GPU_LAYER_ERROR, (int64_t)created);
+		return ENOTSUP;
+	}
+	*index = place;
+
+	/* Succeeded: the new picture's place. */
 	return 0;
+}
+
+/* Tells whether the table has a place for a new picture without giving one up. */
+static int
+layer_room(
+	const struct paint_gpu_layers *layers)
+{
+	const struct paint_gpu_layer *layer;
+	size_t slot;
+
+	/* A place that holds no objects, or room at the end. */
+	if (layers->table.count < LAYER_TABLE_MAX)
+		return 1;
+	for (slot = 0; slot < layers->table.count; slot++) {
+		layer = wb_vector_at(&layers->table, slot);
+		if (layer->state == LAYER_EMPTY)
+			return 1;
+	}
+	return 0;
+}
+
+/* Makes a place that holds a picture nothing but free. */
+static void
+layer_free(
+	struct paint_gpu_layer *layer)
+{
+	layer->state = LAYER_FREE;
+	layer->key = 0;
+	layer->text = 0;
+	layer->discard = 0;
 }
 
 /*
@@ -282,17 +375,17 @@ layer_frame_begin(
 		layer = wb_vector_at(&layers->table, index);
 		if (layer->state != LAYER_RESERVED)
 			continue;
-		layer->state = LAYER_FREE;
-		layer->key = 0;
-		layer->text = 0;
+		layer_free(layer);
 	}
 }
 
 /*
  * Ends the frame that has finished on the GPU: the pictures of the glyphs of
- * faces that changed go, and the pool is brought under its budget by giving
- * up the least recently used pictures.  Called at the start of the next
- * frame, after the last one's fence.
+ * faces that changed go (all of them when the page changed), the free pictures
+ * and the drawn ones nobody used for a while are destroyed, and the pool is
+ * brought under its budget by giving up the least recently used pictures that
+ * the last frame did not use.  Called at the start of the next frame, after the
+ * last one's fence.
  */
 void
 layer_frame_end(
@@ -301,6 +394,7 @@ layer_frame_end(
 	struct paint_gpu_layer *layer;
 	struct paint_gpu_layers *layers;
 	size_t index;
+	int64_t now;
 	int evicted;
 
 	/* No pool, nothing to keep. */
@@ -314,16 +408,25 @@ layer_frame_end(
 			layer = wb_vector_at(&layers->table, index);
 			if (layer->state != LAYER_DRAWN || !layer->text)
 				continue;
-			layer->state = LAYER_FREE;
-			layer->key = 0;
-			layer->text = 0;
+			layer_free(layer);
 		}
 		layers->forget_text = 0;
 	}
 
-	/* Over the budget: the pictures that were used longest ago go. */
+	/* The free pictures hold nothing; the drawn ones go when the page changed or nobody wanted them for a while (every one when pictures are off). */
+	now = wb_stats_now_us();
+	for (index = 0; index < layers->table.count; index++) {
+		layer = wb_vector_at(&layers->table, index);
+		if (layer->state == LAYER_FREE ||
+		    (layer->state == LAYER_DRAWN &&
+		     (layers->forget_all || layers->disabled || now - layer->stamp > LAYER_IDLE_US)))
+			layer_destroy(gpu, layers, layer);
+	}
+	layers->forget_all = 0;
+
+	/* Over the budget: the pictures that were used longest ago go, but not the ones the last frame drew. */
 	while (layers->bytes > layers->budget) {
-		evicted = layer_evict(gpu, layers, 1);
+		evicted = layer_evict(gpu, layers, 0);
 		if (!evicted)
 			break;
 	}
@@ -347,9 +450,52 @@ layer_forget_text(
 }
 
 /*
+ * Asks for every picture to be given up: the page changed.  They go at the end
+ * of the frame that is running, when no work reads them.
+ */
+void
+layer_forget_all(
+	struct paint_gpu *gpu)
+{
+	/* Without a pool there is nothing to forget. */
+	if (gpu->layers == NULL)
+		return;
+
+	/* The next frame's end drops them. */
+	gpu->layers->forget_all = 1;
+}
+
+/*
+ * Marks the pictures the frame being staged reserved as drawn incomplete (the
+ * atlas had no room for everything): they are not kept as the pictures of
+ * their keys, whether or not the frame is submitted.
+ */
+void
+layer_frame_discard(
+	struct paint_gpu *gpu)
+{
+	struct paint_gpu_layer *layer;
+	struct paint_gpu_layers *layers;
+	size_t index;
+
+	/* No pool, nothing was reserved. */
+	layers = gpu->layers;
+	if (layers == NULL)
+		return;
+
+	/* Each picture the frame reserved. */
+	for (index = 0; index < layers->table.count; index++) {
+		layer = wb_vector_at(&layers->table, index);
+		if (layer->state == LAYER_RESERVED)
+			layer->discard = 1;
+	}
+}
+
+/*
  * Tells the pool how the frame that was staged ended: submitted, its reserved
- * pictures are drawn (they hold the pictures of their keys); not submitted
- * (the frame failed or was not drawn), they hold nothing and are free.
+ * pictures are drawn (they hold the pictures of their keys, unless the frame
+ * drew them incomplete); not submitted (the frame failed or was not drawn),
+ * they hold nothing and are free.
  */
 void
 paint_gpu_frame_done(
@@ -370,13 +516,11 @@ paint_gpu_frame_done(
 		layer = wb_vector_at(&layers->table, index);
 		if (layer->state != LAYER_RESERVED)
 			continue;
-		if (submitted) {
+		if (submitted && !layer->discard) {
 			layer->state = LAYER_DRAWN;
 			continue;
 		}
-		layer->state = LAYER_FREE;
-		layer->key = 0;
-		layer->text = 0;
+		layer_free(layer);
 	}
 }
 
@@ -802,7 +946,10 @@ layer_objects_free(
  * Makes the objects of a picture of width by height texels in the table's
  * place layer: the image (color attachment and sampled, in the target's
  * format, device-local), its memory, view, framebuffer in the pictures' pass,
- * and the set that samples it.  What was made goes when a call fails.
+ * and the set that samples it.  What was made goes when a call fails.  The
+ * pool's budget is judged by the memory the image needs (the device's own
+ * figure): when it has no room the oldest pictures are given up for it if
+ * evict says so, and otherwise VK_ERROR_OUT_OF_DEVICE_MEMORY is returned.
  */
 static VkResult
 layer_create(
@@ -810,7 +957,8 @@ layer_create(
 	struct paint_gpu_layers *layers,
 	struct paint_gpu_layer *layer,
 	uint32_t width,
-	uint32_t height)
+	uint32_t height,
+	int evict)
 {
 	VkImageCreateInfo image;
 	VkMemoryRequirements requirements;
@@ -850,6 +998,12 @@ layer_create(
 
 	/* Its memory, in the device's own. */
 	vkGetImageMemoryRequirements(gpu->device, layer->image, &requirements);
+	while (layers->bytes + (size_t)requirements.size > layers->budget) {
+		if (!evict || !layer_evict(gpu, layers, 0)) {
+			layer_destroy(gpu, layers, layer);
+			return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+		}
+	}
 	error = paint_gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &layer->memory, &gpu->operation);
 	if (error != VK_SUCCESS) {
 		layer_destroy(gpu, layers, layer);
@@ -923,6 +1077,7 @@ layer_create(
 	/* The image's memory counts against the budget. */
 	layers->bytes += layer->memory_bytes;
 	layer->state = LAYER_FREE;
+	layer->stamp = wb_stats_now_us();
 
 	/* Succeeded: the picture's objects. */
 	return VK_SUCCESS;
@@ -1191,9 +1346,7 @@ layer_frame_reset(
 		layer = wb_vector_at(&layers->table, index);
 		if (layer->state != LAYER_RESERVED)
 			continue;
-		layer->state = LAYER_FREE;
-		layer->key = 0;
-		layer->text = 0;
+		layer_free(layer);
 	}
 }
 

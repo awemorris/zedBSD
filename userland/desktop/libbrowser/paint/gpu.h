@@ -167,6 +167,7 @@ VkResult paint_gpu_prepare_at(struct paint_gpu *gpu, const struct paint_list *li
 void paint_gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_list *list, VkFramebuffer framebuffer, VkExtent2D extent);
 VkResult paint_gpu_draw(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkFramebuffer framebuffer, VkExtent2D extent, VkSemaphore wait, VkSemaphore signal, struct paint_video_state *video);
 void paint_gpu_forget_glyphs(struct paint_gpu *gpu);
+void paint_gpu_forget_layers(struct paint_gpu *gpu);
 void paint_gpu_frame_done(struct paint_gpu *gpu, int submitted);
 void paint_gpu_close(struct paint_gpu *gpu);
 

@@ -5707,6 +5707,10 @@ view_show_page(
 	if (view->gpu_open)
 		paint_gpu_forget_glyphs(&view->gpu);
 
+	/* The pictures of groups are the old page's too. */
+	if (view->gpu_open)
+		paint_gpu_forget_layers(&view->gpu);
+
 	/* The new page has the focus of the view's program as the view has it (it has no focused element to tell yet). */
 	(void)page_window_focus(page, view->has_focus);
 
@@ -6205,6 +6209,8 @@ view_restore(
 	/* The atlas's glyphs are the page shown's; that page is kept in its turn. */
 	if (view->gpu_open)
 		paint_gpu_forget_glyphs(&view->gpu);
+	if (view->gpu_open)
+		paint_gpu_forget_layers(&view->gpu);
 	view_keep(view, view->page, view->history_index);
 
 	/* The page comes back with the view's focus, its scroll, and its clock going on from where it stopped. */
