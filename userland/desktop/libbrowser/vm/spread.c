@@ -105,7 +105,7 @@ vm_async_iter_start(
 	roots[2] = NULL;
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -149,7 +149,7 @@ cleanup:
 	/* Remove only acquired registrations before local slots expire. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 	return status;
 }
@@ -189,7 +189,7 @@ vm_iter_start(
 	roots[3] = NULL;
 	registered = 0;
 	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -272,7 +272,7 @@ cleanup:
 	/* Remove only acquired registrations before local slots expire. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* A failed iterator construction never publishes its private state. */
@@ -326,7 +326,7 @@ vm_iter_next(
 	roots[1] = &state->cell;
 	registered = 0;
 	for (index = 0; index < 2U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -392,7 +392,7 @@ cleanup:
 	/* Release direct iterator ownership after the last callback or allocation. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Report failure only after the root registry is restored. */
@@ -434,7 +434,7 @@ vm_iter_close(
 	roots[1] = &state->cell;
 	registered = 0;
 	for (index = 0; index < 2U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -495,7 +495,7 @@ cleanup:
 	/* Release the direct iterator after every exit, including a quiet close. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* The caller observes return's error except when quiet preserves its own. */
@@ -539,7 +539,7 @@ vm_iter_rest(
 
 	/* Register private publication and element slots before callbacks can invoke collection. */
 	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -584,7 +584,7 @@ cleanup:
 	/* Remove only acquired registry pointers before their local slots expire. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Propagate a failed iterator step or property publication. */
@@ -631,7 +631,7 @@ vm_array_spread(
 	roots[4] = NULL;
 	registered = 0;
 	for (index = 0; index < 5U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -669,7 +669,7 @@ cleanup:
 	/* Release precisely the roots acquired by this spread. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* A failed iterator or property write cannot report complete spread. */
@@ -732,7 +732,7 @@ vm_object_rest(
 		roots[2] = vm_value_as_cell(excluded);
 	registered = 0;
 	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -760,7 +760,7 @@ vm_object_rest(
 cleanup:
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Preserve abrupt property or root-registration errors after releasing native ownership. */
@@ -835,7 +835,7 @@ vm_call_array(
 	registered = 0;
 	tracer_registered = 0;
 	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -846,7 +846,7 @@ vm_call_array(
 	/* One tracer marks every argument already returned by an indexed getter. */
 	held.values = args;
 	held.filled = 0;
-	status = vm_heap_add_tracer(realm->heap, spread_call_args_trace, &held);
+	status = vm_heap_add_tracer_fast(realm->heap, spread_call_args_trace, &held);
 	if (status != 0)
 		goto cleanup;
 	tracer_registered = 1;
@@ -870,12 +870,12 @@ vm_call_array(
 cleanup:
 	/* The tracer must stop before its native argument buffer is freed. */
 	if (tracer_registered)
-		vm_heap_remove_tracer(realm->heap, spread_call_args_trace, &held);
+		vm_heap_remove_tracer_fast(realm->heap, spread_call_args_trace, &held);
 
 	/* Release direct input roots after the last call or getter has returned. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* No collector callback retains the native array after cleanup. */
@@ -1036,7 +1036,7 @@ spread_copy(
 	registered = 0;
 	traced = 0;
 	for (slot = 0; slot < 5U; slot++) {
-		status = vm_heap_add_root(realm->heap, &roots[slot]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[slot]);
 		if (status != 0)
 			goto cleanup;
 
@@ -1052,7 +1052,7 @@ spread_copy(
 	roots[2] = &object->cell;
 
 	/* Trace even unvisited fresh Symbols before the actual OwnPropertyKeys method returns its list. */
-	status = vm_heap_add_tracer(realm->heap, spread_trace_keys, &keys);
+	status = vm_heap_add_tracer_fast(realm->heap, spread_trace_keys, &keys);
 	if (status != 0)
 		goto cleanup;
 
@@ -1112,11 +1112,11 @@ spread_copy(
 	/* Keys and every acquired direct-call root are retired on normal and abrupt paths. */
 cleanup:
 	if (traced)
-		vm_heap_remove_tracer(realm->heap, spread_trace_keys, &keys);
+		vm_heap_remove_tracer_fast(realm->heap, spread_trace_keys, &keys);
 	wb_vector_release(&keys);
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Preserve abrupt property or root-registration errors after releasing native ownership. */
@@ -1167,7 +1167,7 @@ spread_is_excluded(
 
 	/* A getter result may exist only in native storage during ToPropertyKey. */
 	listed_root = NULL;
-	status = vm_heap_add_root(realm->heap, &listed_root);
+	status = vm_heap_add_root_fast(realm->heap, &listed_root);
 	if (status != 0)
 		return status;
 
@@ -1194,7 +1194,7 @@ spread_is_excluded(
 	status = 0;
 
 cleanup:
-	vm_heap_remove_root(realm->heap, &listed_root);
+	vm_heap_remove_root_fast(realm->heap, &listed_root);
 
 	/* A getter or key conversion failure prevents a reliable exclusion answer. */
 	if (status != 0)
@@ -1278,7 +1278,7 @@ spread_protocol_next(
 	roots[2] = NULL;
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -1334,7 +1334,7 @@ cleanup:
 	/* Release the temporary result and state after their final callback. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* A callback failure ends the iterator without publishing a new value. */

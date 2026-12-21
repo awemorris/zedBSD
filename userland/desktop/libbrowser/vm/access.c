@@ -142,20 +142,20 @@ vm_own_property_keys(
 	roots.base = vm_value_cell(object);
 	roots.key = VM_VALUE_UNDEFINED;
 	roots.receiver = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_read_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
-	status = vm_heap_add_tracer(realm->heap, access_keys_trace, keys);
+	status = vm_heap_add_tracer_fast(realm->heap, access_keys_trace, keys);
 	if (status != 0) {
-		vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+		vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 		return status;
 	}
 
 	/* Bound fallback recursion before any target operation while both input and prefix are rooted. */
 	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
 		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		vm_heap_remove_tracer(realm->heap, access_keys_trace, keys);
-		vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+		vm_heap_remove_tracer_fast(realm->heap, access_keys_trace, keys);
+		vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 		return status;
 	}
 
@@ -170,8 +170,8 @@ vm_own_property_keys(
 	realm->property_depth--;
 	if (status != 0)
 		keys->count = beginning;
-	vm_heap_remove_tracer(realm->heap, access_keys_trace, keys);
-	vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_keys_trace, keys);
+	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -197,12 +197,12 @@ vm_get_prototype(
 	roots.base = vm_value_cell(object);
 	roots.key = VM_VALUE_UNDEFINED;
 	roots.receiver = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_read_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
 		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+		vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 		return status;
 	}
 
@@ -218,7 +218,7 @@ vm_get_prototype(
 
 	/* Retire both native recursion depth and collector ownership on every completion path. */
 	realm->property_depth--;
-	vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -247,12 +247,12 @@ vm_set_prototype(
 	roots.receiver = VM_VALUE_NULL;
 	if (prototype != NULL)
 		roots.receiver = vm_value_cell(prototype);
-	status = vm_heap_add_tracer(realm->heap, access_read_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
 		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+		vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 		return status;
 	}
 
@@ -267,7 +267,7 @@ vm_set_prototype(
 
 	/* An abrupt trap cannot leak requested-prototype ownership or native recursion depth. */
 	realm->property_depth--;
-	vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -347,7 +347,7 @@ vm_is_array(
 	roots.base = value;
 	roots.key = VM_VALUE_UNDEFINED;
 	roots.receiver = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_read_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -370,7 +370,7 @@ vm_is_array(
 	}
 
 	/* Retire the native ownership frame before propagating an abrupt outcome. */
-	vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -435,7 +435,7 @@ vm_get_receiver(
 	roots.base = base;
 	roots.key = key;
 	roots.receiver = receiver;
-	status = vm_heap_add_tracer(realm->heap, access_read_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0) {
 		/* No tracer was acquired, but this attempted property operation still owns one depth count. */
 		realm->property_depth--;
@@ -444,7 +444,7 @@ vm_get_receiver(
 
 	/* The original receiver remains rooted through every getter and nested fallback. */
 	status = access_get_receiver(realm, base, key, receiver, result);
-	vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 
 	/* Retire the operation count on both normal and abrupt completion. */
 	realm->property_depth--;
@@ -757,7 +757,7 @@ vm_set(
 	roots.read.key = key;
 	roots.read.receiver = base;
 	roots.value = value;
-	status = vm_heap_add_tracer(realm->heap, access_write_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_write_trace, &roots);
 	if (status != 0)
 		return status;
 	status = vm_set_receiver(realm, object, key, value, base, &done);
@@ -773,7 +773,7 @@ vm_set(
 
 cleanup:
 	/* Accepted writes, sloppy refusals and abrupt operations all retire the outer assignment owner. */
-	vm_heap_remove_tracer(realm->heap, access_write_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_write_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -804,12 +804,12 @@ vm_set_receiver(
 	roots.read.key = key;
 	roots.read.receiver = receiver;
 	roots.value = value;
-	status = vm_heap_add_tracer(realm->heap, access_write_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_write_trace, &roots);
 	if (status != 0)
 		return status;
 	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
 		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		vm_heap_remove_tracer(realm->heap, access_write_trace, &roots);
+		vm_heap_remove_tracer_fast(realm->heap, access_write_trace, &roots);
 		return status;
 	}
 
@@ -825,7 +825,7 @@ vm_set_receiver(
 
 	/* Neither a thrown trap nor a refused ordinary definition may leak depth or input ownership. */
 	realm->property_depth--;
-	vm_heap_remove_tracer(realm->heap, access_write_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_write_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -852,12 +852,12 @@ vm_delete_property(
 	roots.base = vm_value_cell(object);
 	roots.key = key;
 	roots.receiver = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_read_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
 		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+		vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 		return status;
 	}
 
@@ -868,7 +868,7 @@ vm_delete_property(
 	else
 		status = vm_object_delete(realm->heap, object, key, deleted);
 	realm->property_depth--;
-	vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -965,7 +965,7 @@ vm_in(
 	roots.base = object;
 	roots.key = key;
 	roots.receiver = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_read_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -988,7 +988,7 @@ vm_in(
 
 cleanup:
 	/* No tracer may outlive the operand slots it observes. */
-	vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -1025,7 +1025,7 @@ vm_has_property(
 	roots.base = vm_value_cell(object);
 	roots.key = key;
 	roots.receiver = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_read_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0) {
 		/* This attempted operation still owns its depth even when tracer registration failed. */
 		realm->property_depth--;
@@ -1034,7 +1034,7 @@ vm_has_property(
 
 	/* Run the actual ordinary or Proxy presence operation while its complete input graph is rooted. */
 	status = access_has_property(realm, object, key, found);
-	vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 
 	/* Retire property-operation depth on both normal and abrupt completion. */
 	realm->property_depth--;
@@ -1065,13 +1065,13 @@ vm_instanceof(
 	roots.base = constructor;
 	roots.key = VM_VALUE_UNDEFINED;
 	roots.receiver = value;
-	status = vm_heap_add_tracer(realm->heap, access_read_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 
 	/* Every constructor getter and custom hasInstance callback remains within this native ownership boundary. */
 	status = access_instanceof(realm, value, constructor, result);
-	vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -1118,13 +1118,13 @@ vm_ordinary_has_instance(
 	roots.base = constructor;
 	roots.key = VM_VALUE_UNDEFINED;
 	roots.receiver = value;
-	status = vm_heap_add_tracer(realm->heap, access_read_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 	prototype_root = NULL;
-	status = vm_heap_add_root(realm->heap, &prototype_root);
+	status = vm_heap_add_root_fast(realm->heap, &prototype_root);
 	if (status != 0) {
-		vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+		vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 		return status;
 	}
 
@@ -1181,8 +1181,8 @@ vm_ordinary_has_instance(
 
 cleanup:
 	/* Neither abrupt chain traversal nor invalid constructor output may leak native ownership. */
-	vm_heap_remove_root(realm->heap, &prototype_root);
-	vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+	vm_heap_remove_root_fast(realm->heap, &prototype_root);
+	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -1290,12 +1290,12 @@ vm_define_accessor(
 
 	/* The new pair is not owned by the literal until definition publishes it. */
 	accessor_root = &accessor->cell;
-	status = vm_heap_add_root(realm->heap, &accessor_root);
+	status = vm_heap_add_root_fast(realm->heap, &accessor_root);
 	if (status != 0)
 		return status;
 	status = vm_object_define(realm->heap, target, key, vm_value_cell(accessor),
 	    VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-	vm_heap_remove_root(realm->heap, &accessor_root);
+	vm_heap_remove_root_fast(realm->heap, &accessor_root);
 	if (status != 0)
 		return status;
 
@@ -1633,7 +1633,7 @@ vm_to_object(
 
 	/* A primitive wrapper is detached while its indexed characters are built. */
 	wrapper_root = &wrapper->cell;
-	status = vm_heap_add_root(realm->heap, &wrapper_root);
+	status = vm_heap_add_root_fast(realm->heap, &wrapper_root);
 	if (status != 0)
 		return status;
 	wrapper->internal = value;
@@ -1650,7 +1650,7 @@ vm_to_object(
 		wrapper->kind = VM_KIND_STRING;
 		status = access_wrap_string(realm, wrapper, (struct vm_string *)vm_value_as_cell(value));
 		if (status != 0) {
-			vm_heap_remove_root(realm->heap, &wrapper_root);
+			vm_heap_remove_root_fast(realm->heap, &wrapper_root);
 			return status;
 		}
 	} else if (vm_value_as_bigint(value) != NULL) {
@@ -1661,7 +1661,7 @@ vm_to_object(
 
 	/* Succeeded: the wrapper. */
 	*object = vm_value_cell(wrapper);
-	vm_heap_remove_root(realm->heap, &wrapper_root);
+	vm_heap_remove_root_fast(realm->heap, &wrapper_root);
 	return 0;
 }
 
@@ -1748,7 +1748,7 @@ vm_get_own_property(
 	roots.base = vm_value_cell(object);
 	roots.key = key;
 	roots.receiver = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_read_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0) {
 		realm->property_depth--;
 		return status;
@@ -1768,7 +1768,7 @@ vm_get_own_property(
 	}
 
 	/* Balance native depth and frame ownership on normal and abrupt returns. */
-	vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 	realm->property_depth--;
 	if (status != 0)
 		return status;
@@ -1927,11 +1927,11 @@ vm_define_ordinary_property(
 
 		/* The descriptor owns the pair only after the property is published. */
 		accessor_root = &accessor->cell;
-		status = vm_heap_add_root(realm->heap, &accessor_root);
+		status = vm_heap_add_root_fast(realm->heap, &accessor_root);
 		if (status != 0)
 			return status;
 		status = vm_object_define(realm->heap, object, key, vm_value_cell(accessor), attributes | VM_PROPERTY_ACCESSOR);
-		vm_heap_remove_root(realm->heap, &accessor_root);
+		vm_heap_remove_root_fast(realm->heap, &accessor_root);
 		if (status != 0)
 			return status;
 		*done = 1;
@@ -2035,7 +2035,7 @@ vm_for_in_start(
 		roots[1] = vm_value_as_cell(value);
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -2072,7 +2072,7 @@ vm_for_in_start(
 cleanup:
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Report why boxing or state allocation could not finish. */
@@ -2126,7 +2126,7 @@ vm_for_in_next(
 	roots[1] = &state->cell;
 	registered = 0;
 	for (index = 0; index < 2U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -2206,7 +2206,7 @@ vm_for_in_next(
 cleanup:
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Preserve original property-method exceptions and native errno after cleanup. */
@@ -2243,7 +2243,7 @@ vm_to_property_descriptor(
 	roots.source = value;
 	roots.descriptor = descriptor;
 	roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_descriptor_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -2318,7 +2318,7 @@ vm_to_property_descriptor(
 
 cleanup:
 	/* The caller takes the completed descriptor after its getter sequence. */
-	vm_heap_remove_tracer(realm->heap, access_descriptor_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -2351,7 +2351,7 @@ vm_from_property_descriptor(
 	roots.source = VM_VALUE_UNDEFINED;
 	roots.descriptor = descriptor;
 	roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_descriptor_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -2422,7 +2422,7 @@ vm_from_property_descriptor(
 
 cleanup:
 	/* Neither the descriptor pointer nor the newborn object may escape this tracer's C frame. */
-	vm_heap_remove_tracer(realm->heap, access_descriptor_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -3220,7 +3220,7 @@ access_proxy_get(
 	roots[7] = NULL;
 	registered = 0;
 	for (index = 0; index < 8U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -3303,7 +3303,7 @@ cleanup:
 	/* Keep no registrations referring to expired C stack slots. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Preserve an abrupt outcome after releasing this frame's ownership. */
@@ -3431,7 +3431,7 @@ access_proxy_has(
 	roots[5] = NULL;
 	registered = 0;
 	for (index = 0; index < 6U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -3514,7 +3514,7 @@ cleanup:
 	/* Unregister only slots acquired before an allocation or trap failure. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Propagate the original failure after releasing this native frame's roots. */
@@ -3676,7 +3676,7 @@ access_proxy_get_own(
 	current_registered = 0;
 	result_registered = 0;
 	for (index = 0; index < 8U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -3741,7 +3741,7 @@ access_proxy_get_own(
 	current_roots.source = VM_VALUE_UNDEFINED;
 	current_roots.descriptor = &current;
 	current_roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_descriptor_trace, &current_roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &current_roots);
 	if (status != 0)
 		goto cleanup;
 	current_registered = 1;
@@ -3782,7 +3782,7 @@ access_proxy_get_own(
 	result_roots.source = produced;
 	result_roots.descriptor = descriptor;
 	result_roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_descriptor_trace, &result_roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &result_roots);
 	if (status != 0)
 		goto cleanup;
 	result_registered = 1;
@@ -3821,12 +3821,12 @@ access_proxy_get_own(
 cleanup:
 	/* Retire snapshot and output tracers before the stack descriptor storage leaves this frame. */
 	if (result_registered)
-		vm_heap_remove_tracer(realm->heap, access_descriptor_trace, &result_roots);
+		vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &result_roots);
 	if (current_registered)
-		vm_heap_remove_tracer(realm->heap, access_descriptor_trace, &current_roots);
+		vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &current_roots);
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Preserve errors without publishing a partially checked descriptor. */
@@ -3905,7 +3905,7 @@ access_proxy_define(
 	current_registered = 0;
 	depth_owned = 0;
 	for (index = 0; index < 8U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -3916,7 +3916,7 @@ access_proxy_define(
 	input_roots.source = VM_VALUE_UNDEFINED;
 	input_roots.descriptor = descriptor;
 	input_roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_descriptor_trace, &input_roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &input_roots);
 	if (status != 0)
 		goto cleanup;
 	input_registered = 1;
@@ -3989,7 +3989,7 @@ access_proxy_define(
 	current_roots.source = VM_VALUE_UNDEFINED;
 	current_roots.descriptor = &current;
 	current_roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_descriptor_trace, &current_roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &current_roots);
 	if (status != 0)
 		goto cleanup;
 	current_registered = 1;
@@ -4038,12 +4038,12 @@ cleanup:
 	if (depth_owned)
 		realm->property_depth--;
 	if (current_registered)
-		vm_heap_remove_tracer(realm->heap, access_descriptor_trace, &current_roots);
+		vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &current_roots);
 	if (input_registered)
-		vm_heap_remove_tracer(realm->heap, access_descriptor_trace, &input_roots);
+		vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &input_roots);
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Preserve errors without changing refusal into successful definition. */
@@ -4133,7 +4133,7 @@ access_set_receiver(
 	roots.source = VM_VALUE_UNDEFINED;
 	roots.descriptor = &current;
 	roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_descriptor_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -4216,7 +4216,7 @@ access_set_receiver(
 
 cleanup:
 	/* Retire the snapshot tracer before its descriptor storage leaves this native frame. */
-	vm_heap_remove_tracer(realm->heap, access_descriptor_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -4289,7 +4289,7 @@ access_proxy_set(
 	roots[5] = NULL;
 	registered = 0;
 	for (index = 0; index < 6U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -4371,7 +4371,7 @@ cleanup:
 	/* The surrounding write frame remains active until every original protocol snapshot has been retired. */
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Preserve abrupt completion instead of reporting Boolean success. */
@@ -4405,7 +4405,7 @@ access_set_typed(
 
 	/* The outer write frame owns original inputs; this slot owns a fresh converted BigInt before native validity reads. */
 	converted_root = NULL;
-	status = vm_heap_add_root(realm->heap, &converted_root);
+	status = vm_heap_add_root_fast(realm->heap, &converted_root);
 	if (status != 0)
 		return status;
 	status = vm_canonical_numeric_index(key, &number, &canonical);
@@ -4481,7 +4481,7 @@ access_set_typed(
 
 cleanup:
 	/* The temporary conversion owner retires before the surrounding write frame. */
-	vm_heap_remove_root(realm->heap, &converted_root);
+	vm_heap_remove_root_fast(realm->heap, &converted_root);
 	if (status != 0)
 		return status;
 
@@ -4522,14 +4522,14 @@ access_define_typed(
 	is_cell = vm_value_is_cell(key);
 	if (is_cell)
 		key_root = vm_value_as_cell(key);
-	status = vm_heap_add_root(realm->heap, &key_root);
+	status = vm_heap_add_root_fast(realm->heap, &key_root);
 	if (status != 0)
 		return status;
 	input_roots.realm = realm;
 	input_roots.source = vm_value_cell(object);
 	input_roots.descriptor = descriptor;
 	input_roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_descriptor_trace, &input_roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &input_roots);
 	if (status != 0)
 		goto cleanup;
 	input_registered = 1;
@@ -4610,7 +4610,7 @@ access_define_typed(
 	converted_roots.source = VM_VALUE_UNDEFINED;
 	converted_roots.descriptor = &converted;
 	converted_roots.made = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_descriptor_trace, &converted_roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_descriptor_trace, &converted_roots);
 	if (status != 0)
 		goto cleanup;
 	converted_registered = 1;
@@ -4642,10 +4642,10 @@ access_define_typed(
 cleanup:
 	/* Retire converted and original descriptor owners before their stack storage leaves this operation. */
 	if (converted_registered)
-		vm_heap_remove_tracer(realm->heap, access_descriptor_trace, &converted_roots);
+		vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &converted_roots);
 	if (input_registered)
-		vm_heap_remove_tracer(realm->heap, access_descriptor_trace, &input_roots);
-	vm_heap_remove_root(realm->heap, &key_root);
+		vm_heap_remove_tracer_fast(realm->heap, access_descriptor_trace, &input_roots);
+	vm_heap_remove_root_fast(realm->heap, &key_root);
 	if (status != 0)
 		return status;
 
@@ -4670,12 +4670,12 @@ access_extensibility(
 	roots.base = vm_value_cell(object);
 	roots.key = VM_VALUE_UNDEFINED;
 	roots.receiver = VM_VALUE_UNDEFINED;
-	status = vm_heap_add_tracer(realm->heap, access_read_trace, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
 		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+		vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 		return status;
 	}
 
@@ -4694,7 +4694,7 @@ access_extensibility(
 
 	/* Native callbacks never execute script; their collections still require this complete input frame. */
 	realm->property_depth--;
-	vm_heap_remove_tracer(realm->heap, access_read_trace, &roots);
+	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
 	if (status != 0)
 		return status;
 
@@ -4736,7 +4736,7 @@ access_proxy_extensibility(
 		roots[1] = vm_value_as_cell(handler);
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -4804,7 +4804,7 @@ cleanup:
 	/* Release only acquired root registrations on every fallback, trap and error path. */
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Preserve the original abrupt outcome after retiring snapshots and fresh method ownership. */
@@ -4858,7 +4858,7 @@ access_proxy_delete(
 		roots[2] = vm_value_as_cell(key);
 	registered = 0;
 	for (index = 0; index < 5U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -4945,7 +4945,7 @@ cleanup:
 	/* Retire only acquired snapshots and transient key/method roots on all completion paths. */
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Preserve the original error after releasing the helper's ownership. */
@@ -5021,7 +5021,7 @@ access_proxy_get_prototype(
 		roots[1] = vm_value_as_cell(handler);
 	registered = 0;
 	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -5085,7 +5085,7 @@ cleanup:
 	/* Release only snapshots and results whose root registrations were acquired. */
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Preserve a failed trap or invariant after retiring native ownership. */
@@ -5132,7 +5132,7 @@ access_proxy_set_prototype(
 		roots[1] = vm_value_as_cell(handler);
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -5200,7 +5200,7 @@ cleanup:
 	/* Retire every acquired snapshot and fresh method root regardless of outcome. */
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Preserve failures after releasing all helper ownership. */
@@ -5250,7 +5250,7 @@ access_property_key_list(
 
 	/* The caller retains source and the accumulated vector; this slot owns each fresh intermediate value. */
 	current_root = NULL;
-	status = vm_heap_add_root(realm->heap, &current_root);
+	status = vm_heap_add_root_fast(realm->heap, &current_root);
 	if (status != 0)
 		return status;
 	is_object = vm_value_is_object(source);
@@ -5337,7 +5337,7 @@ access_property_key_list(
 
 cleanup:
 	/* Neither a length object nor an element may remain retained after this list conversion frame ends. */
-	vm_heap_remove_root(realm->heap, &current_root);
+	vm_heap_remove_root_fast(realm->heap, &current_root);
 	if (status != 0)
 		return status;
 
@@ -5389,7 +5389,7 @@ access_proxy_own_keys(
 
 	/* Every acquired root registration is retired even when a later registration fails. */
 	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -5397,7 +5397,7 @@ access_proxy_own_keys(
 
 	/* Accumulated keys need native vector ownership across later element getters and target policy collections. */
 	for (index = 0; index < ACCESS_OWN_LIST_COUNT; index++) {
-		status = vm_heap_add_tracer(realm->heap, access_keys_trace, &lists[index]);
+		status = vm_heap_add_tracer_fast(realm->heap, access_keys_trace, &lists[index]);
 		if (status != 0)
 			goto cleanup;
 		traced++;
@@ -5513,7 +5513,7 @@ cleanup:
 	/* Stop tracing vectors before releasing their C storage; unused capacity never retains cells. */
 	while (traced != 0U) {
 		traced--;
-		vm_heap_remove_tracer(realm->heap, access_keys_trace, &lists[traced]);
+		vm_heap_remove_tracer_fast(realm->heap, access_keys_trace, &lists[traced]);
 	}
 
 	/* Every vector was initialized before any fallible registration or script operation. */
@@ -5523,7 +5523,7 @@ cleanup:
 	/* Original participants and transient trap objects retire after all list storage. */
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Propagate original errors after retiring snapshots, temporary lists and trap results. */

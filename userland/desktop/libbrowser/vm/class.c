@@ -284,7 +284,7 @@ vm_set_function_name(
 	roots[1] = NULL;
 	registered = 0;
 	while (registered < 2U) {
-		status = vm_heap_add_root(realm->heap, &roots[registered]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[registered]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -346,7 +346,7 @@ cleanup:
 	/* The parts are owned by the function's name, or no longer needed. */
 	while (registered != 0U) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 	if (status != 0)
 		return status;

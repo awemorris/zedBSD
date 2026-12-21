@@ -306,7 +306,7 @@ vm_object_create(
 	registered = 0;
 	error = 0;
 	for (index = 0; index < 2U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			break;
 		registered++;
@@ -325,7 +325,7 @@ vm_object_create(
 	/* No factory-owned roots survive a failed or complete construction. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* Allocation or shape failure leaves no published object. */
@@ -360,7 +360,7 @@ vm_array_create(
 	registered = 0;
 	error = 0;
 	for (index = 0; index < 2U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			break;
 		registered++;
@@ -397,7 +397,7 @@ vm_array_create(
 	/* Even a partially initialized Array becomes reclaimable after failure. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* Report the allocation or length-property failure through the existing NULL convention. */
@@ -448,7 +448,7 @@ vm_proxy_create(
 	roots[3] = NULL;
 	registered = 0;
 	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 		registered++;
@@ -498,7 +498,7 @@ cleanup:
 	/* Release only registrations actually acquired before a possible failure. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Preserve an abrupt outcome after releasing this frame's ownership. */
@@ -589,19 +589,19 @@ vm_symbol_create(
 	is_cell = vm_value_is_cell(description);
 	if (is_cell)
 		root = vm_value_as_cell(description);
-	error = vm_heap_add_root(heap, &root);
+	error = vm_heap_add_root_fast(heap, &root);
 	if (error != 0)
 		return NULL;
 	symbol = vm_heap_alloc(heap, &vm_symbol_type, sizeof(*symbol));
 	if (symbol == NULL) {
-		vm_heap_remove_root(heap, &root);
+		vm_heap_remove_root_fast(heap, &root);
 		return NULL;
 	}
 
 	/* The new symbol owns its description before temporary ownership ends. */
 	symbol->description = description;
 	symbol->private_name = 0;
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 
 	/* Succeeded: the symbol. */
 	return symbol;
@@ -635,7 +635,7 @@ vm_accessor_create(
 		roots[1] = vm_value_as_cell(setter);
 	registered = 0;
 	for (index = 0; index < 2U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			break;
 		registered++;
@@ -647,7 +647,7 @@ vm_accessor_create(
 		accessor = vm_heap_alloc(heap, &vm_accessor_type, sizeof(*accessor));
 	while (registered > 0U) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* A failed root or cell allocation publishes no partial pair. */
@@ -1113,10 +1113,10 @@ vm_array_set_length(
 	root = &array->cell;
 	wb_vector_init(&keys, sizeof(vm_value));
 	traced = 0;
-	error = vm_heap_add_root(heap, &root);
+	error = vm_heap_add_root_fast(heap, &root);
 	if (error != 0)
 		return error;
-	error = vm_heap_add_tracer(heap, object_array_keys_trace, &keys);
+	error = vm_heap_add_tracer_fast(heap, object_array_keys_trace, &keys);
 	if (error != 0)
 		goto cleanup;
 	traced = 1;
@@ -1176,9 +1176,9 @@ vm_array_set_length(
 cleanup:
 	/* Snapshot ownership ends on growth, complete shrink, partial refusal and native allocation errors alike. */
 	if (traced)
-		vm_heap_remove_tracer(heap, object_array_keys_trace, &keys);
+		vm_heap_remove_tracer_fast(heap, object_array_keys_trace, &keys);
 	wb_vector_release(&keys);
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 	if (error != 0)
 		return error;
 
@@ -1786,7 +1786,7 @@ object_store_named(
 		roots[2] = vm_value_as_cell(value);
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
-		error = vm_heap_add_root(heap, &roots[index]);
+		error = vm_heap_add_root_fast(heap, &roots[index]);
 		if (error != 0)
 			goto cleanup;
 		registered++;
@@ -1813,7 +1813,7 @@ cleanup:
 	/* Published storage owns the property after temporary roots end. */
 	while (registered > 0U) {
 		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+		vm_heap_remove_root_fast(heap, &roots[registered]);
 	}
 
 	/* Report either complete publication or the allocation failure. */
@@ -1865,7 +1865,7 @@ object_reshape(
 	/* Fills them from the shape. */
 	vm_shape_keys(object->shape, keys, old_slots, old_attributes);
 	root = &object->cell;
-	error = vm_heap_add_root(heap, &root);
+	error = vm_heap_add_root_fast(heap, &root);
 	if (error != 0) {
 		free(keys);
 		free(old_slots);
@@ -1905,7 +1905,7 @@ object_reshape(
 	free(old_attributes);
 	if (error != 0) {
 		free(slots);
-		vm_heap_remove_root(heap, &root);
+		vm_heap_remove_root_fast(heap, &root);
 		return error;
 	}
 
@@ -1916,7 +1916,7 @@ object_reshape(
 	for (index = kept; index < object->slot_capacity; index++)
 		object->slots[index] = VM_VALUE_EMPTY;
 	object->shape = shape;
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 
 	/* Succeeded: the object has its new layout. */
 	return 0;

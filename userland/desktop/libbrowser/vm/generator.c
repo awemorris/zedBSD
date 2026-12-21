@@ -325,7 +325,7 @@ vm_delegate_start(
 	roots[3] = NULL;
 	registered = 0;
 	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -385,7 +385,7 @@ cleanup:
 	/* Release only registrations acquired before a possible failure. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Any failed native operation preserves its original error status. */
@@ -441,7 +441,7 @@ vm_delegate_step(
 	roots[4] = NULL;
 	registered = 0;
 	for (index = 0; index < 5U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -572,7 +572,7 @@ cleanup:
 	/* No native-only roots outlive their stack slots. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Any failed native operation preserves its original error status. */
@@ -883,7 +883,7 @@ vm_async_generator_enqueue(
 	if (status != 0)
 		return status;
 	root = vm_value_as_cell(made);
-	status = vm_heap_add_root(realm->heap, &root);
+	status = vm_heap_add_root_fast(realm->heap, &root);
 	if (status != 0)
 		return status;
 
@@ -935,7 +935,7 @@ done:
 
 cleanup:
 	/* The promise is no longer held by this frame alone. */
-	vm_heap_remove_root(realm->heap, &root);
+	vm_heap_remove_root_fast(realm->heap, &root);
 
 	/* Any failed native operation preserves its original error status. */
 	if (status != 0)
@@ -1102,7 +1102,7 @@ async_generator_complete(
 	roots[2] = NULL;
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
 
@@ -1147,7 +1147,7 @@ cleanup:
 	/* The registrations go in the reverse order. */
 	while (registered != 0) {
 		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
 	/* Any failed native operation preserves its original error status. */

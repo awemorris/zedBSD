@@ -116,7 +116,7 @@ vm_realm_destroy(
 	realm_jobs_forget(realm);
 
 	/* Drops the primary tracer before freeing its C resources and record. */
-	vm_heap_remove_tracer(realm->heap, realm_trace, realm);
+	vm_heap_remove_tracer_fast(realm->heap, realm_trace, realm);
 	realm_release(realm);
 	free(realm);
 
@@ -772,7 +772,7 @@ realm_create(
 	/* A manual realm needs a root; a managed realm is reached as a cell. */
 	made->stack_capacity = REALM_STACK_SLOTS;
 	if (!managed) {
-		error = vm_heap_add_tracer(heap, realm_trace, made);
+		error = vm_heap_add_tracer_fast(heap, realm_trace, made);
 		if (error != 0) {
 			realm_release(made);
 			free(made);

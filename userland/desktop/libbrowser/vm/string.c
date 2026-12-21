@@ -370,10 +370,10 @@ string_concat_buffered(
 
 	/* Keeps the buffer while the header is allocated (that may collect, and the buffer is in no cell yet). */
 	guard = &buffer->cell;
-	if (vm_heap_add_root(heap, &guard) != 0)
+	if (vm_heap_add_root_fast(heap, &guard) != 0)
 		return NULL;
 	header = vm_heap_alloc(heap, &vm_string_type, sizeof(*header));
-	vm_heap_remove_root(heap, &guard);
+	vm_heap_remove_root_fast(heap, &guard);
 	if (header == NULL)
 		return NULL;
 

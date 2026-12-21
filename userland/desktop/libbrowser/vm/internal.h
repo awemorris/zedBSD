@@ -385,6 +385,92 @@ vm_termination_poll(
 	return VM_TERMINATED;
 }
 
+/*
+ * The registration calls of the engine's own files, with the common case
+ * written in place: a root or tracer is added to the end of its list when
+ * the list has room and removed when it is the last one (a native
+ * function drops what it registered in the reverse order).  Any other
+ * case is the heap.c call, which does the same with the same result.
+ */
+static PORTABLE_ALWAYS_INLINE int
+vm_heap_add_root_fast(
+	struct vm_heap *heap,
+	struct vm_cell **slot)
+{
+	struct vm_cell ***slots;
+
+	/* A list with room takes the slot at its end. */
+	if (heap->roots.count < heap->roots.capacity) {
+		slots = heap->roots.items;
+		slots[heap->roots.count] = slot;
+		heap->roots.count++;
+		return 0;
+	}
+
+	/* A full list grows in the general call. */
+	return vm_heap_add_root(heap, slot);
+}
+
+static PORTABLE_ALWAYS_INLINE void
+vm_heap_remove_root_fast(
+	struct vm_heap *heap,
+	struct vm_cell **slot)
+{
+	struct vm_cell ***slots;
+
+	/* The last slot is dropped by shortening the list. */
+	slots = heap->roots.items;
+	if (heap->roots.count > 0 && slots[heap->roots.count - 1U] == slot) {
+		heap->roots.count--;
+		return;
+	}
+
+	/* Another slot is found by the general call. */
+	vm_heap_remove_root(heap, slot);
+}
+
+static PORTABLE_ALWAYS_INLINE int
+vm_heap_add_tracer_fast(
+	struct vm_heap *heap,
+	vm_tracer tracer,
+	void *context)
+{
+	struct vm_tracer_entry *entries;
+
+	/* A list with room takes the tracer at its end. */
+	if (heap->tracers.count < heap->tracers.capacity) {
+		entries = heap->tracers.items;
+		entries[heap->tracers.count].tracer = tracer;
+		entries[heap->tracers.count].context = context;
+		heap->tracers.count++;
+		return 0;
+	}
+
+	/* A full list grows in the general call. */
+	return vm_heap_add_tracer(heap, tracer, context);
+}
+
+static PORTABLE_ALWAYS_INLINE void
+vm_heap_remove_tracer_fast(
+	struct vm_heap *heap,
+	vm_tracer tracer,
+	void *context)
+{
+	struct vm_tracer_entry *entries;
+	size_t last;
+
+	/* The last tracer is dropped by shortening the list. */
+	entries = heap->tracers.items;
+	last = heap->tracers.count;
+	if (last > 0 && entries[last - 1U].tracer == tracer && entries[last - 1U].context == context) {
+		heap->tracers.count--;
+		return;
+	}
+
+	/* Another tracer is found by the general call. */
+	vm_heap_remove_tracer(heap, tracer, context);
+}
+
 /* Counts a script entered on a borrower thread, which never should be (heap.c). */
 void vm_borrower_entry(void);
 

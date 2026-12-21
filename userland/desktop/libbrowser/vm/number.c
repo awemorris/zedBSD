@@ -104,10 +104,42 @@ vm_number_to_text(
 	struct wb_buffer *out)
 {
 	struct number_digits digits;
+	char whole[12];
+	int32_t integer;
+	uint32_t magnitude;
+	size_t start;
 	int negative;
 	int point;
 	int infinite;
 	int error;
+
+	/*
+	 * A 32-bit integer in radix 10 is its sign and its digits, with no
+	 * need of the shortest-digits search.  Negative zero is the integer 0
+	 * (ToString(-0) is "0"); NaN and the values outside the range fail
+	 * the range test.
+	 */
+	if (radix == 10 && number >= -2147483648.0 && number <= 2147483647.0) {
+		integer = (int32_t)number;
+		if ((double)integer == number) {
+			/* Writes the digits from the end of the array. */
+			magnitude = integer < 0 ? 0U - (uint32_t)integer : (uint32_t)integer;
+			start = sizeof(whole);
+			do {
+				start--;
+				whole[start] = (char)('0' + magnitude % 10U);
+				magnitude /= 10U;
+			} while (magnitude != 0U);
+			if (integer < 0) {
+				start--;
+				whole[start] = '-';
+			}
+
+			/* Appends the sign and the digits at once. */
+			error = wb_buffer_append(out, whole + start, sizeof(whole) - start);
+			return error;
+		}
+	}
 
 	/* The special values. */
 	if (number != number) {

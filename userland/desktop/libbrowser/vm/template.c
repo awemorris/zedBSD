@@ -356,7 +356,7 @@ vm_template_instantiate(
 		return ENOMEM;
 	}
 	root = &made[0]->cell;
-	error = vm_heap_add_root(heap, &root);
+	error = vm_heap_add_root_fast(heap, &root);
 	if (error != 0) {
 		free(memo.strings);
 		free(memo.bigints);
@@ -372,7 +372,7 @@ vm_template_instantiate(
 	error = 0;
 	for (index = 0; error == 0 && index < template->code_count; index++)
 		error = template_fill_cell(heap, template, made, &memo, index);
-	vm_heap_remove_root(heap, &root);
+	vm_heap_remove_root_fast(heap, &root);
 
 	/* Reports a code unit or a string the heap could not make. */
 	if (error != 0) {

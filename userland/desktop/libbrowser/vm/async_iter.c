@@ -81,7 +81,7 @@ async_roots_open(
 		roots->slots[0] = &realm->cell;
 	roots->registered = 0;
 	for (index = 0; index < ASYNC_ROOTS_MAX; index++) {
-		status = vm_heap_add_root(realm->heap, &roots->slots[index]);
+		status = vm_heap_add_root_fast(realm->heap, &roots->slots[index]);
 		if (status != 0)
 			return status;
 
@@ -102,7 +102,7 @@ async_roots_close(
 	/* Only the acquired registrations. */
 	while (roots->registered != 0U) {
 		roots->registered--;
-		vm_heap_remove_root(realm->heap, &roots->slots[roots->registered]);
+		vm_heap_remove_root_fast(realm->heap, &roots->slots[roots->registered]);
 	}
 }
 
