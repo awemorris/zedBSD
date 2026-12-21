@@ -2723,6 +2723,7 @@ frame_load_html(
 	window->document_parser = parser;
 	html_parser_transfer_ownership(parser);
 	html_parser_set_script_hook(parser, frame_load_inline, window);
+	html_parser_set_image_hook(parser, page_image_parsed, window->host.context);
 	window->document_parser_depth++;
 	active = 1;
 	error = html_parser_feed(parser, units.data, units.length);

@@ -435,6 +435,7 @@ page_parse_start(
 
 	/* The page runs the scripts the parser reaches. */
 	html_parser_set_script_hook(parser, page_run_script_element, page);
+	html_parser_set_image_hook(parser, page_image_parsed, page);
 	page->parser = parser;
 
 	/* Succeeded: the parser waits for the text. */

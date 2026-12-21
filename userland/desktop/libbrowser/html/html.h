@@ -164,6 +164,15 @@ struct vm_heap;
  */
 typedef int (*html_script_hook)(void *context, struct dom_element *script);
 
+/*
+ * What the parser calls when it inserts an img element into the document's
+ * tree, its attributes set (the standard's "update the image data", run
+ * as the parser sets them): the page starts loading its image there, so
+ * that its load or error event follows even when a script takes it out
+ * before a layout. Runs no script. Returns zero or ENOMEM.
+ */
+typedef int (*html_image_hook)(void *context, struct dom_element *image);
+
 /* The input stream (input.c). */
 void html_input_init(struct html_input *input);
 int html_input_append(struct html_input *input, const uint16_t *units, size_t length);
@@ -183,6 +192,7 @@ int html_parser_create(struct html_parser **parser, struct dom_document *documen
 int html_parser_create_fragment(struct html_parser **parser, struct dom_element *context, int scripting);
 struct dom_element *html_parser_fragment_root(const struct html_parser *parser);
 void html_parser_set_script_hook(struct html_parser *parser, html_script_hook hook, void *context);
+void html_parser_set_image_hook(struct html_parser *parser, html_image_hook hook, void *context);
 void html_parser_set_shadow_roots(struct html_parser *parser, int allow);
 /* Owned parsers are traced by their Window, rather than permanently rooting it. */
 void html_parser_transfer_ownership(struct html_parser *parser);

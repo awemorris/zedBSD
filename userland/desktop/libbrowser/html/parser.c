@@ -202,6 +202,20 @@ html_parser_set_script_hook(
 	p->script_context = context;
 }
 
+/*
+ * Sets what starts loading the image of each img element the parser inserts.
+ */
+void
+html_parser_set_image_hook(
+	struct html_parser *p,
+	html_image_hook hook,
+	void *context)
+{
+	/* The hook and what it is given. */
+	p->image_hook = hook;
+	p->image_context = context;
+}
+
 /* Transfers stack tracing to an owner that participates in the GC graph. */
 void
 html_parser_transfer_ownership(
@@ -397,6 +411,22 @@ tb_run_script(
 
 	/* The outer writer, or normal source parser, owns the input again. */
 	p->insertion_point = previous_point;
+}
+
+/*
+ * Tells the page of an img element the parser inserted, so that its image
+ * starts loading.
+ */
+void
+tb_image_inserted(
+	struct html_parser *p,
+	struct dom_element *image)
+{
+	/* An image in a template's contents, or under a node a script took out, is left for a later change. */
+	if (p->image_hook == NULL || image == NULL || !parser_script_connected(p, image))
+		return;
+	if (p->image_hook(p->image_context, image) != 0)
+		p->failed = 1;
 }
 
 /*

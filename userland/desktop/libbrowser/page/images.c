@@ -1357,6 +1357,27 @@ page_images_inserted(
 }
 
 /*
+ * Starts the load of an <img> the parser inserted into a document the page
+ * shows (the parser's image hook; its context is the page), so that its load
+ * or error event follows even when a script takes it out before a layout.
+ */
+int
+page_image_parsed(
+	void *context,
+	struct dom_element *element)
+{
+	int error;
+
+	/* Only running out of memory stops the parse; an image that cannot load fails on its own. */
+	if (element->image_watched)
+		return 0;
+	error = page_image_host(context, element, 0, NULL);
+	if (error == ENOMEM)
+		return error;
+	return 0;
+}
+
+/*
  * Fires the load or error event of each watched <img> whose image is
  * decoded or failed by now, in the order they were watched.
  */
