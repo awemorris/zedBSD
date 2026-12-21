@@ -325,6 +325,7 @@ int js_exception_text(struct vm_realm *realm, vm_value exception, struct wb_buff
 
 /* The tree as text (dump.c). */
 int js_dump(const struct js_node *node, struct wb_buffer *out);
+int js_dump_tokens(const uint16_t *source, size_t length, unsigned how, struct wb_buffer *out, struct js_syntax_error *error);
 const char *js_node_kind_name(int kind);
 
 #endif

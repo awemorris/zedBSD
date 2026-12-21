@@ -9,8 +9,8 @@
  * The script tools of the test suites (<browser/browser.h>, browser_script_tool;
  * moved out of /usr/bin/browser's main.c when the engine became libbrowser,
  * ws074-p057): a JavaScript file run in a realm of its own with print (the
- * test262 runner's --js), its syntax tree (--dump=ast), or its compiled
- * code (--dump=code), written to standard output.  What goes wrong is
+ * test262 runner's --js), its syntax tree (--dump=ast), its compiled
+ * code (--dump=code), or its tokens (--dump=tokens), written to standard output.  What goes wrong is
  * written to standard error in the forms the runners read.
  */
 
@@ -28,6 +28,7 @@
 #define TOOL_HEAP_LIMIT		((size_t)1024U * 1024U * 1024U)
 
 static int tool_dump_ast(const char *path, unsigned how);
+static int tool_dump_tokens(const char *path, unsigned how);
 static int tool_run(const char *path, unsigned how, int dump_code, const void *stack_base);
 static int tool_run_script(struct vm_realm *realm, const char *path, const struct wb_units *units, unsigned how, vm_value *completion, struct js_syntax_error *error);
 static int tool_report(struct vm_realm *realm, const char *path, int status, const struct js_syntax_error *error);
@@ -67,6 +68,12 @@ browser_script_tool(
 	/* The syntax tree. */
 	if (tool == BROWSER_SCRIPT_DUMP_AST) {
 		status = tool_dump_ast(path, how);
+		return status;
+	}
+
+	/* The tokens. */
+	if (tool == BROWSER_SCRIPT_DUMP_TOKENS) {
+		status = tool_dump_tokens(path, how);
 		return status;
 	}
 
@@ -132,6 +139,43 @@ tool_dump_ast(
 		return 1;
 
 	/* Succeeded: the tree is written. */
+	return 0;
+}
+
+/* Reads a script into tokens and writes them, then its syntax error if it has one (exit status 1). */
+static int
+tool_dump_tokens(
+	const char *path,
+	unsigned how)
+{
+	struct wb_buffer out;
+	struct wb_units units;
+	struct js_syntax_error error;
+	int status;
+
+	/* A dump needs a file. */
+	if (path == NULL) {
+		fprintf(stderr, "browser: a file to read is needed\n");
+		return 2;
+	}
+
+	/* The file, as UTF-16. */
+	status = tool_read(path, &units);
+	if (status != 0)
+		return 1;
+
+	/* The tokens, up to the end or the syntax error. */
+	wb_buffer_init(&out);
+	status = js_dump_tokens(units.data, units.length, how, &out, &error);
+	fwrite(wb_buffer_string(&out), 1, out.length, stdout);
+	if (status == EINVAL)
+		printf("SyntaxError: %s:%u:%u: %s\n", path, error.line, error.column, error.message);
+	wb_buffer_release(&out);
+	wb_units_release(&units);
+	if (status != 0)
+		return 1;
+
+	/* Succeeded: the tokens are written. */
 	return 0;
 }
 

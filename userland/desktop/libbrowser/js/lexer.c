@@ -40,6 +40,43 @@
 #define LEXER_NUMERAL_MAX	512U
 
 /*
+ * The classes of the ASCII characters, for the fast paths: what may start
+ * an identifier, what may continue one, blanks, line terminators, digits,
+ * the quotes of a string, the slash, and the first characters of the
+ * punctuators.  A unit from 0x80 on takes the general paths.
+ */
+#define LEX_ID_START		0x01U
+#define LEX_ID_PART		0x02U
+#define LEX_SPACE		0x04U
+#define LEX_LINE		0x08U
+#define LEX_DIGIT		0x10U
+#define LEX_QUOTE		0x20U
+#define LEX_SLASH		0x40U
+#define LEX_PUNCT		0x80U
+#define LEX_ID			(LEX_ID_START | LEX_ID_PART)
+#define LEX_NUM			(LEX_DIGIT | LEX_ID_PART)
+#define LEX_DIV			(LEX_SLASH | LEX_PUNCT)
+
+static const unsigned char lexer_ascii[128] = {
+	0, 0, 0, 0, 0, 0, 0, 0,
+	0, LEX_SPACE, LEX_LINE, LEX_SPACE, LEX_SPACE, LEX_LINE, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0,
+	LEX_SPACE, LEX_PUNCT, LEX_QUOTE, 0, LEX_ID, LEX_PUNCT, LEX_PUNCT, LEX_QUOTE,
+	LEX_PUNCT, LEX_PUNCT, LEX_PUNCT, LEX_PUNCT, LEX_PUNCT, LEX_PUNCT, LEX_PUNCT, LEX_DIV,
+	LEX_NUM, LEX_NUM, LEX_NUM, LEX_NUM, LEX_NUM, LEX_NUM, LEX_NUM, LEX_NUM,
+	LEX_NUM, LEX_NUM, LEX_PUNCT, LEX_PUNCT, LEX_PUNCT, LEX_PUNCT, LEX_PUNCT, LEX_PUNCT,
+	0, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID,
+	LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID,
+	LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID,
+	LEX_ID, LEX_ID, LEX_ID, LEX_PUNCT, 0, LEX_PUNCT, LEX_PUNCT, LEX_ID,
+	0, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID,
+	LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID,
+	LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID, LEX_ID,
+	LEX_ID, LEX_ID, LEX_ID, LEX_PUNCT, LEX_PUNCT, LEX_PUNCT, LEX_PUNCT, 0,
+};
+
+/*
  * One punctuator's spelling and value, for the longest-match search.
  */
 struct lexer_punctuator {
@@ -73,6 +110,87 @@ static const char *const lexer_words[JS_WORDS] = {
 	"function", "get", "if", "import", "in", "instanceof", "let", "meta", "new", "null", "of", "return",
 	"set", "static", "super", "switch", "target", "this", "throw", "true", "try", "typeof", "var",
 	"void", "while", "with", "yield", "eval", "arguments", "constructor", "prototype", "__proto__",
+};
+
+/*
+ * The words of lexer_words grouped by their first character (a to z, then
+ * _), for js_word_of: lexer_word_first[c] to lexer_word_first[c + 1] are
+ * the places in lexer_word_order of the words that start with the c-th
+ * character.
+ */
+static const unsigned char lexer_word_order[] = {
+	JS_W_AS, JS_W_ASYNC, JS_W_AWAIT, JS_W_ARGUMENTS,
+	JS_W_BREAK,
+	JS_W_CASE, JS_W_CATCH, JS_W_CLASS, JS_W_CONST, JS_W_CONTINUE, JS_W_CONSTRUCTOR,
+	JS_W_DEBUGGER, JS_W_DEFAULT, JS_W_DELETE, JS_W_DO,
+	JS_W_ELSE, JS_W_EXPORT, JS_W_EXTENDS, JS_W_EVAL,
+	JS_W_FALSE, JS_W_FINALLY, JS_W_FOR, JS_W_FROM, JS_W_FUNCTION,
+	JS_W_GET,
+	JS_W_IF, JS_W_IMPORT, JS_W_IN, JS_W_INSTANCEOF,
+	JS_W_LET,
+	JS_W_META,
+	JS_W_NEW, JS_W_NULL,
+	JS_W_OF,
+	JS_W_PROTOTYPE,
+	JS_W_RETURN,
+	JS_W_SET, JS_W_STATIC, JS_W_SUPER, JS_W_SWITCH,
+	JS_W_TARGET, JS_W_THIS, JS_W_THROW, JS_W_TRUE, JS_W_TRY, JS_W_TYPEOF,
+	JS_W_VAR, JS_W_VOID,
+	JS_W_WHILE, JS_W_WITH,
+	JS_W_YIELD,
+	JS_W_PROTO,
+};
+
+static const unsigned char lexer_word_first[28] = {
+	0, 4, 5, 11, 15, 19, 24,
+	25, 25, 29, 29, 29, 30, 31,
+	33, 34, 35, 35, 36, 40, 46,
+	46, 48, 50, 50, 51, 51, 52,
+};
+
+/* Which of the words are reserved everywhere, and which only in strict code. */
+static const unsigned char lexer_word_reserved[JS_WORDS] = {
+	[JS_W_BREAK] = 1,
+	[JS_W_CASE] = 1,
+	[JS_W_CATCH] = 1,
+	[JS_W_CLASS] = 1,
+	[JS_W_CONST] = 1,
+	[JS_W_CONTINUE] = 1,
+	[JS_W_DEBUGGER] = 1,
+	[JS_W_DEFAULT] = 1,
+	[JS_W_DELETE] = 1,
+	[JS_W_DO] = 1,
+	[JS_W_ELSE] = 1,
+	[JS_W_EXPORT] = 1,
+	[JS_W_EXTENDS] = 1,
+	[JS_W_FALSE] = 1,
+	[JS_W_FINALLY] = 1,
+	[JS_W_FOR] = 1,
+	[JS_W_FUNCTION] = 1,
+	[JS_W_IF] = 1,
+	[JS_W_IMPORT] = 1,
+	[JS_W_IN] = 1,
+	[JS_W_INSTANCEOF] = 1,
+	[JS_W_NEW] = 1,
+	[JS_W_NULL] = 1,
+	[JS_W_RETURN] = 1,
+	[JS_W_SUPER] = 1,
+	[JS_W_SWITCH] = 1,
+	[JS_W_THIS] = 1,
+	[JS_W_THROW] = 1,
+	[JS_W_TRUE] = 1,
+	[JS_W_TRY] = 1,
+	[JS_W_TYPEOF] = 1,
+	[JS_W_VAR] = 1,
+	[JS_W_VOID] = 1,
+	[JS_W_WHILE] = 1,
+	[JS_W_WITH] = 1,
+};
+
+static const unsigned char lexer_word_strict_reserved[JS_WORDS] = {
+	[JS_W_LET] = 1,
+	[JS_W_STATIC] = 1,
+	[JS_W_YIELD] = 1,
 };
 
 /* The words reserved everywhere (await and yield depend on the context, which the parser knows). */
@@ -154,6 +272,7 @@ js_lexer_next(
 	uint32_t second;
 	uint32_t size;
 	uint32_t code_point;
+	unsigned bits;
 	int starts_identifier;
 	int numeral;
 
@@ -177,8 +296,38 @@ js_lexer_next(
 		return;
 	}
 
-	/* An identifier or a word. */
+	/* An ASCII character: its class decides, without the general paths. */
 	unit = lexer->source[lexer->position];
+	if (unit < 0x80U) {
+		bits = lexer_ascii[unit];
+		if (bits & LEX_ID_START) {
+			lexer_identifier(lexer, token);
+			return;
+		}
+		if (bits & LEX_DIGIT) {
+			lexer_number(lexer, token);
+			return;
+		}
+		if (bits & LEX_PUNCT) {
+			second = lexer_peek(lexer, 1);
+			if (unit == '.' && second >= '0' && second <= '9') {
+				lexer_number(lexer, token);
+				return;
+			}
+			if ((bits & LEX_SLASH) && regexp_allowed) {
+				lexer_regexp(lexer, token);
+				return;
+			}
+			lexer_punctuator(lexer, token);
+			return;
+		}
+		if (bits & LEX_QUOTE) {
+			lexer_string(lexer, token);
+			return;
+		}
+	}
+
+	/* An identifier or a word. */
 	code_point = lexer_code_point(lexer, lexer->position, &size);
 	starts_identifier = lexer_is_identifier_start(code_point);
 	if (starts_identifier || unit == '\\') {
@@ -354,17 +503,28 @@ js_word_of(
 	const uint16_t *text,
 	size_t length)
 {
+	size_t index;
+	size_t end;
+	unsigned first;
 	int word;
 	int same;
 
-	/* Only short ASCII words are in the table. */
-	if (length == 0 || length > 11U || text[0] >= 0x80U)
+	/* Only short ASCII words are in the table, and they start with a small letter (or _). */
+	if (length < 2U || length > 11U)
 		return JS_W_NONE;
+	first = text[0];
+	if (first >= 'a' && first <= 'z') {
+		first -= 'a';
+	} else if (first == '_') {
+		first = 26U;
+	} else {
+		return JS_W_NONE;
+	}
 
-	/* Each word in turn (one of another first character passed over at once). */
-	for (word = JS_W_NONE + 1; word < JS_WORDS; word++) {
-		if ((uint16_t)(unsigned char)lexer_words[word][0] != text[0])
-			continue;
+	/* The words of that first character. */
+	end = lexer_word_first[first + 1U];
+	for (index = lexer_word_first[first]; index < end; index++) {
+		word = lexer_word_order[index];
 		same = js_text_is(text, length, lexer_words[word]);
 		if (same)
 			return word;
@@ -385,11 +545,22 @@ js_word_is_reserved(
 	int strict)
 {
 	size_t index;
+	int word;
 	int same;
 
 	/* Every reserved word is of small letters (await and yield are decided by the parser's context). */
 	if (length == 0 || text[0] < 'a' || text[0] > 'z')
 		return 0;
+
+	/* A word of the table is answered by its flags. */
+	word = js_word_of(text, length);
+	if (word != JS_W_NONE) {
+		if (lexer_word_reserved[word])
+			return 1;
+		if (strict && lexer_word_strict_reserved[word])
+			return 1;
+		return 0;
+	}
 
 	/* The words reserved everywhere (one of another first character passed over at once). */
 	for (index = 0; lexer_reserved[index] != NULL; index++) {
@@ -574,6 +745,7 @@ lexer_skip(
 	uint32_t fourth;
 	uint32_t size;
 	uint32_t code_point;
+	unsigned bits;
 	int space;
 	int terminator;
 	int html_open;
@@ -582,25 +754,46 @@ lexer_skip(
 	/* Until something that is neither. */
 	while (lexer->position < lexer->length) {
 		unit = lexer->source[lexer->position];
+
+		/* An ASCII character is classified by its table entry; only the three that may start a comment need a look ahead. */
+		if (unit < 0x80U) {
+			bits = lexer_ascii[unit];
+			if (bits & LEX_SPACE) {
+				lexer->position++;
+				continue;
+			}
+			if (bits & LEX_LINE) {
+				lexer_newline(lexer, lexer->position);
+				lexer->token.newline_before = 1;
+				continue;
+			}
+			if (unit != '/' && unit != '<' && unit != '-')
+				return;
+		} else {
+			/* A line terminator beyond ASCII (LS, PS). */
+			terminator = lexer_is_line_terminator(unit);
+			if (terminator) {
+				lexer_newline(lexer, lexer->position);
+				lexer->token.newline_before = 1;
+				continue;
+			}
+
+			/* White space beyond ASCII. */
+			code_point = lexer_code_point(lexer, lexer->position, &size);
+			space = lexer_is_space(code_point);
+			if (space) {
+				lexer->position += size;
+				continue;
+			}
+
+			/* No comment starts with such a character. */
+			return;
+		}
+
+		/* A comment may start here. */
 		second = lexer_peek(lexer, 1);
 		third = lexer_peek(lexer, 2);
 		fourth = lexer_peek(lexer, 3);
-
-		/* A line terminator comes before the token. */
-		terminator = lexer_is_line_terminator(unit);
-		if (terminator) {
-			lexer_newline(lexer, lexer->position);
-			lexer->token.newline_before = 1;
-			continue;
-		}
-
-		/* White space. */
-		code_point = lexer_code_point(lexer, lexer->position, &size);
-		space = lexer_is_space(code_point);
-		if (space) {
-			lexer->position += size;
-			continue;
-		}
 
 		/* A comment to the end of the line. */
 		if (unit == '/' && second == '/') {
@@ -691,6 +884,7 @@ lexer_identifier(
 {
 	struct wb_units *units;
 	uint32_t start;
+	uint32_t at;
 	uint32_t size;
 	uint32_t code_point;
 	uint32_t unit;
@@ -699,11 +893,33 @@ lexer_identifier(
 	int allowed;
 	int valid;
 
-	/* Each character, the first by the start rule and the rest by the part rule. */
+	/* A run of ASCII identifier characters only moves the place: nothing is copied, and the text is the source's own. */
 	units = &lexer->cooked;
-	wb_units_clear(units);
 	start = lexer->position;
+	at = start;
 	first = 1;
+	if (at < lexer->length && lexer->source[at] < 0x80U && (lexer_ascii[lexer->source[at]] & LEX_ID_START)) {
+		at++;
+		first = 0;
+		while (at < lexer->length && lexer->source[at] < 0x80U && (lexer_ascii[lexer->source[at]] & LEX_ID_PART))
+			at++;
+	}
+	lexer->position = at;
+
+	/* A source that ends, or goes on with an ASCII character that does not belong, ends the identifier. */
+	if (at >= lexer->length || (lexer->source[at] < 0x80U && lexer->source[at] != '\\')) {
+		token->kind = JS_TOKEN_IDENTIFIER;
+		lexer_finish(lexer, token, units, &lexer->source[start], at - start);
+		token->word = js_word_of(token->text, token->text_length);
+		token->keyword = token->word;
+		return;
+	}
+
+	/* An escape or a character beyond ASCII: the characters so far are copied, and the general loop goes on from here. */
+	wb_units_clear(units);
+	wb_units_append(units, &lexer->source[start], at - start);
+
+	/* Each character, the first by the start rule and the rest by the part rule. */
 	for (;;) {
 		/* An escape stands for the character it names, which must fit where it is. */
 		unit = lexer_peek(lexer, 0);
@@ -1358,46 +1574,266 @@ lexer_punctuator(
 {
 	const struct lexer_punctuator *candidate;
 	uint32_t first;
-	uint32_t unit;
+	uint32_t second;
 	uint32_t third;
-	size_t length;
-	size_t index;
+	uint32_t fourth;
+	uint32_t length;
+	uint32_t index;
+	uint32_t unit;
+	int punctuator;
 	int matches;
 
-	/* The first spelling that matches (the table is longest first); one of another first character is passed over at once. */
+	/* The first character decides the group, the second and those after it (looked at only when one follows) the spelling. */
 	first = lexer_peek(lexer, 0);
-	for (candidate = lexer_punctuators; candidate->text != NULL; candidate++) {
-		if ((uint32_t)(unsigned char)candidate->text[0] != first)
-			continue;
-		length = strlen(candidate->text);
-		matches = 1;
-		for (index = 1; index < length; index++) {
-			unit = lexer_peek(lexer, (uint32_t)index);
-			if (unit != (uint32_t)(unsigned char)candidate->text[index]) {
-				matches = 0;
+	second = lexer_peek(lexer, 1);
+	third = 0;
+	fourth = 0;
+
+	/* By the first character: the longest spelling that follows, ending in the shortest. */
+	punctuator = JS_P_NONE;
+	length = 1;
+	switch (first) {
+	case '{':
+		punctuator = JS_P_LBRACE;
+		break;
+	case '}':
+		punctuator = JS_P_RBRACE;
+		break;
+	case '(':
+		punctuator = JS_P_LPAREN;
+		break;
+	case ')':
+		punctuator = JS_P_RPAREN;
+		break;
+	case '[':
+		punctuator = JS_P_LBRACKET;
+		break;
+	case ']':
+		punctuator = JS_P_RBRACKET;
+		break;
+	case ';':
+		punctuator = JS_P_SEMICOLON;
+		break;
+	case ',':
+		punctuator = JS_P_COMMA;
+		break;
+	case '~':
+		punctuator = JS_P_TILDE;
+		break;
+	case ':':
+		punctuator = JS_P_COLON;
+		break;
+	case '.':
+		punctuator = JS_P_DOT;
+		if (second == '.') {
+			third = lexer_peek(lexer, 2);
+			if (third == '.') {
+				punctuator = JS_P_ELLIPSIS;
+				length = 3;
+			}
+		}
+		break;
+	case '<':
+		punctuator = JS_P_LT;
+		if (second == '<') {
+			third = lexer_peek(lexer, 2);
+			punctuator = JS_P_SHL;
+			length = 2;
+			if (third == '=') {
+				punctuator = JS_P_SHL_ASSIGN;
+				length = 3;
+			}
+		} else if (second == '=') {
+			punctuator = JS_P_LE;
+			length = 2;
+		}
+		break;
+	case '>':
+		punctuator = JS_P_GT;
+		if (second == '>') {
+			third = lexer_peek(lexer, 2);
+			punctuator = JS_P_SAR;
+			length = 2;
+			if (third == '>') {
+				fourth = lexer_peek(lexer, 3);
+				punctuator = JS_P_SHR;
+				length = 3;
+				if (fourth == '=') {
+					punctuator = JS_P_SHR_ASSIGN;
+					length = 4;
+				}
+			} else if (third == '=') {
+				punctuator = JS_P_SAR_ASSIGN;
+				length = 3;
+			}
+		} else if (second == '=') {
+			punctuator = JS_P_GE;
+			length = 2;
+		}
+		break;
+	case '=':
+		punctuator = JS_P_ASSIGN;
+		if (second == '=') {
+			third = lexer_peek(lexer, 2);
+			punctuator = JS_P_EQ;
+			length = 2;
+			if (third == '=') {
+				punctuator = JS_P_STRICT_EQ;
+				length = 3;
+			}
+		} else if (second == '>') {
+			punctuator = JS_P_ARROW;
+			length = 2;
+		}
+		break;
+	case '!':
+		punctuator = JS_P_NOT;
+		if (second == '=') {
+			third = lexer_peek(lexer, 2);
+			punctuator = JS_P_NE;
+			length = 2;
+			if (third == '=') {
+				punctuator = JS_P_STRICT_NE;
+				length = 3;
+			}
+		}
+		break;
+	case '+':
+		punctuator = JS_P_PLUS;
+		if (second == '+') {
+			punctuator = JS_P_INCREMENT;
+			length = 2;
+		} else if (second == '=') {
+			punctuator = JS_P_PLUS_ASSIGN;
+			length = 2;
+		}
+		break;
+	case '-':
+		punctuator = JS_P_MINUS;
+		if (second == '-') {
+			punctuator = JS_P_DECREMENT;
+			length = 2;
+		} else if (second == '=') {
+			punctuator = JS_P_MINUS_ASSIGN;
+			length = 2;
+		}
+		break;
+	case '*':
+		punctuator = JS_P_STAR;
+		if (second == '*') {
+			third = lexer_peek(lexer, 2);
+			punctuator = JS_P_POWER;
+			length = 2;
+			if (third == '=') {
+				punctuator = JS_P_POWER_ASSIGN;
+				length = 3;
+			}
+		} else if (second == '=') {
+			punctuator = JS_P_STAR_ASSIGN;
+			length = 2;
+		}
+		break;
+	case '/':
+		punctuator = JS_P_SLASH;
+		if (second == '=') {
+			punctuator = JS_P_SLASH_ASSIGN;
+			length = 2;
+		}
+		break;
+	case '%':
+		punctuator = JS_P_PERCENT;
+		if (second == '=') {
+			punctuator = JS_P_PERCENT_ASSIGN;
+			length = 2;
+		}
+		break;
+	case '&':
+		punctuator = JS_P_AMP;
+		if (second == '&') {
+			third = lexer_peek(lexer, 2);
+			punctuator = JS_P_AND;
+			length = 2;
+			if (third == '=') {
+				punctuator = JS_P_AND_ASSIGN;
+				length = 3;
+			}
+		} else if (second == '=') {
+			punctuator = JS_P_AMP_ASSIGN;
+			length = 2;
+		}
+		break;
+	case '|':
+		punctuator = JS_P_BAR;
+		if (second == '|') {
+			third = lexer_peek(lexer, 2);
+			punctuator = JS_P_OR;
+			length = 2;
+			if (third == '=') {
+				punctuator = JS_P_OR_ASSIGN;
+				length = 3;
+			}
+		} else if (second == '=') {
+			punctuator = JS_P_BAR_ASSIGN;
+			length = 2;
+		}
+		break;
+	case '^':
+		punctuator = JS_P_CARET;
+		if (second == '=') {
+			punctuator = JS_P_CARET_ASSIGN;
+			length = 2;
+		}
+		break;
+	case '?':
+		punctuator = JS_P_QUESTION;
+		if (second == '?') {
+			third = lexer_peek(lexer, 2);
+			punctuator = JS_P_NULLISH;
+			length = 2;
+			if (third == '=') {
+				punctuator = JS_P_NULLISH_ASSIGN;
+				length = 3;
+			}
+		} else if (second == '.') {
+			/* ?. followed by a digit is ? and a numeral (a ? b ?.5 : c). */
+			third = lexer_peek(lexer, 2);
+			if (!(third >= '0' && third <= '9')) {
+				punctuator = JS_P_OPTIONAL;
+				length = 2;
+			}
+		}
+		break;
+	default:
+		/* Not the first character of any spelling the tree knows: the table, which says the same, has the last word. */
+		for (candidate = lexer_punctuators; candidate->text != NULL; candidate++) {
+			if ((uint32_t)(unsigned char)candidate->text[0] != first)
+				continue;
+			length = (uint32_t)strlen(candidate->text);
+			matches = 1;
+			for (index = 1; index < length; index++) {
+				unit = lexer_peek(lexer, index);
+				if (unit != (uint32_t)(unsigned char)candidate->text[index]) {
+					matches = 0;
+					break;
+				}
+			}
+			if (matches) {
+				punctuator = candidate->punctuator;
 				break;
 			}
 		}
-
-		/* Another spelling. */
-		if (!matches)
-			continue;
-
-		/* ?. followed by a digit is ? and a numeral (a ? b ?.5 : c). */
-		third = lexer_peek(lexer, 2);
-		if (candidate->punctuator == JS_P_OPTIONAL && third >= '0' && third <= '9')
-			continue;
-
-		/* The token. */
-		token->kind = JS_TOKEN_PUNCTUATOR;
-		token->punctuator = candidate->punctuator;
-		lexer->position += (uint32_t)length;
-		token->end = lexer->position;
-		return;
+		break;
 	}
 
 	/* Nothing matches. */
-	lexer_fail(lexer, "unexpected character");
+	if (punctuator == JS_P_NONE)
+		lexer_fail(lexer, "unexpected character");
+
+	/* The token. */
+	token->kind = JS_TOKEN_PUNCTUATOR;
+	token->punctuator = punctuator;
+	lexer->position += length;
+	token->end = lexer->position;
 }
 
 /* Gives a token its text: the plain source when it had no escape, else the cooked units copied to the arena. */

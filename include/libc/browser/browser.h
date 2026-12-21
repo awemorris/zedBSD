@@ -1504,11 +1504,12 @@ int browser_add_ca_file(const char *path);
 #define BROWSER_SCRIPT_STRICT		0x01U
 #define BROWSER_SCRIPT_MODULE		0x02U
 
-/* What a script tool does with the file: runs it, or writes its syntax tree or its code. */
+/* What a script tool does with the file: runs it, or writes its syntax tree, its code or its tokens. */
 enum browser_script_tool {
 	BROWSER_SCRIPT_RUN,
 	BROWSER_SCRIPT_DUMP_AST,
-	BROWSER_SCRIPT_DUMP_CODE
+	BROWSER_SCRIPT_DUMP_CODE,
+	BROWSER_SCRIPT_DUMP_TOKENS
 };
 
 /* Runs a script tool on a file. */
