@@ -43,6 +43,14 @@
     // URLs are parsed by the native parser (a page may replace URL's getters): its parts are href, origin, protocol,
     // username, password, host, hostname, port, pathname, search and hash.
     function resolveURL(u) { var r = parseURL(String(u), String(baseURL())); return r ? r[0] : null; }
+    // A URL Location's setters and methods are given is read against the base of the window whose script set it, which
+    // need not be this one.
+    function navigatorURL(u) {
+      var b = native.navigatorBase(), r;
+      if (b === null) return resolveURL(u);
+      r = parseURL(String(u), String(b));
+      return r ? r[0] : null;
+    }
     // Whether the document's URL can become u without loading another document: the same origin and credentials, and
     // besides http and https the same path (file) or the same path and query (any other scheme).
     function canRewrite(u) { return rewritable(u, docURL()); }
@@ -1100,7 +1108,7 @@
       return entry;
     }
     function setHref(v) {
-      var u = resolveURL(v);
+      var u = navigatorURL(v);
       if (u === null) throw invalid(v);
       locationNavigate(u, 'auto', "Failed to set the 'href' property on 'Location'");
     }
@@ -1129,12 +1137,12 @@
       });
     });
     def(LocationProto, 'assign', navigationEntry('assign', function (url) {
-      var u = resolveURL(url);
+      var u = navigatorURL(url);
       if (u === null) throw invalid(url);
       locationNavigate(u, 'auto', "Failed to execute 'assign' on 'Location'");
     }));
     def(LocationProto, 'replace', navigationEntry('replace', function (url) {
-      var u = resolveURL(url);
+      var u = navigatorURL(url);
       if (u === null) throw invalid(url);
       locationNavigate(u, 'replace', "Failed to execute 'replace' on 'Location'");
     }));
