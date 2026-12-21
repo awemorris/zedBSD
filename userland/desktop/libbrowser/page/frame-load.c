@@ -3303,6 +3303,25 @@ frame_cache_find(
 	return NULL;
 }
 
+/* Marks the pictures the painted documents the page keeps for its iframes point at (their trees and lists), for page_images_sweep. */
+void
+page_frames_mark_images(
+	struct page *page,
+	struct page_image_marks *marks)
+{
+	struct frame_cache_entry *entry;
+	size_t index;
+
+	for (index = 0; index < page->frame_cache.count; index++) {
+		entry = wb_vector_at(&page->frame_cache, index);
+		if (entry->frame == NULL)
+			continue;
+		if (entry->frame->tree != NULL)
+			page_image_marks_tree(marks, entry->frame->tree);
+		page_image_marks_list(marks, &entry->frame->list);
+	}
+}
+
 /* Finds the entry the page keeps for an iframe, making an empty one when it has none (NULL when memory runs out). */
 static struct frame_cache_entry *
 frame_cache_get(
