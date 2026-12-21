@@ -103,6 +103,9 @@ struct mutation_core {
  * It is kept alive by the registrations of the nodes it watches and, while
  * it has records or transient registrations to settle, by its window's
  * pending list.
+ *
+ * incumbent is the realm of the script that made it (NULL for none), the
+ * incumbent while its callback runs.
  */
 struct mutation_observer {
 	struct vm_cell cell;
@@ -113,6 +116,7 @@ struct mutation_observer {
 	struct mutation_core *core;
 	uint64_t priority;
 	int pending;
+	struct vm_realm *incumbent;
 };
 
 /*
@@ -867,6 +871,7 @@ mutation_notify(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_incumbent_saved saved;
 	struct bind_window *window;
 	struct mutation_observer *observer;
 	struct vm_cell **items;
@@ -941,10 +946,17 @@ mutation_notify(
 		if (status != 0)
 			break;
 
-		/* The callback is called with the records and the observer, and the observer as this. */
+		/*
+		 * The callback is called with the records and the observer, and the
+		 * observer as this; the script that made the observer is the incumbent.
+		 */
 		arguments[0] = array;
 		arguments[1] = vm_value_cell(observer->wrapper);
+		if (observer->incumbent != NULL)
+			vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
 		status = vm_call(realm, observer->callback, arguments[1], arguments, 2, &ignored);
+		if (observer->incumbent != NULL)
+			vm_incumbent_leave(realm->heap, &saved);
 		vm_heap_remove_root(realm->heap, &array_root);
 
 		/* A callback's exception, or an error the engine could not report, is said and the next observer is served. */
@@ -1036,6 +1048,8 @@ mutation_observer_trace(
 	vm_heap_mark_value(heap, observer->callback);
 	if (observer->owner_global != NULL)
 		vm_heap_mark(heap, &observer->owner_global->cell);
+	if (observer->incumbent != NULL && observer->incumbent->managed)
+		vm_heap_mark(heap, &observer->incumbent->cell);
 
 	/* The waiting records are delivered later, so they must survive until then. */
 	records = observer->records.items;
@@ -2223,6 +2237,7 @@ mutation_observer_construct(
 			core->observer = observer;
 			observer->callback = callback;
 			observer->owner_global = realm->global;
+			observer->incumbent = vm_incumbent_realm(realm->heap);
 			wb_vector_init(&observer->records, sizeof(vm_value));
 			window->mutation_priority++;
 			observer->priority = window->mutation_priority;

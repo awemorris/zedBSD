@@ -973,6 +973,14 @@ struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm
 const struct vm_script_source *vm_script_source_of(vm_value source);
 vm_value vm_running_source(const struct vm_realm *realm);
 struct vm_realm *vm_incumbent_realm(const struct vm_heap *heap);
+
+/* What vm_incumbent_enter replaced, for vm_incumbent_leave to put back. */
+struct vm_incumbent_saved {
+	struct vm_realm *incumbent;
+	struct interpreter *floor;
+};
+void vm_incumbent_enter(struct vm_heap *heap, struct vm_realm *incumbent, struct vm_incumbent_saved *saved);
+void vm_incumbent_leave(struct vm_heap *heap, const struct vm_incumbent_saved *saved);
 int vm_stack_capture(struct vm_realm *realm, uint32_t limit, vm_value skip, struct vm_stack_trace **trace);
 
 /* Realms (realm.c). */
