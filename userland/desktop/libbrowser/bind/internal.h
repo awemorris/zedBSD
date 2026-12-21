@@ -1047,6 +1047,8 @@ void bind_style_sheet_changed(struct bind_style_sheet *sheet);
 void bind_style_sheet_note(struct bind_style_sheet *sheet);
 /* The sheet of a <style> (its inline source) or of a <link> (the one the host's sheet makes); NULL when the element has none. */
 int bind_element_sheet_get(struct dom_element *element, struct bind_style_sheet **sheet);
+/* Tells whether a <style> element's type attribute lets its text be a sheet (absent, empty, or text/css in any case). */
+int bind_style_type_css(const struct dom_element *element);
 /* Tells whether a <link> has a sheet now (one came or failed, or an earlier one stays while a new one is awaited); makes none. */
 int bind_link_sheet_present(struct dom_element *element);
 /* The media text that applies to a sheet now. */
