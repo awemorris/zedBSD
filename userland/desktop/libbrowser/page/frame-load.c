@@ -648,6 +648,69 @@ page_frames_checkpoint(
 	return 0;
 }
 
+/* Finds a frame's document under a window whose fonts.ready can be resolved: laid out, its sheets and web fonts in (NULL: none). */
+static struct dom_document *
+frame_fonts_ready(
+	struct page *page,
+	struct bind_window *window,
+	unsigned depth)
+{
+	struct dom_node *walk;
+	struct bind_window *child;
+	struct dom_document *document;
+	struct dom_document *found;
+
+	if (window->detached || window->document == NULL || depth >= 64U)
+		return NULL;
+	walk = window->document->node.first_child;
+	while (walk != NULL) {
+		child = bind_frame_child(walk);
+		if (child != NULL && !child->detached && child->document != NULL) {
+			document = child->document;
+			if (!document->fonts_settled && document->fonts_laid_out && document->view == child &&
+			    !page_sheets_frame_pending(page, document) && !page_fonts_pending_scope(page, document->font_scope))
+				return document;
+			found = frame_fonts_ready(page, child, depth + 1U);
+			if (found != NULL)
+				return found;
+		}
+		walk = dom_shadow_following(walk, &window->document->node);
+	}
+	return NULL;
+}
+
+/*
+ * Resolves document.fonts.ready of the frames' documents a layout left for the page's turn, one at a time (resolving
+ * it may run a script, which may change the frames), then runs the microtasks.
+ */
+int
+page_frames_fonts_settle(
+	struct page *page)
+{
+	struct dom_document *document;
+	unsigned count;
+	int error;
+
+	if (!page->frame_fonts_due)
+		return 0;
+	page->frame_fonts_due = 0;
+	if (page->window == NULL)
+		return 0;
+	for (count = 0; count < 64U; count++) {
+		document = frame_fonts_ready(page, page->window, 0U);
+		if (document == NULL)
+			break;
+		error = bind_document_fonts_settle(document);
+		if (error != 0)
+			return error;
+	}
+	if (count == 64U)
+		page->frame_fonts_due = 1;
+	if (count == 0)
+		return 0;
+	return bind_checkpoint(page->window);
+}
+
 /* Tells whether a URL path is blank, ignoring case, or blank followed by a slash. */
 static int
 frame_path_blank(

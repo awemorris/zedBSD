@@ -304,6 +304,29 @@ page_fonts_pending(
 	return 0;
 }
 
+/* Whether a web font of one document (its number for its fonts; 0: it declared none) is still on its way. */
+int
+page_fonts_pending_scope(
+	const struct page *page,
+	uint32_t scope)
+{
+	const struct page_font *font;
+	size_t index;
+
+	if (scope == 0)
+		return 0;
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (font->scope != scope)
+			continue;
+		if (font->state == FONTS_DECLARED && font->entry < 0)
+			return 1;
+		if (font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_ARRIVED)
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Frees the page's web fonts, cancelling the fetches under way.
  */

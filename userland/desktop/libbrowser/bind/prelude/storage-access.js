@@ -32,29 +32,30 @@
     var topOf = getter(windowProto, 'top'), localOf = getter(windowProto, 'localStorage'), sessionOf = getter(windowProto, 'sessionStorage');
     var urlOf = getter(g.Document.prototype, 'URL'), byTag = UNCURRY(g.Document.prototype.getElementsByTagName);
     var frameWindow = [getter(g.HTMLIFrameElement && g.HTMLIFrameElement.prototype, 'contentWindow'), getter(g.HTMLFrameElement && g.HTMLFrameElement.prototype, 'contentWindow')];
+    // The storage event of a change another window of this origin made: that window queued it as a task of this one.
+    var SAFE_STORAGE_EVENT = EVENT_INTERFACES.StorageEvent;
+    if (localOf && sessionOf) native.setStorageHook(function (local, k, o, n, url) {
+      var a;
+      try { a = local ? localOf(g) : sessionOf(g); } catch (e) { return; }
+      native.fire(g, new SAFE_STORAGE_EVENT('storage', { __proto__: null, key: k, oldValue: o, newValue: n, url: url, storageArea: a }), 'storage');
+    });
     function tell(area, k, o, n) {
-      var name, url, origin, top;
+      var local, url;
       function each(w) {
         var d, i, j, list, c;
         try {
-          if (w !== g && w.origin === origin) send(w);
+          if (w !== g) native.storagePost(w, local, k, o, n, url);
           d = w.document;
           list = WEAK_MAP_GET(frames, d);
           if (!list) { list = [byTag(d, 'iframe'), byTag(d, 'frame')]; WEAK_MAP_SET(frames, d, list); }
           for (j = 0; j < 2; j++) if (frameWindow[j]) for (i = 0; i < list[j].length; i++) { c = frameWindow[j](list[j][i]); if (c) each(c); }
         } catch (e) { return; }
       }
-      function send(w) {
-        var a = w[name];
-        w.setTimeout(function () { w.dispatchEvent(new w.StorageEvent('storage', { key: k, oldValue: o, newValue: n, url: url, storageArea: a })); }, 0);
-      }
       try {
         if (!topOf || !urlOf || !localOf || !sessionOf) return;
-        name = area === localOf(g) ? 'localStorage' : 'sessionStorage';
+        local = area === localOf(g);
         url = urlOf(g.document);
-        origin = g.origin;
-        top = topOf(g);
-        each(top);
+        each(topOf(g));
       } catch (e) { return; }
     }
     function op(name, f) {

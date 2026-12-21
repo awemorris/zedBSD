@@ -43,6 +43,14 @@
     // URLs are parsed by the native parser (a page may replace URL's getters): its parts are href, origin, protocol,
     // username, password, host, hostname, port, pathname, search and hash.
     function resolveURL(u) { var r = parseURL(String(u), String(baseURL())); return r ? r[0] : null; }
+    // A URL Location's setters and methods are given is read against the base of the window whose script set it, which
+    // need not be this one.
+    function navigatorURL(u) {
+      var b = native.navigatorBase(), r;
+      if (b === null) return resolveURL(u);
+      r = parseURL(String(u), String(b));
+      return r ? r[0] : null;
+    }
     // Whether the document's URL can become u without loading another document: the same origin and credentials, and
     // besides http and https the same path (file) or the same path and query (any other scheme).
     function canRewrite(u) { return rewritable(u, docURL()); }
@@ -524,7 +532,7 @@
       frame = native.frameElement();
       if (o.formData || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
-      if (!frame) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement));
+      if (!frame) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null);
       old = entries[current];
       leave(old);
       censorEntries();
@@ -1100,7 +1108,7 @@
       return entry;
     }
     function setHref(v) {
-      var u = resolveURL(v);
+      var u = navigatorURL(v);
       if (u === null) throw invalid(v);
       locationNavigate(u, 'auto', "Failed to set the 'href' property on 'Location'");
     }
@@ -1129,12 +1137,12 @@
       });
     });
     def(LocationProto, 'assign', navigationEntry('assign', function (url) {
-      var u = resolveURL(url);
+      var u = navigatorURL(url);
       if (u === null) throw invalid(url);
       locationNavigate(u, 'auto', "Failed to execute 'assign' on 'Location'");
     }));
     def(LocationProto, 'replace', navigationEntry('replace', function (url) {
-      var u = resolveURL(url);
+      var u = navigatorURL(url);
       if (u === null) throw invalid(url);
       locationNavigate(u, 'replace', "Failed to execute 'replace' on 'Location'");
     }));
@@ -1205,8 +1213,10 @@
     }
     // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.
     function navigateTarget(name, u, source, formData, user) {
-      native.setNavigationActivation(user === true);
-      try { return navigateNamed(name, u, source, formData, user); } finally { native.setNavigationActivation(false); }
+      // A script's navigation acts on the user's activation too while it is live (in a click's listener, or a timer soon after).
+      var active = user === true || native.takeActivation(false) === true;
+      native.setNavigationActivation(active, linkReferrerPolicy(source));
+      try { return navigateNamed(name, u, source, formData, active); } finally { native.setNavigationActivation(false, ''); }
     }
     function navigateNamed(name, u, source, formData, user) {
       var w, f = native.sandboxFlags(), out = { navigated: false };
@@ -1230,6 +1240,8 @@
         if (!w && user) {
           if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
           if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
+          // The new window it stands for uses the user's activation up.
+          native.takeActivation(true);
           w = sameOriginWindow(g.top) || otherOrigin(g.top, u, formData);
         }
       }

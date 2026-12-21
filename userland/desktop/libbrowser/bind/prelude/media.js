@@ -365,7 +365,7 @@
   (function () {
     var capabilities = new MediaCapabilities(mediaCapabilitiesToken);
     var N = g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator);
-    Object.defineProperty(N, 'mediaCapabilities', { get: function () { return capabilities; }, enumerable: true, configurable: true });
+    Object.defineProperty(N, 'mediaCapabilities', { get: Object.getOwnPropertyDescriptor({ get mediaCapabilities() { NAVIGATOR_CHECK(this); return capabilities; } }, 'mediaCapabilities').get, enumerable: true, configurable: true });
   })();
   function Audio(src) {
     var audio;

@@ -70,7 +70,7 @@ static int box_table_fix(struct layout_tree *tree, struct layout_box *box);
 static int box_table_children(struct layout_tree *tree, struct layout_box *box);
 static int box_wrap_tables(struct layout_tree *tree, struct layout_box *box);
 static int box_table_column(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent);
-static int box_table_column_add(struct layout_tree *tree, struct layout_box *table, const struct css_length *width, int span);
+static int box_table_column_add(struct layout_tree *tree, struct layout_box *table, const struct css_length *width, const struct css_length *group, int span);
 static int box_column_span(const struct dom_element *element);
 static int box_is_table_part(const struct layout_box *box);
 static struct layout_box *box_anonymous_of(struct layout_tree *tree, const struct layout_box *parent, int display);
@@ -3226,7 +3226,7 @@ box_wrap_tables(
 	return 0;
 }
 
-/* Records a column element (or a column group's columns) of a table for its fixed layout. */
+/* Records a column element (or a column group's columns) of a table for its layout. */
 static int
 box_table_column(
 	struct layout_tree *tree,
@@ -3246,7 +3246,7 @@ box_table_column(
 
 	/* A column, or a group of no columns of its own. */
 	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP))
-		return box_table_column_add(tree, parent, &style->width, box_column_span(element));
+		return box_table_column_add(tree, parent, &style->width, NULL, box_column_span(element));
 	own = malloc(sizeof(*own));
 	if (own == NULL)
 		return ENOMEM;
@@ -3258,21 +3258,22 @@ box_table_column(
 		error = css_engine_compute(css, (struct dom_element *)child, style, own);
 		if (error != 0 || own->display != CSS_DISPLAY_TABLE_COLUMN)
 			continue;
-		error = box_table_column_add(tree, parent, &own->width, box_column_span((struct dom_element *)child));
+		error = box_table_column_add(tree, parent, &own->width, &style->width, box_column_span((struct dom_element *)child));
 		count++;
 	}
 	free(own);
 	if (error == 0 && count == 0)
-		error = box_table_column_add(tree, parent, &style->width, box_column_span(element));
+		error = box_table_column_add(tree, parent, &style->width, NULL, box_column_span(element));
 	return error;
 }
 
-/* Appends a column element to a table's. */
+/* Appends a column element (in a column group of a width, or none) to a table's. */
 static int
 box_table_column_add(
 	struct layout_tree *tree,
 	struct layout_box *table,
 	const struct css_length *width,
+	const struct css_length *group,
 	int span)
 {
 	struct layout_table_columns *columns;
@@ -3297,6 +3298,10 @@ box_table_column_add(
 		columns->room = columns->room == 0 ? 4U : columns->room * 2U;
 	}
 	columns->items[columns->count].width = *width;
+	memset(&columns->items[columns->count].group, 0, sizeof(columns->items[columns->count].group));
+	columns->items[columns->count].group.unit = CSS_UNIT_AUTO;
+	if (group != NULL)
+		columns->items[columns->count].group = *group;
 	columns->items[columns->count].first = columns->columns;
 	columns->items[columns->count].span = span;
 	columns->count++;

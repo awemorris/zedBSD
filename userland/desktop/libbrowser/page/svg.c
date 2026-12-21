@@ -25,7 +25,12 @@
  * the outlines of the page's fonts' glyphs, filled and stroked as a shape is:
  * from its x and y, moved by dx and dy, along the baseline by text-anchor, in
  * the font-size, font-weight and monospace or not of font-family it inherits
- * (the root's from the page's CSS).  Positions per character, rotate,
+ * (the root's from the page's CSS).  dominant-baseline (inherited, and a
+ * <tspan>'s auto is its parent's) and alignment-baseline (the element's own)
+ * move the text along y; xml:space="preserve" on a <text> or <tspan> keeps
+ * its spaces, with each newline and tab as one space (a <g>'s xml:space does
+ * not reach it); the text of a CDATA section is drawn as any other.
+ * Positions per character, rotate,
  * textLength, text on a path, the page's web fonts, kerning and shaping are
  * not done.  A hit test takes a character's cell (its advance by the font's
  * height), not its ink.
@@ -77,6 +82,10 @@
 #define SVG_GLYPH_STEPS		8
 #define SVG_POINTS_MAX		200000
 
+/* Flags of a point added to a shape: it starts a subpath; it lies inside a flattened curve (no corner of the path). */
+#define SVG_POINT_BEGIN		1
+#define SVG_POINT_SMOOTH	2
+
 /* The most nested <use> elements drawn, and the most clip paths drawn at once. */
 #define SVG_USE_DEPTH		16
 #define SVG_CLIP_DEPTH		16
@@ -97,6 +106,19 @@
 enum svg_rule {
 	SVG_NONZERO,
 	SVG_EVENODD
+};
+
+/* The baseline of a font that text sits its y on (auto is the alphabetic one, or for alignment-baseline the dominant one). */
+enum svg_baseline {
+	SVG_BASELINE_AUTO,
+	SVG_BASELINE_ALPHABETIC,
+	SVG_BASELINE_MIDDLE,
+	SVG_BASELINE_CENTRAL,
+	SVG_BASELINE_HANGING,
+	SVG_BASELINE_MATHEMATICAL,
+	SVG_BASELINE_IDEOGRAPHIC,
+	SVG_BASELINE_TOP,
+	SVG_BASELINE_BOTTOM
 };
 
 /* A 2D affine transform: x' = a*x + c*y + e, y' = b*x + d*y + f. */
@@ -130,6 +152,9 @@ struct svg_style {
 	float stroke_width;
 	float stroke_opacity;
 	int stroke_cap;
+	/* The join at a corner (0 miter, 1 round, 2 bevel) and the miter limit. */
+	int stroke_join;
+	float stroke_miterlimit;
 	/* The color currentColor stands for, and whether the fill and the stroke are it. */
 	uint32_t color;
 	int fill_current;
@@ -139,6 +164,9 @@ struct svg_style {
 	int font_weight;
 	int monospace;
 	int anchor;
+	/* The baseline its text's y is on: dominant-baseline (inherited) unless its own alignment-baseline names one. */
+	enum svg_baseline baseline;
+	enum svg_baseline align;
 };
 
 /* One point of a shape's outline; a point with begin set starts a new subpath. */
@@ -147,6 +175,7 @@ struct svg_point {
 	float y;
 	int begin;
 	int closed;
+	int smooth;
 };
 
 /* The outline being built: its points, in device space. */
@@ -253,6 +282,7 @@ static int svg_parse_color(const char *text, uint32_t *color, int *none, int *cu
 static void svg_style_apply(struct svg_style *style, const char *name, const char *value);
 static void svg_style_read(const struct dom_element *element, struct svg_style *style, int *hidden, int root);
 static int svg_root_skips(const char *name);
+static void svg_baseline_parse(const char *value, int alignment, enum svg_baseline *baseline);
 static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
@@ -264,7 +294,7 @@ static int svg_draw_faded(struct svg_canvas *canvas, const struct dom_element *e
 static int svg_draw_node(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, const struct dom_element *clip, float opacity, int depth);
 static const struct dom_element *svg_clip_path_of(const struct dom_element *element);
-static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int begin);
+static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int flags);
 static int svg_shape_path(struct svg_shape *shape, const struct svg_matrix *matrix, const char *text);
 static int svg_shape_arc(struct svg_shape *shape, const struct svg_matrix *matrix, float x0, float y0, float rx, float ry, float rotation, int large, int sweep, float x1, float y1);
 static int svg_shape_ellipse(struct svg_shape *shape, const struct svg_matrix *matrix, float cx, float cy, float rx, float ry);
@@ -588,6 +618,8 @@ svg_render(
 	style.stroke_width = 1.0f;
 	style.stroke_opacity = 1.0f;
 	style.stroke_cap = 0;
+	style.stroke_join = 0;
+	style.stroke_miterlimit = 4.0f;
 	style.color = 0xff000000U;
 	style.fill_current = 0;
 	style.stroke_current = 0;
@@ -595,6 +627,8 @@ svg_render(
 	style.font_weight = 400;
 	style.monospace = 0;
 	style.anchor = 0;
+	style.baseline = SVG_BASELINE_AUTO;
+	style.align = SVG_BASELINE_AUTO;
 
 	/* The page's CSS has settled the root's color, fill and stroke; the rest of its presentation attributes are read here. */
 	if (paint != NULL) {
@@ -952,8 +986,10 @@ struct svg_text {
 	float x;
 	float y;
 	float shift;
+	float drop;
 	int started;
 	int space;
+	int preserve;
 	int measure;
 	unsigned chunk;
 	float chunk_start[SVG_TEXT_CHUNKS];
@@ -1088,7 +1124,8 @@ svg_glyph_quad(
 		u = 1.0f - t;
 		error = svg_shape_point(shape, matrix,
 		    place[0] + (u * u * from->x + 2.0f * u * t * control->x + t * t * to->x) * place[2],
-		    place[1] - (u * u * from->y + 2.0f * u * t * control->y + t * t * to->y) * place[2], 0);
+		    place[1] - (u * u * from->y + 2.0f * u * t * control->y + t * t * to->y) * place[2],
+		    step < SVG_GLYPH_STEPS ? SVG_POINT_SMOOTH : 0);
 	}
 	return error;
 }
@@ -1217,7 +1254,7 @@ svg_text_glyph(
 		ascent = (float)vertical->ascent * size / font->size;
 		descent = (float)vertical->descent * size / font->size;
 		begin = shape->count;
-		error = svg_shape_rect(shape, text->matrix, text->x + text->shift, text->y - ascent, advance, ascent + descent, 0.0f, 0.0f);
+		error = svg_shape_rect(shape, text->matrix, text->x + text->shift, text->y + text->drop - ascent, advance, ascent + descent, 0.0f, 0.0f);
 		if (error == 0 && begin < shape->count)
 			shape->points[begin].closed = 1;
 		text->x += advance;
@@ -1231,7 +1268,7 @@ svg_text_glyph(
 		return ENOMEM;
 	if (error == 0 && units_per_em != 0U) {
 		place[0] = text->x + text->shift;
-		place[1] = text->y;
+		place[1] = text->y + text->drop;
 		place[2] = size / (float)units_per_em;
 		from = 0U;
 		for (contour = 0; contour < outline.contour_count && error == 0; contour++) {
@@ -1243,6 +1280,76 @@ svg_text_glyph(
 	}
 	text->x += advance;
 	return error == ENOMEM ? ENOMEM : 0;
+}
+
+/*
+ * Finds how far below the pen's y a style's font puts its alphabetic
+ * baseline, so that the baseline its style names is on the y: half the
+ * x-height for middle, the middle of the ascent and descent for central, 0.8
+ * and 0.5 of the ascent for hanging and mathematical, the ascent and the
+ * descent for the edges.
+ */
+static float
+svg_text_drop(
+	struct text_system *system,
+	const struct text_font *font,
+	const struct text_metrics *vertical,
+	const struct svg_style *style)
+{
+	struct text_glyph glyph;
+	enum svg_baseline baseline;
+	float scale;
+
+	scale = style->font_size / font->size;
+	baseline = style->align != SVG_BASELINE_AUTO ? style->align : style->baseline;
+	switch (baseline) {
+	case SVG_BASELINE_MIDDLE:
+		if (text_glyph(system, font, 'x', 0, &glyph) == 0 && glyph.top > 0)
+			return (float)glyph.top * scale / 2.0f;
+		return style->font_size / 4.0f;
+	case SVG_BASELINE_CENTRAL:
+		return (float)(vertical->ascent - vertical->descent) * scale / 2.0f;
+	case SVG_BASELINE_HANGING:
+		return (float)vertical->ascent * scale * 0.8f;
+	case SVG_BASELINE_MATHEMATICAL:
+		return (float)vertical->ascent * scale * 0.5f;
+	case SVG_BASELINE_TOP:
+		return (float)vertical->ascent * scale;
+	case SVG_BASELINE_IDEOGRAPHIC:
+	case SVG_BASELINE_BOTTOM:
+		return -(float)vertical->descent * scale;
+	default:
+		return 0.0f;
+	}
+}
+
+/* Reads an element's xml:space: 1 for preserve, 0 for default, else what it inherits. */
+static int
+svg_text_preserve(
+	const struct dom_element *element,
+	int inherited)
+{
+	struct wb_buffer buffer;
+	const char *value;
+	size_t index;
+	int preserve;
+
+	preserve = inherited;
+	for (index = 0; index < element->attribute_count; index++) {
+		if (element->attributes[index].ns != DOM_NS_XML || !svg_same_name(element->attributes[index].name, "space"))
+			continue;
+		wb_buffer_init(&buffer);
+		if (vm_string_to_utf8(element->attributes[index].value, &buffer) == 0) {
+			value = wb_buffer_string(&buffer);
+			if (strcmp(value, "preserve") == 0)
+				preserve = 1;
+			else if (strcmp(value, "default") == 0)
+				preserve = 0;
+		}
+		wb_buffer_release(&buffer);
+		break;
+	}
+	return preserve;
 }
 
 /*
@@ -1275,15 +1382,22 @@ svg_text_chars(
 	text_select_font(system, style->monospace, style->font_size, style->font_weight, &font);
 	if (font.size <= 0.0f || text_font_metrics(system, &font, &vertical) != 0)
 		return 0;
+	text->drop = svg_text_drop(system, &font, &vertical, style);
 
-	/* Each character in turn; a run of spaces is one, placed only before a character that follows it. */
+	/*
+	 * Each character in turn; a run of spaces is one, placed only before a
+	 * character that follows it, unless xml:space preserves each space (and
+	 * makes newlines and tabs spaces).
+	 */
 	memset(&shape, 0, sizeof(shape));
 	error = 0;
 	for (index = 0; index < data->length && error == 0; index++) {
 		code_point = data->data[index];
-		if (code_point == 0x0aU || code_point == 0x0dU)
+		if (text->preserve && (code_point == 0x0aU || code_point == 0x0dU || code_point == 0x09U))
+			code_point = 0x20U;
+		if (!text->preserve && (code_point == 0x0aU || code_point == 0x0dU))
 			continue;
-		if (code_point == 0x09U || code_point == 0x20U) {
+		if (!text->preserve && (code_point == 0x09U || code_point == 0x20U)) {
 			text->space = text->started;
 			continue;
 		}
@@ -1324,6 +1438,7 @@ svg_text_children(
 	float value;
 	float x;
 	int absolute;
+	int preserve;
 	int hidden;
 	int error;
 
@@ -1332,7 +1447,7 @@ svg_text_children(
 	for (child = element->node.first_child; child != NULL; child = child->next) {
 		if (!svg_visit(text->canvas->run))
 			return 0;
-		if (child->type == DOM_TEXT) {
+		if (child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) {
 			error = svg_text_chars(text, element, style, &((const struct dom_character_data *)child)->data);
 			if (error != 0)
 				return error;
@@ -1350,6 +1465,9 @@ svg_text_children(
 		svg_style_read(inner, &own, &hidden, 0);
 		if (hidden)
 			continue;
+		/* A dominant-baseline of auto inside a text is the baseline of the element it is in. */
+		if (own.baseline == SVG_BASELINE_AUTO)
+			own.baseline = style->baseline;
 		x = text->x;
 		absolute = 0;
 		if (svg_text_number(inner, "x", own.font_size, &value)) {
@@ -1371,7 +1489,10 @@ svg_text_children(
 			svg_text_chunk(text, own.anchor, x);
 		}
 		text->x = x;
+		preserve = text->preserve;
+		text->preserve = svg_text_preserve(inner, preserve);
 		error = svg_text_children(text, inner, &own, depth + 1);
+		text->preserve = preserve;
 		if (error != 0)
 			return error;
 	}
@@ -1382,8 +1503,11 @@ svg_text_children(
  * Draws a <text>: its characters from its x and y (the first of each list,
  * moved by the first dx and dy), in the font its style gives, placed along
  * the baseline by text-anchor (the whole text's advance), filled and stroked
- * with its paints.  Positions per character, text on a path, kerning and
- * shaping are not done; a <tspan> with its own x or y starts there.
+ * with its paints.  The baseline is moved by dominant-baseline and
+ * alignment-baseline; spaces are kept when xml:space of the <text> or of a
+ * <tspan> is "preserve" (a <g>'s is not inherited), and folded otherwise;
+ * CDATA sections are text.  Positions per character, text on a path, kerning
+ * and shaping are not done; a <tspan> with its own x or y starts there.
  */
 static int
 svg_draw_text(
@@ -1416,6 +1540,7 @@ svg_draw_text(
 	text.matrix = matrix;
 	text.x = x;
 	text.y = y;
+	text.preserve = svg_text_preserve(element, 0);
 	text.chunk_start[0] = x;
 	text.chunk_anchor[0] = style->anchor;
 	if (style->anchor != 0) {
@@ -1923,6 +2048,18 @@ svg_style_apply(
 			style->stroke_cap = 2;
 		else if (strncmp(value, "butt", 4) == 0)
 			style->stroke_cap = 0;
+	} else if (strcmp(name, "stroke-linejoin") == 0) {
+		/* miter-clip and arcs are drawn as miter. */
+		if (strncmp(value, "miter", 5) == 0 || strncmp(value, "arcs", 4) == 0)
+			style->stroke_join = 0;
+		else if (strncmp(value, "round", 5) == 0)
+			style->stroke_join = 1;
+		else if (strncmp(value, "bevel", 5) == 0)
+			style->stroke_join = 2;
+	} else if (strcmp(name, "stroke-miterlimit") == 0) {
+		cursor = value;
+		if (svg_number(&cursor, &number) && number >= 1.0f)
+			style->stroke_miterlimit = number;
 	} else if (strcmp(name, "color") == 0) {
 		if (svg_parse_color(value, &color, &none, &current) && !none && !current)
 			style->color = color;
@@ -1963,7 +2100,40 @@ svg_style_apply(
 			style->anchor = 2;
 		else if (strncmp(value, "start", 5) == 0)
 			style->anchor = 0;
+	} else if (strcmp(name, "dominant-baseline") == 0 || strcmp(name, "alignment-baseline") == 0) {
+		svg_baseline_parse(value, name[0] == 'a', name[0] == 'a' ? &style->align : &style->baseline);
 	}
+}
+
+/*
+ * Reads a dominant-baseline or alignment-baseline keyword into a baseline;
+ * one not known leaves it.  auto (and baseline for alignment-baseline) is
+ * SVG_BASELINE_AUTO; before-edge and after-edge are alignment-baseline's only.
+ */
+static void
+svg_baseline_parse(
+	const char *value,
+	int alignment,
+	enum svg_baseline *baseline)
+{
+	if (strcmp(value, "auto") == 0 || (alignment && strcmp(value, "baseline") == 0))
+		*baseline = SVG_BASELINE_AUTO;
+	else if (strcmp(value, "alphabetic") == 0 || (!alignment && strcmp(value, "use-script") == 0))
+		*baseline = SVG_BASELINE_ALPHABETIC;
+	else if (strcmp(value, "middle") == 0)
+		*baseline = SVG_BASELINE_MIDDLE;
+	else if (strcmp(value, "central") == 0)
+		*baseline = SVG_BASELINE_CENTRAL;
+	else if (strcmp(value, "hanging") == 0)
+		*baseline = SVG_BASELINE_HANGING;
+	else if (strcmp(value, "mathematical") == 0)
+		*baseline = SVG_BASELINE_MATHEMATICAL;
+	else if (strcmp(value, "ideographic") == 0)
+		*baseline = SVG_BASELINE_IDEOGRAPHIC;
+	else if (strcmp(value, "text-before-edge") == 0 || (alignment && strcmp(value, "before-edge") == 0))
+		*baseline = SVG_BASELINE_TOP;
+	else if (strcmp(value, "text-after-edge") == 0 || (alignment && strcmp(value, "after-edge") == 0))
+		*baseline = SVG_BASELINE_BOTTOM;
 }
 
 /* Whether a property of the root element is one the page's CSS has already settled. */
@@ -1986,8 +2156,9 @@ svg_style_read(
 	int *hidden,
 	int root)
 {
-	static const char *names[] = { "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "color",
-	    "font-size", "font-weight", "font-family", "text-anchor" };
+	static const char *names[] = { "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin",
+	    "stroke-miterlimit", "color",
+	    "font-size", "font-weight", "font-family", "text-anchor", "dominant-baseline", "alignment-baseline" };
 	struct wb_buffer buffer;
 	char declarations[1024];
 	char name[32];
@@ -1996,6 +2167,9 @@ svg_style_read(
 	const char *cursor;
 	size_t index;
 	size_t length;
+
+	/* alignment-baseline is the element's own, not inherited. */
+	style->align = SVG_BASELINE_AUTO;
 
 	/* The attributes. */
 	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
@@ -2179,14 +2353,14 @@ svg_matrix_parse(
 	return found;
 }
 
-/* Adds a point to a shape, transformed into device space. */
+/* Adds a point to a shape, transformed into device space; flags are SVG_POINT_BEGIN and SVG_POINT_SMOOTH. */
 static int
 svg_shape_point(
 	struct svg_shape *shape,
 	const struct svg_matrix *matrix,
 	float x,
 	float y,
-	int begin)
+	int flags)
 {
 	struct svg_point *grown;
 	size_t capacity;
@@ -2203,8 +2377,9 @@ svg_shape_point(
 	}
 	shape->points[shape->count].x = matrix->a * x + matrix->c * y + matrix->e;
 	shape->points[shape->count].y = matrix->b * x + matrix->d * y + matrix->f;
-	shape->points[shape->count].begin = begin;
+	shape->points[shape->count].begin = (flags & SVG_POINT_BEGIN) != 0;
 	shape->points[shape->count].closed = 0;
+	shape->points[shape->count].smooth = (flags & SVG_POINT_SMOOTH) != 0;
 	shape->count++;
 	return 0;
 }
@@ -2303,7 +2478,7 @@ svg_shape_arc(
 		error = svg_shape_point(shape, matrix,
 					(float)(cx + (double)rx * cos(angle) * cos_phi - (double)ry * sin(angle) * sin_phi),
 					(float)(cy + (double)rx * cos(angle) * sin_phi + (double)ry * sin(angle) * cos_phi),
-					0);
+					SVG_POINT_SMOOTH);
 		if (error != 0)
 			return error;
 	}
@@ -2328,7 +2503,7 @@ svg_shape_ellipse(
 	steps = SVG_CURVE_STEPS * 4;
 	for (index = 0; index < steps; index++) {
 		angle = 2.0 * 3.14159265358979 * (double)index / (double)steps;
-		error = svg_shape_point(shape, matrix, cx + rx * (float)cos(angle), cy + ry * (float)sin(angle), index == 0);
+		error = svg_shape_point(shape, matrix, cx + rx * (float)cos(angle), cy + ry * (float)sin(angle), (index == 0 ? SVG_POINT_BEGIN : 0) | SVG_POINT_SMOOTH);
 		if (error != 0)
 			return error;
 	}
@@ -2378,7 +2553,7 @@ svg_shape_rect(
 		corner_y = (corner == 0 || corner == 3) ? y + ry : y + height - ry;
 		for (step = 0; step <= SVG_CURVE_STEPS; step++) {
 			angle = ((double)corner * 90.0 - 90.0 + 90.0 * (double)step / (double)SVG_CURVE_STEPS) * 3.14159265358979 / 180.0;
-			error = svg_shape_point(shape, matrix, corner_x + rx * (float)cos(angle), corner_y + ry * (float)sin(angle), corner == 0 && step == 0);
+			error = svg_shape_point(shape, matrix, corner_x + rx * (float)cos(angle), corner_y + ry * (float)sin(angle), (corner == 0 && step == 0 ? SVG_POINT_BEGIN : 0) | SVG_POINT_SMOOTH);
 			if (error != 0)
 				return error;
 		}
@@ -2602,7 +2777,7 @@ svg_shape_path(
 				error = svg_shape_point(shape, matrix,
 							u * u * u * x + 3.0f * u * u * t * x1 + 3.0f * u * t * t * x2 + t * t * t * values[4],
 							u * u * u * y + 3.0f * u * u * t * y1 + 3.0f * u * t * t * y2 + t * t * t * values[5],
-							0);
+							step < SVG_CURVE_STEPS ? SVG_POINT_SMOOTH : 0);
 			}
 			control_x = x2;
 			control_y = y2;
@@ -2636,7 +2811,7 @@ svg_shape_path(
 				error = svg_shape_point(shape, matrix,
 							u * u * x + 2.0f * u * t * x1 + t * t * values[2],
 							u * u * y + 2.0f * u * t * y1 + t * t * values[3],
-							0);
+							step < SVG_CURVE_STEPS ? SVG_POINT_SMOOTH : 0);
 			}
 			control_x = x1;
 			control_y = y1;
@@ -3663,10 +3838,90 @@ svg_stroke_disc(
 }
 
 /*
+ * Finds the unit direction of the first segment of nonzero length after a
+ * segment of the subpath from first to last (wrapping round a closed one).
+ * Returns 0 when there is none, as at an open subpath's end.
+ */
+static int
+svg_stroke_ahead(
+	const struct svg_shape *shape,
+	size_t first,
+	size_t last,
+	size_t segments,
+	int closed,
+	size_t point,
+	float *dx,
+	float *dy)
+{
+	const struct svg_point *from;
+	const struct svg_point *to;
+	size_t ahead;
+	float length;
+
+	for (ahead = point + 1U; ahead < point + segments; ahead++) {
+		if (!closed && ahead >= segments)
+			return 0;
+		from = &shape->points[first + ahead % (last - first)];
+		to = &shape->points[first + (ahead + 1U) % (last - first)];
+		length = (float)sqrt((double)((to->x - from->x) * (to->x - from->x) + (to->y - from->y) * (to->y - from->y)));
+		if (length >= 0.0001f) {
+			*dx = (to->x - from->x) / length;
+			*dy = (to->y - from->y) / length;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Adds the miter or bevel join at a corner, on the outer side of the turn from
+ * the unit direction (dx0, dy0) to (dx1, dy1): the triangle of the vertex and
+ * the two outer corners, and for a miter within the limit the triangle out to
+ * the miter point.  Collinear segments and a turn back on itself have none.
+ */
+static int
+svg_stroke_join(
+	struct svg_shape *out,
+	const struct svg_style *style,
+	float x,
+	float y,
+	float dx0,
+	float dy0,
+	float dx1,
+	float dy1,
+	float half)
+{
+	float xs[4];
+	float ys[4];
+	float cross;
+	float factor;
+	float side;
+
+	cross = dx0 * dy1 - dy0 * dx1;
+	factor = 1.0f + dx0 * dx1 + dy0 * dy1;
+	if (fabsf(cross) < 1e-6f || factor <= 0.0f)
+		return 0;
+	side = cross > 0.0f ? -half : half;
+	xs[0] = x;
+	ys[0] = y;
+	xs[1] = x - dy0 * side;
+	ys[1] = y + dx0 * side;
+	xs[2] = x - (dy0 + dy1) * side / factor;
+	ys[2] = y + (dx0 + dx1) * side / factor;
+	xs[3] = x - dy1 * side;
+	ys[3] = y + dx1 * side;
+	if (style->stroke_join == 0 && factor * style->stroke_miterlimit * style->stroke_miterlimit >= 2.0f)
+		return svg_stroke_polygon(out, xs, ys, 4);
+	xs[2] = xs[3];
+	ys[2] = ys[3];
+	return svg_stroke_polygon(out, xs, ys, 3);
+}
+
+/*
  * Strokes a shape: each segment becomes a rectangle of the stroke's width, each
- * joint and round cap a disc (joins are round; miter and bevel corners are
- * not told apart), all filled together as one nonzero shape.  Dashes are not
- * drawn.
+ * corner the style's join (a point inside a flattened curve a round one) and
+ * each round cap a disc, all filled together as one nonzero shape.  Dashes are
+ * not drawn.
  */
 static int
 svg_stroke(
@@ -3691,6 +3946,8 @@ svg_stroke(
 	float ey0;
 	float ex1;
 	float ey1;
+	float tx;
+	float ty;
 	size_t first;
 	size_t last;
 	size_t point;
@@ -3755,8 +4012,11 @@ svg_stroke(
 			ys[3] = ey0 - ny;
 			error = svg_stroke_polygon(&outline, xs, ys, 4);
 
-			/* A round joint at the segment's end (and the first point of an open path with round caps). */
-			if (error == 0 && half > 0.6f && (closed || point + 1U < segments || style->stroke_cap == 1))
+			/* A joint at the segment's end: the style's join at a corner, else round (and so at an open path's end with round caps). */
+			if (error == 0 && (closed || point + 1U < segments) && !shape->points[next].smooth && style->stroke_join != 1) {
+				if (svg_stroke_ahead(shape, first, last, segments, closed, point, &tx, &ty))
+					error = svg_stroke_join(&outline, style, shape->points[next].x, shape->points[next].y, dx, dy, tx, ty, half);
+			} else if (error == 0 && half > 0.6f && (closed || point + 1U < segments || style->stroke_cap == 1))
 				error = svg_stroke_disc(&outline, shape->points[next].x, shape->points[next].y, half);
 			if (error == 0 && half > 0.6f && point == 0 && !closed && style->stroke_cap == 1)
 				error = svg_stroke_disc(&outline, shape->points[first].x, shape->points[first].y, half);

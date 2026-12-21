@@ -1,0 +1,148 @@
+// zedBSD
+// Copyright (C) 2026 Awe Morris
+// SPDX-License-Identifier: Zlib
+
+  // ---- Selection, getSelection() of Window and Document: the window's document has one selection, empty or holding one live Range (the object a
+  // script gave to addRange, or one made here) and its direction; the Range's own repair keeps it right through the changes of the tree.
+  if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Document === 'function') (function () {
+    var TOKEN = {}, AR = g.AbstractRange.prototype, R = g.Range.prototype, SAFE_RANGE = g.Range;
+    function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
+    var START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),
+        END_OFFSET = getter(AR, 'endOffset'), COLLAPSED = getter(AR, 'collapsed');
+    var SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd), RANGE_COLLAPSE = UNCURRY(R.collapse), SELECT_CONTENTS = UNCURRY(R.selectNodeContents),
+        RANGE_STRING = UNCURRY(R.toString), CREATE_RANGE = UNCURRY(g.Document.prototype.createRange), ROOT = UNCURRY(g.Node.prototype.getRootNode),
+        ELEMENT_FOCUS = g.HTMLElement ? UNCURRY(g.HTMLElement.prototype.focus) : null;
+    // The state of each window's document: range (null when empty), backward, and whether a selectionchange is queued.
+    var states = new SAFE_WEAK_MAP();
+    function state(sel) {
+      var st = WEAK_MAP_GET(states, sel);
+      if (!st) throw new TypeError('Illegal invocation');
+      return st;
+    }
+    // The range, or null; a range a script moved out of the document no longer counts.
+    function live(st) {
+      if (st.range && ROOT(START_NODE(st.range)) !== st.doc) st.range = null;
+      return st.range;
+    }
+    function changed(st) {
+      if (st.queued) return;
+      st.queued = true;
+      SET_TIMEOUT(function () { st.queued = false; native.fire(st.doc, new SAFE_EVENT('selectionchange'), 'selectionchange'); }, 0);
+    }
+    // The editing host a boundary is in, or null.
+    function hostOf(node) {
+      var e = node && node.nodeType === 1 ? node : node && node.parentNode;
+      if (!e || e.nodeType !== 1 || !isEditable(e)) return null;
+      for (; e && e.nodeType === 1; e = e.parentNode) if (isEditingHost(e)) return e;
+      return null;
+    }
+    function set(st, range, backward) {
+      var host;
+      st.range = range;
+      st.backward = !!backward;
+      changed(st);
+      host = range ? hostOf(backward ? START_NODE(range) : END_NODE(range)) : null;
+      if (host && ELEMENT_FOCUS && st.doc.activeElement !== host) ELEMENT_FOCUS(host);
+    }
+    // A new range collapsed at [node, offset]: setStart throws for a doctype or an offset past the node's length.
+    function point(st, node, offset) {
+      var r = CREATE_RANGE(st.doc);
+      SET_START(r, node, offset);
+      RANGE_COLLAPSE(r, true);
+      return r;
+    }
+    // A new range from the anchor to the focus (in tree order) and whether the focus comes first; null if either is outside the document.
+    function between(st, an, ao, fn, fo) {
+      var r = point(st, an, ao), f = point(st, fn, fo);
+      if (ROOT(an) !== st.doc || ROOT(fn) !== st.doc) return null;
+      SET_END(r, fn, fo);
+      if (START_NODE(r) === an && START_OFFSET(r) === ao) return [r, false];
+      SET_END(f, an, ao);
+      return [f, true];
+    }
+    function offset(v) { return v === undefined ? 0 : v >>> 0; }
+    function Selection(token, doc) {
+      if (token !== TOKEN) throw new TypeError('Illegal constructor');
+      WEAK_MAP_SET(states, this, { doc: doc, range: null, backward: false, queued: false });
+    }
+    tag(Selection, 'Selection');
+    function accessor(name, f) {
+      REFLECT_DEFINE_PROPERTY(Selection.prototype, name, { __proto__: null, get: function () { var st = state(this), r = live(st); return f(st, r); }, configurable: true, enumerable: true });
+    }
+    accessor('anchorNode', function (st, r) { return r ? (st.backward ? END_NODE(r) : START_NODE(r)) : null; });
+    accessor('anchorOffset', function (st, r) { return r ? (st.backward ? END_OFFSET(r) : START_OFFSET(r)) : 0; });
+    accessor('focusNode', function (st, r) { return r ? (st.backward ? START_NODE(r) : END_NODE(r)) : null; });
+    accessor('focusOffset', function (st, r) { return r ? (st.backward ? START_OFFSET(r) : END_OFFSET(r)) : 0; });
+    accessor('isCollapsed', function (st, r) { return !r || COLLAPSED(r); });
+    accessor('rangeCount', function (st, r) { return r ? 1 : 0; });
+    accessor('type', function (st, r) { return !r ? 'None' : COLLAPSED(r) ? 'Caret' : 'Range'; });
+    def(Selection.prototype, 'getRangeAt', function getRangeAt(index) {
+      var r = live(state(this));
+      if (!r || (index >>> 0) !== 0) throw new SAFE_DOM_EXCEPTION("Failed to execute 'getRangeAt' on 'Selection': " + (index >>> 0) + ' is not a valid index.', 'IndexSizeError');
+      return r;
+    });
+    def(Selection.prototype, 'addRange', function addRange(range) {
+      var st = state(this);
+      if (!(range instanceof SAFE_RANGE)) throw new TypeError("Failed to execute 'addRange' on 'Selection': parameter 1 is not of type 'Range'.");
+      if (ROOT(START_NODE(range)) !== st.doc || live(st)) return;
+      set(st, range, false);
+    });
+    function empty() { var st = state(this); if (live(st)) set(st, null, false); }
+    def(Selection.prototype, 'removeAllRanges', function removeAllRanges() { empty.call(this); });
+    def(Selection.prototype, 'empty', function empty_() { empty.call(this); });
+    function collapse(node, off) {
+      var st = state(this), r;
+      if (node === null) { empty.call(this); return; }
+      r = point(st, node, offset(off));
+      if (ROOT(node) === st.doc) set(st, r, false);
+    }
+    def(Selection.prototype, 'collapse', function collapse_(node, off) { collapse.call(this, node, off); });
+    def(Selection.prototype, 'setPosition', function setPosition(node, off) { collapse.call(this, node, off); });
+    function toEdge(sel, start, name) {
+      var st = state(sel), r = live(st);
+      if (!r) throw new SAFE_DOM_EXCEPTION("Failed to execute '" + name + "' on 'Selection': there is no selection.", 'InvalidStateError');
+      set(st, start ? point(st, START_NODE(r), START_OFFSET(r)) : point(st, END_NODE(r), END_OFFSET(r)), false);
+    }
+    def(Selection.prototype, 'collapseToStart', function collapseToStart() { toEdge(this, true, 'collapseToStart'); });
+    def(Selection.prototype, 'collapseToEnd', function collapseToEnd() { toEdge(this, false, 'collapseToEnd'); });
+    def(Selection.prototype, 'extend', function extend(node, off) {
+      var st = state(this), r = live(st), an, ao, b;
+      if (ROOT(node) !== st.doc) return;
+      if (!r) throw new SAFE_DOM_EXCEPTION("Failed to execute 'extend' on 'Selection': This Selection object doesn't have any Ranges.", 'InvalidStateError');
+      an = st.backward ? END_NODE(r) : START_NODE(r);
+      ao = st.backward ? END_OFFSET(r) : START_OFFSET(r);
+      b = between(st, an, ao, node, offset(off));
+      set(st, b[0], b[1]);
+    });
+    def(Selection.prototype, 'setBaseAndExtent', function setBaseAndExtent(an, ao, fn, fo) {
+      var st = state(this), b = between(st, an, offset(ao), fn, offset(fo));
+      if (b) set(st, b[0], b[1]);
+    });
+    def(Selection.prototype, 'selectAllChildren', function selectAllChildren(node) {
+      var st = state(this), r = CREATE_RANGE(st.doc);
+      SELECT_CONTENTS(r, node);
+      if (ROOT(node) === st.doc) set(st, r, false);
+    });
+    def(Selection.prototype, 'toString', function toString() { var r = live(state(this)); return r ? RANGE_STRING(r) : ''; });
+    def(g, 'Selection', Selection);
+    var selections = new SAFE_WEAK_MAP();
+    function selectionOf(doc) {
+      var s;
+      if (doc !== g.document) return null;
+      s = WEAK_MAP_GET(selections, doc);
+      if (!s) { s = new Selection(TOKEN, doc); WEAK_MAP_SET(selections, doc, s); }
+      return s;
+    }
+    def(g, 'getSelection', function getSelection() { return selectionOf(g.document); });
+    def(g.Document.prototype, 'getSelection', function getSelection() { return selectionOf(this); });
+    // Focusing an editing host puts the caret at its start unless the selection is in it already.
+    EVENT_TARGET_ADD(g, 'focus', function (e) {
+      var host = e.target, s, st, r, n;
+      if (!host || host.nodeType !== 1 || !isEditingHost(host) || !(s = selectionOf(host.ownerDocument))) return;
+      st = state(s);
+      r = live(st);
+      if (r && hostOf(START_NODE(r)) === host) return;
+      for (n = host; n.firstChild && n.nodeType === 1; n = n.firstChild);
+      set(st, point(st, n.nodeType === 3 ? n : host, 0), false);
+    }, true);
+  })();
