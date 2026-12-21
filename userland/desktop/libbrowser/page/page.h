@@ -397,6 +397,7 @@ struct page {
 	/* The page's own module scripts and their retained URL graph, and those of its in-process frames (struct page_modules *). */
 	struct page_modules modules;
 	struct wb_vector frame_modules;
+	/* The parser-inserted deferred scripts waiting for the parse to end (struct page_deferred *, script.c). */
 	struct wb_vector deferred_scripts;
 	struct wb_vector fetches;
 	/* The parser-blocking scripts the view fetched before the document was parsed (struct page_prefetched *). */
@@ -642,6 +643,8 @@ int page_script_decode_text(const struct dom_element *element, const char *mime,
 int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
 int page_import_module(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
 int page_deferred_run(struct page *page);
+/* Drops the deferred scripts still waiting, with their roots (script.c). */
+void page_deferred_release(struct page *page);
 /* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether one has yet to run (script.c). */
 int page_scripts_run_ready(struct page *page);
 int page_scripts_pending(const struct page *page);
