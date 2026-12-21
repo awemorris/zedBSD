@@ -335,10 +335,10 @@ lk_symbol_is_preemptible(
 	if (symbol->version_local != 0)
 		return 0;
 
-	/* -Bsymbolic binds every symbol of the shared object to itself; -Bsymbolic-functions its functions. */
-	if (ctx->options->symbolic != 0)
+	/* -Bsymbolic binds every symbol of the shared object to itself; -Bsymbolic-functions its functions; but a name an export list names stays replaceable. */
+	if (ctx->options->symbolic != 0 && export_list_matches(ctx, symbol->name) == 0)
 		return 0;
-	if (ctx->options->symbolic_functions != 0 && symbol->type == ZC_STT_FUNC)
+	if (ctx->options->symbolic_functions != 0 && symbol->type == ZC_STT_FUNC && export_list_matches(ctx, symbol->name) == 0)
 		return 0;
 
 	/* Another module may define the same name first. */
@@ -1044,7 +1044,7 @@ lk_export_lists_load(
 	return 0;
 }
 
-/* Reads one list file: 0 or -1 after a diagnostic. */
+/* Reads one list file: 0 or -1 after a diagnostic.  The text is either one name a line, or a list of names between braces, each ended by a semicolon; comments (`#` to the end of the line, and C comments) are blanks in both. */
 static int
 export_list_read(
 	struct lk_ctx *ctx,
@@ -1052,11 +1052,13 @@ export_list_read(
 {
 	struct zc_buf contents;
 	const char **slot;
-	const char *line;
+	const char *name;
+	unsigned char *text;
+	size_t length;
 	size_t position;
 	size_t start;
 	size_t end;
-	size_t length;
+	int braces;
 	int error;
 
 	/* Reads the whole file. */
@@ -1068,38 +1070,67 @@ export_list_read(
 		return -1;
 	}
 
-	/* Takes the file a line at a time. */
-	position = 0;
-	while (position < contents.length) {
-		start = position;
-		while (position < contents.length && contents.data[position] != '\n')
-			position++;
-		end = position;
-		if (position < contents.length)
-			position++;
-
-		/* A comment runs from `#' to the end of the line. */
-		for (length = start; length < end; length++) {
-			if (contents.data[length] == '#') {
-				end = length;
-				break;
+	/* Comments become blanks (a newline stays one), so what is left is names and separators. */
+	text = contents.data;
+	length = contents.length;
+	for (position = 0; position < length; position++) {
+		if (text[position] == '#') {
+			while (position < length && text[position] != '\n') {
+				text[position] = ' ';
+				position++;
+			}
+		} else if (text[position] == '/' && position + 1U < length && text[position + 1U] == '*') {
+			text[position] = ' ';
+			text[position + 1U] = ' ';
+			position += 2U;
+			while (position < length && !(text[position] == '*' && position + 1U < length && text[position + 1U] == '/')) {
+				if (text[position] != '\n')
+					text[position] = ' ';
+				position++;
+			}
+			if (position < length) {
+				text[position] = ' ';
+				if (position + 1U < length)
+					text[position + 1U] = ' ';
+				position++;
 			}
 		}
+	}
 
-		/* The blanks around the name are not part of it. */
-		while (start < end && (contents.data[start] == ' ' || contents.data[start] == '\t' || contents.data[start] == '\r'))
-			start++;
-		while (end > start && (contents.data[end - 1U] == ' ' || contents.data[end - 1U] == '\t' || contents.data[end - 1U] == '\r'))
+	/* A list that starts with an opening brace is the form `{ name; ... };`; any other is a name a line. */
+	braces = 0;
+	for (position = 0; position < length; position++) {
+		if (text[position] == ' ' || text[position] == '\t' || text[position] == '\r' || text[position] == '\n')
+			continue;
+		if (text[position] == '{')
+			braces = 1;
+		break;
+	}
+
+	/* Takes the names: they end at a blank or a separator (a semicolon or a brace) in the form with braces, and at the end of the line in the other. */
+	position = 0;
+	while (position < length) {
+		while (position < length && (text[position] == ' ' || text[position] == '\t' || text[position] == '\r' || text[position] == '\n' ||
+		    (braces != 0 && (text[position] == ';' || text[position] == '{' || text[position] == '}'))))
+			position++;
+		start = position;
+		while (position < length && text[position] != '\n') {
+			if (braces != 0 && (text[position] == ' ' || text[position] == '\t' || text[position] == '\r' || text[position] == ';' || text[position] == '{' || text[position] == '}'))
+				break;
+			position++;
+		}
+		end = position;
+
+		/* In the form of a name a line, the blanks at the end of the line are not part of the name. */
+		while (end > start && (text[end - 1U] == ' ' || text[end - 1U] == '\t' || text[end - 1U] == '\r'))
 			end--;
-
-		/* An empty line names nothing. */
 		if (end == start)
 			continue;
 
 		/* The name, kept in the link's arena. */
-		line = zc_arena_strndup(&ctx->arena, (const char *)contents.data + start, end - start);
+		name = zc_arena_strndup(&ctx->arena, (const char *)text + start, end - start);
 		slot = zc_vec_push(&ctx->export_patterns);
-		*slot = line;
+		*slot = name;
 	}
 
 	/* The bytes were copied, so they can go. */

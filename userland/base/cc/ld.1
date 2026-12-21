@@ -501,7 +501,9 @@ Put every defined global name of an executable in its dynamic symbol table.
 .TP
 .B \-Bsymbolic
 Make the names a shared object defines bind inside that shared object,
-so that another object cannot replace them.
+so that another object cannot replace them, except the names that
+.B \-\-export\-dynamic\-symbol\-list
+names.
 .TP
 .B \-Bsymbolic\-functions
 The same for the functions only.
@@ -657,23 +659,40 @@ Make one relocatable object of the inputs (see
 .BI \-\-export\-dynamic\-symbol\-list= file
 .TQ
 .BI \-\-export\-dynamic\-symbol\-list " file"
-Read a list of names and put the defined global names that match one of them
-in the dynamic symbol table of a position-independent executable.
-The list is a text with one name a line; a name may be a pattern with the
-characters
+Read a list of names (the same option as the dynamic list of other linkers).
+The defined global names that match one of them are put in the dynamic symbol
+table of a position-independent executable.
+In a shared object, a name that matches stays replaceable by another object
+even under
+.B \-Bsymbolic
+or
+.BR \-Bsymbolic\-functions :
+calls to it from the shared object go through the procedure linkage table, as
+they would without those options.
+(A name that is hidden, or that a version script makes local, is not
+replaceable whatever the list says.)
+.IP
+The list is a text in one of two forms, told apart by its first character that
+is not a blank or part of a comment.
+If it is an opening brace, the names are written between braces and ended by
+semicolons,
+.RB `` "{ name; name; ... };" '',
+any number on a line.
+Otherwise the list is one name a line.
+In both forms a name may be a pattern with the characters
 .BR * ,
 .B ?
 and
 .BR [ ... ]
 as
 .BR fnmatch (3)
-reads them, with no flags.
-Blanks around a name, empty lines, and everything from a
+reads them, with no flags; blanks around a name, empty lines, C comments
+.RB ( /* " ... " */ )
+and everything from a
 .B #
 to the end of the line are not part of it.
 The option may be given any number of times, and every file is read for every
-kind of output (an unreadable file is an error); a shared object already
-exports all its names.
+kind of output (an unreadable file is an error).
 .TP
 .BI \-Map " file"
 .TQ

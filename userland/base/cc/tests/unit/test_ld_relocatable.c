@@ -747,12 +747,190 @@ test_export_list(void)
 	CHECK(zc_obj_find_symbol(&dynamic, "internal_z") == ZC_OBJ_NONE);
 	zc_obj_free(&dynamic);
 
+	/* The form with braces: names ended by semicolons, C comments, `#` comments, several names on a line. */
+	write_text(list_path, "/* the interface\n   of the program */\n{\n\tapi_x; api_y;  # two names\n\t_nothing_;\n};\n");
+	words[0] = (char *)"--export-dynamic-symbol-list";
+	words[1] = list_path;
+	CHECK_I64(link_pie_with_words(words, 2, &dynamic, message, sizeof(message)), 0);
+	CHECK(zc_obj_find_symbol(&dynamic, "api_x") != ZC_OBJ_NONE);
+	CHECK(zc_obj_find_symbol(&dynamic, "api_y") != ZC_OBJ_NONE);
+	CHECK(zc_obj_find_symbol(&dynamic, "internal_z") == ZC_OBJ_NONE);
+	zc_obj_free(&dynamic);
+
+	/* A glob in the form with braces, on one line, after a comment that holds a brace and a star. */
+	write_text(list_path, "/* { not a name; * */ { api_?; };");
+	CHECK_I64(link_pie_with_words(words, 2, &dynamic, message, sizeof(message)), 0);
+	CHECK(zc_obj_find_symbol(&dynamic, "api_x") != ZC_OBJ_NONE);
+	CHECK(zc_obj_find_symbol(&dynamic, "api_y") != ZC_OBJ_NONE);
+	CHECK(zc_obj_find_symbol(&dynamic, "internal_z") == ZC_OBJ_NONE);
+	zc_obj_free(&dynamic);
+
 	/* A list that cannot be read is an error. */
 	words[0] = (char *)"--export-dynamic-symbol-list";
 	words[1] = (char *)"/nonexistent-zcc-directory/list";
 	CHECK_I64(link_pie_with_words(words, 2, &dynamic, message, sizeof(message)), -1);
 	CHECK(contains(message, "cannot read"));
 	remove(list_path);
+	remove(output_path);
+}
+
+static uint64_t le(const unsigned char *bytes, unsigned size);
+static int find_section_header(const unsigned char *bytes, const char *name, uint64_t *address, uint64_t *size, uint64_t *offset);
+
+/* The path of the C library's list of replaceable functions, from the path of this source file; returns 0, or -1 when this source's path has no tree root. */
+static int
+interpose_list_path(
+	char *path,
+	size_t size)
+{
+	const char *marker;
+	const char *source;
+	size_t root;
+
+	/* The tree's root is what comes before the directory of the compiler tools in this file's path. */
+	source = __FILE__;
+	marker = strstr(source, "/userland/base/cc/tests/unit/");
+	if (marker == NULL)
+		return -1;
+	root = (size_t)(marker - source);
+	if (root + 32U >= size)
+		return -1;
+	memcpy(path, source, root);
+	strcpy(path + root, "/src/libc/interpose.list");
+
+	/* The path. */
+	return 0;
+}
+
+/* The program for the interposition tests: malloc is in the C library's list, helper is not; each is called, and also defined, in the one object. */
+#define INTERPOSE_SOURCE \
+	"\t.text\n" \
+	"\t.globl malloc\n\t.type malloc,@function\nmalloc:\tret\n" \
+	"\t.globl helper\n\t.type helper,@function\nhelper:\tret\n" \
+	"\t.globl caller\n\t.type caller,@function\ncaller:\tcall malloc\n\tcall helper\n\tret\n"
+
+/* The names the JUMP_SLOT relocations of a shared object link of INTERPOSE_SOURCE name: joined with spaces, each in a space of its own. */
+static void
+link_interpose(
+	char **words,
+	size_t count,
+	char *names,
+	size_t names_size,
+	char *message,
+	size_t message_size)
+{
+	struct lk_input inputs[1];
+	struct lk_options options;
+	struct zc_vec words_inputs;
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_obj dynamic;
+	unsigned char *bytes;
+	const unsigned char *entry;
+	const struct zc_obj_symbol *symbol;
+	size_t index;
+	size_t file_size;
+	size_t used;
+	uint64_t offset;
+	uint64_t size;
+	uint64_t address;
+	uint64_t info;
+	uint64_t position;
+	FILE *log;
+	int status;
+
+	/* A shared object link of the one object, with the words as the ld program reads them. */
+	lk_options_init(&options, &zc_target_x86_64);
+	options.kind = LK_OUTPUT_SHARED;
+	options.entry = NULL;
+	options.output = output_path;
+	zc_vec_init(&words_inputs, sizeof(struct lk_input));
+	log = open_log(&diag);
+	index = 0;
+	status = 0;
+	while (index < count && status == 0)
+		status = lk_options_parse_word(&options, &words_inputs, words, count, &index, &diag);
+	object = assemble(INTERPOSE_SOURCE);
+	set_object(&inputs[0], object, "a.o");
+	remove(output_path);
+	if (status == 0)
+		status = lk_link(&options, inputs, 1, &diag);
+	read_log(log, message, message_size);
+	fclose(log);
+	zc_vec_free(&words_inputs);
+	lk_options_free(&options);
+	release_object(object);
+	CHECK_I64(status, 0);
+	names[0] = '\0';
+	if (status != 0)
+		return;
+
+	/* The relocations of the procedure linkage table: 24-byte entries whose r_info holds the symbol in its high half and the type in its low half (R_X86_64_JUMP_SLOT is 7). */
+	CHECK_I64(read_object(output_path, &dynamic), 0);
+	bytes = read_file(output_path, &file_size);
+	CHECK(bytes != NULL);
+	if (bytes == NULL) {
+		zc_obj_free(&dynamic);
+		return;
+	}
+	used = 0;
+	if (find_section_header(bytes, ".rela.plt", &address, &size, &offset) == 0) {
+		for (position = 0; position + 24U <= size; position += 24U) {
+			entry = bytes + offset + position;
+			info = le(entry + 8, 8);
+			CHECK_U64(info & 0xffffffffU, 7);
+			symbol = zc_obj_symbol_at(&dynamic, (uint32_t)(info >> 32));
+			used += (size_t)sprintf(names + used, " %s", symbol->name);
+			CHECK(used + 64U < names_size);
+		}
+	}
+	free(bytes);
+	zc_obj_free(&dynamic);
+}
+
+/* A name of the C library's list is called through the table of the procedure linkage even under -Bsymbolic-functions and -Bsymbolic; a name not in it is called directly. */
+static void
+test_interpose(void)
+{
+	char list[300];
+	char list_word[400];
+	char names[512];
+	char message[TEXT_MAX];
+	char *words[3];
+	size_t length;
+	unsigned char *bytes;
+
+	/* The list's text is the real one: it names malloc and free, and is in the form with braces. */
+	CHECK_I64(interpose_list_path(list, sizeof(list)), 0);
+	bytes = read_file(list, &length);
+	CHECK(bytes != NULL);
+	if (bytes == NULL)
+		return;
+	bytes[length] = '\0';
+	CHECK(contains((const char *)bytes, "malloc;"));
+	CHECK(contains((const char *)bytes, "free;"));
+	free(bytes);
+	sprintf(list_word, "--export-dynamic-symbol-list=%s", list);
+
+	/* Without the list, -Bsymbolic-functions binds both calls inside the object: no entry of the procedure linkage table. */
+	words[0] = (char *)"-Bsymbolic-functions";
+	link_interpose(words, 1, names, sizeof(names), message, sizeof(message));
+	CHECK_STR(names, "");
+
+	/* With the list, malloc is called through the table and helper is not. */
+	words[1] = list_word;
+	link_interpose(words, 2, names, sizeof(names), message, sizeof(message));
+	CHECK_STR(names, " malloc");
+
+	/* The same under -Bsymbolic, which binds the data too. */
+	words[0] = (char *)"-Bsymbolic";
+	link_interpose(words, 2, names, sizeof(names), message, sizeof(message));
+	CHECK_STR(names, " malloc");
+
+	/* Without any of them both are called through the table. */
+	link_interpose(words, 0, names, sizeof(names), message, sizeof(message));
+	CHECK(contains(names, " malloc"));
+	CHECK(contains(names, " helper"));
 	remove(output_path);
 }
 
@@ -774,13 +952,14 @@ le(
 	return value;
 }
 
-/* Finds a section header of an ELF64 file by name, with the field offsets of the format: returns its address (sh_addr) and size (sh_size), or -1 when absent. */
+/* Finds a section header of an ELF64 file by name, with the field offsets of the format: returns its address (sh_addr), size (sh_size) and file offset (sh_offset), or -1 when absent. */
 static int
 find_section_header(
 	const unsigned char *bytes,
 	const char *name,
 	uint64_t *address,
-	uint64_t *size)
+	uint64_t *size,
+	uint64_t *offset)
 {
 	const unsigned char *header;
 	const unsigned char *names;
@@ -789,7 +968,7 @@ find_section_header(
 	unsigned names_index;
 	unsigned index;
 
-	/* e_shoff at 0x28, e_shnum at 0x3c, e_shstrndx at 0x3e; each header is 64 bytes, its name at 0, sh_addr at 0x10, sh_size at 0x20. */
+	/* e_shoff at 0x28, e_shnum at 0x3c, e_shstrndx at 0x3e; each header is 64 bytes, its name at 0, sh_addr at 0x10, sh_offset at 0x18, sh_size at 0x20. */
 	table = le(bytes + 0x28, 8);
 	count = (unsigned)le(bytes + 0x3c, 2);
 	names_index = (unsigned)le(bytes + 0x3e, 2);
@@ -798,6 +977,7 @@ find_section_header(
 		header = bytes + table + (uint64_t)index * 64U;
 		if (strcmp((const char *)names + le(header, 4), name) == 0) {
 			*address = le(header + 0x10, 8);
+			*offset = le(header + 0x18, 8);
 			*size = le(header + 0x20, 8);
 			return 0;
 		}
@@ -821,6 +1001,7 @@ test_map(void)
 	char message[TEXT_MAX];
 	uint64_t address;
 	uint64_t size;
+	uint64_t section_offset;
 	size_t length;
 	size_t map_length;
 	FILE *log;
@@ -849,7 +1030,7 @@ test_map(void)
 	CHECK(map != NULL);
 	if (bytes != NULL && map != NULL) {
 		map[map_length] = '\0';
-		CHECK_I64(find_section_header(bytes, ".text", &address, &size), 0);
+		CHECK_I64(find_section_header(bytes, ".text", &address, &size, &section_offset), 0);
 		CHECK_U64(size, 2);
 		sprintf(expected, ".text 0x%016lx 0x%lx\n", (unsigned long)address, (unsigned long)size);
 		CHECK(contains((const char *)map, expected));
@@ -989,6 +1170,7 @@ main(void)
 	test_comdat();
 	test_whole_archive();
 	test_export_list();
+	test_interpose();
 	test_map();
 	test_options();
 
