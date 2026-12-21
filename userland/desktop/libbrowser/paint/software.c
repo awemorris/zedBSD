@@ -29,6 +29,15 @@
 /* The color a translucent canvas is laid over: white. */
 #define SOFTWARE_BACKDROP	0xffffffffU
 
+/* How many columns a blur works down at a time. */
+#define SOFTWARE_BLUR_STRIP	64
+
+/* The largest standard deviation a blur is drawn with, in pixels (a wider one looks the same on a screen). */
+#define SOFTWARE_BLUR_SIGMA_MAX	128.0f
+
+/* The farthest a drop shadow's offset grows a group's rectangle, in pixels (a farther one is off any screen). */
+#define SOFTWARE_SHIFT_MAX	16384.0f
+
 /*
  * The drawings of the groups inside a group, by the index of each group's first item.  A group's color and coverage do
  * not depend on what it is drawn over, so the two passes of the outer group (over black and over white) share one
@@ -59,7 +68,14 @@ static void software_group_split(const struct paint_bitmap *dark, const struct p
 static int software_group_turned(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, int *first_x, int *first_y, int *width, int *height, float **colors, float **coverage, int *flat);
 static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, struct software_memo *memo);
 static void software_group_over(struct paint_bitmap *bitmap, int first_x, int first_y, int width, int height, const float *pixels, const float *alpha);
-static void software_filter_colors(float *pixels, float *alpha, int count, const struct css_filter *filters, int filter_count);
+static int software_filter_colors(float *pixels, float *alpha, int width, int height, const struct css_filter *filters, int filter_count);
+static void software_filter_outset(const struct css_filter *filters, int filter_count, int *left, int *top, int *right, int *bottom);
+static float software_sigma(float length);
+static int software_blur(float *data, int channels, int width, int height, float sigma, int mirror);
+static void software_box_row(const float *in, float *out, float *ext, int count, int channels, int left, int right, int mirror);
+static void software_box_columns(const float *in, float *out, double *sums, int rows, int length, int left, int right, int mirror);
+static int software_mirror(int at, int count);
+static int software_drop_shadow(float *pixels, float *alpha, int width, int height, const struct css_filter *filter);
 static int software_region(const struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, int *first_x, int *first_y, int *width, int *height);
 static void software_blend(struct paint_bitmap *bitmap, int x, int y, uint32_t color, float coverage, int nearest);
 static uint32_t software_alpha(uint32_t alpha_byte, uint32_t target_alpha);
@@ -395,15 +411,18 @@ software_region(
 }
 
 /*
- * Applies filter functions to colors (three floats in 0..1 a pixel, not premultiplied), as the color matrices of the
- * filter effects module define them; the blur is not drawn.  An opacity() function scales the alphas when they are
- * given.
+ * Applies filter functions to the colors of a rectangle of pixels (three floats in 0..1 a pixel, not premultiplied, row
+ * after row), as the filter effects module defines them.  With alphas (a group) an opacity() function scales them, a
+ * blur spreads the colors over transparent pixels around and a drop shadow is laid under them; without (a backdrop,
+ * opaque) a blur mirrors the pixels at the rectangle's edges, as the other browsers do, and a drop shadow is hidden
+ * under the opaque pixels.  A url() is not drawn.
  */
-static void
+static int
 software_filter_colors(
 	float *pixels,
 	float *alpha,
-	int count,
+	int width,
+	int height,
 	const struct css_filter *filters,
 	int filter_count)
 {
@@ -416,15 +435,73 @@ software_filter_colors(
 	float sine;
 	float matrix[9];
 	float mixed;
+	float sigma;
+	int count;
 	int index;
+	int error;
 	int y;
 
 	/* Each function in order. */
+	count = width * height;
 	for (index = 0; index < filter_count; index++) {
 		filter = &filters[index];
 		amount = filter->amount;
-		/* A blur spreads past the box and mirrors its edge in the other browsers; it is not drawn (a plain Gaussian inside the box matched the references worse than none). */
-		if (filter->kind == CSS_FILTER_BLUR)
+
+		if (filter->kind == CSS_FILTER_BLUR) {
+			sigma = software_sigma(amount);
+
+			/* A backdrop is opaque: its colors are blurred as they are, the pixels outside mirrored. */
+			if (alpha == NULL) {
+				error = software_blur(pixels, 3, width, height, sigma, 1);
+				if (error != 0)
+					return error;
+				continue;
+			}
+
+			/* A group is blurred over premultiplied colors, so that the transparent pixels around add no color. */
+			for (y = 0; y < count; y++) {
+				pixels[3 * y] *= alpha[y];
+				pixels[3 * y + 1] *= alpha[y];
+				pixels[3 * y + 2] *= alpha[y];
+			}
+			error = software_blur(pixels, 3, width, height, sigma, 0);
+			if (error == 0)
+				error = software_blur(alpha, 1, width, height, sigma, 0);
+
+			/* Back to colors that are not premultiplied, and every value kept in 0..1. */
+			for (y = 0; y < 3 * count; y++) {
+				mixed = 0.0f;
+				if (alpha[y / 3] > 0.0f)
+					mixed = pixels[y] / alpha[y / 3];
+				if (mixed < 0.0f)
+					mixed = 0.0f;
+				if (mixed > 1.0f)
+					mixed = 1.0f;
+				pixels[y] = mixed;
+			}
+			for (y = 0; y < count; y++) {
+				if (alpha[y] < 0.0f)
+					alpha[y] = 0.0f;
+				if (alpha[y] > 1.0f)
+					alpha[y] = 1.0f;
+			}
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* A drop shadow is laid under a group's pixels; a backdrop is opaque and hides it. */
+		if (filter->kind == CSS_FILTER_DROP_SHADOW) {
+			if (alpha == NULL)
+				continue;
+			error = software_drop_shadow(pixels, alpha, width, height, filter);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* A url() is not drawn. */
+		if (filter->kind == CSS_FILTER_URL)
 			continue;
 		if (filter->kind == CSS_FILTER_OPACITY) {
 			/* Over a group it makes the group translucent. */
@@ -495,6 +572,409 @@ software_filter_colors(
 			pixels[3 * y + 2] = blue < 0.0f ? 0.0f : (blue > 1.0f ? 1.0f : blue);
 		}
 	}
+	return 0;
+}
+
+/*
+ * Finds how far the filter functions spread a group's pixels past its rectangle, in whole pixels on each side: a
+ * blur by three standard deviations, a drop shadow by its offset and its blur's.
+ */
+static void
+software_filter_outset(
+	const struct css_filter *filters,
+	int filter_count,
+	int *left,
+	int *top,
+	int *right,
+	int *bottom)
+{
+	float reach;
+	float shift_x;
+	float shift_y;
+	int far;
+	int index;
+
+	*left = 0;
+	*top = 0;
+	*right = 0;
+	*bottom = 0;
+	for (index = 0; index < filter_count; index++) {
+		if (filters[index].kind == CSS_FILTER_BLUR) {
+			reach = ceilf(3.0f * software_sigma(filters[index].amount));
+			*left += (int)reach;
+			*top += (int)reach;
+			*right += (int)reach;
+			*bottom += (int)reach;
+		} else if (filters[index].kind == CSS_FILTER_DROP_SHADOW) {
+			reach = 3.0f * software_sigma(filters[index].blur);
+			shift_x = fabsf(filters[index].dx);
+			shift_y = fabsf(filters[index].dy);
+
+			/* An offset past the limit (or not a number) is off any screen: it grows nothing. */
+			far = 1;
+			if (shift_x < SOFTWARE_SHIFT_MAX && shift_y < SOFTWARE_SHIFT_MAX)
+				far = 0;
+			if (far)
+				continue;
+
+			/* The shadow reaches each side by its blur less the offset away from it. */
+			if (reach - filters[index].dx > 0.0f)
+				*left += (int)ceilf(reach - filters[index].dx);
+			if (reach + filters[index].dx > 0.0f)
+				*right += (int)ceilf(reach + filters[index].dx);
+			if (reach - filters[index].dy > 0.0f)
+				*top += (int)ceilf(reach - filters[index].dy);
+			if (reach + filters[index].dy > 0.0f)
+				*bottom += (int)ceilf(reach + filters[index].dy);
+		}
+	}
+}
+
+/* Takes a blur's length as the standard deviation it is drawn with: none for a negative one or one not a number, at most the largest. */
+static float
+software_sigma(float length)
+{
+	/* A length that is not above zero (a negative one, or not a number, which no comparison holds for) blurs nothing. */
+	if (!(length > 0.0f))
+		return 0.0f;
+
+	/* A longer one looks the same as the largest. */
+	if (length > SOFTWARE_BLUR_SIGMA_MAX)
+		return SOFTWARE_BLUR_SIGMA_MAX;
+	return length;
+}
+
+/*
+ * Blurs a rectangle of pixels (channels floats a pixel, row after row) by a Gaussian of a standard deviation, as the
+ * filter effects module allows: three box blurs a way, rows then columns, each kept as a running sum, so the time does
+ * not grow with the deviation.  Past the edges the pixels are transparent, or (mirror) the ones inside reflected.  The
+ * columns are blurred a strip at a time, a row of the strip after another, so the memory is read in order.
+ */
+static int
+software_blur(
+	float *data,
+	int channels,
+	int width,
+	int height,
+	float sigma,
+	int mirror)
+{
+	float *line;
+	float *spare;
+	float *ext;
+	float *strip;
+	float *strip_spare;
+	double *sums;
+	size_t row_bytes;
+	int boxes[3][2];
+	int size;
+	int strip_width;
+	int first;
+	int count;
+	int y;
+
+	/* The three boxes: odd sizes centred, or two even ones off centre each way and one a pixel wider. */
+	size = (int)floorf(sigma * 3.0f * 2.5066283f / 4.0f + 0.5f);
+	if (size < 2 || width <= 0 || height <= 0)
+		return 0;
+	if (size % 2 != 0) {
+		boxes[0][0] = (size - 1) / 2;
+		boxes[0][1] = (size - 1) / 2;
+		boxes[1][0] = boxes[0][0];
+		boxes[1][1] = boxes[0][1];
+		boxes[2][0] = boxes[0][0];
+		boxes[2][1] = boxes[0][1];
+	} else {
+		boxes[0][0] = size / 2;
+		boxes[0][1] = size / 2 - 1;
+		boxes[1][0] = size / 2 - 1;
+		boxes[1][1] = size / 2;
+		boxes[2][0] = size / 2;
+		boxes[2][1] = size / 2;
+	}
+
+	/* A row and its spare, a row with the edges around it, a strip of columns and its spare, and the strip's sums. */
+	strip_width = width < SOFTWARE_BLUR_STRIP ? width : SOFTWARE_BLUR_STRIP;
+	line = malloc((size_t)width * (size_t)channels * sizeof(float));
+	spare = malloc((size_t)width * (size_t)channels * sizeof(float));
+	ext = malloc(((size_t)width + (size_t)size + 1U) * (size_t)channels * sizeof(float));
+	strip = malloc((size_t)strip_width * (size_t)height * (size_t)channels * sizeof(float));
+	strip_spare = malloc((size_t)strip_width * (size_t)height * (size_t)channels * sizeof(float));
+	sums = malloc((size_t)strip_width * (size_t)channels * sizeof(double));
+	if (line == NULL || spare == NULL || ext == NULL || strip == NULL || strip_spare == NULL || sums == NULL) {
+		free(line);
+		free(spare);
+		free(ext);
+		free(strip);
+		free(strip_spare);
+		free(sums);
+		return ENOMEM;
+	}
+
+	/* Each row. */
+	row_bytes = (size_t)width * (size_t)channels * sizeof(float);
+	for (y = 0; y < height; y++) {
+		memcpy(line, data + (size_t)y * (size_t)width * (size_t)channels, row_bytes);
+		software_box_row(line, spare, ext, width, channels, boxes[0][0], boxes[0][1], mirror);
+		software_box_row(spare, line, ext, width, channels, boxes[1][0], boxes[1][1], mirror);
+		software_box_row(line, spare, ext, width, channels, boxes[2][0], boxes[2][1], mirror);
+		memcpy(data + (size_t)y * (size_t)width * (size_t)channels, spare, row_bytes);
+	}
+
+	/* Each strip of columns. */
+	for (first = 0; first < width; first += strip_width) {
+		count = width - first < strip_width ? width - first : strip_width;
+		row_bytes = (size_t)count * (size_t)channels * sizeof(float);
+		for (y = 0; y < height; y++)
+			memcpy(strip + (size_t)y * (size_t)count * (size_t)channels, data + ((size_t)y * (size_t)width + (size_t)first) * (size_t)channels, row_bytes);
+		software_box_columns(strip, strip_spare, sums, height, count * channels, boxes[0][0], boxes[0][1], mirror);
+		software_box_columns(strip_spare, strip, sums, height, count * channels, boxes[1][0], boxes[1][1], mirror);
+		software_box_columns(strip, strip_spare, sums, height, count * channels, boxes[2][0], boxes[2][1], mirror);
+		for (y = 0; y < height; y++)
+			memcpy(data + ((size_t)y * (size_t)width + (size_t)first) * (size_t)channels, strip_spare + (size_t)y * (size_t)count * (size_t)channels, row_bytes);
+	}
+	free(line);
+	free(spare);
+	free(ext);
+	free(strip);
+	free(strip_spare);
+	free(sums);
+	return 0;
+}
+
+/* Finds the pixel a position past a line's ends mirrors (the edge pixel repeated, then the line backwards). */
+static int
+software_mirror(
+	int at,
+	int count)
+{
+	int period;
+
+	period = 2 * count;
+	at %= period;
+	if (at < 0)
+		at += period;
+	return at < count ? at : period - 1 - at;
+}
+
+/*
+ * One box blur along a row: each pixel the mean of the ones from left before it to right after it.  The row is first
+ * copied between its edges (transparent, or mirrored) so that the running sum needs no test.
+ */
+static void
+software_box_row(
+	const float *in,
+	float *out,
+	float *ext,
+	int count,
+	int channels,
+	int left,
+	int right,
+	int mirror)
+{
+	double sums[4];
+	double scale;
+	int size;
+	int from;
+	int at;
+	int c;
+
+	/* The row between its edges: ext[at] is the pixel at at - left, one more past the end for the last move. */
+	size = left + right + 1;
+	for (at = 0; at < left; at++) {
+		/* Before the row: the pixel mirrored in, or transparent. */
+		from = -1;
+		if (mirror)
+			from = software_mirror(at - left, count);
+		for (c = 0; c < channels; c++) {
+			ext[at * channels + c] = 0.0f;
+			if (from >= 0)
+				ext[at * channels + c] = in[from * channels + c];
+		}
+	}
+	memcpy(ext + left * channels, in, (size_t)count * (size_t)channels * sizeof(float));
+	for (at = left + count; at < count + size; at++) {
+		/* After the row: the same. */
+		from = -1;
+		if (mirror)
+			from = software_mirror(at - left, count);
+		for (c = 0; c < channels; c++) {
+			ext[at * channels + c] = 0.0f;
+			if (from >= 0)
+				ext[at * channels + c] = in[from * channels + c];
+		}
+	}
+
+	/* The sums of the first window, then each pixel, the window moved on by one. */
+	scale = 1.0 / (double)size;
+	for (c = 0; c < channels; c++) {
+		sums[c] = 0.0;
+		for (at = 0; at < size; at++)
+			sums[c] += (double)ext[at * channels + c];
+	}
+	for (at = 0; at < count; at++) {
+		for (c = 0; c < channels; c++) {
+			out[at * channels + c] = (float)(sums[c] * scale);
+			sums[c] += (double)ext[(at + size) * channels + c] - (double)ext[at * channels + c];
+		}
+	}
+}
+
+/*
+ * One box blur down the columns of a strip (rows of length floats): each row the mean of the rows from left above it to
+ * right below it, a running sum for each float.  A row past the ends is transparent, or the one inside it mirrors.
+ */
+static void
+software_box_columns(
+	const float *in,
+	float *out,
+	double *sums,
+	int rows,
+	int length,
+	int left,
+	int right,
+	int mirror)
+{
+	const float *add;
+	const float *drop;
+	double scale;
+	int row;
+	int at;
+	int e;
+
+	/* The sums of the first window. */
+	scale = 1.0 / (double)(left + right + 1);
+	for (e = 0; e < length; e++)
+		sums[e] = 0.0;
+	for (at = -left; at <= right; at++) {
+		row = at;
+		if (mirror)
+			row = software_mirror(at, rows);
+		if (row < 0 || row >= rows)
+			continue;
+		for (e = 0; e < length; e++)
+			sums[e] += (double)in[(size_t)row * (size_t)length + (size_t)e];
+	}
+
+	/* Each row, the window moved on by one. */
+	for (at = 0; at < rows; at++) {
+		for (e = 0; e < length; e++)
+			out[(size_t)at * (size_t)length + (size_t)e] = (float)(sums[e] * scale);
+
+		/* The row that enters the window, if there is one. */
+		row = at + right + 1;
+		if (mirror)
+			row = software_mirror(at + right + 1, rows);
+		add = NULL;
+		if (row >= 0 && row < rows)
+			add = in + (size_t)row * (size_t)length;
+
+		/* The row that leaves it, if there is one. */
+		row = at - left;
+		if (mirror)
+			row = software_mirror(at - left, rows);
+		drop = NULL;
+		if (row >= 0 && row < rows)
+			drop = in + (size_t)row * (size_t)length;
+		if (add != NULL) {
+			for (e = 0; e < length; e++)
+				sums[e] += (double)add[e];
+		}
+		if (drop != NULL) {
+			for (e = 0; e < length; e++)
+				sums[e] -= (double)drop[e];
+		}
+	}
+}
+
+/*
+ * Lays a drop shadow under a group's pixels: their coverage blurred by the shadow's deviation, moved by its offset
+ * (rounded to whole pixels) and filled with its color.  The coverage is blurred in a rectangle wider than the group's by
+ * the offset and the blur's reach, so that the shadow moved in from outside it is whole.
+ */
+static int
+software_drop_shadow(
+	float *pixels,
+	float *alpha,
+	int width,
+	int height,
+	const struct css_filter *filter)
+{
+	float *shade;
+	float color[3];
+	float cover;
+	float under;
+	float total;
+	float reach_x;
+	float reach_y;
+	int inside;
+	int pad_x;
+	int pad_y;
+	int shade_width;
+	int shade_height;
+	int shift_x;
+	int shift_y;
+	int from_x;
+	int from_y;
+	int index;
+	int error;
+	int c;
+	int x;
+	int y;
+
+	/* A shadow moved past the rectangle (or by a length that is not a number) shows none of it. */
+	reach_x = fabsf(filter->dx);
+	reach_y = fabsf(filter->dy);
+	inside = 0;
+	if (reach_x < (float)width && reach_y < (float)height)
+		inside = 1;
+	if (!inside)
+		return 0;
+	shift_x = (int)floorf(filter->dx + 0.5f);
+	shift_y = (int)floorf(filter->dy + 0.5f);
+
+	/* The coverage in the middle of a wider rectangle, blurred. */
+	pad_x = (int)ceilf(3.0f * software_sigma(filter->blur)) + (shift_x < 0 ? -shift_x : shift_x);
+	pad_y = (int)ceilf(3.0f * software_sigma(filter->blur)) + (shift_y < 0 ? -shift_y : shift_y);
+	shade_width = width + 2 * pad_x;
+	shade_height = height + 2 * pad_y;
+	shade = calloc((size_t)shade_width * (size_t)shade_height, sizeof(float));
+	if (shade == NULL)
+		return ENOMEM;
+	for (y = 0; y < height; y++)
+		memcpy(shade + (size_t)(y + pad_y) * (size_t)shade_width + (size_t)pad_x, alpha + (size_t)y * (size_t)width, (size_t)width * sizeof(float));
+	error = software_blur(shade, 1, shade_width, shade_height, software_sigma(filter->blur), 0);
+	if (error != 0) {
+		free(shade);
+		return error;
+	}
+
+	/* Under each pixel, the shadow's color where the moved coverage reaches. */
+	color[0] = (float)((filter->color >> 16) & 0xffU) / 255.0f;
+	color[1] = (float)((filter->color >> 8) & 0xffU) / 255.0f;
+	color[2] = (float)(filter->color & 0xffU) / 255.0f;
+	cover = (float)(filter->color >> 24) / 255.0f;
+	for (y = 0; y < height; y++) {
+		for (x = 0; x < width; x++) {
+			index = y * width + x;
+			from_x = x - shift_x + pad_x;
+			from_y = y - shift_y + pad_y;
+			under = shade[(size_t)from_y * (size_t)shade_width + (size_t)from_x] * cover;
+			if (under > 1.0f)
+				under = 1.0f;
+			if (under <= 0.0f)
+				continue;
+			under *= 1.0f - alpha[index];
+			total = alpha[index] + under;
+			if (total <= 0.0f)
+				continue;
+			for (c = 0; c < 3; c++)
+				pixels[3 * index + c] = (pixels[3 * index + c] * alpha[index] + color[c] * under) / total;
+			alpha[index] = total;
+		}
+	}
+	free(shade);
+	return 0;
 }
 
 /* How far a row of a rounded backdrop reaches: its left and right ends in layout units (y in layout units). */
@@ -569,6 +1049,7 @@ software_backdrop(
 	int height;
 	int index;
 	int count;
+	int error;
 	int x;
 	int y;
 
@@ -586,7 +1067,11 @@ software_backdrop(
 		pixels[3 * index + 1] = (float)((pixel >> 8) & 0xffU) / 255.0f;
 		pixels[3 * index + 2] = (float)(pixel & 0xffU) / 255.0f;
 	}
-	software_filter_colors(pixels, NULL, count, item->filters, item->filter_count);
+	error = software_filter_colors(pixels, NULL, width, height, item->filters, item->filter_count);
+	if (error != 0) {
+		free(pixels);
+		return error;
+	}
 
 	/* Back into the bitmap, opaque: the filtered pixels over the unfiltered ones by the item's opacity. */
 	cover = (float)(item->color >> 24) / 255.0f;
@@ -723,6 +1208,7 @@ software_group_colors(
 	const struct paint_item *group;
 	const struct software_memo_entry *entry;
 	struct software_memo memo;
+	struct paint_item grown;
 	struct paint_clip region;
 	struct paint_video_state inner;
 	struct paint_bitmap dark;
@@ -733,6 +1219,10 @@ software_group_colors(
 	int count;
 	int index;
 	int error;
+	int left;
+	int top;
+	int right;
+	int bottom;
 	int flat;
 	int y;
 
@@ -749,7 +1239,15 @@ software_group_colors(
 		if (error != 0 || !flat)
 			return error;
 	}
-	if (!software_region(bitmap, group, paint_item_scroll(scroll, group), clip, first_x, first_y, width, height))
+
+	/* The rectangle the filters spread the group's pixels over. */
+	grown = *group;
+	software_filter_outset(group->filters, group->filter_count, &left, &top, &right, &bottom);
+	grown.x -= layout_from_px((float)left);
+	grown.y -= layout_from_px((float)top);
+	grown.width += layout_from_px((float)(left + right));
+	grown.height += layout_from_px((float)(top + bottom));
+	if (!software_region(bitmap, &grown, paint_item_scroll(scroll, group), clip, first_x, first_y, width, height))
 		return 0;
 
 	/* The group's items over black and over white, drawn inside its rectangle only. */
@@ -809,9 +1307,16 @@ software_group_colors(
 		return error;
 	}
 	software_group_split(&dark, &light, *first_x, *first_y, *width, *height, pixels, alpha);
-	software_filter_colors(pixels, alpha, count, group->filters, group->filter_count);
+	error = software_filter_colors(pixels, alpha, *width, *height, group->filters, group->filter_count);
 	paint_bitmap_release(&dark);
 	paint_bitmap_release(&light);
+	if (error != 0) {
+		free(pixels);
+		free(alpha);
+		*width = 0;
+		*height = 0;
+		return error;
+	}
 	*colors = pixels;
 	*coverage = alpha;
 	return 0;
@@ -890,6 +1395,10 @@ software_group_turned(
 	int bounds_y;
 	int bounds_right;
 	int bounds_bottom;
+	int grow_left;
+	int grow_top;
+	int grow_right;
+	int grow_bottom;
 	int source_x;
 	int source_y;
 	int source_width;
@@ -921,6 +1430,13 @@ software_group_turned(
 	rect_top = layout_to_px(group->y - group_scroll);
 	rect_right = layout_to_px(group->x + group->width);
 	rect_bottom = layout_to_px(group->y - group_scroll + group->height);
+
+	/* The filters spread the pixels past the rectangle: it grows by how far, before it is mapped. */
+	software_filter_outset(group->filters, group->filter_count, &grow_left, &grow_top, &grow_right, &grow_bottom);
+	rect_left -= (float)grow_left;
+	rect_top -= (float)grow_top;
+	rect_right += (float)grow_right;
+	rect_bottom += (float)grow_bottom;
 	corner_x[0] = rect_left;
 	corner_y[0] = rect_top;
 	corner_x[1] = rect_right;
@@ -985,6 +1501,12 @@ software_group_turned(
 		if (k == 0 || mapped_y > bottom)
 			bottom = mapped_y;
 	}
+
+	/* The part is as wide again as the filters spread, so that they have the pixels around the part to work with. */
+	left -= (float)grow_left;
+	top -= (float)grow_top;
+	right += (float)grow_right;
+	bottom += (float)grow_bottom;
 	if (left < rect_left)
 		left = rect_left;
 	if (top < rect_top)
@@ -1079,9 +1601,16 @@ software_group_turned(
 		return error;
 	}
 	software_group_split(&dark, &light, 0, 0, source_width, source_height, source_colors, source_alpha);
-	software_filter_colors(source_colors, source_alpha, source_width * source_height, group->filters, group->filter_count);
+	error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count);
 	paint_bitmap_release(&dark);
 	paint_bitmap_release(&light);
+	if (error != 0) {
+		free(source_colors);
+		free(source_alpha);
+		free(pixels);
+		free(alpha);
+		return error;
+	}
 
 	/* Each pixel of the result: the part at the point the inverse puts the pixel's center, by the four pixels around it. */
 	*first_x = bounds_x;
@@ -1244,8 +1773,8 @@ software_group_over(
 }
 
 /*
- * Reports whether a group's mark changes what is drawn: whether it turns what it holds, or has a filter the CPU renderer draws (a blur, a
- * drop shadow and a url are not drawn).  A group that has none is only its items, drawn as they are by every renderer.
+ * Reports whether a group's mark changes what is drawn: whether it turns what it holds, or has a filter the CPU renderer
+ * draws (a url is not drawn).  A group that has none is only its items, drawn as they are by every renderer.
  */
 int
 paint_group_draws(
@@ -1257,9 +1786,7 @@ paint_group_draws(
 	if (group->transformed)
 		return 1;
 	for (index = 0; index < group->filter_count; index++) {
-		if (group->filters[index].kind != CSS_FILTER_BLUR &&
-		    group->filters[index].kind != CSS_FILTER_DROP_SHADOW &&
-		    group->filters[index].kind != CSS_FILTER_URL)
+		if (group->filters[index].kind != CSS_FILTER_URL)
 			return 1;
 	}
 	return 0;
