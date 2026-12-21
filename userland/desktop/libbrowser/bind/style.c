@@ -82,6 +82,18 @@ struct style_scan {
 	uint32_t depth;
 };
 
+/*
+ * Where the end of a value has the "!important" the style sheet parser
+ * reads as its priority: the "!" (bang), and how far the word after it
+ * has come (state 1: after the "!", 2: in the word, 3: after it, with
+ * only whitespace and comments between them and after the word).
+ */
+struct style_priority {
+	size_t bang;
+	uint8_t state;
+	uint8_t matched;
+};
+
 static int style_css_text_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_css_text_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -817,6 +829,54 @@ style_scan_step(
 	return 1;
 }
 
+/*
+ * Follows one character of a value (at, read by style_scan_step with
+ * plain; skip for whitespace and a comment's characters) toward the
+ * "!important" at its end.
+ */
+static inline void
+style_priority_step(
+	struct style_priority *priority,
+	uint16_t unit,
+	size_t at,
+	int plain,
+	int skip)
+{
+	static const char word[] = "important";
+
+	/* Whitespace and comments go between the parts, and end the word. */
+	if (skip) {
+		if (priority->state == 2)
+			priority->state = 3;
+		return;
+	}
+
+	/* A "!" starts it again; the word follows it in any case. */
+	if (plain && unit == '!') {
+		priority->state = 1;
+		priority->bang = at;
+		priority->matched = 0;
+		return;
+	}
+	if (plain && (priority->state == 1 || priority->state == 2) && priority->matched < sizeof(word) - 1U &&
+	    (unit | 0x20U) == (uint16_t)word[priority->matched]) {
+		priority->state = 2;
+		priority->matched++;
+		return;
+	}
+
+	/* Anything else is no priority's. */
+	priority->state = 0;
+}
+
+/* Tells whether a value followed to its end ends in "!important". */
+static inline int
+style_priority_found(
+	const struct style_priority *priority)
+{
+	return (priority->state == 2 || priority->state == 3) && priority->matched == 9U;
+}
+
 /* The characters that mean something to the cutting of a declaration block. */
 static const unsigned char style_scan_special[0x80] = {
 	['"'] = 1, ['\''] = 1, ['('] = 1, [')'] = 1, ['['] = 1, [']'] = 1, ['{'] = 1, ['}'] = 1,
@@ -837,6 +897,7 @@ style_round_trips(
 {
 	const unsigned char *narrow;
 	const uint16_t *wide;
+	struct style_priority priority;
 	struct style_scan scan;
 	uint16_t unit;
 	int32_t next;
@@ -844,6 +905,7 @@ style_round_trips(
 	size_t at;
 	size_t step;
 	size_t back;
+	int comment;
 	int plain;
 
 	/* Whitespace at an end. */
@@ -866,6 +928,7 @@ style_round_trips(
 			break;
 	}
 	memset(&scan, 0, sizeof(scan));
+	memset(&priority, 0, sizeof(priority));
 	if (at < length)
 		at = 0;
 	for (; at < length; at += step) {
@@ -873,7 +936,9 @@ style_round_trips(
 		next = -1;
 		if (at + 1U < length)
 			next = wide != NULL ? wide[at + 1U] : narrow[at + 1U];
+		comment = scan.comment;
 		step = style_scan_step(&scan, unit, next, &plain);
+		style_priority_step(&priority, unit, at, plain, comment || scan.comment || (plain && style_is_space(unit)));
 
 		/* A name is cut at its first colon; a value at a semicolon outside blocks. */
 		if (plain && unit == ':' && name)
@@ -890,7 +955,9 @@ style_round_trips(
 	if (name)
 		return 1;
 
-	/* A value that ends in "!important" is read as the priority. */
+	/* A value that ends in "!important" (comments after it too) is read as the priority. */
+	if (style_priority_found(&priority))
+		return 0;
 	if (length >= 10U) {
 		static const char word[] = "important";
 		size_t index;
@@ -1071,6 +1138,7 @@ style_parse_one(
 	struct wb_units lower;
 	size_t step;
 	size_t raw_end;
+	size_t stripped;
 	size_t colon;
 	size_t name_start;
 	size_t name_end;
@@ -1090,20 +1158,21 @@ style_parse_one(
 	if (colon >= end)
 		return 0;
 
-	/* The name and the value, whitespace trimmed, the value without its !important (one the end left open holds it). */
+	/* The name and the value, whitespace trimmed, the value without its !important (one in a string or a block the end left open holds it). */
 	name_start = start;
 	name_end = colon;
 	style_trim(units, &name_start, &name_end);
 	value_start = colon + 1U;
 	raw_end = end;
 	style_trim(units, &value_start, &end);
-	important = 0;
-	if (!open)
-		important = style_strip_important(units, value_start, &end);
+	important = style_strip_important(units, value_start, &end);
 
-	/* Nothing on either side is no declaration. */
+	/* Nothing on either side is no declaration, nor is a value with a second priority. */
 	if (name_end == name_start ||
 	    end == value_start)
+		return 0;
+	stripped = end;
+	if (important && style_strip_important(units, value_start, &stripped))
 		return 0;
 
 	/* The name's characters, as an identifier reads them (a plain one as it is). */
@@ -1333,9 +1402,11 @@ style_trim(
 }
 
 /*
- * Tells whether a trimmed value ends in "!important" (the word in any
- * case, whitespace allowed after the "!"), and if it does moves its end
- * before the "!" and the whitespace before it.
+ * Tells whether a trimmed value ends in "!important" as the style sheet
+ * parser reads it (the word in any case, whitespace and comments allowed
+ * around the "!" and after the word; not in a string or a block the end
+ * leaves open, but after a comment it does), and if it does moves its
+ * end before the "!" and the whitespace before it.
  */
 static int
 style_strip_important(
@@ -1343,36 +1414,33 @@ style_strip_important(
 	size_t start,
 	size_t *end)
 {
-	static const char word[] = "important";
-	size_t length;
-	size_t bang;
-	size_t index;
-	uint16_t unit;
+	struct style_priority priority;
+	struct style_scan scan;
+	size_t at;
+	size_t step;
+	int comment;
+	int plain;
 
-	/* The value must be long enough for the word and a "!". */
-	length = sizeof(word) - 1U;
-	if (*end - start < length + 1U)
+	/* A value without a "!" has none (most do not). */
+	for (at = start; at < *end && units[at] != '!'; at++)
+		continue;
+	if (at == *end)
 		return 0;
 
-	/* The word at the end, in any case. */
-	bang = *end - length;
-	for (index = 0; index < length; index++) {
-		unit = units[bang + index];
-		if (unit >= 'A' && unit <= 'Z')
-			unit = (uint16_t)(unit + 0x20U);
-		if (unit != (uint16_t)word[index])
-			return 0;
+	/* The value as the tokenizer reads it, up to its end. */
+	memset(&scan, 0, sizeof(scan));
+	memset(&priority, 0, sizeof(priority));
+	for (at = start; at < *end; at += step) {
+		comment = scan.comment;
+		step = style_scan_step(&scan, units[at], at + 1U < *end ? (int32_t)units[at + 1U] : -1, &plain);
+		style_priority_step(&priority, units[at], at, plain, comment || scan.comment || (plain && style_is_space(units[at])));
 	}
-
-	/* The "!" before it, after optional whitespace. */
-	style_trim(units, &start, &bang);
-	if (bang == start || units[bang - 1U] != '!')
+	if (!style_priority_found(&priority) || scan.quote != 0 || scan.depth != 0)
 		return 0;
 
 	/* Succeeded: the value ends before the "!" and the whitespace before it. */
-	bang--;
-	style_trim(units, &start, &bang);
-	*end = bang;
+	*end = priority.bang;
+	style_trim(units, &start, end);
 	return 1;
 }
 
