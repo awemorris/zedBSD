@@ -11,7 +11,7 @@
  *
  * Each window has one Storage object per area, made when a script first
  * asks for it; its methods ask the host, which keeps the items of the
- * page's origin (page/storage.c).  The engine has no exotic objects, so
+ * document's origin (page/storage.c).  The engine has no exotic objects, so
  * the items are reached through the methods only: a property of the
  * object (localStorage.name) is an ordinary property, not an item.
  */

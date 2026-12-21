@@ -64,6 +64,7 @@
     }
     op('setItem', function setItem(k, v) {
       k = `${k}`;
+      if (arguments.length > 1) { v = `${v}`; arguments[1] = v; }
       var o = get(this, k), n;
       arguments[0] = k;
       REFLECT_APPLY(set, this, arguments);

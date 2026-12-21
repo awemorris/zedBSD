@@ -391,6 +391,7 @@ bind_frame_install(
 /*
  * Makes the origin of a frame's document made from a resource: an opaque one for a sandbox without allow-same-origin,
  * the parent's own for an initial about:blank or an about:srcdoc document, and the one its URL names for any other.
+ * The cookie walk of document.c (document_cookie_window) follows the same rule, so a change here is a change there too.
  */
 static int
 frame_document_origin(

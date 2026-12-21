@@ -5709,6 +5709,7 @@ static const char prelude_source_18[] =
 	"    }\n"
 	"    op('setItem', function setItem(k, v) {\n"
 	"      k = `${k}`;\n"
+	"      if (arguments.length > 1) { v = `${v}`; arguments[1] = v; }\n"
 	"      var o = get(this, k), n;\n"
 	"      arguments[0] = k;\n"
 	"      REFLECT_APPLY(set, this, arguments);\n"
@@ -5777,9 +5778,9 @@ static const char prelude_source_18[] =
 	"      var from = to === 'open' ? 'closed' : 'open', ev;\n"
 	"      if (typeof g.ToggleEvent === 'function') ev = new g.ToggleEvent('beforetoggle', { oldState: from, newState: to, cancelable: to === 'open' });\n"
 	"      else { ev = new Event('beforetoggle', { cancelable: to === 'open' }); ev.oldState = from; ev.newState = to; }\n"
-	"      if (!element.dispatchEvent(ev) && to === 'open') return false;\n"
-	"      native.setPopover(element, to === 'open');\n";
+	"      if (!element.dispatchEvent(ev) && to === 'open') return false;\n";
 static const char prelude_source_19[] =
+	"      native.setPopover(element, to === 'open');\n"
 	"      Promise.resolve().then(function () {\n"
 	"        var t;\n"
 	"        if (typeof g.ToggleEvent === 'function') t = new g.ToggleEvent('toggle', { oldState: from, newState: to });\n"
@@ -6112,9 +6113,9 @@ static const char prelude_source_19[] =
 	"          if (kind === 'pi' && peek().k === 'str') { target = peek().v; pos++; }\n"
 	"          expect(')');\n"
 	"          return { k: kind, target: target };\n"
-	"        }\n"
-	"        pos++;\n";
+	"        }\n";
 static const char prelude_source_20[] =
+	"        pos++;\n"
 	"        if (t.prefix === null) return { k: 'name', uri: null, local: t.local, lower: t.local.toLowerCase() };\n"
 	"        if (t.local === '*') return { k: 'nsany', uri: nsUri(t.prefix) };\n"
 	"        return { k: 'name', uri: nsUri(t.prefix), local: t.local, lower: t.local };\n"
@@ -6483,10 +6484,10 @@ static const char prelude_source_20[] =
 	"      return makeResult(value, type, contextNode);\n"
 	"    }\n"
 	"    function typeArg(type) {\n"
-	"      type = type === undefined ? 0 : Number(type) | 0;\n"
-	"      return type;\n"
-	"    }\n";
+	"      type = type === undefined ? 0 : Number(type) | 0;\n";
 static const char prelude_source_21[] =
+	"      return type;\n"
+	"    }\n"
 	"    class XPathExpression {\n"
 	"      constructor(key, tree) {\n"
 	"        if (key !== KEY) throw new TypeError('Illegal constructor');\n"
