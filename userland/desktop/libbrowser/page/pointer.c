@@ -54,6 +54,8 @@ static int pointer_process_capture(struct page *page, struct page_pointer_state 
 static int pointer_release_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
 static size_t pointer_chain(struct dom_node *node, struct dom_node **chain);
 static int pointer_boundary_event(struct page *page, struct page_pointer_state *state, int kind, const char *name, struct dom_node *target, struct dom_node *related, const struct page_pointer *input, int button);
+static size_t pointer_frames(struct page *page, struct dom_node *node, struct dom_node **frames);
+static int pointer_cross_in(struct page *page, struct page_pointer_state *state, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
 static int pointer_cross(struct page *page, struct page_pointer_state *state, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
 static int pointer_exit(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button, int kinds);
 static int pointer_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *input);
@@ -453,11 +455,47 @@ pointer_boundary_event(
 }
 
 /*
- * The pointer goes from one element (NULL for none) to another: out and leave for the ones it leaves, over and enter
- * for the ones it enters, as pointer events and then as mouse events.
+ * Lists the elements a node is in through the page's iframes of the same agent, outermost first: the iframe in the
+ * page's own document, the one in that iframe's document, and so on down to the node.  A node whose document the page
+ * no longer shows is alone in the list.
+ */
+static size_t
+pointer_frames(
+	struct page *page,
+	struct dom_node *node,
+	struct dom_node **frames)
+{
+	struct dom_node *up[PAGE_FRAME_DEPTH + 1];
+	struct dom_element *owner;
+	size_t count;
+	size_t index;
+	int shown;
+
+	/* From the node up to the page's own document, each iframe that shows the document of the one before. */
+	count = 0;
+	up[count++] = node;
+	while (node->document != page->document) {
+		owner = page_frame_owner(page, node->document, &shown);
+		if (owner == NULL || count > PAGE_FRAME_DEPTH) {
+			frames[0] = up[0];
+			return 1;
+		}
+		node = &owner->node;
+		up[count++] = node;
+	}
+
+	/* Outermost first. */
+	for (index = 0; index < count; index++)
+		frames[index] = up[count - 1U - index];
+	return count;
+}
+
+/*
+ * The pointer goes from one element (NULL for none) to another (NULL for none) of the same document: out and leave
+ * for the ones it leaves, over and enter for the ones it enters, as pointer events and then as mouse events.
  */
 static int
-pointer_cross(
+pointer_cross_in(
 	struct page *page,
 	struct page_pointer_state *state,
 	struct dom_node *old,
@@ -480,7 +518,9 @@ pointer_cross(
 	old_count = 0;
 	if (old != NULL)
 		old_count = pointer_chain(old, old_chain);
-	new_count = pointer_chain(target, new_chain);
+	new_count = 0;
+	if (target != NULL)
+		new_count = pointer_chain(target, new_chain);
 	left = old_count;
 	entered = new_count;
 	while (left > 0 && entered > 0 && old_chain[left - 1U] == new_chain[entered - 1U]) {
@@ -506,6 +546,8 @@ pointer_cross(
 		}
 
 		/* The element it enters, then the ones that hold it now (outermost first). */
+		if (target == NULL)
+			continue;
 		error = pointer_boundary_event(page, state, kind, "over", target, old, input, button);
 		if (error != 0)
 			return error;
@@ -514,6 +556,67 @@ pointer_cross(
 			if (error != 0)
 				return error;
 		}
+	}
+
+	/* Succeeded: the crossing is told. */
+	return 0;
+}
+
+/*
+ * The pointer goes from one element (NULL for none) to another (NULL for none), which may be in iframes of the same
+ * agent: each document sees the crossing of its own elements, an iframe standing for what is in it, and the document
+ * the pointer leaves or enters sees no element on the other side.  The documents it leaves come first (innermost
+ * first), then the one both are in, then the ones it enters (outermost first).
+ */
+static int
+pointer_cross(
+	struct page *page,
+	struct page_pointer_state *state,
+	struct dom_node *old,
+	struct dom_node *target,
+	const struct page_pointer *input,
+	int button,
+	int kinds)
+{
+	struct dom_node *old_frames[PAGE_FRAME_DEPTH + 1];
+	struct dom_node *new_frames[PAGE_FRAME_DEPTH + 1];
+	size_t old_count;
+	size_t new_count;
+	size_t shared;
+	size_t level;
+	int crossed;
+	int error;
+
+	/* The elements either side in each document, and the documents where they are the same. */
+	old_count = 0;
+	if (old != NULL)
+		old_count = pointer_frames(page, old, old_frames);
+	new_count = 0;
+	if (target != NULL)
+		new_count = pointer_frames(page, target, new_frames);
+	shared = 0;
+	while (shared < old_count && shared < new_count && old_frames[shared] == new_frames[shared])
+		shared++;
+	crossed = shared < old_count && shared < new_count && old_frames[shared]->document == new_frames[shared]->document;
+
+	/* The documents it leaves, innermost first; then the one where it goes from one element to another. */
+	for (level = old_count; level > shared + (size_t)crossed; level--) {
+		error = pointer_cross_in(page, state, old_frames[level - 1U], NULL, input, button, kinds);
+		if (error != 0)
+			return error;
+	}
+	if (crossed) {
+		error = pointer_cross_in(page, state, old_frames[shared], new_frames[shared], input, button, kinds);
+		if (error != 0)
+			return error;
+		shared++;
+	}
+
+	/* The documents it enters, outermost first. */
+	for (level = shared; level < new_count; level++) {
+		error = pointer_cross_in(page, state, NULL, new_frames[level], input, button, kinds);
+		if (error != 0)
+			return error;
 	}
 
 	/* Succeeded: the crossing is told. */
@@ -733,7 +836,7 @@ pointer_leave(
 	return 0;
 }
 
-/* The pointer is over nothing any more: out for the element it was over and leave for it and the ones that held it (innermost first). */
+/* The pointer is over nothing any more: out and leave for the element it was over and the ones that held it, in its document and the iframes it is in (innermost first). */
 static int
 pointer_exit(
 	struct page *page,
@@ -742,33 +845,17 @@ pointer_exit(
 	int button,
 	int kinds)
 {
-	struct dom_node *old_chain[POINTER_CHAIN_MAX];
 	struct dom_node *old;
-	size_t count;
-	size_t index;
-	int kind;
 	int error;
 
-	/* The element it was over, and what holds it. */
+	/* The element it was over, and the iframes it is in. */
 	if (state->over == NULL)
 		return 0;
 	old = &state->over->node;
 	state->over = NULL;
-	count = pointer_chain(old, old_chain);
-
-	/* The pointer events, then the mouse events (the ones that kinds asks for). */
-	for (kind = POINTER_KIND_POINTER; kind <= POINTER_KIND_MOUSE; kind++) {
-		if ((kind == POINTER_KIND_POINTER && kinds == POINTER_KINDS_MOUSE) || (kind == POINTER_KIND_MOUSE && kinds == POINTER_KINDS_POINTER))
-			continue;
-		error = pointer_boundary_event(page, state, kind, "out", old, NULL, input, button);
-		if (error != 0)
-			return error;
-		for (index = 0; index < count; index++) {
-			error = pointer_boundary_event(page, state, kind, "leave", old_chain[index], NULL, input, button);
-			if (error != 0)
-				return error;
-		}
-	}
+	error = pointer_cross(page, state, old, NULL, input, button, kinds);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the leaving is told. */
 	return 0;
