@@ -1119,7 +1119,7 @@ static const char prelude_source_3[] =
 	"      classicState = null;\n"
 	"      native.setURL(url);\n"
 	"      entriesChanged(from, handling, disposed);\n"
-	"      fire(g, new PopStateEvent('popstate', { state: classicState, hasUAVisualTransition: false }));\n"
+	"      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { state: classicState, hasUAVisualTransition: false }), 'popstate');\n"
 	"      scrollToFragment(url, false);\n"
 	"      if (frag(oldURL) !== frag(url)) queueHashChange(oldURL, url);\n"
 	"    }\n"
