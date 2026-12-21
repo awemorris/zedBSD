@@ -47,6 +47,7 @@ static int event_add_listener(struct vm_realm *realm, vm_value this_value, const
 static int event_remove_listener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_dispatch_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_construct_ui(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_construct_mouse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_construct_custom(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_construct_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -185,7 +186,7 @@ static const struct bind_operation ui_event_operations[] = {
 
 /* The UIEvent prototype contributes the legacy initializer and UI data views. */
 const struct bind_interface bind_ui_event_interface = {
-	"UIEvent", BIND_EVENT, 1, NULL, ui_event_attributes, ui_event_operations, NULL
+	"UIEvent", BIND_EVENT, 1, event_construct_ui, ui_event_attributes, ui_event_operations, NULL
 };
 
 /*
@@ -300,6 +301,7 @@ static int event_error_scalar(struct vm_realm *realm, vm_value given, struct vm_
 static int event_is_ui(int interface);
 static int event_ui_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
 static int event_window_value(struct vm_realm *realm, vm_value given, vm_value *view);
+static int event_take_ui_init(struct vm_realm *realm, vm_value init, struct bind_event *event);
 static void event_initialize(struct bind_event *event, struct vm_string *type, int bubbles, int cancelable);
 static int event_build_path(struct bind_window *window, vm_value target, const struct bind_event *event, struct vm_object *path, int *empty);
 static int event_retargets(struct bind_window *window, vm_value target, const struct bind_event *event, const struct vm_object *path, struct vm_object *targets, struct vm_object *relateds);
@@ -1127,6 +1129,13 @@ bind_event_construct(
 		goto cleanup;
 	(*event)->composed = vm_to_boolean(value);
 
+	/* A UI-derived event also takes UIEventInit's detail (a long) and view (a Window or null). */
+	if (event_is_ui(interface)) {
+		status = event_take_ui_init(realm, init, *event);
+		if (status != 0)
+			goto cleanup;
+	}
+
 	/* The constructed wrapper now carries the initialized state. */
 cleanup:
 	vm_heap_remove_root(realm->heap, &event_root);
@@ -1817,6 +1826,29 @@ event_construct(
 
 	/* The event with its type and init. */
 	status = bind_event_construct(realm, BIND_EVENT, args, count, result, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is made. */
+	return 0;
+}
+
+/* Makes a UIEvent (new UIEvent(type, init)); the shared constructor takes its view and detail. */
+static int
+event_construct_ui(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The event with its type and init. */
+	status = bind_event_construct(realm, BIND_UI_EVENT, args, count, result, &event);
 	if (status != 0)
 		return status;
 
@@ -3356,6 +3388,48 @@ event_ui_this(
 	}
 
 	/* Succeeded: the receiver has actual UI-derived state. */
+	return 0;
+}
+
+/*
+ * Takes UIEventInit's members in the dictionary's order (detail, then view)
+ * into a constructed UI-derived event; both are converted before either is
+ * stored, so a failed conversion leaves the defaults.
+ */
+static int
+event_take_ui_init(
+	struct vm_realm *realm,
+	vm_value init,
+	struct bind_event *event)
+{
+	vm_value value;
+	vm_value view;
+	int32_t detail;
+	int present;
+	int status;
+
+	/* The detail, a long: a missing member is 0. */
+	detail = 0;
+	status = bind_get_option(realm, init, "detail", &present, &value);
+	if (status != 0)
+		return status;
+	if (present) {
+		status = vm_to_int32(realm, value, &detail);
+		if (status != 0)
+			return status;
+	}
+
+	/* The view: missing, undefined and null name no Window. */
+	status = bind_get_option(realm, init, "view", &present, &value);
+	if (status != 0)
+		return status;
+	status = event_window_value(realm, value, &view);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event carries its view and detail. */
+	event->detail = vm_value_int32(detail);
+	event->view = view;
 	return 0;
 }
 
