@@ -755,7 +755,7 @@ struct layout_tree {
 	int transform_seen;
 	/*
 	 * Whether the flex containers remember the layouts of their items (during the layout of the root, and of the
-	 * boxes out of the flow, in their passes), the number of the pass (a record of another is no record), how many
+	 * boxes out of the flow, in their passes), the number of the pass (a record of another is no record: the pass number is unique to the tree), how many
 	 * items hold a record, and how often a layout was left out because the item was as the same layout leaves it
 	 * (the same call again, or its measured height, or its stretch to the height it already has).
 	 */

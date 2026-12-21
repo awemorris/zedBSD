@@ -645,6 +645,8 @@ layout_reuse_take(
 	if (entry == NULL || entry->ambiguous)
 		return NULL;
 	box = entry->box;
+	if (box->fragmented || box->continuation)
+		return NULL;
 	if (!box->reuse_recorded || !(box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok)) || box->kind != LAYOUT_BLOCK || box->out_of_flow || box->replaced)
 		return NULL;
 	if (box->style->animation_name != NULL)
@@ -682,7 +684,7 @@ layout_reuse_graft(
 	if (tree->reuse == NULL || box->born == tree->serial)
 		return 0;
 	box->reuse_skipped = 0;
-	if (!reuse_allowed(tree, box))
+	if (!reuse_allowed(tree, box) || box->fragmented || box->continuation)
 		return 0;
 	if (!box->reuse_recorded || !reuse_whole(box))
 		return 0;
@@ -758,6 +760,10 @@ reuse_shift_blocks(
 		child->y += y;
 		child->abs_x += x;
 		child->abs_y += y;
+		if (child->out_of_flow) {
+			child->static_x += x;
+			child->static_y += y;
+		}
 		if (child->children_inline)
 			reuse_shift_inlines(child->first_child, x, y, depth + 1);
 		else
@@ -783,6 +789,10 @@ reuse_shift_inlines(
 			child->y += y;
 			child->abs_x += x;
 			child->abs_y += y;
+			if (child->out_of_flow) {
+				child->static_x += x;
+				child->static_y += y;
+			}
 			if (child->children_inline)
 				reuse_shift_inlines(child->first_child, x, y, depth + 1);
 			else

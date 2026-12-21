@@ -173,7 +173,7 @@ box_build_tree(
 		box_mark_vertical(tree);
 
 	/* Lays the root out in the viewport and makes every position absolute; the flex containers remember what they laid out while it is done. */
-	tree->memo_epoch++;
+	tree->memo_epoch = tree->serial * 4 + 1;
 	tree->memo_on = 1;
 	error = layout_block(tree, root, tree->viewport_width);
 	tree->memo_on = 0;
@@ -200,7 +200,7 @@ box_build_tree(
 	tree->document_height = total;
 
 	/* The boxes out of the flow go to their containing blocks (the document grows to hold them); the flex containers remember what they lay out in this pass too, but not what the root's pass made. */
-	tree->memo_epoch++;
+	tree->memo_epoch = tree->serial * 4 + 2;
 	tree->memo_on = 1;
 	error = layout_position(tree);
 	tree->memo_on = 0;

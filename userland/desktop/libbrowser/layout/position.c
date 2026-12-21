@@ -44,6 +44,8 @@
 
 static uint32_t position_pass_serial;
 
+static layout_unit position_outer_height(const struct layout_box *box);
+
 /* Makes the document tall enough for the boxes out of the flow below a box that kept its layout (they were placed by the tree it came from, and moved with it). */
 static void
 position_frozen_extent(
@@ -58,8 +60,7 @@ position_frozen_extent(
 		return;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow) {
-			bottom_edge = child->y + child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height + child->padding[CSS_BOTTOM] +
-			    child->border[CSS_BOTTOM] + child->margin[CSS_BOTTOM];
+			bottom_edge = child->y + position_outer_height(child) + child->margin[CSS_BOTTOM];
 			if (bottom_edge > tree->document_height)
 				tree->document_height = bottom_edge;
 		}
@@ -154,7 +155,10 @@ layout_position(
 	port.y = tree->scroll_y;
 
 	/* Walks from the root, whose own containing block is the viewport (a new pass: no box is placed yet). */
-	tree->position_pass = (int)(portable_atomic_add_fetch(&position_pass_serial, 1, PORTABLE_RELAXED) & 0x7fffffff);
+	/* (0 is the pass of a box not placed yet: the number goes by it.) */
+	do {
+		tree->position_pass = (int)(portable_atomic_add_fetch(&position_pass_serial, 1, PORTABLE_RELAXED) & 0x7fffffff);
+	} while (tree->position_pass == 0);
 	error = position_walk(tree, tree->root, &viewport, &port, 0);
 	if (error != 0)
 		return error;
