@@ -14,8 +14,8 @@
  * new heap builds the same code units from it without parsing or compiling
  * the source again.
  *
- * A template holds no cell of any heap: its constants are numbers, indexes
- * of the template's own strings and code units.  Instantiating it makes new
+ * A template holds no cell of any heap: its constants are numbers, and
+ * indexes of the template's own strings, BigInts and code units.  Instantiating it makes new
  * cells in the heap, which share the template's words, handlers and source
  * positions (the code of a code unit never changes), and interns the atoms
  * again so that a shape's keys compare by pointer inside that heap.
@@ -176,6 +176,13 @@ struct template_builder {
  */
 static struct vm_template *template_slots[VM_TEMPLATE_MAX];
 
+/*
+ * The units an empty string is made from, so that no pointer into the pool
+ * is formed for a string that has none (a template of empty strings has no
+ * pool).  It is never written.
+ */
+static const uint16_t template_no_units[1] = { 0 };
+
 static uint32_t template_hash(const void *pointer, uint32_t capacity);
 static int template_map_grow(struct template_map *map);
 static int template_map_put(struct template_map *map, const void *key, uint32_t value, uint32_t *found);
@@ -229,8 +236,8 @@ vm_template_find(
  * handlers and positions belong to the template and are never freed.
  * Returns EEXIST when a template of the key is published already, ENOTSUP
  * when the code holds what a template cannot (a constant that is neither a
- * number, a string nor a code unit, or a source text), ENOSPC when the table
- * is full, and ENOMEM; the heap's code is as it was then.
+ * number, a string, a BigInt nor a code unit, or a source text), ENOSPC when
+ * the table is full, and ENOMEM; the heap's code is as it was then.
  */
 int
 vm_template_publish(
@@ -238,6 +245,7 @@ vm_template_publish(
 	struct vm_code *code)
 {
 	struct template_builder builder;
+	const struct vm_template *found;
 	struct vm_template *template;
 	struct vm_template *expected;
 	unsigned slot;
@@ -245,7 +253,8 @@ vm_template_publish(
 	int error;
 
 	/* Refuses a key that has a template already. */
-	if (vm_template_find(key) != NULL)
+	found = vm_template_find(key);
+	if (found != NULL)
 		return EEXIST;
 
 	/* Makes the empty template. */
@@ -573,7 +582,7 @@ template_build(
  * after the one that holds it.
  *
  * Returns ENOTSUP for a code unit that keeps its source text, or a constant
- * that is not a number, a string or a code unit.
+ * that is not a number, a string, a BigInt or a code unit.
  */
 static int
 template_collect(
@@ -585,6 +594,7 @@ template_collect(
 	uint32_t index;
 	uint32_t constant;
 	uint32_t found;
+	int is_cell;
 	int error;
 
 	/* The program is the first. */
@@ -602,7 +612,8 @@ template_collect(
 
 		/* Looks at each constant that is a cell. */
 		for (constant = 0; constant < code->constant_count; constant++) {
-			if (!vm_value_is_cell(code->constants[constant]))
+			is_cell = vm_value_is_cell(code->constants[constant]);
+			if (!is_cell)
 				continue;
 			cell = vm_value_as_cell(code->constants[constant]);
 
@@ -784,6 +795,7 @@ template_fill_code(
 	struct vm_code *code;
 	struct vm_cell *cell;
 	uint32_t constant;
+	int is_cell;
 	int error;
 
 	/* The counts and the arrays, which the template takes over from the code unit. */
@@ -816,7 +828,8 @@ template_fill_code(
 		return ENOMEM;
 	for (constant = 0; constant < code->constant_count; constant++) {
 		/* A number, undefined, null or a boolean has no cell to replace. */
-		if (!vm_value_is_cell(code->constants[constant])) {
+		is_cell = vm_value_is_cell(code->constants[constant]);
+		if (!is_cell) {
 			description->constants[constant].kind = TEMPLATE_VALUE;
 			description->constants[constant].bits = code->constants[constant];
 			continue;
@@ -827,6 +840,10 @@ template_fill_code(
 		if (cell->type == &vm_code_type) {
 			description->constants[constant].kind = TEMPLATE_CODE;
 			description->constants[constant].index = template_map_get(&builder->codes, cell);
+
+			/* A code unit that was not listed cannot be found again in a heap. */
+			if (description->constants[constant].index == TEMPLATE_NONE)
+				return EINVAL;
 			continue;
 		}
 
@@ -940,6 +957,7 @@ template_string_cell(
 	uint32_t index)
 {
 	const struct template_string *description;
+	const uint16_t *units;
 
 	/* A string made already is the same cell for every unit that holds it. */
 	if (memo->strings[index] != NULL)
@@ -947,10 +965,13 @@ template_string_cell(
 
 	/* An atom is interned in this heap, so that its pointer compares equal to every other use of it. */
 	description = &template->strings[index];
+	units = template_no_units;
+	if (description->length != 0U)
+		units = template->units + description->offset;
 	if (description->atom != 0U)
-		memo->strings[index] = vm_atom_from_units(heap, template->units + description->offset, description->length);
+		memo->strings[index] = vm_atom_from_units(heap, units, description->length);
 	else
-		memo->strings[index] = vm_string_from_units(heap, template->units + description->offset, description->length);
+		memo->strings[index] = vm_string_from_units(heap, units, description->length);
 
 	/* The string, or NULL when the heap is full. */
 	return memo->strings[index];

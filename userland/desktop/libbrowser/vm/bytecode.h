@@ -258,9 +258,12 @@ struct vm_inline_cache {
  * A code unit: one function's instructions and what they refer to.
  *
  * The words, the constants and the handlers are malloc'd copies freed with
- * the cell; the constants are boxed values the cell keeps alive.  The
- * first parameter_count registers receive the arguments.  A code unit is
- * checked when it is made and never changes.
+ * the cell, except that a code unit marked VM_CODE_SHARED does not free its
+ * words, handlers and positions, which belong to a template of the process;
+ * the constants are boxed values the cell keeps alive.  The first
+ * parameter_count registers receive the arguments.  A code unit is checked
+ * when it is made (one made from a template was checked when its template's
+ * source was, and is not checked again) and never changes.
  */
 struct vm_code {
 	struct vm_cell cell;

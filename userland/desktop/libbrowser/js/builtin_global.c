@@ -125,12 +125,16 @@ js_builtin_run_kept(
 {
 	const struct vm_template *template;
 	struct vm_code *code;
+	struct vm_cell *root;
 	struct vm_function *closure;
 	int status;
 
 	/* The compiled code, which does not depend on the realm it was compiled for. */
 	code = vm_heap_kept_code(realm->heap, key);
-	if (code == NULL) {
+	if (code != NULL) {
+		/* The heap keeps it alive. */
+		root = NULL;
+	} else {
 		/* A heap that has none builds it from the template of the process, when an earlier heap made one. */
 		template = vm_template_find(key);
 		if (template == NULL)
@@ -139,12 +143,20 @@ js_builtin_run_kept(
 		if (status != 0)
 			return status;
 
-		/* Keeps it, as the heap that compiled it does. */
+		/* Keeps it alive until the closure holds it, since a full table of kept code keeps nothing. */
+		root = &code->cell;
+		status = vm_heap_add_root(realm->heap, &root);
+		if (status != 0)
+			return status;
+
+		/* Keeps it for the heap, as the heap that compiled it does. */
 		vm_heap_keep_code(realm->heap, key, code);
 	}
 
 	/* The program as a script of this realm. */
 	closure = vm_closure_create(realm, code, NULL);
+	if (root != NULL)
+		vm_heap_remove_root(realm->heap, &root);
 	if (closure == NULL)
 		return ENOMEM;
 	closure->source = VM_VALUE_UNDEFINED;
