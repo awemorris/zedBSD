@@ -83,7 +83,7 @@ enum fonts_state {
 	FONTS_FAILED
 };
 
-static int fonts_open_arrived(struct page *page);
+static int fonts_open_arrived(struct page *page, int declare);
 static int fonts_add_face(struct page *page, struct dom_document *document, const struct css_font_face *face);
 static int fonts_source_readable(const struct css_font_face *face, size_t index);
 static int fonts_url_ends(const struct vm_string *url, const char *ending);
@@ -198,7 +198,7 @@ page_fonts_install(
 	int error;
 
 	/* The faces declared and the fonts that arrived opened. */
-	error = fonts_open_arrived(page);
+	error = fonts_open_arrived(page, 1);
 	if (error != 0)
 		return error;
 
@@ -210,13 +210,14 @@ page_fonts_install(
 }
 
 /*
- * Declares the faces the text system does not know yet and opens the fonts
- * that arrived, without saying that the layout has them (page_fonts_install
- * does, for the layout it comes before).  0, or ENOMEM.
+ * Declares the faces the text system does not know yet (when told to) and
+ * opens the fonts that arrived, without saying that the layout has them
+ * (page_fonts_install does, for the layout it comes before).  0, or ENOMEM.
  */
 static int
 fonts_open_arrived(
-	struct page *page)
+	struct page *page,
+	int declare)
 {
 	struct page_font *font;
 	size_t index;
@@ -235,7 +236,7 @@ fonts_open_arrived(
 		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
 
 		/* A face the text system does not know is declared (one it cannot hold fails). */
-		if (font->entry < 0 && font->state != FONTS_FAILED) {
+		if (declare && font->entry < 0 && font->state != FONTS_FAILED) {
 			error = text_declare_face(&page->text, font->scope, font->family, font->weight_min, font->weight_max, font->italic, font->ranges, font->range_count, &font->entry);
 			if (error != 0) {
 				font->entry = -1;
@@ -249,8 +250,8 @@ fonts_open_arrived(
 		if (font->held)
 			continue;
 
-		/* A font that arrived is opened under its family. */
-		if (font->state == FONTS_ARRIVED) {
+		/* A font that arrived is opened under its family (once its face is declared). */
+		if (font->state == FONTS_ARRIVED && font->entry >= 0) {
 			error = text_load_face(&page->text, font->entry, &font->data);
 			if (error == 0) {
 				font->state = FONTS_ADDED;
@@ -447,7 +448,7 @@ page_fonts_load(
 		error = fonts_scan(page, document, font, points, count, 1, &coming, &unasked, &failed);
 		if (error != 0)
 			return error;
-		error = fonts_open_arrived(page);
+		error = fonts_open_arrived(page, 1);
 		if (error != 0)
 			return error;
 	}
@@ -521,8 +522,10 @@ page_fonts_pending(
 /*
  * Lets the next layout have the fonts read while a script ran: what came
  * for them is the page's next turn's, as a fetch that ends later is, so the
- * queries of the script that met them keep the layout they had.  The page's
- * thread calls it at each turn, before the timers.
+ * queries of the script that met them keep the layout they had.  The fonts
+ * the loader brought since the last turn are opened with them, so that a
+ * canvas measures with them before the next layout.  The page's thread
+ * calls it at each turn, before the timers.
  */
 void
 page_fonts_release_held(
@@ -530,21 +533,34 @@ page_fonts_release_held(
 {
 	struct page_font *font;
 	size_t index;
-
-	/* Nothing waits. */
-	if (!page->fonts_held)
-		return;
+	int arrived;
+	int held;
 
 	/* Each font read meanwhile, then one more layout for them all. */
-	page->fonts_held = 0;
-	for (index = 0; index < page->fonts.count; index++) {
-		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
-		font->held = 0;
+	held = page->fonts_held;
+	arrived = held;
+	if (held) {
+		page->fonts_held = 0;
+		for (index = 0; index < page->fonts.count; index++) {
+			font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+			font->held = 0;
+		}
+		page->fonts_generation++;
 	}
-	page->fonts_generation++;
+
+	/* A font the loader brought waits for no layout either (the faces of a frame not laid out again stay undeclared: its fonts.ready waits for that layout). */
+	for (index = 0; index < page->fonts.count && !arrived; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (font->state == FONTS_ARRIVED)
+			arrived = 1;
+	}
+
+	/* Nothing to open. */
+	if (!arrived)
+		return;
 
 	/* They are open at once for a canvas (one that cannot be opened for want of memory is tried again at the next layout). */
-	(void)fonts_open_arrived(page);
+	(void)fonts_open_arrived(page, held);
 }
 
 /* Whether a web font of one document (its number for its fonts; 0: it declared none) is still on its way. */
