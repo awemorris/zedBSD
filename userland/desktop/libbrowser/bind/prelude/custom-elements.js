@@ -26,7 +26,7 @@
       }
       definition = new.target ? byCtor.get(new.target) : undefined;
       if (!definition) throw new TypeError('Illegal constructor');
-      element = createElementNS.call(document, NS, definition.name);
+      element = REFLECT_APPLY(createElementNS, document, [NS, definition.name]);
       Object.setPrototypeOf(element, new.target.prototype);
       hidden(element, '_ce', definition);
       native.setCustomState(element, true);
@@ -158,14 +158,14 @@
       if (!reachable(root)) {
         if (observed.get(root) === -1) return;
         observed.set(root, -1);
-        observer.observe(root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
+        MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
         return;
       }
       if (observed.get(root) === generation) return;
       observed.set(root, generation);
-      if (unfiltered) observer.observe(root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
-      else if (filterNames.length) observer.observe(root, { childList: true, subtree: true, attributeFilter: filterNames, attributeOldValue: true });
-      else observer.observe(root, { childList: true, subtree: true });
+      if (unfiltered) MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
+      else if (filterNames.length) MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true, attributeFilter: filterNames, attributeOldValue: true });
+      else MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true });
     }
     function startWatching() {
       var roots = early;
@@ -208,13 +208,13 @@
       whenDefined: function (name) {
         var d, entry;
         name = String(name);
-        if (!validName(name)) return Promise.reject(new DOMException("Failed to execute 'whenDefined' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError'));
+        if (!validName(name)) return PROMISE_REJECT(new DOMException("Failed to execute 'whenDefined' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError'));
         d = byName.get(name);
-        if (d) return Promise.resolve(d.ctor);
+        if (d) return PROMISE_RESOLVE(d.ctor);
         entry = waiting.get(name);
         if (!entry) {
           entry = {};
-          entry.promise = new Promise(function (resolve) { entry.resolve = resolve; });
+          entry.promise = new SAFE_PROMISE(function (resolve) { entry.resolve = resolve; });
           waiting.set(name, entry);
         }
         return entry.promise;
@@ -224,13 +224,13 @@
     Object.defineProperty(registry, Symbol.toStringTag, { value: 'CustomElementRegistry', configurable: true });
     def(g, 'customElements', registry);
     document.createElement = function createElement() {
-      var element = createElementOriginal.apply(this, arguments);
+      var element = REFLECT_APPLY(createElementOriginal, this, arguments);
       if (this === document && element && byName.has(element.localName) && element.namespaceURI === NS) upgrade(element, true);
       return element;
     };
     var createElementOriginal = createElement;
     document.createElementNS = function createElementNS(ns, name) {
-      var element = createElementNSOriginal.apply(this, arguments);
+      var element = REFLECT_APPLY(createElementNSOriginal, this, arguments);
       if (this === document && element && ns === NS && byName.has(element.localName)) upgrade(element, true);
       return element;
     };
@@ -240,7 +240,7 @@
     if (importDescriptor && typeof importDescriptor.value === 'function') {
       var importNodeOriginal = importDescriptor.value;
       importDescriptor.value = { importNode: function importNode(node) {
-        var imported = importNodeOriginal.apply(this, arguments);
+        var imported = REFLECT_APPLY(importNodeOriginal, this, arguments);
         if (this === document && byName.size && imported) upgradeTree(imported);
         return imported;
       } }.importNode;
@@ -248,6 +248,6 @@
     }
     // The document's parsed elements are upgraded when the page has been read, and a shadow root attached later is watched.
     var attach = g.Element && g.Element.prototype.attachShadow;
-    if (attach) def(g.Element.prototype, 'attachShadow', function attachShadow() { var root = attach.apply(this, arguments); watch(root); return root; });
+    if (attach) def(g.Element.prototype, 'attachShadow', function attachShadow() { var root = REFLECT_APPLY(attach, this, arguments); watch(root); return root; });
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { if (byName.size) upgradeTree(document); });
   })();

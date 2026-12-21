@@ -638,7 +638,7 @@ sort_by_priority(
 	return 0;
 }
 
-/* The priority a section's name carries after its last dot ("name.N"), or 65536 (after every priority) when it carries none. */
+/* The priority a section's name carries after its last dot ("name.N"), or 65536 (after every priority) when it carries none or one larger than an int holds. */
 static unsigned long
 section_priority(
 	const char *name)
@@ -654,8 +654,9 @@ section_priority(
 	for (digits++; *digits != '\0'; digits++) {
 		if (*digits < '0' || *digits > '9')
 			return 65536UL;
-		if (value < 0x10000000UL)
-			value = value * 10UL + (unsigned long)(*digits - '0');
+		if (value > (0x7fffffffUL - (unsigned long)(*digits - '0')) / 10UL)
+			return 65536UL;
+		value = value * 10UL + (unsigned long)(*digits - '0');
 	}
 
 	/* Succeeded: the section's priority. */

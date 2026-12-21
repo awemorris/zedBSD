@@ -168,6 +168,15 @@ struct shell_window {
 	uint32_t height;
 	int resized;
 
+	/*
+	 * The window's scale (96ths; KL_SCALE_BASE at 100 %), and the size of
+	 * its screen in the page's CSS pixels as the view was last told (0
+	 * while the screen is not known).
+	 */
+	unsigned scale;
+	int32_t screen_width;
+	int32_t screen_height;
+
 	/* Whether the compositor asked to close. */
 	int closed;
 

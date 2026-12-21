@@ -964,6 +964,10 @@ remote_navigate(
 	}
 	if (status == 0)
 		status = net_url_serialize(&url, 0, &href);
+	/* A javascript: URL, and a local file for a page that is not one, navigate nowhere (as windowNavigate). */
+	if (status == 0 && (strncmp(wb_buffer_string(&href), "javascript:", 11) == 0 ||
+	    (strncmp(wb_buffer_string(&href), "file:", 5) == 0 && strncmp(wb_buffer_string(&base), "file:", 5) != 0)))
+		goto done;
 	if (status == 0)
 		status = window->host.remote->navigate(window->host.remote_context, caller, (int)kind, (uint64_t)frame, wb_buffer_string(&href), replace);
 	if (status == ENOENT)

@@ -11,7 +11,7 @@
     function lower(v) { return v.replace(/[A-Z]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) + 32); }); }
     function accessor(name, get, set) {
       if (name in P) return;
-      Object.defineProperty(P, name, { get: get, set: set, configurable: true, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: set, configurable: true, enumerable: true });
     }
     // The setter passes the value itself to setAttribute, whose conversion is the DOMString one (a Symbol throws).
     function string(name, attr) {

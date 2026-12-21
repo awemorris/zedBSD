@@ -68,6 +68,9 @@ struct cascade_scope_memo {
 /* How deep a subtree is searched to drop its styles before every kept style is dropped instead. */
 #define CASCADE_DROP_DEPTH		2000U
 
+/* The mark of an entry of a table of styles moved aside, for an element that left the document (it has no style to change from). */
+#define CASCADE_BEFORE_GONE		2
+
 /* The precedence of a declaration by its origin and importance (higher wins). */
 #define RANK_USER_AGENT		0
 #define RANK_AUTHOR		1
@@ -220,6 +223,13 @@ struct css_engine {
 	void *restyling_context;
 	/* The page's running transitions, which change the styles the cascade gave (NULL: none). */
 	struct css_motions *motions;
+	/*
+	 * What a style changes from when the engine keeps it again since the last layout (css_engine_settle): the styles kept before all
+	 * were dropped at once, and those of the engine this one took the place of (css_engine_set_previous).
+	 */
+	struct cascade_cached *before_table;
+	size_t before_capacity;
+	struct css_engine *previous;
 	/* What the selectors of the sheets look at (CASCADE_FEATURE_*), found when first asked (features_valid) and again after a sheet is added. */
 	unsigned features;
 	int features_valid;
@@ -437,7 +447,12 @@ static struct cascade_cached *cascade_style_slot(struct css_engine *engine, cons
 static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained);
 static int cascade_style_grow(struct css_engine *engine);
 static void cascade_style_forget(struct css_engine *engine);
+static void cascade_table_free(struct cascade_cached *table, size_t capacity);
+static const struct css_style *cascade_style_before(struct css_engine *engine, const struct dom_element *element);
+static void cascade_before_drop(struct css_engine *engine, const struct dom_element *element);
+static void cascade_before_drop_all(struct css_engine *engine);
 static void cascade_media_env(const struct css_engine *engine, struct css_media_env *env);
+static size_t cascade_style_home_in(size_t capacity, const struct dom_element *element);
 static size_t cascade_style_home(const struct css_engine *engine, const struct dom_element *element);
 static void cascade_style_drop(struct css_engine *engine, const struct dom_element *element);
 static int cascade_drop_tree(struct css_engine *engine, const struct dom_node *node, unsigned depth, int drop);
@@ -600,8 +615,10 @@ css_engine_destroy(
 	wb_units_release(&engine->word);
 	wb_vector_release(&engine->class_atoms);
 	free(engine->class_table);
+	engine->restyling = NULL;
 	cascade_style_forget(engine);
 	free(engine->style_table);
+	cascade_table_free(engine->before_table, engine->before_capacity);
 
 	/* Frees the shared values after the styles that pointed at them. */
 	css_intern_destroy(engine->intern);
@@ -1157,8 +1174,9 @@ css_engine_forget_styles(
  *
  * It does nothing until enough values were added since the last time.  The
  * kept styles, the stale ones too (their values are what a recomputed style
- * is compared with), are the only owners it marks; the layout trees keep
- * copies of their own.
+ * is compared with), and the styles moved aside for what a change starts
+ * from, are the only owners it marks; the layout trees keep copies of their
+ * own.
  */
 size_t
 css_engine_sweep_values(
@@ -1178,6 +1196,10 @@ css_engine_sweep_values(
 	for (index = 0; index < engine->style_capacity; index++) {
 		if (engine->style_table[index].style != NULL)
 			css_intern_mark_style(engine->intern, engine->style_table[index].style);
+	}
+	for (index = 0; engine->before_table != NULL && index < engine->before_capacity; index++) {
+		if (engine->before_table[index].style != NULL)
+			css_intern_mark_style(engine->intern, engine->before_table[index].style);
 	}
 
 	/* Frees the values nothing marked. */
@@ -1223,6 +1245,26 @@ css_engine_set_motions(
 	struct css_motions *motions)
 {
 	engine->motions = motions;
+}
+
+/* Sets the engine this one takes the place of (it outlives the setting until css_engine_settle), or none. */
+void
+css_engine_set_previous(
+	struct css_engine *engine,
+	struct css_engine *previous)
+{
+	engine->previous = previous;
+}
+
+/* Lets go of what the styles changed from: the layout made of the styles is done (the engine set previous may go now). */
+void
+css_engine_settle(
+	struct css_engine *engine)
+{
+	engine->previous = NULL;
+	cascade_table_free(engine->before_table, engine->before_capacity);
+	engine->before_table = NULL;
+	engine->before_capacity = 0;
 }
 
 /* Tells how many styles the engine keeps now. */
@@ -1356,6 +1398,7 @@ css_engine_compute(
 	struct css_style *style)
 {
 	struct cascade_cached *cached;
+	const struct css_style *before;
 	uint32_t lookups;
 	int same;
 	int error;
@@ -1418,6 +1461,11 @@ css_engine_compute(
 			cached->contained = engine->compute_contained;
 			cached->stale = 0;
 		} else {
+			if (engine->restyling != NULL) {
+				before = cascade_style_before(engine, element);
+				if (before != NULL)
+					engine->restyling(engine->restyling_context, element, before, style);
+			}
 			cascade_style_keep(engine, element, style, engine->compute_contained);
 			same = 0;
 		}
@@ -5866,14 +5914,23 @@ cascade_class_grow(
 
 /* Finds the slot of the style table an element's probe starts at. */
 static size_t
-cascade_style_home(
-	const struct css_engine *engine,
+cascade_style_home_in(
+	size_t capacity,
 	const struct dom_element *element)
 {
 	uintptr_t key;
 
 	key = (uintptr_t)element;
-	return (size_t)((key >> 4) * 0x9e3779b97f4a7c15ULL >> 20) & (engine->style_capacity - 1U);
+	return (size_t)((key >> 4) * 0x9e3779b97f4a7c15ULL >> 20) & (capacity - 1U);
+}
+
+/* Finds the slot of the engine's own style table an element's probe starts at. */
+static size_t
+cascade_style_home(
+	const struct css_engine *engine,
+	const struct dom_element *element)
+{
+	return cascade_style_home_in(engine->style_capacity, element);
 }
 
 /*
@@ -5953,6 +6010,7 @@ cascade_style_retire(
 	/* For good. */
 	if (drop) {
 		cascade_style_drop(engine, element);
+		cascade_before_drop(engine, element);
 		return;
 	}
 
@@ -6070,6 +6128,10 @@ css_engine_invalidate(
 	if (too_deep) {
 		engine->stat_dropped += engine->style_count;
 		cascade_style_forget(engine);
+
+		/* Dropped for good: the elements out of reach have no style to change from either. */
+		if (drop)
+			cascade_before_drop_all(engine);
 	}
 }
 
@@ -6297,7 +6359,20 @@ static void
 cascade_style_forget(
 	struct css_engine *engine)
 {
+	struct cascade_cached *fresh;
 	size_t index;
+
+	/* The first time since the last layout, with someone told of the changes: the styles move aside, for what they change from. */
+	if (engine->restyling != NULL && engine->before_table == NULL && engine->style_count != 0) {
+		fresh = calloc(engine->style_capacity, sizeof(*fresh));
+		if (fresh != NULL) {
+			engine->before_table = engine->style_table;
+			engine->before_capacity = engine->style_capacity;
+			engine->style_table = fresh;
+			engine->style_count = 0;
+			return;
+		}
+	}
 
 	/* Frees each copy and empties its slot. */
 	for (index = 0; index < engine->style_capacity; index++) {
@@ -10387,4 +10462,125 @@ cascade_name_same(
 			return 0;
 	}
 	return 1;
+}
+
+/* Frees a table of styles moved aside and the copies in it. */
+static void
+cascade_table_free(
+	struct cascade_cached *table,
+	size_t capacity)
+{
+	size_t index;
+
+	for (index = 0; index < capacity; index++) {
+		if (table[index].style != NULL)
+			wb_stats_memory_add(WB_MEMORY_STYLE, -(int64_t)sizeof(struct css_style));
+		free(table[index].style);
+	}
+	free(table);
+}
+
+/* Finds an element's entry in a table of styles (NULL for none). */
+static struct cascade_cached *
+cascade_table_find(
+	struct cascade_cached *table,
+	size_t capacity,
+	const struct dom_element *element)
+{
+	size_t index;
+
+	if (table == NULL || capacity == 0)
+		return NULL;
+	index = cascade_style_home_in(capacity, element);
+	while (table[index].element != NULL) {
+		if (table[index].element == element)
+			return &table[index];
+		index = (index + 1U) & (capacity - 1U);
+	}
+	return NULL;
+}
+
+/* Gives the style an element had at the last layout, of the ones moved aside or kept by the previous engine (the oldest first). */
+static const struct css_style *
+cascade_style_before(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	struct cascade_cached *found[3];
+	const struct css_style *result;
+	size_t index;
+
+	/* The oldest table first. */
+	found[0] = NULL;
+	found[1] = NULL;
+	if (engine->previous != NULL) {
+		found[0] = cascade_table_find(engine->previous->before_table, engine->previous->before_capacity, element);
+		found[1] = cascade_table_find(engine->previous->style_table, engine->previous->style_capacity, element);
+	}
+	found[2] = cascade_table_find(engine->before_table, engine->before_capacity, element);
+
+	/* The first style kept after the element last left the document (a mark of that clears what came before it). */
+	result = NULL;
+	for (index = 0; index < 3U; index++) {
+		if (found[index] == NULL)
+			continue;
+		if (found[index]->stale == CASCADE_BEFORE_GONE)
+			result = NULL;
+		else if (result == NULL)
+			result = found[index]->style;
+	}
+	return result;
+}
+
+/* Marks an element that left the document as having no style to change from. */
+static void
+cascade_before_drop(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	struct cascade_cached *found;
+
+	found = cascade_table_find(engine->before_table, engine->before_capacity, element);
+	if (found != NULL)
+		found->stale = CASCADE_BEFORE_GONE;
+	if (engine->previous == NULL)
+		return;
+	found = cascade_table_find(engine->previous->before_table, engine->previous->before_capacity, element);
+	if (found != NULL)
+		found->stale = CASCADE_BEFORE_GONE;
+	found = cascade_table_find(engine->previous->style_table, engine->previous->style_capacity, element);
+	if (found != NULL)
+		found->stale = CASCADE_BEFORE_GONE;
+}
+
+/* Marks every element the tables of styles to change from hold as having none (a tree too deep to search left the document). */
+static void
+cascade_before_drop_all(
+	struct css_engine *engine)
+{
+	struct cascade_cached *tables[3];
+	size_t capacities[3];
+	size_t table;
+	size_t index;
+
+	tables[0] = engine->before_table;
+	capacities[0] = engine->before_capacity;
+	tables[1] = NULL;
+	capacities[1] = 0;
+	tables[2] = NULL;
+	capacities[2] = 0;
+	if (engine->previous != NULL) {
+		tables[1] = engine->previous->before_table;
+		capacities[1] = engine->previous->before_capacity;
+		tables[2] = engine->previous->style_table;
+		capacities[2] = engine->previous->style_capacity;
+	}
+	for (table = 0; table < 3U; table++) {
+		if (tables[table] == NULL)
+			continue;
+		for (index = 0; index < capacities[table]; index++) {
+			if (tables[table][index].element != NULL)
+				tables[table][index].stale = CASCADE_BEFORE_GONE;
+		}
+	}
 }

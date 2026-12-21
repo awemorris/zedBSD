@@ -1610,6 +1610,13 @@ void css_engine_set_restyling(struct css_engine *engine, void (*restyling)(void 
  * the page, which keeps them as it makes its engine again; NULL: the styles are the cascade's alone.
  */
 void css_engine_set_motions(struct css_engine *engine, struct css_motions *motions);
+/*
+ * Sets the engine this one takes the place of: until css_engine_settle, a style the new engine keeps for the first time is told to the
+ * restyling function with the style the previous engine kept for the element as the one before.  The previous engine must stay until then.
+ */
+void css_engine_set_previous(struct css_engine *engine, struct css_engine *previous);
+/* Lets go of the styles kept for what the next ones change from (the engine set previous, and the styles of a whole drop): a layout is done. */
+void css_engine_settle(struct css_engine *engine);
 /* How many styles the engine keeps now. */
 uint64_t css_engine_kept_styles(const struct css_engine *engine);
 uint64_t css_engine_detached_styles(const struct css_engine *engine);

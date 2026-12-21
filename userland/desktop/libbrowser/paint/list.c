@@ -2400,9 +2400,10 @@ list_replaced(
 /*
  * Paints the document an <iframe> shows into its content box (x and y
  * are its top left): the frame's own list, moved there, inside a clip of
- * the content box, over the canvas color the frame's document gave.  An
- * inline or inline-block <iframe> comes here from list_replaced, any other
- * display (block, float, positioned, a flex or grid item) from list_box_own.
+ * the content box cut by its rounded corners, over the canvas color the
+ * frame's document gave.  An inline or inline-block <iframe> comes here
+ * from list_replaced, any other display (block, float, positioned, a flex
+ * or grid item) from list_box_own.
  * The items copied in carry the pins of the frame's own boxes, which mean
  * nothing here: the walk gives them the pin of the box that holds the frame.
  */
@@ -2437,7 +2438,8 @@ list_frame(
 			area.y = y;
 			area.width = box->width;
 			area.height = box->height;
-			list_clip_rect(walk, &area);
+			if (!list_clip_content(walk, box, x, y))
+				list_clip_rect(walk, &area);
 			memset(&item, 0, sizeof(item));
 			item.kind = PAINT_FRAME;
 			item.x = x;
@@ -2467,12 +2469,13 @@ list_frame(
 		return;
 	}
 
-	/* Clipped to the content box, the canvas first, the items after it. */
+	/* Clipped to the content box and its curves, the canvas first, the items after it. */
 	area.x = x;
 	area.y = y;
 	area.width = box->width;
 	area.height = box->height;
-	list_clip_rect(walk, &area);
+	if (!list_clip_content(walk, box, x, y))
+		list_clip_rect(walk, &area);
 	if (frame->list.canvas_set)
 		list_rect(walk, x, y, box->width, box->height, frame->list.canvas_color);
 	for (index = 0; index < frame->list.items.count && walk->error == 0; index++) {
@@ -3317,7 +3320,7 @@ list_image(
 	int clipped;
 
 	/* The image inside the clip of the content box's curves, if it has any. */
-	clipped = list_clip_content(walk, box, x, y);
+	clipped = box->image != NULL ? list_clip_content(walk, box, x, y) : 0;
 	list_image_fit(walk, box, x, y, clipped);
 	if (clipped)
 		list_unclip(walk);
@@ -3326,8 +3329,8 @@ list_image(
 /*
  * Starts a clip to a replaced box's content box, whose top left is at a
  * point, cut by the curves of its corners: the padding box's radii less the
- * padding beside them.  Only for an image in a content box with a corner
- * still round there.  Reports whether it started one.
+ * padding beside them.  Only for a content box with a corner still round
+ * there.  Reports whether it started one.
  */
 static int
 list_clip_content(
@@ -3341,8 +3344,8 @@ list_clip_content(
 	int round;
 	int error;
 
-	/* Nothing to cut after an error, without an image, or in an empty content box. */
-	if (walk->error != 0 || box->image == NULL || box->width <= 0 || box->height <= 0)
+	/* Nothing to cut after an error or in an empty content box. */
+	if (walk->error != 0 || box->width <= 0 || box->height <= 0)
 		return 0;
 
 	/* The padding box's radii, none for a box with square corners. */

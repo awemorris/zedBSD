@@ -267,10 +267,10 @@ view_ports_claim(
 	struct view_port_message taken;
 	size_t index;
 
-	/* A closed end has no home. */
+	/* Only an end in transit has no home: one that is closed, or at a home already, is not taken. */
 	*next = 0;
 	end = ports_find(ports, id);
-	if (end == NULL || end->state == PORT_CLOSED)
+	if (end == NULL || end->state != PORT_TRANSIT)
 		return ENOENT;
 	*next = end->next_deliver;
 
