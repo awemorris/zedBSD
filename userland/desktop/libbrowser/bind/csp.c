@@ -1721,7 +1721,15 @@ csp_message(
 	/* A string made into code. */
 	error = 0;
 	if (action == BIND_CSP_EVAL) {
-		error = wb_buffer_printf(message, "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"%s\".%s", entry->text, ending);
+		error = wb_buffer_printf(message, "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"%s\".", entry->text);
+		if (error != 0)
+			return error;
+		if (position > 0) {
+			error = wb_buffer_printf(message, " Note that '%s' was not explicitly set, so '%s' is used as a fallback.", csp_names[kind->chain[position - 1]], used);
+			if (error != 0)
+				return error;
+		}
+		error = wb_buffer_append_string(message, ending);
 		return error;
 	}
 
@@ -1820,12 +1828,16 @@ csp_blocked_uri(
 	int error;
 
 	/* A string made into code. */
-	if (check->request->kind == BIND_CSP_EVAL)
-		return wb_buffer_append_string(out, "eval");
+	if (check->request->kind == BIND_CSP_EVAL) {
+		error = wb_buffer_append_string(out, "eval");
+		return error;
+	}
 
 	/* A source that has no URL is inline. */
-	if (check->request->url == NULL)
-		return wb_buffer_append_string(out, "inline");
+	if (check->request->url == NULL) {
+		error = wb_buffer_append_string(out, "inline");
+		return error;
+	}
 
 	/* A frame shows its origin only. */
 	if (check->request->kind == BIND_CSP_FRAME) {
