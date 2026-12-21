@@ -208,6 +208,7 @@ static int csp_policy_decide(struct csp_check *check, const struct bind_csp_poli
 static int csp_pick(const struct bind_csp_policy *policy, const struct csp_kind *kind, int *position);
 static int csp_message(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_kind *kind, int position, struct wb_buffer *message);
 static int csp_blocked_uri(struct csp_check *check, struct wb_buffer *out);
+static int csp_frame_uri(struct csp_check *check, int console, struct wb_buffer *out);
 static int csp_event_string(struct bind_window *window, struct csp_event_values *event, const char *text, size_t length);
 static void csp_event_trace(struct vm_heap *heap, void *context);
 static int csp_event_queue(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_kind *kind, const struct csp_entry *entry);
@@ -1837,6 +1838,7 @@ csp_message(
 	const char *ending;
 	const char *digest;
 	char encoded[100];
+	struct wb_buffer shown;
 	enum bind_csp_kind action;
 	int inline_source;
 	int error;
@@ -1933,7 +1935,19 @@ csp_message(
 			what = "Sending form data to";
 		else if (action == BIND_CSP_FRAME)
 			what = "Framing";
+
+		/* A frame's URL is shown as its event shows it (with a slash after an origin). */
+		wb_buffer_init(&shown);
+		if (action == BIND_CSP_FRAME) {
+			error = csp_frame_uri(check, 1, &shown);
+			if (error != 0) {
+				wb_buffer_release(&shown);
+				return error;
+			}
+			url = wb_buffer_string(&shown);
+		}
 		error = wb_buffer_printf(message, "%s '%s' violates the following Content Security Policy directive: \"%s\".", what, url, entry->text);
+		wb_buffer_release(&shown);
 		if (error != 0)
 			return error;
 		if (action == BIND_CSP_SCRIPT_ELEM && (entry->flags & CSP_STRICT_DYNAMIC) != 0U) {
@@ -1983,15 +1997,10 @@ csp_blocked_uri(
 		return error;
 	}
 
-	/* A frame shows its origin only. */
+	/* A frame shows its URL only to its own origin. */
 	if (check->request->kind == BIND_CSP_FRAME) {
-		error = csp_request_url(check);
-		if (error != 0)
-			return error;
-		if (check->url_valid) {
-			error = net_url_component(&check->url, NET_URL_ORIGIN, out);
-			return error;
-		}
+		error = csp_frame_uri(check, 0, out);
+		return error;
 	}
 
 	/* Anything else shows its URL. */
@@ -2001,6 +2010,40 @@ csp_blocked_uri(
 
 	/* Succeeded: the blocked URI is written. */
 	return 0;
+}
+
+/*
+ * Gives what a frame's violation shows of its URL: the whole URL when it is of the document's origin, the origin of a
+ * web URL of another (with a slash for the console), and nothing for any other URL (data:, blob:).
+ */
+static int
+csp_frame_uri(
+	struct csp_check *check,
+	int console,
+	struct wb_buffer *out)
+{
+	struct bind_origin origin;
+	int error;
+
+	/* A URL that cannot be read, or one of no network scheme, shows nothing. */
+	error = csp_request_url(check);
+	if (error != 0)
+		return error;
+	if (!check->url_valid || !net_http_is_web(check->url.scheme))
+		return 0;
+
+	/* The document's own origin may see the whole URL. */
+	error = bind_origin_of_url(&check->url, &origin);
+	if (error != 0)
+		return error;
+	if (bind_origin_same(bind_window_origin(check->window), &origin))
+		return wb_buffer_append_string(out, check->request->url);
+
+	/* Another origin shows itself only. */
+	error = net_url_component(&check->url, NET_URL_ORIGIN, out);
+	if (error == 0 && console)
+		error = wb_buffer_append_string(out, "/");
+	return error;
 }
 
 /* Makes a string of a text and adds it to the values of an event. */

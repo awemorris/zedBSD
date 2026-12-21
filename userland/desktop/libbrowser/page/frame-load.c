@@ -39,6 +39,8 @@ struct frame_load {
 	int initiated;
 	/* The response was refused for a frame (a header forbids it), and an empty document stands in its place. */
 	int blocked;
+	/* The URL the request asked for (empty for a blank or srcdoc document), to tell a redirect's end from it. */
+	struct wb_buffer requested;
 	/* The origins of the documents that embed the frame, nearest first, each ended by LF (found when the response came). */
 	struct wb_buffer ancestor_origins;
 	/* The load completed the initial about:blank document in place (no pageshow, as in other browsers). */
@@ -87,6 +89,8 @@ static int frame_ancestor_urls(struct page *page, struct dom_element *element, s
 static int frame_window_origin(struct bind_window *window, struct wb_buffer *out);
 static int frame_ancestor_origins(struct page *page, struct dom_element *element, struct wb_buffer *out);
 static int frame_load_embedding(struct frame_load *load);
+static int frame_load_refuse(struct frame_load *load);
+static int frame_load_csp(struct dom_element *element, const char *url, int redirected, int *allowed);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
 static void frame_load_drop_handover(struct frame_load *load);
@@ -1059,6 +1063,7 @@ frame_load_release(
 	vm_heap_remove_root(load->page->heap, (struct vm_cell **)&load->element);
 	net_response_release(&load->response);
 	wb_buffer_release(&load->ancestor_origins);
+	wb_buffer_release(&load->requested);
 	free(load->referrer);
 	free(load);
 
@@ -1315,6 +1320,7 @@ frame_load_start(
 	int blank;
 	int srcdoc;
 	int allowed;
+	int permitted;
 	int recursive;
 	int remote;
 	int error;
@@ -1367,6 +1373,7 @@ frame_load_start(
 	memset(&parsed, 0, sizeof(parsed));
 	error = 0;
 	allowed = blank || srcdoc;
+	permitted = 1;
 	if (!blank && !srcdoc) {
 		error = vm_string_to_utf8(source, &raw);
 		if (error != 0)
@@ -1399,6 +1406,13 @@ frame_load_start(
 				goto release_urls;
 			if (recursive)
 				allowed = 0;
+		}
+
+		/* The embedding document's policies may refuse the URL: the frame then shows an empty document, and nothing is fetched. */
+		if (allowed) {
+			error = frame_load_csp(element, wb_buffer_string(&location), 0, &permitted);
+			if (error != 0)
+				goto release_urls;
 		}
 	}
 
@@ -1434,6 +1448,7 @@ release_urls:
 	}
 	net_response_init(&load->response);
 	wb_buffer_init(&load->ancestor_origins);
+	wb_buffer_init(&load->requested);
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&load->element);
 	if (error != 0) {
 		wb_buffer_release(&location);
@@ -1444,8 +1459,24 @@ release_urls:
 
 	/* Real asynchronous web loading is required; no synchronous HTTP fallback blocks the Page. */
 	remote = page_net_is_remote(wb_buffer_string(&location));
+	if (!blank && !srcdoc)
+		error = wb_buffer_append(&load->requested, location.data, location.length);
+	if (error != 0) {
+		wb_buffer_release(&location);
+		frame_load_release(load);
+		return error;
+	}
 	if (blank) {
 		load->ready = 1;
+	} else if (!permitted) {
+		/* A refused URL is not fetched: an empty document stands for it at once. */
+		load->ready = 1;
+		error = frame_load_refuse(load);
+		if (error != 0) {
+			wb_buffer_release(&location);
+			frame_load_release(load);
+			return error;
+		}
 	} else if (srcdoc) {
 		/* The srcdoc text is the response: HTML at about:srcdoc. */
 		load->ready = 1;
@@ -1921,6 +1952,17 @@ frame_load_embedding(
 	wb_buffer_release(&message);
 
 	/* An empty HTML document stands for the refused response. */
+	return frame_load_refuse(load);
+}
+
+/* Makes an empty HTML document of no one's origin stand for a document the frame may not show. */
+static int
+frame_load_refuse(
+	struct frame_load *load)
+{
+	int error;
+
+	/* The response is replaced by an empty one. */
 	load->blocked = 1;
 	wb_buffer_clear(&load->response.body);
 	wb_buffer_clear(&load->response.headers);
@@ -1935,6 +1977,36 @@ frame_load_embedding(
 
 	/* Succeeded: the frame shows an empty document. */
 	return 0;
+}
+
+/*
+ * Asks the policies of the document that embeds an iframe whether it may show a URL (frame-src, else child-src, else
+ * default-src); redirected says the URL is where a redirect ended.  A violation is told to that document.
+ */
+static int
+frame_load_csp(
+	struct dom_element *element,
+	const char *url,
+	int redirected,
+	int *allowed)
+{
+	struct bind_csp_request request;
+	struct bind_window *parent;
+
+	/* Only an iframe's document is governed so (an object's data is another directive's). */
+	*allowed = 1;
+	if (element->tag != DOM_TAG_IFRAME)
+		return 0;
+	parent = element->node.document->view;
+	if (parent == NULL || parent->detached)
+		return 0;
+
+	/* The embedding window's policies answer. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_FRAME;
+	request.url = url;
+	request.redirected = redirected;
+	return bind_csp_check(parent, &request, allowed, NULL);
 }
 
 /* Validates generation, actual source, active owner and connection without running script. */
@@ -2018,6 +2090,7 @@ frame_load_activate(
 	int foreign;
 	unsigned flags;
 	unsigned policy;
+	int permitted;
 	int current;
 	int waiting;
 	int error;
@@ -2035,7 +2108,7 @@ frame_load_activate(
 
 	/* Redirects must retain the verified actual origin before any parsed DOM is exposed. */
 	policy = 0;
-	if (!load->blank && !load->srcdoc) {
+	if (!load->blank && !load->srcdoc && !load->blocked) {
 		error = frame_load_allowed(load->element->node.document, &load->response.url, load->element->tag == DOM_TAG_IFRAME, &allowed);
 		if (error != 0)
 			return error;
@@ -2053,8 +2126,19 @@ frame_load_activate(
 			return 0;
 		}
 
+		/* A redirect's end is asked of the embedding document's policies again (with its path not compared). */
+		permitted = 1;
+		if (strcmp(wb_buffer_string(&load->requested), wb_buffer_string(&load->response.url)) != 0) {
+			error = frame_load_csp(load->element, wb_buffer_string(&load->response.url), 1, &permitted);
+			if (error != 0)
+				return error;
+		}
+
 		/* The headers may forbid the document to be shown in a frame: it then stays an empty one of this agent. */
-		error = frame_load_embedding(load);
+		if (permitted)
+			error = frame_load_embedding(load);
+		else
+			error = frame_load_refuse(load);
 		if (error != 0)
 			return error;
 
