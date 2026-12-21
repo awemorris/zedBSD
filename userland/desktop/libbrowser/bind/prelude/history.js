@@ -101,8 +101,22 @@
     var handover = null, handoverSame = false, handoverURL = '';
     function makeEntry(url, navState, classic, from) {
       return { url: url, key: uuid(), id: uuid(), navState: navState, classic: classic, scroll: null,
-        scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false };
+        scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false, origin: 'null' };
     }
+    // The origin of this document ("null" for an opaque one and for a local file; it is not known yet while this runs).  An entry
+    // of another document keeps the origin of that document, which wrote it in the entries it handed over.
+    function ownOrigin() { return String(native.origin()); }
+    // What the Navigation API shows of the session history: the current entry and the entries next to it, either way, of
+    // this document's origin; an entry of another origin, and those beyond it, are kept only for History and its traversals.
+    function shown(e, own) { return e.docId === docId || (own !== 'null' && e.origin === own); }
+    function shownRange() {
+      var lo = current, hi = current, own = ownOrigin();
+      while (lo > 0 && shown(entries[lo - 1], own)) lo--;
+      while (hi < entries.length - 1 && shown(entries[hi + 1], own)) hi++;
+      return [lo, hi];
+    }
+    function apiIndex(e) { var i = entries.indexOf(e), r = shownRange(); return i < r[0] || i > r[1] ? -1 : i - r[0]; }
+    function findShown(key) { var e = findEntry(key); return e && apiIndex(e) >= 0 ? e : null; }
     // The first entry follows the document's URL until it is left (the URL is set after this runs).
     var loadedURL = null;
     function urlOf(entry) { return entry.url === null ? docURL() : entry.url; }
@@ -142,7 +156,7 @@
       get url() { var e = this.#e; return !active() ? '' : e.noRef && e.docId !== docId ? null : urlOf(e); }
       get key() { var e = this.#e; return active() ? e.key : ''; }
       get id() { var e = this.#e; return active() ? e.id : ''; }
-      get index() { var e = this.#e; return active() ? entries.indexOf(e) : -1; }
+      get index() { var e = this.#e; return active() ? apiIndex(e) : -1; }
       get sameDocument() { var e = this.#e; return active() && e.docId === docId; }
       getState() { return deserialize(this.#e.navState); }
       static { entryOf = function (h) { return h.#e; }; }
@@ -485,7 +499,8 @@
     function initialBlank() { return native.initialBlank(); }
     // A navigation to another document in this frame: the entries as they will be, handed to the document that loads.
     function packEntry(e) {
-      return { url: urlOf(e), key: e.key, id: e.id, navState: e.navState, classic: e.classic, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef };
+      return { url: urlOf(e), key: e.key, id: e.id, navState: e.navState, classic: e.classic, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef,
+        origin: e.docId === docId ? ownOrigin() : e.origin };
     }
     // The step a navigation under way adds to the top-level page's joint session history, recorded once this document is
     // left for it (a navigation replaced by another, or one whose response brings no document, adds none).
@@ -494,7 +509,8 @@
     // entries rather than the whole history.
     function putHandover(h) {
       function bare(e) {
-        return { url: e.url, key: e.key, id: e.id, navState: null, classic: null, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef };
+        return { url: e.url, key: e.key, id: e.id, navState: null, classic: null, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef,
+          origin: e.origin };
       }
       if (native.handoverPut(h)) return;
       native.handoverPut({ url: h.url, type: h.type, current: h.current, from: h.from ? bare(h.from) : null, entries: h.entries.map(bare) });
@@ -574,7 +590,7 @@
     function unpackEntry(r) {
       return { url: String(r.url), key: String(r.key), id: String(r.id), navState: r.navState ? { v: r.navState.v } : null,
         classic: r.classic ? { v: r.classic.v } : null, scroll: null, scrollMode: r.scrollMode === 'manual' ? 'manual' : 'auto', nhe: null,
-        docId: String(r.docId), noRef: !!r.noRef };
+        docId: String(r.docId), noRef: !!r.noRef, origin: r.origin === undefined || r.origin === null ? 'null' : String(r.origin) };
     }
     // The origin of a URL, serialized ("null" for an opaque one or one that does not parse).
     function originOf(u) { var r = parseURL(String(u)); return r ? r[1] : 'null'; }
@@ -593,6 +609,7 @@
         if (!same) {
           e.classic = null;
           e.navState = null;
+          e.origin = originOf(e.url);
         } else if (own === 'null' || originOf(e.url) !== own) {
           e.classic = null;
           if (i !== current || h.type === 'traverse') e.navState = null;
@@ -644,7 +661,7 @@
       event = new NavigateEvent('navigate', {
         cancelable: o.type !== 'traverse' || o.sameDocument,
         navigationType: o.type,
-        destination: new NavigationDestination(KEY, { url: o.url, entry: o.entry || null, index: o.entry ? entries.indexOf(o.entry) : -1,
+        destination: new NavigationDestination(KEY, { url: o.url, entry: o.entry || null, index: o.entry ? apiIndex(o.entry) : -1,
           navState: o.navState, sameDocument: o.sameDocument }),
         canIntercept: canRewrite(o.url) && (o.type !== 'traverse' || o.sameDocument),
         userInitiated: !!o.user,
@@ -783,6 +800,13 @@
         t = upcomingTraverse.get(entry.key) || null;
         if (entry === entries[current]) { if (t) resolveFinished(t); return; }
         same = entry.docId === docId;
+        if (!shown(entry, ownOrigin())) {
+          // A document of another origin: it is loaded with no navigate event, which would tell its URL and key.
+          if (t) { upcomingTraverse.delete(entry.key); cleanUp(t); }
+          if (ongoingEvent) abortOngoing();
+          leaveForDocument({ type: 'traverse', url: entry.url, entry: entry, navState: entry.navState });
+          return;
+        }
         fireNavigate({ type: 'traverse', url: entry.url, entry: entry, navState: entry.navState, sameDocument: same,
           hashChange: same && noFrag(entry.url) === noFrag(docURL()) && frag(entry.url) !== frag(docURL()),
           commit: function () { commitTraverse(entry); } });
@@ -844,7 +868,7 @@
         }
         return EventTarget.prototype.removeEventListener.apply(this, arguments);
       }
-      entries() { return native.fullyActive() && !native.isOpaque() ? entries.map(nhe) : []; }
+      entries() { var r; if (!native.fullyActive() || native.isOpaque()) return []; r = shownRange(); return entries.slice(r[0], r[1] + 1).map(nhe); }
       get currentEntry() { return native.fullyActive() && !native.isOpaque() ? nhe(entries[current]) : null; }
       updateCurrentEntry(options) {
         var state;
@@ -860,8 +884,8 @@
       }
       get transition() { return transition; }
       get activation() { return activation; }
-      get canGoBack() { return native.fullyActive() && !native.isOpaque() && current > 0; }
-      get canGoForward() { return native.fullyActive() && !native.isOpaque() && current < entries.length - 1; }
+      get canGoBack() { return native.fullyActive() && !native.isOpaque() && shownRange()[0] < current; }
+      get canGoForward() { return native.fullyActive() && !native.isOpaque() && shownRange()[1] > current; }
       navigate(url, options) {
         var handling, u, state = null, t;
         if (native.isOpaque()) return neverSettles();
@@ -904,21 +928,21 @@
         key = String(key);
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': The document is not fully active."));
-        if (!findEntry(key)) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': Invalid key."));
+        if (!findShown(key)) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': Invalid key."));
         return traverseToKey(key, options);
       }
       back(options) {
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document is not fully active."));
-        if (current <= 0) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': Cannot go back."));
+        if (shownRange()[0] >= current) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': Cannot go back."));
         return traverseToKey(entries[current - 1].key, options);
       }
       forward(options) {
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document is not fully active."));
-        if (current >= entries.length - 1) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': Cannot go forward."));
+        if (shownRange()[1] <= current) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': Cannot go forward."));
         return traverseToKey(entries[current + 1].key, options);
       }
     }
@@ -932,9 +956,9 @@
       else if (delta > 0 && j.pos < j.steps.length) step = j.steps[j.pos++];
       else return false;
       win = step.frame.isConnected ? step.frame.contentWindow : null;
-      if (!win || !win.navigation) return true;
+      if (!win) return true;
       setTimeout(function () {
-        try { win.navigation.traverseTo(delta < 0 ? step.prev : step.key); } catch (e) { }
+        try { stepsOf(win.history).traverseKey(delta < 0 ? step.prev : step.key); } catch (e) { }
       }, 0);
       return true;
     }
@@ -973,6 +997,11 @@
       pushOrReplace: function (data, url, handling) {
         if (!native.fullyActive()) throw notActive("Failed to execute '" + handling + "State' on 'History'");
         pushOrReplace(data, url, handling);
+      },
+      // The top-level page's history.go() undoing a step of this frame: the entry may be of another origin.
+      traverseKey: function (key) {
+        key = String(key);
+        if (native.fullyActive() && findEntry(key)) traverse(function () { return findEntry(key); });
       }
     };
     function stepsOf(h) {
