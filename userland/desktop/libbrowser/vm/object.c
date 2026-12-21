@@ -1435,6 +1435,8 @@ vm_object_own_keys(
 	uint32_t index;
 	uint32_t first;
 	size_t beginning;
+	size_t native_end;
+	size_t native_kept;
 	size_t read;
 	size_t write;
 	size_t prior;
@@ -1454,6 +1456,7 @@ vm_object_own_keys(
 		if (error != 0)
 			return error;
 	}
+	native_end = keys->count;
 
 	/* The shape's keys in the order they were added. */
 	count = vm_shape_count(object->shape);
@@ -1533,23 +1536,36 @@ vm_object_own_keys(
 	if (error != 0)
 		return error;
 
-	/* Ordinary objects keep their existing enumeration cost and ordering. */
-	if (object->native_operations != NULL && object->native_operations->own_keys != NULL) {
-		/* Native and ordinary names may overlap; retain the first occurrence of each key. */
-		write = beginning;
-		for (read = beginning; read < keys->count; read++) {
+	/* Ordinary objects, and native ones that added no key, keep their existing enumeration cost and ordering. */
+	if (native_end > beginning) {
+		/* Native names may repeat among themselves; retain the first occurrence of each. */
+		native_kept = beginning;
+		for (read = beginning; read < native_end; read++) {
 			key = ((vm_value *)keys->items)[read];
-
-			/* A preceding occurrence wins over duplicate native or stored property keys. */
 			duplicate = 0;
-			for (prior = beginning; prior < write; prior++) {
+			for (prior = beginning; prior < native_kept; prior++) {
 				if (((vm_value *)keys->items)[prior] == key) {
 					duplicate = 1;
 					break;
 				}
 			}
+			if (!duplicate) {
+				((vm_value *)keys->items)[native_kept] = key;
+				native_kept++;
+			}
+		}
 
-			/* Only unique keys advance the compacted prefix and ordinary tail. */
+		/* Stored keys are unique among themselves, so each is compared with the native prefix only. */
+		write = native_kept;
+		for (read = native_end; read < keys->count; read++) {
+			key = ((vm_value *)keys->items)[read];
+			duplicate = 0;
+			for (prior = beginning; prior < native_kept; prior++) {
+				if (((vm_value *)keys->items)[prior] == key) {
+					duplicate = 1;
+					break;
+				}
+			}
 			if (!duplicate) {
 				((vm_value *)keys->items)[write] = key;
 				write++;
