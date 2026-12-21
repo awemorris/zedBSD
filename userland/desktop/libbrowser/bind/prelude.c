@@ -4319,6 +4319,100 @@ prelude_view_transition_style(
 	return status;
 }
 
+/*
+ * fontsLoad(document, font, text, start): where the web faces of the
+ * document that a font names for a text are (-1: the font is not one, else
+ * an enum bind_fonts_state); start fetches the faces not asked for yet.
+ */
+static int
+prelude_fonts_load(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct vm_string *string;
+	struct css_canvas_font *font;
+	struct wb_units units;
+	uint32_t *points;
+	size_t used;
+	size_t index;
+	uint32_t code;
+	double start;
+	int state;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = vm_value_number(0.0);
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_load == NULL)
+		return 0;
+	status = vm_to_number(realm, js_argument(args, count, 3), &start);
+	if (status != 0)
+		return status;
+
+	/* The font, as a canvas's font is read; text that is not one is -1. */
+	status = bind_to_string(realm, js_argument(args, count, 1), &string);
+	if (status != 0)
+		return status;
+	font = malloc(sizeof(*font));
+	if (font == NULL)
+		return ENOMEM;
+	wb_units_init(&units);
+	status = vm_string_append_units(string, &units);
+	if (status == 0)
+		status = css_canvas_font(units.data, units.length, 16.0f, 16.0f, font);
+	wb_units_release(&units);
+	if (status != 0) {
+		free(font);
+		if (status == ENOMEM)
+			return ENOMEM;
+		*result = vm_value_number(-1.0);
+		return 0;
+	}
+
+	/* The text's code points (a surrogate pair is one). */
+	status = bind_to_string(realm, js_argument(args, count, 2), &string);
+	if (status != 0) {
+		free(font);
+		return status;
+	}
+	wb_units_init(&units);
+	status = vm_string_append_units(string, &units);
+	points = NULL;
+	if (status == 0 && units.length != 0) {
+		points = malloc(units.length * sizeof(*points));
+		if (points == NULL)
+			status = ENOMEM;
+	}
+	used = 0;
+	for (index = 0; status == 0 && index < units.length; index++) {
+		code = units.data[index];
+		if (code >= 0xD800U && code <= 0xDBFFU && index + 1 < units.length &&
+		    units.data[index + 1] >= 0xDC00U && units.data[index + 1] <= 0xDFFFU) {
+			code = 0x10000U + ((code - 0xD800U) << 10) + (units.data[index + 1] - 0xDC00U);
+			index++;
+		}
+		points[used++] = code;
+	}
+	wb_units_release(&units);
+
+	/* Where its faces are. */
+	state = BIND_FONTS_IN;
+	if (status == 0)
+		status = window->host.fonts_load(window->host.context, (struct dom_document *)node, font, points, used, start != 0.0, &state);
+	free(points);
+	free(font);
+	if (status != 0)
+		return status;
+	*result = vm_value_number((double)state);
+	return 0;
+}
+
 /* ruleInfo(sheet, index): the rule of a sheet as "id type source", or undefined. */
 static int
 prelude_rule_info(
@@ -5972,6 +6066,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "sheetAdopt", 1, prelude_sheet_adopt, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "sheetAdopt", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fontsLoad", 4, prelude_fonts_load, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fontsLoad", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "ruleInfo", 2, prelude_rule_info, NULL, &function);
 	if (status == 0)

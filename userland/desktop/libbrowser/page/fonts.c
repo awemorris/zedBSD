@@ -81,6 +81,7 @@ enum fonts_state {
 	FONTS_FAILED
 };
 
+static int fonts_open_arrived(struct page *page);
 static int fonts_add_face(struct page *page, struct dom_document *document, const struct css_font_face *face);
 static int fonts_source_readable(const struct css_font_face *face, size_t index);
 static int fonts_url_ends(const struct vm_string *url, const char *ending);
@@ -189,6 +190,29 @@ int
 page_fonts_install(
 	struct page *page)
 {
+	int error;
+
+	/* The faces declared and the fonts that arrived opened. */
+	error = fonts_open_arrived(page);
+	if (error != 0)
+		return error;
+
+	/* The layout that follows has every font that arrived. */
+	page->laid_out_fonts = page->fonts_generation;
+
+	/* Succeeded: the fonts that arrived are open. */
+	return 0;
+}
+
+/*
+ * Declares the faces the text system does not know yet and opens the fonts
+ * that arrived, without saying that the layout has them (page_fonts_install
+ * does, for the layout it comes before).  0, or ENOMEM.
+ */
+static int
+fonts_open_arrived(
+	struct page *page)
+{
 	struct page_font *font;
 	size_t index;
 	int declared;
@@ -246,10 +270,183 @@ page_fonts_install(
 	if (result != 0)
 		return result;
 
-	/* The layout that follows has every font that arrived. */
-	page->laid_out_fonts = page->fonts_generation;
-
 	/* Succeeded: the fonts that arrived are open. */
+	return 0;
+}
+
+/* How far a face's weights are from a weight, as the text system's font matching measures it. */
+static int
+fonts_weight_distance(
+	const struct page_font *font,
+	int weight)
+{
+	if (weight >= font->weight_min && weight <= font->weight_max)
+		return 0;
+	if (weight >= 600) {
+		if (font->weight_min > weight)
+			return font->weight_min - weight;
+		return 1000 + weight - font->weight_max;
+	}
+	if (font->weight_max < weight)
+		return weight - font->weight_max;
+	return 1000 + font->weight_min - weight;
+}
+
+/* Tells whether a face's unicode-range covers one of a text's code points (one without ranges covers all). */
+static int
+fonts_covers(
+	const struct page_font *font,
+	const uint32_t *points,
+	size_t count)
+{
+	size_t point;
+	size_t range;
+
+	if (font->range_count == 0)
+		return 1;
+	for (point = 0; point < count; point++) {
+		for (range = 0; range < font->range_count; range++) {
+			if (points[point] >= font->ranges[range].first && points[point] <= font->ranges[range].last)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Goes over the faces of a document that a font (document.fonts.load and
+ * check) names for a text: for each family, the faces of its best composite
+ * (the style asked for first, then the nearest weight) whose unicode-range
+ * covers a code point of the text.  With start, those not asked for are
+ * fetched (a file at once).  Otherwise tells in coming, unasked and failed
+ * what the faces are doing.  0, or ENOMEM.
+ */
+static int
+fonts_scan(
+	struct page *page,
+	struct dom_document *document,
+	const struct css_canvas_font *font,
+	const uint32_t *points,
+	size_t count,
+	int start,
+	int *coming,
+	int *unasked,
+	int *failed)
+{
+	struct page_font *face;
+	const struct page_font *best;
+	struct vm_string *family;
+	size_t member;
+	size_t index;
+
+	/* Each family's best composite, then its faces for the text. */
+	for (index = 0; index < font->family_count; index++) {
+		family = vm_atom_from_units(page->heap, font->family[index], font->family_length[index]);
+		if (family == NULL)
+			return ENOMEM;
+		best = NULL;
+		for (member = 0; member < page->fonts.count; member++) {
+			face = *(struct page_font **)wb_vector_at(&page->fonts, member);
+			if (face->scope != document->font_scope || face->family != family)
+				continue;
+			if (best == NULL || (face->italic == font->italic && best->italic != font->italic) ||
+			    (face->italic == best->italic && fonts_weight_distance(face, font->weight) < fonts_weight_distance(best, font->weight)))
+				best = face;
+		}
+		if (best == NULL)
+			continue;
+		for (member = 0; member < page->fonts.count; member++) {
+			face = *(struct page_font **)wb_vector_at(&page->fonts, member);
+			if (face->scope != best->scope || face->family != best->family || face->italic != best->italic)
+				continue;
+			if (face->weight_min != best->weight_min || face->weight_max != best->weight_max)
+				continue;
+			if (!fonts_covers(face, points, count))
+				continue;
+			if (start) {
+				/* A face nothing asked for yet is fetched now (the text system no longer waits to ask). */
+				if (face->state == FONTS_DECLARED) {
+					if (page->text_open && face->entry >= 0)
+						(void)text_take_wanted(&page->text, face->entry);
+					fonts_start(face);
+					while (face->state == FONTS_WANTED)
+						fonts_start(face);
+				}
+				continue;
+			}
+			if (face->state == FONTS_WANTED || face->state == FONTS_FETCHING)
+				*coming = 1;
+			else if (face->state == FONTS_DECLARED)
+				*unasked = 1;
+			else if (face->state == FONTS_FAILED)
+				*failed = 1;
+		}
+	}
+
+	/* Succeeded: the faces are gone over. */
+	return 0;
+}
+
+/*
+ * Tells where the faces of a document that a font (document.fonts.load and
+ * check) names for a text are, as a bind_fonts_state.  With start, the faces
+ * not asked for are fetched first and the fonts that arrived are opened when
+ * the text system is, so a canvas draws with them at once; the layout still
+ * lays the page out again.  0, or ENOMEM.
+ */
+int
+page_fonts_load(
+	void *context,
+	struct dom_document *document,
+	const struct css_canvas_font *font,
+	const uint32_t *points,
+	size_t count,
+	int start,
+	int *state)
+{
+	struct page *page;
+	int coming;
+	int unasked;
+	int failed;
+	int error;
+
+	page = context;
+	*state = BIND_FONTS_IN;
+	coming = 0;
+	unasked = 0;
+	failed = 0;
+
+	/* The faces of the document's sheets as they are now (not while the page is laid out or painted). */
+	if (!page->laying_out && page->painting == 0 && !page->gate_verifying && document == page->document) {
+		error = page_update_styles(page);
+		if (error != 0)
+			return error;
+	}
+	if (document->font_scope == 0)
+		return 0;
+
+	/* First the faces nothing asked for are fetched and the fonts that arrived opened. */
+	if (start) {
+		error = fonts_scan(page, document, font, points, count, 1, &coming, &unasked, &failed);
+		if (error != 0)
+			return error;
+		error = fonts_open_arrived(page);
+		if (error != 0)
+			return error;
+	}
+
+	/* Then where the faces are, after they are opened. */
+	error = fonts_scan(page, document, font, points, count, 0, &coming, &unasked, &failed);
+	if (error != 0)
+		return error;
+	if (coming)
+		*state = BIND_FONTS_COMING;
+	else if (unasked)
+		*state = BIND_FONTS_UNASKED;
+	else if (failed)
+		*state = BIND_FONTS_FAILED;
+
+	/* Succeeded: where the faces are. */
 	return 0;
 }
 
