@@ -117,6 +117,9 @@ enum bind_interface_index {
 	BIND_SVG_RECT_ELEMENT,
 	BIND_SVG_ANIMATED_LENGTH,
 	BIND_SVG_LENGTH,
+	BIND_SVG_A_ELEMENT,
+	BIND_SVG_USE_ELEMENT,
+	BIND_SVG_IMAGE_ELEMENT,
 	BIND_HTML_MEDIA_ELEMENT,
 	BIND_HTML_VIDEO_ELEMENT,
 	BIND_HTML_AUDIO_ELEMENT,
@@ -654,6 +657,9 @@ extern const struct bind_interface bind_svg_text_positioning_element_interface;
 extern const struct bind_interface bind_svg_text_element_interface;
 extern const struct bind_interface bind_svg_tspan_element_interface;
 extern const struct bind_interface bind_svg_text_path_element_interface;
+extern const struct bind_interface bind_svg_a_element_interface;
+extern const struct bind_interface bind_svg_use_element_interface;
+extern const struct bind_interface bind_svg_image_element_interface;
 
 /* Scoped branded HTML reflected attributes (html-reflection.c). */
 extern const struct bind_interface bind_html_button_element_interface;
