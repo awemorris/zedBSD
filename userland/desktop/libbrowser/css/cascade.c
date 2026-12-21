@@ -139,7 +139,10 @@ struct cascade_has_slot {
 };
 
 /* How many notes of what a selector asked of the places of children are kept while it is matched (cascade_children_note). */
-#define CASCADE_CHILDREN_KEPT 8
+#define CASCADE_CHILDREN_KEPT 16
+
+/* How many siblings one child that came in or went out marks one by one before its parent is marked instead (marking it restyles everything below it). */
+#define CASCADE_CHILDREN_MARKS 64U
 
 struct css_engine {
 	struct vm_heap *heap;
@@ -477,7 +480,7 @@ static unsigned cascade_change_scope(struct css_engine *engine, struct dom_eleme
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
-static void cascade_children_changed(struct dom_node *element);
+static void cascade_children_changed(struct dom_node *element, unsigned *marks);
 static int cascade_selector_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector, size_t index, struct dom_element *anchor);
 static int cascade_selector_test(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
 static int cascade_anchored(struct dom_element *element, int combinator, struct dom_element *anchor);
@@ -487,6 +490,7 @@ static int cascade_pseudo_class(struct css_engine *engine, struct dom_element *e
 static int cascade_vt_type_matches(const struct css_engine *engine, const struct vm_string *list);
 static int cascade_any_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_has(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
+static int cascade_has_look(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_has_below(struct css_engine *engine, struct dom_node *node, const struct css_simple *simple, struct dom_element *anchor, int depth);
 static int cascade_any_relative(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple, struct dom_element *anchor);
 static int cascade_nth(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
@@ -5896,6 +5900,22 @@ cascade_has(
 	struct dom_element *element,
 	const struct css_simple *simple)
 {
+	int matches;
+
+	/* What the elements it looks at ask of their places does not style them (a change among them is traced by cascade_has_invalidate). */
+	engine->children_quiet++;
+	matches = cascade_has_look(engine, element, simple);
+	engine->children_quiet--;
+	return matches;
+}
+
+/* Looks for what a :has() argument asks for (cascade_has). */
+static int
+cascade_has_look(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_simple *simple)
+{
 	struct dom_node *sibling;
 	size_t index;
 	int siblings;
@@ -6772,8 +6792,10 @@ cascade_change_scope(
  * (:last-child) and the nearest of its type (:last-of-type); and after an
  * element whose place changed what was asked of it, the siblings that looked
  * at it.  The element itself is marked, with its following siblings, when it
- * may have been empty or be empty now.  1 says the child's place is not
- * known (nothing is marked).
+ * may have been empty or be empty now.  When the element is marked with
+ * what is below it already, or more siblings than CASCADE_CHILDREN_MARKS
+ * would be marked, it is marked itself and the siblings are left.  1 says
+ * the child's place is not known (nothing is marked).
  */
 static int
 cascade_children_mark(
@@ -6795,6 +6817,8 @@ cascade_children_mark(
 	int distance;
 	int changed;
 	int moved;
+	unsigned marks;
+	int structure;
 	int scan;
 	int empty;
 
@@ -6828,11 +6852,16 @@ cascade_children_mark(
 	if (child->type != DOM_ELEMENT)
 		return 0;
 
-	/* The nearest element before the place, and the nearest of the child's type. */
+	/* Every child of an element marked with what is below it is styled again anyway. */
+	if ((element->node.change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
+		return 0;
+
+	/* The nearest element before the place, and the nearest of the child's type (only selectors that count siblings ask where they are). */
+	structure = (features & CASCADE_FEATURE_STRUCTURE) != 0U;
 	type = ((struct dom_element *)child)->local_name;
 	before = NULL;
 	same = NULL;
-	for (node = previous; node != NULL && same == NULL; node = node->previous) {
+	for (node = structure ? previous : NULL; node != NULL && same == NULL; node = node->previous) {
 		if (node->type != DOM_ELEMENT)
 			continue;
 		if (before == NULL)
@@ -6848,23 +6877,29 @@ cascade_children_mark(
 	 * them (+).  Past those, only while a child may have asked of all before it or of its type.
 	 */
 	scan = (element->node.flags & DOM_NODE_PLACE_SCAN) != 0U;
-	first_of_type = same == NULL;
+	first_of_type = structure && same == NULL;
 	changed = 0;
 	distance = 0;
+	marks = 0U;
 	for (node = next; node != NULL; node = node->next) {
 		if (node->type != DOM_ELEMENT)
 			continue;
 		distance++;
 		flags = node->flags;
-		moved = (flags & DOM_NODE_PLACE_PRECEDING) != 0U || (distance == 1 && before == NULL && (flags & DOM_NODE_PLACE_FIRST) != 0U);
+		moved = (flags & DOM_NODE_PLACE_PRECEDING) != 0U || (structure && distance == 1 && before == NULL && (flags & DOM_NODE_PLACE_FIRST) != 0U);
 		if (first_of_type && ((struct dom_element *)node)->local_name == type) {
 			first_of_type = 0;
 			if ((flags & DOM_NODE_PLACE_TYPE_FIRST) != 0U)
 				moved = 1;
 		}
 		if (moved || (distance - changed == 1 && (flags & (DOM_NODE_PLACE_PREVIOUS | DOM_NODE_PLACE_PREVIOUS2)) != 0U) ||
-		    (distance - changed == 2 && (flags & DOM_NODE_PLACE_PREVIOUS2) != 0U))
+		    (distance - changed == 2 && (flags & DOM_NODE_PLACE_PREVIOUS2) != 0U)) {
 			dom_changes_mark_style(node, DOM_CHANGED_STYLE_SUBTREE);
+			if (++marks > CASCADE_CHILDREN_MARKS) {
+				dom_changes_mark_style(&element->node, DOM_CHANGED_STYLE_SUBTREE);
+				return 0;
+			}
+		}
 		if (moved)
 			changed = distance;
 		if (!scan && distance - changed >= 2)
@@ -6876,14 +6911,16 @@ cascade_children_mark(
 		for (node = next; node != NULL && node->type != DOM_ELEMENT; node = node->next)
 			;
 		if (node == NULL)
-			cascade_children_changed(before);
+			cascade_children_changed(before, &marks);
 	}
 	if (same != NULL && (same->flags & DOM_NODE_PLACE_TYPE_LAST) != 0U) {
 		for (node = next; node != NULL && (node->type != DOM_ELEMENT || ((struct dom_element *)node)->local_name != type); node = node->next)
 			;
 		if (node == NULL)
-			cascade_children_changed(same);
+			cascade_children_changed(same, &marks);
 	}
+	if (marks > CASCADE_CHILDREN_MARKS)
+		dom_changes_mark_style(&element->node, DOM_CHANGED_STYLE_SUBTREE);
 	return 0;
 }
 
@@ -6894,7 +6931,8 @@ cascade_children_mark(
  */
 static void
 cascade_children_changed(
-	struct dom_node *element)
+	struct dom_node *element,
+	unsigned *marks)
 {
 	struct dom_node *node;
 	int distance;
@@ -6902,6 +6940,7 @@ cascade_children_changed(
 
 	/* The element. */
 	dom_changes_mark_style(element, DOM_CHANGED_STYLE_SUBTREE);
+	(*marks)++;
 
 	/* The siblings after it that looked at it. */
 	scan = element->parent != NULL && (element->parent->flags & DOM_NODE_PLACE_SCAN) != 0U;
@@ -6911,8 +6950,11 @@ cascade_children_changed(
 			continue;
 		distance++;
 		if ((node->flags & DOM_NODE_PLACE_PRECEDING) != 0U || (distance == 1 && (node->flags & (DOM_NODE_PLACE_PREVIOUS | DOM_NODE_PLACE_PREVIOUS2)) != 0U) ||
-		    (distance == 2 && (node->flags & DOM_NODE_PLACE_PREVIOUS2) != 0U))
+		    (distance == 2 && (node->flags & DOM_NODE_PLACE_PREVIOUS2) != 0U)) {
 			dom_changes_mark_style(node, DOM_CHANGED_STYLE_SUBTREE);
+			if (++*marks > CASCADE_CHILDREN_MARKS)
+				break;
+		}
 		if (distance >= 2 && !scan)
 			break;
 	}
