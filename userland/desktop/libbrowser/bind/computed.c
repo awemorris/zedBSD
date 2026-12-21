@@ -2391,6 +2391,43 @@ bind_computed_key(
 	return 1;
 }
 
+/*
+ * Whether the value of a property can be moved to another value of it by a transition: a length only when it is a number (pixels, a
+ * percentage, or a calc of them; not auto, none or a content size), a z-index only when it is not auto, and a property of keywords
+ * never.  The others are taken as ones that move.
+ */
+int
+bind_computed_smooth(
+	const struct css_style *style,
+	int property)
+{
+	const struct css_length *length;
+
+	if (property >= COMPUTED_MARGIN_TOP && property <= COMPUTED_MARGIN_LEFT)
+		length = &style->margin[property - COMPUTED_MARGIN_TOP];
+	else if (property >= COMPUTED_TOP && property <= COMPUTED_LEFT)
+		length = &style->offset[property - COMPUTED_TOP];
+	else if (property == COMPUTED_WIDTH || property == COMPUTED_HEIGHT)
+		length = property == COMPUTED_WIDTH ? &style->width : &style->height;
+	else if (property == COMPUTED_MIN_WIDTH || property == COMPUTED_MIN_HEIGHT)
+		length = property == COMPUTED_MIN_WIDTH ? &style->min_width : &style->min_height;
+	else if (property == COMPUTED_MAX_WIDTH || property == COMPUTED_MAX_HEIGHT)
+		length = property == COMPUTED_MAX_WIDTH ? &style->max_width : &style->max_height;
+	else
+		length = NULL;
+	if (length != NULL)
+		return length->unit == CSS_UNIT_PX || length->unit == CSS_UNIT_PERCENT;
+	if (property == COMPUTED_Z_INDEX)
+		return !style->z_index_auto;
+
+	/* The keyword properties: the ones before visibility and after it up to the box sizes, and the border and outline styles. */
+	if (property <= COMPUTED_CONTENT_VISIBILITY && property != COMPUTED_VISIBILITY)
+		return 0;
+	if ((property >= COMPUTED_BORDER_TOP_STYLE && property <= COMPUTED_BORDER_LEFT_STYLE) || property == COMPUTED_OUTLINE_STYLE)
+		return 0;
+	return 1;
+}
+
 /* Writes a property's computed value (the ones that do not depend on the layout). */
 static int
 computed_write_keyword(

@@ -2204,28 +2204,31 @@ page_animations_walk(
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
- * page's motions that moves its value (css_motion_channel's, -1: none), and the delay and the duration in milliseconds.
+ * page's motions that moves its value (css_motion_channel's, -1: none), whether it allows the discrete values (allow-discrete: a change
+ * between values that cannot be moved has one too), and the delay and the duration in milliseconds.
  */
 struct page_transition_entry {
 	int property;
 	int motion;
+	int discrete;
 	double delay;
 	double duration;
 	const char *name;
 };
 
-/* What the three longhands of a transition (the lists of a style) make: read once, then used by every element that has the same lists. */
+/* What the four longhands of a transition (the lists of a style) make: read once, then used by every element that has the same lists. */
 struct page_transition_plan {
 	const struct vm_string *properties;
 	const struct vm_string *durations;
 	const struct vm_string *delays;
+	const struct vm_string *behaviors;
 	int used;
 	size_t count;
 	struct page_transition_entry *entries;
 };
 
 /*
- * The plans of a page, found by the three lists of a style (the lists are atoms, which the heap never frees or gives to another
+ * The plans of a page, found by the four lists of a style (the lists are atoms, which the heap never frees or gives to another
  * string, so the same pointers are the same lists), and the properties "all" stands for.  They are kept while the page's document is
  * the one they were read for.
  */
@@ -2382,6 +2385,7 @@ page_transition_add_entry(
 	entry = &build->entries[build->count++];
 	entry->property = property;
 	entry->motion = css_motion_channel(name);
+	entry->discrete = 0;
 	entry->delay = delay;
 	entry->duration = duration;
 	entry->name = name;
@@ -2440,7 +2444,7 @@ page_transition_expand(
 	page_transition_add(build, name, delay, duration);
 }
 
-/* Reads the three lists of a style into a plan: the properties with a duration and a delay that make a positive time.  Gives ENOMEM when it cannot keep them. */
+/* Reads the four lists of a style into a plan: the properties with a duration and a delay that make a positive time.  Gives ENOMEM when it cannot keep them. */
 static int
 page_transition_read(
 	const struct page_transition_cache *cache,
@@ -2450,12 +2454,16 @@ page_transition_read(
 	char properties[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
 	char durations[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
 	char delays[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
+	char behaviors[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
 	struct page_transition_build build;
 	size_t property_count;
 	size_t duration_count;
 	size_t delay_count;
+	size_t behavior_count;
 	size_t count;
 	size_t index;
+	size_t first;
+	int discrete;
 	double duration;
 	double delay;
 
@@ -2464,6 +2472,7 @@ page_transition_read(
 	property_count = page_transition_split(style->transition_property, properties);
 	duration_count = page_transition_split(style->transition_duration, durations);
 	delay_count = page_transition_split(style->transition_delay, delays);
+	behavior_count = page_transition_split(style->transition_behavior, behaviors);
 	count = style->transition_property == NULL ? 1U : property_count;
 	if (duration_count == 0U)
 		count = 0U;
@@ -2472,7 +2481,11 @@ page_transition_read(
 		delay = delay_count == 0U ? 0.0 : page_transition_time(delays[index % delay_count], 0.0);
 		if (duration < 0.0 || duration + delay <= 0.0)
 			continue;
+		first = build.count;
 		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration);
+		discrete = behavior_count != 0U && strcmp(behaviors[index % behavior_count], "allow-discrete") == 0;
+		while (first < build.count)
+			build.entries[first++].discrete = discrete;
 	}
 	plan->entries = NULL;
 	if (build.count != 0U) {
@@ -2487,11 +2500,12 @@ page_transition_read(
 	plan->properties = style->transition_property;
 	plan->durations = style->transition_duration;
 	plan->delays = style->transition_delay;
+	plan->behaviors = style->transition_behavior;
 	plan->used = 1;
 	return 0;
 }
 
-/* Mixes the three lists of a style into the slot the search of its plan starts at. */
+/* Mixes the four lists of a style into the slot the search of its plan starts at. */
 static size_t
 page_transition_slot(
 	const struct css_style *style)
@@ -2501,6 +2515,7 @@ page_transition_slot(
 	hash = (uint64_t)(uintptr_t)style->transition_property;
 	hash = (hash ^ (hash >> 29)) * 0x9e3779b97f4a7c15ULL + (uint64_t)(uintptr_t)style->transition_duration;
 	hash = (hash ^ (hash >> 29)) * 0x9e3779b97f4a7c15ULL + (uint64_t)(uintptr_t)style->transition_delay;
+	hash = (hash ^ (hash >> 29)) * 0x9e3779b97f4a7c15ULL + (uint64_t)(uintptr_t)style->transition_behavior;
 	hash = (hash ^ (hash >> 32)) * 0xbf58476d1ce4e5b9ULL;
 	return (size_t)((hash >> 32) % PAGE_TRANSITION_SLOTS);
 }
@@ -2527,7 +2542,7 @@ page_transition_plan(
 			continue;
 		}
 		if (plan->properties == style->transition_property && plan->durations == style->transition_duration &&
-		    plan->delays == style->transition_delay) {
+		    plan->delays == style->transition_delay && plan->behaviors == style->transition_behavior) {
 			*found = plan;
 			return 0;
 		}
@@ -2571,6 +2586,7 @@ page_transition_record(
 	element->transitions[element->transition_count].pass = 0U;
 	element->transitions[element->transition_count].key = 0.0;
 	element->transitions[element->transition_count].born = 0U;
+	element->transitions[element->transition_count].smooth = 0U;
 	return &element->transitions[element->transition_count++];
 }
 
@@ -2611,8 +2627,10 @@ page_transition_report(
 	const struct css_style *cascaded;
 	struct css_style unmoved;
 	struct dom_element *element;
+	const struct css_style *style;
 	size_t index;
 	double key;
+	uint32_t smooth;
 	int added;
 	int changed;
 	int status;
@@ -2624,7 +2642,8 @@ page_transition_report(
 		entry = &plan->entries[index];
 		if (entry->motion >= 0 && cascaded == NULL)
 			cascaded = css_motions_cascade_style(pass->page->motions, element, box->style, &unmoved) ? &unmoved : box->style;
-		if (!bind_computed_key(entry->motion >= 0 ? cascaded : box->style, entry->property, &key))
+		style = entry->motion >= 0 ? cascaded : box->style;
+		if (!bind_computed_key(style, entry->property, &key))
 			continue;
 		record = page_transition_record(element, entry->property, &added);
 		if (record == NULL)
@@ -2634,14 +2653,20 @@ page_transition_report(
 
 		/*
 		 * The record is written before the call: the prelude's code runs in it.  A record made here marks that the element had none
-		 * since the pass before (it went out of the document and came back): a transition still running from before is stopped.
+		 * since the pass before (it went out of the document and came back): a transition still running from before is stopped.  So
+		 * does a change between values that cannot be moved (auto and a length, two keywords), which starts none unless the transition
+		 * allows the discrete values.
 		 */
+		smooth = (uint32_t)bind_computed_smooth(style, entry->property);
 		changed = !added && record->pass + 1U == pass->number && record->key != key;
+		if (changed && !entry->discrete && (!record->smooth || !smooth))
+			record->born = pass->number;
 		record->key = key;
+		record->smooth = smooth;
 		record->pass = pass->number;
 		if (added)
 			record->born = pass->number;
-		if (!changed)
+		if (!changed || record->born == pass->number)
 			continue;
 		status = bind_transition_start(pass->page->window, element, entry->name, entry->property, entry->delay, entry->duration);
 		if (status != 0)
@@ -2705,6 +2730,7 @@ page_style_restyling(
 		if (!added && record->pass == pass)
 			continue;
 		record->key = from;
+		record->smooth = (uint32_t)bind_computed_smooth(before, entry->property);
 		record->pass = pass;
 	}
 }

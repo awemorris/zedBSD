@@ -1219,6 +1219,8 @@ int bind_transition_end(struct bind_window *window);
 /* A key of the resolved value of a property (a number bind_computed_property gives) of a laid-out style (computed.c): equal keys, equal values; 0 for a property not reported. */
 int bind_computed_property(const char *name, const char **canonical);
 int bind_computed_key(const struct css_style *style, int property, double *key);
+/* Whether the value of such a property is one a transition can move (computed.c): one that is not gives no transition unless it allows the discrete. */
+int bind_computed_smooth(const struct css_style *style, int property);
 int bind_units(struct vm_realm *realm, const uint16_t *units, size_t length, vm_value *value);
 int bind_to_string(struct vm_realm *realm, vm_value value, struct vm_string **string);
 int bind_to_atom(struct vm_realm *realm, vm_value value, int lower, struct vm_string **atom);
