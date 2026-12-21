@@ -1007,6 +1007,8 @@ int vm_object_get_own_ordinary(struct vm_object *object, vm_value key, struct vm
 int vm_object_find(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_lookup_ends(const struct vm_object *object, vm_value key, int *ends);
 int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
+/* Adds a property for which the caller has the shape that names it and its slot: room for the slot, then the value and the shape.  ENOMEM leaves the object as it was. */
+int vm_object_add_shaped(struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
 int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);
 int vm_object_set(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, int *done);
 int vm_object_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *deleted);

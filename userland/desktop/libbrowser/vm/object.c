@@ -1719,6 +1719,34 @@ object_grow_slots(
 	return 0;
 }
 
+/*
+ * Adds a property for which the caller has the shape that names it (an
+ * object's shape with one more key) and its slot, the count of properties
+ * before it.  The room comes first, so a failure changes nothing; no cell is
+ * made, so the collector does not run.
+ */
+int
+vm_object_add_shaped(
+	struct vm_object *object,
+	struct vm_shape *shape,
+	uint32_t slot,
+	vm_value value)
+{
+	int error;
+
+	/* Room for the slot. */
+	error = object_grow_slots(object, slot + 1U);
+	if (error != 0)
+		return error;
+
+	/* The value, then the shape that names it. */
+	object->slots[slot] = value;
+	object->shape = shape;
+
+	/* Succeeded: the property is there. */
+	return 0;
+}
+
 /* Makes room in the elements for an index, the new ones holes. */
 static int
 object_grow_elements(
