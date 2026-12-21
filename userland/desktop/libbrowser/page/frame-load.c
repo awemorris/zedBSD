@@ -3649,16 +3649,18 @@ page_frames_generation_count(
 /*
  * Finds the node under a point of the page (document coordinates in pixels), going into the documents of the iframes
  * it is in: the node (text too), how far the point's document is from the page's top left (a frame's content box)
- * and the layout the node is in (the page's, or its frame's).  NULL when the page has no box there.
+ * and the layout the node is in (the page's, or its frame's).  NULL when the page has no box there.  With image_maps
+ * a point on an img with an image map is the area of the map it is in, as an event's target is.
  */
-struct dom_node *
-page_hit_node_in(
+static struct dom_node *
+frame_hit_node(
 	struct page *page,
 	int x,
 	int y,
 	int *offset_x,
 	int *offset_y,
-	const struct layout_tree **found)
+	const struct layout_tree **found,
+	int image_maps)
 {
 	const struct layout_tree *tree;
 	const struct layout_box *box;
@@ -3714,10 +3716,39 @@ page_hit_node_in(
 
 	/* Inside an inline svg, the SVG element drawn at the point. */
 	node = page_hit_svg(tree, node, px, py);
+	if (image_maps)
+		node = page_hit_image_map(tree, node, px, py);
 	*offset_x = (int)layout_to_px(left);
 	*offset_y = (int)layout_to_px(top);
 	*found = tree;
 	return node;
+}
+
+/* Finds the node under a point of the page, as frame_hit_node does without the areas of image maps. */
+struct dom_node *
+page_hit_node_in(
+	struct page *page,
+	int x,
+	int y,
+	int *offset_x,
+	int *offset_y,
+	const struct layout_tree **found)
+{
+	return frame_hit_node(page, x, y, offset_x, offset_y, found, 0);
+}
+
+/* Finds the node an event at a point of the page (document coordinates in pixels) targets: the area of an image map where the point is in one. */
+struct dom_node *
+page_hit_target(
+	struct page *page,
+	int x,
+	int y)
+{
+	const struct layout_tree *found;
+	int offset_x;
+	int offset_y;
+
+	return frame_hit_node(page, x, y, &offset_x, &offset_y, &found, 1);
 }
 
 /*
