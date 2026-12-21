@@ -74,14 +74,14 @@ struct storage_area {
 	size_t bytes;
 };
 
-static int storage_length(void *context, int area, size_t *count);
-static int storage_key(void *context, int area, size_t index, struct wb_units *key, int *found);
-static int storage_get(void *context, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
-static int storage_set(void *context, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
-static int storage_remove(void *context, int area, const uint16_t *key, size_t key_length);
-static int storage_clear(void *context, int area);
-static int storage_area_of(struct page *page, int area, struct storage_area **found);
-static int storage_origin(struct page *page, char **origin, int *saved);
+static int storage_length(void *context, const struct bind_origin *origin, int area, size_t *count);
+static int storage_key(void *context, const struct bind_origin *origin, int area, size_t index, struct wb_units *key, int *found);
+static int storage_get(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
+static int storage_set(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
+static int storage_remove(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length);
+static int storage_clear(void *context, const struct bind_origin *origin, int area);
+static int storage_area_of(struct page *page, const struct bind_origin *from, int area, struct storage_area **found);
+static int storage_origin(const struct bind_origin *from, char **origin, int *saved);
 static int storage_find(const struct storage_area *area, const uint16_t *key, size_t key_length, size_t *index);
 static int storage_compare(const uint16_t *left, size_t left_length, const uint16_t *right, size_t right_length);
 static int storage_insert(struct storage_area *area, size_t index, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
@@ -145,6 +145,7 @@ page_storage_release(
 static int
 storage_length(
 	void *context,
+	const struct bind_origin *origin,
 	int area,
 	size_t *count)
 {
@@ -152,7 +153,7 @@ storage_length(
 	int error;
 
 	/* The area. */
-	error = storage_area_of(context, area, &found);
+	error = storage_area_of(context, origin, area, &found);
 	if (error != 0)
 		return error;
 
@@ -165,6 +166,7 @@ storage_length(
 static int
 storage_key(
 	void *context,
+	const struct bind_origin *origin,
 	int area,
 	size_t index,
 	struct wb_units *key,
@@ -176,7 +178,7 @@ storage_key(
 
 	/* The area. */
 	*found = 0;
-	error = storage_area_of(context, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 
@@ -197,6 +199,7 @@ storage_key(
 static int
 storage_get(
 	void *context,
+	const struct bind_origin *origin,
 	int area,
 	const uint16_t *key,
 	size_t key_length,
@@ -211,7 +214,7 @@ storage_get(
 
 	/* The area. */
 	*found = 0;
-	error = storage_area_of(context, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 
@@ -236,6 +239,7 @@ storage_get(
 static int
 storage_set(
 	void *context,
+	const struct bind_origin *origin,
 	int area,
 	const uint16_t *key,
 	size_t key_length,
@@ -251,7 +255,7 @@ storage_set(
 	int error;
 
 	/* The area and where the key is, or goes. */
-	error = storage_area_of(context, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 	present = storage_find(storage, key, key_length, &index);
@@ -296,6 +300,7 @@ storage_set(
 static int
 storage_remove(
 	void *context,
+	const struct bind_origin *origin,
 	int area,
 	const uint16_t *key,
 	size_t key_length)
@@ -306,7 +311,7 @@ storage_remove(
 	int error;
 
 	/* The area. */
-	error = storage_area_of(context, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 
@@ -326,13 +331,14 @@ storage_remove(
 static int
 storage_clear(
 	void *context,
+	const struct bind_origin *origin,
 	int area)
 {
 	struct storage_area *storage;
 	int error;
 
 	/* The area. */
-	error = storage_area_of(context, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 
@@ -350,12 +356,13 @@ storage_clear(
 }
 
 /*
- * Finds the area of a kind for the page's origin in the page's instance,
+ * Finds the area of a kind for an origin (NULL: the page's) in the page's instance,
  * made (and a local area read from the instance's storage) the first time.
  */
 static int
 storage_area_of(
 	struct page *page,
+	const struct bind_origin *from,
 	int area,
 	struct storage_area **found)
 {
@@ -373,8 +380,8 @@ storage_area_of(
 	if (instance == NULL)
 		return ENOMEM;
 
-	/* The page's origin. */
-	error = storage_origin(page, &origin, &saved);
+	/* The origin. */
+	error = storage_origin(from != NULL ? from : &page->origin, &origin, &saved);
 	if (error != 0)
 		return error;
 
@@ -425,26 +432,27 @@ storage_area_of(
 }
 
 /*
- * Finds the origin a page's storage belongs to (an allocated string):
- * the origin of an http or https page, "file://" for a file: page, and the
- * empty string for any other (an opaque origin has none); saved says whether
+ * Finds the name an origin's storage belongs to (an allocated string):
+ * a tuple origin's text, "file://" for the file profile, and the
+ * empty string for any other (an opaque origin has none; the window's
+ * script is refused before it gets here); saved says whether
  * its local area is kept in a file.
  */
 static int
 storage_origin(
-	struct page *page,
+	const struct bind_origin *from,
 	char **origin,
 	int *saved)
 {
 	const char *text;
 
-	/* The page's origin, fixed when its document was loaded. */
+	/* The origin of a document, fixed when it was made. */
 	*saved = 0;
 	text = "";
-	if (page->origin.kind == BIND_ORIGIN_TUPLE) {
-		text = page->origin.text;
+	if (from->kind == BIND_ORIGIN_TUPLE) {
+		text = from->text;
 		*saved = 1;
-	} else if (page->origin.kind == BIND_ORIGIN_FILE) {
+	} else if (from->kind == BIND_ORIGIN_FILE) {
 		text = "file://";
 		*saved = 1;
 	}
