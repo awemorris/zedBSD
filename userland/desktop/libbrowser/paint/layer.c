@@ -653,9 +653,12 @@ layer_objects(
 	VkFormatProperties properties;
 	VkResult error;
 
-	/* Whether a picture can be copied into (a backdrop's pixels are): its image is then made for it. */
+	/*
+	 * Whether a picture can be copied into (a backdrop's pixels are): its image is then made for it.  Only the
+	 * transfer bit is taken: a device that reports no such bit gets no such usage, or every layer image could be refused.
+	 */
 	vkGetPhysicalDeviceFormatProperties(gpu->physical, gpu->format, &properties);
-	layers->transfer = (properties.optimalTilingFeatures & (VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT)) != 0U;
+	layers->transfer = (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0U;
 
 	/* The pass the pictures are drawn in. */
 	error = layer_pass(gpu, layers);

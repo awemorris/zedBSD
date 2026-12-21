@@ -1009,8 +1009,11 @@ gpu_pass_make(
 	create.pDependencies = dependencies;
 	gpu->operation = "vkCreateRenderPass";
 	error = vkCreateRenderPass(gpu->device, &create, NULL, pass);
-	if (error != VK_SUCCESS)
+	if (error != VK_SUCCESS) {
+		/* The handle is undefined after a failure: none is kept. */
+		*pass = VK_NULL_HANDLE;
 		return error;
+	}
 
 	/* Succeeded: the pass. */
 	return VK_SUCCESS;
