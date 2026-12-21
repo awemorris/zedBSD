@@ -500,6 +500,7 @@ static void view_gpu_glyphs(struct browser_view *view, const struct text_system 
 static void view_trim_page_text(struct browser_view *view);
 static void view_render_frames(struct browser_view *view, const struct paint_scene *scene, struct paint_drawing *drawing);
 static uint64_t view_route_at(struct browser_view *view, float x, float y, struct page_pointer *pointer);
+static int view_route_page_hits(struct browser_view *view, float x, float y, uint64_t frame);
 static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y);
 static void view_gpu_close(struct browser_view *view);
 static int view_framebuffer(struct browser_view *view, const struct browser_target *target, VkFramebuffer *framebuffer);
@@ -3958,8 +3959,50 @@ view_route_at(
 	/* Lets go of the frame. */
 	view_commit_release(commit);
 
+	/* The page's own hit test has the last word: a box of the page over the frame, or an iframe the pointer passes through, keeps the input for the page. */
+	if (found != 0 && !view_route_page_hits(view, x, y, found))
+		found = 0;
+
 	/* Reports the frame found, or none. */
 	return found;
+}
+
+/*
+ * Tells whether the page's hit test at a place of the view (what the page
+ * would target there) finds the iframe that shows a frame of another agent
+ * (its number): not when a box of the page is painted over it there, or
+ * when the iframe lets the pointer through (pointer-events: none).  A view
+ * without a page, or whose page could not be laid out, leaves it to the
+ * frame items (1).
+ */
+static int
+view_route_page_hits(
+	struct browser_view *view,
+	float x,
+	float y,
+	uint64_t frame)
+{
+	struct page_pointer place;
+	struct dom_node *node;
+	int offset_x;
+	int offset_y;
+	int error;
+
+	/* No page to ask: the frame items decide. */
+	if (view->page == NULL)
+		return 1;
+	error = view_update(view);
+	if (error != 0)
+		return 1;
+
+	/* The node the page would target at the place (inside the documents of its own iframes too). */
+	view_pointer_at(view, x, y, 0, 0, &place);
+	node = page_hit_node(view->page, place.x, place.y, &offset_x, &offset_y);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+
+	/* Only the iframe of that frame takes it. */
+	return view_remote_parent_calls.frame(NULL, (const struct dom_element *)node) == frame;
 }
 
 /*
