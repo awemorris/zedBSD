@@ -37,9 +37,33 @@
 #include "lib/zc_target.h"
 #include "ld/ld.h"
 
+static void put_hex(struct zc_buf *text, uint64_t value, int padded);
 static void collect_symbols(struct lk_ctx *ctx, struct zc_vec *symbols);
 static int compare_symbols(const void *left, const void *right);
 static size_t first_symbol_at(const struct lk_ctx *ctx, const struct lk_symbol *const *sorted, size_t count, uint64_t address);
+
+/*
+ * Appends 0x and a 64-bit value in hexadecimal, as two 32-bit halves (the C of the tools has no 64-bit conversion): sixteen digits when padded, else no leading zeros.
+ */
+static void
+put_hex(
+	struct zc_buf *text,
+	uint64_t value,
+	int padded)
+{
+	unsigned long high;
+	unsigned long low;
+
+	/* The halves; the high half is left out of an unpadded number that fits the low one. */
+	high = (unsigned long)(value >> 32);
+	low = (unsigned long)(value & 0xffffffffUL);
+	if (padded != 0)
+		zc_buf_printf(text, "0x%08lx%08lx", high, low);
+	else if (high != 0)
+		zc_buf_printf(text, "0x%lx%08lx", high, low);
+	else
+		zc_buf_printf(text, "0x%lx", low);
+}
 
 /*
  * Writes the map file the options name, after the link: 0, or -1 after a diagnostic.
@@ -70,7 +94,11 @@ lk_write_map(
 	/* Each output section in the order of the output. */
 	for (output_index = 0; output_index < ctx->outputs.count; output_index++) {
 		output = *(struct lk_output_section **)zc_vec_at(&ctx->outputs, output_index);
-		zc_buf_printf(&text, "%s 0x%016lx 0x%lx\n", output->name, (unsigned long)output->address, (unsigned long)output->size);
+		zc_buf_printf(&text, "%s ", output->name);
+		put_hex(&text, output->address, 1);
+		zc_buf_printf(&text, " ");
+		put_hex(&text, output->size, 0);
+		zc_buf_printf(&text, "\n");
 
 		/* Each input section that went in. */
 		for (member_index = 0; member_index < output->members.count; member_index++) {
@@ -79,7 +107,11 @@ lk_write_map(
 				continue;
 			address = output->address + member->offset;
 			end = address + lk_section_size(member);
-			zc_buf_printf(&text, "  %s(%s) 0x%016lx 0x%lx\n", member->file->name, member->section->name, (unsigned long)address, (unsigned long)lk_section_size(member));
+			zc_buf_printf(&text, "  %s(%s) ", member->file->name, member->section->name);
+			put_hex(&text, address, 1);
+			zc_buf_printf(&text, " ");
+			put_hex(&text, lk_section_size(member), 0);
+			zc_buf_printf(&text, "\n");
 
 			/* The symbols defined in it, from the first at or after its start. */
 			for (symbol_index = first_symbol_at(ctx, sorted, symbols.count, address); symbol_index < symbols.count; symbol_index++) {
@@ -88,7 +120,9 @@ lk_write_map(
 					break;
 				if (symbol->section != member)
 					continue;
-				zc_buf_printf(&text, "    0x%016lx %s\n", (unsigned long)symbol->address, symbol->name);
+				zc_buf_printf(&text, "    ");
+				put_hex(&text, symbol->address, 1);
+				zc_buf_printf(&text, " %s\n", symbol->name);
 			}
 		}
 	}

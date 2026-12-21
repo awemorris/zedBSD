@@ -33,6 +33,10 @@
 #include "lib/zc_target.h"
 #include "ld/ld.h"
 
+/* The type of the section of the processor's attributes (RISC-V, Arm) and of the GNU tools' attributes. */
+#define LK_SHT_PROC_ATTRIBUTES	0x70000003U
+#define LK_SHT_GNU_ATTRIBUTES	0x6ffffff5U
+
 /* The type of the section of the compiler's list of functions whose symbol numbers a join would break (SHT_LLVM_ADDRSIG). */
 #define LK_SHT_ADDRSIG		0x6fff4c03U
 
@@ -61,6 +65,8 @@ struct rel_state {
 
 static int is_input_object(const struct lk_ctx *ctx, const struct lk_file *file);
 static int is_copied_type(uint32_t type);
+static int is_attributes_type(uint32_t type);
+static int has_attributes_section(const struct rel_state *state, const struct zc_obj_section *section);
 static uint32_t output_section_for(struct rel_state *state, const struct zc_obj_section *section);
 static uint32_t new_output_section(struct rel_state *state, const struct zc_obj_section *section);
 static void append_section(struct rel_state *state, struct rel_file *rel, uint32_t index, const struct zc_obj_section *section, uint32_t target);
@@ -70,6 +76,7 @@ static void make_sections(struct rel_state *state);
 static void make_local_symbols(struct rel_state *state, const struct lk_file *file, struct rel_file *rel);
 static int make_global_symbols(struct rel_state *state);
 static int make_relocations(struct rel_state *state);
+static void drop_relocation(struct rel_state *state, uint32_t section, uint64_t offset, uint32_t type);
 static int map_symbol(struct rel_state *state, const struct lk_file *file, const struct rel_file *rel, uint32_t index, uint32_t *symbol, int64_t *adjust);
 static void set_group_signatures(struct rel_state *state);
 static void set_symbol_extras(struct rel_state *state, uint32_t index, unsigned visibility, unsigned other);
@@ -190,6 +197,37 @@ is_copied_type(
 
 	/* Any other section is copied. */
 	return 1;
+}
+
+/* Tells whether a section of this type holds attributes of the object that cannot be joined as bytes: 1 or 0. */
+static int
+is_attributes_type(
+	uint32_t type)
+{
+	/* Each is a table with a length of its own, so two of them one after the other are not one table. */
+	if (type == LK_SHT_PROC_ATTRIBUTES || type == LK_SHT_GNU_ATTRIBUTES)
+		return 1;
+	return 0;
+}
+
+/* Tells whether the output already has an attributes section like this one: 1 or 0. */
+static int
+has_attributes_section(
+	const struct rel_state *state,
+	const struct zc_obj_section *section)
+{
+	const struct zc_obj_section *candidate;
+	size_t index;
+
+	/* The sections made so far. */
+	for (index = 1; index < state->out.sections.count; index++) {
+		candidate = zc_obj_section_at(&state->out, (uint32_t)index);
+		if (candidate->type == section->type && strcmp(candidate->name, section->name) == 0)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
 }
 
 /* Finds the output section that sections like this one join, or makes it: its index. */
@@ -391,15 +429,32 @@ make_sections(
 			if (file->sections[index].discarded != 0)
 				continue;
 
-			/* A member of a group stays a section of its own, in the output's group; any other section joins the ones of its kind. */
+			/* The attributes of the first input stay; the others are dropped (they cannot be joined as bytes). */
+			if (is_attributes_type(section->type) != 0 && has_attributes_section(state, section) != 0)
+				continue;
+
+			/* A member of a group stays a section of its own, in the output's group; so does a section ordered by its link, which names the section of its place; any other section joins the ones of its kind. */
 			if (section->group != ZC_OBJ_NONE && section->group < count && rel->group[section->group] != 0) {
 				target = new_output_section(state, section);
 				made = zc_obj_section_at(&state->out, target);
 				made->group = rel->group[section->group];
+			} else if ((section->flags & ZC_SHF_LINK_ORDER) != 0) {
+				target = new_output_section(state, section);
 			} else {
 				target = output_section_for(state, section);
 			}
 			append_section(state, rel, index, section, target);
+		}
+
+		/* The link of a section ordered by it is the output section of the section it linked to, once every section of the file has its place. */
+		for (index = 1; index < count; index++) {
+			section = zc_obj_section_at(file->object, index);
+			if (rel->section[index] == 0 || (section->flags & ZC_SHF_LINK_ORDER) == 0)
+				continue;
+			made = zc_obj_section_at(&state->out, rel->section[index]);
+			made->link = 0;
+			if (section->link < count)
+				made->link = rel->section[section->link];
 		}
 	}
 }
@@ -539,7 +594,11 @@ make_global_symbols(
 	return 0;
 }
 
-/* The output symbol that stands for an input symbol, and the amount to add to the addend of a relocation against it. */
+/*
+ * The output symbol that stands for an input symbol, and the amount to add to the addend of a relocation against it.
+ *
+ * Returns 0; 1 when the symbol is a local one of a section that is not in the output (no message); -1 after a diagnostic.
+ */
 static int
 map_symbol(
 	struct rel_state *state,
@@ -569,6 +628,9 @@ map_symbol(
 	if (entry->binding == ZC_STB_LOCAL) {
 		*symbol = rel->symbol[index];
 		if (*symbol == 0) {
+			/* A symbol of a section the output dropped (a COMDAT copy another input kept) is not an error: the caller decides. */
+			if (entry->section != ZC_OBJ_ABS && entry->section != ZC_OBJ_UNDEF && entry->section < file->object->sections.count && rel->section[entry->section] == 0)
+				return 1;
 			zc_error(state->ctx->diag, NULL, "%s: a relocation refers to the local symbol `%s' of a section that is not in the output", file->name, entry->name);
 			return -1;
 		}
@@ -592,6 +654,34 @@ map_symbol(
 
 	/* Succeeded: the output symbol. */
 	return 0;
+}
+
+/*
+ * Makes a relocation that names a symbol the output does not have into one that does nothing.
+ *
+ * The type is the target's number 0 (the "none" type of every machine), the symbol the null symbol and the addend 0.  The
+ * implicit addend of a REL target is in the contents, where it is zeroed too.
+ */
+static void
+drop_relocation(
+	struct rel_state *state,
+	uint32_t section,
+	uint64_t offset,
+	uint32_t type)
+{
+	struct zc_obj_section *output;
+	unsigned width;
+
+	/* The field the old type patched, in a target whose addends are in the contents. */
+	output = zc_obj_section_at(&state->out, section);
+	if (state->ctx->target->rel_objects != 0) {
+		width = zc_elf_rel_field_size(state->ctx->target->elf_machine, type);
+		if (width != 0 && output->type != ZC_SHT_NOBITS && offset + width <= output->data.length)
+			memset(output->data.data + offset, 0, width);
+	}
+
+	/* The relocation that does nothing. */
+	zc_obj_add_reloc(&state->out, section, offset, 0, 0, 0);
 }
 
 /* Makes the relocations of every kept section again, in the places and with the symbols of the output. */
@@ -631,6 +721,10 @@ make_relocations(
 			for (reloc_index = 0; reloc_index < section->relocs.count; reloc_index++) {
 				reloc = zc_vec_at(&section->relocs, reloc_index);
 				status = map_symbol(state, file, rel, reloc->symbol, &symbol, &adjust);
+				if (status > 0) {
+					drop_relocation(state, rel->section[index], reloc->offset + rel->offset[index], reloc->type);
+					continue;
+				}
 				if (status != 0) {
 					failed = 1;
 					continue;
@@ -680,6 +774,8 @@ set_group_signatures(
 
 			/* The signature is a symbol of the input file; its output symbol signs the output group. */
 			status = map_symbol(state, file, rel, section->info, &symbol, &adjust);
+			if (status > 0)
+				zc_error(ctx->diag, NULL, "%s: the signature of a group is a symbol of a section that is not in the output", file->name);
 			if (status != 0)
 				continue;
 			group = zc_obj_section_at(&state->out, rel->group[index]);

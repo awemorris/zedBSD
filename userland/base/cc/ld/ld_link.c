@@ -305,6 +305,12 @@ lk_link(
 		return -1;
 	}
 
+	/* A relocatable output has no addresses to map; the option is refused rather than ignored. */
+	if (options->kind == LK_OUTPUT_RELOCATABLE && options->map_file != NULL) {
+		zc_error(diag, NULL, "the option -Map cannot be used with -r");
+		return -1;
+	}
+
 	/* Starts the link. */
 	script_loaded = 0;
 	status = lk_ctx_init(&ctx, options, diag);

@@ -244,6 +244,15 @@ and a group is kept once, as in any link.
 Every relocation of the inputs is written again for the new place of its
 section, against the new symbol; a relocation against a section symbol gets the
 place of the input section in the output section added to its addend.
+A relocation against a symbol of a section that is not in the output (the copy
+of a COMDAT group that another input kept, in the unwind or debug sections of
+an input) is made a no-op relocation, as other linkers do.
+A section that is ordered by the section it links to (the flag
+.BR SHF_LINK_ORDER )
+is not joined: it stays a section of its own, and its link names the output
+section of the section it linked to.
+The attributes sections of the processor (RISC-V and Arm) and of the GNU
+tools are not joined: the first input's one is kept.
 .PP
 Names are resolved as in any link.
 A name that no input defines stays undefined, and a common symbol stays common.
@@ -710,7 +719,9 @@ for each input section that went into it, and under that a line
 for each symbol defined in it, by address.
 Addresses have sixteen hexadecimal digits.
 The file is written with mode 0644.
-A map is not made for a relocatable output.
+The option cannot be used with
+.BR \-r :
+a relocatable output has no addresses to map, and the combination is an error.
 .SH "LINKER-DEFINED SYMBOLS"
 The linker defines these names when an input refers to one and no object
 defines it; its own definition replaces that of a shared object, since each
@@ -832,6 +843,12 @@ Linker scripts are not read; the layout cannot be changed.
 .IP \(bu 2
 A relocatable output does not merge the contents of mergeable sections
 (strings are joined, not shared) and does not combine unwind tables.
+.IP \(bu 2
+A relocatable output keeps the attributes section
+.RB ( .riscv.attributes ,
+.BR .ARM.attributes ,
+.BR .gnu.attributes )
+of the first input only; it does not merge the attributes of the inputs.
 .IP \(bu 2
 Sections that are not used are not removed.
 .B \-\-gc\-sections

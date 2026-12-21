@@ -36,7 +36,7 @@ struct zc_obj_section {
 	uint64_t flags;			/* ZC_SHF_* */
 	uint64_t align;			/* power of two, >= 1 */
 	uint64_t entry_size;		/* sh_entsize */
-	uint32_t link;			/* sh_link as read (input only; the writer computes its own) */
+	uint32_t link;			/* sh_link as read (the writer computes its own, except for a section with SHF_LINK_ORDER, which keeps this index) */
 	uint32_t info;			/* sh_info as read */
 	struct zc_buf data;		/* contents; empty for ZC_SHT_NOBITS */
 	uint64_t size;			/* data.length, or the NOBITS size */

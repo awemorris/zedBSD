@@ -184,9 +184,10 @@ read_file(
 	return bytes;
 }
 
-/* Assembles a text for x86_64; the text must be accepted. */
+/* Assembles a text for a target; the text must be accepted. */
 static struct zc_obj *
-assemble(
+assemble_for(
+	const struct zc_target *target,
 	const char *text)
 {
 	struct zc_diag diag;
@@ -198,8 +199,8 @@ assemble(
 	/* An empty object for the target, filled by the assembler. */
 	log = open_log(&diag);
 	object = zc_xmalloc(sizeof(*object));
-	zc_obj_init(object, &zc_target_x86_64);
-	status = as_assemble("test.s", text, strlen(text), &zc_target_x86_64, object, &diag);
+	zc_obj_init(object, target);
+	status = as_assemble("test.s", text, strlen(text), target, object, &diag);
 	read_log(log, message, sizeof(message));
 	if (status != 0)
 		fprintf(stderr, "assembly of the test text failed:\n%s\n", message);
@@ -208,6 +209,15 @@ assemble(
 
 	/* The object. */
 	return object;
+}
+
+/* Assembles a text for x86_64; the text must be accepted. */
+static struct zc_obj *
+assemble(
+	const char *text)
+{
+	/* The default target of the tests. */
+	return assemble_for(&zc_target_x86_64, text);
 }
 
 /* Frees an assembled object. */
@@ -233,9 +243,10 @@ set_object(
 	input->name = name;
 }
 
-/* Reads the ELF file at path into obj (initialized here); returns 0, or -1 when there is no file or it does not read. */
+/* Reads the ELF file at path, which is for a target, into obj (initialized here); returns 0, or -1 when there is no file or it does not read. */
 static int
-read_object(
+read_object_for(
+	const struct zc_target *target,
 	const char *path,
 	struct zc_obj *obj)
 {
@@ -250,11 +261,21 @@ read_object(
 		return -1;
 	zc_diag_init(&diag, "reader", stderr);
 	zc_obj_init(obj, NULL);
-	status = zc_elf_read(bytes, size, path, &zc_target_x86_64, obj, &diag);
+	status = zc_elf_read(bytes, size, path, target, obj, &diag);
 	free(bytes);
 
 	/* The result. */
 	return status;
+}
+
+/* Reads the x86_64 ELF file at path into obj (initialized here); returns 0, or -1 when there is no file or it does not read. */
+static int
+read_object(
+	const char *path,
+	struct zc_obj *obj)
+{
+	/* The default target of the tests. */
+	return read_object_for(&zc_target_x86_64, path, obj);
 }
 
 /* The number of relocations in all the sections of an object. */
@@ -304,9 +325,10 @@ round_up(
 	return ((size + align - 1U) / align) * align;
 }
 
-/* Links a list of objects as a relocatable output into output_path: returns lk_link's status and the diagnostics. */
+/* Links a list of objects of a target as a relocatable output into output_path: returns lk_link's status and the diagnostics. */
 static int
-link_relocatable(
+link_relocatable_for(
+	const struct zc_target *target,
 	struct zc_obj **objects,
 	size_t count,
 	char *message,
@@ -321,7 +343,7 @@ link_relocatable(
 
 	/* The options say relocatable output; the objects are the inputs in order. */
 	CHECK(count <= 4);
-	lk_options_init(&options, &zc_target_x86_64);
+	lk_options_init(&options, target);
 	options.kind = LK_OUTPUT_RELOCATABLE;
 	options.output = output_path;
 	for (index = 0; index < count; index++)
@@ -335,6 +357,18 @@ link_relocatable(
 
 	/* The status. */
 	return status;
+}
+
+/* Links a list of x86_64 objects as a relocatable output into output_path: returns lk_link's status and the diagnostics. */
+static int
+link_relocatable(
+	struct zc_obj **objects,
+	size_t count,
+	char *message,
+	size_t message_size)
+{
+	/* The default target of the tests. */
+	return link_relocatable_for(&zc_target_x86_64, objects, count, message, message_size);
 }
 
 /* Runs an executable on the host and returns its exit status, or -1 when it did not exit normally. */
@@ -530,6 +564,357 @@ test_comdat(void)
 	remove(output_path);
 	release_object(objects[0]);
 	release_object(objects[1]);
+}
+
+/* A function and a non-alloc section that holds the address of a place in the COMDAT group's section; the label is one byte into the group. */
+#define COMDAT_NOTE_X86 \
+	"\t.text\n\t.globl second\nsecond:\tcall inl\n\tret\n" \
+	"\t.section .text.inl,\"axG\",@progbits,inl,comdat\n\t.weak inl\ninl:\tnop\n.Lplace:\tret\n" \
+	"\t.section .note.place,\"\",@progbits\n\t.quad .Lplace\n"
+#define COMDAT_NOTE_I386 \
+	"\t.text\n\t.globl second\nsecond:\tcall inl\n\tret\n" \
+	"\t.section .text.inl,\"axG\",@progbits,inl,comdat\n\t.weak inl\ninl:\tnop\n.Lplace:\tret\n" \
+	"\t.section .note.place,\"\",@progbits\n\t.long .Lplace\n"
+
+/* Tells whether a relocation of the section is against a section symbol of the object: 1 or 0. */
+static int
+has_section_symbol_reloc(
+	const struct zc_obj *obj,
+	const char *name)
+{
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	uint32_t index;
+
+	/* The section's first relocation names a symbol of the section type. */
+	index = zc_obj_find_section(obj, name);
+	if (index == ZC_OBJ_NONE)
+		return 0;
+	section = zc_obj_section_at(obj, index);
+	if (section->relocs.count != 1)
+		return 0;
+	reloc = zc_vec_at(&section->relocs, 0);
+	if (zc_obj_symbol_at(obj, reloc->symbol)->type != ZC_STT_SECTION)
+		return 0;
+
+	/* It does. */
+	return 1;
+}
+
+/* A relocation against a section a COMDAT group dropped becomes one that does nothing, instead of an error (RELA). */
+static void
+test_dropped_section_rela(void)
+{
+	struct zc_obj *objects[2];
+	struct zc_obj joined;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	char message[TEXT_MAX];
+	uint32_t index;
+	int status;
+
+	/* The first object keeps the group; the second's copy is dropped, and its note names a place in the copy. */
+	objects[0] = assemble(COMDAT_FIRST);
+	objects[1] = assemble(COMDAT_NOTE_X86);
+	CHECK(has_section_symbol_reloc(objects[1], ".note.place"));
+	status = link_relocatable(objects, 2, message, sizeof(message));
+	if (status != 0)
+		fprintf(stderr, "link of a dropped section's relocation failed:\n%s\n", message);
+	CHECK_I64(status, 0);
+	CHECK_I64(read_object(output_path, &joined), 0);
+
+	/* The note has one relocation, of the type that does nothing, against no symbol, with no addend; the function's call is still a call to inl. */
+	index = zc_obj_find_section(&joined, ".note.place");
+	CHECK(index != ZC_OBJ_NONE);
+	if (index != ZC_OBJ_NONE) {
+		section = zc_obj_section_at(&joined, index);
+		CHECK_U64(section->size, 8);
+		CHECK_U64(section->relocs.count, 1);
+		if (section->relocs.count == 1) {
+			reloc = zc_vec_at(&section->relocs, 0);
+			CHECK_U64(reloc->type, ZC_R_X86_64_NONE);
+			CHECK_U64(reloc->symbol, 0);
+			CHECK_I64(reloc->addend, 0);
+		}
+	}
+	CHECK_U64(count_relocations(&joined), 3);
+	zc_obj_free(&joined);
+	remove(output_path);
+	release_object(objects[0]);
+	release_object(objects[1]);
+}
+
+/* The same for a REL target: the field the relocation patched, which holds the addend, is zero in the output. */
+static void
+test_dropped_section_rel(void)
+{
+	char input_path[300];
+	struct zc_obj *objects[2];
+	struct zc_obj joined;
+	struct zc_obj back;
+	struct lk_input inputs[2];
+	struct lk_options options;
+	struct zc_diag diag;
+	struct zc_buf image;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	char message[TEXT_MAX];
+	FILE *log;
+	FILE *file;
+	uint32_t index;
+	unsigned position;
+	int status;
+
+	/* The second object is written to a file, where the place's offset (1) is in the note's contents as a REL entry keeps it. */
+	objects[0] = assemble_for(&zc_target_i386, COMDAT_FIRST);
+	objects[1] = assemble_for(&zc_target_i386, COMDAT_NOTE_I386);
+	sprintf(input_path, "%s.in", output_path);
+	zc_diag_init(&diag, "ld-test", stderr);
+	zc_buf_init(&image);
+	CHECK_I64(zc_elf_write_rel(objects[1], &image, &diag), 0);
+	file = fopen(input_path, "wb");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	fwrite(image.data, 1, image.length, file);
+	fclose(file);
+	zc_buf_free(&image);
+	CHECK_I64(read_object_for(&zc_target_i386, input_path, &back), 0);
+	index = zc_obj_find_section(&back, ".note.place");
+	CHECK(index != ZC_OBJ_NONE);
+	if (index != ZC_OBJ_NONE)
+		CHECK_U64(zc_obj_section_at(&back, index)->data.data[0], 1);
+	zc_obj_free(&back);
+
+	/* Links the first object and the file. */
+	lk_options_init(&options, &zc_target_i386);
+	options.kind = LK_OUTPUT_RELOCATABLE;
+	options.output = output_path;
+	set_object(&inputs[0], objects[0], "first.o");
+	memset(&inputs[1], 0, sizeof(inputs[1]));
+	inputs[1].path = input_path;
+	log = open_log(&diag);
+	remove(output_path);
+	status = lk_link(&options, inputs, 2, &diag);
+	read_log(log, message, sizeof(message));
+	fclose(log);
+	lk_options_free(&options);
+	if (status != 0)
+		fprintf(stderr, "link of a dropped section's relocation (REL) failed:\n%s\n", message);
+	CHECK_I64(status, 0);
+	CHECK_I64(read_object_for(&zc_target_i386, output_path, &joined), 0);
+
+	/* The note's field is zero and its one relocation does nothing. */
+	index = zc_obj_find_section(&joined, ".note.place");
+	CHECK(index != ZC_OBJ_NONE);
+	if (index != ZC_OBJ_NONE) {
+		section = zc_obj_section_at(&joined, index);
+		CHECK_U64(section->size, 4);
+		for (position = 0; position < 4 && position < section->data.length; position++)
+			CHECK_U64(section->data.data[position], 0);
+		CHECK_U64(section->relocs.count, 1);
+		if (section->relocs.count == 1) {
+			reloc = zc_vec_at(&section->relocs, 0);
+			CHECK_U64(reloc->type, ZC_R_386_NONE);
+			CHECK_U64(reloc->symbol, 0);
+			CHECK_I64(reloc->addend, 0);
+		}
+	}
+	zc_obj_free(&joined);
+	remove(output_path);
+	remove(input_path);
+	release_object(objects[0]);
+	release_object(objects[1]);
+}
+
+/* Makes a RISC-V object with an attributes section and a GNU attributes section of the lengths given; their contents are a byte of each. */
+static struct zc_obj *
+make_attributes_object(
+	unsigned char proc_fill,
+	size_t proc_size,
+	unsigned char gnu_fill,
+	size_t gnu_size)
+{
+	struct zc_obj *object;
+	struct zc_obj_section *section;
+	uint32_t index;
+	size_t position;
+
+	/* One section of each kind, with contents that tell which object they came from. */
+	object = zc_xmalloc(sizeof(*object));
+	zc_obj_init(object, &zc_target_riscv64);
+	index = zc_obj_add_section(object, ".riscv.attributes", 0x70000003U, 0, 1, 0);
+	section = zc_obj_section_at(object, index);
+	for (position = 0; position < proc_size; position++)
+		zc_buf_putc(&section->data, proc_fill);
+	section->size = proc_size;
+	index = zc_obj_add_section(object, ".gnu.attributes", 0x6ffffff5U, 0, 1, 0);
+	section = zc_obj_section_at(object, index);
+	for (position = 0; position < gnu_size; position++)
+		zc_buf_putc(&section->data, gnu_fill);
+	section->size = gnu_size;
+
+	/* The object. */
+	return object;
+}
+
+/* The attributes sections of two inputs are not joined: the first input's stay. */
+static void
+test_attributes(void)
+{
+	struct zc_obj *objects[2];
+	struct zc_obj joined;
+	const struct zc_obj_section *section;
+	char message[TEXT_MAX];
+	uint32_t index;
+	unsigned count;
+	int status;
+
+	/* The first object's sections hold 11 and 5 bytes of 'a' and 'g'; the second's hold 7 and 3 of 'b' and 'h'. */
+	objects[0] = make_attributes_object('a', 11, 'g', 5);
+	objects[1] = make_attributes_object('b', 7, 'h', 3);
+	status = link_relocatable_for(&zc_target_riscv64, objects, 2, message, sizeof(message));
+	if (status != 0)
+		fprintf(stderr, "link of attributes sections failed:\n%s\n", message);
+	CHECK_I64(status, 0);
+	CHECK_I64(read_object_for(&zc_target_riscv64, output_path, &joined), 0);
+
+	/* One of each, with the first object's contents only. */
+	count = 0;
+	for (index = 1; index < joined.sections.count; index++) {
+		section = zc_obj_section_at(&joined, index);
+		if (strcmp(section->name, ".riscv.attributes") == 0) {
+			count++;
+			CHECK_U64(section->size, 11);
+			CHECK_U64(section->data.data[0], 'a');
+			CHECK_U64(section->data.data[10], 'a');
+		}
+		if (strcmp(section->name, ".gnu.attributes") == 0) {
+			count++;
+			CHECK_U64(section->size, 5);
+			CHECK_U64(section->data.data[4], 'g');
+		}
+	}
+	CHECK_U64(count, 2);
+	zc_obj_free(&joined);
+	remove(output_path);
+	release_object(objects[0]);
+	release_object(objects[1]);
+}
+
+/* Makes an x86_64 object with a function section and a section ordered by its link to it, which holds an address in the function section. */
+static struct zc_obj *
+make_link_order_object(void)
+{
+	struct zc_obj *object;
+	struct zc_obj_section *section;
+	uint32_t text;
+	uint32_t order;
+	uint32_t symbol;
+
+	/* A one-byte function, and eight bytes ordered by it, with the relocation that names it. */
+	object = zc_xmalloc(sizeof(*object));
+	zc_obj_init(object, &zc_target_x86_64);
+	text = zc_obj_add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 1, 0);
+	section = zc_obj_section_at(object, text);
+	zc_buf_putc(&section->data, 0xc3);
+	section->size = 1;
+	order = zc_obj_add_section(object, "__patchable_function_entries", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_LINK_ORDER, 8, 0);
+	section = zc_obj_section_at(object, order);
+	zc_buf_zero(&section->data, 8);
+	section->size = 8;
+	section->link = text;
+	symbol = zc_obj_add_symbol(object, "", ZC_STB_LOCAL, ZC_STT_SECTION, text, 0, 0);
+	zc_obj_add_reloc(object, order, 0, ZC_R_X86_64_64, symbol, 0);
+
+	/* The object. */
+	return object;
+}
+
+/* A section ordered by its link is not joined with the others of its name, and its link is the output section of its function section. */
+static void
+test_link_order(void)
+{
+	struct zc_obj *objects[2];
+	struct zc_obj joined;
+	const struct zc_obj_section *section;
+	char message[TEXT_MAX];
+	uint32_t index;
+	uint32_t text;
+	unsigned count;
+	int status;
+
+	/* Two objects, each with a function section and its ordered section. */
+	objects[0] = make_link_order_object();
+	objects[1] = make_link_order_object();
+	status = link_relocatable(objects, 2, message, sizeof(message));
+	if (status != 0)
+		fprintf(stderr, "link of sections ordered by their link failed:\n%s\n", message);
+	CHECK_I64(status, 0);
+	CHECK_I64(read_object(output_path, &joined), 0);
+
+	/* The function sections are one (two bytes); the ordered sections are two, of eight bytes each, both linked to it. */
+	text = zc_obj_find_section(&joined, ".text");
+	CHECK(text != ZC_OBJ_NONE);
+	CHECK_U64(section_size(&joined, ".text"), 2);
+	count = 0;
+	for (index = 1; index < joined.sections.count; index++) {
+		section = zc_obj_section_at(&joined, index);
+		if (strcmp(section->name, "__patchable_function_entries") != 0)
+			continue;
+		count++;
+		CHECK_U64(section->size, 8);
+		CHECK((section->flags & ZC_SHF_LINK_ORDER) != 0);
+		CHECK_U64(section->link, text);
+		CHECK_U64(section->relocs.count, 1);
+	}
+	CHECK_U64(count, 2);
+	zc_obj_free(&joined);
+	remove(output_path);
+	release_object(objects[0]);
+	release_object(objects[1]);
+}
+
+/* -Map with -r is an error, and no file is written. */
+static void
+test_map_with_relocatable(void)
+{
+	struct lk_input inputs[1];
+	struct lk_options options;
+	struct zc_diag diag;
+	struct zc_obj *object;
+	char message[TEXT_MAX];
+	FILE *log;
+	FILE *file;
+	int status;
+
+	/* One object, a relocatable output and a map file. */
+	object = assemble(OBJECT_B);
+	lk_options_init(&options, &zc_target_x86_64);
+	options.kind = LK_OUTPUT_RELOCATABLE;
+	options.output = output_path;
+	options.map_file = map_path;
+	set_object(&inputs[0], object, "b.o");
+	log = open_log(&diag);
+	remove(output_path);
+	remove(map_path);
+	status = lk_link(&options, inputs, 1, &diag);
+	read_log(log, message, sizeof(message));
+	fclose(log);
+	lk_options_free(&options);
+
+	/* The link is refused with a message that names the option; neither file is made. */
+	CHECK_I64(status, -1);
+	CHECK(contains(message, "-Map"));
+	file = fopen(output_path, "rb");
+	CHECK(file == NULL);
+	if (file != NULL)
+		fclose(file);
+	file = fopen(map_path, "rb");
+	CHECK(file == NULL);
+	if (file != NULL)
+		fclose(file);
+	release_object(object);
 }
 
 /* Writes an archive of two members, the objects of OBJECT texts: "used" is defined by the first and "unused" by the second. */
@@ -1168,6 +1553,11 @@ main(void)
 	test_join();
 	test_duplicate();
 	test_comdat();
+	test_dropped_section_rela();
+	test_dropped_section_rel();
+	test_attributes();
+	test_link_order();
+	test_map_with_relocatable();
 	test_whole_archive();
 	test_export_list();
 	test_interpose();
