@@ -884,6 +884,10 @@ int layout_clips(const struct layout_box *box);
 #define LAYOUT_CLIP_X	0x1U
 #define LAYOUT_CLIP_Y	0x2U
 unsigned layout_clip_axes(const struct layout_box *box);
+/* A box's corner radii (horizontal then vertical, CSS_TOP_LEFT and on) at its border box and at its padding box, and whether a rounded rectangle holds a point. */
+int layout_border_radii(const struct layout_box *box, layout_unit radius[4][2]);
+int layout_padding_radii(const struct layout_box *box, layout_unit radius[4][2]);
+int layout_round_holds(layout_unit left, layout_unit top, layout_unit width, layout_unit height, const layout_unit radius[4][2], layout_unit x, layout_unit y);
 int layout_position(struct layout_tree *tree);
 int layout_position_box(struct layout_tree *tree, struct layout_box *box);
 /* Scroll containers' offsets (scroll.c): the content of each moves by its scroll, and a box anchored inside one follows it. */

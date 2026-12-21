@@ -5,7 +5,9 @@
 // glyph's coverage is its bitmap's texel at the pixel (the glyph's rectangle is
 // on whole pixels).  An image covers a pixel as a rectangle does, with the
 // color of its texel under the pixel's centre (the same steps as the CPU
-// renderer's, in single precision) and its alpha scaled by the item's.  The color goes out premultiplied (its
+// renderer's, in single precision) and its alpha scaled by the item's.  Either is
+// cut by the rounded corners of the clip around it, as the CPU renderer cuts them
+// (one clip's: paint/vulkan.c picks it).  The color goes out premultiplied (its
 // alpha times the coverage, and the color times that), and the blend state
 // (one, one minus source alpha) mixes it over the target.  The atlas is read
 // through a nearest sampler at a texel's centre (no texelFetch, which the
@@ -26,6 +28,9 @@ layout(location = 1) flat in vec4 item_color;
 layout(location = 2) flat in vec4 item_atlas;
 layout(location = 3) flat in vec4 item_source;
 layout(location = 4) flat in vec4 item_texels;
+layout(location = 6) flat in vec4 item_clip;
+layout(location = 7) flat in vec4 item_radius_x;
+layout(location = 8) flat in vec4 item_radius_y;
 
 layout(location = 0) out vec4 color;
 
@@ -33,6 +38,34 @@ layout(location = 0) out vec4 color;
 vec4 fetch(vec2 index)
 {
 	return texture(glyphs, (index + 0.5) / ATLAS);
+}
+
+// How far a corner's curve is in from the clip's side at a height, given how far
+// down the corner the height is (0 at its straight end, 1 at the clip's edge).
+float inset(float radius, float down)
+{
+	down = min(down, 1.0);
+	return radius * (1.0 - sqrt(1.0 - down * down));
+}
+
+// The share of a pixel the rounded clip leaves (1 without one): the part of its
+// row at its middle between the corners' curves, as the CPU renderer cuts it.
+float rounded(vec2 pixel)
+{
+	if (item_clip.z <= item_clip.x)
+		return 1.0;
+	float y = pixel.y + 0.5;
+	float left = item_clip.x;
+	float right = item_clip.z;
+	if (item_radius_x.x > 0.0 && item_radius_y.x > 0.0 && y < item_clip.y + item_radius_y.x)
+		left = max(left, item_clip.x + inset(item_radius_x.x, (item_clip.y + item_radius_y.x - y) / item_radius_y.x));
+	if (item_radius_x.y > 0.0 && item_radius_y.y > 0.0 && y < item_clip.y + item_radius_y.y)
+		right = min(right, item_clip.z - inset(item_radius_x.y, (item_clip.y + item_radius_y.y - y) / item_radius_y.y));
+	if (item_radius_x.z > 0.0 && item_radius_y.z > 0.0 && y > item_clip.w - item_radius_y.z)
+		right = min(right, item_clip.z - inset(item_radius_x.z, (y - (item_clip.w - item_radius_y.z)) / item_radius_y.z));
+	if (item_radius_x.w > 0.0 && item_radius_y.w > 0.0 && y > item_clip.w - item_radius_y.w)
+		left = max(left, item_clip.x + inset(item_radius_x.w, (y - (item_clip.w - item_radius_y.w)) / item_radius_y.w));
+	return clamp(min(right, pixel.x + 1.0) - max(left, pixel.x), 0.0, 1.0);
 }
 
 void main()
@@ -48,7 +81,7 @@ void main()
 		vec2 place = floor((pixel + 0.5 - item_source.xy) * item_source.zw);
 		place = clamp(place, vec2(0.0), item_texels.xy - 1.0);
 		vec4 texel = fetch(floor(item_atlas.xy) + place);
-		float alpha = texel.a * item_color.a * overlap.x * overlap.y;
+		float alpha = texel.a * item_color.a * overlap.x * overlap.y * rounded(pixel);
 		color = vec4(texel.rgb * alpha, alpha);
 		return;
 	}
@@ -75,6 +108,6 @@ void main()
 		coverage = fetch(vec2(texel)).a;
 	}
 
-	float alpha = item_color.a * coverage;
+	float alpha = item_color.a * coverage * rounded(pixel);
 	color = vec4(item_color.rgb * alpha, alpha);
 }

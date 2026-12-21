@@ -845,6 +845,168 @@ layout_clip_axes(
 }
 
 /*
+ * Finds the radii of a box's border box corners in layout units (CSS_TOP_LEFT
+ * and on, horizontal then vertical; a percentage is of the border box's width
+ * or height), shrunk together when two on a side would overlap.  A corner is
+ * round only when both of its radii are.  Reports whether any corner is round.
+ */
+int
+layout_border_radii(
+	const struct layout_box *box,
+	layout_unit radius[4][2])
+{
+	const struct css_length *length;
+	layout_unit whole[2];
+	float factor;
+	float room;
+	int corner;
+	int axis;
+	int round;
+
+	/* The border box's width and height. */
+	whole[0] = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	whole[1] = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+
+	/* Each radius: pixels, or a percentage of the width (horizontal) or the height (vertical). */
+	round = 0;
+	for (corner = 0; corner < 4; corner++) {
+		for (axis = 0; axis < 2; axis++) {
+			length = &box->style->radius[corner][axis];
+			radius[corner][axis] = 0;
+			if (length->unit == CSS_UNIT_PX)
+				radius[corner][axis] = layout_from_px(length->value);
+			if (length->unit == CSS_UNIT_PERCENT)
+				radius[corner][axis] = (layout_unit)((float)whole[axis] * length->value / 100.0f) + layout_from_px(length->offset);
+			if (radius[corner][axis] < 0)
+				radius[corner][axis] = 0;
+		}
+		if (radius[corner][0] == 0 || radius[corner][1] == 0) {
+			radius[corner][0] = 0;
+			radius[corner][1] = 0;
+		} else {
+			round = 1;
+		}
+	}
+
+	/* A square box needs no shape. */
+	if (!round)
+		return 0;
+
+	/* The radii shrink by the same factor until no two on a side overlap. */
+	factor = 1.0f;
+	room = (float)whole[0] / (float)(radius[CSS_TOP_LEFT][0] + radius[CSS_TOP_RIGHT][0] + 1);
+	if (room < factor)
+		factor = room;
+	room = (float)whole[0] / (float)(radius[CSS_BOTTOM_LEFT][0] + radius[CSS_BOTTOM_RIGHT][0] + 1);
+	if (room < factor)
+		factor = room;
+	room = (float)whole[1] / (float)(radius[CSS_TOP_LEFT][1] + radius[CSS_BOTTOM_LEFT][1] + 1);
+	if (room < factor)
+		factor = room;
+	room = (float)whole[1] / (float)(radius[CSS_TOP_RIGHT][1] + radius[CSS_BOTTOM_RIGHT][1] + 1);
+	if (room < factor)
+		factor = room;
+	if (factor < 1.0f) {
+		for (corner = 0; corner < 4; corner++) {
+			radius[corner][0] = (layout_unit)((float)radius[corner][0] * factor);
+			radius[corner][1] = (layout_unit)((float)radius[corner][1] * factor);
+		}
+	}
+
+	/* The box has round corners. */
+	return 1;
+}
+
+/*
+ * Finds the radii of a box's padding box corners: the border box's less the
+ * borders beside them (none below 0).  Reports whether any corner is round.
+ */
+int
+layout_padding_radii(
+	const struct layout_box *box,
+	layout_unit radius[4][2])
+{
+	int corner;
+	int round;
+
+	/* A square border box has a square padding box. */
+	if (!layout_border_radii(box, radius))
+		return 0;
+
+	/* Each radius less the border on its side; a corner with a radius of 0 is square. */
+	round = 0;
+	for (corner = 0; corner < 4; corner++) {
+		radius[corner][0] -= corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? box->border[CSS_LEFT] : box->border[CSS_RIGHT];
+		radius[corner][1] -= corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? box->border[CSS_TOP] : box->border[CSS_BOTTOM];
+		if (radius[corner][0] <= 0 || radius[corner][1] <= 0) {
+			radius[corner][0] = 0;
+			radius[corner][1] = 0;
+		} else {
+			round = 1;
+		}
+	}
+	return round;
+}
+
+/*
+ * Tells whether a rectangle with rounded corners (radii as layout_border_radii
+ * gives them) holds a point: inside the rectangle, and, in a corner's square,
+ * the pixel at the point (the point and a pixel right and down) reaching
+ * inside the corner's ellipse, as a pointer's pixel is tested against a curve.
+ */
+int
+layout_round_holds(
+	layout_unit left,
+	layout_unit top,
+	layout_unit width,
+	layout_unit height,
+	const layout_unit radius[4][2],
+	layout_unit x,
+	layout_unit y)
+{
+	float across;
+	float down;
+	layout_unit centre_x;
+	layout_unit centre_y;
+	layout_unit near_x;
+	layout_unit near_y;
+	int corner;
+	int right;
+	int bottom;
+
+	/* Outside the rectangle. */
+	if (x < left || x >= left + width || y < top || y >= top + height)
+		return 0;
+
+	/* Each round corner: a point in its square must be inside its ellipse. */
+	for (corner = 0; corner < 4; corner++) {
+		if (radius[corner][0] <= 0 || radius[corner][1] <= 0)
+			continue;
+		right = corner == CSS_TOP_RIGHT || corner == CSS_BOTTOM_RIGHT;
+		bottom = corner == CSS_BOTTOM_RIGHT || corner == CSS_BOTTOM_LEFT;
+		centre_x = right ? left + width - radius[corner][0] : left + radius[corner][0];
+		centre_y = bottom ? top + height - radius[corner][1] : top + radius[corner][1];
+		if (right ? x < centre_x : x >= centre_x)
+			continue;
+		if (bottom ? y < centre_y : y >= centre_y)
+			continue;
+		near_x = x;
+		if (!right)
+			near_x = x + LAYOUT_UNIT < centre_x ? x + LAYOUT_UNIT : centre_x;
+		near_y = y;
+		if (!bottom)
+			near_y = y + LAYOUT_UNIT < centre_y ? y + LAYOUT_UNIT : centre_y;
+		across = (float)(near_x - centre_x) / (float)radius[corner][0];
+		down = (float)(near_y - centre_y) / (float)radius[corner][1];
+		if (across * across + down * down > 1.0f)
+			return 0;
+	}
+
+	/* Inside every corner. */
+	return 1;
+}
+
+/*
  * Picks the font a style draws text with.
  */
 void
