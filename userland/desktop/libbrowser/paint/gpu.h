@@ -66,7 +66,19 @@ struct paint_gpu {
 
 	/* The pass (its color format and the layout it leaves the image in), the pipeline and what it binds. */
 	VkFormat format;
+	VkImageLayout final_layout;
 	VkRenderPass pass;
+	/*
+	 * The passes the frame is drawn in when a backdrop filter divides it (the pixels it reads are copied out of the
+	 * image between two): the first clears and ends in the transfer source layout, a middle one starts and ends in
+	 * it, the last starts in it and ends in the final layout.  None when they could not be made.
+	 */
+	VkRenderPass split_first;
+	VkRenderPass split_middle;
+	VkRenderPass split_last;
+	/* The image the frame is drawn into and whether it can be copied out of (the caller says, before the frame is staged): the backdrop filters are drawn apart by the CPU when it cannot. */
+	VkImage target_image;
+	int target_copy;
 	VkDescriptorSetLayout set_layout;
 	VkPipelineLayout layout;
 	VkPipeline pipeline;

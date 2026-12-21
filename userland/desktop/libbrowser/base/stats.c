@@ -116,6 +116,7 @@ static const char *const stats_names[] = {
 	"gpu.layer.hits.count",
 	"gpu.layer.passes.count",
 	"gpu.layer.error",
+	"gpu.backdrop.count",
 	"paint.gradient.pixels",
 	"shell.present.raf.us",
 	"cpu.draw.us",

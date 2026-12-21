@@ -21,8 +21,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The bytes of the push constants the layer shaders share: the frame's size, a tint and the counts. */
-#define LAYER_PUSH_BYTES	48U
+/* The bytes of the push constants the layer shaders share: the frame's size, a tint and the counts, and a backdrop's own shape. */
+#define LAYER_PUSH_BYTES	96U
+#define LAYER_PUSH_FLOATS	24U
 
 static VkResult layer_objects(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_pass(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
@@ -56,6 +57,8 @@ static void layer_quad(float *vertex, const float *rect, const float *part, cons
 static void layer_begin(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_layer *layer, uint32_t width, uint32_t height);
 static void layer_draw(struct paint_gpu *gpu, VkCommandBuffer commands, VkPipeline pipeline, size_t picture, uint32_t block, size_t quad, const float *push);
 static void layer_record_stage(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_stage *stage);
+static int build_other(struct layer_build *build, size_t grab, size_t *spare, int *spare_taken, size_t current, uint32_t width, uint32_t height, size_t *target);
+static void layer_barrier(VkCommandBuffer commands, const struct paint_gpu_layer *layer, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags source_stage, VkPipelineStageFlags target_stage, VkAccessFlags source_access, VkAccessFlags target_access);
 
 _Static_assert(CSS_FILTERS <= LAYER_FUNCTIONS, "a composition applies every color function a filter list can end with");
 
@@ -647,7 +650,12 @@ layer_objects(
 	struct paint_gpu_layers *layers)
 {
 	VkSamplerCreateInfo sampler;
+	VkFormatProperties properties;
 	VkResult error;
+
+	/* Whether a picture can be copied into (a backdrop's pixels are): its image is then made for it. */
+	vkGetPhysicalDeviceFormatProperties(gpu->physical, gpu->format, &properties);
+	layers->transfer = (properties.optimalTilingFeatures & (VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT)) != 0U;
 
 	/* The pass the pictures are drawn in. */
 	error = layer_pass(gpu, layers);
@@ -823,6 +831,7 @@ layer_pipelines(
 	VkShaderModule vertex;
 	VkShaderModule composite;
 	VkShaderModule blur;
+	VkShaderModule mirror;
 	VkResult error;
 
 	/* The layout: a picture in set 0, the uniform block in set 1, the push constants for both stages. */
@@ -863,6 +872,15 @@ layer_pipelines(
 	error = layer_pipeline(gpu, layers, vertex, composite, &layers->composite);
 	if (error == VK_SUCCESS)
 		error = layer_pipeline(gpu, layers, vertex, blur, &layers->blur);
+
+	/* The backdrop's blur is made last, and without it only the backdrops are drawn apart: the pictures stay. */
+	if (error == VK_SUCCESS && paint_gpu_module(gpu, paint_mirror_frag, sizeof(paint_mirror_frag), &mirror) == VK_SUCCESS) {
+		if (layer_pipeline(gpu, layers, vertex, mirror, &layers->mirror) == VK_SUCCESS)
+			wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
+		else
+			layers->mirror = VK_NULL_HANDLE;
+		vkDestroyShaderModule(gpu->device, mirror, NULL);
+	}
 
 	/* The modules are not needed once the pipelines are made. */
 	vkDestroyShaderModule(gpu->device, blur, NULL);
@@ -1031,6 +1049,8 @@ layer_objects_free(
 	layers->uniform_map = NULL;
 
 	/* The device's objects, children before the objects they were made from. */
+	if (layers->mirror != VK_NULL_HANDLE)
+		vkDestroyPipeline(gpu->device, layers->mirror, NULL);
 	if (layers->blur != VK_NULL_HANDLE)
 		vkDestroyPipeline(gpu->device, layers->blur, NULL);
 	if (layers->composite != VK_NULL_HANDLE)
@@ -1049,6 +1069,7 @@ layer_objects_free(
 		vkDestroyRenderPass(gpu->device, layers->pass, NULL);
 
 	/* Nothing is left to destroy twice. */
+	layers->mirror = VK_NULL_HANDLE;
 	layers->blur = VK_NULL_HANDLE;
 	layers->composite = VK_NULL_HANDLE;
 	layers->layout = VK_NULL_HANDLE;
@@ -1104,6 +1125,8 @@ layer_create(
 	image.samples = VK_SAMPLE_COUNT_1_BIT;
 	image.tiling = VK_IMAGE_TILING_OPTIMAL;
 	image.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+	if (layers->transfer)
+		image.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 	image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	gpu->operation = "vkCreateImage";
@@ -2121,8 +2144,8 @@ layer_stage(
 			vertex[1] = job->map_y + job->map[1] * (x - job->map_x) + job->map[3] * (y - job->map_y);
 
 			/* The part of the image the picture fills (the image is a multiple of a step wider). */
-			vertex[2] = corners[corner][0] * (float)job->width / (float)layer->width;
-			vertex[3] = corners[corner][1] * (float)job->height / (float)layer->height;
+			vertex[2] = ((float)job->part_x + corners[corner][0] * (float)job->width) / (float)layer->width;
+			vertex[3] = ((float)job->part_y + corners[corner][1] * (float)job->height) / (float)layer->height;
 
 			/* The clip that cuts it, the same at every corner. */
 			for (known = 0; known < 4U; known++) {
@@ -2221,7 +2244,7 @@ layer_record_stage(
 {
 	const struct paint_gpu_layer *source;
 	struct paint_gpu_layers *layers;
-	float push[12];
+	float push[LAYER_PUSH_FLOATS];
 
 	/* The target is cleared and drawn over its picture's size. */
 	layers = gpu->layers;
@@ -2251,6 +2274,20 @@ layer_record_stage(
 		else
 			push[10] = 1.0f / (float)source->width;
 		layer_draw(gpu, commands, layers->blur, stage->source, stage->block, stage->quad, push);
+	} else if (stage->kind == LAYER_STAGE_BOX) {
+		/* The region's size and the image's, the taps and the first one's offset, and the axis. */
+		source = wb_vector_at(&layers->table, stage->source);
+		push[4] = (float)stage->width;
+		push[5] = (float)stage->height;
+		push[6] = (float)source->width;
+		push[7] = (float)source->height;
+		push[8] = (float)stage->functions;
+		push[9] = stage->tap;
+		if (stage->vertical)
+			push[11] = 1.0f;
+		else
+			push[10] = 1.0f;
+		layer_draw(gpu, commands, layers->mirror, stage->source, 0U, stage->quad, push);
 	} else {
 		/* The shade in the shadow's color, then the picture over it. */
 		push[2] = 2.0f;
@@ -2295,7 +2332,7 @@ layer_record(
 	/* Each picture to draw. */
 	for (index = 0; index < gpu->jobs.count; index++) {
 		job = wb_vector_at(&gpu->jobs, index);
-		if (job->cached)
+		if (job->cached || job->backdrop)
 			continue;
 		layer = wb_vector_at(&layers->table, job->source);
 		layer_begin(gpu, commands, layer, job->width, job->height);
@@ -2330,7 +2367,8 @@ layer_record_composite(
 	const struct paint_gpu_job *job;
 	struct paint_gpu_layers *layers;
 	VkRect2D scissor;
-	float push[12];
+	float push[LAYER_PUSH_FLOATS];
+	int index;
 
 	/* The picture and where it goes. */
 	layers = gpu->layers;
@@ -2343,6 +2381,17 @@ layer_record_composite(
 	push[2] = job->functions > 0 ? 1.0f : 0.0f;
 	push[3] = 1.0f;
 	push[8] = (float)job->functions;
+
+	/* A backdrop's pixels are opaque, covered by the item's opacity and its own shape. */
+	if (job->backdrop) {
+		push[2] = 3.0f;
+		push[3] = job->opacity;
+		for (index = 0; index < 4; index++) {
+			push[12 + index] = job->shape[index];
+			push[16 + index] = job->shape_x[index];
+			push[20 + index] = job->shape_y[index];
+		}
+	}
 
 	/* Cut by the parent's clip, in whole pixels as the CPU renderer cuts the picture of a group. */
 	scissor.offset.x = job->scissor[0];
@@ -2357,4 +2406,278 @@ layer_record_composite(
 	scissor.offset.y = 0;
 	scissor.extent = extent;
 	vkCmdSetScissor(commands, 0U, 1U, &scissor);
+}
+
+/*
+ * Tells whether backdrop filters can be drawn on the device: the pictures can be
+ * copied into, the blur of a backdrop has its pipeline and the uniform block is
+ * mapped.
+ */
+int
+layer_backdrop_ready(
+	const struct paint_gpu *gpu)
+{
+	const struct paint_gpu_layers *layers;
+
+	layers = gpu->layers;
+	if (layers == NULL || layers->disabled || !layers->transfer)
+		return 0;
+	if (layers->mirror == VK_NULL_HANDLE || layers->uniform_map == NULL)
+		return 0;
+	return 1;
+}
+
+/*
+ * Takes the picture a pass of a backdrop's filters draws into: the one that
+ * holds what was copied or the spare, whichever the pass does not read (the
+ * spare is taken when it is first wanted).  Returns 0, or what layer_take_temp
+ * returns.
+ */
+static int
+build_other(
+	struct layer_build *build,
+	size_t grab,
+	size_t *spare,
+	int *spare_taken,
+	size_t current,
+	uint32_t width,
+	uint32_t height,
+	size_t *target)
+{
+	int error;
+
+	/* The copied picture is free again once the passes have gone on from it. */
+	if (current != grab) {
+		*target = grab;
+		return 0;
+	}
+
+	/* The spare. */
+	if (!*spare_taken) {
+		error = build_temp(build, width, height, spare);
+		if (error != 0)
+			return error;
+		*spare_taken = 1;
+	}
+	*target = *spare;
+	return 0;
+}
+
+/*
+ * Makes the passes of a backdrop's filters over the picture of width by height
+ * texels that the drawing so far is copied into, and sets the job to compose
+ * the result (job->layer): the color functions of the list in order and a blur
+ * as three boxes along each axis with the edges mirrored (the CPU renderer's
+ * way; an opacity, a drop shadow and a url do nothing to an opaque backdrop).
+ * The caller says where the pixels come from and go (grab, origin and the rest
+ * of the job).  Returns 0, or ENOTSUP, EINVAL (nothing changes the backdrop) or
+ * ENOMEM and the like when a picture, block or quad could not be had
+ * (everything this took is given back: the caller draws the backdrop another
+ * way).
+ */
+int
+layer_backdrop(
+	struct paint_gpu *gpu,
+	struct paint_gpu_job *job,
+	const struct css_filter *filters,
+	int count,
+	uint32_t width,
+	uint32_t height)
+{
+	const struct css_filter *used[CSS_FILTERS];
+	struct layer_build build;
+	struct paint_gpu_stage stage;
+	struct paint_gpu_layers *layers;
+	float *data;
+	size_t grab;
+	size_t spare;
+	size_t current;
+	size_t target;
+	uint32_t block;
+	int boxes[3][2];
+	int spare_taken;
+	int functions;
+	int next;
+	int box;
+	int axis;
+	int index;
+	int error;
+
+	/* The pictures can take a copy, and the frame has room for another picture. */
+	layers = gpu->layers;
+	if (!layer_backdrop_ready(gpu))
+		return ENOTSUP;
+	if (layers->taken >= PAINT_GPU_LAYERS_FRAME)
+		return ENOMEM;
+
+	/* The functions that change a backdrop. */
+	functions = 0;
+	for (index = 0; index < count && index < CSS_FILTERS; index++) {
+		if (filters[index].kind == CSS_FILTER_URL || filters[index].kind == CSS_FILTER_DROP_SHADOW || filters[index].kind == CSS_FILTER_OPACITY)
+			continue;
+		if (filters[index].kind == CSS_FILTER_BLUR && layer_box_blur(filters[index].amount, boxes) == 0)
+			continue;
+		used[functions++] = &filters[index];
+	}
+	if (functions == 0)
+		return EINVAL;
+
+	/* What it takes is given back if a part cannot be had. */
+	memset(&build, 0, sizeof(build));
+	build.gpu = gpu;
+	build.layers = layers;
+	build.job = job;
+	build.stages = job->stages.count;
+	build.blocks = layers->blocks;
+	build.quads = layers->quads;
+
+	/* The picture the drawing is copied into. */
+	error = build_temp(&build, width, height, &grab);
+	if (error != 0)
+		goto failed;
+	job->source = grab;
+	job->layer = grab;
+	current = grab;
+	spare = 0;
+	spare_taken = 0;
+
+	/* Each function in order: the color functions in a row in one pass, a blur in six. */
+	index = 0;
+	while (index < functions) {
+		error = build_other(&build, grab, &spare, &spare_taken, current, width, height, &target);
+		if (error != 0)
+			goto failed;
+		if (layer_filter_is_color(used[index])) {
+			next = index + 1;
+			while (next < functions && next - index < LAYER_FUNCTIONS && layer_filter_is_color(used[next]))
+				next++;
+			error = build_block(&build, &block, &data);
+			if (error != 0)
+				goto failed;
+			for (box = 0; box < next - index; box++)
+				layer_filter_function(used[index + box], data + (size_t)box * LAYER_FUNCTION_FLOATS);
+			build_pass(&stage, LAYER_STAGE_COLOR, current, target, width, height);
+			stage.block = block;
+			stage.functions = next - index;
+			error = build_stage(&build, &stage);
+			if (error != 0)
+				goto failed;
+			current = target;
+			index = next;
+			continue;
+		}
+
+		/* Three boxes along the rows, then three down the columns. */
+		(void)layer_box_blur(used[index]->amount, boxes);
+		for (axis = 0; axis < 2; axis++) {
+			for (box = 0; box < 3; box++) {
+				if (axis > 0 || box > 0) {
+					error = build_other(&build, grab, &spare, &spare_taken, current, width, height, &target);
+					if (error != 0)
+						goto failed;
+				}
+				build_pass(&stage, LAYER_STAGE_BOX, current, target, width, height);
+				stage.functions = boxes[box][0] + boxes[box][1] + 1;
+				stage.tap = (float)-boxes[box][0];
+				stage.vertical = axis;
+				error = build_stage(&build, &stage);
+				if (error != 0)
+					goto failed;
+				current = target;
+			}
+		}
+		index++;
+	}
+
+	/* The result is composed over the target. */
+	job->layer = current;
+	job->backdrop = 1;
+	layers->taken++;
+
+	/* Succeeded: the passes. */
+	return 0;
+
+failed:
+	build_undo(&build);
+	return error;
+}
+
+/* Puts an image of a picture from one layout to another between two stages, the whole of it. */
+static void
+layer_barrier(
+	VkCommandBuffer commands,
+	const struct paint_gpu_layer *layer,
+	VkImageLayout from,
+	VkImageLayout to,
+	VkPipelineStageFlags source_stage,
+	VkPipelineStageFlags target_stage,
+	VkAccessFlags source_access,
+	VkAccessFlags target_access)
+{
+	VkImageMemoryBarrier barrier;
+
+	memset(&barrier, 0, sizeof(barrier));
+	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barrier.srcAccessMask = source_access;
+	barrier.dstAccessMask = target_access;
+	barrier.oldLayout = from;
+	barrier.newLayout = to;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.image = layer->image;
+	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barrier.subresourceRange.levelCount = 1U;
+	barrier.subresourceRange.layerCount = 1U;
+	vkCmdPipelineBarrier(commands, source_stage, target_stage, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
+}
+
+/*
+ * Records a backdrop's copy and passes between two passes of the page: the part of the
+ * target the job names (it is in the transfer source layout) is copied into the job's
+ * picture, and the passes of the filters carry it to the picture that is composed.
+ */
+void
+layer_record_backdrop(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands,
+	size_t job_index)
+{
+	const struct paint_gpu_job *job;
+	const struct paint_gpu_layer *layer;
+	struct paint_gpu_layers *layers;
+	VkImageCopy copy;
+	size_t pass;
+
+	/* The picture the pixels go into. */
+	layers = gpu->layers;
+	job = wb_vector_at(&gpu->jobs, job_index);
+	layer = wb_vector_at(&layers->table, job->source);
+
+	/* The picture is the copy's destination (what it held is not wanted) once what read or drew it before is done. */
+	layer_barrier(commands, layer, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+	    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+	    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+
+	/* The pixels the filters read. */
+	memset(&copy, 0, sizeof(copy));
+	copy.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	copy.srcSubresource.layerCount = 1U;
+	copy.srcOffset.x = job->grab[0];
+	copy.srcOffset.y = job->grab[1];
+	copy.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	copy.dstSubresource.layerCount = 1U;
+	copy.extent.width = (uint32_t)job->grab[2];
+	copy.extent.height = (uint32_t)job->grab[3];
+	copy.extent.depth = 1U;
+	vkCmdCopyImage(commands, gpu->target_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layer->image,
+	    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &copy);
+
+	/* The picture is read by the passes that follow. */
+	layer_barrier(commands, layer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+	    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+	    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+
+	/* The filters' passes. */
+	for (pass = 0; pass < job->stages.count; pass++)
+		layer_record_stage(gpu, commands, wb_vector_at(&job->stages, pass));
 }
