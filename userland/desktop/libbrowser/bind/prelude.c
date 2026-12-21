@@ -3746,7 +3746,8 @@ bind_viewport_steps(
  * Tells the prelude about the animations of the elements after a layout: op 0 starts a round, 1 names an element that has an
  * animation (its name, and its delay, duration and iteration count in milliseconds and times), 2 ends the round (the elements not named stop),
  * 3 says that a transition runs (the prelude asks for frames, and notes the elements' changes at each of them, until none does), and 4 names
- * an element as 1 does after it went out of the document and came back (an animation it ran is cancelled, and it starts anew).
+ * an element as 1 does after it went out of the document and came back (an animation it ran is cancelled, and it starts anew).  8 added
+ * to 1 or 4 says that the element's animation is paused (its time, and so its events, stand still until it runs again).
  */
 int
 bind_animation_sync(

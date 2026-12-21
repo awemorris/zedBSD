@@ -1352,16 +1352,38 @@
       MAP_DELETE(active, element);
       if (!state.ended && state.started) SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, 0); }, 0);
     }
-    function begin(element, name, delay, duration, iterations) {
-      var state = { name: name, pass: pass, start: 0, end: 0, started: false, ended: false };
-      MAP_SET(active, element, state);
-      state.start = SET_TIMEOUT(function () { state.started = true; fire(element, 'animationstart', name, 0); }, delay > 0 ? delay : 0);
-      if (iterations >= 0 && iterations < Infinity) {
+    // The time an animation has run, in milliseconds: it stands still while the animation is paused.
+    function now() { return PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0; }
+    function elapsed(state) { return state.held >= 0 ? state.held : now() - state.origin; }
+    // Sets an animation's timers for the time it has run: its start until its delay is over, and its end while it runs (a paused one
+    // has no end, and has its start only when its delay is already over, as its time does not move on to it).
+    function arm(element, state) {
+      var at = elapsed(state), wait;
+      CLEAR_TIMEOUT(state.start);
+      CLEAR_TIMEOUT(state.end);
+      state.start = 0;
+      state.end = 0;
+      if (!state.started) {
+        wait = state.delay - at;
+        if (!state.paused || wait <= 0)
+          state.start = SET_TIMEOUT(function () {
+            state.started = true;
+            fire(element, 'animationstart', state.name, 0);
+          }, wait > 0 ? wait : 0);
+      }
+      if (!state.paused && !state.ended && state.iterations >= 0 && state.iterations < Infinity) {
+        wait = state.delay + state.duration * state.iterations - at;
         state.end = SET_TIMEOUT(function () {
           state.ended = true;
-          fire(element, 'animationend', name, duration * iterations / 1000);
-        }, (delay > 0 ? delay : 0) + duration * iterations);
+          fire(element, 'animationend', state.name, state.duration * state.iterations / 1000);
+        }, wait > 0 ? wait : 0);
       }
+    }
+    function begin(element, name, delay, duration, iterations, paused) {
+      var state = { name: name, pass: pass, start: 0, end: 0, started: false, ended: false, delay: delay > 0 ? delay : 0, duration: duration,
+        iterations: iterations, paused: paused, origin: now(), held: paused ? 0 : -1 };
+      MAP_SET(active, element, state);
+      arm(element, state);
     }
     // A transition of the page's transforms runs: a frame callback notes the elements' changes (so that the frame computes their styles again) until none runs.
     var pumping = false;
@@ -1370,7 +1392,8 @@
       else pumping = false;
     }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
-      var state, first, last, item;
+      var state, first, last, item, paused = op >= 8;
+      if (paused) op -= 8;
       if (op === 3) {
         if (!pumping) { pumping = true; REQUEST_ANIMATION_FRAME(pump); }
         return;
@@ -1379,9 +1402,19 @@
       // An element named with op 4 went out of the document since the last layout: what it ran is cancelled, and its animation starts anew.
       if (op === 1 || op === 4) {
         state = MAP_GET(active, element);
-        if (state && state.name === name && op === 1) { state.pass = pass; return; }
+        if (state && state.name === name && op === 1) {
+          state.pass = pass;
+          // Paused, its time is held; running again, it goes on from there (its timers are set again for the time it has run).
+          if (state.paused !== paused) {
+            if (paused) state.held = now() - state.origin;
+            else { state.origin = now() - state.held; state.held = -1; }
+            state.paused = paused;
+            arm(element, state);
+          }
+          return;
+        }
         if (state) stop(element, state);
-        begin(element, name, delay, duration, iterations);
+        begin(element, name, delay, duration, iterations, paused);
         return;
       }
       // The end of a layout: the animations it did not report are gone (taken first, in a list of their own, then stopped).
