@@ -1347,6 +1347,7 @@ box_build_element(
 {
 	struct css_style *style;
 	struct layout_box *box;
+	const struct img_bitmap *image;
 	int out_of_flow;
 	int floating;
 	int replaced;
@@ -1410,8 +1411,9 @@ box_build_element(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BR)
 		kind = LAYOUT_LINE_BREAK;
 
-	/* An <img>, a <video>, or an <object> whose data decoded as an image, is a replaced box. */
+	/* An <img>, a <video>, or an <object> whose data decoded as an image, is a replaced box (the image of an <svg> or an <object> is kept for its box). */
 	replaced = 0;
+	image = NULL;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG)
 		replaced = 1;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
@@ -1419,9 +1421,11 @@ box_build_element(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS)
 		replaced = 1;
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && tree->image_lookup != NULL)
-		replaced = tree->image_lookup(tree->image_context, css, element, style) != NULL;
+		image = tree->image_lookup(tree->image_context, css, element, style);
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT && tree->image_lookup != NULL)
-		replaced = tree->image_lookup(tree->image_context, css, element, style) != NULL;
+		image = tree->image_lookup(tree->image_context, css, element, style);
+	if (image != NULL)
+		replaced = 1;
 	if (replaced && (kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK))
 		kind = LAYOUT_REPLACED;
 
@@ -1491,10 +1495,12 @@ box_build_element(
 	box->floating = floating;
 	box->atomic = atomic;
 
-	/* A replaced box shows its element's image, and has no children. */
+	/* A replaced box shows its element's image (the one found above, or looked up now), and has no children. */
 	if (replaced && !is_control) {
 		box->replaced = 1;
-		if (tree->image_lookup != NULL)
+		if (image != NULL)
+			box->image = image;
+		else if (tree->image_lookup != NULL)
 			box->image = tree->image_lookup(tree->image_context, css, element, box->style);
 	}
 
