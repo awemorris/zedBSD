@@ -644,7 +644,11 @@ images_fetch(
 		if (error != 0)
 			image->failed = 1;
 	} else if (page->loader != NULL && remote) {
-		error = net_loader_client_send(page_client(page), image->location, NET_FETCH_IMAGE, with, images_arrived, image, &image->request);
+		wb_buffer_init(&bytes);
+		error = page_referrer_send(page, NULL, &bytes, &send);
+		if (error == 0)
+			error = net_loader_client_send(page_client(page), image->location, NET_FETCH_IMAGE, &send, images_arrived, image, &image->request);
+		wb_buffer_release(&bytes);
 		if (error != 0)
 			image->failed = 1;
 	} else if (remote) {

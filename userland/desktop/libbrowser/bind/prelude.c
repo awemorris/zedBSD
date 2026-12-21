@@ -3341,45 +3341,18 @@ prelude_referer(
 	const struct net_url *target,
 	struct wb_buffer *out)
 {
-	struct bind_window *current;
-	struct net_url source;
+	struct wb_buffer source;
 	struct wb_buffer text;
 	int error;
 
+	wb_buffer_init(&source);
 	wb_buffer_init(&text);
-	memset(&source, 0, sizeof(source));
-
-	/* The document's own URL, that of the document an about:srcdoc one's frame is in, walked up. */
-	current = window;
-	for (;;) {
-		wb_buffer_clear(&text);
-		error = bind_document_url(current->document, 0, &text);
-		if (error != 0 || !current->owned || current->frame == NULL || strncmp(wb_buffer_string(&text), "about:srcdoc", 12U) != 0)
-			break;
-		current = current->frame->node.document->view;
-		if (current == NULL || current->detached || current->opaque) {
-			wb_buffer_clear(&text);
-			break;
-		}
-	}
-	if (error == 0 && text.length != 0 && net_url_parse(wb_buffer_string(&text), text.length, NULL, &source) == 0 &&
-	    net_http_is_web(source.scheme)) {
-		source.username[0] = '\0';
-		source.password[0] = '\0';
-		wb_buffer_clear(&text);
-		if (net_url_same_origin(&source, target))
-			error = net_url_serialize(&source, 1, &text);
-		else if (strcmp(source.scheme, "https") == 0 && strcmp(target->scheme, "http") == 0)
-			error = 0;
-		else {
-			error = net_url_component(&source, NET_URL_ORIGIN, &text);
-			if (error == 0)
-				error = wb_buffer_append_string(&text, "/");
-		}
-		if (error == 0 && text.length != 0)
-			error = wb_buffer_printf(out, "Referer: %s\r\n", wb_buffer_string(&text));
-	}
-	net_url_release(&source);
+	error = bind_window_referrer_url(window, &source);
+	if (error == 0)
+		error = net_http_referer(wb_buffer_string(&source), target, &text);
+	if (error == 0 && text.length != 0)
+		error = wb_buffer_printf(out, "Referer: %s\r\n", wb_buffer_string(&text));
+	wb_buffer_release(&source);
 	wb_buffer_release(&text);
 	return error;
 }
