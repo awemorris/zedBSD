@@ -2921,6 +2921,19 @@ page_set_time(
 	if (error != 0)
 		return error;
 
+	/* What the layouts left to run a script: the load events of the links they styled in, then document.fonts.ready (before the window's load). */
+	error = page_sheets_fire_links(page);
+	if (error != 0)
+		return error;
+	if (page->fonts_ready_due) {
+		page->fonts_ready_due = 0;
+		error = bind_document_fonts_settle(page->document);
+		if (error == 0)
+			error = bind_checkpoint(page->window);
+		if (error != 0)
+			return error;
+	}
+
 	/* Drain responses only outside loader callbacks, after the ordinary timers. */
 	error = page_frames_checkpoint(page);
 	if (error != 0)
@@ -2958,6 +2971,13 @@ page_next_timer(
 
 	/* The window keeps the timers. */
 	found = bind_next_timer(page->window, due);
+
+	/* What a layout left for page_set_time is due at once. */
+	if (page->link_events.count != 0 || page->fonts_ready_due) {
+		if (!found || *due > page->now)
+			*due = page->now;
+		found = 1;
+	}
 
 	/* Whether there is one. */
 	return found;
