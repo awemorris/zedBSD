@@ -1988,6 +1988,11 @@ bind_window_install(
 			return error;
 	}
 
+	/* The isTrusted accessor each event has of its own. */
+	error = bind_event_install(window);
+	if (error != 0)
+		return error;
+
 	/* The global object is a Window, whose prototype chain passes through the WindowProperties object. */
 	properties = vm_object_create(window->realm->heap, window->prototypes[BIND_EVENT_TARGET]);
 	if (properties == NULL)
@@ -3378,6 +3383,8 @@ window_trace(
 		vm_heap_mark(heap, window->attribute_navigator);
 	if (window->joint_hook != NULL)
 		vm_heap_mark(heap, window->joint_hook);
+	if (window->event_is_trusted != NULL)
+		vm_heap_mark(heap, window->event_is_trusted);
 	bind_remote_trace(heap, window);
 	if (window->listeners != NULL)
 		vm_heap_mark(heap, window->listeners);
