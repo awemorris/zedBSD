@@ -409,6 +409,11 @@ size_t bind_tape_ports(const struct bind_tape *tape, uint64_t *ids, size_t max);
 #define BIND_REMOTE_PARENT	1
 #define BIND_REMOTE_TOP		2
 
+/* What a frame's window or the page's asks of the other through bind_remote_calls's history: a step recorded, a history.go() (up to the top-level window), a traversal (down to the frame). */
+#define BIND_REMOTE_HISTORY_RECORD	0
+#define BIND_REMOTE_HISTORY_TRAVERSE	1
+#define BIND_REMOTE_HISTORY_GO		2
+
 /* What a caller asks of a window of another agent (bind_remote_calls's info). */
 #define BIND_REMOTE_CLOSED	0
 #define BIND_REMOTE_LENGTH	1
@@ -440,6 +445,12 @@ size_t bind_tape_ports(const struct bind_tape *tape, uint64_t *ids, size_t max);
  * receives first; port_close closes an end (the messages that waited for it
  * and the ends they carry are let go); port_forget closes the ends a window
  * is the home of.
+ *
+ * history carries the steps of the page's joint session history between the
+ * agents: from a frame to its top-level window, a step the frame made (RECORD:
+ * a is the entry it left, b the entry it went to) or its history.go() (GO: a is
+ * the delta as a signed number); from the top-level window to the frame the
+ * element of number frame shows, a traversal to an entry (TRAVERSE: a is its handle).
  */
 struct bind_remote_calls {
 	int (*post)(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
@@ -453,6 +464,7 @@ struct bind_remote_calls {
 	int (*port_claim)(void *context, struct bind_window *window, uint64_t id, int64_t *next);
 	void (*port_close)(void *context, uint64_t id);
 	void (*port_forget)(void *context, struct bind_window *window);
+	int (*history)(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */

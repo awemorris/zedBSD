@@ -79,7 +79,8 @@ enum remote_entry_kind {
 	REMOTE_ENTRY_POINTER,
 	REMOTE_ENTRY_KEY,
 	REMOTE_ENTRY_PORT,
-	REMOTE_ENTRY_BEFOREUNLOAD
+	REMOTE_ENTRY_BEFOREUNLOAD,
+	REMOTE_ENTRY_TRAVERSE
 };
 
 /*
@@ -88,7 +89,7 @@ enum remote_entry_kind {
  * the sender is to the frame), a message for a message port at home in the
  * frame (its tape, the end's number and the message's number), a pointer's input (type, pointer)
  * or a key's (type, key, code, repeat, modifiers), or a beforeunload asked
- * for (its serial).
+ * for (its serial), or a traversal to an entry of the frame's history (its handle).
  */
 struct remote_entry {
 	int kind;
@@ -110,6 +111,7 @@ struct remote_entry {
 	uint64_t port;
 	int64_t seq;
 	uint64_t serial;
+	uint32_t handle;
 	char *origin;
 	char *target;
 	int source;
@@ -126,7 +128,8 @@ enum remote_up_kind {
 	REMOTE_UP_MESSAGE,
 	REMOTE_UP_NAVIGATE,
 	REMOTE_UP_LOADED,
-	REMOTE_UP_PORT
+	REMOTE_UP_PORT,
+	REMOTE_UP_JOINT
 };
 
 /*
@@ -135,7 +138,9 @@ enum remote_up_kind {
  * BIND_REMOTE_CHILD), of its parent or of its top, or the end of its load;
  * the runner is the thread that delivers it.  A message for a message port
  * at home in a window of the view's agent has no frame (remote is NULL): its
- * tape, the end's number and the message's number.
+ * tape, the end's number and the message's number.  A step of the page's joint
+ * session history goes to the top (target BIND_REMOTE_TOP): its kind of step
+ * (a BIND_REMOTE_HISTORY_) and its two numbers.
  */
 struct remote_up {
 	struct view_remote *remote;
@@ -149,6 +154,9 @@ struct remote_up {
 	char *target_origin;
 	char *url;
 	int replace;
+	int op;
+	uint32_t a;
+	uint32_t b;
 };
 
 /*
@@ -224,6 +232,8 @@ struct view_remote {
 	double seen[4];
 	int seen_any;
 	int seen_changed;
+	/* The history of the iframe's frame, shared with its element (held, so that the next document is told it). */
+	struct bind_session *session;
 };
 
 /* The frames of other agents of a view. */
@@ -242,10 +252,12 @@ struct view_remotes {
 static int remote_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 static int remote_navigate(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
 static int remote_info(void *context, int kind, uint64_t frame, int what);
+static int remote_history(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
 static uint64_t remote_frame_number(void *context, const struct dom_element *element);
 static int child_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 static int child_navigate(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
 static int child_info(void *context, int kind, uint64_t frame, int what);
+static int child_history(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
 static uint64_t child_frame_number(void *context, const struct dom_element *element);
 static int remote_port_open(void *context, uint64_t reserve, uint64_t *stay, uint64_t *move);
 static int remote_port_send(void *context, uint64_t id, struct bind_tape *tape);
@@ -310,7 +322,8 @@ const struct bind_remote_calls view_remote_parent_calls = {
 	remote_port_move,
 	remote_port_claim,
 	remote_port_close,
-	remote_port_forget
+	remote_port_forget,
+	remote_history
 };
 
 /* How the window of a frame's page reaches its parent and its top. */
@@ -325,7 +338,8 @@ static const struct bind_remote_calls remote_child_calls = {
 	child_port_move,
 	child_port_claim,
 	child_port_close,
-	child_port_forget
+	child_port_forget,
+	child_history
 };
 
 /* Where the messages of the message ports that cross agents go once their end is at home (ports.h). */
@@ -581,6 +595,12 @@ view_remotes_load(
 		error = net_loader_client_open(page->loader, remote_notify, remote, &remote->client);
 	if (error == 0)
 		error = wb_vector_push(&remote->inbox, &entry);
+	if (error == 0) {
+		/* The history of the frame goes on in this agent (the document it takes the history). */
+		remote->session = bind_session_share(element);
+		if (remote->session == NULL)
+			error = ENOMEM;
+	}
 	if (error != 0) {
 		remote_entry_free(&entry);
 		remote_release(remote);
@@ -618,8 +638,6 @@ view_remotes_load(
 	element->frame_remote = remote;
 	element->frame_proxy = NULL;
 
-	/* The history a document of this agent left for the next one is not for the other agent's. */
-	bind_session_reset(element);
 	element->frame_listeners = NULL;
 	element->frame_listeners_origin = NULL;
 	remote->loading = 1;
@@ -1054,6 +1072,12 @@ view_remotes_deliver(
 			else if (window != NULL)
 				error = bind_window_request_navigation(window, &initiator, up->url, up->replace);
 			break;
+		case REMOTE_UP_JOINT:
+			if (up->op == BIND_REMOTE_HISTORY_RECORD)
+				error = bind_joint_record_frame(window, element, up->a, up->b);
+			else if (up->op == BIND_REMOTE_HISTORY_GO)
+				error = bind_joint_go_own(window, (int32_t)up->a);
+			break;
 		case REMOTE_UP_LOADED:
 			if (remote->loading) {
 				remote->loading = 0;
@@ -1476,6 +1500,45 @@ remote_info(
 	return value;
 }
 
+/* A traversal the page's top-level window asks of the frame an iframe shows (a step undone or done again): queued for the frame's thread. */
+static int
+remote_history(
+	void *context,
+	struct bind_window *from,
+	int op,
+	uint64_t frame,
+	uint32_t a,
+	uint32_t b)
+{
+	struct view_remotes *remotes;
+	struct view_remote *remote;
+	struct remote_entry entry;
+	int error;
+
+	UNUSED_PARAMETER(from);
+	UNUSED_PARAMETER(b);
+	if (op != BIND_REMOTE_HISTORY_TRAVERSE)
+		return ENOENT;
+
+	/* The entry, for the frame under the frames' lock. */
+	remotes = view_frames_remotes(context);
+	memset(&entry, 0, sizeof(entry));
+	entry.kind = REMOTE_ENTRY_TRAVERSE;
+	entry.handle = a;
+	bind_tape_init(&entry.tape);
+	error = ENOENT;
+	wb_mutex_lock(&remotes->lock);
+
+	remote = remote_find(remotes, frame);
+	if (remote != NULL)
+		error = remote_queue(remote, &entry, 1);
+
+	wb_mutex_unlock(&remotes->lock);
+	if (error != 0)
+		remote_entry_discard(remotes, &entry);
+	return error;
+}
+
 /* The number of the frame an iframe of the view's agent shows (0: none). */
 static uint64_t
 remote_frame_number(
@@ -1596,6 +1659,34 @@ child_info(
 
 	wb_mutex_unlock(&remote->remotes->lock);
 	return value;
+}
+
+/* A step of the page's joint session history a frame made, or its history.go(): queued for the top-level window of the view's agent. */
+static int
+child_history(
+	void *context,
+	struct bind_window *from,
+	int op,
+	uint64_t frame,
+	uint32_t a,
+	uint32_t b)
+{
+	struct view_remote *remote;
+	struct remote_up up;
+
+	UNUSED_PARAMETER(from);
+	UNUSED_PARAMETER(frame);
+	if (op != BIND_REMOTE_HISTORY_RECORD && op != BIND_REMOTE_HISTORY_GO)
+		return ENOENT;
+	remote = context;
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_JOINT;
+	up.target = BIND_REMOTE_TOP;
+	up.op = op;
+	up.a = a;
+	up.b = b;
+	bind_tape_init(&up.tape);
+	return remote_up(remote, &up);
 }
 
 /* A frame's page has no frames of other agents (its iframes keep its agent). */
@@ -2418,6 +2509,8 @@ remote_round(
 			remote_round_port(remote, entry);
 		else if (entry->kind == REMOTE_ENTRY_BEFOREUNLOAD)
 			remote_before_unload_run(remote, agent);
+		else if (entry->kind == REMOTE_ENTRY_TRAVERSE)
+			(void)bind_joint_traverse_own(remote->own->window, entry->handle);
 		else
 			remote_input(remote, entry);
 		vm_agent_task_end(agent);
@@ -2547,6 +2640,11 @@ remote_show(
 
 	/* The Content-Security-Policies of its response's headers, before its first script runs. */
 	error = page_policy_install(made->window, entry->headers, entry->headers_length, entry->url);
+	/* The frame's history, which the document takes as it is made (its URL and origin are the response's). */
+	if (error == 0)
+		error = page_note_location(made, entry->url);
+	if (error == 0)
+		error = bind_session_attach(made->window, remote->session);
 	if (error == 0)
 		error = page_load_bytes(made, entry->body, entry->length, entry->url, entry->mime, entry->mime_length);
 	vm_agent_task_end(agent);
@@ -2958,6 +3056,7 @@ remote_release(
 		net_loader_client_close(remote->client);
 	paint_scene_release(remote->scene);
 	bind_frame_tally_release(remote->tally);
+	bind_session_release(remote->session);
 	wb_cond_destroy(&remote->changed);
 	wb_cond_destroy(&remote->answered);
 	wb_mutex_destroy(&remote->lock);
