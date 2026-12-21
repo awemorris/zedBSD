@@ -14,6 +14,7 @@
 #include "base/os-file.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,7 @@ static struct vm_realm *modules_realm(const struct page_modules *m);
 static int modules_base(const struct page_modules *m, struct wb_buffer *out);
 static int modules_of(struct page *page, struct bind_window *window, int create, struct page_modules **modules);
 static void modules_release(struct page_modules *m);
+static int modules_run(struct page *page, struct page_modules *m, size_t end);
 static int module_resolve(void *context, const char *base, const uint16_t *specifier,
 	size_t length, struct wb_buffer *url);
 static int module_fetch(void *context, const char *url, struct wb_units *source);
@@ -554,9 +556,6 @@ page_modules_run(
 	struct bind_window *window)
 {
 	struct page_modules *m;
-	struct page_inline_module *entry;
-	unsigned opens;
-	size_t index;
 	int status;
 
 	status = modules_of(page, window, 0, &m);
@@ -564,7 +563,34 @@ page_modules_run(
 		return 0;
 	if (status != 0)
 		return status;
-	if (m->scripts.count == 0)
+	return modules_run(page, m, SIZE_MAX);
+}
+
+/*
+ * Runs the page's own parser-inserted modules among the first end of its list that have not run: a deferred
+ * script waits for the modules the parser queued before it, as both wait in one list in document order.
+ */
+int
+page_modules_run_before(
+	struct page *page,
+	size_t end)
+{
+	return modules_run(page, &page->modules, end);
+}
+
+/* Runs the parser-inserted modules among the first end of a module state's list that have not run. */
+static int
+modules_run(
+	struct page *page,
+	struct page_modules *m,
+	size_t end)
+{
+	struct page_inline_module *entry;
+	unsigned opens;
+	size_t index;
+	int status;
+
+	if (m->scripts.count == 0 || end == 0)
 		return 0;
 	status = module_graph_ensure(m);
 	if (status != 0)
@@ -572,7 +598,7 @@ page_modules_run(
 
 	/* A script inserted a module runs as a task of its own: the ones the parser queued run here. */
 	opens = page->stream_opens;
-	for (index = 0; index < m->scripts.count; index++) {
+	for (index = 0; index < m->scripts.count && index < end; index++) {
 
 		/* A module that opened the page's document stops the run: the ones its parse queues run at its end. */
 		if (m == &page->modules && page->stream_opens != opens)

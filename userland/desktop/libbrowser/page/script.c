@@ -5644,6 +5644,8 @@ struct page_deferred {
 	struct vm_string *src;
 	/* It ran, or a script opened the document before it did: it does not run (again). */
 	int dropped;
+	/* The page's own modules queued when the parser reached it: they run before it, as both wait in one list. */
+	size_t modules_before;
 };
 
 /* Keeps a parser-inserted deferred script, with its src, until the parse ends. */
@@ -5663,6 +5665,7 @@ script_defer(
 		return ENOMEM;
 	entry->element = script;
 	entry->src = src;
+	entry->modules_before = page->modules.scripts.count;
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&entry->element);
 	if (error != 0) {
 		free(entry);
@@ -5757,7 +5760,11 @@ page_deferred_release(
 	page->deferred_scripts.count = 0;
 }
 
-/* Runs the parser-inserted deferred scripts, in document order, once parsing has ended. */
+/*
+ * Runs the scripts that wait for the parse to end, in document order, once parsing has ended: the
+ * parser-inserted deferred scripts and the page's own parser-inserted modules (the standard's one list of
+ * scripts that will execute when the document has finished parsing).
+ */
 int
 page_deferred_run(
 	struct page *page)
@@ -5776,9 +5783,14 @@ page_deferred_run(
 	opens = page->stream_opens;
 	for (index = 0; error == 0 && index < page->deferred_scripts.count; index++) {
 		entry = *(struct page_deferred **)wb_vector_at(&page->deferred_scripts, index);
-		script = entry->element;
 		if (entry->dropped)
 			continue;
+
+		/* The modules the parser queued before it run first; one that opened the document stops the run. */
+		error = page_modules_run_before(page, entry->modules_before);
+		if (error != 0 || page->stream_opens != opens)
+			break;
+		script = entry->element;
 		entry->dropped = 1;
 
 		/* One moved to another document, or into a template's contents, does not run, and hears nothing. */
@@ -5799,6 +5811,10 @@ page_deferred_run(
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
 	}
+
+	/* The modules the parser queued after the last of them. */
+	if (error == 0 && page->stream_opens == opens)
+		error = page_modules_run(page, NULL);
 
 	/* Those that ran or were dropped go (a fatal error drops the rest); a script-created parse's own wait for its end. */
 	if (error != 0)

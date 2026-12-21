@@ -675,6 +675,8 @@ int page_module_enqueue(struct page *page, struct bind_window *window, struct do
 int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url);
 int page_module_run(struct page *page, struct bind_window *window, const char *url, struct dom_element *element);
 int page_modules_run(struct page *page, struct bind_window *window);
+/* Runs the page's own parser-inserted modules among the first end of its list that have not run (module.c). */
+int page_modules_run_before(struct page *page, size_t end);
 /* Drops the page's own parser-inserted modules that have not run (module.c). */
 void page_modules_drop(struct page *page);
 void page_modules_prune(struct page *page);
