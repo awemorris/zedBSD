@@ -27,6 +27,14 @@
  * all but the Strict ones (with an unsafe method, only the None ones and
  * those without SameSite set in the last two minutes) and may set any.
  * A None cookie must be Secure.
+ * A Domain that is a public suffix makes a host-only cookie when it is
+ * the host itself, and no cookie otherwise.  Only a secure URL (https,
+ * wss, or a loopback host: localhost, a name under it, 127.0.0.0/8,
+ * [::1]) sets or gets a Secure cookie, and an insecure one may not set a
+ * cookie over a Secure one of its name.  A name starting with __Secure-
+ * (in any case) needs Secure; one starting with __Host- also needs no
+ * Domain and a Path of "/"; a cookie without a name may not have a value
+ * that starts with either.
  *
  * The jar keeps its persistent cookies in the instance's storage
  * (BROWSER_STORAGE_COOKIES, one record per cookie, storage/records.h): it
@@ -152,6 +160,9 @@ static int cookie_path_matches(const char *request_path, const char *path);
 static void cookie_default_path(const char *request_path, struct wb_buffer *out);
 static int cookie_attribute(const char *text, size_t length, const char *name, const char **value, size_t *value_length);
 static void cookie_lower(char *text);
+static int cookie_secure_url(const struct net_url *url);
+static int cookie_prefixed(const char *text, const char *prefix);
+static int cookie_shadows_secure(const struct net_cookie_jar *jar, const struct cookie *cookie);
 
 /*
  * Opens a cookie jar over a storage queue, with the persistent cookies
@@ -574,6 +585,9 @@ cookie_store(
 	int has_max_age;
 	int has_expires;
 	unsigned same_site;
+	int path_given;
+	int secure_url;
+	int allowed;
 	int expired;
 	int matches;
 	int found;
@@ -605,6 +619,7 @@ cookie_store(
 	max_age_expires = 0;
 	date_expires = 0;
 	same_site = WB_STORAGE_COOKIE_SAME_SITE_UNSET;
+	path_given = 0;
 	attributes = pair_end;
 	while (attributes < header + length) {
 		attributes++;
@@ -632,6 +647,7 @@ cookie_store(
 		if (found && value_length > 0 && *value == '/') {
 			free(cookie.path);
 			cookie.path = cookie_copy(value, value_length);
+			path_given = 1;
 		}
 
 		/* Max-Age: seconds from now (zero or less is already over); a later valid one replaces an earlier one. */
@@ -703,6 +719,15 @@ cookie_store(
 		cookie.host_only = 1;
 	}
 
+	/* A Domain that is a public suffix: a host-only cookie when it is the host itself, else no cookie. */
+	if (!cookie.host_only && cookie.domain != NULL && url->host != NULL && net_psl_registrable_domain(cookie.domain) == NULL) {
+		if (strcmp(cookie.domain, url->host) != 0) {
+			cookie_free(&cookie);
+			return 0;
+		}
+		cookie.host_only = 1;
+	}
+
 	/* A cookie that could not be copied, or whose domain misses the host, is not kept. */
 	matches = 0;
 	if (cookie.domain != NULL && cookie.name != NULL && cookie.value != NULL && url->host != NULL)
@@ -724,6 +749,24 @@ cookie_store(
 	if (cookie.path == NULL) {
 		cookie_free(&cookie);
 		return ENOMEM;
+	}
+
+	/* Secure only from a secure URL; the prefixes; an insecure URL leaves a Secure cookie of the name alone. */
+	secure_url = cookie_secure_url(url);
+	allowed = 1;
+	if (cookie.secure && !secure_url)
+		allowed = 0;
+	if (cookie.name[0] == '\0' && (cookie_prefixed(cookie.value, "__secure-") || cookie_prefixed(cookie.value, "__host-")))
+		allowed = 0;
+	if (cookie_prefixed(cookie.name, "__secure-") && !cookie.secure)
+		allowed = 0;
+	if (cookie_prefixed(cookie.name, "__host-") && (!cookie.secure || !cookie.host_only || !path_given || strcmp(cookie.path, "/") != 0))
+		allowed = 0;
+	if (allowed && !secure_url && cookie_shadows_secure(jar, &cookie))
+		allowed = 0;
+	if (!allowed) {
+		cookie_free(&cookie);
+		return 0;
 	}
 
 	/* A script cannot set a cookie only HTTP may see. */
@@ -805,7 +848,7 @@ cookie_pairs(
 	const char *host;
 	size_t index;
 	int64_t now;
-	int is_https;
+	int secure_url;
 	int written;
 	int matches;
 	int error;
@@ -815,7 +858,7 @@ cookie_pairs(
 	if (host == NULL)
 		return 0;
 	now = cookie_now();
-	is_https = !strcmp(url->scheme, "https");
+	secure_url = cookie_secure_url(url);
 	written = 0;
 	error = 0;
 	index = 0;
@@ -840,7 +883,7 @@ cookie_pairs(
 		if (!matches)
 			continue;
 		matches = cookie_path_matches(url->path, cookie->path);
-		if (!matches || (cookie->secure && !is_https))
+		if (!matches || (cookie->secure && !secure_url))
 			continue;
 
 		/* A script does not see an HttpOnly cookie; SameSite keeps it from some requests. */
@@ -1708,4 +1751,69 @@ cookie_lower(
 		if (*text >= 'A' && *text <= 'Z')
 			*text = (char)(*text + 0x20);
 	}
+}
+
+/* Tells whether a URL is secure for cookies: https or wss, or http or ws to a loopback host (localhost, a name under it, 127.0.0.0/8 or [::1]). */
+static int
+cookie_secure_url(
+	const struct net_url *url)
+{
+	const char *host;
+	size_t length;
+
+	/* The secure schemes. */
+	if (strcmp(url->scheme, "https") == 0 || strcmp(url->scheme, "wss") == 0)
+		return 1;
+	host = url->host;
+	if (host == NULL || (strcmp(url->scheme, "http") != 0 && strcmp(url->scheme, "ws") != 0))
+		return 0;
+
+	/* A loopback host (the URL parser writes an IPv4 address in dotted decimal and a host ending in a number is one). */
+	length = strlen(host);
+	if (strcmp(host, "localhost") == 0 || strcmp(host, "[::1]") == 0)
+		return 1;
+	if (length > 10U && strcmp(host + length - 10U, ".localhost") == 0)
+		return 1;
+	return strncmp(host, "127.", 4) == 0 && host[length - 1U] >= '0' && host[length - 1U] <= '9';
+}
+
+/* Tells whether a text starts with a prefix (given in lower case), ignoring the case of the text. */
+static int
+cookie_prefixed(
+	const char *text,
+	const char *prefix)
+{
+	int c;
+
+	/* Each byte of the prefix; a short text differs at its end. */
+	for (; *prefix != '\0'; prefix++, text++) {
+		c = (unsigned char)*text;
+		if (c >= 'A' && c <= 'Z')
+			c += 0x20;
+		if (c != (unsigned char)*prefix)
+			return 0;
+	}
+	return 1;
+}
+
+/* Tells whether the jar holds a Secure cookie of the cookie's name whose domain and path overlap its own. */
+static int
+cookie_shadows_secure(
+	const struct net_cookie_jar *jar,
+	const struct cookie *cookie)
+{
+	const struct cookie *old;
+	size_t index;
+
+	/* Each cookie of the jar. */
+	for (index = 0; index < jar->count; index++) {
+		old = &jar->cookies[index];
+		if (!old->secure || strcmp(old->name, cookie->name) != 0)
+			continue;
+		if (!cookie_domain_matches(old->domain, cookie->domain) && !cookie_domain_matches(cookie->domain, old->domain))
+			continue;
+		if (cookie_path_matches(cookie->path, old->path))
+			return 1;
+	}
+	return 0;
 }
