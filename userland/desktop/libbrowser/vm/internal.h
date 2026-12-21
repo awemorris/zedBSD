@@ -388,6 +388,9 @@ int vm_enqueue_job_from(struct vm_realm *realm, vm_value callback, vm_value argu
 int vm_interpret_start(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, struct vm_generator *generator, vm_value *result, int *suspended);
 int vm_interpret_resume(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how, vm_value *result, int *suspended);
 
+/* Moves a foreign run's pending exception to the realm that entered it (function.c). */
+void vm_transfer_exception(struct vm_realm *caller, struct vm_realm *callee, int status);
+
 /* Generators (generator.c). */
 extern const struct vm_cell_type vm_generator_type;
 int vm_generator_continue(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);

@@ -490,6 +490,9 @@ struct bind_window {
 	int top_navigation_replace;
 	/* The referrer policy its hyperlink asked for (a NET_REFERRER_*; 0: the document's). */
 	int top_navigation_policy;
+	/* The origin of the window whose script asked for it when it was another window's (top_navigation_foreign; 0: its own). */
+	struct bind_origin top_navigation_initiator;
+	int top_navigation_foreign;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *animation_hook;
 	/* The prelude's function that starts and stops the transition events of the page's elements (NULL until the prelude sets it). */
@@ -511,6 +514,11 @@ struct bind_window {
 	struct vm_cell *frame_proxy_maker;
 	/* The prelude's function that fires the navigate event before the frame's element loads another source (NULL until the prelude sets it). */
 	struct vm_cell *attribute_navigator;
+	/*
+	 * The prelude's function of the joint session history (NULL until the prelude sets it): a top-level window's keeps
+	 * the steps its frames record, a frame's traverses to an entry when the top-level window undoes or redoes a step.
+	 */
+	struct vm_cell *joint_hook;
 	/*
 	 * Windows of other agents (remote.c): the functions of the remote
 	 * prelude (the proxy maker, the message's writer and reader; NULL until

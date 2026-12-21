@@ -57,7 +57,7 @@
     function deliver(o) {
       if (o._lcpQueued) return;
       o._lcpQueued = true;
-      setTimeout(function () {
+      SET_TIMEOUT(function () {
         o._lcpQueued = false;
         var entries = o._lcpPending;
         o._lcpPending = [];
@@ -216,7 +216,7 @@
     function schedule() {
       if (scheduled || !active) return;
       scheduled = true;
-      requestAnimationFrame(function () { setTimeout(scan, 0); });
+      REQUEST_ANIMATION_FRAME(function () { SET_TIMEOUT(scan, 0); });
     }
     function start() {
       if (active) return;

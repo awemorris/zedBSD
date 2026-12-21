@@ -10,7 +10,7 @@
   function portFlush(port) {
     if (port._pending || !port._started || port._queue.length === 0) return;
     port._pending = true;
-    setTimeout(function () {
+    SET_TIMEOUT(function () {
       var item, ev;
       port._pending = false;
       while (port._open && port._queue.length !== 0) {
@@ -173,7 +173,7 @@
   if (!g.MessageChannel) { def(g, 'MessagePort', MessagePort); def(g, 'MessageChannel', MessageChannel); }
   if (!g.requestIdleCallback) {
     def(g, 'requestIdleCallback', function requestIdleCallback(f) {
-      return setTimeout(function () { f({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 1);
+      return SET_TIMEOUT(function () { f({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 1);
     });
-    def(g, 'cancelIdleCallback', function cancelIdleCallback(id) { clearTimeout(id); });
+    def(g, 'cancelIdleCallback', function cancelIdleCallback(id) { CLEAR_TIMEOUT(id); });
   }
