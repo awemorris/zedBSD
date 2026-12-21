@@ -1491,6 +1491,26 @@ gpu_group_filtered(
 	return 0;
 }
 
+/* Reports whether a group's items hold a filtered group or a backdrop that is drawn (a picture does not draw them). */
+static int
+gpu_group_holds_filter(
+	const struct paint_list *list,
+	size_t start,
+	size_t end)
+{
+	const struct paint_item *item;
+	size_t index;
+
+	for (index = start + 1; index < end && index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_GROUP && paint_group_draws(item) && gpu_group_filtered(item))
+			return 1;
+		if (item->kind == PAINT_BACKDROP && paint_group_draws(item))
+			return 1;
+	}
+	return 0;
+}
+
 /* The innermost level of the staging: the page, or the picture of the group last opened. */
 static struct gpu_level *
 gpu_level_top(
@@ -1958,6 +1978,7 @@ gpu_stage(
 	int outcome;
 	int skipped;
 	int status;
+	int apart;
 
 	/* Starts the frame's instances, commands and jobs empty. */
 	wb_vector_clear(&gpu->staged);
@@ -2041,12 +2062,15 @@ gpu_stage(
 				continue;
 			end = paint_group_end(list, index, list->items.count);
 
+			/* A turned group of the page that holds a filtered group or a backdrop is drawn apart by the CPU renderer, as a filtered group is. */
+			apart = gpu_group_filtered(used) || (stager.depth == 0 && gpu_group_holds_filter(list, index, end + 1));
+
 			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
-			if (!gpu_group_filtered(used) && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
+			if (!apart && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
 				end = list->items.count;
 			if (gpu_group_shows_layer(list, index, end, level->video))
 				continue;
-			if (gpu_group_filtered(used)) {
+			if (apart) {
 				if (stager.depth > 0) {
 					wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
 					index = end;
