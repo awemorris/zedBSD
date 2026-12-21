@@ -2018,7 +2018,8 @@ A static function with one of the two is kept even if nothing calls it.
 .PP
 The builtins
 .BR __builtin_frame_address ,
-.B __builtin_unwind_init
+.BR __builtin_unwind_init ,
+.B __builtin___clear_cache
 and the three
 .BR __builtin_add_overflow ,
 .B __builtin_sub_overflow
@@ -2034,6 +2035,13 @@ takes the level 0 only and gives the frame pointer of the function (x86_64, arm6
 riscv64; the other targets report an error).
 .B __builtin_unwind_init
 makes the prologue of the function save every register that a call preserves.
+.B __builtin___clear_cache
+takes the addresses of the first byte of a range of code and of the byte after it, and
+has no value.
+The x86_64 and i386 targets need no instruction for it, so the arguments are only
+evaluated; every other target calls the function
+.B __clear_cache
+with the two addresses, which the C library of the target has to provide.
 The overflow builtins take two integers of any types up to 64 bits and a pointer to the
 integer that receives the result.
 They give 1 when the result in mathematics does not fit that integer, and in any case store
