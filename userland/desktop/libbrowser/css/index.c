@@ -459,6 +459,8 @@ index_features_selector(
 					/* An "of S" counts the siblings that match S, before and after the element. */
 					if (simple->argument_count != 0)
 						*features |= CASCADE_FEATURE_NTH_OF;
+					if (simple->pseudo == CSS_PSEUDO_NTH_LAST_CHILD || simple->pseudo == CSS_PSEUDO_NTH_LAST_OF_TYPE)
+						*features |= CASCADE_FEATURE_NTH_LAST;
 					*features |= CASCADE_FEATURE_STRUCTURE;
 					break;
 				case CSS_PSEUDO_FIRST_CHILD:

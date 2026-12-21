@@ -48,6 +48,8 @@
 #define CASCADE_HAS_VISITS	4096U
 #define CASCADE_HAS_WORDS	24U
 #define CASCADE_HAS_RUN	32U
+/* How many children of a parent that gained or lost one a :has() looks at one by one before the parent is marked instead (marking it restyles everything below it). */
+#define CASCADE_HAS_CHILD_RUN	1024U
 #define CASCADE_HAS_BUDGET	16384U
 
 /* The most declarations one pending declaration expands into (a shorthand's longhands). */
@@ -458,6 +460,7 @@ static int cascade_style_same_but_custom(const struct css_style *kept, const str
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
 static int cascade_selector_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector, size_t index, struct dom_element *anchor);
 static int cascade_anchored(struct dom_element *element, int combinator, struct dom_element *anchor);
 static int cascade_language(struct dom_element *element, const struct vm_string *range);
@@ -6585,6 +6588,7 @@ cascade_change_scope(
 	size_t index;
 	size_t length;
 	int counting;
+	int details;
 	int quiet;
 
 	/* Selectors that count by a selector, and a :has() that cannot be traced, can be changed by anything. */
@@ -6598,11 +6602,16 @@ cascade_change_scope(
 
 	/* What the children of an element, and their text, can restyle: the children when selectors count them or join siblings (the text only when one asks if there are any). */
 	if (kind == DOM_CHANGE_CHILDREN || kind == DOM_CHANGE_TEXT) {
-		counting = (features & CASCADE_FEATURE_STRUCTURE) != 0U ||
-		    ((features & CASCADE_FEATURE_UA_STRUCTURE) != 0U && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS);
-		if (counting || (kind == DOM_CHANGE_CHILDREN && (features & CASCADE_FEATURE_SIBLING) != 0U))
-			return CSS_RESTYLE_SUBTREE;
-		return CSS_RESTYLE_NONE;
+		details = (features & CASCADE_FEATURE_UA_STRUCTURE) != 0U && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS;
+		counting = (features & CASCADE_FEATURE_STRUCTURE) != 0U || details;
+		if (!counting && (kind != DOM_CHANGE_CHILDREN || (features & CASCADE_FEATURE_SIBLING) == 0U))
+			return CSS_RESTYLE_NONE;
+
+		/* A child whose place is known reaches only the siblings around that place (none counts from the end by a number). */
+		if (kind == DOM_CHANGE_CHILDREN && !details && (features & CASCADE_FEATURE_NTH_LAST) == 0U &&
+		    cascade_children_mark(element, child, features) == 0)
+			return CSS_RESTYLE_NONE;
+		return CSS_RESTYLE_SUBTREE;
 	}
 
 	/* An attribute no style reads unless a selector or attr() names it: aria-*, data-*, role, tabindex (a state is looked at by the user agent's own sheet: :link, :popover-open). */
@@ -6627,6 +6636,90 @@ cascade_change_scope(
 	if ((features & CASCADE_FEATURE_SIBLING) != 0U)
 		scope |= CSS_RESTYLE_SIBLINGS;
 	return scope;
+}
+
+/*
+ * Marks for a new style what a child that came into an element or went out
+ * of it can change by selectors that count siblings or join them, when
+ * nothing counts from the end by a number: the element siblings after the
+ * child's place (and what is below them), whose places from the start and
+ * preceding siblings changed; the nearest element before it (:last-child,
+ * :only-child) and the nearest one of its type (:last-of-type,
+ * :only-of-type), with their following siblings when selectors join
+ * siblings; and the element itself, with its following siblings, when it
+ * may have been empty or be empty now.  1 says the child's place is not
+ * known (nothing is marked).
+ */
+static int
+cascade_children_mark(
+	struct dom_element *element,
+	struct dom_node *child,
+	unsigned features)
+{
+	const struct dom_character_data *text;
+	struct dom_document *document;
+	struct dom_node *node;
+	struct dom_node *next;
+	struct dom_node *previous;
+	struct dom_node *before;
+	struct dom_node *same;
+	unsigned siblings;
+	int empty;
+
+	/* The child's place: where it is now, or, while its removal is recorded, where it was. */
+	if (child == NULL)
+		return 1;
+	document = element->node.document;
+	if (child->parent == &element->node) {
+		next = child->next;
+		previous = child->previous;
+	} else if (child->parent == NULL && document->removing == child &&
+	    (document->removing_next == NULL || document->removing_next->parent == &element->node)) {
+		next = document->removing_next;
+		previous = next != NULL ? next->previous : element->node.last_child;
+	} else {
+		return 1;
+	}
+	siblings = (features & CASCADE_FEATURE_SIBLING) != 0U ? DOM_CHANGED_STYLE_SIBLINGS : 0U;
+
+	/* The element was empty, or is now, when no other child is an element or text with data (:empty). */
+	empty = 1;
+	for (node = element->node.first_child; node != NULL && empty; node = node->next) {
+		text = (const struct dom_character_data *)node;
+		if (node != child && (node->type == DOM_ELEMENT || (node->type == DOM_TEXT && text->data.length != 0)))
+			empty = 0;
+	}
+	if (empty)
+		dom_changes_mark_style(&element->node, DOM_CHANGED_STYLE_SUBTREE | siblings);
+
+	/* Text or a comment is not counted among the siblings, nor joined to them. */
+	if (child->type != DOM_ELEMENT)
+		return 0;
+
+	/* The first element after the place, with every sibling after it. */
+	for (node = next; node != NULL && node->type != DOM_ELEMENT; node = node->next)
+		;
+	if (node != NULL)
+		dom_changes_mark_style(node, DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS);
+
+	/* The nearest element before the place, and the nearest of the same type, only when selectors count siblings. */
+	if ((features & CASCADE_FEATURE_STRUCTURE) == 0U)
+		return 0;
+	before = NULL;
+	same = NULL;
+	for (node = previous; node != NULL && same == NULL; node = node->previous) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		if (before == NULL)
+			before = node;
+		if (((struct dom_element *)node)->local_name == ((struct dom_element *)child)->local_name)
+			same = node;
+	}
+	if (before != NULL)
+		dom_changes_mark_style(before, DOM_CHANGED_STYLE_SUBTREE | siblings);
+	if (same != NULL && same != before)
+		dom_changes_mark_style(same, DOM_CHANGED_STYLE_SUBTREE | siblings);
+	return 0;
 }
 
 /* One word of a class attribute: its characters are the string's from start. */
@@ -7208,7 +7301,7 @@ cascade_has_mark(
 			/* Marks the children of the parent. */
 			for (sibling = node->first_child; sibling != NULL; sibling = sibling->next) {
 				run++;
-				if (run > CASCADE_HAS_RUN) {
+				if (run > CASCADE_HAS_CHILD_RUN) {
 					dom_changes_mark_style(node, bits);
 					break;
 				}
