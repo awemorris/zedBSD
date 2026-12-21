@@ -5,23 +5,23 @@
   // ---- matchMedia, MediaQueryList, MediaQueryListEvent
   // A list's text is tested by the native mediaMatches; the lists that have a change listener (or onchange) are asked
   // again, in the order they were made, when the window's viewport or color scheme changed (the native hook).
-  var mqlState = new WeakMap();
+  var mqlState = new SAFE_WEAK_MAP();
   var mqlSerial = 0, mqlLive = [];
   class MediaQueryListEvent extends Event {
     constructor(type, init) {
       if (arguments.length < 1) throw new TypeError("Failed to construct 'MediaQueryListEvent': 1 argument required, but only 0 present.");
       super(type, init);
-      mqlState.set(this, { media: init && init.media !== undefined ? String(init.media) : '', matches: !!(init && init.matches) });
+      WEAK_MAP_SET(mqlState, this, { media: init && init.media !== undefined ? String(init.media) : '', matches: !!(init && init.matches) });
     }
-    get media() { return mqlState.get(this).media; }
-    get matches() { return mqlState.get(this).matches; }
+    get media() { return WEAK_MAP_GET(mqlState, this).media; }
+    get matches() { return WEAK_MAP_GET(mqlState, this).matches; }
   }
   tag(MediaQueryListEvent, 'MediaQueryListEvent');
   function mqlTrack(m, st) {
     var i;
     if (st.live) return;
     st.live = true;
-    for (i = mqlLive.length; i > 0 && mqlState.get(mqlLive[i - 1]).serial > st.serial; i--);
+    for (i = mqlLive.length; i > 0 && WEAK_MAP_GET(mqlState, mqlLive[i - 1]).serial > st.serial; i--);
     mqlLive.splice(i, 0, m);
   }
   function mqlUntrack(m, st) {
@@ -32,7 +32,7 @@
     if (i >= 0) mqlLive.splice(i, 1);
   }
   function mqlOf(self) {
-    var st = mqlState.get(self);
+    var st = WEAK_MAP_GET(mqlState, self);
     if (!st || !(self instanceof MediaQueryList)) throw new TypeError('Illegal invocation');
     return st;
   }
@@ -40,7 +40,7 @@
     constructor(key, media) {
       if (key !== KEY) throw new TypeError('Illegal constructor');
       super();
-      mqlState.set(this, { media: media, serial: ++mqlSerial, live: false, callbacks: [], onchange: null, onchangeBy: null, handler: null, last: native.mediaMatches(media) });
+      WEAK_MAP_SET(mqlState, this, { media: media, serial: ++mqlSerial, live: false, callbacks: [], onchange: null, onchangeBy: null, handler: null, last: native.mediaMatches(media) });
     }
     get media() { return mqlOf(this).media; }
     get matches() { return native.mediaMatches(mqlOf(this).media); }
@@ -77,7 +77,7 @@
   native.setMediaQueryHook(function () {
     var list = mqlLive.slice(), i, m, st, now;
     for (i = 0; i < list.length; i++) {
-      m = list[i]; st = mqlState.get(m); now = native.mediaMatches(st.media);
+      m = list[i]; st = WEAK_MAP_GET(mqlState, m); now = native.mediaMatches(st.media);
       if (now === st.last) continue;
       st.last = now;
       native.fire(m, new MediaQueryListEvent('change', { media: st.media, matches: now }), 'change');
