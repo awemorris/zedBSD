@@ -38,12 +38,19 @@
 
 /*
  * The modifier keys an input event says were held (shiftKey, ctrlKey,
- * altKey and metaKey of MouseEvent and KeyboardEvent).
+ * altKey and metaKey of MouseEvent and KeyboardEvent, and the other
+ * modifiers EventModifierInit names).
  */
 #define BIND_MOD_SHIFT 0x01U
 #define BIND_MOD_CTRL 0x02U
 #define BIND_MOD_ALT 0x04U
 #define BIND_MOD_META 0x08U
+#define BIND_MOD_ALTGRAPH 0x10U
+#define BIND_MOD_CAPSLOCK 0x20U
+#define BIND_MOD_FN 0x40U
+#define BIND_MOD_NUMLOCK 0x80U
+#define BIND_MOD_SCROLLLOCK 0x100U
+#define BIND_MOD_SYMBOL 0x200U
 
 /*
  * The levels of the console's methods, which the host may show apart.

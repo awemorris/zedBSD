@@ -685,6 +685,16 @@ struct bind_event {
 	struct vm_string *key;
 	struct vm_string *code;
 	int repeat;
+	/* MouseEvent.screenX/screenY and movementX/movementY. */
+	double screen_x;
+	double screen_y;
+	int32_t movement_x;
+	int32_t movement_y;
+	/* KeyboardEvent's legacy numbers (charCode, keyCode), location and isComposing. */
+	uint32_t char_code;
+	uint32_t key_code;
+	uint32_t location;
+	int composing;
 	/* PageTransitionEvent.persisted. */
 	int persisted;
 	/* MouseEvent.relatedTarget: the other target of an enter or leave, or null. */
@@ -1378,6 +1388,7 @@ void bind_unit_end(void *unit);
 int bind_event_prepare(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);
 int bind_event_construct(struct vm_realm *realm, int interface, const vm_value *args, unsigned count, vm_value *result, struct bind_event **event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
+void bind_event_set_mouse(struct bind_event *event, const struct bind_mouse *mouse);
 int bind_event_init_related(struct vm_realm *realm, vm_value init, struct bind_event *event);
 int bind_event_is_mouse(int interface);
 
