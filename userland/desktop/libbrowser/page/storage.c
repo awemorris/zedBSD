@@ -47,15 +47,6 @@
 #define STORAGE_COLLISIONS	16U
 
 /*
- * What a page's scheme means for its storage (storage_scheme_kind).
- */
-enum storage_scheme {
-	STORAGE_SCHEME_OTHER,	/* about:blank and the like: the empty origin, never saved */
-	STORAGE_SCHEME_WEB,	/* http and https: the page's origin */
-	STORAGE_SCHEME_FILE	/* file: one origin for every file */
-};
-
-/*
  * One item: its key and its value, UTF-16 in memory of its own.
  */
 struct storage_item {
@@ -83,15 +74,14 @@ struct storage_area {
 	size_t bytes;
 };
 
-static int storage_length(void *context, const char *url, size_t url_length, int area, size_t *count);
-static int storage_key(void *context, const char *url, size_t url_length, int area, size_t index, struct wb_units *key, int *found);
-static int storage_get(void *context, const char *url, size_t url_length, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
-static int storage_set(void *context, const char *url, size_t url_length, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
-static int storage_remove(void *context, const char *url, size_t url_length, int area, const uint16_t *key, size_t key_length);
-static int storage_clear(void *context, const char *url, size_t url_length, int area);
-static int storage_area_of(struct page *page, const char *url, size_t url_length, int area, struct storage_area **found);
-static int storage_origin(struct page *page, const char *location, size_t location_length, char **origin, int *saved);
-static int storage_scheme_kind(const char *scheme);
+static int storage_length(void *context, const struct bind_origin *origin, int area, size_t *count);
+static int storage_key(void *context, const struct bind_origin *origin, int area, size_t index, struct wb_units *key, int *found);
+static int storage_get(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
+static int storage_set(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
+static int storage_remove(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length);
+static int storage_clear(void *context, const struct bind_origin *origin, int area);
+static int storage_area_of(struct page *page, const struct bind_origin *from, int area, struct storage_area **found);
+static int storage_origin(const struct bind_origin *from, char **origin, int *saved);
 static int storage_find(const struct storage_area *area, const uint16_t *key, size_t key_length, size_t *index);
 static int storage_compare(const uint16_t *left, size_t left_length, const uint16_t *right, size_t right_length);
 static int storage_insert(struct storage_area *area, size_t index, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
@@ -155,8 +145,7 @@ page_storage_release(
 static int
 storage_length(
 	void *context,
-	const char *url,
-	size_t url_length,
+	const struct bind_origin *origin,
 	int area,
 	size_t *count)
 {
@@ -164,7 +153,7 @@ storage_length(
 	int error;
 
 	/* The area. */
-	error = storage_area_of(context, url, url_length, area, &found);
+	error = storage_area_of(context, origin, area, &found);
 	if (error != 0)
 		return error;
 
@@ -177,8 +166,7 @@ storage_length(
 static int
 storage_key(
 	void *context,
-	const char *url,
-	size_t url_length,
+	const struct bind_origin *origin,
 	int area,
 	size_t index,
 	struct wb_units *key,
@@ -190,7 +178,7 @@ storage_key(
 
 	/* The area. */
 	*found = 0;
-	error = storage_area_of(context, url, url_length, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 
@@ -211,8 +199,7 @@ storage_key(
 static int
 storage_get(
 	void *context,
-	const char *url,
-	size_t url_length,
+	const struct bind_origin *origin,
 	int area,
 	const uint16_t *key,
 	size_t key_length,
@@ -227,7 +214,7 @@ storage_get(
 
 	/* The area. */
 	*found = 0;
-	error = storage_area_of(context, url, url_length, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 
@@ -252,8 +239,7 @@ storage_get(
 static int
 storage_set(
 	void *context,
-	const char *url,
-	size_t url_length,
+	const struct bind_origin *origin,
 	int area,
 	const uint16_t *key,
 	size_t key_length,
@@ -269,7 +255,7 @@ storage_set(
 	int error;
 
 	/* The area and where the key is, or goes. */
-	error = storage_area_of(context, url, url_length, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 	present = storage_find(storage, key, key_length, &index);
@@ -314,8 +300,7 @@ storage_set(
 static int
 storage_remove(
 	void *context,
-	const char *url,
-	size_t url_length,
+	const struct bind_origin *origin,
 	int area,
 	const uint16_t *key,
 	size_t key_length)
@@ -326,7 +311,7 @@ storage_remove(
 	int error;
 
 	/* The area. */
-	error = storage_area_of(context, url, url_length, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 
@@ -346,15 +331,14 @@ storage_remove(
 static int
 storage_clear(
 	void *context,
-	const char *url,
-	size_t url_length,
+	const struct bind_origin *origin,
 	int area)
 {
 	struct storage_area *storage;
 	int error;
 
 	/* The area. */
-	error = storage_area_of(context, url, url_length, area, &storage);
+	error = storage_area_of(context, origin, area, &storage);
 	if (error != 0)
 		return error;
 
@@ -372,14 +356,13 @@ storage_clear(
 }
 
 /*
- * Finds the area of a kind for the origin of url (NULL: the page's URL) in the page's instance,
+ * Finds the area of a kind for an origin (NULL: the page's) in the page's instance,
  * made (and a local area read from the instance's storage) the first time.
  */
 static int
 storage_area_of(
 	struct page *page,
-	const char *url,
-	size_t url_length,
+	const struct bind_origin *from,
 	int area,
 	struct storage_area **found)
 {
@@ -398,7 +381,7 @@ storage_area_of(
 		return ENOMEM;
 
 	/* The origin. */
-	error = storage_origin(page, url, url_length, &origin, &saved);
+	error = storage_origin(from != NULL ? from : &page->origin, &origin, &saved);
 	if (error != 0)
 		return error;
 
@@ -449,91 +432,38 @@ storage_area_of(
 }
 
 /*
- * Finds the origin the storage of a location (NULL: the page's URL)
- * belongs to (an allocated string): an http or https page's origin, "file://" for a file: page, and the
- * empty string for any other; saved says whether its local area is kept
- * in a file.
+ * Finds the name an origin's storage belongs to (an allocated string):
+ * a tuple origin's text, "file://" for the file profile, and the
+ * empty string for any other (an opaque origin has none; the window's
+ * script is refused before it gets here); saved says whether
+ * its local area is kept in a file.
  */
 static int
 storage_origin(
-	struct page *page,
-	const char *location,
-	size_t location_length,
+	const struct bind_origin *from,
 	char **origin,
 	int *saved)
 {
-	struct net_url url;
-	struct wb_buffer text;
-	int kind;
-	int error;
+	const char *text;
 
-	/* No origin until one is found. */
-	*origin = NULL;
+	/* The origin of a document, fixed when it was made. */
 	*saved = 0;
-	wb_buffer_init(&text);
-
-	/* The URL; a page without one, or a location that does not parse, is the empty origin. */
-	if (location == NULL)
-		error = page_url(page, &url);
-	else
-		error = net_url_parse(location, location_length, NULL, &url);
-	if (error == ENOMEM)
-		return error;
-	if (error == 0) {
-		/* An http or https page has its origin, a file: page the one of every file. */
-		kind = storage_scheme_kind(url.scheme);
-		if (kind == STORAGE_SCHEME_WEB) {
-			error = net_url_component(&url, NET_URL_ORIGIN, &text);
-			*saved = 1;
-		} else if (kind == STORAGE_SCHEME_FILE) {
-			error = wb_buffer_append_string(&text, "file://");
-			*saved = 1;
-		}
-
-		/* The URL is done with. */
-		net_url_release(&url);
-	} else {
-		error = 0;
-	}
-
-	/* An origin that could not be written. */
-	if (error != 0) {
-		wb_buffer_release(&text);
-		return error;
+	text = "";
+	if (from->kind == BIND_ORIGIN_TUPLE) {
+		text = from->text;
+		*saved = 1;
+	} else if (from->kind == BIND_ORIGIN_FILE) {
+		text = "file://";
+		*saved = 1;
 	}
 
 	/* The origin's own copy. */
-	*origin = strdup(wb_buffer_string(&text));
-	wb_buffer_release(&text);
+	*origin = strdup(text);
 	if (*origin == NULL)
 		return ENOMEM;
 
 	/* Succeeded: the origin. */
 	return 0;
-}
-
-/* Tells what a URL's scheme means for its page's storage (a storage_scheme). */
-static int
-storage_scheme_kind(
-	const char *scheme)
-{
-	int differs;
-
-	/* http and https. */
-	differs = strcmp(scheme, "http");
-	if (differs == 0)
-		return STORAGE_SCHEME_WEB;
-	differs = strcmp(scheme, "https");
-	if (differs == 0)
-		return STORAGE_SCHEME_WEB;
-
-	/* file. */
-	differs = strcmp(scheme, "file");
-	if (differs == 0)
-		return STORAGE_SCHEME_FILE;
-
-	/* Any other. */
-	return STORAGE_SCHEME_OTHER;
 }
 
 /*

@@ -16,6 +16,7 @@
 #include <string.h>
 
 static int frame_document_base(struct dom_document *document, struct wb_buffer *out);
+static int frame_document_origin(struct bind_window *parent, const struct bind_window *made, struct dom_document *document, struct bind_origin *origin);
 
 /*
  * Copies the actual Document URL or its inherited blank fallback base (the base URL its parent had when it was made).
@@ -200,6 +201,7 @@ bind_frame_install(
 	struct bind_window *made;
 	struct bind_window *retired;
 	struct bind_host host;
+	struct bind_origin origin;
 	struct wb_buffer base;
 	unsigned index;
 	unsigned registered;
@@ -325,6 +327,13 @@ bind_frame_install(
 		}
 	}
 
+	/* The document's origin is decided once, now, from what it is made from; its URL changing later does not change it. */
+	if (error == 0) {
+		error = frame_document_origin(parent, made, document, &origin);
+		if (error == 0)
+			bind_window_set_origin(made, &origin);
+	}
+
 	/* Publish only after all fallible ownership initialization has succeeded. */
 	if (error == 0) {
 		made->parent_global = parent->realm->global;
@@ -377,6 +386,55 @@ bind_frame_install(
 
 	/* Succeeded: the element owns a complete collectible child context. */
 	return 0;
+}
+
+/*
+ * Makes the origin of a frame's document made from a resource: an opaque one for a sandbox without allow-same-origin,
+ * the parent's own for an initial about:blank or an about:srcdoc document, and the one its URL names for any other.
+ */
+static int
+frame_document_origin(
+	struct bind_window *parent,
+	const struct bind_window *made,
+	struct dom_document *document,
+	struct bind_origin *origin)
+{
+	struct wb_buffer text;
+	struct net_url url;
+	int error;
+
+	/* A sandbox without allow-same-origin gives an origin no one shares. */
+	if ((made->sandbox & BIND_SANDBOX_ORIGIN) != 0) {
+		bind_origin_opaque(origin);
+		return 0;
+	}
+
+	/* A document made of nothing, or of a string, or an about:blank one, has its parent's origin. */
+	if (document->resource_url == NULL || vm_string_equal_ascii(document->resource_url, "about:srcdoc")) {
+		*origin = *bind_window_origin(parent);
+		return 0;
+	}
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	error = vm_string_to_utf8(document->resource_url, &text);
+	if (error == 0 && strncmp(wb_buffer_string(&text), "about:blank", 11U) == 0) {
+		wb_buffer_release(&text);
+		*origin = *bind_window_origin(parent);
+		return 0;
+	}
+
+	/* The origin its URL names; a URL that does not parse gives one of its own. */
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &url);
+	if (error == 0) {
+		error = bind_origin_of_url(&url, origin);
+	} else if (error != ENOMEM) {
+		bind_origin_opaque(origin);
+		error = 0;
+	}
+	net_url_release(&url);
+	wb_buffer_release(&text);
+	return error;
 }
 
 /*

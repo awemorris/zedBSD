@@ -13,6 +13,7 @@
 #include "base/encoding.h"
 #include "bind/internal.h"
 #include "html/html.h"
+#include "net/net.h"
 
 #include <errno.h>
 #include <math.h>
@@ -1556,18 +1557,31 @@ document_cookie_window(
 	struct bind_window **window,
 	struct wb_buffer *url)
 {
-	int usable;
+	struct bind_window *current;
+	const char *text;
 	int error;
 
-	/* The window that shows the document, and the URL of the document whose origin it has. */
+	/* The window that shows the document, walked up while the document takes its parent's origin. */
 	*window = NULL;
-	error = bind_window_origin_url(document->view, url, &usable);
-	if (error != 0)
-		return error;
+	current = document->view;
+	for (;;) {
+		if (current == NULL || current->detached || current->opaque)
+			return 0;
+		if (!current->owned)
+			break;
+		wb_buffer_clear(url);
+		error = bind_document_url(current->document, 0, url);
+		if (error != 0)
+			return error;
+		text = wb_buffer_string(url);
+		if (strncmp(text, "about:srcdoc", 12U) != 0 && strncmp(text, "about:blank", 11U) != 0)
+			break;
+		wb_buffer_clear(url);
+		current = current->frame != NULL ? current->frame->node.document->view : NULL;
+	}
 
 	/* Succeeded: the document's own window keeps them (its host is its page's). */
-	if (usable)
-		*window = document->view;
+	*window = document->view;
 	return 0;
 }
 
@@ -1726,6 +1740,10 @@ document_domain(
 	vm_value *result)
 {
 	struct dom_document *document;
+	struct bind_window *window;
+	struct vm_string *string;
+	struct wb_buffer text;
+	struct net_url url;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -1736,10 +1754,26 @@ document_domain(
 	if (status != 0)
 		return status;
 
-	/* The location's host name. */
-	status = bind_location_part(bind_window_of(realm), BIND_LOCATION_HOSTNAME, result);
-	if (status != 0)
+	/* The host name of the document's origin: a web origin's own, and none for any other. */
+	window = bind_window_of(realm);
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	status = 0;
+	if (window->origin.kind == BIND_ORIGIN_TUPLE) {
+		status = net_url_parse(window->origin.text, strlen(window->origin.text), NULL, &url);
+		if (status == 0)
+			status = net_url_component(&url, NET_URL_HOSTNAME, &text);
+	}
+	net_url_release(&url);
+	if (status != 0) {
+		wb_buffer_release(&text);
 		return status;
+	}
+	string = vm_string_from_utf8(realm->heap, wb_buffer_string(&text), text.length);
+	wb_buffer_release(&text);
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
 
 	/* Succeeded: the domain is reported. */
 	return 0;

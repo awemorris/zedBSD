@@ -1258,8 +1258,7 @@
     }
     // The window an <iframe> element gives when its document is of another origin, or of an opaque one (contentWindow, and the source of the
     // messages its document posts), is one proxy that follows the element's current document and shows postMessage and little else.
-    // The element keeps its proxy (bind/frame.c), and the proxy keeps the methods it binds to its current window: the collections here
-    // hold their keys strongly, so a table of elements or windows would keep every frame's document alive.
+    // The element keeps its proxy (bind/frame.c), and the proxy keeps the methods it binds to its current window.
     (function () {
       native.setFrameProxyMaker(function (element) {
         var proxy, last = null, boundWindow = null, bound = null, post;
@@ -1342,7 +1341,7 @@
         return view;
       }
       native.setWindowWrapper(wrap);
-      if (!('origin' in g)) Object.defineProperty(g, 'origin', { get: function () { return native.isOpaque() ? 'null' : String(g.location.origin); }, configurable: true, enumerable: true });
+      if (!('origin' in g)) Object.defineProperty(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });
       if (native.isOpaque()) {
         // No cookies and no storage for an opaque origin.
         if (typeof document !== 'undefined') Object.defineProperty(document, 'cookie', { get: function () { return ''; }, set: function () {}, configurable: true });

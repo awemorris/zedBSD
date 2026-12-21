@@ -23,8 +23,7 @@
 
 static int storage_object(struct bind_window *window, int area, vm_value *result);
 static int storage_area_of(struct vm_realm *realm, vm_value this_value, int *area);
-static int storage_where(struct vm_realm *realm, struct bind_window *window, struct wb_buffer *url, int *usable);
-static const char *storage_url(const struct wb_buffer *url);
+static int storage_where(struct vm_realm *realm, struct bind_window *window, const struct bind_origin **origin, int *usable);
 static int storage_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int storage_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int storage_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -197,41 +196,28 @@ storage_area_of(
 }
 
 /*
- * Finds the URL of the origin whose areas the window's storage is (left empty for the page's own); *usable is 0 when
- * the host keeps none (it has no storage).  A window that left its frame (or whose origin is taken from one that did)
- * has no area: a SecurityError is thrown.
+ * Finds the origin whose areas the window's storage is; *usable is 0 when the host keeps none (it has no storage).  A
+ * window that left its frame, or whose origin is opaque, has no area: a SecurityError is thrown.
  */
 static int
 storage_where(
 	struct vm_realm *realm,
 	struct bind_window *window,
-	struct wb_buffer *url,
+	const struct bind_origin **origin,
 	int *usable)
 {
-	int status;
-
 	/* A host without storage keeps none. */
 	*usable = 0;
+	*origin = NULL;
 	if (window->host.storage == NULL)
 		return 0;
 
-	/* The URL of the document whose origin the window has. */
-	status = bind_window_origin_url(window, url, usable);
-	if (status != 0)
-		return status;
-	if (!*usable)
+	/* The origin of the window's document. */
+	if (window->detached || bind_window_origin(window)->kind == BIND_ORIGIN_OPAQUE)
 		return bind_throw_dom(realm, "SecurityError", "Access is denied for this document.");
+	*origin = bind_window_origin(window);
+	*usable = 1;
 	return 0;
-}
-
-/* The URL to give the host: NULL for the page's own. */
-static const char *
-storage_url(
-	const struct wb_buffer *url)
-{
-	if (url->length == 0)
-		return NULL;
-	return wb_buffer_string(url);
 }
 
 /* Reads a value as a string's UTF-16 units. */
@@ -266,7 +252,7 @@ storage_length(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct wb_buffer url;
+	const struct bind_origin *origin;
 	size_t items;
 	int usable;
 	int area;
@@ -283,11 +269,9 @@ storage_length(
 
 	/* The host's count; a host without storage has none. */
 	items = 0;
-	wb_buffer_init(&url);
-	status = storage_where(realm, window, &url, &usable);
+	status = storage_where(realm, window, &origin, &usable);
 	if (status == 0 && usable)
-		status = window->host.storage->length(window->host.context, storage_url(&url), url.length, area, &items);
-	wb_buffer_release(&url);
+		status = window->host.storage->length(window->host.context, origin, area, &items);
 	if (status != 0)
 		return status;
 
@@ -306,7 +290,7 @@ storage_key(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct wb_buffer url;
+	const struct bind_origin *origin;
 	struct wb_units key;
 	uint32_t index;
 	int usable;
@@ -326,11 +310,9 @@ storage_key(
 	/* The host's key; a host without storage has none. */
 	found = 0;
 	wb_units_init(&key);
-	wb_buffer_init(&url);
-	status = storage_where(realm, window, &url, &usable);
+	status = storage_where(realm, window, &origin, &usable);
 	if (status == 0 && usable)
-		status = window->host.storage->key(window->host.context, storage_url(&url), url.length, area, index, &key, &found);
-	wb_buffer_release(&url);
+		status = window->host.storage->key(window->host.context, origin, area, index, &key, &found);
 	if (status != 0) {
 		wb_units_release(&key);
 		return status;
@@ -361,7 +343,7 @@ storage_get_item(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct wb_buffer url;
+	const struct bind_origin *origin;
 	struct wb_units key;
 	struct wb_units value;
 	int usable;
@@ -384,11 +366,9 @@ storage_get_item(
 	/* The host's value; a host without storage has none. */
 	found = 0;
 	wb_units_init(&value);
-	wb_buffer_init(&url);
-	status = storage_where(realm, window, &url, &usable);
+	status = storage_where(realm, window, &origin, &usable);
 	if (status == 0 && usable)
-		status = window->host.storage->get(window->host.context, storage_url(&url), url.length, area, key.data, key.length, &value, &found);
-	wb_buffer_release(&url);
+		status = window->host.storage->get(window->host.context, origin, area, key.data, key.length, &value, &found);
 	wb_units_release(&key);
 	if (status != 0) {
 		wb_units_release(&value);
@@ -423,7 +403,7 @@ storage_set_item(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct wb_buffer url;
+	const struct bind_origin *origin;
 	struct wb_units key;
 	struct wb_units value;
 	int usable;
@@ -448,11 +428,9 @@ storage_set_item(
 	}
 
 	/* The host keeps it; a host without storage drops it. */
-	wb_buffer_init(&url);
-	status = storage_where(realm, window, &url, &usable);
+	status = storage_where(realm, window, &origin, &usable);
 	if (status == 0 && usable)
-		status = window->host.storage->set(window->host.context, storage_url(&url), url.length, area, key.data, key.length, value.data, value.length);
-	wb_buffer_release(&url);
+		status = window->host.storage->set(window->host.context, origin, area, key.data, key.length, value.data, value.length);
 	wb_units_release(&key);
 	wb_units_release(&value);
 
@@ -480,7 +458,7 @@ storage_remove_item(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct wb_buffer url;
+	const struct bind_origin *origin;
 	struct wb_units key;
 	int usable;
 	int area;
@@ -500,11 +478,9 @@ storage_remove_item(
 	}
 
 	/* The host forgets it. */
-	wb_buffer_init(&url);
-	status = storage_where(realm, window, &url, &usable);
+	status = storage_where(realm, window, &origin, &usable);
 	if (status == 0 && usable)
-		status = window->host.storage->remove(window->host.context, storage_url(&url), url.length, area, key.data, key.length);
-	wb_buffer_release(&url);
+		status = window->host.storage->remove(window->host.context, origin, area, key.data, key.length);
 	wb_units_release(&key);
 	if (status != 0)
 		return status;
@@ -523,7 +499,7 @@ storage_clear(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct wb_buffer url;
+	const struct bind_origin *origin;
 	int usable;
 	int area;
 	int status;
@@ -539,11 +515,9 @@ storage_clear(
 		return status;
 
 	/* The host empties it. */
-	wb_buffer_init(&url);
-	status = storage_where(realm, window, &url, &usable);
+	status = storage_where(realm, window, &origin, &usable);
 	if (status == 0 && usable)
-		status = window->host.storage->clear(window->host.context, storage_url(&url), url.length, area);
-	wb_buffer_release(&url);
+		status = window->host.storage->clear(window->host.context, origin, area);
 	if (status != 0)
 		return status;
 

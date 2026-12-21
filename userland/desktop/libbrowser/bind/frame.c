@@ -69,8 +69,6 @@ static int frame_tree(struct dom_document *document);
 static int frame_window_this(struct vm_realm *realm, vm_value this_value, struct bind_window **window);
 static int frame_view_valid(vm_value value, struct bind_window *target);
 static int frame_view_refused(struct vm_realm *realm);
-static int frame_origin(struct bind_window *window, struct wb_buffer *origin);
-static int frame_web_origin(const struct wb_buffer *origin);
 static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
@@ -276,47 +274,21 @@ frame_view_refused(
 }
 
 /*
- * Tells whether one window's scripts may reach another's objects: not when either is a sandboxed frame of an opaque
- * origin (unless they are the same window), nor when both have a web origin (a scheme, a host and a port) and the
- * two differ.  Windows without such an origin (local files, about:blank, documents made by scripts) keep the file
- * profile of one tab and reach each other.
+ * Tells whether one window's scripts may reach another's objects: when their documents have the same origin (a
+ * sandboxed frame without allow-same-origin has one of its own, which only its copies share), or are the same window.
+ * Windows of local files keep the file profile of one tab and reach each other.
  */
 int
 bind_window_reachable(
 	struct bind_window *viewer,
 	struct bind_window *target)
 {
-	struct wb_buffer one;
-	struct wb_buffer other;
-	int reachable;
-	int error;
-
-	/* A window reaches itself; an opaque origin reaches no other. */
+	/* A window reaches itself. */
 	if (viewer == target)
 		return 1;
-	if (viewer->opaque || target->opaque)
-		return 0;
 
-	/* Both origins, serialized. */
-	wb_buffer_init(&one);
-	wb_buffer_init(&other);
-	error = frame_origin(viewer, &one);
-	if (error == 0)
-		error = frame_origin(target, &other);
-
-	/* Two web origins must be equal; an origin that is not a web one ("null", or none) does not separate. */
-	reachable = 1;
-	if (error != 0)
-		reachable = 0;
-	if (error == 0 && frame_web_origin(&one) && frame_web_origin(&other)) {
-		if (one.length != other.length || memcmp(one.data, other.data, one.length) != 0)
-			reachable = 0;
-	}
-
-	/* The copies are released on either outcome. */
-	wb_buffer_release(&one);
-	wb_buffer_release(&other);
-	return reachable;
+	/* The others, when their origins are the same. */
+	return bind_origin_same(&viewer->origin, &target->origin);
 }
 
 /*
@@ -331,34 +303,27 @@ bind_frame_foreign(
 	const char *location,
 	size_t length)
 {
-	struct wb_buffer one;
 	struct wb_buffer other;
 	struct net_url url;
 	int foreign;
 	int error;
 
-	/* An opaque origin is no web one. */
-	if (parent->opaque)
+	/* Only a web origin is another's. */
+	if (parent->origin.kind != BIND_ORIGIN_TUPLE)
 		return 0;
 
-	/* Both origins, serialized. */
-	wb_buffer_init(&one);
+	/* The URL's origin. */
 	wb_buffer_init(&other);
 	memset(&url, 0, sizeof(url));
-	error = frame_origin(parent, &one);
-	if (error == 0)
-		error = net_url_parse(location, length, NULL, &url);
+	error = net_url_parse(location, length, NULL, &url);
 	if (error == 0)
 		error = net_url_component(&url, NET_URL_ORIGIN, &other);
 	foreign = 0;
-	if (error == 0 && frame_web_origin(&one) && frame_web_origin(&other)) {
-		if (one.length != other.length || memcmp(one.data, other.data, one.length) != 0)
-			foreign = 1;
-	}
+	if (error == 0 && strstr(wb_buffer_string(&other), "://") != NULL && strcmp(parent->origin.text, wb_buffer_string(&other)) != 0)
+		foreign = 1;
 
 	/* The copies are released on either outcome. */
 	net_url_release(&url);
-	wb_buffer_release(&one);
 	wb_buffer_release(&other);
 	return foreign;
 }
@@ -1936,110 +1901,9 @@ frame_loaded_document(
 }
 
 /*
- * Copies a window's origin, serialized, into origin: a frame's is its resource's (an initial about:blank or a
- * srcdoc document has the origin of the document it was made from), a page's is its location's.
- */
-static int
-frame_origin(
-	struct bind_window *window,
-	struct wb_buffer *origin)
-{
-	struct wb_buffer href;
-	struct net_url url;
-	int error;
-
-	/* A page's origin is the host's. */
-	if (!window->owned) {
-		error = 0;
-		if (window->host.location != NULL)
-			error = window->host.location(window->host.context, BIND_LOCATION_ORIGIN, origin);
-		if (error != 0)
-			return error;
-		return 0;
-	}
-
-	/* A frame's URL, the inherited one for a blank or srcdoc document. */
-	wb_buffer_init(&href);
-	memset(&url, 0, sizeof(url));
-	error = bind_document_url(window->document, 1, &href);
-
-	/* Its origin. */
-	if (error == 0)
-		error = net_url_parse(wb_buffer_string(&href), href.length, NULL, &url);
-	if (error == 0)
-		error = net_url_component(&url, NET_URL_ORIGIN, origin);
-
-	/* The URL's copies are released on either outcome. */
-	net_url_release(&url);
-	wb_buffer_release(&href);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: origin holds the serialization. */
-	return 0;
-}
-
-/* Tells whether a serialized origin is a web one (scheme://host[:port]), not "null" or empty. */
-static int
-frame_web_origin(
-	const struct wb_buffer *origin)
-{
-	const char *separator;
-
-	/* An empty origin, or an opaque one, is not. */
-	if (origin->length == 0)
-		return 0;
-
-	/* A tuple origin names its scheme before "://". */
-	separator = strstr(wb_buffer_string(origin), "://");
-	if (separator == NULL)
-		return 0;
-
-	/* Succeeded: the origin is a web one. */
-	return 1;
-}
-
-/*
- * Writes the URL whose origin the host keeps a window's cookies and storage under: left empty for the page's own
- * window (the host's own URL), the document's for a frame, and for an about:blank or about:srcdoc frame that of the
- * nearest window up whose document is neither.  *usable is 0 when there is none: a window on the way is opaque or
- * left its frame (or there is no window).  0 or ENOMEM.
- */
-int
-bind_window_origin_url(
-	struct bind_window *window,
-	struct wb_buffer *url,
-	int *usable)
-{
-	const char *text;
-	int error;
-
-	/* Walked up while the document takes its parent's origin. */
-	*usable = 0;
-	for (;;) {
-		wb_buffer_clear(url);
-		if (window == NULL || window->detached || window->opaque)
-			return 0;
-		if (!window->owned)
-			break;
-		error = bind_document_url(window->document, 0, url);
-		if (error != 0)
-			return error;
-		text = wb_buffer_string(url);
-		if (strncmp(text, "about:srcdoc", 12U) != 0 && strncmp(text, "about:blank", 11U) != 0)
-			break;
-		window = window->frame != NULL ? window->frame->node.document->view : NULL;
-	}
-
-	/* Succeeded: the URL, empty for the page's own. */
-	*usable = 1;
-	return 0;
-}
-
-/*
- * Writes the origin a window's requests are made from when it is not the page's own, and sets *given: "null" for an
- * opaque frame (a blank or srcdoc one takes its parent's), or a frame's web origin.  *given is 0 for the page's own
- * window and for a frame whose location has no web origin of its own (a file, or one that does not parse).
+ * Writes the origin a window's requests are made from when it is not the page's own, and sets *given: "null" for a
+ * document of an opaque origin, or a document's web origin.  *given is 0 for the page's own window (its page says it),
+ * and for a document of the file profile (the page's too).
  */
 int
 bind_window_request_origin(
@@ -2047,67 +1911,14 @@ bind_window_request_origin(
 	struct wb_buffer *origin,
 	int *given)
 {
-	struct bind_window *parent;
-	struct wb_buffer href;
-	struct wb_buffer text;
-	struct net_url url;
-	int inherits;
-	int error;
-
-	/* The page's own window, and the frames whose origin goes with another's, walked up; an opaque one (the page's too, which its headers sandbox) is "null". */
+	/* The page's own window, and a document of the file profile, are left to the page; an opaque one is "null". */
 	*given = 0;
-	for (;;) {
-		if (window->opaque) {
-			*given = 1;
-			return wb_buffer_append_string(origin, "null");
-		}
-		if (!window->owned)
-			return 0;
-		wb_buffer_init(&href);
-		error = bind_document_url(window->document, 0, &href);
-		inherits = error == 0 && (strncmp(wb_buffer_string(&href), "about:srcdoc", 12U) == 0 ||
-		    strncmp(wb_buffer_string(&href), "about:blank", 11U) == 0);
-		wb_buffer_release(&href);
-		if (error != 0)
-			return error;
-		if (!inherits)
-			break;
-		parent = window->frame != NULL ? window->frame->node.document->view : NULL;
-		if (parent == NULL || parent->detached) {
-			*given = 1;
-			return wb_buffer_append_string(origin, "null");
-		}
-		window = parent;
-	}
-
-	/* A frame's own resource: its web origin; the page's profile for a file; "null" for any other scheme. */
-	wb_buffer_init(&href);
-	wb_buffer_init(&text);
-	memset(&url, 0, sizeof(url));
-	error = bind_document_url(window->document, 0, &href);
-	if (error == 0)
-		error = net_url_parse(wb_buffer_string(&href), href.length, NULL, &url);
-	if (error == 0) {
-		if (net_http_is_web(url.scheme)) {
-			error = net_url_component(&url, NET_URL_ORIGIN, &text);
-			if (error == 0 && frame_web_origin(&text)) {
-				error = wb_buffer_append(origin, text.data, text.length);
-				if (error == 0)
-					*given = 1;
-			}
-		} else if (url.scheme != NULL && strcmp(url.scheme, "file") != 0) {
-			error = wb_buffer_append_string(origin, "null");
-			if (error == 0)
-				*given = 1;
-		}
-	} else if (error != ENOMEM) {
-		/* A location that does not parse (a local path) is left to the page. */
-		error = 0;
-	}
-	net_url_release(&url);
-	wb_buffer_release(&text);
-	wb_buffer_release(&href);
-	return error;
+	if (window->origin.kind == BIND_ORIGIN_FILE)
+		return 0;
+	if (!window->owned && window->origin.kind != BIND_ORIGIN_OPAQUE)
+		return 0;
+	*given = 1;
+	return wb_buffer_append_string(origin, window->origin.text);
 }
 
 /*

@@ -237,8 +237,8 @@ bind_get_bounding_client_rect(
 	if (found)
 		geometry_scroll(window, &scroll_x, &scroll_y);
 
-	/* Succeeded: the rectangle. */
-	status = geometry_rect_create(window, box.x - scroll_x, box.y - scroll_y, box.width, box.height, result);
+	/* Succeeded: the rectangle where it is painted. */
+	status = geometry_rect_create(window, box.drawn.x - scroll_x, box.drawn.y - scroll_y, box.drawn.width, box.drawn.height, result);
 	if (status != 0)
 		return status;
 	return 0;
@@ -307,8 +307,8 @@ bind_get_client_rects(
 		return 0;
 	}
 
-	/* The rectangle in the viewport. */
-	status = geometry_rect_create(window, box.x - scroll_x, box.y - scroll_y, box.width, box.height, &rect);
+	/* The rectangle in the viewport, where it is painted. */
+	status = geometry_rect_create(window, box.drawn.x - scroll_x, box.drawn.y - scroll_y, box.drawn.width, box.drawn.height, &rect);
 	if (status != 0)
 		return status;
 	status = vm_object_define(realm->heap, array, vm_value_int32(0), rect, VM_PROPERTY_DEFAULT);

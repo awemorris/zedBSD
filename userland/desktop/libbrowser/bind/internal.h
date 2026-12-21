@@ -406,7 +406,9 @@ struct bind_window {
 	int dark;
 	/* A frame's document is holding its painting (a view transition's update callback is running): the page shows the last one. */
 	int frame_hold;
-	/* The frame's document has an opaque origin (a sandbox without allow-same-origin): its origin is null. */
+	/* The document's origin, fixed when the document is made; a later change of its URL does not change it. */
+	struct bind_origin origin;
+	/* The document's origin is an opaque one (always the same as the origin's kind): its origin is null. */
 	int opaque;
 	/* The document's active sandboxing flags (BIND_SANDBOX_*): its frame's sandbox and its parent's flags, fixed when it is made. */
 	unsigned sandbox;
@@ -816,7 +818,6 @@ int bind_document_all(struct vm_realm *realm, vm_value receiver, const vm_value 
 
 /* URL resolution and frame helpers retain actual parent/child document ownership. */
 int bind_document_url(struct dom_document *document, int use_base, struct wb_buffer *out);
-int bind_window_origin_url(struct bind_window *window, struct wb_buffer *url, int *usable);
 int bind_inline_source(struct bind_window *window, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
 void bind_frame_name_start(struct dom_element *element);

@@ -77,6 +77,27 @@ struct vm_tracer_entry {
 };
 
 /*
+ * A cell with weak references that the running collection reached, and its
+ * type's weak part.
+ */
+struct vm_weak_entry {
+	struct vm_cell *cell;
+	const struct vm_weak_type *type;
+};
+
+/*
+ * One ephemeron waiting for its key: the value is marked when the key is.
+ *
+ * The entries of a heap's index are chained by next through heads, keyed by
+ * the key's address; the key is NULL once the entry has fired.
+ */
+struct vm_ephemeron {
+	struct vm_cell *key;
+	vm_value value;
+	uint32_t next;
+};
+
+/*
  * The atoms of a heap: an open-addressing table of interned strings.
  *
  * slots is a power of two long; an empty slot is NULL.  Atoms are never
@@ -126,6 +147,23 @@ struct vm_heap {
 
 	/* The cells marked and not yet traced. */
 	struct wb_vector mark_stack;
+
+	/* The cells with weak references the running collection reached (struct vm_weak_entry). */
+	struct wb_vector weak;
+
+	/*
+	 * The index of the ephemerons whose keys are not marked yet, built only
+	 * by a collection that needs many rounds: the entries (count used, of
+	 * capacity), the chains' heads (bucket_count, a power of two, twice the
+	 * capacity), and whether the running collection is indexing.  All of it
+	 * is empty between collections.
+	 */
+	struct vm_ephemeron *ephemerons;
+	size_t ephemeron_count;
+	size_t ephemeron_capacity;
+	uint32_t *ephemeron_heads;
+	size_t ephemeron_bucket_count;
+	int ephemeron_indexing;
 
 	/* Whether a collection is running (allocation is refused inside one). */
 	int collecting;

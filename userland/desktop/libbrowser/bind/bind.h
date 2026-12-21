@@ -143,26 +143,29 @@ struct bind_box {
 	double device_zoom;
 	/* Whether the box's writing mode is vertical (its inline axis is vertical). */
 	int vertical;
+	/* Where the box is painted: x, y, width and height with the transforms' scales of it and its ancestors. */
+	struct bind_rect drawn;
 };
 
 /*
  * What the window asks of its host for Web Storage: the
  * items of a storage area of an origin, keys and values in UTF-16.
- * url names the origin: NULL for the page's own URL, a frame's document's
- * URL (url_length bytes) otherwise.
+ * origin is the origin of the window's document, a tuple or the file profile
+ * (the window refuses an opaque one before it asks); NULL stands for the page's own.
  * key reports the index-th key in the host's order (found is 0 past the
  * last); get reports a key's value (found is 0 for a key not there); set
  * reports ENOSPC when the item would take the origin past its quota; each
  * reports ENOMEM when memory runs out. The Window borrows this immutable
  * callback table for its lifetime; returned units are appended to caller storage.
  */
+struct bind_origin;
 struct bind_storage_calls {
-	int (*length)(void *context, const char *url, size_t url_length, int area, size_t *count);
-	int (*key)(void *context, const char *url, size_t url_length, int area, size_t index, struct wb_units *key, int *found);
-	int (*get)(void *context, const char *url, size_t url_length, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
-	int (*set)(void *context, const char *url, size_t url_length, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
-	int (*remove)(void *context, const char *url, size_t url_length, int area, const uint16_t *key, size_t key_length);
-	int (*clear)(void *context, const char *url, size_t url_length, int area);
+	int (*length)(void *context, const struct bind_origin *origin, int area, size_t *count);
+	int (*key)(void *context, const struct bind_origin *origin, int area, size_t index, struct wb_units *key, int *found);
+	int (*get)(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
+	int (*set)(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
+	int (*remove)(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length);
+	int (*clear)(void *context, const struct bind_origin *origin, int area);
 };
 
 /*
@@ -785,8 +788,8 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 int bind_window_request_navigation(struct bind_window *window, const char *url, int replace);
 /*
- * Writes the origin a window's requests are made from when it is not the page's own (*given 1): "null" for a frame of
- * an opaque origin, or a frame's web origin.  *given is 0 for the page's own window and a frame of no web origin.
+ * Writes the origin a window's requests are made from when it is not the page's own (*given 1): "null" for a document of
+ * an opaque origin, or its web origin.  *given is 0 for the page's own window (of a web or file origin) and a document of the file profile.
  */
 int bind_window_request_origin(struct bind_window *window, struct wb_buffer *origin, int *given);
 int bind_port_deliver(struct bind_window *window, uint64_t id, int64_t seq, const struct bind_tape *tape);
@@ -809,6 +812,40 @@ void bind_window_destroy(struct bind_window *window);
 void bind_window_detach(struct bind_window *window);
 /* Adds sandboxing flags (those a document's response sets) to a window's, before its document's first script runs. */
 void bind_window_sandbox_add(struct bind_window *window, unsigned flags);
+
+/*
+ * A document's origin, decided when the document is made and kept with it: a later change of the document's URL
+ * (a fragment, a pushed entry) does not change it.
+ */
+enum bind_origin_kind {
+	/* Serialized "null"; the same only as its copies (id). */
+	BIND_ORIGIN_OPAQUE = 0,
+	/* The profile every local file shares; serialized "null". */
+	BIND_ORIGIN_FILE,
+	/* scheme://host[:port] of a web URL, or of the web URL a blob: URL names. */
+	BIND_ORIGIN_TUPLE
+};
+#define BIND_ORIGIN_TEXT_MAX 512
+struct bind_origin {
+	enum bind_origin_kind kind;
+	/* Nonzero for an opaque origin made by bind_origin_opaque (0: the same as nothing). */
+	uint64_t id;
+	/* The tuple's serialization; "null" for the other kinds. */
+	char text[BIND_ORIGIN_TEXT_MAX];
+};
+struct net_url;
+/* Makes a new opaque origin, which no other origin (but its copies) is the same as. */
+void bind_origin_opaque(struct bind_origin *origin);
+/* Makes the origin a URL has: a web URL's tuple, the file profile, a blob: URL's creator's, an opaque one for any other.  Returns 0. */
+int bind_origin_of_url(const struct net_url *url, struct bind_origin *origin);
+/* Tells whether two origins are the same. */
+int bind_origin_same(const struct bind_origin *a, const struct bind_origin *b);
+/* Tells whether a URL (an absolute path, or any URL) is of an origin's own: a data: or blob: URL, a local file of the file profile, or a web URL of the tuple. */
+int bind_origin_owns_url(const struct bind_origin *origin, const char *url);
+/* The origin of a window's document. */
+const struct bind_origin *bind_window_origin(const struct bind_window *window);
+/* Gives a window's document its origin (before its first script runs). */
+void bind_window_set_origin(struct bind_window *window, const struct bind_origin *origin);
 /* The sandboxing flags a list of sandbox tokens sets: a sandbox attribute's value, or a policy's sandbox directive's (frame.c). */
 unsigned bind_sandbox_tokens_flags(const char *text, size_t length);
 void bind_window_set_time(struct bind_window *window, double now);

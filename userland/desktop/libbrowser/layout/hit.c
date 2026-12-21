@@ -60,6 +60,8 @@ struct hit_slot {
 	size_t index;
 };
 
+static int hit_unscale(const struct layout_box *box, layout_unit *x, layout_unit *y);
+static int hit_into(const struct layout_box *box, const struct layout_box *top, layout_unit *x, layout_unit *y);
 static const struct layout_box *hit_box(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_block(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static void hit_flow_block(const struct layout_box *box, layout_unit x, layout_unit y, int depth, struct hit_flow *flow);
@@ -288,11 +290,15 @@ list_turn(
 	box = turn->box;
 	if (!hit_unclipped(box, x, y))
 		return 0;
+
+	/* The point where the layer is painted, its ancestors' scales undone. */
+	if (!hit_into(box, NULL, &x, &y))
+		return 0;
 	if (turn->part != LAYOUT_STACK_BACKGROUND)
 		return list_unit(box, x, y, 0, turn->part == LAYOUT_STACK_CONTENT, boxes);
 
-	/* The background turn: the box itself, when its border box holds the point. */
-	if (box->anchor_hidden || !hit_target(box) || !hit_inside(box, x, y))
+	/* The background turn: the box itself, when its border box holds the point where its scale puts it. */
+	if (box->anchor_hidden || !hit_target(box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y))
 		return 0;
 	return wb_vector_push(boxes, &box);
 }
@@ -315,6 +321,8 @@ list_unit(
 {
 	struct wb_vector parts[LIST_KINDS];
 	const struct layout_box *part;
+	layout_unit part_x;
+	layout_unit part_y;
 	size_t index;
 	int kind;
 	int status;
@@ -328,9 +336,13 @@ list_unit(
 	for (kind = 0; status == 0 && kind < LIST_KINDS; kind++) {
 		for (index = parts[kind].count; status == 0 && index > 0; index--) {
 			part = *(const struct layout_box **)wb_vector_at(&parts[kind], index - 1U);
-			if (kind == LIST_ATOMIC || kind == LIST_FLOAT)
-				status = list_unit(part, x, y, depth + 1, 0, boxes);
-			else
+			part_x = x;
+			part_y = y;
+			if (kind == LIST_ATOMIC || kind == LIST_FLOAT) {
+				/* Where the part is painted: the scales between the box and it undone. */
+				if (hit_into(part, box, &part_x, &part_y))
+					status = list_unit(part, part_x, part_y, depth + 1, 0, boxes);
+			} else
 				status = wb_vector_push(boxes, &part);
 		}
 	}
@@ -358,6 +370,8 @@ list_walk(
 	if (box->anchor_hidden || depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+		return 0;
+	if (!hit_unscale(box, &x, &y))
 		return 0;
 	if (!hit_inside(box, x, y) && hit_clipped_out(box, x, y))
 		return 0;
@@ -495,6 +509,10 @@ hit_box(
 
 	/* Only blocks hold lines or blocks. */
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+		return NULL;
+
+	/* The point where the box is laid out, its scale undone (nothing is under it in a box scaled to nothing). */
+	if (!hit_unscale(box, &x, &y))
 		return NULL;
 
 	/* A block that clips its overflow paints none of its content outside its padding box. */
@@ -657,6 +675,10 @@ hit_flow_block(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+		return;
+
+	/* The point where the box is laid out, its scale undone (nothing is under it in a box scaled to nothing). */
+	if (!hit_unscale(box, &x, &y))
 		return;
 
 	/* The box itself is hit only inside its border box; its content only inside its padding box when it clips its overflow (on the axes it clips). */
@@ -865,8 +887,10 @@ hit_item(
 	if (*found != NULL)
 		return 1;
 
-	/* An item over the point without text of its own covers the ones under it (one the pointer passes through does not). */
-	if (text && hit_target(item) && x >= item->x && x < item->x + item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->width + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT] &&
+	/* An item over the point without text of its own covers the ones under it (one the pointer passes through does not), where its scale puts it. */
+	if (!text || !hit_target(item) || !hit_unscale(item, &x, &y))
+		return 0;
+	if (x >= item->x && x < item->x + item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->width + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT] &&
 	    y >= item->y && y < item->y + item->border[CSS_TOP] + item->padding[CSS_TOP] + item->height + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM])
 		return 1;
 	return 0;
@@ -926,8 +950,12 @@ hit_turn(
 	layout_unit width;
 	layout_unit height;
 
-	/* The whole box. */
+	/* The point where the layer is painted, its ancestors' scales undone (it is painted apart from them). */
 	box = turn->box;
+	if (!hit_into(box, NULL, &x, &y))
+		return NULL;
+
+	/* The whole box. */
 	if (turn->part == LAYOUT_STACK_WHOLE)
 		return hit_in(box, x, y, what);
 
@@ -938,7 +966,7 @@ hit_turn(
 	}
 
 	/* The background: the box itself when its border box holds the point and a block is wanted. */
-	if (what != HIT_ANY || box->anchor_hidden || !hit_target(box))
+	if (what != HIT_ANY || box->anchor_hidden || !hit_target(box) || !hit_unscale(box, &x, &y))
 		return NULL;
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
@@ -1043,13 +1071,18 @@ hit_unclipped(
 	layout_unit y)
 {
 	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
+	layout_unit clip_x;
+	layout_unit clip_y;
 	int count;
 	int index;
 
-	/* Each clipping box's padding box must hold the point. */
+	/* Each clipping box's padding box must hold the point, where the scales of the box and its ancestors put it. */
 	count = layout_layer_clips(layer, around, LAYOUT_CLIP_DEPTH);
 	for (index = 0; index < count; index++) {
-		if (hit_clipped_out(around[index], x, y))
+		clip_x = x;
+		clip_y = y;
+		if (!hit_into(around[index], NULL, &clip_x, &clip_y) || !hit_unscale(around[index], &clip_x, &clip_y) ||
+		    hit_clipped_out(around[index], clip_x, clip_y))
 			return 0;
 	}
 
@@ -1087,4 +1120,56 @@ hit_clipped_out(
 	    (y < top || y >= top + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM]))
 		return 1;
 	return 0;
+}
+
+/*
+ * Moves a point from where a box is painted to where it is laid out: the
+ * painting scales what is painted for the box and inside it about its origin
+ * (layout_paint_scale), so the point is scaled back.  Reports 0 when the box
+ * is scaled to nothing, so that nothing in it is under the point.
+ */
+static int
+hit_unscale(
+	const struct layout_box *box,
+	layout_unit *x,
+	layout_unit *y)
+{
+	layout_unit origin_x;
+	layout_unit origin_y;
+	float scale_x;
+	float scale_y;
+
+	/* A box that the painting does not scale. */
+	if (!layout_paint_scale(box, &scale_x, &scale_y, &origin_x, &origin_y))
+		return 1;
+
+	/* One scaled to nothing covers no point. */
+	if (scale_x <= 0.0f || scale_y <= 0.0f)
+		return 0;
+	*x = origin_x + (layout_unit)((float)(*x - origin_x) / scale_x);
+	*y = origin_y + (layout_unit)((float)(*y - origin_y) / scale_y);
+	return 1;
+}
+
+/*
+ * Moves a point from where top's own box is painted (NULL: the page) to where
+ * a box inside it is painted: the scales of the box's ancestors below top and
+ * of top itself are undone, the outermost first.  Reports 0 when one of them
+ * is scaled to nothing.
+ */
+static int
+hit_into(
+	const struct layout_box *box,
+	const struct layout_box *top,
+	layout_unit *x,
+	layout_unit *y)
+{
+	/* At top, or at the root, the point is where it is. */
+	if (box == top || box->parent == NULL)
+		return 1;
+
+	/* The parent's place first, then the parent's own scale. */
+	if (!hit_into(box->parent, top, x, y))
+		return 0;
+	return hit_unscale(box->parent, x, y);
 }

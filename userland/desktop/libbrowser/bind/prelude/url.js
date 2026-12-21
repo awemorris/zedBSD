@@ -133,7 +133,7 @@
       if (!(g.Blob && object instanceof g.Blob) && !(g.MediaSource && object instanceof g.MediaSource)) {
         throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
       }
-      url = 'blob:' + g.location.origin + '/' + objectUuid();
+      url = 'blob:' + native.origin() + '/' + objectUuid();
       if (g.Blob && object instanceof g.Blob) {
         // The record is made before either table is filled, and the bytes are read once.
         bytes = object._bytes;

@@ -435,6 +435,22 @@ struct vm_string_buffered {
 typedef void (*vm_tracer)(struct vm_heap *heap, void *context);
 
 /*
+ * The part a cell with weak references (a table of ephemerons) takes in a
+ * collection.
+ *
+ * The cell's trace hands the cell to the heap (vm_heap_add_weak) instead of
+ * marking what it holds weakly.  Once nothing more is reached strongly, the
+ * heap calls visit, which marks what the cell holds for its marked keys
+ * (vm_heap_mark_ephemeron), and goes on until a round marks nothing new.
+ * Then it calls clear, which drops what the cell holds for its unmarked
+ * keys, before the sweep frees them.  Neither may allocate in the heap.
+ */
+struct vm_weak_type {
+	void (*visit)(struct vm_heap *heap, struct vm_cell *cell);
+	void (*clear)(struct vm_heap *heap, struct vm_cell *cell);
+};
+
+/*
  * What the heap has done, for tests and diagnostics.
  */
 struct vm_heap_stats {
@@ -828,6 +844,9 @@ void vm_heap_collect(struct vm_heap *heap);
 void vm_heap_set_stress(struct vm_heap *heap, int on);
 void vm_heap_mark(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_mark_word(struct vm_heap *heap, uintptr_t word);
+void vm_heap_add_weak(struct vm_heap *heap, struct vm_cell *cell, const struct vm_weak_type *type);
+void vm_heap_mark_ephemeron(struct vm_heap *heap, struct vm_cell *key, vm_value value);
+int vm_heap_is_marked(struct vm_heap *heap, struct vm_cell *cell);
 int vm_heap_add_root(struct vm_heap *heap, struct vm_cell **slot);
 void vm_heap_remove_root(struct vm_heap *heap, struct vm_cell **slot);
 int vm_heap_add_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);

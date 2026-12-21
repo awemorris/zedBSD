@@ -71,6 +71,12 @@
 /* The size of the block-address set when the first block arrives. */
 #define HEAP_BLOCK_SET_MIN	64U
 
+/* The rounds of weak cells a collection runs before it indexes the ephemerons it waits on. */
+#define HEAP_WEAK_ROUNDS	2U
+
+/* The most ephemerons an index holds, so that an index into it fits in 32 bits with room for its chains. */
+#define HEAP_EPHEMERON_MAX	(0x40000000U)
+
 /*
  * The sizes of the small cells, smallest first.
  *
@@ -113,6 +119,11 @@ static void heap_scan_range(struct vm_heap *heap, const unsigned char *low, cons
 static void heap_scan_fake_frame(struct vm_heap *heap, void *fake_stack, uintptr_t word, const unsigned char *low, const unsigned char *high);
 #endif
 static void heap_drain(struct vm_heap *heap);
+static void heap_settle_weak(struct vm_heap *heap);
+static size_t heap_ephemeron_bucket(const struct vm_heap *heap, const struct vm_cell *key);
+static int heap_ephemeron_grow(struct vm_heap *heap);
+static void heap_ephemeron_fire(struct vm_heap *heap, struct vm_cell *cell);
+static void heap_ephemeron_release(struct vm_heap *heap);
 static void heap_sweep(struct vm_heap *heap);
 static void heap_sweep_blocks(struct vm_heap *heap);
 static void heap_sweep_large(struct vm_heap *heap);
@@ -149,6 +160,7 @@ vm_heap_create(
 	wb_vector_init(&created->roots, sizeof(struct vm_cell **));
 	wb_vector_init(&created->tracers, sizeof(struct vm_tracer_entry));
 	wb_vector_init(&created->mark_stack, sizeof(struct vm_cell *));
+	wb_vector_init(&created->weak, sizeof(struct vm_weak_entry));
 	vm_jobs_init(created);
 
 	/* Succeeded: the heap is ready for its first cell. */
@@ -217,6 +229,8 @@ vm_heap_destroy(
 	wb_vector_release(&heap->roots);
 	wb_vector_release(&heap->tracers);
 	wb_vector_release(&heap->mark_stack);
+	wb_vector_release(&heap->weak);
+	heap_ephemeron_release(heap);
 	vm_jobs_release(heap);
 	free(heap);
 }
@@ -424,6 +438,9 @@ vm_heap_collect(
 	heap_scan_stack(heap);
 	heap_drain(heap);
 
+	/* Marks what the weak cells keep for their marked keys, and drops what the dead keys held. */
+	heap_settle_weak(heap);
+
 	/* Frees what was not marked and sets the next threshold. */
 	heap_sweep(heap);
 	heap->threshold = heap->live_bytes;
@@ -513,6 +530,118 @@ vm_heap_mark_word(
 	cell = vm_heap_find_cell(heap, word);
 	if (cell != NULL)
 		vm_heap_mark(heap, cell);
+}
+
+/*
+ * Hands the heap a cell whose references are weak, reached in the running
+ * collection.
+ *
+ * The cell's type has its visit and clear run once the strong marks are
+ * done.  Only a trace function calls this, during a collection.
+ */
+void
+vm_heap_add_weak(
+	struct vm_heap *heap,
+	struct vm_cell *cell,
+	const struct vm_weak_type *type)
+{
+	struct vm_weak_entry entry;
+	int error;
+
+	/* Keeps the cell for the rounds after the drain; a collector without memory cannot go on. */
+	entry.cell = cell;
+	entry.type = type;
+	error = wb_vector_push(&heap->weak, &entry);
+	if (error != 0) {
+		fprintf(stderr, "browser: out of memory while collecting\n");
+		abort();
+	}
+}
+
+/*
+ * Tells whether the running collection has marked a cell.
+ *
+ * A cell this heap does not collect (none of its blocks or large cells)
+ * counts as marked, so it is never taken for dead.
+ */
+int
+vm_heap_is_marked(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct vm_block *block;
+	struct vm_large *large;
+	uint32_t index;
+	int marked;
+
+	/* A small cell's mark. */
+	block = heap_block_of(heap, (uintptr_t)cell);
+	if (block != NULL) {
+		index = (uint32_t)(((unsigned char *)cell - (unsigned char *)block - block->first_offset) / block->cell_size);
+		marked = heap_bit(block->marked, index);
+		return marked;
+	}
+
+	/* Anything that is not a registered large cell is not the collector's. */
+	large = heap_large_of(heap, (uintptr_t)cell);
+	if (large == NULL || heap_large_cell(large) != cell)
+		return 1;
+
+	/* A large cell's mark. */
+	marked = large->marked != 0;
+	return marked;
+}
+
+/*
+ * Marks an ephemeron's value when its key is marked.
+ *
+ * While the heap indexes the ephemerons, an unmarked key's entry is kept
+ * until the key is reached, so that the value is marked then.  Only a weak
+ * type's visit calls this, during a collection.
+ */
+void
+vm_heap_mark_ephemeron(
+	struct vm_heap *heap,
+	struct vm_cell *key,
+	vm_value value)
+{
+	struct vm_ephemeron *entry;
+	size_t bucket;
+	int marked;
+	int is_cell;
+	int grown;
+
+	/* A marked key keeps its value. */
+	marked = vm_heap_is_marked(heap, key);
+	if (marked) {
+		vm_heap_mark_value(heap, value);
+		return;
+	}
+
+	/* Without an index the key's turn comes in a later round; a value that is no cell holds nothing to mark. */
+	if (!heap->ephemeron_indexing)
+		return;
+	is_cell = vm_value_is_cell(value);
+	if (!is_cell)
+		return;
+
+	/* Makes room for the entry; without room the rounds go on without the index. */
+	if (heap->ephemeron_count == heap->ephemeron_capacity) {
+		grown = heap_ephemeron_grow(heap);
+		if (!grown) {
+			heap->ephemeron_indexing = 0;
+			return;
+		}
+	}
+
+	/* Waits for the key: the entry joins its chain, and fires when the key is traced. */
+	entry = &heap->ephemerons[heap->ephemeron_count];
+	bucket = heap_ephemeron_bucket(heap, key);
+	entry->key = key;
+	entry->value = value;
+	entry->next = heap->ephemeron_heads[bucket];
+	heap->ephemeron_heads[bucket] = (uint32_t)heap->ephemeron_count;
+	heap->ephemeron_count++;
 }
 
 /*
@@ -1707,9 +1836,206 @@ heap_drain(
 	while (heap->mark_stack.count > 0) {
 		cell = *(struct vm_cell **)wb_vector_at(&heap->mark_stack, heap->mark_stack.count - 1U);
 		wb_vector_pop(&heap->mark_stack);
+
+		/* Marks the values of the ephemerons that waited for this cell as their key. */
+		if (heap->ephemeron_indexing)
+			heap_ephemeron_fire(heap, cell);
+
+		/* Lets the cell mark what it refers to. */
 		if (cell->type != NULL && cell->type->trace != NULL)
 			cell->type->trace(heap, cell);
 	}
+}
+
+/*
+ * Settles the cells with weak references.
+ *
+ * Each round lets every one of them mark what its marked keys keep and traces
+ * that, until a round marks nothing; a cell reached in a round joins the
+ * next.  A chain of ephemerons laid out against the order of the rounds would
+ * take a round per link, so after a few rounds the heap indexes the entries
+ * that wait for an unmarked key: one more visit builds the index, and the
+ * drain then marks each value as its key is traced, which takes time
+ * proportional to the cells and the entries.  When the cells that remain
+ * have been settled, each drops what its unmarked keys held, before the sweep
+ * frees them.
+ */
+static void
+heap_settle_weak(
+	struct vm_heap *heap)
+{
+	struct vm_weak_entry *entry;
+	size_t index;
+	size_t first;
+	unsigned rounds;
+	int was_indexing;
+
+	/* Runs the rounds; the cells before first have been visited since the index was started. */
+	first = 0;
+	rounds = 0;
+	for (;;) {
+		/* Lets each cell not visited yet mark the values of its marked keys. */
+		was_indexing = heap->ephemeron_indexing;
+		for (index = first; index < heap->weak.count; index++) {
+			entry = wb_vector_at(&heap->weak, index);
+			entry->type->visit(heap, entry->cell);
+		}
+
+		/* The next round visits what the drain adds when indexing, and every cell otherwise. */
+		first = 0;
+		if (heap->ephemeron_indexing)
+			first = heap->weak.count;
+
+		/* An index given up for lack of memory leaves the entries unindexed, so every cell is visited again. */
+		if (was_indexing && !heap->ephemeron_indexing)
+			continue;
+
+		/* Ends when the visit marked nothing: no value waits to be traced. */
+		if (heap->mark_stack.count == 0)
+			break;
+
+		/* Traces what the visit marked; the cells it reaches may add weak cells. */
+		heap_drain(heap);
+		rounds++;
+
+		/* Starts the index once the plain rounds have run a few times. */
+		if (rounds == HEAP_WEAK_ROUNDS) {
+			heap->ephemeron_indexing = 1;
+			first = 0;
+		}
+	}
+
+	/* The index has done its work. */
+	heap_ephemeron_release(heap);
+
+	/* Drops what the keys that stayed unmarked held. */
+	for (index = 0; index < heap->weak.count; index++) {
+		entry = wb_vector_at(&heap->weak, index);
+		entry->type->clear(heap, entry->cell);
+	}
+	wb_vector_clear(&heap->weak);
+}
+
+/* Gives the bucket of the index that a key's address falls in. */
+static size_t
+heap_ephemeron_bucket(
+	const struct vm_heap *heap,
+	const struct vm_cell *key)
+{
+	uint64_t bits;
+
+	/* Mixes the address, whose low bits are all alike. */
+	bits = (uint64_t)(uintptr_t)key;
+	bits ^= bits >> 33;
+	bits *= 0xff51afd7ed558ccdULL;
+	bits ^= bits >> 33;
+
+	/* Succeeded: the bucket among a power of two of them. */
+	return (size_t)bits & (heap->ephemeron_bucket_count - 1U);
+}
+
+/*
+ * Makes room in the index for twice as many entries and re-chains them.
+ *
+ * Reports 0 when the memory could not be had; the index then stays as it was
+ * (with room it may not have used) and the caller stops indexing.
+ */
+static int
+heap_ephemeron_grow(
+	struct vm_heap *heap)
+{
+	struct vm_ephemeron *entries;
+	uint32_t *heads;
+	size_t capacity;
+	size_t bucket_count;
+	size_t index;
+	size_t bucket;
+
+	/* Chooses the new size, and refuses one an index cannot address. */
+	capacity = 1024U;
+	if (heap->ephemeron_capacity != 0)
+		capacity = heap->ephemeron_capacity * 2U;
+	if (capacity > HEAP_EPHEMERON_MAX)
+		return 0;
+	bucket_count = capacity * 2U;
+
+	/* Allocates the entries. */
+	entries = realloc(heap->ephemerons, capacity * sizeof(*entries));
+	if (entries == NULL)
+		return 0;
+	heap->ephemerons = entries;
+	heap->ephemeron_capacity = capacity;
+
+	/* Allocates the chains' heads. */
+	heads = malloc(bucket_count * sizeof(*heads));
+	if (heads == NULL)
+		return 0;
+	free(heap->ephemeron_heads);
+	heap->ephemeron_heads = heads;
+	heap->ephemeron_bucket_count = bucket_count;
+
+	/* Empties every chain. */
+	for (index = 0; index < bucket_count; index++)
+		heads[index] = UINT32_MAX;
+
+	/* Chains again each entry still waiting for its key. */
+	for (index = 0; index < heap->ephemeron_count; index++) {
+		if (entries[index].key == NULL)
+			continue;
+		bucket = heap_ephemeron_bucket(heap, entries[index].key);
+		entries[index].next = heads[bucket];
+		heads[bucket] = (uint32_t)index;
+	}
+
+	/* Succeeded: the index has room. */
+	return 1;
+}
+
+/* Marks the values of the entries waiting for a cell that was just reached, once each. */
+static void
+heap_ephemeron_fire(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct vm_ephemeron *entry;
+	size_t bucket;
+	uint32_t index;
+
+	/* An index with no entry has no chains. */
+	if (heap->ephemeron_count == 0)
+		return;
+
+	/* Walks the chain the cell's address falls in. */
+	bucket = heap_ephemeron_bucket(heap, cell);
+	index = heap->ephemeron_heads[bucket];
+	while (index != UINT32_MAX) {
+		entry = &heap->ephemerons[index];
+		index = entry->next;
+		if (entry->key != cell)
+			continue;
+
+		/* The key is reached, so its value is too; the entry is spent. */
+		entry->key = NULL;
+		vm_heap_mark_value(heap, entry->value);
+	}
+}
+
+/* Frees the index and ends the indexing, so that a collection starts with none. */
+static void
+heap_ephemeron_release(
+	struct vm_heap *heap)
+{
+	/* Frees the entries and the chains' heads. */
+	free(heap->ephemerons);
+	free(heap->ephemeron_heads);
+
+	/* Leaves the index empty. */
+	heap->ephemerons = NULL;
+	heap->ephemeron_heads = NULL;
+	heap->ephemeron_count = 0;
+	heap->ephemeron_capacity = 0;
+	heap->ephemeron_bucket_count = 0;
+	heap->ephemeron_indexing = 0;
 }
 
 /* Frees every unmarked cell and recounts the live bytes. */
