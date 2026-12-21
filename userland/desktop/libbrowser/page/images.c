@@ -87,8 +87,10 @@ struct page_image {
 	size_t markup_length;
 	struct page_image_variant **variants;
 	size_t variant_count;
-	/* An inline svg's: the digest of the markup its bitmap was drawn from. */
+	/* An inline svg's: the digest of the markup its bitmap was drawn from, and the engine that styles it (drawn again at the size it is laid out at). */
 	uint64_t markup_digest;
+	int inline_svg;
+	struct css_engine *svg_css;
 };
 
 /* An <img> (a root of the page's heap while it is watched) and the location whose event it waits for. */
@@ -896,6 +898,7 @@ images_free(
 const struct img_bitmap *
 page_image_variant(
 	void *context,
+	const struct layout_box *box,
 	const struct img_bitmap *base,
 	int width,
 	int height)
@@ -905,6 +908,8 @@ page_image_variant(
 	struct page_image_variant **grown;
 	struct page_image_variant *made;
 	struct img_bitmap drawn;
+	struct page_svg_paint paint;
+	const struct dom_element *element;
 	size_t index;
 	int error;
 
@@ -923,8 +928,18 @@ page_image_variant(
 			break;
 		image = NULL;
 	}
-	if (image == NULL || image->markup == NULL)
+	if (image == NULL || (image->markup == NULL && !image->inline_svg))
 		return base;
+
+	/* An inline svg is the picture of its own box only, drawn in a viewport of the box's size. */
+	element = NULL;
+	if (image->inline_svg) {
+		if (box == NULL || box->image != base || box->node == NULL || box->node->type != DOM_ELEMENT)
+			return base;
+		element = (const struct dom_element *)box->node;
+		if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
+			return base;
+	}
 
 	/* One drawn before. */
 	for (index = 0; index < image->variant_count; index++) {
@@ -936,7 +951,11 @@ page_image_variant(
 
 	/* A new drawing; the bitmap keeps its natural size's description. */
 	memset(&drawn, 0, sizeof(drawn));
-	error = page_svg_decode(page, image->markup, image->markup_length, &drawn, width, height);
+	if (element != NULL) {
+		images_svg_paint(&page->text, image->svg_css, box->style, &paint);
+		error = page_svg_render(element, &drawn, width, height, &paint);
+	} else
+		error = page_svg_decode(page, image->markup, image->markup_length, &drawn, width, height);
 	if (error != 0)
 		return base;
 	made = malloc(sizeof(*made));
@@ -1024,7 +1043,7 @@ images_svg_paint(
 /*
  * Finds what a point of a layout hits inside an inline svg, when the node
  * hit there is one drawn as a picture: the SVG element drawn topmost at the
- * point (the picture is stretched over the svg's content box), or the svg
+ * point (the picture is drawn at the svg's content box size), or the svg
  * itself where no shape is.  Any other node is returned as it is.
  */
 struct dom_node *
@@ -1062,12 +1081,12 @@ page_hit_svg(
 	/* The point in the picture's pixels; outside the content box (on the padding or border) it is the svg's. */
 	if (x < left || y < top || x >= left + box->width || y >= top + box->height)
 		return node;
-	picture_x = (float)(x - left) * (float)box->image->width / (float)box->width;
-	picture_y = (float)(y - top) * (float)box->image->height / (float)box->height;
+	picture_x = layout_to_px(x - left);
+	picture_y = layout_to_px(y - top);
 
-	/* The element drawn there, with the paint the picture was drawn with. */
+	/* The element drawn there, with the paint the picture was drawn with, in a viewport of the box's size. */
 	images_svg_paint(tree->text, NULL, box->style, &paint);
-	hit = page_svg_hit(element, &paint, picture_x, picture_y);
+	hit = page_svg_hit(element, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), picture_x, picture_y);
 	if (hit == NULL)
 		return node;
 	return (struct dom_node *)&hit->node;
@@ -1094,6 +1113,7 @@ images_svg(
 	char location[160];
 	uint64_t digest;
 	uint64_t digest_markup;
+	size_t index;
 	int error;
 
 	/* The paint the page's style gives the svg. */
@@ -1106,6 +1126,8 @@ images_svg(
 	    paint.monospace, (unsigned long long)digest);
 	digest_markup = page_svg_markup_digest(element);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
+	if (image != NULL)
+		image->svg_css = css;
 	if (image != NULL && image->markup_digest == digest_markup) {
 		if (image->failed)
 			return NULL;
@@ -1123,6 +1145,14 @@ images_svg(
 		img_bitmap_release(&image->bitmap);
 		image->bitmap = drawn;
 		image->failed = 0;
+
+		/* The drawings at the sizes it was laid out at, each again in its place. */
+		for (index = 0; index < image->variant_count; index++) {
+			if (page_svg_render(element, &drawn, image->variants[index]->width, image->variants[index]->height, &paint) != 0)
+				continue;
+			img_bitmap_release(&image->variants[index]->bitmap);
+			image->variants[index]->bitmap = drawn;
+		}
 		return &image->bitmap;
 	}
 
@@ -1137,6 +1167,8 @@ images_svg(
 	}
 	image->page = page;
 	image->markup_digest = digest_markup;
+	image->inline_svg = 1;
+	image->svg_css = css;
 	error = page_svg_render(element, &image->bitmap, 0, 0, &paint);
 	if (error != 0)
 		image->failed = 1;
