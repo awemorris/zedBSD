@@ -8714,6 +8714,37 @@ cascade_animation_settled(
 	return 1;
 }
 
+/*
+ * Applies the timing function of the keyframe an interval of an animation starts from to the share of the interval passed: the
+ * keyframe's own animation-timing-function, else the animation's (which a missing keyframe at an end has).
+ */
+static float
+cascade_animation_ease(
+	const struct css_style *style,
+	const struct css_keyframe *frame,
+	float share)
+{
+	const struct css_declaration *declaration;
+	const struct vm_string *timing;
+	char text[96];
+	size_t index;
+	size_t length;
+
+	timing = style->animation_timing;
+	for (index = 0; frame != NULL && index < frame->declaration_count; index++) {
+		declaration = &frame->declarations[index];
+		if (declaration->property == CSS_PROP_ANIMATION_TIMING_FUNCTION && declaration->value.kind == CSS_VALUE_KEYWORD)
+			timing = declaration->value.keyword == 2 ? declaration->value.ident : NULL;
+	}
+	if (timing == NULL)
+		return css_timing_ease(share, NULL);
+	length = timing->length < sizeof(text) - 1U ? timing->length : sizeof(text) - 1U;
+	for (index = 0; index < length; index++)
+		text[index] = (char)vm_string_at(timing, index);
+	text[length] = '\0';
+	return css_timing_ease(share, text);
+}
+
 /* Applies an @keyframes rule's opacity at a progress, mixed between the keyframes around it (the style's own value for a missing end). */
 static void
 cascade_animation_opacity(
@@ -8725,6 +8756,7 @@ cascade_animation_opacity(
 	float progress)
 {
 	const struct css_keyframe *frame;
+	const struct css_keyframe *from_frame;
 	float from;
 	float to;
 	float from_offset;
@@ -8737,6 +8769,7 @@ cascade_animation_opacity(
 	to = style->opacity;
 	from_offset = 0.0f;
 	to_offset = 1.0f;
+	from_frame = NULL;
 	for (index = 0; index < rule->frame_count; index++) {
 		frame = &rule->frames[index];
 		for (declaration = 0; declaration < frame->declaration_count; declaration++) {
@@ -8746,6 +8779,7 @@ cascade_animation_opacity(
 			cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
 			if (frame->offset <= progress && frame->offset >= from_offset) {
 				from_offset = frame->offset;
+				from_frame = frame;
 				from = scratch->opacity;
 			}
 			if (frame->offset >= progress && frame->offset <= to_offset) {
@@ -8755,6 +8789,7 @@ cascade_animation_opacity(
 		}
 	}
 	share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
+	share = cascade_animation_ease(style, from_frame, share);
 	style->opacity = from + (to - from) * share;
 	if (style->opacity < 0.0f)
 		style->opacity = 0.0f;
@@ -8875,7 +8910,7 @@ cascade_animation_same(
 /*
  * Finds what an @keyframes rule makes of a channel (-1 is opacity): whether the values its keyframes give change over the animation
  * (they are not all the same, the style's own standing in for a missing 0% or 100%), and, for a channel and a progress to apply, the
- * value between the keyframes around the progress, mixed into the style.  Returns whether a keyframe sets the channel; *moves gets
+ * value between the keyframes around the progress, mixed into the style by the timing function of the keyframe before it.  Returns whether a keyframe sets the channel; *moves gets
  * whether its values change.  work is three styles of room.
  */
 static int
@@ -8895,6 +8930,7 @@ cascade_animation_motion(
 	struct css_style *to;
 	struct css_style *ref;
 	const struct css_keyframe *frame;
+	const struct css_keyframe *from_frame;
 	float from_offset;
 	float to_offset;
 	float share;
@@ -8941,6 +8977,7 @@ cascade_animation_motion(
 	to_offset = 1.0f;
 	found_from = 0;
 	found_to = 0;
+	from_frame = NULL;
 	moved = 0;
 	for (index = 0; index < rule->frame_count; index++) {
 		frame = &rule->frames[index];
@@ -8957,6 +8994,7 @@ cascade_animation_motion(
 		if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
 			from_offset = frame->offset;
 			found_from = 1;
+			from_frame = frame;
 			*from = *scratch;
 		}
 		if (frame->offset >= progress && (!found_to || frame->offset < to_offset)) {
@@ -8972,6 +9010,7 @@ cascade_animation_motion(
 			share = 0.0f;
 		if (share > 1.0f)
 			share = 1.0f;
+		share = cascade_animation_ease(style, from_frame, share);
 
 		/* With no memory for the shared value the style keeps its own. */
 		(void)css_motion_style_mix(channel, from, to, share, engine->intern, style);
