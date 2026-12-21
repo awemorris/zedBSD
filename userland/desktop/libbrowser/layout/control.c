@@ -40,6 +40,7 @@
 static const uint16_t control_zero[1] = { 0x30U };
 
 static long control_number(const struct dom_element *element, const char *name, long fallback);
+static int control_line(struct text_system *text, const struct css_style *style, int normal, layout_unit *line, layout_unit *ascent);
 static int control_widest_option(struct layout_tree *tree, struct dom_element *select, const struct text_font *font, int kind, layout_unit *widest);
 
 /*
@@ -87,7 +88,7 @@ layout_control_measure(
 
 	/* The text's font, its line and where its baseline is in the line. */
 	layout_font_of(tree, box->style, &font);
-	error = layout_control_line(tree->text, box->style, &line, &ascent);
+	error = layout_control_text_line(tree->text, box, &line, &ascent);
 	if (error != 0)
 		return error;
 
@@ -176,6 +177,41 @@ layout_control_line(
 	layout_unit *line,
 	layout_unit *ascent)
 {
+	return control_line(text, style, 0, line, ascent);
+}
+
+/*
+ * Measures the line a control's own text is set in, as layout_control_line
+ * does, except that a text field whose height is given sets its text in a
+ * normal line (Chromium's inner editor drops the line-height there, and
+ * the line is centered in the content box).
+ */
+int
+layout_control_text_line(
+	struct text_system *text,
+	const struct layout_box *box,
+	layout_unit *line,
+	layout_unit *ascent)
+{
+	int normal;
+
+	/* A text field with a height of its own. */
+	normal = 0;
+	if ((box->control == DOM_CONTROL_TEXT || box->control == DOM_CONTROL_PASSWORD) &&
+	    box->style->height.unit != CSS_UNIT_AUTO)
+		normal = 1;
+	return control_line(text, box->style, normal, line, ascent);
+}
+
+/* Measures a control's line under its style's line-height, or a normal line when normal is set. */
+static int
+control_line(
+	struct text_system *text,
+	const struct css_style *style,
+	int normal,
+	layout_unit *line,
+	layout_unit *ascent)
+{
 	struct text_font font;
 	struct text_metrics metrics;
 	layout_unit height;
@@ -197,9 +233,9 @@ layout_control_line(
 	/* The line: normal, a multiple of the font size, or a length. */
 	content = (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT;
 	height = (layout_unit)metrics.line_height * LAYOUT_UNIT;
-	if (style->line_height.unit == CSS_UNIT_NUMBER)
+	if (!normal && style->line_height.unit == CSS_UNIT_NUMBER)
 		height = layout_from_px(style->line_height.value * style->font_size);
-	if (style->line_height.unit == CSS_UNIT_PX)
+	if (!normal && style->line_height.unit == CSS_UNIT_PX)
 		height = layout_from_px(style->line_height.value);
 
 	/* Half the leading (to whole pixels) above the ascent. */
