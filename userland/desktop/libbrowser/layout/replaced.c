@@ -406,8 +406,8 @@ replaced_svg_length(
 	size_t index,
 	layout_unit *value)
 {
-	static const char names[][3] = { "", "px", "in", "cm", "mm", "pt", "pc", "em", "ex" };
-	static const float sizes[] = { 1.0f, 1.0f, 96.0f, 96.0f / 2.54f, 96.0f / 25.4f, 96.0f / 72.0f, 16.0f };
+	static const char names[][3] = { "", "px", "in", "cm", "mm", "pt", "pc", "q", "em", "ex" };
+	static const float sizes[] = { 1.0f, 1.0f, 96.0f, 96.0f / 2.54f, 96.0f / 25.4f, 96.0f / 72.0f, 16.0f, 96.0f / 101.6f };
 	char name[3];
 	double number;
 	double scale;

@@ -1051,7 +1051,7 @@ svg_text_length(
 	} else if (!svg_unit_size(cursor, font_size, &size))
 		return 0;
 	/* The end of the string is in the set too. */
-	if (strchr(" \t\n\r,", **cursor) == NULL)
+	if (strchr(" \t\n\f\r,", **cursor) == NULL)
 		return 0;
 	*value = number * size;
 	return 1;
@@ -1855,7 +1855,7 @@ static void
 svg_skip(
 	const char **cursor)
 {
-	while (**cursor == ' ' || **cursor == '\t' || **cursor == '\n' || **cursor == '\r' || **cursor == ',')
+	while (**cursor == ' ' || **cursor == '\t' || **cursor == '\n' || **cursor == '\f' || **cursor == '\r' || **cursor == ',')
 		(*cursor)++;
 }
 
@@ -1946,7 +1946,7 @@ svg_length(
 
 /*
  * Reads a length's unit at the cursor and moves past its letters: none, px,
- * in, cm, mm, pt, pc, or em and ex of the font size, in either case; the
+ * in, cm, mm, pt, pc, q, or em and ex of the font size, in either case; the
  * size is in pixels.  0 for a unit that needs the root or the viewport, or
  * other letters.
  */
@@ -1956,8 +1956,8 @@ svg_unit_size(
 	float font_size,
 	float *size)
 {
-	static const char names[][3] = { "", "px", "in", "cm", "mm", "pt", "pc", "em", "ex" };
-	static const float sizes[] = { 1.0f, 1.0f, 96.0f, 96.0f / 2.54f, 96.0f / 25.4f, 96.0f / 72.0f, 16.0f };
+	static const char names[][3] = { "", "px", "in", "cm", "mm", "pt", "pc", "q", "em", "ex" };
+	static const float sizes[] = { 1.0f, 1.0f, 96.0f, 96.0f / 2.54f, 96.0f / 25.4f, 96.0f / 72.0f, 16.0f, 96.0f / 101.6f };
 	char name[3];
 	size_t length;
 	size_t at;
