@@ -108,19 +108,20 @@ static uint32_t scope_record_units(const struct js_function_compiler *fc, const 
 
 /*
  * The hidden binding of a function's this that its arrow functions read:
- * "#this", which no identifier can be.  A constant for the life of the
- * program.
+ * "#this.value", which no identifier or private name can be (neither
+ * holds a "." after its "#").  A constant for the life of the program.
  */
 const uint16_t js_this_name[JS_THIS_NAME_LENGTH] = {
-	'#', 't', 'h', 'i', 's'
+	'#', 't', 'h', 'i', 's', '.', 'v', 'a', 'l', 'u', 'e'
 };
 
 /*
  * The hidden binding of a method's home object that its arrow functions
- * read for super: "#home".  A constant for the life of the program.
+ * read for super: "#home.object".  A constant for the life of the
+ * program.
  */
 const uint16_t js_home_name[JS_HOME_NAME_LENGTH] = {
-	'#', 'h', 'o', 'm', 'e'
+	'#', 'h', 'o', 'm', 'e', '.', 'o', 'b', 'j', 'e', 'c', 't'
 };
 
 /*
@@ -138,18 +139,18 @@ const uint16_t js_import_meta_name[JS_IMPORT_META_NAME_LENGTH] = {
 
 /*
  * The hidden binding of a with statement's object, in the with's own
- * scope: "#with".  A constant for the life of the program.
+ * scope: "#with.object".  A constant for the life of the program.
  */
 const uint16_t js_with_name[JS_WITH_NAME_LENGTH] = {
-	'#', 'w', 'i', 't', 'h'
+	'#', 'w', 'i', 't', 'h', '.', 'o', 'b', 'j', 'e', 'c', 't'
 };
 
 /*
- * The hidden binding of a sloppy function's eval var object: "#eval".  A
- * constant for the life of the program.
+ * The hidden binding of a sloppy function's eval var object:
+ * "#eval.vars".  A constant for the life of the program.
  */
 const uint16_t js_eval_name[JS_EVAL_NAME_LENGTH] = {
-	'#', 'e', 'v', 'a', 'l'
+	'#', 'e', 'v', 'a', 'l', '.', 'v', 'a', 'r', 's'
 };
 
 /* The name of a derived class's default constructor's rest parameter (a constant for the life of the program). */
