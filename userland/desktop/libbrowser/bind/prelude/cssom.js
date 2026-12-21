@@ -810,7 +810,7 @@
     def(proto, 'replaceSync', replaceSync);
     def(proto, 'replace', function replace(text) {
       var self = this;
-      return new Promise(function (resolve, reject) {
+      return new SAFE_PROMISE(function (resolve, reject) {
         try { replaceSync.call(self, text); resolve(self); } catch (e) { reject(e); }
       });
     });

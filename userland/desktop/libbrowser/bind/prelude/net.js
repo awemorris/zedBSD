@@ -28,6 +28,11 @@
   var KEY = {};
   // The timers this file's own tasks are queued with, taken before any script of the page runs (a page may replace the globals).
   var SET_TIMEOUT = g.setTimeout, CLEAR_TIMEOUT = g.clearTimeout;
+  // The microtask queue, the promises, the listeners and the events of this file's own tasks, taken as the timers are.
+  var UNCURRY = Function.prototype.bind.bind(Function.prototype.call), QUEUE_MICROTASK = g.queueMicrotask, SAFE_EVENT = g.Event;
+  var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);
+  var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),
+      EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);
   // The event handlers (onload and the like) that XMLHttpRequest and FileReader call themselves (fire below), by object and type: each
   // is { f: the function, t: native.incumbent() of the script that set it }, and fire calls f with that script's realm as the
   // incumbent (HTML's callback context), as the browser calls the handlers of its own objects.
@@ -187,7 +192,16 @@
     }
     Object.keys(init).forEach(function (k) { self.append(k, init[k]); });
   }
-  function requestHeaders(init) { var h = new Headers(); h._guard = 'request'; fillHeaders(h, init); return h; }
+  // The headers a no-cors request may carry (the no-CORS-safelisted request-headers of Fetch): these names, with a
+  // CORS-safelisted value (at most 128 bytes, none of the unsafe bytes, a Content-Type of a form or plain text).
+  var NO_CORS_NAMES = ['accept', 'accept-language', 'content-language', 'content-type'];
+  function noCorsSafelisted(n, v) {
+    if (NO_CORS_NAMES.indexOf(n) < 0 || v.length > 128) return false;
+    if (n === 'accept-language' || n === 'content-language') return /^[0-9A-Za-z *,\-.;=]*$/.test(v);
+    if (/[\x00-\x08\x0a-\x1f"():<>?@\[\\\]{}\x7f]/.test(v)) return false;
+    return n === 'accept' || ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'].indexOf(lower(v.split(';')[0].replace(/^[\t ]+|[\t ]+$/g, ''))) >= 0;
+  }
+  function requestHeaders(init, guard) { var h = new Headers(); h._guard = guard || 'request'; fillHeaders(h, init); return h; }
   function responseHeaders(init) { var h = new Headers(); h._guard = 'response'; fillHeaders(h, init); return h; }
   // A page may neither read nor write the cookies of a response, and the headers of a response from the network are read-only.
   var FORBIDDEN_RESPONSE = ['set-cookie', 'set-cookie2'];
@@ -214,10 +228,11 @@
       if (!headersWrite(this, 'append', n)) return;
       if (this._guard === 'request' && forbiddenHeader(n, v)) return;
       p = this._index.get(n);
+      if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, p !== undefined ? p[1] + ', ' + v : v)) return;
       if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }
       headersPush(this, n, v);
     }
-    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }
+    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; if (this._guard === 'request-no-cors' && NO_CORS_NAMES.indexOf(n) < 0 && n !== 'range') return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }
     get(name) {
       var n = normName(name), p = this._index.get(n);
       if (p === undefined) return null;
@@ -231,6 +246,7 @@
       var n = normName(name), v = normValue(value), i, p = [n, v], found = false, out = [];
       if (!headersWrite(this, 'set', n)) return;
       if (this._guard === 'request' && forbiddenHeader(n, v)) return;
+      if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, v)) return;
       if (!this._index.has(n)) { headersPush(this, n, v); return; }
       for (i = 0; i < this._list.length; i++) {
         if (this._list[i][0] === n) { if (!found) { out.push(p); found = true; } }
@@ -291,9 +307,9 @@
     }
     get size() { return this._bytes.length; }
     get type() { return this._type; }
-    text() { return Promise.resolve(utf8Decode(this._bytes)); }
-    arrayBuffer() { return Promise.resolve(copyBytes(this._bytes).buffer); }
-    bytes() { return Promise.resolve(copyBytes(this._bytes)); }
+    text() { return PROMISE_RESOLVE(utf8Decode(this._bytes)); }
+    arrayBuffer() { return PROMISE_RESOLVE(copyBytes(this._bytes).buffer); }
+    bytes() { return PROMISE_RESOLVE(copyBytes(this._bytes)); }
     slice(start, end, type) {
       var n = this._bytes.length, s = start === undefined ? 0 : Math.trunc(Number(start)) || 0, e = end === undefined ? n : Math.trunc(Number(end)) || 0;
       if (s < 0) s = Math.max(n + s, 0);
@@ -576,10 +592,10 @@
       return stream;
     }
     function consume(self) {
-      if (self._used) return Promise.reject(new TypeError('Body has already been consumed.'));
-      if (self._stream && (self._stream.locked || self._stream._disturbed)) return Promise.reject(new TypeError('Body is unusable: Body has already been read'));
+      if (self._used) return PROMISE_REJECT(new TypeError('Body has already been consumed.'));
+      if (self._stream && (self._stream.locked || self._stream._disturbed)) return PROMISE_REJECT(new TypeError('Body is unusable: Body has already been read'));
       if (self._body !== null) self._used = true;
-      return Promise.resolve(self._body);
+      return PROMISE_RESOLVE(self._body);
     }
     Object.defineProperty(P, 'bodyUsed', { get: function () { return this._body !== null && (!!this._used || (!!this._stream && this._stream._disturbed)); }, configurable: true });
     Object.defineProperty(P, 'body', {
@@ -593,17 +609,17 @@
       },
       configurable: true
     });
-    def(P, 'text', function text() { return consume(this).then(bodyText); });
-    def(P, 'json', function json() { return consume(this).then(function (src) { return JSON.parse(bodyText(src)); }); });
-    def(P, 'arrayBuffer', function arrayBuffer() { return consume(this).then(function (src) { return bodyBytes(src).buffer; }); });
-    def(P, 'bytes', function bytes() { return consume(this).then(bodyBytes); });
+    def(P, 'text', function text() { return PROMISE_THEN(consume(this), bodyText); });
+    def(P, 'json', function json() { return PROMISE_THEN(consume(this), function (src) { return JSON.parse(bodyText(src)); }); });
+    def(P, 'arrayBuffer', function arrayBuffer() { return PROMISE_THEN(consume(this), function (src) { return bodyBytes(src).buffer; }); });
+    def(P, 'bytes', function bytes() { return PROMISE_THEN(consume(this), bodyBytes); });
     def(P, 'blob', function blob() {
       var type = this.headers.get('content-type') || '';
-      return consume(this).then(function (src) { return new Blob([src === null ? '' : src], { type: type }); });
+      return PROMISE_THEN(consume(this), function (src) { return new Blob([src === null ? '' : src], { type: type }); });
     });
     def(P, 'formData', function formData() {
       var type = lower(this.headers.get('content-type') || '');
-      return consume(this).then(function (src) {
+      return PROMISE_THEN(consume(this), function (src) {
         var fd = new FormData(), p;
         if (type.indexOf('application/x-www-form-urlencoded') !== 0) throw new TypeError('Failed to fetch');
         p = new g.URLSearchParams(bodyText(src));
@@ -688,14 +704,20 @@
   }
   class Request {
     constructor(input, init) {
-      var src = input instanceof Request ? input : null, b, method, headers;
+      var src = input instanceof Request ? input : null, b, method, headers, mode;
       init = init || {};
       hidden(this, '_url', new g.URL(src ? src._url : String(input), apiBase()).href);
       method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');
       if (METHODS[method.toUpperCase()]) method = method.toUpperCase();
       if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' is not a valid HTTP method.");
       if (/^(connect|trace|track)$/i.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' HTTP method is unsupported.");
-      headers = requestHeaders(init.headers !== undefined ? init.headers : (src ? src._headers : undefined));
+      if (init.mode !== undefined && (MODES.indexOf(String(init.mode)) < 0 || String(init.mode) === 'navigate'))
+        throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '" + init.mode + "'.");
+      mode = init.mode !== undefined ? String(init.mode) : (src ? (src._mode === 'navigate' ? 'same-origin' : src._mode) : 'cors');
+      // A no-cors request has only a safelisted method and the no-CORS-safelisted headers.
+      if (mode === 'no-cors' && method !== 'GET' && method !== 'HEAD' && method !== 'POST')
+        throw new TypeError("Failed to construct 'Request': '" + method + "' is unsupported in no-cors mode.");
+      headers = requestHeaders(init.headers !== undefined ? init.headers : (src ? src._headers : undefined), mode === 'no-cors' ? 'request-no-cors' : 'request');
       hidden(this, '_method', method);
       hidden(this, '_headers', headers);
       b = init.body !== undefined ? extractBody(init.body) : (src ? { src: src._body, type: null } : { src: null, type: null });
@@ -703,8 +725,6 @@
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (init.credentials !== undefined && CREDENTIALS.indexOf(String(init.credentials)) < 0)
         throw new TypeError("Failed to construct 'Request': The provided value '" + init.credentials + "' is not a valid enum value of type RequestCredentials.");
-      if (init.mode !== undefined && (MODES.indexOf(String(init.mode)) < 0 || String(init.mode) === 'navigate'))
-        throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '" + init.mode + "'.");
       hidden(this, '_body', b.src);
       hidden(this, '_used', false);
       hidden(this, '_stream', null);
@@ -714,7 +734,7 @@
       hidden(this, '_abortReason', undefined);
       if (src && b.src !== null && init.body === undefined) src._cloned = this._cloned = true;
       hidden(this, '_credentials', init.credentials !== undefined ? String(init.credentials) : (src ? src._credentials : 'same-origin'));
-      hidden(this, '_mode', init.mode !== undefined ? String(init.mode) : (src ? src._mode : 'cors'));
+      hidden(this, '_mode', mode);
       hidden(this, '_cache', init.cache !== undefined ? init.cache : (src ? src._cache : 'default'));
       hidden(this, '_redirect', init.redirect !== undefined ? init.redirect : (src ? src._redirect : 'follow'));
       hidden(this, '_referrer', init.referrer !== undefined ? requestReferrer(init.referrer) : (src ? src._referrer : 'about:client'));
@@ -756,12 +776,12 @@
       callback(error, status, finalUrl, lines, buffer);
     }, credentials, mode, referrer, referrerPolicy);
     sync = false;
-    if (queued) Promise.resolve().then(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4]); });
+    if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4]); });
     return id;
   }
   function networkError() { return new TypeError('Failed to fetch'); }
   def(g, 'fetch', function fetch(input, init) {
-    return new Promise(function (resolve, reject) {
+    return new SAFE_PROMISE(function (resolve, reject) {
       var request, signal, headers, body, id, finished = false, onabort, abortReason, response;
       try { request = new Request(input, init); } catch (e) { reject(e); return; }
       signal = request._signal;
@@ -773,10 +793,10 @@
       id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer) {
         if (finished) return;
         finished = true;
-        if (error !== 0) { if (signal && onabort) signal.removeEventListener('abort', onabort); reject(networkError()); return; }
+        if (error !== 0) { if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort); reject(networkError()); return; }
         if (status === 0 && request._mode === 'no-cors') {
           // Another origin's response to a no-cors request: opaque (no status, headers, URL or body).
-          if (signal && onabort) signal.removeEventListener('abort', onabort);
+          if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
           response = new Response(null, { status: 200, headers: new Headers() });
           response._headers._guard = 'immutable';
           response._status = 0; response._statusText = ''; response._url = ''; response._type = 'opaque';
@@ -785,7 +805,7 @@
         }
         response = new Response(null, { status: status < 200 ? 200 : status, headers: new Headers() });
         if (!(status === 204 || status === 205 || status === 304 || request._method === 'HEAD')) { response._body = new Uint8Array(buffer); response._owned = true; }
-        if (signal && onabort && response._body === null) signal.removeEventListener('abort', onabort);
+        if (signal && onabort && response._body === null) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
         response._status = status;
         response._statusText = STATUS_TEXT[status] || '';
         response._headers = parseHeaderLines(lines);
@@ -813,7 +833,7 @@
           native.cancel(id);
           reject(abortReason());
         };
-        signal.addEventListener('abort', onabort);
+        EVENT_TARGET_ADD(signal, 'abort', onabort);
       }
     });
   });
@@ -843,12 +863,12 @@
   }
   var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];
   function fire(target, type, loaded) {
-    var ev = type === 'readystatechange' ? new Event(type) : new g.ProgressEvent(type, { loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded });
+    var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : new g.ProgressEvent(type, { loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded });
     var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];
     if (h && typeof h.f === 'function') {
       try { native.callAs(h.t, h.f, target, ev); } catch (e) { SET_TIMEOUT(function () { throw e; }, 0); }
     }
-    target.dispatchEvent(ev);
+    EVENT_TARGET_DISPATCH(target, ev);
   }
   function setState(xhr, state) {
     xhr._state = state;

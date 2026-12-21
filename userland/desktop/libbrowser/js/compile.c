@@ -311,7 +311,6 @@ compile_program(
 	int status;
 
 	/* The compiler lives in the program's arena (it must outlive setjmp's frame). */
-	meta = NULL;
 	*function = NULL;
 	memset(error, 0, sizeof(*error));
 	compiler = wb_arena_zalloc(&program->arena, sizeof(*compiler));
@@ -343,7 +342,8 @@ compile_program(
 		return compiler->status;
 	}
 
-	/* The scopes, then the program's code. */
+	/* The scopes, then the program's code (meta is first set here, after setjmp, so that no jump back reads it). */
+	meta = NULL;
 	info = js_scope_analyze(compiler, program->root);
 	if (module != NULL) {
 		compile_module_imports(compiler, info, module);

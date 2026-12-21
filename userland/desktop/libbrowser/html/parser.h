@@ -152,7 +152,6 @@ struct html_parser {
 /* The token loop and shared algorithms (parser.c). */
 void tb_process(struct html_parser *p, const struct tb_token *token);
 void tb_run_script(struct html_parser *p, struct dom_element *script);
-struct dom_element *tb_declarative_shadow_host(struct html_parser *p, struct dom_element *template, int *closed);
 void tb_process_in_mode(struct html_parser *p, int mode, const struct tb_token *token);
 void tb_error(struct html_parser *p);
 struct dom_element *tb_current(const struct html_parser *p);

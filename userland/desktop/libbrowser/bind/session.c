@@ -59,6 +59,8 @@ struct bind_session {
 	size_t count;
 	size_t current;
 	uint32_t next_handle;
+	/* The first handle the document now showing may have reserved (the ones below it were made before it took the history). */
+	uint32_t doc_handle_base;
 	uint64_t next_doc;
 	/* The navigation the frame's document left for: its kind, the entry it makes or goes to, the origin that asked and its state. */
 	int pending;
@@ -625,6 +627,7 @@ session_take(
 		return status;
 	}
 	window->session_doc = doc;
+	session->doc_handle_base = session->next_handle;
 
 	/* What the document sees of it. */
 	roots[0] = NULL;
@@ -738,6 +741,19 @@ session_rewritable(
 	return ok;
 }
 
+static int
+session_handle_compare(
+	const void *left,
+	const void *right)
+{
+	uint32_t a;
+	uint32_t b;
+
+	a = *(const uint32_t *)left;
+	b = *(const uint32_t *)right;
+	return a < b ? -1 : a > b;
+}
+
 /* One item of the entries a document hands back: a handle, or an entry of its own document read into item. */
 struct session_item {
 	uint32_t handle;
@@ -777,6 +793,8 @@ session_leave(
 	struct bind_session *session;
 	struct session_item *items;
 	struct session_entry *list;
+	char *pending_origin;
+	uint32_t *reserved;
 	struct bind_tape state;
 	struct wb_buffer text;
 	struct wb_buffer docurl;
@@ -791,8 +809,11 @@ session_leave(
 	size_t index;
 	size_t at;
 	size_t current;
+	size_t held;
 	long last;
 	uint32_t target;
+	int target_listed;
+	int valid;
 	int has_state;
 	int type;
 	int status;
@@ -893,6 +914,8 @@ session_leave(
 	session = session_writer(window);
 	if (session == NULL)
 		goto refused;
+	/* A navigation left for earlier is not carried out, whatever becomes of this one. */
+	session_drop_pending(session);
 
 	/* Each entry: one of another document as the frame holds it, one of this document with this document's origin. */
 	origin = bind_window_origin(window)->text;
@@ -902,20 +925,43 @@ session_leave(
 		wb_buffer_release(&docurl);
 		goto refused;
 	}
+	reserved = calloc(total, sizeof(*reserved));
+	if (reserved == NULL) {
+		wb_buffer_release(&docurl);
+		session_items_release(items, total);
+		if (has_state)
+			bind_tape_release(&state);
+		return ENOMEM;
+	}
+	held = 0;
+	target_listed = 0;
 	last = -1;
 	for (index = 0; index < total; index++) {
+		if (items[index].handle == target)
+			target_listed = 1;
 		if (session_find(session, items[index].handle, &at)) {
 			if ((long)at <= last || (items[index].own && session->entries[at].doc != window->session_doc))
 				break;
 			last = (long)at;
-		} else if (!items[index].own || items[index].handle >= session->next_handle) {
+		} else if (!items[index].own || items[index].handle < session->doc_handle_base || items[index].handle >= session->next_handle) {
 			break;
+		} else {
+			reserved[held++] = items[index].handle;
 		}
-		if (items[index].own && strcmp(origin, "null") != 0 && !session_rewritable(wb_buffer_string(&docurl), items[index].entry.url))
+		if (items[index].own && !session_rewritable(wb_buffer_string(&docurl), items[index].entry.url))
 			break;
 	}
 	wb_buffer_release(&docurl);
-	if (index != total || !items[current].own)
+	valid = index == total;
+	if (valid) {
+		/* A handle the document reserved is made into one entry only. */
+		qsort(reserved, held, sizeof(*reserved), session_handle_compare);
+		for (index = 1; index < held; index++)
+			if (reserved[index] == reserved[index - 1])
+				valid = 0;
+	}
+	free(reserved);
+	if (!valid || !items[current].own || (type == SESSION_TRAVERSE && !target_listed))
 		goto refused;
 	list = calloc(total, sizeof(*list));
 	if (list == NULL) {
@@ -923,6 +969,25 @@ session_leave(
 		if (has_state)
 			bind_tape_release(&state);
 		return ENOMEM;
+	}
+	/* Whatever can fail comes before the frame's history changes. */
+	pending_origin = session_strdup(origin, strlen(origin));
+	if (pending_origin == NULL)
+		status = ENOMEM;
+	for (index = 0; index < total && status == 0; index++) {
+		if (items[index].own) {
+			items[index].entry.origin = session_strdup(origin, strlen(origin));
+			if (items[index].entry.origin == NULL)
+				status = ENOMEM;
+		}
+	}
+	if (status != 0) {
+		free(pending_origin);
+		free(list);
+		session_items_release(items, total);
+		if (has_state)
+			bind_tape_release(&state);
+		return status;
 	}
 	for (index = 0; index < total; index++) {
 		if (!items[index].own) {
@@ -935,9 +1000,6 @@ session_leave(
 		memset(&items[index].entry, 0, sizeof(items[index].entry));
 		list[index].handle = items[index].handle;
 		list[index].doc = window->session_doc;
-		list[index].origin = session_strdup(origin, strlen(origin));
-		if (list[index].origin == NULL)
-			status = ENOMEM;
 	}
 	for (index = 0; index < session->count; index++)
 		session_entry_release(&session->entries[index]);
@@ -946,32 +1008,16 @@ session_leave(
 	session->count = total;
 	session->current = current;
 	session_items_release(items, total);
-	if (status != 0) {
-		if (has_state)
-			bind_tape_release(&state);
-		return status;
-	}
 
 	/* The navigation, carried out when the next document takes the history. */
-	session_drop_pending(session);
 	session->pending = type;
 	session->no_from = js_argument(args, count, 5) == VM_VALUE_TRUE;
-	session->pending_origin = session_strdup(origin, strlen(origin));
-	if (session->pending_origin == NULL) {
-		if (has_state)
-			bind_tape_release(&state);
-		session_drop_pending(session);
-		return ENOMEM;
-	}
+	session->pending_origin = pending_origin;
 	if (has_state) {
 		session->pending_state = state;
 		session->has_pending_state = 1;
 	}
 	if (type == SESSION_TRAVERSE) {
-		if (!session_find(session, target, &at)) {
-			session_drop_pending(session);
-			return 0;
-		}
 		session->target = target;
 		*result = vm_value_number(1.0);
 	} else if (type == SESSION_RELOAD) {

@@ -222,9 +222,9 @@ net_http_fetch_send(
 		if (error != 0)
 			break;
 
-		/* A redirect with a place to go is followed; anything else is the response. */
+		/* A redirect with a place to go is followed, unless the request takes it as its response; anything else is the response. */
 		redirected = net_http_is_redirect(response->status);
-		if (!redirected || location.length == 0)
+		if (!redirected || location.length == 0 || (current != NULL && current->redirect == NET_REDIRECT_MANUAL))
 			break;
 		if (redirects == NET_HTTP_REDIRECTS) {
 			error = ELOOP;

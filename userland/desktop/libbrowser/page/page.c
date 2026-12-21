@@ -1268,6 +1268,10 @@ page_layout(
 	uint32_t old_transition;
 	uint32_t old_visits;
 
+	/* None while the boxes of the last one are walked to tell the animations: the tree that stands answers (a new one would free them). */
+	if (page->animations_syncing)
+		return 0;
+
 	/* A failed rebuild must leave the prior complete layout's image generation intact. */
 	old_laid_out_images = page->laid_out_images;
 
@@ -2332,8 +2336,9 @@ page_transition_expand(
 		return;
 	}
 	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
+		/* Written from the literal names, which the buffer always holds. */
 		for (index = 0; index < 4U; index++) {
-			snprintf(longhand, sizeof(longhand), "%s-%s", name, sides[index]);
+			snprintf(longhand, sizeof(longhand), "%s-%s", name[0] == 'm' ? "margin" : "padding", sides[index]);
 			page_transition_add(build, longhand, delay, duration);
 		}
 		return;
@@ -2544,7 +2549,8 @@ page_transition_report(
  * The style of an element changes (told by the engine, with the style it kept and the one that takes its place): the properties that
  * have a transition in the new style and a different value from the old one are recorded with the old value as the last pass's, so
  * that the next pass starts their events.  Only an element that had a box in the last layout is looked at (an element that was not
- * shown has no value to change from), and a property the last layout already reported keeps that report.  Runs no script.
+ * shown has no value to change from), and a property the last layout already reported keeps that report; nothing is recorded while the
+ * boxes are walked to tell the transitions (the walk writes the records of its pass then).  Runs no script.
  */
 static void
 page_style_restyling(
@@ -2570,7 +2576,7 @@ page_style_restyling(
 	if (page->window == NULL || !bind_transition_enabled(page->window))
 		return;
 	pass = page->window->transition_pass;
-	if (pass == 0U || element->transition_box_pass != pass)
+	if (pass == 0U || element->transition_box_pass != pass || page->animations_syncing)
 		return;
 	if (before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
@@ -2639,18 +2645,18 @@ page_animations_sync(
 
 	if (page->css == NULL || page->layout.root == NULL)
 		return;
+	page->animations_syncing = 1;
 	bind_animation_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
 	page_animations_walk(page, page->layout.root, 0);
 	bind_animation_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
-	if (!bind_transition_enabled(page->window))
-		return;
-	pass.cache = page_transition_cache_of(page);
-	if (pass.cache == NULL)
-		return;
-	pass.page = page;
-	pass.number = bind_transition_begin(page->window);
-	if (page_transitions_walk(&pass, page->layout.root, 0) == 0)
-		bind_transition_end(page->window);
+	pass.cache = bind_transition_enabled(page->window) ? page_transition_cache_of(page) : NULL;
+	if (pass.cache != NULL) {
+		pass.page = page;
+		pass.number = bind_transition_begin(page->window);
+		if (page_transitions_walk(&pass, page->layout.root, 0) == 0)
+			bind_transition_end(page->window);
+	}
+	page->animations_syncing = 0;
 }
 
 /*

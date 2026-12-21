@@ -63,9 +63,9 @@
             if (order[i] === 'brands' || order[i] === 'mobile' || order[i] === 'platform' || asked.indexOf(order[i]) >= 0) out[order[i]] = values[order[i]]();
           }
           // The answer comes after the calls that fail, as a browser's does (it asks its process for the values).
-          return new Promise(function (resolve) { Promise.resolve().then(function () { resolve(out); }); });
+          return new SAFE_PROMISE(function (resolve) { QUEUE_MICROTASK(function () { resolve(out); }); });
         } catch (e) {
-          return Promise.reject(e);
+          return PROMISE_REJECT(e);
         }
       }
       toJSON() {

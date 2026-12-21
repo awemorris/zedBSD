@@ -458,6 +458,7 @@ static struct css_length cascade_zero_length(void);
 static const struct css_shape *cascade_shape(struct css_engine *engine, const struct css_declared_shape *declared, float font_size);
 static void cascade_shadows(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_filters(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_filter **filters, int *count);
+static void cascade_transforms(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_filters_copy(struct css_filter *copy, const struct css_filter *filters, int count);
 static void cascade_effects_color(struct css_engine *engine, struct css_style *style);
 static const char *cascade_subgrid(struct css_engine *engine, const struct css_value *value);
@@ -1771,6 +1772,7 @@ cascade_compute(
 	struct css_style *style,
 	int pseudo)
 {
+	struct css_transform_op pending;
 	struct cascade_match *matches;
 	struct wb_vector list;
 	struct wb_arena scratch;
@@ -1790,9 +1792,15 @@ cascade_compute(
 
 	/* A view transition group begins with the UA's transform, which the author's rules may replace. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_VT_GROUP && engine->vt_names) {
-		style->transform_translate[0].value = CSS_VT_TRANSLATE_PENDING;
-		style->transform_translate[1].value = CSS_VT_TRANSLATE_PENDING;
-		style->transform_set = 1;
+		memset(&pending, 0, sizeof(pending));
+		pending.kind = CSS_TRANSFORM_TRANSLATE;
+		pending.length[0].unit = CSS_UNIT_PX;
+		pending.length[0].value = CSS_VT_TRANSLATE_PENDING;
+		pending.length[1] = pending.length[0];
+		if (css_intern_transforms(engine->intern, &pending, 1, &style->transform_ops) == 0) {
+			style->transform_op_count = 1;
+			style->transform_set = 1;
+		}
 	}
 	if (parent != NULL) {
 		style->color = parent->color;
@@ -2159,14 +2167,6 @@ css_initial_style(
 	style->background_density = 1.0f;
 	style->background_repeat = CSS_REPEAT_BOTH;
 	style->background_attachment = CSS_BACKGROUND_SCROLL;
-	style->transform_translate[0].unit = CSS_UNIT_PX;
-	style->transform_translate[0].value = 0;
-	style->transform_translate[0].offset = 0;
-	style->transform_translate[1] = style->transform_translate[0];
-	style->transform_scale[0].unit = CSS_UNIT_PX;
-	style->transform_scale[0].value = 1.0f;
-	style->transform_scale[0].offset = 0;
-	style->transform_scale[1] = style->transform_scale[0];
 	style->translate_own[0].unit = CSS_UNIT_PX;
 	style->translate_own[1].unit = CSS_UNIT_PX;
 	style->rotate_own[2] = 1.0f;
@@ -7142,9 +7142,8 @@ cascade_apply(
 	case CSS_PROP_BORDER_SPACING_Y:
 		style->border_spacing[property - CSS_PROP_BORDER_SPACING_X] = cascade_length(engine, value, style->font_size).value;
 		break;
-	case CSS_PROP_TRANSFORM_X:
-	case CSS_PROP_TRANSFORM_Y:
-		style->transform_translate[property - CSS_PROP_TRANSFORM_X] = cascade_length(engine, value, style->font_size);
+	case CSS_PROP_TRANSFORM_LIST:
+		cascade_transforms(engine, style, value);
 		break;
 	case CSS_PROP_OBJECT_FIT:
 		style->object_fit = value->keyword;
@@ -7158,10 +7157,6 @@ cascade_apply(
 		break;
 	case CSS_PROP_ASPECT_AUTO:
 		style->aspect_auto = value->number != 0.0f;
-		break;
-	case CSS_PROP_TRANSFORM_SCALE_X:
-	case CSS_PROP_TRANSFORM_SCALE_Y:
-		style->transform_scale[property - CSS_PROP_TRANSFORM_SCALE_X] = cascade_length(engine, value, style->font_size);
 		break;
 	case CSS_PROP_TRANSFORM_ORIGIN_X:
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
@@ -7551,6 +7546,7 @@ cascade_inherit(
 {
 	const struct css_track *items;
 	const struct css_filter *filters;
+	const struct css_transform_op *transforms;
 	const struct css_shadow *shadows;
 	int error;
 
@@ -7941,9 +7937,12 @@ cascade_inherit(
 	case CSS_PROP_CONTAINER_TYPE:
 		style->container_type = parent->container_type;
 		break;
-	case CSS_PROP_TRANSFORM_X:
-	case CSS_PROP_TRANSFORM_Y:
-		style->transform_translate[property - CSS_PROP_TRANSFORM_X] = parent->transform_translate[property - CSS_PROP_TRANSFORM_X];
+	case CSS_PROP_TRANSFORM_LIST:
+		error = css_intern_transforms(engine->intern, parent->transform_ops, parent->transform_op_count, &transforms);
+		if (error == 0) {
+			style->transform_ops = transforms;
+			style->transform_op_count = parent->transform_op_count;
+		}
 		break;
 	case CSS_PROP_OBJECT_FIT:
 		style->object_fit = parent->object_fit;
@@ -7957,10 +7956,6 @@ cascade_inherit(
 		break;
 	case CSS_PROP_ASPECT_AUTO:
 		style->aspect_auto = parent->aspect_auto;
-		break;
-	case CSS_PROP_TRANSFORM_SCALE_X:
-	case CSS_PROP_TRANSFORM_SCALE_Y:
-		style->transform_scale[property - CSS_PROP_TRANSFORM_SCALE_X] = parent->transform_scale[property - CSS_PROP_TRANSFORM_SCALE_X];
 		break;
 	case CSS_PROP_TRANSFORM_ORIGIN_X:
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
@@ -10145,6 +10140,61 @@ cascade_length(
 
 	/* Reports the computed length. */
 	return length;
+}
+
+/* Computes transform: the functions with their lengths in pixels (a percentage stays one), as the engine's shared value. */
+static void
+cascade_transforms(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_value *value)
+{
+	const struct css_declared_transform *declared;
+	struct css_transform_op built[CSS_TRANSFORMS];
+	const struct css_transform_op *items;
+	struct css_length length;
+	size_t index;
+	int made;
+	int error;
+
+	/* The functions are built zeroed, and become the engine's shared value when they are done. */
+	memset(built, 0, sizeof(built));
+	made = 0;
+	for (index = 0; value->kind == CSS_VALUE_TRANSFORMS && value->transforms != NULL && index < value->transforms->count &&
+	    index < CSS_TRANSFORMS; index++) {
+		declared = &value->transforms->ops[index];
+		built[index].kind = declared->kind;
+		memcpy(built[index].number, declared->number, sizeof(built[index].number));
+		switch (declared->kind) {
+		case CSS_TRANSFORM_TRANSLATE:
+			built[index].length[0] = cascade_length(engine, &declared->length[0], style->font_size);
+			built[index].length[1] = cascade_length(engine, &declared->length[1], style->font_size);
+			length = cascade_length(engine, &declared->length[2], style->font_size);
+			built[index].number[0] = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+			break;
+		case CSS_TRANSFORM_PERSPECTIVE:
+			built[index].number[0] = 0.0f;
+			if (declared->length[0].kind != CSS_VALUE_KEYWORD) {
+				length = cascade_length(engine, &declared->length[0], style->font_size);
+				built[index].number[0] = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+			}
+			break;
+		case CSS_TRANSFORM_MATRIX:
+			built[index].number[4] *= engine->zoom_eff;
+			built[index].number[5] *= engine->zoom_eff;
+			break;
+		default:
+			break;
+		}
+		made++;
+	}
+
+	/* With no memory for the shared value the style keeps what it had. */
+	error = css_intern_transforms(engine->intern, built, made, &items);
+	if (error != 0)
+		return;
+	style->transform_ops = items;
+	style->transform_op_count = made;
 }
 
 /* Computes a font size from its declared value and the parent's size. */

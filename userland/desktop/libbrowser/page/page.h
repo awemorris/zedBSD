@@ -310,6 +310,8 @@ struct page {
 	int gate_verifying;
 	/* How many display lists of this page are being built now (their iframes ask the geometry of the tree that stands; no layout may start then). */
 	int painting;
+	/* Set while the prelude is told the animations and transitions of the layout just made (its boxes are being walked; no layout may start then). */
+	int animations_syncing;
 	/* How many works of this page are lent now (the caller of the outermost lend starts the fetches its works met). */
 	int lending;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
@@ -908,6 +910,11 @@ struct page_svg_paint {
 	/* The engine and the svg element's own style: the HTML inside a <foreignObject> is styled by them (both NULL for none). */
 	struct css_engine *css;
 	const struct css_style *style;
+	/* The font the svg's text inherits (its size, weight, whether it is monospace; 0 for the defaults) and the fonts it is drawn with (NULL: text is not drawn). */
+	float font_size;
+	int font_weight;
+	int monospace;
+	struct text_system *text;
 };
 uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
 uint64_t page_svg_markup_digest(const struct dom_element *svg);

@@ -51,7 +51,7 @@
       st.onchangeBy = st.onchange ? native.incumbent() : null;
       if (st.onchange && !st.handler) {
         st.handler = function (e) { var h = st.onchange; if (typeof h === 'function') return native.callAs(st.onchangeBy, h, self, e); };
-        EventTarget.prototype.addEventListener.call(this, 'change', st.handler);
+        EVENT_TARGET_ADD(this, 'change', st.handler);
         mqlTrack(this, st);
       }
     }

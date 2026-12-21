@@ -8,10 +8,10 @@
     var ANIM = {};
     function deferred() {
       var d = {};
-      d.promise = new Promise(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });
+      d.promise = new SAFE_PROMISE(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });
       return d;
     }
-    var all = new Set();
+    var all = new SAFE_SET();
     class Animation extends EventTarget {
       constructor(key, target, keyframes, options) {
         if (key !== ANIM) throw new TypeError('Illegal constructor');
@@ -28,12 +28,12 @@
         hidden(this, '_ready', deferred());
         hidden(this, '_finished', deferred());
         hidden(this, '_timer', 0);
-        hidden(this, '_start', performance.now());
+        hidden(this, '_start', PERFORMANCE_NOW());
         hidden(this, '_hold', null);
         this.id = o.id || '';
         this._ready.resolve(this);
-        this._finished.promise.then(undefined, function () {});
-        all.add(this);
+        PROMISE_THEN(this._finished.promise, undefined, function () {});
+        SET_ADD(all, this);
         this._arm();
       }
       _total() {
@@ -56,9 +56,9 @@
         if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
         this._finished.resolve(this);
-        var ev = new Event('finish');
+        var ev = new SAFE_EVENT('finish');
         callOwnHandler(this, 'finish', ev);
-        this.dispatchEvent(ev);
+        EVENT_TARGET_DISPATCH(this, ev);
       }
       get effect() { var a = this; return { target: a._target, getTiming: function () { return Object.assign({}, a._timing); }, getComputedTiming: function () { return Object.assign({ endTime: a._total(), activeDuration: a._total() - a._timing.delay - a._timing.endDelay, currentIteration: 0, progress: 0 }, a._timing); }, getKeyframes: function () { return a._keyframes; } }; }
       get playState() { return this._state; }
@@ -70,11 +70,11 @@
       get currentTime() {
         if (this._state === 'idle') return null;
         if (this._hold !== null) return this._hold;
-        return performance.now() - this._start;
+        return PERFORMANCE_NOW() - this._start;
       }
-      set currentTime(v) { this._start = performance.now() - v; if (this._hold !== null) this._hold = v; this._arm(); }
+      set currentTime(v) { this._start = PERFORMANCE_NOW() - v; if (this._hold !== null) this._hold = v; this._arm(); }
       get timeline() { return document.timeline || null; }
-      play() { if (this._state === 'finished' || this._state === 'idle') { this._start = performance.now(); this._hold = null; this._finished = deferred(); this._finished.promise.then(undefined, function () {}); } else if (this._hold !== null) { this._start = performance.now() - this._hold; this._hold = null; } this._state = 'running'; this._arm(); }
+      play() { if (this._state === 'finished' || this._state === 'idle') { this._start = PERFORMANCE_NOW(); this._hold = null; this._finished = deferred(); PROMISE_THEN(this._finished.promise, undefined, function () {}); } else if (this._hold !== null) { this._start = PERFORMANCE_NOW() - this._hold; this._hold = null; } this._state = 'running'; this._arm(); }
       pause() { if (this._state === 'running') { this._hold = this.currentTime; this._state = 'paused'; if (this._timer) CLEAR_TIMEOUT(this._timer); this._timer = 0; } }
       finish() { this._finish(); }
       cancel() {
@@ -84,11 +84,11 @@
         this._timer = 0;
         this._finished.reject(new DOMException('The animation was aborted', 'AbortError'));
         this._finished = deferred();
-        this._finished.promise.then(undefined, function () {});
-        all.delete(this);
-        var ev = new Event('cancel');
+        PROMISE_THEN(this._finished.promise, undefined, function () {});
+        SET_DELETE(all, this);
+        var ev = new SAFE_EVENT('cancel');
         callOwnHandler(this, 'cancel', ev);
-        this.dispatchEvent(ev);
+        EVENT_TARGET_DISPATCH(this, ev);
       }
       reverse() {}
       updatePlaybackRate() {}
@@ -101,10 +101,10 @@
     def(g.Element.prototype, 'animate', function animate(keyframes, options) { return new Animation(ANIM, this, keyframes, options); });
     def(g.Element.prototype, 'getAnimations', function getAnimations() {
       var self = this;
-      return Array.from(all).filter(function (a) { return a._target === self && (a._state === 'running' || a._state === 'paused'); });
+      return setValues(all).filter(function (a) { return a._target === self && (a._state === 'running' || a._state === 'paused'); });
     });
     // The animations whose target is in the tree of a document or shadow root (not in the shadow trees inside it).
-    function animationsIn(root) { return Array.from(all).filter(function (a) { return (a._state === 'running' || a._state === 'paused') && a._target && a._target.getRootNode() === root; }); }
+    function animationsIn(root) { return setValues(all).filter(function (a) { return (a._state === 'running' || a._state === 'paused') && a._target && a._target.getRootNode() === root; }); }
     def(g.Document.prototype, 'getAnimations', function getAnimations() { return animationsIn(this); });
     if (typeof g.ShadowRoot === 'function') def(g.ShadowRoot.prototype, 'getAnimations', function getAnimations() { if (!(this instanceof g.ShadowRoot)) throw new TypeError('Illegal invocation'); return animationsIn(this); });
     def(g, 'Animation', Animation);
@@ -255,7 +255,7 @@
     function refreshPseudo(anim) {
       var target = anim._pseudo, text = '';
       if (!target) return;
-      all.forEach(function (x) {
+      SET_FOR_EACH(all, function (x) {
         if (x._pseudo && x._pseudo.kind === target.kind && x._pseudo.name === target.name && x._state !== 'idle') text += pseudoDeclarations(x) + ' ';
       });
       native.viewTransitionStyle(target.kind, target.name, text.trim());
@@ -289,7 +289,7 @@
     // How long the animations a script gave to the pseudo-elements of a view transition still run (the transition lasts until they end).
     def(g, '__vtAnimations', function __vtAnimations() {
       var longest = 0;
-      all.forEach(function (x) {
+      SET_FOR_EACH(all, function (x) {
         var left;
         if (!x._pseudo || (x._state !== 'running' && x._state !== 'paused')) return;
         left = x._state === 'paused' ? Infinity : x._total() - x.currentTime;
@@ -318,8 +318,8 @@
         this.id = '';
         this.onfinish = null;
         this.oncancel = null;
-        hidden(this, '_ready', Promise.resolve(this));
-        hidden(this, '_finished', new Promise(function () {}));
+        hidden(this, '_ready', PROMISE_RESOLVE(this));
+        hidden(this, '_finished', new SAFE_PROMISE(function () {}));
       }
       get effect() {
         var a = this, style = this._style;
@@ -725,7 +725,7 @@
       if (!st) { st = { last: {}, trans: {}, anim: null }; states.set(el, st); }
       return st;
     }
-    function nowSeconds() { return performance.now() / 1000; }
+    function nowSeconds() { return PERFORMANCE_NOW() / 1000; }
     // The progress an animation's timing gives: the iteration's progress (before the easing) and whether the effect is in force.
     function timingProgress(delay, duration, iterations, direction, fill, elapsed) {
       var local = elapsed - delay, iteration, p, current, forwards;
@@ -981,8 +981,8 @@
       value = transitionValue(el, prop, base, st, cs);
       v = cssAnimationValue(el, prop, value, st, cs);
       if (v !== null) value = v;
-      if (all.size !== 0) {
-        all.forEach(function (x) { if (x._target === el && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
+      if (SET_SIZE(all) !== 0) {
+        SET_FOR_EACH(all, function (x) { if (x._target === el && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
         for (a = 0; a < list.length; a++) {
           v = scriptValue(list[a], el, prop, value);
           if (v !== null) value = v;
