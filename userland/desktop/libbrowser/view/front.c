@@ -2051,7 +2051,9 @@ front_loop(
 
 		/* A present came: the page's animation frames are due in the round, and the frame owed may be committed. */
 		if (opportunity) {
-			wb_stats_add(WB_STAT_SHELL_PRESENT_RAF_US, wb_stats_now_us() - opportunity_us);
+			/* The wait is counted only for animation frames that wait for it (a present a remote frame's commit brought is no wait of this page). */
+			if (view_animation_waiting(front->view))
+				wb_stats_add(WB_STAT_SHELL_PRESENT_RAF_US, wb_stats_now_us() - opportunity_us);
 			front->present_seen = 1;
 			view_frame_opportunity(front->view);
 		}
