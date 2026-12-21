@@ -77,6 +77,10 @@
 #define SVG_GLYPH_STEPS		8
 #define SVG_POINTS_MAX		200000
 
+/* Flags of a point added to a shape: it starts a subpath; it lies inside a flattened curve (no corner of the path). */
+#define SVG_POINT_BEGIN		1
+#define SVG_POINT_SMOOTH	2
+
 /* The most nested <use> elements drawn, and the most clip paths drawn at once. */
 #define SVG_USE_DEPTH		16
 #define SVG_CLIP_DEPTH		16
@@ -130,6 +134,9 @@ struct svg_style {
 	float stroke_width;
 	float stroke_opacity;
 	int stroke_cap;
+	/* The join at a corner (0 miter, 1 round, 2 bevel) and the miter limit. */
+	int stroke_join;
+	float stroke_miterlimit;
 	/* The color currentColor stands for, and whether the fill and the stroke are it. */
 	uint32_t color;
 	int fill_current;
@@ -147,6 +154,7 @@ struct svg_point {
 	float y;
 	int begin;
 	int closed;
+	int smooth;
 };
 
 /* The outline being built: its points, in device space. */
@@ -264,7 +272,7 @@ static int svg_draw_faded(struct svg_canvas *canvas, const struct dom_element *e
 static int svg_draw_node(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, const struct dom_element *clip, float opacity, int depth);
 static const struct dom_element *svg_clip_path_of(const struct dom_element *element);
-static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int begin);
+static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int flags);
 static int svg_shape_path(struct svg_shape *shape, const struct svg_matrix *matrix, const char *text);
 static int svg_shape_arc(struct svg_shape *shape, const struct svg_matrix *matrix, float x0, float y0, float rx, float ry, float rotation, int large, int sweep, float x1, float y1);
 static int svg_shape_ellipse(struct svg_shape *shape, const struct svg_matrix *matrix, float cx, float cy, float rx, float ry);
@@ -588,6 +596,8 @@ svg_render(
 	style.stroke_width = 1.0f;
 	style.stroke_opacity = 1.0f;
 	style.stroke_cap = 0;
+	style.stroke_join = 0;
+	style.stroke_miterlimit = 4.0f;
 	style.color = 0xff000000U;
 	style.fill_current = 0;
 	style.stroke_current = 0;
@@ -1088,7 +1098,8 @@ svg_glyph_quad(
 		u = 1.0f - t;
 		error = svg_shape_point(shape, matrix,
 		    place[0] + (u * u * from->x + 2.0f * u * t * control->x + t * t * to->x) * place[2],
-		    place[1] - (u * u * from->y + 2.0f * u * t * control->y + t * t * to->y) * place[2], 0);
+		    place[1] - (u * u * from->y + 2.0f * u * t * control->y + t * t * to->y) * place[2],
+		    step < SVG_GLYPH_STEPS ? SVG_POINT_SMOOTH : 0);
 	}
 	return error;
 }
@@ -1923,6 +1934,18 @@ svg_style_apply(
 			style->stroke_cap = 2;
 		else if (strncmp(value, "butt", 4) == 0)
 			style->stroke_cap = 0;
+	} else if (strcmp(name, "stroke-linejoin") == 0) {
+		/* miter-clip and arcs are drawn as miter. */
+		if (strncmp(value, "miter", 5) == 0 || strncmp(value, "arcs", 4) == 0)
+			style->stroke_join = 0;
+		else if (strncmp(value, "round", 5) == 0)
+			style->stroke_join = 1;
+		else if (strncmp(value, "bevel", 5) == 0)
+			style->stroke_join = 2;
+	} else if (strcmp(name, "stroke-miterlimit") == 0) {
+		cursor = value;
+		if (svg_number(&cursor, &number) && number >= 1.0f)
+			style->stroke_miterlimit = number;
 	} else if (strcmp(name, "color") == 0) {
 		if (svg_parse_color(value, &color, &none, &current) && !none && !current)
 			style->color = color;
@@ -1986,7 +2009,8 @@ svg_style_read(
 	int *hidden,
 	int root)
 {
-	static const char *names[] = { "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "color",
+	static const char *names[] = { "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin",
+	    "stroke-miterlimit", "color",
 	    "font-size", "font-weight", "font-family", "text-anchor" };
 	struct wb_buffer buffer;
 	char declarations[1024];
@@ -2179,14 +2203,14 @@ svg_matrix_parse(
 	return found;
 }
 
-/* Adds a point to a shape, transformed into device space. */
+/* Adds a point to a shape, transformed into device space; flags are SVG_POINT_BEGIN and SVG_POINT_SMOOTH. */
 static int
 svg_shape_point(
 	struct svg_shape *shape,
 	const struct svg_matrix *matrix,
 	float x,
 	float y,
-	int begin)
+	int flags)
 {
 	struct svg_point *grown;
 	size_t capacity;
@@ -2203,8 +2227,9 @@ svg_shape_point(
 	}
 	shape->points[shape->count].x = matrix->a * x + matrix->c * y + matrix->e;
 	shape->points[shape->count].y = matrix->b * x + matrix->d * y + matrix->f;
-	shape->points[shape->count].begin = begin;
+	shape->points[shape->count].begin = (flags & SVG_POINT_BEGIN) != 0;
 	shape->points[shape->count].closed = 0;
+	shape->points[shape->count].smooth = (flags & SVG_POINT_SMOOTH) != 0;
 	shape->count++;
 	return 0;
 }
@@ -2303,7 +2328,7 @@ svg_shape_arc(
 		error = svg_shape_point(shape, matrix,
 					(float)(cx + (double)rx * cos(angle) * cos_phi - (double)ry * sin(angle) * sin_phi),
 					(float)(cy + (double)rx * cos(angle) * sin_phi + (double)ry * sin(angle) * cos_phi),
-					0);
+					SVG_POINT_SMOOTH);
 		if (error != 0)
 			return error;
 	}
@@ -2328,7 +2353,7 @@ svg_shape_ellipse(
 	steps = SVG_CURVE_STEPS * 4;
 	for (index = 0; index < steps; index++) {
 		angle = 2.0 * 3.14159265358979 * (double)index / (double)steps;
-		error = svg_shape_point(shape, matrix, cx + rx * (float)cos(angle), cy + ry * (float)sin(angle), index == 0);
+		error = svg_shape_point(shape, matrix, cx + rx * (float)cos(angle), cy + ry * (float)sin(angle), (index == 0 ? SVG_POINT_BEGIN : 0) | SVG_POINT_SMOOTH);
 		if (error != 0)
 			return error;
 	}
@@ -2378,7 +2403,7 @@ svg_shape_rect(
 		corner_y = (corner == 0 || corner == 3) ? y + ry : y + height - ry;
 		for (step = 0; step <= SVG_CURVE_STEPS; step++) {
 			angle = ((double)corner * 90.0 - 90.0 + 90.0 * (double)step / (double)SVG_CURVE_STEPS) * 3.14159265358979 / 180.0;
-			error = svg_shape_point(shape, matrix, corner_x + rx * (float)cos(angle), corner_y + ry * (float)sin(angle), corner == 0 && step == 0);
+			error = svg_shape_point(shape, matrix, corner_x + rx * (float)cos(angle), corner_y + ry * (float)sin(angle), (corner == 0 && step == 0 ? SVG_POINT_BEGIN : 0) | SVG_POINT_SMOOTH);
 			if (error != 0)
 				return error;
 		}
@@ -2602,7 +2627,7 @@ svg_shape_path(
 				error = svg_shape_point(shape, matrix,
 							u * u * u * x + 3.0f * u * u * t * x1 + 3.0f * u * t * t * x2 + t * t * t * values[4],
 							u * u * u * y + 3.0f * u * u * t * y1 + 3.0f * u * t * t * y2 + t * t * t * values[5],
-							0);
+							step < SVG_CURVE_STEPS ? SVG_POINT_SMOOTH : 0);
 			}
 			control_x = x2;
 			control_y = y2;
@@ -2636,7 +2661,7 @@ svg_shape_path(
 				error = svg_shape_point(shape, matrix,
 							u * u * x + 2.0f * u * t * x1 + t * t * values[2],
 							u * u * y + 2.0f * u * t * y1 + t * t * values[3],
-							0);
+							step < SVG_CURVE_STEPS ? SVG_POINT_SMOOTH : 0);
 			}
 			control_x = x1;
 			control_y = y1;
@@ -3663,10 +3688,90 @@ svg_stroke_disc(
 }
 
 /*
+ * Finds the unit direction of the first segment of nonzero length after a
+ * segment of the subpath from first to last (wrapping round a closed one).
+ * Returns 0 when there is none, as at an open subpath's end.
+ */
+static int
+svg_stroke_ahead(
+	const struct svg_shape *shape,
+	size_t first,
+	size_t last,
+	size_t segments,
+	int closed,
+	size_t point,
+	float *dx,
+	float *dy)
+{
+	const struct svg_point *from;
+	const struct svg_point *to;
+	size_t ahead;
+	float length;
+
+	for (ahead = point + 1U; ahead < point + segments; ahead++) {
+		if (!closed && ahead >= segments)
+			return 0;
+		from = &shape->points[first + ahead % (last - first)];
+		to = &shape->points[first + (ahead + 1U) % (last - first)];
+		length = (float)sqrt((double)((to->x - from->x) * (to->x - from->x) + (to->y - from->y) * (to->y - from->y)));
+		if (length >= 0.0001f) {
+			*dx = (to->x - from->x) / length;
+			*dy = (to->y - from->y) / length;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Adds the miter or bevel join at a corner, on the outer side of the turn from
+ * the unit direction (dx0, dy0) to (dx1, dy1): the triangle of the vertex and
+ * the two outer corners, and for a miter within the limit the triangle out to
+ * the miter point.  Collinear segments and a turn back on itself have none.
+ */
+static int
+svg_stroke_join(
+	struct svg_shape *out,
+	const struct svg_style *style,
+	float x,
+	float y,
+	float dx0,
+	float dy0,
+	float dx1,
+	float dy1,
+	float half)
+{
+	float xs[4];
+	float ys[4];
+	float cross;
+	float factor;
+	float side;
+
+	cross = dx0 * dy1 - dy0 * dx1;
+	factor = 1.0f + dx0 * dx1 + dy0 * dy1;
+	if (fabsf(cross) < 1e-6f || factor <= 0.0f)
+		return 0;
+	side = cross > 0.0f ? -half : half;
+	xs[0] = x;
+	ys[0] = y;
+	xs[1] = x - dy0 * side;
+	ys[1] = y + dx0 * side;
+	xs[2] = x - (dy0 + dy1) * side / factor;
+	ys[2] = y + (dx0 + dx1) * side / factor;
+	xs[3] = x - dy1 * side;
+	ys[3] = y + dx1 * side;
+	if (style->stroke_join == 0 && factor * style->stroke_miterlimit * style->stroke_miterlimit >= 2.0f)
+		return svg_stroke_polygon(out, xs, ys, 4);
+	xs[2] = xs[3];
+	ys[2] = ys[3];
+	return svg_stroke_polygon(out, xs, ys, 3);
+}
+
+/*
  * Strokes a shape: each segment becomes a rectangle of the stroke's width, each
- * joint and round cap a disc (joins are round; miter and bevel corners are
- * not told apart), all filled together as one nonzero shape.  Dashes are not
- * drawn.
+ * corner the style's join (a point inside a flattened curve a round one) and
+ * each round cap a disc, all filled together as one nonzero shape.  Dashes are
+ * not drawn.
  */
 static int
 svg_stroke(
@@ -3691,6 +3796,8 @@ svg_stroke(
 	float ey0;
 	float ex1;
 	float ey1;
+	float tx;
+	float ty;
 	size_t first;
 	size_t last;
 	size_t point;
@@ -3755,8 +3862,11 @@ svg_stroke(
 			ys[3] = ey0 - ny;
 			error = svg_stroke_polygon(&outline, xs, ys, 4);
 
-			/* A round joint at the segment's end (and the first point of an open path with round caps). */
-			if (error == 0 && half > 0.6f && (closed || point + 1U < segments || style->stroke_cap == 1))
+			/* A joint at the segment's end: the style's join at a corner, else round (and so at an open path's end with round caps). */
+			if (error == 0 && (closed || point + 1U < segments) && !shape->points[next].smooth && style->stroke_join != 1) {
+				if (svg_stroke_ahead(shape, first, last, segments, closed, point, &tx, &ty))
+					error = svg_stroke_join(&outline, style, shape->points[next].x, shape->points[next].y, dx, dy, tx, ty, half);
+			} else if (error == 0 && half > 0.6f && (closed || point + 1U < segments || style->stroke_cap == 1))
 				error = svg_stroke_disc(&outline, shape->points[next].x, shape->points[next].y, half);
 			if (error == 0 && half > 0.6f && point == 0 && !closed && style->stroke_cap == 1)
 				error = svg_stroke_disc(&outline, shape->points[first].x, shape->points[first].y, half);
