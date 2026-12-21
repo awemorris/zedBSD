@@ -23,8 +23,12 @@
  *
  * Only blocks whose whole content is plain flow are shared: blocks, inline
  * boxes, text, line breaks, images, floats and inline blocks, none of them
- * positioned, transformed, scrolled, in columns, with generated content or a
- * first line of its own.  Anything else is built and laid out as it always was.
+ * positioned, transformed, scrolled, in columns or with a first line of its
+ * own.  A ::before or ::after is shared with its element: what it shows is
+ * made of the element's attributes and of the rules that match the element,
+ * which the element's style tells (a new set of them, or new values the
+ * pseudo-element inherits, make the element's style differ), unless it is
+ * animated.  Anything else is built and laid out as it always was.
  * What a block was laid out with, and whether all below it is plain, is
  * recorded with the block (layout_reuse_record) for the next tree.
  *
@@ -288,8 +292,8 @@ reuse_local_ok(
 			return 0;
 	}
 
-	/* No generated content, first line or letter of its own, columns, other writing mode, containment, shape, transform. */
-	if (box->pseudo != 0 || box->continuation != 0 || box->fragmented != 0 || box->logical_root != 0)
+	/* No animated generated content, first line or letter of its own, columns, other writing mode, containment, shape, transform. */
+	if ((box->pseudo != 0 && box->style->animation_name != NULL) || box->continuation != 0 || box->fragmented != 0 || box->logical_root != 0)
 		return 0;
 	if (box->first_line_style != NULL || box->physical_style != NULL || box->try_base != NULL)
 		return 0;
