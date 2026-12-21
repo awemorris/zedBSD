@@ -114,6 +114,9 @@ typedef RT_TF_TYPE rt_tf;
 #if defined(__LDBL_MANT_DIG__) && __LDBL_MANT_DIG__ != 113
 #error "long double must be the IEEE 754 binary128 format on this target"
 #endif
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "the binary128 files take the bytes in little-endian order"
+#endif
 typedef long double rt_tf;
 #define RT_TF_COMPLEX long double _Complex
 #define RT_HAS_TF 1
