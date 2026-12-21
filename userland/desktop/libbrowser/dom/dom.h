@@ -389,8 +389,9 @@ struct dom_past_names {
 
 /*
  * What the layouts last reported of one property of an element that has a transition: a key of its value, the pass that reported it,
- * whether that value is one a transition can move (not auto, not a keyword), and the pass before which no transition runs from
- * (0 when none: the pass whose walk made the record, or the pass that changed the value to or from one that cannot be moved).
+ * the kind of that value for a transition (bind_computed_smooth's: 0 for auto or a keyword, which none moves), and the pass before
+ * which no transition runs from (0 when none: the pass whose walk made the record, or the pass that changed the value to or from one
+ * that cannot be moved, or to one of another kind).
  */
 struct dom_transition_record {
 	int32_t property;

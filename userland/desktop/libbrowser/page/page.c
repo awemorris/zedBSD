@@ -2654,12 +2654,12 @@ page_transition_report(
 		/*
 		 * The record is written before the call: the prelude's code runs in it.  A record made here marks that the element had none
 		 * since the pass before (it went out of the document and came back): a transition still running from before is stopped.  So
-		 * does a change between values that cannot be moved (auto and a length, two keywords), which starts none unless the transition
-		 * allows the discrete values.
+		 * does a change between values that cannot be moved (auto and a length, two keywords, values of two kinds), which starts none
+		 * unless the transition allows the discrete values.
 		 */
 		smooth = (uint32_t)bind_computed_smooth(style, entry->property);
 		changed = !added && record->pass + 1U == pass->number && record->key != key;
-		if (changed && !entry->discrete && (!record->smooth || !smooth))
+		if (changed && !entry->discrete && (record->smooth == 0U || record->smooth != smooth))
 			record->born = pass->number;
 		record->key = key;
 		record->smooth = smooth;
