@@ -24,6 +24,7 @@
 #include "base/os-time.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -90,6 +91,12 @@ static int event_init_custom(struct vm_realm *realm, vm_value this_value, const 
 static int event_init_mouse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_ui_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_view(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_source_capabilities(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_which(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_screen_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_screen_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_movement_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_movement_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_message_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_message_last_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -175,6 +182,8 @@ const struct bind_interface bind_event_interface = {
 static const struct bind_attribute ui_event_attributes[] = {
 	{ "view", event_view, NULL },
 	{ "detail", event_ui_detail, NULL },
+	{ "sourceCapabilities", event_source_capabilities, NULL },
+	{ "which", event_which, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -203,6 +212,10 @@ static const struct bind_attribute mouse_event_attributes[] = {
 	{ "offsetX", event_offset_x, NULL },
 	{ "offsetY", event_offset_y, NULL },
 	{ "button", event_button, NULL },
+	{ "screenX", event_screen_x, NULL },
+	{ "screenY", event_screen_y, NULL },
+	{ "movementX", event_movement_x, NULL },
+	{ "movementY", event_movement_y, NULL },
 	{ "relatedTarget", event_related_target, NULL },
 	{ "buttons", event_buttons, NULL },
 	{ "shiftKey", bind_event_shift_key, NULL },
@@ -1192,9 +1205,73 @@ bind_event_init_related(
 }
 
 /*
- * Takes a MouseEvent's init (clientX, clientY, button and the modifiers)
- * into an event made by a constructor; the page coordinates copy the
- * client ones, as there is no scroll to add.
+ * Takes a coordinate of an init (a restricted double: a number that is
+ * not NaN or infinite) when the init has it.
+ */
+static int
+event_init_coordinate(
+	struct vm_realm *realm,
+	vm_value init,
+	const char *name,
+	int *present,
+	double *number)
+{
+	vm_value value;
+	int status;
+
+	/* The member. */
+	status = bind_get_option(realm, init, name, present, &value);
+	if (status != 0)
+		return status;
+	if (!*present)
+		return 0;
+
+	/* A number that is finite. */
+	status = vm_to_number(realm, value, number);
+	if (status != 0)
+		return status;
+	if (!isfinite(*number)) {
+		status = vm_throw_type_error(realm, "Failed to construct the event: The provided double value is non-finite.");
+		return status;
+	}
+
+	/* Succeeded: the number is taken. */
+	return 0;
+}
+
+/*
+ * Takes a long member of an init (a number converted to 32 bits) when the
+ * init has it.
+ */
+static int
+event_init_long(
+	struct vm_realm *realm,
+	vm_value init,
+	const char *name,
+	int *present,
+	int32_t *number)
+{
+	vm_value value;
+	int status;
+
+	/* The member. */
+	status = bind_get_option(realm, init, name, present, &value);
+	if (status != 0)
+		return status;
+	if (!*present)
+		return 0;
+
+	/* Succeeded: the number is converted. */
+	status = vm_to_int32(realm, value, number);
+	return status;
+}
+
+/*
+ * Takes a MouseEvent's init into an event made by a constructor, in the
+ * order the dictionaries list their members: the modifiers, then button,
+ * buttons, clientX, clientY, movementX, movementY, relatedTarget, screenX
+ * and screenY.  The page coordinates copy the client ones, as there is
+ * no scroll to add.
  */
 int
 bind_event_init_mouse(
@@ -1204,56 +1281,102 @@ bind_event_init_mouse(
 {
 	vm_value value;
 	double number;
+	uint32_t whole;
+	int32_t signed_number;
 	int present;
 	int status;
 
-	/* The horizontal place. */
-	status = bind_get_option(realm, init, "clientX", &present, &value);
+	/* The modifiers (the parent dictionary's members come first). */
+	status = bind_event_init_modifiers(realm, init, event);
+	if (status != 0)
+		return status;
+
+	/* The button: a short. */
+	status = event_init_long(realm, init, "button", &present, &signed_number);
 	if (status != 0)
 		return status;
 	if (present) {
-		status = vm_to_number(realm, value, &number);
+		whole = (uint32_t)signed_number & 0xffffU;
+		if (whole >= 0x8000U)
+			event->mouse.button = (int)whole - 0x10000;
+		else
+			event->mouse.button = (int)whole;
+	}
+
+	/* The buttons: an unsigned short. */
+	status = bind_get_option(realm, init, "buttons", &present, &value);
+	if (status != 0)
+		return status;
+	if (present) {
+		status = vm_to_uint32(realm, value, &whole);
 		if (status != 0)
 			return status;
+		event->mouse.buttons = whole & 0xffffU;
+	}
+
+	/* The horizontal place. */
+	status = event_init_coordinate(realm, init, "clientX", &present, &number);
+	if (status != 0)
+		return status;
+	if (present) {
 		event->mouse.client_x = number;
 		event->mouse.page_x = number;
 	}
 
 	/* The vertical place. */
-	status = bind_get_option(realm, init, "clientY", &present, &value);
+	status = event_init_coordinate(realm, init, "clientY", &present, &number);
 	if (status != 0)
 		return status;
 	if (present) {
-		status = vm_to_number(realm, value, &number);
-		if (status != 0)
-			return status;
 		event->mouse.client_y = number;
 		event->mouse.page_y = number;
 	}
 
-	/* The button. */
-	status = bind_get_option(realm, init, "button", &present, &value);
+	/* The movement since the last event. */
+	status = event_init_long(realm, init, "movementX", &present, &signed_number);
 	if (status != 0)
 		return status;
-	if (present) {
-		status = vm_to_number(realm, value, &number);
-		if (status != 0)
-			return status;
-		event->mouse.button = (int)number;
-	}
+	if (present)
+		event->movement_x = signed_number;
+	status = event_init_long(realm, init, "movementY", &present, &signed_number);
+	if (status != 0)
+		return status;
+	if (present)
+		event->movement_y = signed_number;
 
 	/* The other target of a crossing: an event target or nothing. */
 	status = bind_event_init_related(realm, init, event);
 	if (status != 0)
 		return status;
 
-	/* The modifiers. */
-	status = bind_event_init_modifiers(realm, init, event);
+	/* The place on the screen. */
+	status = event_init_coordinate(realm, init, "screenX", &present, &number);
 	if (status != 0)
 		return status;
+	if (present)
+		event->screen_x = number;
+	status = event_init_coordinate(realm, init, "screenY", &present, &number);
+	if (status != 0)
+		return status;
+	if (present)
+		event->screen_y = number;
 
 	/* Succeeded: the init is taken. */
 	return 0;
+}
+
+/*
+ * Copies the pointer of a trusted event into it; the place on the screen
+ * is the place in the viewport, as the window sits at the screen's origin.
+ */
+void
+bind_event_set_mouse(
+	struct bind_event *event,
+	const struct bind_mouse *mouse)
+{
+	event->mouse = *mouse;
+	event->screen_x = mouse->client_x;
+	event->screen_y = mouse->client_y;
 }
 
 /*
@@ -3193,7 +3316,8 @@ event_init_mouse(
 	double client_y;
 	int32_t detail;
 	int32_t button;
-	int32_t screen;
+	int32_t screen_x;
+	int32_t screen_y;
 	int32_t place;
 	int bubbles;
 	int cancelable;
@@ -3236,11 +3360,11 @@ event_init_mouse(
 	if (error != 0)
 		return error;
 
-	/* The screen place (arguments 5 and 6) is converted and not kept. */
-	error = vm_to_int32(realm, js_argument(args, count, 5), &screen);
+	/* The screen place (arguments 5 and 6). */
+	error = vm_to_int32(realm, js_argument(args, count, 5), &screen_x);
 	if (error != 0)
 		return error;
-	error = vm_to_int32(realm, js_argument(args, count, 6), &screen);
+	error = vm_to_int32(realm, js_argument(args, count, 6), &screen_y);
 	if (error != 0)
 		return error;
 
@@ -3286,6 +3410,8 @@ event_init_mouse(
 	event->mouse.page_x = client_x;
 	event->mouse.page_y = client_y;
 	event->mouse.button = button;
+	event->screen_x = (double)screen_x;
+	event->screen_y = (double)screen_y;
 	event->related = related;
 	event->mouse.modifiers = 0;
 	if (shift)
@@ -3351,6 +3477,164 @@ event_view(
 	return 0;
 }
 
+/* Reports the device the event came from (sourceCapabilities): none is known. */
+static int
+event_source_capabilities(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a UI event has the attribute. */
+	error = event_ui_this(realm, this_value, &event);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: no device is described. */
+	*result = VM_VALUE_NULL;
+	return 0;
+}
+
+/* Reports the legacy number of the button or key (which). */
+static int
+event_which(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	uint32_t number;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a UI event has the attribute. */
+	error = event_ui_this(realm, this_value, &event);
+	if (error != 0)
+		return error;
+
+	/* A mouse event's button counts from 1, a key event's is its key code, any other has none. */
+	number = 0U;
+	if (bind_event_is_mouse(event->interface))
+		number = (uint32_t)(event->mouse.button + 1);
+	else if (event->interface == BIND_KEYBOARD_EVENT)
+		number = event->key_code;
+
+	/* Succeeded: the number is reported. */
+	*result = vm_value_number((double)number);
+	return 0;
+}
+
+/* Reports the pointer's horizontal place on the screen (screenX). */
+static int
+event_screen_x(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the place is reported. */
+	*result = vm_value_number(event->screen_x);
+	return 0;
+}
+
+/* Reports the pointer's vertical place on the screen (screenY). */
+static int
+event_screen_y(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the place is reported. */
+	*result = vm_value_number(event->screen_y);
+	return 0;
+}
+
+/* Reports the pointer's horizontal movement since the last event (movementX). */
+static int
+event_movement_x(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the movement is reported. */
+	*result = vm_value_int32(event->movement_x);
+	return 0;
+}
+
+/* Reports the pointer's vertical movement since the last event (movementY). */
+static int
+event_movement_y(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the movement is reported. */
+	*result = vm_value_int32(event->movement_y);
+	return 0;
+}
+
 /* Identifies the implemented interfaces that actually inherit UIEvent state. */
 static int
 event_is_ui(
@@ -3404,9 +3688,10 @@ event_ui_this(
 }
 
 /*
- * Takes UIEventInit's members in the dictionary's order (detail, then view)
- * into a constructed UI-derived event; both are converted before either is
- * stored, so a failed conversion leaves the defaults.
+ * Takes UIEventInit's members in the dictionary's order (detail, then
+ * sourceCapabilities, then view) into a constructed UI-derived event; they
+ * are converted before any is stored, so a failed conversion leaves the
+ * defaults.
  */
 static int
 event_take_ui_init(
@@ -3429,6 +3714,15 @@ event_take_ui_init(
 		status = vm_to_int32(realm, value, &detail);
 		if (status != 0)
 			return status;
+	}
+
+	/* The source capabilities: only nothing can be given, as there is no InputDeviceCapabilities. */
+	status = bind_get_option(realm, init, "sourceCapabilities", &present, &value);
+	if (status != 0)
+		return status;
+	if (present && value != VM_VALUE_NULL && value != VM_VALUE_UNDEFINED) {
+		status = vm_throw_type_error(realm, "Failed to construct the event: The provided value is not of type 'InputDeviceCapabilities'.");
+		return status;
 	}
 
 	/* The view: missing, undefined and null name no Window. */
@@ -4274,7 +4568,7 @@ event_fire(
 
 	/* The pointer, for a mouse event. */
 	if (mouse != NULL)
-		event->mouse = *mouse;
+		bind_event_set_mouse(event, mouse);
 	event->related = related;
 
 	/* The dispatch. */

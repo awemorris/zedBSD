@@ -112,7 +112,7 @@ bind_fire_pointer_event(
 		return status;
 
 	/* The place, the pointer and the other target. */
-	event->mouse = *mouse;
+	bind_event_set_mouse(event, mouse);
 	event->related = related_value;
 	event->pointer_id = pointer->id;
 	event->pointer_type = pointer->type;
