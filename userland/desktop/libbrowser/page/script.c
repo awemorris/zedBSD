@@ -2777,28 +2777,33 @@ script_node_inserted(
 			script_mark_inert(node, inert, 0);
 	}
 
-	/* Only a subtree that went into its document's tree, or a shadow tree in it, is connected. */
-	if (node->document == NULL || !dom_is_connected(node))
-		return 0;
-
 	/*
 	 * Scripts run in the window of the document they went into: the page's or one of its frames'.
 	 * A document without a live window has scripting disabled: its scripts are still
 	 * prepared (with no window), so they are marked started and never run, even after a move.
 	 */
+	if (node->document == NULL)
+		return 0;
 	document = node->document;
 	window = document->view;
 	if (window != NULL && window->detached)
 		window = NULL;
-	if (window != NULL && document != page->document && window->frame == NULL)
-		return 0;
 
-	/* Its images start loading first, so that a script it runs cannot take one out before its event is due. */
-	if (window != NULL) {
+	/*
+	 * Its images start loading first, so that a script it runs cannot take one out before its event is due.
+	 * One put under a node outside the tree loads too (as one adopted from a template's contents does), unless it is in a template's contents.
+	 */
+	if (window != NULL && (node->flags & DOM_NODE_TEMPLATE_INERT) == 0) {
 		error = page_images_inserted(page, node);
 		if (error != 0)
 			return error;
 	}
+
+	/* Only a subtree that went into its document's tree, or a shadow tree in it, is connected. */
+	if (!dom_is_connected(node))
+		return 0;
+	if (window != NULL && document != page->document && window->frame == NULL)
+		return 0;
 
 	/* A node inserted into a script element prepares that script first: its children changed. */
 	if (node->parent != NULL && dom_element_is(node->parent, DOM_NS_HTML, DOM_TAG_SCRIPT)) {
