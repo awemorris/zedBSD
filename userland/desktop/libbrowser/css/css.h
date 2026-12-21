@@ -1641,7 +1641,11 @@ void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *n
 int css_motions_mark(struct css_motions *motions);
 /* Whether any transition runs. */
 int css_motions_running(const struct css_motions *motions);
-/* The channel of a property's name the table moves (transform, translate or scale); -1 for any other. */
+/* A layout begins: the records made from now on belong to it. */
+void css_motions_layout_begin(struct css_motions *motions);
+/* The layout is made again (a container's size was not known): forgets the records that layout made. */
+void css_motions_layout_retry(struct css_motions *motions);
+/* The channel of a property's name the table moves (transform, translate, scale or a length); -1 for any other. */
 int css_motion_channel(const char *name);
 /* What the last computation of an element's style found of a channel's value from the cascade: 1 changed, 0 the same, -1 not known. */
 int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);

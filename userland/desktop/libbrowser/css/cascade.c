@@ -1401,6 +1401,7 @@ css_engine_compute(
 	struct cascade_cached *cached;
 	const struct css_style *before;
 	uint32_t lookups;
+	int missed;
 	int same;
 	int error;
 
@@ -1419,6 +1420,7 @@ css_engine_compute(
 	/* The element itself. */
 	engine->stat_computed++;
 	lookups = engine->container_lookups;
+	missed = engine->container_missed;
 	error = cascade_compute(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
 	if (error != 0)
 		return error;
@@ -1429,7 +1431,7 @@ css_engine_compute(
 		return error;
 
 	/* A running transition of the element's transform shows its value now in place of the cascade's. */
-	if (!cascade_animation_suppressed && engine->motions != NULL) {
+	if (!cascade_animation_suppressed && engine->motions != NULL && engine->container_missed == missed) {
 		error = css_motions_apply(engine->motions, engine->intern, element, style);
 		if (error != 0)
 			return error;
