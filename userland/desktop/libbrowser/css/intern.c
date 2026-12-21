@@ -34,7 +34,8 @@
 enum intern_kind {
 	INTERN_TRACKS,
 	INTERN_FILTERS,
-	INTERN_SHADOWS
+	INTERN_SHADOWS,
+	INTERN_TRANSFORMS
 };
 
 /* Only aligns the items: a value's items are count items of its kind, one after another, from the start of items. */
@@ -42,6 +43,7 @@ union intern_item {
 	struct css_track track;
 	struct css_filter filter;
 	struct css_shadow shadow;
+	struct css_transform_op transform;
 };
 
 /*
@@ -204,6 +206,34 @@ css_intern_filters(
 }
 
 /*
+ * Finds or adds the value of count transform functions and gives the first of them.
+ */
+int
+css_intern_transforms(
+	struct css_intern *table,
+	const struct css_transform_op *ops,
+	int count,
+	const struct css_transform_op **items)
+{
+	const void *found;
+	int error;
+
+	/* No function is the empty value. */
+	*items = NULL;
+	if (count <= 0)
+		return 0;
+
+	/* Any other run is a value of the table. */
+	error = intern_add(table, INTERN_TRANSFORMS, ops, count, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is in the table. */
+	*items = found;
+	return 0;
+}
+
+/*
  * Finds or adds the value of count box shadows and gives the first of them.
  */
 int
@@ -265,6 +295,7 @@ css_intern_mark_style(
 	intern_mark(table, INTERN_FILTERS, style->filters, style->filter_count);
 	intern_mark(table, INTERN_FILTERS, style->backdrop_filters, style->backdrop_filter_count);
 	intern_mark(table, INTERN_SHADOWS, style->shadows, style->shadow_count);
+	intern_mark(table, INTERN_TRANSFORMS, style->transform_ops, style->transform_op_count);
 }
 
 /*
@@ -374,6 +405,8 @@ intern_item_bytes(
 		return sizeof(struct css_filter);
 	case INTERN_SHADOWS:
 		return sizeof(struct css_shadow);
+	case INTERN_TRANSFORMS:
+		return sizeof(struct css_transform_op);
 	default:
 		return sizeof(struct css_track);
 	}

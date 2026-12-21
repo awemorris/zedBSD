@@ -2174,33 +2174,37 @@ computed_write_used(
 	return 0;
 }
 
-/* Writes one component of a transform's matrix: a number, or (with no box to measure a percentage by) the percentage itself. */
+/* Writes the six numbers of a matrix as matrix(a, b, c, d, e, f), its translation in the unzoomed pixels (the leading text is up to the caller). */
 static int
-computed_write_matrix_part(
-	const struct css_length *length,
-	double extent,
-	int found,
+computed_write_matrix(
+	const struct css_matrix *matrix,
 	struct wb_units *out)
 {
-	double value;
+	double values[6];
 	int error;
+	int index;
 
-	/* Pixels. */
-	if (length->unit != CSS_UNIT_PERCENT)
-		return computed_number((double)length->value / (double)computed_zoom, out);
-
-	/* A percentage of the box's size, when the box is known. */
-	if (found) {
-		value = (double)length->value * extent / 100.0 + (double)length->offset;
-		return computed_number(value / (double)computed_zoom, out);
+	values[0] = (double)matrix->a;
+	values[1] = (double)matrix->b;
+	values[2] = (double)matrix->c;
+	values[3] = (double)matrix->d;
+	values[4] = (double)matrix->e / (double)computed_zoom;
+	values[5] = (double)matrix->f / (double)computed_zoom;
+	error = computed_ascii("matrix(", out);
+	for (index = 0; error == 0 && index < 6; index++) {
+		if (index > 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_number(values[index], out);
 	}
-	error = computed_number(length->value, out);
-	if (error != 0)
-		return error;
-	return computed_ascii("%", out);
+	return error;
 }
 
-/* Writes transform: none, or the matrix of its translation and scale (the other functions are not applied by the engine). */
+/*
+ * Writes transform: none, or the matrix of its functions (they alone: not the individual properties, not the origin).  A percentage
+ * is the box's; with no box to measure it by, the translation is as for an empty box, and the percentages follow it as the shares of
+ * the box's size the translation takes.
+ */
 static int
 computed_write_transform(
 	const struct css_style *style,
@@ -2208,25 +2212,33 @@ computed_write_transform(
 	int found,
 	struct wb_units *out)
 {
+	struct css_matrix matrix;
+	struct css_matrix wide;
 	int error;
 
 	if (!style->transform_set)
 		return computed_ascii("none", out);
-	error = computed_ascii("matrix(", out);
-	if (error == 0)
-		error = computed_number(style->transform_scale[0].value, out);
-	if (error == 0)
-		error = computed_ascii(", 0, 0, ", out);
-	if (error == 0)
-		error = computed_number(style->transform_scale[1].value, out);
-	if (error == 0)
+	if (found) {
+		css_transform_list_matrix(style->transform_ops, style->transform_op_count, (float)box->width, (float)box->height, &matrix);
+		error = computed_write_matrix(&matrix, out);
+		if (error == 0)
+			error = computed_ascii(")", out);
+		return error;
+	}
+	css_transform_list_matrix(style->transform_ops, style->transform_op_count, 0.0f, 0.0f, &matrix);
+	css_transform_list_matrix(style->transform_ops, style->transform_op_count, 100.0f, 100.0f, &wide);
+	error = computed_write_matrix(&matrix, out);
+	if (error == 0 && (wide.e != matrix.e || wide.f != matrix.f)) {
 		error = computed_ascii(", ", out);
-	if (error == 0)
-		error = computed_write_matrix_part(&style->transform_translate[0], box->width, found, out);
-	if (error == 0)
-		error = computed_ascii(", ", out);
-	if (error == 0)
-		error = computed_write_matrix_part(&style->transform_translate[1], box->height, found, out);
+		if (error == 0)
+			error = computed_number((double)(wide.e - matrix.e), out);
+		if (error == 0)
+			error = computed_ascii("%, ", out);
+		if (error == 0)
+			error = computed_number((double)(wide.f - matrix.f), out);
+		if (error == 0)
+			error = computed_ascii("%", out);
+	}
 	if (error == 0)
 		error = computed_ascii(")", out);
 	return error;
@@ -2345,10 +2357,9 @@ computed_hash_fields(
 		case COMPUTED_TRANSFORM:
 			value = computed_hash_bytes(value, &style->transform_set, sizeof(style->transform_set));
 			if (style->transform_set) {
-				value = computed_hash_length(value, &style->transform_scale[0]);
-				value = computed_hash_length(value, &style->transform_scale[1]);
-				value = computed_hash_length(value, &style->transform_translate[0]);
-				value = computed_hash_length(value, &style->transform_translate[1]);
+				value = computed_hash_bytes(value, &style->transform_op_count, sizeof(style->transform_op_count));
+				if (style->transform_ops != NULL)
+					value = computed_hash_bytes(value, style->transform_ops, (size_t)style->transform_op_count * sizeof(*style->transform_ops));
 			}
 			break;
 		default:
