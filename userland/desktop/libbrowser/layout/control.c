@@ -33,8 +33,13 @@
 /* The room a textarea keeps for its scroll bar, in pixels, as in Chromium. */
 #define CONTROL_SCROLLBAR	15
 
-/* The room a select keeps at its right for its arrow, in pixels. */
-#define CONTROL_ARROW_ROOM	20
+/*
+ * The room a themed select keeps inside its content box, in pixels at its
+ * zoom: before its label, and after it for a pixel and its arrow, as in
+ * Chromium's theme.
+ */
+#define CONTROL_SELECT_START	4
+#define CONTROL_SELECT_END	16
 
 /* How a control's line is measured: by its line-height, as a normal line, or one font height (ascent and descent). */
 #define CONTROL_LINE_STYLE	0
@@ -68,6 +73,8 @@ layout_control_measure(
 	layout_unit average;
 	layout_unit extra;
 	layout_unit width;
+	layout_unit start;
+	layout_unit end;
 	long count;
 	long rows;
 	int average_pixels;
@@ -137,12 +144,13 @@ layout_control_measure(
 		return 0;
 	}
 
-	/* A select is as wide as its widest option and its arrow, and one line tall. */
+	/* A select is as wide as its widest option (in whole pixels) and the room around it, and one line tall. */
 	if (box->control == DOM_CONTROL_SELECT) {
 		error = control_widest_option(tree, element, &font, box->style->text_transform, &width);
 		if (error != 0)
 			return error;
-		box->natural_width = width + CONTROL_ARROW_ROOM * LAYOUT_UNIT;
+		layout_control_select_inset(box->style, &start, &end);
+		box->natural_width = (width + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT + start + end;
 		box->natural_height = line + 2 * control_select_padding(box->style);
 		box->control_baseline = ascent + control_select_padding(box->style);
 		box->has_baseline = 1;
@@ -230,6 +238,26 @@ control_select_padding(
 	if (style->appearance == CSS_APPEARANCE_NONE)
 		return 0;
 	return (layout_unit)(int)style->zoom_eff * LAYOUT_UNIT;
+}
+
+/*
+ * Finds the room a select keeps inside its content box before its label
+ * and after it (for its arrow), cut to whole pixels at its zoom as
+ * Chromium's theme cuts them; none for a select drawn without the theme.
+ */
+void
+layout_control_select_inset(
+	const struct css_style *style,
+	layout_unit *start,
+	layout_unit *end)
+{
+	if (style->appearance == CSS_APPEARANCE_NONE) {
+		*start = 0;
+		*end = 0;
+		return;
+	}
+	*start = (layout_unit)(int)(CONTROL_SELECT_START * style->zoom_eff) * LAYOUT_UNIT;
+	*end = (layout_unit)(int)(CONTROL_SELECT_END * style->zoom_eff) * LAYOUT_UNIT;
 }
 
 /* Measures a control's line under its style's line-height, as a normal line, or as one font height, as kind says. */

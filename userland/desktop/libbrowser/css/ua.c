@@ -110,7 +110,7 @@ const char css_user_agent_sheet[] =
 	" box-sizing: border-box; }\n"
 	"input[type=radio] { margin: 3px 3px 0 5px; padding: 0; border: none; background-color: transparent;"
 	" box-sizing: border-box; }\n"
-	"select { padding: 0 0 0 3px; border: 1px outset #767676; background-color: white; }\n"
+	"select { border: 1px outset #767676; background-color: white; }\n"
 	"textarea { font-family: monospace; padding: 2px; border: 1px solid #767676; background-color: white;"
 	" white-space: pre-wrap; overflow-wrap: break-word; }\n"
 	"textarea[wrap=\"off\" i] { white-space: pre; overflow-wrap: normal; }\n"
