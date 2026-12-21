@@ -7,9 +7,9 @@
 #
 # Builds the objdump command with the host compiler and the sanitizers,
 # assembles and links the fixtures with the zcc tools, runs the checks of
-# objdump-test.sh and the checks of the x86_64 decoder (the table of pairs, the
-# round trip through the assembler and the code of the compiler), and prints
-# one result line.
+# objdump-test.sh and the checks of the x86_64 and arm64 decoders (the table of
+# pairs, the round trip through the assembler and the code of the compiler), and
+# prints one result line.
 #
 # usage: sh run-host.sh
 #
@@ -46,6 +46,8 @@ if ! gcc -std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Wall -Wextra -Wer
     "$root/userland/base/objdump/dis-none.c" \
     "$root/userland/base/objdump/dis-x86_64.c" \
     "$root/userland/base/objdump/dis-x86_64-tables.c" \
+    "$root/userland/base/objdump/dis-arm64.c" \
+    "$root/userland/base/objdump/dis-arm64-tables.c" \
     "$root/userland/base/readelf/names.c" \
     "$root/userland/base/common/elf_file.c" > "$work/build.log" 2>&1; then
 	cat "$work/build.log"
@@ -144,9 +146,63 @@ if [ -z "$real_count" ]; then
 	exit 1
 fi
 
-# Shows the numbers the round trip and the real code recorded.
-grep -v -e '^roundtrip ' -e '^real ' "$work/roundtrip.log" "$work/real.log" | sed 's/^[^:]*://'
+# Builds and runs the table test of the arm64 decoder, with the sanitizers on.
+if ! gcc -std=c11 -Wall -Wextra -Werror -g \
+    -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I "$root" -o "$work/dis-arm64-test" \
+    "$script_dir/dis-arm64-test.c" \
+    "$root/userland/base/objdump/dis-arm64.c" \
+    "$root/userland/base/objdump/dis-arm64-tables.c" > "$work/dis-arm64-build.log" 2>&1; then
+	cat "$work/dis-arm64-build.log"
+	echo "objdump-tests: FAIL (building dis-arm64-test)"
+	exit 1
+fi
 
-total=$((count + pair_count + round_count + real_count))
+if ! ASAN_OPTIONS=detect_leaks=0 "$work/dis-arm64-test" "$script_dir/arm64-pairs.txt" > "$work/dis-arm64-test.log" 2>&1; then
+	cat "$work/dis-arm64-test.log"
+	echo "objdump-tests: FAIL (dis-arm64-test)"
+	exit 1
+fi
+
+arm_pair_count=$(tail -n 1 "$work/dis-arm64-test.log" | sed -n 's/^checks \([0-9][0-9]*\)$/\1/p')
+if [ -z "$arm_pair_count" ]; then
+	cat "$work/dis-arm64-test.log"
+	echo "objdump-tests: FAIL (dis-arm64-test printed no check count)"
+	exit 1
+fi
+
+# Round trip of the texts of the arm64 decoder through the assembler.
+if ! sh "$script_dir/arm64-roundtrip.sh" "$zcc_bin/as" "$work/objdump" "$script_dir/arm64-pairs.txt" \
+    "$root/userland/base/cc/tests/unit/test_a64_enc.c" "$work" > "$work/arm64-roundtrip.log" 2>&1; then
+	cat "$work/arm64-roundtrip.log"
+	echo "objdump-tests: FAIL (arm64-roundtrip.sh)"
+	exit 1
+fi
+
+arm_round_count=$(tail -n 1 "$work/arm64-roundtrip.log" | sed -n 's/^roundtrip \([0-9][0-9]*\)$/\1/p')
+if [ -z "$arm_round_count" ]; then
+	cat "$work/arm64-roundtrip.log"
+	echo "objdump-tests: FAIL (arm64-roundtrip.sh printed no count)"
+	exit 1
+fi
+
+# The code the zcc compiler makes for arm64, and sections that end in the middle of an instruction.
+if ! sh "$script_dir/arm64-real.sh" "$zcc_bin/cc" "$work/objdump" "$zcc_bin/as" "$root" "$work" > "$work/arm64-real.log" 2>&1; then
+	cat "$work/arm64-real.log"
+	echo "objdump-tests: FAIL (arm64-real.sh)"
+	exit 1
+fi
+
+arm_real_count=$(tail -n 1 "$work/arm64-real.log" | sed -n 's/^real \([0-9][0-9]*\)$/\1/p')
+if [ -z "$arm_real_count" ]; then
+	cat "$work/arm64-real.log"
+	echo "objdump-tests: FAIL (arm64-real.sh printed no count)"
+	exit 1
+fi
+
+# Shows the numbers the round trip and the real code recorded.
+grep -v -e '^roundtrip ' -e '^real ' "$work/roundtrip.log" "$work/real.log" "$work/arm64-roundtrip.log" "$work/arm64-real.log" | sed 's/^[^:]*://'
+
+total=$((count + pair_count + round_count + real_count + arm_pair_count + arm_round_count + arm_real_count))
 echo "objdump-tests: PASS ($total checks)"
 exit 0
