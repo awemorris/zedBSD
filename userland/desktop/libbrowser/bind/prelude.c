@@ -631,6 +631,7 @@ bind_open_request_release(
 	free(request->url);
 	free(request->name);
 	free(request->source);
+	free(request->base);
 	free(request->opener_origin);
 	free(request->method);
 	free(request->content_type);
@@ -667,6 +668,7 @@ bind_window_request_open(
 	copy->url = prelude_copy_text(request->url);
 	copy->name = prelude_copy_text(request->name);
 	copy->source = prelude_copy_text(request->source);
+	copy->base = prelude_copy_text(request->base != NULL && request->base[0] != '\0' ? request->base : "about:blank");
 	copy->opener_origin = strdup(request->opener_origin != NULL ? request->opener_origin : "null");
 	if (request->method != NULL) {
 		copy->method = strdup(request->method);
@@ -681,7 +683,7 @@ bind_window_request_open(
 	copy->sandbox = request->sandbox;
 	copy->noopener = request->noopener;
 	copy->referrer_policy = request->referrer_policy;
-	if (copy->url == NULL || copy->name == NULL || copy->source == NULL || copy->opener_origin == NULL ||
+	if (copy->url == NULL || copy->name == NULL || copy->source == NULL || copy->base == NULL || copy->opener_origin == NULL ||
 	    (request->method != NULL && (copy->method == NULL || copy->content_type == NULL)) ||
 	    (request->body_length != 0U && copy->body == NULL)) {
 		bind_open_request_release(copy);
@@ -764,12 +766,23 @@ bind_open_request_fill(
 		return status;
 	}
 	request->source = strdup(wb_buffer_string(&referrer));
+
+	/* The location local files are judged from: the same, or for an opaque document (which sends no Referer) its own. */
+	if (request->source != NULL && request->source[0] == '\0' && requester->document != NULL) {
+		wb_buffer_clear(&referrer);
+		if (bind_document_url(requester->document, 0, &referrer) == 0 && strncmp(wb_buffer_string(&referrer), "about:", 6U) != 0)
+			request->base = strdup(wb_buffer_string(&referrer));
+	}
+	if (request->base == NULL && request->source != NULL)
+		request->base = strdup(request->source[0] != '\0' ? request->source : "about:blank");
 	wb_buffer_release(&referrer);
 	request->opener_origin = strdup(prelude_origin_text(bind_window_origin(requester)));
-	if (request->source == NULL || request->opener_origin == NULL) {
+	if (request->source == NULL || request->base == NULL || request->opener_origin == NULL) {
 		free(request->source);
+		free(request->base);
 		free(request->opener_origin);
 		request->source = NULL;
+		request->base = NULL;
 		request->opener_origin = NULL;
 		return ENOMEM;
 	}
@@ -1067,6 +1080,7 @@ prelude_open_window(
 		*result = vm_value_boolean(1);
 	}
 	free(request.source);
+	free(request.base);
 	free(request.opener_origin);
 
 done:

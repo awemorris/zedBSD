@@ -7701,7 +7701,7 @@ view_script_open(
 	}
 
 	/* A document that is not a local file opens no local file (the console says so, as other browsers do); it is the asking document that counts, not the top's. */
-	if (!page_may_open(asked.source[0] != '\0' ? asked.source : "about:blank", asked.url)) {
+	if (!page_may_open(asked.base, asked.url)) {
 		wb_buffer_init(&line);
 		if (wb_buffer_printf(&line, "Not allowed to load local resource: %s", asked.url) == 0)
 			view_console(view, 2, wb_buffer_string(&line), line.length);

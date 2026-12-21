@@ -769,7 +769,7 @@ autopilot_command(
 	/* Makes another window the one the commands are for. */
 	differs = strcmp(words[0], "window");
 	if (differs == 0 && count == 2U) {
-		autopilot->target = (unsigned)atoi(words[1]);
+		autopilot->target = (unsigned)strtoul(words[1], NULL, 10);
 		autopilot->retarget = 1;
 		return;
 	}
@@ -785,7 +785,7 @@ autopilot_command(
 	differs = strcmp(words[0], "wait-window");
 	if (differs == 0 && count == 3U) {
 		autopilot->wait = AUTOPILOT_WAIT_WINDOW;
-		autopilot->wait_window = (unsigned)atoi(words[1]);
+		autopilot->wait_window = (unsigned)strtoul(words[1], NULL, 10);
 		autopilot->deadline_us = now_us + (uint64_t)(atof(words[2]) * 1000.0);
 		return;
 	}

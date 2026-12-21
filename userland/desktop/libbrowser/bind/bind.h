@@ -1095,7 +1095,8 @@ void bind_window_set_referrer_policy(struct bind_window *window, int policy);
 void bind_window_set_response_status(struct bind_window *window, int status);
 /*
  * A new window a top-level window's script asked for: its location (resolved, absolute), its name ("" for _blank),
- * the location of the document that asked ("" for none), that document's origin (as the program's storage names it),
+ * the location of the document that asked ("" for none, as for an opaque one: no Referer is sent from it) and the location
+ * its permission to open local files is judged from (base; about:blank for none), that document's origin (as the program's storage names it),
  * the method ("POST" with a body and its content type, else NULL), the sandboxing flags the window is born in, whether
  * it has no opener, and the referrer policy (a NET_REFERRER_*) the request was made under.
  */
@@ -1103,6 +1104,7 @@ struct bind_open_request {
 	char *url;
 	char *name;
 	char *source;
+	char *base;
 	char *opener_origin;
 	char *method;
 	char *content_type;
@@ -1115,7 +1117,7 @@ struct bind_open_request {
 int bind_take_open(struct bind_window *window, struct bind_open_request *request);
 void bind_open_request_release(struct bind_open_request *request);
 int bind_window_request_open(struct bind_window *window, const struct bind_open_request *request);
-/* Fills the fields of request that come from the window asking: its document's location, its origin and the sandboxing flags it passes on. */
+/* Fills the fields of request that come from the window asking: its document's locations (source and base), its origin and the sandboxing flags it passes on (the caller frees source, base and opener_origin). */
 int bind_open_request_fill(struct bind_window *requester, struct bind_open_request *request);
 /* Sets (on) or clears whether the window is running the listeners of its beforeunload event, in which it may open no windows. */
 void bind_window_dismissal(struct bind_window *window, int on);

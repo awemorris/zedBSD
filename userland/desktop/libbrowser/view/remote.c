@@ -184,6 +184,7 @@ struct remote_up {
 	int nobody;
 	char *name;
 	char *source;
+	char *base;
 	char *method;
 	char *content_type;
 	unsigned char *body;
@@ -2021,8 +2022,9 @@ child_open(
 	error = bind_open_request_fill(from, &own);
 	if (error != 0)
 		return error;
-	if (!page_may_open(own.source[0] != '\0' ? own.source : "about:blank", request->url)) {
+	if (!page_may_open(own.base, request->url)) {
 		free(own.source);
+		free(own.base);
 		free(own.opener_origin);
 		return EACCES;
 	}
@@ -2038,6 +2040,7 @@ child_open(
 	up.url = remote_strdup(request->url, strlen(request->url));
 	up.name = remote_strdup(request->name, strlen(request->name));
 	up.source = own.source;
+	up.base = own.base;
 	up.origin = own.opener_origin;
 	if (request->method != NULL) {
 		up.method = remote_strdup(request->method, strlen(request->method));
@@ -2070,6 +2073,7 @@ remote_deliver_open(
 	request.url = up->url;
 	request.name = up->name;
 	request.source = up->source;
+	request.base = up->base;
 	request.opener_origin = up->origin;
 	request.method = up->method;
 	request.content_type = up->content_type;
@@ -2990,6 +2994,7 @@ remote_up_free(
 	free(up->url);
 	free(up->name);
 	free(up->source);
+	free(up->base);
 	free(up->method);
 	free(up->content_type);
 	free(up->body);
