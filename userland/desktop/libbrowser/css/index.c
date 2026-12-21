@@ -792,10 +792,10 @@ index_has_arguments(
 				case CSS_PSEUDO_LAST_OF_TYPE:
 				case CSS_PSEUDO_ONLY_OF_TYPE:
 					/* The place among the siblings, which one added or taken away changes. */
-					*flags |= CSS_HAS_SIBLING;
+					*flags |= CSS_HAS_STRUCT;
 					break;
 				case CSS_PSEUDO_EMPTY:
-					*flags |= CSS_HAS_TEXT | CSS_HAS_SIBLING;
+					*flags |= CSS_HAS_TEXT | CSS_HAS_STRUCT;
 					break;
 				case CSS_PSEUDO_LINK:
 				case CSS_PSEUDO_VISITED:

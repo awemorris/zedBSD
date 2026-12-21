@@ -914,12 +914,13 @@ struct css_keyframes_rule {
 #define CASCADE_FEATURE_HAS_NESTED	0x20U
 
 /* What one :has() looks at (css_has_entry's flags). */
-#define CSS_HAS_SIBLING		0x1U	/* a relative selector joins siblings (+ or ~), or counts them (:first-child, :nth-child) */
+#define CSS_HAS_SIBLING		0x1U	/* a relative selector joins siblings (+ or ~) */
 #define CSS_HAS_STATE		0x2U	/* a pseudo-class that reads the state of an element (:checked, :defined) */
 #define CSS_HAS_TEXT		0x4U	/* :empty, which the text of an element decides */
 #define CSS_HAS_ANYATTR		0x8U	/* attributes that cannot be listed (:disabled, :lang, :read-only, :link) */
 #define CSS_HAS_ANYELEM		0x10U	/* a compound that names no tag, class, id or attribute (:has(> *)), which any element can match */
 #define CSS_HAS_NESTED		0x20U	/* only while the arguments are read: the :has() cannot be traced */
+#define CSS_HAS_STRUCT		0x40U	/* the place among siblings or whether there are children (:first-child, :nth-child, :empty), which a child coming in or going out changes */
 
 /* One name a :has() argument looks at: a tag (the element's local name), a class, an id or an attribute (all atoms). */
 enum css_has_kind {
