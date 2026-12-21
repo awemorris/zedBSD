@@ -46,10 +46,15 @@ static int window_inner_height(struct vm_realm *realm, vm_value this_value, cons
 static int window_named_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int window_frame_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int window_frame_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int window_index_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int window_index_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 
-/* Window's frames by index and live document id names (unenumerable) are virtual own properties. */
+/*
+ * Window's frames by index and live document id names (unenumerable) are virtual own properties; as the WindowProxy
+ * does, the window refuses to define any array index and to delete the index of a frame it has.
+ */
 static const struct vm_native_operations window_named_native = {
-	window_named_get_own, window_frame_keys, NULL, NULL, NULL
+	window_named_get_own, window_frame_keys, window_index_define, window_index_delete, NULL
 };
 
 /*
@@ -2144,6 +2149,47 @@ window_frame_get(
 	if (window == NULL)
 		return 0;
 	return bind_window_frame_at(realm, window, window, (unsigned)vm_value_as_int32(js_builtin_callee(realm)->data), result);
+}
+
+/* Refuses the definition of every array index, a frame's or not; other keys are defined as usual. */
+static int
+window_index_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	uint32_t index;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(object);
+	UNUSED_PARAMETER(descriptor);
+	*done = 0;
+	*handled = bind_legacy_index_key(key, &index);
+	return 0;
+}
+
+/* Refuses to delete the index of a frame the window has now; any other array index has nothing to delete. */
+static int
+window_index_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	struct bind_window *window;
+	uint32_t index;
+
+	UNUSED_PARAMETER(heap);
+	*handled = bind_legacy_index_key(key, &index);
+	if (!*handled)
+		return 0;
+	window = vm_value_is_cell(object->internal) ? bind_window_of((struct vm_realm *)vm_value_as_cell(object->internal)) : NULL;
+	*deleted = window == NULL || index >= bind_window_frame_count(window);
+	return 0;
 }
 
 /*
