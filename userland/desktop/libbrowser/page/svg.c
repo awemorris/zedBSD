@@ -167,6 +167,8 @@ struct svg_style {
 	/* The baseline its text's y is on: dominant-baseline (inherited) unless its own alignment-baseline names one. */
 	enum svg_baseline baseline;
 	enum svg_baseline align;
+	/* visibility is hidden (or collapse): its own paints are not drawn, though its children's may be. */
+	int invisible;
 	/* The fill and the stroke are a paint server (url()) the markup names, which the page's CSS does not give. */
 	int fill_server;
 	int stroke_server;
@@ -643,6 +645,7 @@ svg_render(
 	style.anchor = 0;
 	style.baseline = SVG_BASELINE_AUTO;
 	style.align = SVG_BASELINE_AUTO;
+	style.invisible = 0;
 	style.fill_server = 0;
 	style.stroke_server = 0;
 	style.css = run.scratch != NULL ? run.root_style : NULL;
@@ -944,6 +947,9 @@ svg_paint_shape(
 	int found;
 	int error;
 
+	/* A hidden element paints nothing, and so is not hit. */
+	if (style->invisible)
+		return 0;
 	error = 0;
 	/* A gradient fill takes its first stop's color, looked up from the outermost svg. */
 	color = style->fill_current ? style->color : style->fill;
@@ -2190,6 +2196,11 @@ svg_style_apply(
 			style->anchor = 0;
 	} else if (strcmp(name, "dominant-baseline") == 0 || strcmp(name, "alignment-baseline") == 0) {
 		svg_baseline_parse(value, name[0] == 'a', name[0] == 'a' ? &style->align : &style->baseline);
+	} else if (strcmp(name, "visibility") == 0) {
+		if (strncmp(value, "visible", 7) == 0)
+			style->invisible = 0;
+		else if (strncmp(value, "hidden", 6) == 0 || strncmp(value, "collapse", 8) == 0)
+			style->invisible = 1;
 	}
 }
 
@@ -2247,7 +2258,7 @@ svg_style_read(
 	/* font-size first: the element's own em lengths (stroke-width's) are of it. */
 	static const char *names[] = { "font-size", "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
 	    "stroke-linejoin", "stroke-miterlimit", "color",
-	    "font-weight", "font-family", "text-anchor", "dominant-baseline", "alignment-baseline" };
+	    "font-weight", "font-family", "text-anchor", "dominant-baseline", "alignment-baseline", "visibility" };
 	struct wb_buffer buffer;
 	char declarations[1024];
 	char name[32];
@@ -2271,7 +2282,7 @@ svg_style_read(
 		wb_buffer_release(&buffer);
 	}
 
-	/* display and visibility. */
+	/* display (visibility is read with the others). */
 	wb_buffer_init(&buffer);
 	text = svg_attribute(element, "display", &buffer);
 	if (!root && text != NULL && strncmp(text, "none", 4) == 0)
@@ -3327,7 +3338,7 @@ svg_css_of(
 }
 
 /*
- * Takes an SVG element's color, fill, stroke, font and display from its computed
+ * Takes an SVG element's color, fill, stroke, font, visibility and display from its computed
  * style, where the page's style sheets, its style attribute and its
  * presentation attributes meet; a paint server its markup names is kept, as
  * is a display="none" attribute.
@@ -3355,6 +3366,8 @@ svg_css_apply(
 		style->font_size = computed->font_size;
 	if (computed->font_weight > 0)
 		style->font_weight = computed->font_weight;
+	style->monospace = computed->generic_family == CSS_FAMILY_MONOSPACE;
+	style->invisible = computed->visibility != 0;
 	if (computed->display == CSS_DISPLAY_NONE)
 		*hidden = 1;
 }
@@ -3376,6 +3389,8 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->opacity, sizeof(computed->opacity));
 	hash = svg_hash_bytes(hash, &computed->font_size, sizeof(computed->font_size));
 	hash = svg_hash_bytes(hash, &computed->font_weight, sizeof(computed->font_weight));
+	hash = svg_hash_bytes(hash, &computed->generic_family, sizeof(computed->generic_family));
+	hash = svg_hash_bytes(hash, &computed->visibility, sizeof(computed->visibility));
 	return svg_hash_bytes(hash, &none, sizeof(none));
 }
 
