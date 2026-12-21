@@ -1059,6 +1059,7 @@ document_stream_open(
 		html_parser_set_script_hook(parser, document_stream_script, window);
 		html_parser_set_image_hook(parser, document_stream_image, window);
 	}
+	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, window);
 	html_parser_destroy(window->document_parser);
 	window->document_parser = parser;
 	html_parser_transfer_ownership(parser);

@@ -3052,6 +3052,13 @@ script_walk_inserted(
 			return error;
 	}
 
+	/* A meta element gives its pragma. */
+	if (window != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_META)) {
+		error = bind_csp_meta(window, (struct dom_element *)node);
+		if (error != 0)
+			return error;
+	}
+
 	/* Then a host's shadow tree, and its descendants, in shadow-including tree order. */
 	if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->shadow_root != NULL) {
 		error = script_walk_inserted(page, window, ((struct dom_element *)node)->shadow_root, depth + 1);

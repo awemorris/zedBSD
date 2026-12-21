@@ -291,8 +291,11 @@ tb_mode_in_head(
 		case DOM_TAG_BASEFONT:
 		case DOM_TAG_BGSOUND:
 		case DOM_TAG_LINK:
-		case DOM_TAG_META:
 			tb_insert_element(p, token, DOM_NS_HTML);
+			tb_pop(p);
+			return;
+		case DOM_TAG_META:
+			tb_meta_inserted(p, tb_insert_element(p, token, DOM_NS_HTML));
 			tb_pop(p);
 			return;
 		case DOM_TAG_TITLE:
