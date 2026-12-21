@@ -14,8 +14,9 @@
  * <svg> and <symbol> (through <use>) as viewports of their own (x, y, width,
  * height, viewBox, overflow clip); transform lists; fill, fill-opacity,
  * opacity, fill-rule and
- * display, from attributes and the style attribute, inherited through g; a
- * gradient fill by its first stop.  The root element's fill, stroke and color
+ * display, from attributes and the style attribute, inherited through g;
+ * linear and radial gradient fills and strokes (href templates, units,
+ * transform, spread, stop-opacity).  The root element's fill, stroke and color
  * come from the page's CSS (which also reads the root's attributes), and
  * currentColor is the element's color.  Clip paths are drawn; masks and
  * filters are not.  The style sheets' rules reach the svg's descendants (their
@@ -177,6 +178,9 @@ struct svg_style {
 	/* The id of the paint server (a gradient) the fill and the stroke name with a url(); empty for a plain paint. */
 	char fill_ref[SVG_REF_MAX];
 	char stroke_ref[SVG_REF_MAX];
+	/* Whether a reference that names no usable server paints what follows it (the fill or stroke, or currentColor) instead of nothing. */
+	int fill_fallback;
+	int stroke_fallback;
 	/* The element's computed style, for its children's: one the engine keeps, or the style of a <use>'s copy of the element (valid until the element is drawn) (NULL: none). */
 	const struct css_style *css;
 };
@@ -205,13 +209,46 @@ struct svg_shape {
 static PORTABLE_THREAD_LOCAL float svg_view_width;
 static PORTABLE_THREAD_LOCAL float svg_view_height;
 
+/* The most stops of a gradient that are kept. */
+#define SVG_GRADIENT_STOPS	32
+
+/* A gradient ready to paint: its stops and its geometry, in the gradient's own space (the space its inverse leads to). */
+struct svg_gradient {
+	int radial;
+	/* How it continues outside [0, 1]: 0 pad, 1 reflect, 2 repeat. */
+	int spread;
+	unsigned count;
+	float offsets[SVG_GRADIENT_STOPS];
+	/* Straight red, green, blue and alpha in 0..1, the stop-opacity folded into the alpha. */
+	float colors[SVG_GRADIENT_STOPS][4];
+	float x1;
+	float y1;
+	float x2;
+	float y2;
+	float cx;
+	float cy;
+	float r;
+	float fx;
+	float fy;
+};
+
+/* What a paint server reference leads to. */
+enum svg_server {
+	SVG_SERVER_INVALID,
+	SVG_SERVER_NONE,
+	SVG_SERVER_SOLID,
+	SVG_SERVER_GRADIENT
+};
+
 /*
- * A bitmap a shape is filled from instead of a color: the bitmap covers the
+ * A bitmap (or a gradient) a shape is filled from instead of a color: the bitmap covers the
  * rectangle (x, y, width, height) of the user space, and a device pixel finds
  * its texel through the inverse of the transform it was drawn with.
  */
 struct svg_source {
 	const struct img_bitmap *bitmap;
+	/* A gradient the pixel's user-space point is looked up in, instead of a bitmap (NULL: the bitmap). */
+	const struct svg_gradient *gradient;
 	struct svg_matrix inverse;
 	float x;
 	float y;
@@ -336,11 +373,15 @@ static uint64_t svg_hash_string(uint64_t hash, const struct vm_string *string);
 static uint64_t svg_hash_markup(uint64_t hash, const struct dom_node *node, int depth);
 static int svg_value_references(const struct vm_string *value, int reference);
 static int svg_references_below(const struct dom_node *node, int depth);
-static int svg_stroke(struct svg_canvas *canvas, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha);
+static int svg_stroke(struct svg_canvas *canvas, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha, const struct svg_source *source);
 static void svg_composite_row(struct svg_canvas *canvas, int row, uint32_t color, float alpha, const struct svg_source *source);
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
 static const struct dom_element *svg_find_id(const struct dom_node *node, const char *id, int depth);
-static uint32_t svg_gradient_color(const struct dom_element *svg, const char *identifier, uint32_t fallback, int *found);
+static enum svg_server svg_gradient_resolve(const struct dom_element *root, const char *ref, uint32_t current_color, const float bbox[4], const struct svg_matrix *matrix, struct svg_gradient *gradient, struct svg_matrix *inverse, uint32_t *solid);
+static void svg_gradient_at(const struct svg_gradient *gradient, float x, float y, float out[4]);
+static void svg_shape_user_bbox(const struct svg_shape *shape, const struct svg_matrix *matrix, float bbox[4]);
+static int svg_paint_fallback(const char *value, uint32_t *color, int *current);
+static const char *svg_href(const struct dom_element *element, struct wb_buffer *buffer);
 static float svg_parse_attribute_number(const struct dom_element *element, const char *name, float font_size, float fallback);
 static float svg_percent_length(const char *text, const char *name, float fallback);
 static int svg_view_box_read(const struct dom_element *element, float box[4]);
@@ -664,6 +705,8 @@ svg_render(
 	style.invisible = 0;
 	style.fill_ref[0] = '\0';
 	style.stroke_ref[0] = '\0';
+	style.fill_fallback = 0;
+	style.stroke_fallback = 0;
 	style.css = run.scratch != NULL ? run.root_style : NULL;
 
 	/* The page's CSS has settled the root's color, fill and stroke; the rest of its presentation attributes are read here. */
@@ -961,11 +1004,16 @@ svg_paint_shape(
 {
 	const struct dom_element *root;
 	const struct dom_node *top;
+	const struct svg_source *use;
+	enum svg_server server;
 	uint32_t color;
+	uint32_t solid;
 	float alpha;
-	int found;
+	float bbox[4];
 	int error;
 	struct svg_style hit_style;
+	struct svg_gradient gradient;
+	struct svg_source source;
 
 	/* A hidden element paints nothing, and so is not hit. */
 	if (style->invisible)
@@ -980,38 +1028,58 @@ svg_paint_shape(
 		style = &hit_style;
 	}
 	error = 0;
-	/* A gradient fill takes its first stop's color, looked up from the outermost svg. */
 	color = style->fill_current ? style->color : style->fill;
 	alpha = style->fill_opacity * style->opacity;
+	use = NULL;
 	root = NULL;
+	memset(&source, 0, sizeof(source));
 	if (style->fill_ref[0] != '\0' || style->stroke_ref[0] != '\0') {
 		top = &element->node;
 		while (top->parent != NULL && top->parent->type == DOM_ELEMENT)
 			top = top->parent;
 		root = (const struct dom_element *)top;
+		svg_shape_user_bbox(shape, matrix, bbox);
 	}
+
+	/* A paint server's fill: a gradient is looked up per pixel; a reference that leads nowhere paints its fallback, or nothing. */
 	if (style->fill_ref[0] != '\0') {
-		color = svg_gradient_color(root, style->fill_ref, color, &found);
-		if (!found)
+		server = svg_gradient_resolve(root, style->fill_ref, style->color, bbox, matrix, &gradient, &source.inverse, &solid);
+		if (server == SVG_SERVER_NONE || (server == SVG_SERVER_INVALID && !style->fill_fallback))
 			alpha = 0.0f;
+		else if (server == SVG_SERVER_SOLID)
+			color = solid;
+		else if (server == SVG_SERVER_GRADIENT) {
+			source.gradient = &gradient;
+			color = 0xffffffffU;
+			use = &source;
+		}
 	}
 
 	/* Filled. */
 	canvas->run->hit_covered = 0;
 	if (alpha > 0.0f && !style->fill_none && shape->count >= 3U)
-		error = svg_fill(canvas, shape, color, alpha, style->rule);
+		error = svg_fill_source(canvas, shape, color, alpha, style->rule, use);
 
 	/* Then stroked, over the fill. */
 	if (error == 0 && !style->stroke_none && style->stroke_width > 0.0f) {
 		color = style->stroke_current ? style->color : style->stroke;
 		alpha = style->stroke_opacity * style->opacity;
+		use = NULL;
 		if (style->stroke_ref[0] != '\0') {
-			color = svg_gradient_color(root, style->stroke_ref, color, &found);
-			if (!found)
+			memset(&source, 0, sizeof(source));
+			server = svg_gradient_resolve(root, style->stroke_ref, style->color, bbox, matrix, &gradient, &source.inverse, &solid);
+			if (server == SVG_SERVER_NONE || (server == SVG_SERVER_INVALID && !style->stroke_fallback))
 				alpha = 0.0f;
+			else if (server == SVG_SERVER_SOLID)
+				color = solid;
+			else if (server == SVG_SERVER_GRADIENT) {
+				source.gradient = &gradient;
+				color = 0xffffffffU;
+				use = &source;
+			}
 		}
 		if (alpha > 0.0f)
-			error = svg_stroke(canvas, shape, matrix, style, color, alpha);
+			error = svg_stroke(canvas, shape, matrix, style, color, alpha, use);
 	}
 
 	/* A hit test notes the shape that covers its point, or the outermost <use> it is drawn for. */
@@ -1658,61 +1726,538 @@ svg_draw_text(
 	return error;
 }
 
-/* Finds the first stop's color of the gradient an id names; found is 0 when none is. */
-static uint32_t
-svg_gradient_color(
-	const struct dom_element *svg,
-	const char *identifier,
-	uint32_t fallback,
-	int *found)
+/* Keeps the paint that follows a url() in a fill or stroke value (a color or currentColor; none is no fallback); 0 when there is none. */
+static int
+svg_paint_fallback(
+	const char *value,
+	uint32_t *color,
+	int *current)
 {
-	const struct dom_element *gradient;
-	const struct dom_node *child;
-	const struct dom_element *stop;
-	struct wb_buffer buffer;
-	const char *text;
-	uint32_t color;
-	int current;
+	const char *cursor;
+	uint32_t parsed;
+	int is_current;
 	int none;
 
-	*found = 0;
+	cursor = strchr(value, ')');
+	if (cursor == NULL)
+		return 0;
+	cursor++;
+	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\r')
+		cursor++;
+	if (*cursor == '\0')
+		return 0;
+	if (!svg_parse_color(cursor, &parsed, &none, &is_current) || none)
+		return 0;
+	*current = is_current;
+	if (!is_current)
+		*color = parsed;
+	return 1;
+}
 
-	/* The gradient element, and its first stop. */
-	gradient = svg_find_id(&svg->node, identifier, 0);
-	if (gradient == NULL)
-		return fallback;
-	for (child = gradient->node.first_child; child != NULL; child = child->next) {
-		if (child->type != DOM_ELEMENT)
+/* Finds the user-space bounding box of a shape (x, y, width, height) from its device-space points; all zero when the matrix has no inverse. */
+static void
+svg_shape_user_bbox(
+	const struct svg_shape *shape,
+	const struct svg_matrix *matrix,
+	float bbox[4])
+{
+	struct svg_matrix inverse;
+	size_t index;
+	float x;
+	float y;
+	float min_x;
+	float min_y;
+	float max_x;
+	float max_y;
+
+	bbox[0] = 0.0f;
+	bbox[1] = 0.0f;
+	bbox[2] = 0.0f;
+	bbox[3] = 0.0f;
+	if (shape->count == 0U || !svg_matrix_invert(matrix, &inverse))
+		return;
+	min_x = 0.0f;
+	min_y = 0.0f;
+	max_x = 0.0f;
+	max_y = 0.0f;
+	for (index = 0; index < shape->count; index++) {
+		x = inverse.a * shape->points[index].x + inverse.c * shape->points[index].y + inverse.e;
+		y = inverse.b * shape->points[index].x + inverse.d * shape->points[index].y + inverse.f;
+		if (index == 0U || x < min_x)
+			min_x = x;
+		if (index == 0U || x > max_x)
+			max_x = x;
+		if (index == 0U || y < min_y)
+			min_y = y;
+		if (index == 0U || y > max_y)
+			max_y = y;
+	}
+	bbox[0] = min_x;
+	bbox[1] = min_y;
+	bbox[2] = max_x - min_x;
+	bbox[3] = max_y - min_y;
+}
+
+/* Tells whether an element is a gradient (the kind: 0 linear, 1 radial); -1 when it is not. */
+static int
+svg_gradient_kind(
+	const struct dom_element *element)
+{
+	if (svg_name_is(element, "linearGradient"))
+		return 0;
+	if (svg_name_is(element, "radialGradient"))
+		return 1;
+	return -1;
+}
+
+/* Finds an attribute in the first element of a template chain that has it, among those of the kind (-1: any); NULL when none does. The text is in the buffer. */
+static const char *
+svg_chain_attribute(
+	const struct dom_element *const *chain,
+	unsigned count,
+	int kind,
+	const char *name,
+	struct wb_buffer *buffer)
+{
+	const char *text;
+	unsigned index;
+
+	for (index = 0; index < count; index++) {
+		if (kind >= 0 && svg_gradient_kind(chain[index]) != kind)
 			continue;
-		stop = (const struct dom_element *)child;
-		if (!svg_name_is(stop, "stop"))
-			continue;
+		text = svg_attribute(chain[index], name, buffer);
+		if (text != NULL)
+			return text;
+		wb_buffer_release(buffer);
+		wb_buffer_init(buffer);
+	}
+	return NULL;
+}
 
-		/* Its stop-color, from the attribute or the style attribute. */
-		wb_buffer_init(&buffer);
-		text = svg_attribute(stop, "stop-color", &buffer);
-		color = fallback;
-		none = 0;
-		if (text != NULL && svg_parse_color(text, &color, &none, &current) && !none)
-			*found = 1;
-		wb_buffer_release(&buffer);
-		wb_buffer_init(&buffer);
-		text = svg_attribute(stop, "style", &buffer);
-		if (text != NULL && strstr(text, "stop-color:") != NULL) {
-			const char *value;
+/* Tells whether any element of a template chain of the kind has the attribute. */
+static int
+svg_chain_has(
+	const struct dom_element *const *chain,
+	unsigned count,
+	int kind,
+	const char *name)
+{
+	struct wb_buffer buffer;
+	int has;
 
-			value = strstr(text, "stop-color:") + 11;
-			while (*value == ' ')
-				value++;
-			if (svg_parse_color(value, &color, &none, &current) && !none)
-				*found = 1;
+	wb_buffer_init(&buffer);
+	has = svg_chain_attribute(chain, count, kind, name, &buffer) != NULL;
+	wb_buffer_release(&buffer);
+	return has;
+}
+
+/* Reads one coordinate of a gradient: a number or percentage as a fraction in a bounding-box gradient, a length in the user space otherwise (axis: "x", "y" or "r"); the default is text. */
+static float
+svg_gradient_coordinate(
+	const struct dom_element *const *chain,
+	unsigned count,
+	int kind,
+	const char *name,
+	const char *axis,
+	int user_space,
+	const char *fallback)
+{
+	struct wb_buffer buffer;
+	const char *text;
+	const char *cursor;
+	float value;
+	int valid;
+
+	wb_buffer_init(&buffer);
+	text = svg_chain_attribute(chain, count, kind, name, &buffer);
+	if (text == NULL)
+		text = fallback;
+	value = 0.0f;
+	if (user_space) {
+		value = svg_length(text, 16.0f, &valid);
+		if (!valid)
+			value = svg_percent_length(text, axis, 0.0f);
+	} else {
+		cursor = text;
+		if (svg_number(&cursor, &value) && *cursor == '%')
+			value /= 100.0f;
+	}
+	wb_buffer_release(&buffer);
+	return value;
+}
+
+/* Reads a stop's color, opacity and offset (the attribute, then the style attribute) into straight r, g, b and a; the offset is no less than the previous one. */
+static void
+svg_gradient_stop(
+	const struct dom_element *stop,
+	uint32_t current_color,
+	float *offset,
+	float rgba[4])
+{
+	const struct dom_node *up;
+	struct wb_buffer buffer;
+	struct wb_buffer holder;
+	const char *text;
+	const char *value;
+	const char *cursor;
+	uint32_t color;
+	uint32_t parsed;
+	float opacity;
+	float number;
+	int current;
+	int is_current;
+	int none;
+	int pass;
+
+	color = 0xff000000U;
+	current = 0;
+	opacity = 1.0f;
+	for (pass = 0; pass < 2; pass++) {
+		wb_buffer_init(&buffer);
+		text = svg_attribute(stop, pass == 0 ? "stop-color" : "style", &buffer);
+		value = text;
+		if (pass == 1 && text != NULL)
+			value = strstr(text, "stop-color:") != NULL ? strstr(text, "stop-color:") + 11 : NULL;
+		if (value != NULL && svg_parse_color(value, &parsed, &none, &is_current) && !none) {
+			current = is_current;
+			if (!is_current)
+				color = parsed;
 		}
 		wb_buffer_release(&buffer);
-		return color;
 	}
 
-	/* A gradient without a stop. */
-	return fallback;
+	/* currentColor is the color of the stop, or of the nearest ancestor that gives one, else the element's. */
+	if (current) {
+		color = current_color;
+		for (up = &stop->node; up != NULL && up->type == DOM_ELEMENT; up = up->parent) {
+			wb_buffer_init(&holder);
+			cursor = svg_attribute((const struct dom_element *)up, "color", &holder);
+			if (cursor != NULL && svg_parse_color(cursor, &parsed, &none, &is_current) && !none && !is_current) {
+				color = parsed;
+				wb_buffer_release(&holder);
+				break;
+			}
+			wb_buffer_release(&holder);
+		}
+	}
+
+	/* The opacity: stop-opacity, a number or a percentage. */
+	for (pass = 0; pass < 2; pass++) {
+		wb_buffer_init(&buffer);
+		text = svg_attribute(stop, pass == 0 ? "stop-opacity" : "style", &buffer);
+		value = text;
+		if (pass == 1 && text != NULL)
+			value = strstr(text, "stop-opacity:") != NULL ? strstr(text, "stop-opacity:") + 13 : NULL;
+		if (value != NULL) {
+			cursor = value;
+			if (svg_number(&cursor, &number)) {
+				if (*cursor == '%')
+					number /= 100.0f;
+				if (number < 0.0f)
+					number = 0.0f;
+				if (number > 1.0f)
+					number = 1.0f;
+				opacity = number;
+			}
+		}
+		wb_buffer_release(&buffer);
+	}
+
+	/* The offset: a number or a percentage, kept inside [0, 1] and no less than the one before. */
+	number = 0.0f;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(stop, "offset", &buffer);
+	if (text != NULL) {
+		cursor = text;
+		if (svg_number(&cursor, &number)) {
+			if (*cursor == '%')
+				number /= 100.0f;
+		} else {
+			number = 0.0f;
+		}
+	}
+	wb_buffer_release(&buffer);
+	if (!(number >= 0.0f))
+		number = 0.0f;
+	if (number > 1.0f)
+		number = 1.0f;
+	if (number < *offset)
+		number = *offset;
+	*offset = number;
+	rgba[0] = (float)((color >> 16) & 0xffU) / 255.0f;
+	rgba[1] = (float)((color >> 8) & 0xffU) / 255.0f;
+	rgba[2] = (float)(color & 0xffU) / 255.0f;
+	rgba[3] = (float)(color >> 24) / 255.0f * opacity;
+}
+
+/*
+ * Works out what a paint server reference paints: the gradient it names (its
+ * href chain's attributes and stops merged, its geometry in the gradient's own
+ * space) with the matrix that leads from the gradient's space to the device;
+ * a single color for a gradient of one stop; nothing for a gradient of none; or
+ * invalid for a reference that names no gradient, or a bounding-box gradient
+ * of a shape with no area (that paints its fallback).  The bbox is the
+ * shape's x, y, width and height in its user space.
+ */
+static enum svg_server
+svg_gradient_resolve(
+	const struct dom_element *root,
+	const char *ref,
+	uint32_t current_color,
+	const float bbox[4],
+	const struct svg_matrix *matrix,
+	struct svg_gradient *gradient,
+	struct svg_matrix *inverse,
+	uint32_t *solid)
+{
+	const struct dom_element *chain[16];
+	const struct dom_element *stops;
+	const struct dom_element *next;
+	const struct dom_node *child;
+	struct wb_buffer buffer;
+	struct svg_matrix transform;
+	struct svg_matrix local;
+	struct svg_matrix placed;
+	struct svg_matrix total;
+	const char *text;
+	unsigned count;
+	unsigned index;
+	float offset;
+	float rgba[4];
+	float dx;
+	float dy;
+	float distance;
+	int user_space;
+	int radial;
+
+	chain[0] = svg_find_id(&root->node, ref, 0);
+	if (chain[0] == NULL || svg_gradient_kind(chain[0]) < 0)
+		return SVG_SERVER_INVALID;
+	radial = svg_gradient_kind(chain[0]);
+
+	/* The template chain: this gradient, then the one its href names, and so on. */
+	count = 1;
+	while (count < 16U) {
+		wb_buffer_init(&buffer);
+		text = svg_href(chain[count - 1U], &buffer);
+		next = NULL;
+		if (text != NULL && text[0] == '#')
+			next = svg_find_id(&root->node, text + 1, 0);
+		wb_buffer_release(&buffer);
+		if (next == NULL || svg_gradient_kind(next) < 0)
+			break;
+		for (index = 0; index < count; index++) {
+			if (chain[index] == next)
+				break;
+		}
+		if (index < count)
+			break;
+		chain[count++] = next;
+	}
+
+	/* Its units, transform and spread: the first of the chain that gives one. */
+	user_space = 0;
+	wb_buffer_init(&buffer);
+	text = svg_chain_attribute(chain, count, -1, "gradientUnits", &buffer);
+	if (text != NULL && strncmp(text, "userSpaceOnUse", 14) == 0)
+		user_space = 1;
+	wb_buffer_release(&buffer);
+	transform.a = 1.0f;
+	transform.b = 0.0f;
+	transform.c = 0.0f;
+	transform.d = 1.0f;
+	transform.e = 0.0f;
+	transform.f = 0.0f;
+	wb_buffer_init(&buffer);
+	text = svg_chain_attribute(chain, count, -1, "gradientTransform", &buffer);
+	if (text != NULL && !svg_matrix_parse(text, &local))
+		text = NULL;
+	if (text != NULL)
+		transform = local;
+	wb_buffer_release(&buffer);
+	memset(gradient, 0, sizeof(*gradient));
+	gradient->radial = radial;
+	wb_buffer_init(&buffer);
+	text = svg_chain_attribute(chain, count, -1, "spreadMethod", &buffer);
+	if (text != NULL && strncmp(text, "reflect", 7) == 0)
+		gradient->spread = 1;
+	else if (text != NULL && strncmp(text, "repeat", 6) == 0)
+		gradient->spread = 2;
+	wb_buffer_release(&buffer);
+
+	/* The stops: those of the first of the chain that has any. */
+	stops = NULL;
+	for (index = 0; index < count && stops == NULL; index++) {
+		for (child = chain[index]->node.first_child; child != NULL; child = child->next) {
+			if (child->type == DOM_ELEMENT && svg_name_is((const struct dom_element *)child, "stop")) {
+				stops = chain[index];
+				break;
+			}
+		}
+	}
+	offset = 0.0f;
+	if (stops != NULL) {
+		for (child = stops->node.first_child; child != NULL && gradient->count < SVG_GRADIENT_STOPS; child = child->next) {
+			if (child->type != DOM_ELEMENT || !svg_name_is((const struct dom_element *)child, "stop"))
+				continue;
+			svg_gradient_stop((const struct dom_element *)child, current_color, &offset, rgba);
+			gradient->offsets[gradient->count] = offset;
+			memcpy(gradient->colors[gradient->count], rgba, sizeof(rgba));
+			gradient->count++;
+		}
+	}
+	if (gradient->count == 0U)
+		return SVG_SERVER_NONE;
+	if (gradient->count == 1U) {
+		*solid = ((uint32_t)(gradient->colors[0][3] * 255.0f + 0.5f) << 24) |
+		    ((uint32_t)(gradient->colors[0][0] * 255.0f + 0.5f) << 16) |
+		    ((uint32_t)(gradient->colors[0][1] * 255.0f + 0.5f) << 8) |
+		    (uint32_t)(gradient->colors[0][2] * 255.0f + 0.5f);
+		return SVG_SERVER_SOLID;
+	}
+
+	/* A bounding-box gradient of a shape with no area is invalid. */
+	if (!user_space && (!(bbox[2] > 0.0f) || !(bbox[3] > 0.0f)))
+		return SVG_SERVER_INVALID;
+
+	/* The geometry. */
+	if (!radial) {
+		gradient->x1 = svg_gradient_coordinate(chain, count, 0, "x1", "x", user_space, "0%");
+		gradient->y1 = svg_gradient_coordinate(chain, count, 0, "y1", "y", user_space, "0%");
+		gradient->x2 = svg_gradient_coordinate(chain, count, 0, "x2", "x", user_space, "100%");
+		gradient->y2 = svg_gradient_coordinate(chain, count, 0, "y2", "y", user_space, "0%");
+	} else {
+		gradient->cx = svg_gradient_coordinate(chain, count, 1, "cx", "x", user_space, "50%");
+		gradient->cy = svg_gradient_coordinate(chain, count, 1, "cy", "y", user_space, "50%");
+		gradient->r = svg_gradient_coordinate(chain, count, 1, "r", "r", user_space, "50%");
+		gradient->fx = svg_chain_has(chain, count, 1, "fx") ?
+		    svg_gradient_coordinate(chain, count, 1, "fx", "x", user_space, "0") : gradient->cx;
+		gradient->fy = svg_chain_has(chain, count, 1, "fy") ?
+		    svg_gradient_coordinate(chain, count, 1, "fy", "y", user_space, "0") : gradient->cy;
+
+		/* A focus outside the circle is moved to just inside it. */
+		dx = gradient->fx - gradient->cx;
+		dy = gradient->fy - gradient->cy;
+		distance = sqrtf(dx * dx + dy * dy);
+		if (gradient->r > 0.0f && distance > 0.99f * gradient->r) {
+			gradient->fx = gradient->cx + dx * 0.99f * gradient->r / distance;
+			gradient->fy = gradient->cy + dy * 0.99f * gradient->r / distance;
+		}
+	}
+
+	/* The matrix from the gradient's space to the device: the shape's, the bounding box's, the gradient's own. */
+	placed = *matrix;
+	if (!user_space) {
+		local.a = bbox[2];
+		local.b = 0.0f;
+		local.c = 0.0f;
+		local.d = bbox[3];
+		local.e = bbox[0];
+		local.f = bbox[1];
+		svg_matrix_multiply(&placed, matrix, &local);
+	}
+	svg_matrix_multiply(&total, &placed, &transform);
+	if (!svg_matrix_invert(&total, inverse))
+		return SVG_SERVER_INVALID;
+	return SVG_SERVER_GRADIENT;
+}
+
+/* Finds the color of a gradient at a point of its own space (straight r, g, b, a). */
+static void
+svg_gradient_at(
+	const struct svg_gradient *gradient,
+	float x,
+	float y,
+	float out[4])
+{
+	unsigned index;
+	unsigned last;
+	unsigned channel;
+	float t;
+	float dx;
+	float dy;
+	float length;
+	float a;
+	float b;
+	float c;
+	float ex;
+	float ey;
+	float qx;
+	float qy;
+	float width;
+	float fraction;
+	int spread;
+
+	spread = gradient->spread;
+	if (!gradient->radial) {
+		dx = gradient->x2 - gradient->x1;
+		dy = gradient->y2 - gradient->y1;
+		length = dx * dx + dy * dy;
+		if (length <= 1.0e-12f) {
+			t = 1.0f;
+			spread = 0;
+		} else {
+			t = ((x - gradient->x1) * dx + (y - gradient->y1) * dy) / length;
+		}
+	} else {
+		/* The circle through the point that is centred between the focus and the centre, at the share t of the way. */
+		ex = gradient->cx - gradient->fx;
+		ey = gradient->cy - gradient->fy;
+		qx = x - gradient->fx;
+		qy = y - gradient->fy;
+		a = ex * ex + ey * ey - gradient->r * gradient->r;
+		b = qx * ex + qy * ey;
+		c = qx * qx + qy * qy;
+		t = 1.0f;
+		spread = gradient->r > 0.0f ? spread : 0;
+		if (gradient->r > 0.0f) {
+			if (a < -1.0e-9f)
+				t = (b - sqrtf(b * b - a * c)) / a;
+			else if (a <= 1.0e-9f && b > 0.0f)
+				t = c / (2.0f * b);
+		}
+	}
+	if (!(t == t))
+		t = 0.0f;
+	if (spread == 2) {
+		t -= floorf(t);
+	} else if (spread == 1) {
+		t = fabsf(t);
+		t = fmodf(t, 2.0f);
+		if (t > 1.0f)
+			t = 2.0f - t;
+	} else {
+		if (t < 0.0f)
+			t = 0.0f;
+		if (t > 1.0f)
+			t = 1.0f;
+	}
+	if (!(t == t))
+		t = 0.0f;
+
+	/* The stops: the first's color before it, the last's after it, a straight blend between. */
+	last = gradient->count - 1U;
+	if (t <= gradient->offsets[0]) {
+		memcpy(out, gradient->colors[0], 4U * sizeof(float));
+		return;
+	}
+	if (t >= gradient->offsets[last]) {
+		memcpy(out, gradient->colors[last], 4U * sizeof(float));
+		return;
+	}
+	for (index = 0; index + 1U < last; index++) {
+		if (t < gradient->offsets[index + 1U])
+			break;
+	}
+	width = gradient->offsets[index + 1U] - gradient->offsets[index];
+	if (!(width > 0.0f)) {
+		memcpy(out, gradient->colors[index + 1U], 4U * sizeof(float));
+		return;
+	}
+	fraction = (t - gradient->offsets[index]) / width;
+	for (channel = 0; channel < 4U; channel++)
+		out[channel] = gradient->colors[index][channel] +
+		    (gradient->colors[index + 1U][channel] - gradient->colors[index][channel]) * fraction;
 }
 
 /* Finds the element with an id under a node. */
@@ -2202,6 +2747,7 @@ svg_style_apply(
 			style->fill_none = 0;
 			style->fill_current = 0;
 			svg_ref_copy(style->fill_ref, value);
+			style->fill_fallback = svg_paint_fallback(value, &style->fill, &style->fill_current);
 		} else if (svg_parse_color(value, &color, &none, &current)) {
 			style->fill_ref[0] = '\0';
 			style->fill_none = none;
@@ -2228,6 +2774,7 @@ svg_style_apply(
 			style->stroke_none = 0;
 			style->stroke_current = 0;
 			svg_ref_copy(style->stroke_ref, value);
+			style->stroke_fallback = svg_paint_fallback(value, &style->stroke, &style->stroke_current);
 		} else if (svg_parse_color(value, &color, &none, &current)) {
 			style->stroke_ref[0] = '\0';
 			style->stroke_none = none;
@@ -3284,7 +3831,7 @@ svg_fill_source(
 	return 0;
 }
 
-/* Composites a color (or the texels of a source bitmap) over a row with the row's coverage (premultiplied "over"). */
+/* Composites a color (or the texels of a source bitmap, or the colors of a gradient) over a row with the row's coverage (premultiplied "over"). */
 static void
 svg_composite_row(
 	struct svg_canvas *canvas,
@@ -3323,7 +3870,17 @@ svg_composite_row(
 		source_alpha = cover * alpha;
 
 		/* A source bitmap gives the pixel's color: the texel under the pixel's centre. */
-		if (source != NULL) {
+		if (source != NULL && source->gradient != NULL) {
+			float rgba[4];
+
+			user_x = source->inverse.a * ((float)column + 0.5f) + source->inverse.c * ((float)row + 0.5f) + source->inverse.e;
+			user_y = source->inverse.b * ((float)column + 0.5f) + source->inverse.d * ((float)row + 0.5f) + source->inverse.f;
+			svg_gradient_at(source->gradient, user_x, user_y, rgba);
+			red = rgba[0];
+			green = rgba[1];
+			blue = rgba[2];
+			source_alpha = cover * alpha * rgba[3];
+		} else if (source != NULL) {
 			user_x = source->inverse.a * ((float)column + 0.5f) + source->inverse.c * ((float)row + 0.5f) + source->inverse.e;
 			user_y = source->inverse.b * ((float)column + 0.5f) + source->inverse.d * ((float)row + 0.5f) + source->inverse.f;
 			texel_x = floorf((user_x - source->x) * (float)source->bitmap->width / source->width);
@@ -3493,7 +4050,10 @@ svg_css_apply(
 	if (computed->fill_url != NULL) {
 		svg_ref_from_atom(style->fill_ref, computed->fill_url);
 		style->fill_none = 0;
-		style->fill_current = 0;
+		style->fill_fallback = computed->fill_kind != CSS_PAINT_NONE;
+		style->fill_current = computed->fill_kind == CSS_PAINT_CURRENT;
+		if (computed->fill_kind == CSS_PAINT_COLOR)
+			style->fill = computed->fill_color;
 	} else {
 		style->fill_ref[0] = '\0';
 		style->fill_none = computed->fill_kind == CSS_PAINT_NONE;
@@ -3504,7 +4064,10 @@ svg_css_apply(
 	if (computed->stroke_url != NULL) {
 		svg_ref_from_atom(style->stroke_ref, computed->stroke_url);
 		style->stroke_none = 0;
-		style->stroke_current = 0;
+		style->stroke_fallback = computed->stroke_kind != CSS_PAINT_NONE;
+		style->stroke_current = computed->stroke_kind == CSS_PAINT_CURRENT;
+		if (computed->stroke_kind == CSS_PAINT_COLOR)
+			style->stroke = computed->stroke_color;
 	} else {
 		style->stroke_ref[0] = '\0';
 		style->stroke_none = computed->stroke_kind == CSS_PAINT_NONE;
@@ -4310,7 +4873,8 @@ svg_stroke(
 	const struct svg_matrix *matrix,
 	const struct svg_style *style,
 	uint32_t color,
-	float alpha)
+	float alpha,
+	const struct svg_source *source)
 {
 	struct svg_shape outline;
 	float xs[4];
@@ -4404,7 +4968,7 @@ svg_stroke(
 		first = last;
 	}
 	if (error == 0 && outline.count >= 3U)
-		error = svg_fill(canvas, &outline, color, alpha, SVG_NONZERO);
+		error = svg_fill_source(canvas, &outline, color, alpha, SVG_NONZERO, source);
 	free(outline.points);
 	return error;
 }
