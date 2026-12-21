@@ -610,7 +610,7 @@
     // keeps no state for this document and, but for the current one of a traversal, no navigation state either.
     // An entry this document's URL cannot become without a load is another document's.
     function adoptHandover(same, url) {
-      var h = handover, i, e, own = originOf(url), fromEntry = null;
+      var h = handover, i, e, own = originOf(url), fromEntry = null, listed, lo, hi;
       if (!Array.isArray(h.entries) || h.entries.length > 0xffff || h.current !== (h.current >>> 0) || h.current >= h.entries.length) return null;
       entries = h.entries.map(unpackEntry);
       current = h.current;
@@ -630,7 +630,15 @@
       entries[current].url = null;
       classicState = entries[current].classic ? deserialize(entries[current].classic) : null;
       for (i = 0; same && h.from && i < entries.length; i++) if (entries[i].key === h.from.key && entries[i].id === h.from.id) fromEntry = entries[i];
-      if (same && !fromEntry && h.from) {
+      // An entry it lists is the activation's only while no entry of another origin lies between it and the current one.
+      listed = fromEntry !== null;
+      if (listed) {
+        lo = entries.indexOf(fromEntry);
+        hi = current;
+        if (lo > hi) { hi = lo; lo = current; }
+        for (i = lo; i <= hi; i++) if (!shown(entries[i], own)) fromEntry = null;
+      }
+      if (same && !listed && h.from) {
         // An entry the document that handed over does not list is another document's, whatever it says.
         fromEntry = unpackEntry(h.from);
         fromEntry.docId = uuid();
@@ -646,7 +654,7 @@
     // navigation API state, classic history state (pushState), sameDocument, hashChange, the source element and
     // commit(), which carries out a navigation of this document that no listener intercepted.
     function fireNavigate(o) {
-      var t, controller, event, n, dispatched, intercepted, from, promises, i;
+      var t, controller, event, n, dispatched, intercepted, from, promises, i, listed;
       // A document with an opaque origin has no navigate events: a navigation is only carried out.
       if (native.isOpaque()) {
         upcomingTracker = null;
@@ -668,12 +676,14 @@
         upcomingTracker = null;
       }
       ongoingTracker = t;
+      // An entry that is not in the entries this document is shown (one past an entry of another origin) has no key, id or state here.
+      listed = o.entry && apiIndex(o.entry) >= 0 ? o.entry : null;
       controller = new AbortController();
       event = new NavigateEvent('navigate', {
         cancelable: o.type !== 'traverse' || o.sameDocument,
         navigationType: o.type,
-        destination: new NavigationDestination(KEY, { url: o.url, entry: o.entry || null, index: o.entry ? apiIndex(o.entry) : -1,
-          navState: o.navState, sameDocument: o.sameDocument }),
+        destination: new NavigationDestination(KEY, { url: o.url, entry: listed, index: listed ? apiIndex(listed) : -1,
+          navState: listed || o.type !== 'traverse' ? o.navState : null, sameDocument: o.sameDocument }),
         canIntercept: canRewrite(o.url) && (o.type !== 'traverse' || o.sameDocument),
         userInitiated: !!o.user,
         hashChange: !!o.hashChange,
