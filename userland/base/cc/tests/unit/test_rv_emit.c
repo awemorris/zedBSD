@@ -1898,7 +1898,7 @@ test_rv_emit_lengths(void)
 	for (opcode = RV_MV;
 	     opcode < RV_OP_LIMIT;
 	     opcode++) {
-		if (opcode == RV_ATOMIC_SUBWORD)
+		if (opcode == RV_ATOMIC_SUBWORD || opcode == RV_ASM)
 			continue;
 
 		memset(&inst, 0, sizeof(inst));
@@ -1961,6 +1961,74 @@ test_rv_emit_lengths(void)
 	CHECK_U64(rv_inst_length(&inst), 8);
 	inst.op[1] = imm(0x100000001L);
 	CHECK_U64(rv_inst_length(&inst), 12);
+}
+
+/* Checks the text of an inline assembly statement: what the operands and the escapes become, the end of the line, and the length the branch layout counts. */
+static void
+test_rv_emit_asm(void)
+{
+	static const struct cg_asm_operand operands[] = {
+		{ CG_ASM_REG, RV_T0, 8, 0 },
+		{ CG_ASM_REG, RV_A0, 4, 0 },
+		{ CG_ASM_MEM, TX_T1, 8, 0 },
+		{ CG_ASM_IMM, CG_REG_NONE, 0, -40 },
+		{ CG_ASM_REG, RV_F10, 8, 0 }
+	};
+	struct text_case {
+		const char *name;
+		const char *text;
+		int is_basic;
+		const char *expected;
+		unsigned length;
+	};
+	static const struct text_case cases[] = {
+		{ "register", "mv %0, %1", 0, "\tmv t0, a0\n", 32 },
+		{ "memory", "ld %0, %2", 0, "\tld t0, 0(t1)\n", 32 },
+		{ "constant", "addi %0, %1, %3", 0, "\taddi t0, a0, -40\n", 32 },
+		{ "modified constant", "addi %0, %1, %c3", 0, "\taddi t0, a0, -40\n", 32 },
+		{ "floating", "fmv.d %4, %4", 0, "\tfmv.d fa0, fa0\n", 32 },
+		{ "percent", "csrr %0, 100%%", 0, "\tcsrr t0, 100%\n", 32 },
+		{ "newline ends", "mv %0, %1\n", 0, "\tmv t0, a0\n", 64 },
+		{ "two lines", "mv %0, %1\nmv %1, %0", 0, "\tmv t0, a0\nmv a0, t0\n", 64 },
+		{ "semicolon", "mv %0, %1; mv %1, %0", 0, "\tmv t0, a0; mv a0, t0\n", 64 },
+		{ "three statements", "nop\nnop\nnop", 0, "\tnop\nnop\nnop\n", 96 },
+		{ "basic", "fence.i", 1, "\tfence.i\n", 32 },
+		{ "basic percent", "li t0, 100%%", 1, "\tli t0, 100%%\n", 32 },
+		{ "empty", "", 0, "", 0 }
+	};
+	struct cg_asm description;
+	struct fixture fx;
+	struct cg_inst *inst;
+	struct zc_buf expected;
+	unsigned count;
+	unsigned number;
+
+	count = (unsigned)(sizeof(cases) / sizeof(cases[0]));
+	for (number = 0;
+	     number < count;
+	     number++) {
+		memset(&description, 0, sizeof(description));
+		description.text = cases[number].text;
+		description.is_basic = cases[number].is_basic;
+		description.operand_count = (unsigned)(sizeof(operands) / sizeof(operands[0]));
+		description.operands = operands;
+
+		fixture_open(&fx);
+		inst = cg_append(fx.block, RV_ASM, 0, NULL);
+		inst->inline_asm = &description;
+		add_inst(fx.block, RV_RET, 0, cg_opd_none(), cg_opd_none(), cg_opd_none(), cg_opd_none());
+
+		zc_buf_init(&expected);
+		zc_buf_puts(&expected, ".L@F.0:\n");
+		zc_buf_puts(&expected, cases[number].expected);
+		zc_buf_puts(&expected, "\tret\n");
+		zc_buf_putc(&expected, 0);
+		expect_buffer(cases[number].name, &fx, &expected);
+		zc_buf_free(&expected);
+
+		CHECK_U64(rv_inst_length(inst), cases[number].length);
+		fixture_close(&fx);
+	}
 }
 
 /* The body of a case that must stop: the name of a register that does not exist. */
@@ -2431,6 +2499,7 @@ main(void)
 	test_rv_emit_c17_forms();
 	test_rv_emit_atomic_subword();
 	test_rv_emit_lengths();
+	test_rv_emit_asm();
 	test_rv_emit_refusals();
 
 	/* Prints the summary line the test runner reads. */

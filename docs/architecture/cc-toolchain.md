@@ -422,8 +422,12 @@ for the points that concern a user of the compiler.
 
 - `-g` is accepted and `cc` keeps the symbol names, but it produces no
   debugging information.
-- Inline assembly is not supported. The words `asm` and `__asm__` are not
-  recognized.
+- Inline assembly is compiled for x86_64 and riscv64 only (`__asm__` and
+  `asm`, basic and extended, with the constraint letters and clobbers of
+  each target given in `cc(1)`); on another target it is an error. The
+  compiler chooses the registers of the operands that name no register, in
+  the order its allocator takes them, and the assembler does not know every
+  instruction a template may use.
 - There is one level of optimization, and the options that name more
   (`-O2`, `-O3`, `-Os`) select that level. `-fopenmp` has no effect on the
   code, and the OpenMP directives are not translated.

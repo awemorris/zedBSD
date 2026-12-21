@@ -1098,6 +1098,29 @@ static const struct rv_vector atomic_vectors[] = {
 	{ "lr.d.aqrl zero, (t1)", 0x1603302FU, "00010 aq rl 00000 rs1 011 rd 0101111 = [00010|1|1|00000|00110|011|00000|0101111]" },
 };
 
+static const struct rv_vector csr_vectors[] = {
+	{ "rdtime a0", 0xC0102573U, "rdtime rd is csrrs rd, time, x0 -> csrrs: csr rs1 010 rd 1110011 = [110000000001|00000|010|01010|1110011]" },
+	{ "rdcycle a0", 0xC0002573U, "rdcycle rd is csrrs rd, cycle, x0 -> csrrs: csr rs1 010 rd 1110011 = [110000000000|00000|010|01010|1110011]" },
+	{ "rdinstret a0", 0xC0202573U, "rdinstret rd is csrrs rd, instret, x0 -> csrrs: csr rs1 010 rd 1110011 = [110000000010|00000|010|01010|1110011]" },
+	{ "rdtime t6", 0xC0102FF3U, "rdtime rd is csrrs rd, time, x0 -> csrrs: csr rs1 010 rd 1110011 = [110000000001|00000|010|11111|1110011]" },
+	{ "csrr a0, time", 0xC0102573U, "csrr rd, csr is csrrs rd, csr, x0 -> csrrs: csr rs1 010 rd 1110011 = [110000000001|00000|010|01010|1110011]" },
+	{ "csrrw a0, 0x015, zero", 0x01501573U, "csrrw: csr rs1 001 rd 1110011 = [000000010101|00000|001|01010|1110011]" },
+	{ "csrrw a0, cycle, a1", 0xC0059573U, "csrrw: csr rs1 001 rd 1110011 = [110000000000|01011|001|01010|1110011]" },
+	{ "csrrs a0, instret, a1", 0xC025A573U, "csrrs: csr rs1 010 rd 1110011 = [110000000010|01011|010|01010|1110011]" },
+	{ "csrrc a0, time, a1", 0xC015B573U, "csrrc: csr rs1 011 rd 1110011 = [110000000001|01011|011|01010|1110011]" },
+	{ "csrrwi a0, time, 31", 0xC01FD573U, "csrrwi: csr uimm 101 rd 1110011 = [110000000001|11111|101|01010|1110011]" },
+	{ "csrrsi a0, cycle, 1", 0xC000E573U, "csrrsi: csr uimm 110 rd 1110011 = [110000000000|00001|110|01010|1110011]" },
+	{ "csrrci a0, 4095, 0", 0xFFF07573U, "csrrci: csr uimm 111 rd 1110011 = [111111111111|00000|111|01010|1110011]" },
+	{ "csrw cycle, a1", 0xC0059073U, "csrw csr, rs is csrrw x0, csr, rs -> csrrw: csr rs1 001 rd 1110011 = [110000000000|01011|001|00000|1110011]" },
+	{ "csrs time, a1", 0xC015A073U, "csrs csr, rs is csrrs x0, csr, rs -> csrrs: csr rs1 010 rd 1110011 = [110000000001|01011|010|00000|1110011]" },
+	{ "csrc time, a1", 0xC015B073U, "csrc csr, rs is csrrc x0, csr, rs -> csrrc: csr rs1 011 rd 1110011 = [110000000001|01011|011|00000|1110011]" },
+	{ "csrwi cycle, 5", 0xC002D073U, "csrwi csr, imm is csrrwi x0, csr, imm -> csrrwi: csr uimm 101 rd 1110011 = [110000000000|00101|101|00000|1110011]" },
+	{ "csrsi cycle, 2", 0xC0016073U, "csrsi csr, imm is csrrsi x0, csr, imm -> csrrsi: csr uimm 110 rd 1110011 = [110000000000|00010|110|00000|1110011]" },
+	{ "csrci cycle, 2", 0xC0017073U, "csrci csr, imm is csrrci x0, csr, imm -> csrrci: csr uimm 111 rd 1110011 = [110000000000|00010|111|00000|1110011]" },
+	{ "fence.i", 0x0000100FU, "fence.i: imm[11:0] rs1 001 rd 0001111 = [000000000000|00000|001|00000|0001111]" },
+	{ "pause", 0x0100000FU, "pause is fence w, 0 (the hint Zihintpause): fm pred succ rs1 000 rd 0001111 = [0000|0001|0000|00000|000|00000|0001111]" },
+};
+
 static const struct rv_vector fence_vectors[] = {
 	{ "fence rw, rw", 0x0330000FU, "fm pred succ rs1 000 rd 0001111 = [0000|0011|0011|00000|000|00000|0001111]" },
 	{ "fence r, rw", 0x0230000FU, "fm pred succ rs1 000 rd 0001111 = [0000|0010|0011|00000|000|00000|0001111]" },
@@ -1326,7 +1349,9 @@ static const char *const all_mnemonics[] = {
 	"lr.w", "lr.d", "sc.w", "sc.d", "amoswap.w", "amoadd.w", "amoxor.w", "amoand.w", "amoor.w", "amoswap.d", "amoadd.d", "amoxor.d", "amoand.d", "amoor.d",
 	"fence.tso",
 	"nop", "mv", "li", "la", "lla", "neg", "not", "seqz", "snez", "blez", "bgtz", "sext.w", "j", "jr", "ret", "call", "tail",
-	"beqz", "bnez", "bgez", "bltz", "bgt", "ble", "bgtu", "bleu", "fmv.s", "fmv.d", "fneg.s", "fneg.d", "fabs.s", "fabs.d"
+	"beqz", "bnez", "bgez", "bltz", "bgt", "ble", "bgtu", "bleu", "fmv.s", "fmv.d", "fneg.s", "fneg.d", "fabs.s", "fabs.d",
+	"csrrw", "csrrs", "csrrc", "csrrwi", "csrrsi", "csrrci", "fence.i", "pause",
+	"csrr", "csrw", "csrs", "csrc", "csrwi", "csrsi", "csrci", "rdtime", "rdcycle", "rdinstret"
 };
 
 /*
@@ -2992,6 +3017,23 @@ test_rv_enc_atomics_fence(void)
 	/* Every row of the atomic table: lr, sc and the read-modify-writes, word and doubleword, with each combination of the ordering bits. */
 	run_vectors(atomic_vectors, sizeof(atomic_vectors) / sizeof(atomic_vectors[0]));
 
+	/* The CSR instructions, the counters' pseudo-instructions, fence.i and pause. */
+	run_vectors(csr_vectors, sizeof(csr_vectors) / sizeof(csr_vectors[0]));
+
+	/* The CSR number and the immediate out of their ranges, a counter's name that is not known, and a number where a register goes. */
+	check_rejected("csrrw a0, 4096, a1");
+	check_rejected("csrrw a0, -1, a1");
+	check_rejected("csrrwi a0, time, 32");
+	check_rejected("csrrwi a0, time, -1");
+	check_rejected("csrr a0, sstatus");
+	check_rejected("csrrw a0, time, 5");
+	check_rejected("csrrw a0, a1, a2");
+	check_rejected("rdtime a0, a1");
+	check_rejected("rdtime");
+	check_rejected("fence.i a0");
+	check_rejected("pause a0");
+	check_rejected("csrr a0, Time");
+
 	/* The fences of the table and of the design. */
 	run_vectors(fence_vectors, sizeof(fence_vectors) / sizeof(fence_vectors[0]));
 	for (index = 0;
@@ -3144,7 +3186,7 @@ struct rv_shape {
 
 /* The kinds of operand of a shape. */
 enum {
-	SK_X, SK_F, SK_IMM12, SK_SHAMT6, SK_SHAMT5, SK_UPPER, SK_MEM, SK_MEM0, SK_BRANCH, SK_JUMP, SK_ROUND, SK_FENCE
+	SK_X, SK_F, SK_IMM12, SK_SHAMT6, SK_SHAMT5, SK_UPPER, SK_MEM, SK_MEM0, SK_BRANCH, SK_JUMP, SK_ROUND, SK_FENCE, SK_CSR, SK_UIMM5
 };
 
 /*
@@ -3186,7 +3228,9 @@ static const struct rv_shape shapes[] = {
 	{ "amoswap.w", 3, { SK_X, SK_X, SK_MEM0 } }, { "amoadd.w", 3, { SK_X, SK_X, SK_MEM0 } }, { "amoxor.w", 3, { SK_X, SK_X, SK_MEM0 } },
 	{ "amoand.w", 3, { SK_X, SK_X, SK_MEM0 } }, { "amoor.w", 3, { SK_X, SK_X, SK_MEM0 } },
 	{ "amoswap.d", 3, { SK_X, SK_X, SK_MEM0 } }, { "amoadd.d", 3, { SK_X, SK_X, SK_MEM0 } }, { "amoxor.d", 3, { SK_X, SK_X, SK_MEM0 } },
-	{ "amoand.d", 3, { SK_X, SK_X, SK_MEM0 } }, { "amoor.d", 3, { SK_X, SK_X, SK_MEM0 } }
+	{ "amoand.d", 3, { SK_X, SK_X, SK_MEM0 } }, { "amoor.d", 3, { SK_X, SK_X, SK_MEM0 } },
+	{ "csrrw", 3, { SK_X, SK_CSR, SK_X } }, { "csrrs", 3, { SK_X, SK_CSR, SK_X } }, { "csrrc", 3, { SK_X, SK_CSR, SK_X } },
+	{ "csrrwi", 3, { SK_X, SK_CSR, SK_UIMM5 } }, { "csrrsi", 3, { SK_X, SK_CSR, SK_UIMM5 } }, { "csrrci", 3, { SK_X, SK_CSR, SK_UIMM5 } }
 };
 
 static int operands_equal(const struct rv_asm_operand *left, const struct rv_asm_operand *right);
@@ -3247,7 +3291,12 @@ random_operand(
 		break;
 
 	case SK_SHAMT5:
+	case SK_UIMM5:
 		*operand = make_immediate((int64_t)(number % 32));
+		break;
+
+	case SK_CSR:
+		*operand = make_immediate((int64_t)(number % 4096));
 		break;
 
 	case SK_UPPER:
@@ -3499,6 +3548,11 @@ test_rv_dec_known_words(void)
 		{ 0x03F59513U, "slli a0, a1, 63" }, { 0x43F5D513U, "srai a0, a1, 63" }, { 0x01F5951BU, "slliw a0, a1, 31" }, { 0x41F5D51BU, "sraiw a0, a1, 31" },
 		{ 0x0A900893U, "addi a7, zero, 169" }, { 0xFFFFF517U, "auipc a0, 1048575" }, { 0x80B50063U, "beq a0, a1, -4096" }, { 0x7EB50FE3U, "beq a0, a1, 4094" },
 		{ 0x7FFFF0EFU, "jal ra, 1048574" }, { 0x800000EFU, "jal ra, -1048576" }, { 0x80A5A023U, "sw a0, -2048(a1)" }, { 0x7FF5A503U, "lw a0, 2047(a1)" },
+		{ 0x0000100FU, "fence.i" }, { 0x0100000FU, "fence w, 0" },
+		{ 0xC0102573U, "csrrs a0, 3073, zero" }, { 0xC0002573U, "csrrs a0, 3072, zero" }, { 0xC0202573U, "csrrs a0, 3074, zero" },
+		{ 0x01501573U, "csrrw a0, 21, zero" }, { 0xC0059573U, "csrrw a0, 3072, a1" }, { 0xC025A573U, "csrrs a0, 3074, a1" },
+		{ 0xC015B573U, "csrrc a0, 3073, a1" }, { 0xC01FD573U, "csrrwi a0, 3073, 31" }, { 0xC000E573U, "csrrsi a0, 3072, 1" },
+		{ 0xFFF07573U, "csrrci a0, 4095, 0" }, { 0x00001073U, "csrrw zero, 0, zero" },
 		{ 0x4015F5D3U, "fcvt.s.d fa1, fa1, dyn" }, { 0x401000D3U, "fcvt.s.d ft1, ft0, rne" }, { 0x401090D3U, "fcvt.s.d ft1, ft1, rtz" }, { 0xD22580D3U, "fcvt.d.l ft1, a1, rne" }
 	};
 	static const uint32_t refused[] = {
@@ -3508,12 +3562,12 @@ test_rv_dec_known_words(void)
 		0x04000033U, 0x42000033U, 0x04000033U | (1U << 12), 0x4000203BU, 0x4000403BU, 0x4000603BU, 0x40001033U, 0x40006033U,
 		/* Floating instructions with the reserved rounding modes 101 and 110, an exact conversion with a mode, fclass and the instructions left out. */
 		0x00005053U, 0x00006053U, 0x42007053U, 0xD2007053U, 0xE0001053U, 0x58000053U, 0x28000053U, 0xC0400053U, 0x00000043U, 0x00000047U, 0x0000004BU, 0x0000004FU,
-		/* A fence with a nonzero rs1 or rd, with fm other than 0000 and the tso value, and fence.i. */
-		0x0331800FU, 0x0330008FU, 0x1330000FU, 0x0000100FU, 0x8340000FU, 0x8230000FU,
+		/* A fence with a nonzero rs1 or rd, with fm other than 0000 and the tso value, and a fence.i with a field that is not zero. */
+		0x0331800FU, 0x0330008FU, 0x1330000FU, 0x0000110FU, 0x0001100FU, 0x8340000FU, 0x8230000FU,
 		/* Atomics: min, max, a funct3 that is neither word nor doubleword, and lr with a nonzero rs2. */
 		0x8000202FU, 0xA000202FU, 0xC000202FU, 0xE000202FU, 0x0000102FU, 0x0000002FU, 0x1010202FU,
-		/* The custom and vector opcodes, and the system instructions that are not ecall and ebreak. */
-		0x0000000BU, 0x0000002BU, 0x0000005BU, 0x0000007BU, 0x00000057U, 0x00000077U, 0x00200073U, 0x00000173U, 0x10500073U, 0x00001073U,
+		/* The custom and vector opcodes, and the system instructions that are not ecall, ebreak and the CSR instructions (funct3 100 is reserved). */
+		0x0000000BU, 0x0000002BU, 0x0000005BU, 0x0000007BU, 0x00000057U, 0x00000077U, 0x00200073U, 0x00000173U, 0x10500073U, 0x00004073U, 0x0000C073U,
 		/* Shifts whose upper bits are wrong, and a shift amount field of a word shift with bit 25 set. */
 		0x20001013U, 0x04001013U, 0x0C005013U, 0x40001013U, 0x0200501BU, 0x4200501BU, 0x0000201BU, 0x0200101BU,
 		/* Funct3 values that name no instruction of a group. */
@@ -4061,6 +4115,11 @@ vector_mentions(
 	     index++)
 		if (text_has_mnemonic(fence_vectors[index].text, mnemonic))
 			return 1;
+	for (index = 0;
+	     index < sizeof(csr_vectors) / sizeof(csr_vectors[0]);
+	     index++)
+		if (text_has_mnemonic(csr_vectors[index].text, mnemonic))
+			return 1;
 
 	/* The tables of several words and of relocations. */
 	for (index = 0;
@@ -4106,7 +4165,7 @@ test_rv_every_mnemonic_has_vector(void)
 		}
 	}
 	check_count++;
-	if (sizeof(all_mnemonics) / sizeof(all_mnemonics[0]) != 157) {
+	if (sizeof(all_mnemonics) / sizeof(all_mnemonics[0]) != 175) {
 		sprintf(check_message, "the list of mnemonics has %lu names", (unsigned long)(sizeof(all_mnemonics) / sizeof(all_mnemonics[0])));
 		check_fail(__FILE__, __LINE__, check_message);
 	}

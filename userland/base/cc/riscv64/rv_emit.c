@@ -101,7 +101,8 @@ static const char *const rv_mnemonics[RV_OP_LIMIT] = {
 	"fmv.x.w", "fmv.x.d", "fmv.w.x", "fmv.d.x",
 	NULL, NULL,
 	NULL, NULL, NULL, NULL, NULL, NULL,
-	NULL, NULL, NULL
+	NULL, NULL, NULL,
+	NULL
 };
 
 /* Branch mnemonics by enum rv_cond.  The two values the hardware has no branch for are empty. */
@@ -127,6 +128,8 @@ struct rv_subword_form {
 };
 
 static void rv_emit_inst(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, int long_branch, struct zc_buf *out, unsigned *label_count);
+static void rv_emit_asm(const struct cg_asm *inline_asm, struct zc_buf *out);
+static unsigned rv_asm_length(const struct cg_asm *inline_asm);
 static void rv_emit_memory(const struct cg_operand *operand, struct zc_buf *out);
 static void rv_emit_symbol(const struct ir_module *module, uint32_t symbol, int64_t addend, struct zc_buf *out);
 static void rv_emit_pcrel_pair(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out, unsigned *label_count);
@@ -297,6 +300,9 @@ rv_inst_length(
 
 	case RV_ATOMIC_SUBWORD:
 		return rv_subword_length(inst);
+
+	case RV_ASM:
+		return rv_asm_length(inst->inline_asm);
 
 	default:
 		break;
@@ -1413,6 +1419,143 @@ rv_emit_thread_local(
 	zc_buf_puts(out, "__tls_get_addr@plt\n");
 }
 
+/*
+ * Returns an upper bound of the bytes an inline assembly statement expands
+ * to: 0 for an empty text, else 32 bytes for each line the text may hold (a
+ * newline or a semicolon starts another one), which is eight instructions
+ * for a line that expands to a pseudo-instruction.  A bound that is too
+ * large only makes a branch over the statement longer than it has to be; one
+ * that is too small would leave a branch that cannot reach.
+ */
+static unsigned
+rv_asm_length(
+	const struct cg_asm *inline_asm)
+{
+	const char *cursor;
+	unsigned lines;
+
+	if (inline_asm == NULL)
+		zc_internal_error(__FILE__, __LINE__, "asm instruction without its description");
+
+	/* An empty text writes nothing. */
+	if (inline_asm->text[0] == '\0')
+		return 0;
+
+	/* Each separator starts one more line. */
+	lines = 1;
+	for (cursor = inline_asm->text;
+	     *cursor != '\0';
+	     cursor++) {
+		if (*cursor == '\n' || *cursor == ';')
+			lines++;
+	}
+
+	/* Succeeded: the bound. */
+	return lines * 32U;
+}
+
+/*
+ * Writes an inline assembly statement: nothing for an empty text; else a
+ * tab, the text (expanded unless basic: %% is one %, and an optional
+ * modifier c and an operand number write that operand: a register by its
+ * ABI name, a memory operand as 0(register), a constant in decimal) and a
+ * newline unless the text already ends with one.
+ *
+ * Values referenced: GCC 14 manual, gcc.gnu.org/onlinedocs/gcc-14.2.0/gcc/
+ * Extended-Asm.html (the public user documentation, not code: %% and %N in
+ * the template) and "Generic Operand Modifiers" (c: a constant without
+ * punctuation).
+ */
+static void
+rv_emit_asm(
+	const struct cg_asm *inline_asm,
+	struct zc_buf *out)
+{
+	const char *text;
+	const struct cg_asm_operand *operand;
+	size_t length;
+	size_t position;
+	unsigned long number;
+	char last;
+
+	text = inline_asm->text;
+	length = strlen(text);
+
+	/* An empty text writes nothing at all. */
+	if (length == 0)
+		return;
+
+	/* The text starts on its own line, indented like an instruction. */
+	zc_buf_putc(out, '\t');
+	last = '\0';
+
+	/* A basic statement is written as it is. */
+	if (inline_asm->is_basic) {
+		zc_buf_puts(out, text);
+		last = text[length - 1];
+	}
+
+	/* An extended statement has its operands filled in. */
+	position = 0;
+	while (!inline_asm->is_basic && position < length) {
+		/* Any character but '%' is copied. */
+		if (text[position] != '%') {
+			zc_buf_putc(out, text[position]);
+			last = text[position];
+			position++;
+			continue;
+		}
+
+		/* "%%" is one '%'. */
+		position++;
+		if (text[position] == '%') {
+			zc_buf_putc(out, '%');
+			last = '%';
+			position++;
+			continue;
+		}
+
+		/* Otherwise an optional modifier letter and an operand number follow. */
+		if (text[position] == 'c')
+			position++;
+
+		if (text[position] < '0' || text[position] > '9')
+			zc_internal_error(__FILE__, __LINE__, "asm text with a '%' that names no operand");
+
+		number = 0;
+		while (text[position] >= '0' && text[position] <= '9') {
+			number = number * 10 + (unsigned long)(text[position] - '0');
+			position++;
+			if (number >= inline_asm->operand_count)
+				zc_internal_error(__FILE__, __LINE__, "asm text names an operand that does not exist");
+		}
+
+		operand = &inline_asm->operands[number];
+		last = 'x';
+
+		/* A register is written by its name, whatever its size. */
+		if (operand->kind == CG_ASM_REG) {
+			rv_emit_register(operand->reg, out);
+			continue;
+		}
+
+		/* A memory operand is the memory its address register holds. */
+		if (operand->kind == CG_ASM_MEM) {
+			zc_buf_puts(out, "0(");
+			rv_emit_register(operand->reg, out);
+			zc_buf_putc(out, ')');
+			continue;
+		}
+
+		/* A constant is the bare number. */
+		zc_buf_printf(out, "%ld", (long)operand->imm);
+	}
+
+	/* The statement ends its line. */
+	if (last != '\n')
+		zc_buf_putc(out, '\n');
+}
+
 /* Writes one instruction line, or the few lines of an instruction that expands. */
 static void
 rv_emit_inst(
@@ -1507,6 +1650,10 @@ rv_emit_inst(
 
 	case RV_ATOMIC_SUBWORD:
 		rv_emit_subword_atomic(func, module, inst, out, label_count);
+		return;
+
+	case RV_ASM:
+		rv_emit_asm(inst->inline_asm, out);
 		return;
 
 	case RV_TLS_LE:
