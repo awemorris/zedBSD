@@ -1888,6 +1888,7 @@ page_engine_fresh(
 		css_engine_set_color_scheme(page->css, page->dark);
 		css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 		css_engine_set_container_lookup(page->css, page_container_size, page);
+		css_engine_set_motions(page->css, page->motions);
 		error = page_sheets_add(page);
 	}
 	*made = page->css;
@@ -2116,9 +2117,13 @@ page_animations_walk(
 #define PAGE_TRANSITION_PROBES	4U
 #define PAGE_TRANSITION_ALL	19U
 
-/* One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), and the delay and the duration in milliseconds. */
+/*
+ * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
+ * page's motions that moves its value (css_motion_channel's, -1: none), and the delay and the duration in milliseconds.
+ */
 struct page_transition_entry {
 	int property;
+	int motion;
 	double delay;
 	double duration;
 	const char *name;
@@ -2291,6 +2296,7 @@ page_transition_add_entry(
 		return;
 	entry = &build->entries[build->count++];
 	entry->property = property;
+	entry->motion = css_motion_channel(name);
 	entry->delay = delay;
 	entry->duration = duration;
 	entry->name = name;
@@ -2510,6 +2516,8 @@ page_transition_report(
 {
 	const struct page_transition_entry *entry;
 	struct dom_transition_record *record;
+	const struct css_style *cascaded;
+	struct css_style unmoved;
 	struct dom_element *element;
 	size_t index;
 	double key;
@@ -2517,10 +2525,14 @@ page_transition_report(
 	int changed;
 	int status;
 
+	/* A value a running transition moves is the cascade's here: the transition's own frames are no change. */
 	element = (struct dom_element *)box->node;
+	cascaded = NULL;
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
-		if (!bind_computed_key(box->style, entry->property, &key))
+		if (entry->motion >= 0 && cascaded == NULL)
+			cascaded = css_motions_cascade_style(pass->page->motions, element, box->style, &unmoved) ? &unmoved : box->style;
+		if (!bind_computed_key(entry->motion >= 0 ? cascaded : box->style, entry->property, &key))
 			continue;
 		record = page_transition_record(element, entry->property, &added);
 		if (record == NULL)
@@ -2564,6 +2576,7 @@ page_style_restyling(
 	uint32_t pass;
 	double from;
 	double to;
+	int moved;
 	int added;
 
 	page = context;
@@ -2581,7 +2594,12 @@ page_style_restyling(
 		return;
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
-		if (!bind_computed_key(before, entry->property, &from) || !bind_computed_key(after, entry->property, &to) || from == to)
+
+		/* A value a running transition moves changed when the cascade's did (the styles have the transition's frames). */
+		moved = entry->motion >= 0 ? css_motions_moved(page->motions, element, entry->motion) : -1;
+		if (moved == 0 || !bind_computed_key(before, entry->property, &from))
+			continue;
+		if (moved < 0 && (!bind_computed_key(after, entry->property, &to) || from == to))
 			continue;
 		record = page_transition_record(element, entry->property, &added);
 		if (record == NULL)

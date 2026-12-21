@@ -1634,6 +1634,12 @@ void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *n
 int css_motions_mark(struct css_motions *motions);
 /* Whether any transition runs. */
 int css_motions_running(const struct css_motions *motions);
+/* The channel of a property's name the table moves (transform, translate or scale); -1 for any other. */
+int css_motion_channel(const char *name);
+/* What the last computation of an element's style found of a channel's value from the cascade: 1 changed, 0 the same, -1 not known. */
+int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);
+/* Copies a style with the cascade's values in place of the element's running transitions'; gives 0, copying nothing, when none runs. */
+int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 /* The value of a timing function (a transition-timing-function item as text) at a progress from 0 to 1. */
 float css_timing_ease(float progress, const char *text);
 int css_engine_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);

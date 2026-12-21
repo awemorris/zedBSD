@@ -76,10 +76,14 @@ struct motion_run {
 	char timing[MOTION_TIMING];
 };
 
-/* What the table knows of one property of an element: the value the cascade gave last, and the transition that runs. */
+/*
+ * What the table knows of one property of an element: the value the cascade gave last, whether the last computation found it
+ * changed (0 or 1; -1 when that one saw the element first), and the transition that runs.
+ */
 struct motion_channel {
 	struct motion_value last;
 	int has_last;
+	int moved;
 	struct motion_run *run;
 };
 
@@ -211,7 +215,10 @@ motion_get(
 	}
 }
 
-/* Writes a value into a style (the functions of transform become the engine's shared value); ENOMEM leaves the style as it was. */
+/*
+ * Writes a value into a style (the functions of transform become the engine's shared value; without an intern the style borrows
+ * them); ENOMEM leaves the style as it was.
+ */
 static int
 motion_put(
 	struct css_intern *intern,
@@ -224,7 +231,8 @@ motion_put(
 
 	switch (channel) {
 	case MOTION_TRANSFORM:
-		error = css_intern_transforms(intern, value->ops, value->count, &items);
+		items = value->ops;
+		error = intern != NULL ? css_intern_transforms(intern, value->ops, value->count, &items) : 0;
 		if (error != 0)
 			return error;
 		style->transform_ops = items;
@@ -949,8 +957,10 @@ motion_channel_apply(
 		if (error != 0)
 			return error;
 		channel->has_last = 1;
+		channel->moved = -1;
 		return 0;
 	}
+	channel->moved = !motion_equal(kind, &channel->last, &base);
 	run = channel->run;
 	if (run != NULL && !eligible) {
 		/* The property is no longer one that has a transition: the one that ran is cancelled. */
@@ -959,7 +969,7 @@ motion_channel_apply(
 		run = NULL;
 	}
 	if (run == NULL || !motion_equal(kind, &run->to, &base)) {
-		if (eligible && item->duration > 0.0 && !motion_equal(kind, &channel->last, &base)) {
+		if (eligible && item->duration > 0.0 && channel->moved) {
 			/* From what is shown now, or the last value when nothing runs. */
 			if (run != NULL)
 				motion_current(kind, run, now, &from, buffer);
@@ -986,7 +996,7 @@ motion_channel_apply(
 			channel->run = NULL;
 		}
 	}
-	if (!motion_equal(kind, &channel->last, &base)) {
+	if (channel->moved) {
 		error = motion_keep(&channel->last, &base);
 		if (error != 0)
 			return error;
@@ -1118,6 +1128,70 @@ css_motions_mark(
 			dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 	}
 	return running;
+}
+
+/* The channel of a property's name (transform, translate or scale); -1 for any other. */
+int
+css_motion_channel(
+	const char *name)
+{
+	int kind;
+
+	for (kind = 0; kind < MOTION_CHANNELS; kind++) {
+		if (strcmp(name, motion_names[kind]) == 0)
+			return kind;
+	}
+	return -1;
+}
+
+/*
+ * Tells what the last computation of an element's style found of a property's value from the cascade (a channel): 1 changed, 0 the
+ * same; -1 when it is not known (the element has no record, or that computation saw it first).
+ */
+int
+css_motions_moved(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int channel)
+{
+	const struct motion_record *record;
+
+	if (motions == NULL || channel < 0 || channel >= MOTION_CHANNELS)
+		return -1;
+	record = motion_find(motions, element);
+	if (record == NULL || !record->channel[channel].has_last)
+		return -1;
+	return record->channel[channel].moved;
+}
+
+/*
+ * Copies a style an element's running transitions changed, with the values the cascade gave in place of the transitions' (the copy
+ * borrows the table's functions, so it is not to be kept past a change of the table).  Gives 0, and copies nothing, when none runs.
+ */
+int
+css_motions_cascade_style(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	const struct css_style *shown,
+	struct css_style *out)
+{
+	const struct motion_record *record;
+	int copied;
+	int kind;
+
+	record = motions != NULL ? motion_find(motions, element) : NULL;
+	if (record == NULL)
+		return 0;
+	copied = 0;
+	for (kind = 0; kind < MOTION_CHANNELS; kind++) {
+		if (record->channel[kind].run == NULL)
+			continue;
+		if (!copied)
+			*out = *shown;
+		copied = 1;
+		(void)motion_put(NULL, out, kind, &record->channel[kind].last);
+	}
+	return copied;
 }
 
 /* Whether any transition runs. */
