@@ -224,6 +224,9 @@ static int script_method_safelisted(const char *method);
 static int script_header_unsafe_byte(unsigned char byte);
 static int script_header_safelisted(const char *name, size_t name_length, const char *value, size_t value_length);
 static int script_no_cors_lines(const char *lines, struct wb_buffer *out);
+static int script_name_equal(const char *left, const char *right, size_t length);
+static int script_lines_joined(const char *lines, const char *line, size_t name_length, struct wb_buffer *out);
+static int script_lines_repeat(const char *lines, const char *line, size_t name_length);
 static int script_preflight_names(const char *lines, struct wb_buffer *names);
 static int script_preflight_needed(const struct script_access *access, const char *method, const struct wb_buffer *names);
 static int script_preflight_lines(struct page *page, const struct script_access *access, const char *method, const char *names, const char *lines, struct wb_buffer *out);
@@ -973,6 +976,10 @@ script_access_start(
 		script_access_refused(page, access, location, "the request's mode is same-origin");
 		return EACCES;
 	}
+	if (request->mode == BIND_MODE_NAVIGATE) {
+		script_access_refused(page, access, location, "the request's mode is navigate");
+		return EACCES;
+	}
 	if (request->mode == BIND_MODE_NO_CORS && !script_method_safelisted(request->method)) {
 		script_access_refused(page, access, location, "the request's mode is no-cors and its method is not GET, HEAD or POST");
 		return EACCES;
@@ -1347,6 +1354,88 @@ script_header_safelisted(
 	return 0;
 }
 
+/* Tells whether two header names of length bytes are the same, whatever the case. */
+static int
+script_name_equal(
+	const char *left,
+	const char *right,
+	size_t length)
+{
+	size_t index;
+
+	for (index = 0; index < length; index++) {
+		if (tolower((unsigned char)left[index]) != tolower((unsigned char)right[index]))
+			return 0;
+	}
+	return 1;
+}
+
+/* Appends to out the values of every line of the name of line (name_length bytes), in lines ("Name: value" ending in CR LF), trimmed and joined by ", ": the value a header of that name has once its lines are combined.  Returns 0 or ENOMEM. */
+static int
+script_lines_joined(
+	const char *lines,
+	const char *line,
+	size_t name_length,
+	struct wb_buffer *out)
+{
+	const char *current;
+	const char *end;
+	const char *colon;
+	const char *value;
+	size_t length;
+	size_t value_length;
+	int error;
+
+	error = 0;
+	current = lines;
+	while (error == 0 && *current != '\0') {
+		end = strchr(current, '\n');
+		length = end != NULL ? (size_t)(end - current) : strlen(current);
+		value_length = length != 0 && current[length - 1U] == '\r' ? length - 1U : length;
+		colon = memchr(current, ':', value_length);
+		if (colon != NULL && (size_t)(colon - current) == name_length && script_name_equal(current, line, name_length)) {
+			value = colon + 1;
+			value_length -= name_length + 1U;
+			while (value_length != 0 && (*value == ' ' || *value == '\t')) {
+				value++;
+				value_length--;
+			}
+			while (value_length != 0 && (value[value_length - 1U] == ' ' || value[value_length - 1U] == '\t'))
+				value_length--;
+			if (out->length != 0)
+				error = wb_buffer_append(out, ", ", 2U);
+			if (error == 0)
+				error = wb_buffer_append(out, value, value_length);
+		}
+		current += end != NULL ? length + 1U : length;
+	}
+	return error;
+}
+
+/* Tells whether an earlier line of lines (before line) has the name of line (name_length bytes). */
+static int
+script_lines_repeat(
+	const char *lines,
+	const char *line,
+	size_t name_length)
+{
+	const char *current;
+	const char *end;
+	const char *colon;
+	size_t length;
+
+	current = lines;
+	while (current < line) {
+		end = strchr(current, '\n');
+		length = end != NULL ? (size_t)(end - current) : strlen(current);
+		colon = memchr(current, ':', length);
+		if (colon != NULL && (size_t)(colon - current) == name_length && script_name_equal(current, line, name_length))
+			return 1;
+		current += end != NULL ? length + 1U : length;
+	}
+	return 0;
+}
+
 /*
  * Appends to out the lines of a no-cors request's header lines (each "Name: value" ending in CR LF) that may go:
  * the no-CORS-safelisted ones (Accept, Accept-Language, Content-Language and Content-Type, CORS-safelisted) and the
@@ -1357,13 +1446,12 @@ script_no_cors_lines(
 	const char *lines,
 	struct wb_buffer *out)
 {
+	struct wb_buffer joined;
 	const char *line;
 	const char *end;
 	const char *colon;
-	const char *value;
 	size_t length;
 	size_t name_length;
-	size_t value_length;
 	int keep;
 	int error;
 
@@ -1372,25 +1460,23 @@ script_no_cors_lines(
 	while (error == 0 && *line != '\0') {
 		end = strchr(line, '\n');
 		length = end != NULL ? (size_t)(end - line) : strlen(line);
-		value_length = length != 0 && line[length - 1U] == '\r' ? length - 1U : length;
-		colon = memchr(line, ':', value_length);
+		colon = memchr(line, ':', length);
 		keep = 0;
 		if (colon != NULL && colon != line) {
 			name_length = (size_t)(colon - line);
-			value = colon + 1;
-			value_length -= name_length + 1U;
-			while (value_length != 0 && (*value == ' ' || *value == '\t')) {
-				value++;
-				value_length--;
+			if (script_cors_listed(line, name_length, "referer", 7U)) {
+				keep = 1;
+			} else if (script_cors_listed(line, name_length, "accept", 6U) || script_cors_listed(line, name_length, "accept-language", 15U) ||
+			    script_cors_listed(line, name_length, "content-language", 16U) || script_cors_listed(line, name_length, "content-type", 12U)) {
+				/* The value the lines of the name have together is the one that must be safelisted. */
+				wb_buffer_init(&joined);
+				error = script_lines_joined(lines, line, name_length, &joined);
+				if (error == 0)
+					keep = script_header_safelisted(line, name_length, wb_buffer_string(&joined), joined.length);
+				wb_buffer_release(&joined);
 			}
-			while (value_length != 0 && (value[value_length - 1U] == ' ' || value[value_length - 1U] == '\t'))
-				value_length--;
-			keep = script_cors_listed(line, name_length, "referer", 7U) ||
-			    ((script_cors_listed(line, name_length, "accept", 6U) || script_cors_listed(line, name_length, "accept-language", 15U) ||
-			    script_cors_listed(line, name_length, "content-language", 16U) || script_cors_listed(line, name_length, "content-type", 12U)) &&
-			    script_header_safelisted(line, name_length, value, value_length));
 		}
-		if (keep)
+		if (error == 0 && keep)
 			error = wb_buffer_append(out, line, end != NULL ? length + 1U : length);
 		line += end != NULL ? length + 1U : length;
 	}
@@ -1409,6 +1495,7 @@ script_preflight_names(
 	struct wb_buffer *names)
 {
 	struct wb_buffer folded;
+	struct wb_buffer joined;
 	struct wb_vector unsafe;
 	struct wb_vector safe;
 	struct script_cors_token token;
@@ -1416,7 +1503,6 @@ script_preflight_names(
 	const char *line;
 	const char *end;
 	const char *colon;
-	const char *value;
 	size_t length;
 	size_t name_length;
 	size_t value_length;
@@ -1444,22 +1530,20 @@ script_preflight_names(
 		colon = memchr(line, ':', value_length);
 		if (colon != NULL && colon != line && !script_cors_listed(line, (size_t)(colon - line), "referer", 7U)) {
 			name_length = (size_t)(colon - line);
-			value = colon + 1;
-			value_length -= name_length + 1U;
-			while (value_length != 0 && (*value == ' ' || *value == '\t')) {
-				value++;
-				value_length--;
-			}
-			while (value_length != 0 && (value[value_length - 1U] == ' ' || value[value_length - 1U] == '\t'))
-				value_length--;
 			token.bytes = (const char *)folded.data + (line - lines);
 			token.length = name_length;
-			if (script_header_safelisted(line, name_length, value, value_length)) {
-				total += value_length;
-				error = wb_vector_push(&safe, &token);
-			} else {
+			/* The value the lines of the name have together is the one that is judged, once. */
+			wb_buffer_init(&joined);
+			error = script_lines_joined(lines, line, name_length, &joined);
+			if (error == 0 && script_header_safelisted(line, name_length, wb_buffer_string(&joined), joined.length)) {
+				if (!script_lines_repeat(lines, line, name_length)) {
+					total += joined.length;
+					error = wb_vector_push(&safe, &token);
+				}
+			} else if (error == 0) {
 				error = wb_vector_push(&unsafe, &token);
 			}
+			wb_buffer_release(&joined);
 		}
 		line += end != NULL ? length + 1U : length;
 	}
@@ -1663,7 +1747,9 @@ script_preflight_now(
 	method = request->method != NULL ? request->method : "GET";
 	wb_buffer_init(&names);
 	wb_buffer_init(&lines);
-	error = script_preflight_names(request->headers, &names);
+	error = 0;
+	if (access->mode == BIND_MODE_CORS && !access->own)
+		error = script_preflight_names(request->headers, &names);
 	if (error == 0 && script_preflight_needed(access, method, &names)) {
 		error = script_preflight_lines(page, access, method, wb_buffer_string(&names), request->headers, &lines);
 		memset(&send, 0, sizeof(send));
@@ -1869,7 +1955,9 @@ script_request(
 			arrived = script_fetch_arrived;
 			wb_buffer_init(&names);
 			wb_buffer_init(&preflight);
-			error = script_preflight_names(request->headers, &names);
+			error = 0;
+			if (access.mode == BIND_MODE_CORS && !access.own)
+				error = script_preflight_names(request->headers, &names);
 			if (error == 0 && script_preflight_needed(&access, send.method != NULL ? send.method : "GET", &names)) {
 				entry->location = strdup(wb_buffer_string(&location));
 				entry->method = strdup(send.method != NULL ? send.method : "GET");

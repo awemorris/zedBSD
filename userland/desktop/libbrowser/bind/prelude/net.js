@@ -713,7 +713,7 @@
       if (/^(connect|trace|track)$/i.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' HTTP method is unsupported.");
       if (init.mode !== undefined && (MODES.indexOf(String(init.mode)) < 0 || String(init.mode) === 'navigate'))
         throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '" + init.mode + "'.");
-      mode = init.mode !== undefined ? String(init.mode) : (src ? src._mode : 'cors');
+      mode = init.mode !== undefined ? String(init.mode) : (src ? (src._mode === 'navigate' ? 'same-origin' : src._mode) : 'cors');
       // A no-cors request has only a safelisted method and the no-CORS-safelisted headers.
       if (mode === 'no-cors' && method !== 'GET' && method !== 'HEAD' && method !== 'POST')
         throw new TypeError("Failed to construct 'Request': '" + method + "' is unsupported in no-cors mode.");

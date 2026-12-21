@@ -246,7 +246,8 @@ static const char prelude_net_source_0[] =
 	"      if (this._guard === 'request' && forbiddenHeader(n, v)) return;\n"
 	"      if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, v)) return;\n"
 	"      if (!this._index.has(n)) { headersPush(this, n, v); return; }\n"
-	"      for (i = 0; i < this._list.length; i++) {\n"
+	"      for (i = 0; i < this._list.length; i++) {\n";
+static const char prelude_net_source_1[] =
 	"        if (this._list[i][0] === n) { if (!found) { out.push(p); found = true; } }\n"
 	"        else out.push(this._list[i]);\n"
 	"      }\n"
@@ -256,8 +257,7 @@ static const char prelude_net_source_0[] =
 	"    _sorted() { return this._list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }\n"
 	"    forEach(fn, thisArg) { var self = this; this._sorted().forEach(function (p) { fn.call(thisArg, p[1], p[0], self); }); }\n"
 	"    entries() { return this._sorted()[Symbol.iterator](); }\n"
-	"    keys() { return this._sorted().map(function (p) { return p[0]; })[Symbol.iterator](); }\n";
-static const char prelude_net_source_1[] =
+	"    keys() { return this._sorted().map(function (p) { return p[0]; })[Symbol.iterator](); }\n"
 	"    values() { return this._sorted().map(function (p) { return p[1]; })[Symbol.iterator](); }\n"
 	"  }\n"
 	"  def(Headers.prototype, Symbol.iterator, Headers.prototype.entries);\n"
@@ -270,8 +270,7 @@ static const char prelude_net_source_1[] =
 	"  function parseHeaderLines(text) {\n"
 	"    var h = new Headers();\n"
 	"    String(text || '').split('\\n').forEach(function (line) {\n"
-	"      var i = line.indexOf(':');\n";
-static const char prelude_net_source_1[] =
+	"      var i = line.indexOf(':');\n"
 	"      if (i <= 0) return;\n"
 	"      try { h.append(line.slice(0, i), line.slice(i + 1)); } catch (e) { /* a header the Headers object refuses is dropped */ }\n"
 	"    });\n"
@@ -527,7 +526,8 @@ static const char prelude_net_source_1[] =
 	"  // The event a form's entry list is built under; its formData is the FormData the listeners may change.\n"
 	"  class FormDataEvent extends Event {\n"
 	"    constructor(type, init) {\n"
-	"      if (init === undefined || init === null || !isFormData(init.formData))\n"
+	"      if (init === undefined || init === null || !isFormData(init.formData))\n";
+static const char prelude_net_source_2[] =
 	"        throw new TypeError(\"Failed to construct 'FormDataEvent': required member formData is undefined.\");\n"
 	"      super(type, init);\n"
 	"      hidden(this, '_formData', init.formData);\n"
@@ -541,8 +541,7 @@ static const char prelude_net_source_1[] =
 	"    var parts = [];\n"
 	"    fd._entries.forEach(function (e) {\n"
 	"      var head = '--' + boundary + '\\r\\n';\n"
-	"      if (typeof e[1] === 'string') {\n";
-static const char prelude_net_source_2[] =
+	"      if (typeof e[1] === 'string') {\n"
 	"        parts.push(utf8Encode(head + 'Content-Disposition: form-data; name=\"' + e[0].replace(/\"/g, '%22') + '\"\\r\\n\\r\\n' + e[1].replace(/\\r?\\n/g, '\\r\\n') + '\\r\\n'));\n"
 	"      } else {\n"
 	"        parts.push(utf8Encode(head + 'Content-Disposition: form-data; name=\"' + e[0].replace(/\"/g, '%22') + '\"; filename=\"' + e[1].name.replace(/\"/g, '%22') + '\"\\r\\n' +\n"
@@ -550,8 +549,7 @@ static const char prelude_net_source_2[] =
 	"        parts.push(e[1]._bytes);\n"
 	"        parts.push(utf8Encode('\\r\\n'));\n"
 	"      }\n"
-	"    });\n";
-static const char prelude_net_source_2[] =
+	"    });\n"
 	"    parts.push(utf8Encode('--' + boundary + '--\\r\\n'));\n"
 	"    return concatBytes(parts);\n"
 	"  }\n"
@@ -715,7 +713,7 @@ static const char prelude_net_source_2[] =
 	"      if (/^(connect|trace|track)$/i.test(method)) throw new TypeError(\"Failed to construct 'Request': '\" + method + \"' HTTP method is unsupported.\");\n"
 	"      if (init.mode !== undefined && (MODES.indexOf(String(init.mode)) < 0 || String(init.mode) === 'navigate'))\n"
 	"        throw new TypeError(\"Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '\" + init.mode + \"'.\");\n"
-	"      mode = init.mode !== undefined ? String(init.mode) : (src ? src._mode : 'cors');\n"
+	"      mode = init.mode !== undefined ? String(init.mode) : (src ? (src._mode === 'navigate' ? 'same-origin' : src._mode) : 'cors');\n"
 	"      // A no-cors request has only a safelisted method and the no-CORS-safelisted headers.\n"
 	"      if (mode === 'no-cors' && method !== 'GET' && method !== 'HEAD' && method !== 'POST')\n"
 	"        throw new TypeError(\"Failed to construct 'Request': '\" + method + \"' is unsupported in no-cors mode.\");\n"
@@ -805,7 +803,8 @@ static const char prelude_net_source_2[] =
 	"          resolve(response);\n"
 	"          return;\n"
 	"        }\n"
-	"        response = new Response(null, { status: status < 200 ? 200 : status, headers: new Headers() });\n"
+	"        response = new Response(null, { status: status < 200 ? 200 : status, headers: new Headers() });\n";
+static const char prelude_net_source_3[] =
 	"        if (!(status === 204 || status === 205 || status === 304 || request._method === 'HEAD')) { response._body = new Uint8Array(buffer); response._owned = true; }\n"
 	"        if (signal && onabort && response._body === null) EVENT_TARGET_REMOVE(signal, 'abort', onabort);\n"
 	"        response._status = status;\n"
@@ -814,8 +813,7 @@ static const char prelude_net_source_2[] =
 	"        response._url = finalUrl;\n"
 	"        response._redirected = finalUrl !== request._url.split('#')[0] && finalUrl !== request._url;\n"
 	"        response._type = sameOrigin(request._url) && sameOrigin(finalUrl) ? 'basic' : 'cors';\n"
-	"        if (response._headers.get('content-type') === null && /^data:/i.test(request._url)) {\n";
-static const char prelude_net_source_3[] =
+	"        if (response._headers.get('content-type') === null && /^data:/i.test(request._url)) {\n"
 	"          response._headers.set('content-type', dataUrlType(request._url));\n"
 	"        }\n"
 	"        response._headers._guard = 'immutable';\n"
@@ -834,8 +832,7 @@ static const char prelude_net_source_3[] =
 	"          }\n"
 	"          finished = true;\n"
 	"          native.cancel(id);\n"
-	"          reject(abortReason());\n";
-static const char prelude_net_source_3[] =
+	"          reject(abortReason());\n"
 	"        };\n"
 	"        EVENT_TARGET_ADD(signal, 'abort', onabort);\n"
 	"      }\n"
@@ -1114,7 +1111,8 @@ static const char prelude_net_source_3[] =
 	"      if (this._state !== 1 || this._sent) throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.\", 'InvalidStateError');\n"
 	"      if (this._method === 'GET' || this._method === 'HEAD') body = null;\n"
 	"      b = extractBody(body);\n"
-	"      headers = new Headers(this._headers);\n"
+	"      headers = new Headers(this._headers);\n";
+static const char prelude_net_source_4[] =
 	"      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);\n"
 	"      if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');\n"
 	"      if (/^(data|blob|file):/i.test(this._url)) headers = new Headers();\n"
@@ -1123,8 +1121,7 @@ static const char prelude_net_source_3[] =
 	"      if (!this._async) {\n"
 	"        // A web resource is requested with its method, headers and body, and its status and headers are reported.\n"
 	"        if (native.syncSend && /^https?:/i.test(new URL(this._url, g.location.href).href)) {\n"
-	"          got = native.syncSend(this._method, this._url, headerLines(headers), b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');\n";
-static const char prelude_net_source_4[] =
+	"          got = native.syncSend(this._method, this._url, headerLines(headers), b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');\n"
 	"          if (got === null) { this._finish(1); throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': Failed to load '\" + this._url + \"'.\", 'NetworkError'); }\n"
 	"          this._finish(0, got[0], got[1], got[2], got[3]);\n"
 	"          return;\n"
@@ -1139,8 +1136,7 @@ static const char prelude_net_source_4[] =
 	"        this._timer = SET_TIMEOUT(function () {\n"
 	"          self._timer = 0;\n"
 	"          if (self._id) { native.cancel(self._id); self._id = 0; }\n"
-	"          self._status = 0; self._clear();\n";
-static const char prelude_net_source_4[] =
+	"          self._status = 0; self._clear();\n"
 	"          setState(self, 4);\n"
 	"          fire(self, 'timeout');\n"
 	"          fire(self, 'loadend');\n"
