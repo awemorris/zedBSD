@@ -25,7 +25,12 @@
  * the outlines of the page's fonts' glyphs, filled and stroked as a shape is:
  * from its x and y, moved by dx and dy, along the baseline by text-anchor, in
  * the font-size, font-weight and monospace or not of font-family it inherits
- * (the root's from the page's CSS).  Positions per character, rotate,
+ * (the root's from the page's CSS).  dominant-baseline (inherited, and a
+ * <tspan>'s auto is its parent's) and alignment-baseline (the element's own)
+ * move the text along y; xml:space="preserve" on a <text> or <tspan> keeps
+ * its spaces, with each newline and tab as one space (a <g>'s xml:space does
+ * not reach it); the text of a CDATA section is drawn as any other.
+ * Positions per character, rotate,
  * textLength, text on a path, the page's web fonts, kerning and shaping are
  * not done.  A hit test takes a character's cell (its advance by the font's
  * height), not its ink.
@@ -103,6 +108,19 @@ enum svg_rule {
 	SVG_EVENODD
 };
 
+/* The baseline of a font that text sits its y on (auto is the alphabetic one, or for alignment-baseline the dominant one). */
+enum svg_baseline {
+	SVG_BASELINE_AUTO,
+	SVG_BASELINE_ALPHABETIC,
+	SVG_BASELINE_MIDDLE,
+	SVG_BASELINE_CENTRAL,
+	SVG_BASELINE_HANGING,
+	SVG_BASELINE_MATHEMATICAL,
+	SVG_BASELINE_IDEOGRAPHIC,
+	SVG_BASELINE_TOP,
+	SVG_BASELINE_BOTTOM
+};
+
 /* A 2D affine transform: x' = a*x + c*y + e, y' = b*x + d*y + f. */
 struct svg_matrix {
 	float a;
@@ -146,6 +164,9 @@ struct svg_style {
 	int font_weight;
 	int monospace;
 	int anchor;
+	/* The baseline its text's y is on: dominant-baseline (inherited) unless its own alignment-baseline names one. */
+	enum svg_baseline baseline;
+	enum svg_baseline align;
 };
 
 /* One point of a shape's outline; a point with begin set starts a new subpath. */
@@ -261,6 +282,7 @@ static int svg_parse_color(const char *text, uint32_t *color, int *none, int *cu
 static void svg_style_apply(struct svg_style *style, const char *name, const char *value);
 static void svg_style_read(const struct dom_element *element, struct svg_style *style, int *hidden, int root);
 static int svg_root_skips(const char *name);
+static void svg_baseline_parse(const char *value, int alignment, enum svg_baseline *baseline);
 static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
@@ -605,6 +627,8 @@ svg_render(
 	style.font_weight = 400;
 	style.monospace = 0;
 	style.anchor = 0;
+	style.baseline = SVG_BASELINE_AUTO;
+	style.align = SVG_BASELINE_AUTO;
 
 	/* The page's CSS has settled the root's color, fill and stroke; the rest of its presentation attributes are read here. */
 	if (paint != NULL) {
@@ -962,8 +986,10 @@ struct svg_text {
 	float x;
 	float y;
 	float shift;
+	float drop;
 	int started;
 	int space;
+	int preserve;
 	int measure;
 	unsigned chunk;
 	float chunk_start[SVG_TEXT_CHUNKS];
@@ -1228,7 +1254,7 @@ svg_text_glyph(
 		ascent = (float)vertical->ascent * size / font->size;
 		descent = (float)vertical->descent * size / font->size;
 		begin = shape->count;
-		error = svg_shape_rect(shape, text->matrix, text->x + text->shift, text->y - ascent, advance, ascent + descent, 0.0f, 0.0f);
+		error = svg_shape_rect(shape, text->matrix, text->x + text->shift, text->y + text->drop - ascent, advance, ascent + descent, 0.0f, 0.0f);
 		if (error == 0 && begin < shape->count)
 			shape->points[begin].closed = 1;
 		text->x += advance;
@@ -1242,7 +1268,7 @@ svg_text_glyph(
 		return ENOMEM;
 	if (error == 0 && units_per_em != 0U) {
 		place[0] = text->x + text->shift;
-		place[1] = text->y;
+		place[1] = text->y + text->drop;
 		place[2] = size / (float)units_per_em;
 		from = 0U;
 		for (contour = 0; contour < outline.contour_count && error == 0; contour++) {
@@ -1254,6 +1280,76 @@ svg_text_glyph(
 	}
 	text->x += advance;
 	return error == ENOMEM ? ENOMEM : 0;
+}
+
+/*
+ * Finds how far below the pen's y a style's font puts its alphabetic
+ * baseline, so that the baseline its style names is on the y: half the
+ * x-height for middle, the middle of the ascent and descent for central, 0.8
+ * and 0.5 of the ascent for hanging and mathematical, the ascent and the
+ * descent for the edges.
+ */
+static float
+svg_text_drop(
+	struct text_system *system,
+	const struct text_font *font,
+	const struct text_metrics *vertical,
+	const struct svg_style *style)
+{
+	struct text_glyph glyph;
+	enum svg_baseline baseline;
+	float scale;
+
+	scale = style->font_size / font->size;
+	baseline = style->align != SVG_BASELINE_AUTO ? style->align : style->baseline;
+	switch (baseline) {
+	case SVG_BASELINE_MIDDLE:
+		if (text_glyph(system, font, 'x', 0, &glyph) == 0 && glyph.top > 0)
+			return (float)glyph.top * scale / 2.0f;
+		return style->font_size / 4.0f;
+	case SVG_BASELINE_CENTRAL:
+		return (float)(vertical->ascent - vertical->descent) * scale / 2.0f;
+	case SVG_BASELINE_HANGING:
+		return (float)vertical->ascent * scale * 0.8f;
+	case SVG_BASELINE_MATHEMATICAL:
+		return (float)vertical->ascent * scale * 0.5f;
+	case SVG_BASELINE_TOP:
+		return (float)vertical->ascent * scale;
+	case SVG_BASELINE_IDEOGRAPHIC:
+	case SVG_BASELINE_BOTTOM:
+		return -(float)vertical->descent * scale;
+	default:
+		return 0.0f;
+	}
+}
+
+/* Reads an element's xml:space: 1 for preserve, 0 for default, else what it inherits. */
+static int
+svg_text_preserve(
+	const struct dom_element *element,
+	int inherited)
+{
+	struct wb_buffer buffer;
+	const char *value;
+	size_t index;
+	int preserve;
+
+	preserve = inherited;
+	for (index = 0; index < element->attribute_count; index++) {
+		if (element->attributes[index].ns != DOM_NS_XML || !svg_same_name(element->attributes[index].name, "space"))
+			continue;
+		wb_buffer_init(&buffer);
+		if (vm_string_to_utf8(element->attributes[index].value, &buffer) == 0) {
+			value = wb_buffer_string(&buffer);
+			if (strcmp(value, "preserve") == 0)
+				preserve = 1;
+			else if (strcmp(value, "default") == 0)
+				preserve = 0;
+		}
+		wb_buffer_release(&buffer);
+		break;
+	}
+	return preserve;
 }
 
 /*
@@ -1286,15 +1382,22 @@ svg_text_chars(
 	text_select_font(system, style->monospace, style->font_size, style->font_weight, &font);
 	if (font.size <= 0.0f || text_font_metrics(system, &font, &vertical) != 0)
 		return 0;
+	text->drop = svg_text_drop(system, &font, &vertical, style);
 
-	/* Each character in turn; a run of spaces is one, placed only before a character that follows it. */
+	/*
+	 * Each character in turn; a run of spaces is one, placed only before a
+	 * character that follows it, unless xml:space preserves each space (and
+	 * makes newlines and tabs spaces).
+	 */
 	memset(&shape, 0, sizeof(shape));
 	error = 0;
 	for (index = 0; index < data->length && error == 0; index++) {
 		code_point = data->data[index];
-		if (code_point == 0x0aU || code_point == 0x0dU)
+		if (text->preserve && (code_point == 0x0aU || code_point == 0x0dU || code_point == 0x09U))
+			code_point = 0x20U;
+		if (!text->preserve && (code_point == 0x0aU || code_point == 0x0dU))
 			continue;
-		if (code_point == 0x09U || code_point == 0x20U) {
+		if (!text->preserve && (code_point == 0x09U || code_point == 0x20U)) {
 			text->space = text->started;
 			continue;
 		}
@@ -1335,6 +1438,7 @@ svg_text_children(
 	float value;
 	float x;
 	int absolute;
+	int preserve;
 	int hidden;
 	int error;
 
@@ -1343,7 +1447,7 @@ svg_text_children(
 	for (child = element->node.first_child; child != NULL; child = child->next) {
 		if (!svg_visit(text->canvas->run))
 			return 0;
-		if (child->type == DOM_TEXT) {
+		if (child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) {
 			error = svg_text_chars(text, element, style, &((const struct dom_character_data *)child)->data);
 			if (error != 0)
 				return error;
@@ -1361,6 +1465,9 @@ svg_text_children(
 		svg_style_read(inner, &own, &hidden, 0);
 		if (hidden)
 			continue;
+		/* A dominant-baseline of auto inside a text is the baseline of the element it is in. */
+		if (own.baseline == SVG_BASELINE_AUTO)
+			own.baseline = style->baseline;
 		x = text->x;
 		absolute = 0;
 		if (svg_text_number(inner, "x", own.font_size, &value)) {
@@ -1382,7 +1489,10 @@ svg_text_children(
 			svg_text_chunk(text, own.anchor, x);
 		}
 		text->x = x;
+		preserve = text->preserve;
+		text->preserve = svg_text_preserve(inner, preserve);
 		error = svg_text_children(text, inner, &own, depth + 1);
+		text->preserve = preserve;
 		if (error != 0)
 			return error;
 	}
@@ -1393,8 +1503,11 @@ svg_text_children(
  * Draws a <text>: its characters from its x and y (the first of each list,
  * moved by the first dx and dy), in the font its style gives, placed along
  * the baseline by text-anchor (the whole text's advance), filled and stroked
- * with its paints.  Positions per character, text on a path, kerning and
- * shaping are not done; a <tspan> with its own x or y starts there.
+ * with its paints.  The baseline is moved by dominant-baseline and
+ * alignment-baseline; spaces are kept when xml:space of the <text> or of a
+ * <tspan> is "preserve" (a <g>'s is not inherited), and folded otherwise;
+ * CDATA sections are text.  Positions per character, text on a path, kerning
+ * and shaping are not done; a <tspan> with its own x or y starts there.
  */
 static int
 svg_draw_text(
@@ -1427,6 +1540,7 @@ svg_draw_text(
 	text.matrix = matrix;
 	text.x = x;
 	text.y = y;
+	text.preserve = svg_text_preserve(element, 0);
 	text.chunk_start[0] = x;
 	text.chunk_anchor[0] = style->anchor;
 	if (style->anchor != 0) {
@@ -1986,7 +2100,40 @@ svg_style_apply(
 			style->anchor = 2;
 		else if (strncmp(value, "start", 5) == 0)
 			style->anchor = 0;
+	} else if (strcmp(name, "dominant-baseline") == 0 || strcmp(name, "alignment-baseline") == 0) {
+		svg_baseline_parse(value, name[0] == 'a', name[0] == 'a' ? &style->align : &style->baseline);
 	}
+}
+
+/*
+ * Reads a dominant-baseline or alignment-baseline keyword into a baseline;
+ * one not known leaves it.  auto (and baseline for alignment-baseline) is
+ * SVG_BASELINE_AUTO; before-edge and after-edge are alignment-baseline's only.
+ */
+static void
+svg_baseline_parse(
+	const char *value,
+	int alignment,
+	enum svg_baseline *baseline)
+{
+	if (strcmp(value, "auto") == 0 || (alignment && strcmp(value, "baseline") == 0))
+		*baseline = SVG_BASELINE_AUTO;
+	else if (strcmp(value, "alphabetic") == 0 || (!alignment && strcmp(value, "use-script") == 0))
+		*baseline = SVG_BASELINE_ALPHABETIC;
+	else if (strcmp(value, "middle") == 0)
+		*baseline = SVG_BASELINE_MIDDLE;
+	else if (strcmp(value, "central") == 0)
+		*baseline = SVG_BASELINE_CENTRAL;
+	else if (strcmp(value, "hanging") == 0)
+		*baseline = SVG_BASELINE_HANGING;
+	else if (strcmp(value, "mathematical") == 0)
+		*baseline = SVG_BASELINE_MATHEMATICAL;
+	else if (strcmp(value, "ideographic") == 0)
+		*baseline = SVG_BASELINE_IDEOGRAPHIC;
+	else if (strcmp(value, "text-before-edge") == 0 || (alignment && strcmp(value, "before-edge") == 0))
+		*baseline = SVG_BASELINE_TOP;
+	else if (strcmp(value, "text-after-edge") == 0 || (alignment && strcmp(value, "after-edge") == 0))
+		*baseline = SVG_BASELINE_BOTTOM;
 }
 
 /* Whether a property of the root element is one the page's CSS has already settled. */
@@ -2011,7 +2158,7 @@ svg_style_read(
 {
 	static const char *names[] = { "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin",
 	    "stroke-miterlimit", "color",
-	    "font-size", "font-weight", "font-family", "text-anchor" };
+	    "font-size", "font-weight", "font-family", "text-anchor", "dominant-baseline", "alignment-baseline" };
 	struct wb_buffer buffer;
 	char declarations[1024];
 	char name[32];
@@ -2020,6 +2167,9 @@ svg_style_read(
 	const char *cursor;
 	size_t index;
 	size_t length;
+
+	/* alignment-baseline is the element's own, not inherited. */
+	style->align = SVG_BASELINE_AUTO;
 
 	/* The attributes. */
 	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
