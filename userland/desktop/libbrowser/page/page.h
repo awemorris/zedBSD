@@ -314,6 +314,10 @@ struct page {
 	int painting;
 	/* Set while the prelude is told the animations and transitions of the layout just made (its boxes are being walked; no layout may start then). */
 	int animations_syncing;
+	/* Set while a layout runs (one asked for meanwhile is not started, and what would run a script waits for page_set_time). */
+	int laying_out;
+	/* Set by a layout that found every sheet and web font in: page_set_time resolves document.fonts.ready. */
+	int fonts_ready_due;
 	/* How many works of this page are lent now (the caller of the outermost lend starts the fetches its works met). */
 	int lending;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
