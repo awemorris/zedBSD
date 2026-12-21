@@ -136,6 +136,21 @@ static int style_member_set(struct vm_realm *realm, vm_value this_value, const v
 static int style_css_supports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_factor_name(const struct vm_string *name);
 static int style_canonical_factor(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_native_name(const struct vm_object *declaration, uint32_t index, vm_value *name, uint32_t *length);
+static int style_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int style_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
+static int style_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int style_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int style_prevent_extensions(struct vm_object *object, int *allowed);
+
+/* The indexed properties of an element's declaration, which follow its style attribute. */
+static const struct vm_native_operations style_native = {
+	style_get_own,
+	style_own_keys,
+	style_define,
+	style_delete,
+	style_prevent_extensions
+};
 
 /* Reports whether the style engine reads a property of this CSS name. */
 static int
@@ -300,6 +315,7 @@ bind_style(
 		return ENOMEM;
 	declaration->kind = VM_KIND_PLATFORM;
 	declaration->internal = this_value;
+	declaration->native_operations = &style_native;
 
 	/* Succeeded: the declaration. */
 	*result = vm_value_cell(declaration);
@@ -3394,6 +3410,184 @@ style_remove_property(
 	status = style_remove(realm, element, name, result);
 	if (status != 0)
 		return status;
+	return 0;
+}
+
+/*
+ * Reads the name at an index of an element's declaration as item does, and
+ * how many there are, without the caller's realm: the arrays are temporary,
+ * so the element's window's realm, or the running script's, serves.  The
+ * name is VM_VALUE_EMPTY past the end, and both are empty without a realm.
+ */
+static int
+style_native_name(
+	const struct vm_object *declaration,
+	uint32_t index,
+	vm_value *name,
+	uint32_t *length)
+{
+	struct bind_window *window;
+	struct vm_realm *realm;
+	struct style_list list;
+	struct dom_node *node;
+	int status;
+
+	/* The element and a realm of its heap. */
+	*name = VM_VALUE_EMPTY;
+	*length = 0;
+	node = bind_node_of(declaration->internal);
+	if (node == NULL || node->type != DOM_ELEMENT || node->document == NULL)
+		return 0;
+	window = node->document->view;
+	if (window != NULL) {
+		realm = window->realm;
+	} else {
+		realm = vm_incumbent_realm(node->document->heap);
+		if (realm == NULL)
+			return 0;
+	}
+
+	/* Succeeded: the declarations item reads. */
+	status = style_read(realm, (struct dom_element *)node, &list);
+	if (status != 0)
+		return status;
+	*length = list.names->length;
+	if (index < *length)
+		*name = list.names->elements[index];
+	style_list_release(realm, &list);
+	return 0;
+}
+
+/* Supplies the read-only entry of an index that has a declaration, and leaves every other key to ordinary storage. */
+static int
+style_get_own(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_property *property)
+{
+	uint32_t length;
+	uint32_t index;
+	vm_value name;
+	int is_index;
+	int status;
+
+	/* Only an index of a declaration is the declaration's. */
+	is_index = bind_legacy_index_key(key, &index);
+	if (!is_index)
+		return 0;
+	status = style_native_name(object, index, &name, &length);
+	if (status != 0)
+		return -status;
+	if (name == VM_VALUE_EMPTY)
+		return 0;
+
+	/* Succeeded: the name, as an entry that is not writable. */
+	property->temporary = name;
+	property->holder = object;
+	property->value = &property->temporary;
+	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
+	return 1;
+}
+
+/* Lists the indices of the declarations before the ordinary keys. */
+static int
+style_own_keys(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct wb_vector *keys)
+{
+	uint32_t length;
+	uint32_t index;
+	vm_value key;
+	int status;
+
+	UNUSED_PARAMETER(heap);
+
+	/* How many declarations there are. */
+	status = style_native_name(object, UINT32_MAX, &key, &length);
+	if (status != 0)
+		return status;
+	if (length > (uint32_t)INT32_MAX)
+		length = (uint32_t)INT32_MAX;
+
+	/* Each index as the key a script's access gives it. */
+	for (index = 0; index < length; index++) {
+		key = vm_value_int32((int32_t)index);
+		status = wb_vector_push(keys, &key);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the keys. */
+	return 0;
+}
+
+/* Refuses to define an index, which has no setter, and leaves every other key ordinary. */
+static int
+style_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	uint32_t index;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(object);
+	UNUSED_PARAMETER(descriptor);
+
+	/* An index is refused. */
+	*handled = bind_legacy_index_key(key, &index);
+	*done = 0;
+	return 0;
+}
+
+/* Keeps the indices of declarations, and removes nothing at the other indices. */
+static int
+style_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	uint32_t length;
+	uint32_t index;
+	vm_value name;
+	int is_index;
+	int status;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Every other key is deleted as an ordinary property. */
+	*handled = 0;
+	*deleted = 1;
+	is_index = bind_legacy_index_key(key, &index);
+	if (!is_index)
+		return 0;
+
+	/* An index with a declaration stays; one without succeeds. */
+	*handled = 1;
+	status = style_native_name(object, index, &name, &length);
+	if (status != 0)
+		return status;
+	if (name != VM_VALUE_EMPTY)
+		*deleted = 0;
+	return 0;
+}
+
+/* Refuses to seal a declaration, whose indices follow its style attribute. */
+static int
+style_prevent_extensions(
+	struct vm_object *object,
+	int *allowed)
+{
+	UNUSED_PARAMETER(object);
+
+	/* Refused before any state changes. */
+	*allowed = 0;
 	return 0;
 }
 
