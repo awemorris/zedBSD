@@ -1456,9 +1456,9 @@ static const char prelude_source_4[] =
 	"      if (!promises.length) promises.push(PROMISE_RESOLVE());\n"
 	"      waitForAll(promises, function () {\n"
 	"        if (controller.signal.aborted) return;\n"
-	"        if (ongoingEvent === event) ongoingEvent = null;\n"
-	"        finish(event, true);\n";
+	"        if (ongoingEvent === event) ongoingEvent = null;\n";
 static const char prelude_source_5[] =
+	"        finish(event, true);\n"
 	"        fire(navigation, new SAFE_EVENT('navigatesuccess'), 'navigatesuccess');\n"
 	"        if (t) resolveFinished(t);\n"
 	"        if (transition) { transition._f.resolve(); transition = null; }\n"
