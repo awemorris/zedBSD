@@ -238,6 +238,33 @@ page_may_open(
 	return !file;
 }
 
+/*
+ * Tells whether a page's target resolves to a data: URL, which a page may not open as the top-level document (the
+ * program does, as a location the user typed); a target that does not resolve is not one.
+ */
+int
+page_data_target(
+	const char *base,
+	const char *href)
+{
+	struct net_url target;
+	int data;
+
+	/* The target, against the page's location when there is one. */
+	if (href == NULL)
+		return 0;
+	if (base != NULL) {
+		if (link_resolve(base, href, &target) != 0)
+			return 0;
+	} else if (net_url_parse(href, strlen(href), NULL, &target) != 0)
+		return 0;
+	data = link_named(target.scheme, "data");
+	net_url_release(&target);
+
+	/* Succeeded: whether the target is a data: URL. */
+	return data;
+}
+
 /* Tells whether a URL attribute's value names nothing: it is empty, or only HTML spaces (TAB, LF, FF, CR, SPACE). */
 int
 page_url_blank(
