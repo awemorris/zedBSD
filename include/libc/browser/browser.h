@@ -1457,6 +1457,27 @@ void browser_view_gpu_failure(const struct browser_view *view, struct browser_gp
 int browser_view_prepare_gpu(struct browser_view *view, VkFormat format, VkImageLayout new_layout);
 
 /*
+ * Tells the view whether the drawing it last recorded (browser_view_render
+ * or browser_view_record) was submitted to the GPU (submitted nonzero) or
+ * not (0: the program did not submit it, or the submission failed).  The
+ * view keeps the pictures it drew of the page's groups only for a frame
+ * that was submitted, so a program that records frames calls it once for
+ * each, after its submission, before the view records the next frame; one
+ * that never calls it only gives up the reuse of those pictures.
+ * browser_view_draw submits for itself and needs no call.  A call added.
+ */
+void browser_view_submitted(struct browser_view *view, int submitted);
+
+/*
+ * For tests only: turns the groups the page turns (those with a CSS
+ * transform) further by degrees about their own origin at each drawing
+ * that follows, as if their transform were that much more rotated; the
+ * page itself is not changed.  0 (the default) draws the page as it is.
+ * A call added.
+ */
+void browser_view_turn_groups(struct browser_view *view, float degrees);
+
+/*
  * An image of the page shown: its pixels, premultiplied 0xAARRGGBB
  * words, width by height without padding, and the absolute URL of its
  * source (empty when its element has none).  browser_view_image_at

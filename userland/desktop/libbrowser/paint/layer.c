@@ -20,13 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/*
- * The size of one vertex of a composition or a blur: four vectors, the
- * corner's place in the parent's pixels and in the picture, and the clip that
- * cuts it (its rectangle and its corners' two radii).
- */
-#define LAYER_VERTEX_BYTES	64U
-
 /* The bytes of the push constants the layer shaders share: the frame's size, a tint and the counts. */
 #define LAYER_PUSH_BYTES	48U
 
@@ -38,6 +31,8 @@ static VkResult layer_pipeline(struct paint_gpu *gpu, struct paint_gpu_layers *l
 static void layer_objects_free(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_create(struct paint_gpu *gpu, struct paint_gpu_layers *layers, struct paint_gpu_layer *layer, uint32_t width, uint32_t height);
 static void layer_destroy(struct paint_gpu *gpu, struct paint_gpu_layers *layers, struct paint_gpu_layer *layer);
+static VkResult layer_buffers(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
+static VkResult layer_buffer(struct paint_gpu *gpu, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer *buffer, VkDeviceMemory *memory, size_t *bytes, void **map);
 static int layer_slot(struct paint_gpu *gpu, struct paint_gpu_layers *layers, size_t *index);
 static int layer_evict(struct paint_gpu *gpu, struct paint_gpu_layers *layers, int current);
 static uint32_t layer_round(uint32_t value);
@@ -78,6 +73,7 @@ layer_pool_open(
 	/* A pool without its objects is off: pictures are refused, and what was made goes. */
 	if (error != VK_SUCCESS) {
 		layers->disabled = 1;
+		wb_stats_set(WB_STAT_GPU_LAYER_DISABLED, 1);
 		layer_objects_free(gpu, layers);
 		return error;
 	}
@@ -422,6 +418,11 @@ layer_objects(
 	if (error != VK_SUCCESS)
 		return error;
 
+	/* The buffers the compositions read, and the set that names the uniform one. */
+	error = layer_buffers(gpu, layers);
+	if (error != VK_SUCCESS)
+		return error;
+
 	/* Succeeded: the pool can make pictures. */
 	return VK_SUCCESS;
 }
@@ -465,22 +466,8 @@ layer_pass(
 	subpass.colorAttachmentCount = 1U;
 	subpass.pColorAttachments = &reference;
 
-	/* The reads of the image before this pass (a shader of an earlier pass of the frame) are done before it is written. */
-	memset(dependencies, 0, sizeof(dependencies));
-	dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
-	dependencies[0].dstSubpass = 0U;
-	dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-	dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-	dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-	dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-
-	/* The drawing is done before a later pass reads the picture. */
-	dependencies[1].srcSubpass = 0U;
-	dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-	dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-	dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-	dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-	dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	/* The dependencies every pass of the renderer has. */
+	paint_gpu_dependencies(dependencies);
 
 	/* The pass. */
 	memset(&create, 0, sizeof(create));
@@ -762,6 +749,26 @@ layer_objects_free(
 	struct paint_gpu *gpu,
 	struct paint_gpu_layers *layers)
 {
+	/* The buffers and their memory (the uniform block's set goes with its pool). */
+	if (layers->vertex_buffer != VK_NULL_HANDLE)
+		vkDestroyBuffer(gpu->device, layers->vertex_buffer, NULL);
+	if (layers->vertex_memory != VK_NULL_HANDLE) {
+		vkFreeMemory(gpu->device, layers->vertex_memory, NULL);
+		wb_stats_memory_add(WB_MEMORY_GPU, -(int64_t)layers->vertex_memory_bytes);
+	}
+	if (layers->uniform_buffer != VK_NULL_HANDLE)
+		vkDestroyBuffer(gpu->device, layers->uniform_buffer, NULL);
+	if (layers->uniform_memory != VK_NULL_HANDLE) {
+		vkFreeMemory(gpu->device, layers->uniform_memory, NULL);
+		wb_stats_memory_add(WB_MEMORY_GPU, -(int64_t)layers->uniform_memory_bytes);
+	}
+	layers->vertex_buffer = VK_NULL_HANDLE;
+	layers->vertex_memory = VK_NULL_HANDLE;
+	layers->vertex_map = NULL;
+	layers->uniform_buffer = VK_NULL_HANDLE;
+	layers->uniform_memory = VK_NULL_HANDLE;
+	layers->uniform_set = VK_NULL_HANDLE;
+
 	/* The device's objects, children before the objects they were made from. */
 	if (layers->blur != VK_NULL_HANDLE)
 		vkDestroyPipeline(gpu->device, layers->blur, NULL);
@@ -1057,4 +1064,348 @@ layer_round(
 
 	/* Succeeded: the rounded size. */
 	return steps * LAYER_STEP;
+}
+
+/*
+ * Makes the buffers of the compositions: the uniform block (zeroed, read by
+ * dynamic offset: the filter functions of a composition, the weights of a blur)
+ * with the set that names it, and the vertices of the frame's compositions.
+ */
+static VkResult
+layer_buffers(
+	struct paint_gpu *gpu,
+	struct paint_gpu_layers *layers)
+{
+	VkDescriptorSetAllocateInfo allocate;
+	VkDescriptorBufferInfo block;
+	VkWriteDescriptorSet write;
+	void *map;
+	VkResult error;
+
+	/* The uniform block: room for the largest block a shader reads (a blur's sixty-four vectors) at the first offset, and more for the offsets of the passes of a frame. */
+	error = layer_buffer(gpu, LAYER_UNIFORM_BYTES, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &layers->uniform_buffer, &layers->uniform_memory, &layers->uniform_memory_bytes, &map);
+	if (error != VK_SUCCESS)
+		return error;
+	memset(map, 0, LAYER_UNIFORM_BYTES);
+
+	/* The vertices: a quad of six for each composition the frame can hold. */
+	error = layer_buffer(gpu, (VkDeviceSize)LAYER_QUADS_MAX * 6U * LAYER_VERTEX_BYTES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &layers->vertex_buffer, &layers->vertex_memory, &layers->vertex_memory_bytes, &layers->vertex_map);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* The set of the uniform block, naming the block's first sixty-four vectors (the offset is given when it is bound). */
+	memset(&allocate, 0, sizeof(allocate));
+	allocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+	allocate.descriptorPool = layers->descriptors;
+	allocate.descriptorSetCount = 1U;
+	allocate.pSetLayouts = &layers->uniform_layout;
+	gpu->operation = "vkAllocateDescriptorSets";
+	error = vkAllocateDescriptorSets(gpu->device, &allocate, &layers->uniform_set);
+	if (error != VK_SUCCESS)
+		return error;
+	memset(&block, 0, sizeof(block));
+	block.buffer = layers->uniform_buffer;
+	block.offset = 0U;
+	block.range = LAYER_BLOCK_BYTES;
+	memset(&write, 0, sizeof(write));
+	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	write.dstSet = layers->uniform_set;
+	write.dstBinding = 0U;
+	write.descriptorCount = 1U;
+	write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+	write.pBufferInfo = &block;
+	vkUpdateDescriptorSets(gpu->device, 1U, &write, 0U, NULL);
+
+	/* Succeeded: the buffers and the set. */
+	return VK_SUCCESS;
+}
+
+/* Makes a host-visible buffer of a size and usage with its memory, bound and mapped for good. */
+static VkResult
+layer_buffer(
+	struct paint_gpu *gpu,
+	VkDeviceSize size,
+	VkBufferUsageFlags usage,
+	VkBuffer *buffer,
+	VkDeviceMemory *memory,
+	size_t *bytes,
+	void **map)
+{
+	VkBufferCreateInfo create;
+	VkMemoryRequirements requirements;
+	VkResult error;
+
+	/* The buffer. */
+	memset(&create, 0, sizeof(create));
+	create.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+	create.size = size;
+	create.usage = usage;
+	create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	gpu->operation = "vkCreateBuffer";
+	error = vkCreateBuffer(gpu->device, &create, NULL, buffer);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Its memory, counted as the process's GPU memory (the pool gives it back when it frees it). */
+	vkGetBufferMemoryRequirements(gpu->device, *buffer, &requirements);
+	error = paint_gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, memory, &gpu->operation);
+	if (error != VK_SUCCESS)
+		return error;
+	*bytes = (size_t)requirements.size;
+
+	/* Bound and mapped. */
+	gpu->operation = "vkBindBufferMemory";
+	error = vkBindBufferMemory(gpu->device, *buffer, *memory, 0U);
+	if (error != VK_SUCCESS)
+		return error;
+	gpu->operation = "vkMapMemory";
+	error = vkMapMemory(gpu->device, *memory, 0U, VK_WHOLE_SIZE, 0U, map);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Succeeded: the buffer. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Gives back the pictures the frame being staged took and was not drawn (the
+ * staging starts over): the reserved ones are free, and the frame's count of
+ * pictures starts again.  Pictures found kept stay.
+ */
+void
+layer_frame_reset(
+	struct paint_gpu *gpu)
+{
+	struct paint_gpu_layer *layer;
+	struct paint_gpu_layers *layers;
+	size_t index;
+
+	/* No pool, nothing was taken. */
+	layers = gpu->layers;
+	if (layers == NULL)
+		return;
+	layers->taken = 0;
+
+	/* A reserved picture holds nothing yet. */
+	for (index = 0; index < layers->table.count; index++) {
+		layer = wb_vector_at(&layers->table, index);
+		if (layer->state != LAYER_RESERVED)
+			continue;
+		layer->state = LAYER_FREE;
+		layer->key = 0;
+		layer->text = 0;
+	}
+}
+
+/* Frees what a job holds: the commands that draw its picture. */
+void
+layer_job_release(
+	struct paint_gpu_job *job)
+{
+	wb_vector_release(&job->commands);
+}
+
+/*
+ * Writes the compositions of the frame's jobs, a quad of six vertices each in
+ * the jobs' order: the picture's corners put where the group's map takes them
+ * in the parent's pixels, and the part of the picture's image they show.
+ * Counts the shapes the pictures have.
+ */
+VkResult
+layer_stage(
+	struct paint_gpu *gpu)
+{
+	static const float corners[6][2] = {
+		{0.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, 1.0f},
+		{1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}
+	};
+	const struct paint_gpu_job *job;
+	const struct paint_gpu_layer *layer;
+	const struct paint_gpu_layer *other;
+	struct paint_gpu_layers *layers;
+	float *vertex;
+	float x;
+	float y;
+	size_t index;
+	size_t corner;
+	size_t known;
+	size_t shapes;
+	size_t earlier;
+
+	/* No pool, no pictures to compose. */
+	layers = gpu->layers;
+	if (layers == NULL || layers->disabled)
+		return VK_SUCCESS;
+
+	/* The number of different shapes of image the pool holds (each is a render target of its own on some GPUs). */
+	shapes = 0;
+	for (index = 0; index < layers->table.count; index++) {
+		layer = wb_vector_at(&layers->table, index);
+		if (layer->state == LAYER_EMPTY)
+			continue;
+		for (earlier = 0; earlier < index; earlier++) {
+			other = wb_vector_at(&layers->table, earlier);
+			if (other->state != LAYER_EMPTY && other->width == layer->width && other->height == layer->height)
+				break;
+		}
+		if (earlier == index)
+			shapes++;
+	}
+	wb_stats_set(WB_STAT_GPU_LAYER_SHAPES_COUNT, (int64_t)shapes);
+
+	/* A composition for each job, within the room the buffer was made with. */
+	if (gpu->jobs.count > LAYER_QUADS_MAX)
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	vertex = layers->vertex_map;
+	for (index = 0; index < gpu->jobs.count; index++) {
+		job = wb_vector_at(&gpu->jobs, index);
+		layer = wb_vector_at(&layers->table, job->layer);
+		for (corner = 0; corner < 6U; corner++) {
+			/* The corner in the parent's pixels before the map, then where the map puts it. */
+			x = (float)job->origin_x + corners[corner][0] * (float)job->width;
+			y = (float)job->origin_y + corners[corner][1] * (float)job->height;
+			vertex[0] = job->map_x + job->map[0] * (x - job->map_x) + job->map[2] * (y - job->map_y);
+			vertex[1] = job->map_y + job->map[1] * (x - job->map_x) + job->map[3] * (y - job->map_y);
+
+			/* The part of the image the picture fills (the image is a multiple of a step wider). */
+			vertex[2] = corners[corner][0] * (float)job->width / (float)layer->width;
+			vertex[3] = corners[corner][1] * (float)job->height / (float)layer->height;
+
+			/* The clip that cuts it, the same at every corner. */
+			for (known = 0; known < 4U; known++) {
+				vertex[4 + known] = job->clip[known];
+				vertex[8 + known] = job->radius_x[known];
+				vertex[12 + known] = job->radius_y[known];
+			}
+			vertex += LAYER_VERTEX_BYTES / sizeof(float);
+		}
+	}
+
+	/* Succeeded: the compositions are written. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Records the drawing of the pictures that are drawn again, in the order of
+ * the jobs (the pictures inside a picture first): each in a pass of its own,
+ * cleared to transparent, over the picture's size.  A picture that is kept
+ * is not drawn.  Called in the command buffer before the page's pass.
+ */
+void
+layer_record(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands)
+{
+	const struct paint_gpu_job *job;
+	const struct paint_gpu_layer *layer;
+	struct paint_gpu_layers *layers;
+	VkRenderPassBeginInfo pass;
+	VkClearValue clear;
+	VkViewport viewport;
+	VkRect2D scissor;
+	VkExtent2D extent;
+	size_t index;
+
+	/* No pool, no pictures. */
+	layers = gpu->layers;
+	if (layers == NULL || layers->disabled)
+		return;
+
+	/* Each picture to draw. */
+	for (index = 0; index < gpu->jobs.count; index++) {
+		job = wb_vector_at(&gpu->jobs, index);
+		if (job->cached)
+			continue;
+		layer = wb_vector_at(&layers->table, job->layer);
+
+		/* The pass clears the whole image, so the part past the picture is transparent for the sampler's edge. */
+		memset(&clear, 0, sizeof(clear));
+		memset(&pass, 0, sizeof(pass));
+		pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+		pass.renderPass = layers->pass;
+		pass.framebuffer = layer->framebuffer;
+		pass.renderArea.extent.width = layer->width;
+		pass.renderArea.extent.height = layer->height;
+		pass.clearValueCount = 1U;
+		pass.pClearValues = &clear;
+		vkCmdBeginRenderPass(commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
+
+		/* The picture's size is the viewport: its pixels are the picture's texels. */
+		extent.width = job->width;
+		extent.height = job->height;
+		memset(&viewport, 0, sizeof(viewport));
+		viewport.width = (float)extent.width;
+		viewport.height = (float)extent.height;
+		viewport.maxDepth = 1.0f;
+		memset(&scissor, 0, sizeof(scissor));
+		scissor.extent = extent;
+		vkCmdSetViewport(commands, 0U, 1U, &viewport);
+		vkCmdSetScissor(commands, 0U, 1U, &scissor);
+
+		/* The picture's own commands, the pictures inside it composed among them. */
+		paint_gpu_commands_record(gpu, commands, &job->commands, extent);
+		vkCmdEndRenderPass(commands);
+		wb_stats_add(WB_STAT_GPU_LAYER_PASSES_COUNT, 1);
+	}
+}
+
+/*
+ * Records the composition of a job's picture over the drawing in a render pass
+ * that is begun, of an extent: the picture's quad, cut by the parent's clip.
+ * It leaves the pipeline, the sets, the buffer and the push constants those of
+ * the composition, so the caller binds its own again.
+ */
+void
+layer_record_composite(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands,
+	size_t job_index,
+	VkExtent2D extent)
+{
+	const struct paint_gpu_job *job;
+	const struct paint_gpu_layer *layer;
+	struct paint_gpu_layers *layers;
+	VkDescriptorSet sets[2];
+	VkBuffer buffers[1];
+	VkDeviceSize offsets[1];
+	VkRect2D scissor;
+	uint32_t dynamic;
+	float push[12];
+
+	/* The picture and where it goes. */
+	layers = gpu->layers;
+	job = wb_vector_at(&gpu->jobs, job_index);
+	layer = wb_vector_at(&layers->table, job->layer);
+
+	/* The picture as it is, at full opacity: the target's size, mode 0 and the opacity, an empty tint and no functions. */
+	memset(push, 0, sizeof(push));
+	push[0] = (float)extent.width;
+	push[1] = (float)extent.height;
+	push[2] = 0.0f;
+	push[3] = 1.0f;
+
+	/* The picture's set and the uniform block's, with the block's first offset. */
+	sets[0] = layer->set;
+	sets[1] = layers->uniform_set;
+	dynamic = 0U;
+	buffers[0] = layers->vertex_buffer;
+	offsets[0] = 0U;
+	vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layers->composite);
+	vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layers->layout, 0U, 2U, sets, 1U, &dynamic);
+	vkCmdBindVertexBuffers(commands, 0U, 1U, buffers, offsets);
+	vkCmdPushConstants(commands, layers->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0U, sizeof(push), push);
+
+	/* Cut by the parent's clip, in whole pixels as the CPU renderer cuts the picture of a group. */
+	scissor.offset.x = job->scissor[0];
+	scissor.offset.y = job->scissor[1];
+	scissor.extent.width = (uint32_t)(job->scissor[2] - job->scissor[0]);
+	scissor.extent.height = (uint32_t)(job->scissor[3] - job->scissor[1]);
+	vkCmdSetScissor(commands, 0U, 1U, &scissor);
+	vkCmdDraw(commands, 6U, 1U, (uint32_t)(job_index * 6U), 0U);
+
+	/* The scissor is the whole drawing again for what follows. */
+	scissor.offset.x = 0;
+	scissor.offset.y = 0;
+	scissor.extent = extent;
+	vkCmdSetScissor(commands, 0U, 1U, &scissor);
 }

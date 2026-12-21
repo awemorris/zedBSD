@@ -84,8 +84,12 @@ struct paint_gpu {
 	void *instance_map;
 	size_t instance_capacity;
 	struct wb_vector staged;
-	/* The index in staged of each instance that is a hole (size_t), in order. */
-	struct wb_vector holes;
+	/* The frame's drawing, in order: ranges of staged, holes and compositions of pictures (struct paint_gpu_command, layer.h). */
+	struct wb_vector commands;
+	/* The frame's pictures to draw, a group's after the groups inside it (struct paint_gpu_job, layer.h). */
+	struct wb_vector jobs;
+	/* The state the frame's staging keeps for the groups drawn as pictures (vulkan.c), made when the first is met. */
+	void *levels;
 
 	/* The atlas: a linear, host-written image, mapped for good, and whether it left its first layout. */
 	VkImage atlas;
