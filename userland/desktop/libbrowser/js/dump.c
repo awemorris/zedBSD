@@ -18,6 +18,7 @@
 
 #include <errno.h>
 #include <setjmp.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The deepest node written (the parser caps nesting at a smaller depth anyway). */
@@ -66,8 +67,8 @@ static const struct dump_flag dump_flags[] = {
 	{ JS_FLAG_METHOD, "method" }, { 0, NULL }
 };
 
-static int dump_node(const struct js_node *node, int depth, struct wb_buffer *out);
-static int dump_list(const struct js_node *list, int depth, struct wb_buffer *out);
+static int dump_node(const struct js_node *node, int depth, int positions, struct wb_buffer *out);
+static int dump_list(const struct js_node *list, int depth, int positions, struct wb_buffer *out);
 static int dump_text(const uint16_t *text, size_t length, struct wb_buffer *out);
 
 /*
@@ -81,7 +82,29 @@ js_dump(
 	int error;
 
 	/* The node and everything under it. */
-	error = dump_node(node, 0, out);
+	error = dump_node(node, 0, 0, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the tree is written. */
+	return 0;
+}
+
+/*
+ * Writes a tree (from its root, or any node) as text with where each node
+ * is: js_dump's lines with the node's offset and end in the source, its
+ * line and column after each, and for a function the state its node
+ * kept (JS_LAZY_*) and whether it was marked likely called at once.
+ */
+int
+js_dump_positions(
+	const struct js_node *node,
+	struct wb_buffer *out)
+{
+	int error;
+
+	/* The node and everything under it. */
+	error = dump_node(node, 0, 1, out);
 	if (error != 0)
 		return error;
 
@@ -104,11 +127,165 @@ js_node_kind_name(
 	return dump_kinds[kind];
 }
 
+/*
+ * What the check of every function of a source (js_dump_functions) works on.
+ */
+struct dump_check {
+	const uint16_t *source;
+	size_t length;
+	unsigned how;
+	/* The report, and how many functions were read again, and how many differed. */
+	struct wb_buffer *out;
+	size_t total;
+	size_t bad;
+};
+
+static int dump_check_list(struct dump_check *check, const struct js_node *list);
+static int dump_check_function(struct dump_check *check, const struct js_node *node);
+
+/*
+ * Parses a source, and every function of it again by itself from its
+ * source text (js_parse_lazy), and writes a line for each one whose tree
+ * (as js_dump_positions writes it) is not the one it has in the whole
+ * program's tree, then the count of the functions and of those that
+ * differ.  *mismatches is how many differ.
+ *
+ * Returns 0, EINVAL with *error describing the syntax error of the whole
+ * source, or ENOMEM.
+ */
+int
+js_dump_functions(
+	const uint16_t *source,
+	size_t length,
+	unsigned how,
+	struct wb_buffer *out,
+	struct js_syntax_error *error,
+	size_t *mismatches)
+{
+	struct dump_check check;
+	struct js_program program;
+	int status;
+
+	/* The whole parse. */
+	*mismatches = 0;
+	status = js_parse(source, length, how, &program, error);
+	if (status != 0)
+		return status;
+
+	/* Each function. */
+	memset(&check, 0, sizeof(check));
+	check.source = source;
+	check.length = length;
+	check.how = how;
+	check.out = out;
+	status = dump_check_list(&check, program.root);
+	if (status == 0)
+		status = wb_buffer_printf(out, "functions=%zu mismatches=%zu\n", check.total, check.bad);
+	js_program_release(&program);
+	*mismatches = check.bad;
+	return status;
+}
+
+/* Checks the functions in a list of nodes, and in the nodes under them. */
+static int
+dump_check_list(
+	struct dump_check *check,
+	const struct js_node *list)
+{
+	int error;
+
+	/* Each node. */
+	for (; list != NULL; list = list->next) {
+		if (list->kind == JS_NODE_FUNCTION || list->kind == JS_NODE_FUNCTION_DECLARATION) {
+			error = dump_check_function(check, list);
+			if (error != 0)
+				return error;
+		}
+		error = dump_check_list(check, list->first);
+		if (error == 0)
+			error = dump_check_list(check, list->second);
+		if (error == 0)
+			error = dump_check_list(check, list->third);
+		if (error == 0)
+			error = dump_check_list(check, list->fourth);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Reads one function's source text again and compares the trees. */
+static int
+dump_check_function(
+	struct dump_check *check,
+	const struct js_node *node)
+{
+	struct js_program again;
+	struct js_syntax_error error;
+	struct wb_buffer before;
+	struct wb_buffer after;
+	const char *left;
+	const char *right;
+	size_t at;
+	int status;
+
+	/* A function that has no source text of its own (made by the compiler) is not read again. */
+	if (node->end <= node->offset || node->end > check->length)
+		return 0;
+	check->total++;
+
+	/* Its text parsed again where it started. */
+	status = js_parse_lazy(check->source + node->offset, node->end - node->offset, node->offset, js_function_start_line(node),
+		js_function_start_column(node), js_function_context(node), &again, &error);
+	if (status == ENOMEM)
+		return ENOMEM;
+	if (status != 0) {
+		check->bad++;
+		return wb_buffer_printf(check->out, "mismatch @%u-%u ctx=0x%x: %u:%u: %s\n", (unsigned)node->offset, (unsigned)node->end,
+			(unsigned)js_function_context(node), error.line, error.column, error.message);
+	}
+
+	/* Whether it is marked likely called at once depends on what is around it, not on its text. */
+	again.root->flags &= ~JS_FLAG_EAGER;
+	again.root->flags |= node->flags & JS_FLAG_EAGER;
+
+	/* Both trees as text. */
+	wb_buffer_init(&before);
+	wb_buffer_init(&after);
+	status = js_dump_positions(node, &before);
+	if (status == 0)
+		status = js_dump_positions(again.root, &after);
+	if (status == 0 && (before.length != after.length || memcmp(wb_buffer_string(&before), wb_buffer_string(&after), before.length) != 0)) {
+		/* The first line where they differ. */
+		check->bad++;
+		left = wb_buffer_string(&before);
+		right = wb_buffer_string(&after);
+		at = 0;
+		while (at < before.length && at < after.length && left[at] == right[at])
+			at++;
+		while (at > 0 && left[at - 1U] != '\n')
+			at--;
+		status = wb_buffer_printf(check->out, "mismatch @%u-%u ctx=0x%x: first difference at byte %zu\n", (unsigned)node->offset,
+			(unsigned)node->end, (unsigned)js_function_context(node), at);
+		if (status == 0)
+			status = wb_buffer_printf(check->out, "  whole: %.*s", (int)(strcspn(left + at, "\n") + 1U), left + at);
+		if (status == 0)
+			status = wb_buffer_printf(check->out, "  again: %.*s", (int)(strcspn(right + at, "\n") + 1U), right + at);
+	}
+	wb_buffer_release(&before);
+	wb_buffer_release(&after);
+	js_program_release(&again);
+	return status;
+}
+
 /* Writes a node on its line and its children below it. */
 static int
 dump_node(
 	const struct js_node *node,
 	int depth,
+	int positions,
 	struct wb_buffer *out)
 {
 	const struct dump_flag *flag;
@@ -129,7 +306,8 @@ dump_node(
 	/* The operator: a property's kind, or a punctuator's spelling. */
 	if (error == 0 && (node->kind == JS_NODE_PROPERTY || node->kind == JS_NODE_METHOD) && node->op >= 0 && node->op <= JS_PROPERTY_CONSTRUCTOR)
 		error = wb_buffer_printf(out, " %s", dump_property_kinds[node->op]);
-	if (error == 0 && node->kind != JS_NODE_PROPERTY && node->kind != JS_NODE_METHOD && node->op > 0 && node->op < JS_PUNCTUATORS)
+	if (error == 0 && node->kind != JS_NODE_PROPERTY && node->kind != JS_NODE_METHOD && node->kind != JS_NODE_FUNCTION &&
+	    node->kind != JS_NODE_FUNCTION_DECLARATION && node->op > 0 && node->op < JS_PUNCTUATORS)
 		error = wb_buffer_printf(out, " %s", dump_operators[node->op]);
 
 	/* The flags. */
@@ -156,19 +334,29 @@ dump_node(
 			error = dump_text(node->raw, node->raw_length, out);
 	}
 
+	/* Where the node is, and what a function's node kept. */
+	if (error == 0 && positions) {
+		error = wb_buffer_printf(out, " @%u-%u %u:%u", (unsigned)node->offset, (unsigned)node->end,
+			(unsigned)node->line, (unsigned)node->column);
+		if (error == 0 && (node->kind == JS_NODE_FUNCTION || node->kind == JS_NODE_FUNCTION_DECLARATION))
+			error = wb_buffer_printf(out, " ctx=0x%x", (unsigned)js_function_context(node));
+		if (error == 0 && (node->flags & JS_FLAG_EAGER) != 0U)
+			error = wb_buffer_append_string(out, " eager");
+	}
+
 	/* The line's end. */
 	if (error == 0)
 		error = wb_buffer_append_string(out, "\n");
 
 	/* The children, each a list. */
 	if (error == 0 && node->first != NULL)
-		error = dump_list(node->first, depth + 1, out);
+		error = dump_list(node->first, depth + 1, positions, out);
 	if (error == 0 && node->second != NULL)
-		error = dump_list(node->second, depth + 1, out);
+		error = dump_list(node->second, depth + 1, positions, out);
 	if (error == 0 && node->third != NULL)
-		error = dump_list(node->third, depth + 1, out);
+		error = dump_list(node->third, depth + 1, positions, out);
 	if (error == 0 && node->fourth != NULL)
-		error = dump_list(node->fourth, depth + 1, out);
+		error = dump_list(node->fourth, depth + 1, positions, out);
 
 	/* Reports a buffer that could not grow. */
 	if (error != 0)
@@ -183,13 +371,14 @@ static int
 dump_list(
 	const struct js_node *list,
 	int depth,
+	int positions,
 	struct wb_buffer *out)
 {
 	int error;
 
 	/* Each member in order. */
 	for (; list != NULL; list = list->next) {
-		error = dump_node(list, depth, out);
+		error = dump_node(list, depth, positions, out);
 		if (error != 0)
 			return error;
 	}

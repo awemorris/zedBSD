@@ -397,6 +397,9 @@ shell_present_frame(
 	submit.pSignalSemaphores = &present->targets[image].rendered;
 	present->operation = "vkQueueSubmit";
 	error = vkQueueSubmit(present->queue, 1U, &submit, present->fence);
+
+	/* The view keeps the pictures it drew for this frame only when the frame was submitted. */
+	browser_view_submitted(view, error == VK_SUCCESS);
 	if (error != VK_SUCCESS)
 		return error;
 

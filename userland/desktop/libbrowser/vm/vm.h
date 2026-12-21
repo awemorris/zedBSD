@@ -163,6 +163,8 @@ struct vm_agent {
 #define VM_OBJECT_TYPED_BIGINT 0x4U
 /* An object that behaves as undefined under typeof, ToBoolean and == (document.all). */
 #define VM_OBJECT_HTMLDDA 0x8U
+/* An object whose native view answers a string key only when the object stores no such property (the window): a cache may read the stored one. */
+#define VM_OBJECT_STRINGS_ORDINARY_FIRST 0x10U
 
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
 #define VM_HINT_DEFAULT 0
@@ -714,9 +716,9 @@ struct vm_stack_trace {
  * compiler's): the calling code is strict, it is scoped (its names may
  * be its function's scope objects'), it is an arrow function (its this
  * is passed in a register), a function that is not an arrow function is
- * around the call (the code may write new.target), and the call is in an
- * instance field's initializer (its new.target is undefined; set along
- * with the one before).
+ * around the call (the code may write new.target), and the call is in a
+ * class's field initializer or static block (its new.target is undefined
+ * and it cannot use arguments; set along with the one before).
  */
 #define VM_EVAL_RECORD_STRICT	0x1U
 #define VM_EVAL_RECORD_SCOPED	0x2U
@@ -1006,6 +1008,8 @@ int vm_object_get_own_ordinary(struct vm_object *object, vm_value key, struct vm
 int vm_object_find(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_lookup_ends(const struct vm_object *object, vm_value key, int *ends);
 int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
+/* Adds a property for which the caller has the shape that names it and its slot: room for the slot, then the value and the shape.  ENOMEM leaves the object as it was. */
+int vm_object_add_shaped(struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
 int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);
 int vm_object_set(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, int *done);
 int vm_object_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *deleted);

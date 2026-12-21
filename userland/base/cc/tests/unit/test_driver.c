@@ -1258,6 +1258,29 @@ test_target_paths(void)
 	ccd_target_paths_release();
 	session_stop(&session);
 
+	/* A sysroot that has the zedBSD runtime archive links it; one that has not (above, /s) falls back to the toolchain's copy. */
+	{
+		char sysroot_option[PATH_MAX_TEST + 32];
+		char archive_path[PATH_MAX_TEST];
+		char expected[PATH_MAX_TEST];
+
+		make_directory_in_run("rt-sysroot");
+		make_directory_in_run("rt-sysroot/usr");
+		make_directory_in_run("rt-sysroot/usr/lib");
+		write_file_in_run("rt-sysroot/usr/lib/libzedbsd-builtins.a", "!<arch>\n");
+		snprintf(archive_path, sizeof(archive_path), "%s/rt-sysroot", run_directory);
+		snprintf(sysroot_option, sizeof(sysroot_option), "--sysroot=%s a.c", archive_path);
+		session_start(&session, CCD_UTILITY_CC);
+		status = session_parse(&session, sysroot_option);
+		CHECK_I64(status, 0);
+		status = ccd_target_paths(&session.options, &paths);
+		CHECK_I64(status, 0);
+		snprintf(expected, sizeof(expected), "%s/usr/lib/libzedbsd-builtins.a", archive_path);
+		CHECK_STR(paths.static_libraries[3], expected);
+		ccd_target_paths_release();
+		session_stop(&session);
+	}
+
 	/* A trailing slash of the sysroot is not doubled. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "--sysroot=/s/ a.c");
@@ -3366,7 +3389,8 @@ test_end_to_end(void)
 	CHECK(strstr(line_buffer, "/libm.a ") != NULL);
 	CHECK(strstr(line_buffer, "/libm.a ") < strstr(line_buffer, "/libc.a "));
 	CHECK(strstr(line_buffer, "/libc.a ") < strstr(line_buffer, "/libzedbsd-compiler-rt.a "));
-	CHECK(strstr(line_buffer, "/libzedbsd-compiler-rt.a ") < strstr(line_buffer, "/libclang_rt.builtins.a --end-group"));
+	CHECK(strstr(line_buffer, "/libzedbsd-builtins.a --end-group") != NULL || strstr(line_buffer, "/libclang_rt.builtins.a --end-group") != NULL);
+	CHECK(strstr(line_buffer, "/libzedbsd-compiler-rt.a ") < strstr(line_buffer, "a --end-group"));
 	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-shared -o s2.so t.c");
 	CHECK_I64(status, 0);
 	CHECK(strncmp(line_buffer, "ld -shared -soname s2.so -z stack-size=0x100000 -o s2.so ", 57) == 0);

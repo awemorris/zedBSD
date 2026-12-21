@@ -258,6 +258,9 @@ vm_heap_destroy(
 		wb_os_aligned_free(heap->large[item]);
 	}
 
+	/* What the global variable caches counted since the last entry from C is added. */
+	vm_global_ic_flush(heap);
+
 	/* The heap's last live bytes leave the process's sum. */
 	wb_stats_add(WB_STAT_JS_LIVE_BYTES, -(int64_t)heap->stats_live_bytes);
 

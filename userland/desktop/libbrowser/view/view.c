@@ -337,6 +337,9 @@ struct browser_view {
 	int has_device;
 	struct paint_gpu gpu;
 	int gpu_open;
+	/* Whether the frame recorded last was submitted (browser_view_submitted), and how far a test turns the page's turned groups (browser_view_turn_groups). */
+	int gpu_submitted;
+	float turn_degrees;
 	VkFormat gpu_format;
 	VkImageLayout gpu_layout;
 	struct view_framebuffer framebuffers[VIEW_FRAMEBUFFERS_MAX];
@@ -543,6 +546,8 @@ static int view_render_text(struct browser_view *view, struct text_bytes *const 
 static int view_render_place(const struct view_commit *commit, const struct view_draw *draw, struct paint_scroll *scroll);
 static void view_render_counted(struct browser_view *view, const struct view_commit *commit, int placed);
 static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
+static int view_turn_list(const struct paint_list *list, float degrees, struct paint_list *copy, const struct paint_list **used);
+static void view_gpu_frame_done(struct browser_view *view);
 static void view_trim_page_text(struct browser_view *view);
 static void view_render_frames(struct browser_view *view, const struct paint_scene *scene, struct paint_drawing *drawing);
 static uint64_t view_route_at(struct browser_view *view, uint64_t frame, float x, float y, struct page_pointer *pointer);
@@ -3512,6 +3517,8 @@ browser_view_draw(
 	VkSemaphore wait,
 	VkSemaphore signal)
 {
+	const struct paint_list *used;
+	struct paint_list turned;
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
 	VkResult result;
@@ -3553,7 +3560,12 @@ browser_view_draw(
 	extent.width = target->width;
 	extent.height = target->height;
 	view_gpu_glyphs(view, &view->page->text);
-	result = paint_gpu_draw(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), framebuffer, extent, wait, signal, NULL);
+	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
+	if (error != 0)
+		return error;
+	result = paint_gpu_draw(&view->gpu, used, &view->page->text, view_drawn_scroll(view), framebuffer, extent, wait, signal, NULL);
+	if (used == &turned)
+		wb_vector_release(&turned.items);
 	if (result != VK_SUCCESS) {
 		error = view_gpu_failed(view, view->gpu.operation, result);
 		return error;
@@ -3574,6 +3586,8 @@ browser_view_record(
 	const struct browser_target *target,
 	VkCommandBuffer commands)
 {
+	const struct paint_list *used;
+	struct paint_list turned;
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
 	VkResult result;
@@ -3614,18 +3628,29 @@ browser_view_record(
 	if (error != 0)
 		return error;
 
+	/* The frame recorded last, which the caller said whether it submitted, has finished: the pictures of groups it drew are there to find, or are given up. */
+	view_gpu_frame_done(view);
+
 	/* The frame's instances and atlas, written by the host now. */
 	extent.width = target->width;
 	extent.height = target->height;
 	view_gpu_glyphs(view, &view->page->text);
-	result = paint_gpu_prepare(&view->gpu, &view->page->paint, &view->page->text, view_drawn_scroll(view), extent, NULL);
+	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
+	if (error != 0)
+		return error;
+	result = paint_gpu_prepare(&view->gpu, used, &view->page->text, view_drawn_scroll(view), extent, NULL);
 	if (result != VK_SUCCESS) {
+		if (used == &turned)
+			wb_vector_release(&turned.items);
+		paint_gpu_frame_done(&view->gpu, 0);
 		error = view_gpu_failed(view, view->gpu.operation, result);
 		return error;
 	}
 
 	/* The pass, into the caller's command buffer. */
-	paint_gpu_record(&view->gpu, commands, &view->page->paint, framebuffer, extent);
+	paint_gpu_record(&view->gpu, commands, used, framebuffer, extent);
+	if (used == &turned)
+		wb_vector_release(&turned.items);
 
 	/* Succeeded: the caller's commands draw the page. */
 	return 0;
@@ -3676,6 +3701,108 @@ browser_view_render(
 		return error;
 
 	/* Succeeded: the caller's commands draw the frame. */
+	return 0;
+}
+
+/*
+ * Tells the view whether the frame it recorded last was submitted: the
+ * pictures of groups that frame drew are kept for the frames that follow
+ * only then (view_gpu_frame_done).
+ */
+void
+browser_view_submitted(
+	struct browser_view *view,
+	int submitted)
+{
+	/* The drawing's calls take turns (in a view of its own threads, the drawing thread's). */
+	wb_mutex_lock(&view->render_lock);
+
+	view->gpu_submitted = submitted != 0;
+
+	wb_mutex_unlock(&view->render_lock);
+}
+
+/* Sets how far the groups the page turns are turned further in the drawings that follow (a test's). */
+void
+browser_view_turn_groups(
+	struct browser_view *view,
+	float degrees)
+{
+	/* The drawing's calls take turns (in a view of its own threads, the drawing thread's). */
+	wb_mutex_lock(&view->render_lock);
+
+	view->turn_degrees = degrees;
+
+	wb_mutex_unlock(&view->render_lock);
+}
+
+/*
+ * Settles the pictures of groups the frame recorded last reserved: they were
+ * drawn when the caller said it submitted the frame, and hold nothing when it
+ * did not (the render lock is held).  The answer is used once.
+ */
+static void
+view_gpu_frame_done(
+	struct browser_view *view)
+{
+	paint_gpu_frame_done(&view->gpu, view->gpu_submitted);
+	view->gpu_submitted = 0;
+}
+
+/*
+ * Makes the list a drawing reads: the page's own, or (when a test turns the groups) a copy of its items in which
+ * each group that turns what it holds has its map turned by degrees about the group's origin.  *used is the list to
+ * draw; when it is copy, the caller releases copy->items after the drawing is recorded (nothing else of the copy
+ * is owned).
+ */
+static int
+view_turn_list(
+	const struct paint_list *list,
+	float degrees,
+	struct paint_list *copy,
+	const struct paint_list **used)
+{
+	struct paint_item item;
+	float radians;
+	float cosine;
+	float sine;
+	float a;
+	float b;
+	size_t index;
+	int error;
+
+	/* No turning: the list as it is. */
+	*used = list;
+	if (degrees == 0.0f)
+		return 0;
+
+	/* The items again, a group's map turned by the angle. */
+	radians = degrees * 3.14159265f / 180.0f;
+	cosine = cosf(radians);
+	sine = sinf(radians);
+	*copy = *list;
+	wb_vector_init(&copy->items, sizeof(struct paint_item));
+	for (index = 0; index < list->items.count; index++) {
+		item = *(const struct paint_item *)wb_vector_at(&list->items, index);
+		if (item.kind == PAINT_GROUP && item.transformed) {
+			a = item.map[0];
+			b = item.map[1];
+			item.map[0] = cosine * a - sine * b;
+			item.map[1] = sine * a + cosine * b;
+			a = item.map[2];
+			b = item.map[3];
+			item.map[2] = cosine * a - sine * b;
+			item.map[3] = sine * a + cosine * b;
+		}
+		error = wb_vector_push(&copy->items, &item);
+		if (error != 0) {
+			wb_vector_release(&copy->items);
+			return error;
+		}
+	}
+
+	/* Succeeded: the copy is what is drawn. */
+	*used = copy;
 	return 0;
 }
 
@@ -3934,6 +4061,7 @@ view_render_gpu(
 	struct paint_scene *scene;
 	struct paint_drawing drawing;
 	struct paint_video_state video;
+	struct paint_list turned;
 	const struct paint_list *list;
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
@@ -3958,9 +4086,9 @@ view_render_gpu(
 	if (error == 0)
 		error = view_gpu_ready(view, target);
 
-	/* The frame recorded last was submitted and has finished (the caller waited for it): the pictures of groups it drew are there to find. */
+	/* The frame recorded last has finished (the caller waited for it): the pictures of groups it drew are there to find when it was submitted, and given up when it was not. */
 	if (error == 0)
-		paint_gpu_frame_done(&view->gpu, 1);
+		view_gpu_frame_done(view);
 	if (error == 0 && changed)
 		paint_gpu_forget_glyphs(&view->gpu);
 	if (error == 0)
@@ -3976,6 +4104,12 @@ view_render_gpu(
 	extent.height = target->height;
 	list = paint_drawing_list(scene, &drawing);
 	view_gpu_glyphs(view, &view->render_text);
+	error = view_turn_list(list, view->turn_degrees, &turned, &list);
+	if (error != 0) {
+		paint_drawing_release(&drawing);
+		view_commit_release(commit);
+		return error;
+	}
 	if (view->video != NULL)
 		view_video_state_open(view->video, commit->serial, &video);
 	result = paint_gpu_prepare_at(&view->gpu, list, &view->render_text, &scroll, extent, view->video != NULL ? &video : NULL);
@@ -3983,6 +4117,8 @@ view_render_gpu(
 		view_video_state_close(view->video, &video, result == VK_SUCCESS);
 	if (result != VK_SUCCESS) {
 		/* The frame is not recorded: the pictures it reserved were not drawn. */
+		if (list == &turned)
+			wb_vector_release(&turned.items);
 		paint_gpu_frame_done(&view->gpu, 0);
 		paint_drawing_release(&drawing);
 		view_commit_release(commit);
@@ -3992,6 +4128,8 @@ view_render_gpu(
 
 	/* The pass, into the caller's command buffer. */
 	paint_gpu_record(&view->gpu, commands, list, framebuffer, extent);
+	if (list == &turned)
+		wb_vector_release(&turned.items);
 
 	/* The frame is kept until the next drawing (the work recorded may still read what it put in the atlas), with its frames. */
 	view_commit_release(view->drawn);
@@ -5576,6 +5714,10 @@ view_show_page(
 	if (view->gpu_open)
 		paint_gpu_forget_glyphs(&view->gpu);
 
+	/* The pictures of groups are the old page's too. */
+	if (view->gpu_open)
+		paint_gpu_forget_layers(&view->gpu);
+
 	/* The new page has the focus of the view's program as the view has it (it has no focused element to tell yet). */
 	(void)page_window_focus(page, view->has_focus);
 
@@ -6074,6 +6216,8 @@ view_restore(
 	/* The atlas's glyphs are the page shown's; that page is kept in its turn. */
 	if (view->gpu_open)
 		paint_gpu_forget_glyphs(&view->gpu);
+	if (view->gpu_open)
+		paint_gpu_forget_layers(&view->gpu);
 	view_keep(view, view->page, view->history_index);
 
 	/* The page comes back with the view's focus, its scroll, and its clock going on from where it stopped. */

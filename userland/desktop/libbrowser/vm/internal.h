@@ -276,6 +276,9 @@ struct vm_heap {
 	struct interpreter *running;
 	struct vm_realm *incumbent;
 	struct interpreter *incumbent_floor;
+
+	/* How the global variable caches fared since they were last added to the process's counters: hits, misses looked at, misses given up on. */
+	uint64_t ic_global_counts[3];
 };
 
 /* The property key of a common name (VM_COMMON_KEY_*): no table probe and no allocation. */
@@ -565,6 +568,9 @@ int vm_jobs_add_rejection(struct vm_realm *realm, vm_value promise);
 /* The atom table (atom.c). */
 void vm_atom_table_trace(struct vm_heap *heap);
 void vm_atom_table_release(struct vm_heap *heap);
+
+/* Adds what the global variable caches counted to the process's counters (access.c). */
+void vm_global_ic_flush(struct vm_heap *heap);
 
 /* Strings (string.c). */
 size_t vm_heap_cell_size(size_t size);

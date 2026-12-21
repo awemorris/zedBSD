@@ -179,6 +179,7 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_expect", FE_BUILTIN_EXPECT, 2 },
 	{ "__builtin_frame_address", FE_BUILTIN_FRAME_ADDRESS, 1 },
 	{ "__builtin_unwind_init", FE_BUILTIN_UNWIND_INIT, 0 },
+	{ "__builtin___clear_cache", FE_BUILTIN_CLEAR_CACHE, 2 },
 	{ "__builtin_add_overflow", FE_BUILTIN_ADD_OVERFLOW, 3 },
 	{ "__builtin_sub_overflow", FE_BUILTIN_SUB_OVERFLOW, 3 },
 	{ "__builtin_mul_overflow", FE_BUILTIN_MUL_OVERFLOW, 3 },
@@ -275,6 +276,8 @@ static struct fe_expr *builtin_alloca(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_expect(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_frame_address(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_unwind_init(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_clear_cache(struct fe_ctx *ctx, struct fe_expr *call);
+static int irgen_clear_cache(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static struct fe_expr *builtin_overflow(struct fe_ctx *ctx, struct fe_expr *call);
 static int irgen_frame_address(struct fe_irgen *gen, struct fe_value *value);
 static int irgen_overflow(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
@@ -587,6 +590,10 @@ fe_builtin_sema(
 		node = builtin_unwind_init(ctx, call);
 		break;
 
+	case FE_BUILTIN_CLEAR_CACHE:
+		node = builtin_clear_cache(ctx, call);
+		break;
+
 	case FE_BUILTIN_ADD_OVERFLOW:
 	case FE_BUILTIN_SUB_OVERFLOW:
 	case FE_BUILTIN_MUL_OVERFLOW:
@@ -701,6 +708,11 @@ fe_builtin_irgen(
 		value->kind = FE_VALUE_NONE;
 		value->type = IR_VOID;
 		status = 0;
+		break;
+
+	case FE_BUILTIN_CLEAR_CACHE:
+		/* The range of code is made visible to instruction fetch, by the library where the caches need it. */
+		status = irgen_clear_cache(gen, call, value);
 		break;
 
 	case FE_BUILTIN_ADD_OVERFLOW:
@@ -1615,6 +1627,40 @@ builtin_unwind_init(
 }
 
 /*
+ * Types __builtin___clear_cache(begin, end): both arguments are pointers to objects and the call is a void expression.
+ *
+ * Values referenced: the GCC manual "Other Built-in Functions Provided by
+ * GCC" (the arguments are the addresses of the first byte of the range and
+ * of the byte after it, and the type of the call is void).
+ */
+static struct fe_expr *
+builtin_clear_cache(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+	unsigned index;
+
+	/* Each argument is a pointer, and not a pointer to a function. */
+	for (index = 0;
+	     index < 2;
+	     index++) {
+		if (call->args[index]->type->kind != FE_TY_POINTER || call->args[index]->type->base->kind == FE_TY_FUNCTION) {
+			zc_error(ctx->diag, &call->args[index]->loc, "the argument of '%s' is not a pointer to an object", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+	}
+
+	/* The call is a void expression and not an lvalue. */
+	call->type = ctx->basic[FE_TY_VOID];
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
  * Types __builtin_add_overflow, __builtin_sub_overflow and __builtin_mul_overflow(a, b, res).
  *
  * The first two arguments are integers of any type, and the third is a
@@ -1692,6 +1738,51 @@ irgen_frame_address(
 	atomic_set_scalar(value, ir_pointer_type(gen->module), ir_opd_vreg(result));
 
 	/* Succeeded: the frame pointer. */
+	return 0;
+}
+
+/*
+ * Generates __builtin___clear_cache(begin, end).
+ *
+ * The two arguments are computed for their effects.  The x86_64 and i386
+ * keep instruction fetch coherent with stores, so no instruction follows;
+ * every other target calls the library function __clear_cache(begin, end).
+ */
+static int
+irgen_clear_cache(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	struct fe_value begin;
+	struct fe_value end;
+	struct ir_operand operands[2];
+	enum ir_type types[2];
+	int status;
+
+	/* Computes both arguments, in order. */
+	status = fe_irgen_rvalue(gen, call->args[0], &begin);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, call->args[1], &end);
+	if (status != 0)
+		return -1;
+
+	/* The instruction caches of these two targets need no maintenance. */
+	if (gen->ctx->target->arch != ZC_ARCH_X86_64 && gen->ctx->target->arch != ZC_ARCH_I386) {
+		operands[0] = begin.operand;
+		operands[1] = end.operand;
+		types[0] = ir_pointer_type(gen->module);
+		types[1] = types[0];
+		atomic_open_block(gen);
+		atomic_library_call(gen, "__clear_cache", 2, operands, types, 0);
+	}
+
+	/* The call has no value. */
+	atomic_set_none(value);
+
+	/* Succeeded: the range is handled. */
 	return 0;
 }
 

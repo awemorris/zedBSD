@@ -326,7 +326,7 @@ code for another CPU, always needs `--sysroot`.
 | `usr/include` | The directory of the standard headers. |
 | `usr/lib/crt0.o` | The start file of a static program. |
 | `usr/lib/crt1.o` | The start file of a dynamic program. |
-| `usr/lib/libm.a`, `usr/lib/libc.a`, `usr/lib/libzedbsd-compiler-rt.a`, `usr/lib/libclang_rt.builtins.a` | The archives of a static link, in this order, read as one group. |
+| `usr/lib/libm.a`, `usr/lib/libc.a`, `usr/lib/libzedbsd-compiler-rt.a`, `usr/lib/libzedbsd-builtins.a` | The archives of a static link, in this order, read as one group. A sysroot that has no `libzedbsd-builtins.a` supplies `usr/lib/libclang_rt.builtins.a` in its place. |
 | `usr/lib/libc.so` | The shared C library of a dynamic link. |
 | `/lib/ld.so` | The run-time loader named by a dynamic program. The sysroot is not put in front of it, because the program uses that path when it runs. |
 

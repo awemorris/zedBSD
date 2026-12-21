@@ -3579,7 +3579,8 @@ job_geometry_meets_images(
 			return true;
 		for (index = 0; index < graphics->vertex.request_count; index++) {
 			request = &graphics->vertex.requests[index];
-			if (request->kind == POWERVR_SHADER_REQUEST_DESCRIPTOR && request->part != POWERVR_SHADER_PART_BUFFER_ADDRESS)
+			if (request->kind == POWERVR_SHADER_REQUEST_DESCRIPTOR && request->part != POWERVR_SHADER_PART_BUFFER_ADDRESS &&
+			    request->part != POWERVR_SHADER_PART_BUFFER_RANGE)
 				return true;
 		}
 	}

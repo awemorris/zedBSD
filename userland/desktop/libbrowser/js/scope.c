@@ -2353,11 +2353,11 @@ scope_direct_eval(
 	scope_arrow_this(compiler, scope);
 	scope_reference(compiler, scope, scope_arguments_name, SCOPE_ARGUMENTS_LENGTH);
 
-	/* The new.target the code sees: that of the nearest function around it that is not an arrow function (undefined in an instance field's initializer). */
+	/* The new.target the code sees: that of the nearest function around it that is not an arrow function (undefined in a class's field initializer or static block, where the code cannot use arguments either). */
 	owner = scope->function;
 	while (!owner->program && (owner->node->flags & JS_FLAG_ARROW) != 0U)
 		owner = owner->parent;
-	if (!owner->program && (owner->node->flags & JS_FLAG_FIELD_INIT) != 0U) {
+	if (!owner->program && (owner->node->flags & (JS_FLAG_FIELD_INIT | JS_FLAG_STATIC_INIT)) != 0U) {
 		node->flags |= JS_FLAG_EVAL_NEW_TARGET | JS_FLAG_FIELD_NEW_TARGET;
 	} else if (!owner->program) {
 		node->flags |= JS_FLAG_EVAL_NEW_TARGET;

@@ -292,6 +292,7 @@ key_item(
 		return hash;
 	}
 
-	/* A rectangle: its place and color are all. */
+	/* A rectangle: its place, color and rounded corners are all. */
+	hash = key_radius(hash, item);
 	return hash;
 }

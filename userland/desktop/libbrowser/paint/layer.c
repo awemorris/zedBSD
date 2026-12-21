@@ -20,13 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/*
- * The size of one vertex of a composition or a blur: four vectors, the
- * corner's place in the parent's pixels and in the picture, and the clip that
- * cuts it (its rectangle and its corners' two radii).
- */
-#define LAYER_VERTEX_BYTES	64U
-
 /* The bytes of the push constants the layer shaders share: the frame's size, a tint and the counts. */
 #define LAYER_PUSH_BYTES	48U
 
@@ -36,8 +29,13 @@ static VkResult layer_sets(struct paint_gpu *gpu, struct paint_gpu_layers *layer
 static VkResult layer_pipelines(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_pipeline(struct paint_gpu *gpu, struct paint_gpu_layers *layers, VkShaderModule vertex, VkShaderModule fragment, VkPipeline *pipeline);
 static void layer_objects_free(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
-static VkResult layer_create(struct paint_gpu *gpu, struct paint_gpu_layers *layers, struct paint_gpu_layer *layer, uint32_t width, uint32_t height);
+static VkResult layer_create(struct paint_gpu *gpu, struct paint_gpu_layers *layers, struct paint_gpu_layer *layer, uint32_t width, uint32_t height, int evict);
+static int layer_new(struct paint_gpu *gpu, struct paint_gpu_layers *layers, uint32_t width, uint32_t height, size_t estimate, int evict, size_t *index);
+static int layer_room(const struct paint_gpu_layers *layers);
+static void layer_free(struct paint_gpu_layer *layer);
 static void layer_destroy(struct paint_gpu *gpu, struct paint_gpu_layers *layers, struct paint_gpu_layer *layer);
+static VkResult layer_buffers(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
+static VkResult layer_buffer(struct paint_gpu *gpu, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer *buffer, VkDeviceMemory *memory, size_t *bytes, void **map);
 static int layer_slot(struct paint_gpu *gpu, struct paint_gpu_layers *layers, size_t *index);
 static int layer_evict(struct paint_gpu *gpu, struct paint_gpu_layers *layers, int current);
 static uint32_t layer_round(uint32_t value);
@@ -78,6 +76,7 @@ layer_pool_open(
 	/* A pool without its objects is off: pictures are refused, and what was made goes. */
 	if (error != VK_SUCCESS) {
 		layers->disabled = 1;
+		wb_stats_set(WB_STAT_GPU_LAYER_DISABLED, 1);
 		layer_objects_free(gpu, layers);
 		return error;
 	}
@@ -120,16 +119,18 @@ layer_pool_close(
  * Takes the picture of a group for the frame being staged: the one kept under
  * key (cached is then 1: its pixels are there, filters applied, and only its
  * composition is to be drawn), or another that is free or the least recently
- * used, to be drawn again (cached is 0; the picture is reserved for the frame
- * and is not a picture to find until the frame was submitted).  width and
- * height are the picture's size in texels; text says it holds glyphs.  index
- * is the picture's place in the pool.
+ * used and not wanted by the last frame (cached is then 0 and the frame draws
+ * it; it is reserved: it holds the group's picture only once the frame was
+ * submitted, and is not a picture to find until then).  width and height are
+ * the picture's size in texels; text says it holds glyphs.  index is the
+ * picture's place in the pool.
  *
  * Returns 0, ENOMEM when the budget, the frame's number of pictures or the
  * device's memory has no room (the caller draws the group without a picture),
- * ENOTSUP when pictures are off, EINVAL for a size past
- * PAINT_GPU_LAYER_EDGE, or EIO when Vulkan failed (gpu->operation names the
- * call).
+ * ENOTSUP when pictures are off (also when a picture could not be made for
+ * another reason: the pictures are then switched off, the Vulkan result is
+ * kept in the pool and counted), or EINVAL for a size past
+ * PAINT_GPU_LAYER_EDGE.
  */
 int
 layer_take(
@@ -143,16 +144,15 @@ layer_take(
 {
 	struct paint_gpu_layer *layer;
 	struct paint_gpu_layer *best;
+	struct paint_gpu_layer *stale;
 	struct paint_gpu_layers *layers;
 	size_t best_index;
+	size_t stale_index;
 	size_t slot;
 	size_t estimate;
-	size_t reclaimable;
 	uint32_t round_width;
 	uint32_t round_height;
-	VkResult created;
 	int error;
-	int evicted;
 
 	/* Pictures are off. */
 	layers = gpu->layers;
@@ -177,6 +177,7 @@ layer_take(
 		if (layer->picture_width != width || layer->picture_height != height)
 			continue;
 		layer->used = gpu->frame;
+		layer->stamp = wb_stats_now_us();
 		layers->taken++;
 		*index = slot;
 		*cached = 1;
@@ -185,7 +186,10 @@ layer_take(
 		return 0;
 	}
 
-	/* An image of the same rounded size that nothing needs this frame is drawn over: the free ones first, then the least recently used. */
+	/*
+	 * An image of the same rounded size that nothing needs is drawn over: a free one, or a drawn one that neither
+	 * this frame nor the last took (the last frame's groups are drawn again by the next).
+	 */
 	round_width = layer_round(width);
 	round_height = layer_round(height);
 	best = NULL;
@@ -196,7 +200,7 @@ layer_take(
 			continue;
 		if (layer->width != round_width || layer->height != round_height)
 			continue;
-		if (layer->state == LAYER_DRAWN && layer->used >= gpu->frame)
+		if (layer->state == LAYER_DRAWN && layer->used + 1U >= gpu->frame)
 			continue;
 		if (best == NULL ||
 		    (best->state == LAYER_DRAWN && layer->state == LAYER_FREE) ||
@@ -206,10 +210,73 @@ layer_take(
 		}
 	}
 
-	/* None to reuse: a new image, when the budget has room for it after the oldest pictures are given up. */
+	/* A drawn picture is given up for the new one only when the budget has no room for another image. */
+	estimate = (size_t)round_width * (size_t)round_height * 4U;
+	stale = NULL;
+	stale_index = 0;
+	if (best != NULL && best->state == LAYER_DRAWN && layers->bytes + estimate <= layers->budget && layer_room(layers)) {
+		stale = best;
+		stale_index = best_index;
+		best = NULL;
+	}
+
+	/* A new image, when the budget has room for it after the oldest pictures are given up (none are, when one can be reused instead). */
 	if (best == NULL) {
-		/* What the pictures that can be given up would free: if that does not make room, none are given up for nothing. */
-		estimate = (size_t)round_width * (size_t)round_height * 4U;
+		error = layer_new(gpu, layers, round_width, round_height, estimate, stale == NULL, &best_index);
+		if (error == 0) {
+			best = wb_vector_at(&layers->table, best_index);
+		} else if (error == ENOMEM && stale != NULL) {
+			best = stale;
+			best_index = stale_index;
+		} else {
+			return error;
+		}
+	}
+
+	/* The picture is reserved for this frame: it is drawn by the frame, and nothing finds it until the frame was submitted. */
+	best->key = key;
+	best->picture_width = width;
+	best->picture_height = height;
+	best->text = text;
+	best->discard = 0;
+	best->used = gpu->frame;
+	best->stamp = wb_stats_now_us();
+	best->state = LAYER_RESERVED;
+	layers->taken++;
+	*index = best_index;
+	*cached = 0;
+
+	/* Succeeded: the group has a picture to draw. */
+	return 0;
+}
+
+/*
+ * Makes the image of a new picture, of the rounded size width by height, in a
+ * place of the table: the pool's budget is made room in first when evict says
+ * the oldest pictures may be given up for it (estimate is the memory it will
+ * take, to see that giving them up can help).  Returns 0 with the place in
+ * index, ENOMEM when there is no room for it, or ENOTSUP after a Vulkan call
+ * failed (the pictures are switched off: the group is drawn without one).
+ */
+static int
+layer_new(
+	struct paint_gpu *gpu,
+	struct paint_gpu_layers *layers,
+	uint32_t width,
+	uint32_t height,
+	size_t estimate,
+	int evict,
+	size_t *index)
+{
+	struct paint_gpu_layer *layer;
+	size_t reclaimable;
+	size_t slot;
+	size_t place;
+	VkResult created;
+	int error;
+
+	/* What the pictures that can be given up would free: if that does not make room, none are given up for nothing. */
+	if (evict) {
 		reclaimable = 0;
 		for (slot = 0; slot < layers->table.count; slot++) {
 			layer = wb_vector_at(&layers->table, slot);
@@ -221,41 +288,63 @@ layer_take(
 		}
 		if (layers->bytes - reclaimable + estimate > layers->budget)
 			return ENOMEM;
-
-		/* The oldest pictures go until the new one fits. */
-		while (layers->bytes + estimate > layers->budget) {
-			evicted = layer_evict(gpu, layers, 0);
-			if (!evicted)
-				return ENOMEM;
-		}
-
-		/* A place in the table for it. */
-		error = layer_slot(gpu, layers, &best_index);
-		if (error != 0)
-			return error;
-		best = wb_vector_at(&layers->table, best_index);
-
-		/* The image, its view, framebuffer and descriptor set. */
-		created = layer_create(gpu, layers, best, round_width, round_height);
-		if (created == VK_ERROR_OUT_OF_DEVICE_MEMORY || created == VK_ERROR_OUT_OF_HOST_MEMORY)
-			return ENOMEM;
-		if (created != VK_SUCCESS)
-			return EIO;
 	}
 
-	/* The picture is reserved for this frame: it is drawn by the frame, and nothing finds it until the frame was submitted. */
-	best->key = key;
-	best->picture_width = width;
-	best->picture_height = height;
-	best->text = text;
-	best->used = gpu->frame;
-	best->state = LAYER_RESERVED;
-	layers->taken++;
-	*index = best_index;
-	*cached = 0;
+	/* A place in the table for it. */
+	if (!evict && !layer_room(layers))
+		return ENOMEM;
+	error = layer_slot(gpu, layers, &place);
+	if (error != 0)
+		return error;
+	layer = wb_vector_at(&layers->table, place);
 
-	/* Succeeded: the group has a picture to draw. */
+	/* The image, its view, framebuffer and descriptor set; the budget is judged by the memory the image really takes. */
+	created = layer_create(gpu, layers, layer, width, height, evict);
+	if (created == VK_ERROR_OUT_OF_DEVICE_MEMORY || created == VK_ERROR_OUT_OF_HOST_MEMORY ||
+	    created == VK_ERROR_FRAGMENTED_POOL || created == VK_ERROR_OUT_OF_POOL_MEMORY)
+		return ENOMEM;
+	if (created != VK_SUCCESS) {
+		/* The pictures are off from now on, and the call that failed is kept. */
+		layers->disabled = 1;
+		layers->error = created;
+		wb_stats_set(WB_STAT_GPU_LAYER_DISABLED, 1);
+		wb_stats_set(WB_STAT_GPU_LAYER_ERROR, (int64_t)created);
+		return ENOTSUP;
+	}
+	*index = place;
+
+	/* Succeeded: the new picture's place. */
 	return 0;
+}
+
+/* Tells whether the table has a place for a new picture without giving one up. */
+static int
+layer_room(
+	const struct paint_gpu_layers *layers)
+{
+	const struct paint_gpu_layer *layer;
+	size_t slot;
+
+	/* A place that holds no objects, or room at the end. */
+	if (layers->table.count < LAYER_TABLE_MAX)
+		return 1;
+	for (slot = 0; slot < layers->table.count; slot++) {
+		layer = wb_vector_at(&layers->table, slot);
+		if (layer->state == LAYER_EMPTY)
+			return 1;
+	}
+	return 0;
+}
+
+/* Makes a place that holds a picture nothing but free. */
+static void
+layer_free(
+	struct paint_gpu_layer *layer)
+{
+	layer->state = LAYER_FREE;
+	layer->key = 0;
+	layer->text = 0;
+	layer->discard = 0;
 }
 
 /*
@@ -286,17 +375,17 @@ layer_frame_begin(
 		layer = wb_vector_at(&layers->table, index);
 		if (layer->state != LAYER_RESERVED)
 			continue;
-		layer->state = LAYER_FREE;
-		layer->key = 0;
-		layer->text = 0;
+		layer_free(layer);
 	}
 }
 
 /*
  * Ends the frame that has finished on the GPU: the pictures of the glyphs of
- * faces that changed go, and the pool is brought under its budget by giving
- * up the least recently used pictures.  Called at the start of the next
- * frame, after the last one's fence.
+ * faces that changed go (all of them when the page changed), the free pictures
+ * and the drawn ones nobody used for a while are destroyed, and the pool is
+ * brought under its budget by giving up the least recently used pictures that
+ * the last frame did not use.  Called at the start of the next frame, after the
+ * last one's fence.
  */
 void
 layer_frame_end(
@@ -305,6 +394,7 @@ layer_frame_end(
 	struct paint_gpu_layer *layer;
 	struct paint_gpu_layers *layers;
 	size_t index;
+	int64_t now;
 	int evicted;
 
 	/* No pool, nothing to keep. */
@@ -318,16 +408,25 @@ layer_frame_end(
 			layer = wb_vector_at(&layers->table, index);
 			if (layer->state != LAYER_DRAWN || !layer->text)
 				continue;
-			layer->state = LAYER_FREE;
-			layer->key = 0;
-			layer->text = 0;
+			layer_free(layer);
 		}
 		layers->forget_text = 0;
 	}
 
-	/* Over the budget: the pictures that were used longest ago go. */
+	/* The free pictures hold nothing; the drawn ones go when the page changed or nobody wanted them for a while (every one when pictures are off). */
+	now = wb_stats_now_us();
+	for (index = 0; index < layers->table.count; index++) {
+		layer = wb_vector_at(&layers->table, index);
+		if (layer->state == LAYER_FREE ||
+		    (layer->state == LAYER_DRAWN &&
+		     (layers->forget_all || layers->disabled || now - layer->stamp > LAYER_IDLE_US)))
+			layer_destroy(gpu, layers, layer);
+	}
+	layers->forget_all = 0;
+
+	/* Over the budget: the pictures that were used longest ago go, but not the ones the last frame drew. */
 	while (layers->bytes > layers->budget) {
-		evicted = layer_evict(gpu, layers, 1);
+		evicted = layer_evict(gpu, layers, 0);
 		if (!evicted)
 			break;
 	}
@@ -351,9 +450,52 @@ layer_forget_text(
 }
 
 /*
+ * Asks for every picture to be given up: the page changed.  They go at the end
+ * of the frame that is running, when no work reads them.
+ */
+void
+layer_forget_all(
+	struct paint_gpu *gpu)
+{
+	/* Without a pool there is nothing to forget. */
+	if (gpu->layers == NULL)
+		return;
+
+	/* The next frame's end drops them. */
+	gpu->layers->forget_all = 1;
+}
+
+/*
+ * Marks the pictures the frame being staged reserved as drawn incomplete (the
+ * atlas had no room for everything): they are not kept as the pictures of
+ * their keys, whether or not the frame is submitted.
+ */
+void
+layer_frame_discard(
+	struct paint_gpu *gpu)
+{
+	struct paint_gpu_layer *layer;
+	struct paint_gpu_layers *layers;
+	size_t index;
+
+	/* No pool, nothing was reserved. */
+	layers = gpu->layers;
+	if (layers == NULL)
+		return;
+
+	/* Each picture the frame reserved. */
+	for (index = 0; index < layers->table.count; index++) {
+		layer = wb_vector_at(&layers->table, index);
+		if (layer->state == LAYER_RESERVED)
+			layer->discard = 1;
+	}
+}
+
+/*
  * Tells the pool how the frame that was staged ended: submitted, its reserved
- * pictures are drawn (they hold the pictures of their keys); not submitted
- * (the frame failed or was not drawn), they hold nothing and are free.
+ * pictures are drawn (they hold the pictures of their keys, unless the frame
+ * drew them incomplete); not submitted (the frame failed or was not drawn),
+ * they hold nothing and are free.
  */
 void
 paint_gpu_frame_done(
@@ -374,13 +516,11 @@ paint_gpu_frame_done(
 		layer = wb_vector_at(&layers->table, index);
 		if (layer->state != LAYER_RESERVED)
 			continue;
-		if (submitted) {
+		if (submitted && !layer->discard) {
 			layer->state = LAYER_DRAWN;
 			continue;
 		}
-		layer->state = LAYER_FREE;
-		layer->key = 0;
-		layer->text = 0;
+		layer_free(layer);
 	}
 }
 
@@ -419,6 +559,11 @@ layer_objects(
 
 	/* The pipelines. */
 	error = layer_pipelines(gpu, layers);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* The buffers the compositions read, and the set that names the uniform one. */
+	error = layer_buffers(gpu, layers);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -465,22 +610,8 @@ layer_pass(
 	subpass.colorAttachmentCount = 1U;
 	subpass.pColorAttachments = &reference;
 
-	/* The reads of the image before this pass (a shader of an earlier pass of the frame) are done before it is written. */
-	memset(dependencies, 0, sizeof(dependencies));
-	dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
-	dependencies[0].dstSubpass = 0U;
-	dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-	dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-	dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-	dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-
-	/* The drawing is done before a later pass reads the picture. */
-	dependencies[1].srcSubpass = 0U;
-	dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-	dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-	dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-	dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-	dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	/* The dependencies every pass of the renderer has. */
+	paint_gpu_dependencies(dependencies);
 
 	/* The pass. */
 	memset(&create, 0, sizeof(create));
@@ -762,6 +893,26 @@ layer_objects_free(
 	struct paint_gpu *gpu,
 	struct paint_gpu_layers *layers)
 {
+	/* The buffers and their memory (the uniform block's set goes with its pool). */
+	if (layers->vertex_buffer != VK_NULL_HANDLE)
+		vkDestroyBuffer(gpu->device, layers->vertex_buffer, NULL);
+	if (layers->vertex_memory != VK_NULL_HANDLE) {
+		vkFreeMemory(gpu->device, layers->vertex_memory, NULL);
+		wb_stats_memory_add(WB_MEMORY_GPU, -(int64_t)layers->vertex_memory_bytes);
+	}
+	if (layers->uniform_buffer != VK_NULL_HANDLE)
+		vkDestroyBuffer(gpu->device, layers->uniform_buffer, NULL);
+	if (layers->uniform_memory != VK_NULL_HANDLE) {
+		vkFreeMemory(gpu->device, layers->uniform_memory, NULL);
+		wb_stats_memory_add(WB_MEMORY_GPU, -(int64_t)layers->uniform_memory_bytes);
+	}
+	layers->vertex_buffer = VK_NULL_HANDLE;
+	layers->vertex_memory = VK_NULL_HANDLE;
+	layers->vertex_map = NULL;
+	layers->uniform_buffer = VK_NULL_HANDLE;
+	layers->uniform_memory = VK_NULL_HANDLE;
+	layers->uniform_set = VK_NULL_HANDLE;
+
 	/* The device's objects, children before the objects they were made from. */
 	if (layers->blur != VK_NULL_HANDLE)
 		vkDestroyPipeline(gpu->device, layers->blur, NULL);
@@ -795,7 +946,10 @@ layer_objects_free(
  * Makes the objects of a picture of width by height texels in the table's
  * place layer: the image (color attachment and sampled, in the target's
  * format, device-local), its memory, view, framebuffer in the pictures' pass,
- * and the set that samples it.  What was made goes when a call fails.
+ * and the set that samples it.  What was made goes when a call fails.  The
+ * pool's budget is judged by the memory the image needs (the device's own
+ * figure): when it has no room the oldest pictures are given up for it if
+ * evict says so, and otherwise VK_ERROR_OUT_OF_DEVICE_MEMORY is returned.
  */
 static VkResult
 layer_create(
@@ -803,7 +957,8 @@ layer_create(
 	struct paint_gpu_layers *layers,
 	struct paint_gpu_layer *layer,
 	uint32_t width,
-	uint32_t height)
+	uint32_t height,
+	int evict)
 {
 	VkImageCreateInfo image;
 	VkMemoryRequirements requirements;
@@ -843,6 +998,12 @@ layer_create(
 
 	/* Its memory, in the device's own. */
 	vkGetImageMemoryRequirements(gpu->device, layer->image, &requirements);
+	while (layers->bytes + (size_t)requirements.size > layers->budget) {
+		if (!evict || !layer_evict(gpu, layers, 0)) {
+			layer_destroy(gpu, layers, layer);
+			return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+		}
+	}
 	error = paint_gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &layer->memory, &gpu->operation);
 	if (error != VK_SUCCESS) {
 		layer_destroy(gpu, layers, layer);
@@ -916,6 +1077,7 @@ layer_create(
 	/* The image's memory counts against the budget. */
 	layers->bytes += layer->memory_bytes;
 	layer->state = LAYER_FREE;
+	layer->stamp = wb_stats_now_us();
 
 	/* Succeeded: the picture's objects. */
 	return VK_SUCCESS;
@@ -1057,4 +1219,346 @@ layer_round(
 
 	/* Succeeded: the rounded size. */
 	return steps * LAYER_STEP;
+}
+
+/*
+ * Makes the buffers of the compositions: the uniform block (zeroed, read by
+ * dynamic offset: the filter functions of a composition, the weights of a blur)
+ * with the set that names it, and the vertices of the frame's compositions.
+ */
+static VkResult
+layer_buffers(
+	struct paint_gpu *gpu,
+	struct paint_gpu_layers *layers)
+{
+	VkDescriptorSetAllocateInfo allocate;
+	VkDescriptorBufferInfo block;
+	VkWriteDescriptorSet write;
+	void *map;
+	VkResult error;
+
+	/* The uniform block: room for the largest block a shader reads (a blur's sixty-four vectors) at the first offset, and more for the offsets of the passes of a frame. */
+	error = layer_buffer(gpu, LAYER_UNIFORM_BYTES, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &layers->uniform_buffer, &layers->uniform_memory, &layers->uniform_memory_bytes, &map);
+	if (error != VK_SUCCESS)
+		return error;
+	memset(map, 0, LAYER_UNIFORM_BYTES);
+
+	/* The vertices: a quad of six for each composition the frame can hold. */
+	error = layer_buffer(gpu, (VkDeviceSize)LAYER_QUADS_MAX * 6U * LAYER_VERTEX_BYTES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &layers->vertex_buffer, &layers->vertex_memory, &layers->vertex_memory_bytes, &layers->vertex_map);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* The set of the uniform block, naming the block's first sixty-four vectors (the offset is given when it is bound). */
+	memset(&allocate, 0, sizeof(allocate));
+	allocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+	allocate.descriptorPool = layers->descriptors;
+	allocate.descriptorSetCount = 1U;
+	allocate.pSetLayouts = &layers->uniform_layout;
+	gpu->operation = "vkAllocateDescriptorSets";
+	error = vkAllocateDescriptorSets(gpu->device, &allocate, &layers->uniform_set);
+	if (error != VK_SUCCESS)
+		return error;
+	memset(&block, 0, sizeof(block));
+	block.buffer = layers->uniform_buffer;
+	block.offset = 0U;
+	block.range = LAYER_BLOCK_BYTES;
+	memset(&write, 0, sizeof(write));
+	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	write.dstSet = layers->uniform_set;
+	write.dstBinding = 0U;
+	write.descriptorCount = 1U;
+	write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+	write.pBufferInfo = &block;
+	vkUpdateDescriptorSets(gpu->device, 1U, &write, 0U, NULL);
+
+	/* Succeeded: the buffers and the set. */
+	return VK_SUCCESS;
+}
+
+/* Makes a host-visible buffer of a size and usage with its memory, bound and mapped for good. */
+static VkResult
+layer_buffer(
+	struct paint_gpu *gpu,
+	VkDeviceSize size,
+	VkBufferUsageFlags usage,
+	VkBuffer *buffer,
+	VkDeviceMemory *memory,
+	size_t *bytes,
+	void **map)
+{
+	VkBufferCreateInfo create;
+	VkMemoryRequirements requirements;
+	VkResult error;
+
+	/* The buffer. */
+	memset(&create, 0, sizeof(create));
+	create.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+	create.size = size;
+	create.usage = usage;
+	create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	gpu->operation = "vkCreateBuffer";
+	error = vkCreateBuffer(gpu->device, &create, NULL, buffer);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Its memory, counted as the process's GPU memory (the pool gives it back when it frees it). */
+	vkGetBufferMemoryRequirements(gpu->device, *buffer, &requirements);
+	error = paint_gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, memory, &gpu->operation);
+	if (error != VK_SUCCESS)
+		return error;
+	*bytes = (size_t)requirements.size;
+
+	/* Bound and mapped. */
+	gpu->operation = "vkBindBufferMemory";
+	error = vkBindBufferMemory(gpu->device, *buffer, *memory, 0U);
+	if (error != VK_SUCCESS)
+		return error;
+	gpu->operation = "vkMapMemory";
+	error = vkMapMemory(gpu->device, *memory, 0U, VK_WHOLE_SIZE, 0U, map);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Succeeded: the buffer. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Gives back the pictures the frame being staged took and was not drawn (the
+ * staging starts over): the reserved ones are free, and the frame's count of
+ * pictures starts again.  Pictures found kept stay.
+ */
+void
+layer_frame_reset(
+	struct paint_gpu *gpu)
+{
+	struct paint_gpu_layer *layer;
+	struct paint_gpu_layers *layers;
+	size_t index;
+
+	/* No pool, nothing was taken. */
+	layers = gpu->layers;
+	if (layers == NULL)
+		return;
+	layers->taken = 0;
+
+	/* A reserved picture holds nothing yet. */
+	for (index = 0; index < layers->table.count; index++) {
+		layer = wb_vector_at(&layers->table, index);
+		if (layer->state != LAYER_RESERVED)
+			continue;
+		layer_free(layer);
+	}
+}
+
+/* Frees what a job holds: the commands that draw its picture. */
+void
+layer_job_release(
+	struct paint_gpu_job *job)
+{
+	wb_vector_release(&job->commands);
+}
+
+/*
+ * Writes the compositions of the frame's jobs, a quad of six vertices each in
+ * the jobs' order: the picture's corners put where the group's map takes them
+ * in the parent's pixels, and the part of the picture's image they show.
+ * Counts the shapes the pictures have.
+ */
+VkResult
+layer_stage(
+	struct paint_gpu *gpu)
+{
+	static const float corners[6][2] = {
+		{0.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, 1.0f},
+		{1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}
+	};
+	const struct paint_gpu_job *job;
+	const struct paint_gpu_layer *layer;
+	const struct paint_gpu_layer *other;
+	struct paint_gpu_layers *layers;
+	float *vertex;
+	float x;
+	float y;
+	size_t index;
+	size_t corner;
+	size_t known;
+	size_t shapes;
+	size_t earlier;
+
+	/* No pool, no pictures to compose. */
+	layers = gpu->layers;
+	if (layers == NULL || layers->disabled)
+		return VK_SUCCESS;
+
+	/* The number of different shapes of image the pool holds (each is a render target of its own on some GPUs). */
+	shapes = 0;
+	for (index = 0; index < layers->table.count; index++) {
+		layer = wb_vector_at(&layers->table, index);
+		if (layer->state == LAYER_EMPTY)
+			continue;
+		for (earlier = 0; earlier < index; earlier++) {
+			other = wb_vector_at(&layers->table, earlier);
+			if (other->state != LAYER_EMPTY && other->width == layer->width && other->height == layer->height)
+				break;
+		}
+		if (earlier == index)
+			shapes++;
+	}
+	wb_stats_set(WB_STAT_GPU_LAYER_SHAPES_COUNT, (int64_t)shapes);
+
+	/* A composition for each job, within the room the buffer was made with. */
+	if (gpu->jobs.count > LAYER_QUADS_MAX)
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	vertex = layers->vertex_map;
+	for (index = 0; index < gpu->jobs.count; index++) {
+		job = wb_vector_at(&gpu->jobs, index);
+		layer = wb_vector_at(&layers->table, job->layer);
+		for (corner = 0; corner < 6U; corner++) {
+			/* The corner in the parent's pixels before the map, then where the map puts it. */
+			x = (float)job->origin_x + corners[corner][0] * (float)job->width;
+			y = (float)job->origin_y + corners[corner][1] * (float)job->height;
+			vertex[0] = job->map_x + job->map[0] * (x - job->map_x) + job->map[2] * (y - job->map_y);
+			vertex[1] = job->map_y + job->map[1] * (x - job->map_x) + job->map[3] * (y - job->map_y);
+
+			/* The part of the image the picture fills (the image is a multiple of a step wider). */
+			vertex[2] = corners[corner][0] * (float)job->width / (float)layer->width;
+			vertex[3] = corners[corner][1] * (float)job->height / (float)layer->height;
+
+			/* The clip that cuts it, the same at every corner. */
+			for (known = 0; known < 4U; known++) {
+				vertex[4 + known] = job->clip[known];
+				vertex[8 + known] = job->radius_x[known];
+				vertex[12 + known] = job->radius_y[known];
+			}
+			vertex += LAYER_VERTEX_BYTES / sizeof(float);
+		}
+	}
+
+	/* Succeeded: the compositions are written. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Records the drawing of the pictures that are drawn again, in the order of
+ * the jobs (the pictures inside a picture first): each in a pass of its own,
+ * cleared to transparent, over the picture's size.  A picture that is kept
+ * is not drawn.  Called in the command buffer before the page's pass.
+ */
+void
+layer_record(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands)
+{
+	const struct paint_gpu_job *job;
+	const struct paint_gpu_layer *layer;
+	struct paint_gpu_layers *layers;
+	VkRenderPassBeginInfo pass;
+	VkClearValue clear;
+	VkViewport viewport;
+	VkRect2D scissor;
+	VkExtent2D extent;
+	size_t index;
+
+	/* No pool, no pictures. */
+	layers = gpu->layers;
+	if (layers == NULL || layers->disabled)
+		return;
+
+	/* Each picture to draw. */
+	for (index = 0; index < gpu->jobs.count; index++) {
+		job = wb_vector_at(&gpu->jobs, index);
+		if (job->cached)
+			continue;
+		layer = wb_vector_at(&layers->table, job->layer);
+
+		/* The pass clears the whole image, so the part past the picture is transparent for the sampler's edge. */
+		memset(&clear, 0, sizeof(clear));
+		memset(&pass, 0, sizeof(pass));
+		pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+		pass.renderPass = layers->pass;
+		pass.framebuffer = layer->framebuffer;
+		pass.renderArea.extent.width = layer->width;
+		pass.renderArea.extent.height = layer->height;
+		pass.clearValueCount = 1U;
+		pass.pClearValues = &clear;
+		vkCmdBeginRenderPass(commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
+
+		/* The picture's size is the viewport: its pixels are the picture's texels. */
+		extent.width = job->width;
+		extent.height = job->height;
+		memset(&viewport, 0, sizeof(viewport));
+		viewport.width = (float)extent.width;
+		viewport.height = (float)extent.height;
+		viewport.maxDepth = 1.0f;
+		memset(&scissor, 0, sizeof(scissor));
+		scissor.extent = extent;
+		vkCmdSetViewport(commands, 0U, 1U, &viewport);
+		vkCmdSetScissor(commands, 0U, 1U, &scissor);
+
+		/* The picture's own commands, the pictures inside it composed among them. */
+		paint_gpu_commands_record(gpu, commands, &job->commands, extent);
+		vkCmdEndRenderPass(commands);
+		wb_stats_add(WB_STAT_GPU_LAYER_PASSES_COUNT, 1);
+	}
+}
+
+/*
+ * Records the composition of a job's picture over the drawing in a render pass
+ * that is begun, of an extent: the picture's quad, cut by the parent's clip.
+ * It leaves the pipeline, the sets, the buffer and the push constants those of
+ * the composition, so the caller binds its own again.
+ */
+void
+layer_record_composite(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands,
+	size_t job_index,
+	VkExtent2D extent)
+{
+	const struct paint_gpu_job *job;
+	const struct paint_gpu_layer *layer;
+	struct paint_gpu_layers *layers;
+	VkDescriptorSet sets[2];
+	VkBuffer buffers[1];
+	VkDeviceSize offsets[1];
+	VkRect2D scissor;
+	uint32_t dynamic;
+	float push[12];
+
+	/* The picture and where it goes. */
+	layers = gpu->layers;
+	job = wb_vector_at(&gpu->jobs, job_index);
+	layer = wb_vector_at(&layers->table, job->layer);
+
+	/* The picture as it is, at full opacity: the target's size, mode 0 and the opacity, an empty tint and no functions. */
+	memset(push, 0, sizeof(push));
+	push[0] = (float)extent.width;
+	push[1] = (float)extent.height;
+	push[2] = 0.0f;
+	push[3] = 1.0f;
+
+	/* The picture's set and the uniform block's, with the block's first offset. */
+	sets[0] = layer->set;
+	sets[1] = layers->uniform_set;
+	dynamic = 0U;
+	buffers[0] = layers->vertex_buffer;
+	offsets[0] = 0U;
+	vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layers->composite);
+	vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layers->layout, 0U, 2U, sets, 1U, &dynamic);
+	vkCmdBindVertexBuffers(commands, 0U, 1U, buffers, offsets);
+	vkCmdPushConstants(commands, layers->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0U, sizeof(push), push);
+
+	/* Cut by the parent's clip, in whole pixels as the CPU renderer cuts the picture of a group. */
+	scissor.offset.x = job->scissor[0];
+	scissor.offset.y = job->scissor[1];
+	scissor.extent.width = (uint32_t)(job->scissor[2] - job->scissor[0]);
+	scissor.extent.height = (uint32_t)(job->scissor[3] - job->scissor[1]);
+	vkCmdSetScissor(commands, 0U, 1U, &scissor);
+	vkCmdDraw(commands, 6U, 1U, (uint32_t)(job_index * 6U), 0U);
+
+	/* The scissor is the whole drawing again for what follows. */
+	scissor.offset.x = 0;
+	scissor.offset.y = 0;
+	scissor.extent = extent;
+	vkCmdSetScissor(commands, 0U, 1U, &scissor);
 }
