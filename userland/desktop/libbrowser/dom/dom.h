@@ -913,6 +913,8 @@ int dom_is_host_including_inclusive_ancestor(const struct dom_node *ancestor, co
 int dom_form_listed(const struct dom_element *element);
 int dom_form_control_member(const struct dom_element *element);
 struct dom_element *dom_form_owner(const struct dom_element *element);
+struct dom_element *dom_form_reported_owner(const struct dom_element *element);
+struct dom_element *dom_label_control(const struct dom_element *label);
 int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, struct dom_element *element);
 struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
 void dom_form_past_names_prune(struct dom_element *form);
