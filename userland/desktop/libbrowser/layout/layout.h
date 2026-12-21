@@ -1004,6 +1004,7 @@ int layout_node_bounds_from(const struct layout_tree *tree, const struct layout_
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
 void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);
+layout_unit layout_leading_above(layout_unit leading);
 int layout_caret_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t offset, struct layout_rect *rect);
 int layout_position_at(const struct layout_tree *tree, const struct dom_node *root, layout_unit x, layout_unit y, struct dom_node **node, size_t *offset);
 size_t layout_text_rects(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max);
