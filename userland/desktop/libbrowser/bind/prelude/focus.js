@@ -103,9 +103,9 @@
     }
     function fire(el, type, related) {
       var ev;
-      try { ev = new FocusEvent(type, { relatedTarget: related, bubbles: false }); } catch (e) { ev = new SAFE_EVENT(type); }
+      try { ev = new FocusEvent(type, { __proto__: null, relatedTarget: related, bubbles: false }); } catch (e) { ev = new SAFE_EVENT(type); }
       EVENT_TARGET_DISPATCH(el, ev);
-      try { EVENT_TARGET_DISPATCH(el, new FocusEvent(type === 'focus' ? 'focusin' : 'focusout', { relatedTarget: related, bubbles: true })); } catch (e) { /* no FocusEvent */ }
+      try { EVENT_TARGET_DISPATCH(el, new FocusEvent(type === 'focus' ? 'focusin' : 'focusout', { __proto__: null, relatedTarget: related, bubbles: true })); } catch (e) { /* no FocusEvent */ }
     }
     function member(P, name, value) {
       OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, value: value, writable: true, configurable: true, enumerable: true });

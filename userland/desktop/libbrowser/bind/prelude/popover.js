@@ -18,13 +18,13 @@
     }
     function change(element, to) {
       var from = to === 'open' ? 'closed' : 'open', ev;
-      if (typeof g.ToggleEvent === 'function') ev = new g.ToggleEvent('beforetoggle', { oldState: from, newState: to, cancelable: to === 'open' });
-      else { ev = new SAFE_EVENT('beforetoggle', { cancelable: to === 'open' }); ev.oldState = from; ev.newState = to; }
+      if (typeof g.ToggleEvent === 'function') ev = new g.ToggleEvent('beforetoggle', { __proto__: null, oldState: from, newState: to, cancelable: to === 'open' });
+      else { ev = new SAFE_EVENT('beforetoggle', { __proto__: null, cancelable: to === 'open' }); ev.oldState = from; ev.newState = to; }
       if (!EVENT_TARGET_DISPATCH(element, ev) && to === 'open') return false;
       native.setPopover(element, to === 'open');
       QUEUE_MICROTASK(function () {
         var t;
-        if (typeof g.ToggleEvent === 'function') t = new g.ToggleEvent('toggle', { oldState: from, newState: to });
+        if (typeof g.ToggleEvent === 'function') t = new g.ToggleEvent('toggle', { __proto__: null, oldState: from, newState: to });
         else { t = new SAFE_EVENT('toggle'); t.oldState = from; t.newState = to; }
         EVENT_TARGET_DISPATCH(element, t);
       });

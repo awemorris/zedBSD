@@ -21,7 +21,7 @@
         item = s.queue.shift();
         // A message that could not be written or read only takes its place in the order.
         if (item.failed) continue;
-        ev = new MessageEvent('message', { data: item.data, ports: item.ports });
+        ev = new MessageEvent('message', { __proto__: null, data: item.data, ports: item.ports });
         EVENT_TARGET_DISPATCH(port, ev);
       }
     }, 0);

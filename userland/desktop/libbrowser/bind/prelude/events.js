@@ -90,7 +90,7 @@
     def(g, 'SecurityPolicyViolationEvent', C);
     // The violation of a policy comes as a task, with the target (or null for the document) and the fields in the order above.
     native.setViolationHook(function (target, f) {
-      native.fire(target || g.document, new C('securitypolicyviolation', { bubbles: true, composed: true, documentURI: f[0], referrer: f[1], blockedURI: f[2],
+      native.fire(target || g.document, new C('securitypolicyviolation', { __proto__: null, bubbles: true, composed: true, documentURI: f[0], referrer: f[1], blockedURI: f[2],
         violatedDirective: f[3], effectiveDirective: f[4], originalPolicy: f[5], sourceFile: f[6], sample: f[7], disposition: f[8], statusCode: f[9],
         lineNumber: f[10], columnNumber: f[11] }), 'securitypolicyviolation');
     });
