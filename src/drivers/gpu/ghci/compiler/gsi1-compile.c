@@ -1165,12 +1165,15 @@ gsi1_emit_transcendental(
  * Arithmetic).
  */
 /*
- * Emits rd = 1 / rs.  With the transcendental unit that is its rcp; without
- * it, FPU instructions: |rs| is clamped into [2^-126, 2^126], a first guess
- * comes from an integer subtraction and three Newton steps refine it, and
- * the sign of rs is put back.  A zero or denormal gives +-2^126 and an
- * infinity or larger than 2^126 gives +-2^-126, not the IEEE values.
- * rd may be rs.
+ * Emits rd = 1 / rs in FPU instructions, also on a GPU with the
+ * transcendental unit: the unit may take a group's lanes one after another,
+ * each lane's rcp hundreds of cycles, while the sequence runs on all the
+ * lanes together.  |rs| is clamped into
+ * [2^-126, 2^126], a first guess comes from an integer subtraction and
+ * three Newton steps refine it, and the sign of rs is put back.  A zero or
+ * denormal gives +-2^126 and an infinity or larger than 2^126 gives
+ * +-2^-126, not the IEEE values (Vulkan's accuracy covers only
+ * [2^-126, 2^126]).  rd may be rs.
  */
 int
 gsi1_emit_reciprocal(
@@ -1185,12 +1188,6 @@ gsi1_emit_reciprocal(
 	uint32_t mark;
 	uint32_t step;
 	int error;
-
-	/* The transcendental unit does it in one instruction. */
-	if (lowering->options.no_transcendental == 0U) {
-		gsi1_emit_transcendental(lowering, GSI1_XU_RCP, rd, rs);
-		return 0;
-	}
 
 	/* Takes the four registers the sequence works in, given back after it. */
 	mark = gsi1_scratch_mark(lowering);
@@ -1234,14 +1231,14 @@ gsi1_emit_reciprocal(
 }
 
 /*
- * Emits rd = sqrt(rs), or 1 / sqrt(rs) when inverse is nonzero.  With the
- * transcendental unit that is its rsq or the fsqrt.s instruction; without
- * it, FPU instructions: rs is clamped to the largest finite number, an
- * integer shift and subtraction give a first guess of 1 / sqrt, Goldschmidt
- * steps and one Newton step refine it, and the square root is the product
- * with rs corrected by one more step.  The square root of zero and of a
- * denormal is zero; a negative source gives an unspecified value.
- * rd may be rs.
+ * Emits rd = sqrt(rs), or 1 / sqrt(rs) when inverse is nonzero, in FPU
+ * instructions, also on a GPU with the transcendental unit (whose rsq and
+ * fsqrt.s may take the lanes one after another, as gsi1_emit_reciprocal
+ * says): rs is clamped to the largest finite number, an integer shift and
+ * subtraction give a first guess of 1 / sqrt, Goldschmidt steps and one
+ * Newton step refine it, and the square root is the product with rs
+ * corrected by one more step.  The square root of zero and of a denormal
+ * is zero; a negative source gives an unspecified value.  rd may be rs.
  */
 int
 gsi1_emit_root(
@@ -1257,15 +1254,6 @@ gsi1_emit_root(
 	uint32_t mark;
 	uint32_t step;
 	int error;
-
-	/* The transcendental unit does it in one instruction. */
-	if (lowering->options.no_transcendental == 0U) {
-		if (inverse != 0)
-			gsi1_emit_transcendental(lowering, GSI1_XU_RSQ, rd, rs);
-		else
-			gsi1_emit_float(lowering, GSI1_F7_FSQRT, GSI1_RM_RNE, rd, rs, 0U, 0U);
-		return 0;
-	}
 
 	/* Takes the four registers the sequence works in, given back after it. */
 	mark = gsi1_scratch_mark(lowering);
