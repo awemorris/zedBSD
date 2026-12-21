@@ -249,7 +249,8 @@ struct paint_video_state {
 /*
  * A bitmap the CPU renderer draws into: width by height pixels, each
  * 0xAARRGGBB, rows top to bottom.  The alpha is opaque except in the holes
- * of the video layers (PAINT_VIDEO), where it is 0 with the colors
+ * of the video layers (PAINT_VIDEO), where it is 0 (between 0 and 255
+ * where the rounded corners of a clip cross a hole's pixel) with the colors
  * premultiplied by it.
  */
 struct paint_bitmap {

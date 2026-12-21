@@ -1286,6 +1286,23 @@ paint_video_picture(
 	return video->picture(video->picture_context, item->layer, width, height);
 }
 
+/* Scales every channel of a premultiplied pixel, its alpha too, by a share from 0 to 1. */
+static uint32_t
+software_fade(
+	uint32_t pixel,
+	float keep)
+{
+	uint32_t faded;
+	int shift;
+
+	if (keep <= 0.0f)
+		return 0U;
+	faded = 0U;
+	for (shift = 0; shift <= 24; shift += 8)
+		faded |= (uint32_t)((float)((pixel >> shift) & 0xffU) * keep + 0.5f) << shift;
+	return faded;
+}
+
 /* Draws a video item: transparent where a layer shows it, the picture the CPU holds where there is one, a black rectangle where none does. */
 static void
 software_video(
@@ -1304,12 +1321,17 @@ software_video(
 	int last_y;
 	int x;
 	int y;
+	uint32_t *pixel;
+	float cover;
 
-	/* The hole: every pixel of it is (0, 0, 0, 0). */
+	/* The hole: (0, 0, 0, 0) inside the rounded corners of the clip, the page kept outside them, and faded by the share cut in between. */
 	if (paint_video_hole(item, scroll_y, clip, video, &first_x, &first_y, &last_x, &last_y)) {
 		for (y = first_y; y < last_y && y < bitmap->height; y++) {
-			for (x = first_x; x < last_x && x < bitmap->width; x++)
-				bitmap->pixels[(size_t)y * (size_t)bitmap->width + (size_t)x] = 0U;
+			for (x = first_x; x < last_x && x < bitmap->width; x++) {
+				pixel = &bitmap->pixels[(size_t)y * (size_t)bitmap->width + (size_t)x];
+				cover = clip->round_count > 0 ? paint_clip_cover(clip, x, y) : 1.0f;
+				*pixel = cover >= 1.0f ? 0U : software_fade(*pixel, 1.0f - cover);
+			}
 		}
 		return;
 	}

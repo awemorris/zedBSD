@@ -17,9 +17,10 @@
  * to) gives the CPU renderer's picture.  The instances are drawn in the
  * list's order in one call, and Vulkan blends them in that order.  The
  * hole of a video layer is an instance too, drawn by a second pipeline
- * (the same without blending), so the instances around it are drawn in
- * calls of their own.  A filtered group is drawn apart by the CPU renderer
- * and staged as an image of the atlas.
+ * (the same with a blend that keeps the target by one minus the hole's
+ * alpha), so the instances around it are drawn in calls of their own.  A
+ * filtered group is drawn apart by the CPU renderer and staged as an image
+ * of the atlas.
  */
 
 #include "paint/gpu.h"
@@ -1229,9 +1230,10 @@ gpu_pipeline(
 		gpu->operation = "vkCreateGraphicsPipelines";
 		error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->pipeline);
 
-		/* The holes of video layers are the same pipeline without blending: a hole's color replaces the target's. */
+		/* The holes of video layers are the same pipeline that clears: the target is kept by one minus the hole's alpha. */
 		if (error == VK_SUCCESS) {
-			blend_attachment.blendEnable = VK_FALSE;
+			blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+			blend_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
 			error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->hole_pipeline);
 		}
 	}
@@ -1593,13 +1595,15 @@ gpu_stage_video(
 		return gpu_stage_rect(gpu, &black, scroll_y, extent, clip);
 	}
 
-	/* The hole: its whole pixels, transparent, written without blending. */
+	/* The hole: its whole pixels, an opaque rectangle cut by the clip's rounded corners that clears what it covers. */
 	memset(&instance, 0, sizeof(instance));
 	instance.rect[0] = (float)first_x;
 	instance.rect[1] = (float)first_y;
 	instance.rect[2] = (float)last_x;
 	instance.rect[3] = (float)last_y;
+	instance.color[3] = 1.0f;
 	instance.atlas[2] = GPU_KIND_RECT;
+	gpu_round(&instance, clip);
 	index = gpu->staged.count;
 	error = wb_vector_push(&gpu->staged, &instance);
 	if (error != 0)
