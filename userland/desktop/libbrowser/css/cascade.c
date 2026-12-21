@@ -1495,9 +1495,10 @@ css_engine_compute(
 				 * A style that differs only in its custom properties changes nothing a box is made of (they reach
 				 * a box only through the properties that use them, which differ then): kept as it is now, without
 				 * telling anyone.  A script reads the custom properties from the style the engine keeps (the
-				 * host's custom_style), not from a box's copy of it.
+				 * host's custom_style), not from a box's copy of it.  Not for an element some rule for a
+				 * pseudo-element of it matches: the pseudo-element's properties may use them.
 				 */
-				if (cascade_style_same_but_custom(cached->style, style))
+				if (cascade_style_same_but_custom(cached->style, style) && style->pseudo_elements == 0)
 					same = 1;
 				else if (engine->restyling != NULL)
 					engine->restyling(engine->restyling_context, element, cached->style, style);
@@ -7169,6 +7170,10 @@ cascade_has_mark(
 			highest--;
 	}
 
+	/* A :has() that only looks at siblings is asked of the siblings of the start (or of the children of the parent that changed), never of those of its ancestors. */
+	if ((entry->flags & CSS_HAS_SIBLINGS_ONLY) != 0U)
+		highest = 0;
+
 	/* Walks the start and its ancestors (an element only: a shadow tree's root, or the document, ends it). */
 	distance = 0;
 	for (node = &start->node; node != NULL && node->type == DOM_ELEMENT && distance <= highest; node = node->parent, distance++) {
@@ -7381,11 +7386,13 @@ cascade_has_invalidate(
 		bits |= DOM_CHANGED_STYLE_SIBLINGS;
 	budget = CASCADE_HAS_BUDGET;
 
-	/* Marks the elements each :has() that was reached may be asked of. */
+	/* Marks the elements each :has() that was reached may be asked of (their following siblings only when a + or ~ follows the anchor). */
 	for (index = 0; index < engine->has_entry_count; index++) {
 		if (!hit[index])
 			continue;
-		error = cascade_has_mark(engine, engine->has_entries[index], element, children, bits, &budget);
+		entry = engine->has_entries[index];
+		error = cascade_has_mark(engine, entry, element, children,
+		    (entry->flags & CSS_HAS_ANCHOR_ALONE) != 0U ? bits & ~DOM_CHANGED_STYLE_SIBLINGS : bits, &budget);
 		if (error != 0)
 			return error;
 	}

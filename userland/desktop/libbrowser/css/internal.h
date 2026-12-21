@@ -929,6 +929,8 @@ struct css_keyframes_rule {
 #define CSS_HAS_ANYELEM		0x10U	/* a compound that names no tag, class, id or attribute (:has(> *)), which any element can match */
 #define CSS_HAS_NESTED		0x20U	/* only while the arguments are read: the :has() cannot be traced */
 #define CSS_HAS_STRUCT		0x40U	/* the place among siblings or whether there are children (:first-child, :nth-child, :empty), which a child coming in or going out changes */
+#define CSS_HAS_SIBLINGS_ONLY	0x80U	/* every relative selector joins siblings only (each combinator + or ~): the anchor is a sibling of what it looks at */
+#define CSS_HAS_ANCHOR_ALONE	0x100U	/* no + or ~ follows the anchor's compound in its selector: the anchor's following siblings match as they did */
 
 /* One name a :has() argument looks at: a tag (the element's local name), a class, an id or an attribute (all atoms). */
 enum css_has_kind {
