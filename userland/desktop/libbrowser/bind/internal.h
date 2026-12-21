@@ -352,6 +352,8 @@ struct bind_window {
 	struct bind_host host;
 	/* This child-only C cache owns engine storage without registering VM roots. */
 	struct bind_style_context *style_context;
+	/* The answers the style engine gave for declarations of inline style (style.c owns it), or NULL until the first. */
+	struct style_memo *style_memo;
 	/* A script-created parser is traced and destroyed only through its Window owner. */
 	struct html_parser *document_parser;
 	/* Active parse calls defer requested EOF until the outer native stack unwinds. */
@@ -1095,6 +1097,7 @@ int bind_frame_viewport(struct bind_window *window);
 int bind_style_context_engine(struct bind_window *window, struct css_engine **engine);
 int bind_style_context_compute(struct bind_window *window, struct dom_element *element, struct css_style *style);
 void bind_style_context_release(struct bind_window *window);
+void bind_style_memo_release(struct bind_window *window);
 
 /* Window environment state is traced, disconnected and checkpointed by its owner. */
 void bind_environment_release(struct bind_window *window);

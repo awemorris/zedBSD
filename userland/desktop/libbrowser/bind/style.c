@@ -28,10 +28,29 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The longest property name the accessors are made for, with its terminator. */
 #define STYLE_NAME_MAX		64U
+
+/*
+ * What a window remembers of the style engine's answers about declarations:
+ * a direct-mapped table keyed by the whole text of "name:value" (a longer
+ * declaration is not remembered).  The answer depends on the text alone.
+ */
+#define STYLE_MEMO_ENTRIES	64U
+#define STYLE_MEMO_UNITS	46U
+
+struct style_memo_entry {
+	uint16_t length;
+	uint8_t valid;
+	uint16_t units[STYLE_MEMO_UNITS];
+};
+
+struct style_memo {
+	struct style_memo_entry entries[STYLE_MEMO_ENTRIES];
+};
 
 /*
  * The declarations of a style attribute while one is read or written:
@@ -1606,6 +1625,15 @@ style_remove_from_list(
 	return 0;
 }
 
+/* Frees the window's memory of the style engine's answers. */
+void
+bind_style_memo_release(
+	struct bind_window *window)
+{
+	free(window->style_memo);
+	window->style_memo = NULL;
+}
+
 /* Tells whether the style engine reads a property with a value. */
 static int
 style_valid(
@@ -1615,7 +1643,11 @@ style_valid(
 	int *valid)
 {
 	static const uint16_t colon = ':';
+	struct bind_window *window;
+	struct style_memo_entry *entry;
 	struct wb_units text;
+	uint32_t hash;
+	size_t at;
 	int status;
 
 	/* The declaration's text. */
@@ -1630,8 +1662,31 @@ style_valid(
 		return status;
 	}
 
-	/* The engine's answer. */
+	/* The answer the window's memo has for this declaration, or the engine's. */
+	window = bind_window_of(realm);
+	entry = NULL;
+	if (window != NULL && text.length <= STYLE_MEMO_UNITS) {
+		if (window->style_memo == NULL)
+			window->style_memo = calloc(1, sizeof(*window->style_memo));
+		if (window->style_memo != NULL) {
+			hash = 2166136261U;
+			for (at = 0; at < text.length; at++)
+				hash = (hash ^ text.data[at]) * 16777619U;
+			entry = &window->style_memo->entries[hash & (STYLE_MEMO_ENTRIES - 1U)];
+			if (entry->length == text.length && entry->length != 0 &&
+			    memcmp(entry->units, text.data, text.length * sizeof(uint16_t)) == 0) {
+				*valid = entry->valid;
+				wb_units_release(&text);
+				return 0;
+			}
+		}
+	}
 	status = css_declaration_valid(realm->heap, text.data, text.length, valid);
+	if (status == 0 && entry != NULL) {
+		entry->length = (uint16_t)text.length;
+		entry->valid = (uint8_t)(*valid != 0);
+		memcpy(entry->units, text.data, text.length * sizeof(uint16_t));
+	}
 	wb_units_release(&text);
 	if (status != 0)
 		return status;

@@ -3320,6 +3320,7 @@ window_release(
 	html_parser_destroy(window->document_parser);
 	bind_environment_release(window);
 	bind_style_context_release(window);
+	bind_style_memo_release(window);
 	if (window->realm->host == window)
 		window->realm->host = NULL;
 	window->realm->host_trace = NULL;
