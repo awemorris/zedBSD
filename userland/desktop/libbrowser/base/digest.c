@@ -270,4 +270,3 @@ wb_base64(
 	}
 	return made;
 }
-

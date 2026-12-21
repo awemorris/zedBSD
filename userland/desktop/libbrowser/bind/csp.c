@@ -1604,9 +1604,10 @@ csp_policy_decide(
 
 		/* 'strict-dynamic' trusts what a trusted script made, and no host list. */
 		if (script && (flags & CSP_STRICT_DYNAMIC) != 0U) {
-			parser_created = 0;
-			if (check->request->element != NULL && (check->request->element->node.flags & DOM_NODE_PARSER_CREATED) != 0U)
-				parser_created = 1;
+			/* A source with no element behind it is taken as the parser's, which is the side that closes. */
+			parser_created = 1;
+			if (check->request->element != NULL && (check->request->element->node.flags & DOM_NODE_PARSER_CREATED) == 0U)
+				parser_created = 0;
 			if (!parser_created) {
 				*allowed = 1;
 				return 0;
