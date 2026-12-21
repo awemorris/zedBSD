@@ -99,6 +99,7 @@ bind_click(
 	/* A script's click is untrusted and its view is the window. */
 	event->trusted = 0;
 	event->view = vm_value_cell(window->realm->global);
+	vm_heap_barrier(window->realm->heap, &event->cell, window->realm->global);
 
 	/* The guard covers click, cancellation and the activation's listeners. */
 	element->click_in_progress = 1;
@@ -690,6 +691,7 @@ click_event(
 	if (bind_event_is_mouse(interface)) {
 		event->trusted = 0;
 		event->view = vm_value_cell(window->realm->global);
+		vm_heap_barrier(window->realm->heap, &event->cell, window->realm->global);
 	}
 
 	/* The root slot follows this event through every listener and dispatcher checkpoint. */

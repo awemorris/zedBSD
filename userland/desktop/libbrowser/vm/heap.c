@@ -1042,7 +1042,32 @@ vm_heap_stats(
 }
 
 /*
- * The write barrier's slow path (vm_heap_barrier_card): dirties the card of
+ * The write barrier's call (vm.h), for an owner that is not young and may now
+ * refer to a young cell: dirties the card the owner starts in and the block's
+ * summary, or goes to vm_heap_barrier_sized for a type whose cells may be
+ * large (and for every owner while the barrier is checked).
+ */
+void
+vm_heap_barrier_card(
+	struct vm_heap *heap,
+	struct vm_cell *owner)
+{
+	uintptr_t block;
+
+	/* A type whose cells may be large keeps the card in the large cell's header. */
+	if (((owner->type->flags | heap->head.slow_flags) & VM_CELL_SIZED) != 0U) {
+		vm_heap_barrier_sized(heap, owner);
+		return;
+	}
+
+	/* The card the owner starts in, and the block's summary. */
+	block = (uintptr_t)owner & ~(uintptr_t)VM_HEAP_BLOCK_MASK;
+	((uint8_t *)block)[((uintptr_t)owner & VM_HEAP_BLOCK_MASK) >> VM_HEAP_CARD_SHIFT] = VM_HEAP_CARD_DIRTY;
+	((uint8_t *)block)[VM_HEAP_CARDS_CLEAN] = 0U;
+}
+
+/*
+ * The write barrier's slow path for the sized types (vm_heap_barrier_card): dirties the card of
  * an owner whose type may have large cells, which is the large cell's own
  * card when the owner is one and its block's card otherwise.  While the
  * barrier is checked every owner comes here, and one that is not a cell of

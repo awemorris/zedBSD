@@ -83,8 +83,10 @@ bind_submit_event(
 	/* Roots the event object before constructing its independently traced submitter wrapper. */
 	roots[2] = vm_value_as_cell(value);
 	error = 0;
-	if (submitter != NULL)
+	if (submitter != NULL) {
 		error = bind_wrap(window, &submitter->node, &event->submitter);
+		vm_heap_barrier_value(window->realm->heap, &event->cell, event->submitter);
+	}
 	if (error != 0) {
 		error = submit_release(window->realm->heap, roots, 3U, error);
 		return error;
@@ -194,6 +196,7 @@ submit_construct(
 	event->cancelable = cancelable;
 	event->composed = composed;
 	event->submitter = submitter;
+	vm_heap_barrier_value(realm->heap, &event->cell, submitter);
 
 	/* Releases conversion slots only after the complete event traces all native members. */
 	error = submit_release(realm->heap, roots, 3U, 0);

@@ -525,6 +525,7 @@ canvas_get_context(
 	object->kind = VM_KIND_PLATFORM;
 	object->internal = vm_value_cell(context);
 	element->canvas_context = object;
+	dom_node_barrier(&element->node, object);
 
 	/* Its picture at the attributes' size (an opaque one is black at once), and the page told. */
 	note = canvas_surface_reset(&context->surface, canvas_dimension(element, "width", CANVAS_DEFAULT_WIDTH), canvas_dimension(element, "height", CANVAS_DEFAULT_HEIGHT));
@@ -726,6 +727,7 @@ canvas_style_set(
 			context->surface.state.stroke.source = &made->source;
 		else
 			context->surface.state.fill.source = &made->source;
+		vm_heap_barrier(realm->heap, &context->cell, made);
 		return 0;
 	}
 	status = bind_to_string(realm, args[0], &string);
@@ -2042,6 +2044,7 @@ canvas_source_make(
 	object->kind = VM_KIND_PLATFORM;
 	object->internal = vm_value_cell(cell);
 	cell->object = object;
+	vm_heap_barrier(realm->heap, &cell->cell, object);
 	*made = cell;
 	return 0;
 }

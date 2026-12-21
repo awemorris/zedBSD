@@ -114,6 +114,7 @@ bind_fire_pointer_event(
 	/* The place, the pointer and the other target. */
 	bind_event_set_mouse(event, mouse);
 	event->related = related_value;
+	vm_heap_barrier_value(window->realm->heap, &event->cell, related_value);
 	event->pointer_id = pointer->id;
 	event->pointer_type = pointer->type;
 	event->is_primary = pointer->primary;

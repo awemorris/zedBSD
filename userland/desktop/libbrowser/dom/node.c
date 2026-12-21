@@ -27,29 +27,29 @@ static void character_data_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void doctype_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void attr_trace(struct vm_heap *heap, struct vm_cell *cell);
 
-/* A document, which refers to its children like any node. */
-static const struct vm_cell_type document_type = { "document", node_trace, document_finalize, 0 };
+/* A document, which refers to its children like any node; its finalizer is eager (no lazy sweep), as it edits the heap's list of the cells scanned always. */
+static const struct vm_cell_type document_type = { "document", node_trace, document_finalize, VM_CELL_PRETENURE };
 
 /* A document fragment (a template's contents, a fragment being parsed). */
-static const struct vm_cell_type fragment_type = { "document-fragment", node_trace, NULL, 0 };
+static const struct vm_cell_type fragment_type = { "document-fragment", node_trace, NULL, VM_CELL_PRETENURE };
 static void template_content_trace(struct vm_heap *heap, struct vm_cell *cell);
-static const struct vm_cell_type template_content_type = { "template-content", template_content_trace, NULL, 0 };
+static const struct vm_cell_type template_content_type = { "template-content", template_content_trace, NULL, VM_CELL_PRETENURE };
 
 /* A shadow root, which also refers to its host. */
 static void shadow_trace(struct vm_heap *heap, struct vm_cell *cell);
-static const struct vm_cell_type shadow_type = { "shadow-root", shadow_trace, NULL, 0 };
+static const struct vm_cell_type shadow_type = { "shadow-root", shadow_trace, NULL, VM_CELL_PRETENURE };
 
 /* An element, which also refers to its names, attributes and template contents. */
-static const struct vm_cell_type element_type = { "element", element_trace, element_finalize, 0 };
+static const struct vm_cell_type element_type = { "element", element_trace, element_finalize, VM_CELL_PRETENURE };
 
 /* A native character node owns its C data buffer and traces its optional PI target. */
-static const struct vm_cell_type character_data_type = { "character-data", character_data_trace, character_data_finalize, 0 };
+static const struct vm_cell_type character_data_type = { "character-data", character_data_trace, character_data_finalize, VM_CELL_PRETENURE };
 
 /* A DOCTYPE node, which also refers to its strings. */
-static const struct vm_cell_type doctype_type = { "document-type", doctype_trace, NULL, 0 };
+static const struct vm_cell_type doctype_type = { "document-type", doctype_trace, NULL, VM_CELL_PRETENURE };
 
 /* An Attr, which also refers to its owner element and its names and value. */
-static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL, 0 };
+static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL, VM_CELL_PRETENURE };
 
 static void node_style_reset(struct dom_node *node);
 static void node_style_reset_tree(struct dom_node *root);
@@ -87,6 +87,10 @@ dom_document_create(
 	/* Allocates the document's cell. */
 	document = vm_heap_alloc(heap, &document_type, sizeof(*document));
 	if (document == NULL)
+		return NULL;
+
+	/* Every collection of the young cells traces the document whole, so the stores into it take no barrier. */
+	if (vm_heap_scan_always(heap, &document->node.cell) != 0)
 		return NULL;
 
 	/* The document is its own document. */
@@ -710,6 +714,7 @@ dom_element_add_attribute(
 	attribute->ns = ns;
 	attribute->attr = NULL;
 	element->attribute_count++;
+	dom_attribute_barrier(&element->node, attribute);
 
 	/* No-namespace additions outside a CSSOM update replace any prior precise inline model. */
 	if (ns == DOM_NS_NONE &&
@@ -890,13 +895,16 @@ dom_element_set_style_attribute(
 	roots[4] = &name->cell;
 	updating = element->inline_style_updating;
 	element->inline_style_source = source;
+	dom_node_barrier(&element->node, source);
 	element->inline_style_updating = 1;
 	status = node_set_attribute(element, name, value, &committed);
 	element->inline_style_updating = updating;
 
 	/* Reentrant committed CSSOM changes own their later source; only an uncommitted failure restores the old model. */
-	if (!committed)
+	if (!committed) {
 		element->inline_style_source = old_source;
+		dom_node_barrier(&element->node, old_source);
+	}
 
 cleanup:
 	/* No native frame keeps a retired source or a registry slot after return. */
@@ -969,6 +977,7 @@ dom_element_remove_attribute_record(
 		attr->self = *record;
 		attr->self.attr = NULL;
 		attr->owner = NULL;
+		dom_attribute_barrier(&attr->node, &attr->self);
 	}
 
 	/* Array compaction and select-state updates allocate no VM cells before the hook roots these snapshots. */
@@ -1010,6 +1019,7 @@ dom_element_change_attribute(
 	ns = record->ns;
 	old_value = record->value;
 	record->value = value;
+	dom_node_barrier(&element->node, value);
 	if (ns == DOM_NS_NONE)
 		dom_select_attribute_changed(element, name, 1, 1);
 	node_attribute_changed(element, ns, name, old_value);
@@ -1070,11 +1080,13 @@ dom_element_attach_attr(
 		old->self = *existing;
 		old->self.attr = NULL;
 		old->owner = NULL;
+		dom_attribute_barrier(&old->node, &old->self);
 
 		/* The record becomes the new Attr's. */
 		*existing = attr->self;
 		existing->attr = attr;
 		attr->owner = element;
+		dom_attribute_barrier(&element->node, existing);
 		if (existing->ns == DOM_NS_NONE)
 			dom_select_attribute_changed(element, existing->name, 1, 1);
 		node_attribute_changed(element, existing->ns, existing->name, old_value);
@@ -1095,6 +1107,7 @@ dom_element_attach_attr(
 	record->namespace_uri = attr->self.namespace_uri;
 	record->attr = attr;
 	attr->owner = element;
+	dom_node_barrier(&element->node, record->namespace_uri);
 
 	/* The addition is reported, with no earlier value. */
 	error = node_attribute_notify(element, record->name, record->ns, record->namespace_uri, NULL);
@@ -1396,9 +1409,8 @@ document_finalize(
 {
 	struct dom_document *document;
 
-	UNUSED_PARAMETER(heap);
-
-	/* Subscription tokens independently keep their C registry alive until their cleanup. */
+	/* The heap stops tracing the document whole; subscription tokens independently keep their C registry alive until their cleanup. */
+	vm_heap_scan_always_remove(heap, cell);
 	document = (struct dom_document *)cell;
 	dom_removal_release(document);
 	dom_lookup_release(document);
@@ -2051,6 +2063,7 @@ node_set_attribute(
 		old_value = attribute->value;
 		name = attribute->name;
 		attribute->value = value;
+		dom_node_barrier(&element->node, value);
 		dom_select_attribute_changed(element, name, 1, 1);
 		if (vm_string_equal(old_value, value)) {
 			/* The same value again: no style or layout can differ, so only the quiet generation grows. */

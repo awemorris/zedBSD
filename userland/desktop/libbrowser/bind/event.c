@@ -315,7 +315,7 @@ static int event_is_ui(int interface);
 static int event_ui_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
 static int event_window_value(struct vm_realm *realm, vm_value given, vm_value *view);
 static int event_take_ui_init(struct vm_realm *realm, vm_value init, struct bind_event *event);
-static void event_initialize(struct bind_event *event, struct vm_string *type, int bubbles, int cancelable);
+static void event_initialize(struct vm_heap *heap, struct bind_event *event, struct vm_string *type, int bubbles, int cancelable);
 static int event_build_path(struct bind_window *window, vm_value target, const struct bind_event *event, struct vm_object *path, int *empty);
 static int event_retargets(struct bind_window *window, vm_value target, const struct bind_event *event, const struct vm_object *path, struct vm_object *targets, struct vm_object *relateds);
 static int event_closed_bits(struct bind_window *window, const struct vm_object *path, struct vm_object **closed);
@@ -543,6 +543,7 @@ event_dispatch_run(
 	struct vm_object *path;
 	struct vm_object *targets;
 	struct vm_object *relateds;
+	struct vm_object *closed;
 	struct vm_cell *roots[6];
 	struct dom_node *last_target;
 	struct dom_node *last_related;
@@ -582,6 +583,7 @@ event_dispatch_run(
 	event->target = target;
 	if (event->target_override != VM_VALUE_EMPTY)
 		event->target = event->target_override;
+	vm_heap_barrier_value(window->realm->heap, &event->cell, event->target);
 	event->stop = 0;
 	event->stop_immediate = 0;
 	first_target = event->target;
@@ -606,10 +608,16 @@ event_dispatch_run(
 	}
 	if (status == 0)
 		status = event_retargets(window, target, event, path, targets, relateds);
-	if (status == 0 && !empty)
-		status = event_closed_bits(window, path, &event->path_closed);
-	if (status == 0 && !empty)
+	if (status == 0 && !empty) {
+		/* The bits come back in a local: the call allocates, so the store and its barrier follow it. */
+		status = event_closed_bits(window, path, &closed);
+		event->path_closed = closed;
+		vm_heap_barrier(window->realm->heap, &event->cell, closed);
+	}
+	if (status == 0 && !empty) {
 		event->path = path;
+		vm_heap_barrier(window->realm->heap, &event->cell, path);
+	}
 
 	/* The capture phase, from the top down; the target and a host are at their target. */
 	index = 0;
@@ -621,6 +629,8 @@ event_dispatch_run(
 		at_target = event_item_is_target(targets, index - 1U);
 		event->target = targets->elements[index - 1U];
 		event->related = relateds->elements[index - 1U];
+		vm_heap_barrier_value(window->realm->heap, &event->cell, event->target);
+		vm_heap_barrier_value(window->realm->heap, &event->cell, event->related);
 		status = event_invoke(window, path->elements[index - 1U], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_CAPTURING, EVENT_INVOKE_CAPTURE);
 	}
 
@@ -631,6 +641,8 @@ event_dispatch_run(
 			continue;
 		event->target = targets->elements[index];
 		event->related = relateds->elements[index];
+		vm_heap_barrier_value(window->realm->heap, &event->cell, event->target);
+		vm_heap_barrier_value(window->realm->heap, &event->cell, event->related);
 		status = event_invoke(window, path->elements[index], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_BUBBLING, EVENT_INVOKE_BUBBLE);
 	}
 
@@ -647,9 +659,12 @@ event_dispatch_run(
 	if (status != 0) {
 		event->target = first_target;
 		event->related = first_related;
+		vm_heap_barrier_value(window->realm->heap, &event->cell, first_target);
+		vm_heap_barrier_value(window->realm->heap, &event->cell, first_related);
 	} else if (empty) {
 		event->target = VM_VALUE_NULL;
 		event->related = first_related;
+		vm_heap_barrier_value(window->realm->heap, &event->cell, first_related);
 	} else {
 		/* The outermost target decides: the event no longer names a node of a shadow tree it left. */
 		last = 0;
@@ -731,6 +746,8 @@ bind_listeners_of(
 		*slot = vm_heap_alloc(window->realm->heap, &listeners_type, sizeof(struct bind_listeners));
 		if (*slot == NULL)
 			return ENOMEM;
+		if (node != NULL)
+			dom_node_barrier(node, *slot);
 	}
 
 	/* Succeeded: the listeners (or NULL) are found. */
@@ -753,6 +770,7 @@ bind_node_listeners(
 		node->listeners = vm_heap_alloc(node->document->heap, &listeners_type, sizeof(struct bind_listeners));
 		if (node->listeners == NULL)
 			return ENOMEM;
+		dom_node_barrier(node, node->listeners);
 	}
 
 	/* Succeeded: the listeners (or NULL) are found. */
@@ -766,6 +784,7 @@ bind_node_listeners(
  */
 int
 bind_listeners_add(
+	struct vm_heap *heap,
 	struct bind_listeners *listeners,
 	const struct bind_listener *listener,
 	size_t position)
@@ -790,10 +809,28 @@ bind_listeners_add(
 		position = listeners->count;
 	memmove(&listeners->items[position + 1U], &listeners->items[position], (listeners->count - position) * sizeof(listeners->items[0]));
 	listeners->items[position] = *listener;
+	bind_listener_barrier(heap, listeners, listener);
 
 	/* Succeeded: the target has one listener more. */
 	listeners->count++;
 	return 0;
+}
+
+/*
+ * The write barrier after a listener's values were stored in a target's
+ * listeners (with no allocation since): its type, callback and source text
+ * (its incumbent realm is never young).
+ */
+void
+bind_listener_barrier(
+	struct vm_heap *heap,
+	struct bind_listeners *listeners,
+	const struct bind_listener *listener)
+{
+	/* Each value the listener refers to. */
+	vm_heap_barrier(heap, &listeners->cell, listener->type);
+	vm_heap_barrier_value(heap, &listeners->cell, listener->callback);
+	vm_heap_barrier(heap, &listeners->cell, listener->source);
 }
 
 /* Takes the listener at an index off a target's listeners. */
@@ -1139,6 +1176,7 @@ bind_event_construct(
 	if (status != 0)
 		goto cleanup;
 	event_object->prototype = subclass;
+	vm_heap_barrier(realm->heap, &event_object->cell, subclass);
 
 	/* The init's flags. */
 	status = bind_get_option(realm, init, "bubbles", &present, &value);
@@ -1201,6 +1239,7 @@ bind_event_init_related(
 
 	/* Succeeded: the event has its other target. */
 	event->related = value;
+	vm_heap_barrier_value(realm->heap, &event->cell, value);
 	return 0;
 }
 
@@ -1778,7 +1817,7 @@ event_add_listener(
 	listener.inactive = 0;
 	listener.generation = window->document->generation;
 	listener.incumbent = vm_incumbent_realm(realm->heap);
-	status = bind_listeners_add(listeners, &listener, listeners->count);
+	status = bind_listeners_add(realm->heap, listeners, &listener, listeners->count);
 	if (status != 0)
 		return status;
 	bind_scroll_watch(window, target, type);
@@ -2053,8 +2092,10 @@ event_construct_custom(
 	if (status != 0)
 		return status;
 	status = bind_get_option(realm, js_argument(args, count, 1), "detail", &present, &value);
-	if (status == 0 && present)
+	if (status == 0 && present) {
 		event->detail = value;
+		vm_heap_barrier_value(realm->heap, &event->cell, value);
+	}
 	vm_heap_remove_root(realm->heap, &event_root);
 	if (status != 0)
 		return status;
@@ -2094,8 +2135,10 @@ event_construct_message(
 	status = bind_get_option(realm, js_argument(args, count, 1), "data", &present, &value);
 	if (status != 0)
 		goto cleanup;
-	if (present)
+	if (present) {
 		event->detail = value;
+		vm_heap_barrier_value(realm->heap, &event->cell, value);
+	}
 
 	/* The origin and the last event id are strings. */
 	status = bind_get_option(realm, js_argument(args, count, 1), "origin", &present, &value);
@@ -2106,6 +2149,7 @@ event_construct_message(
 		if (status != 0)
 			goto cleanup;
 		event->origin = text;
+		vm_heap_barrier(realm->heap, &event->cell, text);
 	}
 
 	/* The second string follows the same conversion. */
@@ -2117,23 +2161,28 @@ event_construct_message(
 		if (status != 0)
 			goto cleanup;
 		event->last_event_id = text;
+		vm_heap_barrier(realm->heap, &event->cell, text);
 	}
 
 	/* The sending context and transferred ports. */
 	status = bind_get_option(realm, js_argument(args, count, 1), "source", &present, &value);
 	if (status != 0)
 		goto cleanup;
-	if (present)
+	if (present) {
 		event->source = value;
+		vm_heap_barrier_value(realm->heap, &event->cell, value);
+	}
 	status = bind_get_option(realm, js_argument(args, count, 1), "ports", &present, &value);
 	if (status != 0)
 		goto cleanup;
 	if (present) {
 		event->ports = value;
+		vm_heap_barrier_value(realm->heap, &event->cell, value);
 	} else {
 		status = js_builtin_array(realm, NULL, 0, &event->ports);
 		if (status != 0)
 			goto cleanup;
+		vm_heap_barrier_value(realm->heap, &event->cell, event->ports);
 	}
 
 	/* The message fields are now stored on its traced event state. */
@@ -2298,6 +2347,7 @@ event_construct_error(
 	if (status != 0)
 		goto cleanup;
 	event->detail = member;
+	vm_heap_barrier_value(realm->heap, &event->cell, member);
 
 	/* Filename is a USVString rather than an unmodified DOMString. */
 	status = bind_get_option(realm, init, "filename", &present, &member);
@@ -2309,6 +2359,7 @@ event_construct_error(
 		status = event_error_scalar(realm, member, &event->error_filename);
 		if (status != 0)
 			goto cleanup;
+		vm_heap_barrier(realm->heap, &event->cell, event->error_filename);
 	}
 
 	/* Line numbers use ordinary WebIDL unsigned-long modulo conversion. */
@@ -2333,6 +2384,7 @@ event_construct_error(
 		status = bind_to_string(realm, member, &event->error_message);
 		if (status != 0)
 			goto cleanup;
+		vm_heap_barrier(realm->heap, &event->cell, event->error_message);
 	}
 
 	/* Only after argument conversion does subclass construction consult new.target.prototype. */
@@ -2341,6 +2393,7 @@ event_construct_error(
 	if (status != 0)
 		goto cleanup;
 	wrapper->prototype = prototype;
+	vm_heap_barrier(realm->heap, &wrapper->cell, prototype);
 
 cleanup:
 	/* The returned wrapper owns its state; failure releases the same temporary root. */
@@ -3173,7 +3226,7 @@ event_init(
 		return 0;
 
 	/* Resets only the base Event state, retaining subclass data. */
-	event_initialize(event, type, bubbles, cancelable);
+	event_initialize(realm->heap, event, type, bubbles, cancelable);
 
 	/* Succeeded: the event may be dispatched with its newly initialized base fields. */
 	return 0;
@@ -3232,8 +3285,9 @@ event_init_ui(
 		return 0;
 
 	/* Publishes all initialized fields together after fallible conversions. */
-	event_initialize(event, type, bubbles, cancelable);
+	event_initialize(realm->heap, event, type, bubbles, cancelable);
 	event->view = view;
+	vm_heap_barrier_value(realm->heap, &event->cell, view);
 	event->detail = vm_value_int32(detail);
 
 	/* Succeeded: both base and UI fields describe the newly initialized event. */
@@ -3291,8 +3345,9 @@ event_init_custom(
 		return 0;
 
 	/* Publishes the base fields and the detail together. */
-	event_initialize(event, type, bubbles, cancelable);
+	event_initialize(realm->heap, event, type, bubbles, cancelable);
 	event->detail = detail;
+	vm_heap_barrier_value(realm->heap, &event->cell, detail);
 
 	/* Succeeded: the event may be dispatched. */
 	return 0;
@@ -3402,8 +3457,9 @@ event_init_mouse(
 		return 0;
 
 	/* Publishes the base, UI and pointer fields together. */
-	event_initialize(event, type, bubbles, cancelable);
+	event_initialize(realm->heap, event, type, bubbles, cancelable);
 	event->view = view;
+	vm_heap_barrier_value(realm->heap, &event->cell, view);
 	event->detail = vm_value_int32(detail);
 	event->mouse.client_x = client_x;
 	event->mouse.client_y = client_y;
@@ -3413,6 +3469,7 @@ event_init_mouse(
 	event->screen_x = (double)screen_x;
 	event->screen_y = (double)screen_y;
 	event->related = related;
+	vm_heap_barrier_value(realm->heap, &event->cell, related);
 	event->mouse.modifiers = 0;
 	if (shift)
 		event->mouse.modifiers |= BIND_MOD_SHIFT;
@@ -3736,6 +3793,7 @@ event_take_ui_init(
 	/* Succeeded: the event carries its view and detail. */
 	event->detail = vm_value_int32(detail);
 	event->view = view;
+	vm_heap_barrier_value(realm->heap, &event->cell, view);
 	return 0;
 }
 
@@ -3802,6 +3860,7 @@ event_window_value(
 /* Resets the DOM initialization fields while preserving subclass-specific payloads. */
 static void
 event_initialize(
+	struct vm_heap *heap,
 	struct bind_event *event,
 	struct vm_string *type,
 	int bubbles,
@@ -3816,6 +3875,7 @@ event_initialize(
 	event->target = VM_VALUE_NULL;
 	event->target_override = VM_VALUE_EMPTY;
 	event->type = type;
+	vm_heap_barrier(heap, &event->cell, type);
 	event->bubbles = bubbles;
 	event->cancelable = cancelable;
 
@@ -4339,6 +4399,7 @@ event_invoke(
 	if (event->stop)
 		return 0;
 	event->current_target = current;
+	vm_heap_barrier_value(window->realm->heap, &event->cell, current);
 	event->phase = phase;
 
 	/* A handler attribute (onclick="...") becomes the target's handler before the listeners run. */
@@ -4572,6 +4633,7 @@ event_fire(
 		event->detail = vm_value_int32(mouse->detail);
 	}
 	event->related = related;
+	vm_heap_barrier_value(window->realm->heap, &event->cell, related);
 
 	/* The dispatch. */
 	status = bind_dispatch(window, target_value, event_value, canceled);

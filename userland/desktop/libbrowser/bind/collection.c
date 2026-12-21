@@ -353,6 +353,7 @@ bind_children(
 
 		/* Publish only the successfully constructed complete wrapper into its traced cache. */
 		node->children_collection = wrapper;
+		dom_node_barrier(node, wrapper);
 	}
 
 	/* Succeeded: the node retains the identity of its live element list. */
@@ -389,6 +390,7 @@ bind_child_nodes(
 		if (status != 0)
 			return status;
 		node->child_nodes_collection = wrapper;
+		dom_node_barrier(node, wrapper);
 	}
 
 	/* Succeeded: the node retains the identity of its live child node list. */
@@ -417,6 +419,7 @@ bind_collection_tag_name(
 		return status;
 	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
 	state->filter = &lower->cell;
+	vm_heap_barrier(realm->heap, &state->cell, lower);
 
 	/* Succeeded: the wrapper owns both spellings. */
 	*result = vm_value_cell(wrapper);
@@ -443,6 +446,7 @@ bind_collection_class_name(
 		return status;
 	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
 	state->filter = &names->cell;
+	vm_heap_barrier(realm->heap, &state->cell, names);
 
 	/* Succeeded: the wrapper owns the atoms. */
 	*result = vm_value_cell(wrapper);
@@ -757,6 +761,7 @@ bind_select_options(
 
 		/* Publish only the successfully constructed complete wrapper into its traced cache. */
 		element->options_collection = wrapper;
+		dom_node_barrier(node, wrapper);
 	}
 
 	/* Succeeded: subsequent reads preserve wrapper identity while membership stays live. */
@@ -844,6 +849,7 @@ bind_static_node_list(
 		goto cleanup;
 	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
 	state->filter = &list->cell;
+	vm_heap_barrier(heap, &state->cell, list);
 	*result = vm_value_cell(wrapper);
 
 cleanup:
@@ -2433,6 +2439,7 @@ form_elements(
 
 		/* Publish only the successfully constructed complete wrapper into its traced cache. */
 		element->controls_collection = wrapper;
+		dom_node_barrier(node, wrapper);
 	}
 
 	/* Succeeded: subsequent observations of this form return the same live collection. */
@@ -2808,6 +2815,7 @@ collection_table_get(
 
 		/* Publish only the successfully constructed complete wrapper into its traced cache. */
 		*cache = wrapper;
+		dom_node_barrier(node, wrapper);
 	}
 
 	/* Succeeded: the cached wrapper observes current links in its root's relevant realm. */

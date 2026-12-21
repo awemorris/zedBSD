@@ -489,8 +489,10 @@ bind_remote_child(
 	status = remote_make(owner, BIND_REMOTE_CHILD, frame, vm_value_cell(owner->realm->global), result);
 	if (status != 0)
 		return status;
-	if (vm_value_is_object(*result))
+	if (vm_value_is_object(*result)) {
 		element->frame_proxy = vm_value_as_cell(*result);
+		dom_node_barrier(&element->node, element->frame_proxy);
+	}
 
 	/* Succeeded: the proxy. */
 	return 0;
@@ -694,12 +696,16 @@ bind_remote_deliver(
 	event->detail = value;
 	event->source = source;
 	event->trusted = 1;
+	vm_heap_barrier_value(realm->heap, &event->cell, value);
+	vm_heap_barrier_value(realm->heap, &event->cell, source);
 	event->origin = vm_string_from_utf8(realm->heap, origin, strlen(origin));
 	if (event->origin == NULL) {
 		status = ENOMEM;
 		goto done;
 	}
+	vm_heap_barrier(realm->heap, &event->cell, event->origin);
 	event->ports = ports;
+	vm_heap_barrier_value(realm->heap, &event->cell, ports);
 
 	/* Dispatched now: this is the task. */
 	status = bind_dispatch(window, vm_value_cell(realm->global), event_value, &canceled);
@@ -846,8 +852,10 @@ bind_remote_ready(
 	args[1] = vm_value_cell(realm->global);
 	for (index = 0; index < sizeof(natives) / sizeof(natives[0]); index++) {
 		status = js_builtin_function(realm, natives[index].name, natives[index].length, natives[index].native, NULL, &function);
-		if (status == 0 && natives[index].native == remote_blocked)
+		if (status == 0 && natives[index].native == remote_blocked) {
 			status = js_builtin_string(realm, REMOTE_BLOCKED, &function->data);
+			vm_heap_barrier_value(realm->heap, &function->object.cell, function->data);
+		}
 		if (status == 0)
 			status = js_builtin_value(realm, object, natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 		if (status != 0)

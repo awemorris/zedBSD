@@ -931,6 +931,7 @@ frame_iframe_inserted(
 	element->child_loaded_epoch = element->child_epoch;
 	element->child_attribute = source;
 	element->child_source = source;
+	dom_node_barrier(&element->node, source);
 	element->child_load_seen = 1;
 	bind_window_set_load_ended(child);
 
@@ -1261,12 +1262,14 @@ frame_load_scan(
 		/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
 		if (!element->child_load_seen && element->child_navigation != NULL) {
 			element->child_attribute = source;
+			dom_node_barrier(&element->node, source);
 			error = frame_load_start(page, element, element->child_navigation, frame_load_scripted(element, &unknown));
 			if (error != 0)
 				return error;
 		} else if (!element->child_load_seen || !same) {
 			/* A changed attribute replaces where a script in the child navigated it. */
 			element->child_attribute = source;
+			dom_node_barrier(&element->node, source);
 			element->child_navigation = NULL;
 			bind_session_ask(element, 0);
 			error = frame_load_start(page, element, source, NULL);
@@ -1381,6 +1384,7 @@ frame_load_start(
 
 	/* Publish attempted source identity before any callback or recursively observed checkpoint. */
 	element->child_source = source;
+	dom_node_barrier(&element->node, source);
 	element->child_load_seen = 1;
 	element->child_epoch++;
 	blank = 0;
@@ -2679,6 +2683,7 @@ page_remote_navigate(
 		}
 	}
 	element->child_navigation = string;
+	dom_node_barrier(&element->node, string);
 	free(element->child_initiator);
 	element->child_initiator = copy;
 	free(element->child_referrer);

@@ -142,10 +142,12 @@ clone_shallow(
 
 			/* The traced copy retains the exact attribute URI before the next allocation. */
 			copy_element->attributes[index].namespace_uri = element->attributes[index].namespace_uri;
+			dom_node_barrier(copy, copy_element->attributes[index].namespace_uri);
 		}
 
 		/* Immutable inline declarations keep their precision; later mutations replace only the owning element's source edge. */
 		copy_element->inline_style_source = element->inline_style_source;
+		dom_node_barrier(copy, copy_element->inline_style_source);
 
 		/* Dirty input text and caret keep their established independent-buffer semantics. */
 		error = dom_input_clone_value(copy_element, element);

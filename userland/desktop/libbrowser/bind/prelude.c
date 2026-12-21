@@ -458,6 +458,8 @@ prelude_keep_listeners(
 		return status;
 	window->frame->frame_listeners = vm_value_as_cell(value);
 	window->frame->frame_listeners_origin = string;
+	dom_node_barrier(&window->frame->node, string);
+	dom_node_barrier(&window->frame->node, window->frame->frame_listeners);
 	return 0;
 }
 
@@ -3576,6 +3578,7 @@ bind_navigation_entry(
 	if (status != 0)
 		return status;
 	function->data = inner;
+	vm_heap_barrier_value(realm->heap, &function->object.cell, inner);
 	*result = vm_value_cell(function);
 	return 0;
 }

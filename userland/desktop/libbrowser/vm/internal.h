@@ -77,7 +77,7 @@ struct vm_block {
 	uint8_t marked[VM_BLOCK_CELLS_MAX / 8U];
 };
 
-/* The barrier's inline code finds the cards and the clean byte at the block's start without the structure. */
+/* The barrier (vm_heap_barrier_card) finds the cards and the clean byte at the block's start without the structure. */
 _Static_assert(offsetof(struct vm_block, cards) == 0, "the cards begin the block");
 _Static_assert(offsetof(struct vm_block, clean) == VM_HEAP_CARDS_CLEAN, "the clean byte follows the cards");
 _Static_assert(VM_BLOCK_SIZE == VM_HEAP_BLOCK_MASK + 1U, "the barrier's block mask is the block size");
