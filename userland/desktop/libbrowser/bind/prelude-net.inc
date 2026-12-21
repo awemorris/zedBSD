@@ -19,7 +19,7 @@ static const char prelude_net_source_0[] =
 	"  var OBJECT_DEFINE_PROPERTY = Object.defineProperty;\n"
 	"  function def(o, name, f) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: f, writable: true, configurable: true, enumerable: false }); }\n"
 	"  function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }\n"
-	"  function tag(C, name) { Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true }); }\n"
+	"  function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true }); }\n"
 	"  function lower(s) { return String(s).toLowerCase(); }\n"
 	"  // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.\n"
 	"  function apiBase() { return g.document ? g.document.baseURI : g.location.href; }\n"
@@ -27,7 +27,7 @@ static const char prelude_net_source_0[] =
 	"  // The timers this file's own tasks are queued with, taken before any script of the page runs (a page may replace the globals).\n"
 	"  var SET_TIMEOUT = g.setTimeout, CLEAR_TIMEOUT = g.clearTimeout;\n"
 	"  // The microtask queue, the promises, the listeners and the events of this file's own tasks, taken as the timers are.\n"
-	"  var UNCURRY = Function.prototype.bind.bind(Function.prototype.call), QUEUE_MICROTASK = g.queueMicrotask, SAFE_EVENT = g.Event;\n"
+	"  var UNCURRY = Function.prototype.bind.bind(Function.prototype.call), QUEUE_MICROTASK = g.queueMicrotask, SAFE_EVENT = g.Event, REFLECT_APPLY = Reflect.apply;\n"
 	"  var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);\n"
 	"  var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),\n"
 	"      EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);\n"
@@ -37,7 +37,7 @@ static const char prelude_net_source_0[] =
 	"  var OWN_HANDLERS = new WeakMap(), OBJECT_CREATE = Object.create, WEAK_MAP_GET = Function.prototype.call.bind(WeakMap.prototype.get), WEAK_MAP_SET = Function.prototype.call.bind(WeakMap.prototype.set);\n"
 	"  function ownHandlers(proto, types) {\n"
 	"    types.forEach(function (type) {\n"
-	"      Object.defineProperty(proto, 'on' + type, {\n"
+	"      OBJECT_DEFINE_PROPERTY(proto, 'on' + type, { __proto__: null,\n"
 	"        get: function () { var all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type]; return h ? h.f : null; },\n"
 	"        set: function (v) {\n"
 	"          var all = WEAK_MAP_GET(OWN_HANDLERS, this);\n"
@@ -243,7 +243,7 @@ static const char prelude_net_source_0[] =
 	"      this._index.set(n, p);\n"
 	"    }\n"
 	"    _sorted() { return this._list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }\n"
-	"    forEach(fn, thisArg) { var self = this; this._sorted().forEach(function (p) { fn.call(thisArg, p[1], p[0], self); }); }\n"
+	"    forEach(fn, thisArg) { var self = this; this._sorted().forEach(function (p) { REFLECT_APPLY(fn, thisArg, [p[1], p[0], self]); }); }\n"
 	"    entries() { return this._sorted()[Symbol.iterator](); }\n"
 	"    keys() { return this._sorted().map(function (p) { return p[0]; })[Symbol.iterator](); }\n"
 	"    values() { return this._sorted().map(function (p) { return p[1]; })[Symbol.iterator](); }\n"
@@ -256,10 +256,10 @@ static const char prelude_net_source_0[] =
 	"    return out;\n"
 	"  }\n"
 	"  function parseHeaderLines(text) {\n"
-	"    var h = new Headers();\n"
-	"    String(text || '').split('\\n').forEach(function (line) {\n"
-	"      var i = line.indexOf(':');\n";
+	"    var h = new Headers();\n";
 static const char prelude_net_source_1[] =
+	"    String(text || '').split('\\n').forEach(function (line) {\n"
+	"      var i = line.indexOf(':');\n"
 	"      if (i <= 0) return;\n"
 	"      try { h.append(line.slice(0, i), line.slice(i + 1)); } catch (e) { /* a header the Headers object refuses is dropped */ }\n"
 	"    });\n"
@@ -504,7 +504,7 @@ static const char prelude_net_source_1[] =
 	"      if (!done) out.push(made);\n"
 	"      this._entries = out;\n"
 	"    }\n"
-	"    forEach(fn, thisArg) { var self = this; this._entries.slice().forEach(function (e) { fn.call(thisArg, e[1], e[0], self); }); }\n"
+	"    forEach(fn, thisArg) { var self = this; this._entries.slice().forEach(function (e) { REFLECT_APPLY(fn, thisArg, [e[1], e[0], self]); }); }\n"
 	"    entries() { return this._entries.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }\n"
 	"    keys() { return this._entries.map(function (e) { return e[0]; })[Symbol.iterator](); }\n"
 	"    values() { return this._entries.map(function (e) { return e[1]; })[Symbol.iterator](); }\n"
@@ -532,13 +532,13 @@ static const char prelude_net_source_1[] =
 	"      if (typeof e[1] === 'string') {\n"
 	"        parts.push(utf8Encode(head + 'Content-Disposition: form-data; name=\"' + e[0].replace(/\"/g, '%22') + '\"\\r\\n\\r\\n' + e[1].replace(/\\r?\\n/g, '\\r\\n') + '\\r\\n'));\n"
 	"      } else {\n"
-	"        parts.push(utf8Encode(head + 'Content-Disposition: form-data; name=\"' + e[0].replace(/\"/g, '%22') + '\"; filename=\"' + e[1].name.replace(/\"/g, '%22') + '\"\\r\\n' +\n"
+	"        parts.push(utf8Encode(head + 'Content-Disposition: form-data; name=\"' + e[0].replace(/\"/g, '%22') + '\"; filename=\"' + e[1].name.replace(/\"/g, '%22') + '\"\\r\\n' +\n";
+static const char prelude_net_source_2[] =
 	"          'Content-Type: ' + (e[1].type || 'application/octet-stream') + '\\r\\n\\r\\n'));\n"
 	"        parts.push(e[1]._bytes);\n"
 	"        parts.push(utf8Encode('\\r\\n'));\n"
 	"      }\n"
-	"    });\n";
-static const char prelude_net_source_2[] =
+	"    });\n"
 	"    parts.push(utf8Encode('--' + boundary + '--\\r\\n'));\n"
 	"    return concatBytes(parts);\n"
 	"  }\n"
@@ -586,8 +586,8 @@ static const char prelude_net_source_2[] =
 	"      if (self._body !== null) self._used = true;\n"
 	"      return PROMISE_RESOLVE(self._body);\n"
 	"    }\n"
-	"    Object.defineProperty(P, 'bodyUsed', { get: function () { return this._body !== null && (!!this._used || (!!this._stream && this._stream._disturbed)); }, configurable: true });\n"
-	"    Object.defineProperty(P, 'body', {\n"
+	"    OBJECT_DEFINE_PROPERTY(P, 'bodyUsed', { __proto__: null, get: function () { return this._body !== null && (!!this._used || (!!this._stream && this._stream._disturbed)); }, configurable: true });\n"
+	"    OBJECT_DEFINE_PROPERTY(P, 'body', { __proto__: null,\n"
 	"      get: function () {\n"
 	"        if (this._body === null) return null;\n"
 	"        if (!this._stream) {\n"
@@ -809,15 +809,15 @@ static const char prelude_net_source_2[] =
 	"            // The response is out; its body stream, if it is not finished, fails with the reason.\n"
 	"            if (response && response._body !== null && !response._aborted) {\n"
 	"              response._aborted = true;\n"
-	"              response._abortReason = abortReason();\n"
+	"              response._abortReason = abortReason();\n";
+static const char prelude_net_source_3[] =
 	"              if (response._stream && response._stream._state === 'readable') response._stream._controller.error(response._abortReason);\n"
 	"            }\n"
 	"            return;\n"
 	"          }\n"
 	"          finished = true;\n"
 	"          native.cancel(id);\n"
-	"          reject(abortReason());\n";
-static const char prelude_net_source_3[] =
+	"          reject(abortReason());\n"
 	"        };\n"
 	"        EVENT_TARGET_ADD(signal, 'abort', onabort);\n"
 	"      }\n"
@@ -863,7 +863,7 @@ static const char prelude_net_source_3[] =
 	"  // ---- FileReader (File API): reads a Blob in a later task and reports it through progress events\n"
 	"  function latin1(bytes) {\n"
 	"    var parts = [], i;\n"
-	"    for (i = 0; i < bytes.length; i += 8192) parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)));\n"
+	"    for (i = 0; i < bytes.length; i += 8192) parts.push(REFLECT_APPLY(String.fromCharCode, null, bytes.subarray(i, i + 8192)));\n"
 	"    return parts.join('');\n"
 	"  }\n"
 	"  var READER_EVENTS = ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend'];\n"
@@ -1112,7 +1112,8 @@ static const char prelude_net_source_3[] =
 	"        }\n"
 	"        if (this._method !== 'GET') throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': Failed to load '\" + this._url + \"'.\", 'NetworkError');\n"
 	"        got = native.syncGet(this._url);\n"
-	"        if (got === null) { this._finish(1); throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': Failed to load '\" + this._url + \"'.\", 'NetworkError'); }\n"
+	"        if (got === null) { this._finish(1); throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': Failed to load '\" + this._url + \"'.\", 'NetworkError'); }\n";
+static const char prelude_net_source_4[] =
 	"        this._finish(0, 200, got[0], '', got[1]);\n"
 	"        return;\n"
 	"      }\n"
@@ -1120,8 +1121,7 @@ static const char prelude_net_source_3[] =
 	"        this._timer = SET_TIMEOUT(function () {\n"
 	"          self._timer = 0;\n"
 	"          if (self._id) { native.cancel(self._id); self._id = 0; }\n"
-	"          self._status = 0; self._clear();\n";
-static const char prelude_net_source_4[] =
+	"          self._status = 0; self._clear();\n"
 	"          setState(self, 4);\n"
 	"          fire(self, 'timeout');\n"
 	"          fire(self, 'loadend');\n"

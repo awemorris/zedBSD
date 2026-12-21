@@ -98,10 +98,10 @@
         // The transition ends when its animations have; one a script paused does not end.
         var tick = function () {
           if (t._phase === 'done') return;
-          if (typeof g.__vtPaused === 'function' && g.__vtPaused()) { SET_TIMEOUT(tick, 100); return; }
+          if (vtPausedHook !== null && vtPausedHook()) { SET_TIMEOUT(tick, 100); return; }
           finish(t);
         };
-        SET_TIMEOUT(tick, Math.max(native.viewTransitionDuration(), typeof g.__vtAnimations === 'function' ? g.__vtAnimations() : 0));
+        SET_TIMEOUT(tick, Math.max(native.viewTransitionDuration(), vtAnimationsHook !== null ? vtAnimationsHook() : 0));
       });
     }
     g.Document.prototype.startViewTransition = function startViewTransition(callbackOptions) {

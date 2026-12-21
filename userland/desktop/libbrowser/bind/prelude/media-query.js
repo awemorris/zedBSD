@@ -36,6 +36,20 @@
     if (!st || !(self instanceof MediaQueryList)) throw new TypeError('Illegal invocation');
     return st;
   }
+  // The bookkeeping of a change listener that was added (or is about to be removed) on a list, for the methods of the class below.
+  function mqlAdded(m, st, type, f, options) {
+    var capture = typeof options === 'boolean' ? options : !!(options && options.capture), i;
+    if (String(type) !== 'change' || f === null || f === undefined) return;
+    for (i = 0; i < st.callbacks.length; i++) if (st.callbacks[i].f === f && st.callbacks[i].c === capture) return;
+    st.callbacks.push({ f: f, c: capture });
+    mqlTrack(m, st);
+  }
+  function mqlRemoved(m, st, type, f, options) {
+    var capture = typeof options === 'boolean' ? options : !!(options && options.capture), i;
+    if (String(type) !== 'change') return;
+    for (i = 0; i < st.callbacks.length; i++) if (st.callbacks[i].f === f && st.callbacks[i].c === capture) { st.callbacks.splice(i, 1); break; }
+    mqlUntrack(m, st);
+  }
   class MediaQueryList extends EventTarget {
     constructor(key, media) {
       if (key !== KEY) throw new TypeError('Illegal constructor');
@@ -55,22 +69,17 @@
         mqlTrack(this, st);
       }
     }
-    addListener(f) { this.addEventListener('change', f); }
-    removeListener(f) { this.removeEventListener('change', f); }
+    addListener(f) { var st = mqlOf(this); EVENT_TARGET_ADD(this, 'change', f); mqlAdded(this, st, 'change', f, undefined); }
+    removeListener(f) { var st = mqlOf(this); EVENT_TARGET_REMOVE(this, 'change', f); mqlRemoved(this, st, 'change', f, undefined); }
     addEventListener(type, f, options) {
-      var st = mqlOf(this), capture = typeof options === 'boolean' ? options : !!(options && options.capture), i;
+      var st = mqlOf(this);
       EventTarget.prototype.addEventListener.call(this, type, f, options);
-      if (String(type) !== 'change' || f === null || f === undefined) return;
-      for (i = 0; i < st.callbacks.length; i++) if (st.callbacks[i].f === f && st.callbacks[i].c === capture) return;
-      st.callbacks.push({ f: f, c: capture });
-      mqlTrack(this, st);
+      mqlAdded(this, st, type, f, options);
     }
     removeEventListener(type, f, options) {
-      var st = mqlOf(this), capture = typeof options === 'boolean' ? options : !!(options && options.capture), i;
+      var st = mqlOf(this);
       EventTarget.prototype.removeEventListener.call(this, type, f, options);
-      if (String(type) !== 'change') return;
-      for (i = 0; i < st.callbacks.length; i++) if (st.callbacks[i].f === f && st.callbacks[i].c === capture) { st.callbacks.splice(i, 1); break; }
-      mqlUntrack(this, st);
+      mqlRemoved(this, st, type, f, options);
     }
   }
   tag(MediaQueryList, 'MediaQueryList');

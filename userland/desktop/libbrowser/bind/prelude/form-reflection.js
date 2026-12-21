@@ -7,14 +7,14 @@
   (function () {
     var P;
     function reflect(prop, attr, fallback) {
-      Object.defineProperty(P, prop, {
+      OBJECT_DEFINE_PROPERTY(P, prop, { __proto__: null,
         get: function () { var v = this.getAttribute(attr); return v === null ? fallback : v; },
         set: function (v) { this.setAttribute(attr, String(v)); },
         configurable: true, enumerable: true
       });
     }
     function enumerated(prop, attr, values, fallback) {
-      Object.defineProperty(P, prop, {
+      OBJECT_DEFINE_PROPERTY(P, prop, { __proto__: null,
         get: function () {
           var v = this.getAttribute(attr);
           v = v === null ? '' : v.toLowerCase();

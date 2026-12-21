@@ -113,7 +113,7 @@
     Object.defineProperty(g.HTMLElement.prototype, 'innerText', {
       get: function () { return renderedText(this); },
       set: function (value) {
-        replaceChildren.call(this, textFragment(this, value === null ? '' : value));
+        REFLECT_APPLY(replaceChildren, this, [textFragment(this, value === null ? '' : value)]);
       },
       configurable: true, enumerable: true
     });

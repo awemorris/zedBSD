@@ -18,7 +18,7 @@
   var mseHandlers = new SAFE_WEAK_MAP();
   function mseHandlerAttributes(C, types) {
     types.forEach(function (type) {
-      Object.defineProperty(C.prototype, 'on' + type, {
+      OBJECT_DEFINE_PROPERTY(C.prototype, 'on' + type, { __proto__: null,
         get: function () {
           var all = WEAK_MAP_GET(mseHandlers, this), entry = all && all[type];
           return entry ? entry.fn : null;
@@ -46,7 +46,7 @@
   function mseListSync(list) {
     var i, old = list._n;
     for (i = 0; i < list._items.length; i++) {
-      Object.defineProperty(list, i, { value: list._items[i], writable: false, enumerable: true, configurable: true });
+      OBJECT_DEFINE_PROPERTY(list, i, { __proto__: null, value: list._items[i], writable: false, enumerable: true, configurable: true });
     }
     for (i = list._items.length; i < old; i++) delete list[i];
     list._n = list._items.length;

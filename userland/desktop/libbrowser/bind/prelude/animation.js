@@ -262,7 +262,7 @@
     }
     var plainAnimate = g.Element.prototype.animate;
     def(g.Element.prototype, 'animate', function animate(keyframes, options) {
-      var anim = plainAnimate.call(this, keyframes, options), pseudo = options && typeof options === 'object' ? vtPseudoOf(options.pseudoElement) : null;
+      var anim = REFLECT_APPLY(plainAnimate, this, [keyframes, options]), pseudo = options && typeof options === 'object' ? vtPseudoOf(options.pseudoElement) : null;
       if (pseudo && this === document.documentElement) {
         hidden(anim, '_pseudo', pseudo);
         refreshPseudo(anim);
@@ -272,7 +272,7 @@
     ['play', 'pause', 'finish', 'cancel', '_finish'].forEach(function (name) {
       var original = Animation.prototype[name];
       def(Animation.prototype, name, function () {
-        var r = original.apply(this, arguments);
+        var r = REFLECT_APPLY(original, this, arguments);
         if (this._pseudo) refreshPseudo(this);
         return r;
       });
@@ -281,13 +281,13 @@
       var desc = Object.getOwnPropertyDescriptor(Animation.prototype, 'currentTime');
       Object.defineProperty(Animation.prototype, 'currentTime', {
         get: desc.get,
-        set: function (v) { desc.set.call(this, v); if (this._pseudo) refreshPseudo(this); },
+        set: function (v) { REFLECT_APPLY(desc.set, this, [v]); if (this._pseudo) refreshPseudo(this); },
         configurable: true, enumerable: true
       });
     })();
 
     // How long the animations a script gave to the pseudo-elements of a view transition still run (the transition lasts until they end).
-    def(g, '__vtAnimations', function __vtAnimations() {
+    vtAnimationsHook = function vtAnimations() {
       var longest = 0;
       SET_FOR_EACH(all, function (x) {
         var left;
@@ -296,7 +296,7 @@
         if (left > longest) longest = left;
       });
       return longest;
-    });
+    };
 
     // The UA's CSS animations of a view transition's pseudo-elements, as document.getAnimations() lists them: one per animation name the
     // pseudo-element's computed style has.  Their time is the transition's (a script setting it moves them all).
@@ -365,7 +365,7 @@
         if (!line || sp < 0) return;
         name = line.slice(0, sp);
         ['group', 'image-pair', 'old', 'new'].forEach(function (kind) {
-          var pseudo = '::view-transition-' + kind + '(' + name + ')', cs = nativeGetComputedStyle.call(g, document.documentElement, pseudo), names = cs.animationName;
+          var pseudo = '::view-transition-' + kind + '(' + name + ')', cs = REFLECT_APPLY(nativeGetComputedStyle, g, [document.documentElement, pseudo]), names = cs.animationName;
           if (!names || names === 'none') return;
           names.split(',').forEach(function (n, i) {
             var key = pseudo + '#' + i + n.trim(), made = vtMade.get(key);
@@ -379,14 +379,14 @@
     }
     (function () {
       var original = g.Document.prototype.getAnimations;
-      def(g.Document.prototype, 'getAnimations', function getAnimations() { return original.apply(this, arguments).concat(viewTransitionAnimations()); });
+      def(g.Document.prototype, 'getAnimations', function getAnimations() { return REFLECT_APPLY(original, this, arguments).concat(viewTransitionAnimations()); });
     })();
     // Whether a script paused one of the UA animations of the view transition (the transition then does not end).
-    def(g, '__vtPaused', function __vtPaused() {
+    vtPausedHook = function vtPaused() {
       var paused = false;
       vtMade.forEach(function (x) { if (x._paused === true) paused = true; });
       return paused;
-    });
+    };
     // ---- The computed values of animated properties: CSS transitions, CSS animations and script animations (Element.animate) give a
     // property its value at the time getComputedStyle reads it.  A value is read from its computed text into a typed value, blended
     // (mixed, or added for the composite operations), and written back as the text the engine serializes for the same value.
@@ -767,7 +767,7 @@
         e = document.createElement('div');
         e.style.setProperty(prop, text);
         holder.appendChild(e);
-        v = nativeGetComputedStyle.call(g, e).getPropertyValue(prop) || text;
+        v = REFLECT_APPLY(nativeGetComputedStyle, g, [e]).getPropertyValue(prop) || text;
         holder.removeChild(e);
       }
       canonCache.set(key, v);
@@ -798,10 +798,10 @@
       if (t === 'initial' || t === 'unset') return INITIAL_OF[prop] !== undefined ? INITIAL_OF[prop] : t;
       if (t === 'inherit') {
         parent = el.parentElement || el.parentNode;
-        if (parent && parent.nodeType === 1) return nativeGetComputedStyle.call(g, parent).getPropertyValue(prop);
+        if (parent && parent.nodeType === 1) return REFLECT_APPLY(nativeGetComputedStyle, g, [parent]).getPropertyValue(prop);
         return INITIAL_OF[prop] !== undefined ? INITIAL_OF[prop] : t;
       }
-      if (TYPE_OF[prop] === 'filter' && /currentcolor/i.test(t)) t = t.replace(/currentcolor/gi, nativeGetComputedStyle.call(g, el).getPropertyValue('color'));
+      if (TYPE_OF[prop] === 'filter' && /currentcolor/i.test(t)) t = t.replace(/currentcolor/gi, REFLECT_APPLY(nativeGetComputedStyle, g, [el]).getPropertyValue('color'));
       if (TYPE_OF[prop] !== undefined) {
         v = parseValue(TYPE_OF[prop], t);
         if (!v || (v.t === 'kw' && t !== 'none' && t !== 'auto' && t !== 'content')) return canonical(prop, t);
@@ -1012,7 +1012,7 @@
           if (initial === null) throw domError('initialValue is required for a syntax other than *', 'SyntaxError');
           if (!independent(initial)) throw domError('The initial value is not computationally independent', 'SyntaxError');
         }
-        if (Object.prototype.hasOwnProperty.call(registered, name)) throw domError('The property is already registered', 'InvalidModificationError');
+        if (OBJECT_HAS_OWN(registered, name)) throw domError('The property is already registered', 'InvalidModificationError');
         registered[name] = { syntax: syntax, inherits: inherits, initial: initial };
       });
     }
@@ -1036,13 +1036,13 @@
         rule = findPropertyRule(rules, name);
         if (rule) { value = rule.initialValue; return value === null ? null : value.trim(); }
       }
-      if (Object.prototype.hasOwnProperty.call(registered, name)) return registered[name].initial;
+      if (OBJECT_HAS_OWN(registered, name)) return registered[name].initial;
       return null;
     }
     var nativeGetComputedStyle = g.getComputedStyle;
     if (typeof nativeGetComputedStyle === 'function') {
       def(g, 'getComputedStyle', function getComputedStyle(element, pseudo) {
-        var cs = nativeGetComputedStyle.apply(this, arguments);
+        var cs = REFLECT_APPLY(nativeGetComputedStyle, this, arguments);
         if (pseudo || !element || element.nodeType !== 1) return cs;
         return new Proxy(cs, {
           get: function (target, key) {
@@ -1068,7 +1068,7 @@
               if (key === 'cssText') return target.cssText;
             }
             var v2 = Reflect.get(target, key, target);
-            return typeof v2 === 'function' ? v2.bind(target) : v2;
+            return typeof v2 === 'function' ? FUNCTION_BIND(v2, target) : v2;
           }
         });
       });

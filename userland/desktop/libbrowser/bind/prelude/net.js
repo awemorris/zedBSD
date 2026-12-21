@@ -21,7 +21,7 @@
   var OBJECT_DEFINE_PROPERTY = Object.defineProperty;
   function def(o, name, f) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: f, writable: true, configurable: true, enumerable: false }); }
   function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
-  function tag(C, name) { Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true }); }
+  function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true }); }
   function lower(s) { return String(s).toLowerCase(); }
   // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.
   function apiBase() { return g.document ? g.document.baseURI : g.location.href; }
@@ -29,7 +29,7 @@
   // The timers this file's own tasks are queued with, taken before any script of the page runs (a page may replace the globals).
   var SET_TIMEOUT = g.setTimeout, CLEAR_TIMEOUT = g.clearTimeout;
   // The microtask queue, the promises, the listeners and the events of this file's own tasks, taken as the timers are.
-  var UNCURRY = Function.prototype.bind.bind(Function.prototype.call), QUEUE_MICROTASK = g.queueMicrotask, SAFE_EVENT = g.Event;
+  var UNCURRY = Function.prototype.bind.bind(Function.prototype.call), QUEUE_MICROTASK = g.queueMicrotask, SAFE_EVENT = g.Event, REFLECT_APPLY = Reflect.apply;
   var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);
   var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),
       EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);
@@ -39,7 +39,7 @@
   var OWN_HANDLERS = new WeakMap(), OBJECT_CREATE = Object.create, WEAK_MAP_GET = Function.prototype.call.bind(WeakMap.prototype.get), WEAK_MAP_SET = Function.prototype.call.bind(WeakMap.prototype.set);
   function ownHandlers(proto, types) {
     types.forEach(function (type) {
-      Object.defineProperty(proto, 'on' + type, {
+      OBJECT_DEFINE_PROPERTY(proto, 'on' + type, { __proto__: null,
         get: function () { var all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type]; return h ? h.f : null; },
         set: function (v) {
           var all = WEAK_MAP_GET(OWN_HANDLERS, this);
@@ -245,7 +245,7 @@
       this._index.set(n, p);
     }
     _sorted() { return this._list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }
-    forEach(fn, thisArg) { var self = this; this._sorted().forEach(function (p) { fn.call(thisArg, p[1], p[0], self); }); }
+    forEach(fn, thisArg) { var self = this; this._sorted().forEach(function (p) { REFLECT_APPLY(fn, thisArg, [p[1], p[0], self]); }); }
     entries() { return this._sorted()[Symbol.iterator](); }
     keys() { return this._sorted().map(function (p) { return p[0]; })[Symbol.iterator](); }
     values() { return this._sorted().map(function (p) { return p[1]; })[Symbol.iterator](); }
@@ -505,7 +505,7 @@
       if (!done) out.push(made);
       this._entries = out;
     }
-    forEach(fn, thisArg) { var self = this; this._entries.slice().forEach(function (e) { fn.call(thisArg, e[1], e[0], self); }); }
+    forEach(fn, thisArg) { var self = this; this._entries.slice().forEach(function (e) { REFLECT_APPLY(fn, thisArg, [e[1], e[0], self]); }); }
     entries() { return this._entries.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }
     keys() { return this._entries.map(function (e) { return e[0]; })[Symbol.iterator](); }
     values() { return this._entries.map(function (e) { return e[1]; })[Symbol.iterator](); }
@@ -586,8 +586,8 @@
       if (self._body !== null) self._used = true;
       return PROMISE_RESOLVE(self._body);
     }
-    Object.defineProperty(P, 'bodyUsed', { get: function () { return this._body !== null && (!!this._used || (!!this._stream && this._stream._disturbed)); }, configurable: true });
-    Object.defineProperty(P, 'body', {
+    OBJECT_DEFINE_PROPERTY(P, 'bodyUsed', { __proto__: null, get: function () { return this._body !== null && (!!this._used || (!!this._stream && this._stream._disturbed)); }, configurable: true });
+    OBJECT_DEFINE_PROPERTY(P, 'body', { __proto__: null,
       get: function () {
         if (this._body === null) return null;
         if (!this._stream) {
@@ -862,7 +862,7 @@
   // ---- FileReader (File API): reads a Blob in a later task and reports it through progress events
   function latin1(bytes) {
     var parts = [], i;
-    for (i = 0; i < bytes.length; i += 8192) parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)));
+    for (i = 0; i < bytes.length; i += 8192) parts.push(REFLECT_APPLY(String.fromCharCode, null, bytes.subarray(i, i + 8192)));
     return parts.join('');
   }
   var READER_EVENTS = ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend'];

@@ -129,7 +129,7 @@
   native.portHooks({
     kind: function (x) {
       try {
-        if (Object.prototype.toString.call(x) !== '[object MessagePort]' || typeof x._export !== 'function') return 0;
+        if (OBJECT_TO_STRING(x) !== '[object MessagePort]' || typeof x._export !== 'function') return 0;
         return x._neutered ? 2 : 1;
       } catch (e) { return 0; }
     },
