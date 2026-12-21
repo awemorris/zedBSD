@@ -2136,6 +2136,10 @@ cascade_compute(
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
 
+	/* And in a gradient stop's color. */
+	if (style->stop_color == CSS_CURRENT_COLOR)
+		style->stop_color = style->color;
+
 	/* And in the drop shadows of the filters and in the box shadows' colors. */
 	cascade_effects_color(engine, style);
 	if (style->text_shadow_set && style->text_shadow.color == CSS_CURRENT_COLOR)
@@ -2319,6 +2323,8 @@ css_initial_style(
 	style->stroke_width.value = 1.0f;
 	style->stroke_width.unit = CSS_UNIT_PX;
 	style->stroke_miterlimit = 4.0f;
+	style->stop_color = 0xff000000U;
+	style->stop_opacity = 1.0f;
 	style->background_color = 0;
 	style->background_image = NULL;
 	style->background_more = NULL;
@@ -2648,7 +2654,7 @@ cascade_presentational(
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
 
-	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule and text anchor attributes are presentation attributes: declarations of specificity zero. */
+	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule, text anchor and stop attributes are presentation attributes: declarations of specificity zero. */
 	if (error == 0 && element->ns == DOM_NS_SVG) {
 		value = dom_attribute_ascii(element, "fill");
 		if (value != NULL)
@@ -2701,6 +2707,12 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "dominant-baseline");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_value(&units, "dominant-baseline", value);
+		value = dom_attribute_ascii(element, "stop-color");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "stop-color", value);
+		value = dom_attribute_ascii(element, "stop-opacity");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "stop-opacity", value);
 	}
 
 	/* An svg element's width and height are presentation attributes too, so a percentage is one of the containing block. */
@@ -7795,6 +7807,12 @@ cascade_apply(
 	case CSS_PROP_STROKE_MITERLIMIT:
 		style->stroke_miterlimit = value->number;
 		break;
+	case CSS_PROP_STOP_COLOR:
+		style->stop_color = value->color;
+		break;
+	case CSS_PROP_STOP_OPACITY:
+		style->stop_opacity = value->number;
+		break;
 	case CSS_PROP_STROKE_WIDTH:
 		style->stroke_width = cascade_length(engine, value, style->font_size);
 		break;
@@ -8516,6 +8534,12 @@ cascade_inherit(
 		break;
 	case CSS_PROP_STROKE_MITERLIMIT:
 		style->stroke_miterlimit = parent->stroke_miterlimit;
+		break;
+	case CSS_PROP_STOP_COLOR:
+		style->stop_color = parent->stop_color;
+		break;
+	case CSS_PROP_STOP_OPACITY:
+		style->stop_opacity = parent->stop_opacity;
 		break;
 	case CSS_PROP_FILL_RULE:
 		style->fill_rule = parent->fill_rule;
