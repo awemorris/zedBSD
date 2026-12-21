@@ -928,6 +928,48 @@ text_font_char_widths(
 }
 
 /*
+ * Reports a font's x-height in pixels, unrounded, as Chromium's font code
+ * takes it: the OS/2 table's sxHeight scaled to the font's size.  Returns
+ * ENOENT when the face lacks the tables or the OS/2 table is too old to
+ * carry the value.
+ */
+int
+text_font_x_height(
+	struct text_system *system,
+	const struct text_font *font,
+	float *x_height)
+{
+	const unsigned char *head;
+	const unsigned char *os2;
+	struct text_face *face;
+	unsigned units_per_em;
+	unsigned version;
+	int x_height_units;
+
+	/* The two tables of the face's file. */
+	face = &system->faces[font->face];
+	if (face->bytes == NULL)
+		return ENOENT;
+	head = font_table(&face->bytes->data, "head", 44U);
+	os2 = font_table(&face->bytes->data, "OS/2", 88U);
+	if (head == NULL || os2 == NULL)
+		return ENOENT;
+
+	/* unitsPerEm from head, version and sxHeight from OS/2 (big-endian); version 2 is the first with sxHeight. */
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	version = ((unsigned)os2[0] << 8) | (unsigned)os2[1];
+	x_height_units = (int)(int16_t)(((unsigned)os2[86] << 8) | (unsigned)os2[87]);
+	if (version < 2U || units_per_em == 0 || x_height_units <= 0)
+		return ENOENT;
+
+	/* Scaled to the size and left fractional. */
+	*x_height = (float)x_height_units * font->size / (float)units_per_em;
+
+	/* Succeeded: the x-height is reported. */
+	return 0;
+}
+
+/*
  * Finds the glyph of a code point in a font (or, when the font lacks it,
  * in the fallback), with its advance and, when asked, its bitmap.
  *
