@@ -1451,9 +1451,30 @@ browser_view_process(
 	view_process_round(view);
 	view_stats_poll(view);
 
-	/* The round is over: the dead cells the last collection left unfinalized, for a moment. */
+	/*
+	 * The round is over: a collection due soon runs now, when the view is
+	 * the program's own (the script thread of a view with its own threads
+	 * collects before its wait), then the dead cells the last collection
+	 * left unfinalized, for a moment.
+	 */
+	if (view->page != NULL && view_front_of(view) == NULL)
+		(void)vm_heap_idle_collect(view->page->heap);
 	if (view->page != NULL)
 		(void)vm_heap_idle_sweep(view->page->heap, VIEW_IDLE_SWEEP_US);
+}
+
+/* Collects the page's heap while the view waits, when its collection is due soon; whether it did. */
+int
+view_idle_collect(
+	struct browser_view *view)
+{
+	int collected;
+
+	/* No page, no heap. */
+	if (view->page == NULL)
+		return 0;
+	collected = vm_heap_idle_collect(view->page->heap);
+	return collected;
 }
 
 /* Does the round of a view that runs on this thread (browser_view_process). */

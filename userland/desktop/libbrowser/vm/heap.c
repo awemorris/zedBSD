@@ -2755,6 +2755,31 @@ vm_heap_idle_sweep(
 	return left;
 }
 
+/*
+ * Collects while the heap's thread waits, when the bytes allocated since the
+ * last collection have passed three quarters of the threshold: the
+ * collection that would soon start in an allocation does not fall on the
+ * next input then.  Reports whether it collected.  Only the thread that owns
+ * the heap calls it, between its rounds of work; a heap that is lent, or
+ * collects at every allocation, is left alone.
+ */
+int
+vm_heap_idle_collect(
+	struct vm_heap *heap)
+{
+	/* Only the thread that owns the heap collects it, between collections. */
+	if (heap->collecting || heap->lent != 0U || heap_borrower)
+		return 0;
+
+	/* Not due soon. */
+	if (heap->threshold == 0U || heap->allocated_since < heap->threshold - heap->threshold / 4U)
+		return 0;
+
+	/* The collection. */
+	vm_heap_collect(heap);
+	return 1;
+}
+
 /* Sweeps the large cells: finalizes and frees the unmarked ones and closes the gaps. */
 static void
 heap_sweep_large(
