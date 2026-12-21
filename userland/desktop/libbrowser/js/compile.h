@@ -83,9 +83,10 @@ extern const uint16_t js_import_meta_name[JS_IMPORT_META_NAME_LENGTH];
 /*
  * The name of the hidden binding of a sloppy function that holds the
  * object its direct eval code declares vars in (undefined until the first
- * is declared), and its length.
+ * is declared, "#eval.vars"), and its length: no identifier or private
+ * name can be it.
  */
-#define JS_EVAL_NAME_LENGTH	5U
+#define JS_EVAL_NAME_LENGTH	10U
 extern const uint16_t js_eval_name[JS_EVAL_NAME_LENGTH];
 
 /*
@@ -111,21 +112,26 @@ extern const uint16_t js_eval_name[JS_EVAL_NAME_LENGTH];
 
 /*
  * The name of the hidden binding that keeps a with statement's object, in
- * the with's own scope (a name no identifier can have), and its length.
+ * the with's own scope ("#with.object"), and its length: no identifier or
+ * private name can be it.
  */
-#define JS_WITH_NAME_LENGTH	5U
+#define JS_WITH_NAME_LENGTH	12U
 extern const uint16_t js_with_name[JS_WITH_NAME_LENGTH];
 
-/* The name of the hidden binding that keeps a method's home object for the arrow functions inside it, and its length. */
-#define JS_HOME_NAME_LENGTH	5U
+/*
+ * The name of the hidden binding that keeps a method's home object for
+ * the arrow functions inside it ("#home.object"), and its length: no
+ * identifier or private name can be it.
+ */
+#define JS_HOME_NAME_LENGTH	12U
 extern const uint16_t js_home_name[JS_HOME_NAME_LENGTH];
 
 /*
  * The name of the hidden binding that keeps a function's this for the
- * arrow functions inside it (a name no identifier can have), and its
- * length.
+ * arrow functions inside it ("#this.value"), and its length: no
+ * identifier or private name can be it.
  */
-#define JS_THIS_NAME_LENGTH	5U
+#define JS_THIS_NAME_LENGTH	11U
 extern const uint16_t js_this_name[JS_THIS_NAME_LENGTH];
 
 /* The kinds of scope. */
