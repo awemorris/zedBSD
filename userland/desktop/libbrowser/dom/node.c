@@ -28,28 +28,28 @@ static void doctype_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void attr_trace(struct vm_heap *heap, struct vm_cell *cell);
 
 /* A document, which refers to its children like any node. */
-static const struct vm_cell_type document_type = { "document", node_trace, document_finalize, 0 };
+static const struct vm_cell_type document_type = { "document", node_trace, document_finalize, VM_CELL_PRETENURE };
 
 /* A document fragment (a template's contents, a fragment being parsed). */
-static const struct vm_cell_type fragment_type = { "document-fragment", node_trace, NULL, 0 };
+static const struct vm_cell_type fragment_type = { "document-fragment", node_trace, NULL, VM_CELL_PRETENURE };
 static void template_content_trace(struct vm_heap *heap, struct vm_cell *cell);
-static const struct vm_cell_type template_content_type = { "template-content", template_content_trace, NULL, 0 };
+static const struct vm_cell_type template_content_type = { "template-content", template_content_trace, NULL, VM_CELL_PRETENURE };
 
 /* A shadow root, which also refers to its host. */
 static void shadow_trace(struct vm_heap *heap, struct vm_cell *cell);
-static const struct vm_cell_type shadow_type = { "shadow-root", shadow_trace, NULL, 0 };
+static const struct vm_cell_type shadow_type = { "shadow-root", shadow_trace, NULL, VM_CELL_PRETENURE };
 
 /* An element, which also refers to its names, attributes and template contents. */
-static const struct vm_cell_type element_type = { "element", element_trace, element_finalize, 0 };
+static const struct vm_cell_type element_type = { "element", element_trace, element_finalize, VM_CELL_PRETENURE };
 
 /* A native character node owns its C data buffer and traces its optional PI target. */
-static const struct vm_cell_type character_data_type = { "character-data", character_data_trace, character_data_finalize, 0 };
+static const struct vm_cell_type character_data_type = { "character-data", character_data_trace, character_data_finalize, VM_CELL_PRETENURE };
 
 /* A DOCTYPE node, which also refers to its strings. */
-static const struct vm_cell_type doctype_type = { "document-type", doctype_trace, NULL, 0 };
+static const struct vm_cell_type doctype_type = { "document-type", doctype_trace, NULL, VM_CELL_PRETENURE };
 
 /* An Attr, which also refers to its owner element and its names and value. */
-static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL, 0 };
+static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL, VM_CELL_PRETENURE };
 
 static void node_style_reset(struct dom_node *node);
 static void node_style_reset_tree(struct dom_node *root);
@@ -86,6 +86,10 @@ dom_document_create(
 	/* Allocates the document's cell. */
 	document = vm_heap_alloc(heap, &document_type, sizeof(*document));
 	if (document == NULL)
+		return NULL;
+
+	/* Every collection of the young cells traces the document whole, so the stores into it take no barrier. */
+	if (vm_heap_scan_always(heap, &document->node.cell) != 0)
 		return NULL;
 
 	/* The document is its own document. */
@@ -1393,9 +1397,8 @@ document_finalize(
 {
 	struct dom_document *document;
 
-	UNUSED_PARAMETER(heap);
-
-	/* Subscription tokens independently keep their C registry alive until their cleanup. */
+	/* The heap stops tracing the document whole; subscription tokens independently keep their C registry alive until their cleanup. */
+	vm_heap_scan_always_remove(heap, cell);
 	document = (struct dom_document *)cell;
 	dom_removal_release(document);
 	dom_lookup_release(document);
