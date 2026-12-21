@@ -1228,9 +1228,11 @@ view_remotes_deliver(
 			break;
 		case REMOTE_UP_NAVIGATE:
 			remote_initiator(up->origin, &initiator);
-			if (up->target == BIND_REMOTE_CHILD)
+			if (up->target == BIND_REMOTE_CHILD) {
+				/* Before the load can start: the document it pages out reads the kind. */
+				bind_session_ask(element, up->replace);
 				error = page_remote_navigate(remote->page, element, &initiator, up->referrer, up->referrer_policy, up->url);
-			else if (window != NULL)
+			} else if (window != NULL)
 				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace);
 			break;
 		case REMOTE_UP_JOINT:
@@ -1673,8 +1675,6 @@ remote_navigate(
 	struct page *page;
 	int error;
 
-	UNUSED_PARAMETER(replace);
-
 	/* The frame (the view's agent is held: its element and page are the caller's to read). */
 	remotes = view_frames_remotes(context);
 	if (kind != BIND_REMOTE_CHILD)
@@ -1690,9 +1690,12 @@ remote_navigate(
 		return ENOENT;
 	wb_buffer_init(&referrer);
 	error = from != NULL ? bind_window_referrer_url(from, &referrer) : 0;
-	if (error == 0)
+	/* The kind first, before the load can start: the document it pages out reads it. */
+	if (error == 0) {
+		bind_session_ask(element, replace);
 		error = page_remote_navigate(page, element, from != NULL ? bind_window_origin(from) : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL,
 		    from != NULL ? bind_window_referrer_policy(from) : 0, url);
+	}
 	wb_buffer_release(&referrer);
 	return error;
 }
