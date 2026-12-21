@@ -4,14 +4,14 @@
 
   // ---- Language additions
   if (!Object.fromEntries) {
-    def(Object, 'fromEntries', function fromEntries(entries) {
+    hidden(Object, 'fromEntries', function fromEntries(entries) {
       var o = {}, e;
       for (e of entries) o[e[0]] = e[1];
       return o;
     });
   }
   if (!String.prototype.matchAll) {
-    def(String.prototype, 'matchAll', function matchAll(re) {
+    hidden(String.prototype, 'matchAll', function matchAll(re) {
       var s = String(this), r, out = [], m;
       if (typeof re === 'string') r = new RegExp(re, 'g');
       else {
@@ -30,10 +30,10 @@
         hidden(this, 'name', 'AggregateError');
       }
     }
-    def(g, 'AggregateError', AggregateError);
+    hidden(g, 'AggregateError', AggregateError);
   }
   if (!Error.captureStackTrace) {
-    def(Error, 'captureStackTrace', function captureStackTrace(o) {
+    hidden(Error, 'captureStackTrace', function captureStackTrace(o) {
       hidden(o, 'stack', String(o && o.name ? o.name + ': ' + o.message : o));
     });
   }

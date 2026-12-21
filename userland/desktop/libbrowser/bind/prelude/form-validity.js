@@ -248,7 +248,7 @@
       });
     });
     tag(ValidityState, 'ValidityState');
-    hidden(g, 'ValidityState', ValidityState);
+    def(g, 'ValidityState', ValidityState);
     CONTROLS.forEach(function (name) {
       var P = g[name] && g[name].prototype;
       if (!P || 'validity' in P) return;
