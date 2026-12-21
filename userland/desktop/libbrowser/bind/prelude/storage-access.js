@@ -14,3 +14,73 @@
     op('hasStorageAccess', function hasStorageAccess() { return brand(this, 'hasStorageAccess') || Promise.resolve(true); });
     op('requestStorageAccess', function requestStorageAccess() { return brand(this, 'requestStorageAccess') || Promise.resolve(undefined); });
   })();
+
+  // ---- The storage event: a change of a Storage area is told, as a later task, to the other windows of this agent whose documents have the same origin
+  if (typeof g.Storage === 'function' && typeof g.StorageEvent === 'function') (function () {
+    var P = g.Storage.prototype, set = P.setItem, remove = P.removeItem, clearAll = P.clear;
+    var get = UNCURRY(P.getItem), length = UNCURRY(Object.getOwnPropertyDescriptor(P, 'length').get), frames = new SAFE_WEAK_MAP();
+    // The accessors and methods the walk reads, taken now (a page may replace them): the getter of a name found along an object's prototypes.
+    function getter(o, name) {
+      var d;
+      for (; o; o = Object.getPrototypeOf(o)) {
+        d = Object.getOwnPropertyDescriptor(o, name);
+        if (d) return d.get ? UNCURRY(d.get) : null;
+      }
+      return null;
+    }
+    var windowProto = Object.getPrototypeOf(g);
+    var topOf = getter(windowProto, 'top'), localOf = getter(windowProto, 'localStorage'), sessionOf = getter(windowProto, 'sessionStorage');
+    var urlOf = getter(g.Document.prototype, 'URL'), byTag = UNCURRY(g.Document.prototype.getElementsByTagName);
+    var frameWindow = [getter(g.HTMLIFrameElement && g.HTMLIFrameElement.prototype, 'contentWindow'), getter(g.HTMLFrameElement && g.HTMLFrameElement.prototype, 'contentWindow')];
+    function tell(area, k, o, n) {
+      var name, url, origin, top;
+      function each(w) {
+        var d, i, j, list, c;
+        try {
+          if (w !== g && w.origin === origin) send(w);
+          d = w.document;
+          list = WEAK_MAP_GET(frames, d);
+          if (!list) { list = [byTag(d, 'iframe'), byTag(d, 'frame')]; WEAK_MAP_SET(frames, d, list); }
+          for (j = 0; j < 2; j++) if (frameWindow[j]) for (i = 0; i < list[j].length; i++) { c = frameWindow[j](list[j][i]); if (c) each(c); }
+        } catch (e) { return; }
+      }
+      function send(w) {
+        var a = w[name];
+        w.setTimeout(function () { w.dispatchEvent(new w.StorageEvent('storage', { key: k, oldValue: o, newValue: n, url: url, storageArea: a })); }, 0);
+      }
+      try {
+        if (!topOf || !urlOf || !localOf || !sessionOf) return;
+        name = area === localOf(g) ? 'localStorage' : 'sessionStorage';
+        url = urlOf(g.document);
+        origin = g.origin;
+        top = topOf(g);
+        each(top);
+      } catch (e) { return; }
+    }
+    function op(name, f) {
+      var d = Object.getOwnPropertyDescriptor(P, name);
+      d.value = f;
+      Object.defineProperty(P, name, d);
+    }
+    op('setItem', function setItem(k, v) {
+      k = `${k}`;
+      if (arguments.length > 1) { v = `${v}`; arguments[1] = v; }
+      var o = get(this, k), n;
+      arguments[0] = k;
+      REFLECT_APPLY(set, this, arguments);
+      n = get(this, k);
+      if (o !== n) tell(this, k, o, n);
+    });
+    op('removeItem', function removeItem(k) {
+      k = `${k}`;
+      var o = get(this, k);
+      arguments[0] = k;
+      REFLECT_APPLY(remove, this, arguments);
+      if (o !== null) tell(this, k, o, null);
+    });
+    op('clear', function clear() {
+      var had = length(this);
+      REFLECT_APPLY(clearAll, this, arguments);
+      if (had !== 0) tell(this, null, null, null);
+    });
+  })();

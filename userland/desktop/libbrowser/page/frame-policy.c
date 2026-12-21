@@ -8,9 +8,10 @@
 /*
  * Whether a response may be shown in a frame: the frame-ancestors directive
  * of its Content-Security-Policy headers and its X-Frame-Options headers,
- * checked against the origins of the documents that would embed it; and
- * the sandboxing flags the sandbox directive of the Content-Security-Policy
- * headers sets on the document a response becomes.
+ * checked against the origins of the documents that would embed it; the
+ * sandboxing flags the sandbox directive of the Content-Security-Policy
+ * headers sets on the document a response becomes; and the policies the
+ * headers give the document's window.
  *
  * Nothing here touches a DOM or a VM: the headers, the response's URL and
  * the embedding origins go in, a verdict and the console's message come out.
@@ -23,9 +24,6 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* The largest port number. */
-#define POLICY_PORT_MAX		65535L
 
 /* What the X-Frame-Options headers of a response say, as a set of values. */
 struct policy_xfo {
@@ -49,15 +47,6 @@ static int policy_equal(const char *text, size_t length, const char *literal);
 static int policy_equal_text(const char *left, size_t left_length, const char *right, size_t right_length);
 static void policy_trim(const char **start, const char **end, int wide);
 static int policy_header_next(const char **cursor, const char *end, const char **name, size_t *name_length, const char **value, size_t *value_length);
-static int policy_scheme_valid(const char *text, size_t length);
-static int policy_scheme_match(const char *wanted, size_t wanted_length, const char *scheme);
-static int policy_effective_port(const struct net_url *url);
-static int policy_host_matches(const char *pattern, size_t pattern_length, const char *host);
-static int policy_port_matches(const char *port, size_t port_length, const struct net_url *url);
-static int policy_host_source_matches(const char *expression, size_t length, const struct net_url *url, const struct net_url *self);
-static int policy_self_matches(const struct net_url *url, const struct net_url *self);
-static int policy_expression_matches(const char *expression, size_t length, const struct net_url *url, const struct net_url *self);
-static int policy_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self);
 static int policy_ancestors_match(const char *list, size_t list_length, const char *ancestors, size_t ancestors_length, const struct net_url *self, int *matches);
 static int policy_check_csp(const char *headers, size_t headers_length, const char *ancestors, size_t ancestors_length, const struct net_url *self, const struct wb_buffer *origin, int *verdict, int *has_ancestors, struct wb_buffer *message);
 static int policy_xfo_scan(const char *headers, size_t headers_length, struct policy_xfo *scan);
@@ -257,333 +246,6 @@ policy_header_next(
 	return 0;
 }
 
-/* Tells whether a text is a scheme: a letter, then letters, digits, "+", "-" or ".". */
-static int
-policy_scheme_valid(
-	const char *text,
-	size_t length)
-{
-	size_t index;
-	int c;
-
-	/* A scheme starts with a letter. */
-	if (length == 0)
-		return 0;
-	c = policy_lower((unsigned char)text[0]);
-	if (c < 'a' || c > 'z')
-		return 0;
-
-	/* The rest has the characters a scheme may have. */
-	for (index = 1; index < length; index++) {
-		c = policy_lower((unsigned char)text[index]);
-		if (c >= 'a' && c <= 'z')
-			continue;
-		if (c >= '0' && c <= '9')
-			continue;
-		if (c == '+' || c == '-' || c == '.')
-			continue;
-		return 0;
-	}
-
-	/* Succeeded: the text is a scheme. */
-	return 1;
-}
-
-/* Tells whether a scheme in a source expression covers a URL's scheme (http covers https, ws covers wss, http and https, wss covers https). */
-static int
-policy_scheme_match(
-	const char *wanted,
-	size_t wanted_length,
-	const char *scheme)
-{
-	size_t length;
-
-	/* The same scheme. */
-	length = strlen(scheme);
-	if (policy_equal_text(wanted, wanted_length, scheme, length))
-		return 1;
-
-	/* A secure scheme answers the plain one it upgrades. */
-	if (policy_equal(wanted, wanted_length, "http") && policy_equal(scheme, length, "https"))
-		return 1;
-	if (policy_equal(wanted, wanted_length, "ws")) {
-		if (policy_equal(scheme, length, "wss"))
-			return 1;
-		if (policy_equal(scheme, length, "http"))
-			return 1;
-		if (policy_equal(scheme, length, "https"))
-			return 1;
-	}
-	if (policy_equal(wanted, wanted_length, "wss") && policy_equal(scheme, length, "https"))
-		return 1;
-
-	/* Failed: the scheme is not covered. */
-	return 0;
-}
-
-/* Gives a URL's port, its scheme's default one for a URL that has none. */
-static int
-policy_effective_port(
-	const struct net_url *url)
-{
-	if (url->port != -1)
-		return url->port;
-	return net_url_default_port(url->scheme);
-}
-
-/* Tells whether a host matches a host expression: exactly, or by the suffix after a leading "*". */
-static int
-policy_host_matches(
-	const char *pattern,
-	size_t pattern_length,
-	const char *host)
-{
-	size_t host_length;
-
-	/* A URL with no host matches no host expression. */
-	if (host == NULL)
-		return 0;
-	host_length = strlen(host);
-
-	/* A leading "*" stands for any prefix, before a dot. */
-	if (pattern_length != 0 && pattern[0] == '*') {
-		pattern++;
-		pattern_length--;
-		if (pattern_length != 0 && pattern[0] != '.')
-			return 0;
-		if (host_length < pattern_length)
-			return 0;
-		return policy_equal_text(host + (host_length - pattern_length), pattern_length, pattern, pattern_length);
-	}
-
-	/* Otherwise the whole host is equal. */
-	return policy_equal_text(host, host_length, pattern, pattern_length);
-}
-
-/* Tells whether the port part of a host expression ("*", or digits; NULL when none) covers a URL's port. */
-static int
-policy_port_matches(
-	const char *port,
-	size_t port_length,
-	const struct net_url *url)
-{
-	long number;
-	size_t index;
-
-	/* No port in the expression means the URL has none either. */
-	if (port == NULL)
-		return url->port == -1;
-
-	/* "*" is any port. */
-	if (port_length == 1U && port[0] == '*')
-		return 1;
-
-	/* Digits only, and a port a URL can have. */
-	if (port_length == 0)
-		return 0;
-	number = 0;
-	for (index = 0; index < port_length; index++) {
-		if (port[index] < '0' || port[index] > '9')
-			return 0;
-		number = number * 10L + (long)(port[index] - '0');
-		if (number > POLICY_PORT_MAX)
-			return 0;
-	}
-
-	/* The URL's port, or its scheme's default when it has none. */
-	if (url->port == -1)
-		return number == (long)net_url_default_port(url->scheme);
-	return number == (long)url->port;
-}
-
-/* Tells whether a host-source expression ([scheme "://"] host [":" port] [path]) covers a URL. */
-static int
-policy_host_source_matches(
-	const char *expression,
-	size_t length,
-	const struct net_url *url,
-	const struct net_url *self)
-{
-	const char *end;
-	const char *cursor;
-	const char *separator;
-	const char *scheme;
-	const char *host;
-	const char *host_end;
-	const char *port;
-	const char *port_end;
-	size_t scheme_length;
-	size_t path_length;
-
-	/* The scheme, if the expression names one. */
-	end = expression + length;
-	cursor = expression;
-	scheme = NULL;
-	scheme_length = 0;
-	separator = wb_memmem(expression, length, "://", 3U);
-	if (separator != NULL) {
-		scheme = expression;
-		scheme_length = (size_t)(separator - expression);
-		if (!policy_scheme_valid(scheme, scheme_length))
-			return 0;
-		cursor = separator + 3;
-	}
-
-	/* The host runs to a colon, a slash or the end. */
-	host = cursor;
-	host_end = cursor;
-	while (host_end < end && *host_end != ':' && *host_end != '/')
-		host_end++;
-	if (host_end == host)
-		return 0;
-	cursor = host_end;
-
-	/* The port, after a colon, runs to a slash or the end. */
-	port = NULL;
-	port_end = NULL;
-	if (cursor < end && *cursor == ':') {
-		cursor++;
-		port = cursor;
-		while (cursor < end && *cursor != '/')
-			cursor++;
-		port_end = cursor;
-		if (port_end == port)
-			return 0;
-	}
-
-	/* The path: a frame's embedder has the path of a bare origin, so only "/" can agree. */
-	if (cursor < end) {
-		path_length = (size_t)(end - cursor);
-		if (path_length != 1U)
-			return 0;
-	}
-
-	/* The scheme must cover the URL's (the response's own scheme, if the expression names none). */
-	if (scheme == NULL) {
-		if (!policy_scheme_match(self->scheme, strlen(self->scheme), url->scheme))
-			return 0;
-	} else {
-		if (!policy_scheme_match(scheme, scheme_length, url->scheme))
-			return 0;
-	}
-
-	/* The host, then the port. */
-	if (!policy_host_matches(host, (size_t)(host_end - host), url->host))
-		return 0;
-	if (port == NULL)
-		return policy_port_matches(NULL, 0, url);
-	return policy_port_matches(port, (size_t)(port_end - port), url);
-}
-
-/* Tells whether "'self'" covers a URL: the response's own origin, or the same host and port reached by a secure scheme. */
-static int
-policy_self_matches(
-	const struct net_url *url,
-	const struct net_url *self)
-{
-	size_t scheme_length;
-	size_t host_length;
-
-	/* A URL of no host is not of the response's origin. */
-	if (url->host == NULL || self->host == NULL)
-		return 0;
-	scheme_length = strlen(self->scheme);
-	host_length = strlen(self->host);
-
-	/* The host and the port must be those of the response in both cases. */
-	if (!policy_equal_text(url->host, strlen(url->host), self->host, host_length))
-		return 0;
-	if (policy_effective_port(url) != policy_effective_port(self))
-		return 0;
-
-	/* The same scheme makes the same origin. */
-	if (policy_equal_text(url->scheme, strlen(url->scheme), self->scheme, scheme_length))
-		return 1;
-
-	/* A secure scheme, or a plain one reached from a plain one, is as good. */
-	if (policy_equal(url->scheme, strlen(url->scheme), "https"))
-		return 1;
-	if (policy_equal(url->scheme, strlen(url->scheme), "wss"))
-		return 1;
-	if (policy_equal(self->scheme, scheme_length, "http")) {
-		if (policy_equal(url->scheme, strlen(url->scheme), "http"))
-			return 1;
-		if (policy_equal(url->scheme, strlen(url->scheme), "ws"))
-			return 1;
-	}
-
-	/* Failed: the scheme is not one that "'self'" lets in. */
-	return 0;
-}
-
-/* Tells whether one source expression covers a URL; self is the response's own URL. */
-static int
-policy_expression_matches(
-	const char *expression,
-	size_t length,
-	const struct net_url *url,
-	const struct net_url *self)
-{
-	/* "*" is any network scheme, and the response's own one. */
-	if (length == 1U && expression[0] == '*') {
-		if (policy_equal(url->scheme, strlen(url->scheme), "http"))
-			return 1;
-		if (policy_equal(url->scheme, strlen(url->scheme), "https"))
-			return 1;
-		return policy_equal_text(url->scheme, strlen(url->scheme), self->scheme, strlen(self->scheme));
-	}
-
-	/* A quoted keyword: only "'self'" can cover an embedder (a nonce, a hash or an "unsafe" keyword cannot). */
-	if (expression[0] == '\'') {
-		if (policy_equal(expression, length, "'self'"))
-			return policy_self_matches(url, self);
-		return 0;
-	}
-
-	/* A scheme alone ends with a colon. */
-	if (expression[length - 1U] == ':') {
-		if (!policy_scheme_valid(expression, length - 1U))
-			return 0;
-		return policy_scheme_match(expression, length - 1U, url->scheme);
-	}
-
-	/* Anything else is a host expression. */
-	return policy_host_source_matches(expression, length, url, self);
-}
-
-/* Tells whether a source list covers a URL: some expression of it does. */
-static int
-policy_list_matches(
-	const char *list,
-	size_t length,
-	const struct net_url *url,
-	const struct net_url *self)
-{
-	const char *cursor;
-	const char *end;
-	const char *token;
-
-	/* Goes token by token, the white space between them aside. */
-	cursor = list;
-	end = list + length;
-	while (cursor < end) {
-		while (cursor < end && policy_is_space((unsigned char)*cursor, 1))
-			cursor++;
-		if (cursor >= end)
-			break;
-		token = cursor;
-		while (cursor < end && !policy_is_space((unsigned char)*cursor, 1))
-			cursor++;
-
-		/* A quoted keyword other than "'self'" covers nothing, "'none'" included. */
-		if (policy_expression_matches(token, (size_t)(cursor - token), url, self))
-			return 1;
-	}
-
-	/* Failed: no expression covered the URL, or the list was empty. */
-	return 0;
-}
-
 /* Tells whether a source list covers every embedding origin; matches is 0 for the first that it does not. */
 static int
 policy_ancestors_match(
@@ -628,7 +290,7 @@ policy_ancestors_match(
 			*matches = 0;
 			return 0;
 		}
-		covered = policy_list_matches(list, list_length, &url, self);
+		covered = bind_csp_list_matches(list, list_length, &url, self, 0);
 		net_url_release(&url);
 		if (!covered) {
 			*matches = 0;
@@ -795,6 +457,53 @@ page_policy_sandbox(
 
 	/* Succeeded: the flags every policy sets. */
 	return flags;
+}
+
+/*
+ * Gives a document's window the Content-Security-Policies its response's headers carry.
+ *
+ * Every Content-Security-Policy header is enforced and every Content-Security-Policy-Report-Only header only reports;
+ * self is the response's URL, which 'self' stands for.  It is called before the document's first script runs.
+ * headers is the response's header lines (one "Name: value" and LF each).  Returns 0, or ENOMEM.
+ */
+int
+page_policy_install(
+	struct bind_window *window,
+	const char *headers,
+	size_t headers_length,
+	const char *self)
+{
+	const char *cursor;
+	const char *end;
+	const char *name;
+	const char *value;
+	size_t name_length;
+	size_t value_length;
+	int report_only;
+	int error;
+
+	/* A response with no header has no policy. */
+	if (headers == NULL || headers_length == 0)
+		return 0;
+
+	/* Goes header by header. */
+	cursor = headers;
+	end = headers + headers_length;
+	while (policy_header_next(&cursor, end, &name, &name_length, &value, &value_length)) {
+		report_only = 0;
+		if (policy_equal(name, name_length, "content-security-policy-report-only"))
+			report_only = 1;
+		else if (!policy_equal(name, name_length, "content-security-policy"))
+			continue;
+
+		/* The window takes the policies of the value. */
+		error = bind_csp_add(window, value, value_length, report_only, 0, self);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the window is under the policies of its response. */
+	return 0;
 }
 
 /* Reads the values of every X-Frame-Options header into a set. */

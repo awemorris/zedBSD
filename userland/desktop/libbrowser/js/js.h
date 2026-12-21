@@ -27,6 +27,7 @@
 #define JS_PARSE_MODULE		0x2U
 #define JS_PARSE_SCOPED		0x4U
 #define JS_PARSE_NEW_TARGET	0x8U	/* eval code whose top level may use new.target */
+#define JS_PARSE_NO_SOURCE	0x10U	/* the browser's own code: its functions keep no source text (toString says native code) */
 
 /*
  * The kinds of syntax-tree node.  The comment of each names what its
@@ -160,6 +161,8 @@ struct js_scope;
  * What the fields hold depends on the kind (enum js_node_kind); next links
  * the members of a list.  offset and line say where the node starts.  word
  * is the parser's number for the word text spells (0 for most texts).
+ * A function's or a class's offset and end bound its source text (from its
+ * first keyword or modifier to its last token); end is 0 for other nodes.
  * scope is the compiler's note: the scope a function, the program or a
  * catch clause opens (NULL until the compiler's scope pass).
  */
@@ -171,6 +174,7 @@ struct js_node {
 	uint32_t offset;
 	uint32_t line;
 	uint32_t column;
+	uint32_t end;
 	struct js_node *first;
 	struct js_node *second;
 	struct js_node *third;
@@ -192,6 +196,9 @@ struct js_program {
 	struct wb_arena arena;
 	struct js_node *root;
 	int scoped;
+	/* The parsed source, borrowed from the caller until the program is compiled. */
+	const uint16_t *source;
+	size_t source_length;
 };
 
 /*

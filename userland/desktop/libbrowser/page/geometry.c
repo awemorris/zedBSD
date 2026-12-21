@@ -1554,9 +1554,12 @@ geometry_tree_box(
 	struct bind_box *box)
 {
 	struct layout_rect rect;
+	const struct layout_box *up;
 	int own;
 	int found;
 	int block;
+	int fixed;
+	int held;
 
 	/* A block's own border box differs from the union of ordinary inline fragments. */
 	own = geometry_own_place(first);
@@ -1626,6 +1629,25 @@ geometry_tree_box(
 		box->inset[1] = layout_to_px(first->used_inset[1]);
 		box->inset[2] = layout_to_px(first->used_inset[2]);
 		box->inset[3] = layout_to_px(first->used_inset[3]);
+
+		/* How the layout places it and what it places (layout_containing_box). */
+		box->contains_fixed = layout_contains_fixed(first);
+		box->contains_absolute = layout_contains_absolute(first) ||
+		    (first->kind == LAYOUT_INLINE && first->style->position != CSS_POSITION_STATIC);
+		if (first->out_of_flow)
+			box->out_of_flow = first->style->position == CSS_POSITION_FIXED ? CSS_POSITION_FIXED : CSS_POSITION_ABSOLUTE;
+		/* Fixed to the viewport: the outermost fixed box out of the flow around it has no box above it that contains it. */
+		fixed = 0;
+		held = 0;
+		for (up = first; up != NULL; up = up->parent) {
+			if (up->out_of_flow && up->style->position == CSS_POSITION_FIXED) {
+				fixed = 1;
+				held = 0;
+			} else if (fixed && layout_contains_fixed(up)) {
+				held = 1;
+			}
+		}
+		box->viewport_fixed = fixed && !held;
 	}
 
 	/* What a block scrolls over. */

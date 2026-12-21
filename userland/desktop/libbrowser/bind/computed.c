@@ -130,6 +130,9 @@ enum computed_property {
 	COMPUTED_OUTLINE_STYLE,
 	COMPUTED_OUTLINE_COLOR,
 	COMPUTED_TRANSFORM,
+	COMPUTED_TRANSLATE,
+	COMPUTED_ROTATE,
+	COMPUTED_SCALE,
 	COMPUTED_GRID_TEMPLATE_COLUMNS,
 	COMPUTED_TEXT_TRANSFORM,
 	COMPUTED_TEXT_DECORATION,
@@ -340,9 +343,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "backface-visibility", "visible" },
 	{ "perspective", "none" },
 	{ "transform-style", "flat" },
-	{ "translate", "none" },
-	{ "rotate", "none" },
-	{ "scale", "none" },
 	{ "mask-image", "none" },
 	{ "quotes", "auto" },
 	{ "counter-reset", "none" },
@@ -503,6 +503,9 @@ static const struct computed_entry computed_entries[] = {
 	{ "outline-style", COMPUTED_OUTLINE_STYLE },
 	{ "outline-color", COMPUTED_OUTLINE_COLOR },
 	{ "transform", COMPUTED_TRANSFORM },
+	{ "translate", COMPUTED_TRANSLATE },
+	{ "rotate", COMPUTED_ROTATE },
+	{ "scale", COMPUTED_SCALE },
 	{ "grid-template-columns", COMPUTED_GRID_TEMPLATE_COLUMNS },
 	{ "grid-template-rows", COMPUTED_GRID_TEMPLATE_ROWS },
 	{ "grid-auto-flow", COMPUTED_GRID_AUTO_FLOW },
@@ -1477,6 +1480,109 @@ computed_grid_template(
 	wb_units_release(&columns);
 	wb_units_release(&areas);
 	return error;
+}
+
+/* Writes translate: none, or the x length, with the y one unless it is a zero in pixels, and the z one when it is not zero. */
+static int
+computed_write_translate(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int error;
+
+	if ((style->transform_own & CSS_OWN_TRANSLATE) == 0)
+		return computed_ascii("none", out);
+	error = computed_length(&style->translate_own[0], out);
+	if (error != 0)
+		return error;
+	if (style->translate_own[1].unit == CSS_UNIT_PX && style->translate_own[1].value == 0.0f && style->translate_own[1].offset == 0.0f &&
+	    style->translate_own_z == 0.0f)
+		return 0;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	error = computed_length(&style->translate_own[1], out);
+	if (error != 0 || style->translate_own_z == 0.0f)
+		return error;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	return computed_pixels(style->translate_own_z, out);
+}
+
+/* Writes scale: none, or the x factor, with the y one when it differs and the z one when it is not one. */
+static int
+computed_write_scale(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int error;
+
+	if ((style->transform_own & CSS_OWN_SCALE) == 0)
+		return computed_ascii("none", out);
+	error = computed_number(style->scale_own[0], out);
+	if (error != 0)
+		return error;
+	if (style->scale_own[2] == 1.0f && style->scale_own[0] == style->scale_own[1])
+		return 0;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	error = computed_number(style->scale_own[1], out);
+	if (error != 0 || style->scale_own[2] == 1.0f)
+		return error;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	return computed_number(style->scale_own[2], out);
+}
+
+/* Writes rotate: none, an angle alone for the z axis, an axis name with its angle for x, y or z, else the axis and the angle. */
+static int
+computed_write_rotate(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	const float *rotate;
+	float angle;
+	int index;
+	int error;
+
+	if ((style->transform_own & CSS_OWN_ROTATE) == 0)
+		return computed_ascii("none", out);
+	rotate = style->rotate_own;
+	angle = rotate[3];
+
+	/* One axis alone: its name, and the angle negated when the axis points the other way. */
+	index = -1;
+	if (rotate[1] == 0.0f && rotate[2] == 0.0f && rotate[0] != 0.0f)
+		index = 0;
+	else if (rotate[0] == 0.0f && rotate[2] == 0.0f && rotate[1] != 0.0f)
+		index = 1;
+	else if (rotate[0] == 0.0f && rotate[1] == 0.0f && rotate[2] != 0.0f)
+		index = 2;
+	if (index >= 0) {
+		if (rotate[index] < 0.0f)
+			angle = -angle;
+		if (index != 2) {
+			error = computed_ascii(index == 0 ? "x " : "y ", out);
+			if (error != 0)
+				return error;
+		}
+	} else {
+		for (index = 0; index < 3; index++) {
+			error = computed_number(rotate[index], out);
+			if (error != 0)
+				return error;
+			error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+		}
+	}
+	error = computed_number(angle, out);
+	if (error != 0)
+		return error;
+	return computed_ascii("deg", out);
 }
 
 /*
@@ -2614,6 +2720,15 @@ computed_write_keyword(
 		break;
 	case COMPUTED_GRID_AREA:
 		error = css_grid_area_serialize(&style->grid_row, &style->grid_column, out);
+		break;
+	case COMPUTED_TRANSLATE:
+		error = computed_write_translate(style, out);
+		break;
+	case COMPUTED_ROTATE:
+		error = computed_write_rotate(style, out);
+		break;
+	case COMPUTED_SCALE:
+		error = computed_write_scale(style, out);
 		break;
 	default:
 		/* transform: the engine has none. */

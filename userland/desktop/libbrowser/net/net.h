@@ -108,6 +108,8 @@ struct net_send {
 	const unsigned char *body;
 	size_t body_length;
 	int credentials;
+	/* The URL the request's Referer is made from (NULL: none); a script's own Referer line wins. */
+	const char *referrer;
 };
 
 /*
@@ -217,6 +219,7 @@ void net_http_framing_update(struct net_http_framing *framing, const unsigned ch
 int net_http_parse_response(struct net_cookie_jar *jar, const struct net_url *url, const struct wb_buffer *raw, struct net_response *response, struct wb_buffer *location);
 int net_http_is_redirect(int status);
 int net_http_is_web(const char *scheme);
+int net_http_referer(const char *source, const struct net_url *target, struct wb_buffer *out);
 void net_response_release(struct net_response *response);
 
 /* TLS for https (tls.c): libssl and libcrypto, linked. */

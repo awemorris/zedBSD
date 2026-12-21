@@ -215,6 +215,9 @@ vm_code_create(
 	made->arguments_register = model->arguments_register;
 	made->length = model->length;
 	made->name = model->name;
+	made->source = model->source;
+	made->source_start = model->source_start;
+	made->source_end = model->source_end;
 
 	/* A copy of the words. */
 	made->words = malloc((size_t)model->word_count * sizeof(uint32_t) + 1U);
@@ -396,7 +399,7 @@ vm_code_dump(
 	return 0;
 }
 
-/* Marks a code unit's constants and name. */
+/* Marks a code unit's constants, name and source. */
 static void
 code_trace(
 	struct vm_heap *heap,
@@ -410,9 +413,11 @@ code_trace(
 	for (index = 0; code->constants != NULL && index < code->constant_count; index++)
 		vm_heap_mark_value(heap, code->constants[index]);
 
-	/* The name. */
+	/* The name and the source. */
 	if (code->name != NULL)
 		vm_heap_mark(heap, &code->name->cell);
+	if (code->source != NULL)
+		vm_heap_mark(heap, &code->source->cell);
 }
 
 /* Frees a dead code unit's copies. */

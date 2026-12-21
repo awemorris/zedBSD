@@ -576,3 +576,21 @@ os_time_cut_length(
 	/* The longest whole characters that fit. */
 	return length;
 }
+
+/*
+ * Writes the IANA identifier of the local zone; Windows names its zones
+ * otherwise, and no table maps them yet, so none is known.
+ */
+int
+wb_os_zone_id(
+	char *buffer,
+	size_t size)
+{
+	/* Neither a buffer nor room for the empty string. */
+	if (buffer == NULL || size == 0)
+		return EINVAL;
+
+	/* No identifier is known. */
+	buffer[0] = '\0';
+	return ENOENT;
+}

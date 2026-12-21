@@ -184,13 +184,15 @@ js_parse_assignment(
 /*
  * Parses a function after the function keyword (and its *): its name
  * (required for a declaration unless name_optional), parameters and body.
+ * start is where its source text begins (its async or function keyword).
  */
 struct js_node *
 js_parse_function(
 	struct js_parser *parser,
 	uint32_t flags,
 	int declaration,
-	int name_optional)
+	int name_optional,
+	uint32_t start)
 {
 	struct js_context saved;
 	struct js_node *function;
@@ -228,6 +230,10 @@ js_parse_function(
 	js_parse_function_body(parser, function);
 	parser->context = saved;
 
+	/* Its source text, from its first keyword to its closing brace. */
+	function->offset = start;
+	function->end = parser->lexer.previous_end;
+
 	/* Succeeded: the function. */
 	return function;
 }
@@ -236,6 +242,7 @@ js_parse_function(
  * Parses a method (of an object literal or a class) after its key: its
  * parameters and body; kind is a js_property_kind.  key_flags are the
  * key's (JS_FLAG_COMPUTED for a computed one, which names nothing here).
+ * start is where its source text begins (its first modifier or its key).
  */
 struct js_node *
 js_parse_method(
@@ -243,7 +250,8 @@ js_parse_method(
 	struct js_node *key,
 	uint32_t key_flags,
 	int kind,
-	uint32_t flags)
+	uint32_t flags,
+	uint32_t start)
 {
 	struct js_context saved;
 	struct js_node *function;
@@ -265,6 +273,8 @@ js_parse_method(
 	js_parse_parameters(parser, function);
 	js_parse_function_body(parser, function);
 	parser->context = saved;
+	function->offset = start;
+	function->end = parser->lexer.previous_end;
 
 	/* A getter takes no parameter and a setter one (not a rest). */
 	parameters = 0;
@@ -748,8 +758,9 @@ expr_arrow(
 	/* The context outside the arrow. */
 	parser->context = saved;
 
-	/* The arrow's start, for the caller's check. */
+	/* The arrow's start, for the caller's check, and the end of its source text. */
 	function->offset = start;
+	function->end = parser->lexer.previous_end;
 
 	/* Succeeded: the arrow function. */
 	return function;
@@ -1573,16 +1584,17 @@ expr_word(
 	}
 
 	/* function and class expressions. */
+	start = token->start;
 	if (parser->lexer.token.keyword == JS_W_FUNCTION) {
 		js_next(parser);
 		if (parser->lexer.token.punctuator == JS_P_STAR) {
 			js_next(parser);
-			node = js_parse_function(parser, JS_FLAG_GENERATOR, 0, 1);
+			node = js_parse_function(parser, JS_FLAG_GENERATOR, 0, 1, start);
 			return node;
 		}
 
 		/* A plain function expression. */
-		node = js_parse_function(parser, 0, 0, 1);
+		node = js_parse_function(parser, 0, 0, 1, start);
 		return node;
 	}
 
@@ -1605,12 +1617,12 @@ expr_word(
 			js_next(parser);
 			if (parser->lexer.token.punctuator == JS_P_STAR) {
 				js_next(parser);
-				node = js_parse_function(parser, JS_FLAG_ASYNC | JS_FLAG_GENERATOR, 0, 1);
+				node = js_parse_function(parser, JS_FLAG_ASYNC | JS_FLAG_GENERATOR, 0, 1, start);
 				return node;
 			}
 
 			/* An async function expression. */
-			node = js_parse_function(parser, JS_FLAG_ASYNC, 0, 1);
+			node = js_parse_function(parser, JS_FLAG_ASYNC, 0, 1, start);
 			return node;
 		}
 
@@ -2015,7 +2027,7 @@ expr_object_property(
 		if (kind == JS_PROPERTY_INIT)
 			kind = JS_PROPERTY_METHOD;
 		property->op = kind;
-		property->second = js_parse_method(parser, key, flags, kind, function_flags);
+		property->second = js_parse_method(parser, key, flags, kind, function_flags, property->offset);
 		return property;
 	}
 
