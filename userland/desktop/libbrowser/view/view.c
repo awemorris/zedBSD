@@ -3950,6 +3950,10 @@ view_render_gpu(
 	error = view_render_text(view, drawing.faces, &changed);
 	if (error == 0)
 		error = view_gpu_ready(view, target);
+
+	/* The frame recorded last was submitted and has finished (the caller waited for it): the pictures of groups it drew are there to find. */
+	if (error == 0)
+		paint_gpu_frame_done(&view->gpu, 1);
 	if (error == 0 && changed)
 		paint_gpu_forget_glyphs(&view->gpu);
 	if (error == 0)
@@ -3971,6 +3975,8 @@ view_render_gpu(
 	if (view->video != NULL)
 		view_video_state_close(view->video, &video, result == VK_SUCCESS);
 	if (result != VK_SUCCESS) {
+		/* The frame is not recorded: the pictures it reserved were not drawn. */
+		paint_gpu_frame_done(&view->gpu, 0);
 		paint_drawing_release(&drawing);
 		view_commit_release(commit);
 		error = view_gpu_failed(view, view->gpu.operation, result);
@@ -7328,7 +7334,8 @@ view_gpu_ready(
 		view->device.queue_family,
 		view->device.device,
 		target->format,
-		target->new_layout);
+		target->new_layout,
+		PAINT_GPU_LAYER_BUDGET_DEFAULT);
 	if (result != VK_SUCCESS) {
 		error = view_gpu_failed(view, view->gpu.operation, result);
 		paint_gpu_close(&view->gpu);

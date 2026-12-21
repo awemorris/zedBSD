@@ -24,6 +24,7 @@
  */
 
 #include "paint/gpu.h"
+#include "paint/layer.h"
 #include "paint/shaders.h"
 
 #include "base/os-system.h"
@@ -126,7 +127,6 @@ struct paint_gpu_group {
 /* The most group pictures remembered at once. */
 #define GPU_GROUPS_MAX	256U
 
-static VkResult gpu_memory(VkPhysicalDevice physical, VkDevice device, const VkMemoryRequirements *requirements, VkMemoryPropertyFlags wanted, VkDeviceMemory *memory, const char **operation);
 static VkResult gpu_pass(struct paint_gpu *gpu, VkImageLayout final_layout);
 static VkResult gpu_descriptors(struct paint_gpu *gpu);
 static VkResult gpu_atlas(struct paint_gpu *gpu);
@@ -138,7 +138,6 @@ static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list
 static int gpu_stage_group(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, size_t start, size_t end, VkExtent2D extent, const struct paint_clip *clip, const struct paint_video_state *video, int *skipped);
 static int gpu_group_shows_layer(const struct paint_list *list, size_t start, size_t end, const struct paint_video_state *video);
 static uint64_t gpu_group_hash(const uint32_t *pixels, size_t count);
-static VkResult gpu_module(struct paint_gpu *gpu, const uint32_t *code, size_t size, VkShaderModule *module);
 static VkResult gpu_commands(struct paint_gpu *gpu);
 static int gpu_stage(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 static int gpu_stage_rect(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
@@ -164,9 +163,12 @@ static VkResult offscreen_commands(struct paint_offscreen *offscreen);
 
 /*
  * Makes the renderer's objects on a device: the pass for a color format
- * that ends in a layout, the pipeline, the atlas and the buffers.  Every
- * pipeline the renderer draws with is made here, so that
- * browser_view_prepare_gpu makes them all before the first frame.
+ * that ends in a layout, the pipeline, the atlas and the buffers, and the
+ * pool of the pictures of groups (at most layer_budget bytes of them are
+ * kept).  Every pipeline the renderer draws with is made here, so that
+ * browser_view_prepare_gpu makes them all before the first frame.  A pool
+ * that cannot be made does not fail the renderer: groups are then drawn
+ * without pictures.
  */
 VkResult
 paint_gpu_open(
@@ -176,7 +178,8 @@ paint_gpu_open(
 	uint32_t family,
 	VkDevice device,
 	VkFormat format,
-	VkImageLayout final_layout)
+	VkImageLayout final_layout,
+	size_t layer_budget)
 {
 	VkResult error;
 	int64_t started;
@@ -225,6 +228,9 @@ paint_gpu_open(
 	error = gpu_commands(gpu);
 	if (error != VK_SUCCESS)
 		return error;
+
+	/* The pictures of groups, with the pipelines that compose and blur them; a pool that failed switched itself off and the frames are drawn without it. */
+	(void)layer_pool_open(gpu, layer_budget);
 
 	/* Succeeded: display lists can be drawn. */
 	return VK_SUCCESS;
@@ -292,6 +298,10 @@ gpu_prepare(
 	int status;
 	int fresh;
 	VkResult error;
+
+	/* The last frame has finished: the pictures over the budget go, and the new frame is counted. */
+	layer_frame_end(gpu);
+	layer_frame_begin(gpu);
 
 	/* An atlas that filled up in the last frame, or whose glyphs were forgotten, starts over. */
 	if (gpu->full)
@@ -411,6 +421,9 @@ paint_gpu_draw(
 	if (error != VK_SUCCESS)
 		return error;
 
+	/* The frame ran: the pictures it reserved are drawn (a frame that failed above leaves them reserved, which the next frame's start gives up). */
+	paint_gpu_frame_done(gpu, 1);
+
 	/* Succeeded: the framebuffer holds the page. */
 	return VK_SUCCESS;
 }
@@ -418,7 +431,7 @@ paint_gpu_draw(
 /*
  * Forgets the glyphs placed in the atlas (the text system they came from
  * was closed, and its bitmaps' memory may be used again): the atlas starts
- * over at the next frame.
+ * over at the next frame, and the pictures of groups that hold glyphs go.
  */
 void
 paint_gpu_forget_glyphs(
@@ -426,6 +439,9 @@ paint_gpu_forget_glyphs(
 {
 	/* The next frame resets the atlas before it stages anything. */
 	gpu->full = 1;
+
+	/* The pictures drawn with the faces that changed are given up at the end of the frame that may still read them. */
+	layer_forget_text(gpu);
 }
 
 /*
@@ -439,6 +455,9 @@ paint_gpu_close(
 	if (gpu->device != VK_NULL_HANDLE) {
 		(void)vkDeviceWaitIdle(gpu->device);
 		gpu_instances_free(gpu);
+
+		/* The pictures of groups and their objects. */
+		layer_pool_close(gpu);
 
 		/* The drawing objects. */
 		if (gpu->pipeline != VK_NULL_HANDLE)
@@ -565,7 +584,7 @@ paint_offscreen_read(
 	/* Its memory, which the host reads. */
 	if (error == VK_SUCCESS) {
 		vkGetBufferMemoryRequirements(offscreen->device, buffer, &requirements);
-		error = gpu_memory(
+		error = paint_gpu_memory(
 			offscreen->physical,
 			offscreen->device,
 			&requirements,
@@ -706,9 +725,12 @@ paint_offscreen_close(
 	memset(offscreen, 0, sizeof(*offscreen));
 }
 
-/* Allocates memory of the first allowed type that has the wanted properties. */
-static VkResult
-gpu_memory(
+/*
+ * Allocates memory of the first allowed type that has the wanted properties,
+ * counted as the process's GPU memory (the caller gives it back when it frees it).
+ */
+VkResult
+paint_gpu_memory(
 	VkPhysicalDevice physical,
 	VkDevice device,
 	const VkMemoryRequirements *requirements,
@@ -922,7 +944,7 @@ gpu_atlas(
 
 	/* Its memory, which the host sees and keeps coherent. */
 	vkGetImageMemoryRequirements(gpu->device, gpu->atlas, &requirements);
-	error = gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &gpu->atlas_memory, &gpu->operation);
+	error = paint_gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &gpu->atlas_memory, &gpu->operation);
 	if (error != VK_SUCCESS)
 		return error;
 	gpu->atlas_memory_bytes = (size_t)requirements.size;
@@ -1043,7 +1065,7 @@ gpu_instances(
 
 	/* Its memory. */
 	vkGetBufferMemoryRequirements(gpu->device, gpu->instances, &requirements);
-	error = gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &gpu->instance_memory, &gpu->operation);
+	error = paint_gpu_memory(gpu->physical, gpu->device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &gpu->instance_memory, &gpu->operation);
 	if (error != VK_SUCCESS)
 		return error;
 	gpu->instance_memory_bytes = (size_t)requirements.size;
@@ -1115,12 +1137,12 @@ gpu_pipeline(
 	VkResult error;
 
 	/* The vertex shader module. */
-	error = gpu_module(gpu, paint_display_vert, sizeof(paint_display_vert), &vertex);
+	error = paint_gpu_module(gpu, paint_display_vert, sizeof(paint_display_vert), &vertex);
 	if (error != VK_SUCCESS)
 		return error;
 
 	/* The fragment module; the vertex module goes when it cannot be made. */
-	error = gpu_module(gpu, paint_display_frag, sizeof(paint_display_frag), &fragment);
+	error = paint_gpu_module(gpu, paint_display_frag, sizeof(paint_display_frag), &fragment);
 	if (error != VK_SUCCESS) {
 		vkDestroyShaderModule(gpu->device, vertex, NULL);
 		return error;
@@ -1252,8 +1274,8 @@ gpu_pipeline(
 }
 
 /* Makes a shader module from SPIR-V words. */
-static VkResult
-gpu_module(
+VkResult
+paint_gpu_module(
 	struct paint_gpu *gpu,
 	const uint32_t *code,
 	size_t size,
@@ -2628,7 +2650,7 @@ offscreen_image(
 
 	/* Its memory, of any type the image takes. */
 	vkGetImageMemoryRequirements(offscreen->device, offscreen->image, &requirements);
-	error = gpu_memory(offscreen->physical, offscreen->device, &requirements, 0U, &offscreen->memory, &offscreen->operation);
+	error = paint_gpu_memory(offscreen->physical, offscreen->device, &requirements, 0U, &offscreen->memory, &offscreen->operation);
 	if (error != VK_SUCCESS)
 		return error;
 	offscreen->memory_bytes = (size_t)requirements.size;
