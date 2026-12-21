@@ -455,6 +455,7 @@ static int cascade_attribute_matches(const struct vm_string *value, const struct
 static int cascade_has_class(const struct vm_string *classes, const struct vm_string *name);
 static int cascade_type_folds(const struct dom_element *element);
 static int cascade_name_folded(const struct vm_string *local_name, const struct vm_string *name);
+static int cascade_attribute_folded(const struct dom_element *element, const struct css_simple *simple);
 static int cascade_class_atoms(struct css_engine *engine, struct vm_string *classes, struct vm_string *const **atoms, size_t *count);
 static int cascade_class_grow(struct css_engine *engine);
 static struct cascade_classes *cascade_class_slot(struct css_engine *engine, struct vm_string *classes);
@@ -5383,6 +5384,9 @@ cascade_simple_matches(
 		/* The element does not have the class. */
 		return 0;
 	case CSS_SIMPLE_ATTRIBUTE:
+		/* A foreign element of an HTML document keeps its attribute names' case (viewBox): they match the selector's name without it. */
+		if (cascade_type_folds(element))
+			return cascade_attribute_folded(element, simple);
 		attribute = dom_element_find_attribute(element, DOM_NS_NONE, simple->name);
 		if (attribute == NULL)
 			return 0;
@@ -6641,9 +6645,10 @@ cascade_style_forget(
 }
 
 /*
- * Tells whether type selectors match an element's name without ASCII case:
- * an SVG or other foreign element of an HTML document keeps its name's case
- * (linearGradient), while the selectors' names are folded to lower case.
+ * Tells whether type and attribute selectors match an element's name and
+ * its attributes' names without ASCII case: an SVG or other foreign element
+ * of an HTML document keeps their case (linearGradient, viewBox), while the
+ * selectors' names are folded to lower case.
  */
 static int
 cascade_type_folds(
@@ -6677,6 +6682,39 @@ cascade_name_folded(
 
 	/* Every unit matched. */
 	return 1;
+}
+
+/*
+ * Tells whether an attribute selector matches an element whose attribute
+ * names keep their case (cascade_type_folds): an attribute of no namespace
+ * whose name folded to ASCII lower case is the selector's has a value that
+ * matches (two names that differ only in case are both tried).
+ */
+static int
+cascade_attribute_folded(
+	const struct dom_element *element,
+	const struct css_simple *simple)
+{
+	const struct dom_attribute *attribute;
+	size_t index;
+	int same;
+
+	/* Each attribute of no namespace with the name in any case. */
+	for (index = 0; index < element->attribute_count; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->ns != DOM_NS_NONE)
+			continue;
+		same = attribute->name == simple->name || cascade_name_folded(attribute->name, simple->name);
+		if (!same)
+			continue;
+
+		/* A foreign element's values keep their case unless the i flag says otherwise. */
+		if (cascade_attribute_matches(attribute->value, simple, simple->case_insensitive, 0))
+			return 1;
+	}
+
+	/* No attribute matches. */
+	return 0;
 }
 
 /* Tells whether a whitespace-separated list holds a word. */
