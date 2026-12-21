@@ -255,6 +255,15 @@ struct view_prefetch_script {
  * that went down (touch_answers, a ring that touch_answer_next counts the
  * places of) are kept for browser_view_touch_action.
  */
+/* How many fingers' frames the view remembers (the newest replace the oldest). */
+#define VIEW_TOUCH_FRAMES	16U
+
+/* The frame of another agent a finger went down into (0: the page), by the finger's number. */
+struct view_touch_frame {
+	uint32_t contact;
+	uint64_t frame;
+};
+
 /* A request for an authenticator the program has not answered: its number and the window that asked. */
 struct view_authentication {
 	struct view_authentication *next;
@@ -346,6 +355,9 @@ struct browser_view {
 	unsigned buttons_down;
 	struct view_touch_answer touch_answers[VIEW_TOUCH_ANSWERS];
 	unsigned touch_answer_next;
+	/* Where each finger that went down went (a ring that touch_frame_next counts the places of), which its later input and its tap follow. */
+	struct view_touch_frame touch_frames[VIEW_TOUCH_FRAMES];
+	unsigned touch_frame_next;
 	struct view_scroll_answer scroll_answers[VIEW_SCROLL_ANSWERS];
 	unsigned scroll_answer_next;
 	float press_x;
@@ -506,7 +518,7 @@ static void view_render_frames(struct browser_view *view, const struct paint_sce
 static uint64_t view_route_at(struct browser_view *view, uint64_t frame, float x, float y, struct page_pointer *pointer);
 static const struct paint_item *view_route_frame_item(const struct paint_list *list, uint64_t frame);
 static int view_route_page_hits(struct browser_view *view, float x, float y, uint64_t frame);
-static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y, int held);
+static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y, int held, uint32_t contact);
 static void view_gpu_close(struct browser_view *view);
 static int view_framebuffer(struct browser_view *view, const struct browser_target *target, VkFramebuffer *framebuffer);
 static int view_gpu_failed(struct browser_view *view, const char *operation, VkResult result);
@@ -540,6 +552,8 @@ static int view_pointer_button_run(struct browser_view *view, float x, float y, 
 static int view_button_effect(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers, uint32_t contact);
 static int view_touch_run(struct browser_view *view, int kind, uint32_t contact, float x, float y, uint32_t modifiers);
 static void view_touch_record(struct browser_view *view, uint32_t contact, unsigned actions);
+static void view_touch_frame_record(struct browser_view *view, uint32_t contact, uint64_t frame);
+static int view_touch_frame_of(const struct browser_view *view, uint32_t contact, uint64_t *frame);
 
 /*
  * Makes a view of an instance with its loader and no page.
@@ -1747,7 +1761,7 @@ browser_view_pointer_move(
 	view->pointer_inside = 1;
 
 	/* Over a frame of another agent, the frame's move. */
-	routed = view_route_pointer(view, x, y, "mousemove", 0, modifiers, 0.0f, 0.0f, view->buttons_down != 0U);
+	routed = view_route_pointer(view, x, y, "mousemove", 0, modifiers, 0.0f, 0.0f, view->buttons_down != 0U, 0U);
 	if (routed)
 		return 0;
 
@@ -1927,7 +1941,7 @@ view_pointer_button_run(
 	type = "mouseup";
 	if (pressed)
 		type = "mousedown";
-	routed = view_route_pointer(view, x, y, type, button, modifiers, 0.0f, 0.0f, held);
+	routed = view_route_pointer(view, x, y, type, button, modifiers, 0.0f, 0.0f, held, contact);
 	if (view->buttons_down == 0U)
 		view->press_frame = 0;
 	if (routed) {
@@ -2093,6 +2107,9 @@ view_touch_run(
 	uint32_t modifiers)
 {
 	struct page_pointer pointer;
+	struct page_pointer routed;
+	struct view_frames *frames;
+	uint64_t frame;
 	unsigned actions;
 	int error;
 
@@ -2117,6 +2134,31 @@ view_touch_run(
 
 	/* The page's pointer events; the answer to a finger that went down is kept (the page's bits are the program's). */
 	view_pointer_at(view, x, y, 0, modifiers, &pointer);
+
+	/* A finger that went down into a frame of another agent keeps its input there, wherever it is (a finger down elsewhere is the page's). */
+	frame = 0;
+	if (kind == BROWSER_TOUCH_DOWN) {
+		frame = view_route_at(view, 0, x, y, &routed);
+	} else if (view_touch_frame_of(view, contact, &frame) && frame != 0) {
+		frame = view_route_at(view, frame, x, y, &routed);
+	}
+	if (frame != 0) {
+		routed.modifiers = view_bind_modifiers(modifiers);
+		frames = view_front_frames(view->front);
+		error = view_remotes_touch(view_frames_remotes(frames), frame, kind, contact, &routed);
+		if (error == 0) {
+			/* The frame's own touch-action is not read: the answer is the page's at the place of its iframe. */
+			if (kind == BROWSER_TOUCH_DOWN) {
+				view_touch_frame_record(view, contact, frame);
+				view_touch_record(view, contact, page_touch_action(view->page, pointer.x, pointer.y));
+			}
+			return 0;
+		}
+	}
+	if (kind == BROWSER_TOUCH_DOWN)
+		view_touch_frame_record(view, contact, 0);
+
+	/* The page's own pointer events. */
 	error = page_pointer_touch(view->page, kind, contact, &pointer, &actions);
 	if (kind == BROWSER_TOUCH_DOWN)
 		view_touch_record(view, contact, actions);
@@ -2144,6 +2186,43 @@ view_touch_record(
 	answer->contact = contact;
 	answer->actions = actions;
 	view->touch_answer_next++;
+}
+
+/* Keeps the frame of another agent a finger that went down went into (0: the page; the oldest of the ring goes). */
+static void
+view_touch_frame_record(
+	struct browser_view *view,
+	uint32_t contact,
+	uint64_t frame)
+{
+	struct view_touch_frame *place;
+
+	/* The next place of the ring. */
+	place = &view->touch_frames[view->touch_frame_next % VIEW_TOUCH_FRAMES];
+	place->contact = contact;
+	place->frame = frame;
+	view->touch_frame_next++;
+}
+
+/* Finds the frame of another agent (0: the page) a finger that went down went into: 1, or 0 when the ring has not the finger. */
+static int
+view_touch_frame_of(
+	const struct browser_view *view,
+	uint32_t contact,
+	uint64_t *frame)
+{
+	unsigned index;
+
+	/* The newest place for the number. */
+	for (index = 1; index <= VIEW_TOUCH_FRAMES && index <= view->touch_frame_next; index++) {
+		if (view->touch_frames[(view->touch_frame_next - index) % VIEW_TOUCH_FRAMES].contact == contact) {
+			*frame = view->touch_frames[(view->touch_frame_next - index) % VIEW_TOUCH_FRAMES].frame;
+			return 1;
+		}
+	}
+
+	/* Not known. */
+	return 0;
 }
 
 /* Reports what the page answered for a finger that went down (1), or that it has not (0). */
@@ -2378,7 +2457,7 @@ browser_view_wheel(
 	view_page_time_sync(view);
 
 	/* Over a frame of another agent, the frame's wheel. */
-	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y, 0);
+	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y, 0, 0U);
 	if (routed)
 		return 0;
 
@@ -4075,16 +4154,22 @@ view_route_pointer(
 	uint32_t modifiers,
 	float delta_x,
 	float delta_y,
-	int held)
+	int held,
+	uint32_t contact)
 {
 	struct page_pointer pointer;
 	struct view_frames *frames;
 	uint64_t frame;
 	int order;
+	int what;
 	int error;
 
-	/* The frame that has the held mouse (none: the page has it, as it has once the frame is gone), or the frame there. */
-	if (held) {
+	/* A tap goes where its finger went down (none: the page), wherever it is. */
+	if (contact != 0U && view_touch_frame_of(view, contact, &frame)) {
+		if (frame != 0)
+			frame = view_route_at(view, frame, x, y, &pointer);
+	} else if (held) {
+		/* The frame that has the held mouse (none: the page has it, as it has once the frame is gone), or the frame there. */
 		frame = 0;
 		if (view->press_frame != 0)
 			frame = view_route_at(view, view->press_frame, x, y, &pointer);
@@ -4102,14 +4187,22 @@ view_route_pointer(
 	pointer.delta_x = (double)delta_x;
 	pointer.delta_y = (double)delta_y;
 	frames = view_front_frames(view->front);
-	error = view_remotes_pointer(view_frames_remotes(frames), frame, type, &pointer);
+	order = strcmp(type, "mousedown");
+	if (contact != 0U) {
+		/* A tap's press or release is the frame's mouse events of the finger. */
+		what = VIEW_REMOTE_TAP_RELEASE;
+		if (order == 0)
+			what = VIEW_REMOTE_TAP_PRESS;
+		error = view_remotes_touch(view_frames_remotes(frames), frame, what, contact, &pointer);
+	} else {
+		error = view_remotes_pointer(view_frames_remotes(frames), frame, type, &pointer);
+	}
 	if (error == ENOENT) {
 		view->press_frame = 0;
 		return 0;
 	}
 
 	/* A press makes the frame the keys' and the held mouse's too. */
-	order = strcmp(type, "mousedown");
 	if (order == 0) {
 		view->input_frame = frame;
 		view->press_frame = frame;
