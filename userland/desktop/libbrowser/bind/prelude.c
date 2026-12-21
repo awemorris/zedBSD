@@ -757,6 +757,7 @@ prelude_navigate_top(
 	free(window->top_navigation);
 	window->top_navigation = copy;
 	window->top_navigation_replace = vm_to_boolean(js_argument(args, count, 1));
+	window->top_navigation_foreign = 0;
 
 	/* The hyperlink's referrer policy, if it named a known one. */
 	window->top_navigation_policy = 0;

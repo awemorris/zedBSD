@@ -980,6 +980,8 @@ int bind_link_sheet_use(struct dom_element *element, const char *location, struc
 int bind_style_sheet_media(struct dom_element *element, struct wb_units *units, int *present);
 int bind_run_script(struct bind_window *window, const uint16_t *source, size_t length, const char *name);
 char *bind_take_navigation(struct bind_window *window, int *replace, int *policy);
+/* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
+int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
 int bind_window_referrer_url(struct bind_window *window, struct wb_buffer *out);
 int bind_window_referrer_policy(struct bind_window *window);
 int bind_document_referrer_policy(struct dom_document *document);

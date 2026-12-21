@@ -670,7 +670,25 @@ bind_window_request_navigation(
 	window->top_navigation = copy;
 	window->top_navigation_replace = replace;
 	window->top_navigation_policy = 0;
+	window->top_navigation_foreign = initiator != NULL;
+	if (initiator != NULL)
+		window->top_navigation_initiator = *initiator;
 	return 0;
+}
+
+/*
+ * Tells whether the navigation a top-level window has not handed over yet (bind_take_navigation) was asked for by
+ * another window's script, and then gives that window's origin.
+ */
+int
+bind_navigation_initiator(
+	const struct bind_window *window,
+	struct bind_origin *origin)
+{
+	if (window == NULL || window->top_navigation == NULL || !window->top_navigation_foreign)
+		return 0;
+	*origin = window->top_navigation_initiator;
+	return 1;
 }
 
 /* Runs the remote prelude in a window the first time it needs it (its natives are this file's). */
