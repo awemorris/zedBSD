@@ -1487,6 +1487,32 @@ prelude_set_violation_hook(
 	return 0;
 }
 
+/* setNonceReader(function): the function that gives the nonce a script set on an element through its nonce property (a string), or null when it set none. */
+static int
+prelude_set_nonce_reader(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value reader;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can read the slot. */
+	*result = VM_VALUE_UNDEFINED;
+	reader = js_argument(args, count, 0);
+	if (!vm_value_is_callable(reader))
+		return vm_throw_type_error(realm, "setNonceReader: parameter 1 is not a function.");
+
+	/* Succeeded: the window keeps it (its trace marks it). */
+	window = bind_window_of(realm);
+	window->nonce_reader = vm_value_as_cell(reader);
+	return 0;
+}
+
 /* viewTransition(step): 1 captures the old state, 2 makes the new one and shows the tree, 0 ends the transition; true when it could be made. */
 static int
 prelude_view_transition(
@@ -4583,6 +4609,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setViolationHook", 1, prelude_set_violation_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setViolationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setNonceReader", 1, prelude_set_nonce_reader, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setNonceReader", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "nodeRect", 1, prelude_node_rect, NULL, &function);
 	if (status == 0)

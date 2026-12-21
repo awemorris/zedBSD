@@ -4272,6 +4272,13 @@ static const char prelude_source_14[] =
 	"        return isEditable(this);\n"
 	"      }, undefined);\n"
 	"    }\n"
+	"    // The nonce a script gave an element through its nonce property, for the content security policy's check of the script (null when it gave none).\n"
+	"    native.setNonceReader(function (el) {\n"
+	"      var v;\n"
+	"      takeNonceRecords();\n"
+	"      v = WEAK_MAP_GET(nonces, el);\n"
+	"      return typeof v === 'string' ? v : null;\n"
+	"    });\n"
 	"    if (typeof document === 'undefined') return;\n"
 	"    install(g.HTMLElement);\n"
 	"    installEditable(g.HTMLElement);\n"
@@ -4508,7 +4515,8 @@ static const char prelude_source_14[] =
 	"          delay: +o.delay || 0, endDelay: +o.endDelay || 0, fill: o.fill || 'auto', iterationStart: +o.iterationStart || 0,\n"
 	"          iterations: o.iterations === undefined ? 1 : +o.iterations, duration: o.duration === undefined ? 'auto' : o.duration,\n"
 	"          direction: o.direction || 'normal', easing: o.easing || 'linear'\n"
-	"        });\n"
+	"        });\n";
+static const char prelude_source_15[] =
 	"        hidden(this, '_state', 'running');\n"
 	"        hidden(this, '_ready', deferred());\n"
 	"        hidden(this, '_finished', deferred());\n"
@@ -4516,8 +4524,7 @@ static const char prelude_source_14[] =
 	"        hidden(this, '_start', performance.now());\n"
 	"        hidden(this, '_hold', null);\n"
 	"        this.id = o.id || '';\n"
-	"        this.onfinish = null;\n";
-static const char prelude_source_15[] =
+	"        this.onfinish = null;\n"
 	"        this.oncancel = null;\n"
 	"        this._ready.resolve(this);\n"
 	"        this._finished.promise.then(undefined, function () {});\n"
@@ -4811,13 +4818,13 @@ static const char prelude_source_15[] =
 	"        var a = this, style = this._style;\n"
 	"        return {\n"
 	"          target: document.documentElement, pseudoElement: this._pseudo,\n"
-	"          getTiming: function () { return { delay: vtTimeAt(style.animationDelay, a._index), endDelay: 0, fill: 'both', iterations: 1, duration: vtTimeAt(style.animationDuration, a._index), direction: 'normal', easing: style.animationTimingFunction }; },\n"
+	"          getTiming: function () { return { delay: vtTimeAt(style.animationDelay, a._index), endDelay: 0, fill: 'both', iterations: 1, duration: vtTimeAt(style.animationDuration, a._index), direction: 'normal', easing: style.animationTimingFunction }; },\n";
+static const char prelude_source_16[] =
 	"          getComputedTiming: function () { return { progress: 0, currentIteration: 0 }; },\n"
 	"          getKeyframes: function () { return []; }\n"
 	"        };\n"
 	"      }\n"
-	"      // Each pseudo-element's animations have a time of their own once a script sets it (the others stay at the transition's).\n";
-static const char prelude_source_16[] =
+	"      // Each pseudo-element's animations have a time of their own once a script sets it (the others stay at the transition's).\n"
 	"      get currentTime() { return this._time === undefined ? vtTime : this._time; }\n"
 	"      set currentTime(v) {\n"
 	"        var m = /^::view-transition-(group|image-pair|old|new)\\((.*)\\)$/.exec(this._pseudo);\n"
@@ -5140,7 +5147,8 @@ static const char prelude_source_16[] =
 	"          arg = parseFloat(arg);\n"
 	"        } else if (/%$/.test(arg)) {\n"
 	"          arg = parseFloat(arg) / 100;\n"
-	"        } else {\n"
+	"        } else {\n";
+static const char prelude_source_17[] =
 	"          arg = parseFloat(arg);\n"
 	"        }\n"
 	"        if (!isFinite(arg)) return null;\n"
@@ -5150,8 +5158,7 @@ static const char prelude_source_16[] =
 	"    }\n"
 	"    function filtersText(v) {\n"
 	"      var out = [], i, f, unit;\n"
-	"      if (v.items.length === 0) return 'none';\n";
-static const char prelude_source_17[] =
+	"      if (v.items.length === 0) return 'none';\n"
 	"      for (i = 0; i < v.items.length; i++) {\n"
 	"        f = v.items[i];\n"
 	"        if (f.name === 'url') {\n"
@@ -5437,7 +5444,8 @@ static const char prelude_source_17[] =
 	"          if (dur + delay > 0 && (behavior === 'allow-discrete' || interpolable(type, last, base))) {\n"
 	"            from = last;\n"
 	"            tr = st.trans[prop] = { from: from, to: base, dur: dur, delay: delay, timing: timing, start: nowSeconds(), type: type, discrete: type === 'discrete' };\n"
-	"            current = transitionAt(tr, el, prop);\n"
+	"            current = transitionAt(tr, el, prop);\n";
+static const char prelude_source_18[] =
 	"            if (current === null) { delete st.trans[prop]; current = base; }\n"
 	"          }\n"
 	"        }\n"
@@ -5449,8 +5457,7 @@ static const char prelude_source_17[] =
 	"      var a, b;\n"
 	"      if (type === 'discrete') return false;\n"
 	"      a = parseValue(type, aText);\n"
-	"      b = parseValue(type, bText);\n";
-static const char prelude_source_18[] =
+	"      b = parseValue(type, bText);\n"
 	"      return !!(a && b && mixValues(a, b, 0.5) !== null);\n"
 	"    }\n"
 	"    function transitionAt(tr, el, prop) {\n"
@@ -5736,7 +5743,8 @@ static const char prelude_source_18[] =
 	"  (function () {\n"
 	"    var proto = typeof g.HTMLIFrameElement === 'function' ? g.HTMLIFrameElement.prototype : null;\n"
 	"    function wrap(name) {\n"
-	"      var d = proto && Object.getOwnPropertyDescriptor(proto, name);\n"
+	"      var d = proto && Object.getOwnPropertyDescriptor(proto, name);\n";
+static const char prelude_source_19[] =
 	"      if (!d || !d.get || !d.set) return;\n"
 	"      Object.defineProperty(proto, name, {\n"
 	"        get: d.get,\n"
@@ -5744,8 +5752,7 @@ static const char prelude_source_18[] =
 	"          var url;\n"
 	"          if (this.__zedLoaded && this.isConnected && this.ownerDocument === g.document) {\n"
 	"            try {\n"
-	"              if (name === 'srcdoc') url = 'about:srcdoc';\n";
-static const char prelude_source_19[] =
+	"              if (name === 'srcdoc') url = 'about:srcdoc';\n"
 	"              else if (this.getAttribute('srcdoc') === null) url = new URL(String(v), g.document.baseURI).href;\n"
 	"              if (url !== undefined && !native.frameAttributeNavigate(this, url)) return;\n"
 	"            } catch (e) { }\n"
@@ -6053,13 +6060,13 @@ static const char prelude_source_19[] =
 	"      else return null;\n"
 	"      return uri === null || uri === undefined || uri === '' ? null : String(uri);\n"
 	"    }\n"
-	"\n"
+	"\n";
+static const char prelude_source_20[] =
 	"    // Whether the value of e may be a number (a predicate with a number is a position).\n"
 	"    function numeric(e) {\n"
 	"      switch (e.t) {\n"
 	"        case 'num': return true;\n"
-	"        case 'group': return numeric(e.e);\n";
-static const char prelude_source_20[] =
+	"        case 'group': return numeric(e.e);\n"
 	"        case 'fn': return e.name === 'position' || e.name === 'last' || e.name === 'count' || e.name === 'number' || e.name === 'string-length';\n"
 	"        default: return false;\n"
 	"      }\n"
@@ -6449,12 +6456,12 @@ static const char prelude_source_20[] =
 	"    function evalFunction(e, ctx) {\n"
 	"      var a = e.args, s, set;\n"
 	"      function arg(i) { return evalExpr(a[i], ctx); }\n"
-	"      switch (e.name) {\n"
+	"      switch (e.name) {\n";
+static const char prelude_source_21[] =
 	"        case 'not': return !toBool(arg(0));\n"
 	"        case 'true': return true;\n"
 	"        case 'false': return false;\n"
-	"        case 'boolean': return toBool(arg(0));\n";
-static const char prelude_source_21[] =
+	"        case 'boolean': return toBool(arg(0));\n"
 	"        case 'number': return a.length ? toNum(arg(0)) : toNum([ctx.node]);\n"
 	"        case 'string': return a.length ? toStr(arg(0)) : stringValue(ctx.node);\n"
 	"        case 'string-length': return (a.length ? toStr(arg(0)) : stringValue(ctx.node)).length;\n"
@@ -6760,10 +6767,10 @@ static const char prelude_source_21[] =
 	"        var fragment = textFragment(this, value === null ? '' : value), prev = this.previousSibling, next = this.nextSibling;\n"
 	"        // As the standard: the text joins a Text node next to it, and a replacement of nothing leaves one empty Text node.\n"
 	"        if (!fragment.firstChild) fragment.appendChild(this.ownerDocument.createTextNode(''));\n"
-	"        parent.replaceChild(fragment, this);\n"
-	"        if (next && next.nodeType === 3 && next.previousSibling && next.previousSibling.nodeType === 3) {\n"
-	"          next.previousSibling.appendData(next.data);\n";
+	"        parent.replaceChild(fragment, this);\n";
 static const char prelude_source_22[] =
+	"        if (next && next.nodeType === 3 && next.previousSibling && next.previousSibling.nodeType === 3) {\n"
+	"          next.previousSibling.appendData(next.data);\n"
 	"          parent.removeChild(next);\n"
 	"        }\n"
 	"        if (prev && prev.nodeType === 3 && prev.nextSibling && prev.nextSibling.nodeType === 3) {\n"
@@ -7005,12 +7012,12 @@ static const char prelude_source_22[] =
 	"    function numbers(args, count) {\n"
 	"      var list = [], i, finite = true;\n"
 	"      for (i = 0; i < count; i++) {\n"
-	"        list[i] = Number(args[i]);\n"
+	"        list[i] = Number(args[i]);\n";
+static const char prelude_source_23[] =
 	"        if (!isFinite(list[i])) finite = false;\n"
 	"      }\n"
 	"      return finite ? list : null;\n"
-	"    }\n";
-static const char prelude_source_23[] =
+	"    }\n"
 	"    // A method of numbers only: all its arguments are required, and the call is ignored when one is infinite or not a number.\n"
 	"    function numeric(name, count, run) {\n"
 	"      var f = {\n"

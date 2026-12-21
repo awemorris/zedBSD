@@ -277,6 +277,8 @@ struct page_modules {
 	struct wb_vector scripts;
 	/* Graph calls under way: this is not released while it is nonzero. */
 	unsigned busy;
+	/* Whether a root module was let in by a policy's nonce or its 'strict-dynamic' (the modules it imports are then let in too). */
+	int csp_trusted;
 };
 
 struct page {

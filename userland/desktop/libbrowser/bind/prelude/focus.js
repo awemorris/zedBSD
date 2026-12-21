@@ -201,6 +201,13 @@
         return isEditable(this);
       }, undefined);
     }
+    // The nonce a script gave an element through its nonce property, for the content security policy's check of the script (null when it gave none).
+    native.setNonceReader(function (el) {
+      var v;
+      takeNonceRecords();
+      v = WEAK_MAP_GET(nonces, el);
+      return typeof v === 'string' ? v : null;
+    });
     if (typeof document === 'undefined') return;
     install(g.HTMLElement);
     installEditable(g.HTMLElement);

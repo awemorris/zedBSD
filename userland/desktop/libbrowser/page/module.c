@@ -49,6 +49,7 @@ static int module_meta(void *context, const char *url, struct vm_object *meta);
 static int module_meta_resolve(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int module_json_mime(const struct wb_buffer *type);
 static int module_add(struct page_modules *m, struct dom_element *script, int dynamic, char **copy);
+static int module_csp_check(struct page_modules *m, struct dom_element *script, const char *url, const struct wb_units *text, int root);
 static int module_graph_ensure(struct page_modules *m);
 static int module_run_root(struct page_modules *m, const char *url, struct dom_element *element);
 static int module_fetch_response(struct page_modules *m, const char *url, struct net_response *response);
@@ -308,6 +309,55 @@ page_module_prepare(
 	return module_add(m, script, 1, url);
 }
 
+/*
+ * Asks the policies of the module state's window whether a module script (its URL, or its inline text) may load.
+ *
+ * root says the script is one an element named (a policy's nonce or 'strict-dynamic' that lets it in lets the
+ * modules it imports in too).  Returns 0 when it may, EACCES when a policy refuses it, or ENOMEM.
+ */
+static int
+module_csp_check(
+	struct page_modules *m,
+	struct dom_element *script,
+	const char *url,
+	const struct wb_units *text,
+	int root)
+{
+	struct bind_window *window;
+	struct wb_buffer from_path;
+	const char *named;
+	int allowed;
+	int trusted;
+	int status;
+
+	/* A window under no policy lets every module load. */
+	window = modules_window(m);
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* A local file's path is named by its file: URL, which the policies' sources are matched against. */
+	wb_buffer_init(&from_path);
+	named = url;
+	status = 0;
+	if (url != NULL && wb_os_path_is_absolute(url)) {
+		status = net_url_from_file_path(url, &from_path);
+		if (status == 0)
+			named = wb_buffer_string(&from_path);
+	}
+	allowed = 1;
+	trusted = 0;
+	if (status == 0)
+		status = bind_csp_check_script(window, script, named, text != NULL ? text->data : NULL, text != NULL ? text->length : 0, 0, &allowed, &trusted);
+	wb_buffer_release(&from_path);
+	if (status != 0)
+		return status;
+	if (!allowed)
+		return EACCES;
+	if (root && trusted && script != NULL)
+		m->csp_trusted = 1;
+	return 0;
+}
+
 /* Saves one module script's root (its source, or its src's URL) in the page's list; a copy of the root's URL goes to *copy when it is given. */
 static int
 module_add(
@@ -369,6 +419,10 @@ module_add(
 					entry->element = script;
 				if (entry->url == NULL)
 					status = ENOMEM;
+
+				/* A policy may refuse the root: it is then no module to run (a script inserted by DOM operations hears error). */
+				if (status == 0 && !blank)
+					status = module_csp_check(m, script, entry->url, NULL, 1);
 			}
 			for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
 				if (script->attributes[integrity].ns != DOM_NS_NONE ||
@@ -421,7 +475,7 @@ module_add(
 			}
 
 			/* A src that does not resolve is no module to run. */
-			if (status == EINVAL || status == ENOENT)
+			if (status == EINVAL || status == ENOENT || status == EACCES)
 				return 0;
 			return status;
 		}
@@ -431,6 +485,17 @@ module_add(
 			continue;
 		data = (const struct dom_character_data *)child;
 		status = wb_units_append(&entry->source, data->data.data, data->data.length);
+	}
+
+	/* A policy may refuse an inline root: it is then no module to run. */
+	if (status == 0)
+		status = module_csp_check(m, script, NULL, &entry->source, 1);
+	if (status == EACCES) {
+		wb_buffer_release(&url);
+		wb_buffer_release(&base_text);
+		wb_units_release(&entry->source);
+		free(entry);
+		return 0;
 	}
 
 	/* A fragment identifies each root while relative imports retain the document URL. */
@@ -862,12 +927,30 @@ module_fetch(
 	size_t index;
 	int status;
 	int same;
+	int root;
 
 	m = context;
 	for (index = 0; index < m->scripts.count; index++) {
 		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
 		if (!entry->external && strcmp(entry->url, url) == 0)
 			return wb_units_append(source, entry->source.data, entry->source.length);
+	}
+
+	/* A module no element named is checked unless a root that a nonce or 'strict-dynamic' let in trusts what it imports. */
+	if (!m->csp_trusted) {
+		root = 0;
+		for (index = 0; index < m->scripts.count; index++) {
+			entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+			if (entry->external && strcmp(entry->url, url) == 0)
+				root = 1;
+		}
+		if (!root) {
+			status = module_csp_check(m, NULL, url, NULL, 0);
+			if (status == EACCES)
+				return EINVAL;
+			if (status != 0)
+				return status;
+		}
 	}
 
 	status = module_fetch_response(m, url, &response);

@@ -407,6 +407,7 @@ bind_run_inline_script(
 	size_t index;
 	int runs;
 	int same;
+	int allowed;
 	int status;
 
 	/* Mark parser preparation once, while treating external source as separate loading work. */
@@ -450,7 +451,10 @@ bind_run_inline_script(
 	}
 
 	/* The actual child interpreter supplies native document globals and nested insertion writes. */
+	allowed = 1;
 	if (status == 0)
+		status = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, NULL);
+	if (status == 0 && allowed)
 		status = bind_run_script_source(window, text.data, text.length, "(document stream)", 1);
 	wb_units_release(&text);
 	if (status != 0)

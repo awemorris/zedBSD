@@ -2476,6 +2476,7 @@ frame_load_inline(
 	int status;
 	int failed;
 	int canceled;
+	int allowed;
 	int error;
 
 	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
@@ -2545,6 +2546,13 @@ frame_load_inline(
 			error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
 		if (error == 0)
 			error = net_url_serialize(&parsed, 0, &location);
+
+		/* A policy may refuse the script's URL: it is then a script that could not be fetched, and nothing is fetched. */
+		if (error == 0) {
+			error = bind_csp_check_script(window, script, wb_buffer_string(&location), NULL, 0, 0, &allowed, NULL);
+			if (error == 0 && !allowed)
+				error = EACCES;
+		}
 		if (error == 0)
 			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
 		if (error == 0 && (status < 200 || status > 299))

@@ -180,6 +180,7 @@ static int script_request(void *context, const struct bind_request *request, bin
 static void script_request_cancel(void *context, void *handle);
 static int script_fetch_file(struct page *page, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime);
 static int script_location_url(const char *location, struct wb_buffer *out);
+static int script_csp_allowed(struct bind_window *window, struct dom_element *script, const char *location, int *allowed);
 static int script_scan_starts(const unsigned char *bytes, size_t length, size_t at, const char *lower);
 static size_t script_scan_find(const unsigned char *bytes, size_t length, size_t at, const char *lower);
 static int script_scan_tag(const unsigned char *bytes, size_t length, size_t *at, const char *first_name, struct wb_buffer *first, int *has_first, const char *second_name, struct wb_buffer *second, int *has_second);
@@ -1489,6 +1490,7 @@ page_run_script_element(
 	int empty;
 	int failed;
 	int canceled;
+	int allowed;
 	int error;
 
 	/* An empty script or one of another type is given up by the parser: a later change can prepare it. */
@@ -1585,8 +1587,11 @@ page_run_script_element(
 		else
 			name = owned;
 	}
-	bind_window_set_current_script(page->window, &script->node);
+	allowed = 1;
 	if (error == 0)
+		error = bind_csp_check_script(page->window, script, NULL, text.data, text.length, 0, &allowed, NULL);
+	bind_window_set_current_script(page->window, &script->node);
+	if (error == 0 && allowed)
 		error = bind_run_script_source(page->window, text.data, text.length, name, 1);
 	bind_window_set_current_script(page->window, NULL);
 	wb_units_release(&text);
@@ -1849,6 +1854,7 @@ script_prepare_dynamic(
 	char *owned;
 	int runs;
 	int module;
+	int allowed;
 	int error;
 
 	/* A prepared script is never prepared again; the parser prepares the scripts it makes. */
@@ -1915,8 +1921,11 @@ script_prepare_dynamic(
 		else
 			name = owned;
 	}
-	bind_window_set_current_script(window, &script->node);
+	allowed = 1;
 	if (error == 0)
+		error = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, NULL);
+	bind_window_set_current_script(window, &script->node);
+	if (error == 0 && allowed)
 		error = bind_run_script_source(window, text.data, text.length, name, 1);
 	bind_window_set_current_script(window, NULL);
 	wb_units_release(&text);
@@ -1950,6 +1959,7 @@ script_prepare_external(
 	int remote;
 	int blank;
 	int unresolved;
+	int allowed;
 	int status;
 	int error;
 
@@ -1992,6 +2002,13 @@ script_prepare_external(
 	}
 	net_url_release(&base);
 	net_url_release(&parsed);
+
+	/* A policy may refuse the script's URL: it then fails to load as one that names no URL does. */
+	if (error == 0 && !blank) {
+		error = script_csp_allowed(window, script, wb_buffer_string(&location), &allowed);
+		if (error == 0 && !allowed)
+			error = EACCES;
+	}
 
 	/* A source that is no URL is a script that fails to load: its element hears error, and the parse goes on. */
 	unresolved = 0;
@@ -3408,6 +3425,31 @@ script_attribute(
 	return 0;
 }
 
+/* Asks the window's content security policies whether the external script at a location (a URL, or a local file's path) may load. */
+static int
+script_csp_allowed(
+	struct bind_window *window,
+	struct dom_element *script,
+	const char *location,
+	int *allowed)
+{
+	struct wb_buffer url;
+	int error;
+
+	/* A window under no policy lets every script load. */
+	*allowed = 1;
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* The location as the URL the policies' source expressions are matched against. */
+	wb_buffer_init(&url);
+	error = script_location_url(location, &url);
+	if (error == 0)
+		error = bind_csp_check_script(window, script, wb_buffer_string(&url), NULL, 0, 0, allowed, NULL);
+	wb_buffer_release(&url);
+	return error;
+}
+
 /* Runs the script file a src names, resolved against the page's file; a failure goes to the console. */
 static int
 script_run_file(
@@ -3422,17 +3464,23 @@ script_run_file(
 	struct wb_buffer bytes;
 	struct wb_buffer mime;
 	struct wb_buffer line;
+	struct wb_buffer resolved;
 	struct wb_units units;
+	int allowed;
+	int blocked;
+	int status;
 	int error;
 
 	/* The src as UTF-8, and the bytes of the file or data: URL it names; location is the URL they came from. */
 	*failed = 0;
+	blocked = 0;
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);
 	wb_buffer_init(&path);
 	wb_buffer_init(&bytes);
 	wb_buffer_init(&mime);
 	wb_buffer_init(&line);
+	wb_buffer_init(&resolved);
 	wb_units_init(&units);
 	error = vm_string_to_utf8(src, &href);
 	if (error == 0 && page->base == NULL)
@@ -3441,24 +3489,39 @@ script_run_file(
 	/* A source that names nothing is not the page's own document. */
 	if (error == 0 && page_url_blank(wb_buffer_string(&href)))
 		error = EINVAL;
-	if (error == 0)
+
+	/* A policy may refuse the script's URL: it is then a script that failed to load, and nothing is fetched. */
+	if (error == 0 && page->window->csp_count != 0) {
+		status = page_resolve_href(page, wb_buffer_string(&href), &resolved);
+		if (status == ENOMEM)
+			error = status;
+		if (status == 0)
+			error = script_csp_allowed(page->window, element, wb_buffer_string(&resolved), &allowed);
+		if (error == 0 && status == 0 && !allowed) {
+			*failed = 1;
+			blocked = 1;
+		}
+	}
+	if (error == 0 && !blocked)
 		error = script_fetch_file(page, wb_buffer_string(&href), &bytes, &location, &mime);
 
 	/*
 	 * The script is named by the URL its response came from, after the redirects (an empty name when that is
 	 * not known, which no origin matches); a data: URL's name is cut short, as only its start tells what it is.
 	 */
-	if (error == 0 && strncmp(wb_buffer_string(&location), "data:", 5U) == 0 && location.length > SCRIPT_NAME_MAX)
+	if (error == 0 && !blocked && strncmp(wb_buffer_string(&location), "data:", 5U) == 0 && location.length > SCRIPT_NAME_MAX)
 		error = wb_buffer_append(&path, location.data, SCRIPT_NAME_MAX);
-	else if (error == 0)
+	else if (error == 0 && !blocked)
 		error = script_location_url(wb_buffer_string(&location), &path);
 
 	/* The bytes as text, in the encoding they, their Content-Type, the element or the document give them. */
-	if (error == 0)
+	if (error == 0 && !blocked)
 		error = page_script_decode_text(element, wb_buffer_string(&mime), mime.length, bytes.data, bytes.length, &units);
 
 	/* The script runs, or the console says why it could not load (failed tells the caller which). */
-	if (error == 0) {
+	if (error == 0 && blocked) {
+		/* A script the policy refused has said so already. */
+	} else if (error == 0) {
 		error = bind_run_script_external(page->window, units.data, units.length, wb_buffer_string(&path));
 	} else if (error != ENOMEM) {
 		*failed = 1;
@@ -3474,6 +3537,7 @@ script_run_file(
 	wb_buffer_release(&bytes);
 	wb_buffer_release(&mime);
 	wb_buffer_release(&line);
+	wb_buffer_release(&resolved);
 	wb_units_release(&units);
 	if (error != 0 && getenv("BROWSER_STACK") != NULL)
 		fprintf(stderr, "script: stopped by error %d (%s)\n", error, wb_os_error_text(error));

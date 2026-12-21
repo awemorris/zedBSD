@@ -119,6 +119,8 @@ struct csp_check {
 	int utf8_made;
 	char digest[3][100];
 	int digest_made[3];
+	/* Whether the policy last decided let the action in by a nonce or by 'strict-dynamic'. */
+	int via_trust;
 };
 
 /*
@@ -196,6 +198,8 @@ static const char *csp_list(const struct csp_entry *entry, size_t *length);
 static int csp_self_url(const struct bind_csp_policy *policy, struct net_url *self);
 static int csp_request_url(struct csp_check *check);
 static int csp_element_nonce(struct csp_check *check);
+static int csp_slot_nonce(struct csp_check *check, int *found);
+static int csp_check_run(struct bind_window *window, const struct bind_csp_request *request, int *allowed, struct wb_buffer *directive, int *trusted);
 static int csp_digest(struct csp_check *check, int algorithm, const char **digest);
 static int csp_nonce_matches(struct csp_check *check, const char *list, size_t length, int *matches);
 static int csp_hash_matches(struct csp_check *check, const char *list, size_t length, int *matches);
@@ -290,6 +294,56 @@ bind_csp_check(
 	int *allowed,
 	struct wb_buffer *directive)
 {
+	int error;
+
+	/* The check, with no interest in whether a nonce let the action in. */
+	error = csp_check_run(window, request, allowed, directive, NULL);
+	return error;
+}
+
+/*
+ * Asks whether a script element's source (its URL, or its inline text) is allowed by the window's policies.
+ *
+ * url is the absolute URL of an external script and NULL for an inline one, whose text is given.  element is the
+ * script element that asks (NULL for a source no element made, which is taken as the parser's).  When trusted is
+ * given it is set to 1 if every enforcing policy that answered let the source in by its nonce or by 'strict-dynamic'
+ * (the scripts it loads are then let in too).  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_check_script(
+	struct bind_window *window,
+	struct dom_element *element,
+	const char *url,
+	const uint16_t *text,
+	size_t text_length,
+	int redirected,
+	int *allowed,
+	int *trusted)
+{
+	struct bind_csp_request request;
+	int error;
+
+	/* A script element's source is a request of its own kind. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_SCRIPT_ELEM;
+	request.url = url;
+	request.redirected = redirected;
+	request.text = text;
+	request.text_length = text_length;
+	request.element = element;
+	error = csp_check_run(window, &request, allowed, NULL, trusted);
+	return error;
+}
+
+/* Does the work of bind_csp_check; trusted (optional) tells whether every enforcing policy let the action in by trust. */
+static int
+csp_check_run(
+	struct bind_window *window,
+	const struct bind_csp_request *request,
+	int *allowed,
+	struct wb_buffer *directive,
+	int *trusted)
+{
 	struct csp_check check;
 	const struct bind_csp_policy *policy;
 	const struct csp_kind *kind;
@@ -302,6 +356,8 @@ bind_csp_check(
 
 	/* A window under no policy allows everything. */
 	*allowed = 1;
+	if (trusted != NULL)
+		*trusted = 1;
 	if (window == NULL || window->csp_count == 0)
 		return 0;
 
@@ -328,8 +384,13 @@ bind_csp_check(
 		error = csp_policy_decide(&check, policy, entry, &permitted);
 		if (error != 0)
 			break;
-		if (permitted)
+		if (permitted) {
+			if (trusted != NULL && !check.via_trust && !policy->report_only)
+				*trusted = 0;
 			continue;
+		}
+		if (trusted != NULL && !policy->report_only)
+			*trusted = 0;
 
 		/* A violation is told to the console and to the page. */
 		error = csp_report(&check, policy, kind, position);
@@ -1349,12 +1410,66 @@ csp_request_url(
 	return 0;
 }
 
-/* Reads the nonce of the element that asks, once. */
+/*
+ * Reads the nonce the page's script gave the element through its nonce property, which the prelude keeps in a slot of its
+ * own; *found tells whether the slot held one (it holds none once the nonce attribute changed).
+ */
+static int
+csp_slot_nonce(
+	struct csp_check *check,
+	int *found)
+{
+	struct bind_window *window;
+	struct vm_realm *realm;
+	struct vm_cell *root;
+	struct vm_string *string;
+	vm_value argument;
+	vm_value returned;
+	int status;
+
+	/* Without the prelude's reader there is no slot. */
+	*found = 0;
+	window = check->window;
+	if (window->nonce_reader == NULL || window->realm == NULL)
+		return 0;
+	realm = window->realm;
+
+	/* The element stays alive through the wrapping and the call (no stack is scanned). */
+	root = &check->request->element->node.cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	status = bind_wrap(window, &check->request->element->node, &argument);
+	returned = VM_VALUE_NULL;
+	if (status == 0)
+		status = vm_call(realm, vm_value_cell(window->nonce_reader), VM_VALUE_UNDEFINED, &argument, 1, &returned);
+
+	/* A reader that throws has no slot to give. */
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+		returned = VM_VALUE_NULL;
+	}
+	if (status == 0 && vm_value_is_string(returned)) {
+		status = vm_to_string(realm, returned, &string);
+		if (status == 0)
+			status = vm_string_to_utf8(string, &check->nonce);
+		if (status == 0)
+			*found = 1;
+	}
+	vm_heap_remove_root(realm->heap, &root);
+
+	/* Succeeded, or memory ran out. */
+	return status;
+}
+
+/* Reads the nonce of the element that asks, once: the slot the nonce property writes, else the nonce attribute. */
 static int
 csp_element_nonce(
 	struct csp_check *check)
 {
 	struct vm_string *attribute;
+	int found;
 	int error;
 
 	/* Once is enough. */
@@ -1364,7 +1479,12 @@ csp_element_nonce(
 	if (check->request->element == NULL)
 		return 0;
 
-	/* The element's nonce attribute, which a script made it hold. */
+	/* The property's value when a script set it. */
+	error = csp_slot_nonce(check, &found);
+	if (error != 0 || found)
+		return error;
+
+	/* The element's nonce attribute. */
 	attribute = dom_attribute_ascii(check->request->element, "nonce");
 	if (attribute == NULL)
 		return 0;
@@ -1563,6 +1683,7 @@ csp_policy_decide(
 	list = csp_list(entry, &length);
 	flags = entry->flags;
 	*allowed = 0;
+	check->via_trust = 0;
 	script = 0;
 	if (check->request->kind == BIND_CSP_SCRIPT_ELEM || check->request->kind == BIND_CSP_SCRIPT_ATTR)
 		script = 1;
@@ -1594,11 +1715,15 @@ csp_policy_decide(
 
 	/* An element's source (a script or a style): its nonce, then the way the parser made it, its hash, its URL. */
 	if (check->request->kind == BIND_CSP_SCRIPT_ELEM || check->request->kind == BIND_CSP_STYLE_ELEM) {
-		error = csp_nonce_matches(check, list, length, &matches);
-		if (error != 0)
-			return error;
+		matches = 0;
+		if ((flags & CSP_HAS_NONCE) != 0U) {
+			error = csp_nonce_matches(check, list, length, &matches);
+			if (error != 0)
+				return error;
+		}
 		if (matches) {
 			*allowed = 1;
+			check->via_trust = 1;
 			return 0;
 		}
 
@@ -1610,6 +1735,7 @@ csp_policy_decide(
 				parser_created = 0;
 			if (!parser_created) {
 				*allowed = 1;
+				check->via_trust = 1;
 				return 0;
 			}
 		}
