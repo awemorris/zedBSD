@@ -60,8 +60,9 @@ static int node_attribute_notify(struct dom_element *element, struct vm_string *
 static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
 static void node_keep(struct dom_document *document, const struct dom_node *parent, struct dom_node *child);
 
-/* The most subtrees a document keeps for the layouts made before (more are lost: kept_lost). */
+/* The most subtrees, and nodes in them, a document keeps for the layouts made before (more are lost: kept_lost). */
 #define NODE_KEPT_MAX 4096U
+#define NODE_KEPT_NODES_MAX 16384U
 
 /*
  * The serial of the last node taken out of any document's tree, and of the last loss of kept subtrees.  It only
@@ -491,6 +492,7 @@ node_keep(
 {
 	const struct dom_node *walk;
 	struct dom_kept *grown;
+	size_t nodes;
 	size_t room;
 
 	/* Up the shadow-including ancestors, to the document or a kept subtree. */
@@ -504,15 +506,32 @@ node_keep(
 	if (walk == NULL)
 		return;
 
-	/* Room for one more; none left loses them all (the layouts begun before are no longer read). */
+	/* The nodes it holds, counted no further than the budget left. */
+	nodes = 0;
+	walk = child;
+	while (walk != NULL && document->kept_nodes + nodes <= NODE_KEPT_NODES_MAX) {
+		nodes++;
+		if (walk->first_child != NULL) {
+			walk = walk->first_child;
+			continue;
+		}
+		while (walk != child && walk->next == NULL)
+			walk = walk->parent;
+		walk = walk == child ? NULL : walk->next;
+	}
+
+	/* Room for one more within the budget; none left loses them all (the layouts begun before are no longer read). */
+	if (document->kept_nodes + nodes > NODE_KEPT_NODES_MAX) {
+		dom_kept_lose(document);
+		return;
+	}
 	if (document->kept_count == document->kept_room) {
 		room = document->kept_room != 0 ? document->kept_room * 2U : 16U;
 		grown = NULL;
 		if (room <= NODE_KEPT_MAX)
 			grown = realloc(document->kept, room * sizeof(*grown));
 		if (grown == NULL) {
-			document->kept_count = 0;
-			document->kept_lost = portable_atomic_add_fetch(&node_detach_serial, 1U, PORTABLE_RELAXED);
+			dom_kept_lose(document);
 			return;
 		}
 		document->kept = grown;
@@ -520,7 +539,9 @@ node_keep(
 	}
 	document->kept[document->kept_count].node = child;
 	document->kept[document->kept_count].serial = portable_atomic_add_fetch(&node_detach_serial, 1U, PORTABLE_RELAXED);
+	document->kept[document->kept_count].nodes = nodes;
 	document->kept_count++;
+	document->kept_nodes += nodes;
 	child->flags |= DOM_NODE_KEPT;
 }
 
@@ -538,8 +559,22 @@ dom_keep_removed(
 	int on)
 {
 	document->keep_removed = on;
-	if (!on)
+	if (!on) {
 		document->kept_count = 0;
+		document->kept_nodes = 0;
+	}
+}
+
+/*
+ * Lets go of all a document kept and stops keeping: the layouts begun before may no longer be read (kept_lost), and
+ * one begun later keeps again (dom_keep_removed).
+ */
+void
+dom_kept_lose(
+	struct dom_document *document)
+{
+	document->kept_lost = portable_atomic_add_fetch(&node_detach_serial, 1U, PORTABLE_RELAXED);
+	dom_keep_removed(document, 0);
 }
 
 /* Lets go of the subtrees a document kept that went out at a serial or before it. */
@@ -551,8 +586,10 @@ dom_kept_release(
 	size_t index;
 
 	index = 0;
-	while (index < document->kept_count && document->kept[index].serial <= serial)
+	while (index < document->kept_count && document->kept[index].serial <= serial) {
+		document->kept_nodes -= document->kept[index].nodes;
 		index++;
+	}
 	if (index == 0)
 		return;
 	memmove(document->kept, document->kept + index, (document->kept_count - index) * sizeof(*document->kept));

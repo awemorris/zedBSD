@@ -70,6 +70,8 @@ struct frame_cache_entry {
 	 */
 	struct dom_document *document;
 	uint64_t stamp;
+	/* Whether a painting of the page asked for the frame since page_frames_prune last looked. */
+	int seen;
 };
 
 /* An iframe element of the page's own document, and how deep it is in it (the depth the walk of the generations counts from). */
@@ -88,6 +90,7 @@ frame_cache_at(
 }
 
 static void frame_cache_settle(struct page *page, struct dom_document *document);
+static struct layout_tree *frame_cache_tree(const struct frame_cache_entry *entry, const struct dom_element *element);
 static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
 static int frame_load_drain(struct page *page, int error);
@@ -610,6 +613,7 @@ page_frames_release(
 		free(frame_cache_at(page, index));
 	}
 	wb_vector_release(&page->frame_cache);
+	vm_heap_set_pressure(page->heap, NULL, NULL);
 
 	/* The iframe elements it found in its document. */
 	wb_vector_release(&page->frame_elements);
@@ -3427,12 +3431,16 @@ page_frames_prune(
 {
 	struct frame_cache_entry *entry;
 	struct frame_cache_key *keys;
+	struct bind_window *window;
 	struct wb_vector boxes;
 	unsigned char *live;
+	unsigned char *known;
 	size_t *queue;
 	size_t queued;
+	size_t before;
 	size_t count;
 	size_t index;
+	size_t found;
 	size_t kept;
 	int error;
 
@@ -3442,10 +3450,12 @@ page_frames_prune(
 		return;
 	keys = calloc(count, sizeof(*keys));
 	live = calloc(count, sizeof(*live));
+	known = calloc(count, sizeof(*known));
 	queue = calloc(count, sizeof(*queue));
-	if (keys == NULL || live == NULL || queue == NULL) {
+	if (keys == NULL || live == NULL || known == NULL || queue == NULL) {
 		free(keys);
 		free(live);
+		free(known);
 		free(queue);
 		return;
 	}
@@ -3456,16 +3466,51 @@ page_frames_prune(
 	}
 	qsort(keys, count, sizeof(*keys), frame_cache_key_compare);
 
-	/* The iframes of the page's layout, then of the frames that stay, until no more are found. */
+	/*
+	 * The iframes of the page's layout, then of the frames that stay, until no more are found.  Those of the page's
+	 * layout just made, and of a frame that may be read (frame_cache_tree), are known to be alive.
+	 */
 	wb_vector_init(&boxes, sizeof(const struct layout_box *));
 	queued = 0;
 	error = frame_cache_mark_tree(&page->layout, keys, count, live, queue, &queued, &boxes);
+	for (index = 0; index < queued; index++)
+		known[queue[index]] = 1;
 	for (index = 0; error == 0 && index < queued; index++) {
 		entry = frame_cache_at(page, queue[index]);
-		if (entry->frame != NULL && entry->frame->tree != NULL)
-			error = frame_cache_mark_tree(entry->frame->tree, keys, count, live, queue, &queued, &boxes);
+		if (entry->frame == NULL || entry->frame->tree == NULL)
+			continue;
+		before = queued;
+		error = frame_cache_mark_tree(entry->frame->tree, keys, count, live, queue, &queued, &boxes);
+		if (known[queue[index]] && frame_cache_tree(entry, entry->element) != NULL) {
+			for (found = before; found < queued; found++)
+				known[queue[found]] = 1;
+		}
 	}
 	wb_vector_release(&boxes);
+
+	/*
+	 * After a painting, the frames it did not ask for, and those of a document the iframe no longer shows, go too
+	 * (their entries stay), unless the frame's painting is held: what their documents kept for them goes with them.
+	 */
+	if (error == 0 && page->paint_generation != page->frames_pruned) {
+		for (index = 0; index < count; index++) {
+			entry = frame_cache_at(page, index);
+			if (!live[index] || !known[index] || entry->frame == NULL)
+				continue;
+			window = bind_frame_child(&entry->element->node);
+			if (window != NULL && window->frame_hold)
+				continue;
+			if (entry->seen && window != NULL && !window->detached && window->document == entry->document)
+				continue;
+			paint_frame_release(entry->frame);
+			entry->frame = NULL;
+			frame_cache_settle(page, entry->document);
+			entry->document = NULL;
+		}
+		for (index = 0; index < count; index++)
+			frame_cache_at(page, index)->seen = 0;
+		page->frames_pruned = page->paint_generation;
+	}
 
 	/* The others go (all stay when memory ran out), with what their documents kept for them; the ones that stay keep their order. */
 	if (error == 0) {
@@ -3498,6 +3543,7 @@ page_frames_prune(
 	}
 	free(keys);
 	free(live);
+	free(known);
 	free(queue);
 }
 
@@ -3555,6 +3601,26 @@ frame_cache_settle(
 		dom_kept_release(document, oldest);
 }
 
+/*
+ * Lets every document the page keeps frames of go of what it kept for them, when the page's heap is full (the frames
+ * are then not read until painted again: frame_cache_tree).
+ */
+static void
+frame_cache_pressure(
+	void *context)
+{
+	struct page *page;
+	struct frame_cache_entry *entry;
+	size_t index;
+
+	page = context;
+	for (index = 0; index < page->frame_cache.count; index++) {
+		entry = frame_cache_at(page, index);
+		if (entry->document != NULL && entry->document->keep_removed)
+			dom_kept_lose(entry->document);
+	}
+}
+
 /* Finds the entry the page keeps for an iframe, making an empty one when it has none (NULL when memory runs out). */
 static struct frame_cache_entry *
 frame_cache_get(
@@ -3579,6 +3645,7 @@ frame_cache_get(
 		free(entry);
 		return NULL;
 	}
+	vm_heap_set_pressure(page->heap, frame_cache_pressure, page);
 	return entry;
 }
 
@@ -3785,6 +3852,7 @@ page_frame_paint(
 	struct page *page;
 	struct bind_window *window;
 	struct frame_cache_entry *entry;
+	int status;
 
 	page = context;
 	*out = NULL;
@@ -3793,11 +3861,16 @@ page_frame_paint(
 		return 0;
 	entry = frame_cache_find(page, element);
 	if (window->frame_hold && entry != NULL && entry->frame != NULL) {
+		entry->seen = 1;
 		portable_atomic_fetch_add(&entry->frame->refs, 1U, PORTABLE_RELAXED);
 		*out = entry->frame;
 		return 0;
 	}
-	return frame_make(page, element, width, height, zoom, out);
+	status = frame_make(page, element, width, height, zoom, out);
+	entry = frame_cache_find(page, element);
+	if (entry != NULL)
+		entry->seen = 1;
+	return status;
 }
 
 /* Paints the document an <iframe> shows as it is now and keeps it (the frame is then asked to hold it). */
@@ -4100,6 +4173,42 @@ page_frames_generation_count(
 	return sum;
 }
 
+/* How many times a hit test paints an iframe again whose kept frame may not be read (a script may run meanwhile). */
+#define FRAME_HIT_REPAINTS 4
+
+/*
+ * Paints again the document of an iframe whose kept frame may not be read (frame_cache_tree), in a box of a layout,
+ * for a hit test outside a painting, a lend and a held painting: 1 when the frame may be read now.
+ */
+static int
+frame_hit_repaint(
+	struct page *page,
+	const struct dom_element *element,
+	const struct layout_box *box)
+{
+	struct bind_window *window;
+	struct paint_frame *frame;
+	layout_unit width;
+	layout_unit height;
+	float zoom;
+
+	if (page->painting != 0 || page->lending != 0 || page->frame_cache_busy != 0 || vm_thread_is_borrower())
+		return 0;
+	window = bind_frame_child(&element->node);
+	if (window == NULL || window->detached || window->document == NULL || window->document->heap != page->heap ||
+	    window->frame_hold)
+		return 0;
+	width = box->width;
+	height = box->height;
+	zoom = box->style->zoom_eff;
+	if (width <= 0 || height <= 0)
+		return 0;
+	if (frame_make(page, element, width, height, zoom, &frame) != 0 || frame == NULL)
+		return 0;
+	paint_frame_release(frame);
+	return frame_cache_tree(frame_cache_find(page, element), element) != NULL;
+}
+
 /*
  * Finds the node under a point of the page (document coordinates in pixels), going into the documents of the iframes
  * it is in: the node (text too), how far the point's document is from the page's top left (a frame's content box)
@@ -4133,6 +4242,7 @@ frame_hit_node(
 	layout_unit top;
 	layout_unit origin_x;
 	layout_unit origin_y;
+	int repaints;
 	int depth;
 
 	*offset_x = 0;
@@ -4146,12 +4256,28 @@ frame_hit_node(
 	node = layout_hit_node(tree, px, py);
 	left = 0;
 	top = 0;
+	repaints = 0;
 	for (depth = 0; node != NULL && depth < PAGE_FRAME_DEPTH; depth++) {
 		element = (const struct dom_element *)node;
 		if (node->type != DOM_ELEMENT || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
 			break;
 		frame_tree = frame_cache_tree(frame_cache_find(page, element), element);
 		box = layout_box_of(tree, node);
+
+		/* A kept frame that may not be read is painted again, and the walk starts over (the paint may run a script). */
+		if (frame_tree == NULL && box != NULL && repaints < FRAME_HIT_REPAINTS && frame_hit_repaint(page, element, box)) {
+			repaints++;
+			if (!page->laid_out)
+				return NULL;
+			tree = &page->layout;
+			px = (layout_unit)x * LAYOUT_UNIT;
+			py = (layout_unit)y * LAYOUT_UNIT;
+			node = layout_hit_node(tree, px, py);
+			left = 0;
+			top = 0;
+			depth = -1;
+			continue;
+		}
 		if (frame_tree == NULL || box == NULL)
 			break;
 		if (!page_box_content_origin(tree, box, node, &origin_x, &origin_y))
