@@ -228,7 +228,7 @@
     // was not canceled.
     function check(el) {
       if (!candidate(el) || valid(el)) return [true, false];
-      return [false, native.fire(el, new SAFE_EVENT('invalid', { cancelable: true }), 'invalid')];
+      return [false, native.fire(el, new SAFE_EVENT('invalid', { __proto__: null, cancelable: true }), 'invalid')];
     }
     class ValidityState {
       constructor(token, el) {

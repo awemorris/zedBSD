@@ -89,7 +89,7 @@
       m = list[i]; st = WEAK_MAP_GET(mqlState, m); now = native.mediaMatches(st.media);
       if (now === st.last) continue;
       st.last = now;
-      native.fire(m, new MediaQueryListEvent('change', { media: st.media, matches: now }), 'change');
+      native.fire(m, new MediaQueryListEvent('change', { __proto__: null, media: st.media, matches: now }), 'change');
     }
   });
   def(g, 'MediaQueryList', MediaQueryList);
