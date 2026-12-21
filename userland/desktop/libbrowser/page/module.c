@@ -555,6 +555,7 @@ page_modules_run(
 {
 	struct page_modules *m;
 	struct page_inline_module *entry;
+	unsigned opens;
 	size_t index;
 	int status;
 
@@ -570,7 +571,12 @@ page_modules_run(
 		return status;
 
 	/* A script inserted a module runs as a task of its own: the ones the parser queued run here. */
+	opens = page->stream_opens;
 	for (index = 0; index < m->scripts.count; index++) {
+
+		/* A module that opened the page's document stops the run: the ones its parse queues run at its end. */
+		if (m == &page->modules && page->stream_opens != opens)
+			break;
 
 		/* A module that removed its own frame stops the rest of its document's modules. */
 		if (m->window != NULL && m->window->detached)
@@ -584,6 +590,21 @@ page_modules_run(
 			return status;
 	}
 	return 0;
+}
+
+/* Drops the page's own parser-inserted modules that have not run: a script opened the document before they did. */
+void
+page_modules_drop(
+	struct page *page)
+{
+	struct page_inline_module *entry;
+	size_t index;
+
+	for (index = 0; index < page->modules.scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&page->modules.scripts, index);
+		if (!entry->dynamic)
+			entry->ran = 1;
+	}
 }
 
 /* Runs the module graph rooted at a URL a script inserted (its script element hears load or error when it is given). */

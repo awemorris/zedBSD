@@ -465,6 +465,10 @@ struct page {
 	int end_events;
 	/* How many script-created parses of the document have ended (one that ends in a listener runs the rest of the end). */
 	unsigned stream_ends;
+	/* How many script-created parses of the document have been opened (a deferred script or module that opened one stops the run of the rest). */
+	unsigned stream_opens;
+	/* A script opened the document before the page's own end reached DOMContentLoaded: that end runs no more scripts and fires no events (the end of the script-created parse does). */
+	int end_dropped;
 	struct wb_vector fonts;
 	uint32_t fonts_generation;
 	/* The last number given to a document's web fonts. */
@@ -669,6 +673,8 @@ int page_module_enqueue(struct page *page, struct bind_window *window, struct do
 int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url);
 int page_module_run(struct page *page, struct bind_window *window, const char *url, struct dom_element *element);
 int page_modules_run(struct page *page, struct bind_window *window);
+/* Drops the page's own parser-inserted modules that have not run (module.c). */
+void page_modules_drop(struct page *page);
 void page_modules_prune(struct page *page);
 int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);

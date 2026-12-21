@@ -649,18 +649,16 @@ page_finish_html(
 		error = page_update_styles(page);
 	else
 		error = page_wait_sheets(page);
-	if (error != 0)
-		return error;
-	error = page_deferred_run(page);
-	if (error != 0)
-		return error;
-	error = page_scripts_run_ready(page);
-	if (error != 0)
-		return error;
-	error = page_modules_run(page, NULL);
-	if (error != 0)
-		return error;
-	error = page_fire_load(page);
+	if (error == 0 && !page->end_dropped)
+		error = page_deferred_run(page);
+	if (error == 0 && !page->end_dropped)
+		error = page_scripts_run_ready(page);
+	if (error == 0 && !page->end_dropped)
+		error = page_modules_run(page, NULL);
+
+	/* A script that opened the document stopped this end: the end of that parse fires the events. */
+	if (error == 0 && !page->end_dropped)
+		error = page_fire_load(page);
 	if (error != 0)
 		return error;
 
