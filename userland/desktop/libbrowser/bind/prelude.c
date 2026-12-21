@@ -100,6 +100,7 @@ static int prelude_framebusting(struct vm_realm *realm, struct bind_window *wind
 static int prelude_navigation_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_transition_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2515,6 +2516,28 @@ prelude_set_animation_hook(
 	return 0;
 }
 
+/* setTransitionHook(function): the function bind_transition_sync calls (op, element, property, key, delay, duration). */
+static int
+prelude_set_transition_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setTransitionHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->transition_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
 /*
  * mediaMatches(text): whether a media query list holds at the window's
  * viewport and color scheme (what matchMedia reports).
@@ -2775,6 +2798,49 @@ bind_animation_sync(
 	arguments[5] = vm_value_number(iterations);
 	status = vm_call(realm, vm_value_cell(window->animation_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
 	return bind_callback_status(window, status, "an animation event");
+}
+
+/*
+ * Tells the prelude about the transitions of the elements after a layout: op 0 starts a round, 1 names a property of an element that
+ * has a transition (its key: equal when the value is, and its delay and duration in milliseconds), 2 ends the round (the ones not
+ * named are gone).  The prelude starts a transition when the key of a property it has seen changes.
+ */
+int
+bind_transition_sync(
+	struct bind_window *window,
+	int op,
+	struct dom_element *element,
+	const char *property,
+	double key,
+	double delay,
+	double duration)
+{
+	struct vm_realm *realm;
+	vm_value arguments[6];
+	vm_value returned;
+	int status;
+
+	realm = window->realm;
+	if (window->transition_hook == NULL || window->detached)
+		return 0;
+	arguments[0] = vm_value_int32(op);
+	arguments[1] = VM_VALUE_UNDEFINED;
+	arguments[2] = VM_VALUE_UNDEFINED;
+	if (element != NULL) {
+		status = bind_wrap(window, &element->node, &arguments[1]);
+		if (status != 0)
+			return status;
+	}
+	if (property != NULL) {
+		status = bind_string(realm, property, &arguments[2]);
+		if (status != 0)
+			return status;
+	}
+	arguments[3] = vm_value_number(key);
+	arguments[4] = vm_value_number(delay);
+	arguments[5] = vm_value_number(duration);
+	status = vm_call(realm, vm_value_cell(window->transition_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
+	return bind_callback_status(window, status, "a transition event");
 }
 
 /* frameHold(on): a document in a frame holds its painting (the page keeps showing the last one) or lets it go. */
@@ -4743,6 +4809,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setAnimationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setTransitionHook", 1, prelude_set_transition_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setTransitionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "mediaMatches", 1, prelude_media_matches, NULL, &function);
 	if (status == 0)
