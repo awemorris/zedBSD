@@ -99,6 +99,29 @@ typedef struct rt_u128 rt_ti;
 #endif
 
 /*
+ * The floating-point type that has the IEEE 754 binary128 format, for the files that convert to it or compute with it.
+ *
+ * On a target whose long double is binary128 (arm64 and riscv64) it is long double.  A host test that has no such target
+ * names another type of that format with RT_TF_TYPE, so that the algorithms can be run there.  RT_TF_COMPLEX spells the
+ * complex type of the same format, which a typedef name cannot do.  Where neither exists the files that need the type are
+ * left out.
+ */
+#if defined(RT_TF_TYPE)
+typedef RT_TF_TYPE rt_tf;
+#define RT_TF_COMPLEX RT_TF_TYPE _Complex
+#define RT_HAS_TF 1
+#elif defined(__aarch64__) || (defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64)
+#if defined(__LDBL_MANT_DIG__) && __LDBL_MANT_DIG__ != 113
+#error "long double must be the IEEE 754 binary128 format on this target"
+#endif
+typedef long double rt_tf;
+#define RT_TF_COMPLEX long double _Complex
+#define RT_HAS_TF 1
+#else
+#define RT_HAS_TF 0
+#endif
+
+/*
  * The helpers are shared between the files of the runtime only.  Hiding them keeps their names out of the dynamic symbol
  * table of a shared object that links the runtime in; the entry points of the compiler's interface stay visible.
  */

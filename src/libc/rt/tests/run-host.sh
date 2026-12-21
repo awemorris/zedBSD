@@ -4,13 +4,15 @@
 #
 # SPDX-License-Identifier: Zlib
 #
-# Builds the compiler runtime's integer, conversion, complex-arithmetic and power files with the host
+# Builds the compiler runtime's integer, conversion, complex-arithmetic and power files (the binary128 ones too, on the
+# host's own binary128 type) with the host
 # compiler three ways, runs the table test against each, and checks which
 # object defines which name.  The last line is `rt-test: PASS (N vectors)` on
 # success.
 #
 # Usage: sh run-host.sh [vectors-file...]
-# Without arguments every table is run: vectors-int.txt, vectors-conv.txt, vectors-complex.txt and vectors-powi.txt.
+# Without arguments every table is run: vectors-int.txt, vectors-conv.txt, vectors-complex.txt and vectors-powi.txt, and the
+# binary128 ones vectors-conv-tf.txt, vectors-complex-tf.txt and vectors-powi-tf.txt.
 
 set -eu
 
@@ -20,13 +22,14 @@ rt="$root/src/libc/rt"
 if [ $# -gt 0 ]; then
 	vectors="$*"
 else
-	vectors="$here/vectors-int.txt $here/vectors-conv.txt $here/vectors-complex.txt $here/vectors-powi.txt"
+	vectors="$here/vectors-int.txt $here/vectors-conv.txt $here/vectors-complex.txt $here/vectors-powi.txt $here/vectors-conv-tf.txt $here/vectors-complex-tf.txt $here/vectors-powi-tf.txt"
 fi
 work=${TMPDIR:-$root/build/tmp}/rt-test
 cc=${CC:-gcc}
 
-cflags="-std=c11 -O1 -Wall -Wextra -Werror -Wmissing-prototypes -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-builtin -fno-tree-loop-distribute-patterns -ffp-contract=off -I$rt"
-members="rt-helpers rt-conv-helpers rt-int32 rt-int64-div rt-int64 rt-int128 rt-trapv rt-conv rt-conv-xf rt-complex rt-complex-xf rt-powi rt-powi-xf"
+# The host's long double is the x87 type, so the binary128 files and the test name the host's _Float128 as the binary128 type.
+cflags="-DRT_TF_TYPE=_Float128 -std=c11 -O1 -Wall -Wextra -Werror -Wmissing-prototypes -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-builtin -fno-tree-loop-distribute-patterns -ffp-contract=off -I$rt"
+members="rt-helpers rt-conv-helpers rt-int32 rt-int64-div rt-int64 rt-int128 rt-trapv rt-conv rt-conv-xf rt-complex rt-complex-xf rt-powi rt-powi-xf rt-conv-tf rt-complex-tf rt-powi-tf"
 
 fail() {
 	echo "rt-test: FAIL: $*"
@@ -78,6 +81,18 @@ for variant in a b c; do
 		if nm -u "$work/$variant/$member.o" | awk '{ print $2 }' | grep -v '^__\(asan\|ubsan\|sanitizer\)' > "$work/undefined.txt"; then
 			cat "$work/undefined.txt"
 			fail "$member ($variant) refers to a name it does not define"
+		fi
+	done
+done
+
+# The binary128 members refer only to the arithmetic and the comparisons of the type (which the compiler calls on a target
+# without hardware for it), to the runtime's own helpers, and to the compiler's instrumentation.
+for variant in a b c; do
+	for member in rt-conv-tf rt-complex-tf rt-powi-tf; do
+		nm -u "$work/$variant/$member.o" | awk '{ print $2 }' | grep -v '^__\(asan\|ubsan\|sanitizer\)' | grep -v '^__\(add\|sub\|mul\|div\)tf3$' | grep -v '^__\(eq\|ne\|lt\|le\|gt\|ge\|unord\)tf2$' | grep -v '^__\(fixtfsi\|floatditf\|floatsitf\)$' | grep -v '^__zedbsd_rt_' > "$work/undefined.txt" || true
+		if [ -s "$work/undefined.txt" ]; then
+			cat "$work/undefined.txt"
+			fail "$member ($variant) refers to a name it should not"
 		fi
 	done
 done

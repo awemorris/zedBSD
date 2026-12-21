@@ -64,13 +64,19 @@ and the signs of zeros; 7.4 for the overflow to infinity):
 A NaN result is written as one quiet NaN; the test accepts any NaN for it.  A
 value in these tables is the bit pattern of its format as for the conversions.
 
+The binary128 tables (files named vectors-conv-tf*, vectors-complex-tf* and vectors-powi-tf*) hold the same
+operations for the IEEE 754 binary128 format (IEEE 754-2019 3.4: a sign bit, a 15-bit exponent with bias 16383 and a
+112-bit fraction below an implied leading bit; the table writes the 128-bit pattern, 32 hexadecimal digits).  The
+conversions are those between 128-bit integers and binary128, and the complex product and quotient and the power use the
+same procedures and roundings as for the other formats.
+
 Usage:
   gen-vectors.py [--random N] [--seed S] OUTPUT   write the table
   gen-vectors.py [--random N] [--seed S] --check FILE   regenerate and compare
 
 The table is chosen by the file name: vectors-conv* is the conversion table,
 vectors-complex* the complex table, vectors-powi* the power table, anything else
-the integer table.
+the integer table.  A name that ends in -tf.txt selects the binary128 form of the conversion, complex or power table.
 """
 
 import math
@@ -351,6 +357,7 @@ def build(count, seed):
 BINARY32 = ("binary32", 24, 8)
 BINARY64 = ("binary64", 53, 11)
 X87 = ("x87", 64, 15)
+BINARY128 = ("binary128", 113, 15)
 
 
 def format_bias(fmt):
@@ -470,8 +477,9 @@ def float_to_integer(fmt, bits, width, signed):
 
 
 class ConvTable:
-    def __init__(self, count, seed):
+    def __init__(self, count, seed, precisions=(24, 53, 64)):
         self.count = count
+        self.precisions = precisions
         self.rng = random.Random(seed)
         self.lines = []
 
@@ -494,7 +502,7 @@ class ConvTable:
                 values.add(((-(1 << k)) + delta) & top)
         # Rounding points: for each precision, a significand with a pattern, then the bits below
         # it at one half less one, exactly one half, one half plus one, with the kept bit odd and even.
-        for precision in (24, 53, 64):
+        for precision in self.precisions:
             for length in range(precision + 1, width + 1):
                 drop = length - precision
                 for pattern in (1 << (precision - 1), (1 << precision) - 1, (1 << (precision - 1)) | 1,
@@ -505,7 +513,7 @@ class ConvTable:
                         values.add((kept | below) & top)
                         values.add((-(kept | below)) & top)
         # The edge of binary32's range: 2^128 - 2^103 is the midpoint below 2^128.
-        if width == 128:
+        if width == 128 and 24 in self.precisions:
             for delta in (-2, -1, 0, 1, 2):
                 values.add(((1 << 128) - (1 << 103) + delta) & top)
         out = sorted(values)
@@ -540,6 +548,12 @@ class ConvTable:
                      (1 << (fraction_bits - 1)) - 1, (1 << (fraction_bits - 1)) + 1,
                      0x5555555555555555 & ((1 << fraction_bits) - 1),
                      0x2AAAAAAAAAAAAAAA & ((1 << fraction_bits) - 1)}
+        if fmt is BINARY128:
+            # Patterns across the whole 112-bit fraction, not only its low 64 bits.
+            fractions.add(((1 << fraction_bits) - 1) // 3)
+            fractions.add(((1 << fraction_bits) - 1) // 3 * 2)
+            fractions.add((1 << 64) - 1)
+            fractions.add(1 << 64)
         values = []
         for exponent in range(-3, width + 4):
             if exponent + bias <= 0 or exponent + bias >= maximum:
@@ -598,6 +612,15 @@ def build_conv(count, seed):
     table.from_float("__fixunsxfsi", X87, 32, False)
     table.from_float("__fixxfti", X87, 128, True)
     table.from_float("__fixunsxfti", X87, 128, False)
+    return "\n".join(table.lines) + "\n"
+
+
+def build_conv_tf(count, seed):
+    table = ConvTable(count, seed, precisions=(113,))
+    table.to_float("__floattitf", 128, True, BINARY128)
+    table.to_float("__floatuntitf", 128, False, BINARY128)
+    table.from_float("__fixtfti", BINARY128, 128, True)
+    table.from_float("__fixunstfti", BINARY128, 128, False)
     return "\n".join(table.lines) + "\n"
 
 
@@ -1041,7 +1064,7 @@ HAND_DIVIDE = [
 
 def check_hand_cases():
     """Fails unless the procedure above gives the hand-worked results in every format."""
-    for fmt in (BINARY32, BINARY64, X87):
+    for fmt in (BINARY32, BINARY64, X87, BINARY128):
         for table, procedure in ((HAND_MULTIPLY, complex_multiply), (HAND_DIVIDE, complex_divide)):
             for case in table:
                 operands = [token_value(fmt, token) for token in case[:4]]
@@ -1054,7 +1077,8 @@ def check_hand_cases():
 
 
 FP_FORMATS = (("sf", BINARY32), ("df", BINARY64), ("xf", X87))
-POWI_NAME = {"sf": "__powisf2", "df": "__powidf2", "xf": "__powixf2"}
+TF_FORMATS = (("tf", BINARY128),)
+POWI_NAME = {"sf": "__powisf2", "df": "__powidf2", "xf": "__powixf2", "tf": "__powitf2"}
 INT_MAX = (1 << 31) - 1
 INT_MIN = -(1 << 31)
 
@@ -1139,9 +1163,9 @@ class FloatTable:
                     operands.append([dividend, POSITIVE_ZERO, divisor, POSITIVE_ZERO])
         return operands
 
-    def complex_table(self):
+    def complex_table(self, formats):
         grid_tokens = ["+0", "-0", "1", "-2", "M", "+inf", "-inf", "nan"]
-        for suffix, fmt in FP_FORMATS:
+        for suffix, fmt in formats:
             for operation, hand, procedure in (("mul", HAND_MULTIPLY, complex_multiply),
                                                ("div", HAND_DIVIDE, complex_divide)):
                 name = "__%s%sc3" % (operation, suffix[0])
@@ -1164,10 +1188,10 @@ class FloatTable:
                     self.emit_bits(name, [fp_to_bits(fmt, value) for value in values],
                                    [fp_to_bits(fmt, x), fp_to_bits(fmt, y)])
 
-    def power_table(self):
+    def power_table(self, formats):
         exponents = [0, 1, -1, 2, -2, 3, -3, 4, 5, 7, -8, 10, -10, 31, 63, -64, 127, 128, -129, 1000, -1000,
                      INT_MAX, INT_MAX - 1, INT_MIN, INT_MIN + 1, 1 << 30, -(1 << 30)]
-        for suffix, fmt in FP_FORMATS:
+        for suffix, fmt in formats:
             name = POWI_NAME[suffix]
             bases = self.special_values(fmt)
             bases.extend([("num", False, Fraction(2)), ("num", True, Fraction(2)),
@@ -1194,7 +1218,7 @@ class FloatTable:
 def check_hand_powers():
     """Fails unless the power procedure gives these results, worked out by hand, in every format."""
     one = ("num", False, Fraction(1))
-    for fmt in (BINARY32, BINARY64, X87):
+    for fmt in (BINARY32, BINARY64, X87, BINARY128):
         cases = [
             # A zero exponent gives 1 for every base, a NaN and an infinity included.
             (("nan", False, None), 0, one),
@@ -1227,17 +1251,17 @@ def check_hand_powers():
                                  % (base, exponent, fmt[0], got, want))
 
 
-def build_complex(count, seed):
+def build_complex(count, seed, formats=FP_FORMATS):
     check_hand_cases()
     table = FloatTable(count, seed)
-    table.complex_table()
+    table.complex_table(formats)
     return "\n".join(table.lines) + "\n"
 
 
-def build_power(count, seed):
+def build_power(count, seed, formats=FP_FORMATS):
     check_hand_powers()
     table = FloatTable(count, seed)
-    table.power_table()
+    table.power_table(formats)
     return "\n".join(table.lines) + "\n"
 
 
@@ -1260,11 +1284,19 @@ def main(argv):
     if path is None:
         sys.stderr.write("usage: gen-vectors.py [--random N] [--seed S] [--check] FILE\n")
         return 2
-    if os.path.basename(path).startswith("vectors-conv"):
+    base = os.path.basename(path)
+    binary128 = base.endswith("-tf.txt")
+    if base.startswith("vectors-conv") and binary128:
+        text = build_conv_tf(DEFAULT_RANDOM_CONV if count is None else count, seed)
+    elif base.startswith("vectors-conv"):
         text = build_conv(DEFAULT_RANDOM_CONV if count is None else count, seed)
-    elif os.path.basename(path).startswith("vectors-complex"):
+    elif base.startswith("vectors-complex") and binary128:
+        text = build_complex(DEFAULT_RANDOM_FP if count is None else count, seed, TF_FORMATS)
+    elif base.startswith("vectors-complex"):
         text = build_complex(DEFAULT_RANDOM_FP if count is None else count, seed)
-    elif os.path.basename(path).startswith("vectors-powi"):
+    elif base.startswith("vectors-powi") and binary128:
+        text = build_power(DEFAULT_RANDOM_FP if count is None else count, seed, TF_FORMATS)
+    elif base.startswith("vectors-powi"):
         text = build_power(DEFAULT_RANDOM_FP if count is None else count, seed)
     else:
         text = build(DEFAULT_RANDOM if count is None else count, seed)
