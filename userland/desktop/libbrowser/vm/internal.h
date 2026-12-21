@@ -319,6 +319,11 @@ struct vm_promise {
  * iterator result of an async-from-sync iterator: on_fulfilled holds the
  * synchronous iterator, done is the result's done, and closes says a
  * rejection closes the iterator first.
+ *
+ * incumbent is the realm of the script that added a job to its promise's
+ * list (NULL for none), the incumbent of the job once it is queued.  It is
+ * marked when the realm is managed; an unmanaged realm is destroyed only
+ * just before its heap (the page's, the tool's), so it never outlives a job.
  */
 struct vm_promise_job {
 	struct vm_cell cell;
@@ -333,6 +338,7 @@ struct vm_promise_job {
 	vm_value resolve;
 	vm_value reject;
 	struct vm_generator *generator;
+	struct vm_realm *incumbent;
 };
 
 /*
@@ -374,6 +380,9 @@ vm_termination_poll(
 
 /* Counts a script entered on a borrower thread, which never should be (heap.c). */
 void vm_borrower_entry(void);
+
+/* Queues a microtask with an incumbent taken earlier (realm.c). */
+int vm_enqueue_job_from(struct vm_realm *realm, vm_value callback, vm_value argument, struct vm_realm *incumbent);
 
 /* The interpreter's runs of generators (interpreter.c). */
 int vm_interpret_start(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, struct vm_generator *generator, vm_value *result, int *suspended);

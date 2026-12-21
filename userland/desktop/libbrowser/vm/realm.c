@@ -208,13 +208,37 @@ realm_job_owner(
 
 /*
  * Adds a callback microtask to the end of the agent's queue for the next
- * checkpoint.  The microtask runs in the realm of the function it calls.
+ * checkpoint.  The microtask runs in the realm of the function it calls;
+ * the script that runs now is its incumbent.
  */
 int
 vm_enqueue_job(
 	struct vm_realm *realm,
 	vm_value callback,
 	vm_value argument)
+{
+	int error;
+
+	/* The incumbent is the one of now. */
+	error = vm_enqueue_job_from(realm, callback, argument, vm_incumbent_realm(realm->heap));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the job waits for the next checkpoint. */
+	return 0;
+}
+
+/*
+ * Adds a callback microtask as vm_enqueue_job does, with the incumbent the
+ * caller took earlier (NULL for none): a promise's reaction keeps the one of
+ * when it was added, not of when the promise settled.
+ */
+int
+vm_enqueue_job_from(
+	struct vm_realm *realm,
+	vm_value callback,
+	vm_value argument,
+	struct vm_realm *incumbent)
 {
 	struct vm_job job;
 	int error;
@@ -231,7 +255,7 @@ vm_enqueue_job(
 	job.callback = callback;
 	job.argument = argument;
 	job.realm = realm_job_owner(realm, callback);
-	job.incumbent = vm_incumbent_realm(realm->heap);
+	job.incumbent = incumbent;
 	error = wb_vector_push(&realm->heap->jobs, &job);
 	if (error != 0)
 		return error;
@@ -548,6 +572,10 @@ vm_run_jobs(
 		}
 
 		/* Runs the job in its own realm: a promise's, or a function to call; the script that queued it is the incumbent. */
+		/*
+		 * heap->incumbent is not marked: the job's entry stays in the queue, which is, until the checkpoint ends.  A
+		 * checkpoint runs only with no script running, so the floor is NULL here unless one ever runs inside a run.
+		 */
 		saved_incumbent = heap->incumbent;
 		saved_floor = heap->incumbent_floor;
 		heap->incumbent = job.incumbent;

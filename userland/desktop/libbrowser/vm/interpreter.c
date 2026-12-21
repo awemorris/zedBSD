@@ -78,6 +78,8 @@
  * returning.  outer is the run of the same realm that was running when this
  * one began (NULL for the first), the one a native function called from
  * C entered this one from; the realm's running is the innermost.
+ * heap_outer is the run of any realm of the heap that was running when this
+ * one began, and the heap's running the innermost of those.
  */
 struct interpreter {
 	struct vm_realm *realm;
@@ -397,7 +399,7 @@ vm_incumbent_realm(
 		for (;;) {
 			function = interpreter_function(run->realm, base);
 			if (function->source != VM_VALUE_UNDEFINED)
-				return run->realm;
+				return function->realm != NULL ? function->realm : run->realm;
 			caller = (uint32_t)run->realm->stack[base + FRAME_CALLER];
 			if (caller == 0U)
 				break;
