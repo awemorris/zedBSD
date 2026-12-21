@@ -8301,7 +8301,7 @@ static const char prelude_source_28[] =
 	"      }\n"
 	"      return out;\n"
 	"    }\n"
-	"    def(g.Range.prototype, 'getClientRects', function getClientRects() { return rects(this); });\n"
+	"    def(g.Range.prototype, 'getClientRects', function getClientRects() { return native.rectList ? native.rectList(rects(this)) : rects(this); });\n"
 	"    def(g.Range.prototype, 'getBoundingClientRect', function getBoundingClientRect() {\n"
 	"      var list = rects(this), x0 = 0, y0 = 0, x1 = 0, y1 = 0, i;\n"
 	"      for (i = 0; i < list.length; i++) {\n"
@@ -8377,9 +8377,9 @@ static const char prelude_source_28[] =
 	"    // The state of each window's document: range (null when empty), backward, and whether a selectionchange is queued.\n"
 	"    var states = new SAFE_WEAK_MAP();\n"
 	"    function state(sel) {\n"
-	"      var st = WEAK_MAP_GET(states, sel);\n"
-	"      if (!st) throw new TypeError('Illegal invocation');\n";
+	"      var st = WEAK_MAP_GET(states, sel);\n";
 static const char prelude_source_29[] =
+	"      if (!st) throw new TypeError('Illegal invocation');\n"
 	"      return st;\n"
 	"    }\n"
 	"    // The range, or null; a range a script moved out of the document no longer counts.\n"

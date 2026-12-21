@@ -1195,6 +1195,7 @@ void bind_window_scroll(const struct bind_window *window, double *x, double *y);
 void bind_window_scroll_move(struct bind_window *window, double x, double y);
 int bind_get_bounding_client_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_client_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_rect_list_create(struct vm_realm *realm, const vm_value *rects, uint32_t count, vm_value *result);
 int bind_client_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

@@ -1836,6 +1836,57 @@ prelude_text_rects(
 	return js_builtin_array(realm, parts, (uint32_t)(found * 4U), result);
 }
 
+/* rectList(array): a DOMRectList of the DOMRects an array holds, in the array's order. */
+static int
+prelude_rect_list(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *array;
+	vm_value length_value;
+	vm_value *rects;
+	double length;
+	uint32_t number;
+	uint32_t index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The array and its length. */
+	if (!vm_value_is_object(js_argument(args, count, 0)))
+		return vm_throw_type_error(realm, "rectList: parameter 1 is not an array.");
+	array = (struct vm_object *)vm_value_as_cell(js_argument(args, count, 0));
+	status = vm_get(realm, vm_value_cell(array), vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, length_value, &length);
+	if (status != 0)
+		return status;
+	if (!(length >= 0.0) || length > 1048576.0)
+		return vm_throw_type_error(realm, "rectList: parameter 1 is not an array.");
+	number = (uint32_t)length;
+
+	/* Its entries (the array keeps them alive). */
+	rects = malloc((number == 0U ? 1U : number) * sizeof(*rects));
+	if (rects == NULL)
+		return ENOMEM;
+	for (index = 0; index < number; index++) {
+		status = vm_get(realm, vm_value_cell(array), vm_value_int32((int32_t)index), &rects[index]);
+		if (status != 0) {
+			free(rects);
+			return status;
+		}
+	}
+
+	/* Succeeded: the list. */
+	status = bind_rect_list_create(realm, rects, number, result);
+	free(rects);
+	return status;
+}
+
 /* setHyperlinkFollower(function): the function bind_follow_hyperlink calls with a clicked link. */
 static int
 prelude_set_follower(
@@ -6677,6 +6728,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "textRects", 3, prelude_text_rects, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "textRects", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "rectList", 1, prelude_rect_list, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "rectList", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setPopover", 2, prelude_set_popover, NULL, &function);
 	if (status == 0)
