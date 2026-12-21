@@ -1317,6 +1317,32 @@ page_image_host(
 }
 
 /*
+ * Starts the load of each <img> in a subtree a script put into a document
+ * the page shows, in shadow-including tree order, so that its load or error
+ * event follows even when the image is taken out again before a layout.
+ */
+int
+page_images_inserted(
+	struct page *page,
+	struct dom_node *node)
+{
+	struct dom_node *walk;
+	int error;
+
+	/* Each image not watched before; the walk runs no script, so the subtree stays as it is. */
+	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || ((struct dom_element *)walk)->image_watched)
+			continue;
+		error = page_image_host(page, (struct dom_element *)walk, 0, NULL);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the subtree's images are loaded or on their way. */
+	return 0;
+}
+
+/*
  * Fires the load or error event of each watched <img> whose image is
  * decoded or failed by now, in the order they were watched.
  */
