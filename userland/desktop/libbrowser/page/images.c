@@ -27,6 +27,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,7 +99,31 @@ struct page_image {
 	uint32_t markup_generation;
 	int inline_svg;
 	struct css_engine *svg_css;
+	/* An inline svg's: the page's layout it was last looked up in (images_epoch), and whether a sweep found a box or an item that points at it. */
+	uint32_t epoch;
+	int marked;
 };
+
+/*
+ * What a sweep of the inline svg pictures found pointing at them: each one's
+ * bitmap and drawings by address (open addressing, a power of two slots at
+ * most half used), and the boxes still to be walked.  failed is set when
+ * memory ran out, and nothing is freed then.
+ */
+struct images_mark_slot {
+	const struct img_bitmap *bitmap;
+	struct page_image *image;
+};
+
+struct page_image_marks {
+	struct images_mark_slot *slots;
+	size_t capacity;
+	struct wb_vector boxes;
+	int failed;
+};
+
+/* How many inline svg pictures more than twice the ones the last sweep kept the table holds before it is swept again. */
+#define IMAGES_SWEEP_SLACK	64U
 
 /* An <img> (a root of the page's heap while it is watched) and the location whose event it waits for. */
 struct page_image_watch {
@@ -122,6 +147,9 @@ static int images_mode(const struct dom_element *element);
 static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester);
 static uint32_t images_index_hash(const char *location, int mode);
 static void images_index_add(struct page *page, struct page_image *image);
+static void images_index_make(struct page *page);
+static struct images_mark_slot *images_mark_slot(const struct page_image_marks *marks, const struct img_bitmap *bitmap);
+static void images_mark(struct page_image_marks *marks, const struct img_bitmap *bitmap);
 static const struct bind_origin *images_element_origin(const struct page *page, const struct dom_element *element);
 static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
 static int images_load(struct page *page, const struct dom_element *element, const struct vm_string *src);
@@ -152,6 +180,9 @@ page_images_init(
 	wb_vector_init(&page->images, sizeof(struct page_image *));
 	page->images_index = NULL;
 	page->images_index_capacity = 0;
+	page->images_svg_count = 0;
+	page->images_svg_kept = 0;
+	page->images_epoch = 0;
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 }
@@ -696,31 +727,44 @@ images_index_add(
 	struct page *page,
 	struct page_image *image)
 {
+	size_t mask;
+	size_t at;
+
+	/* Made again, large enough, when it would be more than half full: every image of the table goes in, this one too. */
+	image->location_hash = images_index_hash(image->location, image->mode);
+	if (page->images_index == NULL || page->images.count * 2U > page->images_index_capacity) {
+		images_index_make(page);
+		return;
+	}
+
+	/* In the first free slot from its hash's. */
+	mask = page->images_index_capacity - 1U;
+	for (at = image->location_hash & mask; page->images_index[at] != NULL; at = (at + 1U) & mask)
+		continue;
+	page->images_index[at] = image;
+}
+
+/* Makes the index again from every image of the table, in the order of the table (none without memory). */
+static void
+images_index_make(
+	struct page *page)
+{
 	struct page_image *entry;
 	size_t capacity;
 	size_t index;
-	size_t count;
 	size_t at;
 
-	image->location_hash = images_index_hash(image->location, image->mode);
-	count = 1;
-	capacity = page->images_index_capacity;
-	if (page->images_index == NULL || page->images.count * 2U > capacity) {
-		/* Made again, large enough: every image of the table goes in, this one too. */
-		if (capacity < 64U)
-			capacity = 64U;
-		while (capacity < page->images.count * 2U)
-			capacity *= 2U;
-		free(page->images_index);
-		page->images_index = calloc(capacity, sizeof(*page->images_index));
-		page->images_index_capacity = page->images_index != NULL ? capacity : 0;
-		if (page->images_index == NULL)
-			return;
-		count = page->images.count;
-	}
+	capacity = 64U;
+	while (capacity < page->images.count * 2U)
+		capacity *= 2U;
+	free(page->images_index);
+	page->images_index = calloc(capacity, sizeof(*page->images_index));
+	page->images_index_capacity = page->images_index != NULL ? capacity : 0;
+	if (page->images_index == NULL)
+		return;
 
-	/* Each in the first free slot from its hash's, in the order of the table. */
-	for (index = page->images.count - count; index < page->images.count; index++) {
+	/* Each in the first free slot from its hash's. */
+	for (index = 0; index < page->images.count; index++) {
 		entry = *(struct page_image **)wb_vector_at(&page->images, index);
 		for (at = entry->location_hash & (capacity - 1U); page->images_index[at] != NULL; at = (at + 1U) & (capacity - 1U))
 			continue;
@@ -1250,7 +1294,8 @@ images_svg(
 
 	/* Drawn before: the key has the paint; what the page's style gives the elements inside (0 when nothing) is compared as the markup is. */
 	digest = page_svg_style_digest(element, &paint);
-	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%g", (const void *)element, (unsigned)paint.color,
+	/* The key starts with a space, which no resolved URL does, so a URL lookup never finds an inline svg. */
+	snprintf(location, sizeof(location), " svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%g", (const void *)element, (unsigned)paint.color,
 	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (double)paint.font_size, paint.font_weight,
 	    paint.monospace, style != NULL ? (double)style->zoom_eff : 1.0);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
@@ -1260,8 +1305,10 @@ images_svg(
 	else
 		digest_markup = page_svg_markup_digest(element);
 	generation = document->svg_reference_generation;
-	if (image != NULL)
+	if (image != NULL) {
 		image->svg_css = css;
+		image->epoch = page->images_epoch;
+	}
 	if (image != NULL && image->markup_digest == digest_markup) {
 		image->markup_document = document;
 		image->markup_generation = document->svg_markup_generation;
@@ -1317,6 +1364,7 @@ images_svg(
 	image->reference_generation = generation;
 	image->inline_svg = 1;
 	image->svg_css = css;
+	image->epoch = page->images_epoch;
 	error = page_svg_render(element, &image->bitmap, 0, 0, &paint);
 	if (error != 0)
 		image->failed = 1;
@@ -1328,9 +1376,180 @@ images_svg(
 		return NULL;
 	}
 	images_index_add(page, image);
+	page->images_svg_count++;
 	if (image->failed)
 		return NULL;
 	return &image->bitmap;
+}
+
+/* Finds a bitmap's slot among the marks: its own, or the empty one where it would be. */
+static struct images_mark_slot *
+images_mark_slot(
+	const struct page_image_marks *marks,
+	const struct img_bitmap *bitmap)
+{
+	size_t mask;
+	size_t at;
+
+	mask = marks->capacity - 1U;
+	at = (size_t)(((uint64_t)(uintptr_t)bitmap * 0x9e3779b97f4a7c15ULL) >> 20) & mask;
+	while (marks->slots[at].bitmap != NULL && marks->slots[at].bitmap != bitmap)
+		at = (at + 1U) & mask;
+	return &marks->slots[at];
+}
+
+/* Marks the inline svg picture a bitmap is of (or one of its drawings); any other bitmap is no picture of a sweep's. */
+static void
+images_mark(
+	struct page_image_marks *marks,
+	const struct img_bitmap *bitmap)
+{
+	struct images_mark_slot *slot;
+
+	if (bitmap == NULL)
+		return;
+	slot = images_mark_slot(marks, bitmap);
+	if (slot->image != NULL)
+		slot->image->marked = 1;
+}
+
+/* Marks the pictures the boxes of a tree show, every box from its root down. */
+void
+page_image_marks_tree(
+	struct page_image_marks *marks,
+	const struct layout_tree *tree)
+{
+	const struct layout_box *box;
+	const struct layout_box *child;
+
+	if (marks->failed || tree->root == NULL)
+		return;
+	wb_vector_clear(&marks->boxes);
+	box = tree->root;
+	if (wb_vector_push(&marks->boxes, &box) != 0) {
+		marks->failed = 1;
+		return;
+	}
+	while (marks->boxes.count != 0) {
+		box = *(const struct layout_box **)wb_vector_at(&marks->boxes, marks->boxes.count - 1U);
+		wb_vector_pop(&marks->boxes);
+		images_mark(marks, box->image);
+		for (child = box->first_child; child != NULL; child = child->next) {
+			if (wb_vector_push(&marks->boxes, &child) != 0) {
+				marks->failed = 1;
+				return;
+			}
+		}
+	}
+}
+
+/* Marks the pictures the items of a display list draw. */
+void
+page_image_marks_list(
+	struct page_image_marks *marks,
+	const struct paint_list *list)
+{
+	const struct paint_item *item;
+	size_t index;
+
+	for (index = 0; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		images_mark(marks, item->image);
+	}
+}
+
+/*
+ * Frees the inline svg pictures nothing points at any more (their elements
+ * left the document, or their paint changed), once there are twice as many
+ * as the last sweep kept and more.  A picture stays while a box of a tree
+ * the page keeps (its layout, the one before while a layout runs, and the
+ * trees of the documents its iframes were painted in) shows it or one of
+ * its drawings, while an item of the display list not taken yet or of an
+ * iframe's painted document draws it, and when it was looked up in the
+ * layout under way.  A scene holds its own records and pixels, so one being
+ * drawn needs none of them.  Not while a work is lent, a list is built or a
+ * layout is verified: their boxes and items are not all the page's yet.
+ */
+void
+page_images_sweep(
+	struct page *page)
+{
+	struct page_image_marks marks;
+	struct images_mark_slot *slot;
+	struct page_image *image;
+	size_t count;
+	size_t index;
+	size_t variant;
+	size_t kept;
+	size_t svg;
+
+	if (page->lending != 0 || page->painting != 0 || page->gate_verifying || page->animations_syncing)
+		return;
+	if (page->images_svg_count <= page->images_svg_kept * 2U + IMAGES_SWEEP_SLACK)
+		return;
+
+	/* Each inline svg picture's bitmap and drawings, by address. */
+	count = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->inline_svg)
+			count += 1U + image->variant_count;
+	}
+	marks.capacity = 16U;
+	while (marks.capacity < count * 2U)
+		marks.capacity *= 2U;
+	marks.slots = calloc(marks.capacity, sizeof(*marks.slots));
+	if (marks.slots == NULL)
+		return;
+	wb_vector_init(&marks.boxes, sizeof(const struct layout_box *));
+	marks.failed = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (!image->inline_svg)
+			continue;
+		image->marked = 0;
+		slot = images_mark_slot(&marks, &image->bitmap);
+		slot->bitmap = &image->bitmap;
+		slot->image = image;
+		for (variant = 0; variant < image->variant_count; variant++) {
+			slot = images_mark_slot(&marks, &image->variants[variant]->bitmap);
+			slot->bitmap = &image->variants[variant]->bitmap;
+			slot->image = image;
+		}
+	}
+
+	/* What points at them. */
+	if (page->laid_out)
+		page_image_marks_tree(&marks, &page->layout);
+	if (page->previous_laid_out)
+		page_image_marks_tree(&marks, &page->previous_layout);
+	/* A layout that was not gated has released the paint already; this guards other callers. */
+	if (page->painted && !page->paint_taken)
+		page_image_marks_list(&marks, &page->paint);
+	page_frames_mark_images(page, &marks);
+	wb_vector_release(&marks.boxes);
+	free(marks.slots);
+	if (marks.failed)
+		return;
+
+	/* The ones nothing points at go; the others keep their order (the index finds a location's first entry first). */
+	kept = 0;
+	svg = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->inline_svg && !image->marked && image->epoch != page->images_epoch) {
+			images_free(image);
+			continue;
+		}
+		if (image->inline_svg)
+			svg++;
+		*(struct page_image **)wb_vector_at(&page->images, kept) = image;
+		kept++;
+	}
+	page->images.count = kept;
+	page->images_svg_count = svg;
+	page->images_svg_kept = svg;
+	images_index_make(page);
 }
 
 /*
