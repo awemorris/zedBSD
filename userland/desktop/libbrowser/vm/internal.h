@@ -195,6 +195,9 @@ struct vm_heap {
 	/* The heap's atoms. */
 	struct vm_atom_table atoms;
 
+	/* The atoms of the keys asked for most often (VM_COMMON_KEY_*), made with the heap and as lasting as its atoms. */
+	struct vm_string *common_keys[VM_COMMON_KEY_COUNT];
+
 	/* The atoms of the one-unit strings below VM_CHAR_ATOMS, made when first asked for (the atom table keeps them alive). */
 	struct vm_string *char_atoms[VM_CHAR_ATOMS];
 
@@ -230,6 +233,15 @@ struct vm_heap {
 	struct vm_realm *incumbent;
 	struct interpreter *incumbent_floor;
 };
+
+/* The property key of a common name (VM_COMMON_KEY_*): no table probe and no allocation. */
+static PORTABLE_ALWAYS_INLINE vm_value
+vm_common_key(
+	const struct vm_heap *heap,
+	unsigned which)
+{
+	return vm_value_cell(heap->common_keys[which]);
+}
 
 /* The states of a generator (or of an async function's run). */
 #define VM_GENERATOR_START		0U

@@ -558,11 +558,9 @@ js_builtin_to_length(
 
 	/* The length property. */
 	*length = 0;
-	key = vm_key_from_ascii(realm->heap, "length");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LENGTH);
 
-	/* Reads length only after its native property key is available. */
+	/* Reads the length. */
 	status = vm_get(realm, object, key, &value);
 	if (status != 0)
 		return status;
@@ -599,11 +597,9 @@ js_builtin_length(
 
 	/* The length property. */
 	*length = 0;
-	key = vm_key_from_ascii(realm->heap, "length");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LENGTH);
 
-	/* Reads length only after its native property key is available. */
+	/* Reads the length. */
 	status = vm_get(realm, object, key, &value);
 	if (status != 0)
 		return status;

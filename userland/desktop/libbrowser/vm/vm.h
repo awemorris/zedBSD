@@ -948,6 +948,25 @@ int vm_key_array_index(vm_value key, uint32_t *index);
 int vm_key_from_string(struct vm_heap *heap, struct vm_string *string, vm_value *key);
 vm_value vm_key_from_ascii(struct vm_heap *heap, const char *ascii);
 
+/*
+ * The keys the engine asks for most often, made as atoms when a heap is created and kept as long as it lives
+ * (heap.c).  vm_common_key_get is for the code outside the vm directory; inside it, vm_common_key is the same read inline.
+ */
+enum {
+	VM_COMMON_KEY_LENGTH,
+	VM_COMMON_KEY_PROTOTYPE,
+	VM_COMMON_KEY_CONSTRUCTOR,
+	VM_COMMON_KEY_NAME,
+	VM_COMMON_KEY_VALUE,
+	VM_COMMON_KEY_DONE,
+	VM_COMMON_KEY_NEXT,
+	VM_COMMON_KEY_THEN,
+	VM_COMMON_KEY_TO_STRING,
+	VM_COMMON_KEY_VALUE_OF,
+	VM_COMMON_KEY_COUNT
+};
+vm_value vm_common_key_get(struct vm_heap *heap, unsigned which);
+
 /* Objects (object.c). */
 struct vm_object *vm_object_create(struct vm_heap *heap, struct vm_object *prototype);
 struct vm_object *vm_array_create(struct vm_heap *heap, struct vm_object *prototype);

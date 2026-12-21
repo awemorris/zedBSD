@@ -382,14 +382,10 @@ vm_array_create(
 			array->flags |= VM_OBJECT_ARRAY;
 			array->kind = VM_KIND_ARRAY;
 
-			/* Heap-owned atoms keep the key, while this root keeps the Array. */
-			key = vm_key_from_ascii(heap, "length");
-			if (key == VM_VALUE_EMPTY) {
-				error = ENOMEM;
-				break;
-			}
+			/* The heap keeps the key, while this root keeps the Array. */
+			key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
 
-			/* Store the zero length only after the key has a heap-owned atom. */
+			/* Stores the zero length. */
 			error = object_store_named(heap, array, key, vm_value_int32(0), VM_PROPERTY_WRITABLE);
 		} while (0);
 	}

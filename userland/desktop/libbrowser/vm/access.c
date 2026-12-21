@@ -1858,9 +1858,7 @@ vm_define_ordinary_property(
 		return -found;
 
 	/* Array descriptor handling resolves the separate length metadata key. */
-	length_key = vm_key_from_ascii(realm->heap, "length");
-	if (length_key == VM_VALUE_EMPTY)
-		return ENOMEM;
+	length_key = vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH);
 
 	/* An array's length has rules of its own. */
 	is_array = 0;
@@ -2914,9 +2912,7 @@ access_define_length(
 
 	/* The new length, when given: a whole number in uint32's range. */
 	*done = 0;
-	length_key = vm_key_from_ascii(realm->heap, "length");
-	if (length_key == VM_VALUE_EMPTY)
-		return ENOMEM;
+	length_key = vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH);
 	rest = *descriptor;
 	length = array->length;
 	if ((descriptor->has & VM_HAS_VALUE) != 0U) {
