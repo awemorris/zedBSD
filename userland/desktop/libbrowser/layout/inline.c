@@ -145,6 +145,9 @@ static int inline_is_legend(const struct layout_box *box, const struct layout_bo
 static int inline_last_baseline(const struct layout_box *box, layout_unit *baseline, int depth);
 static void inline_reorder(struct layout_line *line, size_t count, const struct inline_bidi_context *bidi, size_t piece_start, size_t piece_end);
 static int inline_reorders(const struct layout_box *box);
+static int inline_edge_left(const struct layout_box *box, int edge);
+static int inline_fragment_in(const struct layout_fragment *fragment, const struct layout_box *box);
+static void inline_place_edges(struct layout_line *line, size_t count, int reordered);
 static int inline_bidi_class(uint32_t code_point);
 static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, int *last_strong, int *kind);
 static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, unsigned char *before, unsigned char *after);
@@ -625,7 +628,10 @@ inline_collect(
 		inline_add_edge(cutter, box, 2);
 }
 
-/* Adds the spacer of an inline box's left (1) or right (2) margin, border and padding: a piece of no text. */
+/*
+ * Adds the spacer of an inline box's start (1) or end (2) margin, border and padding: a piece of no text.  The start is
+ * the left, or the right in a right-to-left box.
+ */
 static void
 inline_add_edge(
 	struct inline_cutter *cutter,
@@ -639,7 +645,7 @@ inline_add_edge(
 
 	/* The sides are resolved against the block's width. */
 	layout_box_model(box, cutter->width);
-	left = edge == 1;
+	left = inline_edge_left(box, edge);
 	width = left ? box->margin[CSS_LEFT] + box->border[CSS_LEFT] + box->padding[CSS_LEFT] :
 	    box->margin[CSS_RIGHT] + box->border[CSS_RIGHT] + box->padding[CSS_RIGHT];
 	if (width == 0)
@@ -659,7 +665,7 @@ inline_add_edge(
 		return;
 	}
 
-	/* A left edge goes with the content after it; a right edge ends that. */
+	/* A start edge goes with the content after it; an end edge ends that. */
 	if (edge == 1 && cutter->open_edge == SIZE_MAX)
 		cutter->open_edge = cutter->pieces.count - 1U;
 	if (edge == 2)
@@ -2097,9 +2103,10 @@ inline_finish_line(
 	inline_align(tree, box, &line, reach, piece_count, &above, &below);
 	free(reach);
 
-	/* The pieces of a right-to-left line stand in the order the bidirectional algorithm gives them. */
+	/* The pieces of a right-to-left line stand in the order the bidirectional algorithm gives them, and each box's edges at their sides. */
 	if (inline_reorders(box))
 		inline_reorder(&line, piece_count, bidi, start, end);
+	inline_place_edges(&line, piece_count, inline_reorders(box));
 
 	/* The inline boxes with a background, borders or padding take their share of the line. */
 	error = inline_decorations(tree, box, &line, piece_count);
@@ -2291,6 +2298,96 @@ static int
 inline_reorders(const struct layout_box *box)
 {
 	return box->style->direction == CSS_DIRECTION_RTL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB;
+}
+
+/* Whether an inline box's start (1) or end (2) edge is its left side: a right-to-left box on a horizontal line starts at its right. */
+static int
+inline_edge_left(
+	const struct layout_box *box,
+	int edge)
+{
+	if (inline_reorders(box))
+		return edge == 2;
+	return edge == 1;
+}
+
+/* Whether a fragment is of an inline box, or of what is inside it. */
+static int
+inline_fragment_in(
+	const struct layout_fragment *fragment,
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+
+	for (up = fragment->box; up != NULL; up = up->parent) {
+		if (up == box)
+			return 1;
+		if (up != fragment->box && up->kind != LAYOUT_INLINE)
+			break;
+	}
+	return 0;
+}
+
+/*
+ * Puts each edge of an inline box on a line at the side it stands for: at the left or the right end of the run of the
+ * box's fragments around it.  A right-to-left box starts at its right, and the bidirectional order (reordered set) may
+ * leave an edge inside the run.  A move puts an outer box's edge out of an inner box's run, so the passes go on until
+ * one moves nothing (a pass settles the boxes one level deeper; there are no more levels than fragments).
+ */
+static void
+inline_place_edges(
+	struct layout_line *line,
+	size_t count,
+	int reordered)
+{
+	struct layout_fragment moving;
+	const struct layout_box *box;
+	layout_unit x;
+	size_t index;
+	size_t first;
+	size_t last;
+	size_t at;
+	size_t pass;
+	int moved;
+
+	moved = 1;
+	for (pass = 0; moved && pass <= count; pass++) {
+		moved = 0;
+		for (index = 0; index < count; index++) {
+			if (line->fragments[index].edge == 0)
+				continue;
+
+			/* A left-to-right box's edges are at its sides already, unless the line was reordered. */
+			box = line->fragments[index].box;
+			if (!reordered && !inline_reorders(box))
+				continue;
+
+			/* The run of the box's fragments around the edge, and the end of it the edge belongs at. */
+			first = index;
+			while (first > 0 && inline_fragment_in(&line->fragments[first - 1U], box))
+				first--;
+			last = index;
+			while (last + 1U < count && inline_fragment_in(&line->fragments[last + 1U], box))
+				last++;
+			at = inline_edge_left(box, line->fragments[index].edge) ? first : last;
+			if (at == index)
+				continue;
+
+			/* The edge moves there, and the run's fragments take their places in turn from where it began. */
+			x = line->fragments[first].x;
+			moving = line->fragments[index];
+			if (at < index)
+				memmove(&line->fragments[at + 1U], &line->fragments[at], (index - at) * sizeof(moving));
+			else
+				memmove(&line->fragments[index], &line->fragments[index + 1U], (at - index) * sizeof(moving));
+			line->fragments[at] = moving;
+			for (; first <= last; first++) {
+				line->fragments[first].x = x;
+				x += line->fragments[first].width;
+			}
+			moved = 1;
+		}
+	}
 }
 
 /* The bidirectional class of a code point; what no range holds is left-to-right. */
@@ -3274,10 +3371,12 @@ inline_decorations(
 				found->ascent = up;
 				found->descent = down;
 			}
-			if (fragment->box == node && fragment->edge == 1)
-				found->has_left = 1;
-			if (fragment->box == node && fragment->edge == 2)
-				found->has_right = 1;
+			if (fragment->box == node && fragment->edge != 0) {
+				if (inline_edge_left(node, fragment->edge))
+					found->has_left = 1;
+				else
+					found->has_right = 1;
+			}
 		}
 	}
 
