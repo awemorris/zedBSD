@@ -76,10 +76,13 @@ struct page_sheet {
 	/* An external sheet's text as it came (UTF-8, no byte order mark), for the CSSOM. */
 	unsigned char *bytes;
 	size_t bytes_length;
-	/* Whether the sheet is of the page's origin, and whether its response let the page's origin read it (without and with credentials). */
-	int same_origin;
-	int cors_anonymous;
-	int cors_credentials;
+	/*
+	 * Where the sheet came from (the URL it ended at after its redirects; NULL: not known) and its response's headers
+	 * (NULL: none): each document that links it decides by its own origin whether it may read the rules.
+	 */
+	char *final_url;
+	char *headers;
+	size_t headers_length;
 };
 
 /*
@@ -111,7 +114,7 @@ static int sheets_css_mime(const struct wb_buffer *content_type);
 static void sheets_fetch_imports(struct page *page, struct page_sheet *entry);
 static void sheets_drop_unused(struct page *page);
 static void sheets_free(struct page_sheet *entry);
-static void sheets_origin(struct page *page, struct page_sheet *entry, const char *final_url, const char *headers, size_t length);
+static void sheets_origin(struct page_sheet *entry, const char *final_url, const char *headers, size_t length);
 static int sheets_edited_entry(struct page *page, struct wb_units *units, const char *base, struct page_sheet **found);
 static int sheets_add_link_sheet(struct page *page, struct css_engine *engine, struct dom_element *element, struct page_sheet *entry, const struct css_media **chain, struct bind_sheet_waits *waits);
 
@@ -939,7 +942,7 @@ sheets_external(
 		net_http_set_kind(NET_FETCH_STYLE);
 		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, &final_url);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
-		sheets_origin(page, entry, final_url.length != 0 ? wb_buffer_string(&final_url) : entry->location, NULL, 0);
+		sheets_origin(entry, final_url.length != 0 ? wb_buffer_string(&final_url) : entry->location, NULL, 0);
 		wb_buffer_release(&final_url);
 		if (error == 0)
 			error = sheets_parse(page, entry, bytes.data, bytes.length);
@@ -1119,6 +1122,10 @@ sheets_arrived(
 	/* A response with the sheet's text, parsed. */
 	error = net_request_error(request);
 	response = net_request_response(request);
+
+	/* Where it came from is kept before its rules can be seen. */
+	sheets_origin(entry, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
+	    (const char *)response->headers.data, response->headers.length);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 	if (error == 0 && entry->page->document->content == DOM_CONTENT_HTML &&
@@ -1130,8 +1137,6 @@ sheets_arrived(
 		error = sheets_parse(entry->page, entry, response->body.data, response->body.length);
 	if (error != 0)
 		entry->failed = 1;
-	sheets_origin(entry->page, entry, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
-	    (const char *)response->headers.data, response->headers.length);
 
 	/* The sheets it imports start on their way now, not at the next styling. */
 	if (error == 0)
@@ -1158,8 +1163,8 @@ sheets_take_ahead(
 {
 	int error;
 
-	/* Where it came from, and what its response said of letting the page read it. */
-	sheets_origin(page, entry, ahead->final_url != NULL ? ahead->final_url : entry->location,
+	/* Where it came from, and its response's headers. */
+	sheets_origin(entry, ahead->final_url != NULL ? ahead->final_url : entry->location,
 	    (const char *)ahead->headers.data, ahead->headers.length);
 
 	/* How the fetch ended. */
@@ -1292,6 +1297,8 @@ sheets_free(
 	free(entry->location);
 	free(entry->base);
 	free(entry->bytes);
+	free(entry->final_url);
+	free(entry->headers);
 	free(entry);
 }
 
@@ -1692,29 +1699,33 @@ page_sheets_frame_fire(
 }
 
 /*
- * Notes where an external sheet came from (the URL it ended at after its
- * redirects) against the page's origin, and what its response said of
- * letting that origin read it: what a link's CSSOM sheet needs to know
- * whether the document may read the sheet's rules.  A local page reads
- * a local file.
+ * Keeps where an external sheet came from (the URL it ended at after its
+ * redirects) and its response's headers: what a link's CSSOM sheet needs
+ * to know whether the linking document's origin may read the sheet's
+ * rules.  Out of memory, what is not kept reads as another origin's.
  */
 static void
 sheets_origin(
-	struct page *page,
 	struct page_sheet *entry,
 	const char *final_url,
 	const char *headers,
 	size_t length)
 {
-	/* A local file of a local page is the page's own. */
-	if ((final_url[0] == '/' || strncmp(final_url, "file:", 5U) == 0) && page->base != NULL)
-		entry->same_origin = page->origin.kind == BIND_ORIGIN_FILE;
-	else
-		entry->same_origin = page_url_own_origin(page, final_url);
+	/* What an earlier response left. */
+	free(entry->final_url);
+	free(entry->headers);
+	entry->headers = NULL;
+	entry->headers_length = 0;
 
-	/* Another origin's sheet says in its response whether the page's origin may read it. */
-	entry->cors_anonymous = page_cors_allows(page, headers, length, 0);
-	entry->cors_credentials = page_cors_allows(page, headers, length, 1);
+	/* The place, and the headers. */
+	entry->final_url = strdup(final_url);
+	if (headers != NULL && length != 0) {
+		entry->headers = malloc(length);
+		if (entry->headers != NULL) {
+			memcpy(entry->headers, headers, length);
+			entry->headers_length = length;
+		}
+	}
 }
 
 /*
@@ -1908,6 +1919,7 @@ page_sheets_link_state(
 {
 	struct page *page;
 	struct page_sheet *entry;
+	const struct bind_origin *origin;
 	struct net_url url;
 	struct wb_buffer base;
 	const char *text;
@@ -1975,13 +1987,11 @@ page_sheets_link_state(
 	state->location = entry->location;
 	state->bytes = entry->bytes;
 	state->length = entry->bytes_length;
-	state->clean = entry->same_origin;
+	origin = element->node.document->view != NULL ? bind_window_origin(element->node.document->view) : NULL;
+	state->clean = origin != NULL && entry->final_url != NULL && bind_origin_owns_url(origin, entry->final_url);
 
-	/*
-	 * Only a link with a crossorigin attribute is a CORS fetch; the credentialed answer decides it.  The anonymous
-	 * answer (cors_anonymous) is kept for the fetch that tells the modes apart.
-	 */
-	if (!state->clean && dom_attribute_ascii(element, "crossorigin") != NULL)
-		state->clean = entry->cors_credentials;
+	/* Only a link with a crossorigin attribute is a CORS fetch; the credentialed answer decides it. */
+	if (!state->clean && origin != NULL && dom_attribute_ascii(element, "crossorigin") != NULL)
+		state->clean = page_cors_allows_origin(origin->text, entry->headers, entry->headers_length, 1);
 	return 0;
 }
