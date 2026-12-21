@@ -57,7 +57,7 @@ enum css_filter_kind {
 
 /*
  * One filter function of a style: blur's amount is in pixels, hue-rotate's in degrees, the others' a number (1 is 100%);
- * drop-shadow's offsets, blur and color (it is kept for the computed style and not drawn).
+ * drop-shadow's offsets, blur and color.
  */
 struct css_filter {
 	int kind;

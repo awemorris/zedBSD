@@ -124,7 +124,7 @@ static int page_parse_html(struct page *page, const unsigned char *bytes, size_t
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, int *pieces);
 static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
 static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
-static int page_location_note(struct page *page, const char *location);
+
 static int page_load_html_typed(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_finish_html(struct page *page, int started);
 static int page_file_xhtml(const char *path);
@@ -537,7 +537,7 @@ page_load_start(
 	}
 
 	/* The location. */
-	error = page_location_note(page, location);
+	error = page_note_location(page, location);
 	if (error != 0)
 		return error;
 
@@ -699,8 +699,8 @@ page_origin_note(
 }
 
 /* Takes the location a document is fetched from as the page's, and fixes the origin from it. */
-static int
-page_location_note(
+int
+page_note_location(
 	struct page *page,
 	const char *location)
 {
@@ -765,7 +765,7 @@ page_load_begin(
 
 	/* The location. */
 	*finish = 0;
-	error = page_location_note(page, location);
+	error = page_note_location(page, location);
 	if (error != 0)
 		return error;
 
@@ -2550,6 +2550,7 @@ page_transition_record(
 	element->transitions[element->transition_count].property = property;
 	element->transitions[element->transition_count].pass = 0U;
 	element->transitions[element->transition_count].key = 0.0;
+	element->transitions[element->transition_count].born = 0U;
 	return &element->transitions[element->transition_count++];
 }
 
@@ -2611,10 +2612,15 @@ page_transition_report(
 		if (record->pass == pass->number)
 			continue;
 
-		/* The record is written before the call: the prelude's code runs in it. */
+		/*
+		 * The record is written before the call: the prelude's code runs in it.  A record made here marks that the element had none
+		 * since the pass before (it went out of the document and came back): a transition still running from before is stopped.
+		 */
 		changed = !added && record->pass + 1U == pass->number && record->key != key;
 		record->key = key;
 		record->pass = pass->number;
+		if (added)
+			record->born = pass->number;
 		if (!changed)
 			continue;
 		status = bind_transition_start(pass->page->window, element, entry->name, entry->property, entry->delay, entry->duration);

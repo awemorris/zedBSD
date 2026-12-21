@@ -28,6 +28,7 @@
  * positioned inline boxes is hit where it is painted.
  */
 
+#include <math.h>
 #include <stdlib.h>
 
 #include "layout/layout.h"
@@ -1138,9 +1139,9 @@ hit_clipped_out(
 
 /*
  * Moves a point from where a box is painted to where it is laid out: the
- * painting scales what is painted for the box and inside it about its origin
- * (layout_paint_scale), so the point is scaled back.  Reports 0 when the box
- * is scaled to nothing, so that nothing in it is under the point.
+ * painting maps what is painted for the box and inside it about its origin
+ * (layout_paint_map), so the point is mapped back.  Reports 0 when the box
+ * is mapped to nothing, so that nothing in it is under the point.
  */
 static int
 hit_unscale(
@@ -1148,20 +1149,23 @@ hit_unscale(
 	layout_unit *x,
 	layout_unit *y)
 {
-	layout_unit origin_x;
-	layout_unit origin_y;
-	float scale_x;
-	float scale_y;
+	struct layout_paint_map map;
+	float determinant;
+	float dx;
+	float dy;
 
-	/* A box that the painting does not scale. */
-	if (!layout_paint_scale(box, &scale_x, &scale_y, &origin_x, &origin_y))
+	/* A box that the painting does not map. */
+	if (!layout_paint_map(box, &map))
 		return 1;
 
-	/* One scaled to nothing covers no point. */
-	if (scale_x <= 0.0f || scale_y <= 0.0f)
+	/* One mapped to nothing covers no point. */
+	determinant = map.a * map.d - map.b * map.c;
+	if (fabsf(determinant) < 1e-6f)
 		return 0;
-	*x = origin_x + (layout_unit)((float)(*x - origin_x) / scale_x);
-	*y = origin_y + (layout_unit)((float)(*y - origin_y) / scale_y);
+	dx = (float)(*x - map.origin_x);
+	dy = (float)(*y - map.origin_y);
+	*x = map.origin_x + (layout_unit)((map.d * dx - map.c * dy) / determinant);
+	*y = map.origin_y + (layout_unit)((map.a * dy - map.b * dx) / determinant);
 	return 1;
 }
 

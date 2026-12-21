@@ -45,6 +45,9 @@ struct frame_load {
 	int in_place;
 	/* The document is parsed and its DOMContentLoaded fired; its load waits for its own frames. */
 	int parsed;
+	/* The URL of the document its request was sent from (allocated; NULL: none) and the referrer policy it was sent under, which document.referrer reads. */
+	char *referrer;
+	int referrer_policy;
 };
 
 /* The painted frame of an iframe the page keeps (the last one made), for a frame whose painting is held. */
@@ -1056,6 +1059,7 @@ frame_load_release(
 	vm_heap_remove_root(load->page->heap, (struct vm_cell **)&load->element);
 	net_response_release(&load->response);
 	wb_buffer_release(&load->ancestor_origins);
+	free(load->referrer);
 	free(load);
 
 	/* Succeeded: neither loader nor heap retains this task record. */
@@ -1467,9 +1471,24 @@ release_urls:
 		wb_buffer_init(&site);
 		wb_buffer_init(&parent);
 
-		/* The document that holds the frame is the request's referrer, and the request is for a nested document. */
+		/*
+		 * The document that holds the frame is the referrer of a load its source attribute starts; a navigation
+		 * of the frame's own document carries the referrer and policy of the document that started it.  The
+		 * request is for a nested document.
+		 */
 		error = page_referrer_send(page, element->node.document->view, &parent, &send);
+		if (initiator != NULL) {
+			send.referrer = element->child_referrer;
+			if (element->child_referrer_policy != 0)
+				send.referrer_policy = element->child_referrer_policy;
+		}
 		send.frame = 1;
+		if (error == 0 && send.referrer != NULL) {
+			load->referrer = strdup(send.referrer);
+			if (load->referrer == NULL)
+				error = ENOMEM;
+		}
+		load->referrer_policy = send.referrer_policy;
 		if (error == 0 && send.cookie_site != NULL) {
 			error = frame_ancestor_origins(page, element, &origins);
 			if (error == 0)
@@ -2133,6 +2152,13 @@ frame_load_activate(
 			error = frame_load_metadata(load, document);
 			if (error != 0)
 				goto release_roots;
+
+			/* What document.referrer reads: the Referer its request carried. */
+			if (load->referrer != NULL) {
+				error = page_document_set_referrer(load->page, document, load->referrer, load->referrer_policy, wb_buffer_string(&load->response.url));
+				if (error != 0)
+					goto release_roots;
+			}
 		}
 
 		/*
@@ -2382,6 +2408,8 @@ frame_load_remote(
 	response.ancestor_origins_length = load->ancestor_origins.length;
 	response.headers = (const char *)load->response.headers.data;
 	response.headers_length = load->response.headers.length;
+	response.referrer = load->referrer;
+	response.referrer_policy = load->referrer_policy;
 	error = load->page->frame_calls->remote_load(load->page->frame_calls_context, load->page, load->element, &response);
 	wb_buffer_release(&ancestors);
 	wb_buffer_release(&name);
@@ -2479,17 +2507,22 @@ page_remote_loaded(
  * Points an iframe that shows a frame of another agent at a URL (its
  * document's script, a window that may navigate it): the page loads it as
  * a script's navigation of a frame, at its next checkpoint, into a frame of
- * another agent or of its own as its origin says.  The page's tasks are held.
+ * another agent or of its own as its origin says.  The navigation carries the
+ * URL of the document that made it (referrer; NULL or empty: none) and the
+ * referrer policy it gave (a NET_REFERRER_*; 0: none).  The page's tasks are held.
  */
 int
 page_remote_navigate(
 	struct page *page,
 	struct dom_element *element,
 	const struct bind_origin *initiator,
+	const char *referrer,
+	int referrer_policy,
 	const char *url)
 {
 	struct vm_string *string;
 	struct bind_origin *copy;
+	char *from;
 
 	/* The location is a string of the heap, which the element keeps alive. */
 	string = vm_string_from_utf8(page->heap, url, strlen(url));
@@ -2502,9 +2535,20 @@ page_remote_navigate(
 			return ENOMEM;
 		*copy = *initiator;
 	}
+	from = NULL;
+	if (referrer != NULL && referrer[0] != '\0') {
+		from = strdup(referrer);
+		if (from == NULL) {
+			free(copy);
+			return ENOMEM;
+		}
+	}
 	element->child_navigation = string;
 	free(element->child_initiator);
 	element->child_initiator = copy;
+	free(element->child_referrer);
+	element->child_referrer = from;
+	element->child_referrer_policy = referrer_policy;
 
 	/* Started at the next checkpoint (this one, unless one runs). */
 	return page_frames_checkpoint(page);
@@ -3649,16 +3693,18 @@ page_frames_generation_count(
 /*
  * Finds the node under a point of the page (document coordinates in pixels), going into the documents of the iframes
  * it is in: the node (text too), how far the point's document is from the page's top left (a frame's content box)
- * and the layout the node is in (the page's, or its frame's).  NULL when the page has no box there.
+ * and the layout the node is in (the page's, or its frame's).  NULL when the page has no box there.  With image_maps
+ * a point on an img with an image map is the area of the map it is in, as an event's target is.
  */
-struct dom_node *
-page_hit_node_in(
+static struct dom_node *
+frame_hit_node(
 	struct page *page,
 	int x,
 	int y,
 	int *offset_x,
 	int *offset_y,
-	const struct layout_tree **found)
+	const struct layout_tree **found,
+	int image_maps)
 {
 	const struct layout_tree *tree;
 	const struct layout_box *box;
@@ -3714,10 +3760,39 @@ page_hit_node_in(
 
 	/* Inside an inline svg, the SVG element drawn at the point. */
 	node = page_hit_svg(tree, node, px, py);
+	if (image_maps)
+		node = page_hit_image_map(tree, node, px, py);
 	*offset_x = (int)layout_to_px(left);
 	*offset_y = (int)layout_to_px(top);
 	*found = tree;
 	return node;
+}
+
+/* Finds the node under a point of the page, as frame_hit_node does without the areas of image maps. */
+struct dom_node *
+page_hit_node_in(
+	struct page *page,
+	int x,
+	int y,
+	int *offset_x,
+	int *offset_y,
+	const struct layout_tree **found)
+{
+	return frame_hit_node(page, x, y, offset_x, offset_y, found, 0);
+}
+
+/* Finds the node an event at a point of the page (document coordinates in pixels) targets: the area of an image map where the point is in one. */
+struct dom_node *
+page_hit_target(
+	struct page *page,
+	int x,
+	int y)
+{
+	const struct layout_tree *found;
+	int offset_x;
+	int offset_y;
+
+	return frame_hit_node(page, x, y, &offset_x, &offset_y, &found, 1);
 }
 
 /*

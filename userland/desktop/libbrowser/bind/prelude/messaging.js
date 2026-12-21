@@ -192,6 +192,8 @@
     // The deadline an idle callback is given: the end of its idle period, on the clock of performance.now(), and whether it
     // runs because its timeout passed.  Only the window makes one.
     var idleNow = PERFORMANCE_NOW || Date.now;
+    // The timers of the idle callbacks that wait, by the callbacks' numbers, and the next number.
+    var idleTimers = new SAFE_MAP(), idleNext = 1;
     class IdleDeadline {
       #end; #timedOut;
       constructor() {
@@ -221,11 +223,20 @@
         var timeout = options.timeout;
         if (timeout !== undefined) +timeout;
       }
-      var t = native.incumbent();
-      return SET_TIMEOUT(function () { native.callAs(t, f, undefined, new IdleDeadline(KEY, idleNow() + 10, false)); }, 1);
+      // The callback's number is one of the idle callbacks' own (not a timer's), and the timer it waits on is the browser's own.
+      var t = native.incumbent(), id = idleNext++;
+      MAP_SET(idleTimers, id, native.setOwnTimer(function () {
+        MAP_DELETE(idleTimers, id);
+        native.callAs(t, f, undefined, new IdleDeadline(KEY, idleNow() + 10, false));
+      }, 1));
+      return id;
     });
     def(g, 'cancelIdleCallback', function cancelIdleCallback(id) {
       if (arguments.length < 1) throw new TypeError("Failed to execute 'cancelIdleCallback' on 'Window': 1 argument required, but only 0 present.");
-      CLEAR_TIMEOUT(id);
+      // The number is converted as Web IDL converts an unsigned long.
+      var key = id >>> 0, timer = MAP_GET(idleTimers, key);
+      if (timer === undefined) return;
+      MAP_DELETE(idleTimers, key);
+      native.clearOwnTimer(timer);
     });
   }

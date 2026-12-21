@@ -2019,19 +2019,19 @@ geometry_offset(
 	if (status != 0)
 		return status;
 
-	/* From the document's origin, or from the parent's padding box. */
-	value = box.x;
+	/* From the document's origin, or from the parent's padding box, where the layout places them (the transforms left out). */
+	value = box.x - box.moved_x;
 	if (top)
-		value = box.y;
+		value = box.y - box.moved_y;
 	body = 0;
 	if (parent != NULL)
 		body = dom_element_is(&parent->node, DOM_NS_HTML, DOM_TAG_BODY);
 	if (parent != NULL && !body) {
 		geometry_box(window, parent, &parent_box);
 		if (top) {
-			value -= parent_box.y + parent_box.border_top;
+			value -= parent_box.y - parent_box.moved_y + parent_box.border_top;
 		} else {
-			value -= parent_box.x + parent_box.border_left;
+			value -= parent_box.x - parent_box.moved_x + parent_box.border_left;
 		}
 	}
 

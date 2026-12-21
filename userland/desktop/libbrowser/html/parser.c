@@ -430,6 +430,18 @@ html_parser_errors(
 }
 
 /*
+ * Tells whether the parser is running a script it parsed (the standard's
+ * script nesting level above zero): only then has it an insertion point.
+ */
+int
+html_parser_running_script(
+	const struct html_parser *p)
+{
+	/* The point is published for the script hook and withdrawn after it. */
+	return p->insertion_point != (size_t)-1;
+}
+
+/*
  * Processes a token by the rules the standard's dispatcher picks: the
  * insertion mode's, or those for foreign content.
  */

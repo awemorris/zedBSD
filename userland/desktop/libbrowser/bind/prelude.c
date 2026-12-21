@@ -309,7 +309,12 @@ prelude_set_url(
 	return 0;
 }
 
-/* navigateFrame(url): points the window's own frame at the URL; whether it is a frame (a top-level window is not). */
+/*
+ * navigateFrame(url, policy, source): points the window's own frame at the URL; whether it is a frame (a top-level
+ * window is not).  The navigation carries the URL of the document of source (the element that started it; else the
+ * window whose script asked) as its referrer, under the referrer policy the hyperlink named (a token; else that
+ * document's).
+ */
 static int
 prelude_navigate_frame(
 	struct vm_realm *realm,
@@ -320,7 +325,12 @@ prelude_navigate_frame(
 {
 	struct bind_window *window;
 	const struct bind_window *navigator;
+	const struct bind_window *source;
+	const struct dom_node *node;
 	struct wb_buffer location;
+	struct wb_buffer referrer;
+	struct wb_buffer token;
+	int policy;
 	int present;
 	int started;
 	int status;
@@ -337,12 +347,50 @@ prelude_navigate_frame(
 		return status;
 	}
 
-	/* The frame loads it at its next scan. */
-	started = 0;
+	/* The hyperlink's referrer policy, if it named a known one. */
+	policy = 0;
+	wb_buffer_init(&token);
+	status = prelude_utf8_argument(args, count, 1, &token, &present);
+	if (status == 0 && present)
+		policy = net_referrer_policy_parse(wb_buffer_string(&token), token.length, NET_REFERRER_PARSE_TOKEN);
+	wb_buffer_release(&token);
+	if (status != 0) {
+		wb_buffer_release(&location);
+		return status;
+	}
+
+	/* The window that started it (the document of the element that did, else the window whose script asked), and the referrer policy it is under. */
 	navigator = window;
 	if (window->navigation_depth != 0U && window->navigator != NULL)
 		navigator = window->navigator;
-	status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&location), location.length, &started);
+	node = bind_node_of(js_argument(args, count, 2));
+	source = node != NULL && node->document != NULL ? node->document->view : NULL;
+	if (source == NULL)
+		source = navigator;
+	if (policy == 0)
+		policy = bind_window_referrer_policy(source);
+	if (policy == 0)
+		policy = NET_REFERRER_STRICT_ORIGIN_WHEN_CROSS_ORIGIN;
+
+	/* The frame loads it at its next scan (a frame of another agent asks its parent's agent to load it, as its script's own navigation does). */
+	started = 0;
+	wb_buffer_init(&referrer);
+	status = bind_window_referrer_url(source, &referrer);
+	if (status != 0) {
+		wb_buffer_release(&referrer);
+		wb_buffer_release(&location);
+		return status;
+	}
+	if (window->frame == NULL && window->remote_session != NULL && !window->detached) {
+		status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
+		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), 0);
+		if (status == 0 && navigator == window)
+			window->top_navigation_policy = policy;
+		started = status == 0;
+	} else {
+		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length, &started);
+	}
+	wb_buffer_release(&referrer);
 	wb_buffer_release(&location);
 	if (status != 0)
 		return status;
@@ -1792,10 +1840,98 @@ prelude_set_joint_hook(
 	return 0;
 }
 
+/* A number argument that is a whole number of 32 bits, unsigned (negative: false). */
+static int
+prelude_joint_number(
+	vm_value value,
+	uint32_t *out)
+{
+	double number;
+
+	if (!vm_value_is_number(value))
+		return 0;
+	number = vm_value_as_number(value);
+	if (!(number >= 0.0 && number <= 4294967295.0) || number != (double)(uint32_t)number)
+		return 0;
+	*out = (uint32_t)number;
+	return 1;
+}
+
+/* A number argument as a step's size, kept to what 32 bits hold (not a number: false). */
+static int
+prelude_joint_delta(
+	vm_value value,
+	int32_t *out)
+{
+	double number;
+
+	if (!vm_value_is_number(value))
+		return 0;
+	number = vm_value_as_number(value);
+	if (!(number == number))
+		return 0;
+	if (number > 1000000000.0)
+		number = 1000000000.0;
+	if (number < -1000000000.0)
+		number = -1000000000.0;
+	*out = (int32_t)number;
+	return 1;
+}
+
+/*
+ * The top-level window of a frame's window: the window its top_global names, or while the window is being made (it is
+ * not set yet when its prelude runs) its parent's top, the parent itself where the parent has none (NULL: no such
+ * window).
+ */
+static int
+prelude_joint_top(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	struct bind_window **top)
+{
+	struct bind_window *parent;
+
+	*top = NULL;
+	if (window->top_global != NULL)
+		return bind_window_of_global(realm, vm_value_cell(window->top_global), top);
+	parent = window->frame != NULL ? window->frame->node.document->view : NULL;
+	if (parent == NULL)
+		return 0;
+	if (parent->top_global == NULL) {
+		*top = parent;
+		return 0;
+	}
+	return bind_window_of_global(realm, vm_value_cell(parent->top_global), top);
+}
+
+/*
+ * What a frame of another agent asks of its top-level window (the page's agent), which the embedder queues: a step
+ * recorded, or a history.go().  False where the window is no such frame, has no history yet or the queue refuses.
+ */
+static int
+prelude_joint_remote(
+	struct bind_window *window,
+	int op,
+	uint32_t a,
+	uint32_t b,
+	vm_value *result)
+{
+	const struct bind_remote_calls *calls;
+	int status;
+
+	calls = window->host.remote;
+	if (!window->remote_framed || window->remote_session == NULL || window->detached || calls == NULL || calls->history == NULL)
+		return 0;
+	status = calls->history(window->host.remote_context, window, op, 0, a, b);
+	*result = vm_value_boolean(status == 0);
+	return status == ENOMEM ? status : 0;
+}
+
 /*
  * jointRecord(prev, key): adds a step to the joint session history of this frame's top-level window (the frame left
  * its entry of handle prev for the one of handle key).  The top-level window's joint hook keeps it, where no page's script
- * reaches it.  A top-level window, a tree under a frame of another agent, and handles that are no numbers add none.
+ * reaches it.  A top-level window, a tree under a frame of another agent, and handles that are no numbers add none; the
+ * top-level window of a frame of another agent is told through the embedder's queue.
  */
 static int
 prelude_joint_record(
@@ -1808,15 +1944,22 @@ prelude_joint_record(
 	struct bind_window *window;
 	struct bind_window *top;
 	vm_value arguments[4];
+	uint32_t prev;
+	uint32_t key;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_FALSE;
 	window = bind_window_of(realm);
-	if (window == NULL || window->frame == NULL || window->detached || window->top_global == NULL ||
+	if (window != NULL && window->frame == NULL) {
+		if (prelude_joint_number(js_argument(args, count, 0), &prev) && prelude_joint_number(js_argument(args, count, 1), &key))
+			return prelude_joint_remote(window, BIND_REMOTE_HISTORY_RECORD, prev, key, result);
+		return 0;
+	}
+	if (window == NULL || window->detached ||
 	    !vm_value_is_number(js_argument(args, count, 0)) || !vm_value_is_number(js_argument(args, count, 1)))
 		return 0;
-	status = bind_window_of_global(realm, vm_value_cell(window->top_global), &top);
+	status = prelude_joint_top(realm, window, &top);
 	if (status != 0)
 		return status;
 	if (top == NULL || top == window || top->detached || top->remote_framed || top->joint_hook == NULL)
@@ -1840,8 +1983,9 @@ prelude_joint_record(
 
 /*
  * jointGo(delta): has this frame's top-level window traverse its joint session history by delta (a frame's history.go(),
- * back() and forward() step through the history of the whole page), through that window's joint hook.  False says nothing
- * was asked (a top-level window, a tree under a frame of another agent, a delta that is no number): the frame goes alone.
+ * back() and forward() step through the history of the whole page), through that window's joint hook (for a frame of
+ * another agent, through the embedder's queue).  False says nothing was asked (a top-level window, a tree under a
+ * frame of another agent, a delta that is no number): the frame goes alone.
  */
 static int
 prelude_joint_go(
@@ -1855,12 +1999,18 @@ prelude_joint_go(
 	struct bind_window *top;
 	vm_value arguments[2];
 	vm_value returned;
+	int32_t delta;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_FALSE;
 	window = bind_window_of(realm);
-	if (window == NULL || window->frame == NULL || window->detached || window->top_global == NULL ||
+	if (window != NULL && window->frame == NULL) {
+		if (prelude_joint_delta(js_argument(args, count, 0), &delta))
+			return prelude_joint_remote(window, BIND_REMOTE_HISTORY_GO, (uint32_t)delta, 0, result);
+		return 0;
+	}
+	if (window == NULL || window->detached || window->top_global == NULL ||
 	    !vm_value_is_number(js_argument(args, count, 0)))
 		return 0;
 	status = bind_window_of_global(realm, vm_value_cell(window->top_global), &top);
@@ -1900,6 +2050,8 @@ prelude_joint_traverse(
 	const struct vm_realm *context;
 	vm_value arguments[2];
 	vm_value returned;
+	uint64_t frame;
+	uint32_t handle;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -1911,6 +2063,19 @@ prelude_joint_traverse(
 		return 0;
 	context = (const struct vm_realm *)((struct dom_element *)node)->child_context;
 	child = context != NULL ? context->host : NULL;
+
+	/* An iframe that shows a frame of another agent: that frame's thread traverses, through the embedder's queue. */
+	if (child == NULL && ((struct dom_element *)node)->frame_remote != NULL) {
+		if (window->detached || window->host.remote == NULL || window->host.remote->history == NULL ||
+		    !prelude_joint_number(js_argument(args, count, 1), &handle))
+			return 0;
+		frame = window->host.remote->frame(window->host.remote_context, (struct dom_element *)node);
+		if (frame == 0)
+			return 0;
+		status = window->host.remote->history(window->host.remote_context, window, BIND_REMOTE_HISTORY_TRAVERSE, frame, handle, 0);
+		*result = vm_value_boolean(status == 0);
+		return status == ENOMEM ? status : 0;
+	}
 	if (child == NULL || child == window || child->detached || child->joint_hook == NULL || child->top_global != window->realm->global)
 		return 0;
 
@@ -1972,6 +2137,84 @@ prelude_joint_length(
 			*result = returned;
 	}
 	return 0;
+}
+
+/*
+ * A step a frame of another agent made (it left its entry of handle prev for the one of handle key), for the
+ * top-level window the frame's element is in: kept by the window's joint hook as a step of the frame's element
+ * (as jointRecord does for a frame of its own agent).  Only a step of an iframe of the window's own document is kept
+ * (the window can traverse no other).
+ */
+int
+bind_joint_record_frame(
+	struct bind_window *top,
+	struct dom_element *element,
+	uint32_t prev,
+	uint32_t key)
+{
+	vm_value arguments[4];
+	vm_value returned;
+	int status;
+
+	if (top == NULL || top->detached || top->frame != NULL || top->remote_framed || top->joint_hook == NULL ||
+	    element->node.document != top->document)
+		return 0;
+	arguments[0] = vm_value_int32(0);
+	status = bind_wrap(top, &element->node, &arguments[1]);
+	if (status != 0)
+		return status;
+	arguments[2] = vm_value_number((double)prev);
+	arguments[3] = vm_value_number((double)key);
+	status = vm_call(top->realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 4, &returned);
+	if (status == VM_THROWN) {
+		top->realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	return status;
+}
+
+/* The window of a frame of another agent traverses to its entry of handle (a step its top-level window undoes or does again), through its joint hook. */
+int
+bind_joint_traverse_own(
+	struct bind_window *window,
+	uint32_t handle)
+{
+	vm_value arguments[2];
+	vm_value returned;
+	int status;
+
+	if (window == NULL || window->detached || window->joint_hook == NULL)
+		return 0;
+	arguments[0] = vm_value_int32(1);
+	arguments[1] = vm_value_number((double)handle);
+	status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	if (status == VM_THROWN) {
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	return status;
+}
+
+/* A frame of another agent's history.go(delta), for the top-level window whose joint session history it steps through. */
+int
+bind_joint_go_own(
+	struct bind_window *top,
+	int32_t delta)
+{
+	vm_value arguments[2];
+	vm_value returned;
+	int status;
+
+	if (top == NULL || top->detached || top->frame != NULL || top->remote_framed || top->joint_hook == NULL)
+		return 0;
+	arguments[0] = vm_value_int32(4);
+	arguments[1] = vm_value_int32(delta);
+	status = vm_call(top->realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	if (status == VM_THROWN) {
+		top->realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	return status;
 }
 
 /*
@@ -2227,6 +2470,7 @@ prelude_frame_find(
 	struct bind_frame_found found;
 	struct bind_window *source;
 	struct wb_buffer location;
+	struct wb_buffer referrer;
 	vm_value name;
 	int present;
 	int started;
@@ -2255,8 +2499,14 @@ prelude_frame_find(
 	wb_buffer_init(&location);
 	status = prelude_utf8_argument(args, count, 2, &location, &present);
 	started = 0;
-	if (status == 0 && present)
-		status = bind_frame_navigate(found.window, bind_window_origin(source), wb_buffer_string(&location), location.length, &started);
+	if (status == 0 && present) {
+		wb_buffer_init(&referrer);
+		status = bind_window_referrer_url(source, &referrer);
+		if (status == 0)
+			status = bind_frame_navigate(found.window, bind_window_origin(source), wb_buffer_string(&referrer), bind_window_referrer_policy(source),
+			    wb_buffer_string(&location), location.length, &started);
+		wb_buffer_release(&referrer);
+	}
 	wb_buffer_release(&location);
 	if (status == 0 && started)
 		status = prelude_flag_set(realm, js_argument(args, count, 1), "navigated");
@@ -2265,7 +2515,7 @@ prelude_frame_find(
 
 /*
  * windowNavigate(w, url, replace): navigates the window w (one of this agent that this window's restricted views show)
- * to url, read against this window's document's URL, as the window whose script asked does through w's location: its
+ * to url, read against the asking window's document's base URL, as that window's script does through w's location: its
  * href set, its replace(), or the window's location set.  Gives -1 for a url that is no URL, the refusal
  * (BIND_NAVIGATION_REFUSED_*) when that window may not navigate w, else 0: w is asked to load the place as a
  * navigation its own script did not start, so that nothing of w runs and its navigate event does not fire.  A
@@ -2283,7 +2533,7 @@ prelude_window_navigate(
 	struct bind_window *target;
 	struct bind_window *source;
 	struct wb_buffer text;
-	struct wb_buffer base;
+	struct wb_buffer page;
 	struct wb_buffer href;
 	struct wb_buffer origin;
 	struct wb_buffer url;
@@ -2318,9 +2568,9 @@ prelude_window_navigate(
 	if (source->detached)
 		return 0;
 
-	/* The place, read against the asking window's document's URL. */
+	/* The place, read against the asking window's document's base URL (its first HTML <base href>, or its URL). */
 	wb_buffer_init(&text);
-	wb_buffer_init(&base);
+	wb_buffer_init(&page);
 	wb_buffer_init(&href);
 	wb_buffer_init(&origin);
 	wb_buffer_init(&url);
@@ -2331,9 +2581,9 @@ prelude_window_navigate(
 	if (status == 0 && !present)
 		status = EINVAL;
 	if (status == 0)
-		status = bind_document_url(source->document, 1, &base);
+		status = bind_document_url(source->document, 1, &page);
 	if (status == 0)
-		status = net_url_parse(wb_buffer_string(&base), base.length, NULL, &base_url);
+		status = bind_reflection_base(source->document, &base_url);
 	if (status == 0)
 		status = net_url_parse(wb_buffer_string(&text), text.length, &base_url, &place);
 	if (status == 0)
@@ -2384,7 +2634,7 @@ prelude_window_navigate(
 
 	/* Allowed: a javascript: URL, and a local file for a page that is not one, still navigate nowhere. */
 	if (status == 0 && (strncmp(wb_buffer_string(&href), "javascript:", 11) == 0 ||
-	    (strncmp(wb_buffer_string(&href), "file:", 5) == 0 && strncmp(wb_buffer_string(&base), "file:", 5) != 0)))
+	    (strncmp(wb_buffer_string(&href), "file:", 5) == 0 && strncmp(wb_buffer_string(&page), "file:", 5) != 0)))
 		goto done;
 	if (status == 0)
 		status = bind_window_referrer_url(source, &referrer);
@@ -2397,7 +2647,7 @@ done:
 	net_url_release(&place);
 	net_url_release(&base_url);
 	wb_buffer_release(&text);
-	wb_buffer_release(&base);
+	wb_buffer_release(&page);
 	wb_buffer_release(&href);
 	wb_buffer_release(&origin);
 	wb_buffer_release(&url);
@@ -2669,6 +2919,14 @@ prelude_callback_natives(
 	status = js_builtin_function(realm, "incumbent", 0, prelude_incumbent, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "incumbent", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setOwnTimer", 2, bind_set_own_timer, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setOwnTimer", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "clearOwnTimer", 1, bind_clear_own_timer, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "clearOwnTimer", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "callAs", 4, prelude_call_as, NULL, &function);
 	if (status == 0)
@@ -3633,7 +3891,10 @@ prelude_animation_tick(
 	return 0;
 }
 
-/* transitionSeen(element, property): whether the pass now reported the property (a number) of the element. */
+/*
+ * transitionSeen(element, property): whether the pass now reported the property (a number) of the element, and the element had the
+ * record before the pass (a record the pass made means the element came back to the document, and what ran before it is gone).
+ */
 static int
 prelude_transition_seen(
 	struct vm_realm *realm,
@@ -3663,7 +3924,8 @@ prelude_transition_seen(
 		return status;
 	property = (int)number;
 	for (index = 0; index < element->transition_count; index++) {
-		if (element->transitions[index].property == property && element->transitions[index].pass == window->transition_pass) {
+		if (element->transitions[index].property == property && element->transitions[index].pass == window->transition_pass &&
+		    element->transitions[index].born != window->transition_pass) {
 			*result = VM_VALUE_TRUE;
 			break;
 		}
@@ -5544,7 +5806,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "navigateFrame", 1, prelude_navigate_frame, NULL, &function);
+		status = js_builtin_function(realm, "navigateFrame", 3, prelude_navigate_frame, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigateFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)

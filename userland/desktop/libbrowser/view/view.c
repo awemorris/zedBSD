@@ -335,6 +335,8 @@ struct browser_view {
 	int drawn_frames_set;
 	/* The frame of another agent the pointer's press went into, which the keys go to (0: the page). */
 	uint64_t input_frame;
+	/* The frame of another agent the mouse's press went into, which has the mouse while a button is held (0: the page has it). */
+	uint64_t press_frame;
 	struct paint_scene *scene;
 	uint64_t scene_generation;
 	float pointer_x;
@@ -463,6 +465,8 @@ static size_t view_parse_cut(const struct browser_view *view, int *complete);
 static int view_parse_due(const struct browser_view *view);
 static void view_parse_advance(struct browser_view *view);
 static void view_parse_discard(struct browser_view *view);
+static void view_parse_timers(struct browser_view *view);
+static int view_parse_timeout(const struct browser_view *view);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
@@ -499,9 +503,10 @@ static void view_render_counted(struct browser_view *view, const struct view_com
 static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
 static void view_trim_page_text(struct browser_view *view);
 static void view_render_frames(struct browser_view *view, const struct paint_scene *scene, struct paint_drawing *drawing);
-static uint64_t view_route_at(struct browser_view *view, float x, float y, struct page_pointer *pointer);
+static uint64_t view_route_at(struct browser_view *view, uint64_t frame, float x, float y, struct page_pointer *pointer);
+static const struct paint_item *view_route_frame_item(const struct paint_list *list, uint64_t frame);
 static int view_route_page_hits(struct browser_view *view, float x, float y, uint64_t frame);
-static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y);
+static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y, int held);
 static void view_gpu_close(struct browser_view *view);
 static int view_framebuffer(struct browser_view *view, const struct browser_target *target, VkFramebuffer *framebuffer);
 static int view_gpu_failed(struct browser_view *view, const char *operation, VkResult result);
@@ -1321,8 +1326,8 @@ browser_view_timeout(
 	if (view->dispatch_left || view_parse_due(view) || (view->finishing != NULL && !page_sheets_blocking(view->finishing)))
 		return 0;
 
-	/* No page, nothing timed. */
-	timeout = -1;
+	/* The next timer of the document being parsed; with no page shown, nothing else is timed. */
+	timeout = view_parse_timeout(view);
 	if (view->page == NULL)
 		return timeout;
 
@@ -1409,6 +1414,11 @@ view_process_round(
 	/* A parsed document whose sheets came is shown (a phase of the round, which the units of its scripts break). */
 	phase = view_front_unit_begin(view, 1);
 	view_finish_check(view);
+	view_front_unit_end(phase);
+
+	/* The timers due of the document being parsed, while its parse waits. */
+	phase = view_front_unit_begin(view, 1);
+	view_parse_timers(view);
 	view_front_unit_end(phase);
 	if (view->page == NULL)
 		return;
@@ -1737,7 +1747,7 @@ browser_view_pointer_move(
 	view->pointer_inside = 1;
 
 	/* Over a frame of another agent, the frame's move. */
-	routed = view_route_pointer(view, x, y, "mousemove", 0, modifiers, 0.0f, 0.0f);
+	routed = view_route_pointer(view, x, y, "mousemove", 0, modifiers, 0.0f, 0.0f, view->buttons_down != 0U);
 	if (routed)
 		return 0;
 
@@ -1887,26 +1897,39 @@ view_pointer_button_run(
 	float distance_x;
 	float distance_y;
 	const char *type;
+	unsigned before;
 	unsigned bit;
 	int clicked;
 	int canceled;
 	int error;
 	int routed;
+	int held;
 
 	/* The buttons held, as the events of this press or release see them. */
 	bit = view_button_bit(button);
+	before = view->buttons_down;
 	if (pressed)
 		view->buttons_down |= bit;
 	else
 		view->buttons_down &= ~bit;
 
-	/* Over a frame of another agent, the frame's press or release (a press there sends it the keys too). */
+	/*
+	 * Over a frame of another agent, the frame's press or release (a press there sends it the keys too); while a
+	 * button is held, the input goes where the first press went, the page or a frame, wherever the pointer is.
+	 */
+	held = before != 0U;
 	if (pressed)
+		held = (before & ~bit) != 0U;
+	if (pressed && !held) {
 		view->input_frame = 0;
+		view->press_frame = 0;
+	}
 	type = "mouseup";
 	if (pressed)
 		type = "mousedown";
-	routed = view_route_pointer(view, x, y, type, button, modifiers, 0.0f, 0.0f);
+	routed = view_route_pointer(view, x, y, type, button, modifiers, 0.0f, 0.0f, held);
+	if (view->buttons_down == 0U)
+		view->press_frame = 0;
 	if (routed) {
 		view->press_button = -1;
 		return 0;
@@ -2012,6 +2035,7 @@ browser_view_pointer_leave(
 	view->pointer_inside = 0;
 	view->press_button = -1;
 	view->buttons_down = 0U;
+	view->press_frame = 0;
 
 	/* The page's pointer leaves the element it was over. */
 	if (view->page != NULL) {
@@ -2354,7 +2378,7 @@ browser_view_wheel(
 	view_page_time_sync(view);
 
 	/* Over a frame of another agent, the frame's wheel. */
-	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y);
+	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y, 0);
 	if (routed)
 		return 0;
 
@@ -3912,12 +3936,14 @@ view_gpu_glyphs(
 /*
  * Finds the frame of another agent at a place of the view (on the page's
  * own thread, by the frame items of the latest committed frame, as the
- * user saw them): its number (0: none, or a view of the caller's) and
- * the place in its viewport.
+ * user saw them), or the frame of a number wherever the place is (frame):
+ * its number (0: none, or a view of the caller's) and the place in its
+ * viewport, which is outside it for a frame of a number away from it.
  */
 static uint64_t
 view_route_at(
 	struct browser_view *view,
+	uint64_t frame,
 	float x,
 	float y,
 	struct page_pointer *pointer)
@@ -3948,9 +3974,12 @@ view_route_at(
 		scroll.pin_count = list->pin_count;
 	}
 
-	/* The last frame item under the place (the one painted on top), inside the clips it is drawn in (their rounded corners too). */
+	/* The last frame item under the place (the one painted on top), inside the clips it is drawn in (their rounded corners too), or the frame's own. */
 	found = 0;
-	item = paint_frame_at(list, &scroll, x, y);
+	if (frame == 0)
+		item = paint_frame_at(list, &scroll, x, y);
+	else
+		item = view_route_frame_item(list, frame);
 	if (item != NULL) {
 		found = item->frame;
 		document_y = y + layout_to_px(paint_item_scroll(&scroll, item));
@@ -3962,11 +3991,33 @@ view_route_at(
 	/* Lets go of the frame. */
 	view_commit_release(commit);
 
-	/* The page's own hit test has the last word: a box of the page over the frame, or an iframe the pointer passes through, keeps the input for the page. */
-	if (found != 0 && !view_route_page_hits(view, x, y, found))
+	/* The page's own hit test has the last word for a place: a box of the page over the frame, or an iframe the pointer passes through, keeps the input for the page. */
+	if (frame == 0 && found != 0 && !view_route_page_hits(view, x, y, found))
 		found = 0;
 
 	/* Reports the frame found, or none. */
+	return found;
+}
+
+/* Finds the frame item of a frame's number in a list (the last one painted), or NULL. */
+static const struct paint_item *
+view_route_frame_item(
+	const struct paint_list *list,
+	uint64_t frame)
+{
+	const struct paint_item *found;
+	const struct paint_item *item;
+	size_t index;
+
+	/* Each frame item. */
+	found = NULL;
+	for (index = 0; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_FRAME && item->frame == frame)
+			found = item;
+	}
+
+	/* The last one of the number, or none. */
 	return found;
 }
 
@@ -4009,9 +4060,10 @@ view_route_page_hits(
 }
 
 /*
- * Hands a pointer's input at a place to the frame of another agent there:
- * 1 when one took it (a press makes it the keys' too), 0 when the place
- * is the page's.
+ * Hands a pointer's input at a place to the frame of another agent there,
+ * or, while a mouse button is held (held), to the frame the press went
+ * into wherever the place is: 1 when one took it (a press makes it the
+ * keys' and the held mouse's too), 0 when the input is the page's.
  */
 static int
 view_route_pointer(
@@ -4022,7 +4074,8 @@ view_route_pointer(
 	int button,
 	uint32_t modifiers,
 	float delta_x,
-	float delta_y)
+	float delta_y,
+	int held)
 {
 	struct page_pointer pointer;
 	struct view_frames *frames;
@@ -4030,25 +4083,37 @@ view_route_pointer(
 	int order;
 	int error;
 
-	/* The frame there. */
-	frame = view_route_at(view, x, y, &pointer);
+	/* The frame that has the held mouse (none: the page has it, as it has once the frame is gone), or the frame there. */
+	if (held) {
+		frame = 0;
+		if (view->press_frame != 0)
+			frame = view_route_at(view, view->press_frame, x, y, &pointer);
+		view->press_frame = frame;
+	} else {
+		frame = view_route_at(view, 0, x, y, &pointer);
+	}
 	if (frame == 0)
 		return 0;
 
-	/* Its input, as the page's would be (the DOM's button numbers are the view's). */
+	/* Its input, as the page's would be (the DOM's button numbers are the view's, and so are the buttons held). */
 	pointer.button = button;
+	pointer.buttons = view->buttons_down;
 	pointer.modifiers = view_bind_modifiers(modifiers);
 	pointer.delta_x = (double)delta_x;
 	pointer.delta_y = (double)delta_y;
 	frames = view_front_frames(view->front);
 	error = view_remotes_pointer(view_frames_remotes(frames), frame, type, &pointer);
-	if (error == ENOENT)
+	if (error == ENOENT) {
+		view->press_frame = 0;
 		return 0;
+	}
 
-	/* A press makes the frame the keys' too. */
+	/* A press makes the frame the keys' and the held mouse's too. */
 	order = strcmp(type, "mousedown");
-	if (order == 0)
+	if (order == 0) {
 		view->input_frame = frame;
+		view->press_frame = frame;
+	}
 
 	/* Reports that the frame of another agent took the input. */
 	return 1;
@@ -6036,6 +6101,9 @@ view_parse_advance(
 	view->parsing_feeding = page;
 	error = 0;
 
+	/* Its scripts read its clock as it is now. */
+	page_advance_time(page, (double)(view_clock() - view->open_epoch));
+
 	/* Feeds what can be fed (what came during a feed may allow more). */
 	for (;;) {
 		cut = view_parse_cut(view, &complete);
@@ -6112,6 +6180,61 @@ view_parse_discard(
 	view->parsing = NULL;
 	free(view->parsing_url);
 	view->parsing_url = NULL;
+}
+
+/*
+ * Runs the timers due of the document being parsed, on its own clock: the
+ * event loop goes on while its parse waits for what it names.  A stop or a
+ * new load in them lets the page go as in its feed (view_parse_advance).
+ */
+static void
+view_parse_timers(
+	struct browser_view *view)
+{
+	struct page *page;
+	int error;
+
+	/* None parses, or its feed is under way (the round after it runs them). */
+	if (view->parsing == NULL || view->parsing_feeding != NULL)
+		return;
+	page = view->parsing;
+	view->parsing_feeding = page;
+	error = page_set_time(page, (double)(view_clock() - view->open_epoch));
+	view->parsing_feeding = NULL;
+
+	/* A stop or a new load in a timer let the page go: it goes now. */
+	if (view->parsing != page) {
+		if (view->parsing_dead == page) {
+			view->parsing_dead = NULL;
+			page_destroy(page);
+		}
+		return;
+	}
+
+	/* A script whose task was asked to end is no error of the page (the console said so). */
+	if (error != 0 && error != VM_TERMINATED && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+}
+
+/* Reports in how many milliseconds the next timer of the document being parsed is due (-1: none). */
+static int
+view_parse_timeout(
+	const struct browser_view *view)
+{
+	double due;
+	double wait;
+
+	/* None parses, or it has no timer. */
+	if (view->parsing == NULL || !page_next_timer(view->parsing, &due))
+		return -1;
+
+	/* Its time to go, on its own clock. */
+	wait = due - (double)(view_clock() - view->open_epoch);
+	if (wait < 0.0)
+		wait = 0.0;
+	if (wait > VIEW_WAIT_MAX)
+		wait = VIEW_WAIT_MAX;
+	return (int)wait;
 }
 
 /* Lets the resources fetched ahead go, cancelling the requests still running. */
@@ -6319,6 +6442,8 @@ view_settle_network(
 {
 	uint64_t now;
 	size_t pending;
+	int wait;
+	int timer;
 
 	/* A view without a loader read everything at once. */
 	if (view->loader == NULL)
@@ -6335,10 +6460,15 @@ view_settle_network(
 		if (now >= deadline)
 			return ETIMEDOUT;
 
-		/* The news, waited for until the bound at most, then the callbacks, and a parsed document whose sheets came. */
-		page_net_wait(view->loader, (int)(deadline - now));
+		/* The news, waited for until the bound or the parsed document's next timer at most, then the callbacks, a parsed document whose sheets came, and the timers due. */
+		wait = (int)(deadline - now);
+		timer = view_parse_timeout(view);
+		if (timer >= 0 && timer < wait)
+			wait = timer;
+		page_net_wait(view->loader, wait);
 		page_net_process(view->loader);
 		view_finish_check(view);
+		view_parse_timers(view);
 	}
 
 	/* A parsed document that waited for nothing more. */
