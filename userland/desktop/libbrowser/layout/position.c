@@ -904,6 +904,10 @@ layout_content_width(
 			if (box->marker_length != 0 && last->text == box->marker && line->fragment_count > 1U)
 				last = &line->fragments[line->fragment_count - 2U];
 			width = last->x + last->width;
+
+			/* The first line is longer by its indent (a percentage of the width measured counts as none). */
+			if (index == 0)
+				width += layout_text_indent(box, 0);
 			if (width > widest)
 				widest = width;
 		}

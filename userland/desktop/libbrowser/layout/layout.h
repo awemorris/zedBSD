@@ -936,6 +936,7 @@ uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *
 /* Centers a button's content in the height it has beyond content_height (block.c). */
 void layout_center_button(struct layout_box *box, layout_unit content_height);
 layout_unit layout_content_width(const struct layout_box *box, int depth);
+layout_unit layout_text_indent(const struct layout_box *box, int percent);
 void layout_context_begin(struct layout_tree *tree, struct layout_context *context, struct wb_vector *floats);
 void layout_context_end(struct layout_tree *tree, const struct layout_context *context);
 int layout_place_float(struct layout_tree *tree, struct layout_box *box, layout_unit y_min, layout_unit width);
