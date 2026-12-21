@@ -1210,6 +1210,7 @@ int bind_window_install(struct bind_window *window);
 int bind_throw_illegal(struct vm_realm *realm);
 int bind_illegal_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_string(struct vm_realm *realm, const char *ascii, vm_value *value);
+int bind_define_operation(struct vm_realm *realm, struct vm_object *object, const char *name, unsigned length, vm_native method);
 int bind_install_prelude(struct bind_window *window);
 void bind_requests_release(struct bind_window *window);
 void bind_requests_cancel(struct bind_window *window);

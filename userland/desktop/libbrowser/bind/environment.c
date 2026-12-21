@@ -1572,9 +1572,9 @@ environment_install_crypto(
 	crypto = vm_object_create(realm->heap, realm->object_prototype);
 	if (crypto == NULL)
 		return ENOMEM;
-	error = js_builtin_method(realm, crypto, "getRandomValues", 1, environment_get_random_values);
+	error = bind_define_operation(realm, crypto, "getRandomValues", 1, environment_get_random_values);
 	if (error == 0)
-		error = js_builtin_method(realm, crypto, "randomUUID", 0, environment_random_uuid);
+		error = bind_define_operation(realm, crypto, "randomUUID", 0, environment_random_uuid);
 	if (error == 0)
 		error = js_builtin_value(realm, realm->global, "crypto", vm_value_cell(crypto), VM_PROPERTY_DEFAULT);
 	return error;
@@ -1646,9 +1646,9 @@ environment_install_window(
 		return error;
 
 	/* Binary string conversion used by resource loaders. */
-	error = js_builtin_method(realm, global, "atob", 1, environment_atob);
+	error = bind_define_operation(realm, global, "atob", 1, environment_atob);
 	if (error == 0)
-		error = js_builtin_method(realm, global, "btoa", 1, environment_btoa);
+		error = bind_define_operation(realm, global, "btoa", 1, environment_btoa);
 	if (error == 0)
 		error = environment_install_structured_clone(realm);
 	if (error == 0)
