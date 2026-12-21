@@ -809,6 +809,9 @@ style_value_close(
 				at++;
 			else if (units.data[at] == quote)
 				quote = 0;
+		} else if (units.data[at] == '\\') {
+			/* An escaped quote opens nothing; the value then does not read back, and goes. */
+			at++;
 		} else if (units.data[at] == '"' || units.data[at] == '\'') {
 			quote = units.data[at];
 		} else if (units.data[at] == '(') {
@@ -870,7 +873,7 @@ style_parse(
 		/* Chooses what the character does. */
 		if (quote != 0 && at < length) {
 			/* Inside quotes only the closing quote and an escape matter. */
-			if (unit == '\\') {
+			if (unit == '\\' && at + 1U < length) {
 				at++;
 			} else if (unit == quote) {
 				quote = 0;
@@ -1312,6 +1315,10 @@ style_set(
 	if (status != 0)
 		goto roots_cleanup;
 	roots[1] = &value->cell;
+
+	/* A value of comments alone is empty, which no declaration reads back. */
+	if (value->length == 0U)
+		goto roots_cleanup;
 	status = style_canonical_overflow(realm, name, value, &value);
 	if (status != 0)
 		goto roots_cleanup;
