@@ -98,6 +98,10 @@ static int prelude_navigator_identity(struct bind_window *window, struct wb_buff
 static int prelude_navigation_familial(struct vm_realm *realm, struct bind_window *window, vm_value kind, int *found, struct wb_buffer *target_text);
 static int prelude_framebusting(struct vm_realm *realm, struct bind_window *window, vm_value kind, const char *target_url, const struct wb_buffer *origin, const struct wb_buffer *url, int *refusal);
 static int prelude_navigation_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_incumbent_token(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_incumbent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_call_as(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_callback_natives(struct vm_realm *realm, struct vm_object *natives);
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2023,6 +2027,110 @@ prelude_navigator_identity(
 			return error;
 	}
 	return 0;
+}
+
+/* The function an incumbent token is (incumbent()'s): it does nothing, and only its realm is read. */
+static int
+prelude_incumbent_token(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/*
+ * incumbent(): a token of the realm of the script that runs (HTML's incumbent), or null when none does.  An event
+ * handler the prelude calls itself keeps the token of the script that set it, and callAs calls it with that realm as
+ * the incumbent.  The token is a function made in that realm, which keeps the realm while the token is kept.
+ */
+static int
+prelude_incumbent(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_realm *incumbent;
+	struct vm_function *token;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_NULL;
+	incumbent = vm_incumbent_realm(realm->heap);
+	if (incumbent == NULL)
+		return 0;
+	token = vm_function_create_native(incumbent, "", 0, prelude_incumbent_token);
+	if (token == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(token);
+	return 0;
+}
+
+/*
+ * callAs(token, f, thisValue, argument...): calls f with the arguments after thisValue, with the realm of the token
+ * (incumbent()'s) as the incumbent while no page's script runs in it (HTML's prepare to run a callback); with any other
+ * token, f is called as it is.  Reports what f returns, and throws what it throws.
+ */
+static int
+prelude_call_as(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_incumbent_saved saved;
+	struct vm_function *token;
+	struct vm_realm *incumbent;
+	vm_value value;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	incumbent = NULL;
+	value = js_argument(args, count, 0);
+	if (vm_value_is_object(value) && vm_value_as_cell(value)->type == &vm_function_type) {
+		token = (struct vm_function *)vm_value_as_cell(value);
+		if (token->native == prelude_incumbent_token)
+			incumbent = token->realm;
+	}
+	if (incumbent != NULL)
+		vm_incumbent_enter(realm->heap, incumbent, &saved);
+	status = vm_call(
+		realm, js_argument(args, count, 1), js_argument(args, count, 2), count > 3 ? &args[3] : NULL,
+		count > 3 ? count - 3 : 0, result);
+	if (incumbent != NULL)
+		vm_incumbent_leave(realm->heap, &saved);
+	return status;
+}
+
+/* Puts incumbent and callAs on an object of natives. */
+static int
+prelude_callback_natives(
+	struct vm_realm *realm,
+	struct vm_object *natives)
+{
+	struct vm_function *function;
+	int status;
+
+	status = js_builtin_function(realm, "incumbent", 0, prelude_incumbent, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "incumbent", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "callAs", 4, prelude_call_as, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "callAs", vm_value_cell(function), JS_BUILTIN_METHOD);
+	return status;
 }
 
 /*
@@ -4857,6 +4965,8 @@ bind_install_prelude(
 		status = bind_navigator_natives(realm, natives);
 	if (status == 0)
 		status = bind_implementation_natives(realm, natives);
+	if (status == 0)
+		status = prelude_callback_natives(realm, natives);
 	if (status != 0)
 		return status;
 	status = prelude_run(window, prelude_source, sizeof(prelude_source) / sizeof(prelude_source[0]), vm_value_cell(natives));
@@ -4905,6 +5015,8 @@ bind_install_prelude(
 		status = js_builtin_value(realm, natives, "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_implementation_natives(realm, natives);
+	if (status == 0)
+		status = prelude_callback_natives(realm, natives);
 	if (status != 0)
 		return status;
 	return prelude_run(window, prelude_net_source, sizeof(prelude_net_source) / sizeof(prelude_net_source[0]), vm_value_cell(natives));

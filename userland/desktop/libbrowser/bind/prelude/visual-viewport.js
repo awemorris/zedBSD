@@ -7,6 +7,8 @@
   // and the viewport's real size in CSS pixels. Its resize event is fired by the native hook after the window's resize event.
   var vvObject = null;
   var vvHandlers = { resize: null, scroll: null, scrollend: null };
+  // The token of the script that set each handler (native.incumbent()), the incumbent while the handler runs.
+  var vvSetters = { resize: null, scroll: null, scrollend: null };
   function vvCheck(self) {
     if (self !== vvObject || vvObject === null) throw new TypeError('Illegal invocation');
   }
@@ -18,8 +20,9 @@
         var self = this;
         vvCheck(this);
         vvHandlers[type] = (typeof f === 'function' || (f !== null && typeof f === 'object')) ? f : null;
+        vvSetters[type] = vvHandlers[type] ? native.incumbent() : null;
         if (vvHandlers[type] && !wrapper) {
-          wrapper = function (e) { var h = vvHandlers[type]; if (typeof h === 'function') return h.call(self, e); };
+          wrapper = function (e) { var h = vvHandlers[type]; if (typeof h === 'function') return native.callAs(vvSetters[type], h, self, e); };
           EventTarget.prototype.addEventListener.call(self, type, wrapper);
         }
       },

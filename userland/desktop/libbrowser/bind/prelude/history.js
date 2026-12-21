@@ -65,26 +65,29 @@
       if (typeof o !== 'object' && typeof o !== 'function') throw new TypeError("The provided value is not of type '" + what + "'.");
       return o;
     }
+    // The handlers of the objects' on<type> attributes: object -> (type -> { f: the function, t: native.incumbent() of the script that
+    // set it, l: the listener }). They are kept here, out of the page's reach, with the token.
+    var HANDLER_TABLES = new SAFE_WEAK_MAP();
     // An event handler IDL attribute (onnavigate and the like) over one listener.
     function handlerAttribute(proto, type) {
       Object.defineProperty(proto, 'on' + type, {
-        get: function () { var h = this._handlers && this._handlers[type]; return h ? h.f : null; },
+        get: function () { var all = WEAK_MAP_GET(HANDLER_TABLES, this), h = all && all[type]; return h ? h.f : null; },
         set: function (v) {
-          var self = this, h;
-          if (!this._handlers) hidden(this, '_handlers', {});
-          h = this._handlers[type];
+          var self = this, h, all = WEAK_MAP_GET(HANDLER_TABLES, this);
+          if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(HANDLER_TABLES, this, all); }
+          h = all[type];
           if (typeof v !== 'function' && (typeof v !== 'object' || v === null)) v = null;
           if (v === null) {
-            if (h) { this.removeEventListener(type, h.l); delete this._handlers[type]; }
+            if (h) { this.removeEventListener(type, h.l); delete all[type]; }
             return;
           }
-          if (h) { h.f = v; return; }
-          h = { f: v, l: null };
+          if (h) { h.f = v; h.t = native.incumbent(); return; }
+          h = { f: v, t: native.incumbent(), l: null };
           h.l = function (e) {
             if (typeof h.f !== 'function') return;
-            if (h.f.call(self, e) === false) e.preventDefault();
+            if (native.callAs(h.t, h.f, self, e) === false) e.preventDefault();
           };
-          this._handlers[type] = h;
+          all[type] = h;
           EventTarget.prototype.addEventListener.call(this, type, h.l);
           if (this === navigation) keepForReuse();
         },
@@ -806,9 +809,10 @@
     // A frame's initial about:blank document is replaced by the document that loads in it, which keeps the window (the
     // Navigation's listeners and handlers stay): the ones set on the initial document wait on the frame element.
     function keepForReuse() {
-      var frame = native.frameElement();
+      var frame = native.frameElement(), all = WEAK_MAP_GET(HANDLER_TABLES, navigation), handlers = OBJECT_CREATE(null), type;
       if (!frame || !initialBlank()) return;
-      native.keepListeners({ added: navigation._added || [], handlers: navigation._handlers || {} });
+      if (all) for (type in all) handlers[type] = { f: all[type].f };
+      native.keepListeners({ added: navigation._added || [], handlers: handlers });
     }
 
     // The frame's element is about to load a source from an attribute: the navigate event fires, and false says a listener
