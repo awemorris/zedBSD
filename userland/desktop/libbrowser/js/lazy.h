@@ -73,13 +73,18 @@ struct js_scope_record {
 /*
  * A scope made again from a record (js_scope_restore): its names are looked
  * up in the record, and the binding a name was found as is made once, the
- * first time it is found.  bindings has one entry for each of the record's
- * (made the first time one is needed).
+ * first time it is found.  chunks has one entry for each JS_LAZY_CHUNK of
+ * the record's bindings, each of which holds the bindings made of them
+ * (made the first time one of them is needed): a function usually names a
+ * few of the thousands of bindings a script's outer function may have, and
+ * its compile clears room for those few only.
  */
+#define JS_LAZY_CHUNK	64U
+
 struct js_lazy_restored {
 	struct js_compiler *compiler;
 	const struct js_scope_record *record;
-	struct js_binding **bindings;
+	struct js_binding ***chunks;
 };
 
 /* Whether functions become stubs (JS_LAZY_MODE_*), from the environment unless set. */
