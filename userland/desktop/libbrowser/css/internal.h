@@ -920,6 +920,8 @@ struct css_keyframes_rule {
 #define CASCADE_FEATURE_UA_STRUCTURE	0x10U
 /* A :has() whose change cannot be traced to its anchors: one inside another :has(), a :host(), ::slotted() or :nth-child(of S), an @scope root or limit, or a pseudo-class that looks at the document. */
 #define CASCADE_FEATURE_HAS_NESTED	0x20U
+/* A selector counts the siblings after an element by a number (:nth-last-child, :nth-last-of-type). */
+#define CASCADE_FEATURE_NTH_LAST	0x40U
 
 /* What one :has() looks at (css_has_entry's flags). */
 #define CSS_HAS_SIBLING		0x1U	/* a relative selector joins siblings (+ or ~) */
