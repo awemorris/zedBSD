@@ -89,6 +89,7 @@ struct interpreter {
 	struct vm_generator *generator;
 	int suspended;
 	struct interpreter *outer;
+	struct interpreter *heap_outer;
 };
 
 static int interpreter_push(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, uint32_t *base);
@@ -374,6 +375,38 @@ vm_running_source(
 
 	/* Succeeded: what the function was made in. */
 	return function->source;
+}
+
+/*
+ * Tells the incumbent realm (HTML's incumbent settings object): the realm of the innermost frame of a page's script
+ * (a function with source metadata; the browser's own code has none) on the stack of any realm of the heap, else the
+ * realm of the script that queued the callback that is running, else NULL.
+ */
+struct vm_realm *
+vm_incumbent_realm(
+	const struct vm_heap *heap)
+{
+	const struct interpreter *run;
+	struct vm_function *function;
+	uint32_t base;
+	uint32_t caller;
+
+	/* The runs from the innermost out, each from its running frame to its entry frame. */
+	for (run = heap->running; run != NULL && run != heap->incumbent_floor; run = run->heap_outer) {
+		base = run->base;
+		for (;;) {
+			function = interpreter_function(run->realm, base);
+			if (function->source != VM_VALUE_UNDEFINED)
+				return run->realm;
+			caller = (uint32_t)run->realm->stack[base + FRAME_CALLER];
+			if (caller == 0U)
+				break;
+			base = caller - 1U;
+		}
+	}
+
+	/* No page's script runs since the callback began. */
+	return heap->incumbent;
 }
 
 /*
@@ -719,6 +752,8 @@ interpreter_run(
 	/* This is the realm's innermost run until it ends; the one it was entered from is outside it. */
 	run->outer = run->realm->running;
 	run->realm->running = run;
+	run->heap_outer = run->realm->heap->running;
+	run->realm->heap->running = run;
 
 	/* One instruction after another. */
 	for (;;) {
@@ -748,6 +783,7 @@ interpreter_run(
 
 	/* The run is over: the run it was entered from is the innermost again. */
 	run->realm->running = run->outer;
+	run->realm->heap->running = run->heap_outer;
 	return status;
 }
 
