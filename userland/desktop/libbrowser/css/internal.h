@@ -184,6 +184,7 @@ enum css_value_kind {
 	CSS_VALUE_CONTENT,
 	CSS_VALUE_SHADOWS,
 	CSS_VALUE_FILTERS,
+	CSS_VALUE_TRANSFORMS,
 	CSS_VALUE_INSET,
 	CSS_VALUE_SHAPE,
 	CSS_VALUE_TRACKS,
@@ -368,10 +369,7 @@ enum css_property {
 	CSS_PROP_TEXT_ORIENTATION,
 	CSS_PROP_OVERFLOW_INLINE,
 	CSS_PROP_OVERFLOW_BLOCK,
-	CSS_PROP_TRANSFORM_X,
-	CSS_PROP_TRANSFORM_Y,
-	CSS_PROP_TRANSFORM_SCALE_X,
-	CSS_PROP_TRANSFORM_SCALE_Y,
+	CSS_PROP_TRANSFORM_LIST,
 	CSS_PROP_TRANSFORM_ORIGIN_X,
 	CSS_PROP_TRANSFORM_ORIGIN_Y,
 	CSS_PROP_ASPECT_RATIO,
@@ -589,6 +587,7 @@ struct css_value {
 	const struct css_content *content;
 	const struct css_shadow_list *shadows;
 	const struct css_filter_list *filters;
+	const struct css_transform_list *transforms;
 	const struct css_declared_inset *inset;
 	const struct css_declared_shape *shape;
 	const struct css_track_list *tracks;
@@ -698,6 +697,22 @@ struct css_declared_filter {
 /* A declared filter list, kept in the parse's arena (none is an empty list). */
 struct css_filter_list {
 	struct css_declared_filter filters[CSS_FILTERS];
+	size_t count;
+};
+
+/*
+ * One declared transform function, as css_transform_op has it (the lengths are declared: units not yet resolved; a perspective keeps
+ * its distance in length[0], with the keyword none for no distance).
+ */
+struct css_declared_transform {
+	int kind;
+	struct css_value length[3];
+	float number[6];
+};
+
+/* A declared transform: its functions in order, kept in the parse's arena (none is an empty list). */
+struct css_transform_list {
+	const struct css_declared_transform *ops;
 	size_t count;
 };
 

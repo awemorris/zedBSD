@@ -1268,6 +1268,10 @@ page_layout(
 	uint32_t old_transition;
 	uint32_t old_visits;
 
+	/* None while the boxes of the last one are walked to tell the animations: the tree that stands answers (a new one would free them). */
+	if (page->animations_syncing)
+		return 0;
+
 	/* A failed rebuild must leave the prior complete layout's image generation intact. */
 	old_laid_out_images = page->laid_out_images;
 
@@ -2541,6 +2545,58 @@ page_transition_report(
 }
 
 /*
+ * The style of an element changes (told by the engine, with the style it kept and the one that takes its place): the properties that
+ * have a transition in the new style and a different value from the old one are recorded with the old value as the last pass's, so
+ * that the next pass starts their events.  Only an element that had a box in the last layout is looked at (an element that was not
+ * shown has no value to change from), and a property the last layout already reported keeps that report; nothing is recorded while the
+ * boxes are walked to tell the transitions (the walk writes the records of its pass then).  Runs no script.
+ */
+static void
+page_style_restyling(
+	void *context,
+	struct dom_element *element,
+	const struct css_style *before,
+	const struct css_style *after)
+{
+	const struct page_transition_plan *plan;
+	const struct page_transition_entry *entry;
+	struct dom_transition_record *record;
+	struct page_transition_cache *cache;
+	struct page *page;
+	size_t index;
+	uint32_t pass;
+	double from;
+	double to;
+	int added;
+
+	page = context;
+	if (after->transition_duration == NULL)
+		return;
+	if (page->window == NULL || !bind_transition_enabled(page->window))
+		return;
+	pass = page->window->transition_pass;
+	if (pass == 0U || element->transition_box_pass != pass || page->animations_syncing)
+		return;
+	if (before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
+		return;
+	cache = page_transition_cache_of(page);
+	if (cache == NULL || page_transition_plan(cache, after, &plan) != 0)
+		return;
+	for (index = 0; index < plan->count; index++) {
+		entry = &plan->entries[index];
+		if (!bind_computed_key(before, entry->property, &from) || !bind_computed_key(after, entry->property, &to) || from == to)
+			continue;
+		record = page_transition_record(element, entry->property, &added);
+		if (record == NULL)
+			return;
+		if (!added && record->pass == pass)
+			continue;
+		record->key = from;
+		record->pass = pass;
+	}
+}
+
+/*
  * Reports the boxes that have a transition (a duration and a delay that make a positive time) to the prelude, which starts the events of
  * a property whose value changed.  Stops at a status the prelude's call gave (the page ended, or no memory).
  */
@@ -2560,6 +2616,7 @@ page_transitions_walk(
 	for (child = box; child != NULL; child = child->next) {
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0) {
 			element = (struct dom_element *)child->node;
+			element->transition_box_pass = pass->number;
 			if (child->style->transition_duration != NULL) {
 				status = page_transition_plan(pass->cache, child->style, &plan);
 				if (status == 0)
@@ -2587,18 +2644,18 @@ page_animations_sync(
 
 	if (page->css == NULL || page->layout.root == NULL)
 		return;
+	page->animations_syncing = 1;
 	bind_animation_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
 	page_animations_walk(page, page->layout.root, 0);
 	bind_animation_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
-	if (!bind_transition_enabled(page->window))
-		return;
-	pass.cache = page_transition_cache_of(page);
-	if (pass.cache == NULL)
-		return;
-	pass.page = page;
-	pass.number = bind_transition_begin(page->window);
-	if (page_transitions_walk(&pass, page->layout.root, 0) == 0)
-		bind_transition_end(page->window);
+	pass.cache = bind_transition_enabled(page->window) ? page_transition_cache_of(page) : NULL;
+	if (pass.cache != NULL) {
+		pass.page = page;
+		pass.number = bind_transition_begin(page->window);
+		if (page_transitions_walk(&pass, page->layout.root, 0) == 0)
+			bind_transition_end(page->window);
+	}
+	page->animations_syncing = 0;
 }
 
 /*
@@ -3509,6 +3566,7 @@ page_gather_styles(
 	css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->css, page->dark);
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
+	css_engine_set_restyling(page->css, page_style_restyling, page);
 
 	/* The document's sheets, parsed once and lent to the engine. */
 	error = page_sheets_add(page);

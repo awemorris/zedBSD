@@ -8,9 +8,11 @@
 (function (native, g) {
   'use strict';
   var parseURL = native.parseURL;
-  function def(o, name, f) { Object.defineProperty(o, name, { value: f, writable: true, configurable: true, enumerable: false }); }
-  function hidden(o, name, v) { Object.defineProperty(o, name, { value: v, writable: true, configurable: true, enumerable: false }); }
-  function tag(C, name) { Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true }); }
+  // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
+  var OBJECT_DEFINE_PROPERTY = Object.defineProperty;
+  function def(o, name, f) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: f, writable: true, configurable: true, enumerable: false }); }
+  function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
+  function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, SYMBOL_TO_STRING_TAG, { __proto__: null, value: name, configurable: true }); }
   var KEY = {};
 
   // The built-ins the window views use, taken before any script of the page runs (a page may replace the globals and the methods of the prototypes).
@@ -18,10 +20,31 @@
   var SAFE_PROXY = Proxy, SAFE_WEAK_MAP = WeakMap, SAFE_MAP = Map, SAFE_DOM_EXCEPTION = g.DOMException, OBJECT_CREATE = Object.create;
   var WEAK_MAP_GET = UNCURRY(WeakMap.prototype.get), WEAK_MAP_SET = UNCURRY(WeakMap.prototype.set);
   var MAP_GET = UNCURRY(Map.prototype.get), MAP_SET = UNCURRY(Map.prototype.set);
+  // The timers the prelude's own tasks are queued with (Window's methods do not read their this).
+  var SET_TIMEOUT = g.setTimeout, CLEAR_TIMEOUT = g.clearTimeout, REQUEST_ANIMATION_FRAME = g.requestAnimationFrame;
+  // The microtask queue and the clock of the prelude's own tasks (natives that do not read their this either).
+  var QUEUE_MICROTASK = g.queueMicrotask, PERFORMANCE_NOW = g.performance ? g.performance.now : null;
+  // The promises the prelude makes, settles and waits for, the listeners it adds and the events it fires, the observers it
+  // watches the document with and the sets it keeps its state in.
+  var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);
+  var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),
+      EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);
+  var SAFE_MUTATION_OBSERVER = g.MutationObserver, MUTATION_OBSERVER_OBSERVE = SAFE_MUTATION_OBSERVER ? UNCURRY(SAFE_MUTATION_OBSERVER.prototype.observe) : null,
+      MUTATION_OBSERVER_TAKE_RECORDS = SAFE_MUTATION_OBSERVER ? UNCURRY(SAFE_MUTATION_OBSERVER.prototype.takeRecords) : null,
+      MUTATION_OBSERVER_DISCONNECT = SAFE_MUTATION_OBSERVER ? UNCURRY(SAFE_MUTATION_OBSERVER.prototype.disconnect) : null;
+  var SAFE_SET = Set, SET_ADD = UNCURRY(Set.prototype.add), SET_HAS = UNCURRY(Set.prototype.has), SET_DELETE = UNCURRY(Set.prototype.delete),
+      SET_FOR_EACH = UNCURRY(Set.prototype.forEach), SET_SIZE = UNCURRY(Reflect.getOwnPropertyDescriptor(Set.prototype, 'size').get),
+      MAP_HAS = UNCURRY(Map.prototype.has), MAP_DELETE = UNCURRY(Map.prototype.delete);
   var REFLECT_APPLY = Reflect.apply, REFLECT_GET = Reflect.get, REFLECT_SET = Reflect.set, REFLECT_HAS = Reflect.has,
       REFLECT_OWN_KEYS = Reflect.ownKeys, REFLECT_GET_OWN_PROPERTY_DESCRIPTOR = Reflect.getOwnPropertyDescriptor,
       REFLECT_DEFINE_PROPERTY = Reflect.defineProperty, REFLECT_DELETE_PROPERTY = Reflect.deleteProperty, REFLECT_GET_PROTOTYPE_OF = Reflect.getPrototypeOf;
   var SYMBOL_TO_STRING_TAG = Symbol.toStringTag;
+  // The members of a set as an array, neither through the set's iterator nor through a setter a page may put on Array.prototype.
+  function setValues(s) {
+    var a = [], n = 0;
+    SET_FOR_EACH(s, function (v) { REFLECT_DEFINE_PROPERTY(a, n++, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); });
+    return a;
+  }
   // The Event interfaces of the events the browser fires (a page may replace the globals): the native ones here, the ones events.js makes or finds by name.
   var SAFE_EVENT = g.Event, SAFE_SUBMIT_EVENT = g.SubmitEvent, EVENT_INTERFACES = OBJECT_CREATE(null);
   // The event handlers (onabort and the like) that objects of the prelude's classes call themselves, by object and type: each is
@@ -42,6 +65,6 @@
   function callOwnHandler(target, type, ev) {
     var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];
     if (h && typeof h.f === 'function') {
-      try { native.callAs(h.t, h.f, target, ev); } catch (e) { setTimeout(function () { throw e; }, 0); }
+      try { native.callAs(h.t, h.f, target, ev); } catch (e) { SET_TIMEOUT(function () { throw e; }, 0); }
     }
   }

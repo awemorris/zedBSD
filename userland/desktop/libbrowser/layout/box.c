@@ -550,9 +550,8 @@ layout_z_index_applies(
 }
 
 /*
- * Reports the scale the transform properties give a box: the scale property
- * times the scale of transform (one for a transform scale that is not
- * plain).
+ * Reports the scale the transform properties give a box: the scale of the
+ * matrix they make (one when the matrix turns or skews).
  */
 static void
 box_scale_of(
@@ -560,17 +559,16 @@ box_scale_of(
 	float *scale_x,
 	float *scale_y)
 {
-	const struct css_length *scale;
+	struct css_matrix matrix;
 
-	scale = style->transform_scale;
+	/* The linear part of the matrix does not depend on the box's size. */
 	*scale_x = 1.0f;
 	*scale_y = 1.0f;
-	if (scale[0].unit == CSS_UNIT_PX && scale[1].unit == CSS_UNIT_PX) {
-		*scale_x = scale[0].value;
-		*scale_y = scale[1].value;
+	css_transform_own_matrix(style, 0.0f, 0.0f, &matrix);
+	if (css_matrix_is_scale(&matrix)) {
+		*scale_x = matrix.a;
+		*scale_y = matrix.d;
 	}
-	*scale_x *= style->scale_own[0];
-	*scale_y *= style->scale_own[1];
 }
 
 /* Resolves a translation: pixels, or a percentage of the whole (with the pixels a calculation adds). */
@@ -1606,6 +1604,8 @@ box_first_line(
 			kept->auto_row_count = 0;
 			kept->filters = NULL;
 			kept->filter_count = 0;
+			kept->transform_ops = NULL;
+			kept->transform_op_count = 0;
 			kept->backdrop_filters = NULL;
 			kept->backdrop_filter_count = 0;
 			kept->shadows = NULL;
@@ -2022,6 +2022,7 @@ box_build_transition(
 	struct css_style *pair_style;
 	struct css_style *image_style;
 	struct css_style *group_own;
+	struct css_transform_op *moved;
 	struct css_style *image_own;
 	struct layout_box *top;
 	struct layout_box *group;
@@ -2086,10 +2087,21 @@ box_build_transition(
 		if (group_own->height.unit == CSS_UNIT_AUTO)
 			box_transition_px(&group_own->height, rect.height);
 		/* The UA moves the group to its rectangle by a transform, which the author's rules replace. */
-		if (group_own->transform_translate[0].value == CSS_VT_TRANSLATE_PENDING)
-			group_own->transform_translate[0].value = layout_to_px(rect.x);
-		if (group_own->transform_translate[1].value == CSS_VT_TRANSLATE_PENDING)
-			group_own->transform_translate[1].value = layout_to_px(rect.y);
+		if (group_own->transform_op_count == 1 && group_own->transform_ops[0].kind == CSS_TRANSFORM_TRANSLATE &&
+		    (group_own->transform_ops[0].length[0].value == CSS_VT_TRANSLATE_PENDING ||
+		    group_own->transform_ops[0].length[1].value == CSS_VT_TRANSLATE_PENDING)) {
+			moved = wb_arena_alloc(&tree->arena, sizeof(*moved));
+			if (moved == NULL) {
+				free(root_style);
+				return ENOMEM;
+			}
+			*moved = group_own->transform_ops[0];
+			if (moved->length[0].value == CSS_VT_TRANSLATE_PENDING)
+				moved->length[0].value = layout_to_px(rect.x);
+			if (moved->length[1].value == CSS_VT_TRANSLATE_PENDING)
+				moved->length[1].value = layout_to_px(rect.y);
+			group_own->transform_ops = moved;
+		}
 		group_width = group_own->width.unit == CSS_UNIT_PX ? group_own->width.value : layout_to_px(rect.width);
 		group_height = group_own->height.unit == CSS_UNIT_PX ? group_own->height.value : layout_to_px(rect.height);
 
@@ -2375,6 +2387,7 @@ box_own_effects(
 	struct css_style *style)
 {
 	struct css_filter *filters;
+	struct css_transform_op *ops;
 	struct css_shadow *shadows;
 
 	/* The filters. */
@@ -2393,6 +2406,15 @@ box_own_effects(
 			return ENOMEM;
 		memcpy(filters, style->backdrop_filters, (size_t)style->backdrop_filter_count * sizeof(*filters));
 		style->backdrop_filters = filters;
+	}
+
+	/* The functions of transform. */
+	if (style->transform_ops != NULL && style->transform_op_count > 0) {
+		ops = wb_arena_alloc(&tree->arena, (size_t)style->transform_op_count * sizeof(*ops));
+		if (ops == NULL)
+			return ENOMEM;
+		memcpy(ops, style->transform_ops, (size_t)style->transform_op_count * sizeof(*ops));
+		style->transform_ops = ops;
 	}
 
 	/* The box shadows. */
@@ -3528,34 +3550,22 @@ box_transform_offset(
 	layout_unit *dx,
 	layout_unit *dy)
 {
-	const struct css_length *translate;
-	float scale_x;
-	float scale_y;
-	layout_unit moved_x;
-	layout_unit moved_y;
+	struct css_matrix matrix;
 	layout_unit border_width;
 	layout_unit border_height;
 
 	/* Only a block-level box or an atomic one is transformed. */
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
 		return;
-	translate = box->style->transform_translate;
+	if (box->style->transform_op_count == 0 && box->style->transform_own == 0)
+		return;
 	border_width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	border_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 
-	/* The translate property moves the box first; the scale property then scales the translation of transform. */
-	*dx += box_length_of(&box->style->translate_own[0], border_width);
-	*dy += box_length_of(&box->style->translate_own[1], border_height);
-	scale_x = box->style->scale_own[0];
-	scale_y = box->style->scale_own[1];
-	moved_x = box_length_of(&translate[0], border_width);
-	moved_y = box_length_of(&translate[1], border_height);
-	if (scale_x != 1.0f)
-		moved_x = (layout_unit)((float)moved_x * scale_x);
-	if (scale_y != 1.0f)
-		moved_y = (layout_unit)((float)moved_y * scale_y);
-	*dx += moved_x;
-	*dy += moved_y;
+	/* The matrix's translation moves the box; the linear part acts about transform-origin, once the box has moved. */
+	css_transform_own_matrix(box->style, layout_to_px(border_width), layout_to_px(border_height), &matrix);
+	*dx += layout_from_px(matrix.e);
+	*dy += layout_from_px(matrix.f);
 }
 
 /*

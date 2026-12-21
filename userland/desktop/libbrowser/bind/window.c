@@ -3142,6 +3142,8 @@ window_trace(
 		vm_heap_mark(heap, window->frame_proxy_maker);
 	if (window->attribute_navigator != NULL)
 		vm_heap_mark(heap, window->attribute_navigator);
+	if (window->joint_hook != NULL)
+		vm_heap_mark(heap, window->joint_hook);
 	bind_remote_trace(heap, window);
 	if (window->listeners != NULL)
 		vm_heap_mark(heap, window->listeners);

@@ -9,7 +9,7 @@
     // the stream }; its methods run with the realm of that script as the incumbent (HTML's callback context).
     var SOURCES = new SAFE_WEAK_MAP();
     function noop() { }
-    function rsReject(e) { return Promise.reject(e); }
+    function rsReject(e) { return PROMISE_REJECT(e); }
     function rsClose(stream) {
       var reader = stream._reader, requests;
       stream._state = 'closed';
@@ -50,8 +50,8 @@
       if (!shouldCallPull(c)) return;
       if (c._pulling) { c._pullAgain = true; return; }
       c._pulling = true;
-      try { result = Promise.resolve(u.pull ? native.callAs(u.t, u.pull, u.source, c) : undefined); } catch (e) { c._pulling = false; c.error(e); return; }
-      result.then(function () {
+      try { result = PROMISE_RESOLVE(u.pull ? native.callAs(u.t, u.pull, u.source, c) : undefined); } catch (e) { c._pulling = false; c.error(e); return; }
+      PROMISE_THEN(result, function () {
         c._pulling = false;
         if (c._pullAgain) { c._pullAgain = false; callPullIfNeeded(c); }
       }, function (e) { c.error(e); });
@@ -59,13 +59,13 @@
     function rsCancel(stream, reason) {
       var c = stream._controller, u = WEAK_MAP_GET(SOURCES, c), result;
       stream._disturbed = true;
-      if (stream._state === 'closed') return Promise.resolve(undefined);
+      if (stream._state === 'closed') return PROMISE_RESOLVE(undefined);
       if (stream._state === 'errored') return rsReject(stream._storedError);
       rsClose(stream);
       c._queue = [];
       c._queueTotalSize = 0;
       try { result = u.cancel ? native.callAs(u.t, u.cancel, u.source, reason) : undefined; } catch (e) { return rsReject(e); }
-      return Promise.resolve(result).then(function () { return undefined; });
+      return PROMISE_THEN(PROMISE_RESOLVE(result), function () { return undefined; });
     }
     function method(source, name) {
       var f = source[name];
@@ -124,8 +124,8 @@
         hidden(this, '_requests', []);
         hidden(this, '_closedResolve', undefined);
         hidden(this, '_closedReject', undefined);
-        hidden(this, '_closedPromise', new Promise(function (resolve, reject) { self._closedResolve = resolve; self._closedReject = reject; }));
-        this._closedPromise.catch(noop);
+        hidden(this, '_closedPromise', new SAFE_PROMISE(function (resolve, reject) { self._closedResolve = resolve; self._closedReject = reject; }));
+        PROMISE_THEN(this._closedPromise, undefined, noop);
         stream._reader = this;
         if (stream._state === 'closed') this._closedResolve(undefined);
         else if (stream._state === 'errored') this._closedReject(stream._storedError);
@@ -135,7 +135,7 @@
         var s = this._stream, c, entry, reader = this;
         if (!s) return rsReject(new TypeError('This readable stream reader has been released and cannot be used to read from its previous owner stream'));
         s._disturbed = true;
-        if (s._state === 'closed') return Promise.resolve({ value: undefined, done: true });
+        if (s._state === 'closed') return PROMISE_RESOLVE({ value: undefined, done: true });
         if (s._state === 'errored') return rsReject(s._storedError);
         c = s._controller;
         if (c._queue.length > 0) {
@@ -144,9 +144,9 @@
           if (c._queueTotalSize < 0) c._queueTotalSize = 0;
           if (c._closeRequested && c._queue.length === 0) rsClose(s);
           else callPullIfNeeded(c);
-          return Promise.resolve({ value: entry.value, done: false });
+          return PROMISE_RESOLVE({ value: entry.value, done: false });
         }
-        return new Promise(function (resolve, reject) {
+        return new SAFE_PROMISE(function (resolve, reject) {
           reader._requests.push({ resolve: resolve, reject: reject });
           callPullIfNeeded(c);
         });
@@ -156,7 +156,7 @@
         if (!s) return;
         e = new TypeError('This readable stream reader has been released and cannot be used to monitor the stream\'s state');
         if (s._state === 'readable') this._closedReject(e);
-        else { this._closedPromise = Promise.reject(e); this._closedPromise.catch(noop); }
+        else { this._closedPromise = PROMISE_REJECT(e); PROMISE_THEN(this._closedPromise, undefined, noop); }
         requests = this._requests;
         this._requests = [];
         requests.forEach(function (r) { r.reject(e); });
@@ -194,7 +194,7 @@
         hidden(this, '_controller', c);
         c._hwm = hwm;
         WEAK_MAP_SET(SOURCES, c, { source: source, pull: pull, cancel: cancel, size: size, t: by });
-        Promise.resolve(start ? native.callAs(by, start, source, c) : undefined).then(function () {
+        PROMISE_THEN(PROMISE_RESOLVE(start ? native.callAs(by, start, source, c) : undefined), function () {
           c._started = true;
           callPullIfNeeded(c);
         }, function (e) { c.error(e); });

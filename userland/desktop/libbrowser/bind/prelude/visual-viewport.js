@@ -23,7 +23,7 @@
         vvSetters[type] = vvHandlers[type] ? native.incumbent() : null;
         if (vvHandlers[type] && !wrapper) {
           wrapper = function (e) { var h = vvHandlers[type]; if (typeof h === 'function') return native.callAs(vvSetters[type], h, self, e); };
-          EventTarget.prototype.addEventListener.call(self, type, wrapper);
+          EVENT_TARGET_ADD(self, type, wrapper);
         }
       },
       configurable: true, enumerable: true

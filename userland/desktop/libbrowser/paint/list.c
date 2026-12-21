@@ -221,6 +221,8 @@ static void list_rect(struct list_walk *walk, layout_unit x, layout_unit y, layo
 static void list_replaced(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_replaced_vertical(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline_x, layout_unit top);
 static void list_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
+static int list_clip_content(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
+static void list_image_fit(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, int clipped);
 static void list_control(struct list_walk *walk, const struct layout_box *box);
 static int list_control_native(const struct layout_box *box);
 static void list_check(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
@@ -2340,10 +2342,12 @@ list_replaced(
 	layout_unit y)
 {
 	struct layout_box placed;
+	struct list_shape shape;
 	layout_unit width;
 	layout_unit height;
 	size_t first;
 	float opacity;
+	int rounded;
 
 	/* Its opacity and the inline boxes' around it fade all it paints; none paints nothing. */
 	opacity = box->style->opacity * list_inline_opacity(box);
@@ -2364,15 +2368,27 @@ list_replaced(
 		return;
 	}
 
-	/* The background under the border box. */
+	/* The background under the border box, rounded as its corners are. */
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	if ((box->style->background_color >> 24) != 0)
-		list_rect(walk, placed.x, placed.y, width, height, box->style->background_color);
+	rounded = list_border_shape(&placed, &shape);
+	if ((box->style->background_color >> 24) != 0) {
+		if (rounded)
+			list_round_fill(walk, &shape, box->style->background_color);
+		else
+			list_rect(walk, placed.x, placed.y, width, height, box->style->background_color);
+	}
 
-	/* The background image and borders, then the replaced image in the content box. */
+	/* The background image over the color. */
 	list_box_background(walk, &placed);
-	list_borders(walk, &placed);
+
+	/* The borders over the background, rounded as its corners are. */
+	if (rounded)
+		list_round_borders(walk, &placed, &shape);
+	else
+		list_borders(walk, &placed);
+
+	/* The replaced image in the content box. */
 	list_image(walk, box, placed.x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], placed.y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
 
 	/* The document an <iframe> shows. */
@@ -2384,9 +2400,10 @@ list_replaced(
 /*
  * Paints the document an <iframe> shows into its content box (x and y
  * are its top left): the frame's own list, moved there, inside a clip of
- * the content box, over the canvas color the frame's document gave.  An
- * inline or inline-block <iframe> comes here from list_replaced, any other
- * display (block, float, positioned, a flex or grid item) from list_box_own.
+ * the content box cut by its rounded corners, over the canvas color the
+ * frame's document gave.  An inline or inline-block <iframe> comes here
+ * from list_replaced, any other display (block, float, positioned, a flex
+ * or grid item) from list_box_own.
  * The items copied in carry the pins of the frame's own boxes, which mean
  * nothing here: the walk gives them the pin of the box that holds the frame.
  */
@@ -2421,7 +2438,8 @@ list_frame(
 			area.y = y;
 			area.width = box->width;
 			area.height = box->height;
-			list_clip_rect(walk, &area);
+			if (!list_clip_content(walk, box, x, y))
+				list_clip_rect(walk, &area);
 			memset(&item, 0, sizeof(item));
 			item.kind = PAINT_FRAME;
 			item.x = x;
@@ -2451,12 +2469,13 @@ list_frame(
 		return;
 	}
 
-	/* Clipped to the content box, the canvas first, the items after it. */
+	/* Clipped to the content box and its curves, the canvas first, the items after it. */
 	area.x = x;
 	area.y = y;
 	area.width = box->width;
 	area.height = box->height;
-	list_clip_rect(walk, &area);
+	if (!list_clip_content(walk, box, x, y))
+		list_clip_rect(walk, &area);
 	if (frame->list.canvas_set)
 		list_rect(walk, x, y, box->width, box->height, frame->list.canvas_color);
 	for (index = 0; index < frame->list.items.count && walk->error == 0; index++) {
@@ -3287,13 +3306,99 @@ list_text_run(
 		walk->error = error;
 }
 
-/* Adds a replaced box's image over its content box, whose top left is at a point. */
+/*
+ * Adds a replaced box's image over its content box, whose top left is at a
+ * point, cut to the content box's rounded corners when it has any.
+ */
 static void
 list_image(
 	struct list_walk *walk,
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y)
+{
+	int clipped;
+
+	/* The image inside the clip of the content box's curves, if it has any. */
+	clipped = box->image != NULL ? list_clip_content(walk, box, x, y) : 0;
+	list_image_fit(walk, box, x, y, clipped);
+	if (clipped)
+		list_unclip(walk);
+}
+
+/*
+ * Starts a clip to a replaced box's content box, whose top left is at a
+ * point, cut by the curves of its corners: the padding box's radii less the
+ * padding beside them.  Only for a content box with a corner still round
+ * there.  Reports whether it started one.
+ */
+static int
+list_clip_content(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y)
+{
+	struct paint_item item;
+	int corner;
+	int round;
+	int error;
+
+	/* Nothing to cut after an error or in an empty content box. */
+	if (walk->error != 0 || box->width <= 0 || box->height <= 0)
+		return 0;
+
+	/* The padding box's radii, none for a box with square corners. */
+	memset(&item, 0, sizeof(item));
+	if (!layout_padding_radii(box, item.radius))
+		return 0;
+
+	/* Each less the padding beside it; a corner with a radius of 0 is square. */
+	round = 0;
+	for (corner = 0; corner < 4; corner++) {
+		item.radius[corner][0] -= corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? box->padding[CSS_LEFT] : box->padding[CSS_RIGHT];
+		item.radius[corner][1] -= corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? box->padding[CSS_TOP] : box->padding[CSS_BOTTOM];
+		if (item.radius[corner][0] <= 0 || item.radius[corner][1] <= 0) {
+			item.radius[corner][0] = 0;
+			item.radius[corner][1] = 0;
+		} else {
+			round = 1;
+		}
+	}
+
+	/* Corners the padding made square need no clip. */
+	if (!round)
+		return 0;
+
+	/* The content box with those corners. */
+	item.kind = PAINT_CLIP;
+	item.x = x;
+	item.y = y;
+	item.width = box->width;
+	item.height = box->height;
+	item.rounded = 1;
+	error = wb_vector_push(&walk->list->items, &item);
+	if (error != 0) {
+		walk->error = error;
+		return 0;
+	}
+
+	/* The clip is started. */
+	return 1;
+}
+
+/*
+ * Adds a replaced box's image fitted in its content box, whose top left is
+ * at a point, clipped to the content box where it reaches beyond it unless
+ * a clip of the content box is already started.
+ */
+static void
+list_image_fit(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
+	int clipped)
 {
 	struct list_area area;
 	layout_unit image_width;
@@ -3348,8 +3453,8 @@ list_image(
 	area.y = y;
 	area.width = box->width;
 	area.height = box->height;
-	if (width > box->width || height > box->height || left < 0 || top < 0 ||
-	    left + width > box->width || top + height > box->height) {
+	if (!clipped && (width > box->width || height > box->height || left < 0 || top < 0 ||
+	    left + width > box->width || top + height > box->height)) {
 		list_clip_rect(walk, &area);
 		list_image_item(walk, box, box->image, x + left, y + top, width, height);
 		list_unclip(walk);

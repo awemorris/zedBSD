@@ -153,6 +153,7 @@ static const struct bind_operation element_operations[] = {
 	{ "getBoundingClientRect", 0, bind_get_bounding_client_rect },
 	{ "getClientRects", 0, bind_get_client_rects },
 	{ "insertAdjacentHTML", 2, bind_insert_adjacent_html },
+	{ "setHTMLUnsafe", 1, bind_set_html_unsafe },
 	{ "insertAdjacentElement", 2, bind_insert_adjacent_element },
 	{ "insertAdjacentText", 2, bind_insert_adjacent_text },
 	{ "scrollIntoView", 0, bind_scroll_into_view },

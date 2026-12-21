@@ -4,7 +4,7 @@
 
   // ---- MessageChannel
   // The ports of this heap that stand for an end of a pair that crosses agents (the number of the end -> the port).
-  var remotePorts = new Map();
+  var remotePorts = new SAFE_MAP();
   // A port's state is a record in a private field of the port, which a page can neither read nor write; stateOf gives the record
   // of a port (and throws for what is not a port), isPort tells a port from anything else without running the page's code.
   var stateOf, isPort;
@@ -14,7 +14,7 @@
     var s = stateOf(port);
     if (s.pending || !s.started || s.queue.length === 0) return;
     s.pending = true;
-    setTimeout(function () {
+    SET_TIMEOUT(function () {
       var item, ev;
       s.pending = false;
       while (s.open && s.queue.length !== 0) {
@@ -22,7 +22,7 @@
         // A message that could not be written or read only takes its place in the order.
         if (item.failed) continue;
         ev = new MessageEvent('message', { data: item.data, ports: item.ports });
-        port.dispatchEvent(ev);
+        EVENT_TARGET_DISPATCH(port, ev);
       }
     }, 0);
   }
@@ -37,7 +37,7 @@
     var s = stateOf(port), queue = s.queue, early = s.early, i;
     if (s.neutered || !s.open) return;
     s.open = false; s.queue = []; s.early = null;
-    if (s.id !== 0) { native.portClose(s.id); remotePorts.delete(s.id); }
+    if (s.id !== 0) { native.portClose(s.id); MAP_DELETE(remotePorts, s.id); }
     for (i = 0; i < queue.length; i++) dropItem(queue[i]);
     if (early !== null) early.forEach(dropItem);
   }
@@ -58,9 +58,9 @@
   function portGoRemote(port, id) {
     var s = stateOf(port), next, queue = s.queue, i;
     s.id = id; s.peer = null;
-    remotePorts.set(id, port);
+    MAP_SET(remotePorts, id, port);
     next = native.portClaim(id);
-    if (!next) { s.open = false; remotePorts.delete(id); return; }
+    if (!next) { s.open = false; MAP_DELETE(remotePorts, id); return; }
     // What waited here was numbered when the pair was opened: the numbers just before the one the registry hands out next.
     for (i = 0; i < queue.length; i++) queue[i].seq = next - queue.length + i;
     s.next = next;
@@ -76,7 +76,7 @@
     if (ids === null) {
       // The next home receives the messages from the first that did not reach a handler; what waited here is sent again under its numbers.
       native.portMove(move, queued.length !== 0 ? queued[0].seq : next);
-      remotePorts.delete(move);
+      MAP_DELETE(remotePorts, move);
       if (early !== null) early.forEach(function (item) { queued.push(item); });
       for (i = 0; i < queued.length; i++) requeue(move, queued[i]);
     } else {
@@ -116,7 +116,7 @@
       // The handler is a listener of the message event, put in the order of the listeners when it is first set.
       if (h.f !== null && !h.l) {
         h.l = true;
-        this.addEventListener('message', function (e) { var c = s.handler; if (c && typeof c.f === 'function') native.callAs(c.t, c.f, self, e); });
+        EVENT_TARGET_ADD(this, 'message', function (e) { var c = s.handler; if (c && typeof c.f === 'function') native.callAs(c.t, c.f, self, e); });
       }
       portStart(this);
     }
@@ -148,28 +148,29 @@
     carry: function (p) { return portExport(p); },
     adopt: function (id) {
       var p = new MessagePort(KEY), s = stateOf(p), next;
-      s.id = id;
-      remotePorts.set(id, p);
-      next = native.portClaim(id);
-      if (!next) { s.open = false; remotePorts.delete(id); } else s.next = next;
+      // An end this heap already stands for is not claimed again, and a claim that fails leaves the port closed without a number.
+      next = MAP_HAS(remotePorts, id) ? 0 : native.portClaim(id);
+      if (!next) { s.open = false; return p; }
+      s.id = id; s.next = next;
+      MAP_SET(remotePorts, id, p);
       return p;
     },
     // A message of the end under its number: the messages are put in the queue in the order of their numbers, whichever way they came.
     receive: function (id, seq, data, ports, failed) {
-      var port = remotePorts.get(id), item = { seq: seq, data: data, ports: ports || [], failed: failed === true, own: true }, s;
+      var port = MAP_GET(remotePorts, id), item = { seq: seq, data: data, ports: ports || [], failed: failed === true, own: true }, s;
       if (!port) { dropItem(item); return; }
       s = stateOf(port);
       if (!s.open || seq < s.next) { dropItem(item); return; }
       if (seq !== s.next) {
-        if (s.early === null) s.early = new Map();
-        if (s.early.has(seq)) dropItem(item); else s.early.set(seq, item);
+        if (s.early === null) s.early = new SAFE_MAP();
+        if (MAP_HAS(s.early, seq)) dropItem(item); else MAP_SET(s.early, seq, item);
         return;
       }
       s.queue.push(item);
       s.next++;
-      while (s.early !== null && s.early.has(s.next)) {
-        s.queue.push(s.early.get(s.next));
-        s.early.delete(s.next);
+      while (s.early !== null && MAP_HAS(s.early, s.next)) {
+        s.queue.push(MAP_GET(s.early, s.next));
+        MAP_DELETE(s.early, s.next);
         s.next++;
       }
       portFlush(port);
@@ -187,7 +188,8 @@
   if (!g.MessageChannel) { def(g, 'MessagePort', MessagePort); def(g, 'MessageChannel', MessageChannel); }
   if (!g.requestIdleCallback) {
     def(g, 'requestIdleCallback', function requestIdleCallback(f) {
-      return setTimeout(function () { f({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 1);
+      var t = native.incumbent();
+      return SET_TIMEOUT(function () { native.callAs(t, f, undefined, { didTimeout: false, timeRemaining: function () { return 10; } }); }, 1);
     });
-    def(g, 'cancelIdleCallback', function cancelIdleCallback(id) { clearTimeout(id); });
+    def(g, 'cancelIdleCallback', function cancelIdleCallback(id) { CLEAR_TIMEOUT(id); });
   }

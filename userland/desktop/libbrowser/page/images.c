@@ -87,6 +87,8 @@ struct page_image {
 	size_t markup_length;
 	struct page_image_variant **variants;
 	size_t variant_count;
+	/* An inline svg's: the digest of the markup its bitmap was drawn from. */
+	uint64_t markup_digest;
 };
 
 /* An <img> (a root of the page's heap while it is watched) and the location whose event it waits for. */
@@ -114,7 +116,7 @@ static const struct img_bitmap *images_svg(struct page *page, struct css_engine 
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
-static void images_svg_paint(struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
+static void images_svg_paint(struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
 static const char *images_header_value(const char *headers, size_t length, const char *name, size_t *value_length);
 static int images_clean(const struct page_image *image, const struct bind_origin *origin);
 static void images_cors_check(struct page *page, struct page_image *image);
@@ -994,6 +996,7 @@ images_arrived(
 /* Finds the paint the page's style gives an inline svg: black fill, no stroke when it has no style. */
 static void
 images_svg_paint(
+	struct text_system *text,
 	struct css_engine *css,
 	const struct css_style *style,
 	struct page_svg_paint *paint)
@@ -1003,7 +1006,11 @@ images_svg_paint(
 	paint->fill = 0xff000000U;
 	paint->fill_kind = CSS_PAINT_COLOR;
 	paint->stroke_kind = CSS_PAINT_NONE;
+	paint->text = text;
 	if (style != NULL) {
+		paint->font_size = style->font_size;
+		paint->font_weight = style->font_weight;
+		paint->monospace = style->generic_family == CSS_FAMILY_MONOSPACE;
 		paint->color = style->color;
 		paint->fill = style->fill_color;
 		paint->stroke = style->stroke_color;
@@ -1059,7 +1066,7 @@ page_hit_svg(
 	picture_y = (float)(y - top) * (float)box->image->height / (float)box->height;
 
 	/* The element drawn there, with the paint the picture was drawn with. */
-	images_svg_paint(NULL, box->style, &paint);
+	images_svg_paint(tree->text, NULL, box->style, &paint);
 	hit = page_svg_hit(element, &paint, picture_x, picture_y);
 	if (hit == NULL)
 		return node;
@@ -1070,8 +1077,9 @@ page_hit_svg(
  * Finds the bitmap of an inline <svg> element, drawing it the first time (the
  * table keeps it under the element's address and the paint its style gives
  * it, and for HTML inside a <foreignObject> the style the page gives that, so
- * a change of color or of that style is drawn again as another entry; a later
- * change of the svg's markup is not drawn again).  NULL for one that could not be drawn.
+ * a change of color or of that style is drawn again as another entry; a
+ * change of the svg's markup is drawn again into the same entry, whose bitmap
+ * the layout points at).  NULL for one that could not be drawn.
  */
 static const struct img_bitmap *
 images_svg(
@@ -1082,21 +1090,39 @@ images_svg(
 {
 	struct page_image *image;
 	struct page_svg_paint paint;
+	struct img_bitmap drawn;
 	char location[160];
 	uint64_t digest;
+	uint64_t digest_markup;
 	int error;
 
 	/* The paint the page's style gives the svg. */
-	images_svg_paint(css, style, &paint);
+	images_svg_paint(&page->text, css, style, &paint);
 
 	/* Drawn before: the key has the paint and, for HTML inside a <foreignObject>, what the page's style gives it (0 when there is none). */
 	digest = page_svg_style_digest(element, &paint);
-	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%016llx", (const void *)element, (unsigned)paint.color,
-	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (unsigned long long)digest);
+	snprintf(location, sizeof(location), "svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%016llx", (const void *)element, (unsigned)paint.color,
+	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (double)paint.font_size, paint.font_weight,
+	    paint.monospace, (unsigned long long)digest);
+	digest_markup = page_svg_markup_digest(element);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
-	if (image != NULL) {
+	if (image != NULL && image->markup_digest == digest_markup) {
 		if (image->failed)
 			return NULL;
+		return &image->bitmap;
+	}
+
+	/* Its markup changed since: drawn again in place (a frame that holds the old pixels keeps them). */
+	if (image != NULL) {
+		image->markup_digest = digest_markup;
+		error = page_svg_render(element, &drawn, 0, 0, &paint);
+		if (error != 0) {
+			image->failed = 1;
+			return NULL;
+		}
+		img_bitmap_release(&image->bitmap);
+		image->bitmap = drawn;
+		image->failed = 0;
 		return &image->bitmap;
 	}
 
@@ -1110,6 +1136,7 @@ images_svg(
 		return NULL;
 	}
 	image->page = page;
+	image->markup_digest = digest_markup;
 	error = page_svg_render(element, &image->bitmap, 0, 0, &paint);
 	if (error != 0)
 		image->failed = 1;

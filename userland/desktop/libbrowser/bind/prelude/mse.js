@@ -10,7 +10,7 @@
   var mseBufferToken = {};
   var mseAttached = new WeakMap();
   function mseFire(target, type) {
-    mediaPost(function () { target.dispatchEvent(new mediaEvent(type)); });
+    mediaPost(function () { EVENT_TARGET_DISPATCH(target, new mediaEvent(type)); });
   }
   function mseDOM(message, name) { return new DOMException(message, name); }
   // The handlers of the on<type> attributes: object -> (type -> { fn: the function, by: native.incumbent() of the script that set it }),
@@ -30,7 +30,7 @@
           if (!entry) {
             entry = { fn: null, by: null };
             all[type] = entry;
-            this.addEventListener(type, function (event) {
+            EVENT_TARGET_ADD(this, type, function (event) {
               if (typeof entry.fn === 'function') native.callAs(entry.by, entry.fn, target, event);
             });
           }
@@ -185,11 +185,11 @@
         mediaPost(function () {
           if (operation.cancelled) return;
           self._updating = false;
-          self.dispatchEvent(new mediaEvent('error'));
+          EVENT_TARGET_DISPATCH(self, new mediaEvent('error'));
         });
         mediaPost(function () {
           if (operation.cancelled) return;
-          self.dispatchEvent(new mediaEvent('updateend'));
+          EVENT_TARGET_DISPATCH(self, new mediaEvent('updateend'));
         });
         mseEndSteps(ms, 2);
         return;
@@ -200,11 +200,11 @@
       mediaPost(function () {
         if (operation.cancelled) return;
         self._updating = false;
-        self.dispatchEvent(new mediaEvent('update'));
+        EVENT_TARGET_DISPATCH(self, new mediaEvent('update'));
       });
       mediaPost(function () {
         if (operation.cancelled) return;
-        self.dispatchEvent(new mediaEvent('updateend'));
+        EVENT_TARGET_DISPATCH(self, new mediaEvent('updateend'));
       });
     }
     remove(start, end) {
@@ -244,11 +244,11 @@
         if (operation.cancelled) return;
         self._updating = false;
         self._removing = false;
-        self.dispatchEvent(new mediaEvent('update'));
+        EVENT_TARGET_DISPATCH(self, new mediaEvent('update'));
       });
       mediaPost(function () {
         if (operation.cancelled) return;
-        self.dispatchEvent(new mediaEvent('updateend'));
+        EVENT_TARGET_DISPATCH(self, new mediaEvent('updateend'));
       });
     }
     abort() {
