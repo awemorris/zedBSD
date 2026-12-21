@@ -3677,7 +3677,7 @@ page_fire_load(
 	int present;
 	int error;
 
-	/* The document is interactive, and its DOMContentLoaded bubbles to the window. */
+	/* The document is interactive (an HTML one since its parse ended), and its DOMContentLoaded bubbles to the window. */
 	error = bind_window_update_ready_state(page->window, "interactive");
 	if (error != 0)
 		return error;
@@ -5504,11 +5504,14 @@ page_deferred_run(
 		/* One moved to another document, or into a template's contents, does not run, and hears nothing. */
 		if (script->node.document != page->document || script_inert(&script->node))
 			continue;
+		/* document.write is ignored while it runs: the parse is over. */
+		page->ignore_writes++;
 		error = bind_window_enter_script(page->window, script, &scope);
 		if (error == 0) {
 			error = script_run_file(page, script, entry->src, &failed);
 			bind_window_leave_script(page->window, &scope);
 		}
+		page->ignore_writes--;
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
 	}

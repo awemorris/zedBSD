@@ -493,6 +493,11 @@ page_parse_end(
 	/* The time the parse ended, for the view's marks. */
 	page->parse_end_us = wb_stats_now_us();
 
+	/* The parse is over: the document is interactive before its deferred and async scripts run. */
+	error = bind_window_update_ready_state(page->window, "interactive");
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the document is parsed. */
 	return 0;
 }
