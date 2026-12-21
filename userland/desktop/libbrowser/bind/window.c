@@ -1766,6 +1766,26 @@ bind_window_of(
 }
 
 /*
+ * The window whose script asked for what a native of the realm does (HTML's incumbent): the window of the innermost
+ * page's script that runs, else of the script that queued the callback that runs, else of the realm that called the
+ * native, and the realm's own window when that is no other window's.  A built-in or the browser's own code between the
+ * script and the native does not change it.
+ */
+struct bind_window *
+bind_window_incumbent(
+	struct vm_realm *realm)
+{
+	struct vm_realm *incumbent;
+
+	incumbent = vm_incumbent_realm(realm->heap);
+	if (incumbent == NULL)
+		incumbent = realm->caller;
+	if (incumbent != NULL && incumbent != realm && incumbent->host != NULL)
+		return bind_window_of(incumbent);
+	return bind_window_of(realm);
+}
+
+/*
  * Sets the name of a window that no frame element holds the name of.
  */
 int
@@ -2650,9 +2670,7 @@ window_post_message(
 
 	/* The sender is the window whose script called this one (this window when none did): its origin and its global. */
 	*result = VM_VALUE_UNDEFINED;
-	sender = bind_window_of(realm);
-	if (realm->caller != NULL && realm->caller->host != NULL && realm->caller != realm)
-		sender = bind_window_of(realm->caller);
+	sender = bind_window_incumbent(realm);
 	return bind_window_post(realm, bind_window_of(realm), sender, args, count);
 }
 

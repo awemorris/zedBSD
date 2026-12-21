@@ -731,8 +731,8 @@ frame_remote_relative(
 /*
  * Reports the window a window's parent (or, with top set, its outermost ancestor) is as the viewer sees it: the global
  * of a window the viewer reaches, the viewer's restricted view of another, and a proxy for a window of another agent
- * (frame_remote_relative), the asking window's: the caller's when a script of another window reads the relation
- * directly, else the window of the realm.  The realm is the one whose native was called.
+ * (frame_remote_relative), the asking window's: the window whose script reads the relation, through built-ins or not
+ * (bind_window_incumbent), else the window of the realm.  The realm is the one whose native was called.
  */
 int
 bind_frame_relative(
@@ -747,11 +747,9 @@ bind_frame_relative(
 	struct vm_object *global;
 	int status;
 
-	/* The window whose script asked: the caller of the getter when it is of another realm, else the window of the realm. */
+	/* The window whose script asked (the window of the realm when no other window's did). */
 	*result = VM_VALUE_NULL;
-	asker = bind_window_of(realm);
-	if (realm->caller != NULL && realm->caller->host != NULL && realm->caller != realm)
-		asker = bind_window_of(realm->caller);
+	asker = bind_window_incumbent(realm);
 
 	/* The top-level window of a frame of another agent has its parent and top in other agents. */
 	if (window->remote_framed && !window->detached)
