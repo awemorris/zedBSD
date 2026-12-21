@@ -821,6 +821,7 @@ page_start_scripts(
 	host.view_transition = page_view_transition;
 	host.view_transition_duration = page_view_transition_duration;
 	host.view_transition_style = page_view_transition_style;
+	host.fonts_load = page_fonts_load;
 	host.view_transition_time = page_view_transition_time;
 	host.animation_tick = page_animation_tick;
 	host.view_transition_time_of = page_view_transition_time_of;

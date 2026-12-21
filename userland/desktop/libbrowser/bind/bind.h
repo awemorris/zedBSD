@@ -81,9 +81,18 @@ enum bind_location_part_index {
 	BIND_LOCATION_HASH
 };
 
+struct css_canvas_font;
 struct css_engine;
 struct css_style;
 struct text_system;
+
+/* Where the web faces a font names for a text are (fonts_load): all in or none named, some on their way, some not asked for, some failed. */
+enum bind_fonts_state {
+	BIND_FONTS_IN,
+	BIND_FONTS_COMING,
+	BIND_FONTS_UNASKED,
+	BIND_FONTS_FAILED
+};
 
 /* What element_bitmap says of a picture besides its pixels. */
 #define BIND_PICTURE_BROKEN	0x1U
@@ -740,6 +749,8 @@ struct bind_host {
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
 	int (*view_transition_names)(void *context, struct wb_units *units);
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
+	/* Tells where the web faces of a document that a font names for a text's code points are (enum bind_fonts_state), fetching those not asked for when start.  0 or ENOMEM. */
+	int (*fonts_load)(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
 	/*
 	 * The focus of the window's document, which the page keeps (both may be NULL: the window's scripts keep it
 	 * themselves).  focused gives a document's active element (the element that has the focus, or the iframe of the
