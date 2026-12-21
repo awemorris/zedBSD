@@ -1044,7 +1044,8 @@
       def(g, 'getComputedStyle', function getComputedStyle(element, pseudo) {
         var cs = REFLECT_APPLY(nativeGetComputedStyle, this, arguments);
         if (pseudo || !element || element.nodeType !== 1) return cs;
-        return new Proxy(cs, {
+        return new SAFE_PROXY(cs, {
+          __proto__: null,
           get: function (target, key) {
             var dashed;
             if (typeof key === 'string') {
@@ -1067,7 +1068,7 @@
               }
               if (key === 'cssText') return target.cssText;
             }
-            var v2 = Reflect.get(target, key, target);
+            var v2 = REFLECT_GET(target, key, target);
             return typeof v2 === 'function' ? FUNCTION_BIND(v2, target) : v2;
           }
         });
