@@ -6,10 +6,10 @@
   // A secure context: https, a file, or a host that is the machine itself (localhost, 127.x.x.x, ::1).
   // The page's address is not known when this runs (the window starts at about:blank), so it is asked at each use.
   function secureContext() {
-    var host = String(location.hostname || '').toLowerCase();
+    var host = STRING_TO_LOWER_CASE(SAFE_STRING(location.hostname || ''));
     if (location.protocol === 'https:' || location.protocol === 'file:') return true;
     if (location.protocol !== 'http:') return false;
-    return host === 'localhost' || /\.localhost$/.test(host) || /^127\.\d+\.\d+\.\d+$/.test(host) || host === '[::1]';
+    return host === 'localhost' || REGEXP_TEST(/\.localhost$/, host) || REGEXP_TEST(/^127\.\d+\.\d+\.\d+$/, host) || host === '[::1]';
   }
   if (!('isSecureContext' in g)) {
     Object.defineProperty(g, 'isSecureContext', {
@@ -20,7 +20,7 @@
   }
   // navigator.userAgentData: the browser's brands, as the Sec-CH-UA headers say them (undefined outside a secure context).
   if (g.navigator) (function () {
-    var info = String(native.agentData()).split('|');
+    var info = SAFE_STRING(native.agentData()).split('|');
     var build = info[1], family = info[2], bits = info[3], osVersion = info[4], osName = info[5];
     var brandNames = [], brandMajors = [], brandFulls = [], at;
     for (at = 0; at < +info[6]; at++) {

@@ -42,20 +42,20 @@
     }
     // URLs are parsed by the native parser (a page may replace URL's getters): its parts are href, origin, protocol,
     // username, password, host, hostname, port, pathname, search and hash.
-    function resolveURL(u) { var r = parseURL(String(u), String(baseURL())); return r ? r[0] : null; }
+    function resolveURL(u) { var r = parseURL(SAFE_STRING(u), SAFE_STRING(baseURL())); return r ? r[0] : null; }
     // A URL Location's setters and methods are given is read against the base of the window whose script set it, which
     // need not be this one.
     function navigatorURL(u) {
       var b = native.navigatorBase(), r;
       if (b === null) return resolveURL(u);
-      r = parseURL(String(u), String(b));
+      r = parseURL(SAFE_STRING(u), SAFE_STRING(b));
       return r ? r[0] : null;
     }
     // Whether the document's URL can become u without loading another document: the same origin and credentials, and
     // besides http and https the same path (file) or the same path and query (any other scheme).
     function canRewrite(u) { return rewritable(u, docURL()); }
     function rewritable(u, d) {
-      var a = parseURL(String(u)), b = parseURL(String(d));
+      var a = parseURL(SAFE_STRING(u)), b = parseURL(SAFE_STRING(d));
       if (!a || !b) return false;
       if (a[2] !== b[2] || a[3] !== b[3] || a[4] !== b[4] || a[5] !== b[5]) return false;
       if (a[2] === 'http:' || a[2] === 'https:') return true;
