@@ -1405,11 +1405,14 @@ css_property_name(
 	size_t index)
 {
 	static size_t count;
+	size_t counted;
 
-	/* Counts the table once. */
+	/* Counts the table once; the count is stored whole, so another thread never reads a partial one. */
 	if (count == 0) {
-		while (values_names[count].name != NULL)
-			count++;
+		counted = 0;
+		while (values_names[counted].name != NULL)
+			counted++;
+		count = counted;
 	}
 
 	/* Succeeded: the name, or NULL at the end. */
