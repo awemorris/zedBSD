@@ -78,6 +78,7 @@ struct style_scan {
 	uint8_t line;
 	uint8_t ident;
 	uint8_t url;
+	uint8_t hex;
 	uint32_t depth;
 };
 
@@ -693,6 +694,13 @@ style_cache_store(
 	return 0;
 }
 
+/* Tells whether a character is a hexadecimal digit. */
+static inline int
+style_scan_is_hex(int32_t unit)
+{
+	return (unit >= '0' && unit <= '9') || (unit >= 'a' && unit <= 'f') || (unit >= 'A' && unit <= 'F');
+}
+
 /*
  * Reads one character of a declaration block as the style sheet tokenizer
  * reads it (next is the character after it, or -1 at the end) and tells
@@ -744,9 +752,24 @@ style_scan_step(
 
 	/* A string ends at its quote or (a bad string) at a line break; an escape takes the next character. */
 	if (scan->quote != 0) {
+		/* A hexadecimal escape takes up to six digits and one whitespace character after them. */
+		if (scan->hex != 0) {
+			if (scan->hex > 1 && style_scan_is_hex(unit)) {
+				scan->hex--;
+				return 1;
+			}
+			scan->hex = 0;
+			if (unit == ' ' || unit == '\t' || unit == 0x0a || unit == 0x0c || unit == 0x0d) {
+				if (unit == 0x0d && next == 0x0a)
+					scan->line = 1;
+				return 1;
+			}
+		}
 		if (unit == '\\' && next != -1) {
 			if (next == 0x0d)
 				scan->line = 1;
+			else if (style_scan_is_hex(next))
+				scan->hex = 6;
 			return 2;
 		}
 		if (unit == scan->quote || unit == 0x0a || unit == 0x0c || unit == 0x0d)
@@ -780,7 +803,9 @@ style_scan_step(
 	}
 	if (unit == '(' && scan->ident == 3)
 		scan->url = 1;
-	scan->ident = 0;
+
+	/* A name after a number sign or an at sign is a hash or an at-keyword, not "url". */
+	scan->ident = unit == '#' || unit == '@' ? 4 : 0;
 
 	/* Anything else: a quote, the blocks, and the caller's characters. */
 	if (unit == '"' || unit == '\'')
