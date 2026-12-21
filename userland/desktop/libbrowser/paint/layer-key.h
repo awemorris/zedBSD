@@ -34,7 +34,10 @@
  * group is drawn at (a group that is drawn apart draws all its items by the
  * group's scroll).  video_serial (or NULL) gives the serial of the picture
  * the CPU holds for a video item that is not a hole (0 when it holds none),
- * which changes from frame to frame.
+ * which changes from frame to frame.  turned is nonzero for a group the page
+ * turns, whose color functions at the end of its filters are drawn into its
+ * picture (otherwise they are applied as the picture is composed, and the key
+ * leaves them out).
  */
 struct layer_key_input {
 	int origin_x;
@@ -45,6 +48,7 @@ struct layer_key_input {
 	layout_unit scroll_y;
 	uint64_t (*video_serial)(void *context, const struct paint_item *video);
 	void *context;
+	int turned;
 };
 
 /* The key of the group in list that starts at start and ends at end (layer-key.c). */

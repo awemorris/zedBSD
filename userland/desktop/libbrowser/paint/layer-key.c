@@ -11,6 +11,7 @@
  */
 
 #include "paint/layer-key.h"
+#include "paint/layer-filter.h"
 
 #include <string.h>
 
@@ -31,7 +32,8 @@ static uint64_t key_item(uint64_t hash, const struct paint_item *item, const str
  * Makes the key of the group that starts at start (the group item itself)
  * and ends at end (the index of its end item, or past the last item of a
  * group that is not closed).  The items between are hashed in order; the
- * group's own filters, which the kept picture has applied, and the
+ * group's own filters, which the kept picture has applied (not the color
+ * functions it ends with, unless the group is turned), and the
  * picture's scale and size close the key.  text is set to 1 when an item
  * between draws a glyph (the picture depends on the text system's faces),
  * and to 0 otherwise.
@@ -48,6 +50,7 @@ layer_key(
 	const struct paint_item *item;
 	uint64_t hash;
 	size_t index;
+	int count;
 
 	/* The key starts empty, and no text is seen yet. */
 	hash = KEY_START;
@@ -63,7 +66,10 @@ layer_key(
 
 	/* The group's own filters, which the picture has applied to what is drawn. */
 	group = wb_vector_at(&list->items, start);
-	hash = key_filters(hash, group->filters, group->filter_count);
+	count = group->filter_count;
+	if (!input->turned)
+		count = layer_filter_lead(group->filters, count);
+	hash = key_filters(hash, group->filters, count);
 
 	/* How the picture is drawn: its scale and size. */
 	hash = key_float(hash, input->scale);
