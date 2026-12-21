@@ -1240,14 +1240,34 @@
       console.error("Blocked opening '" + u + "' in a new window because " + why + '.');
       return false;
     }
-    // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.
-    function navigateTarget(name, u, source, formData, user) {
+    // A new top-level window for a name no window this one may navigate has (and for _blank): the user's activation is what lets a page open
+    // one, and the program is asked with what the request carries (the link's or form's rel and referrer policy, a POST's body); what the
+    // window's own state gives (its document, origin, sandbox) is told by the engine.  Where the program opens no windows, it is the
+    // top-level window that is navigated in its place, as that window's own navigation would be; that window is returned for the caller to
+    // navigate.  Returns true when the program was asked, false when nothing is opened.
+    var OPEN_GET_ATTRIBUTE = UNCURRY(Element.prototype.getAttribute), OPEN_STRING = String;
+    function openNew(name, u, user, extra, formData) {
+      var f = native.sandboxFlags();
+      if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
+      if (native.canOpenWindow())
+        return native.openWindow(u, name, false, extra.rel, extra.policy, null,
+            extra.post ? extra.post.body : undefined, extra.post ? extra.post.type : undefined) === true;
+      // A program that opens no windows: in place of the top-level page (a user's click), as before.
+      if (!user) return false;
+      if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
+      // The new window it stands for uses the user's activation up.
+      native.takeActivation(true);
+      return sameOriginWindow(g.top) || otherOrigin(g.top, u, formData);
+    }
+    // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.  extra (rel, policy,
+    // post) is what a new window is asked for with.
+    function navigateTarget(name, u, source, formData, user, extra) {
       // A script's navigation acts on the user's activation too while it is live (in a click's listener, or a timer soon after).
       var active = user === true || native.takeActivation(false) === true;
       native.setNavigationActivation(active, linkReferrerPolicy(source));
-      try { return navigateNamed(name, u, source, formData, active); } finally { native.setNavigationActivation(false, ''); }
+      try { return navigateNamed(name, u, source, formData, active, extra); } finally { native.setNavigationActivation(false, ''); }
     }
-    function navigateNamed(name, u, source, formData, user) {
+    function navigateNamed(name, u, source, formData, user, extra) {
       var w, f = native.sandboxFlags(), out = { navigated: false };
       if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && g.parent === g.top)) {
         if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
@@ -1261,18 +1281,10 @@
         // with a submission's entries); a window that a name found is never left for another (when it cannot be navigated, nothing is).
         if (out.navigated) return true;
         if (w && !sameOriginWindow(w)) return namedOther(w, u, formData) === true;
-        // A user's click with no window to open it in opens it in place of the top-level page, as there is no new window here: a sandbox
-        // must allow popups, and the top's navigation too (allow-popups-to-escape-sandbox only spares a new window the sandbox, and the
-        // top-level page is not a new window).
-        // A script URL is not a page to open in place of the top-level page: it runs in the window it is navigated in, and there is none.
-        if (!w && user && /^javascript:/i.test(u)) return false;
-        if (!w && user) {
-          if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
-          if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
-          // The new window it stands for uses the user's activation up.
-          native.takeActivation(true);
-          w = sameOriginWindow(g.top) || otherOrigin(g.top, u, formData);
-        }
+        // No window to open it in: a new top-level window (the program's, or in place of the top-level page where it has none).
+        // A script URL is not a page to open in a new window: it runs in the window it is navigated in, and there is none.
+        if (!w && /^\s*javascript:/i.test(u)) return false;
+        if (!w) w = openNew(/^\s*_blank\s*$/i.test(name) ? '' : name, u, user, extra || {}, formData);
       }
       if (w === true) return true;
       if (!w) return false;
@@ -1289,7 +1301,7 @@
     }
     (function () {
       var nativeOpen = g.open;
-      def(g, 'open', function open(url, name) {
+      def(g, 'open', function open(url, name, features) {
         var w, u, out = { navigated: false };
         // The window itself: a navigation of this one (none with no URL).
         if (typeof name === 'string' && /^\s*_self\s*$/i.test(name)) {
@@ -1313,6 +1325,16 @@
             else namedOther(w, u);
           }
           return w;
+        }
+        // No window of that name: a new top-level window, which a script opens only within a user's activation and without an opener.  The
+        // window is not handed to the page (it is not in this view), so the page gets null, as it does for a window with no opener.
+        u = url !== undefined && url !== null && String(url) !== '' ? resolveURL(url) : null;
+        if (u !== null && !/^\s*javascript:/i.test(u)) {
+          if (native.sandboxFlags() & SANDBOX_POPUPS)
+            popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
+          else if (native.canOpenWindow())
+            native.openWindow(u, name === undefined ? '' : OPEN_STRING(name), true, null, null,
+                features === undefined || features === null ? null : OPEN_STRING(features));
         }
         return typeof nativeOpen === 'function' ? REFLECT_APPLY(nativeOpen, this, arguments) : null;
       });
@@ -1734,7 +1756,8 @@
         return;
       }
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
-        navigateTarget(target, u, link, undefined, user === true);
+        navigateTarget(target, u, link, undefined, user === true,
+            { rel: OPEN_GET_ATTRIBUTE(link, 'rel'), policy: svg ? null : OPEN_GET_ATTRIBUTE(link, 'referrerpolicy') });
         return;
       }
       navigateTo(u, { history: 'auto', navState: null, sourceElement: link, user: user === true });
@@ -1771,7 +1794,7 @@
       function attr(name, own) {
         return submitter && SUBMIT_HAS_ATTRIBUTE(submitter, name) ? SUBMIT_GET_ATTRIBUTE(submitter, name) : SUBMIT_GET_ATTRIBUTE(form, own);
       }
-      var action, method, target, u, data, list, source, handling;
+      var action, method, target, u, data, list, source, handling, post = null, enctype, text, i, e;
       if (native.entryListBusy(form)) return;
       action = attr('formaction', 'action');
       method = SUBMIT_LOWER(SUBMIT_STRING(attr('formmethod', 'method') || 'get'));
@@ -1790,8 +1813,23 @@
       // A javascript: action runs as it is: the entries are not a query on a script.
       else if (!/^javascript:/i.test(u)) u = withQuery(u, entriesQuery(form, list));
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
-        // Another window's navigation: a GET goes there with the entries as the query.
-        SUBMIT_SET_TIMEOUT(function () { navigateTarget(target, u, submitter || form, data, user === true); }, 0);
+        // Another window's navigation: a GET goes there with the entries as the query, and a POST with its body in the enctype asked.
+        if (method === 'post') {
+          enctype = SUBMIT_LOWER(SUBMIT_STRING(attr('formenctype', 'enctype') || ''));
+          if (enctype === 'multipart/form-data') {
+            post = shared.multipartBody(list);
+          } else if (enctype === 'text/plain') {
+            text = '';
+            for (i = 0; i < list.length; i++) { e = list[i]; text += e[0] + '=' + (typeof e[1] === 'string' ? e[1] : e[1].name) + '\r\n'; }
+            post = { body: text, type: 'text/plain' };
+          } else {
+            post = { body: entriesQuery(form, list), type: 'application/x-www-form-urlencoded' };
+          }
+        }
+        SUBMIT_SET_TIMEOUT(function () {
+          navigateTarget(target, u, submitter || form, data, user === true,
+              { rel: SUBMIT_GET_ATTRIBUTE(form, 'rel'), policy: null, post: post });
+        }, 0);
         return;
       }
       source = submitter || form;

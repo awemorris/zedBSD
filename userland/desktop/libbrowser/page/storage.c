@@ -155,6 +155,69 @@ page_storage_release(
 }
 
 /*
+ * Copies the sessionStorage areas of a view into the (empty) areas of
+ * another view of the instance: the area of one origin, or all of them when
+ * origin is NULL.  A copy is deep and unsaved (a session area never is); the
+ * two views share nothing afterwards.  Takes the instance's storage lock.
+ * Returns 0 or ENOMEM (the areas copied before stay in the table).
+ */
+int
+page_storage_copy_session(
+	struct browser_instance *instance,
+	const struct wb_vector *from,
+	const char *origin,
+	struct wb_vector *to)
+{
+	struct storage_area *const *list;
+	struct storage_area *made;
+	const struct storage_item *items;
+	size_t index;
+	size_t item;
+	int error;
+
+	/* The areas, under the lock the pages' calls hold. */
+	error = 0;
+	wb_mutex_lock(&instance->storage_lock);
+
+	list = from->items;
+	for (index = 0; index < from->count && error == 0; index++) {
+		if (list[index]->area != BIND_STORAGE_SESSION)
+			continue;
+		if (origin != NULL && strcmp(list[index]->origin, origin) != 0)
+			continue;
+
+		/* A new area of the origin, with the items in their order. */
+		made = calloc(1, sizeof(*made));
+		if (made == NULL) {
+			error = ENOMEM;
+			break;
+		}
+		made->origin = strdup(list[index]->origin);
+		made->area = BIND_STORAGE_SESSION;
+		made->queue = instance->queue;
+		wb_vector_init(&made->items, sizeof(struct storage_item));
+		if (made->origin != NULL)
+			error = wb_vector_push(to, &made);
+		else
+			error = ENOMEM;
+		if (error != 0) {
+			free(made->origin);
+			wb_vector_release(&made->items);
+			free(made);
+			error = ENOMEM;
+			break;
+		}
+		items = list[index]->items.items;
+		for (item = 0; item < list[index]->items.count && error == 0; item++)
+			error = storage_insert(made, made->items.count, items[item].key, items[item].key_length, items[item].value, items[item].value_length);
+		made->bytes = list[index]->bytes;
+	}
+
+	wb_mutex_unlock(&instance->storage_lock);
+	return error;
+}
+
+/*
  * Gives a page the sessionStorage areas of its view (a vector of
  * struct storage_area pointers that outlives the page); a page without
  * them keeps its session areas in its instance.

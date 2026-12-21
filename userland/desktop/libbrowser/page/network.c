@@ -478,7 +478,37 @@ page_net_fetch(
 		send.mode = cookies->mode;
 		send.frame = cookies->frame;
 	}
-	error = net_loader_send(loader, location, kind, &send, done, context, request);
+	error = page_net_fetch_send(loader, location, kind, &send, done, context, request);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request runs. */
+	return 0;
+}
+
+/*
+ * Starts fetching from an http or https location as page_net_fetch does, with
+ * the request send describes (its method and body too; NULL: a plain GET).
+ */
+int
+page_net_fetch_send(
+	struct net_loader *loader,
+	const char *location,
+	int kind,
+	const struct net_send *send,
+	page_request_done done,
+	void *context,
+	struct net_request **request)
+{
+	struct net_send plain;
+	int error;
+
+	/* A plain GET when nothing more is asked. */
+	if (send == NULL) {
+		memset(&plain, 0, sizeof(plain));
+		send = &plain;
+	}
+	error = net_loader_send(loader, location, kind, send, done, context, request);
 	if (error != 0)
 		return error;
 

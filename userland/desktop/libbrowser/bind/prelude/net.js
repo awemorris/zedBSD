@@ -483,6 +483,11 @@
   // over a list for the navigate event of a POST.
   native.shared.entryList = entryList;
   native.shared.formData = formDataOf;
+  // The multipart body of a submission's entries as bytes, and its Content-Type (the form's POST to a new window).
+  native.shared.multipartBody = function (list) {
+    var boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);
+    return { body: multipart(formDataOf(list), boundary), type: 'multipart/form-data; boundary=' + boundary };
+  };
   class FormData {
     constructor() {
       var form = arguments[0], submitter = arguments.length > 1 ? arguments[1] : null, list;

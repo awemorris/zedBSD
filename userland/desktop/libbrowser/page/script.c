@@ -201,6 +201,7 @@ static int script_requests_waiting(const struct page *page);
 static int page_fire_load_events(struct page *page);
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
+static int script_window_opener(void *context);
 static int script_authenticator_available(void *context);
 static int script_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void script_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
@@ -816,6 +817,7 @@ page_start_scripts(
 	host.media_text = page_media_text;
 	host.mse = &page_mse_calls;
 	host.authenticator = &page_authenticator_calls;
+	host.window_opener = script_window_opener;
 	host.image = page_image_host;
 	host.canvas_changed = page_canvas_changed;
 	host.element_bitmap = page_element_bitmap;
@@ -4428,6 +4430,17 @@ script_time(
 	page = context;
 	if (page->script_time != NULL)
 		page->script_time(page->script_time_context, name, known_inline, microseconds);
+}
+
+/* Whether the program opens new windows for this page's requests. */
+static int
+script_window_opener(
+	void *context)
+{
+	const struct page *page;
+
+	page = context;
+	return page->window_opener;
 }
 
 /* The window's calls to the program's authenticators (context is the page): the page's own, or none. */

@@ -482,6 +482,11 @@ static const char prelude_net_source_1[] =
 	"  // over a list for the navigate event of a POST.\n"
 	"  native.shared.entryList = entryList;\n"
 	"  native.shared.formData = formDataOf;\n"
+	"  // The multipart body of a submission's entries as bytes, and its Content-Type (the form's POST to a new window).\n"
+	"  native.shared.multipartBody = function (list) {\n"
+	"    var boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n"
+	"    return { body: multipart(formDataOf(list), boundary), type: 'multipart/form-data; boundary=' + boundary };\n"
+	"  };\n"
 	"  class FormData {\n"
 	"    constructor() {\n"
 	"      var form = arguments[0], submitter = arguments.length > 1 ? arguments[1] : null, list;\n"
@@ -512,15 +517,15 @@ static const char prelude_net_source_1[] =
 	"    append(name, value, filename) { this._entries.push(this._make(name, value, filename)); }\n"
 	"    delete(name) { name = String(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }\n"
 	"    get(name) { var i; name = String(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }\n"
-	"    getAll(name) { name = String(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }\n"
+	"    getAll(name) { name = String(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }\n";
+static const char prelude_net_source_2[] =
 	"    has(name) { return this.get(name) !== null; }\n"
 	"    set(name, value, filename) {\n"
 	"      var made = this._make(name, value, filename), i, out = [], done = false;\n"
 	"      for (i = 0; i < this._entries.length; i++) {\n"
 	"        if (this._entries[i][0] === made[0]) { if (!done) { out.push(made); done = true; } }\n"
 	"        else out.push(this._entries[i]);\n"
-	"      }\n";
-static const char prelude_net_source_2[] =
+	"      }\n"
 	"      if (!done) out.push(made);\n"
 	"      this._entries = out;\n"
 	"    }\n"
@@ -778,7 +783,8 @@ static const char prelude_net_source_2[] =
 	"    get referrerPolicy() { return this._referrerPolicy; }\n"
 	"    get signal() { return this._signal; }\n"
 	"    get keepalive() { return this._keepalive; }\n"
-	"    get destination() { return ''; }\n"
+	"    get destination() { return ''; }\n";
+static const char prelude_net_source_3[] =
 	"    get integrity() { return ''; }\n"
 	"    clone() { return new Request(this); }\n"
 	"  }\n"
@@ -787,8 +793,7 @@ static const char prelude_net_source_2[] =
 	"  def(g, 'Request', Request);\n"
 	"\n"
 	"  // ---- fetch\n"
-	"  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect) {\n";
-static const char prelude_net_source_3[] =
+	"  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect) {\n"
 	"    // A completion inside the call that started the request (a data: URL, a refused request) comes later.\n"
 	"    var sync = true, queued = null, id;\n"
 	"    id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {\n"
@@ -1067,14 +1072,14 @@ static const char prelude_net_source_3[] =
 	"      this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false;\n"
 	"      if (this._state !== 1) setState(this, 1); else fire(this, 'readystatechange');\n"
 	"    }\n"
-	"    setRequestHeader(name, value) {\n"
+	"    setRequestHeader(name, value) {\n";
+static const char prelude_net_source_4[] =
 	"      if (this._state !== 1 || this._sent) throw new DOMException(\"Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.\", 'InvalidStateError');\n"
 	"      var n = normName(name), v = normValue(value);\n"
 	"      if (forbiddenHeader(n, v)) return;\n"
 	"      this._headers.append(n, v);\n"
 	"    }\n"
-	"    overrideMimeType(mime) {\n";
-static const char prelude_net_source_4[] =
+	"    overrideMimeType(mime) {\n"
 	"      if (this._state >= 3) throw new DOMException(\"Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.\", 'InvalidStateError');\n"
 	"      this._mime = String(mime);\n"
 	"    }\n"

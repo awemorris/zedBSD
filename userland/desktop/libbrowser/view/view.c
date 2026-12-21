@@ -398,6 +398,9 @@ struct browser_view {
 	/* The status code of the document's response (0: none). */
 	int arrived_status;
 	unsigned arrived_sandbox;
+	/* A view opened for a page's request: the sandboxing flags its documents are born in, and the name its first document's window takes (NULL once taken, or for none). */
+	unsigned open_sandbox;
+	char *open_name;
 	/* The header lines of the document that arrived last (one "Name: value" and LF each), which its Content-Security-Policies are read from when its page is made (NULL for none). */
 	char *arrived_headers;
 	size_t arrived_headers_length;
@@ -478,6 +481,10 @@ static int view_follow(struct browser_view *view, const char *target, int from_p
 static void view_script_navigation(struct browser_view *view);
 static void view_script_navigation_of(struct browser_view *view, struct page *page, const char *from, int step, size_t history_index);
 static void view_parse_navigation(struct browser_view *view);
+static void view_script_open(struct browser_view *view);
+static int view_start_request(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator, const char *method, const char *content_type, const unsigned char *body, size_t body_length);
+static int view_open_options(struct browser_view *view, const struct browser_view_options *options);
+static void view_open_release(struct browser_view *view);
 static void view_finish_check(struct browser_view *view);
 static void view_keep(struct browser_view *view, struct page *page, size_t index);
 static void view_kept_remove(struct browser_view *view, size_t slot, int destroy);
@@ -638,6 +645,7 @@ browser_view_create(
 		return ENOMEM;
 	made->instance = instance;
 	wb_vector_init(&made->session_areas, sizeof(void *));
+
 	error = wb_mutex_init(&made->render_lock);
 	if (error != 0) {
 		free(made);
@@ -688,6 +696,15 @@ browser_view_create(
 		made->has_device = 1;
 	}
 
+	/* A view opened for a page's request takes its window's name, its sandbox and its sessionStorage from it. */
+	error = view_open_options(made, options);
+	if (error != 0) {
+		wb_mutex_destroy(&made->stats_lock);
+		wb_mutex_destroy(&made->render_lock);
+		free(made);
+		return error;
+	}
+
 	/* A view that reads every page at once needs no loader; the instance counts it among its views. */
 	if (made->fetch == BROWSER_FETCH_AT_ONCE) {
 		instance->view_count++;
@@ -698,6 +715,7 @@ browser_view_create(
 	/* The loader of the http and https pages and images, with the instance's cookies, which wakes the program when it has news. */
 	error = page_net_create(instance->cookies, instance->cache, options->wake, options->wake_context, &made->loader);
 	if (error != 0) {
+		view_open_release(made);
 		wb_mutex_destroy(&made->stats_lock);
 		wb_mutex_destroy(&made->render_lock);
 		free(made);
@@ -722,6 +740,7 @@ view_close_page(
 	struct browser_view *view)
 {
 	struct vm_agent *agent;
+	struct bind_open_request asked;
 	struct page *page;
 
 	/* Once, and only for a page with a window. */
@@ -737,6 +756,10 @@ view_close_page(
 	vm_agent_set_deadline(agent, VIEW_UNLOAD_MS);
 	(void)page_close(page);
 	vm_agent_clear_deadline(agent);
+
+	/* A new window its listeners asked for is not opened. */
+	if (bind_take_open(page->window, &asked))
+		bind_open_request_release(&asked);
 }
 
 /*
@@ -752,6 +775,7 @@ view_before_unload(
 {
 	struct vm_agent *agent;
 	struct vm_agent *began;
+	struct bind_open_request asked;
 	struct page *page;
 	char *dropped;
 	int replace;
@@ -774,9 +798,11 @@ view_before_unload(
 	vm_agent_clear_deadline(agent);
 	vm_agent_unit_end(began);
 
-	/* A navigation asked for while the page was being left is not taken. */
+	/* A navigation or a new window asked for while the page was being left is not taken. */
 	dropped = bind_take_navigation(page->window, &replace, &policy);
 	free(dropped);
+	if (bind_take_open(page->window, &asked))
+		bind_open_request_release(&asked);
 }
 
 /* Ends a view: its objects on the caller's GPU, a load under way, the page, the history and the loader, in that order. */
@@ -855,9 +881,8 @@ browser_view_destroy(
 	 */
 	wb_mutex_destroy(&view->stats_lock);
 
-	/* The sessionStorage areas, once no page of the view uses them. */
-	page_storage_release(&view->session_areas);
-	wb_vector_release(&view->session_areas);
+	/* The name a first document did not take, and the sessionStorage areas, once no page of the view uses them. */
+	view_open_release(view);
 
 	/* The instance has one view less: at none it may be destroyed. */
 	view->instance->view_count--;
@@ -1490,9 +1515,14 @@ view_process_round(
 	if (view->page == NULL)
 		return;
 
-	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page. */
+	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page; a new window they asked for goes to the program. */
 	phase = view_front_unit_begin(view, 1);
 	(void)view_update_location(view);
+	view_script_open(view);
+	if (view->page == NULL) {
+		view_front_unit_end(phase);
+		return;
+	}
 	view_script_navigation(view);
 	view_front_unit_end(phase);
 	if (view->page == NULL)
@@ -5359,6 +5389,12 @@ view_make_page(
 	page_set_console(made, view_console, view);
 	page_set_script_time(made, view_script_time, view);
 	page_set_authenticator(made, &view_authenticator_calls, view);
+	page_set_window_opener(made, view->callbacks.open_window != NULL);
+
+	/* A view opened for a page's request: its documents are born in the sandbox the request left, and the first shown takes the window's name. */
+	page_sandbox_add(made, view->open_sandbox);
+	if (view->open_name != NULL)
+		(void)page_set_window_name(made, view->open_name);
 	view->open_epoch = view_clock();
 
 	/* Its scripts' time counts from here. */
@@ -5418,6 +5454,7 @@ view_make_remote_page(
 	page_set_loader(made, view->loader);
 	page_set_instance(made, view->instance);
 	page_set_session_areas(made, &view->session_areas);
+	page_set_window_opener(made, view->callbacks.open_window != NULL);
 
 	/* Succeeded: the page is empty. */
 	*page = made;
@@ -5542,6 +5579,10 @@ view_show_page(
 		page_destroy(view->page);
 	}
 	view->page = page;
+
+	/* The name of the window is the first document shown's. */
+	free(view->open_name);
+	view->open_name = NULL;
 	view->page_serial++;
 	view->page_epoch = view->open_epoch;
 	free(view->path);
@@ -5620,7 +5661,30 @@ view_start_load(
     int policy,
     const char *initiator)
 {
-	struct net_send cookies;
+	return view_start_request(view, path, step, history_index, referrer, policy, initiator, NULL, NULL, NULL, 0);
+}
+
+/*
+ * Starts fetching an http or https page as view_start_load does, with the request's method (NULL: GET) and, for a
+ * POST, the body (of body_length bytes, possibly none) and its Content-Type (NULL or "": none).
+ */
+static int
+view_start_request(
+    struct browser_view *view,
+    const char *path,
+    int step,
+    size_t history_index,
+    const char *referrer,
+    int policy,
+    const char *initiator,
+    const char *method,
+    const char *content_type,
+    const unsigned char *body,
+    size_t body_length)
+{
+	static const unsigned char none[1] = { 0 };
+	struct net_send send;
+	struct wb_buffer headers;
 	char *copy;
 	int error;
 
@@ -5641,10 +5705,25 @@ view_start_load(
 	free(view->pending_referrer);
 	view->pending_referrer = referrer != NULL ? strdup(referrer) : NULL;
 	view->pending_referrer_policy = policy;
-	memset(&cookies, 0, sizeof(cookies));
-	cookies.cookie_initiator = initiator;
-	cookies.cookie_top_level = 1;
-	error = page_net_fetch(view->loader, path, NET_FETCH_DOCUMENT, referrer, policy, &cookies, view_document_arrived, view, &view->pending);
+	memset(&send, 0, sizeof(send));
+	send.referrer = referrer;
+	send.referrer_policy = policy;
+	send.cookie_initiator = initiator;
+	send.cookie_top_level = 1;
+	wb_buffer_init(&headers);
+	error = 0;
+	if (method != NULL && strcmp(method, "POST") == 0) {
+		send.method = "POST";
+		send.body = body != NULL ? body : none;
+		send.body_length = body != NULL ? body_length : 0U;
+		if (content_type != NULL && content_type[0] != '\0') {
+			error = wb_buffer_printf(&headers, "Content-Type: %s\r\n", content_type);
+			send.headers = wb_buffer_string(&headers);
+		}
+	}
+	if (error == 0)
+		error = page_net_fetch_send(view->loader, path, NET_FETCH_DOCUMENT, &send, view_document_arrived, view, &view->pending);
+	wb_buffer_release(&headers);
 	if (error != 0) {
 		free(view->pending_referrer);
 		view->pending_referrer = NULL;
@@ -7546,6 +7625,165 @@ view_click(
 
 	/* Succeeded: the click was carried out. */
 	return 0;
+}
+
+/*
+ * Gives a view opened for a page's request what the request left it: the
+ * name its first document's window takes, the sandboxing flags its
+ * documents are born in (already set), and a copy of the sessionStorage of
+ * the view that asked, under the instance's storage lock.
+ */
+static int
+view_open_options(
+	struct browser_view *view,
+	const struct browser_view_options *options)
+{
+	int error;
+
+	/* The sandbox and the name, which the first document takes. */
+	view->open_sandbox = options->sandbox;
+	if (options->window_name != NULL && options->window_name[0] != '\0') {
+		view->open_name = strdup(options->window_name);
+		if (view->open_name == NULL)
+			return ENOMEM;
+	}
+
+	/* A copy of the opener's session areas (of its views of the same instance only). */
+	if (options->session_source == NULL)
+		return 0;
+	if (options->session_source->instance != view->instance) {
+		free(view->open_name);
+		view->open_name = NULL;
+		return EINVAL;
+	}
+	error = page_storage_copy_session(view->instance, &options->session_source->session_areas, options->session_origin, &view->session_areas);
+	if (error != 0) {
+		free(view->open_name);
+		view->open_name = NULL;
+		page_storage_release(&view->session_areas);
+	}
+	return error;
+}
+
+/* Lets go of what view_open_options gave a view: the name left and the session areas. */
+static void
+view_open_release(
+	struct browser_view *view)
+{
+	free(view->open_name);
+	view->open_name = NULL;
+	page_storage_release(&view->session_areas);
+	wb_vector_release(&view->session_areas);
+}
+
+/*
+ * Hands the program the new window the page's scripts asked for (the open_window callback), when it opens windows
+ * and the location is one the document that asked may open.
+ */
+static void
+view_script_open(
+	struct browser_view *view)
+{
+	struct bind_open_request asked;
+	struct browser_open_request request;
+	struct net_url target;
+	struct wb_buffer line;
+	struct wb_buffer referrer;
+
+	/* The request, if any. */
+	if (!bind_take_open(view->page->window, &asked))
+		return;
+
+	/* Not a script URL, which has no window to run in, nor a data: URL as a top-level document. */
+	if (view->callbacks.open_window == NULL || view_link_runs_script(asked.url) || view_refuses_top_data(view, asked.url)) {
+		bind_open_request_release(&asked);
+		return;
+	}
+
+	/* A document that is not a local file opens no local file (the console says so, as other browsers do); it is the asking document that counts, not the top's. */
+	if (!page_may_open(asked.source[0] != '\0' ? asked.source : "about:blank", asked.url)) {
+		wb_buffer_init(&line);
+		if (wb_buffer_printf(&line, "Not allowed to load local resource: %s", asked.url) == 0)
+			view_console(view, 2, wb_buffer_string(&line), line.length);
+		wb_buffer_release(&line);
+		bind_open_request_release(&asked);
+		return;
+	}
+
+	/* The Referer the first request carries: the asking document's location under the policy the request was made with. */
+	wb_buffer_init(&referrer);
+	if (net_url_parse(asked.url, strlen(asked.url), NULL, &target) == 0) {
+		(void)net_http_referer(asked.source, &target, asked.referrer_policy, &referrer);
+		net_url_release(&target);
+	}
+
+	/* The program opens the window. */
+	memset(&request, 0, sizeof(request));
+	request.url = asked.url;
+	request.name = asked.name;
+	request.referrer = wb_buffer_string(&referrer);
+	request.opener_origin = asked.opener_origin;
+	request.method = asked.method;
+	request.body = asked.body;
+	request.body_length = asked.body_length;
+	request.content_type = asked.content_type;
+	request.sandbox = asked.sandbox;
+	request.noopener = asked.noopener;
+	(void)view->callbacks.open_window(view->callbacks.context, view, &request);
+	wb_buffer_release(&referrer);
+	bind_open_request_release(&asked);
+}
+
+/*
+ * Opens a page's request for a new window (struct browser_open_request) in a view made for it, as the view's first
+ * step: the request's location, with its method and body, and the Referer it gives.  A view of its own threads only
+ * queues the load.
+ */
+int
+browser_view_open(
+	struct browser_view *view,
+	const struct browser_open_request *request)
+{
+	struct wb_buffer path;
+	const char *referrer;
+	int post;
+	int error;
+
+	/* The request, checked. */
+	if (view == NULL || request == NULL || request->url == NULL)
+		return EINVAL;
+	post = 0;
+	if (request->method != NULL) {
+		if (strcmp(request->method, "POST") == 0)
+			post = 1;
+		else if (strcmp(request->method, "GET") != 0)
+			return EINVAL;
+	}
+	if (post && request->content_type != NULL && strpbrk(request->content_type, "\r\n") != NULL)
+		return EINVAL;
+
+	/* A view of its own threads: the program's thread only queues the load. */
+	if (view_front_window(view))
+		return view_front_open(view, request);
+
+	/* The location, as a link would give it. */
+	wb_buffer_init(&path);
+	error = page_resolve_document("about:blank", request->url, &path);
+	if (error != 0) {
+		wb_buffer_release(&path);
+		return error;
+	}
+
+	/* The Referer is the request's already (under its policy), sent as it is. */
+	referrer = request->referrer != NULL && request->referrer[0] != '\0' ? request->referrer : NULL;
+	view_before_unload(view);
+	if (post && page_net_is_remote(wb_buffer_string(&path)) && view->loader != NULL)
+		error = view_start_request(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer, NET_REFERRER_UNSAFE_URL,
+		    request->opener_origin, "POST", request->content_type, request->body, request->body_length);
+	else
+		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer, NET_REFERRER_UNSAFE_URL, request->opener_origin);
+	wb_buffer_release(&path);
+	return error;
 }
 
 /*

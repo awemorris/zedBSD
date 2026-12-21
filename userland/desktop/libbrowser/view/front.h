@@ -172,6 +172,7 @@ int view_front_window(const struct browser_view *view);
 
 /* The program's commands and inputs, queued (front.c). */
 int view_front_load(struct browser_view *view, const char *location, int follow);
+int view_front_open(struct browser_view *view, const struct browser_open_request *request);
 int view_front_go(struct browser_view *view, int steps);
 void view_front_stop(struct browser_view *view);
 int view_front_resize(struct browser_view *view, unsigned width, unsigned height);

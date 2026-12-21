@@ -467,6 +467,8 @@ struct page {
 	void *console_context;
 	const struct bind_authenticator_calls *authenticator;
 	void *authenticator_context;
+	/* Whether the program opens new windows for the page's requests (a request opens in place of the top-level document otherwise). */
+	int window_opener;
 	page_script_time script_time;
 	void *script_time_context;
 	struct dom_document *focus_document;
@@ -827,6 +829,7 @@ void page_net_wait(struct net_loader *loader, int timeout);
 void page_net_process(struct net_loader *loader);
 int page_net_is_remote(const char *location);
 int page_net_fetch(struct net_loader *loader, const char *location, int kind, const char *referrer, int policy, const struct net_send *cookies, page_request_done done, void *context, struct net_request **request);
+int page_net_fetch_send(struct net_loader *loader, const char *location, int kind, const struct net_send *send, page_request_done done, void *context, struct net_request **request);
 void page_cookie_send(struct page *page, const char *initiator, struct net_send *send);
 void page_window_cookie_send(struct page *page, struct bind_window *window, struct net_send *send);
 const char *page_cookie_initiator(struct page *page);
@@ -943,8 +946,16 @@ int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_
 /* Web Storage (storage.c): the window's calls, the release of an instance's or a view's areas, and the view's sessionStorage areas a page uses. */
 const struct bind_storage_calls *page_storage_calls(void);
 void page_storage_release(struct wb_vector *areas);
+/* Copies the session areas of a view into another's (the origin's only, or all when origin is NULL), under the instance's storage lock. */
+int page_storage_copy_session(struct browser_instance *instance, const struct wb_vector *from, const char *origin, struct wb_vector *to);
 void page_set_session_areas(struct page *page, struct wb_vector *areas);
 void page_set_console(struct page *page, page_console console, void *context);
+
+/* Says whether the program opens new windows for the page's requests (page.c). */
+void page_set_window_opener(struct page *page, int opens);
+
+/* Gives the page's window its name (window.name), for a window the program opened for a page's request (page.c). */
+int page_set_window_name(struct page *page, const char *name);
 
 /* The program's authenticators for WebAuthn (NULL: the page has none), and the window calls that reach them (script.c). */
 void page_set_authenticator(struct page *page, const struct bind_authenticator_calls *calls, void *context);

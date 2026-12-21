@@ -1151,6 +1151,24 @@ page_set_console(
 	page->console_context = context;
 }
 
+/* Gives the page's window its name. */
+int
+page_set_window_name(
+	struct page *page,
+	const char *name)
+{
+	return bind_window_set_target_name(page->window, name, strlen(name));
+}
+
+/* Says whether the program opens new windows for the page's requests. */
+void
+page_set_window_opener(
+	struct page *page,
+	int opens)
+{
+	page->window_opener = opens;
+}
+
 /* Gives the page the program's authenticators (the calls and what they get back); NULL calls: none. */
 void
 page_set_authenticator(

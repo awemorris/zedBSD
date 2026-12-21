@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		6
+#define BROWSER_API_VERSION		7
 
 /* A view, opaque to the program. */
 struct browser_view;
@@ -573,6 +573,52 @@ struct browser_authenticator_result {
 };
 
 /*
+ * A page's request for a new top-level window (the open_window callback): a
+ * link or a form whose target is _blank or names no window the page may
+ * navigate, or window.open of such a name that opens a window with no
+ * opener.  All of it is valid during the call only.
+ *
+ * - url: the location to open, absolute.
+ * - name: the new window's name (window.name of its first document); ""
+ *   when the target was _blank.
+ * - referrer: the Referer the first request carries, made from the location
+ *   of the document that asked under the referrer policy the request was
+ *   made with ("" for none: rel="noreferrer", the no-referrer policy, or a
+ *   document that is not a web page).
+ * - opener_origin: the origin of the document that asked, as the engine
+ *   serializes one (a tuple's text, "file://", or "null" for an opaque
+ *   one).
+ * - method: "GET" or "POST" (NULL is "GET").  For a POST, body (of
+ *   body_length bytes) and content_type are the form's submission, which
+ *   the first request carries.
+ * - sandbox: the sandboxing flags the new window's documents are born in
+ *   (0 for none): the asking document's when it is sandboxed and its
+ *   sandbox does not allow popups to escape it.  The engine does not
+ *   interpret it for the program: the view's options take it back as it is
+ *   (sandbox), and the program neither keeps nor reads its bits.
+ * - noopener: nonzero when the new window gets no opener (rel="noopener" or
+ *   "noreferrer", a _blank link or form, a noopener feature of
+ *   window.open).  A window the program opens has no opener reach in
+ *   either case (a window of one view is not reached from another view);
+ *   a request that is not noopener asks the program to give the new view a
+ *   copy of the asking view's sessionStorage of opener_origin (the options'
+ *   session_source and session_origin), as a window with an opener is born
+ *   with one.
+ */
+struct browser_open_request {
+	const char *url;
+	const char *name;
+	const char *referrer;
+	const char *opener_origin;
+	const char *method;
+	const unsigned char *body;
+	size_t body_length;
+	const char *content_type;
+	unsigned sandbox;
+	int noopener;
+};
+
+/*
  * The program's callbacks (any may be NULL) and the pointer they get back.
  *
  * A callback must not destroy the view (browser_view_destroy): the view is
@@ -607,6 +653,19 @@ struct browser_authenticator_result {
  *   browser_view_authenticator_answer, from inside the callback or later,
  *   from the thread that calls the view; a request with the operation
  *   CANCEL ends one it has not answered.  NULL: the page sees no WebAuthn.
+ * - open_window: a page asks for a new top-level window (see
+ *   struct browser_open_request); the program makes a view in a window of
+ *   its own (struct browser_view_options's window_name, sandbox and
+ *   session_source say what the new view takes from the request), loads the
+ *   request in it with browser_view_open, and returns 0, or an errno value
+ *   when it cannot (the page is not told).  The engine asks only within a
+ *   page's user activation, and one activation asks for one window: a
+ *   request the page makes without one is refused and never gets here.
+ *   window.open asks only when the window has no opener (noopener or
+ *   noreferrer).  NULL: the program has no other window, and a request
+ *   opens in place of the page's top-level document, as the page's own
+ *   navigation of its top would (the same sandbox and framebusting checks
+ *   apply).
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -626,6 +685,7 @@ struct browser_callbacks {
 	void (*image)(void *context, struct browser_view *view, int error, struct browser_image *image);
 	void (*field)(void *context, struct browser_view *view, int error, const float *caret);
 	void (*authenticate)(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
+	int (*open_window)(void *context, struct browser_view *view, const struct browser_open_request *request);
 };
 
 /*
@@ -701,6 +761,18 @@ struct browser_gpu_failure {
  * browser_view_settle, _dump and _draw_pixels are the program's calls
  * that wait for the view's thread (below), _prepare, _draw, _record and
  * _image_at report ENOTSUP, and browser_view_timeout reports -1.
+ *
+ * A view opened for a page's request (the open_window callback) is made
+ * with the request's window_name (the name of the window of its first
+ * document; NULL or "" for none) and sandbox (the sandboxing flags its
+ * documents are born in, as the request gave them; 0 for none).
+ * session_source, a view of the same instance made on the same thread as
+ * this one (NULL for none), gives it a copy of its sessionStorage as it is
+ * now: that of the origin session_origin names (as struct
+ * browser_open_request's opener_origin gives one), or all of it when
+ * session_origin is NULL; the two views do not share it afterwards.
+ * (BROWSER_API_VERSION 7: the options gained window_name, sandbox,
+ * session_source and session_origin, and the callbacks open_window.)
  */
 struct browser_view_options {
 	int version;
@@ -717,6 +789,10 @@ struct browser_view_options {
 	int threading;
 	browser_wake frame_wake;
 	void *frame_wake_context;
+	const char *window_name;
+	unsigned sandbox;
+	const struct browser_view *session_source;
+	const char *session_origin;
 };
 
 /* Where a view's pages run (struct browser_view_options's threading). */
@@ -1033,6 +1109,18 @@ void browser_view_destroy(struct browser_view *view);
 
 /* Loading: a location (a path, file:, data:, http:, https:) as a new step, a link's target, the history, and stopping. */
 int browser_view_load(struct browser_view *view, const char *location);
+
+/*
+ * Loads a page's request for a new window (the open_window callback's) as a
+ * new step of the view made for it: the request's location, with its method
+ * and, for a POST, its body and content type, and the Referer it gives.  The
+ * request's strings and body are copied before the call returns.  Returns 0,
+ * or EINVAL (a request with no location, a method other than GET and POST,
+ * or a content type with a line break) or another errno value as
+ * browser_view_load does.  The view's options and BROWSER_API_VERSION are
+ * unchanged (a call added).
+ */
+int browser_view_open(struct browser_view *view, const struct browser_open_request *request);
 int browser_view_follow(struct browser_view *view, const char *target);
 int browser_view_go(struct browser_view *view, int steps);
 int browser_view_can_go(const struct browser_view *view, int steps);

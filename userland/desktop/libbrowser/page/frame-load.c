@@ -455,9 +455,13 @@ frame_unload_fire(
 		window = *(struct bind_window **)wb_vector_at(windows, index);
 		if (window->detached)
 			continue;
+
+		/* No window opens while its listeners run (nor in the microtasks they queue). */
+		bind_window_dismissal(window, 1);
 		error = bind_fire_event(window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
 		if (error == 0)
 			error = bind_checkpoint(window);
+		bind_window_dismissal(window, 0);
 	}
 
 	/* The frames of other agents, all at once. */

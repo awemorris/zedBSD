@@ -141,6 +141,8 @@ static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_rule_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_replace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
+static int prelude_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_can_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_decode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_decode_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -613,12 +615,490 @@ bind_take_navigation(
 	return location;
 }
 
-/* Tells whether a top-level window's script asked for a navigation the program has not taken yet. */
+/* Tells whether a top-level window's script asked for a navigation or a new window that the program has not taken yet. */
 int
 bind_navigation_pending(
 	const struct bind_window *window)
 {
-	return window != NULL && window->top_navigation != NULL;
+	return window != NULL && (window->top_navigation != NULL || window->open_request != NULL);
+}
+
+/* Lets go of what a request for a new window holds. */
+void
+bind_open_request_release(
+	struct bind_open_request *request)
+{
+	free(request->url);
+	free(request->name);
+	free(request->source);
+	free(request->opener_origin);
+	free(request->method);
+	free(request->content_type);
+	free(request->body);
+	memset(request, 0, sizeof(*request));
+}
+
+/* Copies text, or the empty string for NULL. */
+static char *
+prelude_copy_text(
+	const char *text)
+{
+	return strdup(text != NULL ? text : "");
+}
+
+/*
+ * Asks the program for a new window on behalf of a top-level window (the request is copied; a later request
+ * replaces an earlier one not yet carried out).  A window that is gone, is being left, or is running its
+ * beforeunload listeners opens nothing.
+ */
+int
+bind_window_request_open(
+	struct bind_window *window,
+	const struct bind_open_request *request)
+{
+	struct bind_open_request *copy;
+
+	/* A window gone, or leaving, opens nothing. */
+	if (window->detached || window->unloading || window->dismissal != 0)
+		return 0;
+	copy = calloc(1, sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	copy->url = prelude_copy_text(request->url);
+	copy->name = prelude_copy_text(request->name);
+	copy->source = prelude_copy_text(request->source);
+	copy->opener_origin = strdup(request->opener_origin != NULL ? request->opener_origin : "null");
+	if (request->method != NULL) {
+		copy->method = strdup(request->method);
+		copy->content_type = prelude_copy_text(request->content_type);
+		if (request->body_length != 0U) {
+			copy->body = malloc(request->body_length);
+			if (copy->body != NULL)
+				memcpy(copy->body, request->body, request->body_length);
+		}
+		copy->body_length = request->body_length;
+	}
+	copy->sandbox = request->sandbox;
+	copy->noopener = request->noopener;
+	copy->referrer_policy = request->referrer_policy;
+	if (copy->url == NULL || copy->name == NULL || copy->source == NULL || copy->opener_origin == NULL ||
+	    (request->method != NULL && (copy->method == NULL || copy->content_type == NULL)) ||
+	    (request->body_length != 0U && copy->body == NULL)) {
+		bind_open_request_release(copy);
+		free(copy);
+		return ENOMEM;
+	}
+
+	/* The request, which the program takes (bind_take_open). */
+	if (window->open_request != NULL) {
+		bind_open_request_release(window->open_request);
+		free(window->open_request);
+	}
+	window->open_request = copy;
+	return 0;
+}
+
+/*
+ * Takes the new window a top-level window's script asked for into *request (the caller releases it with
+ * bind_open_request_release); returns whether there was one.
+ */
+int
+bind_take_open(
+	struct bind_window *window,
+	struct bind_open_request *request)
+{
+	struct bind_open_request *held;
+
+	/* Nothing asked. */
+	if (window == NULL || window->open_request == NULL)
+		return 0;
+
+	/* The request, handed over. */
+	held = window->open_request;
+	window->open_request = NULL;
+	*request = *held;
+	free(held);
+	return 1;
+}
+
+/* Sets (on) or clears whether the window runs the listeners of its beforeunload event, in which it opens no windows. */
+void
+bind_window_dismissal(
+	struct bind_window *window,
+	int on)
+{
+	if (on)
+		window->dismissal++;
+	else if (window->dismissal > 0)
+		window->dismissal--;
+}
+
+/* The origin as the program's storage names it: a tuple's text, "file://" for the file profile, "null" for the rest. */
+static const char *
+prelude_origin_text(
+	const struct bind_origin *origin)
+{
+	if (origin->kind == BIND_ORIGIN_FILE)
+		return "file://";
+	return origin->text;
+}
+
+/*
+ * Fills what a request for a new window takes from the window asking: the location of the document it is made from
+ * ("" for none), that document's origin, and the sandboxing flags the new window is born in (the asking window's
+ * when its sandbox does not let popups escape, else none).  The caller frees source and opener_origin.
+ */
+int
+bind_open_request_fill(
+	struct bind_window *requester,
+	struct bind_open_request *request)
+{
+	struct wb_buffer referrer;
+	int status;
+
+	/* The location of the document the request is made from. */
+	wb_buffer_init(&referrer);
+	status = bind_window_referrer_url(requester, &referrer);
+	if (status != 0) {
+		wb_buffer_release(&referrer);
+		return status;
+	}
+	request->source = strdup(wb_buffer_string(&referrer));
+	wb_buffer_release(&referrer);
+	request->opener_origin = strdup(prelude_origin_text(bind_window_origin(requester)));
+	if (request->source == NULL || request->opener_origin == NULL) {
+		free(request->source);
+		free(request->opener_origin);
+		request->source = NULL;
+		request->opener_origin = NULL;
+		return ENOMEM;
+	}
+	request->sandbox = (requester->sandbox & BIND_SANDBOX_ESCAPE) != 0U ? (requester->sandbox & BIND_SANDBOX_ALL) : 0U;
+	return 0;
+}
+
+/* The top-level window of a window (itself when it is one), or NULL for one whose top is not reached. */
+static struct bind_window *
+prelude_top_window(
+	struct vm_realm *realm,
+	struct bind_window *window)
+{
+	struct bind_window *top;
+
+	/* A top-level window has no top above it. */
+	if (window->top_global == NULL)
+		return window;
+	if (bind_window_of_global(realm, vm_value_cell(window->top_global), &top) != 0)
+		return NULL;
+	return top;
+}
+
+/* Tells whether text of length bytes is the ASCII word, whatever the case of its letters. */
+static int
+prelude_word_is(
+	const char *text,
+	size_t length,
+	const char *word)
+{
+	size_t index;
+	char letter;
+
+	if (strlen(word) != length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		letter = text[index];
+		if (letter >= 'A' && letter <= 'Z')
+			letter = (char)(letter + ('a' - 'A'));
+		if (letter != word[index])
+			return 0;
+	}
+	return 1;
+}
+
+/* Tells whether a byte is ASCII white space (tab, line feed, form feed, carriage return, space). */
+static int
+prelude_space(
+	char letter)
+{
+	return letter == ' ' || letter == '\t' || letter == '\n' || letter == '\f' || letter == '\r';
+}
+
+/* Tells whether a byte separates the names and values of a window.open() features string. */
+static int
+prelude_feature_separator(
+	char letter)
+{
+	return prelude_space(letter) || letter == '=' || letter == ',';
+}
+
+/*
+ * Reads a link's rel (space separated link types) and a window.open() features string (tokenized as HTML does:
+ * names and values divided by white space, "=" and ","; a name given again takes its last value; a boolean feature
+ * is on for an empty value, "yes" and "true", or a number that is not 0) for noopener and noreferrer.  Either may
+ * be NULL.
+ */
+static void
+prelude_open_tokens(
+	const char *rel,
+	const char *features,
+	int *noopener,
+	int *noreferrer)
+{
+	const char *position;
+	const char *name;
+	const char *value;
+	const char *digit;
+	size_t length;
+	size_t value_length;
+	long number;
+	int on;
+
+	*noopener = 0;
+	*noreferrer = 0;
+
+	/* The link types. */
+	position = rel;
+	while (position != NULL && *position != '\0') {
+		while (prelude_space(*position))
+			position++;
+		name = position;
+		while (*position != '\0' && !prelude_space(*position))
+			position++;
+		length = (size_t)(position - name);
+		if (prelude_word_is(name, length, "noopener"))
+			*noopener = 1;
+		else if (prelude_word_is(name, length, "noreferrer"))
+			*noreferrer = 1;
+	}
+
+	/* The features: each name with its value. */
+	position = features;
+	while (position != NULL && *position != '\0') {
+		while (*position != '\0' && prelude_feature_separator(*position))
+			position++;
+		name = position;
+		while (*position != '\0' && !prelude_feature_separator(*position))
+			position++;
+		length = (size_t)(position - name);
+		value = position;
+		value_length = 0;
+		while (prelude_space(*position))
+			position++;
+		if (*position == '=') {
+			position++;
+			while (*position != '\0' && prelude_feature_separator(*position))
+				position++;
+			value = position;
+			while (*position != '\0' && !prelude_feature_separator(*position))
+				position++;
+			value_length = (size_t)(position - value);
+		}
+		if (length == 0U)
+			continue;
+
+		/* A boolean feature: an empty value, "yes" and "true" are on; else a number that is not 0 is. */
+		on = value_length == 0U || (value_length == 3U && memcmp(value, "yes", 3U) == 0) || (value_length == 4U && memcmp(value, "true", 4U) == 0);
+		if (!on) {
+			number = 0;
+			digit = value;
+			if (value_length != 0U && (*digit == '-' || *digit == '+'))
+				digit++;
+			for (; (size_t)(digit - value) < value_length && *digit >= '0' && *digit <= '9'; digit++) {
+				if (number < 1000000L)
+					number = number * 10L + (*digit - '0');
+			}
+			on = number != 0;
+		}
+		if (prelude_word_is(name, length, "noopener"))
+			*noopener = on;
+		else if (prelude_word_is(name, length, "noreferrer"))
+			*noreferrer = on;
+	}
+}
+
+/*
+ * openWindow(url, name, script, rel, referrerPolicy, features, body, contentType): asks the program for a new
+ * top-level window that opens a URL (resolved already), named name ("" or _blank: none), for a link's or form's
+ * request (script is false; rel is the link types, referrerPolicy the policy the element names) or window.open()
+ * (script is true, with its features; only a window with no opener is opened, since the new window is not handed to
+ * the page).  A body (a string or bytes, with its contentType) makes it a POST.  What the asking window's own
+ * state gives (its document's location and origin, the sandbox the new window is born in) is not the script's to
+ * say.  A frame of another agent asks through its parent's agent.  Reports whether the request was made; a request
+ * refused, or with no live user's activation, uses none up.
+ */
+static int
+prelude_open_window(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_open_request request;
+	struct bind_window *window;
+	struct bind_window *top;
+	struct net_url parsed;
+	struct wb_buffer location;
+	struct wb_buffer name;
+	struct wb_buffer rel;
+	struct wb_buffer policy;
+	struct wb_buffer features;
+	struct wb_buffer body;
+	struct wb_buffer content_type;
+	int location_present;
+	int name_present;
+	int rel_present;
+	int policy_present;
+	int features_present;
+	int body_present;
+	int type_present;
+	int noopener;
+	int noreferrer;
+	int blank;
+	int script;
+	int refused;
+	int status;
+	int made;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a window that is still shown, and not being left, asks. */
+	*result = vm_value_boolean(0);
+	window = bind_window_of(realm);
+	if (window == NULL || window->detached || window->unloading || window->dismissal != 0)
+		return 0;
+	top = prelude_top_window(realm, window);
+	if (top == NULL || top->detached || top->unloading || top->dismissal != 0)
+		return 0;
+
+	/* The request's text. */
+	memset(&request, 0, sizeof(request));
+	wb_buffer_init(&location);
+	wb_buffer_init(&name);
+	wb_buffer_init(&rel);
+	wb_buffer_init(&policy);
+	wb_buffer_init(&features);
+	wb_buffer_init(&body);
+	wb_buffer_init(&content_type);
+	refused = 0;
+	made = 0;
+	status = prelude_utf8_argument(args, count, 0, &location, &location_present);
+	if (status == 0)
+		status = prelude_utf8_argument(args, count, 1, &name, &name_present);
+	if (status == 0)
+		status = prelude_utf8_argument(args, count, 3, &rel, &rel_present);
+	if (status == 0)
+		status = prelude_utf8_argument(args, count, 4, &policy, &policy_present);
+	if (status == 0)
+		status = prelude_utf8_argument(args, count, 5, &features, &features_present);
+	if (status == 0)
+		status = prelude_body_argument(realm, args, count, 6, &body, &body_present);
+	if (status == 0)
+		status = prelude_utf8_argument(args, count, 7, &content_type, &type_present);
+	if (status != 0 || !location_present)
+		goto done;
+	script = js_argument(args, count, 2) == VM_VALUE_TRUE;
+
+	/* A script URL is run in the window it is for, which there is none. */
+	status = net_url_parse(wb_buffer_string(&location), location.length, NULL, &parsed);
+	if (status != 0) {
+		status = 0;
+		goto done;
+	}
+	if (parsed.scheme != NULL && strcmp(parsed.scheme, "javascript") == 0)
+		refused = 1;
+	net_url_release(&parsed);
+	if (refused)
+		goto done;
+
+	/* The name: none, or _blank (whatever its case), is a new window of no name; it is kept as it is. */
+	blank = !name_present || name.length == 0U || prelude_word_is(wb_buffer_string(&name), name.length, "_blank");
+	prelude_open_tokens(rel_present ? wb_buffer_string(&rel) : NULL, features_present ? wb_buffer_string(&features) : NULL, &noopener, &noreferrer);
+	noopener = noopener || noreferrer || blank;
+
+	/* A script's new window is handed back to it with an opener, which there is no way to give: only one with no opener opens. */
+	if (script && !noopener)
+		goto done;
+
+	/* A POST: its body is the form's, and its content type has no line break. */
+	if (body_present) {
+		if (!type_present || content_type.length == 0U || strpbrk(wb_buffer_string(&content_type), "\r\n") != NULL)
+			goto done;
+	}
+
+	/* The referrer policy: none for noreferrer, else the element's, else the document's. */
+	request.referrer_policy = 0;
+	if (noreferrer)
+		request.referrer_policy = NET_REFERRER_NO_REFERRER;
+	else if (policy_present)
+		request.referrer_policy = net_referrer_policy_parse(wb_buffer_string(&policy), policy.length, NET_REFERRER_PARSE_TOKEN);
+	if (request.referrer_policy == 0)
+		request.referrer_policy = bind_window_referrer_policy(window);
+
+	/* A user's activation not used for a window yet is what lets a page open one. */
+	if (!bind_window_activation_take(window, 0))
+		goto done;
+
+	/* What the asking window gives. */
+	status = bind_open_request_fill(window, &request);
+	if (status != 0)
+		goto done;
+	request.url = (char *)wb_buffer_string(&location);
+	request.name = (char *)(blank ? "" : wb_buffer_string(&name));
+	request.noopener = noopener;
+	if (body_present) {
+		request.method = (char *)"POST";
+		request.content_type = (char *)wb_buffer_string(&content_type);
+		request.body = (unsigned char *)body.data;
+		request.body_length = body.length;
+	}
+
+	/* A top-level window of another agent's frame hands it to the agent that holds the view, any other keeps it for the program. */
+	if (top->remote_framed) {
+		made = top->host.remote != NULL && top->host.remote->open != NULL;
+		if (made)
+			status = top->host.remote->open(top->host.remote_context, window, &request);
+	} else {
+		made = 1;
+		status = bind_window_request_open(top, &request);
+	}
+	if (status == 0 && made) {
+		(void)bind_window_activation_take(window, 1);
+		*result = vm_value_boolean(1);
+	}
+	free(request.source);
+	free(request.opener_origin);
+
+done:
+	wb_buffer_release(&location);
+	wb_buffer_release(&name);
+	wb_buffer_release(&rel);
+	wb_buffer_release(&policy);
+	wb_buffer_release(&features);
+	wb_buffer_release(&body);
+	wb_buffer_release(&content_type);
+	return status == ENOENT ? 0 : status;
+}
+
+/* canOpenWindow(): whether the program opens new windows (a page of a program that does not has its request open in place of the top-level document). */
+static int
+prelude_can_open_window(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The page's own answer, which a frame has from its page. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->host.window_opener != NULL && window->host.window_opener(window->host.context));
+	return 0;
 }
 
 /* loadEnded(): whether the window's load event has finished (a navigation before that replaces the current entry). */
@@ -5923,6 +6403,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "navigateTop", 2, prelude_navigate_top, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigateTop", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "openWindow", 8, prelude_open_window, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "openWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "canOpenWindow", 0, prelude_can_open_window, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "canOpenWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "loadEnded", 0, prelude_load_ended, NULL, &function);
 	if (status == 0)

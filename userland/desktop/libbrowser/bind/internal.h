@@ -280,7 +280,7 @@ struct bind_webauthn_pending;
 #define BIND_SANDBOX_ORIGIN		0x0008U
 #define BIND_SANDBOX_FORMS		0x0010U
 #define BIND_SANDBOX_SCRIPTS		0x0020U
-/* allow-popups-to-escape-sandbox: a new window would not inherit the sandbox. There is no new window: a popup opens in place of the top-level page, which needs BIND_SANDBOX_TOP or BIND_SANDBOX_TOP_USER clear whatever this says. */
+/* allow-popups-to-escape-sandbox: a new window is born in the sandbox of the window that opens it unless this is clear (the allow- token clears it). A program that opens no windows opens a popup in place of the top-level page instead, which needs BIND_SANDBOX_TOP or BIND_SANDBOX_TOP_USER clear whatever this says. */
 #define BIND_SANDBOX_ESCAPE		0x0040U
 #define BIND_SANDBOX_MODALS		0x0080U
 #define BIND_SANDBOX_DOWNLOADS		0x0100U
@@ -513,6 +513,8 @@ struct bind_window {
 	int top_navigation_foreign;
 	/* That window's referrer URL when it was another's (NULL: the window's own document's; "": none). */
 	char *top_navigation_referrer;
+	/* A top-level window's request for a new window, which the program carries out (NULL for none). */
+	struct bind_open_request *open_request;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *animation_hook;
 	/* The prelude's function that starts and stops the transition events of the page's elements (NULL until the prelude sets it). */
@@ -577,6 +579,8 @@ struct bind_window {
 	 */
 	uint64_t activation_ns;
 	uint64_t activation_used_ns;
+	/* Greater than 0 while the window runs the listeners of its beforeunload event, in which it may open no windows. */
+	int dismissal;
 };
 
 /* A Content-Security-Policy a window is under (csp.c). */

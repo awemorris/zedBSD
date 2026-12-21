@@ -514,10 +514,12 @@ struct bind_remote_source {
  * the delta as a signed number); from the top-level window to the frame the
  * element of number frame shows, a traversal to an entry (TRAVERSE: a is its handle).
  */
+struct bind_open_request;
 struct bind_remote_calls {
 	int (*post)(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 	int (*navigate)(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
 	int (*name)(void *context, const char *utf8, size_t length);
+	int (*open)(void *context, struct bind_window *from, const struct bind_open_request *request);
 	int (*info)(void *context, int kind, uint64_t frame, int what);
 	uint64_t (*frame)(void *context, const struct dom_element *element);
 	int (*port_open)(void *context, uint64_t reserve, uint64_t *stay, uint64_t *move);
@@ -635,6 +637,8 @@ struct bind_host {
 	int (*cookie_get)(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 	int (*cookie_set)(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
 	struct css_engine *(*selector_engine)(void *context);
+	/* Whether the program opens new windows for the page's requests (context is the page's; NULL: it does not). */
+	int (*window_opener)(void *context);
 	/* May copy no_generated_box proof even when the ordinary bounds query returns zero. */
 	int (*node_box)(void *context, struct dom_node *node, struct bind_box *box);
 	/*
@@ -1089,6 +1093,32 @@ int bind_element_referrer_policy(const struct dom_element *element);
 void bind_window_set_referrer_policy(struct bind_window *window, int policy);
 /* Sets the HTTP status code of the response the document of window came from (0: not from an HTTP response). */
 void bind_window_set_response_status(struct bind_window *window, int status);
+/*
+ * A new window a top-level window's script asked for: its location (resolved, absolute), its name ("" for _blank),
+ * the location of the document that asked ("" for none), that document's origin (as the program's storage names it),
+ * the method ("POST" with a body and its content type, else NULL), the sandboxing flags the window is born in, whether
+ * it has no opener, and the referrer policy (a NET_REFERRER_*) the request was made under.
+ */
+struct bind_open_request {
+	char *url;
+	char *name;
+	char *source;
+	char *opener_origin;
+	char *method;
+	char *content_type;
+	unsigned char *body;
+	size_t body_length;
+	unsigned sandbox;
+	int noopener;
+	int referrer_policy;
+};
+int bind_take_open(struct bind_window *window, struct bind_open_request *request);
+void bind_open_request_release(struct bind_open_request *request);
+int bind_window_request_open(struct bind_window *window, const struct bind_open_request *request);
+/* Fills the fields of request that come from the window asking: its document's location, its origin and the sandboxing flags it passes on. */
+int bind_open_request_fill(struct bind_window *requester, struct bind_open_request *request);
+/* Sets (on) or clears whether the window is running the listeners of its beforeunload event, in which it may open no windows. */
+void bind_window_dismissal(struct bind_window *window, int on);
 int bind_navigation_pending(const struct bind_window *window);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
 /* Runs a classic script fetched from url (resolved, absolute); its errors are muted for the page unless url is of the document's origin. */

@@ -143,6 +143,7 @@ enum remote_up_kind {
 	REMOTE_UP_MESSAGE,
 	REMOTE_UP_NAME,
 	REMOTE_UP_NAVIGATE,
+	REMOTE_UP_OPEN,
 	REMOTE_UP_LOADED,
 	REMOTE_UP_PORT,
 	REMOTE_UP_JOINT
@@ -181,6 +182,14 @@ struct remote_up {
 	int referrer_policy;
 	uint64_t window;
 	int nobody;
+	char *name;
+	char *source;
+	char *method;
+	char *content_type;
+	unsigned char *body;
+	size_t body_length;
+	unsigned sandbox;
+	int noopener;
 };
 
 /*
@@ -305,6 +314,7 @@ static int remote_history(void *context, struct bind_window *from, int op, uint6
 static uint64_t remote_frame_number(void *context, const struct dom_element *element);
 static int child_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 static int child_navigate(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
+static int child_open(void *context, struct bind_window *from, const struct bind_open_request *request);
 static int child_info(void *context, int kind, uint64_t frame, int what);
 static int child_history(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
 static uint64_t child_frame_number(void *context, const struct dom_element *element);
@@ -341,6 +351,7 @@ static struct view_remote *remote_find(struct view_remotes *remotes, uint64_t nu
 static int remote_queue(struct view_remote *remote, struct remote_entry *entry, int bounded);
 static int remote_up(struct view_remote *remote, struct remote_up *up);
 static void remote_up_free(struct remote_up *up);
+static int remote_deliver_open(struct bind_window *window, const struct remote_up *up);
 static void remote_drop_tape(struct view_remotes *remotes, const struct bind_tape *tape);
 static void remote_up_discard(struct view_remotes *remotes, struct remote_up *up);
 static void remote_entry_free(struct remote_entry *entry);
@@ -377,6 +388,7 @@ const struct bind_remote_calls view_remote_parent_calls = {
 	remote_post,
 	remote_navigate,
 	NULL,
+	NULL,
 	remote_info,
 	remote_frame_number,
 	remote_port_open,
@@ -396,6 +408,7 @@ static const struct bind_remote_calls remote_child_calls = {
 	child_post,
 	child_navigate,
 	child_name,
+	child_open,
 	child_info,
 	child_frame_number,
 	child_port_open,
@@ -1252,6 +1265,10 @@ view_remotes_deliver(
 			else if (up->op == BIND_REMOTE_HISTORY_GO)
 				error = bind_joint_go_own(window, up->delta);
 			break;
+		case REMOTE_UP_OPEN:
+			if (window != NULL)
+				error = remote_deliver_open(window, up);
+			break;
 		case REMOTE_UP_LOADED:
 			if (remote->loading) {
 				remote->loading = 0;
@@ -1978,6 +1995,90 @@ child_name(
 	if (up.url == NULL)
 		return ENOMEM;
 	return remote_up(remote, &up);
+}
+
+/*
+ * A frame's window asks the program for a new window, through the view's agent that holds its top.  The location of
+ * the document that asks, its origin and the sandbox the window is born in are told again from the asking window
+ * (from), not taken from what the request says.
+ */
+static int
+child_open(
+	void *context,
+	struct bind_window *from,
+	const struct bind_open_request *request)
+{
+	struct view_remote *remote;
+	struct bind_open_request own;
+	struct remote_up up;
+	int error;
+
+	/* A page that is not a local file opens no local file, and nor does the document that asks. */
+	remote = context;
+	if (!page_may_open(remote->own->base, request->url))
+		return EACCES;
+	memset(&own, 0, sizeof(own));
+	error = bind_open_request_fill(from, &own);
+	if (error != 0)
+		return error;
+	if (!page_may_open(own.source[0] != '\0' ? own.source : "about:blank", request->url)) {
+		free(own.source);
+		free(own.opener_origin);
+		return EACCES;
+	}
+
+	/* The entry, which the thread that runs the top's document delivers. */
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_OPEN;
+	up.target = BIND_REMOTE_TOP;
+	up.noopener = request->noopener;
+	up.sandbox = own.sandbox;
+	up.referrer_policy = request->referrer_policy;
+	bind_tape_init(&up.tape);
+	up.url = remote_strdup(request->url, strlen(request->url));
+	up.name = remote_strdup(request->name, strlen(request->name));
+	up.source = own.source;
+	up.origin = own.opener_origin;
+	if (request->method != NULL) {
+		up.method = remote_strdup(request->method, strlen(request->method));
+		up.content_type = remote_strdup(request->content_type != NULL ? request->content_type : "", request->content_type != NULL ? strlen(request->content_type) : 0U);
+		up.body_length = request->body_length;
+		if (request->body_length != 0U) {
+			up.body = malloc(request->body_length);
+			if (up.body != NULL)
+				memcpy(up.body, request->body, request->body_length);
+		}
+	}
+	if (up.url == NULL || up.name == NULL || (request->method != NULL && (up.method == NULL || up.content_type == NULL)) ||
+	    (request->body_length != 0U && up.body == NULL)) {
+		remote_up_free(&up);
+		return ENOMEM;
+	}
+	return remote_up(remote, &up);
+}
+
+/* Hands the new window a frame asked for to the top-level window it is for (the program takes it from there). */
+static int
+remote_deliver_open(
+	struct bind_window *window,
+	const struct remote_up *up)
+{
+	struct bind_open_request request;
+
+	/* A window leaving, or running its beforeunload listeners, opens nothing: bind_window_request_open refuses it. */
+	memset(&request, 0, sizeof(request));
+	request.url = up->url;
+	request.name = up->name;
+	request.source = up->source;
+	request.opener_origin = up->origin;
+	request.method = up->method;
+	request.content_type = up->content_type;
+	request.body = up->body;
+	request.body_length = up->body_length;
+	request.sandbox = up->sandbox;
+	request.noopener = up->noopener;
+	request.referrer_policy = up->referrer_policy;
+	return bind_window_request_open(window, &request);
 }
 
 /*
@@ -2887,6 +2988,11 @@ remote_up_free(
 	free(up->origin);
 	free(up->target_origin);
 	free(up->url);
+	free(up->name);
+	free(up->source);
+	free(up->method);
+	free(up->content_type);
+	free(up->body);
 	free(up->referrer);
 	if (up->remote != NULL)
 		remote_release(up->remote);
