@@ -94,8 +94,8 @@ struct interpreter {
 	struct interpreter *heap_outer;
 };
 
-static int interpreter_push(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, uint32_t *base);
-static int interpreter_materialize(struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count);
+static int interpreter_push(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target, uint32_t *base);
+static int interpreter_materialize(struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, vm_value new_target);
 static void interpreter_materialize_trace(struct vm_heap *heap, void *context);
 static int interpreter_arguments(struct vm_realm *realm, struct vm_function *function, const vm_value *args, unsigned count, vm_value *arguments);
 static int interpreter_enter(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint64_t result_slot, vm_value new_target, struct interpreter *run);
@@ -573,7 +573,7 @@ interpreter_enter(
 
 	/* The entry frame: no caller. */
 	run->entry = realm->stack_top;
-	status = interpreter_push(realm, function, this_value, args, count, 0, 0, result_slot, &run->base);
+	status = interpreter_push(realm, function, this_value, args, count, 0, 0, result_slot, new_target, &run->base);
 	if (status != 0)
 		return status;
 	realm->stack[run->base + FRAME_NEW_TARGET] = new_target;
@@ -614,6 +614,7 @@ interpreter_push(
 	uint32_t caller,
 	uint32_t return_pc,
 	uint64_t result_slot,
+	vm_value new_target,
 	uint32_t *base)
 {
 	struct vm_code *code;
@@ -630,7 +631,7 @@ interpreter_push(
 
 	/* A stub is compiled by its first call, before the frame's size is known. */
 	if ((function->code->flags & VM_CODE_LAZY) != 0U) {
-		status = interpreter_materialize(function, this_value, args, count);
+		status = interpreter_materialize(function, this_value, args, count, new_target);
 		if (status != 0)
 			return status;
 	}
@@ -681,21 +682,10 @@ interpreter_push(
 	return 0;
 }
 
-/*
- * How much of the C stack a stub's compile may need (the parser and the
- * compiler, and the collector it may start) beyond the room native work has
- * used by then; a first call with less than this left throws the stack
- * overflow, and the stub stays.  A parse of the deepest source the parser
- * allows (1000 nested arrays) used about 580 KiB of a 64-bit stack, so the
- * reserve is twice that rounded up; the 32-bit figure is the 64-bit one's
- * half again (pointers and frames are half the size), not measured.
- */
-#define INTERPRETER_LAZY_STACK_RESERVE_64	((size_t)1280U * 1024U)
-#define INTERPRETER_LAZY_STACK_RESERVE_32	((size_t)256U * 1024U)
-
-/* What a stub's compile keeps alive for the caller: the this and the arguments, which only the caller holds. */
+/* What a stub's compile keeps alive for the caller: the this, new.target and the arguments, which only the caller holds. */
 struct interpreter_lazy_roots {
 	vm_value this_value;
+	vm_value new_target;
 	const vm_value *args;
 	unsigned count;
 };
@@ -713,12 +703,12 @@ interpreter_materialize(
 	struct vm_function *function,
 	vm_value this_value,
 	const vm_value *args,
-	unsigned count)
+	unsigned count,
+	vm_value new_target)
 {
 	struct interpreter_lazy_roots roots;
 	struct vm_realm *realm;
 	struct vm_cell *root;
-	size_t reserve;
 	int status;
 
 	/* A realm without a compiler for stubs cannot have made one. */
@@ -726,17 +716,15 @@ interpreter_materialize(
 	if (realm->lazy_compile == NULL)
 		return EINVAL;
 
-	/* The compile runs wherever the call is: the stack must have the room. */
-	reserve = INTERPRETER_LAZY_STACK_RESERVE_64;
-	if (sizeof(void *) < 8U)
-		reserve = INTERPRETER_LAZY_STACK_RESERVE_32;
-	status = vm_stack_check_reserve(realm, reserve);
+	/* The compile runs wherever the call is: native work must not be nearly out of its room (the parser and the compiler use the half that is left). */
+	status = vm_stack_check(realm);
 	if (status != 0)
 		return status;
 
 	/* The function, the this and the arguments live through the compile. */
 	root = &function->object.cell;
 	roots.this_value = this_value;
+	roots.new_target = new_target;
 	roots.args = args;
 	roots.count = count;
 	status = vm_heap_add_root_fast(realm->heap, &root);
@@ -752,10 +740,16 @@ interpreter_materialize(
 	status = realm->lazy_compile(realm, function->code);
 	vm_heap_remove_tracer_fast(realm->heap, interpreter_materialize_trace, &roots);
 	vm_heap_remove_root_fast(realm->heap, &root);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* A compile that reports success has filled the stub in: its frame is sized from the code. */
+	if ((function->code->flags & VM_CODE_LAZY) != 0U)
+		return EINVAL;
+	return 0;
 }
 
-/* Marks the this and the arguments of a call whose stub is being compiled. */
+/* Marks the this, new.target and the arguments of a call whose stub is being compiled. */
 static void
 interpreter_materialize_trace(
 	struct vm_heap *heap,
@@ -767,6 +761,7 @@ interpreter_materialize_trace(
 	/* The this, then each argument. */
 	roots = context;
 	vm_heap_mark_value(heap, roots->this_value);
+	vm_heap_mark_value(heap, roots->new_target);
 	for (index = 0; index < roots->count; index++)
 		vm_heap_mark_value(heap, roots->args[index]);
 }
@@ -2082,6 +2077,7 @@ interpreter_call(
 		    run->base + 1U,
 		    next,
 		    words[1],
+		    VM_VALUE_UNDEFINED,
 		    &base);
 		if (status != 0)
 			return status;
@@ -2188,6 +2184,7 @@ interpreter_construct(
 		    run->base + 1U,
 		    next,
 		    words[1] | FRAME_CONSTRUCT,
+		    registers[words[3]],
 		    &base);
 		if (status != 0)
 			return status;

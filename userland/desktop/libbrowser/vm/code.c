@@ -18,6 +18,7 @@
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,9 @@ static int code_check_operands(const struct vm_code *code, uint32_t offset, cons
 static int code_is_start(const uint8_t *starts, uint32_t word_count, uint32_t offset);
 static int code_falls_off(const struct vm_code *code, const uint8_t *starts);
 static int code_is_unit(vm_value value);
+/* The flags a call reads before a stub is filled: the fill must not change them. */
+#define CODE_FILL_FLAGS	(VM_CODE_STRICT | VM_CODE_CONSTRUCTOR | VM_CODE_CLASS | VM_CODE_DERIVED | VM_CODE_GENERATOR | VM_CODE_ASYNC | VM_CODE_BROWSER)
+
 static int dump_collect(const struct vm_code *code, const struct vm_code ***list, uint32_t *count, uint32_t *capacity);
 static int dump_unit(const struct vm_code *code, uint32_t number, const struct vm_code **list, uint32_t count, struct wb_buffer *out);
 static int dump_text(const struct vm_string *string, struct wb_buffer *out);
@@ -296,7 +300,7 @@ vm_code_create_stub(
 		return ENOMEM;
 	}
 	made->parameter_count = model->parameter_count;
-	made->flags = model->flags | VM_CODE_LAZY;
+	made->flags = (model->flags & ~VM_CODE_SHARED) | VM_CODE_LAZY;
 	made->length = model->length;
 	made->name = model->name;
 	made->source = model->source;
@@ -320,7 +324,9 @@ vm_code_create_stub(
  * positions by the checked copies of a model's, and its flags by the
  * model's.  All or nothing: when the model fails the check (EINVAL, with
  * the fault's offset) or a copy cannot be made (ENOMEM), the stub is as it
- * was, a valid stub that a later call tries again.  No cell is made, so
+ * was, a valid stub that a later call tries again.  The flags a call reads
+ * before the fill (strict, constructor, class, derived, generator, async,
+ * browser) must be the model's, else EINVAL.  No cell is made, so
  * the collector does not run in between.  The stub's name, source and its
  * range stay.
  */
@@ -343,6 +349,13 @@ vm_code_fill(
 	*bad_offset = 0;
 	if ((stub->flags & VM_CODE_LAZY) == 0U)
 		return EINVAL;
+
+	/* What a call reads before the fill (how it runs, suspends and constructs) must be what the compiled code says. */
+	if ((stub->flags & CODE_FILL_FLAGS) != (model->flags & CODE_FILL_FLAGS))
+		return EINVAL;
+
+	/* A stub has run nothing: it has no caches yet. */
+	assert(stub->caches == NULL && stub->cache_state == 0);
 
 	/* The model must pass the check before anything is copied. */
 	error = code_check(model, bad_offset);
@@ -387,7 +400,7 @@ vm_code_fill(
 	stub->register_count = model->register_count;
 	stub->parameter_count = model->parameter_count;
 	stub->arguments_register = model->arguments_register;
-	stub->flags = model->flags & ~VM_CODE_LAZY;
+	stub->flags = model->flags & ~(VM_CODE_LAZY | VM_CODE_SHARED);
 
 	/* Succeeded: the stub is a code unit. */
 	return 0;

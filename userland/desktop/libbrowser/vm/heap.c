@@ -325,51 +325,6 @@ vm_stack_check(
 }
 
 /*
- * Tells whether the C stack has room for native work of a known size from
- * here: vm_stack_check with reserve bytes more taken from the budget, for
- * work that runs at any depth (compiling a stub) and must fit the room that
- * is left.
- *
- * Returns 0 when it has (or when no stack base is known), and VM_THROWN
- * with a RangeError when it has not.
- */
-PORTABLE_NOINLINE int
-vm_stack_check_reserve(
-	struct vm_realm *realm,
-	size_t reserve)
-{
-	uintptr_t here;
-	uintptr_t base;
-	size_t used;
-	size_t budget;
-
-	/* Without a base nothing can be measured. */
-	if (realm->heap->stack_base == NULL)
-		return 0;
-
-	/* Lent work runs on another thread's stack: its depth is not compared with this heap's base. */
-	if (realm->heap->lent != 0U || heap_borrower)
-		return 0;
-
-	/* The distance from the base, whichever way the stack grows. */
-	here = (uintptr_t)PORTABLE_FRAME_ADDRESS();
-	base = (uintptr_t)realm->heap->stack_base;
-	used = (size_t)(base - here);
-	if (here > base)
-		used = (size_t)(here - base);
-
-	/* The budget for the address space. */
-	budget = HEAP_STACK_BUDGET_64;
-	if (sizeof(void *) < 8U)
-		budget = HEAP_STACK_BUDGET_32;
-	if (used <= budget && reserve <= budget - used)
-		return 0;
-
-	/* Past it: a stack overflow for the script. */
-	return vm_throw_range_error(realm, "Maximum call stack size exceeded");
-}
-
-/*
  * Allocates a cell of size bytes of the given type, cleared to zero.
  *
  * May collect first.  Returns NULL when memory runs out or the live bytes
