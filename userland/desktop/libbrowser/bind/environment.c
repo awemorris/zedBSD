@@ -106,7 +106,10 @@ struct environment_mark {
 	double start;
 };
 
-/* A genuine observer owns callback and pending mark references through its independently collectible wrapper. */
+/*
+ * A genuine observer owns callback and pending mark references through its independently collectible wrapper.
+ * incumbent is the realm of the script that made it (NULL for none), the incumbent while its callback runs.
+ */
 struct environment_performance_observer {
 	struct vm_cell cell;
 	struct environment_timeline *timeline;
@@ -116,6 +119,7 @@ struct environment_performance_observer {
 	int mode;
 	int active;
 	int dropped_required;
+	struct vm_realm *incumbent;
 };
 
 /* A delivered EntryList owns detached actual mark identities independently of its former observer. */
@@ -155,6 +159,8 @@ struct environment_resize_observation {
  * An IntersectionObserver's also: the threshold index each target last reported (int, parallel to targets; -1 before
  * the first), its root (an Element or a Document; VM_VALUE_NULL for the implicit root), the margins of the root and
  * of the scroll containers on the way, and its thresholds (double, ascending).
+ *
+ * incumbent is the realm of the script that made it (NULL for none), the incumbent while its callback runs.
  */
 struct environment_layout_observer {
 	struct vm_cell cell;
@@ -171,6 +177,7 @@ struct environment_layout_observer {
 	struct bind_margins root_margin;
 	struct bind_margins scroll_margin;
 	struct wb_vector thresholds;
+	struct vm_realm *incumbent;
 };
 
 /* What an IntersectionObserverEntry keeps: its numbers, its target and its three rectangles (DOMRects). */
@@ -3935,6 +3942,8 @@ environment_layout_observer_trace(
 	vm_heap_mark_value(heap, observer->root);
 	if (observer->wrapper != NULL)
 		vm_heap_mark(heap, &observer->wrapper->cell);
+	if (observer->incumbent != NULL && observer->incumbent->managed)
+		vm_heap_mark(heap, &observer->incumbent->cell);
 
 	/* The targets are watched (or wait for the rendering update), the entries wait for the task that delivers them. */
 	items = observer->targets.items;
@@ -4062,6 +4071,7 @@ environment_layout_construct(
 			wb_vector_init(&observer->thresholds, sizeof(double));
 			observer->root = VM_VALUE_NULL;
 			observer->callback = callback;
+			observer->incumbent = vm_incumbent_realm(realm->heap);
 			observer->type = type;
 			observer->sequence = window->layout_sequence;
 			window->layout_sequence++;
@@ -5349,6 +5359,7 @@ environment_layout_deliver(
 	struct bind_window *window,
 	struct environment_layout_observer *observer)
 {
+	struct vm_incumbent_saved saved;
 	struct vm_realm *realm;
 	struct vm_cell *root;
 	vm_value arguments[2];
@@ -5367,10 +5378,14 @@ environment_layout_deliver(
 	if (status != 0)
 		return status;
 
-	/* The callback gets the entries and the observer, which is its this. */
+	/* The callback gets the entries and the observer, which is its this; the script that made the observer is the incumbent. */
 	arguments[0] = array;
 	arguments[1] = vm_value_cell(observer->wrapper);
+	if (observer->incumbent != NULL)
+		vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
 	status = vm_call(realm, observer->callback, arguments[1], arguments, 2, &ignored);
+	if (observer->incumbent != NULL)
+		vm_incumbent_leave(realm->heap, &saved);
 	vm_heap_remove_root(realm->heap, &root);
 
 	/* What it throws, or an error the engine could not report, is said; running out of memory or a request to end stops. */
@@ -6483,6 +6498,8 @@ environment_performance_observer_trace(
 	observer = (struct environment_performance_observer *)cell;
 	vm_heap_mark(heap, &observer->timeline->cell);
 	vm_heap_mark_value(heap, observer->callback);
+	if (observer->incumbent != NULL && observer->incumbent->managed)
+		vm_heap_mark(heap, &observer->incumbent->cell);
 
 	/* The callback's receiver is the genuine wrapper, never a reconstructed lookalike. */
 	if (observer->wrapper != NULL)
@@ -6717,6 +6734,7 @@ environment_performance_observer_construct(
 	/* Complete the traceable state before constructing another VM object. */
 	observer->timeline = timeline;
 	observer->callback = callback;
+	observer->incumbent = vm_incumbent_realm(realm->heap);
 	observer->wrapper = NULL;
 	observer->mode = 0;
 	observer->active = 0;
@@ -7291,6 +7309,7 @@ environment_performance_dispatch(
 	vm_value snapshot;
 	vm_value list;
 	vm_value wrapper;
+	struct vm_incumbent_saved saved;
 	vm_value callback_args[3];
 	vm_value returned;
 	unsigned index;
@@ -7383,7 +7402,11 @@ environment_performance_dispatch(
 		callback_args[0] = list;
 		callback_args[1] = wrapper;
 		callback_args[2] = vm_value_cell(options);
+		if (observer->incumbent != NULL)
+			vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
 		status = vm_call(realm, observer->callback, wrapper, callback_args, 3U, &returned);
+		if (observer->incumbent != NULL)
+			vm_incumbent_leave(realm->heap, &saved);
 		status = bind_callback_status(window, status, "a PerformanceObserver");
 
 		/* Running out of memory or a request to end cannot silently discard the remaining native task work. */

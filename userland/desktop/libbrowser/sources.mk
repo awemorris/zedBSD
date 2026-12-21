@@ -24,6 +24,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/vector.c \
 	$(LIBBROWSER_DIR)/base/utf.c \
 	$(LIBBROWSER_DIR)/base/hash.c \
+	$(LIBBROWSER_DIR)/base/digest.c \
 	$(LIBBROWSER_DIR)/base/file.c \
 	$(LIBBROWSER_DIR)/base/unicode.c \
 	$(LIBBROWSER_DIR)/base/unicode-case-table.c \
@@ -130,6 +131,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/window.c \
 	$(LIBBROWSER_DIR)/bind/frame.c \
 	$(LIBBROWSER_DIR)/bind/frame-resource.c \
+	$(LIBBROWSER_DIR)/bind/csp.c \
 	$(LIBBROWSER_DIR)/bind/remote.c \
 	$(LIBBROWSER_DIR)/bind/svg-text.c \
 	$(LIBBROWSER_DIR)/bind/svg-length.c \

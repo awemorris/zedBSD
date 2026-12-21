@@ -1034,6 +1034,11 @@ enum css_table_layout {
 	CSS_TABLE_LAYOUT_FIXED
 };
 
+/* The individual transform properties that are not none (css_style.transform_own). */
+#define CSS_OWN_TRANSLATE 1
+#define CSS_OWN_ROTATE 2
+#define CSS_OWN_SCALE 4
+
 /*
  * The computed style of one element: every property this pass knows, with
  * lengths in pixels where they do not depend on the layout.  Colors are
@@ -1217,6 +1222,17 @@ struct css_style {
 
 	/* Whether transform is anything but none (the box then contains its descendants out of the flow). */
 	int transform_set;
+
+	/*
+	 * The individual transform properties, applied in the order translate, rotate, scale and then transform: the
+	 * translation (x and y in pixels, or a percentage of the border box; z in pixels), the rotation (its axis and its
+	 * angle in degrees; it is not painted), the scale (one is no scale), and which of them are not none.
+	 */
+	struct css_length translate_own[2];
+	float translate_own_z;
+	float rotate_own[4];
+	float scale_own[3];
+	int transform_own;
 
 	/* aspect-ratio: the ratio as width over height (zero for none), and whether auto came with it (the initial value is auto alone). */
 	float aspect_ratio;

@@ -184,6 +184,9 @@ struct page_remote_response {
 	/* The origins of the documents that embed the frame, nearest first, each ended by LF ("null" for an opaque one). */
 	const char *ancestor_origins;
 	size_t ancestor_origins_length;
+	/* The response's header lines (one "Name: value" and LF each), which the document's Content-Security-Policies are read from (NULL or empty: none). */
+	const char *headers;
+	size_t headers_length;
 	/* The target name of the frame (its window.name), UTF-8 (NULL or empty: none). */
 	const char *name;
 	size_t name_length;
@@ -569,6 +572,8 @@ int page_frame_policy_check(const char *headers, size_t headers_length, const ch
 /* The sandboxing flags the Content-Security-Policy headers of a document's response set (frame-policy.c). */
 unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 int page_origin_sandboxed(const struct page *page);
+/* Gives a window the Content-Security-Policies a response's headers carry (frame-policy.c). */
+int page_policy_install(struct bind_window *window, const char *headers, size_t headers_length, const char *self);
 /* Puts the page's document in the sandbox its headers set, before its first script runs (page.c). */
 void page_sandbox_add(struct page *page, unsigned flags);
 
@@ -760,7 +765,10 @@ size_t page_net_pending(const struct net_loader *loader);
 void page_net_wait(struct net_loader *loader, int timeout);
 void page_net_process(struct net_loader *loader);
 int page_net_is_remote(const char *location);
-int page_net_fetch(struct net_loader *loader, const char *location, int kind, page_request_done done, void *context, struct net_request **request);
+int page_net_fetch(struct net_loader *loader, const char *location, int kind, const char *referrer, page_request_done done, void *context, struct net_request **request);
+int page_referrer_send(struct page *page, struct bind_window *window, struct wb_buffer *text, struct net_send *send);
+int page_set_referrer(struct page *page, const char *referrer, const char *url);
+int page_referrer_text(struct page *page, struct wb_buffer *text);
 void page_net_cancel(struct net_request *request);
 int page_net_result(const struct net_request *request, const unsigned char **bytes, size_t *length, const char **url);
 const char *page_net_reason(const struct net_request *request);
@@ -911,6 +919,15 @@ int page_origin_text(const struct page *page, struct wb_buffer *origin);
 int page_cors_allows(const struct page *page, const char *headers, size_t length, int credentials);
 int page_cors_allows_origin(const char *origin, const char *headers, size_t length, int credentials);
 int page_origin_owns(const char *origin, const char *url);
+/*
+ * The CORS mode an element's crossorigin attribute asks for (images.c): none
+ * (no attribute: no-cors, with cookies), anonymous (any other value: cookies
+ * only to the asking origin) or use-credentials (in any case: cookies go).
+ */
+#define PAGE_CORS_NONE		0
+#define PAGE_CORS_ANONYMOUS	1
+#define PAGE_CORS_CREDENTIALS	2
+int page_cors_mode(const struct dom_element *element);
 int page_media_timeout(const struct page *page);
 void page_media_process(struct page *page);
 int page_media_play(struct page *page, const struct dom_element *element, int play);

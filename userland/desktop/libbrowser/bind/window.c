@@ -29,7 +29,7 @@
 /* The longest console line kept for one call, in bytes (the rest is cut). */
 #define WINDOW_CONSOLE_MAX	(64U * 1024U)
 
-/* How a classic script reached the window: only a diagnostic name (a timer's string, a document stream), which gives its functions no source metadata. */
+/* How a classic script reached the window: only a diagnostic name, which gives its functions no source metadata. */
 #define WINDOW_SCRIPT_UNKNOWN	0
 
 /* A script of the document itself, whose errors are the page's to see. */
@@ -344,6 +344,9 @@ bind_window_create(
 	/* Until its document's origin is told (bind_window_set_origin), it has one of its own that no one shares; a sandbox without allow-same-origin says so at once. */
 	bind_origin_opaque(&made->origin);
 	made->opaque = (made->sandbox & BIND_SANDBOX_ORIGIN) != 0;
+
+	/* A string made into code is checked against the document's Content-Security-Policies. */
+	realm->compile_strings = bind_csp_compile_strings;
 	made->next_timer_id = 1;
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
@@ -742,8 +745,8 @@ bind_run_script(
 {
 	int status;
 
-	/* Unverified script origins retain no disclosure authority merely from a diagnostic name. */
-	status = bind_run_script_source(window, source, length, name, 0);
+	/* A timer's string is a classic script of the document: its URL names it and its errors are not muted. */
+	status = bind_run_script_source(window, source, length, name, 1);
 	if (status != 0)
 		return status;
 
@@ -1766,6 +1769,26 @@ bind_window_of(
 }
 
 /*
+ * The window whose script asked for what a native of the realm does (HTML's incumbent): the window of the innermost
+ * page's script that runs, else of the script that queued the callback that runs, else of the realm that called the
+ * native, and the realm's own window when that is no other window's.  A built-in or the browser's own code between the
+ * script and the native does not change it.
+ */
+struct bind_window *
+bind_window_incumbent(
+	struct vm_realm *realm)
+{
+	struct vm_realm *incumbent;
+
+	incumbent = vm_incumbent_realm(realm->heap);
+	if (incumbent == NULL)
+		incumbent = realm->caller;
+	if (incumbent != NULL && incumbent != realm && incumbent->host != NULL)
+		return bind_window_of(incumbent);
+	return bind_window_of(realm);
+}
+
+/*
  * Sets the name of a window that no frame element holds the name of.
  */
 int
@@ -2650,9 +2673,7 @@ window_post_message(
 
 	/* The sender is the window whose script called this one (this window when none did): its origin and its global. */
 	*result = VM_VALUE_UNDEFINED;
-	sender = bind_window_of(realm);
-	if (realm->caller != NULL && realm->caller->host != NULL && realm->caller != realm)
-		sender = bind_window_of(realm->caller);
+	sender = bind_window_incumbent(realm);
 	return bind_window_post(realm, bind_window_of(realm), sender, args, count);
 }
 
@@ -2675,6 +2696,7 @@ bind_window_post(
 	struct vm_string *target_origin;
 	struct vm_string *origin;
 	struct vm_cell *roots[4];
+	struct bind_origin wanted;
 	vm_value option;
 	vm_value event_value;
 	vm_value timer_args[2];
@@ -2724,19 +2746,24 @@ bind_window_post(
 		roots[0] = &target_origin->cell;
 	}
 
-	/* '*' and '/' allow this window; an exact origin does too. */
+	/* No target origin and '*' allow any window; '/' and a URL allow a window of the origin they name. */
+	allowed = target_origin == NULL || vm_string_equal_ascii(target_origin, "*");
+	if (!allowed) {
+		status = bind_window_post_origin(realm, sender, target_origin, &wanted);
+		if (status != 0)
+			goto cleanup;
+		allowed = bind_origin_same(&wanted, &window->origin);
+	}
+	if (!allowed) {
+		status = 0;
+		goto cleanup;
+	}
 	origin = vm_string_from_utf8(realm->heap, window->origin.text, strlen(window->origin.text));
 	if (origin == NULL) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 	roots[1] = &origin->cell;
-	allowed = target_origin == NULL || vm_string_equal_ascii(target_origin, "*") ||
-	    vm_string_equal_ascii(target_origin, "/") || vm_string_equal(target_origin, origin);
-	if (!allowed) {
-		status = 0;
-		goto cleanup;
-	}
 
 	/* The message event carries the value in this realm and names this page as its source. */
 	type = vm_atom_from_ascii(realm->heap, "message");
@@ -2798,6 +2825,55 @@ cleanup:
 
 	/* Succeeded: the message is waiting in the task queue. */
 	return 0;
+}
+
+/*
+ * Gives the origin a postMessage target origin other than '*' names: the
+ * sender's for '/', a URL's for any other.  Throws a SyntaxError when the
+ * text is not a URL or names an opaque origin.
+ */
+int
+bind_window_post_origin(
+	struct vm_realm *realm,
+	const struct bind_window *sender,
+	const struct vm_string *target_origin,
+	struct bind_origin *origin)
+{
+	struct wb_buffer text;
+	struct wb_buffer message;
+	struct net_url url;
+	int error;
+
+	/* '/' is the sender's own origin, an opaque one too. */
+	if (vm_string_equal_ascii(target_origin, "/")) {
+		*origin = sender->origin;
+		return 0;
+	}
+
+	/* Any other text is a URL, whose origin it names. */
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	error = vm_string_to_utf8(target_origin, &text);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &url);
+	if (error == 0)
+		error = bind_origin_of_url(&url, origin);
+	net_url_release(&url);
+
+	/* No URL ("null" among them), or one whose origin no window can be the same as. */
+	if (error == EINVAL || (error == 0 && origin->kind == BIND_ORIGIN_OPAQUE)) {
+		wb_buffer_init(&message);
+		error = wb_buffer_append_string(&message, "Failed to execute 'postMessage' on 'Window': Invalid target origin '");
+		if (error == 0)
+			error = wb_buffer_append(&message, text.data, text.length);
+		if (error == 0)
+			error = wb_buffer_append_string(&message, "' in a call to 'postMessage'.");
+		if (error == 0)
+			error = bind_throw_dom(realm, "SyntaxError", wb_buffer_string(&message));
+		wb_buffer_release(&message);
+	}
+	wb_buffer_release(&text);
+	return error;
 }
 
 /* Dispatches the MessageEvent kept by a postMessage task. */
@@ -2936,6 +3012,8 @@ window_release(
 
 	/* Timer storage contains values, but releasing it reads none of them. */
 	wb_vector_release(&window->timers);
+	wb_buffer_release(&window->embedder_origins);
+	bind_csp_release(window);
 	free(window->top_navigation);
 	free(window);
 
@@ -2987,6 +3065,8 @@ window_trace(
 		vm_heap_mark(heap, window->follow_hyperlink);
 	if (window->submit_form != NULL)
 		vm_heap_mark(heap, window->submit_form);
+	if (window->violation_hook != NULL)
+		vm_heap_mark(heap, window->violation_hook);
 	if (window->animation_hook != NULL)
 		vm_heap_mark(heap, window->animation_hook);
 	if (window->media_hook != NULL)

@@ -458,6 +458,15 @@ struct dom_element {
 	struct vm_string *child_navigation;
 	/* The origin of the window that navigated it there (the embedder's struct bind_origin, allocated; NULL: its document's window). */
 	void *child_initiator;
+	/*
+	 * What the frame's document being left hands to the next one: the tape (an array of plain items) of the session
+	 * history it writes, and its origin, serialized; NULL for none.  Only the frame's own documents reach them.
+	 */
+	struct vm_cell *frame_handover;
+	struct vm_string *frame_handover_origin;
+	/* The Navigation listeners a frame's initial about:blank document kept for the document that replaces it, and its origin. */
+	struct vm_cell *frame_listeners;
+	struct vm_string *frame_listeners_origin;
 	uint64_t child_epoch;
 	/* The epoch that installed a real child; an older context is not current fallback content. */
 	uint64_t child_loaded_epoch;
@@ -606,6 +615,8 @@ struct dom_document {
 	/* Loaded Documents own their final URL and normalized declared MIME essence. */
 	struct vm_string *resource_url;
 	struct vm_string *resource_mime;
+	/* What document.referrer reads (NULL: the empty string): the Referer the document's request carried. */
+	struct vm_string *referrer;
 	/* The encoding the document was decoded from (a wb_encoding; 0 is UTF-8). */
 	int character_set;
 	/* The element the URL's fragment last named (:target), or NULL. */

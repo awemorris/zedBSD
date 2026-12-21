@@ -106,7 +106,11 @@ enum values_shorthand {
 	SHORT_BORDER_BLOCK_WIDTH,
 	SHORT_BORDER_BLOCK_STYLE,
 	SHORT_BORDER_BLOCK_COLOR,
-	SHORT_ANIMATION
+	SHORT_ANIMATION,
+	SHORT_TRANSLATE,
+	SHORT_ROTATE,
+	SHORT_SCALE,
+	SHORT_TRANSITION
 };
 
 /*
@@ -229,6 +233,9 @@ static const struct values_name values_names[] = {
 	{ "clear", CSS_PROP_CLEAR },
 	{ "overflow", SHORT_OVERFLOW },
 	{ "transform", SHORT_TRANSFORM },
+	{ "translate", SHORT_TRANSLATE },
+	{ "rotate", SHORT_ROTATE },
+	{ "scale", SHORT_SCALE },
 	{ "-webkit-transform", SHORT_TRANSFORM },
 	{ "aspect-ratio", SHORT_ASPECT_RATIO },
 	{ "object-fit", CSS_PROP_OBJECT_FIT },
@@ -379,6 +386,7 @@ static const struct values_name values_names[] = {
 	{ "animation-fill-mode", CSS_PROP_ANIMATION_FILL_MODE },
 	{ "animation-composition", CSS_PROP_ANIMATION_COMPOSITION },
 	{ "animation", SHORT_ANIMATION },
+	{ "transition", SHORT_TRANSITION },
 	{ "container", SHORT_CONTAINER },
 	{ "border-spacing", SHORT_BORDER_SPACING },
 	{ "margin", SHORT_MARGIN },
@@ -1194,6 +1202,9 @@ static int values_families(struct css_parse *parse, const struct css_token *toke
 static size_t values_components(const struct css_token *tokens, size_t count, size_t *starts, size_t *lengths, size_t max);
 static int values_transform(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_aspect_ratio(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_translate(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_rotate(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_scale(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_transform_origin(const struct css_token *tokens, size_t count, int first_property, struct css_declaration *out, size_t *made);
 static int values_four(struct css_parse *parse, int first, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border(struct css_parse *parse, int side, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -1219,6 +1230,7 @@ static int values_view_transition_class(struct css_parse *parse, const struct cs
 static int values_effect_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation_single(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_transition(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_repeat_parts(const struct css_token *const *parts, size_t count, struct css_value *value);
 static int values_declared_text(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_track_list *list);
 static int values_token_utf8(const struct css_token *token, struct wb_buffer *out);
@@ -1477,6 +1489,8 @@ css_parse_property(
 		return values_background(parse, tokens, count, out, out_count);
 	case SHORT_ANIMATION:
 		return values_animation(parse, tokens, count, out, out_count);
+	case SHORT_TRANSITION:
+		return values_transition(parse, tokens, count, out, out_count);
 	case SHORT_BACKGROUND_POSITION:
 		return values_background_position(parse, tokens, count, out, out_count);
 	case SHORT_BACKGROUND_SIZE:
@@ -1564,6 +1578,12 @@ css_parse_property(
 		return values_transform(tokens, count, out, out_count);
 	case SHORT_TRANSFORM_ORIGIN:
 		return values_transform_origin(tokens, count, CSS_PROP_TRANSFORM_ORIGIN_X, out, out_count);
+	case SHORT_TRANSLATE:
+		return values_translate(parse, tokens, count, out, out_count);
+	case SHORT_ROTATE:
+		return values_rotate(tokens, count, out, out_count);
+	case SHORT_SCALE:
+		return values_scale(parse, tokens, count, out, out_count);
 	case SHORT_OBJECT_POSITION:
 		return values_object_position(parse, tokens, count, out, out_count);
 	case SHORT_ASPECT_RATIO:
@@ -2896,6 +2916,8 @@ values_single(
 			if (tokens[at].type != CSS_TOKEN_IDENT)
 				return EINVAL;
 			if (css_ident_equal(&tokens[at], "transform") || css_ident_equal(&tokens[at], "perspective") ||
+			    css_ident_equal(&tokens[at], "translate") || css_ident_equal(&tokens[at], "rotate") ||
+			    css_ident_equal(&tokens[at], "scale") ||
 			    css_ident_equal(&tokens[at], "filter") || css_ident_equal(&tokens[at], "backdrop-filter"))
 				value->keyword |= 3;
 			if (css_ident_equal(&tokens[at], "clip-path") || css_ident_equal(&tokens[at], "mask") ||
@@ -4269,6 +4291,22 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_TRANSFORM_ORIGIN_X, value);
 		values_add(out, made, CSS_PROP_TRANSFORM_ORIGIN_Y, value);
 		return;
+	case SHORT_TRANSLATE:
+		values_add(out, made, CSS_PROP_TRANSLATE_X, value);
+		values_add(out, made, CSS_PROP_TRANSLATE_Y, value);
+		values_add(out, made, CSS_PROP_TRANSLATE_Z, value);
+		return;
+	case SHORT_ROTATE:
+		values_add(out, made, CSS_PROP_ROTATE_X, value);
+		values_add(out, made, CSS_PROP_ROTATE_Y, value);
+		values_add(out, made, CSS_PROP_ROTATE_Z, value);
+		values_add(out, made, CSS_PROP_ROTATE_ANGLE, value);
+		return;
+	case SHORT_SCALE:
+		values_add(out, made, CSS_PROP_SCALE_X, value);
+		values_add(out, made, CSS_PROP_SCALE_Y, value);
+		values_add(out, made, CSS_PROP_SCALE_Z, value);
+		return;
 	case SHORT_BACKGROUND_POSITION:
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, value);
@@ -4318,6 +4356,13 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_ANIMATION_TIMING_FUNCTION, value);
 		values_add(out, made, CSS_PROP_ANIMATION_ITERATION_COUNT, value);
 		values_add(out, made, CSS_PROP_ANIMATION_DIRECTION, value);
+		return;
+	case SHORT_TRANSITION:
+		values_add(out, made, CSS_PROP_TRANSITION_PROPERTY, value);
+		values_add(out, made, CSS_PROP_TRANSITION_DURATION, value);
+		values_add(out, made, CSS_PROP_TRANSITION_DELAY, value);
+		values_add(out, made, CSS_PROP_TRANSITION_TIMING_FUNCTION, value);
+		values_add(out, made, CSS_PROP_TRANSITION_BEHAVIOR, value);
 		return;
 	case SHORT_OUTLINE:
 		/* The outline's width, style and color. */
@@ -5190,6 +5235,147 @@ values_effect_list(
 			error = ENOMEM;
 	}
 	wb_units_release(&joined);
+	return error;
+}
+
+/*
+ * Parses the transition shorthand: comma-separated transitions, each a property, a duration and then a delay, a timing
+ * function and a behavior in any order (none only as the one transition).  Each longhand gets the list of its items joined by
+ * ", " in the form values_effect_list gives it, the items left out at their initial values.
+ */
+static int
+values_transition(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	static const int properties[5] = {
+		CSS_PROP_TRANSITION_PROPERTY, CSS_PROP_TRANSITION_DURATION, CSS_PROP_TRANSITION_DELAY,
+		CSS_PROP_TRANSITION_TIMING_FUNCTION, CSS_PROP_TRANSITION_BEHAVIOR
+	};
+	struct wb_units joined[5];
+	struct css_value value;
+	char text[5][96];
+	uint16_t units[100];
+	size_t index;
+	size_t end;
+	size_t used;
+	size_t length;
+	size_t items;
+	size_t part;
+	size_t depth;
+	float seconds;
+	int have[5];
+	int none;
+	int error;
+
+	for (part = 0; part < 5; part++)
+		wb_units_init(&joined[part]);
+	error = 0;
+	items = 0;
+	index = 0;
+	while (error == 0 && index <= count) {
+		/* One transition: the tokens up to the next comma outside parentheses. */
+		end = index;
+		depth = 0;
+		while (end < count && (depth > 0 || tokens[end].type != CSS_TOKEN_COMMA)) {
+			if (tokens[end].type == CSS_TOKEN_FUNCTION || tokens[end].type == CSS_TOKEN_OPEN_PAREN)
+				depth++;
+			else if (tokens[end].type == CSS_TOKEN_CLOSE_PAREN && depth > 0)
+				depth--;
+			end++;
+		}
+
+		/* Its parts, each at most once; the ones left out are initial. */
+		snprintf(text[0], sizeof(text[0]), "all");
+		snprintf(text[1], sizeof(text[1]), "0s");
+		snprintf(text[2], sizeof(text[2]), "0s");
+		snprintf(text[3], sizeof(text[3]), "ease");
+		snprintf(text[4], sizeof(text[4]), "normal");
+		memset(have, 0, sizeof(have));
+		none = 0;
+		for (; index < end && error == 0; index++) {
+			if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			/* A time is the duration while it can be one (it is not negative), then the delay. */
+			if (values_time(&tokens[index], &seconds)) {
+				part = !have[1] && seconds >= 0 ? 1U : 2U;
+				if (have[part]) {
+					error = EINVAL;
+					break;
+				}
+				have[part] = 1;
+				snprintf(text[part], sizeof(text[part]), "%gs", (double)seconds);
+				continue;
+			}
+			used = values_timing(tokens + index, end - index, text[3], sizeof(text[3]));
+			if (used != 0) {
+				if (have[3])
+					error = EINVAL;
+				have[3] = 1;
+				index += used - 1U;
+				continue;
+			}
+			if (tokens[index].type != CSS_TOKEN_IDENT) {
+				error = EINVAL;
+				break;
+			}
+			part = css_ident_equal(&tokens[index], "normal") || css_ident_equal(&tokens[index], "allow-discrete") ? 4U : 0U;
+			if (have[part] || (part == 0 && (css_ident_equal(&tokens[index], "inherit") || css_ident_equal(&tokens[index], "initial") ||
+			    css_ident_equal(&tokens[index], "unset") || css_ident_equal(&tokens[index], "default")))) {
+				error = EINVAL;
+				break;
+			}
+			have[part] = 1;
+			if (part == 0)
+				none = css_ident_equal(&tokens[index], "none");
+			for (used = 0; used < tokens[index].length && used < sizeof(text[0]) - 1U; used++)
+				text[part][used] = (char)tokens[index].text[used];
+			text[part][used] = '\0';
+		}
+		if (error != 0)
+			break;
+
+		/* An empty transition is not one, and none stands only alone. */
+		if (!have[0] && !have[1] && !have[2] && !have[3] && !have[4]) {
+			error = EINVAL;
+			break;
+		}
+		if (have[0] && none && (items != 0 || end < count)) {
+			error = EINVAL;
+			break;
+		}
+
+		/* Each part onto its list. */
+		for (part = 0; part < 5 && error == 0; part++) {
+			length = 0;
+			if (items != 0) {
+				units[length++] = ',';
+				units[length++] = ' ';
+			}
+			for (used = 0; text[part][used] != '\0'; used++)
+				units[length++] = (uint16_t)(unsigned char)text[part][used];
+			error = wb_units_append(&joined[part], units, length);
+		}
+		items++;
+		index = end + 1U;
+	}
+
+	/* The five longhands. */
+	for (part = 0; part < 5 && error == 0; part++) {
+		memset(&value, 0, sizeof(value));
+		value.kind = CSS_VALUE_KEYWORD;
+		value.keyword = 2;
+		value.ident = vm_atom_from_units(parse->heap, joined[part].data, joined[part].length);
+		if (value.ident == NULL)
+			error = ENOMEM;
+		else
+			values_add(out, made, properties[part], &value);
+	}
+	for (part = 0; part < 5; part++)
+		wb_units_release(&joined[part]);
 	return error;
 }
 
@@ -6304,7 +6490,7 @@ values_calc(
 	/* A calculation of plain numbers is a number: line-height's, or zero for a length. */
 	if (calc.count == 0) {
 		if (property == CSS_PROP_LINE_HEIGHT || property == CSS_PROP_ZOOM || property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK ||
-		    property == CSS_PROP_ORDER) {
+		    property == CSS_PROP_ORDER || property == CSS_PROP_SCALE_X) {
 			value->kind = CSS_VALUE_NUMBER;
 			value->number = calc.sums[0].px;
 			return 0;
@@ -10894,6 +11080,238 @@ values_transform(
 	values_add(out, made, CSS_PROP_TRANSFORM_Y, &axis[1]);
 	values_add(out, made, CSS_PROP_TRANSFORM_SCALE_X, &scale[0]);
 	values_add(out, made, CSS_PROP_TRANSFORM_SCALE_Y, &scale[1]);
+	return 0;
+}
+
+/* Reads an angle (a number with deg, grad, rad or turn) in degrees. */
+static int
+values_angle(
+	const struct css_token *token,
+	float *degrees)
+{
+	/* Only a dimension, whose unit scales it. */
+	if (token->type != CSS_TOKEN_DIMENSION)
+		return EINVAL;
+	if (css_ident_equal(token, "deg")) {
+		*degrees = (float)token->number;
+		return 0;
+	}
+	if (css_ident_equal(token, "grad")) {
+		*degrees = (float)(token->number * 0.9);
+		return 0;
+	}
+	if (css_ident_equal(token, "rad")) {
+		*degrees = (float)(token->number * 57.29577951308232);
+		return 0;
+	}
+	if (css_ident_equal(token, "turn")) {
+		*degrees = (float)(token->number * 360.0);
+		return 0;
+	}
+	return EINVAL;
+}
+
+/* Tells whether the parts are the lone keyword none. */
+static int
+values_lone_none(
+	const struct values_part *parts,
+	size_t found)
+{
+	return found == 1U && parts[0].count == 1U && parts[0].tokens[0].type == CSS_TOKEN_IDENT &&
+	    css_ident_equal(&parts[0].tokens[0], "none");
+}
+
+/*
+ * Parses translate: none, or one to three lengths or percentages (the
+ * third a length).  Those left out are zero.
+ */
+static int
+values_translate(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct values_part parts[VALUES_POSITION_PARTS];
+	struct css_value value[3];
+	size_t found;
+	size_t index;
+	int error;
+
+	/* Each axis starts at zero pixels. */
+	memset(value, 0, sizeof(value));
+	for (index = 0; index < 3U; index++) {
+		value[index].kind = CSS_VALUE_LENGTH;
+		value[index].unit = CSS_DUNIT_PX;
+	}
+	error = values_position_split(tokens, count, parts, &found);
+	if (error != 0)
+		return error;
+	if (found == 0 || found > 3U)
+		return EINVAL;
+
+	/* none, or the lengths. */
+	if (values_lone_none(parts, found)) {
+		value[0].kind = CSS_VALUE_KEYWORD;
+	} else {
+		for (index = 0; index < found; index++) {
+			error = values_position_length(parse, &parts[index], &value[index]);
+			if (error != 0)
+				return error;
+		}
+		if (found == 3U && value[2].unit == CSS_DUNIT_PERCENT)
+			return EINVAL;
+	}
+	values_add(out, made, CSS_PROP_TRANSLATE_X, &value[0]);
+	values_add(out, made, CSS_PROP_TRANSLATE_Y, &value[1]);
+	values_add(out, made, CSS_PROP_TRANSLATE_Z, &value[2]);
+	return 0;
+}
+
+/*
+ * Parses scale: none, or one to three numbers or percentages.  A left out
+ * second one is the first, a left out third is one.
+ */
+static int
+values_scale(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct values_part parts[VALUES_POSITION_PARTS];
+	struct css_value value[3];
+	size_t found;
+	size_t index;
+	int error;
+
+	/* Each factor starts at one. */
+	memset(value, 0, sizeof(value));
+	for (index = 0; index < 3U; index++) {
+		value[index].kind = CSS_VALUE_NUMBER;
+		value[index].number = 1.0f;
+	}
+	error = values_position_split(tokens, count, parts, &found);
+	if (error != 0)
+		return error;
+	if (found == 0 || found > 3U)
+		return EINVAL;
+
+	/* none, or the factors. */
+	if (values_lone_none(parts, found)) {
+		value[0].kind = CSS_VALUE_KEYWORD;
+		value[0].number = 0.0f;
+	} else {
+		for (index = 0; index < found; index++) {
+			if (parts[index].count == 1U && parts[index].tokens[0].type == CSS_TOKEN_NUMBER) {
+				value[index].number = (float)parts[index].tokens[0].number;
+			} else if (parts[index].count == 1U && parts[index].tokens[0].type == CSS_TOKEN_PERCENTAGE) {
+				value[index].number = (float)(parts[index].tokens[0].number / 100.0);
+			} else if (parts[index].tokens[0].type == CSS_TOKEN_FUNCTION) {
+				error = values_calc(parse, CSS_PROP_SCALE_X, parts[index].tokens, parts[index].count, &value[index]);
+				if (error != 0)
+					return error;
+				if (value[index].kind != CSS_VALUE_NUMBER)
+					return EINVAL;
+			} else {
+				return EINVAL;
+			}
+		}
+		if (found == 1U)
+			value[1].number = value[0].number;
+	}
+	values_add(out, made, CSS_PROP_SCALE_X, &value[0]);
+	values_add(out, made, CSS_PROP_SCALE_Y, &value[1]);
+	values_add(out, made, CSS_PROP_SCALE_Z, &value[2]);
+	return 0;
+}
+
+/*
+ * Parses rotate: none, an angle, an axis (x, y or z) and an angle, or three
+ * numbers for an axis and an angle, the angle first or last.
+ */
+static int
+values_rotate(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	const struct css_token *part[5];
+	struct css_value axis[3];
+	struct css_value angle;
+	size_t parts;
+	size_t index;
+	size_t first;
+	float degrees;
+	int error;
+
+	/* The tokens, without the whitespace between them. */
+	parts = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (parts == 5U)
+			return EINVAL;
+		part[parts++] = &tokens[index];
+	}
+	memset(axis, 0, sizeof(axis));
+	for (index = 0; index < 3U; index++)
+		axis[index].kind = CSS_VALUE_NUMBER;
+	axis[2].number = 1.0f;
+	memset(&angle, 0, sizeof(angle));
+	angle.kind = CSS_VALUE_NUMBER;
+
+	/* none. */
+	if (parts == 1U && part[0]->type == CSS_TOKEN_IDENT && css_ident_equal(part[0], "none")) {
+		angle.kind = CSS_VALUE_KEYWORD;
+	} else if (parts == 1U) {
+		/* An angle around the z axis. */
+		error = values_angle(part[0], &degrees);
+		if (error != 0)
+			return error;
+		angle.number = degrees;
+	} else if (parts == 2U) {
+		/* An axis and an angle, in either order. */
+		first = 0;
+		if (part[0]->type != CSS_TOKEN_IDENT)
+			first = 1;
+		if (part[first]->type != CSS_TOKEN_IDENT)
+			return EINVAL;
+		error = values_angle(part[1U - first], &degrees);
+		if (error != 0)
+			return error;
+		axis[2].number = 0.0f;
+		if (css_ident_equal(part[first], "x"))
+			axis[0].number = 1.0f;
+		else if (css_ident_equal(part[first], "y"))
+			axis[1].number = 1.0f;
+		else if (css_ident_equal(part[first], "z"))
+			axis[2].number = 1.0f;
+		else
+			return EINVAL;
+		angle.number = degrees;
+	} else if (parts == 4U) {
+		/* Three numbers and an angle, in either order. */
+		first = part[0]->type == CSS_TOKEN_NUMBER ? 0 : 1;
+		error = values_angle(part[first == 0 ? 3U : 0U], &degrees);
+		if (error != 0)
+			return error;
+		for (index = 0; index < 3U; index++) {
+			if (part[first + index]->type != CSS_TOKEN_NUMBER)
+				return EINVAL;
+			axis[index].number = (float)part[first + index]->number;
+		}
+		angle.number = degrees;
+	} else {
+		return EINVAL;
+	}
+	values_add(out, made, CSS_PROP_ROTATE_X, &axis[0]);
+	values_add(out, made, CSS_PROP_ROTATE_Y, &axis[1]);
+	values_add(out, made, CSS_PROP_ROTATE_Z, &axis[2]);
+	values_add(out, made, CSS_PROP_ROTATE_ANGLE, &angle);
 	return 0;
 }
 

@@ -253,6 +253,7 @@ struct net_request {
 	int kind;
 	char *method;
 	char *headers;
+	char *referrer;
 	unsigned char *body;
 	size_t body_length;
 	int has_body;

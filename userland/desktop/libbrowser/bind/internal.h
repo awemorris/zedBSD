@@ -243,6 +243,8 @@ struct bind_interface {
  * same time run in that order).  An animation frame of a window whose
  * frames are presented waits for a present too: it is due once the count
  * of presents reaches frame (0 for one that waits only for its time).
+ * incumbent is the realm of the script that made it (NULL for none), the
+ * incumbent while its callback runs.
  */
 struct bind_timer {
 	uint32_t id;
@@ -254,6 +256,7 @@ struct bind_timer {
 	uint64_t sequence;
 	vm_value callback;
 	vm_value arguments;
+	struct vm_realm *incumbent;
 };
 
 /* Window-owned C style storage and parser/request state use private definitions. */
@@ -287,6 +290,8 @@ struct bind_webauthn_pending;
 #define BIND_NAVIGATION_REFUSED_TOP		1	/* the top-level window: neither allow-top-navigation nor allow-top-navigation-by-user-activation */
 #define BIND_NAVIGATION_REFUSED_TOP_USER	2	/* the top-level window: allow-top-navigation-by-user-activation, without a user's activation */
 #define BIND_NAVIGATION_REFUSED_OTHER		3	/* neither the window itself, a descendant of it, nor its top-level window */
+#define BIND_NAVIGATION_REFUSED_FRAMEBUST	4	/* the top-level window of another origin, from an unsandboxed frame with no user's activation (the console has been told) */
+#define BIND_NAVIGATION_REFUSED_FAMILIAL	5	/* another window that is not the top-level one: the navigator is of an origin neither it nor any ancestor of it has (the console has been told) */
 
 /* A scroll event a rendering update fires: its target (a document node or an element) and its kind. */
 #define BIND_SCROLL_EVENT	0
@@ -422,6 +427,10 @@ struct bind_window {
 	int navigator_relation;
 	/* The navigator itself, whose origin a document it navigates to about:blank takes. */
 	const struct bind_window *navigator;
+	/* The navigator's sticky activation (or a user's click now), its origin ("null" when opaque) and its document's URL; valid while the navigation entry runs. */
+	int navigator_activated;
+	const char *navigator_origin;
+	const char *navigator_url;
 	/* How many navigation entries of the window are running; with none, the window is its own navigator. */
 	unsigned navigation_depth;
 	/* Whether this window's script is navigating another window on a user's activation (a click or a submission) right now. */
@@ -462,6 +471,11 @@ struct bind_window {
 	struct vm_cell *follow_hyperlink;
 	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
 	struct vm_cell *submit_form;
+	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
+	struct vm_cell *violation_hook;
+	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
+	struct bind_csp_policy **csp;
+	size_t csp_count;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
 	int top_navigation_replace;
@@ -497,7 +511,17 @@ struct bind_window {
 	int remote_parent_is_top;
 	struct vm_cell *remote_parent;
 	struct vm_cell *remote_top;
+	/* The origins of the documents of other agents that embed this window's document, nearest first, each ended by LF; the last is the top-level window's. */
+	struct wb_buffer embedder_origins;
+	/*
+	 * Whether the window has had a user's activation (sticky activation): a trusted keydown, mousedown, pointerdown or
+	 * pointerup of its document, which sets it in the windows of this agent that embed it too.
+	 */
+	int activated;
 };
+
+/* A Content-Security-Policy a window is under (csp.c). */
+struct bind_csp_policy;
 
 /* One traced inline source owns its C model and original DOM Text until its final GC release. */
 struct bind_style_sheet {
@@ -530,7 +554,9 @@ struct net_url;
  * an object with handleEvent), its flags, and the document's generation
  * when it was added.  An event handler (onclick and the like) is a
  * listener too, marked handler, placed where it was first set; its
- * callback is null while the handler is null.
+ * callback is null while the handler is null.  incumbent is the realm of
+ * the script that added or set it (NULL for none), the incumbent while it
+ * runs.
  */
 struct bind_listener {
 	struct vm_string *type;
@@ -541,6 +567,7 @@ struct bind_listener {
 	int handler;
 	int inactive;
 	uint32_t generation;
+	struct vm_realm *incumbent;
 };
 
 /*
@@ -829,10 +856,14 @@ int bind_document_scripting(const struct dom_document *document);
 int bind_window_view(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *target, vm_value *result);
 /* The Window a value is the global of (NULL for any other value), found without running any script. */
 int bind_window_of_global(struct vm_realm *realm, vm_value value, struct bind_window **window);
+/* Records a user's activation of the window, and of its ancestors of this agent. */
+void bind_window_activate(struct bind_window *window);
 /* A window's parent (or, with top set, its outermost ancestor) as the viewer sees it. */
 int bind_frame_relative(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, int top, vm_value *result);
 /* Queues a message for the target window as the sender posts it. */
 int bind_window_post(struct vm_realm *realm, struct bind_window *target, struct bind_window *sender, const vm_value *args, unsigned count);
+/* The origin a postMessage target origin other than '*' names (the sender's for '/'); a SyntaxError for text that is not a URL or names an opaque origin. */
+int bind_window_post_origin(struct vm_realm *realm, const struct bind_window *sender, const struct vm_string *target_origin, struct bind_origin *origin);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, struct bind_window **window);
@@ -853,6 +884,8 @@ int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value 
 void bind_port_forget(struct bind_window *window);
 int bind_run_inline_script(struct bind_window *window, struct dom_element *script);
 int bind_reflection_base(struct dom_document *document, struct net_url *base);
+/* The realm's check of a string made into code (eval, Function): throws an EvalError when the Content-Security-Policy refuses it. */
+int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source);
 int bind_reflect_url_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
 int bind_reflect_url_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count, vm_value *result);
 int bind_object_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -1050,6 +1083,7 @@ int bind_scroll_to_fragment(struct bind_window *window, const struct wb_buffer *
 
 /* The window and the shared helpers (window.c). */
 struct bind_window *bind_window_of(struct vm_realm *realm);
+struct bind_window *bind_window_incumbent(struct vm_realm *realm);
 int bind_window_set_target_name(struct bind_window *window, const char *utf8, size_t length);
 int bind_window_install(struct bind_window *window);
 int bind_throw_illegal(struct vm_realm *realm);

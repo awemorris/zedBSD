@@ -20,15 +20,18 @@
  * persistent HTTP cache, and how many views use it.
  *
  * An instance and its views are used from one thread, the one that made
- * it (for a default instance, the thread it is the default of): the Web
- * Storage areas and the count of views are that thread's alone.  The
- * loaders' network threads use only the jar (under its lock) and the queue.
+ * it (for a default instance, the thread it is the default of): the count
+ * of views is that thread's alone.  The Web Storage areas are used by the
+ * pages of its views and their frames of other agents, each on a thread
+ * of its own, under storage_lock.  The loaders' network threads use only
+ * the jar (under its lock) and the queue.
  */
 
 #ifndef KEILAND_BROWSER_STORAGE_INSTANCE_H
 #define KEILAND_BROWSER_STORAGE_INSTANCE_H
 
 #include "base/base.h"
+#include "base/thread.h"
 
 #include <browser/browser.h>
 
@@ -50,7 +53,10 @@ struct net_cache;
  *                without a backend when the instance has none).
  * cookies:       the cookie jar, over queue.
  * storage_areas: the Web Storage areas its pages made (page/storage.c
- *                owns what the pointers point to).
+ *                owns what the pointers point to), and their items, used
+ *                under storage_lock.
+ * storage_lock:  the lock of storage_areas, which page/storage.c holds
+ *                for each call of a page's window on the local area only.
  * cache:        the persistent HTTP cache, over queue (net/cache.c); NULL
  *                for an instance without a backend, which keeps nothing.
  * cache_limit:   bytes of the persistent HTTP cache.
@@ -64,6 +70,7 @@ struct browser_instance {
 	struct net_cookie_jar *cookies;
 	struct net_cache *cache;
 	struct wb_vector storage_areas;
+	struct wb_mutex storage_lock;
 	size_t cache_limit;
 	size_t view_count;
 	int is_default;

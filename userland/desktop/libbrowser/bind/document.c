@@ -1549,7 +1549,7 @@ bind_document_fonts_settle(
  * Finds whose cookies a document has: *window the window that shows it, whose host keeps them, and url the URL they
  * are for, left empty for the page's own document (the host's own URL).  *window is NULL when it has none: no window
  * shows it (it was made by a script, or its frame went), or its origin is opaque.  An about:blank or about:srcdoc
- * document has those of the document whose origin it takes.  0 or ENOMEM.
+ * document has those of the document whose origin it takes, if that is its parent, else it has none.  0 or ENOMEM.
  */
 static int
 document_cookie_window(
@@ -1577,7 +1577,12 @@ document_cookie_window(
 		if (strncmp(text, "about:srcdoc", 12U) != 0 && strncmp(text, "about:blank", 11U) != 0)
 			break;
 		wb_buffer_clear(url);
-		current = current->frame != NULL ? current->frame->node.document->view : NULL;
+
+		/* Only a parent of the same origin has them: a document another origin made blank has no cookies to see. */
+		if (current->frame == NULL || current->frame->node.document->view == NULL ||
+		    !bind_origin_same(bind_window_origin(current), bind_window_origin(current->frame->node.document->view)))
+			return 0;
+		current = current->frame->node.document->view;
 	}
 
 	/* Succeeded: the document's own window keeps them (its host is its page's). */
@@ -1812,7 +1817,7 @@ document_location(
 	return 0;
 }
 
-/* Reports the page that led to the document: none is known in this pass (referrer). */
+/* Reports the URL the document's request was sent from (the empty string when there is none). */
 static int
 document_referrer(
 	struct vm_realm *realm,
@@ -1821,10 +1826,19 @@ document_referrer(
 	unsigned count,
 	vm_value *result)
 {
+	struct dom_document *document;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	if (document->referrer != NULL) {
+		*result = vm_value_cell(document->referrer);
+		return 0;
+	}
 
 	/* The empty string. */
 	status = document_constant_string(realm, this_value, "", result);

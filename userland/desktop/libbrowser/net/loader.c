@@ -442,6 +442,8 @@ loader_start(
 			made->method = strdup(send->method);
 		if (send->headers != NULL)
 			made->headers = strdup(send->headers);
+		if (send->referrer != NULL)
+			made->referrer = strdup(send->referrer);
 		if (send->body != NULL && send->body_length > 0) {
 			made->body = malloc(send->body_length);
 			if (made->body != NULL) {
@@ -451,7 +453,7 @@ loader_start(
 		}
 
 		/* A copy that could not be made fails the request. */
-		if ((send->method != NULL && made->method == NULL) || (send->headers != NULL && made->headers == NULL)
+		if ((send->method != NULL && made->method == NULL) || (send->headers != NULL && made->headers == NULL) || (send->referrer != NULL && made->referrer == NULL)
 		    || (send->body != NULL && send->body_length > 0 && made->body == NULL)) {
 			loader_free(made);
 			return ENOMEM;
@@ -2886,6 +2888,7 @@ loader_free(
 	net_response_release(&request->response);
 	free(request->method);
 	free(request->headers);
+	free(request->referrer);
 	free(request->body);
 	free(request);
 }
@@ -2923,6 +2926,7 @@ loader_prepare(
 	memset(&send, 0, sizeof(send));
 	send.method = request->method;
 	send.headers = request->headers;
+	send.referrer = request->referrer;
 	send.body = NULL;
 	if (request->has_body) {
 		send.body = (const unsigned char *)"";

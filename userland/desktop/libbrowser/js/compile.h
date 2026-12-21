@@ -374,6 +374,10 @@ struct js_compiler {
 	/* Compiling the code of an eval (direct when record is the record of its call's scopes). */
 	int eval_code;
 	const struct vm_string *eval_record;
+	/* The parsed source, and the string of it that the functions' code units share (made for the first one). */
+	const uint16_t *source;
+	size_t source_length;
+	struct vm_string *source_string;
 };
 
 /* Failing (compile.c). */

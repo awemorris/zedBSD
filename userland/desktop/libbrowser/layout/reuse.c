@@ -299,7 +299,7 @@ reuse_local_ok(
 		return 0;
 	if (box->subgrid_column_span != 0 || box->subgrid_row_span != 0 || box->grid_orthogonal != 0 || box->cb_set != 0)
 		return 0;
-	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style->transform_set != 0 || box->style->shape_outside != NULL)
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style->transform_set != 0 || box->style->transform_own != 0 || box->style->shape_outside != NULL)
 		return 0;
 	if (box->style->content_visibility != 0 || box->style->container_type != 0 || box->style->contain != 0U || box->style->column_count != 0)
 		return 0;

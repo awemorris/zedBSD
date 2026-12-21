@@ -145,24 +145,34 @@ struct bind_box {
 	int vertical;
 	/* Where the box is painted: x, y, width and height with the transforms' scales of it and its ancestors. */
 	struct bind_rect drawn;
+	/* Whether the layout makes the box the containing block of the absolute (contains_absolute) or the fixed (contains_fixed) boxes inside it. */
+	int contains_absolute;
+	int contains_fixed;
+	/* How the box is out of the flow: 0 (in the flow), CSS_POSITION_ABSOLUTE or CSS_POSITION_FIXED. */
+	int out_of_flow;
+	/* Whether the box, or a box around it, is fixed to the viewport: it stays where the viewport is as the document scrolls. */
+	int viewport_fixed;
 };
 
 /*
  * What the window asks of its host for Web Storage: the
- * items of a storage area of the page's origin, keys and values in UTF-16.
+ * items of a storage area of an origin, keys and values in UTF-16.
+ * origin is the origin of the window's document, a tuple or the file profile
+ * (the window refuses an opaque one before it asks); NULL stands for the page's own.
  * key reports the index-th key in the host's order (found is 0 past the
  * last); get reports a key's value (found is 0 for a key not there); set
  * reports ENOSPC when the item would take the origin past its quota; each
  * reports ENOMEM when memory runs out. The Window borrows this immutable
  * callback table for its lifetime; returned units are appended to caller storage.
  */
+struct bind_origin;
 struct bind_storage_calls {
-	int (*length)(void *context, int area, size_t *count);
-	int (*key)(void *context, int area, size_t index, struct wb_units *key, int *found);
-	int (*get)(void *context, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
-	int (*set)(void *context, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
-	int (*remove)(void *context, int area, const uint16_t *key, size_t key_length);
-	int (*clear)(void *context, int area);
+	int (*length)(void *context, const struct bind_origin *origin, int area, size_t *count);
+	int (*key)(void *context, const struct bind_origin *origin, int area, size_t index, struct wb_units *key, int *found);
+	int (*get)(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, struct wb_units *value, int *found);
+	int (*set)(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
+	int (*remove)(void *context, const struct bind_origin *origin, int area, const uint16_t *key, size_t key_length);
+	int (*clear)(void *context, const struct bind_origin *origin, int area);
 };
 
 /*
@@ -409,8 +419,8 @@ size_t bind_tape_ports(const struct bind_tape *tape, uint64_t *ids, size_t max);
  * which frame gives for an element), or, for the top-level window of such
  * a frame, its parent and its top (BIND_REMOTE_PARENT, _TOP; frame 0).
  * post takes a message's tape (it is the callee's then, released on either
- * outcome) with the origin it may go to ("*", "/" or one) and the
- * sender's; navigate points the window at a URL (resolved already); info
+ * outcome) with the origin it may go to ("*", or one serialized: "null"
+ * goes to no window) and the sender's; navigate points the window at a URL (resolved already); info
  * tells whether it is closed or how many frames it has.  The calls are
  * made on the caller's thread with its agent held.
  *
@@ -780,6 +790,8 @@ struct bind_window;
 void bind_tape_init(struct bind_tape *tape);
 void bind_tape_release(struct bind_tape *tape);
 void bind_window_set_remote(struct bind_window *window, const struct bind_remote_calls *calls, void *context, int framed, int parent_is_top);
+/* Tells a framed window the origins of the documents of other agents that embed it, nearest first, each ended by LF. */
+int bind_window_set_embedder_origins(struct bind_window *window, const char *origins, size_t length);
 int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape, const char *origin, const char *target_origin, int source_kind,
     struct dom_element *source_element);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
@@ -846,6 +858,47 @@ const struct bind_origin *bind_window_origin(const struct bind_window *window);
 void bind_window_set_origin(struct bind_window *window, const struct bind_origin *origin);
 /* The sandboxing flags a list of sandbox tokens sets: a sandbox attribute's value, or a policy's sandbox directive's (frame.c). */
 unsigned bind_sandbox_tokens_flags(const char *text, size_t length);
+
+/*
+ * The Content-Security-Policy of a document (csp.c).  A check asks whether one action the document's policies govern
+ * is allowed, says so to the console and with a securitypolicyviolation event, and tells the caller what it may do.
+ */
+enum bind_csp_kind {
+	BIND_CSP_SCRIPT_ELEM,
+	BIND_CSP_SCRIPT_ATTR,
+	BIND_CSP_EVAL,
+	BIND_CSP_STYLE_ELEM,
+	BIND_CSP_STYLE_ATTR,
+	BIND_CSP_IMG,
+	BIND_CSP_FONT,
+	BIND_CSP_MEDIA,
+	BIND_CSP_CONNECT,
+	BIND_CSP_OBJECT,
+	BIND_CSP_FRAME,
+	BIND_CSP_BASE,
+	BIND_CSP_FORM
+};
+
+/*
+ * What one check asks about: the kind of action, its URL (absolute, UTF-8; NULL for an inline source and for eval),
+ * whether the URL is the end of a redirect (its path is not compared then), the inline text (UTF-16) whose hash a
+ * policy may name, and the element that asks (its nonce, whether the parser made it, the target of the event), or NULL.
+ */
+struct bind_csp_request {
+	enum bind_csp_kind kind;
+	const char *url;
+	int redirected;
+	const uint16_t *text;
+	size_t text_length;
+	struct dom_element *element;
+};
+
+struct net_url;
+int bind_csp_add(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self);
+int bind_csp_check(struct bind_window *window, const struct bind_csp_request *request, int *allowed, struct wb_buffer *directive);
+int bind_csp_inherit(struct bind_window *to, const struct bind_window *from);
+void bind_csp_release(struct bind_window *window);
+int bind_csp_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self, int redirected);
 void bind_window_set_time(struct bind_window *window, double now);
 /* Moves the window's time and its frames' (the nested ones too) forward without running a timer or a script. */
 void bind_window_advance_time(struct bind_window *window, double now);
@@ -919,6 +972,7 @@ int bind_link_sheet_use(struct dom_element *element, const char *location, struc
 int bind_style_sheet_media(struct dom_element *element, struct wb_units *units, int *present);
 int bind_run_script(struct bind_window *window, const uint16_t *source, size_t length, const char *name);
 char *bind_take_navigation(struct bind_window *window, int *replace);
+int bind_window_referrer_url(struct bind_window *window, struct wb_buffer *out);
 int bind_navigation_pending(const struct bind_window *window);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline);
 /* Runs a classic script fetched from url (resolved, absolute); its errors are muted for the page unless url is of the document's origin. */
