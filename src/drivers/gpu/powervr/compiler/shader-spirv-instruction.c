@@ -415,6 +415,8 @@ reader_access_chain(
 	uint32_t current;
 	uint32_t literal;
 	uint32_t stride;
+	uint32_t ratio;
+	int flattened;
 	int error;
 
 	/* Starts from the base pointer. */
@@ -426,6 +428,7 @@ reader_access_chain(
 	pointer = *base;
 	current = base->type;
 	memory = 0;
+	flattened = 0;
 	if (pointer.storage == STORAGE_UNIFORM || pointer.storage == STORAGE_STORAGE_BUFFER || pointer.storage == STORAGE_PUSH_CONSTANT ||
 	    pointer.storage == STORAGE_WORKGROUP)
 		memory = 1;
@@ -542,12 +545,41 @@ reader_access_chain(
 			pointer.index_stride = stride;
 			pointer.words = type->count;
 			pointer.flags |= FLAG_HAS_INDEX;
+		} else if (memory == 0 && (pointer.flags & FLAG_HAS_INDEX) != 0 && stride != 0 && type->type_kind != TYPE_RUNTIME_ARRAY &&
+			   type->count != 0 && pointer.index_stride % stride == 0 && type->count * stride <= pointer.index_stride &&
+			   pointer.words * (pointer.index_stride / stride) <= SHADER_SPIRV_INDEX_WORDS) {
+			/*
+			 * A further run-time index into registers: when the outer
+			 * stride is a multiple of this one and an element of this
+			 * array fits in one outer element, both make one flat index
+			 * (outer * ratio + this).  The select grows with the words
+			 * it covers, up to SHADER_SPIRV_INDEX_WORDS.  The last flat
+			 * element is the last word of the last outer element, so a
+			 * member before this array in the outer element does not
+			 * put a select past the variable.
+			 */
+			ratio = pointer.index_stride / stride;
+			if (ratio != 1U) {
+				scale = shader_spirv_constant_operand(ratio);
+				pointer.index = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_MULTIPLY, &pointer.index, &scale, NULL);
+			}
+			index = shader_spirv_plain(reader, index);
+			pointer.index = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_ADD, &pointer.index, &index, NULL);
+			pointer.words = (pointer.words - 1U) * ratio + type->count;
+			pointer.index_stride = stride;
+			flattened = 1;
 		} else {
 			/* A second run-time index into registers is outside the subset. */
 			return ENOTSUP;
 		}
 		current = type->type;
 	}
+
+	/* A flat index must not select a word outside the variable (a module that does is refused). */
+	if (flattened != 0 &&
+	    pointer.offset + (pointer.words - 1U) * pointer.index_stride + shader_spirv_scalar_count(reader, current) >
+		    shader_spirv_scalar_count(reader, reader->ids[pointer.variable].type))
+		return ENOTSUP;
 
 	/* The result is the pointer to the last type reached. */
 	pointer.type = current;
