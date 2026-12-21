@@ -69,6 +69,12 @@ static int prelude_element_target(struct vm_realm *realm, vm_value this_value, c
 static int prelude_form_query(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int prelude_control_disabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_entry_list_busy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_form_charset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_request_submit(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct dom_element *prelude_form_argument(vm_value value);
+static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratch);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1053,28 +1059,28 @@ prelude_scroll_fragment(
 	return 0;
 }
 
-/* fire(target, event, type): dispatches an event the browser fires (it is trusted) of that type; whether no listener canceled it. */
+/*
+ * Dispatches an event the browser fires (it is trusted) at a target: the type the event must have is the string a caller passed, or
+ * (when ascii is not NULL) that text.  Whether no listener canceled it is the result.
+ */
 static int
-prelude_fire(
+prelude_fire_event(
 	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
+	vm_value target,
+	vm_value event_value,
+	vm_value type,
+	const char *ascii,
 	vm_value *result)
 {
 	struct bind_window *window;
 	struct bind_listeners *listeners;
 	struct bind_event *event;
-	vm_value target;
-	vm_value type;
+	int matches;
 	int canceled;
 	int status;
 
-	UNUSED_PARAMETER(this_value);
-
 	/* The target must be able to have listeners. */
 	window = bind_window_of(realm);
-	target = js_argument(args, count, 0);
 	status = bind_listeners_of(window, target, 0, &listeners);
 	if (status == EINVAL)
 		return bind_throw_illegal(realm);
@@ -1082,7 +1088,7 @@ prelude_fire(
 		return status;
 
 	/* The event, which must not be in a dispatch already. */
-	event = bind_event_of(js_argument(args, count, 1));
+	event = bind_event_of(event_value);
 	if (event == NULL)
 		return vm_throw_type_error(realm, "fire: parameter 2 is not of type 'Event'.");
 	if (event->dispatching || !event->initialized)
@@ -1092,21 +1098,38 @@ prelude_fire(
 	 * A page can reach the constructor that made the event (it can change the prototype of an interface object), so the
 	 * event must be of an interface the browser fires from here and of the type the caller names: never a UI event.
 	 */
-	type = js_argument(args, count, 2);
-	if (!vm_value_is_string(type) || !vm_string_equal(event->type, (struct vm_string *)vm_value_as_cell(type)))
+	if (ascii != NULL)
+		matches = vm_string_equal_ascii(event->type, ascii);
+	else
+		matches = vm_value_is_string(type) && vm_string_equal(event->type, (struct vm_string *)vm_value_as_cell(type));
+	if (!matches)
 		return vm_throw_type_error(realm, "fire: the event is not of the type the browser fires.");
 	if (event->interface != BIND_EVENT && event->interface != BIND_ERROR_EVENT && event->interface != BIND_SUBMIT_EVENT)
 		return vm_throw_type_error(realm, "fire: the event is not of an interface the browser fires.");
 
 	/* The browser's event is trusted. */
 	event->trusted = 1;
-	status = bind_dispatch(window, target, js_argument(args, count, 1), &canceled);
+	status = bind_dispatch(window, target, event_value, &canceled);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: true unless a listener canceled it. */
 	*result = vm_value_boolean(!canceled);
 	return 0;
+}
+
+/* fire(target, event, type): dispatches an event the browser fires (it is trusted) of that type; whether no listener canceled it. */
+static int
+prelude_fire(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+
+	return prelude_fire_event(realm, js_argument(args, count, 0), js_argument(args, count, 1), js_argument(args, count, 2), NULL, result);
 }
 
 /* caretRect(node, offset): the caret's [x, y, height] in the viewport at a boundary point, or null when the page has none. */
@@ -1343,6 +1366,7 @@ prelude_form_query(
 	struct vm_string *string;
 	struct wb_buffer query;
 	struct wb_units units;
+	struct wb_units scratch;
 	vm_value length_value;
 	vm_value item;
 	double length;
@@ -1372,6 +1396,7 @@ prelude_form_query(
 	/* Each pair, name=value. */
 	wb_buffer_init(&query);
 	wb_units_init(&units);
+	wb_units_init(&scratch);
 	status = 0;
 	for (index = 0; index < (size_t)length && status == 0; index++) {
 		status = vm_get(realm, vm_value_cell(list), vm_value_int32((int32_t)index), &item);
@@ -1391,6 +1416,8 @@ prelude_form_query(
 		if (status == 0)
 			status = prelude_form_units(realm, item, &units);
 		if (status == 0)
+			status = prelude_form_newlines(&units, &scratch);
+		if (status == 0)
 			status = wb_encoding_form_urlencode(encoding, units.data, units.length, &query);
 
 		/* The equals sign, and the value. */
@@ -1401,8 +1428,11 @@ prelude_form_query(
 		if (status == 0)
 			status = prelude_form_units(realm, item, &units);
 		if (status == 0)
+			status = prelude_form_newlines(&units, &scratch);
+		if (status == 0)
 			status = wb_encoding_form_urlencode(encoding, units.data, units.length, &query);
 	}
+	wb_units_release(&scratch);
 	wb_units_release(&units);
 	if (status != 0) {
 		wb_buffer_release(&query);
@@ -1441,6 +1471,162 @@ prelude_control_disabled(
 	disabled = dom_element_disabled((const struct dom_element *)node);
 	*result = vm_value_boolean(disabled);
 	return 0;
+}
+
+/* The form a native's argument is (NULL for anything else). */
+static struct dom_element *
+prelude_form_argument(
+	vm_value value)
+{
+	struct dom_node *node;
+
+	node = bind_node_of(value);
+	if (node == NULL || node->type != DOM_ELEMENT || ((struct dom_element *)node)->tag != DOM_TAG_FORM)
+		return NULL;
+	return (struct dom_element *)node;
+}
+
+/*
+ * fireFormData(form, event): dispatches the formdata event of a form whose entry list is being constructed, with the form marked
+ * for exactly that time; whether no listener canceled it.  The mark is taken off here whatever the dispatch returns, because a
+ * script the browser stops runs no catch or finally clause of the page's own.
+ */
+static int
+prelude_fire_form_data(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *form;
+	int marked;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a form has an entry list. */
+	form = prelude_form_argument(js_argument(args, count, 0));
+	if (form == NULL)
+		return vm_throw_type_error(realm, "fireFormData: parameter 1 is not a form.");
+
+	/* The mark as it was, set for the dispatch and put back after it. */
+	marked = form->constructing_entry_list;
+	form->constructing_entry_list = 1;
+	status = prelude_fire_event(realm, js_argument(args, count, 0), js_argument(args, count, 1), VM_VALUE_UNDEFINED, "formdata", result);
+	form->constructing_entry_list = marked;
+	return status;
+}
+
+/* entryListBusy(form): whether the form's entry list is being constructed (its submission does nothing then). */
+static int
+prelude_entry_list_busy(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *form;
+
+	UNUSED_PARAMETER(this_value);
+
+	form = prelude_form_argument(js_argument(args, count, 0));
+	if (form == NULL)
+		return vm_throw_type_error(realm, "entryListBusy: parameter 1 is not a form.");
+	*result = vm_value_boolean(form->constructing_entry_list);
+	return 0;
+}
+
+/* formCharset(form): the name of the encoding the form is submitted in (accept-charset, else its document's), for a hidden control named _charset_. */
+static int
+prelude_form_charset(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *form;
+	struct vm_string *string;
+	const char *name;
+
+	UNUSED_PARAMETER(this_value);
+
+	form = prelude_form_argument(js_argument(args, count, 0));
+	if (form == NULL)
+		return vm_throw_type_error(realm, "formCharset: parameter 1 is not a form.");
+	name = wb_encoding_name(dom_form_encoding(form));
+	string = vm_string_from_utf8(realm->heap, name, strlen(name));
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/* requestSubmit(form, submitter): submits a form for a script as its submit button would (submitter null for none): the submit event, then the submission unless it is canceled. */
+static int
+prelude_request_submit(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *form;
+	struct dom_node *node;
+	struct dom_element *submitter;
+	int canceled;
+
+	UNUSED_PARAMETER(this_value);
+
+	*result = VM_VALUE_UNDEFINED;
+	form = prelude_form_argument(js_argument(args, count, 0));
+	if (form == NULL)
+		return vm_throw_type_error(realm, "requestSubmit: parameter 1 is not a form.");
+
+	/* A form that is not in a document shown in a window cannot navigate, and fires nothing. */
+	if (!dom_is_connected(&form->node) || form->node.document->view == NULL)
+		return 0;
+	submitter = NULL;
+	node = bind_node_of(js_argument(args, count, 1));
+	if (node != NULL && node->type == DOM_ELEMENT)
+		submitter = (struct dom_element *)node;
+	return bind_submit_form(bind_window_of(realm), form, submitter, 0, &canceled);
+}
+
+/*
+ * Writes each line break of units as CR LF (a CR without an LF after it and an LF without a CR before it), as a form's
+ * entries are serialized; scratch is the space it uses.
+ */
+static int
+prelude_form_newlines(
+	struct wb_units *units,
+	struct wb_units *scratch)
+{
+	static const uint16_t crlf[2] = { 0x0dU, 0x0aU };
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	wb_units_clear(scratch);
+	error = 0;
+	for (index = 0; index < units->length && error == 0; index++) {
+		unit = units->data[index];
+		if (unit == 0x0dU) {
+			error = wb_units_append(scratch, crlf, 2);
+			if (index + 1U < units->length && units->data[index + 1U] == 0x0aU)
+				index++;
+		} else if (unit == 0x0aU) {
+			error = wb_units_append(scratch, crlf, 2);
+		} else {
+			error = wb_units_append(scratch, &unit, 1);
+		}
+	}
+	if (error != 0)
+		return error;
+	wb_units_clear(units);
+	return wb_units_append(units, scratch->data, scratch->length);
 }
 
 /* Reads a value as a string into units (replacing what they held). */
@@ -4813,6 +4999,7 @@ bind_install_prelude(
 	struct vm_realm *realm;
 	struct vm_function *function;
 	struct vm_object *natives;
+	struct vm_object *shared;
 	int status;
 
 	/* The page's own objects over the URL parser, the document's URL and scrolling, trusted dispatch, links and node places. */
@@ -4820,7 +5007,14 @@ bind_install_prelude(
 	natives = vm_object_create(realm->heap, realm->object_prototype);
 	if (natives == NULL)
 		return ENOMEM;
-	status = js_builtin_function(realm, "parseURL", 2, prelude_parse_url, NULL, &function);
+
+	/* The object the two preludes share, which the page never sees (no prototype for the page to add members to). */
+	shared = vm_object_create(realm->heap, NULL);
+	if (shared == NULL)
+		return ENOMEM;
+	status = js_builtin_value(realm, natives, "shared", vm_value_cell(shared), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "parseURL", 2, prelude_parse_url, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "parseURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
@@ -5116,6 +5310,18 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "viewTransitionDuration", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "entryListBusy", 1, prelude_entry_list_busy, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "entryListBusy", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "formCharset", 1, prelude_form_charset, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "formCharset", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "requestSubmit", 2, prelude_request_submit, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "requestSubmit", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = bind_media_natives(realm, natives);
 	if (status == 0)
 		status = bind_object_url_natives(realm, natives);
@@ -5179,6 +5385,16 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fireFormData", 2, prelude_fire_form_data, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fireFormData", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "entryListBusy", 1, prelude_entry_list_busy, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "entryListBusy", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "shared", vm_value_cell(shared), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_implementation_natives(realm, natives);
 	if (status == 0)

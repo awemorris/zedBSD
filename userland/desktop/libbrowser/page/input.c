@@ -1149,7 +1149,7 @@ page_activate_focused(
 	if (kind != DOM_CONTROL_NONE) {
 		error = input_activate_control(page, element, href, found);
 
-		/* The view navigates the page only: a submission in an iframe's document navigated that document's window (page_activate_control). */
+		/* The view navigates the page only: a form's submission is done by its own window's script side (page_activate_control). */
 		if (element->node.document != page->document)
 			*found = 0;
 		return error;
@@ -1192,8 +1192,9 @@ page_activate_focused(
 /*
  * Carries out the activation of the form control a click landed on at a
  * point of the page (the click itself was fired and not canceled): a
- * checkbox or radio button changes, a submit button submits its form, with
- * the location to go to in href and *found set.
+ * checkbox or radio button changes, a submit button submits its form (the
+ * form's window does it through its script side, so *found stays 0 and
+ * href is not used).
  */
 int
 page_click_control(
