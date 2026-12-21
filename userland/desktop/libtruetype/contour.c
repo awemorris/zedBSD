@@ -139,7 +139,6 @@ contour_outline(
 	unsigned glyph,
 	struct truetype_glyph_outline *outline)
 {
-	struct contour_walk walk;
 	const uint8_t *entry;
 	uint32_t offset;
 	uint32_t length;
@@ -196,6 +195,35 @@ contour_outline(
 		outline->y_max = truetype_s16(entry + 8U);
 	}
 
+	/* Gathers the contours, flattening components as they come. */
+	return truetype_contour_points(face, glyph, 0, outline);
+}
+
+/*
+ * Reads one glyph's points and contour ends into the caller's arrays, in
+ * the face's design units, with every component flattened into place; the
+ * metrics truetype_glyph_outline() adds are left alone.  depth is how deep
+ * in a composite the glyph already sits.  The bitmap path in outline.c
+ * reads a composite glyph through this, so that both paths place
+ * components the same way.
+ *
+ * Returns 0, ENOSPC when the arrays are too small (the counts then say what
+ * is needed), or the errno value the glyph's entry was refused with.
+ */
+int
+truetype_contour_points(
+	const struct truetype_face *face,
+	unsigned glyph,
+	unsigned depth,
+	struct truetype_glyph_outline *outline)
+{
+	struct contour_walk walk;
+	int error;
+
+	/* Starts the arrays empty. */
+	outline->point_count = 0;
+	outline->contour_count = 0;
+
 	/* Prepares one walk through the glyph and its components. */
 	walk.face = face;
 	walk.outline = outline;
@@ -203,7 +231,7 @@ contour_outline(
 	walk.overflow = 0;
 
 	/* Gathers the contours, flattening components as they come. */
-	error = contour_load_glyph(&walk, glyph, 0);
+	error = contour_load_glyph(&walk, glyph, depth);
 	if (error != 0)
 		return error;
 
@@ -211,7 +239,7 @@ contour_outline(
 	if (walk.overflow)
 		return ENOSPC;
 
-	/* Succeeded: the outline holds every contour of the glyph. */
+	/* Succeeded: the arrays hold every contour of the glyph. */
 	return 0;
 }
 

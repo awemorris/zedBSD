@@ -16,8 +16,9 @@
  * a screen uses.
  *
  * A composite glyph is built from other glyphs placed at offsets, which is
- * how accented letters are made.  Nesting is bounded so that a font cannot
- * ask this to recurse forever.
+ * how accented letters are made.  It is flattened by the same walk as the
+ * vector outlines (contour.c), which bounds the nesting so that a font
+ * cannot ask this to recurse forever.
  */
 
 #include "internal.h"
@@ -33,14 +34,6 @@
 #define REPEAT		0x08U
 #define X_SAME		0x10U
 #define Y_SAME		0x20U
-
-/* The flags a composite glyph's components carry. */
-#define ARG_WORDS	0x0001U
-#define ARGS_XY		0x0002U
-#define HAVE_SCALE	0x0008U
-#define MORE_COMPONENTS	0x0020U
-#define HAVE_XY_SCALE	0x0040U
-#define HAVE_MATRIX	0x0080U
 
 /*
  * One vertex of a contour being made bold (truetype_outline_embolden): the
@@ -58,7 +51,7 @@ static int load_simple(struct truetype_face *face, const uint8_t *glyf, uint32_t
 static int read_flags(const uint8_t *glyf, uint32_t length, unsigned count, uint32_t *position, uint8_t *flags);
 static int read_coordinates(const uint8_t *glyf, uint32_t length, unsigned count, const uint8_t *flags, uint8_t short_flag, uint8_t same_flag, uint32_t *position, float *values);
 static int trace_contour(struct truetype_outline *outline, const struct truetype_point *raw, unsigned first, unsigned last);
-static int load_composite(struct truetype_face *face, const uint8_t *glyf, uint32_t length, struct truetype_outline *outline, unsigned depth);
+static int load_composite(struct truetype_face *face, unsigned glyph, struct truetype_outline *outline, unsigned depth);
 static void emit_quadratic(struct truetype_outline *outline, struct truetype_point start, struct truetype_point control, struct truetype_point end);
 
 /*
@@ -198,8 +191,8 @@ truetype_advance(
  *
  * Returns 0 (a glyph without an outline adds nothing), EINVAL for a glyph
  * the font does not hold whole, ENOTSUP for more contours or points than
- * an outline holds, ENOSPC when the outline fills up, or ELOOP for
- * components nested too deep.
+ * an outline holds, ENOSPC when the outline fills up, ELOOP for
+ * components nested too deep, or ENOMEM when memory runs out.
  */
 int
 truetype_outline_load(
@@ -233,7 +226,7 @@ truetype_outline_load(
 	if (contours >= 0) {
 		error = load_simple(face, entry, length, outline);
 	} else {
-		error = load_composite(face, entry, length, outline, depth);
+		error = load_composite(face, glyph, outline, depth);
 	}
 
 	/* Reports why the glyph could not be added. */
@@ -842,104 +835,66 @@ trace_contour(
 	return 0;
 }
 
-/* Reads a composite glyph: other glyphs placed at offsets. */
+/*
+ * Reads a composite glyph: other glyphs placed by offsets or by matching
+ * points, each with its scale or matrix.
+ *
+ * The components are flattened in design units the way truetype_glyph_outline()
+ * flattens them (contour.c), so that the two paths agree, and the result is
+ * scaled to pixels and traced like a simple glyph.  Offsets are not rounded
+ * to the pixel grid: ROUND_XY_TO_GRID is for a rasterizer that hints, and
+ * this one does not.
+ */
 static int
 load_composite(
 	struct truetype_face *face,
-	const uint8_t *glyf,
-	uint32_t length,
+	unsigned glyph,
 	struct truetype_outline *outline,
 	unsigned depth)
 {
-	uint32_t position;
-	uint32_t arguments;
-	unsigned flags;
-	unsigned component;
-	unsigned first;
+	struct truetype_point raw[TRUETYPE_POINTS_MAX];
+	unsigned ends[TRUETYPE_CONTOURS_MAX];
+	struct truetype_glyph_outline flat;
 	unsigned index;
-	float offset_x;
-	float offset_y;
+	unsigned first;
+	unsigned contour;
 	float scale;
 	int error;
 
-	/* Refuses a font that nests components deeper than this follows. */
-	if (depth >= TRUETYPE_COMPOSITE_DEPTH)
-		return ELOOP;
+	/* The flattened points, in design units, before they become pixels. */
+	flat.points = malloc(TRUETYPE_POINTS_MAX * sizeof(*flat.points));
+	if (flat.points == NULL)
+		return ENOMEM;
+	flat.point_capacity = TRUETYPE_POINTS_MAX;
+	flat.contour_ends = ends;
+	flat.contour_capacity = TRUETYPE_CONTOURS_MAX;
 
-	/* The components start after the header. */
-	position = 10U;
+	/* Places every component; more than an outline holds is refused. */
+	error = truetype_contour_points(face, glyph, depth, &flat);
+	if (error == ENOSPC)
+		error = ENOTSUP;
+	if (error != 0) {
+		free(flat.points);
+		return error;
+	}
+
+	/* The points in pixels, with y growing upward as the font has it. */
 	scale = truetype_scale(face);
+	for (index = 0; index < flat.point_count; index++) {
+		raw[index].x = flat.points[index].x * scale;
+		raw[index].y = flat.points[index].y * scale;
+		raw[index].on_curve = flat.points[index].on_curve;
+	}
+	free(flat.points);
 
-	/* Adds each component, until one says it is the last. */
-	do {
-		/* Refuses a component header the entry does not hold. */
-		if (position + 4U > length)
-			return EINVAL;
-
-		/* The component's flags and glyph. */
-		flags = truetype_u16(glyf + position);
-		component = truetype_u16(glyf + position + 2U);
-		position += 4U;
-
-		/* The arguments are two words or two bytes. */
-		arguments = 2U;
-		if ((flags & ARG_WORDS) != 0)
-			arguments = 4U;
-
-		/* Refuses arguments the entry does not hold. */
-		if (position + arguments > length)
-			return EINVAL;
-
-		/*
-		 * The arguments are an offset when ARGS_XY is set, and point
-		 * numbers to align otherwise.  Point alignment is rare and is
-		 * not followed here; the component is placed unmoved.
-		 */
-		if ((flags & ARG_WORDS) != 0) {
-			offset_x = (float)truetype_s16(glyf + position);
-			offset_y = (float)truetype_s16(glyf + position + 2U);
-			position += 4U;
-		} else {
-			offset_x = (float)(int8_t)glyf[position];
-			offset_y = (float)(int8_t)glyf[position + 1U];
-			position += 2U;
-		}
-
-		/* Alignment by point number is not followed: the component stays where it is. */
-		if ((flags & ARGS_XY) == 0) {
-			offset_x = 0.0f;
-			offset_y = 0.0f;
-		}
-
-		/*
-		 * A component may carry a scale or a full matrix.  Those are
-		 * skipped: the shapes this draws are upright text, and a
-		 * transformed component is placed without its transform
-		 * rather than refusing the whole glyph.
-		 */
-		if ((flags & HAVE_SCALE) != 0)
-			position += 2U;
-		else if ((flags & HAVE_XY_SCALE) != 0)
-			position += 4U;
-		else if ((flags & HAVE_MATRIX) != 0)
-			position += 8U;
-
-		/* Refuses a transform the entry does not hold. */
-		if (position > length)
-			return EINVAL;
-
-		/* Adds the component glyph's outline, one level deeper. */
-		first = outline->point_count;
-		error = truetype_outline_load(face, component, outline, depth + 1U);
+	/* Traces each contour, turning its curves into segments. */
+	first = 0;
+	for (contour = 0; contour < flat.contour_count; contour++) {
+		error = trace_contour(outline, raw, first, ends[contour]);
 		if (error != 0)
 			return error;
-
-		/* Moves the points this component added into place. */
-		for (index = first; index < outline->point_count; index++) {
-			outline->points[index].x += offset_x * scale;
-			outline->points[index].y += offset_y * scale;
-		}
-	} while ((flags & MORE_COMPONENTS) != 0);
+		first = ends[contour] + 1U;
+	}
 
 	/* Succeeded: every component is added. */
 	return 0;
