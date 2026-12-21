@@ -4,7 +4,7 @@
 
   // ---- import(): the parser turns a dynamic import into a call of this loader (the specifier, the options, the base URL of the script or module it is in, or undefined).
   def(g, '__zedImport', function __zedImport(specifier, options, referrer) {
-    return new Promise(function (resolve, reject) {
+    return new SAFE_PROMISE(function (resolve, reject) {
       var text, type = null, w, keys, i, url, base;
       try {
         text = String(specifier);

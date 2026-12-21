@@ -8,8 +8,8 @@
     var Native = g.PerformanceObserver, Entry = g.PerformanceEntry;
     if (typeof Native !== 'function' || g.LargestContentfulPaint) return;
     var TYPE = 'largest-contentful-paint';
-    var buffer = [], observers = new Set(), largest = 0, active = false, scheduled = false;
-    var reported = new WeakMap(), loads = new WeakMap(), pictures = new Map();
+    var buffer = [], observers = new SAFE_SET(), largest = 0, active = false, scheduled = false;
+    var reported = new WeakMap(), loads = new WeakMap(), pictures = new SAFE_MAP();
     // The callback of each observer: { f: the function, t: native.incumbent() of the script that made the observer }, the
     // realm of that script being the incumbent while f runs (HTML's callback context).
     var CALLBACKS = new SAFE_WEAK_MAP();
@@ -62,7 +62,7 @@
         var entries = o._lcpPending;
         o._lcpPending = [];
         var c = WEAK_MAP_GET(CALLBACKS, o);
-        if (!entries.length || !observers.has(o) || !c) return;
+        if (!entries.length || !SET_HAS(observers, o) || !c) return;
         native.callAs(c.t, c.f, o, list(entries), o);
       }, 0);
     }
@@ -93,12 +93,12 @@
       return element;
     }
     function picture(url) {
-      var p = pictures.get(url);
+      var p = MAP_GET(pictures, url);
       if (!p) {
         p = new Image();
         p.onload = p.onerror = schedule;
         p.src = url;
-        pictures.set(url, p);
+        MAP_SET(pictures, url, p);
       }
       return p.complete && p.naturalWidth > 0 ? p : null;
     }
@@ -157,7 +157,7 @@
         }
       }
       texts.forEach(function (rect, element) { consider(candidates, element, '', area(rect)); });
-      var now = performance.now(), best = null;
+      var now = PERFORMANCE_NOW(), best = null;
       candidates.forEach(function (c) {
         var done = reported.get(c.element) || [];
         done.push(c.key);
@@ -169,7 +169,7 @@
           var pe = new PerformancePaintTiming(KEY);
           hidden(pe, '_n', n); hidden(pe, '_t', now);
           paints.push(pe);
-          observers.forEach(function (o) { if (o._paintWanted) { o._lcpPending.push(pe); deliver(o); } });
+          SET_FOR_EACH(observers, function (o) { if (o._paintWanted) { o._lcpPending.push(pe); deliver(o); } });
         });
       }
       if (best) {
@@ -179,7 +179,7 @@
         hidden(e, '_u', best.url); hidden(e, '_e', best.element);
         hidden(e, '_l', best.url ? Math.min(loads.get(best.element) || now, now) : 0);
         if (buffer.length < 150) buffer.push(e);
-        observers.forEach(function (o) { if (o._lcpWanted) { o._lcpPending.push(e); deliver(o); } });
+        SET_FOR_EACH(observers, function (o) { if (o._lcpWanted) { o._lcpPending.push(e); deliver(o); } });
       }
     }
     // An SVG <image> has no box of its own: its place is its x, y, width and height (its natural size by default)
@@ -208,7 +208,7 @@
       if (r[0] <= 0 && r[1] <= 0 && r[0] + r[2] >= innerWidth && r[1] + r[3] >= innerHeight) return;
       var shownArea = r[2] * r[3], natural = source.naturalWidth * source.naturalHeight, a = area(v);
       if (shownArea > natural && shownArea > 0) a = a * natural / shownArea;
-      if (!loads.has(element)) loads.set(element, performance.now());
+      if (!loads.has(element)) loads.set(element, PERFORMANCE_NOW());
       var key = url, done = reported.get(element);
       if (done && done.indexOf(key) >= 0) return;
       candidates.push({ element: element, url: url, size: Math.floor(a + 1e-6), key: key });
@@ -221,9 +221,9 @@
     function start() {
       if (active) return;
       active = true;
-      new MutationObserver(schedule).observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
-      document.addEventListener('load', function (event) {
-        if (event.target && event.target.nodeType === 1) loads.set(event.target, performance.now());
+      MUTATION_OBSERVER_OBSERVE(new SAFE_MUTATION_OBSERVER(schedule), document, { childList: true, subtree: true, attributes: true, characterData: true });
+      EVENT_TARGET_ADD(document, 'load', function (event) {
+        if (event.target && event.target.nodeType === 1) loads.set(event.target, PERFORMANCE_NOW());
         schedule();
       }, true);
       schedule();
@@ -250,8 +250,8 @@
           var rest = options.entryTypes.filter(function (t) { return t !== TYPE && t !== 'paint'; });
           if (rest.length) super.observe(Object.assign({}, options, { entryTypes: rest }));
         }
-        var fresh = !observers.has(this);
-        observers.add(this);
+        var fresh = !SET_HAS(observers, this);
+        SET_ADD(observers, this);
         if (types.indexOf(TYPE) >= 0) {
           this._lcpWanted = true;
           if (fresh && options.buffered && buffer.length) { this._lcpPending.push.apply(this._lcpPending, buffer); deliver(this); }
@@ -262,7 +262,7 @@
         }
         start();
       }
-      disconnect() { observers.delete(this); this._lcpPending = []; this._lcpWanted = false; this._paintWanted = false; return super.disconnect(); }
+      disconnect() { SET_DELETE(observers, this); this._lcpPending = []; this._lcpWanted = false; this._paintWanted = false; return super.disconnect(); }
       takeRecords() { var mine = this._lcpPending; this._lcpPending = []; return super.takeRecords().concat(mine); }
       static get supportedEntryTypes() { return Object.freeze(Native.supportedEntryTypes.concat([TYPE, 'paint']).filter(function (t, i, a) { return a.indexOf(t) === i; }).sort()); }
     }

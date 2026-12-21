@@ -43,6 +43,6 @@
       if (returnValue !== undefined) hidden(d, '__zedReturn', String(returnValue));
       d.removeAttribute('open');
       if (modal(d)) { hidden(d, '__zedModal', false); native.setPopover(d, false); }
-      Promise.resolve().then(function () { d.dispatchEvent(new Event('close')); });
+      QUEUE_MICROTASK(function () { EVENT_TARGET_DISPATCH(d, new SAFE_EVENT('close')); });
     });
   })();

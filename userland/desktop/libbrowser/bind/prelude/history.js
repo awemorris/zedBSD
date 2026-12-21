@@ -8,7 +8,6 @@
   if (typeof document !== 'undefined' && g.location && !g.navigation) (function () {
     var LocationProto = Object.getPrototypeOf(g.location);
     var hrefGetter = Object.getOwnPropertyDescriptor(LocationProto, 'href').get;
-    var then = Promise.prototype.then;
     function docURL() { return hrefGetter.call(g.location); }
     function noFrag(u) { var i = u.indexOf('#'); return i < 0 ? u : u.slice(0, i); }
     function frag(u) { var i = u.indexOf('#'); return i < 0 ? null : u.slice(i + 1); }
@@ -28,10 +27,10 @@
     }
     function deferred() {
       var d = {};
-      d.promise = new Promise(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });
+      d.promise = new SAFE_PROMISE(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });
       return d;
     }
-    function markHandled(p) { then.call(p, undefined, function () {}); return p; }
+    function markHandled(p) { PROMISE_THEN(p, undefined, function () {}); return p; }
     function baseURL() {
       var b = document.querySelector('base[href]'), p;
       // The initial about:blank document of a frame takes the base URL of its creator, the frame's parent.
@@ -78,7 +77,7 @@
           h = all[type];
           if (typeof v !== 'function' && (typeof v !== 'object' || v === null)) v = null;
           if (v === null) {
-            if (h) { this.removeEventListener(type, h.l); delete all[type]; }
+            if (h) { EVENT_TARGET_REMOVE(this, type, h.l); delete all[type]; }
             return;
           }
           if (h) { h.f = v; h.t = native.incumbent(); return; }
@@ -88,7 +87,7 @@
             if (native.callAs(h.t, h.f, self, e) === false) e.preventDefault();
           };
           all[type] = h;
-          EventTarget.prototype.addEventListener.call(this, type, h.l);
+          EVENT_TARGET_ADD(this, type, h.l);
           if (this === navigation) keepForReuse();
         },
         configurable: true, enumerable: true
@@ -317,7 +316,7 @@
       return t;
     }
     function trackerResult(t) { return { committed: t.committed.promise, finished: t.finished.promise }; }
-    function earlyError(e) { return { committed: Promise.reject(e), finished: Promise.reject(e) }; }
+    function earlyError(e) { return { committed: PROMISE_REJECT(e), finished: PROMISE_REJECT(e) }; }
     function cleanUp(t) {
       if (ongoingTracker === t) ongoingTracker = null;
       else if (t.key !== null && upcomingTraverse.get(t.key) === t) upcomingTraverse.delete(t.key);
@@ -480,7 +479,7 @@
     function waitForAll(list, success, failure) {
       var left = list.length, rejected = false, i;
       for (i = 0; i < list.length; i++) {
-        then.call(list[i], function () { if (--left === 0 && !rejected) success(); },
+        PROMISE_THEN(list[i], function () { if (--left === 0 && !rejected) success(); },
           function (r) { if (rejected) return; rejected = true; failure(r); });
       }
     }
@@ -489,7 +488,7 @@
     // on its initial about:blank has no navigate events, activation or entry state of its own.
     function active() { return native.fullyActive(); }
     // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.
-    function neverSettles() { return { committed: new Promise(function () {}), finished: new Promise(function () {}) }; }
+    function neverSettles() { return { committed: new SAFE_PROMISE(function () {}), finished: new SAFE_PROMISE(function () {}) }; }
     function initialBlank() { return native.initialBlank(); }
     // A navigation to another document in this frame: the entries as they will be, handed to the document that loads.
     function packEntry(e) {
@@ -721,9 +720,9 @@
       }
       promises = [];
       for (i = 0; i < n.handlers.length; i++) {
-        try { promises.push(Promise.resolve(n.handlers[i]())); } catch (e) { promises.push(Promise.reject(e)); }
+        try { promises.push(PROMISE_RESOLVE(n.handlers[i]())); } catch (e) { promises.push(PROMISE_REJECT(e)); }
       }
-      if (!promises.length) promises.push(Promise.resolve());
+      if (!promises.length) promises.push(PROMISE_RESOLVE());
       waitForAll(promises, function () {
         if (controller.signal.aborted) return;
         if (ongoingEvent === event) ongoingEvent = null;
@@ -828,7 +827,7 @@
     }
     function traverseToKey(key, options) {
       var entry = entries[current], t;
-      if (entry.key === key) return { committed: Promise.resolve(nhe(entry)), finished: Promise.resolve(nhe(entry)) };
+      if (entry.key === key) return { committed: PROMISE_RESOLVE(nhe(entry)), finished: PROMISE_RESOLVE(nhe(entry)) };
       t = upcomingTraverse.get(key);
       if (t) return trackerResult(t);
       t = makeTracker(options.info, null, key);
@@ -1300,7 +1299,7 @@
   (function () {
     var active = new Map(), pass = 0;
     function fire(element, type, name, seconds) {
-      element.dispatchEvent(new g.AnimationEvent(type, { bubbles: true, animationName: name, elapsedTime: seconds }));
+      EVENT_TARGET_DISPATCH(element, new g.AnimationEvent(type, { bubbles: true, animationName: name, elapsedTime: seconds }));
     }
     function stop(element, state) {
       var i;
@@ -1362,7 +1361,7 @@
     // The transitions that run: the element, to the properties (by number) of it, to the state of the transition.
     var running = new SAFE_MAP(), runningCount = 0;
     function fire(element, type, property, seconds) {
-      element.dispatchEvent(new SAFE_TRANSITION_EVENT(type, { bubbles: true, propertyName: property, elapsedTime: seconds }));
+      EVENT_TARGET_DISPATCH(element, new SAFE_TRANSITION_EVENT(type, { bubbles: true, propertyName: property, elapsedTime: seconds }));
     }
     function setLive() { native.setTransitionLive(runningCount > 0); }
     // Takes a transition out of the ones that run.
