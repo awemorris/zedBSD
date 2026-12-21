@@ -527,6 +527,8 @@ struct bind_window {
 	 * the steps its frames record, a frame's traverses to an entry when the top-level window undoes or redoes a step.
 	 */
 	struct vm_cell *joint_hook;
+	/* The accessor pair of isTrusted, which every event the window makes has as its own property (NULL until the interfaces are made). */
+	struct vm_cell *event_is_trusted;
 	/* The document of the frame's session history this window's document is (0 until it takes the history). */
 	uint64_t session_doc;
 	/* The session history of the frame of another agent this window is the top-level window of (the frame holds it; NULL for none). */
@@ -1349,6 +1351,7 @@ int bind_element_has_class(const struct dom_element *element, const struct vm_st
 /* Events (event.c). */
 struct bind_event *bind_event_of(vm_value value);
 int bind_event_create(struct bind_window *window, int interface, struct vm_string *type, vm_value *value, struct bind_event **event);
+int bind_event_install(struct bind_window *window);
 int bind_submit_event(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int *canceled);
 int bind_click(struct bind_window *window, struct dom_element *element);
 struct vm_string *bind_element_target(struct dom_element *element, struct dom_element *submitter, int *blank);

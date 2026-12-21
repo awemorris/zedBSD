@@ -68,6 +68,7 @@ static int event_bubbles(struct vm_realm *realm, vm_value this_value, const vm_v
 static int event_cancelable(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_default_prevented(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_is_trusted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_define_is_trusted(struct bind_window *window, struct vm_object *object);
 static int event_time_stamp(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_prevent_default(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_stop_propagation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -133,7 +134,6 @@ static const struct bind_attribute event_attributes[] = {
 	{ "cancelable", event_cancelable, NULL },
 	{ "composed", event_composed, NULL },
 	{ "defaultPrevented", event_default_prevented, NULL },
-	{ "isTrusted", event_is_trusted, NULL },
 	{ "timeStamp", event_time_stamp, NULL },
 	{ NULL, NULL, NULL }
 };
@@ -343,6 +343,59 @@ bind_event_of(
 	return (struct bind_event *)cell;
 }
 
+/* Gives an event its own isTrusted accessor: enumerable, not configurable, and shared by every event of the window. */
+static int
+event_define_is_trusted(
+	struct bind_window *window,
+	struct vm_object *object)
+{
+	struct vm_heap *heap;
+	struct vm_cell *object_root;
+	vm_value key;
+	int status;
+
+	/* The wrapper stays alive while its property is added. */
+	heap = window->realm->heap;
+	object_root = &object->cell;
+	status = vm_heap_add_root(heap, &object_root);
+	if (status != 0)
+		return status;
+	key = vm_key_from_ascii(heap, "isTrusted");
+	status = ENOMEM;
+	if (key != VM_VALUE_EMPTY)
+		status = vm_object_define(heap, object, key, vm_value_cell(window->event_is_trusted), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE);
+	vm_heap_remove_root(heap, &object_root);
+	return status;
+}
+
+/*
+ * Makes the accessor of isTrusted that every event of the window has as
+ * its own property ([LegacyUnforgeable]), in place of one on Event's
+ * prototype.
+ */
+int
+bind_event_install(
+	struct bind_window *window)
+{
+	struct vm_function *getter;
+	struct vm_accessor *accessor;
+	int status;
+
+	/* The getter, named as the getter of an attribute is. */
+	status = js_builtin_function(window->realm, "get isTrusted", 0, event_is_trusted, NULL, &getter);
+	if (status != 0)
+		return status;
+
+	/* The pair, without a setter. */
+	accessor = vm_accessor_create(window->realm->heap, vm_value_cell(getter), VM_VALUE_UNDEFINED);
+	if (accessor == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the window holds the pair for the events it makes. */
+	window->event_is_trusted = &accessor->cell;
+	return 0;
+}
+
 /*
  * Makes an event of an interface (BIND_EVENT or one derived from it) with
  * a type: its state, not dispatched, and its object.
@@ -410,6 +463,15 @@ bind_event_create(
 	/* The wrapper now owns the event state through its internal slot. */
 	object->kind = VM_KIND_PLATFORM;
 	object->internal = vm_value_cell(state);
+
+	/* isTrusted is the event's own property, which a script cannot redefine or remove. */
+	if (window->event_is_trusted != NULL) {
+		status = event_define_is_trusted(window, object);
+		if (status != 0) {
+			vm_heap_remove_root(window->realm->heap, &state_root);
+			return status;
+		}
+	}
 	vm_heap_remove_root(window->realm->heap, &state_root);
 
 	/* Succeeded: the event is made. */
@@ -1011,6 +1073,7 @@ bind_event_construct(
 	struct vm_cell *event_root;
 	struct vm_object *event_object;
 	struct vm_object *subclass;
+	vm_value init;
 	vm_value value;
 	int present;
 	int status;
@@ -1026,6 +1089,13 @@ bind_event_construct(
 	status = bind_to_atom(realm, args[0], 0, &type);
 	if (status != 0)
 		return status;
+
+	/* The init is a dictionary: an object, or null or undefined for none. */
+	init = js_argument(args, count, 1);
+	if (!vm_value_is_object(init) && init != VM_VALUE_NULL && init != VM_VALUE_UNDEFINED) {
+		status = vm_throw_type_error(realm, "Failed to construct the event: The provided value is not of type 'EventInit'.");
+		return status;
+	}
 
 	/* The event. */
 	status = bind_event_create(window, interface, type, result, event);
@@ -1044,15 +1114,15 @@ bind_event_construct(
 	event_object->prototype = subclass;
 
 	/* The init's flags. */
-	status = bind_get_option(realm, js_argument(args, count, 1), "bubbles", &present, &value);
+	status = bind_get_option(realm, init, "bubbles", &present, &value);
 	if (status != 0)
 		goto cleanup;
 	(*event)->bubbles = vm_to_boolean(value);
-	status = bind_get_option(realm, js_argument(args, count, 1), "cancelable", &present, &value);
+	status = bind_get_option(realm, init, "cancelable", &present, &value);
 	if (status != 0)
 		goto cleanup;
 	(*event)->cancelable = vm_to_boolean(value);
-	status = bind_get_option(realm, js_argument(args, count, 1), "composed", &present, &value);
+	status = bind_get_option(realm, init, "composed", &present, &value);
 	if (status != 0)
 		goto cleanup;
 	(*event)->composed = vm_to_boolean(value);
