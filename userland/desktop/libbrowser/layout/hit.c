@@ -568,6 +568,9 @@ hit_lines(
 	layout_unit offset;
 	layout_unit dx;
 	layout_unit dy;
+	layout_unit piece_x;
+	layout_unit piece_y;
+	const struct layout_box *piece;
 	size_t index;
 	size_t item;
 
@@ -602,6 +605,17 @@ hit_lines(
 			/* Atomic content has a separately tested box; text the pointer passes through is not hit. */
 			if (fragment->box->atomic || !hit_target(fragment->box))
 				continue;
+
+			/* A transformed replaced piece of a horizontal line is hit in its border box, where its transform painted it. */
+			piece = fragment->box;
+			if (piece->kind == LAYOUT_REPLACED && box->vertical_inline == 0 && (piece->style->transform_set || piece->style->transform_own != 0)) {
+				piece_x = left + line->left + fragment->x + piece->margin[CSS_LEFT];
+				piece_y = top + line->y + line->baseline + fragment->shift - fragment->ascent + piece->margin[CSS_TOP];
+				if (x >= piece_x && x < piece_x + piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT] &&
+				    y >= piece_y && y < piece_y + piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM])
+					found = piece;
+				continue;
+			}
 
 			/* The run's logical advance maps to the physical y or x axis. */
 			if (box->vertical_inline) {

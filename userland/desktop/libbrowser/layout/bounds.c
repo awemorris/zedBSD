@@ -234,6 +234,7 @@ bounds_lines(
 {
 	const struct layout_line *line;
 	const struct layout_fragment *fragment;
+	const struct layout_box *piece;
 	layout_unit left;
 	layout_unit top;
 	layout_unit x;
@@ -273,11 +274,12 @@ bounds_lines(
 			x = left + line->left + fragment->x;
 			y = top + line->y + line->baseline + fragment->shift - fragment->ascent;
 
-			/* An inline replaced box's piece is its margin box: the box itself is inside the margins. */
+			/* An inline replaced box's piece is its margin box: the box itself is inside the margins, as large as its transform scaled it. */
 			if (fragment->box != NULL && fragment->box->kind == LAYOUT_REPLACED && fragment->box->node == node) {
-				bounds_add(rect, found, x + fragment->box->margin[CSS_LEFT], y + fragment->box->margin[CSS_TOP],
-				    fragment->width - fragment->box->margin[CSS_LEFT] - fragment->box->margin[CSS_RIGHT],
-				    fragment->ascent + fragment->descent - fragment->box->margin[CSS_TOP] - fragment->box->margin[CSS_BOTTOM]);
+				piece = fragment->box;
+				bounds_add(rect, found, x + piece->margin[CSS_LEFT], y + piece->margin[CSS_TOP],
+				    piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT],
+				    piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM]);
 				continue;
 			}
 			bounds_add(rect, found, x, y, fragment->width, fragment->ascent + fragment->descent);

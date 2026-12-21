@@ -82,6 +82,7 @@ static void box_relative_offset(const struct layout_box *box, layout_unit *dx, l
 static void box_relative_within(const struct layout_box *box, const struct layout_box *containing, layout_unit *dx, layout_unit *dy);
 static void box_inline_relative(struct layout_box *block);
 static void box_transform_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
+static void box_replaced_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy, layout_unit *grow);
 static void box_apply_scale(const struct layout_tree *tree, struct layout_box *box);
 static void box_static_inline(const struct layout_box *block, struct layout_box *box, layout_unit x, layout_unit y, size_t *breaks);
 static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
@@ -3557,6 +3558,48 @@ box_transform_offset(
 	*dy += moved_y;
 }
 
+/*
+ * Resolves how the transform of an inline replaced box (a piece of its line,
+ * which the layout does not place as a block) moves its border box: by the
+ * translation, and by where its scale about transform-origin puts the top
+ * left (box_apply_scale scales its size afterwards); grow is how much taller
+ * the scale makes it.
+ */
+static void
+box_replaced_offset(
+	const struct layout_box *box,
+	layout_unit *dx,
+	layout_unit *dy,
+	layout_unit *grow)
+{
+	const struct css_length *origin;
+	float scale_x;
+	float scale_y;
+	layout_unit border_width;
+	layout_unit border_height;
+	layout_unit origin_x;
+	layout_unit origin_y;
+
+	/* The translation. */
+	*dx = 0;
+	*dy = 0;
+	*grow = 0;
+	box_transform_offset(box, dx, dy);
+
+	/* The scale moves the top left toward or away from the origin, as box_apply_scale scales the box. */
+	box_scale_of(box->style, &scale_x, &scale_y);
+	if ((scale_x == 1.0f && scale_y == 1.0f) || scale_x < 0 || scale_y < 0)
+		return;
+	border_width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	border_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	origin = box->style->transform_origin;
+	origin_x = box_length_of(&origin[0], border_width);
+	origin_y = box_length_of(&origin[1], border_height);
+	*dx += origin_x - (layout_unit)((float)origin_x * scale_x);
+	*dy += origin_y - (layout_unit)((float)origin_y * scale_y);
+	*grow = (layout_unit)((float)border_height * scale_y) - border_height;
+}
+
 /* Resolves a relatively positioned box's offsets: left (or minus right), top (or minus bottom); zero otherwise. */
 static void
 box_relative_offset(
@@ -3576,6 +3619,9 @@ box_inline_relative(
 	struct layout_line *line;
 	layout_unit dx;
 	layout_unit dy;
+	layout_unit moved_x;
+	layout_unit moved_y;
+	layout_unit grow;
 	size_t index;
 	size_t at;
 
@@ -3584,14 +3630,22 @@ box_inline_relative(
 		line = &block->lines[index];
 		for (at = 0; at < line->fragment_count; at++) {
 			layout_inline_offset(line->fragments[at].box, block, &dx, &dy);
+
+			/* A replaced piece of a horizontal line moves by its transform too. */
+			grow = 0;
+			if (line->fragments[at].box->kind == LAYOUT_REPLACED && block->vertical_inline == 0) {
+				box_replaced_offset(line->fragments[at].box, &moved_x, &moved_y, &grow);
+				dx += moved_x;
+				dy += moved_y;
+			}
 			line->fragments[at].x += dx;
 			line->fragments[at].shift += dy;
 
 			/* The line's hit band widens to where its fragments are painted. */
 			if (dy < line->relative_low)
 				line->relative_low = dy;
-			if (dy > line->relative_high)
-				line->relative_high = dy;
+			if (dy + grow > line->relative_high)
+				line->relative_high = dy + grow;
 		}
 		for (at = 0; at < line->decoration_count; at++) {
 			layout_inline_offset(line->decorations[at].box, block, &dx, &dy);
