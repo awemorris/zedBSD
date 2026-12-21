@@ -368,6 +368,13 @@ static const struct cascade_hint_keyword cascade_vertical_align[] = {
 	{ NULL, NULL }
 };
 
+/* A MathML element's dir attribute (the user agent's [dir] rules style only HTML elements). */
+static const struct cascade_hint_keyword cascade_direction[] = {
+	{ "ltr", "direction:ltr;" },
+	{ "rtl", "direction:rtl;" },
+	{ NULL, NULL }
+};
+
 /* A <br>'s clear attribute (all and both clear both sides). */
 static const struct cascade_hint_keyword cascade_clear[] = {
 	{ "left", "clear:left;" },
@@ -2411,6 +2418,10 @@ cascade_collect(
 		if (!holds)
 			continue;
 
+		/* The user agent's sheet is the HTML Standard's, whose rules are in the HTML namespace: an SVG or MathML element is not styled by it. */
+		if (sheets[sheet].sheet->origin == CSS_ORIGIN_USER_AGENT && element->ns != DOM_NS_HTML)
+			continue;
+
 		/* The sheet's matching rules. */
 		engine->sheet_owner = sheets[sheet].owner;
 		engine->scope_generation++;
@@ -2588,6 +2599,13 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "height");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_svg_length(&units, "height", value);
+	}
+
+	/* A MathML element's dir attribute is a presentational hint that sets its direction. */
+	if (error == 0 && element->ns == DOM_NS_MATHML) {
+		value = dom_attribute_ascii(element, "dir");
+		if (value != NULL)
+			error = cascade_hint_keywords(&units, value, cascade_direction);
 	}
 
 	/* A line break's clear attribute clears the floats beside it. */

@@ -19,6 +19,9 @@
 /*
  * The sheet's text.  Elements that are not rendered are display: none;
  * the block elements, the headings and the lists get their usual margins.
+ * Every rule is in the HTML namespace: the cascade applies the sheet to
+ * HTML elements only, so [hidden], [popover], [dir] and the element names
+ * do not reach SVG or MathML elements.
  */
 const char css_user_agent_sheet[] =
 	"html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form, header, hr,"
