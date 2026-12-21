@@ -52,6 +52,21 @@ page_fetch_now(
 	struct wb_buffer *content_type,
 	int *status)
 {
+	return page_window_fetch_now(page, NULL, href, kind, bytes, final_url, content_type, status);
+}
+
+/* The same for the document of window (NULL: the page's own), which makes the request. */
+int
+page_window_fetch_now(
+	struct page *page,
+	struct bind_window *window,
+	const char *href,
+	int kind,
+	struct wb_buffer *bytes,
+	struct wb_buffer *final_url,
+	struct wb_buffer *content_type,
+	int *status)
+{
 	struct net_response response;
 	struct net_send send;
 	struct wb_buffer location;
@@ -112,7 +127,7 @@ page_fetch_now(
 	/* Through the loader, waited for. */
 	if (page->loader != NULL) {
 		memset(&send, 0, sizeof(send));
-		page_cookie_send(page, NULL, &send);
+		page_window_cookie_send(page, window, &send);
 		error = page_send_response_now(page, wb_buffer_string(&location), kind, &send, &response);
 	} else {
 		error = page_fetch_response_now(page, wb_buffer_string(&location), kind, &response);
@@ -548,7 +563,7 @@ page_referrer_send(
 	if (error == 0 && text->length != 0)
 		send->referrer = wb_buffer_string(text);
 	send->referrer_policy = bind_window_referrer_policy(window);
-	page_cookie_send(page, window != page->window ? bind_window_origin(window)->text : NULL, send);
+	page_window_cookie_send(page, window, send);
 	return error;
 }
 
@@ -705,16 +720,48 @@ page_cookie_send(
 	send->cookie_top_level = 0;
 }
 
-/* How a script of the page (or of its frame at url) stands to the site of url's cookies (a NET_COOKIE_*). */
+/*
+ * As page_cookie_send, for a request the document of window (NULL: the page's own) makes: started by that document,
+ * and of the site for cookies that its own origin and those of the documents that embed it give ("null" when the
+ * way up cannot be told).
+ */
+void
+page_window_cookie_send(
+	struct page *page,
+	struct bind_window *window,
+	struct net_send *send)
+{
+	struct wb_buffer origins;
+
+	/* The page's own document. */
+	if (window == NULL || window == page->window) {
+		page_cookie_send(page, NULL, send);
+		return;
+	}
+
+	/* A frame's document of the page's agent. */
+	page_cookie_send(page, bind_window_origin(window)->text, send);
+	if (send->cookie_site == NULL)
+		return;
+	wb_buffer_init(&origins);
+	if (page_window_ancestor_origins(page, window, &origins) == 0)
+		send->cookie_site = page_cookie_site_of(&page->cookie_site, NULL, (const char *)origins.data, origins.length);
+	else
+		send->cookie_site = "null";
+	wb_buffer_release(&origins);
+}
+
+/* How a script of the page's document (or of window's, a frame's at url) stands to the site of url's cookies (a NET_COOKIE_*). */
 int
 page_cookie_context(
 	struct page *page,
+	struct bind_window *window,
 	const struct net_url *url)
 {
 	struct net_send send;
 
 	memset(&send, 0, sizeof(send));
-	page_cookie_send(page, NULL, &send);
+	page_window_cookie_send(page, window, &send);
 	send.cookie_initiator = NULL;
 	return net_cookie_context(url, &send);
 }

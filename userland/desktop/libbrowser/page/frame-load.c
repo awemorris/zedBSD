@@ -1677,13 +1677,33 @@ frame_ancestor_origins(
 	struct dom_element *element,
 	struct wb_buffer *out)
 {
-	struct bind_window *window;
-	unsigned depth;
 	int error;
 
-	/* Walks as far up as the URLs do. */
+	/* As far up as the windows go. */
+	error = page_window_ancestor_origins(page, element->node.document->view, out);
+	if (error == ENOENT)
+		error = 0;
+	return error;
+}
+
+/*
+ * Gives the origins of the documents of a window and of those that embed it, nearest first, each ended by LF, the
+ * page's own embedders last.  ENOENT when the way up stops before the page's own window (a window without its
+ * document, or one taken out), out holding what was found; or ENOMEM.
+ */
+int
+page_window_ancestor_origins(
+	struct page *page,
+	struct bind_window *window,
+	struct wb_buffer *out)
+{
+	unsigned depth;
+	int whole;
+	int error;
+
+	/* Walks as far up as the windows do. */
 	error = 0;
-	window = element->node.document->view;
+	whole = 0;
 	depth = 0;
 	while (window != NULL && !window->detached && window->document != NULL && depth <= 64U) {
 		error = frame_window_origin(window, out);
@@ -1691,8 +1711,10 @@ frame_ancestor_origins(
 			error = wb_buffer_append(out, "\n", 1);
 		if (error != 0)
 			return error;
-		if (window->frame == NULL)
+		if (window->frame == NULL) {
+			whole = 1;
 			break;
+		}
 		window = window->frame->node.document->view;
 		depth++;
 	}
@@ -1703,8 +1725,8 @@ frame_ancestor_origins(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: out holds every embedding origin. */
-	return 0;
+	/* Succeeded: out holds every embedding origin, or what there is of them. */
+	return whole ? 0 : ENOENT;
 }
 
 /*
@@ -2647,7 +2669,7 @@ frame_load_inline(
 		if (error == 0)
 			error = net_url_serialize(&parsed, 0, &location);
 		if (error == 0)
-			error = page_fetch_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
+			error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)

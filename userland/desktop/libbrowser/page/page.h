@@ -795,9 +795,12 @@ void page_net_process(struct net_loader *loader);
 int page_net_is_remote(const char *location);
 int page_net_fetch(struct net_loader *loader, const char *location, int kind, const char *referrer, int policy, const struct net_send *cookies, page_request_done done, void *context, struct net_request **request);
 void page_cookie_send(struct page *page, const char *initiator, struct net_send *send);
+void page_window_cookie_send(struct page *page, struct bind_window *window, struct net_send *send);
 const char *page_cookie_initiator(struct page *page);
 const char *page_cookie_site_of(struct wb_buffer *out, const char *own, const char *lines, size_t length);
-int page_cookie_context(struct page *page, const struct net_url *url);
+int page_cookie_context(struct page *page, struct bind_window *window, const struct net_url *url);
+/* The origins of the documents of a window and of those that embed it, nearest first, each ended by LF (frame-load.c). */
+int page_window_ancestor_origins(struct page *page, struct bind_window *window, struct wb_buffer *out);
 int page_referrer_send(struct page *page, struct bind_window *window, struct wb_buffer *text, struct net_send *send);
 int page_set_referrer(struct page *page, const char *referrer, int policy, const char *url);
 int page_referrer_text(struct page *page, struct wb_buffer *text);
@@ -989,6 +992,7 @@ int page_fetch(struct net_cookie_jar *jar, const char *base, const char *href, s
 /* Fresh response storage receives owned metadata/body, or an empty response on failure. */
 int page_fetch_response(struct net_cookie_jar *jar, const char *base, const char *href, struct net_response *response);
 int page_fetch_now(struct page *page, const char *href, int kind, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
+int page_window_fetch_now(struct page *page, struct bind_window *window, const char *href, int kind, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
 int page_fetch_response_now(struct page *page, const char *location, int kind, struct net_response *response);
 /* The same with a method, headers and body (send; NULL is a plain GET), for a synchronous XMLHttpRequest. */
 int page_send_response_now(struct page *page, const char *location, int kind, const struct net_send *send, struct net_response *response);

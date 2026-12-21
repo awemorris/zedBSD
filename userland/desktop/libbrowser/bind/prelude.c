@@ -4578,6 +4578,7 @@ prelude_send(
 		request.credentials = credentials;
 		request.mode = mode;
 		request.origin = has_origin ? wb_buffer_string(&origin) : NULL;
+		request.window = window;
 		handle = NULL;
 		if (status == 0) {
 			status = ENOSYS;
@@ -4814,6 +4815,7 @@ prelude_sync_send(
 		request.credentials = credentials;
 		request.mode = mode;
 		request.origin = has_origin ? wb_buffer_string(&origin) : NULL;
+		request.window = window;
 		got.error = ENOSYS;
 		if (status == 0)
 			status = window->host.request_sync(window->host.context, &request, prelude_sync_done, &got);

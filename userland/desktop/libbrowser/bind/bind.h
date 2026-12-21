@@ -320,7 +320,8 @@ struct bind_image {
  * (the cookies sent and kept, and the CORS check of another origin's
  * response: refused, or opaque for no-cors).  origin is the origin the
  * request is made from when it is not the page's own (a frame's: "null" for
- * an opaque one, or scheme://host[:port]); NULL for the page's.
+ * an opaque one, or scheme://host[:port]); NULL for the page's.  window is
+ * the window whose document makes the request (NULL: the page's own).
  */
 struct bind_request {
 	const char *method;
@@ -331,6 +332,7 @@ struct bind_request {
 	int credentials;
 	int mode;
 	const char *origin;
+	struct bind_window *window;
 };
 
 /*
@@ -577,11 +579,11 @@ struct bind_host {
 	 */
 	int (*url_set)(void *context, const char *href, size_t length);
 	/*
-	 * Reads and sets the cookies a script may see for a URL (url, of url_length bytes; NULL: the page's own URL): the
-	 * document a frame of the page's agent shows gives its own.
+	 * Reads and sets the cookies a script of window's document may see for a URL (url, of url_length bytes; NULL: the
+	 * page's own URL): the document a frame of the page's agent shows gives its own.
 	 */
-	int (*cookie_get)(void *context, const char *url, size_t url_length, struct wb_buffer *out);
-	int (*cookie_set)(void *context, const char *url, size_t url_length, const char *text, size_t length);
+	int (*cookie_get)(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
+	int (*cookie_set)(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
 	struct css_engine *(*selector_engine)(void *context);
 	/* May copy no_generated_box proof even when the ordinary bounds query returns zero. */
 	int (*node_box)(void *context, struct dom_node *node, struct bind_box *box);

@@ -43,6 +43,7 @@
 #include "base/os-time.h"
 #include "base/stats.h"
 #include "base/thread.h"
+#include "bind/internal.h"
 #include "net/net.h"
 #include "page/page.h"
 #include "paint/gpu.h"
@@ -5786,7 +5787,7 @@ view_prefetch_start(
 			policy = net_http_referrer_policy_header(view->arrived_headers, view->arrived_headers_length);
 		memset(&cookies, 0, sizeof(cookies));
 		cookies.cookie_site = url;
-		cookies.cookie_initiator = url;
+		cookies.cookie_initiator = (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0 ? "null" : url;
 		error = page_net_fetch(view->loader, location, *(const int *)wb_vector_at(&kinds, index), url, policy, &cookies, view_prefetch_arrived, script, &script->request);
 		if (error != 0) {
 			script->request = NULL;
