@@ -202,9 +202,9 @@ layout_control_line(
 	if (style->line_height.unit == CSS_UNIT_PX)
 		height = layout_from_px(style->line_height.value);
 
-	/* Half the leading above the ascent. */
+	/* Half the leading (to whole pixels) above the ascent. */
 	*line = height;
-	*ascent = (layout_unit)metrics.ascent * LAYOUT_UNIT + (height - content) / 2;
+	*ascent = (layout_unit)metrics.ascent * LAYOUT_UNIT + layout_leading_above(height - content);
 
 	/* Succeeded: the line is measured. */
 	return 0;
