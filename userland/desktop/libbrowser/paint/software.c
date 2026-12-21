@@ -631,6 +631,8 @@ software_backdrop(
 					inside = 0.0f;
 				pixel_cover *= inside;
 			}
+			if (clip->round_count > 0)
+				pixel_cover *= paint_clip_cover(clip, first_x + x, first_y + y);
 			if (pixel_cover < 1.0f) {
 				red = red * pixel_cover + (float)((pixel >> 16) & 0xffU) / 255.0f * (1.0f - pixel_cover);
 				green = green * pixel_cover + (float)((pixel >> 8) & 0xffU) / 255.0f * (1.0f - pixel_cover);
@@ -717,7 +719,7 @@ software_group_colors(
 			light.pixels[at] = 0xffffffffU;
 		}
 	}
-	memset(&region, 0, sizeof(region));
+	region = *clip;
 	region.left = (float)*first_x;
 	region.top = (float)*first_y;
 	region.right = (float)(*first_x + *width);
@@ -1033,11 +1035,13 @@ software_rect(
 	if (last_y > bitmap->height)
 		last_y = bitmap->height;
 
-	/* Each pixel takes the color by the share of its square the rectangle covers. */
+	/* Each pixel takes the color by the share of its square the rectangle covers (and the clips' corners leave). */
 	for (y = first_y; y < last_y; y++) {
 		coverage_y = software_overlap(top, bottom, y);
 		for (x = first_x; x < last_x; x++) {
 			coverage_x = software_overlap(left, right, x);
+			if (clip->round_count > 0)
+				coverage_x *= paint_clip_cover(clip, x, y);
 			software_blend(bitmap, x, y, item->color, coverage_x * coverage_y, 1);
 		}
 	}
@@ -1140,6 +1144,8 @@ software_image(
 			texel = image->pixels[(size_t)v * (size_t)image->width + (size_t)u];
 			if (fade != 255U)
 				texel = (texel & 0x00ffffffU) | ((((texel >> 24) * fade + 127U) / 255U) << 24);
+			if (clip->round_count > 0)
+				coverage_x *= paint_clip_cover(clip, x, y);
 			software_blend(bitmap, x, y, texel, coverage_x * coverage_y, 0);
 		}
 	}
@@ -1409,6 +1415,8 @@ software_text(
 				    pixel_y < clip->pixel_top || pixel_y >= clip->pixel_bottom)
 					continue;
 				coverage = (float)glyph.bitmap[(size_t)row * (size_t)glyph.width + (size_t)column] / 255.0f;
+				if (coverage > 0.0f && clip->round_count > 0)
+					coverage *= paint_clip_cover(clip, pixel_x, pixel_y);
 				if (coverage > 0.0f)
 					software_blend(bitmap, pixel_x, pixel_y, item->color, coverage, 1);
 			}

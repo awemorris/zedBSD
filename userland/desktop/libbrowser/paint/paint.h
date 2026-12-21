@@ -69,6 +69,9 @@ enum paint_kind {
 /* The deepest nesting of clips the renderers keep (deeper clips are ignored). */
 #define PAINT_CLIP_DEPTH	64
 
+/* The most clips with rounded corners a drawing cuts by at once (paint_clip.round). */
+#define PAINT_CLIP_ROUNDS	4
+
 /* The axes a clip item leaves open (paint_item.open). */
 #define PAINT_CLIP_OPEN_X	0x1U
 #define PAINT_CLIP_OPEN_Y	0x2U
@@ -113,7 +116,7 @@ struct paint_item {
 	/* A backdrop item's filter functions (the box's style, kept by the page). */
 	const struct css_filter *filters;
 	int filter_count;
-	/* A backdrop item's rounded corners (horizontal and vertical radius of each, clockwise from the top left), when it has any. */
+	/* A backdrop's or a clip's rounded corners (horizontal and vertical radius of each, clockwise from the top left), when it has any. */
 	int rounded;
 	layout_unit radius[4][2];
 	/* A frame item's frame number (PAINT_FRAME). */
@@ -256,9 +259,24 @@ struct paint_bitmap {
 };
 
 /*
+ * A clip's rounded corners while a list is drawn: its rectangle in the
+ * target's pixels (the document scrolled) and each corner's radii,
+ * horizontal then vertical (CSS_TOP_LEFT and on).
+ */
+struct paint_clip_round {
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float radius[4][2];
+};
+
+/*
  * One clip while a list is drawn: its rectangle in the target's pixels
  * (the document scrolled), and the same rounded to whole pixels, which
- * glyphs (drawn on whole pixels) are clipped by.
+ * glyphs (drawn on whole pixels) are clipped by, and the rounded corners
+ * of the clips it is inside (the outermost first; those past
+ * PAINT_CLIP_ROUNDS do not cut).
  */
 struct paint_clip {
 	float left;
@@ -269,6 +287,8 @@ struct paint_clip {
 	int pixel_top;
 	int pixel_right;
 	int pixel_bottom;
+	int round_count;
+	struct paint_clip_round round[PAINT_CLIP_ROUNDS];
 };
 
 /*
@@ -341,6 +361,8 @@ void paint_clips_init(struct paint_clips *clips, int width, int height);
 void paint_clips_push(struct paint_clips *clips, const struct paint_item *item, layout_unit scroll_y);
 void paint_clips_pop(struct paint_clips *clips);
 const struct paint_clip *paint_clips_top(const struct paint_clips *clips);
+void paint_clip_round_span(const struct paint_clip_round *round, float y, float *left, float *right);
+float paint_clip_cover(const struct paint_clip *clip, int x, int y);
 
 /*
  * A filtered group drawn apart by the CPU renderer, in the target's pixels, straight alpha; the caller frees pixels.

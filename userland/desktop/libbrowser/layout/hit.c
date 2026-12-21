@@ -477,19 +477,24 @@ list_sort_items(
 	}
 }
 
-/* Tells whether a box's border box holds a point. */
+/* Tells whether a box's border box holds a point (not outside its rounded corners). */
 static int
 hit_inside(
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y)
 {
+	layout_unit radius[4][2];
 	layout_unit width;
 	layout_unit height;
 
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	return x >= box->x && x < box->x + width && y >= box->y && y < box->y + height;
+	if (x < box->x || x >= box->x + width || y < box->y || y >= box->y + height)
+		return 0;
+	if (!layout_border_radii(box, radius))
+		return 1;
+	return layout_round_holds(box->x, box->y, width, height, radius, x, y);
 }
 
 /* Searches a block and its descendants for the text under a point. */
@@ -662,8 +667,6 @@ hit_flow_block(
 {
 	const struct layout_box *child;
 	const struct layout_box *found;
-	layout_unit width;
-	layout_unit height;
 	int inside;
 	int clipped;
 
@@ -682,9 +685,7 @@ hit_flow_block(
 		return;
 
 	/* The box itself is hit only inside its border box; its content only inside its padding box when it clips its overflow (on the axes it clips). */
-	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	inside = x >= box->x && x < box->x + width && y >= box->y && y < box->y + height;
+	inside = hit_inside(box, x, y);
 	clipped = hit_clipped_out(box, x, y);
 	if (!inside && clipped)
 		return;
@@ -890,10 +891,7 @@ hit_item(
 	/* An item over the point without text of its own covers the ones under it (one the pointer passes through does not), where its scale puts it. */
 	if (!text || !hit_target(item) || !hit_unscale(item, &x, &y))
 		return 0;
-	if (x >= item->x && x < item->x + item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->width + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT] &&
-	    y >= item->y && y < item->y + item->border[CSS_TOP] + item->padding[CSS_TOP] + item->height + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM])
-		return 1;
-	return 0;
+	return hit_inside(item, x, y);
 }
 
 /* Orders two items of a container as they paint: by order, then in document order. */
@@ -947,8 +945,6 @@ hit_turn(
 {
 	const struct layout_box *box;
 	const struct layout_box *found;
-	layout_unit width;
-	layout_unit height;
 
 	/* The point where the layer is painted, its ancestors' scales undone (it is painted apart from them). */
 	box = turn->box;
@@ -966,11 +962,7 @@ hit_turn(
 	}
 
 	/* The background: the box itself when its border box holds the point and a block is wanted. */
-	if (what != HIT_ANY || box->anchor_hidden || !hit_target(box) || !hit_unscale(box, &x, &y))
-		return NULL;
-	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	if (x < box->x || x >= box->x + width || y < box->y || y >= box->y + height)
+	if (what != HIT_ANY || box->anchor_hidden || !hit_target(box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y))
 		return NULL;
 	return box;
 }
@@ -1093,7 +1085,8 @@ hit_unclipped(
 /*
  * Tells whether a point is where a box that clips its overflow paints none of
  * its content: outside its padding box on an axis it clips (an axis left
- * visible beside clip is not clipped).
+ * visible beside clip is not clipped), or, clipped on both, outside the
+ * padding box's rounded corners.
  */
 static int
 hit_clipped_out(
@@ -1101,8 +1094,11 @@ hit_clipped_out(
 	layout_unit x,
 	layout_unit y)
 {
+	layout_unit radius[4][2];
 	layout_unit left;
 	layout_unit top;
+	layout_unit width;
+	layout_unit height;
 	unsigned axes;
 
 	/* A box that does not clip leaves its overflow everywhere. */
@@ -1113,13 +1109,17 @@ hit_clipped_out(
 	/* The padding box, on each axis the box clips. */
 	left = box->x + box->border[CSS_LEFT];
 	top = box->y + box->border[CSS_TOP];
-	if ((axes & LAYOUT_CLIP_X) != 0U &&
-	    (x < left || x >= left + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT]))
+	width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+	height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+	if ((axes & LAYOUT_CLIP_X) != 0U && (x < left || x >= left + width))
 		return 1;
-	if ((axes & LAYOUT_CLIP_Y) != 0U &&
-	    (y < top || y >= top + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM]))
+	if ((axes & LAYOUT_CLIP_Y) != 0U && (y < top || y >= top + height))
 		return 1;
-	return 0;
+
+	/* The corners are cut only where both axes are. */
+	if (axes != (LAYOUT_CLIP_X | LAYOUT_CLIP_Y) || !layout_padding_radii(box, radius))
+		return 0;
+	return !layout_round_holds(left, top, width, height, radius, x, y);
 }
 
 /*
