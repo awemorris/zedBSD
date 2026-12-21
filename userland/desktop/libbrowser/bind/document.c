@@ -903,8 +903,21 @@ document_open(
 		return status;
 	}
 
-	/* Primary replacement and the separate Window.open overload have no child stream here. */
+	/* A primary Page's script run by its parser opens nothing and gets the document back. */
 	window = document->view;
+	if (count < 3U && window != NULL && !window->owned && !window->detached) {
+		status = ENOTSUP;
+		if (window->host.document_open != NULL)
+			status = window->host.document_open(window->host.context);
+		if (status == 0) {
+			*result = this_value;
+			return 0;
+		}
+		if (status != ENOTSUP)
+			return status;
+	}
+
+	/* Primary replacement and the separate Window.open overload have no child stream here. */
 	if (count >= 3U ||
 	    window == NULL ||
 	    !window->owned ||

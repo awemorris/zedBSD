@@ -699,6 +699,8 @@ struct bind_host {
 	int (*pointer_capture)(void *context, struct dom_element *element, int32_t id, int op, int *answer);
 	/* Inserts into the active parser; ENOTSUP when no insertion point exists. */
 	int (*document_write)(void *context, const uint16_t *units, size_t length);
+	/* Opens the document's stream: 0 when the active parser is running a script (open then does nothing), ENOTSUP otherwise (may be NULL). */
+	int (*document_open)(void *context);
 	/* A media element's state and what a script asks of it (BIND_MEDIA_*); fills state. */
 	int (*media)(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 	/* Appends a media element's time ranges (BIND_MEDIA_BUFFERED, _SEEKABLE or _PLAYED) as pairs of doubles, start and end. */
