@@ -1442,11 +1442,18 @@ font_own_find(
 	uint32_t code_point,
 	int *face_index)
 {
+	unsigned index;
+
 	/* The font's own face. */
 	*face_index = font->face;
 	if (code_point == 0xa0U)
 		code_point = 0x20U;
-	return truetype_glyph_index(system->faces[*face_index].face, code_point);
+	index = truetype_glyph_index(system->faces[*face_index].face, code_point);
+
+	/* The non-breaking hyphen and the figure dash are the hyphen when the face lacks them. */
+	if (index == 0 && (code_point == 0x2011U || code_point == 0x2012U))
+		index = truetype_glyph_index(system->faces[*face_index].face, 0x2dU);
+	return index;
 }
 
 /*
