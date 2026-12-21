@@ -36,4 +36,5 @@ CONFIG_USERLAND_PROGRAMS          += \
 	sh \
 	uname \
 	readelf \
+	ranlib \
 	objdump

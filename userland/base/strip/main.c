@@ -14,6 +14,10 @@
  * that of linking with the option that omits symbols.  An archive has the
  * same done to each object it holds, and keeps its symbol index when it had
  * one.  A file that has nothing to remove is left untouched.
+ *
+ * With the option that removes only the debugging sections the symbol table
+ * stays.  With an output file the operand is left as it is and the result is
+ * written to the output file.
  */
 
 #include "userland/base/common/archive.h"
@@ -38,12 +42,21 @@
  */
 static const char *program = "strip";
 
+/*
+ * Whether only the debugging sections are removed and the symbol table stays.
+ *
+ * It is set once by the options before any file is read and never changes.
+ */
+static int debug_only;
+
 static void usage(void);
+static void translate_long_options(int argc, char **argv);
+static int strip_object(const unsigned char *data, size_t size, unsigned char **out, size_t *out_size);
 static void report(const char *path, const char *member, const char *message);
-static int strip_path(const char *path);
+static int strip_path(const char *path, const char *output);
 static int read_whole_file(int fd, const struct stat *status, unsigned char **data, size_t *size);
-static int strip_elf_file(const char *path, const struct stat *status, const unsigned char *data, size_t size);
-static int strip_archive_file(const char *path, const struct stat *status, const unsigned char *data, size_t size);
+static int strip_elf_file(const char *path, const char *output, const struct stat *status, const unsigned char *data, size_t size);
+static int strip_archive_file(const char *path, const char *output, const struct stat *status, const unsigned char *data, size_t size);
 static int strip_archive_members(const char *path, struct archive_file *archive, int *stripped);
 static int is_index_member(const struct archive_member *member);
 static void remove_member(struct archive_file *archive, size_t index);
@@ -62,12 +75,33 @@ main(
 	int failed;
 	int option;
 	int status;
+	const char *output;
 
-	/* Rejects any option; the command has none. */
-	option = getopt(argc, argv, "");
-	if (option != -1) {
-		usage();
-		return 2;
+	/* Reads the options, after the long spellings are turned into short ones. */
+	translate_long_options(argc, argv);
+	output = NULL;
+	debug_only = 0;
+	for (;;) {
+		option = getopt(argc, argv, "gSso:");
+		if (option == -1)
+			break;
+
+		/* Dispatches the option. */
+		switch (option) {
+		case 'g':
+		case 'S':
+			debug_only = 1;
+			break;
+		case 's':
+			debug_only = 0;
+			break;
+		case 'o':
+			output = optarg;
+			break;
+		default:
+			usage();
+			return 2;
+		}
 	}
 
 	/* Requires at least one file. */
@@ -76,10 +110,16 @@ main(
 		return 2;
 	}
 
+	/* One output file takes the result of one operand only. */
+	if (output != NULL && argc - optind != 1) {
+		usage();
+		return 2;
+	}
+
 	/* Strips each operand, carrying on after a failure. */
 	failed = 0;
 	for (index = optind; index < argc; index++) {
-		status = strip_path(argv[index]);
+		status = strip_path(argv[index], output);
 		if (status != 0)
 			failed = 1;
 	}
@@ -93,7 +133,68 @@ static void
 usage(
 	void)
 {
-	fprintf(stderr, "usage: %s file...\n", program);
+	fprintf(stderr, "usage: %s [-gSs] [-o output] file...\n", program);
+}
+
+/*
+ * Replaces each long option with the short option of the same meaning, in
+ * place, so that getopt reads it.  The words after "--" are operands and are
+ * left as they are.
+ */
+static void
+translate_long_options(
+	int argc,
+	char **argv)
+{
+	static const struct {
+		const char *name;
+		char *short_form;
+	} table[] = {
+		{"--strip-all", "-s"},
+		{"--strip-debug", "-g"},
+		{"--strip-unneeded", "-s"}
+	};
+	size_t entry;
+	int index;
+	int different;
+
+	/* Looks at each word up to the end of the options. */
+	for (index = 1; index < argc; index++) {
+		/* The words after "--" are not options. */
+		different = strcmp(argv[index], "--");
+		if (different == 0)
+			break;
+
+		/* Replaces the word when it is a long option that is known. */
+		for (entry = 0; entry < sizeof(table) / sizeof(table[0]); entry++) {
+			different = strcmp(argv[index], table[entry].name);
+			if (different == 0) {
+				argv[index] = table[entry].short_form;
+				break;
+			}
+		}
+	}
+}
+
+/* Removes what the options ask for from one ELF file in memory. */
+static int
+strip_object(
+	const unsigned char *data,
+	size_t size,
+	unsigned char **out,
+	size_t *out_size)
+{
+	int result;
+
+	/* Only the debugging sections go when the options say so. */
+	if (debug_only) {
+		result = elf_strip_debug(data, size, out, out_size);
+		return result;
+	}
+
+	/* Everything not needed to run or link the file goes. */
+	result = elf_strip(data, size, out, out_size);
+	return result;
 }
 
 /* Writes one diagnostic, naming the archive member when there is one. */
@@ -113,10 +214,11 @@ report(
 	fprintf(stderr, "%s: %s: %s\n", program, path, message);
 }
 
-/* Strips one operand and reports whether it failed. */
+/* Strips one operand, into output when there is one, and reports whether it failed. */
 static int
 strip_path(
-	const char *path)
+	const char *path,
+	const char *output)
 {
 	struct stat file_status;
 	unsigned char *data;
@@ -177,9 +279,9 @@ strip_path(
 
 	/* Strips the file in the way its kind needs. */
 	if (is_archive) {
-		status = strip_archive_file(path, &file_status, data, size);
+		status = strip_archive_file(path, output, &file_status, data, size);
 	} else if (is_elf) {
-		status = strip_elf_file(path, &file_status, data, size);
+		status = strip_elf_file(path, output, &file_status, data, size);
 	} else {
 		report(path, NULL, "not a strippable file");
 		status = 1;
@@ -259,29 +361,48 @@ read_whole_file(
 static int
 strip_elf_file(
 	const char *path,
+	const char *output,
 	const struct stat *status,
 	const unsigned char *data,
 	size_t size)
 {
 	unsigned char *stripped;
 	size_t stripped_size;
+	const char *target;
 	int result;
 
-	/* Removes what is not needed to run or link the file. */
-	result = elf_strip(data, size, &stripped, &stripped_size);
+	/* Removes what the options ask for. */
+	result = strip_object(data, size, &stripped, &stripped_size);
 	if (result != 0) {
 		report(path, NULL, strerror(errno));
 		return 1;
 	}
 
-	/* A file with nothing to remove is left as it is. */
-	if (stripped == NULL)
+	/* The result goes to the output file, or in the place of the original. */
+	target = path;
+	if (output != NULL)
+		target = output;
+
+	/* A file with nothing to remove is left as it is, unless an output file wants it. */
+	if (stripped == NULL && output == NULL)
 		return 0;
 
+	/* The output file of a file with nothing to remove holds the bytes of the input. */
+	if (stripped == NULL) {
+		result = replace_file(target, status, data, size);
+		if (result != 0) {
+			report(target, NULL, strerror(errno));
+			return 1;
+		}
+
+		/* Succeeded: the output file is a copy. */
+		return 0;
+	}
+
 	/* Puts the stripped file in the place of the original. */
-	result = replace_file(path, status, stripped, stripped_size);
+	result = replace_file(target, status, stripped, stripped_size);
 	if (result != 0) {
-		report(path, NULL, strerror(errno));
+		report(target, NULL, strerror(errno));
 		free(stripped);
 		return 1;
 	}
@@ -297,6 +418,7 @@ strip_elf_file(
 static int
 strip_archive_file(
 	const char *path,
+	const char *output,
 	const struct stat *status,
 	const unsigned char *data,
 	size_t size)
@@ -307,6 +429,12 @@ strip_archive_file(
 	int stripped;
 	int failed;
 	int result;
+	const char *target;
+
+	/* The result goes to the output file, or in the place of the original. */
+	target = path;
+	if (output != NULL)
+		target = output;
 
 	/* Reads the archive's members. */
 	result = archive_read_memory(data, size, &archive);
@@ -327,9 +455,20 @@ strip_archive_file(
 	stripped = 0;
 	failed = strip_archive_members(path, &archive, &stripped);
 
-	/* An archive in which nothing changed is left as it is. */
+	/* An archive in which nothing changed is left as it is, unless an output file wants it. */
 	if (!stripped) {
 		archive_free(&archive);
+		if (output == NULL)
+			return failed;
+
+		/* The output file holds the bytes of the input. */
+		result = replace_file(target, status, data, size);
+		if (result != 0) {
+			report(target, NULL, strerror(errno));
+			return 1;
+		}
+
+		/* Succeeded: the output file is a copy; a member may still have been refused. */
 		return failed;
 	}
 
@@ -357,9 +496,9 @@ strip_archive_file(
 	}
 
 	/* Writes the archive in place of the original. */
-	result = archive_write_atomic(path, &archive);
+	result = archive_write_atomic(target, &archive);
 	if (result != 0) {
-		report(path, NULL, strerror(errno));
+		report(target, NULL, strerror(errno));
 		archive_free(&archive);
 		return 1;
 	}
@@ -368,9 +507,9 @@ strip_archive_file(
 	archive_free(&archive);
 
 	/* The writer leaves the file open to everyone, so gives back the original permissions. */
-	result = chmod(path, status->st_mode & 07777);
+	result = chmod(target, status->st_mode & 07777);
 	if (result != 0) {
-		report(path, NULL, strerror(errno));
+		report(target, NULL, strerror(errno));
 		return 1;
 	}
 
@@ -412,7 +551,7 @@ strip_archive_members(
 			continue;
 
 		/* Removes what is not needed from the object. */
-		result = elf_strip(member->data, member->size, &output, &output_size);
+		result = strip_object(member->data, member->size, &output, &output_size);
 
 		/* An object this command cannot rewrite is kept and reported. */
 		if (result != 0 && (errno == EINVAL || errno == ENOTSUP)) {

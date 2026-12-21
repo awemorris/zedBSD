@@ -121,7 +121,6 @@ static void refuse(const struct objcopy_options *options, const char *text);
 static void refuse_removal(const struct objcopy_options *options, const char *name, const char *why);
 static void refuse_referrer(const struct objcopy_options *options, const char *name, const char *referrer);
 static int name_listed(const struct objcopy_names *list, const char *name);
-static int is_debug_name(const char *name);
 static int info_is_section(const struct elf_file *file, const struct elf_file_section *section);
 static int rewrite_open(struct rewrite *state, const struct elf_file *file, const struct objcopy_options *options);
 static void rewrite_release(struct rewrite *state);
@@ -426,35 +425,6 @@ name_listed(
 	return 0;
 }
 
-/* Tells whether a section name is one of the debugging sections. */
-static int
-is_debug_name(
-	const char *name)
-{
-	int different;
-
-	/* The DWARF sections and their compressed spelling. */
-	different = strncmp(name, ".debug", 6);
-	if (different == 0)
-		return 1;
-	different = strncmp(name, ".zdebug", 7);
-	if (different == 0)
-		return 1;
-
-	/* The line table of the older formats. */
-	different = strcmp(name, ".line");
-	if (different == 0)
-		return 1;
-
-	/* The stabs sections. */
-	different = strncmp(name, ".stab", 5);
-	if (different == 0)
-		return 1;
-
-	/* The name is not that of a debugging section. */
-	return 0;
-}
-
 /*
  * Tells whether the sh_info of a section holds the number of another section.
  *
@@ -673,7 +643,7 @@ rewrite_mark_removals(
 
 		/* The debugging sections go when asked. */
 		if (options->strip_debug) {
-			listed = is_debug_name(name);
+			listed = elf_strip_is_debug_name(name);
 			if (listed)
 				state->removed[index] = 1;
 		}
