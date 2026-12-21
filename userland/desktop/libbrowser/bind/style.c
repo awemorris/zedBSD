@@ -1061,7 +1061,7 @@ style_value_close(
 		*out = vm_string_from_units(realm->heap, units.data + start, units.length - start);
 		if (*out == NULL)
 			status = ENOMEM;
-		else if (!style_round_trips(*out, 0))
+		else if ((*out)->length != 0U && !style_round_trips(*out, 0))
 			*out = NULL;
 	}
 	wb_units_release(&units);
@@ -1117,8 +1117,9 @@ style_parse(
 
 /*
  * Reads one declaration ("name: value" with an optional !important) and
- * appends it; one without a name or a value is dropped.  The value of one
- * left open at the end of the text has its quote and parentheses closed.
+ * appends it; one without a name, or without a value when it is not a
+ * custom property's, is dropped.  The value of one left open at the end
+ * of the text has its quote and parentheses closed.
  */
 static int
 style_parse_one(
@@ -1168,9 +1169,8 @@ style_parse_one(
 	style_trim(units, &value_start, &end);
 	important = style_strip_important(units, value_start, &end);
 
-	/* Nothing on either side is no declaration, nor is a value with a second priority. */
-	if (name_end == name_start ||
-	    end == value_start)
+	/* Nothing before the colon is no declaration, nor is a value with a second priority (an empty value is a custom property's alone). */
+	if (name_end == name_start)
 		return 0;
 	stripped = end;
 	if (important && style_strip_important(units, value_start, &stripped))
@@ -1196,6 +1196,10 @@ style_parse_one(
 	    lower.data[0] == '-' &&
 	    lower.data[1] == '-')
 		custom = 1;
+	if (end == value_start && !custom) {
+		wb_units_release(&lower);
+		return 0;
+	}
 	for (index = 0; !custom && index < lower.length; index++) {
 		if (lower.data[index] >= 'A' &&
 		    lower.data[index] <= 'Z')
@@ -1228,7 +1232,7 @@ style_parse_one(
 	}
 
 	/* One that a line break cut in a string does not read back once written, and goes. */
-	if (!open && raw_end != end && (units[end - 1U] == '\\' || style_line_break(units, end, raw_end)) && !style_round_trips(value, 0)) {
+	if (!open && end != value_start && raw_end != end && (units[end - 1U] == '\\' || style_line_break(units, end, raw_end)) && !style_round_trips(value, 0)) {
 		vm_heap_remove_root(realm->heap, &value_root);
 		vm_heap_remove_root(realm->heap, &name_root);
 		return 0;
@@ -1698,8 +1702,8 @@ style_set(
 		goto roots_cleanup;
 	roots[1] = &value->cell;
 
-	/* A value of comments alone is empty, which no declaration reads back. */
-	if (value->length == 0U)
+	/* A value of whitespace or comments alone is empty, which only a custom property's can be. */
+	if (value->length == 0U && !style_name_starts(name, "--"))
 		goto roots_cleanup;
 	status = style_canonical_overflow(realm, name, value, &value);
 	if (status != 0)

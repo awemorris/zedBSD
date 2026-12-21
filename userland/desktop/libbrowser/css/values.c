@@ -1380,6 +1380,7 @@ static int values_background_size(struct css_parse *parse, const struct css_toke
 static int values_mask_pair(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
 static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_takes_length(int property);
+static int values_nonnegative(int property);
 static int values_flex(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_unitless_function(const struct css_token *tokens, size_t count);
 static int values_flex_number(struct css_parse *parse, const struct css_token *tokens, size_t count, float *number);
@@ -2690,6 +2691,12 @@ values_single(
 	if (count == 0)
 		return EINVAL;
 	memset(value, 0, sizeof(*value));
+
+	/* A negative number, percentage or length written out is no value of a property that cannot be negative. */
+	if (count == 1 && values_nonnegative(property) &&
+	    (tokens[0].type == CSS_TOKEN_NUMBER || tokens[0].type == CSS_TOKEN_PERCENTAGE || tokens[0].type == CSS_TOKEN_DIMENSION) &&
+	    tokens[0].number < 0)
+		return EINVAL;
 
 	/* A background longhand with a comma has a value for each layer. */
 	if ((property == CSS_PROP_BACKGROUND_IMAGE ||
@@ -6539,10 +6546,12 @@ values_size_parts(
 	if (width->keyword != CSS_UNIT_AUTO)
 		return 0;
 
-	/* The width: a length, a percentage or auto. */
+	/* The width: a length, a percentage or auto, not negative. */
 	error = values_length(parts[0], 1, width);
 	if (error != 0)
 		return error;
+	if (width->kind == CSS_VALUE_LENGTH && width->number < 0)
+		return EINVAL;
 	if (count == 1)
 		return 0;
 
@@ -6550,6 +6559,8 @@ values_size_parts(
 	error = values_length(parts[1], 1, height);
 	if (error != 0)
 		return error;
+	if (height->kind == CSS_VALUE_LENGTH && height->number < 0)
+		return EINVAL;
 
 	/* Succeeded: both sides. */
 	return 0;
@@ -6875,6 +6886,35 @@ values_background_list(
 
 	/* Succeeded: the list has the kept entries. */
 	return 0;
+}
+
+/*
+ * Tells whether a longhand (in its physical grammar) cannot be negative,
+ * where a negative number written out makes the declaration invalid; a
+ * calculation is kept and held in range when it is used.
+ */
+static int
+values_nonnegative(
+	int property)
+{
+	/* The sizes, the border and outline widths, the spacing, the font's size and line height, and the gaps. */
+	if (property >= CSS_PROP_WIDTH && property <= CSS_PROP_MAX_HEIGHT)
+		return 1;
+	if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH)
+		return 1;
+	switch (property) {
+	case CSS_PROP_OUTLINE_WIDTH:
+	case CSS_PROP_TEXT_STROKE_WIDTH:
+	case CSS_PROP_BORDER_SPACING_X:
+	case CSS_PROP_BORDER_SPACING_Y:
+	case CSS_PROP_FONT_SIZE:
+	case CSS_PROP_LINE_HEIGHT:
+	case CSS_PROP_ROW_GAP:
+	case CSS_PROP_COLUMN_GAP:
+		return 1;
+	default:
+		return 0;
+	}
 }
 
 /* Tells whether a longhand takes a length, and so may take a calculation. */
@@ -8835,8 +8875,10 @@ values_one_shadow(
 			return error;
 	}
 
-	/* The two offsets are required. */
+	/* The two offsets are required, and a blur written out cannot be negative. */
 	if (lengths_seen < 2U)
+		return EINVAL;
+	if (lengths_seen > 2U && shadow->lengths[2].unit != CSS_DUNIT_CALC && shadow->lengths[2].number < 0)
 		return EINVAL;
 
 	/* Succeeded: the shadow is parsed. */
