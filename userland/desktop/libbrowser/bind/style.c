@@ -66,11 +66,15 @@ struct style_list {
 	unsigned rooted;
 };
 
+/* The deepest blocks whose closing characters are told apart (deeper ones close at any). */
+#define STYLE_SCAN_NEST	64U
+
 /*
  * What the cutting of a declaration block has open at a point of its
  * text, read as the style sheet tokenizer reads it: a string (its quote),
- * a comment, and the parentheses, brackets and braces, counted together
- * as the style sheet parser counts them.
+ * a comment, and the parentheses, brackets and braces, each waiting for
+ * its own closing character (closers) as the style sheet parser reads
+ * them.
  */
 struct style_scan {
 	uint16_t quote;
@@ -80,6 +84,7 @@ struct style_scan {
 	uint8_t url;
 	uint8_t hex;
 	uint32_t depth;
+	uint16_t closers[STYLE_SCAN_NEST];
 };
 
 /*
@@ -142,6 +147,7 @@ static int style_round_trips(const struct vm_string *text, int name);
 static int style_value_close(struct vm_realm *realm, struct vm_string *value, struct vm_string **out);
 static int style_parse_one(struct vm_realm *realm, const uint16_t *units, size_t start, size_t end, int open, struct style_list *list);
 static int style_line_break(const uint16_t *units, size_t start, size_t end);
+static int style_value_suspect(const uint16_t *units, size_t start, size_t end);
 static int style_name_decode(const uint16_t *units, size_t start, size_t end, struct wb_units *out, int *ok);
 static void style_trim(const uint16_t *units, size_t *start, size_t *end);
 static int style_strip_important(const uint16_t *units, size_t start, size_t *end);
@@ -819,13 +825,17 @@ style_scan_step(
 	/* A name after a number sign or an at sign is a hash or an at-keyword, not "url". */
 	scan->ident = unit == '#' || unit == '@' ? 4 : 0;
 
-	/* Anything else: a quote, the blocks, and the caller's characters. */
-	if (unit == '"' || unit == '\'')
+	/* Anything else: a quote, the blocks (a closing character of another kind is one of the block's), and the caller's characters. */
+	if (unit == '"' || unit == '\'') {
 		scan->quote = (uint16_t)unit;
-	else if (unit == '(' || unit == '[' || unit == '{')
+	} else if (unit == '(' || unit == '[' || unit == '{') {
+		if (scan->depth < STYLE_SCAN_NEST)
+			scan->closers[scan->depth] = unit == '(' ? ')' : (unit == '[' ? ']' : '}');
 		scan->depth++;
-	else if ((unit == ')' || unit == ']' || unit == '}') && scan->depth > 0)
+	} else if ((unit == ')' || unit == ']' || unit == '}') && scan->depth > 0 &&
+	    (scan->depth > STYLE_SCAN_NEST || scan->closers[scan->depth - 1U] == unit)) {
 		scan->depth--;
+	}
 	return 1;
 }
 
@@ -998,7 +1008,6 @@ style_value_close(
 	static const uint16_t comment_end[2] = { '*', '/' };
 	struct style_scan scan;
 	struct wb_units units;
-	struct wb_units closers;
 	uint16_t unit;
 	int32_t next;
 	size_t start;
@@ -1017,7 +1026,6 @@ style_value_close(
 	/* The trimmed characters, and what is left open at their end. */
 	*out = NULL;
 	wb_units_init(&units);
-	wb_units_init(&closers);
 	status = vm_string_append_units(value, &units);
 	start = 0;
 	end = units.length;
@@ -1035,25 +1043,19 @@ style_value_close(
 		}
 		step = style_scan_step(&scan, unit, next, &plain);
 		stray = plain && unit == '\\';
-
-		/* The closer of each block opened, the latest one last. */
-		if (plain && (unit == '(' || unit == '[' || unit == '{')) {
-			unit = unit == '(' ? ')' : (unit == '[' ? ']' : '}');
-			status = wb_units_append(&closers, &unit, 1);
-		} else if (plain && (unit == ')' || unit == ']' || unit == '}') && closers.length > 0) {
-			closers.length--;
-		}
 	}
 
-	/* The closing characters after them. */
+	/* The closing characters after them, the latest block's first (blocks too deep to tell apart are no value's). */
 	units.length = end;
 	if (status == 0 && scan.quote != 0)
 		status = wb_units_append(&units, &scan.quote, 1);
 	if (status == 0 && scan.comment)
 		status = wb_units_append(&units, comment_end, 2);
-	while (status == 0 && closers.length > 0) {
-		closers.length--;
-		status = wb_units_append(&units, closers.data + closers.length, 1);
+	if (scan.depth > STYLE_SCAN_NEST)
+		stray = 1;
+	while (status == 0 && !stray && scan.depth > 0) {
+		scan.depth--;
+		status = wb_units_append(&units, scan.closers + scan.depth, 1);
 	}
 	if (status == 0 && !stray) {
 		*out = vm_string_from_units(realm->heap, units.data + start, units.length - start);
@@ -1062,7 +1064,6 @@ style_value_close(
 		else if (!style_round_trips(*out, 0))
 			*out = NULL;
 	}
-	wb_units_release(&closers);
 	wb_units_release(&units);
 	return status;
 }
@@ -1245,9 +1246,14 @@ style_parse_one(
 			value_root = &value->cell;
 	}
 
-	/* A declaration is kept when its name reads back as itself and the engine reads it (a custom property's whatever its value). */
+	/*
+	 * A declaration is kept when its name reads back as itself and the
+	 * engine reads it (a custom property's value only when the end
+	 * closed it or it has a character that can make it one the syntax
+	 * does not allow).
+	 */
 	valid = style_name_settable(name);
-	if (status == 0 && valid && !custom)
+	if (status == 0 && valid && (!custom || open || style_value_suspect(units, value_start, end)))
 		status = style_valid(realm, name, value, &valid);
 	if (status == 0 &&
 	    valid)
@@ -1271,6 +1277,34 @@ style_line_break(
 	for (; start < end; start++) {
 		if (units[start] == 0x0a || units[start] == 0x0c || units[start] == 0x0d)
 			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether a custom property's value has a character that can make
+ * it one the syntax does not allow: a quote (a bad string), a closing
+ * parenthesis (a bad URL, or one that closes no block), bracket or brace,
+ * or a "!".
+ */
+static int
+style_value_suspect(
+	const uint16_t *units,
+	size_t start,
+	size_t end)
+{
+	for (; start < end; start++) {
+		switch (units[start]) {
+		case '"':
+		case '\'':
+		case ')':
+		case ']':
+		case '}':
+		case '!':
+			return 1;
+		default:
+			break;
+		}
 	}
 	return 0;
 }
