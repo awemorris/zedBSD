@@ -798,7 +798,8 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
     struct dom_element *source_element);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
-int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *url, int replace);
+int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy,
+    const char *url, int replace);
 /*
  * Writes the origin a window's requests are made from when it is not the page's own (*given 1): "null" for a document of
  * an opaque origin, or its web origin.  *given is 0 for the page's own window (of a web or file origin) and a document of the file profile.
@@ -982,6 +983,8 @@ int bind_run_script(struct bind_window *window, const uint16_t *source, size_t l
 char *bind_take_navigation(struct bind_window *window, int *replace, int *policy);
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
+/* Appends the referrer URL given with that navigation (1; empty: none), else 0 (the window's own document's applies). */
+int bind_navigation_referrer(const struct bind_window *window, struct wb_buffer *out);
 int bind_window_referrer_url(struct bind_window *window, struct wb_buffer *out);
 int bind_window_referrer_policy(struct bind_window *window);
 int bind_document_referrer_policy(struct dom_document *document);
