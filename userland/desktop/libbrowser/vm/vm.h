@@ -163,6 +163,8 @@ struct vm_agent {
 #define VM_OBJECT_TYPED_BIGINT 0x4U
 /* An object that behaves as undefined under typeof, ToBoolean and == (document.all). */
 #define VM_OBJECT_HTMLDDA 0x8U
+/* An object whose native view answers a string key only when the object stores no such property (the window): a cache may read the stored one. */
+#define VM_OBJECT_STRINGS_ORDINARY_FIRST 0x10U
 
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
 #define VM_HINT_DEFAULT 0

@@ -242,6 +242,16 @@ struct vm_position {
  * itself (depth zero).  Shapes are never freed while the heap lives, and a
  * prototype is only compared with the receiver's current one, so nothing
  * the cache keeps needs marking.
+ *
+ * A global variable instruction (get_global, get_global_typeof, put_global)
+ * caches by the shape of the realm's lexicals (shapes[0]) and, when the
+ * name is a property of the global object, its shape (shapes[1]).  depth is
+ * one when the name is a lexical binding, whose slot is read unless it is
+ * still empty (not yet declared), and zero when it is an own data property
+ * of the global object.  reserved counts the times the name could not be
+ * cached (an accessor, a name the prototypes have, or none), after which the
+ * instruction stops trying for a while; such an entry has a depth that no
+ * read or write hits, and only the instruction whose tag it has counts in it.
  */
 #define VM_INLINE_CACHE_DEPTH_MAX	2U
 
@@ -287,7 +297,7 @@ struct vm_code {
 	struct vm_string *source;
 	uint32_t source_start;
 	uint32_t source_end;
-	/* The property instructions' inline caches, made when the code first runs one (a table of cache_mask + 1 entries). */
+	/* The inline caches of the property and global variable instructions, made when the code first runs one (a table of cache_mask + 1 entries). */
 	struct vm_inline_cache *caches;
 	uint32_t cache_mask;
 	uint32_t cache_state;
@@ -380,6 +390,10 @@ int vm_template_instantiate(struct vm_heap *heap, const struct vm_template *temp
 /* Property reads and writes through an instruction's inline cache (access.c). */
 int vm_get_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value base, vm_value key, vm_value *result);
 int vm_set_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value base, vm_value key, vm_value value, int strict);
+
+/* Global variable reads and writes through an instruction's inline cache (access.c). */
+int vm_get_global_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value key, int for_typeof, vm_value *result);
+int vm_put_global_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value key, vm_value value, int strict);
 
 /* Bytecode functions and environments (function.c). */
 extern const struct vm_cell_type vm_env_type;
