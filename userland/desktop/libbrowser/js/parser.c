@@ -33,6 +33,7 @@
 static struct js_node *parser_program(struct js_parser *parser);
 static int parser_run(const uint16_t *source, size_t length, unsigned how, struct js_program *program, struct js_syntax_error *error);
 static int parser_run_lazy(const uint16_t *units, size_t length, uint32_t origin, uint32_t line, uint32_t column, uint32_t state, struct js_program *program, struct js_syntax_error *error);
+static struct js_node *parser_lazy_nameless(struct js_parser *parser, uint32_t line, uint32_t column);
 
 /*
  * Parses a script (or a module, with JS_PARSE_MODULE) into a tree.
@@ -135,10 +136,16 @@ parser_run(
  * Parses the source text of one function again by itself: units are that
  * text (the part of the whole source from origin on, length units), which
  * starts on a line and in a column of the whole source, and state is what
- * the function's node kept of where it was parsed (js_function_context).
- * The program's root is the function's node, with the positions it had in
- * the whole source.  Returns 0, EINVAL with *error (the text is not that
- * function, or has a syntax error) or ENOMEM.
+ * the function's node kept of where it was parsed (js_function_context);
+ * line and column are where that text starts in the whole source
+ * (js_function_start_line and js_function_start_column).  The program's
+ * root is the function's node, with the positions it had in the whole
+ * source.  Returns 0, EINVAL with *error (the text is not that function,
+ * or has a syntax error) or ENOMEM.
+ *
+ * Only program->root is made: the whole source is not in the program
+ * (source and source_length stay 0); the caller keeps it.  The time and
+ * the bytes are counted apart from the whole parse's.
  */
 int
 js_parse_lazy(
@@ -157,11 +164,43 @@ js_parse_lazy(
 	/* Parses, and counts what it took. */
 	started = wb_stats_now_us();
 	status = parser_run_lazy(units, length, origin, line, column, state, program, error);
-	wb_stats_add(WB_STAT_JS_PARSE_US, wb_stats_now_us() - started);
-	wb_stats_add(WB_STAT_JS_PARSE_BYTES, (int64_t)length * 2);
+	wb_stats_add(WB_STAT_JS_REPARSE_US, wb_stats_now_us() - started);
+	wb_stats_add(WB_STAT_JS_REPARSE_BYTES, (int64_t)length * 2);
 
 	/* Succeeded or not: the parse's own result. */
 	return status;
+}
+
+/* Parses the declaration of an exported default function, which may have no name: its prefix (async, function and *) and the function. */
+static struct js_node *
+parser_lazy_nameless(
+	struct js_parser *parser,
+	uint32_t line,
+	uint32_t column)
+{
+	struct js_node *function;
+	uint32_t flags;
+	uint32_t start;
+
+	/* async, function, and *, as stmt_function_declaration reads them. */
+	start = parser->lexer.token.start;
+	flags = 0;
+	if (parser->lexer.token.keyword == JS_W_ASYNC) {
+		flags |= JS_FLAG_ASYNC;
+		js_next(parser);
+	}
+	if (parser->lexer.token.keyword != JS_W_FUNCTION)
+		js_fail(parser, "not a function's source text");
+	js_next(parser);
+	if (parser->lexer.token.punctuator == JS_P_STAR) {
+		js_next(parser);
+		flags |= JS_FLAG_GENERATOR;
+	}
+
+	/* The function, with no name needed; with none, it is named as the export names it. */
+	function = js_parse_function(parser, flags, 1, 1, start, line, column);
+	js_name_default_export(function);
+	return function;
 }
 
 /* Parses a function's source text again (js_parse_lazy without the counting). */
@@ -216,7 +255,9 @@ parser_run_lazy(
 	js_lexer_next(&parser->lexer, 1);
 	root = NULL;
 	constructors = 0;
-	if (form == JS_LAZY_FORM_FUNCTION && (state & JS_LAZY_DECLARATION) != 0U) {
+	if (form == JS_LAZY_FORM_FUNCTION && (state & JS_LAZY_DECLARATION) != 0U && (state & JS_LAZY_NAME_OPTIONAL) != 0U) {
+		root = parser_lazy_nameless(parser, line, column);
+	} else if (form == JS_LAZY_FORM_FUNCTION && (state & JS_LAZY_DECLARATION) != 0U) {
 		root = js_parse_statement_list_item(parser);
 	} else if (form == JS_LAZY_FORM_FUNCTION || form == JS_LAZY_FORM_ARROW) {
 		root = js_parse_assignment(parser);

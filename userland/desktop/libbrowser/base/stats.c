@@ -71,6 +71,8 @@ static const char *const stats_names[] = {
 	"js.exec.us",
 	"js.parse.us",
 	"js.parse.bytes",
+	"js.reparse.us",
+	"js.reparse.bytes",
 	"js.compile.us",
 	"net.requests.count",
 	"net.dns.us",
