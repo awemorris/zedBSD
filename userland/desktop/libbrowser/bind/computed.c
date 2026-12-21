@@ -234,6 +234,21 @@ static PORTABLE_THREAD_LOCAL int computed_pseudo;
 static PORTABLE_THREAD_LOCAL struct vm_string *computed_pseudo_name;
 
 static void computed_trace(struct vm_heap *heap, struct vm_cell *cell);
+static int computed_name_at(const struct vm_object *declaration, uint32_t index, struct vm_string **name);
+static int computed_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int computed_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
+static int computed_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int computed_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int computed_prevent_extensions(struct vm_object *object, int *allowed);
+
+/* The policy of a computed declaration's indexed names: read-only entries for the indices, ordinary properties for every other key. */
+static const struct vm_native_operations computed_native = {
+	computed_get_own,
+	computed_own_keys,
+	computed_define,
+	computed_delete,
+	computed_prevent_extensions
+};
 static int computed_box_shorthand(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result, int *found);
 static int computed_find(const struct vm_string *name, int *property);
 static int computed_value_of(struct vm_realm *realm, struct dom_element *element, int property, vm_value *result);
@@ -848,6 +863,7 @@ bind_get_computed_style(
 	/* The published declaration now traces its private computed-style state. */
 	declaration->kind = VM_KIND_PLATFORM;
 	declaration->internal = vm_value_cell(ref);
+	declaration->native_operations = &computed_native;
 
 	/* Succeeded: the declaration. */
 	*result = vm_value_cell(declaration);
@@ -1060,6 +1076,170 @@ bind_computed_name(
 
 	/* Succeeded: the name. */
 	return computed_entries[index].name;
+}
+
+/*
+ * Reads the name of the property at an index of a computed declaration as
+ * item does, without a realm: the name is left NULL when the index is past
+ * the list (name is NULL to only check the declaration).
+ */
+static int
+computed_name_at(
+	const struct vm_object *declaration,
+	uint32_t index,
+	struct vm_string **name)
+{
+	struct computed_ref *ref;
+	struct dom_node *node;
+	const char *text;
+
+	/* The list is the same for every element; the element only gives the heap. */
+	if (name != NULL)
+		*name = NULL;
+	ref = (struct computed_ref *)vm_value_as_cell(declaration->internal);
+	node = bind_node_of(ref->element);
+	if (node == NULL || node->document == NULL)
+		return 0;
+	text = bind_computed_name(index);
+	if (text == NULL || name == NULL)
+		return 0;
+
+	/* Succeeded: the name, as a string. */
+	*name = vm_string_from_latin1(node->document->heap, (const unsigned char *)text, strlen(text));
+	if (*name == NULL)
+		return ENOMEM;
+	return 0;
+}
+
+/* Supplies the read-only entry of an index that has a name, and leaves every other key to ordinary storage. */
+static int
+computed_get_own(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_property *property)
+{
+	struct vm_string *name;
+	uint32_t index;
+	int is_index;
+	int status;
+
+	/* Only an index is a name's. */
+	is_index = bind_legacy_index_key(key, &index);
+	if (!is_index)
+		return 0;
+
+	/* No name at the index: the ordinary storage decides. */
+	status = computed_name_at(object, index, &name);
+	if (status != 0)
+		return -status;
+	if (name == NULL)
+		return 0;
+
+	/* Succeeded: the name, as an entry that is not writable. */
+	property->temporary = vm_value_cell(name);
+	property->holder = object;
+	property->value = &property->temporary;
+	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
+	return 1;
+}
+
+/* Lists the indices of the names before the ordinary keys. */
+static int
+computed_own_keys(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct wb_vector *keys)
+{
+	vm_value key;
+	char text[11];
+	size_t count;
+	size_t index;
+	int status;
+
+	UNUSED_PARAMETER(object);
+
+	/* Each index as the key a script's access gives it. */
+	count = bind_computed_count();
+	for (index = 0; index < count; index++) {
+		if (index <= (size_t)INT32_MAX) {
+			key = vm_value_int32((int32_t)index);
+		} else {
+			snprintf(text, sizeof(text), "%u", (unsigned)index);
+			key = vm_key_from_ascii(heap, text);
+			if (key == VM_VALUE_EMPTY)
+				return ENOMEM;
+		}
+		status = wb_vector_push(keys, &key);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the keys. */
+	return 0;
+}
+
+/* Refuses to define an index, which has no setter, and leaves every other key ordinary. */
+static int
+computed_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	uint32_t index;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(object);
+	UNUSED_PARAMETER(descriptor);
+
+	/* An index is refused. */
+	*handled = bind_legacy_index_key(key, &index);
+	*done = 0;
+	return 0;
+}
+
+/* Keeps the indices of names, and removes nothing at the other indices. */
+static int
+computed_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	uint32_t index;
+	int is_index;
+
+	UNUSED_PARAMETER(heap);
+	UNUSED_PARAMETER(object);
+
+	/* Every other key is deleted as an ordinary property. */
+	*handled = 0;
+	*deleted = 1;
+	is_index = bind_legacy_index_key(key, &index);
+	if (!is_index)
+		return 0;
+
+	/* An index with a name stays; one without succeeds. */
+	*handled = 1;
+	if (index < bind_computed_count())
+		*deleted = 0;
+	return 0;
+}
+
+/* Refuses to seal a declaration, as a platform object whose indices follow its list. */
+static int
+computed_prevent_extensions(
+	struct vm_object *object,
+	int *allowed)
+{
+	UNUSED_PARAMETER(object);
+
+	/* Refused before any state changes. */
+	*allowed = 0;
+	return 0;
 }
 
 /* Reports the name of the fallback property at a place of its list, or NULL past its end. */
