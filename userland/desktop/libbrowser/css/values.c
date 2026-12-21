@@ -1229,6 +1229,7 @@ static int values_image_set(struct css_parse *parse, const struct css_token *tok
 static int values_view_transition_class(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_effect_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation_single(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_animation_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_animation_one(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static void values_ident_text(const struct css_token *token, int property_name, char *text, size_t size);
@@ -2634,8 +2635,12 @@ values_single(
 	    property == CSS_PROP_ANIMATION_DELAY || property == CSS_PROP_ANIMATION_PLAY_STATE ||
 	    property == CSS_PROP_ANIMATION_TIMING_FUNCTION || property == CSS_PROP_MIX_BLEND_MODE ||
 	    property == CSS_PROP_ANIMATION_ITERATION_COUNT || property == CSS_PROP_ANIMATION_DIRECTION ||
-	    property == CSS_PROP_ISOLATION)
+	    property == CSS_PROP_ISOLATION) {
+		if (property != CSS_PROP_MIX_BLEND_MODE && property != CSS_PROP_ISOLATION &&
+		    values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) < count)
+			return values_animation_list(parse, property, tokens, count, value);
 		return values_animation_single(parse, property, tokens, count, value);
+	}
 
 	/* The transition properties and animation-fill-mode and -composition: comma-separated lists kept as text. */
 	if (property >= CSS_PROP_TRANSITION_PROPERTY && property <= CSS_PROP_ANIMATION_COMPOSITION)
@@ -4990,6 +4995,53 @@ values_animation_single(
 		}
 	}
 	return EINVAL;
+}
+
+/*
+ * Reads an animation longhand that lists a value for each animation, separated by commas.  The style keeps one
+ * animation, the first, as the shorthand does; the others are checked and left out.
+ */
+static int
+values_animation_list(
+	struct css_parse *parse,
+	int property,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct css_value scratch;
+	struct css_value *into;
+	size_t start;
+	size_t end;
+	size_t first;
+	size_t last;
+	int kind;
+	int error;
+
+	into = value;
+	start = 0;
+	for (;;) {
+		/* One item, without the whitespace around it; an empty one or a CSS-wide keyword is not a value. */
+		end = start + values_split_at(tokens + start, count - start, CSS_TOKEN_COMMA, 0);
+		first = start;
+		last = end;
+		while (first < last && tokens[first].type == CSS_TOKEN_WHITESPACE)
+			first++;
+		while (last > first && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
+			last--;
+		if (first == last)
+			return EINVAL;
+		if (last - first == 1U && values_keyword(values_wide, &tokens[first], &kind))
+			return EINVAL;
+		memset(into, 0, sizeof(*into));
+		error = values_animation_single(parse, property, tokens + first, last - first, into);
+		if (error != 0)
+			return error;
+		if (end >= count)
+			return 0;
+		into = &scratch;
+		start = end + 1U;
+	}
 }
 
 /* The blend modes besides normal and plus-lighter; a style's mix_blend_mode is 2 plus the index. */
