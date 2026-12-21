@@ -72,6 +72,9 @@ struct frame_cache_entry {
 	uint64_t stamp;
 	/* Whether a painting of the page asked for the frame since page_frames_prune last looked. */
 	int seen;
+	/* Whether a hit test painted the frame again (frame_hit_repaint), and the page's paint_generation then. */
+	int repainted;
+	uint64_t repainted_at;
 };
 
 /* An iframe element of the page's own document, and how deep it is in it (the depth the walk of the generations counts from). */
@@ -4178,7 +4181,8 @@ page_frames_generation_count(
 
 /*
  * Paints again the document of an iframe whose kept frame may not be read (frame_cache_tree), in a box of a layout,
- * for a hit test outside a painting, a lend and a held painting: 1 when the frame may be read now.
+ * for a hit test outside a painting, a lend and a held painting, once while the page's painting stays the same (a
+ * hit test then finds the iframe itself): 1 when the frame may be read now.
  */
 static int
 frame_hit_repaint(
@@ -4186,12 +4190,17 @@ frame_hit_repaint(
 	const struct dom_element *element,
 	const struct layout_box *box)
 {
+	struct frame_cache_entry *entry;
 	struct bind_window *window;
 	struct paint_frame *frame;
 	layout_unit width;
 	layout_unit height;
 	float zoom;
+	int status;
 
+	entry = frame_cache_find(page, element);
+	if (entry != NULL && entry->repainted && entry->repainted_at == page->paint_generation)
+		return 0;
 	if (page->painting != 0 || page->lending != 0 || page->frame_cache_busy != 0 || vm_thread_is_borrower())
 		return 0;
 	window = bind_frame_child(&element->node);
@@ -4203,10 +4212,16 @@ frame_hit_repaint(
 	zoom = box->style->zoom_eff;
 	if (width <= 0 || height <= 0)
 		return 0;
-	if (frame_make(page, element, width, height, zoom, &frame) != 0 || frame == NULL)
+	status = frame_make(page, element, width, height, zoom, &frame);
+	entry = frame_cache_find(page, element);
+	if (entry != NULL) {
+		entry->repainted = 1;
+		entry->repainted_at = page->paint_generation;
+	}
+	if (status != 0 || frame == NULL)
 		return 0;
 	paint_frame_release(frame);
-	return frame_cache_tree(frame_cache_find(page, element), element) != NULL;
+	return frame_cache_tree(entry, element) != NULL;
 }
 
 /*

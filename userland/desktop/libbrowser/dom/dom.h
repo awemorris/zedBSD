@@ -596,11 +596,15 @@ struct dom_doctype {
 	struct vm_string *system_id;
 };
 
-/* A subtree taken out of a document's trees that the document keeps, the serial it went at (dom_detach_serial) and how many nodes it holds. */
+/*
+ * A subtree taken out of a document's trees that the document keeps, the serial it went at (dom_detach_serial), and
+ * how many nodes and character units (outside the heap) it holds.
+ */
 struct dom_kept {
 	struct dom_node *node;
 	uint64_t serial;
 	size_t nodes;
+	size_t units;
 };
 
 /*
@@ -699,7 +703,7 @@ struct dom_document {
 	/*
 	 * While keep_removed is set (dom_keep_removed), the subtrees taken out of the document's trees that a layout
 	 * made before may hold (taken out of the document, or out of a subtree kept), oldest first: the document keeps
-	 * them alive, as a layout keeps no node alive, and how many nodes they hold.  kept_lost is the serial at which
+	 * them alive, as a layout keeps no node alive, and how many nodes and character units they hold.  kept_lost is the serial at which
 	 * they were all let go and keeping stopped (too many, no memory, the heap full, or a node of the document taken
 	 * to another one): a layout begun before it may hold nodes that are gone.
 	 */
@@ -707,6 +711,7 @@ struct dom_document {
 	size_t kept_count;
 	size_t kept_room;
 	size_t kept_nodes;
+	size_t kept_units;
 	uint64_t kept_lost;
 	int keep_removed;
 	/* Grows only when what the lookup tables below hold may change: a subtree that goes in or out holds an HTML iframe or object or an element with a non-empty id, an attribute named id changes, or the whole document changes.  It is not a generation of the tree's shape in general: a child going in or out without those does not grow it. */

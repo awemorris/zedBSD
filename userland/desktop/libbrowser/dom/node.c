@@ -60,9 +60,13 @@ static int node_attribute_notify(struct dom_element *element, struct vm_string *
 static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
 static void node_keep(struct dom_document *document, const struct dom_node *parent, struct dom_node *child);
 
-/* The most subtrees, and nodes in them, a document keeps for the layouts made before (more are lost: kept_lost). */
+/*
+ * The most subtrees, nodes in them and character units of their text (held outside the heap) a document keeps for
+ * the layouts made before (more are lost: kept_lost).
+ */
 #define NODE_KEPT_MAX 4096U
 #define NODE_KEPT_NODES_MAX 16384U
+#define NODE_KEPT_UNITS_MAX 4194304U
 
 /*
  * The serial of the last node taken out of any document's tree, and of the last loss of kept subtrees.  It only
@@ -490,10 +494,13 @@ node_keep(
 	const struct dom_node *parent,
 	struct dom_node *child)
 {
+	const struct dom_element *element;
 	const struct dom_node *walk;
 	struct dom_kept *grown;
 	size_t nodes;
+	size_t units;
 	size_t room;
+	int heavy;
 
 	/* Up the shadow-including ancestors, to the document or a kept subtree. */
 	walk = parent;
@@ -506,11 +513,29 @@ node_keep(
 	if (walk == NULL)
 		return;
 
-	/* The nodes it holds, counted no further than the budget left. */
+	/*
+	 * The nodes it holds and the units of their text, counted no further than the budget left; an element that
+	 * holds more outside the heap (a canvas, an image, a media element or a plugin) is not kept.
+	 */
 	nodes = 0;
+	units = 0;
+	heavy = 0;
 	walk = child;
-	while (walk != NULL && document->kept_nodes + nodes <= NODE_KEPT_NODES_MAX) {
+	while (walk != NULL && !heavy && document->kept_nodes + nodes <= NODE_KEPT_NODES_MAX &&
+	    document->kept_units + units <= NODE_KEPT_UNITS_MAX) {
 		nodes++;
+		if (walk->type == DOM_TEXT || walk->type == DOM_CDATA_SECTION || walk->type == DOM_COMMENT ||
+		    walk->type == DOM_PROCESSING_INSTRUCTION)
+			units += ((const struct dom_character_data *)walk)->data.capacity;
+		if (walk->type == DOM_ELEMENT) {
+			element = (const struct dom_element *)walk;
+			if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_CANVAS || element->tag == DOM_TAG_IMG ||
+			    element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO || element->tag == DOM_TAG_OBJECT ||
+			    element->tag == DOM_TAG_EMBED))
+				heavy = 1;
+			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE)
+				heavy = 1;
+		}
 		if (walk->first_child != NULL) {
 			walk = walk->first_child;
 			continue;
@@ -521,7 +546,7 @@ node_keep(
 	}
 
 	/* Room for one more within the budget; none left loses them all (the layouts begun before are no longer read). */
-	if (document->kept_nodes + nodes > NODE_KEPT_NODES_MAX) {
+	if (heavy || document->kept_nodes + nodes > NODE_KEPT_NODES_MAX || document->kept_units + units > NODE_KEPT_UNITS_MAX) {
 		dom_kept_lose(document);
 		return;
 	}
@@ -540,8 +565,10 @@ node_keep(
 	document->kept[document->kept_count].node = child;
 	document->kept[document->kept_count].serial = portable_atomic_add_fetch(&node_detach_serial, 1U, PORTABLE_RELAXED);
 	document->kept[document->kept_count].nodes = nodes;
+	document->kept[document->kept_count].units = units;
 	document->kept_count++;
 	document->kept_nodes += nodes;
+	document->kept_units += units;
 	child->flags |= DOM_NODE_KEPT;
 }
 
@@ -562,6 +589,7 @@ dom_keep_removed(
 	if (!on) {
 		document->kept_count = 0;
 		document->kept_nodes = 0;
+		document->kept_units = 0;
 	}
 }
 
@@ -588,6 +616,7 @@ dom_kept_release(
 	index = 0;
 	while (index < document->kept_count && document->kept[index].serial <= serial) {
 		document->kept_nodes -= document->kept[index].nodes;
+		document->kept_units -= document->kept[index].units;
 		index++;
 	}
 	if (index == 0)
