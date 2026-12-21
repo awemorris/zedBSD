@@ -1406,8 +1406,14 @@ release_urls:
 		wb_buffer_init(&site);
 		wb_buffer_init(&parent);
 
-		/* The document that holds the frame is the request's referrer, and the request is for a nested document. */
+		/*
+		 * The document that holds the frame is the referrer of a load its source attribute starts; a navigation
+		 * of the frame's own document is started by another document, whose referrer it does not carry, and so
+		 * goes without one.  The request is for a nested document.
+		 */
 		error = page_referrer_send(page, element->node.document->view, &parent, &send);
+		if (initiator != NULL)
+			send.referrer = NULL;
 		send.frame = 1;
 		if (error == 0 && send.cookie_site != NULL) {
 			error = frame_ancestor_origins(page, element, &origins);
