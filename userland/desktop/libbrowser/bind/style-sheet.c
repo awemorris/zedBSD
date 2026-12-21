@@ -50,7 +50,7 @@ bind_style_sheet_get(
 	if (element == NULL || (element->ns != DOM_NS_HTML && element->ns != DOM_NS_SVG))
 		return 0;
 	same = vm_string_equal_ascii(element->local_name, "style");
-	if (!same)
+	if (!same || !bind_style_type_css(element))
 		return 0;
 	connected = dom_is_connected(&element->node) || element->constructed_sheet;
 	if (!connected)
@@ -440,6 +440,31 @@ sheet_link_get(
 		return error;
 	*sheet = made;
 	return 0;
+}
+
+/* Tells whether a <style> element's type names CSS: no type, an empty one, or text/css in any case. */
+int
+bind_style_type_css(
+	const struct dom_element *element)
+{
+	static const char css_type[] = "text/css";
+	struct vm_string *type;
+	uint16_t unit;
+	size_t index;
+
+	type = dom_attribute_ascii(element, "type");
+	if (type == NULL || type->length == 0)
+		return 1;
+	if (type->length != sizeof(css_type) - 1)
+		return 0;
+	for (index = 0; index < sizeof(css_type) - 1; index++) {
+		unit = vm_string_at(type, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit += 'a' - 'A';
+		if (unit != (unsigned char)css_type[index])
+			return 0;
+	}
+	return 1;
 }
 
 /* Obtains the sheet of a <style> or <link> element. */

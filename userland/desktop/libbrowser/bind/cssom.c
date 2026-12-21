@@ -1064,7 +1064,9 @@ cssom_member(
 	if (element->ns != DOM_NS_HTML && element->ns != DOM_NS_SVG)
 		return 0;
 	same = vm_string_equal_ascii(element->local_name, "style");
-	if (!same && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK)
+	if (same)
+		same = bind_style_type_css(element);
+	else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK)
 		same = bind_link_sheet_present(element);
 
 	/* Succeeded: actual native local identity decides eligibility. */

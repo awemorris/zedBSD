@@ -314,11 +314,13 @@ sheets_walk(
 	if (depth > SHEETS_DEPTH)
 		return 0;
 
-	/* A <style> element's text is a sheet (an HTML one, or an SVG one by its exact local name); its children are not searched. */
+	/* A <style> element's text is a sheet (an HTML one, or an SVG one by its exact local name) when its type is CSS; its children are not searched. */
 	is_style = dom_element_is(node, DOM_NS_HTML, DOM_TAG_STYLE) ||
 	    (dom_element_is(node, DOM_NS_SVG, DOM_TAG_STYLE) && vm_string_equal_ascii(((struct dom_element *)node)->local_name, "style"));
 	if (is_style) {
 		element = (struct dom_element *)node;
+		if (!bind_style_type_css(element))
+			return 0;
 		error = sheets_add_style(page, element);
 		return error;
 	}

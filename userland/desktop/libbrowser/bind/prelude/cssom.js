@@ -773,6 +773,26 @@
       configurable: true, enumerable: true
     });
   });
+  // HTMLStyleElement and SVGStyleElement: type reflects the type attribute, and disabled is the disabled flag of the element's sheet (false, and not settable, without one).
+  ['HTMLStyleElement', 'SVGStyleElement'].forEach(function (name) {
+    var C = g[name], d, sheetGet;
+    if (typeof C !== 'function' || !C.prototype) return;
+    d = Object.getOwnPropertyDescriptor(C.prototype, 'sheet');
+    sheetGet = d && d.get;
+    if (!Object.getOwnPropertyDescriptor(C.prototype, 'type')) {
+      Object.defineProperty(C.prototype, 'type', {
+        get: function () { var v = this.getAttribute('type'); return v === null ? '' : v; },
+        set: function (v) { this.setAttribute('type', String(v)); },
+        configurable: true, enumerable: true
+      });
+    }
+    if (typeof sheetGet !== 'function' || Object.getOwnPropertyDescriptor(C.prototype, 'disabled')) return;
+    Object.defineProperty(C.prototype, 'disabled', {
+      get: function () { var s = REFLECT_APPLY(sheetGet, this, []); return s ? s.disabled : false; },
+      set: function (v) { var s = REFLECT_APPLY(sheetGet, this, []); if (s) s.disabled = !!v; },
+      configurable: true, enumerable: true
+    });
+  });
 
   // Constructed style sheets: new CSSStyleSheet() makes a detached style element's sheet, replaceSync() and replace() give it rules,
   // and a document's or shadow root's adoptedStyleSheets hands the sheets' holders to the engine (native.sheetAdopt).

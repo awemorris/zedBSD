@@ -152,6 +152,10 @@ change_note(
 		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_LINK
 		    && attribute != NULL && (vm_string_equal_ascii(attribute, "disabled") || vm_string_equal_ascii(attribute, "rel") || vm_string_equal_ascii(attribute, "crossorigin")))
 			((struct dom_element *)node)->style_sheet = NULL;
+
+		/* A style element whose type changed has a new sheet (or none), made from its text when it is next read. */
+		if (change_is_sheet(node) && ((struct dom_element *)node)->tag == DOM_TAG_STYLE && attribute != NULL && vm_string_equal_ascii(attribute, "type"))
+			((struct dom_element *)node)->style_sheet = NULL;
 	}
 
 	/* A comment has no box and no style: nothing needs computing again. */
