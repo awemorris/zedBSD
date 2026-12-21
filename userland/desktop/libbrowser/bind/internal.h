@@ -193,6 +193,7 @@ enum bind_interface_index {
 	BIND_CANVAS_PATTERN,
 	BIND_MATHML_ELEMENT,
 	BIND_HTML_ALL_COLLECTION,
+	BIND_DOM_RECT_LIST,
 	BIND_INTERFACES
 };
 
@@ -902,6 +903,7 @@ extern const struct bind_interface bind_html_script_element_interface;
 extern const struct bind_interface bind_dom_token_list_interface;
 extern const struct bind_interface bind_dom_string_map_interface;
 extern const struct bind_interface bind_dom_rect_interface;
+extern const struct bind_interface bind_dom_rect_list_interface;
 extern const struct bind_interface bind_css_style_declaration_interface;
 extern const struct bind_interface bind_text_encoder_interface;
 extern const struct bind_interface bind_text_decoder_interface;

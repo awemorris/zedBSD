@@ -267,7 +267,8 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_canvas_gradient_interface,
 	&bind_canvas_pattern_interface,
 	&bind_mathml_element_interface,
-	&bind_html_all_collection_interface
+	&bind_html_all_collection_interface,
+	&bind_dom_rect_list_interface
 };
 
 static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind, int trusted);
