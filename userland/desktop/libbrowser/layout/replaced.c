@@ -353,7 +353,7 @@ replaced_attribute(
 	if (attribute == NULL)
 		return 0;
 
-	/* Spaces before the number are skipped. */
+	/* ASCII white space before the number is skipped (the same set an SVG length allows after it). */
 	text = attribute->value;
 	index = 0;
 	unit = 0;
@@ -361,7 +361,9 @@ replaced_attribute(
 		unit = vm_string_at(text, index);
 		if (unit != 0x20U &&
 		    unit != 0x09U &&
-		    unit != 0x0aU)
+		    unit != 0x0aU &&
+		    unit != 0x0cU &&
+		    unit != 0x0dU)
 			break;
 		index++;
 	}
