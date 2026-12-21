@@ -1955,6 +1955,7 @@ cascade_compute(
 	int is_root;
 	int error;
 	int side;
+	int kind;
 
 	/* The element whose container-relative units are resolved. */
 	engine->current = element;
@@ -2155,6 +2156,19 @@ cascade_compute(
 			style->border_color[side] = style->color;
 		if (style->border_style[side] == CSS_BORDER_NONE)
 			style->border_width[side] = 0;
+	}
+
+	/* A checkbox or a radio button the theme draws has neither padding nor a border: the theme's box is its border box. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && style->appearance != CSS_APPEARANCE_NONE) {
+		kind = dom_control_kind(element);
+		if (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO) {
+			for (side = 0; side < 4; side++) {
+				memset(&style->padding[side], 0, sizeof(style->padding[side]));
+				style->padding[side].unit = CSS_UNIT_PX;
+				style->border_style[side] = CSS_BORDER_NONE;
+				style->border_width[side] = 0;
+			}
+		}
 	}
 
 	/* And in the background color. */

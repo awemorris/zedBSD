@@ -1018,8 +1018,9 @@ inline_last_baseline(
 
 /*
  * Measures how far an inline replaced box reaches above and below the
- * baseline: an image's whole margin box stands on it; a form control's
- * text's baseline is on it, the rest of its margin box below.
+ * baseline: an image's whole margin box stands on it, a checkbox's or a
+ * radio button's border box; a form control's text's baseline is on it,
+ * the rest of its margin box below.
  */
 static void
 inline_replaced_extent(
@@ -1040,6 +1041,12 @@ inline_replaced_extent(
 	if (!box->has_baseline || box->control == DOM_CONTROL_TEXTAREA) {
 		*above = height;
 		*below = 0;
+
+		/* A checkbox or a radio button stands on its border box's bottom: its bottom margin is below the baseline. */
+		if (box->control == DOM_CONTROL_CHECKBOX || box->control == DOM_CONTROL_RADIO) {
+			*below = box->margin[CSS_BOTTOM];
+			*above = height - *below;
+		}
 		return;
 	}
 
