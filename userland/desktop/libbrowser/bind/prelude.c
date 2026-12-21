@@ -911,7 +911,7 @@ prelude_open_tokens(
 			continue;
 
 		/* A boolean feature: an empty value, "yes" and "true" are on; else a number that is not 0 is. */
-		on = value_length == 0U || (value_length == 3U && memcmp(value, "yes", 3U) == 0) || (value_length == 4U && memcmp(value, "true", 4U) == 0);
+		on = value_length == 0U || prelude_word_is(value, value_length, "yes") || prelude_word_is(value, value_length, "true");
 		if (!on) {
 			number = 0;
 			digit = value;
@@ -1112,7 +1112,7 @@ prelude_can_open_window(
 
 	/* The page's own answer, which a frame has from its page. */
 	window = bind_window_of(realm);
-	*result = vm_value_boolean(window->host.window_opener != NULL && window->host.window_opener(window->host.context));
+	*result = vm_value_boolean(window != NULL && !window->detached && window->host.window_opener != NULL && window->host.window_opener(window->host.context));
 	return 0;
 }
 

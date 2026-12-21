@@ -590,6 +590,7 @@ struct browser_authenticator_result {
  * opener.  All of it is valid during the call only.
  *
  * - url: the location to open, absolute.
+ * - name, referrer, opener_origin: NULL is the same as "".
  * - name: the new window's name (window.name of its first document); ""
  *   when the target was _blank.
  * - referrer: the Referer the first request carries, made from the location

@@ -699,6 +699,7 @@ browser_view_create(
 	/* A view opened for a page's request takes its window's name, its sandbox and its sessionStorage from it. */
 	error = view_open_options(made, options);
 	if (error != 0) {
+		wb_vector_release(&made->session_areas);
 		wb_mutex_destroy(&made->stats_lock);
 		wb_mutex_destroy(&made->render_lock);
 		free(made);

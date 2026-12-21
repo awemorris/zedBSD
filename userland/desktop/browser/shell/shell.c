@@ -348,7 +348,7 @@ shell_run(
 	}
 
 	/* The engine takes the desktop's language, which Accept-Language, navigator and Intl follow; on failure it takes the system's. */
-	error = browser_language_set(kl_app_language(state.window.app));
+	error = browser_language_set(kl_app_language(program.app));
 	if (error != 0)
 		fprintf(stderr, "browser: cannot give the engine its language: %s\n", wb_os_error_text(error));
 
@@ -622,6 +622,10 @@ shell_abandon(
 
 	/* The window's own parts; the dispatch no longer looks for it afterwards. */
 	program = state->program;
+	if (program->mail_window == state) {
+		shell_mail_move(&program->mail, &state->titlebar);
+		program->mail_window = NULL;
+	}
 	shell_release(state);
 	program->building = NULL;
 	free(state->start_copy);
@@ -722,7 +726,7 @@ shell_loop(
 					if (first != NULL)
 						shell_stats_line(&first->stats, first->view, &first->render, "");
 				}
-				if ((requests & SHELL_AUTOPILOT_CLOSE) != 0U)
+				if ((requests & SHELL_AUTOPILOT_CLOSE) != 0U && target->id == shell_autopilot_target(program->autopilot))
 					target->window.closed = 1;
 				if ((requests & SHELL_AUTOPILOT_QUIT) != 0U)
 					break;

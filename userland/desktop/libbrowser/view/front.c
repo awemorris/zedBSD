@@ -3420,13 +3420,19 @@ front_open_copy(
 	size_t origin;
 	size_t method;
 	size_t type;
+	const char *name_text;
+	const char *referrer_text;
+	const char *origin_text;
 	char *text;
 
-	/* The request and its strings in one block. */
+	/* The request and its strings in one block (a NULL name, referrer or origin is ""). */
 	url = strlen(request->url) + 1U;
-	name = strlen(request->name) + 1U;
-	referrer = strlen(request->referrer) + 1U;
-	origin = strlen(request->opener_origin) + 1U;
+	name_text = request->name != NULL ? request->name : "";
+	referrer_text = request->referrer != NULL ? request->referrer : "";
+	origin_text = request->opener_origin != NULL ? request->opener_origin : "";
+	name = strlen(name_text) + 1U;
+	referrer = strlen(referrer_text) + 1U;
+	origin = strlen(origin_text) + 1U;
 	method = request->method != NULL ? strlen(request->method) + 1U : 0U;
 	type = request->content_type != NULL ? strlen(request->content_type) + 1U : 0U;
 	copy = malloc(sizeof(*copy) + url + name + referrer + origin + method + type + request->body_length);
@@ -3436,11 +3442,11 @@ front_open_copy(
 	text = (char *)(copy + 1);
 	copy->url = memcpy(text, request->url, url);
 	text += url;
-	copy->name = memcpy(text, request->name, name);
+	copy->name = memcpy(text, name_text, name);
 	text += name;
-	copy->referrer = memcpy(text, request->referrer, referrer);
+	copy->referrer = memcpy(text, referrer_text, referrer);
 	text += referrer;
-	copy->opener_origin = memcpy(text, request->opener_origin, origin);
+	copy->opener_origin = memcpy(text, origin_text, origin);
 	text += origin;
 	if (method != 0U) {
 		copy->method = memcpy(text, request->method, method);
