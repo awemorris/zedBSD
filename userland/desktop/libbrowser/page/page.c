@@ -450,6 +450,7 @@ page_parse_feed(
 	size_t end)
 {
 	struct wb_units units;
+	int running;
 	int used;
 	int error;
 
@@ -467,7 +468,10 @@ page_parse_feed(
 
 	/* The parser reads them, running the scripts it reaches. */
 	page->parse_fed = end;
+	running = page->parse_running;
+	page->parse_running = 1;
 	error = html_parser_feed(page->parser, units.data, units.length);
+	page->parse_running = running;
 	wb_units_release(&units);
 	return error;
 }
@@ -480,12 +484,17 @@ page_parse_end(
 	size_t length)
 {
 	struct html_parser *parser;
+	int running;
 	int error;
 
 	/* The rest, then the end of the input. */
 	error = page_parse_feed(page, bytes, length);
-	if (error == 0)
+	if (error == 0) {
+		running = page->parse_running;
+		page->parse_running = 1;
 		error = html_parser_finish(page->parser);
+		page->parse_running = running;
+	}
 	if (error != 0)
 		return error;
 

@@ -292,6 +292,8 @@ struct page {
 	struct bind_window *window;
 	/* Borrowed while page_load_html owns the live parser; NULL afterward. */
 	struct html_parser *parser;
+	/* The parser is reading text now (a feed or its end is under way), not waiting between feeds for what it is to read next. */
+	int parse_running;
 	/* The bytes of the document being parsed in pieces (page_load_start), how many of them were fed to the parser, and the encoding they are read in. */
 	struct wb_buffer parse_source;
 	size_t parse_fed;
