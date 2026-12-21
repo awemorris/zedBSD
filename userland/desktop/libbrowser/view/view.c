@@ -3924,11 +3924,6 @@ view_route_at(
 	struct paint_scroll scroll;
 	uint64_t found;
 	float document_y;
-	float left;
-	float top;
-	float right;
-	float bottom;
-	size_t index;
 
 	/* Only a view of its own threads has frames of other agents. */
 	if (view->front == NULL)
@@ -3949,23 +3944,15 @@ view_route_at(
 		scroll.pin_count = list->pin_count;
 	}
 
-	/* The last frame item under the place (the one painted on top). */
+	/* The last frame item under the place (the one painted on top), inside the clips it is drawn in (their rounded corners too). */
 	found = 0;
-	for (index = 0; index < commit->scene->list.items.count; index++) {
-		item = wb_vector_at(&commit->scene->list.items, index);
-		if (item->kind != PAINT_FRAME)
-			continue;
-		document_y = y + layout_to_px(paint_item_scroll(&scroll, item));
-		left = layout_to_px(item->x);
-		top = layout_to_px(item->y);
-		right = left + layout_to_px(item->width);
-		bottom = top + layout_to_px(item->height);
-		if (x < left || x >= right || document_y < top || document_y >= bottom)
-			continue;
+	item = paint_frame_at(list, &scroll, x, y);
+	if (item != NULL) {
 		found = item->frame;
+		document_y = y + layout_to_px(paint_item_scroll(&scroll, item));
 		memset(pointer, 0, sizeof(*pointer));
-		pointer->client_x = (int)floorf(x - left);
-		pointer->client_y = (int)floorf(document_y - top);
+		pointer->client_x = (int)floorf(x - layout_to_px(item->x));
+		pointer->client_y = (int)floorf(document_y - layout_to_px(item->y));
 	}
 
 	/* Lets go of the frame. */
