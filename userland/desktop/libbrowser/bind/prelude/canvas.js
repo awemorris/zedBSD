@@ -248,10 +248,10 @@
           if (list !== null) run(this, list);
         }
       }[name];
-      Object.defineProperty(f, 'length', { value: count, configurable: true });
+      OBJECT_DEFINE_PROPERTY(f, 'length', { __proto__: null, value: count, configurable: true });
       return f;
     }
-    function call(self, code, list) { native.canvasOp.apply(null, [self, code].concat(list)); }
+    function call(self, code, list) { REFLECT_APPLY(native.canvasOp, null, [self, code].concat(list)); }
     function rule(value, method) {
       if (value === undefined) return 0;
       var text = String(value);
@@ -460,7 +460,7 @@
       Object.defineProperty(g.CanvasPattern.prototype, 'setTransform', {
         value: { setTransform: function setTransform() {
           var list = matrixInit(arguments[0], 'CanvasPattern', true);
-          if (list !== null) native.canvasPatternMatrix.apply(null, [this].concat(list));
+          if (list !== null) REFLECT_APPLY(native.canvasPatternMatrix, null, [this].concat(list));
         } }.setTransform,
         writable: true, configurable: true, enumerable: true
       });

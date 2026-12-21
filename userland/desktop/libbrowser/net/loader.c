@@ -435,8 +435,9 @@ loader_start(
 	/* What a script added: the method, the header lines and the body, copied. */
 	if (send != NULL) {
 		made->plain = (send->method == NULL || strcmp(send->method, "GET") == 0) && send->headers == NULL && send->body == NULL
-		    && send->credentials != NET_CREDENTIALS_OMIT;
+		    && send->credentials != NET_CREDENTIALS_OMIT && send->redirect == NET_REDIRECT_FOLLOW;
 		made->credentials = send->credentials;
+		made->redirect_manual = send->redirect == NET_REDIRECT_MANUAL;
 		made->cookies_off = send->credentials == NET_CREDENTIALS_OMIT;
 		if (send->method != NULL)
 			made->method = strdup(send->method);
@@ -445,6 +446,11 @@ loader_start(
 		if (send->referrer != NULL)
 			made->referrer = strdup(send->referrer);
 		made->referrer_policy = send->referrer_policy;
+		if (send->cookie_site != NULL)
+			made->cookie_site = strdup(send->cookie_site);
+		if (send->cookie_initiator != NULL)
+			made->cookie_initiator = strdup(send->cookie_initiator);
+		made->cookie_top_level = send->cookie_top_level;
 		if (send->body != NULL && send->body_length > 0) {
 			made->body = malloc(send->body_length);
 			if (made->body != NULL) {
@@ -455,6 +461,7 @@ loader_start(
 
 		/* A copy that could not be made fails the request. */
 		if ((send->method != NULL && made->method == NULL) || (send->headers != NULL && made->headers == NULL) || (send->referrer != NULL && made->referrer == NULL)
+		    || (send->cookie_site != NULL && made->cookie_site == NULL) || (send->cookie_initiator != NULL && made->cookie_initiator == NULL)
 		    || (send->body != NULL && send->body_length > 0 && made->body == NULL)) {
 			loader_free(made);
 			return ENOMEM;
@@ -2558,7 +2565,7 @@ loader_finish(
 	}
 
 	/* The response, parsed from its bytes. */
-	error = net_http_parse_response(request->cookies_off ? NULL : request->loader->cookies, &request->url, &request->raw, &request->response, &location);
+	error = net_http_parse_response(request->cookies_off ? NULL : request->loader->cookies, &request->url, request->cookie_context, &request->raw, &request->response, &location);
 	wb_buffer_clear(&request->raw);
 	if (error != 0) {
 		wb_buffer_release(&url_text);
@@ -2615,9 +2622,9 @@ loader_finish(
 		loader_cache_persist(request->loader, request->validating);
 	}
 
-	/* A response that is not a redirect with a place to go ends the request at this URL. */
+	/* A response that is not a redirect with a place to go, or a redirect the request takes as its response, ends it at this URL. */
 	redirected = net_http_is_redirect(request->response.status);
-	if (!redirected || location.length == 0) {
+	if (!redirected || location.length == 0 || request->redirect_manual) {
 		wb_buffer_release(&location);
 		wb_buffer_clear(&request->response.url);
 		error = net_url_serialize(&request->url, 0, &request->response.url);
@@ -2890,6 +2897,8 @@ loader_free(
 	free(request->method);
 	free(request->headers);
 	free(request->referrer);
+	free(request->cookie_site);
+	free(request->cookie_initiator);
 	free(request->body);
 	free(request);
 }
@@ -2929,6 +2938,9 @@ loader_prepare(
 	send.headers = request->headers;
 	send.referrer = request->referrer;
 	send.referrer_policy = request->referrer_policy;
+	send.cookie_site = request->cookie_site;
+	send.cookie_initiator = request->cookie_initiator;
+	send.cookie_top_level = request->cookie_top_level;
 	send.body = NULL;
 	if (request->has_body) {
 		send.body = (const unsigned char *)"";
@@ -2938,6 +2950,7 @@ loader_prepare(
 
 	/* The text of the request. */
 	send.body_length = request->body_length;
+	request->cookie_context = net_cookie_context(&request->url, &send);
 	error = net_http_request_text_send(request->cookies_off ? NULL : request->loader->cookies, &request->url, &request->request, 1, lines, request->kind, &send);
 	wb_buffer_release(&extra);
 	if (error != 0)

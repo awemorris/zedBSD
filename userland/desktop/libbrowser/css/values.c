@@ -1200,7 +1200,7 @@ static int values_flex_basis(const struct css_token *token, struct css_value *va
 static int values_single(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_families(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static size_t values_components(const struct css_token *tokens, size_t count, size_t *starts, size_t *lengths, size_t max);
-static int values_transform(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_transform(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_aspect_ratio(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_translate(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_rotate(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -1595,7 +1595,7 @@ css_parse_property(
 		/* One keyword for both axes, or the horizontal then the vertical one. */
 		return values_pair(parse, CSS_PROP_OVERFLOW_X, CSS_PROP_OVERFLOW_Y, tokens, count, out, out_count);
 	case SHORT_TRANSFORM:
-		return values_transform(tokens, count, out, out_count);
+		return values_transform(parse, tokens, count, out, out_count);
 	case SHORT_TRANSFORM_ORIGIN:
 		return values_transform_origin(tokens, count, CSS_PROP_TRANSFORM_ORIGIN_X, out, out_count);
 	case SHORT_TRANSLATE:
@@ -4298,10 +4298,7 @@ values_wide_keyword(
 		return;
 	case SHORT_TRANSFORM:
 		values_add(out, made, CSS_PROP_TRANSFORM_SET, value);
-		values_add(out, made, CSS_PROP_TRANSFORM_X, value);
-		values_add(out, made, CSS_PROP_TRANSFORM_Y, value);
-		values_add(out, made, CSS_PROP_TRANSFORM_SCALE_X, value);
-		values_add(out, made, CSS_PROP_TRANSFORM_SCALE_Y, value);
+		values_add(out, made, CSS_PROP_TRANSFORM_LIST, value);
 		return;
 	case SHORT_ASPECT_RATIO:
 		values_add(out, made, CSS_PROP_ASPECT_RATIO, value);
@@ -11378,180 +11375,389 @@ cleanup:
 	return error;
 }
 
-/* Adds a translation to an axis of transform: lengths of the same unit sum; another unit is not applied. */
-static void
-values_transform_add(
-	struct css_value *axis,
-	const struct css_value *value)
+/* How many arguments a transform function may take (matrix3d's sixteen numbers). */
+#define VALUES_TRANSFORM_ARGUMENTS 16
+
+/* Splits the arguments of a function into parts: the components, which one comma each separates (whitespace around it is skipped). */
+static int
+values_transform_split(
+	const struct css_token *tokens,
+	size_t count,
+	struct values_part *parts,
+	size_t *found)
 {
-	if (axis->number == 0) {
-		*axis = *value;
-		return;
+	size_t index;
+	size_t length;
+
+	*found = 0;
+	index = values_skip_space(tokens, count, 0);
+	while (index < count) {
+		/* A component, which is not a comma. */
+		if (tokens[index].type == CSS_TOKEN_COMMA || *found == VALUES_TRANSFORM_ARGUMENTS)
+			return EINVAL;
+		length = values_function_length(tokens + index, count - index);
+		parts[*found].tokens = tokens + index;
+		parts[*found].count = length;
+		(*found)++;
+		index = values_skip_space(tokens, count, index + length);
+
+		/* Then the end, or a comma and another component. */
+		if (index >= count)
+			break;
+		if (tokens[index].type != CSS_TOKEN_COMMA)
+			return EINVAL;
+		index = values_skip_space(tokens, count, index + 1U);
+		if (index >= count)
+			return EINVAL;
 	}
-	if (axis->unit == value->unit)
-		axis->number += value->number;
+
+	/* Succeeded: the arguments are known. */
+	return 0;
+}
+
+/* Reads an argument as a number (or, where a percentage is allowed, as its hundredth). */
+static int
+values_transform_number(
+	const struct values_part *part,
+	int percent,
+	float *number)
+{
+	struct values_fixed fixed;
+	int error;
+
+	/* A number or a percentage alone. */
+	if (part->count == 1U) {
+		if (part->tokens[0].type == CSS_TOKEN_NUMBER) {
+			*number = (float)part->tokens[0].number;
+			return 0;
+		}
+		if (percent && part->tokens[0].type == CSS_TOKEN_PERCENTAGE) {
+			*number = (float)(part->tokens[0].number / 100.0);
+			return 0;
+		}
+		return EINVAL;
+	}
+
+	/* A calculation of a number (or of a percentage). */
+	error = values_fixed_calc(part->tokens, part->count, &fixed);
+	if (error != 0)
+		return error;
+	if (fixed.type == VALUES_FIXED_NUMBER)
+		*number = fixed.value;
+	else if (percent && fixed.type == VALUES_FIXED_PERCENT)
+		*number = fixed.value / 100.0f;
+	else
+		return EINVAL;
+	return 0;
+}
+
+/* Reads an argument as an angle in degrees (a transform takes a bare zero too). */
+static int
+values_transform_angle(
+	const struct values_part *part,
+	float *degrees)
+{
+	struct values_fixed fixed;
+	int error;
+
+	/* An angle, or a bare zero. */
+	if (part->count == 1U) {
+		if (part->tokens[0].type == CSS_TOKEN_NUMBER && part->tokens[0].number == 0) {
+			*degrees = 0.0f;
+			return 0;
+		}
+		return values_angle(&part->tokens[0], degrees);
+	}
+
+	/* A calculation of an angle (or of a zero). */
+	error = values_fixed_calc(part->tokens, part->count, &fixed);
+	if (error != 0)
+		return error;
+	if (fixed.type == VALUES_FIXED_ANGLE || (fixed.type == VALUES_FIXED_NUMBER && fixed.value == 0.0f))
+		*degrees = fixed.value;
+	else
+		return EINVAL;
+	return 0;
+}
+
+/* Reads an argument as a length, or (where it is allowed) a percentage, or a calculation. */
+static int
+values_transform_length(
+	struct css_parse *parse,
+	const struct values_part *part,
+	int percent,
+	struct css_value *value)
+{
+	int error;
+
+	error = values_position_length(parse, part, value);
+	if (error != 0)
+		return error;
+
+	/* A calculation is a length; a lone number (calc(0)) is not. */
+	if (part->count > 1U && value->unit != CSS_DUNIT_CALC)
+		return EINVAL;
+	if (!percent && value->unit == CSS_DUNIT_PERCENT)
+		return EINVAL;
+	return 0;
+}
+
+/* Reads the arguments of one transform function into the declared function (kind and numbers as css_transform_op keeps them). */
+static int
+values_transform_function(
+	struct css_parse *parse,
+	const struct css_token *name,
+	const struct values_part *parts,
+	size_t count,
+	struct css_declared_transform *op)
+{
+	float matrix[VALUES_TRANSFORM_ARGUMENTS];
+	size_t index;
+	int error;
+
+	/* Each length starts at zero pixels. */
+	for (index = 0; index < 3U; index++) {
+		op->length[index].kind = CSS_VALUE_LENGTH;
+		op->length[index].unit = CSS_DUNIT_PX;
+	}
+
+	/* translate and its relatives. */
+	if (css_ident_equal(name, "translate") || css_ident_equal(name, "translatex") || css_ident_equal(name, "translatey") ||
+	    css_ident_equal(name, "translatez") || css_ident_equal(name, "translate3d")) {
+		op->kind = CSS_TRANSFORM_TRANSLATE;
+		if (css_ident_equal(name, "translate")) {
+			if (count < 1U || count > 2U)
+				return EINVAL;
+			error = values_transform_length(parse, &parts[0], 1, &op->length[0]);
+			if (error == 0 && count > 1U)
+				error = values_transform_length(parse, &parts[1], 1, &op->length[1]);
+			return error;
+		}
+		if (css_ident_equal(name, "translate3d")) {
+			if (count != 3U)
+				return EINVAL;
+			error = values_transform_length(parse, &parts[0], 1, &op->length[0]);
+			if (error == 0)
+				error = values_transform_length(parse, &parts[1], 1, &op->length[1]);
+			if (error == 0)
+				error = values_transform_length(parse, &parts[2], 0, &op->length[2]);
+			return error;
+		}
+		if (count != 1U)
+			return EINVAL;
+		if (css_ident_equal(name, "translatex"))
+			return values_transform_length(parse, &parts[0], 1, &op->length[0]);
+		if (css_ident_equal(name, "translatey"))
+			return values_transform_length(parse, &parts[0], 1, &op->length[1]);
+		return values_transform_length(parse, &parts[0], 0, &op->length[2]);
+	}
+
+	/* scale and its relatives: a number or a percentage each, one is no scale. */
+	if (css_ident_equal(name, "scale") || css_ident_equal(name, "scalex") || css_ident_equal(name, "scaley") ||
+	    css_ident_equal(name, "scalez") || css_ident_equal(name, "scale3d")) {
+		op->kind = CSS_TRANSFORM_SCALE;
+		op->number[0] = 1.0f;
+		op->number[1] = 1.0f;
+		op->number[2] = 1.0f;
+		if (css_ident_equal(name, "scale")) {
+			if (count < 1U || count > 2U)
+				return EINVAL;
+			error = values_transform_number(&parts[0], 1, &op->number[0]);
+			op->number[1] = op->number[0];
+			if (error == 0 && count > 1U)
+				error = values_transform_number(&parts[1], 1, &op->number[1]);
+			return error;
+		}
+		if (css_ident_equal(name, "scale3d")) {
+			if (count != 3U)
+				return EINVAL;
+			for (index = 0; index < 3U; index++) {
+				error = values_transform_number(&parts[index], 1, &op->number[index]);
+				if (error != 0)
+					return error;
+			}
+			return 0;
+		}
+		if (count != 1U)
+			return EINVAL;
+		if (css_ident_equal(name, "scalex"))
+			return values_transform_number(&parts[0], 1, &op->number[0]);
+		if (css_ident_equal(name, "scaley"))
+			return values_transform_number(&parts[0], 1, &op->number[1]);
+		return values_transform_number(&parts[0], 1, &op->number[2]);
+	}
+
+	/* rotate and its relatives. */
+	if (css_ident_equal(name, "rotate") || css_ident_equal(name, "rotatez")) {
+		op->kind = CSS_TRANSFORM_ROTATE;
+		if (count != 1U)
+			return EINVAL;
+		return values_transform_angle(&parts[0], &op->number[0]);
+	}
+	if (css_ident_equal(name, "rotatex") || css_ident_equal(name, "rotatey")) {
+		op->kind = CSS_TRANSFORM_ROTATE3D;
+		op->number[css_ident_equal(name, "rotatex") ? 0 : 1] = 1.0f;
+		if (count != 1U)
+			return EINVAL;
+		return values_transform_angle(&parts[0], &op->number[3]);
+	}
+	if (css_ident_equal(name, "rotate3d")) {
+		op->kind = CSS_TRANSFORM_ROTATE3D;
+		if (count != 4U)
+			return EINVAL;
+		for (index = 0; index < 3U; index++) {
+			error = values_transform_number(&parts[index], 0, &op->number[index]);
+			if (error != 0)
+				return error;
+		}
+		return values_transform_angle(&parts[3], &op->number[3]);
+	}
+
+	/* skew, skewX and skewY: angles. */
+	if (css_ident_equal(name, "skew") || css_ident_equal(name, "skewx") || css_ident_equal(name, "skewy")) {
+		op->kind = CSS_TRANSFORM_SKEW;
+		if (css_ident_equal(name, "skew")) {
+			if (count < 1U || count > 2U)
+				return EINVAL;
+			error = values_transform_angle(&parts[0], &op->number[0]);
+			if (error == 0 && count > 1U)
+				error = values_transform_angle(&parts[1], &op->number[1]);
+			return error;
+		}
+		if (count != 1U)
+			return EINVAL;
+		return values_transform_angle(&parts[0], &op->number[css_ident_equal(name, "skewx") ? 0 : 1]);
+	}
+
+	/* matrix: the six numbers; matrix3d: the sixteen, of which the plane's six are kept. */
+	if (css_ident_equal(name, "matrix") || css_ident_equal(name, "matrix3d")) {
+		op->kind = CSS_TRANSFORM_MATRIX;
+		if (count != (css_ident_equal(name, "matrix") ? 6U : 16U))
+			return EINVAL;
+		for (index = 0; index < count; index++) {
+			error = values_transform_number(&parts[index], 0, &matrix[index]);
+			if (error != 0)
+				return error;
+		}
+		if (count == 6U) {
+			memcpy(op->number, matrix, sizeof(op->number));
+			return 0;
+		}
+		op->number[0] = matrix[0];
+		op->number[1] = matrix[1];
+		op->number[2] = matrix[4];
+		op->number[3] = matrix[5];
+		op->number[4] = matrix[12];
+		op->number[5] = matrix[13];
+		return 0;
+	}
+
+	/* perspective: a length, or none. */
+	if (css_ident_equal(name, "perspective")) {
+		op->kind = CSS_TRANSFORM_PERSPECTIVE;
+		if (count != 1U)
+			return EINVAL;
+		if (parts[0].count == 1U && parts[0].tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&parts[0].tokens[0], "none")) {
+			op->length[0].kind = CSS_VALUE_KEYWORD;
+			return 0;
+		}
+		return values_transform_length(parse, &parts[0], 0, &op->length[0]);
+	}
+
+	/* Any other function is not a transform. */
+	return EINVAL;
 }
 
 /*
- * Parses transform into the two translations of its longhands.  Only the
- * translate functions move a box (translate, translateX, translateY and
- * translate3d); every other function is accepted and does nothing here.
+ * Parses transform into its functions, in order (none is no function); a function with the wrong arguments, an unknown function or
+ * more than CSS_TRANSFORMS of them make the declaration invalid.
  */
 static int
 values_transform(
+	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
 	struct css_declaration *out,
 	size_t *made)
 {
+	struct values_part parts[VALUES_TRANSFORM_ARGUMENTS];
+	struct css_declared_transform *ops;
+	struct css_transform_list *list;
 	struct css_value set;
-	int functions;
-	struct css_value axis[2];
-	struct css_value scale[2];
 	struct css_value value;
-	const struct css_token *argument[3];
-	double factor;
+	size_t functions;
 	size_t index;
-	size_t end;
-	size_t inner;
-	size_t arguments;
-	size_t depth;
-	int which;
-	int seen;
+	size_t length;
+	size_t found;
+	size_t used;
+	int none;
 	int error;
 
-	/* Both axes start at zero pixels. */
-	memset(axis, 0, sizeof(axis));
-	axis[0].kind = CSS_VALUE_LENGTH;
-	axis[0].unit = CSS_DUNIT_PX;
-	axis[1] = axis[0];
-	scale[0] = axis[0];
-	scale[0].number = 1.0f;
-	scale[1] = scale[0];
-	seen = 0;
-	index = 0;
+	/* The functions are counted first (none stands alone). */
 	functions = 0;
+	none = 0;
+	index = 0;
 	while (index < count) {
 		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
 			index++;
 			continue;
 		}
-
-		/* none. */
-		if (tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "none") && !seen) {
-			seen = 1;
+		if (tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "none") && functions == 0 && !none) {
+			none = 1;
 			index++;
 			continue;
 		}
-		if (tokens[index].type != CSS_TOKEN_FUNCTION)
+		if (none || tokens[index].type != CSS_TOKEN_FUNCTION)
 			return EINVAL;
-		functions++;
-
-		/* The function's extent: up to its closing parenthesis. */
-		depth = 1;
-		end = index + 1U;
-		while (end < count && depth > 0) {
-			if (tokens[end].type == CSS_TOKEN_FUNCTION || tokens[end].type == CSS_TOKEN_OPEN_PAREN)
-				depth++;
-			if (tokens[end].type == CSS_TOKEN_CLOSE_PAREN)
-				depth--;
-			end++;
-		}
-		if (depth != 0)
+		length = values_function_length(tokens + index, count - index);
+		if (index + length > count || tokens[index + length - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 			return EINVAL;
-
-		/* Which function it is. */
-		which = -1;
-		if (css_ident_equal(&tokens[index], "translate"))
-			which = 0;
-		else if (css_ident_equal(&tokens[index], "translatex"))
-			which = 1;
-		else if (css_ident_equal(&tokens[index], "translatey"))
-			which = 2;
-		else if (css_ident_equal(&tokens[index], "translate3d"))
-			which = 3;
-		seen = 1;
-
-		/* scale, scaleX, scaleY and scale3d: numbers (or percentages) that multiply. */
-		if (css_ident_equal(&tokens[index], "scale") || css_ident_equal(&tokens[index], "scalex") ||
-		    css_ident_equal(&tokens[index], "scaley") || css_ident_equal(&tokens[index], "scale3d")) {
-			which = 0;
-			if (css_ident_equal(&tokens[index], "scalex"))
-				which = 1;
-			else if (css_ident_equal(&tokens[index], "scaley"))
-				which = 2;
-			arguments = 0;
-			for (inner = index + 1U; inner + 1U < end; inner++) {
-				if (tokens[inner].type == CSS_TOKEN_WHITESPACE || tokens[inner].type == CSS_TOKEN_COMMA)
-					continue;
-				if (arguments == 3U)
-					return EINVAL;
-				if (tokens[inner].type != CSS_TOKEN_NUMBER && tokens[inner].type != CSS_TOKEN_PERCENTAGE)
-					return EINVAL;
-				argument[arguments++] = &tokens[inner];
-			}
-			if (arguments == 0)
-				return EINVAL;
-			factor = argument[0]->number;
-			if (argument[0]->type == CSS_TOKEN_PERCENTAGE)
-				factor /= 100.0;
-			if (which == 2) {
-				scale[1].number *= (float)factor;
-			} else {
-				scale[0].number *= (float)factor;
-				if (which == 0) {
-					if (arguments > 1U) {
-						factor = argument[1]->number;
-						if (argument[1]->type == CSS_TOKEN_PERCENTAGE)
-							factor /= 100.0;
-					}
-					scale[1].number *= (float)factor;
-				}
-			}
-			index = end;
-			continue;
-		}
-		if (which >= 0) {
-			/* Its arguments, separated by commas (whitespace around them is skipped). */
-			arguments = 0;
-			for (inner = index + 1U; inner + 1U < end; inner++) {
-				if (tokens[inner].type == CSS_TOKEN_WHITESPACE || tokens[inner].type == CSS_TOKEN_COMMA)
-					continue;
-				if (arguments == 3U)
-					return EINVAL;
-				argument[arguments++] = &tokens[inner];
-			}
-			if (arguments == 0)
-				return EINVAL;
-			error = values_length(argument[0], 0, &value);
-			if (error != 0)
-				return error;
-			if (which == 2) {
-				values_transform_add(&axis[1], &value);
-			} else {
-				values_transform_add(&axis[0], &value);
-				if (arguments > 1U && which != 1) {
-					error = values_length(argument[1], 0, &value);
-					if (error != 0)
-						return error;
-					values_transform_add(&axis[1], &value);
-				}
-			}
-		}
-		index = end;
+		if (++functions > CSS_TRANSFORMS)
+			return EINVAL;
+		index += length;
 	}
-	if (!seen)
+	if (functions == 0 && !none)
 		return EINVAL;
 
-	/* Succeeded: the two translations, and whether there is a transform. */
+	/* The functions, kept in the arena. */
+	ops = NULL;
+	if (functions > 0) {
+		ops = wb_arena_zalloc(parse->arena, functions * sizeof(*ops));
+		if (ops == NULL)
+			return ENOMEM;
+	}
+	used = 0;
+	index = 0;
+	while (index < count && used < functions) {
+		if (tokens[index].type != CSS_TOKEN_FUNCTION) {
+			index++;
+			continue;
+		}
+		length = values_function_length(tokens + index, count - index);
+		error = values_transform_split(tokens + index + 1U, length - 2U, parts, &found);
+		if (error != 0)
+			return error;
+		error = values_transform_function(parse, &tokens[index], parts, found, &ops[used]);
+		if (error != 0)
+			return error;
+		used++;
+		index += length;
+	}
+	list = wb_arena_zalloc(parse->arena, sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+	list->ops = ops;
+	list->count = functions;
+
+	/* Succeeded: whether there is a transform, and the functions. */
 	memset(&set, 0, sizeof(set));
 	set.kind = CSS_VALUE_NUMBER;
 	set.number = functions > 0 ? 1.0f : 0.0f;
 	values_add(out, made, CSS_PROP_TRANSFORM_SET, &set);
-	values_add(out, made, CSS_PROP_TRANSFORM_X, &axis[0]);
-	values_add(out, made, CSS_PROP_TRANSFORM_Y, &axis[1]);
-	values_add(out, made, CSS_PROP_TRANSFORM_SCALE_X, &scale[0]);
-	values_add(out, made, CSS_PROP_TRANSFORM_SCALE_Y, &scale[1]);
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_TRANSFORMS;
+	value.transforms = list;
+	values_add(out, made, CSS_PROP_TRANSFORM_LIST, &value);
 	return 0;
 }
 

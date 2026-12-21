@@ -575,8 +575,9 @@ identifier is made, and a shared object may leave names to the loader.
 Accepted; they change nothing (see
 .BR Inputs ).
 .SH "LINKER-DEFINED SYMBOLS"
-The linker defines these names when an input refers to one and no input
-defines it.
+The linker defines these names when an input refers to one and no object
+defines it; its own definition replaces that of a shared object, since each
+output has its own.
 Each is global with hidden visibility, so that it is bound inside the output.
 .TP
 .B _GLOBAL_OFFSET_TABLE_

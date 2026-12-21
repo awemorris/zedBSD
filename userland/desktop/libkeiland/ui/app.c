@@ -214,7 +214,8 @@ kl_app_close(
 		}
 	}
 
-	/* The registry, the connection, then the record. */
+	/* The screens, the registry, the connection, then the record. */
+	keiui_outputs_destroy(&app->outputs);
 	if (app->registry != NULL)
 		wl_registry_destroy(app->registry);
 	if (app->display != NULL)
@@ -811,7 +812,6 @@ app_global(
 	size_t length;
 
 	/* A table with room, and a name that fits. */
-	(void)registry;
 	app = data;
 	length = strlen(interface);
 	if (app->global_count == KEIUI_APP_GLOBALS || length >= KEIUI_APP_INTERFACE)
@@ -822,6 +822,10 @@ app_global(
 	app->globals[app->global_count].version = version;
 	memcpy(app->globals[app->global_count].interface, interface, length + 1U);
 	app->global_count++;
+
+	/* A screen is bound at once, for every window of the application to hear of. */
+	if (strcmp(interface, "wl_output") == 0)
+		keiui_outputs_bind(&app->outputs, registry, name);
 }
 
 /* Forgets a global that went away. */
@@ -831,12 +835,21 @@ app_global_remove(
 	struct wl_registry *registry,
 	uint32_t name)
 {
+	struct kl_window *window;
 	struct kl_app *app;
 	unsigned index;
+	unsigned slot;
 
-	/* The global of the name, replaced by the last one. */
+	/* A screen that went away: its slot is free, and no window is on it. */
 	(void)registry;
 	app = data;
+	slot = keiui_outputs_remove(&app->outputs, name);
+	if (slot != KEIUI_OUTPUTS) {
+		for (window = app->windows; window != NULL; window = window->app_next)
+			window->entered_serial[slot] = 0U;
+	}
+
+	/* The global of the name, replaced by the last one. */
 	for (index = 0; index < app->global_count; index++) {
 		if (app->globals[index].name == name) {
 			app->global_count--;

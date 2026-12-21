@@ -14,7 +14,7 @@
       if (typeof C !== 'function') return;
       var o = Object.create(null);
       for (var i = 0; i < names.length; i++) o[names[i]] = true;
-      Object.defineProperty(C.prototype, Symbol.unscopables, { value: o, writable: false, enumerable: false, configurable: true });
+      OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.unscopables, { __proto__: null, value: o, writable: false, enumerable: false, configurable: true });
     };
     u(g.Element, ['after', 'append', 'before', 'prepend', 'remove', 'replaceChildren', 'replaceWith', 'slot']);
     u(g.Document, ['append', 'fullscreen', 'prepend', 'replaceChildren']);

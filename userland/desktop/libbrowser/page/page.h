@@ -292,6 +292,8 @@ struct page {
 	size_t parse_fed;
 	int parse_encoding;
 	struct css_engine *css;
+	/* The engine css took the place of, kept until a layout is made of css, for what the styles changed from (NULL for none). */
+	struct css_engine *retired_css;
 	struct text_system text;
 	int text_open;
 	struct layout_tree layout;
@@ -310,6 +312,12 @@ struct page {
 	int gate_verifying;
 	/* How many display lists of this page are being built now (their iframes ask the geometry of the tree that stands; no layout may start then). */
 	int painting;
+	/* Set while the prelude is told the animations and transitions of the layout just made (its boxes are being walked; no layout may start then). */
+	int animations_syncing;
+	/* Set while a layout runs (one asked for meanwhile is not started, and what would run a script waits for page_set_time). */
+	int laying_out;
+	/* Set by a layout that found every sheet and web font in: page_set_time resolves document.fonts.ready. */
+	int fonts_ready_due;
 	/* How many works of this page are lent now (the caller of the outermost lend starts the fetches its works met). */
 	int lending;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
@@ -397,6 +405,8 @@ struct page {
 	struct wb_buffer embedder_urls;
 	/* The origins of the documents of another agent that embed this page's document, nearest first, each ended by LF (empty for a top-level page). */
 	struct wb_buffer embedder_origins;
+	/* The site for cookies page_cookie_send last gave (a copy of the top-level origin, or "null"). */
+	struct wb_buffer cookie_site;
 	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry). */
 	struct wb_vector frame_cache;
 	/*
@@ -781,7 +791,11 @@ size_t page_net_pending(const struct net_loader *loader);
 void page_net_wait(struct net_loader *loader, int timeout);
 void page_net_process(struct net_loader *loader);
 int page_net_is_remote(const char *location);
-int page_net_fetch(struct net_loader *loader, const char *location, int kind, const char *referrer, int policy, page_request_done done, void *context, struct net_request **request);
+int page_net_fetch(struct net_loader *loader, const char *location, int kind, const char *referrer, int policy, const struct net_send *cookies, page_request_done done, void *context, struct net_request **request);
+void page_cookie_send(struct page *page, const char *initiator, struct net_send *send);
+const char *page_cookie_initiator(struct page *page);
+const char *page_cookie_site_of(struct wb_buffer *out, const char *own, const char *lines, size_t length);
+int page_cookie_context(struct page *page, const struct net_url *url);
 int page_referrer_send(struct page *page, struct bind_window *window, struct wb_buffer *text, struct net_send *send);
 int page_set_referrer(struct page *page, const char *referrer, int policy, const char *url);
 int page_referrer_text(struct page *page, struct wb_buffer *text);
@@ -908,6 +922,11 @@ struct page_svg_paint {
 	/* The engine and the svg element's own style: the HTML inside a <foreignObject> is styled by them (both NULL for none). */
 	struct css_engine *css;
 	const struct css_style *style;
+	/* The font the svg's text inherits (its size, weight, whether it is monospace; 0 for the defaults) and the fonts it is drawn with (NULL: text is not drawn). */
+	float font_size;
+	int font_weight;
+	int monospace;
+	struct text_system *text;
 };
 uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
 uint64_t page_svg_markup_digest(const struct dom_element *svg);

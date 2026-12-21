@@ -34,7 +34,7 @@
     var list, object;
     try {
       if (what === 1) {
-        list = function () { element.dispatchEvent(new mediaEvent(text)); };
+        list = function () { EVENT_TARGET_DISPATCH(element, new mediaEvent(text)); };
         if (mediaHeld !== null) mediaHeld.push(list);
         else mediaPost(list);
         return 0;
@@ -66,10 +66,10 @@
     return 0;
   });
   function mediaAccessor(P, name, get, set) {
-    Object.defineProperty(P, name, { get: get, set: set, enumerable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true });
   }
   function mediaMethod(P, name, f) {
-    Object.defineProperty(P, name, { value: f, writable: true, enumerable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, value: f, writable: true, enumerable: true, configurable: true });
   }
   function mediaDouble(value, what, name) {
     var n = Number(value);
@@ -233,7 +233,7 @@
     mediaMethod(P, 'getStartDate', function getStartDate() { return new Date(NaN); });
     mediaMethod(P, 'play', function play() {
       var element = this;
-      return new Promise(function (resolve, reject) {
+      return new SAFE_PROMISE(function (resolve, reject) {
         var entry = [resolve, reject], list = mediaPending.get(element), at;
         if (!list) { list = []; mediaPending.set(element, list); }
         list.push(entry);
@@ -251,7 +251,7 @@
     mediaAccessor(V, 'videoHeight', function () { return mediaState(this)[15]; });
     mediaMethod(V, 'getVideoPlaybackQuality', function getVideoPlaybackQuality() {
       var state = mediaState(this);
-      return new VideoPlaybackQuality(mediaQualityToken, g.performance ? g.performance.now() : Date.now() - mediaStart, state[16], state[17]);
+      return new VideoPlaybackQuality(mediaQualityToken, PERFORMANCE_NOW ? PERFORMANCE_NOW() : Date.now() - mediaStart, state[16], state[17]);
     });
     mediaAccessor(V, 'poster', function () { return mediaResolve(this, 'poster'); }, function (value) { this.setAttribute('poster', String(value)); });
     mediaReflectBool(V, 'playsInline', 'playsinline');
@@ -354,9 +354,9 @@
       try {
         if (!(this instanceof MediaCapabilities)) throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': Illegal invocation");
         if (arguments.length < 1) throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': 1 argument required, but only 0 present.");
-        return Promise.resolve(mediaCapDecode(configuration));
+        return PROMISE_RESOLVE(mediaCapDecode(configuration));
       } catch (e) {
-        return Promise.reject(e);
+        return PROMISE_REJECT(e);
       }
     }
   }

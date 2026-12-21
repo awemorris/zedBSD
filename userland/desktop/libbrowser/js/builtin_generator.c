@@ -202,6 +202,7 @@ generator_step(
 	int how,
 	vm_value *result)
 {
+	struct vm_realm *owner;
 	struct vm_object *object;
 	vm_value produced;
 	int done;
@@ -210,7 +211,7 @@ generator_step(
 
 	/* The generator's step. */
 	*result = VM_VALUE_UNDEFINED;
-	status = vm_generator_resume(realm, generator, value, how, &produced, &done, &direct_result);
+	status = vm_generator_resume(realm, generator, value, how, &produced, &done, &direct_result, &owner);
 	if (status != 0)
 		return status;
 
@@ -220,13 +221,13 @@ generator_step(
 		return 0;
 	}
 
-	/* The iterator result. */
-	object = vm_object_create(realm->heap, realm->object_prototype);
+	/* The iterator result, in the realm of the yield or of the caller at the end. */
+	object = vm_object_create(owner->heap, owner->object_prototype);
 	if (object == NULL)
 		return ENOMEM;
-	status = js_builtin_value(realm, object, "value", produced, VM_PROPERTY_DEFAULT);
+	status = js_builtin_value(owner, object, "value", produced, VM_PROPERTY_DEFAULT);
 	if (status == 0)
-		status = js_builtin_value(realm, object, "done", vm_value_boolean(done), VM_PROPERTY_DEFAULT);
+		status = js_builtin_value(owner, object, "done", vm_value_boolean(done), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return status;
 

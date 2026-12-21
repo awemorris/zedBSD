@@ -223,6 +223,7 @@ static void shell_frame_line(struct shell_state *state, uint32_t width, uint32_t
 static void shell_release(struct shell_state *state);
 static int shell_resize_view(struct shell_state *state);
 static void shell_color_scheme(struct shell_state *state);
+static void shell_screen(struct shell_state *state);
 static const char *shell_string(const char *string);
 static void shell_title(void *context, struct browser_view *view, const char *title);
 static void shell_committed(void *context, struct browser_view *view);
@@ -443,6 +444,9 @@ shell_run(
 	shown_serial = 0;
 	stats_due = -1;
 	while (!state.window.closed) {
+		/* The screen's size the page sees, in the page's CSS pixels. */
+		shell_screen(&state);
+
 		/* A new size for the drawing thread, and the page laid out again at it. */
 		if (state.window.resized) {
 			state.window.resized = 0;
@@ -596,6 +600,52 @@ shell_resize_view(
 
 	/* Succeeded: the page fits the window. */
 	return 0;
+}
+
+/*
+ * The device scale the view lays the page out at, in 96ths (KL_SCALE_BASE
+ * is 1.0): the page's CSS pixel is as many of the window's pixels as it
+ * says.
+ */
+#define SHELL_VIEW_SCALE	96U
+
+/*
+ * Gives the view the size of the screen the window is on in the page's CSS
+ * pixels (the window's units times its scale over the view's), when it
+ * changed since it was last given, and writes the SCREEN line.  A screen
+ * that is not known is given as 0 by 0.
+ */
+static void
+shell_screen(
+	struct shell_state *state)
+{
+	int64_t scale;
+	int32_t units_width;
+	int32_t units_height;
+	int32_t width;
+	int32_t height;
+	int error;
+
+	/* The screen's size in the window's units; none known is none. */
+	width = 0;
+	height = 0;
+	error = kl_window_screen_size(state->window.kui, &units_width, &units_height);
+	if (error == 0 && units_width > 0 && units_height > 0) {
+		scale = (int64_t)state->window.scale;
+		width = (int32_t)(((int64_t)units_width * scale + SHELL_VIEW_SCALE / 2U) / SHELL_VIEW_SCALE);
+		height = (int32_t)(((int64_t)units_height * scale + SHELL_VIEW_SCALE / 2U) / SHELL_VIEW_SCALE);
+	}
+
+	/* The same size as the view was told changes nothing. */
+	if (width == state->window.screen_width && height == state->window.screen_height)
+		return;
+
+	/* The view and the line the tests read. */
+	state->window.screen_width = width;
+	state->window.screen_height = height;
+	browser_view_set_screen(state->view, (unsigned)width, (unsigned)height);
+	printf("ZBROWSER SCREEN w=%d h=%d\n", (int)width, (int)height);
+	fflush(stdout);
 }
 
 /* Gives the view the desktop's appearance as its color scheme, and writes the SCHEME line. */

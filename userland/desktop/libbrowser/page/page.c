@@ -89,6 +89,7 @@ struct page_sticky_args {
 };
 
 static int page_gather_styles(struct page *page);
+static int page_layout_run(struct page *page, int width, int height);
 static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
 static void page_touch_actions_scan(struct page *page);
@@ -101,6 +102,7 @@ static unsigned page_change_scope(void *context, struct dom_element *element, in
 static void page_change_removed(void *context, struct dom_node *node);
 static int page_style_visit(void *context, struct dom_node *node, unsigned bits);
 static int page_styles_reusable(const struct page *page);
+static void page_styles_settle(struct page *page);
 static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
 static int page_tree_work(void *argument);
@@ -290,6 +292,7 @@ page_destroy(
 		page->document->change_removed = NULL;
 	}
 	css_engine_destroy(page->css);
+	css_engine_destroy(page->retired_css);
 	css_engine_destroy(page->query_css);
 	page_box_index_release(page);
 	page_sheets_release(page);
@@ -1245,10 +1248,29 @@ page_open_fonts(
  * Lays the page out for a viewport of width by height pixels (the fonts
  * must be open).  The styles, the fetches the document names and the
  * events are the page's thread's; the box tree is built on the style
- * thread (page_layout_work, lent).
+ * thread (page_layout_work, lent).  No script of the page runs in it: the
+ * events it meets wait for page_set_time.
  */
 int
 page_layout(
+	struct page *page,
+	int width,
+	int height)
+{
+	int error;
+
+	/* None inside another (a script the prelude runs asked a geometry question): the tree that stands answers. */
+	if (page->laying_out)
+		return 0;
+	page->laying_out = 1;
+	error = page_layout_run(page, width, height);
+	page->laying_out = 0;
+	return error;
+}
+
+/* Lays the page out (page_layout, which runs it once at a time). */
+static int
+page_layout_run(
 	struct page *page,
 	int width,
 	int height)
@@ -1327,12 +1349,9 @@ page_layout(
 	args.height = height;
 	args.replaced = NULL;
 	if (page_layout_gate(page, width, height, &frames, &iframes)) {
-		/* The ready promise may allocate; retain the prior layout if it fails. */
-		if (!page_sheets_pending(page) && !page_fonts_pending(page)) {
-			error = bind_document_fonts_settle(page->document);
-			if (error != 0)
-				goto cleanup;
-		}
+		/* Every sheet and font is in: document.fonts.ready is resolved at the page's next turn (it may run a script). */
+		if (!page->document->fonts_settled && !page_sheets_pending(page) && !page_fonts_pending(page))
+			page->fonts_ready_due = 1;
 
 		/* What the page was laid out with, kept for a verify that fails. */
 		old_gathered = page->laid_out_gathered;
@@ -1395,6 +1414,7 @@ page_layout(
 			page->layout_serial++;
 		}
 
+		page_styles_settle(page);
 		dom_changes_clear_layout(page->document);
 		page->layout_gated = 1;
 		page->cache.gated++;
@@ -1420,12 +1440,9 @@ page_layout(
 	if (error != 0)
 		goto cleanup;
 
-	/* The ready promise may allocate; retain the prior layout if it fails. */
-	if (!page_sheets_pending(page) && !page_fonts_pending(page)) {
-		error = bind_document_fonts_settle(page->document);
-		if (error != 0)
-			goto cleanup;
-	}
+	/* Every sheet and font is in: document.fonts.ready is resolved at the page's next turn (it may run a script). */
+	if (!page->document->fonts_settled && !page_sheets_pending(page) && !page_fonts_pending(page))
+		page->fonts_ready_due = 1;
 
 	/* The old layout is no longer needed. */
 	if (page->previous_laid_out) {
@@ -1436,6 +1453,7 @@ page_layout(
 	/* Only a complete layout advances observable generation and geometry caches. */
 	page->laid_out_generation = page_generation(page);
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
+	page_styles_settle(page);
 	page_animations_sync(page);
 	page->laid_out_transition = page->transition_generation;
 	page->laid_out_visits = page->visits_generation;
@@ -2332,8 +2350,9 @@ page_transition_expand(
 		return;
 	}
 	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
+		/* Written from the literal names, which the buffer always holds. */
 		for (index = 0; index < 4U; index++) {
-			snprintf(longhand, sizeof(longhand), "%s-%s", name, sides[index]);
+			snprintf(longhand, sizeof(longhand), "%s-%s", name[0] == 'm' ? "margin" : "padding", sides[index]);
 			page_transition_add(build, longhand, delay, duration);
 		}
 		return;
@@ -2544,7 +2563,8 @@ page_transition_report(
  * The style of an element changes (told by the engine, with the style it kept and the one that takes its place): the properties that
  * have a transition in the new style and a different value from the old one are recorded with the old value as the last pass's, so
  * that the next pass starts their events.  Only an element that had a box in the last layout is looked at (an element that was not
- * shown has no value to change from), and a property the last layout already reported keeps that report.  Runs no script.
+ * shown has no value to change from), and a property the last layout already reported keeps that report; nothing is recorded while the
+ * boxes are walked to tell the transitions (the walk writes the records of its pass then).  Runs no script.
  */
 static void
 page_style_restyling(
@@ -2570,7 +2590,7 @@ page_style_restyling(
 	if (page->window == NULL || !bind_transition_enabled(page->window))
 		return;
 	pass = page->window->transition_pass;
-	if (pass == 0U || element->transition_box_pass != pass)
+	if (pass == 0U || element->transition_box_pass != pass || page->animations_syncing)
 		return;
 	if (before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
@@ -2639,18 +2659,18 @@ page_animations_sync(
 
 	if (page->css == NULL || page->layout.root == NULL)
 		return;
+	page->animations_syncing = 1;
 	bind_animation_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
 	page_animations_walk(page, page->layout.root, 0);
 	bind_animation_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
-	if (!bind_transition_enabled(page->window))
-		return;
-	pass.cache = page_transition_cache_of(page);
-	if (pass.cache == NULL)
-		return;
-	pass.page = page;
-	pass.number = bind_transition_begin(page->window);
-	if (page_transitions_walk(&pass, page->layout.root, 0) == 0)
-		bind_transition_end(page->window);
+	pass.cache = bind_transition_enabled(page->window) ? page_transition_cache_of(page) : NULL;
+	if (pass.cache != NULL) {
+		pass.page = page;
+		pass.number = bind_transition_begin(page->window);
+		if (page_transitions_walk(&pass, page->layout.root, 0) == 0)
+			bind_transition_end(page->window);
+	}
+	page->animations_syncing = 0;
 }
 
 /*
@@ -3146,6 +3166,17 @@ page_styles_reusable(
 	return 1;
 }
 
+/* A layout was made of the engine's styles: what they changed from goes. */
+static void
+page_styles_settle(
+	struct page *page)
+{
+	if (page->css != NULL)
+		css_engine_settle(page->css);
+	css_engine_destroy(page->retired_css);
+	page->retired_css = NULL;
+}
+
 /* Drops the styles the engine kept for what a changed node reaches (a style bit of the node means its subtree: the children inherit). */
 static int
 page_style_visit(
@@ -3550,7 +3581,13 @@ page_gather_styles(
 
 	/* A new engine with the user agent's sheet. */
 	page_cache_fold(page);
-	css_engine_destroy(page->css);
+	if (page->retired_css == NULL && page->css != NULL) {
+		/* The styles of the last layout stay, for what the new ones change from. */
+		css_engine_set_restyling(page->css, NULL, NULL);
+		page->retired_css = page->css;
+	} else {
+		css_engine_destroy(page->css);
+	}
 	page->css = NULL;
 	error = css_engine_create(&page->css, page->heap);
 	if (error != 0)
@@ -3562,6 +3599,7 @@ page_gather_styles(
 	css_engine_set_color_scheme(page->css, page->dark);
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 	css_engine_set_restyling(page->css, page_style_restyling, page);
+	css_engine_set_previous(page->css, page->retired_css);
 
 	/* The document's sheets, parsed once and lent to the engine. */
 	error = page_sheets_add(page);
@@ -3582,7 +3620,9 @@ page_gather_styles(
 		css_engine_set_changed(page->css, page_style_changed, page);
 	}
 
-	/* The links whose sheets have arrived tell their scripts (a handler may change the document). */
+	/* The links whose sheets have arrived tell their scripts (a handler may change the document); a layout leaves them to page_set_time. */
+	if (page->laying_out)
+		return 0;
 	return page_sheets_fire_links(page);
 }
 

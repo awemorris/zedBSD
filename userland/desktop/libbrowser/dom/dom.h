@@ -470,11 +470,12 @@ struct dom_element {
 	/* The origin of the window that navigated it there (the embedder's struct bind_origin, allocated; NULL: its document's window). */
 	void *child_initiator;
 	/*
-	 * What the frame's document being left hands to the next one: the tape (an array of plain items) of the session
-	 * history it writes, and its origin, serialized; NULL for none.  Only the frame's own documents reach them.
+	 * The session history of the frame: its entries (each with the origin of the document that made it) and the
+	 * navigation its document left for, kept by the embedder; NULL for none.  A document sees only the entries of
+	 * its own origin.
 	 */
-	struct vm_cell *frame_handover;
-	struct vm_string *frame_handover_origin;
+	void *frame_session;
+	void (*frame_session_free)(void *session);
 	/* The Navigation listeners a frame's initial about:blank document kept for the document that replaces it, and its origin. */
 	struct vm_cell *frame_listeners;
 	struct vm_string *frame_listeners_origin;
@@ -548,6 +549,11 @@ struct dom_shadow_root {
 	int closed;
 	/* Whether a focus asked of the host goes to an element of the tree (delegatesFocus). */
 	int delegates_focus;
+	/* Whether cloning the host clones the tree (clonable), and whether getHTML may serialize it (serializable). */
+	int clonable;
+	int serializable;
+	/* Whether the parser made the root from a template and no attachShadow() has taken it since (declarative). */
+	int declarative;
 	int slot_manual;
 	/* The binding's SameObject styleSheets list. */
 	struct vm_object *style_sheets;

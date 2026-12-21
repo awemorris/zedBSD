@@ -7,9 +7,9 @@
     if (signal.aborted) return;
     signal.aborted = true;
     signal.reason = reason === undefined ? new DOMException('signal is aborted without reason', 'AbortError') : reason;
-    var ev = new Event('abort');
+    var ev = new SAFE_EVENT('abort');
     callOwnHandler(signal, 'abort', ev);
-    signal.dispatchEvent(ev);
+    EVENT_TARGET_DISPATCH(signal, ev);
   }
   class AbortSignal extends EventTarget {
     constructor(key) {
@@ -30,7 +30,7 @@
       for (i = 0; i < list.length; i++) {
         if (list[i].aborted) { abort(s, list[i].reason); return s; }
       }
-      list.forEach(function (x) { x.addEventListener('abort', function () { abort(s, x.reason); }); });
+      list.forEach(function (x) { EVENT_TARGET_ADD(x, 'abort', function () { abort(s, x.reason); }); });
       return s;
     }
   }

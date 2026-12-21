@@ -237,7 +237,7 @@
           var v = Reflect.get(t, k, t);
           if (typeof v === 'function' && k !== 'constructor') {
             return function () {
-              var r = v.apply(t, arguments);
+              var r = REFLECT_APPLY(v, t, arguments);
               if (k === 'setProperty' || k === 'removeProperty') rule._commit();
               return r;
             };
@@ -644,7 +644,7 @@
     // --- The sheet's list
     var sheets = new WeakMap();
     function sheetMap(sheet) { var m = sheets.get(sheet); if (!m) { m = new Map(); sheets.set(sheet, m); } return m; }
-    function lengthOf(sheet) { return nativeRules.get.call(sheet).length; }
+    function lengthOf(sheet) { return REFLECT_APPLY(nativeRules.get, sheet, []).length; }
     function parseInfo(info) {
       var a = info.indexOf(' '), b = info.indexOf(' ', a + 1);
       return { id: +info.slice(0, a), type: +info.slice(a + 1, b), src: info.slice(b + 1) };
@@ -679,10 +679,10 @@
       }
       return l;
     }
-    Object.defineProperty(SheetProto, 'cssRules', { get: function () { nativeRules.get.call(this); return sheetList(this); }, enumerable: true, configurable: true });
+    Object.defineProperty(SheetProto, 'cssRules', { get: function () { REFLECT_APPLY(nativeRules.get, this, []); return sheetList(this); }, enumerable: true, configurable: true });
     Object.defineProperty(SheetProto, 'rules', {
       get: function () {
-        try { nativeRules.get.call(this); } catch (e) {
+        try { REFLECT_APPLY(nativeRules.get, this, []); } catch (e) {
           if (e && e.name === 'SecurityError') throw new DOMException("Failed to read the 'rules' property from 'CSSStyleSheet': Cannot access rules", 'SecurityError');
           throw e;
         }
@@ -694,7 +694,7 @@
     SheetProto.insertRule = function insertRule(rule, index) {
       var r = parseRule(String(rule));
       if (r.at === 'position-try' && !/^--[^\s,{}]+$/.test(r.prelude)) throw new DOMException('The input is not one supported CSS rule.', 'SyntaxError');
-      return arguments.length > 1 ? nativeInsert.call(this, rule, index) : nativeInsert.call(this, rule);
+      return arguments.length > 1 ? REFLECT_APPLY(nativeInsert, this, [rule, index]) : REFLECT_APPLY(nativeInsert, this, [rule]);
     };
     def(SheetProto, 'insertRule', SheetProto.insertRule);
 
@@ -810,19 +810,19 @@
     def(proto, 'replaceSync', replaceSync);
     def(proto, 'replace', function replace(text) {
       var self = this;
-      return new Promise(function (resolve, reject) {
-        try { replaceSync.call(self, text); resolve(self); } catch (e) { reject(e); }
+      return new SAFE_PROMISE(function (resolve, reject) {
+        try { REFLECT_APPLY(replaceSync, self, [text]); resolve(self); } catch (e) { reject(e); }
       });
     });
     function adopt(root, list) {
       var els = [], i;
       for (i = 0; i < list.length; i++) els.push(holders.get(list[i]));
-      native.sheetAdopt.apply(null, [root].concat(els));
+      REFLECT_APPLY(native.sheetAdopt, null, [root].concat(els));
     }
     function adoptedAccessor(P) {
       var store = new WeakMap(), views = new WeakMap();
       if (!P || Object.getOwnPropertyDescriptor(P, 'adoptedStyleSheets')) return;
-      Object.defineProperty(P, 'adoptedStyleSheets', {
+      OBJECT_DEFINE_PROPERTY(P, 'adoptedStyleSheets', { __proto__: null,
         get: function () {
           var root = this, view = views.get(root), list;
           if (view) return view;

@@ -43,4 +43,11 @@ size_t net_psl_suffix_labels(const char *domain);
  */
 int net_psl_registrable_suffix(const char *suffix, const char *host);
 
+/*
+ * The registrable domain of a domain (its public suffix and the label
+ * before it): a pointer into domain, or NULL when the domain is a public
+ * suffix itself or no domain.
+ */
+const char *net_psl_registrable_domain(const char *domain);
+
 #endif
