@@ -57,6 +57,7 @@ struct geometry_cascade_args {
 	struct dom_element *element;
 	struct css_style *style;
 	int *bound;
+	int *hidden;
 };
 
 static int geometry_tree_box(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box);
@@ -76,6 +77,7 @@ static size_t geometry_count_boxes(const struct layout_box *box, int depth);
 static void geometry_index_boxes(struct page *page, const struct layout_box *box, int depth);
 static size_t geometry_slot_of(const struct page *page, const struct dom_node *node);
 static int geometry_cascade(struct page *page, struct dom_element *element, struct css_style *style, int *bound);
+static int geometry_hidden(struct page *page, struct dom_node *node);
 static int geometry_cascade_work(void *argument);
 static int geometry_root_flow(struct page *page, struct dom_element *root, struct css_style *style, int *bound);
 
@@ -165,6 +167,12 @@ page_node_box(
 
 		/* Succeeded: the active child supplied copied geometry. */
 		return 1;
+	}
+
+	/* A node the cascade gives no box needs no layout to say so. */
+	if (geometry_hidden(page, node)) {
+		box->no_generated_box = 1;
+		return 0;
 	}
 
 	/* Primary layout keeps its existing indexed first-box lookup. */
@@ -2502,12 +2510,70 @@ geometry_cascade(
 	args.element = element;
 	args.style = style;
 	args.bound = bound;
+	args.hidden = NULL;
 	error = page_lend(page, geometry_cascade_work, &args);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the style. */
 	return 0;
+}
+
+/*
+ * Tells, without laying the page out, that a node of the page's document has
+ * no box: the cascade gives its element (a node that is not an element goes
+ * by its parent), or an element above it in the flat tree, no display.  Asked
+ * only of a page laid out before whose layout is out of date; while a view
+ * transition is shown, or when a style met a query container or has a
+ * vertical flow, the layout decides (the answer is then 0, as it is for an
+ * element that may have a box).
+ */
+static int
+geometry_hidden(
+	struct page *page,
+	struct dom_node *node)
+{
+	struct geometry_cascade_args args;
+	struct css_style *style;
+	int hidden;
+	int bound;
+	int error;
+
+	/* Only a page whose layout is out of date, with no tree being read and no view transition shown. */
+	if (!page->laid_out || page->gate_verifying || page->painting != 0 || page->laying_out || page->transition_on)
+		return 0;
+	if (!page_needs_layout(page))
+		return 0;
+
+	/* The element the node's box would be made for. */
+	if (node->type != DOM_ELEMENT)
+		node = dom_flat_parent(node);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+
+	/* The styles as the document and its sheets are now. */
+	error = page_update_styles(page);
+	if (error != 0)
+		return 0;
+
+	/* The cascade from the root down to the element, on the style thread (the style on the heap: it is large). */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return 0;
+	hidden = 0;
+	bound = 0;
+	args.page = page;
+	args.element = (struct dom_element *)node;
+	args.style = style;
+	args.bound = &bound;
+	args.hidden = &hidden;
+	error = page_lend(page, geometry_cascade_work, &args);
+	free(style);
+	if (error != 0 || bound)
+		return 0;
+
+	/* Succeeded: whether the cascade puts the node under no display. */
+	return hidden;
 }
 
 /* Computes an element's style from the root element down to it (a work lent by geometry_cascade). */
@@ -2574,10 +2640,18 @@ geometry_cascade_work(
 		if (bound != NULL && contained)
 			*bound = 1;
 
+		/* An element of no display has no box, nor has any element below it. */
+		if (args->hidden != NULL && style->display == CSS_DISPLAY_NONE)
+			*args->hidden = 1;
+
 		/* The next one inherits from this one. */
 		*parent = *style;
 		inherited = parent;
 	}
+
+	/* A chain cut short at the depth bound does not start at the root: its styles say nothing sure. */
+	if (args->hidden != NULL && walk != NULL && walk->type == DOM_ELEMENT)
+		*args->hidden = 0;
 
 	/* The chain and the copy are no longer needed. */
 	free(parent);
