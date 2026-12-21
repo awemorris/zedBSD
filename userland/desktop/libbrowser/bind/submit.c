@@ -194,6 +194,7 @@ submit_construct(
 	event->cancelable = cancelable;
 	event->composed = composed;
 	event->submitter = submitter;
+	vm_heap_barrier_value(realm->heap, &event->cell, submitter);
 
 	/* Releases conversion slots only after the complete event traces all native members. */
 	error = submit_release(realm->heap, roots, 3U, 0);
