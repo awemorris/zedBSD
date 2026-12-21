@@ -177,7 +177,7 @@ static int parser_nested_selectors(struct parser_state *state, const struct css_
 static int parser_prepend_nest(struct wb_arena *arena, struct css_selector *selector, const struct parser_nest *nest, int combinator);
 static int parser_pseudo_arguments(struct vm_heap *heap, struct wb_arena *arena, struct token_range arguments, int relative, struct css_simple *simple, uint32_t *specificity);
 static int parser_nth(struct token_range arguments, int *a, int *b);
-static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, struct token_range block, struct css_declaration **declarations, size_t *count);
+static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, struct token_range block, int keyframe, struct css_declaration **declarations, size_t *count);
 static int parser_special(struct vm_heap *heap, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
 static struct vm_string *parser_atom(struct vm_heap *heap, const struct css_token *token, int lower);
 static struct token_range parser_trim(struct token_range range);
@@ -317,7 +317,7 @@ css_parse_declarations(
 	/* Everything but the end-of-file token is one declaration block. */
 	block.tokens = tokens;
 	block.count = token_count - 1U;
-	error = parser_declarations(heap, arena, block, declarations, count);
+	error = parser_declarations(heap, arena, block, 0, declarations, count);
 	if (error != 0)
 		return error;
 
@@ -1155,7 +1155,7 @@ parser_keyframes(
 		if (block.count > 0 && block.tokens[block.count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
 			block.count--;
 		memset(&frame, 0, sizeof(frame));
-		error = parser_declarations(state->heap, &state->sheet->arena, block, &frame.declarations, &frame.declaration_count);
+		error = parser_declarations(state->heap, &state->sheet->arena, block, 1, &frame.declarations, &frame.declaration_count);
 		if (error != 0)
 			break;
 
@@ -1229,7 +1229,7 @@ parser_position_try(
 	/* The declarations. */
 	block.tokens = body;
 	block.count = body_count;
-	error = parser_declarations(state->heap, &state->sheet->arena, block, &rule.declarations, &rule.declaration_count);
+	error = parser_declarations(state->heap, &state->sheet->arena, block, 0, &rule.declarations, &rule.declaration_count);
 	if (error != 0)
 		return error == ENOMEM ? error : 0;
 
@@ -1605,7 +1605,7 @@ parser_scope_self(
 	rule.selector_count = 1;
 	block.tokens = tokens;
 	block.count = count;
-	error = parser_declarations(state->heap, &state->sheet->arena, block, &rule.declarations, &rule.declaration_count);
+	error = parser_declarations(state->heap, &state->sheet->arena, block, 0, &rule.declarations, &rule.declaration_count);
 	if (error != 0)
 		return error;
 
@@ -2107,7 +2107,7 @@ parser_style_rule(
 	rule.layer = state->layer;
 	rule.selectors = (struct css_selector *)selectors;
 	rule.selector_count = selector_count;
-	error = parser_declarations(state->heap, &state->sheet->arena, kept, &rule.declarations, &rule.declaration_count);
+	error = parser_declarations(state->heap, &state->sheet->arena, kept, 0, &rule.declarations, &rule.declaration_count);
 	if (error != 0) {
 		wb_vector_release(&nested);
 		return error;
@@ -3459,12 +3459,16 @@ parser_nth(
 	return 0;
 }
 
-/* Parses a declaration block into declarations (shorthands expanded). */
+/*
+ * Parses a declaration block into declarations (shorthands expanded).  A keyframe's block (keyframe 1) drops the animation shorthand,
+ * which a keyframe ignores: its animation-timing-function would otherwise count as the keyframe's.
+ */
 static int
 parser_declarations(
 	struct vm_heap *heap,
 	struct wb_arena *arena,
 	struct token_range block,
+	int keyframe,
 	struct css_declaration **declarations,
 	size_t *count)
 {
@@ -3516,6 +3520,8 @@ parser_declarations(
 		if (block.tokens[start].type != CSS_TOKEN_IDENT)
 			continue;
 		name = &block.tokens[start];
+		if (keyframe && css_ident_equal(name, "animation"))
+			continue;
 		start++;
 		while (start < end && block.tokens[start].type == CSS_TOKEN_WHITESPACE)
 			start++;
