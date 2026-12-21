@@ -1306,7 +1306,7 @@ release_urls:
 /*
  * Checks actual native origin before requests and again against their final redirect URL; with foreign
  * (an iframe), a web page may also embed a web page of another origin, whose Window its scripts reach
- * only across origins.
+ * only across origins, and any page may embed a data: document, which has an opaque origin.
  */
 static int
 frame_load_allowed(
@@ -1375,6 +1375,10 @@ frame_load_allowed(
 		if (foreign && net_http_is_web(child.scheme))
 			*allowed = 1;
 	}
+
+	/* A data: document is embedded under any owner, with an opaque origin of its own (frame_document_origin), never the owner's. */
+	if (foreign && strcmp(child.scheme, "data") == 0)
+		*allowed = 1;
 
 release_origins:
 
