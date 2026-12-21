@@ -126,7 +126,10 @@ static const char *const stats_names[] = {
 	"layout.memo.same.count",
 	"layout.memo.measured.count",
 	"layout.memo.stretch.count",
-	"layout.gated.count"
+	"layout.gated.count",
+	"js.ic.global.hit.count",
+	"js.ic.global.miss.count",
+	"js.ic.global.giveup.count"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");

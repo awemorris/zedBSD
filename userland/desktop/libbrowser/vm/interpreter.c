@@ -347,6 +347,7 @@ vm_interpret_resume(
 	wb_stats_js_enter();
 	status = interpreter_run(&run);
 	wb_stats_js_leave();
+	vm_global_ic_flush(realm->heap);
 	realm->heap->script_depth--;
 	realm->depth--;
 	*result = run.result;
@@ -586,6 +587,7 @@ interpreter_enter(
 	wb_stats_js_enter();
 	status = interpreter_run(run);
 	wb_stats_js_leave();
+	vm_global_ic_flush(realm->heap);
 	realm->heap->script_depth--;
 	realm->depth--;
 	if (status != 0) {
@@ -1673,10 +1675,10 @@ interpreter_scope(
 	switch (words[0]) {
 	case VM_OP_GET_GLOBAL:
 	case VM_OP_GET_GLOBAL_TYPEOF:
-		status = vm_get_global(realm, run->code->constants[words[2]], words[0] == VM_OP_GET_GLOBAL_TYPEOF, &value);
+		status = vm_get_global_cached(realm, run->code, (uint32_t)(words - run->code->words), run->code->constants[words[2]], words[0] == VM_OP_GET_GLOBAL_TYPEOF, &value);
 		break;
 	case VM_OP_PUT_GLOBAL:
-		status = vm_put_global(realm, run->code->constants[words[1]], registers[words[2]], strict);
+		status = vm_put_global_cached(realm, run->code, (uint32_t)(words - run->code->words), run->code->constants[words[1]], registers[words[2]], strict);
 		return status;
 	case VM_OP_DEFINE_GLOBAL_VAR:
 		status = vm_define_global_var(realm, run->code->constants[words[1]]);
