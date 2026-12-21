@@ -719,7 +719,6 @@ vm_string_append_units(
 	struct wb_units *units)
 {
 	const unsigned char *narrow;
-	uint16_t unit;
 	size_t index;
 	int error;
 
@@ -731,14 +730,14 @@ vm_string_append_units(
 		return 0;
 	}
 
-	/* A narrow string's bytes, each a unit. */
+	/* A narrow string's bytes, each a unit, in room made once. */
 	narrow = vm_string_latin1(string);
-	for (index = 0; index < string->length; index++) {
-		unit = narrow[index];
-		error = wb_units_append(units, &unit, 1);
-		if (error != 0)
-			return error;
-	}
+	error = wb_units_reserve(units, string->length);
+	if (error != 0)
+		return error;
+	for (index = 0; index < string->length; index++)
+		units->data[units->length + index] = narrow[index];
+	units->length += string->length;
 
 	/* Succeeded: the characters are at the end of the list. */
 	return 0;
