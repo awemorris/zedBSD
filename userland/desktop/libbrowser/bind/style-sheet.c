@@ -117,6 +117,7 @@ bind_style_sheet_get(
 
 	/* Publish the fully initialized source before dropping its temporary owner hold. */
 	element->style_sheet = &made->cell;
+	dom_node_barrier(&element->node, made);
 	*sheet = made;
 	vm_heap_remove_root(heap, &root);
 
@@ -432,6 +433,7 @@ sheet_link_get(
 
 	/* The element holds the sheet before the href's atom is made, which may collect. */
 	element->style_sheet = &made->cell;
+	dom_node_barrier(&element->node, made);
 	error = sheet_link_href(element, &href);
 	if (error == 0)
 		made->href = href;

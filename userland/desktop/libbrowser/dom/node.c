@@ -713,6 +713,7 @@ dom_element_add_attribute(
 	attribute->ns = ns;
 	attribute->attr = NULL;
 	element->attribute_count++;
+	dom_attribute_barrier(&element->node, attribute);
 
 	/* No-namespace additions outside a CSSOM update replace any prior precise inline model. */
 	if (ns == DOM_NS_NONE &&
@@ -893,13 +894,16 @@ dom_element_set_style_attribute(
 	roots[4] = &name->cell;
 	updating = element->inline_style_updating;
 	element->inline_style_source = source;
+	dom_node_barrier(&element->node, source);
 	element->inline_style_updating = 1;
 	status = node_set_attribute(element, name, value, &committed);
 	element->inline_style_updating = updating;
 
 	/* Reentrant committed CSSOM changes own their later source; only an uncommitted failure restores the old model. */
-	if (!committed)
+	if (!committed) {
 		element->inline_style_source = old_source;
+		dom_node_barrier(&element->node, old_source);
+	}
 
 cleanup:
 	/* No native frame keeps a retired source or a registry slot after return. */
@@ -972,6 +976,7 @@ dom_element_remove_attribute_record(
 		attr->self = *record;
 		attr->self.attr = NULL;
 		attr->owner = NULL;
+		dom_attribute_barrier(&attr->node, &attr->self);
 	}
 
 	/* Array compaction and select-state updates allocate no VM cells before the hook roots these snapshots. */
@@ -1013,6 +1018,7 @@ dom_element_change_attribute(
 	ns = record->ns;
 	old_value = record->value;
 	record->value = value;
+	dom_node_barrier(&element->node, value);
 	if (ns == DOM_NS_NONE)
 		dom_select_attribute_changed(element, name, 1, 1);
 	node_attribute_changed(element, ns, name, old_value);
@@ -1073,11 +1079,13 @@ dom_element_attach_attr(
 		old->self = *existing;
 		old->self.attr = NULL;
 		old->owner = NULL;
+		dom_attribute_barrier(&old->node, &old->self);
 
 		/* The record becomes the new Attr's. */
 		*existing = attr->self;
 		existing->attr = attr;
 		attr->owner = element;
+		dom_attribute_barrier(&element->node, existing);
 		if (existing->ns == DOM_NS_NONE)
 			dom_select_attribute_changed(element, existing->name, 1, 1);
 		node_attribute_changed(element, existing->ns, existing->name, old_value);
@@ -1098,6 +1106,7 @@ dom_element_attach_attr(
 	record->namespace_uri = attr->self.namespace_uri;
 	record->attr = attr;
 	attr->owner = element;
+	dom_node_barrier(&element->node, record->namespace_uri);
 
 	/* The addition is reported, with no earlier value. */
 	error = node_attribute_notify(element, record->name, record->ns, record->namespace_uri, NULL);
@@ -2036,6 +2045,7 @@ node_set_attribute(
 		old_value = attribute->value;
 		name = attribute->name;
 		attribute->value = value;
+		dom_node_barrier(&element->node, value);
 		dom_select_attribute_changed(element, name, 1, 1);
 		if (vm_string_equal(old_value, value)) {
 			/* The same value again: no style or layout can differ, so only the quiet generation grows. */

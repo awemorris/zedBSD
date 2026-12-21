@@ -1470,6 +1470,7 @@ mutation_list_attach(
 	made->node = node;
 	wb_vector_init(&made->entries, sizeof(struct mutation_registration));
 	node->observers = &made->cell;
+	dom_node_barrier(node, made);
 	vm_heap_remove_root(node->document->heap, &root);
 
 	/* Succeeded: the node has its list. */

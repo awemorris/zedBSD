@@ -489,8 +489,10 @@ bind_remote_child(
 	status = remote_make(owner, BIND_REMOTE_CHILD, frame, vm_value_cell(owner->realm->global), result);
 	if (status != 0)
 		return status;
-	if (vm_value_is_object(*result))
+	if (vm_value_is_object(*result)) {
 		element->frame_proxy = vm_value_as_cell(*result);
+		dom_node_barrier(&element->node, element->frame_proxy);
+	}
 
 	/* Succeeded: the proxy. */
 	return 0;

@@ -346,6 +346,7 @@ bind_children(
 
 		/* Publish only the successfully constructed complete wrapper into its traced cache. */
 		node->children_collection = wrapper;
+		dom_node_barrier(node, wrapper);
 	}
 
 	/* Succeeded: the node retains the identity of its live element list. */
@@ -382,6 +383,7 @@ bind_child_nodes(
 		if (status != 0)
 			return status;
 		node->child_nodes_collection = wrapper;
+		dom_node_barrier(node, wrapper);
 	}
 
 	/* Succeeded: the node retains the identity of its live child node list. */
@@ -750,6 +752,7 @@ bind_select_options(
 
 		/* Publish only the successfully constructed complete wrapper into its traced cache. */
 		element->options_collection = wrapper;
+		dom_node_barrier(node, wrapper);
 	}
 
 	/* Succeeded: subsequent reads preserve wrapper identity while membership stays live. */
@@ -2426,6 +2429,7 @@ form_elements(
 
 		/* Publish only the successfully constructed complete wrapper into its traced cache. */
 		element->controls_collection = wrapper;
+		dom_node_barrier(node, wrapper);
 	}
 
 	/* Succeeded: subsequent observations of this form return the same live collection. */
@@ -2801,6 +2805,7 @@ collection_table_get(
 
 		/* Publish only the successfully constructed complete wrapper into its traced cache. */
 		*cache = wrapper;
+		dom_node_barrier(node, wrapper);
 	}
 
 	/* Succeeded: the cached wrapper observes current links in its root's relevant realm. */

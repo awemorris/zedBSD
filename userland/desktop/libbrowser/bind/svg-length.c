@@ -204,6 +204,7 @@ svg_width_get(
 
 		/* Publish the cache only when every stable native wrapper is initialized. */
 		element->svg_width = &state->cell;
+		dom_node_barrier(&element->node, state);
 	}
 
 	/* Succeeded: repeated reads expose the identical actual native handle. */

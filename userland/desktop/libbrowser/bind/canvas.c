@@ -525,6 +525,7 @@ canvas_get_context(
 	object->kind = VM_KIND_PLATFORM;
 	object->internal = vm_value_cell(context);
 	element->canvas_context = object;
+	dom_node_barrier(&element->node, object);
 
 	/* Its picture at the attributes' size (an opaque one is black at once), and the page told. */
 	note = canvas_surface_reset(&context->surface, canvas_dimension(element, "width", CANVAS_DEFAULT_WIDTH), canvas_dimension(element, "height", CANVAS_DEFAULT_HEIGHT));

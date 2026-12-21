@@ -458,6 +458,8 @@ prelude_keep_listeners(
 		return status;
 	window->frame->frame_listeners = vm_value_as_cell(value);
 	window->frame->frame_listeners_origin = string;
+	dom_node_barrier(&window->frame->node, string);
+	dom_node_barrier(&window->frame->node, window->frame->frame_listeners);
 	return 0;
 }
 

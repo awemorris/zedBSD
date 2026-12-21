@@ -753,6 +753,7 @@ bind_node_listeners(
 		node->listeners = vm_heap_alloc(node->document->heap, &listeners_type, sizeof(struct bind_listeners));
 		if (node->listeners == NULL)
 			return ENOMEM;
+		dom_node_barrier(node, node->listeners);
 	}
 
 	/* Succeeded: the listeners (or NULL) are found. */

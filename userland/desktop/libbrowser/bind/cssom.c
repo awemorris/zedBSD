@@ -202,6 +202,7 @@ bind_cssom_shadow_sheets(
 		if (status != 0)
 			return status;
 		shadow->style_sheets = wrapper;
+		dom_node_barrier(&shadow->node, wrapper);
 	}
 	*result = vm_value_cell(shadow->style_sheets);
 	return 0;
@@ -1019,6 +1020,7 @@ cssom_wrap(
 		if (status != 0)
 			return status;
 		source->wrapper = wrapper;
+		vm_heap_barrier(realm->heap, &source->cell, wrapper);
 	}
 
 	/* Succeeded: source retirement cannot redirect this saved wrapper to a later model. */

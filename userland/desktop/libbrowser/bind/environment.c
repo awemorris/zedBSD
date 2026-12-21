@@ -2346,6 +2346,7 @@ environment_name_set(
 	/* A frame's name is kept by its element, so it outlives the frame's documents. */
 	if (window->frame != NULL) {
 		window->frame->frame_name = name;
+		dom_node_barrier(&window->frame->node, name);
 		window->frame->frame_named = 1;
 		return 0;
 	}

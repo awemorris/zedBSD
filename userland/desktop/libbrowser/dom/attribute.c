@@ -66,6 +66,7 @@ dom_element_add_attribute_uri(
 
 	/* The array growth and select-state update allocate no VM cells before this owned edge is published. */
 	element->attributes[element->attribute_count - 1U].namespace_uri = uri;
+	dom_node_barrier(&element->node, uri);
 
 	/* Succeeded: classification, exact namespace and attribute strings share the owning element graph. */
 	return 0;
@@ -256,6 +257,7 @@ dom_attr_set_value(
 	/* A free Attr just holds the value. */
 	if (attr->owner == NULL) {
 		attr->self.value = value;
+		dom_node_barrier(&attr->node, value);
 		return 0;
 	}
 

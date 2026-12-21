@@ -159,6 +159,7 @@ bind_named_node_map(
 	wrapper->internal = vm_value_cell(element);
 	wrapper->native_operations = &map_native;
 	element->attributes_collection = wrapper;
+	dom_node_barrier(&element->node, wrapper);
 	vm_heap_remove_root(heap, &root);
 
 	/* Succeeded: the map is reported. */

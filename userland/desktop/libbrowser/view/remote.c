@@ -1249,6 +1249,7 @@ view_remotes_deliver(
 				break;
 			}
 			element->frame_name = name;
+			dom_node_barrier(&element->node, name);
 			element->frame_named = 1;
 			break;
 		case REMOTE_UP_NAVIGATE:
