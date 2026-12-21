@@ -180,6 +180,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	nl \
 	nm \
 	readelf \
+	ranlib \
 	objdump \
 	nohup \
 	nslookup \

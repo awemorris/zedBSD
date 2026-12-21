@@ -27,6 +27,7 @@ ZCC_AS    := $(ZCC_BIN)/as
 ZCC_LD    := $(ZCC_BIN)/ld
 ZCC_AR    := $(ZCC_BIN)/ar
 ZCC_NM    := $(ZCC_BIN)/nm
+ZCC_RANLIB := $(ZCC_BIN)/ranlib
 ZCC_STRIP := $(ZCC_BIN)/strip
 ZCC_READELF := $(ZCC_BIN)/readelf
 ZCC_OBJCOPY := $(ZCC_BIN)/objcopy
@@ -50,12 +51,13 @@ $(ZCC_DIR)/.cc-stamp: $(if $(ZCC_CC_MISSING),zcc-force) $(ZCC_CC_SOURCES) $(REPO
 	for t in cc cpp as ld; do cp $(ZCC_DIR)/cc-build/$$t $(ZCC_BIN)/$$t.tmp && mv -f $(ZCC_BIN)/$$t.tmp $(ZCC_BIN)/$$t || exit 1; done
 	@touch $@
 
-# ar, nm, readelf, strip, objcopy and objdump are the userland's own programs, built for the host.
+# ar, ranlib, nm, readelf, strip, objcopy and objdump are the userland's own programs, built for the host.
 # The source lists below must be kept in step with the *_SOURCES lists in
 # userland/base/<tool>/Makefile.
-ZCC_HOST_TOOLS := ar nm readelf strip objcopy objdump
+ZCC_HOST_TOOLS := ar ranlib nm readelf strip objcopy objdump
 
 ZCC_HOST_SRCS_ar := userland/base/ar/main.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_symbols.c
+ZCC_HOST_SRCS_ranlib := userland/base/ranlib/main.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_symbols.c
 ZCC_HOST_SRCS_nm := userland/base/nm/main.c userland/base/common/archive.c userland/base/common/elf_symbols.c
 ZCC_HOST_SRCS_readelf := userland/base/readelf/main.c userland/base/readelf/names.c userland/base/common/elf_file.c
 ZCC_HOST_SRCS_strip := userland/base/strip/main.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_strip.c userland/base/common/elf_symbols.c
@@ -91,6 +93,5 @@ USERLAND_OBJCOPY := $(ZCC_OBJCOPY)
 USERLAND_AR_ARG  := AR="$(ZCC_AR)"
 USERLAND_READELF := $(ZCC_READELF)
 USERLAND_OBJDUMP := $(ZCC_OBJDUMP)
-# Not written yet: the LLVM ones stand in until zcc has its own.
-USERLAND_RANLIB  := $(REPO_ROOT)/build/llvm/bin/llvm-ranlib
+USERLAND_RANLIB  := $(ZCC_RANLIB)
 endif

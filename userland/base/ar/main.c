@@ -38,6 +38,7 @@ static int move_members(struct archive_file *archive, const char *anchor, int af
 static size_t position(const struct archive_file *archive, const char *name, int after);
 static int read_regular(const char *path, struct archive_member *member);
 static int insert(struct archive_file *archive, size_t index, struct archive_member *member);
+static void make_deterministic(struct archive_file *archive);
 
 /*
  * Runs the ar command.
@@ -65,6 +66,7 @@ main(
 	const char *archive_path;
 	int after, before, create_silent, update, verbose;
 	int modify, failed;
+	int deterministic;
 	int index_status;
 	int argi;
 
@@ -77,6 +79,7 @@ main(
 	verbose = 0;
 	modify = 0;
 	failed = 0;
+	deterministic = 1;
 	argi = 2;
 
 	/* Validates the command-line arguments. */
@@ -104,6 +107,12 @@ main(
 			break;
 		case 'u':
 			update = 1;
+			break;
+		case 'D':
+			deterministic = 1;
+			break;
+		case 'U':
+			deterministic = 0;
 			break;
 		case 'v':
 			verbose = 1;
@@ -362,6 +371,10 @@ main(
 		modify = 0;
 	}
 
+	/* Writes the members without the time and the owner when asked. */
+	if (deterministic && (modify || operation == 's'))
+		make_deterministic(&archive);
+
 	/* Handles a failed archive write atomic operation. */
 	if ((modify || operation == 's') &&
 	    archive_write_atomic(archive_path, &archive)) {
@@ -374,6 +387,31 @@ main(
 	return failed;
 }
 
+/*
+ * Gives every member of the archive the time 0, the owner 0:0 and the mode
+ * 0644, so that the same members always make the same archive.
+ */
+static void
+make_deterministic(
+	struct archive_file *archive)
+{
+	struct archive_member *member;
+	size_t i_index_for;
+
+	/* Process each member. */
+	for (i_index_for = 0; i_index_for < archive->count; i_index_for++) {
+		member = &archive->members[i_index_for];
+
+		/* Leaves the special members to the writer. */
+		if (member->special)
+			continue;
+		member->mtime = 0;
+		member->uid = 0;
+		member->gid = 0;
+		member->mode = 0644;
+	}
+}
+
 /* Supports the usage operation. */
 static void
 usage(
@@ -381,7 +419,7 @@ usage(
 {
 	fprintf(
 	    stderr,
-	    "usage: ar -[abciuVv] -[dmpqrstx] [position] archive [file ...]\n");
+	    "usage: ar -[abcDiUuVv] -[dmpqrstx] [position] archive [file ...]\n");
 }
 
 /* Supports the error path operation. */

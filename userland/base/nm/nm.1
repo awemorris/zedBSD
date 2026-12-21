@@ -2,20 +2,20 @@
 .SH NAME
 nm \- write the symbol table of object files
 .SH SYNOPSIS
-\fBnm\fR [\fB\-ADgnoPpruv\fR] [\fB\-t\fR \fIradix\fR] [\fIfile\fR...]
+\fBnm\fR [\fB\-ADgnoPpSUruv\fR] [\fB\-t\fR \fIradix\fR] [\fIfile\fR...]
 .SH DESCRIPTION
 Write the symbols of each \fIfile\fR, an ELF object file, an executable, a shared object or an archive of objects (every member is written). With no \fIfile\fR, \fBa.out\fR is read. A symbol with no name is skipped.
 .PP
-In the default form each line has the value (in 8 hexadecimal digits for a 32\-bit file and 16 for a 64\-bit one; blank for an undefined symbol), a one\-letter type and the name. When more than one file is named, and \fB\-A\fR, \fB\-o\fR and \fB\-P\fR are not given, each file (or archive member, as \fBarchive(member)\fR) is introduced by a line of its name and a colon.
+In the default form each line has the value (in 8 hexadecimal digits for a 32\-bit file and 16 for a 64\-bit one; blank for an undefined symbol), the size (only with \fB\-S\fR; blank for an undefined symbol), a one\-letter type and the name. When more than one file is named, and \fB\-A\fR, \fB\-o\fR and \fB\-P\fR are not given, each file (or archive member, as \fBarchive(member)\fR) is introduced by a line of its name and a colon.
 .SH OPTIONS
 .TP
 \fB\-A\fR, \fB\-o\fR
 Write the name of the file (and the member) at the start of each line.
 .TP
-\fB\-D\fR
+\fB\-D\fR, \fB\-\-dynamic\fR
 Read the dynamic symbol table instead of the static one.
 .TP
-\fB\-g\fR
+\fB\-g\fR, \fB\-\-extern\-only\fR
 Write only the external (global and weak) symbols.
 .TP
 \fB\-n\fR, \fB\-v\fR
@@ -33,8 +33,14 @@ Reverse the order of the sort.
 \fB\-t\fR \fIradix\fR
 The radix of the values and sizes: \fBd\fR (decimal), \fBo\fR (octal) or \fBx\fR (hexadecimal, the default).
 .TP
-\fB\-u\fR
-Write only the undefined symbols.
+\fB\-S\fR, \fB\-\-print\-size\fR
+Write the size of a defined symbol after its value, in the same radix and width.
+.TP
+\fB\-U\fR, \fB\-\-defined\-only\fR
+Write only the defined symbols. It cannot be combined with \fB\-u\fR.
+.TP
+\fB\-u\fR, \fB\-\-undefined\-only\fR
+Write only the undefined symbols. It cannot be combined with \fB\-U\fR.
 .TP
 \fB\-l\fR
 Accepted and ignored.
