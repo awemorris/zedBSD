@@ -1442,25 +1442,6 @@ motion_animation_named(
 	return 1;
 }
 
-/* Reads a style's animation-timing-function (its text; NULL is ease) as the text css_timing_ease reads. */
-static void
-motion_animation_timing(
-	const struct vm_string *timing,
-	char text[MOTION_TEXT])
-{
-	size_t length;
-	size_t index;
-
-	if (timing == NULL) {
-		snprintf(text, MOTION_TEXT, "ease");
-		return;
-	}
-	length = timing->length < MOTION_TEXT - 1U ? timing->length : MOTION_TEXT - 1U;
-	for (index = 0; index < length; index++)
-		text[index] = (char)vm_string_at(timing, index);
-	text[length] = '\0';
-}
-
 /* Whether the first item of animation-fill-mode makes the animation fill forwards or backwards (the keywords are read without case). */
 static void
 motion_animation_fill(
@@ -1477,10 +1458,10 @@ motion_animation_fill(
 }
 
 /*
- * Gives the progress (0 to 1, with the animation's direction and timing function) an element's animation has by the clock: it begins
- * when the style first asks for an animation of the name, and its time stops while it is paused.  Gives 0 when the animation has no
- * effect now (before its delay without backwards fill, or after its end without forwards fill).  The element has a record from then on
- * (css_motions_animation_apply says what its keyframes make of it).
+ * Gives the progress (0 to 1, with the animation's direction) an element's animation has by the clock: it begins when the style
+ * first asks for an animation of the name, and its time stops while it is paused.  The timing functions act between the keyframes,
+ * so the cascade applies them.  Gives 0 when the animation has no effect now (before its delay without backwards fill, or after its
+ * end without forwards fill).  The element has a record from then on (css_motions_animation_apply says what its keyframes make of it).
  */
 int
 css_motions_animation_progress(
@@ -1490,7 +1471,6 @@ css_motions_animation_progress(
 	float *progress)
 {
 	struct motion_record *record;
-	char timing[MOTION_TEXT];
 	double now;
 	double elapsed;
 	double time;
@@ -1572,8 +1552,7 @@ css_motions_animation_progress(
 	    (style->animation_direction == 3 && fmod(whole, 2.0) == 0.0);
 	if (reverse)
 		at = 1.0 - at;
-	motion_animation_timing(style->animation_timing, timing);
-	*progress = css_timing_ease((float)at, timing);
+	*progress = (float)at;
 	return 1;
 }
 
