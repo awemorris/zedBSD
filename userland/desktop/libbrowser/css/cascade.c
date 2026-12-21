@@ -2039,6 +2039,7 @@ cascade_compute(
 		style->line_height = parent->line_height;
 		style->text_align = parent->text_align;
 		style->text_indent = parent->text_indent;
+		style->letter_spacing = parent->letter_spacing;
 		style->direction = parent->direction;
 		style->writing_mode = parent->writing_mode;
 		style->writing_sideways = parent->writing_sideways;
@@ -2112,6 +2113,8 @@ cascade_compute(
 			style->line_height.value *= engine->zoom_rel;
 		if (style->text_indent.unit == CSS_UNIT_PX)
 			style->text_indent.value *= engine->zoom_rel;
+		if (style->letter_spacing.unit == CSS_UNIT_PX)
+			style->letter_spacing.value *= engine->zoom_rel;
 		style->border_spacing[0] *= engine->zoom_rel;
 		style->border_spacing[1] *= engine->zoom_rel;
 		style->text_shadow.x *= engine->zoom_rel;
@@ -8676,6 +8679,7 @@ cascade_apply(
 		    property == CSS_PROP_LINE_HEIGHT ||
 		    property == CSS_PROP_TEXT_ALIGN ||
 		    property == CSS_PROP_TEXT_INDENT ||
+		    property == CSS_PROP_LETTER_SPACING ||
 		    property == CSS_PROP_WHITE_SPACE ||
 		    property == CSS_PROP_TEXT_TRANSFORM ||
 		    property == CSS_PROP_WORD_BREAK ||
@@ -9005,6 +9009,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_TEXT_INDENT:
 		style->text_indent = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_LETTER_SPACING:
+		style->letter_spacing = cascade_length(engine, value, style->font_size);
 		break;
 	case CSS_PROP_DIRECTION:
 		style->direction = value->keyword;
@@ -9879,6 +9886,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_INDENT:
 		style->text_indent = parent->text_indent;
+		break;
+	case CSS_PROP_LETTER_SPACING:
+		style->letter_spacing = parent->letter_spacing;
 		break;
 	case CSS_PROP_DIRECTION:
 		style->direction = parent->direction;

@@ -1345,6 +1345,8 @@ struct css_style {
 	struct css_length line_height;
 	int text_align;
 	struct css_length text_indent;
+	/* The spacing added after each grapheme cluster (pixels, or a percentage of the font size; zero for normal). */
+	struct css_length letter_spacing;
 	int direction;
 	int writing_mode;
 	/* sideways-lr (1) or sideways-rl (2), reported as written; writing_mode is then vertical-lr or vertical-rl. */

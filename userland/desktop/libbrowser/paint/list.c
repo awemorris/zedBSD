@@ -2096,6 +2096,7 @@ list_fit_prefix(
 	layout_unit whole;
 	layout_unit cluster;
 	layout_unit advance;
+	layout_unit letter;
 	size_t offset;
 	size_t end;
 	size_t at;
@@ -2103,12 +2104,13 @@ list_fit_prefix(
 	int error;
 
 	/* Takes the characters one cluster at a time. */
+	letter = layout_letter_spacing(fragment->box->style);
 	offset = 0;
 	whole = 0;
 	while (offset < fragment->length) {
-		/* The cluster: a character and the ones that continue it. */
+		/* The cluster: a character and the ones that continue it, and the letter-spacing after it. */
 		end = text_cluster_end(fragment->text, fragment->length, offset);
-		cluster = 0;
+		cluster = letter;
 		for (at = offset; at < end; at += used) {
 			used = wb_utf16_decode(fragment->text + at, fragment->length - at, &code_point);
 			error = text_glyph(walk->text, &fragment->font, code_point, 0, &glyph);
@@ -2560,10 +2562,12 @@ list_fragment(
 	struct paint_item shadow;
 	struct paint_glyph *glyphs;
 	struct text_glyph glyph;
+	struct text_cluster cluster;
 	uint32_t code_point;
 	layout_unit pen;
 	layout_unit offset;
 	layout_unit thickness;
+	layout_unit letter;
 	size_t count;
 	size_t used;
 	size_t position;
@@ -2599,12 +2603,16 @@ list_fragment(
 		}
 	}
 
-	/* Sets each character's glyph at the pen, which moves by the advances the layout measured. */
+	/* Sets each character's glyph at the pen, which moves by the advances the layout measured and the letter-spacing between clusters. */
+	letter = layout_letter_spacing(fragment->box->style);
+	memset(&cluster, 0, sizeof(cluster));
 	count = 0;
 	pen = 0;
 	position = 0;
 	while (position < fragment->length) {
 		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
+		if (letter != 0 && !text_cluster_add(&cluster, code_point) && position != 0)
+			pen += letter;
 		position += used;
 
 		/* A preserved tab is as wide as several spaces and draws nothing. */

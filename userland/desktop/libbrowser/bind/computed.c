@@ -95,6 +95,7 @@ enum computed_property {
 	COMPUTED_LINE_HEIGHT,
 	COMPUTED_TEXT_ALIGN,
 	COMPUTED_TEXT_INDENT,
+	COMPUTED_LETTER_SPACING,
 	COMPUTED_DIRECTION,
 	COMPUTED_WHITE_SPACE,
 	COMPUTED_CURSOR,
@@ -323,7 +324,6 @@ struct computed_fallback {
 };
 
 static const struct computed_fallback computed_fallbacks[] = {
-	{ "letter-spacing", "normal" },
 	{ "word-spacing", "0px" },
 	{ "line-break", "auto" },
 	{ "unicode-bidi", "normal" },
@@ -476,6 +476,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "line-height", COMPUTED_LINE_HEIGHT },
 	{ "text-align", COMPUTED_TEXT_ALIGN },
 	{ "text-indent", COMPUTED_TEXT_INDENT },
+	{ "letter-spacing", COMPUTED_LETTER_SPACING },
 	{ "direction", COMPUTED_DIRECTION },
 	{ "writing-mode", COMPUTED_WRITING_MODE },
 	{ "text-orientation", COMPUTED_TEXT_ORIENTATION },
@@ -2850,6 +2851,13 @@ computed_write_keyword(
 		break;
 	case COMPUTED_TEXT_INDENT:
 		error = computed_length(&style->text_indent, out);
+		break;
+	case COMPUTED_LETTER_SPACING:
+		/* No spacing is normal. */
+		if (style->letter_spacing.unit == CSS_UNIT_PX && style->letter_spacing.value == 0.0f)
+			error = computed_ascii("normal", out);
+		else
+			error = computed_length(&style->letter_spacing, out);
 		break;
 	case COMPUTED_DIRECTION:
 		error = computed_name(computed_directions, 2, style->direction, out);

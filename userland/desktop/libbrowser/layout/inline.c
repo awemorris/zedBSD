@@ -685,10 +685,12 @@ inline_cut_text(
 	int joins;
 	int continues;
 	struct text_cluster before;
+	layout_unit letter;
 	int tab;
 
-	/* The font and the white-space behaviour of the text. */
+	/* The font, the letter-spacing and the white-space behaviour of the text. */
 	layout_font_of(cutter->tree, box->style, &font);
+	letter = layout_letter_spacing(box->style);
 	preserve = 0;
 	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)
 		preserve = 1;
@@ -739,7 +741,7 @@ inline_cut_text(
 		if (space && !preserve) {
 			inline_flush_word(cutter);
 			if (!cutter->after_space) {
-				inline_add_piece(cutter, inline_space, 1, inline_advance(cutter, 0x20U), 1, 0);
+				inline_add_piece(cutter, inline_space, 1, inline_advance(cutter, 0x20U) + letter, 1, 0);
 				inline_piece_units(cutter, box, offset, used);
 				cutter->space_box = box;
 				cutter->open_edge = SIZE_MAX;
@@ -787,6 +789,10 @@ inline_cut_text(
 		} else {
 			cutter->word_width += inline_advance(cutter, code_point);
 		}
+
+		/* The letter-spacing follows each cluster, counted from the word's start. */
+		if (!joins || cutter->word_length == used)
+			cutter->word_width += letter;
 
 		/* The next character follows a character that is not collapsed whitespace. */
 		cutter->after_space = 0;
@@ -1475,20 +1481,22 @@ inline_split_point(
 	size_t offset;
 	size_t end;
 	size_t used;
+	layout_unit letter;
 	struct text_cluster walk;
 	int joined;
 	int error;
 
 	/* The walk goes on from the cluster the piece's first character may continue. */
+	letter = layout_letter_spacing(piece->box->style);
 	walk = piece->cluster;
 	used = wb_utf16_decode(piece->text, piece->length, &code_point);
 	joined = text_cluster_add(&walk, code_point);
 	offset = 0;
 	whole = 0;
 	while (offset < piece->length) {
-		/* The cluster: this character and the ones that continue it. */
+		/* The cluster: this character and the ones that continue it, and the letter-spacing after it. */
 		end = offset;
-		cluster = 0;
+		cluster = letter;
 		for (;;) {
 			error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
 			if (error != 0)
@@ -3144,6 +3152,24 @@ layout_text_indent(
 	if (!percent)
 		return 0;
 	return (layout_unit)((float)box->width * length->value / 100.0f) + layout_from_px(length->offset);
+}
+
+/*
+ * Finds the letter-spacing of a text's style, in layout units: pixels, or a
+ * percentage of the font size.  The spacing follows each grapheme cluster of
+ * a fragment's text (the last one too), the clusters counted from the
+ * fragment's start.
+ */
+layout_unit
+layout_letter_spacing(
+	const struct css_style *style)
+{
+	const struct css_length *length;
+
+	length = &style->letter_spacing;
+	if (length->unit == CSS_UNIT_PERCENT)
+		return layout_from_px(style->font_size * length->value / 100.0f + length->offset);
+	return layout_from_px(length->value);
 }
 
 /* Tells whether an inline box paints something of its own: a background, a border, padding or an outline. */

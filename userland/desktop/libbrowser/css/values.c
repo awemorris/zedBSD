@@ -217,6 +217,7 @@ static const struct values_name values_names[] = {
 	{ "line-height", CSS_PROP_LINE_HEIGHT },
 	{ "text-align", CSS_PROP_TEXT_ALIGN },
 	{ "text-indent", CSS_PROP_TEXT_INDENT },
+	{ "letter-spacing", CSS_PROP_LETTER_SPACING },
 	{ "white-space", CSS_PROP_WHITE_SPACE },
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
@@ -3747,6 +3748,17 @@ values_single(
 		return 0;
 	}
 
+	/* letter-spacing: normal (no spacing) or a length or percentage. */
+	if (property == CSS_PROP_LETTER_SPACING) {
+		if (css_ident_equal(&tokens[0], "normal")) {
+			value->kind = CSS_VALUE_LENGTH;
+			value->number = 0;
+			value->unit = CSS_DUNIT_PX;
+			return 0;
+		}
+		return values_length(&tokens[0], 0, value);
+	}
+
 	/* flex-grow and flex-shrink: a number that is not negative. */
 	if (property == CSS_PROP_FLEX_GROW ||
 	    property == CSS_PROP_FLEX_SHRINK) {
@@ -6911,6 +6923,7 @@ values_takes_length(
 	case CSS_PROP_FONT_SIZE:
 	case CSS_PROP_LINE_HEIGHT:
 	case CSS_PROP_TEXT_INDENT:
+	case CSS_PROP_LETTER_SPACING:
 	case CSS_PROP_ROW_GAP:
 	case CSS_PROP_COLUMN_GAP:
 	case CSS_PROP_FLEX_BASIS:

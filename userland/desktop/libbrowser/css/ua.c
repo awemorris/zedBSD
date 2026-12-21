@@ -96,7 +96,7 @@ const char css_user_agent_sheet[] =
 	"@media (scripting) { noscript { display: none !important; } }\n"
 	"marquee { display: inline-block; text-align: initial; overflow: hidden !important; }\n"
 	"input, textarea, select, button { margin: 0; font-size: 13.333333px; font-family: sans-serif;"
-	" font-weight: normal; font-style: normal; color: black; line-height: normal; text-align: start; text-transform: none; text-indent: 0;"
+	" font-weight: normal; font-style: normal; color: black; line-height: normal; text-align: start; text-transform: none; text-indent: 0; letter-spacing: normal;"
 	" display: inline-block; white-space: normal; }\n"
 	"input { padding: 1px 2px; border: 2px inset #767676; background-color: white; }\n"
 	"input[type=hidden] { display: none; }\n"
