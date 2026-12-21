@@ -541,6 +541,8 @@ struct bind_sheet_waits {
 
 struct bind_host {
 	void *context;
+	/* The origin the window's document runs with from the moment its script can first run (NULL: one no one shares until told); read only while the window is made. */
+	const struct bind_origin *origin;
 	void (*console)(void *context, int level, const char *text, size_t length);
 	const char *user_agent;
 	int (*location)(void *context, int part, struct wb_buffer *out);
@@ -795,7 +797,8 @@ int bind_window_set_embedder_origins(struct bind_window *window, const char *ori
 int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape, const char *origin, const char *target_origin, int source_kind,
     struct dom_element *source_element);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
-int bind_window_request_navigation(struct bind_window *window, const char *url, int replace);
+struct bind_origin;
+int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *url, int replace);
 /*
  * Writes the origin a window's requests are made from when it is not the page's own (*given 1): "null" for a document of
  * an opaque origin, or its web origin.  *given is 0 for the page's own window (of a web or file origin) and a document of the file profile.
@@ -939,7 +942,13 @@ int bind_window_unload_frames(struct bind_window *window);
 int bind_window_frames_page_transition(struct bind_window *window, int show, int persisted);
 /* Sets the visibility state of the documents of the frames below the window's document (each before its own frames'). */
 int bind_window_frames_set_hidden(struct bind_window *window, int hidden);
-void bind_window_set_current_script(struct bind_window *window, struct dom_node *script);
+/* What a running script replaced as document.currentScript (bind_window_enter_script); both are kept alive until bind_window_leave_script. */
+struct bind_script_scope {
+	struct vm_cell *saved;
+	struct vm_cell *running;
+};
+int bind_window_enter_script(struct bind_window *window, struct dom_element *script, struct bind_script_scope *scope);
+void bind_window_leave_script(struct bind_window *window, struct bind_script_scope *scope);
 /*
  * Tells a media element's script side what the host saw (BIND_MEDIA_NOTIFY_*
  * with its text); writes the script's answer into *answer (answer may be

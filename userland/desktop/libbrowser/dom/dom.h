@@ -387,6 +387,13 @@ struct dom_past_names {
 	struct dom_past_name *entries;
 };
 
+/* What the layouts last reported of one property of an element that has a transition: a key of its value, and the pass that reported it. */
+struct dom_transition_record {
+	int32_t property;
+	uint32_t pass;
+	double key;
+};
+
 /*
  * An element: its name, namespace and tag number, and its attributes (a
  * malloc'd array the element owns; the strings are traced through it).
@@ -458,6 +465,8 @@ struct dom_element {
 	/* The source attribute as the last scan saw it, and where a script in the child navigated it (until the attribute changes). */
 	struct vm_string *child_attribute;
 	struct vm_string *child_navigation;
+	/* The origin of the window that navigated it there (the embedder's struct bind_origin, allocated; NULL: its document's window). */
+	void *child_initiator;
 	/*
 	 * What the frame's document being left hands to the next one: the tape (an array of plain items) of the session
 	 * history it writes, and its origin, serialized; NULL for none.  Only the frame's own documents reach them.
@@ -482,6 +491,12 @@ struct dom_element {
 	 */
 	void *frame_thread;
 	int frame_refused;
+	/*
+	 * A slot's assigned nodes as they were last assigned (slot elements only): weak pointers that are only
+	 * compared with the nodes assigned now, never read, so that a change can be signalled (shadow.c).
+	 */
+	const struct dom_node **slot_nodes;
+	size_t slot_node_count;
 	/* The tally of the page's frames the element holds one of (NULL: none). */
 	void *frame_tally;
 	/* The browsing context of another agent the iframe shows (the embedder's; NULL for none), whose number the frame's window proxy names. */
@@ -501,6 +516,10 @@ struct dom_element {
 	/* The last position-try fallback that fit (1-based, 0 for the base position) and the list it was found in. */
 	int anchor_last;
 	uint32_t anchor_last_key;
+	/* The properties of the element's transition the last layouts reported (a native array of the binding's, freed with the element). */
+	struct dom_transition_record *transitions;
+	size_t transition_count;
+	size_t transition_capacity;
 };
 
 /*
@@ -660,6 +679,11 @@ struct dom_document {
 	uint32_t compose_session;
 	/* Ordinary attribute commits lend snapshots until this hook roots them before allocating. */
 	int (*attribute_changed)(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
+	/*
+	 * Told of a slot whose assigned nodes changed (the DOM standard's signal a slot change); NULL: nobody.  It is
+	 * called in the middle of a change of the tree: it may not allocate a VM cell, collect, run a script or change a tree.
+	 */
+	void (*slot_changed)(struct dom_document *document, struct dom_element *slot);
 };
 
 /*
@@ -826,6 +850,10 @@ struct dom_node *dom_shadow_following(const struct dom_node *node, const struct 
 struct dom_node *dom_adopted_sheets(struct dom_node *root, int create);
 void dom_adopted_set(struct dom_node *root, struct dom_node **nodes, size_t count);
 int dom_assigned_to(const struct dom_element *slot, const struct dom_node *node);
+struct dom_node *dom_slot_next_assigned(const struct dom_element *slot, const struct dom_node *after);
+void dom_slots_inserted(struct dom_node *parent, struct dom_node *child);
+void dom_slots_removed(struct dom_node *parent, struct dom_node *child);
+void dom_slots_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name);
 int dom_adopt(struct dom_document *document, struct dom_node *node);
 void dom_append_child(struct dom_node *parent, struct dom_node *child);
 void dom_insert_before(struct dom_node *parent, struct dom_node *child, struct dom_node *reference);

@@ -8,9 +8,7 @@
     signal.aborted = true;
     signal.reason = reason === undefined ? new DOMException('signal is aborted without reason', 'AbortError') : reason;
     var ev = new Event('abort');
-    if (typeof signal.onabort === 'function') {
-      try { signal.onabort.call(signal, ev); } catch (e) { setTimeout(function () { throw e; }, 0); }
-    }
+    callOwnHandler(signal, 'abort', ev);
     signal.dispatchEvent(ev);
   }
   class AbortSignal extends EventTarget {
@@ -19,7 +17,6 @@
       super();
       this.aborted = false;
       this.reason = undefined;
-      this.onabort = null;
     }
     throwIfAborted() { if (this.aborted) throw this.reason; }
     static abort(reason) { var s = new AbortSignal(KEY); abort(s, reason); return s; }
@@ -38,6 +35,7 @@
     }
   }
   tag(AbortSignal, 'AbortSignal');
+  ownHandler(AbortSignal.prototype, 'abort');
   class AbortController {
     constructor() { hidden(this, '_s', new AbortSignal(KEY)); }
     get signal() { return this._s; }

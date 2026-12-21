@@ -26,6 +26,23 @@
   // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.
   function apiBase() { return g.document ? g.document.baseURI : g.location.href; }
   var KEY = {};
+  // The event handlers (onload and the like) that XMLHttpRequest and FileReader call themselves (fire below), by object and type: each
+  // is { f: the function, t: native.incumbent() of the script that set it }, and fire calls f with that script's realm as the
+  // incumbent (HTML's callback context), as the browser calls the handlers of its own objects.
+  var OWN_HANDLERS = new WeakMap(), OBJECT_CREATE = Object.create, WEAK_MAP_GET = Function.prototype.call.bind(WeakMap.prototype.get), WEAK_MAP_SET = Function.prototype.call.bind(WeakMap.prototype.set);
+  function ownHandlers(proto, types) {
+    types.forEach(function (type) {
+      Object.defineProperty(proto, 'on' + type, {
+        get: function () { var all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type]; return h ? h.f : null; },
+        set: function (v) {
+          var all = WEAK_MAP_GET(OWN_HANDLERS, this);
+          if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(OWN_HANDLERS, this, all); }
+          all[type] = typeof v === 'function' || (typeof v === 'object' && v !== null) ? { f: v, t: native.incumbent() } : null;
+        },
+        configurable: true, enumerable: true
+      });
+    });
+  }
   var STATUS_TEXT = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently',
     302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request',
     401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 408: 'Request Timeout', 409: 'Conflict',
@@ -387,57 +404,54 @@
   // The HTML Standard's "constructing the entry list" of a form with a submitter (null for none): the entries of its submittable
   // controls in tree order, then the formdata event, whose FormData the listeners may change.  charset is the encoding's name a hidden
   // control named _charset_ gives.  Returns null when the form's list is being constructed already (the native mark, which the
-  // submission and requestSubmit() ask too).
+  // submission and requestSubmit() ask too); the mark is held by the native that fires the formdata event, which takes it off
+  // whatever happens there (a script the browser stops runs no finally clause).
   function entryList(form, submitter, charset) {
     var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, fd;
-    if (native.markEntryList(form, true)) return null;
-    try {
-      controls = controlsOf(form) || [];
-      // An image button is not among the listed controls: its entries go before the first control that follows it.
-      // A disabled image button adds nothing.
-      image = submitter !== null && isHTML(submitter, 'input') && typeOf(submitter) === 'image' &&
-        !native.controlDisabled(submitter) ? submitter : null;
-      for (i = 0; i < controls.length; i++) {
-        el = controls[i];
-        if (image !== null && (COMPARE_POSITION(image, el) & 4)) { imageEntries(list, image); image = null; }
-        if (!isHTML(el)) continue;
-        local = LOCAL_NAME(el);
-        if (local !== 'input' && local !== 'button' && local !== 'select' && local !== 'textarea') continue;
-        type = typeOf(el);
-        if (native.controlDisabled(el)) continue;
-        if ((local === 'button' || (local === 'input' && (type === 'submit' || type === 'reset' || type === 'button' || type === 'image'))) &&
-          el !== submitter) continue;
-        if (local === 'input' && (type === 'checkbox' || type === 'radio') && !INPUT_CHECKED(el)) continue;
-        name = GET_ATTRIBUTE(el, 'name');
-        if (name === null || name === '') continue;
-        if (local === 'select') {
-          options = SELECT_OPTIONS(el);
-          n = COLLECTION_LENGTH(options);
-          for (j = 0; j < n; j++) {
-            o = options[j];
-            if (OPTION_SELECTED(o) && !optionDisabled(o)) add(list, name, OPTION_VALUE(o));
-          }
-        } else if (local === 'input' && (type === 'checkbox' || type === 'radio')) {
-          value = GET_ATTRIBUTE(el, 'value');
-          add(list, name, value === null ? 'on' : value);
-        } else if (local === 'input' && type === 'file') {
-          add(list, name, emptyFile());
-        } else if (local === 'input' && type === 'hidden' && lowerOf(name) === '_charset_') {
-          add(list, name, charset);
-        } else if (local === 'input' && type === 'submit' && !HAS_ATTRIBUTE(el, 'value')) {
-          add(list, name, 'Submit');
-        } else {
-          value = local === 'textarea' ? TEXTAREA_VALUE(el) : (local === 'button' ? BUTTON_VALUE(el) : INPUT_VALUE(el));
-          add(list, name, SAFE_STRING(value));
+    if (native.entryListBusy(form)) return null;
+    controls = controlsOf(form) || [];
+    // An image button is not among the listed controls: its entries go before the first control that follows it.
+    // A disabled image button adds nothing.
+    image = submitter !== null && isHTML(submitter, 'input') && typeOf(submitter) === 'image' &&
+      !native.controlDisabled(submitter) ? submitter : null;
+    for (i = 0; i < controls.length; i++) {
+      el = controls[i];
+      if (image !== null && (COMPARE_POSITION(image, el) & 4)) { imageEntries(list, image); image = null; }
+      if (!isHTML(el)) continue;
+      local = LOCAL_NAME(el);
+      if (local !== 'input' && local !== 'button' && local !== 'select' && local !== 'textarea') continue;
+      type = typeOf(el);
+      if (native.controlDisabled(el)) continue;
+      if ((local === 'button' || (local === 'input' && (type === 'submit' || type === 'reset' || type === 'button' || type === 'image'))) &&
+        el !== submitter) continue;
+      if (local === 'input' && (type === 'checkbox' || type === 'radio') && !INPUT_CHECKED(el)) continue;
+      name = GET_ATTRIBUTE(el, 'name');
+      if (name === null || name === '') continue;
+      if (local === 'select') {
+        options = SELECT_OPTIONS(el);
+        n = COLLECTION_LENGTH(options);
+        for (j = 0; j < n; j++) {
+          o = options[j];
+          if (OPTION_SELECTED(o) && !optionDisabled(o)) add(list, name, OPTION_VALUE(o));
         }
+      } else if (local === 'input' && (type === 'checkbox' || type === 'radio')) {
+        value = GET_ATTRIBUTE(el, 'value');
+        add(list, name, value === null ? 'on' : value);
+      } else if (local === 'input' && type === 'file') {
+        add(list, name, emptyFile());
+      } else if (local === 'input' && type === 'hidden' && lowerOf(name) === '_charset_') {
+        add(list, name, charset);
+      } else if (local === 'input' && type === 'submit' && !HAS_ATTRIBUTE(el, 'value')) {
+        add(list, name, 'Submit');
+      } else {
+        value = local === 'textarea' ? TEXTAREA_VALUE(el) : (local === 'button' ? BUTTON_VALUE(el) : INPUT_VALUE(el));
+        add(list, name, SAFE_STRING(value));
       }
-      if (image !== null) imageEntries(list, image);
-      fd = formDataOf(list);
-      native.fire(form, new FormDataEvent('formdata', { __proto__: null, bubbles: true, formData: fd }), 'formdata');
-      return copyEntries(fd._entries);
-    } finally {
-      native.markEntryList(form, false);
     }
+    if (image !== null) imageEntries(list, image);
+    fd = formDataOf(list);
+    native.fireFormData(form, new FormDataEvent('formdata', { __proto__: null, bubbles: true, formData: fd }));
+    return copyEntries(fd._entries);
   }
   // What the submission of the page's window uses (the object only the two preludes see): the entry list of a form, and a FormData
   // over a list for the navigate event of a POST.
@@ -812,9 +826,9 @@
   var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];
   function fire(target, type, loaded) {
     var ev = type === 'readystatechange' ? new Event(type) : new g.ProgressEvent(type, { loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded });
-    var handler = target['on' + type];
-    if (typeof handler === 'function') {
-      try { handler.call(target, ev); } catch (e) { setTimeout(function () { throw e; }, 0); }
+    var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];
+    if (h && typeof h.f === 'function') {
+      try { native.callAs(h.t, h.f, target, ev); } catch (e) { setTimeout(function () { throw e; }, 0); }
     }
     target.dispatchEvent(ev);
   }
@@ -832,8 +846,6 @@
   class FileReader extends EventTarget {
     constructor() {
       super();
-      var self = this;
-      READER_EVENTS.forEach(function (t) { hidden(self, 'on' + t, null); });
       hidden(this, '_state', 0); hidden(this, '_result', null); hidden(this, '_error', null); hidden(this, '_run', 0);
     }
     get readyState() { return this._state; }
@@ -879,18 +891,18 @@
     Object.defineProperty(FileReader.prototype, c[0], { value: c[1], enumerable: true });
   });
   tag(FileReader, 'FileReader');
+  ownHandlers(FileReader.prototype, READER_EVENTS);
   if (!g.FileReader) def(g, 'FileReader', FileReader);
 
   class XMLHttpRequestEventTarget extends EventTarget {
     constructor() {
       super();
-      var self = this;
-      XHR_EVENTS.forEach(function (t) { hidden(self, 'on' + t, null); });
     }
   }
   class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}
   tag(XMLHttpRequestEventTarget, 'XMLHttpRequestEventTarget');
   tag(XMLHttpRequestUpload, 'XMLHttpRequestUpload');
+  ownHandlers(XMLHttpRequestEventTarget.prototype, XHR_EVENTS);
   class XMLHttpRequest extends XMLHttpRequestEventTarget {
     constructor() {
       super();
@@ -915,7 +927,6 @@
       hidden(this, '_timer', 0);
       hidden(this, '_mime', '');
       hidden(this, '_upload', new XMLHttpRequestUpload());
-      hidden(this, 'onreadystatechange', null);
     }
     get readyState() { return this._state; }
     get status() { return this._status; }
@@ -1113,6 +1124,7 @@
     Object.defineProperty(XMLHttpRequest.prototype, n, { value: i, enumerable: true });
   });
   tag(XMLHttpRequest, 'XMLHttpRequest');
+  ownHandlers(XMLHttpRequest.prototype, ['readystatechange']);
   def(g, 'XMLHttpRequestEventTarget', XMLHttpRequestEventTarget);
   def(g, 'XMLHttpRequestUpload', XMLHttpRequestUpload);
   def(g, 'XMLHttpRequest', XMLHttpRequest);

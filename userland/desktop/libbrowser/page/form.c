@@ -12,14 +12,11 @@
  *
  * A text control takes the characters a key types, and Backspace, Delete,
  * the arrows, Home and End move and edit at its caret; each change fires
- * an input event.  A submission gathers the form's entries in tree order
- * (the HTML Standard's "constructing the entry list": named controls that
- * are not disabled, the submitter among the buttons, checked checkboxes
- * and radio buttons, a select's chosen option), encodes them as
- * application/x-www-form-urlencoded in the form's character encoding
- * (accept-charset, or the document's; the characters it lacks are written
- * as "&#N;"), and gives the view the action with that query to follow.  Only
- * GET is submitted in this pass.
+ * an input event.  The activation of a submit button, or the implicit
+ * submission of a text field, hands the form to the script side of the
+ * form's window, which fires the events, gathers the entries and
+ * navigates (a form's submission is done there, in one place, for the
+ * click, for submit() and for requestSubmit()).
  *
  * An input method (ws090-p025) composes text at the caret of a text field
  * or a textarea (not a password field): the text being composed is shown
@@ -29,15 +26,11 @@
  */
 
 #include "page/page.h"
-#include "base/encoding.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* The deepest element nesting walked (the parser caps nesting too). */
-#define FORM_DEPTH		512
 
 /* The most characters a field takes when maxlength says nothing. */
 #define FORM_LENGTH_MAX		524288U
@@ -181,9 +174,10 @@ page_edit_key(
 /*
  * Carries out the activation of a form control (a click on it, or Enter or
  * Space on it): a checkbox or radio button changes, a submit button (or a
- * text field, by implicit submission) submits its form.  *handled says the
- * element is a control with an activation; *found says a submission was
- * made, with the location to go to in href.
+ * text field, by implicit submission) submits its form, which the form's
+ * window does through its script side.  *handled says the element is a
+ * control with an activation; *found is always 0 (no location is given in
+ * href, which is not used).
  */
 int
 page_activate_control(

@@ -65,26 +65,29 @@
       if (typeof o !== 'object' && typeof o !== 'function') throw new TypeError("The provided value is not of type '" + what + "'.");
       return o;
     }
+    // The handlers of the objects' on<type> attributes: object -> (type -> { f: the function, t: native.incumbent() of the script that
+    // set it, l: the listener }). They are kept here, out of the page's reach, with the token.
+    var HANDLER_TABLES = new SAFE_WEAK_MAP();
     // An event handler IDL attribute (onnavigate and the like) over one listener.
     function handlerAttribute(proto, type) {
       Object.defineProperty(proto, 'on' + type, {
-        get: function () { var h = this._handlers && this._handlers[type]; return h ? h.f : null; },
+        get: function () { var all = WEAK_MAP_GET(HANDLER_TABLES, this), h = all && all[type]; return h ? h.f : null; },
         set: function (v) {
-          var self = this, h;
-          if (!this._handlers) hidden(this, '_handlers', {});
-          h = this._handlers[type];
+          var self = this, h, all = WEAK_MAP_GET(HANDLER_TABLES, this);
+          if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(HANDLER_TABLES, this, all); }
+          h = all[type];
           if (typeof v !== 'function' && (typeof v !== 'object' || v === null)) v = null;
           if (v === null) {
-            if (h) { this.removeEventListener(type, h.l); delete this._handlers[type]; }
+            if (h) { this.removeEventListener(type, h.l); delete all[type]; }
             return;
           }
-          if (h) { h.f = v; return; }
-          h = { f: v, l: null };
+          if (h) { h.f = v; h.t = native.incumbent(); return; }
+          h = { f: v, t: native.incumbent(), l: null };
           h.l = function (e) {
             if (typeof h.f !== 'function') return;
-            if (h.f.call(self, e) === false) e.preventDefault();
+            if (native.callAs(h.t, h.f, self, e) === false) e.preventDefault();
           };
-          this._handlers[type] = h;
+          all[type] = h;
           EventTarget.prototype.addEventListener.call(this, type, h.l);
           if (this === navigation) keepForReuse();
         },
@@ -101,8 +104,22 @@
     var handover = null, handoverSame = false, handoverURL = '';
     function makeEntry(url, navState, classic, from) {
       return { url: url, key: uuid(), id: uuid(), navState: navState, classic: classic, scroll: null,
-        scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false };
+        scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false, origin: 'null' };
     }
+    // The origin of this document ("null" for an opaque one and for a local file; it is not known yet while this runs).  An entry
+    // of another document keeps the origin of that document, which wrote it in the entries it handed over.
+    function ownOrigin() { return String(native.origin()); }
+    // What the Navigation API shows of the session history: the current entry and the entries next to it, either way, of
+    // this document's origin; an entry of another origin, and those beyond it, are kept only for History and its traversals.
+    function shown(e, own) { return e.docId === docId || (own !== 'null' && e.origin === own); }
+    function shownRange() {
+      var lo = current, hi = current, own = ownOrigin();
+      while (lo > 0 && shown(entries[lo - 1], own)) lo--;
+      while (hi < entries.length - 1 && shown(entries[hi + 1], own)) hi++;
+      return [lo, hi];
+    }
+    function apiIndex(e) { var i = entries.indexOf(e), r = shownRange(); return i < r[0] || i > r[1] ? -1 : i - r[0]; }
+    function findShown(key) { var e = findEntry(key); return e && apiIndex(e) >= 0 ? e : null; }
     // The first entry follows the document's URL until it is left (the URL is set after this runs).
     var loadedURL = null;
     function urlOf(entry) { return entry.url === null ? docURL() : entry.url; }
@@ -142,7 +159,7 @@
       get url() { var e = this.#e; return !active() ? '' : e.noRef && e.docId !== docId ? null : urlOf(e); }
       get key() { var e = this.#e; return active() ? e.key : ''; }
       get id() { var e = this.#e; return active() ? e.id : ''; }
-      get index() { var e = this.#e; return active() ? entries.indexOf(e) : -1; }
+      get index() { var e = this.#e; return active() ? apiIndex(e) : -1; }
       get sameDocument() { var e = this.#e; return active() && e.docId === docId; }
       getState() { return deserialize(this.#e.navState); }
       static { entryOf = function (h) { return h.#e; }; }
@@ -485,7 +502,8 @@
     function initialBlank() { return native.initialBlank(); }
     // A navigation to another document in this frame: the entries as they will be, handed to the document that loads.
     function packEntry(e) {
-      return { url: urlOf(e), key: e.key, id: e.id, navState: e.navState, classic: e.classic, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef };
+      return { url: urlOf(e), key: e.key, id: e.id, navState: e.navState, classic: e.classic, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef,
+        origin: e.docId === docId ? ownOrigin() : e.origin };
     }
     // The step a navigation under way adds to the top-level page's joint session history, recorded once this document is
     // left for it (a navigation replaced by another, or one whose response brings no document, adds none).
@@ -494,7 +512,8 @@
     // entries rather than the whole history.
     function putHandover(h) {
       function bare(e) {
-        return { url: e.url, key: e.key, id: e.id, navState: null, classic: null, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef };
+        return { url: e.url, key: e.key, id: e.id, navState: null, classic: null, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef,
+          origin: e.origin };
       }
       if (native.handoverPut(h)) return;
       native.handoverPut({ url: h.url, type: h.type, current: h.current, from: h.from ? bare(h.from) : null, entries: h.entries.map(bare) });
@@ -574,7 +593,7 @@
     function unpackEntry(r) {
       return { url: String(r.url), key: String(r.key), id: String(r.id), navState: r.navState ? { v: r.navState.v } : null,
         classic: r.classic ? { v: r.classic.v } : null, scroll: null, scrollMode: r.scrollMode === 'manual' ? 'manual' : 'auto', nhe: null,
-        docId: String(r.docId), noRef: !!r.noRef };
+        docId: String(r.docId), noRef: !!r.noRef, origin: r.origin === undefined || r.origin === null ? 'null' : String(r.origin) };
     }
     // The origin of a URL, serialized ("null" for an opaque one or one that does not parse).
     function originOf(u) { var r = parseURL(String(u)); return r ? r[1] : 'null'; }
@@ -593,6 +612,7 @@
         if (!same) {
           e.classic = null;
           e.navState = null;
+          e.origin = originOf(e.url);
         } else if (own === 'null' || originOf(e.url) !== own) {
           e.classic = null;
           if (i !== current || h.type === 'traverse') e.navState = null;
@@ -644,7 +664,7 @@
       event = new NavigateEvent('navigate', {
         cancelable: o.type !== 'traverse' || o.sameDocument,
         navigationType: o.type,
-        destination: new NavigationDestination(KEY, { url: o.url, entry: o.entry || null, index: o.entry ? entries.indexOf(o.entry) : -1,
+        destination: new NavigationDestination(KEY, { url: o.url, entry: o.entry || null, index: o.entry ? apiIndex(o.entry) : -1,
           navState: o.navState, sameDocument: o.sameDocument }),
         canIntercept: canRewrite(o.url) && (o.type !== 'traverse' || o.sameDocument),
         userInitiated: !!o.user,
@@ -783,6 +803,13 @@
         t = upcomingTraverse.get(entry.key) || null;
         if (entry === entries[current]) { if (t) resolveFinished(t); return; }
         same = entry.docId === docId;
+        if (!shown(entry, ownOrigin())) {
+          // A document of another origin: it is loaded with no navigate event, which would tell its URL and key.
+          if (t) { upcomingTraverse.delete(entry.key); cleanUp(t); }
+          if (ongoingEvent) abortOngoing();
+          leaveForDocument({ type: 'traverse', url: entry.url, entry: entry, navState: entry.navState });
+          return;
+        }
         fireNavigate({ type: 'traverse', url: entry.url, entry: entry, navState: entry.navState, sameDocument: same,
           hashChange: same && noFrag(entry.url) === noFrag(docURL()) && frag(entry.url) !== frag(docURL()),
           commit: function () { commitTraverse(entry); } });
@@ -806,9 +833,10 @@
     // A frame's initial about:blank document is replaced by the document that loads in it, which keeps the window (the
     // Navigation's listeners and handlers stay): the ones set on the initial document wait on the frame element.
     function keepForReuse() {
-      var frame = native.frameElement();
+      var frame = native.frameElement(), all = WEAK_MAP_GET(HANDLER_TABLES, navigation), handlers = OBJECT_CREATE(null), type;
       if (!frame || !initialBlank()) return;
-      native.keepListeners({ added: navigation._added || [], handlers: navigation._handlers || {} });
+      if (all) for (type in all) handlers[type] = { f: all[type].f };
+      native.keepListeners({ added: navigation._added || [], handlers: handlers });
     }
 
     // The frame's element is about to load a source from an attribute: the navigate event fires, and false says a listener
@@ -844,7 +872,7 @@
         }
         return EventTarget.prototype.removeEventListener.apply(this, arguments);
       }
-      entries() { return native.fullyActive() && !native.isOpaque() ? entries.map(nhe) : []; }
+      entries() { var r; if (!native.fullyActive() || native.isOpaque()) return []; r = shownRange(); return entries.slice(r[0], r[1] + 1).map(nhe); }
       get currentEntry() { return native.fullyActive() && !native.isOpaque() ? nhe(entries[current]) : null; }
       updateCurrentEntry(options) {
         var state;
@@ -860,8 +888,8 @@
       }
       get transition() { return transition; }
       get activation() { return activation; }
-      get canGoBack() { return native.fullyActive() && !native.isOpaque() && current > 0; }
-      get canGoForward() { return native.fullyActive() && !native.isOpaque() && current < entries.length - 1; }
+      get canGoBack() { return native.fullyActive() && !native.isOpaque() && shownRange()[0] < current; }
+      get canGoForward() { return native.fullyActive() && !native.isOpaque() && shownRange()[1] > current; }
       navigate(url, options) {
         var handling, u, state = null, t;
         if (native.isOpaque()) return neverSettles();
@@ -904,21 +932,21 @@
         key = String(key);
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': The document is not fully active."));
-        if (!findEntry(key)) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': Invalid key."));
+        if (!findShown(key)) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': Invalid key."));
         return traverseToKey(key, options);
       }
       back(options) {
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document is not fully active."));
-        if (current <= 0) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': Cannot go back."));
+        if (shownRange()[0] >= current) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': Cannot go back."));
         return traverseToKey(entries[current - 1].key, options);
       }
       forward(options) {
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document is not fully active."));
-        if (current >= entries.length - 1) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': Cannot go forward."));
+        if (shownRange()[1] <= current) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': Cannot go forward."));
         return traverseToKey(entries[current + 1].key, options);
       }
     }
@@ -932,9 +960,9 @@
       else if (delta > 0 && j.pos < j.steps.length) step = j.steps[j.pos++];
       else return false;
       win = step.frame.isConnected ? step.frame.contentWindow : null;
-      if (!win || !win.navigation) return true;
+      if (!win) return true;
       setTimeout(function () {
-        try { win.navigation.traverseTo(delta < 0 ? step.prev : step.key); } catch (e) { }
+        try { stepsOf(win.history).traverseKey(delta < 0 ? step.prev : step.key); } catch (e) { }
       }, 0);
       return true;
     }
@@ -973,6 +1001,11 @@
       pushOrReplace: function (data, url, handling) {
         if (!native.fullyActive()) throw notActive("Failed to execute '" + handling + "State' on 'History'");
         pushOrReplace(data, url, handling);
+      },
+      // The top-level page's history.go() undoing a step of this frame: the entry may be of another origin.
+      traverseKey: function (key) {
+        key = String(key);
+        if (native.fullyActive() && findEntry(key)) traverse(function () { return findEntry(key); });
       }
     };
     function stepsOf(h) {
@@ -1230,12 +1263,12 @@
     function begin(element, name, delay, duration, iterations) {
       var state = { name: name, pass: pass, timers: [], started: false, ended: false };
       active.set(element, state);
-      state.timers.push(setTimeout(function () { state.started = true; fire(element, 'animationstart', name, 0); }, Math.max(delay, 0)));
+      state.timers.push(setTimeout(function () { state.started = true; fire(element, 'animationstart', name, 0); }, delay > 0 ? delay : 0));
       if (isFinite(iterations) && iterations >= 0) {
         state.timers.push(setTimeout(function () {
           state.ended = true;
           fire(element, 'animationend', name, duration * iterations / 1000);
-        }, Math.max(delay, 0) + duration * iterations));
+        }, (delay > 0 ? delay : 0) + duration * iterations));
       }
     }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
@@ -1252,6 +1285,85 @@
         var s = active.get(element);
         if (s && s.pass !== pass) stop(element, s);
       });
+    });
+  })();
+  // CSS transition events (transitionrun, transitionstart, transitionend, transitioncancel): after each layout the page compares, natively, the value of
+  // each property of the elements that have a transition with the one the layout before gave; only a property that changed calls this (op 1), and a layout
+  // ends with a call (op 2) only while transitions run, to drop the ones whose property the layout no longer gives (no value is moved between: the events
+  // are the transition).  The built-ins are the ones taken before any script of the page ran.
+  if (!g.TransitionEvent) {
+    class TransitionEvent extends Event {
+      constructor(type, init) {
+        super(type, init);
+        init = init || {};
+        hidden(this, '_property', init.propertyName === undefined ? '' : String(init.propertyName));
+        hidden(this, '_elapsed', init.elapsedTime === undefined ? 0 : +init.elapsedTime);
+        hidden(this, '_pseudo', init.pseudoElement === undefined ? '' : String(init.pseudoElement));
+      }
+      get propertyName() { return this._property; }
+      get elapsedTime() { return this._elapsed; }
+      get pseudoElement() { return this._pseudo; }
+    }
+    tag(TransitionEvent, 'TransitionEvent');
+    def(g, 'TransitionEvent', TransitionEvent);
+  }
+  (function () {
+    var SAFE_TRANSITION_EVENT = g.TransitionEvent, SET_TIMEOUT = setTimeout, CLEAR_TIMEOUT = clearTimeout;
+    var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);
+    var MAP_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
+    // The transitions that run: the element, to the properties (by number) of it, to the state of the transition.
+    var running = new SAFE_MAP(), runningCount = 0;
+    function fire(element, type, property, seconds) {
+      element.dispatchEvent(new SAFE_TRANSITION_EVENT(type, { bubbles: true, propertyName: property, elapsedTime: seconds }));
+    }
+    function setLive() { native.setTransitionLive(runningCount > 0); }
+    // Takes a transition out of the ones that run.
+    function remove(element, number) {
+      var properties = MAP_GET(running, element);
+      if (!properties) return;
+      MAP_DELETE(properties, number);
+      runningCount--;
+      if (MAP_SIZE(properties) === 0) MAP_DELETE(running, element);
+      if (runningCount === 0) setLive();
+    }
+    // Stops a transition that runs: its timers go, and it is cancelled.
+    function stop(element, number, state) {
+      var i;
+      for (i = 0; i < state.timers.length; i++) CLEAR_TIMEOUT(state.timers[i]);
+      state.timers = [];
+      remove(element, number);
+      SET_TIMEOUT(function () { fire(element, 'transitioncancel', state.name, 0); }, 0);
+    }
+    function begin(element, name, number, delay, duration) {
+      var properties = MAP_GET(running, element), state = { name: name, timers: [] };
+      if (!properties) { properties = new SAFE_MAP(); MAP_SET(running, element, properties); }
+      MAP_SET(properties, number, state);
+      runningCount++;
+      if (runningCount === 1) setLive();
+      state.timers[0] = SET_TIMEOUT(function () { fire(element, 'transitionrun', name, 0); }, 0);
+      state.timers[1] = SET_TIMEOUT(function () { fire(element, 'transitionstart', name, 0); }, delay > 0 ? delay : 0);
+      state.timers[2] = SET_TIMEOUT(function () {
+        remove(element, number);
+        fire(element, 'transitionend', name, duration / 1000);
+      }, delay + duration > 0 ? delay + duration : 0);
+    }
+    native.setTransitionHook(function (op, element, name, number, delay, duration) {
+      var properties, state, gone, i;
+      if (op === 1) {
+        properties = MAP_GET(running, element);
+        state = properties ? MAP_GET(properties, number) : undefined;
+        if (state) stop(element, number, state);
+        begin(element, name, number, delay, duration);
+        return;
+      }
+      // The end of a layout: the transitions whose property the layout did not give are gone.
+      gone = [];
+      MAP_FOR_EACH(running, function (properties, element) {
+        MAP_FOR_EACH(properties, function (state, number) {
+          if (!native.transitionSeen(element, number)) gone[gone.length] = { element: element, number: number, state: state };
+        });
+      });
+      for (i = 0; i < gone.length; i++) stop(gone[i].element, gone[i].number, gone[i].state);
     });
   })();
     // What a window shows another that may not reach it (an opaque origin, another origin): postMessage, closed and the window's own names, and nothing else.
@@ -1414,6 +1526,7 @@
     // The entries of a form submitted with a submitter (an array of [name, string or File]); null when the form's entry list is
     // being built already, which ends the submission.
     function formEntries(form, submitter) {
+      if (typeof shared.entryList !== 'function') return [];
       return shared.entryList(form, submitter, native.formCharset(form));
     }
     // The entries as the query of a GET.

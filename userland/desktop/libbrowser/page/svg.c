@@ -174,6 +174,16 @@ struct svg_run {
 	struct css_engine *css;
 	const struct css_style *root_style;
 	const struct dom_element *root;
+	/*
+	 * A hit test instead of a drawing (hit_mode): the point, in the bitmap's
+	 * pixels; whether the shape being filled covers it; and the element drawn
+	 * topmost there so far (a shape, or the outermost <use> it is drawn for).
+	 */
+	int hit_mode;
+	float hit_x;
+	float hit_y;
+	int hit_covered;
+	const struct dom_element *hit;
 };
 
 /* The bitmap being drawn: premultiplied float RGBA, and a row's coverage. */
@@ -266,6 +276,8 @@ static int svg_canvas_like(struct svg_canvas *canvas, const struct svg_canvas *m
 static int svg_visit(struct svg_run *run);
 static int svg_layers_allowed(const struct svg_canvas *canvas, int count);
 static int svg_use_circular(const struct svg_run *run, const struct dom_element *use, const struct dom_element *target);
+static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, const struct page_svg_paint *paint, struct svg_run *hit);
+static int svg_shape_covers(const struct svg_shape *shape, float x, float y, enum svg_rule rule);
 
 /*
  * Draws an <svg> element into a new bitmap at its width and height (its
@@ -281,6 +293,45 @@ page_svg_render(
 	int out_width,
 	int out_height,
 	const struct page_svg_paint *paint)
+{
+	return svg_render(svg, bitmap, out_width, out_height, paint, NULL);
+}
+
+/*
+ * Finds the SVG element drawn topmost at a point of an inline svg's
+ * picture, the point in the pixels of the bitmap page_svg_render draws at
+ * the svg's own size: the last shape whose fill or stroke covers it (or the
+ * outermost <use> that shape is drawn for).  Clip paths, the clips of
+ * nested viewports and <foreignObject> are not looked at.  NULL where no
+ * shape is.
+ */
+const struct dom_element *
+page_svg_hit(
+	const struct dom_element *svg,
+	const struct page_svg_paint *paint,
+	float x,
+	float y)
+{
+	struct svg_run hit;
+
+	memset(&hit, 0, sizeof(hit));
+	hit.hit_mode = 1;
+	hit.hit_x = x;
+	hit.hit_y = y;
+	if (svg_render(svg, NULL, 0, 0, paint, &hit) != 0)
+		return NULL;
+	return hit.hit;
+}
+
+/* Draws an svg into a bitmap (page_svg_render), or with a hit test's run finds what is drawn at its point (page_svg_hit). */
+static int
+svg_render(
+	const struct dom_element *svg,
+	struct img_bitmap *bitmap,
+	int out_width,
+	int out_height,
+	const struct page_svg_paint *paint,
+	struct svg_run *hit)
 {
 	struct wb_buffer buffer;
 	struct svg_canvas canvas;
@@ -462,23 +513,29 @@ page_svg_render(
 	matrix.e = shift_x;
 	matrix.f = shift_y;
 
-	/* The canvas: transparent. */
+	/* The canvas: transparent (a hit test's has no pixels). */
 	memset(&run, 0, sizeof(run));
+	if (hit != NULL)
+		run = *hit;
 	canvas.run = &run;
 	canvas.width = pixel_width;
 	canvas.height = pixel_height;
-	canvas.pixels = calloc((size_t)pixel_width * (size_t)pixel_height * 4U, sizeof(float));
-	canvas.coverage = calloc((size_t)pixel_width + 2U, sizeof(float));
-	if (canvas.pixels == NULL || canvas.coverage == NULL) {
-		free(canvas.pixels);
-		free(canvas.coverage);
-		return ENOMEM;
-	}
 	canvas.top = pixel_height;
 	canvas.bottom = 0;
+	canvas.pixels = NULL;
+	canvas.coverage = NULL;
+	if (hit == NULL) {
+		canvas.pixels = calloc((size_t)pixel_width * (size_t)pixel_height * 4U, sizeof(float));
+		canvas.coverage = calloc((size_t)pixel_width + 2U, sizeof(float));
+		if (canvas.pixels == NULL || canvas.coverage == NULL) {
+			free(canvas.pixels);
+			free(canvas.coverage);
+			return ENOMEM;
+		}
+	}
 
-	/* The HTML inside a <foreignObject> is styled by the page's engine, from the root's own style. */
-	if (paint != NULL && paint->css != NULL && paint->style != NULL) {
+	/* The HTML inside a <foreignObject> is styled by the page's engine, from the root's own style (a hit test draws none). */
+	if (hit == NULL && paint != NULL && paint->css != NULL && paint->style != NULL) {
 		run.css = paint->css;
 		run.root_style = paint->style;
 		run.root = svg;
@@ -524,6 +581,10 @@ page_svg_render(
 	root_opacity = style.opacity;
 	style.opacity = 1.0f;
 	error = root_opacity > 0.0f ? svg_walk(&canvas, &svg->node, &matrix, &style, 0) : 0;
+	if (hit != NULL) {
+		hit->hit = run.hit;
+		return error;
+	}
 	if (error != 0) {
 		free(canvas.pixels);
 		free(canvas.coverage);
@@ -777,6 +838,7 @@ svg_draw_element(
 	wb_buffer_release(&buffer);
 
 	/* Filled. */
+	canvas->run->hit_covered = 0;
 	if (alpha > 0.0f && !style->fill_none && shape.count >= 3U)
 		error = svg_fill(canvas, &shape, color, alpha, style->rule);
 
@@ -800,6 +862,10 @@ svg_draw_element(
 			error = svg_stroke(canvas, &shape, matrix, style, color, alpha);
 	}
 	free(shape.points);
+
+	/* A hit test notes the shape that covers its point, or the outermost <use> it is drawn for. */
+	if (canvas->run->hit_covered)
+		canvas->run->hit = canvas->run->use_count > 0 ? canvas->run->uses[0] : element;
 	return error;
 }
 
@@ -1989,6 +2055,45 @@ svg_shape_path(
 	return 0;
 }
 
+/* Tells whether a shape, every subpath closed, covers a point by the fill rule. */
+static int
+svg_shape_covers(
+	const struct svg_shape *shape,
+	float x,
+	float y,
+	enum svg_rule rule)
+{
+	const struct svg_point *from;
+	const struct svg_point *to;
+	size_t first;
+	size_t point;
+	int winding;
+	int crossings;
+
+	winding = 0;
+	crossings = 0;
+	first = 0;
+	for (point = 0; point < shape->count; point++) {
+		/* Each edge to the next point, the last of a subpath back to its first. */
+		if (shape->points[point].begin)
+			first = point;
+		from = &shape->points[point];
+		if (point + 1U < shape->count && !shape->points[point + 1U].begin)
+			to = &shape->points[point + 1U];
+		else
+			to = &shape->points[first];
+
+		/* An edge that crosses the point's row right of it counts, by its direction. */
+		if ((from->y <= y) == (to->y <= y))
+			continue;
+		if (from->x + (y - from->y) * (to->x - from->x) / (to->y - from->y) <= x)
+			continue;
+		crossings++;
+		winding += to->y > from->y ? 1 : -1;
+	}
+	return rule == SVG_EVENODD ? (crossings & 1) != 0 : winding != 0;
+}
+
 /* Fills a shape (all subpaths together) with a color by scanlines, compositing into the canvas. */
 static int
 svg_fill(
@@ -2039,6 +2144,13 @@ svg_fill_source(
 	int pixel;
 	int pixel_end;
 	int touched;
+
+	/* A hit test only asks whether the shape covers its point. */
+	if (canvas->run->hit_mode) {
+		if (svg_shape_covers(shape, canvas->run->hit_x, canvas->run->hit_y, rule))
+			canvas->run->hit_covered = 1;
+		return 0;
+	}
 
 	/* The edges: every subpath is closed, horizontal edges dropped, the upper end first. */
 	edges = malloc(shape->count * sizeof(*edges));
@@ -2916,7 +3028,7 @@ svg_draw_node(
 	if (svg_name_is(element, "use"))
 		return svg_draw_use(canvas, element, matrix, style, depth);
 	if (svg_name_is(element, "foreignObject"))
-		return svg_draw_foreign(canvas, element, matrix, style);
+		return canvas->run->hit_mode ? 0 : svg_draw_foreign(canvas, element, matrix, style);
 	return svg_draw_element(canvas, element, matrix, style);
 }
 
@@ -3264,6 +3376,10 @@ svg_draw_faded(
 	opacity = style->opacity * inherited;
 	if (opacity <= 0.0f)
 		return 0;
+	if (canvas->run->hit_mode) {
+		style->opacity = opacity;
+		return svg_draw_target(canvas, element, use, matrix, style, depth);
+	}
 	if (clip != NULL) {
 		style->opacity = 1.0f;
 		return svg_draw_clipped(canvas, element, matrix, style, clip, opacity, depth);
@@ -3569,7 +3685,7 @@ svg_draw_viewport(
 	svg_view_height = view > 0 ? box[3] : height;
 
 	/* Past the picture's budget of layers the children are drawn unclipped, which keeps an icon that stays in its box. */
-	if (clips && !svg_layers_allowed(canvas, 2))
+	if (clips && (canvas->run->hit_mode || !svg_layers_allowed(canvas, 2)))
 		clips = 0;
 	if (!clips) {
 		error = svg_walk(canvas, &element->node, &inner, style, depth + 1);

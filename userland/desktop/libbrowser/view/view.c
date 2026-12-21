@@ -19,11 +19,13 @@
  * On the caller's GPU the view keeps the renderer (paint/gpu.h) and a
  * framebuffer for each of the caller's image views it drew into.
  *
- * An http or https page that arrived is not parsed at once when it names
- * parser-blocking scripts (<script src>) on the web: they are fetched
- * through the loader first, and the page is made once they all ended, so
- * that the parser finds them instead of reading each at once and blocking
- * the caller's window while the network works.
+ * An http or https page that arrived that names scripts (<script src>) or
+ * style sheets on the web has them fetched through the loader at once, and
+ * is parsed as far as the first of them that has not come (the scripts that
+ * came before it run meanwhile, as the parser reaches them), on as they
+ * come, so that the parser finds them instead of reading each at once and
+ * blocking the caller's window while the network works.  The page is shown
+ * once its parse ended, and its sheets came.
  *
  * The caller's input goes to the page as DOM events
  * (page/input.c); the view does the default actions the page's scripts
@@ -199,6 +201,10 @@ struct view_prefetch_script {
 	char *location;
 	char *final_url;
 	struct net_request *request;
+	/* Where its tag starts in the document, whether only the end of the parse needs it (a deferred script), and whether it ended. */
+	size_t offset;
+	int late;
+	int arrived;
 	int error;
 	int status;
 	struct wb_buffer mime;
@@ -287,15 +293,21 @@ struct browser_view {
 	/* The history destination is published only when this pending page commits. */
 	size_t pending_index;
 	/*
-	 * The document that arrived and waits for its parser-blocking scripts
-	 *: its bytes, its Content-Type and final URL (NULL when none waits), the
-	 * scripts fetched ahead (struct view_prefetch_script *) and how many
-	 * of them have not ended.  pending_path and the history's step stay
-	 * the page's until it is shown.
+	 * The document that arrived and is parsed as far as the scripts and
+	 * sheets it names allow (NULL when none): its page, its final URL, whether
+	 * its text may be fed in pieces, and the page whose feed is running now
+	 * (NULL when none; parsing_dead is that page once a stop or a new load
+	 * let go of it in its feed: it is destroyed when the feed returns, and
+	 * a page let go of that is not being fed goes at once).  prefetches are
+	 * the scripts and sheets fetched ahead (struct view_prefetch_script *),
+	 * prefetch_waiting how many of them have not ended.  pending_path and
+	 * the history's step stay the page's until it is shown.
 	 */
-	struct wb_buffer arrived;
-	struct wb_buffer arrived_mime;
-	char *arrived_url;
+	struct page *parsing;
+	char *parsing_url;
+	int parsing_pieces;
+	struct page *parsing_feeding;
+	struct page *parsing_dead;
 	struct wb_vector prefetches;
 	size_t prefetch_waiting;
 	struct wb_buffer title;
@@ -441,10 +453,14 @@ static void view_document_arrived(void *context, struct net_request *request);
 static void view_stop_load(struct browser_view *view, int report);
 static int view_prefetch_start(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static void view_prefetch_arrived(void *context, struct net_request *request);
-static void view_prefetch_commit(struct browser_view *view);
+static void view_prefetch_hand(struct page *page, struct view_prefetch_script *script);
 static void view_prefetch_clear(struct browser_view *view);
 static void view_prefetch_free(struct wb_vector *scripts);
-static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_vector *scripts);
+static size_t view_parse_cut(const struct browser_view *view, int *complete);
+static int view_parse_due(const struct browser_view *view);
+static void view_parse_advance(struct browser_view *view);
+static void view_parse_discard(struct browser_view *view);
+static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
@@ -491,6 +507,7 @@ static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
 static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers);
 static void view_follow_link(struct browser_view *view, const char *href);
+static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
 static int view_key_default(struct browser_view *view, const char *key, uint32_t modifiers);
@@ -615,8 +632,6 @@ browser_view_create(
 	made->press_button = -1;
 	made->has_focus = 1;
 	wb_buffer_init(&made->title);
-	wb_buffer_init(&made->arrived);
-	wb_buffer_init(&made->arrived_mime);
 	wb_vector_init(&made->prefetches, sizeof(struct view_prefetch_script *));
 	if (options->callbacks != NULL)
 		made->callbacks = *options->callbacks;
@@ -784,8 +799,6 @@ browser_view_destroy(
 	if (view->loader != NULL)
 		page_net_destroy(view->loader);
 	wb_buffer_release(&view->title);
-	wb_buffer_release(&view->arrived);
-	wb_buffer_release(&view->arrived_mime);
 	view_prefetch_free(&view->prefetches);
 
 	/*
@@ -1036,8 +1049,8 @@ browser_view_load_progress(
 	if (view->finishing != NULL)
 		return 900;
 
-	/* A document that arrived and waits for the scripts and sheets it names: halfway, and on as they come. */
-	if (view->arrived_url != NULL) {
+	/* A document that arrived and is parsed as the scripts and sheets it names come: halfway, and on as they come. */
+	if (view->parsing != NULL) {
 		total = view->prefetches.count;
 		if (total == 0)
 			return 500;
@@ -1283,8 +1296,8 @@ browser_view_timeout(
 		return -1;
 	}
 
-	/* Callbacks left by the last call, and a parsed document whose sheets came, are due at once. */
-	if (view->dispatch_left || (view->finishing != NULL && !page_sheets_blocking(view->finishing)))
+	/* Callbacks left by the last call, a document that can be parsed further, and a parsed document whose sheets came, are due at once. */
+	if (view->dispatch_left || view_parse_due(view) || (view->finishing != NULL && !page_sheets_blocking(view->finishing)))
 		return 0;
 
 	/* No page, nothing timed. */
@@ -4192,7 +4205,7 @@ view_settle_state(
 	*wait = -1;
 
 	/* A page being fetched or made; none at all is the load's failure. */
-	fetching = view->pending != NULL || view->finishing != NULL || view->arrived_url != NULL || view->prefetch_waiting != 0;
+	fetching = view->pending != NULL || view->finishing != NULL || view->parsing != NULL || view->prefetch_waiting != 0;
 	if (view->page == NULL) {
 		if (fetching)
 			return 0;
@@ -5322,24 +5335,25 @@ view_document_arrived(
 	error = page_document_content(mime, mime_length, &content);
 	if (error == 0 && content == DOM_CONTENT_XHTML) {
 		view_prefetch_clear(view);
-		view_commit_document(view, bytes, length, url, mime, mime_length, NULL);
+		view_commit_document(view, bytes, length, url, mime, mime_length);
 		return;
 	}
 
-	/* The scripts it names are fetched first; the document waits for them without blocking. */
+	/* The scripts and sheets it names are fetched, and it is parsed as far as they allow without blocking. */
 	error = view_prefetch_start(view, bytes, length, url, mime, mime_length);
-	if (error == 0 && view->prefetch_waiting != 0)
+	if (error == 0 && view->parsing != NULL) {
+		view_finish_check(view);
 		return;
+	}
 
-	/* No script to wait for (or no memory to wait with: the parser reads them at once): the page now. */
+	/* Nothing to wait for (or no memory to wait with: the parser reads them at once): the page now. */
 	view_prefetch_clear(view);
-	view_commit_document(view, bytes, length, url, mime, mime_length, NULL);
+	view_commit_document(view, bytes, length, url, mime, mime_length);
 }
 
 /*
  * Makes the document that arrived the page shown, in a new page at its
- * final URL, with the scripts fetched ahead for its parser (NULL for
- * none); a page that could not be made is reported and the page shown
+ * final URL; a page that could not be made is reported and the page shown
  * stays.  The load's location goes.
  */
 static void
@@ -5349,14 +5363,11 @@ view_commit_document(
 	size_t length,
 	const char *url,
 	const char *mime,
-	size_t mime_length,
-	struct wb_vector *scripts)
+	size_t mime_length)
 {
-	const struct view_prefetch_script *script;
 	struct page *page;
 	char *path;
 	size_t history_index;
-	size_t index;
 	int finish;
 	int step;
 	int error;
@@ -5385,21 +5396,6 @@ view_commit_document(
 	view->arrived_headers_length = 0;
 	free(view->pending_referrer);
 	view->pending_referrer = NULL;
-
-	/* The scripts fetched ahead, for its parser. */
-	if (error == 0 && scripts != NULL) {
-		for (index = 0; index < scripts->count; index++) {
-			script = *(const struct view_prefetch_script **)wb_vector_at(scripts, index);
-			error = page_add_prefetched(page, script->location, script->final_url, script->error, script->status, wb_buffer_string(&script->mime),
-			    (const char *)script->headers.data, script->headers.length, script->bytes.data, script->bytes.length);
-			if (error != 0)
-				break;
-		}
-
-		/* Destroys the page if prefetch loading failed. */
-		if (error != 0)
-			page_destroy(page);
-	}
 
 	/* The document, at its final URL: an HTML one is parsed, and waits for its style sheets without blocking. */
 	finish = 0;
@@ -5632,6 +5628,9 @@ view_finish_check(
 	int step;
 	int error;
 
+	/* The document that arrived is parsed as far as what came allows; at its end it is the one that waits. */
+	view_parse_advance(view);
+
 	/* Nothing waits, or its sheets are still on their way. */
 	if (view->finishing == NULL)
 		return;
@@ -5662,10 +5661,12 @@ view_finish_check(
 }
 
 /*
- * Starts fetching the parser-blocking web scripts a document names
- *, keeping the document and its Content-Type until they end.  prefetch_waiting says
- * how many were started (none: the document need not wait).  Returns 0,
- * or ENOMEM.
+ * Starts fetching the web scripts and style sheets a document names, and
+ * starts the parse of the document into a page (kept in view->parsing, with
+ * its URL) that view_parse_advance feeds as they come.  prefetch_waiting says
+ * how many were started; view->parsing stays NULL when the document names
+ * none (it need not wait).  Returns 0, or an error (memory, or a document the
+ * page cannot start: the caller reads it at once).
  */
 static int
 view_prefetch_start(
@@ -5679,17 +5680,24 @@ view_prefetch_start(
 	struct view_prefetch_script *script;
 	struct wb_vector locations;
 	struct wb_vector kinds;
+	struct wb_vector offsets;
+	struct wb_vector late;
+	struct page *page;
 	char *location;
+	char *copy;
 	size_t index;
+	int pieces;
 	int error;
 
 	/* Nothing waits yet. */
 	view_prefetch_clear(view);
 
-	/* The scripts the document names (a failure to scan leaves the parser to read them). */
+	/* The scripts and sheets the document names (a failure to scan leaves the parser to read them). */
 	wb_vector_init(&locations, sizeof(char *));
 	wb_vector_init(&kinds, sizeof(int));
-	error = page_scan_scripts(url, bytes, length, &locations, &kinds);
+	wb_vector_init(&offsets, sizeof(size_t));
+	wb_vector_init(&late, sizeof(int));
+	error = page_scan_scripts(url, bytes, length, &locations, &kinds, &offsets, &late);
 
 	/* None: the document need not wait. */
 	if (error != 0 || locations.count == 0) {
@@ -5698,33 +5706,26 @@ view_prefetch_start(
 			free(location);
 		}
 
-		/* Releases the locations vector and the kinds. */
+		/* Releases the vectors. */
 		wb_vector_release(&locations);
 		wb_vector_release(&kinds);
+		wb_vector_release(&offsets);
+		wb_vector_release(&late);
 		return error;
 	}
 
-	/* The document, its Content-Type (whose charset its parser reads) and its final URL, kept while it waits. */
-	error = wb_buffer_append(&view->arrived, bytes, length);
-	if (error == 0)
-		error = wb_buffer_append(&view->arrived_mime, mime, mime_length);
-	if (error == 0) {
-		view->arrived_url = strdup(url);
-		if (view->arrived_url == NULL)
-			error = ENOMEM;
-	}
-
-	/* A fetch for each script; one that cannot start is left to the parser. */
+	/* A fetch for each one, before the page is made (its requests need not wait for the realm); one that cannot start is left to the parser. */
+	error = 0;
 	for (index = 0; index < locations.count; index++) {
 		location = *(char **)wb_vector_at(&locations, index);
 
-		/* Without memory for the document the scripts only go. */
+		/* Without memory the locations only go. */
 		if (error != 0) {
 			free(location);
 			continue;
 		}
 
-		/* The script's entry, which owns its location from here. */
+		/* The entry, which owns its location from here. */
 		script = calloc(1, sizeof(*script));
 		if (script == NULL) {
 			free(location);
@@ -5732,9 +5733,11 @@ view_prefetch_start(
 			continue;
 		}
 
-		/* Initializes the script object with view and location. */
+		/* Initializes the entry with view and location, and where its tag is. */
 		script->view = view;
 		script->location = location;
+		script->offset = *(const size_t *)wb_vector_at(&offsets, index);
+		script->late = *(const int *)wb_vector_at(&late, index);
 		wb_buffer_init(&script->mime);
 		wb_buffer_init(&script->headers);
 		wb_buffer_init(&script->bytes);
@@ -5759,27 +5762,78 @@ view_prefetch_start(
 		}
 
 		/*
-		 * One more script the document waits for; the count reaching zero
-		 * in view_prefetch_arrived shows the page.
+		 * One more the document waits for; the arrival of each lets the
+		 * parse go on (view_parse_advance).
 		 */
 		view->prefetch_waiting++;
 	}
 
-	/* Releases the locations vector and the kinds. */
+	/* Releases the vectors. */
 	wb_vector_release(&locations);
 	wb_vector_release(&kinds);
+	wb_vector_release(&offsets);
+	wb_vector_release(&late);
 
-	/* Without memory the waiting ends: the scripts started are cancelled and the parser reads them. */
+	/* Without memory the waiting ends: the requests started are cancelled and the parser reads what it needs at once. */
 	if (error != 0) {
 		view_prefetch_clear(view);
 		return error;
 	}
 
-	/* Succeeded: the document waits for its scripts (or for none). */
+	/* The page the document is parsed into, in the sandbox its headers set, and its parse that waits for the first text. */
+	page = NULL;
+	copy = NULL;
+	pieces = 0;
+	error = view_make_page(view, &page);
+	if (error == 0) {
+		page->no_store = view->arrived_no_store;
+		page_sandbox_add(page, view->arrived_sandbox);
+
+		/* The Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
+		error = page_policy_install(page->window, view->arrived_headers, view->arrived_headers_length, url);
+		if (error == 0)
+			error = page_set_referrer(page, view->pending_referrer, url);
+		if (error == 0)
+			error = page_load_start(page, bytes, length, url, mime, mime_length, &pieces);
+		if (error != 0)
+			page_destroy(page);
+	}
+	if (error == 0) {
+		copy = strdup(url);
+		if (copy == NULL) {
+			page_destroy(page);
+			error = ENOMEM;
+		}
+	}
+
+	/* A page that could not be made: the requests go, and the parser reads what it needs at once (the headers and the referrer are still wanted). */
+	if (error != 0) {
+		view_prefetch_clear(view);
+		return error;
+	}
+	view->parsing = page;
+	view->parsing_url = copy;
+	view->parsing_pieces = pieces;
+
+	/* What came before the page was made goes to it now (the rest goes as it comes). */
+	for (index = 0; index < view->prefetches.count; index++) {
+		script = *(struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
+		if (script->arrived)
+			view_prefetch_hand(page, script);
+	}
+
+	/* The page has what it was made with. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	free(view->pending_referrer);
+	view->pending_referrer = NULL;
+
+	/* Succeeded: the document is parsed as they come. */
 	return 0;
 }
 
-/* The loader's callback for a script fetched ahead: its result is kept, and the last one shows the page. */
+/* The loader's callback for a script or a sheet fetched ahead: its result goes to the page that parses, and the parse goes on at the next turn. */
 static void
 view_prefetch_arrived(
 	void *context,
@@ -5812,62 +5866,194 @@ view_prefetch_arrived(
 		error = wb_buffer_append(&script->bytes, bytes, length);
 	script->error = error;
 
-	/* One fewer to wait for; the last one makes the page. */
+	/* One fewer to wait for. */
+	script->arrived = 1;
 	script->view->prefetch_waiting--;
-	if (script->view->prefetch_waiting == 0)
-		view_prefetch_commit(script->view);
+
+	/* The page's table keeps it from here; before the page is made the entry keeps it (view_prefetch_start hands it over). */
+	if (script->view->parsing != NULL)
+		view_prefetch_hand(script->view->parsing, script);
 }
 
-/* Makes the document that waited for its scripts the page shown, then lets the scripts and the document go. */
+/* Gives the page the result of a resource fetched ahead (without memory for that the parser reads it at once), and lets the entry's copy go. */
 static void
-view_prefetch_commit(
+view_prefetch_hand(
+	struct page *page,
+	struct view_prefetch_script *script)
+{
+	(void)page_add_prefetched(page, script->location, script->final_url, script->error, script->status, wb_buffer_string(&script->mime),
+	    (const char *)script->headers.data, script->headers.length, script->bytes.data, script->bytes.length);
+	wb_buffer_release(&script->mime);
+	wb_buffer_release(&script->headers);
+	wb_buffer_release(&script->bytes);
+}
+
+/*
+ * Tells how far the parse of the document that arrived can go with what came:
+ * the offset of the first tag of a script or a sheet the parser needs when it
+ * reaches it that has not come (the document's length when none is missing).
+ * *complete says that all came, the deferred scripts too (the parse can end).
+ * Text that cannot be fed in pieces is fed once all came.
+ */
+static size_t
+view_parse_cut(
+	const struct browser_view *view,
+	int *complete)
+{
+	const struct view_prefetch_script *script;
+	size_t cut;
+	size_t index;
+
+	/* The whole document, until a resource that has not come. */
+	cut = view->parsing->parse_source.length;
+	*complete = 1;
+	for (index = 0; index < view->prefetches.count; index++) {
+		script = *(const struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
+		if (script->arrived)
+			continue;
+		*complete = 0;
+		if (!script->late && script->offset < cut)
+			cut = script->offset;
+	}
+
+	/* Text that is read only as a whole waits for all of them. */
+	if (!view->parsing_pieces && !*complete)
+		cut = 0;
+	return cut;
+}
+
+/* Tells whether the parse of the document that arrived has something to do now: more of it to feed, or its end. */
+static int
+view_parse_due(
+	const struct browser_view *view)
+{
+	size_t cut;
+	int complete;
+
+	/* None parses, or a feed is under way. */
+	if (view->parsing == NULL || view->parsing_feeding != NULL)
+		return 0;
+
+	/* Text that came and was not fed, or all of it fed and everything came. */
+	cut = view_parse_cut(view, &complete);
+	if (cut > view->parsing->parse_fed)
+		return 1;
+	return complete && cut == view->parsing->parse_source.length;
+}
+
+/*
+ * Goes on with the parse of the document that arrived as far as what came
+ * allows (its scripts run as the parser reaches them), and ends it once all
+ * came: the document then waits for its sheets like a parsed one
+ * (view_finish_check).  A failure is reported and the page shown stays.
+ */
+static void
+view_parse_advance(
 	struct browser_view *view)
 {
-	struct wb_buffer document;
-	struct wb_buffer mime;
-	struct wb_vector scripts;
+	struct page *page;
+	char *path;
 	char *url;
+	size_t cut;
+	int complete;
+	int error;
 
-	/*
-	 * The document, its Content-Type, its URL and its scripts are taken from the view
-	 * first: the new page may start another load, which clears the view's.
-	 */
-	document = view->arrived;
-	wb_buffer_init(&view->arrived);
-	mime = view->arrived_mime;
-	wb_buffer_init(&view->arrived_mime);
-	url = view->arrived_url;
-	view->arrived_url = NULL;
-	scripts = view->prefetches;
-	wb_vector_init(&view->prefetches, sizeof(struct view_prefetch_script *));
+	/* Nothing parses; or a feed is under way, whose scripts reached here again (the feed goes on by itself, and a page that arrived meanwhile waits for the next call). */
+	if (view->parsing == NULL || view->parsing_feeding != NULL)
+		return;
+	page = view->parsing;
+	view->parsing_feeding = page;
+	error = 0;
 
-	/* The page. */
-	view_commit_document(view, document.data, document.length, url, wb_buffer_string(&mime), mime.length, &scripts);
+	/* Feeds what can be fed (what came during a feed may allow more). */
+	for (;;) {
+		cut = view_parse_cut(view, &complete);
+		if (cut > page->parse_fed) {
+			error = page_load_feed(page, cut);
+			if (error != 0 || view->parsing != page)
+				break;
+			continue;
+		}
 
-	/* What it was made from goes (not the view's, which may hold a new load's). */
-	view_prefetch_free(&scripts);
-	wb_buffer_release(&document);
-	wb_buffer_release(&mime);
-	free(url);
+		/* The end, once the document's text is fed to its end and everything came. */
+		if (complete && cut == page->parse_source.length)
+			error = page_load_end(page);
+		break;
+	}
+	view->parsing_feeding = NULL;
+
+	/* A stop or a new load in the feed let the page go: it goes now (that was reported). */
+	if (view->parsing != page) {
+		if (view->parsing_dead == page) {
+			view->parsing_dead = NULL;
+			page_destroy(page);
+		}
+		return;
+	}
+
+	/* A failure: the page goes, and the caller hears of it. */
+	if (error != 0) {
+		url = view->parsing_url;
+		view->parsing_url = NULL;
+		view->parsing = NULL;
+		path = view->pending_path;
+		view->pending_path = NULL;
+		page_destroy(page);
+		view_prefetch_clear(view);
+		view_failed(view, url, error, "");
+		free(url);
+		free(path);
+		return;
+	}
+
+	/* Not at its end: it goes on when more comes. */
+	if (page->parser != NULL)
+		return;
+
+	/* Parsed: it waits for its sheets, which the scripts after the parse wait for (the resources fetched ahead were handed to the page). */
+	view->finishing = page;
+	view->finishing_url = view->parsing_url;
+	view->finishing_step = view->pending_step;
+	view->finishing_index = view->pending_index;
+	view->finishing_since = view_clock();
+	view->parsing = NULL;
+	view->parsing_url = NULL;
+	view_prefetch_clear(view);
 }
 
-/* Lets a waiting document and its scripts go, cancelling the scripts' requests still running. */
+/* Lets the document that is parsed go, with its page. */
+static void
+view_parse_discard(
+	struct browser_view *view)
+{
+	if (view->parsing == NULL)
+		return;
+
+	/* Its feed is under way: it goes when the feed returns (view_parse_advance); a page that is not being fed goes now. */
+	if (view->parsing == view->parsing_feeding) {
+		view->parsing_dead = view->parsing;
+		view->parsing = NULL;
+		free(view->parsing_url);
+		view->parsing_url = NULL;
+		return;
+	}
+	page_destroy(view->parsing);
+	view->parsing = NULL;
+	free(view->parsing_url);
+	view->parsing_url = NULL;
+}
+
+/* Lets the resources fetched ahead go, cancelling the requests still running. */
 static void
 view_prefetch_clear(
 	struct browser_view *view)
 {
-	/* The scripts, with their requests cancelled; the list stays for the next load. */
+	/* The entries, with their requests cancelled; the list stays for the next load. */
 	view_prefetch_free(&view->prefetches);
 	wb_vector_init(&view->prefetches, sizeof(struct view_prefetch_script *));
 
-	/* No script and no document wait. */
+	/* None is waited for. */
 	view->prefetch_waiting = 0;
-	wb_buffer_release(&view->arrived);
-	wb_buffer_init(&view->arrived);
-	wb_buffer_release(&view->arrived_mime);
-	wb_buffer_init(&view->arrived_mime);
-	free(view->arrived_url);
-	view->arrived_url = NULL;
 }
 
 /* Frees a list of scripts fetched ahead and the list's storage, cancelling their requests still running (their callbacks are not called). */
@@ -5906,8 +6092,8 @@ view_stop_load(
 	view->arrived_headers = NULL;
 	view->arrived_headers_length = 0;
 
-	/* Nothing loads: no request runs and no document waits for its scripts or its sheets. */
-	if (view->pending == NULL && view->arrived_url == NULL && view->finishing == NULL)
+	/* Nothing loads: no request runs and no document is parsed or waits for its sheets. */
+	if (view->pending == NULL && view->parsing == NULL && view->finishing == NULL)
 		return;
 
 	/* A parsed document that waits for its sheets goes. */
@@ -5918,11 +6104,12 @@ view_stop_load(
 		view->finishing_url = NULL;
 	}
 
-	/* The request, or the scripts a document that arrived waits for. */
+	/* The request, or the resources a document that arrived is parsed with. */
 	if (view->pending != NULL)
 		page_net_cancel(view->pending);
 	view->pending = NULL;
 	view_prefetch_clear(view);
+	view_parse_discard(view);
 	if (report && view->callbacks.load != NULL)
 		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STOPPED, view->pending_path, 0, "");
 
@@ -6906,6 +7093,12 @@ view_script_navigation(
 		return;
 	}
 
+	/* A page opens no data: URL as the top-level document. */
+	if (view_refuses_top_data(view, location)) {
+		free(location);
+		return;
+	}
+
 	/* A page that is not a local file opens no local file. */
 	if (!page_may_open(view->path, location)) {
 		free(location);
@@ -6948,6 +7141,10 @@ view_follow_link(
 	if (view_link_runs_script(href))
 		return;
 
+	/* A page opens no data: URL as the top-level document (a download link's neither, as nothing is downloaded). */
+	if (view_refuses_top_data(view, href))
+		return;
+
 	/* A page that is not a local file opens no local file (the console says so, as other browsers do). */
 	if (!page_may_open(view->path, href)) {
 		wb_buffer_init(&line);
@@ -6965,6 +7162,31 @@ view_follow_link(
 	/* An allowed link is followed. */
 	if (policy == BROWSER_POLICY_ALLOW)
 		(void)view_follow(view, href, 1);
+}
+
+/*
+ * Tells whether a page asked for a data: URL as the top-level document, which only the program opens (a location the
+ * user typed): the console says so, as other browsers do.
+ */
+static int
+view_refuses_top_data(
+	struct browser_view *view,
+	const char *href)
+{
+	struct wb_buffer line;
+	int data;
+
+	/* Any other target is the caller's to follow. */
+	data = page_data_target(view->path, href);
+	if (!data)
+		return 0;
+
+	/* Refused, with the line other browsers write. */
+	wb_buffer_init(&line);
+	if (wb_buffer_printf(&line, "Not allowed to navigate top frame to data URL: %s", href) == 0)
+		view_console(view, 2, wb_buffer_string(&line), line.length);
+	wb_buffer_release(&line);
+	return 1;
 }
 
 /* Tells whether a link's href is a javascript: URL. */

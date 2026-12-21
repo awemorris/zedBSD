@@ -25,6 +25,8 @@ static int element_prefix(struct vm_realm *realm, vm_value this_value, const vm_
 static int element_local_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_id_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_id_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_slot_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_slot_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_class_name_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_class_name_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_attributes_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -108,6 +110,7 @@ static const struct bind_attribute element_attributes[] = {
 	{ "scrollTop", bind_scroll_top, bind_scroll_top_set },
 	{ "scrollLeft", bind_scroll_left, bind_scroll_position_set },
 	{ "shadowRoot", bind_shadow_root_get, NULL },
+	{ "slot", element_slot_get, element_slot_set },
 	{ "assignedSlot", bind_assigned_slot_get, NULL },
 	{ "innerHTML", bind_inner_html_get, bind_inner_html_set },
 	{ "outerHTML", bind_outer_html_get, bind_outer_html_set },
@@ -593,6 +596,33 @@ element_id_get(
 
 	/* Succeeded: the id is reported. */
 	return 0;
+}
+
+/* Reports the slot attribute (slot). */
+static int
+element_slot_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	return element_reflect_get(realm, this_value, "slot", result);
+}
+
+/* Sets the slot attribute (slot). */
+static int
+element_slot_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	*result = VM_VALUE_UNDEFINED;
+	return element_reflect_set(realm, this_value, "slot", args, count);
 }
 
 /* Sets the id attribute (id). */

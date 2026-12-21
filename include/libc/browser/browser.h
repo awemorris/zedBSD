@@ -575,6 +575,12 @@ struct browser_authenticator_result {
 /*
  * The program's callbacks (any may be NULL) and the pointer they get back.
  *
+ * A callback must not destroy the view (browser_view_destroy): the view is
+ * in the middle of the call that reached it, and a page's script may be
+ * running.  The program destroys it after that call has returned.  On a
+ * view driven from the caller's thread, a callback may call
+ * browser_view_load, _stop and _go.
+ *
  * - redraw: the content or the scroll changed; draw it again.
  * - title: the document's title changed (after a script set it).
  * - committed: a page became the one shown (a navigation, the history or

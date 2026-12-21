@@ -69,7 +69,7 @@ static int prelude_element_target(struct vm_realm *realm, vm_value this_value, c
 static int prelude_form_query(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int prelude_control_disabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_mark_entry_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_entry_list_busy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_charset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_request_submit(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -104,8 +104,15 @@ static int prelude_navigator_identity(struct bind_window *window, struct wb_buff
 static int prelude_navigation_familial(struct vm_realm *realm, struct bind_window *window, vm_value kind, int *found, struct wb_buffer *target_text);
 static int prelude_framebusting(struct vm_realm *realm, struct bind_window *window, vm_value kind, const char *target_url, const struct wb_buffer *origin, const struct wb_buffer *url, int *refusal);
 static int prelude_navigation_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_incumbent_token(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_incumbent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_call_as(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_callback_natives(struct vm_realm *realm, struct vm_object *natives);
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_transition_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_transition_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_transition_seen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -300,6 +307,7 @@ prelude_navigate_frame(
 	vm_value *result)
 {
 	struct bind_window *window;
+	const struct bind_window *navigator;
 	struct wb_buffer location;
 	int present;
 	int started;
@@ -319,7 +327,10 @@ prelude_navigate_frame(
 
 	/* The frame loads it at its next scan. */
 	started = 0;
-	status = bind_frame_navigate(window, wb_buffer_string(&location), location.length, &started);
+	navigator = window;
+	if (window->navigation_depth != 0U && window->navigator != NULL)
+		navigator = window->navigator;
+	status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&location), location.length, &started);
 	wb_buffer_release(&location);
 	if (status != 0)
 		return status;
@@ -335,8 +346,8 @@ prelude_window_origin(
 	struct bind_window *window,
 	struct wb_buffer *origin)
 {
-	/* The origin of the document's URL (its parent's for about:blank and about:srcdoc), known while the window is made. */
-	return bind_frame_location(window, BIND_LOCATION_ORIGIN, origin);
+	/* The origin the window's document runs with, decided before the window's script does. */
+	return wb_buffer_append_string(origin, bind_window_origin(window)->text);
 }
 
 /*
@@ -1030,28 +1041,28 @@ prelude_scroll_fragment(
 	return 0;
 }
 
-/* fire(target, event, type): dispatches an event the browser fires (it is trusted) of that type; whether no listener canceled it. */
+/*
+ * Dispatches an event the browser fires (it is trusted) at a target: the type the event must have is the string a caller passed, or
+ * (when ascii is not NULL) that text.  Whether no listener canceled it is the result.
+ */
 static int
-prelude_fire(
+prelude_fire_event(
 	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
+	vm_value target,
+	vm_value event_value,
+	vm_value type,
+	const char *ascii,
 	vm_value *result)
 {
 	struct bind_window *window;
 	struct bind_listeners *listeners;
 	struct bind_event *event;
-	vm_value target;
-	vm_value type;
+	int matches;
 	int canceled;
 	int status;
 
-	UNUSED_PARAMETER(this_value);
-
 	/* The target must be able to have listeners. */
 	window = bind_window_of(realm);
-	target = js_argument(args, count, 0);
 	status = bind_listeners_of(window, target, 0, &listeners);
 	if (status == EINVAL)
 		return bind_throw_illegal(realm);
@@ -1059,7 +1070,7 @@ prelude_fire(
 		return status;
 
 	/* The event, which must not be in a dispatch already. */
-	event = bind_event_of(js_argument(args, count, 1));
+	event = bind_event_of(event_value);
 	if (event == NULL)
 		return vm_throw_type_error(realm, "fire: parameter 2 is not of type 'Event'.");
 	if (event->dispatching || !event->initialized)
@@ -1069,21 +1080,38 @@ prelude_fire(
 	 * A page can reach the constructor that made the event (it can change the prototype of an interface object), so the
 	 * event must be of an interface the browser fires from here and of the type the caller names: never a UI event.
 	 */
-	type = js_argument(args, count, 2);
-	if (!vm_value_is_string(type) || !vm_string_equal(event->type, (struct vm_string *)vm_value_as_cell(type)))
+	if (ascii != NULL)
+		matches = vm_string_equal_ascii(event->type, ascii);
+	else
+		matches = vm_value_is_string(type) && vm_string_equal(event->type, (struct vm_string *)vm_value_as_cell(type));
+	if (!matches)
 		return vm_throw_type_error(realm, "fire: the event is not of the type the browser fires.");
 	if (event->interface != BIND_EVENT && event->interface != BIND_ERROR_EVENT && event->interface != BIND_SUBMIT_EVENT)
 		return vm_throw_type_error(realm, "fire: the event is not of an interface the browser fires.");
 
 	/* The browser's event is trusted. */
 	event->trusted = 1;
-	status = bind_dispatch(window, target, js_argument(args, count, 1), &canceled);
+	status = bind_dispatch(window, target, event_value, &canceled);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: true unless a listener canceled it. */
 	*result = vm_value_boolean(!canceled);
 	return 0;
+}
+
+/* fire(target, event, type): dispatches an event the browser fires (it is trusted) of that type; whether no listener canceled it. */
+static int
+prelude_fire(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+
+	return prelude_fire_event(realm, js_argument(args, count, 0), js_argument(args, count, 1), js_argument(args, count, 2), NULL, result);
 }
 
 /* caretRect(node, offset): the caret's [x, y, height] in the viewport at a boundary point, or null when the page has none. */
@@ -1440,9 +1468,13 @@ prelude_form_argument(
 	return (struct dom_element *)node;
 }
 
-/* markEntryList(form, on): marks a form whose entry list is being constructed (on true) or no longer (on false); whether it was marked before. */
+/*
+ * fireFormData(form, event): dispatches the formdata event of a form whose entry list is being constructed, with the form marked
+ * for exactly that time; whether no listener canceled it.  The mark is taken off here whatever the dispatch returns, because a
+ * script the browser stops runs no catch or finally clause of the page's own.
+ */
 static int
-prelude_mark_entry_list(
+prelude_fire_form_data(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -1451,19 +1483,21 @@ prelude_mark_entry_list(
 {
 	struct dom_element *form;
 	int marked;
+	int status;
 
 	UNUSED_PARAMETER(this_value);
 
 	/* Only a form has an entry list. */
 	form = prelude_form_argument(js_argument(args, count, 0));
 	if (form == NULL)
-		return vm_throw_type_error(realm, "markEntryList: parameter 1 is not a form.");
+		return vm_throw_type_error(realm, "fireFormData: parameter 1 is not a form.");
 
-	/* Succeeded: the mark as it was, then as asked. */
+	/* The mark as it was, set for the dispatch and put back after it. */
 	marked = form->constructing_entry_list;
-	form->constructing_entry_list = vm_to_boolean(js_argument(args, count, 1));
-	*result = vm_value_boolean(marked);
-	return 0;
+	form->constructing_entry_list = 1;
+	status = prelude_fire_event(realm, js_argument(args, count, 0), js_argument(args, count, 1), VM_VALUE_UNDEFINED, "formdata", result);
+	form->constructing_entry_list = marked;
+	return status;
 }
 
 /* entryListBusy(form): whether the form's entry list is being constructed (its submission does nothing then). */
@@ -2017,7 +2051,7 @@ prelude_frame_find(
 	status = prelude_utf8_argument(args, count, 2, &location, &present);
 	started = 0;
 	if (status == 0 && present)
-		status = bind_frame_navigate(found.window, wb_buffer_string(&location), location.length, &started);
+		status = bind_frame_navigate(found.window, bind_window_origin(source), wb_buffer_string(&location), location.length, &started);
 	wb_buffer_release(&location);
 	if (status == 0 && started)
 		status = prelude_flag_set(realm, js_argument(args, count, 1), "navigated");
@@ -2121,6 +2155,7 @@ prelude_navigation_call(
 	int saved_activation;
 	int saved_activated;
 	int saved_relation;
+	const struct bind_window *saved_navigator;
 	int relation;
 	int status;
 
@@ -2145,6 +2180,8 @@ prelude_navigation_call(
 	saved_activation = window->navigator_activation;
 	saved_activated = window->navigator_activated;
 	saved_relation = window->navigator_relation;
+	saved_navigator = window->navigator;
+	window->navigator = source;
 	saved_origin = window->navigator_origin;
 	saved_url = window->navigator_url;
 	window->navigator_sandbox = source->sandbox;
@@ -2160,6 +2197,7 @@ prelude_navigation_call(
 	window->navigator_activation = saved_activation;
 	window->navigator_activated = saved_activated;
 	window->navigator_relation = saved_relation;
+	window->navigator = saved_navigator;
 	window->navigator_origin = saved_origin;
 	window->navigator_url = saved_url;
 	wb_buffer_release(&origin);
@@ -2185,6 +2223,110 @@ prelude_navigator_identity(
 			return error;
 	}
 	return 0;
+}
+
+/* The function an incumbent token is (incumbent()'s): it does nothing, and only its realm is read. */
+static int
+prelude_incumbent_token(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/*
+ * incumbent(): a token of the realm of the script that runs (HTML's incumbent), or null when none does.  An event
+ * handler the prelude calls itself keeps the token of the script that set it, and callAs calls it with that realm as
+ * the incumbent.  The token is a function made in that realm, which keeps the realm while the token is kept.
+ */
+static int
+prelude_incumbent(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_realm *incumbent;
+	struct vm_function *token;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_NULL;
+	incumbent = vm_incumbent_realm(realm->heap);
+	if (incumbent == NULL)
+		return 0;
+	token = vm_function_create_native(incumbent, "", 0, prelude_incumbent_token);
+	if (token == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(token);
+	return 0;
+}
+
+/*
+ * callAs(token, f, thisValue, argument...): calls f with the arguments after thisValue, with the realm of the token
+ * (incumbent()'s) as the incumbent while no page's script runs in it (HTML's prepare to run a callback); with any other
+ * token, f is called as it is.  Reports what f returns, and throws what it throws.
+ */
+static int
+prelude_call_as(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_incumbent_saved saved;
+	struct vm_function *token;
+	struct vm_realm *incumbent;
+	vm_value value;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	incumbent = NULL;
+	value = js_argument(args, count, 0);
+	if (vm_value_is_object(value) && vm_value_as_cell(value)->type == &vm_function_type) {
+		token = (struct vm_function *)vm_value_as_cell(value);
+		if (token->native == prelude_incumbent_token)
+			incumbent = token->realm;
+	}
+	if (incumbent != NULL)
+		vm_incumbent_enter(realm->heap, incumbent, &saved);
+	status = vm_call(
+		realm, js_argument(args, count, 1), js_argument(args, count, 2), count > 3 ? &args[3] : NULL,
+		count > 3 ? count - 3 : 0, result);
+	if (incumbent != NULL)
+		vm_incumbent_leave(realm->heap, &saved);
+	return status;
+}
+
+/* Puts incumbent and callAs on an object of natives. */
+static int
+prelude_callback_natives(
+	struct vm_realm *realm,
+	struct vm_object *natives)
+{
+	struct vm_function *function;
+	int status;
+
+	status = js_builtin_function(realm, "incumbent", 0, prelude_incumbent, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "incumbent", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "callAs", 4, prelude_call_as, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "callAs", vm_value_cell(function), JS_BUILTIN_METHOD);
+	return status;
 }
 
 /*
@@ -2678,6 +2820,28 @@ prelude_set_animation_hook(
 	return 0;
 }
 
+/* setTransitionHook(function): the function the transition events call (op, element, name, property, delay, duration). */
+static int
+prelude_set_transition_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setTransitionHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->transition_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
 /*
  * mediaMatches(text): whether a media query list holds at the window's
  * viewport and color scheme (what matchMedia reports).
@@ -2938,6 +3102,134 @@ bind_animation_sync(
 	arguments[5] = vm_value_number(iterations);
 	status = vm_call(realm, vm_value_cell(window->animation_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
 	return bind_callback_status(window, status, "an animation event");
+}
+
+/* Whether the transition events are on (the prelude has its function, and the window is not gone). */
+int
+bind_transition_enabled(
+	const struct bind_window *window)
+{
+	return window->transition_hook != NULL && !window->detached;
+}
+
+/* Begins a pass of the layouts the transition events follow; gives its number (a property is reported again on the next one). */
+uint32_t
+bind_transition_begin(
+	struct bind_window *window)
+{
+	window->transition_pass++;
+	return window->transition_pass;
+}
+
+/*
+ * Tells the prelude a property of an element that has a transition changed its value since the pass before: its name and number, and
+ * the transition's delay and duration in milliseconds.
+ */
+int
+bind_transition_start(
+	struct bind_window *window,
+	struct dom_element *element,
+	const char *name,
+	int property,
+	double delay,
+	double duration)
+{
+	struct vm_realm *realm;
+	vm_value arguments[6];
+	vm_value returned;
+	int status;
+
+	realm = window->realm;
+	if (!bind_transition_enabled(window))
+		return 0;
+	arguments[0] = vm_value_int32(1);
+	status = bind_wrap(window, &element->node, &arguments[1]);
+	if (status != 0)
+		return status;
+	status = bind_string(realm, name, &arguments[2]);
+	if (status != 0)
+		return status;
+	arguments[3] = vm_value_int32(property);
+	arguments[4] = vm_value_number(delay);
+	arguments[5] = vm_value_number(duration);
+	status = vm_call(realm, vm_value_cell(window->transition_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
+	return bind_callback_status(window, status, "a transition event");
+}
+
+/* Ends a pass: the prelude drops the running transitions of the properties the pass did not report (it is not called when none run). */
+int
+bind_transition_end(
+	struct bind_window *window)
+{
+	struct vm_realm *realm;
+	vm_value arguments[6];
+	vm_value returned;
+	int status;
+
+	realm = window->realm;
+	if (!bind_transition_enabled(window) || !window->transition_live)
+		return 0;
+	arguments[0] = vm_value_int32(2);
+	arguments[1] = VM_VALUE_UNDEFINED;
+	arguments[2] = VM_VALUE_UNDEFINED;
+	arguments[3] = VM_VALUE_UNDEFINED;
+	arguments[4] = VM_VALUE_UNDEFINED;
+	arguments[5] = VM_VALUE_UNDEFINED;
+	status = vm_call(realm, vm_value_cell(window->transition_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
+	return bind_callback_status(window, status, "a transition event");
+}
+
+/* setTransitionLive(on): whether the prelude has transitions running (the pass ends call it only then). */
+static int
+prelude_set_transition_live(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	bind_window_of(realm)->transition_live = vm_to_boolean(js_argument(args, count, 0)) ? 1 : 0;
+	return 0;
+}
+
+/* transitionSeen(element, property): whether the pass now reported the property (a number) of the element. */
+static int
+prelude_transition_seen(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct dom_element *element;
+	size_t index;
+	double number;
+	int property;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_FALSE;
+	if (!vm_value_is_object(js_argument(args, count, 0)) || bind_this_node(realm, js_argument(args, count, 0), &node) != 0)
+		return 0;
+	window = bind_window_of(realm);
+	if (node->type != DOM_ELEMENT || node->document != window->document)
+		return 0;
+	element = (struct dom_element *)node;
+	status = vm_to_number(realm, js_argument(args, count, 1), &number);
+	if (status != 0)
+		return status;
+	property = (int)number;
+	for (index = 0; index < element->transition_count; index++) {
+		if (element->transitions[index].property == property && element->transitions[index].pass == window->transition_pass) {
+			*result = VM_VALUE_TRUE;
+			break;
+		}
+	}
+	return 0;
 }
 
 /* frameHold(on): a document in a frame holds its painting (the page keeps showing the last one) or lets it go. */
@@ -4723,6 +5015,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameElement", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "documentBase", 1, prelude_document_base, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "documentBase", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -4911,6 +5207,18 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setAnimationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "setTransitionHook", 1, prelude_set_transition_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setTransitionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setTransitionLive", 1, prelude_set_transition_live, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setTransitionLive", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "transitionSeen", 2, prelude_transition_seen, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "transitionSeen", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "mediaMatches", 1, prelude_media_matches, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "mediaMatches", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -4966,6 +5274,8 @@ bind_install_prelude(
 		status = bind_navigator_natives(realm, natives);
 	if (status == 0)
 		status = bind_implementation_natives(realm, natives);
+	if (status == 0)
+		status = prelude_callback_natives(realm, natives);
 	if (status != 0)
 		return status;
 	status = prelude_run(window, prelude_source, sizeof(prelude_source) / sizeof(prelude_source[0]), vm_value_cell(natives));
@@ -5013,13 +5323,19 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "markEntryList", 2, prelude_mark_entry_list, NULL, &function);
+		status = js_builtin_function(realm, "fireFormData", 2, prelude_fire_form_data, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "markEntryList", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, natives, "fireFormData", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "entryListBusy", 1, prelude_entry_list_busy, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "entryListBusy", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "shared", vm_value_cell(shared), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_implementation_natives(realm, natives);
+	if (status == 0)
+		status = prelude_callback_natives(realm, natives);
 	if (status != 0)
 		return status;
 	return prelude_run(window, prelude_net_source, sizeof(prelude_net_source) / sizeof(prelude_net_source[0]), vm_value_cell(natives));

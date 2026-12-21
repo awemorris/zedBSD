@@ -1204,7 +1204,7 @@ static int values_transform(const struct css_token *tokens, size_t count, struct
 static int values_aspect_ratio(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_translate(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_rotate(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
-static int values_scale(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_scale(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_transform_origin(const struct css_token *tokens, size_t count, int first_property, struct css_declaration *out, size_t *made);
 static int values_four(struct css_parse *parse, int first, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border(struct css_parse *parse, int side, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -1229,7 +1229,10 @@ static int values_image_set(struct css_parse *parse, const struct css_token *tok
 static int values_view_transition_class(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_effect_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation_single(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_animation_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_animation_one(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static void values_ident_text(const struct css_token *token, int property_name, char *text, size_t size);
 static int values_transition(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_repeat_parts(const struct css_token *const *parts, size_t count, struct css_value *value);
 static int values_declared_text(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_track_list *list);
@@ -1272,6 +1275,23 @@ static int values_calc_value(struct wb_arena *arena, const struct css_token *tok
 static int values_calc_unit(const struct css_token *token, struct css_calc_sum *sum);
 static void values_calc_scale(struct css_calc_sum *sum, float factor);
 static int values_calc_add(struct css_calc_sum *sum, const struct css_calc_sum *other, float sign);
+static int values_calc_has_percent(const struct css_calc *calc);
+/* The types a calculation can have while it is parsed. */
+#define VALUES_FIXED_NUMBER 0
+#define VALUES_FIXED_PERCENT 1
+#define VALUES_FIXED_ANGLE 2
+/* The value of such a calculation: its type, and its number (a percentage as its percent, an angle in degrees). */
+struct values_fixed {
+	int type;
+	float value;
+};
+static int values_fixed_calc(const struct css_token *tokens, size_t count, struct values_fixed *out);
+static int values_fixed_arguments(const struct css_token *tokens, size_t count, int operation, struct values_fixed *out);
+static int values_fixed_sum(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
+static int values_fixed_product(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
+static int values_fixed_value(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
+static int values_angle(const struct css_token *token, float *degrees);
+static int values_rotate_part(const struct values_part *part, int *kind, float *number);
 static size_t values_skip_space(const struct css_token *tokens, size_t count, size_t index);
 static int values_border_radius(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_text_stroke(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -1583,7 +1603,7 @@ css_parse_property(
 	case SHORT_ROTATE:
 		return values_rotate(tokens, count, out, out_count);
 	case SHORT_SCALE:
-		return values_scale(parse, tokens, count, out, out_count);
+		return values_scale(tokens, count, out, out_count);
 	case SHORT_OBJECT_POSITION:
 		return values_object_position(parse, tokens, count, out, out_count);
 	case SHORT_ASPECT_RATIO:
@@ -2615,8 +2635,12 @@ values_single(
 	    property == CSS_PROP_ANIMATION_DELAY || property == CSS_PROP_ANIMATION_PLAY_STATE ||
 	    property == CSS_PROP_ANIMATION_TIMING_FUNCTION || property == CSS_PROP_MIX_BLEND_MODE ||
 	    property == CSS_PROP_ANIMATION_ITERATION_COUNT || property == CSS_PROP_ANIMATION_DIRECTION ||
-	    property == CSS_PROP_ISOLATION)
+	    property == CSS_PROP_ISOLATION) {
+		if (property != CSS_PROP_MIX_BLEND_MODE && property != CSS_PROP_ISOLATION &&
+		    values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) < count)
+			return values_animation_list(parse, property, tokens, count, value);
 		return values_animation_single(parse, property, tokens, count, value);
+	}
 
 	/* The transition properties and animation-fill-mode and -composition: comma-separated lists kept as text. */
 	if (property >= CSS_PROP_TRANSITION_PROPERTY && property <= CSS_PROP_ANIMATION_COMPOSITION)
@@ -4765,8 +4789,9 @@ values_function_length(
 }
 
 /*
- * Reads a timing function (a keyword, steps() or cubic-bezier()) into the text the style keeps: the keyword,
- * "steps N position" or "bezier a b c d".  Returns the number of tokens it used (0: not one).
+ * Reads a timing function (a keyword, steps() or cubic-bezier()) into the text the style keeps, its computed form:
+ * the keyword, "steps(N)" or "steps(N, position)" (step-start and step-end as steps) or "cubic-bezier(a, b, c, d)".
+ * Returns the number of tokens it used (0: not one).
  */
 static size_t
 values_timing(
@@ -4781,6 +4806,7 @@ values_timing(
 	size_t end;
 	const char *position;
 	static const char *const keywords[] = { "ease", "linear", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end" };
+	static const char *const forms[] = { "ease", "linear", "ease-in", "ease-out", "ease-in-out", "steps(1, start)", "steps(1)" };
 	size_t word;
 
 	if (count == 0)
@@ -4788,7 +4814,7 @@ values_timing(
 	if (tokens[0].type == CSS_TOKEN_IDENT) {
 		for (word = 0; word < sizeof(keywords) / sizeof(keywords[0]); word++) {
 			if (css_ident_equal(&tokens[0], keywords[word])) {
-				snprintf(text, size, "%s", keywords[word]);
+				snprintf(text, size, "%s", forms[word]);
 				return 1;
 			}
 		}
@@ -4802,25 +4828,27 @@ values_timing(
 	if (end >= count)
 		return 0;
 	found = 0;
-	position = "end";
+	position = "";
 	for (index = 1; index < end; index++) {
 		if (tokens[index].type == CSS_TOKEN_NUMBER && found < 4)
 			number[found++] = tokens[index].number;
 		else if (tokens[index].type == CSS_TOKEN_IDENT) {
-			if (css_ident_equal(&tokens[index], "start") || css_ident_equal(&tokens[index], "jump-start"))
-				position = "start";
+			if (css_ident_equal(&tokens[index], "start"))
+				position = ", start";
+			else if (css_ident_equal(&tokens[index], "jump-start"))
+				position = ", jump-start";
 			else if (css_ident_equal(&tokens[index], "jump-none"))
-				position = "none";
+				position = ", jump-none";
 			else if (css_ident_equal(&tokens[index], "jump-both"))
-				position = "both";
+				position = ", jump-both";
 		}
 	}
 	if (css_ident_equal(&tokens[0], "steps") && found == 1 && number[0] >= 1) {
-		snprintf(text, size, "steps %d %s", (int)number[0], position);
+		snprintf(text, size, "steps(%d%s)", (int)number[0], position);
 		return end + 1U;
 	}
 	if (css_ident_equal(&tokens[0], "cubic-bezier") && found == 4 && number[0] >= 0 && number[0] <= 1 && number[2] >= 0 && number[2] <= 1) {
-		snprintf(text, size, "bezier %g %g %g %g", number[0], number[1], number[2], number[3]);
+		snprintf(text, size, "cubic-bezier(%g, %g, %g, %g)", number[0], number[1], number[2], number[3]);
 		return end + 1U;
 	}
 	return 0;
@@ -4893,7 +4921,7 @@ values_animation_single(
 	}
 
 	if (property == CSS_PROP_ANIMATION_TIMING_FUNCTION) {
-		char text[64];
+		char text[96];
 		size_t used;
 
 		used = values_timing(tokens, count, text, sizeof(text));
@@ -4969,6 +4997,53 @@ values_animation_single(
 	return EINVAL;
 }
 
+/*
+ * Reads an animation longhand that lists a value for each animation, separated by commas.  The style keeps one
+ * animation, the first, as the shorthand does; the others are checked and left out.
+ */
+static int
+values_animation_list(
+	struct css_parse *parse,
+	int property,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct css_value scratch;
+	struct css_value *into;
+	size_t start;
+	size_t end;
+	size_t first;
+	size_t last;
+	int kind;
+	int error;
+
+	into = value;
+	start = 0;
+	for (;;) {
+		/* One item, without the whitespace around it; an empty one or a CSS-wide keyword is not a value. */
+		end = start + values_split_at(tokens + start, count - start, CSS_TOKEN_COMMA, 0);
+		first = start;
+		last = end;
+		while (first < last && tokens[first].type == CSS_TOKEN_WHITESPACE)
+			first++;
+		while (last > first && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
+			last--;
+		if (first == last)
+			return EINVAL;
+		if (last - first == 1U && values_keyword(values_wide, &tokens[first], &kind))
+			return EINVAL;
+		memset(into, 0, sizeof(*into));
+		error = values_animation_single(parse, property, tokens + first, last - first, into);
+		if (error != 0)
+			return error;
+		if (end >= count)
+			return 0;
+		into = &scratch;
+		start = end + 1U;
+	}
+}
+
 /* The blend modes besides normal and plus-lighter; a style's mix_blend_mode is 2 plus the index. */
 const char *const css_blend_names[] = {
 	"multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light",
@@ -4976,12 +5051,41 @@ const char *const css_blend_names[] = {
 };
 
 /*
- * Parses the animation shorthand of one animation: a duration, then a delay, a timing function, an iteration count, a
+ * Parses the animation shorthand: animations separated by commas.  The style keeps one animation, the first; the
+ * others are checked and left out.
+ */
+static int
+values_animation(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_declaration scratch[VALUES_EXPANSION_MAX];
+	size_t start;
+	size_t end;
+	size_t used;
+	int error;
+
+	end = values_split_at(tokens, count, CSS_TOKEN_COMMA, 0);
+	error = values_animation_one(parse, tokens, end, out, made);
+	while (error == 0 && end < count) {
+		start = end + 1U;
+		end = start + values_split_at(tokens + start, count - start, CSS_TOKEN_COMMA, 0);
+		used = 0;
+		error = values_animation_one(parse, tokens + start, end - start, scratch, &used);
+	}
+	return error;
+}
+
+/*
+ * Parses one animation of the animation shorthand: a duration, then a delay, a timing function, an iteration count, a
  * direction, a fill mode, a play state and a name in any order (the composition is not kept).  Every longhand it makes
  * is reset first.
  */
 static int
-values_animation(
+values_animation_one(
 	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
@@ -4998,14 +5102,16 @@ values_animation(
 	float delay;
 	int state;
 	int error;
-	char timing[64];
+	char timing[96];
 	size_t used;
 	int have_timing;
 	float iterations;
 	int direction;
 	const char *fill;
+	int any;
 
 	fill = NULL;
+	any = 0;
 	have_timing = 0;
 	iterations = 1.0f;
 	direction = 0;
@@ -5020,6 +5126,7 @@ values_animation(
 	for (index = 0; index < count; index++) {
 		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
 			continue;
+		any = 1;
 		if (tokens[index].type == CSS_TOKEN_COMMA)
 			return EINVAL;
 		if (values_time(&tokens[index], &seconds)) {
@@ -5088,6 +5195,8 @@ values_animation(
 			return error;
 		values_add(out, made, CSS_PROP_ANIMATION_NAME, &value);
 	}
+	if (!any)
+		return EINVAL;
 	if (have_name != 2) {
 		memset(&value, 0, sizeof(value));
 		value.kind = CSS_VALUE_KEYWORD;
@@ -5128,6 +5237,30 @@ values_animation(
 	value.number = iterations;
 	values_add(out, made, CSS_PROP_ANIMATION_ITERATION_COUNT, &value);
 	return 0;
+}
+
+/*
+ * Copies an identifier as ASCII text in lower case, as its computed value has it; a custom one (starting with --) and, for
+ * a property name, the name of no property keep their case.
+ */
+static void
+values_ident_text(
+	const struct css_token *token,
+	int property_name,
+	char *text,
+	size_t size)
+{
+	size_t used;
+	int lower;
+
+	lower = !(token->length >= 2 && token->text[0] == '-' && token->text[1] == '-') &&
+	    (!property_name || css_property_lookup(token) >= 0 || css_ident_equal(token, "all") || css_ident_equal(token, "none"));
+	for (used = 0; used < token->length && used + 1U < size; used++) {
+		text[used] = (char)token->text[used];
+		if (lower && text[used] >= 'A' && text[used] <= 'Z')
+			text[used] = (char)(text[used] - 'A' + 'a');
+	}
+	text[used] = '\0';
 }
 
 /* Whether an identifier is one of the words (a NULL-ended list). */
@@ -5209,11 +5342,8 @@ values_effect_list(
 			    css_ident_equal(&tokens[start], "unset") || css_ident_equal(&tokens[start], "default") ||
 			    (css_ident_equal(&tokens[start], "none") && (items != 0 || index <= count)))
 				error = EINVAL;
-			else {
-				for (used = 0; used < tokens[start].length && used < 95; used++)
-					text[used] = (char)tokens[start].text[used];
-				text[used] = '\0';
-			}
+			else
+				values_ident_text(&tokens[start], 1, text, sizeof(text));
 		} else if (property == CSS_PROP_TRANSITION_DURATION || property == CSS_PROP_TRANSITION_DELAY) {
 			if (end - start != 1 || !values_time(&tokens[start], &seconds) ||
 			    (property == CSS_PROP_TRANSITION_DURATION && seconds < 0))
@@ -5229,11 +5359,8 @@ values_effect_list(
 
 			if (end - start != 1 || !values_word_in(&tokens[start], words))
 				error = EINVAL;
-			else {
-				for (used = 0; used < tokens[start].length && used < 95; used++)
-					text[used] = (char)tokens[start].text[used];
-				text[used] = '\0';
-			}
+			else
+				values_ident_text(&tokens[start], 0, text, sizeof(text));
 		}
 		if (error != 0)
 			break;
@@ -5351,9 +5478,7 @@ values_transition(
 			have[part] = 1;
 			if (part == 0)
 				none = css_ident_equal(&tokens[index], "none");
-			for (used = 0; used < tokens[index].length && used < sizeof(text[0]) - 1U; used++)
-				text[part][used] = (char)tokens[index].text[used];
-			text[part][used] = '\0';
+			values_ident_text(&tokens[index], part == 0, text[part], sizeof(text[part]));
 		}
 		if (error != 0)
 			break;
@@ -6510,7 +6635,7 @@ values_calc(
 	/* A calculation of plain numbers is a number: line-height's, or zero for a length. */
 	if (calc.count == 0) {
 		if (property == CSS_PROP_LINE_HEIGHT || property == CSS_PROP_ZOOM || property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK ||
-		    property == CSS_PROP_ORDER || property == CSS_PROP_SCALE_X) {
+		    property == CSS_PROP_ORDER) {
 			value->kind = CSS_VALUE_NUMBER;
 			value->number = calc.sums[0].px;
 			return 0;
@@ -7067,6 +7192,333 @@ values_calc_add(
 		sum->has_percent = 1;
 
 	/* Succeeded: the sums are added. */
+	return 0;
+}
+
+/*
+ * Tells whether a calculation holds a percentage anywhere: a direct one
+ * (even with a zero coefficient) or inside a min(), max() or clamp().
+ */
+static int
+values_calc_has_percent(
+	const struct css_calc *calc)
+{
+	size_t index;
+	int found;
+
+	/* Each argument's sum. */
+	for (index = 0; index < calc->count; index++) {
+		if (calc->sums[index].has_percent || calc->sums[index].percent != 0.0f)
+			return 1;
+		if (calc->sums[index].nested != NULL) {
+			found = values_calc_has_percent(calc->sums[index].nested);
+			if (found)
+				return 1;
+		}
+	}
+
+	/* No percentage at all. */
+	return 0;
+}
+
+/*
+ * Evaluates a whole calc(), min(), max() or clamp() (from its name to its
+ * closing parenthesis) of numbers, percentages or angles into one value.
+ */
+static int
+values_fixed_calc(
+	const struct css_token *tokens,
+	size_t count,
+	struct values_fixed *out)
+{
+	int operation;
+	int same;
+
+	/* The function's name picks what it does. */
+	if (count < 2U || tokens[0].type != CSS_TOKEN_FUNCTION || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return EINVAL;
+	operation = -1;
+	same = css_ident_equal(&tokens[0], "calc");
+	if (!same)
+		same = css_ident_equal(&tokens[0], "-webkit-calc");
+	if (same)
+		operation = CSS_CALC_SUM;
+	same = css_ident_equal(&tokens[0], "min");
+	if (same)
+		operation = CSS_CALC_MIN;
+	same = css_ident_equal(&tokens[0], "max");
+	if (same)
+		operation = CSS_CALC_MAX;
+	same = css_ident_equal(&tokens[0], "clamp");
+	if (same)
+		operation = CSS_CALC_CLAMP;
+	if (operation < 0)
+		return EINVAL;
+
+	/* The arguments inside the parentheses. */
+	return values_fixed_arguments(tokens + 1, count - 2U, operation, out);
+}
+
+/*
+ * Reads a calculation's arguments (the tokens inside its parentheses):
+ * one sum for calc(), one to three separated by commas for min() and
+ * max(), three for clamp().  All of them have one type.
+ */
+static int
+values_fixed_arguments(
+	const struct css_token *tokens,
+	size_t count,
+	int operation,
+	struct values_fixed *out)
+{
+	struct values_fixed argument[CSS_CALC_ARGUMENTS];
+	size_t index;
+	size_t made;
+	size_t each;
+	float result;
+
+	/* Each argument in turn. */
+	index = 0;
+	made = 0;
+	for (;;) {
+		/* Too many arguments spoil the calculation. */
+		if (made >= CSS_CALC_ARGUMENTS)
+			return EINVAL;
+		if (values_fixed_sum(tokens, count, &index, &argument[made]) != 0)
+			return EINVAL;
+
+		/* They all have the type of the first. */
+		if (argument[made].type != argument[0].type)
+			return EINVAL;
+		made++;
+
+		/* A comma before the next argument, or the end. */
+		index = values_skip_space(tokens, count, index);
+		if (index >= count)
+			break;
+		if (tokens[index].type != CSS_TOKEN_COMMA || operation == CSS_CALC_SUM)
+			return EINVAL;
+		index++;
+	}
+
+	/* clamp() takes three. */
+	if (operation == CSS_CALC_CLAMP && made != 3U)
+		return EINVAL;
+
+	/* The value the function picks. */
+	result = argument[0].value;
+	if (operation == CSS_CALC_MIN) {
+		for (each = 1; each < made; each++) {
+			if (argument[each].value < result)
+				result = argument[each].value;
+		}
+	} else if (operation == CSS_CALC_MAX) {
+		for (each = 1; each < made; each++) {
+			if (argument[each].value > result)
+				result = argument[each].value;
+		}
+	} else if (operation == CSS_CALC_CLAMP) {
+		/* The middle one, held between the least and the greatest. */
+		result = argument[1].value;
+		if (result > argument[2].value)
+			result = argument[2].value;
+		if (result < argument[0].value)
+			result = argument[0].value;
+	}
+
+	/* Succeeded: the arguments are read. */
+	out->type = argument[0].type;
+	out->value = result;
+	return 0;
+}
+
+/* Reads a sum: products joined by + and -, all of one type. */
+static int
+values_fixed_sum(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	struct values_fixed *out)
+{
+	struct values_fixed right;
+	float sign;
+	int error;
+
+	/* The first product. */
+	error = values_fixed_product(tokens, count, index, out);
+	if (error != 0)
+		return error;
+
+	/* Then + or - and another product, while they follow. */
+	for (;;) {
+		*index = values_skip_space(tokens, count, *index);
+		if (*index >= count || tokens[*index].type != CSS_TOKEN_DELIM)
+			break;
+		if (tokens[*index].delim != '+' && tokens[*index].delim != '-')
+			break;
+		sign = 1.0f;
+		if (tokens[*index].delim == '-')
+			sign = -1.0f;
+		(*index)++;
+		error = values_fixed_product(tokens, count, index, &right);
+		if (error != 0)
+			return error;
+
+		/* Only values of one type add up. */
+		if (right.type != out->type)
+			return EINVAL;
+		out->value += sign * right.value;
+	}
+
+	/* Succeeded: the sum is read. */
+	return 0;
+}
+
+/* Reads a product: values joined by * and /, one side of each a number. */
+static int
+values_fixed_product(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	struct values_fixed *out)
+{
+	struct values_fixed right;
+	int divide;
+	int error;
+
+	/* The first value. */
+	error = values_fixed_value(tokens, count, index, out);
+	if (error != 0)
+		return error;
+
+	/* Then * or / and another value, while they follow. */
+	for (;;) {
+		*index = values_skip_space(tokens, count, *index);
+		if (*index >= count || tokens[*index].type != CSS_TOKEN_DELIM)
+			break;
+		if (tokens[*index].delim != '*' && tokens[*index].delim != '/')
+			break;
+		divide = 0;
+		if (tokens[*index].delim == '/')
+			divide = 1;
+		(*index)++;
+		error = values_fixed_value(tokens, count, index, &right);
+		if (error != 0)
+			return error;
+
+		/* Division is by a number that is not zero. */
+		if (divide) {
+			if (right.type != VALUES_FIXED_NUMBER || right.value == 0.0f)
+				return EINVAL;
+			out->value /= right.value;
+			continue;
+		}
+
+		/* Multiplication has a number on one side at least; the other side's type stays. */
+		if (out->type == VALUES_FIXED_NUMBER) {
+			out->type = right.type;
+			out->value *= right.value;
+		} else if (right.type == VALUES_FIXED_NUMBER) {
+			out->value *= right.value;
+		} else {
+			return EINVAL;
+		}
+	}
+
+	/* Succeeded: the product is read. */
+	return 0;
+}
+
+/* Reads one value: a number, a percentage, an angle, or a sum in parentheses, calc(), min(), max() or clamp(). */
+static int
+values_fixed_value(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	struct values_fixed *out)
+{
+	const struct css_token *token;
+	size_t used;
+	int operation;
+	int named;
+	int error;
+
+	/* The token past whitespace. */
+	*index = values_skip_space(tokens, count, *index);
+	if (*index >= count)
+		return EINVAL;
+	token = &tokens[*index];
+
+	/* A plain number. */
+	if (token->type == CSS_TOKEN_NUMBER) {
+		out->type = VALUES_FIXED_NUMBER;
+		out->value = (float)token->number;
+		(*index)++;
+		return 0;
+	}
+
+	/* A percentage. */
+	if (token->type == CSS_TOKEN_PERCENTAGE) {
+		out->type = VALUES_FIXED_PERCENT;
+		out->value = (float)token->number;
+		(*index)++;
+		return 0;
+	}
+
+	/* An angle; any other unit spoils the calculation. */
+	if (token->type == CSS_TOKEN_DIMENSION) {
+		error = values_angle(token, &out->value);
+		if (error != 0)
+			return error;
+		out->type = VALUES_FIXED_ANGLE;
+		(*index)++;
+		return 0;
+	}
+
+	/* A min(), max() or clamp() inside the sum. */
+	if (token->type == CSS_TOKEN_FUNCTION) {
+		operation = -1;
+		named = css_ident_equal(token, "min");
+		if (named)
+			operation = CSS_CALC_MIN;
+		named = css_ident_equal(token, "max");
+		if (named)
+			operation = CSS_CALC_MAX;
+		named = css_ident_equal(token, "clamp");
+		if (named)
+			operation = CSS_CALC_CLAMP;
+		if (operation >= 0) {
+			used = values_function_length(tokens + *index, count - *index);
+			if (used < 2U || tokens[*index + used - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+				return EINVAL;
+			error = values_fixed_arguments(tokens + *index + 1U, used - 2U, operation, out);
+			if (error != 0)
+				return error;
+			*index += used;
+			return 0;
+		}
+
+		/* Only calc() is left. */
+		named = css_ident_equal(token, "calc");
+		if (!named)
+			named = css_ident_equal(token, "-webkit-calc");
+		if (!named)
+			return EINVAL;
+	} else if (token->type != CSS_TOKEN_OPEN_PAREN) {
+		return EINVAL;
+	}
+
+	/* The sum inside, then the closing parenthesis. */
+	(*index)++;
+	error = values_fixed_sum(tokens, count, index, out);
+	if (error != 0)
+		return error;
+	*index = values_skip_space(tokens, count, *index);
+	if (*index >= count || tokens[*index].type != CSS_TOKEN_CLOSE_PAREN)
+		return EINVAL;
+	(*index)++;
+
+	/* Succeeded: the value is read. */
 	return 0;
 }
 
@@ -11180,7 +11632,16 @@ values_translate(
 			if (error != 0)
 				return error;
 		}
-		if (found == 3U && value[2].unit == CSS_DUNIT_PERCENT)
+
+		/* A calculation is a length; a lone number (calc(0)) is not. */
+		for (index = 0; index < found; index++) {
+			if (parts[index].count > 1U && value[index].unit != CSS_DUNIT_CALC)
+				return EINVAL;
+		}
+
+		/* The third is a length, with no percentage in it. */
+		if (found == 3U && (value[2].unit == CSS_DUNIT_PERCENT ||
+		    (value[2].unit == CSS_DUNIT_CALC && values_calc_has_percent(value[2].calc))))
 			return EINVAL;
 	}
 	values_add(out, made, CSS_PROP_TRANSLATE_X, &value[0]);
@@ -11195,13 +11656,13 @@ values_translate(
  */
 static int
 values_scale(
-	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
 	struct css_declaration *out,
 	size_t *made)
 {
 	struct values_part parts[VALUES_POSITION_PARTS];
+	struct values_fixed fixed;
 	struct css_value value[3];
 	size_t found;
 	size_t index;
@@ -11230,10 +11691,14 @@ values_scale(
 			} else if (parts[index].count == 1U && parts[index].tokens[0].type == CSS_TOKEN_PERCENTAGE) {
 				value[index].number = (float)(parts[index].tokens[0].number / 100.0);
 			} else if (parts[index].tokens[0].type == CSS_TOKEN_FUNCTION) {
-				error = values_calc(parse, CSS_PROP_SCALE_X, parts[index].tokens, parts[index].count, &value[index]);
+				error = values_fixed_calc(parts[index].tokens, parts[index].count, &fixed);
 				if (error != 0)
 					return error;
-				if (value[index].kind != CSS_VALUE_NUMBER)
+				if (fixed.type == VALUES_FIXED_NUMBER)
+					value[index].number = fixed.value;
+				else if (fixed.type == VALUES_FIXED_PERCENT)
+					value[index].number = fixed.value / 100.0f;
+				else
 					return EINVAL;
 			} else {
 				return EINVAL;
@@ -11249,8 +11714,56 @@ values_scale(
 }
 
 /*
+ * Classifies a part of rotate: kind 'i' for a keyword, 'a' for an angle
+ * (degrees in number) and 'n' for a number (in number).  A calculation
+ * is an angle or a number by what it comes to.
+ */
+static int
+values_rotate_part(
+	const struct values_part *part,
+	int *kind,
+	float *number)
+{
+	struct values_fixed fixed;
+	int error;
+
+	/* A keyword, an angle or a number alone. */
+	*number = 0.0f;
+	if (part->count == 1U) {
+		if (part->tokens[0].type == CSS_TOKEN_IDENT) {
+			*kind = 'i';
+			return 0;
+		}
+		if (part->tokens[0].type == CSS_TOKEN_NUMBER) {
+			*kind = 'n';
+			*number = (float)part->tokens[0].number;
+			return 0;
+		}
+		error = values_angle(&part->tokens[0], number);
+		if (error != 0)
+			return error;
+		*kind = 'a';
+		return 0;
+	}
+
+	/* A calculation of an angle or of a number. */
+	error = values_fixed_calc(part->tokens, part->count, &fixed);
+	if (error != 0)
+		return error;
+	if (fixed.type == VALUES_FIXED_ANGLE)
+		*kind = 'a';
+	else if (fixed.type == VALUES_FIXED_NUMBER)
+		*kind = 'n';
+	else
+		return EINVAL;
+	*number = fixed.value;
+	return 0;
+}
+
+/*
  * Parses rotate: none, an angle, an axis (x, y or z) and an angle, or three
- * numbers for an axis and an angle, the angle first or last.
+ * numbers for an axis and an angle, the angle first or last.  Each of the
+ * angles and numbers may be a calculation.
  */
 static int
 values_rotate(
@@ -11259,23 +11772,24 @@ values_rotate(
 	struct css_declaration *out,
 	size_t *made)
 {
-	const struct css_token *part[5];
+	struct values_part part[VALUES_POSITION_PARTS];
 	struct css_value axis[3];
 	struct css_value angle;
+	float number[VALUES_POSITION_PARTS];
+	int kind[VALUES_POSITION_PARTS];
 	size_t parts;
 	size_t index;
 	size_t first;
-	float degrees;
 	int error;
 
-	/* The tokens, without the whitespace between them. */
-	parts = 0;
-	for (index = 0; index < count; index++) {
-		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
-			continue;
-		if (parts == 5U)
-			return EINVAL;
-		part[parts++] = &tokens[index];
+	/* The parts, each a token or a function with its arguments. */
+	error = values_position_split(tokens, count, part, &parts);
+	if (error != 0)
+		return error;
+	for (index = 0; index < parts; index++) {
+		error = values_rotate_part(&part[index], &kind[index], &number[index]);
+		if (error != 0)
+			return error;
 	}
 	memset(axis, 0, sizeof(axis));
 	for (index = 0; index < 3U; index++)
@@ -11285,46 +11799,41 @@ values_rotate(
 	angle.kind = CSS_VALUE_NUMBER;
 
 	/* none. */
-	if (parts == 1U && part[0]->type == CSS_TOKEN_IDENT && css_ident_equal(part[0], "none")) {
+	if (parts == 1U && kind[0] == 'i' && css_ident_equal(&part[0].tokens[0], "none")) {
 		angle.kind = CSS_VALUE_KEYWORD;
 	} else if (parts == 1U) {
 		/* An angle around the z axis. */
-		error = values_angle(part[0], &degrees);
-		if (error != 0)
-			return error;
-		angle.number = degrees;
+		if (kind[0] != 'a')
+			return EINVAL;
+		angle.number = number[0];
 	} else if (parts == 2U) {
 		/* An axis and an angle, in either order. */
 		first = 0;
-		if (part[0]->type != CSS_TOKEN_IDENT)
+		if (kind[0] != 'i')
 			first = 1;
-		if (part[first]->type != CSS_TOKEN_IDENT)
+		if (kind[first] != 'i' || kind[1U - first] != 'a')
 			return EINVAL;
-		error = values_angle(part[1U - first], &degrees);
-		if (error != 0)
-			return error;
 		axis[2].number = 0.0f;
-		if (css_ident_equal(part[first], "x"))
+		if (css_ident_equal(&part[first].tokens[0], "x"))
 			axis[0].number = 1.0f;
-		else if (css_ident_equal(part[first], "y"))
+		else if (css_ident_equal(&part[first].tokens[0], "y"))
 			axis[1].number = 1.0f;
-		else if (css_ident_equal(part[first], "z"))
+		else if (css_ident_equal(&part[first].tokens[0], "z"))
 			axis[2].number = 1.0f;
 		else
 			return EINVAL;
-		angle.number = degrees;
+		angle.number = number[1U - first];
 	} else if (parts == 4U) {
 		/* Three numbers and an angle, in either order. */
-		first = part[0]->type == CSS_TOKEN_NUMBER ? 0 : 1;
-		error = values_angle(part[first == 0 ? 3U : 0U], &degrees);
-		if (error != 0)
-			return error;
+		first = kind[0] == 'n' ? 0 : 1;
+		if (kind[first == 0 ? 3U : 0U] != 'a')
+			return EINVAL;
 		for (index = 0; index < 3U; index++) {
-			if (part[first + index]->type != CSS_TOKEN_NUMBER)
+			if (kind[first + index] != 'n')
 				return EINVAL;
-			axis[index].number = (float)part[first + index]->number;
+			axis[index].number = number[first + index];
 		}
-		angle.number = degrees;
+		angle.number = number[first == 0 ? 3U : 0U];
 	} else {
 		return EINVAL;
 	}
