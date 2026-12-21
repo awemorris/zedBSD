@@ -171,6 +171,78 @@ mkdir ex
 (cd ex && "$ar" x ../d.a) || fail "ar x ran"
 cmp ex/x.o x.o > /dev/null || fail "the extracted member is the object"
 
+# The options may be given as one word (with or without the dash) or as
+# separate words, and then the first operand is the archive.
+step
+printf 'one\n' > m1.txt
+printf 'two\n' > m2.txt
+printf 'three\n' > m3.txt
+"$ar" rc k1.a m1.txt m2.txt || fail "ar rc ran"
+"$ar" -rc k2.a m1.txt m2.txt || fail "ar -rc ran"
+"$ar" -r -c k3.a m1.txt m2.txt 2> k3.err || fail "ar -r -c ran"
+[ ! -s k3.err ] || fail "ar -r -c warns about creating (is '$(cat k3.err)')"
+[ ! -e ./-c ] || fail "ar -r -c made an archive named -c"
+cmp k1.a k2.a > /dev/null || fail "ar -rc is ar rc"
+cmp k1.a k3.a > /dev/null || fail "ar -r -c is ar rc"
+"$ar" -c -r k4.a m1.txt m2.txt || fail "ar -c -r ran"
+cmp k1.a k4.a > /dev/null || fail "ar -c -r is ar rc"
+
+# Three words, and the verbose form names the added members.
+step
+"$ar" -r -c -v k5.a m1.txt m2.txt > k5.out || fail "ar -r -c -v ran"
+cmp k1.a k5.a > /dev/null || fail "ar -r -c -v is ar rc"
+printf 'a - m1.txt\na - m2.txt\n' > k5.expected
+cmp k5.out k5.expected > /dev/null || fail "ar -r -c -v lists the added members (is '$(cat k5.out)')"
+
+# Append without a check.
+step
+"$ar" -q -c k6.a m1.txt || fail "ar -q -c ran"
+"$ar" -q -c k6.a m2.txt || fail "ar -q -c ran the second time"
+printf 'm1.txt\nm2.txt\n' > k6.expected
+"$ar" -t k6.a | cmp - k6.expected > /dev/null || fail "ar -q -c appends the members in order"
+
+# Table of contents and print.
+step
+"$ar" -t k1.a | cmp - k6.expected > /dev/null || fail "ar -t lists the members"
+"$ar" -p k1.a m2.txt | cmp - m2.txt > /dev/null || fail "ar -p writes the member"
+printf 'one\ntwo\n' > p.expected
+"$ar" -p k1.a | cmp - p.expected > /dev/null || fail "ar -p writes every member"
+
+# Delete.
+step
+cp k1.a k7.a
+"$ar" -d k7.a m1.txt || fail "ar -d ran"
+printf 'm2.txt\n' > k7.expected
+"$ar" -t k7.a | cmp - k7.expected > /dev/null || fail "ar -d removes the member"
+
+# Move after a position: the position is the first operand, then the archive.
+step
+"$ar" -r -c k8.a m1.txt m2.txt m3.txt || fail "ar -r -c of three members ran"
+"$ar" -m -a m3.txt k8.a m1.txt || fail "ar -m -a ran"
+printf 'm2.txt\nm3.txt\nm1.txt\n' > k8.expected
+"$ar" -t k8.a | cmp - k8.expected > /dev/null || fail "ar -m -a moves m1.txt behind m3.txt"
+"$ar" -m -b m2.txt k8.a m1.txt || fail "ar -m -b ran"
+printf 'm1.txt\nm2.txt\nm3.txt\n' > k8b.expected
+"$ar" -t k8.a | cmp - k8b.expected > /dev/null || fail "ar -m -b moves m1.txt before m2.txt"
+"$ar" -r -c -a m1.txt k8.a m4.txt 2> /dev/null && fail "ar -r -a of a missing file succeeds"
+printf 'four\n' > m4.txt
+"$ar" -r -a m1.txt k8.a m4.txt || fail "ar -r -a ran"
+printf 'm1.txt\nm4.txt\nm2.txt\nm3.txt\n' > k8c.expected
+"$ar" -t k8.a | cmp - k8c.expected > /dev/null || fail "ar -r -a adds m4.txt behind m1.txt"
+
+# The end of the options: -- lets an archive name start with a dash.
+step
+"$ar" -r -c -- ./-z.a m1.txt || fail "ar -r -c -- ran"
+[ -s ./-z.a ] || fail "ar -r -c -- made the archive"
+printf 'm1.txt\n' > z.expected
+"$ar" -t -- ./-z.a | cmp - z.expected > /dev/null || fail "ar -t -- lists the member"
+
+# Mixed operations and unknown options are usage errors.
+step
+"$ar" -r -t k1.a > /dev/null 2>&1 && fail "ar -r -t succeeds"
+"$ar" -r -Z k9.a m1.txt > /dev/null 2>&1 && fail "ar -r -Z succeeds"
+[ ! -e k9.a ] || fail "a usage error made an archive"
+
 # A name longer than 15 bytes goes in the "//" name table, not in front of the
 # member, and the member header holds its offset.  The checks with a GNU tool
 # are skipped, and reported, when the host has none.

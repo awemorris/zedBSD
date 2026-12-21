@@ -3,8 +3,10 @@
 ar \- create and maintain archives
 .SH SYNOPSIS
 \fBar\fR \fB\-\fR[\fBabcDiUuVv\fR] \fB\-\fR[\fBdmpqrstx\fR] [\fIposition\fR] \fIarchive\fR [\fIfile\fR...]
+.br
+\fBar\fR [\fB\-abcDiUuVv\fR] [\fB\-dmpqrstx\fR]... [\fB\-\-\fR] [\fIposition\fR] \fIarchive\fR [\fIfile\fR...]
 .SH DESCRIPTION
-Create and maintain an archive of files, such as a library of object files. The first word gives the operation and its modifiers; the leading \fB\-\fR may be left out.
+Create and maintain an archive of files, such as a library of object files. The options come first: either as one word that gives the operation and its modifiers (the leading \fB\-\fR may be left out), or, when the first word starts with \fB\-\fR, as any number of words that start with \fB\-\fR, so that \fBar \-r \-c\fR means \fBar \-rc\fR. A word \fB\-\-\fR ends the options. The \fIposition\fR, when a modifier needs one, is the first operand.
 .PP
 A member is named by the last component of its file's path, so an archive can hold several members of one name (\fBar \-rc t.a a/x.o b/x.o\fR keeps both). Each named file then stands for one member: \fB\-r\fR replaces the first member of the name that no earlier file of the same command replaced, in its place, and adds the file when there is none; \fB\-d\fR, \fB\-p\fR, \fB\-t\fR and \fB\-x\fR take the first member of the name not taken by an earlier file, so naming \fIx.o\fR twice takes both.
 .SH OPTIONS

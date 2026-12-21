@@ -68,6 +68,7 @@ main(
 	int deterministic;
 	int index_status;
 	int argi;
+	int dashed;
 
 	operation = 0;
 	position_name = NULL;
@@ -79,7 +80,7 @@ main(
 	modify = 0;
 	failed = 0;
 	deterministic = 1;
-	argi = 2;
+	argi = 1;
 
 	/* Validates the command-line arguments. */
 	if (argc < 3) {
@@ -89,66 +90,79 @@ main(
 		return 2;
 	}
 
-	/* Process each element required by the operation. */
-	options = argv[1][0] == '-' ? argv[1] + 1 : argv[1];
-	for (; *options; options++) {
-		/* Dispatch the selected command-line option. */
-		switch (*options) {
-		case 'a':
-			after = 1;
+	/*
+	 * A first word without a leading dash is the key of the operation and
+	 * its modifiers.  With a dash, every word of dashed options before the
+	 * operands is read, so that "-r -c" is "-rc".
+	 */
+	dashed = argv[1][0] == '-';
+	do {
+		/* Handles the end of the options. */
+		if (dashed && !strcmp(argv[argi], "--")) {
+			argi++;
 			break;
-		case 'b':
-		case 'i':
-			before = 1;
-			break;
-		case 'c':
-			create_silent = 1;
-			break;
-		case 'u':
-			update = 1;
-			break;
-		case 'D':
-			deterministic = 1;
-			break;
-		case 'U':
-			deterministic = 0;
-			break;
-		case 'v':
-			verbose = 1;
-			break;
-		case 'V':
-			puts(ZEDBSD_OS_NAME " ar 1");
+		}
+		options = argv[argi++] + dashed;
+		for (; *options; options++) {
+			/* Dispatch the selected command-line option. */
+			switch (*options) {
+			case 'a':
+				after = 1;
+				break;
+			case 'b':
+			case 'i':
+				before = 1;
+				break;
+			case 'c':
+				create_silent = 1;
+				break;
+			case 'u':
+				update = 1;
+				break;
+			case 'D':
+				deterministic = 1;
+				break;
+			case 'U':
+				deterministic = 0;
+				break;
+			case 'v':
+				verbose = 1;
+				break;
+			case 'V':
+				puts(ZEDBSD_OS_NAME " ar 1");
 
-			/* Reports successful completion. */
-			return 0;
-		case 's':
-			/* Validates the selected operation. */
-			if (!operation)
-				operation = 's';
-			break;
-		case 'd':
-		case 'm':
-		case 'p':
-		case 'q':
-		case 'r':
-		case 't':
-		case 'x':
-			/* Validates the selected operation. */
-			if (operation && operation != 's') {
+				/* Reports successful completion. */
+				return 0;
+			case 's':
+				/* Validates the selected operation. */
+				if (!operation)
+					operation = 's';
+				break;
+			case 'd':
+			case 'm':
+			case 'p':
+			case 'q':
+			case 'r':
+			case 't':
+			case 'x':
+				/* Validates the selected operation. */
+				if (operation && operation != 's') {
+					usage();
+
+					/* Reports operation failure. */
+					return 2;
+				}
+				operation = *options;
+				break;
+			default:
 				usage();
 
 				/* Reports operation failure. */
 				return 2;
 			}
-			operation = *options;
-			break;
-		default:
-			usage();
-
-			/* Reports operation failure. */
-			return 2;
 		}
-	}
+	} while (dashed && argi < argc && argv[argi][0] == '-' &&
+		 argv[argi][1] != '\0');
 
 	/* Validates the selected operation. */
 	if (!operation ||
