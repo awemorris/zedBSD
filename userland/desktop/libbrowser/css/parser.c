@@ -3540,16 +3540,18 @@ parser_declarations(
 		/* !important at the end, but not inside a block the end of the text left open. */
 		important = 0;
 		last_important = 0;
+		if (value.count >= 2U && value.tokens[value.count - 1U].type == CSS_TOKEN_IDENT)
+			last_important = css_ident_equal(&value.tokens[value.count - 1U], "important");
 		depth = 0;
-		for (item = 0; item < value.count; item++) {
+		for (item = 0; last_important && item < value.count; item++) {
 			type = value.tokens[item].type;
 			if (type == CSS_TOKEN_OPEN_PAREN || type == CSS_TOKEN_OPEN_SQUARE || type == CSS_TOKEN_FUNCTION || type == CSS_TOKEN_OPEN_CURLY)
 				depth++;
 			else if ((type == CSS_TOKEN_CLOSE_PAREN || type == CSS_TOKEN_CLOSE_SQUARE || type == CSS_TOKEN_CLOSE_CURLY) && depth > 0)
 				depth--;
 		}
-		if (depth == 0 && value.count >= 2U && value.tokens[value.count - 1U].type == CSS_TOKEN_IDENT)
-			last_important = css_ident_equal(&value.tokens[value.count - 1U], "important");
+		if (depth != 0)
+			last_important = 0;
 		if (last_important) {
 			item = value.count - 2U;
 			while (item > 0 && value.tokens[item].type == CSS_TOKEN_WHITESPACE)
