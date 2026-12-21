@@ -8804,8 +8804,33 @@ cascade_animation_frame(
 }
 
 /*
+ * The part of a style's transform the layout acts on, as a matrix reduced to the translation and the scale: the scale only when
+ * the matrix is a plain scale with positive factors (anything else, a turn or a flip, the layout does not use).
+ */
+static void
+cascade_animation_effect(
+	const struct css_style *style,
+	float width,
+	float height,
+	float *out)
+{
+	struct css_matrix matrix;
+
+	css_transform_own_matrix(style, width, height, &matrix);
+	out[0] = matrix.e;
+	out[1] = matrix.f;
+	out[2] = 1.0f;
+	out[3] = 1.0f;
+	if (css_matrix_is_scale(&matrix) && matrix.a > 0.0f && matrix.d > 0.0f) {
+		out[2] = matrix.a;
+		out[3] = matrix.d;
+	}
+}
+
+/*
  * Whether a channel (-1 is opacity) shows the same in two styles: for the transforms, the part of the matrix the layout acts on (the
- * translation, and the scale when it is a plain one), so that a spinner that only turns asks for no frames.
+ * translation, and the scale when it is a plain one), so that a spinner that only turns asks for no frames.  A length in a
+ * transform may be a percentage of the box, so the two styles are compared in two sizes of box.
  */
 static int
 cascade_animation_same(
@@ -8813,20 +8838,27 @@ cascade_animation_same(
 	const struct css_style *a,
 	const struct css_style *b)
 {
-	struct css_matrix left;
-	struct css_matrix right;
-	int plain;
+	float left[4];
+	float right[4];
+	int index;
 
 	if (channel < 0)
 		return a->opacity == b->opacity;
 	if (css_motion_style_equal(channel, a, b))
 		return 1;
-	css_transform_own_matrix(a, 100.0f, 100.0f, &left);
-	css_transform_own_matrix(b, 100.0f, 100.0f, &right);
-	plain = css_matrix_is_scale(&left);
-	if (plain != css_matrix_is_scale(&right) || left.e != right.e || left.f != right.f)
-		return 0;
-	return !plain || (left.a == right.a && left.d == right.d);
+	cascade_animation_effect(a, 100.0f, 100.0f, left);
+	cascade_animation_effect(b, 100.0f, 100.0f, right);
+	for (index = 0; index < 4; index++) {
+		if (left[index] != right[index])
+			return 0;
+	}
+	cascade_animation_effect(a, 37.0f, 53.0f, left);
+	cascade_animation_effect(b, 37.0f, 53.0f, right);
+	for (index = 0; index < 4; index++) {
+		if (left[index] != right[index])
+			return 0;
+	}
+	return 1;
 }
 
 /*
@@ -8958,6 +8990,9 @@ cascade_animation_clocked(
 	int moves;
 	int more;
 
+	/* The alternate cascade for a visited link is thrown away but its color, so it takes no part in the clock. */
+	if (engine->visited_pass)
+		return 1;
 	work = malloc(3U * sizeof(*work));
 	if (work == NULL)
 		return 0;
