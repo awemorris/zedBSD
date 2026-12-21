@@ -439,6 +439,8 @@ powervr_draw_varyings_build(
 	uint32_t index;
 	uint32_t found;
 	uint32_t source;
+	uint32_t chunk;
+	uint32_t size;
 	bool seen_flat;
 	int error;
 
@@ -521,24 +523,38 @@ powervr_draw_varyings_build(
 			if (vertex->varyings[found].location == input->location)
 				output = &vertex->varyings[found];
 		}
-		if (output == NULL || output->components < input->components || input->components == 0 || input->components > 4)
+		if (output == NULL || output->components < input->components || input->components == 0)
 			return EINVAL;
 
-		/* The word in the iterated vertex: past x and y, z and w when read. */
-		source = output->reg - 2U;
-		if (!fragment->uses_z)
-			source--;
-		if (!fragment->uses_w)
-			source--;
-		iterators[count] = (uint64_t)(source * 2U) << DOUTI_F32_OFFSET_SHIFT;
-		iterators[count] |= (uint64_t)(source * 2U) << DOUTI_F16_OFFSET_SHIFT;
-		iterators[count] |= (uint64_t)(input->components - 1U) << DOUTI_SIZE_SHIFT;
-		if (input->flat == 0 && input->linear != 0)
-			iterators[count] |= DOUTI_GOURAUD;
-		else if (input->flat == 0)
-			iterators[count] |= DOUTI_PERSPECTIVE | DOUTI_GOURAUD;
-		iterators[count] |= (uint64_t)(input->reg / 4U) << DOUTI_DEST_SHIFT;
-		count++;
+		/*
+		 * One iterator for each four components (a varying of an array
+		 * or a wide vector is several): each reads its four words from
+		 * the vertex and fills sixteen coefficient registers, four
+		 * components of four.
+		 */
+		for (chunk = 0; chunk * 4U < input->components; chunk++) {
+			if (count >= POWERVR_DRAW_ITERATORS)
+				return ENOTSUP;
+			size = input->components - chunk * 4U;
+			if (size > 4U)
+				size = 4U;
+
+			/* The word in the iterated vertex: past x and y, z and w when read. */
+			source = output->reg + chunk * 4U - 2U;
+			if (!fragment->uses_z)
+				source--;
+			if (!fragment->uses_w)
+				source--;
+			iterators[count] = (uint64_t)(source * 2U) << DOUTI_F32_OFFSET_SHIFT;
+			iterators[count] |= (uint64_t)(source * 2U) << DOUTI_F16_OFFSET_SHIFT;
+			iterators[count] |= (uint64_t)(size - 1U) << DOUTI_SIZE_SHIFT;
+			if (input->flat == 0 && input->linear != 0)
+				iterators[count] |= DOUTI_GOURAUD;
+			else if (input->flat == 0)
+				iterators[count] |= DOUTI_PERSPECTIVE | DOUTI_GOURAUD;
+			iterators[count] |= (uint64_t)(input->reg / 4U + chunk * 4U) << DOUTI_DEST_SHIFT;
+			count++;
+		}
 	}
 
 	/* The program: a constant and a DOUTI an iterator, the last issuing and ending. */
