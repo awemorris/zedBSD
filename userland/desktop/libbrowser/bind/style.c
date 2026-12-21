@@ -661,7 +661,7 @@ style_cache_store(
 		if (status != 0)
 			return status;
 		element->inline_style_cache = cache;
-		vm_heap_barrier(realm->heap, &element->node.cell, cache);
+		dom_node_barrier(&element->node, cache);
 	}
 
 	/* Succeeded: the declarations and the source they stand for (stored with no allocation before the barrier). */
@@ -1299,8 +1299,6 @@ style_set(
 		list.values->elements[index] = vm_value_cell(value);
 		vm_heap_barrier(realm->heap, &list.values->cell, value);
 		list.priorities->elements[index] = vm_value_boolean(important);
-		vm_heap_barrier_value(realm->heap, &list.values->cell, list.values->elements[index]);
-		vm_heap_barrier_value(realm->heap, &list.priorities->cell, list.priorities->elements[index]);
 		later = index + 1U;
 		while (later < list.names->length) {
 			present = vm_string_equal((const struct vm_string *)vm_value_as_cell(list.names->elements[later]), name);
@@ -1584,7 +1582,6 @@ style_list_remove_at(
 	}
 	vm_heap_barrier_owner(realm->heap, &list->names->cell);
 	vm_heap_barrier_owner(realm->heap, &list->values->cell);
-	vm_heap_barrier_owner(realm->heap, &list->priorities->cell);
 
 	/* The names are one shorter. */
 	status = vm_array_set_length(realm->heap, list->names, length - 1U);
