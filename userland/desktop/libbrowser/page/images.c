@@ -99,11 +99,12 @@ struct page_image_watch {
 	struct bind_origin requester;
 };
 
-/* A location and CORS mode a work lent to the style thread met new, for the page's thread to fetch. */
+/* A location and CORS mode a work lent to the style thread met new, for the page's thread to fetch, and the window of the document that asked (NULL: the page's). */
 struct images_deferred {
 	char *location;
 	int mode;
 	int policy;
+	struct bind_window *window;
 };
 
 static int images_walk(struct page *page, const struct dom_node *node, const struct vm_string *src, const struct vm_string *data, int depth);
@@ -111,9 +112,10 @@ static int images_source(struct page *page, const struct dom_element *element, c
 static int images_mode(const struct dom_element *element);
 static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester);
 static const struct bind_origin *images_element_origin(const struct page *page, const struct dom_element *element);
+static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
 static int images_load(struct page *page, const struct dom_element *element, const struct vm_string *src);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
-static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct page_image **loaded);
+static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
 static void images_svg_paint(struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
@@ -121,7 +123,7 @@ static const char *images_header_value(const char *headers, size_t length, const
 static int images_clean(const struct page_image *image, const struct bind_origin *origin);
 static void images_cors_check(struct page *page, struct page_image *image);
 static struct page_image *images_of_element(struct page *page, const struct dom_element *element);
-static int images_defer(struct page *page, const char *location, int mode, int policy);
+static int images_defer(struct page *page, const char *location, int mode, int policy, struct bind_window *window);
 static void images_arrived(void *context, struct net_request *request);
 static int images_decode(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
 static void images_free(struct page_image *image);
@@ -166,7 +168,7 @@ page_images_fetch_deferred(
 		wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 		for (index = 0; index < taken.count; index++) {
 			deferred = wb_vector_at(&taken, index);
-			error = images_fetch(page, deferred->location, deferred->mode, &page->origin, deferred->policy, &image);
+			error = images_fetch(page, deferred->location, deferred->mode, &page->origin, deferred->policy, deferred->window, &image);
 			/* One decided at once (an object URL's Blob, or a request that could not start) gets no loader's callback. */
 			if (error == 0 && image->request == NULL)
 				settled = 1;
@@ -348,7 +350,7 @@ page_image_by_url(
 	}
 
 	/* The image of that location, loaded now when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, &image);
+	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, &image);
 	wb_buffer_release(&location);
 	if (error != 0 || image->failed || image->request != NULL)
 		return NULL;
@@ -468,6 +470,20 @@ images_element_origin(
 	if (window == NULL || element->node.document == page->document)
 		return &page->origin;
 	return bind_window_origin(window);
+}
+
+/* Tells the window an element's document makes its requests from: a frame's, or NULL for the page's own document (or one without a live window). */
+static struct bind_window *
+images_element_window(
+	const struct page *page,
+	const struct dom_element *element)
+{
+	struct bind_window *window;
+
+	window = element->node.document->view;
+	if (window == NULL || window->detached || element->node.document == page->document)
+		return NULL;
+	return window;
 }
 
 /*
@@ -643,7 +659,8 @@ images_load(
 	}
 
 	/* The location's image, fetched when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element), &known);
+	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
+	    images_element_window(page, element), &known);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -656,7 +673,8 @@ images_load(
  * Finds a location's image in the table, or fetches and decodes it into
  * a new entry (a failure to fetch or decode is remembered in the entry);
  * policy is the referrer policy its element names (a NET_REFERRER_*; 0:
- * the document's), which only the first fetch of a location uses.
+ * the document's), and window that of the document that asks (NULL: the
+ * page's), its referrer, which only the first fetch of a location uses.
  */
 static int
 images_fetch(
@@ -665,6 +683,7 @@ images_fetch(
 	int mode,
 	const struct bind_origin *requester,
 	int policy,
+	struct bind_window *window,
 	struct page_image **loaded)
 {
 	struct page_image *image;
@@ -692,7 +711,7 @@ images_fetch(
 	borrower = vm_thread_is_borrower();
 	blob = strncmp(location, "blob:", 5U) == 0;
 	if ((page->loader != NULL && remote && borrower) || (blob && borrower)) {
-		error = images_defer(page, location, mode, policy);
+		error = images_defer(page, location, mode, policy, window);
 		if (error != 0)
 			return error;
 		return EAGAIN;
@@ -746,7 +765,7 @@ images_fetch(
 			image->failed = 1;
 	} else if (page->loader != NULL && remote) {
 		wb_buffer_init(&bytes);
-		error = page_referrer_send(page, NULL, &bytes, &send);
+		error = page_referrer_send(page, window, &bytes, &send);
 		if (policy != 0)
 			send.referrer_policy = policy;
 		if (error == 0)
@@ -805,7 +824,8 @@ images_defer(
 	struct page *page,
 	const char *location,
 	int mode,
-	int policy)
+	int policy,
+	struct bind_window *window)
 {
 	struct images_deferred *kept;
 	struct images_deferred entry;
@@ -829,6 +849,7 @@ images_defer(
 	entry.location = copy;
 	entry.mode = mode;
 	entry.policy = policy;
+	entry.window = window;
 	error = wb_vector_push(&page->images_deferred, &entry);
 	if (error != 0) {
 		free(copy);
@@ -1233,7 +1254,8 @@ page_image_host(
 	}
 
 	/* Its image, fetched when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element), &image);
+	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
+	    images_element_window(page, element), &image);
 	if (error == 0 && (restart || !element->image_watched))
 		error = images_watch(page, element, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
 	wb_buffer_release(&location);
