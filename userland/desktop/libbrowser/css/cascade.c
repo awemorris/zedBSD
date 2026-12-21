@@ -398,9 +398,9 @@ static int cascade_hint_value(struct wb_units *units, const char *property, cons
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_equal(const struct vm_string *value, const char *keyword);
 static int cascade_hint_keywords(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
-static int cascade_element_keys(struct css_engine *engine, struct dom_element *element, struct vm_string **id);
+static int cascade_element_keys(struct css_engine *engine, struct dom_element *element, struct vm_string **id, struct vm_string **type);
 static int cascade_add_bucket(struct css_engine *engine, const struct css_rule_index *index, const struct css_index_bucket *bucket);
-static int cascade_collect_sheet(struct css_engine *engine, struct dom_element *element, const struct css_sheet *sheet, uint64_t sheet_number, struct vm_string *id, struct wb_vector *matches);
+static int cascade_collect_sheet(struct css_engine *engine, struct dom_element *element, const struct css_sheet *sheet, uint64_t sheet_number, struct vm_string *id, struct vm_string *type, struct wb_vector *matches);
 static int cascade_entry_compare(const void *left, const void *right);
 static int cascade_add_declarations(struct wb_vector *matches, const struct css_declaration *declarations, size_t count, int origin, uint32_t specificity, uint32_t proximity, int layer, uint64_t order, const struct dom_node *tree);
 static struct dom_element *cascade_scope_parent(const struct css_engine *engine, struct dom_element *element);
@@ -453,6 +453,8 @@ static int cascade_compound_matches(struct css_engine *engine, struct dom_elemen
 static int cascade_simple_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive, int html_type);
 static int cascade_has_class(const struct vm_string *classes, const struct vm_string *name);
+static int cascade_type_folds(const struct dom_element *element);
+static int cascade_name_folded(const struct vm_string *local_name, const struct vm_string *name);
 static int cascade_class_atoms(struct css_engine *engine, struct vm_string *classes, struct vm_string *const **atoms, size_t *count);
 static int cascade_class_grow(struct css_engine *engine);
 static struct cascade_classes *cascade_class_slot(struct css_engine *engine, struct vm_string *classes);
@@ -2470,6 +2472,7 @@ cascade_collect(
 	struct dom_attribute *attribute;
 	struct vm_string *inline_source;
 	struct vm_string *id;
+	struct vm_string *type;
 	struct wb_units units;
 	size_t declaration_count;
 	size_t sheet;
@@ -2486,7 +2489,7 @@ cascade_collect(
 	}
 
 	/* The keys the rule indexes are searched by: the element's id, classes and type. */
-	error = cascade_element_keys(engine, element, &id);
+	error = cascade_element_keys(engine, element, &id, &type);
 	if (error != 0)
 		return error;
 
@@ -2513,7 +2516,7 @@ cascade_collect(
 		engine->sheet_scope = NULL;
 		engine->scope_any = !engine->shadow_scopes || sheets[sheet].sheet->origin != CSS_ORIGIN_AUTHOR;
 		engine->sheet_scope = sheets[sheet].scope;
-		error = cascade_collect_sheet(engine, element, sheets[sheet].sheet, (uint64_t)sheet, id, matches);
+		error = cascade_collect_sheet(engine, element, sheets[sheet].sheet, (uint64_t)sheet, id, type, matches);
 		engine->sheet_owner = NULL;
 		engine->sheet_scope = NULL;
 		engine->scope_any = 1;
@@ -3101,15 +3104,18 @@ cascade_hint_keywords(
 
 /*
  * Finds the atoms an element is looked up by in the rule indexes: its id
- * (NULL when it has none, or when no sheet names it), and its classes in
- * the engine's class_keys (the ones no sheet names are left out: no atom
- * exists for them, so no selector can name them).
+ * (NULL when it has none, or when no sheet names it), its type (the name
+ * folded to lower case where type selectors match without case; NULL when
+ * no sheet names it), and its classes in the engine's class_keys (the ones
+ * no sheet names are left out: no atom exists for them, so no selector can
+ * name them).
  */
 static int
 cascade_element_keys(
 	struct css_engine *engine,
 	struct dom_element *element,
-	struct vm_string **id)
+	struct vm_string **id,
+	struct vm_string **type)
 {
 	struct dom_attribute *attribute;
 	struct vm_string *const *atoms;
@@ -3133,6 +3139,21 @@ cascade_element_keys(
 
 		/* The atom, when a sheet made one. */
 		*id = vm_atom_find_units(engine->heap, engine->word.data, engine->word.length);
+	}
+
+	/* The type's atom: the name itself, or its lower case form, found without making one (the selectors' names are folded). */
+	*type = element->local_name;
+	if (cascade_type_folds(element) && element->local_name != NULL) {
+		wb_units_clear(&engine->word);
+		for (position = 0; position < element->local_name->length; position++) {
+			unit = vm_string_at(element->local_name, position);
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit + 0x20U);
+			error = wb_units_append(&engine->word, &unit, 1);
+			if (error != 0)
+				return ENOMEM;
+		}
+		*type = vm_atom_find_units(engine->heap, engine->word.data, engine->word.length);
 	}
 
 	/* An element without classes has no class keys. */
@@ -3194,6 +3215,7 @@ cascade_collect_sheet(
 	const struct css_sheet *sheet,
 	uint64_t sheet_number,
 	struct vm_string *id,
+	struct vm_string *type,
 	struct wb_vector *matches)
 {
 	const struct css_rule_index *index;
@@ -3229,7 +3251,7 @@ cascade_collect_sheet(
 
 	/* The type's run. */
 	if (error == 0) {
-		bucket = css_index_find(&index->tags, element->local_name);
+		bucket = css_index_find(&index->tags, type);
 		error = cascade_add_bucket(engine, index, bucket);
 	}
 
@@ -5333,8 +5355,10 @@ cascade_simple_matches(
 	case CSS_SIMPLE_UNIVERSAL:
 		return 1;
 	case CSS_SIMPLE_TYPE:
-		/* HTML element names match case-insensitively; theirs are lower case already. */
-		return element->local_name == simple->name;
+		/* HTML element names match case-insensitively; theirs are lower case already, and other names of an HTML document are folded here. */
+		if (element->local_name == simple->name)
+			return 1;
+		return cascade_type_folds(element) && cascade_name_folded(element->local_name, simple->name);
 	case CSS_SIMPLE_ID:
 		attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
 		if (attribute == NULL)
@@ -6614,6 +6638,45 @@ cascade_style_forget(
 
 	/* No style is kept. */
 	engine->style_count = 0;
+}
+
+/*
+ * Tells whether type selectors match an element's name without ASCII case:
+ * an SVG or other foreign element of an HTML document keeps its name's case
+ * (linearGradient), while the selectors' names are folded to lower case.
+ */
+static int
+cascade_type_folds(
+	const struct dom_element *element)
+{
+	/* HTML elements have lower case names; an XML document's names keep their case. */
+	return element->ns != DOM_NS_HTML && element->node.document != NULL && element->node.document->content == DOM_CONTENT_HTML;
+}
+
+/* Tells whether an element's name folded to ASCII lower case is a (lower case) selector name. */
+static int
+cascade_name_folded(
+	const struct vm_string *local_name,
+	const struct vm_string *name)
+{
+	size_t position;
+	uint16_t unit;
+
+	/* Names of different lengths never match. */
+	if (local_name == NULL || name == NULL || local_name->length != name->length)
+		return 0;
+
+	/* Compares unit by unit, folding the element's ASCII upper case. */
+	for (position = 0; position < name->length; position++) {
+		unit = vm_string_at(local_name, position);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + 0x20U);
+		if (unit != vm_string_at(name, position))
+			return 0;
+	}
+
+	/* Every unit matched. */
+	return 1;
 }
 
 /* Tells whether a whitespace-separated list holds a word. */
