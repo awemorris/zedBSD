@@ -161,7 +161,10 @@ vm_generator_call(
  * value it yields next (*done 0), or its return value (*done 1).  A
  * generator done, or not started and told to throw or return, does not
  * run.  direct_result identifies a yielded iterator result whose identity
- * the caller must preserve.  Returns 0, VM_THROWN or an errno value.
+ * the caller must preserve.  result_realm is the realm the iterator
+ * result is made in: the generator's function's for a yield (the yield
+ * runs there), realm for the end (the run has left the generator).
+ * Returns 0, VM_THROWN or an errno value.
  */
 int
 vm_generator_resume(
@@ -171,7 +174,8 @@ vm_generator_resume(
 	int how,
 	vm_value *result,
 	int *done,
-	int *direct_result)
+	int *direct_result,
+	struct vm_realm **result_realm)
 {
 	struct vm_generator *generator;
 	struct vm_object *object;
@@ -184,6 +188,7 @@ vm_generator_resume(
 	*result = VM_VALUE_UNDEFINED;
 	*done = 1;
 	*direct_result = 0;
+	*result_realm = realm;
 	is_object = vm_value_is_object(generator_value);
 	if (!is_object) {
 		status = vm_throw_type_error(realm, "next method called on incompatible receiver");
@@ -235,6 +240,8 @@ vm_generator_resume(
 		*result = yielded;
 		*done = 0;
 		*direct_result = (int)generator->direct_result;
+		if (generator->function->realm != NULL)
+			*result_realm = generator->function->realm;
 		return 0;
 	}
 
