@@ -58,6 +58,37 @@ bind_document_url(
 }
 
 /*
+ * Writes into out the URL of the document a request made by window is sent
+ * from: the window's document, or for an about:srcdoc one the document its
+ * frame is in.  Nothing is written when the window has no document of a
+ * known origin (NULL, opaque, or its frame's parent gone).
+ */
+int
+bind_window_referrer_url(
+	struct bind_window *window,
+	struct wb_buffer *out)
+{
+	struct bind_window *current;
+	int error;
+
+	current = window;
+	if (current == NULL || current->opaque)
+		return 0;
+	for (;;) {
+		wb_buffer_clear(out);
+		error = bind_document_url(current->document, 0, out);
+		if (error != 0 || !current->owned || current->frame == NULL || strncmp(wb_buffer_string(out), "about:srcdoc", 12U) != 0)
+			break;
+		current = current->frame->node.document->view;
+		if (current == NULL || current->detached || current->opaque) {
+			wb_buffer_clear(out);
+			break;
+		}
+	}
+	return error;
+}
+
+/*
  * Reports child location components from its actual owned resource URL.
  */
 int
@@ -325,6 +356,10 @@ bind_frame_install(
 			if (made->base_url == NULL)
 				error = ENOMEM;
 		}
+
+		/* Such a document is under the policies its parent is under. */
+		if (error == 0)
+			error = bind_csp_inherit(made, parent);
 	}
 
 	/* The document's origin is decided once, now, from what it is made from; its URL changing later does not change it. */

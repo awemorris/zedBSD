@@ -69,6 +69,7 @@ static int frame_tree(struct dom_document *document);
 static int frame_window_this(struct vm_realm *realm, vm_value this_value, struct bind_window **window);
 static int frame_view_valid(vm_value value, struct bind_window *target);
 static int frame_view_refused(struct vm_realm *realm);
+static int frame_find_in(struct bind_window *source, struct bind_window *window, struct vm_string *name, struct bind_window *skip, unsigned depth, struct bind_frame_found *found);
 static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
@@ -699,6 +700,200 @@ bind_frame_navigate(
 	/* Succeeded: the frame's next scan loads the location. */
 	*started = 1;
 	return 0;
+}
+
+/* The name a frame element gives the browsing context it holds: what the context holds once made, the name attribute before. */
+static struct vm_string *
+frame_element_name(
+	struct dom_element *element)
+{
+	return element->frame_named ? element->frame_name : dom_attribute_ascii(element, "name");
+}
+
+/* Tells whether a window's own name (its frame element's, or a top-level window's own) is the name. */
+static int
+frame_window_named(
+	struct bind_window *window,
+	const struct vm_string *name)
+{
+	const struct vm_string *own;
+
+	own = window->frame != NULL ? window->frame->frame_name : window->target_name;
+	return own != NULL && vm_string_equal(own, name);
+}
+
+/*
+ * Tells whether the source may navigate a target that starts the chain of windows start, start's parent, and so on
+ * to the top of this agent's tree: when the target or any of its ancestors is of the source's origin (the source
+ * itself among them, so its descendants are allowed).
+ */
+static int
+frame_may_navigate(
+	struct bind_window *source,
+	struct bind_window *start)
+{
+	struct bind_window *window;
+	unsigned depth;
+
+	depth = 0;
+	for (window = start; window != NULL && depth <= FRAME_MAX_DEPTH; window = bind_window_frame_parent(window)) {
+		if (bind_window_reachable(source, window))
+			return 1;
+		depth++;
+	}
+	return 0;
+}
+
+/* Tells the console that the source may not navigate the frame a name found (the target's URL is the target window's, or its frame element's). */
+static void
+frame_navigation_refused(
+	struct bind_window *source,
+	struct bind_window *target,
+	struct dom_element *element)
+{
+	struct wb_buffer from;
+	struct wb_buffer to;
+	struct wb_buffer text;
+	struct vm_string *src;
+
+	wb_buffer_init(&from);
+	wb_buffer_init(&to);
+	wb_buffer_init(&text);
+	if (source->document == NULL || bind_document_url(source->document, 0, &from) != 0)
+		goto done;
+	if (target != NULL && target->document != NULL) {
+		if (bind_document_url(target->document, 0, &to) != 0)
+			goto done;
+	} else {
+		src = element != NULL ? dom_attribute_ascii(element, "src") : NULL;
+		if ((src != NULL ? vm_string_to_utf8(src, &to) : wb_buffer_append_string(&to, "about:blank")) != 0)
+			goto done;
+	}
+	if (wb_buffer_printf(&text, "Unsafe attempt to initiate navigation for frame with URL '%s' from frame with URL '%s'. The frame attempting navigation is neither same-origin with the target, nor is it the target's parent or opener.",
+	    wb_buffer_string(&to), wb_buffer_string(&from)) != 0)
+		goto done;
+	bind_console(source, BIND_CONSOLE_ERROR, wb_buffer_string(&text));
+done:
+	wb_buffer_release(&text);
+	wb_buffer_release(&to);
+	wb_buffer_release(&from);
+}
+
+/*
+ * Searches the frames of a window's document, and those of the documents in them, in tree order, for the one named
+ * name that the source may navigate (the frame in skip, and what is in it, is left out).  A frame of another agent
+ * is found by its element.  A frame a name finds that the source may not navigate is reported to the console, and
+ * the search goes on.
+ */
+static int
+frame_find_in(
+	struct bind_window *source,
+	struct bind_window *window,
+	struct vm_string *name,
+	struct bind_window *skip,
+	unsigned depth,
+	struct bind_frame_found *found)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct bind_window *child;
+	struct vm_string *own;
+	int status;
+
+	if (depth > FRAME_MAX_DEPTH || window->detached || window->document == NULL)
+		return 0;
+	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+			continue;
+		element = (struct dom_element *)walk;
+		child = element->child_context != NULL ? ((const struct vm_realm *)element->child_context)->host : NULL;
+		if (child != NULL && (child == skip || child->detached))
+			continue;
+		own = frame_element_name(element);
+		if (element->frame_remote != NULL) {
+			if (own == NULL || !vm_string_equal(own, name))
+				continue;
+			if (!frame_may_navigate(source, window)) {
+				frame_navigation_refused(source, NULL, element);
+				continue;
+			}
+			found->element = element;
+			return 0;
+		}
+		if (own != NULL && vm_string_equal(own, name)) {
+			if (!frame_may_navigate(source, child != NULL ? child : window)) {
+				frame_navigation_refused(source, child, element);
+			} else {
+				/* A frame with no context yet gets its initial one, only once it is known to be allowed. */
+				if (child == NULL) {
+					status = bind_frame_initial(window, element, &child);
+					if (status != 0)
+						return status;
+				}
+				if (child != NULL) {
+					found->window = child;
+					return 0;
+				}
+			}
+		}
+		if (child == NULL)
+			continue;
+		status = frame_find_in(source, child, name, skip, depth + 1U, found);
+		if (status != 0 || found->window != NULL || found->element != NULL)
+			return status;
+	}
+	return 0;
+}
+
+/*
+ * Finds the window or frame element that a navigation of the source names, as the HTML standard's rules for choosing
+ * a navigable do: the source itself, its descendants, then (a sandbox that allows no navigation of others ends the
+ * search) the frames of the whole tree of this agent that the source may navigate.  *found holds the window, or the
+ * element of a frame of another agent, and neither when nothing is found.
+ */
+int
+bind_frame_find(
+	struct bind_window *source,
+	struct vm_string *name,
+	struct bind_frame_found *found)
+{
+	struct bind_window *root;
+	struct bind_window *parent;
+	unsigned depth;
+	int status;
+
+	found->window = NULL;
+	found->element = NULL;
+	if (source->detached)
+		return 0;
+	if (frame_window_named(source, name)) {
+		found->window = source;
+		return 0;
+	}
+	status = frame_find_in(source, source, name, NULL, 0, found);
+	if (status != 0 || found->window != NULL || found->element != NULL)
+		return status;
+	if ((source->sandbox & BIND_SANDBOX_NAVIGATION) != 0U)
+		return 0;
+
+	/* The top of this agent's tree: its own name first, then its frames but the source's. */
+	root = source;
+	for (depth = 0; depth <= FRAME_MAX_DEPTH; depth++) {
+		parent = bind_window_frame_parent(root);
+		if (parent == NULL)
+			break;
+		root = parent;
+	}
+	if (root == source)
+		return 0;
+	if (frame_window_named(root, name)) {
+		if (frame_may_navigate(source, root)) {
+			found->window = root;
+			return 0;
+		}
+		frame_navigation_refused(source, root, NULL);
+	}
+	return frame_find_in(source, root, name, source, 0, found);
 }
 
 /*
@@ -1732,6 +1927,10 @@ frame_remove_subtree(
 			element->child_source = NULL;
 			element->child_attribute = NULL;
 			element->child_navigation = NULL;
+			element->frame_handover = NULL;
+			element->frame_handover_origin = NULL;
+			element->frame_listeners = NULL;
+			element->frame_listeners_origin = NULL;
 			element->frame_proxy = NULL;
 			element->frame_refused = 0;
 			element->frame_name = NULL;

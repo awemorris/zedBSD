@@ -240,6 +240,7 @@ handler_slot(
 	listener.handler = 1;
 	listener.inactive = 0;
 	listener.generation = element->created;
+	listener.incumbent = NULL;
 	status = bind_listeners_of(window, current, 1, listeners);
 	if (status != 0)
 		return status;
@@ -263,12 +264,14 @@ handler_append(
 	vm_value current,
 	struct vm_string *type,
 	vm_value callback,
-	struct vm_string *source)
+	struct vm_string *source,
+	struct vm_realm *incumbent)
 {
 	struct bind_listeners *listeners;
 	struct bind_listener listener;
 	int status;
 
+	listener.incumbent = incumbent;
 	listener.type = type;
 	listener.callback = callback;
 	listener.source = source;
@@ -360,6 +363,7 @@ bind_handler_prepare(
 	if (bind_listeners_find_handler(listeners, type, &index) && listeners->items[index].source == source) {
 		listeners->items[index].callback = compiled;
 		listeners->items[index].source = NULL;
+		listeners->items[index].incumbent = NULL;
 	}
 	return 0;
 }
@@ -482,7 +486,7 @@ bind_handler_attribute_changed(
 	}
 
 	/* Otherwise the handler goes at the end. */
-	return handler_append(window, current, type, VM_VALUE_NULL, attribute->value);
+	return handler_append(window, current, type, VM_VALUE_NULL, attribute->value, NULL);
 }
 
 /* Follows a change of an element's handler content attribute in a document without an active window. */
@@ -539,6 +543,7 @@ handler_standalone_changed(
 	listener.handler = 1;
 	listener.inactive = 0;
 	listener.generation = element->node.document->generation;
+	listener.incumbent = NULL;
 	status = bind_node_listeners(&element->node, 1, &listeners);
 	if (status != 0)
 		return status;
@@ -709,11 +714,12 @@ handler_set(
 	if (found && !listeners->items[index].inactive) {
 		listeners->items[index].callback = value;
 		listeners->items[index].source = NULL;
+		listeners->items[index].incumbent = vm_incumbent_realm(realm->heap);
 		return 0;
 	}
 	if (found)
 		bind_listeners_remove(listeners, index);
-	return handler_append(window, target, type, value, NULL);
+	return handler_append(window, target, type, value, NULL, vm_incumbent_realm(realm->heap));
 }
 
 /* Defines the accessor of one event handler (on and the type) whose functions keep the interface and the type's index. */

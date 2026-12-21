@@ -243,6 +243,8 @@ struct bind_interface {
  * same time run in that order).  An animation frame of a window whose
  * frames are presented waits for a present too: it is due once the count
  * of presents reaches frame (0 for one that waits only for its time).
+ * incumbent is the realm of the script that made it (NULL for none), the
+ * incumbent while its callback runs.
  */
 struct bind_timer {
 	uint32_t id;
@@ -254,6 +256,7 @@ struct bind_timer {
 	uint64_t sequence;
 	vm_value callback;
 	vm_value arguments;
+	struct vm_realm *incumbent;
 };
 
 /* Window-owned C style storage and parser/request state use private definitions. */
@@ -466,6 +469,11 @@ struct bind_window {
 	struct vm_cell *follow_hyperlink;
 	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
 	struct vm_cell *submit_form;
+	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
+	struct vm_cell *violation_hook;
+	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
+	struct bind_csp_policy **csp;
+	size_t csp_count;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
 	int top_navigation_replace;
@@ -510,6 +518,9 @@ struct bind_window {
 	int activated;
 };
 
+/* A Content-Security-Policy a window is under (csp.c). */
+struct bind_csp_policy;
+
 /* One traced inline source owns its C model and original DOM Text until its final GC release. */
 struct bind_style_sheet {
 	struct vm_cell cell;
@@ -541,7 +552,9 @@ struct net_url;
  * an object with handleEvent), its flags, and the document's generation
  * when it was added.  An event handler (onclick and the like) is a
  * listener too, marked handler, placed where it was first set; its
- * callback is null while the handler is null.
+ * callback is null while the handler is null.  incumbent is the realm of
+ * the script that added or set it (NULL for none), the incumbent while it
+ * runs.
  */
 struct bind_listener {
 	struct vm_string *type;
@@ -552,6 +565,7 @@ struct bind_listener {
 	int handler;
 	int inactive;
 	uint32_t generation;
+	struct vm_realm *incumbent;
 };
 
 /*
@@ -846,6 +860,8 @@ void bind_window_activate(struct bind_window *window);
 int bind_frame_relative(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, int top, vm_value *result);
 /* Queues a message for the target window as the sender posts it. */
 int bind_window_post(struct vm_realm *realm, struct bind_window *target, struct bind_window *sender, const vm_value *args, unsigned count);
+/* The origin a postMessage target origin other than '*' names (the sender's for '/'); a SyntaxError for text that is not a URL or names an opaque origin. */
+int bind_window_post_origin(struct vm_realm *realm, const struct bind_window *sender, const struct vm_string *target_origin, struct bind_origin *origin);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, struct bind_window **window);
@@ -866,6 +882,8 @@ int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value 
 void bind_port_forget(struct bind_window *window);
 int bind_run_inline_script(struct bind_window *window, struct dom_element *script);
 int bind_reflection_base(struct dom_document *document, struct net_url *base);
+/* The realm's check of a string made into code (eval, Function): throws an EvalError when the Content-Security-Policy refuses it. */
+int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source);
 int bind_reflect_url_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
 int bind_reflect_url_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count, vm_value *result);
 int bind_object_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -884,6 +902,13 @@ struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
 uint32_t bind_observer_generation(struct bind_window *window);
 int bind_frame_navigate(struct bind_window *window, const char *location, size_t length, int *started);
+/* What a name found among the frames: a window of this agent, or the element of a frame of another agent (neither: nothing). */
+struct bind_frame_found {
+	struct bind_window *window;
+	struct dom_element *element;
+};
+/* Finds the window or frame element a navigation of the source names, that the source may navigate. */
+int bind_frame_find(struct bind_window *source, struct vm_string *name, struct bind_frame_found *found);
 int bind_frame_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_frame_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_frame_closed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

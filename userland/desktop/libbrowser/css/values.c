@@ -109,7 +109,8 @@ enum values_shorthand {
 	SHORT_ANIMATION,
 	SHORT_TRANSLATE,
 	SHORT_ROTATE,
-	SHORT_SCALE
+	SHORT_SCALE,
+	SHORT_TRANSITION
 };
 
 /*
@@ -385,6 +386,7 @@ static const struct values_name values_names[] = {
 	{ "animation-fill-mode", CSS_PROP_ANIMATION_FILL_MODE },
 	{ "animation-composition", CSS_PROP_ANIMATION_COMPOSITION },
 	{ "animation", SHORT_ANIMATION },
+	{ "transition", SHORT_TRANSITION },
 	{ "container", SHORT_CONTAINER },
 	{ "border-spacing", SHORT_BORDER_SPACING },
 	{ "margin", SHORT_MARGIN },
@@ -1228,6 +1230,7 @@ static int values_view_transition_class(struct css_parse *parse, const struct cs
 static int values_effect_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation_single(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_transition(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_repeat_parts(const struct css_token *const *parts, size_t count, struct css_value *value);
 static int values_declared_text(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_track_list *list);
 static int values_token_utf8(const struct css_token *token, struct wb_buffer *out);
@@ -1486,6 +1489,8 @@ css_parse_property(
 		return values_background(parse, tokens, count, out, out_count);
 	case SHORT_ANIMATION:
 		return values_animation(parse, tokens, count, out, out_count);
+	case SHORT_TRANSITION:
+		return values_transition(parse, tokens, count, out, out_count);
 	case SHORT_BACKGROUND_POSITION:
 		return values_background_position(parse, tokens, count, out, out_count);
 	case SHORT_BACKGROUND_SIZE:
@@ -4353,6 +4358,13 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_ANIMATION_DIRECTION, value);
 		values_add(out, made, CSS_PROP_ANIMATION_FILL_MODE, value);
 		return;
+	case SHORT_TRANSITION:
+		values_add(out, made, CSS_PROP_TRANSITION_PROPERTY, value);
+		values_add(out, made, CSS_PROP_TRANSITION_DURATION, value);
+		values_add(out, made, CSS_PROP_TRANSITION_DELAY, value);
+		values_add(out, made, CSS_PROP_TRANSITION_TIMING_FUNCTION, value);
+		values_add(out, made, CSS_PROP_TRANSITION_BEHAVIOR, value);
+		return;
 	case SHORT_OUTLINE:
 		/* The outline's width, style and color. */
 		values_add(out, made, CSS_PROP_OUTLINE_WIDTH, value);
@@ -5243,6 +5255,147 @@ values_effect_list(
 			error = ENOMEM;
 	}
 	wb_units_release(&joined);
+	return error;
+}
+
+/*
+ * Parses the transition shorthand: comma-separated transitions, each a property, a duration and then a delay, a timing
+ * function and a behavior in any order (none only as the one transition).  Each longhand gets the list of its items joined by
+ * ", " in the form values_effect_list gives it, the items left out at their initial values.
+ */
+static int
+values_transition(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	static const int properties[5] = {
+		CSS_PROP_TRANSITION_PROPERTY, CSS_PROP_TRANSITION_DURATION, CSS_PROP_TRANSITION_DELAY,
+		CSS_PROP_TRANSITION_TIMING_FUNCTION, CSS_PROP_TRANSITION_BEHAVIOR
+	};
+	struct wb_units joined[5];
+	struct css_value value;
+	char text[5][96];
+	uint16_t units[100];
+	size_t index;
+	size_t end;
+	size_t used;
+	size_t length;
+	size_t items;
+	size_t part;
+	size_t depth;
+	float seconds;
+	int have[5];
+	int none;
+	int error;
+
+	for (part = 0; part < 5; part++)
+		wb_units_init(&joined[part]);
+	error = 0;
+	items = 0;
+	index = 0;
+	while (error == 0 && index <= count) {
+		/* One transition: the tokens up to the next comma outside parentheses. */
+		end = index;
+		depth = 0;
+		while (end < count && (depth > 0 || tokens[end].type != CSS_TOKEN_COMMA)) {
+			if (tokens[end].type == CSS_TOKEN_FUNCTION || tokens[end].type == CSS_TOKEN_OPEN_PAREN)
+				depth++;
+			else if (tokens[end].type == CSS_TOKEN_CLOSE_PAREN && depth > 0)
+				depth--;
+			end++;
+		}
+
+		/* Its parts, each at most once; the ones left out are initial. */
+		snprintf(text[0], sizeof(text[0]), "all");
+		snprintf(text[1], sizeof(text[1]), "0s");
+		snprintf(text[2], sizeof(text[2]), "0s");
+		snprintf(text[3], sizeof(text[3]), "ease");
+		snprintf(text[4], sizeof(text[4]), "normal");
+		memset(have, 0, sizeof(have));
+		none = 0;
+		for (; index < end && error == 0; index++) {
+			if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			/* A time is the duration while it can be one (it is not negative), then the delay. */
+			if (values_time(&tokens[index], &seconds)) {
+				part = !have[1] && seconds >= 0 ? 1U : 2U;
+				if (have[part]) {
+					error = EINVAL;
+					break;
+				}
+				have[part] = 1;
+				snprintf(text[part], sizeof(text[part]), "%gs", (double)seconds);
+				continue;
+			}
+			used = values_timing(tokens + index, end - index, text[3], sizeof(text[3]));
+			if (used != 0) {
+				if (have[3])
+					error = EINVAL;
+				have[3] = 1;
+				index += used - 1U;
+				continue;
+			}
+			if (tokens[index].type != CSS_TOKEN_IDENT) {
+				error = EINVAL;
+				break;
+			}
+			part = css_ident_equal(&tokens[index], "normal") || css_ident_equal(&tokens[index], "allow-discrete") ? 4U : 0U;
+			if (have[part] || (part == 0 && (css_ident_equal(&tokens[index], "inherit") || css_ident_equal(&tokens[index], "initial") ||
+			    css_ident_equal(&tokens[index], "unset") || css_ident_equal(&tokens[index], "default")))) {
+				error = EINVAL;
+				break;
+			}
+			have[part] = 1;
+			if (part == 0)
+				none = css_ident_equal(&tokens[index], "none");
+			for (used = 0; used < tokens[index].length && used < sizeof(text[0]) - 1U; used++)
+				text[part][used] = (char)tokens[index].text[used];
+			text[part][used] = '\0';
+		}
+		if (error != 0)
+			break;
+
+		/* An empty transition is not one, and none stands only alone. */
+		if (!have[0] && !have[1] && !have[2] && !have[3] && !have[4]) {
+			error = EINVAL;
+			break;
+		}
+		if (have[0] && none && (items != 0 || end < count)) {
+			error = EINVAL;
+			break;
+		}
+
+		/* Each part onto its list. */
+		for (part = 0; part < 5 && error == 0; part++) {
+			length = 0;
+			if (items != 0) {
+				units[length++] = ',';
+				units[length++] = ' ';
+			}
+			for (used = 0; text[part][used] != '\0'; used++)
+				units[length++] = (uint16_t)(unsigned char)text[part][used];
+			error = wb_units_append(&joined[part], units, length);
+		}
+		items++;
+		index = end + 1U;
+	}
+
+	/* The five longhands. */
+	for (part = 0; part < 5 && error == 0; part++) {
+		memset(&value, 0, sizeof(value));
+		value.kind = CSS_VALUE_KEYWORD;
+		value.keyword = 2;
+		value.ident = vm_atom_from_units(parse->heap, joined[part].data, joined[part].length);
+		if (value.ident == NULL)
+			error = ENOMEM;
+		else
+			values_add(out, made, properties[part], &value);
+	}
+	for (part = 0; part < 5; part++)
+		wb_units_release(&joined[part]);
 	return error;
 }
 

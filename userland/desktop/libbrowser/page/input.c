@@ -2441,8 +2441,8 @@ input_link_of(
  * event fires, then a fragment of the document is navigated to there
  * without a load, and another document is asked of the program.  The view
  * follows the link itself when the window's scripts were stopped (nothing
- * would navigate), and for a download, a javascript: URL and a local file
- * the page may not open (it says so in the console).
+ * would navigate), and for a download and a local file the page may not
+ * open (it says so in the console).  A javascript: URL runs in the window.
  */
 static int
 input_link_by_window(
@@ -2457,10 +2457,8 @@ input_link_by_window(
 	int followed;
 	int error;
 
-	/* Only a window whose scripts run navigates, and it downloads nothing. */
+	/* Only a window whose scripts run navigates. */
 	if (page->window == NULL || bind_window_was_terminated(page->window))
-		return 0;
-	if (input_link_downloads(page, node))
 		return 0;
 
 	/* The page's URL, and the link's against it. */
@@ -2473,7 +2471,14 @@ input_link_by_window(
 		return 0;
 	}
 
-	/* A fragment of the document (the same URL without the fragments), or another document the page may open. */
+	/* The window downloads nothing; a javascript: URL runs there even for a download link. */
+	if (strcmp(target.scheme, "javascript") != 0 && input_link_downloads(page, node)) {
+		net_url_release(&current);
+		net_url_release(&target);
+		return 0;
+	}
+
+	/* A fragment of the document (the same URL without the fragments), a javascript: URL, or another document the page may open. */
 	wb_buffer_init(&left);
 	wb_buffer_init(&right);
 	followed = 0;
@@ -2481,7 +2486,7 @@ input_link_by_window(
 		if (target.fragment != NULL && strcmp(wb_buffer_string(&left), wb_buffer_string(&right)) == 0)
 			followed = 1;
 		else
-			followed = strcmp(target.scheme, "javascript") != 0 && page_may_open(wb_buffer_string(&left), href);
+			followed = strcmp(target.scheme, "javascript") == 0 || page_may_open(wb_buffer_string(&left), href);
 	}
 	wb_buffer_release(&left);
 	wb_buffer_release(&right);

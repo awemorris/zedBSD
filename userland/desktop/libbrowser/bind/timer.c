@@ -35,6 +35,7 @@
 /* How long a round of timers runs before it ends for a waiting input or frame, in microseconds. */
 #define TIMER_ROUND_BUDGET_US 16000
 
+static int timer_string_allowed(struct bind_window *window, struct vm_string *code, int *allowed);
 static int timer_add(struct vm_realm *realm, const vm_value *args, unsigned count, int repeat, vm_value *result);
 static int timer_find_due(const struct bind_window *window, uint64_t limit, size_t *index);
 static int timer_run(struct bind_window *window, const struct bind_timer *timer);
@@ -333,12 +334,16 @@ bind_timers_trace(
 		timer = wb_vector_at(&window->timers, index);
 		vm_heap_mark_value(heap, timer->callback);
 		vm_heap_mark_value(heap, timer->arguments);
+		if (timer->incumbent != NULL && timer->incumbent->managed)
+			vm_heap_mark(heap, &timer->incumbent->cell);
 	}
 
 	/* The callbacks of the rendering update that is running. */
 	for (index = 0; index < window->frame_callbacks.count; index++) {
 		timer = wb_vector_at(&window->frame_callbacks, index);
 		vm_heap_mark_value(heap, timer->callback);
+		if (timer->incumbent != NULL && timer->incumbent->managed)
+			vm_heap_mark(heap, &timer->incumbent->cell);
 	}
 
 	/* Succeeded: every queued timer participates in this collection. */
@@ -501,6 +506,7 @@ bind_request_animation_frame(
 	timer.sequence = window->next_sequence;
 	timer.callback = callback;
 	timer.arguments = VM_VALUE_UNDEFINED;
+	timer.incumbent = vm_incumbent_realm(realm->heap);
 
 	/* Registers the completed animation timer before consuming its sequence numbers. */
 	status = wb_vector_push(&window->timers, &timer);
@@ -578,6 +584,38 @@ bind_rendering_request(
 	return 0;
 }
 
+/* Asks the document's Content-Security-Policies whether a string may be made into code by a timer; a report-only policy reports and allows it. */
+static int
+timer_string_allowed(
+	struct bind_window *window,
+	struct vm_string *code,
+	int *allowed)
+{
+	struct bind_csp_request request;
+	struct wb_units source;
+	int status;
+
+	/* The string's text is what the report quotes. */
+	wb_units_init(&source);
+	status = vm_string_append_units(code, &source);
+	if (status != 0) {
+		wb_units_release(&source);
+		return status;
+	}
+
+	/* The check of a string made into code. */
+	*allowed = 1;
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_EVAL;
+	request.text = source.data;
+	request.text_length = source.length;
+	status = bind_csp_check(window, &request, allowed, NULL);
+	wb_units_release(&source);
+
+	/* Succeeded or failed: the verdict is in the caller's flag. */
+	return status;
+}
+
 /* Adds a timer of setTimeout or setInterval from their arguments (handler, delay, arguments...). */
 static int
 timer_add(
@@ -595,6 +633,7 @@ timer_add(
 	vm_value delay_argument;
 	double delay;
 	int callable;
+	int allowed;
 	int status;
 
 	/* The handler: a function, or a string to run as a script. */
@@ -606,6 +645,16 @@ timer_add(
 		if (status != 0)
 			return status;
 		callback = vm_value_cell(code);
+
+		/* A policy that does not allow 'unsafe-eval' keeps a string from becoming a timer: its number is given, and nothing is queued. */
+		status = timer_string_allowed(window, code, &allowed);
+		if (status != 0)
+			return status;
+		if (!allowed) {
+			*result = vm_value_number((double)window->next_timer_id);
+			window->next_timer_id++;
+			return 0;
+		}
 	}
 
 	/* The delay: a number of milliseconds, zero when it is not one or is negative. */
@@ -645,6 +694,7 @@ timer_add(
 	timer.sequence = window->next_sequence;
 	timer.callback = callback;
 	timer.arguments = arguments;
+	timer.incumbent = vm_incumbent_realm(realm->heap);
 
 	/* Publishes the completed timer before consuming its identifiers. */
 	status = wb_vector_push(&window->timers, &timer);
@@ -1015,6 +1065,7 @@ timer_run(
 	struct wb_units source;
 	vm_value arguments[TIMER_ARGUMENTS_MAX];
 	vm_value returned;
+	struct vm_incumbent_saved saved;
 	unsigned count;
 	int is_string;
 	int status;
@@ -1062,7 +1113,11 @@ timer_run(
 	 * could not report is said and the timer's microtasks still run; running
 	 * out of memory or a request to end stops.
 	 */
+	if (timer->incumbent != NULL)
+		vm_incumbent_enter(realm->heap, timer->incumbent, &saved);
 	status = vm_call(realm, timer->callback, vm_value_cell(realm->global), arguments, count, &returned);
+	if (timer->incumbent != NULL)
+		vm_incumbent_leave(realm->heap, &saved);
 	status = bind_callback_status(window, status, timer->animation ? "an animation frame" : "a timer");
 	if (status != 0)
 		return status;

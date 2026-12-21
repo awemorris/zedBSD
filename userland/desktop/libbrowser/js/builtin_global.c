@@ -132,6 +132,13 @@ js_builtin_evaluate_dynamic(
 	vm_value metadata;
 	int status;
 
+	/* The host may refuse to make code out of a string (a Content-Security-Policy without 'unsafe-eval'). */
+	if (realm->compile_strings != NULL) {
+		status = realm->compile_strings(realm, source);
+		if (status != 0)
+			return status;
+	}
+
 	/* The script that is running, which the code made here belongs to. */
 	parent = vm_script_source_of(vm_running_source(realm));
 	if (parent == NULL && realm->caller != NULL && realm->caller != realm)
@@ -540,8 +547,15 @@ global_run_eval(
 	uint16_t flags;
 	int status;
 
-	/* The source's characters. */
+	/* The host may refuse to make code out of a string (a Content-Security-Policy without 'unsafe-eval'). */
 	*result = VM_VALUE_UNDEFINED;
+	if (realm->compile_strings != NULL) {
+		status = realm->compile_strings(realm, source);
+		if (status != 0)
+			return status;
+	}
+
+	/* The source's characters. */
 	wb_units_init(&units);
 	status = vm_string_append_units(source, &units);
 	if (status != 0) {

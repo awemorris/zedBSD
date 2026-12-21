@@ -128,7 +128,9 @@ struct page_cache_counts {
  * laid_out_images is compared with to lay the page out again.  instance
  * (the view's, borrowed; NULL until the view gives it, when the thread's
  * default instance is used, page_instance) holds the cookies and the Web
- * Storage areas the page sees.
+ * Storage areas the page sees, but for the sessionStorage areas, which are
+ * session_areas (the view's, borrowed, shared by the pages of its top-level
+ * browsing context; NULL: the instance's).
  *
  * The style sheets (sheets.c): sheets is the table of the page's parsed
  * sheets (<style> texts and fetched sheets, by location);
@@ -184,6 +186,9 @@ struct page_remote_response {
 	/* The origins of the documents that embed the frame, nearest first, each ended by LF ("null" for an opaque one). */
 	const char *ancestor_origins;
 	size_t ancestor_origins_length;
+	/* The response's header lines (one "Name: value" and LF each), which the document's Content-Security-Policies are read from (NULL or empty: none). */
+	const char *headers;
+	size_t headers_length;
 	/* The target name of the frame (its window.name), UTF-8 (NULL or empty: none). */
 	const char *name;
 	size_t name_length;
@@ -347,6 +352,7 @@ struct page {
 	/* The count of frames, shared with the page that embeds this one. */
 	struct bind_frame_tally *frame_tally;
 	struct browser_instance *instance;
+	struct wb_vector *session_areas;
 	uint32_t images_generation;
 	uint32_t laid_out_images;
 	struct wb_vector sheets;
@@ -569,6 +575,8 @@ int page_frame_policy_check(const char *headers, size_t headers_length, const ch
 /* The sandboxing flags the Content-Security-Policy headers of a document's response set (frame-policy.c). */
 unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 int page_origin_sandboxed(const struct page *page);
+/* Gives a window the Content-Security-Policies a response's headers carry (frame-policy.c). */
+int page_policy_install(struct bind_window *window, const char *headers, size_t headers_length, const char *self);
 /* Puts the page's document in the sandbox its headers set, before its first script runs (page.c). */
 void page_sandbox_add(struct page *page, unsigned flags);
 
@@ -760,7 +768,10 @@ size_t page_net_pending(const struct net_loader *loader);
 void page_net_wait(struct net_loader *loader, int timeout);
 void page_net_process(struct net_loader *loader);
 int page_net_is_remote(const char *location);
-int page_net_fetch(struct net_loader *loader, const char *location, int kind, page_request_done done, void *context, struct net_request **request);
+int page_net_fetch(struct net_loader *loader, const char *location, int kind, const char *referrer, page_request_done done, void *context, struct net_request **request);
+int page_referrer_send(struct page *page, struct bind_window *window, struct wb_buffer *text, struct net_send *send);
+int page_set_referrer(struct page *page, const char *referrer, const char *url);
+int page_referrer_text(struct page *page, struct wb_buffer *text);
 void page_net_cancel(struct net_request *request);
 int page_net_result(const struct net_request *request, const unsigned char **bytes, size_t *length, const char **url);
 const char *page_net_reason(const struct net_request *request);
@@ -861,9 +872,10 @@ struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, doub
 int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);
 
-/* Web Storage (storage.c): the window's calls, and the release of an instance's areas. */
+/* Web Storage (storage.c): the window's calls, the release of an instance's or a view's areas, and the view's sessionStorage areas a page uses. */
 const struct bind_storage_calls *page_storage_calls(void);
 void page_storage_release(struct wb_vector *areas);
+void page_set_session_areas(struct page *page, struct wb_vector *areas);
 void page_set_console(struct page *page, page_console console, void *context);
 
 /* The program's authenticators for WebAuthn (NULL: the page has none), and the window calls that reach them (script.c). */

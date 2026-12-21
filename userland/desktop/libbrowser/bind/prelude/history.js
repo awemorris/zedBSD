@@ -46,8 +46,9 @@
     function resolveURL(u) { var r = parseURL(String(u), String(baseURL())); return r ? r[0] : null; }
     // Whether the document's URL can become u without loading another document: the same origin and credentials, and
     // besides http and https the same path (file) or the same path and query (any other scheme).
-    function canRewrite(u) {
-      var a = parseURL(String(u)), b = parseURL(docURL());
+    function canRewrite(u) { return rewritable(u, docURL()); }
+    function rewritable(u, d) {
+      var a = parseURL(String(u)), b = parseURL(String(d));
       if (!a || !b) return false;
       if (a[2] !== b[2] || a[3] !== b[3] || a[4] !== b[4] || a[5] !== b[5]) return false;
       if (a[2] === 'http:' || a[2] === 'https:') return true;
@@ -97,7 +98,7 @@
     var classicState = null;
     // The document an entry belongs to: the entries of the documents that came before this one in its frame are carried over to it.
     var docId = uuid();
-    var handover = null;
+    var handover = null, handoverSame = false, handoverURL = '';
     function makeEntry(url, navState, classic, from) {
       return { url: url, key: uuid(), id: uuid(), navState: navState, classic: classic, scroll: null,
         scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false };
@@ -489,6 +490,15 @@
     // The step a navigation under way adds to the top-level page's joint session history, recorded once this document is
     // left for it (a navigation replaced by another, or one whose response brings no document, adds none).
     var pendingJoint = null;
+    // Hands the entries to the document that loads next.  A state that cannot be cloned (a Blob, say) is left out of the
+    // entries rather than the whole history.
+    function putHandover(h) {
+      function bare(e) {
+        return { url: e.url, key: e.key, id: e.id, navState: null, classic: null, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef };
+      }
+      if (native.handoverPut(h)) return;
+      native.handoverPut({ url: h.url, type: h.type, current: h.current, from: h.from ? bare(h.from) : null, entries: h.entries.map(bare) });
+    }
     function leaveForDocument(o) {
       var frame = null, list, target, index, old, h, step = null;
       frame = native.frameElement();
@@ -522,12 +532,12 @@
       pendingJoint = step;
       if (o.attribute) {
         // The frame's element sets the source: the document loads from the attribute, with these entries.
-        Object.defineProperty(frame, '__zedNav', { value: h, writable: true, configurable: true, enumerable: false });
+        putHandover(h);
         return true;
       }
-      Object.defineProperty(frame, '__zedNav', { value: h, writable: true, configurable: true, enumerable: false });
+      putHandover(h);
       if (native.navigateFrame(o.url)) return true;
-      delete frame.__zedNav;
+      native.handoverClear();
       pendingJoint = null;
       return false;
     }
@@ -539,7 +549,7 @@
       if (pendingJoint) { jointRecord(pendingJoint[0], pendingJoint[1]); pendingJoint = null; }
       if (e.persisted) return;
       frame = native.frameElement();
-      if (!frame || frame.__zedNav || initialBlank()) return;
+      if (!frame || native.handoverPending() || initialBlank()) return;
       if (frame.getAttribute('srcdoc') !== null) {
         url = 'about:srcdoc';
       } else if (frame.getAttribute('src') !== null) {
@@ -557,24 +567,51 @@
       list.splice(current + 1);
       list.push(target);
       index = list.length - 1;
-      Object.defineProperty(frame, '__zedNav', { value: { url: url, type: 'push', current: index, from: packEntry(old), entries: list.map(packEntry) },
-        writable: true, configurable: true, enumerable: false });
+      putHandover({ url: url, type: 'push', current: index, from: packEntry(old), entries: list.map(packEntry) });
     });
-    // The document that was loaded after another of its frame: the entries are the ones that were handed over.
+    // The document that was loaded after another of its frame: the entries are the ones that were handed over (read
+    // into this window's heap: nothing in them is an object of the document that wrote them).
     function unpackEntry(r) {
-      return { url: r.url, key: r.key, id: r.id, navState: r.navState ? { v: structuredClone(r.navState.v) } : null,
-        classic: r.classic ? { v: structuredClone(r.classic.v) } : null, scroll: null, scrollMode: r.scrollMode, nhe: null, docId: r.docId, noRef: !!r.noRef };
+      return { url: String(r.url), key: String(r.key), id: String(r.id), navState: r.navState ? { v: r.navState.v } : null,
+        classic: r.classic ? { v: r.classic.v } : null, scroll: null, scrollMode: r.scrollMode === 'manual' ? 'manual' : 'auto', nhe: null,
+        docId: String(r.docId), noRef: !!r.noRef };
     }
-    function adoptHandover() {
-      var h = handover, i, fromEntry = null;
+    // The origin of a URL, serialized ("null" for an opaque one or one that does not parse).
+    function originOf(u) { var r = parseURL(String(u)); return r ? r[1] : 'null'; }
+    // A document of another origin may have written anything in the handover: it keeps no state of an entry, and the
+    // document it navigated from is none the entries tell.  For one of this document's origin, an entry of another origin
+    // keeps no state for this document and, but for the current one of a traversal, no navigation state either.
+    // An entry this document's URL cannot become without a load is another document's.
+    function adoptHandover(same, url) {
+      var h = handover, i, e, own = originOf(url), fromEntry = null;
+      if (!Array.isArray(h.entries) || h.entries.length > 0xffff || h.current !== (h.current >>> 0) || h.current >= h.entries.length) return null;
       entries = h.entries.map(unpackEntry);
       current = h.current;
       docId = entries[current].docId;
+      for (i = 0; i < entries.length; i++) {
+        e = entries[i];
+        if (!same) {
+          e.classic = null;
+          e.navState = null;
+        } else if (own === 'null' || originOf(e.url) !== own) {
+          e.classic = null;
+          if (i !== current || h.type === 'traverse') e.navState = null;
+        }
+        if (i !== current && (!same || (e.docId === docId && !rewritable(e.url, url)))) e.docId = uuid();
+      }
       entries[current].url = null;
       classicState = entries[current].classic ? deserialize(entries[current].classic) : null;
-      for (i = 0; h.from && i < entries.length; i++) if (entries[i].key === h.from.key && entries[i].id === h.from.id) fromEntry = entries[i];
-      if (!fromEntry && h.from) fromEntry = unpackEntry(h.from);
-      return new NavigationActivation(KEY, fromEntry ? nhe(fromEntry) : null, nhe(entries[current]), h.type);
+      for (i = 0; same && h.from && i < entries.length; i++) if (entries[i].key === h.from.key && entries[i].id === h.from.id) fromEntry = entries[i];
+      if (same && !fromEntry && h.from) {
+        // An entry the document that handed over does not list is another document's, whatever it says.
+        fromEntry = unpackEntry(h.from);
+        fromEntry.docId = uuid();
+        if (own === 'null' || originOf(fromEntry.url) !== own) {
+          fromEntry.classic = null;
+          fromEntry.navState = null;
+        }
+      }
+      return new NavigationActivation(KEY, fromEntry ? nhe(fromEntry) : null, nhe(entries[current]), TYPES.indexOf(h.type) < 0 ? 'push' : h.type);
     }
 
     // Fires the navigate event of a navigation; o has the navigation's type, url, destination entry (a traversal),
@@ -674,13 +711,30 @@
       });
     }
 
+    // A javascript: URL runs the rest of the URL, percent-decoded, as a script of this window in a task of its own
+    // (no navigate event).  A string it yields would become the document's content; that is not done here.
+    var evaluate = g.eval;
+    function percentDecode(s) {
+      return s.replace(/(?:%[0-9A-Fa-f]{2})+/g, function (m) {
+        var bytes, i;
+        try { return decodeURIComponent(m); } catch (e) { /* bytes that are not UTF-8 are decoded with replacement characters */ }
+        bytes = new Uint8Array(m.length / 3);
+        for (i = 0; i < bytes.length; i++) bytes[i] = parseInt(m.substr(i * 3 + 1, 2), 16);
+        return new TextDecoder().decode(bytes);
+      });
+    }
+    function runJavascriptURL(url) {
+      var source = percentDecode(url.slice(url.indexOf(':') + 1));
+      setTimeout(function () { evaluate(source); }, 0);
+    }
+
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
     // gets its navigate event.
     function navigateTo(url, o) {
       var handling = o.history, now = docURL(), f;
       if (o.sourceElement === undefined && g.__zedSource) { o.sourceElement = g.__zedSource; delete g.__zedSource; }
       if (o.formData === undefined && g.__zedForm) { o.formData = g.__zedForm; delete g.__zedForm; }
-      if (/^javascript:/i.test(url)) return;
+      if (/^javascript:/i.test(url)) { runJavascriptURL(url); return; }
       // A page that is not a local file cannot navigate to one.
       if (/^file:/i.test(url) && !/^file:/i.test(now)) return;
       if (handling === 'auto') handling = url === now ? 'replace' : 'push';
@@ -754,8 +808,7 @@
     function keepForReuse() {
       var frame = native.frameElement();
       if (!frame || !initialBlank()) return;
-      Object.defineProperty(frame, '__zedNavListeners', { value: { added: navigation._added || [], handlers: navigation._handlers || {} },
-        writable: true, configurable: true, enumerable: false });
+      native.keepListeners({ added: navigation._added || [], handlers: navigation._handlers || {} });
     }
 
     // The frame's element is about to load a source from an attribute: the navigate event fires, and false says a listener
@@ -763,10 +816,10 @@
     function attributeNavigate(url) {
       var frame = native.frameElement();
       if (!frame || !native.fullyActive()) return true;
-      delete frame.__zedNav;
+      native.handoverClear();
       pendingJoint = null;
       fireNavigate({ type: 'push', url: url, navState: null, sameDocument: false, attribute: true });
-      return !!frame.__zedNav || initialBlank();
+      return native.handoverPending() || initialBlank();
     }
     class Navigation extends EventTarget {
       constructor(key) {
@@ -1038,46 +1091,11 @@
       } catch (e) { /* another origin */ }
       return null;
     }
-    // The window named in the frames of a window's document, and of the same-origin frames inside them (in tree order); skip is a window left out,
-    // and out (when given) takes the frame element of the window found.
-    function namedIn(w, name, skip, depth, out) {
-      var list, i, el, cw, found;
-      if (depth > 64) return null;
-      try { list = w.document.querySelectorAll('iframe, frame'); } catch (e) { return null; }
-      for (i = 0; i < list.length; i++) {
-        el = list[i];
-        if (native.frameName(el) === name) {
-          cw = el.contentWindow;
-          if (cw && cw !== skip) {
-            if (out) out.element = el;
-            return cw;
-          }
-          continue;
-        }
-        if (!native.frameHasWindow(el)) continue;
-        cw = el.contentWindow;
-        if (!cw || cw === skip || !sameOriginWindow(cw)) continue;
-        found = namedIn(cw, name, skip, depth + 1, out);
-        if (found) return found;
-      }
-      return null;
-    }
-    function namedFrame(name, out) {
-      var root, p, found;
+    // The window a name finds (a frame's name or a top-level window's): this window, its descendants, and the frames of its tree that it may
+    // navigate (see native.frameFind); a window it may not reach that u names is pointed at u at once (out.navigated).
+    function namedFrame(name, out, u) {
       if (typeof name !== 'string' || name === '' || /^_/.test(name)) return null;
-      if (g.name === name) return g;
-      found = namedIn(g, name, null, 0, out);
-      if (found) return found;
-      // A sandboxed document navigates no window but itself and its descendants (the top, by name too, needs allow-top-navigation).
-      if (native.sandboxFlags() & SANDBOX_NAVIGATION) return null;
-      // The top of the same-origin ancestors, and the frames of its whole tree besides this window's own.
-      root = g;
-      try {
-        for (p = g.parent; p && p !== root && sameOriginWindow(p); p = root.parent) root = p;
-      } catch (e) { /* another origin */ }
-      if (root === g) return null;
-      if (root.name === name) return root;
-      return namedIn(root, name, g, 0, out);
+      return native.frameFind(name, out, u === undefined ? null : u);
     }
     // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).
     function otherOrigin(w, u) {
@@ -1085,11 +1103,9 @@
       try { w.location.href = u; } catch (e) { return null; }
       return true;
     }
-    // A window of another origin that a name found, through its frame element (el, when the name was a frame's) or its location's href.
-    function namedOther(w, el, u) {
-      // A javascript: URL navigates only a window of the same origin.
+    // A window of another origin that a name found, through its location's href (a javascript: URL navigates only a window of the same origin).
+    function namedOther(w, u) {
       if (/^\s*javascript:/i.test(u)) return false;
-      if (el && native.frameNavigate(el, u)) return true;
       return otherOrigin(w, u);
     }
     // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.
@@ -1115,7 +1131,7 @@
       try { return navigateNamed(name, u, source, formData, user); } finally { native.setNavigationActivation(false); }
     }
     function navigateNamed(name, u, source, formData, user) {
-      var w, f = native.sandboxFlags(), found = { element: null };
+      var w, f = native.sandboxFlags(), out = { navigated: false };
       if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && g.parent === g.top)) {
         if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
         w = sameOriginWindow(g.top) || otherOrigin(g.top, u);
@@ -1123,13 +1139,16 @@
         if (f & SANDBOX_NAVIGATION) return sandboxRefused('the target is not its own descendant', u);
         w = sameOriginWindow(g.parent) || otherOrigin(g.parent, u);
       } else {
-        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, found);
-        // A window of another origin (or of an opaque one) is navigated through its frame or its location's href; a window that a name found
-        // is never left for another (when it cannot be navigated, nothing is).
-        if (w && !sameOriginWindow(w)) return namedOther(w, found.element, u) === true;
+        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, out, /^\s*javascript:/i.test(u) ? null : u);
+        // A window of another origin (or of an opaque one) is navigated by the native that found it, or through its location's href; a
+        // window that a name found is never left for another (when it cannot be navigated, nothing is).
+        if (out.navigated) return true;
+        if (w && !sameOriginWindow(w)) return namedOther(w, u) === true;
         // A user's click with no window to open it in opens it in place of the top-level page, as there is no new window here: a sandbox
         // must allow popups, and the top's navigation too (allow-popups-to-escape-sandbox only spares a new window the sandbox, and the
         // top-level page is not a new window).
+        // A script URL is not a page to open in place of the top-level page: it runs in the window it is navigated in, and there is none.
+        if (!w && user && /^javascript:/i.test(u)) return false;
         if (!w && user) {
           if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
           if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
@@ -1151,7 +1170,7 @@
     (function () {
       var nativeOpen = g.open;
       def(g, 'open', function open(url, name) {
-        var w, u, found = { element: null };
+        var w, u, out = { navigated: false };
         // The window itself: a navigation of this one (none with no URL).
         if (typeof name === 'string' && /^\s*_self\s*$/i.test(name)) {
           u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);
@@ -1166,12 +1185,12 @@
           u = resolveURL(url);
           return u !== null && navigateTarget(name, u, null, undefined, false) ? w : null;
         }
-        w = namedFrame(name, found);
+        u = typeof name === 'string' && url !== undefined && url !== null && String(url) !== '' ? resolveURL(url) : null;
+        w = namedFrame(name, out, u === null || /^\s*javascript:/i.test(u) ? null : u);
         if (w) {
-          u = url === undefined || url === null || String(url) === '' ? null : resolveURL(url);
-          if (u !== null) {
+          if (u !== null && !out.navigated) {
             if (sameOriginWindow(w)) { try { w.location.assign(u); } catch (e) { /* refused */ } }
-            else namedOther(w, found.element, u);
+            else namedOther(w, u);
           }
           return w;
         }
@@ -1365,7 +1384,7 @@
       target = native.elementTarget(link, null);
       u = resolveURL(href);
       if (u === null) return;
-      download = !svg && link.hasAttribute('download') ? link.getAttribute('download') : null;
+      download = !svg && link.hasAttribute('download') && !/^javascript:/i.test(u) ? link.getAttribute('download') : null;
       if (download !== null) {
         fireNavigate({ type: 'push', url: u, navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });
         return;
@@ -1409,7 +1428,8 @@
         if (data === undefined) return;
         if (method !== 'post') {
           query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
-          u = withQuery(u, query);
+          // A javascript: action runs as it is: the entries are not a query on a script.
+          if (!/^javascript:/i.test(u)) u = withQuery(u, query);
           data = null;
         }
         setTimeout(function () { navigateTarget(target, u, submitter || form, data, user === true); }, 0);
@@ -1421,7 +1441,7 @@
       handling = native.loadEnded() ? 'auto' : 'replace';
       if (method !== 'post') {
         query = data ? native.formQuery(form, Array.from(data, function (e) { return [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; })) : '';
-        u = withQuery(u, query);
+        if (!/^javascript:/i.test(u)) u = withQuery(u, query);
         data = null;
       }
       setTimeout(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data }); }, 0);
@@ -1453,8 +1473,8 @@
       var frame = null, h;
       frame = native.frameElement();
       if (!frame) return;
-      h = frame.__zedNav;
-      if (h) { delete frame.__zedNav; handover = h; }
+      h = native.handoverTake();
+      if (h && h[0] !== null && typeof h[0] === 'object') { handover = h[0]; handoverSame = h[1]; handoverURL = h[2]; }
     })();
     var navigation = new Navigation(KEY);
     // A frame whose document was loaded from a resource says so, so that its element can ask it before another source is set.
@@ -1463,13 +1483,10 @@
       if (frame && !initialBlank()) Object.defineProperty(frame, '__zedLoaded', { value: true, writable: true, configurable: true, enumerable: false });
     })();
     (function () {
-      var frame = native.frameElement(), kept, type, same = false;
+      var frame = native.frameElement(), kept, type;
       if (!frame) return;
-      kept = frame.__zedNavListeners;
-            if (!kept) return;
-      delete frame.__zedNavListeners;
-      try { same = new URL(frame.ownerDocument.URL).origin === new URL(g.document.URL).origin; } catch (e) { same = false; }
-      if (!same) return;
+      kept = native.takeListeners();
+      if (!kept) return;
       kept.added.forEach(function (a) { navigation.addEventListener(a.type, a.callback, a.options); });
       for (type in kept.handlers) {
         if (Object.prototype.hasOwnProperty.call(kept.handlers, type) && kept.handlers[type] && typeof kept.handlers[type].f === 'function')
@@ -1478,8 +1495,10 @@
     })();
     var activation;
     if (handover) {
-      activation = adoptHandover();
-    } else {
+      try { activation = adoptHandover(handoverSame, handoverURL); } catch (e) { activation = null; }
+      if (!activation) { entries = []; current = 0; docId = uuid(); classicState = null; }
+    }
+    if (!entries.length) {
       entries.push(makeEntry(null, null, null, null));
       activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
     }
