@@ -47,6 +47,7 @@ static const char prelude_source_0[] =
 	"  var SYMBOL_TO_STRING_TAG = Symbol.toStringTag;\n"
 	"  // What the check of a URL another window is navigated to makes (a page may replace the methods of strings and of regular expressions).\n"
 	"  var REGEXP_TEST = UNCURRY(RegExp.prototype.test), STRING_SLICE = UNCURRY(String.prototype.slice), STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);\n"
+	"  var STRING_TO_LOWER_CASE = UNCURRY(String.prototype.toLowerCase);\n"
 	"  // What the loader of import() uses (a page may replace these globals while a script of it is running).\n"
 	"  var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, OBJECT_KEYS = Object.keys;\n"
 	"  // The two functions animation.js gives view-transitions.js: how long the animations a script gave to the pseudo-elements still run, and whether\n"
@@ -174,13 +175,13 @@ static const char prelude_source_0[] =
 	"          for (pair of init) {\n"
 	"            p = Array.from(pair);\n"
 	"            if (p.length !== 2) throw new TypeError(\"Failed to construct 'URLSearchParams': Each pair must be an iterable [name, value] tuple\");\n"
-	"            this._l.push([String(p[0]), String(p[1])]);\n"
+	"            this._l.push([SAFE_STRING(p[0]), SAFE_STRING(p[1])]);\n"
 	"          }\n"
 	"        } else {\n"
-	"          Object.keys(init).forEach(function (k) { this._l.push([k, String(init[k])]); }, this);\n"
+	"          Object.keys(init).forEach(function (k) { this._l.push([k, SAFE_STRING(init[k])]); }, this);\n"
 	"        }\n"
 	"      } else {\n"
-	"        this._parse(String(init));\n"
+	"        this._parse(SAFE_STRING(init));\n"
 	"      }\n"
 	"    }\n"
 	"    _parse(s) {\n"
@@ -195,20 +196,20 @@ static const char prelude_source_0[] =
 	"    }\n"
 	"    _changed() { if (this._u) this._u._setSearch(this.toString()); }\n"
 	"    get size() { return this._l.length; }\n"
-	"    append(k, v) { this._l.push([String(k), String(v)]); this._changed(); }\n"
+	"    append(k, v) { this._l.push([SAFE_STRING(k), SAFE_STRING(v)]); this._changed(); }\n"
 	"    delete(k, v) {\n"
-	"      k = String(k);\n"
-	"      this._l = this._l.filter(function (e) { return !(e[0] === k && (v === undefined || e[1] === String(v))); });\n"
+	"      k = SAFE_STRING(k);\n"
+	"      this._l = this._l.filter(function (e) { return !(e[0] === k && (v === undefined || e[1] === SAFE_STRING(v))); });\n"
 	"      this._changed();\n"
 	"    }\n"
-	"    get(k) { k = String(k); for (var i = 0; i < this._l.length; i++) if (this._l[i][0] === k) return this._l[i][1]; return null; }\n"
-	"    getAll(k) { k = String(k); return this._l.filter(function (e) { return e[0] === k; }).map(function (e) { return e[1]; }); }\n"
+	"    get(k) { k = SAFE_STRING(k); for (var i = 0; i < this._l.length; i++) if (this._l[i][0] === k) return this._l[i][1]; return null; }\n"
+	"    getAll(k) { k = SAFE_STRING(k); return this._l.filter(function (e) { return e[0] === k; }).map(function (e) { return e[1]; }); }\n"
 	"    has(k, v) {\n"
-	"      k = String(k);\n"
-	"      return this._l.some(function (e) { return e[0] === k && (v === undefined || e[1] === String(v)); });\n"
+	"      k = SAFE_STRING(k);\n"
+	"      return this._l.some(function (e) { return e[0] === k && (v === undefined || e[1] === SAFE_STRING(v)); });\n"
 	"    }\n"
 	"    set(k, v) {\n"
-	"      k = String(k); v = String(v);\n"
+	"      k = SAFE_STRING(k); v = SAFE_STRING(v);\n"
 	"      var found = false;\n"
 	"      this._l = this._l.filter(function (e) {\n"
 	"        if (e[0] !== k) return true;\n"
@@ -243,12 +244,12 @@ static const char prelude_source_0[] =
 	"  }\n"
 	"  class URL {\n"
 	"    constructor(url, base) {\n"
-	"      var r = parseURL(String(url), base === undefined ? undefined : String(base));\n"
+	"      var r = parseURL(SAFE_STRING(url), base === undefined ? undefined : SAFE_STRING(base));\n"
 	"      if (!r) throw new TypeError(\"Failed to construct 'URL': Invalid URL\");\n"
 	"      hidden(this, '_r', r);\n"
 	"      hidden(this, '_sp', null);\n"
 	"    }\n"
-	"    static canParse(url, base) { return !!parseURL(String(url), base === undefined ? undefined : String(base)); }\n"
+	"    static canParse(url, base) { return !!parseURL(SAFE_STRING(url), base === undefined ? undefined : SAFE_STRING(base)); }\n"
 	"    static parse(url, base) { try { return new URL(url, base); } catch (e) { return null; } }\n"
 	"    static createObjectURL(object) {\n"
 	"      var url, bytes, record = null;\n"
@@ -260,16 +261,16 @@ static const char prelude_source_0[] =
 	"      if (g.Blob && object instanceof g.Blob) {\n"
 	"        // The record is made before either table is filled, and the bytes are read once.\n"
 	"        bytes = object._bytes;\n"
-	"        record = ArrayBuffer.isView(bytes) ? [bytes, String(object._type)] : null;\n"
+	"        record = ArrayBuffer.isView(bytes) ? [bytes, SAFE_STRING(object._type)] : null;\n"
 	"      }\n"
-	"      objectUrls.set(url, object);\n"
+	"      objectUrls.set(url, object);\n";
+static const char prelude_source_1[] =
 	"      if (record !== null) objectUrlBlobs[url] = record;\n"
 	"      return url;\n"
 	"    }\n"
-	"    static revokeObjectURL(url) {\n";
-static const char prelude_source_1[] =
+	"    static revokeObjectURL(url) {\n"
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'revokeObjectURL' on 'URL': 1 argument required, but only 0 present.\");\n"
-	"      var key = String(url);\n"
+	"      var key = SAFE_STRING(url);\n"
 	"      objectUrls.delete(key);\n"
 	"      delete objectUrlBlobs[key];\n"
 	"    }\n"
@@ -279,14 +280,14 @@ static const char prelude_source_1[] =
 	"      reparse(this, rest + (s ? '?' + s : '') + hash);\n"
 	"    }\n"
 	"    get href() { return this._r[0]; }\n"
-	"    set href(v) { if (!reparse(this, String(v))) throw new TypeError(\"Failed to set the 'href' property on 'URL': Invalid URL\"); }\n"
+	"    set href(v) { if (!reparse(this, SAFE_STRING(v))) throw new TypeError(\"Failed to set the 'href' property on 'URL': Invalid URL\"); }\n"
 	"    get origin() { return this._r[1]; }\n"
 	"    get protocol() { return this._r[2]; }\n"
-	"    set protocol(v) { v = String(v).replace(/:.*$/, ''); reparse(this, v + ':' + this._r[0].slice(this._r[2].length)); }\n"
+	"    set protocol(v) { v = SAFE_STRING(v).replace(/:.*$/, ''); reparse(this, v + ':' + this._r[0].slice(this._r[2].length)); }\n"
 	"    get username() { return this._r[3]; }\n"
-	"    set username(v) { this._auth(encodeURIComponent(String(v)), this._r[4]); }\n"
+	"    set username(v) { this._auth(encodeURIComponent(SAFE_STRING(v)), this._r[4]); }\n"
 	"    get password() { return this._r[4]; }\n"
-	"    set password(v) { this._auth(this._r[3], encodeURIComponent(String(v))); }\n"
+	"    set password(v) { this._auth(this._r[3], encodeURIComponent(SAFE_STRING(v))); }\n"
 	"    _auth(u, p) {\n"
 	"      var h = this._r[0], m = /^([a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/)([^\\/?#]*@)?(.*)$/.exec(h);\n"
 	"      if (!m) return;\n"
@@ -298,20 +299,20 @@ static const char prelude_source_1[] =
 	"      reparse(this, m[1] + (m[2] || '') + host + m[4]);\n"
 	"    }\n"
 	"    get host() { return this._r[5]; }\n"
-	"    set host(v) { v = String(v); if (v) this._host(v); }\n"
+	"    set host(v) { v = SAFE_STRING(v); if (v) this._host(v); }\n"
 	"    get hostname() { return this._r[6]; }\n"
-	"    set hostname(v) { v = String(v); if (v) this._host(v + (this._r[7] ? ':' + this._r[7] : '')); }\n"
+	"    set hostname(v) { v = SAFE_STRING(v); if (v) this._host(v + (this._r[7] ? ':' + this._r[7] : '')); }\n"
 	"    get port() { return this._r[7]; }\n"
-	"    set port(v) { v = String(v).replace(/[^0-9].*$/, ''); this._host(this._r[6] + (v ? ':' + v : '')); }\n"
+	"    set port(v) { v = SAFE_STRING(v).replace(/[^0-9].*$/, ''); this._host(this._r[6] + (v ? ':' + v : '')); }\n"
 	"    get pathname() { return this._r[8]; }\n"
 	"    set pathname(v) {\n"
-	"      v = String(v);\n"
+	"      v = SAFE_STRING(v);\n"
 	"      var h = this._r[0], m = /^([a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/[^\\/?#]*)([^?#]*)(.*)$/.exec(h);\n"
 	"      if (!m) return;\n"
 	"      reparse(this, m[1] + (v.charAt(0) === '/' ? '' : '/') + v.replace(/\\?/g, '%3F').replace(/#/g, '%23') + m[3]);\n"
 	"    }\n"
 	"    get search() { return this._r[9]; }\n"
-	"    set search(v) { v = String(v); if (v.charAt(0) === '?') v = v.slice(1); this._setSearch(v); }\n"
+	"    set search(v) { v = SAFE_STRING(v); if (v.charAt(0) === '?') v = v.slice(1); this._setSearch(v); }\n"
 	"    get searchParams() {\n"
 	"      if (!this._sp) {\n"
 	"        var sp = new URLSearchParams(this._r[9]);\n"
@@ -322,7 +323,7 @@ static const char prelude_source_1[] =
 	"    }\n"
 	"    get hash() { return this._r[10]; }\n"
 	"    set hash(v) {\n"
-	"      v = String(v); if (v.charAt(0) === '#') v = v.slice(1);\n"
+	"      v = SAFE_STRING(v); if (v.charAt(0) === '#') v = v.slice(1);\n"
 	"      var h = this._r[0], i = h.indexOf('#');\n"
 	"      reparse(this, (i < 0 ? h : h.slice(0, i)) + (v ? '#' + v : ''));\n"
 	"    }\n"
@@ -573,9 +574,9 @@ static const char prelude_source_1[] =
 	"      return stateOf(x).neutered ? 2 : 1;\n"
 	"    },\n"
 	"    carry: function (p) { return portExport(p); },\n"
-	"    adopt: function (id) {\n"
-	"      var p = new MessagePort(KEY), s = stateOf(p), next;\n";
+	"    adopt: function (id) {\n";
 static const char prelude_source_2[] =
+	"      var p = new MessagePort(KEY), s = stateOf(p), next;\n"
 	"      // An end this heap already stands for is not claimed again, and a claim that fails leaves the port closed without a number.\n"
 	"      next = MAP_HAS(remotePorts, id) ? 0 : native.portClaim(id);\n"
 	"      if (!next) { s.open = false; return p; }\n"
@@ -802,20 +803,20 @@ static const char prelude_source_2[] =
 	"    }\n"
 	"    // URLs are parsed by the native parser (a page may replace URL's getters): its parts are href, origin, protocol,\n"
 	"    // username, password, host, hostname, port, pathname, search and hash.\n"
-	"    function resolveURL(u) { var r = parseURL(String(u), String(baseURL())); return r ? r[0] : null; }\n"
+	"    function resolveURL(u) { var r = parseURL(SAFE_STRING(u), SAFE_STRING(baseURL())); return r ? r[0] : null; }\n"
 	"    // A URL Location's setters and methods are given is read against the base of the window whose script set it, which\n"
 	"    // need not be this one.\n"
 	"    function navigatorURL(u) {\n"
 	"      var b = native.navigatorBase(), r;\n"
 	"      if (b === null) return resolveURL(u);\n"
-	"      r = parseURL(String(u), String(b));\n"
+	"      r = parseURL(SAFE_STRING(u), SAFE_STRING(b));\n"
 	"      return r ? r[0] : null;\n"
 	"    }\n"
 	"    // Whether the document's URL can become u without loading another document: the same origin and credentials, and\n"
 	"    // besides http and https the same path (file) or the same path and query (any other scheme).\n"
 	"    function canRewrite(u) { return rewritable(u, docURL()); }\n"
 	"    function rewritable(u, d) {\n"
-	"      var a = parseURL(String(u)), b = parseURL(String(d));\n"
+	"      var a = parseURL(SAFE_STRING(u)), b = parseURL(SAFE_STRING(d));\n"
 	"      if (!a || !b) return false;\n"
 	"      if (a[2] !== b[2] || a[3] !== b[3] || a[4] !== b[4] || a[5] !== b[5]) return false;\n"
 	"      if (a[2] === 'http:' || a[2] === 'https:') return true;\n"
@@ -868,11 +869,11 @@ static const char prelude_source_2[] =
 	"    // The session history entries of this document, oldest first, and the current one.\n"
 	"    var entries = [];\n"
 	"    var current = 0;\n"
-	"    var classicState = null;\n"
+	"    var classicState = null;\n";
+static const char prelude_source_3[] =
 	"    // The document an entry belongs to: the entries of the documents that came before this one in its frame are carried over to it.\n"
 	"    var docId = uuid();\n"
-	"    var session = null;\n";
-static const char prelude_source_3[] =
+	"    var session = null;\n"
 	"    // An entry of a frame has the handle its frame's history knows it by (0 in a top-level window, whose history is the program's).\n"
 	"    function makeEntry(url, navState, classic, from) {\n"
 	"      return { url: url, key: uuid(), id: uuid(), navState: navState, classic: classic, scroll: null,\n"
@@ -1160,11 +1161,11 @@ static const char prelude_source_3[] =
 	"      var changed = focusChanged, list, i, active;\n"
 	"      focusChanged = false;\n"
 	"      if (changed || n.focusReset === 'manual') return;\n"
-	"      list = document.querySelectorAll('[autofocus]');\n"
+	"      list = document.querySelectorAll('[autofocus]');\n";
+static const char prelude_source_4[] =
 	"      for (i = 0; i < list.length; i++) {\n"
 	"        if (list[i].disabled || typeof list[i].focus !== 'function') continue;\n"
-	"        list[i].focus();\n";
-static const char prelude_source_4[] =
+	"        list[i].focus();\n"
 	"        if (document.activeElement === list[i]) return;\n"
 	"      }\n"
 	"      active = document.activeElement;\n"
@@ -1443,10 +1444,10 @@ static const char prelude_source_4[] =
 	"        return;\n"
 	"      }\n"
 	"      if (intercepted) {\n"
-	"        from = nhe(entries[current]);\n"
-	"        transition = new NavigationTransition(KEY, o.type, from);\n"
-	"        if (o.type === 'traverse') suppressScroll = true;\n";
+	"        from = nhe(entries[current]);\n";
 static const char prelude_source_5[] =
+	"        transition = new NavigationTransition(KEY, o.type, from);\n"
+	"        if (o.type === 'traverse') suppressScroll = true;\n"
 	"        if (o.type === 'push' || o.type === 'replace') updateURLAndHistory(o.url, o.classic || serialize(null), o.type);\n"
 	"        else if (o.type === 'reload') entriesChanged(from, 'reload', []);\n"
 	"        else o.commit();\n"
@@ -1697,9 +1698,9 @@ static const char prelude_source_5[] =
 	"        return traverseToKey(entries[current - 1].key, options);\n"
 	"      }\n"
 	"      forward(options) {\n"
-	"        if (native.isOpaque()) return earlyError(domError('InvalidStateError', \"Failed to execute 'forward' on 'Navigation': The document has an opaque origin.\"));\n"
-	"        options = dictionary(options, 'NavigationOptions');\n";
+	"        if (native.isOpaque()) return earlyError(domError('InvalidStateError', \"Failed to execute 'forward' on 'Navigation': The document has an opaque origin.\"));\n";
 static const char prelude_source_6[] =
+	"        options = dictionary(options, 'NavigationOptions');\n"
 	"        if (!active()) return earlyError(domError('InvalidStateError', \"Failed to execute 'forward' on 'Navigation': The document is not fully active.\"));\n"
 	"        if (shownRange()[1] <= current) return earlyError(domError('InvalidStateError', \"Failed to execute 'forward' on 'Navigation': Cannot go forward.\"));\n"
 	"        return traverseToKey(entries[current + 1].key, options);\n"
@@ -1987,9 +1988,9 @@ static const char prelude_source_6[] =
 	"      if (/^\\s*javascript:/i.test(u)) return false;\n"
 	"      return otherOrigin(w, u, entries);\n"
 	"    }\n"
-	"    // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.\n"
-	"    var SANDBOX_POPUPS = 0x1, SANDBOX_TOP = 0x2, SANDBOX_TOP_USER = 0x4, SANDBOX_FORMS = 0x10, SANDBOX_NAVIGATION = 0x200;\n";
+	"    // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.\n";
 static const char prelude_source_7[] =
+	"    var SANDBOX_POPUPS = 0x1, SANDBOX_TOP = 0x2, SANDBOX_TOP_USER = 0x4, SANDBOX_FORMS = 0x10, SANDBOX_NAVIGATION = 0x200;\n"
 	"    // Whether this document's sandbox lets it navigate the top-level window (a user's navigation, or a script's).\n"
 	"    function topAllowed(user) {\n"
 	"      var f = native.sandboxFlags();\n"
@@ -2253,9 +2254,9 @@ static const char prelude_source_7[] =
 	"    function viewShown(w, k) {\n"
 	"      return viewIndex(w, k) || k === 'postMessage' || k === 'closed' || k === 'window' || k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'length' ||\n"
 	"        k === 'focus' || k === 'blur' || k === 'close' || k === 'location';\n"
-	"    }\n"
-	"    function viewBlocked() { return new SAFE_DOM_EXCEPTION('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }\n";
+	"    }\n";
 static const char prelude_source_8[] =
+	"    function viewBlocked() { return new SAFE_DOM_EXCEPTION('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }\n"
 	"    function viewNoop() {}\n"
 	"    // Location's navigation of the window w, as the window whose script asked (what names the setter or the method for the error).\n"
 	"    function viewNavigate(w, url, replacing, what) {\n"
@@ -2513,10 +2514,10 @@ static const char prelude_source_8[] =
 	"      if (!frame) return;\n"
 	"      session = native.historyTake();\n"
 	"    })();\n"
-	"    var navigation = new Navigation(KEY);\n"
-	"    // A frame whose document was loaded from a resource says so, so that its element can ask it before another source is set.\n"
-	"    (function () {\n";
+	"    var navigation = new Navigation(KEY);\n";
 static const char prelude_source_9[] =
+	"    // A frame whose document was loaded from a resource says so, so that its element can ask it before another source is set.\n"
+	"    (function () {\n"
 	"      var frame = native.frameElement();\n"
 	"      if (frame && !initialBlank()) Object.defineProperty(frame, '__zedLoaded', { value: true, writable: true, configurable: true, enumerable: false });\n"
 	"    })();\n"
@@ -2554,10 +2555,10 @@ static const char prelude_source_9[] =
 	"  // A secure context: https, a file, or a host that is the machine itself (localhost, 127.x.x.x, ::1).\n"
 	"  // The page's address is not known when this runs (the window starts at about:blank), so it is asked at each use.\n"
 	"  function secureContext() {\n"
-	"    var host = String(location.hostname || '').toLowerCase();\n"
+	"    var host = STRING_TO_LOWER_CASE(SAFE_STRING(location.hostname || ''));\n"
 	"    if (location.protocol === 'https:' || location.protocol === 'file:') return true;\n"
 	"    if (location.protocol !== 'http:') return false;\n"
-	"    return host === 'localhost' || /\\.localhost$/.test(host) || /^127\\.\\d+\\.\\d+\\.\\d+$/.test(host) || host === '[::1]';\n"
+	"    return host === 'localhost' || REGEXP_TEST(/\\.localhost$/, host) || REGEXP_TEST(/^127\\.\\d+\\.\\d+\\.\\d+$/, host) || host === '[::1]';\n"
 	"  }\n"
 	"  if (!('isSecureContext' in g)) {\n"
 	"    Object.defineProperty(g, 'isSecureContext', {\n"
@@ -2568,7 +2569,7 @@ static const char prelude_source_9[] =
 	"  }\n"
 	"  // navigator.userAgentData: the browser's brands, as the Sec-CH-UA headers say them (undefined outside a secure context).\n"
 	"  if (g.navigator) (function () {\n"
-	"    var info = String(native.agentData()).split('|');\n"
+	"    var info = SAFE_STRING(native.agentData()).split('|');\n"
 	"    var build = info[1], family = info[2], bits = info[3], osVersion = info[4], osName = info[5];\n"
 	"    var brandNames = [], brandMajors = [], brandFulls = [], at;\n"
 	"    for (at = 0; at < +info[6]; at++) {\n"
@@ -2814,13 +2815,13 @@ static const char prelude_source_9[] =
 	"    def(g, 'SVGAnimatedString', SVGAnimatedString);\n"
 	"    // One handle per element and attribute, so that el.className === el.className.\n"
 	"    function handle(element, href) {\n"
-	"      var map = href ? HREFS : CLASSES, h;\n"
+	"      var map = href ? HREFS : CLASSES, h;\n";
+static const char prelude_source_10[] =
 	"      if (NAMESPACE(element) !== SVG) throw new TypeError('Illegal invocation');\n"
 	"      h = WEAK_MAP_GET(map, element);\n"
 	"      if (!h) {\n"
 	"        h = new SVGAnimatedString(TOKEN, element, href);\n"
-	"        WEAK_MAP_SET(map, element, h);\n";
-static const char prelude_source_10[] =
+	"        WEAK_MAP_SET(map, element, h);\n"
 	"      }\n"
 	"      return h;\n"
 	"    }\n"
@@ -3112,14 +3113,14 @@ static const char prelude_source_10[] =
 	"      if (type === 'time' && lo === lo && hi === hi && lo > hi) {\n"
 	"        f.rangeUnderflow = f.rangeOverflow = n < lo && n > hi;\n"
 	"      } else {\n"
-	"        f.rangeUnderflow = lo === lo && n < lo;\n"
+	"        f.rangeUnderflow = lo === lo && n < lo;\n";
+static const char prelude_source_11[] =
 	"        f.rangeOverflow = hi === hi && n > hi;\n"
 	"      }\n"
 	"      s = STEPS[type];\n"
 	"      step = attr(el, 'step');\n"
 	"      if (step !== null && step.toLowerCase() === 'any') return f;\n"
-	"      step = parse('number', step);\n";
-static const char prelude_source_11[] =
+	"      step = parse('number', step);\n"
 	"      step = step === step && step > 0 ? step : s[0];\n"
 	"      if (type === 'month' || type === 'date' || type === 'week') step = Math.max(1, Math.round(step));\n"
 	"      step *= s[1];\n"
@@ -3398,12 +3399,12 @@ static const char prelude_source_11[] =
 	"    class PerformancePaintTiming {\n"
 	"      constructor(key) { if (key !== KEY) throw new TypeError('Illegal constructor'); }\n"
 	"      get name() { return this._n; }\n"
-	"      get entryType() { return 'paint'; }\n"
+	"      get entryType() { return 'paint'; }\n";
+static const char prelude_source_12[] =
 	"      get startTime() { return this._t; }\n"
 	"      get duration() { return 0; }\n"
 	"      toJSON() { return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration }; }\n"
-	"    }\n";
-static const char prelude_source_12[] =
+	"    }\n"
 	"    if (Entry) Object.setPrototypeOf(PerformancePaintTiming.prototype, Entry.prototype);\n"
 	"    tag(PerformancePaintTiming, 'PerformancePaintTiming');\n"
 	"    var paints = [];\n"
@@ -3686,10 +3687,10 @@ static const char prelude_source_12[] =
 	"    }\n"
 	"    HTMLElementCtor.prototype = Native.prototype;\n"
 	"    Object.defineProperty(Native.prototype, 'constructor', { value: HTMLElementCtor, writable: true, configurable: true, enumerable: false });\n"
-	"    Object.setPrototypeOf(HTMLElementCtor, Object.getPrototypeOf(Native));\n"
-	"    Object.defineProperty(HTMLElementCtor, 'name', { value: 'HTMLElement', configurable: true });\n"
-	"    def(g, 'HTMLElement', HTMLElementCtor);\n";
+	"    Object.setPrototypeOf(HTMLElementCtor, Object.getPrototypeOf(Native));\n";
 static const char prelude_source_13[] =
+	"    Object.defineProperty(HTMLElementCtor, 'name', { value: 'HTMLElement', configurable: true });\n"
+	"    def(g, 'HTMLElement', HTMLElementCtor);\n"
 	"    // The element interfaces made from the native HTMLElement inherit from the one just defined (HTMLAnchorElement's parent is HTMLElement).\n"
 	"    Object.getOwnPropertyNames(g).forEach(function (key) {\n"
 	"      var C;\n"
@@ -3948,9 +3949,9 @@ static const char prelude_source_13[] =
 	"        var get = function () { return held(this)[k]; };\n"
 	"        OBJECT_DEFINE_PROPERTY(get, 'name', { __proto__: null, value: 'get ' + k, configurable: true });\n"
 	"        OBJECT_DEFINE_PROPERTY(C.prototype, k, { __proto__: null, get: get, enumerable: true, configurable: true });\n"
-	"      })(fields[i][0]);\n"
-	"      // The legacy initializer: the arguments are converted first, and an event that is being dispatched is left as it is.\n";
+	"      })(fields[i][0]);\n";
 static const char prelude_source_14[] =
+	"      // The legacy initializer: the arguments are converted first, and an event that is being dispatched is left as it is.\n"
 	"      if (name === 'StorageEvent') OBJECT_DEFINE_PROPERTY(C.prototype, 'initStorageEvent', { __proto__: null, writable: true, enumerable: true, configurable: true,\n"
 	"        value: function initStorageEvent(type) {\n"
 	"          var h = held(this), a = arguments, v;\n"
@@ -4270,13 +4271,13 @@ static const char prelude_source_14[] =
 	"          }\n"
 	"          return v;\n"
 	"        },\n"
-	"        set: function (t, k, v) { var ok = REFLECT_SET(t, k, v, t); rule._commit(); return ok; }\n"
+	"        set: function (t, k, v) { var ok = REFLECT_SET(t, k, v, t); rule._commit(); return ok; }\n";
+static const char prelude_source_15[] =
 	"      });\n"
 	"    }\n"
 	"\n"
 	"    class CSSGroupingRule extends CSSRule {\n"
-	"      get cssRules() {\n";
-static const char prelude_source_15[] =
+	"      get cssRules() {\n"
 	"        if (!this._list) hidden(this, '_list', arrayList(this));\n"
 	"        return this._list;\n"
 	"      }\n"
@@ -4606,9 +4607,9 @@ static const char prelude_source_15[] =
 	"      scratchStyle(rule, text);\n"
 	"      return rule;\n"
 	"    }\n"
-	"    function makeKeyframe(src, sheet, parent) {\n"
-	"      var r = parseRule(src), rule = newRule(CSSKeyframeRule);\n";
+	"    function makeKeyframe(src, sheet, parent) {\n";
 static const char prelude_source_16[] =
+	"      var r = parseRule(src), rule = newRule(CSSKeyframeRule);\n"
 	"      hidden(rule, '_kind', 'keyframe');\n"
 	"      hidden(rule, '_sheet', sheet);\n"
 	"      hidden(rule, '_parent', parent);\n"
