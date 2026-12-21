@@ -77,6 +77,9 @@ static int model_file_name(const char *name);
 static int model_keyword(const char *word, const char *first, const char *second, const char *third);
 static int model_fail(struct model_reader *reader, const char *format, ...) __attribute__((format(printf, 2, 3)));
 static int model_error(struct mview_model *model, const char *format, ...) __attribute__((format(printf, 2, 3)));
+static void model_plain_mean(const struct mview_texture *texture, float mean[3]);
+static uint32_t model_plain_alpha(const struct mview_texture *texture, double u, double v);
+static int model_plain_keep(const struct mview_model *model, const struct mview_material *material, const uint32_t *triangle);
 
 /*
  * The keywords of the text format and the functions that apply their lines.
@@ -161,6 +164,78 @@ mview_model_free(
 
 	/* Succeeded: the model owns nothing. */
 	return;
+}
+
+/*
+ * Prepares the plain colouring, which samples no texture.
+ *
+ * Fills each material's colour (the material's own times the mean of its
+ * texture's opaque texels) and each group's index list, with every cut-out
+ * triangle that is transparent at its centre left out.
+ */
+uint32_t
+mview_model_plain(
+	const struct mview_model *model,
+	uint32_t *indices,
+	struct mview_group *groups,
+	float (*colors)[4])
+{
+	const struct mview_material *material;
+	const struct mview_group *source;
+	const struct mview_texture *texture;
+	float mean[3];
+	uint32_t kept;
+	uint32_t group;
+	uint32_t entry;
+	uint32_t corner;
+	uint32_t triangle[3];
+	int keep;
+
+	/* Every index not kept stays zero. */
+	memset(indices, 0, (size_t)model->triangle_count * 3U * sizeof(*indices));
+
+	/* Gives each material its colour, mixed with the mean of its texture's opaque texels. */
+	for (entry = 0U; entry < model->material_count; entry++) {
+		material = &model->materials[entry];
+		mean[0] = 1.0f;
+		mean[1] = 1.0f;
+		mean[2] = 1.0f;
+		if (material->texture >= 0 && (uint32_t)material->texture < model->texture_count) {
+			texture = &model->textures[material->texture];
+			model_plain_mean(texture, mean);
+		}
+		colors[entry][0] = material->color[0] * mean[0];
+		colors[entry][1] = material->color[1] * mean[1];
+		colors[entry][2] = material->color[2] * mean[2];
+		colors[entry][3] = material->color[3];
+	}
+
+	/* Copies each group's triangles in order, leaving out the transparent cut-out ones. */
+	kept = 0U;
+	for (group = 0U; group < model->group_count; group++) {
+		source = &model->groups[group];
+		material = &model->materials[source->material];
+		groups[group].material = source->material;
+		groups[group].first = kept;
+		groups[group].count = 0U;
+		for (entry = 0U; entry + 2U < source->count; entry += 3U) {
+			for (corner = 0U; corner < 3U; corner++)
+				triangle[corner] = model->indices[source->first + entry + corner];
+
+			/* A cut-out triangle whose centre texel is transparent is not drawn. */
+			keep = model_plain_keep(model, material, triangle);
+			if (keep == 0)
+				continue;
+
+			for (corner = 0U; corner < 3U; corner++)
+				indices[kept + corner] = triangle[corner];
+			kept += 3U;
+			groups[group].count += 3U;
+		}
+	}
+
+	/* Reports how many indices the groups hold in all. */
+	return kept;
 }
 
 /* Reads and checks every line of model.txt, then sorts the triangles into groups. */
@@ -1341,4 +1416,131 @@ model_error(
 
 	/* Reports the refusal to the caller. */
 	return -1;
+}
+
+/* Reports the mean colour of a texture's opaque texels, 0 to 1 a channel, or white when none is opaque. */
+static void
+model_plain_mean(
+	const struct mview_texture *texture,
+	float mean[3])
+{
+	uint64_t sum[3];
+	uint64_t opaque;
+	uint64_t count;
+	uint64_t texel;
+	const uint8_t *pixel;
+
+	/* A texture with no pixels contributes no colour of its own. */
+	mean[0] = 1.0f;
+	mean[1] = 1.0f;
+	mean[2] = 1.0f;
+	if (texture->pixels == NULL)
+		return;
+
+	/* Sums the colour of every texel that is opaque enough to be seen. */
+	sum[0] = 0U;
+	sum[1] = 0U;
+	sum[2] = 0U;
+	opaque = 0U;
+	count = (uint64_t)texture->width * texture->height;
+	for (texel = 0U; texel < count; texel++) {
+		pixel = texture->pixels + texel * 4U;
+		if (pixel[3] < MVIEW_PLAIN_ALPHA_MIN)
+			continue;
+		sum[0] += pixel[0];
+		sum[1] += pixel[1];
+		sum[2] += pixel[2];
+		opaque++;
+	}
+
+	/* No opaque texel leaves the colour as the material's own. */
+	if (opaque == 0U)
+		return;
+
+	/* The mean of each channel, scaled to the range 0 to 1. */
+	mean[0] = (float)((double)sum[0] / (255.0 * (double)opaque));
+	mean[1] = (float)((double)sum[1] / (255.0 * (double)opaque));
+	mean[2] = (float)((double)sum[2] / (255.0 * (double)opaque));
+
+	/* Succeeded: the mean is in place. */
+	return;
+}
+
+/* Reports the alpha of the texel a texture coordinate falls on, wrapping the coordinate; zero when it is not a number. */
+static uint32_t
+model_plain_alpha(
+	const struct mview_texture *texture,
+	double u,
+	double v)
+{
+	uint32_t x;
+	uint32_t y;
+	uint64_t texel;
+	int finite_u;
+	int finite_v;
+
+	/* A texture without pixels counts as transparent. */
+	if (texture->pixels == NULL)
+		return 0U;
+
+	/* A coordinate that is not finite counts as transparent. */
+	finite_u = isfinite(u);
+	finite_v = isfinite(v);
+	if (finite_u == 0 || finite_v == 0)
+		return 0U;
+
+	/* Wraps the coordinate into 0 to 1 and finds its column and row. */
+	u = u - floor(u);
+	v = v - floor(v);
+	x = (uint32_t)(u * (double)texture->width);
+	y = (uint32_t)(v * (double)texture->height);
+	if (x >= texture->width)
+		x = texture->width - 1U;
+	if (y >= texture->height)
+		y = texture->height - 1U;
+
+	/* The alpha is the fourth byte of the RGBA texel. */
+	texel = (uint64_t)y * texture->width + x;
+
+	/* Reports the texel's alpha. */
+	return texture->pixels[texel * 4U + 3U];
+}
+
+/* Decides whether a triangle is drawn: every triangle but a cut-out one transparent at its centre. */
+static int
+model_plain_keep(
+	const struct mview_model *model,
+	const struct mview_material *material,
+	const uint32_t *triangle)
+{
+	const struct mview_texture *texture;
+	double u;
+	double v;
+	uint32_t alpha;
+	uint32_t corner;
+
+	/* Only a cut-out material with a texture has a centre to look at. */
+	if (material->alpha != MVIEW_ALPHA_CUTOUT)
+		return 1;
+	if (material->texture < 0 || (uint32_t)material->texture >= model->texture_count)
+		return 1;
+
+	/* A corner outside the vertex array cannot be looked up, so the triangle is left out. */
+	for (corner = 0U; corner < 3U; corner++) {
+		if (triangle[corner] >= model->vertex_count)
+			return 0;
+	}
+
+	/* The centroid of the three texture coordinates. */
+	u = ((double)model->vertices[triangle[0]].uv[0] + (double)model->vertices[triangle[1]].uv[0] + (double)model->vertices[triangle[2]].uv[0]) / 3.0;
+	v = ((double)model->vertices[triangle[0]].uv[1] + (double)model->vertices[triangle[1]].uv[1] + (double)model->vertices[triangle[2]].uv[1]) / 3.0;
+
+	/* The texel under the centroid decides. */
+	texture = &model->textures[material->texture];
+	alpha = model_plain_alpha(texture, u, v);
+	if (alpha < MVIEW_PLAIN_ALPHA_MIN)
+		return 0;
+
+	/* Succeeded: the triangle is opaque enough at its centre. */
+	return 1;
 }

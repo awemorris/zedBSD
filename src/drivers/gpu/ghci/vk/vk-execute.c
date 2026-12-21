@@ -427,8 +427,10 @@ static int image_of(struct exec *exec, uint64_t identity, const struct ghci_vk_i
 static uint64_t image_slice(const struct ghci_vk_image *image, uint64_t base, uint32_t level, uint32_t layer, uint32_t z);
 static int transfer_allowed(struct exec *exec);
 static int has_blitter(struct exec *exec);
+static int has_fill_blitter(struct exec *exec);
 static int clear_draw_wanted(struct exec *exec, uint32_t format, uint32_t samples);
 static int clear_draw_alone(const struct ghci_vk_pass_references *references);
+static int host_color_clear(struct exec *exec, const struct ghci_vk_image_view *view, uint32_t format, uint32_t samples, const uint32_t *value);
 static void clear_draw(struct exec *exec, enum ghci_vk_meta_kind kind, const uint32_t *rect, const uint32_t *value);
 static int depth_draw_wanted(struct exec *exec, uint32_t format, uint32_t samples);
 static int meta_run(struct exec *exec, const struct ghci_vk_meta_dispatch *dispatch);
@@ -3167,6 +3169,10 @@ subpass_begin(
 				kern_memcpy(draw_value, clear->color[index], 16U);
 			else if (at < exec->pass.clear_count)
 				kern_memcpy(draw_value, exec->pass.clear[at], 16U);
+
+			/* Host memory the processor writes: the pass's first begin of the attachment is cleared by it, with no draw. */
+			if (clear == NULL && host_color_clear(exec, view, attachment->format, subpass->samples, draw_value))
+				draw_cleared = 0;
 		}
 		desc.colors[index].va = view->va + view_layer(exec, view);
 		desc.colors[index].row_pitch = view->row_pitch;
@@ -4175,6 +4181,26 @@ has_blitter(
 }
 
 /*
+ * Reports whether the device has a blit engine that fills (one without
+ * scaling still makes 1:1 fills): the command processor then clears a
+ * render pass's attachments with the blitter's fills, not pixel by pixel.
+ */
+static int
+has_fill_blitter(
+	struct exec *exec)
+{
+	int has;
+
+	/* A blit engine, with or without scaling. */
+	has = ghci_caps_has(&exec->session->device->caps, GHCI_HAS_BLT);
+	if (!has)
+		return 0;
+
+	/* Succeeded: the processor's clears are the blitter's fills. */
+	return 1;
+}
+
+/*
  * Reports whether a colour attachment of a format and samples is cleared
  * by the driver's clear draw: on a device without the blitter (whose
  * command processor would write each pixel itself), a single-sampled
@@ -4195,8 +4221,8 @@ clear_draw_wanted(
 	uint32_t traits;
 	int error;
 
-	/* No blitter and one sample (the triangle reaches past the viewport's corners and is accepted whole). */
-	if (has_blitter(exec))
+	/* No filling blitter and one sample (the triangle reaches past the viewport's corners and is accepted whole). */
+	if (has_fill_blitter(exec))
 		return 0;
 	if (samples != 1U)
 		return 0;
@@ -4239,8 +4265,8 @@ depth_draw_wanted(
 	uint32_t traits;
 	int error;
 
-	/* No blitter and one sample. */
-	if (has_blitter(exec))
+	/* No filling blitter and one sample. */
+	if (has_fill_blitter(exec))
 		return 0;
 	if (samples != 1U)
 		return 0;
@@ -4278,6 +4304,234 @@ clear_draw_alone(
 	}
 
 	/* Succeeded: colour 0 is the only one. */
+	return 1;
+}
+
+/*
+ * The linear value of each sRGB byte, in units of 1/2^24: the table that
+ * the encode of a clear colour searches (the processor has no floating
+ * point to take a power with).
+ */
+static const uint32_t clear_srgb_linear[256] = {
+	0x000000U, 0x0013e4U, 0x0027c9U, 0x003badU, 0x004f91U, 0x006376U, 0x00775aU, 0x008b3eU,
+	0x009f23U, 0x00b307U, 0x00c6ebU, 0x00db52U, 0x00f0f2U, 0x0107c4U, 0x011fccU, 0x013910U,
+	0x015393U, 0x016f5bU, 0x018c6bU, 0x01aac7U, 0x01ca74U, 0x01eb75U, 0x020dcfU, 0x023185U,
+	0x02569cU, 0x027d17U, 0x02a4faU, 0x02ce48U, 0x02f905U, 0x032535U, 0x0352dbU, 0x0381fbU,
+	0x03b297U, 0x03e4b5U, 0x041855U, 0x044d7dU, 0x04842fU, 0x04bc6eU, 0x04f63eU, 0x0531a2U,
+	0x056e9cU, 0x05ad30U, 0x05ed61U, 0x062f32U, 0x0672a5U, 0x06b7bfU, 0x06fe81U, 0x0746eeU,
+	0x079109U, 0x07dcd6U, 0x082a57U, 0x08798eU, 0x08ca7eU, 0x091d2bU, 0x097196U, 0x09c7c3U,
+	0x0a1fb4U, 0x0a796bU, 0x0ad4ecU, 0x0b3238U, 0x0b9153U, 0x0bf23eU, 0x0c54fdU, 0x0cb992U,
+	0x0d1fffU, 0x0d8846U, 0x0df26bU, 0x0e5e70U, 0x0ecc56U, 0x0f3c21U, 0x0fadd2U, 0x10216dU,
+	0x1096f2U, 0x110e66U, 0x1187c9U, 0x12031fU, 0x128068U, 0x12ffa9U, 0x1380e3U, 0x140417U,
+	0x148949U, 0x15107bU, 0x1599aeU, 0x1624e5U, 0x16b222U, 0x174167U, 0x17d2b6U, 0x186612U,
+	0x18fb7cU, 0x1992f7U, 0x1a2c84U, 0x1ac825U, 0x1b65deU, 0x1c05afU, 0x1ca79bU, 0x1d4ba3U,
+	0x1df1caU, 0x1e9a12U, 0x1f447dU, 0x1ff10cU, 0x209fc1U, 0x2150a0U, 0x2203a9U, 0x22b8deU,
+	0x237041U, 0x2429d5U, 0x24e59aU, 0x25a394U, 0x2663c4U, 0x27262bU, 0x27eaccU, 0x28b1a8U,
+	0x297ac2U, 0x2a461aU, 0x2b13b4U, 0x2be390U, 0x2cb5b1U, 0x2d8a18U, 0x2e60c8U, 0x2f39c1U,
+	0x301506U, 0x30f298U, 0x31d279U, 0x32b4acU, 0x339931U, 0x34800aU, 0x35693aU, 0x3654c1U,
+	0x3742a2U, 0x3832deU, 0x392578U, 0x3a1a6fU, 0x3b11c8U, 0x3c0b82U, 0x3d07a0U, 0x3e0623U,
+	0x3f070dU, 0x400a60U, 0x41101dU, 0x421845U, 0x4322dcU, 0x442fe2U, 0x453f58U, 0x465141U,
+	0x47659dU, 0x487c70U, 0x4995b9U, 0x4ab17bU, 0x4bcfb8U, 0x4cf070U, 0x4e13a6U, 0x4f395bU,
+	0x506190U, 0x518c48U, 0x52b983U, 0x53e944U, 0x551b8bU, 0x56505bU, 0x5787b4U, 0x58c199U,
+	0x59fe0aU, 0x5b3d0aU, 0x5c7e9aU, 0x5dc2bbU, 0x5f096fU, 0x6052b7U, 0x619e95U, 0x62ed0aU,
+	0x643e18U, 0x6591c0U, 0x66e804U, 0x6840e5U, 0x699c65U, 0x6afa84U, 0x6c5b45U, 0x6dbea9U,
+	0x6f24b1U, 0x708d5fU, 0x71f8b5U, 0x7366b2U, 0x74d75aU, 0x764aaeU, 0x77c0aeU, 0x79395cU,
+	0x7ab4baU, 0x7c32c9U, 0x7db38bU, 0x7f3700U, 0x80bd2bU, 0x82460cU, 0x83d1a5U, 0x855ff7U,
+	0x86f104U, 0x8884cdU, 0x8a1b54U, 0x8bb499U, 0x8d509fU, 0x8eef65U, 0x9090efU, 0x92353dU,
+	0x93dc50U, 0x95862aU, 0x9732ccU, 0x98e237U, 0x9a946eU, 0x9c4970U, 0x9e0140U, 0x9fbbdeU,
+	0xa1794dU, 0xa3398cU, 0xa4fc9fU, 0xa6c285U, 0xa88b41U, 0xaa56d2U, 0xac253cU, 0xadf67fU,
+	0xafca9cU, 0xb1a194U, 0xb37b6aU, 0xb5581dU, 0xb737b0U, 0xb91a24U, 0xbaff7aU, 0xbce7b2U,
+	0xbed2cfU, 0xc0c0d2U, 0xc2b1bcU, 0xc4a58eU, 0xc69c49U, 0xc895efU, 0xca9280U, 0xcc91ffU,
+	0xce946cU, 0xd099c9U, 0xd2a216U, 0xd4ad56U, 0xd6bb88U, 0xd8ccafU, 0xdae0ccU, 0xdcf7dfU,
+	0xdf11eaU, 0xe12eefU, 0xe34eeeU, 0xe571e9U, 0xe797e0U, 0xe9c0d5U, 0xebeccaU, 0xee1bbfU,
+	0xf04db5U, 0xf282aeU, 0xf4baabU, 0xf6f5aeU, 0xf933b6U, 0xfb74c6U, 0xfdb8deU, 0x1000000U,
+};
+
+/*
+ * Reports a clear colour's float (its bits) as a fraction of one in
+ * units of 1/2^24, clamped to 0 through 1: a negative value and a NaN
+ * are 0, and an infinity or any value of 1 or more is 1.
+ */
+static uint32_t
+clear_unit(
+	uint32_t bits)
+{
+	uint32_t exponent;
+	uint32_t mantissa;
+	uint32_t shift;
+
+	/* Negative, zero and denormal values clear to zero. */
+	if ((bits >> 31) != 0U)
+		return 0U;
+	exponent = (bits >> 23) & 0xffU;
+	mantissa = bits & 0x7fffffU;
+	if (exponent == 0xffU)
+		return mantissa != 0U ? 0U : (1U << 24);
+	if (exponent >= 127U)
+		return 1U << 24;
+	if (exponent == 0U)
+		return 0U;
+
+	/* The value is mantissa * 2^(exponent - 150), in units of 2^-24. */
+	mantissa |= 1U << 23;
+	shift = 126U - exponent;
+	if (shift == 0U)
+		return mantissa;
+	if (shift > 24U)
+		return 0U;
+	return (mantissa + (1U << (shift - 1U))) >> shift;
+}
+
+/* Reports a fraction (in units of 1/2^24) as a normalized byte, to the nearest. */
+static uint32_t
+clear_byte_unorm(
+	uint32_t unit)
+{
+	/* 255 * 2^24 and the half step fit in 32 bits. */
+	return (unit * 255U + (1U << 23)) >> 24;
+}
+
+/* Reports a linear fraction (in units of 1/2^24) as the sRGB byte whose linear value is nearest. */
+static uint32_t
+clear_byte_srgb(
+	uint32_t unit)
+{
+	uint32_t low;
+	uint32_t high;
+	uint32_t middle;
+
+	/* The last byte whose linear value is at most the fraction. */
+	low = 0U;
+	high = 255U;
+	while (low < high) {
+		middle = (low + high + 1U) >> 1;
+		if (clear_srgb_linear[middle] <= unit)
+			low = middle;
+		else
+			high = middle - 1U;
+	}
+
+	/* The nearer of it and the next. */
+	if (low < 255U && unit - clear_srgb_linear[low] > clear_srgb_linear[low + 1U] - unit)
+		low++;
+
+	/* Succeeded: the byte. */
+	return low;
+}
+
+/*
+ * Clears colour attachment 0 of the pass that is begun with the
+ * processor, when its memory is host memory: the whole attachment of a
+ * four-byte format (RGBA or BGRA, normalized or sRGB) of one sample and
+ * one layer, which the clear draw would otherwise cover with the GPU.
+ * The bytes are written when the command buffer is translated, so the
+ * clear is not ordered after earlier work of the GPU on the image: the
+ * caller of the swapchain image has it acquired, and its earlier frame
+ * has completed, before it records the pass.  The colour is the words of
+ * a VkClearColorValue (floats).  Returns 1 when the bytes are written (the
+ * pass loads the attachment and no draw is needed), or 0 for any other
+ * case (the clear draw runs).
+ */
+static int
+host_color_clear(
+	struct exec *exec,
+	const struct ghci_vk_image_view *view,
+	uint32_t format,
+	uint32_t samples,
+	const uint32_t *value)
+{
+	const struct ghci_vk_framebuffer *framebuffer;
+	struct ghci_vk_object *image;
+	struct ghci_vk_object *memory;
+	struct ghci_allocation *allocation;
+	uint8_t pixel[4];
+	uint8_t *row;
+	uint32_t channel[4];
+	uint32_t index;
+	uint32_t x;
+	uint32_t y;
+	uint32_t bgra;
+	uint32_t srgb;
+	uint64_t offset;
+	uint64_t last;
+
+	/* A four-byte colour format of one sample, in the order its bytes are written. */
+	if (samples != 1U)
+		return 0;
+	bgra = 0U;
+	srgb = 0U;
+	switch (format) {
+	case VK_FORMAT_R8G8B8A8_UNORM:
+		break;
+	case VK_FORMAT_R8G8B8A8_SRGB:
+		srgb = 1U;
+		break;
+	case VK_FORMAT_B8G8R8A8_UNORM:
+		bgra = 1U;
+		break;
+	case VK_FORMAT_B8G8R8A8_SRGB:
+		bgra = 1U;
+		srgb = 1U;
+		break;
+	default:
+		return 0;
+	}
+
+	/* The whole attachment, one layer, in the first subpass of the pass. */
+	framebuffer = exec->pass.framebuffer;
+	if (framebuffer->layers != 1U || exec->pass.subpass != 0U || exec->pass.view != 0U)
+		return 0;
+	if (exec->pass.area[0] != 0U || exec->pass.area[1] != 0U ||
+	    exec->pass.area[2] != framebuffer->width || exec->pass.area[3] != framebuffer->height)
+		return 0;
+	if (view->width != framebuffer->width || view->height != framebuffer->height || view->layers != 1U)
+		return 0;
+
+	/* The image's memory is host memory with the processor's view of it. */
+	image = ghci_vk_object_find(exec->session, GHCI_VK_IMAGE, view->image);
+	if (image == NULL || image->as.image.memory == 0U)
+		return 0;
+	memory = ghci_vk_object_find(exec->session, GHCI_VK_MEMORY, image->as.image.memory);
+	if (memory == NULL || memory->as.memory.mapping == NULL || memory->as.memory.allocation == NULL)
+		return 0;
+	allocation = memory->as.memory.allocation;
+	if (allocation->kind != GHCI_MEMORY_HOST || allocation->view == NULL)
+		return 0;
+
+	/* The rows lie within the memory object. */
+	if (view->va < memory->as.memory.mapping->va)
+		return 0;
+	offset = view->va - memory->as.memory.mapping->va;
+	if (view->row_pitch < framebuffer->width * 4U)
+		return 0;
+	last = offset + (uint64_t)(framebuffer->height - 1U) * view->row_pitch + (uint64_t)framebuffer->width * 4U;
+	if (last > memory->as.memory.bytes || last > allocation->bytes)
+		return 0;
+
+	/* The four bytes of a pixel: the colour's channels in red, green, blue, alpha order, then in memory order. */
+	for (index = 0U; index < 4U; index++)
+		channel[index] = clear_unit(value[index]);
+	if (srgb) {
+		for (index = 0U; index < 3U; index++)
+			channel[index] = clear_byte_srgb(channel[index]);
+	} else {
+		for (index = 0U; index < 3U; index++)
+			channel[index] = clear_byte_unorm(channel[index]);
+	}
+	channel[3] = clear_byte_unorm(channel[3]);
+	pixel[0] = (uint8_t)channel[bgra ? 2U : 0U];
+	pixel[1] = (uint8_t)channel[1];
+	pixel[2] = (uint8_t)channel[bgra ? 0U : 2U];
+	pixel[3] = (uint8_t)channel[3];
+
+	/* The first row pixel by pixel, the others as copies of it. */
+	row = allocation->view + offset;
+	for (x = 0U; x < framebuffer->width; x++)
+		kern_memcpy(row + (size_t)x * 4U, pixel, 4U);
+	for (y = 1U; y < framebuffer->height; y++)
+		kern_memcpy(row + (size_t)y * view->row_pitch, row, (size_t)framebuffer->width * 4U);
+
+	/* Succeeded: the attachment is cleared. */
 	return 1;
 }
 
