@@ -1003,12 +1003,28 @@ lex_name(
 	struct css_lexer *lexer,
 	struct wb_units *out)
 {
+	size_t start;
 	int32_t c;
 	int name;
 	int escape;
+	int error;
 
-	/* Takes name characters and escapes. */
+	/* A run of plain name characters is copied at once (a NUL, read as U+FFFD, and escapes are taken below). */
 	wb_units_clear(out);
+	start = lexer->position;
+	for (;;) {
+		if (lexer->position == lexer->length)
+			break;
+		name = lex_is_name(lexer->units[lexer->position]);
+		if (!name)
+			break;
+		lexer->position++;
+	}
+	error = wb_units_append(out, lexer->units + start, lexer->position - start);
+	if (error != 0)
+		lexer->failed = 1;
+
+	/* Takes the name characters and escapes after the run. */
 	for (;;) {
 		c = lex_peek(lexer, 0);
 
