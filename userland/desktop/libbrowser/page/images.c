@@ -558,12 +558,10 @@ images_fetch(
 	struct page_image *known;
 	struct wb_buffer bytes;
 	struct wb_buffer final;
-	struct wb_buffer origin;
 	struct net_response response;
 	struct net_send send;
 	const struct net_send *with;
-	char header[320];
-	int web;
+	char header[BIND_ORIGIN_TEXT_MAX + 16];
 	int borrower;
 	int remote;
 	int blob;
@@ -612,16 +610,10 @@ images_fetch(
 		send.credentials = page_url_own_origin(page, location) ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
 	header[0] = '\0';
 	if (mode != IMAGES_MODE_NONE && remote && page->base != NULL) {
-		wb_buffer_init(&origin);
-		web = 0;
-		if (page->opaque) {
-			snprintf(header, sizeof(header), "Origin: null\r\n");
-			send.headers = header;
-		} else if (images_origin_text(page->base, &web, &origin) == 0 && web) {
-			snprintf(header, sizeof(header), "Origin: %s\r\n", wb_buffer_string(&origin));
+		if (page->origin.kind == BIND_ORIGIN_TUPLE || page_origin_sandboxed(page)) {
+			snprintf(header, sizeof(header), "Origin: %s\r\n", page->origin.text);
 			send.headers = header;
 		}
-		wb_buffer_release(&origin);
 	}
 	if (send.headers != NULL || send.credentials != NET_CREDENTIALS_INCLUDE)
 		with = &send;
@@ -1344,36 +1336,24 @@ images_origin_record(
 	size_t headers_length)
 {
 	struct wb_buffer target;
-	struct wb_buffer owner;
 	int target_web;
-	int owner_web;
-	int same;
 
 	/* Nothing is known until it is told. */
 	image->same_origin = 0;
 	image->cors_anonymous = 0;
 	image->cors_credentials = 0;
 
-	/* A data: URL's bytes are the page's own, and so are those of an object URL the page made. */
-	if (strncmp(final_url, "data:", 5U) == 0 || strncmp(final_url, "blob:", 5U) == 0) {
+	/* A data: URL's bytes, and an object URL's, are the page's own, and so is a picture of its origin (a local file of a local page is the profile its frames have). */
+	if (page_url_own_origin(page, final_url)) {
 		image->same_origin = 1;
 		return;
 	}
 	if (page->base == NULL)
 		return;
 	wb_buffer_init(&target);
-	wb_buffer_init(&owner);
 	target_web = 0;
-	owner_web = 0;
-	if (images_origin_text(final_url, &target_web, &target) != 0 || images_origin_text(page->base, &owner_web, &owner) != 0)
+	if (images_origin_text(final_url, &target_web, &target) != 0)
 		goto done;
-
-	/* A local file of a local page is the profile the page's frames have; the same web origin is the page's (none is an opaque page's). */
-	same = !page->opaque && strcmp(wb_buffer_string(&target), wb_buffer_string(&owner)) == 0;
-	if ((same && !target_web && strcmp(wb_buffer_string(&target), "file") == 0) || (same && target_web && owner_web)) {
-		image->same_origin = 1;
-		goto done;
-	}
 
 	/* Another origin's picture says in its response whether the page's origin may read it. */
 	if (headers == NULL || !target_web)
@@ -1383,7 +1363,6 @@ images_origin_record(
 
 done:
 	wb_buffer_release(&target);
-	wb_buffer_release(&owner);
 }
 
 /*
@@ -1395,26 +1374,8 @@ page_origin_text(
 	const struct page *page,
 	struct wb_buffer *origin)
 {
-	struct wb_buffer text;
-	int web;
-	int error;
-
-	/* A web page's origin; any other page's, and one its headers sandbox, is opaque. */
-	if (page->opaque)
-		return wb_buffer_append_string(origin, "null");
-	web = 0;
-	wb_buffer_init(&text);
-	error = page->base != NULL ? images_origin_text(page->base, &web, &text) : EINVAL;
-	if (error == ENOMEM) {
-		wb_buffer_release(&text);
-		return error;
-	}
-	if (error == 0 && web)
-		error = wb_buffer_append(origin, text.data, text.length);
-	else
-		error = wb_buffer_append_string(origin, "null");
-	wb_buffer_release(&text);
-	return error;
+	/* A web page's origin; any other page's, and one its headers sandbox, is opaque ("null"). */
+	return wb_buffer_append_string(origin, page->origin.text);
 }
 
 /*
@@ -1506,30 +1467,7 @@ page_url_own_origin(
 	const struct page *page,
 	const char *url)
 {
-	struct wb_buffer target;
-	struct wb_buffer owner;
-	int target_web;
-	int owner_web;
-	int same;
-	int own;
-
-	if (strncmp(url, "data:", 5U) == 0 || strncmp(url, "blob:", 5U) == 0)
-		return 1;
-	if (page->base == NULL || page->opaque)
-		return 0;
-	own = 0;
-	wb_buffer_init(&target);
-	wb_buffer_init(&owner);
-	target_web = 0;
-	owner_web = 0;
-	if (images_origin_text(url, &target_web, &target) == 0 && images_origin_text(page->base, &owner_web, &owner) == 0) {
-		same = strcmp(wb_buffer_string(&target), wb_buffer_string(&owner)) == 0;
-		if ((same && !target_web && strcmp(wb_buffer_string(&target), "file") == 0) || (same && target_web && owner_web))
-			own = 1;
-	}
-	wb_buffer_release(&target);
-	wb_buffer_release(&owner);
-	return own;
+	return bind_origin_owns_url(&page->origin, url);
 }
 
 /*

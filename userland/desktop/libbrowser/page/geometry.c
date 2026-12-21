@@ -68,6 +68,7 @@ static void geometry_lines_overflow(const struct layout_box *box, layout_unit *l
 static int geometry_layout(struct page *page);
 static const struct layout_box *geometry_first_box(struct page *page, const struct dom_node *node);
 static int geometry_own_place(const struct layout_box *box);
+static void geometry_scale_rect(const struct layout_box *box, struct layout_rect *rect);
 static const struct layout_box *geometry_box_lookup(void *context, const struct dom_node *node);
 static int geometry_index(struct page *page);
 static size_t geometry_count_boxes(const struct layout_box *box, int depth);
@@ -797,8 +798,9 @@ page_node_rects(
 	if (found == 0)
 		return 0;
 
-	/* The rectangles in pixels. */
+	/* The rectangles in pixels, where they are painted. */
 	for (index = 0; index < found; index++) {
+		geometry_scale_rect(first, &lines[index]);
 		rects[index].x = layout_to_px(lines[index].x);
 		rects[index].y = layout_to_px(lines[index].y);
 		rects[index].width = layout_to_px(lines[index].width);
@@ -1578,6 +1580,13 @@ geometry_tree_box(
 	box->width = layout_to_px(rect.width);
 	box->height = layout_to_px(rect.height);
 
+	/* Where it is painted, under the scales around it. */
+	geometry_scale_rect(first, &rect);
+	box->drawn.x = layout_to_px(rect.x);
+	box->drawn.y = layout_to_px(rect.y);
+	box->drawn.width = layout_to_px(rect.width);
+	box->drawn.height = layout_to_px(rect.height);
+
 	/* The first box: a block (or a replaced or atomic box) has a client area and borders, an inline box not. */
 	block = 0;
 	if (first != NULL) {
@@ -2192,6 +2201,36 @@ geometry_own_place(
 
 	/* Succeeded: a replaced box that stands as a block. */
 	return 1;
+}
+
+/*
+ * Moves a rectangle of a box's layout (its border box or a part of its content) to where it is painted: by the
+ * transform's scale of the box and then of each ancestor, about each one's origin, as the painting scales them.
+ */
+static void
+geometry_scale_rect(
+	const struct layout_box *box,
+	struct layout_rect *rect)
+{
+	const struct layout_box *up;
+	layout_unit origin_x;
+	layout_unit origin_y;
+	layout_unit right;
+	layout_unit bottom;
+	float scale_x;
+	float scale_y;
+
+	/* The box, then each ancestor that scales. */
+	for (up = box; up != NULL; up = up->parent) {
+		if (!layout_paint_scale(up, &scale_x, &scale_y, &origin_x, &origin_y))
+			continue;
+		right = origin_x + (layout_unit)((float)(rect->x + rect->width - origin_x) * scale_x);
+		bottom = origin_y + (layout_unit)((float)(rect->y + rect->height - origin_y) * scale_y);
+		rect->x = origin_x + (layout_unit)((float)(rect->x - origin_x) * scale_x);
+		rect->y = origin_y + (layout_unit)((float)(rect->y - origin_y) * scale_y);
+		rect->width = right - rect->x;
+		rect->height = bottom - rect->y;
+	}
 }
 
 /*

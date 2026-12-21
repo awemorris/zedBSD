@@ -288,6 +288,7 @@ struct bind_webauthn_pending;
 #define BIND_NAVIGATION_REFUSED_TOP_USER	2	/* the top-level window: allow-top-navigation-by-user-activation, without a user's activation */
 #define BIND_NAVIGATION_REFUSED_OTHER		3	/* neither the window itself, a descendant of it, nor its top-level window */
 #define BIND_NAVIGATION_REFUSED_FRAMEBUST	4	/* the top-level window of another origin, from an unsandboxed frame with no user's activation (the console has been told) */
+#define BIND_NAVIGATION_REFUSED_FAMILIAL	5	/* another window that is not the top-level one: the navigator is of an origin neither it nor any ancestor of it has (the console has been told) */
 
 /* A scroll event a rendering update fires: its target (a document node or an element) and its kind. */
 #define BIND_SCROLL_EVENT	0
@@ -407,7 +408,9 @@ struct bind_window {
 	int dark;
 	/* A frame's document is holding its painting (a view transition's update callback is running): the page shows the last one. */
 	int frame_hold;
-	/* The frame's document has an opaque origin (a sandbox without allow-same-origin): its origin is null. */
+	/* The document's origin, fixed when the document is made; a later change of its URL does not change it. */
+	struct bind_origin origin;
+	/* The document's origin is an opaque one (always the same as the origin's kind): its origin is null. */
 	int opaque;
 	/* The document's active sandboxing flags (BIND_SANDBOX_*): its frame's sandbox and its parent's flags, fixed when it is made. */
 	unsigned sandbox;
@@ -837,8 +840,6 @@ int bind_document_scripting(const struct dom_document *document);
 int bind_window_view(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *target, vm_value *result);
 /* The Window a value is the global of (NULL for any other value), found without running any script. */
 int bind_window_of_global(struct vm_realm *realm, vm_value value, struct bind_window **window);
-/* Copies a window's origin, serialized, into origin (the document's own, even when sandboxed to an opaque one). */
-int bind_window_origin(struct bind_window *window, struct wb_buffer *origin);
 /* Records a user's activation of the window, and of its ancestors of this agent. */
 void bind_window_activate(struct bind_window *window);
 /* A window's parent (or, with top set, its outermost ancestor) as the viewer sees it. */

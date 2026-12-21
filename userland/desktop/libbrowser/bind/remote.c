@@ -222,7 +222,7 @@ static const char remote_source[] =
 	"    \"The frame attempting navigation of the top-level window is sandboxed, but the flag of 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' is not set.\",\n"
 	"    \"The frame attempting navigation of the top-level window is sandboxed with the 'allow-top-navigation-by-user-activation' flag, but has no user activation (aka gesture).\",\n"
 	"    'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.',\n"
-	"    null];\n"
+	"    null, null];\n"
 	"  function make(kind, frame, owner) {\n"
 	"    var proxy, location, post, replace, noop;\n"
 	"    function closed() { return native.info(kind, frame, 0) !== 0; }\n"
@@ -1104,16 +1104,7 @@ remote_origin(
 	struct bind_window *window,
 	struct wb_buffer *origin)
 {
-	vm_value value;
-	int status;
-
-	/* The location's origin. */
-	status = bind_location_part(window, BIND_LOCATION_ORIGIN, &value);
-	if (status != 0)
-		return status;
-	if (!vm_value_is_string(value))
-		return wb_buffer_append(origin, "null", 4);
-	return vm_string_to_utf8((struct vm_string *)vm_value_as_cell(value), origin);
+	return wb_buffer_append_string(origin, bind_window_origin(window)->text);
 }
 
 /* A value as a string, in UTF-8. */

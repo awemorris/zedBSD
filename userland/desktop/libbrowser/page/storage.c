@@ -47,15 +47,6 @@
 #define STORAGE_COLLISIONS	16U
 
 /*
- * What a page's scheme means for its storage (storage_scheme_kind).
- */
-enum storage_scheme {
-	STORAGE_SCHEME_OTHER,	/* about:blank and the like: the empty origin, never saved */
-	STORAGE_SCHEME_WEB,	/* http and https: the page's origin */
-	STORAGE_SCHEME_FILE	/* file: one origin for every file */
-};
-
-/*
  * One item: its key and its value, UTF-16 in memory of its own.
  */
 struct storage_item {
@@ -91,7 +82,6 @@ static int storage_remove(void *context, int area, const uint16_t *key, size_t k
 static int storage_clear(void *context, int area);
 static int storage_area_of(struct page *page, int area, struct storage_area **found);
 static int storage_origin(struct page *page, char **origin, int *saved);
-static int storage_scheme_kind(const char *scheme);
 static int storage_find(const struct storage_area *area, const uint16_t *key, size_t key_length, size_t *index);
 static int storage_compare(const uint16_t *left, size_t left_length, const uint16_t *right, size_t right_length);
 static int storage_insert(struct storage_area *area, size_t index, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
@@ -436,9 +426,9 @@ storage_area_of(
 
 /*
  * Finds the origin a page's storage belongs to (an allocated string):
- * an http or https page's origin, "file://" for a file: page, and the
- * empty string for any other; saved says whether its local area is kept
- * in a file.
+ * the origin of an http or https page, "file://" for a file: page, and the
+ * empty string for any other (an opaque origin has none); saved says whether
+ * its local area is kept in a file.
  */
 static int
 storage_origin(
@@ -446,73 +436,26 @@ storage_origin(
 	char **origin,
 	int *saved)
 {
-	struct net_url url;
-	struct wb_buffer text;
-	int kind;
-	int error;
+	const char *text;
 
-	/* No origin until one is found. */
-	*origin = NULL;
+	/* The page's origin, fixed when its document was loaded. */
 	*saved = 0;
-	wb_buffer_init(&text);
-
-	/* The page's URL; a page without one is the empty origin. */
-	error = page_url(page, &url);
-	if (error == ENOMEM)
-		return error;
-	if (error == 0) {
-		/* An http or https page has its origin, a file: page the one of every file. */
-		kind = storage_scheme_kind(url.scheme);
-		if (kind == STORAGE_SCHEME_WEB) {
-			error = net_url_component(&url, NET_URL_ORIGIN, &text);
-			*saved = 1;
-		} else if (kind == STORAGE_SCHEME_FILE) {
-			error = wb_buffer_append_string(&text, "file://");
-			*saved = 1;
-		}
-
-		/* The URL is done with. */
-		net_url_release(&url);
-	}
-
-	/* An origin that could not be written. */
-	if (error != 0) {
-		wb_buffer_release(&text);
-		return error;
+	text = "";
+	if (page->origin.kind == BIND_ORIGIN_TUPLE) {
+		text = page->origin.text;
+		*saved = 1;
+	} else if (page->origin.kind == BIND_ORIGIN_FILE) {
+		text = "file://";
+		*saved = 1;
 	}
 
 	/* The origin's own copy. */
-	*origin = strdup(wb_buffer_string(&text));
-	wb_buffer_release(&text);
+	*origin = strdup(text);
 	if (*origin == NULL)
 		return ENOMEM;
 
 	/* Succeeded: the origin. */
 	return 0;
-}
-
-/* Tells what a URL's scheme means for its page's storage (a storage_scheme). */
-static int
-storage_scheme_kind(
-	const char *scheme)
-{
-	int differs;
-
-	/* http and https. */
-	differs = strcmp(scheme, "http");
-	if (differs == 0)
-		return STORAGE_SCHEME_WEB;
-	differs = strcmp(scheme, "https");
-	if (differs == 0)
-		return STORAGE_SCHEME_WEB;
-
-	/* file. */
-	differs = strcmp(scheme, "file");
-	if (differs == 0)
-		return STORAGE_SCHEME_FILE;
-
-	/* Any other. */
-	return STORAGE_SCHEME_OTHER;
 }
 
 /*

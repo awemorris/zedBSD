@@ -82,9 +82,12 @@ static int prelude_window_out_of_reach(struct vm_realm *realm, vm_value this_val
 static int prelude_window_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_owns_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_relation(struct vm_realm *realm, struct bind_window *source, struct bind_window *target, int *relation);
 static int prelude_navigator_identity(struct bind_window *window, struct wb_buffer *origin, struct wb_buffer *url);
+static int prelude_navigation_familial(struct vm_realm *realm, struct bind_window *window, vm_value kind, int *found, struct wb_buffer *target_text);
 static int prelude_framebusting(struct vm_realm *realm, struct bind_window *window, vm_value kind, const char *target_url, const struct wb_buffer *origin, const struct wb_buffer *url, int *refusal);
 static int prelude_navigation_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1628,15 +1631,7 @@ prelude_navigator_identity(
 {
 	int error;
 
-	if (window->opaque) {
-		error = wb_buffer_append(origin, "null", 4U);
-	} else {
-		error = bind_window_origin(window, origin);
-		if (error != ENOMEM && (error != 0 || origin->length == 0)) {
-			wb_buffer_clear(origin);
-			error = wb_buffer_append(origin, "null", 4U);
-		}
-	}
+	error = wb_buffer_append_string(origin, bind_window_origin(window)->text);
 	if (error != 0)
 		return error;
 	if (window->document != NULL) {
@@ -1740,6 +1735,27 @@ bind_navigation_refusal(
 			refusal = BIND_NAVIGATION_REFUSED_TOP_USER;
 	}
 
+	/* Another window that is not the top-level one: the navigator must be of the origin of it or of an ancestor of it. */
+	if (refusal == 0 && top == 0 && window->navigation_depth != 0U) {
+		wb_buffer_init(&target);
+		status = prelude_navigation_familial(realm, window, kind, &present, &target);
+		if (status == 0 && !present) {
+			wb_buffer_init(&origin);
+			status = wb_buffer_printf(&origin,
+				"Unsafe attempt to initiate navigation for frame %s from frame with URL '%s'. The frame attempting navigation is neither "
+				"same-origin with the target, nor is it the target's parent or opener.",
+				wb_buffer_string(&target), window->navigator_url != NULL ? window->navigator_url : "");
+			if (status == 0) {
+				bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&origin));
+				refusal = BIND_NAVIGATION_REFUSED_FAMILIAL;
+			}
+			wb_buffer_release(&origin);
+		}
+		wb_buffer_release(&target);
+		if (status != 0)
+			return status;
+	}
+
 	/* An unsandboxed frame with no user's activation may navigate the top-level window of another origin only to a place of its own site. */
 	if (refusal == 0 && top == 1 && sandbox == 0U && !activated) {
 		wb_buffer_init(&origin);
@@ -1763,6 +1779,104 @@ bind_navigation_refusal(
 			return status;
 	}
 	*result = vm_value_int32(refusal);
+	return 0;
+}
+
+/*
+ * Tells whether the origin of the window whose script navigates (the running navigation entry's navigator) is the origin of
+ * the window being navigated or of an ancestor of it (*found), for a window that is not the navigator's top-level one.  kind
+ * is the window's proxy of it: the parent of this agent's outermost window (BIND_REMOTE_PARENT), a child of this window of
+ * another agent (BIND_REMOTE_CHILD), or none, when the window itself is navigated.  The windows that embed this agent's
+ * outermost one are known by their origins only.  target_text gets how the console names the window navigated.  An origin
+ * that is opaque equals no other.
+ */
+static int
+prelude_navigation_familial(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	vm_value kind,
+	int *found,
+	struct wb_buffer *target_text)
+{
+	struct bind_window *root;
+	struct bind_window *parent;
+	struct wb_buffer url;
+	const char *navigator;
+	const char *lines;
+	const char *end;
+	size_t navigator_length;
+	size_t length;
+	unsigned depth;
+	int parent_kind;
+	int status;
+
+	/* A navigator of no origin is of none of theirs. */
+	*found = 0;
+	navigator = window->navigator_origin;
+	parent_kind = kind == vm_value_int32(BIND_REMOTE_PARENT);
+	if (navigator == NULL || navigator[0] == '\0' || strcmp(navigator, "null") == 0)
+		navigator = NULL;
+	navigator_length = navigator != NULL ? strlen(navigator) : 0U;
+
+	/* The window itself and its ancestors of this agent (the window of a parent's proxy is already one of them). */
+	root = window;
+	for (depth = 0; depth < 64U && root->parent_global != NULL; depth++) {
+		status = bind_window_of_global(realm, vm_value_cell(root->parent_global), &parent);
+		if (status != 0)
+			return status;
+		if (parent == NULL || parent == root)
+			break;
+		if (!parent_kind && navigator != NULL && strcmp(bind_window_origin(root)->text, navigator) == 0) {
+			*found = 1;
+			return 0;
+		}
+		root = parent;
+	}
+	if (!parent_kind && navigator != NULL && strcmp(bind_window_origin(root)->text, navigator) == 0) {
+		*found = 1;
+		return 0;
+	}
+
+	/* How the console names the window navigated. */
+	if (parent_kind && root->embedder_origins.length != 0) {
+		lines = (const char *)root->embedder_origins.data;
+		end = memchr(lines, '\n', root->embedder_origins.length);
+		length = end != NULL ? (size_t)(end - lines) : root->embedder_origins.length;
+		status = wb_buffer_printf(target_text, "with origin '%.*s'", (int)length, lines);
+	} else if (kind == VM_VALUE_UNDEFINED) {
+		wb_buffer_init(&url);
+		status = window->document != NULL ? bind_document_url(window->document, 1, &url) : 0;
+		if (status == 0)
+			status = wb_buffer_printf(target_text, "with URL '%s'", wb_buffer_string(&url));
+		wb_buffer_release(&url);
+	} else {
+		status = wb_buffer_append_string(target_text, "of another origin");
+	}
+	if (status != 0)
+		return status;
+
+	/* The windows of other agents that embed the outermost one: only a window of this agent's has anything to compare with. */
+	if (!root->remote_framed || root->embedder_origins.length == 0) {
+		*found = 1;
+		return 0;
+	}
+	if (navigator == NULL)
+		return 0;
+	lines = (const char *)root->embedder_origins.data;
+	length = root->embedder_origins.length;
+	while (length != 0U) {
+		end = memchr(lines, '\n', length);
+		if (end == NULL)
+			end = lines + length;
+		if ((size_t)(end - lines) == navigator_length && memcmp(lines, navigator, navigator_length) == 0) {
+			*found = 1;
+			return 0;
+		}
+		if (end == lines + length)
+			break;
+		length -= (size_t)(end + 1 - lines);
+		lines = end + 1;
+	}
 	return 0;
 }
 
@@ -1933,6 +2047,54 @@ prelude_is_opaque(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 	*result = vm_value_boolean(bind_window_of(realm)->opaque != 0);
+	return 0;
+}
+
+/* origin(): the serialization of this window's document's origin ("null" for an opaque one and for local files). */
+static int
+prelude_origin(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_origin *origin;
+	struct vm_string *string;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	origin = bind_window_origin(bind_window_of(realm));
+	string = vm_string_from_utf8(realm->heap, origin->text, strlen(origin->text));
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/* ownsURL(url): whether the URL is of this window's document's origin's own (a data: or blob: URL, a file of the file profile, a web URL of its origin). */
+static int
+prelude_owns_url(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer url;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	wb_buffer_init(&url);
+	status = prelude_utf8_argument(args, count, 0, &url, &present);
+	if (status != 0) {
+		wb_buffer_release(&url);
+		return status;
+	}
+	*result = vm_value_boolean(present && bind_origin_owns_url(bind_window_origin(bind_window_of(realm)), wb_buffer_string(&url)));
+	wb_buffer_release(&url);
 	return 0;
 }
 
@@ -4159,6 +4321,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "isOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "origin", 0, prelude_origin, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "origin", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setAnimationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -4248,6 +4418,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_implementation_natives(realm, natives);
 	if (status != 0)

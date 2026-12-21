@@ -702,7 +702,7 @@
       "The frame attempting navigation of the top-level window is sandboxed, but the flag of 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' is not set.",
       "The frame attempting navigation of the top-level window is sandboxed with the 'allow-top-navigation-by-user-activation' flag, but has no user activation (aka gesture).",
       'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.',
-      null];
+      null, null];
     // Location's navigation (what names the setter or the method for the error): the window whose script asked must be allowed by its
     // sandbox to navigate this one; before the load event finishes, a new entry replaces the current one.
     function locationNavigate(url, handling, what) {
@@ -1344,7 +1344,7 @@
         return view;
       }
       native.setWindowWrapper(wrap);
-      if (!('origin' in g)) Object.defineProperty(g, 'origin', { get: function () { return native.isOpaque() ? 'null' : String(g.location.origin); }, configurable: true, enumerable: true });
+      if (!('origin' in g)) Object.defineProperty(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });
       if (native.isOpaque()) {
         // No cookies and no storage for an opaque origin.
         if (typeof document !== 'undefined') Object.defineProperty(document, 'cookie', { get: function () { return ''; }, set: function () {}, configurable: true });
