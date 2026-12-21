@@ -930,7 +930,7 @@ remote_post(
 	pass[0] = js_argument(args, count, 2);
 	pass[1] = js_argument(args, count, 3);
 	bind_tape_init(&tape);
-	status = bind_remote_write(sender, pass, 2, &tape);
+	status = bind_remote_write(realm, sender, pass, 2, &tape);
 	if (status != 0)
 		return status;
 	if (window->host.remote == NULL || window->detached) {
@@ -1327,13 +1327,15 @@ bind_remote_tape_write(
 }
 
 /*
- * Writes a message out of a window's heap with the window's writer (args are the writer's) into a tape whose head the
- * window makes itself: how many ends the writer carried, and their numbers in the order it carried them.  A write that
- * runs inside it (a message the writer sends on the way) takes its own ends and leaves those before it.  The ends
- * carried by a write that fails are closed.  Reports 0, or why not (the tape is empty then).
+ * Writes a message out of a window's heap with the window's writer (args are the writer's; an exception it throws is
+ * reported in the realm of caller) into a tape whose head the window makes itself: how many ends the writer carried,
+ * and their numbers in the order it carried them.  A write that runs inside it (a message the writer sends on the
+ * way) takes its own ends and leaves those before it.  The ends carried by a write that fails are closed.  Reports 0,
+ * or why not (the tape is empty then).
  */
 int
 bind_remote_write(
+	struct vm_realm *caller,
 	struct bind_window *window,
 	const vm_value *args,
 	unsigned count,
@@ -1353,7 +1355,7 @@ bind_remote_write(
 	realm = window->realm;
 	mark = window->port_carried.count;
 	written = VM_VALUE_UNDEFINED;
-	status = vm_call(realm, vm_value_cell(window->remote_write), VM_VALUE_UNDEFINED, args, count, &written);
+	status = vm_call(caller, vm_value_cell(window->remote_write), VM_VALUE_UNDEFINED, args, count, &written);
 	carried = window->port_carried.count > mark ? window->port_carried.count - mark : 0;
 	ids = NULL;
 	if (carried != 0) {
@@ -1373,7 +1375,7 @@ bind_remote_write(
 	}
 	window->port_carried.count = mark;
 	if (status == 0 && carried > REMOTE_PORTS_MAX)
-		status = bind_throw_dom(realm, "DataCloneError", "Too many message ports to be cloned.");
+		status = bind_throw_dom(caller, "DataCloneError", "Too many message ports to be cloned.");
 	if (status == 0 && !vm_value_is_object(written))
 		status = EINVAL;
 

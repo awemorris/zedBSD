@@ -622,7 +622,7 @@ port_post(
 		return ENOMEM;
 	arguments[3] = vm_value_cell(name);
 	bind_tape_init(&tape);
-	status = bind_remote_write(window, arguments, 4, &tape);
+	status = bind_remote_write(window->realm, window, arguments, 4, &tape);
 	if (status != 0)
 		return status;
 
@@ -716,7 +716,7 @@ port_requeue_write(
 	if (name == NULL)
 		return ENOMEM;
 	arguments[3] = vm_value_cell(name);
-	return bind_remote_write(window, arguments, 4, tape);
+	return bind_remote_write(window->realm, window, arguments, 4, tape);
 }
 
 /* portMove(end, next): the end is carried in a message; its next home receives the message numbered next first. */
