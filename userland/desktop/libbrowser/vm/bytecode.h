@@ -258,9 +258,12 @@ struct vm_inline_cache {
  * A code unit: one function's instructions and what they refer to.
  *
  * The words, the constants and the handlers are malloc'd copies freed with
- * the cell; the constants are boxed values the cell keeps alive.  The
- * first parameter_count registers receive the arguments.  A code unit is
- * checked when it is made and never changes.
+ * the cell, except that a code unit marked VM_CODE_SHARED does not free its
+ * words, handlers and positions, which belong to a template of the process;
+ * the constants are boxed values the cell keeps alive.  The first
+ * parameter_count registers receive the arguments.  A code unit is checked
+ * when it is made (one made from a template was checked when its template's
+ * source was, and is not checked again) and never changes.
  */
 struct vm_code {
 	struct vm_cell cell;
@@ -315,6 +318,9 @@ struct vm_code {
 /* The browser's own code (the prelude and the like, compiled with no source text): not a page's script, whatever its function's source says. */
 #define VM_CODE_BROWSER		0x100U
 
+/* The words, the handlers and the positions belong to a template of the process (template.c), not to the cell, which does not free them. */
+#define VM_CODE_SHARED		0x200U
+
 /*
  * An environment: the variables of one function (or script) that the
  * functions made inside it can see, since those outlive the frame.
@@ -347,6 +353,12 @@ int vm_code_create(struct vm_heap *heap, const struct vm_code *model, struct vm_
 int vm_code_dump(const struct vm_code *code, struct wb_buffer *out);
 int vm_code_position(const struct vm_code *code, uint32_t offset, uint32_t *line, uint32_t *column);
 struct vm_inline_cache *vm_code_cache(struct vm_code *code, uint32_t offset);
+
+/* Templates of the browser's own compiled code, which a new heap builds its code from (template.c). */
+struct vm_template;
+const struct vm_template *vm_template_find(const void *key);
+int vm_template_publish(const void *key, struct vm_code *code);
+int vm_template_instantiate(struct vm_heap *heap, const struct vm_template *template, struct vm_code **code);
 
 /* Property reads and writes through an instruction's inline cache (access.c). */
 int vm_get_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value base, vm_value key, vm_value *result);

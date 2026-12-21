@@ -113,8 +113,9 @@ js_builtin_evaluate(
 }
 
 /*
- * Runs the code kept in the realm's heap under a key, as a script of the
- * realm, and stores its completion value; ENOENT when nothing is kept.
+ * Runs the code kept under a key, as a script of the realm, and stores its
+ * completion value; the code is the heap's own, or is built from the
+ * template of the process.  ENOENT when nothing is kept for the key.
  */
 int
 js_builtin_run_kept(
@@ -122,16 +123,40 @@ js_builtin_run_kept(
 	const void *key,
 	vm_value *result)
 {
+	const struct vm_template *template;
 	struct vm_code *code;
+	struct vm_cell *root;
 	struct vm_function *closure;
+	int status;
 
 	/* The compiled code, which does not depend on the realm it was compiled for. */
 	code = vm_heap_kept_code(realm->heap, key);
-	if (code == NULL)
-		return ENOENT;
+	if (code != NULL) {
+		/* The heap keeps it alive. */
+		root = NULL;
+	} else {
+		/* A heap that has none builds it from the template of the process, when an earlier heap made one. */
+		template = vm_template_find(key);
+		if (template == NULL)
+			return ENOENT;
+		status = vm_template_instantiate(realm->heap, template, &code);
+		if (status != 0)
+			return status;
+
+		/* Keeps it alive until the closure holds it, since a full table of kept code keeps nothing. */
+		root = &code->cell;
+		status = vm_heap_add_root(realm->heap, &root);
+		if (status != 0)
+			return status;
+
+		/* Keeps it for the heap, as the heap that compiled it does. */
+		vm_heap_keep_code(realm->heap, key, code);
+	}
 
 	/* The program as a script of this realm. */
 	closure = vm_closure_create(realm, code, NULL);
+	if (root != NULL)
+		vm_heap_remove_root(realm->heap, &root);
 	if (closure == NULL)
 		return ENOMEM;
 	closure->source = VM_VALUE_UNDEFINED;
@@ -188,6 +213,9 @@ js_builtin_evaluate_keep(
 
 	/* The code is kept for the other realms of the heap, then run in this one. */
 	vm_heap_keep_code(realm->heap, key, function->code);
+
+	/* The code is also published for the other heaps of the process; failing to is no fault, they compile it themselves. */
+	(void)vm_template_publish(key, function->code);
 	function->source = VM_VALUE_UNDEFINED;
 	return vm_call(realm, vm_value_cell(function), vm_value_cell(realm->global), NULL, 0, result);
 }
