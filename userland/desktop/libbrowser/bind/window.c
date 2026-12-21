@@ -582,6 +582,7 @@ bind_window_set_hidden(
 	int hidden)
 {
 	int canceled;
+	int status;
 
 	/* The flag is 0 or 1. */
 	hidden = hidden != 0;
@@ -590,9 +591,19 @@ bind_window_set_hidden(
 	if (window->hidden == hidden)
 		return 0;
 
-	/* The state changes, and the document hears it (bubbling, not cancelable). */
+	/*
+	 * The state changes, and the document hears it (bubbling, not
+	 * cancelable).  A document is hidden only as it is unloaded, after its
+	 * pagehide, so it opens no new stream (document.open, or a write that
+	 * would open one) while it hears that.
+	 */
 	window->hidden = hidden;
-	return bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
+	if (hidden)
+		window->unload_depth++;
+	status = bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
+	if (hidden)
+		window->unload_depth--;
+	return status;
 }
 
 /*

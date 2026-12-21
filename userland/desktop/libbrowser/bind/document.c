@@ -599,6 +599,13 @@ document_write_text(
 		if (window->host.document_write != NULL)
 			status = window->host.document_write(window->host.context, text.data, text.length);
 	} else {
+		/* A child write without an input stream does nothing while its document is unloaded. */
+		if (window->document_parser == NULL && (window->unloading || window->unload_depth != 0)) {
+			wb_units_release(&text);
+			vm_heap_remove_root(realm->heap, &owner);
+			return 0;
+		}
+
 		/* A child write without an input stream starts actual replacement parsing. */
 		if (window->document_parser == NULL) {
 			status = document_stream_open(window);
@@ -904,7 +911,7 @@ document_open(
 		return status;
 	}
 
-	/* A document being unloaded (its beforeunload, pagehide or unload, or being left) opens nothing. */
+	/* A document being unloaded (its beforeunload, pagehide, hiding or unload, or being left) opens nothing. */
 	window = document->view;
 	if (count < 3U && window != NULL && !window->detached && (window->unloading || window->unload_depth != 0)) {
 		*result = this_value;
