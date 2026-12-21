@@ -11,7 +11,8 @@
 // alpha times the coverage, and the color times that), and the blend state
 // (one, one minus source alpha) mixes it over the target.  The atlas is read
 // through a nearest sampler at a texel's centre (no texelFetch, which the
-// Raspberry Pi's V3D compiler does not take).
+// Raspberry Pi's V3D compiler does not take).  No early return: an optimizer
+// turns one into a break out of a switch, which some GPUs' compilers do not take.
 // Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 #version 450
 
@@ -52,20 +53,22 @@ float inset(float radius, float down)
 // row at its middle between the corners' curves, as the CPU renderer cuts it.
 float rounded(vec2 pixel)
 {
-	if (item_clip.z <= item_clip.x)
-		return 1.0;
-	float y = pixel.y + 0.5;
-	float left = item_clip.x;
-	float right = item_clip.z;
-	if (item_radius_x.x > 0.0 && item_radius_y.x > 0.0 && y < item_clip.y + item_radius_y.x)
-		left = max(left, item_clip.x + inset(item_radius_x.x, (item_clip.y + item_radius_y.x - y) / item_radius_y.x));
-	if (item_radius_x.y > 0.0 && item_radius_y.y > 0.0 && y < item_clip.y + item_radius_y.y)
-		right = min(right, item_clip.z - inset(item_radius_x.y, (item_clip.y + item_radius_y.y - y) / item_radius_y.y));
-	if (item_radius_x.z > 0.0 && item_radius_y.z > 0.0 && y > item_clip.w - item_radius_y.z)
-		right = min(right, item_clip.z - inset(item_radius_x.z, (y - (item_clip.w - item_radius_y.z)) / item_radius_y.z));
-	if (item_radius_x.w > 0.0 && item_radius_y.w > 0.0 && y > item_clip.w - item_radius_y.w)
-		left = max(left, item_clip.x + inset(item_radius_x.w, (y - (item_clip.w - item_radius_y.w)) / item_radius_y.w));
-	return clamp(min(right, pixel.x + 1.0) - max(left, pixel.x), 0.0, 1.0);
+	float share = 1.0;
+	if (item_clip.z > item_clip.x) {
+		float y = pixel.y + 0.5;
+		float left = item_clip.x;
+		float right = item_clip.z;
+		if (item_radius_x.x > 0.0 && item_radius_y.x > 0.0 && y < item_clip.y + item_radius_y.x)
+			left = max(left, item_clip.x + inset(item_radius_x.x, (item_clip.y + item_radius_y.x - y) / item_radius_y.x));
+		if (item_radius_x.y > 0.0 && item_radius_y.y > 0.0 && y < item_clip.y + item_radius_y.y)
+			right = min(right, item_clip.z - inset(item_radius_x.y, (item_clip.y + item_radius_y.y - y) / item_radius_y.y));
+		if (item_radius_x.z > 0.0 && item_radius_y.z > 0.0 && y > item_clip.w - item_radius_y.z)
+			right = min(right, item_clip.z - inset(item_radius_x.z, (y - (item_clip.w - item_radius_y.z)) / item_radius_y.z));
+		if (item_radius_x.w > 0.0 && item_radius_y.w > 0.0 && y > item_clip.w - item_radius_y.w)
+			left = max(left, item_clip.x + inset(item_radius_x.w, (y - (item_clip.w - item_radius_y.w)) / item_radius_y.w));
+		share = clamp(min(right, pixel.x + 1.0) - max(left, pixel.x), 0.0, 1.0);
+	}
+	return share;
 }
 
 void main()
@@ -83,31 +86,30 @@ void main()
 		vec4 texel = fetch(floor(item_atlas.xy) + place);
 		float alpha = texel.a * item_color.a * overlap.x * overlap.y * rounded(pixel);
 		color = vec4(texel.rgb * alpha, alpha);
-		return;
-	}
-
-	if (item_atlas.z < 0.5) {
-		// A rectangle: the overlap of [pixel, pixel + 1) with it, on each axis.
-		vec2 low = max(item_rect.xy, pixel);
-		vec2 high = min(item_rect.zw, pixel + 1.0);
-		vec2 overlap = clamp(high - low, 0.0, 1.0);
-		coverage = overlap.x * overlap.y;
-	} else if (item_atlas.z > 3.5) {
-		// A counterclockwise sideways glyph: destination x runs through source rows, destination y through columns backwards.
-		ivec2 offset = ivec2(pixel - item_source.xy);
-		ivec2 texel = ivec2(item_atlas.xy) + ivec2(int(item_source.z) - 1 - offset.y, offset.x);
-		coverage = fetch(vec2(texel)).a;
-	} else if (item_atlas.z > 2.5) {
-		// A clockwise sideways glyph: destination x runs through source rows backwards.
-		ivec2 offset = ivec2(pixel - item_source.xy);
-		ivec2 texel = ivec2(item_atlas.xy) + ivec2(offset.y, int(item_source.z) - 1 - offset.x);
-		coverage = fetch(vec2(texel)).a;
 	} else {
-		// A glyph: its texel at this pixel.
-		ivec2 texel = ivec2(item_atlas.xy + pixel - item_rect.xy);
-		coverage = fetch(vec2(texel)).a;
-	}
+		if (item_atlas.z < 0.5) {
+			// A rectangle: the overlap of [pixel, pixel + 1) with it, on each axis.
+			vec2 low = max(item_rect.xy, pixel);
+			vec2 high = min(item_rect.zw, pixel + 1.0);
+			vec2 overlap = clamp(high - low, 0.0, 1.0);
+			coverage = overlap.x * overlap.y;
+		} else if (item_atlas.z > 3.5) {
+			// A counterclockwise sideways glyph: destination x runs through source rows, destination y through columns backwards.
+			ivec2 offset = ivec2(pixel - item_source.xy);
+			ivec2 texel = ivec2(item_atlas.xy) + ivec2(int(item_source.z) - 1 - offset.y, offset.x);
+			coverage = fetch(vec2(texel)).a;
+		} else if (item_atlas.z > 2.5) {
+			// A clockwise sideways glyph: destination x runs through source rows backwards.
+			ivec2 offset = ivec2(pixel - item_source.xy);
+			ivec2 texel = ivec2(item_atlas.xy) + ivec2(offset.y, int(item_source.z) - 1 - offset.x);
+			coverage = fetch(vec2(texel)).a;
+		} else {
+			// A glyph: its texel at this pixel.
+			ivec2 texel = ivec2(item_atlas.xy + pixel - item_rect.xy);
+			coverage = fetch(vec2(texel)).a;
+		}
 
-	float alpha = item_color.a * coverage * rounded(pixel);
-	color = vec4(item_color.rgb * alpha, alpha);
+		float alpha = item_color.a * coverage * rounded(pixel);
+		color = vec4(item_color.rgb * alpha, alpha);
+	}
 }
