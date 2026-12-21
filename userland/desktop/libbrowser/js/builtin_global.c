@@ -20,6 +20,7 @@
  */
 
 #include "js/builtin.h"
+#include "js/lazy.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -87,6 +88,7 @@ js_builtin_install_global(
 		return error;
 	realm->intrinsics[VM_INTRINSIC_EVAL] = (struct vm_object *)vm_value_as_cell(value);
 	realm->direct_eval = global_direct_eval;
+	realm->lazy_compile = js_lazy_compile;
 
 	/* Succeeded: the global functions are installed. */
 	return 0;

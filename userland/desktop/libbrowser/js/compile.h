@@ -159,6 +159,10 @@ struct js_binding {
 	int plain_function;
 };
 
+/* The record of the scopes around a stub, and a scope restored from one (lazy.h). */
+struct js_scope_record;
+struct js_lazy_restored;
+
 /*
  * One scope: a function's own (its parameters, vars and the let and const
  * of its body), a catch clause's (its parameter), a named function
@@ -194,6 +198,10 @@ struct js_scope {
 	uint32_t env_register;
 	/* A with's body: its object's binding; a sloppy function that runs direct eval code: its eval var object's binding (JS_BINDING_EVAL). */
 	struct js_binding *with;
+	/* A scope restored around a stub's code (lazy.c): it declares nothing itself, and its names are looked up in the record. NULL for any other scope. */
+	struct js_lazy_restored *restored;
+	/* The record made of this scope for the stubs made inside it, made once when the first stub needs it. */
+	struct js_scope_record *record_cache;
 };
 
 /*
@@ -256,6 +264,8 @@ struct js_function_info {
 	int program;
 	int strict;
 	int has_env;
+	/* The function, or a function inside it, calls eval directly: no function of the chain around it can be a stub. */
+	int contains_eval;
 	/* Its arguments object follows its parameters (sloppy code with plain parameters that uses it): they live in its environment. */
 	int mapped_arguments;
 };
@@ -378,12 +388,20 @@ struct js_compiler {
 	/* The module being compiled, or NULL. */
 	struct js_module *module;
 	uint32_t module_env_count;
-	/* The classes with instance fields so far (each one's hidden name has its own number). */
-	uint32_t field_init_count;
 	int scoped;
 	/* Compiling the browser's own code. */
 	int browser;
 	int has_with;
+	/* Compiling so that a function that can be becomes a stub (a code unit its first call compiles): lazy, and with lazy_all each one that can, even where it is likely called at once. */
+	int lazy;
+	int lazy_all;
+	/* The stub being compiled in, and its function's node (NULL when compiling a whole program). */
+	struct vm_code *lazy_root;
+	const struct js_node *lazy_root_node;
+	/* How many instance field initializers are being compiled around the code: no function inside one is a stub. */
+	uint32_t field_depth;
+	/* The records made of the scopes around the stubs (struct js_scope_record pointers), which the collector's tracer keeps. */
+	struct wb_vector records;
 	/* Compiling the code of an eval (direct when record is the record of its call's scopes). */
 	int eval_code;
 	const struct vm_string *eval_record;
@@ -409,6 +427,9 @@ int js_is_direct_eval(const struct js_node *node);
 uint32_t js_eval_record(struct js_function_compiler *fc, const struct js_node *call);
 int js_vars_are_global(const struct js_function_info *info);
 struct js_binding *js_scope_find(const struct js_scope *scope, const uint16_t *name, size_t length);
+struct js_scope *js_scope_restore(struct js_compiler *compiler, const struct js_scope_record *record);
+struct js_function_info *js_scope_analyze_stub(struct js_compiler *compiler, struct js_scope *outer, struct js_node *root);
+struct js_scope_record *js_scope_record_of(struct js_compiler *compiler, struct js_scope *scope);
 
 /* Writing code (emit.c). */
 void js_emit_begin(struct js_function_compiler *fc);
@@ -436,9 +457,12 @@ void js_load_number(struct js_function_compiler *fc, uint32_t target, double num
 void js_load_value(struct js_function_compiler *fc, uint32_t target, vm_value value);
 uint32_t js_temp(struct js_function_compiler *fc);
 struct vm_code *js_emit_finish(struct js_function_compiler *fc, const uint16_t *name, size_t name_length, uint32_t flags);
+struct vm_string *js_emit_source(struct js_compiler *compiler);
 
 /* Functions and statements (compile.c). */
 struct vm_code *js_compile_function(struct js_compiler *compiler, struct js_function_compiler *parent, struct js_node *node, const uint16_t *name, size_t name_length);
+struct vm_code *js_compile_function_or_stub(struct js_compiler *compiler, struct js_function_compiler *parent, struct js_node *node, const uint16_t *name, size_t name_length);
+int js_compile_stub(struct vm_realm *realm, struct js_program *program, struct vm_code *stub, struct js_syntax_error *error);
 void js_compile_statements(struct js_function_compiler *fc, struct js_node *list);
 void js_emit_return(struct js_function_compiler *fc, uint32_t value_register);
 
