@@ -172,9 +172,22 @@
   tag(MessageChannel, 'MessageChannel');
   if (!g.MessageChannel) { def(g, 'MessagePort', MessagePort); def(g, 'MessageChannel', MessageChannel); }
   if (!g.requestIdleCallback) {
+    // The arguments are converted as Web IDL converts them (a Function, then an IdleRequestOptions dictionary whose timeout
+    // is an unsigned long), so a call with a wrong one throws at once instead of failing later in the timer.
     def(g, 'requestIdleCallback', function requestIdleCallback(f) {
+      var failed = "Failed to execute 'requestIdleCallback' on 'Window': ", options = arguments[1];
+      if (arguments.length < 1) throw new TypeError(failed + '1 argument required, but only 0 present.');
+      if (typeof f !== 'function') throw new TypeError(failed + "parameter 1 is not of type 'Function'.");
+      if (options !== undefined && options !== null) {
+        if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError(failed + "The provided value is not of type 'IdleRequestOptions'.");
+        var timeout = options.timeout;
+        if (timeout !== undefined) +timeout;
+      }
       var t = native.incumbent();
       return SET_TIMEOUT(function () { native.callAs(t, f, undefined, { didTimeout: false, timeRemaining: function () { return 10; } }); }, 1);
     });
-    def(g, 'cancelIdleCallback', function cancelIdleCallback(id) { CLEAR_TIMEOUT(id); });
+    def(g, 'cancelIdleCallback', function cancelIdleCallback(id) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'cancelIdleCallback' on 'Window': 1 argument required, but only 0 present.");
+      CLEAR_TIMEOUT(id);
+    });
   }
