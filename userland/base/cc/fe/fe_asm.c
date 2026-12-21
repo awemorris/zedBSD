@@ -1595,7 +1595,7 @@ rewrite_template(
 		}
 
 		/* A modifier suits one kind of operand: a general register, a vector register or a constant. */
-		if (modifier != '\0') {
+		if (modifier != '\0' && modifier_is_known(target, modifier) != 0) {
 			if (letter_is_in(target->constant_modifiers, modifier) != 0)
 				fits = items[number].operand.letter == 'i' || items[number].operand.letter == 'n';
 			else if (letter_is_in(target->general_modifiers, modifier) != 0)

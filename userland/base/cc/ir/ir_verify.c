@@ -1143,7 +1143,7 @@ verify_asm_operand(
 			if (output->letter == 'm') {
 				report_format(diag, &inst->loc, "V25", "asm matching input %u names a memory output", index);
 				problems++;
-			} else if (output->letter == 'x') {
+			} else if (asm_letter_in(target->vector_letters, output->letter) != 0) {
 				if (operand->type != output->type) {
 					report_format(diag, &inst->loc, "V25", "asm matching input %u differs in type from output %u", index, number);
 					problems++;

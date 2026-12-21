@@ -1965,6 +1965,14 @@ to
 .BR s11 ;
 .B ft0
 to
+.BR ft7 ,
+.B fa0
+to
+.BR fa7 ,
+.BR ft8 ,
+.BR ft9 ,
+.B fs0
+to
 .BR fs11 ),
 so a clobber keeps a register out of the operands and a callee-saved
 register named in the clobbers is saved and restored by the function.
@@ -1972,7 +1980,12 @@ The template modifier is
 .B c
 only, and an operand is written by its ABI register name.
 A clobber is a register by its ABI name or
-.BR x0
+.B x1
+.RB ( ra ),
+.B x5
+to
+.BR x7 ,
+.B x9
 to
 .BR x31 ,
 .B f0
@@ -2199,6 +2212,12 @@ and the utilities for the other revisions of C are provided in the same way.
 .SH BUGS
 .B \-g
 does not produce debugging information.
+.PP
+The assembler does not count the data directives in text
+.RB ( .space ,
+.BR .fill ,
+.B .rept
+and the like) when it estimates the length of a branch.
 .PP
 Inline assembly is read, checked and compiled for x86_64 and riscv64 only; the compiler
 chooses the registers of the operands that name no register in its own

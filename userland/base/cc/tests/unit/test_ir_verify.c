@@ -1949,6 +1949,8 @@ test_v25_inline_asm_riscv64(void)
 	struct ir_asm *inline_asm;
 	static const char *const bad_clobbers[] = { "rax", "xmm0", "x10", "sp", "zero", "tp" };
 	unsigned index;
+	ir_vreg wide;
+	ir_vreg single;
 
 	/* An f output of a floating type, an r input and an a0 clobber are fine. */
 	fixture_open(&f, &zc_target_riscv64, IR_I32, 0);
@@ -1970,6 +1972,34 @@ test_v25_inline_asm_riscv64(void)
 	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
 	finish(&f);
 	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* An f output with a matching input of the same floating type, as "+f" makes, is fine; an input of another type is not. */
+	fixture_open(&f, &zc_target_riscv64, IR_I32, 0);
+	wide = slot_address(&f);
+	single = ir_emit_const(&f.builder, IR_F64, 0, 0);
+	inline_asm = ir_asm_new(&f.module, 2, 0);
+	inline_asm->text = "fsqrt.d %0, %0";
+	inline_asm->output_count = 1;
+	set_asm_operand(inline_asm, 0, 'f', IR_ASM_OPD_OUT, IR_F64, ir_opd_vreg(wide));
+	set_asm_operand(inline_asm, 1, '0', 0, IR_F64, ir_opd_vreg(single));
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_riscv64, IR_I32, 0);
+	wide = slot_address(&f);
+	single = ir_emit_const(&f.builder, IR_F32, 0, 0);
+	inline_asm = ir_asm_new(&f.module, 2, 0);
+	inline_asm->text = "fsqrt.d %0, %0";
+	inline_asm->output_count = 1;
+	set_asm_operand(inline_asm, 0, 'f', IR_ASM_OPD_OUT, IR_F64, ir_opd_vreg(wide));
+	set_asm_operand(inline_asm, 1, '0', 0, IR_F32, ir_opd_vreg(single));
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	CHECK(strstr(f.text, "differs in type") != NULL);
 	fixture_close(&f);
 
 	/* The letter a is an x86_64 letter, f is a riscv64 letter: each is unknown to the other. */

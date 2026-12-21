@@ -4484,6 +4484,31 @@ test_rv_lower_asm(void)
 		"1: RET mask=4",
 		NULL
 	};
+	static const char *const float_match_ir[] = {
+		"func $m global (f64 v1) -> f64 {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  asm \"fsqrt.d %0, %0\" (out f.f64 [v2], in 0.f64 v1) !volatile",
+		"  v3 = load.f64 [v2+0] align 8",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const float_match_expected[] = {
+		"0: FMV_D v0, %fa0",
+		"0: J b1",
+		"1: SLOTADDR v1, [slot0+0].8",
+		"1: FMV_D %ft0, v0",
+		"1: ASM",
+		"1: FSD [v1+0].8, %ft0",
+		"1: FLD v2, [v1+0].8",
+		"1: FMV_D %fa0, v2",
+		"1: RET mask=4",
+		NULL
+	};
+	static const cg_reg float_match_uses[] = { RV_F0 };
+	static const cg_reg float_match_defs[] = { RV_F0 };
 	static const cg_reg time_defs[] = { RV_X5 };
 	static const cg_reg mixed_uses[] = { RV_X28, RV_X10 };
 	static const cg_reg mixed_defs[] = { RV_X7 };
@@ -4578,6 +4603,25 @@ test_rv_lower_asm(void)
 		check_asm_operand(inst->inline_asm, 1, CG_ASM_REG, RV_F1, 8, 0);
 		check_asm_operand(inst->inline_asm, 2, CG_ASM_REG, RV_F2, 8, 0);
 		check_asm_lists(inst->inline_asm, float_uses, 2, float_defs, 1, NULL, 0);
+	}
+
+	fixture_close(&fx);
+
+	/* A floating input matching a floating output shares its register. */
+	fixture_parse(&fx, float_match_ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "m");
+
+	compare_lowered("asm floating match", &fx, float_match_expected);
+	inst = NULL;
+	if (fx.lowered)
+		inst = find_instruction(&fx.func, RV_ASM, 0);
+
+	CHECK(inst != NULL);
+	if (inst != NULL) {
+		check_asm_operand(inst->inline_asm, 0, CG_ASM_REG, RV_F0, 8, 0);
+		check_asm_operand(inst->inline_asm, 1, CG_ASM_REG, RV_F0, 8, 0);
+		check_asm_lists(inst->inline_asm, float_match_uses, 1, float_match_defs, 1, NULL, 0);
 	}
 
 	fixture_close(&fx);
