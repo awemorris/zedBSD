@@ -292,6 +292,44 @@ bind_get_bounding_client_rect(
 }
 
 /*
+ * Makes a DOMRectList of rectangles (DOMRect values): each an entry that is
+ * not writable, made before the list's reserved field holds their number and
+ * its policy is set.
+ */
+int
+bind_rect_list_create(
+	struct vm_realm *realm,
+	const vm_value *rects,
+	uint32_t count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_object *list;
+	uint32_t index;
+	int status;
+
+	/* An empty list. */
+	window = bind_window_of(realm);
+	list = vm_object_create(realm->heap, window->prototypes[BIND_DOM_RECT_LIST]);
+	if (list == NULL)
+		return ENOMEM;
+	list->kind = VM_KIND_PLATFORM;
+
+	/* Its entries, then its number and its policy. */
+	for (index = 0; index < count; index++) {
+		status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)index), rects[index], VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+		if (status != 0)
+			return status;
+	}
+	list->reserved = count;
+	list->native_operations = &geometry_rect_list_native;
+
+	/* Succeeded: the list. */
+	*result = vm_value_cell(list);
+	return 0;
+}
+
+/*
  * Lists the rectangles of an element's boxes in the viewport
  * (getClientRects): one, their union, for an element with a box, and none
  * for one without.
@@ -306,9 +344,8 @@ bind_get_client_rects(
 {
 	struct bind_window *window;
 	struct dom_element *element;
-	struct vm_object *list;
 	struct bind_box box;
-	vm_value rect;
+	vm_value rects[64];
 	struct bind_rect parts[64];
 	double scroll_x;
 	double scroll_y;
@@ -320,23 +357,16 @@ bind_get_client_rects(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The element, its box, and an empty list. */
+	/* The element and its box. */
 	window = bind_window_of(realm);
 	status = geometry_element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
 	found = geometry_box(window, element, &box);
-	list = vm_object_create(realm->heap, window->prototypes[BIND_DOM_RECT_LIST]);
-	if (list == NULL)
-		return ENOMEM;
-	list->kind = VM_KIND_PLATFORM;
 
 	/* An element without a box has no rectangle. */
-	if (!found) {
-		list->native_operations = &geometry_rect_list_native;
-		*result = vm_value_cell(list);
-		return 0;
-	}
+	if (!found)
+		return bind_rect_list_create(realm, rects, 0U, result);
 
 	/* An inline element lists one rectangle for each line it is on. */
 	geometry_scroll(window, &scroll_x, &scroll_y);
@@ -345,32 +375,20 @@ bind_get_client_rects(
 	    window->host.node_rects(window->host.context, &element->node, parts, sizeof(parts) / sizeof(parts[0]), &lines) &&
 	    lines > 1U) {
 		for (index = 0; index < lines; index++) {
-			status = geometry_rect_create(window, parts[index].x - scroll_x, parts[index].y - scroll_y, parts[index].width, parts[index].height, &rect);
-			if (status != 0)
-				return status;
-			status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)index), rect, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+			status = geometry_rect_create(window, parts[index].x - scroll_x, parts[index].y - scroll_y, parts[index].width, parts[index].height, &rects[index]);
 			if (status != 0)
 				return status;
 		}
-		list->reserved = (uint32_t)lines;
-		list->native_operations = &geometry_rect_list_native;
-		*result = vm_value_cell(list);
-		return 0;
+		return bind_rect_list_create(realm, rects, (uint32_t)lines, result);
 	}
 
 	/* The rectangle in the viewport, where it is painted. */
-	status = geometry_rect_create(window, box.drawn.x - scroll_x, box.drawn.y - scroll_y, box.drawn.width, box.drawn.height, &rect);
-	if (status != 0)
-		return status;
-	status = vm_object_define(realm->heap, list, vm_value_int32(0), rect, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+	status = geometry_rect_create(window, box.drawn.x - scroll_x, box.drawn.y - scroll_y, box.drawn.width, box.drawn.height, &rects[0]);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the list. */
-	list->reserved = 1U;
-	list->native_operations = &geometry_rect_list_native;
-	*result = vm_value_cell(list);
-	return 0;
+	return bind_rect_list_create(realm, rects, 1U, result);
 }
 
 /* Reports the width of an element's padding box, or the viewport's for the root (clientWidth). */

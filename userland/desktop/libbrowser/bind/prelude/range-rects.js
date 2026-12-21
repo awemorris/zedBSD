@@ -47,7 +47,7 @@
       }
       return out;
     }
-    def(g.Range.prototype, 'getClientRects', function getClientRects() { return rects(this); });
+    def(g.Range.prototype, 'getClientRects', function getClientRects() { return native.rectList ? native.rectList(rects(this)) : rects(this); });
     def(g.Range.prototype, 'getBoundingClientRect', function getBoundingClientRect() {
       var list = rects(this), x0 = 0, y0 = 0, x1 = 0, y1 = 0, i;
       for (i = 0; i < list.length; i++) {
