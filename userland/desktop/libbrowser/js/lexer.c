@@ -361,8 +361,10 @@ js_word_of(
 	if (length == 0 || length > 11U || text[0] >= 0x80U)
 		return JS_W_NONE;
 
-	/* Each word in turn. */
+	/* Each word in turn (one of another first character passed over at once). */
 	for (word = JS_W_NONE + 1; word < JS_WORDS; word++) {
+		if ((uint16_t)(unsigned char)lexer_words[word][0] != text[0])
+			continue;
 		same = js_text_is(text, length, lexer_words[word]);
 		if (same)
 			return word;
@@ -385,8 +387,14 @@ js_word_is_reserved(
 	size_t index;
 	int same;
 
-	/* The words reserved everywhere (await and yield are decided by the parser's context). */
+	/* Every reserved word is of small letters (await and yield are decided by the parser's context). */
+	if (length == 0 || text[0] < 'a' || text[0] > 'z')
+		return 0;
+
+	/* The words reserved everywhere (one of another first character passed over at once). */
 	for (index = 0; lexer_reserved[index] != NULL; index++) {
+		if ((uint16_t)(unsigned char)lexer_reserved[index][0] != text[0])
+			continue;
 		same = js_text_is(text, length, lexer_reserved[index]);
 		if (same)
 			return 1;
@@ -398,6 +406,8 @@ js_word_is_reserved(
 
 	/* The words strict code reserves. */
 	for (index = 0; lexer_strict_reserved[index] != NULL; index++) {
+		if ((uint16_t)(unsigned char)lexer_strict_reserved[index][0] != text[0])
+			continue;
 		same = js_text_is(text, length, lexer_strict_reserved[index]);
 		if (same)
 			return 1;
@@ -1347,20 +1357,26 @@ lexer_punctuator(
 	struct js_token *token)
 {
 	const struct lexer_punctuator *candidate;
+	uint32_t first;
 	uint32_t unit;
 	uint32_t third;
 	size_t length;
 	size_t index;
 	int matches;
 
-	/* The first spelling that matches (the table is longest first). */
+	/* The first spelling that matches (the table is longest first); one of another first character is passed over at once. */
+	first = lexer_peek(lexer, 0);
 	for (candidate = lexer_punctuators; candidate->text != NULL; candidate++) {
+		if ((uint32_t)(unsigned char)candidate->text[0] != first)
+			continue;
 		length = strlen(candidate->text);
 		matches = 1;
-		for (index = 0; index < length; index++) {
+		for (index = 1; index < length; index++) {
 			unit = lexer_peek(lexer, (uint32_t)index);
-			if (unit != (uint32_t)(unsigned char)candidate->text[index])
+			if (unit != (uint32_t)(unsigned char)candidate->text[index]) {
 				matches = 0;
+				break;
+			}
 		}
 
 		/* Another spelling. */
