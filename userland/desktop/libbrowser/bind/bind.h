@@ -460,7 +460,9 @@ struct bind_remote_source {
  * window, what it is itself (self).
  * post takes a message's tape (it is the callee's then, released on either
  * outcome) with the origin it may go to ("*", or one serialized: "null"
- * goes to no window) and the sender's; navigate points the window at a URL (resolved already); info
+ * goes to no window) and the sender's; navigate points the window at a URL (resolved already); name tells
+ * the embedder the name the top-level window of a frame of another agent gave itself (window.name), which
+ * the frame's next documents keep (NULL: no such window); info
  * tells whether it is closed or how many frames it has.  The calls are
  * made on the caller's thread with its agent held.
  *
@@ -484,6 +486,7 @@ struct bind_remote_source {
 struct bind_remote_calls {
 	int (*post)(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 	int (*navigate)(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
+	int (*name)(void *context, const char *utf8, size_t length);
 	int (*info)(void *context, int kind, uint64_t frame, int what);
 	uint64_t (*frame)(void *context, const struct dom_element *element);
 	int (*port_open)(void *context, uint64_t reserve, uint64_t *stay, uint64_t *move);
