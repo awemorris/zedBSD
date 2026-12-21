@@ -613,6 +613,8 @@ view_remotes_load(
 	/* The history a document of this agent left for the next one is not for the other agent's. */
 	element->frame_handover = NULL;
 	element->frame_handover_origin = NULL;
+	element->frame_listeners = NULL;
+	element->frame_listeners_origin = NULL;
 	remote->loading = 1;
 	page_remote_loading(page, element);
 	return 0;

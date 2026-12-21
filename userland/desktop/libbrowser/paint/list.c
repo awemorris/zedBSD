@@ -1018,8 +1018,7 @@ list_box_part(
 		list_unclip(walk);
 
 	/* A transformed box scales what was painted for it (the layout scaled a box that has nothing inside). */
-	if (box->first_child != NULL || box->lines != NULL)
-		list_scale(walk, first, box);
+	list_scale(walk, first, box);
 
 	/* A translucent box fades what was painted for it. */
 	if (box->style->opacity < 1.0f)
@@ -4052,11 +4051,8 @@ list_scale(
 	size_t first,
 	const struct layout_box *box)
 {
-	const struct css_length *origin;
 	struct paint_item *item;
 	struct paint_glyph *glyphs;
-	layout_unit width;
-	layout_unit height;
 	layout_unit origin_x;
 	layout_unit origin_y;
 	float scale_x;
@@ -4064,26 +4060,9 @@ list_scale(
 	size_t index;
 	size_t glyph;
 
-	/* Only a plain scale. */
-	if (!layout_plain_scale(box, &scale_x, &scale_y))
+	/* Only a block with content and a plain scale, about its origin in the document. */
+	if (!layout_paint_scale(box, &scale_x, &scale_y, &origin_x, &origin_y))
 		return;
-
-	/* The origin in the document. */
-	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	origin = box->style->transform_origin;
-	origin_x = 0;
-	origin_y = 0;
-	if (origin[0].unit == CSS_UNIT_PX)
-		origin_x = layout_from_px(origin[0].value);
-	else if (origin[0].unit == CSS_UNIT_PERCENT)
-		origin_x = (layout_unit)((float)width * origin[0].value / 100.0f) + layout_from_px(origin[0].offset);
-	if (origin[1].unit == CSS_UNIT_PX)
-		origin_y = layout_from_px(origin[1].value);
-	else if (origin[1].unit == CSS_UNIT_PERCENT)
-		origin_y = (layout_unit)((float)height * origin[1].value / 100.0f) + layout_from_px(origin[1].offset);
-	origin_x += box->x;
-	origin_y += box->y;
 
 	/* Each item. */
 	for (index = first; index < walk->list->items.count; index++) {

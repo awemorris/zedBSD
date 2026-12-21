@@ -281,12 +281,13 @@ struct browser_view {
 	size_t pending_index;
 	/*
 	 * The document that arrived and waits for its parser-blocking scripts
-	 *: its bytes and final URL (NULL when none waits), the
+	 *: its bytes, its Content-Type and final URL (NULL when none waits), the
 	 * scripts fetched ahead (struct view_prefetch_script *) and how many
 	 * of them have not ended.  pending_path and the history's step stay
 	 * the page's until it is shown.
 	 */
 	struct wb_buffer arrived;
+	struct wb_buffer arrived_mime;
 	char *arrived_url;
 	struct wb_vector prefetches;
 	size_t prefetch_waiting;
@@ -426,7 +427,7 @@ static int view_show_page(struct browser_view *view, struct page *page, const ch
 static int view_start_load(struct browser_view *view, const char *path, int step, size_t history_index);
 static void view_document_arrived(void *context, struct net_request *request);
 static void view_stop_load(struct browser_view *view, int report);
-static int view_prefetch_start(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url);
+static int view_prefetch_start(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static void view_prefetch_arrived(void *context, struct net_request *request);
 static void view_prefetch_commit(struct browser_view *view);
 static void view_prefetch_clear(struct browser_view *view);
@@ -601,6 +602,7 @@ browser_view_create(
 	made->has_focus = 1;
 	wb_buffer_init(&made->title);
 	wb_buffer_init(&made->arrived);
+	wb_buffer_init(&made->arrived_mime);
 	wb_vector_init(&made->prefetches, sizeof(struct view_prefetch_script *));
 	if (options->callbacks != NULL)
 		made->callbacks = *options->callbacks;
@@ -766,6 +768,7 @@ browser_view_destroy(
 		page_net_destroy(view->loader);
 	wb_buffer_release(&view->title);
 	wb_buffer_release(&view->arrived);
+	wb_buffer_release(&view->arrived_mime);
 	view_prefetch_free(&view->prefetches);
 
 	/*
@@ -5235,7 +5238,7 @@ view_document_arrived(
 	}
 
 	/* The scripts it names are fetched first; the document waits for them without blocking. */
-	error = view_prefetch_start(view, bytes, length, url);
+	error = view_prefetch_start(view, bytes, length, url, mime, mime_length);
 	if (error == 0 && view->prefetch_waiting != 0)
 		return;
 
@@ -5559,7 +5562,7 @@ view_finish_check(
 
 /*
  * Starts fetching the parser-blocking web scripts a document names
- *, keeping the document until they end.  prefetch_waiting says
+ *, keeping the document and its Content-Type until they end.  prefetch_waiting says
  * how many were started (none: the document need not wait).  Returns 0,
  * or ENOMEM.
  */
@@ -5568,7 +5571,9 @@ view_prefetch_start(
 	struct browser_view *view,
 	const unsigned char *bytes,
 	size_t length,
-	const char *url)
+	const char *url,
+	const char *mime,
+	size_t mime_length)
 {
 	struct view_prefetch_script *script;
 	struct wb_vector locations;
@@ -5598,8 +5603,10 @@ view_prefetch_start(
 		return error;
 	}
 
-	/* The document and its final URL, kept while it waits. */
+	/* The document, its Content-Type (whose charset its parser reads) and its final URL, kept while it waits. */
 	error = wb_buffer_append(&view->arrived, bytes, length);
+	if (error == 0)
+		error = wb_buffer_append(&view->arrived_mime, mime, mime_length);
 	if (error == 0) {
 		view->arrived_url = strdup(url);
 		if (view->arrived_url == NULL)
@@ -5716,26 +5723,30 @@ view_prefetch_commit(
 	struct browser_view *view)
 {
 	struct wb_buffer document;
+	struct wb_buffer mime;
 	struct wb_vector scripts;
 	char *url;
 
 	/*
-	 * The document, its URL and its scripts are taken from the view
+	 * The document, its Content-Type, its URL and its scripts are taken from the view
 	 * first: the new page may start another load, which clears the view's.
 	 */
 	document = view->arrived;
 	wb_buffer_init(&view->arrived);
+	mime = view->arrived_mime;
+	wb_buffer_init(&view->arrived_mime);
 	url = view->arrived_url;
 	view->arrived_url = NULL;
 	scripts = view->prefetches;
 	wb_vector_init(&view->prefetches, sizeof(struct view_prefetch_script *));
 
 	/* The page. */
-	view_commit_document(view, document.data, document.length, url, "text/html", 9, &scripts);
+	view_commit_document(view, document.data, document.length, url, wb_buffer_string(&mime), mime.length, &scripts);
 
 	/* What it was made from goes (not the view's, which may hold a new load's). */
 	view_prefetch_free(&scripts);
 	wb_buffer_release(&document);
+	wb_buffer_release(&mime);
 	free(url);
 }
 
@@ -5752,6 +5763,8 @@ view_prefetch_clear(
 	view->prefetch_waiting = 0;
 	wb_buffer_release(&view->arrived);
 	wb_buffer_init(&view->arrived);
+	wb_buffer_release(&view->arrived_mime);
+	wb_buffer_init(&view->arrived_mime);
 	free(view->arrived_url);
 	view->arrived_url = NULL;
 }
@@ -6729,7 +6742,7 @@ view_click(
 	/* A control that changed (a checkbox) is drawn again. */
 	view_changed(view);
 
-	/* A link that names a browsing context to open in (it may be a frame's, or open here), or one to a fragment of the document, is followed by the page's script. */
+	/* A link that names a browsing context to open in (it may be a frame's, or open here), or one the page's window follows (its navigate event fires first), is followed by the page's script. */
 	if (error == 0) {
 		error = page_click_follow_targeted(view->page, pointer.x, pointer.y, &found);
 		if (error == 0 && found) {
@@ -6739,7 +6752,7 @@ view_click(
 		}
 	}
 
-	/* The link under the click, in the document's coordinates. */
+	/* The link under the click, in the document's coordinates, that the view follows itself (a download, a javascript: URL or a local file the page may not open, or any when the window's scripts were stopped). */
 	if (error == 0)
 		error = page_link_at(view->page, pointer.x, pointer.y, &href, &found);
 	if (error != 0) {

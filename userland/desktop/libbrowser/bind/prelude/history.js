@@ -490,6 +490,15 @@
     // The step a navigation under way adds to the top-level page's joint session history, recorded once this document is
     // left for it (a navigation replaced by another, or one whose response brings no document, adds none).
     var pendingJoint = null;
+    // Hands the entries to the document that loads next.  A state that cannot be cloned (a Blob, say) is left out of the
+    // entries rather than the whole history.
+    function putHandover(h) {
+      function bare(e) {
+        return { url: e.url, key: e.key, id: e.id, navState: null, classic: null, scrollMode: e.scrollMode, docId: e.docId, noRef: e.noRef };
+      }
+      if (native.handoverPut(h)) return;
+      native.handoverPut({ url: h.url, type: h.type, current: h.current, from: h.from ? bare(h.from) : null, entries: h.entries.map(bare) });
+    }
     function leaveForDocument(o) {
       var frame = null, list, target, index, old, h, step = null;
       frame = native.frameElement();
@@ -523,10 +532,10 @@
       pendingJoint = step;
       if (o.attribute) {
         // The frame's element sets the source: the document loads from the attribute, with these entries.
-        native.handoverPut(h);
+        putHandover(h);
         return true;
       }
-      native.handoverPut(h);
+      putHandover(h);
       if (native.navigateFrame(o.url)) return true;
       native.handoverClear();
       pendingJoint = null;
@@ -558,7 +567,7 @@
       list.splice(current + 1);
       list.push(target);
       index = list.length - 1;
-      native.handoverPut({ url: url, type: 'push', current: index, from: packEntry(old), entries: list.map(packEntry) });
+      putHandover({ url: url, type: 'push', current: index, from: packEntry(old), entries: list.map(packEntry) });
     });
     // The document that was loaded after another of its frame: the entries are the ones that were handed over (read
     // into this window's heap: nothing in them is an object of the document that wrote them).
@@ -569,8 +578,9 @@
     }
     // The origin of a URL, serialized ("null" for an opaque one or one that does not parse).
     function originOf(u) { var r = parseURL(String(u)); return r ? r[1] : 'null'; }
-    // A document of another origin may have written anything in the handover: an entry of this document's origin keeps
-    // no state from it and is no entry of this document; an entry of another origin keeps no state for this document.
+    // A document of another origin may have written anything in the handover: it keeps no state of an entry, and the
+    // document it navigated from is none the entries tell.  For one of this document's origin, an entry of another origin
+    // keeps no state for this document and, but for the current one of a traversal, no navigation state either.
     // An entry this document's URL cannot become without a load is another document's.
     function adoptHandover(same, url) {
       var h = handover, i, e, own = originOf(url), fromEntry = null;
@@ -580,7 +590,10 @@
       docId = entries[current].docId;
       for (i = 0; i < entries.length; i++) {
         e = entries[i];
-        if (own === 'null' || originOf(e.url) !== own || !same && (i !== current || h.type === 'traverse')) {
+        if (!same) {
+          e.classic = null;
+          e.navState = null;
+        } else if (own === 'null' || originOf(e.url) !== own) {
           e.classic = null;
           if (i !== current || h.type === 'traverse') e.navState = null;
         }
@@ -588,8 +601,16 @@
       }
       entries[current].url = null;
       classicState = entries[current].classic ? deserialize(entries[current].classic) : null;
-      for (i = 0; h.from && i < entries.length; i++) if (entries[i].key === h.from.key && entries[i].id === h.from.id) fromEntry = entries[i];
-      if (!fromEntry && h.from) fromEntry = unpackEntry(h.from);
+      for (i = 0; same && h.from && i < entries.length; i++) if (entries[i].key === h.from.key && entries[i].id === h.from.id) fromEntry = entries[i];
+      if (same && !fromEntry && h.from) {
+        // An entry the document that handed over does not list is another document's, whatever it says.
+        fromEntry = unpackEntry(h.from);
+        fromEntry.docId = uuid();
+        if (own === 'null' || originOf(fromEntry.url) !== own) {
+          fromEntry.classic = null;
+          fromEntry.navState = null;
+        }
+      }
       return new NavigationActivation(KEY, fromEntry ? nhe(fromEntry) : null, nhe(entries[current]), TYPES.indexOf(h.type) < 0 ? 'push' : h.type);
     }
 
@@ -1273,8 +1294,7 @@
     }
     // The window an <iframe> element gives when its document is of another origin, or of an opaque one (contentWindow, and the source of the
     // messages its document posts), is one proxy that follows the element's current document and shows postMessage and little else.
-    // The element keeps its proxy (bind/frame.c), and the proxy keeps the methods it binds to its current window: the collections here
-    // hold their keys strongly, so a table of elements or windows would keep every frame's document alive.
+    // The element keeps its proxy (bind/frame.c), and the proxy keeps the methods it binds to its current window.
     (function () {
       native.setFrameProxyMaker(function (element) {
         var proxy, last = null, boundWindow = null, bound = null, post;
@@ -1357,7 +1377,7 @@
         return view;
       }
       native.setWindowWrapper(wrap);
-      if (!('origin' in g)) Object.defineProperty(g, 'origin', { get: function () { return native.isOpaque() ? 'null' : String(g.location.origin); }, configurable: true, enumerable: true });
+      if (!('origin' in g)) Object.defineProperty(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });
       if (native.isOpaque()) {
         // No cookies and no storage for an opaque origin.
         if (typeof document !== 'undefined') Object.defineProperty(document, 'cookie', { get: function () { return ''; }, set: function () {}, configurable: true });

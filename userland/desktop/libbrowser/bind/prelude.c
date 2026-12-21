@@ -87,6 +87,8 @@ static int prelude_window_out_of_reach(struct vm_realm *realm, vm_value this_val
 static int prelude_window_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_owns_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_relation(struct vm_realm *realm, struct bind_window *source, struct bind_window *target, int *relation);
 static int prelude_navigation_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -341,10 +343,14 @@ prelude_handover_put(
 {
 	struct bind_window *window;
 	struct vm_string *string;
-	struct vm_cell *root;
+	struct vm_cell *roots[2];
+	struct bind_tape plain;
+	const struct bind_tape_item *head;
 	struct wb_buffer origin;
 	vm_value value;
-	vm_value tape;
+	vm_value written;
+	vm_value copy;
+	unsigned registered;
 	int status;
 
 	/* Only a connected frame hands over. */
@@ -357,23 +363,10 @@ prelude_handover_put(
 	if (status != 0)
 		return status == ENOMEM ? status : 0;
 
-	/* The tape, written in the window's heap (a value that cannot be cloned hands nothing over). */
-	value = js_argument(args, count, 0);
-	status = vm_call(realm, vm_value_cell(window->remote_write), VM_VALUE_UNDEFINED, &value, 1, &tape);
-	if (status == VM_THROWN) {
-		realm->exception = VM_VALUE_UNDEFINED;
-		return 0;
-	}
-	if (status != 0)
-		return status;
-	if (!vm_value_is_object(tape))
-		return 0;
-
-	/* The origin it was written in. */
-	root = vm_value_as_cell(tape);
-	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
-		return status;
+	/* The origin it is written in. */
+	roots[0] = NULL;
+	roots[1] = NULL;
+	registered = 0;
 	wb_buffer_init(&origin);
 	status = prelude_window_origin(window, &origin);
 	string = NULL;
@@ -383,15 +376,60 @@ prelude_handover_put(
 			status = ENOMEM;
 	}
 	wb_buffer_release(&origin);
-	vm_heap_remove_root(realm->heap, &root);
 	if (status != 0)
 		return status;
+	roots[0] = &string->cell;
+	status = vm_heap_add_root(realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	registered++;
+	status = vm_heap_add_root(realm->heap, &roots[1]);
+	if (status != 0)
+		goto done;
+	registered++;
+
+	/* The tape, written in the window's heap (a value that cannot be cloned hands nothing over). */
+	value = js_argument(args, count, 0);
+	status = vm_call(realm, vm_value_cell(window->remote_write), VM_VALUE_UNDEFINED, &value, 1, &written);
+	if (status != 0)
+		goto done;
+	if (!vm_value_is_object(written))
+		goto done;
+	roots[1] = vm_value_as_cell(written);
+
+	/*
+	 * What the document's script may have changed (its own builtins make the tape's object anything) is copied into a
+	 * plain array of items, with no port: the element keeps nothing but that.
+	 */
+	bind_tape_init(&plain);
+	status = bind_remote_tape_write(realm, written, &plain);
+	head = plain.items.count == 0 ? NULL : wb_vector_at(&plain.items, 0);
+	if (status == 0 && (head == NULL || head->type != BIND_TAPE_NUMBER || head->number != 0.0))
+		status = EINVAL;
+	if (status == 0)
+		status = bind_remote_tape_read(realm, &plain, &copy);
+	bind_tape_release(&plain);
+	if (status != 0)
+		goto done;
 
 	/* Succeeded: the element keeps them for the next document. */
-	window->frame->frame_handover = vm_value_as_cell(tape);
+	window->frame->frame_handover = vm_value_as_cell(copy);
 	window->frame->frame_handover_origin = string;
 	*result = vm_value_boolean(1);
-	return 0;
+
+done:
+	/* A value that cannot be written hands nothing over. */
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	} else if (status != 0 && status != ENOMEM) {
+		status = 0;
+	}
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+	return status;
 }
 
 /*
@@ -411,7 +449,8 @@ prelude_handover_take(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct vm_string *written;
-	struct vm_cell *roots[2];
+	struct vm_cell *roots[3];
+	const struct bind_tape_item *head;
 	struct bind_tape tape;
 	struct wb_buffer own;
 	struct wb_buffer theirs;
@@ -436,6 +475,7 @@ prelude_handover_take(
 	roots[0] = element->frame_handover;
 	roots[1] = NULL;
 	written = element->frame_handover_origin;
+	roots[2] = written == NULL ? NULL : &written->cell;
 	element->frame_handover = NULL;
 	element->frame_handover_origin = NULL;
 	status = bind_remote_ready(window);
@@ -450,10 +490,19 @@ prelude_handover_take(
 	if (status != 0)
 		goto done;
 	registered++;
+	status = vm_heap_add_root(realm->heap, &roots[2]);
+	if (status != 0)
+		goto done;
+	registered++;
 
 	/* Its plain items, copied into this window's heap (nothing of the writer's heap but the items comes over). */
 	bind_tape_init(&tape);
 	status = bind_remote_tape_write(realm, vm_value_cell(roots[0]), &tape);
+
+	/* A tape of this kind carries no port (its head counts none). */
+	head = tape.items.count == 0 ? NULL : wb_vector_at(&tape.items, 0);
+	if (status == 0 && (head == NULL || head->type != BIND_TAPE_NUMBER || head->number != 0.0))
+		status = EINVAL;
 	if (status == 0)
 		status = bind_remote_tape_read(realm, &tape, &array);
 	bind_tape_release(&tape);
@@ -2033,6 +2082,54 @@ prelude_is_opaque(
 	return 0;
 }
 
+/* origin(): the serialization of this window's document's origin ("null" for an opaque one and for local files). */
+static int
+prelude_origin(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_origin *origin;
+	struct vm_string *string;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	origin = bind_window_origin(bind_window_of(realm));
+	string = vm_string_from_utf8(realm->heap, origin->text, strlen(origin->text));
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/* ownsURL(url): whether the URL is of this window's document's origin's own (a data: or blob: URL, a file of the file profile, a web URL of its origin). */
+static int
+prelude_owns_url(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer url;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	wb_buffer_init(&url);
+	status = prelude_utf8_argument(args, count, 0, &url, &present);
+	if (status != 0) {
+		wb_buffer_release(&url);
+		return status;
+	}
+	*result = vm_value_boolean(present && bind_origin_owns_url(bind_window_origin(bind_window_of(realm)), wb_buffer_string(&url)));
+	wb_buffer_release(&url);
+	return 0;
+}
+
 /* setAnimationHook(function): the function bind_animation_sync calls (op, element, name, delay, duration, iterations). */
 static int
 prelude_set_animation_hook(
@@ -3226,7 +3323,8 @@ prelude_header_forbidden(
 /*
  * Writes the Referer a script's request to target goes out with (strict-origin-when-cross-origin): the document's URL
  * without its fragment and credentials for the same origin, its origin for another, nothing from https to http, from
- * a document that is not a web one, or from an opaque origin.
+ * a document that is not a web one, or from an opaque origin.  An about:srcdoc document's requests go with the URL of
+ * the document its frame is in (not its base URL).
  */
 static int
 prelude_referer(
@@ -3234,13 +3332,27 @@ prelude_referer(
 	const struct net_url *target,
 	struct wb_buffer *out)
 {
+	struct bind_window *current;
 	struct net_url source;
 	struct wb_buffer text;
 	int error;
 
 	wb_buffer_init(&text);
 	memset(&source, 0, sizeof(source));
-	error = bind_document_url(window->document, 1, &text);
+
+	/* The document's own URL, that of the document an about:srcdoc one's frame is in, walked up. */
+	current = window;
+	for (;;) {
+		wb_buffer_clear(&text);
+		error = bind_document_url(current->document, 0, &text);
+		if (error != 0 || !current->owned || current->frame == NULL || strncmp(wb_buffer_string(&text), "about:srcdoc", 12U) != 0)
+			break;
+		current = current->frame->node.document->view;
+		if (current == NULL || current->detached || current->opaque) {
+			wb_buffer_clear(&text);
+			break;
+		}
+	}
 	if (error == 0 && text.length != 0 && net_url_parse(wb_buffer_string(&text), text.length, NULL, &source) == 0 &&
 	    net_http_is_web(source.scheme)) {
 		source.username[0] = '\0';
@@ -4280,6 +4392,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "isOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "origin", 0, prelude_origin, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "origin", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setAnimationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -4369,6 +4489,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_implementation_natives(realm, natives);
 	if (status != 0)

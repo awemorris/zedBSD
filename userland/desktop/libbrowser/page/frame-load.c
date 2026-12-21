@@ -1576,40 +1576,13 @@ frame_ancestor_urls(
 	return error;
 }
 
-/* Writes the origin of a window's document into out ("null" when it has none, or an opaque one). */
+/* Writes the origin of a window's document into out ("null" for an opaque one, and for the profile of local files). */
 static int
 frame_window_origin(
 	struct bind_window *window,
 	struct wb_buffer *out)
 {
-	struct wb_buffer origin;
-	int error;
-
-	/* The window says it as its location object does. */
-	wb_buffer_init(&origin);
-	if (window->owned) {
-		error = bind_frame_location(window, BIND_LOCATION_ORIGIN, &origin);
-	} else if (window->host.location != NULL) {
-		error = window->host.location(window->host.context, BIND_LOCATION_ORIGIN, &origin);
-	} else {
-		error = ENOENT;
-	}
-
-	/* A window with no origin to give is opaque to whoever asks. */
-	if (error == ENOMEM) {
-		wb_buffer_release(&origin);
-		return ENOMEM;
-	}
-	if (error != 0 || origin.length == 0)
-		error = wb_buffer_append(out, "null", 4U);
-	else
-		error = wb_buffer_append(out, origin.data, origin.length);
-	wb_buffer_release(&origin);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: out ends with the origin. */
-	return 0;
+	return wb_buffer_append_string(out, bind_window_origin(window)->text);
 }
 
 /* Gives the origins of the documents that embed the element's frame, nearest first, each ended by LF. */
@@ -1770,6 +1743,7 @@ frame_load_activate(
 	struct bind_window *parent;
 	struct bind_window *leaving;
 	struct bind_window *window;
+	struct bind_origin origin;
 	struct vm_realm *realm;
 	struct vm_cell *roots[2];
 	unsigned index;
@@ -1969,8 +1943,10 @@ frame_load_activate(
 			goto release_roots;
 
 		/* A document that stands for a refused response has an origin no one shares. */
-		if (load->blocked)
-			window->opaque = 1;
+		if (load->blocked) {
+			bind_origin_opaque(&origin);
+			bind_window_set_origin(window, &origin);
+		}
 
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);

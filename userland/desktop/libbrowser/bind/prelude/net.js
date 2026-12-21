@@ -641,7 +641,8 @@
 
   // ---- fetch
   function sameOrigin(url) {
-    try { return new g.URL(url).origin === g.location.origin; } catch (e) { return true; }
+    try { new g.URL(url); } catch (e) { return true; }
+    return native.ownsURL(String(url));
   }
   function startRequest(method, url, headers, body, callback, credentials, mode) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
