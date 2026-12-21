@@ -111,7 +111,8 @@ static int style_read(struct vm_realm *realm, struct dom_element *element, struc
 static int style_parse(struct vm_realm *realm, const uint16_t *units, size_t length, struct style_list *list, int *clean);
 static int style_cache_store(struct vm_realm *realm, struct dom_element *element, const struct style_list *list, vm_value key, int exact);
 static int style_round_trips(const struct vm_string *text, int name);
-static int style_parse_one(struct vm_realm *realm, const uint16_t *units, size_t start, size_t end, struct style_list *list);
+static int style_value_close(struct vm_realm *realm, struct vm_string *value, struct vm_string **out);
+static int style_parse_one(struct vm_realm *realm, const uint16_t *units, size_t start, size_t end, int open, struct style_list *list);
 static void style_trim(const uint16_t *units, size_t *start, size_t *end);
 static int style_strip_important(const uint16_t *units, size_t start, size_t *end);
 static int style_write(struct vm_realm *realm, struct dom_element *element, const struct style_list *list, struct vm_string **written);
@@ -147,6 +148,7 @@ static int style_grid_remove_covered(struct vm_realm *realm, struct style_list *
 static int style_decoration_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
 static int style_decoration_expand(struct vm_realm *realm, struct style_list *list);
 static int style_property_name(struct vm_realm *realm, vm_value value, struct vm_string **name);
+static int style_name_settable(const struct vm_string *name);
 static int style_accessor(struct bind_window *window, const char *name, struct vm_string *property);
 static int style_engine_knows(const char *name);
 static int style_install_name(struct bind_window *window, const char *name);
@@ -763,6 +765,79 @@ style_round_trips(
 }
 
 /*
+ * Makes a value as a declaration keeps it: trimmed, with a quote or
+ * parenthesis left open closed as the end of a style sheet closes it.
+ * *out is NULL for a value that cannot be one declaration's (nothing, a
+ * semicolon, a priority, a backslash at the end outside quotes).
+ */
+static int
+style_value_close(
+	struct vm_realm *realm,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	static const uint16_t paren = ')';
+	struct wb_units units;
+	uint16_t quote;
+	size_t start;
+	size_t end;
+	size_t at;
+	int depth;
+	int status;
+
+	/* A value that reads back as itself is kept as it is. */
+	*out = value;
+	if (value->length != 0 && style_round_trips(value, 0) &&
+	    ((value->flags & VM_STRING_WIDE) != 0 ? vm_string_units(value)[value->length - 1U] : vm_string_latin1(value)[value->length - 1U]) != '\\')
+		return 0;
+
+	/* The trimmed characters, and what is left open at their end. */
+	*out = NULL;
+	wb_units_init(&units);
+	status = vm_string_append_units(value, &units);
+	start = 0;
+	end = units.length;
+	style_trim(units.data, &start, &end);
+	quote = 0;
+	depth = 0;
+	for (at = start; at < end; at++) {
+		if (quote != 0) {
+			/* A backslash that ends a string escapes nothing, and goes. */
+			if (units.data[at] == '\\' && at + 1U == end)
+				end--;
+			else if (units.data[at] == '\\')
+				at++;
+			else if (units.data[at] == quote)
+				quote = 0;
+		} else if (units.data[at] == '"' || units.data[at] == '\'') {
+			quote = units.data[at];
+		} else if (units.data[at] == '(') {
+			depth++;
+		} else if (units.data[at] == ')' && depth > 0) {
+			depth--;
+		}
+	}
+	for (at = end; quote == 0 && at > start && units.data[at - 1U] == '\\'; at--)
+		continue;
+
+	/* The closing characters after them. */
+	units.length = end;
+	if (status == 0 && quote != 0)
+		status = wb_units_append(&units, &quote, 1);
+	for (; status == 0 && depth > 0; depth--)
+		status = wb_units_append(&units, &paren, 1);
+	if (status == 0 && (end - at) % 2U == 0) {
+		*out = vm_string_from_units(realm->heap, units.data + start, units.length - start);
+		if (*out == NULL)
+			status = ENOMEM;
+		else if (!style_round_trips(*out, 0))
+			*out = NULL;
+	}
+	wb_units_release(&units);
+	return status;
+}
+
+/*
  * Cuts a declaration block's text into declarations at the semicolons
  * outside parentheses and quotes.
  */
@@ -807,8 +882,8 @@ style_parse(
 		} else if (unit == ')' && depth > 0) {
 			depth--;
 		} else if (unit == ';' && (depth == 0 || at == length)) {
-			/* A declaration ends. */
-			status = style_parse_one(realm, units, start, at, list);
+			/* A declaration ends (the last one maybe in the open). */
+			status = style_parse_one(realm, units, start, at, quote != 0 || depth != 0, list);
 			if (status != 0)
 				return status;
 			start = at + 1U;
@@ -825,7 +900,8 @@ style_parse(
 
 /*
  * Reads one declaration ("name: value" with an optional !important) and
- * appends it; one without a name or a value is dropped.
+ * appends it; one without a name or a value is dropped.  The value of one
+ * left open at the end of the text has its quote and parentheses closed.
  */
 static int
 style_parse_one(
@@ -833,6 +909,7 @@ style_parse_one(
 	const uint16_t *units,
 	size_t start,
 	size_t end,
+	int open,
 	struct style_list *list)
 {
 	struct vm_string *name;
@@ -917,10 +994,22 @@ style_parse_one(
 		return status;
 	}
 
+	/* Closed, as later text cannot go into it. */
+	if (open) {
+		status = style_value_close(realm, value, &value);
+		if (status == 0 && value == NULL) {
+			vm_heap_remove_root(realm->heap, &value_root);
+			vm_heap_remove_root(realm->heap, &name_root);
+			return 0;
+		}
+		if (value != NULL)
+			value_root = &value->cell;
+	}
+
 	/* Raw style attributes obey the selected factor grammar as well as CSSOM assignments. */
 	valid = 1;
 	factor = style_factor_name(name);
-	if (factor)
+	if (status == 0 && factor)
 		status = style_valid(realm, name, value, &valid);
 	if (status == 0 &&
 	    valid)
@@ -1188,9 +1277,12 @@ style_set(
 	struct vm_cell *roots[2];
 	uint32_t index;
 	uint32_t later;
+	uint32_t length;
 	unsigned registered;
+	vm_value key;
 	int expanded;
 	int present;
+	int read_exact;
 	int exact;
 	int valid;
 	int status;
@@ -1206,7 +1298,11 @@ style_set(
 		registered++;
 	}
 
-	/* A value the engine does not read changes nothing. */
+	/* A value that is not one declaration's, or that the engine does not read, changes nothing. */
+	status = style_value_close(realm, value, &value);
+	if (status != 0 || value == NULL)
+		goto roots_cleanup;
+	roots[1] = &value->cell;
 	status = style_valid(realm, name, value, &valid);
 	if (status != 0)
 		goto roots_cleanup;
@@ -1249,12 +1345,12 @@ style_set(
 		goto roots_cleanup;
 	roots[1] = &value->cell;
 
-	/* The declarations as they are, whether they read back as they are written once the property is in them. */
-	status = style_read(realm, element, &list, 1, &exact, NULL);
+	/* The declarations as they are, and whether they read back as they are written (the name and the value do). */
+	status = style_read(realm, element, &list, 1, &read_exact, &key);
 	if (status != 0)
 		goto roots_cleanup;
-	if (exact)
-		exact = style_round_trips(name, 1) && style_round_trips(value, 0);
+	length = list.names->length;
+	exact = read_exact;
 	if (vm_string_equal_ascii(name, "text-decoration")) {
 		/* A later shorthand replaces all four earlier longhand values. */
 		index = 0U;
@@ -1280,6 +1376,7 @@ style_set(
 
 	/* A grid shorthand replaces its earlier longhands; a longhand splits a grid shorthand that sets it. */
 	expanded = 0;
+	present = 0;
 	status = style_grid_remove_covered(realm, &list, name, &present);
 	if (status == 0)
 		status = style_grid_expand(realm, &list, name, &expanded);
@@ -1287,9 +1384,26 @@ style_set(
 		goto cleanup;
 	if (expanded)
 		exact = 0;
+	if (expanded || present)
+		length = UINT32_MAX;
+
+	/* The only declaration of it with the same value and priority changes nothing (the element keeps it as read). */
+	present = style_find(&list, name, &index);
+	if (present && list.names->length == length &&
+	    (vm_to_boolean(list.priorities->elements[index]) != 0) == (important != 0) &&
+	    vm_string_equal((const struct vm_string *)vm_value_as_cell(list.values->elements[index]), value)) {
+		for (later = index + 1U; later < length; later++) {
+			if (vm_string_equal((const struct vm_string *)vm_value_as_cell(list.names->elements[later]), name))
+				break;
+		}
+		if (later == length) {
+			if (key != VM_VALUE_NULL)
+				(void)style_cache_store(realm, element, &list, key, read_exact);
+			goto cleanup;
+		}
+	}
 
 	/* A property not there is appended. */
-	present = style_find(&list, name, &index);
 	if (!present) {
 		status = style_list_append(realm, &list, name, value, important);
 		if (status != 0)
@@ -3116,6 +3230,47 @@ style_property_name(
 	return 0;
 }
 
+/*
+ * Tells whether a name is read back as itself: a custom property's of
+ * name characters after "--", or another of lower-case letters, digits and
+ * hyphens (no whitespace, escape or comment the style engine would read
+ * as another name).
+ */
+static int
+style_name_settable(
+	const struct vm_string *name)
+{
+	const unsigned char *narrow;
+	const uint16_t *wide;
+	uint16_t unit;
+	size_t at;
+	int custom;
+
+	/* A custom property's name has something after its "--". */
+	narrow = NULL;
+	wide = NULL;
+	if ((name->flags & VM_STRING_WIDE) != 0)
+		wide = vm_string_units(name);
+	else
+		narrow = vm_string_latin1(name);
+	custom = name->length >= 2U && (wide != NULL ? wide[0] == '-' && wide[1] == '-' : narrow[0] == '-' && narrow[1] == '-');
+	if (name->length == 0 || (custom && name->length == 2U))
+		return 0;
+
+	/* Each character. */
+	for (at = 0; at < name->length; at++) {
+		unit = wide != NULL ? wide[at] : narrow[at];
+		if ((unit >= 'a' && unit <= 'z') || (unit >= '0' && unit <= '9') || unit == '-')
+			continue;
+		if (custom && ((unit >= 'A' && unit <= 'Z') || unit == '_' || unit >= 0x80U))
+			continue;
+		return 0;
+	}
+
+	/* Succeeded: the name reads back as itself. */
+	return 1;
+}
+
 /* Defines one accessor of CSSStyleDeclaration's prototype for a property, under a name. */
 static int
 style_accessor(
@@ -3734,6 +3889,10 @@ style_set_property(
 		status = style_remove(realm, element, name, &old_value);
 		goto cleanup;
 	}
+
+	/* The name must be a property's as it is, or a custom property's of name characters. */
+	if (!style_name_settable(name))
+		goto cleanup;
 
 	/* The priority must be "important" or nothing. */
 	important = 0;
