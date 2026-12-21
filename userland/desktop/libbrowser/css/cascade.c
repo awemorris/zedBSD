@@ -220,6 +220,7 @@ struct css_engine {
 	size_t class_capacity;
 	size_t class_count;
 	struct wb_vector class_atoms;
+	struct wb_buffer class_text;
 	struct cascade_cached *style_table;
 	size_t style_capacity;
 	size_t style_count;
@@ -352,19 +353,25 @@ struct cascade_cached {
 /*
  * One class attribute's words as atoms, which the engine
  * keeps for as long as it lives so that a class selector compares
- * pointers instead of characters: the attribute's string (with its length
- * and hash, so that a string freed and another made at its address is
- * not mistaken for it), and the run of class_atoms that holds the words
- * some sheet names (a word no sheet names has no atom, and no selector
- * can name it).
+ * pointers instead of characters.  An entry is found by the attribute's
+ * characters, never by its string's address (the string may be freed or
+ * moved by the heap while the entry stays): their hash and length, their
+ * form, and where the engine's copy of them begins in class_text.  The run
+ * of class_atoms holds the words some sheet names (a word no sheet names
+ * has no atom, and no selector can name it).
  */
 struct cascade_classes {
-	struct vm_string *classes;
-	uint32_t length;
 	uint32_t hash;
+	uint32_t length;
+	uint32_t text;
 	uint32_t start;
 	uint32_t count;
+	uint32_t flags;
 };
+
+/* cascade_classes.flags: the entry is used, and its characters are UTF-16 units (else Latin-1 bytes). */
+#define CASCADE_CLASSES_USED 0x1U
+#define CASCADE_CLASSES_WIDE 0x2U
 
 /*
  * One declaration that applies to the element being styled, with what
@@ -516,6 +523,9 @@ static int cascade_attribute_folded(const struct dom_element *element, const str
 static int cascade_class_atoms(struct css_engine *engine, struct vm_string *classes, struct vm_string *const **atoms, size_t *count);
 static int cascade_class_grow(struct css_engine *engine);
 static struct cascade_classes *cascade_class_slot(struct css_engine *engine, struct vm_string *classes);
+static size_t cascade_class_home(size_t capacity, uint32_t hash);
+static const void *cascade_class_text(const struct vm_string *classes, size_t *bytes);
+static uint32_t cascade_class_flags(const struct vm_string *classes);
 static struct cascade_cached *cascade_style_slot(struct css_engine *engine, const struct dom_element *element);
 static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained);
 static int cascade_style_grow(struct css_engine *engine);
@@ -624,6 +634,7 @@ css_engine_create(
 	wb_vector_init(&created->candidates, sizeof(struct css_index_entry));
 	wb_units_init(&created->word);
 	wb_vector_init(&created->class_atoms, sizeof(struct vm_string *));
+	wb_buffer_init(&created->class_text);
 	wb_vector_init(&created->container_uses, sizeof(struct cascade_container_use));
 	wb_vector_init(&created->kept_areas, sizeof(const struct css_grid_areas *));
 	wb_vector_init(&created->kept_names, sizeof(const struct css_line_names *));
@@ -688,6 +699,7 @@ css_engine_destroy(
 	wb_vector_release(&engine->candidates);
 	wb_units_release(&engine->word);
 	wb_vector_release(&engine->class_atoms);
+	wb_buffer_release(&engine->class_text);
 	free(engine->class_table);
 	free(engine->has_entries);
 	free(engine->has_slots);
@@ -2296,6 +2308,7 @@ css_engine_query_begin(
 		memset(engine->class_table, 0, engine->class_capacity * sizeof(*engine->class_table));
 	engine->class_count = 0;
 	engine->class_atoms.count = 0;
+	wb_buffer_clear(&engine->class_text);
 	engine->scope_root = NULL;
 }
 
@@ -6331,6 +6344,8 @@ cascade_class_atoms(
 {
 	struct cascade_classes *slot;
 	struct vm_string *atom;
+	const void *characters;
+	size_t bytes;
 	size_t start;
 	size_t end;
 	uint16_t unit;
@@ -6346,7 +6361,7 @@ cascade_class_atoms(
 
 	/* A string met before has its atoms. */
 	slot = cascade_class_slot(engine, classes);
-	if (slot->classes != NULL) {
+	if (slot->flags != 0) {
 		*atoms = engine->class_atoms.items == NULL ? NULL : (struct vm_string *const *)engine->class_atoms.items + slot->start;
 		*count = slot->count;
 		return 0;
@@ -6388,10 +6403,23 @@ cascade_class_atoms(
 		start = end;
 	}
 
-	/* The string's entry: where its run is. */
-	slot->classes = classes;
-	slot->length = classes->length;
+	/* The engine's copy of the characters, which later strings are compared with. */
+	characters = cascade_class_text(classes, &bytes);
+	if (bytes > UINT32_MAX - engine->class_text.length) {
+		engine->class_atoms.count = first;
+		return ENOMEM;
+	}
+	slot->text = (uint32_t)engine->class_text.length;
+	error = wb_buffer_append(&engine->class_text, characters, bytes);
+	if (error != 0) {
+		engine->class_atoms.count = first;
+		return ENOMEM;
+	}
+
+	/* The string's entry: its characters and where its run is. */
 	slot->hash = vm_string_hash(classes);
+	slot->length = classes->length;
+	slot->flags = cascade_class_flags(classes);
 	slot->start = first;
 	slot->count = (uint32_t)engine->class_atoms.count - first;
 	engine->class_count++;
@@ -6402,31 +6430,67 @@ cascade_class_atoms(
 	return 0;
 }
 
-/* Finds the table slot of a class attribute's string: the one holding it, or the empty one where it goes. */
+/* Finds a string's characters in their form and how many bytes they take. */
+static const void *
+cascade_class_text(
+	const struct vm_string *classes,
+	size_t *bytes)
+{
+	/* Two bytes a unit for a wide string, one for a narrow one. */
+	if ((classes->flags & VM_STRING_WIDE) != 0) {
+		*bytes = (size_t)classes->length * sizeof(uint16_t);
+		return vm_string_units(classes);
+	}
+	*bytes = classes->length;
+	return vm_string_latin1(classes);
+}
+
+/* The flags of a class table entry made of a string. */
+static uint32_t
+cascade_class_flags(
+	const struct vm_string *classes)
+{
+	return CASCADE_CLASSES_USED | ((classes->flags & VM_STRING_WIDE) != 0 ? CASCADE_CLASSES_WIDE : 0U);
+}
+
+/* Finds the slot of the class table a hash's probe starts at. */
+static size_t
+cascade_class_home(
+	size_t capacity,
+	uint32_t hash)
+{
+	return (size_t)(((uint64_t)hash * 0x9e3779b97f4a7c15ULL) >> 32) & (capacity - 1U);
+}
+
+/* Finds the table slot of a class attribute's characters: the one holding them, or the empty one where they go. */
 static struct cascade_classes *
 cascade_class_slot(
 	struct css_engine *engine,
 	struct vm_string *classes)
 {
 	struct cascade_classes *slot;
-	uintptr_t key;
+	const void *characters;
+	uint32_t flags;
 	uint32_t hash;
+	size_t bytes;
 	size_t index;
 
-	/* Probes linearly from the string's address. */
-	key = (uintptr_t)classes;
-	index = (size_t)((key >> 4) * 0x9e3779b97f4a7c15ULL >> 20) & (engine->class_capacity - 1U);
+	/* The characters in their form (a narrow and a wide string never hold the same ones, since the makers narrow). */
+	characters = cascade_class_text(classes, &bytes);
+	flags = cascade_class_flags(classes);
+
+	/* Probes linearly from the characters' hash. */
+	hash = vm_string_hash(classes);
+	index = cascade_class_home(engine->class_capacity, hash);
 	for (;;) {
 		slot = &engine->class_table[index];
-		if (slot->classes == NULL)
+		if (slot->flags == 0)
 			return slot;
 
-		/* The same string, unchanged since it was split (its hash tells a new string at the same address). */
-		if (slot->classes == classes && slot->length == classes->length) {
-			hash = vm_string_hash(classes);
-			if (slot->hash == hash)
-				return slot;
-		}
+		/* The same characters, whichever string held them. */
+		if (slot->hash == hash && slot->length == classes->length && slot->flags == flags &&
+		    (bytes == 0 || memcmp(engine->class_text.data + slot->text, characters, bytes) == 0))
+			return slot;
 
 		/* The next slot of the probe. */
 		index = (index + 1U) & (engine->class_capacity - 1U);
@@ -6434,18 +6498,17 @@ cascade_class_slot(
 }
 
 /*
- * Doubles the class table and moves every entry (an entry whose string was
- * replaced at the same address is dropped with the others' moves, since it
- * is found again only by an equal string).
+ * Doubles the class table and moves every entry by the hash it keeps (no
+ * string is read: the ones the entries were made from may be gone).
  */
 static int
 cascade_class_grow(
 	struct css_engine *engine)
 {
 	struct cascade_classes *old;
-	struct cascade_classes *slot;
 	size_t old_capacity;
 	size_t index;
+	size_t home;
 
 	/* Takes the larger, empty table. */
 	old = engine->class_table;
@@ -6460,12 +6523,14 @@ cascade_class_grow(
 		return ENOMEM;
 	}
 
-	/* Moves the entries into the slots their strings probe to. */
+	/* Moves the entries into the first empty slots of their probes (no two entries hold the same characters). */
 	for (index = 0; index < old_capacity; index++) {
-		if (old[index].classes == NULL)
+		if (old[index].flags == 0)
 			continue;
-		slot = cascade_class_slot(engine, old[index].classes);
-		*slot = old[index];
+		home = cascade_class_home(engine->class_capacity, old[index].hash);
+		while (engine->class_table[home].flags != 0)
+			home = (home + 1U) & (engine->class_capacity - 1U);
+		engine->class_table[home] = old[index];
 	}
 
 	/* The old table is no longer needed. */
