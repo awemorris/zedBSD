@@ -422,8 +422,8 @@ for the points that concern a user of the compiler.
 
 - `-g` is accepted and `cc` keeps the symbol names, but it produces no
   debugging information.
-- Inline assembly is compiled for x86_64 and riscv64 only (`__asm__` and
-  `asm`, basic and extended, with the constraint letters and clobbers of
+- Inline assembly is compiled for x86_64, arm64 and riscv64 only (`__asm__`
+  and `asm`, basic and extended, with the constraint letters and clobbers of
   each target given in `cc(1)`); on another target it is an error. The
   compiler chooses the registers of the operands that name no register, in
   the order its allocator takes them, and the assembler does not know every

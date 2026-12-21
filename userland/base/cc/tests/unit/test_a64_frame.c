@@ -48,7 +48,7 @@ static const char *const opcode_names[A64_OP_LIMIT] = {
 	"FADD", "FSUB", "FMUL", "FDIV", "FNEG", "FCMP",
 	"SCVTF", "UCVTF", "FCVTZS", "FCVTZU", "FCVT",
 	"LDAR", "STLR", "ATOMIC_RMW_LOOP", "CMPXCHG_LOOP", "DMB",
-	"MRS_TP", "TLS_LE", "TLS_IE", "TLS_GD"
+	"MRS_TP", "TLS_LE", "TLS_IE", "TLS_GD", "ASM"
 };
 
 /* One machine function under test and the memory that holds it. */

@@ -134,6 +134,7 @@ opcode_name(
 	case A64_TLS_LE: return "TLS_LE";
 	case A64_TLS_IE: return "TLS_IE";
 	case A64_TLS_GD: return "TLS_GD";
+	case A64_ASM: return "ASM";
 	default: return "?";
 	}
 }

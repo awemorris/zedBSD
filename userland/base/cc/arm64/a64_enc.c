@@ -28,8 +28,8 @@
  * "[base, xm{, lsl #n}]" for memory; ":lo12:sym" and the other names listed
  * in a64_modifier_names in front of a symbol, with or without the "#";
  * "lsl #n", "lsr #n" and "asr #n" after a register; the names of the
- * condition codes, of the system register tpidr_el0 and of the barrier
- * options as operands of their own.  The label of a branch, of cbz and cbnz,
+ * condition codes, of the system registers, of the barrier
+ * options as operands of their own; a constant needs no "#".  The label of a branch, of cbz and cbnz,
  * of adr and of adrp is always a symbol, whatever its spelling.
  */
 
@@ -53,6 +53,9 @@ static unsigned a64_as_modifier(const char *name);
 static int a64_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
 static uint32_t a64_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
 static int a64_as_fill_code(unsigned char *out, size_t size);
+static int a64_system_register_lookup(const char *name, unsigned *value);
+static int a64_system_operation_lookup(const char *mnemonic, const char *name, unsigned *value);
+static int a64_parse_system_operation(struct as_ctx *ctx, struct as_lexer *lex, const char *mnemonic, struct a64_asm_operand *operand);
 
 /* The numbers of the :name: modifiers in as_expr.modifier; 1 is the number every target keeps for PLT, which arm64 does not accept. */
 #define A64_MOD_LO12		2U
@@ -87,7 +90,8 @@ enum a64_form_operand {
 	A64F_MEM_BASE,			/* [Xn|SP] only (exclusive and acquire/release forms) */
 	A64F_LABEL26, A64F_LABEL19, A64F_LABEL14,	/* PC-relative branch targets */
 	A64F_ADR, A64F_ADRP,		/* PC-relative address targets */
-	A64F_COND, A64F_SYSREG, A64F_BARRIER
+	A64F_COND, A64F_SYSREG, A64F_BARRIER,
+	A64F_SYSOP			/* the operation of dc and ic, a name the instruction reads itself */
 };
 
 /*
@@ -114,7 +118,9 @@ enum a64_field_kind {
 	A64FK_LABEL14,		/* bits 18:5 */
 	A64FK_ADR,		/* immlo at 30:29, immhi at 23:5; adrp in pages */
 	A64FK_SYSREG,		/* bits 20:5 */
-	A64FK_CRM,		/* bits 11:8 (dmb option) */
+	A64FK_CRM,		/* bits 11:8 (dmb and dsb option) */
+	A64FK_HINT,		/* bits 11:5 (hint number, 0 to 127) */
+	A64FK_SYSOP,		/* bits 18:5 (op1, CRn, CRm, op2 of dc and ic) */
 	A64FK_IMM16_SVC		/* bits 20:5 (svc, brk) */
 };
 
@@ -162,6 +168,23 @@ struct a64_modifier_name {
 struct a64_barrier_name {
 	const char *name;
 	unsigned option;
+};
+
+/*
+ * One name of a system register and its encoded op0:op1:CRn:CRm:op2.
+ */
+struct a64_sysreg_name {
+	const char *name;
+	unsigned value;
+};
+
+/*
+ * One operation of dc or ic: the instruction it belongs to, its name and its encoded op1:CRn:CRm:op2.
+ */
+struct a64_sysop_name {
+	const char *mnemonic;
+	const char *name;
+	unsigned value;
 };
 
 /*
@@ -512,7 +535,7 @@ static const struct a64_form a64_forms[] = {
 	{ "adrp", 2, { A64F_X, A64F_ADRP, 0, 0, 0 }, { A64FK_RD, A64FK_ADR, 0, 0, 0 }, 0, 0x90000000U },
 
 	/*
-	 * SVC, BRK, NOP, WFE (HINT #2), MRS (the system register fills bits 20:5), DMB and CLREX (CRm = 15 when written without an operand).
+	 * SVC, BRK, NOP, WFE (HINT #2), MRS and MSR (the system register fills bits 20:5), DMB and CLREX (CRm = 15 when written without an operand).
 	 *
 	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
 	 * the A64 instruction set description (A64 ISA release 2023-09).
@@ -524,6 +547,23 @@ static const struct a64_form a64_forms[] = {
 	{ "mrs", 2, { A64F_X, A64F_SYSREG, 0, 0, 0 }, { A64FK_RD, A64FK_SYSREG, 0, 0, 0 }, 0, 0xD5200000U },
 	{ "dmb", 1, { A64F_BARRIER, 0, 0, 0, 0 }, { A64FK_CRM, 0, 0, 0, 0 }, 0, 0xD50330BFU },
 	{ "clrex", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD5033F5FU },
+
+	/*
+	 * MSR (register), ISB, DSB, the hint aliases YIELD, WFI, SEV and SEVL, HINT, and the SYS aliases DC and IC.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "msr", 2, { A64F_SYSREG, A64F_X, 0, 0, 0 }, { A64FK_SYSREG, A64FK_RD, 0, 0, 0 }, 0, 0xD5000000U },
+	{ "isb", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD5033FDFU },
+	{ "dsb", 1, { A64F_BARRIER, 0, 0, 0, 0 }, { A64FK_CRM, 0, 0, 0, 0 }, 0, 0xD503309FU },
+	{ "yield", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503203FU },
+	{ "wfi", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503207FU },
+	{ "sev", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503209FU },
+	{ "sevl", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD50320BFU },
+	{ "hint", 1, { A64F_IMM, 0, 0, 0, 0 }, { A64FK_HINT, 0, 0, 0, 0 }, 0, 0xD503201FU },
+	{ "dc", 2, { A64F_SYSOP, A64F_X, 0, 0, 0 }, { A64FK_SYSOP, A64FK_RD, 0, 0, 0 }, 0, 0xD5080000U },
+	{ "ic", 2, { A64F_SYSOP, A64F_X, 0, 0, 0 }, { A64FK_SYSOP, A64FK_RD, 0, 0, 0 }, 0, 0xD5080000U },
 
 	/*
 	 * Load-acquire, store-release and the exclusive pairs: LDAR, STLR, LDAXR, STLXR and their byte and halfword forms.
@@ -921,6 +961,40 @@ static const struct a64_barrier_name a64_barrier_names[] = {
 };
 
 /*
+ * The system registers a user program reads or writes by name; any other one is written s<op0>_<op1>_c<CRn>_c<CRm>_<op2>.
+ *
+ * Values referenced: [ARMARM] the register descriptions of TPIDR_EL0, TPIDRRO_EL0, CNTFRQ_EL0, CNTPCT_EL0, CNTVCT_EL0, CTR_EL0, DCZID_EL0, NZCV, FPCR and FPSR
+ * (the op0, op1, CRn, CRm and op2 of each, as the MRS and MSR encoding diagrams use them).
+ */
+static const struct a64_sysreg_name a64_system_register_names[] = {
+	{ "tpidr_el0", (3U << 14) | (3U << 11) | (13U << 7) | (0U << 3) | 2U },
+	{ "tpidrro_el0", (3U << 14) | (3U << 11) | (13U << 7) | (0U << 3) | 3U },
+	{ "cntfrq_el0", (3U << 14) | (3U << 11) | (14U << 7) | (0U << 3) | 0U },
+	{ "cntpct_el0", (3U << 14) | (3U << 11) | (14U << 7) | (0U << 3) | 1U },
+	{ "cntvct_el0", (3U << 14) | (3U << 11) | (14U << 7) | (0U << 3) | 2U },
+	{ "ctr_el0", (3U << 14) | (3U << 11) | (0U << 7) | (0U << 3) | 1U },
+	{ "dczid_el0", (3U << 14) | (3U << 11) | (0U << 7) | (0U << 3) | 7U },
+	{ "nzcv", (3U << 14) | (3U << 11) | (4U << 7) | (2U << 3) | 0U },
+	{ "fpcr", (3U << 14) | (3U << 11) | (4U << 7) | (4U << 3) | 0U },
+	{ "fpsr", (3U << 14) | (3U << 11) | (4U << 7) | (4U << 3) | 1U },
+	{ NULL, 0 }
+};
+
+/*
+ * The operations of dc and ic that are allowed at EL0 or that a user program needs: the value is op1:CRn:CRm:op2 of the SYS instruction they stand for.
+ *
+ * Values referenced: [ARMARM] DC (the table of the DC operations: CIVAC, CVAC, CVAU, ZVA) and IC (IVAU).
+ */
+static const struct a64_sysop_name a64_sysop_names[] = {
+	{ "dc", "civac", (3U << 11) | (7U << 7) | (14U << 3) | 1U },
+	{ "dc", "cvac", (3U << 11) | (7U << 7) | (10U << 3) | 1U },
+	{ "dc", "cvau", (3U << 11) | (7U << 7) | (11U << 3) | 1U },
+	{ "dc", "zva", (3U << 11) | (7U << 7) | (4U << 3) | 1U },
+	{ "ic", "ivau", (3U << 11) | (7U << 7) | (5U << 3) | 1U },
+	{ NULL, NULL, 0 }
+};
+
+/*
  * The names of the shifts that may follow a register, in the order of the shift field (lsl 00, lsr 01, asr 10).
  */
 static const char *const a64_shift_names[] = {
@@ -1079,6 +1153,100 @@ a64_encode(
 }
 
 /*
+ * Reads a decimal number of one or two digits with no leading zero from the text at *position: 1 with the number and the position after it, or 0.
+ */
+static int
+a64_system_register_number(
+	const char *name,
+	size_t *position,
+	unsigned limit,
+	unsigned *value)
+{
+	size_t at;
+	unsigned number;
+
+	at = *position;
+	if (name[at] < '0' || name[at] > '9')
+		return 0;
+
+	number = (unsigned)(name[at] - '0');
+	at++;
+	if (name[at] >= '0' && name[at] <= '9') {
+		/* A leading zero is not a spelling of the register. */
+		if (number == 0)
+			return 0;
+		number = number * 10 + (unsigned)(name[at] - '0');
+		at++;
+	}
+
+	if (number > limit)
+		return 0;
+
+	*value = number;
+	*position = at;
+	return 1;
+}
+
+/*
+ * Looks a system register up by its name, or in the general form s<op0>_<op1>_c<CRn>_c<CRm>_<op2> (lower case only, op0 2 or 3): 0 with the encoded value, or -1 when the text is neither.
+ */
+static int
+a64_system_register_lookup(
+	const char *name,
+	unsigned *value)
+{
+	size_t position;
+	unsigned op0;
+	unsigned op1;
+	unsigned crn;
+	unsigned crm;
+	unsigned op2;
+	unsigned index;
+	int different;
+	int found;
+
+	/* The names of the table. */
+	for (index = 0;
+	     a64_system_register_names[index].name != NULL;
+	     index++) {
+		different = strcmp(name, a64_system_register_names[index].name);
+		if (different == 0) {
+			*value = a64_system_register_names[index].value;
+			return 0;
+		}
+	}
+
+	/* The general form. */
+	if (name[0] != 's')
+		return -1;
+
+	position = 1;
+	found = a64_system_register_number(name, &position, 3, &op0);
+	if (!found || op0 < 2 || name[position] != '_')
+		return -1;
+	position++;
+	found = a64_system_register_number(name, &position, 7, &op1);
+	if (!found || name[position] != '_' || name[position + 1] != 'c')
+		return -1;
+	position += 2;
+	found = a64_system_register_number(name, &position, 15, &crn);
+	if (!found || name[position] != '_' || name[position + 1] != 'c')
+		return -1;
+	position += 2;
+	found = a64_system_register_number(name, &position, 15, &crm);
+	if (!found || name[position] != '_')
+		return -1;
+	position++;
+	found = a64_system_register_number(name, &position, 7, &op2);
+	if (!found || name[position] != '\0')
+		return -1;
+
+	/* Succeeded: the five fields make the value. */
+	*value = (op0 << 14) | (op1 << 11) | (crn << 7) | (crm << 3) | op2;
+	return 0;
+}
+
+/*
  * Parses one operand (register, #immediate with modifier, memory, target, shift, condition, system register, barrier): 0, or -1 after a diagnostic.
  */
 int
@@ -1179,12 +1347,12 @@ a64_parse_operand(
 			return 0;
 		}
 
-		/* The one system register that can be read. */
-		different = strcmp(name, "tpidr_el0");
-		if (different == 0) {
+		/* A system register, by its name or in the general form. */
+		found = a64_system_register_lookup(name, &code);
+		if (found == 0) {
 			as_lex_next(lex, &token);
 			operand->kind = A64_OPD_SYSREG;
-			operand->value = (3U << 14) | (3U << 11) | (13U << 7) | (0U << 3) | 2U;
+			operand->value = code;
 			return 0;
 		}
 
@@ -1208,7 +1376,79 @@ a64_parse_operand(
 	if (status != 0)
 		return -1;
 
-	/* Succeeded: the target is parsed. */
+	/* A number written without the '#' is an immediate. */
+	if (operand->expr.modifier == 0 && a64_is_constant(&operand->expr))
+		operand->kind = A64_OPD_IMM;
+
+	/* Succeeded: the target or the immediate is parsed. */
+	return 0;
+}
+
+/*
+ * Looks the operation of dc or ic up: 0 with its encoded value, or -1 when the instruction has no such operation.
+ */
+static int
+a64_system_operation_lookup(
+	const char *mnemonic,
+	const char *name,
+	unsigned *value)
+{
+	unsigned index;
+
+	/* The entries of the instruction. */
+	for (index = 0;
+	     a64_sysop_names[index].name != NULL;
+	     index++) {
+		if (strcmp(mnemonic, a64_sysop_names[index].mnemonic) != 0)
+			continue;
+		if (strcmp(name, a64_sysop_names[index].name) != 0)
+			continue;
+
+		*value = a64_sysop_names[index].value;
+		return 0;
+	}
+
+	/* No such operation. */
+	return -1;
+}
+
+/*
+ * Parses the operation name of dc or ic: 0, or -1 after a diagnostic.
+ */
+static int
+a64_parse_system_operation(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const char *mnemonic,
+	struct a64_asm_operand *operand)
+{
+	struct as_token token;
+	char name[32];
+	unsigned value;
+	int status;
+
+	/* The name is the next token. */
+	memset(operand, 0, sizeof(*operand));
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+
+	if (token.length >= sizeof(name)) {
+		zc_error(as_diag(ctx), as_location(ctx), "unknown cache operation");
+		return -1;
+	}
+
+	memcpy(name, token.text, token.length);
+	name[token.length] = '\0';
+	status = a64_system_operation_lookup(mnemonic, name, &value);
+	if (status != 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "unknown cache operation '%s'", name);
+		return -1;
+	}
+
+	/* Succeeded: the operation. */
+	operand->kind = A64_OPD_SYSOP;
+	operand->value = value;
 	return 0;
 }
 
@@ -1249,7 +1489,10 @@ a64_as_instruction(
 		status = as_lex_peek(lex, &token);
 		if (status != 0)
 			return -1;
-		if (token.kind == AS_TOK_NAME && (int)inst.operand_count == label_index) {
+		if (token.kind == AS_TOK_NAME && inst.operand_count == 0 && (strcmp(mnemonic, "dc") == 0 || strcmp(mnemonic, "ic") == 0)) {
+			/* The operation of dc and ic is a name only here, so that its names stay free as symbols elsewhere. */
+			status = a64_parse_system_operation(ctx, lex, mnemonic, &inst.op[0]);
+		} else if (token.kind == AS_TOK_NAME && (int)inst.operand_count == label_index) {
 			/* A name in the place of a label is a symbol, whatever else its spelling means. */
 			memset(&inst.op[inst.operand_count], 0, sizeof(inst.op[0]));
 			inst.op[inst.operand_count].kind = A64_OPD_TARGET;
@@ -1803,6 +2046,11 @@ a64_operand_matches(
 			return 0;
 		return 1;
 
+	case A64F_SYSOP:
+		if (operand->kind != A64_OPD_SYSOP)
+			return 0;
+		return 1;
+
 	default:
 		/* A position the table never uses matches nothing. */
 		return 0;
@@ -1974,6 +2222,24 @@ a64_put_field(
 
 	case A64FK_CRM:
 		*word |= (operand->value & 15U) << 8;
+		return 0;
+
+	case A64FK_HINT:
+		/* The hint number, 0 to 127. */
+		if (operand->expr.modifier != 0 || !a64_is_constant(&operand->expr)) {
+			*message = "the immediate must be a constant";
+			return -1;
+		}
+		value = operand->expr.value;
+		if (value < 0 || value > 127) {
+			*message = "the hint number does not fit in 7 bits";
+			return -1;
+		}
+		*word |= (uint32_t)value << 5;
+		return 0;
+
+	case A64FK_SYSOP:
+		*word |= (operand->value & 0x3FFFU) << 5;
 		return 0;
 
 	case A64FK_IMM16_SVC:

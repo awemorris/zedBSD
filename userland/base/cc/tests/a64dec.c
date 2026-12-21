@@ -831,56 +831,124 @@ a64dec_branch_system(
 }
 
 /*
- * Decodes the system instructions: NOP, WFE, MRS of tpidr_el0, DMB and CLREX.
+ * Decodes the system instructions: the hints, MRS and MSR of any system register, ISB, DSB, DMB, CLREX, and the SYS aliases DC and IC.
+ *
+ * Values referenced: [ARMARM] C4.1.3 "Branches, exception generating and system instructions": the system
+ * instruction group at bits 31:22 = 0x354 has L at bit 21, op0 at 20:19, op1 at 18:16, CRn at 15:12, CRm at 11:8,
+ * op2 at 7:5 and Rt; op0 = 0 holds the hints (CRn 2) and the barriers (CRn 3), op0 = 1 is SYS, op0 = 2 and 3 are
+ * MSR and MRS (register).
  */
 static int
 a64dec_system(
 	uint32_t word,
 	struct a64dec_inst *out)
 {
+	unsigned crn;
 	unsigned crm;
+	unsigned op0;
+	unsigned op1;
 	unsigned op2;
 	unsigned rt;
+	unsigned operation;
 
-	/* The fields: L at bit 21, CRm at 11:8, op2 at 7:5 and Rt; CRn at 15:12 is part of the 9-bit prefix tested below. */
+	/* The fields. */
+	op0 = a64dec_field(word, 20, 19);
+	op1 = a64dec_field(word, 18, 16);
+	crn = a64dec_field(word, 15, 12);
 	crm = a64dec_field(word, 11, 8);
 	op2 = a64dec_field(word, 7, 5);
 	rt = a64dec_field(word, 4, 0);
 
-	/* MRS (L = 1) reads one system register, tpidr_el0 (op0 = 3, op1 = 3, CRn = 13, CRm = 0, op2 = 2). */
-	if (a64dec_field(word, 21, 21) == 1) {
-		if (a64dec_field(word, 20, 5) != 0xDE82)
-			return -1;
+	/* MRS (L = 1) and MSR (L = 0) of op0 = 2 or 3 name any system register by the 16 bits at 20:5. */
+	if (op0 >= 2) {
 		a64dec_start(out, "mrs");
-		a64dec_register(&out->op[0], rt, 8, A64DEC_ZR);
-		memset(&out->op[1], 0, sizeof(out->op[1]));
-		out->op[1].kind = A64_OPD_SYSREG;
-		out->op[1].value = 0xDE82;
+		if (a64dec_field(word, 21, 21) == 0)
+			a64dec_start(out, "msr");
+
+		out->operand_count = 2;
+		if (a64dec_field(word, 21, 21) == 1) {
+			a64dec_register(&out->op[0], rt, 8, A64DEC_ZR);
+			memset(&out->op[1], 0, sizeof(out->op[1]));
+			out->op[1].kind = A64_OPD_SYSREG;
+			out->op[1].value = a64dec_field(word, 20, 5);
+		} else {
+			memset(&out->op[0], 0, sizeof(out->op[0]));
+			out->op[0].kind = A64_OPD_SYSREG;
+			out->op[0].value = a64dec_field(word, 20, 5);
+			a64dec_register(&out->op[1], rt, 8, A64DEC_ZR);
+		}
+		return 0;
+	}
+
+	/* SYS (op0 = 1, L = 0) of the five cache operations: op1 = 3, CRn = 7. */
+	if (op0 == 1 && a64dec_field(word, 21, 21) == 0) {
+		if (op1 != 3 || crn != 7)
+			return -1;
+
+		/* DC CIVAC, CVAC, CVAU and ZVA, IC IVAU. */
+		operation = (crm << 3) | op2;
+		if (operation == ((14U << 3) | 1U) || operation == ((10U << 3) | 1U) || operation == ((11U << 3) | 1U) || operation == ((4U << 3) | 1U))
+			a64dec_start(out, "dc");
+		else if (operation == ((5U << 3) | 1U))
+			a64dec_start(out, "ic");
+		else
+			return -1;
+
+		memset(&out->op[0], 0, sizeof(out->op[0]));
+		out->op[0].kind = A64_OPD_SYSOP;
+		out->op[0].value = a64dec_field(word, 18, 5);
+		a64dec_register(&out->op[1], rt, 8, A64DEC_ZR);
 		out->operand_count = 2;
 		return 0;
 	}
 
-	/* The hints are op0 = 0, op1 = 3, CRn = 2 with Rt = 31: HINT #0 is NOP and HINT #2 is WFE. */
-	if (a64dec_field(word, 20, 12) == 0x032 && rt == 31) {
-		if (crm == 0 && op2 == 0)
+	/* The rest is op0 = 0, L = 0 and Rt = 31 (the PSTATE forms have CRn = 4 and are not here). */
+	if (op0 != 0 || a64dec_field(word, 21, 21) != 0 || rt != 31)
+		return -1;
+
+	/* The hints are op1 = 3, CRn = 2: HINT #(CRm:op2), and the first six have a name. */
+	if (op1 == 3 && crn == 2) {
+		operation = (crm << 3) | op2;
+		if (operation == 0)
 			a64dec_start(out, "nop");
-		else if (crm == 0 && op2 == 2)
+		else if (operation == 1)
+			a64dec_start(out, "yield");
+		else if (operation == 2)
 			a64dec_start(out, "wfe");
+		else if (operation == 3)
+			a64dec_start(out, "wfi");
+		else if (operation == 4)
+			a64dec_start(out, "sev");
+		else if (operation == 5)
+			a64dec_start(out, "sevl");
 		else
-			return -1;
+			a64dec_start(out, "hint");
+
 		out->operand_count = 0;
+		if (operation > 5) {
+			a64dec_immediate(&out->op[0], (int64_t)operation);
+			out->operand_count = 1;
+		}
 		return 0;
 	}
 
-	/* The barriers are CRn = 3 with Rt = 31: CLREX is op2 = 2 with CRm = 15, DMB is op2 = 5. */
-	if (a64dec_field(word, 20, 12) == 0x033 && rt == 31) {
+	/* The barriers are op1 = 3, CRn = 3: CLREX is op2 = 2 with CRm = 15, DSB is op2 = 4, DMB op2 = 5 and ISB is op2 = 6 with CRm = 15. */
+	if (op1 == 3 && crn == 3) {
 		if (op2 == 2 && crm == 15) {
 			a64dec_start(out, "clrex");
 			out->operand_count = 0;
 			return 0;
 		}
-		if (op2 == 5) {
+		if (op2 == 6 && crm == 15) {
+			a64dec_start(out, "isb");
+			out->operand_count = 0;
+			return 0;
+		}
+		if ((op2 == 4 && crm != 0 && crm != 4) || op2 == 5) {
 			a64dec_start(out, "dmb");
+			if (op2 == 4)
+				a64dec_start(out, "dsb");
+
 			memset(&out->op[0], 0, sizeof(out->op[0]));
 			out->op[0].kind = A64_OPD_BARRIER;
 			out->op[0].value = crm;

@@ -87,6 +87,7 @@ enum a64_op {
 	/* C99/C17 phases: atomics, TLS (ZC_STUB paths until then) */
 	A64_LDAR, A64_STLR, A64_ATOMIC_RMW_LOOP, A64_CMPXCHG_LOOP, A64_DMB,
 	A64_MRS_TP, A64_TLS_LE, A64_TLS_IE, A64_TLS_GD,
+	A64_ASM,		/* an inline assembly statement: the description is cg_inst.inline_asm; no operands */
 	A64_OP_LIMIT
 };
 
@@ -260,8 +261,9 @@ enum a64_operand_kind {
 	A64_OPD_TARGET,		/* branch or call target expression; or the symbol of adrp/adr */
 	A64_OPD_SHIFT,		/* "lsl #n" / "lsr #n" / "asr #n" after a register (shifted-register forms) */
 	A64_OPD_COND,		/* a condition name (cset, b.cond is parsed from the mnemonic) */
-	A64_OPD_SYSREG,		/* tpidr_el0 */
-	A64_OPD_BARRIER		/* ish, ishld, sy, ... */
+	A64_OPD_SYSREG,		/* tpidr_el0, cntvct_el0, s3_3_c14_c0_2, ... */
+	A64_OPD_BARRIER,	/* ish, ishld, sy, ... */
+	A64_OPD_SYSOP		/* civac, cvau, ivau, ... (the operation of dc and ic) */
 };
 
 #define A64_MEM_OFFSET		0U	/* [base{, #imm}] */
@@ -281,7 +283,7 @@ struct a64_asm_operand {
 	cg_reg index;			/* MEM register offset */
 	unsigned shift_type;		/* SHIFT: 0 lsl, 1 lsr, 2 asr; MEM register offset: 0 */
 	unsigned shift_amount;		/* SHIFT or MEM register offset */
-	unsigned value;			/* COND: enum a64_cond; SYSREG: encoded op0:op1:CRn:CRm:op2; BARRIER: CRm option */
+	unsigned value;			/* COND: enum a64_cond; SYSREG: encoded op0:op1:CRn:CRm:op2; BARRIER: CRm option; SYSOP: encoded op1:CRn:CRm:op2 */
 	struct as_expr expr;		/* IMM value, MEM displacement, TARGET */
 };
 

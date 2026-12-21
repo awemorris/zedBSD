@@ -2047,6 +2047,122 @@ test_v25_inline_asm_riscv64(void)
 	fixture_close(&f);
 }
 
+/*
+ * Checks the asm rules of arm64: the w letter, the clobbers of AAPCS64 and
+ * the registers the compiler keeps.
+ */
+static void
+test_v25_inline_asm_arm64(void)
+{
+	struct fixture f;
+	struct ir_asm *inline_asm;
+	static const char *const bad_clobbers[] = { "t0", "x18", "sp", "x29", "xzr", "rax", "w10", "d10" };
+	unsigned index;
+	ir_vreg wide;
+	ir_vreg single;
+
+	/* A w output of a double with w inputs, and the clobbers x10, x19, v8 and x30, are fine. */
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	wide = slot_address(&f);
+	single = ir_emit_const(&f.builder, IR_F64, 0, 0);
+	inline_asm = ir_asm_new(&f.module, 3, 4);
+	inline_asm->text = "fadd %d0, %d1, %d2";
+	inline_asm->output_count = 1;
+	set_asm_operand(inline_asm, 0, 'w', IR_ASM_OPD_OUT, IR_F64, ir_opd_vreg(wide));
+	set_asm_operand(inline_asm, 1, 'w', 0, IR_F64, ir_opd_vreg(single));
+	set_asm_operand(inline_asm, 2, 'w', 0, IR_F64, ir_opd_vreg(single));
+	inline_asm->clobbers[0] = "x10";
+	inline_asm->clobbers[1] = "x19";
+	inline_asm->clobbers[2] = "v8";
+	inline_asm->clobbers[3] = "x30";
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* A w output with an input that shares its register, as "+w" makes, is fine; an input of another type is not. */
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	wide = slot_address(&f);
+	single = ir_emit_const(&f.builder, IR_F64, 0, 0);
+	inline_asm = ir_asm_new(&f.module, 2, 0);
+	inline_asm->text = "fneg %d0, %d0";
+	inline_asm->output_count = 1;
+	set_asm_operand(inline_asm, 0, 'w', IR_ASM_OPD_OUT, IR_F64, ir_opd_vreg(wide));
+	set_asm_operand(inline_asm, 1, '0', 0, IR_F64, ir_opd_vreg(single));
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	wide = slot_address(&f);
+	single = ir_emit_const(&f.builder, IR_F32, 0, 0);
+	inline_asm = ir_asm_new(&f.module, 2, 0);
+	inline_asm->text = "fneg %d0, %d0";
+	inline_asm->output_count = 1;
+	set_asm_operand(inline_asm, 0, 'w', IR_ASM_OPD_OUT, IR_F64, ir_opd_vreg(wide));
+	set_asm_operand(inline_asm, 1, '0', 0, IR_F32, ir_opd_vreg(single));
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	CHECK(strstr(f.text, "differs in type") != NULL);
+	fixture_close(&f);
+
+	/* An r output with a matching input, as "+r" makes, is fine. */
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	inline_asm = emit_simple_asm(&f, "add %w0, %w0, #1", 1);
+	inline_asm->operands[1].letter = '0';
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* The letter f is a riscv64 letter: it is unknown here. */
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->operands[0].letter = 'f';
+	inline_asm->operands[0].type = IR_F32;
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	CHECK(strstr(f.text, "unknown letter 'f'") != NULL);
+	fixture_close(&f);
+
+	/* The letter w is unknown on the other targets. */
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->operands[0].letter = 'w';
+	inline_asm->operands[0].type = IR_F32;
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	CHECK(strstr(f.text, "unknown letter 'w'") != NULL);
+	fixture_close(&f);
+
+	/* A clobber of another target, a spelling that is not canonical and a register the compiler keeps. */
+	for (index = 0; index < sizeof(bad_clobbers) / sizeof(bad_clobbers[0]); index++) {
+		fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+		inline_asm = ir_asm_new(&f.module, 0, 1);
+		inline_asm->text = "nop";
+		inline_asm->clobbers[0] = bad_clobbers[index];
+		ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+		finish(&f);
+		CHECK(has_rule(&f, "V25"));
+		CHECK(strstr(f.text, "unknown asm clobber") != NULL);
+		fixture_close(&f);
+	}
+
+	/* The modifier w fits a register of a general letter, and the modifier d one of w. */
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	emit_simple_asm(&f, "add %w0, %x0, %w0", 0);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	emit_simple_asm(&f, "nop %d0", 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	fixture_close(&f);
+}
+
 /* Checks v25 inline assembly. */
 static void
 test_v25_inline_asm(void)
@@ -2348,12 +2464,13 @@ test_v25_inline_asm(void)
 	CHECK(has_rule(&f, "V25"));
 	fixture_close(&f);
 
-	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	fixture_open(&f, &zc_target_i386, IR_I32, 0);
 	inline_asm = ir_asm_new(&f.module, 0, 0);
 	inline_asm->text = "nop";
 	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
 	finish(&f);
 	CHECK(has_rule(&f, "V25"));
+	CHECK(strstr(f.text, "asm is not supported on this target") != NULL);
 	fixture_close(&f);
 
 	/* 10: a template with a lone percent sign, an operand number past the last, an unknown modifier, a register modifier on a memory operand, and c on a register. */
@@ -2449,6 +2566,7 @@ main(void)
 	test_v24_discardable();
 	test_v25_inline_asm();
 	test_v25_inline_asm_riscv64();
+	test_v25_inline_asm_arm64();
 	test_pointer_type();
 
 	/* Prints the summary line the test runner reads. */

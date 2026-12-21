@@ -143,6 +143,9 @@ static void a64_emit_cmpxchg_loop(const struct cg_inst *inst, unsigned serial, s
 static void a64_emit_tls_gd(const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out);
 static uint32_t a64_function_symbol(const struct cg_func *func, const struct ir_module *module);
 static unsigned long a64_instruction_words(const struct cg_inst *inst);
+static unsigned long a64_asm_words(const struct cg_asm *inline_asm);
+static void a64_emit_asm(const struct cg_asm *inline_asm, struct zc_buf *out);
+static void a64_emit_asm_register(const struct cg_asm_operand *operand, char modifier, struct zc_buf *out);
 static void a64_emit_register(cg_reg reg, unsigned size, struct zc_buf *out);
 static void a64_emit_immediate(int64_t value, struct zc_buf *out);
 static void a64_emit_start(const char *mnemonic, struct zc_buf *out);
@@ -1114,6 +1117,10 @@ a64_emit_inst(
 		a64_emit_tls_gd(module, inst, out);
 		break;
 
+	case A64_ASM:
+		a64_emit_asm(inst->inline_asm, out);
+		break;
+
 	default:
 		/* The plain forms: the mnemonic and the operands as they are. */
 		mnemonic = a64_mnemonic(inst);
@@ -1248,12 +1255,197 @@ a64_instruction_words(
 	case A64_CMPXCHG_LOOP:
 		return A64_LOOP_WORDS;
 
+	case A64_ASM:
+		return a64_asm_words(inst->inline_asm);
+
 	default:
 		break;
 	}
 
 	/* Everything else, and each word of a jump table, is one word. */
 	return 1;
+}
+
+/*
+ * Returns an upper bound of the machine words an inline assembly statement is
+ * written as: none for an empty text, else eight for each line (a newline or a
+ * semicolon starts another one), which is more than any line of an instruction
+ * the assembler expands to.  A bound that is too large only makes a function
+ * count as large a little early; one that is too small would leave a
+ * conditional branch that cannot reach, which the assembler reports.
+ */
+static unsigned long
+a64_asm_words(
+	const struct cg_asm *inline_asm)
+{
+	const char *cursor;
+	unsigned long lines;
+
+	if (inline_asm == NULL)
+		zc_internal_error(__FILE__, __LINE__, "asm instruction without its description");
+
+	/* An empty text writes nothing. */
+	if (inline_asm->text[0] == '\0')
+		return 0;
+
+	/* Each separator starts one more line. */
+	lines = 1;
+	for (cursor = inline_asm->text;
+	     *cursor != '\0';
+	     cursor++) {
+		if (*cursor == '\n' || *cursor == ';')
+			lines++;
+	}
+
+	/* Succeeded: the bound. */
+	return lines * 8UL;
+}
+
+/* Writes a register operand of an asm statement: a general register by its x name unless the modifier says w, a V register by the modifier or else by the size of the operand. */
+static void
+a64_emit_asm_register(
+	const struct cg_asm_operand *operand,
+	char modifier,
+	struct zc_buf *out)
+{
+	unsigned size;
+
+	/* A general register is written as x, or as w when asked. */
+	if (operand->reg >= A64_X0 && operand->reg <= A64_X30) {
+		size = 8;
+		if (modifier == 'w')
+			size = 4;
+
+		zc_buf_puts(out, a64_register_name(operand->reg, size));
+		return;
+	}
+
+	if (operand->reg < A64_V0 || operand->reg > A64_V31)
+		zc_internal_error(__FILE__, __LINE__, "asm operand in a register that is neither general nor V");
+
+	/* The b and h names have no table entry. */
+	if (modifier == 'b' || modifier == 'h') {
+		zc_buf_printf(out, "%c%u", modifier, (unsigned)(operand->reg - A64_V0));
+		return;
+	}
+
+	size = operand->size;
+	if (modifier == 's')
+		size = 4;
+	else if (modifier == 'd')
+		size = 8;
+	else if (modifier == 'q')
+		size = 16;
+
+	zc_buf_puts(out, a64_register_name(operand->reg, size));
+}
+
+/*
+ * Writes an inline assembly statement: nothing for an empty text; else a
+ * tab, the text (expanded unless basic: %% is one %, and an optional
+ * modifier letter and an operand number write that operand: a general
+ * register by its x name (w with the modifier w), a V register by its
+ * size (or the name the modifier gives), a memory operand as [register], a
+ * constant in decimal without a hash) and a newline unless the text already
+ * ends with one.
+ *
+ * Values referenced: GCC 14 manual, gcc.gnu.org/onlinedocs/gcc-14.2.0/gcc/
+ * Extended-Asm.html (the public user documentation, not code: %% and %N in
+ * the template) and "Generic Operand Modifiers" (c: a constant without
+ * punctuation).
+ */
+static void
+a64_emit_asm(
+	const struct cg_asm *inline_asm,
+	struct zc_buf *out)
+{
+	const char *text;
+	const struct cg_asm_operand *operand;
+	size_t length;
+	size_t position;
+	unsigned long number;
+	char modifier;
+	char last;
+
+	text = inline_asm->text;
+	length = strlen(text);
+
+	/* An empty text writes nothing at all. */
+	if (length == 0)
+		return;
+
+	/* The text starts on its own line, indented like an instruction. */
+	zc_buf_putc(out, '\t');
+	last = '\0';
+
+	/* A basic statement is written as it is. */
+	if (inline_asm->is_basic) {
+		zc_buf_puts(out, text);
+		last = text[length - 1];
+	}
+
+	/* An extended statement has its operands filled in. */
+	position = 0;
+	while (!inline_asm->is_basic && position < length) {
+		/* Any character but '%' is copied. */
+		if (text[position] != '%') {
+			zc_buf_putc(out, text[position]);
+			last = text[position];
+			position++;
+			continue;
+		}
+
+		/* "%%" is one '%'. */
+		position++;
+		if (text[position] == '%') {
+			zc_buf_putc(out, '%');
+			last = '%';
+			position++;
+			continue;
+		}
+
+		/* Otherwise an optional modifier letter and an operand number follow. */
+		modifier = '\0';
+		if (text[position] >= 'a' && text[position] <= 'z') {
+			modifier = text[position];
+			position++;
+		}
+
+		if (text[position] < '0' || text[position] > '9')
+			zc_internal_error(__FILE__, __LINE__, "asm text with a '%' that names no operand");
+
+		number = 0;
+		while (text[position] >= '0' && text[position] <= '9') {
+			number = number * 10 + (unsigned long)(text[position] - '0');
+			position++;
+			if (number >= inline_asm->operand_count)
+				zc_internal_error(__FILE__, __LINE__, "asm text names an operand that does not exist");
+		}
+
+		operand = &inline_asm->operands[number];
+		last = 'x';
+
+		/* A register is written by its name. */
+		if (operand->kind == CG_ASM_REG) {
+			a64_emit_asm_register(operand, modifier, out);
+			continue;
+		}
+
+		/* A memory operand is the memory its address register holds. */
+		if (operand->kind == CG_ASM_MEM) {
+			zc_buf_putc(out, '[');
+			zc_buf_puts(out, a64_register_name(operand->reg, 8));
+			zc_buf_putc(out, ']');
+			continue;
+		}
+
+		/* A constant is the bare number. */
+		zc_buf_printf(out, "%ld", (long)operand->imm);
+	}
+
+	/* The statement ends its line. */
+	if (last != '\n')
+		zc_buf_putc(out, '\n');
 }
 
 /* Tells whether a function may hold a conditional branch beyond the reach of b.cond and cbnz. */
