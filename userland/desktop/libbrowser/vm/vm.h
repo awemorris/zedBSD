@@ -630,6 +630,9 @@ struct vm_function {
 /* The code was made at run time (eval, the Function constructor): positions in it are inside that code's own text. */
 #define VM_SOURCE_DYNAMIC	0x2U
 
+/* The script was let in by a policy's nonce or 'strict-dynamic': what it imports is let in too. */
+#define VM_SOURCE_CSP_TRUSTED	0x4U
+
 /*
  * The metadata of the script a function was made in (a classic script, an
  * event handler, code made at run time).

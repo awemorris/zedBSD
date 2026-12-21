@@ -745,6 +745,8 @@
     }
     function runJavascriptURL(url) {
       var source = percentDecode(url.slice(url.indexOf(':') + 1));
+      // Inline code: a policy that does not allow it stops the URL, quietly (the policy has said so).
+      if (!native.javascriptURLAllowed(source)) return;
       setTimeout(function () { evaluate(source); }, 0);
     }
 

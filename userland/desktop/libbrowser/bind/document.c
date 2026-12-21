@@ -409,6 +409,7 @@ bind_run_inline_script(
 	int runs;
 	int same;
 	int allowed;
+	int trusted;
 	int status;
 
 	/* Mark parser preparation once, while treating external source as separate loading work. */
@@ -453,12 +454,13 @@ bind_run_inline_script(
 
 	/* The actual child interpreter supplies native document globals and nested insertion writes. */
 	allowed = 1;
+	trusted = 0;
 	if (status == 0)
-		status = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, NULL);
+		status = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, &trusted);
 	if (status == 0 && allowed)
 		status = bind_window_enter_script(window, script, &scope);
 	if (status == 0 && allowed) {
-		status = bind_run_script_source(window, text.data, text.length, "(document stream)", 1);
+		status = bind_run_script_source(window, text.data, text.length, "(document stream)", 1, trusted);
 		bind_window_leave_script(window, &scope);
 	}
 	wb_units_release(&text);

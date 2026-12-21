@@ -2731,8 +2731,9 @@ expr_import_call(
 	this_value = js_temp(fc);
 	expr_callee_name(fc, node->first, function, this_value);
 
-	/* Three argument registers, taken together so they follow each other. */
+	/* Four argument registers, taken together so they follow each other. */
 	first = js_temp(fc);
+	js_temp(fc);
 	js_temp(fc);
 	js_temp(fc);
 
@@ -2745,11 +2746,12 @@ expr_import_call(
 		js_load_value(fc, first + 1U, VM_VALUE_UNDEFINED);
 	}
 
-	/* The base URL of the running code's script. */
+	/* The base URL of the running code's script, and the flags of its source metadata. */
 	js_emit1(fc, VM_OP_LOAD_SCRIPT_BASE, first + 2U);
+	js_emit1(fc, VM_OP_LOAD_SCRIPT_FLAGS, first + 3U);
 
 	/* The call. */
-	js_emit5(fc, VM_OP_CALL, target, function, this_value, first, 3U);
+	js_emit5(fc, VM_OP_CALL, target, function, this_value, first, 4U);
 	fc->temp_top = mark;
 }
 

@@ -79,6 +79,7 @@ static int prelude_position_at(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_custom_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_javascript_url_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_attribute_navigator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -3185,7 +3186,7 @@ prelude_view_transition_duration(
 	return 0;
 }
 
-/* importModule(url, json): the namespace of the module at the URL, loaded for import(); a failure is thrown. */
+/* importModule(url, json, flags): the namespace of the module at the URL, loaded for import() from a script whose source has the flags; a failure is thrown. */
 static int
 prelude_import_module(
 	struct vm_realm *realm,
@@ -3196,6 +3197,8 @@ prelude_import_module(
 {
 	struct bind_window *window;
 	struct wb_buffer href;
+	vm_value flags;
+	unsigned source_flags;
 	int present;
 	int status;
 
@@ -3210,7 +3213,11 @@ prelude_import_module(
 		wb_buffer_release(&href);
 		return status;
 	}
-	status = window->host.import_module(window->host.context, window, wb_buffer_string(&href), js_argument(args, count, 1) == vm_value_boolean(1), result);
+	source_flags = 0U;
+	flags = js_argument(args, count, 2);
+	if (vm_value_is_number(flags))
+		source_flags = (unsigned)vm_value_as_number(flags);
+	status = window->host.import_module(window->host.context, window, wb_buffer_string(&href), js_argument(args, count, 1) == vm_value_boolean(1), source_flags, result);
 	wb_buffer_release(&href);
 	return status;
 }
@@ -3523,6 +3530,47 @@ prelude_set_custom_state(
 		return 0;
 	built = js_argument(args, count, 1) == VM_VALUE_TRUE;
 	dom_element_set_custom_state((struct dom_element *)node, built ? DOM_CUSTOM_BUILT : DOM_CUSTOM_FAILED);
+	return 0;
+}
+
+/* javascriptURLAllowed(source): whether the document's policies let the script of a javascript: URL run (reporting it when they do not). */
+static int
+prelude_javascript_url_allowed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_csp_request request;
+	struct bind_window *window;
+	struct wb_units text;
+	int allowed;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_TRUE;
+	window = bind_window_of(realm);
+	if (window->csp_count == 0)
+		return 0;
+
+	/* The URL's script is inline code, which a policy's nonce does not let in. */
+	wb_units_init(&text);
+	status = prelude_form_units(realm, js_argument(args, count, 0), &text);
+	if (status != 0) {
+		wb_units_release(&text);
+		return status;
+	}
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_JAVASCRIPT_URL;
+	request.text = text.data;
+	request.text_length = text.length;
+	allowed = 1;
+	status = bind_csp_check(window, &request, &allowed, NULL);
+	wb_units_release(&text);
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(allowed);
 	return 0;
 }
 
@@ -4919,7 +4967,11 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setCustomState", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "importModule", 2, prelude_import_module, NULL, &function);
+		status = js_builtin_function(realm, "javascriptURLAllowed", 1, prelude_javascript_url_allowed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "javascriptURLAllowed", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "importModule", 3, prelude_import_module, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "importModule", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)

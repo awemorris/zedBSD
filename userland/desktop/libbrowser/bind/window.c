@@ -261,9 +261,9 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_html_all_collection_interface
 };
 
-static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind);
+static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind, int trusted);
 static int window_checkpoint_run(struct bind_window *window);
-static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, vm_value *completion);
+static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, int trusted, vm_value *completion);
 static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
 static int window_script_muted(struct bind_window *window, const char *url);
 static struct vm_cell *window_exception_cell(vm_value value);
@@ -802,7 +802,7 @@ bind_run_script(
 	int status;
 
 	/* A timer's string is a classic script of the document: its URL names it and its errors are not muted. */
-	status = bind_run_script_source(window, source, length, name, 1);
+	status = bind_run_script_source(window, source, length, name, 1, 0);
 	if (status != 0)
 		return status;
 
@@ -814,6 +814,7 @@ bind_run_script(
  * Runs a classic script with explicit native knowledge that its source is inline.
  *
  * Only actual inline loader paths set known_inline; diagnostic names never establish origin.
+ * trusted says a policy's nonce or 'strict-dynamic' let the script in: what it imports is let in too.
  *
  * The name must stay valid for the whole call, even when the script changes the document's URL;
  * a caller that takes it from mutable page state passes its own copy.
@@ -824,7 +825,8 @@ bind_run_script_source(
 	const uint16_t *source,
 	size_t length,
 	const char *name,
-	int known_inline)
+	int known_inline,
+	int trusted)
 {
 	void *unit;
 	int kind;
@@ -841,7 +843,7 @@ bind_run_script_source(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, name, kind);
+	status = window_script_run(window, source, length, name, kind, trusted);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -863,6 +865,20 @@ bind_inline_source(
 	struct bind_window *window,
 	vm_value *source)
 {
+	int status;
+
+	/* No flags: an ordinary script of the document. */
+	status = bind_inline_source_flagged(window, 0U, source);
+	return status;
+}
+
+/* Makes the metadata bind_inline_source does, with the given VM_SOURCE_* flags (a module the policies let in, for one). */
+int
+bind_inline_source_flagged(
+	struct bind_window *window,
+	uint32_t flags,
+	vm_value *source)
+{
 	struct vm_script_source *made;
 	struct vm_string *url;
 	struct wb_buffer text;
@@ -882,7 +898,7 @@ bind_inline_source(
 		return ENOMEM;
 
 	/* The metadata. */
-	made = vm_script_source_create(window->realm->heap, url, NULL, 0);
+	made = vm_script_source_create(window->realm->heap, url, NULL, flags);
 	if (made == NULL)
 		return ENOMEM;
 
@@ -897,14 +913,15 @@ bind_inline_source(
  *
  * The URL says where the script's errors are from, and whether they are
  * muted for the page (those of a script of another origin are).  It must
- * stay valid for the whole call.
+ * stay valid for the whole call.  trusted is as for bind_run_script_source.
  */
 int
 bind_run_script_external(
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
-	const char *url)
+	const char *url,
+	int trusted)
 {
 	void *unit;
 	int status;
@@ -915,7 +932,7 @@ bind_run_script_external(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, url, WINDOW_SCRIPT_EXTERNAL);
+	status = window_script_run(window, source, length, url, WINDOW_SCRIPT_EXTERNAL, trusted);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -933,7 +950,8 @@ window_script_run(
 	const uint16_t *source,
 	size_t length,
 	const char *name,
-	int kind)
+	int kind,
+	int trusted)
 {
 	vm_value completion;
 	int64_t started;
@@ -941,7 +959,7 @@ window_script_run(
 
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
-	status = window_run_source(window, source, length, kind, name, &completion);
+	status = window_run_source(window, source, length, kind, name, trusted, &completion);
 	if (!window->detached && window->host.script_time != NULL)
 		window->host.script_time(window->host.context, name, kind == WINDOW_SCRIPT_INLINE, wb_stats_now_us() - started);
 
@@ -1639,6 +1657,7 @@ window_run_source(
 	size_t length,
 	int kind,
 	const char *url,
+	int trusted,
 	vm_value *completion)
 {
 	struct js_syntax_error syntax;
@@ -1694,6 +1713,9 @@ window_run_source(
 		} else if (window_script_muted(window, url)) {
 			flags = VM_SOURCE_MUTED;
 		}
+
+		if (trusted)
+			flags |= VM_SOURCE_CSP_TRUSTED;
 
 		/* The newborn metadata remains rooted while it is attached; its URL is copied into managed storage first. */
 		filename = vm_string_from_utf8(realm->heap, text, strlen(text));

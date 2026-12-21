@@ -997,6 +997,7 @@ interpreter_step_js(
 	case VM_OP_SET_FUNCTION_NAME:
 	case VM_OP_LOAD_HOME:
 	case VM_OP_LOAD_SCRIPT_BASE:
+	case VM_OP_LOAD_SCRIPT_FLAGS:
 	case VM_OP_GET_SUPER:
 	case VM_OP_LOAD_SUPER_BASE:
 	case VM_OP_PUT_SUPER:
@@ -2496,6 +2497,13 @@ interpreter_class(
 		value = VM_VALUE_UNDEFINED;
 		if (script != NULL && script->base != NULL)
 			value = vm_value_cell(script->base);
+		status = 0;
+		break;
+	case VM_OP_LOAD_SCRIPT_FLAGS:
+		/* The flags of the source metadata of the script or module the running code was made in. */
+		function = interpreter_function(realm, run->base);
+		script = vm_script_source_of(function->source);
+		value = vm_value_number(script != NULL ? (double)script->flags : 0.0);
 		status = 0;
 		break;
 	case VM_OP_GET_SUPER:

@@ -47,10 +47,10 @@
     var nonces = new WeakMap();
     var nonceObserver = typeof g.MutationObserver === 'function' ? new g.MutationObserver(forgetNonces) : null;
     function forgetNonces(records) {
-      for (var i = 0; i < records.length; i++) nonces.delete(records[i].target);
+      for (var i = 0; i < records.length; i++) WEAK_MAP_DELETE(nonces, MUTATION_RECORD_TARGET(records[i]));
     }
     function takeNonceRecords() {
-      if (nonceObserver) forgetNonces(nonceObserver.takeRecords());
+      if (nonceObserver) forgetNonces(MUTATION_OBSERVER_TAKE_RECORDS(nonceObserver));
     }
     // The tabindex attribute by the rules for parsing integers, or null when it is absent, not a number or out of a long's range.
     function parsedTabIndex(el) {

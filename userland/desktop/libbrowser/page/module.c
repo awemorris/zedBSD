@@ -33,6 +33,8 @@ struct page_inline_module {
 	int credentials;
 	/* Inserted by a script: it runs as a task of its own, not after the parse. */
 	int dynamic;
+	/* A policy's nonce or 'strict-dynamic' let the root in: the modules it imports are let in too. */
+	int trusted;
 };
 
 static struct bind_window *modules_window(const struct page_modules *m);
@@ -49,7 +51,7 @@ static int module_meta(void *context, const char *url, struct vm_object *meta);
 static int module_meta_resolve(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int module_json_mime(const struct wb_buffer *type);
 static int module_add(struct page_modules *m, struct dom_element *script, int dynamic, char **copy);
-static int module_csp_check(struct page_modules *m, struct dom_element *script, const char *url, const struct wb_units *text, int root);
+static int module_csp_check(struct page_modules *m, struct dom_element *script, const char *url, const struct wb_units *text, int *root_trusted);
 static int module_graph_ensure(struct page_modules *m);
 static int module_run_root(struct page_modules *m, const char *url, struct dom_element *element);
 static int module_fetch_response(struct page_modules *m, const char *url, struct net_response *response);
@@ -312,8 +314,9 @@ page_module_prepare(
 /*
  * Asks the policies of the module state's window whether a module script (its URL, or its inline text) may load.
  *
- * root says the script is one an element named (a policy's nonce or 'strict-dynamic' that lets it in lets the
- * modules it imports in too).  Returns 0 when it may, EACCES when a policy refuses it, or ENOMEM.
+ * root_trusted is given for a script an element named: it is set to whether a policy's nonce or 'strict-dynamic'
+ * let the script in (the modules it imports are then let in too).  Returns 0 when it may, EACCES when a policy
+ * refuses it, or ENOMEM.
  */
 static int
 module_csp_check(
@@ -321,7 +324,7 @@ module_csp_check(
 	struct dom_element *script,
 	const char *url,
 	const struct wb_units *text,
-	int root)
+	int *root_trusted)
 {
 	struct bind_window *window;
 	struct wb_buffer from_path;
@@ -331,6 +334,8 @@ module_csp_check(
 	int status;
 
 	/* A window under no policy lets every module load. */
+	if (root_trusted != NULL)
+		*root_trusted = 0;
 	window = modules_window(m);
 	if (window == NULL || window->csp_count == 0)
 		return 0;
@@ -353,8 +358,8 @@ module_csp_check(
 		return status;
 	if (!allowed)
 		return EACCES;
-	if (root && trusted && script != NULL)
-		m->csp_trusted = 1;
+	if (root_trusted != NULL && trusted && script != NULL)
+		*root_trusted = 1;
 	return 0;
 }
 
@@ -422,7 +427,7 @@ module_add(
 
 				/* A policy may refuse the root: it is then no module to run (a script inserted by DOM operations hears error). */
 				if (status == 0 && !blank)
-					status = module_csp_check(m, script, entry->url, NULL, 1);
+					status = module_csp_check(m, script, entry->url, NULL, &entry->trusted);
 			}
 			for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
 				if (script->attributes[integrity].ns != DOM_NS_NONE ||
@@ -489,7 +494,7 @@ module_add(
 
 	/* A policy may refuse an inline root: it is then no module to run. */
 	if (status == 0)
-		status = module_csp_check(m, script, NULL, &entry->source, 1);
+		status = module_csp_check(m, script, NULL, &entry->source, &entry->trusted);
 	if (status == EACCES) {
 		wb_buffer_release(&url);
 		wb_buffer_release(&base_text);
@@ -635,21 +640,24 @@ module_source(
 	struct vm_realm *realm;
 	size_t index;
 
-	/* An inline module's root has no URL of its own. */
+	/* An inline module's root has no URL of its own; one a policy trusts is named by the document's URL so that it can say it is trusted. */
 	m = context;
 	realm = modules_realm(m);
 	*source = VM_VALUE_UNDEFINED;
 	for (index = 0; index < m->scripts.count; index++) {
 		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
-		if (!entry->external && strcmp(entry->url, url) == 0)
+		if (!entry->external && strcmp(entry->url, url) == 0) {
+			if (m->loading_trusted && modules_window(m) != NULL && modules_window(m)->csp_count != 0)
+				return bind_inline_source_flagged(modules_window(m), VM_SOURCE_CSP_TRUSTED, source);
 			return 0;
+		}
 	}
 
 	/* Any other module was fetched from its URL (an absolute one); its errors are not muted, as modules are read with CORS. */
 	text = module_url_string(realm->heap, url);
 	if (text == NULL)
 		return ENOMEM;
-	made = vm_script_source_create(realm->heap, text, text, 0);
+	made = vm_script_source_create(realm->heap, text, text, m->loading_trusted ? VM_SOURCE_CSP_TRUSTED : 0U);
 	if (made == NULL)
 		return ENOMEM;
 
@@ -786,8 +794,11 @@ module_run_root(
 	const char *url,
 	struct dom_element *element)
 {
+	struct page_inline_module *entry;
 	struct js_syntax_error syntax;
 	struct bind_window *window;
+	size_t index;
+	int saved;
 	int canceled;
 	int blank;
 	int status;
@@ -800,9 +811,21 @@ module_run_root(
 	window = modules_window(m);
 	m->busy++;
 
+	/* What the graph loads is trusted when the policies let this root in by a nonce or 'strict-dynamic'. */
+	saved = m->loading_trusted;
+	m->loading_trusted = 0;
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+		if (strcmp(entry->url, url) == 0) {
+			m->loading_trusted = entry->trusted;
+			break;
+		}
+	}
+
 	/* A src that names nothing has no URL: nothing is fetched and the element hears error. */
 	blank = url[0] == '\0';
 	status = blank ? ENOENT : js_module_graph_run(m->graph, url, &syntax);
+	m->loading_trusted = saved;
 	if (status == ENOMEM) {
 		m->busy--;
 		return status;
@@ -823,19 +846,21 @@ module_run_root(
 	return status;
 }
 
-/* Loads a module for import(): through the calling window's graph (a SyntaxError or TypeError is thrown for a module that does not load). */
+/* Loads a module for import(): through the calling window's graph (a SyntaxError or TypeError is thrown for a module that does not load); source_flags are those of the script that called it. */
 int
 page_import_module(
 	void *context,
 	struct bind_window *window,
 	const char *url,
 	int json,
+	unsigned source_flags,
 	vm_value *namespace_object)
 {
 	struct js_syntax_error syntax;
 	struct page_modules *m;
 	struct wb_buffer key;
 	struct page *page;
+	int saved;
 	int status;
 
 	page = context;
@@ -861,7 +886,12 @@ page_import_module(
 		return status;
 	}
 	m->busy++;
+
+	/* import() is trusted as the script that called it is: it was let in by a nonce or 'strict-dynamic'. */
+	saved = m->loading_trusted;
+	m->loading_trusted = (source_flags & VM_SOURCE_CSP_TRUSTED) != 0U;
 	status = js_module_graph_import(m->graph, status == 0 ? wb_buffer_string(&key) : url, json, &syntax, namespace_object);
+	m->loading_trusted = saved;
 	m->busy--;
 	wb_buffer_release(&key);
 	if (status == 0 || status == VM_THROWN || status == ENOMEM)
@@ -936,8 +966,8 @@ module_fetch(
 			return wb_units_append(source, entry->source.data, entry->source.length);
 	}
 
-	/* A module no element named is checked unless a root that a nonce or 'strict-dynamic' let in trusts what it imports. */
-	if (!m->csp_trusted) {
+	/* A module no element named is checked unless the script that loads it was let in by a nonce or 'strict-dynamic', which trusts what it imports. */
+	if (!m->loading_trusted) {
 		root = 0;
 		for (index = 0; index < m->scripts.count; index++) {
 			entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
@@ -945,7 +975,7 @@ module_fetch(
 				root = 1;
 		}
 		if (!root) {
-			status = module_csp_check(m, NULL, url, NULL, 0);
+			status = module_csp_check(m, NULL, url, NULL, NULL);
 			if (status == EACCES)
 				return EINVAL;
 			if (status != 0)

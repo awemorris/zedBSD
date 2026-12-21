@@ -168,7 +168,8 @@ static const struct csp_kind csp_kinds[] = {
 	{ "object-src", { CSP_OBJECT, CSP_DEFAULT, -1, -1 } },
 	{ "frame-src", { CSP_FRAME, CSP_CHILD, CSP_DEFAULT, -1 } },
 	{ "base-uri", { CSP_BASE, -1, -1, -1 } },
-	{ "form-action", { CSP_FORM, -1, -1, -1 } }
+	{ "form-action", { CSP_FORM, -1, -1, -1 } },
+	{ "script-src-elem", { CSP_SCRIPT_ELEM, CSP_SCRIPT, CSP_DEFAULT, -1 } }
 };
 
 static int csp_lower(int c);
@@ -1685,7 +1686,8 @@ csp_policy_decide(
 	*allowed = 0;
 	check->via_trust = 0;
 	script = 0;
-	if (check->request->kind == BIND_CSP_SCRIPT_ELEM || check->request->kind == BIND_CSP_SCRIPT_ATTR)
+	if (check->request->kind == BIND_CSP_SCRIPT_ELEM || check->request->kind == BIND_CSP_SCRIPT_ATTR ||
+	    check->request->kind == BIND_CSP_JAVASCRIPT_URL)
 		script = 1;
 
 	/* A string made into code needs 'unsafe-eval'. */
@@ -1695,8 +1697,9 @@ csp_policy_decide(
 		return 0;
 	}
 
-	/* An inline attribute (an event handler, a style attribute): a hash only with 'unsafe-hashes', else 'unsafe-inline' when nothing overrides it. */
-	if (check->request->kind == BIND_CSP_SCRIPT_ATTR || check->request->kind == BIND_CSP_STYLE_ATTR) {
+	/* An inline attribute (an event handler, a style attribute) or a javascript: URL: a hash only with 'unsafe-hashes', else 'unsafe-inline' when nothing overrides it. */
+	if (check->request->kind == BIND_CSP_SCRIPT_ATTR || check->request->kind == BIND_CSP_STYLE_ATTR ||
+	    check->request->kind == BIND_CSP_JAVASCRIPT_URL) {
 		if ((flags & CSP_UNSAFE_HASHES) != 0U) {
 			error = csp_hash_matches(check, list, length, &matches);
 			if (error != 0)
@@ -1861,10 +1864,13 @@ csp_message(
 	}
 
 	/* An inline source, which tells how the policy would have let it in. */
-	if (inline_source && (action == BIND_CSP_SCRIPT_ELEM || action == BIND_CSP_SCRIPT_ATTR || action == BIND_CSP_STYLE_ELEM || action == BIND_CSP_STYLE_ATTR)) {
+	if (inline_source && (action == BIND_CSP_SCRIPT_ELEM || action == BIND_CSP_SCRIPT_ATTR || action == BIND_CSP_JAVASCRIPT_URL ||
+	    action == BIND_CSP_STYLE_ELEM || action == BIND_CSP_STYLE_ATTR)) {
 		what = "inline script";
 		if (action == BIND_CSP_SCRIPT_ATTR)
 			what = "inline event handler";
+		else if (action == BIND_CSP_JAVASCRIPT_URL)
+			what = "JavaScript URL";
 		else if (action == BIND_CSP_STYLE_ELEM || action == BIND_CSP_STYLE_ATTR)
 			what = "inline style";
 		if (action == BIND_CSP_STYLE_ELEM || action == BIND_CSP_STYLE_ATTR)
@@ -1890,7 +1896,7 @@ csp_message(
 		}
 		if (error != 0)
 			return error;
-		if (action == BIND_CSP_SCRIPT_ATTR || action == BIND_CSP_STYLE_ATTR) {
+		if (action == BIND_CSP_SCRIPT_ATTR || action == BIND_CSP_STYLE_ATTR || action == BIND_CSP_JAVASCRIPT_URL) {
 			error = wb_buffer_append_string(message, " Note that hashes do not apply to event handlers, style attributes and javascript: navigations unless the 'unsafe-hashes' keyword is present.");
 			if (error != 0)
 				return error;
