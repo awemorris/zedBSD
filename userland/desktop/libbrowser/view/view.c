@@ -506,6 +506,7 @@ static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
 static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers);
 static void view_follow_link(struct browser_view *view, const char *href);
+static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
 static int view_key_default(struct browser_view *view, const char *key, uint32_t modifiers);
@@ -7091,6 +7092,12 @@ view_script_navigation(
 		return;
 	}
 
+	/* A page opens no data: URL as the top-level document. */
+	if (view_refuses_top_data(view, location)) {
+		free(location);
+		return;
+	}
+
 	/* A page that is not a local file opens no local file. */
 	if (!page_may_open(view->path, location)) {
 		free(location);
@@ -7133,6 +7140,10 @@ view_follow_link(
 	if (view_link_runs_script(href))
 		return;
 
+	/* A page opens no data: URL as the top-level document (a download link's neither, as nothing is downloaded). */
+	if (view_refuses_top_data(view, href))
+		return;
+
 	/* A page that is not a local file opens no local file (the console says so, as other browsers do). */
 	if (!page_may_open(view->path, href)) {
 		wb_buffer_init(&line);
@@ -7150,6 +7161,31 @@ view_follow_link(
 	/* An allowed link is followed. */
 	if (policy == BROWSER_POLICY_ALLOW)
 		(void)view_follow(view, href, 1);
+}
+
+/*
+ * Tells whether a page asked for a data: URL as the top-level document, which only the program opens (a location the
+ * user typed): the console says so, as other browsers do.
+ */
+static int
+view_refuses_top_data(
+	struct browser_view *view,
+	const char *href)
+{
+	struct wb_buffer line;
+	int data;
+
+	/* Any other target is the caller's to follow. */
+	data = page_data_target(view->path, href);
+	if (!data)
+		return 0;
+
+	/* Refused, with the line other browsers write. */
+	wb_buffer_init(&line);
+	if (wb_buffer_printf(&line, "Not allowed to navigate top frame to data URL: %s", href) == 0)
+		view_console(view, 2, wb_buffer_string(&line), line.length);
+	wb_buffer_release(&line);
+	return 1;
 }
 
 /* Tells whether a link's href is a javascript: URL. */
