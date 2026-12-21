@@ -47,15 +47,16 @@
 enum {
 	TEMPLATE_VALUE,
 	TEMPLATE_STRING,
-	TEMPLATE_CODE
+	TEMPLATE_CODE,
+	TEMPLATE_BIGINT
 };
 
 /*
  * One constant of a template's code unit.
  *
- * A value that is not a cell is kept as it is; a string and a code unit are
- * kept as the number of the template's own string or code unit, since the
- * cell of a heap cannot be shared.
+ * A value that is not a cell is kept as it is; a string, a BigInt and a code
+ * unit are kept as the number of the template's own string, BigInt or code
+ * unit, since the cell of a heap cannot be shared.
  */
 struct template_constant {
 	uint32_t kind;
@@ -71,6 +72,16 @@ struct template_string {
 	uint32_t offset;
 	uint32_t length;
 	uint32_t atom;
+};
+
+/*
+ * One BigInt of a template: its limbs in the template's pool, least
+ * significant first, and its sign.
+ */
+struct template_bigint {
+	uint32_t offset;
+	uint32_t length;
+	uint32_t negative;
 };
 
 /*
@@ -108,6 +119,19 @@ struct vm_template {
 	uint32_t string_count;
 	struct template_string *strings;
 	uint16_t *units;
+	uint32_t bigint_count;
+	struct template_bigint *bigints;
+	uint32_t *limbs;
+};
+
+/*
+ * The cells a heap has made for the strings and the BigInts of a template,
+ * by their numbers, so that a cell the template holds twice is one cell of
+ * the heap.
+ */
+struct template_memo {
+	struct vm_string **strings;
+	struct vm_bigint **bigints;
 };
 
 /*
@@ -133,8 +157,13 @@ struct template_builder {
 	uint32_t list_count;
 	uint32_t list_capacity;
 	uint32_t string_capacity;
+	uint32_t bigint_capacity;
+	size_t limb_count;
+	size_t limb_capacity;
 	struct template_map codes;
 	struct template_map strings;
+	struct template_map bigints;
+	uint32_t *limbs;
 	struct wb_units units;
 };
 
@@ -157,12 +186,14 @@ static int template_build(struct template_builder *builder, struct vm_code *root
 static int template_collect(struct template_builder *builder, struct vm_code *root);
 static int template_list_add(struct template_builder *builder, struct vm_code *code);
 static int template_string_index(struct template_builder *builder, const struct vm_string *string, uint32_t *index);
+static int template_bigint_index(struct template_builder *builder, const struct vm_bigint *big, uint32_t *index);
 static int template_fill_code(struct template_builder *builder, uint32_t index);
 static void template_mark(const struct template_builder *builder, int shared);
 static void template_free(struct vm_template *template);
 static struct vm_code *template_code_cell(struct vm_heap *heap, const struct template_code *source);
-static struct vm_string *template_string_cell(struct vm_heap *heap, const struct vm_template *template, struct vm_string **memo, uint32_t index);
-static int template_fill_cell(struct vm_heap *heap, const struct vm_template *template, struct vm_code **made, struct vm_string **memo, uint32_t index);
+static struct vm_string *template_string_cell(struct vm_heap *heap, const struct vm_template *template, struct template_memo *memo, uint32_t index);
+static struct vm_bigint *template_bigint_cell(struct vm_heap *heap, const struct vm_template *template, struct template_memo *memo, uint32_t index);
+static int template_fill_cell(struct vm_heap *heap, const struct vm_template *template, struct vm_code **made, struct template_memo *memo, uint32_t index);
 
 /*
  * Finds the template published under a key.
@@ -285,18 +316,24 @@ vm_template_instantiate(
 	struct vm_code **code)
 {
 	struct vm_code **made;
-	struct vm_string **memo;
+	struct template_memo memo;
 	struct vm_cell *root;
 	uint32_t index;
 	int error;
 
-	/* The code units made so far, and the strings made so far, by their numbers in the template. */
+	/* The code units, the strings and the BigInts made so far, by their numbers in the template. */
 	*code = NULL;
 	made = calloc(template->code_count, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
-	memo = calloc((size_t)template->string_count + 1U, sizeof(*memo));
-	if (memo == NULL) {
+	memo.strings = calloc((size_t)template->string_count + 1U, sizeof(*memo.strings));
+	if (memo.strings == NULL) {
+		free(made);
+		return ENOMEM;
+	}
+	memo.bigints = calloc((size_t)template->bigint_count + 1U, sizeof(*memo.bigints));
+	if (memo.bigints == NULL) {
+		free(memo.strings);
 		free(made);
 		return ENOMEM;
 	}
@@ -304,14 +341,16 @@ vm_template_instantiate(
 	/* Makes the program's cell, which the heap keeps alive from here until the work is done. */
 	made[0] = template_code_cell(heap, &template->codes[0]);
 	if (made[0] == NULL) {
-		free(memo);
+		free(memo.strings);
+		free(memo.bigints);
 		free(made);
 		return ENOMEM;
 	}
 	root = &made[0]->cell;
 	error = vm_heap_add_root(heap, &root);
 	if (error != 0) {
-		free(memo);
+		free(memo.strings);
+		free(memo.bigints);
 		free(made);
 		return error;
 	}
@@ -323,19 +362,21 @@ vm_template_instantiate(
 	 */
 	error = 0;
 	for (index = 0; error == 0 && index < template->code_count; index++)
-		error = template_fill_cell(heap, template, made, memo, index);
+		error = template_fill_cell(heap, template, made, &memo, index);
 	vm_heap_remove_root(heap, &root);
 
 	/* Reports a code unit or a string the heap could not make. */
 	if (error != 0) {
-		free(memo);
+		free(memo.strings);
+		free(memo.bigints);
 		free(made);
 		return error;
 	}
 
 	/* Succeeded: the program, which reaches all the others. */
 	*code = made[0];
-	free(memo);
+	free(memo.strings);
+	free(memo.bigints);
 	free(made);
 	return 0;
 }
@@ -480,8 +521,11 @@ template_builder_release(
 {
 	free(builder->list);
 	builder->list = NULL;
+	free(builder->limbs);
+	builder->limbs = NULL;
 	template_map_release(&builder->codes);
 	template_map_release(&builder->strings);
+	template_map_release(&builder->bigints);
 	wb_units_release(&builder->units);
 }
 
@@ -514,7 +558,9 @@ template_build(
 			return error;
 	}
 
-	/* The template now owns the pool of units. */
+	/* The template now owns the pools of units and of limbs, which the builder keeps no more. */
+	template->limbs = builder->limbs;
+	builder->limbs = NULL;
 	template->units = builder->units.data;
 	builder->units.data = NULL;
 	builder->units.length = 0;
@@ -564,7 +610,11 @@ template_collect(
 			if (cell->type == &vm_string_type)
 				continue;
 
-			/* Anything else than a code unit (a big integer) has no form in a template. */
+			/* A BigInt is numbered when the unit is described. */
+			if (cell->type == &vm_bigint_type)
+				continue;
+
+			/* Anything else than a code unit has no form in a template. */
 			if (cell->type != &vm_code_type)
 				return ENOTSUP;
 
@@ -669,6 +719,61 @@ template_string_index(
 	return 0;
 }
 
+/* Finds a BigInt's number in the template, adding the BigInt to it when it is new. */
+static int
+template_bigint_index(
+	struct template_builder *builder,
+	const struct vm_bigint *big,
+	uint32_t *index)
+{
+	struct vm_template *template;
+	struct template_bigint *grown;
+	uint32_t *limbs;
+	uint32_t found;
+	int error;
+
+	/* Looks the cell up, and numbers it as the next BigInt when it is new. */
+	template = builder->template;
+	error = template_map_put(&builder->bigints, big, template->bigint_count, &found);
+	if (error == EEXIST) {
+		*index = found;
+		return 0;
+	}
+	if (error != 0)
+		return error;
+
+	/* Makes room for the BigInt's description. */
+	if (template->bigint_count == builder->bigint_capacity) {
+		grown = realloc(template->bigints, ((size_t)builder->bigint_capacity + TEMPLATE_GROW) * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		template->bigints = grown;
+		builder->bigint_capacity += TEMPLATE_GROW;
+	}
+
+	/* Makes room for its limbs in the pool. */
+	if (builder->limb_count + big->length > builder->limb_capacity) {
+		limbs = realloc(builder->limbs, (builder->limb_capacity + big->length + TEMPLATE_GROW) * sizeof(*limbs));
+		if (limbs == NULL)
+			return ENOMEM;
+		builder->limbs = limbs;
+		builder->limb_capacity += big->length + TEMPLATE_GROW;
+	}
+
+	/* Appends the limbs, which follow the cell's header. */
+	if (big->length != 0U)
+		memcpy(builder->limbs + builder->limb_count, big + 1, (size_t)big->length * sizeof(*limbs));
+
+	/* Describes the BigInt: where its limbs are, how many, and its sign. */
+	template->bigints[template->bigint_count].offset = (uint32_t)builder->limb_count;
+	template->bigints[template->bigint_count].length = big->length;
+	template->bigints[template->bigint_count].negative = big->negative;
+	builder->limb_count += big->length;
+	*index = template->bigint_count;
+	template->bigint_count++;
+	return 0;
+}
+
 /* Describes one code unit of the list: its counts, its arrays, its name and its constants. */
 static int
 template_fill_code(
@@ -725,6 +830,15 @@ template_fill_code(
 			continue;
 		}
 
+		/* A BigInt is told by its number in the template. */
+		if (cell->type == &vm_bigint_type) {
+			description->constants[constant].kind = TEMPLATE_BIGINT;
+			error = template_bigint_index(builder, (const struct vm_bigint *)cell, &description->constants[constant].index);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
 		/* A string is told by its number in the template. */
 		description->constants[constant].kind = TEMPLATE_STRING;
 		error = template_string_index(builder, (const struct vm_string *)cell, &description->constants[constant].index);
@@ -770,6 +884,8 @@ template_free(
 	free(template->codes);
 	free(template->strings);
 	free(template->units);
+	free(template->bigints);
+	free(template->limbs);
 	free(template);
 }
 
@@ -820,24 +936,54 @@ static struct vm_string *
 template_string_cell(
 	struct vm_heap *heap,
 	const struct vm_template *template,
-	struct vm_string **memo,
+	struct template_memo *memo,
 	uint32_t index)
 {
 	const struct template_string *description;
 
 	/* A string made already is the same cell for every unit that holds it. */
-	if (memo[index] != NULL)
-		return memo[index];
+	if (memo->strings[index] != NULL)
+		return memo->strings[index];
 
 	/* An atom is interned in this heap, so that its pointer compares equal to every other use of it. */
 	description = &template->strings[index];
 	if (description->atom != 0U)
-		memo[index] = vm_atom_from_units(heap, template->units + description->offset, description->length);
+		memo->strings[index] = vm_atom_from_units(heap, template->units + description->offset, description->length);
 	else
-		memo[index] = vm_string_from_units(heap, template->units + description->offset, description->length);
+		memo->strings[index] = vm_string_from_units(heap, template->units + description->offset, description->length);
 
 	/* The string, or NULL when the heap is full. */
-	return memo[index];
+	return memo->strings[index];
+}
+
+/* Gives the heap's BigInt for a number of the template, making it once. */
+static struct vm_bigint *
+template_bigint_cell(
+	struct vm_heap *heap,
+	const struct vm_template *template,
+	struct template_memo *memo,
+	uint32_t index)
+{
+	const struct template_bigint *description;
+	struct vm_bigint *big;
+
+	/* A BigInt made already is the same cell for every unit that holds it. */
+	if (memo->bigints[index] != NULL)
+		return memo->bigints[index];
+
+	/* The cell, with the limbs after its header; the heap clears it. */
+	description = &template->bigints[index];
+	big = vm_heap_alloc(heap, &vm_bigint_type, sizeof(*big) + (size_t)description->length * sizeof(uint32_t));
+	if (big == NULL)
+		return NULL;
+	big->length = description->length;
+	big->negative = description->negative;
+	if (description->length != 0U)
+		memcpy(big + 1, template->limbs + description->offset, (size_t)description->length * sizeof(uint32_t));
+	memo->bigints[index] = big;
+
+	/* The BigInt. */
+	return big;
 }
 
 /*
@@ -852,12 +998,13 @@ template_fill_cell(
 	struct vm_heap *heap,
 	const struct vm_template *template,
 	struct vm_code **made,
-	struct vm_string **memo,
+	struct template_memo *memo,
 	uint32_t index)
 {
 	const struct template_code *source;
 	struct vm_code *target;
 	struct vm_string *string;
+	struct vm_bigint *big;
 	uint32_t constant;
 	uint32_t child;
 
@@ -889,6 +1036,15 @@ template_fill_cell(
 			if (string == NULL)
 				return ENOMEM;
 			target->constants[constant] = vm_value_cell(string);
+			continue;
+		}
+
+		/* A BigInt of this heap. */
+		if (source->constants[constant].kind == TEMPLATE_BIGINT) {
+			big = template_bigint_cell(heap, template, memo, source->constants[constant].index);
+			if (big == NULL)
+				return ENOMEM;
+			target->constants[constant] = vm_value_cell(big);
 			continue;
 		}
 
