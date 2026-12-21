@@ -55,6 +55,7 @@ static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, c
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_local(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_navigator_base(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fully_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_initial_blank(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -817,6 +818,55 @@ prelude_document_base(
 		return ENOMEM;
 
 	/* Succeeded: the base URL. */
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/*
+ * navigatorBase(): the base URL of the document of the window whose script started the running navigation entry, when
+ * that is another window's (Location's URLs are read against the base of the script that set them), serialized; null
+ * outside an entry, for this window's own script, and for a window that went.
+ */
+static int
+prelude_navigator_base(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	const struct bind_window *navigator;
+	struct wb_buffer text;
+	struct vm_string *string;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only another window's script has a base of its own. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	navigator = window->navigation_depth != 0U ? window->navigator : NULL;
+	if (navigator == NULL || navigator == window || navigator->detached || navigator->document == NULL)
+		return 0;
+
+	/* Its document's base URL. */
+	wb_buffer_init(&text);
+	status = prelude_document_base_text(navigator->document, &text);
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status;
+	}
+
+	/* The script string copies the bytes before the buffer goes. */
+	string = vm_string_from_utf8(realm->heap, wb_buffer_string(&text), text.length);
+	wb_buffer_release(&text);
+	if (string == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the navigator's base URL. */
 	*result = vm_value_cell(string);
 	return 0;
 }
@@ -5368,6 +5418,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "navigatorLocal", 0, prelude_navigator_local, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigatorLocal", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "navigatorBase", 0, prelude_navigator_base, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "navigatorBase", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fullyActive", 0, prelude_fully_active, NULL, &function);
 	if (status == 0)
