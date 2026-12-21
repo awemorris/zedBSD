@@ -19,6 +19,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -585,29 +586,80 @@ box_length_of(
 }
 
 /*
- * Reports a box's transform scale when it is a plain one that changes
- * something (what scales the items painted for the box): 0 when it is not.
+ * Gives the linear part of the matrix the transform properties make (it does not depend on the box's size) and
+ * reports whether it is not the identity.
+ */
+static int
+box_linear_part(
+	const struct css_style *style,
+	struct css_matrix *matrix)
+{
+	css_transform_own_matrix(style, 0.0f, 0.0f, matrix);
+	return matrix->a != 1.0f || matrix->d != 1.0f || fabsf(matrix->b) >= 1e-5f || fabsf(matrix->c) >= 1e-5f;
+}
+
+/*
+ * Reports the map the painting applies to what is painted for a box and
+ * inside it (the linear part of its transform about its transform-origin in
+ * the document): a block with content and a linear part that is not the
+ * identity, or a block with nothing inside that the layout did not scale
+ * (a plain scale was done there); 0 when the painting maps nothing.
  */
 int
-layout_plain_scale(
+layout_paint_map(
 	const struct layout_box *box,
-	float *scale_x,
-	float *scale_y)
+	struct layout_paint_map *out)
 {
-	/* The scale the transform properties make. */
-	box_scale_of(box->style, scale_x, scale_y);
-	if ((*scale_x == 1.0f && *scale_y == 1.0f) || *scale_x < 0 || *scale_y < 0)
+	const struct css_length *origin;
+	struct css_matrix matrix;
+	layout_unit width;
+	layout_unit height;
+
+	/* A block whose transform has a linear part. */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+		return 0;
+	if (!box_linear_part(box->style, &matrix))
+		return 0;
+	out->a = matrix.a;
+	out->b = matrix.b;
+	out->c = matrix.c;
+	out->d = matrix.d;
+
+	/* A plain scale of a box with nothing inside was done by the layout. */
+	if (box->first_child == NULL && box->lines == NULL && layout_paint_map_plain(out))
 		return 0;
 
-	/* One that scales. */
+	/* The origin, from the border box's top left. */
+	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	origin = box->style->transform_origin;
+	out->origin_x = 0;
+	out->origin_y = 0;
+	if (origin[0].unit == CSS_UNIT_PX)
+		out->origin_x = layout_from_px(origin[0].value);
+	else if (origin[0].unit == CSS_UNIT_PERCENT)
+		out->origin_x = (layout_unit)((float)width * origin[0].value / 100.0f) + layout_from_px(origin[0].offset);
+	if (origin[1].unit == CSS_UNIT_PX)
+		out->origin_y = layout_from_px(origin[1].value);
+	else if (origin[1].unit == CSS_UNIT_PERCENT)
+		out->origin_y = (layout_unit)((float)height * origin[1].value / 100.0f) + layout_from_px(origin[1].offset);
+	out->origin_x += box->x;
+	out->origin_y += box->y;
 	return 1;
+}
+
+/* Tells whether a map only scales along the axes, by factors that are not negative. */
+int
+layout_paint_map_plain(
+	const struct layout_paint_map *map)
+{
+	return fabsf(map->b) < 1e-5f && fabsf(map->c) < 1e-5f && map->a >= 0.0f && map->d >= 0.0f;
 }
 
 /*
  * Reports the scale the painting applies to what is painted for a box and
- * inside it, and its transform-origin in the document: a block with content
- * and a plain scale (the layout scaled a box that has nothing inside, and
- * an inline box is not transformed); 0 when the painting scales nothing.
+ * inside it, and its transform-origin in the document, when the map of the
+ * box is a plain scale; 0 when it is not (or the painting maps nothing).
  */
 int
 layout_paint_scale(
@@ -617,53 +669,30 @@ layout_paint_scale(
 	layout_unit *origin_x,
 	layout_unit *origin_y)
 {
-	const struct css_length *origin;
-	layout_unit width;
-	layout_unit height;
+	struct layout_paint_map map;
 
-	/* A block with content and a plain scale. */
-	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+	if (!layout_paint_map(box, &map) || !layout_paint_map_plain(&map))
 		return 0;
-	if (box->first_child == NULL && box->lines == NULL)
-		return 0;
-	if (!layout_plain_scale(box, scale_x, scale_y))
-		return 0;
-
-	/* The origin, from the border box's top left. */
-	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	origin = box->style->transform_origin;
-	*origin_x = 0;
-	*origin_y = 0;
-	if (origin[0].unit == CSS_UNIT_PX)
-		*origin_x = layout_from_px(origin[0].value);
-	else if (origin[0].unit == CSS_UNIT_PERCENT)
-		*origin_x = (layout_unit)((float)width * origin[0].value / 100.0f) + layout_from_px(origin[0].offset);
-	if (origin[1].unit == CSS_UNIT_PX)
-		*origin_y = layout_from_px(origin[1].value);
-	else if (origin[1].unit == CSS_UNIT_PERCENT)
-		*origin_y = (layout_unit)((float)height * origin[1].value / 100.0f) + layout_from_px(origin[1].offset);
-	*origin_x += box->x;
-	*origin_y += box->y;
-
-	/* One that scales. */
+	*scale_x = map.a;
+	*scale_y = map.d;
+	*origin_x = map.origin_x;
+	*origin_y = map.origin_y;
 	return 1;
 }
 
 /*
  * Tells whether a box applies an effect to what is painted for it and its
  * content (and not to the layers inside it, which are painted in their own
- * turns): a scale, a filter, a clip-path inset() or a clip: rect().
+ * turns): a transform that scales, turns or skews, a filter, a clip-path inset() or a clip: rect().
  */
 static int
 layout_paints_effect(
 	const struct layout_box *box)
 {
-	float scale_x;
-	float scale_y;
+	struct css_matrix matrix;
 
-	/* A transform scale. */
-	if (layout_plain_scale(box, &scale_x, &scale_y))
+	/* A transform with a linear part. */
+	if (box_linear_part(box->style, &matrix))
 		return 1;
 
 	/* A filter (the root's is not applied), a clip-path inset(), a clip: rect() of a positioned box. */

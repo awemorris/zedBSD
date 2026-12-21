@@ -128,6 +128,11 @@ struct paint_item {
 	int video_height;
 	/* A clip's axes it leaves open (PAINT_CLIP_OPEN_*): its edges on them do not cut (PAINT_CLIP). */
 	unsigned open;
+	/* A group of a transformed box (PAINT_GROUP): what is in it is mapped by map (a, b, c, d: x' = a x + c y, y' = b x + d y) about the point (map_x, map_y). */
+	int transformed;
+	float map[4];
+	layout_unit map_x;
+	layout_unit map_y;
 };
 
 /*

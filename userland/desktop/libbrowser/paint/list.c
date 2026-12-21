@@ -183,10 +183,13 @@ static const struct layout_box *list_child(const struct layout_box *from, const 
 static void list_backdrop(struct list_walk *walk, const struct layout_box *box);
 static void list_group_end(struct list_walk *walk, size_t start);
 static void list_group_fit(struct list_walk *walk, size_t start);
+static void list_group_turned_bounds(const struct paint_item *group, layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height);
 static void list_group_begin(struct list_walk *walk, const struct layout_box *box);
 static void list_groups_close(struct list_walk *walk, const struct layout_box *layer);
 static void list_layer_groups(struct list_walk *walk, const struct layout_box *layer);
 static int list_filter_grouped(const struct layout_box *box);
+static int list_box_turns(const struct layout_box *box);
+static int list_effect_grouped(const struct layout_box *box);
 static int list_paints_whole(const struct layout_box *box);
 static int list_box_grouped(const struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int part);
 static void list_filter_items(struct list_walk *walk, const struct layout_box *box, const struct css_filter *filters, int filter_count, int kind);
@@ -1128,20 +1131,47 @@ list_box_grouped(
 	const struct layout_box *layer,
 	int part)
 {
-	if ((part == LIST_BOX_DECORATION && box != layer) || !list_filter_grouped(box))
+	if ((part == LIST_BOX_DECORATION && box != layer) || !list_effect_grouped(box))
 		return 0;
 	if (walk->loop_groups && box == layer)
 		return 0;
 	return 1;
 }
 
-/* Starts the filter group of a box: its border box. */
+/* Starts the group of a box (its filter, or its transform that turns what is in it): its border box. */
 static void
 list_group_begin(
 	struct list_walk *walk,
 	const struct layout_box *box)
 {
-	list_filter_items(walk, box, box->style->filters, box->style->filter_count, PAINT_GROUP);
+	struct layout_paint_map map;
+	struct paint_item *item;
+	const struct css_filter *filters;
+	size_t at;
+	int count;
+
+	/* The filter the group applies. */
+	filters = NULL;
+	count = 0;
+	if (list_filter_grouped(box)) {
+		filters = box->style->filters;
+		count = box->style->filter_count;
+	}
+	at = walk->list->items.count;
+	list_filter_items(walk, box, filters, count, PAINT_GROUP);
+	if (walk->error != 0 || walk->list->items.count == at || !list_box_turns(box))
+		return;
+
+	/* The map of the box's transform. */
+	layout_paint_map(box, &map);
+	item = wb_vector_at(&walk->list->items, at);
+	item->transformed = 1;
+	item->map[0] = map.a;
+	item->map[1] = map.b;
+	item->map[2] = map.c;
+	item->map[3] = map.d;
+	item->map_x = map.origin_x;
+	item->map_y = map.origin_y;
 }
 
 /* Ends the groups of the layers that are not ancestors of a layer (NULL: all of them). */
@@ -1180,11 +1210,28 @@ list_filter_grouped(const struct layout_box *box)
 	return box->style->filter_count != 0 && box->parent != NULL && box->style->backdrop_filter_count == 0;
 }
 
+/* Tells whether a box's transform maps what is painted for it and inside it by more than a plain scale (a group maps it). */
+static int
+list_box_turns(const struct layout_box *box)
+{
+	struct layout_paint_map map;
+
+	return layout_paint_map(box, &map) && !layout_paint_map_plain(&map);
+}
+
+/* Tells whether a box's painting is a group: a filter's or a transform's that turns it. */
+static int
+list_effect_grouped(const struct layout_box *box)
+{
+	return list_filter_grouped(box) || list_box_turns(box);
+}
+
 /* Tells whether a block's background and content are painted together (an effect over them all), not split around the floats. */
 static int
 list_paints_whole(const struct layout_box *box)
 {
-	return box->style->opacity < 1.0f || box->style->filter_count != 0 || box->style->backdrop_filter_count != 0;
+	return box->style->opacity < 1.0f || box->style->filter_count != 0 || box->style->backdrop_filter_count != 0 ||
+	    list_box_turns(box);
 }
 
 /* Opens the filter groups a layer is painted in: those of the boxes that are not its ancestors end first, then each filtered ancestor (or the layer itself) whose group is not open is opened, the outermost first.  A group in the flow ended with its box's painting, so a filtered box around a layer is opened again for it. */
@@ -1201,7 +1248,7 @@ list_layer_groups(
 	list_groups_close(walk, layer);
 	count = 0;
 	for (up = layer; up != NULL; up = up->parent) {
-		if (!list_filter_grouped(up))
+		if (!list_effect_grouped(up))
 			continue;
 		for (open = 0; open < walk->group_depth; open++) {
 			if (walk->groups[open] == up)
@@ -1219,6 +1266,10 @@ list_layer_groups(
 		list_group_begin(walk, chain[count]);
 		if (walk->error != 0)
 			return;
+
+		/* The group of a box that turns what is in it is mapped as the scales around it map it. */
+		if (list_box_turns(chain[count]))
+			list_layer_scale(walk, walk->group_items[walk->group_depth], chain[count], NULL);
 		walk->groups[walk->group_depth++] = chain[count];
 	}
 }
@@ -4064,6 +4115,59 @@ list_backdrop(
 	list_filter_items(walk, box, box->style->backdrop_filters, box->style->backdrop_filter_count, PAINT_BACKDROP);
 }
 
+/* Gives the bounds of where a group that turns what it holds draws its rectangle. */
+static void
+list_group_turned_bounds(
+	const struct paint_item *group,
+	layout_unit *x,
+	layout_unit *y,
+	layout_unit *width,
+	layout_unit *height)
+{
+	float corner_x[4];
+	float corner_y[4];
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float dx;
+	float dy;
+	float mapped_x;
+	float mapped_y;
+	int index;
+
+	corner_x[0] = (float)group->x;
+	corner_y[0] = (float)group->y;
+	corner_x[1] = (float)(group->x + group->width);
+	corner_y[1] = (float)group->y;
+	corner_x[2] = (float)group->x;
+	corner_y[2] = (float)(group->y + group->height);
+	corner_x[3] = (float)(group->x + group->width);
+	corner_y[3] = (float)(group->y + group->height);
+	left = 0.0f;
+	top = 0.0f;
+	right = 0.0f;
+	bottom = 0.0f;
+	for (index = 0; index < 4; index++) {
+		dx = corner_x[index] - (float)group->map_x;
+		dy = corner_y[index] - (float)group->map_y;
+		mapped_x = (float)group->map_x + group->map[0] * dx + group->map[2] * dy;
+		mapped_y = (float)group->map_y + group->map[1] * dx + group->map[3] * dy;
+		if (index == 0 || mapped_x < left)
+			left = mapped_x;
+		if (index == 0 || mapped_x > right)
+			right = mapped_x;
+		if (index == 0 || mapped_y < top)
+			top = mapped_y;
+		if (index == 0 || mapped_y > bottom)
+			bottom = mapped_y;
+	}
+	*x = (layout_unit)floorf(left);
+	*y = (layout_unit)floorf(top);
+	*width = (layout_unit)ceilf(right) - *x;
+	*height = (layout_unit)ceilf(bottom) - *y;
+}
+
 /* Grows a group's rectangle (the box's border box) to cover the items in it, so that what is painted outside the box is not cut away. */
 static void
 list_group_fit(
@@ -4099,6 +4203,10 @@ list_group_fit(
 		y = item->y;
 		width = item->width;
 		height = item->height;
+
+		/* A group inside that turns what it holds covers the bounds of where its rectangle is drawn. */
+		if (item->kind == PAINT_GROUP && item->transformed)
+			list_group_turned_bounds(item, &x, &y, &width, &height);
 		if (item->kind == PAINT_TEXT) {
 			size = layout_from_px(item->font.size);
 			if (item->vertical) {
@@ -4270,6 +4378,14 @@ list_scale(
 			continue;
 		item->x = origin_x + (layout_unit)((float)(item->x - origin_x) * scale_x);
 		item->y = origin_y + (layout_unit)((float)(item->y - origin_y) * scale_y);
+
+		/* A group's map is applied before this scale, so the scale goes through it: the same map as the scaled group draws it. */
+		if (item->kind == PAINT_GROUP && item->transformed && scale_x > 0.0f && scale_y > 0.0f) {
+			item->map_x = origin_x + (layout_unit)((float)(item->map_x - origin_x) * scale_x);
+			item->map_y = origin_y + (layout_unit)((float)(item->map_y - origin_y) * scale_y);
+			item->map[1] = item->map[1] * scale_y / scale_x;
+			item->map[2] = item->map[2] * scale_x / scale_y;
+		}
 		if (item->kind == PAINT_TEXT) {
 			unsigned pixels;
 

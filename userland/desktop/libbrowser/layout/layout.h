@@ -782,8 +782,14 @@ int layout_is_layered(const struct layout_box *box);
 /* The most clipping boxes a layer is clipped or searched inside of: what the renderers keep (PAINT_CLIP_DEPTH). */
 #define LAYOUT_CLIP_DEPTH	64
 int layout_z_index_applies(const struct layout_box *box);
-int layout_plain_scale(const struct layout_box *box, float *scale_x, float *scale_y);
 int layout_paint_scale(const struct layout_box *box, float *scale_x, float *scale_y, layout_unit *origin_x, layout_unit *origin_y);
+/* The map the painting applies to a box and what is inside it: p' = origin + L (p - origin), L being x' = a x + c y and y' = b x + d y; the origin is in the document's layout units. */
+struct layout_paint_map {
+	float a, b, c, d;
+	layout_unit origin_x, origin_y;
+};
+int layout_paint_map(const struct layout_box *box, struct layout_paint_map *out);
+int layout_paint_map_plain(const struct layout_paint_map *map);
 int layout_layer_clips(const struct layout_box *layer, const struct layout_box **around, int max);
 void layout_inline_offset(const struct layout_box *box, const struct layout_box *block, layout_unit *dx, layout_unit *dy);
 int layout_contains_absolute(const struct layout_box *box);

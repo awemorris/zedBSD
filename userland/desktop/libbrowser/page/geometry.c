@@ -28,6 +28,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -2282,8 +2283,9 @@ geometry_own_place(
 }
 
 /*
- * Moves a rectangle of a box's layout (its border box or a part of its content) to where it is painted: by the
- * transform's scale of the box and then of each ancestor, about each one's origin, as the painting scales them.
+ * Moves a rectangle of a box's layout (its border box or a part of its content) to where it is painted: its corners
+ * are mapped by the transform of the box and then of each ancestor, about each one's origin, as the painting maps them,
+ * and the rectangle is the bounds of where they land.
  */
 static void
 geometry_scale_rect(
@@ -2291,24 +2293,63 @@ geometry_scale_rect(
 	struct layout_rect *rect)
 {
 	const struct layout_box *up;
-	layout_unit origin_x;
-	layout_unit origin_y;
-	layout_unit right;
-	layout_unit bottom;
-	float scale_x;
-	float scale_y;
+	struct layout_paint_map map;
+	float corner_x[4];
+	float corner_y[4];
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float dx;
+	float dy;
+	int index;
+	int mapped;
 
-	/* The box, then each ancestor that scales. */
+	/* The corners. */
+	corner_x[0] = (float)rect->x;
+	corner_y[0] = (float)rect->y;
+	corner_x[1] = (float)(rect->x + rect->width);
+	corner_y[1] = (float)rect->y;
+	corner_x[2] = (float)rect->x;
+	corner_y[2] = (float)(rect->y + rect->height);
+	corner_x[3] = (float)(rect->x + rect->width);
+	corner_y[3] = (float)(rect->y + rect->height);
+
+	/* The box, then each ancestor that maps what is inside it. */
+	mapped = 0;
 	for (up = box; up != NULL; up = up->parent) {
-		if (!layout_paint_scale(up, &scale_x, &scale_y, &origin_x, &origin_y))
+		if (!layout_paint_map(up, &map))
 			continue;
-		right = origin_x + (layout_unit)((float)(rect->x + rect->width - origin_x) * scale_x);
-		bottom = origin_y + (layout_unit)((float)(rect->y + rect->height - origin_y) * scale_y);
-		rect->x = origin_x + (layout_unit)((float)(rect->x - origin_x) * scale_x);
-		rect->y = origin_y + (layout_unit)((float)(rect->y - origin_y) * scale_y);
-		rect->width = right - rect->x;
-		rect->height = bottom - rect->y;
+		mapped = 1;
+		for (index = 0; index < 4; index++) {
+			dx = corner_x[index] - (float)map.origin_x;
+			dy = corner_y[index] - (float)map.origin_y;
+			corner_x[index] = (float)map.origin_x + map.a * dx + map.c * dy;
+			corner_y[index] = (float)map.origin_y + map.b * dx + map.d * dy;
+		}
 	}
+	if (!mapped)
+		return;
+
+	/* The bounds of the mapped corners. */
+	left = corner_x[0];
+	right = corner_x[0];
+	top = corner_y[0];
+	bottom = corner_y[0];
+	for (index = 1; index < 4; index++) {
+		if (corner_x[index] < left)
+			left = corner_x[index];
+		if (corner_x[index] > right)
+			right = corner_x[index];
+		if (corner_y[index] < top)
+			top = corner_y[index];
+		if (corner_y[index] > bottom)
+			bottom = corner_y[index];
+	}
+	rect->x = (layout_unit)lroundf(left);
+	rect->y = (layout_unit)lroundf(top);
+	rect->width = (layout_unit)lroundf(right) - rect->x;
+	rect->height = (layout_unit)lroundf(bottom) - rect->y;
 }
 
 /*

@@ -55,6 +55,8 @@ static void software_video(struct paint_bitmap *bitmap, const struct paint_item 
 static int software_backdrop(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static size_t software_group_end(const struct paint_list *list, size_t start, size_t last);
 static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, struct software_memo *memo, const struct paint_clip *base);
+static void software_group_split(const struct paint_bitmap *dark, const struct paint_bitmap *light, int first_x, int first_y, int width, int height, float *pixels, float *alpha);
+static int software_group_turned(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, int *first_x, int *first_y, int *width, int *height, float **colors, float **coverage);
 static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, struct software_memo *memo);
 static void software_group_over(struct paint_bitmap *bitmap, int first_x, int first_y, int width, int height, const float *pixels, const float *alpha);
 static void software_filter_colors(float *pixels, float *alpha, int count, const struct css_filter *filters, int filter_count);
@@ -653,6 +655,49 @@ software_backdrop(
 }
 
 /*
+ * Gives each pixel's color (three floats, not premultiplied) and alpha of a rectangle of a group drawn over black and
+ * over white (the bitmaps have no alpha): the alpha is how far white shows through.
+ */
+static void
+software_group_split(
+	const struct paint_bitmap *dark,
+	const struct paint_bitmap *light,
+	int first_x,
+	int first_y,
+	int width,
+	int height,
+	float *pixels,
+	float *alpha)
+{
+	float over;
+	uint32_t black;
+	uint32_t white;
+	uint32_t base;
+	uint32_t shift;
+	size_t at;
+	int index;
+	int y;
+
+	for (index = 0; index < width * height; index++) {
+		at = (size_t)(first_y + index / width) * (size_t)dark->width + (size_t)(first_x + index % width);
+		black = dark->pixels[at];
+		white = light->pixels[at];
+		over = 0.0f;
+		for (shift = 0; shift <= 16U; shift += 8U)
+			over += (float)((white >> shift) & 0xffU) - (float)((black >> shift) & 0xffU);
+		alpha[index] = 1.0f - over / (3.0f * 255.0f);
+		if (alpha[index] < 0.0f)
+			alpha[index] = 0.0f;
+		for (y = 0; y < 3; y++) {
+			base = (black >> (16U - 8U * (uint32_t)y)) & 0xffU;
+			pixels[3 * index + y] = alpha[index] > 0.0f ? (float)base / 255.0f / alpha[index] : 0.0f;
+			if (pixels[3 * index + y] > 1.0f)
+				pixels[3 * index + y] = 1.0f;
+		}
+	}
+}
+
+/*
  * Draws the items of a filtered group apart from the page: twice, over black and over white, which gives each pixel's
  * color and coverage (the bitmaps have no alpha).  The filter functions work on that color.  The result is the group's
  * rectangle (cut to the clip) as a color (three floats per pixel) and a coverage for each pixel, which the caller frees;
@@ -684,11 +729,6 @@ software_group_colors(
 	struct paint_bitmap light;
 	float *pixels;
 	float *alpha;
-	float over;
-	uint32_t black;
-	uint32_t white;
-	uint32_t base;
-	uint32_t shift;
 	size_t at;
 	int count;
 	int index;
@@ -700,6 +740,10 @@ software_group_colors(
 	*colors = NULL;
 	*coverage = NULL;
 	group = wb_vector_at(&list->items, start);
+
+	/* A group that turns what it holds is drawn by its map. */
+	if (group->transformed)
+		return software_group_turned(list, text, start, end, scroll, bitmap, clip, video, first_x, first_y, width, height, colors, coverage);
 	if (!software_region(bitmap, group, paint_item_scroll(scroll, group), clip, first_x, first_y, width, height))
 		return 0;
 
@@ -759,26 +803,327 @@ software_group_colors(
 		*height = 0;
 		return error;
 	}
-	for (index = 0; index < count; index++) {
-		at = (size_t)(*first_y + index / *width) * (size_t)bitmap->width + (size_t)(*first_x + index % *width);
-		black = dark.pixels[at];
-		white = light.pixels[at];
-		over = 0.0f;
-		for (shift = 0; shift <= 16U; shift += 8U)
-			over += (float)((white >> shift) & 0xffU) - (float)((black >> shift) & 0xffU);
-		alpha[index] = 1.0f - over / (3.0f * 255.0f);
-		if (alpha[index] < 0.0f)
-			alpha[index] = 0.0f;
-		for (y = 0; y < 3; y++) {
-			base = (black >> (16U - 8U * (uint32_t)y)) & 0xffU;
-			pixels[3 * index + y] = alpha[index] > 0.0f ? (float)base / 255.0f / alpha[index] : 0.0f;
-			if (pixels[3 * index + y] > 1.0f)
-				pixels[3 * index + y] = 1.0f;
-		}
-	}
+	software_group_split(&dark, &light, *first_x, *first_y, *width, *height, pixels, alpha);
 	software_filter_colors(pixels, alpha, count, group->filters, group->filter_count);
 	paint_bitmap_release(&dark);
 	paint_bitmap_release(&light);
+	*colors = pixels;
+	*coverage = alpha;
+	return 0;
+}
+
+/*
+ * Draws a group that turns what it holds (a transform's map, PAINT_GROUP's transformed) apart from the page, as
+ * software_group_colors gives a group: its rectangle mapped (cut to the clip) as colors and a coverage for each pixel.
+ * What the group holds is drawn unmapped into a bitmap of the part of its rectangle that maps into the result (over
+ * black and over white), and each pixel of the result takes the color where the map's inverse puts it there, by the
+ * four pixels around that point.  A rectangle that maps to nothing gives a width of 0.
+ */
+static int
+software_group_turned(
+	const struct paint_list *list,
+	struct text_system *text,
+	size_t start,
+	size_t end,
+	const struct paint_scroll *scroll,
+	const struct paint_bitmap *bitmap,
+	const struct paint_clip *clip,
+	const struct paint_video_state *video,
+	int *first_x,
+	int *first_y,
+	int *width,
+	int *height,
+	float **colors,
+	float **coverage)
+{
+	const struct paint_item *group;
+	const struct software_memo_entry *entry;
+	struct software_memo memo;
+	struct paint_list shifted;
+	struct paint_scroll still;
+	struct paint_video_state inner;
+	struct paint_bitmap dark;
+	struct paint_bitmap light;
+	struct paint_item item;
+	layout_unit group_scroll;
+	layout_unit shift_x;
+	layout_unit shift_y;
+	float map_a;
+	float map_b;
+	float map_c;
+	float map_d;
+	float origin_x;
+	float origin_y;
+	float determinant;
+	float corner_x[4];
+	float corner_y[4];
+	float rect_left;
+	float rect_top;
+	float rect_right;
+	float rect_bottom;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float mapped_x;
+	float mapped_y;
+	float u;
+	float v;
+	float cover;
+	float weight;
+	float sum;
+	float red;
+	float green;
+	float blue;
+	float *source_colors;
+	float *source_alpha;
+	float *pixels;
+	float *alpha;
+	int bounds_x;
+	int bounds_y;
+	int bounds_right;
+	int bounds_bottom;
+	int source_x;
+	int source_y;
+	int source_width;
+	int source_height;
+	int count;
+	int index;
+	int error;
+	int x;
+	int y;
+	int i;
+	int j;
+	int k;
+
+	/* The map: x' = a x + c y, y' = b x + d y about the origin, in the target's pixels. */
+	group = wb_vector_at(&list->items, start);
+	group_scroll = paint_item_scroll(scroll, group);
+	map_a = group->map[0];
+	map_b = group->map[1];
+	map_c = group->map[2];
+	map_d = group->map[3];
+	origin_x = layout_to_px(group->map_x);
+	origin_y = layout_to_px(group->map_y - group_scroll);
+	determinant = map_a * map_d - map_b * map_c;
+	if (fabsf(determinant) < 1e-6f)
+		return 0;
+
+	/* The group's rectangle, and the bounds of where it is drawn, cut to the clip and the target. */
+	rect_left = layout_to_px(group->x);
+	rect_top = layout_to_px(group->y - group_scroll);
+	rect_right = layout_to_px(group->x + group->width);
+	rect_bottom = layout_to_px(group->y - group_scroll + group->height);
+	corner_x[0] = rect_left;
+	corner_y[0] = rect_top;
+	corner_x[1] = rect_right;
+	corner_y[1] = rect_top;
+	corner_x[2] = rect_left;
+	corner_y[2] = rect_bottom;
+	corner_x[3] = rect_right;
+	corner_y[3] = rect_bottom;
+	for (k = 0; k < 4; k++) {
+		mapped_x = origin_x + map_a * (corner_x[k] - origin_x) + map_c * (corner_y[k] - origin_y);
+		mapped_y = origin_y + map_b * (corner_x[k] - origin_x) + map_d * (corner_y[k] - origin_y);
+		if (k == 0 || mapped_x < left)
+			left = mapped_x;
+		if (k == 0 || mapped_x > right)
+			right = mapped_x;
+		if (k == 0 || mapped_y < top)
+			top = mapped_y;
+		if (k == 0 || mapped_y > bottom)
+			bottom = mapped_y;
+	}
+	bounds_x = (int)floorf(left);
+	bounds_y = (int)floorf(top);
+	bounds_right = (int)ceilf(right);
+	bounds_bottom = (int)ceilf(bottom);
+	if (bounds_x < clip->pixel_left)
+		bounds_x = clip->pixel_left;
+	if (bounds_y < clip->pixel_top)
+		bounds_y = clip->pixel_top;
+	if (bounds_right > clip->pixel_right)
+		bounds_right = clip->pixel_right;
+	if (bounds_bottom > clip->pixel_bottom)
+		bounds_bottom = clip->pixel_bottom;
+	if (bounds_x < 0)
+		bounds_x = 0;
+	if (bounds_y < 0)
+		bounds_y = 0;
+	if (bounds_right > bitmap->width)
+		bounds_right = bitmap->width;
+	if (bounds_bottom > bitmap->height)
+		bounds_bottom = bitmap->height;
+	if (bounds_right <= bounds_x || bounds_bottom <= bounds_y)
+		return 0;
+
+	/* The part of the rectangle that maps into the result: the corners put back by the inverse, cut to the rectangle, a pixel wider. */
+	corner_x[0] = (float)bounds_x;
+	corner_y[0] = (float)bounds_y;
+	corner_x[1] = (float)bounds_right;
+	corner_y[1] = (float)bounds_y;
+	corner_x[2] = (float)bounds_x;
+	corner_y[2] = (float)bounds_bottom;
+	corner_x[3] = (float)bounds_right;
+	corner_y[3] = (float)bounds_bottom;
+	for (k = 0; k < 4; k++) {
+		mapped_x = origin_x + (map_d * (corner_x[k] - origin_x) - map_c * (corner_y[k] - origin_y)) / determinant;
+		mapped_y = origin_y + (map_a * (corner_y[k] - origin_y) - map_b * (corner_x[k] - origin_x)) / determinant;
+		if (k == 0 || mapped_x < left)
+			left = mapped_x;
+		if (k == 0 || mapped_x > right)
+			right = mapped_x;
+		if (k == 0 || mapped_y < top)
+			top = mapped_y;
+		if (k == 0 || mapped_y > bottom)
+			bottom = mapped_y;
+	}
+	if (left < rect_left)
+		left = rect_left;
+	if (top < rect_top)
+		top = rect_top;
+	if (right > rect_right)
+		right = rect_right;
+	if (bottom > rect_bottom)
+		bottom = rect_bottom;
+	if (right <= left || bottom <= top)
+		return 0;
+	source_x = (int)floorf(left) - 1;
+	source_y = (int)floorf(top) - 1;
+	source_width = (int)ceilf(right) + 1 - source_x;
+	source_height = (int)ceilf(bottom) + 1 - source_y;
+	if (source_width <= 0 || source_height <= 0 || (double)source_width * (double)source_height > 4096.0 * 4096.0)
+		return 0;
+
+	/* What the group holds, moved so that the part's top left is the origin, apart from the scroll. */
+	shift_x = layout_from_px((float)source_x);
+	shift_y = layout_from_px((float)source_y) + group_scroll;
+	memset(&shifted, 0, sizeof(shifted));
+	wb_vector_init(&shifted.items, sizeof(struct paint_item));
+	for (index = (int)start + 1; (size_t)index < end; index++) {
+		item = *(const struct paint_item *)wb_vector_at(&list->items, (size_t)index);
+		item.x -= shift_x;
+		item.y -= shift_y;
+		if (item.kind == PAINT_GROUP) {
+			item.map_x -= shift_x;
+			item.map_y -= shift_y;
+		}
+		error = wb_vector_push(&shifted.items, &item);
+		if (error != 0) {
+			wb_vector_release(&shifted.items);
+			return error;
+		}
+	}
+	memset(&still, 0, sizeof(still));
+
+	/* Over black and over white. */
+	error = paint_bitmap_create(&dark, source_width, source_height);
+	if (error != 0) {
+		wb_vector_release(&shifted.items);
+		return error;
+	}
+	error = paint_bitmap_create(&light, source_width, source_height);
+	if (error != 0) {
+		paint_bitmap_release(&dark);
+		wb_vector_release(&shifted.items);
+		return error;
+	}
+	for (index = 0; index < source_width * source_height; index++) {
+		dark.pixels[index] = 0xff000000U;
+		light.pixels[index] = 0xffffffffU;
+	}
+	memset(&inner, 0, sizeof(inner));
+	if (video != NULL) {
+		inner.picture = video->picture;
+		inner.picture_context = video->picture_context;
+	}
+	wb_vector_init(&memo.entries, sizeof(struct software_memo_entry));
+	error = software_items(&shifted, text, 0, shifted.items.count, &still, &dark, &inner, &memo, NULL);
+	if (error == 0)
+		error = software_items(&shifted, text, 0, shifted.items.count, &still, &light, &inner, &memo, NULL);
+	for (index = 0; (size_t)index < memo.entries.count; index++) {
+		entry = wb_vector_at(&memo.entries, (size_t)index);
+		free(entry->colors);
+		free(entry->coverage);
+	}
+	wb_vector_release(&memo.entries);
+	wb_vector_release(&shifted.items);
+
+	/* The colors and alpha of the part, filtered. */
+	count = source_width * source_height;
+	source_colors = malloc((size_t)count * 3U * sizeof(float));
+	source_alpha = malloc((size_t)count * sizeof(float));
+	count = (bounds_right - bounds_x) * (bounds_bottom - bounds_y);
+	pixels = malloc((size_t)count * 3U * sizeof(float));
+	alpha = malloc((size_t)count * sizeof(float));
+	if (error == 0 && (source_colors == NULL || source_alpha == NULL || pixels == NULL || alpha == NULL))
+		error = ENOMEM;
+	if (error != 0) {
+		free(source_colors);
+		free(source_alpha);
+		free(pixels);
+		free(alpha);
+		paint_bitmap_release(&dark);
+		paint_bitmap_release(&light);
+		return error;
+	}
+	software_group_split(&dark, &light, 0, 0, source_width, source_height, source_colors, source_alpha);
+	software_filter_colors(source_colors, source_alpha, source_width * source_height, group->filters, group->filter_count);
+	paint_bitmap_release(&dark);
+	paint_bitmap_release(&light);
+
+	/* Each pixel of the result: the part at the point the inverse puts the pixel's center, by the four pixels around it. */
+	*first_x = bounds_x;
+	*first_y = bounds_y;
+	*width = bounds_right - bounds_x;
+	*height = bounds_bottom - bounds_y;
+	for (y = 0; y < *height; y++) {
+		for (x = 0; x < *width; x++) {
+			index = y * *width + x;
+			corner_x[0] = (float)(bounds_x + x) + 0.5f;
+			corner_y[0] = (float)(bounds_y + y) + 0.5f;
+			u = origin_x + (map_d * (corner_x[0] - origin_x) - map_c * (corner_y[0] - origin_y)) / determinant - (float)source_x - 0.5f;
+			v = origin_y + (map_a * (corner_y[0] - origin_y) - map_b * (corner_x[0] - origin_x)) / determinant - (float)source_y - 0.5f;
+			i = (int)floorf(u);
+			j = (int)floorf(v);
+			sum = 0.0f;
+			red = 0.0f;
+			green = 0.0f;
+			blue = 0.0f;
+			for (k = 0; k < 4; k++) {
+				int at_x;
+				int at_y;
+				size_t at;
+
+				at_x = i + (k & 1);
+				at_y = j + (k >> 1);
+				if (at_x < 0 || at_y < 0 || at_x >= source_width || at_y >= source_height)
+					continue;
+				weight = ((k & 1) != 0 ? u - (float)i : 1.0f - (u - (float)i)) * ((k >> 1) != 0 ? v - (float)j : 1.0f - (v - (float)j));
+				at = (size_t)at_y * (size_t)source_width + (size_t)at_x;
+				cover = source_alpha[at] > 1.0f ? 1.0f : source_alpha[at];
+				weight *= cover;
+				sum += weight;
+				red += weight * source_colors[3U * at];
+				green += weight * source_colors[3U * at + 1U];
+				blue += weight * source_colors[3U * at + 2U];
+			}
+			alpha[index] = sum;
+			pixels[3 * index] = sum > 0.0f ? red / sum : 0.0f;
+			pixels[3 * index + 1] = sum > 0.0f ? green / sum : 0.0f;
+			pixels[3 * index + 2] = sum > 0.0f ? blue / sum : 0.0f;
+			for (k = 0; k < 3; k++) {
+				if (pixels[3 * index + k] > 1.0f)
+					pixels[3 * index + k] = 1.0f;
+			}
+
+			/* The clips' rounded corners cut it. */
+			if (clip->round_count > 0)
+				alpha[index] *= paint_clip_cover(clip, bounds_x + x, bounds_y + y);
+		}
+	}
+	free(source_colors);
+	free(source_alpha);
 	*colors = pixels;
 	*coverage = alpha;
 	return 0;
@@ -888,7 +1233,7 @@ software_group_over(
 }
 
 /*
- * Reports whether a group's mark changes what is drawn: whether it has a filter the CPU renderer draws (a blur, a
+ * Reports whether a group's mark changes what is drawn: whether it turns what it holds, or has a filter the CPU renderer draws (a blur, a
  * drop shadow and a url are not drawn).  A group that has none is only its items, drawn as they are by every renderer.
  */
 int
@@ -897,6 +1242,9 @@ paint_group_draws(
 {
 	int index;
 
+	/* A group that turns what it holds is drawn apart. */
+	if (group->transformed)
+		return 1;
 	for (index = 0; index < group->filter_count; index++) {
 		if (group->filters[index].kind != CSS_FILTER_BLUR &&
 		    group->filters[index].kind != CSS_FILTER_DROP_SHADOW &&
