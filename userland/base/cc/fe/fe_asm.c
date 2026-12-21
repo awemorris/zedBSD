@@ -1388,6 +1388,11 @@ convert_clobbers(
 				is_new = 0;
 		}
 
+		if (is_new != 0 && inline_asm->clobber_count >= IR_ASM_MAX_CLOBBERS) {
+			zc_error(ctx->diag, &clobber->loc, "too many asm clobbers (at most %u)", IR_ASM_MAX_CLOBBERS);
+			break;
+		}
+
 		if (is_new != 0) {
 			inline_asm->clobbers[inline_asm->clobber_count] = name;
 			inline_asm->clobber_count++;
