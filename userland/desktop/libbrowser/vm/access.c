@@ -86,7 +86,7 @@ static void access_get_length_attributes(struct vm_object *array, vm_value lengt
 
 /* The cell type of for-in states: they hold their object and keys. */
 static const struct vm_cell_type access_for_in_type = {
-	"for-in", access_for_in_trace, access_for_in_finalize
+	"for-in", access_for_in_trace, access_for_in_finalize, VM_CELL_LAZY_SWEEP
 };
 
 static int access_key_listed(const struct wb_vector *keys, size_t count, vm_value key);

@@ -32,7 +32,7 @@ static int code_is_unit(vm_value value);
 
 /* The cell type of code units: they hold their constants and their name. */
 const struct vm_cell_type vm_code_type = {
-	"code", code_trace, code_finalize
+	"code", code_trace, code_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /* The opcodes: their names and operands, in the order of enum vm_opcode. */

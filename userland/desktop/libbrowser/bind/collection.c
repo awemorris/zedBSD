@@ -94,8 +94,8 @@ static int form_define(struct vm_realm *realm, struct vm_object *object, vm_valu
 static int form_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 
 /* No raw realm or Window lifetime participates in collection reachability. */
-static const struct vm_cell_type collection_type = { "html-collection", collection_trace, NULL };
-static const struct vm_cell_type collection_nodes_type = { "static-node-list", collection_nodes_trace, NULL };
+static const struct vm_cell_type collection_type = { "html-collection", collection_trace, NULL, 0 };
+static const struct vm_cell_type collection_nodes_type = { "static-node-list", collection_nodes_trace, NULL, 0 };
 
 /* Legacy data properties remain virtual and collection objects remain extensible. */
 static const struct vm_native_operations collection_native = {

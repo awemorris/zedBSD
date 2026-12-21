@@ -106,12 +106,12 @@ static int promise_get(struct vm_realm *realm, vm_value object, const char *name
 
 /* The cell type of a combinator's shared state. */
 static const struct vm_cell_type promise_combinator_type = {
-	"promise combinator", promise_combinator_trace, NULL
+	"promise combinator", promise_combinator_trace, NULL, 0
 };
 
 /* The cell type of an element function's state. */
 static const struct vm_cell_type promise_element_type = {
-	"promise element", promise_element_trace, NULL
+	"promise element", promise_element_trace, NULL, 0
 };
 
 /*

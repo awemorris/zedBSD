@@ -26,7 +26,7 @@ static int sheet_link_href(struct dom_element *element, struct vm_string **out);
 static int sheet_link_get(struct dom_element *element, struct bind_style_sheet **sheet);
 
 /* This descriptor owns traced state storage without registering a permanent root; <style> and <link> sheets share it. */
-static const struct vm_cell_type sheet_type = { "inline-style-source", sheet_trace, sheet_finalize };
+static const struct vm_cell_type sheet_type = { "inline-style-source", sheet_trace, sheet_finalize, 0 };
 
 /*
  * Obtains the actual current source state of a connected HTML style element.

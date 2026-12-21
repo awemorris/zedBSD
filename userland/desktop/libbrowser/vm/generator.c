@@ -50,17 +50,17 @@ static void generator_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* The cell type of a generator's run: it holds its function, its frame's values and its promise. */
 const struct vm_cell_type vm_generator_type = {
-	"generator", generator_trace, generator_finalize
+	"generator", generator_trace, generator_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /* The delegate record keeps protocol values alive across suspension and reentrant collection. */
 static const struct vm_cell_type generator_delegate_type = {
-	"generator delegate", generator_delegate_trace, NULL
+	"generator delegate", generator_delegate_trace, NULL, 0
 };
 
 /* The cell type of an async generator's request. */
 static const struct vm_cell_type async_request_type = {
-	"async generator request", async_request_trace, NULL
+	"async generator request", async_request_trace, NULL, 0
 };
 
 static int async_generator_drain(struct vm_realm *realm, struct vm_generator *generator);

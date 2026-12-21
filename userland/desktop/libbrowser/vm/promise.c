@@ -51,17 +51,17 @@ static int promise_reject_function(struct vm_realm *realm, vm_value this_value, 
 
 /* The cell type of promises: objects that also hold their result and their reactions. */
 const struct vm_cell_type vm_promise_type = {
-	"promise", promise_trace, vm_object_finalize
+	"promise", promise_trace, vm_object_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /* The cell type of a promise's jobs: they hold their handlers, the promise they settle and the run they resume. */
 const struct vm_cell_type vm_promise_job_type = {
-	"promise job", promise_job_trace, NULL
+	"promise job", promise_job_trace, NULL, 0
 };
 
 /* The cell type of the record a pair of resolving functions share. */
 static const struct vm_cell_type promise_record_type = {
-	"promise resolution", promise_record_trace, NULL
+	"promise resolution", promise_record_trace, NULL, 0
 };
 
 /*

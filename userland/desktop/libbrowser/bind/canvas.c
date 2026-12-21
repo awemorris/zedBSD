@@ -215,10 +215,10 @@ static void canvas_notify(struct vm_realm *realm, struct canvas_context *context
 static int canvas_integer_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, int64_t *value);
 
 /* The state of a context: its cell traces the element it belongs to, and lets go of its pixels at its end. */
-static const struct vm_cell_type canvas_context_type = { "canvas-context", canvas_context_trace, canvas_context_finalize };
+static const struct vm_cell_type canvas_context_type = { "canvas-context", canvas_context_trace, canvas_context_finalize, 0 };
 
 /* A gradient or a pattern: its cell traces its object and element, and lets go of its stops or picture at its end. */
-static const struct vm_cell_type canvas_source_type = { "canvas-source", canvas_source_trace, canvas_source_finalize };
+static const struct vm_cell_type canvas_source_type = { "canvas-source", canvas_source_trace, canvas_source_finalize, 0 };
 
 /*
  * The natives of the prelude that this file adds.  The table is constant

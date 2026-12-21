@@ -62,7 +62,7 @@ static int iterator_entry(struct vm_realm *realm, vm_value key, vm_value value, 
 
 /* The cell type of an iterator's state: it keeps what it walks. */
 static const struct vm_cell_type iterator_state_type = {
-	"iterator state", iterator_state_trace, NULL
+	"iterator state", iterator_state_trace, NULL, 0
 };
 
 /*

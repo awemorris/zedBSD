@@ -105,7 +105,7 @@ static uint32_t heap_task_last;
 
 static int heap_size_class(size_t size, unsigned *size_class);
 static void heap_unit_noted(struct vm_agent *agent);
-static int heap_add_block(struct vm_heap *heap, unsigned size_class);
+static int heap_add_block(struct vm_heap *heap, unsigned size_class, unsigned eager);
 static int heap_block_set_insert(struct vm_heap *heap, struct vm_block *block);
 static struct vm_block *heap_block_of(const struct vm_heap *heap, uintptr_t word);
 static int heap_rebuild_block_set(struct vm_heap *heap);
@@ -367,6 +367,7 @@ vm_heap_alloc(
 	unsigned size_class;
 	void **free_list;
 	uint32_t index;
+	unsigned eager;
 	int small;
 	int error;
 
@@ -403,10 +404,11 @@ vm_heap_alloc(
 		return cell;
 	}
 
-	/* Takes a new block when the size class has no free cell. */
-	free_list = &heap->free_lists[size_class];
+	/* Takes a new block when the size class has no free cell of the type's kind. */
+	eager = type != NULL && type->finalize != NULL && (type->flags & VM_CELL_LAZY_SWEEP) == 0U;
+	free_list = &heap->free_lists[eager][size_class];
 	if (*free_list == NULL) {
-		error = heap_add_block(heap, size_class);
+		error = heap_add_block(heap, size_class, eager);
 		if (error != 0)
 			return NULL;
 	}
@@ -1471,11 +1473,12 @@ vm_heap_cell_size(
 	return size;
 }
 
-/* Adds a block for a size class and puts all its cells on the class's free list. */
+/* Adds a block for a size class and kind and puts all its cells on the free list for them. */
 static int
 heap_add_block(
 	struct vm_heap *heap,
-	unsigned size_class)
+	unsigned size_class,
+	unsigned eager)
 {
 	struct vm_block *block;
 	void *memory;
@@ -1494,6 +1497,7 @@ heap_add_block(
 	block->first_offset = (uint32_t)((sizeof(*block) + VM_CELL_ALIGN - 1U) & ~(size_t)(VM_CELL_ALIGN - 1U));
 	block->cell_count = (VM_BLOCK_SIZE - block->first_offset) / block->cell_size;
 	block->size_class = size_class;
+	block->eager = eager;
 
 	/* Makes the block findable from a stack word. */
 	error = heap_block_set_insert(heap, block);
@@ -1513,8 +1517,8 @@ heap_add_block(
 	index = block->cell_count;
 	while (index > 0) {
 		index--;
-		*(void **)heap_block_cell(block, index) = heap->free_lists[size_class];
-		heap->free_lists[size_class] = heap_block_cell(block, index);
+		*(void **)heap_block_cell(block, index) = heap->free_lists[eager][size_class];
+		heap->free_lists[eager][size_class] = heap_block_cell(block, index);
 	}
 
 	/* Succeeded: the class has free cells. */
@@ -2162,8 +2166,10 @@ heap_sweep_blocks(
 	int error;
 
 	/* The free lists are rebuilt from the blocks that stay. */
-	for (size_class = 0; size_class < VM_SIZE_CLASSES; size_class++)
-		heap->free_lists[size_class] = NULL;
+	for (size_class = 0; size_class < VM_SIZE_CLASSES; size_class++) {
+		heap->free_lists[0][size_class] = NULL;
+		heap->free_lists[1][size_class] = NULL;
+	}
 
 	/* Walks the blocks, keeping the link to each so an empty one can be unlinked. */
 	freed_block = 0;
@@ -2213,8 +2219,8 @@ heap_sweep_blocks(
 				continue;
 
 			/* Pushes the free cell onto the list. */
-			*(void **)heap_block_cell(block, index) = heap->free_lists[block->size_class];
-			heap->free_lists[block->size_class] = heap_block_cell(block, index);
+			*(void **)heap_block_cell(block, index) = heap->free_lists[block->eager][block->size_class];
+			heap->free_lists[block->eager][block->size_class] = heap_block_cell(block, index);
 		}
 
 		/* Counts what stays. */

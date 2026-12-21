@@ -48,7 +48,7 @@ static void async_record_trace(struct vm_heap *heap, struct vm_cell *cell);
 
 /* The cell type of the record. */
 static const struct vm_cell_type async_record_type = {
-	"async iterator record", async_record_trace, NULL
+	"async iterator record", async_record_trace, NULL, 0
 };
 
 /* Marks both protocol edges of a record. */

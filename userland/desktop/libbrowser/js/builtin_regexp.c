@@ -116,7 +116,7 @@ static int regexp_escape_source(struct vm_realm *realm, const struct vm_string *
 static const struct vm_cell_type regexp_state_type = {
 	"regexp",
 	regexp_state_trace,
-	regexp_state_finalize
+	regexp_state_finalize, 0
 };
 
 /* The flag getters, in the flags getter's order (d g i m s u v y). */

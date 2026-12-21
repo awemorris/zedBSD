@@ -31,7 +31,7 @@ static void realm_cell_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* A managed realm owns its C stack and host until no cell reaches it. */
 static const struct vm_cell_type realm_type = {
-    "realm", realm_cell_trace, realm_cell_finalize};
+    "realm", realm_cell_trace, realm_cell_finalize, 0};
 
 /* The descriptions of the well-known symbols, in the order of enum vm_well_known. */
 static const char *const realm_symbol_names[VM_SYMBOLS] = {

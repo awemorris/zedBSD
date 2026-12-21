@@ -104,10 +104,10 @@ static int event_message_source(struct vm_realm *realm, vm_value this_value, con
 static int event_message_ports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The state of an event, which refers to its type, targets and detail. */
-static const struct vm_cell_type event_type_cell = { "event", event_trace, NULL };
+static const struct vm_cell_type event_type_cell = { "event", event_trace, NULL, 0 };
 
 /* The listeners of a target, which refer to their types and callbacks and own their array. */
-static const struct vm_cell_type listeners_type = { "event-listeners", listeners_trace, listeners_finalize };
+static const struct vm_cell_type listeners_type = { "event-listeners", listeners_trace, listeners_finalize, 0 };
 
 /*
  * The operations of EventTarget.  The table is constant for the life of

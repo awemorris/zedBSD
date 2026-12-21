@@ -113,7 +113,7 @@ static void shape_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* The cell type of shapes: they hold their parent, their key and the shapes made from them. */
 static const struct vm_cell_type shape_type = {
-	"shape", shape_trace, shape_finalize
+	"shape", shape_trace, shape_finalize, VM_CELL_LAZY_SWEEP
 };
 
 /*
