@@ -35,6 +35,8 @@ void layer_filter_outset(const struct css_filter *filters, int count, int *left,
 int layer_filter_is_color(const struct css_filter *filter);
 int layer_filter_lead(const struct css_filter *filters, int count);
 void layer_filter_function(const struct css_filter *filter, float *out);
+int layer_box_blur(float sigma, int boxes[3][2]);
+int layer_backdrop_count(const struct css_filter *filters, int count);
 int layer_blur_kernel(float sigma, float *weights, int capacity, int *first);
 
 #endif

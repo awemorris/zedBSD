@@ -226,6 +226,70 @@ layer_filter_function(
 }
 
 /*
+ * Finds the three box blurs a standard deviation is drawn with (the CPU renderer's): the pixels each reaches on its
+ * left and on its right (boxes[box][0] and [1]).  Odd sizes are centred; even ones are two off centre each way and one
+ * a pixel wider.  Returns the size of the boxes, or 0 when the deviation blurs nothing.
+ */
+int
+layer_box_blur(
+	float sigma,
+	int boxes[3][2])
+{
+	int size;
+	int box;
+
+	/* A deviation is taken as the renderer draws it. */
+	sigma = layer_sigma(sigma);
+	size = (int)floorf(sigma * 3.0f * 2.5066283f / 4.0f + 0.5f);
+	if (size < 2)
+		return 0;
+
+	/* Odd sizes are centred, even ones are two off centre each way and one a pixel wider. */
+	if (size % 2 != 0) {
+		for (box = 0; box < 3; box++) {
+			boxes[box][0] = (size - 1) / 2;
+			boxes[box][1] = (size - 1) / 2;
+		}
+	} else {
+		boxes[0][0] = size / 2;
+		boxes[0][1] = size / 2 - 1;
+		boxes[1][0] = size / 2 - 1;
+		boxes[1][1] = size / 2;
+		boxes[2][0] = size / 2;
+		boxes[2][1] = size / 2;
+	}
+
+	/* Succeeded: the boxes. */
+	return size;
+}
+
+/*
+ * Counts the filter functions of a backdrop that change what it shows: a blur of any size that blurs, and the color
+ * functions.  An opacity, a drop shadow and a url do nothing to a backdrop (it is opaque), as the CPU renderer draws it.
+ */
+int
+layer_backdrop_count(
+	const struct css_filter *filters,
+	int count)
+{
+	int boxes[3][2];
+	int used;
+	int index;
+
+	used = 0;
+	for (index = 0; index < count && index < CSS_FILTERS; index++) {
+		if (filters[index].kind == CSS_FILTER_URL || filters[index].kind == CSS_FILTER_DROP_SHADOW || filters[index].kind == CSS_FILTER_OPACITY)
+			continue;
+		if (filters[index].kind == CSS_FILTER_BLUR && layer_box_blur(filters[index].amount, boxes) == 0)
+			continue;
+		used++;
+	}
+
+	/* Succeeded: how many change it. */
+	return used;
+}
+
+/*
  * Makes the weights of the kernel of a blur of a standard deviation, as one
  * pass reads them: the three box blurs the CPU renderer runs along an axis,
  * made one by laying their windows over each other.  A pixel's result is the
@@ -244,32 +308,14 @@ layer_blur_kernel(
 	double next[KERNEL_WORK];
 	double total;
 	int boxes[3][2];
-	int size;
 	int width;
 	int box;
 	int index;
 	int offset;
 
-	/* A deviation is taken as the renderer draws it. */
-	sigma = layer_sigma(sigma);
-
-	/* The size of the three boxes: odd sizes are centred, even ones are two off centre each way and one a pixel wider. */
-	size = (int)floorf(sigma * 3.0f * 2.5066283f / 4.0f + 0.5f);
-	if (size < 2)
+	/* The size of the three boxes. */
+	if (layer_box_blur(sigma, boxes) == 0)
 		return 0;
-	if (size % 2 != 0) {
-		for (box = 0; box < 3; box++) {
-			boxes[box][0] = (size - 1) / 2;
-			boxes[box][1] = (size - 1) / 2;
-		}
-	} else {
-		boxes[0][0] = size / 2;
-		boxes[0][1] = size / 2 - 1;
-		boxes[1][0] = size / 2 - 1;
-		boxes[1][1] = size / 2;
-		boxes[2][0] = size / 2;
-		boxes[2][1] = size / 2;
-	}
 
 	/* The windows laid over each other: the counts of ways to reach each offset, window after window. */
 	width = 1;

@@ -264,6 +264,8 @@ struct shell_present {
 
 	/* Whether the swapchain's images take copies (the question's card, copied over the page), and the card's host memory. */
 	int copy;
+	/* Whether the swapchain's images can be copied out of (a backdrop-filter reads the page drawn so far). */
+	int copy_source;
 	VkBuffer overlay;
 	VkDeviceMemory overlay_memory;
 	void *overlay_mapped;

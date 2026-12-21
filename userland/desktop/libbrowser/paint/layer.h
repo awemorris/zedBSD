@@ -85,15 +85,18 @@
 /*
  * The kinds of command a frame's drawing is made of, in the order they are
  * drawn: a range of instances, a hole (an instance written as it is, over what
- * is under it), and the composition of a group's picture (a job).
+ * is under it), the composition of a group's picture (a job), and a backdrop
+ * filter (a job too): the drawing so far is copied out, filtered, and drawn
+ * over itself again.
  */
 #define GPU_COMMAND_RANGE	0
 #define GPU_COMMAND_HOLE	1
 #define GPU_COMMAND_LAYER	2
+#define GPU_COMMAND_BACKDROP	3
 
 /*
  * One command: a range is count instances from the instance first; a hole is
- * the one instance first; a composition is the job first.
+ * the one instance first; a composition or a backdrop is the job first.
  */
 struct paint_gpu_command {
 	int kind;
@@ -105,12 +108,14 @@ struct paint_gpu_command {
  * The kinds of pass the picture of a filtered group goes through before it is
  * composed over its parent: color functions (picture to picture), the picture
  * put as it is at a place and size of another (to reduce, enlarge or pad it),
- * one axis of a blur, and a shadow laid under the picture.
+ * one axis of a blur, a shadow laid under the picture, and one box of the
+ * blur of a backdrop (its edges mirrored).
  */
 #define LAYER_STAGE_COLOR	0
 #define LAYER_STAGE_COPY	1
 #define LAYER_STAGE_BLUR	2
 #define LAYER_STAGE_SHADOW	3
+#define LAYER_STAGE_BOX		4
 
 /*
  * One pass of the filters: draws a quad over the part rect (x0, y0, x1, y1, in
@@ -120,7 +125,8 @@ struct paint_gpu_command {
  * part shade_rect in the color tint (straight, red green blue alpha).  block
  * is the offset in the uniform buffer of the color functions (functions of
  * them) or the blur's weights (functions vectors of them), tap the offset of a
- * blur's first tap and vertical says its axis.  quad is the first of the
+ * blur's first tap and vertical says its axis.  A box has functions taps from
+ * the offset tap, over a region of width by height texels.  quad is the first of the
  * stage's quads in the frame's vertices (a shadow has two).
  */
 struct paint_gpu_stage {
@@ -159,6 +165,15 @@ struct paint_gpu_stage {
  * make the picture of layer from it; functions color functions, in the
  * uniform block at block, are applied as the picture is composed.  quad is
  * the composition's place in the frame's quads.
+ *
+ * A backdrop filter is a job too (backdrop is set): source is the picture the
+ * drawing so far is copied into (the part of the target grab says: left, top,
+ * width and height in pixels), stages carry it to layer, and layer is composed
+ * over the target at origin_x and origin_y, width by height pixels of it (what
+ * the clip leaves of the rectangle), from part_x and part_y texels in; the
+ * pixels are opaque, covered by opacity and by the rounded corners of shape
+ * (its rectangle and its corners' radii) as well as the clip's.  Its passes
+ * are recorded where the frame is divided, not with the pictures'.
  */
 struct paint_gpu_job {
 	size_t layer;
@@ -180,6 +195,14 @@ struct paint_gpu_job {
 	int functions;
 	uint32_t block;
 	size_t quad;
+	int backdrop;
+	int grab[4];
+	int part_x;
+	int part_y;
+	float opacity;
+	float shape[4];
+	float shape_x[4];
+	float shape_y[4];
 };
 
 /*
@@ -255,6 +278,10 @@ struct paint_gpu_layers {
 	/* A picture composed over its parent, and one axis of a blur of a picture into another. */
 	VkPipeline composite;
 	VkPipeline blur;
+	/* One box of a backdrop's blur, mirroring the pixels at the edges of the region (none when it could not be made). */
+	VkPipeline mirror;
+	/* The pictures can be copied into (a backdrop's pixels are). */
+	int transfer;
 
 	/* The uniform block the two pipelines read by dynamic offset: its buffer (host-visible, zeroed) and the set that names it. */
 	VkDescriptorSet uniform_set;
@@ -287,6 +314,9 @@ VkResult layer_stage(struct paint_gpu *gpu);
 void layer_record(struct paint_gpu *gpu, VkCommandBuffer commands);
 void layer_record_composite(struct paint_gpu *gpu, VkCommandBuffer commands, size_t job, VkExtent2D extent);
 void layer_job_release(struct paint_gpu_job *job);
+int layer_backdrop_ready(const struct paint_gpu *gpu);
+int layer_backdrop(struct paint_gpu *gpu, struct paint_gpu_job *job, const struct css_filter *filters, int count, uint32_t width, uint32_t height);
+void layer_record_backdrop(struct paint_gpu *gpu, VkCommandBuffer commands, size_t job);
 
 /* The renderer's helpers the layers share (vulkan.c). */
 VkResult paint_gpu_memory(VkPhysicalDevice physical, VkDevice device, const VkMemoryRequirements *requirements, VkMemoryPropertyFlags wanted, VkDeviceMemory *memory, const char **operation);
