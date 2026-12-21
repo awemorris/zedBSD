@@ -4552,6 +4552,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameElement", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "documentBase", 1, prelude_document_base, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "documentBase", vm_value_cell(function), JS_BUILTIN_METHOD);
