@@ -382,6 +382,7 @@ static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_equal(const struct vm_string *value, const char *keyword);
 static int cascade_hint_keywords(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
 static int cascade_element_keys(struct css_engine *engine, struct dom_element *element, struct vm_string **id);
@@ -2542,6 +2543,16 @@ cascade_presentational(
 			error = cascade_hint_value(&units, "opacity", value);
 	}
 
+	/* An svg element's width and height are presentation attributes too, so a percentage is one of the containing block. */
+	if (error == 0 && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
+		value = dom_attribute_ascii(element, "width");
+		if (value != NULL)
+			error = cascade_hint_svg_length(&units, "width", value);
+		value = dom_attribute_ascii(element, "height");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_svg_length(&units, "height", value);
+	}
+
 	/* A line break's clear attribute clears the floats beside it. */
 	value = dom_attribute_ascii(element, "clear");
 	if (error == 0 && value != NULL && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BR))
@@ -2791,6 +2802,60 @@ cascade_hint_value(
 		error = wb_units_append_code_point(units, vm_string_at(value, index));
 	if (error == 0)
 		error = cascade_hint_ascii(units, ";");
+	return error;
+}
+
+/* Appends an SVG length attribute: a bare number is in pixels, anything else is CSS text. */
+static int
+cascade_hint_svg_length(
+	struct wb_units *units,
+	const char *property,
+	const struct vm_string *value)
+{
+	size_t first;
+	size_t last;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* Trims the ASCII whitespace around the value. */
+	first = 0;
+	while (first < value->length) {
+		unit = vm_string_at(value, first);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		first++;
+	}
+	last = value->length;
+	while (last > first) {
+		unit = vm_string_at(value, last - 1U);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		last--;
+	}
+
+	/* An empty value is not a hint. */
+	if (first == last)
+		return 0;
+
+	/* A value with a unit, a percent sign or a keyword is given to the CSS parser as it is. */
+	for (index = first; index < last; index++) {
+		unit = vm_string_at(value, index);
+		if ((unit < '0' || unit > '9') && unit != '.' && unit != '+' && unit != '-' && unit != 'e' && unit != 'E')
+			return cascade_hint_value(units, property, value);
+	}
+
+	/* A bare number ends in a digit, and is in pixels. */
+	unit = vm_string_at(value, last - 1U);
+	if (unit < '0' || unit > '9')
+		return 0;
+	error = cascade_hint_ascii(units, property);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ":");
+	for (index = first; index < last && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, "px;");
 	return error;
 }
 

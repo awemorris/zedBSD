@@ -117,8 +117,8 @@ layout_replaced_size(
 	if (width_given)
 		width = replaced_content_size(box, width, CSS_LEFT, CSS_RIGHT);
 
-	/* Only an unresolved non-control width falls back to the real content attribute. */
-	if (!width_given && box->control == DOM_CONTROL_NONE && !layout_replaced_is_canvas(box))
+	/* Only an unresolved non-control width falls back to the real content attribute; a percentage that cannot resolve is auto. */
+	if (!width_given && box->style->width.unit != CSS_UNIT_PERCENT && box->control == DOM_CONTROL_NONE && !layout_replaced_is_canvas(box))
 		width_given = replaced_attribute(box, sideways ? "height" : "width", &width);
 
 	/* The height: the style's (a percentage only with a definite containing height), or the attribute's. */
@@ -130,8 +130,8 @@ layout_replaced_size(
 	if (height_given)
 		height = replaced_content_size(box, height, CSS_TOP, CSS_BOTTOM);
 
-	/* Only an unresolved non-control height falls back to the real content attribute. */
-	if (!height_given && box->control == DOM_CONTROL_NONE && !layout_replaced_is_canvas(box))
+	/* Only an unresolved non-control height falls back to the real content attribute; a percentage that cannot resolve is auto. */
+	if (!height_given && box->style->height.unit != CSS_UNIT_PERCENT && box->control == DOM_CONTROL_NONE && !layout_replaced_is_canvas(box))
 		height_given = replaced_attribute(box, sideways ? "width" : "height", &height);
 
 	/*
