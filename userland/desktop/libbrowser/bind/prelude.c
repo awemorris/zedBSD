@@ -437,11 +437,12 @@ prelude_take_listeners(
 }
 
 /*
- * navigateTop(url, replace, policy): asks the program to load the URL in
- * place of a top-level window's document (a later request replaces an
+ * navigateTop(url, replace, policy, source): asks the program to load the URL
+ * in place of a top-level window's document (a later request replaces an
  * earlier one not yet carried out), with the referrer policy its hyperlink
- * asked for (a token; absent or "" for the document's); whether the window
- * is a top-level one (a frame's is not, nor a detached one's).
+ * asked for (a token; absent or "" for the document's) and the element that
+ * started it (null: none); whether the window is a top-level one (a frame's
+ * is not, nor a detached one's).
  */
 static int
 prelude_navigate_top(
@@ -452,8 +453,11 @@ prelude_navigate_top(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct bind_window *source;
+	struct dom_node *node;
 	struct wb_buffer location;
 	struct wb_buffer policy;
+	struct wb_buffer referrer;
 	char *copy;
 	int present;
 	int status;
@@ -497,6 +501,30 @@ prelude_navigate_top(
 	wb_buffer_release(&policy);
 	if (status != 0)
 		return status;
+
+	/*
+	 * Another window of this agent that asked (the document of the element that started it, else the window whose
+	 * script asked): the referrer is its document, under its policy when the hyperlink named none.
+	 */
+	node = bind_node_of(js_argument(args, count, 3));
+	source = node != NULL && node->document != NULL ? node->document->view : NULL;
+	if (source == NULL)
+		source = bind_window_incumbent(realm);
+	if (source != window && source->document != NULL && !source->detached) {
+		wb_buffer_init(&referrer);
+		status = bind_window_referrer_url(source, &referrer);
+		copy = status == 0 ? strdup(wb_buffer_string(&referrer)) : NULL;
+		wb_buffer_release(&referrer);
+		if (status == 0 && copy == NULL)
+			status = ENOMEM;
+		if (status != 0)
+			return status;
+		window->top_navigation_referrer = copy;
+		if (window->top_navigation_policy == 0)
+			window->top_navigation_policy = bind_window_referrer_policy(source);
+		if (window->top_navigation_policy == 0)
+			window->top_navigation_policy = NET_REFERRER_STRICT_ORIGIN_WHEN_CROSS_ORIGIN;
+	}
 	*result = vm_value_boolean(1);
 	return 0;
 }
@@ -2233,7 +2261,8 @@ prelude_window_navigate(
 	if (status == 0)
 		status = bind_window_referrer_url(source, &referrer);
 	if (status == 0)
-		status = bind_window_request_navigation(target, bind_window_origin(source), wb_buffer_string(&referrer), bind_window_referrer_policy(source),
+		status = bind_window_request_navigation(target, bind_window_origin(source), wb_buffer_string(&referrer),
+		    source->navigation_referrer_policy != 0 ? source->navigation_referrer_policy : bind_window_referrer_policy(source),
 		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)));
 
 done:
@@ -2950,7 +2979,10 @@ done:
 	return status;
 }
 
-/* setNavigationActivation(on): whether this window's script now navigates another on a user's activation. */
+/*
+ * setNavigationActivation(on, policy): whether this window's script now navigates another on a user's activation,
+ * and the referrer policy (a token) of the hyperlink it follows then.
+ */
 static int
 prelude_set_navigation_activation(
 	struct vm_realm *realm,
@@ -2959,10 +2991,24 @@ prelude_set_navigation_activation(
 	unsigned count,
 	vm_value *result)
 {
+	struct bind_window *window;
+	struct wb_buffer policy;
+	int present;
+	int status;
+
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
-	bind_window_of(realm)->navigation_activation = js_argument(args, count, 0) == VM_VALUE_TRUE;
-	return 0;
+	window = bind_window_of(realm);
+	window->navigation_activation = js_argument(args, count, 0) == VM_VALUE_TRUE;
+
+	/* The hyperlink's referrer policy, if it named a known one. */
+	window->navigation_referrer_policy = 0;
+	wb_buffer_init(&policy);
+	status = prelude_utf8_argument(args, count, 1, &policy, &present);
+	if (status == 0 && present)
+		window->navigation_referrer_policy = net_referrer_policy_parse(wb_buffer_string(&policy), policy.length, NET_REFERRER_PARSE_TOKEN);
+	wb_buffer_release(&policy);
+	return status;
 }
 
 /* takeActivation(consume): whether this window has transient activation; with consume true, one it has is used up. */

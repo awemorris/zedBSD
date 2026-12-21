@@ -1803,7 +1803,7 @@ child_navigate(
 	error = bind_window_referrer_url(from, &referrer);
 	up.referrer = error == 0 ? remote_strdup(wb_buffer_string(&referrer), referrer.length) : NULL;
 	wb_buffer_release(&referrer);
-	up.referrer_policy = bind_window_referrer_policy(from);
+	up.referrer_policy = from->navigation_referrer_policy != 0 ? from->navigation_referrer_policy : bind_window_referrer_policy(from);
 	if (up.url == NULL || up.origin == NULL || up.referrer == NULL) {
 		free(up.url);
 		free(up.origin);

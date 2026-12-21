@@ -438,6 +438,8 @@ struct bind_window {
 	unsigned navigation_depth;
 	/* Whether this window's script is navigating another window on a user's activation (a click or a submission) right now. */
 	int navigation_activation;
+	/* The referrer policy the hyperlink it follows then asks for (a NET_REFERRER_*; 0: its document's). */
+	int navigation_referrer_policy;
 	const char *ready_state;
 	/* Set once the window's load event has finished dispatching. */
 	int load_ended;
