@@ -3641,6 +3641,7 @@ list_style_font(
 	if (style->generic_family == CSS_FAMILY_MONOSPACE)
 		monospace = 1;
 	text_select_font(walk->text, monospace, style->font_size, style->font_weight, font);
+	layout_font_language(style, font);
 }
 
 /* Adds a run of UTF-16 text as a text item from a pen position on a baseline. */

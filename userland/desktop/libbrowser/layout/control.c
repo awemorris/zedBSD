@@ -281,6 +281,7 @@ control_line(
 	if (style->generic_family == CSS_FAMILY_MONOSPACE)
 		monospace = 1;
 	text_select_font(text, monospace, style->font_size, style->font_weight, &font);
+	layout_font_language(style, &font);
 
 	/* Its measures. */
 	error = text_font_metrics(text, &font, &metrics);
@@ -485,6 +486,7 @@ layout_text_lines_begin(
 	if (style->generic_family == CSS_FAMILY_MONOSPACE)
 		monospace = 1;
 	text_select_font(text, monospace, style->font_size, style->font_weight, &lines->font);
+	layout_font_language(style, &lines->font);
 
 	/* The text, the room, and how its lines may wrap. */
 	lines->text = text;

@@ -70,6 +70,7 @@ static const char *const font_default_names[TEXT_PATHS] = {
 	"/fonts/keiland.ttf",
 	"/fonts/keiland-mono.ttf",
 	"/fonts/keiland-fallback.ttf",
+	"/fonts/keiland-fallback-ja.ttf",
 	"/fonts/keiland-bold.ttf",
 	"/fonts/keiland-fallback-mono.ttf"
 };
@@ -140,6 +141,7 @@ static int font_open_face(struct text_face *face, const char *path);
 static int font_file_get(const char *path, struct text_bytes **bytes);
 static int font_file_read(const char *path, struct text_bytes **bytes);
 static void font_fallback_open(struct text_system *system);
+static void font_fallback_ja_open(struct text_system *system);
 static void font_cache_clear(struct text_system *system);
 static uint64_t font_generation_next(void);
 static const unsigned char *font_table(const struct wb_buffer *data, const char *tag, size_t length);
@@ -224,6 +226,9 @@ text_system_open_with(
 			return ENOMEM;
 		}
 		memcpy(system->fallback_path, paths->fallback, length + 1U);
+
+		/* The Japanese fallback is the bundled one, opened the same way. */
+		system->fallback_ja_wanted = 1;
 	}
 
 	/* Succeeded: the fonts are open. */
@@ -232,7 +237,7 @@ text_system_open_with(
 
 /*
  * Reports the path of a default font (TEXT_FACE_SANS, TEXT_FACE_MONO,
- * TEXT_FACE_FALLBACK, or a companion: TEXT_PATH_BOLD,
+ * TEXT_FACE_FALLBACK, TEXT_FACE_FALLBACK_JA, or a companion: TEXT_PATH_BOLD,
  * TEXT_PATH_FALLBACK_MONO) in the directory of the system's bundled data,
  * or NULL for another face.  The string lives as long as the program; any
  * thread may call this.
@@ -303,6 +308,9 @@ text_select_font(
 	font->face = TEXT_FACE_SANS;
 	if (monospace && system->faces[TEXT_FACE_MONO].open)
 		font->face = TEXT_FACE_MONO;
+
+	/* The language the text system gives a text that declares none; the caller may set its own. */
+	font->japanese = system->japanese;
 
 	/* Logical zero must not become a one-pixel advance when rasterization is clamped. */
 	empty = 0;
@@ -1127,12 +1135,14 @@ font_key(
 	uint64_t key;
 
 	/*
-	 * The code point (bits 0 to 20), the size in 1/64 pixels (21 to 39), the
-	 * bold flag (40), the face (41 to 49: TEXT_FACES is below 512) and the
-	 * composite (50 to 63: TEXT_DECLARED_MAX is below 16384), in separate bits.
+	 * The code point (bits 0 to 20), the size in 1/64 pixels (21 to 38:
+	 * FONT_PIXELS_MAX is below 4096), the Japanese flag (39), the bold flag
+	 * (40), the face (41 to 49: TEXT_FACES is below 512) and the composite
+	 * (50 to 63: TEXT_DECLARED_MAX is below 16384), in separate bits.
 	 */
 	key = code_point;
 	key |= (uint64_t)(uint32_t)(font->size * 64.0f + 0.5f) << 21;
+	key |= (uint64_t)(font->japanese & 1) << 39;
 	key |= (uint64_t)(font->bold & 1) << 40;
 	key |= (uint64_t)font->face << 41;
 	key |= (uint64_t)(uint32_t)font->composite << 50;
@@ -1274,7 +1284,8 @@ font_bytes_count(
  * Finds the face that draws a code point of a font and its glyph's index
  * there (0 when none has it): a member of the font's composite that covers
  * the code point and has the glyph (the one declared last first), else the
- * font's own face, else the fallback face, else the monospaced face.  A
+ * font's own face, else (for Japanese text) the Japanese fallback face, else
+ * the fallback face, else the monospaced face.  A
  * member that is not open yet is made wanted, and the code point is drawn
  * from the next face until it is.
  */
@@ -1301,6 +1312,16 @@ font_find(
 			index = font_own_find(system, font, code_point, face_index);
 	} else {
 		index = font_own_find(system, font, code_point, face_index);
+	}
+
+	/* Japanese text takes the Japanese forms of the characters the font lacks, from a face that opens when first needed. */
+	if (index == 0 && font->japanese) {
+		font_fallback_ja_open(system);
+		if (system->faces[TEXT_FACE_FALLBACK_JA].open) {
+			index = truetype_glyph_index(system->faces[TEXT_FACE_FALLBACK_JA].face, code_point);
+			if (index != 0)
+				*face_index = TEXT_FACE_FALLBACK_JA;
+		}
 	}
 
 	/* A character the font lacks is the first to need the fallback, which opens now. */
@@ -1759,6 +1780,32 @@ font_fallback_open(
 
 	/* Nothing to report: the face is open or absent. */
 	return;
+}
+
+/*
+ * Opens the Japanese fallback font (the bundled file), once, when a
+ * character of Japanese text first needs it.  A file that does not open
+ * leaves the face absent.
+ */
+static void
+font_fallback_ja_open(
+	struct text_system *system)
+{
+	const char *path;
+	int error;
+
+	/* Opened or tried already, or none to open. */
+	if (!system->fallback_ja_wanted)
+		return;
+	system->fallback_ja_wanted = 0;
+
+	/* The face is optional: a path that is empty or a file that does not open leaves it closed. */
+	path = text_default_path(TEXT_FACE_FALLBACK_JA);
+	if (path == NULL || path[0] == '\0')
+		return;
+	error = font_open_face(&system->faces[TEXT_FACE_FALLBACK_JA], path);
+	if (error != 0)
+		system->faces[TEXT_FACE_FALLBACK_JA].open = 0;
 }
 
 /* Forgets every cached glyph (their bitmaps are freed), the table with them, and takes a new generation. */

@@ -181,6 +181,7 @@ MIKUSCAPE_SHARE := \
 	fonts/keiland-mono.ttf=userland/desktop/fonts/mahora/Mahora-Mono.ttf \
 	fonts/keiland-fallback-mono.ttf=userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf \
 	fonts/keiland-fallback.ttf=userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf \
+	fonts/keiland-fallback-ja.ttf=userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf \
 	browser/start.html=$(KEILAND_BROWSER_DIR)/data/start.html \
 	browser/about.html=$(KEILAND_BROWSER_DIR)/data/about.html \
 	browser/text.html=$(KEILAND_BROWSER_DIR)/data/text.html
