@@ -47,9 +47,7 @@ NOCT_CPPFLAGS := \
 	$(CPPFLAGS)
 NOCT_CFLAGS := $(filter-out -Werror -fno-pic -fno-pie,$(CFLAGS)) -fPIE
 
-# The JIT needs __clear_cache, which compiler-rt implements for riscv64 only on
-# Linux and OpenBSD (elsewhere it aborts), so riscv64 runs the interpreter.
-NOCT_JIT := $(if $(filter riscv64,$(ARCH)),OFF,ON)
+NOCT_JIT := ON
 
 NOCT_SRC := $(abspath $(NOCT_DIR)noct)
 NOCT_BUILD_DIR := $(BUILD)/packages/noct/build-zedbsd-$(ARCH)
