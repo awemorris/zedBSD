@@ -96,12 +96,33 @@ struct page_script {
 #define SCRIPT_SAFELISTED_VALUE_MAX 128U
 #define SCRIPT_SAFELISTED_TOTAL_MAX 1024U
 
+/* The most redirects a script's request follows. */
+#define SCRIPT_REDIRECTS_MAX 20
+
 struct script_access {
 	int own;
 	int mode;
 	int include;
 	int credentials;
 	char origin[SCRIPT_ORIGIN_MAX];
+};
+
+/*
+ * Where a script's request is along its redirects: what its next hop sends (each the request's own copy; method
+ * NULL is GET, lines NULL is none, body NULL with has_body an empty one), the redirects followed, whether a hop has
+ * left the request's origin (tainted: the response is checked as CORS, or opaque for no-cors), and whether a redirect
+ * crossed origins away from the request's (origin_null: its origin goes out as "null").
+ */
+struct script_hop {
+	char *location;
+	char *method;
+	char *lines;
+	unsigned char *body;
+	size_t body_length;
+	int has_body;
+	int redirects;
+	int tainted;
+	int origin_null;
 };
 
 /* Where a synchronous GET copies its response: the error, the body and the final URL (NULL: not wanted). */
@@ -118,15 +139,10 @@ struct page_fetch_request {
 	bind_request_done done;
 	void *done_context;
 	struct script_access access;
+	struct script_hop hop;
 
-	/* A request whose preflight is out: what goes after it (NULL otherwise; each the entry's own). */
-	char *location;
-	char *method;
-	char *lines;
+	/* The unsafe header names of a hop whose preflight is out (NULL otherwise; the entry's own). */
 	char *names;
-	unsigned char *body;
-	size_t body_length;
-	int has_body;
 };
 
 /*
@@ -210,8 +226,7 @@ static void script_fetch_sync_done(void *context, int error, int status, const c
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 static void script_fetch_arrived(void *context, struct net_request *request);
 static int script_access_start(struct page *page, const struct bind_request *request, const char *location, struct script_access *access);
-static int script_request_headers(struct page *page, const struct bind_request *request, const struct script_access *access, struct wb_buffer *lines);
-static int script_access_check(struct page *page, const struct script_access *access, const char *location, const char *url, const char *headers, size_t length, int *opaque, int *cors);
+static int script_access_check(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *location, const char *url, const char *headers, size_t length, int *opaque, int *cors);
 static int script_cors_headers(const char *headers, size_t length, int include, struct wb_buffer *out);
 static int script_cors_listed(const char *name, size_t name_length, const char *list, size_t list_length);
 static void script_access_refused(struct page *page, const struct script_access *access, const char *location, const char *why);
@@ -228,12 +243,20 @@ static int script_name_equal(const char *left, const char *right, size_t length)
 static int script_lines_joined(const char *lines, const char *line, size_t name_length, struct wb_buffer *out);
 static int script_lines_repeat(const char *lines, const char *line, size_t name_length);
 static int script_preflight_names(const char *lines, struct wb_buffer *names);
-static int script_preflight_needed(const struct script_access *access, const char *method, const struct wb_buffer *names);
-static int script_preflight_lines(struct page *page, const struct script_access *access, const char *method, const char *names, const char *lines, struct wb_buffer *out);
+static int script_preflight_lines(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names, struct wb_buffer *out);
 static int script_cors_method_listed(const char *method, const char *list, size_t list_length);
-static int script_preflight_check(struct page *page, const struct script_access *access, const char *location, const char *method, const char *names, const struct net_response *response);
-static int script_preflight_now(struct page *page, const struct bind_request *request, const struct script_access *access, const char *location);
+static int script_preflight_check(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names, const struct net_response *response);
+static int script_preflight_now(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names);
 static void script_preflight_arrived(void *context, struct net_request *request);
+static int script_hop_init(struct script_hop *hop, const char *location, const struct bind_request *request);
+static void script_hop_release(struct script_hop *hop);
+static int script_hop_origin(struct page *page, const struct script_access *access, const struct script_hop *hop, struct wb_buffer *out);
+static int script_hop_build(struct page *page, const struct script_access *access, struct script_hop *hop, struct wb_buffer *lines, struct wb_buffer *names, struct net_send *send, int *preflight);
+static int script_hop_location(const char *headers, size_t length, struct wb_buffer *out);
+static int script_lines_without(const char *lines, const char *list, struct wb_buffer *out);
+static int script_hop_redirect(struct page *page, const struct script_access *access, struct script_hop *hop, const struct net_response *response, int *follow);
+static int script_hops_now(struct page *page, const struct script_access *access, struct script_hop *hop, struct net_response *response);
+static int script_fetch_go(struct page_fetch_request *entry, int preflighted);
 static void script_fetch_unlink(struct page_fetch_request *entry);
 static int script_node_inserted(void *context, struct dom_node *node);
 static int script_checkpoint(void *context);
@@ -969,7 +992,7 @@ script_access_start(
 	access->include = request->credentials == BIND_CREDENTIALS_INCLUDE;
 	if (request->credentials == BIND_CREDENTIALS_INCLUDE)
 		access->credentials = NET_CREDENTIALS_INCLUDE;
-	else if (request->credentials == BIND_CREDENTIALS_OMIT || !access->own)
+	else if (request->credentials == BIND_CREDENTIALS_OMIT)
 		access->credentials = NET_CREDENTIALS_OMIT;
 	else
 		access->credentials = NET_CREDENTIALS_SAME_ORIGIN;
@@ -1013,10 +1036,11 @@ script_access_owns(
 }
 
 /*
- * Checks a response to a script's request against its access: a response
- * of the page's origin is given as it is; one of another origin is made
- * opaque for the no-cors mode (*opaque is 1), refused for the same-origin
- * mode, and otherwise given only when its headers let the page read it
+ * Checks the last response to a script's request against its access: a
+ * response of a request whose hops all stayed in its origin is given as it
+ * is; any other is made opaque for the no-cors mode (*opaque is 1), refused
+ * for the same-origin mode, and otherwise given only when its headers let
+ * the request's origin ("null" after a redirect crossed origins) read it
  * (*cors is 1 then, and script_cors_headers() narrows what it reads).
  * url is the response's last URL.  Returns 0 or EACCES.
  */
@@ -1024,6 +1048,7 @@ static int
 script_access_check(
 	struct page *page,
 	const struct script_access *access,
+	const struct script_hop *hop,
 	const char *location,
 	const char *url,
 	const char *headers,
@@ -1031,9 +1056,12 @@ script_access_check(
 	int *opaque,
 	int *cors)
 {
+	struct wb_buffer origin;
+	int allowed;
+
 	*opaque = 0;
 	*cors = 0;
-	if (access->own && url != NULL && url[0] != '\0' && script_access_owns(page, access, url))
+	if (!hop->tainted && url != NULL && url[0] != '\0' && script_access_owns(page, access, url))
 		return 0;
 	if (access->mode == BIND_MODE_NO_CORS) {
 		*opaque = 1;
@@ -1043,8 +1071,11 @@ script_access_check(
 		script_access_refused(page, access, location, "the request's mode is same-origin and it was redirected to another origin");
 		return EACCES;
 	}
-	if (access->origin[0] != '\0' ? page_cors_allows_origin(access->origin, headers, length, access->include) :
-	    page_cors_allows(page, headers, length, access->include)) {
+	wb_buffer_init(&origin);
+	allowed = script_hop_origin(page, access, hop, &origin) == 0 &&
+	    page_cors_allows_origin(wb_buffer_string(&origin), headers, length, access->include);
+	wb_buffer_release(&origin);
+	if (allowed) {
 		*cors = 1;
 		return 0;
 	}
@@ -1569,27 +1600,16 @@ script_preflight_names(
 	return error;
 }
 
-/* Tells whether a script's request needs a preflight: a CORS request to another origin whose method is not safelisted or that has unsafe header names. */
-static int
-script_preflight_needed(
-	const struct script_access *access,
-	const char *method,
-	const struct wb_buffer *names)
-{
-	return access->mode == BIND_MODE_CORS && !access->own && (!script_method_safelisted(method) || names->length != 0);
-}
-
 /*
- * Writes the header lines of the preflight (an OPTIONS request) of a script's request: its Origin, the method and the
- * unsafe header names (comma-separated; "" for none) it asks leave for, and the Referer of the request's lines.
+ * Writes the header lines of the preflight (an OPTIONS request) of a hop of a script's request: its Origin, the method
+ * and the unsafe header names (comma-separated; "" for none) it asks leave for, and the Referer of the hop's lines.
  */
 static int
 script_preflight_lines(
 	struct page *page,
 	const struct script_access *access,
-	const char *method,
+	const struct script_hop *hop,
 	const char *names,
-	const char *lines,
 	struct wb_buffer *out)
 {
 	struct wb_buffer origin;
@@ -1599,15 +1619,16 @@ script_preflight_lines(
 	int error;
 
 	wb_buffer_init(&origin);
-	error = script_access_origin(page, access, &origin);
+	error = script_hop_origin(page, access, hop, &origin);
 	if (error == 0)
-		error = wb_buffer_printf(out, "Origin: %s\r\nAccess-Control-Request-Method: %s\r\n", wb_buffer_string(&origin), method);
+		error = wb_buffer_printf(out, "Origin: %s\r\nAccess-Control-Request-Method: %s\r\n", wb_buffer_string(&origin),
+		    hop->method != NULL ? hop->method : "GET");
 	if (error == 0 && names[0] != '\0')
 		error = wb_buffer_printf(out, "Access-Control-Request-Headers: %s\r\n", names);
 	wb_buffer_release(&origin);
 
 	/* The Referer goes with it as with the request. */
-	line = lines;
+	line = hop->lines;
 	while (error == 0 && line != NULL && *line != '\0') {
 		end = strchr(line, '\n');
 		length = end != NULL ? (size_t)(end - line) + 1U : strlen(line);
@@ -1658,8 +1679,7 @@ static int
 script_preflight_check(
 	struct page *page,
 	const struct script_access *access,
-	const char *location,
-	const char *method,
+	const struct script_hop *hop,
 	const char *names,
 	const struct net_response *response)
 {
@@ -1667,6 +1687,7 @@ script_preflight_check(
 	struct wb_buffer methods;
 	struct wb_buffer allowed;
 	struct wb_buffer why;
+	const char *method;
 	const char *headers;
 	const char *name;
 	const char *end;
@@ -1674,6 +1695,7 @@ script_preflight_check(
 	size_t name_length;
 	int error;
 
+	method = hop->method != NULL ? hop->method : "GET";
 	headers = wb_buffer_string(&response->headers);
 	length = response->headers.length;
 	wb_buffer_init(&origin);
@@ -1688,7 +1710,7 @@ script_preflight_check(
 	else if (response->status < 200 || response->status > 299)
 		error = wb_buffer_append_string(&why, "Response to preflight request doesn't pass access control check: It does not have HTTP ok status.");
 	if (error == 0 && why.length == 0) {
-		error = script_access_origin(page, access, &origin);
+		error = script_hop_origin(page, access, hop, &origin);
 		if (error == 0 && !page_cors_allows_origin(wb_buffer_string(&origin), headers, length, access->include))
 			error = wb_buffer_append_string(&why, access->include ?
 			    "Response to preflight request doesn't pass access control check: the response does not allow it with credentials (Access-Control-Allow-Origin, Access-Control-Allow-Credentials)" :
@@ -1717,7 +1739,7 @@ script_preflight_check(
 
 	/* A refusal is said on the console. */
 	if (error == 0 && why.length != 0) {
-		script_access_refused(page, access, location, wb_buffer_string(&why));
+		script_access_refused(page, access, hop->location, wb_buffer_string(&why));
 		error = EACCES;
 	}
 	wb_buffer_release(&why);
@@ -1728,81 +1750,390 @@ script_preflight_check(
 }
 
 /*
- * Sends the preflight of a script's request when it needs one (script_preflight_needed) and waits for it.  Returns 0
- * when it needs none or the response allows it, EACCES when the response does not, or why the preflight failed.
+ * Sends the preflight of a hop of a script's request (its unsafe header names joined by commas) and waits for it.
+ * Returns 0 when the response allows the hop, EACCES when it does not, or why the preflight failed.
  */
 static int
 script_preflight_now(
 	struct page *page,
-	const struct bind_request *request,
 	const struct script_access *access,
-	const char *location)
+	const struct script_hop *hop,
+	const char *names)
 {
 	struct net_response response;
 	struct net_send send;
-	struct wb_buffer names;
 	struct wb_buffer lines;
-	const char *method;
 	int error;
 
-	method = request->method != NULL ? request->method : "GET";
-	wb_buffer_init(&names);
 	wb_buffer_init(&lines);
-	error = 0;
-	if (access->mode == BIND_MODE_CORS && !access->own)
-		error = script_preflight_names(request->headers, &names);
-	if (error == 0 && script_preflight_needed(access, method, &names)) {
-		error = script_preflight_lines(page, access, method, wb_buffer_string(&names), request->headers, &lines);
-		memset(&send, 0, sizeof(send));
-		send.method = "OPTIONS";
-		send.headers = wb_buffer_string(&lines);
-		send.credentials = NET_CREDENTIALS_OMIT;
-		send.redirect = NET_REDIRECT_MANUAL;
-		net_response_init(&response);
-		if (error == 0) {
-			error = page_send_response_now(page, location, NET_FETCH_SCRIPT_API, &send, &response);
-			if (error == 0)
-				error = script_preflight_check(page, access, location, method, wb_buffer_string(&names), &response);
-			else
-				script_access_refused(page, access, location, "the preflight request failed");
-		}
-		net_response_release(&response);
+	error = script_preflight_lines(page, access, hop, names, &lines);
+	memset(&send, 0, sizeof(send));
+	send.method = "OPTIONS";
+	send.headers = wb_buffer_string(&lines);
+	send.credentials = NET_CREDENTIALS_OMIT;
+	send.redirect = NET_REDIRECT_MANUAL;
+	net_response_init(&response);
+	if (error == 0) {
+		error = page_send_response_now(page, hop->location, NET_FETCH_SCRIPT_API, &send, &response);
+		if (error == 0)
+			error = script_preflight_check(page, access, hop, names, &response);
+		else
+			script_access_refused(page, access, hop->location, "the preflight request failed");
 	}
+	net_response_release(&response);
 	wb_buffer_release(&lines);
-	wb_buffer_release(&names);
 	return error;
 }
 
+/* Starts the first hop of a script's request to a location, with copies of its method, header lines and body.  Returns 0 or ENOMEM. */
+static int
+script_hop_init(
+	struct script_hop *hop,
+	const char *location,
+	const struct bind_request *request)
+{
+	memset(hop, 0, sizeof(*hop));
+	hop->location = strdup(location);
+	if (request->method != NULL)
+		hop->method = strdup(request->method);
+	if (request->headers != NULL && request->headers[0] != '\0')
+		hop->lines = strdup(request->headers);
+	hop->has_body = request->body != NULL;
+	if (request->body != NULL && request->body_length != 0) {
+		hop->body = malloc(request->body_length);
+		if (hop->body != NULL) {
+			memcpy(hop->body, request->body, request->body_length);
+			hop->body_length = request->body_length;
+		}
+	}
+	if (hop->location == NULL || (request->method != NULL && hop->method == NULL) || (request->headers != NULL && request->headers[0] != '\0' && hop->lines == NULL) ||
+	    (request->body != NULL && request->body_length != 0 && hop->body == NULL)) {
+		script_hop_release(hop);
+		return ENOMEM;
+	}
+	return 0;
+}
+
+/* Frees what a hop of a script's request keeps. */
+static void
+script_hop_release(
+	struct script_hop *hop)
+{
+	free(hop->location);
+	free(hop->method);
+	free(hop->lines);
+	free(hop->body);
+	memset(hop, 0, sizeof(*hop));
+}
+
+/* Writes the origin a hop of a script's request goes out from: "null" once a redirect has crossed origins away from the request's. */
+static int
+script_hop_origin(
+	struct page *page,
+	const struct script_access *access,
+	const struct script_hop *hop,
+	struct wb_buffer *out)
+{
+	if (hop->origin_null)
+		return wb_buffer_append_string(out, "null");
+	return script_access_origin(page, access, out);
+}
+
 /*
- * Writes the header lines a script's request goes out with: the binding's, then the Origin: of a request that is not
- * a GET or HEAD, or whose mode is CORS (a redirect may take it to another origin).  The binding has dropped the
- * headers a script may not set.
+ * Works out what a hop of a script's request sends (send, whose header lines go to lines) and whether a preflight goes
+ * first (*preflight; names has the unsafe header names then).  A hop outside the request's origin taints the request,
+ * or is refused (EACCES) in the same-origin mode.  The lines are the binding's (narrowed in the no-cors mode) and an
+ * Origin when the hop is a tainted CORS one or its method is not GET or HEAD; cookies go only with an include request
+ * or while the request has kept to its origin.  Returns 0, EACCES (said on the console) or ENOMEM.
  */
 static int
-script_request_headers(
+script_hop_build(
 	struct page *page,
-	const struct bind_request *request,
 	const struct script_access *access,
-	struct wb_buffer *lines)
+	struct script_hop *hop,
+	struct wb_buffer *lines,
+	struct wb_buffer *names,
+	struct net_send *send,
+	int *preflight)
 {
 	struct wb_buffer origin;
 	const char *method;
 	int error;
 
+	/* A hop outside the request's origin. */
+	*preflight = 0;
+	if (!script_access_owns(page, access, hop->location)) {
+		if (access->mode == BIND_MODE_SAME_ORIGIN) {
+			script_access_refused(page, access, hop->location, "the request's mode is same-origin and it was redirected to another origin");
+			return EACCES;
+		}
+		hop->tainted = 1;
+	}
+
+	/* The header lines. */
 	error = 0;
-	if (request->headers != NULL && access->mode == BIND_MODE_NO_CORS)
-		error = script_no_cors_lines(request->headers, lines);
-	else if (request->headers != NULL)
-		error = wb_buffer_append_string(lines, request->headers);
-	method = request->method != NULL ? request->method : "GET";
-	if (error == 0 && (access->mode == BIND_MODE_CORS || (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0))) {
+	method = hop->method != NULL ? hop->method : "GET";
+	if (hop->lines != NULL && access->mode == BIND_MODE_NO_CORS)
+		error = script_no_cors_lines(hop->lines, lines);
+	else if (hop->lines != NULL)
+		error = wb_buffer_append_string(lines, hop->lines);
+	if (error == 0 && ((access->mode == BIND_MODE_CORS && hop->tainted) || (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0))) {
 		wb_buffer_init(&origin);
-		error = script_access_origin(page, access, &origin);
+		error = script_hop_origin(page, access, hop, &origin);
 		if (error == 0)
 			error = wb_buffer_printf(lines, "Origin: %s\r\n", wb_buffer_string(&origin));
 		wb_buffer_release(&origin);
 	}
+
+	/* A tainted CORS hop with an unsafe method or header asks leave first. */
+	if (error == 0 && access->mode == BIND_MODE_CORS && hop->tainted) {
+		error = script_preflight_names(hop->lines, names);
+		*preflight = error == 0 && (!script_method_safelisted(hop->method) || names->length != 0);
+	}
+
+	/* What goes; a redirect comes back as the hop's response. */
+	memset(send, 0, sizeof(*send));
+	send->method = hop->method;
+	send->headers = lines->length != 0 ? wb_buffer_string(lines) : NULL;
+	send->body = hop->has_body ? (hop->body != NULL ? hop->body : (const unsigned char *)"") : NULL;
+	send->body_length = hop->body_length;
+	if (access->include)
+		send->credentials = NET_CREDENTIALS_INCLUDE;
+	else if (access->credentials == NET_CREDENTIALS_OMIT || hop->tainted)
+		send->credentials = NET_CREDENTIALS_OMIT;
+	else
+		send->credentials = access->credentials;
+	send->redirect = NET_REDIRECT_MANUAL;
+	page_cookie_send(page, access->origin[0] != '\0' ? access->origin : NULL, send);
 	return error;
+}
+
+/* Writes the value of the first Location line of a response's headers ("Name: value" lines, each ending in LF), without the white space around it ("" for none).  Returns 0 or ENOMEM. */
+static int
+script_hop_location(
+	const char *headers,
+	size_t length,
+	struct wb_buffer *out)
+{
+	const char *line;
+	const char *end;
+	size_t span;
+	size_t start;
+	size_t stop;
+
+	line = headers;
+	while (length != 0) {
+		end = memchr(line, '\n', length);
+		span = end != NULL ? (size_t)(end - line) : length;
+		if (span > 9U && line[8] == ':' && script_cors_listed(line, 8U, "location", 8U)) {
+			start = 9U;
+			stop = span;
+			while (start < stop && (line[start] == ' ' || line[start] == '\t'))
+				start++;
+			while (stop > start && (line[stop - 1U] == ' ' || line[stop - 1U] == '\t' || line[stop - 1U] == '\r'))
+				stop--;
+			return wb_buffer_append(out, line + start, stop - start);
+		}
+		line += end != NULL ? span + 1U : span;
+		length -= end != NULL ? span + 1U : span;
+	}
+	return 0;
+}
+
+/* Appends to out the header lines of lines ("Name: value" ending in CR LF) whose names are not among the comma-separated ones of list.  Returns 0 or ENOMEM. */
+static int
+script_lines_without(
+	const char *lines,
+	const char *list,
+	struct wb_buffer *out)
+{
+	const char *line;
+	const char *end;
+	const char *colon;
+	size_t length;
+	int error;
+
+	error = 0;
+	line = lines;
+	while (error == 0 && *line != '\0') {
+		end = strchr(line, '\n');
+		length = end != NULL ? (size_t)(end - line) + 1U : strlen(line);
+		colon = memchr(line, ':', length);
+		if (colon == NULL || !script_cors_listed(line, (size_t)(colon - line), list, strlen(list)))
+			error = wb_buffer_append(out, line, length);
+		line += length;
+	}
+	return error;
+}
+
+/*
+ * Follows the response of a hop of a script's request when it is a redirect with a Location (*follow is 1, and the
+ * hop is the next one).  A tainted CORS request goes on only through a redirect that lets its origin read it; twenty
+ * redirects at most are followed, and only to http or https.  A 303 (of a method other than GET or HEAD), or a 301 or
+ * 302 of a POST, goes on as a GET without the body and the headers that describe it; a redirect to another origin
+ * drops the Authorization, and one that crosses origins away from the request's makes its origin "null".  Returns 0,
+ * EACCES (said on the console), ELOOP, EPROTONOSUPPORT, EINVAL or ENOMEM.
+ */
+static int
+script_hop_redirect(
+	struct page *page,
+	const struct script_access *access,
+	struct script_hop *hop,
+	const struct net_response *response,
+	int *follow)
+{
+	struct wb_buffer target;
+	struct wb_buffer origin;
+	struct wb_buffer text;
+	struct wb_buffer kept;
+	struct net_url current;
+	struct net_url next;
+	const char *headers;
+	const char *drop;
+	char *location;
+	char *lines;
+	size_t length;
+	int status;
+	int same;
+	int get;
+	int error;
+
+	/* A redirect with a place to go; anything else is the response. */
+	*follow = 0;
+	status = response->status;
+	if (!net_http_is_redirect(status))
+		return 0;
+	headers = wb_buffer_string(&response->headers);
+	length = response->headers.length;
+	wb_buffer_init(&target);
+	error = script_hop_location(headers, length, &target);
+	if (error != 0 || target.length == 0) {
+		wb_buffer_release(&target);
+		return error;
+	}
+
+	/* A tainted CORS request reads on only through a redirect that allows it. */
+	if (access->mode == BIND_MODE_CORS && hop->tainted) {
+		wb_buffer_init(&origin);
+		error = script_hop_origin(page, access, hop, &origin);
+		if (error == 0 && !page_cors_allows_origin(wb_buffer_string(&origin), headers, length, access->include)) {
+			script_access_refused(page, access, hop->location, access->include ?
+			    "the redirect does not allow it with credentials (Access-Control-Allow-Origin, Access-Control-Allow-Credentials)" :
+			    "the redirect does not allow it (Access-Control-Allow-Origin)");
+			error = EACCES;
+		}
+		wb_buffer_release(&origin);
+	}
+	if (error == 0 && hop->redirects >= SCRIPT_REDIRECTS_MAX)
+		error = ELOOP;
+	if (error != 0) {
+		wb_buffer_release(&target);
+		return error;
+	}
+
+	/* The next URL, resolved against this one. */
+	error = net_url_parse(hop->location, strlen(hop->location), NULL, &current);
+	if (error != 0) {
+		wb_buffer_release(&target);
+		return error;
+	}
+	error = net_url_parse(wb_buffer_string(&target), target.length, &current, &next);
+	wb_buffer_release(&target);
+	if (error != 0) {
+		net_url_release(&current);
+		return error;
+	}
+	wb_buffer_init(&text);
+	wb_buffer_init(&kept);
+	if (!net_http_is_web(next.scheme))
+		error = EPROTONOSUPPORT;
+	if (error == 0)
+		error = net_url_serialize(&next, 0, &text);
+	same = net_url_same_origin(&current, &next);
+	net_url_release(&next);
+	net_url_release(&current);
+
+	/* What the next hop drops: the body and its headers after a change to GET, the Authorization at another origin. */
+	get = (status == 303 && hop->method != NULL && strcmp(hop->method, "GET") != 0 && strcmp(hop->method, "HEAD") != 0) ||
+	    ((status == 301 || status == 302) && hop->method != NULL && strcmp(hop->method, "POST") == 0);
+	drop = get ? (same ? "content-type,content-encoding,content-language,content-location" :
+	    "content-type,content-encoding,content-language,content-location,authorization") : (same ? "" : "authorization");
+	if (error == 0 && hop->lines != NULL)
+		error = script_lines_without(hop->lines, drop, &kept);
+	location = NULL;
+	lines = NULL;
+	if (error == 0) {
+		location = strdup(wb_buffer_string(&text));
+		if (kept.length != 0)
+			lines = strdup(wb_buffer_string(&kept));
+		if (location == NULL || (kept.length != 0 && lines == NULL))
+			error = ENOMEM;
+	}
+	wb_buffer_release(&kept);
+	wb_buffer_release(&text);
+	if (error != 0) {
+		free(location);
+		free(lines);
+		return error;
+	}
+
+	/* The request goes on there. */
+	if (!same && !script_access_owns(page, access, hop->location))
+		hop->origin_null = 1;
+	free(hop->location);
+	hop->location = location;
+	free(hop->lines);
+	hop->lines = lines;
+	if (get) {
+		free(hop->method);
+		hop->method = NULL;
+		free(hop->body);
+		hop->body = NULL;
+		hop->body_length = 0;
+		hop->has_body = 0;
+	}
+	hop->redirects++;
+	*follow = 1;
+	return 0;
+}
+
+/*
+ * Makes the hops of a script's request and waits for each (its preflight first when it needs one), following the
+ * redirects: response is the last hop's (the caller releases it, also on failure).  Returns 0 or why it failed.
+ */
+static int
+script_hops_now(
+	struct page *page,
+	const struct script_access *access,
+	struct script_hop *hop,
+	struct net_response *response)
+{
+	struct wb_buffer lines;
+	struct wb_buffer names;
+	struct net_send send;
+	int preflight;
+	int follow;
+	int error;
+
+	net_response_init(response);
+	for (;;) {
+		wb_buffer_init(&lines);
+		wb_buffer_init(&names);
+		error = script_hop_build(page, access, hop, &lines, &names, &send, &preflight);
+		if (error == 0 && preflight)
+			error = script_preflight_now(page, access, hop, wb_buffer_string(&names));
+		if (error == 0) {
+			net_response_release(response);
+			error = page_send_response_now(page, hop->location, NET_FETCH_SCRIPT_API, &send, response);
+		}
+		wb_buffer_release(&names);
+		wb_buffer_release(&lines);
+		follow = 0;
+		if (error == 0)
+			error = script_hop_redirect(page, access, hop, response, &follow);
+		if (error != 0 || !follow)
+			return error;
+	}
 }
 
 /*
@@ -1822,8 +2153,8 @@ script_request_sync(
 	struct net_response response;
 	struct net_send send;
 	struct script_access access;
+	struct script_hop hop;
 	struct wb_buffer location;
-	struct wb_buffer lines;
 	struct wb_buffer exposed;
 	int opaque;
 	int cors;
@@ -1835,39 +2166,37 @@ script_request_sync(
 	if (page->base == NULL)
 		return EINVAL;
 	wb_buffer_init(&location);
-	wb_buffer_init(&lines);
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	memset(&access, 0, sizeof(access));
-	access.credentials = NET_CREDENTIALS_INCLUDE;
+	memset(&hop, 0, sizeof(hop));
 	if (error == 0 && remote)
 		error = script_access_start(page, request, wb_buffer_string(&location), &access);
 	if (error == 0 && remote)
-		error = script_request_headers(page, request, &access, &lines);
-	if (error == 0 && remote)
-		error = script_preflight_now(page, request, &access, wb_buffer_string(&location));
+		error = script_hop_init(&hop, wb_buffer_string(&location), request);
 	if (error != 0) {
-		wb_buffer_release(&lines);
 		wb_buffer_release(&location);
 		return error;
 	}
 
-	/* The request with its method, headers and body, waited for. */
-	memset(&send, 0, sizeof(send));
-	send.method = request->method;
-	send.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
-	send.body = request->body;
-	send.body_length = request->body_length;
-	send.credentials = access.credentials;
-	page_cookie_send(page, access.origin[0] != '\0' ? access.origin : NULL, &send);
-	net_response_init(&response);
-	error = page_send_response_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT_API, &send, &response);
-	wb_buffer_release(&lines);
+	/* A web resource goes hop by hop; another is read with the method, headers and body, waited for. */
+	if (remote) {
+		error = script_hops_now(page, &access, &hop, &response);
+	} else {
+		memset(&send, 0, sizeof(send));
+		send.method = request->method;
+		send.body = request->body;
+		send.body_length = request->body_length;
+		send.credentials = NET_CREDENTIALS_INCLUDE;
+		net_response_init(&response);
+		error = page_send_response_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT_API, &send, &response);
+	}
 	opaque = 0;
 	cors = 0;
 	if (error == 0 && remote)
-		error = script_access_check(page, &access, wb_buffer_string(&location), wb_buffer_string(&response.url),
+		error = script_access_check(page, &access, &hop, wb_buffer_string(&location), wb_buffer_string(&response.url),
 		    wb_buffer_string(&response.headers), response.headers.length, &opaque, &cors);
+	script_hop_release(&hop);
 	wb_buffer_release(&location);
 	wb_buffer_init(&exposed);
 	if (error == 0 && !opaque && cors)
@@ -1903,15 +2232,10 @@ script_request(
 {
 	struct page *page;
 	struct page_fetch_request *entry;
-	struct net_send send;
 	struct script_access access;
 	struct wb_buffer location;
 	struct wb_buffer bytes;
 	struct wb_buffer final_url;
-	struct wb_buffer lines;
-	struct wb_buffer names;
-	struct wb_buffer preflight;
-	net_request_done arrived;
 	const char *response_url;
 	int response_status;
 	int kept;
@@ -1925,17 +2249,14 @@ script_request(
 	if (page->base == NULL)
 		return EINVAL;
 	wb_buffer_init(&location);
-	wb_buffer_init(&lines);
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	plain = request->method == NULL || strcmp(request->method, "GET") == 0;
 	memset(&access, 0, sizeof(access));
 	if (error == 0 && remote)
 		error = script_access_start(page, request, wb_buffer_string(&location), &access);
-	if (error == 0 && remote)
-		error = script_request_headers(page, request, &access, &lines);
 
-	/* A web resource runs with the same loader as images and inserted scripts. */
+	/* A web resource runs with the same loader as images and inserted scripts, hop by hop. */
 	if (error == 0 && page->loader != NULL && remote) {
 		kept = 0;
 		entry = calloc(1, sizeof(*entry));
@@ -1946,55 +2267,14 @@ script_request(
 			entry->done = done;
 			entry->done_context = done_context;
 			entry->access = access;
-			memset(&send, 0, sizeof(send));
-			send.method = request->method;
-			send.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
-			send.body = request->body;
-			send.body_length = request->body_length;
-			send.credentials = access.credentials;
-			page_cookie_send(page, access.origin[0] != '\0' ? access.origin : NULL, &send);
-
-			/* A request that needs a preflight keeps what it sends, and its OPTIONS goes first. */
-			arrived = script_fetch_arrived;
-			wb_buffer_init(&names);
-			wb_buffer_init(&preflight);
-			error = 0;
-			if (access.mode == BIND_MODE_CORS && !access.own)
-				error = script_preflight_names(request->headers, &names);
-			if (error == 0 && script_preflight_needed(&access, send.method != NULL ? send.method : "GET", &names)) {
-				entry->location = strdup(wb_buffer_string(&location));
-				entry->method = strdup(send.method != NULL ? send.method : "GET");
-				entry->lines = strdup(wb_buffer_string(&lines));
-				entry->names = strdup(wb_buffer_string(&names));
-				entry->has_body = request->body != NULL;
-				entry->body_length = request->body_length;
-				if (request->body != NULL && request->body_length != 0) {
-					entry->body = malloc(request->body_length);
-					if (entry->body != NULL)
-						memcpy(entry->body, request->body, request->body_length);
-				}
-				if (entry->location == NULL || entry->method == NULL || entry->lines == NULL || entry->names == NULL ||
-				    (request->body != NULL && request->body_length != 0 && entry->body == NULL))
-					error = ENOMEM;
-				if (error == 0)
-					error = script_preflight_lines(page, &access, entry->method, entry->names, request->headers, &preflight);
-				memset(&send, 0, sizeof(send));
-				send.method = "OPTIONS";
-				send.headers = wb_buffer_string(&preflight);
-				send.credentials = NET_CREDENTIALS_OMIT;
-				send.redirect = NET_REDIRECT_MANUAL;
-				arrived = script_preflight_arrived;
-			}
+			error = script_hop_init(&entry->hop, wb_buffer_string(&location), request);
 			if (error == 0)
 				error = wb_vector_push(&page->fetches, &entry);
 			if (error == 0) {
 				kept = 1;
 				*handle = entry;
-				error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_SCRIPT_API, &send,
-				    arrived, entry, &entry->request);
+				error = script_fetch_go(entry, 0);
 			}
-			wb_buffer_release(&preflight);
-			wb_buffer_release(&names);
 
 			/* A request that did not start leaves no table entry. */
 			if (error != 0) {
@@ -2004,35 +2284,27 @@ script_request(
 				script_fetch_free(entry);
 			}
 		}
-
-		/* The loader copied the resolved location and the header lines. */
-		wb_buffer_release(&lines);
 		wb_buffer_release(&location);
 		return error;
 	}
 
-	/* Without a loader a web resource is read at once (blocking), with the method, headers and body. */
+	/* Without a loader a web resource is read at once (blocking), hop by hop. */
 	if (error == 0 && remote) {
 		struct net_response response;
+		struct script_hop hop;
 		struct wb_buffer exposed;
 		int opaque;
 		int cors;
 
-		memset(&send, 0, sizeof(send));
-		send.method = request->method;
-		send.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
-		send.body = request->body;
-		send.body_length = request->body_length;
-		send.credentials = access.credentials;
-		page_cookie_send(page, access.origin[0] != '\0' ? access.origin : NULL, &send);
-		net_response_init(&response);
-		error = script_preflight_now(page, request, &access, wb_buffer_string(&location));
+		error = script_hop_init(&hop, wb_buffer_string(&location), request);
 		if (error == 0)
-			error = net_http_fetch_send(page_cookies(page), wb_buffer_string(&location), &send, &response);
+			error = script_hops_now(page, &access, &hop, &response);
+		else
+			net_response_init(&response);
 		opaque = 0;
 		cors = 0;
 		if (error == 0)
-			error = script_access_check(page, &access, wb_buffer_string(&location), wb_buffer_string(&response.url),
+			error = script_access_check(page, &access, &hop, wb_buffer_string(&location), wb_buffer_string(&response.url),
 			    wb_buffer_string(&response.headers), response.headers.length, &opaque, &cors);
 		wb_buffer_init(&exposed);
 		if (error == 0 && !opaque && cors)
@@ -2047,7 +2319,7 @@ script_request(
 			done(done_context, error, 0, NULL, "", NULL, 0);
 		wb_buffer_release(&exposed);
 		net_response_release(&response);
-		wb_buffer_release(&lines);
+		script_hop_release(&hop);
 		wb_buffer_release(&location);
 		return 0;
 	}
@@ -2076,7 +2348,6 @@ script_request(
 	done(done_context, error, response_status, response_url, "", bytes.data, bytes.length);
 	wb_buffer_release(&bytes);
 	wb_buffer_release(&final_url);
-	wb_buffer_release(&lines);
 	wb_buffer_release(&location);
 	return 0;
 }
@@ -2121,6 +2392,7 @@ script_fetch_arrived(
 	int response_status;
 	int opaque;
 	int cors;
+	int follow;
 	int error;
 
 	/* The result remains valid for the duration of this loader callback. */
@@ -2128,6 +2400,16 @@ script_fetch_arrived(
 	entry->request = NULL;
 	error = net_request_error(request);
 	response = net_request_response(request);
+
+	/* A redirect the request follows sends its next hop, and the entry stays in the table. */
+	follow = 0;
+	if (error == 0)
+		error = script_hop_redirect(entry->page, &entry->access, &entry->hop, response, &follow);
+	if (error == 0 && follow) {
+		error = script_fetch_go(entry, 0);
+		if (error == 0)
+			return;
+	}
 	response_status = 0;
 	response_url = NULL;
 	headers = "";
@@ -2137,7 +2419,7 @@ script_fetch_arrived(
 	cors = 0;
 	wb_buffer_init(&exposed);
 	if (error == 0)
-		error = script_access_check(entry->page, &entry->access, wb_buffer_string(&response->url), wb_buffer_string(&response->url),
+		error = script_access_check(entry->page, &entry->access, &entry->hop, wb_buffer_string(&response->url), wb_buffer_string(&response->url),
 		    wb_buffer_string(&response->headers), response->headers.length, &opaque, &cors);
 	if (error == 0 && !opaque && cors)
 		error = script_cors_headers(wb_buffer_string(&response->headers), response->headers.length, entry->access.include, &exposed);
@@ -2160,8 +2442,8 @@ script_fetch_arrived(
 }
 
 /*
- * Completes the preflight of a script's request from the asynchronous loader: a response that allows the request
- * sends it (script_fetch_arrived completes it); anything else fails it.
+ * Completes the preflight of a hop of a script's request from the asynchronous loader: a response that allows the hop
+ * sends it (script_fetch_arrived completes it); anything else fails the request.
  */
 static void
 script_preflight_arrived(
@@ -2169,7 +2451,6 @@ script_preflight_arrived(
 	struct net_request *request)
 {
 	struct page_fetch_request *entry;
-	struct net_send send;
 	int error;
 
 	/* The preflight's outcome. */
@@ -2177,21 +2458,15 @@ script_preflight_arrived(
 	entry->request = NULL;
 	error = net_request_error(request);
 	if (error == 0)
-		error = script_preflight_check(entry->page, &entry->access, entry->location, entry->method, entry->names, net_request_response(request));
+		error = script_preflight_check(entry->page, &entry->access, &entry->hop, entry->names, net_request_response(request));
 	else
-		script_access_refused(entry->page, &entry->access, entry->location, "the preflight request failed");
+		script_access_refused(entry->page, &entry->access, entry->hop.location, "the preflight request failed");
+	free(entry->names);
+	entry->names = NULL;
 
-	/* Allowed: the request itself goes, and the entry stays in the table. */
+	/* Allowed: the hop itself goes, and the entry stays in the table. */
 	if (error == 0) {
-		memset(&send, 0, sizeof(send));
-		send.method = entry->method;
-		send.headers = entry->lines[0] != '\0' ? entry->lines : NULL;
-		send.body = entry->has_body ? (entry->body != NULL ? entry->body : (const unsigned char *)"") : NULL;
-		send.body_length = entry->body_length;
-		send.credentials = entry->access.credentials;
-		page_cookie_send(entry->page, entry->access.origin[0] != '\0' ? entry->access.origin : NULL, &send);
-		error = net_loader_client_send(page_client(entry->page), entry->location, NET_FETCH_SCRIPT_API, &send, script_fetch_arrived, entry,
-		    &entry->request);
+		error = script_fetch_go(entry, 1);
 		if (error == 0)
 			return;
 	}
@@ -2201,6 +2476,47 @@ script_preflight_arrived(
 	entry->done(entry->done_context, error, 0, NULL, "", NULL, 0);
 	(void)bind_checkpoint(entry->page->window);
 	script_fetch_free(entry);
+}
+
+/*
+ * Sends the hop of a request on the page's loader: its preflight first when it needs one and has not had it (the
+ * entry keeps the names it checks), else the hop itself.  Returns 0 or why it could not start (or EACCES).
+ */
+static int
+script_fetch_go(
+	struct page_fetch_request *entry,
+	int preflighted)
+{
+	struct wb_buffer lines;
+	struct wb_buffer names;
+	struct wb_buffer asked;
+	struct net_send send;
+	int preflight;
+	int error;
+
+	wb_buffer_init(&lines);
+	wb_buffer_init(&names);
+	wb_buffer_init(&asked);
+	error = script_hop_build(entry->page, &entry->access, &entry->hop, &lines, &names, &send, &preflight);
+	if (error == 0 && preflight && !preflighted) {
+		entry->names = strdup(wb_buffer_string(&names));
+		error = entry->names == NULL ? ENOMEM : script_preflight_lines(entry->page, &entry->access, &entry->hop, entry->names, &asked);
+		memset(&send, 0, sizeof(send));
+		send.method = "OPTIONS";
+		send.headers = wb_buffer_string(&asked);
+		send.credentials = NET_CREDENTIALS_OMIT;
+		send.redirect = NET_REDIRECT_MANUAL;
+		if (error == 0)
+			error = net_loader_client_send(page_client(entry->page), entry->hop.location, NET_FETCH_SCRIPT_API, &send,
+			    script_preflight_arrived, entry, &entry->request);
+	} else if (error == 0) {
+		error = net_loader_client_send(page_client(entry->page), entry->hop.location, NET_FETCH_SCRIPT_API, &send,
+		    script_fetch_arrived, entry, &entry->request);
+	}
+	wb_buffer_release(&asked);
+	wb_buffer_release(&names);
+	wb_buffer_release(&lines);
+	return error;
 }
 
 /* Takes a request out of the page's table (the caller frees it). */
@@ -2238,11 +2554,8 @@ static void
 script_fetch_free(
 	struct page_fetch_request *entry)
 {
-	free(entry->location);
-	free(entry->method);
-	free(entry->lines);
+	script_hop_release(&entry->hop);
 	free(entry->names);
-	free(entry->body);
 	free(entry);
 }
 
