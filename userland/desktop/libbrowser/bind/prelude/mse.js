@@ -23,13 +23,14 @@
         set: function (fn) {
           var entry = this._h[type], target = this;
           if (!entry) {
-            entry = { fn: null };
+            entry = { fn: null, by: null };
             this._h[type] = entry;
             this.addEventListener(type, function (event) {
-              if (typeof entry.fn === 'function') entry.fn.call(target, event);
+              if (typeof entry.fn === 'function') native.callAs(entry.by, entry.fn, target, event);
             });
           }
           entry.fn = typeof fn === 'function' ? fn : null;
+          entry.by = native.incumbent();
         },
         enumerable: true,
         configurable: true

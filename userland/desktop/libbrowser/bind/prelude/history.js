@@ -78,11 +78,11 @@
             if (h) { this.removeEventListener(type, h.l); delete this._handlers[type]; }
             return;
           }
-          if (h) { h.f = v; return; }
-          h = { f: v, l: null };
+          if (h) { h.f = v; h.t = native.incumbent(); return; }
+          h = { f: v, t: native.incumbent(), l: null };
           h.l = function (e) {
             if (typeof h.f !== 'function') return;
-            if (h.f.call(self, e) === false) e.preventDefault();
+            if (native.callAs(h.t, h.f, self, e) === false) e.preventDefault();
           };
           this._handlers[type] = h;
           EventTarget.prototype.addEventListener.call(this, type, h.l);

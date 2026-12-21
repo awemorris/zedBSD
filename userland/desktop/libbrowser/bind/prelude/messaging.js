@@ -55,14 +55,17 @@
       // The number of the next message of the end to put in the queue, and the messages that arrived before it (number -> message).
       hidden(this, '_next', 1); hidden(this, '_early', null);
       hidden(this, '_handler', null); hidden(this, '_onmessageerror', null);
+      // The token of the script that set onmessage (native.incumbent()), the incumbent while the handler runs.
+      hidden(this, '_onmessageBy', null);
     }
     get onmessage() { return this._onmessage; }
     set onmessage(f) {
       var self = this;
       this._onmessage = typeof f === 'function' ? f : null;
+      this._onmessageBy = native.incumbent();
       // The handler is a listener of the message event, put in the order of the listeners when it is first set.
       if (this._onmessage !== null && this._handler === null) {
-        hidden(this, '_handler', function (e) { var h = self._onmessage; if (typeof h === 'function') h.call(self, e); });
+        hidden(this, '_handler', function (e) { var h = self._onmessage; if (typeof h === 'function') native.callAs(self._onmessageBy, h, self, e); });
         this.addEventListener('message', this._handler);
       }
       this.start();

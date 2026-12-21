@@ -45,10 +45,14 @@
       if (typeof C === 'function' && Object.getPrototypeOf(C) === Native) Object.setPrototypeOf(C, HTMLElementCtor);
     });
 
+    // The callbacks run with the realm of the script that defined the element as the incumbent (HTML's callback context).
     function callback(element, name, args) {
-      var f = element._ce && element._ce.callbacks[name];
+      var definition = element._ce, f = definition && definition.callbacks[name];
       if (typeof f !== 'function') return;
-      try { f.apply(element, args); } catch (e) { report(e); }
+      try {
+        if (args.length === 0) native.callAs(definition.by, f, element);
+        else native.callAs(definition.by, f, element, args[0], args[1], args[2], args[3]);
+      } catch (e) { report(e); }
     }
     function connect(element) {
       if (live.has(element)) return;
@@ -177,7 +181,7 @@
       for (i = 0; i < names.length; i++) callbacks[names[i]] = proto ? proto[names[i]] : undefined;
       list = ctor.observedAttributes;
       list = list && typeof callbacks.attributeChangedCallback === 'function' ? Array.from(list).map(String) : [];
-      definition = { name: name, ctor: ctor, callbacks: callbacks, observedAttributes: list };
+      definition = { name: name, ctor: ctor, callbacks: callbacks, observedAttributes: list, by: native.incumbent() };
       byName.set(name, definition);
       byCtor.set(ctor, definition);
       for (i = 0; i < list.length && !unfiltered; i++) {

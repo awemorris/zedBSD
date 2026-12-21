@@ -40,7 +40,7 @@
     constructor(key, media) {
       if (key !== KEY) throw new TypeError('Illegal constructor');
       super();
-      mqlState.set(this, { media: media, serial: ++mqlSerial, live: false, callbacks: [], onchange: null, handler: null, last: native.mediaMatches(media) });
+      mqlState.set(this, { media: media, serial: ++mqlSerial, live: false, callbacks: [], onchange: null, onchangeBy: null, handler: null, last: native.mediaMatches(media) });
     }
     get media() { return mqlOf(this).media; }
     get matches() { return native.mediaMatches(mqlOf(this).media); }
@@ -48,8 +48,9 @@
     set onchange(f) {
       var self = this, st = mqlOf(this);
       st.onchange = (typeof f === 'function' || (f !== null && typeof f === 'object')) ? f : null;
+      st.onchangeBy = native.incumbent();
       if (st.onchange && !st.handler) {
-        st.handler = function (e) { var h = st.onchange; if (typeof h === 'function') return h.call(self, e); };
+        st.handler = function (e) { var h = st.onchange; if (typeof h === 'function') return native.callAs(st.onchangeBy, h, self, e); };
         EventTarget.prototype.addEventListener.call(this, 'change', st.handler);
         mqlTrack(this, st);
       }
