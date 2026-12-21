@@ -370,6 +370,8 @@ struct page {
 	struct wb_vector *session_areas;
 	uint32_t images_generation;
 	uint32_t laid_out_images;
+	/* The document's svg_reference_generation the inline svg elements were last marked at (page_svg_references_mark). */
+	uint32_t svg_reference_seen;
 	struct wb_vector sheets;
 	struct wb_vector link_events;
 	uint32_t sheets_generation;
@@ -937,6 +939,7 @@ struct page_svg_paint {
 };
 uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
 uint64_t page_svg_markup_digest(const struct dom_element *svg);
+int page_svg_has_references(const struct dom_element *svg);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
 const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);

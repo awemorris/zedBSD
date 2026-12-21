@@ -97,6 +97,7 @@ static int page_layout_verify(struct page *page, const struct page_layout_args *
 static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
 static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
+static void page_svg_references_mark(struct page *page);
 static void page_layout_count(struct page *page);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute);
 static void page_change_removed(void *context, struct dom_node *node);
@@ -1333,6 +1334,9 @@ page_layout_run(
 	if (error != 0)
 		goto cleanup;
 
+	/* The inline svg elements that name an element by id, laid out (and drawn) again when such an element may have changed. */
+	page_svg_references_mark(page);
+
 	/* The styles of every element a tree is made of, made current before it (the previous layout is the one container sizes come from, so after it was moved aside). */
 	page->restyled = 0;
 	if (page_cache_mode() != PAGE_CACHE_OFF) {
@@ -1870,6 +1874,35 @@ page_layout_previous(
 	if (css_engine_container_lookups(page->css) != 0U)
 		return NULL;
 	return &page->previous_layout;
+}
+
+/*
+ * Marks for a new layout every inline svg element whose picture names an
+ * element by id (page_svg_has_references), when what such a reference draws
+ * may have changed since the last marking (the document's
+ * svg_reference_generation): the box is built again, which draws the
+ * picture again (images.c), and the boxes around it are not taken from the
+ * previous tree.
+ */
+static void
+page_svg_references_mark(
+	struct page *page)
+{
+	struct dom_document *document;
+	struct dom_node *walk;
+	const struct dom_element *element;
+
+	document = page->document;
+	if (document == NULL || document->svg_reference_generation == page->svg_reference_seen)
+		return;
+	page->svg_reference_seen = document->svg_reference_generation;
+	for (walk = document->node.first_child; walk != NULL; walk = dom_shadow_following(walk, &document->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)walk;
+		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && page_svg_has_references(element))
+			dom_changes_mark_layout(walk);
+	}
 }
 
 /* Adds what the layout just built took from the previous tree to the page's counts. */
