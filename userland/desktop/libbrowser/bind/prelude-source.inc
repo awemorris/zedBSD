@@ -5705,6 +5705,7 @@ static const char prelude_source_18[] =
 	"    }\n"
 	"    op('setItem', function setItem(k, v) {\n"
 	"      k = `${k}`;\n"
+	"      if (arguments.length > 1) { v = `${v}`; arguments[1] = v; }\n"
 	"      var o = get(this, k), n;\n"
 	"      arguments[0] = k;\n"
 	"      REFLECT_APPLY(set, this, arguments);\n"
@@ -5782,9 +5783,9 @@ static const char prelude_source_18[] =
 	"        element.dispatchEvent(t);\n"
 	"      });\n"
 	"      return true;\n"
-	"    }\n"
-	"    Object.defineProperty(g.Element.prototype, 'popover', {\n";
+	"    }\n";
 static const char prelude_source_19[] =
+	"    Object.defineProperty(g.Element.prototype, 'popover', {\n"
 	"      get: function () { return kind(this); },\n"
 	"      set: function (v) { if (v === null) this.removeAttribute('popover'); else this.setAttribute('popover', String(v)); },\n"
 	"      configurable: true, enumerable: true\n"
@@ -6115,12 +6116,12 @@ static const char prelude_source_19[] =
 	"        return { k: 'name', uri: nsUri(t.prefix), local: t.local, lower: t.local };\n"
 	"      }\n"
 	"      var tree = parseOr();\n"
-	"      if (peek().k !== 'end') throw syntaxError(src);\n"
+	"      if (peek().k !== 'end') throw syntaxError(src);\n";
+static const char prelude_source_20[] =
 	"      return tree;\n"
 	"    }\n"
 	"\n"
-	"    // ---- the data model\n";
-static const char prelude_source_20[] =
+	"    // ---- the data model\n"
 	"    function parentOf(n) { return n.nodeType === 2 ? n.ownerElement : n.parentNode; }\n"
 	"    function rootOf(n) {\n"
 	"      var p;\n"
@@ -6487,9 +6488,9 @@ static const char prelude_source_20[] =
 	"        if (key !== KEY) throw new TypeError('Illegal constructor');\n"
 	"        hidden(this, '_tree', tree);\n"
 	"      }\n"
-	"      evaluate(contextNode, type, result) {\n"
-	"        if (arguments.length < 1) throw new TypeError(\"Failed to execute 'evaluate' on 'XPathExpression': 1 argument required, but only 0 present.\");\n";
+	"      evaluate(contextNode, type, result) {\n";
 static const char prelude_source_21[] =
+	"        if (arguments.length < 1) throw new TypeError(\"Failed to execute 'evaluate' on 'XPathExpression': 1 argument required, but only 0 present.\");\n"
 	"        checkNode(contextNode, 'XPathExpression');\n"
 	"        return run(this._tree, contextNode, typeArg(type));\n"
 	"      }\n"
@@ -6761,9 +6762,9 @@ static const char prelude_source_21[] =
 	"          if (third !== undefined) height = plainULong(third);\n"
 	"          settings = fourth;\n"
 	"          space = settingsSpace(settings, 'ImageData', 'constructor');\n"
-	"          if (data.length === 0 || data.length % 4 !== 0) throw canvasDOM(\"Failed to construct 'ImageData': The input data length is not a multiple of 4.\", 'InvalidStateError');\n"
-	"          if (width === 0) throw canvasDOM(\"Failed to construct 'ImageData': The source width is zero or not a number.\", 'IndexSizeError');\n";
+	"          if (data.length === 0 || data.length % 4 !== 0) throw canvasDOM(\"Failed to construct 'ImageData': The input data length is not a multiple of 4.\", 'InvalidStateError');\n";
 static const char prelude_source_22[] =
+	"          if (width === 0) throw canvasDOM(\"Failed to construct 'ImageData': The source width is zero or not a number.\", 'IndexSizeError');\n"
 	"          if ((data.length / 4) % width !== 0) throw canvasDOM(\"Failed to construct 'ImageData': The input data length is not a multiple of (4 * width).\", 'IndexSizeError');\n"
 	"          if (height !== undefined && height !== data.length / 4 / width) throw canvasDOM(\"Failed to construct 'ImageData': The input data length is not equal to (4 * width * height).\", 'IndexSizeError');\n"
 	"          height = data.length / 4 / width;\n"
@@ -7004,11 +7005,11 @@ static const char prelude_source_22[] =
 	"          else { rx = Number(item); ry = rx; }\n"
 	"          r.push([rx, ry]);\n"
 	"        }\n"
-	"        if (r.length < 1 || r.length > 4) throw new RangeError(\"Failed to execute 'roundRect' on '\" + O + \"': \" + r.length + ' radii provided. Between one and four radii are necessary.');\n"
+	"        if (r.length < 1 || r.length > 4) throw new RangeError(\"Failed to execute 'roundRect' on '\" + O + \"': \" + r.length + ' radii provided. Between one and four radii are necessary.');\n";
+static const char prelude_source_23[] =
 	"        if (v === null) return;\n"
 	"        for (i = 0; i < r.length; i++) {\n"
-	"          if (!isFinite(r[i][0]) || !isFinite(r[i][1])) return;\n";
-static const char prelude_source_23[] =
+	"          if (!isFinite(r[i][0]) || !isFinite(r[i][1])) return;\n"
 	"        }\n"
 	"        for (i = 0; i < r.length; i++) {\n"
 	"          if (r[i][0] < 0 || r[i][1] < 0) throw new RangeError(\"Failed to execute 'roundRect' on '\" + O + \"': Radius value \" + (r[i][0] < 0 ? r[i][0] : r[i][1]) + ' is negative.');\n"
@@ -7299,11 +7300,11 @@ static const char prelude_source_23[] =
 	"      }\n"
 	"      get closed() { return this._closedPromise; }\n"
 	"      read() {\n"
-	"        var s = this._stream, c, entry, reader = this;\n"
+	"        var s = this._stream, c, entry, reader = this;\n";
+static const char prelude_source_24[] =
 	"        if (!s) return rsReject(new TypeError('This readable stream reader has been released and cannot be used to read from its previous owner stream'));\n"
 	"        s._disturbed = true;\n"
-	"        if (s._state === 'closed') return Promise.resolve({ value: undefined, done: true });\n";
-static const char prelude_source_24[] =
+	"        if (s._state === 'closed') return Promise.resolve({ value: undefined, done: true });\n"
 	"        if (s._state === 'errored') return rsReject(s._storedError);\n"
 	"        c = s._controller;\n"
 	"        if (c._queue.length > 0) {\n"
@@ -7593,12 +7594,12 @@ static const char prelude_source_24[] =
 	"    mediaAccessor(P, 'seekable', function () { return new TimeRanges(mediaRangesToken, native.mediaRanges(this, MEDIA_SEEKABLE)); });\n"
 	"    mediaAccessor(P, 'played', function () { return new TimeRanges(mediaRangesToken, native.mediaRanges(this, MEDIA_PLAYED)); });\n"
 	"    mediaAccessor(P, 'error', function () {\n"
-	"      var code = mediaState(this)[13], current;\n"
+	"      var code = mediaState(this)[13], current;\n";
+static const char prelude_source_25[] =
 	"      if (code === 0) { mediaErrors.delete(this); return null; }\n"
 	"      current = mediaErrors.get(this);\n"
 	"      if (current && current.code === code) return current.object;\n"
-	"      current = { code: code, object: new MediaError(mediaErrorToken, code, native.mediaErrorMessage(this)) };\n";
-static const char prelude_source_25[] =
+	"      current = { code: code, object: new MediaError(mediaErrorToken, code, native.mediaErrorMessage(this)) };\n"
 	"      mediaErrors.set(this, current);\n"
 	"      return current.object;\n"
 	"    });\n"
@@ -7899,13 +7900,13 @@ static const char prelude_source_25[] =
 	"      var end = Number(value);\n"
 	"      if (isNaN(end) || end <= this._windowStart) {\n"
 	"        throw new TypeError(\"Failed to set the 'appendWindowEnd' property on 'SourceBuffer': The provided value is not a number above the append window's start.\");\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_26[] =
 	"      if (this._id === 0 || this._updating) throw mseDOM(\"Failed to set the 'appendWindowEnd' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation, or has been removed.\", 'InvalidStateError');\n"
 	"      this._windowEnd = end;\n"
 	"    }\n"
 	"    appendBuffer(data) {\n"
-	"      var self = this, ms = this._parent, element, flags, operation, held, i;\n";
-static const char prelude_source_26[] =
+	"      var self = this, ms = this._parent, element, flags, operation, held, i;\n"
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'appendBuffer' on 'SourceBuffer': 1 argument required, but only 0 present.\");\n"
 	"      if (this._id === 0 || ms === null) throw mseDOM(\"Failed to execute 'appendBuffer' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n"
 	"      if (this._updating) throw mseDOM(\"Failed to execute 'appendBuffer' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.\", 'InvalidStateError');\n"
@@ -8194,7 +8195,8 @@ static const char prelude_source_26[] =
 	"    return Array.from(v);\n"
 	"  }\n"
 	"  function waDictionary(v, what) {\n"
-	"    if (v === undefined || v === null) return {};\n"
+	"    if (v === undefined || v === null) return {};\n";
+static const char prelude_source_27[] =
 	"    if (typeof v !== 'object' && typeof v !== 'function') throw new TypeError(what + ' is not an object.');\n"
 	"    return v;\n"
 	"  }\n"
@@ -8202,8 +8204,7 @@ static const char prelude_source_26[] =
 	"  // An enumeration the specification has a client ignore the unknown values of: the fallback stands for one.\n"
 	"  function waEnum(v, table, fallback) {\n"
 	"    var s = String(v);\n"
-	"    return Object.prototype.hasOwnProperty.call(table, s) ? table[s] : fallback;\n";
-static const char prelude_source_27[] =
+	"    return Object.prototype.hasOwnProperty.call(table, s) ? table[s] : fallback;\n"
 	"  }\n"
 	"\n"
 	"  // UTF-8 (TextEncoder is not there yet when the prelude runs).\n"
@@ -8510,7 +8511,8 @@ static const char prelude_source_27[] =
 	"  function waCredential(create, clientData, items, extras) {\n"
 	"    var c = new PublicKeyCredential(WA_KEY), r, bits, attach;\n"
 	"    if (create) {\n"
-	"      r = new AuthenticatorAttestationResponse(WA_KEY);\n"
+	"      r = new AuthenticatorAttestationResponse(WA_KEY);\n";
+static const char prelude_source_28[] =
 	"      hidden(r, '_attestation', waBuffer(items[24]));\n"
 	"      hidden(r, '_authData', items[21]);\n"
 	"      hidden(r, '_transports', items[25] ? items[25][0] : 0);\n"
@@ -8519,8 +8521,7 @@ static const char prelude_source_27[] =
 	"      hidden(r, '_authData', waBuffer(items[21]));\n"
 	"      hidden(r, '_signature', waBuffer(items[22]));\n"
 	"      hidden(r, '_userHandle', items[23] ? waBuffer(items[23]) : null);\n"
-	"    }\n";
-static const char prelude_source_28[] =
+	"    }\n"
 	"    hidden(r, '_clientData', clientData);\n"
 	"    attach = items[26] ? items[26][0] : 0;\n"
 	"    hidden(c, '_id', waBase64url(items[20]));\n"
