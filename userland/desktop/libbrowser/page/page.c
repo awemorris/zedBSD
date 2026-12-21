@@ -124,7 +124,7 @@ static int page_parse_html(struct page *page, const unsigned char *bytes, size_t
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, int *pieces);
 static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
 static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
-static int page_location_note(struct page *page, const char *location);
+
 static int page_load_html_typed(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_finish_html(struct page *page, int started);
 static int page_file_xhtml(const char *path);
@@ -537,7 +537,7 @@ page_load_start(
 	}
 
 	/* The location. */
-	error = page_location_note(page, location);
+	error = page_note_location(page, location);
 	if (error != 0)
 		return error;
 
@@ -699,8 +699,8 @@ page_origin_note(
 }
 
 /* Takes the location a document is fetched from as the page's, and fixes the origin from it. */
-static int
-page_location_note(
+int
+page_note_location(
 	struct page *page,
 	const char *location)
 {
@@ -765,7 +765,7 @@ page_load_begin(
 
 	/* The location. */
 	*finish = 0;
-	error = page_location_note(page, location);
+	error = page_note_location(page, location);
 	if (error != 0)
 		return error;
 
@@ -1428,6 +1428,7 @@ page_layout_run(
 			page->layout_serial++;
 		}
 
+		page_frames_fonts_unpainted(page, page->document, &page->layout);
 		page_styles_settle(page);
 		dom_changes_clear_layout(page->document);
 		page->layout_gated = 1;
@@ -1467,6 +1468,7 @@ page_layout_run(
 	/* Only a complete layout advances observable generation and geometry caches. */
 	page->laid_out_generation = page_generation(page);
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
+	page_frames_fonts_unpainted(page, page->document, &page->layout);
 	page_styles_settle(page);
 	page_animations_sync(page);
 	page->laid_out_transition = page->transition_generation;
@@ -1608,6 +1610,9 @@ page_lend_layout(
 		document->fonts_laid_out = 1;
 		page->frame_fonts_due = 1;
 	}
+
+	/* The frames it gives no box to paint are not laid out by painting. */
+	page_frames_fonts_unpainted(page, document, tree);
 
 	/* Succeeded: the tree is laid out. */
 	return 0;

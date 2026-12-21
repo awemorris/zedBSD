@@ -357,6 +357,10 @@ scene_resolve(
 		item = *source;
 		item.x += dx;
 		item.y += dy;
+		if (item.kind == PAINT_GROUP && item.transformed) {
+			item.map_x += dx;
+			item.map_y += dy;
+		}
 
 		/* A video inside a frame's document is not shown by a layer, and its box moves as the frame's item does. */
 		if (depth != 0) {

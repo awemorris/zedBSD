@@ -145,6 +145,9 @@ struct bind_box {
 	int vertical;
 	/* Where the box is painted: x, y, width and height with the transforms' scales of it and its ancestors. */
 	struct bind_rect drawn;
+	/* How far the transforms of the box and of the boxes around it moved x and y from where the layout places the box. */
+	double moved_x;
+	double moved_y;
 	/* Whether the layout makes the box the containing block of the absolute (contains_absolute) or the fixed (contains_fixed) boxes inside it. */
 	int contains_absolute;
 	int contains_fixed;
@@ -445,6 +448,11 @@ struct bind_remote_source {
 	struct dom_element *element;
 };
 
+/* What a frame's window or the page's asks of the other through bind_remote_calls's history: a step recorded, a history.go() (up to the top-level window), a traversal (down to the frame). */
+#define BIND_REMOTE_HISTORY_RECORD	0
+#define BIND_REMOTE_HISTORY_TRAVERSE	1
+#define BIND_REMOTE_HISTORY_GO		2
+
 /* What a caller asks of a window of another agent (bind_remote_calls's info). */
 #define BIND_REMOTE_CLOSED	0
 #define BIND_REMOTE_LENGTH	1
@@ -480,6 +488,12 @@ struct bind_remote_source {
  * receives first; port_close closes an end (the messages that waited for it
  * and the ends they carry are let go); port_forget closes the ends a window
  * is the home of.
+ *
+ * history carries the steps of the page's joint session history between the
+ * agents: from a frame to its top-level window, a step the frame made (RECORD:
+ * a is the entry it left, b the entry it went to) or its history.go() (GO: a is
+ * the delta as a signed number); from the top-level window to the frame the
+ * element of number frame shows, a traversal to an entry (TRAVERSE: a is its handle).
  */
 struct bind_remote_calls {
 	int (*post)(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
@@ -495,6 +509,7 @@ struct bind_remote_calls {
 	void (*port_forget)(void *context, struct bind_window *window);
 	int (*slot)(void *context, int kind, uint64_t frame, size_t index, uint64_t *number);
 	uint64_t (*self)(void *context, int which);
+	int (*history)(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */
@@ -1031,8 +1046,8 @@ char *bind_take_navigation(struct bind_window *window, int *replace, int *policy
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
 /* Appends the referrer URL given with that navigation (1; empty: none), else 0 (the window's own document's applies). */
 int bind_navigation_referrer(const struct bind_window *window, struct wb_buffer *out);
-int bind_window_referrer_url(struct bind_window *window, struct wb_buffer *out);
-int bind_window_referrer_policy(struct bind_window *window);
+int bind_window_referrer_url(const struct bind_window *window, struct wb_buffer *out);
+int bind_window_referrer_policy(const struct bind_window *window);
 int bind_document_referrer_policy(struct dom_document *document);
 int bind_element_referrer_policy(const struct dom_element *element);
 void bind_window_set_referrer_policy(struct bind_window *window, int policy);

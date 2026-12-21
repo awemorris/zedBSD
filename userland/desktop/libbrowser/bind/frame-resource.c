@@ -16,7 +16,7 @@
 #include <string.h>
 
 static int frame_document_base(struct dom_document *document, struct wb_buffer *out);
-static int frame_referrer_walk(struct bind_window *window, struct wb_buffer *out, int *policy);
+static int frame_referrer_walk(const struct bind_window *window, struct wb_buffer *out, int *policy);
 static int frame_attribute_policy(const struct dom_element *element, const char *name, int form, struct wb_buffer *text);
 static int frame_document_origin(struct bind_window *parent, unsigned sandbox, struct dom_document *document, const struct bind_origin *initiator, int blocked, struct bind_origin *origin);
 
@@ -67,7 +67,7 @@ bind_document_url(
  */
 int
 bind_window_referrer_url(
-	struct bind_window *window,
+	const struct bind_window *window,
 	struct wb_buffer *out)
 {
 	return frame_referrer_walk(window, out, NULL);
@@ -80,7 +80,7 @@ bind_window_referrer_url(
  */
 int
 bind_window_referrer_policy(
-	struct bind_window *window)
+	const struct bind_window *window)
 {
 	struct wb_buffer scratch;
 	int policy;
@@ -100,11 +100,11 @@ bind_window_referrer_policy(
  */
 static int
 frame_referrer_walk(
-	struct bind_window *window,
+	const struct bind_window *window,
 	struct wb_buffer *out,
 	int *policy)
 {
-	struct bind_window *current;
+	const struct bind_window *current;
 	int error;
 
 	current = window;

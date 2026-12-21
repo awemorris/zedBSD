@@ -655,16 +655,16 @@ frame_fonts_ready(
 	struct bind_window *window,
 	unsigned depth)
 {
-	struct dom_node *walk;
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
 	struct bind_window *child;
 	struct dom_document *document;
 	struct dom_document *found;
 
 	if (window->detached || window->document == NULL || depth >= 64U)
 		return NULL;
-	walk = window->document->node.first_child;
-	while (walk != NULL) {
-		child = bind_frame_child(walk);
+	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
 		if (child != NULL && !child->detached && child->document != NULL) {
 			document = child->document;
 			if (!document->fonts_settled && document->fonts_laid_out && document->view == child &&
@@ -674,9 +674,70 @@ frame_fonts_ready(
 			if (found != NULL)
 				return found;
 		}
-		walk = dom_shadow_following(walk, &window->document->node);
 	}
 	return NULL;
+}
+
+/*
+ * Tells whether the document of a frame or of a frame under it still waits for its first layout; told to take them,
+ * takes them all as laid out, since no painting lays out a frame whose box is not painted.
+ */
+static int
+frame_fonts_unlaid(
+	struct page *page,
+	struct bind_window *window,
+	unsigned depth,
+	int take)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+	struct dom_document *document;
+	int found;
+
+	if (window->detached || window->document == NULL || depth >= 64U)
+		return 0;
+	document = window->document;
+	found = !document->fonts_settled && !document->fonts_laid_out && document->view == window;
+	if (found && !take)
+		return 1;
+	if (found) {
+		document->fonts_laid_out = 1;
+		page->frame_fonts_due = 1;
+	}
+	for (walk = dom_embedder_first(&cursor, document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child != NULL && frame_fonts_unlaid(page, child, depth + 1U, take) && !take)
+			return 1;
+	}
+	return found;
+}
+
+/*
+ * After a document is laid out into a tree: the documents of its frames that the tree gives no box to paint (none, an
+ * empty one or a hidden one) are never laid out by painting, so their document.fonts.ready waits for no layout.
+ */
+void
+page_frames_fonts_unpainted(
+	struct page *page,
+	struct dom_document *document,
+	const struct layout_tree *tree)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+	const struct layout_box *box;
+
+	for (walk = dom_embedder_first(&cursor, document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		/* Only a frame with a document under it that still waits for its first layout is looked for in the tree. */
+		child = bind_frame_child(&walk->node);
+		if (child == NULL || !frame_fonts_unlaid(page, child, 0U, 0))
+			continue;
+		box = layout_box_of(tree, &walk->node);
+		if (box != NULL && box->width > 0 && box->height > 0 && box->style->visibility == 0)
+			continue;
+		(void)frame_fonts_unlaid(page, child, 0U, 1);
+	}
 }
 
 /*
@@ -3588,16 +3649,18 @@ page_frames_generation_count(
 /*
  * Finds the node under a point of the page (document coordinates in pixels), going into the documents of the iframes
  * it is in: the node (text too), how far the point's document is from the page's top left (a frame's content box)
- * and the layout the node is in (the page's, or its frame's).  NULL when the page has no box there.
+ * and the layout the node is in (the page's, or its frame's).  NULL when the page has no box there.  With image_maps
+ * a point on an img with an image map is the area of the map it is in, as an event's target is.
  */
-struct dom_node *
-page_hit_node_in(
+static struct dom_node *
+frame_hit_node(
 	struct page *page,
 	int x,
 	int y,
 	int *offset_x,
 	int *offset_y,
-	const struct layout_tree **found)
+	const struct layout_tree **found,
+	int image_maps)
 {
 	const struct layout_tree *tree;
 	const struct layout_box *box;
@@ -3653,10 +3716,39 @@ page_hit_node_in(
 
 	/* Inside an inline svg, the SVG element drawn at the point. */
 	node = page_hit_svg(tree, node, px, py);
+	if (image_maps)
+		node = page_hit_image_map(tree, node, px, py);
 	*offset_x = (int)layout_to_px(left);
 	*offset_y = (int)layout_to_px(top);
 	*found = tree;
 	return node;
+}
+
+/* Finds the node under a point of the page, as frame_hit_node does without the areas of image maps. */
+struct dom_node *
+page_hit_node_in(
+	struct page *page,
+	int x,
+	int y,
+	int *offset_x,
+	int *offset_y,
+	const struct layout_tree **found)
+{
+	return frame_hit_node(page, x, y, offset_x, offset_y, found, 0);
+}
+
+/* Finds the node an event at a point of the page (document coordinates in pixels) targets: the area of an image map where the point is in one. */
+struct dom_node *
+page_hit_target(
+	struct page *page,
+	int x,
+	int y)
+{
+	const struct layout_tree *found;
+	int offset_x;
+	int offset_y;
+
+	return frame_hit_node(page, x, y, &offset_x, &offset_y, &found, 1);
 }
 
 /*
