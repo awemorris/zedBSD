@@ -257,10 +257,10 @@ shell_touch_event(
 		if (error == 0 && touch->followed > 0U)
 			touch->followed--;
 
-		/* The page's finger is lifted (before the tap it may make). */
+		/* The page's finger is lifted where it was last, as a lift has no place of its own (before the tap it may make). */
 		finger = touch_finger_find(touch, event->id);
 		if (finger != NULL) {
-			touch_page(touch, SHELL_TOUCH_PAGE_UP, finger->contact, 0, event->x, event->y);
+			touch_page(touch, SHELL_TOUCH_PAGE_UP, finger->contact, 0, finger->x, finger->y);
 			touch->last_contact = finger->contact;
 			finger->used = 0;
 		}
