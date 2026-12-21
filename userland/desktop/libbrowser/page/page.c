@@ -1307,6 +1307,8 @@ page_layout_run(
 
 	/* No layout is the last one again until the gate says so. */
 	page->layout_gated = 0;
+	if (page->motions != NULL)
+		css_motions_layout_begin(page->motions);
 
 	/*
 	 * The layout: the old one is kept while the new one is made, for the
@@ -1431,6 +1433,8 @@ page_layout_run(
 
 		page_frames_fonts_unpainted(page, page->document, &page->layout);
 		page_styles_settle(page);
+		if (css_motions_running(page->motions))
+			page_animations_sync(page);
 		dom_changes_clear_layout(page->document);
 		page->layout_gated = 1;
 		page->cache.gated++;
@@ -1702,6 +1706,8 @@ page_layout_work(
 		page->previous_layout = page->layout;
 		page->previous_laid_out = 1;
 		memset(&page->layout, 0, sizeof(page->layout));
+		if (page->motions != NULL)
+			css_motions_layout_retry(page->motions);
 		css_engine_forget_styles(page->css);
 		page->cache.layouts++;
 		error = layout_build_reusing(&page->layout, NULL, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
@@ -2391,7 +2397,7 @@ page_transition_add(
 	page_transition_add_entry(build, property, canonical, delay, duration);
 }
 
-/* Adds the entries of a property name of a transition (the longhands a name stands for: all, margin and padding give theirs). */
+/* Adds the entries of a property name of a transition (the longhands a name stands for: all, inset, margin and padding give theirs). */
 static void
 page_transition_expand(
 	struct page_transition_build *build,
@@ -2408,6 +2414,11 @@ page_transition_expand(
 	if (strcmp(name, "all") == 0) {
 		for (index = 0; index < build->cache->all_count; index++)
 			page_transition_add_entry(build, build->cache->all_properties[index], build->cache->all_names[index], delay, duration);
+		return;
+	}
+	if (strcmp(name, "inset") == 0) {
+		for (index = 0; index < 4U; index++)
+			page_transition_add(build, sides[index], delay, duration);
 		return;
 	}
 	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
