@@ -61,6 +61,9 @@ static const struct bind_operation character_data_operations[] = {
 	{ "deleteData", 2, text_delete_data },
 	{ "replaceData", 3, text_replace_data },
 	{ "remove", 0, bind_remove },
+	{ "before", 0, bind_before },
+	{ "after", 0, bind_after },
+	{ "replaceWith", 0, bind_replace_with },
 	{ NULL, 0, NULL }
 };
 
@@ -114,6 +117,9 @@ static const struct bind_attribute doctype_attributes[] = {
  */
 static const struct bind_operation doctype_operations[] = {
 	{ "remove", 0, bind_remove },
+	{ "before", 0, bind_before },
+	{ "after", 0, bind_after },
+	{ "replaceWith", 0, bind_replace_with },
 	{ NULL, 0, NULL }
 };
 

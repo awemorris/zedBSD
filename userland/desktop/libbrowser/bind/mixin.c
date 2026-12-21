@@ -295,6 +295,163 @@ bind_remove(
 	return 0;
 }
 
+/* Where ChildNode's before, after and replaceWith put the nodes of their arguments. */
+enum mixin_place {
+	MIXIN_BEFORE,
+	MIXIN_AFTER,
+	MIXIN_REPLACE
+};
+
+/* Reports the nearest sibling of node, toward its previous or its next, that is not among the arguments. */
+static struct dom_node *
+mixin_viable_sibling(
+	struct dom_node *node,
+	int previous,
+	const vm_value *args,
+	unsigned count)
+{
+	struct dom_node *sibling;
+	unsigned index;
+
+	/* Each sibling is compared with the node of every argument. */
+	sibling = previous ? node->previous : node->next;
+	while (sibling != NULL) {
+		for (index = 0; index < count; index++) {
+			if (bind_node_of(args[index]) == sibling)
+				break;
+		}
+		if (index == count)
+			break;
+		sibling = previous ? sibling->previous : sibling->next;
+	}
+
+	/* The sibling, or NULL at the end. */
+	return sibling;
+}
+
+/*
+ * Puts the nodes and strings (as text) of the arguments before a node,
+ * after it, or in its place (ChildNode's before, after and replaceWith).
+ * A node without a parent is left as it is.
+ */
+static int
+mixin_place_nodes(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	enum mixin_place place,
+	vm_value *result)
+{
+	struct bind_converted converted;
+	struct dom_node *node;
+	struct dom_node *parent;
+	struct dom_node *viable;
+	struct dom_node *reference;
+	struct vm_cell *roots[2];
+	struct vm_heap *heap;
+	unsigned registered;
+	int status;
+
+	/* The node, and its parent; without one nothing happens. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_this_node(realm, this_value, &node);
+	if (status != 0)
+		return status;
+	parent = node->parent;
+	if (parent == NULL)
+		return 0;
+
+	/* The sibling the nodes go next to is found before the arguments leave their places. */
+	viable = mixin_viable_sibling(node, place == MIXIN_BEFORE, args, count);
+
+	/* The parent and that sibling outlive the script that a conversion to a string can run. */
+	heap = parent->document->heap;
+	roots[0] = &parent->cell;
+	roots[1] = viable != NULL ? &viable->cell : NULL;
+	registered = 0;
+	status = vm_heap_add_root(heap, &roots[0]);
+	if (status == 0) {
+		registered++;
+		status = vm_heap_add_root(heap, &roots[1]);
+		if (status == 0)
+			registered++;
+	}
+	if (status != 0)
+		goto cleanup;
+
+	/* The arguments become one node. */
+	status = bind_convert_nodes(realm, node, args, count, &converted);
+	if (status != 0)
+		goto cleanup;
+
+	/* The node of the arguments takes the place of a node that is still the parent's child, unless it is that node itself. */
+	if (place == MIXIN_REPLACE && node->parent == parent && converted.node != node) {
+		status = bind_validate_replace(realm, parent, converted.node, node);
+		if (status == 0)
+			status = bind_frames_unload(node, 1);
+		if (status == 0 && converted.node->parent != NULL)
+			status = bind_frames_unload(converted.node, 1);
+		if (status == 0 && node->parent != parent)
+			status = bind_insert(realm, parent, converted.node, viable);
+		else if (status == 0)
+			status = bind_replace_child(realm, parent, converted.node, node);
+		bind_converted_nodes_release(&converted);
+		goto cleanup;
+	}
+
+	/* Otherwise it goes before the sibling found first: after it, for before. */
+	reference = viable;
+	if (place == MIXIN_BEFORE)
+		reference = viable != NULL ? viable->next : parent->first_child;
+	status = bind_insert(realm, parent, converted.node, reference);
+	bind_converted_nodes_release(&converted);
+
+cleanup:
+	/* The roots go, whatever happened. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
+	return status;
+}
+
+/* Inserts nodes and strings (as text) before a node among its siblings (before). */
+int
+bind_before(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return mixin_place_nodes(realm, this_value, args, count, MIXIN_BEFORE, result);
+}
+
+/* Inserts nodes and strings (as text) after a node among its siblings (after). */
+int
+bind_after(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return mixin_place_nodes(realm, this_value, args, count, MIXIN_AFTER, result);
+}
+
+/* Replaces a node with nodes and strings (as text) (replaceWith). */
+int
+bind_replace_with(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return mixin_place_nodes(realm, this_value, args, count, MIXIN_REPLACE, result);
+}
+
 /*
  * Reports the element before a node among its siblings
  * (previousElementSibling).
