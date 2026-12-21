@@ -2094,7 +2094,7 @@ front_loop(
 			wb_mutex_lock(&front->lock);
 			idle = front->items.count == 0 && !front->rung && !front->ending && !front->opportunity;
 			wb_mutex_unlock(&front->lock);
-			if (idle && view_idle_collect(front->view)) {
+			if (idle && view_idle_collect(front->view, timeout)) {
 				timeout = browser_view_timeout(front->view);
 				if (front->settling != NULL)
 					front_settled(front, &timeout);

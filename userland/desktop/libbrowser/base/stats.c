@@ -68,6 +68,8 @@ static const char *const stats_names[] = {
 	"js.gc.count",
 	"js.gc.us",
 	"js.gc.max.us",
+	"js.gc.idle.count",
+	"js.gc.idle.us",
 	"js.gc.sweep.lazy.us",
 	"js.gc.sweep.deferred.blocks",
 	"js.gc.sweep.deferred.bytes",

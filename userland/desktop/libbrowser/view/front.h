@@ -245,8 +245,8 @@ struct view_frames *view_front_frames(struct view_front *front);
 /* The view's side (view.c): the front a view runs under, its loader and its state. */
 void view_attach_front(struct browser_view *view, struct view_front *front);
 struct view_front *view_front_of(const struct browser_view *view);
-/* Collects the page's heap while the view waits, when its collection is due soon (vm_heap_idle_collect); whether it did. */
-int view_idle_collect(struct browser_view *view);
+/* Collects the page's heap while the view waits at most wait_ms (negative: no bound), when its collection is due soon (vm_heap_idle_collect); whether it did. */
+int view_idle_collect(struct browser_view *view, int wait_ms);
 struct net_loader *view_loader(const struct browser_view *view);
 struct view_stats *view_stats_of(struct browser_view *view);
 void view_close_page(struct browser_view *view);

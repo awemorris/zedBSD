@@ -376,8 +376,9 @@ struct interpreter;
 /*
  * VM_CELL_SIZED says a cell of the type may be larger than a block's
  * cells (its size varies, or is past VM_SMALL_MAX): the write barrier
- * looks for its card among the large cells, and a type without the flag
- * never gets a large cell (the heap aborts).
+ * looks for its card among the large cells, and a type with a trace but
+ * without the flag never gets a large cell (the heap aborts; a type without
+ * a trace has no references, so its cells are never a barrier's owner).
  */
 #define VM_CELL_SIZED		0x2U
 
@@ -947,7 +948,7 @@ int vm_stack_check(struct vm_realm *realm);
 void *vm_heap_alloc(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
 void vm_heap_collect(struct vm_heap *heap);
 size_t vm_heap_idle_sweep(struct vm_heap *heap, uint64_t budget_us);
-int vm_heap_idle_collect(struct vm_heap *heap);
+int vm_heap_idle_collect(struct vm_heap *heap, int64_t wait_us);
 void vm_heap_set_stress(struct vm_heap *heap, int on);
 void vm_heap_set_pressure(struct vm_heap *heap, vm_pressure pressure, void *context);
 void vm_heap_mark(struct vm_heap *heap, struct vm_cell *cell);

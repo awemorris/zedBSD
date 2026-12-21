@@ -310,6 +310,10 @@ struct vm_heap {
 	/* The live bytes the last collection left, as added to the process's counter. */
 	size_t stats_live_bytes;
 
+	/* How long the last collection took, in microseconds, and 1 while a collection runs because the heap's thread waits (vm_heap_idle_collect). */
+	int64_t last_collect_us;
+	int idle_collect;
+
 	/* The heap's atoms. */
 	struct vm_atom_table atoms;
 

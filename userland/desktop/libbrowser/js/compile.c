@@ -1030,6 +1030,8 @@ js_module_instantiate(
 			return ENOMEM;
 		closure->source = module->function->source;
 		closure->scope = module->function->scope;
+		vm_heap_barrier_value(module->realm->heap, &closure->object.cell, closure->source);
+		vm_heap_barrier_value(module->realm->heap, &closure->object.cell, closure->scope);
 		vm_env_slots(module->env)[module->functions[index].slot] = vm_value_cell(closure);
 		vm_heap_barrier(module->realm->heap, &module->env->cell, &closure->object.cell);
 	}

@@ -1045,9 +1045,10 @@ template_fill_cell(
 		if (string == NULL)
 			return ENOMEM;
 		target->name = string;
+		vm_heap_barrier(heap, &target->cell, string);
 	}
 
-	/* The constants. */
+	/* The constants, each with its barrier before the next allocation (the unit may be older than the cells made for it). */
 	for (constant = 0; constant < source->constant_count; constant++) {
 		/* A number, undefined, null or a boolean is the same in every heap. */
 		if (source->constants[constant].kind == TEMPLATE_VALUE) {
@@ -1061,6 +1062,7 @@ template_fill_cell(
 			if (string == NULL)
 				return ENOMEM;
 			target->constants[constant] = vm_value_cell(string);
+			vm_heap_barrier(heap, &target->cell, string);
 			continue;
 		}
 
@@ -1070,6 +1072,7 @@ template_fill_cell(
 			if (big == NULL)
 				return ENOMEM;
 			target->constants[constant] = vm_value_cell(big);
+			vm_heap_barrier(heap, &target->cell, big);
 			continue;
 		}
 
@@ -1081,10 +1084,8 @@ template_fill_cell(
 				return ENOMEM;
 		}
 		target->constants[constant] = vm_value_cell(made[child]);
+		vm_heap_barrier(heap, &target->cell, made[child]);
 	}
-
-	/* The unit may be older than the cells made for it. */
-	vm_heap_barrier_owner(heap, &target->cell);
 
 	/* Succeeded: the unit is filled. */
 	return 0;

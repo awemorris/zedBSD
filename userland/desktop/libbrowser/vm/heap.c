@@ -554,11 +554,17 @@ vm_heap_collect(
 	heap->allocated_since = 0;
 	heap->collections++;
 
-	/* Counts the collection, and the live bytes it left against the last ones. */
+	/* Counts the collection (one the waiting thread ran apart: it held up nothing), and the live bytes it left against the last ones. */
 	elapsed = wb_stats_now_us() - started;
-	wb_stats_add(WB_STAT_JS_GC_COUNT, 1);
-	wb_stats_add(WB_STAT_JS_GC_US, elapsed);
-	wb_stats_max(WB_STAT_JS_GC_MAX_US, elapsed);
+	heap->last_collect_us = elapsed;
+	if (heap->idle_collect) {
+		wb_stats_add(WB_STAT_JS_GC_IDLE_COUNT, 1);
+		wb_stats_add(WB_STAT_JS_GC_IDLE_US, elapsed);
+	} else {
+		wb_stats_add(WB_STAT_JS_GC_COUNT, 1);
+		wb_stats_add(WB_STAT_JS_GC_US, elapsed);
+		wb_stats_max(WB_STAT_JS_GC_MAX_US, elapsed);
+	}
 	wb_stats_add(WB_STAT_JS_LIVE_BYTES, (int64_t)heap->live_bytes - (int64_t)heap->stats_live_bytes);
 	heap->stats_live_bytes = heap->live_bytes;
 
@@ -1923,12 +1929,12 @@ heap_alloc_large(
 	void *memory;
 	int error;
 
-	/* Only a type that says its cells may be large gets one: the write barrier finds such a cell's card by its type. */
-	if (type == NULL) {
-		fprintf(stderr, "browser: a large cell without a type\n");
-		abort();
-	}
-	if ((type->flags & VM_CELL_SIZED) == 0U) {
+	/*
+	 * A type whose cells refer to others (it has a trace) gets a large cell
+	 * only when it says its cells may be large: the write barrier finds such
+	 * an owner's card by its type.  A cell without a trace is never an owner.
+	 */
+	if (type != NULL && type->trace != NULL && (type->flags & VM_CELL_SIZED) == 0U) {
 		fprintf(stderr, "browser: a large cell of type %s, which is not VM_CELL_SIZED\n", type->name);
 		abort();
 	}
@@ -2759,24 +2765,32 @@ vm_heap_idle_sweep(
  * Collects while the heap's thread waits, when the bytes allocated since the
  * last collection have passed three quarters of the threshold: the
  * collection that would soon start in an allocation does not fall on the
- * next input then.  Reports whether it collected.  Only the thread that owns
- * the heap calls it, between its rounds of work; a heap that is lent, or
- * collects at every allocation, is left alone.
+ * next input then.  wait_us is how long the thread may wait (negative: no
+ * bound); a collection is run only when the last one took less, so that it
+ * does not hold up the next timer.  Reports whether it collected.  Only the
+ * thread that owns the heap calls it, between its rounds of work; a heap
+ * that is lent, or collects at every allocation, is left alone.  The
+ * collection is counted apart (js.gc.idle.*).
  */
 int
 vm_heap_idle_collect(
-	struct vm_heap *heap)
+	struct vm_heap *heap,
+	int64_t wait_us)
 {
 	/* Only the thread that owns the heap collects it, between collections. */
 	if (heap->collecting || heap->lent != 0U || heap_borrower)
 		return 0;
 
-	/* Not due soon. */
+	/* Not due soon, or not in the time there is. */
 	if (heap->threshold == 0U || heap->allocated_since < heap->threshold - heap->threshold / 4U)
+		return 0;
+	if (wait_us >= 0 && heap->last_collect_us >= wait_us)
 		return 0;
 
 	/* The collection. */
+	heap->idle_collect = 1;
 	vm_heap_collect(heap);
+	heap->idle_collect = 0;
 	return 1;
 }
 
