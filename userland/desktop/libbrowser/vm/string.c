@@ -69,6 +69,9 @@ static struct vm_string *string_concat_buffered(struct vm_heap *heap, const stru
 static struct vm_string_buffer *string_buffer_alloc(struct vm_heap *heap, size_t capacity, size_t unit_size);
 static void string_copy_units(void *destination, int destination_wide, const struct vm_string *source);
 static const void *string_characters(const struct vm_string *string);
+static PORTABLE_ALWAYS_INLINE struct vm_string *string_alloc(struct vm_heap *heap, size_t length, int wide, int old);
+static PORTABLE_ALWAYS_INLINE struct vm_string *string_from_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length, int old);
+static PORTABLE_ALWAYS_INLINE struct vm_string *string_from_units(struct vm_heap *heap, const uint16_t *units, size_t length, int old);
 
 /*
  * The type of every string cell: a string owns nothing outside its cell,
@@ -100,17 +103,19 @@ vm_string_from_latin1(
 	const unsigned char *bytes,
 	size_t length)
 {
-	struct vm_string *string;
+	/* A string like any other cell. */
+	return string_from_latin1(heap, bytes, length, 0);
+}
 
-	/* Allocates a narrow string and copies the bytes. */
-	string = vm_string_alloc(heap, length, 0);
-	if (string == NULL)
-		return NULL;
-	if (length != 0)
-		memcpy(vm_string_latin1_mutable(string), bytes, length);
-
-	/* Succeeded: the string holds the bytes. */
-	return string;
+/* Makes a string of Latin-1 bytes among the old cells (one that becomes an atom). */
+struct vm_string *
+vm_string_from_latin1_old(
+	struct vm_heap *heap,
+	const unsigned char *bytes,
+	size_t length)
+{
+	/* A string that is never young. */
+	return string_from_latin1(heap, bytes, length, 1);
 }
 
 /*
@@ -123,6 +128,50 @@ vm_string_from_units(
 	const uint16_t *units,
 	size_t length)
 {
+	/* A string like any other cell. */
+	return string_from_units(heap, units, length, 0);
+}
+
+/* Makes a string of UTF-16 units among the old cells (one that becomes an atom). */
+struct vm_string *
+vm_string_from_units_old(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length)
+{
+	/* A string that is never young. */
+	return string_from_units(heap, units, length, 1);
+}
+
+/* Makes a string of Latin-1 bytes, among the old cells when old is set. */
+static PORTABLE_ALWAYS_INLINE struct vm_string *
+string_from_latin1(
+	struct vm_heap *heap,
+	const unsigned char *bytes,
+	size_t length,
+	int old)
+{
+	struct vm_string *string;
+
+	/* Allocates a narrow string and copies the bytes. */
+	string = string_alloc(heap, length, 0, old);
+	if (string == NULL)
+		return NULL;
+	if (length != 0)
+		memcpy(vm_string_latin1_mutable(string), bytes, length);
+
+	/* Succeeded: the string holds the bytes. */
+	return string;
+}
+
+/* Makes a string of UTF-16 units (narrowed when they all fit a byte), among the old cells when old is set. */
+static PORTABLE_ALWAYS_INLINE struct vm_string *
+string_from_units(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	int old)
+{
 	struct vm_string *string;
 	unsigned char *narrow;
 	size_t index;
@@ -130,7 +179,7 @@ vm_string_from_units(
 
 	/* Allocates the narrow form when the units allow it. */
 	fits = string_fits_latin1(units, length);
-	string = vm_string_alloc(heap, length, !fits);
+	string = string_alloc(heap, length, !fits, old);
 	if (string == NULL)
 		return NULL;
 
@@ -469,7 +518,7 @@ string_trace(
 		return;
 
 	/* Keeps the characters. */
-	vm_heap_mark(heap, &buffered->buffer->cell);
+	VM_HEAP_VISIT_FIELD(heap, buffered->buffer);
 }
 
 /*
@@ -753,8 +802,64 @@ vm_string_alloc(
 	size_t length,
 	int wide)
 {
+	/* A string like any other cell. */
+	return string_alloc(heap, length, wide, 0);
+}
+
+/*
+ * Allocates a string as vm_string_alloc does, among the old cells: one that
+ * becomes an atom, which is never moved.
+ */
+struct vm_string *
+vm_string_alloc_old(
+	struct vm_heap *heap,
+	size_t length,
+	int wide)
+{
+	/* A string that is never young. */
+	return string_alloc(heap, length, wide, 1);
+}
+
+/*
+ * Copies a string into a new ordinary string among the old cells (to be
+ * made an atom), with its characters in the same form and its hash.
+ */
+struct vm_string *
+vm_string_copy_old(
+	struct vm_heap *heap,
+	struct vm_string *string)
+{
+	struct vm_string *copy;
+	uint32_t hash;
+	int wide;
+
+	/* The copy, in the source's form (allocating may collect; the caller keeps the source). */
+	hash = vm_string_hash(string);
+	wide = (string->flags & VM_STRING_WIDE) != 0;
+	copy = string_alloc(heap, string->length, wide, 1);
+	if (copy == NULL)
+		return NULL;
+
+	/* The characters, and the hash already known. */
+	string_copy_units(copy + 1, wide, string);
+	copy->hash = hash;
+	copy->flags |= VM_STRING_HASHED;
+
+	/* Succeeded: the copy has the source's characters. */
+	return copy;
+}
+
+/* Allocates a string's cell, among the old cells when old is set; the characters are left zero (inlined: the common allocation pays no extra call). */
+static PORTABLE_ALWAYS_INLINE struct vm_string *
+string_alloc(
+	struct vm_heap *heap,
+	size_t length,
+	int wide,
+	int old)
+{
 	struct vm_string *string;
 	size_t unit_size;
+	size_t size;
 
 	/* Refuses a string longer than a string may be. */
 	if (length > STRING_MAX_LENGTH)
@@ -764,7 +869,12 @@ vm_string_alloc(
 	unit_size = 1;
 	if (wide)
 		unit_size = 2;
-	string = vm_heap_alloc(heap, &vm_string_type, sizeof(*string) + length * unit_size);
+	size = sizeof(*string) + length * unit_size;
+	if (old) {
+		string = vm_heap_alloc_old(heap, &vm_string_type, size);
+	} else {
+		string = vm_heap_alloc(heap, &vm_string_type, size);
+	}
 	if (string == NULL)
 		return NULL;
 

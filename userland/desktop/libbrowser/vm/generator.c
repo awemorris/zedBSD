@@ -594,24 +594,31 @@ generator_trace(
 {
 	struct vm_generator *generator;
 	uint32_t index;
+	int raw;
 
 	/* The function and the header's values. */
 	generator = (struct vm_generator *)cell;
 	if (generator->function != NULL)
-		vm_heap_mark(heap, &generator->function->object.cell);
-	vm_heap_mark_value(heap, generator->this_value);
-	vm_heap_mark_value(heap, generator->new_target);
-	vm_heap_mark_value(heap, generator->promise);
+		VM_HEAP_VISIT_FIELD(heap, generator->function);
+	vm_heap_visit_value(heap, &generator->this_value);
+	vm_heap_visit_value(heap, &generator->new_target);
+	vm_heap_visit_value(heap, &generator->promise);
 
 	/* An async generator's waiting requests (each marks the next). */
 	if (generator->queue_first != NULL)
-		vm_heap_mark(heap, &generator->queue_first->cell);
+		VM_HEAP_VISIT_FIELD(heap, generator->queue_first);
 
-	/* The registers kept while it is suspended. */
+	/* The registers kept while it is suspended: values, unless its code keeps raw numbers in them (then each word that points into a cell pins it). */
 	if (generator->registers == NULL)
 		return;
-	for (index = 0; index < generator->register_count; index++)
-		vm_heap_mark_value(heap, generator->registers[index]);
+	raw = generator->function != NULL && (generator->function->code->flags & VM_CODE_RAW) != 0U;
+	for (index = 0; index < generator->register_count; index++) {
+		if (raw) {
+			vm_heap_mark_word(heap, (uintptr_t)generator->registers[index]);
+			continue;
+		}
+		vm_heap_visit_value(heap, &generator->registers[index]);
+	}
 }
 
 /* Frees the registers a dead generator kept. */
@@ -837,8 +844,8 @@ generator_delegate_trace(
 
 	/* The actual iterator and the cached next method can be independently collectible. */
 	state = (struct generator_delegate *)cell;
-	vm_heap_mark_value(heap, state->iterator);
-	vm_heap_mark_value(heap, state->next);
+	vm_heap_visit_value(heap, &state->iterator);
+	vm_heap_visit_value(heap, &state->next);
 }
 
 /* Marks what a request waiting at an async generator refers to. */
@@ -852,9 +859,9 @@ async_request_trace(
 	/* The next request, the value it brings and the promise of its result. */
 	request = (struct vm_async_request *)cell;
 	if (request->next != NULL)
-		vm_heap_mark(heap, &request->next->cell);
-	vm_heap_mark_value(heap, request->value);
-	vm_heap_mark_value(heap, request->promise);
+		VM_HEAP_VISIT_FIELD(heap, request->next);
+	vm_heap_visit_value(heap, &request->value);
+	vm_heap_visit_value(heap, &request->promise);
 }
 
 /*

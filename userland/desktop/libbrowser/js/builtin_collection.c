@@ -96,11 +96,11 @@ static uint32_t collection_bits(const struct vm_realm *realm);
 static int collection_define(struct vm_realm *realm, struct vm_object *object, const char *name, unsigned length, vm_native native, uint32_t bit, struct vm_function **function);
 static int collection_weak_key(vm_value key);
 static vm_value collection_normalize(vm_value key);
-static uint32_t collection_hash(vm_value key);
+static uint32_t collection_hash(struct vm_heap *heap, vm_value key);
 static int collection_same(vm_value left, vm_value right);
 static uint32_t collection_find(const struct collection_table *table, vm_value key, uint32_t hash);
-static int collection_put(struct collection_table *table, vm_value key, vm_value value);
-static int collection_remove(struct collection_table *table, vm_value key);
+static int collection_put(struct vm_heap *heap, struct collection_table *table, vm_value key, vm_value value);
+static int collection_remove(struct vm_heap *heap, struct collection_table *table, vm_value key);
 static int collection_grow(struct collection_table *table);
 static int collection_rehash(struct collection_table *table, uint32_t bucket_count);
 
@@ -227,8 +227,8 @@ collection_trace(
 	/* Each entry's key and value (a removed one has neither). */
 	table = (struct collection_table *)cell;
 	for (index = 0; index < table->count; index++) {
-		vm_heap_mark_value(heap, table->entries[index].key);
-		vm_heap_mark_value(heap, table->entries[index].value);
+		vm_heap_visit_value(heap, &table->entries[index].key);
+		vm_heap_visit_value(heap, &table->entries[index].value);
 	}
 }
 
@@ -600,7 +600,7 @@ collection_get(
 
 	/* The key's entry. */
 	key = collection_normalize(js_argument(args, count, 0));
-	found = collection_find(table, key, collection_hash(key));
+	found = collection_find(table, key, collection_hash(realm->heap, key));
 	if (found != COLLECTION_NONE)
 		*result = table->entries[found].value;
 
@@ -639,7 +639,7 @@ collection_set(
 	}
 
 	/* The entry. */
-	status = collection_put(table, collection_normalize(key), js_argument(args, count, 1));
+	status = collection_put(realm->heap, table, collection_normalize(key), js_argument(args, count, 1));
 	if (status != 0)
 		return status;
 	vm_heap_barrier_value(realm->heap, &table->cell, key);
@@ -682,7 +682,7 @@ collection_add(
 
 	/* The entry, whose value is its key. */
 	key = collection_normalize(key);
-	status = collection_put(table, key, key);
+	status = collection_put(realm->heap, table, key, key);
 	if (status != 0)
 		return status;
 	vm_heap_barrier_value(realm->heap, &table->cell, key);
@@ -714,7 +714,7 @@ collection_has(
 
 	/* The key's entry. */
 	key = collection_normalize(js_argument(args, count, 0));
-	found = collection_find(table, key, collection_hash(key));
+	found = collection_find(table, key, collection_hash(realm->heap, key));
 	if (found != COLLECTION_NONE)
 		*result = VM_VALUE_TRUE;
 
@@ -742,7 +742,7 @@ collection_delete(
 		return status;
 
 	/* The removal. */
-	removed = collection_remove(table, collection_normalize(js_argument(args, count, 0)));
+	removed = collection_remove(realm->heap, table, collection_normalize(js_argument(args, count, 0)));
 	*result = vm_value_boolean(removed);
 
 	/* Succeeded: whether it was there. */
@@ -1075,13 +1075,20 @@ collection_normalize(
 	return vm_value_number(number);
 }
 
-/* Reports a normalized key's hash: a string's by its characters, anything else by its bits. */
+/*
+ * Reports a normalized key's hash: a string's by its characters, a BigInt's
+ * by its digits, an object's by its identity (not its address, which
+ * changes when the collector moves it), anything else by its bits (a
+ * symbol is never moved).
+ */
 static uint32_t
 collection_hash(
+	struct vm_heap *heap,
 	vm_value key)
 {
 	uint64_t bits;
 	int is_string;
+	int is_object;
 
 	/* A string by its characters. */
 	is_string = vm_value_is_string(key);
@@ -1092,8 +1099,11 @@ collection_hash(
 	if (vm_value_as_bigint(key) != NULL)
 		return vm_bigint_hash(vm_value_as_bigint(key));
 
-	/* Anything else: its bits, mixed. */
+	/* An object by its identity, which it keeps wherever it is; anything else by its bits; either mixed. */
 	bits = key;
+	is_object = vm_value_is_object(key);
+	if (is_object)
+		bits = vm_object_identity(heap, (struct vm_object *)vm_value_as_cell(key));
 	bits ^= bits >> 33;
 	bits *= 0xff51afd7ed558ccdULL;
 	bits ^= bits >> 33;
@@ -1161,6 +1171,7 @@ collection_find(
 /* Sets a key's value: its entry changed, or a new entry at the end. */
 static int
 collection_put(
+	struct vm_heap *heap,
 	struct collection_table *table,
 	vm_value key,
 	vm_value value)
@@ -1172,7 +1183,7 @@ collection_put(
 	int status;
 
 	/* A key present already has its value changed. */
-	hash = collection_hash(key);
+	hash = collection_hash(heap, key);
 	found = collection_find(table, key, hash);
 	if (found != COLLECTION_NONE) {
 		table->entries[found].value = value;
@@ -1204,6 +1215,7 @@ collection_put(
 /* Removes a key's entry (it keeps its place, emptied); whether there was one. */
 static int
 collection_remove(
+	struct vm_heap *heap,
 	struct collection_table *table,
 	vm_value key)
 {
@@ -1212,7 +1224,7 @@ collection_remove(
 	uint32_t *link;
 
 	/* The key's entry. */
-	hash = collection_hash(key);
+	hash = collection_hash(heap, key);
 	found = collection_find(table, key, hash);
 	if (found == COLLECTION_NONE)
 		return 0;

@@ -967,7 +967,10 @@ template_string_cell(
 	if (memo->strings[index] != NULL)
 		return memo->strings[index];
 
-	/* An atom is interned in this heap, so that its pointer compares equal to every other use of it. */
+	/*
+	 * An atom is interned in this heap, so that its pointer compares equal to every other use of it.  Any other
+	 * string is made old, as the code that holds it is: the memo keeps its address while later cells are made.
+	 */
 	description = &template->strings[index];
 	units = template_no_units;
 	if (description->length != 0U)
@@ -975,7 +978,7 @@ template_string_cell(
 	if (description->atom != 0U)
 		memo->strings[index] = vm_atom_from_units(heap, units, description->length);
 	else
-		memo->strings[index] = vm_string_from_units(heap, units, description->length);
+		memo->strings[index] = vm_string_from_units_old(heap, units, description->length);
 
 	/* The string, or NULL when the heap is full. */
 	return memo->strings[index];
@@ -996,9 +999,9 @@ template_bigint_cell(
 	if (memo->bigints[index] != NULL)
 		return memo->bigints[index];
 
-	/* The cell, with the limbs after its header; the heap clears it. */
+	/* The cell, with the limbs after its header, made old (the memo keeps its address); the heap clears it. */
 	description = &template->bigints[index];
-	big = vm_heap_alloc(heap, &vm_bigint_type, sizeof(*big) + (size_t)description->length * sizeof(uint32_t));
+	big = vm_heap_alloc_old(heap, &vm_bigint_type, sizeof(*big) + (size_t)description->length * sizeof(uint32_t));
 	if (big == NULL)
 		return NULL;
 	big->length = description->length;

@@ -55,14 +55,14 @@ const struct vm_cell_type vm_env_type = {
 	"environment", function_env_trace, NULL, VM_CELL_SIZED
 };
 
-/* The cell type of script source metadata: it keeps its script's URLs alive, and nothing else. */
+/* The cell type of script source metadata: it keeps its script's URLs alive, and nothing else (made old: it lives as long as its script's code). */
 const struct vm_cell_type vm_script_source_type = {
-	"script source", function_script_source_trace, NULL, 0
+	"script source", function_script_source_trace, NULL, VM_CELL_PRETENURE
 };
 
-/* An import binding keeps the target module environment alive. */
+/* An import binding keeps the target module environment alive (made old: it lives as long as its module). */
 const struct vm_cell_type vm_import_binding_type = {
-	"import binding", function_import_trace, NULL, 0
+	"import binding", function_import_trace, NULL, VM_CELL_PRETENURE
 };
 
 static int function_retain(struct vm_realm *realm, const vm_value *values, unsigned value_count, const vm_value *args, unsigned count, struct function_roots *roots);
@@ -1489,15 +1489,15 @@ function_trace(
 	if (function->code != NULL)
 		vm_heap_mark(heap, (struct vm_cell *)function->code);
 	if (function->env != NULL)
-		vm_heap_mark(heap, &function->env->cell);
-	vm_heap_mark_value(heap, function->data);
+		VM_HEAP_VISIT_FIELD(heap, function->env);
+	vm_heap_visit_value(heap, &function->data);
 
 	/* BoundTargetFunction is a VM-owned immutable slot used independently of native call data. */
-	vm_heap_mark_value(heap, function->bound_target);
+	vm_heap_visit_value(heap, &function->bound_target);
 
 	/* The embedding owns source interpretation; functions only retain its managed value. */
-	vm_heap_mark_value(heap, function->source);
-	vm_heap_mark_value(heap, function->scope);
+	vm_heap_visit_value(heap, &function->source);
+	vm_heap_visit_value(heap, &function->scope);
 
 	/* Succeeded: the function's owned graph was marked. */
 	return;
@@ -1514,9 +1514,9 @@ function_script_source_trace(
 	/* The URLs are the only cells it refers to; it holds no Document and no realm. */
 	source = (struct vm_script_source *)cell;
 	if (source->url != NULL)
-		vm_heap_mark(heap, &source->url->cell);
+		VM_HEAP_VISIT_FIELD(heap, source->url);
 	if (source->base != NULL)
-		vm_heap_mark(heap, &source->base->cell);
+		VM_HEAP_VISIT_FIELD(heap, source->base);
 
 	/* Succeeded: the URL is kept. */
 	return;
@@ -1535,12 +1535,12 @@ function_env_trace(
 	/* The parent. */
 	env = (struct vm_env *)cell;
 	if (env->parent != NULL)
-		vm_heap_mark(heap, &env->parent->cell);
+		VM_HEAP_VISIT_FIELD(heap, env->parent);
 
 	/* Each slot's value. */
 	slots = vm_env_slots(env);
 	for (index = 0; index < env->count; index++)
-		vm_heap_mark_value(heap, slots[index]);
+		vm_heap_visit_value(heap, &slots[index]);
 
 	/* Succeeded: the parent and initialized environment slots were marked. */
 	return;
@@ -1556,7 +1556,7 @@ function_import_trace(
 
 	binding = (struct vm_import_binding *)cell;
 	if (binding->env != NULL)
-		vm_heap_mark(heap, &binding->env->cell);
+		VM_HEAP_VISIT_FIELD(heap, binding->env);
 }
 
 /* Gives a constructor its prototype object, whose constructor property points back. */

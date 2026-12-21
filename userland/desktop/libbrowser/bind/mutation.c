@@ -196,14 +196,14 @@ static void mutation_list_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void mutation_record_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void mutation_record_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
-/* Observers keep their callback, records and window through this payload of their object. */
+/* Observers keep their callback, records and window through this payload of their object (made old and never moved: the observer's C core keeps its address). */
 static const struct vm_cell_type mutation_observer_type = {
-	"mutation-observer", mutation_observer_trace, mutation_observer_finalize, 0
+	"mutation-observer", mutation_observer_trace, mutation_observer_finalize, VM_CELL_PRETENURE
 };
 
-/* A node's registrations keep the observers they name and the node they belong to. */
+/* A node's registrations keep the observers they name and the node they belong to (made old and never moved: an observer's C core lists their addresses). */
 static const struct vm_cell_type mutation_list_type = {
-	"mutation-list", mutation_list_trace, mutation_list_finalize, 0
+	"mutation-list", mutation_list_trace, mutation_list_finalize, VM_CELL_PRETENURE
 };
 
 /* A record keeps the nodes and strings it reports until it is delivered or collected. */

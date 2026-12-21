@@ -10,11 +10,14 @@
  *
  * Element and attribute names, property names and CSS identifiers are
  * atoms, so comparing two names compares two pointers.  Atoms live as
- * long as their heap: the collector marks the whole table.
+ * long as their heap: the collector marks the whole table.  An atom is
+ * always an old cell, never moved: the engine keeps atoms by their address
+ * in C structures it does not trace (style, layout, the DOM's names).
  */
 
 #include "vm/internal.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,7 +33,9 @@ static int atom_insert(struct vm_heap *heap, struct vm_string *string);
 /*
  * Finds or makes the atom with the characters of string.
  *
- * When no atom has them yet, string itself becomes the atom.
+ * When no atom has them yet, string itself becomes the atom, or a copy of
+ * it among the old cells when string is young (an atom is never moved):
+ * the caller uses what this returns.
  */
 struct vm_string *
 vm_atom(
@@ -64,6 +69,13 @@ vm_atom(
 			/* Moves to the next slot of the probe. */
 			slot = (slot + 1U) & (table->capacity - 1U);
 		}
+	}
+
+	/* A young string is copied among the old cells first (allocating may collect, which leaves the table's slots valid). */
+	if (vm_heap_is_young(heap, string)) {
+		string = vm_string_copy_old(heap, string);
+		if (string == NULL)
+			return NULL;
 	}
 
 	/* The string becomes the atom for its characters. */
@@ -122,8 +134,8 @@ vm_atom_from_ascii(
 		}
 	}
 
-	/* Makes a string of the name and interns it. */
-	string = vm_string_from_latin1(heap, (const unsigned char *)ascii, length);
+	/* Makes a string of the name among the old cells and interns it. */
+	string = vm_string_from_latin1_old(heap, (const unsigned char *)ascii, length);
 	if (string == NULL)
 		return NULL;
 	atom = vm_atom(heap, string);
@@ -186,8 +198,8 @@ vm_atom_from_units(
 	if (atom != NULL)
 		return atom;
 
-	/* Makes a string of the units and interns it. */
-	string = vm_string_from_units(heap, units, length);
+	/* Makes a string of the units among the old cells and interns it. */
+	string = vm_string_from_units_old(heap, units, length);
 	if (string == NULL)
 		return NULL;
 
@@ -388,7 +400,8 @@ atom_insert(
 	table->slots[slot] = string;
 	table->count++;
 
-	/* The string is now its heap's atom for its characters. */
+	/* The string is now its heap's atom for its characters (an old cell, never young). */
+	assert(!vm_heap_is_young(heap, string));
 	string->flags |= VM_STRING_ATOM;
 
 	/* Succeeded: the atom is in the table. */

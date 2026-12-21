@@ -26,7 +26,7 @@ struct js_module_graph_entry {
 	int link_state;
 	int eval_state;
 	int failure;
-	/* The exception a failure threw (VM_THROWN), thrown again to each later importer; its cell is rooted. */
+	/* The exception a failure threw (VM_THROWN), thrown again to each later importer; its cell is rooted, and read from the root (the collector may move it). */
 	vm_value error;
 	struct vm_cell *error_cell;
 };
@@ -428,8 +428,11 @@ module_graph_failure(
 	struct js_module_graph *graph,
 	const struct js_module_graph_entry *entry)
 {
-	if (entry->failure == VM_THROWN)
+	if (entry->failure == VM_THROWN) {
 		graph->realm->exception = entry->error;
+		if (entry->error_cell != NULL)
+			graph->realm->exception = vm_value_cell(entry->error_cell);
+	}
 	return entry->failure;
 }
 

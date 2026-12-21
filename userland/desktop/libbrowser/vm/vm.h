@@ -165,6 +165,14 @@ struct vm_agent {
 #define VM_OBJECT_HTMLDDA 0x8U
 /* An object whose native view answers a string key only when the object stores no such property (the window): a cache may read the stored one. */
 #define VM_OBJECT_STRINGS_ORDINARY_FIRST 0x10U
+/*
+ * The flags take the low 8 bits; the high 24 hold the object's identity, a
+ * number given the first time something needs one that stays when the
+ * object moves (0 until then): a Map or a Set hashes an object key by it,
+ * not by its address.  Flags are only ever set and cleared with | and &.
+ */
+#define VM_OBJECT_FLAG_BITS 0xFFU
+#define VM_OBJECT_IDENTITY_SHIFT 8U
 
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
 #define VM_HINT_DEFAULT 0
@@ -946,6 +954,8 @@ void vm_heap_set_stack_base(struct vm_heap *heap, const void *base);
 const void *vm_heap_stack_base(const struct vm_heap *heap);
 int vm_stack_check(struct vm_realm *realm);
 void *vm_heap_alloc(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
+void *vm_heap_alloc_old(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
+int vm_heap_is_young(const struct vm_heap *heap, const void *cell);
 void vm_heap_collect(struct vm_heap *heap);
 size_t vm_heap_idle_sweep(struct vm_heap *heap, uint64_t budget_us);
 int vm_heap_idle_collect(struct vm_heap *heap, int64_t wait_us);
@@ -953,6 +963,7 @@ void vm_heap_set_stress(struct vm_heap *heap, int on);
 void vm_heap_set_pressure(struct vm_heap *heap, vm_pressure pressure, void *context);
 void vm_heap_mark(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_mark_word(struct vm_heap *heap, uintptr_t word);
+void vm_heap_visit_word(struct vm_heap *heap, vm_value *slot);
 void vm_heap_add_weak(struct vm_heap *heap, struct vm_cell *cell, const struct vm_weak_type *type);
 void vm_heap_mark_ephemeron(struct vm_heap *heap, struct vm_cell *key, vm_value value);
 int vm_heap_is_marked(struct vm_heap *heap, struct vm_cell *cell);
@@ -1082,6 +1093,7 @@ int vm_array_set_length(struct vm_heap *heap, struct vm_object *array, uint32_t 
 int vm_object_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 int vm_object_prevent_extensions(struct vm_object *object, int *done);
 void vm_object_trace(struct vm_heap *heap, struct vm_cell *cell);
+uint32_t vm_object_identity(struct vm_heap *heap, struct vm_object *object);
 void vm_object_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* Shapes (shape.c). */
@@ -1522,6 +1534,69 @@ vm_value_as_cell(
 	/* The pointer. */
 	return (struct vm_cell *)(uintptr_t)value;
 }
+
+/*
+ * The two ways a trace function or a tracer hands the collector what it
+ * refers to.
+ *
+ * vm_heap_mark, vm_heap_mark_value and vm_heap_mark_word are given the cell
+ * (or a word that may point into one) by value: the collector cannot write
+ * a new address back, so the cell is marked and pinned, and stays where it
+ * is through the collection that is running.  A reference to a cell of a
+ * type that is never moved (VM_CELL_PRETENURE, an atom, a large cell) loses
+ * nothing by this.
+ *
+ * vm_heap_visit, vm_heap_visit_value and vm_heap_visit_word are given the
+ * slot the reference is kept in: the collector marks the cell and may move
+ * it, writing its new address into the slot.  The slot must stay where it
+ * is until the collection ends (a field of a cell, an element of an array a
+ * cell owns, a root), and nothing else may keep the old address (a copy in
+ * a C structure, a key of a table made from the address).  A visited word
+ * is a value, or a raw number that never equals the address of a cell's
+ * start; one that points inside a cell pins that cell.
+ *
+ * While the heap moves no cell (it has no young cells), visiting is
+ * marking.
+ */
+static __inline void
+vm_heap_visit(
+	struct vm_heap *heap,
+	struct vm_cell **slot)
+{
+	/* The cell, which stays where it is. */
+	vm_heap_mark(heap, *slot);
+}
+
+/* Visits the cell a value slot refers to, if it refers to one. */
+static __inline void
+vm_heap_visit_value(
+	struct vm_heap *heap,
+	vm_value *slot)
+{
+	int is_cell;
+
+	/* Numbers and constants refer to nothing. */
+	is_cell = vm_value_is_cell(*slot);
+	if (!is_cell)
+		return;
+
+	/* The cell, which stays where it is. */
+	vm_heap_mark(heap, vm_value_as_cell(*slot));
+}
+
+/*
+ * Visits a field of a cell (or of a structure the collector reaches through
+ * a cell) that points to a cell of a particular type: the pointer is taken
+ * into a local, visited, and stored back only when it moved, so the field
+ * is written through its own type.
+ */
+#define VM_HEAP_VISIT_FIELD(heap, field)					\
+	do {									\
+		struct vm_cell *vm_visited_ = (struct vm_cell *)(void *)(field);	\
+		vm_heap_visit((heap), &vm_visited_);				\
+		if (vm_visited_ != (struct vm_cell *)(void *)(field))		\
+			(field) = (void *)vm_visited_;				\
+	} while (0)
 
 /*
  * The write barrier after values were copied into an owner cell in bulk

@@ -478,7 +478,7 @@ vm_promise_trace_rejections(
 	/* Each promise rejected while unhandled. */
 	for (index = 0; index < realm->rejections.count; index++) {
 		promise = wb_vector_at(&realm->rejections, index);
-		vm_heap_mark_value(heap, *promise);
+		vm_heap_visit_value(heap, promise);
 	}
 }
 
@@ -495,9 +495,9 @@ promise_trace(
 
 	/* The value or the reason, and the first reaction (each marks the next). */
 	promise = (struct vm_promise *)cell;
-	vm_heap_mark_value(heap, promise->result);
+	vm_heap_visit_value(heap, &promise->result);
 	if (promise->first != NULL)
-		vm_heap_mark(heap, &promise->first->cell);
+		VM_HEAP_VISIT_FIELD(heap, promise->first);
 }
 
 /* Marks what a promise's job refers to: the next reaction, its handlers, the promise it settles and the run it resumes. */
@@ -511,20 +511,20 @@ promise_job_trace(
 	/* The next reaction in its promise's list. */
 	job = (struct vm_promise_job *)cell;
 	if (job->next != NULL)
-		vm_heap_mark(heap, &job->next->cell);
+		VM_HEAP_VISIT_FIELD(heap, job->next);
 
 	/* The handlers, the derived promise and its functions. */
-	vm_heap_mark_value(heap, job->on_fulfilled);
-	vm_heap_mark_value(heap, job->on_rejected);
-	vm_heap_mark_value(heap, job->derived);
-	vm_heap_mark_value(heap, job->resolve);
-	vm_heap_mark_value(heap, job->reject);
+	vm_heap_visit_value(heap, &job->on_fulfilled);
+	vm_heap_visit_value(heap, &job->on_rejected);
+	vm_heap_visit_value(heap, &job->derived);
+	vm_heap_visit_value(heap, &job->resolve);
+	vm_heap_visit_value(heap, &job->reject);
 
 	/* The async function's run. */
 	if (job->generator != NULL)
-		vm_heap_mark(heap, &job->generator->cell);
+		VM_HEAP_VISIT_FIELD(heap, job->generator);
 
-	/* The realm of the script that added it, when the heap owns it. */
+	/* The realm of the script that added it, when the heap owns it (a realm is never moved). */
 	if (job->incumbent != NULL && job->incumbent->managed)
 		vm_heap_mark(heap, &job->incumbent->cell);
 }
@@ -539,7 +539,7 @@ promise_record_trace(
 
 	/* The promise. */
 	record = (struct promise_record *)cell;
-	vm_heap_mark_value(heap, record->promise);
+	vm_heap_visit_value(heap, &record->promise);
 }
 
 /* Makes a promise's job of a kind with nothing in it; NULL when out of memory. */

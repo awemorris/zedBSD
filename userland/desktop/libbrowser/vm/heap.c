@@ -494,6 +494,40 @@ vm_heap_alloc(
 }
 
 /*
+ * Allocates a cell among the old cells, whatever its type: one that is
+ * never moved and that a C structure may keep by its address (an atom).
+ * Otherwise as vm_heap_alloc.
+ */
+void *
+vm_heap_alloc_old(
+	struct vm_heap *heap,
+	const struct vm_cell_type *type,
+	size_t size)
+{
+	void *cell;
+
+	/* While the heap has no young cells every cell is made among the old ones. */
+	cell = vm_heap_alloc(heap, type, size);
+	assert(cell == NULL || !vm_heap_is_young(heap, cell));
+
+	/* The cell, or NULL. */
+	return cell;
+}
+
+/*
+ * Tells whether a cell is young: in a block a minor collection may empty
+ * and move its cells out of.  No cell is while the heap has no young cells.
+ */
+int
+vm_heap_is_young(
+	const struct vm_heap *heap,
+	const void *cell)
+{
+	/* One compare over the young blocks' range. */
+	return (uintptr_t)cell - heap->young_base < heap->young_size;
+}
+
+/*
  * Collects the heap: marks everything reachable and frees the rest.
  */
 void
@@ -573,7 +607,9 @@ vm_heap_collect(
 }
 
 /*
- * Marks a cell reachable, to be traced before the collection ends.
+ * Marks a cell reachable, to be traced before the collection ends.  The
+ * cell is given by value, so it is pinned: the running collection does not
+ * move it (vm_heap_visit is the form that lets it move).
  *
  * Only a trace function or a tracer calls this, during a collection.
  */
@@ -647,7 +683,8 @@ vm_heap_mark(
 }
 
 /*
- * Marks the cell a word points into, if it points into a live cell.
+ * Marks the cell a word points into, if it points into a live cell, and
+ * pins it.
  *
  * The stack scan uses this, and so can a subsystem that holds cells in
  * words it cannot tell from numbers.
@@ -660,6 +697,34 @@ vm_heap_mark_word(
 	struct vm_cell *cell;
 
 	/* Finds the cell, if any, and marks it. */
+	cell = vm_heap_find_cell(heap, word);
+	if (cell != NULL)
+		vm_heap_mark(heap, cell);
+}
+
+/*
+ * Visits a word kept where the collector may write: a value, or a raw
+ * number that never equals the address of a cell's start.  A word equal to
+ * a cell's start refers to that cell, which may move (the word is then
+ * rewritten); one that points inside a cell pins it.
+ *
+ * The frames of a realm's stack use this for the words of code whose
+ * registers hold only values.
+ */
+void
+vm_heap_visit_word(
+	struct vm_heap *heap,
+	vm_value *slot)
+{
+	struct vm_cell *cell;
+	uintptr_t word;
+
+	/* A word wider than an address (a number's bits on a 32-bit machine) points nowhere. */
+	word = (uintptr_t)*slot;
+	if ((vm_value)word != *slot)
+		return;
+
+	/* Finds the cell, if any, and marks it (no cell moves yet, so the slot keeps its word). */
 	cell = vm_heap_find_cell(heap, word);
 	if (cell != NULL)
 		vm_heap_mark(heap, cell);
@@ -2099,12 +2164,12 @@ heap_mark_roots(
 	/* The atoms live as long as the heap. */
 	vm_atom_table_trace(heap);
 
-	/* Marks the cells in the root slots. */
+	/* Visits the cells in the root slots. */
 	slots = heap->roots.items;
 	for (index = 0; index < heap->roots.count; index++)
-		vm_heap_mark(heap, *slots[index]);
+		vm_heap_visit(heap, slots[index]);
 
-	/* The compiled sources kept for the realms of this heap. */
+	/* The compiled sources kept for the realms of this heap (code is never moved). */
 	for (index = 0; index < VM_KEPT_CODE_MAX; index++) {
 		if (heap->kept_codes[index] != NULL)
 			vm_heap_mark(heap, &heap->kept_codes[index]->cell);
