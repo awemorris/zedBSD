@@ -1972,8 +1972,9 @@ frame_load_activate(
 				goto release_roots;
 		}
 
-		/* Installs the actual parsed graph, never an earlier blank substitute. */
-		error = bind_frame_install(parent, load->element, document, load->initiated ? &load->initiator : NULL, load->blocked, &window);
+		/* Installs the actual parsed graph, never an earlier blank substitute; a sandbox its headers set without allow-same-origin makes its origin opaque from the start, before the prelude runs. */
+		error = bind_frame_install(parent, load->element, document, load->initiated ? &load->initiator : NULL,
+		    load->blocked || (policy & BIND_SANDBOX_ORIGIN) != 0, &window);
 		if (error != 0)
 			goto release_roots;
 
