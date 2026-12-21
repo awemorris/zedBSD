@@ -1037,6 +1037,7 @@ module_fetch_response(
 	struct page_inline_module *entry;
 	struct page *page;
 	struct wb_buffer origin;
+	struct wb_buffer source;
 	struct wb_buffer header;
 	struct wb_buffer message;
 	struct net_send send;
@@ -1079,6 +1080,7 @@ module_fetch_response(
 		if (entry->external && entry->credentials && strcmp(entry->url, url) == 0)
 			credentials = 1;
 	}
+	wb_buffer_init(&source);
 	wb_buffer_init(&header);
 	status = given ? 0 : page_origin_text(page, &origin);
 	if (status == 0)
@@ -1086,9 +1088,12 @@ module_fetch_response(
 	if (status == 0) {
 		memset(&send, 0, sizeof(send));
 		send.headers = wb_buffer_string(&header);
-		status = net_http_fetch_send(credentials ? page_cookies(page) : NULL, url, &send, response);
+		status = page_referrer_send(page, m->window, &source, &send);
+		if (status == 0)
+			status = net_http_fetch_send(credentials ? page_cookies(page) : NULL, url, &send, response);
 	}
 	wb_buffer_release(&header);
+	wb_buffer_release(&source);
 
 	/* Its response must let the page's origin read it. */
 	if (status == 0 && !page_cors_allows_origin(wb_buffer_string(&origin), (const char *)response->headers.data, response->headers.length, credentials)) {

@@ -17,11 +17,13 @@
  */
 
 #include "bind/internal.h"
+#include "bind/webauthn-core.h"
 #include "css/css.h"
 #include "js/builtin.h"
 #include "net/net.h"
 #include "base/encoding.h"
 #include "base/os-error.h"
+#include "base/os-time.h"
 #include "html/encoding.h"
 #include "userland/desktop/portable.h"
 
@@ -47,12 +49,19 @@ struct prelude_piece {
 #define PRELUDE_URL_PARTS	11
 
 static int prelude_set_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_keep_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_take_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_handover_put(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_handover_take(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_handover_pending(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_handover_clear(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fully_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_initial_blank(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_time_zone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -85,6 +94,9 @@ static int prelude_origin(struct vm_realm *realm, vm_value this_value, const vm_
 static int prelude_owns_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_relation(struct vm_realm *realm, struct bind_window *source, struct bind_window *target, int *relation);
+static int prelude_navigator_identity(struct bind_window *window, struct wb_buffer *origin, struct wb_buffer *url);
+static int prelude_navigation_familial(struct vm_realm *realm, struct bind_window *window, vm_value kind, int *found, struct wb_buffer *target_text);
+static int prelude_framebusting(struct vm_realm *realm, struct bind_window *window, vm_value kind, const char *target_url, const struct wb_buffer *origin, const struct wb_buffer *url, int *refusal);
 static int prelude_navigation_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -311,6 +323,375 @@ prelude_navigate_frame(
 	return 0;
 }
 
+/* A window's origin, serialized ("null" for an opaque one, or one without a web origin). */
+static int
+prelude_window_origin(
+	struct bind_window *window,
+	struct wb_buffer *origin)
+{
+	/* The origin of the document's URL (its parent's for about:blank and about:srcdoc), known while the window is made. */
+	return bind_frame_location(window, BIND_LOCATION_ORIGIN, origin);
+}
+
+/*
+ * handoverPut(value): writes the value (as a structured clone's tape) for the
+ * document that loads next in the window's frame, with the window's origin;
+ * whether it was kept.  The tape is kept by the frame's element, where no
+ * script reaches it.
+ */
+static int
+prelude_handover_put(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *string;
+	struct vm_cell *roots[2];
+	struct bind_tape plain;
+	const struct bind_tape_item *head;
+	struct wb_buffer origin;
+	vm_value value;
+	vm_value written;
+	vm_value copy;
+	unsigned registered;
+	int status;
+
+	/* Only a connected frame hands over. */
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(0);
+	window = bind_window_of(realm);
+	if (window->frame == NULL || window->detached)
+		return 0;
+	status = bind_remote_ready(window);
+	if (status != 0)
+		return status == ENOMEM ? status : 0;
+
+	/* The origin it is written in. */
+	roots[0] = NULL;
+	roots[1] = NULL;
+	registered = 0;
+	wb_buffer_init(&origin);
+	status = prelude_window_origin(window, &origin);
+	string = NULL;
+	if (status == 0) {
+		string = vm_string_from_utf8(realm->heap, wb_buffer_string(&origin), origin.length);
+		if (string == NULL)
+			status = ENOMEM;
+	}
+	wb_buffer_release(&origin);
+	if (status != 0)
+		return status;
+	roots[0] = &string->cell;
+	status = vm_heap_add_root(realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	registered++;
+	status = vm_heap_add_root(realm->heap, &roots[1]);
+	if (status != 0)
+		goto done;
+	registered++;
+
+	/* The tape, written in the window's heap (a value that cannot be cloned hands nothing over). */
+	value = js_argument(args, count, 0);
+	status = vm_call(realm, vm_value_cell(window->remote_write), VM_VALUE_UNDEFINED, &value, 1, &written);
+	if (status != 0)
+		goto done;
+	if (!vm_value_is_object(written))
+		goto done;
+	roots[1] = vm_value_as_cell(written);
+
+	/*
+	 * What the document's script may have changed (its own builtins make the tape's object anything) is copied into a
+	 * plain array of items, with no port: the element keeps nothing but that.
+	 */
+	bind_tape_init(&plain);
+	status = bind_remote_tape_write(realm, written, &plain);
+	head = plain.items.count == 0 ? NULL : wb_vector_at(&plain.items, 0);
+	if (status == 0 && (head == NULL || head->type != BIND_TAPE_NUMBER || head->number != 0.0))
+		status = EINVAL;
+	if (status == 0)
+		status = bind_remote_tape_read(realm, &plain, &copy);
+	bind_tape_release(&plain);
+	if (status != 0)
+		goto done;
+
+	/* The script that wrote the value may have taken the window out of its frame. */
+	if (window->frame == NULL || window->detached)
+		goto done;
+
+	/* Succeeded: the element keeps them for the next document. */
+	window->frame->frame_handover = vm_value_as_cell(copy);
+	window->frame->frame_handover_origin = string;
+	*result = vm_value_boolean(1);
+
+done:
+	/* A value that cannot be written hands nothing over. */
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	} else if (status != 0 && status != ENOMEM) {
+		status = 0;
+	}
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+	return status;
+}
+
+/*
+ * handoverTake(): the value the frame's earlier document handed over, read
+ * into this window's heap, whether that document was of this window's
+ * origin, and this window's document's URL: [value, sameOrigin, url], or
+ * null for none (it is taken once).
+ */
+static int
+prelude_handover_take(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct vm_string *written;
+	struct vm_cell *roots[3];
+	const struct bind_tape_item *head;
+	struct bind_tape tape;
+	struct wb_buffer own;
+	struct wb_buffer theirs;
+	vm_value array;
+	vm_value read;
+	vm_value pair[3];
+	struct vm_string *url;
+	unsigned registered;
+	int same;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Taken once. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	element = window->frame;
+	if (element == NULL || element->frame_handover == NULL)
+		return 0;
+	roots[0] = element->frame_handover;
+	roots[1] = NULL;
+	written = element->frame_handover_origin;
+	roots[2] = written == NULL ? NULL : &written->cell;
+	element->frame_handover = NULL;
+	element->frame_handover_origin = NULL;
+	status = bind_remote_ready(window);
+	if (status != 0)
+		return status == ENOMEM ? status : 0;
+	registered = 0;
+	status = vm_heap_add_root(realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	registered++;
+	status = vm_heap_add_root(realm->heap, &roots[1]);
+	if (status != 0)
+		goto done;
+	registered++;
+	status = vm_heap_add_root(realm->heap, &roots[2]);
+	if (status != 0)
+		goto done;
+	registered++;
+
+	/* Its plain items, copied into this window's heap (nothing of the writer's heap but the items comes over). */
+	bind_tape_init(&tape);
+	status = bind_remote_tape_write(realm, vm_value_cell(roots[0]), &tape);
+
+	/* A tape of this kind carries no port (its head counts none). */
+	head = tape.items.count == 0 ? NULL : wb_vector_at(&tape.items, 0);
+	if (status == 0 && (head == NULL || head->type != BIND_TAPE_NUMBER || head->number != 0.0))
+		status = EINVAL;
+	if (status == 0)
+		status = bind_remote_tape_read(realm, &tape, &array);
+	bind_tape_release(&tape);
+	if (status != 0)
+		goto done;
+	roots[1] = vm_value_as_cell(array);
+	status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
+	if (status != 0)
+		goto done;
+	roots[0] = vm_value_as_cell(read);
+	status = vm_get(realm, read, vm_value_int32(0), &pair[0]);
+	if (status != 0)
+		goto done;
+
+	/* Whether the writer's origin is this window's (an opaque one is no other's). */
+	wb_buffer_init(&own);
+	wb_buffer_init(&theirs);
+	same = 0;
+	status = prelude_window_origin(window, &own);
+	if (status == 0 && written != NULL)
+		status = vm_string_to_utf8(written, &theirs);
+	if (status == 0 && written != NULL)
+		same = strcmp(wb_buffer_string(&own), "null") != 0 && strcmp(wb_buffer_string(&own), wb_buffer_string(&theirs)) == 0;
+	wb_buffer_release(&own);
+	wb_buffer_release(&theirs);
+	if (status != 0)
+		goto done;
+	pair[1] = vm_value_boolean(same);
+
+	/* The URL of this window's document (its location is not set while the window is made). */
+	wb_buffer_init(&own);
+	status = bind_document_url(window->document, 0, &own);
+	url = NULL;
+	if (status == 0) {
+		url = vm_string_from_utf8(realm->heap, wb_buffer_string(&own), own.length);
+		if (url == NULL)
+			status = ENOMEM;
+	}
+	wb_buffer_release(&own);
+	if (status != 0)
+		goto done;
+	pair[2] = vm_value_cell(url);
+	status = js_builtin_array(realm, pair, 3, result);
+
+done:
+	/* A tape that cannot be read hands nothing over. */
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		*result = VM_VALUE_NULL;
+		status = 0;
+	} else if (status != 0 && status != ENOMEM) {
+		*result = VM_VALUE_NULL;
+		status = 0;
+	}
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+	return status;
+}
+
+/* handoverPending(): whether the window's frame holds a handover; handoverClear() drops it. */
+static int
+prelude_handover_pending(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->frame != NULL && window->frame->frame_handover != NULL);
+	return 0;
+}
+
+static int
+prelude_handover_clear(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window->frame != NULL) {
+		window->frame->frame_handover = NULL;
+		window->frame->frame_handover_origin = NULL;
+	}
+	return 0;
+}
+
+/* keepListeners(value): keeps a value of this window for the document that replaces its frame's initial about:blank one, with the window's origin. */
+static int
+prelude_keep_listeners(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *string;
+	struct wb_buffer origin;
+	vm_value value;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	value = js_argument(args, count, 0);
+	if (window->frame == NULL || window->detached || !vm_value_is_object(value))
+		return 0;
+	wb_buffer_init(&origin);
+	status = prelude_window_origin(window, &origin);
+	string = NULL;
+	if (status == 0) {
+		string = vm_string_from_utf8(realm->heap, wb_buffer_string(&origin), origin.length);
+		if (string == NULL)
+			status = ENOMEM;
+	}
+	wb_buffer_release(&origin);
+	if (status != 0)
+		return status;
+	window->frame->frame_listeners = vm_value_as_cell(value);
+	window->frame->frame_listeners_origin = string;
+	return 0;
+}
+
+/* takeListeners(): what keepListeners kept, when it was kept by a document of this window's origin; null otherwise (taken once). */
+static int
+prelude_take_listeners(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_cell *kept;
+	struct vm_string *written;
+	struct wb_buffer own;
+	struct wb_buffer theirs;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window->frame == NULL || window->frame->frame_listeners == NULL)
+		return 0;
+	kept = window->frame->frame_listeners;
+	written = window->frame->frame_listeners_origin;
+	window->frame->frame_listeners = NULL;
+	window->frame->frame_listeners_origin = NULL;
+	wb_buffer_init(&own);
+	wb_buffer_init(&theirs);
+	status = prelude_window_origin(window, &own);
+	if (status == 0 && written != NULL)
+		status = vm_string_to_utf8(written, &theirs);
+	if (status == 0 && written != NULL && strcmp(wb_buffer_string(&own), "null") != 0 &&
+	    strcmp(wb_buffer_string(&own), wb_buffer_string(&theirs)) == 0)
+		*result = vm_value_cell(kept);
+	wb_buffer_release(&own);
+	wb_buffer_release(&theirs);
+	return status == ENOMEM ? status : 0;
+}
+
 /*
  * navigateTop(url, replace): asks the program to load the URL in place of
  * a top-level window's document (a later request replaces an earlier one
@@ -488,6 +869,31 @@ prelude_color_scheme(
 	/* Succeeded: the keyword. */
 	*result = vm_value_cell(scheme);
 	return 0;
+}
+
+/* timeZone(): the IANA identifier of the system's zone ("Asia/Tokyo"), or undefined when none is known. */
+static int
+prelude_time_zone(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	char zone[WB_OS_ZONE_ID_MAX + 1U];
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* No identifier is no failure of the call: the script falls back. */
+	error = wb_os_zone_id(zone, sizeof(zone));
+	if (error != 0) {
+		*result = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	return bind_string(realm, zone, result);
 }
 
 /* frameElement(): the frame element this window is in, or null; unlike the window's own property it works while the window is being made. */
@@ -1055,6 +1461,32 @@ prelude_set_submitter(
 	return 0;
 }
 
+/* setViolationHook(function): the function that fires a securitypolicyviolation event; it is called as a task with the event's target (or null for the document) and the event's fields. */
+static int
+prelude_set_violation_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can fire the event. */
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setViolationHook: parameter 1 is not a function.");
+
+	/* Succeeded: the window keeps it (its trace marks it). */
+	window = bind_window_of(realm);
+	window->violation_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
 /* viewTransition(step): 1 captures the old state, 2 makes the new one and shows the tree, 0 ends the transition; true when it could be made. */
 static int
 prelude_view_transition(
@@ -1236,7 +1668,10 @@ prelude_view_target(
 	return window;
 }
 
-/* windowPost(w, message, options, transfer): posts a message to the window w, as this window's script does. */
+/*
+ * windowPost(w, message, options, transfer): posts a message to the window w, as the window whose script asked does
+ * (this window when no other window's did).
+ */
 static int
 prelude_window_post(
 	struct vm_realm *realm,
@@ -1255,7 +1690,7 @@ prelude_window_post(
 		return error;
 	if (target == NULL || target->detached || bind_window_of(realm) == NULL)
 		return 0;
-	return bind_window_post(realm, target, bind_window_of(realm), count > 1U ? args + 1 : NULL, count > 1U ? count - 1U : 0U);
+	return bind_window_post(realm, target, bind_window_incumbent(realm), count > 1U ? args + 1 : NULL, count > 1U ? count - 1U : 0U);
 }
 
 /* windowClosed(w): whether the window w is closed (true for anything that is no window). */
@@ -1515,8 +1950,13 @@ prelude_navigation_call(
 	struct bind_window *window;
 	struct bind_window *source;
 	struct vm_function *callee;
+	struct wb_buffer origin;
+	struct wb_buffer url;
+	const char *saved_origin;
+	const char *saved_url;
 	unsigned saved_sandbox;
 	int saved_activation;
+	int saved_activated;
 	int saved_relation;
 	int relation;
 	int status;
@@ -1524,31 +1964,70 @@ prelude_navigation_call(
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
 	callee = js_builtin_callee(realm);
-	source = window;
-	if (realm->caller != NULL && realm->caller != realm && realm->caller->host != NULL)
-		source = bind_window_of(realm->caller);
+	source = bind_window_incumbent(realm);
 	status = prelude_navigator_relation(realm, source, window, &relation);
 	if (status != 0)
 		return status;
+
+	/* The navigator's origin and URL, which stay for as long as the call runs. */
+	wb_buffer_init(&origin);
+	wb_buffer_init(&url);
+	status = prelude_navigator_identity(source, &origin, &url);
+	if (status != 0) {
+		wb_buffer_release(&origin);
+		wb_buffer_release(&url);
+		return status;
+	}
 	saved_sandbox = window->navigator_sandbox;
 	saved_activation = window->navigator_activation;
+	saved_activated = window->navigator_activated;
 	saved_relation = window->navigator_relation;
+	saved_origin = window->navigator_origin;
+	saved_url = window->navigator_url;
 	window->navigator_sandbox = source->sandbox;
 	window->navigator_activation = source->navigation_activation;
+	window->navigator_activated = source->activated || source->navigation_activation;
 	window->navigator_relation = relation;
+	window->navigator_origin = wb_buffer_string(&origin);
+	window->navigator_url = wb_buffer_string(&url);
 	window->navigation_depth++;
 	status = vm_call(realm, callee->data, this_value, args, count, result);
 	window->navigation_depth--;
 	window->navigator_sandbox = saved_sandbox;
 	window->navigator_activation = saved_activation;
+	window->navigator_activated = saved_activated;
 	window->navigator_relation = saved_relation;
+	window->navigator_origin = saved_origin;
+	window->navigator_url = saved_url;
+	wb_buffer_release(&origin);
+	wb_buffer_release(&url);
 	return status;
+}
+
+/* A window's origin as a navigation judges it ("null" for an opaque one, or one with none) and its document's URL. */
+static int
+prelude_navigator_identity(
+	struct bind_window *window,
+	struct wb_buffer *origin,
+	struct wb_buffer *url)
+{
+	int error;
+
+	error = wb_buffer_append_string(origin, bind_window_origin(window)->text);
+	if (error != 0)
+		return error;
+	if (window->document != NULL) {
+		error = bind_document_url(window->document, 1, url);
+		if (error != 0)
+			return error;
+	}
+	return 0;
 }
 
 /*
  * navigationEntry(fn): fn as a function that the scripts of any window call to navigate this window, or through this
  * window's proxies a window of another agent (Location's setters and methods).  While it runs,
- * navigationRefusal(kind) tells whether the window whose script called it may navigate the window.
+ * navigationRefusal(kind, url) tells whether the window whose script called it may navigate the window to url.
  */
 int
 bind_navigation_entry(
@@ -1576,9 +2055,13 @@ bind_navigation_entry(
 }
 
 /*
- * navigationRefusal(kind): why the window whose script called the running navigation entry may not navigate this
- * window (kind undefined), or the window of another agent this window's proxy of that kind is (BIND_REMOTE_*), by its
- * sandbox (BIND_NAVIGATION_REFUSED_*), or 0 when it may.
+ * navigationRefusal(kind, url): why the window whose script called the running navigation entry may not navigate this
+ * window (kind undefined), or the window of another agent this window's proxy of that kind is (BIND_REMOTE_*), to url
+ * (a string, read against this window's document's URL as the navigation reads it), or 0 when it may.  The refusals
+ * (BIND_NAVIGATION_REFUSED_*) are the navigator's sandbox's, the familial one (a window that is not the top-level one, when
+ * the navigator's origin is neither its nor any of its ancestors') and the framebusting one (the top-level window of
+ * another origin, by an unsandboxed navigator with no user's activation); the console has been told of the last two.
+ * A url that is no string is refused wherever it would be judged.
  */
 int
 bind_navigation_refusal(
@@ -1589,12 +2072,18 @@ bind_navigation_refusal(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct wb_buffer origin;
+	struct wb_buffer url;
+	struct wb_buffer target;
 	unsigned sandbox;
 	vm_value kind;
 	int relation;
 	int activation;
+	int activated;
+	int present;
 	int top;
 	int refusal;
+	int status;
 
 	UNUSED_PARAMETER(this_value);
 	window = bind_window_of(realm);
@@ -1604,10 +2093,12 @@ bind_navigation_refusal(
 	sandbox = window->navigator_sandbox;
 	relation = window->navigator_relation;
 	activation = window->navigator_activation;
+	activated = window->navigator_activated;
 	if (window->navigation_depth == 0U) {
 		sandbox = window->sandbox;
 		relation = BIND_NAVIGATOR_SELF;
 		activation = window->navigation_activation;
+		activated = window->activated || window->navigation_activation;
 	}
 
 	/* The navigator's top-level window, or a window that is neither it, a descendant of it nor its top-level window. */
@@ -1629,8 +2120,298 @@ bind_navigation_refusal(
 		else if (!activation)
 			refusal = BIND_NAVIGATION_REFUSED_TOP_USER;
 	}
+
+	/* Another window that is not the top-level one: the navigator must be of the origin of it or of an ancestor of it. */
+	if (refusal == 0 && top == 0 && window->navigation_depth != 0U) {
+		wb_buffer_init(&target);
+		status = prelude_navigation_familial(realm, window, kind, &present, &target);
+		if (status == 0 && !present) {
+			wb_buffer_init(&origin);
+			status = wb_buffer_printf(&origin,
+				"Unsafe attempt to initiate navigation for frame %s from frame with URL '%s'. The frame attempting navigation is neither "
+				"same-origin with the target, nor is it the target's parent or opener.",
+				wb_buffer_string(&target), window->navigator_url != NULL ? window->navigator_url : "");
+			if (status == 0) {
+				bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&origin));
+				refusal = BIND_NAVIGATION_REFUSED_FAMILIAL;
+			}
+			wb_buffer_release(&origin);
+		}
+		wb_buffer_release(&target);
+		if (status != 0)
+			return status;
+	}
+
+	/* An unsandboxed frame with no user's activation may navigate the top-level window of another origin only to a place of its own site. */
+	if (refusal == 0 && top == 1 && sandbox == 0U && !activated) {
+		wb_buffer_init(&origin);
+		wb_buffer_init(&url);
+		wb_buffer_init(&target);
+		status = 0;
+		if (window->navigation_depth == 0U)
+			status = prelude_navigator_identity(window, &origin, &url);
+		if (status == 0)
+			status = prelude_utf8_argument(args, count, 1, &target, &present);
+		if (status == 0) {
+			if (window->navigation_depth == 0U)
+				status = prelude_framebusting(realm, window, kind, present ? wb_buffer_string(&target) : NULL, &origin, &url, &refusal);
+			else
+				status = prelude_framebusting(realm, window, kind, present ? wb_buffer_string(&target) : NULL, NULL, NULL, &refusal);
+		}
+		wb_buffer_release(&origin);
+		wb_buffer_release(&url);
+		wb_buffer_release(&target);
+		if (status != 0)
+			return status;
+	}
 	*result = vm_value_int32(refusal);
 	return 0;
+}
+
+/*
+ * Tells whether the origin of the window whose script navigates (the running navigation entry's navigator) is the origin of
+ * the window being navigated or of an ancestor of it (*found), for a window that is not the navigator's top-level one.  kind
+ * is the window's proxy of it: the parent of this agent's outermost window (BIND_REMOTE_PARENT), a child of this window of
+ * another agent (BIND_REMOTE_CHILD), or none, when the window itself is navigated.  The windows that embed this agent's
+ * outermost one are known by their origins only.  target_text gets how the console names the window navigated.  An origin
+ * that is opaque equals no other.
+ */
+static int
+prelude_navigation_familial(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	vm_value kind,
+	int *found,
+	struct wb_buffer *target_text)
+{
+	struct bind_window *root;
+	struct bind_window *parent;
+	struct wb_buffer url;
+	const char *navigator;
+	const char *lines;
+	const char *end;
+	size_t navigator_length;
+	size_t length;
+	unsigned depth;
+	int parent_kind;
+	int status;
+
+	/* A navigator of no origin is of none of theirs. */
+	*found = 0;
+	navigator = window->navigator_origin;
+	parent_kind = kind == vm_value_int32(BIND_REMOTE_PARENT);
+	if (navigator == NULL || navigator[0] == '\0' || strcmp(navigator, "null") == 0)
+		navigator = NULL;
+	navigator_length = navigator != NULL ? strlen(navigator) : 0U;
+
+	/* The window itself and its ancestors of this agent (the window of a parent's proxy is already one of them). */
+	root = window;
+	for (depth = 0; depth < 64U && root->parent_global != NULL; depth++) {
+		status = bind_window_of_global(realm, vm_value_cell(root->parent_global), &parent);
+		if (status != 0)
+			return status;
+		if (parent == NULL || parent == root)
+			break;
+		if (!parent_kind && navigator != NULL && strcmp(bind_window_origin(root)->text, navigator) == 0) {
+			*found = 1;
+			return 0;
+		}
+		root = parent;
+	}
+	if (!parent_kind && navigator != NULL && strcmp(bind_window_origin(root)->text, navigator) == 0) {
+		*found = 1;
+		return 0;
+	}
+
+	/* How the console names the window navigated. */
+	if (parent_kind && root->embedder_origins.length != 0) {
+		lines = (const char *)root->embedder_origins.data;
+		end = memchr(lines, '\n', root->embedder_origins.length);
+		length = end != NULL ? (size_t)(end - lines) : root->embedder_origins.length;
+		status = wb_buffer_printf(target_text, "with origin '%.*s'", (int)length, lines);
+	} else if (kind == VM_VALUE_UNDEFINED) {
+		wb_buffer_init(&url);
+		status = window->document != NULL ? bind_document_url(window->document, 1, &url) : 0;
+		if (status == 0)
+			status = wb_buffer_printf(target_text, "with URL '%s'", wb_buffer_string(&url));
+		wb_buffer_release(&url);
+	} else {
+		status = wb_buffer_append_string(target_text, "of another origin");
+	}
+	if (status != 0)
+		return status;
+
+	/* The windows of other agents that embed the outermost one (with none, the windows above have all been compared). */
+	if (!root->remote_framed || root->embedder_origins.length == 0 || navigator == NULL)
+		return 0;
+	lines = (const char *)root->embedder_origins.data;
+	length = root->embedder_origins.length;
+	while (length != 0U) {
+		end = memchr(lines, '\n', length);
+		if (end == NULL)
+			end = lines + length;
+		if ((size_t)(end - lines) == navigator_length && memcmp(lines, navigator, navigator_length) == 0) {
+			*found = 1;
+			return 0;
+		}
+		if (end == lines + length)
+			break;
+		length -= (size_t)(end + 1 - lines);
+		lines = end + 1;
+	}
+	return 0;
+}
+
+/*
+ * Judges a navigation of the top-level window by a frame that is not sandboxed and has had no user's activation
+ * (Chromium's framebusting intervention): it is allowed to a top-level window of the frame's own origin, and to a place
+ * of the top-level window's origin or of its site (the same scheme and registrable domain).  Otherwise the console is
+ * told and *refusal is BIND_NAVIGATION_REFUSED_FRAMEBUST.  target_url is read against the URL of the window's document,
+ * as the navigation reads it, so that both go to one place.  A place that is no URL (or none, NULL) is allowed only
+ * to a navigator of the top-level window's origin, and nothing is allowed when that origin is not known or is opaque.
+ * origin and url name the navigator when the window is its own (no navigation entry runs); NULL takes them from the
+ * running entry.
+ */
+static int
+prelude_framebusting(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	vm_value kind,
+	const char *target_url,
+	const struct wb_buffer *origin,
+	const struct wb_buffer *url,
+	int *refusal)
+{
+	struct bind_window *root;
+	struct bind_window *parent;
+	struct wb_buffer top;
+	struct wb_buffer text;
+	struct net_url base;
+	struct net_url place;
+	struct net_url home;
+	const char *navigator_origin;
+	const char *navigator_url;
+	const char *top_origin;
+	const char *begin;
+	const char *one;
+	const char *other;
+	size_t length;
+	size_t last;
+	unsigned depth;
+	int placed;
+	int housed;
+	int allowed;
+	int status;
+
+	/* The navigator's origin and URL (none known: an origin that is no other's). */
+	navigator_origin = origin != NULL ? wb_buffer_string(origin) : window->navigator_origin;
+	navigator_url = url != NULL ? wb_buffer_string(url) : window->navigator_url;
+	if (navigator_origin == NULL || navigator_origin[0] == '\0')
+		navigator_origin = "null";
+	if (navigator_url == NULL)
+		navigator_url = "";
+
+	/* The top-level window's origin: the window's own, or the last of those that embed a frame of another agent (none known: empty). */
+	wb_buffer_init(&top);
+	wb_buffer_init(&text);
+	memset(&base, 0, sizeof(base));
+	memset(&place, 0, sizeof(place));
+	memset(&home, 0, sizeof(home));
+	status = 0;
+	if (kind == vm_value_int32(BIND_REMOTE_TOP) || kind == vm_value_int32(BIND_REMOTE_PARENT)) {
+		root = window;
+		for (depth = 0; depth < 64U && !root->remote_framed && root->parent_global != NULL; depth++) {
+			status = bind_window_of_global(realm, vm_value_cell(root->parent_global), &parent);
+			if (status != 0)
+				goto done;
+			if (parent == NULL || parent == root)
+				break;
+			root = parent;
+		}
+		if (root->remote_framed && root->embedder_origins.length != 0) {
+			/* The last line. */
+			begin = (const char *)root->embedder_origins.data;
+			length = root->embedder_origins.length;
+			if (begin[length - 1U] == '\n')
+				length--;
+			last = length;
+			while (last > 0U && begin[last - 1U] != '\n')
+				last--;
+			status = wb_buffer_append(&top, begin + last, length - last);
+		}
+	} else {
+		status = prelude_navigator_identity(window, &top, &text);
+		wb_buffer_clear(&text);
+	}
+	if (status != 0)
+		goto done;
+	top_origin = wb_buffer_string(&top);
+
+	/* The same origin as the top-level window: allowed. */
+	allowed = top_origin[0] != '\0' && strcmp(navigator_origin, "null") != 0 && strcmp(navigator_origin, top_origin) == 0;
+
+	/* The place, against the window's document's URL (the base the navigation takes). */
+	placed = 0;
+	if (!allowed && target_url != NULL && window->document != NULL) {
+		status = bind_document_url(window->document, 1, &text);
+		if (status == 0)
+			status = net_url_parse(wb_buffer_string(&text), text.length, NULL, &base);
+		if (status == 0)
+			status = net_url_parse(target_url, strlen(target_url), &base, &place);
+		else if (status != ENOMEM)
+			status = net_url_parse(target_url, strlen(target_url), NULL, &place);
+		if (status == 0)
+			placed = 1;
+		else if (status != ENOMEM)
+			status = 0;
+		wb_buffer_clear(&text);
+	}
+
+	/* A place of the top-level window's origin: allowed. */
+	if (!allowed && status == 0 && placed && top_origin[0] != '\0') {
+		status = net_url_component(&place, NET_URL_ORIGIN, &text);
+		if (status == 0 && strcmp(wb_buffer_string(&text), "null") != 0 && strcmp(wb_buffer_string(&text), top_origin) == 0)
+			allowed = 1;
+	}
+
+	/* A place of its site (the same scheme and registrable domain): allowed. */
+	housed = 0;
+	if (!allowed && status == 0 && placed && top_origin[0] != '\0') {
+		status = net_url_parse(top_origin, strlen(top_origin), NULL, &home);
+		if (status == 0)
+			housed = 1;
+		else if (status != ENOMEM)
+			status = 0;
+	}
+	if (!allowed && status == 0 && housed && place.scheme != NULL && home.scheme != NULL && place.host != NULL && home.host != NULL &&
+	    strcmp(place.scheme, home.scheme) == 0 && webauthn_host_is_domain(place.host) && webauthn_host_is_domain(home.host)) {
+		one = webauthn_registrable_domain(place.host);
+		other = webauthn_registrable_domain(home.host);
+		if (one != NULL && other != NULL && strcmp(one, other) == 0)
+			allowed = 1;
+	}
+	if (status != 0 || allowed)
+		goto done;
+
+	/* Refused: the console says why. */
+	wb_buffer_clear(&text);
+	status = wb_buffer_printf(&text,
+		"Unsafe attempt to initiate navigation for frame with origin '%s' from frame with URL '%s'. The frame attempting navigation is "
+		"targeting its top-level window, but is neither same-origin with its target nor has it received a user gesture. "
+		"See https://www.chromestatus.com/feature/5851021045661696.",
+		top_origin, navigator_url);
+	if (status == 0) {
+		bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&text));
+		*refusal = BIND_NAVIGATION_REFUSED_FRAMEBUST;
+	}
+
+done:
+	net_url_release(&base);
+	net_url_release(&place);
+	net_url_release(&home);
+	wb_buffer_release(&text);
+	wb_buffer_release(&top);
+	return status;
 }
 
 /* setNavigationActivation(on): whether this window's script now navigates another on a user's activation. */
@@ -2914,45 +3695,18 @@ prelude_referer(
 	const struct net_url *target,
 	struct wb_buffer *out)
 {
-	struct bind_window *current;
-	struct net_url source;
+	struct wb_buffer source;
 	struct wb_buffer text;
 	int error;
 
+	wb_buffer_init(&source);
 	wb_buffer_init(&text);
-	memset(&source, 0, sizeof(source));
-
-	/* The document's own URL, that of the document an about:srcdoc one's frame is in, walked up. */
-	current = window;
-	for (;;) {
-		wb_buffer_clear(&text);
-		error = bind_document_url(current->document, 0, &text);
-		if (error != 0 || !current->owned || current->frame == NULL || strncmp(wb_buffer_string(&text), "about:srcdoc", 12U) != 0)
-			break;
-		current = current->frame->node.document->view;
-		if (current == NULL || current->detached || current->opaque) {
-			wb_buffer_clear(&text);
-			break;
-		}
-	}
-	if (error == 0 && text.length != 0 && net_url_parse(wb_buffer_string(&text), text.length, NULL, &source) == 0 &&
-	    net_http_is_web(source.scheme)) {
-		source.username[0] = '\0';
-		source.password[0] = '\0';
-		wb_buffer_clear(&text);
-		if (net_url_same_origin(&source, target))
-			error = net_url_serialize(&source, 1, &text);
-		else if (strcmp(source.scheme, "https") == 0 && strcmp(target->scheme, "http") == 0)
-			error = 0;
-		else {
-			error = net_url_component(&source, NET_URL_ORIGIN, &text);
-			if (error == 0)
-				error = wb_buffer_append_string(&text, "/");
-		}
-		if (error == 0 && text.length != 0)
-			error = wb_buffer_printf(out, "Referer: %s\r\n", wb_buffer_string(&text));
-	}
-	net_url_release(&source);
+	error = bind_window_referrer_url(window, &source);
+	if (error == 0)
+		error = net_http_referer(wb_buffer_string(&source), target, &text);
+	if (error == 0 && text.length != 0)
+		error = wb_buffer_printf(out, "Referer: %s\r\n", wb_buffer_string(&text));
+	wb_buffer_release(&source);
 	wb_buffer_release(&text);
 	return error;
 }
@@ -3746,6 +4500,30 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigateFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "handoverPut", 1, prelude_handover_put, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "handoverPut", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "handoverTake", 0, prelude_handover_take, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "handoverTake", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "handoverPending", 0, prelude_handover_pending, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "handoverPending", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "handoverClear", 0, prelude_handover_clear, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "handoverClear", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "keepListeners", 1, prelude_keep_listeners, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "keepListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "takeListeners", 0, prelude_take_listeners, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "takeListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "navigateTop", 2, prelude_navigate_top, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigateTop", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -3765,6 +4543,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "colorScheme", 0, prelude_color_scheme, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "colorScheme", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timeZone", 0, prelude_time_zone, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "timeZone", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameElement", 0, prelude_frame_element, NULL, &function);
 	if (status == 0)
@@ -3797,6 +4579,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setFormSubmitter", 1, prelude_set_submitter, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setFormSubmitter", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setViolationHook", 1, prelude_set_violation_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setViolationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "nodeRect", 1, prelude_node_rect, NULL, &function);
 	if (status == 0)
@@ -3930,7 +4716,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigationEntry", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "navigationRefusal", 1, bind_navigation_refusal, NULL, &function);
+		status = js_builtin_function(realm, "navigationRefusal", 2, bind_navigation_refusal, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigationRefusal", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)

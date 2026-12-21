@@ -318,8 +318,9 @@ js_parse_class(
 		js_append(&node->second, &last, member);
 	}
 
-	/* Past the closing brace. */
+	/* Past the closing brace, the end of the class's source text. */
 	js_next(parser);
+	node->end = parser->lexer.previous_end;
 
 	/* The context outside the class. */
 	parser->derived = derived;
@@ -1064,8 +1065,10 @@ stmt_function_declaration(
 {
 	struct js_node *node;
 	uint32_t flags;
+	uint32_t start;
 
 	/* async, function, and *. */
+	start = parser->lexer.token.start;
 	flags = 0;
 	if (async_function) {
 		flags |= JS_FLAG_ASYNC;
@@ -1080,7 +1083,7 @@ stmt_function_declaration(
 	}
 
 	/* The rest. */
-	node = js_parse_function(parser, flags, 1, 0);
+	node = js_parse_function(parser, flags, 1, 0, start);
 
 	/* Succeeded: the declaration. */
 	return node;
@@ -1097,6 +1100,7 @@ stmt_class_member(
 	struct js_context saved;
 	uint32_t flags;
 	uint32_t function_flags;
+	uint32_t start;
 	int kind;
 	int is_static;
 	int named;
@@ -1120,7 +1124,8 @@ stmt_class_member(
 		}
 	}
 
-	/* The modifiers: async, *, get, set. */
+	/* The modifiers: async, *, get, set (a method's source text starts at the first, after static). */
+	start = parser->lexer.token.start;
 	kind = JS_PROPERTY_METHOD;
 	function_flags = 0;
 	if (parser->lexer.token.keyword == JS_W_ASYNC) {
@@ -1179,7 +1184,7 @@ stmt_class_member(
 		    key->word == JS_W_PROTOTYPE)
 			js_fail_at(parser, key->line, key->column, "a static method cannot be named prototype");
 		member->op = kind;
-		member->second = js_parse_method(parser, key, flags, kind, function_flags);
+		member->second = js_parse_method(parser, key, flags, kind, function_flags, start);
 		return member;
 	}
 
@@ -1369,6 +1374,7 @@ stmt_export(
 	struct js_node *specifier;
 	struct js_node *declarator;
 	uint32_t flags;
+	uint32_t start;
 	int lexical;
 	int async_function;
 
@@ -1400,6 +1406,7 @@ stmt_export(
 		js_next_regexp(parser);
 		async_function = stmt_is_async_function(parser);
 		flags = 0;
+		start = parser->lexer.token.start;
 		if (parser->lexer.token.keyword == JS_W_FUNCTION) {
 			js_next(parser);
 			if (parser->lexer.token.punctuator == JS_P_STAR) {
@@ -1408,7 +1415,7 @@ stmt_export(
 			}
 
 			/* The function (a default export may have no name). */
-			node->first = js_parse_function(parser, flags, 1, 1);
+			node->first = js_parse_function(parser, flags, 1, 1, start);
 		} else if (async_function) {
 			js_next(parser);
 			js_next(parser);
@@ -1419,7 +1426,7 @@ stmt_export(
 			}
 
 			/* The async function. */
-			node->first = js_parse_function(parser, flags, 1, 1);
+			node->first = js_parse_function(parser, flags, 1, 1, start);
 		} else if (parser->lexer.token.keyword == JS_W_CLASS) {
 			node->first = js_parse_class(parser, 2);
 		} else {

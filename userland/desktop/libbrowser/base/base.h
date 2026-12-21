@@ -145,6 +145,11 @@ int wb_units_to_utf8(const uint16_t *units, size_t length, struct wb_buffer *buf
 uint32_t wb_hash_bytes(const void *bytes, size_t length);
 uint32_t wb_hash_units(const uint16_t *units, size_t length);
 
+/* Message digests and base64 (digest.c): SHA-256 gives 32 bytes, SHA-384 48 and SHA-512 64 (is384 selects SHA-384; digest has room for 64); base64 writes the standard alphabet with padding, unterminated, and gives the length. */
+void wb_sha256(const unsigned char *data, size_t length, unsigned char *digest);
+void wb_sha512(const unsigned char *data, size_t length, int is384, unsigned char *digest);
+size_t wb_base64(const unsigned char *bytes, size_t length, char *out);
+
 /* Files (file.c). */
 int wb_file_read(const char *path, struct wb_buffer *buffer);
 int wb_file_write(const char *path, const void *bytes, size_t length);

@@ -209,6 +209,10 @@ bind_fire_key_event(
 	vm_value target_value;
 	int status;
 
+	/* A key's press is the user's activation, the one that leaves fullscreen or a dialog aside. */
+	if (strcmp(type, "keydown") == 0 && strcmp(key->key, "Escape") != 0)
+		bind_window_activate(window);
+
 	/* The event and its target. */
 	*canceled = 0;
 	status = bind_event_prepare(

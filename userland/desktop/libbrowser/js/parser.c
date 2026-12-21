@@ -87,6 +87,10 @@ parser_run(
 	parser->arena = &program->arena;
 	parser->error = error;
 	program->scoped = (how & JS_PARSE_SCOPED) != 0U;
+	if ((how & JS_PARSE_NO_SOURCE) == 0U) {
+		program->source = source;
+		program->source_length = length;
+	}
 	parser->module = 0;
 	if ((how & JS_PARSE_MODULE) != 0U)
 		parser->module = 1;
@@ -250,16 +254,19 @@ js_next_regexp(
 	struct js_parser *parser)
 {
 	struct js_lexer *lexer;
+	uint32_t previous_end;
 	int newline_before;
 
-	/* A token read as something else first is read again from its start. */
+	/* A token read as something else first is read again from its start (the token before stays the same). */
 	lexer = &parser->lexer;
 	if (lexer->token.kind == JS_TOKEN_PUNCTUATOR &&
 	    (lexer->token.punctuator == JS_P_SLASH || lexer->token.punctuator == JS_P_SLASH_ASSIGN)) {
 		newline_before = lexer->token.newline_before;
+		previous_end = lexer->previous_end;
 		lexer->position = lexer->token.start;
 		js_lexer_next(lexer, 1);
 		lexer->token.newline_before = newline_before;
+		lexer->previous_end = previous_end;
 	}
 }
 

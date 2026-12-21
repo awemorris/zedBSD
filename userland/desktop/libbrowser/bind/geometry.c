@@ -1072,6 +1072,9 @@ geometry_reveal(
 	double dx;
 	double dy;
 	int depth;
+	int escape;
+	int pinned;
+	int skip;
 
 	anchor = element;
 	part = NULL;
@@ -1080,14 +1083,25 @@ geometry_reveal(
 		if (!geometry_target(window, anchor, part, &box))
 			return;
 
-		/* The scroll containers around it, nearest first (the root and the body scroll with the document). */
+		/* The scroll containers around it that move it, nearest first (the root and the body scroll with the document). */
+		escape = box.out_of_flow;
+		pinned = box.viewport_fixed;
 		for (walk = dom_flat_parent(&anchor->node); walk != NULL; walk = dom_flat_parent(walk)) {
 			if (walk->type != DOM_ELEMENT)
 				continue;
 			scroller = (struct dom_element *)walk;
-			if (walk->parent == &window->document->node || (walk->parent != NULL && walk->parent->parent == &window->document->node))
+			if (!geometry_box(window, scroller, &port))
 				continue;
-			if (!geometry_box(window, scroller, &port) || !port.block || !port.scrolls)
+
+			/* A box out of the flow moves with the scroll containers from its containing block out. */
+			if ((escape == CSS_POSITION_FIXED && port.contains_fixed) || (escape == CSS_POSITION_ABSOLUTE && port.contains_absolute))
+				escape = 0;
+			skip = escape != 0;
+			if (escape == 0)
+				escape = port.out_of_flow;
+			if (skip || walk->parent == &window->document->node || (walk->parent != NULL && walk->parent->parent == &window->document->node))
+				continue;
+			if (!port.block || !port.scrolls)
 				continue;
 			if (!geometry_target(window, anchor, part, &box))
 				return;
@@ -1100,12 +1114,14 @@ geometry_reveal(
 			geometry_element_scroll(window, scroller, scroller->scroll_x + dx, 1, scroller->scroll_y + dy, 1);
 		}
 
-		/* The document scrolls down to the block edge. */
+		/* The document scrolls down to the block edge (not for a target fixed to the viewport, which its scroll does not move). */
 		if (!geometry_target(window, anchor, part, &box))
 			return;
 		geometry_scroll(window, &scroll_x, &scroll_y);
-		y = scroll_y + geometry_align_distance(block_align, 0, box.y, box.y + box.height, scroll_y, scroll_y + window->viewport_height);
-		geometry_scroll_move(window, scroll_x, y);
+		if (!pinned) {
+			y = scroll_y + geometry_align_distance(block_align, 0, box.y, box.y + box.height, scroll_y, scroll_y + window->viewport_height);
+			geometry_scroll_move(window, scroll_x, y);
+		}
 
 		/* An iframe's document: the iframe that shows it, in its own document, takes the target on. */
 		frame = window->frame;
@@ -1829,6 +1845,7 @@ geometry_position(
 	int *position)
 {
 	struct css_style *style;
+	struct bind_box box;
 	int error;
 
 	/* Static until the host says. */
@@ -1842,8 +1859,8 @@ geometry_position(
 	if (error == 0) {
 		*position = style->position;
 
-		/* An element that is a containing block of positioned boxes (a transform, a filter, containment) is as good as positioned here. */
-		if (*position == CSS_POSITION_STATIC && css_style_contains_fixed(style, geometry_is_root(window, element)))
+		/* An element the layout makes the containing block of fixed boxes (a transform, a filter, containment) is as good as positioned here. */
+		if (*position == CSS_POSITION_STATIC && css_style_contains_fixed(style, geometry_is_root(window, element)) && geometry_box(window, element, &box) && box.contains_fixed)
 			*position = CSS_POSITION_RELATIVE;
 	}
 	free(style);
@@ -1858,7 +1875,7 @@ geometry_position(
 	return 0;
 }
 
-/* Tells whether an element is the containing block of the fixed boxes inside it (a transform, a filter, containment, will-change). */
+/* Tells whether the layout makes an element the containing block of the fixed boxes inside it. */
 static int
 geometry_fixed_container(
 	struct bind_window *window,
@@ -1866,6 +1883,7 @@ geometry_fixed_container(
 	int *contains)
 {
 	struct css_style *style;
+	struct bind_box box;
 	int error;
 
 	*contains = 0;
@@ -1874,7 +1892,7 @@ geometry_fixed_container(
 		return ENOMEM;
 	error = geometry_style_of(window, element, style);
 	if (error == 0)
-		*contains = css_style_contains_fixed(style, geometry_is_root(window, element));
+		*contains = css_style_contains_fixed(style, geometry_is_root(window, element)) && geometry_box(window, element, &box) && box.contains_fixed;
 	free(style);
 	if (error == ENOENT)
 		return 0;
@@ -1922,7 +1940,7 @@ geometry_offset_parent(
 	if (error != 0)
 		return error;
 	if (position == CSS_POSITION_FIXED) {
-		/* Unless a transformed ancestor is the containing block of what is fixed inside it. */
+		/* Unless an ancestor the layout makes the containing block of fixed boxes holds what is fixed inside it. */
 		for (walk = dom_flat_parent(&element->node); walk != NULL && walk->type == DOM_ELEMENT; walk = dom_flat_parent(walk)) {
 			ancestor = (struct dom_element *)walk;
 			error = geometry_fixed_container(window, ancestor, &stops);
@@ -1978,6 +1996,8 @@ geometry_offset(
 	struct dom_element *parent;
 	struct bind_box parent_box;
 	struct bind_box box;
+	double scroll_x;
+	double scroll_y;
 	double value;
 	int body;
 	int found;
@@ -2013,6 +2033,12 @@ geometry_offset(
 		} else {
 			value -= parent_box.x + parent_box.border_left;
 		}
+	}
+
+	/* A box fixed to the viewport is measured from the viewport, which the document's scroll has moved. */
+	if (parent == NULL && box.viewport_fixed) {
+		geometry_scroll(window, &scroll_x, &scroll_y);
+		value -= top ? scroll_y : scroll_x;
 	}
 
 	/* Succeeded: in whole pixels. */

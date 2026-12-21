@@ -521,6 +521,10 @@ promise_job_trace(
 	/* The async function's run. */
 	if (job->generator != NULL)
 		vm_heap_mark(heap, &job->generator->cell);
+
+	/* The realm of the script that added it, when the heap owns it. */
+	if (job->incumbent != NULL && job->incumbent->managed)
+		vm_heap_mark(heap, &job->incumbent->cell);
 }
 
 /* Marks the promise a pair of resolving functions settles. */
@@ -663,7 +667,7 @@ promise_settle(
 	for (job = object->first; job != NULL; job = job->next) {
 		if (state == VM_PROMISE_REJECTED)
 			job->rejected = 1;
-		status = vm_enqueue_job(realm, vm_value_cell(job), value);
+		status = vm_enqueue_job_from(realm, vm_value_cell(job), value, job->incumbent);
 		if (status != 0)
 			return status;
 	}
@@ -696,8 +700,9 @@ promise_add_job(
 {
 	int status;
 
-	/* Any reaction handles the promise (its rejection is not reported). */
+	/* Any reaction handles the promise (its rejection is not reported); the script that adds it is its incumbent. */
 	promise->handled = 1;
+	job->incumbent = vm_incumbent_realm(realm->heap);
 
 	/* A pending promise keeps the job until it settles. */
 	if (promise->state == VM_PROMISE_PENDING) {
@@ -715,7 +720,7 @@ promise_add_job(
 	/* A settled promise queues the job now, with its value or reason. */
 	if (promise->state == VM_PROMISE_REJECTED)
 		job->rejected = 1;
-	status = vm_enqueue_job(realm, vm_value_cell(job), promise->result);
+	status = vm_enqueue_job_from(realm, vm_value_cell(job), promise->result, job->incumbent);
 	if (status != 0)
 		return status;
 

@@ -598,6 +598,8 @@ js_emit_finish(
 	struct vm_code model;
 	struct vm_code *code;
 	struct vm_string *string;
+	struct js_compiler *compiler;
+	const struct js_node *node;
 	struct vm_handler *handler;
 	struct js_patch *patch;
 	uint32_t *word;
@@ -642,6 +644,20 @@ js_emit_finish(
 	model.arguments_register = fc->arguments_register;
 	model.length = fc->info->length;
 	model.name = string;
+
+	/* A function's source text, a range of the source string (made once for the program). */
+	node = fc->info->node;
+	compiler = fc->compiler;
+	if (!fc->info->program && node->end > node->offset && compiler->source != NULL && node->end <= compiler->source_length) {
+		if (compiler->source_string == NULL) {
+			compiler->source_string = vm_string_from_units(compiler->realm->heap, compiler->source, compiler->source_length);
+			if (compiler->source_string == NULL)
+				js_compile_out_of_memory(compiler);
+		}
+		model.source = compiler->source_string;
+		model.source_start = node->offset;
+		model.source_end = node->end;
+	}
 
 	/* The checked unit (a unit that fails the check is the compiler's fault). */
 	error = vm_code_create(fc->compiler->realm->heap, &model, &code, &bad_offset);

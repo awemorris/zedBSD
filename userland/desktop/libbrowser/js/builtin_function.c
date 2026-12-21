@@ -10,9 +10,8 @@
  * global scope) and Function.prototype's call, apply, bind and toString.
  *
  * A bound function is a native function whose data is an internal array:
- * its target, the bound this and the bound arguments.  toString writes
- * every function as native code for now (a script function's source text
- * is not kept yet).
+ * its target, the bound this and the bound arguments.  toString gives a
+ * script function's source text, and native code for every other function.
  */
 
 #include "js/builtin.h"
@@ -35,6 +34,7 @@ struct function_apply_args {
 };
 
 static void function_apply_args_trace(struct vm_heap *heap, void *context);
+static int function_source_text(struct vm_realm *realm, const struct vm_code *code, vm_value *result);
 static int function_has_instance(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_call_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -486,7 +486,7 @@ cleanup:
 	return 0;
 }
 
-/* Function.prototype.toString(): native code for every function for now; a class says so. */
+/* Function.prototype.toString(): a script function's source text, native code for any other. */
 static int
 function_to_string(
 	struct vm_realm *realm,
@@ -502,7 +502,6 @@ function_to_string(
 	vm_value value;
 	int callable;
 	int is_string;
-	int is_class;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -526,16 +525,16 @@ function_to_string(
 		return 0;
 	}
 
-	/* A class constructor is told from a plain function by its code flag. */
-	is_class = 0;
-	if (object->kind == VM_KIND_FUNCTION &&
-	    ((struct vm_function *)object)->code != NULL &&
-	    (((struct vm_function *)object)->code->flags & VM_CODE_CLASS) != 0U)
-		is_class = 1;
+	/* A script function (a class too) has the source text it was compiled from. */
+	if (object->kind == VM_KIND_FUNCTION && ((struct vm_function *)object)->code != NULL &&
+	    ((struct vm_function *)object)->code->source != NULL) {
+		status = function_source_text(realm, ((struct vm_function *)object)->code, result);
+		return status;
+	}
 
-	/* function NAME() { [native code] } or class NAME { [native code] }, the name when it is a string. */
+	/* function NAME() { [native code] } (a class of the browser's own code too), the name when it is a string. */
 	wb_buffer_init(&text);
-	status = wb_buffer_append_string(&text, is_class ? "class " : "function ");
+	status = wb_buffer_append_string(&text, "function ");
 	if (status != 0)
 		goto cleanup;
 	key = vm_key_from_ascii(realm->heap, "name");
@@ -556,13 +555,8 @@ function_to_string(
 			goto cleanup;
 	}
 
-	/* The rest of the text, as a string; an anonymous class has no name between the keyword and the body. */
-	if (is_class && text.length == 6U)
-		status = wb_buffer_append_string(&text, "{ [native code] }");
-	else if (is_class)
-		status = wb_buffer_append_string(&text, " { [native code] }");
-	else
-		status = wb_buffer_append_string(&text, "() { [native code] }");
+	/* The rest of the text, as a string. */
+	status = wb_buffer_append_string(&text, "() { [native code] }");
 	if (status != 0)
 		goto cleanup;
 	status = js_builtin_string(realm, wb_buffer_string(&text), result);
@@ -865,5 +859,29 @@ function_has_instance(
 		return status;
 
 	/* Succeeded: the answer. */
+	return 0;
+}
+
+/* Makes the string of a code unit's source text. */
+static int
+function_source_text(
+	struct vm_realm *realm,
+	const struct vm_code *code,
+	vm_value *result)
+{
+	struct vm_string *text;
+	size_t length;
+
+	/* The range of the source string, in the source's own form. */
+	length = (size_t)(code->source_end - code->source_start);
+	if ((code->source->flags & VM_STRING_WIDE) != 0U)
+		text = vm_string_from_units(realm->heap, vm_string_units(code->source) + code->source_start, length);
+	else
+		text = vm_string_from_latin1(realm->heap, vm_string_latin1(code->source) + code->source_start, length);
+	if (text == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the text. */
+	*result = vm_value_cell(text);
 	return 0;
 }
