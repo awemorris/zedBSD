@@ -41,6 +41,7 @@
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, const vm_value *args, unsigned count, vm_value *ports);
 static int window_post_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int window_post_origin(struct vm_realm *realm, const struct bind_window *sender, const struct vm_string *target_origin, struct bind_origin *origin);
 static int window_inner_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_named_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -2675,6 +2676,7 @@ bind_window_post(
 	struct vm_string *target_origin;
 	struct vm_string *origin;
 	struct vm_cell *roots[4];
+	struct bind_origin wanted;
 	vm_value option;
 	vm_value event_value;
 	vm_value timer_args[2];
@@ -2724,19 +2726,24 @@ bind_window_post(
 		roots[0] = &target_origin->cell;
 	}
 
-	/* '*' and '/' allow this window; an exact origin does too. */
+	/* No target origin and '*' allow any window; '/' and a URL allow a window of the origin they name. */
+	allowed = target_origin == NULL || vm_string_equal_ascii(target_origin, "*");
+	if (!allowed) {
+		status = window_post_origin(realm, sender, target_origin, &wanted);
+		if (status != 0)
+			goto cleanup;
+		allowed = bind_origin_same(&wanted, &window->origin);
+	}
+	if (!allowed) {
+		status = 0;
+		goto cleanup;
+	}
 	origin = vm_string_from_utf8(realm->heap, window->origin.text, strlen(window->origin.text));
 	if (origin == NULL) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 	roots[1] = &origin->cell;
-	allowed = target_origin == NULL || vm_string_equal_ascii(target_origin, "*") ||
-	    vm_string_equal_ascii(target_origin, "/") || vm_string_equal(target_origin, origin);
-	if (!allowed) {
-		status = 0;
-		goto cleanup;
-	}
 
 	/* The message event carries the value in this realm and names this page as its source. */
 	type = vm_atom_from_ascii(realm->heap, "message");
@@ -2798,6 +2805,45 @@ cleanup:
 
 	/* Succeeded: the message is waiting in the task queue. */
 	return 0;
+}
+
+/*
+ * Gives the origin a postMessage target origin other than '*' names: the
+ * sender's for '/', a URL's for any other.  Throws a SyntaxError when the
+ * text is not a URL or names an opaque origin.
+ */
+static int
+window_post_origin(
+	struct vm_realm *realm,
+	const struct bind_window *sender,
+	const struct vm_string *target_origin,
+	struct bind_origin *origin)
+{
+	struct wb_buffer text;
+	struct net_url url;
+	int error;
+
+	/* '/' is the sender's own origin, an opaque one too. */
+	if (vm_string_equal_ascii(target_origin, "/")) {
+		*origin = sender->origin;
+		return 0;
+	}
+
+	/* Any other text is a URL, whose origin it names. */
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	error = vm_string_to_utf8(target_origin, &text);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &url);
+	if (error == 0)
+		error = bind_origin_of_url(&url, origin);
+	net_url_release(&url);
+	wb_buffer_release(&text);
+
+	/* No URL ("null" among them), or one whose origin no window can be the same as. */
+	if (error == EINVAL || (error == 0 && origin->kind == BIND_ORIGIN_OPAQUE))
+		return bind_throw_dom(realm, "SyntaxError", "Invalid target origin in a call to 'postMessage'.");
+	return error;
 }
 
 /* Dispatches the MessageEvent kept by a postMessage task. */
