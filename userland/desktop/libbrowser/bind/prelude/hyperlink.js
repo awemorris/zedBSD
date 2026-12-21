@@ -12,7 +12,7 @@
       try { return new URL(v, element.baseURI); } catch (e) { return null; }
     }
     function reflect(P, prop, attr) {
-      Object.defineProperty(P, prop, {
+      OBJECT_DEFINE_PROPERTY(P, prop, { __proto__: null,
         get: function () { var v = this.getAttribute(attr); return v === null ? '' : v; },
         set: function (v) { this.setAttribute(attr, String(v)); },
         configurable: true, enumerable: true
@@ -22,7 +22,7 @@
       var P, name;
       if (typeof C !== 'function') return;
       P = C.prototype;
-      Object.defineProperty(P, 'href', {
+      OBJECT_DEFINE_PROPERTY(P, 'href', { __proto__: null,
         get: function () {
           var v = this.getAttribute('href'), u;
           if (v === null) return '';
@@ -32,12 +32,12 @@
         set: function (v) { this.setAttribute('href', String(v)); },
         configurable: true, enumerable: true
       });
-      Object.defineProperty(P, 'origin', {
+      OBJECT_DEFINE_PROPERTY(P, 'origin', { __proto__: null,
         get: function () { var u = parsedHref(this); return u ? u.origin : ''; },
         configurable: true, enumerable: true
       });
       PARTS.forEach(function (part) {
-        Object.defineProperty(P, part, {
+        OBJECT_DEFINE_PROPERTY(P, part, { __proto__: null,
           get: function () { var u = parsedHref(this); return u ? u[part] : ''; },
           set: function (v) {
             var u = parsedHref(this);

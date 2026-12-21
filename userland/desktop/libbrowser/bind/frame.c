@@ -1345,6 +1345,81 @@ bind_window_frame_count(
 }
 
 /*
+ * Has a function look at each iframe element of a window's document, in the order window.frames has them, until it
+ * returns other than 0 (which this returns).  The function changes no tree.
+ */
+int
+bind_window_frame_each(
+	struct bind_window *window,
+	int (*visit)(struct dom_element *element, void *argument),
+	void *argument)
+{
+	struct dom_element *element;
+	struct dom_node *walk;
+	int status;
+
+	/* A window gone has no frames. */
+	if (window->detached || window->document == NULL)
+		return 0;
+	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+			continue;
+		element = (struct dom_element *)walk;
+		if (element->frame_refused && element->frame_remote == NULL)
+			continue;
+		status = visit(element, argument);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
+/* What bind_window_find_number looks for, and finds. */
+struct frame_number_search {
+	uint64_t number;
+	struct dom_element *element;
+};
+
+/* Stops at the iframe of the number, which shows no frame of another agent. */
+static int
+frame_number_visit(
+	struct dom_element *element,
+	void *argument)
+{
+	struct frame_number_search *search;
+
+	search = argument;
+	if (element->frame_number != search->number || element->frame_remote != NULL)
+		return 0;
+	search->element = element;
+	return 1;
+}
+
+/*
+ * Finds the window of the iframe of a window's document that has the number a frame element gives, as a script's first
+ * look at it would make it.  *found is NULL when there is none, or when the iframe shows a frame of another agent.
+ */
+int
+bind_window_find_number(
+	struct bind_window *window,
+	uint64_t number,
+	struct bind_window **found)
+{
+	struct frame_number_search search;
+
+	/* The iframes of the document, in order. */
+	*found = NULL;
+	if (number == 0)
+		return 0;
+	search.number = number;
+	search.element = NULL;
+	(void)bind_window_frame_each(window, frame_number_visit, &search);
+	if (search.element == NULL)
+		return 0;
+	return bind_frame_initial(window, search.element, found);
+}
+
+/*
  * Gives the index-th frame of a window's document as the viewer sees it (undefined when there is none).  A frame of
  * another agent is seen through its element's proxy only by a window that reaches the frame's parent.
  */
@@ -1940,8 +2015,7 @@ frame_remove_subtree(
 			element->child_source = NULL;
 			element->child_attribute = NULL;
 			element->child_navigation = NULL;
-			element->frame_handover = NULL;
-			element->frame_handover_origin = NULL;
+			bind_session_reset(element);
 			element->frame_listeners = NULL;
 			element->frame_listeners_origin = NULL;
 			element->frame_proxy = NULL;
@@ -1954,6 +2028,9 @@ frame_remove_subtree(
 			owner = element->node.document->view;
 			if ((element->frame_thread != NULL || element->frame_remote != NULL) && owner != NULL && owner->host.frame_detach != NULL)
 				owner->host.frame_detach(owner->host.context, element);
+
+			/* A frame this element shows again is a new browsing context: no window names it by the old number. */
+			element->frame_number = 0;
 
 			/* Only published child contexts participate in synchronous retirement. */
 			if (element->child_context != NULL) {

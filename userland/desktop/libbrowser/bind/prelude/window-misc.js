@@ -14,7 +14,7 @@
   if (!('isSecureContext' in g)) {
     Object.defineProperty(g, 'isSecureContext', {
       get: function isSecureContext() { return secureContext(); },
-      set: function (v) { Object.defineProperty(g, 'isSecureContext', { value: v, writable: true, configurable: true, enumerable: true }); },
+      set: function (v) { OBJECT_DEFINE_PROPERTY(g, 'isSecureContext', { __proto__: null, value: v, writable: true, configurable: true, enumerable: true }); },
       configurable: true, enumerable: true
     });
   }

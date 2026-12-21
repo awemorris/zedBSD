@@ -147,7 +147,7 @@ static int http_send_all(const struct http_connection *connection, const unsigne
 static int http_receive_all(const struct http_connection *connection, struct wb_buffer *raw);
 static int http_receive(const struct http_connection *connection, unsigned char *bytes, size_t length, size_t *received);
 static int http_is_web(const char *scheme);
-static int http_header(struct net_cookie_jar *jar, const struct net_url *url, const char *line, size_t length, struct net_response *response, struct wb_buffer *location, struct http_headers *headers);
+static int http_header(struct net_cookie_jar *jar, const struct net_url *url, int cookie_context, const char *line, size_t length, struct net_response *response, struct wb_buffer *location, struct http_headers *headers);
 static int http_header_value(const char *line, size_t length, const char *name, const char **value, size_t *value_length);
 static int http_dechunk(const unsigned char *body, size_t length, struct wb_buffer *out);
 static void http_cache_control(const char *value, size_t length, struct net_response *response);
@@ -517,7 +517,7 @@ net_http_request_text_send(
 
 	/* The cookies for the URL, and the end of the headers. */
 	if (error == 0)
-		error = net_cookie_header(jar, url, request);
+		error = net_cookie_header(jar, url, net_cookie_context(url, send), request);
 	if (error == 0)
 		error = wb_buffer_append_string(request, "\r\n");
 	if (error == 0 && send != NULL && send->body != NULL)
@@ -987,7 +987,7 @@ http_request(
 
 	/* The response. */
 	if (error == 0)
-		error = net_http_parse_response(jar, url, &raw, response, location);
+		error = net_http_parse_response(jar, url, net_cookie_context(url, send), &raw, response, location);
 	wb_buffer_release(&raw);
 	if (error != 0) {
 		wb_buffer_release(&url_text);
@@ -1270,6 +1270,7 @@ int
 net_http_parse_response(
 	struct net_cookie_jar *jar,
 	const struct net_url *url,
+	int cookie_context,
 	const struct wb_buffer *raw,
 	struct net_response *response,
 	struct wb_buffer *location)
@@ -1321,7 +1322,7 @@ net_http_parse_response(
 		}
 
 		/* The header, then the next line. */
-		error = http_header(jar, url, line, line_length, response, location, &headers);
+		error = http_header(jar, url, cookie_context, line, line_length, response, location, &headers);
 		line = newline + 1;
 	}
 
@@ -1359,6 +1360,7 @@ static int
 http_header(
 	struct net_cookie_jar *jar,
 	const struct net_url *url,
+	int cookie_context,
 	const char *line,
 	size_t length,
 	struct net_response *response,
@@ -1423,7 +1425,7 @@ http_header(
 	/* A cookie to keep. */
 	found = http_header_value(line, length, "set-cookie", &value, &value_length);
 	if (found && error == 0)
-		error = net_cookie_store(jar, url, value, value_length);
+		error = net_cookie_store(jar, url, cookie_context, value, value_length);
 
 	/* What caching the response may do. */
 	found = http_header_value(line, length, "cache-control", &value, &value_length);

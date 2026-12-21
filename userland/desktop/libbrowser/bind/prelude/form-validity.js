@@ -298,13 +298,13 @@
     ['HTMLInputElement', 'HTMLTextAreaElement'].forEach(function (name) {
       var P = g[name] && g[name].prototype, d = P && Object.getOwnPropertyDescriptor(P, 'value');
       if (!d || !d.set) return;
-      Object.defineProperty(P, 'value', { get: d.get, set: function (v) { d.set.call(this, v); WEAK_MAP_SET(EDITED, this, false); },
+      Object.defineProperty(P, 'value', { get: d.get, set: function (v) { REFLECT_APPLY(d.set, this, [v]); WEAK_MAP_SET(EDITED, this, false); },
         configurable: true, enumerable: d.enumerable });
     });
     // The reflected constraint attributes.
     function bool(P, prop, a) {
       if (prop in P) return;
-      Object.defineProperty(P, prop, {
+      OBJECT_DEFINE_PROPERTY(P, prop, { __proto__: null,
         get: function () { return this.hasAttribute(a); },
         set: function (v) { if (v) this.setAttribute(a, ''); else this.removeAttribute(a); },
         configurable: true, enumerable: true
@@ -312,7 +312,7 @@
     }
     function str(P, prop, a) {
       if (prop in P) return;
-      Object.defineProperty(P, prop, {
+      OBJECT_DEFINE_PROPERTY(P, prop, { __proto__: null,
         get: function () { var v = this.getAttribute(a); return v === null ? '' : v; },
         set: function (v) { this.setAttribute(a, String(v)); },
         configurable: true, enumerable: true
@@ -320,7 +320,7 @@
     }
     function len(P, prop, a, label) {
       if (prop in P) return;
-      Object.defineProperty(P, prop, {
+      OBJECT_DEFINE_PROPERTY(P, prop, { __proto__: null,
         get: function () { var n = nonNegative(this.getAttribute(a)); return n >= 0 && n <= 2147483647 ? n : -1; },
         set: function (v) {
           v = Number(v) | 0;

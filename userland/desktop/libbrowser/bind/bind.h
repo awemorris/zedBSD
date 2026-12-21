@@ -408,6 +408,25 @@ size_t bind_tape_ports(const struct bind_tape *tape, uint64_t *ids, size_t max);
 #define BIND_REMOTE_CHILD	0
 #define BIND_REMOTE_PARENT	1
 #define BIND_REMOTE_TOP		2
+#define BIND_REMOTE_WINDOW	3	/* a window of another agent named by its number */
+#define BIND_REMOTE_NOBODY	4	/* a message's source that is no window the receiver can name: null */
+
+/* What a window asks of itself (bind_remote_calls's self). */
+#define BIND_REMOTE_SELF_FRAME	0	/* the number of the frame of another agent the window is in (0: the view's agent) */
+#define BIND_REMOTE_SELF_PARENT	1	/* the number its parent has among its top's frames (0: its parent is its top) */
+
+/*
+ * What a message's sender is to the window it is delivered to: its parent or its top (kind), the frame an iframe
+ * element of the receiver's agent shows (BIND_REMOTE_CHILD, the element), a window of another agent named by its number
+ * (BIND_REMOTE_WINDOW, with via, BIND_REMOTE_PARENT or _TOP: whose frames the number is one of), or no window the
+ * receiver can name (BIND_REMOTE_NOBODY: null).
+ */
+struct bind_remote_source {
+	int kind;
+	uint64_t number;
+	int via;
+	struct dom_element *element;
+};
 
 /* What a caller asks of a window of another agent (bind_remote_calls's info). */
 #define BIND_REMOTE_CLOSED	0
@@ -417,7 +436,11 @@ size_t bind_tape_ports(const struct bind_tape *tape, uint64_t *ids, size_t max);
  * How a window reaches windows of other agents, the embedder's: a frame
  * of an iframe of its document (BIND_REMOTE_CHILD, by the frame's number,
  * which frame gives for an element), or, for the top-level window of such
- * a frame, its parent and its top (BIND_REMOTE_PARENT, _TOP; frame 0).
+ * a frame, its parent and its top (BIND_REMOTE_PARENT, _TOP; frame 0), or
+ * a window of another agent named by its number (BIND_REMOTE_WINDOW: the
+ * number slot gives for the index-th frame of the parent or of the top; 0
+ * for a frame that shows no window, ENOENT when there is none) and, of a
+ * window, what it is itself (self).
  * post takes a message's tape (it is the callee's then, released on either
  * outcome) with the origin it may go to ("*", or one serialized: "null"
  * goes to no window) and the sender's; navigate points the window at a URL (resolved already); info
@@ -453,6 +476,8 @@ struct bind_remote_calls {
 	int (*port_claim)(void *context, struct bind_window *window, uint64_t id, int64_t *next);
 	void (*port_close)(void *context, uint64_t id);
 	void (*port_forget)(void *context, struct bind_window *window);
+	int (*slot)(void *context, int kind, uint64_t frame, size_t index, uint64_t *number);
+	uint64_t (*self)(void *context, int which);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */
@@ -671,6 +696,8 @@ struct bind_host {
 	/* Sets how long the shown transition's animations have run. */
 	void (*view_transition_time)(void *context, double milliseconds);
 	void (*view_transition_time_of)(void *context, double milliseconds, int pseudo, const struct vm_string *name);
+	/* Notes the change of the elements with a running transition (the next frame computes their styles again); gives how many still run. */
+	int (*animation_tick)(void *context);
 	/* Loads, links and evaluates a module (a JSON module when json) at a URL for import(); gives its namespace, or throws. */
 	int (*import_module)(void *context, struct bind_window *window, const char *url, int json, vm_value *namespace_object);
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
@@ -794,11 +821,12 @@ void bind_tape_release(struct bind_tape *tape);
 void bind_window_set_remote(struct bind_window *window, const struct bind_remote_calls *calls, void *context, int framed, int parent_is_top);
 /* Tells a framed window the origins of the documents of other agents that embed it, nearest first, each ended by LF. */
 int bind_window_set_embedder_origins(struct bind_window *window, const char *origins, size_t length);
-int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape, const char *origin, const char *target_origin, int source_kind,
-    struct dom_element *source_element);
+int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape, const char *origin, const char *target_origin,
+    const struct bind_remote_source *source);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
-int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *url, int replace);
+int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy,
+    const char *url, int replace);
 /*
  * Writes the origin a window's requests are made from when it is not the page's own (*given 1): "null" for a document of
  * an opaque origin, or its web origin.  *given is 0 for the page's own window (of a web or file origin) and a document of the file profile.
@@ -982,6 +1010,8 @@ int bind_run_script(struct bind_window *window, const uint16_t *source, size_t l
 char *bind_take_navigation(struct bind_window *window, int *replace, int *policy);
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
+/* Appends the referrer URL given with that navigation (1; empty: none), else 0 (the window's own document's applies). */
+int bind_navigation_referrer(const struct bind_window *window, struct wb_buffer *out);
 int bind_window_referrer_url(struct bind_window *window, struct wb_buffer *out);
 int bind_window_referrer_policy(struct bind_window *window);
 int bind_document_referrer_policy(struct dom_document *document);

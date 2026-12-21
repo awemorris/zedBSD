@@ -37,6 +37,7 @@ static const struct bind_operation select_operations[] = {
 static const struct bind_attribute option_attributes[] = {
     {"defaultSelected", option_default_get, option_default_set},
     {"selected", option_selected_get, option_selected_set},
+    {"form", bind_option_form_get, NULL},
     {NULL, NULL, NULL}};
 
 /* Native select prototypes follow actual owner Documents independently of method borrowers. */

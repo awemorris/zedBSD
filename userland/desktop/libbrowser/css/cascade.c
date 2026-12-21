@@ -221,6 +221,8 @@ struct css_engine {
 	/* Told of the style kept before and the one that takes its place, just before it does. */
 	void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 	void *restyling_context;
+	/* The page's running transitions, which change the styles the cascade gave (NULL: none). */
+	struct css_motions *motions;
 	/*
 	 * What a style changes from when the engine keeps it again since the last layout (css_engine_settle): the styles kept before all
 	 * were dropped at once, and those of the engine this one took the place of (css_engine_set_previous).
@@ -382,6 +384,7 @@ static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_equal(const struct vm_string *value, const char *keyword);
 static int cascade_hint_keywords(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
 static int cascade_element_keys(struct css_engine *engine, struct dom_element *element, struct vm_string **id);
@@ -448,6 +451,7 @@ static void cascade_style_forget(struct css_engine *engine);
 static void cascade_table_free(struct cascade_cached *table, size_t capacity);
 static const struct css_style *cascade_style_before(struct css_engine *engine, const struct dom_element *element);
 static void cascade_before_drop(struct css_engine *engine, const struct dom_element *element);
+static void cascade_before_drop_all(struct css_engine *engine);
 static void cascade_media_env(const struct css_engine *engine, struct css_media_env *env);
 static size_t cascade_style_home_in(size_t capacity, const struct dom_element *element);
 static size_t cascade_style_home(const struct css_engine *engine, const struct dom_element *element);
@@ -1171,8 +1175,9 @@ css_engine_forget_styles(
  *
  * It does nothing until enough values were added since the last time.  The
  * kept styles, the stale ones too (their values are what a recomputed style
- * is compared with), are the only owners it marks; the layout trees keep
- * copies of their own.
+ * is compared with), and the styles moved aside for what a change starts
+ * from, are the only owners it marks; the layout trees keep copies of their
+ * own.
  */
 size_t
 css_engine_sweep_values(
@@ -1192,6 +1197,10 @@ css_engine_sweep_values(
 	for (index = 0; index < engine->style_capacity; index++) {
 		if (engine->style_table[index].style != NULL)
 			css_intern_mark_style(engine->intern, engine->style_table[index].style);
+	}
+	for (index = 0; engine->before_table != NULL && index < engine->before_capacity; index++) {
+		if (engine->before_table[index].style != NULL)
+			css_intern_mark_style(engine->intern, engine->before_table[index].style);
 	}
 
 	/* Frees the values nothing marked. */
@@ -1228,6 +1237,15 @@ css_engine_set_restyling(
 {
 	engine->restyling = restyling;
 	engine->restyling_context = context;
+}
+
+/* Sets the page's transitions that change the computed styles of the elements (they outlive the engine). */
+void
+css_engine_set_motions(
+	struct css_engine *engine,
+	struct css_motions *motions)
+{
+	engine->motions = motions;
 }
 
 /* Sets the engine this one takes the place of (it outlives the setting until css_engine_settle), or none. */
@@ -1409,6 +1427,13 @@ css_engine_compute(
 	error = cascade_paint_color(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
 	if (error != 0)
 		return error;
+
+	/* A running transition of the element's transform shows its value now in place of the cascade's. */
+	if (!cascade_animation_suppressed && engine->motions != NULL) {
+		error = css_motions_apply(engine->motions, engine->intern, element, style);
+		if (error != 0)
+			return error;
+	}
 
 	/* Whether a query container's size went into it. */
 	engine->compute_contained = engine->container_lookups != lookups;
@@ -2536,6 +2561,16 @@ cascade_presentational(
 			error = cascade_hint_value(&units, "opacity", value);
 	}
 
+	/* An svg element's width and height are presentation attributes too, so a percentage is one of the containing block. */
+	if (error == 0 && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
+		value = dom_attribute_ascii(element, "width");
+		if (value != NULL)
+			error = cascade_hint_svg_length(&units, "width", value);
+		value = dom_attribute_ascii(element, "height");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_svg_length(&units, "height", value);
+	}
+
 	/* A line break's clear attribute clears the floats beside it. */
 	value = dom_attribute_ascii(element, "clear");
 	if (error == 0 && value != NULL && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BR))
@@ -2785,6 +2820,60 @@ cascade_hint_value(
 		error = wb_units_append_code_point(units, vm_string_at(value, index));
 	if (error == 0)
 		error = cascade_hint_ascii(units, ";");
+	return error;
+}
+
+/* Appends an SVG length attribute: a bare number is in pixels, anything else is CSS text. */
+static int
+cascade_hint_svg_length(
+	struct wb_units *units,
+	const char *property,
+	const struct vm_string *value)
+{
+	size_t first;
+	size_t last;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* Trims the ASCII whitespace around the value. */
+	first = 0;
+	while (first < value->length) {
+		unit = vm_string_at(value, first);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		first++;
+	}
+	last = value->length;
+	while (last > first) {
+		unit = vm_string_at(value, last - 1U);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		last--;
+	}
+
+	/* An empty value is not a hint. */
+	if (first == last)
+		return 0;
+
+	/* A value with a unit, a percent sign or a keyword is given to the CSS parser as it is. */
+	for (index = first; index < last; index++) {
+		unit = vm_string_at(value, index);
+		if ((unit < '0' || unit > '9') && unit != '.' && unit != '+' && unit != '-' && unit != 'e' && unit != 'E')
+			return cascade_hint_value(units, property, value);
+	}
+
+	/* A bare number ends in a digit, and is in pixels. */
+	unit = vm_string_at(value, last - 1U);
+	if (unit < '0' || unit > '9')
+		return 0;
+	error = cascade_hint_ascii(units, property);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ":");
+	for (index = first; index < last && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, "px;");
 	return error;
 }
 
@@ -5900,6 +5989,7 @@ cascade_style_home_in(
 	return (size_t)((key >> 4) * 0x9e3779b97f4a7c15ULL >> 20) & (capacity - 1U);
 }
 
+/* Finds the slot of the engine's own style table an element's probe starts at. */
 static size_t
 cascade_style_home(
 	const struct css_engine *engine,
@@ -6103,6 +6193,10 @@ css_engine_invalidate(
 	if (too_deep) {
 		engine->stat_dropped += engine->style_count;
 		cascade_style_forget(engine);
+
+		/* Dropped for good: the elements out of reach have no style to change from either. */
+		if (drop)
+			cascade_before_drop_all(engine);
 	}
 }
 
@@ -10477,19 +10571,30 @@ cascade_style_before(
 	struct css_engine *engine,
 	const struct dom_element *element)
 {
-	struct cascade_cached *found;
+	struct cascade_cached *found[3];
+	const struct css_style *result;
+	size_t index;
 
-	found = NULL;
+	/* The oldest table first. */
+	found[0] = NULL;
+	found[1] = NULL;
 	if (engine->previous != NULL) {
-		found = cascade_table_find(engine->previous->before_table, engine->previous->before_capacity, element);
-		if (found == NULL)
-			found = cascade_table_find(engine->previous->style_table, engine->previous->style_capacity, element);
+		found[0] = cascade_table_find(engine->previous->before_table, engine->previous->before_capacity, element);
+		found[1] = cascade_table_find(engine->previous->style_table, engine->previous->style_capacity, element);
 	}
-	if (found == NULL)
-		found = cascade_table_find(engine->before_table, engine->before_capacity, element);
-	if (found == NULL || found->stale == CASCADE_BEFORE_GONE)
-		return NULL;
-	return found->style;
+	found[2] = cascade_table_find(engine->before_table, engine->before_capacity, element);
+
+	/* The first style kept after the element last left the document (a mark of that clears what came before it). */
+	result = NULL;
+	for (index = 0; index < 3U; index++) {
+		if (found[index] == NULL)
+			continue;
+		if (found[index]->stale == CASCADE_BEFORE_GONE)
+			result = NULL;
+		else if (result == NULL)
+			result = found[index]->style;
+	}
+	return result;
 }
 
 /* Marks an element that left the document as having no style to change from. */
@@ -10511,4 +10616,36 @@ cascade_before_drop(
 	found = cascade_table_find(engine->previous->style_table, engine->previous->style_capacity, element);
 	if (found != NULL)
 		found->stale = CASCADE_BEFORE_GONE;
+}
+
+/* Marks every element the tables of styles to change from hold as having none (a tree too deep to search left the document). */
+static void
+cascade_before_drop_all(
+	struct css_engine *engine)
+{
+	struct cascade_cached *tables[3];
+	size_t capacities[3];
+	size_t table;
+	size_t index;
+
+	tables[0] = engine->before_table;
+	capacities[0] = engine->before_capacity;
+	tables[1] = NULL;
+	capacities[1] = 0;
+	tables[2] = NULL;
+	capacities[2] = 0;
+	if (engine->previous != NULL) {
+		tables[1] = engine->previous->before_table;
+		capacities[1] = engine->previous->before_capacity;
+		tables[2] = engine->previous->style_table;
+		capacities[2] = engine->previous->style_capacity;
+	}
+	for (table = 0; table < 3U; table++) {
+		if (tables[table] == NULL)
+			continue;
+		for (index = 0; index < capacities[table]; index++) {
+			if (tables[table][index].element != NULL)
+				tables[table][index].stale = CASCADE_BEFORE_GONE;
+		}
+	}
 }

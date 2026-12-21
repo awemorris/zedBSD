@@ -1420,10 +1420,6 @@ element_trace(
 		vm_heap_mark(heap, &element->child_attribute->cell);
 	if (element->child_navigation != NULL)
 		vm_heap_mark(heap, &element->child_navigation->cell);
-	if (element->frame_handover != NULL)
-		vm_heap_mark(heap, element->frame_handover);
-	if (element->frame_handover_origin != NULL)
-		vm_heap_mark(heap, &element->frame_handover_origin->cell);
 	if (element->frame_listeners != NULL)
 		vm_heap_mark(heap, element->frame_listeners);
 	if (element->frame_listeners_origin != NULL)
@@ -1539,6 +1535,8 @@ element_finalize(
 	element = (struct dom_element *)cell;
 	free(element->attributes);
 	free(element->child_initiator);
+	if (element->frame_session_free != NULL)
+		element->frame_session_free(element->frame_session);
 	free(element->transitions);
 	free(element->slot_nodes);
 	if (element->past_names != NULL) {
