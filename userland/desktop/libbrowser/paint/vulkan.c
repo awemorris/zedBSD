@@ -3376,9 +3376,11 @@ gpu_atlas_empty(
 }
 
 /*
- * Gives an instance the rounded clip that cuts it: the innermost of the
- * clips' rounded corners whose corner squares its rectangle reaches (the
- * fragment shader cuts by one; the others' corners it reaches are not cut).
+ * Gives an instance the rounded clip that cuts it: of the clips' rounded
+ * corners whose corner squares its rectangle reaches, those of the clip
+ * whose reached corners are the largest (the innermost of equals), which
+ * for corners at the same place cut what the smaller ones cut (the fragment
+ * shader cuts by one; the others' corners it reaches are not cut).
  */
 static void
 gpu_round(
@@ -3388,6 +3390,9 @@ gpu_round(
 	const struct paint_clip_round *round;
 	float corner_left;
 	float corner_top;
+	float area;
+	float best_area;
+	int best;
 	int index;
 	int corner;
 
@@ -3396,9 +3401,12 @@ gpu_round(
 	memset(instance->radius_x, 0, sizeof(instance->radius_x));
 	memset(instance->radius_y, 0, sizeof(instance->radius_y));
 
-	/* The innermost whose corner square the rectangle overlaps. */
+	/* The one whose corner squares the rectangle overlaps are the largest, the innermost first. */
+	best = -1;
+	best_area = 0.0f;
 	for (index = clip->round_count - 1; index >= 0; index--) {
 		round = &clip->round[index];
+		area = 0.0f;
 		for (corner = 0; corner < 4; corner++) {
 			if (round->radius[corner][0] <= 0.0f || round->radius[corner][1] <= 0.0f)
 				continue;
@@ -3406,13 +3414,16 @@ gpu_round(
 			corner_top = corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? round->top : round->bottom - round->radius[corner][1];
 			if (instance->rect[0] < corner_left + round->radius[corner][0] && instance->rect[2] > corner_left &&
 			    instance->rect[1] < corner_top + round->radius[corner][1] && instance->rect[3] > corner_top)
-				break;
+				area += round->radius[corner][0] * round->radius[corner][1];
 		}
-		if (corner < 4)
-			break;
+		if (area > best_area) {
+			best = index;
+			best_area = area;
+		}
 	}
-	if (index < 0)
+	if (best < 0)
 		return;
+	round = &clip->round[best];
 
 	/* Its rectangle and radii, clockwise from the top left. */
 	instance->clip[0] = round->left;

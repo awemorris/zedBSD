@@ -216,6 +216,7 @@ static void list_filter_items(struct list_walk *walk, const struct layout_box *b
 static void list_fade(struct list_walk *walk, size_t first, float opacity);
 static void list_scale(struct list_walk *walk, size_t first, const struct layout_box *box);
 static int list_border_shape(const struct layout_box *box, struct list_shape *shape);
+static int list_clip_shape(const struct layout_box *box, int clip, struct list_shape *shape);
 static void list_round_fill(struct list_walk *walk, const struct list_shape *shape, uint32_t color);
 static void list_round_fill_around(struct list_walk *walk, const struct list_shape *shape, uint32_t color, const struct list_shape *hole);
 static void list_rect_around(struct list_walk *walk, const struct list_area *area, uint32_t color, const struct list_shape *hole);
@@ -1632,8 +1633,7 @@ list_box_own(
 {
 	struct css_background_layer last_layer;
 	struct list_shape shape;
-	layout_unit width;
-	layout_unit height;
+	struct list_shape fill;
 	int rounded;
 	int visible;
 	int own;
@@ -1665,9 +1665,7 @@ list_box_own(
 	if (own && box->style->backdrop_filter_count != 0 && box->parent != NULL && !before)
 		list_backdrop(walk, box);
 
-	/* The background fills the border box, rounded as its corners are, unless it went to the canvas. */
-	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	/* The background fills the area its background-clip leaves of the border box, rounded as that is, unless it went to the canvas. */
 	rounded = list_border_shape(box, &shape);
 	color_clip = box->style->background_clip;
 	if (box->style->background_more != NULL) {
@@ -1680,30 +1678,10 @@ list_box_own(
 		return;
 	}
 	if (own && box != walk->canvas_box && (box->style->background_color >> 24) != 0) {
-		if (rounded) {
-			list_round_fill(walk, &shape, box->style->background_color);
-		} else if (color_clip == 0) {
-			list_rect(walk, box->x, box->y, width, height, box->style->background_color);
-		} else {
-			layout_unit inset_x;
-			layout_unit inset_y;
-
-			/* background-clip: the padding box inside the borders, the content box inside the padding too. */
-			inset_x = box->border[CSS_LEFT];
-			inset_y = box->border[CSS_TOP];
-			width -= box->border[CSS_LEFT] + box->border[CSS_RIGHT];
-			height -= box->border[CSS_TOP] + box->border[CSS_BOTTOM];
-			if (color_clip == 2) {
-				inset_x += box->padding[CSS_LEFT];
-				inset_y += box->padding[CSS_TOP];
-				width -= box->padding[CSS_LEFT] + box->padding[CSS_RIGHT];
-				height -= box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
-			}
-			if (width > 0 && height > 0)
-				list_rect(walk, box->x + inset_x, box->y + inset_y, width, height, box->style->background_color);
-			width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-			height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-		}
+		if (list_clip_shape(box, color_clip, &fill))
+			list_round_fill(walk, &fill, box->style->background_color);
+		else
+			list_rect(walk, fill.x, fill.y, fill.width, fill.height, box->style->background_color);
 	}
 
 	/* The background image over the color, unless it went to the canvas. */
@@ -4235,6 +4213,7 @@ list_background_layer(
 {
 	struct img_bitmap gradient_size;
 	struct paint_item *item;
+	struct list_shape shape;
 	struct list_area fixed;
 	struct list_area clipped;
 	const struct list_area *positioning;
@@ -4251,6 +4230,7 @@ list_background_layer(
 	int repeat_x;
 	int repeat_y;
 	int gradient;
+	int rounded;
 
 	/* A zero-sized positioning area still places a canvas image. */
 	if (walk->error != 0)
@@ -4330,8 +4310,15 @@ list_background_layer(
 		end_y = painting->y + painting->height;
 	}
 
-	/* The tiles, inside the painting area, up to a number no page needs. */
+	/* The tiles, inside the painting area (a box's rounded as the area its background-clip leaves is), up to a number no page needs. */
+	rounded = box != walk->canvas_box && list_clip_shape(box, clip_box != NULL ? layer->clip : 0, &shape);
+	at = walk->list->items.count;
 	list_clip_rect(walk, painting);
+	if (rounded && walk->list->items.count > at) {
+		item = wb_vector_at(&walk->list->items, at);
+		item->rounded = 1;
+		memcpy(item->radius, shape.radius, sizeof(item->radius));
+	}
 	tiles = 0;
 	for (y = start_y; y < end_y && tiles < LIST_TILES_MAX; y += tile_height) {
 		for (x = start_x; x < end_x && tiles < LIST_TILES_MAX; x += tile_width) {
@@ -4956,6 +4943,52 @@ list_border_shape(
 
 	/* Its corners. */
 	return layout_border_radii(box, shape->radius);
+}
+
+/*
+ * Finds the area of a box that a background-clip leaves (0: the border box,
+ * 1: the padding box, 2: the content box), its corners' radii the border
+ * box's less the borders and paddings beside them, a corner cut to 0 on
+ * either axis square (as layout_padding_radii).  Reports whether any corner
+ * is round.
+ */
+static int
+list_clip_shape(
+	const struct layout_box *box,
+	int clip,
+	struct list_shape *shape)
+{
+	layout_unit inset[4];
+	int round;
+	int corner;
+	int side;
+
+	/* The border box is the shape itself. */
+	round = list_border_shape(box, shape);
+	if (clip == 0)
+		return round;
+
+	/* Inside the borders, and the paddings too for the content box. */
+	for (side = 0; side < 4; side++)
+		inset[side] = box->border[side] + (clip == 2 ? box->padding[side] : 0);
+	shape->x += inset[CSS_LEFT];
+	shape->y += inset[CSS_TOP];
+	shape->width -= inset[CSS_LEFT] + inset[CSS_RIGHT];
+	shape->height -= inset[CSS_TOP] + inset[CSS_BOTTOM];
+
+	/* Each radius less the inset on its sides. */
+	round = 0;
+	for (corner = 0; corner < 4; corner++) {
+		shape->radius[corner][0] -= corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? inset[CSS_LEFT] : inset[CSS_RIGHT];
+		shape->radius[corner][1] -= corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? inset[CSS_TOP] : inset[CSS_BOTTOM];
+		if (shape->radius[corner][0] <= 0 || shape->radius[corner][1] <= 0) {
+			shape->radius[corner][0] = 0;
+			shape->radius[corner][1] = 0;
+		} else {
+			round = 1;
+		}
+	}
+	return round;
 }
 
 /* Fills a rounded shape with one rounded rectangle, whose corners the renderers anti-alias. */
