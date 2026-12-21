@@ -306,6 +306,7 @@ page_scan_scripts(
 	const char *use;
 	size_t at;
 	size_t start;
+	size_t tag;
 	size_t end;
 	int based;
 	int has_src;
@@ -352,13 +353,20 @@ page_scan_scripts(
 			}
 			runs = error == 0 && has_type && has_src && src.length != 0 && script_scan_stylesheet(&type);
 
-			/* A disabled link, or one whose media may not hold, is left to the parser. */
+			/* A disabled link, one whose media may not hold, or a CORS one (fetched ahead without CORS here) is left to the parser. */
+			tag = start;
 			if (runs) {
 				wb_buffer_clear(&type);
 				wb_buffer_clear(&src_unused);
 				error = script_scan_tag(bytes, length, &start, "disabled", &src_unused, &has_disabled, "media", &type, &has_type);
 				if (error == 0)
 					runs = !has_disabled && (!has_type || script_scan_media_screen(&type));
+			}
+			if (error == 0 && runs) {
+				wb_buffer_clear(&src_unused);
+				wb_buffer_clear(&type);
+				error = script_scan_tag(bytes, length, &tag, "crossorigin", &src_unused, &has_disabled, "media", &type, &has_type);
+				runs = error == 0 && !has_disabled;
 			}
 			if (error == 0 && runs)
 				error = script_scan_add(use, &src, NET_FETCH_STYLE, locations, kinds);

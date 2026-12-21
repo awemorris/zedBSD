@@ -911,6 +911,15 @@ int page_origin_text(const struct page *page, struct wb_buffer *origin);
 int page_cors_allows(const struct page *page, const char *headers, size_t length, int credentials);
 int page_cors_allows_origin(const char *origin, const char *headers, size_t length, int credentials);
 int page_origin_owns(const char *origin, const char *url);
+/*
+ * The CORS mode an element's crossorigin attribute asks for (images.c): none
+ * (no attribute: no-cors, with cookies), anonymous (any other value: cookies
+ * only to the asking origin) or use-credentials (in any case: cookies go).
+ */
+#define PAGE_CORS_NONE		0
+#define PAGE_CORS_ANONYMOUS	1
+#define PAGE_CORS_CREDENTIALS	2
+int page_cors_mode(const struct dom_element *element);
 int page_media_timeout(const struct page *page);
 void page_media_process(struct page *page);
 int page_media_play(struct page *page, const struct dom_element *element, int play);

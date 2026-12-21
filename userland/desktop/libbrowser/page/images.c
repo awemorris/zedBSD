@@ -47,9 +47,9 @@
  * the page's origin) and use-credentials (cookies go, and the response must
  * allow them).
  */
-#define IMAGES_MODE_NONE		0
-#define IMAGES_MODE_ANONYMOUS		1
-#define IMAGES_MODE_CREDENTIALS		2
+#define IMAGES_MODE_NONE		PAGE_CORS_NONE
+#define IMAGES_MODE_ANONYMOUS		PAGE_CORS_ANONYMOUS
+#define IMAGES_MODE_CREDENTIALS		PAGE_CORS_CREDENTIALS
 
 /*
  * One image of the page: the location its source resolved to (the key),
@@ -458,13 +458,26 @@ static int
 images_mode(
 	const struct dom_element *element)
 {
+	/* An <object> has no crossorigin attribute. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+		return IMAGES_MODE_NONE;
+	return page_cors_mode(element);
+}
+
+/*
+ * Tells the CORS mode an element's crossorigin attribute asks for: none
+ * without the attribute, use-credentials for that value in any case, and
+ * anonymous for any other value.
+ */
+int
+page_cors_mode(
+	const struct dom_element *element)
+{
 	static const char credentials[] = "use-credentials";
 	const struct vm_string *value;
 	size_t index;
 
-	/* An <object> has no crossorigin attribute; neither has an <img> without one. */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
-		return IMAGES_MODE_NONE;
+	/* No attribute: no CORS. */
 	value = dom_attribute_ascii(element, "crossorigin");
 	if (value == NULL)
 		return IMAGES_MODE_NONE;
