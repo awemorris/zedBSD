@@ -6,7 +6,9 @@
  */
 
 /*
- * The transitions of transform, translate and scale
+ * The transitions of transform, translate, scale and of the lengths (width,
+ * height, their minimums and maximums, the margins, the paddings and the
+ * offsets of a positioned box)
  * (https://drafts.csswg.org/css-transitions-1/).  The cascade gives a style
  * the value it has now; this table remembers, for the elements that have a
  * transition, the value the cascade gave last time, and when it finds the
@@ -15,9 +17,11 @@
  * the page and outlives the style engine (which is made again from time to
  * time), so that a transition goes on through that.
  *
- * Only these three properties move: the others (rotate included) take the
- * new value at once.  Frames are asked for by the page while any transition
- * runs (css_motions_mark).
+ * Only these properties move here: the others (rotate included) take the
+ * new value at once, except the few the page's script moves itself.  A length
+ * moves only between two values of pixels or percentages: from or to auto,
+ * none or a keyword it takes the new value at once.  Frames are asked for by
+ * the page while any transition runs (css_motions_mark).
  */
 
 #include "css/css.h"
@@ -330,6 +334,7 @@ motion_equal(
 	}
 }
 
+/* Whether a channel's value can move from one value to the other (a length only between pixels and percentages). */
 static int
 motion_interpolable(
 	int channel,
@@ -1218,6 +1223,7 @@ css_motions_mark(
 	return running;
 }
 
+/* A layout begins: the records made from now on are of its epoch. */
 void
 css_motions_layout_begin(
 	struct css_motions *motions)
@@ -1225,6 +1231,7 @@ css_motions_layout_begin(
 	motions->epoch++;
 }
 
+/* The layout is made again, as a container's size was not known: forgets the records the layout made, which came from values that were not final. */
 void
 css_motions_layout_retry(
 	struct css_motions *motions)

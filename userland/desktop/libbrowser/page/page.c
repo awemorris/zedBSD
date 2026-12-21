@@ -2391,7 +2391,7 @@ page_transition_add(
 	page_transition_add_entry(build, property, canonical, delay, duration);
 }
 
-/* Adds the entries of a property name of a transition (the longhands a name stands for: all, margin and padding give theirs). */
+/* Adds the entries of a property name of a transition (the longhands a name stands for: all, inset, margin and padding give theirs). */
 static void
 page_transition_expand(
 	struct page_transition_build *build,
@@ -2408,6 +2408,11 @@ page_transition_expand(
 	if (strcmp(name, "all") == 0) {
 		for (index = 0; index < build->cache->all_count; index++)
 			page_transition_add_entry(build, build->cache->all_properties[index], build->cache->all_names[index], delay, duration);
+		return;
+	}
+	if (strcmp(name, "inset") == 0) {
+		for (index = 0; index < 4U; index++)
+			page_transition_add(build, sides[index], delay, duration);
 		return;
 	}
 	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {

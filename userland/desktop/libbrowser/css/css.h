@@ -1625,7 +1625,8 @@ void css_engine_counts(const struct css_engine *engine, uint64_t *computed, uint
 void css_engine_set_view_transition(struct css_engine *engine, int active, const struct vm_string *const *types, int count);
 
 /*
- * The transitions of transform, translate and scale (css/motion.c).  A table of the elements that have one, which the page
+ * The transitions of transform, translate, scale and the lengths (width, height, their minimums and maximums, margins, paddings
+ * and offsets) (css/motion.c).  A table of the elements that have one, which the page
  * keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has now,
  * from the time of the clock the page runs on.
  */

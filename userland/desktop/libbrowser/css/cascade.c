@@ -1430,7 +1430,10 @@ css_engine_compute(
 	if (error != 0)
 		return error;
 
-	/* A running transition of the element's transform shows its value now in place of the cascade's. */
+	/*
+	 * A running transition of the element's transform or of a length shows its value now in place of the cascade's.  Not when a
+	 * query container's size was not known to this computation: its values are not final and the layout is made again.
+	 */
 	if (!cascade_animation_suppressed && engine->motions != NULL && engine->container_missed == missed) {
 		error = css_motions_apply(engine->motions, engine->intern, element, style);
 		if (error != 0)
