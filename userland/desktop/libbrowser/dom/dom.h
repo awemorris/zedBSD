@@ -506,6 +506,8 @@ struct dom_element {
 	void *frame_remote;
 	/* That frame is loading a document (its parent's load waits for it). */
 	int frame_remote_loading;
+	/* The number windows of other agents name the iframe's browsing context by while it is the view's agent's (0: none given yet); never given again. */
+	uint64_t frame_number;
 	/* The target name of the iframe's browsing context (its window.name), and whether it has been taken from the name attribute yet. */
 	struct vm_string *frame_name;
 	int frame_named;
