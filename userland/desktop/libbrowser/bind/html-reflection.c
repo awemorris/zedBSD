@@ -138,6 +138,37 @@ IFRAME_STRING(width, "width")
 IFRAME_STRING(height, "height")
 IFRAME_STRING(allow, "allow")
 
+/* HTMLSlotElement's name. */
+int
+bind_slot_name_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	return reflection_get(realm, this_value, DOM_TAG_SLOT, "name", result);
+}
+
+/* Sets HTMLSlotElement's name. */
+int
+bind_slot_name_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	error = reflection_set(realm, this_value, DOM_TAG_SLOT, "name", args, count);
+	if (error == 0)
+		*result = VM_VALUE_UNDEFINED;
+	return error;
+}
+
 static int
 link_href_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {

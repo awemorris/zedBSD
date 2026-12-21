@@ -401,6 +401,9 @@ dom_insert_before(
 
 	/* The tree changed: the document's style and layout are out of date. */
 	dom_note_change(parent, DOM_CHANGE_CHILDREN, child, NULL);
+
+	/* The slots the node goes into or holds are assigned again. */
+	dom_slots_inserted(parent, child);
 }
 
 /*
@@ -452,6 +455,9 @@ dom_remove(
 
 	/* The tree changed: the document's style and layout are out of date. */
 	dom_note_change(parent, DOM_CHANGE_CHILDREN, child, NULL);
+
+	/* The slots the node leaves or holds are assigned again. */
+	dom_slots_removed(parent, child);
 }
 
 /*
@@ -1532,6 +1538,7 @@ element_finalize(
 	/* The strings are cells of their own; only the array and a control's state are the element's. */
 	element = (struct dom_element *)cell;
 	free(element->attributes);
+	free(element->slot_nodes);
 	if (element->past_names != NULL) {
 		free(element->past_names->entries);
 		free(element->past_names);
@@ -1905,6 +1912,9 @@ node_attribute_changed(
 	uint16_t unit;
 	int styled;
 	int quiet;
+
+	/* A slot attribute moves its element to another slot; a slot's name takes other nodes. */
+	dom_slots_attribute_changed(element, ns, name);
 
 	/* Only a data-* attribute of no namespace on a page that can tell can be quiet. */
 	document = element->node.document;
