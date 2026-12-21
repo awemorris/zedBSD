@@ -3423,7 +3423,7 @@ page_frames_prune(
 	}
 	for (index = 0; index < count; index++) {
 		entry = wb_vector_at(&page->frame_cache, index);
-		keys[index].address = (uintptr_t)&entry->element->node;
+		keys[index].address = (uintptr_t)(const void *)entry->element;
 		keys[index].index = index;
 	}
 	qsort(keys, count, sizeof(*keys), frame_cache_key_compare);
