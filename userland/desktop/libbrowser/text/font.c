@@ -125,6 +125,38 @@ static const struct font_space font_spaces[] = {
 	{ 0x3000U, 1U, 1U, 0U }
 };
 
+/*
+ * The default ignorable code points (Unicode's Default_Ignorable_Code_Point:
+ * the soft hyphen, the zero widths, the joiners, the marks of direction, the
+ * variation selectors, the tags), from first to last.  They are drawn as
+ * nothing and take no width, as in Chromium, whatever glyph a face has for
+ * them.
+ */
+struct font_ignorable {
+	uint32_t first;
+	uint32_t last;
+};
+
+static const struct font_ignorable font_ignorables[] = {
+	{ 0x00adU, 0x00adU },
+	{ 0x034fU, 0x034fU },
+	{ 0x061cU, 0x061cU },
+	{ 0x115fU, 0x1160U },
+	{ 0x17b4U, 0x17b5U },
+	{ 0x180bU, 0x180fU },
+	{ 0x200bU, 0x200fU },
+	{ 0x202aU, 0x202eU },
+	{ 0x2060U, 0x206fU },
+	{ 0x3164U, 0x3164U },
+	{ 0xfe00U, 0xfe0fU },
+	{ 0xfeffU, 0xfeffU },
+	{ 0xffa0U, 0xffa0U },
+	{ 0xfff0U, 0xfff8U },
+	{ 0x1bca0U, 0x1bca3U },
+	{ 0x1d173U, 0x1d17aU },
+	{ 0xe0000U, 0xe0fffU }
+};
+
 /* The last number a text system took as its generation; changed atomically, so that no two systems share one. */
 static uint64_t font_generations;
 
@@ -152,6 +184,7 @@ static int font_family_is(const struct text_system *system, const void *key, con
 static unsigned font_composite_find(struct text_system *system, int composite, uint32_t code_point, int *face_index);
 static unsigned font_own_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int *face_index);
 static const struct font_space *font_space_of(uint32_t code_point);
+static int font_ignorable_is(uint32_t code_point);
 
 /*
  * Opens the fonts of a text system with the default companions of the
@@ -1285,9 +1318,12 @@ font_bytes_count(
  * there (0 when none has it): a member of the font's composite that covers
  * the code point and has the glyph (the one declared last first), else the
  * font's own face, else (for Japanese text) the Japanese fallback face, else
- * the fallback face, else the monospaced face.  A
- * member that is not open yet is made wanted, and the code point is drawn
- * from the next face until it is.
+ * the fallback face, else the monospaced face, else (for other text) the
+ * Japanese fallback face, the last that may have it (it has the phonetic
+ * letters and many signs the others lack).  A member that is not open yet
+ * is made wanted, and the code point is drawn from the next face until it
+ * is.  A default ignorable code point is the font's own space (font_measure
+ * takes its width away).
  */
 static unsigned
 font_find(
@@ -1298,8 +1334,12 @@ font_find(
 {
 	unsigned index;
 
-	/* The composite's members cover the code points of their ranges. */
+	/* A default ignorable code point is drawn as nothing: the font's own space. */
 	*face_index = font->face;
+	if (font_ignorable_is(code_point))
+		return truetype_glyph_index(system->faces[*face_index].face, 0x20U);
+
+	/* The composite's members cover the code points of their ranges. */
 	index = 0;
 	if (font->composite > 0 && font->composite - 1 < system->composite_count) {
 		index = font_composite_find(system, font->composite - 1, code_point, face_index);
@@ -1340,6 +1380,16 @@ font_find(
 			*face_index = TEXT_FACE_MONO;
 	}
 
+	/* Other text takes what only the Japanese fallback has from it last. */
+	if (index == 0 && !font->japanese) {
+		font_fallback_ja_open(system);
+		if (system->faces[TEXT_FACE_FALLBACK_JA].open) {
+			index = truetype_glyph_index(system->faces[TEXT_FACE_FALLBACK_JA].face, code_point);
+			if (index != 0)
+				*face_index = TEXT_FACE_FALLBACK_JA;
+		}
+	}
+
 	/* A space no face has is the font's own space (font_measure gives it its width). */
 	if (index == 0 && font_space_of(code_point) != NULL) {
 		*face_index = font->face;
@@ -1361,6 +1411,23 @@ font_space_of(
 			return &font_spaces[index];
 	}
 	return NULL;
+}
+
+/* Tells whether a code point is default ignorable (drawn as nothing, with no width). */
+static int
+font_ignorable_is(
+	uint32_t code_point)
+{
+	size_t index;
+
+	/* None comes before the soft hyphen (the first of the table). */
+	if (code_point < font_ignorables[0].first)
+		return 0;
+	for (index = 0; index < sizeof(font_ignorables) / sizeof(font_ignorables[0]); index++) {
+		if (code_point >= font_ignorables[index].first && code_point <= font_ignorables[index].last)
+			return 1;
+	}
+	return 0;
 }
 
 /*
@@ -1493,6 +1560,14 @@ font_measure(
 	widened = 0;
 	if (font->bold && !entry->bold_face)
 		widened = 1;
+
+	/* A default ignorable code point takes no width, has no ink and is not widened. */
+	if (font_ignorable_is(code_point)) {
+		entry->glyph.advance_units = 0;
+		advance = 0;
+		measured.width = 0;
+		widened = 0;
+	}
 	entry->glyph.advance_units += widened * 64;
 
 	/* Records it; a widened bold glyph's advance is a pixel wider, and the box of a glyph with ink is a pixel wider than its outline (the room of that widening, which the drawn bitmap keeps). */
