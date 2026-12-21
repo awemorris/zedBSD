@@ -60,6 +60,7 @@ static int prelude_fully_active(struct vm_realm *realm, vm_value this_value, con
 static int prelude_initial_blank(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_time_zone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_language(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_trusted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -779,6 +780,22 @@ prelude_time_zone(
 		return 0;
 	}
 	return bind_string(realm, zone, result);
+}
+
+/* language(): the user's language as a tag ("ja", "en-US"), which Intl takes for its default locale. */
+static int
+prelude_language(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return bind_string(realm, net_language(), result);
 }
 
 /* frameElement(): the frame element this window is in, or null; unlike the window's own property it works while the window is being made. */
@@ -5951,6 +5968,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "timeZone", 0, prelude_time_zone, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "timeZone", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "language", 0, prelude_language, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "language", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameElement", 0, prelude_frame_element, NULL, &function);
 	if (status == 0)

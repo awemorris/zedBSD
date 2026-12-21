@@ -5,7 +5,8 @@
   // ---- Intl (the formats of the page's locale, without locale data)
   if (!g.Intl) {
     var Intl_ = {};
-    var locales = function (l) { return Array.isArray(l) ? (l[0] || 'ja-JP') : (l || 'ja-JP'); };
+    var defaultLocale = native.language();
+    var locales = function (l) { return Array.isArray(l) ? (l[0] || defaultLocale) : (l || defaultLocale); };
     var systemZone;
     // The zone Date follows: the system's IANA identifier, else one made from the offset (Etc/GMT-9 is UTC+9).
     function localZone() {
