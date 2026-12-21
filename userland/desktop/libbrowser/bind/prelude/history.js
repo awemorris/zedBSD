@@ -765,8 +765,9 @@
       if (o.sourceElement === undefined && g.__zedSource) { o.sourceElement = g.__zedSource; delete g.__zedSource; }
       if (o.formData === undefined && g.__zedForm) { o.formData = g.__zedForm; delete g.__zedForm; }
       if (/^javascript:/i.test(url)) { runJavascriptURL(url); return; }
-      // A page that is not a local file cannot navigate to one.
-      if (/^file:/i.test(url) && !/^file:/i.test(now)) return;
+      // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial
+      // about:blank document is not one, though its parent may be.
+      if (/^file:/i.test(url) && !native.navigatorLocal()) return;
       if (handling === 'auto') handling = url === now ? 'replace' : 'push';
       if (handling === 'reload') {
         fireNavigate({ type: 'reload', url: url, navState: o.navState, sameDocument: false, sourceElement: o.sourceElement });

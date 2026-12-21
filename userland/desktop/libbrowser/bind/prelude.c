@@ -58,6 +58,7 @@ static int prelude_handover_clear(struct vm_realm *realm, vm_value this_value, c
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_navigator_local(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fully_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_initial_blank(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -837,6 +838,45 @@ prelude_load_ended(
 	window = bind_window_of(realm);
 	*result = vm_value_boolean(window->load_ended);
 	return 0;
+}
+
+/*
+ * navigatorLocal(): whether the document of the window whose script started the running navigation (this window's own,
+ * outside a navigation entry) is a local file, an initial blank one judged by the base it took from its parent.
+ */
+static int
+prelude_navigator_local(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct wb_buffer url;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Another window's script: its URL, kept for as long as the entry runs. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(0);
+	if (window->navigation_depth != 0U && window->navigator_url != NULL) {
+		*result = vm_value_boolean(strncmp(window->navigator_url, "file:", 5) == 0);
+		return 0;
+	}
+
+	/* This window's own document. */
+	if (window->document == NULL)
+		return 0;
+	wb_buffer_init(&url);
+	status = bind_document_url(window->document, 1, &url);
+	if (status == 0)
+		*result = vm_value_boolean(strncmp(wb_buffer_string(&url), "file:", 5) == 0);
+	wb_buffer_release(&url);
+	return status;
 }
 
 /* fullyActive(): whether the window's document is the active one of a connected frame or of the top-level view (not a removed frame's). */
@@ -5370,6 +5410,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "loadEnded", 0, prelude_load_ended, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "loadEnded", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "navigatorLocal", 0, prelude_navigator_local, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "navigatorLocal", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fullyActive", 0, prelude_fully_active, NULL, &function);
 	if (status == 0)
