@@ -43,6 +43,7 @@ static int reader_load(struct shader_spirv_reader *reader, uint32_t type, uint32
 static int reader_store(struct shader_spirv_reader *reader, uint32_t pointer, uint32_t object);
 static int reader_memory_address(struct shader_spirv_reader *reader, const struct shader_spirv_id *pointer, struct powervr_ir_operand address[3]);
 static int reader_shape_load(struct shader_spirv_reader *reader, const struct shader_spirv_id *pointer, uint32_t count, struct powervr_ir_operand *operands);
+static int reader_array_length(struct shader_spirv_reader *reader, const uint32_t *words, uint32_t length);
 static int reader_arithmetic(struct shader_spirv_reader *reader, const uint32_t *words, uint32_t length, uint32_t *handled);
 static int reader_composite(struct shader_spirv_reader *reader, const uint32_t *words, uint32_t length, uint32_t *handled);
 static int reader_extended(struct shader_spirv_reader *reader, const uint32_t *words, uint32_t length);
@@ -214,6 +215,13 @@ shader_spirv_reader_instruction(
 			return error;
 
 		/* Succeeded: the access chain is read. */
+		return 0;
+	case OP_ARRAY_LENGTH:
+		error = reader_array_length(reader, words, length);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the length is read. */
 		return 0;
 	case OP_FUNCTION_CALL:
 		/* Binds the parameters to the arguments, then inlines the body. */
@@ -973,6 +981,92 @@ reader_shape_load(
 	}
 
 	/* Reports what the load came to. */
+	return reader->error;
+}
+
+/*
+ * Reads the length of the run-time array that ends a storage buffer's
+ * block (a storage buffer variable, or a uniform one decorated as a
+ * buffer block): the buffer descriptor's range less the array's byte offset,
+ * divided by the array's stride (zero for a range that does not reach
+ * the array).  The range is a word of the descriptor in the set's
+ * memory.
+ *
+ * Procedure referenced: Khronos SPIR-V 1.6 specification, section 3.37
+ * (OpArrayLength).
+ *
+ * Values referenced: Mesa 26.2.5 src/imagination/vulkan/pvr_common.h
+ * (struct pvr_buffer_descriptor: the size at byte 8).
+ */
+static int
+reader_array_length(
+	struct shader_spirv_reader *reader,
+	const uint32_t *words,
+	uint32_t length)
+{
+	struct powervr_ir_operand *result;
+	struct powervr_ir_operand range;
+	struct powervr_ir_operand start;
+	struct powervr_ir_operand left;
+	struct powervr_ir_operand reached;
+	struct powervr_ir_operand count;
+	struct powervr_ir_operand zero;
+	const struct shader_spirv_id *pointer;
+	const struct shader_spirv_id *structure;
+	const struct shader_spirv_id *variable;
+	const struct shader_spirv_member *member;
+	uint32_t request;
+	uint32_t offset;
+	uint32_t stride;
+	int error;
+
+	/* The structure's pointer, into a storage buffer, and the last member. */
+	if (length != 5)
+		return EINVAL;
+	if (words[1] >= reader->bound || words[2] >= reader->bound || words[3] >= reader->bound)
+		return EINVAL;
+	if (shader_spirv_scalar_count(reader, words[1]) != 1)
+		return EINVAL;
+	pointer = &reader->ids[words[3]];
+	if (pointer->kind != ID_POINTER || (pointer->storage != STORAGE_STORAGE_BUFFER && pointer->storage != STORAGE_UNIFORM))
+		return EINVAL;
+	if ((pointer->flags & FLAG_HAS_INDEX) != 0)
+		return ENOTSUP;
+	if (pointer->type >= reader->bound)
+		return EINVAL;
+	structure = &reader->ids[pointer->type];
+	if (structure->type_kind != TYPE_STRUCT || structure->count == 0 || words[4] != structure->count - 1U)
+		return EINVAL;
+	member = &reader->members[structure->first + words[4]];
+	if (member->type >= reader->bound || reader->ids[member->type].type_kind != TYPE_RUNTIME_ARRAY)
+		return EINVAL;
+	stride = reader->ids[member->type].stride;
+	if (stride == 0)
+		return EINVAL;
+	offset = pointer->offset + member->offset;
+
+	/* The descriptor's range, asked for once for each element. */
+	variable = &reader->ids[pointer->variable];
+	error = shader_spirv_request_element(reader, POWERVR_SHADER_REQUEST_DESCRIPTOR, POWERVR_SHADER_PART_BUFFER_RANGE, variable->set, variable->binding, pointer->element, 1, &request);
+	if (error != 0)
+		return error;
+	range = shader_spirv_shared_word(reader, request, 0);
+
+	/* The elements the range holds past the array's start, none if it ends before. */
+	start = shader_spirv_constant_operand(offset);
+	reached = shader_spirv_emit_value(reader, POWERVR_IR_UNSIGNED_GREATER_EQUAL, &range, &start, NULL);
+	start = shader_spirv_constant_operand(0U - offset);
+	left = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_ADD, &range, &start, NULL);
+	start = shader_spirv_constant_operand(stride);
+	count = shader_spirv_divide(reader, left, start, DIVIDE_UNSIGNED);
+	zero = shader_spirv_constant_operand(0);
+	count = shader_spirv_emit_value(reader, POWERVR_IR_SELECT, &reached, &count, &zero);
+	error = shader_spirv_result_begin(reader, words[2], words[1], 1, &result);
+	if (error != 0)
+		return error;
+	result[0] = count;
+
+	/* Reports what the length came to. */
 	return reader->error;
 }
 

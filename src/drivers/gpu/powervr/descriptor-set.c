@@ -58,6 +58,9 @@
 /* Where a storage image descriptor keeps its view's shape (powervr_descriptor_storage_image). */
 #define STORAGE_SHAPE_OFFSET		POWERVR_DESCRIPTOR_BUFFER_BYTES
 
+/* Where a buffer descriptor keeps its range (powervr_descriptor_buffer). */
+#define BUFFER_RANGE_OFFSET		8U
+
 /* Where a sampler descriptor keeps its comparison (powervr_descriptor_sampler). */
 #define SAMPLER_COMPARE_OFFSET		16U
 
@@ -209,6 +212,15 @@ powervr_set_descriptor_offset(
 	/* The part's place in the descriptor, by the binding's type. */
 	switch (entry->type) {
 	case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+		/* A storage buffer's address or its range. */
+		if (part == POWERVR_SHADER_PART_BUFFER_ADDRESS) {
+			within = 0;
+		} else if (part == POWERVR_SHADER_PART_BUFFER_RANGE) {
+			within = BUFFER_RANGE_OFFSET;
+		} else {
+			return EINVAL;
+		}
+		break;
 	case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
 	case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
 		if (part != POWERVR_SHADER_PART_BUFFER_ADDRESS)
@@ -428,7 +440,7 @@ powervr_descriptor_buffer(
 {
 	/* The address, the size, then the offset. */
 	store64(&bytes[0], address);
-	store32(&bytes[8], range);
+	store32(&bytes[BUFFER_RANGE_OFFSET], range);
 	store32(&bytes[12], 0);
 }
 
