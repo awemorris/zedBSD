@@ -1486,6 +1486,9 @@ page_layout_run(
 		page->previous_laid_out = 0;
 	}
 
+	/* The painted frames of iframes the new layout no longer shows go, before the frames' generations are taken. */
+	page_frames_prune(page);
+
 	/* Only a complete layout advances observable generation and geometry caches. */
 	page->laid_out_generation = page_generation(page);
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);

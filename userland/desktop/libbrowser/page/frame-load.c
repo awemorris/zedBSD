@@ -3322,6 +3322,143 @@ page_frames_mark_images(
 	}
 }
 
+/* An entry of the page's frame cache by the address of its element, for page_frames_prune. */
+struct frame_cache_key {
+	uintptr_t address;
+	size_t index;
+};
+
+/* Orders the keys by address. */
+static int
+frame_cache_key_compare(
+	const void *left,
+	const void *right)
+{
+	uintptr_t a;
+	uintptr_t b;
+
+	a = ((const struct frame_cache_key *)left)->address;
+	b = ((const struct frame_cache_key *)right)->address;
+	return a < b ? -1 : (a > b ? 1 : 0);
+}
+
+/* Marks the entries whose element is the node of a box of a tree, queueing the ones newly marked (0, or ENOMEM). */
+static int
+frame_cache_mark_tree(
+	const struct layout_tree *tree,
+	const struct frame_cache_key *keys,
+	size_t count,
+	unsigned char *live,
+	size_t *queue,
+	size_t *queued,
+	struct wb_vector *boxes)
+{
+	const struct layout_box *box;
+	const struct layout_box *child;
+	const struct frame_cache_key *found;
+	struct frame_cache_key key;
+
+	if (tree->root == NULL)
+		return 0;
+	wb_vector_clear(boxes);
+	box = tree->root;
+	if (wb_vector_push(boxes, &box) != 0)
+		return ENOMEM;
+	while (boxes->count != 0) {
+		box = *(const struct layout_box **)wb_vector_at(boxes, boxes->count - 1U);
+		wb_vector_pop(boxes);
+		if (box->node != NULL) {
+			key.address = (uintptr_t)box->node;
+			found = bsearch(&key, keys, count, sizeof(*keys), frame_cache_key_compare);
+			if (found != NULL && !live[found->index]) {
+				live[found->index] = 1;
+				queue[(*queued)++] = found->index;
+			}
+		}
+		for (child = box->first_child; child != NULL; child = child->next) {
+			if (wb_vector_push(boxes, &child) != 0)
+				return ENOMEM;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Lets go of the painted documents the page keeps for iframes it no longer shows (after a layout, before its
+ * generations are taken): an entry stays while its element has a box in the page's layout, or in the kept tree of
+ * an entry that stays (an iframe inside an iframe).  The elements are compared by address alone, as one taken out
+ * of its document may be gone.  Nothing goes while a frame's view transition runs (its tree points into its entry).
+ */
+void
+page_frames_prune(
+	struct page *page)
+{
+	struct frame_cache_entry *entry;
+	struct frame_cache_key *keys;
+	struct wb_vector boxes;
+	unsigned char *live;
+	size_t *queue;
+	size_t queued;
+	size_t count;
+	size_t index;
+	size_t kept;
+	int error;
+
+	count = page->frame_cache.count;
+	if (count == 0 || !page->laid_out)
+		return;
+	for (index = 0; index < count; index++) {
+		if (((struct frame_cache_entry *)wb_vector_at(&page->frame_cache, index))->on)
+			return;
+	}
+	keys = calloc(count, sizeof(*keys));
+	live = calloc(count, sizeof(*live));
+	queue = calloc(count, sizeof(*queue));
+	if (keys == NULL || live == NULL || queue == NULL) {
+		free(keys);
+		free(live);
+		free(queue);
+		return;
+	}
+	for (index = 0; index < count; index++) {
+		entry = wb_vector_at(&page->frame_cache, index);
+		keys[index].address = (uintptr_t)&entry->element->node;
+		keys[index].index = index;
+	}
+	qsort(keys, count, sizeof(*keys), frame_cache_key_compare);
+
+	/* The iframes of the page's layout, then of the frames that stay, until no more are found. */
+	wb_vector_init(&boxes, sizeof(const struct layout_box *));
+	queued = 0;
+	error = frame_cache_mark_tree(&page->layout, keys, count, live, queue, &queued, &boxes);
+	for (index = 0; error == 0 && index < queued; index++) {
+		entry = wb_vector_at(&page->frame_cache, queue[index]);
+		if (entry->frame != NULL && entry->frame->tree != NULL)
+			error = frame_cache_mark_tree(entry->frame->tree, keys, count, live, queue, &queued, &boxes);
+	}
+	wb_vector_release(&boxes);
+
+	/* The others go (all stay when memory ran out); the ones that stay keep their order. */
+	if (error == 0) {
+		kept = 0;
+		for (index = 0; index < count; index++) {
+			entry = wb_vector_at(&page->frame_cache, index);
+			if (!live[index]) {
+				paint_frame_release(entry->frame);
+				layout_transition_release(&entry->transition);
+				continue;
+			}
+			if (kept != index)
+				*(struct frame_cache_entry *)wb_vector_at(&page->frame_cache, kept) = *entry;
+			kept++;
+		}
+		page->frame_cache.count = kept;
+	}
+	free(keys);
+	free(live);
+	free(queue);
+}
+
 /* Finds the entry the page keeps for an iframe, making an empty one when it has none (NULL when memory runs out). */
 static struct frame_cache_entry *
 frame_cache_get(
@@ -4302,6 +4439,14 @@ page_frame_view_transition(
 				layout_release(tree);
 				free(tree);
 			}
+			return 0;
+		}
+
+		/* Found again: a layout the lend let run may have let entries go (none runs while one is on). */
+		entry = frame_cache_get(page, element);
+		if (entry == NULL) {
+			layout_release(tree);
+			free(tree);
 			return 0;
 		}
 		entry->on = 1;
