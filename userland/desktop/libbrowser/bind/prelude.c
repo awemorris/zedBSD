@@ -4189,6 +4189,9 @@ static const char *const prelude_credentials_names[] = {"same-origin", "omit", "
  */
 static const char *const prelude_mode_names[] = {"cors", "same-origin", "no-cors", "navigate"};
 
+/* The names of a request's redirect mode, in the order of the BIND_REDIRECT_* values.  Read only, for the life of the program. */
+static const char *const prelude_redirect_names[] = {"follow", "error", "manual"};
+
 /* A script request under way: its number, the script's callback (a heap root) and the host's handle. */
 struct bind_request_pending {
 	struct bind_request_pending *next;
@@ -4267,8 +4270,9 @@ prelude_body_argument(
 }
 
 /*
- * Reads a request's credentials mode or mode argument: one of the names (whose positions are the values of the
- * BIND_CREDENTIALS_* or BIND_MODE_* defines), or undefined for the first.  Another string throws a TypeError.
+ * Reads a request's credentials mode, mode or redirect mode argument: one of the names (whose positions are the values
+ * of the BIND_CREDENTIALS_*, BIND_MODE_* or BIND_REDIRECT_* defines), or undefined for the first.  Another string throws
+ * a TypeError.
  */
 static int
 prelude_choice_argument(
@@ -4337,7 +4341,7 @@ prelude_request_end(
 	free(pending);
 }
 
-/* A request ended: calls the script's callback with (error, status, url, headers, body as an ArrayBuffer). */
+/* A request ended: calls the script's callback with (error, status, url, headers, body as an ArrayBuffer, type). */
 static void
 prelude_request_done(
 	void *context,
@@ -4346,12 +4350,13 @@ prelude_request_done(
 	const char *url,
 	const char *headers,
 	const unsigned char *bytes,
-	size_t length)
+	size_t length,
+	int type)
 {
 	struct bind_request_pending *pending;
 	struct bind_window *window;
 	struct vm_realm *realm;
-	vm_value arguments[5];
+	vm_value arguments[6];
 	vm_value callback;
 	vm_value returned;
 	int result;
@@ -4369,6 +4374,7 @@ prelude_request_done(
 	arguments[2] = VM_VALUE_UNDEFINED;
 	arguments[3] = VM_VALUE_UNDEFINED;
 	arguments[4] = VM_VALUE_UNDEFINED;
+	arguments[5] = vm_value_int32(type);
 	if (error == 0) {
 		arguments[2] = vm_value_cell(vm_string_from_utf8(realm->heap, url == NULL ? "" : url, url == NULL ? 0 : strlen(url)));
 		arguments[3] = vm_value_cell(vm_string_from_utf8(realm->heap, headers == NULL ? "" : headers, headers == NULL ? 0 : strlen(headers)));
@@ -4385,7 +4391,7 @@ prelude_request_done(
 			arguments[4] = VM_VALUE_UNDEFINED;
 		}
 	}
-	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 5, &returned);
+	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 6, &returned);
 	(void)bind_callback_status(window, result, "a request callback");
 	prelude_request_end(pending);
 }
@@ -4649,6 +4655,7 @@ prelude_send(
 	int has_body;
 	int credentials;
 	int mode;
+	int redirect;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -4678,6 +4685,8 @@ prelude_send(
 		status = prelude_utf8_argument(args, count, 7, &referrer, &has_referrer);
 	if (status == 0)
 		status = prelude_utf8_argument(args, count, 8, &policy, &has_policy);
+	if (status == 0)
+		status = prelude_choice_argument(realm, args, count, 9, prelude_redirect_names, 3, &redirect);
 	if (status == 0 && has_referrer && strcmp(wb_buffer_string(&referrer), "about:client") == 0)
 		has_referrer = 0;
 	wb_buffer_init(&origin);
@@ -4721,6 +4730,7 @@ prelude_send(
 		request.mode = mode;
 		request.origin = has_origin ? wb_buffer_string(&origin) : NULL;
 		request.window = window;
+		request.redirect = redirect;
 		handle = NULL;
 		if (status == 0) {
 			status = ENOSYS;
@@ -4736,7 +4746,7 @@ prelude_send(
 			for (pending = window->requests; pending != NULL && pending->id != id; pending = pending->next)
 				;
 			if (pending != NULL)
-				prelude_request_done(pending, status, 0, NULL, NULL, NULL, 0);
+				prelude_request_done(pending, status, 0, NULL, NULL, NULL, 0, BIND_RESPONSE_BASIC);
 			status = 0;
 		} else {
 			/* Still pending: the host's handle is kept for a cancel. */
@@ -4860,10 +4870,12 @@ prelude_sync_done(
 	const char *url,
 	const char *headers,
 	const unsigned char *bytes,
-	size_t length)
+	size_t length,
+	int type)
 {
 	struct prelude_sync_result *got;
 
+	UNUSED_PARAMETER(type);
 	got = context;
 	got->error = error;
 	got->status = status;
