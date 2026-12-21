@@ -192,7 +192,16 @@
     }
     Object.keys(init).forEach(function (k) { self.append(k, init[k]); });
   }
-  function requestHeaders(init) { var h = new Headers(); h._guard = 'request'; fillHeaders(h, init); return h; }
+  // The headers a no-cors request may carry (the no-CORS-safelisted request-headers of Fetch): these names, with a
+  // CORS-safelisted value (at most 128 bytes, none of the unsafe bytes, a Content-Type of a form or plain text).
+  var NO_CORS_NAMES = ['accept', 'accept-language', 'content-language', 'content-type'];
+  function noCorsSafelisted(n, v) {
+    if (NO_CORS_NAMES.indexOf(n) < 0 || v.length > 128) return false;
+    if (n === 'accept-language' || n === 'content-language') return /^[0-9A-Za-z *,\-.;=]*$/.test(v);
+    if (/[\x00-\x08\x0a-\x1f"():<>?@\[\\\]{}\x7f]/.test(v)) return false;
+    return n === 'accept' || ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'].indexOf(lower(v.split(';')[0].replace(/^[\t ]+|[\t ]+$/g, ''))) >= 0;
+  }
+  function requestHeaders(init, guard) { var h = new Headers(); h._guard = guard || 'request'; fillHeaders(h, init); return h; }
   function responseHeaders(init) { var h = new Headers(); h._guard = 'response'; fillHeaders(h, init); return h; }
   // A page may neither read nor write the cookies of a response, and the headers of a response from the network are read-only.
   var FORBIDDEN_RESPONSE = ['set-cookie', 'set-cookie2'];
@@ -219,10 +228,11 @@
       if (!headersWrite(this, 'append', n)) return;
       if (this._guard === 'request' && forbiddenHeader(n, v)) return;
       p = this._index.get(n);
+      if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, p !== undefined ? p[1] + ', ' + v : v)) return;
       if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }
       headersPush(this, n, v);
     }
-    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }
+    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; if (this._guard === 'request-no-cors' && NO_CORS_NAMES.indexOf(n) < 0 && n !== 'range') return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }
     get(name) {
       var n = normName(name), p = this._index.get(n);
       if (p === undefined) return null;
@@ -236,6 +246,7 @@
       var n = normName(name), v = normValue(value), i, p = [n, v], found = false, out = [];
       if (!headersWrite(this, 'set', n)) return;
       if (this._guard === 'request' && forbiddenHeader(n, v)) return;
+      if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, v)) return;
       if (!this._index.has(n)) { headersPush(this, n, v); return; }
       for (i = 0; i < this._list.length; i++) {
         if (this._list[i][0] === n) { if (!found) { out.push(p); found = true; } }
@@ -693,14 +704,20 @@
   }
   class Request {
     constructor(input, init) {
-      var src = input instanceof Request ? input : null, b, method, headers;
+      var src = input instanceof Request ? input : null, b, method, headers, mode;
       init = init || {};
       hidden(this, '_url', new g.URL(src ? src._url : String(input), apiBase()).href);
       method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');
       if (METHODS[method.toUpperCase()]) method = method.toUpperCase();
       if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' is not a valid HTTP method.");
       if (/^(connect|trace|track)$/i.test(method)) throw new TypeError("Failed to construct 'Request': '" + method + "' HTTP method is unsupported.");
-      headers = requestHeaders(init.headers !== undefined ? init.headers : (src ? src._headers : undefined));
+      if (init.mode !== undefined && (MODES.indexOf(String(init.mode)) < 0 || String(init.mode) === 'navigate'))
+        throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '" + init.mode + "'.");
+      mode = init.mode !== undefined ? String(init.mode) : (src ? (src._mode === 'navigate' ? 'same-origin' : src._mode) : 'cors');
+      // A no-cors request has only a safelisted method and the no-CORS-safelisted headers.
+      if (mode === 'no-cors' && method !== 'GET' && method !== 'HEAD' && method !== 'POST')
+        throw new TypeError("Failed to construct 'Request': '" + method + "' is unsupported in no-cors mode.");
+      headers = requestHeaders(init.headers !== undefined ? init.headers : (src ? src._headers : undefined), mode === 'no-cors' ? 'request-no-cors' : 'request');
       hidden(this, '_method', method);
       hidden(this, '_headers', headers);
       b = init.body !== undefined ? extractBody(init.body) : (src ? { src: src._body, type: null } : { src: null, type: null });
@@ -708,8 +725,6 @@
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (init.credentials !== undefined && CREDENTIALS.indexOf(String(init.credentials)) < 0)
         throw new TypeError("Failed to construct 'Request': The provided value '" + init.credentials + "' is not a valid enum value of type RequestCredentials.");
-      if (init.mode !== undefined && (MODES.indexOf(String(init.mode)) < 0 || String(init.mode) === 'navigate'))
-        throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '" + init.mode + "'.");
       hidden(this, '_body', b.src);
       hidden(this, '_used', false);
       hidden(this, '_stream', null);
@@ -719,7 +734,7 @@
       hidden(this, '_abortReason', undefined);
       if (src && b.src !== null && init.body === undefined) src._cloned = this._cloned = true;
       hidden(this, '_credentials', init.credentials !== undefined ? String(init.credentials) : (src ? src._credentials : 'same-origin'));
-      hidden(this, '_mode', init.mode !== undefined ? String(init.mode) : (src ? src._mode : 'cors'));
+      hidden(this, '_mode', mode);
       hidden(this, '_cache', init.cache !== undefined ? init.cache : (src ? src._cache : 'default'));
       hidden(this, '_redirect', init.redirect !== undefined ? init.redirect : (src ? src._redirect : 'follow'));
       hidden(this, '_referrer', init.referrer !== undefined ? requestReferrer(init.referrer) : (src ? src._referrer : 'about:client'));

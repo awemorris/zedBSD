@@ -1796,8 +1796,7 @@ frame_load_drop_handover(
 		return;
 	if (element->child_navigation != NULL && element->child_navigation != element->child_source)
 		return;
-	element->frame_handover = NULL;
-	element->frame_handover_origin = NULL;
+	bind_session_drop_pending(element);
 }
 
 /* Publishes a verified supported parse before inline scripts and actual completion events. */

@@ -951,7 +951,11 @@ struct svg_text {
 	int chunk_anchor[SVG_TEXT_CHUNKS];
 };
 
-/* Reads the first number of an attribute's list (x, y, dx, dy) with its unit (em and ex of the font size, pt, px); 0 when it has none. */
+/*
+ * Reads the first number of an attribute's list (x, y, dx, dy) with its unit
+ * (em and ex of the font size, pt, px, or a percentage of the viewport's
+ * width for x and dx, its height for y and dy); 0 when it has none.
+ */
 static int
 svg_text_number(
 	const struct dom_element *element,
@@ -975,6 +979,8 @@ svg_text_number(
 				*value *= font_size * 0.5f;
 			else if (text[0] == 'p' && text[1] == 't')
 				*value *= 4.0f / 3.0f;
+			else if (text[0] == '%')
+				*value *= (name[strlen(name) - 1] == 'y' ? svg_view_height : svg_view_width) / 100.0f;
 		}
 	}
 	wb_buffer_release(&buffer);
@@ -1883,8 +1889,12 @@ svg_style_apply(
 		}
 	} else if (strcmp(name, "stroke-width") == 0) {
 		cursor = value;
-		if (svg_number(&cursor, &number) && number >= 0.0f)
+		if (svg_number(&cursor, &number) && number >= 0.0f) {
+			/* A percentage is of the viewport's normalized diagonal. */
+			if (*cursor == '%')
+				number *= sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
 			style->stroke_width = number;
+		}
 	} else if (strcmp(name, "stroke-opacity") == 0) {
 		cursor = value;
 		if (svg_number(&cursor, &number)) {

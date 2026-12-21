@@ -58,6 +58,7 @@
   var OWN_HANDLERS = new SAFE_WEAK_MAP();
   function ownHandler(proto, type) {
     REFLECT_DEFINE_PROPERTY(proto, 'on' + type, {
+      __proto__: null,
       get: function () { var all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type]; return h ? h.f : null; },
       set: function (v) {
         var all = WEAK_MAP_GET(OWN_HANDLERS, this);

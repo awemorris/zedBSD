@@ -519,6 +519,8 @@ struct bind_window {
 	 * the steps its frames record, a frame's traverses to an entry when the top-level window undoes or redoes a step.
 	 */
 	struct vm_cell *joint_hook;
+	/* The document of the frame's session history this window's document is (0 until it takes the history). */
+	uint64_t session_doc;
 	/*
 	 * Windows of other agents (remote.c): the functions of the remote
 	 * prelude (the proxy maker, the message's writer and reader; NULL until
@@ -901,6 +903,11 @@ int bind_remote_child(struct bind_window *viewer, struct dom_element *element, v
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_remote_ready(struct bind_window *window);
+/* A frame's session history, kept by its element (session.c). */
+int bind_session_install(struct vm_realm *realm, struct vm_object *natives);
+void bind_session_reset(struct dom_element *element);
+void bind_session_drop_pending(struct dom_element *element);
+int bind_session_pending(const struct dom_element *element);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
 int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);

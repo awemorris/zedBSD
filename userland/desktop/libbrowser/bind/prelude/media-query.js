@@ -73,12 +73,12 @@
     removeListener(f) { var st = mqlOf(this); EVENT_TARGET_REMOVE(this, 'change', f); mqlRemoved(this, st, 'change', f, undefined); }
     addEventListener(type, f, options) {
       var st = mqlOf(this);
-      EventTarget.prototype.addEventListener.call(this, type, f, options);
+      REFLECT_APPLY(EventTarget.prototype.addEventListener, this, [type, f, options]);
       mqlAdded(this, st, type, f, options);
     }
     removeEventListener(type, f, options) {
       var st = mqlOf(this);
-      EventTarget.prototype.removeEventListener.call(this, type, f, options);
+      REFLECT_APPLY(EventTarget.prototype.removeEventListener, this, [type, f, options]);
       mqlRemoved(this, st, type, f, options);
     }
   }

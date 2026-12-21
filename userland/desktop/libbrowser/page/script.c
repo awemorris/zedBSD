@@ -92,6 +92,10 @@ struct page_script {
 /* The most units of a charset attribute that name an encoding. */
 #define SCRIPT_LABEL_MAX 64U
 
+/* The longest value of a CORS-safelisted request-header, and the most bytes the safelisted values of one request hold together. */
+#define SCRIPT_SAFELISTED_VALUE_MAX 128U
+#define SCRIPT_SAFELISTED_TOTAL_MAX 1024U
+
 struct script_access {
 	int own;
 	int mode;
@@ -114,6 +118,15 @@ struct page_fetch_request {
 	bind_request_done done;
 	void *done_context;
 	struct script_access access;
+
+	/* A request whose preflight is out: what goes after it (NULL otherwise; each the entry's own). */
+	char *location;
+	char *method;
+	char *lines;
+	char *names;
+	unsigned char *body;
+	size_t body_length;
+	int has_body;
 };
 
 /*
@@ -204,6 +217,23 @@ static int script_cors_listed(const char *name, size_t name_length, const char *
 static void script_access_refused(struct page *page, const struct script_access *access, const char *location, const char *why);
 static int script_access_owns(struct page *page, const struct script_access *access, const char *url);
 static void script_fetch_remove(struct page_fetch_request *entry);
+static void script_fetch_free(struct page_fetch_request *entry);
+static int script_access_origin(struct page *page, const struct script_access *access, struct wb_buffer *out);
+static int script_header_joined(const char *headers, size_t length, const char *name, struct wb_buffer *out);
+static int script_method_safelisted(const char *method);
+static int script_header_unsafe_byte(unsigned char byte);
+static int script_header_safelisted(const char *name, size_t name_length, const char *value, size_t value_length);
+static int script_no_cors_lines(const char *lines, struct wb_buffer *out);
+static int script_name_equal(const char *left, const char *right, size_t length);
+static int script_lines_joined(const char *lines, const char *line, size_t name_length, struct wb_buffer *out);
+static int script_lines_repeat(const char *lines, const char *line, size_t name_length);
+static int script_preflight_names(const char *lines, struct wb_buffer *names);
+static int script_preflight_needed(const struct script_access *access, const char *method, const struct wb_buffer *names);
+static int script_preflight_lines(struct page *page, const struct script_access *access, const char *method, const char *names, const char *lines, struct wb_buffer *out);
+static int script_cors_method_listed(const char *method, const char *list, size_t list_length);
+static int script_preflight_check(struct page *page, const struct script_access *access, const char *location, const char *method, const char *names, const struct net_response *response);
+static int script_preflight_now(struct page *page, const struct bind_request *request, const struct script_access *access, const char *location);
+static void script_preflight_arrived(void *context, struct net_request *request);
 static void script_fetch_unlink(struct page_fetch_request *entry);
 static int script_node_inserted(void *context, struct dom_node *node);
 static int script_checkpoint(void *context);
@@ -254,7 +284,7 @@ page_scripts_release(
 	for (index = 0; index < page->fetches.count; index++) {
 		fetch = *(struct page_fetch_request **)wb_vector_at(&page->fetches, index);
 		net_request_cancel(fetch->request);
-		free(fetch);
+		script_fetch_free(fetch);
 	}
 
 	/* The scripts fetched ahead own their location and bytes. */
@@ -904,10 +934,7 @@ script_access_refused(
 		return;
 	wb_buffer_init(&origin);
 	wb_buffer_init(&message);
-	if (access->origin[0] != '\0')
-		error = wb_buffer_append_string(&origin, access->origin);
-	else
-		error = page_origin_text(page, &origin);
+	error = script_access_origin(page, access, &origin);
 	if (error == 0 &&
 	    wb_buffer_printf(&message, "Access to %s from origin %s was blocked: %s", location, wb_buffer_string(&origin), why) == 0)
 		bind_console(page->window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
@@ -949,7 +976,27 @@ script_access_start(
 		script_access_refused(page, access, location, "the request's mode is same-origin");
 		return EACCES;
 	}
+	if (request->mode == BIND_MODE_NAVIGATE) {
+		script_access_refused(page, access, location, "the request's mode is navigate");
+		return EACCES;
+	}
+	if (request->mode == BIND_MODE_NO_CORS && !script_method_safelisted(request->method)) {
+		script_access_refused(page, access, location, "the request's mode is no-cors and its method is not GET, HEAD or POST");
+		return EACCES;
+	}
 	return 0;
+}
+
+/* Writes the origin a script's request is made from, serialized. */
+static int
+script_access_origin(
+	struct page *page,
+	const struct script_access *access,
+	struct wb_buffer *out)
+{
+	if (access->origin[0] != '\0')
+		return wb_buffer_append_string(out, access->origin);
+	return page_origin_text(page, out);
 }
 
 /* Tells whether a URL is of the origin a script's request is made from. */
@@ -1107,10 +1154,8 @@ script_cors_headers(
 	const char *line;
 	const char *end;
 	const char *colon;
-	const char *value;
 	size_t span;
 	size_t name_length;
-	size_t value_length;
 	size_t remain;
 	size_t start;
 	size_t stop;
@@ -1120,25 +1165,7 @@ script_cors_headers(
 
 	/* The names exposed: every such header line, joined. */
 	wb_buffer_init(&list);
-	error = 0;
-	line = headers;
-	remain = length;
-	while (error == 0 && remain != 0) {
-		end = memchr(line, '\n', remain);
-		span = end != NULL ? (size_t)(end - line) : remain;
-		colon = memchr(line, ':', span);
-		if (colon != NULL && (size_t)(colon - line) == sizeof(expose) - 1U &&
-		    script_cors_listed(line, (size_t)(colon - line), expose, sizeof(expose) - 1U)) {
-			value = colon + 1;
-			value_length = span - (size_t)(colon - line) - 1U;
-			if (list.length != 0)
-				error = wb_buffer_append_byte(&list, ',');
-			if (error == 0)
-				error = wb_buffer_append(&list, value, value_length);
-		}
-		line += end != NULL ? span + 1U : span;
-		remain -= end != NULL ? span + 1U : span;
-	}
+	error = script_header_joined(headers, length, expose, &list);
 
 	/* The tokens of the list, lower-cased in place and sorted, so each line costs one binary search. */
 	wb_vector_init(&tokens, sizeof(struct script_cors_token));
@@ -1186,6 +1213,565 @@ script_cors_headers(
 	return error;
 }
 
+/* Appends to out the values of every header line of a name (in lower case) in headers ("Name: value" lines, each ending in LF), joined by commas.  Returns 0 or ENOMEM. */
+static int
+script_header_joined(
+	const char *headers,
+	size_t length,
+	const char *name,
+	struct wb_buffer *out)
+{
+	const char *line;
+	const char *end;
+	const char *colon;
+	size_t span;
+	size_t remain;
+	size_t name_length;
+	int error;
+
+	error = 0;
+	name_length = strlen(name);
+	line = headers;
+	remain = length;
+	while (error == 0 && remain != 0) {
+		end = memchr(line, '\n', remain);
+		span = end != NULL ? (size_t)(end - line) : remain;
+		colon = memchr(line, ':', span);
+		if (colon != NULL && (size_t)(colon - line) == name_length && script_cors_listed(line, name_length, name, name_length)) {
+			if (out->length != 0)
+				error = wb_buffer_append_byte(out, ',');
+			if (error == 0)
+				error = wb_buffer_append(out, colon + 1, span - name_length - 1U);
+		}
+		line += end != NULL ? span + 1U : span;
+		remain -= end != NULL ? span + 1U : span;
+	}
+	return error;
+}
+
+/* Tells whether a method is CORS-safelisted (GET, HEAD or POST; NULL is GET): such a method needs no preflight. */
+static int
+script_method_safelisted(
+	const char *method)
+{
+	return method == NULL || strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0 || strcmp(method, "POST") == 0;
+}
+
+/* Tells whether a byte may not be in the value of a CORS-safelisted request-header. */
+static int
+script_header_unsafe_byte(
+	unsigned char byte)
+{
+	return (byte < 0x20U && byte != '\t') || byte == 0x7fU || (byte != 0 && strchr("\"():<>?@[\\]{}", byte) != NULL);
+}
+
+/*
+ * Tells whether a request header (its name, and its value without the white space around it) is CORS-safelisted:
+ * Accept, Accept-Language, Content-Language, a Content-Type of a form or of plain text, or a Range of one range
+ * from a first byte, with a value of at most 128 bytes, each of the bytes its name allows.
+ */
+static int
+script_header_safelisted(
+	const char *name,
+	size_t name_length,
+	const char *value,
+	size_t value_length)
+{
+	char essence[40];
+	unsigned long long first;
+	unsigned long long last;
+	size_t index;
+	size_t start;
+	size_t stop;
+	size_t digits;
+	int accept;
+	unsigned char byte;
+
+	if (value_length > SCRIPT_SAFELISTED_VALUE_MAX)
+		return 0;
+
+	/* Accept and Content-Type: no unsafe byte, and for Content-Type the essence of a form or of plain text. */
+	accept = script_cors_listed(name, name_length, "accept", 6U);
+	if (accept || script_cors_listed(name, name_length, "content-type", 12U)) {
+		for (index = 0; index < value_length; index++) {
+			if (script_header_unsafe_byte((unsigned char)value[index]))
+				return 0;
+		}
+		if (accept)
+			return 1;
+		stop = 0;
+		while (stop < value_length && value[stop] != ';')
+			stop++;
+		start = 0;
+		while (start < stop && (value[start] == ' ' || value[start] == '\t'))
+			start++;
+		while (stop > start && (value[stop - 1U] == ' ' || value[stop - 1U] == '\t'))
+			stop--;
+		if (stop - start >= sizeof(essence))
+			return 0;
+		for (index = start; index < stop; index++)
+			essence[index - start] = (char)tolower((unsigned char)value[index]);
+		essence[stop - start] = '\0';
+		return strcmp(essence, "application/x-www-form-urlencoded") == 0 || strcmp(essence, "multipart/form-data") == 0 ||
+		    strcmp(essence, "text/plain") == 0;
+	}
+
+	/* The languages: letters, digits and a few marks. */
+	if (script_cors_listed(name, name_length, "accept-language", 15U) || script_cors_listed(name, name_length, "content-language", 16U)) {
+		for (index = 0; index < value_length; index++) {
+			byte = (unsigned char)value[index];
+			if (!((byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
+			    (byte != 0 && strchr(" *,-.;=", byte) != NULL)))
+				return 0;
+		}
+		return 1;
+	}
+
+	/* Range: bytes=FIRST- or bytes=FIRST-LAST, LAST not below FIRST (the numbers stop growing past 10^17). */
+	if (script_cors_listed(name, name_length, "range", 5U)) {
+		if (value_length < 8U || memcmp(value, "bytes=", 6U) != 0)
+			return 0;
+		index = 6U;
+		first = 0;
+		for (digits = 0; index < value_length && value[index] >= '0' && value[index] <= '9'; digits++, index++) {
+			if (first < 100000000000000000ULL)
+				first = first * 10U + (unsigned long long)(value[index] - '0');
+		}
+		if (digits == 0 || index == value_length || value[index] != '-')
+			return 0;
+		index++;
+		last = 0;
+		for (digits = 0; index < value_length && value[index] >= '0' && value[index] <= '9'; digits++, index++) {
+			if (last < 100000000000000000ULL)
+				last = last * 10U + (unsigned long long)(value[index] - '0');
+		}
+		if (index != value_length)
+			return 0;
+		return digits == 0 || last >= first;
+	}
+
+	/* Any other header is not safelisted. */
+	return 0;
+}
+
+/* Tells whether two header names of length bytes are the same, whatever the case. */
+static int
+script_name_equal(
+	const char *left,
+	const char *right,
+	size_t length)
+{
+	size_t index;
+
+	for (index = 0; index < length; index++) {
+		if (tolower((unsigned char)left[index]) != tolower((unsigned char)right[index]))
+			return 0;
+	}
+	return 1;
+}
+
+/* Appends to out the values of every line of the name of line (name_length bytes), in lines ("Name: value" ending in CR LF), trimmed and joined by ", ": the value a header of that name has once its lines are combined.  Returns 0 or ENOMEM. */
+static int
+script_lines_joined(
+	const char *lines,
+	const char *line,
+	size_t name_length,
+	struct wb_buffer *out)
+{
+	const char *current;
+	const char *end;
+	const char *colon;
+	const char *value;
+	size_t length;
+	size_t value_length;
+	int error;
+
+	error = 0;
+	current = lines;
+	while (error == 0 && *current != '\0') {
+		end = strchr(current, '\n');
+		length = end != NULL ? (size_t)(end - current) : strlen(current);
+		value_length = length != 0 && current[length - 1U] == '\r' ? length - 1U : length;
+		colon = memchr(current, ':', value_length);
+		if (colon != NULL && (size_t)(colon - current) == name_length && script_name_equal(current, line, name_length)) {
+			value = colon + 1;
+			value_length -= name_length + 1U;
+			while (value_length != 0 && (*value == ' ' || *value == '\t')) {
+				value++;
+				value_length--;
+			}
+			while (value_length != 0 && (value[value_length - 1U] == ' ' || value[value_length - 1U] == '\t'))
+				value_length--;
+			if (out->length != 0)
+				error = wb_buffer_append(out, ", ", 2U);
+			if (error == 0)
+				error = wb_buffer_append(out, value, value_length);
+		}
+		current += end != NULL ? length + 1U : length;
+	}
+	return error;
+}
+
+/* Tells whether an earlier line of lines (before line) has the name of line (name_length bytes). */
+static int
+script_lines_repeat(
+	const char *lines,
+	const char *line,
+	size_t name_length)
+{
+	const char *current;
+	const char *end;
+	const char *colon;
+	size_t length;
+
+	current = lines;
+	while (current < line) {
+		end = strchr(current, '\n');
+		length = end != NULL ? (size_t)(end - current) : strlen(current);
+		colon = memchr(current, ':', length);
+		if (colon != NULL && (size_t)(colon - current) == name_length && script_name_equal(current, line, name_length))
+			return 1;
+		current += end != NULL ? length + 1U : length;
+	}
+	return 0;
+}
+
+/*
+ * Appends to out the lines of a no-cors request's header lines (each "Name: value" ending in CR LF) that may go:
+ * the no-CORS-safelisted ones (Accept, Accept-Language, Content-Language and Content-Type, CORS-safelisted) and the
+ * Referer the binding added.  Returns 0 or ENOMEM.
+ */
+static int
+script_no_cors_lines(
+	const char *lines,
+	struct wb_buffer *out)
+{
+	struct wb_buffer joined;
+	const char *line;
+	const char *end;
+	const char *colon;
+	size_t length;
+	size_t name_length;
+	int keep;
+	int error;
+
+	error = 0;
+	line = lines;
+	while (error == 0 && *line != '\0') {
+		end = strchr(line, '\n');
+		length = end != NULL ? (size_t)(end - line) : strlen(line);
+		colon = memchr(line, ':', length);
+		keep = 0;
+		if (colon != NULL && colon != line) {
+			name_length = (size_t)(colon - line);
+			if (script_cors_listed(line, name_length, "referer", 7U)) {
+				keep = 1;
+			} else if (script_cors_listed(line, name_length, "accept", 6U) || script_cors_listed(line, name_length, "accept-language", 15U) ||
+			    script_cors_listed(line, name_length, "content-language", 16U) || script_cors_listed(line, name_length, "content-type", 12U)) {
+				/* The value the lines of the name have together is the one that must be safelisted. */
+				wb_buffer_init(&joined);
+				error = script_lines_joined(lines, line, name_length, &joined);
+				if (error == 0)
+					keep = script_header_safelisted(line, name_length, wb_buffer_string(&joined), joined.length);
+				wb_buffer_release(&joined);
+			}
+		}
+		if (error == 0 && keep)
+			error = wb_buffer_append(out, line, end != NULL ? length + 1U : length);
+		line += end != NULL ? length + 1U : length;
+	}
+	return error;
+}
+
+/*
+ * Writes into names the CORS-unsafe request-header names of a script's header lines (each "Name: value" ending in
+ * CR LF; NULL for none): those of the lines that are not CORS-safelisted, and those of all the safelisted ones when
+ * their values together pass 1024 bytes; in lower case, sorted, each once, joined by commas ("" for none).  The
+ * Referer the binding added is not the script's.  Returns 0 or ENOMEM.
+ */
+static int
+script_preflight_names(
+	const char *lines,
+	struct wb_buffer *names)
+{
+	struct wb_buffer folded;
+	struct wb_buffer joined;
+	struct wb_vector unsafe;
+	struct wb_vector safe;
+	struct script_cors_token token;
+	const struct script_cors_token *current;
+	const char *line;
+	const char *end;
+	const char *colon;
+	size_t length;
+	size_t name_length;
+	size_t value_length;
+	size_t total;
+	size_t index;
+	int error;
+
+	/* The lines again in lower case: the names are taken from them. */
+	wb_buffer_init(&folded);
+	wb_vector_init(&unsafe, sizeof(struct script_cors_token));
+	wb_vector_init(&safe, sizeof(struct script_cors_token));
+	error = 0;
+	if (lines != NULL)
+		error = wb_buffer_append_string(&folded, lines);
+	for (index = 0; index < folded.length; index++)
+		folded.data[index] = (unsigned char)tolower(folded.data[index]);
+
+	/* Each line, safelisted or not. */
+	total = 0;
+	line = lines;
+	while (error == 0 && line != NULL && *line != '\0') {
+		end = strchr(line, '\n');
+		length = end != NULL ? (size_t)(end - line) : strlen(line);
+		value_length = length != 0 && line[length - 1U] == '\r' ? length - 1U : length;
+		colon = memchr(line, ':', value_length);
+		if (colon != NULL && colon != line && !script_cors_listed(line, (size_t)(colon - line), "referer", 7U)) {
+			name_length = (size_t)(colon - line);
+			token.bytes = (const char *)folded.data + (line - lines);
+			token.length = name_length;
+			/* The value the lines of the name have together is the one that is judged, once. */
+			wb_buffer_init(&joined);
+			error = script_lines_joined(lines, line, name_length, &joined);
+			if (error == 0 && script_header_safelisted(line, name_length, wb_buffer_string(&joined), joined.length)) {
+				if (!script_lines_repeat(lines, line, name_length)) {
+					total += joined.length;
+					error = wb_vector_push(&safe, &token);
+				}
+			} else if (error == 0) {
+				error = wb_vector_push(&unsafe, &token);
+			}
+			wb_buffer_release(&joined);
+		}
+		line += end != NULL ? length + 1U : length;
+	}
+	for (index = 0; error == 0 && total > SCRIPT_SAFELISTED_TOTAL_MAX && index < safe.count; index++)
+		error = wb_vector_push(&unsafe, wb_vector_at(&safe, index));
+
+	/* Sorted, each once. */
+	if (error == 0 && unsafe.count > 1U)
+		qsort(unsafe.items, unsafe.count, sizeof(token), script_cors_token_compare);
+	for (index = 0; error == 0 && index < unsafe.count; index++) {
+		current = wb_vector_at(&unsafe, index);
+		if (index != 0 && script_cors_token_compare(current, wb_vector_at(&unsafe, index - 1U)) == 0)
+			continue;
+		if (names->length != 0)
+			error = wb_buffer_append_byte(names, ',');
+		if (error == 0)
+			error = wb_buffer_append(names, current->bytes, current->length);
+	}
+	wb_vector_release(&safe);
+	wb_vector_release(&unsafe);
+	wb_buffer_release(&folded);
+	return error;
+}
+
+/* Tells whether a script's request needs a preflight: a CORS request to another origin whose method is not safelisted or that has unsafe header names. */
+static int
+script_preflight_needed(
+	const struct script_access *access,
+	const char *method,
+	const struct wb_buffer *names)
+{
+	return access->mode == BIND_MODE_CORS && !access->own && (!script_method_safelisted(method) || names->length != 0);
+}
+
+/*
+ * Writes the header lines of the preflight (an OPTIONS request) of a script's request: its Origin, the method and the
+ * unsafe header names (comma-separated; "" for none) it asks leave for, and the Referer of the request's lines.
+ */
+static int
+script_preflight_lines(
+	struct page *page,
+	const struct script_access *access,
+	const char *method,
+	const char *names,
+	const char *lines,
+	struct wb_buffer *out)
+{
+	struct wb_buffer origin;
+	const char *line;
+	const char *end;
+	size_t length;
+	int error;
+
+	wb_buffer_init(&origin);
+	error = script_access_origin(page, access, &origin);
+	if (error == 0)
+		error = wb_buffer_printf(out, "Origin: %s\r\nAccess-Control-Request-Method: %s\r\n", wb_buffer_string(&origin), method);
+	if (error == 0 && names[0] != '\0')
+		error = wb_buffer_printf(out, "Access-Control-Request-Headers: %s\r\n", names);
+	wb_buffer_release(&origin);
+
+	/* The Referer goes with it as with the request. */
+	line = lines;
+	while (error == 0 && line != NULL && *line != '\0') {
+		end = strchr(line, '\n');
+		length = end != NULL ? (size_t)(end - line) + 1U : strlen(line);
+		if (length > 8U && line[7] == ':' && script_cors_listed(line, 7U, "referer", 7U))
+			error = wb_buffer_append(out, line, length);
+		line += length;
+	}
+	return error;
+}
+
+/* Tells whether a method is one of the comma-separated tokens of list, matched exactly (a method's case counts). */
+static int
+script_cors_method_listed(
+	const char *method,
+	const char *list,
+	size_t list_length)
+{
+	const char *end;
+	size_t method_length;
+	size_t start;
+	size_t stop;
+	size_t token;
+
+	method_length = strlen(method);
+	start = 0;
+	while (start <= list_length) {
+		end = memchr(list + start, ',', list_length - start);
+		stop = end != NULL ? (size_t)(end - list) : list_length;
+		token = stop;
+		while (start < token && (list[start] == ' ' || list[start] == '\t'))
+			start++;
+		while (token > start && (list[token - 1U] == ' ' || list[token - 1U] == '\t'))
+			token--;
+		if (token - start == method_length && method_length != 0 && memcmp(list + start, method, method_length) == 0)
+			return 1;
+		start = stop + 1U;
+	}
+	return 0;
+}
+
+/*
+ * Checks the response to the preflight of a script's request (its method, and its unsafe header names joined by
+ * commas): an ok status (a redirect is not followed), the request's origin allowed (with the credentials of an
+ * include request), and the method and each name in Access-Control-Allow-Methods and Access-Control-Allow-Headers
+ * ("*" stands for any when the request carries no credentials).  Returns 0, EACCES (said on the console) or ENOMEM.
+ */
+static int
+script_preflight_check(
+	struct page *page,
+	const struct script_access *access,
+	const char *location,
+	const char *method,
+	const char *names,
+	const struct net_response *response)
+{
+	struct wb_buffer origin;
+	struct wb_buffer methods;
+	struct wb_buffer allowed;
+	struct wb_buffer why;
+	const char *headers;
+	const char *name;
+	const char *end;
+	size_t length;
+	size_t name_length;
+	int error;
+
+	headers = wb_buffer_string(&response->headers);
+	length = response->headers.length;
+	wb_buffer_init(&origin);
+	wb_buffer_init(&methods);
+	wb_buffer_init(&allowed);
+	wb_buffer_init(&why);
+	error = 0;
+
+	/* The status, then the origin. */
+	if (net_http_is_redirect(response->status))
+		error = wb_buffer_append_string(&why, "Redirect is not allowed for a preflight request.");
+	else if (response->status < 200 || response->status > 299)
+		error = wb_buffer_append_string(&why, "Response to preflight request doesn't pass access control check: It does not have HTTP ok status.");
+	if (error == 0 && why.length == 0) {
+		error = script_access_origin(page, access, &origin);
+		if (error == 0 && !page_cors_allows_origin(wb_buffer_string(&origin), headers, length, access->include))
+			error = wb_buffer_append_string(&why, access->include ?
+			    "Response to preflight request doesn't pass access control check: the response does not allow it with credentials (Access-Control-Allow-Origin, Access-Control-Allow-Credentials)" :
+			    "Response to preflight request doesn't pass access control check: the response does not allow it (Access-Control-Allow-Origin)");
+	}
+
+	/* The method and the header names. */
+	if (error == 0 && why.length == 0)
+		error = script_header_joined(headers, length, "access-control-allow-methods", &methods);
+	if (error == 0 && why.length == 0)
+		error = script_header_joined(headers, length, "access-control-allow-headers", &allowed);
+	if (error == 0 && why.length == 0 && !script_method_safelisted(method) &&
+	    !script_cors_method_listed(method, wb_buffer_string(&methods), methods.length) &&
+	    (access->include || !script_cors_method_listed("*", wb_buffer_string(&methods), methods.length)))
+		error = wb_buffer_printf(&why, "Method %s is not allowed by Access-Control-Allow-Methods in preflight response.", method);
+	name = names;
+	while (error == 0 && why.length == 0 && *name != '\0') {
+		end = strchr(name, ',');
+		name_length = end != NULL ? (size_t)(end - name) : strlen(name);
+		if (!script_cors_listed(name, name_length, wb_buffer_string(&allowed), allowed.length) &&
+		    (access->include || !script_cors_listed("*", 1U, wb_buffer_string(&allowed), allowed.length)))
+			error = wb_buffer_printf(&why, "Request header field %.*s is not allowed by Access-Control-Allow-Headers in preflight response.",
+			    (int)name_length, name);
+		name += end != NULL ? name_length + 1U : name_length;
+	}
+
+	/* A refusal is said on the console. */
+	if (error == 0 && why.length != 0) {
+		script_access_refused(page, access, location, wb_buffer_string(&why));
+		error = EACCES;
+	}
+	wb_buffer_release(&why);
+	wb_buffer_release(&allowed);
+	wb_buffer_release(&methods);
+	wb_buffer_release(&origin);
+	return error;
+}
+
+/*
+ * Sends the preflight of a script's request when it needs one (script_preflight_needed) and waits for it.  Returns 0
+ * when it needs none or the response allows it, EACCES when the response does not, or why the preflight failed.
+ */
+static int
+script_preflight_now(
+	struct page *page,
+	const struct bind_request *request,
+	const struct script_access *access,
+	const char *location)
+{
+	struct net_response response;
+	struct net_send send;
+	struct wb_buffer names;
+	struct wb_buffer lines;
+	const char *method;
+	int error;
+
+	method = request->method != NULL ? request->method : "GET";
+	wb_buffer_init(&names);
+	wb_buffer_init(&lines);
+	error = 0;
+	if (access->mode == BIND_MODE_CORS && !access->own)
+		error = script_preflight_names(request->headers, &names);
+	if (error == 0 && script_preflight_needed(access, method, &names)) {
+		error = script_preflight_lines(page, access, method, wb_buffer_string(&names), request->headers, &lines);
+		memset(&send, 0, sizeof(send));
+		send.method = "OPTIONS";
+		send.headers = wb_buffer_string(&lines);
+		send.credentials = NET_CREDENTIALS_OMIT;
+		send.redirect = NET_REDIRECT_MANUAL;
+		net_response_init(&response);
+		if (error == 0) {
+			error = page_send_response_now(page, location, NET_FETCH_SCRIPT_API, &send, &response);
+			if (error == 0)
+				error = script_preflight_check(page, access, location, method, wb_buffer_string(&names), &response);
+			else
+				script_access_refused(page, access, location, "the preflight request failed");
+		}
+		net_response_release(&response);
+	}
+	wb_buffer_release(&lines);
+	wb_buffer_release(&names);
+	return error;
+}
+
 /*
  * Writes the header lines a script's request goes out with: the binding's, then the Origin: of a request that is not
  * a GET or HEAD, or whose mode is CORS (a redirect may take it to another origin).  The binding has dropped the
@@ -1203,15 +1789,14 @@ script_request_headers(
 	int error;
 
 	error = 0;
-	if (request->headers != NULL)
+	if (request->headers != NULL && access->mode == BIND_MODE_NO_CORS)
+		error = script_no_cors_lines(request->headers, lines);
+	else if (request->headers != NULL)
 		error = wb_buffer_append_string(lines, request->headers);
 	method = request->method != NULL ? request->method : "GET";
 	if (error == 0 && (access->mode == BIND_MODE_CORS || (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0))) {
 		wb_buffer_init(&origin);
-		if (access->origin[0] != '\0')
-			error = wb_buffer_append_string(&origin, access->origin);
-		else
-			error = page_origin_text(page, &origin);
+		error = script_access_origin(page, access, &origin);
 		if (error == 0)
 			error = wb_buffer_printf(lines, "Origin: %s\r\n", wb_buffer_string(&origin));
 		wb_buffer_release(&origin);
@@ -1258,6 +1843,8 @@ script_request_sync(
 		error = script_access_start(page, request, wb_buffer_string(&location), &access);
 	if (error == 0 && remote)
 		error = script_request_headers(page, request, &access, &lines);
+	if (error == 0 && remote)
+		error = script_preflight_now(page, request, &access, wb_buffer_string(&location));
 	if (error != 0) {
 		wb_buffer_release(&lines);
 		wb_buffer_release(&location);
@@ -1320,6 +1907,9 @@ script_request(
 	struct wb_buffer bytes;
 	struct wb_buffer final_url;
 	struct wb_buffer lines;
+	struct wb_buffer names;
+	struct wb_buffer preflight;
+	net_request_done arrived;
 	const char *response_url;
 	int response_status;
 	int kept;
@@ -1360,20 +1950,55 @@ script_request(
 			send.body = request->body;
 			send.body_length = request->body_length;
 			send.credentials = access.credentials;
-			error = wb_vector_push(&page->fetches, &entry);
+
+			/* A request that needs a preflight keeps what it sends, and its OPTIONS goes first. */
+			arrived = script_fetch_arrived;
+			wb_buffer_init(&names);
+			wb_buffer_init(&preflight);
+			error = 0;
+			if (access.mode == BIND_MODE_CORS && !access.own)
+				error = script_preflight_names(request->headers, &names);
+			if (error == 0 && script_preflight_needed(&access, send.method != NULL ? send.method : "GET", &names)) {
+				entry->location = strdup(wb_buffer_string(&location));
+				entry->method = strdup(send.method != NULL ? send.method : "GET");
+				entry->lines = strdup(wb_buffer_string(&lines));
+				entry->names = strdup(wb_buffer_string(&names));
+				entry->has_body = request->body != NULL;
+				entry->body_length = request->body_length;
+				if (request->body != NULL && request->body_length != 0) {
+					entry->body = malloc(request->body_length);
+					if (entry->body != NULL)
+						memcpy(entry->body, request->body, request->body_length);
+				}
+				if (entry->location == NULL || entry->method == NULL || entry->lines == NULL || entry->names == NULL ||
+				    (request->body != NULL && request->body_length != 0 && entry->body == NULL))
+					error = ENOMEM;
+				if (error == 0)
+					error = script_preflight_lines(page, &access, entry->method, entry->names, request->headers, &preflight);
+				memset(&send, 0, sizeof(send));
+				send.method = "OPTIONS";
+				send.headers = wb_buffer_string(&preflight);
+				send.credentials = NET_CREDENTIALS_OMIT;
+				send.redirect = NET_REDIRECT_MANUAL;
+				arrived = script_preflight_arrived;
+			}
+			if (error == 0)
+				error = wb_vector_push(&page->fetches, &entry);
 			if (error == 0) {
 				kept = 1;
 				*handle = entry;
 				error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_SCRIPT_API, &send,
-				    script_fetch_arrived, entry, &entry->request);
+				    arrived, entry, &entry->request);
 			}
+			wb_buffer_release(&preflight);
+			wb_buffer_release(&names);
 
 			/* A request that did not start leaves no table entry. */
 			if (error != 0) {
 				if (kept)
 					page->fetches.count--;
 				*handle = NULL;
-				free(entry);
+				script_fetch_free(entry);
 			}
 		}
 
@@ -1396,7 +2021,10 @@ script_request(
 		send.body = request->body;
 		send.body_length = request->body_length;
 		send.credentials = access.credentials;
-		error = net_http_fetch_send(page_cookies(page), wb_buffer_string(&location), &send, &response);
+		net_response_init(&response);
+		error = script_preflight_now(page, request, &access, wb_buffer_string(&location));
+		if (error == 0)
+			error = net_http_fetch_send(page_cookies(page), wb_buffer_string(&location), &send, &response);
 		opaque = 0;
 		cors = 0;
 		if (error == 0)
@@ -1524,7 +2152,50 @@ script_fetch_arrived(
 	entry->done(entry->done_context, error, response_status, response_url, headers, bytes, length);
 	(void)bind_checkpoint(entry->page->window);
 	wb_buffer_release(&exposed);
-	free(entry);
+	script_fetch_free(entry);
+}
+
+/*
+ * Completes the preflight of a script's request from the asynchronous loader: a response that allows the request
+ * sends it (script_fetch_arrived completes it); anything else fails it.
+ */
+static void
+script_preflight_arrived(
+	void *context,
+	struct net_request *request)
+{
+	struct page_fetch_request *entry;
+	struct net_send send;
+	int error;
+
+	/* The preflight's outcome. */
+	entry = context;
+	entry->request = NULL;
+	error = net_request_error(request);
+	if (error == 0)
+		error = script_preflight_check(entry->page, &entry->access, entry->location, entry->method, entry->names, net_request_response(request));
+	else
+		script_access_refused(entry->page, &entry->access, entry->location, "the preflight request failed");
+
+	/* Allowed: the request itself goes, and the entry stays in the table. */
+	if (error == 0) {
+		memset(&send, 0, sizeof(send));
+		send.method = entry->method;
+		send.headers = entry->lines[0] != '\0' ? entry->lines : NULL;
+		send.body = entry->has_body ? (entry->body != NULL ? entry->body : (const unsigned char *)"") : NULL;
+		send.body_length = entry->body_length;
+		send.credentials = entry->access.credentials;
+		error = net_loader_client_send(page_client(entry->page), entry->location, NET_FETCH_SCRIPT_API, &send, script_fetch_arrived, entry,
+		    &entry->request);
+		if (error == 0)
+			return;
+	}
+
+	/* Refused or failed: the script's callback is told, as for any failed request. */
+	script_fetch_unlink(entry);
+	entry->done(entry->done_context, error, 0, NULL, "", NULL, 0);
+	(void)bind_checkpoint(entry->page->window);
+	script_fetch_free(entry);
 }
 
 /* Takes a request out of the page's table (the caller frees it). */
@@ -1554,6 +2225,19 @@ script_fetch_remove(
 {
 	/* The table no longer refers to the entry. */
 	script_fetch_unlink(entry);
+	script_fetch_free(entry);
+}
+
+/* Frees a request and what it keeps for after its preflight. */
+static void
+script_fetch_free(
+	struct page_fetch_request *entry)
+{
+	free(entry->location);
+	free(entry->method);
+	free(entry->lines);
+	free(entry->names);
+	free(entry->body);
 	free(entry);
 }
 
@@ -2921,6 +3605,19 @@ page_set_time(
 	if (error != 0)
 		return error;
 
+	/* What the layouts left to run a script: the load events of the links they styled in, then document.fonts.ready (before the window's load). */
+	error = page_sheets_fire_links(page);
+	if (error != 0)
+		return error;
+	if (page->fonts_ready_due) {
+		page->fonts_ready_due = 0;
+		error = bind_document_fonts_settle(page->document);
+		if (error == 0)
+			error = bind_checkpoint(page->window);
+		if (error != 0)
+			return error;
+	}
+
 	/* Drain responses only outside loader callbacks, after the ordinary timers. */
 	error = page_frames_checkpoint(page);
 	if (error != 0)
@@ -2958,6 +3655,13 @@ page_next_timer(
 
 	/* The window keeps the timers. */
 	found = bind_next_timer(page->window, due);
+
+	/* What a layout left for page_set_time is due at once. */
+	if (page->link_events.count != 0 || page->fonts_ready_due) {
+		if (!found || *due > page->now)
+			*due = page->now;
+		found = 1;
+	}
 
 	/* Whether there is one. */
 	return found;

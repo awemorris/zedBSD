@@ -85,7 +85,7 @@ int view_ports_move(struct view_ports *ports, uint64_t id, int64_t next);
  * Makes a window (of a frame, 0 for the view's agent, and the thread that
  * runs it) the home of an end, and sends on to it the messages that waited.
  * Writes the number of the message the home receives first to *next.
- * Reports 0, or ENOENT for an end that is closed.
+ * Reports 0, or ENOENT for an end that is closed or not in transit.
  */
 int view_ports_claim(struct view_ports *ports, uint64_t id, struct bind_window *window, uint64_t frame, void *runner, int64_t *next);
 
