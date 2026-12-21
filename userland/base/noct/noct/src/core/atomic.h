@@ -191,6 +191,14 @@ cpu_relax(
 #elif defined(__powerpc__) || defined(__ppc__) || defined(__PPC__)
 	/* Spin Loop Hint */
 	__asm__ __volatile__("or 27,27,27");
+#elif defined(__riscv)
+#if defined(__riscv_zihintpause) || defined(__ZEDBSD_CC__)
+	/* PAUSE */
+	__asm__ __volatile__("pause");
+#else
+	/* PAUSE (FENCE W,0) for assemblers without Zihintpause */
+	__asm__ __volatile__(".insn i 0x0F, 0, x0, x0, 0x010");
+#endif
 #endif
 }
 
