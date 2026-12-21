@@ -92,6 +92,8 @@ struct page_sheet {
 	size_t headers_length;
 	/* The referrer policy of its request (a NET_REFERRER_*; 0: the document's): the link's referrerpolicy that first named it. */
 	int referrer_policy;
+	/* Until its request is sent, the window of the frame document that first named it, its referrer (NULL: the page's). */
+	struct bind_window *window;
 };
 
 /*
@@ -113,8 +115,9 @@ static int sheets_add_loaded(struct page *page, struct css_engine *engine, struc
 static void sheets_note_wait(struct bind_sheet_waits *waits, const struct page_sheet *entry);
 static int sheets_imports_settled(struct page *page, const struct page_sheet *entry, size_t depth, int *failed);
 static int sheets_element_media(struct css_engine *engine, const struct dom_element *element, const struct css_media **chain);
-static int sheets_external(struct page *page, const char *location, int mode, const struct bind_origin *origin, int policy, struct page_sheet **found);
+static int sheets_external(struct page *page, const char *location, int mode, const struct bind_origin *origin, int policy, struct bind_window *window, struct page_sheet **found);
 static int sheets_link_mode(struct page *page, const struct dom_element *element, const struct bind_origin **origin);
+static struct bind_window *sheets_element_window(const struct page *page, const struct dom_element *element);
 static const struct net_send *sheets_send(const struct page_sheet *entry, struct net_send *send, char *header, size_t size);
 static int sheets_cors_check(struct page *page, struct page_sheet *entry);
 static struct page_sheet *sheets_find_location(const struct page *page, const char *location, int mode, const struct bind_origin *origin);
@@ -600,7 +603,7 @@ sheets_add_link(
 	/* The location's sheet in the mode the link asks for, fetched when it is new. */
 	mode = sheets_link_mode(page, element, &origin);
 	if (error == 0)
-		error = sheets_external(page, wb_buffer_string(&location), mode, origin, bind_element_referrer_policy(element), &entry);
+		error = sheets_external(page, wb_buffer_string(&location), mode, origin, bind_element_referrer_policy(element), NULL, &entry);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -817,7 +820,7 @@ sheets_add_imports(
 		/* The import's sheet, fetched when it is new (blocking as its importer does). */
 		imported = NULL;
 		if (error == 0)
-			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, 0, &imported);
+			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, 0, NULL, &imported);
 		wb_buffer_release(&location);
 		if (error == EINVAL)
 			continue;
@@ -907,6 +910,7 @@ sheets_external(
 	int mode,
 	const struct bind_origin *origin,
 	int policy,
+	struct bind_window *window,
 	struct page_sheet **found)
 {
 	const struct page_prefetched *ahead;
@@ -933,6 +937,7 @@ sheets_external(
 		return ENOMEM;
 	entry->page = page;
 	entry->referrer_policy = policy;
+	entry->window = window;
 	entry->number = ++page->sheet_numbers;
 	entry->mode = origin != NULL ? mode : PAGE_CORS_NONE;
 	if (entry->mode != PAGE_CORS_NONE)
@@ -1006,6 +1011,10 @@ sheets_external(
 		if (error != 0)
 			entry->failed = 1;
 	}
+
+	/* Only a request still to be sent needs the window. */
+	if (!entry->deferred)
+		entry->window = NULL;
 
 	/* The entry goes into the table. */
 	error = wb_vector_push(&page->sheets, &entry);
@@ -1157,8 +1166,8 @@ sheets_resolve_url(
 
 /*
  * Sends a sheet's request through the page's loader: a CORS sheet's Origin
- * and credentials, and the referrer, which is the document of the page's
- * window.
+ * and credentials, and the referrer, which is the document of the window
+ * that first named it (the page's when it is not a frame's).
  */
 static int
 sheets_request(
@@ -1174,9 +1183,10 @@ sheets_request(
 	memset(&send, 0, sizeof(send));
 	sheets_send(entry, &send, header, sizeof(header));
 
-	/* The page's own document is where the sheet is linked from. */
+	/* The document the sheet is linked from; the window is not kept past the request. */
 	wb_buffer_init(&text);
-	error = page_referrer_send(page, NULL, &text, &send);
+	error = page_referrer_send(page, entry->window, &text, &send);
+	entry->window = NULL;
 	if (entry->referrer_policy != 0)
 		send.referrer_policy = entry->referrer_policy;
 	if (error == 0)
@@ -1331,7 +1341,7 @@ sheets_fetch_imports(
 			continue;
 		}
 		if (error == 0)
-			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, 0, &imported);
+			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, 0, NULL, &imported);
 		wb_buffer_release(&location);
 		if (error != 0)
 			break;
@@ -1488,7 +1498,8 @@ page_sheets_link(
 	/* The location's sheet in the mode the link asks for, fetched when it is new. */
 	mode = sheets_link_mode(page, element, &origin);
 	if (error == 0)
-		error = sheets_external(page, wb_buffer_string(&location), mode, origin, bind_element_referrer_policy(element), &entry);
+		error = sheets_external(page, wb_buffer_string(&location), mode, origin, bind_element_referrer_policy(element), sheets_element_window(page, element),
+	    &entry);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -1635,7 +1646,7 @@ sheets_start_imports(
 		}
 		imported = NULL;
 		if (error == 0)
-			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, 0, &imported);
+			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, 0, NULL, &imported);
 		wb_buffer_release(&location);
 		if (error == ENOMEM)
 			return error;
@@ -1712,7 +1723,8 @@ sheets_frame_walk(
 		error = sheets_link_location(element, wb_buffer_string(&base), &location);
 		cors = sheets_link_mode(page, element, &origin);
 		if (error == 0 && mode == SHEETS_FRAME_START) {
-			error = sheets_external(page, wb_buffer_string(&location), cors, origin, bind_element_referrer_policy(element), &entry);
+			error = sheets_external(page, wb_buffer_string(&location), cors, origin, bind_element_referrer_policy(element), sheets_element_window(page, element),
+			    &entry);
 			if (error == 0) {
 				entry->frame = 1;
 				error = sheets_start_imports(page, entry, 1);
@@ -1803,6 +1815,20 @@ sheets_link_mode(
 {
 	*origin = element->node.document->view != NULL ? bind_window_origin(element->node.document->view) : &page->origin;
 	return page_cors_mode(element);
+}
+
+/* Tells the window an element's document makes its requests from: a frame's, or NULL for the page's own document (or one without a live window). */
+static struct bind_window *
+sheets_element_window(
+	const struct page *page,
+	const struct dom_element *element)
+{
+	struct bind_window *window;
+
+	window = element->node.document->view;
+	if (window == NULL || window->detached || element->node.document == page->document)
+		return NULL;
+	return window;
 }
 
 /*
@@ -2122,7 +2148,8 @@ page_sheets_link_state(
 	/* The location's sheet, fetched when it is new. */
 	entry = NULL;
 	mode = sheets_link_mode(page, element, &origin);
-	error = sheets_external(page, wb_buffer_string(&location), mode, origin, bind_element_referrer_policy(element), &entry);
+	error = sheets_external(page, wb_buffer_string(&location), mode, origin, bind_element_referrer_policy(element), sheets_element_window(page, element),
+	    &entry);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error == ENOMEM ? error : 0;
