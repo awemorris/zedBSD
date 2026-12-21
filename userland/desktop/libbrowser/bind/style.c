@@ -1044,6 +1044,7 @@ style_set(
 	} else {
 		/* Otherwise its first declaration takes the value and the later ones go. */
 		list.values->elements[index] = vm_value_cell(value);
+		vm_heap_barrier(realm->heap, &list.values->cell, value);
 		list.priorities->elements[index] = vm_value_boolean(important);
 		later = index + 1U;
 		while (later < list.names->length) {

@@ -696,12 +696,16 @@ bind_remote_deliver(
 	event->detail = value;
 	event->source = source;
 	event->trusted = 1;
+	vm_heap_barrier_value(realm->heap, &event->cell, value);
+	vm_heap_barrier_value(realm->heap, &event->cell, source);
 	event->origin = vm_string_from_utf8(realm->heap, origin, strlen(origin));
 	if (event->origin == NULL) {
 		status = ENOMEM;
 		goto done;
 	}
+	vm_heap_barrier(realm->heap, &event->cell, event->origin);
 	event->ports = ports;
+	vm_heap_barrier_value(realm->heap, &event->cell, ports);
 
 	/* Dispatched now: this is the task. */
 	status = bind_dispatch(window, vm_value_cell(realm->global), event_value, &canceled);

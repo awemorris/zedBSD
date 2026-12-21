@@ -335,6 +335,7 @@ bind_cssom_rules(
 		if (status != 0)
 			return status;
 		state->source->rules = wrapper;
+		vm_heap_barrier(realm->heap, &state->source->cell, wrapper);
 	}
 
 	/* Succeeded: current model edits remain visible through this saved actual source view. */
@@ -1598,7 +1599,9 @@ bind_cssom_media_set(
 	if (status != 0)
 		return status;
 	state->source->media_text = text;
+	vm_heap_barrier(realm->heap, &state->source->cell, text);
 	state->source->media_attribute = dom_attribute_ascii(state->source->owner, "media");
+	vm_heap_barrier(realm->heap, &state->source->cell, state->source->media_attribute);
 	bind_style_sheet_note(state->source);
 	return 0;
 }

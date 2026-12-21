@@ -1681,6 +1681,7 @@ token_list_replace(
 	} else {
 		/* Otherwise it stands where the old one stood. */
 		tokens->elements[old_index] = vm_value_cell(new_token);
+		vm_heap_barrier(realm->heap, &tokens->cell, new_token);
 		status = 0;
 		if (new_present && new_index > old_index)
 			status = token_list_remove_at(realm, tokens, new_index);

@@ -435,8 +435,10 @@ sheet_link_get(
 	element->style_sheet = &made->cell;
 	dom_node_barrier(&element->node, made);
 	error = sheet_link_href(element, &href);
-	if (error == 0)
+	if (error == 0) {
 		made->href = href;
+		vm_heap_barrier(heap, &made->cell, href);
+	}
 	vm_heap_remove_root(heap, &root);
 	if (error != 0)
 		return error;

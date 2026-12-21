@@ -723,6 +723,7 @@ handler_set(
 		listeners->items[index].callback = value;
 		listeners->items[index].source = NULL;
 		listeners->items[index].incumbent = vm_incumbent_realm(realm->heap);
+		vm_heap_barrier_value(realm->heap, &listeners->cell, value);
 		return 0;
 	}
 	if (found)
@@ -1085,8 +1086,10 @@ handler_compile(
 	wb_units_release(&units);
 	if (status == 0 && vm_value_is_callable(*handler)) {
 		function = (struct vm_function *)vm_value_as_cell(*handler);
-		if (scope != NULL)
+		if (scope != NULL) {
 			function->scope = vm_value_cell(scope);
+			vm_heap_barrier(window->realm->heap, &function->object.cell, scope);
+		}
 
 		/* The function keeps the attribute's name (rooted while the name is made). */
 		function_root = &function->object.cell;

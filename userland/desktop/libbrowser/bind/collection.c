@@ -412,6 +412,7 @@ bind_collection_tag_name(
 		return status;
 	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
 	state->filter = &lower->cell;
+	vm_heap_barrier(realm->heap, &state->cell, lower);
 
 	/* Succeeded: the wrapper owns both spellings. */
 	*result = vm_value_cell(wrapper);
@@ -438,6 +439,7 @@ bind_collection_class_name(
 		return status;
 	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
 	state->filter = &names->cell;
+	vm_heap_barrier(realm->heap, &state->cell, names);
 
 	/* Succeeded: the wrapper owns the atoms. */
 	*result = vm_value_cell(wrapper);
@@ -840,6 +842,7 @@ bind_static_node_list(
 		goto cleanup;
 	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
 	state->filter = &list->cell;
+	vm_heap_barrier(heap, &state->cell, list);
 	*result = vm_value_cell(wrapper);
 
 cleanup:

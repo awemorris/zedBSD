@@ -727,6 +727,7 @@ canvas_style_set(
 			context->surface.state.stroke.source = &made->source;
 		else
 			context->surface.state.fill.source = &made->source;
+		vm_heap_barrier(realm->heap, &context->cell, made);
 		return 0;
 	}
 	status = bind_to_string(realm, args[0], &string);
@@ -2043,6 +2044,7 @@ canvas_source_make(
 	object->kind = VM_KIND_PLATFORM;
 	object->internal = vm_value_cell(cell);
 	cell->object = object;
+	vm_heap_barrier(realm->heap, &cell->cell, object);
 	*made = cell;
 	return 0;
 }
