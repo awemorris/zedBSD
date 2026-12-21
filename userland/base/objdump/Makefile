@@ -11,6 +11,8 @@ OBJDUMP_SOURCES := \
 	userland/base/objdump/dis-none.c \
 	userland/base/objdump/dis-x86_64.c \
 	userland/base/objdump/dis-x86_64-tables.c \
+	userland/base/objdump/dis-riscv64.c \
+	userland/base/objdump/dis-riscv64-tables.c \
 	userland/base/readelf/names.c \
 	userland/base/common/elf_file.c
 
