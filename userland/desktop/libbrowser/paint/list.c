@@ -215,10 +215,11 @@ static void list_fade(struct list_walk *walk, size_t first, float opacity);
 static void list_scale(struct list_walk *walk, size_t first, const struct layout_box *box);
 static int list_border_shape(const struct layout_box *box, struct list_shape *shape);
 static void list_round_fill(struct list_walk *walk, const struct list_shape *shape, uint32_t color);
-static void list_round_fill_around(struct list_walk *walk, const struct list_shape *shape, uint32_t color, const struct list_area *hole);
-static void list_rect_around(struct list_walk *walk, const struct list_area *area, uint32_t color, const struct list_area *hole);
+static void list_round_fill_around(struct list_walk *walk, const struct list_shape *shape, uint32_t color, const struct list_shape *hole);
+static void list_rect_around(struct list_walk *walk, const struct list_area *area, uint32_t color, const struct list_shape *hole);
+static void list_rect_beside(struct list_walk *walk, const struct list_area *area, layout_unit top, layout_unit bottom, layout_unit cut_left, layout_unit cut_right, uint32_t color);
 static layout_unit list_snap_pixel(layout_unit value, int up);
-static void list_round_row(struct list_walk *walk, const struct list_shape *shape, layout_unit top, layout_unit bottom, uint32_t color, const struct list_area *hole);
+static void list_round_row(struct list_walk *walk, const struct list_shape *shape, layout_unit top, layout_unit bottom, uint32_t color, const struct list_shape *hole);
 static void list_round_span(const struct list_shape *shape, layout_unit y, layout_unit *left, layout_unit *right);
 static void list_round_borders(struct list_walk *walk, const struct layout_box *box, const struct list_shape *outer);
 static void list_shadows(struct list_walk *walk, const struct layout_box *box);
@@ -4788,13 +4789,13 @@ list_round_fill(
 	list_round_fill_around(walk, shape, color, NULL);
 }
 
-/* Fills a rounded shape as list_round_fill does, leaving out of its straight part a hole (NULL: none). */
+/* Fills a rounded shape as list_round_fill does, leaving out the whole pixels inside a second rounded shape (NULL: none). */
 static void
 list_round_fill_around(
 	struct list_walk *walk,
 	const struct list_shape *shape,
 	uint32_t color,
-	const struct list_area *hole)
+	const struct list_shape *hole)
 {
 	struct list_area straight;
 	layout_unit top_band;
@@ -4854,46 +4855,103 @@ list_round_fill_around(
 	}
 }
 
-/* Fills a rectangle but the part of it a hole (NULL: none) covers: the bands above and below the hole, and those beside it. */
+/*
+ * Fills a rectangle but its whole pixels inside a rounded shape (NULL:
+ * none): the rows above and below the shape, and in the rows beside it,
+ * the parts left and right of it, one pixel row at a time where its
+ * corners curve and all at once between them.
+ */
 static void
 list_rect_around(
 	struct list_walk *walk,
 	const struct list_area *area,
 	uint32_t color,
-	const struct list_area *hole)
+	const struct list_shape *hole)
 {
-	layout_unit left;
 	layout_unit top;
-	layout_unit right;
 	layout_unit bottom;
+	layout_unit band_top;
+	layout_unit band_bottom;
+	layout_unit radius;
+	layout_unit row;
+	layout_unit next;
+	layout_unit cut_left;
+	layout_unit cut_right;
 
-	/* The part the hole covers. */
-	left = area->x;
+	/* The rows of the rectangle in the shape's whole pixel rows. */
 	top = area->y;
-	right = area->x + area->width;
 	bottom = area->y + area->height;
 	if (hole != NULL) {
-		if (hole->x > left)
-			left = hole->x;
-		if (hole->y > top)
-			top = hole->y;
-		if (hole->x + hole->width < right)
-			right = hole->x + hole->width;
-		if (hole->y + hole->height < bottom)
-			bottom = hole->y + hole->height;
+		if (list_snap_pixel(hole->y, 1) > top)
+			top = list_snap_pixel(hole->y, 1);
+		if (list_snap_pixel(hole->y + hole->height, 0) < bottom)
+			bottom = list_snap_pixel(hole->y + hole->height, 0);
 	}
 
-	/* Without a hole inside it, the whole rectangle. */
-	if (hole == NULL || left >= right || top >= bottom) {
+	/* Without such rows, the whole rectangle. */
+	if (hole == NULL || hole->width <= 0 || top >= bottom) {
 		list_rect(walk, area->x, area->y, area->width, area->height, color);
 		return;
 	}
 
-	/* Above, below, left of and right of the hole. */
+	/* The rows above and below the shape. */
 	list_rect(walk, area->x, area->y, area->width, top - area->y, color);
 	list_rect(walk, area->x, bottom, area->width, area->y + area->height - bottom, color);
-	list_rect(walk, area->x, top, left - area->x, bottom - top, color);
-	list_rect(walk, right, top, area->x + area->width - right, bottom - top, color);
+
+	/* The shape's straight rows between the bands of its top and bottom corners. */
+	radius = hole->radius[CSS_TOP_LEFT][1];
+	if (hole->radius[CSS_TOP_RIGHT][1] > radius)
+		radius = hole->radius[CSS_TOP_RIGHT][1];
+	band_top = list_snap_pixel(hole->y + radius, 1);
+	radius = hole->radius[CSS_BOTTOM_LEFT][1];
+	if (hole->radius[CSS_BOTTOM_RIGHT][1] > radius)
+		radius = hole->radius[CSS_BOTTOM_RIGHT][1];
+	band_bottom = list_snap_pixel(hole->y + hole->height - radius, 0);
+
+	/* The rows beside the shape, cut where its whole pixels are. */
+	row = top;
+	while (row < bottom && walk->error == 0) {
+		if (row >= band_top && row < band_bottom) {
+			next = band_bottom < bottom ? band_bottom : bottom;
+			cut_left = hole->x;
+			cut_right = hole->x + hole->width;
+		} else {
+			next = list_snap_pixel(row, 0) + LAYOUT_UNIT;
+			if (row < band_top && next > band_top)
+				next = band_top;
+			if (next > bottom)
+				next = bottom;
+			list_round_span(hole, (row + next) / 2, &cut_left, &cut_right);
+		}
+		list_rect_beside(walk, area, row, next, list_snap_pixel(cut_left, 1), list_snap_pixel(cut_right, 0), color);
+		row = next;
+	}
+}
+
+/* Fills the rows of a rectangle from the top to the bottom, but across from the left to the right of a cut. */
+static void
+list_rect_beside(
+	struct list_walk *walk,
+	const struct list_area *area,
+	layout_unit top,
+	layout_unit bottom,
+	layout_unit cut_left,
+	layout_unit cut_right,
+	uint32_t color)
+{
+	/* The cut inside the rectangle. */
+	if (cut_left < area->x)
+		cut_left = area->x;
+	if (cut_right > area->x + area->width)
+		cut_right = area->x + area->width;
+
+	/* Without a cut, the whole rows; else the parts left and right of it. */
+	if (cut_left >= cut_right) {
+		list_rect(walk, area->x, top, area->width, bottom - top, color);
+		return;
+	}
+	list_rect(walk, area->x, top, cut_left - area->x, bottom - top, color);
+	list_rect(walk, cut_right, top, area->x + area->width - cut_right, bottom - top, color);
 }
 
 /* Moves a length to the whole pixel at or above it (up) or at or below it. */
@@ -4921,7 +4979,7 @@ list_round_row(
 	layout_unit top,
 	layout_unit bottom,
 	uint32_t color,
-	const struct list_area *hole)
+	const struct list_shape *hole)
 {
 	struct list_area span;
 	layout_unit left;
@@ -5120,9 +5178,6 @@ list_shadow(
 {
 	struct list_shape moved;
 	struct list_shape layer;
-	struct list_area hole;
-	layout_unit inset_left;
-	layout_unit inset_right;
 	layout_unit blur;
 	layout_unit amount;
 	uint32_t color;
@@ -5139,10 +5194,14 @@ list_shadow(
 	moved.x += layout_from_px(shadow->x);
 	moved.y += layout_from_px(shadow->y);
 
-	/* A sharp shadow is the shape in the color. */
+	/*
+	 * An outer shadow is not drawn inside its border box: the shapes leave
+	 * out the box's whole pixels (the box's own painting is over them).
+	 * A sharp shadow is the shape in the color.
+	 */
 	blur = layout_from_px(shadow->blur);
 	if (blur < LAYOUT_UNIT / 2) {
-		list_round_fill(walk, &moved, shadow->color);
+		list_round_fill_around(walk, &moved, shadow->color, border);
 		return;
 	}
 
@@ -5151,27 +5210,11 @@ list_shadow(
 	share = 1.0f - powf(1.0f - alpha, 1.0f / (float)LIST_SHADOW_LAYERS);
 	color = (shadow->color & 0x00ffffffU) | ((uint32_t)(share * 255.0f + 0.5f) << 24);
 
-	/*
-	 * An outer shadow is not drawn inside its border box: the copies leave
-	 * out the part of the box between its corners' curves, in whole pixels
-	 * (the box's own painting is over it).
-	 */
-	inset_left = border->radius[CSS_TOP_LEFT][0];
-	if (border->radius[CSS_BOTTOM_LEFT][0] > inset_left)
-		inset_left = border->radius[CSS_BOTTOM_LEFT][0];
-	inset_right = border->radius[CSS_TOP_RIGHT][0];
-	if (border->radius[CSS_BOTTOM_RIGHT][0] > inset_right)
-		inset_right = border->radius[CSS_BOTTOM_RIGHT][0];
-	hole.x = list_snap_pixel(border->x + inset_left, 1);
-	hole.y = list_snap_pixel(border->y, 1);
-	hole.width = list_snap_pixel(border->x + border->width - inset_right, 0) - hole.x;
-	hole.height = list_snap_pixel(border->y + border->height, 0) - hole.y;
-
 	/* The copies, grown by the quantiles of a deviation of half the blur radius. */
 	for (index = 0; index < LIST_SHADOW_LAYERS && walk->error == 0; index++) {
 		amount = (layout_unit)((float)blur * 0.5f * list_shadow_quantiles[index]);
 		list_grow_shape(&moved, amount, &layer);
-		list_round_fill_around(walk, &layer, color, &hole);
+		list_round_fill_around(walk, &layer, color, border);
 	}
 }
 
