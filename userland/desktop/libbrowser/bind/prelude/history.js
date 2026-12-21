@@ -524,7 +524,7 @@
       frame = native.frameElement();
       if (o.formData || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
-      if (!frame) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement));
+      if (!frame) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null);
       old = entries[current];
       leave(old);
       censorEntries();
@@ -1205,8 +1205,8 @@
     }
     // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.
     function navigateTarget(name, u, source, formData, user) {
-      native.setNavigationActivation(user === true);
-      try { return navigateNamed(name, u, source, formData, user); } finally { native.setNavigationActivation(false); }
+      native.setNavigationActivation(user === true, linkReferrerPolicy(source));
+      try { return navigateNamed(name, u, source, formData, user); } finally { native.setNavigationActivation(false, ''); }
     }
     function navigateNamed(name, u, source, formData, user) {
       var w, f = native.sandboxFlags(), out = { navigated: false };
