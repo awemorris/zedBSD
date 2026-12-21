@@ -4351,6 +4351,7 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_ANIMATION_TIMING_FUNCTION, value);
 		values_add(out, made, CSS_PROP_ANIMATION_ITERATION_COUNT, value);
 		values_add(out, made, CSS_PROP_ANIMATION_DIRECTION, value);
+		values_add(out, made, CSS_PROP_ANIMATION_FILL_MODE, value);
 		return;
 	case SHORT_OUTLINE:
 		/* The outline's width, style and color. */
@@ -4963,8 +4964,9 @@ const char *const css_blend_names[] = {
 };
 
 /*
- * Parses the animation shorthand of one animation: a duration, then a delay, a play state and a name in any order
- * (the other longhands are not kept).  Every longhand it makes is reset first.
+ * Parses the animation shorthand of one animation: a duration, then a delay, a timing function, an iteration count, a
+ * direction, a fill mode, a play state and a name in any order (the composition is not kept).  Every longhand it makes
+ * is reset first.
  */
 static int
 values_animation(
@@ -4989,7 +4991,9 @@ values_animation(
 	int have_timing;
 	float iterations;
 	int direction;
+	const char *fill;
 
+	fill = NULL;
 	have_timing = 0;
 	iterations = 1.0f;
 	direction = 0;
@@ -5042,6 +5046,14 @@ values_animation(
 			have_state = 1;
 			continue;
 		}
+		if (css_ident_equal(&tokens[index], "forwards") || css_ident_equal(&tokens[index], "backwards") ||
+		    css_ident_equal(&tokens[index], "both")) {
+			if (fill != NULL)
+				return EINVAL;
+			fill = css_ident_equal(&tokens[index], "forwards") ? "forwards" :
+			    css_ident_equal(&tokens[index], "both") ? "both" : "backwards";
+			continue;
+		}
 		if (css_ident_equal(&tokens[index], "none")) {
 			if (have_name)
 				return EINVAL;
@@ -5050,10 +5062,9 @@ values_animation(
 		}
 		if (css_ident_equal(&tokens[index], "infinite") || css_ident_equal(&tokens[index], "normal") ||
 		    css_ident_equal(&tokens[index], "reverse") || css_ident_equal(&tokens[index], "alternate") ||
-		    css_ident_equal(&tokens[index], "alternate-reverse") || css_ident_equal(&tokens[index], "forwards") ||
-		    css_ident_equal(&tokens[index], "backwards") || css_ident_equal(&tokens[index], "both") ||
-		    css_ident_equal(&tokens[index], "ease") || css_ident_equal(&tokens[index], "ease-in") ||
-		    css_ident_equal(&tokens[index], "ease-out") || css_ident_equal(&tokens[index], "ease-in-out") ||
+		    css_ident_equal(&tokens[index], "alternate-reverse") || css_ident_equal(&tokens[index], "ease") ||
+		    css_ident_equal(&tokens[index], "ease-in") || css_ident_equal(&tokens[index], "ease-out") ||
+		    css_ident_equal(&tokens[index], "ease-in-out") ||
 		    css_ident_equal(&tokens[index], "linear") || css_ident_equal(&tokens[index], "step-start") ||
 		    css_ident_equal(&tokens[index], "step-end"))
 			continue;
@@ -5079,6 +5090,15 @@ values_animation(
 			return ENOMEM;
 	}
 	values_add(out, made, CSS_PROP_ANIMATION_TIMING_FUNCTION, &value);
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	if (fill != NULL) {
+		value.keyword = 2;
+		value.ident = vm_atom_from_ascii(parse->heap, fill);
+		if (value.ident == NULL)
+			return ENOMEM;
+	}
+	values_add(out, made, CSS_PROP_ANIMATION_FILL_MODE, &value);
 	memset(&value, 0, sizeof(value));
 	value.kind = CSS_VALUE_NUMBER;
 	value.number = duration;
