@@ -411,10 +411,13 @@ page_fonts_load(
 	int start,
 	int *state)
 {
+	struct css_engine *engine;
 	struct page *page;
 	int coming;
 	int unasked;
 	int failed;
+	int width;
+	int height;
 	int error;
 
 	page = context;
@@ -426,6 +429,15 @@ page_fonts_load(
 	/* The faces of the document's sheets as they are now (not while the page is laid out or painted). */
 	if (!page->laying_out && page->painting == 0 && !page->gate_verifying && document == page->document) {
 		error = page_update_styles(page);
+		if (error != 0)
+			return error;
+	}
+
+	/* A frame's document declares the faces of its sheets as its layout would (it may not have been laid out yet). */
+	if (!page->laying_out && page->painting == 0 && !page->gate_verifying && document != page->document && page_document_shown(page, document)) {
+		error = bind_window_child_styles(document->view, &engine, &width, &height);
+		if (error == 0 && engine != NULL)
+			error = page_fonts_add_frame(page, document, engine);
 		if (error != 0)
 			return error;
 	}
