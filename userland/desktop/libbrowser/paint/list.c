@@ -73,10 +73,21 @@
 /* The most tiles one background image is painted in (a tiny tile over a huge page stops there). */
 #define LIST_TILES_MAX		16384U
 
-/* Which part of a block is being painted while inline content is deferred past sibling floats, or while a stacking context's content waits for its negative layers; INLINE is what is inside the block, without its own background and borders. */
+/*
+ * Which part of a block is being painted: the whole box; its own background
+ * and borders, or what is inside it, while a stacking context's content waits
+ * for its negative layers; or one painting phase of a block of a flow, whose
+ * phases run across the whole flow (the backgrounds and borders of the in-flow
+ * blocks, then the floats, then the inline content with the inline blocks and
+ * the flex or grid items).
+ * https://drafts.csswg.org/css2/#elaborate-stacking-contexts
+ */
 #define LIST_BOX_FULL		0
 #define LIST_BOX_DECORATION	1
 #define LIST_BOX_INLINE		2
+#define LIST_FLOW_BLOCKS	3
+#define LIST_FLOW_FLOATS	4
+#define LIST_FLOW_INLINE	5
 
 /*
  * The colors of the form controls' own look, as Chromium draws them
@@ -178,6 +189,7 @@ static void list_box(struct list_walk *walk, const struct layout_box *box, const
 static void list_box_part(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int part);
 static void list_box_own(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int part);
 static void list_layer_turn(struct list_walk *walk, const struct layout_stack_entry *turn);
+static void list_flow(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int phase);
 static const struct layout_box **list_children_ordered(const struct layout_box *box);
 static const struct layout_box *list_child(const struct layout_box *from, const struct layout_box **ordered, size_t index);
 static void list_backdrop(struct list_walk *walk, const struct layout_box *box);
@@ -1101,7 +1113,7 @@ list_box_part(
 	first = walk->list->items.count;
 	clipped = list_clip_path(walk, box);
 	list_box_own(walk, box, layer, depth, part);
-	if (part != LIST_BOX_DECORATION && box->style->visibility != LIST_VISIBILITY_HIDDEN)
+	if ((part == LIST_BOX_FULL || part == LIST_BOX_INLINE || part == LIST_FLOW_INLINE) && box->style->visibility != LIST_VISIBILITY_HIDDEN)
 		list_outline(walk, box);
 	if (clipped)
 		list_unclip(walk);
@@ -1305,17 +1317,15 @@ list_box_own(
 	int depth,
 	int part)
 {
-	const struct layout_box *child;
 	struct css_background_layer last_layer;
 	struct list_shape shape;
 	layout_unit width;
 	layout_unit height;
 	int rounded;
 	int visible;
-	const struct layout_box **ordered;
-	size_t index;
+	int own;
 	int clips;
-	int positioned;
+	size_t clip_at;
 	int color_clip;
 
 	/* A hidden box paints nothing of its own, but its children may be visible. */
@@ -1323,18 +1333,21 @@ list_box_own(
 	if (box->style->visibility == LIST_VISIBILITY_HIDDEN)
 		visible = 0;
 
+	/* The box's own painting is in its whole turn, its decoration turn and the first phase of its flow. */
+	own = visible && (part == LIST_BOX_FULL || part == LIST_BOX_DECORATION || part == LIST_FLOW_BLOCKS);
+
 	/* A form control standing as a block draws itself from its state. */
-	if (part != LIST_BOX_INLINE && visible && box->control != DOM_CONTROL_NONE) {
+	if (own && box->control != DOM_CONTROL_NONE) {
 		list_control(walk, box);
 		return;
 	}
 
 	/* The shadows go under the box. */
-	if (part != LIST_BOX_INLINE && visible)
+	if (own)
 		list_shadows(walk, box);
 
 	/* The backdrop filter works on what is drawn so far, under the box's own background. */
-	if (part != LIST_BOX_INLINE && visible && box->style->backdrop_filter_count != 0 && box->parent != NULL)
+	if (own && box->style->backdrop_filter_count != 0 && box->parent != NULL)
 		list_backdrop(walk, box);
 
 	/* The background fills the border box, rounded as its corners are, unless it went to the canvas. */
@@ -1346,7 +1359,7 @@ list_box_own(
 		css_background_layer(box->style, css_background_layer_count(box->style) - 1, &last_layer);
 		color_clip = last_layer.clip;
 	}
-	if (part != LIST_BOX_INLINE && visible && box != walk->canvas_box && (box->style->background_color >> 24) != 0) {
+	if (own && box != walk->canvas_box && (box->style->background_color >> 24) != 0) {
 		if (rounded) {
 			list_round_fill(walk, &shape, box->style->background_color);
 		} else if (color_clip == 0) {
@@ -1374,24 +1387,24 @@ list_box_own(
 	}
 
 	/* The background image over the color, unless it went to the canvas. */
-	if (part != LIST_BOX_INLINE && visible && box != walk->canvas_box)
+	if (own && box != walk->canvas_box)
 		list_box_background(walk, box);
 
 	/* The borders go over the background. */
-	if (part != LIST_BOX_INLINE && visible && rounded) {
+	if (own && rounded) {
 		list_round_borders(walk, box, &shape);
-	} else if (part != LIST_BOX_INLINE && visible) {
+	} else if (own) {
 		list_borders(walk, box);
 	}
 
 	/* The old or new image of a view transition name. */
-	if (part != LIST_BOX_INLINE && visible && (box->vt_old != NULL || box->vt_new != NULL)) {
+	if (own && (box->vt_old != NULL || box->vt_new != NULL)) {
 		list_vt_image(walk, box);
 		return;
 	}
 
 	/* A replaced block's image, or the document an <iframe> shows, fills its content box. */
-	if (part != LIST_BOX_INLINE && visible && box->replaced) {
+	if (own && box->replaced) {
 		list_image(walk, box, box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], box->y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
 		list_frame(walk, box, box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], box->y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
 		return;
@@ -1403,58 +1416,84 @@ list_box_own(
 
 	/* A box that clips its overflow clips its content to its padding box. */
 	clips = layout_clips(box);
+	clip_at = walk->list->items.count;
 	if (clips)
 		list_clip(walk, box);
 
-	/* A block of lines paints the floats among its content, then its text and inline blocks. */
-	if (box->children_inline) {
+	/* One phase of a block of a flow paints that phase of its content. */
+	if (part == LIST_FLOW_BLOCKS || part == LIST_FLOW_FLOATS || part == LIST_FLOW_INLINE) {
+		list_flow(walk, box, layer, depth, part);
+	} else if (box->children_inline) {
+		/* A block of lines paints the floats among its content, then its text and inline blocks. */
 		list_inline_floats(walk, box, layer, depth + 1);
 		list_lines(walk, box, layer, depth + 1);
 	} else {
-		/* The children in painting order: a flex or grid container's in order-modified document order. */
-		ordered = list_children_ordered(box);
-
-		/* The items of a flex or grid container paint each as a whole, as inline blocks do (no phases across items). */
-		if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
-		    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
-			for (index = 0, child = list_child(box, ordered, 0); child != NULL; child = list_child(child, ordered, ++index))
-				list_box(walk, child, layer, depth + 1);
-			free(ordered);
-			if (clips)
-				list_unclip(walk);
-			return;
-		}
-
-		/* Block decorations precede floats; their inline contents follow the floats. */
-		for (index = 0, child = list_child(box, ordered, 0); child != NULL; child = list_child(child, ordered, ++index)) {
-			if (child->floating != CSS_FLOAT_NONE)
-				continue;
-			positioned = layout_is_layered(child);
-			if (child->children_inline && !positioned && !list_paints_whole(child)) {
-				list_box_part(walk, child, layer, depth + 1, LIST_BOX_DECORATION);
-			} else {
-				list_box(walk, child, layer, depth + 1);
-			}
-		}
-
-		/* Then the floats, over the backgrounds of the blocks beside them. */
-		for (index = 0, child = list_child(box, ordered, 0); child != NULL; child = list_child(child, ordered, ++index)) {
-			if (child->floating != CSS_FLOAT_NONE)
-				list_box(walk, child, layer, depth + 1);
-		}
-
-		/* Inline contents of the in-flow blocks paint over those floats. */
-		for (index = 0, child = list_child(box, ordered, 0); child != NULL; child = list_child(child, ordered, ++index)) {
-			positioned = layout_is_layered(child);
-			if (child->floating == CSS_FLOAT_NONE && child->children_inline && !positioned && !list_paints_whole(child))
-				list_box_part(walk, child, layer, depth + 1, LIST_BOX_INLINE);
-		}
-		free(ordered);
+		/* Its flow, phase by phase: the backgrounds of the in-flow blocks, the floats over them, and the inline content over both. */
+		list_flow(walk, box, layer, depth, LIST_FLOW_BLOCKS);
+		list_flow(walk, box, layer, depth, LIST_FLOW_FLOATS);
+		list_flow(walk, box, layer, depth, LIST_FLOW_INLINE);
 	}
 
-	/* The clip ends with the content. */
-	if (clips)
+	/* The clip ends with the content; a phase that painted nothing inside it drops it. */
+	if (clips && walk->error == 0 && walk->list->items.count == clip_at + 1U)
+		wb_vector_pop(&walk->list->items);
+	else if (clips)
 		list_unclip(walk);
+}
+
+/*
+ * Paints one phase of the content of a block of a flow (its own background
+ * and borders are its part's): a block of lines its floats or its lines; a
+ * flex or grid container its items, each as a whole as an inline block is,
+ * with the inline content; other blocks the phase of their in-flow children,
+ * a float as a whole in the floats' phase, and a block whose effect is over
+ * all its painting (or that draws itself) as a whole in the first phase.
+ */
+static void
+list_flow(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct layout_box *layer,
+	int depth,
+	int phase)
+{
+	const struct layout_box *child;
+	const struct layout_box **ordered;
+	size_t index;
+
+	/* A block of lines. */
+	if (box->children_inline) {
+		if (phase == LIST_FLOW_FLOATS)
+			list_inline_floats(walk, box, layer, depth + 1);
+		else if (phase == LIST_FLOW_INLINE)
+			list_lines(walk, box, layer, depth + 1);
+		return;
+	}
+
+	/* The items of a flex or grid container, in order-modified document order. */
+	if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
+		if (phase != LIST_FLOW_INLINE)
+			return;
+		ordered = list_children_ordered(box);
+		for (index = 0, child = list_child(box, ordered, 0); child != NULL; child = list_child(child, ordered, ++index))
+			list_box(walk, child, layer, depth + 1);
+		free(ordered);
+		return;
+	}
+
+	/* The children in tree order (a positioned one paints in its own turn). */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->floating != CSS_FLOAT_NONE) {
+			if (phase == LIST_FLOW_FLOATS)
+				list_box(walk, child, layer, depth + 1);
+		} else if (list_paints_whole(child) || child->control != DOM_CONTROL_NONE || child->replaced || child->vt_old != NULL || child->vt_new != NULL) {
+			if (phase == LIST_FLOW_BLOCKS)
+				list_box(walk, child, layer, depth + 1);
+		} else {
+			list_box_part(walk, child, layer, depth + 1, phase);
+		}
+	}
 }
 
 /*
