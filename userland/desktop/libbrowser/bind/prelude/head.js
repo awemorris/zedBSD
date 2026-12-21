@@ -24,3 +24,24 @@
   var SYMBOL_TO_STRING_TAG = Symbol.toStringTag;
   // The Event interfaces of the events the browser fires (a page may replace the globals): the native ones here, the ones events.js makes or finds by name.
   var SAFE_EVENT = g.Event, SAFE_SUBMIT_EVENT = g.SubmitEvent, EVENT_INTERFACES = OBJECT_CREATE(null);
+  // The event handlers (onabort and the like) that objects of the prelude's classes call themselves, by object and type: each is
+  // { f: the function, t: native.incumbent() of the script that set it }, and callOwnHandler calls f with that script's realm as the
+  // incumbent (HTML's callback context), as the browser calls the handlers of its own objects.
+  var OWN_HANDLERS = new SAFE_WEAK_MAP();
+  function ownHandler(proto, type) {
+    REFLECT_DEFINE_PROPERTY(proto, 'on' + type, {
+      get: function () { var all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type]; return h ? h.f : null; },
+      set: function (v) {
+        var all = WEAK_MAP_GET(OWN_HANDLERS, this);
+        if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(OWN_HANDLERS, this, all); }
+        all[type] = typeof v === 'function' || (typeof v === 'object' && v !== null) ? { f: v, t: native.incumbent() } : null;
+      },
+      configurable: true, enumerable: true
+    });
+  }
+  function callOwnHandler(target, type, ev) {
+    var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];
+    if (h && typeof h.f === 'function') {
+      try { native.callAs(h.t, h.f, target, ev); } catch (e) { setTimeout(function () { throw e; }, 0); }
+    }
+  }

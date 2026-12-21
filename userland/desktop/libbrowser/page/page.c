@@ -113,6 +113,10 @@ static int page_xhtml_inline_scripts(struct page *page);
 static int page_xhtml_script_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
+static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, int *pieces);
+static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
+static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
+static int page_location_note(struct page *page, const char *location);
 static int page_load_html_typed(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_finish_html(struct page *page, int started);
 static int page_file_xhtml(const char *path);
@@ -261,6 +265,9 @@ page_destroy(
 	if (page == NULL)
 		return;
 
+	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
+	page_load_abort(page);
+
 	/* Frees the display list, the layout, the fonts and the style engine, then every cell with the heap. */
 	if (page->painted)
 		paint_release(&page->paint);
@@ -353,53 +360,236 @@ page_parse_html(
 	const char *mime,
 	size_t mime_length)
 {
+	int pieces;
+	int error;
+
+	/* The parse in one piece: it starts, takes all the bytes and ends. */
+	error = page_parse_start(page, bytes, length, mime, mime_length, &pieces);
+	if (error == 0)
+		error = page_parse_end(page, bytes, length);
+	if (error != 0)
+		page_load_abort(page);
+	return error;
+}
+
+/*
+ * Starts the parse of an HTML document: decides the encoding it is read in
+ * (from all its bytes), and makes the parser that takes the text as
+ * page_parse_feed gives it.  *pieces says whether the text may be given in
+ * pieces cut before a "<": that reads the same as the whole only in the
+ * encodings that decode a prefix of the bytes the way they decode them all
+ * (UTF-8, the single-byte ones, and the two-byte ones whose second byte is
+ * never a "<", where a first byte before one is an error either way), not in
+ * GBK and gb18030 (a broken four-byte sequence reads differently), ISO-2022-JP
+ * (it keeps its state) nor UTF-16.
+ */
+static int
+page_parse_start(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const char *mime,
+	size_t mime_length,
+	int *pieces)
+{
 	struct html_parser *parser;
-	struct wb_units units;
+	size_t skip;
 	int encoding;
-	int used;
+	int marked;
 	int error;
 
 	/* The document's bytes are in hand, which a document read at once reports as its first bytes. */
 	page->fetched_us = wb_stats_now_us();
 
-	/* Decodes the text in the encoding the document is in; a byte order mark wins and is dropped. */
+	/* The encoding the document is in; a byte order mark wins (the decoder drops it). */
 	encoding = html_encoding_determine(bytes, length, mime, mime_length, WB_ENCODING_NONE);
-	wb_units_init(&units);
-	error = wb_encoding_decode(encoding, bytes, length, &units, &used);
-	if (error != 0) {
-		wb_units_release(&units);
-		return error;
-	}
+	marked = wb_encoding_bom(bytes, length, &skip);
+	if (marked != WB_ENCODING_NONE)
+		encoding = marked;
+	if (!wb_encoding_decodes(encoding))
+		encoding = WB_ENCODING_UTF_8;
+	page->parse_encoding = encoding;
+	page->parse_fed = 0;
 
 	/* The scripts the parser runs see the encoding as document.characterSet. */
-	page->document->character_set = used;
+	page->document->character_set = encoding;
+	*pieces = encoding == WB_ENCODING_UTF_8 || encoding == WB_ENCODING_X_USER_DEFINED ||
+	    encoding == WB_ENCODING_BIG5 || encoding == WB_ENCODING_EUC_JP || encoding == WB_ENCODING_SHIFT_JIS || encoding == WB_ENCODING_EUC_KR ||
+	    (encoding >= WB_ENCODING_SINGLE_BYTE_FIRST && encoding < WB_ENCODING_SINGLE_BYTE_FIRST + WB_ENCODING_SINGLE_BYTE_COUNT);
 
 	/* Parses the text into the document, with scripting unless its sandbox forbids scripts: each script runs when the parser reaches its end. */
 	error = html_parser_create(&parser, page->document, (page->window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
-	if (error != 0) {
-		wb_units_release(&units);
+	if (error != 0)
 		return error;
-	}
 
 	/* The page runs the scripts the parser reaches. */
 	html_parser_set_script_hook(parser, page_run_script_element, page);
 	page->parser = parser;
 
-	/* Feeds it all and finishes. */
-	error = html_parser_feed(parser, units.data, units.length);
-	if (error == 0)
-		error = html_parser_finish(parser);
-	page->parser = NULL;
-	html_parser_destroy(parser);
+	/* Succeeded: the parser waits for the text. */
+	return 0;
+}
+
+/* Gives the parser the text of the bytes up to end that it was not given yet (bytes is the whole document). */
+static int
+page_parse_feed(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t end)
+{
+	struct wb_units units;
+	int used;
+	int error;
+
+	/* Nothing new (an empty document is still given, once, as an empty text). */
+	if (end == page->parse_fed && end != 0)
+		return 0;
+
+	/* The new bytes in the encoding the document is in. */
+	wb_units_init(&units);
+	error = wb_encoding_decode(page->parse_encoding, bytes + page->parse_fed, end - page->parse_fed, &units, &used);
+	if (error != 0) {
+		wb_units_release(&units);
+		return error;
+	}
+
+	/* The parser reads them, running the scripts it reaches. */
+	page->parse_fed = end;
+	error = html_parser_feed(page->parser, units.data, units.length);
 	wb_units_release(&units);
+	return error;
+}
+
+/* Gives the parser the rest of the document and finishes the parse, which ends. */
+static int
+page_parse_end(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct html_parser *parser;
+	int error;
+
+	/* The rest, then the end of the input. */
+	error = page_parse_feed(page, bytes, length);
+	if (error == 0)
+		error = html_parser_finish(page->parser);
 	if (error != 0)
 		return error;
+
+	/* The parser is done with. */
+	parser = page->parser;
+	page->parser = NULL;
+	html_parser_destroy(parser);
 
 	/* The time the parse ended, for the view's marks. */
 	page->parse_end_us = wb_stats_now_us();
 
 	/* Succeeded: the document is parsed. */
 	return 0;
+}
+
+/*
+ * Starts loading an HTML document as page_load_begin does, but gives its
+ * text to the parser as the caller asks (page_load_feed), so that the
+ * parse can go as far as the resources it has by now and wait for the
+ * others.  The location, the bytes (copied) and the Content-Type are as
+ * page_load_begin takes them; an XHTML document is not loaded this way
+ * (EINVAL).  *pieces says whether the bytes may be fed in pieces cut before
+ * a "<"; when not, the whole of them is fed at once.  The parse ends with
+ * page_load_end; a page destroyed before is aborted.
+ */
+int
+page_load_start(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const char *location,
+	const char *mime,
+	size_t mime_length,
+	int *pieces)
+{
+	enum dom_document_content content;
+	int error;
+
+	/* An XHTML document is loaded whole. */
+	*pieces = 0;
+	if (mime != NULL) {
+		error = page_document_content(mime, mime_length, &content);
+		if (error == 0 && content == DOM_CONTENT_XHTML)
+			return EINVAL;
+	}
+
+	/* The location. */
+	error = page_location_note(page, location);
+	if (error != 0)
+		return error;
+
+	/* The parser, and the bytes it will be given from. */
+	error = page_parse_start(page, bytes, length, mime, mime_length, pieces);
+	if (error != 0)
+		return error;
+	error = wb_buffer_append(&page->parse_source, bytes, length);
+	if (error != 0) {
+		page_load_abort(page);
+		return error;
+	}
+
+	/* Succeeded: no byte was fed yet. */
+	return 0;
+}
+
+/*
+ * Gives the parser the bytes of the document up to end (a byte before a
+ * "<" when the bytes are fed in pieces), and starts loading the sheets it
+ * links so far.  The scripts the parser reaches run.
+ */
+int
+page_load_feed(
+	struct page *page,
+	size_t end)
+{
+	int error;
+
+	/* No parse under way, or a place past the document. */
+	if (page->parser == NULL)
+		return EINVAL;
+	if (end > page->parse_source.length)
+		end = page->parse_source.length;
+	error = page_parse_feed(page, page->parse_source.data, end);
+	if (error != 0)
+		return error;
+	return page_update_styles(page);
+}
+
+/* Gives the parser the rest of the document, ends the parse, and starts loading the sheets it links. */
+int
+page_load_end(
+	struct page *page)
+{
+	int error;
+
+	/* No parse under way. */
+	if (page->parser == NULL)
+		return EINVAL;
+	error = page_parse_end(page, page->parse_source.data, page->parse_source.length);
+	if (error != 0)
+		return error;
+	wb_buffer_release(&page->parse_source);
+	return page_update_styles(page);
+}
+
+/* Gives up the parse under way, if any (the document stays as far as it came). */
+void
+page_load_abort(
+	struct page *page)
+{
+	/* The parser, and the bytes it was to be given. */
+	if (page->parser != NULL) {
+		html_parser_destroy(page->parser);
+		page->parser = NULL;
+	}
+	wb_buffer_release(&page->parse_source);
 }
 
 /*
@@ -492,6 +682,19 @@ page_origin_note(
 	return 0;
 }
 
+/* Takes the location a document is fetched from as the page's, and fixes the origin from it. */
+static int
+page_location_note(
+	struct page *page,
+	const char *location)
+{
+	free(page->base);
+	page->base = strdup(location);
+	if (page->base == NULL)
+		return ENOMEM;
+	return page_origin_note(page);
+}
+
 /*
  * Loads an HTML document from its bytes, as fetched from a location (the
  * page's location for its links, scripts and images).
@@ -546,11 +749,7 @@ page_load_begin(
 
 	/* The location. */
 	*finish = 0;
-	free(page->base);
-	page->base = strdup(location);
-	if (page->base == NULL)
-		return ENOMEM;
-	error = page_origin_note(page);
+	error = page_location_note(page, location);
 	if (error != 0)
 		return error;
 
@@ -2944,7 +3143,6 @@ page_xhtml_inline_scripts(
 	struct wb_vector scripts;
 	struct dom_node *walk;
 	struct dom_node **entry;
-	struct dom_node *saved;
 	struct vm_cell **roots;
 	struct bind_window *window;
 	size_t index;
@@ -2965,7 +3163,7 @@ page_xhtml_inline_scripts(
 				break;
 		}
 
-		/* No callbacks run until every original candidate and saved context can be rooted. */
+		/* No callbacks run until every original candidate can be rooted. */
 		walk = bind_following(walk, &page->document->node);
 	}
 
@@ -2981,14 +3179,8 @@ page_xhtml_inline_scripts(
 		return 0;
 	}
 
-	/* Reserve one extra stable slot for a currentScript replaced during nested evaluation. */
-	if (scripts.count == SIZE_MAX) {
-		wb_vector_release(&scripts);
-		return ENOMEM;
-	}
-
 	/* calloc rejects any slot-table multiplication overflow before publication. */
-	total = scripts.count + 1U;
+	total = scripts.count;
 	roots = calloc(total, sizeof(*roots));
 	if (roots == NULL) {
 		wb_vector_release(&scripts);
@@ -2997,15 +3189,10 @@ page_xhtml_inline_scripts(
 
 	/* A removed original candidate remains alive until the last earlier callback has finished. */
 	window = page->window;
-	saved = window->current_script;
 	for (index = 0; index < scripts.count; index++) {
 		entry = wb_vector_at(&scripts, index);
 		roots[index] = &(*entry)->cell;
 	}
-
-	/* Replacing the Window's traced currentScript must not lose an outer script's only edge. */
-	if (saved != NULL)
-		roots[scripts.count] = &saved->cell;
 
 	/* Each successful registration becomes an obligation for the shared cleanup path. */
 	registered = 0;
@@ -3030,9 +3217,7 @@ page_xhtml_inline_scripts(
 				continue;
 
 			/* The shared inline backend excludes external/module/data source and accepts text or CDATA. */
-			bind_window_set_current_script(window, *entry);
 			error = bind_run_inline_script(window, (struct dom_element *)*entry);
-			bind_window_set_current_script(window, saved);
 			if (error != 0)
 				break;
 		}

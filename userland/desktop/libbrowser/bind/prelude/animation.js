@@ -31,8 +31,6 @@
         hidden(this, '_start', performance.now());
         hidden(this, '_hold', null);
         this.id = o.id || '';
-        this.onfinish = null;
-        this.oncancel = null;
         this._ready.resolve(this);
         this._finished.promise.then(undefined, function () {});
         all.add(this);
@@ -59,7 +57,7 @@
         this._timer = 0;
         this._finished.resolve(this);
         var ev = new Event('finish');
-        if (typeof this.onfinish === 'function') { try { this.onfinish.call(this, ev); } catch (e) { setTimeout(function () { throw e; }, 0); } }
+        callOwnHandler(this, 'finish', ev);
         this.dispatchEvent(ev);
       }
       get effect() { var a = this; return { target: a._target, getTiming: function () { return Object.assign({}, a._timing); }, getComputedTiming: function () { return Object.assign({ endTime: a._total(), activeDuration: a._total() - a._timing.delay - a._timing.endDelay, currentIteration: 0, progress: 0 }, a._timing); }, getKeyframes: function () { return a._keyframes; } }; }
@@ -89,7 +87,7 @@
         this._finished.promise.then(undefined, function () {});
         all.delete(this);
         var ev = new Event('cancel');
-        if (typeof this.oncancel === 'function') { try { this.oncancel.call(this, ev); } catch (e) { setTimeout(function () { throw e; }, 0); } }
+        callOwnHandler(this, 'cancel', ev);
         this.dispatchEvent(ev);
       }
       reverse() {}
@@ -98,6 +96,8 @@
       commitStyles() {}
     }
     tag(Animation, 'Animation');
+    ownHandler(Animation.prototype, 'finish');
+    ownHandler(Animation.prototype, 'cancel');
     def(g.Element.prototype, 'animate', function animate(keyframes, options) { return new Animation(ANIM, this, keyframes, options); });
     def(g.Element.prototype, 'getAnimations', function getAnimations() {
       var self = this;

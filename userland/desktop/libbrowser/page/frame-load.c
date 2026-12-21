@@ -1306,7 +1306,7 @@ release_urls:
 /*
  * Checks actual native origin before requests and again against their final redirect URL; with foreign
  * (an iframe), a web page may also embed a web page of another origin, whose Window its scripts reach
- * only across origins.
+ * only across origins, and any page may embed a data: document, which has an opaque origin.
  */
 static int
 frame_load_allowed(
@@ -1375,6 +1375,10 @@ frame_load_allowed(
 		if (foreign && net_http_is_web(child.scheme))
 			*allowed = 1;
 	}
+
+	/* A data: document is embedded under any owner, with an opaque origin of its own (frame_document_origin), never the owner's. */
+	if (foreign && strcmp(child.scheme, "data") == 0)
+		*allowed = 1;
 
 release_origins:
 
@@ -2006,6 +2010,9 @@ frame_load_activate(
 		error = page_sheets_frame_start(load->page, window->document);
 		if (error != 0)
 			goto release_roots;
+		error = page_images_frame_start(load->page, window->document);
+		if (error != 0)
+			goto release_roots;
 		error = frame_load_events(window);
 		if (error != 0)
 			goto release_roots;
@@ -2473,6 +2480,7 @@ frame_load_inline(
 	struct wb_buffer bytes;
 	struct wb_buffer content_type;
 	struct wb_units units;
+	struct bind_script_scope scope;
 	int status;
 	int failed;
 	int canceled;
@@ -2564,9 +2572,11 @@ frame_load_inline(
 			error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
 		if (error == 0) {
 			if (!failed) {
-				bind_window_set_current_script(window, &script->node);
-				error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final));
-				bind_window_set_current_script(window, NULL);
+				error = bind_window_enter_script(window, script, &scope);
+				if (error == 0) {
+					error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final));
+					bind_window_leave_script(window, &scope);
+				}
 			}
 			if (error == 0 && !window->detached)
 				error = bind_fire_event(window, &script->node, failed ? "error" : "load", 0, &canceled);
@@ -2764,6 +2774,10 @@ frame_load_waiting(
 
 	/* A sheet its links name is on its way. */
 	if (page_sheets_frame_pending(page, window->document))
+		return 1;
+
+	/* An image it shows has not come, or its element has not heard its load or error yet. */
+	if (page_images_frame_pending(page, window->document))
 		return 1;
 
 	/* Nothing is on its way. */
@@ -3442,6 +3456,9 @@ page_hit_node_in(
 		top += origin_y - tree->scroll_y;
 		node = inner;
 	}
+
+	/* Inside an inline svg, the SVG element drawn at the point. */
+	node = page_hit_svg(tree, node, px, py);
 	*offset_x = (int)layout_to_px(left);
 	*offset_y = (int)layout_to_px(top);
 	*found = tree;

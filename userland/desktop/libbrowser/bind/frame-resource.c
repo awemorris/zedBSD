@@ -317,6 +317,10 @@ bind_frame_install(
 		host.text_system = parent->host.text_system;
 		host.canvas_changed = parent->host.canvas_changed;
 
+		/* Its images are loaded, and drawn on its canvases, by the page that shows it. */
+		host.image = parent->host.image;
+		host.element_bitmap = parent->host.element_bitmap;
+
 		/* The page that keeps the parent's focus keeps the frame's too (the focus can go into its document). */
 		host.focused = parent->host.focused;
 		host.focus = parent->host.focus;

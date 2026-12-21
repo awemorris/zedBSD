@@ -538,6 +538,7 @@ bind_frames_attach(
 	window->document->view = window;
 	window->document->removed = frame_removed;
 	window->document->attribute_changed = bind_environment_attribute_mutation;
+	window->document->slot_changed = bind_mutation_slot_changed;
 
 	/* Succeeded: wrapper creation and removal can find the actual owner. */
 	return;
@@ -569,6 +570,7 @@ bind_frames_release(
 	window->document->view = NULL;
 	window->document->removed = NULL;
 	window->document->attribute_changed = NULL;
+	window->document->slot_changed = NULL;
 
 	/* Succeeded: subsequent DOM removal cannot call the released primary host. */
 	return;

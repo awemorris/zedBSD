@@ -468,6 +468,12 @@ struct bind_window {
 	uint64_t mutation_notify_generation;
 	struct vm_cell *mutation_notify;
 	uint64_t mutation_priority;
+	/*
+	 * The slots whose assigned nodes changed since the notification was last run (the DOM standard's signal slots;
+	 * cells of slot elements, traced), and the ones the running notification fires slotchange at (traced).
+	 */
+	struct wb_vector slot_signals;
+	struct wb_vector slot_firing;
 	/* The prelude's function that follows a clicked hyperlink (NULL until the prelude sets it). */
 	struct vm_cell *follow_hyperlink;
 	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
@@ -706,7 +712,6 @@ extern const struct bind_interface bind_html_picture_element_interface;
 extern const struct bind_interface bind_html_pre_element_interface;
 extern const struct bind_interface bind_html_progress_element_interface;
 extern const struct bind_interface bind_html_quote_element_interface;
-extern const struct bind_interface bind_html_slot_element_interface;
 extern const struct bind_interface bind_html_source_element_interface;
 extern const struct bind_interface bind_html_span_element_interface;
 extern const struct bind_interface bind_html_table_cell_element_interface;
@@ -997,6 +1002,8 @@ void bind_report_message(struct bind_window *window, const char *message);
 void bind_mutation_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_mutation_disconnect(struct bind_window *window);
 void bind_mutation_release(struct bind_window *window);
+int bind_mutation_prepare(struct bind_window *window);
+void bind_mutation_slot_changed(struct dom_document *document, struct dom_element *slot);
 int bind_mutation_requeue(struct bind_window *window);
 int bind_mutation_attribute(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 int bind_character_data_replace(struct dom_node *node, size_t offset, size_t count, const uint16_t *units, size_t length);
@@ -1013,6 +1020,9 @@ int bind_environment_children_mutation(struct bind_window *window, struct dom_no
 int bind_template_contents(struct dom_element *element, struct dom_node **contents);
 int bind_cssom_shadow_sheets(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_attach_shadow(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+extern const struct bind_interface bind_html_slot_element_interface;
+int bind_slot_name_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_slot_name_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_assigned_slot_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_shadow_root_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_root_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
