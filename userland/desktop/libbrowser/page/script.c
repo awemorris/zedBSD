@@ -4006,6 +4006,9 @@ page_set_time(
 		if (error != 0)
 			return error;
 	}
+	error = page_frames_fonts_settle(page);
+	if (error != 0)
+		return error;
 
 	/* Drain responses only outside loader callbacks, after the ordinary timers. */
 	error = page_frames_checkpoint(page);
@@ -4046,7 +4049,7 @@ page_next_timer(
 	found = bind_next_timer(page->window, due);
 
 	/* What a layout left for page_set_time is due at once. */
-	if (page->link_events.count != 0 || page->fonts_ready_due) {
+	if (page->link_events.count != 0 || page->fonts_ready_due || page->frame_fonts_due) {
 		if (!found || *due > page->now)
 			*due = page->now;
 		found = 1;

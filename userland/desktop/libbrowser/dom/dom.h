@@ -641,6 +641,8 @@ struct dom_document {
 	struct vm_object *font_set;
 	struct vm_cell *font_ready;
 	int fonts_settled;
+	/* A frame's document the page laid out at least once (its fonts.ready waits for that layout). */
+	int fonts_laid_out;
 	/* Loaded Documents own their final URL and normalized declared MIME essence. */
 	struct vm_string *resource_url;
 	struct vm_string *resource_mime;
