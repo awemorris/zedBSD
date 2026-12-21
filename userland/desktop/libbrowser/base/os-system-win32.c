@@ -263,6 +263,40 @@ wb_os_user_agent_system(
 }
 
 /*
+ * Writes the language the user's system names into buffer.
+ */
+int
+wb_os_language(
+	char *buffer,
+	size_t size)
+{
+	wchar_t name[LOCALE_NAME_MAX_LENGTH];
+	size_t index;
+	int units;
+
+	if (buffer == NULL || size == 0U)
+		return EINVAL;
+
+	/* The user's locale name, such as "ja-JP". */
+	units = GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH);
+	if (units <= 1)
+		return ENOENT;
+
+	/* A language tag is ASCII. */
+	if ((size_t)units > size)
+		return ERANGE;
+	for (index = 0; index + 1U < (size_t)units; index++) {
+		if (name[index] > 0x7f)
+			return ENOENT;
+		buffer[index] = (char)name[index];
+	}
+	buffer[index] = '\0';
+
+	/* Succeeded: the name is written. */
+	return 0;
+}
+
+/*
  * Writes the directory of the bundled read-only data into buffer.
  *
  * It is the directory of the running program followed by "\share".

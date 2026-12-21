@@ -303,6 +303,47 @@ wb_os_user_agent_system(
 }
 
 /*
+ * Writes the language the user's system names into buffer.
+ */
+int
+wb_os_language(
+	char *buffer,
+	size_t size)
+{
+	static const char *const names[] = { "LC_ALL", "LC_MESSAGES", "LANG" };
+	const char *value;
+	size_t length;
+	size_t index;
+
+	if (buffer == NULL || size == 0U)
+		return EINVAL;
+
+	/* The first variable that is set and not empty decides. */
+	value = NULL;
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		value = getenv(names[index]);
+		if (value != NULL && value[0] != '\0')
+			break;
+		value = NULL;
+	}
+	if (value == NULL)
+		return ENOENT;
+
+	/* The locale of no language. */
+	if (strcmp(value, "C") == 0 || strcmp(value, "POSIX") == 0 || strncmp(value, "C.", 2) == 0)
+		return ENOENT;
+
+	/* The name, if it fits. */
+	length = strlen(value);
+	if (length >= size)
+		return ERANGE;
+	memcpy(buffer, value, length + 1U);
+
+	/* Succeeded: the name is written. */
+	return 0;
+}
+
+/*
  * Writes the directory of the bundled read-only data into buffer.
  */
 int

@@ -266,6 +266,14 @@ int net_url_file_path(const struct net_url *url, struct wb_buffer *out);
 int net_url_from_file_path(const char *path, struct wb_buffer *out);
 const char *net_user_agent(void);
 
+/* The user's language (url.c): the longest tag net_language gives, in bytes, and the most tags of the list. */
+#define NET_LANGUAGE_TAG_MAX	35U
+#define NET_LANGUAGES_MAX	4U
+const char *net_language(void);
+size_t net_languages(const char *const **list);
+const char *net_accept_language(void);
+int net_language_normalize(const char *name, char tag[NET_LANGUAGE_TAG_MAX + 1U]);
+
 /* A brand the browser names itself by (net_agent_brands): its name, its major version and its full version. */
 struct net_agent_brand {
 	const char *name;

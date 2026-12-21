@@ -56,6 +56,7 @@ struct environment_number {
 #define ENVIRONMENT_NAVIGATOR_NULL	3	/* null */
 #define ENVIRONMENT_NAVIGATOR_HOST	4	/* what its native getter reports */
 #define ENVIRONMENT_NAVIGATOR_METHOD	5	/* its native, a method whose length is the number */
+#define ENVIRONMENT_NAVIGATOR_FROZEN	6	/* a frozen array its native getter reports (environment_navigator_frozen) */
 
 /*
  * One member of Navigator.prototype: its name, what it is, and its string,
@@ -271,7 +272,9 @@ static int environment_install_location(struct bind_window *window);
 static int environment_navigator_agent_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_app_version(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_user_agent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigator_language(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_languages(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigator_frozen(struct vm_realm *realm, struct vm_object *prototype, const struct environment_navigator_member *member);
 static int environment_navigator_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_java_enabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_send_beacon(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -333,8 +336,8 @@ static const struct environment_navigator_member environment_navigator_members[]
 	{ "platform", ENVIRONMENT_NAVIGATOR_TEXT, NULL, 0.0, NULL },
 	{ "product", ENVIRONMENT_NAVIGATOR_TEXT, "Gecko", 0.0, NULL },
 	{ "userAgent", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_user_agent },
-	{ "language", ENVIRONMENT_NAVIGATOR_TEXT, "en-US", 0.0, NULL },
-	{ "languages", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_languages },
+	{ "language", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_language },
+	{ "languages", ENVIRONMENT_NAVIGATOR_FROZEN, NULL, 0.0, environment_navigator_languages },
 	{ "onLine", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 1.0, NULL },
 	{ "webdriver", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
 	{ "plugins", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
@@ -1136,6 +1139,8 @@ environment_install_navigator(
 			error = js_builtin_function(realm, member->name, (unsigned)member->number, member->native, NULL, &function);
 			if (error == 0)
 				error = js_builtin_value(realm, prototype, member->name, vm_value_cell(function), JS_BUILTIN_METHOD | VM_PROPERTY_ENUMERABLE);
+		} else if (member->kind == ENVIRONMENT_NAVIGATOR_FROZEN) {
+			error = environment_navigator_frozen(realm, prototype, member);
 		} else {
 			getter = environment_navigator_constant;
 			if (member->kind == ENVIRONMENT_NAVIGATOR_HOST)
@@ -2057,16 +2062,15 @@ environment_navigator_agent_data(
 	return 0;
 }
 
-/* Reports navigator.languages: the one language, in a new array. */
+/* Reports navigator.language: the user's language. */
 static int
-environment_navigator_languages(
+environment_navigator_language(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
-	vm_value language;
 	int error;
 
 	UNUSED_PARAMETER(args);
@@ -2077,18 +2081,134 @@ environment_navigator_languages(
 	if (error != 0)
 		return error;
 
-	/* The language navigator.language names. */
-	error = bind_string(realm, "en-US", &language);
+	/* The language the requests and Intl follow. */
+	error = bind_string(realm, net_language(), result);
 	if (error != 0)
 		return error;
 
-	/* The array of it. */
-	error = js_builtin_array(realm, &language, 1, result);
+	/* Succeeded: the language is reported. */
+	return 0;
+}
+
+/* Reports navigator.languages: the frozen array the getter keeps (the same one every time). */
+static int
+environment_navigator_languages(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
 	if (error != 0)
 		return error;
+
+	/* The array was made with the getter. */
+	*result = js_builtin_callee(realm)->data;
 
 	/* Succeeded: the languages are reported. */
 	return 0;
+}
+
+/*
+ * Defines an attribute of navigator whose value is a frozen array of the
+ * user's languages, made once here: an accessor on the prototype whose
+ * getter (member's native) keeps the array in its data.
+ */
+static int
+environment_navigator_frozen(
+	struct vm_realm *realm,
+	struct vm_object *prototype,
+	const struct environment_navigator_member *member)
+{
+	const char *const *list;
+	struct vm_object *array;
+	struct vm_function *function;
+	struct vm_accessor *accessor;
+	struct vm_cell *roots[3];
+	char getter_name[80];
+	vm_value key;
+	vm_value value;
+	size_t number;
+	size_t index;
+	unsigned registered;
+	int done;
+	int status;
+
+	/* The languages, most preferred first. */
+	number = net_languages(&list);
+	for (index = 0U; index < 3U; index++)
+		roots[index] = NULL;
+	registered = 0U;
+	for (index = 0U; index < 3U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			goto cleanup;
+		registered++;
+	}
+
+	/* A real array, each language an enumerable own index. */
+	array = vm_array_create(realm->heap, realm->array_prototype);
+	if (array == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[0] = &array->cell;
+	for (index = 0U; index < number; index++) {
+		status = bind_string(realm, list[index], &value);
+		if (status != 0)
+			goto cleanup;
+		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), value, VM_PROPERTY_ENUMERABLE);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* The length cannot change, and nothing can be added. */
+	key = vm_key_from_ascii(realm->heap, "length");
+	if (key == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	status = vm_object_define(realm->heap, array, key, vm_value_int32((int32_t)number), 0U);
+	if (status != 0)
+		goto cleanup;
+	status = vm_object_prevent_extensions(array, &done);
+	if (status != 0)
+		goto cleanup;
+	if (!done) {
+		status = EINVAL;
+		goto cleanup;
+	}
+
+	/* The getter, which keeps the array. */
+	snprintf(getter_name, sizeof(getter_name), "get %s", member->name);
+	status = js_builtin_function(realm, getter_name, 0, member->native, NULL, &function);
+	if (status != 0)
+		goto cleanup;
+	roots[1] = &function->object.cell;
+	function->data = vm_value_cell(array);
+	accessor = vm_accessor_create(realm->heap, vm_value_cell(function), VM_VALUE_UNDEFINED);
+	if (accessor == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[2] = &accessor->cell;
+	status = js_builtin_value(realm, prototype, member->name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+
+cleanup:
+	while (registered > 0U) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* Succeeded or not: the accessor is defined. */
+	return status;
 }
 
 /* Reports navigator.plugins and navigator.mimeTypes: there are none. */
