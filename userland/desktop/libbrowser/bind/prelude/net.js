@@ -634,7 +634,8 @@
   class Response {
     constructor(body, init) {
       var b = extractBody(body), status, headers;
-      init = init || {};
+      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Response': The provided value is not of type 'ResponseInit'.");
+      if (init === undefined || init === null) init = { __proto__: null };
       status = init.status === undefined ? 200 : Number(init.status);
       if (status < 200 || status > 599) throw new RangeError("Failed to construct 'Response': The status provided (" + status + ') is outside the range [200, 599].');
       headers = responseHeaders(init.headers);
@@ -647,7 +648,7 @@
       hidden(this, '_aborted', false);
       hidden(this, '_abortReason', undefined);
       hidden(this, '_status', status);
-      hidden(this, '_statusText', init.statusText === undefined ? (STATUS_TEXT[status] || '') : String(init.statusText));
+      hidden(this, '_statusText', init.statusText === undefined ? '' : String(init.statusText));
       hidden(this, '_headers', headers);
       hidden(this, '_url', '');
       hidden(this, '_redirected', false);
@@ -663,20 +664,20 @@
     clone() {
       var r;
       if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed))) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
-      r = new Response(null, { status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });
+      r = new Response(null, { __proto__: null, status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });
       this._cloned = r._cloned = true;
       r._headers._guard = this._headers._guard;
       r._body = this._body; r._url = this._url; r._redirected = this._redirected; r._type = this._type; r._status = this._status;
       return r;
     }
-    static error() { var r = new Response(null, { status: 200 }); r._status = 0; r._type = 'error'; r._headers._guard = 'immutable'; return r; }
+    static error() { var r = new Response(null, { __proto__: null, status: 200 }); r._status = 0; r._type = 'error'; r._headers._guard = 'immutable'; return r; }
     static json(data, init) {
       var r = new Response(JSON.stringify(data), init);
       if (!(init && init.headers && new Headers(init.headers).has('content-type'))) r._headers.set('content-type', 'application/json');
       return r;
     }
     static redirect(url, status) {
-      var r = new Response(null, { status: status === undefined ? 302 : status });
+      var r = new Response(null, { __proto__: null, status: status === undefined ? 302 : status });
       r._headers.set('location', new g.URL(url, apiBase()).href);
       r._headers._guard = 'immutable';
       return r;
@@ -707,7 +708,8 @@
   class Request {
     constructor(input, init) {
       var src = input instanceof Request ? input : null, b, method, headers, mode;
-      init = init || {};
+      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
+      if (init === undefined || init === null) init = { __proto__: null };
       hidden(this, '_url', new g.URL(src ? src._url : String(input), apiBase()).href);
       method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');
       if (METHODS[method.toUpperCase()]) method = method.toUpperCase();
@@ -798,13 +800,13 @@
           // Another origin's response to a no-cors request (opaque), or a redirect of the manual mode (opaqueredirect, its
           // URL kept): no status, headers or body.
           if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
-          response = new Response(null, { status: 200, headers: new Headers() });
+          response = new Response(null, { __proto__: null, status: 200, headers: new Headers() });
           response._headers._guard = 'immutable';
           response._status = 0; response._statusText = ''; response._url = type === 3 ? finalUrl : ''; response._type = type === 3 ? 'opaqueredirect' : 'opaque';
           resolve(response);
           return;
         }
-        response = new Response(null, { status: status < 200 ? 200 : status, headers: new Headers() });
+        response = new Response(null, { __proto__: null, status: status < 200 ? 200 : status, headers: new Headers() });
         if (!(status === 204 || status === 205 || status === 304 || request._method === 'HEAD')) { response._body = new Uint8Array(buffer); response._owned = true; }
         if (signal && onabort && response._body === null) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
         response._status = status;
