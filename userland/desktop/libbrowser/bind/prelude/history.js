@@ -1178,16 +1178,18 @@
       if (typeof name !== 'string' || name === '' || /^_/.test(name)) return null;
       return native.frameFind(name, out, u === undefined ? null : u);
     }
-    // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).
-    function otherOrigin(w, u) {
-      if (!w || w === g) return null;
+    // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).  A submission that sends
+    // its entries (a POST, entries set) is not: the href would go there as a GET with no entries, and a POST is carried to no window here,
+    // so nothing is navigated, as a window of this origin is not by its own navigation with entries.
+    function otherOrigin(w, u, entries) {
+      if (!w || w === g || entries) return null;
       try { w.location.href = u; } catch (e) { return null; }
       return true;
     }
     // A window of another origin that a name found, through its location's href (a javascript: URL navigates only a window of the same origin).
-    function namedOther(w, u) {
+    function namedOther(w, u, entries) {
       if (/^\s*javascript:/i.test(u)) return false;
-      return otherOrigin(w, u);
+      return otherOrigin(w, u, entries);
     }
     // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.
     var SANDBOX_POPUPS = 0x1, SANDBOX_TOP = 0x2, SANDBOX_TOP_USER = 0x4, SANDBOX_FORMS = 0x10, SANDBOX_NAVIGATION = 0x200;
@@ -1215,16 +1217,16 @@
       var w, f = native.sandboxFlags(), out = { navigated: false };
       if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && g.parent === g.top)) {
         if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
-        w = sameOriginWindow(g.top) || otherOrigin(g.top, u);
+        w = sameOriginWindow(g.top) || otherOrigin(g.top, u, formData);
       } else if (/^\s*_parent\s*$/i.test(name)) {
         if (f & SANDBOX_NAVIGATION) return sandboxRefused('the target is not its own descendant', u);
-        w = sameOriginWindow(g.parent) || otherOrigin(g.parent, u);
+        w = sameOriginWindow(g.parent) || otherOrigin(g.parent, u, formData);
       } else {
-        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, out, /^\s*javascript:/i.test(u) ? null : u);
-        // A window of another origin (or of an opaque one) is navigated by the native that found it, or through its location's href; a
-        // window that a name found is never left for another (when it cannot be navigated, nothing is).
+        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, out, formData || /^\s*javascript:/i.test(u) ? null : u);
+        // A window of another origin (or of an opaque one) is navigated by the native that found it, or through its location's href (neither
+        // with a submission's entries); a window that a name found is never left for another (when it cannot be navigated, nothing is).
         if (out.navigated) return true;
-        if (w && !sameOriginWindow(w)) return namedOther(w, u) === true;
+        if (w && !sameOriginWindow(w)) return namedOther(w, u, formData) === true;
         // A user's click with no window to open it in opens it in place of the top-level page, as there is no new window here: a sandbox
         // must allow popups, and the top's navigation too (allow-popups-to-escape-sandbox only spares a new window the sandbox, and the
         // top-level page is not a new window).
@@ -1233,7 +1235,7 @@
         if (!w && user) {
           if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
           if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
-          w = sameOriginWindow(g.top) || otherOrigin(g.top, u);
+          w = sameOriginWindow(g.top) || otherOrigin(g.top, u, formData);
         }
       }
       if (w === true) return true;
