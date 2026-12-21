@@ -2539,11 +2539,12 @@ parser_compound(
 		/* What follows a view transition pseudo-element in its compound: only :only-child (not of ::view-transition itself). */
 		after = compound->pseudo_element >= CSS_PSEUDO_ELEMENT_VT_ROOT && compound->pseudo_element <= CSS_PSEUDO_ELEMENT_VT_NEW;
 
-		/* A type selector (lower case: HTML element names are), or the universal selector. */
+		/* A type selector (folded to lower case for an HTML document, kept as written for an XML one), or the universal selector. */
 		if (token->type == CSS_TOKEN_IDENT && made == 0) {
 			simple->kind = CSS_SIMPLE_TYPE;
 			simple->name = parser_atom(heap, token, 1);
-			if (simple->name == NULL)
+			simple->exact = parser_atom(heap, token, 0);
+			if (simple->name == NULL || simple->exact == NULL)
 				return ENOMEM;
 			*specificity += 1U;
 		} else if (token->type == CSS_TOKEN_DELIM && token->delim == '*' && made == 0) {
@@ -2681,7 +2682,8 @@ parser_attribute(
 	simple->kind = CSS_SIMPLE_ATTRIBUTE;
 	simple->match = CSS_MATCH_EXISTS;
 	simple->name = parser_atom(heap, &range.tokens[0], 1);
-	if (simple->name == NULL)
+	simple->exact = parser_atom(heap, &range.tokens[0], 0);
+	if (simple->name == NULL || simple->exact == NULL)
 		return ENOMEM;
 	index = 1;
 	while (index < range.count && range.tokens[index].type == CSS_TOKEN_WHITESPACE)
