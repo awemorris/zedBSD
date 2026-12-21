@@ -530,6 +530,8 @@ document_write_text(
 	struct vm_cell *owner;
 	struct wb_units text;
 	unsigned index;
+	int replace;
+	int stream;
 	int status;
 
 	/* Native receiver and content kind precede any argument conversion side effects. */
@@ -595,11 +597,30 @@ document_write_text(
 	}
 
 	/* Existing primary Page writes remain owned by the Page's active source parser, unless a script opened its stream. */
-	if (!window->owned && window->document_parser == NULL) {
+	stream = window->owned || window->document_parser != NULL;
+	if (!stream) {
 		status = ENOTSUP;
 		if (window->host.document_write != NULL)
 			status = window->host.document_write(window->host.context, text.data, text.length);
-	} else {
+
+		/* With no insertion point, a document being unloaded ignores the write. */
+		if (status == ENOTSUP && (window->unloading || window->unload_depth != 0)) {
+			wb_units_release(&text);
+			vm_heap_remove_root(realm->heap, &owner);
+			return 0;
+		}
+
+		/* With no insertion point and no parse under way, the write opens the document as document.open does. */
+		if (status == ENOTSUP && window->host.document_open != NULL) {
+			status = window->host.document_open(window->host.context, &replace);
+			if (status == 0 && !replace)
+				status = ENOTSUP;
+			if (status == 0)
+				status = document_stream_open(window);
+			stream = status == 0;
+		}
+	}
+	if (stream) {
 		/* A child write without an input stream does nothing while its document is unloaded. */
 		if (window->document_parser == NULL && (window->unloading || window->unload_depth != 0)) {
 			wb_units_release(&text);
