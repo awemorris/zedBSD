@@ -308,11 +308,12 @@ struct browser_view {
 	 * The document that arrived and is parsed as far as the scripts and
 	 * sheets it names allow (NULL when none): its page, its final URL, whether
 	 * its text may be fed in pieces, and the page whose feed is running now
-	 * (NULL when none; parsing_dead is that page once a stop or a new load
-	 * let go of it in its feed: it is destroyed when the feed returns, and
-	 * a page let go of that is not being fed goes at once).  prefetches are
-	 * the scripts and sheets fetched ahead (struct view_prefetch_script *),
-	 * prefetch_waiting how many of them have not ended.  pending_path and
+	 * (NULL when none; the page waiting for its sheets too while its timers
+	 * run; parsing_dead is that page once a stop or a new load let go of it
+	 * there: it is destroyed when they return, and a page let go of that is
+	 * not being fed goes at once).  prefetches are the scripts and sheets
+	 * fetched ahead (struct view_prefetch_script *), prefetch_waiting how
+	 * many of them have not ended.  pending_path and
 	 * the history's step stay the page's until it is shown.
 	 */
 	struct page *parsing;
@@ -460,6 +461,8 @@ static uint64_t view_clock(void);
 static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
 static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy, const char *initiator);
 static void view_script_navigation(struct browser_view *view);
+static void view_script_navigation_of(struct browser_view *view, struct page *page, const char *from, int step, size_t history_index);
+static void view_parse_navigation(struct browser_view *view);
 static void view_finish_check(struct browser_view *view);
 static void view_keep(struct browser_view *view, struct page *page, size_t index);
 static void view_kept_remove(struct browser_view *view, size_t slot, int destroy);
@@ -1433,9 +1436,10 @@ view_process_round(
 	view_finish_check(view);
 	view_front_unit_end(phase);
 
-	/* The timers due of the document being parsed, while its parse waits. */
+	/* The timers due of the document being parsed or waiting for its sheets, and a navigation its scripts asked for. */
 	phase = view_front_unit_begin(view, 1);
 	view_parse_timers(view);
+	view_parse_navigation(view);
 	view_front_unit_end(phase);
 	if (view->page == NULL)
 		return;
@@ -1538,11 +1542,16 @@ view_page_time_sync(
 	page_advance_time(view->page, (double)(view_clock() - view->page_epoch));
 }
 
-/* Reports the clock of the page shown, in milliseconds since it began (its timers' time), for the iframes' threads. */
+/* Reports the clock of a page of the view, in milliseconds since it began (its timers' time), for the iframes' threads. */
 double
 view_page_time(
-	const struct browser_view *view)
+	const struct browser_view *view,
+	const struct page *page)
 {
+	/* A page not shown yet (parsed, or waiting for its sheets) counts from when it was made. */
+	if (page != view->page)
+		return (double)(view_clock() - view->open_epoch);
+
 	/* The view's clock less the page's start. */
 	return (double)(view_clock() - view->page_epoch);
 }
@@ -5884,8 +5893,8 @@ view_finish_check(
 	/* The document that arrived is parsed as far as what came allows; at its end it is the one that waits. */
 	view_parse_advance(view);
 
-	/* Nothing waits, or its sheets are still on their way. */
-	if (view->finishing == NULL)
+	/* Nothing waits, its timers run now (it waits for the next call), or its sheets are still on their way. */
+	if (view->finishing == NULL || view->finishing == view->parsing_feeding)
 		return;
 	pending = page_sheets_blocking(view->finishing);
 	if (pending && view_clock() - view->finishing_since < VIEW_SHEETS_WAIT_MS)
@@ -6312,9 +6321,10 @@ view_parse_discard(
 }
 
 /*
- * Runs the timers due of the document being parsed, on its own clock: the
- * event loop goes on while its parse waits for what it names.  A stop or a
- * new load in them lets the page go as in its feed (view_parse_advance).
+ * Runs the timers due of the document being parsed or waiting for its
+ * sheets, on its own clock: the event loop goes on while it waits for what
+ * it names.  A stop or a new load in them lets the page go as in its feed
+ * (view_parse_advance).
  */
 static void
 view_parse_timers(
@@ -6323,16 +6333,16 @@ view_parse_timers(
 	struct page *page;
 	int error;
 
-	/* None parses, or its feed is under way (the round after it runs them). */
-	if (view->parsing == NULL || view->parsing_feeding != NULL)
+	/* None parses or waits, or its feed is under way (the round after it runs them). */
+	page = view->parsing != NULL ? view->parsing : view->finishing;
+	if (page == NULL || view->parsing_feeding != NULL)
 		return;
-	page = view->parsing;
 	view->parsing_feeding = page;
 	error = page_set_time(page, (double)(view_clock() - view->open_epoch));
 	view->parsing_feeding = NULL;
 
 	/* A stop or a new load in a timer let the page go: it goes now. */
-	if (view->parsing != page) {
+	if (view->parsing != page && view->finishing != page) {
 		if (view->parsing_dead == page) {
 			view->parsing_dead = NULL;
 			page_destroy(page);
@@ -6345,16 +6355,18 @@ view_parse_timers(
 		view->callbacks.script_error(view->callbacks.context, view, error);
 }
 
-/* Reports in how many milliseconds the next timer of the document being parsed is due (-1: none). */
+/* Reports in how many milliseconds the next timer of the document being parsed or waiting for its sheets is due (-1: none). */
 static int
 view_parse_timeout(
 	const struct browser_view *view)
 {
+	struct page *page;
 	double due;
 	double wait;
 
-	/* None parses, or it has no timer. */
-	if (view->parsing == NULL || !page_next_timer(view->parsing, &due))
+	/* None parses or waits, or it has no timer. */
+	page = view->parsing != NULL ? view->parsing : view->finishing;
+	if (page == NULL || !page_next_timer(page, &due))
 		return -1;
 
 	/* Its time to go, on its own clock. */
@@ -6419,9 +6431,12 @@ view_stop_load(
 	if (view->pending == NULL && view->parsing == NULL && view->finishing == NULL)
 		return;
 
-	/* A parsed document that waits for its sheets goes. */
+	/* A parsed document that waits for its sheets goes (when its timers return, if they run now). */
 	if (view->finishing != NULL) {
-		page_destroy(view->finishing);
+		if (view->finishing == view->parsing_feeding)
+			view->parsing_dead = view->finishing;
+		else
+			page_destroy(view->finishing);
 		view->finishing = NULL;
 		free(view->finishing_url);
 		view->finishing_url = NULL;
@@ -6598,6 +6613,7 @@ view_settle_network(
 		page_net_process(view->loader);
 		view_finish_check(view);
 		view_parse_timers(view);
+		view_parse_navigation(view);
 	}
 
 	/* A parsed document that waited for nothing more. */
@@ -7395,14 +7411,51 @@ view_click(
 }
 
 /*
- * Carries out the navigation to another document a top-level page's
- * scripts asked for, as a link the program may allow or deny: a new step
- * of the history, or one in place of the step shown (location.replace,
- * and a navigation before the load event ends).
+ * Carries out the navigation to another document the shown page's scripts
+ * asked for, as a link the program may allow or deny: a new step of the
+ * history, or one in place of the step shown (location.replace, and a
+ * navigation before the load event ends).
  */
 static void
 view_script_navigation(
 	struct browser_view *view)
+{
+	/* From the page shown's location, a replacing one in place of its step. */
+	view_script_navigation_of(view, view->page, view->path, VIEW_STEP_REPLACE, view->history_index);
+}
+
+/*
+ * Carries out the navigation the scripts of the document being made (parsed,
+ * or waiting for its sheets) asked for: it takes that load's place, in the
+ * history too (a step already there takes the new location).
+ */
+static void
+view_parse_navigation(
+	struct browser_view *view)
+{
+	/* None is made, or its feed or its timers run now (the round after them carries it out). */
+	if (view->parsing_feeding != NULL)
+		return;
+	if (view->parsing != NULL && bind_navigation_pending(view->parsing->window))
+		view_script_navigation_of(view, view->parsing, view->parsing_url, view->pending_step == VIEW_STEP_KEEP ? VIEW_STEP_REPLACE : view->pending_step,
+		    view->pending_index);
+	else if (view->finishing != NULL && bind_navigation_pending(view->finishing->window))
+		view_script_navigation_of(view, view->finishing, view->finishing_url,
+		    view->finishing_step == VIEW_STEP_KEEP ? VIEW_STEP_REPLACE : view->finishing_step, view->finishing_index);
+}
+
+/*
+ * Carries out the navigation a top-level page's scripts asked for: from is
+ * its location, and step and history_index where a replacing one goes (a
+ * page not shown yet has each one go there).
+ */
+static void
+view_script_navigation_of(
+	struct browser_view *view,
+	struct page *page,
+	const char *from,
+	int step,
+	size_t history_index)
 {
 	enum browser_policy policy;
 	struct bind_origin initiator;
@@ -7418,18 +7471,18 @@ view_script_navigation(
 
 	/* The request, if any, and the origin of another window whose script asked for it (asked before it is taken). */
 	wb_buffer_init(&given);
-	foreign = bind_navigation_referrer(view->page->window, &given);
+	foreign = bind_navigation_referrer(page->window, &given);
 	started = NULL;
-	if (bind_navigation_initiator(view->page->window, &initiator))
+	if (bind_navigation_initiator(page->window, &initiator))
 		started = initiator.text;
-	location = bind_take_navigation(view->page->window, &replace, &referrer_policy);
+	location = bind_take_navigation(page->window, &replace, &referrer_policy);
 	if (location == NULL) {
 		wb_buffer_release(&given);
 		return;
 	}
 
-	/* A new step is followed like a link, which the program hears of. */
-	if (!replace) {
+	/* A new step from the page shown is followed like a link, which the program hears of. */
+	if (!replace && page == view->page) {
 		view_follow_link(view, location, foreign ? wb_buffer_string(&given) : NULL, referrer_policy, started);
 		free(location);
 		wb_buffer_release(&given);
@@ -7444,7 +7497,7 @@ view_script_navigation(
 	}
 
 	/* A page that is not a local file opens no local file. */
-	if (!page_may_open(view->path, location)) {
+	if (!page_may_open(from, location)) {
 		free(location);
 		wb_buffer_release(&given);
 		return;
@@ -7460,21 +7513,29 @@ view_script_navigation(
 		return;
 	}
 
-	/* Its page, resolved against the page shown, in place of the step shown. */
+	/* Its page, resolved against the page's location. */
 	wb_buffer_init(&path);
-	error = page_resolve_document(view->path, location, &path);
+	error = page_resolve_document(from, location, &path);
 	free(location);
 	if (error == 0) {
 		wb_buffer_init(&referrer);
 		if (foreign)
 			(void)wb_buffer_append_string(&referrer, wb_buffer_string(&given));
 		else
-			(void)bind_window_referrer_url(view->page->window, &referrer);
+			(void)bind_window_referrer_url(page->window, &referrer);
 		if (referrer_policy == 0)
-			referrer_policy = bind_window_referrer_policy(view->page->window);
-		view_before_unload(view);
-		(void)view_navigate(view, wb_buffer_string(&path), VIEW_STEP_REPLACE, view->history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, referrer_policy,
-		    started != NULL ? started : page_cookie_initiator(view->page));
+			referrer_policy = bind_window_referrer_policy(page->window);
+
+		/* The page's own origin, copied (the load lets a page not shown yet go before it reads it). */
+		if (started == NULL && page_cookie_initiator(page) != NULL) {
+			(void)snprintf(initiator.text, sizeof(initiator.text), "%s", page_cookie_initiator(page));
+			started = initiator.text;
+		}
+
+		/* The page shown hears beforeunload; a page not shown yet goes without it. */
+		if (page == view->page)
+			view_before_unload(view);
+		(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, referrer_policy, started);
 		wb_buffer_release(&referrer);
 	}
 	wb_buffer_release(&path);
