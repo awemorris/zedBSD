@@ -839,12 +839,16 @@ bind_environment_attribute_mutation(
 		handler_type = bind_handler_attribute_type(element, name);
 	existed = old_value != NULL;
 
-	/* An image whose source or CORS mode changed loads it again, its load or error event to follow. */
+	/*
+	 * An image whose source or CORS mode changed loads it again, its load or error event to follow.
+	 * One of a template's inert contents document does not load.
+	 */
 	if (window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML &&
 	    element->tag == DOM_TAG_IMG &&
 	    window->host.image != NULL &&
-	    (vm_string_equal_ascii(name, "src") || vm_string_equal_ascii(name, "crossorigin"))) {
+	    (vm_string_equal_ascii(name, "src") || vm_string_equal_ascii(name, "crossorigin")) &&
+	    !bind_template_inert(&element->node)) {
 		status = window->host.image(window->host.context, element, 1, NULL);
 		if (status != 0)
 			return status;
