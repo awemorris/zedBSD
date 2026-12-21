@@ -686,6 +686,12 @@ struct dom_document {
 	 */
 	uint32_t shape_generation;
 	uint32_t listed_generation;
+	/*
+	 * A number no other document has had, nor this one before: taken when the document is made and each time a
+	 * node is taken out of one of its trees (dom_remove), from a count of the whole program.  While it stays, every
+	 * node a layout of the document was made of under it is still in the document's trees, so none was collected.
+	 */
+	uint64_t detach_stamp;
 	/* Grows only when what the lookup tables below hold may change: a subtree that goes in or out holds an HTML iframe or object or an element with a non-empty id, an attribute named id changes, or the whole document changes.  It is not a generation of the tree's shape in general: a child going in or out without those does not grow it. */
 	uint32_t tree_generation;
 	/* Grows when what an SVG reference by id (a <use>, a clip-path, a url(#id) paint) draws may change: an SVG element with an id goes in or out, an SVG element's id changes, or a node under an SVG element with an id changes (change.c). */

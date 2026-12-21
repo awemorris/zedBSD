@@ -12,6 +12,7 @@
 
 #include "dom/dom.h"
 #include "base/stats.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -59,6 +60,12 @@ static int node_attribute_notify(struct dom_element *element, struct vm_string *
 static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
 
 /*
+ * The last detach stamp given (dom_document's detach_stamp).  It only increases (the first is 1), for the life of
+ * the program; any thread takes one with an atomic increment.
+ */
+static uint64_t node_detach_stamps;
+
+/*
  * Makes an empty document in a heap, in no-quirks mode.
  */
 struct dom_document *
@@ -76,6 +83,7 @@ dom_document_create(
 	document->node.type = DOM_DOCUMENT;
 	document->node.document = document;
 	document->heap = heap;
+	document->detach_stamp = portable_atomic_add_fetch(&node_detach_stamps, 1U, PORTABLE_RELAXED);
 	document->quirks = DOM_NO_QUIRKS;
 	document->content = DOM_CONTENT_HTML;
 	document->character_set = 0;
@@ -419,6 +427,9 @@ dom_remove(
 	parent = child->parent;
 	if (parent == NULL)
 		return;
+
+	/* A layout made before has a node that may go now. */
+	child->document->detach_stamp = portable_atomic_add_fetch(&node_detach_stamps, 1U, PORTABLE_RELAXED);
 
 	/* A node taken out of a template's contents stays of their inert document. */
 	if (dom_template_inert(parent))

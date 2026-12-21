@@ -64,6 +64,8 @@ struct frame_cache_entry {
 	struct layout_transition transition;
 	int on;
 	unsigned generation;
+	/* The detach stamp the frame's document had when the frame was begun (frame_cache_tree). */
+	uint64_t stamp;
 };
 
 /* An iframe element of the page's own document, and how deep it is in it (the depth the walk of the generations counts from). */
@@ -3479,6 +3481,26 @@ page_frames_prune(
 	free(queue);
 }
 
+/*
+ * Gives the tree of the frame an entry keeps when its nodes may be read: the frame was made of the document the
+ * iframe shows now, and no node was taken out of that document since it was begun (NULL otherwise, as for a frame
+ * not painted yet).  A tree keeps no node alive, and a held frame is kept while its document changes.
+ */
+static struct layout_tree *
+frame_cache_tree(
+	const struct frame_cache_entry *entry,
+	const struct dom_element *element)
+{
+	struct bind_window *window;
+
+	if (entry == NULL || entry->frame == NULL || entry->frame->tree == NULL)
+		return NULL;
+	window = bind_frame_child(&element->node);
+	if (window == NULL || window->detached || window->document == NULL || window->document->detach_stamp != entry->stamp)
+		return NULL;
+	return entry->frame->tree;
+}
+
 /* Finds the entry the page keeps for an iframe, making an empty one when it has none (NULL when memory runs out). */
 static struct frame_cache_entry *
 frame_cache_get(
@@ -3600,9 +3622,15 @@ frame_make_held(
 	struct paint_frame *frame;
 	struct frame_cache_entry *entry;
 	struct bind_window *window;
+	uint64_t stamp;
 	int status;
 
+	/* The document's stamp before it is laid out: a node a script the lends let run takes out changes it. */
 	*out = NULL;
+	stamp = 0;
+	window = bind_frame_child(&element->node);
+	if (window != NULL && !window->detached && window->document != NULL)
+		stamp = window->document->detach_stamp;
 	entry = frame_cache_get(page, element);
 	status = frame_tree(page, element, width, height, zoom, entry != NULL && entry->on ? &entry->transition : NULL, &tree);
 	if (status != 0 || tree == NULL)
@@ -3636,6 +3664,7 @@ frame_make_held(
 		portable_atomic_fetch_add(&frame->refs, 1U, PORTABLE_RELAXED);
 		paint_frame_release(entry->frame);
 		entry->frame = frame;
+		entry->stamp = stamp;
 	}
 	*out = frame;
 	return 0;
@@ -3995,7 +4024,8 @@ page_frames_generation_count(
  * Finds the node under a point of the page (document coordinates in pixels), going into the documents of the iframes
  * it is in: the node (text too), how far the point's document is from the page's top left (a frame's content box)
  * and the layout the node is in (the page's, or its frame's).  NULL when the page has no box there; in an iframe where
- * its document has none, that document's root element.  With image_maps a point on an img with an image map is the
+ * its document has none, that document's root element; an iframe whose kept frame may not be read (frame_cache_tree)
+ * is itself the node, as one not painted yet.  With image_maps a point on an img with an image map is the
  * area of the map it is in, as an event's target is.
  */
 static struct dom_node *
@@ -4012,7 +4042,6 @@ frame_hit_node(
 	const struct layout_tree *frame_tree;
 	const struct layout_box *box;
 	const struct dom_element *element;
-	struct frame_cache_entry *entry;
 	struct dom_document *shown;
 	struct dom_node *node;
 	struct dom_node *inner;
@@ -4041,9 +4070,9 @@ frame_hit_node(
 		element = (const struct dom_element *)node;
 		if (node->type != DOM_ELEMENT || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
 			break;
-		entry = frame_cache_find(page, element);
+		frame_tree = frame_cache_tree(frame_cache_find(page, element), element);
 		box = layout_box_of(tree, node);
-		if (entry == NULL || entry->frame == NULL || entry->frame->tree == NULL || box == NULL)
+		if (frame_tree == NULL || box == NULL)
 			break;
 		if (!page_box_content_origin(tree, box, node, &origin_x, &origin_y))
 			break;
@@ -4053,7 +4082,6 @@ frame_hit_node(
 		frame_y = py - origin_y;
 		if (frame_x < 0 || frame_y < 0 || frame_x >= box->width || frame_y >= box->height)
 			break;
-		frame_tree = entry->frame->tree;
 		frame_x += frame_tree->scroll_x;
 		frame_y += frame_tree->scroll_y;
 		inner = layout_hit_node(frame_tree, frame_x, frame_y);
@@ -4202,8 +4230,8 @@ page_frame_tree(
 	const struct dom_element *chain[PAGE_FRAME_DEPTH + 1];
 	const struct dom_document *walk;
 	struct layout_tree *at;
+	struct layout_tree *frame;
 	const struct layout_box *box;
-	struct frame_cache_entry *entry;
 	struct dom_element *owner;
 	layout_unit origin_x;
 	layout_unit origin_y;
@@ -4238,12 +4266,12 @@ page_frame_tree(
 	while (count > 0) {
 		count--;
 		box = layout_box_of(at, &chain[count]->node);
-		entry = frame_cache_find(page, chain[count]);
-		if (box == NULL || entry == NULL || entry->frame == NULL || entry->frame->tree == NULL)
+		frame = frame_cache_tree(frame_cache_find(page, chain[count]), chain[count]);
+		if (box == NULL || frame == NULL)
 			return 0;
 		if (!page_box_content_origin(at, box, &chain[count]->node, &origin_x, &origin_y))
 			return 0;
-		at = entry->frame->tree;
+		at = frame;
 		*left += origin_x - at->scroll_x;
 		*top += origin_y - at->scroll_y;
 	}
