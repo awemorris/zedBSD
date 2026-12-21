@@ -271,6 +271,7 @@ static void script_fetch_unlink(struct page_fetch_request *entry);
 static int script_node_inserted(void *context, struct dom_node *node);
 static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
+static int script_document_open(void *context);
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
 static int script_inert(const struct dom_node *node);
 static int script_defer(struct page *page, struct dom_element *script, struct vm_string *src);
@@ -805,6 +806,7 @@ page_start_scripts(
 	host.child_scroll_to = page_child_scroll_to;
 	host.pointer_capture = page_pointer_capture;
 	host.document_write = script_document_write;
+	host.document_open = script_document_open;
 	host.media = page_media_host;
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
@@ -2777,19 +2779,31 @@ script_node_inserted(
 			script_mark_inert(node, inert, 0);
 	}
 
-	/* Only a subtree that went into its document's tree, or a shadow tree in it, is connected. */
-	if (node->document == NULL || !dom_is_connected(node))
-		return 0;
-
 	/*
 	 * Scripts run in the window of the document they went into: the page's or one of its frames'.
 	 * A document without a live window has scripting disabled: its scripts are still
 	 * prepared (with no window), so they are marked started and never run, even after a move.
 	 */
+	if (node->document == NULL)
+		return 0;
 	document = node->document;
 	window = document->view;
 	if (window != NULL && window->detached)
 		window = NULL;
+
+	/*
+	 * Its images start loading first, so that a script it runs cannot take one out before its event is due.
+	 * One put under a node outside the tree loads too (as one adopted from a template's contents does), unless it is in a template's contents.
+	 */
+	if (window != NULL && (node->flags & DOM_NODE_TEMPLATE_INERT) == 0) {
+		error = page_images_inserted(page, node);
+		if (error != 0)
+			return error;
+	}
+
+	/* Only a subtree that went into its document's tree, or a shadow tree in it, is connected. */
+	if (!dom_is_connected(node))
+		return 0;
 	if (window != NULL && document != page->document && window->frame == NULL)
 		return 0;
 
@@ -2839,6 +2853,22 @@ script_document_write(
 
 	/* Succeeded: the inserted text used the production parser. */
 	return 0;
+}
+
+/* Opens the document's stream from a script: nothing happens while the parser runs one of its scripts. */
+static int
+script_document_open(
+	void *context)
+{
+	struct page *page;
+
+	/* The parser's own script keeps its insertion point, and open returns the document. */
+	page = context;
+	if (page->parser != NULL && html_parser_running_script(page->parser))
+		return 0;
+
+	/* Replacing a primary Page's document is not implemented. */
+	return ENOTSUP;
 }
 
 /*

@@ -43,6 +43,14 @@
     // URLs are parsed by the native parser (a page may replace URL's getters): its parts are href, origin, protocol,
     // username, password, host, hostname, port, pathname, search and hash.
     function resolveURL(u) { var r = parseURL(String(u), String(baseURL())); return r ? r[0] : null; }
+    // A URL Location's setters and methods are given is read against the base of the window whose script set it, which
+    // need not be this one.
+    function navigatorURL(u) {
+      var b = native.navigatorBase(), r;
+      if (b === null) return resolveURL(u);
+      r = parseURL(String(u), String(b));
+      return r ? r[0] : null;
+    }
     // Whether the document's URL can become u without loading another document: the same origin and credentials, and
     // besides http and https the same path (file) or the same path and query (any other scheme).
     function canRewrite(u) { return rewritable(u, docURL()); }
@@ -94,6 +102,9 @@
       });
     }
 
+    // Whether this window is a frame's (an iframe element of its own agent's, or one a frame of another agent shows it in: its
+    // history comes with the frame once it is attached, adoptRemote), and whether it is one of another agent.
+    var framed = native.frameElement() !== null, remoteFrame = false;
     // The session history entries of this document, oldest first, and the current one.
     var entries = [];
     var current = 0;
@@ -342,7 +353,7 @@
     function fire(target, event, type) { return native.fire(target, event, type); }
     function fireError(e) {
       var filename = browserErrors.has(e) || loadedURL === null ? docURL() : loadedURL;
-      fire(navigation, new EVENT_INTERFACES.ErrorEvent('navigateerror', { error: e, message: errorMessage(e), filename: filename, lineno: 1, colno: 1 }), 'navigateerror');
+      fire(navigation, new EVENT_INTERFACES.ErrorEvent('navigateerror', { __proto__: null, error: e, message: errorMessage(e), filename: filename, lineno: 1, colno: 1 }), 'navigateerror');
     }
 
     // Aborts the navigate event under way (a new navigation, window.stop(), a canceled event).
@@ -415,7 +426,7 @@
       if (isTopLevel()) jointPush({ frame: null, prev: prev, key: key });
       else native.jointRecord(prev, key);
     }
-    function isTopLevel() { return native.frameElement() === null; }
+    function isTopLevel() { return !framed; }
     function putEntry(entry, handling) {
       var disposed = [], removed, i;
       if (handling === 'push') {
@@ -436,11 +447,11 @@
       if (ongoingTracker) notifyCommitted(ongoingTracker, nhe(entries[current]));
       if (transition) transition._c.resolve();
       // A frame still on its initial about:blank has entries and events disabled.
-      if (!initialBlank()) fire(navigation, new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: type, from: from }), 'currententrychange');
+      if (!initialBlank()) fire(navigation, new NavigationCurrentEntryChangeEvent('currententrychange', { __proto__: null, navigationType: type, from: from }), 'currententrychange');
       for (i = 0; i < disposed.length; i++) fire(disposed[i], new SAFE_EVENT('dispose'), 'dispose');
     }
     function queueHashChange(oldURL, newURL) {
-      SET_TIMEOUT(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);
+      SET_TIMEOUT(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { __proto__: null, oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);
     }
     // The URL and history update steps: pushState(), replaceState() and intercepted navigations.
     function updateURLAndHistory(url, classic, handling) {
@@ -463,7 +474,7 @@
       classicState = null;
       native.setURL(url);
       entriesChanged(from, handling, disposed);
-      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { state: classicState, hasUAVisualTransition: false }), 'popstate');
+      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { __proto__: null, state: classicState, hasUAVisualTransition: false }), 'popstate');
       scrollToFragment(url, false);
       if (frag(oldURL) !== frag(url)) queueHashChange(oldURL, url);
     }
@@ -476,7 +487,7 @@
       native.setURL(entry.url);
       classicState = entry.classic ? deserialize(entry.classic) : null;
       entriesChanged(from, 'traverse', []);
-      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { state: classicState, hasUAVisualTransition: false }), 'popstate');
+      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { __proto__: null, state: classicState, hasUAVisualTransition: false }), 'popstate');
       if (entry.scrollMode === 'auto' && !suppressScroll) restoreScroll(entry);
       if (frag(oldURL) !== frag(entry.url)) queueHashChange(oldURL, entry.url);
     }
@@ -520,11 +531,10 @@
       return native.historyLeave(type, list, current, navState, target, initialBlank());
     }
     function leaveForDocument(o) {
-      var frame = null, old, made, started, state = null;
-      frame = native.frameElement();
+      var old, made, started, state = null;
       if (o.formData || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
-      if (!frame) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null);
+      if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null);
       old = entries[current];
       leave(old);
       censorEntries();
@@ -535,10 +545,11 @@
       made = leaveFor(o.type, state, o.type === 'traverse' ? o.entry.h : 0);
       // A traversal needs the frame's history; another navigation without it starts the next document's history afresh.
       if (!made && o.type === 'traverse') return false;
-      pendingJoint = made && o.type === 'push' ? [old.h, made] : null;
+      // A frame of another agent's step is recorded by the document that takes the history (this one's queue to the top ends with it).
+      pendingJoint = made && o.type === 'push' && !remoteFrame ? [old.h, made] : null;
       // The frame's element sets the source: the document loads from the attribute.
       if (o.attribute) return true;
-      started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(o.url);
+      started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(o.url, linkReferrerPolicy(o.sourceElement), o.sourceElement || null);
       if (started) return true;
       native.handoverClear();
       pendingJoint = null;
@@ -548,18 +559,17 @@
     // navigation of its own (the old document learns of it when it is paged out).
     // A document put in the pages kept for the history (persisted) is not left: nothing is handed over.
     g.addEventListener('pagehide', function (e) {
-      var frame, old, made;
+      var old, made;
       // Only the browser's own pagehide leaves the document: one a page made and dispatched is no step and hands nothing over.
       if (!native.eventTrusted(e)) return;
       if (pendingJoint) { jointRecord(pendingJoint[0], pendingJoint[1]); pendingJoint = null; }
       if (e.persisted) return;
-      frame = native.frameElement();
-      if (!frame || native.handoverPending() || initialBlank()) return;
+      if (!framed || native.handoverPending() || initialBlank()) return;
       old = entries[current];
       leave(old);
       censorEntries();
       made = leaveFor('push', null, 0);
-      if (made) jointRecord(old.h, made);
+      if (made && !remoteFrame) jointRecord(old.h, made);
     });
     // The document that was loaded in a frame: the entries its frame's history shows it (read into this window's heap before any of
     // its scripts ran); an entry of another origin is its handle alone.
@@ -632,6 +642,7 @@
       listed = o.entry && apiIndex(o.entry) >= 0 ? o.entry : null;
       controller = new AbortController();
       event = new NavigateEvent('navigate', {
+        __proto__: null,
         cancelable: o.type !== 'traverse' || o.sameDocument,
         navigationType: o.type,
         destination: new NavigationDestination(KEY, { url: o.url, entry: listed, index: listed ? apiIndex(listed) : -1,
@@ -862,7 +873,7 @@
         if (options.state === undefined) throw new TypeError("Failed to execute 'updateCurrentEntry' on 'Navigation': required member state is undefined.");
         state = serialize(options.state);
         entries[current].navState = state;
-        fire(this, new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: null, from: nhe(entries[current]) }), 'currententrychange');
+        fire(this, new NavigationCurrentEntryChangeEvent('currententrychange', { __proto__: null, navigationType: null, from: nhe(entries[current]) }), 'currententrychange');
       }
       get transition() { return transition; }
       get activation() { return activation; }
@@ -996,11 +1007,35 @@
       for (i = 0; i < n; i++) jointTraverseLater(frames[i], keys[i]);
       if (own !== 0) traverse(function () { return entries[current + own] || null; });
     }
+    // The frame of another agent's window takes the history once the frame has attached it (the embedder calls the joint hook (3)): its
+    // entries as the document sees them, the step the frame of another agent left for a push (recorded here, where it can reach the top).
+    function adoptRemote() {
+      var s, activated = null;
+      if (framed) return;
+      s = native.historyTake();
+      if (!s) return;
+      framed = true;
+      remoteFrame = true;
+      entries = [];
+      current = 0;
+      try { activated = adoptSession(s); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activated = null; }
+      if (!entries.length) {
+        entries.push(makeEntry(null, null, null, null));
+        activated = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
+      }
+      activation = activated;
+      if (s[4]) jointRecord(s[4][0], s[4][1]);
+    }
     // The natives call this: (0, frame, prev, key) in a top-level window for a step one of its frames made, (1, handle) in a
     // frame for a step its top-level window undoes or does again (the entry may be of another origin), (2) in a top-level window
-    // for the length of the joint session history, (4, delta) in a top-level window for a frame's history.go(delta).
+    // for the length of the joint session history, (3) in the window of a frame of another agent for its history, (4, delta) in a
+    // top-level window for a frame's history.go(delta).
     native.setJointHook(function (op, a, b, c) {
       var e;
+      if (op === 3) {
+        adoptRemote();
+        return;
+      }
       if (op === 0) {
         jointPush({ frame: a, prev: b, key: c });
         return;
@@ -1023,7 +1058,7 @@
         var n;
         if (!native.fullyActive()) throw notActive("Failed to read the 'length' property from 'History'");
         // A frame is told the count by its top-level window's own record (no getter of a page is called).
-        if (native.frameElement() !== null) {
+        if (framed) {
           n = native.jointLength();
           if (typeof n === 'number') return n;
         }
@@ -1043,7 +1078,7 @@
         if (delta === 0) { locationReload(); return; }
         // A frame steps through the joint session history its top-level window keeps (the step may be of another frame or
         // of that window itself); alone only where there is none to ask.
-        if (native.frameElement() !== null && native.jointGo(delta)) return;
+        if (framed && native.jointGo(delta)) return;
         goJoint(delta);
       },
       pushOrReplace: function (data, url, handling) {
@@ -1100,7 +1135,7 @@
       return entry;
     }
     function setHref(v) {
-      var u = resolveURL(v);
+      var u = navigatorURL(v);
       if (u === null) throw invalid(v);
       locationNavigate(u, 'auto', "Failed to set the 'href' property on 'Location'");
     }
@@ -1129,12 +1164,12 @@
       });
     });
     def(LocationProto, 'assign', navigationEntry('assign', function (url) {
-      var u = resolveURL(url);
+      var u = navigatorURL(url);
       if (u === null) throw invalid(url);
       locationNavigate(u, 'auto', "Failed to execute 'assign' on 'Location'");
     }));
     def(LocationProto, 'replace', navigationEntry('replace', function (url) {
-      var u = resolveURL(url);
+      var u = navigatorURL(url);
       if (u === null) throw invalid(url);
       locationNavigate(u, 'replace', "Failed to execute 'replace' on 'Location'");
     }));
@@ -1306,7 +1341,7 @@
     // replace and sets no index of an array (a setter the page put on Array.prototype would run); its timers are fields of the state.
     var active = new SAFE_MAP(), pass = 0;
     function fire(element, type, name, seconds) {
-      EVENT_TARGET_DISPATCH(element, new SAFE_ANIMATION_EVENT(type, { bubbles: true, animationName: name, elapsedTime: seconds }));
+      EVENT_TARGET_DISPATCH(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }));
     }
     // Stops an animation that runs: its timers go, and it is cancelled (the event comes after the layout, as the others do).
     function stop(element, state) {
@@ -1339,9 +1374,10 @@
         return;
       }
       if (op === 0) { pass++; return; }
-      if (op === 1) {
+      // An element named with op 4 went out of the document since the last layout: what it ran is cancelled, and its animation starts anew.
+      if (op === 1 || op === 4) {
         state = MAP_GET(active, element);
-        if (state && state.name === name) { state.pass = pass; return; }
+        if (state && state.name === name && op === 1) { state.pass = pass; return; }
         if (state) stop(element, state);
         begin(element, name, delay, duration, iterations);
         return;
@@ -1385,7 +1421,7 @@
     // The transitions that run: the element, to the properties (by number) of it, to the state of the transition.
     var running = new SAFE_MAP(), runningCount = 0;
     function fire(element, type, property, seconds) {
-      EVENT_TARGET_DISPATCH(element, new SAFE_TRANSITION_EVENT(type, { bubbles: true, propertyName: property, elapsedTime: seconds }));
+      EVENT_TARGET_DISPATCH(element, new SAFE_TRANSITION_EVENT(type, { __proto__: null, bubbles: true, propertyName: property, elapsedTime: seconds }));
     }
     function setLive() { native.setTransitionLive(runningCount > 0); }
     // Takes a transition out of the ones that run.
@@ -1729,6 +1765,8 @@
     var activation = null;
     if (session) {
       try { activation = adoptSession(session); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activation = null; }
+      // The step a frame of another agent left for a push is this document's to record (the frame's own queue to the top ended with it).
+      if (session[4]) jointRecord(session[4][0], session[4][1]);
     }
     if (!entries.length) {
       entries.push(makeEntry(null, null, null, null));

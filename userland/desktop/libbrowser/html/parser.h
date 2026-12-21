@@ -136,6 +136,9 @@ struct html_parser {
 	/* What runs a script element when its end tag is parsed (NULL: nothing runs). */
 	html_script_hook script_hook;
 	void *script_context;
+	/* What starts loading an img element's image when it is inserted (NULL: nothing). */
+	html_image_hook image_hook;
+	void *image_context;
 	/* The current script's input boundary, or SIZE_MAX outside a script hook. */
 	size_t insertion_point;
 	/* Reentrant writes on the C stack; the parser refuses excessive nesting. */
@@ -152,6 +155,7 @@ struct html_parser {
 /* The token loop and shared algorithms (parser.c). */
 void tb_process(struct html_parser *p, const struct tb_token *token);
 void tb_run_script(struct html_parser *p, struct dom_element *script);
+void tb_image_inserted(struct html_parser *p, struct dom_element *image);
 void tb_process_in_mode(struct html_parser *p, int mode, const struct tb_token *token);
 void tb_error(struct html_parser *p);
 struct dom_element *tb_current(const struct html_parser *p);

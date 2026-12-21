@@ -46,10 +46,16 @@ static int window_inner_height(struct vm_realm *realm, vm_value this_value, cons
 static int window_named_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int window_frame_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int window_frame_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int window_index_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int window_index_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int window_prevent_extensions(struct vm_object *object, int *allowed);
 
-/* Window's frames by index and live document id names (unenumerable) are virtual own properties. */
+/*
+ * Window's frames by index and live document id names (unenumerable) are virtual own properties; as the WindowProxy
+ * does, the window refuses to define any array index, to delete the index of a frame it has and to prevent extensions.
+ */
 static const struct vm_native_operations window_named_native = {
-	window_named_get_own, window_frame_keys, NULL, NULL, NULL
+	window_named_get_own, window_frame_keys, window_index_define, window_index_delete, window_prevent_extensions
 };
 
 /*
@@ -83,7 +89,7 @@ static const struct bind_operation window_operations[] = {
 	{ "clearTimeout", 0, bind_clear_timer },
 	{ "clearInterval", 0, bind_clear_timer },
 	{ "requestAnimationFrame", 1, bind_request_animation_frame },
-	{ "cancelAnimationFrame", 1, bind_clear_timer },
+	{ "cancelAnimationFrame", 1, bind_cancel_animation_frame },
 	{ "queueMicrotask", 1, window_queue_microtask },
 	{ "postMessage", 1, window_post_message },
 	{ "getComputedStyle", 1, bind_get_computed_style },
@@ -359,6 +365,8 @@ bind_window_create(
 	/* A string made into code is checked against the document's Content-Security-Policies. */
 	realm->compile_strings = bind_csp_compile_strings;
 	made->next_timer_id = 1;
+	made->next_own_timer_id = 1;
+	made->next_animation_id = 1;
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
@@ -1980,6 +1988,11 @@ bind_window_install(
 			return error;
 	}
 
+	/* The isTrusted accessor each event has of its own. */
+	error = bind_event_install(window);
+	if (error != 0)
+		return error;
+
 	/* The global object is a Window, whose prototype chain passes through the WindowProperties object. */
 	properties = vm_object_create(window->realm->heap, window->prototypes[BIND_EVENT_TARGET]);
 	if (properties == NULL)
@@ -2144,6 +2157,58 @@ window_frame_get(
 	if (window == NULL)
 		return 0;
 	return bind_window_frame_at(realm, window, window, (unsigned)vm_value_as_int32(js_builtin_callee(realm)->data), result);
+}
+
+/* Refuses the definition of every array index, a frame's or not; other keys are defined as usual. */
+static int
+window_index_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	uint32_t index;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(object);
+	UNUSED_PARAMETER(descriptor);
+	*done = 0;
+	*handled = bind_legacy_index_key(key, &index);
+	return 0;
+}
+
+/* Refuses to delete the index of a frame the window has now; any other array index has nothing to delete. */
+static int
+window_index_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	struct bind_window *window;
+	uint32_t index;
+
+	UNUSED_PARAMETER(heap);
+	*handled = bind_legacy_index_key(key, &index);
+	if (!*handled)
+		return 0;
+	window = vm_value_is_cell(object->internal) ? bind_window_of((struct vm_realm *)vm_value_as_cell(object->internal)) : NULL;
+	*deleted = window == NULL || index >= bind_window_frame_count(window);
+	return 0;
+}
+
+/* Refuses to make the window non-extensible, as the WindowProxy does (Object.freeze and seal then throw). */
+static int
+window_prevent_extensions(
+	struct vm_object *object,
+	int *allowed)
+{
+	UNUSED_PARAMETER(object);
+	*allowed = 0;
+	return 0;
 }
 
 /*
@@ -3294,6 +3359,8 @@ window_trace(
 		vm_heap_mark(heap, window->submit_form);
 	if (window->violation_hook != NULL)
 		vm_heap_mark(heap, window->violation_hook);
+	if (window->storage_hook != NULL)
+		vm_heap_mark(heap, window->storage_hook);
 	if (window->nonce_reader != NULL)
 		vm_heap_mark(heap, window->nonce_reader);
 	if (window->animation_hook != NULL)
@@ -3316,6 +3383,8 @@ window_trace(
 		vm_heap_mark(heap, window->attribute_navigator);
 	if (window->joint_hook != NULL)
 		vm_heap_mark(heap, window->joint_hook);
+	if (window->event_is_trusted != NULL)
+		vm_heap_mark(heap, window->event_is_trusted);
 	bind_remote_trace(heap, window);
 	if (window->listeners != NULL)
 		vm_heap_mark(heap, window->listeners);

@@ -45,6 +45,9 @@
 /* The deepest element nesting the style dump descends (the parser caps nesting too). */
 #define PAGE_DUMP_DEPTH		512
 
+/* How deep the trees of shadow roots inside one another are followed when a subtree leaves the document. */
+#define PAGE_SHADOW_DEPTH_MAX	64U
+
 /* The number of the last display list any page painted (page->paint_generation), changed atomically: pages of several views paint on their own threads. */
 static uint64_t page_paint_next;
 
@@ -121,7 +124,7 @@ static int page_parse_html(struct page *page, const unsigned char *bytes, size_t
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, int *pieces);
 static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
 static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
-static int page_location_note(struct page *page, const char *location);
+
 static int page_load_html_typed(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_finish_html(struct page *page, int started);
 static int page_file_xhtml(const char *path);
@@ -432,6 +435,7 @@ page_parse_start(
 
 	/* The page runs the scripts the parser reaches. */
 	html_parser_set_script_hook(parser, page_run_script_element, page);
+	html_parser_set_image_hook(parser, page_image_parsed, page);
 	page->parser = parser;
 
 	/* Succeeded: the parser waits for the text. */
@@ -534,7 +538,7 @@ page_load_start(
 	}
 
 	/* The location. */
-	error = page_location_note(page, location);
+	error = page_note_location(page, location);
 	if (error != 0)
 		return error;
 
@@ -696,8 +700,8 @@ page_origin_note(
 }
 
 /* Takes the location a document is fetched from as the page's, and fixes the origin from it. */
-static int
-page_location_note(
+int
+page_note_location(
 	struct page *page,
 	const char *location)
 {
@@ -762,7 +766,7 @@ page_load_begin(
 
 	/* The location. */
 	*finish = 0;
-	error = page_location_note(page, location);
+	error = page_note_location(page, location);
 	if (error != 0)
 		return error;
 
@@ -1303,6 +1307,8 @@ page_layout_run(
 
 	/* No layout is the last one again until the gate says so. */
 	page->layout_gated = 0;
+	if (page->motions != NULL)
+		css_motions_layout_begin(page->motions);
 
 	/*
 	 * The layout: the old one is kept while the new one is made, for the
@@ -1425,7 +1431,10 @@ page_layout_run(
 			page->layout_serial++;
 		}
 
+		page_frames_fonts_unpainted(page, page->document, &page->layout);
 		page_styles_settle(page);
+		if (css_motions_running(page->motions))
+			page_animations_sync(page);
 		dom_changes_clear_layout(page->document);
 		page->layout_gated = 1;
 		page->cache.gated++;
@@ -1464,6 +1473,7 @@ page_layout_run(
 	/* Only a complete layout advances observable generation and geometry caches. */
 	page->laid_out_generation = page_generation(page);
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
+	page_frames_fonts_unpainted(page, page->document, &page->layout);
 	page_styles_settle(page);
 	page_animations_sync(page);
 	page->laid_out_transition = page->transition_generation;
@@ -1606,6 +1616,9 @@ page_lend_layout(
 		page->frame_fonts_due = 1;
 	}
 
+	/* The frames it gives no box to paint are not laid out by painting. */
+	page_frames_fonts_unpainted(page, document, tree);
+
 	/* Succeeded: the tree is laid out. */
 	return 0;
 }
@@ -1693,6 +1706,8 @@ page_layout_work(
 		page->previous_layout = page->layout;
 		page->previous_laid_out = 1;
 		memset(&page->layout, 0, sizeof(page->layout));
+		if (page->motions != NULL)
+			css_motions_layout_retry(page->motions);
 		css_engine_forget_styles(page->css);
 		page->cache.layouts++;
 		error = layout_build_reusing(&page->layout, NULL, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
@@ -2149,7 +2164,10 @@ page_list_work(
 	return 0;
 }
 
-/* Tells the prelude which boxes have a running animation (a name with @keyframes), for the animation events. */
+/*
+ * Tells the prelude which boxes have a running animation (a name with @keyframes), for the animation events: an element that went out
+ * of the document since it was last named is named so that its animation starts anew.
+ */
 static void
 page_animations_walk(
 	struct page *page,
@@ -2157,16 +2175,20 @@ page_animations_walk(
 	int depth)
 {
 	const struct layout_box *child;
+	struct dom_element *element;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	for (child = box; child != NULL; child = child->next) {
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->style->animation_name != NULL &&
 		    child->continuation == 0 && child->style->animation_duration > 0.0f &&
-		    css_engine_has_keyframes(page->css, child->style->animation_name))
-			bind_animation_sync(page->window, 1, (struct dom_element *)child->node, child->style->animation_name,
+		    css_engine_has_keyframes(page->css, child->style->animation_name)) {
+			element = (struct dom_element *)child->node;
+			bind_animation_sync(page->window, element->animation_left ? 4 : 1, element, child->style->animation_name,
 			    (double)child->style->animation_delay * 1000.0, (double)child->style->animation_duration * 1000.0,
 			    (double)child->style->animation_iterations);
+			element->animation_left = 0U;
+		}
 		page_animations_walk(page, child->first_child, depth + 1);
 	}
 }
@@ -2382,7 +2404,7 @@ page_transition_add(
 	page_transition_add_entry(build, property, canonical, delay, duration);
 }
 
-/* Adds the entries of a property name of a transition (the longhands a name stands for: all, margin and padding give theirs). */
+/* Adds the entries of a property name of a transition (the longhands a name stands for: all, inset, margin and padding give theirs). */
 static void
 page_transition_expand(
 	struct page_transition_build *build,
@@ -2399,6 +2421,11 @@ page_transition_expand(
 	if (strcmp(name, "all") == 0) {
 		for (index = 0; index < build->cache->all_count; index++)
 			page_transition_add_entry(build, build->cache->all_properties[index], build->cache->all_names[index], delay, duration);
+		return;
+	}
+	if (strcmp(name, "inset") == 0) {
+		for (index = 0; index < 4U; index++)
+			page_transition_add(build, sides[index], delay, duration);
 		return;
 	}
 	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
@@ -2542,6 +2569,7 @@ page_transition_record(
 	element->transitions[element->transition_count].property = property;
 	element->transitions[element->transition_count].pass = 0U;
 	element->transitions[element->transition_count].key = 0.0;
+	element->transitions[element->transition_count].born = 0U;
 	return &element->transitions[element->transition_count++];
 }
 
@@ -2603,10 +2631,15 @@ page_transition_report(
 		if (record->pass == pass->number)
 			continue;
 
-		/* The record is written before the call: the prelude's code runs in it. */
+		/*
+		 * The record is written before the call: the prelude's code runs in it.  A record made here marks that the element had none
+		 * since the pass before (it went out of the document and came back): a transition still running from before is stopped.
+		 */
 		changed = !added && record->pass + 1U == pass->number && record->key != key;
 		record->key = key;
 		record->pass = pass->number;
+		if (added)
+			record->born = pass->number;
 		if (!changed)
 			continue;
 		status = bind_transition_start(pass->page->window, element, entry->name, entry->property, entry->delay, entry->duration);
@@ -3343,7 +3376,44 @@ page_change_scope(
 	return css_engine_change_scope(page->css, element, kind, attribute);
 }
 
-/* Drops the styles the engine kept for a subtree that went out of the document (its elements may be made again at the same addresses). */
+/*
+ * Forgets what the layouts reported of the transitions of a subtree that went out of the document (the trees of its shadow roots
+ * too): an element put back has no value to change from, as one made new, and its animation starts anew when a layout names it.
+ */
+static void
+page_transitions_drop_tree(
+	struct dom_node *root,
+	unsigned depth)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	node = root;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			free(element->transitions);
+			element->transitions = NULL;
+			element->transition_count = 0U;
+			element->transition_capacity = 0U;
+			element->animation_left = 1U;
+			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
+				page_transitions_drop_tree(element->shadow_root, depth + 1U);
+		}
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		node = node == root ? NULL : node->next;
+	}
+}
+
+/*
+ * Drops the styles the engine kept and the transitions the layouts reported for a subtree that went out of the document (its elements
+ * may be made again at the same addresses).
+ */
 static void
 page_change_removed(
 	void *context,
@@ -3354,6 +3424,7 @@ page_change_removed(
 	page = context;
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
+	page_transitions_drop_tree(node, 0U);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);
 }

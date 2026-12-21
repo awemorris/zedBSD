@@ -21,7 +21,7 @@
         item = s.queue.shift();
         // A message that could not be written or read only takes its place in the order.
         if (item.failed) continue;
-        ev = new MessageEvent('message', { data: item.data, ports: item.ports });
+        ev = new MessageEvent('message', { __proto__: null, data: item.data, ports: item.ports });
         EVENT_TARGET_DISPATCH(port, ev);
       }
     }, 0);
@@ -189,6 +189,29 @@
   tag(MessageChannel, 'MessageChannel');
   if (!g.MessageChannel) { def(g, 'MessagePort', MessagePort); def(g, 'MessageChannel', MessageChannel); }
   if (!g.requestIdleCallback) {
+    // The deadline an idle callback is given: the end of its idle period, on the clock of performance.now(), and whether it
+    // runs because its timeout passed.  Only the window makes one.
+    var idleNow = PERFORMANCE_NOW || Date.now;
+    // The timers of the idle callbacks that wait, by the callbacks' numbers, and the next number.
+    var idleTimers = new SAFE_MAP(), idleNext = 1;
+    class IdleDeadline {
+      #end; #timedOut;
+      constructor() {
+        if (arguments[0] !== KEY) throw new TypeError("Failed to construct 'IdleDeadline': Illegal constructor");
+        this.#end = arguments[1]; this.#timedOut = arguments[2];
+      }
+      get didTimeout() { if (!(#end in this)) throw new TypeError('Illegal invocation'); return this.#timedOut; }
+      timeRemaining() {
+        if (!(#end in this)) throw new TypeError('Illegal invocation');
+        var left = this.#end - idleNow();
+        return left > 0 ? left : 0;
+      }
+    }
+    // The members of an interface are enumerable, unlike those of a class.
+    REFLECT_DEFINE_PROPERTY(IdleDeadline.prototype, 'didTimeout', { __proto__: null, enumerable: true });
+    REFLECT_DEFINE_PROPERTY(IdleDeadline.prototype, 'timeRemaining', { __proto__: null, enumerable: true });
+    tag(IdleDeadline, 'IdleDeadline');
+    def(g, 'IdleDeadline', IdleDeadline);
     // The arguments are converted as Web IDL converts them (a Function, then an IdleRequestOptions dictionary whose timeout
     // is an unsigned long), so a call with a wrong one throws at once instead of failing later in the timer.
     def(g, 'requestIdleCallback', function requestIdleCallback(f) {
@@ -200,11 +223,20 @@
         var timeout = options.timeout;
         if (timeout !== undefined) +timeout;
       }
-      var t = native.incumbent();
-      return SET_TIMEOUT(function () { native.callAs(t, f, undefined, { didTimeout: false, timeRemaining: function () { return 10; } }); }, 1);
+      // The callback's number is one of the idle callbacks' own (not a timer's), and the timer it waits on is the browser's own.
+      var t = native.incumbent(), id = idleNext++;
+      MAP_SET(idleTimers, id, native.setOwnTimer(function () {
+        MAP_DELETE(idleTimers, id);
+        native.callAs(t, f, undefined, new IdleDeadline(KEY, idleNow() + 10, false));
+      }, 1));
+      return id;
     });
     def(g, 'cancelIdleCallback', function cancelIdleCallback(id) {
       if (arguments.length < 1) throw new TypeError("Failed to execute 'cancelIdleCallback' on 'Window': 1 argument required, but only 0 present.");
-      CLEAR_TIMEOUT(id);
+      // The number is converted as Web IDL converts an unsigned long.
+      var key = id >>> 0, timer = MAP_GET(idleTimers, key);
+      if (timer === undefined) return;
+      MAP_DELETE(idleTimers, key);
+      native.clearOwnTimer(timer);
     });
   }

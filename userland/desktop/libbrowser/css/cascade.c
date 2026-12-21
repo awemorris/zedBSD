@@ -1401,6 +1401,7 @@ css_engine_compute(
 	struct cascade_cached *cached;
 	const struct css_style *before;
 	uint32_t lookups;
+	int missed;
 	int same;
 	int error;
 
@@ -1419,6 +1420,7 @@ css_engine_compute(
 	/* The element itself. */
 	engine->stat_computed++;
 	lookups = engine->container_lookups;
+	missed = engine->container_missed;
 	error = cascade_compute(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
 	if (error != 0)
 		return error;
@@ -1428,8 +1430,11 @@ css_engine_compute(
 	if (error != 0)
 		return error;
 
-	/* A running transition of the element's transform shows its value now in place of the cascade's. */
-	if (!cascade_animation_suppressed && engine->motions != NULL) {
+	/*
+	 * A running transition of the element's transform or of a length shows its value now in place of the cascade's.  Not when a
+	 * query container's size was not known to this computation: its values are not final and the layout is made again.
+	 */
+	if (!cascade_animation_suppressed && engine->motions != NULL && engine->container_missed == missed) {
 		error = css_motions_apply(engine->motions, engine->intern, element, style);
 		if (error != 0)
 			return error;
@@ -2567,6 +2572,12 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "opacity");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_value(&units, "opacity", value);
+		value = dom_attribute_ascii(element, "font-size");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_svg_length(&units, "font-size", value);
+		value = dom_attribute_ascii(element, "font-weight");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "font-weight", value);
 	}
 
 	/* An svg element's width and height are presentation attributes too, so a percentage is one of the containing block. */

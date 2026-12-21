@@ -847,24 +847,10 @@
     });
   }
 
-  // ---- ProgressEvent and XMLHttpRequest
-  if (!g.ProgressEvent) {
-    class ProgressEvent extends Event {
-      constructor(type, init) {
-        super(type, init);
-        init = init || {};
-        hidden(this, '_loaded', init.loaded || 0); hidden(this, '_total', init.total || 0); hidden(this, '_computable', !!init.lengthComputable);
-      }
-      get loaded() { return this._loaded; }
-      get total() { return this._total; }
-      get lengthComputable() { return this._computable; }
-    }
-    tag(ProgressEvent, 'ProgressEvent');
-    def(g, 'ProgressEvent', ProgressEvent);
-  }
+  // ---- XMLHttpRequest (its events are of the ProgressEvent the prelude defines first)
   var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];
   function fire(target, type, loaded) {
-    var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : new g.ProgressEvent(type, { loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded });
+    var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded });
     var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];
     if (h && typeof h.f === 'function') {
       try { native.callAs(h.t, h.f, target, ev); } catch (e) { SET_TIMEOUT(function () { throw e; }, 0); }

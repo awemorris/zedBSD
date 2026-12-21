@@ -260,6 +260,8 @@ struct bind_timer {
 	vm_value callback;
 	vm_value arguments;
 	struct vm_realm *incumbent;
+	/* A timer of the browser's own scripts: its numbers are its own, and the page's clear functions do not see it. */
+	int own;
 };
 
 /* Window-owned C style storage and parser/request state use private definitions. */
@@ -386,6 +388,9 @@ struct bind_window {
 	/* The document's generation the host's frames_note last saw. */
 	uint32_t frames_generation;
 	uint32_t next_timer_id;
+	uint32_t next_own_timer_id;
+	/* The numbers of requestAnimationFrame: their own, apart from the timers'. */
+	uint32_t next_animation_id;
 	uint64_t next_sequence;
 	double now;
 	/* The window's time and the monotonic clock's reading in nanoseconds when it was last given (0: never, the time only moves when the page says so), and the last time the script was given. */
@@ -484,6 +489,8 @@ struct bind_window {
 	struct vm_cell *submit_form;
 	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
 	struct vm_cell *violation_hook;
+	/* The prelude's function that fires a storage event another window of the origin queued here (NULL until the prelude sets it). */
+	struct vm_cell *storage_hook;
 	/* The prelude's function that reads the nonce a script gave an element through its nonce property (NULL until the prelude sets it). */
 	struct vm_cell *nonce_reader;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
@@ -525,8 +532,12 @@ struct bind_window {
 	 * the steps its frames record, a frame's traverses to an entry when the top-level window undoes or redoes a step.
 	 */
 	struct vm_cell *joint_hook;
+	/* The accessor pair of isTrusted, which every event the window makes has as its own property (NULL until the interfaces are made). */
+	struct vm_cell *event_is_trusted;
 	/* The document of the frame's session history this window's document is (0 until it takes the history). */
 	uint64_t session_doc;
+	/* The session history of the frame of another agent this window is the top-level window of (the frame holds it; NULL for none). */
+	struct bind_session *remote_session;
 	/*
 	 * Windows of other agents (remote.c): the functions of the remote
 	 * prelude (the proxy maker, the message's writer and reader; NULL until
@@ -928,8 +939,15 @@ int bind_remote_lookup(struct bind_window *window, uint64_t number, int via, vm_
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_remote_ready(struct bind_window *window);
 /* A frame's session history, kept by its element (session.c). */
+struct bind_session;
 int bind_session_install(struct vm_realm *realm, struct vm_object *natives);
 void bind_session_reset(struct dom_element *element);
+struct bind_session *bind_session_share(struct dom_element *element);
+void bind_session_release(struct bind_session *session);
+int bind_session_attach(struct bind_window *window, struct bind_session *session);
+int bind_joint_record_frame(struct bind_window *top, struct dom_element *element, uint32_t prev, uint32_t key);
+int bind_joint_traverse_own(struct bind_window *window, uint32_t handle);
+int bind_joint_go_own(struct bind_window *top, int32_t delta);
 void bind_session_drop_pending(struct dom_element *element);
 int bind_session_pending(const struct dom_element *element);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
@@ -961,7 +979,7 @@ double bind_window_current_time(struct bind_window *window);
 struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
 uint32_t bind_observer_generation(struct bind_window *window);
-int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *location, size_t length, int *started);
+int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, int *started);
 /* What a name found among the frames: a window of this agent, or the element of a frame of another agent (neither: nothing). */
 struct bind_frame_found {
 	struct bind_window *window;
@@ -1338,6 +1356,7 @@ int bind_element_has_class(const struct dom_element *element, const struct vm_st
 /* Events (event.c). */
 struct bind_event *bind_event_of(vm_value value);
 int bind_event_create(struct bind_window *window, int interface, struct vm_string *type, vm_value *value, struct bind_event **event);
+int bind_event_install(struct bind_window *window);
 int bind_submit_event(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int *canceled);
 int bind_click(struct bind_window *window, struct dom_element *element);
 struct vm_string *bind_element_target(struct dom_element *element, struct dom_element *submitter, int *blank);
@@ -1375,7 +1394,10 @@ void bind_timers_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_set_timeout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_interval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clear_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_set_own_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_clear_own_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_request_animation_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_cancel_animation_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Typed native table child operations (table.c). */
 int bind_table_caption_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);

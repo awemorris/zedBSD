@@ -6,7 +6,9 @@
  */
 
 /*
- * The transitions of transform, translate and scale
+ * The transitions of transform, translate, scale and of the lengths (width,
+ * height, their minimums and maximums, the margins, the paddings and the
+ * offsets of a positioned box)
  * (https://drafts.csswg.org/css-transitions-1/).  The cascade gives a style
  * the value it has now; this table remembers, for the elements that have a
  * transition, the value the cascade gave last time, and when it finds the
@@ -15,9 +17,11 @@
  * the page and outlives the style engine (which is made again from time to
  * time), so that a transition goes on through that.
  *
- * Only these three properties move: the others (rotate included) take the
- * new value at once.  Frames are asked for by the page while any transition
- * runs (css_motions_mark).
+ * Only these properties move here: the others (rotate included) take the
+ * new value at once, except the few the page's script moves itself.  A length
+ * moves only between two values of pixels or percentages: from or to auto,
+ * none or a keyword it takes the new value at once.  Frames are asked for by
+ * the page while any transition runs (css_motions_mark).
  *
  * The table also holds the clock of an element's @keyframes animation: when it
  * began, how long it was held paused, and whether the values it gives these
@@ -32,10 +36,48 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The first channel of a length: the ones before it are the transform, translate and scale of the keyframes' channels. */
+enum {
+	MOTION_LENGTH_FIRST = CSS_MOTION_CHANNELS
+};
+
+/* A length property a transition moves: its name, the shorthand that names it too, where the style keeps it, whether it is never negative. */
+struct motion_length {
+	const char *name;
+	const char *shorthand;
+	size_t offset;
+	int nonnegative;
+};
+
+#define MOTION_SIDE(field, side) (offsetof(struct css_style, field) + (side) * sizeof(struct css_length))
+static const struct motion_length motion_lengths[] = {
+	{ "width", NULL, offsetof(struct css_style, width), 1 },
+	{ "height", NULL, offsetof(struct css_style, height), 1 },
+	{ "min-width", NULL, offsetof(struct css_style, min_width), 1 },
+	{ "max-width", NULL, offsetof(struct css_style, max_width), 1 },
+	{ "min-height", NULL, offsetof(struct css_style, min_height), 1 },
+	{ "max-height", NULL, offsetof(struct css_style, max_height), 1 },
+	{ "margin-top", "margin", MOTION_SIDE(margin, CSS_TOP), 0 },
+	{ "margin-right", "margin", MOTION_SIDE(margin, CSS_RIGHT), 0 },
+	{ "margin-bottom", "margin", MOTION_SIDE(margin, CSS_BOTTOM), 0 },
+	{ "margin-left", "margin", MOTION_SIDE(margin, CSS_LEFT), 0 },
+	{ "padding-top", "padding", MOTION_SIDE(padding, CSS_TOP), 1 },
+	{ "padding-right", "padding", MOTION_SIDE(padding, CSS_RIGHT), 1 },
+	{ "padding-bottom", "padding", MOTION_SIDE(padding, CSS_BOTTOM), 1 },
+	{ "padding-left", "padding", MOTION_SIDE(padding, CSS_LEFT), 1 },
+	{ "top", "inset", MOTION_SIDE(offset, CSS_TOP), 0 },
+	{ "right", "inset", MOTION_SIDE(offset, CSS_RIGHT), 0 },
+	{ "bottom", "inset", MOTION_SIDE(offset, CSS_BOTTOM), 0 },
+	{ "left", "inset", MOTION_SIDE(offset, CSS_LEFT), 0 }
+};
+/* All the channels of a record: the keyframes' ones and the lengths. */
+#define MOTION_CHANNELS_ALL (MOTION_LENGTH_FIRST + (int)(sizeof(motion_lengths) / sizeof(motion_lengths[0])))
 
 /* How many items of a list of a transition's longhands are read, and the longest an item may be. */
 #define MOTION_ITEMS 16
@@ -62,6 +104,7 @@ struct motion_value {
 	float translate_z;
 	float scale[3];
 	int own;
+	struct css_length length;
 };
 
 /* A transition that runs: its values, when it started (seconds of the clock) and its length, delay and timing function. */
@@ -94,7 +137,8 @@ struct motion_channel {
  */
 struct motion_record {
 	struct dom_element *element;
-	struct motion_channel channel[CSS_MOTION_CHANNELS];
+	uint32_t born;
+	struct motion_channel channel[MOTION_CHANNELS_ALL];
 	uint16_t *anim_name;
 	size_t anim_name_length;
 	double anim_start;
@@ -113,6 +157,7 @@ struct css_motions {
 	size_t count;
 	double (*clock)(void *context);
 	void *clock_context;
+	uint32_t epoch;
 };
 
 /* The transition a style asks of a property: the item of its lists that belongs to it. */
@@ -124,7 +169,14 @@ struct motion_item {
 };
 
 /* The names of the properties, in the order of the channels. */
-static const char *const motion_names[CSS_MOTION_CHANNELS] = { "transform", "translate", "scale" };
+static const char *const motion_names[MOTION_LENGTH_FIRST] = { "transform", "translate", "scale" };
+
+static const char *
+motion_name(
+	int channel)
+{
+	return channel < MOTION_LENGTH_FIRST ? motion_names[channel] : motion_lengths[channel - MOTION_LENGTH_FIRST].name;
+}
 
 /* The time a transition runs by: the page's clock when it gave one (seconds), else the monotonic clock. */
 static double
@@ -185,7 +237,7 @@ motion_record_free(
 {
 	int index;
 
-	for (index = 0; index < CSS_MOTION_CHANNELS; index++) {
+	for (index = 0; index < MOTION_CHANNELS_ALL; index++) {
 		motion_value_clear(&record->channel[index].last);
 		motion_run_free(record->channel[index].run);
 	}
@@ -220,11 +272,14 @@ motion_get(
 			value->translate_z = style->translate_own_z;
 		}
 		break;
-	default:
+	case CSS_MOTION_SCALE:
 		if ((style->transform_own & CSS_OWN_SCALE) != 0) {
 			value->own = CSS_OWN_SCALE;
 			memcpy(value->scale, style->scale_own, sizeof(value->scale));
 		}
+		break;
+	default:
+		memcpy(&value->length, (const char *)style + motion_lengths[channel - MOTION_LENGTH_FIRST].offset, sizeof(value->length));
 		break;
 	}
 }
@@ -263,13 +318,16 @@ motion_put(
 			style->transform_own &= ~CSS_OWN_TRANSLATE;
 		}
 		break;
-	default:
+	case CSS_MOTION_SCALE:
 		if ((value->own & CSS_OWN_SCALE) != 0) {
 			memcpy(style->scale_own, value->scale, sizeof(style->scale_own));
 			style->transform_own |= CSS_OWN_SCALE;
 		} else {
 			style->transform_own &= ~CSS_OWN_SCALE;
 		}
+		break;
+	default:
+		memcpy((char *)style + motion_lengths[channel - MOTION_LENGTH_FIRST].offset, &value->length, sizeof(value->length));
 		break;
 	}
 	return 0;
@@ -289,9 +347,24 @@ motion_equal(
 	case CSS_MOTION_TRANSLATE:
 		return a->own == b->own && (a->own == 0 ||
 		    (memcmp(a->translate, b->translate, sizeof(a->translate)) == 0 && a->translate_z == b->translate_z));
-	default:
+	case CSS_MOTION_SCALE:
 		return a->own == b->own && (a->own == 0 || memcmp(a->scale, b->scale, sizeof(a->scale)) == 0);
+	default:
+		return a->length.unit == b->length.unit && a->length.value == b->length.value && a->length.offset == b->length.offset;
 	}
+}
+
+/* Whether a channel's value can move from one value to the other (a length only between pixels and percentages). */
+static int
+motion_interpolable(
+	int channel,
+	const struct motion_value *a,
+	const struct motion_value *b)
+{
+	if (channel < MOTION_LENGTH_FIRST)
+		return 1;
+	return (a->length.unit == CSS_UNIT_PX || a->length.unit == CSS_UNIT_PERCENT) &&
+	    (b->length.unit == CSS_UNIT_PX || b->length.unit == CSS_UNIT_PERCENT);
 }
 
 /* a + (b - a) * t. */
@@ -642,10 +715,15 @@ motion_mix(
 		out->translate[1] = motion_mix_length(&a->translate[1], &b->translate[1], t);
 		out->translate_z = motion_lerp(a->translate_z, b->translate_z, t);
 		break;
-	default:
+	case CSS_MOTION_SCALE:
 		out->own = a->own | b->own;
 		for (index = 0; index < 3; index++)
 			out->scale[index] = motion_lerp(a->scale[index], b->scale[index], t);
+		break;
+	default:
+		out->length = motion_mix_length(&a->length, &b->length, t);
+		if (motion_lengths[channel - MOTION_LENGTH_FIRST].nonnegative && out->length.unit == CSS_UNIT_PX && out->length.value < 0.0f)
+			out->length.value = 0.0f;
 		break;
 	}
 }
@@ -725,12 +803,27 @@ motion_name_matches(
 	return text[index] == '\0';
 }
 
-/* Finds the item of a style's transition lists that is a property's (the last that names it or all). */
+/* Whether a property name of a list names a channel's property: its own name, all, or the shorthand that sets it. */
+static int
+motion_item_names(
+	const char *text,
+	int channel)
+{
+	const char *shorthand;
+
+	if (motion_name_matches(text, motion_name(channel)) || motion_name_matches(text, "all"))
+		return 1;
+	if (channel < MOTION_LENGTH_FIRST)
+		return 0;
+	shorthand = motion_lengths[channel - MOTION_LENGTH_FIRST].shorthand;
+	return shorthand != NULL && motion_name_matches(text, shorthand);
+}
+
+/* Finds the item of a style's transition lists that is each channel's property's (the last that names it or all); the lists are read once. */
 static void
-motion_item(
+motion_items(
 	const struct css_style *style,
-	int channel,
-	struct motion_item *item)
+	struct motion_item items[MOTION_CHANNELS_ALL])
 {
 	char properties[MOTION_ITEMS][MOTION_TEXT];
 	char durations[MOTION_ITEMS][MOTION_TEXT];
@@ -741,30 +834,35 @@ motion_item(
 	int delay_count;
 	int timing_count;
 	int match;
+	int channel;
 	int index;
 
-	memset(item, 0, sizeof(*item));
+	memset(items, 0, MOTION_CHANNELS_ALL * sizeof(*items));
 	if (style->transition_duration == NULL && style->transition_delay == NULL)
 		return;
-	match = -1;
-	if (style->transition_property == NULL) {
-		match = 0;
-	} else {
+	property_count = 0;
+	if (style->transition_property != NULL)
 		property_count = motion_split(style->transition_property, properties);
-		for (index = 0; index < property_count; index++) {
-			if (motion_name_matches(properties[index], motion_names[channel]) || motion_name_matches(properties[index], "all"))
-				match = index;
-		}
-	}
-	if (match < 0)
-		return;
 	duration_count = motion_split(style->transition_duration, durations);
 	delay_count = motion_split(style->transition_delay, delays);
 	timing_count = motion_split(style->transition_timing, timings);
-	item->found = 1;
-	item->duration = duration_count != 0 ? motion_time(durations[match % duration_count]) : 0.0;
-	item->delay = delay_count != 0 ? motion_time(delays[match % delay_count]) : 0.0;
-	snprintf(item->timing, sizeof(item->timing), "%s", timing_count != 0 ? timings[match % timing_count] : "ease");
+	for (channel = 0; channel < MOTION_CHANNELS_ALL; channel++) {
+		match = -1;
+		if (style->transition_property == NULL) {
+			match = 0;
+		} else {
+			for (index = 0; index < property_count; index++) {
+				if (motion_item_names(properties[index], channel))
+					match = index;
+			}
+		}
+		if (match < 0)
+			continue;
+		items[channel].found = 1;
+		items[channel].duration = duration_count != 0 ? motion_time(durations[match % duration_count]) : 0.0;
+		items[channel].delay = delay_count != 0 ? motion_time(delays[match % delay_count]) : 0.0;
+		snprintf(items[channel].timing, sizeof(items[channel].timing), "%s", timing_count != 0 ? timings[match % timing_count] : "ease");
+	}
 }
 
 /* The hash of an element's address, in the slots of a table. */
@@ -851,6 +949,7 @@ motion_add(
 	if (record == NULL)
 		return NULL;
 	record->element = element;
+	record->born = motions->epoch;
 	motions->slots[motion_find_slot(motions, element)] = record;
 	motions->count++;
 	return record;
@@ -996,7 +1095,7 @@ motion_channel_apply(
 		run = NULL;
 	}
 	if (run == NULL || !motion_equal(kind, &run->to, &base)) {
-		if (eligible && item->duration > 0.0 && channel->moved) {
+		if (eligible && item->duration > 0.0 && channel->moved && motion_interpolable(kind, run != NULL ? &run->to : &channel->last, &base)) {
 			/* From what is shown now, or the last value when nothing runs. */
 			if (run != NULL)
 				motion_current(kind, run, now, &from, buffer);
@@ -1053,7 +1152,7 @@ css_motions_apply(
 	struct css_style *style)
 {
 	struct motion_record *record;
-	struct motion_item item;
+	struct motion_item items[MOTION_CHANNELS_ALL];
 	double now;
 	int eligible;
 	int animated;
@@ -1065,10 +1164,10 @@ css_motions_apply(
 	if (record == NULL && style->transition_duration == NULL && style->transition_delay == NULL)
 		return 0;
 	now = motion_now(motions);
+	motion_items(style, items);
 	any = 0;
-	for (kind = 0; kind < CSS_MOTION_CHANNELS; kind++) {
-		motion_item(style, kind, &item);
-		eligible = item.found && item.duration + item.delay > 0.0;
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
 		if (eligible)
 			any = 1;
 		if (record == NULL) {
@@ -1079,7 +1178,7 @@ css_motions_apply(
 				return ENOMEM;
 		}
 		animated = record->anim_seen && (record->anim_mask & (1 << kind)) != 0;
-		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &item, eligible, animated, now);
+		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &items[kind], eligible, animated, now);
 		if (error != 0)
 			return error;
 	}
@@ -1096,9 +1195,9 @@ css_motions_apply(
 		record->anim_live = 0;
 	}
 	if (!any && !record->anim_seen) {
-		for (kind = 0; kind < CSS_MOTION_CHANNELS && record->channel[kind].run == NULL; kind++)
+		for (kind = 0; kind < MOTION_CHANNELS_ALL && record->channel[kind].run == NULL; kind++)
 			;
-		if (kind == CSS_MOTION_CHANNELS)
+		if (kind == MOTION_CHANNELS_ALL)
 			motion_remove_slot(motions, motion_find_slot(motions, element));
 	} else {
 		record->anim_seen = 0;
@@ -1155,7 +1254,7 @@ css_motions_mark(
 		if (record == NULL)
 			continue;
 		touched = 0;
-		for (kind = 0; kind < CSS_MOTION_CHANNELS; kind++) {
+		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 			run = record->channel[kind].run;
 			if (run == NULL)
 				continue;
@@ -1181,15 +1280,47 @@ css_motions_mark(
 	return running;
 }
 
-/* The channel of a property's name (transform, translate or scale); -1 for any other. */
+/* A layout begins: the records made from now on are of its epoch. */
+void
+css_motions_layout_begin(
+	struct css_motions *motions)
+{
+	motions->epoch++;
+}
+
+/* The layout is made again, as a container's size was not known: forgets the records the layout made, which came from values that were not final. */
+void
+css_motions_layout_retry(
+	struct css_motions *motions)
+{
+	struct dom_element **found;
+	size_t index;
+	size_t count;
+
+	if (motions->count == 0U)
+		return;
+	found = malloc(motions->count * sizeof(*found));
+	if (found == NULL)
+		return;
+	count = 0;
+	for (index = 0; index < motions->capacity; index++) {
+		if (motions->slots[index] != NULL && motions->slots[index]->born == motions->epoch)
+			found[count++] = motions->slots[index]->element;
+	}
+	for (index = 0; index < count; index++)
+		motion_remove_slot(motions, motion_find_slot(motions, found[index]));
+	free(found);
+}
+
+/* The channel of a property's name (transform, translate, scale or one of the lengths); -1 for any other. */
 int
 css_motion_channel(
 	const char *name)
 {
 	int kind;
 
-	for (kind = 0; kind < CSS_MOTION_CHANNELS; kind++) {
-		if (strcmp(name, motion_names[kind]) == 0)
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		if (strcmp(name, motion_name(kind)) == 0)
 			return kind;
 	}
 	return -1;
@@ -1207,7 +1338,7 @@ css_motions_moved(
 {
 	const struct motion_record *record;
 
-	if (motions == NULL || channel < 0 || channel >= CSS_MOTION_CHANNELS)
+	if (motions == NULL || channel < 0 || channel >= MOTION_CHANNELS_ALL)
 		return -1;
 	record = motion_find(motions, element);
 	if (record == NULL || !record->channel[channel].has_last)
@@ -1234,7 +1365,7 @@ css_motions_cascade_style(
 	if (record == NULL)
 		return 0;
 	copied = 0;
-	for (kind = 0; kind < CSS_MOTION_CHANNELS; kind++) {
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		if (record->channel[kind].run == NULL)
 			continue;
 		if (!copied)
@@ -1260,7 +1391,7 @@ css_motions_running(
 			continue;
 		if (motions->slots[index]->anim_live)
 			return 1;
-		for (kind = 0; kind < CSS_MOTION_CHANNELS; kind++) {
+		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 			if (motions->slots[index]->channel[kind].run != NULL)
 				return 1;
 		}

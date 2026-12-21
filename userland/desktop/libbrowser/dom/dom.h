@@ -387,11 +387,15 @@ struct dom_past_names {
 	struct dom_past_name *entries;
 };
 
-/* What the layouts last reported of one property of an element that has a transition: a key of its value, and the pass that reported it. */
+/*
+ * What the layouts last reported of one property of an element that has a transition: a key of its value, the pass that reported it, and
+ * the pass whose walk made the record (0 when made otherwise; a record the walk made has no transition running from before it).
+ */
 struct dom_transition_record {
 	int32_t property;
 	uint32_t pass;
 	double key;
+	uint32_t born;
 };
 
 /*
@@ -414,6 +418,8 @@ struct dom_element {
 	uint32_t created;
 	/* The pass of the transition events of the last layout that had a box for the element (0 for none). */
 	uint32_t transition_box_pass;
+	/* Whether the element went out of the document since a layout last named its animation (named again, the animation starts anew). */
+	uint8_t animation_left;
 	struct dom_attribute *attributes;
 	size_t attribute_count;
 	size_t attribute_capacity;
@@ -469,6 +475,9 @@ struct dom_element {
 	struct vm_string *child_navigation;
 	/* The origin of the window that navigated it there (the embedder's struct bind_origin, allocated; NULL: its document's window). */
 	void *child_initiator;
+	/* The URL of the document that navigated it there, and the referrer policy it gave (a NET_REFERRER_*; 0: none); NULL: no referrer. */
+	char *child_referrer;
+	int child_referrer_policy;
 	/*
 	 * The session history of the frame: its entries (each with the origin of the document that made it) and the
 	 * navigation its document left for, kept by the embedder; NULL for none.  A document sees only the entries of
