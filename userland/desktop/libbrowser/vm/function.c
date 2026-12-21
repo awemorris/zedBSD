@@ -52,7 +52,7 @@ const struct vm_cell_type vm_function_type = {
 
 /* The cell type of environments: they hold their parent and their slots. */
 const struct vm_cell_type vm_env_type = {
-	"environment", function_env_trace, NULL, 0
+	"environment", function_env_trace, NULL, VM_CELL_SIZED
 };
 
 /* The cell type of script source metadata: it keeps its script's URLs alive, and nothing else. */
@@ -281,6 +281,7 @@ vm_function_create(
 		}
 
 		/* The already rooted code now owns the generated name. */
+		vm_heap_barrier(heap, &code->cell, code->name);
 		name = vm_value_cell(code->name);
 	}
 
@@ -357,6 +358,7 @@ vm_closure_create(
 	/* Publishes the captured environment under a root retained until all properties are complete. */
 	roots[1] = &function->object.cell;
 	function->env = env;
+	vm_heap_barrier(heap, &function->object.cell, env);
 
 	/* Ordinary constructors own a private prototype; class setup provides its own. */
 	if ((code->flags & VM_CODE_CONSTRUCTOR) != 0U && (code->flags & VM_CODE_CLASS) == 0U) {
@@ -384,6 +386,9 @@ vm_closure_create(
 	if ((code->flags & VM_CODE_ASYNC) != 0U && (code->flags & VM_CODE_GENERATOR) == 0U &&
 	    realm->intrinsics[VM_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE] != NULL)
 		function->object.prototype = realm->intrinsics[VM_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE];
+
+	/* The prototype chosen above was older than the function's properties. */
+	vm_heap_barrier(heap, &function->object.cell, function->object.prototype);
 
 cleanup:
 	/* Removes only this factory's successful root registrations. */

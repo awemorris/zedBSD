@@ -174,7 +174,7 @@ static int module_namespace_prevent_extensions(struct vm_object *object, int *al
 static const struct module_namespace_entry *module_namespace_find(struct vm_object *object, vm_value key);
 
 /* A namespace object's table is a cell the object's internal value holds. */
-static const struct vm_cell_type module_namespace_type = { "module-namespace", module_namespace_trace, NULL, 0 };
+static const struct vm_cell_type module_namespace_type = { "module-namespace", module_namespace_trace, NULL, VM_CELL_SIZED };
 
 /* A namespace object shows its exports as writable, enumerable, unconfigurable data and refuses every change. */
 static const struct vm_native_operations module_namespace_native = {
@@ -898,6 +898,7 @@ js_run_script_source(
 
 	/* The source metadata, before any closure can be made. */
 	function->source = metadata;
+	vm_heap_barrier_value(realm->heap, &function->object.cell, metadata);
 
 	/* The run. */
 	/* A module's top-level this is undefined; a classic script receives the global object. */
@@ -963,8 +964,10 @@ js_module_create(
 		meta = vm_object_create(realm->heap, NULL);
 		if (meta == NULL)
 			status = ENOMEM;
-		else
+		else {
 			vm_env_slots(created->env)[created->meta_slot] = vm_value_cell(meta);
+			vm_heap_barrier(realm->heap, &created->env->cell, &meta->cell);
+		}
 	}
 	/* A place for the module each import entry requests. */
 	if (status == 0 && created->import_count != 0) {
@@ -1028,6 +1031,7 @@ js_module_instantiate(
 		closure->source = module->function->source;
 		closure->scope = module->function->scope;
 		vm_env_slots(module->env)[module->functions[index].slot] = vm_value_cell(closure);
+		vm_heap_barrier(module->realm->heap, &module->env->cell, &closure->object.cell);
 	}
 	module->instantiated = 1;
 	return 0;
@@ -1041,6 +1045,7 @@ js_module_set_source(
 {
 	/* The module body's function makes every function of the module; the hoisted ones are made when the module is linked. */
 	module->function->source = source;
+	vm_heap_barrier_value(module->realm->heap, &module->function->object.cell, source);
 }
 
 /* Evaluates a module once, preserving its live bindings for subsequent reads. */
@@ -1238,6 +1243,7 @@ js_module_link_import(
 	if (binding == NULL)
 		return ENOMEM;
 	vm_env_slots(module->env)[import->slot] = vm_value_cell(binding);
+	vm_heap_barrier(module->realm->heap, &module->env->cell, &binding->cell);
 	import->linked = 1;
 	return 0;
 }
@@ -1520,6 +1526,7 @@ module_namespace_env(
 		return ENOMEM;
 	}
 	vm_env_slots(module->namespace_env)[0] = vm_value_cell(object);
+	vm_heap_barrier(heap, &module->namespace_env->cell, &object->cell);
 
 	/* The names that resolve to one binding, in code unit order. */
 	memset(&names, 0, sizeof(names));
@@ -1553,6 +1560,7 @@ module_namespace_env(
 	if (status == 0) {
 		table->count = 0;
 		object->internal = vm_value_cell(table);
+		vm_heap_barrier(heap, &object->cell, &table->cell);
 	}
 	for (index = 0; index < count && status == 0; index++) {
 		status = module_resolve(module, sorted[index].name, sorted[index].length, &found, &kind);
@@ -1573,6 +1581,8 @@ module_namespace_env(
 		if (status != 0)
 			break;
 		table->entries[index].env = target_env;
+		vm_heap_barrier_value(heap, &table->cell, table->entries[index].key);
+		vm_heap_barrier(heap, &table->cell, &target_env->cell);
 		table->entries[index].slot = found.namespace ? 0 : found.slot;
 		table->count = (uint32_t)index + 1U;
 	}

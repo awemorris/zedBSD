@@ -152,6 +152,7 @@ proxy_revocable(
 	/* The revoker's normal traced native data represents its private RevocableProxy slot. */
 	roots[2] = &revoker->object.cell;
 	revoker->data = proxy;
+	vm_heap_barrier_value(realm->heap, &revoker->object.cell, proxy);
 	pair = vm_object_create(realm->heap, realm->object_prototype);
 	if (pair == NULL) {
 		status = ENOMEM;

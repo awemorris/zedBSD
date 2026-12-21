@@ -43,6 +43,7 @@ static int tool_define_hooks(struct vm_realm *realm);
 static int tool_hook_gc(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_stress(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_stats(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_verify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /*
  * Runs a JavaScript file, or writes its syntax tree or its code, as the
@@ -390,7 +391,8 @@ tool_define_hook(
 
 /*
  * Defines the functions a heap test script uses: gc() collects, gcstress(on)
- * makes every allocation collect first, and heapstats() reports the heap.
+ * makes every allocation collect first, heapstats() reports the heap, and
+ * gcverify(mode) checks the write barrier at each collection.
  */
 static int
 tool_define_hooks(
@@ -404,6 +406,8 @@ tool_define_hooks(
 		error = tool_define_hook(realm, "gcstress", 1, tool_hook_stress);
 	if (error == 0)
 		error = tool_define_hook(realm, "heapstats", 0, tool_hook_stats);
+	if (error == 0)
+		error = tool_define_hook(realm, "gcverify", 1, tool_hook_verify);
 	return error;
 }
 
@@ -423,6 +427,36 @@ tool_hook_gc(
 	/* A full collection. */
 	vm_heap_collect(realm->heap);
 	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/*
+ * gcverify(mode): from the collection after the next, each one checks that
+ * every old cell referring to a new one has its card dirty.  A true mode (or
+ * 1) aborts at the first missing barrier, 2 reports each kind of one once,
+ * and false stops the checks.  The result is the count of missing barriers
+ * found so far.
+ */
+static int
+tool_hook_verify(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int mode;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The mode. */
+	mode = VM_GC_VERIFY_OFF;
+	if (count > 0 && vm_to_boolean(args[0]))
+		mode = VM_GC_VERIFY_ABORT;
+	if (count > 0 && vm_value_is_int32(args[0]) && vm_value_as_int32(args[0]) == VM_GC_VERIFY_REPORT)
+		mode = VM_GC_VERIFY_REPORT;
+	vm_heap_set_verify(realm->heap, mode, 0);
+	*result = vm_value_double((double)vm_heap_verify_violations(realm->heap));
 	return 0;
 }
 

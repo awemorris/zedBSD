@@ -55,7 +55,7 @@ const struct vm_cell_type vm_array_type = {
 
 /* The cell type of symbols: they hold their description. */
 const struct vm_cell_type vm_symbol_type = {
-	"symbol", object_symbol_trace, NULL, 0
+	"symbol", object_symbol_trace, NULL, VM_CELL_PRETENURE
 };
 
 /* The cell type of accessor pairs: they hold their getter and setter. */
@@ -543,7 +543,9 @@ vm_proxy_revoke(
 
 /*
  * Gives an object made by another file (a function, later a DOM node) its
- * empty shape and its prototype.
+ * empty shape and its prototype.  It is called right after the cell is
+ * allocated, with no allocation between, so the stores need no barrier (the
+ * cell is new); it allocates nothing itself, as the heap made the root shape.
  */
 int
 vm_object_init(
@@ -877,6 +879,7 @@ vm_object_define(
 
 		/* Stores the value; the length reaches past the index. */
 		object->elements[index] = value;
+		vm_heap_barrier_value(heap, &object->cell, value);
 		if (index >= object->length)
 			object->length = index + 1U;
 		object_sync_length(heap, object);
@@ -900,6 +903,7 @@ vm_object_define(
 
 		/* The value in its slot. */
 		object->slots[slot] = value;
+		vm_heap_barrier_value(heap, &object->cell, value);
 		return 0;
 	}
 
@@ -1727,6 +1731,7 @@ object_grow_slots(
  */
 int
 vm_object_add_shaped(
+	struct vm_heap *heap,
 	struct vm_object *object,
 	struct vm_shape *shape,
 	uint32_t slot,
@@ -1739,9 +1744,10 @@ vm_object_add_shaped(
 	if (error != 0)
 		return error;
 
-	/* The value, then the shape that names it. */
+	/* The value, then the shape that names it (a shape is never young: no barrier for it). */
 	object->slots[slot] = value;
 	object->shape = shape;
+	vm_heap_barrier_value(heap, &object->cell, value);
 
 	/* Succeeded: the property is there. */
 	return 0;
@@ -1829,9 +1835,10 @@ object_store_named(
 	if (error != 0)
 		goto cleanup;
 
-	/* The value, then the shape that names it. */
+	/* The value, then the shape that names it (the value may be newer than the object, which the allocation may have kept; a shape is never young). */
 	object->slots[slot] = value;
 	object->shape = shape;
+	vm_heap_barrier_value(heap, &object->cell, value);
 
 cleanup:
 	/* Published storage owns the property after temporary roots end. */

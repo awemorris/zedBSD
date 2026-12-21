@@ -174,6 +174,7 @@ vm_promise_resolving_functions(
 	if (function == NULL)
 		return ENOMEM;
 	function->data = vm_value_cell(record);
+	vm_heap_barrier(realm->heap, &function->object.cell, record);
 	*resolve = vm_value_cell(function);
 
 	/* The reject function. */
@@ -181,6 +182,7 @@ vm_promise_resolving_functions(
 	if (function == NULL)
 		return ENOMEM;
 	function->data = vm_value_cell(record);
+	vm_heap_barrier(realm->heap, &function->object.cell, record);
 	*reject = vm_value_cell(function);
 
 	/* Succeeded: the pair. */
@@ -662,6 +664,7 @@ promise_settle(
 	/* Its state and its value or reason. */
 	object->state = state;
 	object->result = value;
+	vm_heap_barrier_value(realm->heap, &object->object.cell, value);
 
 	/* Each waiting reaction is queued in the order it came, with the value or the reason. */
 	for (job = object->first; job != NULL; job = job->next) {
@@ -710,10 +713,12 @@ promise_add_job(
 			promise->first = job;
 		} else {
 			promise->last->next = job;
+			vm_heap_barrier(realm->heap, &promise->last->cell, job);
 		}
 
 		/* The job is the list's last now. */
 		promise->last = job;
+		vm_heap_barrier(realm->heap, &promise->object.cell, job);
 		return 0;
 	}
 

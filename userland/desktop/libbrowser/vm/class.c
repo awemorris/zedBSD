@@ -106,6 +106,8 @@ vm_class_setup(
 	function = (struct vm_function *)vm_value_as_cell(constructor);
 	function->object.prototype = constructor_parent;
 	function->data = vm_value_cell(made);
+	vm_heap_barrier(realm->heap, &function->object.cell, constructor_parent);
+	vm_heap_barrier(realm->heap, &function->object.cell, made);
 
 	/* constructor.prototype, fixed. */
 	key = vm_key_from_ascii(realm->heap, "prototype");
@@ -159,8 +161,10 @@ vm_define_method(
 
 	/* The function remembers where it lives (a bytecode method's data is its home object). */
 	method = (struct vm_function *)vm_value_as_cell(function);
-	if (method->code != NULL)
+	if (method->code != NULL) {
 		method->data = home;
+		vm_heap_barrier_value(realm->heap, &method->object.cell, home);
+	}
 
 	/* A method: a writable, configurable data property. */
 	object = (struct vm_object *)vm_value_as_cell(home);
@@ -568,6 +572,7 @@ vm_private_set(
 
 		/* A field takes the value. */
 		*property.value = value;
+		vm_heap_barrier_value(realm->heap, &property.holder->cell, value);
 
 		/* Succeeded: the ordinary writable private field holds the new value. */
 		return 0;

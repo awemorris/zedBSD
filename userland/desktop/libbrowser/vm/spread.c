@@ -246,6 +246,7 @@ vm_iter_start(
 	if (status != 0)
 		goto cleanup;
 	state->iterator = made;
+	vm_heap_barrier_value(realm->heap, &state->cell, made);
 	is_object = vm_value_is_object(made);
 	if (!is_object) {
 		status = vm_throw_type_error(realm, "Result of the Symbol.iterator method is not an object");
@@ -264,6 +265,7 @@ vm_iter_start(
 	status = vm_get(realm, made, key, &state->next);
 	if (status != 0)
 		goto cleanup;
+	vm_heap_barrier_value(realm->heap, &state->cell, state->next);
 
 	/* Succeeded: the iteration's state. */
 	*iterator = vm_value_cell(state);

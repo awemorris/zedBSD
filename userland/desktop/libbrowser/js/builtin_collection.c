@@ -484,6 +484,7 @@ collection_construct(
 	if (table == NULL)
 		return ENOMEM;
 	object->internal = vm_value_cell(table);
+	vm_heap_barrier(realm->heap, &object->cell, &table->cell);
 
 	/* The iterable's values or entries. */
 	status = collection_fill(realm, vm_value_cell(object), kind, js_argument(args, count, 0));
@@ -641,6 +642,8 @@ collection_set(
 	status = collection_put(table, collection_normalize(key), js_argument(args, count, 1));
 	if (status != 0)
 		return status;
+	vm_heap_barrier_value(realm->heap, &table->cell, key);
+	vm_heap_barrier_value(realm->heap, &table->cell, js_argument(args, count, 1));
 
 	/* Succeeded: this. */
 	*result = this_value;
@@ -682,6 +685,7 @@ collection_add(
 	status = collection_put(table, key, key);
 	if (status != 0)
 		return status;
+	vm_heap_barrier_value(realm->heap, &table->cell, key);
 
 	/* Succeeded: this. */
 	*result = this_value;

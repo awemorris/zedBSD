@@ -2008,6 +2008,7 @@ js_builtin_install_typed(
 		if (error != 0)
 			return error;
 		constructor->object.prototype = &base->object;
+		vm_heap_barrier(realm->heap, &constructor->object.cell, &base->object.cell);
 		error = js_builtin_value(realm, &constructor->object, "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
 		if (error == 0)
 			error = js_builtin_value(realm, prototype, "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);

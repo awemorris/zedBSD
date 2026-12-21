@@ -278,6 +278,7 @@ string_construct(
 		return status;
 	wrapper = (struct vm_object *)vm_value_as_cell(wrapped);
 	wrapper->prototype = prototype;
+	vm_heap_barrier(realm->heap, &wrapper->cell, &prototype->cell);
 
 	/* Succeeded: the object. */
 	*result = wrapped;

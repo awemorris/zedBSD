@@ -1083,6 +1083,9 @@ template_fill_cell(
 		target->constants[constant] = vm_value_cell(made[child]);
 	}
 
+	/* The unit may be older than the cells made for it. */
+	vm_heap_barrier_owner(heap, &target->cell);
+
 	/* Succeeded: the unit is filled. */
 	return 0;
 }

@@ -40,7 +40,7 @@ static int dump_find(const struct vm_code **list, uint32_t count, const struct v
 
 /* The cell type of code units: they hold their constants and their name. */
 const struct vm_cell_type vm_code_type = {
-	"code", code_trace, code_finalize, VM_CELL_LAZY_SWEEP
+	"code", code_trace, code_finalize, VM_CELL_LAZY_SWEEP | VM_CELL_PRETENURE
 };
 
 /* The opcodes: their names and operands, in the order of enum vm_opcode. */
@@ -343,8 +343,6 @@ vm_code_fill(
 	struct vm_position *positions;
 	int error;
 
-	UNUSED_PARAMETER(heap);
-
 	/* Only a stub that was not filled is filled. */
 	*bad_offset = 0;
 	if ((stub->flags & VM_CODE_LAZY) == 0U)
@@ -401,6 +399,7 @@ vm_code_fill(
 	stub->parameter_count = model->parameter_count;
 	stub->arguments_register = model->arguments_register;
 	stub->flags = model->flags & ~(VM_CODE_LAZY | VM_CODE_SHARED);
+	vm_heap_barrier_owner(heap, &stub->cell);
 
 	/* Succeeded: the stub is a code unit. */
 	return 0;

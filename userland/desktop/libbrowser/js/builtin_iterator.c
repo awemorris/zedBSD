@@ -216,6 +216,7 @@ js_iterator_create_regexp_string(
 	object = (struct vm_object *)vm_value_as_cell(*result);
 	state = (struct iterator_state *)vm_value_as_cell(object->internal);
 	state->input = vm_value_cell(string);
+	vm_heap_barrier(realm->heap, &state->cell, &string->cell);
 
 	/* Succeeded: the iterator. */
 	return 0;

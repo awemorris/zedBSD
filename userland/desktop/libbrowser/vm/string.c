@@ -78,7 +78,7 @@ static const void *string_characters(const struct vm_string *string);
 const struct vm_cell_type vm_string_type = {
 	"string",
 	string_trace,
-	NULL, 0
+	NULL, VM_CELL_SIZED
 };
 
 /*
@@ -88,7 +88,7 @@ const struct vm_cell_type vm_string_type = {
 static const struct vm_cell_type string_buffer_type = {
 	"string buffer",
 	NULL,
-	NULL, 0
+	NULL, VM_CELL_SIZED
 };
 
 /*
