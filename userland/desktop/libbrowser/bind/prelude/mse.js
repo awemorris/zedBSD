@@ -13,24 +13,29 @@
     mediaPost(function () { target.dispatchEvent(new mediaEvent(type)); });
   }
   function mseDOM(message, name) { return new DOMException(message, name); }
+  // The handlers of the on<type> attributes: object -> (type -> { fn: the function, by: native.incumbent() of the script that set it }),
+  // kept out of the page's reach, with the token.
+  var mseHandlers = new SAFE_WEAK_MAP();
   function mseHandlerAttributes(C, types) {
     types.forEach(function (type) {
       Object.defineProperty(C.prototype, 'on' + type, {
         get: function () {
-          var entry = this._h[type];
+          var all = WEAK_MAP_GET(mseHandlers, this), entry = all && all[type];
           return entry ? entry.fn : null;
         },
         set: function (fn) {
-          var entry = this._h[type], target = this;
+          var target = this, all = WEAK_MAP_GET(mseHandlers, this), entry;
+          if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(mseHandlers, this, all); }
+          entry = all[type];
           if (!entry) {
             entry = { fn: null, by: null };
-            this._h[type] = entry;
+            all[type] = entry;
             this.addEventListener(type, function (event) {
               if (typeof entry.fn === 'function') native.callAs(entry.by, entry.fn, target, event);
             });
           }
           entry.fn = typeof fn === 'function' ? fn : null;
-          entry.by = native.incumbent();
+          entry.by = entry.fn !== null ? native.incumbent() : null;
         },
         enumerable: true,
         configurable: true
@@ -52,7 +57,6 @@
       super();
       hidden(this, '_items', []);
       hidden(this, '_n', 0);
-      hidden(this, '_h', {});
     }
     get length() { return this._items.length; }
     item(index) {
@@ -101,7 +105,6 @@
       hidden(this, '_windowEnd', Infinity);
       hidden(this, '_inSegment', false);
       hidden(this, '_removing', false);
-      hidden(this, '_h', {});
     }
     get mode() { return 'segments'; }
     set mode(value) {
@@ -289,7 +292,6 @@
       hidden(this, '_id', 0);
       hidden(this, '_state', 'closed');
       hidden(this, '_element', null);
-      hidden(this, '_h', {});
       hidden(this, '_sb', new SourceBufferList(mseListToken));
       hidden(this, '_active', new SourceBufferList(mseListToken));
     }

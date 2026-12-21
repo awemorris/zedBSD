@@ -20,7 +20,7 @@
         var self = this;
         vvCheck(this);
         vvHandlers[type] = (typeof f === 'function' || (f !== null && typeof f === 'object')) ? f : null;
-        vvSetters[type] = native.incumbent();
+        vvSetters[type] = vvHandlers[type] ? native.incumbent() : null;
         if (vvHandlers[type] && !wrapper) {
           wrapper = function (e) { var h = vvHandlers[type]; if (typeof h === 'function') return native.callAs(vvSetters[type], h, self, e); };
           EventTarget.prototype.addEventListener.call(self, type, wrapper);

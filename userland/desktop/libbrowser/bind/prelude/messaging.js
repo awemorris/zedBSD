@@ -44,29 +44,31 @@
     }
     if (!written) dropItem(item);
   }
+  // The onmessage handler of each port: { f: the function, t: native.incumbent() of the script that set it, l: whether the listener is put }.
+  // It is kept here, out of the page's reach, with the token.
+  var PORT_ONMESSAGE = new SAFE_WEAK_MAP();
   class MessagePort extends EventTarget {
     constructor(key) {
       if (key !== KEY) throw new TypeError('Illegal constructor');
       super();
-      hidden(this, '_peer', null); hidden(this, '_open', true); hidden(this, '_onmessage', null);
+      hidden(this, '_peer', null); hidden(this, '_open', true);
       hidden(this, '_started', false); hidden(this, '_pending', false); hidden(this, '_queue', []);
       // The number of the end this port is, once it crosses agents (0: its pair is in this heap); whether it was transferred.
       hidden(this, '_id', 0); hidden(this, '_neutered', false);
       // The number of the next message of the end to put in the queue, and the messages that arrived before it (number -> message).
       hidden(this, '_next', 1); hidden(this, '_early', null);
-      hidden(this, '_handler', null); hidden(this, '_onmessageerror', null);
-      // The token of the script that set onmessage (native.incumbent()), the incumbent while the handler runs.
-      hidden(this, '_onmessageBy', null);
+      hidden(this, '_onmessageerror', null);
     }
-    get onmessage() { return this._onmessage; }
+    get onmessage() { var h = WEAK_MAP_GET(PORT_ONMESSAGE, this); return h ? h.f : null; }
     set onmessage(f) {
-      var self = this;
-      this._onmessage = typeof f === 'function' ? f : null;
-      this._onmessageBy = native.incumbent();
+      var self = this, h = WEAK_MAP_GET(PORT_ONMESSAGE, this);
+      if (!h) { h = { f: null, t: null, l: false }; WEAK_MAP_SET(PORT_ONMESSAGE, this, h); }
+      h.f = typeof f === 'function' ? f : null;
+      h.t = h.f !== null ? native.incumbent() : null;
       // The handler is a listener of the message event, put in the order of the listeners when it is first set.
-      if (this._onmessage !== null && this._handler === null) {
-        hidden(this, '_handler', function (e) { var h = self._onmessage; if (typeof h === 'function') native.callAs(self._onmessageBy, h, self, e); });
-        this.addEventListener('message', this._handler);
+      if (h.f !== null && !h.l) {
+        h.l = true;
+        this.addEventListener('message', function (e) { var c = WEAK_MAP_GET(PORT_ONMESSAGE, self); if (c && typeof c.f === 'function') native.callAs(c.t, c.f, self, e); });
       }
       this.start();
     }

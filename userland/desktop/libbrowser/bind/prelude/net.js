@@ -27,14 +27,14 @@
   // The event handlers (onload and the like) that XMLHttpRequest and FileReader call themselves (fire below), by object and type: each
   // is { f: the function, t: native.incumbent() of the script that set it }, and fire calls f with that script's realm as the
   // incumbent (HTML's callback context), as the browser calls the handlers of its own objects.
-  var OWN_HANDLERS = new WeakMap(), WEAK_MAP_GET = Function.prototype.call.bind(WeakMap.prototype.get), WEAK_MAP_SET = Function.prototype.call.bind(WeakMap.prototype.set);
+  var OWN_HANDLERS = new WeakMap(), OBJECT_CREATE = Object.create, WEAK_MAP_GET = Function.prototype.call.bind(WeakMap.prototype.get), WEAK_MAP_SET = Function.prototype.call.bind(WeakMap.prototype.set);
   function ownHandlers(proto, types) {
     types.forEach(function (type) {
       Object.defineProperty(proto, 'on' + type, {
         get: function () { var all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type]; return h ? h.f : null; },
         set: function (v) {
           var all = WEAK_MAP_GET(OWN_HANDLERS, this);
-          if (!all) { all = Object.create(null); WEAK_MAP_SET(OWN_HANDLERS, this, all); }
+          if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(OWN_HANDLERS, this, all); }
           all[type] = typeof v === 'function' || (typeof v === 'object' && v !== null) ? { f: v, t: native.incumbent() } : null;
         },
         configurable: true, enumerable: true

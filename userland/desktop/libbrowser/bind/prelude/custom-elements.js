@@ -45,13 +45,18 @@
       if (typeof C === 'function' && Object.getPrototypeOf(C) === Native) Object.setPrototypeOf(C, HTMLElementCtor);
     });
 
+    // What a definition keeps out of the page's reach (the page can reach the definition by the element's _ce): the callbacks and the
+    // token of the script that defined it (native.incumbent()). An _ce the page made up is not in it, and runs nothing.
+    var CE_PRIVATE = new SAFE_WEAK_MAP();
     // The callbacks run with the realm of the script that defined the element as the incumbent (HTML's callback context).
     function callback(element, name, args) {
-      var definition = element._ce, f = definition && definition.callbacks[name];
+      var p = WEAK_MAP_GET(CE_PRIVATE, element._ce), f;
+      if (!p) return;
+      f = p.callbacks[name];
       if (typeof f !== 'function') return;
       try {
-        if (args.length === 0) native.callAs(definition.by, f, element);
-        else native.callAs(definition.by, f, element, args[0], args[1], args[2], args[3]);
+        if (args.length === 0) native.callAs(p.by, f, element);
+        else native.callAs(p.by, f, element, args[0], args[1], args[2], args[3]);
       } catch (e) { report(e); }
     }
     function connect(element) {
@@ -171,7 +176,7 @@
       roots.forEach(watch);
     }
     function define(name, ctor) {
-      var proto, callbacks = {}, names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback'], list, i, definition;
+      var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback'], list, i, definition;
       name = String(name);
       if (typeof ctor !== 'function') throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The callback provided as parameter 2 is not a constructor.");
       if (!validName(name)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError');
@@ -181,7 +186,8 @@
       for (i = 0; i < names.length; i++) callbacks[names[i]] = proto ? proto[names[i]] : undefined;
       list = ctor.observedAttributes;
       list = list && typeof callbacks.attributeChangedCallback === 'function' ? Array.from(list).map(String) : [];
-      definition = { name: name, ctor: ctor, callbacks: callbacks, observedAttributes: list, by: native.incumbent() };
+      definition = { name: name, ctor: ctor, observedAttributes: list };
+      WEAK_MAP_SET(CE_PRIVATE, definition, { by: native.incumbent(), callbacks: callbacks });
       byName.set(name, definition);
       byCtor.set(ctor, definition);
       for (i = 0; i < list.length && !unfiltered; i++) {

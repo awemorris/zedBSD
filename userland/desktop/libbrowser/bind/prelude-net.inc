@@ -25,14 +25,14 @@ static const char prelude_net_source_0[] =
 	"  // The event handlers (onload and the like) that XMLHttpRequest and FileReader call themselves (fire below), by object and type: each\n"
 	"  // is { f: the function, t: native.incumbent() of the script that set it }, and fire calls f with that script's realm as the\n"
 	"  // incumbent (HTML's callback context), as the browser calls the handlers of its own objects.\n"
-	"  var OWN_HANDLERS = new WeakMap(), WEAK_MAP_GET = Function.prototype.call.bind(WeakMap.prototype.get), WEAK_MAP_SET = Function.prototype.call.bind(WeakMap.prototype.set);\n"
+	"  var OWN_HANDLERS = new WeakMap(), OBJECT_CREATE = Object.create, WEAK_MAP_GET = Function.prototype.call.bind(WeakMap.prototype.get), WEAK_MAP_SET = Function.prototype.call.bind(WeakMap.prototype.set);\n"
 	"  function ownHandlers(proto, types) {\n"
 	"    types.forEach(function (type) {\n"
 	"      Object.defineProperty(proto, 'on' + type, {\n"
 	"        get: function () { var all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type]; return h ? h.f : null; },\n"
 	"        set: function (v) {\n"
 	"          var all = WEAK_MAP_GET(OWN_HANDLERS, this);\n"
-	"          if (!all) { all = Object.create(null); WEAK_MAP_SET(OWN_HANDLERS, this, all); }\n"
+	"          if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(OWN_HANDLERS, this, all); }\n"
 	"          all[type] = typeof v === 'function' || (typeof v === 'object' && v !== null) ? { f: v, t: native.incumbent() } : null;\n"
 	"        },\n"
 	"        configurable: true, enumerable: true\n"
@@ -273,9 +273,9 @@ static const char prelude_net_source_0[] =
 	"  class Blob {\n"
 	"    constructor(parts, options) {\n"
 	"      var list = [], total = 0, bytes, at = 0;\n"
-	"      if (parts !== undefined && parts !== null) {\n"
-	"        if (typeof parts !== 'object' || typeof parts[Symbol.iterator] !== 'function')\n";
+	"      if (parts !== undefined && parts !== null) {\n";
 static const char prelude_net_source_1[] =
+	"        if (typeof parts !== 'object' || typeof parts[Symbol.iterator] !== 'function')\n"
 	"          throw new TypeError(\"Failed to construct 'Blob': The provided value cannot be converted to a sequence.\");\n"
 	"        Array.from(parts).forEach(function (p) { var b = partBytes(p); list.push(b); total += b.length; });\n"
 	"      }\n"
@@ -563,9 +563,9 @@ static const char prelude_net_source_1[] =
 	"      hidden(this, '_url', '');\n"
 	"      hidden(this, '_redirected', false);\n"
 	"      hidden(this, '_type', 'default');\n"
-	"    }\n"
-	"    get status() { return this._status; }\n";
+	"    }\n";
 static const char prelude_net_source_2[] =
+	"    get status() { return this._status; }\n"
 	"    get ok() { return this._status >= 200 && this._status < 300; }\n"
 	"    get statusText() { return this._statusText; }\n"
 	"    get headers() { return this._headers; }\n"
@@ -867,10 +867,10 @@ static const char prelude_net_source_2[] =
 	"    get withCredentials() { return this._withCredentials; }\n"
 	"    set withCredentials(v) { this._withCredentials = !!v; }\n"
 	"    get timeout() { return this._timeout; }\n"
-	"    set timeout(v) { this._timeout = Number(v) || 0; }\n"
-	"    get responseType() { return this._responseType; }\n"
-	"    set responseType(v) {\n";
+	"    set timeout(v) { this._timeout = Number(v) || 0; }\n";
 static const char prelude_net_source_3[] =
+	"    get responseType() { return this._responseType; }\n"
+	"    set responseType(v) {\n"
 	"      if (this._state >= 3) throw new DOMException(\"Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be set if the object's state is LOADING or DONE.\", 'InvalidStateError');\n"
 	"      this._responseType = String(v);\n"
 	"    }\n"
