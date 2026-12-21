@@ -174,6 +174,7 @@ png_image_finish_read(
 	unsigned char *raw;
 	unsigned char *pass_raw;
 	unsigned char *out;
+	const unsigned char *source;
 	unsigned char rgba[4];
 	uLongf raw_length;
 	size_t expected_length;
@@ -185,6 +186,7 @@ png_image_finish_read(
 	unsigned bits;
 	unsigned pass;
 	unsigned pass_count;
+	unsigned direct;
 	png_uint_32 start_x;
 	png_uint_32 start_y;
 	png_uint_32 step_x;
@@ -271,6 +273,15 @@ png_image_finish_read(
 	if (row_stride < 0)
 		stride = (size_t)(-(long)row_stride);
 
+	/* Rows already in the caller's format: RGBA8 as it is (1), or RGB8 without a transparent colour with alpha added (2). */
+	direct = 0U;
+	if (!control->interlaced && control->depth == 8U && image->format == PNG_FORMAT_RGBA) {
+		if (control->type == PNG_TYPE_RGBA)
+			direct = 1U;
+		if (control->type == PNG_TYPE_RGB && !control->has_transparent)
+			direct = 2U;
+	}
+
 	/* Each pass is unfiltered alone, then its pixels are scattered into their full-image rows and columns. */
 	raw_at = 0;
 	for (pass = 0; pass < pass_count; pass++) {
@@ -309,9 +320,25 @@ png_image_finish_read(
 			out = (unsigned char *)buffer + (size_t)image_y * stride;
 			if (row_stride < 0)
 				out = (unsigned char *)buffer + (size_t)(control->height - 1U - image_y) * stride;
+
+			/* A row that needs no conversion. */
+			source = pass_raw + (size_t)y * (row_bytes + 1U) + 1U;
+			if (direct == 1U) {
+				memcpy(out, source, (size_t)pass_width * 4U);
+				continue;
+			}
+			if (direct == 2U) {
+				for (x = 0; x < pass_width; x++) {
+					out[(size_t)x * 4U] = source[(size_t)x * 3U];
+					out[(size_t)x * 4U + 1U] = source[(size_t)x * 3U + 1U];
+					out[(size_t)x * 4U + 2U] = source[(size_t)x * 3U + 2U];
+					out[(size_t)x * 4U + 3U] = 255U;
+				}
+				continue;
+			}
 			for (x = 0; x < pass_width; x++) {
 				image_x = start_x + x * step_x;
-				png_pixel(control, pass_raw + (size_t)y * (row_bytes + 1U) + 1U, x, rgba);
+				png_pixel(control, source, x, rgba);
 				png_store(image->format, rgba, background,
 				    out + (size_t)image_x * PNG_IMAGE_SAMPLE_CHANNELS(image->format));
 			}
@@ -672,11 +699,14 @@ png_unfilter(
 {
 	unsigned char *row;
 	const unsigned char *above;
-	unsigned left;
-	unsigned up;
-	unsigned corner;
-	png_uint_32 y;
+	size_t head;
 	size_t index;
+	png_uint_32 y;
+
+	/* The first bytes of a row have no pixel to their left. */
+	head = pixel_bytes;
+	if (head > row_bytes)
+		head = row_bytes;
 
 	/* Row by row, each after the one above is done. */
 	for (y = 0; y < height; y++) {
@@ -685,37 +715,46 @@ png_unfilter(
 		if (y > 0U)
 			above = row - (row_bytes + 1U);
 
-		/* Each byte from the ones to its left and above (zero past the edges). */
-		for (index = 0; index < row_bytes; index++) {
-			left = 0;
-			if (index >= pixel_bytes)
-				left = row[index - pixel_bytes];
-			up = 0;
-			if (above != NULL)
-				up = above[index];
-			corner = 0;
-			if (above != NULL && index >= pixel_bytes)
-				corner = above[index - pixel_bytes];
-
-			/* The row's filter. */
-			switch (row[-1]) {
-			case 0:
+		/* One switch for the row's filter, then a loop of its own. */
+		switch (row[-1]) {
+		case 0:
+			break;
+		case 1:
+			for (index = head; index < row_bytes; index++)
+				row[index] = (unsigned char)(row[index] + row[index - pixel_bytes]);
+			break;
+		case 2:
+			if (above == NULL)
 				break;
-			case 1:
-				row[index] = (unsigned char)(row[index] + left);
+			for (index = 0; index < row_bytes; index++)
+				row[index] = (unsigned char)(row[index] + above[index]);
+			break;
+		case 3:
+			if (above == NULL) {
+				for (index = head; index < row_bytes; index++)
+					row[index] = (unsigned char)(row[index] + (row[index - pixel_bytes] >> 1));
 				break;
-			case 2:
-				row[index] = (unsigned char)(row[index] + up);
-				break;
-			case 3:
-				row[index] = (unsigned char)(row[index] + ((left + up) >> 1));
-				break;
-			case 4:
-				row[index] = (unsigned char)(row[index] + png_paeth((unsigned char)left, (unsigned char)up, (unsigned char)corner));
-				break;
-			default:
-				return 1;
 			}
+			for (index = 0; index < head; index++)
+				row[index] = (unsigned char)(row[index] + (above[index] >> 1));
+			for (index = head; index < row_bytes; index++)
+				row[index] = (unsigned char)(row[index] + ((row[index - pixel_bytes] + above[index]) >> 1));
+			break;
+		case 4:
+			if (above == NULL) {
+				/* Nothing above: the predictor is the byte to the left. */
+				for (index = head; index < row_bytes; index++)
+					row[index] = (unsigned char)(row[index] + row[index - pixel_bytes]);
+				break;
+			}
+			for (index = 0; index < head; index++)
+				row[index] = (unsigned char)(row[index] + png_paeth(0, above[index], 0));
+			for (index = head; index < row_bytes; index++)
+				row[index] = (unsigned char)(row[index] +
+				    png_paeth(row[index - pixel_bytes], above[index], above[index - pixel_bytes]));
+			break;
+		default:
+			return 1;
 		}
 	}
 
