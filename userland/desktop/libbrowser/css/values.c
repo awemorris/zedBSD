@@ -1404,15 +1404,20 @@ const char *
 css_property_name(
 	size_t index)
 {
-	size_t at;
+	static size_t count;
+	size_t counted;
 
-	/* Counts up to the index, stopping at the table's end. */
-	for (at = 0; at < index; at++) {
-		if (values_names[at].name == NULL)
-			return NULL;
+	/* Counts the table once; the count is stored whole, so another thread never reads a partial one. */
+	if (count == 0) {
+		counted = 0;
+		while (values_names[counted].name != NULL)
+			counted++;
+		count = counted;
 	}
 
 	/* Succeeded: the name, or NULL at the end. */
+	if (index >= count)
+		return NULL;
 	return values_names[index].name;
 }
 

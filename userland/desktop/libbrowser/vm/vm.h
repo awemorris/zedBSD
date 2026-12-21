@@ -870,6 +870,8 @@ void vm_heap_add_weak(struct vm_heap *heap, struct vm_cell *cell, const struct v
 void vm_heap_mark_ephemeron(struct vm_heap *heap, struct vm_cell *key, vm_value value);
 int vm_heap_is_marked(struct vm_heap *heap, struct vm_cell *cell);
 int vm_heap_add_root(struct vm_heap *heap, struct vm_cell **slot);
+struct vm_code *vm_heap_kept_code(struct vm_heap *heap, const void *key);
+void vm_heap_keep_code(struct vm_heap *heap, const void *key, struct vm_code *code);
 void vm_heap_remove_root(struct vm_heap *heap, struct vm_cell **slot);
 int vm_heap_add_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);
 void vm_heap_remove_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);

@@ -113,6 +113,86 @@ js_builtin_evaluate(
 }
 
 /*
+ * Runs the code kept in the realm's heap under a key, as a script of the
+ * realm, and stores its completion value; ENOENT when nothing is kept.
+ */
+int
+js_builtin_run_kept(
+	struct vm_realm *realm,
+	const void *key,
+	vm_value *result)
+{
+	struct vm_code *code;
+	struct vm_function *closure;
+
+	/* The compiled code, which does not depend on the realm it was compiled for. */
+	code = vm_heap_kept_code(realm->heap, key);
+	if (code == NULL)
+		return ENOENT;
+
+	/* The program as a script of this realm. */
+	closure = vm_closure_create(realm, code, NULL);
+	if (closure == NULL)
+		return ENOMEM;
+	closure->source = VM_VALUE_UNDEFINED;
+	return vm_call(realm, vm_value_cell(closure), vm_value_cell(realm->global), NULL, 0, result);
+}
+
+/*
+ * Evaluates the browser's own source text as js_builtin_evaluate does, and
+ * keeps its compiled code in the realm's heap under a key, so that
+ * js_builtin_run_kept runs it in the other realms of the heap without
+ * parsing it again.  One key stands for one source and one strictness.
+ */
+int
+js_builtin_evaluate_keep(
+	struct vm_realm *realm,
+	const void *key,
+	const struct vm_string *source,
+	int strict,
+	vm_value *result)
+{
+	struct wb_units units;
+	struct js_program program;
+	struct js_syntax_error error;
+	struct vm_function *function;
+	char message[200];
+	int status;
+
+	/* The source's characters. */
+	wb_units_init(&units);
+	status = vm_string_append_units(source, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* The tree, then the code; the tree points into the characters, which are released after the code is made. */
+	*result = VM_VALUE_UNDEFINED;
+	status = js_parse(units.data, units.length, (strict ? JS_PARSE_STRICT : 0U) | JS_PARSE_NO_SOURCE, &program, &error);
+	if (status == 0) {
+		status = js_compile(realm, &program, &function, &error);
+		js_program_release(&program);
+	}
+	wb_units_release(&units);
+
+	/* A syntax error is a SyntaxError; what is not supported yet an Error. */
+	if (status == EINVAL && error.unsupported)
+		return vm_throw_error(realm, VM_ERROR_PLAIN, error.message);
+	if (status == EINVAL) {
+		snprintf(message, sizeof(message), "%s", error.message);
+		return vm_throw_error(realm, VM_ERROR_SYNTAX, message);
+	}
+	if (status != 0)
+		return status;
+
+	/* The code is kept for the other realms of the heap, then run in this one. */
+	vm_heap_keep_code(realm->heap, key, function->code);
+	function->source = VM_VALUE_UNDEFINED;
+	return vm_call(realm, vm_value_cell(function), vm_value_cell(realm->global), NULL, 0, result);
+}
+
+/*
  * Evaluates source text made at run time (eval, the Function constructor) as
  * js_builtin_evaluate does, and gives the code the metadata of the script that
  * is running: its URL and whether its errors are muted, marked as made at run

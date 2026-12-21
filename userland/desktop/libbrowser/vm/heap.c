@@ -19,6 +19,7 @@
  */
 
 #include "vm/internal.h"
+#include "vm/bytecode.h"
 #include "base/os-system.h"
 #include "base/os-time.h"
 #include "base/stats.h"
@@ -663,6 +664,45 @@ vm_heap_add_root(
 
 	/* Succeeded: the slot is a root until removed. */
 	return 0;
+}
+
+/*
+ * Finds the code kept under a key, or NULL when none is.
+ */
+struct vm_code *
+vm_heap_kept_code(
+	struct vm_heap *heap,
+	const void *key)
+{
+	unsigned index;
+
+	for (index = 0; index < VM_KEPT_CODE_MAX; index++) {
+		if (heap->kept_codes[index] != NULL && heap->kept_keys[index] == key)
+			return heap->kept_codes[index];
+	}
+	return NULL;
+}
+
+/*
+ * Keeps compiled code under a key, alive as long as the heap.
+ *
+ * A full table keeps nothing; the caller still has the code to run.
+ */
+void
+vm_heap_keep_code(
+	struct vm_heap *heap,
+	const void *key,
+	struct vm_code *code)
+{
+	unsigned index;
+
+	for (index = 0; index < VM_KEPT_CODE_MAX; index++) {
+		if (heap->kept_codes[index] == NULL) {
+			heap->kept_keys[index] = key;
+			heap->kept_codes[index] = code;
+			return;
+		}
+	}
 }
 
 /*
@@ -1701,6 +1741,12 @@ heap_mark_roots(
 	slots = heap->roots.items;
 	for (index = 0; index < heap->roots.count; index++)
 		vm_heap_mark(heap, *slots[index]);
+
+	/* The compiled sources kept for the realms of this heap. */
+	for (index = 0; index < VM_KEPT_CODE_MAX; index++) {
+		if (heap->kept_codes[index] != NULL)
+			vm_heap_mark(heap, &heap->kept_codes[index]->cell);
+	}
 
 	/* The agent's microtasks and the realms with rejections waiting. */
 	vm_jobs_trace(heap);
