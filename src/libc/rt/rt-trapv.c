@@ -12,6 +12,9 @@
  * plain operation.  An overflow ends the program with abort().  They are in
  * a member of their own so that a program that never traps does not link the
  * abort call.
+ *
+ * This file is a member of libzedbsd-builtins.a, which the system's C
+ * compiler and the zedBSD compiler both build and link.
  */
 
 #include <stdint.h>

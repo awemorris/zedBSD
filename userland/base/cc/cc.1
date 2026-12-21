@@ -1064,8 +1064,13 @@ The start file of a dynamic program.
 .TQ
 .I sysroot/usr/lib/libzedbsd-compiler-rt.a
 .TQ
-.I sysroot/usr/lib/libclang_rt.builtins.a
+.I sysroot/usr/lib/libzedbsd-builtins.a
 The archives of a static link, in this order, read as one group.
+A sysroot that has no
+.I libzedbsd-builtins.a
+supplies
+.I libclang_rt.builtins.a
+in its place.
 .TP
 .I sysroot/usr/lib/libc.so
 The shared C library of a dynamic link.

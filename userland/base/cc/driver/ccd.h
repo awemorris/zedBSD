@@ -152,7 +152,7 @@ struct ccd_target_paths {
 	const char *library_dirs[2];	/* <sysroot>/usr/lib, <sysroot>/lib */
 	const char *crt_static;		/* <sysroot>/usr/lib/crt0.o */
 	const char *crt_dynamic;	/* <sysroot>/usr/lib/crt1.o */
-	const char *static_libraries[4];	/* libm.a, libc.a, libzedbsd-compiler-rt.a, libclang_rt.builtins.a under <sysroot>/usr/lib */
+	const char *static_libraries[4];	/* libm.a, libc.a, libzedbsd-compiler-rt.a, libzedbsd-builtins.a (libclang_rt.builtins.a when the sysroot has no such archive) under <sysroot>/usr/lib */
 	const char *shared_libc;	/* <sysroot>/usr/lib/libc.so */
 	const char *interpreter;	/* "/lib/ld.so" (never sysroot-prefixed: it is the run-time path) */
 	uint64_t stack_size;		/* 0x100000 */

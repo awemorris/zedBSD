@@ -23,6 +23,9 @@
  * Values referenced: IEEE 754-2019 3.4 (the bit layout of binary32 and
  * binary64), 4.3.1 (round to nearest, ties to even) and 5.4.1 (the
  * conversion to an integer).
+ *
+ * This file is a member of libzedbsd-builtins.a, which the system's C
+ * compiler and the zedBSD compiler both build and link.
  */
 
 #include <stdint.h>
