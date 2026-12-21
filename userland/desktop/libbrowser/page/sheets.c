@@ -1391,6 +1391,8 @@ sheets_free(
 /*
  * Fires the load (or error) event of the links whose sheets arrived since
  * the last styling; a handler may change the document, which styles it again.
+ * A layout or a script of the page that styled them in (a geometry or style
+ * query) runs no handler: the events wait for page_set_time.
  */
 int
 page_sheets_fire_links(
@@ -1405,6 +1407,8 @@ page_sheets_fire_links(
 	/* The events are taken out of the page first: a handler may style the page again. */
 	count = page->link_events.count;
 	if (count == 0)
+		return 0;
+	if (page->laying_out || vm_script_depth(page->heap) != 0)
 		return 0;
 	list = malloc(count * sizeof(*list));
 	if (list == NULL)

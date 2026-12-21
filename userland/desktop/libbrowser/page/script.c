@@ -2481,9 +2481,13 @@ page_wait_sheets(
 	int blocking;
 	int error;
 
-	/* Without the loader the sheets came when they were linked. */
-	if (page->loader == NULL)
-		return 0;
+	/* Without the loader the sheets come when they are gathered: they are styled in now, and their links' events fire before what follows. */
+	if (page->loader == NULL) {
+		error = page_update_styles(page);
+		if (error == 0)
+			error = page_sheets_fire_links(page);
+		return error;
+	}
 
 	/* The sheets linked so far start loading. */
 	error = page_update_styles(page);
@@ -2504,8 +2508,10 @@ page_wait_sheets(
 		blocking = page_sheets_blocking_for(page, client);
 	}
 
-	/* The sheets that came are styled in. */
+	/* The sheets that came are styled in, and their links' events (some a script's style query left) fire before what follows. */
 	error = page_update_styles(page);
+	if (error == 0)
+		error = page_sheets_fire_links(page);
 	if (error != 0)
 		return error;
 
@@ -3327,6 +3333,11 @@ page_fire_load(
 			return error;
 	}
 
+	/* The links whose sheets are in fire before the window's load (one a script's style query styled in waited). */
+	error = page_sheets_fire_links(page);
+	if (error != 0)
+		return error;
+
 	/* A resource still on its way holds the window's load back. */
 	if (page_load_waiting(page)) {
 		page->load_pending = 1;
@@ -3355,8 +3366,10 @@ page_fire_load_resume(
 	if (!page->load_pending)
 		return 0;
 
-	/* The style sheets that came, styled in: their fonts start loading. */
+	/* The style sheets that came, styled in: their fonts start loading.  Their links' events (and any a script's style query left) fire before the window's load. */
 	error = page_update_styles(page);
+	if (error == 0)
+		error = page_sheets_fire_links(page);
 	if (error != 0)
 		return error;
 
