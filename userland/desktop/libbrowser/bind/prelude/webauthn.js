@@ -449,6 +449,7 @@
 
   // The interfaces and navigator.credentials exist while the program has authenticators and the page is in a secure context.
   function waExpose(name, value) {
+    INTERFACES[INTERFACES.length] = value;
     OBJECT_DEFINE_PROPERTY(g, name, { __proto__: null,
       get: function () { return waAvailable() ? value : undefined; },
       set: function (v) { OBJECT_DEFINE_PROPERTY(g, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); },

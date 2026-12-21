@@ -370,6 +370,10 @@ struct page {
 	/* The images by location and CORS mode: open addressing over a power of two slots, at most half used (NULL: none, the table is searched in turn). */
 	struct page_image **images_index;
 	size_t images_index_capacity;
+	/* The inline svg pictures in the table, how many the last sweep kept (page_images_sweep), and the number of the page's layout under way (a picture looked up in it stays). */
+	size_t images_svg_count;
+	size_t images_svg_kept;
+	uint32_t images_epoch;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
 	/* The locations and CORS modes (struct images_deferred, images.c) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
@@ -428,6 +432,8 @@ struct page {
 	struct wb_buffer cookie_site;
 	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry). */
 	struct wb_vector frame_cache;
+	/* Non-zero while an entry of frame_cache is held on a stack (page_frames_prune lets none go). */
+	unsigned frame_cache_busy;
 	/*
 	 * The iframe elements of the page's own document and how deep each is (struct frame_element), found by walking it when
 	 * its generation was frame_elements_generation: kept for as long as the document's generation stays, so that asking
@@ -455,6 +461,10 @@ struct page {
 	int ignore_writes;
 	/* A script-created parser of the document was opened while the window's load was being dispatched. */
 	int stream_in_load;
+	/* The page's own end has run its scripts and gone on to DOMContentLoaded and the window's load. */
+	int end_events;
+	/* How many script-created parses of the document have ended (one that ends in a listener runs the rest of the end). */
+	unsigned stream_ends;
 	struct wb_vector fonts;
 	uint32_t fonts_generation;
 	/* The last number given to a document's web fonts. */
@@ -631,6 +641,9 @@ void page_frames_release(struct page *page);
 int page_frames_checkpoint(struct page *page);
 int page_frames_fonts_settle(struct page *page);
 void page_frames_fonts_unpainted(struct page *page, struct dom_document *document, const struct layout_tree *tree);
+struct page_image_marks;
+void page_frames_mark_images(struct page *page, struct page_image_marks *marks);
+void page_frames_prune(struct page *page);
 int page_frames_inserted(struct page *page, struct dom_node *node);
 void page_frames_size(struct page *page);
 void page_set_frame_tally(struct page *page, struct bind_frame_tally *tally);
@@ -992,6 +1005,9 @@ int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
 const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);
 void page_images_release(struct page *page);
+void page_images_sweep(struct page *page);
+void page_image_marks_tree(struct page_image_marks *marks, const struct layout_tree *tree);
+void page_image_marks_list(struct page_image_marks *marks, const struct paint_list *list);
 int page_image_host(void *context, struct dom_element *element, int restart, struct bind_image *state);
 int page_images_inserted(struct page *page, struct dom_node *node);
 int page_image_parsed(void *context, struct dom_element *element);

@@ -329,6 +329,7 @@ static const char *svg_attribute(const struct dom_element *element, const char *
 static int svg_name_is(const struct dom_element *element, const char *name);
 static int svg_same_name(const struct vm_string *string, const char *name);
 static int svg_number(const char **cursor, float *value);
+static int svg_lone_number(const char **cursor, float *value);
 static void svg_skip(const char **cursor);
 static float svg_length(const char *text, float font_size, int *valid);
 static int svg_unit_size(const char **cursor, float font_size, float *size);
@@ -1885,7 +1886,7 @@ svg_gradient_coordinate(
 			value = svg_percent_length(text, axis, 0.0f);
 	} else {
 		cursor = text;
-		if (svg_number(&cursor, &value) && *cursor == '%')
+		if (svg_lone_number(&cursor, &value) && *cursor == '%')
 			value /= 100.0f;
 	}
 	wb_buffer_release(&buffer);
@@ -2342,7 +2343,7 @@ svg_percent_length(
 	float basis;
 
 	cursor = text;
-	if (!svg_number(&cursor, &percent) || *cursor != '%')
+	if (!svg_lone_number(&cursor, &percent) || *cursor != '%')
 		return fallback;
 	cursor++;
 	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\f' || *cursor == '\r')
@@ -2436,6 +2437,7 @@ svg_number(
 {
 	const char *start;
 	const char *scan;
+	const char *digit;
 	char *end;
 	double parsed;
 
@@ -2447,10 +2449,10 @@ svg_number(
 	if (!((*scan >= '0' && *scan <= '9') || (*scan == '.' && scan[1] >= '0' && scan[1] <= '9')))
 		return 0;
 
-	/* The longest number: digits, one point, digits, an exponent. */
+	/* The longest number: digits, one point with digits after it, an exponent. */
 	while (*scan >= '0' && *scan <= '9')
 		scan++;
-	if (*scan == '.') {
+	if (*scan == '.' && scan[1] >= '0' && scan[1] <= '9') {
 		scan++;
 		while (*scan >= '0' && *scan <= '9')
 			scan++;
@@ -2464,9 +2466,31 @@ svg_number(
 	parsed = strtod(start, &end);
 	if (end == start)
 		return 0;
+
+	/* strtod also takes a point with no digit after it (and an exponent after that): the number is then the sign and the digits alone. */
+	if (end != scan) {
+		parsed = 0.0;
+		for (digit = start + (*start == '+' || *start == '-'); digit < scan; digit++)
+			parsed = parsed * 10.0 + (*digit - '0');
+		if (*start == '-')
+			parsed = -parsed;
+	}
 	*value = (float)parsed;
 	*cursor = scan;
 	return 1;
+}
+
+/* Reads a number that stands alone (not one of a list): white space may come before it, but no comma. */
+static int
+svg_lone_number(
+	const char **cursor,
+	float *value)
+{
+	while (**cursor == ' ' || **cursor == '\t' || **cursor == '\n' || **cursor == '\f' || **cursor == '\r')
+		(*cursor)++;
+	if (**cursor == ',')
+		return 0;
+	return svg_number(cursor, value);
 }
 
 /* The font size the root's em lengths are of: the page's for an inline svg (else 16), under the root's own font-size. */
@@ -2503,7 +2527,7 @@ svg_length(
 
 	cursor = text;
 	*valid = 0;
-	if (!svg_number(&cursor, &value) || !svg_unit_size(&cursor, font_size, &size))
+	if (!svg_lone_number(&cursor, &value) || !svg_unit_size(&cursor, font_size, &size))
 		return 0.0f;
 	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\f' || *cursor == '\r')
 		cursor++;
@@ -4699,6 +4723,14 @@ page_svg_decode(
 		svg = svg_find_root(&document->node, 0);
 	if (error == 0 && svg == NULL)
 		error = ENOTSUP;
+
+	/*
+	 * Its text is drawn with the page's fonts, which an image that arrives
+	 * before the first layout (a file, a data: URL, a cached one) would
+	 * otherwise be drawn without: opened here as the layout would open them.
+	 */
+	if (error == 0 && !page->text_open && page->font_paths != NULL)
+		(void)page_open_fonts(page, page->font_paths);
 	if (error == 0)
 		error = svg_image_render(page, svg, bitmap, width, height);
 	vm_heap_remove_root(page->heap, &root);

@@ -20,7 +20,8 @@
   'use strict';
   // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
   var OBJECT_DEFINE_PROPERTY = Object.defineProperty;
-  function def(o, name, f) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: f, writable: true, configurable: true, enumerable: false }); }
+  // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).
+  var def = native.shared.def;
   function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
   function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true }); }
   function lower(s) { return String(s).toLowerCase(); }
@@ -1177,5 +1178,6 @@
   def(g, 'XMLHttpRequestEventTarget', XMLHttpRequestEventTarget);
   def(g, 'XMLHttpRequestUpload', XMLHttpRequestUpload);
   def(g, 'XMLHttpRequest', XMLHttpRequest);
+  native.shared.publishMembers();
 })
 

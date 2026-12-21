@@ -347,6 +347,11 @@ shell_run(
 		return 1;
 	}
 
+	/* The engine takes the desktop's language, which Accept-Language, navigator and Intl follow; on failure it takes the system's. */
+	error = browser_language_set(kl_app_language(state.window.app));
+	if (error != 0)
+		fprintf(stderr, "browser: cannot give the engine its language: %s\n", wb_os_error_text(error));
+
 	/* The engine plays the media's sound through the program's output; without one it plays silent. */
 	error = browser_audio_set(shell_audio());
 	if (error != 0)

@@ -1367,15 +1367,15 @@
     function fire(element, type, name, seconds) {
       EVENT_TARGET_DISPATCH(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }));
     }
-    // Stops an animation that runs: its timers go, and it is cancelled at the time it has run (the event comes after the layout, as the
-    // others do).
+    // Stops an animation that has not ended, in its delay too: its timers go, and it is cancelled at the time it has run (the event comes
+    // after the layout, as the others do).
     function stop(element, state) {
       var seconds = elapsed(state) / 1000;
       CLEAR_TIMEOUT(state.start);
       CLEAR_TIMEOUT(state.end);
       CLEAR_TIMEOUT(state.iteration);
       MAP_DELETE(active, element);
-      if (!state.ended && state.started) SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
+      if (!state.ended) SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
     }
     // The time an animation has run, in milliseconds: it stands still while the animation is paused.
     function now() { return PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0; }

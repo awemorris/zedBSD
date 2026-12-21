@@ -57,9 +57,6 @@
  */
 #define NET_HTTP_MAX_HEADERS	((size_t)256U * 1024U)
 
-/* The language lines of every request: Japanese, then English. */
-#define NET_HTTP_LANGUAGE	"Accept-Language: ja,en-US;q=0.9,en;q=0.8\r\n"
-
 /*
  * The types a browser's navigation accepts (a document, a frame, an object):
  * the star, the slash and the star (written apart so that they do not read
@@ -766,11 +763,11 @@ net_http_request_text_send(
 		if (!http_has_header(send != NULL ? send->headers : NULL, "accept"))
 			error = wb_buffer_append_string(request, NET_HTTP_ANY_ACCEPT);
 		if (error == 0 && !http_has_header(send != NULL ? send->headers : NULL, "accept-language"))
-			error = wb_buffer_append_string(request, NET_HTTP_LANGUAGE);
+			error = wb_buffer_append_string(request, net_accept_language());
 	} else if (error == 0) {
 		error = wb_buffer_append_string(request, http_accept(kind));
 		if (error == 0)
-			error = wb_buffer_append_string(request, NET_HTTP_LANGUAGE);
+			error = wb_buffer_append_string(request, net_accept_language());
 	}
 
 	/* What the request is for, as Sec-Fetch-* say it. */

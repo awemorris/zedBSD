@@ -271,6 +271,17 @@ struct browser_audio {
 int browser_audio_set(const struct browser_audio *audio);
 
 /*
+ * Gives the engine the user's language: a BCP 47 tag ("ja", "en-US") or
+ * a POSIX locale name ("ja_JP.UTF-8"), once in the process and before any
+ * instance, view or offscreen image is made.  Accept-Language,
+ * navigator.language(s) and Intl's default locale follow it.  Without it
+ * the engine takes the system's (LC_ALL, LC_MESSAGES, LANG; Windows: the
+ * user's locale), else en-US.  Returns 0, EINVAL (NULL or not a language
+ * tag) or EBUSY (given already, or the engine has read its language).
+ */
+int browser_language_set(const char *language);
+
+/*
  * What an instance is made with: the interface's version
  * (BROWSER_API_VERSION), its storage backend (its table and context, or
  * NULL to remember nothing; the context is the instance's from the

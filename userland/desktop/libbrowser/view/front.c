@@ -2952,7 +2952,9 @@ front_abort_waits(
 }
 
 /*
- * Adds a notification for the program (on the script thread); a console
+ * Adds a notification for the program (on the script thread, or a console
+ * line on an iframe's thread of another agent, which wakes the program
+ * itself: no round of the script thread may come to publish it); a console
  * line past the bound is only counted.  Reports 0 or ENOMEM (the
  * notification's strings and image are let go then).
  */
@@ -2961,6 +2963,10 @@ front_note(
 	struct view_front *front,
 	struct front_note *note)
 {
+	struct front_note *queued;
+	size_t index;
+	int elsewhere;
+	int wake;
 	int error;
 
 	/* A page committed, a load and a title wait for the state they tell of to be published. */
@@ -2972,6 +2978,8 @@ front_note(
 
 	/* The queue. */
 	error = 0;
+	wake = 0;
+	elsewhere = !wb_thread_is_current(&front->thread);
 	wb_mutex_lock(&front->lock);
 
 	if (note->kind == FRONT_NOTE_CONSOLE && front->notes.count >= FRONT_NOTES_MAX) {
@@ -2981,7 +2989,26 @@ front_note(
 		error = wb_vector_push(&front->notes, note);
 	}
 
+	/* From another thread, the program is woken as a publish would, unless a notification before waits for one. */
+	if (error == 0 && elsewhere && !note->held) {
+		for (index = 0; index < front->notes.count; index++) {
+			queued = wb_vector_at(&front->notes, index);
+			if (queued->held)
+				break;
+		}
+		if (index == front->notes.count) {
+			front->heard = 1;
+			wb_cond_broadcast(&front->answered);
+			if (!front->wake_owed) {
+				front->wake_owed = 1;
+				wake = 1;
+			}
+		}
+	}
+
 	wb_mutex_unlock(&front->lock);
+	if (wake && front->options.wake != NULL)
+		front->options.wake(front->options.wake_context);
 
 	/* A notification not queued is let go. */
 	if (error != 0) {

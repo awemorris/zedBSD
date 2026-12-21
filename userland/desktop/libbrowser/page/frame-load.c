@@ -3307,6 +3307,159 @@ frame_cache_find(
 	return NULL;
 }
 
+/* Marks the pictures the painted documents the page keeps for its iframes point at (their trees and lists), for page_images_sweep. */
+void
+page_frames_mark_images(
+	struct page *page,
+	struct page_image_marks *marks)
+{
+	struct frame_cache_entry *entry;
+	size_t index;
+
+	for (index = 0; index < page->frame_cache.count; index++) {
+		entry = wb_vector_at(&page->frame_cache, index);
+		if (entry->frame == NULL)
+			continue;
+		if (entry->frame->tree != NULL)
+			page_image_marks_tree(marks, entry->frame->tree);
+		page_image_marks_list(marks, &entry->frame->list);
+	}
+}
+
+/* An entry of the page's frame cache by the address of its element, for page_frames_prune. */
+struct frame_cache_key {
+	uintptr_t address;
+	size_t index;
+};
+
+/* Orders the keys by address. */
+static int
+frame_cache_key_compare(
+	const void *left,
+	const void *right)
+{
+	uintptr_t a;
+	uintptr_t b;
+
+	a = ((const struct frame_cache_key *)left)->address;
+	b = ((const struct frame_cache_key *)right)->address;
+	return a < b ? -1 : (a > b ? 1 : 0);
+}
+
+/* Marks the entries whose element is the node of a box of a tree, queueing the ones newly marked (0, or ENOMEM). */
+static int
+frame_cache_mark_tree(
+	const struct layout_tree *tree,
+	const struct frame_cache_key *keys,
+	size_t count,
+	unsigned char *live,
+	size_t *queue,
+	size_t *queued,
+	struct wb_vector *boxes)
+{
+	const struct layout_box *box;
+	const struct layout_box *child;
+	const struct frame_cache_key *found;
+	struct frame_cache_key key;
+
+	if (tree->root == NULL)
+		return 0;
+	wb_vector_clear(boxes);
+	box = tree->root;
+	if (wb_vector_push(boxes, &box) != 0)
+		return ENOMEM;
+	while (boxes->count != 0) {
+		box = *(const struct layout_box **)wb_vector_at(boxes, boxes->count - 1U);
+		wb_vector_pop(boxes);
+		if (box->node != NULL) {
+			key.address = (uintptr_t)box->node;
+			found = bsearch(&key, keys, count, sizeof(*keys), frame_cache_key_compare);
+			if (found != NULL && !live[found->index]) {
+				live[found->index] = 1;
+				queue[(*queued)++] = found->index;
+			}
+		}
+		for (child = box->first_child; child != NULL; child = child->next) {
+			if (wb_vector_push(boxes, &child) != 0)
+				return ENOMEM;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Lets go of the painted documents the page keeps for iframes it no longer shows (after a layout, before its
+ * generations are taken): an entry stays while its element has a box in the page's layout, or in the kept tree of
+ * an entry that stays (an iframe inside an iframe).  The elements are compared by address alone, as one taken out
+ * of its document may be gone.  Nothing goes while an entry is held on a stack (frame_cache_busy).
+ */
+void
+page_frames_prune(
+	struct page *page)
+{
+	struct frame_cache_entry *entry;
+	struct frame_cache_key *keys;
+	struct wb_vector boxes;
+	unsigned char *live;
+	size_t *queue;
+	size_t queued;
+	size_t count;
+	size_t index;
+	size_t kept;
+	int error;
+
+	/* None inside a lend or a painting (skipping only puts it off to the next layout). */
+	count = page->frame_cache.count;
+	if (count == 0 || !page->laid_out || page->lending != 0 || page->painting != 0 || page->frame_cache_busy != 0)
+		return;
+	keys = calloc(count, sizeof(*keys));
+	live = calloc(count, sizeof(*live));
+	queue = calloc(count, sizeof(*queue));
+	if (keys == NULL || live == NULL || queue == NULL) {
+		free(keys);
+		free(live);
+		free(queue);
+		return;
+	}
+	for (index = 0; index < count; index++) {
+		entry = wb_vector_at(&page->frame_cache, index);
+		keys[index].address = (uintptr_t)(const void *)entry->element;
+		keys[index].index = index;
+	}
+	qsort(keys, count, sizeof(*keys), frame_cache_key_compare);
+
+	/* The iframes of the page's layout, then of the frames that stay, until no more are found. */
+	wb_vector_init(&boxes, sizeof(const struct layout_box *));
+	queued = 0;
+	error = frame_cache_mark_tree(&page->layout, keys, count, live, queue, &queued, &boxes);
+	for (index = 0; error == 0 && index < queued; index++) {
+		entry = wb_vector_at(&page->frame_cache, queue[index]);
+		if (entry->frame != NULL && entry->frame->tree != NULL)
+			error = frame_cache_mark_tree(entry->frame->tree, keys, count, live, queue, &queued, &boxes);
+	}
+	wb_vector_release(&boxes);
+
+	/* The others go (all stay when memory ran out); the ones that stay keep their order. */
+	if (error == 0) {
+		kept = 0;
+		for (index = 0; index < count; index++) {
+			entry = wb_vector_at(&page->frame_cache, index);
+			if (!live[index]) {
+				paint_frame_release(entry->frame);
+				layout_transition_release(&entry->transition);
+				continue;
+			}
+			if (kept != index)
+				*(struct frame_cache_entry *)wb_vector_at(&page->frame_cache, kept) = *entry;
+			kept++;
+		}
+		page->frame_cache.count = kept;
+	}
+	free(keys);
+	free(live);
+	free(queue);
+}
+
 /* Finds the entry the page keeps for an iframe, making an empty one when it has none (NULL when memory runs out). */
 static struct frame_cache_entry *
 frame_cache_get(
@@ -3413,7 +3566,7 @@ frame_tree(
  * page's cache (NULL out when the frame has no document or cascade yet; otherwise a reference the caller releases).
  */
 static int
-frame_make(
+frame_make_held(
 	struct page *page,
 	const struct dom_element *element,
 	layout_unit width,
@@ -3424,6 +3577,7 @@ frame_make(
 	struct layout_tree *tree;
 	struct paint_frame *frame;
 	struct frame_cache_entry *entry;
+	struct bind_window *window;
 	int status;
 
 	*out = NULL;
@@ -3440,8 +3594,15 @@ frame_make(
 	frame->tree = tree;
 	frame->refs = 1U;
 	status = page_lend_paint(page, &frame->list, tree);
+
+	/* A script the lends let run may have taken the iframe out: it shows nothing then. */
+	window = bind_frame_child(&element->node);
+	if (status == 0 && (window == NULL || window->detached || window->document == NULL)) {
+		paint_frame_release(frame);
+		return 0;
+	}
 	if (status == 0)
-		status = page_paint_frame_focus(page, &frame->list, tree, bind_frame_child(&element->node)->document);
+		status = page_paint_frame_focus(page, &frame->list, tree, window->document);
 	if (status != 0) {
 		paint_frame_release(frame);
 		return status;
@@ -3456,6 +3617,24 @@ frame_make(
 	}
 	*out = frame;
 	return 0;
+}
+
+/* frame_make, with the page's frame cache held (no entry goes while it runs). */
+static int
+frame_make(
+	struct page *page,
+	const struct dom_element *element,
+	layout_unit width,
+	layout_unit height,
+	float zoom,
+	struct paint_frame **out)
+{
+	int status;
+
+	page->frame_cache_busy++;
+	status = frame_make_held(page, element, width, height, zoom, out);
+	page->frame_cache_busy--;
+	return status;
 }
 
 /*
@@ -4255,21 +4434,20 @@ page_hit_node(
 }
 
 /* The view transition of a frame's document, as the page's is (page_view_transition): steps 1 (capture the old state), 2 (the new state, shown), 0 (end). */
-int
-page_frame_view_transition(
-	void *context,
+static int
+frame_view_transition_held(
+	struct page *page,
 	struct dom_element *element,
 	int step)
 {
-	struct page *page;
 	struct frame_cache_entry *entry;
 	struct layout_transition_name *name;
 	struct layout_tree *tree;
+	struct bind_window *window;
 	const struct layout_box *box;
 	size_t index;
 	int error;
 
-	page = context;
 	entry = frame_cache_get(page, element);
 	if (entry == NULL)
 		return 0;
@@ -4287,6 +4465,15 @@ page_frame_view_transition(
 				layout_release(tree);
 				free(tree);
 			}
+			return 0;
+		}
+
+		/* Found again (a script the lend let run may have taken the iframe out: no entry is made for it then). */
+		window = bind_frame_child(&element->node);
+		entry = window == NULL || window->detached ? NULL : frame_cache_get(page, element);
+		if (entry == NULL) {
+			layout_release(tree);
+			free(tree);
 			return 0;
 		}
 		entry->on = 1;
@@ -4342,18 +4529,33 @@ page_frame_view_transition(
 	return 1;
 }
 
-/* The milliseconds until the animations of a frame's shown transition tree have all ended. */
-double
-page_frame_view_transition_duration(
+/* page_frame_view_transition, with the page's frame cache held (no entry goes while it runs). */
+int
+page_frame_view_transition(
 	void *context,
-	struct dom_element *element)
+	struct dom_element *element,
+	int step)
 {
 	struct page *page;
+	int result;
+
+	page = context;
+	page->frame_cache_busy++;
+	result = frame_view_transition_held(page, element, step);
+	page->frame_cache_busy--;
+	return result;
+}
+
+/* The milliseconds until the animations of a frame's shown transition tree have all ended, the cache held. */
+static double
+frame_view_transition_duration_held(
+	struct page *page,
+	struct dom_element *element)
+{
 	struct frame_cache_entry *entry;
 	struct layout_tree *tree;
 	double longest;
 
-	page = context;
 	entry = frame_cache_find(page, element);
 	if (entry == NULL || !entry->on)
 		return 0.0;
@@ -4363,6 +4565,22 @@ page_frame_view_transition_duration(
 	layout_release(tree);
 	free(tree);
 	return longest;
+}
+
+/* The milliseconds until the animations of a frame's shown transition tree have all ended. */
+double
+page_frame_view_transition_duration(
+	void *context,
+	struct dom_element *element)
+{
+	struct page *page;
+	double result;
+
+	page = context;
+	page->frame_cache_busy++;
+	result = frame_view_transition_duration_held(page, element);
+	page->frame_cache_busy--;
+	return result;
 }
 
 /* Tells whether the page holds no frame at all (none of its own agent's, none of another's), so that nothing below it needs a look. */

@@ -1304,7 +1304,12 @@ page_layout(
 	if (page->laying_out)
 		return 0;
 	page->laying_out = 1;
+	page->images_epoch++;
 	error = page_layout_run(page, width, height);
+
+	/* The inline svg pictures no box or item points at any more go (a layout the gate let stand made none). */
+	if (error == 0 && !page->layout_gated)
+		page_images_sweep(page);
 	page->laying_out = 0;
 	return error;
 }
@@ -1498,6 +1503,9 @@ page_layout_run(
 		layout_release(&page->previous_layout);
 		page->previous_laid_out = 0;
 	}
+
+	/* The painted frames of iframes the new layout no longer shows go, before the frames' generations are taken. */
+	page_frames_prune(page);
 
 	/* Only a complete layout advances observable generation and geometry caches. */
 	page->laid_out_generation = page_generation(page);
