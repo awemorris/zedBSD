@@ -46,6 +46,8 @@ static void change_mark(struct dom_node *node, unsigned bits);
 static int change_is_sheet(const struct dom_node *node);
 static int change_has_sheet(const struct dom_node *node, unsigned depth);
 static int change_has_tag(const struct dom_node *node, enum dom_tag tag, unsigned depth);
+static int change_svg_named(const struct dom_node *node);
+static int change_has_svg_id(const struct dom_node *node, unsigned depth);
 static void change_clear_subtree(struct dom_node *root);
 
 /*
@@ -181,6 +183,17 @@ change_note(
 	} else if (kind == DOM_CHANGE_ATTRIBUTE) {
 		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_META)
 			document->meta_generation++;
+	}
+
+	/* What an SVG reference by id draws: an SVG element with an id going in or out (a child not known may be one), an SVG element's id changing, or a change under an SVG element with an id. */
+	if (kind != DOM_CHANGE_SCROLL && kind != DOM_CHANGE_RESOURCE) {
+		if (kind == DOM_CHANGE_CHILDREN && (child == NULL || change_has_svg_id(child, 0U)))
+			document->svg_reference_generation++;
+		else if (kind == DOM_CHANGE_ATTRIBUTE && node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_SVG &&
+		    (attribute == NULL || change_name_is(attribute, "id")))
+			document->svg_reference_generation++;
+		else if (change_svg_named(node))
+			document->svg_reference_generation++;
 	}
 
 	/* The tables of embedding elements and of ids follow the shape of the tree: a subtree with such an element going in or out (a child not known may have one), or an id that changed (an attribute not known may be one). */
@@ -668,6 +681,59 @@ change_has_tag(
 	/* Its children. */
 	for (child = node->first_child; child != NULL; child = child->next) {
 		if (change_has_tag(child, tag, depth + 1U))
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a node is, or is under, an SVG element with an id (going up through SVG elements only); too deep a tree says yes. */
+static int
+change_svg_named(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+	const struct vm_string *id;
+	unsigned depth;
+
+	for (depth = 0U; node != NULL; node = node->parent, depth++) {
+		if (depth >= CHANGE_SCAN_DEPTH)
+			return 1;
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)node;
+		if (element->ns != DOM_NS_SVG || node->parent == NULL || node->parent->type != DOM_ELEMENT ||
+		    ((const struct dom_element *)node->parent)->ns != DOM_NS_SVG)
+			return 0;
+		id = dom_attribute_ascii(element, "id");
+		if (id != NULL && id->length != 0U)
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a subtree has an SVG element with an id; too deep a tree says yes. */
+static int
+change_has_svg_id(
+	const struct dom_node *node,
+	unsigned depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+	const struct vm_string *id;
+
+	if (node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)node;
+		if (element->ns == DOM_NS_SVG && node->parent != NULL && node->parent->type == DOM_ELEMENT &&
+		    ((const struct dom_element *)node->parent)->ns == DOM_NS_SVG) {
+			id = dom_attribute_ascii(element, "id");
+			if (id != NULL && id->length != 0U)
+				return 1;
+		}
+	}
+	if (depth >= CHANGE_SCAN_DEPTH)
+		return 1;
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (change_has_svg_id(child, depth + 1U))
 			return 1;
 	}
 	return 0;

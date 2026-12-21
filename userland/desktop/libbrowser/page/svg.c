@@ -281,6 +281,8 @@ static uint64_t svg_hash_block(uint64_t hash, const struct css_style *block);
 static int svg_digest_walk(struct svg_run *run, struct dom_node *first, struct css_style *scratch, uint64_t *hash, int depth);
 static uint64_t svg_hash_string(uint64_t hash, const struct vm_string *string);
 static uint64_t svg_hash_markup(uint64_t hash, const struct dom_node *node, int depth);
+static int svg_value_references(const struct vm_string *value, int reference);
+static int svg_references_below(const struct dom_node *node, int depth);
 static int svg_stroke(struct svg_canvas *canvas, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha);
 static void svg_composite_row(struct svg_canvas *canvas, int row, uint32_t color, float alpha, const struct svg_source *source);
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
@@ -3259,6 +3261,72 @@ page_svg_markup_digest(
 {
 	/* The FNV-1a offset basis, then the tree. */
 	return svg_hash_markup(14695981039346656037ULL, &svg->node, 0);
+}
+
+/*
+ * Tells whether the svg's picture may name elements by id: an attribute of
+ * it or of an element below it is a reference (an href of #id) or has a
+ * url(#id) in it.  The element named may be outside the svg, so its change
+ * is not one of the svg's markup.
+ */
+int
+page_svg_has_references(
+	const struct dom_element *svg)
+{
+	return svg_references_below(&svg->node, 0);
+}
+
+/* Tells whether an attribute's value names an element by id: #id when it is a reference, or a url(#id) in it. */
+static int
+svg_value_references(
+	const struct vm_string *value,
+	int reference)
+{
+	size_t index;
+	size_t at;
+	uint16_t unit;
+
+	if (value == NULL)
+		return 0;
+	if (reference && value->length > 1U && vm_string_at(value, 0) == '#')
+		return 1;
+	for (index = 0; index + 4U < value->length; index++) {
+		if ((vm_string_at(value, index) | 0x20U) != 'u' || (vm_string_at(value, index + 1U) | 0x20U) != 'r' ||
+		    (vm_string_at(value, index + 2U) | 0x20U) != 'l' || vm_string_at(value, index + 3U) != '(')
+			continue;
+		for (at = index + 4U; at < value->length; at++) {
+			unit = vm_string_at(value, at);
+			if (unit != ' ' && unit != '\'' && unit != '"')
+				break;
+		}
+		if (at < value->length && vm_string_at(value, at) == '#')
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a node or one below it (no deeper than the picture is drawn) has an attribute that names an element by id. */
+static int
+svg_references_below(
+	const struct dom_node *node,
+	int depth)
+{
+	const struct dom_element *element;
+	const struct dom_node *child;
+	size_t index;
+
+	if (node->type != DOM_ELEMENT || depth > SVG_DEPTH)
+		return 0;
+	element = (const struct dom_element *)node;
+	for (index = 0; index < element->attribute_count; index++) {
+		if (svg_value_references(element->attributes[index].value, svg_same_name(element->attributes[index].name, "href")))
+			return 1;
+	}
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (svg_references_below(child, depth + 1))
+			return 1;
+	}
+	return 0;
 }
 
 /* Folds a string's length and characters into the hash (a missing one as a length that no string has). */

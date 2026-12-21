@@ -87,8 +87,9 @@ struct page_image {
 	size_t markup_length;
 	struct page_image_variant **variants;
 	size_t variant_count;
-	/* An inline svg's: the digest of the markup its bitmap was drawn from, and the engine that styles it (drawn again at the size it is laid out at). */
+	/* An inline svg's: the digest of the markup its bitmap was drawn from, the document's svg_reference_generation then, and the engine that styles it (drawn again at the size it is laid out at). */
 	uint64_t markup_digest;
+	uint32_t reference_generation;
 	int inline_svg;
 	struct css_engine *svg_css;
 };
@@ -1135,6 +1136,7 @@ images_svg(
 	uint64_t digest;
 	uint64_t digest_markup;
 	size_t index;
+	uint32_t generation;
 	int error;
 
 	/* The paint the page's style gives the svg. */
@@ -1147,9 +1149,12 @@ images_svg(
 	    paint.monospace, (unsigned long long)digest);
 	digest_markup = page_svg_markup_digest(element);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
+	generation = element->node.document->svg_reference_generation;
 	if (image != NULL)
 		image->svg_css = css;
-	if (image != NULL && image->markup_digest == digest_markup) {
+	if (image != NULL && image->markup_digest == digest_markup && image->reference_generation != generation && !page_svg_has_references(element))
+		image->reference_generation = generation;
+	if (image != NULL && image->markup_digest == digest_markup && image->reference_generation == generation) {
 		if (image->failed)
 			return NULL;
 		return &image->bitmap;
@@ -1158,6 +1163,7 @@ images_svg(
 	/* Its markup changed since: drawn again in place (a frame that holds the old pixels keeps them). */
 	if (image != NULL) {
 		image->markup_digest = digest_markup;
+		image->reference_generation = generation;
 		error = page_svg_render(element, &drawn, 0, 0, &paint);
 		if (error != 0) {
 			image->failed = 1;
@@ -1188,6 +1194,7 @@ images_svg(
 	}
 	image->page = page;
 	image->markup_digest = digest_markup;
+	image->reference_generation = generation;
 	image->inline_svg = 1;
 	image->svg_css = css;
 	error = page_svg_render(element, &image->bitmap, 0, 0, &paint);
