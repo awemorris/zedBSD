@@ -984,8 +984,11 @@ sheets_external(
 		return ENOMEM;
 	}
 
-	/* A sheet fetched ahead (without CORS) is checked as one that arrived would be, and parsed now. */
-	ahead = entry->mode == PAGE_CORS_NONE ? page_prefetched_find(page, entry->location) : NULL;
+	/* A sheet fetched ahead in the same mode (a CORS one asked from the same origin) is checked as one that arrived would be, and parsed now. */
+	if (entry->mode == PAGE_CORS_NONE)
+		ahead = page_prefetched_find(page, entry->location);
+	else
+		ahead = page_prefetched_find_cors(page, entry->location, entry->mode, entry->origin.text);
 	remote = net_loader_takes(entry->location);
 	with = sheets_send(entry, &send, header, sizeof(header));
 	if (ahead != NULL) {
@@ -1307,9 +1310,10 @@ sheets_arrived(
 
 /*
  * Parses a sheet the view fetched ahead, with the checks of one that
- * arrived (sheets_arrived): the fetch succeeded with a 2xx status, and in
- * a standards-mode HTML document a Content-Type it has is CSS.  Returns
- * EINVAL for a sheet that fails them, or the parse's error.
+ * arrived (sheets_arrived): the fetch succeeded with a 2xx status, a CORS
+ * one's response lets the asking origin read it, and in a standards-mode
+ * HTML document a Content-Type it has is CSS.  Returns EINVAL (EACCES for
+ * CORS) for a sheet that fails them, or the parse's error.
  */
 static int
 sheets_take_ahead(
@@ -1327,6 +1331,8 @@ sheets_take_ahead(
 	error = ahead->error;
 	if (error == 0 && (ahead->status < 200 || ahead->status > 299))
 		error = EINVAL;
+	if (error == 0)
+		error = sheets_cors_check(page, entry);
 	if (error == 0 && page->document->content == DOM_CONTENT_HTML && page->document->quirks != DOM_QUIRKS &&
 	    ahead->mime.length != 0 && !sheets_css_mime(&ahead->mime))
 		error = EINVAL;
