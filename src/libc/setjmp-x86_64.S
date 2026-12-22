@@ -117,4 +117,24 @@ __zed_jmp_restore:
 	jmpq	*56(%rdi)
 	.size __zed_jmp_restore, .-__zed_jmp_restore
 
+/*
+ * void __zed_compat_jmp_restore(void *context)
+ *
+ * Resumes a point recorded by __builtin_setjmp, as the older setjmp macro
+ * did: slot 0 holds the frame pointer, 1 the resume address and 2 the
+ * stack pointer.  The function that recorded it keeps every other
+ * callee-saved register in its own frame, and its resume code reads the
+ * result from the buffer, so nothing else is passed.
+ */
+	.balign 16
+	.global __zed_compat_jmp_restore
+	.hidden __zed_compat_jmp_restore
+	.type __zed_compat_jmp_restore, @function
+__zed_compat_jmp_restore:
+	movq	0(%rdi), %rbp
+	movq	8(%rdi), %rax
+	movq	16(%rdi), %rsp
+	jmp	*%rax
+	.size __zed_compat_jmp_restore, .-__zed_compat_jmp_restore
+
 	.section .note.GNU-stack,"",@progbits
