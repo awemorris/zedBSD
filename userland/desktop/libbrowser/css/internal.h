@@ -995,6 +995,7 @@ struct css_name_use {
 /* How many uses of one name at a position other than the element's own are tested one by one before they all count. */
 #define CSS_NAME_USES_MAX 16U
 
+/* One attribute selector on class or id (the simple selector), where it stands, and which of the two attributes it is on. */
 struct css_name_test {
 	const struct css_simple *simple;
 	unsigned position;
