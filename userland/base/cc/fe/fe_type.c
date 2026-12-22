@@ -2236,7 +2236,14 @@ layout_union(
  * and of ppc32 and i386 but long long) the window is the S-aligned unit, and
  * the code below places the field in it.  Where A is below S (long long on
  * i386, and every type on m68k) place_window_bitfield places it and
- * choose_window_units picks the unit that is read and written.
+ * choose_window_units picks the unit that is read and written.  Where A is
+ * above S (a typedef that raises the alignment of an integer type) the code
+ * below follows clang: the field lies in the S-aligned unit of S bytes and
+ * moves to the next multiple of A only when it would cross the end of that
+ * unit, while the type still gives A to the struct.  GCC differs there:
+ * S / A is 0 in its excess_unit_span, so every such field starts at the next
+ * multiple of A.  With I16 an int aligned to 16, struct { char c; I16 b : 4; }
+ * has size 16 in clang and here, and 32 in GCC.
  *
  * The targets differ in two things.
  *

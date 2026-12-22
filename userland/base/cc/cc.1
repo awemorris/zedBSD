@@ -1432,6 +1432,14 @@ on a
 which sets the alignment of the type it names, lower or higher than the
 natural one, as GCC and clang do (the size stays, so an array of elements
 whose size is not a multiple of that alignment is an error).
+An object whose alignment is less than its size (a member of a packed
+structure, an object of a type that such a
+.B typedef
+names, or one reached through a pointer to either) is read and written on
+riscv64 in pieces no wider than its alignment, as GCC does, because a riscv64
+processor may trap on a misaligned access; so are the parts of a structure
+that is passed or returned in registers.
+The other targets read and write it as they read and write an aligned object.
 A union member read through another member of a different type gives the
 stored bytes read as that type.
 .PP
@@ -1489,6 +1497,20 @@ different types may share a unit.
 has size 2, and
 .B "struct { int a : 30; int b : 4; }"
 has size 8.
+A bit-field whose declared type is a
+.B typedef
+with the attribute
+.B aligned
+above the size of the type is placed as clang places it: it lies in a unit of
+the size of the type, moves to the next boundary of the alignment only when it
+would cross the end of that unit, and gives the alignment to the structure.
+GCC moves every such bit-field to the next boundary of the alignment, so with
+.B I16
+an
+.B int
+aligned to 16,
+.B "struct { char c; I16 b : 4; }"
+has size 16 here and in clang, and 32 in GCC.
 A bit-field of width 0 moves the next member to the next boundary of the
 alignment of its type, without taking any bits.
 A named bit-field gives the alignment of its type to the structure.

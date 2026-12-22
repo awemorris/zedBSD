@@ -237,8 +237,6 @@ static void rv_lower_branch(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_switch(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_vastart(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_vaarg(struct rv_isel *isel, const struct ir_inst *inst);
-static void rv_load_pieces(struct rv_isel *isel, cg_reg dst, cg_reg base, int64_t disp, int32_t slot, unsigned size);
-static void rv_store_pieces(struct rv_isel *isel, cg_reg base, int64_t disp, int32_t slot, cg_reg src, unsigned size);
 static void rv_init_call_tables(void);
 static void rv_lower_stacksave(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_stackrestore(struct rv_isel *isel, const struct ir_inst *inst);
@@ -281,8 +279,10 @@ static void rv_lower_runtime_call(struct rv_isel *isel, const char *name, cg_reg
 static void rv_place_stack_part(struct rv_isel *isel, const struct rv_call_request *request, unsigned number, const struct rv_arg_loc *loc, unsigned part_number, cg_reg pointer);
 static void rv_place_register_part(struct rv_isel *isel, const struct rv_call_request *request, unsigned number, const struct rv_arg_loc *loc, unsigned part_number, cg_reg pointer);
 static void rv_take_call_result(struct rv_isel *isel, const struct rv_call_request *request, const struct rv_call_layout *layout);
-static void rv_load_part(struct rv_isel *isel, cg_reg dst, const struct rv_part *part, const struct cg_operand *object);
-static void rv_store_part(struct rv_isel *isel, const struct cg_operand *object, const struct rv_part *part, cg_reg src);
+static void rv_load_part(struct rv_isel *isel, cg_reg dst, const struct rv_part *part, const struct cg_operand *object, unsigned align);
+static void rv_store_part(struct rv_isel *isel, const struct cg_operand *object, const struct rv_part *part, cg_reg src, unsigned align);
+static unsigned rv_offset_align(unsigned align, uint64_t offset);
+static uint32_t rv_load_zero_opcode(unsigned size);
 static uint32_t rv_return_mask(const struct rv_arg_loc *loc);
 static void rv_lower_switch_table(struct rv_isel *isel, const struct ir_inst *inst, cg_reg value);
 static void rv_lower_switch_chain(struct rv_isel *isel, const struct ir_inst *inst, cg_reg value);
@@ -947,6 +947,7 @@ rv_lower_entry(
 	unsigned count;
 	unsigned number;
 	unsigned part_number;
+	unsigned align;
 	uint32_t slot;
 
 	func = isel->func;
@@ -1009,7 +1010,7 @@ rv_lower_entry(
 			     part_number++) {
 				part = &loc->parts[part_number];
 				if (part->reg != CG_REG_NONE)
-					rv_store_part(isel, &object, part, part->reg);
+					rv_store_part(isel, &object, part, part->reg, param->agg->align);
 			}
 		} else if (param->type == IR_F128) {
 			/* A long double comes as two integer words, which go to its slot. */
@@ -1019,7 +1020,7 @@ rv_lower_entry(
 			     part_number++) {
 				part = &loc->parts[part_number];
 				if (part->reg != CG_REG_NONE)
-					rv_store_part(isel, &object, part, part->reg);
+					rv_store_part(isel, &object, part, part->reg, 8);
 			}
 		} else if (loc->parts[0].reg != CG_REG_NONE) {
 			/* A scalar in a register is copied to its virtual register. */
@@ -1065,7 +1066,11 @@ rv_lower_entry(
 
 				source = cg_opd_mem(RV_S0, CG_REG_NONE, 1, (int64_t)part->stack_offset, part->size);
 				destination = rv_memory_at(&object, (int64_t)part->value_offset, part->size);
-				rv_copy_memory(isel, &destination, &source, part->size, 8);
+				align = 8;
+				if (param->type == IR_BLK)
+					align = rv_offset_align(param->agg->align, part->value_offset);
+
+				rv_copy_memory(isel, &destination, &source, part->size, align);
 			}
 		} else if (loc->parts[0].reg == CG_REG_NONE) {
 			/* A scalar that did not fit in a register is loaded from the stack. */
@@ -2592,13 +2597,28 @@ rv_lower_load(
 	struct rv_isel *isel,
 	const struct ir_inst *inst)
 {
+	struct cg_operand memory;
 	cg_reg base;
 	int64_t disp;
 	int32_t slot;
 	unsigned size;
+	unsigned align;
+
+	size = ir_type_size(inst->type);
+
+	/* A value whose alignment is less than its size is read in pieces no wider than the alignment, as a CPU that traps such an access needs, and then extended. */
+	align = inst->align;
+	if (align == 0)
+		align = size;
+
+	if (align < size) {
+		memory = rv_object_address(isel, &inst->a[0], inst->offset, size);
+		rv_load_pieces(isel, isel->vreg_map[inst->result], &memory, size, align);
+		rv_canonicalize(isel, isel->vreg_map[inst->result], inst->type);
+		return;
+	}
 
 	/* The loads extend the sign, which is the canonical form of the register. */
-	size = ir_type_size(inst->type);
 	rv_address(isel, &inst->a[0], inst->offset, &base, &disp, &slot);
 	rv_emit2(isel, rv_load_opcode(size), rv_reg_operand(isel->vreg_map[inst->result]), rv_memory(base, disp, slot, size));
 }
@@ -2609,16 +2629,30 @@ rv_lower_store(
 	struct rv_isel *isel,
 	const struct ir_inst *inst)
 {
+	struct cg_operand memory;
 	cg_reg base;
 	cg_reg value;
 	int64_t disp;
 	int32_t slot;
 	unsigned size;
+	unsigned align;
 
 	size = ir_type_size(inst->type);
 
 	/* The value is in a register; a zero is the zero register. */
 	value = rv_value(isel, &inst->a[1], inst->type);
+
+	/* A value whose alignment is less than its size is written in pieces no wider than the alignment. */
+	align = inst->align;
+	if (align == 0)
+		align = size;
+
+	if (align < size) {
+		memory = rv_object_address(isel, &inst->a[0], inst->offset, size);
+		rv_store_pieces(isel, &memory, value, size, align);
+		return;
+	}
+
 	rv_address(isel, &inst->a[0], inst->offset, &base, &disp, &slot);
 	rv_emit2(isel, rv_store_opcode(size), rv_memory(base, disp, slot, size), rv_reg_operand(value));
 }
@@ -2715,20 +2749,33 @@ rv_lower_alloca(
 	isel->out->needs_frame_pointer = 1;
 }
 
-/* Loads one part of an object into a register: a floating part by a floating load, any other in pieces that stay inside the object. */
+/* Loads one part of an object aligned to align into a register: a floating part by a floating load, any other in pieces that stay inside the object. */
 static void
 rv_load_part(
 	struct rv_isel *isel,
 	cg_reg dst,
 	const struct rv_part *part,
-	const struct cg_operand *object)
+	const struct cg_operand *object,
+	unsigned align)
 {
 	struct cg_operand source;
+	cg_reg bits;
 
 	source = rv_memory_at(object, (int64_t)part->value_offset, part->size);
+	align = rv_offset_align(align, part->value_offset);
 
-	/* A floating part is a double or a float. */
+	/* A floating part is a double or a float; one its alignment does not cover is put together in an integer register and moved over. */
 	if (part->is_float) {
+		if (align < part->size) {
+			bits = rv_new_register(isel, RV_CLASS_GPR);
+			rv_load_pieces(isel, bits, &source, part->size, align);
+			if (part->size == 8)
+				rv_emit_rr(isel, RV_FMV_D_X, dst, bits);
+			else
+				rv_emit_rr(isel, RV_FMV_W_X, dst, bits);
+			return;
+		}
+
 		if (part->size == 8)
 			rv_emit2(isel, RV_FLD, rv_reg_operand(dst), source);
 		else
@@ -2736,23 +2783,36 @@ rv_load_part(
 		return;
 	}
 
-	rv_load_pieces(isel, dst, source.u.mem.base, source.u.mem.disp, source.u.mem.slot, part->size);
+	rv_load_pieces(isel, dst, &source, part->size, align);
 }
 
-/* Stores one part held in a register into an object, writing only the bytes that belong to it. */
+/* Stores one part held in a register into an object aligned to align, writing only the bytes that belong to it. */
 static void
 rv_store_part(
 	struct rv_isel *isel,
 	const struct cg_operand *object,
 	const struct rv_part *part,
-	cg_reg src)
+	cg_reg src,
+	unsigned align)
 {
 	struct cg_operand destination;
+	cg_reg bits;
 
 	destination = rv_memory_at(object, (int64_t)part->value_offset, part->size);
+	align = rv_offset_align(align, part->value_offset);
 
-	/* A floating part is a double or a float. */
+	/* A floating part is a double or a float; one its alignment does not cover is moved to an integer register and written in pieces. */
 	if (part->is_float) {
+		if (align < part->size) {
+			bits = rv_new_register(isel, RV_CLASS_GPR);
+			if (part->size == 8)
+				rv_emit_rr(isel, RV_FMV_X_D, bits, src);
+			else
+				rv_emit_rr(isel, RV_FMV_X_W, bits, src);
+			rv_store_pieces(isel, &destination, bits, part->size, align);
+			return;
+		}
+
 		if (part->size == 8)
 			rv_emit2(isel, RV_FSD, destination, rv_reg_operand(src));
 		else
@@ -2760,113 +2820,102 @@ rv_store_part(
 		return;
 	}
 
-	rv_store_pieces(isel, destination.u.mem.base, destination.u.mem.disp, destination.u.mem.slot, src, part->size);
+	rv_store_pieces(isel, &destination, src, part->size, align);
 }
 
-/* Loads a value of size bytes in pieces that do not read past it. */
-static void
+/* Returns the alignment of the address offset bytes past an address aligned to align. */
+static unsigned
+rv_offset_align(
+	unsigned align,
+	uint64_t offset)
+{
+	/* An unknown alignment is a byte. */
+	if (align == 0)
+		align = 1;
+
+	/* Halves the alignment until it divides the offset. */
+	while (align > 1 && (offset & (uint64_t)(align - 1)) != 0)
+		align >>= 1;
+
+	/* Succeeded: the alignment of the moved address. */
+	return align;
+}
+
+/* Returns the load instruction that reads size bytes and extends them with zeros. */
+static uint32_t
+rv_load_zero_opcode(
+	unsigned size)
+{
+	if (size == 1)
+		return RV_LBU;
+
+	if (size == 2)
+		return RV_LHU;
+
+	if (size == 4)
+		return RV_LWU;
+
+	if (size != 8)
+		zc_internal_error(__FILE__, __LINE__, "load of a size that is no power of two up to eight");
+
+	return RV_LD;
+}
+
+/* Loads a value of size bytes from memory aligned to align, zero-extended, in pieces no wider than the alignment that do not read past it. */
+void
 rv_load_pieces(
 	struct rv_isel *isel,
 	cg_reg dst,
-	cg_reg base,
-	int64_t disp,
-	int32_t slot,
-	unsigned size)
+	const struct cg_operand *memory,
+	unsigned size,
+	unsigned align)
 {
 	cg_reg piece_reg;
 	unsigned offset;
 	unsigned piece;
-	int first;
 
-	/* A power of two is one load; a smaller one is zero-extended. */
-	if (size == 8) {
-		rv_emit2(isel, RV_LD, rv_reg_operand(dst), rv_memory(base, disp, slot, 8));
-		return;
-	}
-
-	if (size == 4) {
-		rv_emit2(isel, RV_LWU, rv_reg_operand(dst), rv_memory(base, disp, slot, 4));
-		return;
-	}
-
-	if (size == 2) {
-		rv_emit2(isel, RV_LHU, rv_reg_operand(dst), rv_memory(base, disp, slot, 2));
-		return;
-	}
-
-	if (size == 1) {
-		rv_emit2(isel, RV_LBU, rv_reg_operand(dst), rv_memory(base, disp, slot, 1));
-		return;
-	}
-
-	/* A size of 3, 5, 6 or 7 is loaded as pieces of 4, 2 and 1 bytes that are shifted into place and or-ed together. */
+	/* The first piece goes to dst; each later one is shifted into place and or-ed in. */
 	offset = 0;
-	first = 1;
 	while (offset < size) {
-		piece = 1;
-		if (size - offset >= 4)
-			piece = 4;
-		else if (size - offset >= 2)
-			piece = 2;
-
+		piece = rv_piece_size(size - offset, align);
 		piece_reg = dst;
-		if (!first)
+		if (offset != 0)
 			piece_reg = rv_new_register(isel, RV_CLASS_GPR);
 
-		if (piece == 4)
-			rv_emit2(isel, RV_LWU, rv_reg_operand(piece_reg), rv_memory(base, disp + (int64_t)offset, slot, 4));
-		else if (piece == 2)
-			rv_emit2(isel, RV_LHU, rv_reg_operand(piece_reg), rv_memory(base, disp + (int64_t)offset, slot, 2));
-		else
-			rv_emit2(isel, RV_LBU, rv_reg_operand(piece_reg), rv_memory(base, disp + (int64_t)offset, slot, 1));
-
-		if (!first) {
+		rv_emit2(isel, rv_load_zero_opcode(piece), rv_reg_operand(piece_reg), rv_memory_at(memory, (int64_t)offset, piece));
+		if (offset != 0) {
 			rv_emit_rri(isel, RV_SLLI, piece_reg, piece_reg, (int64_t)offset * 8);
 			rv_emit_rrr(isel, RV_OR, dst, dst, piece_reg);
 		}
 
-		first = 0;
 		offset += piece;
 	}
 }
 
-/* Stores a value of size bytes in pieces that do not write past it. */
-static void
+/* Stores the low size bytes of a register to memory aligned to align, in pieces no wider than the alignment that do not write past them. */
+void
 rv_store_pieces(
 	struct rv_isel *isel,
-	cg_reg base,
-	int64_t disp,
-	int32_t slot,
+	const struct cg_operand *memory,
 	cg_reg src,
-	unsigned size)
+	unsigned size,
+	unsigned align)
 {
 	cg_reg shifted;
 	unsigned offset;
 	unsigned piece;
 
-	/* A power of two is one store of the low bytes of the register. */
-	if (size == 8 || size == 4 || size == 2 || size == 1) {
-		rv_emit2(isel, rv_store_opcode(size), rv_memory(base, disp, slot, size), rv_reg_operand(src));
-		return;
-	}
-
-	/* A size of 3, 5, 6 or 7 is stored as pieces of 4, 2 and 1 bytes, each shifted down to the low end of a register. */
+	/* Each piece is shifted down to the low end of a register and stored. */
 	offset = 0;
 	while (offset < size) {
-		piece = 1;
-		if (size - offset >= 4)
-			piece = 4;
-		else if (size - offset >= 2)
-			piece = 2;
-
-		if (offset == 0) {
-			rv_emit2(isel, rv_store_opcode(piece), rv_memory(base, disp, slot, piece), rv_reg_operand(src));
-		} else {
+		piece = rv_piece_size(size - offset, align);
+		shifted = src;
+		if (offset != 0) {
 			shifted = rv_new_register(isel, RV_CLASS_GPR);
 			rv_emit_rri(isel, RV_SRLI, shifted, src, (int64_t)offset * 8);
-			rv_emit2(isel, rv_store_opcode(piece), rv_memory(base, disp + (int64_t)offset, slot, piece), rv_reg_operand(shifted));
 		}
 
+		rv_emit2(isel, rv_store_opcode(piece), rv_memory_at(memory, (int64_t)offset, piece), rv_reg_operand(shifted));
 		offset += piece;
 	}
 }
@@ -2969,6 +3018,7 @@ rv_place_register_part(
 	const struct rv_part *part;
 	const struct cg_operand *value;
 	enum ir_type type;
+	unsigned align;
 
 	part = &loc->parts[part_number];
 	value = &request->values[number];
@@ -2982,7 +3032,11 @@ rv_place_register_part(
 
 	/* An aggregate and a long double are loaded word by word out of the object. */
 	if (type == IR_BLK || type == IR_F128) {
-		rv_load_part(isel, part->reg, part, value);
+		align = 8;
+		if (type == IR_BLK)
+			align = request->aggs[number]->align;
+
+		rv_load_part(isel, part->reg, part, value, align);
 		return;
 	}
 
@@ -3032,7 +3086,7 @@ rv_take_call_result(
 		for (part_number = 0;
 		     part_number < loc->part_count;
 		     part_number++)
-			rv_store_part(isel, &request->result_memory, &loc->parts[part_number], loc->parts[part_number].reg);
+			rv_store_part(isel, &request->result_memory, &loc->parts[part_number], loc->parts[part_number].reg, request->ret_agg->align);
 		return;
 	}
 
@@ -3045,7 +3099,7 @@ rv_take_call_result(
 		for (part_number = 0;
 		     part_number < loc->part_count;
 		     part_number++)
-			rv_store_part(isel, &object, &loc->parts[part_number], loc->parts[part_number].reg);
+			rv_store_part(isel, &object, &loc->parts[part_number], loc->parts[part_number].reg, 8);
 		return;
 	}
 
@@ -3331,7 +3385,7 @@ rv_lower_return(
 			for (part_number = 0;
 			     part_number < loc->part_count;
 			     part_number++)
-				rv_load_part(isel, loc->parts[part_number].reg, &loc->parts[part_number], &object);
+				rv_load_part(isel, loc->parts[part_number].reg, &loc->parts[part_number], &object, agg->align);
 
 			mask = rv_return_mask(loc);
 		}
@@ -3341,7 +3395,7 @@ rv_lower_return(
 		for (part_number = 0;
 		     part_number < loc->part_count;
 		     part_number++)
-			rv_load_part(isel, loc->parts[part_number].reg, &loc->parts[part_number], &object);
+			rv_load_part(isel, loc->parts[part_number].reg, &loc->parts[part_number], &object, 8);
 
 		mask = rv_return_mask(loc);
 	} else if (type == IR_F32 || type == IR_F64) {
