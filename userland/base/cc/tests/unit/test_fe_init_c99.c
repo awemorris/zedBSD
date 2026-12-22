@@ -25,6 +25,9 @@
 #include "fe/fe.h"
 #include "tests/unit/fe_testlib.h"
 
+/* The types and the structure the tests of a sub-aggregate without braces share. */
+#define SUB_TYPES "struct D2 { double a, b; };\nstruct W { struct D2 x; int y; };\nstruct W2 { struct W w; int z; };\nstruct D2 g = { 1.25, 2.5 };\n"
+
 /*
  * One expected store of a static object's image: width bytes of value,
  * least significant byte first, at offset.  A width of 0 ends a list.
@@ -55,6 +58,7 @@ static void check_images(const struct image_case *cases, size_t count);
 static const struct fe_init *local_init(const struct fe_test_unit *unit, const char *function, unsigned item);
 static void check_value(const char *source, int expected);
 static void check_item_count(const char *source, unsigned expected);
+static void test_unbraced_sub_aggregate(void);
 
 /*
  * Opens source for a translation under standard: 0, or -1.
@@ -1016,6 +1020,64 @@ test_init_c99_run(void)
 }
 
 /*
+ * Checks a structure or union without braces that is initialized by one
+ * expression of its own type, and the members it is taken for when the type
+ * is another.
+ *
+ * Values referenced: [C99] 6.7.8p13 (the initializer of a structure or union
+ * may be a single expression of a compatible type), p20 (a sub-aggregate
+ * whose initializer does not begin with a left brace takes as many
+ * initializers as it has members).
+ */
+static void
+test_unbraced_sub_aggregate(void)
+{
+	unsigned long errors;
+	int found;
+
+	/* g = {1.25, 2.5}: a * 4 is 5 and b * 4 is 10 wherever the expression puts g. */
+	check_value(SUB_TYPES "int main(void) { struct W t = { g, 1 }; return (int)(t.x.a * 4) * 10 + (int)(t.x.b * 4) + t.y * 100; }\n", 160);
+	check_value(SUB_TYPES "int main(void) { struct W t = { .x = g }; return (int)(t.x.a * 4) * 10 + (int)(t.x.b * 4) + t.y; }\n", 60);
+	check_value(SUB_TYPES "int main(void) { struct D2 a[2] = { g, g }; return (int)(a[0].a * 4) + (int)(a[0].b * 4) + (int)(a[1].a * 4) * 10 + (int)(a[1].b * 4) * 10; }\n", 165);
+	check_value(SUB_TYPES "int main(void) { struct D2 a[] = { g, 1.5, 2.5, g }; return (int)(sizeof a / sizeof a[0]) * 10 + (int)(a[1].a * 2) + (int)(a[1].b * 2) + (int)(a[2].b * 4) - 10; }\n", 38);
+
+	/* Two levels down before the type matches, and the elided members as before: 5 + 10 + 2 * 10 + 3 * 100. */
+	check_value(SUB_TYPES "int main(void) { struct W2 t = { g, 2, 3 }; return (int)(t.w.x.a * 4) + (int)(t.w.x.b * 4) + t.w.y * 10 + t.z * 50; }\n", 185);
+	check_value(SUB_TYPES "int main(void) { struct W2 t = { 7.0, 8.0, 9, 10 }; return (int)t.w.x.a * 10 + (int)t.w.x.b + t.w.y + t.z; }\n", 97);
+
+	/* A union of the type whole, and a union whose first member takes the structure. */
+	check_value(SUB_TYPES "union U { struct D2 d; long i; };\nstruct T { union U u; int k; };\nint main(void) { union U v = { { 3.5, 4.5 } }; struct T t = { v, 4 }; return (int)(t.u.d.a * 2) * 10 + (int)(t.u.d.b * 2) + t.k; }\n", 83);
+	check_value(SUB_TYPES "union U { struct D2 d; long i; };\nstruct T { union U u; int k; };\nint main(void) { struct T t = { g, 5 }; return (int)(t.u.d.a * 4) * 10 + (int)(t.u.d.b * 4) + t.k; }\n", 65);
+
+	/* A string still goes into the character array inside: 'b' is 98. */
+	check_value("struct S { char s[4]; int n; };\nstruct SS { struct S s; int m; };\nint main(void) { struct SS t = { \"abc\", 6, 7 }; return t.s.s[1] + t.s.n + t.m; }\n", 111);
+
+	/* A designation that goes down to the structure, and a structure in the middle of its parent. */
+	check_value(SUB_TYPES "int main(void) { struct W2 t = { .w.x = g, .z = 11 }; return (int)(t.w.x.a * 4) * 10 + (int)(t.w.x.b * 4) + t.w.y + t.z; }\n", 71);
+	check_value(SUB_TYPES "struct P { int i; struct D2 d; char c; };\nint main(void) { struct P t = { 1, g, 'q' }; return t.i + (int)(t.d.a * 4) + (int)(t.d.b * 4) + t.c - 100; }\n", 29);
+	check_value(SUB_TYPES "struct W sw = { { 1.0, 2.0 }, 3 };\nint main(void) { struct W2 t = { sw, 12 }; return (int)t.w.x.a * 100 + (int)t.w.x.b * 10 + t.w.y + t.z; }\n", 135);
+
+	/* A list in braces is for the members, and an expression of another structure goes to the first scalar: each is refused. */
+	errors = count_errors_with(SUB_TYPES "void f(void) { struct D2 v = { g }; (void)v; }\n", FE_STD_C99, 0, NULL, "incompatible types", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	errors = count_errors_with(SUB_TYPES "struct E { int i; } e;\nvoid f(void) { struct W t = { e, 1 }; (void)t; }\n", FE_STD_C99, 0, NULL, "incompatible types", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	errors = count_errors_with(SUB_TYPES "void f(void) { struct W t = { { g }, 1 }; (void)t; }\n", FE_STD_C99, 0, NULL, "incompatible types", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+
+	/* A static object needs a constant, and a member too many is still too many. */
+	errors = count_errors_with(SUB_TYPES "static struct W s = { g, 1 };\n", FE_STD_C99, 0, NULL, "not constant", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	errors = count_errors_with(SUB_TYPES "void f(void) { struct W t = { g, 1, 2 }; (void)t; }\n", FE_STD_C99, 0, NULL, "excess elements", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1040,6 +1102,7 @@ main(void)
 	test_compound_literal_errors();
 	test_flexible_member_initializer_error();
 	test_init_c99_run();
+	test_unbraced_sub_aggregate();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_init_c99");
