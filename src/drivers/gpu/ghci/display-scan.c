@@ -44,7 +44,9 @@
  * cancelled records and the dark command's completion have come.  The
  * host has no register of the display: when the ring does not run, the
  * display keeps scanning what it scanned, and that memory goes to the
- * quarantine.
+ * quarantine, marked with the display's bit; a reset of the GPU does not
+ * give it back, only the next dark command's completion (or bus
+ * mastering going off at the stop) does.
  *
  * A reset of the command processor cancels the display commands still
  * queued (their completions and records say so) and loses the ones still
@@ -82,8 +84,9 @@
 #include "ghci.h"
 #include "ghci-cmd.h"
 
-/* The display the driver drives: display 0. */
+/* The display the driver drives: display 0, and its bit in an allocation's scan_unsure. */
 #define DISPLAY_INDEX			0U
+#define DISPLAY_MASK			(1U << DISPLAY_INDEX)
 
 /*
  * The display's page of host memory: the event ring (32 records), the
@@ -122,10 +125,9 @@
 
 /*
  * How long the driver waits: for a command at the start or the detach,
- * for the records still due at the stop, for the detach's last flips.
+ * for the detach's last flips.
  */
 #define COMMAND_WAIT_MS			200U
-#define RECORD_WAIT_MS			100U
 #define DETACH_WAIT_MS			200U
 
 /* How often a waiter looks at the page when no interrupt comes. */
@@ -238,6 +240,7 @@ static void cursor_kick(struct ghci_device *device);
 static void cursor_state_kick(struct ghci_device *device);
 static void dark(struct ghci_device *device);
 static void host_cannot_turn(struct ghci_device *device);
+static void display_turned(struct ghci_display *display);
 static void flips_forget(struct ghci_device *device);
 static void resync_serve(struct ghci_device *device);
 static void resync_end(struct ghci_device *device);
@@ -319,6 +322,8 @@ ghci_display_start(
 	unsigned long irq;
 	uint32_t count;
 	int has_display;
+	int unsure;
+	int stop_error;
 	int error;
 
 	/* A device without CAP_DISP has no display. */
@@ -369,9 +374,18 @@ ghci_display_start(
 	/* The modes. */
 	error = modes_read(device);
 	if (error != 0) {
+		/*
+		 * The page goes back as safe only when the query completed (no
+		 * usable mode) and the event ring stopped; a query that did not
+		 * complete may still write its answer, and a running event ring
+		 * its records.
+		 */
 		start_log(device, "mode query", error);
-		(void)events_stop(device);
-		scan_give_back(device, display->page, 0);
+		unsure = 1;
+		stop_error = events_stop(device);
+		if (stop_error == 0 && error == ENOTSUP)
+			unsure = 0;
+		scan_give_back(device, display->page, unsure);
 		display->page = NULL;
 		return 0;
 	}
@@ -789,41 +803,6 @@ ghci_display_panic(
 }
 
 /*
- * Waits a bounded time, once the stop's reset left the processor idle,
- * for the records of the flips the display took before it, which are
- * written after the reset, so that the page they go to may be given back.
- * Returns 0, also for a device without a display, or ETIMEDOUT while a
- * record may still come.
- *
- * Procedure referenced: lumiere-gpu 875e54b3 ghci.md (section 13.2, the
- * records of the flips a CTRL.RESET leaves to be taken are written after
- * the reset).
- */
-int
-ghci_display_records_settle(
-	struct ghci_device *device)
-{
-	struct ghci_display *display;
-	unsigned waited;
-
-	/* A device without a display, or one that took nothing, owes no record. */
-	display = &device->display;
-	if (!display->present || display->page == NULL)
-		return 0;
-
-	/* The records, looked at every poll until none is owed. */
-	for (waited = 0U; waited < RECORD_WAIT_MS; waited += FLIP_POLL_MS) {
-		records_take(device);
-		if (!display->flips[0].placed && !display->flips[1].placed)
-			return 0;
-		ghci_sleep_ms(FLIP_POLL_MS);
-	}
-
-	/* A record may still come. */
-	return ETIMEDOUT;
-}
-
-/*
  * Reports the index of the display's largest mode, by its pixels.
  */
 unsigned
@@ -1174,7 +1153,7 @@ ghci_scan_lease_done(
 			display->dark_placed = -1;
 			return 0;
 		}
-		display->host_unsure = 0;
+		display_turned(display);
 	}
 
 	/* The display no longer scans the image it showed: its memory goes (to the quarantine when that was not seen). */
@@ -2955,9 +2934,25 @@ static void
 host_cannot_turn(
 	struct ghci_device *device)
 {
-	/* Nothing seen to stop. */
+	/* Nothing seen to stop; a turn seen before no longer covers what goes to the quarantine from here. */
 	device->display.host_unsure = 1;
+	device->display.unsure_turned = 0;
 	flips_forget(device);
+}
+
+/*
+ * Records that a dark command completed: the display scans nothing, so
+ * it no longer reads what it was not seen to stop reading before.  The
+ * next flush gives back what the quarantine kept for it.  The lock is
+ * held.
+ */
+static void
+display_turned(
+	struct ghci_display *display)
+{
+	/* Seen to stop, and the quarantine's runs of this display to go. */
+	display->host_unsure = 0;
+	display->unsure_turned = 1;
 }
 
 /* Forgets the flips placed whose records will not come: their images are let go of, not shown. */
@@ -3392,6 +3387,7 @@ scan_flush(
 	unsigned count;
 	unsigned unsure_count;
 	unsigned index;
+	uint32_t turned;
 	int release;
 	int locked;
 	int end;
@@ -3421,6 +3417,17 @@ scan_flush(
 		unsure[index] = display->unsure[index];
 	display->unsure_count = 0U;
 
+	/*
+	 * A turn seen since the last flush: what the display may have read
+	 * before it is read no more, the list just taken too (nothing joins
+	 * the list after a turn: host_cannot_turn clears the mark first).
+	 */
+	turned = 0U;
+	if (display->unsure_turned) {
+		display->unsure_turned = 0;
+		turned = DISPLAY_MASK;
+	}
+
 	/* The boot image goes back unless a flip of it was placed again meanwhile (its next own image retries). */
 	release = 0;
 	if (display->boot_release && !service) {
@@ -3446,11 +3453,20 @@ scan_flush(
 	for (index = 0U; index < count; index++)
 		ghci_memory_unhold(device, drops[index]);
 
-	/* Memory the display may still read is marked first, so that its last owner puts it in the quarantine. */
+	/*
+	 * Memory the display may still read is marked first, so that its last
+	 * owner puts it in the quarantine; after a turn the display reads it
+	 * no more, and it goes as any other.
+	 */
 	for (index = 0U; index < unsure_count; index++) {
-		unsure[index]->scan_unsure = 1;
+		if (turned == 0U)
+			unsure[index]->scan_unsure |= DISPLAY_MASK;
 		ghci_memory_unhold(device, unsure[index]);
 	}
+
+	/* The quarantine's runs only a turned display kept go back. */
+	if (turned != 0U)
+		ghci_memory_release_quarantine(device, turned);
 
 	mutex_unlock(&device->lock);
 
@@ -3648,7 +3664,7 @@ detach_step(
 			display->dark_placed = -1;
 			return 0;
 		}
-		display->host_unsure = 0;
+		display_turned(display);
 		display->dark_placed = 0;
 	}
 
@@ -3957,6 +3973,15 @@ idle_frame_take(
  * Lets go of the display's hold on memory of its own; NULL is nothing.
  * unsure marks it first so that it goes to the quarantine, as the
  * display may still read or write it.
+ *
+ * The mark is the display's bit, which the display's next turn (a dark
+ * command's completion) clears.  That is right for what the display
+ * scans, but not for its page: the event ring, the completions and the
+ * flip records go on being written after a dark command, until the event
+ * ring is stopped.  No turn can follow a page given back here today (a
+ * failed start leaves the display absent, and the detach flushes before
+ * it gives its buffers back); a display that starts again, or a second
+ * display, must give the page a mark that no turn clears.
  */
 static void
 scan_give_back(
@@ -3972,7 +3997,7 @@ scan_give_back(
 	mutex_lock(&device->lock);
 
 	if (unsure)
-		memory->scan_unsure = 1;
+		memory->scan_unsure |= DISPLAY_MASK;
 	ghci_memory_unhold(device, memory);
 
 	mutex_unlock(&device->lock);
