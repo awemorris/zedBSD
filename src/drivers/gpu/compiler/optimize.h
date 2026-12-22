@@ -49,6 +49,15 @@ struct drv_gpu_shader_optimize_options {
 	/* Nonzero to fold operations on known bits and remove exact identities. */
 	uint32_t simplify;
 
+	/*
+	 * Nonzero when the backend lowers a rewritten program that has a kill,
+	 * a texture operation with its run of parameters, a sample with a bias
+	 * or a level, or the integer comparisons, IMUL, the half packing, SIN,
+	 * COS and LOAD_UBO_INDIRECT.  When zero, a program with any of them is
+	 * left unchanged.
+	 */
+	uint32_t extended_operations;
+
 	/* Nonzero for each output slot the stage's consumer reads; a store to another slot is removed. */
 	uint8_t needed[DRV_GPU_IR_OPTIMIZE_SLOTS];
 };

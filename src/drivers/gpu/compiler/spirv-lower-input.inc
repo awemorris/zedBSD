@@ -371,15 +371,28 @@ drv_gpu_input_lower_ids(
 		lower->vec2_float = drv_gpu_input_lower_new_id(lower);
 	if (lower->zero == 0U)
 		lower->zero = drv_gpu_input_lower_new_id(lower);
+
+	/* A used-up bound gives id 0, which the declarations must not take. */
+	if (lower->float_type == 0U || lower->vec4_float == 0U ||
+	    lower->vec2_float == 0U || lower->zero == 0U)
+		return drv_gpu_input_lower_refuse(lower, INPUT_OP_IMAGE_READ, 0U, "no room for the ids of the input attachment reads");
+
+	/* The FragCoord input and its pointer type, unless the module has them. */
 	if (lower->frag_coord == 0U) {
-		if (lower->input_pointer == 0U)
+		if (lower->input_pointer == 0U) {
 			lower->input_pointer = drv_gpu_input_lower_new_id(lower);
+			if (lower->input_pointer == 0U)
+				return drv_gpu_input_lower_refuse(lower, INPUT_OP_IMAGE_READ, 0U, "no room for the ids of the input attachment reads");
+		}
 		lower->frag_coord = drv_gpu_input_lower_new_id(lower);
+		if (lower->frag_coord == 0U)
+			return drv_gpu_input_lower_refuse(lower, INPUT_OP_IMAGE_READ, 0U, "no room for the ids of the input attachment reads");
 		lower->frag_coord_new = 1;
 	}
 
-	/* Each read's four results come after these. */
-	if (lower->next_id > SPIRV_MAX_BOUND - 4U * lower->reads)
+	/* Each read's four results come after these (the count is checked first, so the product cannot wrap). */
+	if (lower->reads > SPIRV_MAX_BOUND / 4U ||
+	    lower->next_id > SPIRV_MAX_BOUND - 4U * lower->reads)
 		return drv_gpu_input_lower_refuse(lower, INPUT_OP_IMAGE_READ, 0U, "no room for the ids of the input attachment reads");
 
 	/* Succeeded: the ids are given. */

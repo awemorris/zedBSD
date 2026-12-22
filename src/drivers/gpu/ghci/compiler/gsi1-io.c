@@ -1237,7 +1237,15 @@ export_channel(
 	uint32_t target)
 {
 	uint32_t operand;
+	uint32_t mark;
 	int error;
+
+	/*
+	 * A constant or a spilled value is read into a scratch register, which
+	 * goes back after the export: a fragment program exports up to 38
+	 * channels, more than the scratch registers one instruction may hold.
+	 */
+	mark = gsi1_scratch_mark(lowering);
 
 	/* The value where it lives, or the channel's register. */
 	if (lowering->output_value[channel] != GSI1_NOT_DEFINED) {
@@ -1248,8 +1256,9 @@ export_channel(
 		operand = lowering->output_reg[channel];
 	}
 
-	/* The export. */
+	/* The export, then the scratch register goes back. */
 	emit_export(lowering, operand, target);
+	gsi1_scratch_release(lowering, mark);
 
 	/* Succeeded: the channel is exported. */
 	return 0;

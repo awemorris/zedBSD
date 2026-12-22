@@ -208,6 +208,7 @@ gsi1_image_lower(
 	uint32_t index;
 	uint32_t word_count;
 	uint32_t attachment;
+	uint32_t mark;
 	int error;
 
 	/* The image the instruction names. */
@@ -253,34 +254,48 @@ gsi1_image_lower(
 	if (error != 0)
 		return error;
 
-	/* The predicate and the bounds narrow EXEC for the access. */
+	/*
+	 * The block's predicate narrows EXEC for the access: EXEC is saved
+	 * first, so that the predicate's register, if a scratch one, goes back
+	 * right after.
+	 */
 	save = GSI1_NO_OPERAND;
-	if (instruction->component != 0U || inside != GSI1_NO_OPERAND) {
+	if (instruction->component != 0U) {
 		error = gsi1_scratch(lowering, &save);
 		if (error != 0)
 			return error;
 		gsi1_emit_exec(lowering, GSI1_EXEC_SAVE, save);
+		mark = gsi1_scratch_mark(lowering);
+		predicate = instruction->src[2];
+		if (instruction->op == DRV_GPU_IR_IMAGE_WRITE)
+			predicate = instruction->src[3];
+		error = gsi1_source(lowering, predicate, &component);
+		if (error != 0)
+			return error;
+		error = gsi1_narrow_exec(lowering, &save, component);
+		if (error != 0)
+			return error;
+		gsi1_scratch_release(lowering, mark);
+	}
 
-		/* The block's predicate. */
-		if (instruction->component != 0U) {
-			predicate = instruction->src[2];
-			if (instruction->op == DRV_GPU_IR_IMAGE_WRITE)
-				predicate = instruction->src[3];
-			error = gsi1_source(lowering, predicate, &component);
-			if (error != 0)
-				return error;
-			gsi1_emit_exec(lowering, GSI1_EXEC_AND, component);
-		}
+	/* A read: zero dst for out-of-bounds lanes before narrowing EXEC to inside. */
+	if (instruction->op == DRV_GPU_IR_IMAGE_READ && inside != GSI1_NO_OPERAND) {
+		for (component = 0U; component < 4U; component++)
+			gsi1_emit_move(lowering, dst + component, GSI1_ZERO);
+	}
 
-		/* A read: zero dst for out-of-bounds lanes before narrowing EXEC to inside. */
-		if (instruction->op == DRV_GPU_IR_IMAGE_READ && inside != GSI1_NO_OPERAND) {
-			for (component = 0U; component < 4U; component++)
-				gsi1_emit_move(lowering, dst + component, GSI1_ZERO);
-		}
+	/* The texel inside the image. */
+	if (inside != GSI1_NO_OPERAND) {
+		error = gsi1_narrow_exec(lowering, &save, inside);
+		if (error != 0)
+			return error;
+	}
 
-		/* The texel inside the image. */
-		if (inside != GSI1_NO_OPERAND)
-			gsi1_emit_exec(lowering, GSI1_EXEC_AND, inside);
+	/* A write leaves out the lanes a padded group runs past its workgroup. */
+	if (instruction->op == DRV_GPU_IR_IMAGE_WRITE && lowering->padded_active != GSI1_NO_OPERAND) {
+		error = gsi1_narrow_exec(lowering, &save, lowering->padded_active);
+		if (error != 0)
+			return error;
 	}
 
 	/* A write: the texel packed into its words, then stored word by word. */
@@ -291,8 +306,7 @@ gsi1_image_lower(
 		word_count = (format->bytes + 3U) / 4U;
 		for (index = 0U; index < word_count; index++)
 			gsi1_emit(lowering, gsi1_encode_s(GSI1_OP_STORE, GSI1_F3_SW, address, words[index], (int32_t)(4U * index)));
-		if (save != GSI1_NO_OPERAND)
-			gsi1_emit_exec(lowering, GSI1_EXEC_SET, save);
+		gsi1_restore_exec(lowering, save);
 		return 0;
 	}
 
@@ -307,8 +321,7 @@ gsi1_image_lower(
 	}
 
 	/* EXEC comes back. */
-	if (save != GSI1_NO_OPERAND)
-		gsi1_emit_exec(lowering, GSI1_EXEC_SET, save);
+	gsi1_restore_exec(lowering, save);
 
 	/* Succeeded: the access is lowered. */
 	return 0;
@@ -407,6 +420,7 @@ image_address(
 	uint32_t word;
 	uint32_t limit;
 	uint32_t reg;
+	uint32_t mark;
 	int error;
 
 	/* The coordinates. */
@@ -436,16 +450,20 @@ image_address(
 
 	/* A texel buffer: x below the elements; the address base + x x bytes. */
 	if (binding->kind == GSI1_BINDING_TEXEL_BUFFER) {
+		mark = gsi1_scratch_mark(lowering);
 		error = gsi1_resource_field(lowering, binding, GSI1_FIELD_ELEMENTS, &limit);
 		if (error != 0)
 			return error;
 		gsi1_emit_alu(lowering, GSI1_F3_SLTU, GSI1_F7_BASE, *inside, x, limit);
+		gsi1_scratch_release(lowering, mark);
 
 		/* The address. */
+		mark = gsi1_scratch_mark(lowering);
 		error = gsi1_resource_field(lowering, binding, GSI1_FIELD_BASE, &word);
 		if (error != 0)
 			return error;
 		gsi1_emit_move(lowering, reg, word);
+		gsi1_scratch_release(lowering, mark);
 		error = multiply_add(lowering, reg, x, format->bytes, 1);
 		if (error != 0)
 			return error;
@@ -456,6 +474,7 @@ image_address(
 	}
 
 	/* The width and the height from their packed word. */
+	mark = gsi1_scratch_mark(lowering);
 	error = gsi1_resource_field(lowering, binding, GSI1_FIELD_EXTENT, &word);
 	if (error != 0)
 		return error;
@@ -477,36 +496,45 @@ image_address(
 	error = bounds_check(lowering, *inside, y, limit, 0);
 	if (error != 0)
 		return error;
+	gsi1_scratch_release(lowering, mark);
 
 	/* The layer below the layers. */
+	mark = gsi1_scratch_mark(lowering);
 	error = gsi1_resource_field(lowering, binding, GSI1_FIELD_LAYERS, &word);
 	if (error != 0)
 		return error;
 	error = bounds_check(lowering, *inside, layer, word, 0);
 	if (error != 0)
 		return error;
+	gsi1_scratch_release(lowering, mark);
 
 	/* The address: base + layer x layer bytes + y x row bytes + x x texel bytes. */
+	mark = gsi1_scratch_mark(lowering);
 	error = gsi1_resource_field(lowering, binding, GSI1_FIELD_BASE, &word);
 	if (error != 0)
 		return error;
 	gsi1_emit_move(lowering, reg, word);
+	gsi1_scratch_release(lowering, mark);
 
 	/* The layer's bytes. */
+	mark = gsi1_scratch_mark(lowering);
 	error = gsi1_resource_field(lowering, binding, GSI1_FIELD_LAYER_BYTES, &word);
 	if (error != 0)
 		return error;
 	error = multiply_add(lowering, reg, layer, word, 0);
 	if (error != 0)
 		return error;
+	gsi1_scratch_release(lowering, mark);
 
 	/* The row's bytes. */
+	mark = gsi1_scratch_mark(lowering);
 	error = gsi1_resource_field(lowering, binding, GSI1_FIELD_ROW_BYTES, &word);
 	if (error != 0)
 		return error;
 	error = multiply_add(lowering, reg, y, word, 0);
 	if (error != 0)
 		return error;
+	gsi1_scratch_release(lowering, mark);
 
 	/* The texel's bytes. */
 	error = multiply_add(lowering, reg, x, format->bytes, 1);
@@ -538,6 +566,7 @@ attachment_address(
 	uint32_t word;
 	uint32_t samples;
 	uint32_t reg;
+	uint32_t mark;
 	int error;
 
 	/* Takes the registers of the pixel and of the address. */
@@ -560,17 +589,23 @@ attachment_address(
 	gsi1_emit_float(lowering, GSI1_F7_FCVT_W_S, GSI1_RM_RTZ, pixel_y, lowering->input_reg[GSI1_INPUT_Y], 0U, 0U);
 
 	/* Plus the offset. */
+	mark = gsi1_scratch_mark(lowering);
 	error = gsi1_source(lowering, instruction->src[0], &offset);
 	if (error != 0)
 		return error;
 	gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_BASE, pixel_x, pixel_x, offset);
+	gsi1_scratch_release(lowering, mark);
+
+	mark = gsi1_scratch_mark(lowering);
 	error = gsi1_source(lowering, instruction->src[0] + 1U, &offset);
 	if (error != 0)
 		return error;
 	gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_BASE, pixel_y, pixel_y, offset);
+	gsi1_scratch_release(lowering, mark);
 
 	/* A multisampled attachment: x S + s. */
 	if (binding->samples != 0U) {
+		mark = gsi1_scratch_mark(lowering);
 		error = gsi1_resource_field(lowering, binding, GSI1_FIELD_SAMPLES, &samples);
 		if (error != 0)
 			return error;
@@ -579,21 +614,26 @@ attachment_address(
 		if (error != 0)
 			return error;
 		gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_BASE, pixel_x, pixel_x, offset);
+		gsi1_scratch_release(lowering, mark);
 	}
 
 	/* The address: base + y x row bytes + x x texel bytes. */
+	mark = gsi1_scratch_mark(lowering);
 	error = gsi1_resource_field(lowering, binding, GSI1_FIELD_BASE, &word);
 	if (error != 0)
 		return error;
 	gsi1_emit_move(lowering, reg, word);
+	gsi1_scratch_release(lowering, mark);
 
 	/* The row's bytes. */
+	mark = gsi1_scratch_mark(lowering);
 	error = gsi1_resource_field(lowering, binding, GSI1_FIELD_ROW_BYTES, &word);
 	if (error != 0)
 		return error;
 	error = multiply_add(lowering, reg, pixel_y, word, 0);
 	if (error != 0)
 		return error;
+	gsi1_scratch_release(lowering, mark);
 
 	/* The texel's bytes. */
 	error = multiply_add(lowering, reg, pixel_x, format->bytes, 1);
@@ -704,6 +744,7 @@ load_texel(
 	uint32_t count;
 	uint32_t index;
 	uint32_t shift;
+	uint32_t mark;
 	int error;
 
 	/* Each word of the texel (align sub-word reads down to 4 bytes before lw). */
@@ -714,11 +755,13 @@ load_texel(
 		error = gsi1_scratch(lowering, &words[0]);
 		if (error != 0)
 			return error;
+		mark = gsi1_scratch_mark(lowering);
 		error = gsi1_scratch(lowering, &aligned);
 		if (error != 0)
 			return error;
 		gsi1_emit_alu_immediate(lowering, GSI1_F3_AND, aligned, address, -4);
 		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, words[0], aligned, 0, 0U));
+		gsi1_scratch_release(lowering, mark);
 	} else {
 		for (index = 0U; index < count; index++) {
 			error = gsi1_scratch(lowering, &words[index]);
@@ -733,6 +776,7 @@ load_texel(
 		return 0;
 
 	/* Takes a register for the byte position. */
+	mark = gsi1_scratch_mark(lowering);
 	error = gsi1_scratch(lowering, &shift);
 	if (error != 0)
 		return error;
@@ -741,6 +785,7 @@ load_texel(
 	gsi1_emit_alu_immediate(lowering, GSI1_F3_AND, shift, address, 3);
 	gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SLL, GSI1_F7_BASE, shift, shift, 3U));
 	gsi1_emit_alu(lowering, GSI1_F3_SRL, GSI1_F7_BASE, words[0], words[0], shift);
+	gsi1_scratch_release(lowering, mark);
 
 	/* Succeeded: the texel's words are loaded. */
 	return 0;
@@ -1007,6 +1052,7 @@ pack_texel(
 	uint32_t component;
 	uint32_t value;
 	uint32_t low;
+	uint32_t mark;
 	int error;
 
 	/* The words, zero to start with. */
@@ -1018,14 +1064,10 @@ pack_texel(
 		gsi1_emit_move(lowering, words[index], GSI1_ZERO);
 	}
 
-	/* Takes a register for each packed component. */
-	error = gsi1_scratch(lowering, &packed);
-	if (error != 0)
-		return error;
-
 	/* A 16-bit float format: packh of each pair. */
 	if (format->number == GSI1_NUMBER_SFLOAT && format->bits[0] == 16U) {
 		for (index = 0U; index < count; index++) {
+			mark = gsi1_scratch_mark(lowering);
 			error = gsi1_source(lowering, first_value + 2U * index, &low);
 			if (error != 0)
 				return error;
@@ -1033,14 +1075,21 @@ pack_texel(
 			if (error != 0)
 				return error;
 			gsi1_emit(lowering, gsi1_encode_r(GSI1_OP_CUSTOM2, GSI1_F3_PACK, GSI1_F7_PACKH, words[index], low, value, NULL));
+			gsi1_scratch_release(lowering, mark);
 		}
 		return 0;
 	}
+
+	/* Takes a register for each packed component. */
+	error = gsi1_scratch(lowering, &packed);
+	if (error != 0)
+		return error;
 
 	/* Each component the format has, into its bits. */
 	for (component = 0U; component < 4U; component++) {
 		if (format->bits[component] == 0U)
 			continue;
+		mark = gsi1_scratch_mark(lowering);
 		error = gsi1_source(lowering, first_value + component, &value);
 		if (error != 0)
 			return error;
@@ -1054,6 +1103,7 @@ pack_texel(
 			gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SLL, GSI1_F7_BASE, packed, packed, format->shift[component] % 32U));
 		}
 		gsi1_emit_alu(lowering, GSI1_F3_OR, GSI1_F7_BASE, words[index], words[index], packed);
+		gsi1_scratch_release(lowering, mark);
 	}
 
 	/* Succeeded: the texel's words are packed. */

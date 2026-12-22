@@ -56,6 +56,12 @@
 /* A value a needed output depends on. */
 #define OPTIMIZE_LIVE 4U
 
+/*
+ * A parameter of DRV_GPU_IR_TEXTURE: the operation names its parameters as
+ * a run of values from its first, so each keeps its own definition.
+ */
+#define OPTIMIZE_PINNED 8U
+
 /* The bits of the floating point constants the identities name. */
 #define OPTIMIZE_FLOAT_ONE 0x3f800000U
 #define OPTIMIZE_FLOAT_NEGATIVE_ZERO 0x80000000U
@@ -121,6 +127,7 @@ static int allocate(struct optimizer *optimizer);
 static void release(struct optimizer *optimizer);
 static int describe(enum drv_gpu_shader_ir_op operation, struct optimize_shape *shape);
 static int check_program(struct optimizer *optimizer);
+static int extended_operation(enum drv_gpu_shader_ir_op operation);
 static uint32_t resolve(const struct optimizer *optimizer, uint32_t value);
 static void substitute(struct optimizer *optimizer, struct drv_gpu_shader_ir_inst *instruction);
 static void forward(struct optimizer *optimizer);
@@ -301,6 +308,7 @@ describe(
 		break;
 	case DRV_GPU_IR_STORE_OUTPUT:
 	case DRV_GPU_IR_SKIP_BEGIN:
+	case DRV_GPU_IR_KILL:
 		shape->sources = 1;
 		shape->results = 0;
 		shape->pure = 0;
@@ -312,8 +320,17 @@ describe(
 	case DRV_GPU_IR_LOAD_PUSH:
 	case DRV_GPU_IR_LOAD_UBO:
 		break;
+	case DRV_GPU_IR_TEXTURE:
+		/* The src[1] parameters from value src[0] are no sources here; the passes treat them on their own. */
+		shape->results = 4;
+		break;
 	case DRV_GPU_IR_SAMPLE:
 		shape->sources = 2;
+		shape->results = 4;
+		break;
+	case DRV_GPU_IR_SAMPLE_BIAS:
+	case DRV_GPU_IR_SAMPLE_LOD:
+		shape->sources = 3;
 		shape->results = 4;
 		break;
 	case DRV_GPU_IR_SELECT:
@@ -324,9 +341,12 @@ describe(
 	case DRV_GPU_IR_AND:
 	case DRV_GPU_IR_OR:
 	case DRV_GPU_IR_IADD:
+	case DRV_GPU_IR_IMUL:
 	case DRV_GPU_IR_IAND:
 	case DRV_GPU_IR_IOR:
 	case DRV_GPU_IR_IXOR:
+	case DRV_GPU_IR_IEQ:
+	case DRV_GPU_IR_INE:
 		shape->sources = 2;
 		shape->commutative = 1;
 		break;
@@ -341,6 +361,11 @@ describe(
 	case DRV_GPU_IR_SHL:
 	case DRV_GPU_IR_SHR:
 	case DRV_GPU_IR_ASR:
+	case DRV_GPU_IR_ILT:
+	case DRV_GPU_IR_IGE:
+	case DRV_GPU_IR_ULT:
+	case DRV_GPU_IR_UGE:
+	case DRV_GPU_IR_PACK_HALF:
 		shape->sources = 2;
 		break;
 	case DRV_GPU_IR_FNEG:
@@ -349,6 +374,8 @@ describe(
 	case DRV_GPU_IR_SQRT:
 	case DRV_GPU_IR_EXP2:
 	case DRV_GPU_IR_LOG2:
+	case DRV_GPU_IR_SIN:
+	case DRV_GPU_IR_COS:
 	case DRV_GPU_IR_FABS:
 	case DRV_GPU_IR_FLOOR:
 	case DRV_GPU_IR_FRACT:
@@ -362,6 +389,8 @@ describe(
 	case DRV_GPU_IR_F2U:
 	case DRV_GPU_IR_MOVE:
 	case DRV_GPU_IR_FROUND_EVEN:
+	case DRV_GPU_IR_UNPACK_HALF:
+	case DRV_GPU_IR_LOAD_UBO_INDIRECT:
 		shape->sources = 1;
 		break;
 	default:
@@ -390,6 +419,7 @@ check_program(
 	uint32_t source;
 	uint32_t result;
 	uint32_t value;
+	int extended;
 	int error;
 
 	/* Every value starts undefined and kept as itself. */
@@ -405,6 +435,11 @@ check_program(
 		if (error != 0)
 			return error;
 
+		/* An operation the backend did not ask the pass to take leaves the program unchanged. */
+		extended = extended_operation(instruction->op);
+		if (extended != 0 && optimizer->options->extended_operations == 0)
+			return ENOTSUP;
+
 		/* A source must name a value an earlier operation defined. */
 		for (source = 0; source < shape.sources; source++) {
 			value = instruction->src[source];
@@ -412,6 +447,20 @@ check_program(
 				return EINVAL;
 			if (optimizer->definition[value] == OPTIMIZE_ABSENT)
 				return EINVAL;
+		}
+
+		/* A texture operation's parameters are a run of earlier values, each pinned to its definition. */
+		if (instruction->op == DRV_GPU_IR_TEXTURE) {
+			if (instruction->src[1] == 0U || instruction->src[1] > DRV_GPU_IR_TEXTURE_MAX_PARAMS)
+				return EINVAL;
+			for (source = 0; source < instruction->src[1]; source++) {
+				value = instruction->src[0] + source;
+				if (value >= optimizer->ir->value_count)
+					return EINVAL;
+				if (optimizer->definition[value] == OPTIMIZE_ABSENT)
+					return EINVAL;
+				optimizer->flags[value] |= OPTIMIZE_PINNED;
+			}
 		}
 
 		/* A skippable block stays whole unless the backend runs every block. */
@@ -426,7 +475,10 @@ check_program(
 		 * drops it, and another backend's program stays unchanged.
 		 */
 		if (instruction->guard != 0) {
-			if (instruction->op != DRV_GPU_IR_SAMPLE)
+			if (instruction->op != DRV_GPU_IR_SAMPLE &&
+			    instruction->op != DRV_GPU_IR_SAMPLE_BIAS &&
+			    instruction->op != DRV_GPU_IR_SAMPLE_LOD &&
+			    instruction->op != DRV_GPU_IR_TEXTURE)
 				return EINVAL;
 			if (optimizer->options->runs_every_block == 0)
 				return ENOTSUP;
@@ -452,6 +504,39 @@ check_program(
 
 	/* Succeeded: the copy can be rewritten. */
 	return 0;
+}
+
+/*
+ * Tells whether an operation is one the pass takes only for a backend that
+ * sets extended_operations: a texture operation with its parameters, a
+ * kill, and the integer, half and trigonometric operations.
+ */
+static int
+extended_operation(
+	enum drv_gpu_shader_ir_op operation)
+{
+	/* The operations the pass learned after the first backends. */
+	switch (operation) {
+	case DRV_GPU_IR_KILL:
+	case DRV_GPU_IR_TEXTURE:
+	case DRV_GPU_IR_SAMPLE_BIAS:
+	case DRV_GPU_IR_SAMPLE_LOD:
+	case DRV_GPU_IR_IMUL:
+	case DRV_GPU_IR_IEQ:
+	case DRV_GPU_IR_INE:
+	case DRV_GPU_IR_ILT:
+	case DRV_GPU_IR_IGE:
+	case DRV_GPU_IR_ULT:
+	case DRV_GPU_IR_UGE:
+	case DRV_GPU_IR_PACK_HALF:
+	case DRV_GPU_IR_UNPACK_HALF:
+	case DRV_GPU_IR_SIN:
+	case DRV_GPU_IR_COS:
+	case DRV_GPU_IR_LOAD_UBO_INDIRECT:
+		return 1;
+	default:
+		return 0;
+	}
 }
 
 /* Tells the value that stands for a value after the replacements so far. */
@@ -914,6 +999,10 @@ make_copy(
 	struct drv_gpu_shader_ir_inst *instruction,
 	uint32_t value)
 {
+	/* A texture parameter keeps its definition: the texture operation names it by its place in the run. */
+	if ((optimizer->flags[instruction->dst] & OPTIMIZE_PINNED) != 0U)
+		return;
+
 	/* Later readers take the existing value; the operation leaves nothing to lower. */
 	optimizer->replace[instruction->dst] = value;
 	instruction->op = DRV_GPU_IR_NOP;
@@ -1037,13 +1126,24 @@ share(
 	int same;
 	int error;
 
-	/* Only a pure operation with results can be shared. */
+	/*
+	 * Only a pure operation with results can be shared; a texture
+	 * operation reads parameters its sources do not name, so it is not.
+	 */
 	instruction = &optimizer->code[index];
+	if (instruction->op == DRV_GPU_IR_TEXTURE)
+		return;
 	error = describe(instruction->op, &shape);
 	if (error != 0)
 		return;
 	if (shape.pure == 0 || shape.results == 0)
 		return;
+
+	/* A texture parameter keeps its definition (see make_copy()). */
+	for (result = 0; result < shape.results; result++) {
+		if ((optimizer->flags[instruction->dst + result] & OPTIMIZE_PINNED) != 0U)
+			return;
+	}
 
 	/* Probes the table from the operation's hash. */
 	slot = operation_hash(instruction, &shape) & (optimizer->table_size - 1U);
@@ -1219,10 +1319,12 @@ remove_dead(
 		if (error != 0)
 			continue;
 
-		/* Decides whether the operation is kept. */
+		/* Decides whether the operation is kept (a kill always is: it ends lanes). */
 		keep = 0;
 		if (instruction->op == DRV_GPU_IR_STORE_OUTPUT) {
 			keep = (uint32_t)output_needed(optimizer, instruction, stored);
+		} else if (instruction->op == DRV_GPU_IR_KILL) {
+			keep = 1;
 		} else if (shape.pure != 0) {
 			for (result = 0; result < shape.results; result++) {
 				if ((optimizer->flags[instruction->dst + result] & OPTIMIZE_LIVE) != 0)
@@ -1244,6 +1346,12 @@ remove_dead(
 		/* What a kept operation reads is live. */
 		for (source = 0; source < shape.sources; source++)
 			optimizer->flags[instruction->src[source]] |= OPTIMIZE_LIVE;
+
+		/* So are a kept texture operation's parameters. */
+		if (instruction->op == DRV_GPU_IR_TEXTURE) {
+			for (source = 0; source < instruction->src[1]; source++)
+				optimizer->flags[instruction->src[0] + source] |= OPTIMIZE_LIVE;
+		}
 	}
 }
 
@@ -1327,6 +1435,14 @@ remove_identities(
 			    instruction->op != DRV_GPU_IR_FSUB &&
 			    instruction->op != DRV_GPU_IR_FMUL)
 				optimizer->flags[value] |= OPTIMIZE_READ_OTHER;
+		}
+
+		/* A texture operation's parameters are read by other than floating point arithmetic. */
+		if (instruction->op == DRV_GPU_IR_TEXTURE) {
+			for (source = 0; source < instruction->src[1]; source++) {
+				value = instruction->src[0] + source;
+				optimizer->flags[value] |= OPTIMIZE_READ | OPTIMIZE_READ_OTHER;
+			}
 		}
 	}
 

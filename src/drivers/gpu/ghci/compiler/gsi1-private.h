@@ -41,8 +41,12 @@
 #define GSI1_LOOP_DEPTH			16U
 #define GSI1_SKIP_DEPTH			32U
 
-/* The most values one IR instruction reads, and the scratch registers it may take. */
-#define GSI1_MAX_SOURCES		DRV_GPU_IR_TEXTURE_MAX_PARAMS
+/*
+ * The most values one IR instruction reads (a sampler message's parameters;
+ * one more keeps room for a predicate after them), and the scratch
+ * registers it may take.
+ */
+#define GSI1_MAX_SOURCES		(DRV_GPU_IR_TEXTURE_MAX_PARAMS + 1U)
 #define GSI1_SCRATCH_MAX		32U
 
 /* The instructions the code list grows by when it is full, and the labels likewise. */
@@ -141,6 +145,13 @@ struct gsi1_spill {
 	uint32_t *slot_busy;
 	uint32_t slot_count;
 	uint32_t slot_capacity;
+
+	/*
+	 * Each register: the register value living in it (not spilled), or
+	 * GSI1_NOT_DEFINED for a free register and one an input, a scratch or a
+	 * saved EXEC holds.  Kept as the registers are given and taken back.
+	 */
+	uint32_t reg_owner[GSI1_REGISTERS_MAX];
 
 	/* The places where register values were defined, in code order. */
 	struct gsi1_definition *definition;
@@ -297,6 +308,14 @@ struct gsi1_lowering {
 	/* The depth of the skippable blocks being lowered. */
 	uint32_t skip_depth;
 
+	/*
+	 * A padded compute program with a barrier in a loop: the register of
+	 * the Boolean lidn < invocations, by which the writes and the atomics
+	 * leave out the lanes past the workgroup, which stay in EXEC so that
+	 * every warp passes each barrier of the loop; GSI1_NO_OPERAND otherwise.
+	 */
+	uint8_t padded_active;
+
 	/* Each uniform of the IR's list: how the program reaches it. */
 	struct gsi1_binding *binding;
 
@@ -434,6 +453,12 @@ int gsi1_need_transcendental(struct gsi1_lowering *lowering, const char *reason)
 
 /* Emits an exec.* operation: exec.save writes rd, the others read rs1. */
 void gsi1_emit_exec(struct gsi1_lowering *lowering, uint32_t sub, uint32_t operand);
+
+/* Saves EXEC into a scratch register *save (unless saved already) and narrows EXEC to a Boolean's lanes. */
+int gsi1_narrow_exec(struct gsi1_lowering *lowering, uint32_t *save, uint32_t condition);
+
+/* Restores the EXEC gsi1_narrow_exec() saved, if it saved one. */
+void gsi1_restore_exec(struct gsi1_lowering *lowering, uint32_t save);
 
 /* Computes a buffer access's address: the descriptor's address, the dynamic offset and the offset, clamped to the buffer when asked. */
 int gsi1_buffer_address(struct gsi1_lowering *lowering, const struct gsi1_binding *binding, uint32_t offset, int clamp, uint32_t *address);
