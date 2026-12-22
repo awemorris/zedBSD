@@ -656,8 +656,11 @@ struct vm_bigint {
  * the highest element in use.  kind is an enum vm_object_kind, and
  * internal the value a wrapper holds (a Boolean's, Number's or String's
  * primitive, or a platform object's cell: the DOM node or the event it
- * stands for).  Every kind of object (functions, the DOM's wrappers, and
- * later Wasm instances) begins with this structure.
+ * stands for).  reserved means what the kind makes it mean, and is zero
+ * for a kind that gives it no meaning: a function's flags (VM_FUNCTION_*),
+ * or what a platform object of a list keeps (its kind of list, its count).
+ * Every kind of object (functions, the DOM's wrappers, and later Wasm
+ * instances) begins with this structure.
  */
 struct vm_object {
 	struct vm_cell cell;
