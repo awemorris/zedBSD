@@ -2375,6 +2375,35 @@ page_modules_fetch(
 	return status;
 }
 
+/*
+ * A script the view fetched ahead came while the page's document is parsed: a root of the parser's named by its location,
+ * left until it came, is put into the table now, and what it imports starts coming.
+ */
+int
+page_modules_prefetched(
+	struct page *page,
+	const char *location)
+{
+	struct page_inline_module *entry;
+	struct page_modules *m;
+	size_t index;
+	int status;
+
+	m = &page->modules;
+	if (page->parser == NULL || page->parse_aborted || !m->fetching)
+		return 0;
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+		if (!entry->external || entry->dynamic || entry->ran || strcmp(entry->url, location) != 0 || module_ahead_find(m, entry->url) != NULL)
+			continue;
+		status = module_ahead_root(m, entry);
+		if (status == 0)
+			status = module_ahead_run(m);
+		return status;
+	}
+	return 0;
+}
+
 /* Tells whether a module the graph of a root the page's parser queued will load is still on its way. */
 int
 page_modules_fetching(

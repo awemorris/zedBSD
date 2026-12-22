@@ -192,7 +192,10 @@ ghci_vk_object_add(
 /*
  * Destroys an object: it lets go of what it holds (a device first
  * destroys its own objects and closes its GHCI session) and leaves the
- * table.
+ * table.  An object that may hold a GPU address makes the session's
+ * baked packets stale (they may name it), and a memory object freed
+ * while its device holds submissions back keeps its mapping and
+ * allocation until they are placed (ghci_vk_memory_keep()).
  */
 void
 ghci_vk_object_destroy(
@@ -201,8 +204,24 @@ ghci_vk_object_destroy(
 {
 	struct ghci_vk_object **position;
 	uint32_t bucket;
+	int kept;
+
+	/* The baked packets: stale, unless the kind names no GPU address. */
+	switch (object->kind) {
+	case GHCI_VK_QUEUE:
+	case GHCI_VK_FENCE:
+	case GHCI_VK_SEMAPHORE:
+	case GHCI_VK_COMMAND_POOL:
+	case GHCI_VK_COMMAND_BUFFER:
+	case GHCI_VK_PIPELINE_CACHE:
+		break;
+	default:
+		session->bake_epoch++;
+		break;
+	}
 
 	/* What the object of each kind holds. */
+	kept = 0;
 	switch (object->kind) {
 	case GHCI_VK_DEVICE:
 		/* A device whose open failed has no record yet. */
@@ -210,8 +229,11 @@ ghci_vk_object_destroy(
 			device_release(session, object);
 		break;
 	case GHCI_VK_MEMORY:
+		/* Its buffers and images lose it at once; held packets may still read its pages. */
 		memory_unbind(session, object->identity);
-		ghci_vk_memory_release(session, object);
+		kept = ghci_vk_memory_held(object);
+		if (!kept)
+			ghci_vk_memory_release(session, object);
 		break;
 	case GHCI_VK_EVENT:
 		/* Work placed before may still write the word. */
@@ -253,7 +275,11 @@ ghci_vk_object_destroy(
 		*position = object->next;
 	session->object_count--;
 
-	/* The record goes. */
+	/* The record goes, or waits with its memory for the device's held submissions. */
+	if (kept) {
+		ghci_vk_memory_keep(object);
+		return;
+	}
 	kern_free(object);
 }
 
@@ -474,10 +500,11 @@ device_release(
 	unsigned long irq;
 	uint32_t timeline;
 
-	/* What the device holds back fails; then its own objects, then its heap. */
+	/* What the device holds back fails; then its own objects, the memory it kept, then its heap. */
 	device = object->device;
 	ghci_vk_holds_fail(session, device);
 	ghci_vk_objects_of_device(session, device);
+	ghci_vk_memory_flush(session, device);
 	ghci_vk_heap_fini(session, device);
 
 	/* The device leaves the session's list and its timelines, which the job ioctls read. */

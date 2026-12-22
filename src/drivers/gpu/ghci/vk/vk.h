@@ -501,10 +501,14 @@ struct ghci_vk_retired {
  * and hold_count how many are held; failed_timelines has a bit for each
  * timeline whose next context fence reports held work that failed; lost
  * is set once held work failed, and stays: every later submission,
- * fence, job marker and context fence of the device fails).  It lives
- * from vkCreateDevice to vkDestroyDevice (or the node session's close).
- * next, last, submitted, hold_serial, hold_count, failed_timelines and
- * lost change under irq_lock; the rest belongs to
+ * fence, job marker and context fence of the device fails).  freed are
+ * the VkDeviceMemory objects freed while the device held submissions
+ * back (their records, out of the session's table, linked by next):
+ * held packets placed later may still read them, so their mappings and
+ * allocations go only once nothing is held (ghci_vk_memory_flush()).
+ * It lives from vkCreateDevice to vkDestroyDevice (or the node session's
+ * close).  next, last, submitted, hold_serial, hold_count,
+ * failed_timelines and lost change under irq_lock; the rest belongs to
  * whoever holds the session's hold_lock.  meta are the driver's transfer
  * programs placed in its code heap at their first use, which go with the
  * heap.
@@ -526,6 +530,7 @@ struct ghci_vk_device {
 	unsigned hold_count;
 	uint64_t failed_timelines;
 	int lost;
+	struct ghci_vk_object *freed;
 };
 
 /*
@@ -623,8 +628,11 @@ struct ghci_vk_command_pool {
  * converted once at its end and its submissions place those packets:
  * baked_words are they, baked_temps the data heap runs they read (the
  * buffer's own until it is recorded again, reset or freed, and only read
- * by the GPU, so submissions in flight at once share them), and
- * baked_charged what the packets take of the session's budget.
+ * by the GPU, so submissions in flight at once share them),
+ * baked_charged what the packets take of the session's budget, and
+ * baked_epoch the session's bake_epoch when they were made: once an
+ * object goes the packets may name what it held, and the buffer's
+ * submissions convert it again.
  */
 struct ghci_vk_command_buffer {
 	uint64_t pool;
@@ -642,6 +650,7 @@ struct ghci_vk_command_buffer {
 	struct ghci_vk_temp *baked_temps;
 	uint32_t baked_temp_count;
 	uint64_t baked_charged;
+	uint64_t baked_epoch;
 };
 
 /* A VkSampler: its sampler descriptor (section 8.3 of the specification). */
@@ -1081,8 +1090,10 @@ struct ghci_vk_frame {
  * The executor's side of one node session, from its open to its close.
  *
  * The object table, the arena, the budget the objects have taken
- * (budget_used, of GHCI_VK_BUDGET_BYTES) and the opcodes for the log
- * belong to whoever holds hold_lock: the session's commands, which take
+ * (budget_used, of GHCI_VK_BUDGET_BYTES), bake_epoch (counted up as an
+ * object that may hold a GPU address goes, which makes every baked
+ * command buffer's packets stale) and the opcodes for the log belong to
+ * whoever holds hold_lock: the session's commands, which take
  * it for each frame, and the service thread, which only tries it to
  * place the submissions the session's devices hold back.  Under
  * irq_lock: next (the executor's list), the devices, the device of each
@@ -1112,6 +1123,7 @@ struct ghci_vk_session {
 	struct ghci_vk_frame *frames;
 	unsigned frame_count;
 	unsigned completing;
+	uint64_t bake_epoch;
 	struct mutex hold_lock;
 	unsigned hold_count;
 	unsigned holding;
@@ -1201,6 +1213,9 @@ void ghci_vk_heap_retire(struct ghci_vk_device *device, struct ghci_vk_heap_bloc
 void ghci_vk_heap_reclaim(struct ghci_vk_session *session, struct ghci_vk_device *device);
 void ghci_vk_heap_fini(struct ghci_vk_session *session, struct ghci_vk_device *device);
 void ghci_vk_memory_release(struct ghci_vk_session *session, struct ghci_vk_object *object);
+int ghci_vk_memory_held(const struct ghci_vk_object *object);
+void ghci_vk_memory_keep(struct ghci_vk_object *object);
+void ghci_vk_memory_flush(struct ghci_vk_session *session, struct ghci_vk_device *device);
 void ghci_vk_image_layout(uint32_t width, uint32_t height, uint32_t depth, uint32_t levels, uint32_t layers, uint32_t samples, uint32_t texel_bytes, uint32_t block, uint32_t attachment, struct ghci_layout_image *layout);
 
 /* vk-layout.c: samplers, views, descriptor sets and their layouts, and the hardware tables of a draw. */

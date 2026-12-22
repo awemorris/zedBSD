@@ -829,6 +829,7 @@ int page_modules_run_before(struct page *page, size_t end);
 void page_modules_drop(struct page *page);
 void page_modules_prune(struct page *page);
 int page_modules_fetch(struct page *page);
+int page_modules_prefetched(struct page *page, const char *location);
 int page_modules_fetching(struct page *page);
 void page_modules_fetch_end(struct page *page);
 void page_modules_preload_end(struct page_modules *m, struct page_prefetched *entry);

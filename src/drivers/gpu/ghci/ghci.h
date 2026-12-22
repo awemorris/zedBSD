@@ -183,6 +183,12 @@
 /* The held memory the display lets go of once its lock is let go. */
 #define GHCI_DISPLAY_DROPS		16U
 
+/*
+ * Every display's bit in an allocation's scan_unsure: what a GPU that no
+ * longer reaches memory at all (bus mastering off) gives back.
+ */
+#define GHCI_DISPLAYS_ALL		0xFFFFFFFFU
+
 /* The outer locks a caller of the gate holds, which the gate lets go of when it waits. */
 #define GHCI_HOLD_DEVICE		1U
 #define GHCI_HOLD_DISPLAY		2U
@@ -281,9 +287,10 @@ struct ghci_arena;
  * quarantine instead.  holds counts what keeps a shared allocation (a
  * resource, an export, a mapping until its unmap's fence passed), and
  * reached says the GPU was ever given its address (lock).  scan_unsure
- * says the display controller may still read it, as the host could not
- * see the controller stop (lock): its last owner puts it in the
- * quarantine instead of giving it back.
+ * has the bit (1 << the display's index) of each display that may still
+ * read it, as the host could not see that display stop (lock): its last
+ * owner puts it in the quarantine instead of giving it back, and it
+ * stays there until every display of its bits was seen to turn.
  */
 struct ghci_allocation {
 	struct ghci_allocation *next;
@@ -294,7 +301,7 @@ struct ghci_allocation {
 	struct kern_pmem run;
 	unsigned holds;
 	int reached;
-	int scan_unsure;
+	uint32_t scan_unsure;
 };
 
 /*
@@ -650,7 +657,9 @@ struct ghci_display_flip {
  * held memory let go of once the lock is let go (the device's lock frees
  * it), and unsure[] memory the display may still read, which then goes
  * to the quarantine; host_unsure says the driver could not see the
- * display stop reading what it turned away from.  The frames are mapped
+ * display stop reading what it turned away from, and unsure_turned that
+ * it saw it since (a dark command completed): the next flush gives back
+ * what the quarantine kept for this display alone.  The frames are mapped
  * into session 0 (frame_maps) where the blitter copies into them.
  * service_placing says the service thread places: the ring is then only
  * entered when it is free and has room at once.  resync says that a
@@ -729,6 +738,7 @@ struct ghci_display {
 	struct ghci_allocation *unsure[GHCI_DISPLAY_DROPS];
 	unsigned unsure_count;
 	int host_unsure;
+	int unsure_turned;
 	int service_placing;
 	int resync;
 	int light_lost;
@@ -892,7 +902,9 @@ struct ghci_device {
 	 * the buffer of the capability block and of the page-table sizes
 	 * (caps_answer), from the start until both are read.
 	 * quarantined is memory the GPU may still reach on a lost device,
-	 * given back only once bus mastering is off.
+	 * given back once the GPU is reset or bus mastering is off, and
+	 * memory a display may still read, given back once that display
+	 * was seen to turn or bus mastering is off.
 	 */
 	struct ghci_ring ring;
 	struct ghci_allocation *fence_page;
@@ -1087,7 +1099,7 @@ uint64_t ghci_memory_local_bytes(const struct ghci_device *device);
 void ghci_memory_boot_release(struct ghci_device *device);
 int ghci_memory_free(struct ghci_device *device, struct ghci_allocation *allocation);
 void ghci_memory_quarantine(struct ghci_device *device, struct ghci_allocation *allocation);
-void ghci_memory_release_quarantine(struct ghci_device *device);
+void ghci_memory_release_quarantine(struct ghci_device *device, uint32_t turned);
 uint64_t ghci_memory_limit(const struct ghci_device *device);
 void ghci_memory_hold(struct ghci_allocation *allocation);
 void ghci_memory_unhold(struct ghci_device *device, struct ghci_allocation *allocation);
@@ -1129,7 +1141,6 @@ void ghci_display_service(struct ghci_device *device, unsigned work);
 void ghci_display_interrupt(struct ghci_device *device);
 void ghci_display_recover_count(struct ghci_device *device);
 int ghci_display_panic(struct ghci_device *device);
-int ghci_display_records_settle(struct ghci_device *device);
 int ghci_adv7511_start(struct ghci_device *device, uint32_t registers);
 int ghci_adv7511_sensed(struct ghci_device *device, uint32_t registers, int *connected);
 

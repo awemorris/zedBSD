@@ -76,6 +76,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <drivers/kapi/device-io.h>
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
 #include <drivers/kapi/kmem.h>
@@ -341,7 +342,9 @@ struct event_write {
 /*
  * One submission being made: the session and device, the submission's
  * packets and temporary memory, the state of the command buffer being
- * walked and its render pass (pass_at is the dword its begin starts at),
+ * walked and its render pass (pass_at is the dword its begin starts at,
+ * first_at the dword the command buffers' packets start at, after the
+ * submission's head),
  * the queries begun outside a render pass and not ended yet (query_at is
  * the dword the first of them begins at), the command buffer's state as
  * a multiview pass began (view_state, which each view starts from), the
@@ -362,6 +365,7 @@ struct exec {
 	struct buffer_state *state;
 	struct pass_state pass;
 	uint32_t pass_at;
+	uint32_t first_at;
 	uint32_t queries;
 	uint32_t query_at;
 	struct buffer_state view_state;
@@ -522,6 +526,7 @@ ghci_vk_execute(
 
 	/* The head: what the host wrote is seen. */
 	put(exec, words, ghci_cmd_barrier(words, 0U, 0U, GHCI_VK_HEAD_FLAGS));
+	exec->first_at = submission->used;
 
 	/* Each command buffer of each submission, in order, until one refuses the submission. */
 	for (index = 0U; index < count && exec->error == 0; index++) {
@@ -842,6 +847,7 @@ buffer_bake(
 	commands->baked_temps = measured->temps;
 	commands->baked_temp_count = measured->temp_count;
 	commands->baked_charged = charge;
+	commands->baked_epoch = session->bake_epoch;
 	measured->words = NULL;
 	measured->used = 0U;
 	measured->capacity = 0U;
@@ -940,10 +946,11 @@ buffer_prepare(
 
 /*
  * Places one primary command buffer of a submission: its baked packets
- * as they are when it has them and the submission makes no cut (the
- * device holds nothing and the submission waits for no event: a held
- * submission is cut into pieces the ring has room for), otherwise its
- * conversion.
+ * as they are when it has them, no object of the session went since
+ * they were made (they may name what it held: the conversion finds it
+ * gone), and the submission makes no cut (the device holds nothing and
+ * the submission waits for no event: a held submission is cut into
+ * pieces the ring has room for), otherwise its conversion.
  */
 static void
 buffer_place(
@@ -952,9 +959,10 @@ buffer_place(
 {
 	struct ghci_vk_command_buffer *commands;
 
-	/* A buffer converted again: not baked, or in a submission that may be cut. */
+	/* A buffer converted again: not baked, baked before an object went, or in a submission that may be cut. */
 	commands = &object->as.commands;
 	if (commands->baked_words == NULL ||
+	    commands->baked_epoch != exec->session->bake_epoch ||
 	    exec->device->holds != NULL ||
 	    exec->submission->waiting != 0U) {
 		(void)buffer_convert(exec, object, 0);
@@ -4450,10 +4458,15 @@ clear_byte_srgb(
  * one layer, which the clear draw would otherwise cover with the GPU.
  * The bytes are written when a submission converts the command buffer
  * (the conversion at the end of its recording writes none and keeps the
- * buffer from being baked), so the clear is not ordered after earlier
- * work of the GPU on the image: the caller of the swapchain image has it
- * acquired, and its earlier frame has completed, before it submits the
- * pass.  The colour is the words of a VkClearColorValue (floats).
+ * buffer from being baked), before any of the submission's packets run,
+ * so the clear is not ordered after earlier work of the GPU on the
+ * image: the caller of the swapchain image has it acquired, and its
+ * earlier frame has completed, before it submits the pass.  Within the
+ * submission nothing may come before it: a pass after packets of the
+ * submission (an earlier pass, transfer or command buffer, which may use
+ * the image), one after a wait for an event, and one of a device that
+ * holds submissions back (placed after the clear is written) are cleared
+ * by the draw.  The colour is the words of a VkClearColorValue (floats).
  * Returns 1 when the bytes are written, or would be by a submission (the
  * pass loads the attachment and no draw is needed), or 0 for any other
  * case (the clear draw runs).
@@ -4502,6 +4515,10 @@ host_color_clear(
 	default:
 		return 0;
 	}
+
+	/* The first packets of the submission, which waits for nothing and follows no held work. */
+	if (exec->pass_at != exec->first_at || exec->submission->waiting != 0U || exec->device->holds != NULL)
+		return 0;
 
 	/* The whole attachment, one layer, in the first subpass of the pass. */
 	framebuffer = exec->pass.framebuffer;
@@ -4567,6 +4584,9 @@ host_color_clear(
 		kern_memcpy(row + (size_t)x * 4U, pixel, 4U);
 	for (y = 1U; y < framebuffer->height; y++)
 		kern_memcpy(row + (size_t)y * view->row_pitch, row, (size_t)framebuffer->width * 4U);
+
+	/* The bytes before the packets that read them reach the ring. */
+	kern_io_write_barrier();
 
 	/* Succeeded: the attachment is cleared. */
 	return 1;

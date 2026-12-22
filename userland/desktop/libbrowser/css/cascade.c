@@ -212,6 +212,110 @@ struct cascade_ancestor {
 };
 
 /*
+ * Style sharing.  An element whose key (its parent, its names and the attributes the selectors name) is the key of one
+ * styled before, whose parent has the same style, and whose selectors that look at more than the key (positions, states,
+ * :has() and the like) answer as they did, is given the style of that one, so that its cascade is not run.  A table of
+ * entries holds the styles that may be given, and tokens (what a key stood for, kept with the style of an element) stand
+ * for the parent in the keys of the elements below.  Everything it holds is dropped together when the epoch moves on: the
+ * table, and every token.  Only the engine's own cascade shares: a lane neither takes a style from the table nor gives one.
+ */
+
+/* The places of the memo of attribute names (whether the selectors read it), a power of two, and the longest name it keeps by its characters. */
+#define CASCADE_SHARE_MEMO		256U
+#define CASCADE_SHARE_NAME_UNITS	24U
+
+/* The sets of the table of shared styles, the entries of a set, and the words of a key. */
+#define CASCADE_SHARE_SETS		16U
+#define CASCADE_SHARE_WAYS		4U
+#define CASCADE_SHARE_KEY_WORDS		128U
+
+/* How many styles an engine computes with no table before it makes one (an engine that styles a few elements needs none). */
+#define CASCADE_SHARE_WARMUP		64U
+
+/*
+ * The most selectors a style is remembered with (the ones that looked at more than the key), the most classes of a key,
+ * attributes of a key and their characters.
+ */
+#define CASCADE_SHARE_REPLAY		32U
+#define CASCADE_SHARE_CLASSES		16U
+#define CASCADE_SHARE_ATTRIBUTES	8U
+#define CASCADE_SHARE_UNITS		256U
+
+/* What a style computed met that no other element may be given it for (cascade_share_store). */
+#define CASCADE_SHARE_SCOPE		0x1U
+#define CASCADE_SHARE_CONTAINER		0x2U
+#define CASCADE_SHARE_SIBLINGS		0x4U
+
+/* The answer of a selector that looked at more than the key: whether it matched, and whether it matched as a selector of a pseudo-element. */
+#define CASCADE_SHARE_MATCHED		0x1U
+#define CASCADE_SHARE_PSEUDO		0x2U
+
+/* One selector to be asked again of an element the style is given to: the sheet it is of, and what it answered. */
+struct cascade_share_replay {
+	const struct css_selector *selector;
+	uint32_t sheet;
+	uint32_t answer;
+};
+
+/*
+ * One place of the memo of attribute names, and whether the selectors of the sheets read the attribute: of a name that is an
+ * atom (name is it), or of another by its characters (name NULL, length the characters' count, 0 for a free place).
+ */
+struct cascade_share_memo {
+	const struct vm_string *name;
+	uint32_t hash;
+	uint32_t length;
+	uint16_t units[CASCADE_SHARE_NAME_UNITS];
+	int named;
+};
+
+/* What tells elements whose styles may be shared: words, and their hash. */
+struct cascade_share_key {
+	uint32_t count;
+	uint64_t hash;
+	uint64_t words[CASCADE_SHARE_KEY_WORDS];
+};
+
+/*
+ * One entry of the table of styles (has_style: in use): a key and the token it stands for, the style (before any transition) an
+ * element of that key came out with, the style of its parent that went with it, and the selectors it was matched again by.
+ */
+struct cascade_share_entry {
+	uint64_t epoch;
+	uint64_t token;
+	uint64_t stamp;
+	int has_style;
+	uint32_t replay_count;
+	struct cascade_share_key key;
+	struct css_style parent;
+	struct css_style style;
+	struct cascade_share_replay replay[CASCADE_SHARE_REPLAY];
+};
+
+/* One entry of the table of the keys that stand only for a token (their elements' styles are their own): the key and its token. */
+struct cascade_share_token {
+	uint64_t epoch;
+	uint64_t token;
+	uint64_t stamp;
+	struct cascade_share_key key;
+};
+
+/* What one computation of an element's style knows of sharing. */
+struct cascade_share {
+	/* A key was made (the element is one a token can stand for). */
+	int active;
+	/* The element's own style may not be given or kept for others (it reads more than the key). */
+	int refused;
+	/* More selectors looked at more than the key than an entry holds. */
+	int overflow;
+	uint64_t epoch;
+	uint64_t token;
+	struct cascade_share_key key;
+	uint32_t replay_count;
+	struct cascade_share_replay replay[CASCADE_SHARE_REPLAY];
+};
+
+/*
  * The state of one cascade, which a lane keeps of its own: the unit sizes of the element being styled, the buffers
  * the matching of one element reuses (the atoms of its classes, the index entries that may match it, the candidates
  * in rule order, a class name's characters on their way to an atom), the ancestor filter, the pseudo-element being
@@ -313,6 +417,14 @@ struct cascade_work {
 	struct css_cascade_record *record;
 	/* Where the cascades add their times (NULL: none). */
 	struct css_cascade_times *times;
+	/*
+	 * Style sharing, while the engine's own cascade computes a style: share_rec is where the selectors that look at more
+	 * than the key are noted (NULL when none is, and always on a lane), share_touch counts them as they look, and share_taint
+	 * tells what the computation met that keeps its style to itself.
+	 */
+	struct cascade_share *share_rec;
+	uint32_t share_touch;
+	unsigned share_taint;
 };
 
 struct css_engine {
@@ -466,6 +578,27 @@ struct css_engine {
 	uint64_t log_entries;
 	uint64_t log_hash;
 	/*
+	 * Style sharing (the engine's own cascade only; a lane reads none of it).  share_epoch moves on whenever what an entry
+	 * or a token stood for may have changed.  The table of entries with styles, and the table of the keys that stand only for
+	 * a token (so that neither takes the places of the other), are made once share_misses styles were computed without them.
+	 * The names of the attributes the sheets' selectors read are a table of atoms by their addresses, found when first asked
+	 * and again after a sheet is added, with whether any may be read and whether the values of class and id are; share_memo
+	 * (CASCADE_SHARE_MEMO places, made after the table of entries) holds what it answered for the attribute names met last.
+	 */
+	uint64_t share_epoch;
+	uint64_t share_tokens;
+	uint64_t share_stamp;
+	uint32_t share_misses;
+	struct cascade_share_entry *share_table;
+	struct cascade_share_token *share_token_table;
+	const struct vm_string **share_names;
+	size_t share_name_capacity;
+	int share_names_valid;
+	int share_names_all;
+	int share_class_value;
+	int share_id_value;
+	struct cascade_share_memo *share_memo;
+	/*
 	 * The state of the cascade being made, which a lane keeps of its own.  Everything before it is the engine's
 	 * shared part: a lane copies it from its engine (home points at it) and writes nothing there, but through home
 	 * to the tables that grow (the arena, the kept values, the custom nodes, the classes).  The check a lane's close
@@ -528,6 +661,9 @@ struct cascade_cached {
 	int contained;
 	/* The element's styles were invalidated: the kept style is the one to compare the new one with. */
 	int stale;
+	/* What the element's key stood for when its style was computed, valid while share_epoch is the engine's (0: nothing). */
+	uint64_t share_token;
+	uint64_t share_epoch;
 };
 
 /*
@@ -708,6 +844,15 @@ static int cascade_is_form_element(const struct dom_element *element);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
+static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
+static void cascade_sheet_leave(struct css_engine *engine);
+static int cascade_share_hint_possible(const struct dom_element *element);
+static void cascade_share_begin(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share);
+static int cascade_share_find(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share, struct css_style *style, struct css_cascade_record *record);
+static void cascade_share_store(struct css_engine *engine, const struct css_style *parent, const struct css_style *style, struct cascade_share *share, unsigned taint, int looked, int contained);
+static void cascade_share_finish(struct css_engine *engine, struct dom_element *element, const struct cascade_share *share);
+static int cascade_share_change_reaches(struct css_engine *engine, const struct dom_element *element, int kind, const struct vm_string *attribute);
+static void cascade_share_note(struct css_engine *engine, uint32_t sheet, const struct css_selector *selector, int matched, int pseudo);
 static int cascade_paint_color(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo, int looked);
 static int cascade_compound_matches(struct css_engine *engine, struct dom_element *element, const struct css_compound *compound);
 static int cascade_simple_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
@@ -989,6 +1134,7 @@ css_engine_create(
 	created->base_zoom = 1.0f;
 	created->root_zoom = 1.0f;
 	created->scripting = 1;
+	created->share_epoch = 1;
 	created->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f;
 	created->viewport_width = CASCADE_DEFAULT_VIEWPORT_WIDTH;
 	created->viewport_height = CASCADE_DEFAULT_VIEWPORT_HEIGHT;
@@ -1064,6 +1210,10 @@ css_engine_destroy(
 	free(engine->has_entries);
 	free(engine->has_slots);
 	free(engine->has_refs);
+	free(engine->share_table);
+	free(engine->share_token_table);
+	free(engine->share_names);
+	free(engine->share_memo);
 	engine->restyling = NULL;
 	cascade_style_forget(engine);
 	free(engine->style_table);
@@ -1131,6 +1281,8 @@ css_engine_add_sheet_origin(
 	entry.sheet = sheet;
 	entry.owned = sheet;
 	engine->features_valid = 0;
+	engine->share_names_valid = 0;
+	engine->share_epoch++;
 	error = wb_vector_push(&engine->sheets, &entry);
 	if (error != 0) {
 		css_sheet_destroy(sheet);
@@ -1172,6 +1324,8 @@ css_engine_add_parsed(
 
 	/* Appends it. */
 	engine->features_valid = 0;
+	engine->share_names_valid = 0;
+	engine->share_epoch++;
 	error = wb_vector_push(&engine->sheets, &entry);
 	if (error != 0)
 		return error;
@@ -1226,6 +1380,7 @@ css_engine_set_owner(
 	sheets = engine->sheets.items;
 	sheets[engine->sheets.count - 1U].owner = owner;
 	sheets[engine->sheets.count - 1U].scope = owner != NULL ? cascade_tree_scope(owner) : NULL;
+	engine->share_epoch++;
 }
 
 /* Reports how many sheets the engine has (the next one added has this index). */
@@ -1332,6 +1487,7 @@ css_engine_set_owner_from(
 		sheets[index].owner = owner;
 		sheets[index].scope = owner != NULL ? cascade_tree_scope(owner) : NULL;
 	}
+	engine->share_epoch++;
 }
 
 /* Records the shadow root whose tree the most recently added sheet belongs to (a constructed sheet a root adopted). */
@@ -1346,6 +1502,7 @@ css_engine_set_scope(
 		return;
 	sheets = engine->sheets.items;
 	sheets[engine->sheets.count - 1U].scope = scope;
+	engine->share_epoch++;
 }
 
 /* Records that the page has shadow trees. */
@@ -1354,6 +1511,7 @@ css_engine_set_shadow_scopes(
 	struct css_engine *engine)
 {
 	engine->shadow_scopes = 1;
+	engine->share_epoch++;
 }
 
 /*
@@ -1486,6 +1644,7 @@ css_engine_set_url_resolver(
 	/* Remembers the resolver. */
 	engine->url_resolve = resolve;
 	engine->url_context = context;
+	engine->share_epoch++;
 }
 
 /*
@@ -1501,6 +1660,7 @@ css_engine_set_element_url_resolver(
 	/* Remembers the resolver. */
 	engine->element_url_resolve = resolve;
 	engine->element_url_context = context;
+	engine->share_epoch++;
 }
 
 /*
@@ -1600,6 +1760,7 @@ css_engine_set_container_lookup(
 	/* The page's lookup. */
 	engine->container_lookup = lookup;
 	engine->container_context = context;
+	engine->share_epoch++;
 }
 
 /*
@@ -1666,8 +1827,10 @@ css_engine_sweep_values(
 			css_intern_mark_style(engine->intern, engine->before_table[index].style);
 	}
 
-	/* Frees the values nothing marked. */
+	/* Frees the values nothing marked (a style an entry of the shared styles holds may point at one). */
 	freed = css_intern_sweep(engine->intern);
+	if (freed != 0)
+		engine->share_epoch++;
 
 	/* Succeeded: reports how many values were freed. */
 	return freed;
@@ -1961,6 +2124,13 @@ css_engine_compute(
 	struct css_style *style)
 {
 	struct css_cascade_record record;
+	struct cascade_share share;
+	struct cascade_share *outer;
+	unsigned outer_taint;
+	unsigned taint;
+	int earlier;
+	int looked;
+	int given;
 	int kept;
 	int error;
 
@@ -1972,17 +2142,46 @@ css_engine_compute(
 	if (kept)
 		return 0;
 
-	/* The cascade; a computation that failed is counted as one. */
-	error = cascade_run(engine, element, parent, style, &record);
-	if (error != 0) {
-		engine->stat_computed++;
-		return error;
+	/* The style of an element like it, when there is one. */
+	cascade_share_begin(engine, element, parent, &share);
+	given = cascade_share_find(engine, element, parent, &share, style, &record);
+	if (given) {
+		wb_stats_add(WB_STAT_STYLE_SHARE_HIT_COUNT, 1);
+	} else {
+		if (engine->style_capacity != 0 && !cascade_animation_suppressed)
+			wb_stats_add(WB_STAT_STYLE_SHARE_MISS_COUNT, 1);
+
+		/* The cascade, noting the selectors that look at more than the key and watching for what makes the style the element's own. */
+		outer = engine->work.share_rec;
+		outer_taint = engine->work.share_taint;
+		engine->work.share_rec = share.active && !share.refused ? &share : NULL;
+		engine->work.share_taint = 0U;
+		earlier = engine->work.visited_looked;
+		engine->work.visited_looked = 0;
+		error = cascade_run(engine, element, parent, style, &record);
+		looked = engine->work.visited_looked;
+		taint = engine->work.share_taint;
+		engine->work.visited_looked = earlier | looked;
+		engine->work.share_rec = outer;
+		engine->work.share_taint = outer_taint;
+
+		/* A computation that failed is counted as one. */
+		if (error != 0) {
+			engine->stat_computed++;
+			return error;
+		}
+
+		/* The style, as the cascade gave it, is what other elements of the key may be given. */
+		cascade_share_store(engine, parent, style, &share, taint, looked, record.contained || record.container_missed);
 	}
 
 	/* Keeps the style, compares it with the one kept before, and tells those who want to know. */
 	error = css_engine_commit(engine, element, style, &record);
 	if (error != 0)
 		return error;
+
+	/* What the element's key stood for is kept with its style, for the keys of the elements below it. */
+	cascade_share_finish(engine, element, &share);
 
 	/* Succeeded: the style is computed. */
 	return 0;
@@ -2087,6 +2286,9 @@ css_engine_commit(
 			}
 			cached->contained = engine->compute_contained;
 			cached->stale = 0;
+
+			/* What the element's key stands for is told again by css_engine_compute (a style a lane computed stands for nothing). */
+			cached->share_epoch = 0;
 		} else {
 			outcome = CASCADE_LOG_NEW;
 			if (engine->restyling != NULL) {
@@ -2917,6 +3119,7 @@ css_engine_set_view_transition(
 	int index;
 
 	engine->vt_active = active;
+	engine->share_epoch++;
 	engine->vt_type_count = 0;
 	for (index = 0; index < count && index < 8; index++)
 		engine->vt_types[engine->vt_type_count++] = types[index];
@@ -3497,6 +3700,9 @@ cascade_compute(
 		else if (engine->root_line_px != cascade_line_pixels(style))
 			engine->root_moved = 1;
 
+		/* What the others were given was measured from the root's values: a root computed again, whatever its values, ends it. */
+		engine->share_epoch++;
+
 		/* Keeps the root's values that the units of the other elements are measured from. */
 		engine->root_font_size = style->font_size;
 		engine->root_zoom = style->zoom_eff;
@@ -3920,15 +4126,9 @@ cascade_collect(
 			continue;
 
 		/* The sheet's matching rules. */
-		engine->work.sheet_owner = sheets[sheet].owner;
-		engine->work.scope_generation++;
-		engine->work.sheet_scope = NULL;
-		engine->work.scope_any = !engine->shadow_scopes || sheets[sheet].sheet->origin != CSS_ORIGIN_AUTHOR;
-		engine->work.sheet_scope = sheets[sheet].scope;
+		cascade_sheet_enter(engine, &sheets[sheet]);
 		error = cascade_collect_sheet(engine, element, sheets[sheet].sheet, (uint64_t)sheet, id, type, matches);
-		engine->work.sheet_owner = NULL;
-		engine->work.sheet_scope = NULL;
-		engine->work.scope_any = 1;
+		cascade_sheet_leave(engine);
 		if (error != 0)
 			return error;
 	}
@@ -3973,6 +4173,29 @@ cascade_collect(
 
 	/* Succeeded: every applying declaration is gathered. */
 	return 0;
+}
+
+/* Makes the engine match the selectors of one of its sheets: the element whose sheet it is, and the tree its selectors stay in. */
+static void
+cascade_sheet_enter(
+	struct css_engine *engine,
+	const struct cascade_sheet *entry)
+{
+	engine->work.sheet_owner = entry->owner;
+	engine->work.scope_generation++;
+	engine->work.sheet_scope = NULL;
+	engine->work.scope_any = !engine->shadow_scopes || entry->sheet->origin != CSS_ORIGIN_AUTHOR;
+	engine->work.sheet_scope = entry->scope;
+}
+
+/* Ends the matching of a sheet's selectors. */
+static void
+cascade_sheet_leave(
+	struct css_engine *engine)
+{
+	engine->work.sheet_owner = NULL;
+	engine->work.sheet_scope = NULL;
+	engine->work.scope_any = 1;
 }
 
 /*
@@ -4883,6 +5106,9 @@ cascade_collect_sheet(
 	uint32_t best;
 	uint32_t proximity;
 	uint32_t scoped;
+	uint32_t touched;
+	uint32_t rules_seen;
+	uint32_t rule_rules_seen;
 	uint64_t order;
 	size_t position;
 	size_t group;
@@ -4892,6 +5118,7 @@ cascade_collect_sheet(
 	struct css_media_env env;
 	uint64_t mark;
 	int holds;
+	int rule_seen;
 	int selector_matched;
 	int error;
 
@@ -4953,25 +5180,42 @@ cascade_collect_sheet(
 			cascade_media_env(engine, &env);
 			holds = css_media_matches(rule->media, &env);
 		}
-		if (holds && rule->container != NULL)
-			holds = cascade_container_holds(engine, rule->container);
 
 		/* Every candidate selector of the rule (in @scope, from the nearest root that it matches from). */
 		proximity = CASCADE_UNSCOPED;
+		rule_seen = engine->work.pseudo_seen;
+		rule_rules_seen = engine->work.pseudo_rules_seen;
 		for (item = position; item < group && holds; item++) {
 			selector = &rule->selectors[candidates[item].selector];
+			touched = engine->work.share_touch;
+			rules_seen = engine->work.pseudo_rules_seen;
 			if (rule->scope != NULL) {
 				selector_matched = cascade_scoped_matches(engine, element, rule->scope, selector, &scoped);
 				if (selector_matched && scoped < proximity)
 					proximity = scoped;
 			} else {
 				selector_matched = cascade_candidate_matches(engine, element, selector);
+
+				/* A selector that looked at more than the key (the places of elements, their states, what is below them) is asked again of the elements this style may be given to. */
+				if (engine->work.share_rec != NULL && engine->work.share_touch != touched && !engine->work.visited_pass)
+					cascade_share_note(engine, (uint32_t)sheet_number, selector, selector_matched, engine->work.pseudo_rules_seen != rules_seen);
 			}
 			if (selector_matched) {
 				if (!matched || selector->specificity > best)
 					best = selector->specificity;
 				matched = 1;
 			}
+		}
+
+		/*
+		 * A rule inside @container applies only while its conditions hold, asked once a selector matched (for the element or
+		 * for a pseudo-element of it: only then does the style depend on the container).  Its pseudo-elements are then not seen.
+		 */
+		if (holds && rule->container != NULL && (matched || engine->work.pseudo_rules_seen != rule_rules_seen) &&
+		    !cascade_container_holds(engine, rule->container)) {
+			matched = 0;
+			engine->work.pseudo_seen = rule_seen;
+			engine->work.pseudo_rules_seen = rule_rules_seen;
 		}
 
 		/* A rule whose selectors all failed does not apply. */
@@ -5028,6 +5272,9 @@ cascade_scoped_matches(
 	int is_root;
 	int inside;
 	int matches;
+
+	/* Where the element stands in a scope is not what a key tells: its style is its own. */
+	engine->work.share_taint |= CASCADE_SHARE_SCOPE;
 
 	/* Each ancestor (and the element itself), nearest first, as a possible root. */
 	saved = engine->work.scope_root;
@@ -6483,6 +6730,8 @@ cascade_dynamic_math(
 			return EINVAL;
 		result = 0.0;
 		if (is_index || is_count) {
+			/* The element's place among its siblings is not what a key tells: the style is its own. */
+			engine->work.share_taint |= CASCADE_SHARE_SIBLINGS;
 			if (end != index + 1U || engine->work.current == NULL)
 				return EINVAL;
 			result = 0.0;
@@ -6786,6 +7035,9 @@ cascade_container(
 	int known;
 	int error;
 
+	/* Whether an ancestor is a container, and its size, are not what a key tells: the style is its own. */
+	engine->work.share_taint |= CASCADE_SHARE_CONTAINER;
+
 	/* The viewport's size, unless a container says otherwise. */
 	*width = engine->viewport_width * engine->work.zoom_eff;
 	*height = engine->viewport_height * engine->work.zoom_eff;
@@ -6853,6 +7105,9 @@ cascade_container_holds(
 	float height;
 	float zoom;
 	int missed;
+
+	/* What the nearest container holds is not what a key tells: the style is its own. */
+	engine->work.share_taint |= CASCADE_SHARE_CONTAINER;
 
 	/* The container's size is the page's: a lane gives the style up before it looks at anything. */
 	if (engine->work.ahead) {
@@ -7106,6 +7361,7 @@ cascade_selector_matches(
 		/* Otherwise no descendant relation holds. */
 		return 0;
 	case CSS_COMBINATOR_NEXT:
+		engine->work.share_touch++;
 		if (engine->work.optimistic) {
 			engine->work.optimistic_skip = 1;
 			return cascade_selector_matches(engine, element, selector, index - 1U, anchor);
@@ -7116,6 +7372,7 @@ cascade_selector_matches(
 			return 0;
 		return cascade_selector_matches(engine, other, selector, index - 1U, anchor);
 	case CSS_COMBINATOR_SUBSEQUENT:
+		engine->work.share_touch++;
 		if (engine->work.optimistic) {
 			engine->work.optimistic_skip = 1;
 			return cascade_selector_matches(engine, element, selector, index - 1U, anchor);
@@ -7532,6 +7789,25 @@ cascade_pseudo_class(
 	int matches;
 	int error;
 
+	/* What a pseudo-class tells is not in the key (but :not() and :is() tell it by their arguments, and the root and the view transition are the same for every element of a key). */
+	switch (simple->pseudo) {
+	case CSS_PSEUDO_NOT:
+	case CSS_PSEUDO_IS:
+	case CSS_PSEUDO_ROOT:
+	case CSS_PSEUDO_NEVER:
+	case CSS_PSEUDO_ACTIVE_VT:
+	case CSS_PSEUDO_ACTIVE_VT_TYPE:
+		break;
+	case CSS_PSEUDO_SCOPE:
+	case CSS_PSEUDO_SCOPE_NEST:
+		if (engine->work.scope_root != NULL)
+			engine->work.share_touch++;
+		break;
+	default:
+		engine->work.share_touch++;
+		break;
+	}
+
 	/* Matching as if every place were wanted: what depends on places (in :has(), and in a :not() that asks of places, too) holds. */
 	if (engine->work.optimistic) {
 		switch (simple->pseudo) {
@@ -7757,6 +8033,9 @@ cascade_has(
 	const struct css_simple *simple)
 {
 	int matches;
+
+	/* What is below an element is not in the key. */
+	engine->work.share_touch++;
 
 	/* The element is one a style may hang on the answer of (cascade_has_try looks for it). */
 	cascade_children_note(engine, element, DOM_NODE_HAS_ASKED);
@@ -8509,6 +8788,9 @@ css_engine_invalidate(
 	int too_deep;
 	int drop;
 
+	/* Whatever changed, the entries of the shared styles and the tokens made before may stand for nothing now. */
+	engine->share_epoch++;
+
 	/* For good (an element that left the document), or to be compared with the next. */
 	drop = (scope & CSS_RESTYLE_DROP) != 0U;
 
@@ -8673,6 +8955,10 @@ css_engine_change_scope(
 {
 	unsigned scope;
 	int generated;
+
+	/* A change of what a key holds: the entries of the shared styles and the tokens made before may stand for nothing now. */
+	if (cascade_share_change_reaches(engine, element, kind, attribute))
+		engine->share_epoch++;
 
 	/* Told before anything else is, so that no early answer leaves it out. */
 	scope = cascade_change_scope(engine, element, kind, attribute, child, old_value);
@@ -9994,6 +10280,8 @@ cascade_style_keep(
 	slot->element = element;
 	slot->style = copy;
 	slot->contained = contained;
+	slot->share_token = 0;
+	slot->share_epoch = 0;
 	engine->style_count++;
 	wb_stats_memory_add(WB_MEMORY_STYLE, (int64_t)sizeof(*copy));
 }
@@ -10044,6 +10332,9 @@ cascade_style_forget(
 	struct cascade_cached *fresh;
 	size_t index;
 
+	/* The styles the entries of the shared styles stand for, and the tokens, go with them. */
+	engine->share_epoch++;
+
 	/* The first time since the last layout, with someone told of the changes: the styles move aside, for what they change from. */
 	if (engine->restyling != NULL && engine->before_table == NULL && engine->style_count != 0) {
 		fresh = calloc(engine->style_capacity, sizeof(*fresh));
@@ -10067,6 +10358,809 @@ cascade_style_forget(
 
 	/* No style is kept. */
 	engine->style_count = 0;
+}
+
+/*
+ * Finds the attributes the sheets' selectors read, when asked after a sheet came: a table of their atoms, and whether the
+ * values of class and id are among them.  A sheet that cannot tell makes every attribute one the selectors may read, class
+ * and id with the others.
+ */
+static void
+cascade_share_names_build(
+	struct css_engine *engine)
+{
+	const struct cascade_sheet *entry;
+	const struct css_name_positions *positions;
+	const struct vm_string *name;
+	size_t sheet;
+	size_t at;
+	size_t total;
+	size_t capacity;
+	size_t slot;
+
+	/* Starts from none, with an empty memo. */
+	free(engine->share_names);
+	engine->share_names = NULL;
+	engine->share_name_capacity = 0;
+	engine->share_names_all = 0;
+	engine->share_class_value = 0;
+	engine->share_id_value = 0;
+	engine->share_names_valid = 1;
+	if (engine->share_memo != NULL)
+		memset(engine->share_memo, 0, (size_t)CASCADE_SHARE_MEMO * sizeof(*engine->share_memo));
+
+	/* Counts what the sheets read. */
+	total = 0;
+	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		entry = wb_vector_at(&engine->sheets, sheet);
+		positions = &entry->sheet->positions;
+		if (!positions->valid) {
+			engine->share_names_all = 1;
+			engine->share_class_value = 1;
+			engine->share_id_value = 1;
+			return;
+		}
+		total += positions->state_start - positions->other_start;
+
+		/* An attribute selector on class or id reads the whole value, not the words the keys hold. */
+		for (at = 0; at < positions->other_start; at++) {
+			if (positions->tests[at].kind == CSS_NAME_TEST_CLASS)
+				engine->share_class_value = 1;
+			if (positions->tests[at].kind == CSS_NAME_TEST_ID)
+				engine->share_id_value = 1;
+		}
+	}
+	if (total == 0)
+		return;
+
+	/* The table, a power of two with room to spare. */
+	capacity = 16;
+	while (capacity < total * 2U + 2U)
+		capacity *= 2U;
+	engine->share_names = calloc(capacity, sizeof(*engine->share_names));
+	if (engine->share_names == NULL) {
+		engine->share_names_all = 1;
+		return;
+	}
+	engine->share_name_capacity = capacity;
+
+	/* The names of the attribute selectors on other attributes, each once. */
+	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		entry = wb_vector_at(&engine->sheets, sheet);
+		positions = &entry->sheet->positions;
+		for (at = positions->other_start; at < positions->state_start; at++) {
+			name = positions->tests[at].simple->name;
+			slot = (size_t)((((uintptr_t)name >> 3) * 2654435761UL) >> 4) & (capacity - 1U);
+			while (engine->share_names[slot] != NULL && engine->share_names[slot] != name)
+				slot = (slot + 1U) & (capacity - 1U);
+			engine->share_names[slot] = name;
+		}
+	}
+}
+
+/* Tells whether the selectors of the sheets may read an attribute of an element of no namespace by its name. */
+static int
+cascade_share_named(
+	struct css_engine *engine,
+	const struct vm_string *name)
+{
+	struct vm_string *atom;
+	size_t slot;
+
+	/* What the sheets read is found once. */
+	if (!engine->share_names_valid)
+		cascade_share_names_build(engine);
+	if (engine->share_names_all)
+		return 1;
+	if (engine->share_name_capacity == 0)
+		return 0;
+
+	/* The name as the sheets write it (folded to lower case); none of that name exists when no sheet wrote it. */
+	if (cascade_folded_atom(engine, name, &atom) != 0)
+		return 1;
+	if (atom == NULL)
+		return 0;
+
+	/* Probes for its atom. */
+	slot = (size_t)((((uintptr_t)atom >> 3) * 2654435761UL) >> 4) & (engine->share_name_capacity - 1U);
+	while (engine->share_names[slot] != NULL) {
+		if (engine->share_names[slot] == atom)
+			return 1;
+		slot = (slot + 1U) & (engine->share_name_capacity - 1U);
+	}
+
+	/* No selector reads it. */
+	return 0;
+}
+
+/*
+ * Tells whether the selectors of the sheets may read an attribute of no namespace by its name, as cascade_share_named does,
+ * asking it once for each name met (an atom is never freed, so its address stands for it; another name by its characters).
+ */
+static int
+cascade_share_read(
+	struct css_engine *engine,
+	struct vm_string *name)
+{
+	struct cascade_share_memo *place;
+	size_t index;
+	uint32_t hash;
+	int named;
+
+	/* The names are made again when a sheet comes, and the memo with them. */
+	if (!engine->share_names_valid)
+		cascade_share_names_build(engine);
+
+	/* The memo, made with the table of shared styles (an engine that styles a few elements asks the names each time). */
+	if (engine->share_memo == NULL) {
+		if (engine->share_table == NULL)
+			return cascade_share_named(engine, name);
+		engine->share_memo = calloc(CASCADE_SHARE_MEMO, sizeof(*engine->share_memo));
+		if (engine->share_memo == NULL)
+			return cascade_share_named(engine, name);
+	}
+
+	/* An atom. */
+	if ((name->flags & VM_STRING_ATOM) != 0U) {
+		place = &engine->share_memo[((uintptr_t)name >> 4) & (CASCADE_SHARE_MEMO - 1U)];
+		if (place->name == name)
+			return place->named;
+		named = cascade_share_named(engine, name);
+		memset(place, 0, sizeof(*place));
+		place->name = name;
+		place->named = named;
+		return named;
+	}
+
+	/* A name too long to keep is asked every time. */
+	if (name->length == 0 || name->length > CASCADE_SHARE_NAME_UNITS)
+		return cascade_share_named(engine, name);
+
+	/* Another name, by its characters. */
+	hash = vm_string_hash(name);
+	place = &engine->share_memo[hash & (CASCADE_SHARE_MEMO - 1U)];
+	if (place->name == NULL && place->length == name->length && place->hash == hash && vm_string_equal_units(name, place->units, place->length))
+		return place->named;
+	named = cascade_share_named(engine, name);
+	memset(place, 0, sizeof(*place));
+	place->hash = hash;
+	place->length = name->length;
+	for (index = 0; index < name->length; index++)
+		place->units[index] = vm_string_at(name, index);
+	place->named = named;
+	return named;
+}
+
+/* Adds a word to a key; 0 when it is full. */
+static int
+cascade_share_put(
+	struct cascade_share_key *key,
+	uint64_t word)
+{
+	if (key->count == CASCADE_SHARE_KEY_WORDS)
+		return 0;
+	key->words[key->count] = word;
+	key->count++;
+	return 1;
+}
+
+/* Adds a string's length and its characters, four to a word, to a key, within what is left of the characters a key may hold (0: it does not fit). */
+static int
+cascade_share_put_string(
+	struct cascade_share_key *key,
+	const struct vm_string *string,
+	size_t *room)
+{
+	uint64_t word;
+	size_t index;
+	size_t length;
+
+	/* The length. */
+	length = string->length;
+	if (length > *room)
+		return 0;
+	*room -= length;
+	if (!cascade_share_put(key, (uint64_t)length))
+		return 0;
+
+	/* The characters. */
+	word = 0;
+	for (index = 0; index < length; index++) {
+		word |= (uint64_t)vm_string_at(string, index) << (16U * (index & 3U));
+		if ((index & 3U) == 3U || index + 1U == length) {
+			if (!cascade_share_put(key, word))
+				return 0;
+			word = 0;
+		}
+	}
+	return 1;
+}
+
+/* Adds the value of an attribute that may be missing to a key: a word that no length is when there is none, else the string. */
+static int
+cascade_share_put_value(
+	struct cascade_share_key *key,
+	const struct dom_attribute *attribute,
+	size_t *room)
+{
+	if (attribute == NULL)
+		return cascade_share_put(key, UINT64_MAX);
+	return cascade_share_put_string(key, attribute->value, room);
+}
+
+/* Adds an attribute's name to a key: an atom by its address (the low bit set), another name as a string. */
+static int
+cascade_share_put_name(
+	struct cascade_share_key *key,
+	const struct vm_string *name,
+	size_t *room)
+{
+	if ((name->flags & VM_STRING_ATOM) != 0U)
+		return cascade_share_put(key, (uint64_t)(uintptr_t)name | 1U);
+	if (!cascade_share_put(key, (uint64_t)0))
+		return 0;
+	return cascade_share_put_string(key, name, room);
+}
+
+/*
+ * Tells whether an element has an attribute that may make a presentational hint (what cascade_presentational reads): only
+ * then is it asked whether it makes one.  An SVG or MathML element is asked whenever it has any attribute.
+ */
+static int
+cascade_share_hint_possible(
+	const struct dom_element *element)
+{
+	static const char *const names[] = { "width", "height", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
+	const struct dom_attribute *attribute;
+	size_t index;
+	size_t at;
+
+	/* Only HTML, SVG and MathML elements have hints. */
+	if (element->ns == DOM_NS_SVG || element->ns == DOM_NS_MATHML)
+		return element->attribute_count != 0;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+
+	/* An HTML element by the names of its attributes in no namespace. */
+	for (index = 0; index < element->attribute_count; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->ns != DOM_NS_NONE)
+			continue;
+		for (at = 0; at < sizeof(names) / sizeof(names[0]); at++) {
+			if (vm_string_equal_ascii(attribute->name, names[at]))
+				return 1;
+		}
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
+ * Makes the key of an element, and tells whether its style may be given to others and taken from others.  Only the engine's
+ * own cascade of an element itself makes one.  An element whose parent is not an element (the root, the top of a shadow tree),
+ * or that has no style table to be kept in, has none.  The parent stands in the key by its token when the engine has one for
+ * it, else by its address (then only its own children match).  What is left out of the key is what the style of an element
+ * of this key reads of the others: the places of elements, their states and what is below them (the selectors that read them
+ * are asked again, cascade_share_find), and what is on the parent's style (compared).  An element whose style reads more
+ * than that is refused: its own style attribute and presentational hints, its language, the state of a control, a shadow
+ * tree it hosts.
+ */
+static void
+cascade_share_begin(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_style *parent,
+	struct cascade_share *share)
+{
+	const struct cascade_cached *slot;
+	struct dom_element *above;
+	struct dom_attribute *attribute;
+	struct dom_attribute *classes;
+	struct vm_string *const *atoms;
+	struct vm_string *id;
+	struct vm_string *type;
+	struct wb_vector list;
+	struct wb_arena scratch;
+	uint64_t hash;
+	size_t room;
+	size_t count;
+	size_t index;
+	size_t named;
+	int hinted;
+	int ok;
+	int error;
+
+	/* Nothing is known yet. */
+	share->active = 0;
+	share->refused = 0;
+	share->overflow = 0;
+	share->epoch = engine->share_epoch;
+	share->token = 0;
+	share->key.count = 0;
+	share->replay_count = 0;
+
+	/* Only an element with a parent that is an element, whose style the engine can keep, in a cascade of its own. */
+	if (parent == NULL || engine->style_capacity == 0 || cascade_animation_suppressed || engine->work.ahead)
+		return;
+	if (engine->work.copy_root != NULL || engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE)
+		return;
+	if (element->node.parent == NULL || element->node.parent->type != DOM_ELEMENT)
+		return;
+	above = (struct dom_element *)element->node.parent;
+
+	/* What the sheets read of the attributes, found again after a sheet came: the key depends on it. */
+	if (!engine->share_names_valid)
+		cascade_share_names_build(engine);
+
+	/* What its style reads that no key holds: its style attribute, a shadow tree, the state of a control. */
+	if (element->inline_style_source != NULL || dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_style) != NULL)
+		share->refused = 1;
+	if (element->shadow_root != NULL || element->control != NULL)
+		share->refused = 1;
+	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_SELECT ||
+	    element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_OPTION || element->tag == DOM_TAG_OPTGROUP))
+		share->refused = 1;
+
+	/* Its own language. */
+	if (!share->refused && cascade_language_declared(element) != NULL)
+		share->refused = 1;
+
+	/* Its presentational hints (the declarations its attributes make), asked only of an element with an attribute that may make one. */
+	if (!share->refused && cascade_share_hint_possible(element)) {
+		wb_vector_init(&list, sizeof(struct cascade_match));
+		wb_arena_init(&scratch, 0);
+		error = cascade_presentational(engine, element, &list, &scratch);
+		hinted = error != 0 || list.count != 0;
+		wb_vector_release(&list);
+		wb_arena_release(&scratch);
+		if (hinted)
+			share->refused = 1;
+	}
+
+	/* The parent: its token while it stands for something, else its address. */
+	slot = cascade_style_slot(engine, above);
+	if (slot->element == above && !slot->stale && slot->share_epoch == engine->share_epoch)
+		ok = cascade_share_put(&share->key, slot->share_token);
+	else
+		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)above | ((uint64_t)1 << 63));
+
+	/* The namespace, the name and the id. */
+	if (ok)
+		ok = cascade_share_put(&share->key, (uint64_t)element->ns);
+	if (ok)
+		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)element->local_name);
+	if (ok && cascade_name_atoms(engine, element, &id, &type) != 0)
+		ok = 0;
+	if (ok)
+		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)id);
+
+	/* The classes some sheet names (the words that are atoms). */
+	count = 0;
+	atoms = NULL;
+	classes = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
+	if (ok && classes != NULL) {
+		error = cascade_class_atoms(engine, classes->value, &atoms, &count);
+		if (error != 0 || count > CASCADE_SHARE_CLASSES)
+			ok = 0;
+	}
+	if (ok)
+		ok = cascade_share_put(&share->key, (uint64_t)count);
+	for (index = 0; ok && index < count; index++)
+		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)atoms[index]);
+
+	/* The whole value of class and of id, each in its own place and told apart from none, when a selector reads it so. */
+	room = CASCADE_SHARE_UNITS;
+	if (ok && engine->share_class_value)
+		ok = cascade_share_put_value(&share->key, classes, &room);
+	if (ok && engine->share_id_value)
+		ok = cascade_share_put_value(&share->key, dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id), &room);
+
+	/* The attributes the selectors read (class and id are in the key already), by name and value. */
+	named = 0;
+	for (index = 0; ok && index < element->attribute_count; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->ns == DOM_NS_NONE) {
+			if (vm_string_equal(attribute->name, engine->atom_class) || vm_string_equal(attribute->name, engine->atom_id))
+				continue;
+			if (!cascade_share_read(engine, attribute->name))
+				continue;
+		}
+		if (named == CASCADE_SHARE_ATTRIBUTES) {
+			ok = 0;
+			break;
+		}
+		named++;
+		ok = cascade_share_put(&share->key, (uint64_t)attribute->ns);
+		if (ok)
+			ok = cascade_share_put_name(&share->key, attribute->name, &room);
+		if (ok)
+			ok = cascade_share_put_string(&share->key, attribute->value, &room);
+	}
+	if (ok)
+		ok = cascade_share_put(&share->key, (uint64_t)named);
+
+	/* No key: the element stands for nothing. */
+	if (!ok)
+		return;
+
+	/* The hash that finds its place in the table. */
+	hash = 1469598103934665603ULL;
+	for (index = 0; index < share->key.count; index++) {
+		hash ^= share->key.words[index];
+		hash *= 1099511628211ULL;
+		hash ^= hash >> 29;
+	}
+	share->key.hash = hash;
+	share->active = 1;
+}
+
+/* Gives the set of the table a key belongs to. */
+static struct cascade_share_entry *
+cascade_share_set(
+	struct css_engine *engine,
+	const struct cascade_share *share)
+{
+	return &engine->share_table[(size_t)((share->key.hash >> 17) % CASCADE_SHARE_SETS) * CASCADE_SHARE_WAYS];
+}
+
+/* Tells whether an entry has the key of a computation. */
+static int
+cascade_share_same_key(
+	const struct cascade_share_entry *entry,
+	const struct cascade_share *share)
+{
+	if (entry->epoch != share->epoch)
+		return 0;
+	if (entry->key.hash != share->key.hash || entry->key.count != share->key.count)
+		return 0;
+	return memcmp(entry->key.words, share->key.words, share->key.count * sizeof(share->key.words[0])) == 0;
+}
+
+/* Asks the selectors an entry's style was made with, for an element, and tells whether each answers as it did then. */
+static int
+cascade_share_replayed(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct cascade_share_entry *entry)
+{
+	const struct cascade_sheet *sheets;
+	const struct cascade_share_replay *item;
+	struct dom_element *saved_root;
+	uint32_t saved_rules;
+	uint32_t before;
+	uint32_t answer;
+	uint32_t sheet;
+	unsigned saved_taint;
+	size_t at;
+	int saved_seen;
+	int saved_looked;
+	int in_sheet;
+	int holds;
+
+	/* What the cascade is in the middle of is put back after. */
+	saved_root = engine->work.scope_root;
+	saved_seen = engine->work.pseudo_seen;
+	saved_rules = engine->work.pseudo_rules_seen;
+	saved_looked = engine->work.visited_looked;
+	saved_taint = engine->work.share_taint;
+	engine->work.scope_root = NULL;
+	engine->work.pseudo_seen = 0;
+	engine->work.pseudo_rules_seen = 0U;
+	engine->work.share_taint = 0U;
+
+	/* Each selector, in the sheet it was met in, as the cascade asks it. */
+	sheets = engine->sheets.items;
+	holds = 1;
+	in_sheet = 0;
+	sheet = 0;
+	for (at = 0; holds && at < entry->replay_count; at++) {
+		item = &entry->replay[at];
+		if (!in_sheet || item->sheet != sheet) {
+			if (in_sheet)
+				cascade_sheet_leave(engine);
+			sheet = item->sheet;
+			cascade_sheet_enter(engine, &sheets[sheet]);
+			in_sheet = 1;
+		}
+		before = engine->work.pseudo_rules_seen;
+		answer = 0U;
+		if (cascade_candidate_matches(engine, element, item->selector))
+			answer |= CASCADE_SHARE_MATCHED;
+		if (engine->work.pseudo_rules_seen != before)
+			answer |= CASCADE_SHARE_PSEUDO;
+		if (answer != item->answer)
+			holds = 0;
+	}
+	if (in_sheet)
+		cascade_sheet_leave(engine);
+
+	/* Nothing may have made the style the element's own. */
+	if (engine->work.share_taint != 0U)
+		holds = 0;
+
+	/* Puts back. */
+	engine->work.scope_root = saved_root;
+	engine->work.pseudo_seen = saved_seen;
+	engine->work.pseudo_rules_seen = saved_rules;
+	engine->work.visited_looked = saved_looked;
+	engine->work.share_taint = saved_taint;
+	return holds;
+}
+
+/*
+ * Gives an element the style of one of its key whose parent had the style its parent has and whose selectors that read more
+ * than the key answer as they do for it; tells whether it did.  Then style is the style the cascade gives, but for the
+ * transitions, and record what the cascade would have left for the commit.
+ */
+static int
+cascade_share_find(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_style *parent,
+	struct cascade_share *share,
+	struct css_style *style,
+	struct css_cascade_record *record)
+{
+	struct cascade_share_entry *set;
+	struct cascade_share_entry *entry;
+	size_t way;
+
+	/* An element that has no key, or whose style is its own, takes none. */
+	if (!share->active || share->refused || engine->share_table == NULL)
+		return 0;
+
+	/* The entries of its set that have its key and a style. */
+	set = cascade_share_set(engine, share);
+	for (way = 0; way < CASCADE_SHARE_WAYS; way++) {
+		entry = &set[way];
+		if (!entry->has_style || !cascade_share_same_key(entry, share))
+			continue;
+
+		/* The parent's style is the one it was made from. */
+		if (memcmp(&entry->parent, parent, sizeof(*parent)) != 0)
+			continue;
+
+		/* The selectors that read more than the key answer as they did. */
+		if (!cascade_share_replayed(engine, element, entry))
+			continue;
+
+		/* The style is the entry's (the container units and the like are not in it: none was met). */
+		*style = entry->style;
+		entry->stamp = ++engine->share_stamp;
+		share->token = entry->token;
+		engine->work.current = element;
+
+		/* What the cascade leaves for the commit: no mark, no container; an element without a box forgets the position option that last fit. */
+		cascade_record_start(record);
+		if (style->display == CSS_DISPLAY_NONE)
+			record->anchor_clear = 1;
+		return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/* Tells whether an entry of the table of tokens has the key of a computation. */
+static int
+cascade_share_token_same(
+	const struct cascade_share_token *entry,
+	const struct cascade_share *share)
+{
+	if (entry->epoch != share->epoch)
+		return 0;
+	if (entry->key.hash != share->key.hash || entry->key.count != share->key.count)
+		return 0;
+	return memcmp(entry->key.words, share->key.words, share->key.count * sizeof(share->key.words[0])) == 0;
+}
+
+/*
+ * Keeps the style the cascade gave an element for the others of its key (when nothing it met makes it the element's own), and
+ * finds the token its key stands for (a new one when no entry has the key).  taint tells what the cascade met that keeps the
+ * style to itself, looked whether it looked at a link's state, contained whether it met a query container.  An engine makes
+ * its tables only once it computed CASCADE_SHARE_WARMUP styles that could have been kept: till then each key stands for a
+ * token of its own.
+ */
+static void
+cascade_share_store(
+	struct css_engine *engine,
+	const struct css_style *parent,
+	const struct css_style *style,
+	struct cascade_share *share,
+	unsigned taint,
+	int looked,
+	int contained)
+{
+	struct cascade_share_entry *set;
+	struct cascade_share_entry *entry;
+	struct cascade_share_entry *target;
+	struct cascade_share_token *tokens;
+	struct cascade_share_token *bare;
+	struct cascade_share_token *place;
+	size_t way;
+	int eligible;
+
+	/* An element without a key, or whose engine moved on while it was computed, stands for nothing. */
+	if (!share->active)
+		return;
+	if (share->epoch != engine->share_epoch) {
+		share->active = 0;
+		return;
+	}
+
+	/* The tables, made when the engine has styled enough elements to want them. */
+	if (engine->share_table == NULL) {
+		if (engine->share_misses < CASCADE_SHARE_WARMUP) {
+			engine->share_misses++;
+			share->token = ++engine->share_tokens;
+			return;
+		}
+		engine->share_table = calloc((size_t)CASCADE_SHARE_SETS * CASCADE_SHARE_WAYS, sizeof(*engine->share_table));
+		engine->share_token_table = calloc((size_t)CASCADE_SHARE_SETS * CASCADE_SHARE_WAYS, sizeof(*engine->share_token_table));
+		if (engine->share_table == NULL || engine->share_token_table == NULL) {
+			free(engine->share_table);
+			free(engine->share_token_table);
+			engine->share_table = NULL;
+			engine->share_token_table = NULL;
+			share->active = 0;
+			return;
+		}
+	}
+
+	/* Whether the style is one others may be given: nothing it met reads more than the key says. */
+	eligible = !share->refused && !share->overflow && taint == 0U && !looked && !contained &&
+	    !css_style_animates(style) && parent->paint_color == parent->color;
+
+	/* The token of the key: an entry's that has it, with a style or in the table of tokens, else a new one. */
+	set = cascade_share_set(engine, share);
+	tokens = &engine->share_token_table[(size_t)((share->key.hash >> 17) % CASCADE_SHARE_SETS) * CASCADE_SHARE_WAYS];
+	share->token = 0;
+	for (way = 0; share->token == 0 && way < CASCADE_SHARE_WAYS; way++) {
+		if (set[way].has_style && cascade_share_same_key(&set[way], share))
+			share->token = set[way].token;
+	}
+	bare = NULL;
+	for (way = 0; bare == NULL && way < CASCADE_SHARE_WAYS; way++) {
+		if (cascade_share_token_same(&tokens[way], share))
+			bare = &tokens[way];
+	}
+	if (share->token == 0 && bare != NULL)
+		share->token = bare->token;
+
+	/* A key that only stands for a token: kept in the table of tokens (in a place of another epoch, else the one used least lately). */
+	if (!eligible) {
+		if (share->token != 0) {
+			if (bare != NULL)
+				bare->stamp = ++engine->share_stamp;
+			return;
+		}
+		share->token = ++engine->share_tokens;
+		place = NULL;
+		for (way = 0; way < CASCADE_SHARE_WAYS; way++) {
+			if (tokens[way].epoch != share->epoch) {
+				place = &tokens[way];
+				break;
+			}
+			if (place == NULL || tokens[way].stamp < place->stamp)
+				place = &tokens[way];
+		}
+		place->epoch = share->epoch;
+		place->token = share->token;
+		place->stamp = ++engine->share_stamp;
+		place->key.hash = share->key.hash;
+		place->key.count = share->key.count;
+		memcpy(place->key.words, share->key.words, share->key.count * sizeof(share->key.words[0]));
+		return;
+	}
+	if (share->token == 0)
+		share->token = ++engine->share_tokens;
+
+	/* The place of the style: an entry of another epoch, else the one used least lately. */
+	target = NULL;
+	for (way = 0; way < CASCADE_SHARE_WAYS; way++) {
+		entry = &set[way];
+		if (entry->epoch != share->epoch || !entry->has_style) {
+			target = entry;
+			break;
+		}
+		if (target == NULL || entry->stamp < target->stamp)
+			target = entry;
+	}
+
+	/* The key, the token, the style, the parent's it was made from and the selectors to ask again. */
+	target->epoch = share->epoch;
+	target->token = share->token;
+	target->stamp = ++engine->share_stamp;
+	target->has_style = 1;
+	target->key.hash = share->key.hash;
+	target->key.count = share->key.count;
+	memcpy(target->key.words, share->key.words, share->key.count * sizeof(share->key.words[0]));
+	target->parent = *parent;
+	target->style = *style;
+	target->replay_count = share->replay_count;
+	memcpy(target->replay, share->replay, share->replay_count * sizeof(share->replay[0]));
+}
+
+/* Keeps what an element's key stood for with the style the engine keeps for it, for the keys of the elements below it. */
+static void
+cascade_share_finish(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct cascade_share *share)
+{
+	struct cascade_cached *slot;
+
+	/* Nothing is kept without a table, or while the animations' values are left out. */
+	if (engine->style_capacity == 0 || cascade_animation_suppressed)
+		return;
+	slot = cascade_style_slot(engine, element);
+	if (slot->element != element)
+		return;
+
+	/* The token, while it stands for what it did; else nothing. */
+	if (share->active && share->token != 0 && share->epoch == engine->share_epoch) {
+		slot->share_token = share->token;
+		slot->share_epoch = share->epoch;
+	} else {
+		slot->share_epoch = 0;
+	}
+}
+
+/*
+ * Tells whether a change of the document may change what a key holds, which the tokens and the entries made before stand for:
+ * the class, the id or an attribute the selectors read (any attribute of an element that is not an HTML one), a shadow tree,
+ * the sheets, the target.  Where the elements stand, their text and their states are asked again of each element that is
+ * given a style.
+ */
+static int
+cascade_share_change_reaches(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	int kind,
+	const struct vm_string *attribute)
+{
+	/* What the selectors read of an element and what is around it, not of its attributes, is not in a key. */
+	if (kind != DOM_CHANGE_ATTRIBUTE)
+		return kind == DOM_CHANGE_SHADOW || kind == DOM_CHANGE_DOCUMENT || kind == DOM_CHANGE_SHEETS;
+
+	/* An attribute not told, or of an element that is not an HTML one (its attributes may have a namespace the name does not tell). */
+	if (attribute == NULL || element->ns != DOM_NS_HTML)
+		return 1;
+
+	/* The class and the id are in a key; so are the attributes the selectors read (the string's hash is a cache, which asking changes). */
+	if (vm_string_equal(attribute, engine->atom_class) || vm_string_equal(attribute, engine->atom_id))
+		return 1;
+	return cascade_share_read(engine, (struct vm_string *)attribute);
+}
+
+/* Notes a selector that read more than the key while an element's style is computed, with its answer. */
+static void
+cascade_share_note(
+	struct css_engine *engine,
+	uint32_t sheet,
+	const struct css_selector *selector,
+	int matched,
+	int pseudo)
+{
+	struct cascade_share *share;
+	struct cascade_share_replay *item;
+
+	/* Only so many are kept: with more the style is not shared. */
+	share = engine->work.share_rec;
+	if (share->replay_count == CASCADE_SHARE_REPLAY) {
+		share->overflow = 1;
+		return;
+	}
+	item = &share->replay[share->replay_count];
+	share->replay_count++;
+	item->selector = selector;
+	item->sheet = sheet;
+	item->answer = 0U;
+	if (matched)
+		item->answer |= CASCADE_SHARE_MATCHED;
+	if (pseudo)
+		item->answer |= CASCADE_SHARE_PSEUDO;
 }
 
 /*
@@ -10470,6 +11564,8 @@ cascade_host_matches(
 	struct dom_node *parent;
 	int matches;
 
+	/* Whether an element is a host is not in the key. */
+	engine->work.share_touch++;
 	if (engine->work.sheet_scope == NULL || dom_shadow_host(engine->work.sheet_scope) != element)
 		return 0;
 	if (simple->pseudo == CSS_PSEUDO_HOST)
@@ -10518,6 +11614,9 @@ cascade_shadow_matches(
 	size_t at;
 	size_t item;
 	int matches;
+
+	/* The host and the slot of an element are not in the key. */
+	engine->work.share_touch++;
 
 	/* The simple selectors after the pseudo-element are about the subject itself. */
 	compound = &selector->compounds[index];
