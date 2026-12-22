@@ -1336,6 +1336,7 @@ int bind_wrap(struct bind_window *window, struct dom_node *node, vm_value *value
 int bind_elements_from_point(struct vm_realm *realm, struct dom_node *scope, const char *method, const char *interface, const vm_value *args, unsigned count, int all, vm_value *result);
 int bind_wrap_or_null(struct bind_window *window, struct dom_node *node, vm_value *value);
 struct dom_node *bind_node_of(vm_value value);
+struct bind_window *bind_document_window(struct dom_document *document);
 int bind_interface_prototype(struct bind_window *window, struct dom_document *document, int index, struct vm_object **prototype);
 int bind_this_node(struct vm_realm *realm, vm_value this_value, struct dom_node **node);
 int bind_argument_node(struct vm_realm *realm, vm_value value, struct dom_node **node);

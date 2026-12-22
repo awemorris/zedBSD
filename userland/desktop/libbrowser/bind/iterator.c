@@ -158,7 +158,7 @@ bind_create_node_iterator(
 		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
 	} else {
 		/* Borrowed methods use the receiver Document owner rather than the root owner. */
-		window = document->view;
+		window = bind_document_window(document);
 		if (window == NULL)
 			window = bind_window_of(realm);
 		prototype = window->prototypes[BIND_NODE_ITERATOR];

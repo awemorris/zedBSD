@@ -982,7 +982,7 @@ collection_create(
 		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
 	} else {
 		/* Parser Documents retain an actual binding owner while their graph is usable. */
-		window = document->view;
+		window = bind_document_window(document);
 		if (window == NULL && realm != NULL)
 			window = bind_window_of(realm);
 

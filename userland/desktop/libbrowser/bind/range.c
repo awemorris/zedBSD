@@ -1752,7 +1752,7 @@ range_create(
 		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
 	} else {
 		/* Borrowed factories use the receiver's actual owner before the caller fallback. */
-		window = document->view;
+		window = bind_document_window(document);
 
 		/* A receiver without a view uses the invoking binding owner as its fallback. */
 		if (window == NULL)

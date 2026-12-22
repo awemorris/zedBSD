@@ -237,7 +237,7 @@ implementation_snapshot(
 	}
 
 	/* An ordinary Document uses its actual owning view, even through a borrowed getter. */
-	window = document->view;
+	window = bind_document_window(document);
 	if (window == NULL)
 		window = bind_window_of(realm);
 

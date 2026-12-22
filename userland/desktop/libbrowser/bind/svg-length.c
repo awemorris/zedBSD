@@ -315,7 +315,7 @@ svg_width_wrapper(
 		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
 	} else {
 		/* Ordinary parser Documents use their actual owning view, never the borrowed getter realm. */
-		window = document->view;
+		window = bind_document_window(document);
 		if (window == NULL)
 			return EINVAL;
 
