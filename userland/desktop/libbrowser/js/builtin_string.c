@@ -461,7 +461,11 @@ string_at(
 	return status;
 }
 
-/* String.prototype.charAt(position). */
+/*
+ * String.prototype.charAt(position).  The interpreter finishes it itself on
+ * a string and an int32 inside it (interpreter_intrinsic): a change here is
+ * made there too.
+ */
 static int
 string_char_at(
 	struct vm_realm *realm,

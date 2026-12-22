@@ -185,7 +185,11 @@ js_builtin_install_math(
 	return 0;
 }
 
-/* Applies the C function a Math function stands for to its number. */
+/*
+ * Applies the C function a Math function stands for to its number.  The
+ * interpreter finishes Math.floor of a number itself (interpreter_intrinsic):
+ * a change here is made there too.
+ */
 static int
 math_apply_unary(
 	struct vm_realm *realm,
@@ -563,7 +567,11 @@ math_hypot(
 	return 0;
 }
 
-/* Math.random(): a number from 0 to below 1 (xorshift128+, 53 bits). */
+/*
+ * Math.random(): a number from 0 to below 1 (xorshift128+, 53 bits).  The
+ * interpreter calls it without a frame (interpreter_intrinsic), so it reads
+ * no operand and no callee, throws nothing and runs no script.
+ */
 static int
 math_random(
 	struct vm_realm *realm,
