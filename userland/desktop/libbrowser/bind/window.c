@@ -2374,6 +2374,19 @@ window_prevent_extensions(
 	return 0;
 }
 
+/* Finds the parent of an interface, or BIND_NO_PARENT for a root or an interface out of range. */
+int
+bind_interface_parent(
+	int interface)
+{
+	/* An index outside the table has no parent. */
+	if (interface < 0 || interface >= BIND_INTERFACES)
+		return BIND_NO_PARENT;
+
+	/* The table says which interface this one extends. */
+	return window_interfaces[interface]->parent;
+}
+
 /*
  * Throws the TypeError of a method called on an object of the wrong kind.
  */

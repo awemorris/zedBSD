@@ -61,8 +61,12 @@ static int input_related_target(struct vm_realm *realm, vm_value this_value, con
 static int input_construct_keyboard(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_construct_wheel(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_construct_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int input_event_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
-static int input_modifier(struct vm_realm *realm, vm_value this_value, unsigned modifier, vm_value *result);
+static int input_key_shift_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_key_ctrl_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_key_alt_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_key_meta_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_event_this(struct vm_realm *realm, vm_value this_value, int interface, struct bind_event **event);
+static int input_modifier(struct vm_realm *realm, vm_value this_value, int interface, unsigned modifier, vm_value *result);
 static int input_modifier_state(struct vm_realm *realm, vm_value this_value, int keyboard, const vm_value *args, unsigned count, vm_value *result);
 static int input_get_modifier_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_init_string(struct vm_realm *realm, vm_value init, const char *name, struct vm_string **string);
@@ -139,10 +143,10 @@ static const struct bind_attribute keyboard_event_attributes[] = {
 	{ "isComposing", input_key_composing, NULL },
 	{ "charCode", input_key_char, NULL },
 	{ "keyCode", input_key_number, NULL },
-	{ "shiftKey", bind_event_shift_key, NULL },
-	{ "ctrlKey", bind_event_ctrl_key, NULL },
-	{ "altKey", bind_event_alt_key, NULL },
-	{ "metaKey", bind_event_meta_key, NULL },
+	{ "shiftKey", input_key_shift_key, NULL },
+	{ "ctrlKey", input_key_ctrl_key, NULL },
+	{ "altKey", input_key_alt_key, NULL },
+	{ "metaKey", input_key_meta_key, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -420,7 +424,7 @@ bind_fire_focus_event(
 	return 0;
 }
 
-/* Reports whether Shift was held (shiftKey). */
+/* Reports whether Shift was held on a MouseEvent (shiftKey). */
 int
 bind_event_shift_key(
 	struct vm_realm *realm,
@@ -435,7 +439,7 @@ bind_event_shift_key(
 	UNUSED_PARAMETER(count);
 
 	/* The modifier's flag. */
-	status = input_modifier(realm, this_value, BIND_MOD_SHIFT, result);
+	status = input_modifier(realm, this_value, BIND_MOUSE_EVENT, BIND_MOD_SHIFT, result);
 	if (status != 0)
 		return status;
 
@@ -443,7 +447,7 @@ bind_event_shift_key(
 	return 0;
 }
 
-/* Reports whether Control was held (ctrlKey). */
+/* Reports whether Control was held on a MouseEvent (ctrlKey). */
 int
 bind_event_ctrl_key(
 	struct vm_realm *realm,
@@ -458,7 +462,7 @@ bind_event_ctrl_key(
 	UNUSED_PARAMETER(count);
 
 	/* The modifier's flag. */
-	status = input_modifier(realm, this_value, BIND_MOD_CTRL, result);
+	status = input_modifier(realm, this_value, BIND_MOUSE_EVENT, BIND_MOD_CTRL, result);
 	if (status != 0)
 		return status;
 
@@ -466,7 +470,7 @@ bind_event_ctrl_key(
 	return 0;
 }
 
-/* Reports whether Alt was held (altKey). */
+/* Reports whether Alt was held on a MouseEvent (altKey). */
 int
 bind_event_alt_key(
 	struct vm_realm *realm,
@@ -481,7 +485,7 @@ bind_event_alt_key(
 	UNUSED_PARAMETER(count);
 
 	/* The modifier's flag. */
-	status = input_modifier(realm, this_value, BIND_MOD_ALT, result);
+	status = input_modifier(realm, this_value, BIND_MOUSE_EVENT, BIND_MOD_ALT, result);
 	if (status != 0)
 		return status;
 
@@ -489,7 +493,7 @@ bind_event_alt_key(
 	return 0;
 }
 
-/* Reports whether Meta was held (metaKey). */
+/* Reports whether Meta was held on a MouseEvent (metaKey). */
 int
 bind_event_meta_key(
 	struct vm_realm *realm,
@@ -504,7 +508,99 @@ bind_event_meta_key(
 	UNUSED_PARAMETER(count);
 
 	/* The modifier's flag. */
-	status = input_modifier(realm, this_value, BIND_MOD_META, result);
+	status = input_modifier(realm, this_value, BIND_MOUSE_EVENT, BIND_MOD_META, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the flag is reported. */
+	return 0;
+}
+
+/* Reports whether Shift was held on a KeyboardEvent (shiftKey). */
+static int
+input_key_shift_key(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The modifier's flag. */
+	status = input_modifier(realm, this_value, BIND_KEYBOARD_EVENT, BIND_MOD_SHIFT, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the flag is reported. */
+	return 0;
+}
+
+/* Reports whether Control was held on a KeyboardEvent (ctrlKey). */
+static int
+input_key_ctrl_key(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The modifier's flag. */
+	status = input_modifier(realm, this_value, BIND_KEYBOARD_EVENT, BIND_MOD_CTRL, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the flag is reported. */
+	return 0;
+}
+
+/* Reports whether Alt was held on a KeyboardEvent (altKey). */
+static int
+input_key_alt_key(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The modifier's flag. */
+	status = input_modifier(realm, this_value, BIND_KEYBOARD_EVENT, BIND_MOD_ALT, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the flag is reported. */
+	return 0;
+}
+
+/* Reports whether Meta was held on a KeyboardEvent (metaKey). */
+static int
+input_key_meta_key(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The modifier's flag. */
+	status = input_modifier(realm, this_value, BIND_KEYBOARD_EVENT, BIND_MOD_META, result);
 	if (status != 0)
 		return status;
 
@@ -570,7 +666,7 @@ input_key_key(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -601,7 +697,7 @@ input_key_code(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -632,7 +728,7 @@ input_key_repeat(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -657,7 +753,7 @@ input_key_location(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -682,7 +778,7 @@ input_key_composing(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -707,7 +803,7 @@ input_key_number(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -732,7 +828,7 @@ input_key_char(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -757,7 +853,7 @@ input_delta_x(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_WHEEL_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -782,7 +878,7 @@ input_delta_y(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_WHEEL_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -807,7 +903,7 @@ input_delta_z(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_WHEEL_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -832,7 +928,7 @@ input_delta_mode(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_WHEEL_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -914,7 +1010,7 @@ input_momentum(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_WHEEL_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -936,7 +1032,7 @@ input_wheel_legacy(
 	int status;
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_WHEEL_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -996,7 +1092,7 @@ input_related_target(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_FOCUS_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -1206,21 +1302,23 @@ input_construct_focus(
 	return 0;
 }
 
-/* Finds the event state a getter's this value stands for, throwing a TypeError otherwise. */
+/*
+ * Finds the event state a getter's this value stands for when the event is
+ * of an interface or derives from it, throwing a TypeError otherwise.
+ */
 static int
 input_event_this(
 	struct vm_realm *realm,
 	vm_value this_value,
+	int interface,
 	struct bind_event **event)
 {
 	int status;
 
 	/* The state, or the error of a getter on the wrong object. */
-	*event = bind_event_of(this_value);
-	if (*event == NULL) {
-		status = bind_throw_illegal(realm);
+	status = bind_event_this(realm, this_value, interface, event);
+	if (status != 0)
 		return status;
-	}
 
 	/* Succeeded: the event is found. */
 	return 0;
@@ -1231,6 +1329,7 @@ static int
 input_modifier(
 	struct vm_realm *realm,
 	vm_value this_value,
+	int interface,
 	unsigned modifier,
 	vm_value *result)
 {
@@ -1238,7 +1337,7 @@ input_modifier(
 	int status;
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, interface, &event);
 	if (status != 0)
 		return status;
 

@@ -106,6 +106,7 @@ static int event_screen_y(struct vm_realm *realm, vm_value this_value, const vm_
 static int event_movement_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_movement_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_message_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_message_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_message_last_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_message_source(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -279,7 +280,7 @@ const struct bind_interface bind_custom_event_interface = {
  * them to distinguish messages from different browsing contexts.
  */
 static const struct bind_attribute message_event_attributes[] = {
-	{ "data", event_detail, NULL },
+	{ "data", event_message_data, NULL },
 	{ "origin", event_message_origin, NULL },
 	{ "lastEventId", event_message_last_id, NULL },
 	{ "source", event_message_source, NULL },
@@ -1848,6 +1849,38 @@ event_this(
 	return 0;
 }
 
+/*
+ * Finds the event state a getter's this value stands for when the event is
+ * of an interface or derives from it, throwing a TypeError otherwise.
+ */
+int
+bind_event_this(
+	struct vm_realm *realm,
+	vm_value this_value,
+	int interface,
+	struct bind_event **event)
+{
+	int walk;
+	int status;
+
+	/* The state, or the error of a getter on the wrong object. */
+	*event = bind_event_of(this_value);
+	if (*event == NULL) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* The event's interface must be the one the getter belongs to, or derive from it. */
+	for (walk = (*event)->interface; walk != BIND_NO_PARENT; walk = bind_interface_parent(walk)) {
+		if (walk == interface)
+			return 0;
+	}
+
+	/* An event of an unrelated interface is the wrong kind of object. */
+	status = bind_throw_illegal(realm);
+	return status;
+}
+
 /* Makes an event target of its own, with an empty set of listeners (new EventTarget()). */
 static int
 event_target_construct(
@@ -3124,7 +3157,7 @@ event_client_x(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3149,7 +3182,7 @@ event_client_y(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3174,7 +3207,7 @@ event_page_x(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3199,7 +3232,7 @@ event_page_y(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3229,7 +3262,7 @@ event_offset(
 	int status;
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3321,7 +3354,7 @@ event_buttons(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3347,7 +3380,7 @@ event_button(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3384,7 +3417,7 @@ event_related_target(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3417,7 +3450,7 @@ event_layer(
 	int status;
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3514,7 +3547,7 @@ event_crossing(
 
 	/* The event. */
 	*result = VM_VALUE_NULL;
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 	if (event->interface == BIND_POINTER_EVENT)
@@ -4092,7 +4125,7 @@ event_screen_x(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -4117,7 +4150,7 @@ event_screen_y(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -4142,7 +4175,7 @@ event_movement_x(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -4167,7 +4200,7 @@ event_movement_y(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -4508,11 +4541,36 @@ event_detail(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_CUSTOM_EVENT, &event);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the detail is reported. */
+	*result = event->detail;
+	return 0;
+}
+
+/* Reports the data of a message (data). */
+static int
+event_message_data(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = bind_event_this(realm, this_value, BIND_MESSAGE_EVENT, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the data is reported. */
 	*result = event->detail;
 	return 0;
 }
@@ -4531,7 +4589,7 @@ event_message_origin(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MESSAGE_EVENT, &event);
 	if (status != 0)
 		return status;
 	if (event->origin == NULL) {
@@ -4560,7 +4618,7 @@ event_message_last_id(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MESSAGE_EVENT, &event);
 	if (status != 0)
 		return status;
 	if (event->last_event_id == NULL) {
@@ -4589,7 +4647,7 @@ event_message_source(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MESSAGE_EVENT, &event);
 	if (status != 0)
 		return status;
 	*result = event->source;
@@ -4610,7 +4668,7 @@ event_message_ports(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MESSAGE_EVENT, &event);
 	if (status != 0)
 		return status;
 	if (event->ports == VM_VALUE_NULL) {

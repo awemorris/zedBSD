@@ -1477,8 +1477,10 @@ void bind_event_set_mouse(struct bind_event *event, const struct bind_mouse *mou
 void bind_event_set_pointer(struct bind_event *event, const struct bind_pointer *pointer);
 int bind_event_init_related(struct vm_realm *realm, vm_value init, struct bind_event *event);
 int bind_event_is_mouse(int interface);
+int bind_interface_parent(int interface);
+int bind_event_this(struct vm_realm *realm, vm_value this_value, int interface, struct bind_event **event);
 
-/* The modifiers' getters of MouseEvent and KeyboardEvent, and the modifiers of an event's init (input.c). */
+/* The modifiers' getters of MouseEvent, and the modifiers of an event's init (input.c). */
 int bind_event_shift_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_ctrl_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_alt_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
