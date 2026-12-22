@@ -220,6 +220,21 @@ struct dirent {
 	char d_name[NAME_MAX + 1U];
 };
 
+/* The bytes of directory a backend may keep between the entries of one read. */
+#define FILE_READDIR_WINDOW_BYTES	2048U
+
+/*
+ * A window of a directory's contents that file_readdir_many lends the
+ * backend for one call, so that the entries of one block are read once.
+ * The backend fills it and tells what it holds; the window is empty when
+ * fw_length is zero.
+ */
+struct file_readdir_window {
+	off_t fw_offset;
+	size_t fw_length;
+	uint8_t fw_bytes[FILE_READDIR_WINDOW_BYTES];
+};
+
 struct file_ops {
 	int (*open)(struct file *);
 	ssize_t (*read)(struct file *, void *, size_t);
@@ -308,6 +323,12 @@ struct file {
 	refcount_t f_refs;
 	struct mutex f_lock;
 	unsigned f_mount_cursor;
+	/*
+	 * Set by file_readdir_many under f_lock for the length of one call,
+	 * and NULL otherwise: the window the backend's readdir may keep
+	 * directory bytes in between the entries of that call.
+	 */
+	struct file_readdir_window *f_readdir_window;
 	void *f_data;
 	struct backing_claim *f_backing_claim;
 	/* Block administration; f_lock guards publication, final close releases. */
@@ -527,6 +548,14 @@ file_readdir(
 	struct file *file,
 	struct dirent *entry,
 	int *eof);
+
+int
+file_readdir_many(
+	struct file *file,
+	int (*emit)(void *, const struct dirent *, size_t),
+	void *context,
+	size_t limit,
+	size_t *count);
 
 off_t
 file_seek(

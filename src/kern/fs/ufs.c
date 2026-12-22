@@ -1508,7 +1508,8 @@ static void namespace_enter(struct ufs_mount_state *ms);
 static void namespace_leave(struct ufs_mount_state *ms);
 static void namespace_share(struct ufs_mount_state *ms);
 static void namespace_unshare(struct ufs_mount_state *ms);
-static int next_dirent(struct inode *directory, off_t *cursor, uint32_t *number, uint8_t *type, char name[NAME_MAX + 1U]);
+static int next_dirent(struct inode *directory, off_t *cursor, uint32_t *number, uint8_t *type, char name[NAME_MAX + 1U], struct file_readdir_window *window);
+static ssize_t dirent_bytes(struct inode *directory, off_t cursor, size_t wanted, struct file_readdir_window *window, uint8_t *local, const uint8_t **bytes);
 static uint16_t dir_minimum(uint8_t length);
 static uint8_t dir_type(enum inode_type type);
 static int restore_directory_block(struct inode *directory, uint64_t fragment, const uint8_t *original, int original_error);
@@ -12556,21 +12557,26 @@ load_inode(
 	return 0;
 }
 
-/* Reads the directory record that follows a cursor. */
+/*
+ * Reads the directory record that follows a cursor.  With a window, the
+ * directory blocks it reads are kept there for the next record.
+ */
 static int
 next_dirent(
 	struct inode *directory,
 	off_t *cursor,
 	uint32_t *number,
 	uint8_t *type,
-	char name[NAME_MAX + 1U])
+	char name[NAME_MAX + 1U],
+	struct file_readdir_window *window)
 {
 	uint16_t reclen;
 	uint8_t namelen;
 	ssize_t count;
 	size_t wanted;
 	struct ufs_mount_state *ms;
-	uint8_t record[8U + NAME_MAX];
+	uint8_t local[8U + NAME_MAX];
+	const uint8_t *record;
 	int error;
 
 	ms = state(directory->i_mount);
@@ -12608,9 +12614,9 @@ next_dirent(
 		 * of the directory block can hold, in one read.
 		 */
 		wanted = UFS_DIRBLKSIZ - (size_t)((uint64_t)*cursor % UFS_DIRBLKSIZ);
-		if (wanted > sizeof(record))
-			wanted = sizeof(record);
-		count = pread_inode(directory, record, wanted, *cursor);
+		if (wanted > sizeof(local))
+			wanted = sizeof(local);
+		count = dirent_bytes(directory, *cursor, wanted, window, local, &record);
 		if (count < 8)
 			return EIO;
 		*number = ufs_get32(record, 0, ms->super.swapped);
@@ -12657,6 +12663,58 @@ next_dirent(
 
 	/* Failed. */
 	return ENOENT;
+}
+
+/*
+ * Finds the bytes of a directory from a cursor on: in the window when it
+ * holds them, else read into the window (or into local without one).
+ * Reports how many of the wanted bytes there are, or -errno.
+ */
+static ssize_t
+dirent_bytes(
+	struct inode *directory,
+	off_t cursor,
+	size_t wanted,
+	struct file_readdir_window *window,
+	uint8_t *local,
+	const uint8_t **bytes)
+{
+	off_t start;
+	size_t within;
+	ssize_t count;
+
+	/* Without a window, the bytes are read for this record alone. */
+	if (window == NULL) {
+		*bytes = local;
+		count = pread_inode(directory, local, wanted, cursor);
+		return count;
+	}
+
+	/*
+	 * Reads the window of whole directory blocks the cursor falls in
+	 * unless the window already holds it.
+	 */
+	start = cursor - (off_t)((uint64_t)cursor % FILE_READDIR_WINDOW_BYTES);
+	within = (size_t)(cursor - start);
+	if (window->fw_length == 0 || window->fw_offset != start ||
+	    within >= window->fw_length) {
+		window->fw_length = 0;
+		count = pread_inode(directory, window->fw_bytes,
+				    sizeof(window->fw_bytes), start);
+		if (count < 0)
+			return count;
+		window->fw_offset = start;
+		window->fw_length = (size_t)count;
+		if (within >= window->fw_length)
+			return 0;
+	}
+
+	/* Hands out what the window holds from the cursor on. */
+	*bytes = window->fw_bytes + within;
+	count = (ssize_t)(window->fw_length - within);
+	if ((size_t)count > wanted)
+		count = (ssize_t)wanted;
+	return count;
 }
 
 /* Reports the smallest record that could hold a name that long. */
@@ -16586,7 +16644,7 @@ directory_empty(
 	/* Walks the directory looking for anything but dot and dot-dot. */
 	for (;;) {
 		/* Reads the next entry the directory holds. */
-		error = next_dirent(directory, &cursor, &number, &type, name);
+		error = next_dirent(directory, &cursor, &number, &type, name, NULL);
 		if (error != 0)
 			break;
 
@@ -17576,7 +17634,8 @@ ufs_readdir(
 				&file->f_offset,
 				&number,
 				&type,
-				name);
+				name,
+				file->f_readdir_window);
 
 	/* Steps over the journal file, which the volume keeps to itself. */
 	if (error == 0) {
@@ -17589,7 +17648,8 @@ ufs_readdir(
 					    &file->f_offset,
 					    &number,
 					    &type,
-					    name);
+					    name,
+					    file->f_readdir_window);
 		}
 	}
 
@@ -22046,7 +22106,7 @@ ufs_mount_steps(
 	 * mandatory entries while the mount is still private and unpublished.
 	 */
 	*step = "the root directory's . and .. entries";
-	error = next_dirent(root, &cursor, &number, &type, name);
+	error = next_dirent(root, &cursor, &number, &type, name, NULL);
 	if (error == 0) {
 		/* The first entry of every directory names the directory. */
 		difference = kern_strcmp(name, ".");
@@ -22055,7 +22115,7 @@ ufs_mount_steps(
 	}
 
 	if (error == 0)
-		error = next_dirent(root, &cursor, &number, &type, name);
+		error = next_dirent(root, &cursor, &number, &type, name, NULL);
 	if (error == 0) {
 		/* The second names the parent, which for the root is itself. */
 		difference = kern_strcmp(name, "..");
