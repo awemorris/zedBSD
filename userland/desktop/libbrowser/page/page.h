@@ -334,6 +334,8 @@ struct page_pointer_state {
 	struct dom_node *click;
 	/* The link around that element when the click was fired (NULL for none), which the click follows when its listeners took the element out of the document. */
 	struct dom_node *link;
+	/* Whether that click's activation was done with its dispatch (a checkbox or a radio button, which changes before its listeners), so that nothing else follows it. */
+	int activated;
 };
 
 /* The fingers that were lifted, whose pointerdown's cancelation the tap that follows still asks (touch_prevents). */

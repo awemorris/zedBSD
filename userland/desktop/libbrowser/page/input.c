@@ -108,7 +108,7 @@ static int input_scope_order(struct page *page, struct layout_tree *tree, struct
 static int input_activate_control(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 static int input_click_activate(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found, int *activated);
 static int input_element_at(struct page *page, int x, int y, int deep, int make, struct dom_node **target, int *blank);
-static int input_mouse_event_at(struct page *page, struct dom_node *target, const char *type, const struct page_pointer *pointer, int *canceled);
+static int input_mouse_event_at(struct page *page, struct dom_node *target, const char *type, const struct page_pointer *pointer, int activate, int *canceled);
 static void input_mouse_place(struct page *page, struct dom_node *target, const struct page_pointer *pointer, struct bind_mouse *mouse);
 static int input_in_document(const struct dom_node *node);
 static struct dom_node *input_anchor_of(struct dom_node *node);
@@ -133,7 +133,7 @@ page_mouse_event(
 	target = page_input_element_at(page, pointer->x, pointer->y, 1);
 	if (target == NULL)
 		return 0;
-	return input_mouse_event_at(page, target, type, pointer, canceled);
+	return input_mouse_event_at(page, target, type, pointer, 0, canceled);
 }
 
 /*
@@ -149,9 +149,15 @@ page_mouse_click(
 {
 	struct dom_node *target;
 
-	/* A tap's. */
-	if (pointer->contact != 0U)
-		return page_mouse_event(page, "click", pointer, canceled);
+	/* A tap's, at the element under it. */
+	page->pointers[0].activated = 0;
+	if (pointer->contact != 0U) {
+		*canceled = 0;
+		target = page_input_element_at(page, pointer->x, pointer->y, 1);
+		if (target == NULL)
+			return 0;
+		return input_mouse_event_at(page, target, "click", pointer, 1, canceled);
+	}
 
 	/* The mouse's, while the element is in its document and the page shows that document; the link around it is found now, as the listeners may move the element out of it. */
 	*canceled = 1;
@@ -161,7 +167,7 @@ page_mouse_click(
 		return 0;
 	page->pointers[0].link = input_anchor_of(target);
 	*canceled = 0;
-	return input_mouse_event_at(page, target, "click", pointer, canceled);
+	return input_mouse_event_at(page, target, "click", pointer, 1, canceled);
 }
 
 /* The place of a pointer's mouse event at an element (in its document's frame), with the button and the modifiers. */
@@ -190,12 +196,16 @@ input_mouse_event_at(
 	struct dom_node *target,
 	const char *type,
 	const struct page_pointer *pointer,
+	int activate,
 	int *canceled)
 {
+	struct bind_click_state state;
+	struct dom_element *control;
 	struct bind_pointer from;
 	struct bind_mouse mouse;
 	int ignored;
 	int error;
+	int ended;
 
 	/* A click in a disabled form control is not dispatched (nor its dblclick), and it activates nothing. */
 	if (strcmp(type, "click") == 0 && page_input_disabled_around(target)) {
@@ -214,8 +224,39 @@ input_mouse_event_at(
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
+	memset(&state, 0, sizeof(state));
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&state.element);
+	if (error == 0) {
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&state.previous);
+		if (error != 0)
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&state.element);
+	}
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
+		return error;
+	}
+
+	/* The user's click of a checkbox or a radio button changes it before the listeners, and back when one cancels the click; otherwise it fires input and change, which is all it does. */
+	if (activate && strcmp(type, "click") == 0) {
+		control = bind_click_activator(target);
+		if (control != NULL)
+			error = bind_click_pre_activate(&state, control);
+		if (state.element != NULL)
+			page->focus_generation++;
+	}
 	page_pointer_click(page, pointer->contact, &from);
-	error = bind_fire_pointer_event(page_input_window(page, target), target, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, &from, NULL, canceled);
+	if (error == 0)
+		error = bind_fire_pointer_event(page_input_window(page, target), target, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, &from, NULL, canceled);
+	if (state.element != NULL) {
+		ended = bind_click_post_activate(page_input_window(page, &state.element->node), &state, error != 0 || *canceled);
+		if (error == 0)
+			error = ended;
+		if (error == 0 && !*canceled)
+			page->pointers[0].activated = 1;
+		page->focus_generation++;
+	}
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&state.previous);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&state.element);
 
 	/* The second click in a row is a double click (the third is not). */
 	if (error == 0 && mouse.detail == 2 && strcmp(type, "click") == 0)
@@ -1663,6 +1704,12 @@ page_click_activate(
 	 */
 	*follow = 0;
 	blank = 0;
+	if (page->pointers[0].activated) {
+		page->pointers[0].activated = 0;
+		page->pointers[0].click = NULL;
+		page->pointers[0].link = NULL;
+		return 0;
+	}
 	if (pointer->contact == 0U) {
 		target = page->pointers[0].click;
 		link = page->pointers[0].link;
