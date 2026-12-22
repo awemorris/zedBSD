@@ -660,6 +660,27 @@
       'position-try-order': 'normal'
     };
     function animatable(prop) { return TYPE_OF[prop] !== undefined || DISCRETE[prop] === 1; }
+    // The keys of a computed declaration that read an animatable property, to its name: the name with each of its hyphens and the
+    // letter after it written either as they are or as that letter in capital (the keys dashOf turns into the name).
+    var ANIMATED_KEY = { __proto__: null };
+    (function () {
+      var names = [], prop, i, keys, k, n, next, at;
+      for (prop in TYPE_OF) if (OBJECT_HAS_OWN(TYPE_OF, prop)) names[names.length] = prop;
+      for (prop in DISCRETE) if (OBJECT_HAS_OWN(DISCRETE, prop)) names[names.length] = prop;
+      for (i = 0; i < names.length; i++) {
+        keys = [''];
+        for (at = 0; at < names[i].length; at++) {
+          next = [];
+          for (k = 0; k < keys.length; k++) {
+            if (names[i][at] === '-' && at + 1 < names[i].length) next[next.length] = keys[k] + names[i][at + 1].toUpperCase();
+            next[next.length] = keys[k] + (names[i][at] === '-' && at + 1 < names[i].length ? names[i].slice(at, at + 2) : names[i][at]);
+          }
+          keys = next;
+          if (names[i][at] === '-' && at + 1 < names[i].length) at++;
+        }
+        for (n = 0; n < keys.length; n++) ANIMATED_KEY[keys[n]] = names[i];
+      }
+    })();
     function lpOf(text) {
       var m = LP_RE.exec(text), px, pct;
       if (m) return m[2] === '%' ? { t: 'lp', px: 0, pct: +m[1], p: true } : { t: 'lp', px: +m[1], pct: 0 };
@@ -1293,15 +1314,17 @@
       def(g, 'getComputedStyle', function getComputedStyle(element, pseudo) {
         var cs = REFLECT_APPLY(nativeGetComputedStyle, this, arguments);
         if (pseudo || !element || element.nodeType !== 1) return cs;
+        var getPropertyValue = null;
         return new SAFE_PROXY(cs, {
           __proto__: null,
           get: function (target, key) {
             var dashed;
             if (typeof key === 'string') {
-              dashed = dashOf(key);
-              if (animatable(dashed)) return animatedValue(element, dashed, target[key], target);
+              dashed = ANIMATED_KEY[key];
+              if (dashed !== undefined) return animatedValue(element, dashed, undefined, target);
               if (key === 'getPropertyValue') {
-                return function (name) {
+                if (getPropertyValue !== null) return getPropertyValue;
+                return (getPropertyValue = function (name) {
                   var n = String(name).toLowerCase(), v;
                   if (n.charAt(0) === '-' && n.charAt(1) === '-') {
                     v = target.getPropertyValue(name);
@@ -1312,8 +1335,8 @@
                     return v;
                   }
                   v = target.getPropertyValue(n);
-                  return animatable(n) ? animatedValue(element, n, v, target) : v;
-                };
+                  return ANIMATED_KEY[n] !== undefined ? animatedValue(element, n, v, target) : v;
+                });
               }
               if (key === 'cssText') return target.cssText;
             }
