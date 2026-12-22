@@ -3127,7 +3127,7 @@ test_made_slots(void)
 	fixture_free(&fx);
 }
 
-/* Checks forms the lowering keeps on a plain footing: an 8-byte aggregate of alignment 1 is stored through a register (a doubleword store wants an offset known to be a multiple of 4), a slot address read in another block is not folded, and a comparison read twice is a value. */
+/* Checks forms the lowering keeps on a plain footing: an 8-byte aggregate of alignment 1 is stored through a register (a doubleword store wants an offset known to be a multiple of 4), the floats of one go in words through slots, a slot address read in another block is not folded, and a comparison read twice is a value. */
 static void
 test_conservative_forms(void)
 {
@@ -3143,6 +3143,26 @@ test_conservative_forms(void)
 	static const char *const expected_unaligned[] = {
 		"0: ADDI v0.8, [s0+0].8",
 		"0: STORE [v0+0].8, %r3.8",
+		"0: B b1",
+		"1: BLR mask=0",
+		NULL
+	};
+	static const char *const ir_packed_hfa[] = {
+		"agg A0 size 8 align 1 leaves 0:f32 4:f32",
+		"func $f global (blk A0 s0) -> void {",
+		"  slot s0 size 8 align 1 taken",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_packed_hfa[] = {
+		"0: STFS [s1+0].4, %f1.4",
+		"0: LOAD v0.4, [s1+0].4",
+		"0: STORE [s0+0].4, v0.4",
+		"0: STFS [s2+0].4, %f2.4",
+		"0: LOAD v1.4, [s2+0].4",
+		"0: STORE [s0+4].4, v1.4",
 		"0: B b1",
 		"1: BLR mask=0",
 		NULL
@@ -3197,6 +3217,7 @@ test_conservative_forms(void)
 	};
 
 	expect_function("aggregate of alignment 1", ir_unaligned, expected_unaligned);
+	expect_function("floating aggregate of alignment 1", ir_packed_hfa, expected_packed_hfa);
 	expect_function("slot address in another block", ir_blocks, expected_blocks);
 	expect_function("comparison read twice", ir_twice, expected_twice);
 }
