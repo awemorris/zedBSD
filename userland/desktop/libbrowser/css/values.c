@@ -4195,7 +4195,7 @@ values_families(
 	return 0;
 }
 
-/* Splits a value into its space-separated components (functions whole); returns how many. */
+/* Splits a value into its component values (functions and parenthesized blocks whole); returns how many. */
 static size_t
 values_components(
 	const struct css_token *tokens,
@@ -4218,7 +4218,11 @@ values_components(
 			continue;
 		}
 
-		/* The component starts here and runs to whitespace outside a function. */
+		/*
+		 * The component is one component value: a token, or a function or
+		 * parenthesized block whole.  Whitespace between components is
+		 * optional, as when only a comment separates them.
+		 */
 		start = index;
 		depth = 0;
 		do {
@@ -4227,7 +4231,7 @@ values_components(
 			if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
 				depth--;
 			index++;
-		} while (index < count && (depth > 0 || tokens[index].type != CSS_TOKEN_WHITESPACE));
+		} while (index < count && depth > 0);
 		starts[made] = start;
 		lengths[made] = index - start;
 		made++;
@@ -4644,6 +4648,67 @@ values_wide_keyword(
 	case SHORT_MARGIN:
 		first = CSS_PROP_MARGIN_TOP;
 		break;
+	case SHORT_BORDER:
+		/* The width, style and color of every side. */
+		for (first = CSS_TOP; first <= CSS_LEFT; first++) {
+			values_add(out, made, CSS_PROP_BORDER_TOP_WIDTH + first, value);
+			values_add(out, made, CSS_PROP_BORDER_TOP_STYLE + first, value);
+			values_add(out, made, CSS_PROP_BORDER_TOP_COLOR + first, value);
+		}
+		return;
+	case SHORT_BORDER_TOP:
+	case SHORT_BORDER_RIGHT:
+	case SHORT_BORDER_BOTTOM:
+	case SHORT_BORDER_LEFT:
+		/* The width, style and color of one side. */
+		first = CSS_TOP + property - SHORT_BORDER_TOP;
+		values_add(out, made, CSS_PROP_BORDER_TOP_WIDTH + first, value);
+		values_add(out, made, CSS_PROP_BORDER_TOP_STYLE + first, value);
+		values_add(out, made, CSS_PROP_BORDER_TOP_COLOR + first, value);
+		return;
+	case SHORT_FONT:
+		/* The longhands the font shorthand sets. */
+		values_add(out, made, CSS_PROP_FONT_STYLE, value);
+		values_add(out, made, CSS_PROP_FONT_WEIGHT, value);
+		values_add(out, made, CSS_PROP_FONT_SIZE, value);
+		values_add(out, made, CSS_PROP_LINE_HEIGHT, value);
+		values_add(out, made, CSS_PROP_FONT_FAMILY, value);
+		return;
+	case SHORT_LIST_STYLE:
+		values_add(out, made, CSS_PROP_LIST_STYLE_POSITION, value);
+		values_add(out, made, CSS_PROP_LIST_STYLE_TYPE, value);
+		return;
+	case SHORT_FLEX:
+		values_add(out, made, CSS_PROP_FLEX_GROW, value);
+		values_add(out, made, CSS_PROP_FLEX_SHRINK, value);
+		values_add(out, made, CSS_PROP_FLEX_BASIS, value);
+		return;
+	case SHORT_FLEX_FLOW:
+		values_add(out, made, CSS_PROP_FLEX_DIRECTION, value);
+		values_add(out, made, CSS_PROP_FLEX_WRAP, value);
+		return;
+	case SHORT_GAP:
+		values_add(out, made, CSS_PROP_ROW_GAP, value);
+		values_add(out, made, CSS_PROP_COLUMN_GAP, value);
+		return;
+	case SHORT_COLUMNS:
+		values_add(out, made, CSS_PROP_COLUMN_WIDTH, value);
+		values_add(out, made, CSS_PROP_COLUMN_COUNT, value);
+		return;
+	case SHORT_TEXT_STROKE:
+		values_add(out, made, CSS_PROP_TEXT_STROKE_WIDTH, value);
+		return;
+	case SHORT_CONTAINER:
+		values_add(out, made, CSS_PROP_CONTAINER_TYPE, value);
+		return;
+	case SHORT_BORDER_SPACING:
+		values_add(out, made, CSS_PROP_BORDER_SPACING_X, value);
+		values_add(out, made, CSS_PROP_BORDER_SPACING_Y, value);
+		return;
+	case SHORT_OVERFLOW:
+		values_add(out, made, CSS_PROP_OVERFLOW_X, value);
+		values_add(out, made, CSS_PROP_OVERFLOW_Y, value);
+		return;
 	case SHORT_MARGIN_INLINE:
 		values_add(out, made, CSS_PROP_MARGIN_INLINE_START, value);
 		values_add(out, made, CSS_PROP_MARGIN_INLINE_END, value);
