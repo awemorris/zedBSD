@@ -314,6 +314,7 @@ key_item(
 			hash = key_word(hash, (uint32_t)item->shadow->radius[corner][1]);
 		}
 		hash = key_word(hash, (uint32_t)item->shadow->deviation);
+		hash = key_word(hash, (uint32_t)item->shadow->inset);
 	} else {
 		hash = key_word(hash, 0U);
 	}
