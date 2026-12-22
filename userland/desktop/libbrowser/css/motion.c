@@ -2071,6 +2071,21 @@ css_motions_moved(
 	return record->channel[channel].moved;
 }
 
+/* Whether a transition runs on a channel of an element (the styles show its value in place of the cascade's); reads only. */
+int
+css_motions_channel_runs(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int channel)
+{
+	const struct motion_record *record;
+
+	if (motions == NULL || channel < 0 || channel >= MOTION_CHANNELS_ALL)
+		return 0;
+	record = motion_find(motions, element);
+	return record != NULL && record->channel[channel].run != NULL;
+}
+
 /*
  * Copies a style an element's running transitions changed, with the values the cascade gave in place of the transitions' (the copy
  * borrows the table's functions, so it is not to be kept past a change of the table).  Gives 0, and copies nothing, when none runs.

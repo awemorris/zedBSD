@@ -3532,6 +3532,7 @@ page_transition_report(
 	int have_base;
 	int added;
 	int changed;
+	int started;
 	int status;
 	int bit;
 
@@ -3631,14 +3632,20 @@ page_transition_report(
 		    record->zoom == compared->zoom_base;
 		if (changed && !entry->discrete && (record->smooth == 0U || record->smooth != smooth))
 			record->born = pass->number;
+
+		/*
+		 * A value with no record whose transition the motions run: the element's style was computed before any layout showed it
+		 * (a script read it), the motions started the transition from that style, and its events start as the change's would.
+		 */
+		started = added && entry->motion >= 0 && !moving && css_motions_channel_runs(pass->page->motions, element, entry->motion);
 		record->key = taken_key;
 		record->smooth = taken == compared ? smooth : (uint32_t)bind_computed_smooth(taken, entry->property);
 		record->zoom = taken->zoom_base;
 		record->pass = pass->number;
 		record->animated = how;
-		if (added)
+		if (added && !started)
 			record->born = pass->number;
-		if (!changed || record->born == pass->number)
+		if ((!changed && !started) || record->born == pass->number)
 			continue;
 		status = bind_transition_start(pass->page->window, element, entry->name, entry->property, entry->delay, entry->duration);
 		if (status != 0)
@@ -3743,9 +3750,10 @@ page_script_changes(
  * The style of an element changes (told by the engine, with the style it kept and the one that takes its place): the properties that
  * have a transition in the new style and a different value from the old one are recorded with the old value as the last pass's, so
  * that the next pass starts their events.  Only an element the last layout showed is looked at (it had a box, or it is of display:
- * contents above one; an element that was not shown has no value to change from), and a property the last layout already reported
- * keeps that report; nothing is recorded while the boxes are walked to tell the transitions (the walk writes the records of its pass
- * then).  Runs no script.
+ * contents above one; an element that was shown before and not by it has no value to change from), or one no layout has shown yet
+ * (its style was computed for a script, before any layout or since it came into the document: the value to change from is that
+ * style's, as the motions take it), and a property the last layout already reported keeps that report; nothing is recorded while
+ * the boxes are walked to tell the transitions (the walk writes the records of its pass then).  Runs no script.
  */
 static void
 page_style_restyling(
@@ -3785,7 +3793,7 @@ page_style_restyling(
 	if (page->window == NULL || !bind_transition_enabled(page->window))
 		return;
 	pass = page->window->transition_pass;
-	if (pass == 0U || element->transition_box_pass != pass || page->animations_syncing)
+	if ((element->transition_box_pass != pass && element->transition_box_pass != 0U) || page->animations_syncing)
 		return;
 	if (before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
@@ -5570,7 +5578,8 @@ page_change_scope(
 
 /*
  * Forgets what the layouts reported of the transitions of a subtree that went out of the document (the trees of its shadow roots
- * too): an element put back has no value to change from, as one made new, and its animation starts anew when a layout names it.
+ * too): an element put back has no value to change from, as one made new (no layout has shown it), and its animation starts anew
+ * when a layout names it.
  */
 static void
 page_transitions_drop_tree(
@@ -5588,6 +5597,7 @@ page_transitions_drop_tree(
 			element->transitions = NULL;
 			element->transition_count = 0U;
 			element->transition_capacity = 0U;
+			element->transition_box_pass = 0U;
 			element->animation_left = 1U;
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U);

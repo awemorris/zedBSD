@@ -2000,6 +2000,8 @@ void css_motions_layout_retry(struct css_motions *motions);
 int css_motion_channel(const char *name);
 /* What the last computation of an element's style found of a channel's value from the cascade: 1 changed, 0 the same, -1 not known. */
 int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);
+/* Whether a transition runs on a channel of an element (the styles show its value in place of the cascade's). */
+int css_motions_channel_runs(const struct css_motions *motions, const struct dom_element *element, int channel);
 /* Copies a style with the cascade's values in place of the element's running transitions'; gives 0, copying nothing, when none runs. */
 int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
