@@ -11,31 +11,45 @@
  * presses, and the function the browser fires it with.
  *
  * Only the mouse, the touch and the pen are named; a pen's tilt and twist
- * and the tangential pressure are not measured, so they report their
- * resting values (the pen upright, no twist).
+ * and the tangential pressure are not measured, so the browser's own
+ * events report their resting values (the pen upright, no twist), while a
+ * constructed event reports what its init gave, the tilt and the angles
+ * converted into each other.
  */
 
 #include "bind/internal.h"
 
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 
 /* The altitude of a pointer that is upright (pi over two radians). */
 #define POINTER_ALTITUDE_UPRIGHT 1.5707963267948966
+
+/* Pi, which the standard headers need not define. */
+#define POINTER_PI 3.14159265358979323846
 
 static int pointer_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
 static int pointer_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int pointer_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int pointer_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int pointer_pressure(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int pointer_zero(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int pointer_tangential(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int pointer_tilt_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int pointer_tilt_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int pointer_twist(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int pointer_altitude(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int pointer_azimuth(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int pointer_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int pointer_primary(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int pointer_coalesced(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int pointer_predicted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int pointer_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int pointer_init_number(struct vm_realm *realm, vm_value init, const char *name, double *number);
+static int pointer_init_double(struct vm_realm *realm, vm_value init, const char *name, int single, int *present, double *number);
+static int pointer_init_long(struct vm_realm *realm, vm_value init, const char *name, int *present, int32_t *number);
+static double pointer_altitude_of(int32_t tilt_x, int32_t tilt_y);
+static double pointer_azimuth_of(int32_t tilt_x, int32_t tilt_y);
+static int32_t pointer_tilt_of(double altitude, double azimuth, int vertical);
 
 /*
  * The attributes of PointerEvent.  The table is constant for the life of
@@ -46,12 +60,12 @@ static const struct bind_attribute pointer_event_attributes[] = {
 	{ "width", pointer_width, NULL },
 	{ "height", pointer_height, NULL },
 	{ "pressure", pointer_pressure, NULL },
-	{ "tangentialPressure", pointer_zero, NULL },
-	{ "tiltX", pointer_zero, NULL },
-	{ "tiltY", pointer_zero, NULL },
-	{ "twist", pointer_zero, NULL },
+	{ "tangentialPressure", pointer_tangential, NULL },
+	{ "tiltX", pointer_tilt_x, NULL },
+	{ "tiltY", pointer_tilt_y, NULL },
+	{ "twist", pointer_twist, NULL },
 	{ "altitudeAngle", pointer_altitude, NULL },
-	{ "azimuthAngle", pointer_zero, NULL },
+	{ "azimuthAngle", pointer_azimuth, NULL },
 	{ "pointerType", pointer_type, NULL },
 	{ "isPrimary", pointer_primary, NULL },
 	{ NULL, NULL, NULL }
@@ -145,6 +159,7 @@ bind_event_set_pointer(
 		event->pointer_width = 1.0;
 		event->pointer_height = 1.0;
 		event->pressure = 0.0;
+		event->altitude = POINTER_ALTITUDE_UPRIGHT;
 		return;
 	}
 
@@ -155,6 +170,7 @@ bind_event_set_pointer(
 	event->pointer_width = pointer->width;
 	event->pointer_height = pointer->height;
 	event->pressure = pointer->pressure;
+	event->altitude = POINTER_ALTITUDE_UPRIGHT;
 }
 
 /* Finds the pointer event a getter's this value stands for, throwing a TypeError otherwise. */
@@ -281,9 +297,9 @@ pointer_pressure(
 	return 0;
 }
 
-/* Reports zero: what a pointer that is not measured for it has (tangentialPressure, tiltX, tiltY, twist, azimuthAngle). */
+/* Reports the pressure along the pen's surface, from -1 to 1 (tangentialPressure). */
 static int
-pointer_zero(
+pointer_tangential(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -301,12 +317,87 @@ pointer_zero(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: zero. */
-	*result = vm_value_int32(0);
+	/* Succeeded: the value is reported. */
+	*result = vm_value_number(event->tangential_pressure);
 	return 0;
 }
 
-/* Reports the angle of the pointer above the surface: upright (altitudeAngle). */
+/* Reports the angle of the pen from the vertical in the plane of the x axis, in degrees (tiltX). */
+static int
+pointer_tilt_x(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = pointer_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value is reported. */
+	*result = vm_value_int32(event->tilt_x);
+	return 0;
+}
+
+/* Reports the angle of the pen from the vertical in the plane of the y axis, in degrees (tiltY). */
+static int
+pointer_tilt_y(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = pointer_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value is reported. */
+	*result = vm_value_int32(event->tilt_y);
+	return 0;
+}
+
+/* Reports the pen's rotation around its axis, in degrees (twist). */
+static int
+pointer_twist(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = pointer_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value is reported. */
+	*result = vm_value_int32(event->twist);
+	return 0;
+}
+
+/* Reports the angle of the pointer above the surface, in radians (altitudeAngle). */
 static int
 pointer_altitude(
 	struct vm_realm *realm,
@@ -326,8 +417,33 @@ pointer_altitude(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: upright. */
-	*result = vm_value_number(POINTER_ALTITUDE_UPRIGHT);
+	/* Succeeded: the value is reported. */
+	*result = vm_value_number(event->altitude);
+	return 0;
+}
+
+/* Reports the direction the pointer leans in, in radians (azimuthAngle). */
+static int
+pointer_azimuth(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = pointer_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value is reported. */
+	*result = vm_value_number(event->azimuth);
 	return 0;
 }
 
@@ -351,6 +467,12 @@ pointer_type(
 	status = pointer_this(realm, this_value, &event);
 	if (status != 0)
 		return status;
+
+	/* The kind a constructor was given, as it was given. */
+	if (event->pointer_kind != NULL) {
+		*result = vm_value_cell(event->pointer_kind);
+		return 0;
+	}
 
 	/* The kind's name. */
 	name = "";
@@ -476,9 +598,10 @@ pointer_predicted(
 
 /*
  * Makes a PointerEvent (new PointerEvent(type, init)): a MouseEvent's init,
- * then the pointer's number, kind, contact size, pressure and whether it is
- * primary.  Without them the pointer has the number 0, no kind, a contact of
- * 1 by 1 and no pressure.
+ * then the pointer's angles, contact size, number, kind, pressures, tilt and
+ * twist, and whether it is primary, in the order the dictionary lists
+ * them.  Without them the pointer has the number 0, no kind, a contact of
+ * 1 by 1, no pressure and stands upright.
  */
 static int
 pointer_construct(
@@ -494,6 +617,10 @@ pointer_construct(
 	vm_value init;
 	vm_value value;
 	int present;
+	int has_altitude;
+	int has_azimuth;
+	int has_tilt_x;
+	int has_tilt_y;
 	int same;
 	int status;
 
@@ -512,6 +639,7 @@ pointer_construct(
 	event->pointer_type = BIND_POINTER_NONE;
 	event->pointer_width = 1.0;
 	event->pointer_height = 1.0;
+	event->altitude = POINTER_ALTITUDE_UPRIGHT;
 
 	/* The mouse's part of the init. */
 	init = js_argument(args, count, 1);
@@ -519,30 +647,31 @@ pointer_construct(
 	if (status != 0)
 		goto cleanup;
 
-	/* The pointer's number. */
-	status = bind_get_option(realm, init, "pointerId", &present, &value);
+	/* The members in the dictionary's order: the angles first. */
+	status = pointer_init_double(realm, init, "altitudeAngle", 0, &has_altitude, &event->altitude);
 	if (status != 0)
 		goto cleanup;
-	if (present) {
-		status = vm_to_int32(realm, value, &event->pointer_id);
-		if (status != 0)
-			goto cleanup;
-	}
+	status = pointer_init_double(realm, init, "azimuthAngle", 0, &has_azimuth, &event->azimuth);
+	if (status != 0)
+		goto cleanup;
 
 	/* The size of its contact. */
-	status = pointer_init_number(realm, init, "width", &event->pointer_width);
-	if (status != 0)
-		goto cleanup;
-	status = pointer_init_number(realm, init, "height", &event->pointer_height);
+	status = pointer_init_double(realm, init, "height", 0, &present, &event->pointer_height);
 	if (status != 0)
 		goto cleanup;
 
-	/* Its pressure. */
-	status = pointer_init_number(realm, init, "pressure", &event->pressure);
+	/* Whether it is the primary pointer. */
+	status = bind_get_option(realm, init, "isPrimary", &present, &value);
+	if (status != 0)
+		goto cleanup;
+	event->is_primary = vm_to_boolean(value);
+
+	/* The pointer's number. */
+	status = pointer_init_long(realm, init, "pointerId", &present, &event->pointer_id);
 	if (status != 0)
 		goto cleanup;
 
-	/* Its kind: a name the engine does not know leaves it as none. */
+	/* Its kind: kept as given, and a name the engine does not know leaves the kind as none. */
 	status = bind_get_option(realm, init, "pointerType", &present, &value);
 	if (status != 0)
 		goto cleanup;
@@ -550,6 +679,8 @@ pointer_construct(
 		status = bind_to_string(realm, value, &kind);
 		if (status != 0)
 			goto cleanup;
+		event->pointer_kind = kind;
+		vm_heap_barrier(realm->heap, &event->cell, kind);
 		event->pointer_type = BIND_POINTER_NONE;
 		same = vm_string_equal_ascii(kind, "mouse");
 		if (same)
@@ -562,11 +693,39 @@ pointer_construct(
 			event->pointer_type = BIND_POINTER_PEN;
 	}
 
-	/* Whether it is the primary pointer. */
-	status = bind_get_option(realm, init, "isPrimary", &present, &value);
+	/* Its pressures. */
+	status = pointer_init_double(realm, init, "pressure", 1, &present, &event->pressure);
 	if (status != 0)
 		goto cleanup;
-	event->is_primary = vm_to_boolean(value);
+	status = pointer_init_double(realm, init, "tangentialPressure", 1, &present, &event->tangential_pressure);
+	if (status != 0)
+		goto cleanup;
+
+	/* Its tilt and twist. */
+	status = pointer_init_long(realm, init, "tiltX", &has_tilt_x, &event->tilt_x);
+	if (status != 0)
+		goto cleanup;
+	status = pointer_init_long(realm, init, "tiltY", &has_tilt_y, &event->tilt_y);
+	if (status != 0)
+		goto cleanup;
+	status = pointer_init_long(realm, init, "twist", &present, &event->twist);
+	if (status != 0)
+		goto cleanup;
+
+	/* The width of its contact. */
+	status = pointer_init_double(realm, init, "width", 0, &present, &event->pointer_width);
+	if (status != 0)
+		goto cleanup;
+
+	/* The tilt and the angles describe one lean: the one that was not given follows the other. */
+	if ((has_tilt_x || has_tilt_y) && !has_altitude)
+		event->altitude = pointer_altitude_of(event->tilt_x, event->tilt_y);
+	if ((has_tilt_x || has_tilt_y) && !has_azimuth)
+		event->azimuth = pointer_azimuth_of(event->tilt_x, event->tilt_y);
+	if ((has_altitude || has_azimuth) && !has_tilt_x)
+		event->tilt_x = pointer_tilt_of(event->altitude, event->azimuth, 0);
+	if ((has_altitude || has_azimuth) && !has_tilt_y)
+		event->tilt_y = pointer_tilt_of(event->altitude, event->azimuth, 1);
 
 	/* The initialized event now belongs to the constructor's caller. */
 cleanup:
@@ -578,30 +737,170 @@ cleanup:
 	return 0;
 }
 
-/* Takes a number member of a PointerEvent's init, when it is there (it stays as it was otherwise). */
+/*
+ * Takes a number member of a PointerEvent's init, when it is there (it
+ * stays as it was otherwise): a double, or a float for a single one.  A NaN
+ * or an infinity is a TypeError.
+ */
 static int
-pointer_init_number(
+pointer_init_double(
 	struct vm_realm *realm,
 	vm_value init,
 	const char *name,
+	int single,
+	int *present,
 	double *number)
 {
 	vm_value value;
-	int present;
+	double taken;
 	int status;
 
 	/* The member. */
-	status = bind_get_option(realm, init, name, &present, &value);
+	status = bind_get_option(realm, init, name, present, &value);
 	if (status != 0)
 		return status;
-	if (!present)
+	if (!*present)
 		return 0;
 
-	/* Its number. */
-	status = vm_to_number(realm, value, number);
+	/* Its number, as a float for a single. */
+	status = vm_to_number(realm, value, &taken);
 	if (status != 0)
 		return status;
+	if (single)
+		taken = (double)(float)taken;
+
+	/* Only a finite number is a value. */
+	if (!isfinite(taken)) {
+		if (single)
+			status = vm_throw_type_error(realm, "Failed to construct 'PointerEvent': The provided float value is non-finite.");
+		else
+			status = vm_throw_type_error(realm, "Failed to construct 'PointerEvent': The provided double value is non-finite.");
+		return status;
+	}
 
 	/* Succeeded: the number is taken. */
+	*number = taken;
 	return 0;
+}
+
+/* Takes a long member of a PointerEvent's init, when it is there (it stays as it was otherwise). */
+static int
+pointer_init_long(
+	struct vm_realm *realm,
+	vm_value init,
+	const char *name,
+	int *present,
+	int32_t *number)
+{
+	vm_value value;
+	int status;
+
+	/* The member. */
+	status = bind_get_option(realm, init, name, present, &value);
+	if (status != 0)
+		return status;
+	if (!*present)
+		return 0;
+
+	/* Its number, wrapped into 32 bits. */
+	status = vm_to_int32(realm, value, number);
+	return status;
+}
+
+/* Finds the angle above the surface, in radians, a pen with the given tilts (in degrees) makes. */
+static double
+pointer_altitude_of(
+	int32_t tilt_x,
+	int32_t tilt_y)
+{
+	double x;
+	double y;
+
+	/* Lying flat. */
+	if (tilt_x == 90 || tilt_x == -90 || tilt_y == 90 || tilt_y == -90)
+		return 0.0;
+
+	/* Tilted in one plane only. */
+	x = (double)tilt_x * POINTER_PI / 180.0;
+	y = (double)tilt_y * POINTER_PI / 180.0;
+	if (tilt_x == 0)
+		return POINTER_PI / 2.0 - fabs(y);
+	if (tilt_y == 0)
+		return POINTER_PI / 2.0 - fabs(x);
+
+	/* Succeeded: tilted in both. */
+	return atan(1.0 / sqrt(tan(x) * tan(x) + tan(y) * tan(y)));
+}
+
+/* Finds the direction, in radians, a pen with the given tilts (in degrees) leans in. */
+static double
+pointer_azimuth_of(
+	int32_t tilt_x,
+	int32_t tilt_y)
+{
+	double azimuth;
+
+	/* Tilted in one plane only. */
+	if (tilt_x == 0) {
+		if (tilt_y > 0)
+			return POINTER_PI / 2.0;
+		if (tilt_y < 0)
+			return 3.0 * POINTER_PI / 2.0;
+		return 0.0;
+	}
+	if (tilt_y == 0) {
+		if (tilt_x < 0)
+			return POINTER_PI;
+		return 0.0;
+	}
+
+	/* Lying flat. */
+	if (tilt_x == 90 || tilt_x == -90 || tilt_y == 90 || tilt_y == -90)
+		return 0.0;
+
+	/* Succeeded: the direction in the full turn. */
+	azimuth = atan2(tan((double)tilt_y * POINTER_PI / 180.0), tan((double)tilt_x * POINTER_PI / 180.0));
+	if (azimuth < 0.0)
+		azimuth += 2.0 * POINTER_PI;
+	return azimuth;
+}
+
+/* Finds the tilt in degrees, along x or along y, of a pen with the given angle above the surface and direction. */
+static int32_t
+pointer_tilt_of(
+	double altitude,
+	double azimuth,
+	int vertical)
+{
+	double tilt;
+	double half;
+	double whole;
+
+	/* A pen above the surface leans by its angle and direction. */
+	if (altitude != 0.0) {
+		if (vertical)
+			tilt = atan(sin(azimuth) / tan(altitude));
+		else
+			tilt = atan(cos(azimuth) / tan(altitude));
+		return (int32_t)round(tilt * 180.0 / POINTER_PI);
+	}
+
+	/* A pen in the plane of the surface leans the full way, to the side the direction names. */
+	half = POINTER_PI / 2.0;
+	whole = 2.0 * POINTER_PI;
+	tilt = 0.0;
+	if (vertical) {
+		if (azimuth == half || (azimuth > 0.0 && azimuth < POINTER_PI))
+			tilt = 90.0;
+		else if (azimuth == 3.0 * half || (azimuth > POINTER_PI && azimuth < whole))
+			tilt = -90.0;
+	} else {
+		if (azimuth == 0.0 || azimuth == whole || (azimuth > 0.0 && azimuth < half) || (azimuth > 3.0 * half && azimuth < whole))
+			tilt = 90.0;
+		else if (azimuth == POINTER_PI || (azimuth > half && azimuth < 3.0 * half && azimuth != POINTER_PI && azimuth != 3.0 * half))
+			tilt = -90.0;
+	}
+
+	/* Succeeded: the tilt. */
+	return (int32_t)tilt;
 }

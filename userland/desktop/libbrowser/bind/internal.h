@@ -740,6 +740,17 @@ struct bind_event {
 	double pointer_width;
 	double pointer_height;
 	double pressure;
+	/* PointerEvent: the pen's tangential pressure, tilt and twist in degrees, its angles in radians, and the kind a constructor was given (NULL: pointer_type names it). */
+	double tangential_pressure;
+	int32_t tilt_x;
+	int32_t tilt_y;
+	int32_t twist;
+	double altitude;
+	double azimuth;
+	struct vm_string *pointer_kind;
+	/* WheelEvent: the depth and the unit of its distances (deltaZ, deltaMode). */
+	double delta_z;
+	uint32_t delta_mode;
 };
 
 /* Native canonical SVG node classification and text-content interfaces. */
@@ -1215,6 +1226,7 @@ int bind_split_classes(struct vm_realm *realm, const struct vm_string *classes, 
 /* The geometry of elements and the window's scrolling (geometry.c). */
 int bind_geometry_install(struct bind_window *window);
 int bind_element_padding_origin(struct bind_window *window, struct dom_element *element, double *x, double *y);
+int bind_element_layer_origin(struct bind_window *window, struct dom_element *element, int *found, double *x, double *y);
 void bind_window_scroll(const struct bind_window *window, double *x, double *y);
 void bind_window_scroll_move(struct bind_window *window, double x, double y);
 int bind_get_bounding_client_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1458,6 +1470,8 @@ int bind_event_ctrl_key(struct vm_realm *realm, vm_value this_value, const vm_va
 int bind_event_alt_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_meta_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_init_modifiers(struct vm_realm *realm, vm_value init, struct bind_event *event);
+int bind_mouse_get_modifier_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_init_keyboard(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_listeners_of(struct bind_window *window, vm_value target, int create, struct bind_listeners **listeners);
 int bind_node_listeners(struct dom_node *node, int create, struct bind_listeners **listeners);
 int bind_listeners_add(struct vm_heap *heap, struct bind_listeners *listeners, const struct bind_listener *listener, size_t position);

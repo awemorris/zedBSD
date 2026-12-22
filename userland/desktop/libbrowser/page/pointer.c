@@ -47,6 +47,7 @@ static struct page_pointer_state *pointer_find(struct page *page, int32_t id);
 static int pointer_connected(const struct dom_node *node);
 static struct dom_node *pointer_target(struct page *page, const struct page_pointer_state *state, const struct page_pointer *input);
 static double pointer_pressure(unsigned buttons);
+static int pointer_held_button(unsigned buttons);
 static int pointer_send(struct page *page, const struct page_pointer_state *state, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
 static int pointer_event(struct page *page, struct page_pointer_state *state, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
 static int pointer_mouse_event(struct page *page, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
@@ -202,6 +203,23 @@ pointer_target(
 
 	/* The element under the place. */
 	return page_input_element_at(page, input->x, input->y, 1);
+}
+
+/* Tells the number of the button held that a movement stands for (the main one first, then the middle and the secondary), or -1 for none. */
+static int
+pointer_held_button(
+	unsigned buttons)
+{
+	/* The main button, then the auxiliary one, then the secondary one. */
+	if ((buttons & 1U) != 0U)
+		return 0;
+	if ((buttons & 4U) != 0U)
+		return 1;
+	if ((buttons & 2U) != 0U)
+		return 2;
+
+	/* Succeeded: no button is held. */
+	return -1;
 }
 
 /* Tells the pressure of a pointer with the buttons held. */
@@ -445,7 +463,7 @@ pointer_boundary_event(
 		error = pointer_event(page, state, target, type, flags, input, button, state->buttons, related, &canceled);
 	} else {
 		snprintf(type, sizeof(type), "mouse%s", name);
-		error = pointer_mouse_event(page, target, type, flags, input, 0, state->buttons, related, &canceled);
+		error = pointer_mouse_event(page, target, type, flags, input, pointer_held_button(state->buttons), state->buttons, related, &canceled);
 	}
 	if (error != 0)
 		return error;
@@ -661,7 +679,7 @@ pointer_move(
 		return error;
 	if (state->prevent_mouse)
 		return 0;
-	error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, 0, state->buttons, NULL, &canceled);
+	error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, pointer_held_button(state->buttons), state->buttons, NULL, &canceled);
 	if (error != 0)
 		return error;
 
@@ -960,7 +978,7 @@ page_pointer_compat(
 			state->buttons = pointer->buttons;
 			return 0;
 		}
-		error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, pointer, 0, 0U, NULL, &ignored);
+		error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, pointer, -1, 0U, NULL, &ignored);
 		if (error != 0)
 			return error;
 		state->buttons = pointer->buttons;
