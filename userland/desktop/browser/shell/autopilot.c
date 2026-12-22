@@ -193,7 +193,7 @@ static int autopilot_next(struct shell_autopilot *autopilot, struct shell_window
 static void autopilot_command(struct shell_autopilot *autopilot, struct shell_window *window, struct browser_view *view, char *line, uint64_t now_us, unsigned *requests);
 static void autopilot_touch(struct shell_autopilot *autopilot, struct shell_window *window, char **words, unsigned count);
 static void autopilot_touch_push(struct shell_window *window, unsigned type, int32_t id, float x, float y);
-static void autopilot_pointer(struct shell_autopilot *autopilot, struct browser_view *view, char **words, unsigned count);
+static void autopilot_pointer(struct shell_autopilot *autopilot, struct shell_window *window, struct browser_view *view, char **words, unsigned count);
 static void autopilot_interactive(struct shell_autopilot *autopilot, struct browser_view *view, char **words, uint64_t now_us);
 static void autopilot_mark(struct shell_autopilot *autopilot, struct browser_view *view, const char *name);
 static void autopilot_key(struct browser_view *view, char **words, unsigned count, int *found);
@@ -824,7 +824,7 @@ autopilot_command(
 	}
 
 	/* The rest of the commands have a target. */
-	autopilot_pointer(autopilot, view, words, count);
+	autopilot_pointer(autopilot, window, view, words, count);
 }
 
 /*
@@ -916,6 +916,7 @@ autopilot_touch_push(
 static void
 autopilot_pointer(
 	struct shell_autopilot *autopilot,
+	struct shell_window *window,
 	struct browser_view *view,
 	char **words,
 	unsigned count)
@@ -1028,10 +1029,10 @@ autopilot_pointer(
 		return;
 	}
 
-	/* Turns the wheel at the place. */
+	/* Turns the wheel at the place, as the window's input (the way a person's wheel goes). */
 	differs = strcmp(words[0], "wheel");
 	if (differs == 0 && count >= 4U) {
-		browser_view_wheel(view, x, y, (float)atof(words[2]), (float)atof(words[3]), 0);
+		shell_window_wheel(window, (int)x, (int)y, (int)atof(words[2]), (int)atof(words[3]));
 		return;
 	}
 

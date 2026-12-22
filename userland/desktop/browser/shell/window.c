@@ -42,6 +42,7 @@
 static void window_event(struct shell_window *window, const struct kl_window_event *input);
 static void window_button(struct shell_window *window, const struct kl_window_event *input);
 static void window_axis(struct shell_window *window, const struct kl_window_event *input);
+static int window_scroll_units(double *rest, double distance);
 static void window_key(struct shell_window *window, const struct kl_window_event *input);
 static void window_focus(struct shell_window *window, const struct kl_window_event *input);
 static void window_text(struct shell_window *window, int type, const struct kl_window_event *input);
@@ -409,22 +410,86 @@ window_axis(
 		return;
 	}
 
-	/* The vertical distance as a wheel's, scaled to the window's pixels. */
+	/* The vertical distance as a wheel's, scaled to the window's pixels; what is less than a unit is kept for the next turn (a turn the other way drops it). */
 	if (input->dy != 0.0) {
-		event = window_push(window, SHELL_EVENT_SCROLL);
-		if (event == NULL)
-			return;
-		units = (int)(input->dy / WINDOW_SCROLL_UNIT);
-		event->scroll = units * WINDOW_SCROLL_SCALE;
+		units = window_scroll_units(&window->scroll_rest, input->dy);
+		if (units != 0) {
+			event = window_push(window, SHELL_EVENT_SCROLL);
+			if (event == NULL)
+				return;
+			event->scroll = units * WINDOW_SCROLL_SCALE;
+		}
 	}
 
 	/* And the horizontal one. */
 	if (input->dx != 0.0) {
+		units = window_scroll_units(&window->scroll_rest_x, input->dx);
+		if (units != 0) {
+			event = window_push(window, SHELL_EVENT_SCROLL);
+			if (event == NULL)
+				return;
+			event->scroll_x = units * WINDOW_SCROLL_SCALE;
+		}
+	}
+}
+
+/*
+ * Takes a wheel's distance into the units of the page's scroll with what the
+ * turns before it left over (rest), and gives the whole units: the fraction
+ * stays in rest, and a turn the other way drops what was left.
+ */
+static int
+window_scroll_units(
+	double *rest,
+	double distance)
+{
+	double total;
+	int units;
+
+	/* A turn the other way starts again. */
+	if ((*rest > 0.0 && distance < 0.0) || (*rest < 0.0 && distance > 0.0))
+		*rest = 0.0;
+
+	/* The whole units; the fraction is kept. */
+	total = *rest + distance / WINDOW_SCROLL_UNIT;
+	units = (int)total;
+	*rest = total - (double)units;
+	return units;
+}
+
+/*
+ * Queues a turn of the wheel at a place as the window's input (the script of
+ * input uses it, to go the way a person's wheel goes): distances in the page's
+ * pixels.
+ */
+void
+shell_window_wheel(
+	struct shell_window *window,
+	int x,
+	int y,
+	int dx,
+	int dy)
+{
+	struct shell_event *event;
+
+	/* The vertical turn. */
+	if (dy != 0) {
 		event = window_push(window, SHELL_EVENT_SCROLL);
 		if (event == NULL)
 			return;
-		units = (int)(input->dx / WINDOW_SCROLL_UNIT);
-		event->scroll_x = units * WINDOW_SCROLL_SCALE;
+		event->x = x;
+		event->y = y;
+		event->scroll = dy;
+	}
+
+	/* The horizontal one. */
+	if (dx != 0) {
+		event = window_push(window, SHELL_EVENT_SCROLL);
+		if (event == NULL)
+			return;
+		event->x = x;
+		event->y = y;
+		event->scroll_x = dx;
 	}
 }
 

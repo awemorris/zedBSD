@@ -308,6 +308,7 @@ static void shell_script_error(void *context, struct browser_view *view, int err
 static void shell_field(void *context, struct browser_view *view, int error, const float *caret);
 static void shell_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 static void shell_touch_round(struct shell_state *state);
+static int shell_wheel(struct shell_state *state, const struct shell_event *event, uint32_t modifiers);
 static void shell_touch_page(struct shell_state *state, const struct shell_touch_page *made);
 static int shell_open_failure(struct shell_state *state, const char *location, int failure);
 static int shell_failure_shown(const struct shell_state *state);
@@ -1308,6 +1309,39 @@ shell_show_titlebar(
 	}
 }
 
+/*
+ * Gives the view a turn of the wheel: the fingers' scroller takes a vertical
+ * turn over a page that scrolls (the page's scroll is placed at once, and the
+ * page told of the wheel after it, unless the view finds a scroller of the
+ * page's or a script that may stop it there); any other turn goes to the view
+ * as it is.
+ */
+static int
+shell_wheel(
+	struct shell_state *state,
+	const struct shell_event *event,
+	uint32_t modifiers)
+{
+	double largest_x;
+	double largest_y;
+	int error;
+
+	/* A turn that is not a vertical one, one with a key held (a zoom, say), a page that does not scroll, or a question open: the view's. */
+	largest_y = 0.0;
+	error = browser_view_scroll_range(state->view, &largest_x, &largest_y);
+	if (error != 0)
+		largest_y = 0.0;
+	if (event->scroll == 0 || modifiers != 0U || largest_y <= 0.0 || state->prompt.shown) {
+		error = browser_view_wheel(state->view, (float)event->x, (float)event->y, (float)event->scroll_x, (float)event->scroll, modifiers);
+		return error;
+	}
+
+	/* The fingers' scroller takes it, at this round. */
+	shell_touch_wheel(&state->touch, (double)event->scroll_x, (double)event->scroll, (float)event->x, (float)event->y, shell_touch_clock());
+	state->touch_due = 0;
+	return 0;
+}
+
 /* Gives one input of the window to the view: the pointer, the wheel, a key, or the keyboard's focus. */
 static void
 shell_input(
@@ -1360,13 +1394,7 @@ shell_input(
 		error = browser_view_pointer_leave(state->view);
 		break;
 	case SHELL_EVENT_SCROLL:
-		error = browser_view_wheel(
-			state->view,
-			(float)event->x,
-			(float)event->y,
-			(float)event->scroll_x,
-			(float)event->scroll,
-			modifiers);
+		error = shell_wheel(state, event, modifiers);
 		break;
 	case SHELL_EVENT_KEY:
 		shell_key(state, event);
@@ -2404,6 +2432,8 @@ shell_touch_round(
 	uint32_t gesture;
 	double dx;
 	double dy;
+	float wheel_x;
+	float wheel_y;
 	const struct shell_touch_event *input;
 	double largest_x;
 	double largest_y;
@@ -2439,7 +2469,7 @@ shell_touch_round(
 	/* Which scroller the gesture moves, when the view has answered. */
 	gesture = shell_touch_asking(&state->touch);
 	if (gesture != 0U && browser_view_scroll_target(state->view, gesture, &target))
-		shell_touch_target(&state->touch, gesture, target.kind == BROWSER_SCROLL_TARGET_INNER, target.x, target.y, target.low_x,
+		shell_touch_target(&state->touch, gesture, target.kind, target.x, target.y, target.low_x,
 		    target.high_x, target.low_y, target.high_y, target.width, target.height);
 
 	/* The fingers' events (a touch pad's scrolling over a page that does not scroll is the wheel's, which the page's own scripts use). */
@@ -2469,6 +2499,17 @@ shell_touch_round(
 	if (moved) {
 		(void)browser_view_scroll_to(state->view, 0.0, scroll);
 		(void)browser_view_set_overscroll(state->view, 0.0, overscroll);
+	}
+
+	/* The page is told of the wheel it was scrolled for, and the view takes the turns it is to scroll itself. */
+	if (shell_touch_wheel_notify(&state->touch, &wheel_x, &wheel_y, &dx, &dy))
+		(void)browser_view_wheel_notify(state->view, wheel_x, wheel_y, (float)dx, (float)dy, modifiers);
+	if (shell_touch_wheel_engine(&state->touch, &wheel_x, &wheel_y, &dx, &dy)) {
+		error = browser_view_wheel(state->view, wheel_x, wheel_y, (float)dx, (float)dy, modifiers);
+		if (error != 0) {
+			printf("ZBROWSER ERROR input error=%s\n", wb_os_error_text(error));
+			fflush(stdout);
+		}
 	}
 
 	/* The view is given the distance an inner scroller moved (a gesture's last move before its end), told of a gesture that ended, and asked which scroller a new one moves (a touch pad's from the pointer). */

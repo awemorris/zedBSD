@@ -27,6 +27,12 @@
  * told pointercancel).  An answer that has not come within a short while
  * is the scroller's.
  *
+ * A mouse wheel scrolls the page the same way when the view says the page
+ * itself takes it and its scripts cannot stop it (the wheel's gesture:
+ * shell_touch_wheel): the page's scroll is placed at once and the page is
+ * told of the wheel afterwards; over an inner scroller, or where a script may
+ * stop the wheel, the wheel goes to the view as it was turned.
+ *
  * Nothing here speaks Wayland or the view: the window queues the wl_touch
  * events, the main loop hands them here with the page's scroll and range
  * each round, and takes the scroll, the overscroll and the events for the
@@ -45,6 +51,26 @@
 #define SHELL_TOUCH_MOTION	1U
 #define SHELL_TOUCH_UP		2U
 #define SHELL_TOUCH_CANCEL	3U
+
+/* What the view answers for a gesture's scroller (<browser/browser.h>'s BROWSER_SCROLL_TARGET_*). */
+#define SHELL_TOUCH_ANSWER_PAGE		0
+#define SHELL_TOUCH_ANSWER_INNER	1
+#define SHELL_TOUCH_ANSWER_HELD		2
+
+/*
+ * The state of the wheel's gesture: none, the view asked which scroller the
+ * wheel moves (the turns wait), the page's scroll placed here, or the view
+ * given the turns as they come (an inner scroller, or a page that may stop them).
+ */
+#define SHELL_TOUCH_WHEEL_NONE		0
+#define SHELL_TOUCH_WHEEL_ASKING	1
+#define SHELL_TOUCH_WHEEL_PLACE		2
+#define SHELL_TOUCH_WHEEL_ENGINE	3
+
+/* How long without a turn ends the wheel's gesture (microseconds), how far the pointer may move in one (pixels), and how long an answer for the page's scroll holds for the next gesture there (microseconds). */
+#define SHELL_TOUCH_WHEEL_GAP_US	300000ULL
+#define SHELL_TOUCH_WHEEL_MOVE		8.0f
+#define SHELL_TOUCH_WHEEL_CACHE_US	5000000ULL
 
 /*
  * A touch pad's two fingers (ws090-p019): a move of the scroll (y as a
@@ -267,6 +293,46 @@ struct shell_touch {
 	double inner_dx;
 	double inner_dy;
 
+	/*
+	 * The mouse wheel's gesture (SHELL_TOUCH_WHEEL_*): its number for the view, where it began (x, y) and its
+	 * page, and where and when the last turn came.  A turn not yet taken in (in_*: its distances, its place and its time)
+	 * waits for the next round; the turns held while the view is asked add up in held_*.  What the gesture
+	 * made for the view and the main loop has not taken: the notice of the turns it scrolled for (notify_*) and
+	 * the turns for the view to scroll (engine_*), each at the latest place.  The view's last answer that the page
+	 * scrolls (cache_*: its page, place and time) lets the next gesture there place at once.
+	 */
+	int wheel_state;
+	uint32_t wheel_gesture;
+	unsigned long wheel_token;
+	float wheel_x;
+	float wheel_y;
+	float wheel_last_x;
+	float wheel_last_y;
+	uint64_t wheel_last_us;
+	int wheel_in;
+	float wheel_in_x;
+	float wheel_in_y;
+	uint64_t wheel_in_us;
+	double wheel_in_dx;
+	double wheel_in_dy;
+	double wheel_held_dx;
+	double wheel_held_dy;
+	int wheel_notify;
+	float wheel_notify_x;
+	float wheel_notify_y;
+	double wheel_notify_dx;
+	double wheel_notify_dy;
+	int wheel_engine;
+	float wheel_engine_x;
+	float wheel_engine_y;
+	double wheel_engine_dx;
+	double wheel_engine_dy;
+	int wheel_cache;
+	unsigned long wheel_cache_token;
+	float wheel_cache_x;
+	float wheel_cache_y;
+	uint64_t wheel_cache_us;
+
 	/* The events for the page made and not yet taken, oldest first. */
 	struct shell_touch_page pages[SHELL_TOUCH_PAGES];
 	unsigned page_count;
@@ -286,9 +352,12 @@ int shell_touch_take_page(struct shell_touch *touch, struct shell_touch_page *ev
 uint64_t shell_touch_clock(void);
 int shell_touch_question(struct shell_touch *touch, struct shell_touch_question *question);
 uint32_t shell_touch_asking(const struct shell_touch *touch);
-void shell_touch_target(struct shell_touch *touch, uint32_t gesture, int inner, double x, double y, double low_x, double high_x,
+void shell_touch_target(struct shell_touch *touch, uint32_t gesture, int kind, double x, double y, double low_x, double high_x,
     double low_y, double high_y, double width, double height);
 int shell_touch_inner(struct shell_touch *touch, uint32_t *gesture, double *dx, double *dy);
 uint32_t shell_touch_ended(struct shell_touch *touch);
+void shell_touch_wheel(struct shell_touch *touch, double dx, double dy, float x, float y, uint64_t now);
+int shell_touch_wheel_notify(struct shell_touch *touch, float *x, float *y, double *dx, double *dy);
+int shell_touch_wheel_engine(struct shell_touch *touch, float *x, float *y, double *dx, double *dy);
 
 #endif
