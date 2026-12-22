@@ -362,6 +362,29 @@ The target of an indirect call or jump is written after an asterisk
 The prefix
 .B lock
 may be written before the instructions that accept it.
+The repeat prefixes
+.BR rep ,
+.BR repe ,
+.BR repz ,
+.B repne
+and
+.B repnz
+may be written before a string instruction
+.RB ( movs ,
+.BR stos ,
+.BR lods ,
+.BR cmps ,
+.B scas
+with a size letter); alone in a statement
+.RB ( "rep; movsb" )
+a repeat prefix is written as its byte.
+.B callq
+and
+.B jmpq
+are
+.B call
+and
+.BR jmp .
 .PP
 A name followed by
 .B @
@@ -401,7 +424,20 @@ and
 .B inc
 and
 .B dec
-in the four sizes.
+in the four sizes, the string instructions
+.RB ( movs ,
+.BR stos ,
+.BR lods ,
+.BR cmps ,
+.BR scas ,
+with
+.B cld
+and
+.BR std ),
+and
+.B ldmxcsr
+and
+.BR stmxcsr .
 An instruction outside that set, such as an AVX instruction, is unknown.
 .SS "arm64"
 Registers are

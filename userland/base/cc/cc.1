@@ -110,6 +110,21 @@ reports an error without it, because the headers and libraries of the system
 that runs
 .B cc
 are not those of the target.
+A command that reads none of the target's files needs no
+.BR \-\-sysroot :
+one that stops before the link with
+.BR \-nostdinc ,
+or that links with
+.B \-nostdinc
+and
+.B \-nostdlib
+(or
+.B \-nostartfiles
+and
+.BR \-nodefaultlibs )
+and no
+.B \-l
+operand.
 .PP
 A
 .B cc
@@ -950,6 +965,10 @@ Not supported on riscv64.
 .TQ
 .B \-mno-relax
 Accepted for every target, with no effect.
+.TP
+.B \-mtls-dialect=trad
+Accepted on riscv64, whose code reaches thread-local storage only by the
+traditional sequences; an error on the other targets.
 .PP
 On x86_64, arm64 and riscv64, any other
 .B \-m

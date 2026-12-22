@@ -1140,6 +1140,15 @@ test_sysroot_required(void)
 	expect_usage_error(CCD_UTILITY_CC, "--target arm64 -c a.c", "--sysroot is required");
 	expect_usage_error(CCD_UTILITY_CC, "--target riscv64 -c a.c", "--sysroot is required");
 
+	/* A command that reads none of the target's files needs no sysroot; one that reads any does. */
+	expect_accepted(CCD_UTILITY_CC, "--target arm64 -nostdinc -c a.c");
+	expect_accepted(CCD_UTILITY_CC, "--target riscv64 -nostdinc -S a.c");
+	expect_accepted(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nostdlib a.c -o a");
+	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nostartfiles a.c -o a", "--sysroot is required");
+	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nodefaultlibs a.c -o a", "--sysroot is required");
+	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nostdlib a.c -lc -o a", "--sysroot is required");
+	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdlib a.c -o a", "--sysroot is required");
+
 	/* With it the command is accepted and the sysroot is kept as given. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "--sysroot=/s -c a.c");
@@ -2110,6 +2119,9 @@ test_machine_i386(void)
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -m64 a.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -m64 -mno-outline-atomics a.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mno-relax a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mtls-dialect=trad a.c");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mtls-dialect=desc a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mtls-dialect=trad a.c", "unknown option");
 	expect_features("--sysroot=/s --target x86_64 -mtune=generic a.c", &zc_target_x86_64, 0);
 	expect_features("--sysroot=/s --target arm64 a.c", &zc_target_arm64, 0);
 	expect_features("--sysroot=/s --target riscv64 a.c", &zc_target_riscv64, 0);

@@ -65,6 +65,7 @@ main(
 	const char *archive_path;
 	int after, before, create_silent, update, verbose;
 	int modify, failed;
+	int created;
 	int deterministic;
 	int index_status;
 	int argi;
@@ -78,6 +79,7 @@ main(
 	update = 0;
 	verbose = 0;
 	modify = 0;
+	created = 0;
 	failed = 0;
 	deterministic = 1;
 	argi = 1;
@@ -205,6 +207,7 @@ main(
 			return 1;
 		}
 		memset(&archive, 0, sizeof(archive));
+		created = 1;
 
 		/* Handles the create silent condition. */
 		if (!create_silent) {
@@ -364,6 +367,10 @@ main(
 	} else if (operation == 's') {
 		modify = 1;
 	}
+
+	/* An archive this command creates is written even with no member, as an empty archive. */
+	if (created && !failed)
+		modify = 1;
 
 	/* Rebuilds the symbol index after a change. */
 	index_status = 0;
