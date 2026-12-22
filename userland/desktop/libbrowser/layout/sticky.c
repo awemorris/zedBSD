@@ -533,7 +533,9 @@ layout_pin_of(
 /*
  * Moves a box and the boxes that are placed absolutely inside it.  A fixed
  * box stays; an inline box has no place of its own (its lines move with the
- * block that holds them).
+ * block that holds them).  Where a box's content box starts after the final
+ * pass moves too: the next tree, which may take the box, moves the box's
+ * content from there (reuse.c), and the content is here now.
  */
 static void
 sticky_shift(
@@ -556,6 +558,8 @@ sticky_shift(
 		box->cb_right += dx;
 		box->cb_top += dy;
 		box->cb_bottom += dy;
+		box->abs_x += dx;
+		box->abs_y += dy;
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (layout_fixed_to_viewport(child))

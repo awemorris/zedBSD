@@ -619,7 +619,8 @@ enum css_white_space {
 };
 
 /*
- * The values of border-style this pass tells apart (every style is drawn solid, but a form control whose borders
+ * The values of border-style this pass tells apart (each style is drawn as itself, except that a rounded
+ * dotted or dashed border is drawn solid, and a form control whose borders
  * are all inset or outset, as the user agent's sheet gives it, is drawn
  * the way the platform draws such a control).
  */

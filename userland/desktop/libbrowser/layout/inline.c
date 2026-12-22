@@ -136,7 +136,8 @@ static void inline_collect(struct inline_cutter *cutter, struct layout_box *box)
 static void inline_add_edge(struct inline_cutter *cutter, struct layout_box *box, int edge);
 static size_t inline_edge_place(const struct inline_cutter *cutter, const struct layout_box *box);
 static int inline_within(const struct layout_box *node, const struct layout_box *box);
-static int inline_decorations(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, size_t count);
+static int inline_decorations(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, size_t count, layout_unit above, layout_unit below);
+static void inline_decoration_extent(struct layout_tree *tree, const struct layout_box *box, const struct layout_line *line, size_t count, layout_unit above, layout_unit below, struct layout_decoration *decoration);
 static void *inline_store_take(struct layout_tree *tree, struct layout_box *box, size_t size, int clear);
 static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_replaced(struct inline_cutter *cutter, struct layout_box *box);
@@ -2402,7 +2403,7 @@ inline_finish_pieces(
 	inline_place_edges(&line, piece_count, inline_reorders(box));
 
 	/* The inline boxes with a background, borders or padding take their share of the line. */
-	error = inline_decorations(tree, box, &line, piece_count);
+	error = inline_decorations(tree, box, &line, piece_count, above, below);
 	if (error != 0)
 		return error;
 
@@ -3678,7 +3679,9 @@ inline_decorations(
 	struct layout_tree *tree,
 	struct layout_box *box,
 	struct layout_line *line,
-	size_t count)
+	size_t count,
+	layout_unit above,
+	layout_unit below)
 {
 	struct layout_decoration *list;
 	struct layout_decoration *found;
@@ -3686,8 +3689,6 @@ inline_decorations(
 	struct layout_box *node;
 	layout_unit start;
 	layout_unit end;
-	layout_unit up;
-	layout_unit down;
 	size_t used;
 	size_t capacity;
 	size_t index;
@@ -3729,7 +3730,6 @@ inline_decorations(
 				found->box = node;
 				found->x = fragment->x;
 				found->width = fragment->width;
-				found->shift = fragment->shift;
 
 				/* A box that repeats its borders and padding on each line has both of its sides on every one. */
 				if (node->style->box_decoration_break == CSS_BOX_DECORATION_CLONE) {
@@ -3738,7 +3738,7 @@ inline_decorations(
 				}
 			}
 
-			/* Its span grows to hold the fragment, and its reach with it. */
+			/* Its span grows to hold the fragment. */
 			start = found->x;
 			end = found->x + found->width;
 			if (fragment->x < start)
@@ -3747,17 +3747,6 @@ inline_decorations(
 				end = fragment->x + fragment->width;
 			found->x = start;
 			found->width = end - start;
-			up = fragment->ascent;
-			down = fragment->descent;
-			if (fragment->edge == 0 || fragment->box != node) {
-				if (up > found->ascent)
-					found->ascent = up;
-				if (down > found->descent)
-					found->descent = down;
-			} else if (found->ascent == 0 && found->descent == 0) {
-				found->ascent = up;
-				found->descent = down;
-			}
 			if (fragment->box == node && fragment->edge != 0) {
 				if (inline_edge_left(node, fragment->edge))
 					found->has_left = 1;
@@ -3766,6 +3755,10 @@ inline_decorations(
 			}
 		}
 	}
+
+	/* Each box reaches as far as its own font, at its own baseline. */
+	for (at = 0; at < used; at++)
+		inline_decoration_extent(tree, box, line, count, above, below, &list[at]);
 
 	/* An outer box is painted before the boxes inside it: the records go by the depth of their boxes. */
 	for (index = 1; index < used; index++) {
@@ -3805,6 +3798,67 @@ inline_decorations(
 	}
 	free(list);
 	return 0;
+}
+
+/*
+ * Finds how far a decorated inline box reaches above and below the baseline on a line, and where its baseline is: its
+ * content area is its own font's ascent and descent (those of its own text on the line), whatever its atomic pieces
+ * and the inline boxes inside it reach, and its baseline is its own text's, else the one its vertical-align and the
+ * inline boxes around it give it.
+ */
+static void
+inline_decoration_extent(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct layout_line *line,
+	size_t count,
+	layout_unit above,
+	layout_unit below,
+	struct layout_decoration *decoration)
+{
+	const struct layout_fragment *fragment;
+	const struct layout_box *node;
+	const struct css_style *style;
+	struct inline_reach reach;
+	layout_unit unused;
+	size_t index;
+	int own;
+
+	/* Its own text on the line: the font its glyphs are in, and their baseline. */
+	node = decoration->box;
+	own = 0;
+	for (index = 0; index < count; index++) {
+		fragment = &line->fragments[index];
+		if (fragment->box->kind != LAYOUT_TEXT || fragment->box->parent != node)
+			continue;
+		if (!own || fragment->ascent > decoration->ascent)
+			decoration->ascent = fragment->ascent;
+		if (!own || fragment->descent > decoration->descent)
+			decoration->descent = fragment->descent;
+		if (!own)
+			decoration->shift = fragment->shift;
+		own = 1;
+	}
+	if (own)
+		return;
+
+	/* Otherwise its style's font, on the baseline unless it or an inline box around it leaves it. */
+	layout_strut(tree, node->style, &decoration->ascent, &decoration->descent, &unused);
+	decoration->shift = 0;
+	style = NULL;
+	for (; node != NULL && node != box && node->kind == LAYOUT_INLINE && style == NULL; node = node->parent) {
+		if (node->style->vertical_align != CSS_VALIGN_BASELINE)
+			style = node->style;
+	}
+	if (style == NULL)
+		return;
+	inline_line_height(tree, decoration->box->style, &reach.above, &reach.below);
+	if (style->vertical_align == CSS_VALIGN_TOP)
+		decoration->shift = reach.above - above;
+	else if (style->vertical_align == CSS_VALIGN_BOTTOM)
+		decoration->shift = below - reach.below;
+	else
+		decoration->shift = inline_shift(tree, box, style, &reach);
 }
 
 /*
