@@ -206,6 +206,17 @@ or
 .BR 0B ,
 or octal when it has a leading zero and more digits.
 A number must fit 64 bits.
+A suffix of a C integer constant after the digits
+.RB ( u ,
+.BR l ,
+.BR ul ,
+.BR lu ,
+.BR ll ,
+.B ull
+or
+.BR llu ,
+in either case), as the C preprocessor leaves it in a constant of a header,
+is skipped and does not change the value.
 There are no character constants and no floating-point constants.
 .PP
 A string is written between double quotes and must end on its line.

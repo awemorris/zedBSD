@@ -32,6 +32,7 @@
 
 static unsigned as_char_class(int c);
 static unsigned as_digit_value(int c);
+static size_t as_integer_suffix(const char *text, size_t start, size_t end);
 static int as_lex_scan(struct as_lexer *lex, struct as_token *token);
 static int as_lex_number(struct as_lexer *lex, struct as_token *token);
 static int as_lex_string(struct as_lexer *lex, struct as_token *token);
@@ -299,6 +300,52 @@ as_digit_value(
 	return 16;
 }
 
+/*
+ * Measures a suffix of a C integer constant at text[start]: its length when the
+ * letters from start to the end of the run of name characters are one of u, l,
+ * ul, lu, ll, ull and llu (the letters of ll in the same case, u in either), or
+ * 0 when they are not.
+ */
+static size_t
+as_integer_suffix(
+	const char *text,
+	size_t start,
+	size_t end)
+{
+	size_t run_end;
+	size_t index;
+	int seen_u;
+	int seen_l;
+	int c;
+
+	/* Finds the end of the run of name characters. */
+	run_end = start;
+	while (run_end < end && (as_char_class((unsigned char)text[run_end]) & AS_CHAR_NAME) != 0)
+		run_end++;
+
+	/* Takes at most one u and at most one l or ll, in either order. */
+	seen_u = 0;
+	seen_l = 0;
+	index = start;
+	while (index < run_end) {
+		c = (unsigned char)text[index];
+		if ((c == 'u' || c == 'U') && !seen_u) {
+			seen_u = 1;
+			index++;
+		} else if ((c == 'l' || c == 'L') && !seen_l) {
+			seen_l = 1;
+			index++;
+			if (index < run_end && text[index] == c)
+				index++;
+		} else {
+			return 0;
+		}
+	}
+
+	/* Succeeded when the whole run was a suffix. */
+	return run_end - start;
+}
+
 /* Reads a number or a numeric label reference: 0, or -1 after a diagnostic. */
 static int
 as_lex_number(
@@ -311,6 +358,7 @@ as_lex_number(
 	size_t run_end;
 	size_t digits;
 	size_t index;
+	size_t suffix_length;
 	unsigned class_bits;
 	unsigned after_class;
 	unsigned base;
@@ -412,8 +460,23 @@ as_lex_number(
 		if ((class_bits & AS_CHAR_NAME) == 0)
 			break;
 
-		/* Refuses a letter or a digit that the base does not have. */
+		/*
+		 * Skips a suffix of a C integer constant (u, l, ul, lu, ll, ull or
+		 * llu, in either case) that ends the number, as the C preprocessor
+		 * leaves it in a constant of a header; it does not change the value.
+		 * None of its letters is a digit of any base, so it cannot be taken
+		 * for the digits before it.
+		 */
 		digit = as_digit_value(c);
+		if (digit >= base && index > digits) {
+			suffix_length = as_integer_suffix(text, index, end);
+			if (suffix_length != 0) {
+				index += suffix_length;
+				break;
+			}
+		}
+
+		/* Refuses a letter or a digit that the base does not have. */
 		if (digit >= base) {
 			bad_digit = 1;
 		} else {
