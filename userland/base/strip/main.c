@@ -648,11 +648,12 @@ replace_file(
 	if (result == 0)
 		result = fchmod(fd, status->st_mode & 07777);
 
-	/* Makes sure the contents are on disk before the original is replaced. */
-	if (result == 0)
-		result = fsync(fd);
-
-	/* Closes the file; a failure here can mean the contents were lost. */
+	/*
+	 * Closes the file without forcing it to the device: the rename below
+	 * makes the replacement atomic, and durability is left to the file
+	 * system's own write-back, as other strip programs do.  A failure here
+	 * can mean the contents were lost.
+	 */
 	close_result = close(fd);
 	if (result == 0)
 		result = close_result;
