@@ -626,13 +626,16 @@ http_fetch_lines(
 	const char *mode;
 	const char *destination;
 	int frame;
+	int scripted;
 
 	/* The site. */
 	initiator = NULL;
 	frame = 0;
+	scripted = 0;
 	if (send != NULL) {
 		initiator = send->referrer != NULL ? send->referrer : send->cookie_initiator;
 		frame = send->frame;
+		scripted = send->scripted;
 	}
 	site = kind == NET_FETCH_DOCUMENT ? "none" : "cross-site";
 	if (initiator != NULL) {
@@ -692,13 +695,14 @@ http_fetch_lines(
 		}
 	}
 
-	/* The lines; a top-level document is taken as one the user asked for. */
+	/* The lines; a top-level document is taken as one the user asked for unless a script
+	 * started it without an activation. */
 	return wb_buffer_printf(
 	    request,
 	    "Sec-Fetch-Site: %s\r\nSec-Fetch-Mode: %s\r\n%sSec-Fetch-Dest: %s\r\n",
 	    site,
 	    mode,
-	    kind == NET_FETCH_DOCUMENT && !frame ? "Sec-Fetch-User: ?1\r\n" : "",
+	    kind == NET_FETCH_DOCUMENT && !frame && !scripted ? "Sec-Fetch-User: ?1\r\n" : "",
 	    destination);
 }
 

@@ -518,6 +518,8 @@ struct bind_window {
 	/* The origin of the window whose script asked for it when it was another window's (top_navigation_foreign; 0: its own). */
 	struct bind_origin top_navigation_initiator;
 	int top_navigation_foreign;
+	/* Whether a script asked for it without a user's activation (the request then carries no Sec-Fetch-User). */
+	int top_navigation_scripted;
 	/* That window's referrer URL when it was another's (NULL: the window's own document's; "": none). */
 	char *top_navigation_referrer;
 	/* A top-level window's request for a new window, which the program carries out (NULL for none). */

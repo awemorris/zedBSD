@@ -531,6 +531,7 @@ prelude_navigate_top(
 	struct wb_buffer policy;
 	struct wb_buffer referrer;
 	char *copy;
+	int activation;
 	int present;
 	int status;
 
@@ -563,6 +564,10 @@ prelude_navigate_top(
 	window->top_navigation_foreign = 0;
 	free(window->top_navigation_referrer);
 	window->top_navigation_referrer = NULL;
+
+	/* Whether a user's activation stands behind it (the one of the window that started it when another window's script asked). */
+	activation = window->navigation_depth != 0U ? window->navigator_activation : (window->navigation_activation || bind_window_activation_take(window, 0));
+	window->top_navigation_scripted = !activation;
 
 	/* The hyperlink's referrer policy, if it named a known one. */
 	window->top_navigation_policy = 0;
@@ -629,6 +634,7 @@ bind_take_navigation(
 	window->top_navigation = NULL;
 	window->top_navigation_replace = 0;
 	window->top_navigation_policy = 0;
+	window->top_navigation_scripted = 0;
 	free(window->top_navigation_referrer);
 	window->top_navigation_referrer = NULL;
 	return location;

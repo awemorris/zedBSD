@@ -131,6 +131,8 @@ struct net_send {
 	int mode;
 	/* Whether it loads a document nested in another (an iframe). */
 	int frame;
+	/* Whether a script started this navigation without a user's activation (no Sec-Fetch-User). */
+	int scripted;
 	/* How it uses the HTTP cache: a NET_CACHE_* (0 is the default mode). */
 	int cache;
 };
