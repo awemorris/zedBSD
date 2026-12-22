@@ -10358,8 +10358,8 @@ values_outline(
 /*
  * Parses clip-path: inset() with one to four lengths (the
  * missing ones copied as margin copies its sides; a "round" and its radii
- * after them are not kept) as an inset in the parse's arena; none, and the
- * shapes this pass does not clip by, as the keyword 0.
+ * after them are not kept) as an inset in the parse's arena; a url() as the
+ * reference; none, and the shapes this pass does not clip by, as the keyword 0.
  */
 static int
 values_clip_path(
@@ -10377,6 +10377,10 @@ values_clip_path(
 	int is_inset;
 	int is_round;
 	int error;
+
+	/* A reference to a clipPath. */
+	if (tokens[0].type == CSS_TOKEN_URL || (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url")))
+		return values_url(parse, tokens, count, value);
 
 	/* Anything but inset() clips nothing in this pass. */
 	value->kind = CSS_VALUE_KEYWORD;

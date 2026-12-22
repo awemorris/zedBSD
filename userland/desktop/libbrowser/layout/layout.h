@@ -746,6 +746,22 @@ struct paint_frame;
 typedef int (*layout_frame_paint)(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
 typedef uint64_t (*layout_frame_remote)(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 
+/*
+ * The rectangle a clip-path url() clips a box's painting to, in pixels from
+ * its border box's top left, and the horizontal and vertical radius of its
+ * corners (half its size for an ellipse).
+ */
+struct layout_clip_shape {
+	float x;
+	float y;
+	float width;
+	float height;
+	float radius[2];
+};
+
+/* Finds the shape a clip-path url() of an element names for its border box of a size in pixels; 0 when it names no clipPath (nothing is clipped). */
+typedef int (*layout_clip_lookup)(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
+
 /* How many font-family lists a tree remembers the faces of (layout_font_of), a power of two. */
 #define LAYOUT_FONT_MEMO	64
 
@@ -782,6 +798,8 @@ struct layout_tree {
 	layout_frame_paint frame_paint;
 	/* Gives the number of the frame an <iframe> shows when its document commits apart (0: none), told the viewport's size, for the painting. */
 	layout_frame_remote frame_remote;
+	/* Gives the shape a clip-path url() names, for the painting. */
+	layout_clip_lookup clip_lookup;
 	struct wb_arena arena;
 	struct layout_box *root;
 	struct text_system *text;

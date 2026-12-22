@@ -344,6 +344,7 @@ static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
 static int svg_draw_element(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
+static int svg_outline_of(const struct dom_element *element, const struct svg_matrix *matrix, float font_size, struct svg_shape *shape);
 static int svg_draw_use(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_draw_target(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_needs_layer(const struct dom_element *element, const struct svg_style *style);
@@ -959,15 +960,14 @@ svg_walk(
 	return error;
 }
 
-/* Draws one shape element. */
+/* Builds the outline of a basic shape or a path (nothing for another element), mapped by the matrix. */
 static int
-svg_draw_element(
-	struct svg_canvas *canvas,
+svg_outline_of(
 	const struct dom_element *element,
 	const struct svg_matrix *matrix,
-	const struct svg_style *style)
+	float font_size,
+	struct svg_shape *shape)
 {
-	struct svg_shape shape;
 	struct wb_buffer buffer;
 	const char *text;
 	float x;
@@ -978,26 +978,21 @@ svg_draw_element(
 	float ry;
 	int error;
 
-	/* A shape with neither a fill nor a stroke draws nothing. */
-	if (style->fill_none && style->stroke_none)
-		return 0;
-	memset(&shape, 0, sizeof(shape));
 	error = 0;
-
 	/* The outline by the kind of element. */
 	if (svg_name_is(element, "path")) {
 		wb_buffer_init(&buffer);
 		text = svg_attribute(element, "d", &buffer);
 		if (text != NULL)
-			error = svg_shape_path(&shape, matrix, text);
+			error = svg_shape_path(shape, matrix, text);
 		wb_buffer_release(&buffer);
 	} else if (svg_name_is(element, "rect")) {
-		x = svg_parse_attribute_number(element, "x", style->font_size, 0.0f);
-		y = svg_parse_attribute_number(element, "y", style->font_size, 0.0f);
-		width = svg_parse_attribute_number(element, "width", style->font_size, 0.0f);
-		height = svg_parse_attribute_number(element, "height", style->font_size, 0.0f);
-		rx = svg_parse_attribute_number(element, "rx", style->font_size, -1.0f);
-		ry = svg_parse_attribute_number(element, "ry", style->font_size, -1.0f);
+		x = svg_parse_attribute_number(element, "x", font_size, 0.0f);
+		y = svg_parse_attribute_number(element, "y", font_size, 0.0f);
+		width = svg_parse_attribute_number(element, "width", font_size, 0.0f);
+		height = svg_parse_attribute_number(element, "height", font_size, 0.0f);
+		rx = svg_parse_attribute_number(element, "rx", font_size, -1.0f);
+		ry = svg_parse_attribute_number(element, "ry", font_size, -1.0f);
 		if (rx < 0.0f)
 			rx = ry;
 		if (ry < 0.0f)
@@ -1007,39 +1002,60 @@ svg_draw_element(
 		if (ry < 0.0f)
 			ry = 0.0f;
 		if (width > 0.0f && height > 0.0f)
-			error = svg_shape_rect(&shape, matrix, x, y, width, height, rx, ry);
+			error = svg_shape_rect(shape, matrix, x, y, width, height, rx, ry);
 	} else if (svg_name_is(element, "circle")) {
-		x = svg_parse_attribute_number(element, "cx", style->font_size, 0.0f);
-		y = svg_parse_attribute_number(element, "cy", style->font_size, 0.0f);
-		rx = svg_parse_attribute_number(element, "r", style->font_size, 0.0f);
+		x = svg_parse_attribute_number(element, "cx", font_size, 0.0f);
+		y = svg_parse_attribute_number(element, "cy", font_size, 0.0f);
+		rx = svg_parse_attribute_number(element, "r", font_size, 0.0f);
 		if (rx > 0.0f)
-			error = svg_shape_ellipse(&shape, matrix, x, y, rx, rx);
+			error = svg_shape_ellipse(shape, matrix, x, y, rx, rx);
 	} else if (svg_name_is(element, "ellipse")) {
-		x = svg_parse_attribute_number(element, "cx", style->font_size, 0.0f);
-		y = svg_parse_attribute_number(element, "cy", style->font_size, 0.0f);
-		rx = svg_parse_attribute_number(element, "rx", style->font_size, 0.0f);
-		ry = svg_parse_attribute_number(element, "ry", style->font_size, 0.0f);
+		x = svg_parse_attribute_number(element, "cx", font_size, 0.0f);
+		y = svg_parse_attribute_number(element, "cy", font_size, 0.0f);
+		rx = svg_parse_attribute_number(element, "rx", font_size, 0.0f);
+		ry = svg_parse_attribute_number(element, "ry", font_size, 0.0f);
 		if (rx > 0.0f && ry > 0.0f)
-			error = svg_shape_ellipse(&shape, matrix, x, y, rx, ry);
+			error = svg_shape_ellipse(shape, matrix, x, y, rx, ry);
 	} else if (svg_name_is(element, "polygon") || svg_name_is(element, "polyline")) {
 		wb_buffer_init(&buffer);
 		text = svg_attribute(element, "points", &buffer);
 		if (text != NULL)
-			error = svg_shape_points(&shape, matrix, text);
+			error = svg_shape_points(shape, matrix, text);
 		wb_buffer_release(&buffer);
-		if (error == 0 && shape.count > 0 && svg_name_is(element, "polygon"))
-			shape.points[0].closed = 1;
+		if (error == 0 && shape->count > 0 && svg_name_is(element, "polygon"))
+			shape->points[0].closed = 1;
 	} else if (svg_name_is(element, "line")) {
-		x = svg_parse_attribute_number(element, "x1", style->font_size, 0.0f);
-		y = svg_parse_attribute_number(element, "y1", style->font_size, 0.0f);
-		width = svg_parse_attribute_number(element, "x2", style->font_size, 0.0f);
-		height = svg_parse_attribute_number(element, "y2", style->font_size, 0.0f);
-		error = svg_shape_point(&shape, matrix, x, y, 1);
+		x = svg_parse_attribute_number(element, "x1", font_size, 0.0f);
+		y = svg_parse_attribute_number(element, "y1", font_size, 0.0f);
+		width = svg_parse_attribute_number(element, "x2", font_size, 0.0f);
+		height = svg_parse_attribute_number(element, "y2", font_size, 0.0f);
+		error = svg_shape_point(shape, matrix, x, y, 1);
 		if (error == 0)
-			error = svg_shape_point(&shape, matrix, width, height, 0);
+			error = svg_shape_point(shape, matrix, width, height, 0);
 	}
-	if (error == 0 && shape.count > 0 && (svg_name_is(element, "rect") || svg_name_is(element, "circle") || svg_name_is(element, "ellipse")))
-		shape.points[0].closed = 1;
+	if (error == 0 && shape->count > 0 && (svg_name_is(element, "rect") || svg_name_is(element, "circle") || svg_name_is(element, "ellipse")))
+		shape->points[0].closed = 1;
+	return error;
+}
+
+/* Draws one shape element. */
+static int
+svg_draw_element(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style)
+{
+	struct svg_shape shape;
+	int error;
+
+	/* A shape with neither a fill nor a stroke draws nothing. */
+	if (style->fill_none && style->stroke_none)
+		return 0;
+	memset(&shape, 0, sizeof(shape));
+
+	/* The outline by the kind of element. */
+	error = svg_outline_of(element, matrix, style->font_size, &shape);
 	if (error != 0) {
 		free(shape.points);
 		return error;
@@ -5373,6 +5389,222 @@ svg_clip_path_of(
 	if (found != NULL && !svg_name_is(found, "clipPath"))
 		return NULL;
 	return found;
+}
+
+/*
+ * The size percentages of a clipPath's shapes are of: the viewport (the
+ * viewBox, else the width and height) of the nearest svg above it; the sizes
+ * given stay when it has none or gives no pixel size.
+ */
+static void
+svg_clip_viewport(
+	const struct dom_element *clip,
+	float *view_width,
+	float *view_height)
+{
+	struct wb_buffer buffer;
+	const struct dom_node *node;
+	const struct dom_element *svg;
+	const char *text;
+	float box[4];
+	float size;
+	int valid;
+
+	svg = NULL;
+	for (node = clip->node.parent; node != NULL; node = node->parent) {
+		if (node->type == DOM_ELEMENT && svg_name_is((const struct dom_element *)node, "svg")) {
+			svg = (const struct dom_element *)node;
+			break;
+		}
+	}
+	if (svg == NULL)
+		return;
+	if (svg_view_box_read(svg, box) == 1) {
+		*view_width = box[2];
+		*view_height = box[3];
+		return;
+	}
+	wb_buffer_init(&buffer);
+	text = svg_attribute(svg, "width", &buffer);
+	if (text != NULL && strchr(text, '%') == NULL) {
+		size = svg_length(text, 16.0f, &valid);
+		if (valid && size >= 0.0f)
+			*view_width = size;
+	}
+	wb_buffer_release(&buffer);
+	wb_buffer_init(&buffer);
+	text = svg_attribute(svg, "height", &buffer);
+	if (text != NULL && strchr(text, '%') == NULL) {
+		size = svg_length(text, 16.0f, &valid);
+		if (valid && size >= 0.0f)
+			*view_height = size;
+	}
+	wb_buffer_release(&buffer);
+}
+
+/*
+ * Finds the shape the clipPath a clip-path url() of an HTML element names
+ * gives its border box (width by height pixels): its one rect, circle or
+ * ellipse, not turned, as a rectangle with round corners, or else the
+ * rectangle around the outlines of its shapes (text or a use leaves the box
+ * whole).  The clipPath's user space is the border box's, zoomed, or the
+ * box itself for objectBoundingBox (its transform acts outside that scale).
+ * Reports 0 for a url() that names no clipPath, which clips nothing.
+ */
+int
+page_svg_clip_shape(
+	void *context,
+	const struct dom_element *element,
+	const struct vm_string *url,
+	float width,
+	float height,
+	float zoom,
+	struct layout_clip_shape *out)
+{
+	char reference[SVG_REF_MAX];
+	struct wb_buffer buffer;
+	struct svg_matrix base;
+	struct svg_matrix bbox;
+	struct svg_matrix local;
+	struct svg_matrix matrix;
+	struct svg_shape shape;
+	const struct dom_node *top;
+	const struct dom_node *child;
+	const struct dom_element *clip;
+	const struct dom_element *only;
+	const struct dom_element *element_child;
+	struct svg_matrix only_matrix;
+	const char *text;
+	float saved_width;
+	float saved_height;
+	float bounds[4];
+	size_t index;
+	int shapes;
+	int whole;
+	int units;
+	int error;
+
+	(void)context;
+	memset(out, 0, sizeof(*out));
+
+	/* The clipPath of that id in the element's document. */
+	svg_ref_from_atom(reference, url);
+	top = &element->node;
+	while (top->parent != NULL)
+		top = top->parent;
+	clip = svg_find_id(top, reference, 0);
+	if (clip == NULL || !svg_name_is(clip, "clipPath"))
+		return 0;
+
+	/* Its user space: the border box's, or the box itself as the unit square, then its transform. */
+	memset(&base, 0, sizeof(base));
+	base.a = zoom;
+	base.d = zoom;
+	units = 0;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(clip, "clipPathUnits", &buffer);
+	if (text != NULL && strcmp(text, "objectBoundingBox") == 0) {
+		units = 1;
+		memset(&bbox, 0, sizeof(bbox));
+		bbox.a = width;
+		bbox.d = height;
+		base = bbox;
+	}
+	wb_buffer_release(&buffer);
+	wb_buffer_init(&buffer);
+	text = svg_attribute(clip, "transform", &buffer);
+	if (text != NULL && svg_matrix_parse(text, &local)) {
+		/* The transform acts outside the unit square's scale to the box. */
+		if (units)
+			svg_matrix_multiply(&base, &local, &bbox);
+		else
+			svg_matrix_multiply(&base, &base, &local);
+	}
+	wb_buffer_release(&buffer);
+
+	/* The rectangle around the outlines of its shapes (percentages of the border box). */
+	saved_width = svg_view_width;
+	saved_height = svg_view_height;
+	svg_view_width = width;
+	svg_view_height = height;
+	svg_clip_viewport(clip, &svg_view_width, &svg_view_height);
+	shapes = 0;
+	whole = 0;
+	only = NULL;
+	memset(&only_matrix, 0, sizeof(only_matrix));
+	memset(bounds, 0, sizeof(bounds));
+	error = 0;
+	for (child = clip->node.first_child; child != NULL && error == 0 && !whole; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element_child = (const struct dom_element *)child;
+
+		/* Text and a use are not outlined here: they leave the box whole. */
+		if (svg_name_is(element_child, "text") || svg_name_is(element_child, "use")) {
+			whole = 1;
+			continue;
+		}
+		if (!svg_name_is(element_child, "rect") && !svg_name_is(element_child, "circle") && !svg_name_is(element_child, "ellipse") &&
+		    !svg_name_is(element_child, "path") && !svg_name_is(element_child, "polygon") && !svg_name_is(element_child, "polyline") &&
+		    !svg_name_is(element_child, "line"))
+			continue;
+		matrix = base;
+		wb_buffer_init(&buffer);
+		text = svg_attribute(element_child, "transform", &buffer);
+		if (text != NULL && svg_matrix_parse(text, &local))
+			svg_matrix_multiply(&matrix, &base, &local);
+		wb_buffer_release(&buffer);
+		memset(&shape, 0, sizeof(shape));
+		error = svg_outline_of(element_child, &matrix, 16.0f, &shape);
+		for (index = 0; index < shape.count; index++) {
+			if ((shapes == 0 && index == 0U) || shape.points[index].x < bounds[0])
+				bounds[0] = shape.points[index].x;
+			if ((shapes == 0 && index == 0U) || shape.points[index].y < bounds[1])
+				bounds[1] = shape.points[index].y;
+			if ((shapes == 0 && index == 0U) || shape.points[index].x > bounds[2])
+				bounds[2] = shape.points[index].x;
+			if ((shapes == 0 && index == 0U) || shape.points[index].y > bounds[3])
+				bounds[3] = shape.points[index].y;
+		}
+		if (shape.count != 0U) {
+			if (shapes == 0) {
+				only = element_child;
+				only_matrix = matrix;
+			}
+			shapes++;
+		}
+		free(shape.points);
+	}
+	/* A shape that cannot be read, or text or a use, leaves the box whole; no shape clips all of it. */
+	if (error != 0 || whole) {
+		out->width = width;
+		out->height = height;
+	} else if (shapes != 0) {
+		out->x = bounds[0];
+		out->y = bounds[1];
+		out->width = bounds[2] - bounds[0];
+		out->height = bounds[3] - bounds[1];
+
+		/* The one shape's corners, when it is not turned: an ellipse's are half its size, a rect's its radii (in the same percentages' basis). */
+		if (shapes == 1 && only_matrix.b == 0.0f && only_matrix.c == 0.0f) {
+			if (svg_name_is(only, "circle") || svg_name_is(only, "ellipse")) {
+				out->radius[0] = out->width / 2.0f;
+				out->radius[1] = out->height / 2.0f;
+			} else if (svg_name_is(only, "rect")) {
+				out->radius[0] = svg_parse_attribute_number(only, "rx", 16.0f, -1.0f);
+				out->radius[1] = svg_parse_attribute_number(only, "ry", 16.0f, -1.0f);
+				if (out->radius[0] < 0.0f)
+					out->radius[0] = out->radius[1];
+				if (out->radius[1] < 0.0f)
+					out->radius[1] = out->radius[0];
+				out->radius[0] = fminf(fmaxf(out->radius[0], 0.0f) * fabsf(only_matrix.a), out->width / 2.0f);
+				out->radius[1] = fminf(fmaxf(out->radius[1], 0.0f) * fabsf(only_matrix.d), out->height / 2.0f);
+			}
+		}
+	}
+	svg_view_width = saved_width;
+	svg_view_height = saved_height;
+	return 1;
 }
 
 /* Allocates a transparent canvas of the size of another. */
