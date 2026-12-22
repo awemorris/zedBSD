@@ -190,6 +190,18 @@ static int64_t stats_mse_position_ms;
 static int64_t stats_mse_at_us;
 static int64_t stats_mse_rate_milli;
 
+/*
+ * How long a figure of the allocator's heap stands before it is read again,
+ * in microseconds: reading it takes the allocator's locks (and the GNU
+ * library walks its arenas under them), which stops the threads that
+ * allocate, while the counters may be read many times a second.
+ */
+#define STATS_HEAP_PERIOD_US	1000000
+
+/* The allocator's heap in use as last read (bytes, -1 until read or when the system cannot tell), and when it was read (us, 0 for never). */
+static int64_t stats_heap_bytes = -1;
+static int64_t stats_heap_at_us;
+
 static int64_t stats_add_floor(int64_t *slot, int64_t delta);
 static void stats_raise(int64_t *slot, int64_t value);
 
@@ -316,6 +328,8 @@ wb_stats_items(
 	size_t index;
 	int64_t value;
 	int64_t noted;
+	int64_t now;
+	int64_t read_at;
 	int error;
 
 	/* Nothing fits in no room. */
@@ -346,15 +360,25 @@ wb_stats_items(
 	items[written].value = portable_atomic_load(&stats_total_peak, PORTABLE_RELAXED);
 	written++;
 
-	/* The allocator's heap in use, when the system's C library tells it. */
-	heap = 0;
-	error = wb_os_heap_in_use(&heap);
-	if (error == 0) {
+	/* The allocator's heap in use, read again once the figure is a period old; only the caller that moves the time on reads it. */
+	now = wb_stats_now_us();
+	read_at = portable_atomic_load(&stats_heap_at_us, PORTABLE_ACQUIRE);
+	if (read_at == 0 || now - read_at >= STATS_HEAP_PERIOD_US) {
+		if (portable_atomic_compare_exchange(&stats_heap_at_us, &read_at, now, 0, PORTABLE_ACQ_REL, PORTABLE_ACQUIRE)) {
+			heap = 0;
+			error = wb_os_heap_in_use(&heap);
+			portable_atomic_store(&stats_heap_bytes, error == 0 ? (int64_t)heap : -1, PORTABLE_RELEASE);
+		}
+	}
+
+	/* The figure, when the system's C library tells it. */
+	value = portable_atomic_load(&stats_heap_bytes, PORTABLE_ACQUIRE);
+	if (value >= 0) {
 		/* Stops at the room's end. */
 		if (written + 1U > count)
 			return written;
 		items[written].name = "mem.heap.bytes";
-		items[written].value = (int64_t)heap;
+		items[written].value = value;
 		written++;
 	}
 
