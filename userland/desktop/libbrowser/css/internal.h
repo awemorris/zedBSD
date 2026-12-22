@@ -1102,6 +1102,12 @@ struct css_sheet {
 	struct css_token *attr_names;
 	size_t attr_name_count;
 	/*
+	 * Whether the sheet writes a counter or a quote (counter-reset, counter-increment, counter-set, counter(), counters() or
+	 * a quote word): the boxes of such a page are numbered in the order of the document, which a box taken from an earlier
+	 * tree would not pass through.
+	 */
+	int orders_content;
+	/*
 	 * What the sheet's selectors look at (CASCADE_FEATURE_*, the user agent's
 	 * counting not told apart), found by css_index_build with the index: an
 	 * engine that borrows the sheet adds the features up instead of walking

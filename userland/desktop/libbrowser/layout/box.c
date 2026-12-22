@@ -61,7 +61,7 @@ static int box_fonts_inline_level(const struct layout_box *box);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo, int depth);
-static int box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
+static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
 static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom_node *node, const struct css_style *style, int writable);
@@ -172,7 +172,7 @@ box_build_tree(
 	tree->cached = cached || previous != NULL;
 	tree->trace = layout_trace_enabled();
 	tree->construct_profile = layout_profile_on();
-	if (previous != NULL)
+	if (previous != NULL && !css_engine_orders_content(css))
 		(void)layout_reuse_open(tree, previous);
 	css_engine_set_viewport(css, (float)width / css_engine_base_zoom(css), (float)height / css_engine_base_zoom(css));
 
@@ -1670,11 +1670,7 @@ box_build_element(
 	}
 
 	/* The element's counters are set, in the order of the document, before anything of it or inside it. */
-	error = box_counters_apply(tree, element, style, depth);
-	if (error != 0) {
-		free(style);
-		return error;
-	}
+	box_counters_apply(tree, element, style, depth);
 
 	/* display: contents makes no box; ordinary children's boxes go to the parent. */
 	if (style->display == CSS_DISPLAY_CONTENTS && parent != NULL) {
@@ -2318,7 +2314,7 @@ box_attribute_integer(
  * lists an ol, ul or menu starts, counter-reset, counter-increment, the list item's own count, then counter-set.  The counters
  * made stay until the element's parent is left (box_counters_leave).
  */
-static int
+static void
 box_counters_apply(
 	struct layout_tree *tree,
 	const struct dom_element *element,
@@ -2327,7 +2323,28 @@ box_counters_apply(
 {
 	const struct css_counter_list *list;
 	size_t index;
+	size_t first;
+	size_t kept;
+	size_t outer;
 	int start;
+
+	/*
+	 * A counter an earlier sibling made is inherited only when the parent has none of the name: the siblings' counters
+	 * (the entries of this depth at the top of the stack) of a name the outer ones have are dropped.
+	 */
+	first = tree->counter_count;
+	while (first > 0 && tree->counters[first - 1U].depth == depth)
+		first--;
+	kept = first;
+	for (index = first; index < tree->counter_count; index++) {
+		for (outer = 0; outer < first; outer++) {
+			if (box_counter_named(&tree->counters[outer], tree->counters[index].name))
+				break;
+		}
+		if (outer == first)
+			tree->counters[kept++] = tree->counters[index];
+	}
+	tree->counter_count = kept;
 
 	/* The lists of a style with counters are what the later reuse must not take boxes of. */
 	if (style->counter_reset != NULL || style->counter_increment != NULL || style->counter_set != NULL)
@@ -2355,7 +2372,6 @@ box_counters_apply(
 	list = style->counter_set;
 	for (index = 0; list != NULL && index < list->count; index++)
 		box_counter_set(tree, box_counter_key(list->ops[index].name), list->ops[index].value, depth);
-	return 0;
 }
 
 /* Ends the scope of the counters the elements below the one at a depth made. */
@@ -2580,11 +2596,7 @@ box_build_pseudo(
 	}
 
 	/* The pseudo-element's own counters; they stay in scope for the element's children, and go with the element. */
-	error = box_counters_apply(tree, NULL, style, depth + 1);
-	if (error != 0) {
-		free(style);
-		return error;
-	}
+	box_counters_apply(tree, NULL, style, depth + 1);
 
 	/* The text: the items' strings and attributes' values, the counters' numbers and the quotes, joined. */
 	wb_units_init(&text);

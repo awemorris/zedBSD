@@ -1097,7 +1097,7 @@ struct css_content {
 #define CSS_COUNTER_OPS 8
 #define CSS_QUOTE_STRINGS 16
 
-/* One counter operation: the counter's name (an atom) and the number it is reset to, incremented by or set to. */
+/* One counter operation: the counter's name (a string of the style engine's heap, compared by its text) and the number it is reset to, incremented by or set to. */
 struct css_counter_op {
 	struct vm_string *name;
 	int value;
@@ -1786,6 +1786,7 @@ int css_engine_create(struct css_engine **engine, struct vm_heap *heap);
 void css_engine_set_visited_lookup(struct css_engine *engine, int (*lookup)(void *, struct dom_element *), void *context);
 void css_engine_destroy(struct css_engine *engine);
 int css_engine_add_sheet(struct css_engine *engine, const uint16_t *units, size_t length);
+int css_engine_orders_content(const struct css_engine *engine);
 int css_engine_add_sheet_origin(struct css_engine *engine, const uint16_t *units, size_t length, int origin);
 int css_engine_add_parsed(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
 int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);

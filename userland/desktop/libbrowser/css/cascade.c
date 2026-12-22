@@ -1512,6 +1512,22 @@ css_engine_names_generated_attribute(
 	return 0;
 }
 
+/* Tells whether a sheet of the author's writes a counter or a quote (the user agent's own do not count). */
+int
+css_engine_orders_content(
+	const struct css_engine *engine)
+{
+	const struct cascade_sheet *entry;
+	size_t sheet;
+
+	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		entry = wb_vector_at(&engine->sheets, sheet);
+		if (entry->sheet->origin != CSS_ORIGIN_USER_AGENT && entry->sheet->orders_content)
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Records the element whose sheet the engine's sheets from an index on are (a <style> with its @imports, or
  * a <link>): the parent of the element is the root of their implicit @scope.
