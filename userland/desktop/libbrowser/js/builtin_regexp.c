@@ -132,7 +132,7 @@ static int regexp_captures_get(const struct js_regexp_program *program, size_t *
 static int regexp_match_fast(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *last_index, vm_value *result);
 static int regexp_search_fast(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *last_index, vm_value *result);
 static int regexp_split_plain(struct vm_realm *realm, vm_value regexp, vm_value constructor, vm_value limit);
-static int regexp_split_fast(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value limit, vm_value *result);
+static int regexp_split_fast(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value limit, vm_value *result, int *generic);
 static int regexp_define_group(struct vm_realm *realm, struct vm_object *groups, vm_value key, vm_value value);
 
 /* The type of the state cells. */
@@ -1262,7 +1262,7 @@ regexp_match_fast(
 	return 0;
 }
 
-/* @@search from the matcher itself: from 0, lastIndex left as it was (regexp_replace_plain said it may). */
+/* @@search from the matcher itself: from 0, lastIndex left as it was (regexp_exec_plain said it may). */
 static int
 regexp_search_fast(
 	struct vm_realm *realm,
@@ -1292,7 +1292,7 @@ regexp_search_fast(
 	if (captures != local)
 		free(captures);
 
-	/* A failed match leaves lastIndex 0, as the generic steps' Set before it does. */
+	/* An error in the match leaves lastIndex 0, as the generic steps' Set before it does. */
 	if (error != 0) {
 		same = vm_same_value(*last_index, vm_value_int32(0));
 		if (!same) {
@@ -1344,7 +1344,10 @@ regexp_split_plain(
  * @@split with the matcher itself (regexp_split_plain said it may).  The
  * splitter's sticky match tried at each position from q finds what one
  * search from q finds, at the first position it matches; a sticky
- * expression is tried at each position.
+ * expression is tried at each position.  One search shares one step budget
+ * across all its positions, where the splitter has one per position: when
+ * a search without y runs out of it, *generic tells the caller to take the
+ * generic steps instead (nothing done here can be seen).
  */
 static int
 regexp_split_fast(
@@ -1352,7 +1355,8 @@ regexp_split_fast(
 	vm_value regexp,
 	struct vm_string *string,
 	vm_value limit,
-	vm_value *result)
+	vm_value *result,
+	int *generic)
 {
 	const struct js_regexp_program *program;
 	size_t local[REGEXP_LOCAL_SPANS];
@@ -1375,6 +1379,7 @@ regexp_split_fast(
 	int matched;
 	int error;
 
+	*generic = 0;
 	program = regexp_state_of(regexp)->program;
 	flags = js_regexp_flags(program);
 	sticky = (flags & JS_REGEXP_STICKY) != 0;
@@ -1468,6 +1473,10 @@ regexp_split_fast(
 done:
 	if (captures != local)
 		free(captures);
+	if (error == E2BIG && !sticky) {
+		*generic = 1;
+		return 0;
+	}
 	if (error == E2BIG)
 		error = vm_throw_range_error(realm, "Maximum call stack size exceeded in a regular expression");
 	return error;
@@ -1599,6 +1608,7 @@ js_regexp_symbol_split(
 	unsigned flags;
 	int unicode;
 	int has_sticky;
+	int generic;
 	int error;
 
 	/* The splitter: the species constructor's copy with the same flags and y. */
@@ -1606,9 +1616,15 @@ js_regexp_symbol_split(
 	if (error != 0)
 		return error;
 
-	/* Where the copy would be RegExp's own and nothing a script gave runs, the matcher finds the splits itself. */
-	if (regexp_split_plain(realm, regexp, constructor, limit))
-		return regexp_split_fast(realm, regexp, string, limit, result);
+	/*
+	 * Where the copy would be RegExp's own and nothing a script gave runs,
+	 * the matcher finds the splits itself, unless it runs out of steps.
+	 */
+	if (regexp_split_plain(realm, regexp, constructor, limit)) {
+		error = regexp_split_fast(realm, regexp, string, limit, result, &generic);
+		if (error != 0 || !generic)
+			return error;
+	}
 	error = regexp_get(realm, regexp, "flags", &flags_value);
 	if (error == 0)
 		error = vm_to_string(realm, flags_value, &flags_string);
