@@ -4408,7 +4408,7 @@ gen_statement_expression(
 			copy = emit_slot_address(gen, slot);
 			source = address_operand(gen, value);
 			copy_aggregate(gen, copy, source, size, copy_align(align, value->align, 0), 0);
-			set_address(value, copy, IR_BLK, 0, frame_slot_align(align), 0);
+			set_address(value, copy, IR_BLK, 0, frame_slot_align(gen, align), 0);
 		}
 	}
 
