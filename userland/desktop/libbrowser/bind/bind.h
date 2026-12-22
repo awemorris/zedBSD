@@ -1271,6 +1271,7 @@ int bind_fire_page_transition(struct bind_window *window, const char *type, int 
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
+int bind_click_activate(struct bind_window *window, struct dom_element *element, const struct bind_mouse *mouse, int *handled);
 int bind_click_targeted(struct dom_element *element);
 int bind_target_named(struct dom_element *element, struct dom_element *submitter);
 int bind_target_frame(struct dom_element *element, struct dom_element *submitter);
