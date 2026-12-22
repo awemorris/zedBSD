@@ -1538,6 +1538,16 @@ after
 .B "unsigned a : 4"
 in a packed structure of 5 bytes) is an error.
 .PP
+When a structure is passed or returned by value, each named bit-field counts
+for the calling convention by the bytes that hold its bits, not by the unit it
+is read and written as: on x86_64 it makes only the eightbytes of those bytes
+INTEGER, and on riscv64 it is one integer member of its declared type for the
+rule that passes a floating and an integer member in a floating and an integer
+register, as GCC and clang do.
+So
+.B "struct { double d; unsigned x : 24; } __attribute__((packed))"
+is passed in xmm0 and rdi on x86_64.
+.PP
 The value of a bit-field in an expression is promoted by this rule: if the
 width is less than that of
 .BR int ,

@@ -115,7 +115,8 @@ static int param_survives(const struct fe_type *type);
 static enum ir_type int_ir_type(unsigned size);
 static enum ir_type long_double_ir_type(struct fe_ctx *ctx);
 static int type_contains_union(const struct fe_type *type);
-static void leaf_add(struct zc_vec *leaves, uint64_t offset, enum ir_type type, int skip_duplicate);
+static void leaf_add(struct zc_vec *leaves, uint64_t offset, enum ir_type type);
+static void bitfield_leaf_add(struct fe_ctx *ctx, const struct fe_member *member, uint64_t base, struct zc_vec *leaves);
 static void print_qualifiers(unsigned quals, struct zc_buf *out);
 static const char *basic_name(enum fe_type_kind kind);
 static int has_named_member(const struct fe_member *members, unsigned count);
@@ -2746,20 +2747,11 @@ agg_collect(
 				continue;
 			}
 
-			/* A bit-field is the unit that holds it, once; unnamed and zero-width ones hold no data. */
+			/* Each named bit-field is one leaf over the bytes of its bits; unnamed and zero-width ones hold no data. */
 			if (member->name == NULL || member->bit_width == 0)
 				continue;
 
-			/* A packed record's unit off a multiple of its size is its bytes: a bit-field is never a misaligned scalar to the psABI. */
-			if (record->packed != 0 && (base + member->offset) % member->bit_unit != 0) {
-				for (index = 0; index < member->bit_unit; index++)
-					leaf_add(leaves, base + member->offset + index, IR_I8, 1);
-
-				continue;
-			}
-
-			scalar_type = int_ir_type(member->bit_unit);
-			leaf_add(leaves, base + member->offset, scalar_type, 1);
+			bitfield_leaf_add(ctx, member, base, leaves);
 		}
 
 		return;
@@ -2776,8 +2768,8 @@ agg_collect(
 			part_type = long_double_ir_type(ctx);
 
 		part_size = basic_size(ctx, type->kind) / 2;
-		leaf_add(leaves, base, part_type, 0);
-		leaf_add(leaves, base + part_size, part_type, 0);
+		leaf_add(leaves, base, part_type);
+		leaf_add(leaves, base + part_size, part_type);
 		return;
 
 	default:
@@ -2786,7 +2778,7 @@ agg_collect(
 
 	/* Every other type is one scalar. */
 	scalar_type = fe_type_ir(ctx, type);
-	leaf_add(leaves, base, scalar_type, 0);
+	leaf_add(leaves, base, scalar_type);
 }
 
 /* Stable insertion sort by offset. */
@@ -3665,31 +3657,69 @@ type_contains_union(
 	return 0;
 }
 
-/* Appends a leaf, or skips it when skip_duplicate is set and the same leaf is there already. */
+/* Appends the leaf of a scalar that is not a bit-field. */
 static void
 leaf_add(
 	struct zc_vec *leaves,
 	uint64_t offset,
-	enum ir_type type,
-	int skip_duplicate)
+	enum ir_type type)
 {
-	struct ir_agg_leaf *items;
 	struct ir_agg_leaf *leaf;
-	size_t index;
 
-	/* Bit-fields of one unit give the same leaf many times. */
-	if (skip_duplicate != 0) {
-		items = leaves->items;
-		for (index = 0; index < leaves->count; index++) {
-			if (items[index].offset == offset && items[index].type == type)
-				return;
-		}
-	}
-
-	/* Records the leaf. */
+	/* Records the leaf; the vector gives it zeroed, so bit_bytes is 0. */
 	leaf = zc_vec_push(leaves);
 	leaf->offset = offset;
 	leaf->type = type;
+}
+
+/*
+ * Appends the leaf of a named bit-field of a record at base: its declared
+ * integer type at the first byte that holds one of its bits, and the bytes
+ * up to the last such byte.
+ *
+ * The calling conventions classify a bit-field by the bytes its bits touch,
+ * not by the unit that is read and written, which may begin in a byte of
+ * another member: x86_64 puts INTEGER only in the eightbytes of those bytes,
+ * and the riscv64 floating-point flattening counts each bit-field as one
+ * integer member of its declared type at the byte of its first bit.
+ *
+ * Values referenced: [X64] 3.2.3 "Parameter Passing" (a bit-field is of
+ * class INTEGER in the eightbytes it occupies); [RVPSABI] "Hardware
+ * Floating-point Calling Convention" (a bit-field is an integer member of
+ * its declared type; one wider than XLEN, 64 bits, counts as XLEN).
+ */
+static void
+bitfield_leaf_add(
+	struct fe_ctx *ctx,
+	const struct fe_member *member,
+	uint64_t base,
+	struct zc_vec *leaves)
+{
+	struct ir_agg_leaf *leaf;
+	uint64_t declared_size;
+	unsigned first_bit;
+	unsigned last_bit;
+	enum ir_type type;
+	int status;
+
+	/* The bits in memory order from the start of the unit: a big endian target counts bit_offset from the unit's least significant end, which is its last byte. */
+	first_bit = member->bit_offset;
+	if (ctx->target->big_endian != 0)
+		first_bit = member->bit_unit * 8 - member->bit_offset - member->bit_width;
+
+	last_bit = first_bit + member->bit_width - 1;
+
+	/* The declared type gives the integer type; one wider than 8 bytes (a long _BitInt) is taken as 8, which holds any unit. */
+	type = IR_I64;
+	status = type_size_status(ctx, member->type, &declared_size);
+	if (status == SIZE_OK && (declared_size == 1 || declared_size == 2 || declared_size == 4 || declared_size == 8))
+		type = int_ir_type((unsigned)declared_size);
+
+	/* Records the leaf over the bytes of the bits. */
+	leaf = zc_vec_push(leaves);
+	leaf->offset = base + member->offset + first_bit / 8;
+	leaf->type = type;
+	leaf->bit_bytes = last_bit / 8 - first_bit / 8 + 1;
 }
 
 /* Writes the qualifier words of a type, each followed by a space. */

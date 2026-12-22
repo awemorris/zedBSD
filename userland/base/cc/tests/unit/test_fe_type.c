@@ -117,6 +117,7 @@ static void check_member(const struct fe_record *record, unsigned index, uint64_
 static const struct fe_type *make_function(struct fe_test_unit *unit, const struct fe_type *ret, const struct fe_type *const *types, unsigned count, int prototyped, int variadic, int old_style);
 static const char *print_of(const struct fe_type *type);
 static void check_leaf(const struct ir_agg *agg, unsigned index, uint64_t offset, enum ir_type type);
+static void check_bit_leaf(const struct ir_agg *agg, unsigned index, uint64_t offset, enum ir_type type, unsigned bit_bytes);
 static void check_bit(const struct fe_record *record, unsigned index, uint64_t offset, unsigned bit_offset, unsigned unit_bytes);
 static unsigned pick(unsigned kind, unsigned i386, unsigned ppc32, unsigned ppc64, unsigned m68k);
 static const struct fe_type *aligned_copy(struct fe_test_unit *unit, const struct fe_type *type, unsigned align);
@@ -310,7 +311,7 @@ print_of(
 	return printed_text;
 }
 
-/* Checks one leaf of an aggregate layout. */
+/* Checks one leaf of an aggregate layout that is not a bit-field. */
 static void
 check_leaf(
 	const struct ir_agg *agg,
@@ -318,12 +319,25 @@ check_leaf(
 	uint64_t offset,
 	enum ir_type type)
 {
+	check_bit_leaf(agg, index, offset, type, 0);
+}
+
+/* Checks one leaf of an aggregate layout, with the bytes of a bit-field's bits (0 for another leaf). */
+static void
+check_bit_leaf(
+	const struct ir_agg *agg,
+	unsigned index,
+	uint64_t offset,
+	enum ir_type type,
+	unsigned bit_bytes)
+{
 	CHECK(index < agg->leaf_count);
 	if (index >= agg->leaf_count)
 		return;
 
 	CHECK_U64(agg->leaves[index].offset, offset);
 	CHECK_U64(agg->leaves[index].type, type);
+	CHECK_U64(agg->leaves[index].bit_bytes, bit_bytes);
 }
 
 /* Returns a copy of a type that asks for an alignment, as a typedef with an aligned attribute does. */
@@ -1045,7 +1059,7 @@ test_type_bitfield_targets(void)
 		check_bit(record, 0, 0, pick(kind, 0, 29, 29, 5), pick(kind, 4, 4, 4, 1));
 		agg = fe_type_agg(&unit.ctx, record->type);
 		CHECK_U64(agg->leaf_count, 1);
-		check_leaf(agg, 0, 0, pick(kind, 4, 4, 4, 1) == 4 ? IR_I32 : IR_I8);
+		check_bit_leaf(agg, 0, 0, IR_I32, 1);
 
 		/* {unsigned char a:3}: a byte with a at 8 - 3 = 5 (big endian), size 1. */
 		set_bitfield(&members[0], "a", basic(&unit, FE_TY_UCHAR), 3);
@@ -1201,6 +1215,77 @@ test_type_packed_aligned(void)
 	fe_test_close(&unit);
 }
 
+/* Checks the leaves of bit-fields whose unit holds bytes without their bits, as the x86_64 and RISC-V classifications see them. */
+static void
+test_type_bitfield_leaves(void)
+{
+	struct fe_test_unit unit;
+	struct fe_member members[2];
+	struct fe_record *record;
+	const struct ir_agg *agg;
+	int status;
+
+	/* x86_64, packed {double d; unsigned x:24;}: 11 bytes; x's unit of 4 is at byte 7, its bits in bytes 8-10. */
+	open_unit(&unit, "x86_64");
+	set_member(&members[0], "d", basic(&unit, FE_TY_DOUBLE));
+	set_bitfield(&members[1], "x", basic(&unit, FE_TY_UINT), 24);
+	record = build_record_with(&unit, FE_TY_STRUCT, "S1", members, 2, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 11, 1);
+	check_bit(record, 1, 7, 8, 4);
+	agg = fe_type_agg(&unit.ctx, record->type);
+	CHECK_U64(agg->leaf_count, 2);
+	check_leaf(agg, 0, 0, IR_F64);
+	check_bit_leaf(agg, 1, 8, IR_I32, 3);
+
+	/* packed {double d; unsigned long long x:40;}: the unit of 8 is at byte 5, the bits in bytes 8-12. */
+	set_bitfield(&members[1], "x", basic(&unit, FE_TY_ULLONG), 40);
+	record = build_record_with(&unit, FE_TY_STRUCT, "S5", members, 2, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 13, 1);
+	agg = fe_type_agg(&unit.ctx, record->type);
+	CHECK_U64(agg->leaf_count, 2);
+	check_leaf(agg, 0, 0, IR_F64);
+	check_bit_leaf(agg, 1, 8, IR_I64, 5);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	fe_test_close(&unit);
+
+	/* riscv64, packed {float f; unsigned x:24;}: 7 bytes; x's unit of 4 is at byte 3, its bits in bytes 4-6. */
+	open_unit(&unit, "riscv64");
+	set_member(&members[0], "f", basic(&unit, FE_TY_FLOAT));
+	set_bitfield(&members[1], "x", basic(&unit, FE_TY_UINT), 24);
+	record = build_record_with(&unit, FE_TY_STRUCT, "T1", members, 2, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 7, 1);
+	agg = fe_type_agg(&unit.ctx, record->type);
+	CHECK_U64(agg->leaf_count, 2);
+	check_leaf(agg, 0, 0, IR_F32);
+	check_bit_leaf(agg, 1, 4, IR_I32, 3);
+
+	/* packed {unsigned x:8; float f;}: x is byte 0, though its declared type would reach into the float. */
+	set_bitfield(&members[0], "x", basic(&unit, FE_TY_UINT), 8);
+	set_member(&members[1], "f", basic(&unit, FE_TY_FLOAT));
+	record = build_record_with(&unit, FE_TY_STRUCT, "T2", members, 2, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 5, 1);
+	agg = fe_type_agg(&unit.ctx, record->type);
+	CHECK_U64(agg->leaf_count, 2);
+	check_bit_leaf(agg, 0, 0, IR_I32, 1);
+	check_leaf(agg, 1, 1, IR_F32);
+
+	/* Not packed, {float f; unsigned long long x:24;}: x's unit of 8 is at byte 0, its bits in bytes 4-6. */
+	set_member(&members[0], "f", basic(&unit, FE_TY_FLOAT));
+	set_bitfield(&members[1], "x", basic(&unit, FE_TY_ULLONG), 24);
+	record = build_record(&unit, FE_TY_STRUCT, "T3", members, 2);
+	check_layout(record, 8, 8);
+	agg = fe_type_agg(&unit.ctx, record->type);
+	CHECK_U64(agg->leaf_count, 2);
+	check_leaf(agg, 0, 0, IR_F32);
+	check_bit_leaf(agg, 1, 4, IR_I64, 3);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	fe_test_close(&unit);
+}
+
 /* Checks the bit-fields of packed structs and unions on a little and a big endian target and on arm64. */
 static void
 test_type_packed_bitfield(void)
@@ -1228,7 +1313,7 @@ test_type_packed_bitfield(void)
 	check_bit(record, 1, 0, 3, 2);
 	check_bit(record, 2, 0, 10, 4);
 
-	/* {char c; unsigned a:7, b:2}: 3 bytes; b crosses into byte 2 and has a unit of 2 at byte 1, which the psABI sees as two bytes. */
+	/* {char c; unsigned a:7, b:2}: 3 bytes; b crosses into byte 2 and has a unit of 2 at byte 1; each bit-field is a leaf of its declared type over the bytes of its bits. */
 	set_member(&members[0], "c", plain_char);
 	set_bitfield(&members[1], "a", plain_uint, 7);
 	set_bitfield(&members[2], "b", plain_uint, 2);
@@ -1240,8 +1325,8 @@ test_type_packed_bitfield(void)
 	agg = fe_type_agg(&unit.ctx, record->type);
 	CHECK_U64(agg->leaf_count, 3);
 	check_leaf(agg, 0, 0, IR_I8);
-	check_leaf(agg, 1, 1, IR_I8);
-	check_leaf(agg, 2, 2, IR_I8);
+	check_bit_leaf(agg, 1, 1, IR_I32, 1);
+	check_bit_leaf(agg, 2, 1, IR_I32, 2);
 
 	/* {unsigned a:3; int :0; unsigned b:3}: the zero width still moves b to byte 4, but gives no alignment; 5 bytes. */
 	set_bitfield(&members[0], "a", plain_uint, 3);
@@ -1281,6 +1366,13 @@ test_type_packed_bitfield(void)
 	check_bit(record, 0, 0, 5, 1);
 	check_bit(record, 1, 0, 6, 2);
 	check_bit(record, 2, 0, 0, 4);
+
+	/* In memory order a is bits 0-2, b bits 3-9 and c bits 10-31, so their leaves are at bytes 0, 0 and 1. */
+	agg = fe_type_agg(&unit.ctx, record->type);
+	CHECK_U64(agg->leaf_count, 3);
+	check_bit_leaf(agg, 0, 0, IR_I32, 1);
+	check_bit_leaf(agg, 1, 0, IR_I32, 2);
+	check_bit_leaf(agg, 2, 1, IR_I32, 3);
 	CHECK_U64(fe_test_error_count(&unit), 0);
 	fe_test_close(&unit);
 
@@ -1849,14 +1941,15 @@ test_type_agg(void)
 	CHECK_U64(agg->align, 1);
 	CHECK_U64(agg->leaf_count, 0);
 
-	/* Bit-fields in one unit are one leaf: {unsigned a:3; unsigned b:5;}. */
+	/* Each bit-field is a leaf of its own, over the bytes of its bits, even in one unit: {unsigned a:3; unsigned b:5;}. */
 	set_bitfield(&members[0], "a", basic(&unit, FE_TY_UINT), 3);
 	set_bitfield(&members[1], "b", basic(&unit, FE_TY_UINT), 5);
 	record = build_record(&unit, FE_TY_STRUCT, "F", members, 2);
 	agg = fe_type_agg(&unit.ctx, record->type);
 	CHECK_U64(agg->size, 4);
-	CHECK_U64(agg->leaf_count, 1);
-	check_leaf(agg, 0, 0, IR_I32);
+	CHECK_U64(agg->leaf_count, 2);
+	check_bit_leaf(agg, 0, 0, IR_I32, 1);
+	check_bit_leaf(agg, 1, 0, IR_I32, 1);
 
 	/* An unnamed bit-field holds no data: {int a:3; int :5; char c;}. */
 	set_bitfield(&members[0], "a", plain_int, 3);
@@ -1865,7 +1958,7 @@ test_type_agg(void)
 	record = build_record(&unit, FE_TY_STRUCT, "G", members, 3);
 	agg = fe_type_agg(&unit.ctx, record->type);
 	CHECK_U64(agg->leaf_count, 2);
-	check_leaf(agg, 0, 0, IR_I32);
+	check_bit_leaf(agg, 0, 0, IR_I32, 1);
 	check_leaf(agg, 1, 1, IR_I8);
 
 	/* An unnamed bit-field of another unit holds no data either: {char c; int :4;}. */
@@ -2179,6 +2272,7 @@ main(void)
 	test_type_bitfield_targets();
 	test_type_packed_aligned();
 	test_type_packed_bitfield();
+	test_type_bitfield_leaves();
 	test_type_compatible();
 	test_type_composite();
 	test_type_promotions();

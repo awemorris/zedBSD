@@ -430,6 +430,7 @@ parse_agg(
 	uint64_t size;
 	uint64_t align;
 	uint64_t offset;
+	uint64_t bit_bytes;
 	unsigned flags;
 	struct zc_vec leaves;
 	struct ir_agg_leaf *leaf;
@@ -519,9 +520,27 @@ parse_agg(
 				return status;
 			}
 
+			/* A bit-field's leaf ends in /bytes: 1 to 8 bytes of an integer type, inside the layout. */
+			bit_bytes = 0;
+			if (peek(state) == '/') {
+				state->position++;
+				status = parse_uint(state, &bit_bytes);
+				if (status != 0) {
+					zc_vec_free(&leaves);
+					return status;
+				}
+
+				if (bit_bytes == 0 || bit_bytes > 8 || !ir_type_is_int(type) || offset + bit_bytes > size) {
+					parse_error(state, "bit-field leaf out of range");
+					zc_vec_free(&leaves);
+					return -1;
+				}
+			}
+
 			leaf = zc_vec_push(&leaves);
 			leaf->offset = offset;
 			leaf->type = type;
+			leaf->bit_bytes = (unsigned)bit_bytes;
 		}
 	}
 

@@ -293,6 +293,7 @@ test_agg_sort_and_drop_large(void)
 	ir_module_init(&module, &zc_target_x86_64, &diag);
 
 	/* Leaves given out of order are sorted by offset, then by type (I32 = 3 before F64 = 6). */
+	memset(leaves, 0, sizeof(leaves));
 	leaves[0].offset = 8;
 	leaves[0].type = IR_F64;
 	leaves[1].offset = 0;
@@ -404,6 +405,7 @@ test_func_vreg_slot_param(void)
 	CHECK_U64(func->vreg_count, 3);
 
 	/* An aggregate parameter gets a new address-taken slot of the aggregate's size and alignment. */
+	memset(&leaf, 0, sizeof(leaf));
 	leaf.offset = 0;
 	leaf.type = IR_I64;
 	agg = ir_agg_new(&module, 24, 8, 1, &leaf);
@@ -505,6 +507,7 @@ test_builder_emit_all_ops(void)
 	other = ir_block_new(func);
 	ir_builder_init(&builder, &module, func);
 	ir_builder_set_block(&builder, entry);
+	memset(&leaf, 0, sizeof(leaf));
 	leaf.offset = 0;
 	leaf.type = IR_I64;
 	agg = ir_agg_new(&module, 8, 8, 1, &leaf);

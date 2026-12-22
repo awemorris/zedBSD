@@ -79,6 +79,7 @@ static const cg_reg rv_fp_registers[RV_ARG_REG_COUNT] = {
 };
 
 static int rv_leaves_overlap(const struct ir_agg *agg);
+static unsigned rv_leaf_bytes(const struct ir_agg_leaf *leaf);
 static unsigned rv_natural_align(enum ir_type type);
 static void rv_place_integer(struct rv_call_layout *layout, struct rv_arg_loc *loc, uint64_t size, unsigned align, int variadic, unsigned *next_gp, uint64_t *stack_cursor, int *stack_only);
 static void rv_place_float_struct(struct rv_call_layout *layout, struct rv_arg_loc *loc, const struct rv_part *flat, unsigned flat_count, unsigned *next_gp, unsigned *next_fp);
@@ -190,6 +191,8 @@ rv_layout_call(
  * Tells whether an aggregate flattens into one or two parts that may travel in floating registers (the psABI hardware floating-point rules): 1 with the parts, or 0.
  *
  * The parts are one floating leaf, two floating leaves, or one floating and one integer leaf, in offset order.  A union, a floating leaf wider than a double, and an aggregate of any other shape are not flattened.
+ *
+ * A bit-field is one integer leaf of its declared type, as the psABI counts it; its part carries only the bytes that hold its bits, so it neither reads past the value nor overwrites a neighbouring member.
  */
 int
 rv_flatten_agg(
@@ -260,7 +263,7 @@ rv_flatten_agg(
 
 		parts[leaf_number].reg = CG_REG_NONE;
 		parts[leaf_number].value_offset = leaves[leaf_number].offset;
-		parts[leaf_number].size = ir_type_size(leaves[leaf_number].type);
+		parts[leaf_number].size = rv_leaf_bytes(&leaves[leaf_number]);
 		parts[leaf_number].is_float = is_float;
 		parts[leaf_number].type = leaves[leaf_number].type;
 		parts[leaf_number].stack_offset = 0;
@@ -394,12 +397,12 @@ rv_leaves_overlap(
 	for (first = 0;
 	     first < agg->leaf_count;
 	     first++) {
-		first_end = agg->leaves[first].offset + ir_type_size(agg->leaves[first].type);
+		first_end = agg->leaves[first].offset + rv_leaf_bytes(&agg->leaves[first]);
 
 		for (second = first + 1;
 		     second < agg->leaf_count;
 		     second++) {
-			second_end = agg->leaves[second].offset + ir_type_size(agg->leaves[second].type);
+			second_end = agg->leaves[second].offset + rv_leaf_bytes(&agg->leaves[second]);
 
 			if (agg->leaves[first].offset < second_end && agg->leaves[second].offset < first_end)
 				return 1;
@@ -408,6 +411,21 @@ rv_leaves_overlap(
 
 	/* No two leaves share a byte. */
 	return 0;
+}
+
+/* Returns the bytes of a value a leaf stands for: those that hold a bit-field's bits, or the size of its type. */
+static unsigned
+rv_leaf_bytes(
+	const struct ir_agg_leaf *leaf)
+{
+	unsigned size;
+
+	/* A bit-field's declared type may reach past its bits, into another member or past the value. */
+	if (leaf->bit_bytes != 0)
+		return leaf->bit_bytes;
+
+	size = ir_type_size(leaf->type);
+	return size;
 }
 
 /* Returns the natural alignment of a scalar type. */
