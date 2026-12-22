@@ -1412,6 +1412,7 @@ struct css_style {
 
 	/* transform-origin (pixels or a percentage of the border box); a box with no children and no lines is scaled about it. */
 	struct css_length transform_origin[2];
+	float transform_origin_z;
 
 	/* Whether transform is anything but none (the box then contains its descendants out of the flow). */
 	int transform_set;

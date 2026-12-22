@@ -2717,6 +2717,22 @@ computed_write_pair(
 	return error;
 }
 
+/* Writes the depth of transform-origin after its x and y, when it is not zero. */
+static int
+computed_write_origin_depth(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int error;
+
+	if (style->transform_origin_z == 0.0f)
+		return 0;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	return computed_pixels(style->transform_origin_z, out);
+}
+
 /*
  * Writes transform-origin in pixels, its percentages taken of the border box (an inline box's reference box is empty, as in other
  * browsers); an element with no box has its computed value.
@@ -2734,8 +2750,10 @@ computed_write_origin(
 	int axis;
 	int error;
 
-	if (!found || style->display == CSS_DISPLAY_NONE)
-		return computed_write_pair(style->transform_origin, out);
+	if (!found || style->display == CSS_DISPLAY_NONE) {
+		error = computed_write_pair(style->transform_origin, out);
+		return error != 0 ? error : computed_write_origin_depth(style, out);
+	}
 	error = 0;
 	for (axis = 0; error == 0 && axis < 2; axis++) {
 		origin = &style->transform_origin[axis];
@@ -2748,7 +2766,7 @@ computed_write_origin(
 		if (error == 0)
 			error = computed_pixels(value, out);
 	}
-	return error;
+	return error != 0 ? error : computed_write_origin_depth(style, out);
 }
 
 /* Writes the six numbers of a matrix as matrix(a, b, c, d, e, f), its translation in the unzoomed pixels (the leading text is up to the caller). */

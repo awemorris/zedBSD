@@ -5247,6 +5247,7 @@ values_wide_keyword(
 	case SHORT_TRANSFORM_ORIGIN:
 		values_add(out, made, CSS_PROP_TRANSFORM_ORIGIN_X, value);
 		values_add(out, made, CSS_PROP_TRANSFORM_ORIGIN_Y, value);
+		values_add(out, made, CSS_PROP_TRANSFORM_ORIGIN_Z, value);
 		return;
 	case SHORT_TRANSLATE:
 		values_add(out, made, CSS_PROP_TRANSLATE_X, value);
@@ -13367,7 +13368,7 @@ values_transform_origin_component(
 	return values_position_length(parse, part, value);
 }
 
-/* Parses transform-origin: one or two components, and a third, z, that is checked and ignored. */
+/* Parses transform-origin: one or two components, and a third, z, a length in depth that is zero when it is not given. */
 static int
 values_transform_origin(
 	struct css_parse *parse,
@@ -13410,6 +13411,10 @@ values_transform_origin(
 	}
 
 	/* The third is a length, with no percentage in it. */
+	memset(&depth, 0, sizeof(depth));
+	depth.kind = CSS_VALUE_LENGTH;
+	depth.unit = CSS_DUNIT_PX;
+	depth.number = 0.0f;
 	if (parts == 3U) {
 		error = values_position_length(parse, &part[2], &depth);
 		if (error != 0)
@@ -13425,9 +13430,11 @@ values_transform_origin(
 			return EINVAL;
 		values_add(out, made, first_property, &second);
 		values_add(out, made, first_property + 1, &first);
+		values_add(out, made, first_property + 2, &depth);
 		return 0;
 	}
 	values_add(out, made, first_property, &first);
 	values_add(out, made, first_property + 1, &second);
+	values_add(out, made, first_property + 2, &depth);
 	return 0;
 }
