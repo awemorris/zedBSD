@@ -1104,6 +1104,20 @@ dom_element_change_attribute(
 }
 
 /*
+ * Tells the owner of an element's document of an attribute the element was
+ * made with, before it is inserted, as of one it gained (the steps an
+ * element runs when an attribute is appended to it): a parser calls it for
+ * the attributes whose steps do more than style.
+ */
+int
+dom_element_attribute_made(
+	struct dom_element *element,
+	struct dom_attribute *record)
+{
+	return node_attribute_notify(element, record->name, record->ns, record->namespace_uri, NULL);
+}
+
+/*
  * Puts an Attr on an element (DOM's "set an attribute"): the attribute of the
  * same name that the element has leaves it, and that one's Attr is reported
  * through replaced (NULL when the element had none).
