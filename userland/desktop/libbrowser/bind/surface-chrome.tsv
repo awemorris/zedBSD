@@ -1,0 +1,4035 @@
+# Observed surface of the global object, one row per fact; tab separated, '#' starts a comment line.
+#   G  <name>  <index>  <descriptor flags: e c w, or ->  <iface|fn|obj|getter|value|alias:<name>>
+#   I  <name>  <parent>  <length>  <illegal|new|namespace>  [shares:<interface>]
+#   P  <iface>  <member>  <attr|attr-rw|op|const>  <length, or a constant's value, or ->  <WebIDL type, or ->
+#   S  <iface>  <member>  <sattr|sop|const>  <length, or a constant's value, or ->  <WebIDL type, or ->
+# G rows are the own names of the global object in the observed order.  An I row is an interface in scope;
+# P rows are its prototype's own members in the observed order (constructor included, @@toStringTag left out),
+# S rows its interface object's own members other than length, name and prototype.  A namespace has S rows only.
+# An alias is the same object as the interface it names (webkitURL and URL); 'shares:' marks a constructor
+# of its own whose prototype is another interface's (Option and HTMLOptionElement).
+# WebIDL types are those of the attributes; operations and constants have '-'.
+
+# Values referenced: the global names, their order and the members of
+# their prototypes as Chromium 156 (Linux, headless) reports them through
+# Object.getOwnPropertyNames; the names are those of the WHATWG and W3C
+# specifications that define the interfaces.
+G	Object	0	cw	iface
+G	Function	1	cw	fn
+G	Array	2	cw	iface
+G	Number	3	cw	iface
+G	parseFloat	4	cw	fn
+G	parseInt	5	cw	fn
+G	Infinity	6	-	value
+G	NaN	7	-	value
+G	undefined	8	-	value
+G	Boolean	9	cw	iface
+G	String	10	cw	iface
+G	Symbol	11	cw	iface
+G	Date	12	cw	iface
+G	Promise	13	cw	iface
+G	RegExp	14	cw	iface
+G	Error	15	cw	iface
+G	AggregateError	16	cw	iface
+G	EvalError	17	cw	iface
+G	RangeError	18	cw	iface
+G	ReferenceError	19	cw	iface
+G	SyntaxError	20	cw	iface
+G	TypeError	21	cw	iface
+G	URIError	22	cw	iface
+G	SuppressedError	23	cw	iface
+G	globalThis	24	cw	obj
+G	JSON	25	cw	obj
+G	Math	26	cw	obj
+G	Intl	27	cw	obj
+G	ArrayBuffer	28	cw	iface
+G	Atomics	29	cw	obj
+G	Uint8Array	30	cw	iface
+G	Int8Array	31	cw	iface
+G	Uint16Array	32	cw	iface
+G	Int16Array	33	cw	iface
+G	Uint32Array	34	cw	iface
+G	Int32Array	35	cw	iface
+G	BigUint64Array	36	cw	iface
+G	BigInt64Array	37	cw	iface
+G	Uint8ClampedArray	38	cw	iface
+G	Float32Array	39	cw	iface
+G	Float64Array	40	cw	iface
+G	Float16Array	41	cw	iface
+G	DataView	42	cw	iface
+G	Map	43	cw	iface
+G	BigInt	44	cw	iface
+G	Set	45	cw	iface
+G	Iterator	46	cw	iface
+G	WeakMap	47	cw	iface
+G	WeakSet	48	cw	iface
+G	Proxy	49	cw	fn
+G	Reflect	50	cw	obj
+G	FinalizationRegistry	51	cw	iface
+G	WeakRef	52	cw	iface
+G	DisposableStack	53	cw	iface
+G	AsyncDisposableStack	54	cw	iface
+G	decodeURI	55	cw	fn
+G	decodeURIComponent	56	cw	fn
+G	encodeURI	57	cw	fn
+G	encodeURIComponent	58	cw	fn
+G	escape	59	cw	fn
+G	unescape	60	cw	fn
+G	eval	61	cw	fn
+G	isFinite	62	cw	fn
+G	isNaN	63	cw	fn
+G	console	64	cw	obj
+G	Option	65	cw	iface
+G	Image	66	cw	iface
+G	Audio	67	cw	iface
+G	webkitURL	68	cw	alias:URL
+G	webkitRTCPeerConnection	69	cw	alias:RTCPeerConnection
+G	webkitMediaStream	70	cw	alias:MediaStream
+G	WebKitMutationObserver	71	cw	alias:MutationObserver
+G	WebKitCSSMatrix	72	cw	alias:DOMMatrix
+G	FeaturePolicy	73	cw	alias:PermissionsPolicy
+G	XPathResult	74	cw	iface
+G	XPathExpression	75	cw	iface
+G	XPathEvaluator	76	cw	iface
+G	XMLSerializer	77	cw	iface
+G	XMLHttpRequestUpload	78	cw	iface
+G	XMLHttpRequestEventTarget	79	cw	iface
+G	XMLHttpRequest	80	cw	iface
+G	XMLDocument	81	cw	iface
+G	WritableStreamDefaultWriter	82	cw	iface
+G	WritableStreamDefaultController	83	cw	iface
+G	WritableStream	84	cw	iface
+G	Worker	85	cw	iface
+G	WindowControlsOverlayGeometryChangeEvent	86	cw	iface
+G	WindowControlsOverlay	87	cw	iface
+G	Window	88	cw	iface
+G	WheelEvent	89	cw	iface
+G	WebSocket	90	cw	iface
+G	WebGLVertexArrayObject	91	cw	iface
+G	WebGLUniformLocation	92	cw	iface
+G	WebGLTransformFeedback	93	cw	iface
+G	WebGLTexture	94	cw	iface
+G	WebGLSync	95	cw	iface
+G	WebGLShaderPrecisionFormat	96	cw	iface
+G	WebGLShader	97	cw	iface
+G	WebGLSampler	98	cw	iface
+G	WebGLRenderingContext	99	cw	iface
+G	WebGLRenderbuffer	100	cw	iface
+G	WebGLQuery	101	cw	iface
+G	WebGLProgram	102	cw	iface
+G	WebGLObject	103	cw	iface
+G	WebGLFramebuffer	104	cw	iface
+G	WebGLContextEvent	105	cw	iface
+G	WebGLBuffer	106	cw	iface
+G	WebGLActiveInfo	107	cw	iface
+G	WebGL2RenderingContext	108	cw	iface
+G	WaveShaperNode	109	cw	iface
+G	VisualViewport	110	cw	iface
+G	VisibilityStateEntry	111	cw	iface
+G	VirtualKeyboardGeometryChangeEvent	112	cw	iface
+G	ViewTransitionTypeSet	113	cw	iface
+G	ViewTransition	114	cw	iface
+G	ViewTimeline	115	cw	iface
+G	VideoPlaybackQuality	116	cw	iface
+G	VideoFrame	117	cw	iface
+G	VideoColorSpace	118	cw	iface
+G	ValidityState	119	cw	iface
+G	VTTCue	120	cw	iface
+G	UserActivation	121	cw	iface
+G	URLSearchParams	122	cw	iface
+G	URLPattern	123	cw	iface
+G	URL	124	cw	iface
+G	UIEvent	125	cw	iface
+G	TrustedTypePolicyFactory	126	cw	iface
+G	TrustedTypePolicy	127	cw	iface
+G	TrustedScriptURL	128	cw	iface
+G	TrustedScript	129	cw	iface
+G	TrustedHTML	130	cw	iface
+G	TreeWalker	131	cw	iface
+G	TransitionEvent	132	cw	iface
+G	TransformStreamDefaultController	133	cw	iface
+G	TransformStream	134	cw	iface
+G	TrackEvent	135	cw	iface
+G	TouchList	136	cw	iface
+G	TouchEvent	137	cw	iface
+G	Touch	138	cw	iface
+G	ToggleEvent	139	cw	iface
+G	TimeRanges	140	cw	iface
+G	TextUpdateEvent	141	cw	iface
+G	TextTrackList	142	cw	iface
+G	TextTrackCueList	143	cw	iface
+G	TextTrackCue	144	cw	iface
+G	TextTrack	145	cw	iface
+G	TextMetrics	146	cw	iface
+G	TextFormatUpdateEvent	147	cw	iface
+G	TextFormat	148	cw	iface
+G	TextEvent	149	cw	iface
+G	TextEncoderStream	150	cw	iface
+G	TextEncoder	151	cw	iface
+G	TextDecoderStream	152	cw	iface
+G	TextDecoder	153	cw	iface
+G	Text	154	cw	iface
+G	TaskSignal	155	cw	iface
+G	TaskPriorityChangeEvent	156	cw	iface
+G	TaskController	157	cw	iface
+G	TaskAttributionTiming	158	cw	iface
+G	SyncManager	159	cw	iface
+G	Subscriber	160	cw	iface
+G	SubmitEvent	161	cw	iface
+G	StyleSheetList	162	cw	iface
+G	StyleSheet	163	cw	iface
+G	StylePropertyMapReadOnly	164	cw	iface
+G	StylePropertyMap	165	cw	iface
+G	StorageEvent	166	cw	iface
+G	Storage	167	cw	iface
+G	StereoPannerNode	168	cw	iface
+G	StaticRange	169	cw	iface
+G	SourceBufferList	170	cw	iface
+G	SourceBuffer	171	cw	iface
+G	ShadowRoot	172	cw	iface
+G	Selection	173	cw	iface
+G	SecurityPolicyViolationEvent	174	cw	iface
+G	ScrollTimeline	175	cw	iface
+G	ScriptProcessorNode	176	cw	iface
+G	ScreenOrientation	177	cw	iface
+G	Screen	178	cw	iface
+G	Scheduling	179	cw	iface
+G	Scheduler	180	cw	iface
+G	SVGViewElement	181	cw	iface
+G	SVGUseElement	182	cw	iface
+G	SVGUnitTypes	183	cw	iface
+G	SVGTransformList	184	cw	iface
+G	SVGTransform	185	cw	iface
+G	SVGTitleElement	186	cw	iface
+G	SVGTextPositioningElement	187	cw	iface
+G	SVGTextPathElement	188	cw	iface
+G	SVGTextElement	189	cw	iface
+G	SVGTextContentElement	190	cw	iface
+G	SVGTSpanElement	191	cw	iface
+G	SVGSymbolElement	192	cw	iface
+G	SVGSwitchElement	193	cw	iface
+G	SVGStyleElement	194	cw	iface
+G	SVGStringList	195	cw	iface
+G	SVGStopElement	196	cw	iface
+G	SVGSetElement	197	cw	iface
+G	SVGScriptElement	198	cw	iface
+G	SVGSVGElement	199	cw	iface
+G	SVGRectElement	200	cw	iface
+G	SVGRect	201	cw	iface
+G	SVGRadialGradientElement	202	cw	iface
+G	SVGPreserveAspectRatio	203	cw	iface
+G	SVGPolylineElement	204	cw	iface
+G	SVGPolygonElement	205	cw	iface
+G	SVGPointList	206	cw	iface
+G	SVGPoint	207	cw	iface
+G	SVGPatternElement	208	cw	iface
+G	SVGPathElement	209	cw	iface
+G	SVGNumberList	210	cw	iface
+G	SVGNumber	211	cw	iface
+G	SVGMetadataElement	212	cw	iface
+G	SVGMatrix	213	cw	iface
+G	SVGMaskElement	214	cw	iface
+G	SVGMarkerElement	215	cw	iface
+G	SVGMPathElement	216	cw	iface
+G	SVGLinearGradientElement	217	cw	iface
+G	SVGLineElement	218	cw	iface
+G	SVGLengthList	219	cw	iface
+G	SVGLength	220	cw	iface
+G	SVGImageElement	221	cw	iface
+G	SVGGraphicsElement	222	cw	iface
+G	SVGGradientElement	223	cw	iface
+G	SVGGeometryElement	224	cw	iface
+G	SVGGElement	225	cw	iface
+G	SVGForeignObjectElement	226	cw	iface
+G	SVGFilterElement	227	cw	iface
+G	SVGFETurbulenceElement	228	cw	iface
+G	SVGFETileElement	229	cw	iface
+G	SVGFESpotLightElement	230	cw	iface
+G	SVGFESpecularLightingElement	231	cw	iface
+G	SVGFEPointLightElement	232	cw	iface
+G	SVGFEOffsetElement	233	cw	iface
+G	SVGFEMorphologyElement	234	cw	iface
+G	SVGFEMergeNodeElement	235	cw	iface
+G	SVGFEMergeElement	236	cw	iface
+G	SVGFEImageElement	237	cw	iface
+G	SVGFEGaussianBlurElement	238	cw	iface
+G	SVGFEFuncRElement	239	cw	iface
+G	SVGFEFuncGElement	240	cw	iface
+G	SVGFEFuncBElement	241	cw	iface
+G	SVGFEFuncAElement	242	cw	iface
+G	SVGFEFloodElement	243	cw	iface
+G	SVGFEDropShadowElement	244	cw	iface
+G	SVGFEDistantLightElement	245	cw	iface
+G	SVGFEDisplacementMapElement	246	cw	iface
+G	SVGFEDiffuseLightingElement	247	cw	iface
+G	SVGFEConvolveMatrixElement	248	cw	iface
+G	SVGFECompositeElement	249	cw	iface
+G	SVGFEComponentTransferElement	250	cw	iface
+G	SVGFEColorMatrixElement	251	cw	iface
+G	SVGFEBlendElement	252	cw	iface
+G	SVGEllipseElement	253	cw	iface
+G	SVGElement	254	cw	iface
+G	SVGDescElement	255	cw	iface
+G	SVGDefsElement	256	cw	iface
+G	SVGComponentTransferFunctionElement	257	cw	iface
+G	SVGClipPathElement	258	cw	iface
+G	SVGCircleElement	259	cw	iface
+G	SVGAnimationElement	260	cw	iface
+G	SVGAnimatedTransformList	261	cw	iface
+G	SVGAnimatedString	262	cw	iface
+G	SVGAnimatedRect	263	cw	iface
+G	SVGAnimatedPreserveAspectRatio	264	cw	iface
+G	SVGAnimatedNumberList	265	cw	iface
+G	SVGAnimatedNumber	266	cw	iface
+G	SVGAnimatedLengthList	267	cw	iface
+G	SVGAnimatedLength	268	cw	iface
+G	SVGAnimatedInteger	269	cw	iface
+G	SVGAnimatedEnumeration	270	cw	iface
+G	SVGAnimatedBoolean	271	cw	iface
+G	SVGAnimatedAngle	272	cw	iface
+G	SVGAnimateTransformElement	273	cw	iface
+G	SVGAnimateMotionElement	274	cw	iface
+G	SVGAnimateElement	275	cw	iface
+G	SVGAngle	276	cw	iface
+G	SVGAElement	277	cw	iface
+G	Response	278	cw	iface
+G	ResizeObserverSize	279	cw	iface
+G	ResizeObserverEntry	280	cw	iface
+G	ResizeObserver	281	cw	iface
+G	Request	282	cw	iface
+G	ReportingObserver	283	cw	iface
+G	ReportBody	284	cw	iface
+G	ReadableStreamDefaultReader	285	cw	iface
+G	ReadableStreamDefaultController	286	cw	iface
+G	ReadableStreamBYOBRequest	287	cw	iface
+G	ReadableStreamBYOBReader	288	cw	iface
+G	ReadableStream	289	cw	iface
+G	ReadableByteStreamController	290	cw	iface
+G	Range	291	cw	iface
+G	RadioNodeList	292	cw	iface
+G	RTCTrackEvent	293	cw	iface
+G	RTCStatsReport	294	cw	iface
+G	RTCSessionDescription	295	cw	iface
+G	RTCSctpTransport	296	cw	iface
+G	RTCRtpTransceiver	297	cw	iface
+G	RTCRtpSender	298	cw	iface
+G	RTCRtpReceiver	299	cw	iface
+G	RTCPeerConnectionIceEvent	300	cw	iface
+G	RTCPeerConnectionIceErrorEvent	301	cw	iface
+G	RTCPeerConnection	302	cw	iface
+G	RTCIceTransport	303	cw	iface
+G	RTCIceCandidate	304	cw	iface
+G	RTCErrorEvent	305	cw	iface
+G	RTCError	306	cw	iface
+G	RTCEncodedVideoFrame	307	cw	iface
+G	RTCEncodedAudioFrame	308	cw	iface
+G	RTCDtlsTransport	309	cw	iface
+G	RTCDataChannelEvent	310	cw	iface
+G	RTCDTMFToneChangeEvent	311	cw	iface
+G	RTCDTMFSender	312	cw	iface
+G	RTCCertificate	313	cw	iface
+G	PromiseRejectionEvent	314	cw	iface
+G	ProgressEvent	315	cw	iface
+G	ProcessingInstruction	316	cw	iface
+G	PopStateEvent	317	cw	iface
+G	PointerEvent	318	cw	iface
+G	PluginArray	319	cw	iface
+G	Plugin	320	cw	iface
+G	PictureInPictureWindow	321	cw	iface
+G	PictureInPictureEvent	322	cw	iface
+G	PermissionsPolicy	323	cw	iface
+G	Permissions	324	cw	iface
+G	PermissionStatus	325	cw	iface
+G	PeriodicWave	326	cw	iface
+G	PerformanceTimingConfidence	327	cw	iface
+G	PerformanceTiming	328	cw	iface
+G	PerformanceSoftNavigation	329	cw	iface
+G	PerformanceServerTiming	330	cw	iface
+G	PerformanceResourceTiming	331	cw	iface
+G	PerformancePaintTiming	332	cw	iface
+G	PerformanceObserverEntryList	333	cw	iface
+G	PerformanceObserver	334	cw	iface
+G	PerformanceNavigationTiming	335	cw	iface
+G	PerformanceNavigation	336	cw	iface
+G	PerformanceMeasure	337	cw	iface
+G	PerformanceMark	338	cw	iface
+G	PerformanceLongTaskTiming	339	cw	iface
+G	PerformanceEventTiming	340	cw	iface
+G	PerformanceEntry	341	cw	iface
+G	PerformanceElementTiming	342	cw	iface
+G	Performance	343	cw	iface
+G	Path2D	344	cw	iface
+G	PannerNode	345	cw	iface
+G	PageTransitionEvent	346	cw	iface
+G	PageRevealEvent	347	cw	iface
+G	OverconstrainedError	348	cw	iface
+G	OscillatorNode	349	cw	iface
+G	OffscreenCanvasRenderingContext2D	350	cw	iface
+G	OffscreenCanvas	351	cw	iface
+G	OfflineAudioContext	352	cw	iface
+G	OfflineAudioCompletionEvent	353	cw	iface
+G	Observable	354	cw	iface
+G	NodeList	355	cw	iface
+G	NodeIterator	356	cw	iface
+G	NodeFilter	357	cw	fn
+G	Node	358	cw	iface
+G	NetworkInformation	359	cw	iface
+G	NavigatorUAData	360	cw	iface
+G	Navigator	361	cw	iface
+G	NavigationTransition	362	cw	iface
+G	NavigationPrecommitController	363	cw	iface
+G	NavigationHistoryEntry	364	cw	iface
+G	NavigationDestination	365	cw	iface
+G	NavigationCurrentEntryChangeEvent	366	cw	iface
+G	NavigationActivation	367	cw	iface
+G	Navigation	368	cw	iface
+G	NavigateEvent	369	cw	iface
+G	NamedNodeMap	370	cw	iface
+G	MutationRecord	371	cw	iface
+G	MutationObserver	372	cw	iface
+G	MouseEvent	373	cw	iface
+G	MimeTypeArray	374	cw	iface
+G	MimeType	375	cw	iface
+G	MessagePort	376	cw	iface
+G	MessageEvent	377	cw	iface
+G	MessageChannel	378	cw	iface
+G	MediaStreamTrackVideoStats	379	cw	iface
+G	MediaStreamTrackProcessor	380	cw	iface
+G	MediaStreamTrackGenerator	381	cw	iface
+G	MediaStreamTrackEvent	382	cw	iface
+G	MediaStreamTrackAudioStats	383	cw	iface
+G	MediaStreamTrack	384	cw	iface
+G	MediaStreamEvent	385	cw	iface
+G	MediaStreamAudioSourceNode	386	cw	iface
+G	MediaStreamAudioDestinationNode	387	cw	iface
+G	MediaStream	388	cw	iface
+G	MediaSourceHandle	389	cw	iface
+G	MediaSource	390	cw	iface
+G	MediaRecorder	391	cw	iface
+G	MediaQueryListEvent	392	cw	iface
+G	MediaQueryList	393	cw	iface
+G	MediaList	394	cw	iface
+G	MediaError	395	cw	iface
+G	MediaEncryptedEvent	396	cw	iface
+G	MediaElementAudioSourceNode	397	cw	iface
+G	MediaCapabilities	398	cw	iface
+G	MathMLElement	399	cw	iface
+G	Location	400	cw	iface
+G	LayoutShiftAttribution	401	cw	iface
+G	LayoutShift	402	cw	iface
+G	LargestContentfulPaint	403	cw	iface
+G	KeyframeEffect	404	cw	iface
+G	KeyboardEvent	405	cw	iface
+G	IntersectionObserverEntry	406	cw	iface
+G	IntersectionObserver	407	cw	iface
+G	InterestEvent	408	cw	iface
+G	InteractionContentfulPaint	409	cw	iface
+G	InputEvent	410	cw	iface
+G	InputDeviceInfo	411	cw	iface
+G	InputDeviceCapabilities	412	cw	iface
+G	Ink	413	cw	iface
+G	ImageData	414	cw	iface
+G	ImageBitmapRenderingContext	415	cw	iface
+G	ImageBitmap	416	cw	iface
+G	IdleDeadline	417	cw	iface
+G	IIRFilterNode	418	cw	iface
+G	IDBVersionChangeEvent	419	cw	iface
+G	IDBTransaction	420	cw	iface
+G	IDBRequest	421	cw	iface
+G	IDBRecord	422	cw	iface
+G	IDBOpenDBRequest	423	cw	iface
+G	IDBObjectStore	424	cw	iface
+G	IDBKeyRange	425	cw	iface
+G	IDBIndex	426	cw	iface
+G	IDBFactory	427	cw	iface
+G	IDBDatabase	428	cw	iface
+G	IDBCursorWithValue	429	cw	iface
+G	IDBCursor	430	cw	iface
+G	History	431	cw	iface
+G	HighlightRegistry	432	cw	iface
+G	Highlight	433	cw	iface
+G	Headers	434	cw	iface
+G	HashChangeEvent	435	cw	iface
+G	HTMLVideoElement	436	cw	iface
+G	HTMLUnknownElement	437	cw	iface
+G	HTMLUListElement	438	cw	iface
+G	HTMLTrackElement	439	cw	iface
+G	HTMLTitleElement	440	cw	iface
+G	HTMLTimeElement	441	cw	iface
+G	HTMLTextAreaElement	442	cw	iface
+G	HTMLTemplateElement	443	cw	iface
+G	HTMLTableSectionElement	444	cw	iface
+G	HTMLTableRowElement	445	cw	iface
+G	HTMLTableElement	446	cw	iface
+G	HTMLTableColElement	447	cw	iface
+G	HTMLTableCellElement	448	cw	iface
+G	HTMLTableCaptionElement	449	cw	iface
+G	HTMLStyleElement	450	cw	iface
+G	HTMLSpanElement	451	cw	iface
+G	HTMLSourceElement	452	cw	iface
+G	HTMLSlotElement	453	cw	iface
+G	HTMLSelectedContentElement	454	cw	iface
+G	HTMLSelectElement	455	cw	iface
+G	HTMLScriptElement	456	cw	iface
+G	HTMLQuoteElement	457	cw	iface
+G	HTMLProgressElement	458	cw	iface
+G	HTMLPreElement	459	cw	iface
+G	HTMLPictureElement	460	cw	iface
+G	HTMLParamElement	461	cw	iface
+G	HTMLParagraphElement	462	cw	iface
+G	HTMLOutputElement	463	cw	iface
+G	HTMLOptionsCollection	464	cw	iface
+G	HTMLOptionElement	465	cw	iface
+G	HTMLOptGroupElement	466	cw	iface
+G	HTMLObjectElement	467	cw	iface
+G	HTMLOListElement	468	cw	iface
+G	HTMLModElement	469	cw	iface
+G	HTMLMeterElement	470	cw	iface
+G	HTMLMetaElement	471	cw	iface
+G	HTMLMenuElement	472	cw	iface
+G	HTMLMediaElement	473	cw	iface
+G	HTMLMarqueeElement	474	cw	iface
+G	HTMLMapElement	475	cw	iface
+G	HTMLLinkElement	476	cw	iface
+G	HTMLLegendElement	477	cw	iface
+G	HTMLLabelElement	478	cw	iface
+G	HTMLLIElement	479	cw	iface
+G	HTMLInputElement	480	cw	iface
+G	HTMLImageElement	481	cw	iface
+G	HTMLIFrameElement	482	cw	iface
+G	HTMLHtmlElement	483	cw	iface
+G	HTMLHeadingElement	484	cw	iface
+G	HTMLHeadElement	485	cw	iface
+G	HTMLHRElement	486	cw	iface
+G	HTMLFrameSetElement	487	cw	iface
+G	HTMLFrameElement	488	cw	iface
+G	HTMLFormElement	489	cw	iface
+G	HTMLFormControlsCollection	490	cw	iface
+G	HTMLFontElement	491	cw	iface
+G	HTMLFieldSetElement	492	cw	iface
+G	HTMLEmbedElement	493	cw	iface
+G	HTMLElement	494	cw	iface
+G	HTMLDocument	495	cw	iface
+G	HTMLDivElement	496	cw	iface
+G	HTMLDirectoryElement	497	cw	iface
+G	HTMLDialogElement	498	cw	iface
+G	HTMLDetailsElement	499	cw	iface
+G	HTMLDataListElement	500	cw	iface
+G	HTMLDataElement	501	cw	iface
+G	HTMLDListElement	502	cw	iface
+G	HTMLCollection	503	cw	iface
+G	HTMLCanvasElement	504	cw	iface
+G	HTMLButtonElement	505	cw	iface
+G	HTMLBodyElement	506	cw	iface
+G	HTMLBaseElement	507	cw	iface
+G	HTMLBRElement	508	cw	iface
+G	HTMLAudioElement	509	cw	iface
+G	HTMLAreaElement	510	cw	iface
+G	HTMLAnchorElement	511	cw	iface
+G	HTMLAllCollection	512	cw	iface
+G	GeolocationPositionError	513	cw	iface
+G	GeolocationPosition	514	cw	iface
+G	GeolocationCoordinates	515	cw	iface
+G	Geolocation	516	cw	iface
+G	GamepadHapticActuator	517	cw	iface
+G	GamepadEvent	518	cw	iface
+G	GamepadButton	519	cw	iface
+G	Gamepad	520	cw	iface
+G	GainNode	521	cw	iface
+G	FormDataEvent	522	cw	iface
+G	FormData	523	cw	iface
+G	FontFaceSetLoadEvent	524	cw	iface
+G	FontFaceSet	525	cw	iface
+G	FontFace	526	cw	iface
+G	FocusEvent	527	cw	iface
+G	FileReader	528	cw	iface
+G	FileList	529	cw	iface
+G	File	530	cw	iface
+G	External	531	cw	iface
+G	EventTarget	532	cw	iface
+G	EventSource	533	cw	iface
+G	EventCounts	534	cw	iface
+G	Event	535	cw	iface
+G	ErrorEvent	536	cw	iface
+G	EncodedVideoChunk	537	cw	iface
+G	EncodedAudioChunk	538	cw	iface
+G	ElementInternals	539	cw	iface
+G	Element	540	cw	iface
+G	EditContext	541	cw	iface
+G	DynamicsCompressorNode	542	cw	iface
+G	DragEvent	543	cw	iface
+G	DocumentType	544	cw	iface
+G	DocumentTimeline	545	cw	iface
+G	DocumentFragment	546	cw	iface
+G	Document	547	cw	iface
+G	DelegatedInkTrailPresenter	548	cw	iface
+G	DelayNode	549	cw	iface
+G	DecompressionStream	550	cw	iface
+G	DataTransferItemList	551	cw	iface
+G	DataTransferItem	552	cw	iface
+G	DataTransfer	553	cw	iface
+G	DOMTokenList	554	cw	iface
+G	DOMStringMap	555	cw	iface
+G	DOMStringList	556	cw	iface
+G	DOMRectReadOnly	557	cw	iface
+G	DOMRectList	558	cw	iface
+G	DOMRect	559	cw	iface
+G	DOMQuad	560	cw	iface
+G	DOMPointReadOnly	561	cw	iface
+G	DOMPoint	562	cw	iface
+G	DOMParser	563	cw	iface
+G	DOMMatrixReadOnly	564	cw	iface
+G	DOMMatrix	565	cw	iface
+G	DOMImplementation	566	cw	iface
+G	DOMException	567	cw	iface
+G	DOMError	568	cw	iface
+G	CustomStateSet	569	cw	iface
+G	CustomEvent	570	cw	iface
+G	CustomElementRegistry	571	cw	iface
+G	Crypto	572	cw	iface
+G	CountQueuingStrategy	573	cw	iface
+G	ConvolverNode	574	cw	iface
+G	ContentVisibilityAutoStateChangeEvent	575	cw	iface
+G	ConstantSourceNode	576	cw	iface
+G	CompressionStream	577	cw	iface
+G	CompositionEvent	578	cw	iface
+G	Comment	579	cw	iface
+G	CommandEvent	580	cw	iface
+G	CloseWatcher	581	cw	iface
+G	CloseEvent	582	cw	iface
+G	ClipboardEvent	583	cw	iface
+G	CharacterData	584	cw	iface
+G	CharacterBoundsUpdateEvent	585	cw	iface
+G	ChannelSplitterNode	586	cw	iface
+G	ChannelMergerNode	587	cw	iface
+G	CaretPosition	588	cw	iface
+G	CanvasRenderingContext2D	589	cw	iface
+G	CanvasPattern	590	cw	iface
+G	CanvasGradient	591	cw	iface
+G	CanvasCaptureMediaStreamTrack	592	cw	iface
+G	CSSViewTransitionRule	593	cw	iface
+G	CSSVariableReferenceValue	594	cw	iface
+G	CSSUnparsedValue	595	cw	iface
+G	CSSUnitValue	596	cw	iface
+G	CSSTranslate	597	cw	iface
+G	CSSTransition	598	cw	iface
+G	CSSTransformValue	599	cw	iface
+G	CSSTransformComponent	600	cw	iface
+G	CSSSupportsRule	601	cw	iface
+G	CSSStyleValue	602	cw	iface
+G	CSSStyleSheet	603	cw	iface
+G	CSSStyleRule	604	cw	iface
+G	CSSStyleDeclaration	605	cw	iface
+G	CSSStartingStyleRule	606	cw	iface
+G	CSSSkewY	607	cw	iface
+G	CSSSkewX	608	cw	iface
+G	CSSSkew	609	cw	iface
+G	CSSScopeRule	610	cw	iface
+G	CSSScale	611	cw	iface
+G	CSSRuleList	612	cw	iface
+G	CSSRule	613	cw	iface
+G	CSSRotate	614	cw	iface
+G	CSSPropertyRule	615	cw	iface
+G	CSSPositionValue	616	cw	iface
+G	CSSPositionTryRule	617	cw	iface
+G	CSSPositionTryDescriptors	618	cw	iface
+G	CSSPerspective	619	cw	iface
+G	CSSPageRule	620	cw	iface
+G	CSSNumericValue	621	cw	iface
+G	CSSNumericArray	622	cw	iface
+G	CSSNestedDeclarations	623	cw	iface
+G	CSSNamespaceRule	624	cw	iface
+G	CSSMediaRule	625	cw	iface
+G	CSSMatrixComponent	626	cw	iface
+G	CSSMathValue	627	cw	iface
+G	CSSMathSum	628	cw	iface
+G	CSSMathProduct	629	cw	iface
+G	CSSMathNegate	630	cw	iface
+G	CSSMathMin	631	cw	iface
+G	CSSMathMax	632	cw	iface
+G	CSSMathInvert	633	cw	iface
+G	CSSMathClamp	634	cw	iface
+G	CSSMarginRule	635	cw	iface
+G	CSSLayerStatementRule	636	cw	iface
+G	CSSLayerBlockRule	637	cw	iface
+G	CSSKeywordValue	638	cw	iface
+G	CSSKeyframesRule	639	cw	iface
+G	CSSKeyframeRule	640	cw	iface
+G	CSSImportRule	641	cw	iface
+G	CSSImageValue	642	cw	iface
+G	CSSGroupingRule	643	cw	iface
+G	CSSFontPaletteValuesRule	644	cw	iface
+G	CSSFontFaceRule	645	cw	iface
+G	CSSCounterStyleRule	646	cw	iface
+G	CSSContainerRule	647	cw	iface
+G	CSSConditionRule	648	cw	iface
+G	CSSAnimation	649	cw	iface
+G	CSS	650	cw	obj
+G	CSPViolationReportBody	651	cw	iface
+G	CDATASection	652	cw	iface
+G	ByteLengthQueuingStrategy	653	cw	iface
+G	BrowserCaptureMediaStreamTrack	654	cw	iface
+G	BroadcastChannel	655	cw	iface
+G	BlobEvent	656	cw	iface
+G	Blob	657	cw	iface
+G	BiquadFilterNode	658	cw	iface
+G	BeforeUnloadEvent	659	cw	iface
+G	BeforeInstallPromptEvent	660	cw	iface
+G	BaseAudioContext	661	cw	iface
+G	BarProp	662	cw	iface
+G	AudioWorkletNode	663	cw	iface
+G	AudioSinkInfo	664	cw	iface
+G	AudioScheduledSourceNode	665	cw	iface
+G	AudioProcessingEvent	666	cw	iface
+G	AudioParamMap	667	cw	iface
+G	AudioParam	668	cw	iface
+G	AudioNode	669	cw	iface
+G	AudioListener	670	cw	iface
+G	AudioDestinationNode	671	cw	iface
+G	AudioData	672	cw	iface
+G	AudioContext	673	cw	iface
+G	AudioBufferSourceNode	674	cw	iface
+G	AudioBuffer	675	cw	iface
+G	Attr	676	cw	iface
+G	AnimationTimeline	677	cw	iface
+G	AnimationPlaybackEvent	678	cw	iface
+G	AnimationEvent	679	cw	iface
+G	AnimationEffect	680	cw	iface
+G	Animation	681	cw	iface
+G	AnalyserNode	682	cw	iface
+G	AbstractRange	683	cw	iface
+G	AbortSignal	684	cw	iface
+G	AbortController	685	cw	iface
+G	window	686	e	getter
+G	self	687	ec	getter
+G	document	688	e	getter
+G	name	689	ec	getter
+G	location	690	e	getter
+G	customElements	691	ec	getter
+G	history	692	ec	getter
+G	navigation	693	ec	getter
+G	locationbar	694	ec	getter
+G	menubar	695	ec	getter
+G	personalbar	696	ec	getter
+G	scrollbars	697	ec	getter
+G	statusbar	698	ec	getter
+G	toolbar	699	ec	getter
+G	status	700	ec	getter
+G	closed	701	ec	getter
+G	frames	702	ec	getter
+G	length	703	ec	getter
+G	top	704	e	getter
+G	opener	705	ec	getter
+G	parent	706	ec	getter
+G	frameElement	707	ec	getter
+G	navigator	708	ec	getter
+G	origin	709	ec	getter
+G	external	710	ec	getter
+G	screen	711	ec	getter
+G	innerWidth	712	ec	getter
+G	innerHeight	713	ec	getter
+G	scrollX	714	ec	getter
+G	pageXOffset	715	ec	getter
+G	scrollY	716	ec	getter
+G	pageYOffset	717	ec	getter
+G	visualViewport	718	ec	getter
+G	screenX	719	ec	getter
+G	screenY	720	ec	getter
+G	outerWidth	721	ec	getter
+G	outerHeight	722	ec	getter
+G	devicePixelRatio	723	ec	getter
+G	onpagereveal	724	ec	getter
+G	event	725	ec	getter
+G	clientInformation	726	ec	getter
+G	offscreenBuffering	727	c	getter
+G	screenLeft	728	ec	getter
+G	screenTop	729	ec	getter
+G	styleMedia	730	ec	getter
+G	onsearch	731	ec	getter
+G	onappinstalled	732	ec	getter
+G	onbeforeinstallprompt	733	ec	getter
+G	onabort	734	ec	getter
+G	onbeforeinput	735	ec	getter
+G	onbeforematch	736	ec	getter
+G	onbeforetoggle	737	ec	getter
+G	onblur	738	ec	getter
+G	oncancel	739	ec	getter
+G	oncanplay	740	ec	getter
+G	oncanplaythrough	741	ec	getter
+G	onchange	742	ec	getter
+G	onclick	743	ec	getter
+G	onclose	744	ec	getter
+G	oncommand	745	ec	getter
+G	oncontentvisibilityautostatechange	746	ec	getter
+G	oncontextlost	747	ec	getter
+G	oncontextmenu	748	ec	getter
+G	oncontextrestored	749	ec	getter
+G	oncuechange	750	ec	getter
+G	ondblclick	751	ec	getter
+G	ondrag	752	ec	getter
+G	ondragend	753	ec	getter
+G	ondragenter	754	ec	getter
+G	ondragleave	755	ec	getter
+G	ondragover	756	ec	getter
+G	ondragstart	757	ec	getter
+G	ondrop	758	ec	getter
+G	ondurationchange	759	ec	getter
+G	onemptied	760	ec	getter
+G	onended	761	ec	getter
+G	onerror	762	ec	getter
+G	onfocus	763	ec	getter
+G	onformdata	764	ec	getter
+G	oninput	765	ec	getter
+G	oninvalid	766	ec	getter
+G	onkeydown	767	ec	getter
+G	onkeypress	768	ec	getter
+G	onkeyup	769	ec	getter
+G	onload	770	ec	getter
+G	onloadeddata	771	ec	getter
+G	onloadedmetadata	772	ec	getter
+G	onloadstart	773	ec	getter
+G	onmousedown	774	ec	getter
+G	onmouseenter	775	ec	getter
+G	onmouseleave	776	ec	getter
+G	onmousemove	777	ec	getter
+G	onmouseout	778	ec	getter
+G	onmouseover	779	ec	getter
+G	onmouseup	780	ec	getter
+G	onmousewheel	781	ec	getter
+G	onpause	782	ec	getter
+G	onplay	783	ec	getter
+G	onplaying	784	ec	getter
+G	onprogress	785	ec	getter
+G	onratechange	786	ec	getter
+G	onreset	787	ec	getter
+G	onresize	788	ec	getter
+G	onscroll	789	ec	getter
+G	onscrollend	790	ec	getter
+G	onsecuritypolicyviolation	791	ec	getter
+G	onseeked	792	ec	getter
+G	onseeking	793	ec	getter
+G	onselect	794	ec	getter
+G	onslotchange	795	ec	getter
+G	onstalled	796	ec	getter
+G	onsubmit	797	ec	getter
+G	onsuspend	798	ec	getter
+G	ontimeupdate	799	ec	getter
+G	ontoggle	800	ec	getter
+G	onvolumechange	801	ec	getter
+G	onwaiting	802	ec	getter
+G	onwebkitanimationend	803	ec	getter
+G	onwebkitanimationiteration	804	ec	getter
+G	onwebkitanimationstart	805	ec	getter
+G	onwebkittransitionend	806	ec	getter
+G	onwheel	807	ec	getter
+G	onauxclick	808	ec	getter
+G	ongotpointercapture	809	ec	getter
+G	onlostpointercapture	810	ec	getter
+G	onpointerdown	811	ec	getter
+G	onpointermove	812	ec	getter
+G	onpointerup	813	ec	getter
+G	onpointercancel	814	ec	getter
+G	onpointerover	815	ec	getter
+G	onpointerout	816	ec	getter
+G	onpointerenter	817	ec	getter
+G	onpointerleave	818	ec	getter
+G	onselectstart	819	ec	getter
+G	onselectionchange	820	ec	getter
+G	onanimationcancel	821	ec	getter
+G	onanimationend	822	ec	getter
+G	onanimationiteration	823	ec	getter
+G	onanimationstart	824	ec	getter
+G	ontransitionrun	825	ec	getter
+G	ontransitionstart	826	ec	getter
+G	ontransitionend	827	ec	getter
+G	ontransitioncancel	828	ec	getter
+G	onbeforexrselect	829	ec	getter
+G	onafterprint	830	ec	getter
+G	onbeforeprint	831	ec	getter
+G	onbeforeunload	832	ec	getter
+G	onhashchange	833	ec	getter
+G	onlanguagechange	834	ec	getter
+G	onmessage	835	ec	getter
+G	onmessageerror	836	ec	getter
+G	onoffline	837	ec	getter
+G	ononline	838	ec	getter
+G	onpagehide	839	ec	getter
+G	onpageshow	840	ec	getter
+G	onpopstate	841	ec	getter
+G	onrejectionhandled	842	ec	getter
+G	onstorage	843	ec	getter
+G	onunhandledrejection	844	ec	getter
+G	onunload	845	ec	getter
+G	isSecureContext	846	ec	getter
+G	crossOriginIsolated	847	ec	getter
+G	scheduler	848	ec	getter
+G	performance	849	ec	getter
+G	trustedTypes	850	ec	getter
+G	crypto	851	ec	getter
+G	indexedDB	852	ec	getter
+G	localStorage	853	ec	getter
+G	sessionStorage	854	ec	getter
+G	alert	855	ecw	fn
+G	atob	856	ecw	fn
+G	blur	857	ecw	fn
+G	btoa	858	ecw	fn
+G	cancelAnimationFrame	859	ecw	fn
+G	cancelIdleCallback	860	ecw	fn
+G	captureEvents	861	ecw	fn
+G	clearInterval	862	ecw	fn
+G	clearTimeout	863	ecw	fn
+G	close	864	ecw	fn
+G	confirm	865	ecw	fn
+G	createImageBitmap	866	ecw	fn
+G	fetch	867	ecw	fn
+G	find	868	ecw	fn
+G	focus	869	ecw	fn
+G	getComputedStyle	870	ecw	fn
+G	getSelection	871	ecw	fn
+G	matchMedia	872	ecw	fn
+G	moveBy	873	ecw	fn
+G	moveTo	874	ecw	fn
+G	open	875	ecw	fn
+G	postMessage	876	ecw	fn
+G	print	877	ecw	fn
+G	prompt	878	ecw	fn
+G	queueMicrotask	879	ecw	fn
+G	releaseEvents	880	ecw	fn
+G	reportError	881	ecw	fn
+G	requestAnimationFrame	882	ecw	fn
+G	requestIdleCallback	883	ecw	fn
+G	resizeBy	884	ecw	fn
+G	resizeTo	885	ecw	fn
+G	scroll	886	ecw	fn
+G	scrollBy	887	ecw	fn
+G	scrollTo	888	ecw	fn
+G	setInterval	889	ecw	fn
+G	setTimeout	890	ecw	fn
+G	stop	891	ecw	fn
+G	structuredClone	892	ecw	fn
+G	webkitCancelAnimationFrame	893	ecw	fn
+G	webkitRequestAnimationFrame	894	ecw	fn
+G	Temporal	895	cw	obj
+G	WebAssembly	896	cw	obj
+G	chrome	897	ecw	obj
+G	crashReport	898	ec	getter
+G	cookieStore	899	ec	getter
+G	ondevicemotion	900	ec	getter
+G	ondeviceorientation	901	ec	getter
+G	ondeviceorientationabsolute	902	ec	getter
+G	onpointerrawupdate	903	ec	getter
+G	caches	904	ec	getter
+G	documentPictureInPicture	905	ec	getter
+G	AbsoluteOrientationSensor	906	cw	iface
+G	Accelerometer	907	cw	iface
+G	AudioDecoder	908	cw	iface
+G	AudioEncoder	909	cw	iface
+G	AudioWorklet	910	cw	iface
+G	BatteryManager	911	cw	iface
+G	Cache	912	cw	iface
+G	CacheStorage	913	cw	iface
+G	ClipboardChangeEvent	914	cw	iface
+G	CookieChangeEvent	915	cw	iface
+G	CookieStore	916	cw	iface
+G	CookieStoreManager	917	cw	iface
+G	CreateMonitor	918	cw	iface
+G	Credential	919	cw	iface
+G	CredentialsContainer	920	cw	iface
+G	CryptoKey	921	cw	iface
+G	DeviceMotionEvent	922	cw	iface
+G	DeviceMotionEventAcceleration	923	cw	iface
+G	DeviceMotionEventRotationRate	924	cw	iface
+G	DeviceOrientationEvent	925	cw	iface
+G	FederatedCredential	926	cw	iface
+G	GPU	927	cw	iface
+G	GPUAdapter	928	cw	iface
+G	GPUAdapterInfo	929	cw	iface
+G	GPUBindGroup	930	cw	iface
+G	GPUBindGroupLayout	931	cw	iface
+G	GPUBuffer	932	cw	iface
+G	GPUBufferUsage	933	cw	obj
+G	GPUCanvasContext	934	cw	iface
+G	GPUColorWrite	935	cw	obj
+G	GPUCommandBuffer	936	cw	iface
+G	GPUCommandEncoder	937	cw	iface
+G	GPUCompilationInfo	938	cw	iface
+G	GPUCompilationMessage	939	cw	iface
+G	GPUComputePassEncoder	940	cw	iface
+G	GPUComputePipeline	941	cw	iface
+G	GPUDevice	942	cw	iface
+G	GPUDeviceLostInfo	943	cw	iface
+G	GPUError	944	cw	iface
+G	GPUExternalTexture	945	cw	iface
+G	GPUInternalError	946	cw	iface
+G	GPUMapMode	947	cw	obj
+G	GPUOutOfMemoryError	948	cw	iface
+G	GPUPipelineError	949	cw	iface
+G	GPUPipelineLayout	950	cw	iface
+G	GPUQuerySet	951	cw	iface
+G	GPUQueue	952	cw	iface
+G	GPURenderBundle	953	cw	iface
+G	GPURenderBundleEncoder	954	cw	iface
+G	GPURenderPassEncoder	955	cw	iface
+G	GPURenderPipeline	956	cw	iface
+G	GPUSampler	957	cw	iface
+G	GPUShaderModule	958	cw	iface
+G	GPUShaderStage	959	cw	obj
+G	GPUSupportedFeatures	960	cw	iface
+G	GPUSupportedLimits	961	cw	iface
+G	GPUTexture	962	cw	iface
+G	GPUTextureUsage	963	cw	obj
+G	GPUTextureView	964	cw	iface
+G	GPUUncapturedErrorEvent	965	cw	iface
+G	GPUValidationError	966	cw	iface
+G	GravitySensor	967	cw	iface
+G	Gyroscope	968	cw	iface
+G	IdleDetector	969	cw	iface
+G	ImageCapture	970	cw	iface
+G	ImageDecoder	971	cw	iface
+G	ImageTrack	972	cw	iface
+G	ImageTrackList	973	cw	iface
+G	Keyboard	974	cw	iface
+G	KeyboardLayoutMap	975	cw	iface
+G	LinearAccelerationSensor	976	cw	iface
+G	MIDIAccess	977	cw	iface
+G	MIDIConnectionEvent	978	cw	iface
+G	MIDIInput	979	cw	iface
+G	MIDIInputMap	980	cw	iface
+G	MIDIMessageEvent	981	cw	iface
+G	MIDIOutput	982	cw	iface
+G	MIDIOutputMap	983	cw	iface
+G	MIDIPort	984	cw	iface
+G	MediaDeviceInfo	985	cw	iface
+G	MediaDevices	986	cw	iface
+G	MediaKeyMessageEvent	987	cw	iface
+G	MediaKeySession	988	cw	iface
+G	MediaKeyStatusMap	989	cw	iface
+G	MediaKeySystemAccess	990	cw	iface
+G	MediaKeys	991	cw	iface
+G	NavigationPreloadManager	992	cw	iface
+G	NavigatorManagedData	993	cw	iface
+G	OrientationSensor	994	cw	iface
+G	PasswordCredential	995	cw	iface
+G	ProtectedAudience	996	cw	iface
+G	RelativeOrientationSensor	997	cw	iface
+G	ScreenDetailed	998	cw	iface
+G	ScreenDetails	999	cw	iface
+G	Sensor	1000	cw	iface
+G	SensorErrorEvent	1001	cw	iface
+G	ServiceWorkerRegistration	1002	cw	iface
+G	StorageManager	1003	cw	iface
+G	SubtleCrypto	1004	cw	iface
+G	VideoDecoder	1005	cw	iface
+G	VideoEncoder	1006	cw	iface
+G	VirtualKeyboard	1007	cw	iface
+G	WGSLLanguageFeatures	1008	cw	iface
+G	WebTransport	1009	cw	iface
+G	WebTransportBidirectionalStream	1010	cw	iface
+G	WebTransportDatagramDuplexStream	1011	cw	iface
+G	WebTransportError	1012	cw	iface
+G	Worklet	1013	cw	iface
+G	XRDOMOverlayState	1014	cw	iface
+G	XRLayer	1015	cw	iface
+G	XRWebGLBinding	1016	cw	iface
+G	AudioPlaybackStats	1017	cw	iface
+G	AuthenticatorAssertionResponse	1018	cw	iface
+G	AuthenticatorAttestationResponse	1019	cw	iface
+G	AuthenticatorResponse	1020	cw	iface
+G	PublicKeyCredential	1021	cw	iface
+G	CaptureController	1022	cw	iface
+G	Clipboard	1023	cw	iface
+G	ClipboardItem	1024	cw	iface
+G	Lock	1025	cw	iface
+G	LockManager	1026	cw	iface
+G	ServiceWorker	1027	cw	iface
+G	ServiceWorkerContainer	1028	cw	iface
+G	CrashReportContext	1029	cw	iface
+G	DevicePosture	1030	cw	iface
+G	DigitalCredential	1031	cw	iface
+G	DocumentPictureInPicture	1032	cw	iface
+G	EyeDropper	1033	cw	iface
+G	FetchLaterResult	1034	cw	iface
+G	FileSystemDirectoryHandle	1035	cw	iface
+G	FileSystemFileHandle	1036	cw	iface
+G	FileSystemHandle	1037	cw	iface
+G	FileSystemWritableFileStream	1038	cw	iface
+G	FileSystemObserver	1039	cw	iface
+G	FontData	1040	cw	iface
+G	FragmentDirective	1041	cw	iface
+G	HID	1042	cw	iface
+G	HIDConnectionEvent	1043	cw	iface
+G	HIDDevice	1044	cw	iface
+G	HIDInputReportEvent	1045	cw	iface
+G	IdentityCredential	1046	cw	iface
+G	IdentityCredentialError	1047	cw	iface
+G	IdentityProvider	1048	cw	iface
+G	NavigatorLogin	1049	cw	iface
+G	LanguageDetector	1050	cw	iface
+G	LanguageModel	1051	cw	iface
+G	NotRestoredReasonDetails	1052	cw	iface
+G	NotRestoredReasons	1053	cw	iface
+G	OTPCredential	1054	cw	iface
+G	PaymentAddress	1055	cw	iface
+G	PaymentRequest	1056	cw	iface
+G	PaymentRequestUpdateEvent	1057	cw	iface
+G	PaymentResponse	1058	cw	iface
+G	PaymentManager	1059	cw	iface
+G	PaymentMethodChangeEvent	1060	cw	iface
+G	Presentation	1061	cw	iface
+G	PresentationAvailability	1062	cw	iface
+G	PresentationConnection	1063	cw	iface
+G	PresentationConnectionAvailableEvent	1064	cw	iface
+G	PresentationConnectionCloseEvent	1065	cw	iface
+G	PresentationConnectionList	1066	cw	iface
+G	PresentationReceiver	1067	cw	iface
+G	PresentationRequest	1068	cw	iface
+G	PressureObserver	1069	cw	iface
+G	PressureRecord	1070	cw	iface
+G	Serial	1071	cw	iface
+G	SerialPort	1072	cw	iface
+G	SpeechRecognitionPhrase	1073	cw	iface
+G	StorageBucket	1074	cw	iface
+G	StorageBucketManager	1075	cw	iface
+G	Summarizer	1076	cw	iface
+G	Translator	1077	cw	iface
+G	USB	1078	cw	iface
+G	USBAlternateInterface	1079	cw	iface
+G	USBConfiguration	1080	cw	iface
+G	USBConnectionEvent	1081	cw	iface
+G	USBDevice	1082	cw	iface
+G	USBEndpoint	1083	cw	iface
+G	USBInTransferResult	1084	cw	iface
+G	USBInterface	1085	cw	iface
+G	USBIsochronousInTransferPacket	1086	cw	iface
+G	USBIsochronousInTransferResult	1087	cw	iface
+G	USBIsochronousOutTransferPacket	1088	cw	iface
+G	USBIsochronousOutTransferResult	1089	cw	iface
+G	USBOutTransferResult	1090	cw	iface
+G	WakeLock	1091	cw	iface
+G	WakeLockSentinel	1092	cw	iface
+G	XRAnchor	1093	cw	iface
+G	XRAnchorSet	1094	cw	iface
+G	XRBoundedReferenceSpace	1095	cw	iface
+G	XRCPUDepthInformation	1096	cw	iface
+G	XRCamera	1097	cw	iface
+G	XRDepthInformation	1098	cw	iface
+G	XRFrame	1099	cw	iface
+G	XRHand	1100	cw	iface
+G	XRHitTestResult	1101	cw	iface
+G	XRHitTestSource	1102	cw	iface
+G	XRInputSource	1103	cw	iface
+G	XRInputSourceArray	1104	cw	iface
+G	XRInputSourceEvent	1105	cw	iface
+G	XRInputSourcesChangeEvent	1106	cw	iface
+G	XRJointPose	1107	cw	iface
+G	XRJointSpace	1108	cw	iface
+G	XRLightEstimate	1109	cw	iface
+G	XRLightProbe	1110	cw	iface
+G	XRPose	1111	cw	iface
+G	XRRay	1112	cw	iface
+G	XRReferenceSpace	1113	cw	iface
+G	XRReferenceSpaceEvent	1114	cw	iface
+G	XRRenderState	1115	cw	iface
+G	XRRigidTransform	1116	cw	iface
+G	XRSession	1117	cw	iface
+G	XRSessionEvent	1118	cw	iface
+G	XRSpace	1119	cw	iface
+G	XRSystem	1120	cw	iface
+G	XRTransientInputHitTestResult	1121	cw	iface
+G	XRTransientInputHitTestSource	1122	cw	iface
+G	XRView	1123	cw	iface
+G	XRViewerPose	1124	cw	iface
+G	XRViewport	1125	cw	iface
+G	XRWebGLDepthInformation	1126	cw	iface
+G	XRWebGLLayer	1127	cw	iface
+G	XRCompositionLayer	1128	cw	iface
+G	XRProjectionLayer	1129	cw	iface
+G	XRCubeLayer	1130	cw	iface
+G	XRCylinderLayer	1131	cw	iface
+G	XREquirectLayer	1132	cw	iface
+G	XRLayerEvent	1133	cw	iface
+G	XRQuadLayer	1134	cw	iface
+G	XRSubImage	1135	cw	iface
+G	XRWebGLSubImage	1136	cw	iface
+G	XRPlane	1137	cw	iface
+G	XRPlaneSet	1138	cw	iface
+G	XRVisibilityMaskChangeEvent	1139	cw	iface
+G	XSLTProcessor	1140	cw	iface
+G	fetchLater	1141	ecw	fn
+G	getScreenDetails	1142	ecw	fn
+G	queryLocalFonts	1143	ecw	fn
+G	showDirectoryPicker	1144	ecw	fn
+G	showOpenFilePicker	1145	ecw	fn
+G	showSaveFilePicker	1146	ecw	fn
+G	originAgentCluster	1147	ec	getter
+G	viewport	1148	ec	getter
+G	onpageswap	1149	ec	getter
+G	credentialless	1150	ec	getter
+G	fence	1151	ec	getter
+G	launchQueue	1152	ec	getter
+G	speechSynthesis	1153	ec	getter
+G	onscrollsnapchange	1154	ec	getter
+G	onscrollsnapchanging	1155	ec	getter
+G	ongamepadconnected	1156	ec	getter
+G	ongamepaddisconnected	1157	ec	getter
+G	AnimationTrigger	1158	cw	iface
+G	BackgroundFetchManager	1159	cw	iface
+G	BackgroundFetchRecord	1160	cw	iface
+G	BackgroundFetchRegistration	1161	cw	iface
+G	CSSFontFeatureValuesRule	1162	cw	iface
+G	CSSFunctionDeclarations	1163	cw	iface
+G	CSSFunctionDescriptors	1164	cw	iface
+G	CSSFunctionRule	1165	cw	iface
+G	CSSPseudoElement	1166	cw	iface
+G	ChapterInformation	1167	cw	iface
+G	CropTarget	1168	cw	iface
+G	DocumentPictureInPictureEvent	1169	cw	iface
+G	Fence	1170	cw	iface
+G	FencedFrameConfig	1171	cw	iface
+G	HTMLFencedFrameElement	1172	cw	iface
+G	HTMLCameraElement	1173	cw	iface
+G	HTMLMicrophoneElement	1174	cw	iface
+G	HTMLGeolocationElement	1175	cw	iface
+G	HTMLUserMediaElement	1176	cw	iface
+G	IntegrityViolationReportBody	1177	cw	iface
+G	LaunchParams	1178	cw	iface
+G	LaunchQueue	1179	cw	iface
+G	MediaMetadata	1180	cw	iface
+G	MediaSession	1181	cw	iface
+G	NodeRange	1182	cw	iface
+G	OpaqueRange	1183	cw	iface
+G	Notification	1184	cw	iface
+G	Origin	1185	cw	iface
+G	PageSwapEvent	1186	cw	iface
+G	PerformanceLongAnimationFrameTiming	1187	cw	iface
+G	PerformanceScriptTiming	1188	cw	iface
+G	RTCDataChannel	1189	cw	iface
+G	PeriodicSyncManager	1190	cw	iface
+G	Profiler	1191	cw	iface
+G	PushManager	1192	cw	iface
+G	PushSubscription	1193	cw	iface
+G	PushSubscriptionOptions	1194	cw	iface
+G	QuotaExceededError	1195	cw	iface
+G	RTCRtpScriptTransform	1196	cw	iface
+G	RemotePlayback	1197	cw	iface
+G	RestrictionTarget	1198	cw	iface
+G	Sanitizer	1199	cw	iface
+G	SharedWorker	1200	cw	iface
+G	SnapEvent	1201	cw	iface
+G	SpeechGrammar	1202	cw	iface
+G	SpeechGrammarList	1203	cw	iface
+G	SpeechRecognition	1204	cw	iface
+G	SpeechRecognitionErrorEvent	1205	cw	iface
+G	SpeechRecognitionEvent	1206	cw	iface
+G	SpeechSynthesis	1207	cw	iface
+G	SpeechSynthesisErrorEvent	1208	cw	iface
+G	SpeechSynthesisEvent	1209	cw	iface
+G	SpeechSynthesisUtterance	1210	cw	iface
+G	SpeechSynthesisVoice	1211	cw	iface
+G	TimelineTrigger	1212	cw	iface
+G	TimelineTriggerRange	1213	cw	iface
+G	TimelineTriggerRangeList	1214	cw	iface
+G	Viewport	1215	cw	iface
+G	WebSocketError	1216	cw	iface
+G	WebSocketStream	1217	cw	iface
+G	webkitSpeechGrammar	1218	cw	alias:SpeechGrammar
+G	webkitSpeechGrammarList	1219	cw	alias:SpeechGrammarList
+G	webkitSpeechRecognition	1220	cw	alias:SpeechRecognition
+G	webkitSpeechRecognitionError	1221	cw	alias:SpeechRecognitionErrorEvent
+G	webkitSpeechRecognitionEvent	1222	cw	alias:SpeechRecognitionEvent
+G	requestResize	1223	ecw	fn
+G	webkitRequestFileSystem	1224	ecw	fn
+G	webkitResolveLocalFileSystemURL	1225	ecw	fn
+
+# Values referenced: the global names, their order and the members of
+# their prototypes as Chromium 156 (Linux, headless) reports them through
+# Object.getOwnPropertyNames; the names are those of the WHATWG and W3C
+# specifications that define the interfaces.
+I	Option	HTMLElement	0	new	shares:HTMLOptionElement
+I	XMLSerializer	Object	0	new
+I	WritableStreamDefaultWriter	Object	1	new
+I	WritableStreamDefaultController	Object	0	illegal
+I	WritableStream	Object	0	new
+I	VisibilityStateEntry	PerformanceEntry	0	illegal
+I	TrustedTypePolicyFactory	Object	0	illegal
+I	TrustedTypePolicy	Object	0	illegal
+I	TrustedScriptURL	Object	0	illegal
+I	TrustedScript	Object	0	illegal
+I	TrustedHTML	Object	0	illegal
+I	TransformStreamDefaultController	Object	0	illegal
+I	TransformStream	Object	0	new
+I	TouchList	Object	0	illegal
+I	TouchEvent	UIEvent	1	new
+I	Touch	Object	1	new
+I	ToggleEvent	Event	1	new
+I	TextEvent	UIEvent	0	illegal
+I	TextEncoderStream	Object	0	new
+I	TextDecoderStream	Object	0	new
+I	TaskSignal	AbortSignal	0	illegal
+I	TaskPriorityChangeEvent	Event	2	new
+I	TaskController	AbortController	0	new
+I	TaskAttributionTiming	PerformanceEntry	0	illegal
+I	StaticRange	NodeRange	1	new
+I	ScreenOrientation	EventTarget	0	illegal
+I	Scheduling	Object	0	illegal
+I	Scheduler	Object	0	illegal
+I	SVGViewElement	SVGElement	0	illegal
+I	SVGUnitTypes	Object	0	illegal
+I	SVGTransformList	Object	0	illegal
+I	SVGTransform	Object	0	illegal
+I	SVGTitleElement	SVGElement	0	illegal
+I	SVGSymbolElement	SVGGraphicsElement	0	illegal
+I	SVGSwitchElement	SVGGraphicsElement	0	illegal
+I	SVGStringList	Object	0	illegal
+I	SVGStopElement	SVGElement	0	illegal
+I	SVGSetElement	SVGAnimationElement	0	illegal
+I	SVGScriptElement	SVGElement	0	illegal
+I	SVGSVGElement	SVGGraphicsElement	0	illegal
+I	SVGRect	Object	0	illegal
+I	SVGRadialGradientElement	SVGGradientElement	0	illegal
+I	SVGPreserveAspectRatio	Object	0	illegal
+I	SVGPolylineElement	SVGGeometryElement	0	illegal
+I	SVGPolygonElement	SVGGeometryElement	0	illegal
+I	SVGPointList	Object	0	illegal
+I	SVGPoint	Object	0	illegal
+I	SVGPatternElement	SVGElement	0	illegal
+I	SVGPathElement	SVGGeometryElement	0	illegal
+I	SVGNumberList	Object	0	illegal
+I	SVGNumber	Object	0	illegal
+I	SVGMetadataElement	SVGElement	0	illegal
+I	SVGMatrix	Object	0	illegal
+I	SVGMaskElement	SVGElement	0	illegal
+I	SVGMarkerElement	SVGElement	0	illegal
+I	SVGMPathElement	SVGElement	0	illegal
+I	SVGLinearGradientElement	SVGGradientElement	0	illegal
+I	SVGLineElement	SVGGeometryElement	0	illegal
+I	SVGLengthList	Object	0	illegal
+I	SVGGradientElement	SVGElement	0	illegal
+I	SVGGElement	SVGGraphicsElement	0	illegal
+I	SVGForeignObjectElement	SVGGraphicsElement	0	illegal
+I	SVGFilterElement	SVGElement	0	illegal
+I	SVGFETurbulenceElement	SVGElement	0	illegal
+I	SVGFETileElement	SVGElement	0	illegal
+I	SVGFESpotLightElement	SVGElement	0	illegal
+I	SVGFESpecularLightingElement	SVGElement	0	illegal
+I	SVGFEPointLightElement	SVGElement	0	illegal
+I	SVGFEOffsetElement	SVGElement	0	illegal
+I	SVGFEMorphologyElement	SVGElement	0	illegal
+I	SVGFEMergeNodeElement	SVGElement	0	illegal
+I	SVGFEMergeElement	SVGElement	0	illegal
+I	SVGFEImageElement	SVGElement	0	illegal
+I	SVGFEGaussianBlurElement	SVGElement	0	illegal
+I	SVGFEFuncRElement	SVGComponentTransferFunctionElement	0	illegal
+I	SVGFEFuncGElement	SVGComponentTransferFunctionElement	0	illegal
+I	SVGFEFuncBElement	SVGComponentTransferFunctionElement	0	illegal
+I	SVGFEFuncAElement	SVGComponentTransferFunctionElement	0	illegal
+I	SVGFEFloodElement	SVGElement	0	illegal
+I	SVGFEDropShadowElement	SVGElement	0	illegal
+I	SVGFEDistantLightElement	SVGElement	0	illegal
+I	SVGFEDisplacementMapElement	SVGElement	0	illegal
+I	SVGFEDiffuseLightingElement	SVGElement	0	illegal
+I	SVGFEConvolveMatrixElement	SVGElement	0	illegal
+I	SVGFECompositeElement	SVGElement	0	illegal
+I	SVGFEComponentTransferElement	SVGElement	0	illegal
+I	SVGFEColorMatrixElement	SVGElement	0	illegal
+I	SVGFEBlendElement	SVGElement	0	illegal
+I	SVGEllipseElement	SVGGeometryElement	0	illegal
+I	SVGDescElement	SVGElement	0	illegal
+I	SVGDefsElement	SVGGraphicsElement	0	illegal
+I	SVGComponentTransferFunctionElement	SVGElement	0	illegal
+I	SVGClipPathElement	SVGElement	0	illegal
+I	SVGCircleElement	SVGGeometryElement	0	illegal
+I	SVGAnimationElement	SVGElement	0	illegal
+I	SVGAnimatedTransformList	Object	0	illegal
+I	SVGAnimatedRect	Object	0	illegal
+I	SVGAnimatedPreserveAspectRatio	Object	0	illegal
+I	SVGAnimatedNumberList	Object	0	illegal
+I	SVGAnimatedNumber	Object	0	illegal
+I	SVGAnimatedLengthList	Object	0	illegal
+I	SVGAnimatedInteger	Object	0	illegal
+I	SVGAnimatedEnumeration	Object	0	illegal
+I	SVGAnimatedBoolean	Object	0	illegal
+I	SVGAnimatedAngle	Object	0	illegal
+I	SVGAnimateTransformElement	SVGAnimationElement	0	illegal
+I	SVGAnimateMotionElement	SVGAnimationElement	0	illegal
+I	SVGAnimateElement	SVGAnimationElement	0	illegal
+I	SVGAngle	Object	0	illegal
+I	ReadableStreamBYOBRequest	Object	0	illegal
+I	ReadableStreamBYOBReader	Object	1	new
+I	ReadableByteStreamController	Object	0	illegal
+I	PerformanceTiming	Object	0	illegal
+I	PerformanceServerTiming	Object	0	illegal
+I	PerformanceResourceTiming	PerformanceEntry	0	illegal
+I	PerformanceNavigationTiming	PerformanceResourceTiming	0	illegal
+I	PerformanceNavigation	Object	0	illegal
+I	PerformanceMeasure	PerformanceEntry	0	illegal
+I	PerformanceLongTaskTiming	PerformanceEntry	0	illegal
+I	PerformanceElementTiming	PerformanceEntry	0	illegal
+I	NetworkInformation	EventTarget	0	illegal
+I	LayoutShiftAttribution	Object	0	illegal
+I	LayoutShift	PerformanceEntry	0	illegal
+I	InteractionContentfulPaint	PerformanceEntry	0	illegal
+I	InputEvent	UIEvent	1	new
+I	HTMLParagraphElement	HTMLElement	0	illegal
+I	HTMLObjectElement	HTMLElement	0	illegal
+I	HTMLMediaElement	HTMLElement	0	illegal
+I	GeolocationPositionError	Object	0	illegal
+I	GeolocationPosition	Object	0	illegal
+I	GeolocationCoordinates	Object	0	illegal
+I	Geolocation	Object	0	illegal
+I	GamepadHapticActuator	Object	0	illegal
+I	GamepadEvent	Event	1	new
+I	GamepadButton	Object	0	illegal
+I	Gamepad	Object	0	illegal
+I	FileList	Object	0	illegal
+I	External	Object	0	illegal
+I	EventCounts	Object	0	illegal
+I	DecompressionStream	Object	1	new
+I	DOMStringList	Object	0	illegal
+I	DOMRectReadOnly	Object	0	new
+I	DOMQuad	Object	0	new
+I	DOMMatrixReadOnly	Object	0	new
+I	DOMMatrix	DOMMatrixReadOnly	0	new
+I	DOMError	Object	1	new
+I	CustomElementRegistry	Object	0	new
+I	Crypto	Object	0	illegal
+I	CountQueuingStrategy	Object	1	new
+I	ContentVisibilityAutoStateChangeEvent	Event	1	new
+I	CompressionStream	Object	1	new
+I	CompositionEvent	UIEvent	1	new
+I	CommandEvent	Event	1	new
+I	CloseEvent	Event	1	new
+I	CSSVariableReferenceValue	Object	1	new
+I	CSSUnparsedValue	CSSStyleValue	1	new
+I	CSSUnitValue	CSSNumericValue	2	new
+I	CSSTranslate	CSSTransformComponent	2	new
+I	CSSTransition	Animation	0	illegal
+I	CSSTransformValue	CSSStyleValue	1	new
+I	CSSTransformComponent	Object	0	illegal
+I	CSSStyleValue	Object	0	illegal
+I	CSSSkewY	CSSTransformComponent	1	new
+I	CSSSkewX	CSSTransformComponent	1	new
+I	CSSSkew	CSSTransformComponent	2	new
+I	CSSScale	CSSTransformComponent	2	new
+I	CSSRotate	CSSTransformComponent	1	new
+I	CSSPositionValue	CSSStyleValue	2	new
+I	CSSPerspective	CSSTransformComponent	1	new
+I	CSSNumericValue	CSSStyleValue	0	illegal
+I	CSSNumericArray	Object	0	illegal
+I	CSSMatrixComponent	CSSTransformComponent	1	new
+I	CSSMathValue	CSSNumericValue	0	illegal
+I	CSSMathSum	CSSMathValue	0	new
+I	CSSMathProduct	CSSMathValue	0	new
+I	CSSMathNegate	CSSMathValue	1	new
+I	CSSMathMin	CSSMathValue	0	new
+I	CSSMathMax	CSSMathValue	0	new
+I	CSSMathInvert	CSSMathValue	1	new
+I	CSSMathClamp	CSSMathValue	3	new
+I	CSSMarginRule	CSSRule	0	illegal
+I	CSSKeywordValue	CSSStyleValue	1	new
+I	CSSImageValue	CSSStyleValue	0	illegal
+I	CSSFontPaletteValuesRule	CSSRule	0	illegal
+I	CSSAnimation	Animation	0	illegal
+I	CSS	-	-	namespace
+I	ByteLengthQueuingStrategy	Object	1	new
+I	BeforeUnloadEvent	Event	0	illegal
+I	BarProp	Object	0	illegal
+I	AbsoluteOrientationSensor	OrientationSensor	0	new
+I	Accelerometer	Sensor	0	new
+I	DeviceMotionEvent	Event	1	new
+I	DeviceMotionEventAcceleration	Object	0	illegal
+I	DeviceMotionEventRotationRate	Object	0	illegal
+I	DeviceOrientationEvent	Event	1	new
+I	FederatedCredential	Credential	1	new
+I	GPU	Object	0	illegal
+I	GPUAdapter	Object	0	illegal
+I	GPUAdapterInfo	Object	0	illegal
+I	GPUBindGroup	Object	0	illegal
+I	GPUBindGroupLayout	Object	0	illegal
+I	GPUBuffer	Object	0	illegal
+I	GPUBufferUsage	-	-	namespace
+I	GPUCanvasContext	Object	0	illegal
+I	GPUColorWrite	-	-	namespace
+I	GPUCommandBuffer	Object	0	illegal
+I	GPUCommandEncoder	Object	0	illegal
+I	GPUCompilationInfo	Object	0	illegal
+I	GPUCompilationMessage	Object	0	illegal
+I	GPUComputePassEncoder	Object	0	illegal
+I	GPUComputePipeline	Object	0	illegal
+I	GPUDevice	EventTarget	0	illegal
+I	GPUDeviceLostInfo	Object	0	illegal
+I	GPUError	Object	0	illegal
+I	GPUExternalTexture	Object	0	illegal
+I	GPUInternalError	GPUError	1	new
+I	GPUMapMode	-	-	namespace
+I	GPUOutOfMemoryError	GPUError	1	new
+I	GPUPipelineError	DOMException	1	new
+I	GPUPipelineLayout	Object	0	illegal
+I	GPUQuerySet	Object	0	illegal
+I	GPUQueue	Object	0	illegal
+I	GPURenderBundle	Object	0	illegal
+I	GPURenderBundleEncoder	Object	0	illegal
+I	GPURenderPassEncoder	Object	0	illegal
+I	GPURenderPipeline	Object	0	illegal
+I	GPUSampler	Object	0	illegal
+I	GPUShaderModule	Object	0	illegal
+I	GPUShaderStage	-	-	namespace
+I	GPUSupportedFeatures	Object	0	illegal
+I	GPUSupportedLimits	Object	0	illegal
+I	GPUTexture	Object	0	illegal
+I	GPUTextureUsage	-	-	namespace
+I	GPUTextureView	Object	0	illegal
+I	GPUUncapturedErrorEvent	Event	2	new
+I	GPUValidationError	GPUError	1	new
+I	GravitySensor	Accelerometer	0	new
+I	Gyroscope	Sensor	0	new
+I	LinearAccelerationSensor	Accelerometer	0	new
+I	MIDIAccess	EventTarget	0	illegal
+I	MIDIConnectionEvent	Event	1	new
+I	MIDIInput	MIDIPort	0	illegal
+I	MIDIInputMap	Object	0	illegal
+I	MIDIMessageEvent	Event	1	new
+I	MIDIOutput	MIDIPort	0	illegal
+I	MIDIOutputMap	Object	0	illegal
+I	MIDIPort	EventTarget	0	illegal
+I	OrientationSensor	Sensor	0	illegal
+I	PasswordCredential	Credential	1	new
+I	RelativeOrientationSensor	OrientationSensor	0	new
+I	Sensor	EventTarget	0	illegal
+I	SensorErrorEvent	Event	2	new
+I	StorageManager	Object	0	illegal
+I	XRDOMOverlayState	Object	0	illegal
+I	XRLayer	EventTarget	0	illegal
+I	XRWebGLBinding	Object	2	new
+I	Lock	Object	0	illegal
+I	LockManager	Object	0	illegal
+I	HID	EventTarget	0	illegal
+I	HIDConnectionEvent	Event	2	new
+I	HIDDevice	EventTarget	0	illegal
+I	HIDInputReportEvent	Event	0	illegal
+I	PaymentAddress	Object	0	illegal
+I	PaymentRequest	EventTarget	1	new
+I	PaymentRequestUpdateEvent	Event	1	new
+I	PaymentResponse	EventTarget	0	illegal
+I	PaymentMethodChangeEvent	PaymentRequestUpdateEvent	1	new
+I	Presentation	Object	0	illegal
+I	PresentationAvailability	EventTarget	0	illegal
+I	PresentationConnection	EventTarget	0	illegal
+I	PresentationConnectionAvailableEvent	Event	2	new
+I	PresentationConnectionCloseEvent	Event	2	new
+I	PresentationConnectionList	EventTarget	0	illegal
+I	PresentationReceiver	Object	0	illegal
+I	PresentationRequest	EventTarget	1	new
+I	Serial	EventTarget	0	illegal
+I	SerialPort	EventTarget	0	illegal
+I	SpeechRecognitionPhrase	Object	1	new
+I	USB	EventTarget	0	illegal
+I	USBAlternateInterface	Object	2	new
+I	USBConfiguration	Object	2	new
+I	USBConnectionEvent	Event	2	new
+I	USBDevice	Object	0	illegal
+I	USBEndpoint	Object	3	new
+I	USBInTransferResult	Object	1	new
+I	USBInterface	Object	2	new
+I	USBIsochronousInTransferPacket	Object	1	new
+I	USBIsochronousInTransferResult	Object	1	new
+I	USBIsochronousOutTransferPacket	Object	1	new
+I	USBIsochronousOutTransferResult	Object	1	new
+I	USBOutTransferResult	Object	1	new
+I	XRAnchor	Object	0	illegal
+I	XRAnchorSet	Object	0	illegal
+I	XRBoundedReferenceSpace	XRReferenceSpace	0	illegal
+I	XRCPUDepthInformation	XRDepthInformation	0	illegal
+I	XRCamera	Object	0	illegal
+I	XRDepthInformation	Object	0	illegal
+I	XRFrame	Object	0	illegal
+I	XRHand	Object	0	illegal
+I	XRHitTestResult	Object	0	illegal
+I	XRHitTestSource	Object	0	illegal
+I	XRInputSource	Object	0	illegal
+I	XRInputSourceArray	Object	0	illegal
+I	XRInputSourceEvent	Event	2	new
+I	XRInputSourcesChangeEvent	Event	2	new
+I	XRJointPose	XRPose	0	illegal
+I	XRJointSpace	XRSpace	0	illegal
+I	XRLightEstimate	Object	0	illegal
+I	XRLightProbe	EventTarget	0	illegal
+I	XRPose	Object	0	illegal
+I	XRRay	Object	0	new
+I	XRReferenceSpace	XRSpace	0	illegal
+I	XRReferenceSpaceEvent	Event	2	new
+I	XRRenderState	Object	0	illegal
+I	XRRigidTransform	Object	0	new
+I	XRSession	EventTarget	0	illegal
+I	XRSessionEvent	Event	2	new
+I	XRSpace	EventTarget	0	illegal
+I	XRSystem	EventTarget	0	illegal
+I	XRTransientInputHitTestResult	Object	0	illegal
+I	XRTransientInputHitTestSource	Object	0	illegal
+I	XRView	Object	0	illegal
+I	XRViewerPose	XRPose	0	illegal
+I	XRViewport	Object	0	illegal
+I	XRWebGLDepthInformation	XRDepthInformation	0	illegal
+I	XRWebGLLayer	XRLayer	2	new
+I	XRCompositionLayer	XRLayer	0	illegal
+I	XRProjectionLayer	XRCompositionLayer	0	illegal
+I	XRCubeLayer	XRCompositionLayer	0	illegal
+I	XRCylinderLayer	XRCompositionLayer	0	illegal
+I	XREquirectLayer	XRCompositionLayer	0	illegal
+I	XRLayerEvent	Event	2	new
+I	XRQuadLayer	XRCompositionLayer	0	illegal
+I	XRSubImage	Object	0	illegal
+I	XRWebGLSubImage	XRSubImage	0	illegal
+I	XRPlane	Object	0	illegal
+I	XRPlaneSet	Object	0	illegal
+I	XRVisibilityMaskChangeEvent	Event	2	new
+I	CSSFontFeatureValuesRule	CSSRule	0	illegal
+I	Notification	EventTarget	1	new
+I	PerformanceLongAnimationFrameTiming	PerformanceEntry	0	illegal
+I	PerformanceScriptTiming	PerformanceEntry	0	illegal
+I	QuotaExceededError	DOMException	0	new
+I	SpeechGrammar	Object	0	new
+I	SpeechGrammarList	Object	0	new
+I	SpeechRecognition	EventTarget	0	new
+I	SpeechRecognitionErrorEvent	Event	1	new
+I	SpeechRecognitionEvent	Event	1	new
+I	SpeechSynthesis	EventTarget	0	illegal
+I	SpeechSynthesisErrorEvent	SpeechSynthesisEvent	2	new
+I	SpeechSynthesisEvent	Event	2	new
+I	SpeechSynthesisUtterance	EventTarget	0	new
+I	SpeechSynthesisVoice	Object	0	illegal
+
+# Values referenced: the global names, their order and the members of
+# their prototypes as Chromium 156 (Linux, headless) reports them through
+# Object.getOwnPropertyNames; the names are those of the WHATWG and W3C
+# specifications that define the interfaces.
+P	XMLSerializer	serializeToString	op	1	-
+P	XMLSerializer	constructor	op	0	-
+P	WritableStreamDefaultWriter	closed	attr	-	Promise<undefined>
+P	WritableStreamDefaultWriter	desiredSize	attr	-	unrestricted double?
+P	WritableStreamDefaultWriter	ready	attr	-	Promise<undefined>
+P	WritableStreamDefaultWriter	abort	op	0	-
+P	WritableStreamDefaultWriter	close	op	0	-
+P	WritableStreamDefaultWriter	releaseLock	op	0	-
+P	WritableStreamDefaultWriter	write	op	0	-
+P	WritableStreamDefaultWriter	constructor	op	1	-
+P	WritableStreamDefaultController	signal	attr	-	AbortSignal
+P	WritableStreamDefaultController	error	op	0	-
+P	WritableStreamDefaultController	constructor	op	0	-
+P	WritableStream	locked	attr	-	boolean
+P	WritableStream	abort	op	0	-
+P	WritableStream	close	op	0	-
+P	WritableStream	getWriter	op	0	-
+P	WritableStream	constructor	op	0	-
+P	VisibilityStateEntry	constructor	op	0	-
+P	TrustedTypePolicyFactory	emptyHTML	attr	-	TrustedHTML
+P	TrustedTypePolicyFactory	emptyScript	attr	-	TrustedScript
+P	TrustedTypePolicyFactory	defaultPolicy	attr	-	TrustedTypePolicy?
+P	TrustedTypePolicyFactory	createPolicy	op	1	-
+P	TrustedTypePolicyFactory	getAttributeType	op	2	-
+P	TrustedTypePolicyFactory	getPropertyType	op	2	-
+P	TrustedTypePolicyFactory	getTypeMapping	op	0	-
+P	TrustedTypePolicyFactory	isHTML	op	1	-
+P	TrustedTypePolicyFactory	isScript	op	1	-
+P	TrustedTypePolicyFactory	isScriptURL	op	1	-
+P	TrustedTypePolicyFactory	constructor	op	0	-
+P	TrustedTypePolicy	name	attr	-	DOMString
+P	TrustedTypePolicy	createHTML	op	1	-
+P	TrustedTypePolicy	createScript	op	1	-
+P	TrustedTypePolicy	createScriptURL	op	1	-
+P	TrustedTypePolicy	constructor	op	0	-
+P	TrustedScriptURL	toJSON	op	0	-
+P	TrustedScriptURL	toString	op	0	-
+P	TrustedScriptURL	constructor	op	0	-
+P	TrustedScript	toJSON	op	0	-
+P	TrustedScript	toString	op	0	-
+P	TrustedScript	constructor	op	0	-
+P	TrustedHTML	toJSON	op	0	-
+P	TrustedHTML	toString	op	0	-
+P	TrustedHTML	constructor	op	0	-
+P	TransformStreamDefaultController	desiredSize	attr	-	unrestricted double?
+P	TransformStreamDefaultController	enqueue	op	0	-
+P	TransformStreamDefaultController	error	op	0	-
+P	TransformStreamDefaultController	terminate	op	0	-
+P	TransformStreamDefaultController	constructor	op	0	-
+P	TransformStream	readable	attr	-	ReadableStream
+P	TransformStream	writable	attr	-	WritableStream
+P	TransformStream	constructor	op	0	-
+P	TouchList	length	attr	-	unsigned long
+P	TouchList	item	op	1	-
+P	TouchList	constructor	op	0	-
+P	TouchList	@@iterator	op	0	-
+P	TouchEvent	touches	attr	-	TouchList
+P	TouchEvent	targetTouches	attr	-	TouchList
+P	TouchEvent	changedTouches	attr	-	TouchList
+P	TouchEvent	altKey	attr	-	boolean
+P	TouchEvent	metaKey	attr	-	boolean
+P	TouchEvent	ctrlKey	attr	-	boolean
+P	TouchEvent	shiftKey	attr	-	boolean
+P	TouchEvent	constructor	op	1	-
+P	Touch	identifier	attr	-	long
+P	Touch	target	attr	-	EventTarget
+P	Touch	screenX	attr	-	double
+P	Touch	screenY	attr	-	double
+P	Touch	clientX	attr	-	double
+P	Touch	clientY	attr	-	double
+P	Touch	pageX	attr	-	double
+P	Touch	pageY	attr	-	double
+P	Touch	radiusX	attr	-	float
+P	Touch	radiusY	attr	-	float
+P	Touch	rotationAngle	attr	-	float
+P	Touch	force	attr	-	float
+P	Touch	constructor	op	1	-
+P	ToggleEvent	oldState	attr	-	DOMString
+P	ToggleEvent	newState	attr	-	DOMString
+P	ToggleEvent	source	attr	-	Element?
+P	ToggleEvent	constructor	op	1	-
+P	TextEvent	data	attr	-	DOMString
+P	TextEvent	initTextEvent	op	1	-
+P	TextEvent	constructor	op	0	-
+P	TextEncoderStream	encoding	attr	-	DOMString
+P	TextEncoderStream	readable	attr	-	ReadableStream
+P	TextEncoderStream	writable	attr	-	WritableStream
+P	TextEncoderStream	constructor	op	0	-
+P	TextDecoderStream	encoding	attr	-	DOMString
+P	TextDecoderStream	fatal	attr	-	boolean
+P	TextDecoderStream	ignoreBOM	attr	-	boolean
+P	TextDecoderStream	readable	attr	-	ReadableStream
+P	TextDecoderStream	writable	attr	-	WritableStream
+P	TextDecoderStream	constructor	op	0	-
+P	TaskSignal	priority	attr	-	TaskPriority
+P	TaskSignal	onprioritychange	attr-rw	-	EventHandler
+P	TaskSignal	constructor	op	0	-
+P	TaskPriorityChangeEvent	previousPriority	attr	-	TaskPriority
+P	TaskPriorityChangeEvent	constructor	op	2	-
+P	TaskController	setPriority	op	1	-
+P	TaskController	constructor	op	0	-
+P	TaskAttributionTiming	containerType	attr	-	DOMString
+P	TaskAttributionTiming	containerSrc	attr	-	DOMString
+P	TaskAttributionTiming	containerId	attr	-	DOMString
+P	TaskAttributionTiming	containerName	attr	-	DOMString
+P	TaskAttributionTiming	toJSON	op	0	-
+P	TaskAttributionTiming	constructor	op	0	-
+P	StaticRange	constructor	op	1	-
+P	ScreenOrientation	angle	attr	-	unsigned short
+P	ScreenOrientation	type	attr	-	OrientationType
+P	ScreenOrientation	onchange	attr-rw	-	EventHandler
+P	ScreenOrientation	lock	op	1	-
+P	ScreenOrientation	unlock	op	0	-
+P	ScreenOrientation	constructor	op	0	-
+P	Scheduling	isInputPending	op	0	-
+P	Scheduling	constructor	op	0	-
+P	Scheduler	postTask	op	1	-
+P	Scheduler	yield	op	0	-
+P	Scheduler	constructor	op	0	-
+P	SVGViewElement	viewBox	attr	-	SVGAnimatedRect
+P	SVGViewElement	preserveAspectRatio	attr	-	SVGAnimatedPreserveAspectRatio
+P	SVGViewElement	zoomAndPan	attr-rw	-	unsigned short
+P	SVGViewElement	SVG_ZOOMANDPAN_UNKNOWN	const	0	-
+P	SVGViewElement	SVG_ZOOMANDPAN_DISABLE	const	1	-
+P	SVGViewElement	SVG_ZOOMANDPAN_MAGNIFY	const	2	-
+P	SVGViewElement	constructor	op	0	-
+P	SVGUnitTypes	SVG_UNIT_TYPE_UNKNOWN	const	0	-
+P	SVGUnitTypes	SVG_UNIT_TYPE_USERSPACEONUSE	const	1	-
+P	SVGUnitTypes	SVG_UNIT_TYPE_OBJECTBOUNDINGBOX	const	2	-
+P	SVGUnitTypes	constructor	op	0	-
+P	SVGTransformList	length	attr	-	unsigned long
+P	SVGTransformList	numberOfItems	attr	-	unsigned long
+P	SVGTransformList	appendItem	op	1	-
+P	SVGTransformList	clear	op	0	-
+P	SVGTransformList	consolidate	op	0	-
+P	SVGTransformList	createSVGTransformFromMatrix	op	1	-
+P	SVGTransformList	getItem	op	1	-
+P	SVGTransformList	initialize	op	1	-
+P	SVGTransformList	insertItemBefore	op	2	-
+P	SVGTransformList	removeItem	op	1	-
+P	SVGTransformList	replaceItem	op	2	-
+P	SVGTransformList	constructor	op	0	-
+P	SVGTransformList	@@iterator	op	0	-
+P	SVGTransform	type	attr	-	unsigned short
+P	SVGTransform	matrix	attr	-	SVGMatrix
+P	SVGTransform	angle	attr	-	float
+P	SVGTransform	SVG_TRANSFORM_UNKNOWN	const	0	-
+P	SVGTransform	SVG_TRANSFORM_MATRIX	const	1	-
+P	SVGTransform	SVG_TRANSFORM_TRANSLATE	const	2	-
+P	SVGTransform	SVG_TRANSFORM_SCALE	const	3	-
+P	SVGTransform	SVG_TRANSFORM_ROTATE	const	4	-
+P	SVGTransform	SVG_TRANSFORM_SKEWX	const	5	-
+P	SVGTransform	SVG_TRANSFORM_SKEWY	const	6	-
+P	SVGTransform	setMatrix	op	1	-
+P	SVGTransform	setRotate	op	3	-
+P	SVGTransform	setScale	op	2	-
+P	SVGTransform	setSkewX	op	1	-
+P	SVGTransform	setSkewY	op	1	-
+P	SVGTransform	setTranslate	op	2	-
+P	SVGTransform	constructor	op	0	-
+P	SVGTitleElement	constructor	op	0	-
+P	SVGSymbolElement	viewBox	attr	-	SVGAnimatedRect
+P	SVGSymbolElement	preserveAspectRatio	attr	-	SVGAnimatedPreserveAspectRatio
+P	SVGSymbolElement	constructor	op	0	-
+P	SVGSwitchElement	constructor	op	0	-
+P	SVGStringList	length	attr	-	unsigned long
+P	SVGStringList	numberOfItems	attr	-	unsigned long
+P	SVGStringList	appendItem	op	1	-
+P	SVGStringList	clear	op	0	-
+P	SVGStringList	getItem	op	1	-
+P	SVGStringList	initialize	op	1	-
+P	SVGStringList	insertItemBefore	op	2	-
+P	SVGStringList	removeItem	op	1	-
+P	SVGStringList	replaceItem	op	2	-
+P	SVGStringList	constructor	op	0	-
+P	SVGStringList	@@iterator	op	0	-
+P	SVGStopElement	offset	attr	-	SVGAnimatedNumber
+P	SVGStopElement	constructor	op	0	-
+P	SVGSetElement	constructor	op	0	-
+P	SVGScriptElement	type	attr-rw	-	DOMString
+P	SVGScriptElement	href	attr	-	SVGAnimatedString
+P	SVGScriptElement	async	attr-rw	-	boolean
+P	SVGScriptElement	constructor	op	0	-
+P	SVGSVGElement	x	attr	-	SVGAnimatedLength
+P	SVGSVGElement	y	attr	-	SVGAnimatedLength
+P	SVGSVGElement	width	attr	-	SVGAnimatedLength
+P	SVGSVGElement	height	attr	-	SVGAnimatedLength
+P	SVGSVGElement	currentScale	attr-rw	-	float
+P	SVGSVGElement	currentTranslate	attr	-	SVGPoint
+P	SVGSVGElement	viewBox	attr	-	SVGAnimatedRect
+P	SVGSVGElement	preserveAspectRatio	attr	-	SVGAnimatedPreserveAspectRatio
+P	SVGSVGElement	zoomAndPan	attr-rw	-	unsigned short
+P	SVGSVGElement	SVG_ZOOMANDPAN_UNKNOWN	const	0	-
+P	SVGSVGElement	SVG_ZOOMANDPAN_DISABLE	const	1	-
+P	SVGSVGElement	SVG_ZOOMANDPAN_MAGNIFY	const	2	-
+P	SVGSVGElement	animationsPaused	op	0	-
+P	SVGSVGElement	checkEnclosure	op	2	-
+P	SVGSVGElement	checkIntersection	op	2	-
+P	SVGSVGElement	createSVGAngle	op	0	-
+P	SVGSVGElement	createSVGLength	op	0	-
+P	SVGSVGElement	createSVGMatrix	op	0	-
+P	SVGSVGElement	createSVGNumber	op	0	-
+P	SVGSVGElement	createSVGPoint	op	0	-
+P	SVGSVGElement	createSVGRect	op	0	-
+P	SVGSVGElement	createSVGTransform	op	0	-
+P	SVGSVGElement	createSVGTransformFromMatrix	op	1	-
+P	SVGSVGElement	deselectAll	op	0	-
+P	SVGSVGElement	forceRedraw	op	0	-
+P	SVGSVGElement	getCurrentTime	op	0	-
+P	SVGSVGElement	getElementById	op	1	-
+P	SVGSVGElement	getEnclosureList	op	2	-
+P	SVGSVGElement	getIntersectionList	op	2	-
+P	SVGSVGElement	pauseAnimations	op	0	-
+P	SVGSVGElement	setCurrentTime	op	1	-
+P	SVGSVGElement	suspendRedraw	op	1	-
+P	SVGSVGElement	unpauseAnimations	op	0	-
+P	SVGSVGElement	unsuspendRedraw	op	1	-
+P	SVGSVGElement	unsuspendRedrawAll	op	0	-
+P	SVGSVGElement	constructor	op	0	-
+P	SVGRect	x	attr-rw	-	float
+P	SVGRect	y	attr-rw	-	float
+P	SVGRect	width	attr-rw	-	float
+P	SVGRect	height	attr-rw	-	float
+P	SVGRect	constructor	op	0	-
+P	SVGRadialGradientElement	cx	attr	-	SVGAnimatedLength
+P	SVGRadialGradientElement	cy	attr	-	SVGAnimatedLength
+P	SVGRadialGradientElement	r	attr	-	SVGAnimatedLength
+P	SVGRadialGradientElement	fx	attr	-	SVGAnimatedLength
+P	SVGRadialGradientElement	fy	attr	-	SVGAnimatedLength
+P	SVGRadialGradientElement	fr	attr	-	SVGAnimatedLength
+P	SVGRadialGradientElement	constructor	op	0	-
+P	SVGPreserveAspectRatio	align	attr-rw	-	unsigned short
+P	SVGPreserveAspectRatio	meetOrSlice	attr-rw	-	unsigned short
+P	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_UNKNOWN	const	0	-
+P	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_NONE	const	1	-
+P	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMINYMIN	const	2	-
+P	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMIDYMIN	const	3	-
+P	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMAXYMIN	const	4	-
+P	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMINYMID	const	5	-
+P	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMIDYMID	const	6	-
+P	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMAXYMID	const	7	-
+P	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMINYMAX	const	8	-
+P	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMIDYMAX	const	9	-
+P	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMAXYMAX	const	10	-
+P	SVGPreserveAspectRatio	SVG_MEETORSLICE_UNKNOWN	const	0	-
+P	SVGPreserveAspectRatio	SVG_MEETORSLICE_MEET	const	1	-
+P	SVGPreserveAspectRatio	SVG_MEETORSLICE_SLICE	const	2	-
+P	SVGPreserveAspectRatio	constructor	op	0	-
+P	SVGPolylineElement	points	attr	-	SVGPointList
+P	SVGPolylineElement	animatedPoints	attr	-	SVGPointList
+P	SVGPolylineElement	constructor	op	0	-
+P	SVGPolygonElement	points	attr	-	SVGPointList
+P	SVGPolygonElement	animatedPoints	attr	-	SVGPointList
+P	SVGPolygonElement	constructor	op	0	-
+P	SVGPointList	length	attr	-	unsigned long
+P	SVGPointList	numberOfItems	attr	-	unsigned long
+P	SVGPointList	appendItem	op	1	-
+P	SVGPointList	clear	op	0	-
+P	SVGPointList	getItem	op	1	-
+P	SVGPointList	initialize	op	1	-
+P	SVGPointList	insertItemBefore	op	2	-
+P	SVGPointList	removeItem	op	1	-
+P	SVGPointList	replaceItem	op	2	-
+P	SVGPointList	constructor	op	0	-
+P	SVGPointList	@@iterator	op	0	-
+P	SVGPoint	x	attr-rw	-	float
+P	SVGPoint	y	attr-rw	-	float
+P	SVGPoint	matrixTransform	op	1	-
+P	SVGPoint	constructor	op	0	-
+P	SVGPatternElement	patternUnits	attr	-	SVGAnimatedEnumeration
+P	SVGPatternElement	patternContentUnits	attr	-	SVGAnimatedEnumeration
+P	SVGPatternElement	patternTransform	attr	-	SVGAnimatedTransformList
+P	SVGPatternElement	x	attr	-	SVGAnimatedLength
+P	SVGPatternElement	y	attr	-	SVGAnimatedLength
+P	SVGPatternElement	width	attr	-	SVGAnimatedLength
+P	SVGPatternElement	height	attr	-	SVGAnimatedLength
+P	SVGPatternElement	viewBox	attr	-	SVGAnimatedRect
+P	SVGPatternElement	preserveAspectRatio	attr	-	SVGAnimatedPreserveAspectRatio
+P	SVGPatternElement	href	attr	-	SVGAnimatedString
+P	SVGPatternElement	requiredExtensions	attr	-	SVGStringList
+P	SVGPatternElement	systemLanguage	attr	-	SVGStringList
+P	SVGPatternElement	constructor	op	0	-
+P	SVGPathElement	constructor	op	0	-
+P	SVGNumberList	length	attr	-	unsigned long
+P	SVGNumberList	numberOfItems	attr	-	unsigned long
+P	SVGNumberList	appendItem	op	1	-
+P	SVGNumberList	clear	op	0	-
+P	SVGNumberList	getItem	op	1	-
+P	SVGNumberList	initialize	op	1	-
+P	SVGNumberList	insertItemBefore	op	2	-
+P	SVGNumberList	removeItem	op	1	-
+P	SVGNumberList	replaceItem	op	2	-
+P	SVGNumberList	constructor	op	0	-
+P	SVGNumberList	@@iterator	op	0	-
+P	SVGNumber	value	attr-rw	-	float
+P	SVGNumber	constructor	op	0	-
+P	SVGMetadataElement	constructor	op	0	-
+P	SVGMatrix	a	attr-rw	-	double
+P	SVGMatrix	b	attr-rw	-	double
+P	SVGMatrix	c	attr-rw	-	double
+P	SVGMatrix	d	attr-rw	-	double
+P	SVGMatrix	e	attr-rw	-	double
+P	SVGMatrix	f	attr-rw	-	double
+P	SVGMatrix	flipX	op	0	-
+P	SVGMatrix	flipY	op	0	-
+P	SVGMatrix	inverse	op	0	-
+P	SVGMatrix	multiply	op	1	-
+P	SVGMatrix	rotate	op	1	-
+P	SVGMatrix	rotateFromVector	op	2	-
+P	SVGMatrix	scale	op	1	-
+P	SVGMatrix	scaleNonUniform	op	2	-
+P	SVGMatrix	skewX	op	1	-
+P	SVGMatrix	skewY	op	1	-
+P	SVGMatrix	translate	op	2	-
+P	SVGMatrix	constructor	op	0	-
+P	SVGMaskElement	maskUnits	attr	-	SVGAnimatedEnumeration
+P	SVGMaskElement	maskContentUnits	attr	-	SVGAnimatedEnumeration
+P	SVGMaskElement	x	attr	-	SVGAnimatedLength
+P	SVGMaskElement	y	attr	-	SVGAnimatedLength
+P	SVGMaskElement	width	attr	-	SVGAnimatedLength
+P	SVGMaskElement	height	attr	-	SVGAnimatedLength
+P	SVGMaskElement	requiredExtensions	attr	-	SVGStringList
+P	SVGMaskElement	systemLanguage	attr	-	SVGStringList
+P	SVGMaskElement	constructor	op	0	-
+P	SVGMarkerElement	refX	attr	-	SVGAnimatedLength
+P	SVGMarkerElement	refY	attr	-	SVGAnimatedLength
+P	SVGMarkerElement	markerUnits	attr	-	SVGAnimatedEnumeration
+P	SVGMarkerElement	markerWidth	attr	-	SVGAnimatedLength
+P	SVGMarkerElement	markerHeight	attr	-	SVGAnimatedLength
+P	SVGMarkerElement	orientType	attr	-	SVGAnimatedEnumeration
+P	SVGMarkerElement	orientAngle	attr	-	SVGAnimatedAngle
+P	SVGMarkerElement	viewBox	attr	-	SVGAnimatedRect
+P	SVGMarkerElement	preserveAspectRatio	attr	-	SVGAnimatedPreserveAspectRatio
+P	SVGMarkerElement	SVG_MARKERUNITS_UNKNOWN	const	0	-
+P	SVGMarkerElement	SVG_MARKERUNITS_USERSPACEONUSE	const	1	-
+P	SVGMarkerElement	SVG_MARKERUNITS_STROKEWIDTH	const	2	-
+P	SVGMarkerElement	SVG_MARKER_ORIENT_UNKNOWN	const	0	-
+P	SVGMarkerElement	SVG_MARKER_ORIENT_AUTO	const	1	-
+P	SVGMarkerElement	SVG_MARKER_ORIENT_ANGLE	const	2	-
+P	SVGMarkerElement	setOrientToAngle	op	1	-
+P	SVGMarkerElement	setOrientToAuto	op	0	-
+P	SVGMarkerElement	constructor	op	0	-
+P	SVGMPathElement	href	attr	-	SVGAnimatedString
+P	SVGMPathElement	constructor	op	0	-
+P	SVGLinearGradientElement	x1	attr	-	SVGAnimatedLength
+P	SVGLinearGradientElement	y1	attr	-	SVGAnimatedLength
+P	SVGLinearGradientElement	x2	attr	-	SVGAnimatedLength
+P	SVGLinearGradientElement	y2	attr	-	SVGAnimatedLength
+P	SVGLinearGradientElement	constructor	op	0	-
+P	SVGLineElement	x1	attr	-	SVGAnimatedLength
+P	SVGLineElement	y1	attr	-	SVGAnimatedLength
+P	SVGLineElement	x2	attr	-	SVGAnimatedLength
+P	SVGLineElement	y2	attr	-	SVGAnimatedLength
+P	SVGLineElement	constructor	op	0	-
+P	SVGLengthList	length	attr	-	unsigned long
+P	SVGLengthList	numberOfItems	attr	-	unsigned long
+P	SVGLengthList	appendItem	op	1	-
+P	SVGLengthList	clear	op	0	-
+P	SVGLengthList	getItem	op	1	-
+P	SVGLengthList	initialize	op	1	-
+P	SVGLengthList	insertItemBefore	op	2	-
+P	SVGLengthList	removeItem	op	1	-
+P	SVGLengthList	replaceItem	op	2	-
+P	SVGLengthList	constructor	op	0	-
+P	SVGLengthList	@@iterator	op	0	-
+P	SVGGradientElement	gradientUnits	attr	-	SVGAnimatedEnumeration
+P	SVGGradientElement	gradientTransform	attr	-	SVGAnimatedTransformList
+P	SVGGradientElement	spreadMethod	attr	-	SVGAnimatedEnumeration
+P	SVGGradientElement	href	attr	-	SVGAnimatedString
+P	SVGGradientElement	SVG_SPREADMETHOD_UNKNOWN	const	0	-
+P	SVGGradientElement	SVG_SPREADMETHOD_PAD	const	1	-
+P	SVGGradientElement	SVG_SPREADMETHOD_REFLECT	const	2	-
+P	SVGGradientElement	SVG_SPREADMETHOD_REPEAT	const	3	-
+P	SVGGradientElement	constructor	op	0	-
+P	SVGGElement	constructor	op	0	-
+P	SVGForeignObjectElement	x	attr	-	SVGAnimatedLength
+P	SVGForeignObjectElement	y	attr	-	SVGAnimatedLength
+P	SVGForeignObjectElement	width	attr	-	SVGAnimatedLength
+P	SVGForeignObjectElement	height	attr	-	SVGAnimatedLength
+P	SVGForeignObjectElement	constructor	op	0	-
+P	SVGFilterElement	filterUnits	attr	-	SVGAnimatedEnumeration
+P	SVGFilterElement	primitiveUnits	attr	-	SVGAnimatedEnumeration
+P	SVGFilterElement	x	attr	-	SVGAnimatedLength
+P	SVGFilterElement	y	attr	-	SVGAnimatedLength
+P	SVGFilterElement	width	attr	-	SVGAnimatedLength
+P	SVGFilterElement	height	attr	-	SVGAnimatedLength
+P	SVGFilterElement	href	attr	-	SVGAnimatedString
+P	SVGFilterElement	constructor	op	0	-
+P	SVGFETurbulenceElement	baseFrequencyX	attr	-	SVGAnimatedNumber
+P	SVGFETurbulenceElement	baseFrequencyY	attr	-	SVGAnimatedNumber
+P	SVGFETurbulenceElement	numOctaves	attr	-	SVGAnimatedInteger
+P	SVGFETurbulenceElement	seed	attr	-	SVGAnimatedNumber
+P	SVGFETurbulenceElement	stitchTiles	attr	-	SVGAnimatedEnumeration
+P	SVGFETurbulenceElement	type	attr	-	SVGAnimatedEnumeration
+P	SVGFETurbulenceElement	x	attr	-	SVGAnimatedLength
+P	SVGFETurbulenceElement	y	attr	-	SVGAnimatedLength
+P	SVGFETurbulenceElement	width	attr	-	SVGAnimatedLength
+P	SVGFETurbulenceElement	height	attr	-	SVGAnimatedLength
+P	SVGFETurbulenceElement	result	attr	-	SVGAnimatedString
+P	SVGFETurbulenceElement	SVG_TURBULENCE_TYPE_UNKNOWN	const	0	-
+P	SVGFETurbulenceElement	SVG_TURBULENCE_TYPE_FRACTALNOISE	const	1	-
+P	SVGFETurbulenceElement	SVG_TURBULENCE_TYPE_TURBULENCE	const	2	-
+P	SVGFETurbulenceElement	SVG_STITCHTYPE_UNKNOWN	const	0	-
+P	SVGFETurbulenceElement	SVG_STITCHTYPE_STITCH	const	1	-
+P	SVGFETurbulenceElement	SVG_STITCHTYPE_NOSTITCH	const	2	-
+P	SVGFETurbulenceElement	constructor	op	0	-
+P	SVGFETileElement	in1	attr	-	SVGAnimatedString
+P	SVGFETileElement	x	attr	-	SVGAnimatedLength
+P	SVGFETileElement	y	attr	-	SVGAnimatedLength
+P	SVGFETileElement	width	attr	-	SVGAnimatedLength
+P	SVGFETileElement	height	attr	-	SVGAnimatedLength
+P	SVGFETileElement	result	attr	-	SVGAnimatedString
+P	SVGFETileElement	constructor	op	0	-
+P	SVGFESpotLightElement	x	attr	-	SVGAnimatedNumber
+P	SVGFESpotLightElement	y	attr	-	SVGAnimatedNumber
+P	SVGFESpotLightElement	z	attr	-	SVGAnimatedNumber
+P	SVGFESpotLightElement	pointsAtX	attr	-	SVGAnimatedNumber
+P	SVGFESpotLightElement	pointsAtY	attr	-	SVGAnimatedNumber
+P	SVGFESpotLightElement	pointsAtZ	attr	-	SVGAnimatedNumber
+P	SVGFESpotLightElement	specularExponent	attr	-	SVGAnimatedNumber
+P	SVGFESpotLightElement	limitingConeAngle	attr	-	SVGAnimatedNumber
+P	SVGFESpotLightElement	constructor	op	0	-
+P	SVGFESpecularLightingElement	in1	attr	-	SVGAnimatedString
+P	SVGFESpecularLightingElement	surfaceScale	attr	-	SVGAnimatedNumber
+P	SVGFESpecularLightingElement	specularConstant	attr	-	SVGAnimatedNumber
+P	SVGFESpecularLightingElement	specularExponent	attr	-	SVGAnimatedNumber
+P	SVGFESpecularLightingElement	kernelUnitLengthX	attr	-	SVGAnimatedNumber
+P	SVGFESpecularLightingElement	kernelUnitLengthY	attr	-	SVGAnimatedNumber
+P	SVGFESpecularLightingElement	x	attr	-	SVGAnimatedLength
+P	SVGFESpecularLightingElement	y	attr	-	SVGAnimatedLength
+P	SVGFESpecularLightingElement	width	attr	-	SVGAnimatedLength
+P	SVGFESpecularLightingElement	height	attr	-	SVGAnimatedLength
+P	SVGFESpecularLightingElement	result	attr	-	SVGAnimatedString
+P	SVGFESpecularLightingElement	constructor	op	0	-
+P	SVGFEPointLightElement	x	attr	-	SVGAnimatedNumber
+P	SVGFEPointLightElement	y	attr	-	SVGAnimatedNumber
+P	SVGFEPointLightElement	z	attr	-	SVGAnimatedNumber
+P	SVGFEPointLightElement	constructor	op	0	-
+P	SVGFEOffsetElement	in1	attr	-	SVGAnimatedString
+P	SVGFEOffsetElement	dx	attr	-	SVGAnimatedNumber
+P	SVGFEOffsetElement	dy	attr	-	SVGAnimatedNumber
+P	SVGFEOffsetElement	x	attr	-	SVGAnimatedLength
+P	SVGFEOffsetElement	y	attr	-	SVGAnimatedLength
+P	SVGFEOffsetElement	width	attr	-	SVGAnimatedLength
+P	SVGFEOffsetElement	height	attr	-	SVGAnimatedLength
+P	SVGFEOffsetElement	result	attr	-	SVGAnimatedString
+P	SVGFEOffsetElement	constructor	op	0	-
+P	SVGFEMorphologyElement	in1	attr	-	SVGAnimatedString
+P	SVGFEMorphologyElement	operator	attr	-	SVGAnimatedEnumeration
+P	SVGFEMorphologyElement	radiusX	attr	-	SVGAnimatedNumber
+P	SVGFEMorphologyElement	radiusY	attr	-	SVGAnimatedNumber
+P	SVGFEMorphologyElement	x	attr	-	SVGAnimatedLength
+P	SVGFEMorphologyElement	y	attr	-	SVGAnimatedLength
+P	SVGFEMorphologyElement	width	attr	-	SVGAnimatedLength
+P	SVGFEMorphologyElement	height	attr	-	SVGAnimatedLength
+P	SVGFEMorphologyElement	result	attr	-	SVGAnimatedString
+P	SVGFEMorphologyElement	SVG_MORPHOLOGY_OPERATOR_UNKNOWN	const	0	-
+P	SVGFEMorphologyElement	SVG_MORPHOLOGY_OPERATOR_ERODE	const	1	-
+P	SVGFEMorphologyElement	SVG_MORPHOLOGY_OPERATOR_DILATE	const	2	-
+P	SVGFEMorphologyElement	constructor	op	0	-
+P	SVGFEMergeNodeElement	in1	attr	-	SVGAnimatedString
+P	SVGFEMergeNodeElement	constructor	op	0	-
+P	SVGFEMergeElement	x	attr	-	SVGAnimatedLength
+P	SVGFEMergeElement	y	attr	-	SVGAnimatedLength
+P	SVGFEMergeElement	width	attr	-	SVGAnimatedLength
+P	SVGFEMergeElement	height	attr	-	SVGAnimatedLength
+P	SVGFEMergeElement	result	attr	-	SVGAnimatedString
+P	SVGFEMergeElement	constructor	op	0	-
+P	SVGFEImageElement	preserveAspectRatio	attr	-	SVGAnimatedPreserveAspectRatio
+P	SVGFEImageElement	x	attr	-	SVGAnimatedLength
+P	SVGFEImageElement	y	attr	-	SVGAnimatedLength
+P	SVGFEImageElement	width	attr	-	SVGAnimatedLength
+P	SVGFEImageElement	height	attr	-	SVGAnimatedLength
+P	SVGFEImageElement	result	attr	-	SVGAnimatedString
+P	SVGFEImageElement	href	attr	-	SVGAnimatedString
+P	SVGFEImageElement	constructor	op	0	-
+P	SVGFEGaussianBlurElement	in1	attr	-	SVGAnimatedString
+P	SVGFEGaussianBlurElement	stdDeviationX	attr	-	SVGAnimatedNumber
+P	SVGFEGaussianBlurElement	stdDeviationY	attr	-	SVGAnimatedNumber
+P	SVGFEGaussianBlurElement	x	attr	-	SVGAnimatedLength
+P	SVGFEGaussianBlurElement	y	attr	-	SVGAnimatedLength
+P	SVGFEGaussianBlurElement	width	attr	-	SVGAnimatedLength
+P	SVGFEGaussianBlurElement	height	attr	-	SVGAnimatedLength
+P	SVGFEGaussianBlurElement	result	attr	-	SVGAnimatedString
+P	SVGFEGaussianBlurElement	setStdDeviation	op	2	-
+P	SVGFEGaussianBlurElement	constructor	op	0	-
+P	SVGFEFuncRElement	constructor	op	0	-
+P	SVGFEFuncGElement	constructor	op	0	-
+P	SVGFEFuncBElement	constructor	op	0	-
+P	SVGFEFuncAElement	constructor	op	0	-
+P	SVGFEFloodElement	x	attr	-	SVGAnimatedLength
+P	SVGFEFloodElement	y	attr	-	SVGAnimatedLength
+P	SVGFEFloodElement	width	attr	-	SVGAnimatedLength
+P	SVGFEFloodElement	height	attr	-	SVGAnimatedLength
+P	SVGFEFloodElement	result	attr	-	SVGAnimatedString
+P	SVGFEFloodElement	constructor	op	0	-
+P	SVGFEDropShadowElement	in1	attr	-	SVGAnimatedString
+P	SVGFEDropShadowElement	dx	attr	-	SVGAnimatedNumber
+P	SVGFEDropShadowElement	dy	attr	-	SVGAnimatedNumber
+P	SVGFEDropShadowElement	stdDeviationX	attr	-	SVGAnimatedNumber
+P	SVGFEDropShadowElement	stdDeviationY	attr	-	SVGAnimatedNumber
+P	SVGFEDropShadowElement	x	attr	-	SVGAnimatedLength
+P	SVGFEDropShadowElement	y	attr	-	SVGAnimatedLength
+P	SVGFEDropShadowElement	width	attr	-	SVGAnimatedLength
+P	SVGFEDropShadowElement	height	attr	-	SVGAnimatedLength
+P	SVGFEDropShadowElement	result	attr	-	SVGAnimatedString
+P	SVGFEDropShadowElement	setStdDeviation	op	2	-
+P	SVGFEDropShadowElement	constructor	op	0	-
+P	SVGFEDistantLightElement	azimuth	attr	-	SVGAnimatedNumber
+P	SVGFEDistantLightElement	elevation	attr	-	SVGAnimatedNumber
+P	SVGFEDistantLightElement	constructor	op	0	-
+P	SVGFEDisplacementMapElement	in1	attr	-	SVGAnimatedString
+P	SVGFEDisplacementMapElement	in2	attr	-	SVGAnimatedString
+P	SVGFEDisplacementMapElement	scale	attr	-	SVGAnimatedNumber
+P	SVGFEDisplacementMapElement	xChannelSelector	attr	-	SVGAnimatedEnumeration
+P	SVGFEDisplacementMapElement	yChannelSelector	attr	-	SVGAnimatedEnumeration
+P	SVGFEDisplacementMapElement	x	attr	-	SVGAnimatedLength
+P	SVGFEDisplacementMapElement	y	attr	-	SVGAnimatedLength
+P	SVGFEDisplacementMapElement	width	attr	-	SVGAnimatedLength
+P	SVGFEDisplacementMapElement	height	attr	-	SVGAnimatedLength
+P	SVGFEDisplacementMapElement	result	attr	-	SVGAnimatedString
+P	SVGFEDisplacementMapElement	SVG_CHANNEL_UNKNOWN	const	0	-
+P	SVGFEDisplacementMapElement	SVG_CHANNEL_R	const	1	-
+P	SVGFEDisplacementMapElement	SVG_CHANNEL_G	const	2	-
+P	SVGFEDisplacementMapElement	SVG_CHANNEL_B	const	3	-
+P	SVGFEDisplacementMapElement	SVG_CHANNEL_A	const	4	-
+P	SVGFEDisplacementMapElement	constructor	op	0	-
+P	SVGFEDiffuseLightingElement	in1	attr	-	SVGAnimatedString
+P	SVGFEDiffuseLightingElement	surfaceScale	attr	-	SVGAnimatedNumber
+P	SVGFEDiffuseLightingElement	diffuseConstant	attr	-	SVGAnimatedNumber
+P	SVGFEDiffuseLightingElement	kernelUnitLengthX	attr	-	SVGAnimatedNumber
+P	SVGFEDiffuseLightingElement	kernelUnitLengthY	attr	-	SVGAnimatedNumber
+P	SVGFEDiffuseLightingElement	x	attr	-	SVGAnimatedLength
+P	SVGFEDiffuseLightingElement	y	attr	-	SVGAnimatedLength
+P	SVGFEDiffuseLightingElement	width	attr	-	SVGAnimatedLength
+P	SVGFEDiffuseLightingElement	height	attr	-	SVGAnimatedLength
+P	SVGFEDiffuseLightingElement	result	attr	-	SVGAnimatedString
+P	SVGFEDiffuseLightingElement	constructor	op	0	-
+P	SVGFEConvolveMatrixElement	in1	attr	-	SVGAnimatedString
+P	SVGFEConvolveMatrixElement	orderX	attr	-	SVGAnimatedInteger
+P	SVGFEConvolveMatrixElement	orderY	attr	-	SVGAnimatedInteger
+P	SVGFEConvolveMatrixElement	kernelMatrix	attr	-	SVGAnimatedNumberList
+P	SVGFEConvolveMatrixElement	divisor	attr	-	SVGAnimatedNumber
+P	SVGFEConvolveMatrixElement	bias	attr	-	SVGAnimatedNumber
+P	SVGFEConvolveMatrixElement	targetX	attr	-	SVGAnimatedInteger
+P	SVGFEConvolveMatrixElement	targetY	attr	-	SVGAnimatedInteger
+P	SVGFEConvolveMatrixElement	edgeMode	attr	-	SVGAnimatedEnumeration
+P	SVGFEConvolveMatrixElement	kernelUnitLengthX	attr	-	SVGAnimatedNumber
+P	SVGFEConvolveMatrixElement	kernelUnitLengthY	attr	-	SVGAnimatedNumber
+P	SVGFEConvolveMatrixElement	preserveAlpha	attr	-	SVGAnimatedBoolean
+P	SVGFEConvolveMatrixElement	x	attr	-	SVGAnimatedLength
+P	SVGFEConvolveMatrixElement	y	attr	-	SVGAnimatedLength
+P	SVGFEConvolveMatrixElement	width	attr	-	SVGAnimatedLength
+P	SVGFEConvolveMatrixElement	height	attr	-	SVGAnimatedLength
+P	SVGFEConvolveMatrixElement	result	attr	-	SVGAnimatedString
+P	SVGFEConvolveMatrixElement	SVG_EDGEMODE_UNKNOWN	const	0	-
+P	SVGFEConvolveMatrixElement	SVG_EDGEMODE_DUPLICATE	const	1	-
+P	SVGFEConvolveMatrixElement	SVG_EDGEMODE_WRAP	const	2	-
+P	SVGFEConvolveMatrixElement	SVG_EDGEMODE_NONE	const	3	-
+P	SVGFEConvolveMatrixElement	constructor	op	0	-
+P	SVGFECompositeElement	in2	attr	-	SVGAnimatedString
+P	SVGFECompositeElement	in1	attr	-	SVGAnimatedString
+P	SVGFECompositeElement	operator	attr	-	SVGAnimatedEnumeration
+P	SVGFECompositeElement	k1	attr	-	SVGAnimatedNumber
+P	SVGFECompositeElement	k2	attr	-	SVGAnimatedNumber
+P	SVGFECompositeElement	k3	attr	-	SVGAnimatedNumber
+P	SVGFECompositeElement	k4	attr	-	SVGAnimatedNumber
+P	SVGFECompositeElement	x	attr	-	SVGAnimatedLength
+P	SVGFECompositeElement	y	attr	-	SVGAnimatedLength
+P	SVGFECompositeElement	width	attr	-	SVGAnimatedLength
+P	SVGFECompositeElement	height	attr	-	SVGAnimatedLength
+P	SVGFECompositeElement	result	attr	-	SVGAnimatedString
+P	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_UNKNOWN	const	0	-
+P	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_OVER	const	1	-
+P	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_IN	const	2	-
+P	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_OUT	const	3	-
+P	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_ATOP	const	4	-
+P	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_XOR	const	5	-
+P	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_ARITHMETIC	const	6	-
+P	SVGFECompositeElement	constructor	op	0	-
+P	SVGFEComponentTransferElement	in1	attr	-	SVGAnimatedString
+P	SVGFEComponentTransferElement	x	attr	-	SVGAnimatedLength
+P	SVGFEComponentTransferElement	y	attr	-	SVGAnimatedLength
+P	SVGFEComponentTransferElement	width	attr	-	SVGAnimatedLength
+P	SVGFEComponentTransferElement	height	attr	-	SVGAnimatedLength
+P	SVGFEComponentTransferElement	result	attr	-	SVGAnimatedString
+P	SVGFEComponentTransferElement	constructor	op	0	-
+P	SVGFEColorMatrixElement	in1	attr	-	SVGAnimatedString
+P	SVGFEColorMatrixElement	type	attr	-	SVGAnimatedEnumeration
+P	SVGFEColorMatrixElement	values	attr	-	SVGAnimatedNumberList
+P	SVGFEColorMatrixElement	x	attr	-	SVGAnimatedLength
+P	SVGFEColorMatrixElement	y	attr	-	SVGAnimatedLength
+P	SVGFEColorMatrixElement	width	attr	-	SVGAnimatedLength
+P	SVGFEColorMatrixElement	height	attr	-	SVGAnimatedLength
+P	SVGFEColorMatrixElement	result	attr	-	SVGAnimatedString
+P	SVGFEColorMatrixElement	SVG_FECOLORMATRIX_TYPE_UNKNOWN	const	0	-
+P	SVGFEColorMatrixElement	SVG_FECOLORMATRIX_TYPE_MATRIX	const	1	-
+P	SVGFEColorMatrixElement	SVG_FECOLORMATRIX_TYPE_SATURATE	const	2	-
+P	SVGFEColorMatrixElement	SVG_FECOLORMATRIX_TYPE_HUEROTATE	const	3	-
+P	SVGFEColorMatrixElement	SVG_FECOLORMATRIX_TYPE_LUMINANCETOALPHA	const	4	-
+P	SVGFEColorMatrixElement	constructor	op	0	-
+P	SVGFEBlendElement	in1	attr	-	SVGAnimatedString
+P	SVGFEBlendElement	in2	attr	-	SVGAnimatedString
+P	SVGFEBlendElement	mode	attr	-	SVGAnimatedEnumeration
+P	SVGFEBlendElement	x	attr	-	SVGAnimatedLength
+P	SVGFEBlendElement	y	attr	-	SVGAnimatedLength
+P	SVGFEBlendElement	width	attr	-	SVGAnimatedLength
+P	SVGFEBlendElement	height	attr	-	SVGAnimatedLength
+P	SVGFEBlendElement	result	attr	-	SVGAnimatedString
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_UNKNOWN	const	0	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_NORMAL	const	1	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_MULTIPLY	const	2	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_SCREEN	const	3	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_DARKEN	const	4	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_LIGHTEN	const	5	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_OVERLAY	const	6	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_COLOR_DODGE	const	7	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_COLOR_BURN	const	8	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_HARD_LIGHT	const	9	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_SOFT_LIGHT	const	10	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_DIFFERENCE	const	11	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_EXCLUSION	const	12	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_HUE	const	13	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_SATURATION	const	14	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_COLOR	const	15	-
+P	SVGFEBlendElement	SVG_FEBLEND_MODE_LUMINOSITY	const	16	-
+P	SVGFEBlendElement	constructor	op	0	-
+P	SVGEllipseElement	cx	attr	-	SVGAnimatedLength
+P	SVGEllipseElement	cy	attr	-	SVGAnimatedLength
+P	SVGEllipseElement	rx	attr	-	SVGAnimatedLength
+P	SVGEllipseElement	ry	attr	-	SVGAnimatedLength
+P	SVGEllipseElement	constructor	op	0	-
+P	SVGDescElement	constructor	op	0	-
+P	SVGDefsElement	constructor	op	0	-
+P	SVGComponentTransferFunctionElement	type	attr	-	SVGAnimatedEnumeration
+P	SVGComponentTransferFunctionElement	tableValues	attr	-	SVGAnimatedNumberList
+P	SVGComponentTransferFunctionElement	slope	attr	-	SVGAnimatedNumber
+P	SVGComponentTransferFunctionElement	intercept	attr	-	SVGAnimatedNumber
+P	SVGComponentTransferFunctionElement	amplitude	attr	-	SVGAnimatedNumber
+P	SVGComponentTransferFunctionElement	exponent	attr	-	SVGAnimatedNumber
+P	SVGComponentTransferFunctionElement	offset	attr	-	SVGAnimatedNumber
+P	SVGComponentTransferFunctionElement	SVG_FECOMPONENTTRANSFER_TYPE_UNKNOWN	const	0	-
+P	SVGComponentTransferFunctionElement	SVG_FECOMPONENTTRANSFER_TYPE_IDENTITY	const	1	-
+P	SVGComponentTransferFunctionElement	SVG_FECOMPONENTTRANSFER_TYPE_TABLE	const	2	-
+P	SVGComponentTransferFunctionElement	SVG_FECOMPONENTTRANSFER_TYPE_DISCRETE	const	3	-
+P	SVGComponentTransferFunctionElement	SVG_FECOMPONENTTRANSFER_TYPE_LINEAR	const	4	-
+P	SVGComponentTransferFunctionElement	SVG_FECOMPONENTTRANSFER_TYPE_GAMMA	const	5	-
+P	SVGComponentTransferFunctionElement	constructor	op	0	-
+P	SVGClipPathElement	clipPathUnits	attr	-	SVGAnimatedEnumeration
+P	SVGClipPathElement	transform	attr	-	SVGAnimatedTransformList
+P	SVGClipPathElement	constructor	op	0	-
+P	SVGCircleElement	cx	attr	-	SVGAnimatedLength
+P	SVGCircleElement	cy	attr	-	SVGAnimatedLength
+P	SVGCircleElement	r	attr	-	SVGAnimatedLength
+P	SVGCircleElement	constructor	op	0	-
+P	SVGAnimationElement	targetElement	attr	-	SVGElement?
+P	SVGAnimationElement	onbegin	attr-rw	-	EventHandler
+P	SVGAnimationElement	onend	attr-rw	-	EventHandler
+P	SVGAnimationElement	onrepeat	attr-rw	-	EventHandler
+P	SVGAnimationElement	requiredExtensions	attr	-	SVGStringList
+P	SVGAnimationElement	systemLanguage	attr	-	SVGStringList
+P	SVGAnimationElement	beginElement	op	0	-
+P	SVGAnimationElement	beginElementAt	op	1	-
+P	SVGAnimationElement	endElement	op	0	-
+P	SVGAnimationElement	endElementAt	op	1	-
+P	SVGAnimationElement	getCurrentTime	op	0	-
+P	SVGAnimationElement	getSimpleDuration	op	0	-
+P	SVGAnimationElement	getStartTime	op	0	-
+P	SVGAnimationElement	constructor	op	0	-
+P	SVGAnimatedTransformList	baseVal	attr	-	SVGTransformList
+P	SVGAnimatedTransformList	animVal	attr	-	SVGTransformList
+P	SVGAnimatedTransformList	constructor	op	0	-
+P	SVGAnimatedRect	baseVal	attr	-	DOMRect?
+P	SVGAnimatedRect	animVal	attr	-	DOMRectReadOnly?
+P	SVGAnimatedRect	constructor	op	0	-
+P	SVGAnimatedPreserveAspectRatio	baseVal	attr	-	SVGPreserveAspectRatio
+P	SVGAnimatedPreserveAspectRatio	animVal	attr	-	SVGPreserveAspectRatio
+P	SVGAnimatedPreserveAspectRatio	constructor	op	0	-
+P	SVGAnimatedNumberList	baseVal	attr	-	SVGNumberList
+P	SVGAnimatedNumberList	animVal	attr	-	SVGNumberList
+P	SVGAnimatedNumberList	constructor	op	0	-
+P	SVGAnimatedNumber	baseVal	attr-rw	-	float
+P	SVGAnimatedNumber	animVal	attr	-	float
+P	SVGAnimatedNumber	constructor	op	0	-
+P	SVGAnimatedLengthList	baseVal	attr	-	SVGLengthList
+P	SVGAnimatedLengthList	animVal	attr	-	SVGLengthList
+P	SVGAnimatedLengthList	constructor	op	0	-
+P	SVGAnimatedInteger	baseVal	attr-rw	-	long
+P	SVGAnimatedInteger	animVal	attr	-	long
+P	SVGAnimatedInteger	constructor	op	0	-
+P	SVGAnimatedEnumeration	baseVal	attr-rw	-	unsigned short
+P	SVGAnimatedEnumeration	animVal	attr	-	unsigned short
+P	SVGAnimatedEnumeration	constructor	op	0	-
+P	SVGAnimatedBoolean	baseVal	attr-rw	-	boolean
+P	SVGAnimatedBoolean	animVal	attr	-	boolean
+P	SVGAnimatedBoolean	constructor	op	0	-
+P	SVGAnimatedAngle	baseVal	attr	-	SVGAngle
+P	SVGAnimatedAngle	animVal	attr	-	SVGAngle
+P	SVGAnimatedAngle	constructor	op	0	-
+P	SVGAnimateTransformElement	constructor	op	0	-
+P	SVGAnimateMotionElement	constructor	op	0	-
+P	SVGAnimateElement	constructor	op	0	-
+P	SVGAngle	unitType	attr	-	unsigned short
+P	SVGAngle	value	attr-rw	-	float
+P	SVGAngle	valueInSpecifiedUnits	attr-rw	-	float
+P	SVGAngle	valueAsString	attr-rw	-	DOMString
+P	SVGAngle	SVG_ANGLETYPE_UNKNOWN	const	0	-
+P	SVGAngle	SVG_ANGLETYPE_UNSPECIFIED	const	1	-
+P	SVGAngle	SVG_ANGLETYPE_DEG	const	2	-
+P	SVGAngle	SVG_ANGLETYPE_RAD	const	3	-
+P	SVGAngle	SVG_ANGLETYPE_GRAD	const	4	-
+P	SVGAngle	convertToSpecifiedUnits	op	1	-
+P	SVGAngle	newValueSpecifiedUnits	op	2	-
+P	SVGAngle	constructor	op	0	-
+P	ReadableStreamBYOBRequest	view	attr	-	ArrayBufferView?
+P	ReadableStreamBYOBRequest	respond	op	1	-
+P	ReadableStreamBYOBRequest	respondWithNewView	op	1	-
+P	ReadableStreamBYOBRequest	constructor	op	0	-
+P	ReadableStreamBYOBReader	read	op	1	-
+P	ReadableStreamBYOBReader	releaseLock	op	0	-
+P	ReadableStreamBYOBReader	constructor	op	1	-
+P	ReadableStreamBYOBReader	closed	attr	-	Promise<undefined>
+P	ReadableStreamBYOBReader	cancel	op	0	-
+P	ReadableByteStreamController	byobRequest	attr	-	ReadableStreamBYOBRequest?
+P	ReadableByteStreamController	desiredSize	attr	-	unrestricted double?
+P	ReadableByteStreamController	close	op	0	-
+P	ReadableByteStreamController	enqueue	op	1	-
+P	ReadableByteStreamController	error	op	0	-
+P	ReadableByteStreamController	constructor	op	0	-
+P	PerformanceTiming	navigationStart	attr	-	unsigned long long
+P	PerformanceTiming	unloadEventStart	attr	-	unsigned long long
+P	PerformanceTiming	unloadEventEnd	attr	-	unsigned long long
+P	PerformanceTiming	redirectStart	attr	-	unsigned long long
+P	PerformanceTiming	redirectEnd	attr	-	unsigned long long
+P	PerformanceTiming	fetchStart	attr	-	unsigned long long
+P	PerformanceTiming	domainLookupStart	attr	-	unsigned long long
+P	PerformanceTiming	domainLookupEnd	attr	-	unsigned long long
+P	PerformanceTiming	connectStart	attr	-	unsigned long long
+P	PerformanceTiming	connectEnd	attr	-	unsigned long long
+P	PerformanceTiming	secureConnectionStart	attr	-	unsigned long long
+P	PerformanceTiming	requestStart	attr	-	unsigned long long
+P	PerformanceTiming	responseStart	attr	-	unsigned long long
+P	PerformanceTiming	responseEnd	attr	-	unsigned long long
+P	PerformanceTiming	domLoading	attr	-	unsigned long long
+P	PerformanceTiming	domInteractive	attr	-	unsigned long long
+P	PerformanceTiming	domContentLoadedEventStart	attr	-	unsigned long long
+P	PerformanceTiming	domContentLoadedEventEnd	attr	-	unsigned long long
+P	PerformanceTiming	domComplete	attr	-	unsigned long long
+P	PerformanceTiming	loadEventStart	attr	-	unsigned long long
+P	PerformanceTiming	loadEventEnd	attr	-	unsigned long long
+P	PerformanceTiming	toJSON	op	0	-
+P	PerformanceTiming	constructor	op	0	-
+P	PerformanceServerTiming	name	attr	-	DOMString
+P	PerformanceServerTiming	duration	attr	-	DOMHighResTimeStamp
+P	PerformanceServerTiming	description	attr	-	DOMString
+P	PerformanceServerTiming	toJSON	op	0	-
+P	PerformanceServerTiming	constructor	op	0	-
+P	PerformanceResourceTiming	initiatorType	attr	-	DOMString
+P	PerformanceResourceTiming	nextHopProtocol	attr	-	DOMString
+P	PerformanceResourceTiming	deliveryType	attr	-	DOMString
+P	PerformanceResourceTiming	workerStart	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	redirectStart	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	redirectEnd	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	fetchStart	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	domainLookupStart	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	domainLookupEnd	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	connectStart	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	connectEnd	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	secureConnectionStart	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	requestStart	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	responseStart	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	responseEnd	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	transferSize	attr	-	unsigned long long
+P	PerformanceResourceTiming	encodedBodySize	attr	-	unsigned long long
+P	PerformanceResourceTiming	decodedBodySize	attr	-	unsigned long long
+P	PerformanceResourceTiming	serverTiming	attr	-	FrozenArray<PerformanceServerTiming>
+P	PerformanceResourceTiming	renderBlockingStatus	attr	-	RenderBlockingStatusType
+P	PerformanceResourceTiming	responseStatus	attr	-	unsigned short
+P	PerformanceResourceTiming	contentType	attr	-	DOMString
+P	PerformanceResourceTiming	contentEncoding	attr	-	DOMString
+P	PerformanceResourceTiming	finalResponseHeadersStart	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	firstInterimResponseStart	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	toJSON	op	0	-
+P	PerformanceResourceTiming	workerRouterEvaluationStart	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	workerCacheLookupStart	attr	-	DOMHighResTimeStamp
+P	PerformanceResourceTiming	workerMatchedSourceType	attr	-	ServiceWorkerMatchedSourceType
+P	PerformanceResourceTiming	workerFinalSourceType	attr	-	ServiceWorkerSourceType
+P	PerformanceResourceTiming	constructor	op	0	-
+P	PerformanceNavigationTiming	unloadEventStart	attr	-	DOMHighResTimeStamp
+P	PerformanceNavigationTiming	unloadEventEnd	attr	-	DOMHighResTimeStamp
+P	PerformanceNavigationTiming	domInteractive	attr	-	DOMHighResTimeStamp
+P	PerformanceNavigationTiming	domContentLoadedEventStart	attr	-	DOMHighResTimeStamp
+P	PerformanceNavigationTiming	domContentLoadedEventEnd	attr	-	DOMHighResTimeStamp
+P	PerformanceNavigationTiming	domComplete	attr	-	DOMHighResTimeStamp
+P	PerformanceNavigationTiming	loadEventStart	attr	-	DOMHighResTimeStamp
+P	PerformanceNavigationTiming	loadEventEnd	attr	-	DOMHighResTimeStamp
+P	PerformanceNavigationTiming	type	attr	-	NavigationTimingType
+P	PerformanceNavigationTiming	redirectCount	attr	-	unsigned short
+P	PerformanceNavigationTiming	confidence	attr	-	PerformanceTimingConfidence
+P	PerformanceNavigationTiming	criticalCHRestart	attr	-	DOMHighResTimeStamp
+P	PerformanceNavigationTiming	activationStart	attr	-	DOMHighResTimeStamp
+P	PerformanceNavigationTiming	toJSON	op	0	-
+P	PerformanceNavigationTiming	constructor	op	0	-
+P	PerformanceNavigationTiming	notRestoredReasons	attr	-	NotRestoredReasons?
+P	PerformanceNavigation	type	attr	-	unsigned short
+P	PerformanceNavigation	redirectCount	attr	-	unsigned short
+P	PerformanceNavigation	TYPE_NAVIGATE	const	0	-
+P	PerformanceNavigation	TYPE_RELOAD	const	1	-
+P	PerformanceNavigation	TYPE_BACK_FORWARD	const	2	-
+P	PerformanceNavigation	TYPE_RESERVED	const	255	-
+P	PerformanceNavigation	toJSON	op	0	-
+P	PerformanceNavigation	constructor	op	0	-
+P	PerformanceMeasure	detail	attr	-	any
+P	PerformanceMeasure	constructor	op	0	-
+P	PerformanceLongTaskTiming	attribution	attr	-	FrozenArray<TaskAttributionTiming>
+P	PerformanceLongTaskTiming	toJSON	op	0	-
+P	PerformanceLongTaskTiming	constructor	op	0	-
+P	PerformanceElementTiming	renderTime	attr	-	DOMHighResTimeStamp
+P	PerformanceElementTiming	loadTime	attr	-	DOMHighResTimeStamp
+P	PerformanceElementTiming	intersectionRect	attr	-	DOMRectReadOnly
+P	PerformanceElementTiming	identifier	attr	-	DOMString
+P	PerformanceElementTiming	naturalWidth	attr	-	unsigned long
+P	PerformanceElementTiming	naturalHeight	attr	-	unsigned long
+P	PerformanceElementTiming	id	attr	-	DOMString
+P	PerformanceElementTiming	element	attr	-	Element?
+P	PerformanceElementTiming	url	attr	-	DOMString
+P	PerformanceElementTiming	toJSON	op	0	-
+P	PerformanceElementTiming	constructor	op	0	-
+P	PerformanceElementTiming	paintTime	attr	-	DOMHighResTimeStamp
+P	PerformanceElementTiming	presentationTime	attr	-	DOMHighResTimeStamp?
+P	NetworkInformation	onchange	attr-rw	-	EventHandler
+P	NetworkInformation	effectiveType	attr	-	EffectiveConnectionType
+P	NetworkInformation	rtt	attr	-	unsigned long
+P	NetworkInformation	downlink	attr	-	Megabit
+P	NetworkInformation	saveData	attr	-	boolean
+P	NetworkInformation	constructor	op	0	-
+P	LayoutShiftAttribution	node	attr	-	Node?
+P	LayoutShiftAttribution	previousRect	attr	-	DOMRectReadOnly
+P	LayoutShiftAttribution	currentRect	attr	-	DOMRectReadOnly
+P	LayoutShiftAttribution	toJSON	op	0	-
+P	LayoutShiftAttribution	constructor	op	0	-
+P	LayoutShift	value	attr	-	double
+P	LayoutShift	hadRecentInput	attr	-	boolean
+P	LayoutShift	lastInputTime	attr	-	DOMHighResTimeStamp
+P	LayoutShift	sources	attr	-	FrozenArray<LayoutShiftAttribution>
+P	LayoutShift	toJSON	op	0	-
+P	LayoutShift	constructor	op	0	-
+P	InteractionContentfulPaint	largestContentfulPaint	attr	-	LargestContentfulPaint?
+P	InteractionContentfulPaint	interactionId	attr	-	unsigned long
+P	InteractionContentfulPaint	toJSON	op	0	-
+P	InteractionContentfulPaint	constructor	op	0	-
+P	InteractionContentfulPaint	paintTime	attr	-	DOMHighResTimeStamp
+P	InteractionContentfulPaint	presentationTime	attr	-	DOMHighResTimeStamp?
+P	InputEvent	data	attr	-	DOMString?
+P	InputEvent	isComposing	attr	-	boolean
+P	InputEvent	inputType	attr	-	DOMString
+P	InputEvent	dataTransfer	attr	-	DataTransfer?
+P	InputEvent	getTargetRanges	op	0	-
+P	InputEvent	constructor	op	1	-
+P	HTMLParagraphElement	align	attr-rw	-	DOMString
+P	HTMLParagraphElement	constructor	op	0	-
+P	HTMLObjectElement	data	attr-rw	-	USVString
+P	HTMLObjectElement	type	attr-rw	-	DOMString
+P	HTMLObjectElement	name	attr-rw	-	DOMString
+P	HTMLObjectElement	useMap	attr-rw	-	DOMString
+P	HTMLObjectElement	form	attr	-	HTMLFormElement?
+P	HTMLObjectElement	width	attr-rw	-	DOMString
+P	HTMLObjectElement	height	attr-rw	-	DOMString
+P	HTMLObjectElement	contentDocument	attr	-	Document?
+P	HTMLObjectElement	contentWindow	attr	-	WindowProxy?
+P	HTMLObjectElement	willValidate	attr	-	boolean
+P	HTMLObjectElement	validity	attr	-	ValidityState
+P	HTMLObjectElement	validationMessage	attr	-	DOMString
+P	HTMLObjectElement	align	attr-rw	-	DOMString
+P	HTMLObjectElement	archive	attr-rw	-	DOMString
+P	HTMLObjectElement	code	attr-rw	-	DOMString
+P	HTMLObjectElement	declare	attr-rw	-	boolean
+P	HTMLObjectElement	hspace	attr-rw	-	unsigned long
+P	HTMLObjectElement	standby	attr-rw	-	DOMString
+P	HTMLObjectElement	vspace	attr-rw	-	unsigned long
+P	HTMLObjectElement	codeBase	attr-rw	-	DOMString
+P	HTMLObjectElement	codeType	attr-rw	-	DOMString
+P	HTMLObjectElement	border	attr-rw	-	DOMString
+P	HTMLObjectElement	checkValidity	op	0	-
+P	HTMLObjectElement	getSVGDocument	op	0	-
+P	HTMLObjectElement	reportValidity	op	0	-
+P	HTMLObjectElement	setCustomValidity	op	1	-
+P	HTMLObjectElement	constructor	op	0	-
+P	HTMLMediaElement	error	attr	-	MediaError?
+P	HTMLMediaElement	src	attr-rw	-	DOMString
+P	HTMLMediaElement	currentSrc	attr	-	USVString
+P	HTMLMediaElement	crossOrigin	attr-rw	-	DOMString?
+P	HTMLMediaElement	networkState	attr	-	unsigned short
+P	HTMLMediaElement	preload	attr-rw	-	DOMString
+P	HTMLMediaElement	buffered	attr	-	TimeRanges
+P	HTMLMediaElement	readyState	attr	-	unsigned short
+P	HTMLMediaElement	seeking	attr	-	boolean
+P	HTMLMediaElement	currentTime	attr-rw	-	double
+P	HTMLMediaElement	duration	attr	-	unrestricted double
+P	HTMLMediaElement	paused	attr	-	boolean
+P	HTMLMediaElement	defaultPlaybackRate	attr-rw	-	double
+P	HTMLMediaElement	playbackRate	attr-rw	-	double
+P	HTMLMediaElement	played	attr	-	TimeRanges
+P	HTMLMediaElement	seekable	attr	-	TimeRanges
+P	HTMLMediaElement	ended	attr	-	boolean
+P	HTMLMediaElement	autoplay	attr-rw	-	boolean
+P	HTMLMediaElement	loop	attr-rw	-	boolean
+P	HTMLMediaElement	preservesPitch	attr-rw	-	boolean
+P	HTMLMediaElement	controls	attr-rw	-	boolean
+P	HTMLMediaElement	controlsList	attr-rw	-	DOMTokenList
+P	HTMLMediaElement	volume	attr-rw	-	double
+P	HTMLMediaElement	muted	attr-rw	-	boolean
+P	HTMLMediaElement	defaultMuted	attr-rw	-	boolean
+P	HTMLMediaElement	textTracks	attr	-	TextTrackList
+P	HTMLMediaElement	webkitAudioDecodedByteCount	attr	-	unsigned long long
+P	HTMLMediaElement	webkitVideoDecodedByteCount	attr	-	unsigned long long
+P	HTMLMediaElement	onencrypted	attr-rw	-	EventHandler
+P	HTMLMediaElement	onwaitingforkey	attr-rw	-	EventHandler
+P	HTMLMediaElement	srcObject	attr-rw	-	MediaProvider?
+P	HTMLMediaElement	NETWORK_EMPTY	const	0	-
+P	HTMLMediaElement	NETWORK_IDLE	const	1	-
+P	HTMLMediaElement	NETWORK_LOADING	const	2	-
+P	HTMLMediaElement	NETWORK_NO_SOURCE	const	3	-
+P	HTMLMediaElement	HAVE_NOTHING	const	0	-
+P	HTMLMediaElement	HAVE_METADATA	const	1	-
+P	HTMLMediaElement	HAVE_CURRENT_DATA	const	2	-
+P	HTMLMediaElement	HAVE_FUTURE_DATA	const	3	-
+P	HTMLMediaElement	HAVE_ENOUGH_DATA	const	4	-
+P	HTMLMediaElement	addTextTrack	op	1	-
+P	HTMLMediaElement	canPlayType	op	1	-
+P	HTMLMediaElement	captureStream	op	0	-
+P	HTMLMediaElement	load	op	0	-
+P	HTMLMediaElement	pause	op	0	-
+P	HTMLMediaElement	play	op	0	-
+P	HTMLMediaElement	loading	attr-rw	-	DOMString
+P	HTMLMediaElement	sinkId	attr	-	DOMString
+P	HTMLMediaElement	remote	attr	-	RemotePlayback
+P	HTMLMediaElement	disableRemotePlayback	attr-rw	-	boolean
+P	HTMLMediaElement	setSinkId	op	1	-
+P	HTMLMediaElement	constructor	op	0	-
+P	HTMLMediaElement	mediaKeys	attr	-	MediaKeys?
+P	HTMLMediaElement	setMediaKeys	op	1	-
+P	GeolocationPositionError	code	attr	-	unsigned short
+P	GeolocationPositionError	message	attr	-	DOMString
+P	GeolocationPositionError	PERMISSION_DENIED	const	1	-
+P	GeolocationPositionError	POSITION_UNAVAILABLE	const	2	-
+P	GeolocationPositionError	TIMEOUT	const	3	-
+P	GeolocationPositionError	constructor	op	0	-
+P	GeolocationPosition	coords	attr	-	GeolocationCoordinates
+P	GeolocationPosition	timestamp	attr	-	EpochTimeStamp
+P	GeolocationPosition	toJSON	op	0	-
+P	GeolocationPosition	constructor	op	0	-
+P	GeolocationCoordinates	latitude	attr	-	double
+P	GeolocationCoordinates	longitude	attr	-	double
+P	GeolocationCoordinates	altitude	attr	-	double?
+P	GeolocationCoordinates	accuracy	attr	-	double
+P	GeolocationCoordinates	altitudeAccuracy	attr	-	double?
+P	GeolocationCoordinates	heading	attr	-	double?
+P	GeolocationCoordinates	speed	attr	-	double?
+P	GeolocationCoordinates	toJSON	op	0	-
+P	GeolocationCoordinates	constructor	op	0	-
+P	Geolocation	clearWatch	op	1	-
+P	Geolocation	getCurrentPosition	op	1	-
+P	Geolocation	watchPosition	op	1	-
+P	Geolocation	constructor	op	0	-
+P	GamepadHapticActuator	effects	attr	-	FrozenArray<GamepadHapticEffectType>
+P	GamepadHapticActuator	type	attr	-	GamepadHapticActuatorType
+P	GamepadHapticActuator	playEffect	op	2	-
+P	GamepadHapticActuator	reset	op	0	-
+P	GamepadHapticActuator	constructor	op	0	-
+P	GamepadEvent	gamepad	attr	-	Gamepad
+P	GamepadEvent	constructor	op	1	-
+P	GamepadButton	pressed	attr	-	boolean
+P	GamepadButton	touched	attr	-	boolean
+P	GamepadButton	value	attr	-	double
+P	GamepadButton	constructor	op	0	-
+P	Gamepad	id	attr	-	DOMString
+P	Gamepad	index	attr	-	long
+P	Gamepad	connected	attr	-	boolean
+P	Gamepad	timestamp	attr	-	DOMHighResTimeStamp
+P	Gamepad	mapping	attr	-	GamepadMappingType
+P	Gamepad	axes	attr	-	FrozenArray<double>
+P	Gamepad	buttons	attr	-	FrozenArray<GamepadButton>
+P	Gamepad	vibrationActuator	attr	-	GamepadHapticActuator?
+P	Gamepad	constructor	op	0	-
+P	FileList	length	attr	-	unsigned long
+P	FileList	item	op	1	-
+P	FileList	constructor	op	0	-
+P	FileList	@@iterator	op	0	-
+P	External	AddSearchProvider	op	0	-
+P	External	IsSearchProviderInstalled	op	0	-
+P	External	constructor	op	0	-
+P	EventCounts	size	attr	-	unsigned long
+P	EventCounts	entries	op	0	-
+P	EventCounts	forEach	op	1	-
+P	EventCounts	get	op	1	-
+P	EventCounts	has	op	1	-
+P	EventCounts	keys	op	0	-
+P	EventCounts	values	op	0	-
+P	EventCounts	constructor	op	0	-
+P	EventCounts	@@iterator	op	0	-
+P	DecompressionStream	readable	attr	-	ReadableStream
+P	DecompressionStream	writable	attr	-	WritableStream
+P	DecompressionStream	constructor	op	1	-
+P	DOMStringList	length	attr	-	unsigned long
+P	DOMStringList	contains	op	1	-
+P	DOMStringList	item	op	1	-
+P	DOMStringList	constructor	op	0	-
+P	DOMStringList	@@iterator	op	0	-
+P	DOMRectReadOnly	x	attr	-	double
+P	DOMRectReadOnly	y	attr	-	double
+P	DOMRectReadOnly	width	attr	-	double
+P	DOMRectReadOnly	height	attr	-	double
+P	DOMRectReadOnly	top	attr	-	double
+P	DOMRectReadOnly	right	attr	-	double
+P	DOMRectReadOnly	bottom	attr	-	double
+P	DOMRectReadOnly	left	attr	-	double
+P	DOMRectReadOnly	toJSON	op	0	-
+P	DOMRectReadOnly	constructor	op	0	-
+P	DOMQuad	p1	attr	-	DOMPoint
+P	DOMQuad	p2	attr	-	DOMPoint
+P	DOMQuad	p3	attr	-	DOMPoint
+P	DOMQuad	p4	attr	-	DOMPoint
+P	DOMQuad	getBounds	op	0	-
+P	DOMQuad	toJSON	op	0	-
+P	DOMQuad	constructor	op	0	-
+P	DOMMatrixReadOnly	a	attr	-	double
+P	DOMMatrixReadOnly	b	attr	-	double
+P	DOMMatrixReadOnly	c	attr	-	double
+P	DOMMatrixReadOnly	d	attr	-	double
+P	DOMMatrixReadOnly	e	attr	-	double
+P	DOMMatrixReadOnly	f	attr	-	double
+P	DOMMatrixReadOnly	m11	attr	-	double
+P	DOMMatrixReadOnly	m12	attr	-	double
+P	DOMMatrixReadOnly	m13	attr	-	double
+P	DOMMatrixReadOnly	m14	attr	-	double
+P	DOMMatrixReadOnly	m21	attr	-	double
+P	DOMMatrixReadOnly	m22	attr	-	double
+P	DOMMatrixReadOnly	m23	attr	-	double
+P	DOMMatrixReadOnly	m24	attr	-	double
+P	DOMMatrixReadOnly	m31	attr	-	double
+P	DOMMatrixReadOnly	m32	attr	-	double
+P	DOMMatrixReadOnly	m33	attr	-	double
+P	DOMMatrixReadOnly	m34	attr	-	double
+P	DOMMatrixReadOnly	m41	attr	-	double
+P	DOMMatrixReadOnly	m42	attr	-	double
+P	DOMMatrixReadOnly	m43	attr	-	double
+P	DOMMatrixReadOnly	m44	attr	-	double
+P	DOMMatrixReadOnly	is2D	attr	-	boolean
+P	DOMMatrixReadOnly	isIdentity	attr	-	boolean
+P	DOMMatrixReadOnly	flipX	op	0	-
+P	DOMMatrixReadOnly	flipY	op	0	-
+P	DOMMatrixReadOnly	inverse	op	0	-
+P	DOMMatrixReadOnly	multiply	op	0	-
+P	DOMMatrixReadOnly	rotate	op	0	-
+P	DOMMatrixReadOnly	rotateAxisAngle	op	0	-
+P	DOMMatrixReadOnly	rotateFromVector	op	0	-
+P	DOMMatrixReadOnly	scale	op	0	-
+P	DOMMatrixReadOnly	scale3d	op	0	-
+P	DOMMatrixReadOnly	scaleNonUniform	op	0	-
+P	DOMMatrixReadOnly	skewX	op	0	-
+P	DOMMatrixReadOnly	skewY	op	0	-
+P	DOMMatrixReadOnly	toFloat32Array	op	0	-
+P	DOMMatrixReadOnly	toFloat64Array	op	0	-
+P	DOMMatrixReadOnly	toJSON	op	0	-
+P	DOMMatrixReadOnly	transformPoint	op	0	-
+P	DOMMatrixReadOnly	translate	op	0	-
+P	DOMMatrixReadOnly	constructor	op	0	-
+P	DOMMatrixReadOnly	toString	op	0	-
+P	DOMMatrix	a	attr-rw	-	double
+P	DOMMatrix	b	attr-rw	-	double
+P	DOMMatrix	c	attr-rw	-	double
+P	DOMMatrix	d	attr-rw	-	double
+P	DOMMatrix	e	attr-rw	-	double
+P	DOMMatrix	f	attr-rw	-	double
+P	DOMMatrix	m11	attr-rw	-	double
+P	DOMMatrix	m12	attr-rw	-	double
+P	DOMMatrix	m13	attr-rw	-	double
+P	DOMMatrix	m14	attr-rw	-	double
+P	DOMMatrix	m21	attr-rw	-	double
+P	DOMMatrix	m22	attr-rw	-	double
+P	DOMMatrix	m23	attr-rw	-	double
+P	DOMMatrix	m24	attr-rw	-	double
+P	DOMMatrix	m31	attr-rw	-	double
+P	DOMMatrix	m32	attr-rw	-	double
+P	DOMMatrix	m33	attr-rw	-	double
+P	DOMMatrix	m34	attr-rw	-	double
+P	DOMMatrix	m41	attr-rw	-	double
+P	DOMMatrix	m42	attr-rw	-	double
+P	DOMMatrix	m43	attr-rw	-	double
+P	DOMMatrix	m44	attr-rw	-	double
+P	DOMMatrix	invertSelf	op	0	-
+P	DOMMatrix	multiplySelf	op	0	-
+P	DOMMatrix	preMultiplySelf	op	0	-
+P	DOMMatrix	rotateAxisAngleSelf	op	0	-
+P	DOMMatrix	rotateFromVectorSelf	op	0	-
+P	DOMMatrix	rotateSelf	op	0	-
+P	DOMMatrix	scale3dSelf	op	0	-
+P	DOMMatrix	scaleSelf	op	0	-
+P	DOMMatrix	skewXSelf	op	0	-
+P	DOMMatrix	skewYSelf	op	0	-
+P	DOMMatrix	translateSelf	op	0	-
+P	DOMMatrix	constructor	op	0	-
+P	DOMMatrix	setMatrixValue	op	1	-
+P	DOMError	name	attr	-	DOMString
+P	DOMError	message	attr	-	DOMString
+P	DOMError	constructor	op	1	-
+P	CustomElementRegistry	define	op	2	-
+P	CustomElementRegistry	get	op	1	-
+P	CustomElementRegistry	getName	op	1	-
+P	CustomElementRegistry	initialize	op	1	-
+P	CustomElementRegistry	upgrade	op	1	-
+P	CustomElementRegistry	whenDefined	op	1	-
+P	CustomElementRegistry	constructor	op	0	-
+P	Crypto	getRandomValues	op	1	-
+P	Crypto	constructor	op	0	-
+P	Crypto	subtle	attr	-	SubtleCrypto
+P	Crypto	randomUUID	op	0	-
+P	CountQueuingStrategy	highWaterMark	attr	-	unrestricted double
+P	CountQueuingStrategy	size	attr	-	Function
+P	CountQueuingStrategy	constructor	op	1	-
+P	ContentVisibilityAutoStateChangeEvent	skipped	attr	-	boolean
+P	ContentVisibilityAutoStateChangeEvent	constructor	op	1	-
+P	CompressionStream	readable	attr	-	ReadableStream
+P	CompressionStream	writable	attr	-	WritableStream
+P	CompressionStream	constructor	op	1	-
+P	CompositionEvent	data	attr	-	DOMString
+P	CompositionEvent	initCompositionEvent	op	1	-
+P	CompositionEvent	constructor	op	1	-
+P	CommandEvent	source	attr	-	Element?
+P	CommandEvent	command	attr	-	DOMString
+P	CommandEvent	constructor	op	1	-
+P	CloseEvent	wasClean	attr	-	boolean
+P	CloseEvent	code	attr	-	unsigned short
+P	CloseEvent	reason	attr	-	DOMString
+P	CloseEvent	constructor	op	1	-
+P	CSSVariableReferenceValue	variable	attr-rw	-	DOMString
+P	CSSVariableReferenceValue	fallback	attr	-	CSSUnparsedValue?
+P	CSSVariableReferenceValue	constructor	op	1	-
+P	CSSUnparsedValue	entries	op	0	-
+P	CSSUnparsedValue	keys	op	0	-
+P	CSSUnparsedValue	values	op	0	-
+P	CSSUnparsedValue	forEach	op	1	-
+P	CSSUnparsedValue	length	attr	-	unsigned long
+P	CSSUnparsedValue	constructor	op	1	-
+P	CSSUnparsedValue	@@iterator	op	0	-
+P	CSSUnitValue	value	attr-rw	-	double
+P	CSSUnitValue	unit	attr	-	DOMString
+P	CSSUnitValue	constructor	op	2	-
+P	CSSTranslate	x	attr-rw	-	CSSNumericValue
+P	CSSTranslate	y	attr-rw	-	CSSNumericValue
+P	CSSTranslate	z	attr-rw	-	CSSNumericValue
+P	CSSTranslate	constructor	op	2	-
+P	CSSTransition	transitionProperty	attr	-	DOMString
+P	CSSTransition	constructor	op	0	-
+P	CSSTransformValue	entries	op	0	-
+P	CSSTransformValue	keys	op	0	-
+P	CSSTransformValue	values	op	0	-
+P	CSSTransformValue	forEach	op	1	-
+P	CSSTransformValue	length	attr	-	unsigned long
+P	CSSTransformValue	is2D	attr	-	boolean
+P	CSSTransformValue	toMatrix	op	0	-
+P	CSSTransformValue	constructor	op	1	-
+P	CSSTransformValue	@@iterator	op	0	-
+P	CSSTransformComponent	is2D	attr-rw	-	boolean
+P	CSSTransformComponent	toMatrix	op	0	-
+P	CSSTransformComponent	toString	op	0	-
+P	CSSTransformComponent	constructor	op	0	-
+P	CSSStyleValue	toString	op	0	-
+P	CSSStyleValue	constructor	op	0	-
+P	CSSSkewY	ay	attr-rw	-	CSSNumericValue
+P	CSSSkewY	constructor	op	1	-
+P	CSSSkewX	ax	attr-rw	-	CSSNumericValue
+P	CSSSkewX	constructor	op	1	-
+P	CSSSkew	ax	attr-rw	-	CSSNumericValue
+P	CSSSkew	ay	attr-rw	-	CSSNumericValue
+P	CSSSkew	constructor	op	2	-
+P	CSSScale	x	attr-rw	-	CSSNumberish
+P	CSSScale	y	attr-rw	-	CSSNumberish
+P	CSSScale	z	attr-rw	-	CSSNumberish
+P	CSSScale	constructor	op	2	-
+P	CSSRotate	angle	attr-rw	-	CSSNumericValue
+P	CSSRotate	x	attr-rw	-	CSSNumberish
+P	CSSRotate	y	attr-rw	-	CSSNumberish
+P	CSSRotate	z	attr-rw	-	CSSNumberish
+P	CSSRotate	constructor	op	1	-
+P	CSSPositionValue	x	attr-rw	-	CSSNumericValue
+P	CSSPositionValue	y	attr-rw	-	CSSNumericValue
+P	CSSPositionValue	constructor	op	2	-
+P	CSSPerspective	length	attr-rw	-	CSSPerspectiveValue
+P	CSSPerspective	constructor	op	1	-
+P	CSSNumericValue	add	op	0	-
+P	CSSNumericValue	div	op	0	-
+P	CSSNumericValue	equals	op	0	-
+P	CSSNumericValue	max	op	0	-
+P	CSSNumericValue	min	op	0	-
+P	CSSNumericValue	mul	op	0	-
+P	CSSNumericValue	sub	op	0	-
+P	CSSNumericValue	to	op	1	-
+P	CSSNumericValue	toSum	op	0	-
+P	CSSNumericValue	type	op	0	-
+P	CSSNumericValue	constructor	op	0	-
+P	CSSNumericArray	entries	op	0	-
+P	CSSNumericArray	keys	op	0	-
+P	CSSNumericArray	values	op	0	-
+P	CSSNumericArray	forEach	op	1	-
+P	CSSNumericArray	length	attr	-	unsigned long
+P	CSSNumericArray	constructor	op	0	-
+P	CSSNumericArray	@@iterator	op	0	-
+P	CSSMatrixComponent	matrix	attr-rw	-	DOMMatrix
+P	CSSMatrixComponent	constructor	op	1	-
+P	CSSMathValue	operator	attr	-	CSSMathOperator
+P	CSSMathValue	constructor	op	0	-
+P	CSSMathSum	values	attr	-	CSSNumericArray
+P	CSSMathSum	constructor	op	0	-
+P	CSSMathProduct	values	attr	-	CSSNumericArray
+P	CSSMathProduct	constructor	op	0	-
+P	CSSMathNegate	value	attr	-	CSSNumericValue
+P	CSSMathNegate	constructor	op	1	-
+P	CSSMathMin	values	attr	-	CSSNumericArray
+P	CSSMathMin	constructor	op	0	-
+P	CSSMathMax	values	attr	-	CSSNumericArray
+P	CSSMathMax	constructor	op	0	-
+P	CSSMathInvert	value	attr	-	CSSNumericValue
+P	CSSMathInvert	constructor	op	1	-
+P	CSSMathClamp	lower	attr	-	CSSNumericValue
+P	CSSMathClamp	value	attr	-	CSSNumericValue
+P	CSSMathClamp	upper	attr	-	CSSNumericValue
+P	CSSMathClamp	constructor	op	3	-
+P	CSSMarginRule	name	attr	-	DOMString
+P	CSSMarginRule	style	attr-rw	-	CSSStyleDeclaration
+P	CSSMarginRule	constructor	op	0	-
+P	CSSKeywordValue	value	attr-rw	-	DOMString
+P	CSSKeywordValue	constructor	op	1	-
+P	CSSImageValue	constructor	op	0	-
+P	CSSFontPaletteValuesRule	name	attr	-	DOMString
+P	CSSFontPaletteValuesRule	fontFamily	attr	-	DOMString
+P	CSSFontPaletteValuesRule	basePalette	attr	-	DOMString
+P	CSSFontPaletteValuesRule	overrideColors	attr	-	DOMString
+P	CSSFontPaletteValuesRule	constructor	op	0	-
+P	CSSAnimation	animationName	attr	-	DOMString
+P	CSSAnimation	constructor	op	0	-
+P	ByteLengthQueuingStrategy	highWaterMark	attr	-	unrestricted double
+P	ByteLengthQueuingStrategy	size	attr	-	Function
+P	ByteLengthQueuingStrategy	constructor	op	1	-
+P	BeforeUnloadEvent	returnValue	attr-rw	-	DOMString
+P	BeforeUnloadEvent	constructor	op	0	-
+P	BarProp	visible	attr	-	boolean
+P	BarProp	constructor	op	0	-
+P	AbsoluteOrientationSensor	constructor	op	0	-
+P	Accelerometer	x	attr	-	double?
+P	Accelerometer	y	attr	-	double?
+P	Accelerometer	z	attr	-	double?
+P	Accelerometer	constructor	op	0	-
+P	DeviceMotionEvent	acceleration	attr	-	DeviceMotionEventAcceleration?
+P	DeviceMotionEvent	accelerationIncludingGravity	attr	-	DeviceMotionEventAcceleration?
+P	DeviceMotionEvent	rotationRate	attr	-	DeviceMotionEventRotationRate?
+P	DeviceMotionEvent	interval	attr	-	double
+P	DeviceMotionEvent	constructor	op	1	-
+P	DeviceMotionEventAcceleration	x	attr	-	double?
+P	DeviceMotionEventAcceleration	y	attr	-	double?
+P	DeviceMotionEventAcceleration	z	attr	-	double?
+P	DeviceMotionEventAcceleration	constructor	op	0	-
+P	DeviceMotionEventRotationRate	alpha	attr	-	double?
+P	DeviceMotionEventRotationRate	beta	attr	-	double?
+P	DeviceMotionEventRotationRate	gamma	attr	-	double?
+P	DeviceMotionEventRotationRate	constructor	op	0	-
+P	DeviceOrientationEvent	alpha	attr	-	double?
+P	DeviceOrientationEvent	beta	attr	-	double?
+P	DeviceOrientationEvent	gamma	attr	-	double?
+P	DeviceOrientationEvent	absolute	attr	-	boolean
+P	DeviceOrientationEvent	constructor	op	1	-
+P	FederatedCredential	provider	attr	-	USVString
+P	FederatedCredential	protocol	attr	-	DOMString?
+P	FederatedCredential	name	attr	-	DOMString
+P	FederatedCredential	iconURL	attr	-	USVString
+P	FederatedCredential	constructor	op	1	-
+P	GPU	wgslLanguageFeatures	attr	-	WGSLLanguageFeatures
+P	GPU	getPreferredCanvasFormat	op	0	-
+P	GPU	requestAdapter	op	0	-
+P	GPU	constructor	op	0	-
+P	GPUAdapter	features	attr	-	GPUSupportedFeatures
+P	GPUAdapter	limits	attr	-	GPUSupportedLimits
+P	GPUAdapter	info	attr	-	GPUAdapterInfo
+P	GPUAdapter	requestDevice	op	0	-
+P	GPUAdapter	constructor	op	0	-
+P	GPUAdapterInfo	vendor	attr	-	DOMString
+P	GPUAdapterInfo	architecture	attr	-	DOMString
+P	GPUAdapterInfo	device	attr	-	DOMString
+P	GPUAdapterInfo	description	attr	-	DOMString
+P	GPUAdapterInfo	subgroupMinSize	attr	-	unsigned long
+P	GPUAdapterInfo	subgroupMaxSize	attr	-	unsigned long
+P	GPUAdapterInfo	isFallbackAdapter	attr	-	boolean
+P	GPUAdapterInfo	constructor	op	0	-
+P	GPUBindGroup	label	attr-rw	-	USVString
+P	GPUBindGroup	constructor	op	0	-
+P	GPUBindGroupLayout	label	attr-rw	-	USVString
+P	GPUBindGroupLayout	constructor	op	0	-
+P	GPUBuffer	size	attr	-	GPUSize64Out
+P	GPUBuffer	usage	attr	-	GPUFlagsConstant
+P	GPUBuffer	mapState	attr	-	GPUBufferMapState
+P	GPUBuffer	label	attr-rw	-	USVString
+P	GPUBuffer	destroy	op	0	-
+P	GPUBuffer	getMappedRange	op	0	-
+P	GPUBuffer	mapAsync	op	1	-
+P	GPUBuffer	unmap	op	0	-
+P	GPUBuffer	constructor	op	0	-
+P	GPUCanvasContext	canvas	attr	-	(HTMLCanvasElement or OffscreenCanvas)
+P	GPUCanvasContext	configure	op	1	-
+P	GPUCanvasContext	getConfiguration	op	0	-
+P	GPUCanvasContext	getCurrentTexture	op	0	-
+P	GPUCanvasContext	unconfigure	op	0	-
+P	GPUCanvasContext	constructor	op	0	-
+P	GPUCommandBuffer	label	attr-rw	-	USVString
+P	GPUCommandBuffer	constructor	op	0	-
+P	GPUCommandEncoder	label	attr-rw	-	USVString
+P	GPUCommandEncoder	beginComputePass	op	0	-
+P	GPUCommandEncoder	beginRenderPass	op	1	-
+P	GPUCommandEncoder	copyBufferToTexture	op	3	-
+P	GPUCommandEncoder	copyTextureToBuffer	op	3	-
+P	GPUCommandEncoder	copyTextureToTexture	op	3	-
+P	GPUCommandEncoder	finish	op	0	-
+P	GPUCommandEncoder	insertDebugMarker	op	1	-
+P	GPUCommandEncoder	pushDebugGroup	op	1	-
+P	GPUCommandEncoder	clearBuffer	op	1	-
+P	GPUCommandEncoder	copyBufferToBuffer	op	2	-
+P	GPUCommandEncoder	popDebugGroup	op	0	-
+P	GPUCommandEncoder	resolveQuerySet	op	5	-
+P	GPUCommandEncoder	constructor	op	0	-
+P	GPUCompilationInfo	messages	attr	-	FrozenArray<GPUCompilationMessage>
+P	GPUCompilationInfo	constructor	op	0	-
+P	GPUCompilationMessage	message	attr	-	DOMString
+P	GPUCompilationMessage	type	attr	-	GPUCompilationMessageType
+P	GPUCompilationMessage	lineNum	attr	-	unsigned long long
+P	GPUCompilationMessage	linePos	attr	-	unsigned long long
+P	GPUCompilationMessage	offset	attr	-	unsigned long long
+P	GPUCompilationMessage	length	attr	-	unsigned long long
+P	GPUCompilationMessage	constructor	op	0	-
+P	GPUComputePassEncoder	label	attr-rw	-	USVString
+P	GPUComputePassEncoder	insertDebugMarker	op	1	-
+P	GPUComputePassEncoder	pushDebugGroup	op	1	-
+P	GPUComputePassEncoder	setImmediates	op	2	-
+P	GPUComputePassEncoder	dispatchWorkgroups	op	1	-
+P	GPUComputePassEncoder	dispatchWorkgroupsIndirect	op	2	-
+P	GPUComputePassEncoder	end	op	0	-
+P	GPUComputePassEncoder	popDebugGroup	op	0	-
+P	GPUComputePassEncoder	setBindGroup	op	2	-
+P	GPUComputePassEncoder	setPipeline	op	1	-
+P	GPUComputePassEncoder	writeTimestamp	op	2	-
+P	GPUComputePassEncoder	constructor	op	0	-
+P	GPUComputePipeline	label	attr-rw	-	USVString
+P	GPUComputePipeline	getBindGroupLayout	op	1	-
+P	GPUComputePipeline	constructor	op	0	-
+P	GPUDevice	features	attr	-	GPUSupportedFeatures
+P	GPUDevice	limits	attr	-	GPUSupportedLimits
+P	GPUDevice	adapterInfo	attr	-	GPUAdapterInfo
+P	GPUDevice	lost	attr	-	Promise<GPUDeviceLostInfo>
+P	GPUDevice	queue	attr	-	GPUQueue
+P	GPUDevice	onuncapturederror	attr-rw	-	EventHandler
+P	GPUDevice	label	attr-rw	-	USVString
+P	GPUDevice	createBindGroup	op	1	-
+P	GPUDevice	createBindGroupLayout	op	1	-
+P	GPUDevice	createBuffer	op	1	-
+P	GPUDevice	createCommandEncoder	op	0	-
+P	GPUDevice	createComputePipeline	op	1	-
+P	GPUDevice	createComputePipelineAsync	op	1	-
+P	GPUDevice	createPipelineLayout	op	1	-
+P	GPUDevice	createQuerySet	op	1	-
+P	GPUDevice	createRenderBundleEncoder	op	1	-
+P	GPUDevice	createRenderPipeline	op	1	-
+P	GPUDevice	createRenderPipelineAsync	op	1	-
+P	GPUDevice	createSampler	op	0	-
+P	GPUDevice	createShaderModule	op	1	-
+P	GPUDevice	createTexture	op	1	-
+P	GPUDevice	destroy	op	0	-
+P	GPUDevice	importExternalTexture	op	1	-
+P	GPUDevice	popErrorScope	op	0	-
+P	GPUDevice	pushErrorScope	op	1	-
+P	GPUDevice	constructor	op	0	-
+P	GPUDeviceLostInfo	reason	attr	-	GPUDeviceLostReason
+P	GPUDeviceLostInfo	message	attr	-	DOMString
+P	GPUDeviceLostInfo	constructor	op	0	-
+P	GPUError	message	attr	-	DOMString
+P	GPUError	constructor	op	0	-
+P	GPUExternalTexture	label	attr-rw	-	USVString
+P	GPUExternalTexture	constructor	op	0	-
+P	GPUInternalError	constructor	op	1	-
+P	GPUOutOfMemoryError	constructor	op	1	-
+P	GPUPipelineError	reason	attr	-	GPUPipelineErrorReason
+P	GPUPipelineError	constructor	op	1	-
+P	GPUPipelineLayout	label	attr-rw	-	USVString
+P	GPUPipelineLayout	constructor	op	0	-
+P	GPUQuerySet	type	attr	-	GPUQueryType
+P	GPUQuerySet	count	attr	-	GPUSize32Out
+P	GPUQuerySet	label	attr-rw	-	USVString
+P	GPUQuerySet	destroy	op	0	-
+P	GPUQuerySet	constructor	op	0	-
+P	GPUQueue	label	attr-rw	-	USVString
+P	GPUQueue	copyExternalImageToTexture	op	3	-
+P	GPUQueue	onSubmittedWorkDone	op	0	-
+P	GPUQueue	submit	op	1	-
+P	GPUQueue	writeBuffer	op	3	-
+P	GPUQueue	writeTexture	op	4	-
+P	GPUQueue	constructor	op	0	-
+P	GPURenderBundle	label	attr-rw	-	USVString
+P	GPURenderBundle	constructor	op	0	-
+P	GPURenderBundleEncoder	label	attr-rw	-	USVString
+P	GPURenderBundleEncoder	finish	op	0	-
+P	GPURenderBundleEncoder	insertDebugMarker	op	1	-
+P	GPURenderBundleEncoder	pushDebugGroup	op	1	-
+P	GPURenderBundleEncoder	setImmediates	op	2	-
+P	GPURenderBundleEncoder	setIndexBuffer	op	2	-
+P	GPURenderBundleEncoder	draw	op	1	-
+P	GPURenderBundleEncoder	drawIndexed	op	1	-
+P	GPURenderBundleEncoder	drawIndexedIndirect	op	2	-
+P	GPURenderBundleEncoder	drawIndirect	op	2	-
+P	GPURenderBundleEncoder	popDebugGroup	op	0	-
+P	GPURenderBundleEncoder	setBindGroup	op	2	-
+P	GPURenderBundleEncoder	setPipeline	op	1	-
+P	GPURenderBundleEncoder	setVertexBuffer	op	2	-
+P	GPURenderBundleEncoder	constructor	op	0	-
+P	GPURenderPassEncoder	label	attr-rw	-	USVString
+P	GPURenderPassEncoder	executeBundles	op	1	-
+P	GPURenderPassEncoder	insertDebugMarker	op	1	-
+P	GPURenderPassEncoder	pushDebugGroup	op	1	-
+P	GPURenderPassEncoder	setBlendConstant	op	1	-
+P	GPURenderPassEncoder	setImmediates	op	2	-
+P	GPURenderPassEncoder	setIndexBuffer	op	2	-
+P	GPURenderPassEncoder	beginOcclusionQuery	op	1	-
+P	GPURenderPassEncoder	draw	op	1	-
+P	GPURenderPassEncoder	drawIndexed	op	1	-
+P	GPURenderPassEncoder	drawIndexedIndirect	op	2	-
+P	GPURenderPassEncoder	drawIndirect	op	2	-
+P	GPURenderPassEncoder	end	op	0	-
+P	GPURenderPassEncoder	endOcclusionQuery	op	0	-
+P	GPURenderPassEncoder	popDebugGroup	op	0	-
+P	GPURenderPassEncoder	setBindGroup	op	2	-
+P	GPURenderPassEncoder	setPipeline	op	1	-
+P	GPURenderPassEncoder	setScissorRect	op	4	-
+P	GPURenderPassEncoder	setStencilReference	op	1	-
+P	GPURenderPassEncoder	setVertexBuffer	op	2	-
+P	GPURenderPassEncoder	setViewport	op	6	-
+P	GPURenderPassEncoder	writeTimestamp	op	2	-
+P	GPURenderPassEncoder	constructor	op	0	-
+P	GPURenderPipeline	label	attr-rw	-	USVString
+P	GPURenderPipeline	getBindGroupLayout	op	1	-
+P	GPURenderPipeline	constructor	op	0	-
+P	GPUSampler	label	attr-rw	-	USVString
+P	GPUSampler	constructor	op	0	-
+P	GPUShaderModule	label	attr-rw	-	USVString
+P	GPUShaderModule	getCompilationInfo	op	0	-
+P	GPUShaderModule	constructor	op	0	-
+P	GPUSupportedFeatures	size	attr	-	unsigned long
+P	GPUSupportedFeatures	entries	op	0	-
+P	GPUSupportedFeatures	forEach	op	1	-
+P	GPUSupportedFeatures	has	op	1	-
+P	GPUSupportedFeatures	keys	op	0	-
+P	GPUSupportedFeatures	values	op	0	-
+P	GPUSupportedFeatures	constructor	op	0	-
+P	GPUSupportedFeatures	@@iterator	op	0	-
+P	GPUSupportedLimits	maxTextureDimension1D	attr	-	unsigned long
+P	GPUSupportedLimits	maxTextureDimension2D	attr	-	unsigned long
+P	GPUSupportedLimits	maxTextureDimension3D	attr	-	unsigned long
+P	GPUSupportedLimits	maxTextureArrayLayers	attr	-	unsigned long
+P	GPUSupportedLimits	maxBindGroups	attr	-	unsigned long
+P	GPUSupportedLimits	maxBindGroupsPlusVertexBuffers	attr	-	unsigned long
+P	GPUSupportedLimits	maxBindingsPerBindGroup	attr	-	unsigned long
+P	GPUSupportedLimits	maxDynamicUniformBuffersPerPipelineLayout	attr	-	unsigned long
+P	GPUSupportedLimits	maxDynamicStorageBuffersPerPipelineLayout	attr	-	unsigned long
+P	GPUSupportedLimits	maxSampledTexturesPerShaderStage	attr	-	unsigned long
+P	GPUSupportedLimits	maxSamplersPerShaderStage	attr	-	unsigned long
+P	GPUSupportedLimits	maxStorageBuffersPerShaderStage	attr	-	unsigned long
+P	GPUSupportedLimits	maxStorageTexturesPerShaderStage	attr	-	unsigned long
+P	GPUSupportedLimits	maxUniformBuffersPerShaderStage	attr	-	unsigned long
+P	GPUSupportedLimits	maxUniformBufferBindingSize	attr	-	unsigned long long
+P	GPUSupportedLimits	maxStorageBufferBindingSize	attr	-	unsigned long long
+P	GPUSupportedLimits	minUniformBufferOffsetAlignment	attr	-	unsigned long
+P	GPUSupportedLimits	minStorageBufferOffsetAlignment	attr	-	unsigned long
+P	GPUSupportedLimits	maxVertexBuffers	attr	-	unsigned long
+P	GPUSupportedLimits	maxBufferSize	attr	-	unsigned long long
+P	GPUSupportedLimits	maxVertexAttributes	attr	-	unsigned long
+P	GPUSupportedLimits	maxVertexBufferArrayStride	attr	-	unsigned long
+P	GPUSupportedLimits	maxInterStageShaderVariables	attr	-	unsigned long
+P	GPUSupportedLimits	maxColorAttachments	attr	-	unsigned long
+P	GPUSupportedLimits	maxColorAttachmentBytesPerSample	attr	-	unsigned long
+P	GPUSupportedLimits	maxComputeWorkgroupStorageSize	attr	-	unsigned long
+P	GPUSupportedLimits	maxComputeInvocationsPerWorkgroup	attr	-	unsigned long
+P	GPUSupportedLimits	maxComputeWorkgroupSizeX	attr	-	unsigned long
+P	GPUSupportedLimits	maxComputeWorkgroupSizeY	attr	-	unsigned long
+P	GPUSupportedLimits	maxComputeWorkgroupSizeZ	attr	-	unsigned long
+P	GPUSupportedLimits	maxComputeWorkgroupsPerDimension	attr	-	unsigned long
+P	GPUSupportedLimits	maxImmediateSize	attr	-	unsigned long
+P	GPUSupportedLimits	maxStorageBuffersInFragmentStage	attr	-	unsigned long
+P	GPUSupportedLimits	maxStorageTexturesInFragmentStage	attr	-	unsigned long
+P	GPUSupportedLimits	maxStorageBuffersInVertexStage	attr	-	unsigned long
+P	GPUSupportedLimits	maxStorageTexturesInVertexStage	attr	-	unsigned long
+P	GPUSupportedLimits	constructor	op	0	-
+P	GPUTexture	width	attr	-	GPUIntegerCoordinateOut
+P	GPUTexture	height	attr	-	GPUIntegerCoordinateOut
+P	GPUTexture	depthOrArrayLayers	attr	-	GPUIntegerCoordinateOut
+P	GPUTexture	mipLevelCount	attr	-	GPUIntegerCoordinateOut
+P	GPUTexture	sampleCount	attr	-	GPUSize32Out
+P	GPUTexture	dimension	attr	-	GPUTextureDimension
+P	GPUTexture	format	attr	-	GPUTextureFormat
+P	GPUTexture	usage	attr	-	GPUFlagsConstant
+P	GPUTexture	textureBindingViewDimension	attr	-	GPUTextureViewDimension
+P	GPUTexture	label	attr-rw	-	USVString
+P	GPUTexture	createView	op	0	-
+P	GPUTexture	destroy	op	0	-
+P	GPUTexture	constructor	op	0	-
+P	GPUTextureView	label	attr-rw	-	USVString
+P	GPUTextureView	constructor	op	0	-
+P	GPUUncapturedErrorEvent	error	attr	-	GPUError
+P	GPUUncapturedErrorEvent	constructor	op	2	-
+P	GPUValidationError	constructor	op	1	-
+P	GravitySensor	constructor	op	0	-
+P	Gyroscope	x	attr	-	double?
+P	Gyroscope	y	attr	-	double?
+P	Gyroscope	z	attr	-	double?
+P	Gyroscope	constructor	op	0	-
+P	LinearAccelerationSensor	constructor	op	0	-
+P	MIDIAccess	inputs	attr	-	MIDIInputMap
+P	MIDIAccess	outputs	attr	-	MIDIOutputMap
+P	MIDIAccess	sysexEnabled	attr	-	boolean
+P	MIDIAccess	onstatechange	attr-rw	-	EventHandler
+P	MIDIAccess	constructor	op	0	-
+P	MIDIConnectionEvent	port	attr	-	MIDIPort
+P	MIDIConnectionEvent	constructor	op	1	-
+P	MIDIInput	onmidimessage	attr-rw	-	EventHandler
+P	MIDIInput	constructor	op	0	-
+P	MIDIInputMap	size	attr	-	unsigned long
+P	MIDIInputMap	entries	op	0	-
+P	MIDIInputMap	forEach	op	1	-
+P	MIDIInputMap	get	op	1	-
+P	MIDIInputMap	has	op	1	-
+P	MIDIInputMap	keys	op	0	-
+P	MIDIInputMap	values	op	0	-
+P	MIDIInputMap	constructor	op	0	-
+P	MIDIInputMap	@@iterator	op	0	-
+P	MIDIMessageEvent	data	attr	-	Uint8Array
+P	MIDIMessageEvent	constructor	op	1	-
+P	MIDIOutput	send	op	1	-
+P	MIDIOutput	constructor	op	0	-
+P	MIDIOutputMap	size	attr	-	unsigned long
+P	MIDIOutputMap	entries	op	0	-
+P	MIDIOutputMap	forEach	op	1	-
+P	MIDIOutputMap	get	op	1	-
+P	MIDIOutputMap	has	op	1	-
+P	MIDIOutputMap	keys	op	0	-
+P	MIDIOutputMap	values	op	0	-
+P	MIDIOutputMap	constructor	op	0	-
+P	MIDIOutputMap	@@iterator	op	0	-
+P	MIDIPort	connection	attr	-	MIDIPortConnectionState
+P	MIDIPort	id	attr	-	DOMString
+P	MIDIPort	manufacturer	attr	-	DOMString?
+P	MIDIPort	name	attr	-	DOMString?
+P	MIDIPort	state	attr	-	MIDIPortDeviceState
+P	MIDIPort	type	attr	-	MIDIPortType
+P	MIDIPort	version	attr	-	DOMString?
+P	MIDIPort	onstatechange	attr-rw	-	EventHandler
+P	MIDIPort	close	op	0	-
+P	MIDIPort	open	op	0	-
+P	MIDIPort	constructor	op	0	-
+P	OrientationSensor	quaternion	attr	-	FrozenArray<double>?
+P	OrientationSensor	populateMatrix	op	1	-
+P	OrientationSensor	constructor	op	0	-
+P	PasswordCredential	password	attr	-	USVString
+P	PasswordCredential	name	attr	-	DOMString
+P	PasswordCredential	iconURL	attr	-	USVString
+P	PasswordCredential	constructor	op	1	-
+P	RelativeOrientationSensor	constructor	op	0	-
+P	Sensor	activated	attr	-	boolean
+P	Sensor	hasReading	attr	-	boolean
+P	Sensor	timestamp	attr	-	DOMHighResTimeStamp?
+P	Sensor	onerror	attr-rw	-	EventHandler
+P	Sensor	onreading	attr-rw	-	EventHandler
+P	Sensor	onactivate	attr-rw	-	EventHandler
+P	Sensor	start	op	0	-
+P	Sensor	stop	op	0	-
+P	Sensor	constructor	op	0	-
+P	SensorErrorEvent	error	attr	-	DOMException
+P	SensorErrorEvent	constructor	op	2	-
+P	StorageManager	estimate	op	0	-
+P	StorageManager	persisted	op	0	-
+P	StorageManager	constructor	op	0	-
+P	StorageManager	getDirectory	op	0	-
+P	StorageManager	persist	op	0	-
+P	XRDOMOverlayState	type	attr	-	XRDOMOverlayType?
+P	XRDOMOverlayState	constructor	op	0	-
+P	XRLayer	constructor	op	0	-
+P	XRWebGLBinding	nativeProjectionScaleFactor	attr	-	double
+P	XRWebGLBinding	usesDepthValues	attr	-	boolean
+P	XRWebGLBinding	createCubeLayer	op	1	-
+P	XRWebGLBinding	createCylinderLayer	op	1	-
+P	XRWebGLBinding	createEquirectLayer	op	1	-
+P	XRWebGLBinding	createProjectionLayer	op	0	-
+P	XRWebGLBinding	createQuadLayer	op	1	-
+P	XRWebGLBinding	getSubImage	op	2	-
+P	XRWebGLBinding	getViewSubImage	op	2	-
+P	XRWebGLBinding	getCameraImage	op	1	-
+P	XRWebGLBinding	getDepthInformation	op	1	-
+P	XRWebGLBinding	getReflectionCubeMap	op	1	-
+P	XRWebGLBinding	constructor	op	2	-
+P	Lock	name	attr	-	DOMString
+P	Lock	mode	attr	-	LockMode
+P	Lock	constructor	op	0	-
+P	LockManager	query	op	0	-
+P	LockManager	request	op	2	-
+P	LockManager	constructor	op	0	-
+P	HID	onconnect	attr-rw	-	EventHandler
+P	HID	ondisconnect	attr-rw	-	EventHandler
+P	HID	getDevices	op	0	-
+P	HID	constructor	op	0	-
+P	HID	requestDevice	op	1	-
+P	HIDConnectionEvent	device	attr	-	HIDDevice
+P	HIDConnectionEvent	constructor	op	2	-
+P	HIDDevice	oninputreport	attr-rw	-	EventHandler
+P	HIDDevice	opened	attr	-	boolean
+P	HIDDevice	vendorId	attr	-	unsigned short
+P	HIDDevice	productId	attr	-	unsigned short
+P	HIDDevice	productName	attr	-	DOMString
+P	HIDDevice	collections	attr	-	FrozenArray<HIDCollectionInfo>
+P	HIDDevice	close	op	0	-
+P	HIDDevice	forget	op	0	-
+P	HIDDevice	open	op	0	-
+P	HIDDevice	receiveFeatureReport	op	1	-
+P	HIDDevice	sendFeatureReport	op	2	-
+P	HIDDevice	sendReport	op	2	-
+P	HIDDevice	constructor	op	0	-
+P	HIDInputReportEvent	device	attr	-	HIDDevice
+P	HIDInputReportEvent	reportId	attr	-	octet
+P	HIDInputReportEvent	data	attr	-	DataView
+P	HIDInputReportEvent	constructor	op	0	-
+P	PaymentAddress	city	attr	-	DOMString
+P	PaymentAddress	country	attr	-	DOMString
+P	PaymentAddress	dependentLocality	attr	-	DOMString
+P	PaymentAddress	organization	attr	-	DOMString
+P	PaymentAddress	phone	attr	-	DOMString
+P	PaymentAddress	postalCode	attr	-	DOMString
+P	PaymentAddress	recipient	attr	-	DOMString
+P	PaymentAddress	region	attr	-	DOMString
+P	PaymentAddress	sortingCode	attr	-	DOMString
+P	PaymentAddress	addressLine	attr	-	FrozenArray<DOMString>
+P	PaymentAddress	toJSON	op	0	-
+P	PaymentAddress	constructor	op	0	-
+P	PaymentRequest	id	attr	-	DOMString
+P	PaymentRequest	shippingAddress	attr	-	PaymentAddress?
+P	PaymentRequest	shippingOption	attr	-	DOMString?
+P	PaymentRequest	shippingType	attr	-	PaymentShippingType?
+P	PaymentRequest	onshippingaddresschange	attr-rw	-	EventHandler
+P	PaymentRequest	onshippingoptionchange	attr-rw	-	EventHandler
+P	PaymentRequest	abort	op	0	-
+P	PaymentRequest	canMakePayment	op	0	-
+P	PaymentRequest	hasEnrolledInstrument	op	0	-
+P	PaymentRequest	show	op	0	-
+P	PaymentRequest	onpaymentmethodchange	attr-rw	-	EventHandler
+P	PaymentRequest	constructor	op	1	-
+P	PaymentRequestUpdateEvent	updateWith	op	1	-
+P	PaymentRequestUpdateEvent	constructor	op	1	-
+P	PaymentResponse	requestId	attr	-	DOMString
+P	PaymentResponse	methodName	attr	-	DOMString
+P	PaymentResponse	details	attr	-	object
+P	PaymentResponse	shippingAddress	attr	-	PaymentAddress?
+P	PaymentResponse	shippingOption	attr	-	DOMString?
+P	PaymentResponse	payerName	attr	-	DOMString?
+P	PaymentResponse	payerEmail	attr	-	DOMString?
+P	PaymentResponse	payerPhone	attr	-	DOMString?
+P	PaymentResponse	onpayerdetailchange	attr-rw	-	EventHandler
+P	PaymentResponse	complete	op	0	-
+P	PaymentResponse	retry	op	0	-
+P	PaymentResponse	toJSON	op	0	-
+P	PaymentResponse	constructor	op	0	-
+P	PaymentMethodChangeEvent	methodName	attr	-	DOMString
+P	PaymentMethodChangeEvent	methodDetails	attr	-	object?
+P	PaymentMethodChangeEvent	constructor	op	1	-
+P	Presentation	defaultRequest	attr-rw	-	PresentationRequest?
+P	Presentation	receiver	attr	-	PresentationReceiver?
+P	Presentation	constructor	op	0	-
+P	PresentationAvailability	value	attr	-	boolean
+P	PresentationAvailability	onchange	attr-rw	-	EventHandler
+P	PresentationAvailability	constructor	op	0	-
+P	PresentationConnection	id	attr	-	DOMString
+P	PresentationConnection	url	attr	-	USVString
+P	PresentationConnection	state	attr	-	PresentationConnectionState
+P	PresentationConnection	onconnect	attr-rw	-	EventHandler
+P	PresentationConnection	onclose	attr-rw	-	EventHandler
+P	PresentationConnection	onterminate	attr-rw	-	EventHandler
+P	PresentationConnection	binaryType	attr-rw	-	BinaryType
+P	PresentationConnection	onmessage	attr-rw	-	EventHandler
+P	PresentationConnection	close	op	0	-
+P	PresentationConnection	send	op	1	-
+P	PresentationConnection	terminate	op	0	-
+P	PresentationConnection	constructor	op	0	-
+P	PresentationConnectionAvailableEvent	connection	attr	-	PresentationConnection
+P	PresentationConnectionAvailableEvent	constructor	op	2	-
+P	PresentationConnectionCloseEvent	reason	attr	-	PresentationConnectionClosedReason
+P	PresentationConnectionCloseEvent	message	attr	-	DOMString
+P	PresentationConnectionCloseEvent	constructor	op	2	-
+P	PresentationConnectionList	connections	attr	-	FrozenArray<PresentationConnection>
+P	PresentationConnectionList	onconnectionavailable	attr-rw	-	EventHandler
+P	PresentationConnectionList	constructor	op	0	-
+P	PresentationReceiver	connectionList	attr	-	Promise<PresentationConnectionList>
+P	PresentationReceiver	constructor	op	0	-
+P	PresentationRequest	onconnectionavailable	attr-rw	-	EventHandler
+P	PresentationRequest	getAvailability	op	0	-
+P	PresentationRequest	reconnect	op	1	-
+P	PresentationRequest	start	op	0	-
+P	PresentationRequest	constructor	op	1	-
+P	Serial	onconnect	attr-rw	-	EventHandler
+P	Serial	ondisconnect	attr-rw	-	EventHandler
+P	Serial	getPorts	op	0	-
+P	Serial	constructor	op	0	-
+P	Serial	requestPort	op	0	-
+P	SerialPort	onconnect	attr-rw	-	EventHandler
+P	SerialPort	ondisconnect	attr-rw	-	EventHandler
+P	SerialPort	readable	attr	-	ReadableStream?
+P	SerialPort	writable	attr	-	WritableStream?
+P	SerialPort	close	op	0	-
+P	SerialPort	forget	op	0	-
+P	SerialPort	getInfo	op	0	-
+P	SerialPort	getSignals	op	0	-
+P	SerialPort	open	op	1	-
+P	SerialPort	setSignals	op	0	-
+P	SerialPort	connected	attr	-	boolean
+P	SerialPort	constructor	op	0	-
+P	SpeechRecognitionPhrase	phrase	attr	-	DOMString
+P	SpeechRecognitionPhrase	boost	attr	-	float
+P	SpeechRecognitionPhrase	constructor	op	1	-
+P	USB	onconnect	attr-rw	-	EventHandler
+P	USB	ondisconnect	attr-rw	-	EventHandler
+P	USB	getDevices	op	0	-
+P	USB	constructor	op	0	-
+P	USB	requestDevice	op	1	-
+P	USBAlternateInterface	alternateSetting	attr	-	octet
+P	USBAlternateInterface	interfaceClass	attr	-	octet
+P	USBAlternateInterface	interfaceSubclass	attr	-	octet
+P	USBAlternateInterface	interfaceProtocol	attr	-	octet
+P	USBAlternateInterface	interfaceName	attr	-	DOMString?
+P	USBAlternateInterface	endpoints	attr	-	FrozenArray<USBEndpoint>
+P	USBAlternateInterface	constructor	op	2	-
+P	USBConfiguration	configurationValue	attr	-	octet
+P	USBConfiguration	configurationName	attr	-	DOMString?
+P	USBConfiguration	interfaces	attr	-	FrozenArray<USBInterface>
+P	USBConfiguration	constructor	op	2	-
+P	USBConnectionEvent	device	attr	-	USBDevice
+P	USBConnectionEvent	constructor	op	2	-
+P	USBDevice	usbVersionMajor	attr	-	octet
+P	USBDevice	usbVersionMinor	attr	-	octet
+P	USBDevice	usbVersionSubminor	attr	-	octet
+P	USBDevice	deviceClass	attr	-	octet
+P	USBDevice	deviceSubclass	attr	-	octet
+P	USBDevice	deviceProtocol	attr	-	octet
+P	USBDevice	vendorId	attr	-	unsigned short
+P	USBDevice	productId	attr	-	unsigned short
+P	USBDevice	deviceVersionMajor	attr	-	octet
+P	USBDevice	deviceVersionMinor	attr	-	octet
+P	USBDevice	deviceVersionSubminor	attr	-	octet
+P	USBDevice	manufacturerName	attr	-	DOMString?
+P	USBDevice	productName	attr	-	DOMString?
+P	USBDevice	serialNumber	attr	-	DOMString?
+P	USBDevice	configuration	attr	-	USBConfiguration?
+P	USBDevice	configurations	attr	-	FrozenArray<USBConfiguration>
+P	USBDevice	opened	attr	-	boolean
+P	USBDevice	claimInterface	op	1	-
+P	USBDevice	clearHalt	op	2	-
+P	USBDevice	close	op	0	-
+P	USBDevice	controlTransferIn	op	2	-
+P	USBDevice	controlTransferOut	op	1	-
+P	USBDevice	forget	op	0	-
+P	USBDevice	isochronousTransferIn	op	2	-
+P	USBDevice	isochronousTransferOut	op	3	-
+P	USBDevice	open	op	0	-
+P	USBDevice	releaseInterface	op	1	-
+P	USBDevice	reset	op	0	-
+P	USBDevice	selectAlternateInterface	op	2	-
+P	USBDevice	selectConfiguration	op	1	-
+P	USBDevice	transferIn	op	2	-
+P	USBDevice	transferOut	op	2	-
+P	USBDevice	constructor	op	0	-
+P	USBEndpoint	endpointNumber	attr	-	octet
+P	USBEndpoint	direction	attr	-	USBDirection
+P	USBEndpoint	type	attr	-	USBEndpointType
+P	USBEndpoint	packetSize	attr	-	unsigned long
+P	USBEndpoint	constructor	op	3	-
+P	USBInTransferResult	data	attr	-	DataView?
+P	USBInTransferResult	status	attr	-	USBTransferStatus
+P	USBInTransferResult	constructor	op	1	-
+P	USBInterface	interfaceNumber	attr	-	octet
+P	USBInterface	alternate	attr	-	USBAlternateInterface?
+P	USBInterface	alternates	attr	-	FrozenArray<USBAlternateInterface>
+P	USBInterface	claimed	attr	-	boolean
+P	USBInterface	constructor	op	2	-
+P	USBIsochronousInTransferPacket	status	attr	-	USBTransferStatus
+P	USBIsochronousInTransferPacket	data	attr	-	DataView?
+P	USBIsochronousInTransferPacket	constructor	op	1	-
+P	USBIsochronousInTransferResult	data	attr	-	DataView?
+P	USBIsochronousInTransferResult	packets	attr	-	FrozenArray<USBIsochronousInTransferPacket>
+P	USBIsochronousInTransferResult	constructor	op	1	-
+P	USBIsochronousOutTransferPacket	bytesWritten	attr	-	unsigned long
+P	USBIsochronousOutTransferPacket	status	attr	-	USBTransferStatus
+P	USBIsochronousOutTransferPacket	constructor	op	1	-
+P	USBIsochronousOutTransferResult	packets	attr	-	FrozenArray<USBIsochronousOutTransferPacket>
+P	USBIsochronousOutTransferResult	constructor	op	1	-
+P	USBOutTransferResult	bytesWritten	attr	-	unsigned long
+P	USBOutTransferResult	status	attr	-	USBTransferStatus
+P	USBOutTransferResult	constructor	op	1	-
+P	XRAnchor	anchorSpace	attr	-	XRSpace
+P	XRAnchor	delete	op	0	-
+P	XRAnchor	constructor	op	0	-
+P	XRAnchorSet	size	attr	-	unsigned long
+P	XRAnchorSet	entries	op	0	-
+P	XRAnchorSet	forEach	op	1	-
+P	XRAnchorSet	has	op	1	-
+P	XRAnchorSet	keys	op	0	-
+P	XRAnchorSet	values	op	0	-
+P	XRAnchorSet	constructor	op	0	-
+P	XRAnchorSet	@@iterator	op	0	-
+P	XRBoundedReferenceSpace	boundsGeometry	attr	-	FrozenArray<DOMPointReadOnly>
+P	XRBoundedReferenceSpace	constructor	op	0	-
+P	XRCPUDepthInformation	data	attr	-	ArrayBuffer
+P	XRCPUDepthInformation	getDepthInMeters	op	2	-
+P	XRCPUDepthInformation	constructor	op	0	-
+P	XRCamera	width	attr	-	unsigned long
+P	XRCamera	height	attr	-	unsigned long
+P	XRCamera	constructor	op	0	-
+P	XRDepthInformation	width	attr	-	unsigned long
+P	XRDepthInformation	height	attr	-	unsigned long
+P	XRDepthInformation	normDepthBufferFromNormView	attr	-	XRRigidTransform
+P	XRDepthInformation	rawValueToMeters	attr	-	float
+P	XRDepthInformation	constructor	op	0	-
+P	XRDepthInformation	projectionMatrix	attr	-	Float32Array
+P	XRDepthInformation	transform	attr	-	XRRigidTransform
+P	XRFrame	session	attr	-	XRSession
+P	XRFrame	getPose	op	2	-
+P	XRFrame	getViewerPose	op	1	-
+P	XRFrame	trackedAnchors	attr	-	XRAnchorSet
+P	XRFrame	createAnchor	op	2	-
+P	XRFrame	fillJointRadii	op	2	-
+P	XRFrame	fillPoses	op	3	-
+P	XRFrame	getDepthInformation	op	1	-
+P	XRFrame	getHitTestResults	op	1	-
+P	XRFrame	getHitTestResultsForTransientInput	op	1	-
+P	XRFrame	getJointPose	op	2	-
+P	XRFrame	getLightEstimate	op	1	-
+P	XRFrame	constructor	op	0	-
+P	XRFrame	detectedPlanes	attr	-	XRPlaneSet
+P	XRHand	size	attr	-	unsigned long
+P	XRHand	get	op	1	-
+P	XRHand	entries	op	0	-
+P	XRHand	forEach	op	1	-
+P	XRHand	keys	op	0	-
+P	XRHand	values	op	0	-
+P	XRHand	constructor	op	0	-
+P	XRHand	@@iterator	op	0	-
+P	XRHitTestResult	getPose	op	1	-
+P	XRHitTestResult	createAnchor	op	0	-
+P	XRHitTestResult	constructor	op	0	-
+P	XRHitTestSource	cancel	op	0	-
+P	XRHitTestSource	constructor	op	0	-
+P	XRInputSource	handedness	attr	-	XRHandedness
+P	XRInputSource	targetRayMode	attr	-	XRTargetRayMode
+P	XRInputSource	targetRaySpace	attr	-	XRSpace
+P	XRInputSource	gripSpace	attr	-	XRSpace?
+P	XRInputSource	gamepad	attr	-	Gamepad?
+P	XRInputSource	hand	attr	-	XRHand?
+P	XRInputSource	profiles	attr	-	FrozenArray<DOMString>
+P	XRInputSource	constructor	op	0	-
+P	XRInputSourceArray	entries	op	0	-
+P	XRInputSourceArray	keys	op	0	-
+P	XRInputSourceArray	values	op	0	-
+P	XRInputSourceArray	forEach	op	1	-
+P	XRInputSourceArray	length	attr	-	unsigned long
+P	XRInputSourceArray	constructor	op	0	-
+P	XRInputSourceArray	@@iterator	op	0	-
+P	XRInputSourceEvent	frame	attr	-	XRFrame
+P	XRInputSourceEvent	inputSource	attr	-	XRInputSource
+P	XRInputSourceEvent	constructor	op	2	-
+P	XRInputSourcesChangeEvent	session	attr	-	XRSession
+P	XRInputSourcesChangeEvent	added	attr	-	FrozenArray<XRInputSource>
+P	XRInputSourcesChangeEvent	removed	attr	-	FrozenArray<XRInputSource>
+P	XRInputSourcesChangeEvent	constructor	op	2	-
+P	XRJointPose	radius	attr	-	float?
+P	XRJointPose	constructor	op	0	-
+P	XRJointSpace	jointName	attr	-	XRHandJoint
+P	XRJointSpace	constructor	op	0	-
+P	XRLightEstimate	sphericalHarmonicsCoefficients	attr	-	Float32Array
+P	XRLightEstimate	primaryLightDirection	attr	-	DOMPointReadOnly
+P	XRLightEstimate	primaryLightIntensity	attr	-	DOMPointReadOnly
+P	XRLightEstimate	constructor	op	0	-
+P	XRLightProbe	probeSpace	attr	-	XRSpace
+P	XRLightProbe	onreflectionchange	attr-rw	-	EventHandler
+P	XRLightProbe	constructor	op	0	-
+P	XRPose	transform	attr	-	XRRigidTransform
+P	XRPose	emulatedPosition	attr	-	boolean
+P	XRPose	constructor	op	0	-
+P	XRRay	origin	attr	-	DOMPointReadOnly
+P	XRRay	direction	attr	-	DOMPointReadOnly
+P	XRRay	matrix	attr	-	Float32Array
+P	XRRay	constructor	op	0	-
+P	XRReferenceSpace	onreset	attr-rw	-	EventHandler
+P	XRReferenceSpace	getOffsetReferenceSpace	op	1	-
+P	XRReferenceSpace	constructor	op	0	-
+P	XRReferenceSpaceEvent	referenceSpace	attr	-	XRReferenceSpace
+P	XRReferenceSpaceEvent	transform	attr	-	XRRigidTransform?
+P	XRReferenceSpaceEvent	constructor	op	2	-
+P	XRRenderState	depthNear	attr	-	double
+P	XRRenderState	depthFar	attr	-	double
+P	XRRenderState	inlineVerticalFieldOfView	attr	-	double?
+P	XRRenderState	baseLayer	attr	-	XRWebGLLayer?
+P	XRRenderState	layers	attr	-	FrozenArray<XRLayer>
+P	XRRenderState	constructor	op	0	-
+P	XRRigidTransform	position	attr	-	DOMPointReadOnly
+P	XRRigidTransform	orientation	attr	-	DOMPointReadOnly
+P	XRRigidTransform	matrix	attr	-	Float32Array
+P	XRRigidTransform	inverse	attr	-	XRRigidTransform
+P	XRRigidTransform	constructor	op	0	-
+P	XRSession	environmentBlendMode	attr	-	XREnvironmentBlendMode
+P	XRSession	interactionMode	attr	-	XRInteractionMode
+P	XRSession	visibilityState	attr	-	XRVisibilityState
+P	XRSession	renderState	attr	-	XRRenderState
+P	XRSession	inputSources	attr	-	XRInputSourceArray
+P	XRSession	domOverlayState	attr	-	XRDOMOverlayState?
+P	XRSession	preferredReflectionFormat	attr	-	XRReflectionFormat
+P	XRSession	onend	attr-rw	-	EventHandler
+P	XRSession	onselect	attr-rw	-	EventHandler
+P	XRSession	oninputsourceschange	attr-rw	-	EventHandler
+P	XRSession	onselectstart	attr-rw	-	EventHandler
+P	XRSession	onselectend	attr-rw	-	EventHandler
+P	XRSession	onvisibilitychange	attr-rw	-	EventHandler
+P	XRSession	onsqueeze	attr-rw	-	EventHandler
+P	XRSession	onsqueezestart	attr-rw	-	EventHandler
+P	XRSession	onsqueezeend	attr-rw	-	EventHandler
+P	XRSession	depthUsage	attr	-	XRDepthUsage
+P	XRSession	depthDataFormat	attr	-	XRDepthDataFormat
+P	XRSession	depthType	attr	-	XRDepthType?
+P	XRSession	depthActive	attr	-	boolean
+P	XRSession	cancelAnimationFrame	op	1	-
+P	XRSession	end	op	0	-
+P	XRSession	pauseDepthSensing	op	0	-
+P	XRSession	requestAnimationFrame	op	1	-
+P	XRSession	requestHitTestSource	op	1	-
+P	XRSession	requestHitTestSourceForTransientInput	op	1	-
+P	XRSession	requestLightProbe	op	0	-
+P	XRSession	requestReferenceSpace	op	1	-
+P	XRSession	resumeDepthSensing	op	0	-
+P	XRSession	updateRenderState	op	0	-
+P	XRSession	enabledFeatures	attr	-	FrozenArray<DOMString>
+P	XRSession	maxRenderLayers	attr	-	unsigned long
+P	XRSession	onvisibilitymaskchange	attr-rw	-	EventHandler
+P	XRSession	constructor	op	0	-
+P	XRSession	initiateRoomCapture	op	0	-
+P	XRSessionEvent	session	attr	-	XRSession
+P	XRSessionEvent	constructor	op	2	-
+P	XRSpace	constructor	op	0	-
+P	XRSystem	ondevicechange	attr-rw	-	EventHandler
+P	XRSystem	isSessionSupported	op	1	-
+P	XRSystem	requestSession	op	1	-
+P	XRSystem	constructor	op	0	-
+P	XRTransientInputHitTestResult	inputSource	attr	-	XRInputSource
+P	XRTransientInputHitTestResult	results	attr	-	FrozenArray<XRHitTestResult>
+P	XRTransientInputHitTestResult	constructor	op	0	-
+P	XRTransientInputHitTestSource	cancel	op	0	-
+P	XRTransientInputHitTestSource	constructor	op	0	-
+P	XRView	eye	attr	-	XREye
+P	XRView	recommendedViewportScale	attr	-	double?
+P	XRView	isFirstPersonObserver	attr	-	boolean
+P	XRView	camera	attr	-	XRCamera?
+P	XRView	requestViewportScale	op	1	-
+P	XRView	index	attr	-	unsigned long
+P	XRView	constructor	op	0	-
+P	XRView	projectionMatrix	attr	-	Float32Array
+P	XRView	transform	attr	-	XRRigidTransform
+P	XRViewerPose	views	attr	-	FrozenArray<XRView>
+P	XRViewerPose	constructor	op	0	-
+P	XRViewport	x	attr	-	long
+P	XRViewport	y	attr	-	long
+P	XRViewport	width	attr	-	long
+P	XRViewport	height	attr	-	long
+P	XRViewport	constructor	op	0	-
+P	XRWebGLDepthInformation	texture	attr	-	WebGLTexture
+P	XRWebGLDepthInformation	constructor	op	0	-
+P	XRWebGLLayer	antialias	attr	-	boolean
+P	XRWebGLLayer	ignoreDepthValues	attr	-	boolean
+P	XRWebGLLayer	framebufferWidth	attr	-	unsigned long
+P	XRWebGLLayer	framebufferHeight	attr	-	unsigned long
+P	XRWebGLLayer	framebuffer	attr	-	WebGLFramebuffer?
+P	XRWebGLLayer	getViewport	op	1	-
+P	XRWebGLLayer	constructor	op	2	-
+P	XRCompositionLayer	layout	attr	-	XRLayerLayout
+P	XRCompositionLayer	blendTextureSourceAlpha	attr-rw	-	boolean
+P	XRCompositionLayer	forceMonoPresentation	attr-rw	-	boolean
+P	XRCompositionLayer	opacity	attr-rw	-	float
+P	XRCompositionLayer	mipLevels	attr	-	unsigned long
+P	XRCompositionLayer	needsRedraw	attr	-	boolean
+P	XRCompositionLayer	destroy	op	0	-
+P	XRCompositionLayer	constructor	op	0	-
+P	XRProjectionLayer	textureWidth	attr	-	unsigned long
+P	XRProjectionLayer	textureHeight	attr	-	unsigned long
+P	XRProjectionLayer	textureArrayLength	attr	-	unsigned long
+P	XRProjectionLayer	ignoreDepthValues	attr	-	boolean
+P	XRProjectionLayer	fixedFoveation	attr-rw	-	float?
+P	XRProjectionLayer	deltaPose	attr-rw	-	XRRigidTransform?
+P	XRProjectionLayer	constructor	op	0	-
+P	XRCubeLayer	space	attr-rw	-	XRSpace
+P	XRCubeLayer	orientation	attr-rw	-	DOMPointReadOnly
+P	XRCubeLayer	onredraw	attr-rw	-	EventHandler
+P	XRCubeLayer	constructor	op	0	-
+P	XRCylinderLayer	space	attr-rw	-	XRSpace
+P	XRCylinderLayer	transform	attr-rw	-	XRRigidTransform
+P	XRCylinderLayer	radius	attr-rw	-	float
+P	XRCylinderLayer	centralAngle	attr-rw	-	float
+P	XRCylinderLayer	aspectRatio	attr-rw	-	float
+P	XRCylinderLayer	onredraw	attr-rw	-	EventHandler
+P	XRCylinderLayer	constructor	op	0	-
+P	XREquirectLayer	space	attr-rw	-	XRSpace
+P	XREquirectLayer	transform	attr-rw	-	XRRigidTransform
+P	XREquirectLayer	radius	attr-rw	-	float
+P	XREquirectLayer	centralHorizontalAngle	attr-rw	-	float
+P	XREquirectLayer	upperVerticalAngle	attr-rw	-	float
+P	XREquirectLayer	lowerVerticalAngle	attr-rw	-	float
+P	XREquirectLayer	onredraw	attr-rw	-	EventHandler
+P	XREquirectLayer	constructor	op	0	-
+P	XRLayerEvent	layer	attr	-	XRLayer
+P	XRLayerEvent	constructor	op	2	-
+P	XRQuadLayer	space	attr-rw	-	XRSpace
+P	XRQuadLayer	transform	attr-rw	-	XRRigidTransform
+P	XRQuadLayer	width	attr-rw	-	float
+P	XRQuadLayer	height	attr-rw	-	float
+P	XRQuadLayer	onredraw	attr-rw	-	EventHandler
+P	XRQuadLayer	constructor	op	0	-
+P	XRSubImage	viewport	attr	-	XRViewport
+P	XRSubImage	constructor	op	0	-
+P	XRWebGLSubImage	colorTexture	attr	-	WebGLTexture
+P	XRWebGLSubImage	depthStencilTexture	attr	-	WebGLTexture?
+P	XRWebGLSubImage	motionVectorTexture	attr	-	WebGLTexture?
+P	XRWebGLSubImage	imageIndex	attr	-	unsigned long?
+P	XRWebGLSubImage	colorTextureWidth	attr	-	unsigned long
+P	XRWebGLSubImage	colorTextureHeight	attr	-	unsigned long
+P	XRWebGLSubImage	depthStencilTextureWidth	attr	-	unsigned long?
+P	XRWebGLSubImage	depthStencilTextureHeight	attr	-	unsigned long?
+P	XRWebGLSubImage	motionVectorTextureWidth	attr	-	unsigned long?
+P	XRWebGLSubImage	motionVectorTextureHeight	attr	-	unsigned long?
+P	XRWebGLSubImage	constructor	op	0	-
+P	XRPlane	planeSpace	attr	-	XRSpace
+P	XRPlane	polygon	attr	-	FrozenArray<DOMPointReadOnly>
+P	XRPlane	orientation	attr	-	XRPlaneOrientation?
+P	XRPlane	lastChangedTime	attr	-	DOMHighResTimeStamp
+P	XRPlane	semanticLabel	attr	-	DOMString?
+P	XRPlane	constructor	op	0	-
+P	XRPlaneSet	size	attr	-	unsigned long
+P	XRPlaneSet	entries	op	0	-
+P	XRPlaneSet	forEach	op	1	-
+P	XRPlaneSet	has	op	1	-
+P	XRPlaneSet	keys	op	0	-
+P	XRPlaneSet	values	op	0	-
+P	XRPlaneSet	constructor	op	0	-
+P	XRPlaneSet	@@iterator	op	0	-
+P	XRVisibilityMaskChangeEvent	session	attr	-	XRSession
+P	XRVisibilityMaskChangeEvent	eye	attr	-	XREye
+P	XRVisibilityMaskChangeEvent	index	attr	-	unsigned long
+P	XRVisibilityMaskChangeEvent	vertices	attr	-	Float32Array
+P	XRVisibilityMaskChangeEvent	indices	attr	-	Uint32Array
+P	XRVisibilityMaskChangeEvent	constructor	op	2	-
+P	CSSFontFeatureValuesRule	fontFamily	attr-rw	-	DOMString
+P	CSSFontFeatureValuesRule	annotation	attr	-	CSSFontFeatureValuesMap
+P	CSSFontFeatureValuesRule	ornaments	attr	-	CSSFontFeatureValuesMap
+P	CSSFontFeatureValuesRule	stylistic	attr	-	CSSFontFeatureValuesMap
+P	CSSFontFeatureValuesRule	swash	attr	-	CSSFontFeatureValuesMap
+P	CSSFontFeatureValuesRule	characterVariant	attr	-	CSSFontFeatureValuesMap
+P	CSSFontFeatureValuesRule	styleset	attr	-	CSSFontFeatureValuesMap
+P	CSSFontFeatureValuesRule	constructor	op	0	-
+P	Notification	onclick	attr-rw	-	EventHandler
+P	Notification	onshow	attr-rw	-	EventHandler
+P	Notification	onerror	attr-rw	-	EventHandler
+P	Notification	onclose	attr-rw	-	EventHandler
+P	Notification	title	attr	-	DOMString
+P	Notification	dir	attr	-	NotificationDirection
+P	Notification	lang	attr	-	DOMString
+P	Notification	body	attr	-	DOMString
+P	Notification	tag	attr	-	DOMString
+P	Notification	icon	attr	-	USVString
+P	Notification	badge	attr	-	USVString
+P	Notification	vibrate	attr	-	FrozenArray<unsigned long>
+P	Notification	timestamp	attr	-	EpochTimeStamp
+P	Notification	renotify	attr	-	boolean
+P	Notification	silent	attr	-	boolean?
+P	Notification	requireInteraction	attr	-	boolean
+P	Notification	data	attr	-	any
+P	Notification	actions	attr	-	FrozenArray<NotificationAction>
+P	Notification	close	op	0	-
+P	Notification	image	attr	-	USVString
+P	Notification	constructor	op	1	-
+P	PerformanceLongAnimationFrameTiming	renderStart	attr	-	DOMHighResTimeStamp
+P	PerformanceLongAnimationFrameTiming	styleAndLayoutStart	attr	-	DOMHighResTimeStamp
+P	PerformanceLongAnimationFrameTiming	firstUIEventTimestamp	attr	-	DOMHighResTimeStamp
+P	PerformanceLongAnimationFrameTiming	blockingDuration	attr	-	DOMHighResTimeStamp
+P	PerformanceLongAnimationFrameTiming	scripts	attr	-	FrozenArray<PerformanceScriptTiming>
+P	PerformanceLongAnimationFrameTiming	toJSON	op	0	-
+P	PerformanceLongAnimationFrameTiming	constructor	op	0	-
+P	PerformanceLongAnimationFrameTiming	paintTime	attr	-	DOMHighResTimeStamp
+P	PerformanceLongAnimationFrameTiming	presentationTime	attr	-	DOMHighResTimeStamp?
+P	PerformanceScriptTiming	invokerType	attr	-	PerformanceScriptInvokerType
+P	PerformanceScriptTiming	invoker	attr	-	DOMString
+P	PerformanceScriptTiming	executionStart	attr	-	DOMHighResTimeStamp
+P	PerformanceScriptTiming	forcedStyleAndLayoutDuration	attr	-	DOMHighResTimeStamp
+P	PerformanceScriptTiming	pauseDuration	attr	-	DOMHighResTimeStamp
+P	PerformanceScriptTiming	sourceURL	attr	-	DOMString
+P	PerformanceScriptTiming	sourceFunctionName	attr	-	DOMString
+P	PerformanceScriptTiming	sourceCharPosition	attr	-	long
+P	PerformanceScriptTiming	toJSON	op	0	-
+P	PerformanceScriptTiming	constructor	op	0	-
+P	PerformanceScriptTiming	windowAttribution	attr	-	PerformanceScriptWindowAttribution
+P	PerformanceScriptTiming	window	attr	-	Window?
+P	QuotaExceededError	quota	attr	-	double?
+P	QuotaExceededError	requested	attr	-	double?
+P	QuotaExceededError	constructor	op	0	-
+P	SpeechGrammar	src	attr-rw	-	DOMString
+P	SpeechGrammar	weight	attr-rw	-	float
+P	SpeechGrammar	constructor	op	0	-
+P	SpeechGrammarList	length	attr	-	unsigned long
+P	SpeechGrammarList	addFromString	op	1	-
+P	SpeechGrammarList	addFromUri	op	1	-
+P	SpeechGrammarList	item	op	1	-
+P	SpeechGrammarList	constructor	op	0	-
+P	SpeechGrammarList	@@iterator	op	0	-
+P	SpeechRecognition	grammars	attr-rw	-	SpeechGrammarList
+P	SpeechRecognition	lang	attr-rw	-	DOMString
+P	SpeechRecognition	continuous	attr-rw	-	boolean
+P	SpeechRecognition	interimResults	attr-rw	-	boolean
+P	SpeechRecognition	maxAlternatives	attr-rw	-	unsigned long
+P	SpeechRecognition	onaudiostart	attr-rw	-	EventHandler
+P	SpeechRecognition	onsoundstart	attr-rw	-	EventHandler
+P	SpeechRecognition	onspeechstart	attr-rw	-	EventHandler
+P	SpeechRecognition	onspeechend	attr-rw	-	EventHandler
+P	SpeechRecognition	onsoundend	attr-rw	-	EventHandler
+P	SpeechRecognition	onaudioend	attr-rw	-	EventHandler
+P	SpeechRecognition	onresult	attr-rw	-	EventHandler
+P	SpeechRecognition	onnomatch	attr-rw	-	EventHandler
+P	SpeechRecognition	onerror	attr-rw	-	EventHandler
+P	SpeechRecognition	onstart	attr-rw	-	EventHandler
+P	SpeechRecognition	onend	attr-rw	-	EventHandler
+P	SpeechRecognition	abort	op	0	-
+P	SpeechRecognition	start	op	0	-
+P	SpeechRecognition	stop	op	0	-
+P	SpeechRecognition	unspokenPunctuation	attr-rw	-	boolean
+P	SpeechRecognition	quality	attr-rw	-	SpeechRecognitionQuality
+P	SpeechRecognition	processLocally	attr-rw	-	boolean
+P	SpeechRecognition	phrases	attr-rw	-	SpeechRecognitionPhraseList
+P	SpeechRecognition	constructor	op	0	-
+P	SpeechRecognitionErrorEvent	error	attr	-	SpeechRecognitionErrorCode
+P	SpeechRecognitionErrorEvent	message	attr	-	DOMString
+P	SpeechRecognitionErrorEvent	constructor	op	1	-
+P	SpeechRecognitionEvent	resultIndex	attr	-	unsigned long
+P	SpeechRecognitionEvent	results	attr	-	SpeechRecognitionResultList
+P	SpeechRecognitionEvent	constructor	op	1	-
+P	SpeechSynthesis	pending	attr	-	boolean
+P	SpeechSynthesis	speaking	attr	-	boolean
+P	SpeechSynthesis	paused	attr	-	boolean
+P	SpeechSynthesis	onvoiceschanged	attr-rw	-	EventHandler
+P	SpeechSynthesis	cancel	op	0	-
+P	SpeechSynthesis	getVoices	op	0	-
+P	SpeechSynthesis	pause	op	0	-
+P	SpeechSynthesis	resume	op	0	-
+P	SpeechSynthesis	speak	op	1	-
+P	SpeechSynthesis	constructor	op	0	-
+P	SpeechSynthesisErrorEvent	error	attr	-	SpeechSynthesisErrorCode
+P	SpeechSynthesisErrorEvent	constructor	op	2	-
+P	SpeechSynthesisEvent	utterance	attr	-	SpeechSynthesisUtterance
+P	SpeechSynthesisEvent	charIndex	attr	-	unsigned long
+P	SpeechSynthesisEvent	charLength	attr	-	unsigned long
+P	SpeechSynthesisEvent	elapsedTime	attr	-	float
+P	SpeechSynthesisEvent	name	attr	-	DOMString
+P	SpeechSynthesisEvent	constructor	op	2	-
+P	SpeechSynthesisUtterance	text	attr-rw	-	DOMString
+P	SpeechSynthesisUtterance	lang	attr-rw	-	DOMString
+P	SpeechSynthesisUtterance	voice	attr-rw	-	SpeechSynthesisVoice?
+P	SpeechSynthesisUtterance	volume	attr-rw	-	float
+P	SpeechSynthesisUtterance	rate	attr-rw	-	float
+P	SpeechSynthesisUtterance	pitch	attr-rw	-	float
+P	SpeechSynthesisUtterance	onstart	attr-rw	-	EventHandler
+P	SpeechSynthesisUtterance	onend	attr-rw	-	EventHandler
+P	SpeechSynthesisUtterance	onerror	attr-rw	-	EventHandler
+P	SpeechSynthesisUtterance	onpause	attr-rw	-	EventHandler
+P	SpeechSynthesisUtterance	onresume	attr-rw	-	EventHandler
+P	SpeechSynthesisUtterance	onmark	attr-rw	-	EventHandler
+P	SpeechSynthesisUtterance	onboundary	attr-rw	-	EventHandler
+P	SpeechSynthesisUtterance	constructor	op	0	-
+P	SpeechSynthesisVoice	voiceURI	attr	-	DOMString
+P	SpeechSynthesisVoice	name	attr	-	DOMString
+P	SpeechSynthesisVoice	lang	attr	-	DOMString
+P	SpeechSynthesisVoice	localService	attr	-	boolean
+P	SpeechSynthesisVoice	default	attr	-	boolean
+P	SpeechSynthesisVoice	constructor	op	0	-
+
+# Values referenced: the global names, their order and the members of
+# their prototypes as Chromium 156 (Linux, headless) reports them through
+# Object.getOwnPropertyNames; the names are those of the WHATWG and W3C
+# specifications that define the interfaces.
+S	TaskSignal	any	sop	1	-
+S	SVGViewElement	SVG_ZOOMANDPAN_UNKNOWN	const	0	-
+S	SVGViewElement	SVG_ZOOMANDPAN_DISABLE	const	1	-
+S	SVGViewElement	SVG_ZOOMANDPAN_MAGNIFY	const	2	-
+S	SVGUnitTypes	SVG_UNIT_TYPE_UNKNOWN	const	0	-
+S	SVGUnitTypes	SVG_UNIT_TYPE_USERSPACEONUSE	const	1	-
+S	SVGUnitTypes	SVG_UNIT_TYPE_OBJECTBOUNDINGBOX	const	2	-
+S	SVGTransform	SVG_TRANSFORM_UNKNOWN	const	0	-
+S	SVGTransform	SVG_TRANSFORM_MATRIX	const	1	-
+S	SVGTransform	SVG_TRANSFORM_TRANSLATE	const	2	-
+S	SVGTransform	SVG_TRANSFORM_SCALE	const	3	-
+S	SVGTransform	SVG_TRANSFORM_ROTATE	const	4	-
+S	SVGTransform	SVG_TRANSFORM_SKEWX	const	5	-
+S	SVGTransform	SVG_TRANSFORM_SKEWY	const	6	-
+S	SVGSVGElement	SVG_ZOOMANDPAN_UNKNOWN	const	0	-
+S	SVGSVGElement	SVG_ZOOMANDPAN_DISABLE	const	1	-
+S	SVGSVGElement	SVG_ZOOMANDPAN_MAGNIFY	const	2	-
+S	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_UNKNOWN	const	0	-
+S	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_NONE	const	1	-
+S	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMINYMIN	const	2	-
+S	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMIDYMIN	const	3	-
+S	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMAXYMIN	const	4	-
+S	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMINYMID	const	5	-
+S	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMIDYMID	const	6	-
+S	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMAXYMID	const	7	-
+S	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMINYMAX	const	8	-
+S	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMIDYMAX	const	9	-
+S	SVGPreserveAspectRatio	SVG_PRESERVEASPECTRATIO_XMAXYMAX	const	10	-
+S	SVGPreserveAspectRatio	SVG_MEETORSLICE_UNKNOWN	const	0	-
+S	SVGPreserveAspectRatio	SVG_MEETORSLICE_MEET	const	1	-
+S	SVGPreserveAspectRatio	SVG_MEETORSLICE_SLICE	const	2	-
+S	SVGMarkerElement	SVG_MARKERUNITS_UNKNOWN	const	0	-
+S	SVGMarkerElement	SVG_MARKERUNITS_USERSPACEONUSE	const	1	-
+S	SVGMarkerElement	SVG_MARKERUNITS_STROKEWIDTH	const	2	-
+S	SVGMarkerElement	SVG_MARKER_ORIENT_UNKNOWN	const	0	-
+S	SVGMarkerElement	SVG_MARKER_ORIENT_AUTO	const	1	-
+S	SVGMarkerElement	SVG_MARKER_ORIENT_ANGLE	const	2	-
+S	SVGGradientElement	SVG_SPREADMETHOD_UNKNOWN	const	0	-
+S	SVGGradientElement	SVG_SPREADMETHOD_PAD	const	1	-
+S	SVGGradientElement	SVG_SPREADMETHOD_REFLECT	const	2	-
+S	SVGGradientElement	SVG_SPREADMETHOD_REPEAT	const	3	-
+S	SVGFETurbulenceElement	SVG_TURBULENCE_TYPE_UNKNOWN	const	0	-
+S	SVGFETurbulenceElement	SVG_TURBULENCE_TYPE_FRACTALNOISE	const	1	-
+S	SVGFETurbulenceElement	SVG_TURBULENCE_TYPE_TURBULENCE	const	2	-
+S	SVGFETurbulenceElement	SVG_STITCHTYPE_UNKNOWN	const	0	-
+S	SVGFETurbulenceElement	SVG_STITCHTYPE_STITCH	const	1	-
+S	SVGFETurbulenceElement	SVG_STITCHTYPE_NOSTITCH	const	2	-
+S	SVGFEMorphologyElement	SVG_MORPHOLOGY_OPERATOR_UNKNOWN	const	0	-
+S	SVGFEMorphologyElement	SVG_MORPHOLOGY_OPERATOR_ERODE	const	1	-
+S	SVGFEMorphologyElement	SVG_MORPHOLOGY_OPERATOR_DILATE	const	2	-
+S	SVGFEDisplacementMapElement	SVG_CHANNEL_UNKNOWN	const	0	-
+S	SVGFEDisplacementMapElement	SVG_CHANNEL_R	const	1	-
+S	SVGFEDisplacementMapElement	SVG_CHANNEL_G	const	2	-
+S	SVGFEDisplacementMapElement	SVG_CHANNEL_B	const	3	-
+S	SVGFEDisplacementMapElement	SVG_CHANNEL_A	const	4	-
+S	SVGFEConvolveMatrixElement	SVG_EDGEMODE_UNKNOWN	const	0	-
+S	SVGFEConvolveMatrixElement	SVG_EDGEMODE_DUPLICATE	const	1	-
+S	SVGFEConvolveMatrixElement	SVG_EDGEMODE_WRAP	const	2	-
+S	SVGFEConvolveMatrixElement	SVG_EDGEMODE_NONE	const	3	-
+S	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_UNKNOWN	const	0	-
+S	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_OVER	const	1	-
+S	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_IN	const	2	-
+S	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_OUT	const	3	-
+S	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_ATOP	const	4	-
+S	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_XOR	const	5	-
+S	SVGFECompositeElement	SVG_FECOMPOSITE_OPERATOR_ARITHMETIC	const	6	-
+S	SVGFEColorMatrixElement	SVG_FECOLORMATRIX_TYPE_UNKNOWN	const	0	-
+S	SVGFEColorMatrixElement	SVG_FECOLORMATRIX_TYPE_MATRIX	const	1	-
+S	SVGFEColorMatrixElement	SVG_FECOLORMATRIX_TYPE_SATURATE	const	2	-
+S	SVGFEColorMatrixElement	SVG_FECOLORMATRIX_TYPE_HUEROTATE	const	3	-
+S	SVGFEColorMatrixElement	SVG_FECOLORMATRIX_TYPE_LUMINANCETOALPHA	const	4	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_UNKNOWN	const	0	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_NORMAL	const	1	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_MULTIPLY	const	2	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_SCREEN	const	3	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_DARKEN	const	4	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_LIGHTEN	const	5	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_OVERLAY	const	6	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_COLOR_DODGE	const	7	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_COLOR_BURN	const	8	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_HARD_LIGHT	const	9	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_SOFT_LIGHT	const	10	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_DIFFERENCE	const	11	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_EXCLUSION	const	12	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_HUE	const	13	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_SATURATION	const	14	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_COLOR	const	15	-
+S	SVGFEBlendElement	SVG_FEBLEND_MODE_LUMINOSITY	const	16	-
+S	SVGComponentTransferFunctionElement	SVG_FECOMPONENTTRANSFER_TYPE_UNKNOWN	const	0	-
+S	SVGComponentTransferFunctionElement	SVG_FECOMPONENTTRANSFER_TYPE_IDENTITY	const	1	-
+S	SVGComponentTransferFunctionElement	SVG_FECOMPONENTTRANSFER_TYPE_TABLE	const	2	-
+S	SVGComponentTransferFunctionElement	SVG_FECOMPONENTTRANSFER_TYPE_DISCRETE	const	3	-
+S	SVGComponentTransferFunctionElement	SVG_FECOMPONENTTRANSFER_TYPE_LINEAR	const	4	-
+S	SVGComponentTransferFunctionElement	SVG_FECOMPONENTTRANSFER_TYPE_GAMMA	const	5	-
+S	SVGAngle	SVG_ANGLETYPE_UNKNOWN	const	0	-
+S	SVGAngle	SVG_ANGLETYPE_UNSPECIFIED	const	1	-
+S	SVGAngle	SVG_ANGLETYPE_DEG	const	2	-
+S	SVGAngle	SVG_ANGLETYPE_RAD	const	3	-
+S	SVGAngle	SVG_ANGLETYPE_GRAD	const	4	-
+S	PerformanceNavigation	TYPE_NAVIGATE	const	0	-
+S	PerformanceNavigation	TYPE_RELOAD	const	1	-
+S	PerformanceNavigation	TYPE_BACK_FORWARD	const	2	-
+S	PerformanceNavigation	TYPE_RESERVED	const	255	-
+S	HTMLMediaElement	NETWORK_EMPTY	const	0	-
+S	HTMLMediaElement	NETWORK_IDLE	const	1	-
+S	HTMLMediaElement	NETWORK_LOADING	const	2	-
+S	HTMLMediaElement	NETWORK_NO_SOURCE	const	3	-
+S	HTMLMediaElement	HAVE_NOTHING	const	0	-
+S	HTMLMediaElement	HAVE_METADATA	const	1	-
+S	HTMLMediaElement	HAVE_CURRENT_DATA	const	2	-
+S	HTMLMediaElement	HAVE_FUTURE_DATA	const	3	-
+S	HTMLMediaElement	HAVE_ENOUGH_DATA	const	4	-
+S	GeolocationPositionError	PERMISSION_DENIED	const	1	-
+S	GeolocationPositionError	POSITION_UNAVAILABLE	const	2	-
+S	GeolocationPositionError	TIMEOUT	const	3	-
+S	DOMRectReadOnly	fromRect	sop	0	-
+S	DOMQuad	fromQuad	sop	0	-
+S	DOMQuad	fromRect	sop	0	-
+S	DOMMatrixReadOnly	fromFloat32Array	sop	1	-
+S	DOMMatrixReadOnly	fromFloat64Array	sop	1	-
+S	DOMMatrixReadOnly	fromMatrix	sop	0	-
+S	DOMMatrix	fromFloat32Array	sop	1	-
+S	DOMMatrix	fromFloat64Array	sop	1	-
+S	DOMMatrix	fromMatrix	sop	0	-
+S	CSSStyleValue	parse	sop	2	-
+S	CSSStyleValue	parseAll	sop	2	-
+S	CSSNumericValue	parse	sop	1	-
+S	CSS	highlights	sattr	-	HighlightRegistry
+S	CSS	Hz	sop	1	-
+S	CSS	Q	sop	1	-
+S	CSS	cap	sop	1	-
+S	CSS	ch	sop	1	-
+S	CSS	cm	sop	1	-
+S	CSS	cqb	sop	1	-
+S	CSS	cqh	sop	1	-
+S	CSS	cqi	sop	1	-
+S	CSS	cqmax	sop	1	-
+S	CSS	cqmin	sop	1	-
+S	CSS	cqw	sop	1	-
+S	CSS	deg	sop	1	-
+S	CSS	dpcm	sop	1	-
+S	CSS	dpi	sop	1	-
+S	CSS	dppx	sop	1	-
+S	CSS	dvb	sop	1	-
+S	CSS	dvh	sop	1	-
+S	CSS	dvi	sop	1	-
+S	CSS	dvmax	sop	1	-
+S	CSS	dvmin	sop	1	-
+S	CSS	dvw	sop	1	-
+S	CSS	em	sop	1	-
+S	CSS	escape	sop	1	-
+S	CSS	ex	sop	1	-
+S	CSS	fr	sop	1	-
+S	CSS	grad	sop	1	-
+S	CSS	ic	sop	1	-
+S	CSS	in	sop	1	-
+S	CSS	kHz	sop	1	-
+S	CSS	lh	sop	1	-
+S	CSS	lvb	sop	1	-
+S	CSS	lvh	sop	1	-
+S	CSS	lvi	sop	1	-
+S	CSS	lvmax	sop	1	-
+S	CSS	lvmin	sop	1	-
+S	CSS	lvw	sop	1	-
+S	CSS	mm	sop	1	-
+S	CSS	ms	sop	1	-
+S	CSS	number	sop	1	-
+S	CSS	pc	sop	1	-
+S	CSS	percent	sop	1	-
+S	CSS	pt	sop	1	-
+S	CSS	px	sop	1	-
+S	CSS	rad	sop	1	-
+S	CSS	rcap	sop	1	-
+S	CSS	rch	sop	1	-
+S	CSS	registerProperty	sop	1	-
+S	CSS	rem	sop	1	-
+S	CSS	rex	sop	1	-
+S	CSS	ric	sop	1	-
+S	CSS	rlh	sop	1	-
+S	CSS	s	sop	1	-
+S	CSS	supports	sop	1	-
+S	CSS	svb	sop	1	-
+S	CSS	svh	sop	1	-
+S	CSS	svi	sop	1	-
+S	CSS	svmax	sop	1	-
+S	CSS	svmin	sop	1	-
+S	CSS	svw	sop	1	-
+S	CSS	turn	sop	1	-
+S	CSS	vb	sop	1	-
+S	CSS	vh	sop	1	-
+S	CSS	vi	sop	1	-
+S	CSS	vmax	sop	1	-
+S	CSS	vmin	sop	1	-
+S	CSS	vw	sop	1	-
+S	CSS	x	sop	1	-
+S	CSS	paintWorklet	sattr	-	Worklet
+S	DeviceMotionEvent	requestPermission	sop	0	-
+S	DeviceOrientationEvent	requestPermission	sop	0	-
+S	GPUBufferUsage	MAP_READ	const	1	-
+S	GPUBufferUsage	MAP_WRITE	const	2	-
+S	GPUBufferUsage	COPY_SRC	const	4	-
+S	GPUBufferUsage	COPY_DST	const	8	-
+S	GPUBufferUsage	INDEX	const	16	-
+S	GPUBufferUsage	VERTEX	const	32	-
+S	GPUBufferUsage	UNIFORM	const	64	-
+S	GPUBufferUsage	STORAGE	const	128	-
+S	GPUBufferUsage	INDIRECT	const	256	-
+S	GPUBufferUsage	QUERY_RESOLVE	const	512	-
+S	GPUColorWrite	RED	const	1	-
+S	GPUColorWrite	GREEN	const	2	-
+S	GPUColorWrite	BLUE	const	4	-
+S	GPUColorWrite	ALPHA	const	8	-
+S	GPUColorWrite	ALL	const	15	-
+S	GPUMapMode	READ	const	1	-
+S	GPUMapMode	WRITE	const	2	-
+S	GPUShaderStage	VERTEX	const	1	-
+S	GPUShaderStage	FRAGMENT	const	2	-
+S	GPUShaderStage	COMPUTE	const	4	-
+S	GPUTextureUsage	COPY_SRC	const	1	-
+S	GPUTextureUsage	COPY_DST	const	2	-
+S	GPUTextureUsage	TEXTURE_BINDING	const	4	-
+S	GPUTextureUsage	STORAGE_BINDING	const	8	-
+S	GPUTextureUsage	RENDER_ATTACHMENT	const	16	-
+S	GPUTextureUsage	TRANSIENT_ATTACHMENT	const	32	-
+S	PaymentRequest	getSecurePaymentConfirmationCapabilities	sop	0	-
+S	PaymentRequest	securePaymentConfirmationAvailability	sop	0	-
+S	XRWebGLLayer	getNativeFramebufferScaleFactor	sop	1	-
+S	Notification	permission	sattr	-	NotificationPermission
+S	Notification	maxActions	sattr	-	unsigned long
+S	Notification	requestPermission	sop	0	-
+S	SpeechRecognition	available	sop	1	-
+S	SpeechRecognition	install	sop	1	-
