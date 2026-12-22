@@ -2131,6 +2131,17 @@ test_machine_i386(void)
 	expect_features("--sysroot=/s --target arm64 -mgeneral-regs-only a.c", &zc_target_arm64, ZC_FEAT_GENERAL_REGS_ONLY);
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mgeneral-regs-only a.c", "not supported");
 
+	/* x86_64: -mno-sse and -mno-sse2 keep out of the vector registers; the other units that are turned off change nothing. */
+	expect_features("--sysroot=/s --target x86_64 -mno-sse a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target x86_64 -mno-sse2 a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target x86_64 -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-avx2 -mno-avx512f a.c", &zc_target_x86_64, 0);
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-sse -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mno-sse a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mno-mmx a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mno-sse a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-80387 a.c", "unknown option");
+
 	/* -mlong-double-64 and -mlong-double-80: x86_64 only, and the later word wins. */
 	expect_features("--sysroot=/s --target x86_64 -mlong-double-64 a.c", &zc_target_x86_64, ZC_FEAT_LONG_DOUBLE_64);
 	expect_features("--sysroot=/s --target x86_64 -mlong-double-80 a.c", &zc_target_x86_64, 0);
@@ -2468,6 +2479,19 @@ test_machine_features(void)
 			found += 10;
 	}
 	CHECK_U64(found, 11);
+	pp_options_free(&pp_options);
+
+	/* arm64 without the floating-point registers has no floating point: __ARM_FP is removed, and only then. */
+	pp_options_init(&pp_options, &zc_target_arm64);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_arm64, 0);
+	CHECK_U64(pp_options.predefines.count, base);
+	ccd_add_feature_macros(&pp_options, &zc_target_arm64, ZC_FEAT_GENERAL_REGS_ONLY);
+	CHECK_U64(pp_options.predefines.count, base + 1);
+	define = zc_vec_at(&pp_options.predefines, base);
+	CHECK_I64(define->undefine, 1);
+	different = strcmp(define->text, "__ARM_FP");
+	CHECK_I64(different, 0);
 	pp_options_free(&pp_options);
 
 	/* m68k: the default is the 68030 with the 68881; a 68040 has the 68040's only; soft float drops the 68881. */
