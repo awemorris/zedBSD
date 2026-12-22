@@ -2042,6 +2042,10 @@ geometry_tree_box_layout(
 		if (first == NULL)
 			return 0;
 		found = layout_node_bounds_from(tree, first, node, &rect);
+
+		/* An inline box or a forced break with no piece of its own still has its place on its line. */
+		if (!found && first->node == node && (first->kind == LAYOUT_INLINE || first->kind == LAYOUT_LINE_BREAK))
+			found = layout_node_line_rects(tree, first, node, &rect, 1) > 0;
 		if (!found)
 			return 0;
 	}
