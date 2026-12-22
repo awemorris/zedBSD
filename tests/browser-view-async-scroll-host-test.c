@@ -744,6 +744,8 @@ page_frame_inside(FILE *file)
 #define EXPECT_ASYNC	0
 #define EXPECT_REFUSE	1
 #define EXPECT_EITHER	2
+/* Moved by the pins as EXPECT_ASYNC, and what it moves scrolls with the page: fewer of its pixels are left in the caught picture than in the settled one (a fixed box whose ancestor contains it). */
+#define EXPECT_SCROLLS	3
 
 /* One placement of a case: the scroll the view settles at first (NaN: none before it), the scroll it is settled at, the scroll and the shift placed while the view's thread is held up, and the colors that must be in the settled picture and in the caught one (0: the page's). */
 struct pair {
@@ -793,8 +795,8 @@ static const struct page_case cases[] = {
 	    { NAN, 0.0, 600.0, NAN, 0, 0 } } },
 	{ "f11-sticky-percent", page_sticky_percent, 0x00ff00, EXPECT_ASYNC, 0, 0, 0, 1, {
 	    { NAN, 0.0, 700.0, NAN, 0, 0 } } },
-	{ "f12-transform", page_transform, 0x00aa55, EXPECT_ASYNC, 0, 0, 0, 1, {
-	    { NAN, 0.0, 600.0, NAN, 0, 0 } } },
+	{ "f12-transform", page_transform, 0x00aa55, EXPECT_SCROLLS, 0, 0, 0, 1, {
+	    { NAN, 0.0, 30.0, NAN, 0, 0 } } },
 	{ "f13-odd", page_odd, 0x123456, EXPECT_EITHER, 0x4, 0, 0, 1, {
 	    { NAN, 0.0, 900.0, NAN, 0, 0 } } },
 	{ "f14-follow", page_follow, 0xff8800, EXPECT_EITHER, 0x2, 0, 0, 1, {
@@ -844,6 +846,7 @@ run_case(struct browser_view *view, const struct page_case *page, uint32_t *a, u
 	char text[512];
 	unsigned index;
 	unsigned colored;
+	unsigned settled_colored;
 	long long async_before;
 	long long async_after;
 	long long refused_before;
@@ -870,9 +873,9 @@ run_case(struct browser_view *view, const struct page_case *page, uint32_t *a, u
 		shot_caught(view, c);
 
 		/* What the pictures must show: what the page moves is on the screen at both scrolls (a test that shows nothing says nothing). */
-		colored = count_color(a, color_from);
-		snprintf(text, sizeof(text), "%s: the settled picture shows what the page moves (%u pixels)", what, colored);
-		check(colored >= 50U, text);
+		settled_colored = count_color(a, color_from);
+		snprintf(text, sizeof(text), "%s: the settled picture shows what the page moves (%u pixels)", what, settled_colored);
+		check(settled_colored >= 50U, text);
 		colored = count_color(c, color_to);
 		snprintf(text, sizeof(text), "%s: the caught picture shows what the page moves (%u pixels)", what, colored);
 		check(colored >= 50U, text);
@@ -898,6 +901,12 @@ run_case(struct browser_view *view, const struct page_case *page, uint32_t *a, u
 		check(!refused, text);
 		snprintf(text, sizeof(text), "%s: the placed scroll", what);
 		check_same(b, c, text);
+
+		/* What scrolls with the page is partly scrolled out of the viewport at the placed scroll. */
+		if (page->expect == EXPECT_SCROLLS) {
+			snprintf(text, sizeof(text), "%s: it scrolls with the page (%u pixels, %u settled)", what, colored, settled_colored);
+			check(colored < settled_colored, text);
+		}
 
 		/* The same scroll and no shift is the settled picture itself. */
 		if (pair->from == pair->to && isnan(pair->over)) {
