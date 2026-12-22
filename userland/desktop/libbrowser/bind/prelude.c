@@ -6154,7 +6154,7 @@ prelude_request_head(
 
 /*
  * The next bytes of the body of a response that is still coming: calls the script's progress callback with (1, bytes
- * as an ArrayBuffer).  Bytes that cannot be made into a buffer are left to the completion, which gives the whole body.
+ * as an ArrayBuffer).  Bytes that cannot be made into a buffer end the request with ENOMEM.
  */
 static void
 prelude_request_chunk(
@@ -6183,6 +6183,12 @@ prelude_request_chunk(
 	if (made != 0) {
 		if (made == VM_THROWN)
 			realm->exception = VM_VALUE_UNDEFINED;
+
+		/* A gap in what was handed over cannot be told from the rest: the request ends as one that ran out of memory. */
+		if (pending->handle != NULL && window->host.request_cancel != NULL)
+			window->host.request_cancel(window->host.context, pending->handle);
+		pending->handle = NULL;
+		prelude_request_done(pending, ENOMEM, 0, NULL, NULL, NULL, 0, BIND_RESPONSE_BASIC);
 		return;
 	}
 
@@ -7096,6 +7102,8 @@ bind_requests_release(
 	while (pending != NULL) {
 		next = pending->next;
 		vm_heap_remove_root(window->realm->heap, &pending->callback);
+		if (pending->progress != NULL)
+			vm_heap_remove_root(window->realm->heap, &pending->progress);
 		free(pending);
 		pending = next;
 	}

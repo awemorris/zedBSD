@@ -1579,6 +1579,7 @@ net_http_parse_response(
 
 	/* The status line: HTTP/1.x, a space, the three digits. */
 	wb_buffer_clear(&response->headers);
+	response->undecoded = 0;
 	text = (const char *)raw->data;
 	error = http_status_line(text, raw->length, &response->status, &line);
 	if (error != 0)
@@ -2121,6 +2122,7 @@ http_decode_body(
 	if (encoding == HTTP_ENCODING_GZIP) {
 		if (length < 18U || bytes[0] != 0x1fU || bytes[1] != 0x8bU || bytes[2] != 8U) {
 			wb_buffer_release(&decoded);
+			response->undecoded = 1;
 			return 0;
 		}
 		flags = bytes[3];
@@ -2141,6 +2143,7 @@ http_decode_body(
 			position += 2U;
 		if (position >= length) {
 			wb_buffer_release(&decoded);
+			response->undecoded = 1;
 			return 0;
 		}
 		error = http_inflate(bytes + position, length - position, -MAX_WBITS, &decoded);
@@ -2156,6 +2159,7 @@ http_decode_body(
 	/* A body that is no stream stays as it came. */
 	if (error == EINVAL) {
 		wb_buffer_release(&decoded);
+		response->undecoded = 1;
 		return 0;
 	}
 	if (error != 0) {

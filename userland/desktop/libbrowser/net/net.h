@@ -94,6 +94,8 @@ struct net_response {
 	struct wb_buffer etag;
 	/* The response headers but Set-Cookie and Set-Cookie2, one "Name: value" per line, each ending in LF. */
 	struct wb_buffer headers;
+	/* Set when the body is in a content coding it could not be decoded from (it stays as it came). */
+	int undecoded;
 	char reason[NET_TLS_REASON_MAX];
 };
 

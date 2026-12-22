@@ -2919,6 +2919,10 @@ loader_finish(
 	/* The response, parsed from its bytes. */
 	error = net_http_parse_response(request->cookies_off ? NULL : request->loader->cookies, &request->url, request->cookie_context, &request->raw, &request->response, &location);
 	wb_buffer_clear(&request->raw);
+
+	/* A body that was handed over decoded cannot end as it came: what was handed over is its prefix. */
+	if (error == 0 && request->response.undecoded && request->decode.handed != 0)
+		error = EILSEQ;
 	if (error != 0) {
 		wb_buffer_release(&url_text);
 		wb_buffer_release(&location);
@@ -5273,10 +5277,6 @@ loader_client_dispatch(
 	client->progressed = NULL;
 	client->progressed_last = NULL;
 	client->notified = 0;
-	for (request = progressed; request != NULL; request = request->progress_next) {
-		request->progress_queued = 0;
-		request->aborted = request->asked_cancel;
-	}
 	for (request = taken; request != NULL; request = request->queue_next)
 		request->aborted = request->asked_cancel;
 
@@ -5284,9 +5284,17 @@ loader_client_dispatch(
 
 	/* What the responses that are still coming are so far, before any request's end. */
 	while (progressed != NULL) {
+		/*
+		 * The network thread may put the request on the list again as soon as it is off: it stays on (queued) until
+		 * the dispatch has read where the list goes on, and is taken off, under the lock.
+		 */
 		request = progressed;
+		wb_mutex_lock(&loader->lock);
 		progressed = request->progress_next;
 		request->progress_next = NULL;
+		request->progress_queued = 0;
+		request->aborted = request->asked_cancel;
+		wb_mutex_unlock(&loader->lock);
 
 		/* One cancelled or aborted meanwhile, even by an earlier callback, is told nothing. */
 		if (request->dropped || request->aborted)
