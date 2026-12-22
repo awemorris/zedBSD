@@ -2234,6 +2234,8 @@ struct css_ahead_memo {
 	uint32_t own_samples;
 	uint32_t lane_samples;
 	uint32_t own_elements;	/* how many elements own_ns was learned from (it stops growing at the most a uint32_t holds) */
+	uint32_t own_stale;	/* how many builds in a row the gain decided learned nothing of own_ns */
+	uint32_t own_measured;	/* how many builds skipped their walk to time styles of the whole page for own_ns */
 };
 
 /* The memo of the engine; written only by the thread that uses the engine while no lane is open. */
