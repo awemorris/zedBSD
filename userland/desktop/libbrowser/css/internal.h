@@ -732,6 +732,7 @@ struct css_declared_shape {
 	int radius_keyword[2];
 	struct css_value at[2];
 	int at_end[2];
+	int at_given;
 	struct css_value inset[4];
 	int rounded;
 	struct css_value round[4][2];

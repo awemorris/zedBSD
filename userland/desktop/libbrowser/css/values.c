@@ -11188,8 +11188,10 @@ values_shape_basic(
 					return error;
 			}
 		}
-		if (at < found)
+		if (at < found) {
+			shape->at_given = 1;
 			return values_shape_position(parse, items + at + 1U, spans + at + 1U, found - at - 1U, shape);
+		}
 		values_shape_percent(&shape->at[0], 50.0f);
 		values_shape_percent(&shape->at[1], 50.0f);
 		return 0;

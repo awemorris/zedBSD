@@ -17603,6 +17603,8 @@ cascade_animation_shape(
 			ok = cascade_animation_shape_length(&center[0], &center[1], share, add, 0, &shape.at[axis]);
 			shape.at_end[axis] = 0;
 		}
+		/* The center is written when either shape wrote one. */
+		shape.at_given = a->at_given || b->at_given;
 		break;
 	case CSS_SHAPE_INSET:
 		shape.rounded = a->rounded || b->rounded;
@@ -19358,6 +19360,7 @@ cascade_shape(
 	made->kind = declared->kind;
 	made->box = declared->box;
 	made->rounded = declared->rounded;
+	made->at_given = declared->at_given;
 	made->gradient = declared->gradient == NULL ? NULL : cascade_gradient(engine, declared->gradient, font_size);
 	made->point_count = declared->point_count;
 

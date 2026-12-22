@@ -875,9 +875,10 @@ struct css_shape {
 	/* circle() and ellipse(): the radii (circle uses the first), or the keyword in radius_keyword. */
 	struct css_length radius[2];
 	int radius_keyword[2];
-	/* The center (x then y): the offset from the start side, or from the end side when at_end. */
+	/* The center (x then y): the offset from the start side, or from the end side when at_end; at_given when "at" wrote it. */
 	struct css_length at[2];
 	int at_end[2];
+	int at_given;
 	/* inset(): top, right, bottom, left; and the rounded corners' radii (top left, top right, bottom right, bottom left; horizontal then vertical). */
 	struct css_length inset[4];
 	int rounded;
