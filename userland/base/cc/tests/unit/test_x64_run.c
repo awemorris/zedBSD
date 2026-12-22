@@ -1607,6 +1607,60 @@ static const char *const text_struct_host[] = {
 	NULL
 };
 
+/*
+ * The IR text of a module whose functions take an aggregate larger than the
+ * inline copy on the stack, with scalars in registers after it: the copy in
+ * the entry calls memcpy, which must not destroy the registers still unread.
+ */
+static const char *const text_struct_large[] = {
+	"agg A0 size 160 align 8",
+	"func $take_large global (blk A0 s0, i64 v1, f64 v2, i64 v3) -> i64 {",
+	"  slot s0 size 160 align 8 taken",
+	"b0:",
+	"  v4 = slotaddr s0",
+	"  v5 = load.i64 [v4+0] align 8",
+	"  v6 = load.i64 [v4+152] align 8",
+	"  v7 = mul.i64 v1, 10",
+	"  v8 = fptosi.i64.f64 v2",
+	"  v9 = mul.i64 v8, 100",
+	"  v10 = mul.i64 v3, 1000",
+	"  v11 = add.i64 v5, v6",
+	"  v12 = add.i64 v11, v7",
+	"  v13 = add.i64 v12, v9",
+	"  v14 = add.i64 v13, v10",
+	"  ret v14",
+	"}",
+	"func $ret_large global (blk A0 s0, i64 v1) -> blk A0 {",
+	"  slot s0 size 160 align 8 taken",
+	"b0:",
+	"  v2 = slotaddr s0",
+	"  store.i64 [v2+8], v1 align 8",
+	"  ret v2",
+	"}",
+	"func $main global () -> i32 {",
+	"  slot s0 size 160 align 8 taken",
+	"  slot s1 size 160 align 8 taken",
+	"b0:",
+	"  v1 = slotaddr s0",
+	"  v2 = slotaddr s1",
+	"  store.i64 [v1+0], 7 align 8",
+	"  store.i64 [v1+8], 0 align 8",
+	"  store.i64 [v1+152], -3 align 8",
+	"  v3 = const.f64 0x4000000000000000",
+	"  v4 = call.i64 $take_large(blk A0 v1, i64 5, f64 v3, i64 -4)",
+	"  call.void $show(i64 v4)",
+	"  call.blk $ret_large(blk A0 v1, i64 9) ret A0 [v2]",
+	"  v5 = load.i64 [v2+0] align 8",
+	"  v6 = load.i64 [v2+8] align 8",
+	"  v7 = load.i64 [v2+152] align 8",
+	"  call.void $show(i64 v5)",
+	"  call.void $show(i64 v6)",
+	"  call.void $show(i64 v7)",
+	"  ret 0",
+	"}",
+	NULL
+};
+
 /* The IR text of one module, a line per string. */
 static const char *const text_x87[] = {
 	"func $ld_add global (f80 v1, f80 v2) -> f80 {",
@@ -1903,6 +1957,11 @@ struct host_big {
 	int64_t c;
 };
 
+/* Twenty integers: in memory, and larger than the inline copy. */
+struct host_large {
+	int64_t a[20];
+};
+
 /* An integer and a float in one eightbyte each half: class INTEGER. */
 struct host_int_float {
 	int32_t i;
@@ -1974,6 +2033,8 @@ union host_function {
 	struct host_c5 (*ret_c5)(int64_t);
 	struct host_c6 (*ret_c6)(int64_t);
 	struct host_c12 (*ret_c12)(int64_t);
+	int64_t (*take_large)(struct host_large, int64_t, double, int64_t);
+	struct host_large (*ret_large)(struct host_large, int64_t);
 	double (*sse_reuse)(double, int, float);
 	double (*double_of_void)(void);
 	float (*float_of_void)(void);
@@ -4609,6 +4670,52 @@ test_run_struct_return(void)
 	zc_buf_free(&text);
 }
 
+/* Checks run struct large: an aggregate copied by memcpy in the entry leaves the arguments in registers intact. */
+static void
+test_run_struct_large(void)
+{
+	struct zc_buf text;
+	struct unit unit;
+	union host_function entry;
+	struct host_large large;
+	struct host_large returned;
+	int optimize;
+	int64_t result;
+
+	zc_buf_init(&text);
+	fixed_module(&text, text_struct_large);
+	zc_buf_putc(&text, '\0');
+	compare_main("large structures", (const char *)text.data, NULL);
+	memset(&large, 0, sizeof(large));
+	large.a[0] = 7;
+	large.a[19] = -3;
+	for (optimize = 0;
+	     optimize <= 1;
+	     optimize++) {
+		if (unit_open(&unit, (const char *)text.data, optimize, 0) == 0) {
+			/* 7 - 3 + 50 + 200 - 4000: the integers in rdi and rsi and the double in xmm0 survive the copy. */
+			entry.address = unit_symbol(&unit, "take_large");
+			if (entry.address != NULL) {
+				result = entry.take_large(large, 5, 2.0, -4);
+				CHECK_I64(result, -3746);
+			}
+
+			/* The integer in rsi survives the copy, and the result goes to the buffer the caller named. */
+			entry.address = unit_symbol(&unit, "ret_large");
+			if (entry.address != NULL) {
+				returned = entry.ret_large(large, 9);
+				CHECK_I64(returned.a[0], 7);
+				CHECK_I64(returned.a[1], 9);
+				CHECK_I64(returned.a[19], -3);
+			}
+		}
+
+		unit_close(&unit);
+	}
+
+	zc_buf_free(&text);
+}
+
 /* Checks run varargs callee: functions with a variable argument list, called with few and many arguments, mixed with doubles, against the interpreter and the host's convention. */
 static void
 test_run_varargs_callee(void)
@@ -5250,6 +5357,7 @@ main(void)
 		test_run_calls_many_args();
 		test_run_struct_by_value();
 		test_run_struct_return();
+		test_run_struct_large();
 		test_run_varargs_callee();
 		test_run_call_snprintf();
 		test_run_import_far();

@@ -967,12 +967,42 @@ x64_lower_entry(
 			x64_emit2(isel, X64_MOVAPS, cg_opd_slot(slot, X64_SAVE_AREA_SSE_OFFSET + 16 * (int64_t)number, 16), cg_opd_reg(x64_sse_argument_registers[number], 16));
 	}
 
-	/* Copies each parameter from its register or its place on the caller's stack. */
+	/*
+	 * Every parameter that arrives in a register is taken out of it first, in
+	 * one pass without calls, since the copy of a large aggregate on the stack
+	 * calls memcpy and that destroys the argument registers still to be read.
+	 */
 	for (number = 0;
 	     number < count;
 	     number++) {
 		param = ir_param_at(func, number);
 		loc = &isel->params.args[number];
+		if (loc->on_stack)
+			continue;
+
+		if (param->type == IR_BLK) {
+			/* An aggregate in registers is rebuilt in its slot, an eightbyte at a time. */
+			object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 8);
+			for (part_number = 0;
+			     part_number < loc->part_count;
+			     part_number++)
+				x64_store_part(isel, &object, &loc->parts[part_number], loc->parts[part_number].reg);
+		} else {
+			/* A scalar in a register is copied to its virtual register. */
+			size = ir_type_size(param->type);
+			source = cg_opd_reg(loc->parts[0].reg, size);
+			x64_copy_value(isel, param->type, isel->vreg_map[param->vreg], &source);
+		}
+	}
+
+	/* Then every parameter on the caller's stack is copied. */
+	for (number = 0;
+	     number < count;
+	     number++) {
+		param = ir_param_at(func, number);
+		loc = &isel->params.args[number];
+		if (!loc->on_stack)
+			continue;
 
 		/* The caller's stack arguments start at rbp + 16, past the saved rbp and the return address. */
 		source = cg_opd_mem(X64_RBP, CG_REG_NONE, 1, 16 + (int64_t)loc->stack_offset, 8);
@@ -980,27 +1010,15 @@ x64_lower_entry(
 		if (param->type == IR_BLK) {
 			/* An aggregate parameter is rebuilt in its slot. */
 			object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 8);
-			if (loc->on_stack) {
-				x64_copy_memory(isel, &object, &source, param->agg->size);
-			} else {
-				for (part_number = 0;
-				     part_number < loc->part_count;
-				     part_number++)
-					x64_store_part(isel, &object, &loc->parts[part_number], loc->parts[part_number].reg);
-			}
+			x64_copy_memory(isel, &object, &source, param->agg->size);
 		} else if (param->type == IR_F80) {
 			/* A long double parameter always comes on the stack; it is copied to its slot. */
 			destination = cg_opd_slot((uint32_t)isel->f80_slot[param->vreg], 0, 10);
 			x64_copy_memory(isel, &destination, &source, 10);
-		} else if (loc->on_stack) {
+		} else {
 			/* A scalar that did not fit in a register is loaded from the stack. */
 			size = ir_type_size(param->type);
 			source.size = size;
-			x64_copy_value(isel, param->type, isel->vreg_map[param->vreg], &source);
-		} else {
-			/* A scalar in a register is copied to its virtual register. */
-			size = ir_type_size(param->type);
-			source = cg_opd_reg(loc->parts[0].reg, size);
 			x64_copy_value(isel, param->type, isel->vreg_map[param->vreg], &source);
 		}
 	}
