@@ -44,13 +44,13 @@ check('count', attributes.length + operations.length + handlers.length === 126, 
 
 var proto = Window.prototype, protoNames = Object.getOwnPropertyNames(proto), i, name, d, bad;
 
-// Every attribute and handler is an own accessor of the window, enumerable and configurable.  top is [LegacyUnforgeable]
-// (not configurable) in WebIDL; that is checked apart.
+// Every attribute and handler is an own accessor of the window, enumerable and configurable, except top, which is
+// [LegacyUnforgeable] in WebIDL (not configurable).
 bad = [];
 for (i = 0; i < attributes.length + handlers.length; i++) {
   name = i < attributes.length ? attributes[i] : handlers[i - attributes.length];
   d = getOwn(window, name);
-  if (!d || typeof d.get !== 'function' || d.enumerable !== true || (name !== 'top' && d.configurable !== true)) bad.push(name);
+  if (!d || typeof d.get !== 'function' || d.enumerable !== true || d.configurable !== (name !== 'top')) bad.push(name);
 }
 check('own-accessors', bad.length === 0, bad.join(','));
 d = getOwn(window, 'top');
@@ -64,10 +64,10 @@ for (i = 0; i < operations.length; i++) {
 }
 check('own-operations', bad.length === 0, bad.join(','));
 
-// None of them is left on Window.prototype, which has only its constructor (and Symbol.toStringTag).
+// None of them is left on Window.prototype, which has only its constructor, the two constants of the interface (and Symbol.toStringTag).
 bad = [];
 for (i = 0; i < protoNames.length; i++) if (protoNames[i] !== 'constructor') bad.push(protoNames[i]);
-check('prototype-only-constructor', bad.length === 0 && protoNames.length === 1, protoNames.join(','));
+check('prototype-only-constructor', bad.sort().join(',') === 'PERSISTENT,TEMPORARY' && protoNames.length === 3, protoNames.join(','));
 check('prototype-tag', Object.prototype.toString.call(proto) === '[object Window]' || proto[Symbol.toStringTag] === 'Window', String(proto[Symbol.toStringTag]));
 check('prototype-constructor', proto.constructor === Window, '');
 check('global-prototype', Object.getPrototypeOf(window) === Window.prototype, '');

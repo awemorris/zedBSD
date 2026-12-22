@@ -3422,7 +3422,7 @@ static const char prelude_source_12[] =
 	"      var loc = g.location, d = Object.getOwnPropertyDescriptor(g, 'location'), proto, dd;\n"
 	"      if (d && d.configurable) {\n"
 	"        Object.defineProperty(g, 'location', { get: function () { return loc; }, set: navigationEntry('set location', function (v) { setHref(String(v)); }),\n"
-	"          configurable: true, enumerable: true });\n"
+	"          configurable: false, enumerable: true });\n"
 	"      }\n"
 	"      for (proto = document; proto && !Object.prototype.hasOwnProperty.call(proto, 'location'); proto = Object.getPrototypeOf(proto));\n"
 	"      dd = proto ? Object.getOwnPropertyDescriptor(proto, 'location') : null;\n"

@@ -5148,6 +5148,8 @@ event_call_listener(
 	struct bind_event *event;
 	struct vm_string *empty;
 	struct vm_incumbent_saved saved;
+	struct vm_cell *saved_event;
+	struct dom_node *node;
 	unsigned argument_count;
 	int callable;
 	int status;
@@ -5208,9 +5210,18 @@ event_call_listener(
 		argument_count = 5;
 	}
 
-	/* Call with the exact native argument list after all defaults are ready. */
-	if (status == 0)
+	/*
+	 * Call with the exact native argument list after all defaults are ready.  While the listener runs the window's
+	 * event is this one, unless the target is in a shadow tree, whose listeners do not see it.
+	 */
+	if (status == 0) {
+		saved_event = window->current_event;
+		node = bind_node_of(current);
+		if (node == NULL || dom_shadow_of(dom_tree_root(node)) == NULL)
+			window->current_event = vm_value_as_cell(event_value);
 		status = vm_call(realm, method, this_value, arguments, argument_count, returned);
+		window->current_event = saved_event;
+	}
 	if (incumbent != NULL)
 		vm_incumbent_leave(realm->heap, &saved);
 

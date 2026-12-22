@@ -1180,7 +1180,7 @@
       var loc = g.location, d = Object.getOwnPropertyDescriptor(g, 'location'), proto, dd;
       if (d && d.configurable) {
         Object.defineProperty(g, 'location', { get: function () { return loc; }, set: navigationEntry('set location', function (v) { setHref(String(v)); }),
-          configurable: true, enumerable: true });
+          configurable: false, enumerable: true });
       }
       for (proto = document; proto && !Object.prototype.hasOwnProperty.call(proto, 'location'); proto = Object.getPrototypeOf(proto));
       dd = proto ? Object.getOwnPropertyDescriptor(proto, 'location') : null;

@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The members of the Window interface that a window with no screen and no user to ask answers by doing nothing
+  or by saying it has none.  Expected values come from WebIDL (attributes are accessors that are enumerable and
+  configurable, operations are enumerable, writable and configurable methods, constants are enumerable and
+  neither writable nor configurable, a [Replaceable] attribute has a setter that makes an own data property),
+  the HTML Standard (alert and print do nothing without a user, confirm is refused, prompt is cancelled,
+  reportError reports an exception, the current event window.event is the event of the listener that runs, but
+  not for a listener in a shadow tree, originAgentCluster, crossOriginIsolated, the moving and resizing
+  requests of a window that was not opened by script, status is a string), and the CSSOM View Module (the
+  length of moveBy, moveTo, resizeBy and resizeTo is 2, StyleMedia's type and matchMedium).  Prints
+  SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><body>
+<iframe id="frame" srcdoc="<p>x</p>"></iframe>
+<div id="host"></div>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+function thrown(fn) {
+  try { fn(); } catch (e) { return e; }
+  return null;
+}
+var getOwn = Object.getOwnPropertyDescriptor;
+var i, d, name, bad, e;
+
+// The operations: own methods of the window, enumerable, writable and configurable, with the observed lengths
+// (an optional argument does not count; moveBy, moveTo, resizeBy and resizeTo take two required ones).
+var operations = {
+  alert: 0, confirm: 0, prompt: 0, print: 0, captureEvents: 0, releaseEvents: 0,
+  moveBy: 2, moveTo: 2, resizeBy: 2, resizeTo: 2, reportError: 1,
+  webkitRequestAnimationFrame: 1, webkitCancelAnimationFrame: 1
+};
+bad = [];
+for (name in operations) {
+  d = getOwn(window, name);
+  if (!d || typeof d.value !== 'function' || d.enumerable !== true || d.writable !== true || d.configurable !== true ||
+      d.value.length !== operations[name] || d.value.name !== name)
+    bad.push(name);
+}
+check('operations', bad.length === 0, bad.join(','));
+
+// The attributes: accessors of the window, enumerable and configurable; the ones that a script cannot assign have no setter.
+var withSetter = ['status', 'event', 'clientInformation'];
+var readonly = ['styleMedia', 'crossOriginIsolated', 'originAgentCluster'];
+bad = [];
+for (i = 0; i < withSetter.length + readonly.length; i++) {
+  name = i < withSetter.length ? withSetter[i] : readonly[i - withSetter.length];
+  d = getOwn(window, name);
+  if (!d || typeof d.get !== 'function' || d.enumerable !== true || d.configurable !== true)
+    bad.push(name);
+  else if ((i < withSetter.length) !== (typeof d.set === 'function'))
+    bad.push(name + ' setter');
+}
+check('attributes', bad.length === 0, bad.join(','));
+
+// offscreenBuffering is the one member that is configurable but not enumerable.
+d = getOwn(window, 'offscreenBuffering');
+check('offscreen-descriptor', !!d && typeof d.get === 'function' && typeof d.set === 'function' && d.enumerable === false && d.configurable === true, '');
+check('offscreen-value', window.offscreenBuffering === true, String(window.offscreenBuffering));
+check('offscreen-not-listed', Object.keys(window).indexOf('offscreenBuffering') < 0 && 'offscreenBuffering' in window, '');
+
+// The handler attributes of the global event handlers that were missing: accessors that start as null, keep
+// the function they are given, and are called for an event of their type.
+var handlerNames = ['oncommand', 'oncontentvisibilityautostatechange', 'oncontextlost', 'oncontextrestored', 'onpointerrawupdate',
+  'onmousewheel', 'onwebkitanimationend', 'onwebkitanimationiteration', 'onwebkitanimationstart', 'onwebkittransitionend'];
+bad = [];
+for (i = 0; i < handlerNames.length; i++) {
+  d = getOwn(window, handlerNames[i]);
+  if (!d || typeof d.get !== 'function' || typeof d.set !== 'function' || d.enumerable !== true || d.configurable !== true ||
+      window[handlerNames[i]] !== null)
+    bad.push(handlerNames[i]);
+}
+check('handler-attributes', bad.length === 0, bad.join(','));
+var seen = '';
+window.oncontextlost = function (event) { seen += event.type + (this === window ? '-window' : '-other'); };
+window.dispatchEvent(new Event('contextlost'));
+check('handler-called', seen === 'contextlost-window', seen);
+window.oncontextlost = 5;
+check('handler-not-callable', window.oncontextlost === null, String(window.oncontextlost));
+bad = [];
+for (i = 0; i < handlerNames.length; i++) {
+  if (!(handlerNames[i] in HTMLElement.prototype) || !(handlerNames[i] in document))
+    bad.push(handlerNames[i]);
+}
+check('handlers-of-elements', bad.length === 0, bad.join(','));
+var button = document.createElement('div');
+var elementSeen = '';
+button.oncommand = function (event) { elementSeen += event.type; };
+button.dispatchEvent(new Event('command'));
+check('element-handler-called', elementSeen === 'command', elementSeen);
+
+// Constants: the two storage types of an old file system interface, on the interface object and its prototype.
+bad = [];
+['TEMPORARY', 'PERSISTENT'].forEach(function (key, index) {
+  [Window, Window.prototype].forEach(function (holder, at) {
+    var c = getOwn(holder, key);
+    if (!c || c.value !== index || c.enumerable !== true || c.writable !== false || c.configurable !== false)
+      bad.push(key + at);
+  });
+});
+check('constants', bad.length === 0, bad.join(','));
+var protoNames = Object.getOwnPropertyNames(Window.prototype).sort().join(',');
+check('prototype-members', protoNames === 'PERSISTENT,TEMPORARY,constructor', protoNames);
+
+// Dialogs: nothing is shown, and the answers are the ones of a user who refuses or cancels.
+check('alert', alert('a') === undefined && alert() === undefined, '');
+check('confirm', confirm('a') === false && confirm() === false, '');
+check('prompt', prompt('a', 'b') === null && prompt() === null, '');
+check('print', print() === undefined, '');
+check('capture-release', captureEvents(1) === undefined && releaseEvents(1) === undefined, '');
+check('dialogs-this-undefined', alert.call(undefined) === undefined && confirm.call(null) === false, '');
+e = thrown(function () { alert.call({}); });
+check('dialogs-this-object', e instanceof TypeError, String(e));
+
+// Moving and resizing: both numbers are required and converted in order, and the window stays as it is.
+var order = '';
+var first = { valueOf: function () { order += 'x'; return 3; } };
+var second = { valueOf: function () { order += 'y'; return 4; } };
+var width = window.innerWidth, left = window.screenX;
+check('move-result', moveTo(first, second) === undefined && order === 'xy', order);
+check('move-by', moveBy(10, 10) === undefined && resizeBy(10, 10) === undefined && resizeTo(100, 100) === undefined, '');
+check('window-unchanged', window.innerWidth === width && window.screenX === left, window.innerWidth + ' ' + window.screenX);
+bad = [];
+['moveBy', 'moveTo', 'resizeBy', 'resizeTo'].forEach(function (key) {
+  var one = thrown(function () { window[key](1); });
+  var none = thrown(function () { window[key](); });
+  if (!(one instanceof TypeError) || !(none instanceof TypeError)) bad.push(key);
+});
+check('move-needs-two', bad.length === 0, bad.join(','));
+e = thrown(function () { moveTo({ valueOf: function () { throw new RangeError('first'); } }, { valueOf: function () { order += 'z'; return 0; } }); });
+check('move-conversion-throws', e instanceof RangeError && order === 'xy', String(e) + ' ' + order);
+
+// status is a string: what is set is converted, and it starts empty.
+check('status-initial', status === '', JSON.stringify(status));
+status = 5;
+check('status-number', window.status === '5', JSON.stringify(window.status));
+status = { toString: function () { return 'text'; } };
+check('status-object', window.status === 'text', JSON.stringify(window.status));
+status = null;
+check('status-null', window.status === 'null', JSON.stringify(window.status));
+e = thrown(function () { getOwn(window, 'status').get.call({}); });
+check('status-this-object', e instanceof TypeError, String(e));
+status = '';
+
+// clientInformation is the navigator.
+check('client-information', clientInformation === navigator && window.clientInformation === window.navigator, '');
+
+// crossOriginIsolated and originAgentCluster.
+check('cross-origin-isolated', window.crossOriginIsolated === false, String(window.crossOriginIsolated));
+check('origin-agent-cluster', window.originAgentCluster === true, String(window.originAgentCluster));
+
+// styleMedia: always the same object, which has the StyleMedia label, its type and matchMedium.
+var media = window.styleMedia;
+check('style-media-same', typeof media === 'object' && media !== null && media === window.styleMedia, typeof media);
+check('style-media-label', Object.prototype.toString.call(media) === '[object StyleMedia]', Object.prototype.toString.call(media));
+check('style-media-type', media.type === 'screen', String(media.type));
+check('style-media-match', media.matchMedium('screen') === true && media.matchMedium('print') === false &&
+  media.matchMedium('(min-width: 1px)') === true && media.matchMedium('(max-width: 0px)') === false, '');
+e = thrown(function () { media.matchMedium(); });
+check('style-media-needs-query', e instanceof TypeError, String(e));
+e = thrown(function () { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(media), 'type').get.call({}); });
+check('style-media-type-this', e instanceof TypeError, String(e));
+window.styleMedia = 1;
+check('style-media-readonly', window.styleMedia === media, '');
+
+// reportError reports a value as an uncaught exception: an error event whose error is that value reaches the window.
+var reported = [];
+window.addEventListener('error', function (event) {
+  reported.push(event);
+  event.preventDefault();
+});
+var value = { marker: 1 };
+check('report-error-result', reportError(value) === undefined, '');
+check('report-error-event', reported.length === 1 && reported[0] instanceof ErrorEvent && reported[0].error === value &&
+  reported[0].cancelable === true, reported.length + '');
+e = thrown(function () { reportError(); });
+check('report-error-needs-value', e instanceof TypeError && reported.length === 1, String(e));
+check('report-error-primitive', reportError(7) === undefined && reported.length === 2 && reported[1].error === 7, reported.length + '');
+
+// The current event: window.event is the event of the listener that runs, undefined otherwise, restored
+// after a nested dispatch, and not seen by a listener in a shadow tree.
+check('event-outside', window.event === undefined, String(window.event));
+var log = [];
+var target = document.createElement('div');
+document.body.appendChild(target);
+var outer = new Event('outer'), inner = new Event('inner');
+target.addEventListener('inner', function (event) { log.push('inner:' + (window.event === event)); });
+target.addEventListener('outer', function (event) {
+  log.push('outer-before:' + (window.event === event));
+  target.dispatchEvent(inner);
+  log.push('outer-after:' + (window.event === event));
+});
+target.dispatchEvent(outer);
+check('event-listener', log.join(' ') === 'outer-before:true inner:true outer-after:true', log.join(' '));
+check('event-after', window.event === undefined, String(window.event));
+var windowSaw = null;
+window.addEventListener('ping', function (event) { windowSaw = window.event === event; });
+window.dispatchEvent(new Event('ping'));
+check('event-window-listener', windowSaw === true, String(windowSaw));
+var button2 = document.createElement('button');
+button2.setAttribute('onclick', 'window.attributeEvent = window.event;');
+document.body.appendChild(button2);
+button2.dispatchEvent(new Event('click'));
+check('event-handler-attribute', window.attributeEvent instanceof Event && window.attributeEvent.type === 'click', String(window.attributeEvent));
+var throwing = document.createElement('div');
+throwing.addEventListener('boom', function () { throw new Error('boom'); });
+window.addEventListener('error', function (event) { event.preventDefault(); });
+throwing.dispatchEvent(new Event('boom'));
+check('event-after-throw', window.event === undefined, String(window.event));
+var host = document.getElementById('host');
+var shadow = host.attachShadow({ mode: 'open' });
+var inShadow = document.createElement('span');
+shadow.appendChild(inShadow);
+var shadowSaw = 'unset', hostSaw = 'unset';
+inShadow.addEventListener('shadowping', function (event) { shadowSaw = window.event; });
+host.addEventListener('shadowping', function (event) { hostSaw = window.event === event; });
+inShadow.dispatchEvent(new Event('shadowping', { composed: true }));
+check('event-shadow-tree', shadowSaw === undefined && hostSaw === true, String(shadowSaw) + ' ' + hostSaw);
+d = getOwn(window, 'event');
+e = thrown(function () { d.get.call({}); });
+check('event-this-object', e instanceof TypeError, String(e));
+
+// The legacy animation frame names run and cancel like the standard ones.
+var animations = [];
+var requested = webkitRequestAnimationFrame(function (time) { animations.push('a' + (typeof time)); });
+var cancelled = webkitRequestAnimationFrame(function () { animations.push('cancelled'); });
+check('webkit-frame-id', typeof requested === 'number' && typeof cancelled === 'number' && requested !== cancelled, requested + ' ' + cancelled);
+check('webkit-frame-cancel', webkitCancelAnimationFrame(cancelled) === undefined, '');
+
+// A frame is a window of its own: its status, event and styleMedia are its own, and replacing a [Replaceable]
+// attribute leaves an own data property.
+var other = document.getElementById('frame').contentWindow;
+check('frame-status-own', other.status === '' && other.styleMedia !== window.styleMedia && other.clientInformation === other.navigator, '');
+other.event = 5;
+d = getOwn(other, 'event');
+check('replace-event', !!d && d.value === 5 && d.writable === true && d.enumerable === true && d.configurable === true, JSON.stringify(d));
+other.clientInformation = 'x';
+check('replace-client-information', other.clientInformation === 'x' && getOwn(other, 'clientInformation').value === 'x', '');
+other.offscreenBuffering = false;
+d = getOwn(other, 'offscreenBuffering');
+check('replace-offscreen', !!d && d.value === false, JSON.stringify(d));
+
+// top and location cannot be deleted or redefined (the members of Window that are [LegacyUnforgeable]).
+bad = [];
+['top', 'location', 'window', 'document'].forEach(function (key) {
+  var u = getOwn(window, key);
+  if (!u || u.configurable !== false || u.enumerable !== true) bad.push(key);
+});
+check('unforgeable', bad.length === 0, bad.join(','));
+check('unforgeable-delete', (function () { return delete window.top; })() === false && window.top === window, '');
+e = thrown(function () { Object.defineProperty(window, 'location', { value: 1 }); });
+check('unforgeable-define', e instanceof TypeError, String(e));
+
+// The animation frames run, and the cancelled one does not; then the page is done.
+setTimeout(function () {
+  check('webkit-frame-called', animations.join(',') === 'anumber', animations.join(','));
+  console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+}, 200);
+</script>
+</body></html>
