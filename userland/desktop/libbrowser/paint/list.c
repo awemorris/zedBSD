@@ -91,6 +91,9 @@
 #define LIST_BORDER_GRADIENT_SIDE	4096.0f
 #define LIST_BORDER_GRADIENT_PIXELS	(2.0f * 1024.0f * 1024.0f)
 
+/* How near a slice's edge comes to a whole texel to be taken as on it. */
+#define LIST_BORDER_IMAGE_SLACK	0.01f
+
 /* The farthest a border image's place or size reaches, in layout units (a farther one is off any screen and kept from the integer conversions). */
 #define LIST_BORDER_IMAGE_REACH	1.0e9f
 
@@ -311,7 +314,9 @@ static int list_border_image(struct list_walk *walk, const struct layout_box *bo
 static float list_border_image_length(const struct css_length *length, layout_unit border, float whole, float automatic);
 static void list_border_image_axis(int mode, float length, float tile, float *first, float *step, float *size, size_t *count);
 static void list_border_image_part(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, const struct list_border_part *part, int mode_x, int mode_y, float tile_width, float tile_height, size_t *tiles);
-static void list_border_image_tile(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, const struct list_border_part *part, float x, float y, float width, float height);
+static void list_border_image_tile(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, const struct list_border_part *part, float x, float y, float right, float bottom);
+static void list_border_image_texels(float start, float end, int count, int *first, int *width);
+static layout_unit list_border_image_snap(float value);
 static float list_fit(float width, float height, float side, float pixels);
 static int list_fit_side(float pixels);
 static void list_gradient_scale(const struct css_gradient *gradient, float factor, struct css_gradient *scaled);
@@ -858,6 +863,8 @@ paint_dump(
 		if (item->kind == PAINT_IMAGE) {
 			wb_buffer_printf(out, "image %.2f %.2f %.2f %.2f %dx%d", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
 			    (double)layout_to_px(item->width), (double)layout_to_px(item->height), item->image->width, item->image->height);
+			if (item->texel_width > 0)
+				wb_buffer_printf(out, " texels %d %d %d %d", item->texel_x, item->texel_y, item->texel_width, item->texel_height);
 			if (item->tint)
 				wb_buffer_printf(out, " mask #%08x", (unsigned)item->color);
 			wb_buffer_printf(out, "\n");
@@ -2853,6 +2860,10 @@ list_border_image_part(
 	size_t count_y;
 	size_t across;
 	size_t down;
+	float x;
+	float y;
+	float right;
+	float bottom;
 
 	/* Nothing to show from an empty part of the image or in an empty area. */
 	if (!(part->width > 0.0f) || !(part->height > 0.0f))
@@ -2864,20 +2875,28 @@ list_border_image_part(
 	list_border_image_axis(mode_x, part->width, tile_width, &first_x, &step_x, &size_x, &count_x);
 	list_border_image_axis(mode_y, part->height, tile_height, &first_y, &step_y, &size_y, &count_y);
 
-	/* Each tile, up to a number no page needs in a box. */
+	/*
+	 * Each tile, up to a number no page needs in a box.  Where tiles touch,
+	 * the far edge of one is the near edge of the next, worked out alike,
+	 * so that the two meet on the same pixel.
+	 */
 	for (down = 0; down < count_y && *tiles < LIST_TILES_MAX; down++) {
+		y = part->y + first_y + (float)down * step_y;
+		bottom = step_y == size_y ? part->y + first_y + (float)(down + 1) * step_y : y + size_y;
 		for (across = 0; across < count_x && *tiles < LIST_TILES_MAX; across++) {
-			list_border_image_tile(walk, box, image, part, part->x + first_x + (float)across * step_x,
-			    part->y + first_y + (float)down * step_y, size_x, size_y);
+			x = part->x + first_x + (float)across * step_x;
+			right = step_x == size_x ? part->x + first_x + (float)(across + 1) * step_x : x + size_x;
+			list_border_image_tile(walk, box, image, part, x, y, right, bottom);
 			(*tiles)++;
 		}
 	}
 }
 
 /*
- * Draws one tile: the whole image scaled so that the part's slice fills the
- * tile, cut to the tile where it is inside the part's area.  A tile out of
- * the reach of layout units is not drawn.
+ * Draws one tile: the part's slice of the image stretched over the tile,
+ * the image's other texels never sampled.  A tile that reaches out of the
+ * part's area is cut to the area, on whole pixels as the renderers place
+ * an image.  A tile out of the reach of layout units is not drawn.
  */
 static void
 list_border_image_tile(
@@ -2887,77 +2906,133 @@ list_border_image_tile(
 	const struct list_border_part *part,
 	float x,
 	float y,
-	float width,
-	float height)
+	float right,
+	float bottom)
 {
 	const struct img_bitmap *drawn;
+	struct paint_item item;
 	struct list_area cut;
-	float scale_x;
-	float scale_y;
-	float image_x;
-	float image_y;
-	float image_width;
-	float image_height;
 	float pixel_width;
 	float pixel_height;
+	float texels_x;
+	float texels_y;
+	float round;
 	float fit;
-	float left;
-	float top;
-	float right;
-	float bottom;
+	int clipped;
+	int error;
 
-	/* The part of the tile inside the part's area. */
-	left = x > part->x ? x : part->x;
-	top = y > part->y ? y : part->y;
-	right = x + width < part->x + part->width ? x + width : part->x + part->width;
-	bottom = y + height < part->y + part->height ? y + height : part->y + part->height;
-	if (right <= left || bottom <= top)
-		return;
-
-	/* The scale that fits the slice to the tile, and the whole image's place and size at it. */
-	scale_x = width / part->source_width;
-	scale_y = height / part->source_height;
-	image_x = x - part->source_x * scale_x;
-	image_y = y - part->source_y * scale_y;
-	image_width = (float)img_natural_width(image) * scale_x;
-	image_height = (float)img_natural_height(image) * scale_y;
-
-	/* Only what layout units hold (a NaN fails the tests too). */
-	if (!(left >= -LIST_BORDER_IMAGE_REACH && right <= LIST_BORDER_IMAGE_REACH && top >= -LIST_BORDER_IMAGE_REACH &&
+	/* Only what layout units hold (a NaN fails the tests too), and a tile with some of it inside the part's area. */
+	if (!(x >= -LIST_BORDER_IMAGE_REACH && right <= LIST_BORDER_IMAGE_REACH && y >= -LIST_BORDER_IMAGE_REACH &&
 	    bottom <= LIST_BORDER_IMAGE_REACH))
 		return;
-	if (!(image_x >= -LIST_BORDER_IMAGE_REACH && image_x <= LIST_BORDER_IMAGE_REACH && image_y >= -LIST_BORDER_IMAGE_REACH &&
-	    image_y <= LIST_BORDER_IMAGE_REACH))
-		return;
-	if (!(image_width <= LIST_BORDER_IMAGE_REACH && image_height <= LIST_BORDER_IMAGE_REACH))
+	if (right <= part->x || x >= part->x + part->width || bottom <= part->y || y >= part->y + part->height)
 		return;
 
 	/*
-	 * A vector picture is drawn again at the size shown; at a larger size than
-	 * the page keeps a drawing at, at the largest of its shape it keeps, which
-	 * the item stretches over the size shown.
+	 * A vector picture is drawn again at the size its whole is shown at (no
+	 * larger than the page keeps a drawing at); a picture's natural pixels
+	 * are its bitmap's.
 	 */
 	drawn = image;
-	pixel_width = image_width / (float)LAYOUT_UNIT;
-	pixel_height = image_height / (float)LAYOUT_UNIT;
-	if (image->vector && walk->source != NULL && walk->source->image_variant != NULL && pixel_width >= 1.0f && pixel_height >= 1.0f) {
+	pixel_width = (float)img_natural_width(image) * (right - x) / part->source_width / (float)LAYOUT_UNIT;
+	pixel_height = (float)img_natural_height(image) * (bottom - y) / part->source_height / (float)LAYOUT_UNIT;
+	if (image->vector && walk->source != NULL && walk->source->image_variant != NULL && isfinite(pixel_width) &&
+	    isfinite(pixel_height) && pixel_width >= 1.0f && pixel_height >= 1.0f) {
+		/* A size made smaller to fit is rounded down, so the drawing stays within the limit. */
 		fit = list_fit(pixel_width, pixel_height, LIST_VECTOR_SIDE, LIST_VECTOR_PIXELS);
-		if (fit < 1.0f)
-			drawn = walk->source->image_variant(walk->source->image_context, box, image, list_fit_side(pixel_width * fit),
-			    list_fit_side(pixel_height * fit));
+		round = fit < 1.0f ? 0.0f : 0.5f;
+		drawn = walk->source->image_variant(walk->source->image_context, box, image, list_fit_side(pixel_width * fit + round),
+		    list_fit_side(pixel_height * fit + round));
 	}
-
-	/* The tile's cut, then the image placed so that its slice is on the tile. */
-	cut.x = (layout_unit)floorf(left + 0.5f);
-	cut.y = (layout_unit)floorf(top + 0.5f);
-	cut.width = (layout_unit)floorf(right + 0.5f) - cut.x;
-	cut.height = (layout_unit)floorf(bottom + 0.5f) - cut.y;
-	if (cut.width <= 0 || cut.height <= 0)
+	if (drawn == NULL || drawn->width <= 0 || drawn->height <= 0)
 		return;
-	list_clip_rect(walk, &cut);
-	list_image_item(walk, box, drawn, (layout_unit)floorf(image_x + 0.5f), (layout_unit)floorf(image_y + 0.5f),
-	    (layout_unit)floorf(image_width + 0.5f), (layout_unit)floorf(image_height + 0.5f));
-	list_unclip(walk);
+
+	/* The slice in the drawn bitmap's texels. */
+	memset(&item, 0, sizeof(item));
+	texels_x = (float)drawn->width / (float)img_natural_width(image);
+	texels_y = (float)drawn->height / (float)img_natural_height(image);
+	list_border_image_texels(part->source_x * texels_x, (part->source_x + part->source_width) * texels_x, drawn->width,
+	    &item.texel_x, &item.texel_width);
+	list_border_image_texels(part->source_y * texels_y, (part->source_y + part->source_height) * texels_y, drawn->height,
+	    &item.texel_y, &item.texel_height);
+	if (item.texel_width <= 0 || item.texel_height <= 0)
+		return;
+
+	/* The tile's rectangle, whose edges are the edges of the tiles it touches. */
+	item.kind = PAINT_IMAGE;
+	item.color = 0xff000000U;
+	item.x = (layout_unit)floorf(x + 0.5f);
+	item.y = (layout_unit)floorf(y + 0.5f);
+	item.width = (layout_unit)floorf(right + 0.5f) - item.x;
+	item.height = (layout_unit)floorf(bottom + 0.5f) - item.y;
+	item.image = drawn;
+	if (item.width <= 0 || item.height <= 0)
+		return;
+
+	/* A tile that reaches out of the part's area is cut to it. */
+	clipped = x < part->x || y < part->y || right > part->x + part->width || bottom > part->y + part->height;
+	if (clipped) {
+		cut.x = list_border_image_snap(part->x);
+		cut.y = list_border_image_snap(part->y);
+		cut.width = list_border_image_snap(part->x + part->width) - cut.x;
+		cut.height = list_border_image_snap(part->y + part->height) - cut.y;
+		if (cut.width <= 0 || cut.height <= 0)
+			return;
+		list_clip_rect(walk, &cut);
+	}
+	if (walk->error == 0) {
+		error = wb_vector_push(&walk->list->items, &item);
+		if (error != 0)
+			walk->error = error;
+	}
+	if (clipped)
+		list_unclip(walk);
+}
+
+/*
+ * Puts a slice's span of texels, from start to end, on whole texels inside
+ * it: a texel the slice's edge cuts through (a vector picture drawn at a
+ * size between its pixels mixes the colors on both sides of the edge in
+ * it) is left out, unless the span is less than one whole texel, which
+ * then takes the texel under its middle.  Gives none (width 0) for a span
+ * outside the bitmap's count of texels.
+ */
+static void
+list_border_image_texels(
+	float start,
+	float end,
+	int count,
+	int *first,
+	int *width)
+{
+	float low;
+	float high;
+
+	/* Whole texels inside, give or take what single precision loses. */
+	low = ceilf(start - LIST_BORDER_IMAGE_SLACK);
+	high = floorf(end + LIST_BORDER_IMAGE_SLACK);
+	if (high <= low) {
+		low = floorf((start + end) / 2.0f);
+		high = low + 1.0f;
+	}
+	if (low < 0.0f)
+		low = 0.0f;
+	if (high > (float)count)
+		high = (float)count;
+	*first = 0;
+	*width = 0;
+	if (!(high > low))
+		return;
+	*first = (int)low;
+	*width = (int)high - *first;
+}
+
+/* A place in layout units on the whole pixel the renderers put an image's edge at. */
+static layout_unit
+list_border_image_snap(
+	float value)
+{
+	return layout_from_px(floorf(layout_to_px((layout_unit)floorf(value + 0.5f)) + 0.5f));
 }
 
 /*

@@ -141,6 +141,11 @@ struct paint_item {
 	const struct paint_glyph *glyphs;
 	size_t glyph_count;
 	const struct img_bitmap *image;
+	/* The texels of an image item's image stretched over its rectangle, no others sampled (texel_width 0: the whole image). */
+	int texel_x;
+	int texel_y;
+	int texel_width;
+	int texel_height;
 	/* An image that is a mask: its texels' alpha covers the item's color (their colors are unused). */
 	int tint;
 	/* A clockwise vertical item's (1) distance from its baseline x to the middle of its em box, where its upright glyphs stand. */
@@ -179,6 +184,15 @@ struct paint_item {
 	layout_unit fill_width;
 	layout_unit fill_height;
 };
+
+/* Whether an image item names a rectangle of its image's texels, inside the image, to stretch over it (or else the whole image). */
+static inline int
+paint_item_texels(
+	const struct paint_item *item)
+{
+	return item->texel_width > 0 && item->texel_height > 0 && item->texel_x >= 0 && item->texel_y >= 0 &&
+	    item->texel_x <= item->image->width - item->texel_width && item->texel_y <= item->image->height - item->texel_height;
+}
 
 /*
  * A display list: the items in painting order, the arena their glyphs

@@ -266,6 +266,10 @@ key_item(
 		hash = key_word(hash, (uint32_t)pixels);
 		hash = key_word(hash, image->layer);
 		hash = key_word(hash, (uint32_t)item->tint);
+		hash = key_word(hash, (uint32_t)item->texel_x);
+		hash = key_word(hash, (uint32_t)item->texel_y);
+		hash = key_word(hash, (uint32_t)item->texel_width);
+		hash = key_word(hash, (uint32_t)item->texel_height);
 		return hash;
 	}
 
