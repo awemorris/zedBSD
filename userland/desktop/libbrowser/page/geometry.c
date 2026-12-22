@@ -71,6 +71,7 @@ static int geometry_layout(struct page *page);
 static const struct layout_box *geometry_first_box(struct page *page, const struct dom_node *node);
 static int geometry_own_place(const struct layout_box *box);
 static void geometry_scale_rect(const struct layout_box *box, struct layout_rect *rect);
+static void geometry_offset_lines(const struct layout_tree *tree, const struct layout_box *first, const struct dom_node *node, struct bind_rect *offset);
 static const struct layout_box *geometry_box_lookup(void *context, const struct dom_node *node);
 static int geometry_index(struct page *page);
 static size_t geometry_count_boxes(const struct layout_box *box, int depth);
@@ -1641,6 +1642,71 @@ page_box_index_release(
 	return;
 }
 
+/*
+ * Writes the place an inline node's lines give it for offsetLeft and its kin: the top left corner of its first
+ * line's rectangle, and the size of its lines' rectangles together (an empty one counts only while every one before
+ * it is empty too).  Leaves offset as it is when the node lists no rectangle.
+ */
+static void
+geometry_offset_lines(
+	const struct layout_tree *tree,
+	const struct layout_box *first,
+	const struct dom_node *node,
+	struct bind_rect *offset)
+{
+	struct layout_rect local[64];
+	struct layout_rect *lines;
+	struct layout_rect all;
+	layout_unit right;
+	layout_unit bottom;
+	size_t found;
+	size_t count;
+	size_t index;
+
+	/* The rectangles, on the heap when there are more than a few; without memory, the first few. */
+	found = layout_node_line_rects(tree, first, node, local, sizeof(local) / sizeof(local[0]));
+	if (found == 0)
+		return;
+	lines = local;
+	count = found;
+	if (found > sizeof(local) / sizeof(local[0])) {
+		lines = found <= SIZE_MAX / sizeof(*lines) ? malloc(found * sizeof(*lines)) : NULL;
+		if (lines == NULL) {
+			lines = local;
+			count = sizeof(local) / sizeof(local[0]);
+		} else {
+			count = layout_node_line_rects(tree, first, node, lines, found);
+			if (count > found)
+				count = found;
+		}
+	}
+
+	/* The first, then each of the rest united with it. */
+	all = lines[0];
+	for (index = 1; index < count; index++) {
+		if (all.width <= 0 || all.height <= 0) {
+			all = lines[index];
+			continue;
+		}
+		if (lines[index].width <= 0 || lines[index].height <= 0)
+			continue;
+		right = all.x + all.width > lines[index].x + lines[index].width ? all.x + all.width : lines[index].x + lines[index].width;
+		bottom = all.y + all.height > lines[index].y + lines[index].height ? all.y + all.height : lines[index].y + lines[index].height;
+		all.x = all.x < lines[index].x ? all.x : lines[index].x;
+		all.y = all.y < lines[index].y ? all.y : lines[index].y;
+		all.width = right - all.x;
+		all.height = bottom - all.y;
+	}
+
+	/* Succeeded: where its first line starts, and how large its lines are. */
+	offset->x = layout_to_px(lines[0].x);
+	offset->y = layout_to_px(lines[0].y);
+	offset->width = layout_to_px(all.width);
+	offset->height = layout_to_px(all.height);
+	if (lines != local)
+		free(lines);
+}
+
 /* Serializes the same actual border/content geometry from primary or child box trees. */
 static int
 geometry_tree_box(
@@ -1678,6 +1744,14 @@ geometry_tree_box(
 	box->y = layout_to_px(rect.y);
 	box->width = layout_to_px(rect.width);
 	box->height = layout_to_px(rect.height);
+
+	/* What the offset measures take: an inline element's lines, else the same rectangle. */
+	box->offset.x = box->x;
+	box->offset.y = box->y;
+	box->offset.width = box->width;
+	box->offset.height = box->height;
+	if (!own && first->kind == LAYOUT_INLINE && node->type == DOM_ELEMENT)
+		geometry_offset_lines(tree, first, node, &box->offset);
 
 	/* Where it is painted, under the scales around it. */
 	geometry_scale_rect(first, &rect);
