@@ -358,12 +358,22 @@ struct motion_script {
  * The element's record.  The animations' clocks, one for each name of the style's animation-name (anim_count of them, in its order),
  * the channels any of them gives a value now (anim_mask), and whether the style asked for animations in the computation under way
  * (anim_seen).  zoom is the zoom of the document its values were taken under (css_style.zoom_base; 0 before the first).
+ *
+ * The channels (MOTION_CHANNELS_ALL of them) are made only while the element needs them: a transition runs, an animation gives a
+ * value, or the last computation found a value of a transition changed.  Without them, the style the cascade kept before holds the
+ * values the cascade gave last, and moved tells what the last computation found changed (a bit each; known when moved_known).
+ * looked is 1 once a computation looked at the element (that style is then taken as it is); idle that the last one showed the
+ * cascade's values in every channel (the next one gives the channels back).
  */
 struct motion_record {
 	struct dom_element *element;
 	uint32_t born;
 	float zoom;
-	struct motion_channel channel[MOTION_CHANNELS_ALL];
+	struct motion_channel *channel;
+	uint64_t moved;
+	int moved_known;
+	int looked;
+	int idle;
 	struct motion_clock anim[CSS_ANIMATIONS];
 	int anim_count;
 	uint64_t anim_mask;
@@ -470,6 +480,23 @@ motion_run_free(
 	free(run);
 }
 
+/* Frees the channels of a record (it keeps none then). */
+static void
+motion_channels_free(
+	struct motion_record *record)
+{
+	int index;
+
+	if (record->channel == NULL)
+		return;
+	for (index = 0; index < MOTION_CHANNELS_ALL; index++) {
+		motion_value_clear(&record->channel[index].last);
+		motion_run_free(record->channel[index].run);
+	}
+	free(record->channel);
+	record->channel = NULL;
+}
+
 /* Frees a record. */
 static void
 motion_record_free(
@@ -477,10 +504,7 @@ motion_record_free(
 {
 	int index;
 
-	for (index = 0; index < MOTION_CHANNELS_ALL; index++) {
-		motion_value_clear(&record->channel[index].last);
-		motion_run_free(record->channel[index].run);
-	}
+	motion_channels_free(record);
 	for (index = 0; index < record->anim_count; index++)
 		free(record->anim[index].name);
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++)
@@ -1918,45 +1942,74 @@ motion_rezoom(
 }
 
 /*
- * Gives the channels of an element's record that have no value yet the ones of the style the element had before, so that the change
- * that comes with its first transition starts it as any other change does.  Not when that style is not one to change from: of
- * display: none, of another zoom (its lengths are other device pixels), or of an element the last layout did not show.
+ * Gives a record that has no channels the ones the computation under way needs, with the values of the style the element had before
+ * (NULL: none), or notes which values changed when it needs none.  A style of display: none is no style to take.  The record's first
+ * computation takes the style only when it is one to change from: not of another zoom (its lengths are other device pixels), or of
+ * an element the last layout did not show; a later one takes it as it is, as it holds the values the cascade gave last (the
+ * channels went only after a computation that showed those).  The channels are needed when a transition may start (a value with a transition changed, not
+ * only by an animation's step), when the zoom changed (the values are scaled first) and while an animation gives a value.
  */
 static int
-motion_seed(
+motion_channels_take(
 	const struct css_motions *motions,
 	struct motion_record *record,
 	const struct css_style *before,
-	const struct css_style *style)
+	const struct css_style *style,
+	const struct motion_item *items,
+	int ticked)
 {
-	struct motion_channel *channel;
+	struct motion_value was;
 	struct motion_value value;
+	uint64_t moved;
+	uint64_t eligible;
+	int usable;
+	int need;
 	int kind;
 	int error;
 
-	if (before->display == CSS_DISPLAY_NONE || before->zoom_base != style->zoom_base)
+	usable = before != NULL && before->display != CSS_DISPLAY_NONE;
+	if (usable && !record->looked)
+		usable = before->zoom_base == style->zoom_base &&
+		    (motions->shown == NULL || motions->shown(motions->shown_context, record->element));
+	moved = 0;
+	eligible = 0;
+	for (kind = 0; usable && kind < MOTION_CHANNELS_ALL; kind++) {
+		motion_get(before, kind, &was);
+		motion_get(style, kind, &value);
+		if (!motion_equal(kind, &was, &value))
+			moved |= motion_bit(kind);
+		if (items[kind].found && items[kind].duration + items[kind].delay > 0.0)
+			eligible |= motion_bit(kind);
+	}
+	record->moved = moved;
+	record->moved_known = usable;
+	need = record->anim_seen && record->anim_mask != 0;
+	if (usable && style->display != CSS_DISPLAY_NONE && (before->zoom_base != style->zoom_base || (!ticked && (moved & eligible) != 0)))
+		need = 1;
+	if (!need)
 		return 0;
-	if (motions->shown != NULL && !motions->shown(motions->shown_context, record->element))
+	record->channel = calloc(MOTION_CHANNELS_ALL, sizeof(*record->channel));
+	if (record->channel == NULL)
+		return ENOMEM;
+	if (!usable)
 		return 0;
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
-		channel = &record->channel[kind];
-		if (channel->has_last)
-			continue;
-		motion_get(before, kind, &value);
-		error = motion_keep(&channel->last, &value);
+		motion_get(before, kind, &was);
+		error = motion_keep(&record->channel[kind].last, &was);
 		if (error != 0)
 			return error;
-		channel->has_last = 1;
+		record->channel[kind].has_last = 1;
 	}
+	record->zoom = before->zoom_base;
 	return 0;
 }
 
 /*
  * Starts, runs and ends the transitions of an element's style, which the cascade just computed.  An element is looked at once it
  * has a transition (a duration or a delay that makes a positive time) for one of the properties or an animation that gives values;
- * it is forgotten when it has none and nothing runs.  The style the element had before (NULL: none) gives the values a first change
- * starts from.  A style of display: none is no style to change from: its values are forgotten, and what ran ends, so that the change
- * that shows the element again starts no transition.
+ * it is forgotten when it has none and nothing runs.  The style the element had before (NULL: none) gives the values a change
+ * starts from while the record keeps no channels.  A style of display: none is no style to change from: its values are forgotten,
+ * and what ran ends, so that the change that shows the element again starts no transition.
  */
 int
 css_motions_apply(
@@ -1973,67 +2026,67 @@ css_motions_apply(
 	int eligible;
 	int animated;
 	int any;
+	int idle;
 	int kind;
 	int error;
 
 	record = motion_find(motions, element);
 	if (record == NULL && style->transition_duration == NULL && style->transition_delay == NULL)
 		return 0;
-
-	/* A new zoom of the document scales the values first: one only scaled is no change of it, one changed with it is. */
-	if (record != NULL && record->zoom > 0.0f && style->zoom_base > 0.0f && record->zoom != style->zoom_base) {
-		motion_rezoom(record, style, style->zoom_base / record->zoom);
-		record->zoom = style->zoom_base;
-	}
 	now = motion_now(motions);
 	motion_items(style, items);
-
-	/*
-	 * An element seen for the first time with a style before it changes from that style's values (a record is
-	 * made for a transition).
-	 */
-	if (before != NULL && (record == NULL || !record->channel[0].has_last)) {
-		for (kind = 0; record == NULL && kind < MOTION_CHANNELS_ALL; kind++) {
-			if (items[kind].found && items[kind].duration + items[kind].delay > 0.0) {
-				record = motion_add(motions, element);
-				if (record == NULL)
-					return ENOMEM;
-			}
-		}
-		if (record != NULL) {
-			error = motion_seed(motions, record, before, style);
-			if (error != 0)
-				return error;
-		}
+	any = 0;
+	for (kind = 0; kind < MOTION_CHANNELS_ALL && !any; kind++)
+		any = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
+	if (record == NULL) {
+		if (!any)
+			return 0;
+		record = motion_add(motions, element);
+		if (record == NULL)
+			return ENOMEM;
 	}
+
+	/* The channels of a record whose last computation showed the cascade's values go: the style kept since has those values. */
+	if (record->idle && before != NULL)
+		motion_channels_free(record);
+	record->idle = 0;
+	if (record->channel == NULL) {
+		error = motion_channels_take(motions, record, before, style, items, ticked);
+		if (error != 0)
+			return error;
+	}
+
 	/*
 	 * Nothing runs in a style of display: none, nor from one (one computed while the element was not displayed that the table did
 	 * not see too); the values it seeds are forgotten below.
 	 */
-	if (record != NULL && (style->display == CSS_DISPLAY_NONE || (before != NULL && before->display == CSS_DISPLAY_NONE)))
+	if (record->channel != NULL && (style->display == CSS_DISPLAY_NONE || (before != NULL && before->display == CSS_DISPLAY_NONE)))
 		motion_forget(record);
-	any = 0;
-	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+
+	/* A new zoom of the document scales the values first: one only scaled is no change of it, one changed with it is. */
+	if (record->channel != NULL && record->zoom > 0.0f && style->zoom_base > 0.0f && record->zoom != style->zoom_base)
+		motion_rezoom(record, style, style->zoom_base / record->zoom);
+	idle = record->channel != NULL;
+	for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
-		if (eligible)
-			any = 1;
-		if (record == NULL) {
-			if (!eligible)
-				continue;
-			record = motion_add(motions, element);
-			if (record == NULL)
-				return ENOMEM;
-		}
 		animated = record->anim_seen && (record->anim_mask & motion_bit(kind)) != 0;
 		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &items[kind], eligible, animated, ticked, now);
 		if (error != 0)
 			return error;
+		if (record->channel[kind].run != NULL || record->channel[kind].animated)
+			idle = 0;
 	}
-	if (record == NULL)
-		return 0;
 	record->zoom = style->zoom_base;
-	if (style->display == CSS_DISPLAY_NONE)
+	if (record->channel != NULL && style->display == CSS_DISPLAY_NONE) {
 		motion_forget(record);
+		idle = 1;
+		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+			if (record->channel[kind].animated)
+				idle = 0;
+		}
+	}
+	record->looked = 1;
+	record->idle = idle;
 
 	/* An animation the style no longer asks for is forgotten (a new one with the same name begins again). */
 	if (!record->anim_seen && record->anim_count > 0) {
@@ -2044,9 +2097,7 @@ css_motions_apply(
 		record->anim_mask = 0;
 	}
 	if (!any && !record->anim_seen) {
-		for (kind = 0; kind < MOTION_CHANNELS_ALL && record->channel[kind].run == NULL; kind++)
-			;
-		if (kind == MOTION_CHANNELS_ALL && !motion_script_live(record, now))
+		if ((record->channel == NULL || idle) && !motion_script_live(record, now))
 			motion_remove_slot(motions, motion_find_slot(motions, element));
 	} else {
 		record->anim_seen = 0;
@@ -2122,7 +2173,7 @@ css_motions_mark(
 			continue;
 		touched = 0;
 		shown = -1;
-		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 			run = record->channel[kind].run;
 			if (run == NULL)
 				continue;
@@ -2275,6 +2326,8 @@ css_motions_moved(
 	if (motions == NULL || channel < 0 || channel >= MOTION_CHANNELS_ALL)
 		return -1;
 	record = motion_find(motions, element);
+	if (record != NULL && record->channel == NULL)
+		return record->moved_known ? (record->moved & motion_bit(channel)) != 0 : -1;
 	if (record == NULL || !record->channel[channel].has_last)
 		return -1;
 	return record->channel[channel].moved;
@@ -2292,7 +2345,7 @@ css_motions_channel_runs(
 	if (motions == NULL || channel < 0 || channel >= MOTION_CHANNELS_ALL)
 		return 0;
 	record = motion_find(motions, element);
-	return record != NULL && record->channel[channel].run != NULL;
+	return record != NULL && record->channel != NULL && record->channel[channel].run != NULL;
 }
 
 /*
@@ -2311,7 +2364,7 @@ css_motions_cascade_style(
 	int kind;
 
 	record = motions != NULL ? motion_find(motions, element) : NULL;
-	if (record == NULL)
+	if (record == NULL || record->channel == NULL)
 		return 0;
 	copied = 0;
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
@@ -2344,7 +2397,7 @@ css_motions_keep_moved(
 	record = motion_find(motions, element);
 	if (record == NULL)
 		return;
-	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+	for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 		if (record->channel[kind].run == NULL)
 			continue;
 		motion_get(shown, kind, &value);
@@ -2385,7 +2438,7 @@ css_motions_running(
 			if (motions->slots[index]->anim[kind].live)
 				return 1;
 		}
-		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		for (kind = 0; motions->slots[index]->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 			if (motions->slots[index]->channel[kind].run != NULL)
 				return 1;
 		}
@@ -2797,7 +2850,7 @@ css_motions_start_pending(
 		record = motions->slots[index];
 		if (record == NULL)
 			continue;
-		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 			run = record->channel[kind].run;
 			if (run != NULL && run->pending) {
 				run->pending = 0;
