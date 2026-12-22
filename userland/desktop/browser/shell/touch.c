@@ -164,8 +164,8 @@ shell_touch_layout(
 	if (token != touch->token && touch->target == SHELL_TOUCH_TARGET_INNER)
 		touch_leave_inner(touch);
 
-	/* While the fingers move an inner scroller, the page's scroll is only noted (the scroller is not the page's). */
-	if (touch->target == SHELL_TOUCH_TARGET_INNER) {
+	/* While the fingers move an inner scroller, the page's scroll is only noted (the scroller is not the page's once given its range). */
+	if (touch->target == SHELL_TOUCH_TARGET_INNER && touch->inner_bounds) {
 		touch->token = token;
 		touch->largest = largest < 0.0 ? 0.0 : largest;
 		touch->height = height;
@@ -701,8 +701,11 @@ touch_place(
 	double next_x;
 	double next_y;
 
-	/* An inner scroller moves inside its range by the distance from where it was put last (no stretch past an end). */
-	if (touch->target == SHELL_TOUCH_TARGET_INNER) {
+	/*
+	 * An inner scroller moves inside its range by the distance from where it was put last (no stretch past an end), once the scroller
+	 * was given its range; until then (the drag still waits for the page's answer) the scroller is the page's where the page is.
+	 */
+	if (touch->target == SHELL_TOUCH_TARGET_INNER && touch->inner_bounds) {
 		next_x = x < touch->inner_low_x ? touch->inner_low_x : (x > touch->inner_high_x ? touch->inner_high_x : x);
 		next_y = y < touch->inner_low_y ? touch->inner_low_y : (y > touch->inner_high_y ? touch->inner_high_y : y);
 		touch->inner_dx += next_x - touch->inner_x;
