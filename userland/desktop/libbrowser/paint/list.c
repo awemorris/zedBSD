@@ -5562,7 +5562,8 @@ list_shadow_scaled(
 		shape->radius[corner][0] = (layout_unit)((float)source->radius[corner][0] * scale_x);
 		shape->radius[corner][1] = (layout_unit)((float)source->radius[corner][1] * scale_y);
 	}
-	mean = sqrtf(fabsf(scale_x * scale_y));
+	/* The smaller scale, so that the blur stays inside the reach the pieces were cut for on both axes. */
+	mean = fminf(fabsf(scale_x), fabsf(scale_y));
 	shape->deviation = (layout_unit)((float)source->deviation * mean);
 	shape->inset = source->inset;
 	if (shape->deviation <= 0 && source->deviation > 0)
