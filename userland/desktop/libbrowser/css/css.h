@@ -1363,7 +1363,7 @@ struct css_style {
 	/* filter: the functions applied to the box's own painting (its border box, over what was painted; shared or the box's own). */
 	const struct css_filter *filters;
 	int filter_count;
-	/* will-change names a property that makes the box a containing block of fixed and absolute boxes (bit 0: transform, filter...) or a backdrop root (bit 1: those and opacity, clip-path, mask, mix-blend-mode). */
+	/* will-change: what the properties it names would make of the box, as the CSS_WILL_CHANGE_* bits (0 is auto). */
 	int will_change_contains;
 	/* contain: size 1, layout 2, paint 4, style 8, inline-size 16. */
 	unsigned contain;
@@ -2258,6 +2258,21 @@ int css_style_animates(const struct css_style *style);
 /* Resolves a style's border image: the initial values when it has none. */
 void css_border_image_get(const struct css_style *style, struct css_border_image *out);
 int css_custom_value(const struct css_style *style, const struct vm_string *name, struct wb_units *out, int *found);
+
+/*
+ * What the properties a will-change declaration names would make of the box,
+ * as the bits of css_style.will_change_contains: a containing block of fixed
+ * and absolute boxes (a transform, perspective, a filter, a backdrop filter,
+ * containment, an offset path), a backdrop root (a filter, a backdrop
+ * filter, opacity, a clip-path, a mask, a blend mode), a stacking context of
+ * an inline box (opacity, a filter, a backdrop filter: what gives one its
+ * layer), and a stacking context of a block (all of those, isolation, a
+ * position, a view transition name).
+ */
+#define CSS_WILL_CHANGE_FIXED 0x01
+#define CSS_WILL_CHANGE_BACKDROP 0x02
+#define CSS_WILL_CHANGE_INLINE 0x04
+#define CSS_WILL_CHANGE_CONTEXT 0x08
 
 /* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */
 #define CSS_TOUCH_ACTION_NONE 0x001U

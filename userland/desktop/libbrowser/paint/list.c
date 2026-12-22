@@ -7528,7 +7528,7 @@ list_backdrop(
 		    ancestor->style->opacity < 1.0f || ancestor->style->mix_blend_mode != 0 ||
 		    ancestor->style->clip_url != NULL || ancestor->style->clip_shape != NULL ||
 		    ancestor->style->clip_rect != 0 ||
-		    ancestor->style->will_change_contains != 0 || ancestor->style->view_transition_name != NULL)
+		    (ancestor->style->will_change_contains & CSS_WILL_CHANGE_BACKDROP) != 0 || ancestor->style->view_transition_name != NULL)
 			return;
 	}
 	list_filter_items(walk, box, box->style->backdrop_filters, box->style->backdrop_filter_count, PAINT_BACKDROP);
