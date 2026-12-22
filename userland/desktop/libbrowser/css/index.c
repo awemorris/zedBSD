@@ -248,7 +248,9 @@ css_index_name_hash(
  * CSS_INDEX_ANCESTORS.  Such a compound matches an ancestor of the element
  * (a sibling the combinators on its right reach has the element's parent).
  * A selector that can reach other elements (::part(), ::slotted(), :host,
- * a view transition pseudo-element) gets none.
+ * a view transition pseudo-element) gets none; the other pseudo-elements
+ * (::first-line, ::first-letter, ::details-content) belong to the element
+ * the cascade is styling, and their ancestors are that element's.
  */
 static void
 index_ancestors(
@@ -266,7 +268,7 @@ index_ancestors(
 	memset(hashes, 0, CSS_INDEX_ANCESTORS * sizeof(*hashes));
 	for (at = 0; at < selector->count; at++) {
 		compound = &selector->compounds[at];
-		if (compound->pseudo_element >= CSS_PSEUDO_ELEMENT_VT_ROOT)
+		if (compound->pseudo_element >= CSS_PSEUDO_ELEMENT_VT_ROOT && compound->pseudo_element <= CSS_PSEUDO_ELEMENT_VT_NEW)
 			return;
 		for (position = 0; position < compound->count; position++) {
 			simple = &compound->simples[position];
