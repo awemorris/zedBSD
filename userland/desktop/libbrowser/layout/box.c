@@ -1629,11 +1629,17 @@ box_build_element(
 		atomic = 0;
 	}
 
-	/* Makes the box and places it in the tree. */
+	/*
+	 * Makes the box and places it in the tree.  The computed style is kept
+	 * until the children are built: they inherit from it (with the button's
+	 * change), not from the box's copy, whose shared values are the tree's own
+	 * and whose anchor functions are resolved.
+	 */
 	box = box_new(tree, kind, &element->node, style, box_writable(style, &element->node, parent, replaced, out_of_flow, floating, atomic));
-	free(style);
-	if (box == NULL)
-		return ENOMEM;
+	if (box == NULL) {
+		error = ENOMEM;
+		goto done;
+	}
 	layout_reuse_expand(tree, &element->node);
 	box->out_of_flow = out_of_flow;
 	box->floating = floating;
@@ -1653,7 +1659,7 @@ box_build_element(
 		box->replaced = 1;
 		error = layout_control_measure(tree, box);
 		if (error != 0)
-			return error;
+			goto done;
 	}
 
 	if (is_iframe && replaced && !is_control) {
@@ -1671,47 +1677,55 @@ box_build_element(
 	}
 
 	/* A loaded object or iframe keeps fallback children only in the DOM. */
-	if (replaced || is_iframe || is_loaded_object)
-		return 0;
+	if (replaced || is_iframe || is_loaded_object) {
+		error = 0;
+		goto done;
+	}
 
 	/* The content of a box with content-visibility hidden is skipped: the box has no children, as if it were size-contained. */
-	if (box->style->content_visibility == 2 && parent != NULL)
-		return 0;
+	if (box->style->content_visibility == 2 && parent != NULL) {
+		error = 0;
+		goto done;
+	}
 
 	/* The ::before box, the children, the ::after box, then the fix-ups a block needs. */
 	error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_BEFORE);
 	if (error != 0)
-		return error;
+		goto done;
 	if (!is_bare) {
-		error = box_build_children(tree, css, &element->node, box->style, box, depth + 1);
+		error = box_build_children(tree, css, &element->node, style, box, depth + 1);
 		if (error != 0)
-			return error;
+			goto done;
 	}
 	error = box_details_content(tree, css, element, box);
 	if (error != 0)
-		return error;
+		goto done;
 	error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_AFTER);
 	if (error != 0)
-		return error;
+		goto done;
 	error = box_first_letter(tree, css, element, box);
 	if (error != 0)
-		return error;
+		goto done;
 	error = box_first_line(tree, css, element, box);
 	if (error != 0)
-		return error;
+		goto done;
 
 	/* The root element of a page with a view transition on show has the transition's tree. */
 	if (parent == NULL && tree->transition != NULL && tree->transition->show) {
 		error = box_build_transition(tree, css, element, box);
 		if (error != 0)
-			return error;
+			goto done;
 	}
 	error = box_fix_children(tree, box);
 	if (error != 0)
-		return error;
+		goto done;
 
-	/* Succeeded: the element's boxes are built. */
-	return 0;
+done:
+	/* The computed style is not needed once the children are built. */
+	free(style);
+
+	/* Reports whether the element's boxes were built. */
+	return error;
 }
 
 /*
