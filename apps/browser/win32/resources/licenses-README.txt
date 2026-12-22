@@ -23,6 +23,11 @@ DroidSansFallback-LICENSE.txt
     License 2.0, with Google's copyright notice and the licence's full
     text.
 
+VL-Gothic-LICENSE.txt
+    VL Gothic (share/fonts/keiland-fallback-ja.ttf): the M+ FONTS
+    licence, the Sazanami font licence and the BSD 3-Clause License,
+    with its authors' copyright notices.
+
 WHATWG-entities.txt
     The table of HTML's named character references in the browser's
     engine, from the WHATWG HTML Living Standard.

@@ -210,6 +210,7 @@ MIKUSCAPE_LICENSES = \
 	Mahora-LICENSE.txt=userland/desktop/fonts/mahora/LICENSE.txt \
 	JetBrainsMono-OFL.txt=userland/desktop/fonts/jetbrains-mono/LICENSE.txt \
 	DroidSansFallback-LICENSE.txt=userland/desktop/fonts/droid-sans-fallback/LICENSE.txt \
+	VL-Gothic-LICENSE.txt=userland/desktop/fonts/vl-gothic/LICENSE.txt \
 	WHATWG-entities.txt=userland/base/licenses/browser/WHATWG-entities \
 	WHATWG-encoding.txt=userland/base/licenses/browser/WHATWG-encoding \
 	Unicode-License-V3.txt=userland/base/licenses/browser/Unicode-License-V3 \
