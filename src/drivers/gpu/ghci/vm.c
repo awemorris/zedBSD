@@ -125,6 +125,9 @@ static int map_wait(struct ghci_device *device, const struct ghci_ticket *ticket
 static int unmap_settle(struct ghci_device *device, struct ghci_vm *vm, struct ghci_mapping *mapping);
 static void unmap_place(struct ghci_device *device, struct ghci_mapping *mapping);
 static void unmap_again(struct ghci_device *device);
+static int unmap_quiet(struct ghci_device *device, struct ghci_mapping *mapping);
+static void unmap_post(struct ghci_device *device, struct ghci_mapping *mapping);
+static struct ghci_mapping *again_find(const struct ghci_device *device);
 static void memory_put(struct ghci_device *device, struct ghci_allocation *allocation);
 static int va_take(struct ghci_device *device, struct ghci_vm *vm, uint64_t bytes, uint64_t *va, struct ghci_arena **result);
 static void va_give(struct ghci_device *device, struct ghci_vm *vm, struct ghci_arena *arena, uint64_t va);
@@ -741,107 +744,188 @@ ghci_vm_unmap(
 
 /*
  * Places a given-up mapping's unmap, again after each recovery, until it
- * is placed or needs no GPU.  The caller holds the device's lock.
+ * is placed or needs no GPU.  The caller holds the device's lock and owns
+ * the mapping (nobody else gives it up while the gate waits).
  */
 static void
 unmap_place(
 	struct ghci_device *device,
 	struct ghci_mapping *mapping)
 {
-	struct ghci_ticket ticket;
-	struct ghci_vm *vm;
 	enum ghci_gate gate;
-	uint32_t packet[GHCI_DW_VM_UNMAP];
-	uint32_t start;
-	unsigned long irq;
-	int lost;
-	int error;
 
 	/* Until the mapping is no longer live. */
-	vm = mapping->vm;
 	mapping->unmap_again = 0;
 	while (mapping->state == GHCI_MAPPING_LIVE) {
-		/* The device's life, as the recovery last set it. */
-		irq = spin_lock_irqsave(&device->irq_lock);
-
-		lost = device->state == GHCI_STATE_LOST;
-
-		spin_unlock_irqrestore(&device->irq_lock, irq);
-
-		/* A lost device, or a session a reset killed, needs no packet. */
-		if (lost || vm->state == GHCI_VM_DEAD) {
-			mapping_drop(device, mapping);
+		/* One that needs no packet is done here (and may be gone). */
+		if (unmap_quiet(device, mapping))
 			break;
-		}
-
-		/* An isolated session places nothing; the mapping is held until a reset ends. */
-		if (vm->state == GHCI_VM_ISOLATED) {
-			mapping->state = GHCI_MAPPING_HELD;
-			break;
-		}
-
-		/* Without a walker the mapping waits for the work placed until now. */
-		if (vm->flat || (!has_walker(device) && vm->session == 0U)) {
-			mutex_lock(&device->cp_lock);
-
-			current_ticket(device, &mapping->ticket);
-			mapping->state = GHCI_MAPPING_UNMAPPING;
-
-			mutex_unlock(&device->cp_lock);
-			break;
-		}
 
 		/* The gate; a recovery or a loss sends the unmap round again, the mapping still live. */
 		gate = enter_ring(device);
 		if (gate != GHCI_GATE_OPEN)
 			continue;
-
-		/*
-		 * CMD_VM_UNMAP with the mapping's record page for the tables it
-		 * gives back, and its fence.
-		 *
-		 * Values referenced: lumiere-gpu 78d1b6b7 ghci.md (section 7.3,
-		 * CMD_VM_UNMAP: comp_pa on 64 bytes, comp_bytes in whole 64 bytes).
-		 */
-		record_clear(mapping->record);
-		start = device->ring.wptr;
-		(void)ghci_cmd_vm_unmap(packet, vm->session, mapping->va, mapping->bytes, mapping->record->bus, (uint32_t)mapping->record->bytes);
-		error = ghci_cp_place(device, packet, GHCI_DW_VM_UNMAP);
-		if (error == 0)
-			error = ghci_cp_place_fence(device, NULL, start, &ticket);
-		ghci_cp_doorbell(device);
-		if (error == 0) {
-			mapping->state = GHCI_MAPPING_UNMAPPING;
-			mapping->ticket = ticket;
-			mapping->unmap_placed = 1;
-		}
+		unmap_post(device, mapping);
 		ghci_cp_leave(device);
 	}
 }
 
 /*
+ * Settles a live given-up mapping's unmap without the ring when it needs
+ * none: a lost device's or a dead session's mapping goes at once, an
+ * isolated session's is held until a reset ends, and one without a
+ * walker waits for the work placed until now.  The caller holds the
+ * device's lock.  Returns 1 when it settled the mapping (which may be
+ * gone), 0 when CMD_VM_UNMAP is to be placed.
+ */
+static int
+unmap_quiet(
+	struct ghci_device *device,
+	struct ghci_mapping *mapping)
+{
+	struct ghci_vm *vm;
+	unsigned long irq;
+	int lost;
+
+	/* The device's life, as the recovery last set it. */
+	vm = mapping->vm;
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	lost = device->state == GHCI_STATE_LOST;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* A lost device, or a session a reset killed, needs no packet. */
+	if (lost || vm->state == GHCI_VM_DEAD) {
+		mapping_drop(device, mapping);
+		return 1;
+	}
+
+	/* An isolated session places nothing; the mapping is held until a reset ends. */
+	if (vm->state == GHCI_VM_ISOLATED) {
+		mapping->unmap_again = 0;
+		mapping->state = GHCI_MAPPING_HELD;
+		return 1;
+	}
+
+	/* Without a walker the mapping waits for the work placed until now. */
+	if (vm->flat || (!has_walker(device) && vm->session == 0U)) {
+		mutex_lock(&device->cp_lock);
+
+		current_ticket(device, &mapping->ticket);
+		mapping->unmap_again = 0;
+		mapping->state = GHCI_MAPPING_UNMAPPING;
+
+		mutex_unlock(&device->cp_lock);
+		return 1;
+	}
+
+	/* The GPU must hear of it. */
+	return 0;
+}
+
+/*
+ * Places CMD_VM_UNMAP with the mapping's record page for the tables it
+ * gives back, and its fence.  The caller passed the gate (it holds the
+ * device's lock and cp_lock); a recovery that began meanwhile leaves the
+ * mapping live, to be placed again.
+ *
+ * Values referenced: lumiere-gpu 78d1b6b7 ghci.md (section 7.3,
+ * CMD_VM_UNMAP: comp_pa on 64 bytes, comp_bytes in whole 64 bytes).
+ */
+static void
+unmap_post(
+	struct ghci_device *device,
+	struct ghci_mapping *mapping)
+{
+	struct ghci_ticket ticket;
+	uint32_t packet[GHCI_DW_VM_UNMAP];
+	uint32_t start;
+	int error;
+
+	/* The packet and its fence. */
+	record_clear(mapping->record);
+	start = device->ring.wptr;
+	(void)ghci_cmd_vm_unmap(packet, mapping->vm->session, mapping->va, mapping->bytes, mapping->record->bus, (uint32_t)mapping->record->bytes);
+	error = ghci_cp_place(device, packet, GHCI_DW_VM_UNMAP);
+	if (error == 0)
+		error = ghci_cp_place_fence(device, NULL, start, &ticket);
+	ghci_cp_doorbell(device);
+
+	/* Placed: the mapping goes once the fence passes. */
+	if (error == 0) {
+		mapping->state = GHCI_MAPPING_UNMAPPING;
+		mapping->ticket = ticket;
+		mapping->unmap_placed = 1;
+		mapping->unmap_again = 0;
+	}
+}
+
+/*
  * Places again the unmap of every mapping whose CMD_VM_UNMAP asked for a
- * larger record (unmap_again).  The caller holds the device's lock, in a
- * thread that may wait for the ring's room.
+ * larger record (unmap_again).  The mappings are other sessions' and
+ * given up: while the gate waits it lets go of the device's lock, and an
+ * owner may close its session (and the mapping with it) meanwhile, so no
+ * mapping is held across a wait; each is found afresh under the lock.
+ * The caller holds the device's lock, in a thread that may wait for the
+ * ring's room.
  */
 static void
 unmap_again(
 	struct ghci_device *device)
 {
 	struct ghci_mapping *mapping;
+	enum ghci_gate gate;
+
+	/* One mapping at a time, until none is left to place again. */
+	for (;;) {
+		mapping = again_find(device);
+		if (mapping == NULL)
+			break;
+
+		/* One that needs no packet is done here (and may be gone). */
+		if (unmap_quiet(device, mapping))
+			continue;
+
+		/*
+		 * The gate opens at once with the lock kept, or answers after a
+		 * wait without it: then nothing found before is trusted, and the
+		 * search starts again.
+		 */
+		gate = enter_ring(device);
+		if (gate != GHCI_GATE_OPEN)
+			continue;
+		unmap_post(device, mapping);
+		ghci_cp_leave(device);
+	}
+}
+
+/*
+ * Finds a live mapping to unmap again; a closing session's go with its
+ * close.  The caller holds the device's lock.  Returns the mapping, or
+ * NULL when none is left.
+ */
+static struct ghci_mapping *
+again_find(
+	const struct ghci_device *device)
+{
+	struct ghci_mapping *mapping;
 	struct ghci_vm *vm;
 	uint32_t slot;
 
-	/* Each session's mappings to unmap again; a closing session's go with its close. */
+	/* Each session's mappings. */
 	for (slot = 0U; slot < GHCI_SESSIONS; slot++) {
 		vm = device->vm[slot];
 		if (vm == NULL || vm->state == GHCI_VM_CLOSING)
 			continue;
 		for (mapping = vm->mappings; mapping != NULL; mapping = mapping->next) {
-			if (mapping->unmap_again)
-				unmap_place(device, mapping);
+			if (mapping->unmap_again && mapping->state == GHCI_MAPPING_LIVE)
+				return mapping;
 		}
 	}
+
+	/* None is left. */
+	return NULL;
 }
 
 /*

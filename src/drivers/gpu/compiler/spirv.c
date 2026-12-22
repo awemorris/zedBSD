@@ -5556,8 +5556,9 @@ drv_gpu_spirv_lower_access_chain(
 }
 
 /*
- * Adds step to a block pointer's byte offset (*byte_offset).  Returns 0,
- * or EINVAL when the sum is past the 32-bit offsets of a block.
+ * Adds step to a block pointer's byte offset, or to a local's scalar
+ * index (*byte_offset).  Returns 0, or EINVAL when the sum is past 32
+ * bits (decorations no block or local has).
  */
 static int
 drv_gpu_spirv_offset_add(
@@ -6396,6 +6397,7 @@ drv_gpu_spirv_lower_load_local(
 	uint32_t index;
 	uint32_t value;
 	uint32_t candidate;
+	uint32_t at;
 
 	/* The first scalar the pointer addresses. */
 	first = 0U;
@@ -6446,10 +6448,11 @@ drv_gpu_spirv_lower_load_local(
 
 		/* Selects the addressed array element from the already loaded candidates. */
 		for (element = 1U; element < elements; element++) {
-			candidate = drv_gpu_spirv_local_scalar(
-			    parser,
-			    variable,
-			    first + element * pointer->dynamic_stride + index);
+			at = first;
+			error = drv_gpu_spirv_offset_add(&at, (uint64_t)element * pointer->dynamic_stride + index);
+			if (error != 0)
+				return error;
+			candidate = drv_gpu_spirv_local_scalar(parser, variable, at);
 			if (candidate == NO_VALUE)
 				return EINVAL;
 			value = drv_gpu_spirv_select_value(parser,
@@ -6769,6 +6772,7 @@ drv_gpu_spirv_lower_load_block(
 	uint32_t row;
 	uint32_t element;
 	uint32_t place;
+	uint32_t at;
 	uint32_t number;
 	uint32_t value;
 	uint32_t candidate;
@@ -6886,10 +6890,11 @@ drv_gpu_spirv_lower_load_block(
 							pointer,
 							place);
 			for (element = 1U; element < elements; element++) {
-				candidate = drv_gpu_spirv_load_word(
-				    parser,
-				    pointer,
-				    place + element * pointer->dynamic_stride);
+				at = place;
+				error = drv_gpu_spirv_offset_add(&at, (uint64_t)element * pointer->dynamic_stride);
+				if (error != 0)
+					return error;
+				candidate = drv_gpu_spirv_load_word(parser, pointer, at);
 				merged = drv_gpu_spirv_new_value(parser);
 				inst = drv_gpu_spirv_emit(parser,
 							  DRV_GPU_IR_SELECT,
@@ -7644,6 +7649,7 @@ drv_gpu_spirv_lower_store_local(
 	uint32_t hit;
 	uint32_t old;
 	uint32_t value;
+	uint32_t at;
 
 	/* The first scalar the pointer addresses. */
 	first = 0U;
@@ -7684,10 +7690,10 @@ drv_gpu_spirv_lower_store_local(
 		hit =
 		    drv_gpu_spirv_predicate_and(parser, parser->predicate, hit);
 		for (index = 0U; index < components; index++) {
-			slot = drv_gpu_spirv_variable_slot(
-			    parser,
-			    variable,
-			    first + element * pointer->dynamic_stride + index);
+			at = first;
+			if (drv_gpu_spirv_offset_add(&at, (uint64_t)element * pointer->dynamic_stride + index) != 0)
+				return EINVAL;
+			slot = drv_gpu_spirv_variable_slot(parser, variable, at);
 			if (slot == NULL)
 				return EINVAL;
 			old = *slot;

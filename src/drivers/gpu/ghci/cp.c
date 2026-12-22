@@ -1686,16 +1686,29 @@ take_fence(
 	uint32_t late;
 	int newer;
 
-	/* The fence the device wrote, then any fault that latched since IRQ_STATUS was read. */
+	/*
+	 * The fence the device wrote, then any fault that latched since
+	 * IRQ_STATUS was read.  A late fault closes the gate in the section
+	 * that clears it, as the interrupt does: once cleared, the fence poll
+	 * no longer sees it latched.
+	 */
 	word = ghci_fence_read(device);
+	irq = spin_lock_irqsave(&device->irq_lock);
+
 	late = ghci_read(device, GHCI_REG_IRQ_STATUS);
 	late &= IRQ_RECOVER;
 	if ((irq_status & IRQ_RECOVER) != 0U)
 		late = 0U;
 	if (late != 0U) {
+		device->recovering = 1;
 		ghci_write(device, GHCI_REG_IRQ_STATUS, late);
-		record_fault(device, late, generation);
 	}
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* The late fault's record, and the recovery it asks for. */
+	if (late != 0U)
+		record_fault(device, late, generation);
 
 	/* Moves the completed fence on, unless a recovery runs or the device is lost. */
 	irq = spin_lock_irqsave(&device->irq_lock);
