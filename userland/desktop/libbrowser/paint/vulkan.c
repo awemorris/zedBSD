@@ -416,7 +416,7 @@ paint_gpu_prepare_at(
 }
 
 /* The counters the staging of a frame adds to, put back when the frame is staged again. */
-#define GPU_STAGE_COUNTS	8U
+#define GPU_STAGE_COUNTS	9U
 static const enum wb_stat gpu_stage_counts[GPU_STAGE_COUNTS] = {
 	WB_STAT_GPU_GROUP_COUNT,
 	WB_STAT_GPU_GROUP_PIXELS,
@@ -426,6 +426,7 @@ static const enum wb_stat gpu_stage_counts[GPU_STAGE_COUNTS] = {
 	WB_STAT_GPU_LAYER_RENDERS_COUNT,
 	WB_STAT_GPU_LAYER_HITS_COUNT,
 	WB_STAT_GPU_BACKDROP_COUNT,
+	WB_STAT_GPU_BACKDROP_HITS_COUNT,
 };
 
 /* Makes a frame ready to record (paint_gpu_prepare without the counting). */
@@ -450,6 +451,10 @@ gpu_prepare(
 	layer_frame_end(gpu);
 	layer_frame_begin(gpu);
 	texture_frame_begin(gpu);
+
+	/* The backdrops the last frame staged are the ones a backdrop of this frame may be kept after. */
+	memcpy(gpu->backdrop_seen, gpu->backdrop_now, sizeof(gpu->backdrop_now));
+	gpu->backdrop_seen_count = gpu->backdrop_now_count;
 
 	/* An atlas that filled up in the last frame, or whose glyphs were forgotten, starts over. */
 	if (gpu->full)
@@ -2195,7 +2200,7 @@ gpu_level_compose(
 	}
 
 	/* The parent composes it (or, for a backdrop, divides its drawing and filters what is drawn) at this point. */
-	command.kind = job->backdrop ? GPU_COMMAND_BACKDROP : GPU_COMMAND_LAYER;
+	command.kind = job->backdrop && !job->cached ? GPU_COMMAND_BACKDROP : GPU_COMMAND_LAYER;
 	command.first = gpu->jobs.count - 1U;
 	command.count = 1U;
 	error = wb_vector_push(parent->commands, &command);
@@ -2696,6 +2701,111 @@ gpu_region(
 	return 1;
 }
 
+/* Tells whether a rectangle (widened by a pixel for the pixels its edges touch) meets the part of the target a backdrop reads. */
+static int
+gpu_backdrop_meets(
+	float left,
+	float top,
+	float right,
+	float bottom,
+	const int grab[4])
+{
+	if (floorf(left) - 1.0f >= (float)(grab[0] + grab[2]) || ceilf(right) + 1.0f <= (float)grab[0])
+		return 0;
+	if (floorf(top) - 1.0f >= (float)(grab[1] + grab[3]) || ceilf(bottom) + 1.0f <= (float)grab[1])
+		return 0;
+	return 1;
+}
+
+/*
+ * The key of a backdrop's filtered picture: its filters and the part of the target it reads (grab), and what the
+ * page staged so far draws there (the instances that meet it, the images' serials, the pictures and backdrops
+ * composed there by what makes them).  0 when that cannot be said (a picture that is not kept is drawn there).
+ */
+static uint64_t
+gpu_backdrop_key(
+	const struct gpu_stager *stager,
+	const struct paint_item *item,
+	const int grab[4])
+{
+	const struct paint_gpu *gpu;
+	const struct wb_vector *commands;
+	const struct paint_gpu_command *command;
+	const struct gpu_instance *instance;
+	const struct paint_gpu_job *job;
+	const struct paint_gpu_layer *picture;
+	const struct paint_gpu_texture *texture;
+	uint64_t hash;
+	size_t index;
+	size_t at;
+	int meets;
+
+	/* What is drawn before it is the commands of the page so far, from the first. */
+	gpu = stager->gpu;
+	commands = stager->page.commands;
+	hash = layer_key_backdrop(item->filters, item->filter_count, grab, paint_canvas_pixel(stager->list->canvas_color), gpu->atlas_generation);
+	for (index = 0; index < commands->count; index++) {
+		command = wb_vector_at(commands, index);
+
+		/* A picture composed there: what makes it and where it is composed. */
+		if (command->kind == GPU_COMMAND_LAYER || command->kind == GPU_COMMAND_BACKDROP) {
+			job = wb_vector_at(&gpu->jobs, command->first);
+			if (!gpu_backdrop_meets((float)job->scissor[0], (float)job->scissor[1], (float)job->scissor[2], (float)job->scissor[3], grab))
+				continue;
+			picture = wb_vector_at(&gpu->layers->table, job->layer);
+			if (picture->temp || picture->key == 0U)
+				return 0;
+			hash = layer_key_mix(hash, &command->kind, sizeof(command->kind));
+			hash = layer_key_mix(hash, &picture->key, sizeof(picture->key));
+			hash = layer_key_mix(hash, &picture->picture_width, sizeof(picture->picture_width));
+			hash = layer_key_mix(hash, &picture->picture_height, sizeof(picture->picture_height));
+			hash = layer_key_mix(hash, &job->origin_x, sizeof(job->origin_x));
+			hash = layer_key_mix(hash, &job->origin_y, sizeof(job->origin_y));
+			hash = layer_key_mix(hash, &job->width, sizeof(job->width));
+			hash = layer_key_mix(hash, &job->height, sizeof(job->height));
+			hash = layer_key_mix(hash, job->map, sizeof(job->map));
+			hash = layer_key_mix(hash, &job->map_x, sizeof(job->map_x));
+			hash = layer_key_mix(hash, &job->map_y, sizeof(job->map_y));
+			hash = layer_key_mix(hash, job->scissor, sizeof(job->scissor));
+			hash = layer_key_mix(hash, job->clip, sizeof(job->clip));
+			hash = layer_key_mix(hash, job->radius_x, sizeof(job->radius_x));
+			hash = layer_key_mix(hash, job->radius_y, sizeof(job->radius_y));
+			hash = layer_key_mix(hash, &job->functions, sizeof(job->functions));
+			if (job->functions > 0)
+				hash = layer_key_mix(hash, gpu->layers->uniform_map + job->block / sizeof(float), (size_t)job->functions * LAYER_FUNCTION_FLOATS * sizeof(float));
+			hash = layer_key_mix(hash, &job->backdrop, sizeof(job->backdrop));
+			if (job->backdrop) {
+				hash = layer_key_mix(hash, &job->part_x, sizeof(job->part_x));
+				hash = layer_key_mix(hash, &job->part_y, sizeof(job->part_y));
+				hash = layer_key_mix(hash, &job->opacity, sizeof(job->opacity));
+				hash = layer_key_mix(hash, job->shape, sizeof(job->shape));
+				hash = layer_key_mix(hash, job->shape_x, sizeof(job->shape_x));
+				hash = layer_key_mix(hash, job->shape_y, sizeof(job->shape_y));
+			}
+			continue;
+		}
+
+		/* A range or an image: the instances that meet the part (the atlas holds their pixels while its generation stays). */
+		meets = 0;
+		for (at = command->first; at < command->first + command->count; at++) {
+			instance = wb_vector_at(&gpu->staged, at);
+			if (!gpu_backdrop_meets(instance->rect[0], instance->rect[1], instance->rect[2], instance->rect[3], grab))
+				continue;
+			if (!meets)
+				hash = layer_key_mix(hash, &command->kind, sizeof(command->kind));
+			meets = 1;
+			hash = layer_key_mix(hash, instance, sizeof(*instance));
+		}
+		if (meets && command->kind == GPU_COMMAND_IMAGE) {
+			texture = wb_vector_at(&gpu->textures->table, command->texture);
+			hash = layer_key_mix(hash, &texture->serial, sizeof(texture->serial));
+		}
+	}
+
+	/* Succeeded: the key. */
+	return hash;
+}
+
 /*
  * Stages a backdrop filter of the page: its job divides the frame there (what is drawn so far is copied out, filtered
  * in pictures and drawn over itself again by the item's opacity and shape).  outcome is GPU_LAYER_DONE when it is
@@ -2724,6 +2834,9 @@ gpu_stage_backdrop(
 	int read_y;
 	int read_width;
 	int read_height;
+	int grab[4];
+	uint64_t key;
+	size_t seen;
 	int corner;
 	int error;
 
@@ -2747,11 +2860,28 @@ gpu_stage_backdrop(
 		return 0;
 	}
 
+	/* What the page drew so far is complete, and the picture of the filters is named by it: one the last frame had too is kept. */
+	error = gpu_level_flush(gpu, &stager->page);
+	if (error != 0)
+		return error;
+	grab[0] = read_x;
+	grab[1] = read_y;
+	grab[2] = read_width;
+	grab[3] = read_height;
+	key = gpu_backdrop_key(stager, item, grab);
+	if (key != 0U && gpu->backdrop_now_count < PAINT_GPU_BACKDROP_SEEN)
+		gpu->backdrop_now[gpu->backdrop_now_count++] = key;
+	for (seen = 0; key != 0U && seen < gpu->backdrop_seen_count; seen++)
+		if (gpu->backdrop_seen[seen] == key)
+			break;
+	if (key != 0U && seen == gpu->backdrop_seen_count)
+		key = 0U;
+
 	/* The passes of its filters, in pictures of the rectangle's size. */
 	memset(&job, 0, sizeof(job));
 	wb_vector_init(&job.commands, sizeof(struct paint_gpu_command));
 	wb_vector_init(&job.stages, sizeof(struct paint_gpu_stage));
-	error = layer_backdrop(gpu, &job, item->filters, item->filter_count, (uint32_t)read_width, (uint32_t)read_height);
+	error = layer_backdrop(gpu, &job, item->filters, item->filter_count, (uint32_t)read_width, (uint32_t)read_height, key);
 	if (error != 0) {
 		layer_job_release(&job);
 		wb_stats_add(WB_STAT_GPU_GROUP_APART_COUNT, 1);
@@ -2801,12 +2931,9 @@ gpu_stage_backdrop(
 		}
 	}
 
-	/* What the page staged so far is drawn before it, and it divides the frame there. */
-	error = gpu_level_flush(gpu, &stager->page);
-	if (error != 0) {
-		layer_job_release(&job);
-		return error;
-	}
+	/* It divides the frame there (a picture kept is composed, and the frame is not divided). */
+	if (job.cached)
+		wb_stats_add(WB_STAT_GPU_BACKDROP_HITS_COUNT, 1);
 	error = gpu_level_compose(gpu, &stager->page, &job);
 	if (error != 0)
 		return error;
@@ -2843,6 +2970,7 @@ gpu_stage(
 	int apart;
 
 	/* Starts the frame's instances, commands and jobs empty, and what a frame drawn again would need. */
+	gpu->backdrop_now_count = 0;
 	wb_vector_clear(&gpu->staged);
 	gpu_jobs_release(gpu);
 	wb_vector_clear(&gpu->replay_images);

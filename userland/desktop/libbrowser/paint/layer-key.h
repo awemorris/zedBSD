@@ -54,4 +54,8 @@ struct layer_key_input {
 /* The key of the group in list that starts at start and ends at end (layer-key.c). */
 uint64_t layer_key(const struct paint_list *list, size_t start, size_t end, const struct layer_key_input *input, int *text);
 
+/* The key of a backdrop's filtered picture, and more bytes mixed into a hash (layer-key.c). */
+uint64_t layer_key_backdrop(const struct css_filter *filters, int count, const int grab[4], uint32_t canvas, uint64_t generation);
+uint64_t layer_key_mix(uint64_t hash, const void *data, size_t size);
+
 #endif
