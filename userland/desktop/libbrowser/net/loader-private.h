@@ -402,6 +402,8 @@ struct net_request {
 	/* Whether it waits for a place behind the others (net_send; the network thread clears it once urged), and whether its urge was asked (under lock). */
 	int speculative;
 	int asked_urge;
+	/* The urgency its HTTP/2 stream was last given (RFC 9218; the network thread's). */
+	unsigned urgency;
 	unsigned char *body;
 	size_t body_length;
 	int has_body;
@@ -597,6 +599,8 @@ void loader_release_waiters(struct net_loader *loader, const char *key);
  *   ends it).
  * loader_h2_detach: takes a request off its link without finishing it
  *   (its stream cancelled when cancel is 1).
+ * loader_h2_reprioritize: tells the server the priority of a request's
+ *   stream when it differs from the one the stream was last given.
  * loader_h2_gather: lists each live link's socket after count items, as
  *   many as there is room for; returns the new count and sets *cut when a
  *   link was left out.
@@ -625,6 +629,7 @@ size_t loader_h2_links(const struct net_loader *loader, const char *key);
 int loader_h2_promote(struct net_request *request);
 int loader_h2_attach(struct net_request *request, struct loader_link *link);
 void loader_h2_detach(struct net_request *request, int cancel);
+void loader_h2_reprioritize(struct net_request *request);
 size_t loader_h2_gather(struct net_loader *loader, size_t count, int *cut);
 void loader_h2_resume(struct net_loader *loader);
 int loader_h2_ready(struct net_loader *loader, wb_os_socket socket);

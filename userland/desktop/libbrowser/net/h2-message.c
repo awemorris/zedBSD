@@ -192,7 +192,7 @@ h2_request_priority(
 	int incremental,
 	struct h2_priority_fields *flags)
 {
-	uint8_t value[8];
+	uint8_t value[H2_PRIORITY_VALUE_MAX];
 	size_t length;
 	unsigned weight;
 	int error;
@@ -206,16 +206,7 @@ h2_request_priority(
 		return EINVAL;
 
 	/* The value "u=N", with ", i" when incremental (RFC 9218 4.1, 4.2). */
-	value[0] = 'u';
-	value[1] = '=';
-	value[2] = (uint8_t)('0' + urgency);
-	length = 3U;
-	if (incremental) {
-		value[3] = ',';
-		value[4] = ' ';
-		value[5] = 'i';
-		length = 6U;
-	}
+	length = h2_priority_value(urgency, incremental, value);
 	error = message_add_field(request, (const uint8_t *)"priority", 8U, value, length, HPACK_INDEX);
 	if (error != 0)
 		return error;
@@ -237,6 +228,29 @@ h2_request_priority(
 
 	/* Succeeded: the request carries its priority. */
 	return 0;
+}
+
+/*
+ * Writes the value of a priority field.
+ */
+size_t
+h2_priority_value(
+	unsigned urgency,
+	int incremental,
+	uint8_t *value)
+{
+	/* "u=N" (RFC 9218 4.1). */
+	value[0] = 'u';
+	value[1] = '=';
+	value[2] = (uint8_t)('0' + urgency);
+	if (!incremental)
+		return 3U;
+
+	/* With ", i" (RFC 9218 4.2). */
+	value[3] = ',';
+	value[4] = ' ';
+	value[5] = 'i';
+	return 6U;
 }
 
 /*

@@ -565,6 +565,22 @@ int h2_session_submit(struct h2_session *session, const struct h2_submit *submit
 void h2_session_cancel(struct h2_session *session, uint32_t id);
 
 /*
+ * Changes an open stream's priority: queues a PRIORITY_UPDATE (RFC 9218
+ * 7.1) for it with the priority field's value (after the stream's
+ * HEADERS, which may not be sent yet).  The value replaces the one the
+ * request's priority field gave (RFC 9218 7: the parameters it leaves out
+ * take their defaults), so it holds them all.  An identifier the session
+ * does not know, or of a stream already ended, does nothing (RFC 9218 7.1
+ * lets the server discard one for a closed stream).
+ * session: not NULL, not inside a call.  id: any value.  value: length
+ * octets, as h2_frame_write_priority_update takes them.
+ * Returns 0 (queued, or nothing to do); EINVAL (a value
+ * h2_frame_write_priority_update refuses); ENOMEM (nothing queued; the
+ * stream keeps the priority it had).
+ */
+int h2_session_priority_update(struct h2_session *session, uint32_t id, const uint8_t *value, size_t length);
+
+/*
  * Returns receive credit: the caller has taken bytes octets of a stream's
  * content (given by the data call).  The stream's and the connection's
  * receive windows grow by them, and a WINDOW_UPDATE is queued for a

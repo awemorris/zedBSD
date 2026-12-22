@@ -269,6 +269,29 @@ h2_frame_write_rst_stream(
 }
 
 /*
+ * Appends a PRIORITY_UPDATE frame.
+ */
+int
+h2_frame_write_priority_update(
+	struct wb_buffer *out,
+	uint32_t prioritized,
+	const uint8_t *value,
+	size_t length)
+{
+	uint8_t prefix[4];
+
+	/* Refuses stream 0 as the one prioritized, and a value empty or too long. */
+	if (out == NULL || prioritized == 0U || prioritized > H2_STREAM_MAX)
+		return EINVAL;
+	if (value == NULL || length == 0U || length > H2_PRIORITY_VALUE_MAX)
+		return EINVAL;
+
+	/* The Prioritized Stream ID (the reserved bit 0), then the value, on stream 0. */
+	frame_store_u32(prefix, prioritized);
+	return frame_append(out, H2_PRIORITY_UPDATE, 0U, 0U, prefix, sizeof(prefix), value, length);
+}
+
+/*
  * Appends a WINDOW_UPDATE frame.
  */
 int
