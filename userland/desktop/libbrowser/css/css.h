@@ -1943,10 +1943,13 @@ enum css_motion_kind {
 };
 /* The bit of css_motions_animation_apply's masks for the opacity, which an animation gives apart from those channels. */
 #define CSS_MOTION_OPACITY_MASK (1 << CSS_MOTION_CHANNELS)
+/* The bit of css_motions_animation_apply's masks for a channel css_motion_channel names. */
+int css_motion_channel_bit(int channel);
 
 /*
  * The transitions of transform, translate, scale, opacity, flex-grow, flex-shrink, order and the lengths (width, height, their
- * minimums and maximums, margins, paddings, offsets and flex-basis) (css/motion.c).  A table of the elements that have one, which the page
+ * minimums and maximums, margins, paddings, offsets and flex-basis) and the widths, colors and offset of the border and the outline
+ * (css/motion.c).  A table of the elements that have one, which the page
  * keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has now,
  * from the time of the clock the page runs on.
  */

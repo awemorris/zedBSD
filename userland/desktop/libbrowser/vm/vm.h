@@ -1453,6 +1453,7 @@ int vm_throw_error_string(struct vm_realm *realm, int kind, struct vm_string *me
 int vm_stack_limit(struct vm_realm *realm, uint32_t *limit, int *kept);
 int vm_error_stack_define(struct vm_realm *realm, struct vm_object *error_object);
 int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object, vm_value skip, struct vm_string *message);
+int vm_error_site(vm_value value, vm_value *source, uint32_t *line, uint32_t *column);
 int vm_throw_type_error(struct vm_realm *realm, const char *message);
 int vm_throw_range_error(struct vm_realm *realm, const char *message);
 int vm_throw_reference_error(struct vm_realm *realm, const char *message);

@@ -547,6 +547,54 @@ test_general_regs_only_aggregates(void)
 	CHECK(!general_regs_refused(hfa_call, &zc_target_i386));
 }
 
+/* Checks that an asm under -mgeneral-regs-only is refused when an operand or a clobber is a floating-point or vector register. */
+static void
+test_general_regs_only_asm(void)
+{
+	static const char *const xmm_clobber[] = {
+		"func $f global () -> void {",
+		"b0:",
+		"  asm \"xorps %%xmm6, %%xmm6\" () clobber(\"xmm6\") !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const v_clobber[] = {
+		"func $f global () -> void {",
+		"b0:",
+		"  asm \"fmov d8, xzr\" () clobber(\"v8\") !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const float_output[] = {
+		"func $f global () -> void {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  asm \"T\" (out x.f64 [v1]) !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const general_clobber[] = {
+		"func $f global () -> void {",
+		"b0:",
+		"  asm \"T\" () clobber(\"rbx\", \"r12\") !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+
+	/* x86_64: an xmm clobber and an operand of the letter x are refused, a general clobber is not. */
+	CHECK(general_regs_refused(xmm_clobber, &zc_target_x86_64));
+	CHECK(general_regs_refused(float_output, &zc_target_x86_64));
+	CHECK(!general_regs_refused(general_clobber, &zc_target_x86_64));
+
+	/* arm64: a v clobber is refused. */
+	CHECK(general_regs_refused(v_clobber, &zc_target_arm64));
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -562,6 +610,7 @@ main(void)
 	test_compile_reports_errors();
 	test_general_regs_only();
 	test_general_regs_only_aggregates();
+	test_general_regs_only_asm();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_cg_main");

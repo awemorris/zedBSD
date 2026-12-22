@@ -184,6 +184,13 @@ e = thrown(function () { reportError(); });
 check('report-error-needs-value', e instanceof TypeError && reported.length === 1, String(e));
 check('report-error-primitive', reportError(7) === undefined && reported.length === 2 && reported[1].error === 7, reported.length + '');
 
+// An Error made elsewhere is reported from where it was made (while it keeps its call stack), not from the call.
+var madeEarlier = new Error('made earlier'), madeStack = new Error('stack').stack;
+var madeAt = /:(\d+):\d+\)?\s*$/.exec(String(madeStack).split('\n')[1] || '');
+(function () { reportError(madeEarlier); })();
+check('report-error-made-place', reported.length === 3 && reported[2].error === madeEarlier && madeAt !== null &&
+  reported[2].lineno === Number(madeAt[1]), reported.length + ' ' + (madeAt && madeAt[1]) + ' ' + (reported[2] && reported[2].lineno));
+
 // The current event: window.event is the event of the listener that runs, undefined otherwise, restored
 // after a nested dispatch, and not seen by a listener in a shadow tree.
 check('event-outside', window.event === undefined, String(window.event));

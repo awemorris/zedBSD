@@ -338,6 +338,30 @@ h2_session_progress(
 }
 
 /*
+ * Reports the octets of a stream's request body that DATA frames were made of.
+ */
+size_t
+h2_session_body_sent(
+	const struct h2_session *session,
+	uint32_t id)
+{
+	struct h2_stream *stream;
+	int kind;
+
+	assert(session->in_callback == 0);
+
+	/* An identifier that is not an open stream has sent nothing that counts. */
+	if (id == 0U)
+		return 0U;
+	kind = h2_session_classify(session, id, &stream);
+	if (kind != H2_ID_OPEN)
+		return 0U;
+
+	/* The octets of the body the frames took. */
+	return stream->body_sent;
+}
+
+/*
  * Takes the content of a DATA frame on an open stream.
  */
 int

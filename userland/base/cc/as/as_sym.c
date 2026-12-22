@@ -44,23 +44,20 @@ static const int as_operators_logical_and[] = { AS_PUNCT_LAND };
 /* The punctuators of the comparison level. */
 static const int as_operators_compare[] = { AS_PUNCT_EQ, AS_PUNCT_NE, AS_PUNCT_LE, AS_PUNCT_GE, '<', '>' };
 
-/* The punctuators of the "|" level. */
-static const int as_operators_or[] = { '|' };
-
-/* The punctuators of the "^" level. */
-static const int as_operators_xor[] = { '^' };
-
-/* The punctuators of the "&" level. */
-static const int as_operators_and[] = { '&' };
-
-/* The punctuators of the shift level. */
-static const int as_operators_shift[] = { AS_PUNCT_SHL, AS_PUNCT_SHR };
-
 /* The punctuators of the additive level. */
 static const int as_operators_add[] = { '+', '-' };
 
-/* The punctuators of the multiplicative level, the strongest binary level. */
-static const int as_operators_mul[] = { '*', '/', '%' };
+/*
+ * The punctuators of the bitwise level.  As in the GNU assembler and LLVM,
+ * and unlike C, the three bind equally and more strongly than "+" and "-".
+ */
+static const int as_operators_bitwise[] = { '|', '&', '^' };
+
+/*
+ * The punctuators of the multiplicative level, the strongest binary level.
+ * The shifts bind as strongly as "*", as in the GNU assembler and LLVM.
+ */
+static const int as_operators_mul[] = { '*', '/', '%', AS_PUNCT_SHL, AS_PUNCT_SHR };
 
 static struct as_symbol *as_symbol_get(const struct as_ctx *ctx, uint32_t id);
 static void as_expr_constant(struct as_expr *out, int64_t value);
@@ -77,11 +74,8 @@ static uint32_t as_numeric_instance(struct as_ctx *ctx, uint64_t number, uint32_
 static uint32_t as_numeric_count(const struct as_ctx *ctx, uint64_t number);
 static int as_combine_constants(struct as_ctx *ctx, int op, int64_t left, int64_t right, struct as_expr *out);
 static int as_eval_depth(struct as_ctx *ctx, const struct as_expr *in, struct as_expr *out, const struct zc_loc *loc, unsigned depth);
-static int as_parse_or(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
-static int as_parse_xor(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
-static int as_parse_and(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
-static int as_parse_shift(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
 static int as_parse_add(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
+static int as_parse_bitwise(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
 static int as_parse_mul(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
 static int as_parse_unary(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
 static int as_parse_primary(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
@@ -556,80 +550,8 @@ as_parse_compare(
 {
 	int status;
 
-	/* Reads "|" expressions joined by comparisons. */
-	status = as_parse_chain(ctx, lex, out, as_parse_or, as_operators_compare, ZC_COUNTOF(as_operators_compare));
-	if (status != 0)
-		return -1;
-
-	/* Succeeded: the value of the level. */
-	return 0;
-}
-
-/* Reads the "|" level. */
-static int
-as_parse_or(
-	struct as_ctx *ctx,
-	struct as_lexer *lex,
-	struct as_expr *out)
-{
-	int status;
-
-	/* Reads xor expressions joined by "|". */
-	status = as_parse_chain(ctx, lex, out, as_parse_xor, as_operators_or, ZC_COUNTOF(as_operators_or));
-	if (status != 0)
-		return -1;
-
-	/* Succeeded: the value of the level. */
-	return 0;
-}
-
-/* Reads the "^" level. */
-static int
-as_parse_xor(
-	struct as_ctx *ctx,
-	struct as_lexer *lex,
-	struct as_expr *out)
-{
-	int status;
-
-	/* Reads and expressions joined by "^". */
-	status = as_parse_chain(ctx, lex, out, as_parse_and, as_operators_xor, ZC_COUNTOF(as_operators_xor));
-	if (status != 0)
-		return -1;
-
-	/* Succeeded: the value of the level. */
-	return 0;
-}
-
-/* Reads the "&" level. */
-static int
-as_parse_and(
-	struct as_ctx *ctx,
-	struct as_lexer *lex,
-	struct as_expr *out)
-{
-	int status;
-
-	/* Reads shift expressions joined by "&". */
-	status = as_parse_chain(ctx, lex, out, as_parse_shift, as_operators_and, ZC_COUNTOF(as_operators_and));
-	if (status != 0)
-		return -1;
-
-	/* Succeeded: the value of the level. */
-	return 0;
-}
-
-/* Reads the "<<" and ">>" level. */
-static int
-as_parse_shift(
-	struct as_ctx *ctx,
-	struct as_lexer *lex,
-	struct as_expr *out)
-{
-	int status;
-
-	/* Reads additive expressions joined by shifts. */
-	status = as_parse_chain(ctx, lex, out, as_parse_add, as_operators_shift, ZC_COUNTOF(as_operators_shift));
+	/* Reads additive expressions joined by comparisons. */
+	status = as_parse_chain(ctx, lex, out, as_parse_add, as_operators_compare, ZC_COUNTOF(as_operators_compare));
 	if (status != 0)
 		return -1;
 
@@ -646,8 +568,8 @@ as_parse_add(
 {
 	int status;
 
-	/* Reads multiplicative expressions joined by "+" and "-". */
-	status = as_parse_chain(ctx, lex, out, as_parse_mul, as_operators_add, ZC_COUNTOF(as_operators_add));
+	/* Reads bitwise expressions joined by "+" and "-". */
+	status = as_parse_chain(ctx, lex, out, as_parse_bitwise, as_operators_add, ZC_COUNTOF(as_operators_add));
 	if (status != 0)
 		return -1;
 
@@ -655,7 +577,25 @@ as_parse_add(
 	return 0;
 }
 
-/* Reads the "*", "/" and "%" level. */
+/* Reads the "|", "&" and "^" level. */
+static int
+as_parse_bitwise(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct as_expr *out)
+{
+	int status;
+
+	/* Reads multiplicative expressions joined by "|", "&" and "^". */
+	status = as_parse_chain(ctx, lex, out, as_parse_mul, as_operators_bitwise, ZC_COUNTOF(as_operators_bitwise));
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the level. */
+	return 0;
+}
+
+/* Reads the "*", "/", "%", "<<" and ">>" level. */
 static int
 as_parse_mul(
 	struct as_ctx *ctx,
@@ -664,7 +604,7 @@ as_parse_mul(
 {
 	int status;
 
-	/* Reads unary expressions joined by "*", "/" and "%". */
+	/* Reads unary expressions joined by "*", "/", "%" and the shifts. */
 	status = as_parse_chain(ctx, lex, out, as_parse_unary, as_operators_mul, ZC_COUNTOF(as_operators_mul));
 	if (status != 0)
 		return -1;

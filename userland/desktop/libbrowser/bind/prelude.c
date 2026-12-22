@@ -6006,7 +6006,8 @@ static const char *const prelude_cache_names[] = {"default", "no-store", "reload
 
 /*
  * A script request under way: its number, the script's callback (a heap root), the script's progress callback (a
- * heap root; NULL when the script asked for none) and the host's handle.
+ * heap root; NULL when the script asked for none), the script's upload callback (a heap root; NULL for none) and the
+ * host's handle.
  */
 struct bind_request_pending {
 	struct bind_request_pending *next;
@@ -6014,6 +6015,7 @@ struct bind_request_pending {
 	unsigned long id;
 	struct vm_cell *callback;
 	struct vm_cell *progress;
+	struct vm_cell *upload;
 	void *handle;
 };
 
@@ -6156,6 +6158,8 @@ prelude_request_end(
 	vm_heap_remove_root(pending->window->realm->heap, &pending->callback);
 	if (pending->progress != NULL)
 		vm_heap_remove_root(pending->window->realm->heap, &pending->progress);
+	if (pending->upload != NULL)
+		vm_heap_remove_root(pending->window->realm->heap, &pending->upload);
 	free(pending);
 }
 
@@ -6248,6 +6252,39 @@ prelude_request_head(
 	arguments[4] = vm_value_int32(type);
 	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 5, &returned);
 	(void)bind_callback_status(window, result, "a request progress callback");
+}
+
+/*
+ * More of a request's body went out: calls the script's upload callback with (sent, total).  The request stays
+ * pending.
+ */
+static void
+prelude_request_sent(
+	void *context,
+	size_t sent,
+	size_t total)
+{
+	struct bind_request_pending *pending;
+	struct bind_window *window;
+	struct vm_realm *realm;
+	vm_value arguments[2];
+	vm_value callback;
+	vm_value returned;
+	int result;
+
+	/* The window is kept: the script may end this request, which frees the record. */
+	pending = context;
+	window = pending->window;
+	if (pending->upload == NULL)
+		return;
+	if (getenv("BROWSER_NET_DUMP") != NULL)
+		fprintf(stderr, "request %lu: sent %lu of %lu\n", pending->id, (unsigned long)sent, (unsigned long)total);
+	realm = window->realm;
+	callback = vm_value_cell(pending->upload);
+	arguments[0] = vm_value_number((double)sent);
+	arguments[1] = vm_value_number((double)total);
+	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 2, &returned);
+	(void)bind_callback_status(window, result, "a request upload callback");
 }
 
 /*
@@ -6518,13 +6555,14 @@ prelude_request_headers(
 }
 
 /*
- * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress): starts a
+ * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload): starts a
  * request; returns its number.  The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
  * referrer is "about:client" or absent for the document, "" for none, or a URL of the document's origin;
  * referrerPolicy is a referrer policy's token, or "" or absent for the document's; cache is a cache mode's name, or
  * absent for the default.  progress, when a function, is called while a response is still coming, with (0, status,
  * url, headers, type) for its head and then (1, bytes) for each part of its body (an ArrayBuffer), before the callback;
- * the callback still has the whole body.
+ * the callback still has the whole body.  upload, when a function (and progress is one too), is called with (sent, total)
+ * as more of the body goes out, before the head.
  */
 static int
 prelude_send(
@@ -6547,6 +6585,7 @@ prelude_send(
 	struct wb_buffer policy;
 	vm_value callback;
 	vm_value progress;
+	vm_value upload;
 	void *handle;
 	unsigned long id;
 	int has_referrer;
@@ -6568,6 +6607,7 @@ prelude_send(
 	if (!vm_value_is_callable(callback))
 		return vm_throw_type_error(realm, "A request needs a callback.");
 	progress = js_argument(args, count, 11);
+	upload = js_argument(args, count, 12);
 	wb_buffer_init(&method);
 	wb_buffer_init(&href);
 	wb_buffer_init(&headers);
@@ -6628,6 +6668,18 @@ prelude_send(
 		}
 	}
 
+	/* An upload callback is only told of while the progress callback hears of the response. */
+	if (status == 0 && pending->progress != NULL && vm_value_is_callable(upload)) {
+		pending->upload = vm_value_as_cell(upload);
+		status = vm_heap_add_root(realm->heap, &pending->upload);
+		if (status != 0) {
+			pending->upload = NULL;
+			vm_heap_remove_root(realm->heap, &pending->callback);
+			vm_heap_remove_root(realm->heap, &pending->progress);
+			free(pending);
+		}
+	}
+
 	/* The window owns the record before the host can complete synchronously. */
 	if (status == 0) {
 		pending->next = window->requests;
@@ -6652,6 +6704,8 @@ prelude_send(
 		if (pending->progress != NULL) {
 			request.head = prelude_request_head;
 			request.chunk = prelude_request_chunk;
+			if (pending->upload != NULL)
+				request.sent = prelude_request_sent;
 		}
 		handle = NULL;
 		if (status == 0) {
@@ -7202,6 +7256,8 @@ bind_requests_release(
 		vm_heap_remove_root(window->realm->heap, &pending->callback);
 		if (pending->progress != NULL)
 			vm_heap_remove_root(window->realm->heap, &pending->progress);
+		if (pending->upload != NULL)
+			vm_heap_remove_root(window->realm->heap, &pending->upload);
 		free(pending);
 		pending = next;
 	}

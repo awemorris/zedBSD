@@ -915,13 +915,14 @@
   // ---- fetch
   // progress (optional) hears of a web response as it comes: progress(0, status, url, lines, type) for its head, then progress(1, buffer)
   // for each part of its body, before callback, which has the whole body (a request completed at once is told of its end alone).
-  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress) {
+  // upload (optional, with progress) hears of the request's body as it goes out: upload(sent, total), before the head.
+  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
     id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {
       if (sync) { queued = [error, status, finalUrl, lines, buffer, type]; return; }
       callback(error, status, finalUrl, lines, buffer, type);
-    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress);
+    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload);
     sync = false;
     if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
@@ -1183,6 +1184,9 @@
       hidden(this, '_upload', new XMLHttpRequestUpload());
       // The length of the body of an asynchronous request whose upload object has yet to tell of its end, else -1.
       hidden(this, '_uploadLength', -1);
+      // How much of that body the upload object has told of, and when it last told of progress.
+      hidden(this, '_uploadTold', 0);
+      hidden(this, '_uploadBeat', 0);
     }
     get readyState() { return this._state; }
     get status() { return this._status; }
@@ -1319,6 +1323,17 @@
       fireUpload(this, 'load', n, n);
       fireUpload(this, 'loadend', n, n);
     }
+    // More of the body went: the upload object tells of it at most every 50 milliseconds, and of its end once all went.
+    _onSent(sent, total) {
+      var now;
+      if (this._uploadLength <= 0 || sent <= this._uploadTold) return;
+      this._uploadTold = sent;
+      if (sent >= total) { this._uploadEnd(); return; }
+      now = DATE_NOW();
+      if (now - this._uploadBeat < 50) return;
+      this._uploadBeat = now;
+      fireUpload(this, 'progress', sent, this._uploadLength);
+    }
     // A request that ended before its body was known to be sent: the upload object tells of the failure (error, abort or timeout).
     _uploadFail(type) {
       if (this._uploadLength < 0) return;
@@ -1438,6 +1453,7 @@
       // An asynchronous request with a body tells of its upload (to the listeners added after send as well: Chromium tells
       // only those there at send).  A handler may end the request, or open and send another.
       this._uploadLength = this._async && b.src !== null ? sentLength(b.src) : -1;
+      this._uploadTold = 0; this._uploadBeat = -Infinity;
       if (this._async) {
         fire(this, 'loadstart', 0, 0);
         if (this._state !== 1 || !this._sent || this._id !== 0) return;
@@ -1476,7 +1492,9 @@
         if (self._id !== id) return;
         if (kind === 0) self._onHead(id, a, b, c);
         else self._onChunk(id, new Uint8Array(a));
-      });
+      }, this._uploadLength > 0 ? function (sent, total) {
+        if (self._id === id) self._onSent(sent, total);
+      } : undefined);
     }
     abort() {
       var active = this._id !== 0 || this._timer !== 0;
