@@ -2783,8 +2783,8 @@ software_text(
 	float coverage;
 	float fill_x;
 	float fill_y;
-	float fill_right;
-	float fill_bottom;
+	float period_x;
+	float period_y;
 	float scale_x;
 	float scale_y;
 	uint32_t color;
@@ -2818,10 +2818,10 @@ software_text(
 			return 0;
 		fill_x = floorf(layout_to_px(item->x + item->fill_x) + 0.5f);
 		fill_y = floorf(layout_to_px(item->y - scroll_y + item->fill_y) + 0.5f);
-		fill_right = floorf(layout_to_px(item->x + item->fill_x + item->fill_width) + 0.5f);
-		fill_bottom = floorf(layout_to_px(item->y - scroll_y + item->fill_y + item->fill_height) + 0.5f);
-		scale_x = fill_right > fill_x ? (float)fill->width / (fill_right - fill_x) : 0.0f;
-		scale_y = fill_bottom > fill_y ? (float)fill->height / (fill_bottom - fill_y) : 0.0f;
+		period_x = layout_to_px(item->fill_width);
+		period_y = layout_to_px(item->fill_height);
+		scale_x = period_x > 0.0f ? (float)fill->width / period_x : 0.0f;
+		scale_y = period_y > 0.0f ? (float)fill->height / period_y : 0.0f;
 	}
 
 	/* Each glyph's box first; the coverage bitmap is drawn only for a glyph that reaches the clip. */
