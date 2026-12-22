@@ -4310,7 +4310,8 @@ page_scripts_pending(
 
 /*
  * Tells whether an external script the page inserted has yet to run: its
- * fetch is under way, or it came and waits for its turn.  A page put away
+ * fetch is under way, or it came and waits for its turn; or whether a
+ * preload of a script is still being fetched.  A page put away
  * for the history would run it there, hidden, so such a page is not kept.
  */
 int
@@ -4323,6 +4324,10 @@ page_scripts_unfinished(
 	for (index = 0; index < page->scripts.count; index++) {
 		entry = *(struct page_script *const *)wb_vector_at(&page->scripts, index);
 		if (!entry->done)
+			return 1;
+	}
+	for (index = 0; index < page->prefetched.count; index++) {
+		if ((*(struct page_prefetched *const *)wb_vector_at(&page->prefetched, index))->pending)
 			return 1;
 	}
 	return 0;
