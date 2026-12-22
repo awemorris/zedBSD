@@ -1373,8 +1373,8 @@ tb_create_element(
 		return NULL;
 	}
 
-	/* Makes the element (a document's parser's own). */
-	element = dom_element_create(p->document, ns, local_name, NULL);
+	/* Makes the element, of the document of the place it goes (a template's contents are of their own). */
+	element = dom_element_create(tb_intended_document(p), ns, local_name, NULL);
 	if (element == NULL) {
 		parser_nomem(p);
 		return NULL;
@@ -1458,8 +1458,8 @@ tb_create_element_for_tag(
 		return NULL;
 	}
 
-	/* Makes the element (a document's parser's own). */
-	element = dom_element_create(p->document, DOM_NS_HTML, local_name, NULL);
+	/* Makes the element, of the document of the place it goes. */
+	element = dom_element_create(tb_intended_document(p), DOM_NS_HTML, local_name, NULL);
 	if (element == NULL) {
 		parser_nomem(p);
 		return NULL;
@@ -1593,7 +1593,7 @@ tb_insert_characters(
 	}
 
 	/* Otherwise a new text node goes there. */
-	node = dom_text_create(p->document, text, length);
+	node = dom_text_create(parent->document, text, length);
 	if (node == NULL) {
 		parser_nomem(p);
 		return;
@@ -1616,7 +1616,7 @@ tb_insert_comment(
 	struct dom_node *comment;
 
 	/* Makes the comment node. */
-	comment = dom_comment_create(p->document, token->raw->data.data, token->raw->data.length);
+	comment = dom_comment_create(parent != NULL ? parent->document : tb_intended_document(p), token->raw->data.data, token->raw->data.length);
 	if (comment == NULL) {
 		parser_nomem(p);
 		return;
@@ -2708,6 +2708,20 @@ parser_insertion_parent(
 	return parent;
 }
 
+/* Reports the document of the appropriate place for inserting a node (the intended parent's). */
+struct dom_document *
+tb_intended_document(
+	struct html_parser *p)
+{
+	struct dom_node *parent;
+	struct dom_node *before;
+
+	parent = parser_insertion_parent(p, NULL, &before);
+	if (parent == NULL)
+		return p->document;
+	return parent->document;
+}
+
 /* Redirects an insertion into a template to the template's contents. */
 static struct dom_node *
 parser_template_contents(
@@ -2812,7 +2826,7 @@ parser_clone_element(
 	int error;
 
 	/* Makes an element of the same name and namespace. */
-	clone = dom_element_create(p->document, element->ns, element->local_name, element->prefix);
+	clone = dom_element_create(element->node.document, element->ns, element->local_name, element->prefix);
 	if (clone == NULL) {
 		parser_nomem(p);
 		return NULL;
