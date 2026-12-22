@@ -490,6 +490,13 @@ struct bind_window {
 	struct vm_cell *mutation_notify;
 	uint64_t mutation_priority;
 	/*
+	 * The observer that serves the custom elements of this window (traced, NULL for none): it gets a record of every change
+	 * of an attribute a definition observes on a custom element that is built, wherever the element is; and the names
+	 * (an array of strings, traced), NULL for every name.
+	 */
+	struct vm_cell *custom_observer;
+	struct vm_cell *custom_names;
+	/*
 	 * The slots whose assigned nodes changed since the notification was last run (the DOM standard's signal slots;
 	 * cells of slot elements, traced), and the ones the running notification fires slotchange at (traced).
 	 */
@@ -1138,6 +1145,7 @@ void bind_mutation_release(struct bind_window *window);
 int bind_mutation_prepare(struct bind_window *window);
 void bind_mutation_slot_changed(struct dom_document *document, struct dom_element *slot);
 int bind_mutation_requeue(struct bind_window *window);
+int bind_mutation_custom(struct vm_realm *realm, vm_value observer, vm_value names);
 int bind_mutation_attribute(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 int bind_character_data_replace(struct dom_node *node, size_t offset, size_t count, const uint16_t *units, size_t length);
 int bind_mutation_character_interest(struct dom_node *node);
