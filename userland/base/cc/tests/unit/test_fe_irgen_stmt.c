@@ -625,12 +625,37 @@ test_irgen_gnu_labels(void)
 		{"static int f(void) { void *p = &&q; goto *p; return 0; q: return 2; } static int g(void) { void *a = &&u, *b = &&v; goto *b; u: return 7; v: return 1; } int main(void) { return f() * 10 + g(); }", 21}
 	};
 	struct fe_test_unit unit;
+	const struct ir_symbol *symbol;
+	const struct ir_block *block;
+	uint32_t block_number;
+	uint32_t index;
+	unsigned switches;
 	int status;
 
 	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
 
 	/* A computed goto out of the scope of a variable length array gives the stack back: 7. */
 	run_c99("static int vla(int n) { void *t = &&out; { int v[n]; v[0] = 5; if (n > 0) goto *t; } return -1; out: return 7; } int main(void) { return vla(4); }", 7);
+
+	/* Computed gotos out of two sibling scopes of arrays of the same depth, and out of none: 2 + 1 + 2 + 1 is 6, all six passes 9, so 60 + 9 - 50. */
+	run_c99("static int f(int n, int k) { void *out = &&o, *in = &&i; int s = 0, j; for (j = 0; j < 6; j++) { if (j & 1) { int a[n]; a[0] = 1; s += a[0]; if (j == k) goto *out; goto *in; } else { int b[n]; b[0] = 2; s += b[0]; if (j == k) goto *out; goto *in; } i: ; } goto *out; o: return s; } int main(void) { return f(3, 3) * 10 + f(3, -1) - 50; }", 19);
+
+	/* The computed gotos of a function share one switch on the number of the label. */
+	status = compile_status("x86_64", "int main(void) { void *p = &&a; goto *p; a: p = &&b; goto *p; b: p = &&c; goto *p; c: return 0; }", 0, &unit);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		symbol = ir_symbol_at(&unit.module, ir_symbol_find(&unit.module, "main"));
+		switches = 0;
+		for (block_number = 0; block_number < ir_block_count(symbol->func); block_number++) {
+			block = ir_block_at(symbol->func, block_number);
+			for (index = 0; index < ir_inst_count(block); index++) {
+				if (ir_inst_at(block, index)->op == IR_SWITCH)
+					switches++;
+			}
+		}
+		CHECK_U64(switches, 1);
+	}
+	fe_test_close(&unit);
 
 	/* The declarations and the operand have to be right. */
 	status = compile_status("x86_64", "int main(void) { { __label__ a, a; a: ; } return 0; }", 0, &unit);
