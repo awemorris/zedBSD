@@ -299,6 +299,7 @@ key_item(
 	if (item->kind == PAINT_GROUP) {
 		hash = key_filters(hash, item->filters, item->filter_count);
 		hash = key_word(hash, (uint32_t)item->transformed);
+		hash = key_word(hash, (uint32_t)item->blend | (uint32_t)item->isolate << 8);
 		hash = key_float(hash, item->map[0]);
 		hash = key_float(hash, item->map[1]);
 		hash = key_float(hash, item->map[2]);
