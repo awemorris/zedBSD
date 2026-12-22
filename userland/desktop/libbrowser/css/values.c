@@ -9297,10 +9297,8 @@ values_shape_position(
 			continue;
 		}
 
-		/* The offset from that side. */
-		memset(&offset, 0, sizeof(offset));
-		offset.kind = CSS_VALUE_LENGTH;
-		offset.unit = CSS_DUNIT_PX;
+		/* The offset from that side: none is the side itself, 0%. */
+		values_shape_percent(&offset, 0.0f);
 		if (index + 1U < count && items[index + 1U]->type != CSS_TOKEN_IDENT) {
 			error = values_length(items[index + 1U], 0, &offset);
 			if (error != 0)
