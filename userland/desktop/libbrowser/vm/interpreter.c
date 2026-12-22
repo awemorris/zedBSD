@@ -127,6 +127,7 @@ static int interpreter_numbers(vm_value left, vm_value right);
 static int interpreter_loose(vm_value left, vm_value right);
 static int interpreter_is_plain_object(vm_value value);
 static struct vm_string *interpreter_string(vm_value value);
+static int interpreter_native(vm_value value);
 static PORTABLE_NOINLINE int interpreter_join(struct vm_realm *realm, const uint32_t *op, vm_value *registers);
 static PORTABLE_NOINLINE int interpreter_intrinsic(struct vm_realm *realm, const uint32_t *op, vm_value *registers);
 static struct vm_env *interpreter_env_holder(vm_value value, uint32_t hops, uint32_t index);
@@ -1093,15 +1094,16 @@ interpreter_run(
  * The loop of a run.  The running frame's code, constants, registers and pc
  * are kept in locals; the loop finishes the common instructions itself (the
  * moves, the jumps, the operators on int32s and numbers, + on two strings,
- * the environments' slots, the property instructions' caches and an element
- * of an array) and hands any other instruction, and any of these whose
- * operands it does not take, to interpreter_step with the pc written back to
- * the run.  Before anything that can throw, call script or collect, run->pc
- * is the instruction's offset, as interpreter_step has it.  After the step or
- * a failure the locals are read again from the run, whose frame may have
- * changed.  An instruction's width is its opcode's word and its operands
- * (vm_opcodes).  What the loop finishes means what interpreter_step and the
- * operators give for the same operands: a change to one is made to both.
+ * the environments' slots, the property instructions' caches, an element
+ * of an array and the calls of a few intrinsics) and hands any other
+ * instruction, and any of these whose operands it does not take, to
+ * interpreter_step with the pc written back to the run.  Before anything
+ * that can throw, call script or collect, run->pc is the instruction's
+ * offset, as interpreter_step has it.  After the step or a failure the locals
+ * are read again from the run, whose frame may have changed.  An
+ * instruction's width is its opcode's word and its operands (vm_opcodes).
+ * What the loop finishes means what interpreter_step and the operators give
+ * for the same operands: a change to one is made to both.
  */
 static int
 interpreter_loop(
@@ -1134,6 +1136,7 @@ interpreter_loop(
 	int truth;
 	int strict;
 	int plain;
+	int native;
 	int slow;
 	int status;
 
@@ -1512,7 +1515,10 @@ interpreter_loop(
 				pc += 3U;
 				continue;
 			case VM_OP_CALL:
-				/* A call of an intrinsic on operands that need only its answer (out of the loop); any other call is the step's. */
+				/* A call of an intrinsic on operands that need only its answer (out of the loop); any other call, a bytecode function's at once, is the step's. */
+				native = interpreter_native(registers[op[2]]);
+				if (!native)
+					break;
 				run->pc = pc;
 				status = interpreter_intrinsic(realm, op, registers);
 				if (status != 0)
@@ -1911,6 +1917,28 @@ interpreter_string(
 
 	/* Succeeded: the string. */
 	return (struct vm_string *)cell;
+}
+
+/* Reports whether a value is a function with a native (an intrinsic is one), as a call may be finished by interpreter_intrinsic. */
+static int
+interpreter_native(
+	vm_value value)
+{
+	struct vm_function *function;
+	struct vm_cell *cell;
+	int is_cell;
+
+	/* Only a cell. */
+	is_cell = vm_value_is_cell(value);
+	if (!is_cell)
+		return 0;
+
+	/* Of the function type, with a native. */
+	cell = vm_value_as_cell(value);
+	if (cell->type != &vm_function_type)
+		return 0;
+	function = (struct vm_function *)cell;
+	return function->native != NULL;
 }
 
 /*
