@@ -11049,6 +11049,8 @@ cascade_style_keep(
 	slot->element = element;
 	slot->style = copy;
 	slot->contained = contained;
+	slot->stale = 0;
+	slot->ticked = 0;
 	slot->share_token = 0;
 	slot->share_epoch = 0;
 	engine->style_count++;
