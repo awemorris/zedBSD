@@ -3814,7 +3814,8 @@ parser_nth(
 
 /*
  * Parses a declaration block into declarations (shorthands expanded).  A keyframe's block (keyframe 1) drops the animation shorthand,
- * which a keyframe ignores: its animation-timing-function would otherwise count as the keyframe's.
+ * which a keyframe ignores: its animation-timing-function would otherwise count as the keyframe's.  It drops an !important
+ * declaration too, which CSS Animations has a keyframe ignore.
  */
 static int
 parser_declarations(
@@ -3911,6 +3912,10 @@ parser_declarations(
 				value = parser_trim(value);
 			}
 		}
+
+		/* A keyframe ignores a declaration marked !important. */
+		if (keyframe && important)
+			continue;
 
 		/* A custom property keeps its tokens; a value with var() waits for the element's custom properties. */
 		made = 0;
