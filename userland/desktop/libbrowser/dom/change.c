@@ -43,6 +43,7 @@ static int change_name_is(const struct vm_string *name, const char *ascii);
 static int change_name_has_prefix(const struct vm_string *name, const char *ascii);
 static struct dom_node *change_anchor(struct dom_node *node, int *connected);
 static void change_mark(struct dom_node *node, unsigned bits);
+static void change_mark_picture_images(struct dom_node *picture);
 static int change_is_sheet(const struct dom_node *node);
 static int change_has_sheet(const struct dom_node *node, unsigned depth);
 static int change_has_tag(const struct dom_node *node, enum dom_tag tag, unsigned depth);
@@ -307,6 +308,10 @@ change_note(
 			else if (child->parent == NULL)
 				change_clear_subtree(child);
 		}
+
+		/* The <source>s of a <picture> pick the picture of its <img>: they going in, out or moving lays the <img> out again. */
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_PICTURE))
+			change_mark_picture_images(node);
 		break;
 
 	case DOM_CHANGE_TEXT:
@@ -357,6 +362,11 @@ change_note(
 		else if (ns < 0 || attribute == NULL || change_attribute_direct((const struct dom_element *)node, ns, attribute))
 			bits |= DOM_CHANGED_LAYOUT;
 		change_mark(node, bits);
+
+		/* A <source>'s attributes pick the picture of the <img> after it in its <picture>. */
+		if (kind == DOM_CHANGE_ATTRIBUTE && dom_element_is(node, DOM_NS_HTML, DOM_TAG_SOURCE) && node->parent != NULL &&
+		    dom_element_is(node->parent, DOM_NS_HTML, DOM_TAG_PICTURE))
+			change_mark_picture_images(node->parent);
 		break;
 
 	case DOM_CHANGE_SHADOW:
@@ -381,6 +391,19 @@ change_note(
 		document->change_full_style = 1;
 		document->change_full_layout = 1;
 		break;
+	}
+}
+
+/* Marks the <img> children of a <picture> for a new layout (the <source>s before them pick their picture). */
+static void
+change_mark_picture_images(
+	struct dom_node *picture)
+{
+	struct dom_node *child;
+
+	for (child = picture->first_child; child != NULL; child = child->next) {
+		if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_IMG))
+			change_mark(child, DOM_CHANGED_LAYOUT);
 	}
 }
 
@@ -590,12 +613,12 @@ change_name_has_prefix(
  * names below (or the element in the tags).
  *
  * An HTML <img>'s src, srcset and sizes are the exception: the layout reads
- * only the decoded picture src names (page_image_of), so the page tells
- * when it changes (the recorder's scope compares the pictures of the old
- * and new values, the image's load marks one decoded at once).  A layout
- * that comes to read srcset or sizes, or to tell an image on its way, a
- * failed one and none apart (the alt text of a broken image), must change
- * that test, or bring the names back here.
+ * the decoded picture its selected source names (the sources of its srcset,
+ * sizes and <picture>; page_image_of), so the page tells when it changes (the
+ * recorder's scope compares the pictures and densities before and after,
+ * the image's load marks one decoded at once).  A layout that comes to tell
+ * an image on its way, a failed one and none apart (the alt text of a
+ * broken image), must change that test, or bring the names back here.
  */
 static int
 change_attribute_direct(
@@ -621,7 +644,7 @@ change_attribute_direct(
 	    change_name_has_prefix(name, "aria-") || change_name_has_prefix(name, "data-"))
 		return 0;
 
-	/* An image's sources: the page tells when the picture its box shows changes, and srcset and sizes are read by no layout (above). */
+	/* An image's sources: the page tells when the picture its box shows changes (above). */
 	if (element->tag == DOM_TAG_IMG && (change_name_is(name, "src") || change_name_is(name, "srcset") || change_name_is(name, "sizes")))
 		return 0;
 

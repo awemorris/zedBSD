@@ -878,7 +878,7 @@ layout_content_width(
 	 */
 	if (box->replaced && box->style->width.unit == CSS_UNIT_PERCENT) {
 		if (box->image != NULL)
-			return (layout_unit)box->image->width * LAYOUT_UNIT;
+			return (layout_unit)((float)box->image->width * (float)LAYOUT_UNIT / layout_image_density(box));
 		return box->natural_width;
 	}
 

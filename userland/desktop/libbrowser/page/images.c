@@ -29,6 +29,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -186,6 +187,13 @@ struct page_image_marks {
 /* How many inline svg pictures more than twice the ones the last sweep kept the table holds before it is swept again. */
 #define IMAGES_SWEEP_SLACK	64U
 
+/* One candidate of a srcset: its URL, and its density (negative: it has a width instead). */
+struct images_candidate {
+	char *url;
+	float density;
+	int width;
+};
+
 /* An <img> (a root of the page's heap while it is watched) and the location whose event it waits for. */
 struct page_image_watch {
 	struct dom_element *element;
@@ -202,14 +210,23 @@ struct images_deferred {
 	struct bind_window *window;
 };
 
-static int images_walk(struct page *page, const struct dom_node *node, const struct vm_string *src, const struct vm_string *data, int depth);
+static int images_walk(struct page *page, const struct dom_node *node, int depth);
 static int images_collect(struct page *page, const struct dom_node *node, int depth);
-static int images_element(struct page *page, const struct dom_element *element, const struct vm_string *src, const struct vm_string *data, int depth, int known);
+static int images_element(struct page *page, const struct dom_element *element, int depth, int known);
 static int images_list_current(const struct page *page);
 static int images_base_moved(const struct page *page);
-static int images_source(struct page *page, const struct dom_element *element, const struct vm_string *src, struct wb_buffer *location, int *found);
+static int images_source_text(struct page *page, const struct dom_element *element, const char *href, struct wb_buffer *location, int *found);
 static int images_source_value(struct page *page, const struct dom_element *element, const struct vm_string *value, struct wb_buffer *location, int *found);
-static int images_shown(struct page *page, const struct dom_element *element, const struct vm_string *value, const struct img_bitmap **bitmap);
+static const struct vm_string *images_attribute(const struct dom_element *element, const char *name, const struct vm_string *override_name, const struct vm_string *override_value);
+static int images_select(struct page *page, const struct dom_element *element, const struct vm_string *override_name, const struct vm_string *override_value, struct wb_buffer *location, float *density, int *found, int *responsive);
+static int images_picture(struct page *page, const struct dom_element *element, const struct vm_string *override_name, const struct vm_string *override_value, const struct img_bitmap **bitmap, float *density);
+static int images_srcset_parse(const char *text, struct wb_vector *candidates);
+static int images_candidate_add(struct wb_vector *candidates, const char *url, size_t url_length, float density, int width);
+static void images_candidates_release(struct wb_vector *candidates);
+static int images_descriptor(const char *text, size_t length, float *density, int *width, int *height, int *bad);
+static int images_type_supported(const char *type);
+static void images_media_env(const struct page *page, const struct dom_element *element, struct css_media_env *env);
+static int images_text_units(const struct vm_string *value, struct wb_units *units);
 static int images_mode(const struct dom_element *element);
 static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester);
 static uint32_t images_index_hash(const char *location, int mode);
@@ -219,7 +236,7 @@ static struct images_mark_slot *images_mark_slot(const struct page_image_marks *
 static void images_mark(struct page_image_marks *marks, const struct img_bitmap *bitmap);
 static const struct bind_origin *images_element_origin(const struct page *page, const struct dom_element *element);
 static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
-static int images_load(struct page *page, const struct dom_element *element, const struct vm_string *src);
+static int images_load(struct page *page, const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
@@ -270,6 +287,7 @@ page_images_init(
 	wb_vector_init(&page->images_list, sizeof(struct dom_element *));
 	page->images_list_base = NULL;
 	page->images_list_valid = 0;
+	page->images_responsive = 0;
 }
 
 /*
@@ -327,8 +345,6 @@ page_load_images(
 	struct page *page)
 {
 	const struct dom_element *element;
-	struct vm_string *src;
-	struct vm_string *data;
 	uint32_t shape;
 	size_t index;
 	int known;
@@ -336,14 +352,6 @@ page_load_images(
 
 	/* The images that came are decoded first: this layout shows them (the marks they leave are made before its boxes). */
 	images_decode_arrived(page, 1);
-
-	/* The attributes' names, as the atoms the elements keep. */
-	src = vm_atom_from_ascii(page->heap, "src");
-	if (src == NULL)
-		return ENOMEM;
-	data = vm_atom_from_ascii(page->heap, "data");
-	if (data == NULL)
-		return ENOMEM;
 
 	/*
 	 * A base URL the sources resolve against that moved since they were last resolved: every box that shows an image is made
@@ -368,7 +376,7 @@ page_load_images(
 	/* Each of them (an element the last layout loaded, while it is watched, has asked for its source anew at each change). */
 	for (index = 0; index < page->images_list.count; index++) {
 		element = *(const struct dom_element **)wb_vector_at(&page->images_list, index);
-		error = images_element(page, element, src, data, 0, known);
+		error = images_element(page, element, 0, known);
 		if (error != 0) {
 			page->images_list_valid = 0;
 			return error;
@@ -407,14 +415,7 @@ page_images_frame_start(
 	struct page *page,
 	struct dom_document *document)
 {
-	struct vm_string *src;
-	struct vm_string *data;
-
-	src = vm_atom_from_ascii(page->heap, "src");
-	data = vm_atom_from_ascii(page->heap, "data");
-	if (src == NULL || data == NULL)
-		return ENOMEM;
-	return images_walk(page, &document->node, src, data, 0);
+	return images_walk(page, &document->node, 0);
 }
 
 /* Tells whether an <img> of a frame's document still waits for its load or error event. */
@@ -444,16 +445,15 @@ page_image_of(
 	void *context,
 	struct css_engine *css,
 	const struct dom_element *element,
-	const struct css_style *style)
+	const struct css_style *style,
+	float *density)
 {
 	struct page *page;
-	const struct dom_attribute *attribute;
 	const struct img_bitmap *bitmap;
-	struct vm_string *source;
-	const char *source_name;
 
 	/* A <video>'s picture is its media's (ws121-p004). */
 	page = context;
+	*density = 1.0f;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return page_media_bitmap(page, element);
 
@@ -465,17 +465,8 @@ page_image_of(
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
 		return images_svg(page, css, element, style);
 
-	/* The image of the element's source or data, when it was decoded (not while it is fetched). */
-	source_name = "src";
-	if (element->tag == DOM_TAG_OBJECT)
-		source_name = "data";
-	source = vm_atom_from_ascii(page->heap, source_name);
-	if (source == NULL)
-		return NULL;
-	attribute = dom_element_find_attribute(element, DOM_NS_NONE, source);
-	if (attribute == NULL)
-		return NULL;
-	if (images_shown(page, element, attribute->value, &bitmap) != 0)
+	/* The image of the element's selected source or data, when it was decoded (not while it is fetched). */
+	if (images_picture(page, element, NULL, NULL, &bitmap, density) != 0)
 		return NULL;
 	return bitmap;
 }
@@ -497,31 +488,26 @@ page_image_source_moved(
 	const struct vm_string *attribute,
 	const struct vm_string *old_value)
 {
-	const struct dom_attribute *now;
 	const struct img_bitmap *before;
 	const struct img_bitmap *after;
-	struct vm_string *src;
+	float before_density;
+	float after_density;
 
-	/* Only the source of an HTML image. */
-	if (attribute == NULL || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || !vm_string_equal_ascii(attribute, "src"))
+	/* Only the source of an HTML image: its src, srcset and sizes. */
+	if (attribute == NULL || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG ||
+	    (!vm_string_equal_ascii(attribute, "src") && !vm_string_equal_ascii(attribute, "srcset") && !vm_string_equal_ascii(attribute, "sizes")))
 		return 0;
 
 	/* A value not known may have shown anything; none showed nothing. */
 	if (old_value == NULL)
 		return 1;
-	before = NULL;
-	if (old_value != dom_attribute_absent && images_shown(page, element, old_value, &before) != 0)
+	if (images_picture(page, element, attribute, old_value, &before, &before_density) != 0)
 		return 1;
 
-	/* The picture of the value it has now (none when it was removed); one that cannot be told is taken as another. */
-	src = vm_atom_from_ascii(page->heap, "src");
-	if (src == NULL)
+	/* The picture of the values it has now (none when it was removed); one that cannot be told is taken as another. */
+	if (images_picture(page, element, NULL, NULL, &after, &after_density) != 0)
 		return 1;
-	after = NULL;
-	now = dom_element_find_attribute(element, DOM_NS_NONE, src);
-	if (now != NULL && images_shown(page, element, now->value, &after) != 0)
-		return 1;
-	return before != after;
+	return before != after || (before != NULL && before_density != after_density);
 }
 
 /*
@@ -672,8 +658,6 @@ static int
 images_walk(
 	struct page *page,
 	const struct dom_node *node,
-	const struct vm_string *src,
-	const struct vm_string *data,
 	int depth)
 {
 	const struct dom_node *child;
@@ -685,14 +669,14 @@ images_walk(
 
 	/* The node's own image, when it is an element. */
 	if (node->type == DOM_ELEMENT) {
-		error = images_element(page, (const struct dom_element *)node, src, data, depth, 0);
+		error = images_element(page, (const struct dom_element *)node, depth, 0);
 		if (error != 0)
 			return error;
 	}
 
 	/* The children, in document order. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		error = images_walk(page, child, src, data, depth + 1);
+		error = images_walk(page, child, depth + 1);
 		if (error != 0)
 			return error;
 	}
@@ -749,8 +733,6 @@ static int
 images_element(
 	struct page *page,
 	const struct dom_element *element,
-	const struct vm_string *src,
-	const struct vm_string *data,
 	int depth,
 	int known)
 {
@@ -760,7 +742,7 @@ images_element(
 	/* An HTML <img> loads its source (not again while it is watched since the last layout loaded it). */
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG) {
 		if (!known || !element->image_watched) {
-			error = images_load(page, element, src);
+			error = images_load(page, element);
 			if (error != 0)
 				return error;
 		}
@@ -775,7 +757,7 @@ images_element(
 
 	/* An object tries its data as an image independently of an image before it. */
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT) {
-		error = images_load(page, element, data);
+		error = images_load(page, element);
 		if (error != 0)
 			return error;
 	}
@@ -784,7 +766,7 @@ images_element(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
 		window = ((const struct vm_realm *)element->child_context)->host;
 		if (window != NULL && !window->detached && window->document != NULL) {
-			error = images_walk(page, &window->document->node, src, data, depth + 1);
+			error = images_walk(page, &window->document->node, depth + 1);
 			if (error != 0)
 				return error;
 		}
@@ -850,32 +832,10 @@ images_element_window(
 }
 
 /*
- * Writes an element's source resolved against its document's base URL (the
- * page's, or a frame document's own); *found is 0 for an element with no
- * source (or a document with no location to resolve it against).
- */
-static int
-images_source(
-	struct page *page,
-	const struct dom_element *element,
-	const struct vm_string *src,
-	struct wb_buffer *location,
-	int *found)
-{
-	const struct dom_attribute *attribute;
-
-	/* The src attribute, when there is one. */
-	*found = 0;
-	attribute = dom_element_find_attribute(element, DOM_NS_NONE, src);
-	if (attribute == NULL)
-		return 0;
-	return images_source_value(page, element, attribute->value, location, found);
-}
-
-/*
- * Writes the location a value of an element's source names, resolved as
- * images_source resolves the attribute's; *found is 0 for a value that names
- * nothing (or a document with no location to resolve it against).
+ * Writes the location a value of an element's source names, resolved against
+ * its document's base URL (the page's, or a frame document's own); *found is
+ * 0 for a value that names nothing (or a document with no location to
+ * resolve it against).
  */
 static int
 images_source_value(
@@ -885,10 +845,7 @@ images_source_value(
 	struct wb_buffer *location,
 	int *found)
 {
-	struct dom_document *document;
 	struct wb_buffer href;
-	struct wb_buffer base;
-	struct net_url url;
 	int error;
 
 	/* Nothing without a page's location. */
@@ -903,17 +860,41 @@ images_source_value(
 		wb_buffer_release(&href);
 		return error;
 	}
+	error = images_source_text(page, element, wb_buffer_string(&href), location, found);
+	wb_buffer_release(&href);
+	return error;
+}
+
+/*
+ * Writes the location a text of an element's source names, against the base
+ * of the element's document; *found is 0 for a text that names nothing.
+ */
+static int
+images_source_text(
+	struct page *page,
+	const struct dom_element *element,
+	const char *href,
+	struct wb_buffer *location,
+	int *found)
+{
+	struct dom_document *document;
+	struct wb_buffer base;
+	struct net_url url;
+	int error;
+
+	/* Nothing without a page's location. */
+	*found = 0;
+	if (page->base == NULL)
+		return 0;
 
 	/* A source that names nothing is not the page's own location. */
-	if (page_url_blank(wb_buffer_string(&href))) {
-		wb_buffer_release(&href);
+	if (page_url_blank(href))
 		return 0;
-	}
 
 	/* The location it names, against its document's base; a source that is not a URL has none. */
 	document = element->node.document;
 	if (document == page->document) {
-		error = page_resolve_href(page, wb_buffer_string(&href), location);
+		error = page_resolve_href(page, href, location);
 	} else {
 		wb_buffer_init(&base);
 		error = bind_reflection_base(document, &url);
@@ -924,10 +905,9 @@ images_source_value(
 			error = EINVAL;
 		}
 		if (error == 0)
-			error = page_resolve_location(wb_buffer_string(&base), wb_buffer_string(&href), location);
+			error = page_resolve_location(wb_buffer_string(&base), href, location);
 		wb_buffer_release(&base);
 	}
-	wb_buffer_release(&href);
 	if (error == EINVAL)
 		return 0;
 	if (error != 0)
@@ -939,34 +919,574 @@ images_source_value(
 }
 
 /*
- * Finds the decoded image a value of an element's source names: *bitmap is
- * NULL for none, a failed one, or one still on its way.  Fails only when the
- * value cannot be resolved (ENOMEM).
+ * Reads an attribute of an element by its name without making any cell (the
+ * style thread reads it): override_name, when it is that attribute, gives the
+ * value it is read to have (dom_attribute_absent: none).  NULL when absent.
+ */
+static const struct vm_string *
+images_attribute(
+	const struct dom_element *element,
+	const char *name,
+	const struct vm_string *override_name,
+	const struct vm_string *override_value)
+{
+	if (override_name != NULL && vm_string_equal_ascii(override_name, name))
+		return override_value == dom_attribute_absent ? NULL : override_value;
+	return dom_attribute_ascii(element, name);
+}
+
+/* Writes the units of an attribute's text. */
+static int
+images_text_units(
+	const struct vm_string *value,
+	struct wb_units *units)
+{
+	struct wb_buffer text;
+	int error;
+
+	wb_units_init(units);
+	wb_buffer_init(&text);
+	error = vm_string_to_utf8(value, &text);
+	if (error == 0)
+		error = wb_utf8_to_units(text.data, text.length, units);
+	wb_buffer_release(&text);
+	if (error != 0)
+		wb_units_release(units);
+	return error;
+}
+
+/* Fills what the media queries of an element's document are tested against. */
+static void
+images_media_env(
+	const struct page *page,
+	const struct dom_element *element,
+	struct css_media_env *env)
+{
+	const struct bind_window *window;
+
+	window = element->node.document->view;
+	if (window == NULL)
+		window = page->window;
+	memset(env, 0, sizeof(*env));
+	env->resolution = 1.0f;
+	if (window != NULL) {
+		bind_window_media_env(window, env);
+		return;
+	}
+	env->width = (float)page->viewport_width;
+	env->height = (float)page->viewport_height;
+}
+
+/* Tells whether an image type (a MIME type, with its parameters) is one the decoders read; an empty one is. */
+static int
+images_type_supported(
+	const char *type)
+{
+	static const char *const supported[] = {
+		"image/png", "image/apng", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"
+	};
+	size_t length;
+	size_t index;
+	size_t at;
+	size_t start;
+
+	/* The type without its parameters and the space around it. */
+	start = 0;
+	while (type[start] == ' ' || type[start] == '\t' || type[start] == '\n' || type[start] == '\r' || type[start] == '\f')
+		start++;
+	length = start;
+	while (type[length] != '\0' && type[length] != ';')
+		length++;
+	while (length > start && (type[length - 1U] == ' ' || type[length - 1U] == '\t' || type[length - 1U] == '\n' ||
+	    type[length - 1U] == '\r' || type[length - 1U] == '\f'))
+		length--;
+	if (length == start)
+		return 1;
+
+	/* One of the supported ones, in any case. */
+	for (index = 0; index < sizeof(supported) / sizeof(supported[0]); index++) {
+		if (strlen(supported[index]) != length - start)
+			continue;
+		for (at = 0; at < length - start; at++) {
+			if (tolower((unsigned char)type[start + at]) != supported[index][at])
+				break;
+		}
+		if (at == length - start)
+			return 1;
+	}
+	return 0;
+}
+
+/* Adds an image candidate (a URL of url_length bytes, and its density or width descriptor) to a list. */
+static int
+images_candidate_add(
+	struct wb_vector *candidates,
+	const char *url,
+	size_t url_length,
+	float density,
+	int width)
+{
+	struct images_candidate candidate;
+	int error;
+
+	candidate.url = malloc(url_length + 1U);
+	if (candidate.url == NULL)
+		return ENOMEM;
+	memcpy(candidate.url, url, url_length);
+	candidate.url[url_length] = '\0';
+	candidate.density = density;
+	candidate.width = width;
+	error = wb_vector_push(candidates, &candidate);
+	if (error != 0)
+		free(candidate.url);
+	return error;
+}
+
+/* Frees the URLs of a list of candidates, and the list. */
+static void
+images_candidates_release(
+	struct wb_vector *candidates)
+{
+	struct images_candidate *candidate;
+	size_t index;
+
+	for (index = 0; index < candidates->count; index++) {
+		candidate = wb_vector_at(candidates, index);
+		free(candidate->url);
+	}
+	wb_vector_release(candidates);
+}
+
+/*
+ * Reads one descriptor of a srcset candidate (a number and w, x or h): a width, a density or a height.  *bad is set for
+ * a descriptor that is wrong, or that repeats, or that clashes with the ones before it.
  */
 static int
-images_shown(
+images_descriptor(
+	const char *text,
+	size_t length,
+	float *density,
+	int *width,
+	int *height,
+	int *bad)
+{
+	char buffer[48];
+	size_t index;
+	size_t digits;
+	char unit;
+	int seen_dot;
+	int seen_exponent;
+	int value;
+
+	if (length < 2U || length >= sizeof(buffer)) {
+		*bad = 1;
+		return 0;
+	}
+	unit = text[length - 1U];
+	length--;
+	if (unit == 'w' || unit == 'h') {
+		/* A positive integer. */
+		value = 0;
+		for (index = 0; index < length; index++) {
+			if (text[index] < '0' || text[index] > '9') {
+				*bad = 1;
+				return 0;
+			}
+			if (value < 100000000)
+				value = value * 10 + (text[index] - '0');
+		}
+		if (value <= 0) {
+			*bad = 1;
+			return 0;
+		}
+		if (unit == 'w') {
+			if (*width != 0 || *density >= 0 || *height != 0)
+				*bad = 1;
+			else
+				*width = value;
+		} else {
+			if (*height != 0 || *density >= 0)
+				*bad = 1;
+			else
+				*height = value;
+		}
+		return 0;
+	}
+	if (unit != 'x') {
+		*bad = 1;
+		return 0;
+	}
+
+	/* A floating-point number that is not negative. */
+	index = 0;
+	digits = 0;
+	seen_dot = 0;
+	seen_exponent = 0;
+	if (text[0] == '-' || text[0] == '+') {
+		*bad = 1;
+		return 0;
+	}
+	for (; index < length; index++) {
+		if (text[index] >= '0' && text[index] <= '9') {
+			digits++;
+		} else if (text[index] == '.' && !seen_dot && !seen_exponent) {
+			seen_dot = 1;
+		} else if ((text[index] == 'e' || text[index] == 'E') && !seen_exponent && digits != 0 && index + 1U < length) {
+			seen_exponent = 1;
+			if (text[index + 1U] == '-' || text[index + 1U] == '+')
+				index++;
+			if (index + 1U >= length) {
+				*bad = 1;
+				return 0;
+			}
+		} else {
+			*bad = 1;
+			return 0;
+		}
+	}
+	if (digits == 0) {
+		*bad = 1;
+		return 0;
+	}
+	if (*density >= 0 || *width != 0 || *height != 0) {
+		*bad = 1;
+		return 0;
+	}
+	memcpy(buffer, text, length);
+	buffer[length] = '\0';
+	*density = (float)strtod(buffer, NULL);
+	return 0;
+}
+
+/*
+ * Reads a srcset attribute's text into candidates (struct images_candidate: a URL, and its density, or its width
+ * when the density is negative); one with descriptors that are wrong is dropped.  0, or ENOMEM.
+ */
+static int
+images_srcset_parse(
+	const char *text,
+	struct wb_vector *candidates)
+{
+	const char *url;
+	const char *descriptor;
+	size_t url_length;
+	size_t length;
+	int parens;
+	int error;
+	int bad;
+	int width;
+	int height;
+	float density;
+	int stop;
+
+	for (;;) {
+		/* The space and commas before a candidate. */
+		while (*text == ' ' || *text == '\t' || *text == '\n' || *text == '\r' || *text == '\f' || *text == ',')
+			text++;
+		if (*text == '\0')
+			return 0;
+
+		/* Its URL, up to the next space. */
+		url = text;
+		while (*text != '\0' && *text != ' ' && *text != '\t' && *text != '\n' && *text != '\r' && *text != '\f')
+			text++;
+		url_length = (size_t)(text - url);
+		bad = 0;
+		width = 0;
+		height = 0;
+		density = -1.0f;
+		if (url_length != 0 && url[url_length - 1U] == ',') {
+			/* A URL that ends with commas has no descriptors. */
+			while (url_length != 0 && url[url_length - 1U] == ',')
+				url_length--;
+		} else {
+			/* Its descriptors, up to the next comma outside parentheses. */
+			parens = 0;
+			stop = 0;
+			while (!stop) {
+				while (*text == ' ' || *text == '\t' || *text == '\n' || *text == '\r' || *text == '\f')
+					text++;
+				descriptor = text;
+				while (*text != '\0' && !(parens == 0 && (*text == ',' || *text == ' ' || *text == '\t' || *text == '\n' ||
+				    *text == '\r' || *text == '\f'))) {
+					if (*text == '(')
+						parens++;
+					else if (*text == ')' && parens > 0)
+						parens--;
+					text++;
+				}
+				length = (size_t)(text - descriptor);
+				if (length != 0) {
+					error = images_descriptor(descriptor, length, &density, &width, &height, &bad);
+					if (error != 0)
+						return error;
+				}
+				if (*text == ',') {
+					text++;
+					stop = 1;
+				} else if (*text == '\0') {
+					stop = 1;
+				}
+			}
+		}
+
+		/* A height alone, or a wrong descriptor, drops the candidate. */
+		if (height != 0 && width == 0)
+			bad = 1;
+		if (bad || url_length == 0)
+			continue;
+		if (width != 0)
+			density = -1.0f;
+		else if (density < 0)
+			density = 1.0f;
+		error = images_candidate_add(candidates, url, url_length, density, width);
+		if (error != 0)
+			return error;
+	}
+}
+
+/*
+ * Writes the location of the picture an element shows: the source of an <object>'s data, an element's src, and an
+ * <img>'s selected source (its srcset and sizes, or those of the first <source> of its <picture> that applies, the
+ * candidate of the density that fits the window).  *density is the picture's pixels per CSS pixel, *found 0 when
+ * none is selected, and *responsive (may be NULL) set to 1 when the choice depends on the window's size.
+ * override_name and override_value read one attribute as if it had that value (dom_attribute_absent: none).
+ */
+static int
+images_select(
 	struct page *page,
 	const struct dom_element *element,
-	const struct vm_string *value,
-	const struct img_bitmap **bitmap)
+	const struct vm_string *override_name,
+	const struct vm_string *override_value,
+	struct wb_buffer *location,
+	float *density,
+	int *found,
+	int *responsive)
+{
+	const struct vm_string *srcset;
+	const struct vm_string *sizes;
+	const struct vm_string *src;
+	const struct vm_string *value;
+	const struct dom_node *child;
+	const struct dom_element *source;
+	struct css_media_env env;
+	struct wb_vector candidates;
+	struct images_candidate *candidate;
+	struct images_candidate chosen;
+	struct wb_buffer text;
+	struct wb_units units;
+	float width;
+	float wanted;
+	float best;
+	float low_density;
+	size_t index;
+	size_t at;
+	size_t low;
+	int in_picture;
+	int own;
+	int error;
+	int matches;
+
+	*found = 0;
+	*density = 1.0f;
+	if (responsive != NULL)
+		*responsive = 0;
+
+	/* The plain source: an <object>'s data, or any other element's src. */
+	in_picture = element->node.parent != NULL && dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE);
+	srcset = NULL;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG)
+		srcset = images_attribute(element, "srcset", override_name, override_value);
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || (srcset == NULL && !in_picture)) {
+		value = images_attribute(element, element->tag == DOM_TAG_OBJECT ? "data" : "src", override_name, override_value);
+		if (value == NULL)
+			return 0;
+		return images_source_value(page, element, value, location, found);
+	}
+
+	/* The environment the selection reads, and the source set: a <source> of the <picture> that applies, or the <img>'s own. */
+	if (responsive != NULL)
+		*responsive = 1;
+	images_media_env(page, element, &env);
+	sizes = images_attribute(element, "sizes", override_name, override_value);
+	own = 1;
+	if (in_picture) {
+		for (child = element->node.parent->first_child; child != NULL && child != &element->node; child = child->next) {
+			if (!dom_element_is(child, DOM_NS_HTML, DOM_TAG_SOURCE))
+				continue;
+			source = (const struct dom_element *)child;
+			value = dom_attribute_ascii(source, "srcset");
+			if (value == NULL)
+				continue;
+			value = dom_attribute_ascii(source, "media");
+			if (value != NULL) {
+				error = images_text_units(value, &units);
+				if (error != 0)
+					return error;
+				matches = 1;
+				if (units.length != 0)
+					error = css_media_text_matches(units.data, units.length, &env, &matches);
+				wb_units_release(&units);
+				if (error != 0)
+					return error;
+				if (!matches)
+					continue;
+			}
+			value = dom_attribute_ascii(source, "type");
+			if (value != NULL) {
+				wb_buffer_init(&text);
+				error = vm_string_to_utf8(value, &text);
+				matches = error == 0 && images_type_supported(wb_buffer_string(&text));
+				wb_buffer_release(&text);
+				if (error != 0)
+					return error;
+				if (!matches)
+					continue;
+			}
+
+			/* The first that applies is the source set, if it holds a candidate. */
+			wb_vector_init(&candidates, sizeof(struct images_candidate));
+			wb_buffer_init(&text);
+			error = vm_string_to_utf8(dom_attribute_ascii(source, "srcset"), &text);
+			if (error == 0)
+				error = images_srcset_parse(wb_buffer_string(&text), &candidates);
+			wb_buffer_release(&text);
+			if (error != 0) {
+				images_candidates_release(&candidates);
+				return error;
+			}
+			if (candidates.count == 0) {
+				images_candidates_release(&candidates);
+				continue;
+			}
+			sizes = dom_attribute_ascii(source, "sizes");
+			own = 0;
+			break;
+		}
+	}
+	if (own) {
+		wb_vector_init(&candidates, sizeof(struct images_candidate));
+		if (srcset != NULL) {
+			wb_buffer_init(&text);
+			error = vm_string_to_utf8(srcset, &text);
+			if (error == 0)
+				error = images_srcset_parse(wb_buffer_string(&text), &candidates);
+			wb_buffer_release(&text);
+			if (error != 0) {
+				images_candidates_release(&candidates);
+				return error;
+			}
+		}
+
+		/* The <img>'s src is the 1x candidate when no other is 1x or has a width. */
+		src = images_attribute(element, "src", override_name, override_value);
+		if (src != NULL && src->length != 0) {
+			matches = 1;
+			for (index = 0; index < candidates.count; index++) {
+				candidate = wb_vector_at(&candidates, index);
+				if (candidate->width != 0 || candidate->density == 1.0f)
+					matches = 0;
+			}
+			if (matches) {
+				wb_buffer_init(&text);
+				error = vm_string_to_utf8(src, &text);
+				if (error == 0)
+					error = images_candidate_add(&candidates, wb_buffer_string(&text), text.length, 1.0f, 0);
+				wb_buffer_release(&text);
+				if (error != 0) {
+					images_candidates_release(&candidates);
+					return error;
+				}
+			}
+		}
+	}
+
+	/* The width a source size of the <img> gives (the window's, without sizes). */
+	width = env.width;
+	for (index = 0; index < candidates.count; index++) {
+		candidate = wb_vector_at(&candidates, index);
+		if (candidate->width != 0)
+			break;
+	}
+	if (index < candidates.count && sizes != NULL) {
+		error = images_text_units(sizes, &units);
+		if (error == 0) {
+			error = css_sizes_text_width(units.data, units.length, &env, &width);
+			wb_units_release(&units);
+		}
+		if (error != 0) {
+			images_candidates_release(&candidates);
+			return error;
+		}
+	}
+
+	/* The densities of the candidates that have a width. */
+	for (index = 0; index < candidates.count; index++) {
+		candidate = wb_vector_at(&candidates, index);
+		if (candidate->width != 0)
+			candidate->density = width > 0 ? (float)candidate->width / width : 1.0f;
+	}
+
+	/* The first of the smallest density that is at least the window's, else the first of the largest. */
+	wanted = env.resolution > 0 ? env.resolution : 1.0f;
+	at = candidates.count;
+	low = candidates.count;
+	best = 0;
+	low_density = 0;
+	for (index = 0; index < candidates.count; index++) {
+		candidate = wb_vector_at(&candidates, index);
+		if (candidate->density >= wanted) {
+			if (at == candidates.count || candidate->density < best) {
+				at = index;
+				best = candidate->density;
+			}
+		} else if (low == candidates.count || candidate->density > low_density) {
+			low = index;
+			low_density = candidate->density;
+		}
+	}
+	if (at == candidates.count)
+		at = low;
+	if (at == candidates.count) {
+		images_candidates_release(&candidates);
+		return 0;
+	}
+	chosen = *(struct images_candidate *)wb_vector_at(&candidates, at);
+
+	/* The chosen URL's location. */
+	error = images_source_text(page, element, chosen.url, location, found);
+	if (error == 0 && *found)
+		*density = chosen.density > 0 ? chosen.density : 1.0f;
+	images_candidates_release(&candidates);
+	return error;
+}
+
+/*
+ * Finds the decoded picture an element shows and its density: *bitmap is NULL for none, a failed one, or one still
+ * on its way.  override_name and override_value are as for images_select.  Fails only for ENOMEM.
+ */
+static int
+images_picture(
+	struct page *page,
+	const struct dom_element *element,
+	const struct vm_string *override_name,
+	const struct vm_string *override_value,
+	const struct img_bitmap **bitmap,
+	float *density)
 {
 	struct page_image *image;
 	struct wb_buffer location;
 	int found;
 	int error;
 
-	/* The location the value names. */
 	*bitmap = NULL;
-	if (value == NULL)
-		return 0;
+	*density = 1.0f;
 	wb_buffer_init(&location);
-	error = images_source_value(page, element, value, &location, &found);
+	error = images_select(page, element, override_name, override_value, &location, density, &found, NULL);
 	if (error != 0 || !found) {
 		wb_buffer_release(&location);
 		return error;
 	}
-
-	/* The image of that location, when it was decoded. */
 	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
 	wb_buffer_release(&location);
 	if (image != NULL && !image->failed && !images_on_way(image))
@@ -1152,21 +1672,24 @@ images_index_make(
 static int
 images_load(
 	struct page *page,
-	const struct dom_element *element,
-	const struct vm_string *src)
+	const struct dom_element *element)
 {
 	struct wb_buffer location;
 	struct page_image *known;
+	float density;
+	int responsive;
 	int found;
 	int error;
 
-	/* The source's location; an element without one loads nothing. */
+	/* The source's location (the picture the element selects); an element without one loads nothing. */
 	wb_buffer_init(&location);
-	error = images_source(page, element, src, &location, &found);
+	error = images_select(page, element, NULL, NULL, &location, &density, &found, &responsive);
 	if (error != 0 || !found) {
 		wb_buffer_release(&location);
 		return error;
 	}
+	if (responsive)
+		page->images_responsive = 1;
 
 	/* The location's image, fetched when it is new. */
 	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
@@ -2181,8 +2704,9 @@ page_image_host(
 {
 	struct page *page;
 	struct page_image *image;
-	struct vm_string *src;
 	struct wb_buffer location;
+	float density;
+	int responsive;
 	int known;
 	int found;
 	int error;
@@ -2195,14 +2719,14 @@ page_image_host(
 		return 0;
 
 	/* The source's location; an image without one has nothing to load. */
-	src = vm_atom_from_ascii(page->heap, "src");
-	if (src == NULL)
-		return ENOMEM;
 	wb_buffer_init(&location);
-	error = images_source(page, element, src, &location, &found);
+	error = images_select(page, element, NULL, NULL, &location, &density, &found, &responsive);
+	if (error == 0 && responsive)
+		page->images_responsive = 1;
 	if (error == 0 && !found) {
-		/* An image with a src attribute that names nothing fails at once, and its error event fires. */
-		if (dom_element_find_attribute(element, DOM_NS_NONE, src) != NULL && page->base != NULL) {
+		/* An image with a src or srcset attribute (or in a <picture>) that names nothing fails at once, and its error event fires. */
+		if ((dom_attribute_ascii(element, "src") != NULL || dom_attribute_ascii(element, "srcset") != NULL ||
+		    (element->node.parent != NULL && dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE))) && page->base != NULL) {
 			if (restart || !element->image_watched)
 				error = images_watch(page, element, IMAGES_NO_LOCATION, IMAGES_MODE_NONE, images_element_origin(page, element));
 			if (error == 0 && state != NULL)
@@ -2241,8 +2765,9 @@ page_image_host(
 			state->state = BIND_IMAGE_BROKEN;
 		} else {
 			state->state = BIND_IMAGE_LOADED;
-			state->width = image->bitmap.width;
-			state->height = image->bitmap.height;
+			/* The size in CSS pixels (the small addition keeps a density that is a rounded ratio from dropping a pixel). */
+			state->width = (int)floorf((float)image->bitmap.width / density + 0.001f);
+			state->height = (int)floorf((float)image->bitmap.height / density + 0.001f);
 		}
 	}
 	return 0;
@@ -2812,18 +3337,15 @@ images_of_element(
 	struct page *page,
 	const struct dom_element *element)
 {
-	struct vm_string *src;
 	struct wb_buffer location;
 	struct page_image *image;
+	float density;
 	int found;
 	int error;
 
 	/* The source's location, and what the table has for it. */
-	src = vm_atom_from_ascii(page->heap, "src");
-	if (src == NULL)
-		return NULL;
 	wb_buffer_init(&location);
-	error = images_source(page, element, src, &location, &found);
+	error = images_select(page, element, NULL, NULL, &location, &density, &found, NULL);
 	if (error != 0 || !found) {
 		wb_buffer_release(&location);
 		return NULL;

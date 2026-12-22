@@ -4301,6 +4301,21 @@ prelude_set_transition_hook(
 	return 0;
 }
 
+/* Fills what a media query of the window is tested against. */
+void
+bind_window_media_env(
+	const struct bind_window *window,
+	struct css_media_env *env)
+{
+	env->width = (float)window->viewport_exact_width;
+	env->height = (float)window->viewport_exact_height;
+	env->dark = window->dark;
+	env->resolution = (float)window->device_scale;
+	env->device_width = (float)window->screen_width;
+	env->device_height = (float)window->screen_height;
+	env->scripting = (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0;
+}
+
 /*
  * mediaMatches(text): whether a media query list holds at the window's
  * viewport and color scheme (what matchMedia reports).
@@ -4346,13 +4361,7 @@ prelude_media_matches(
 
 	/* The list tested at the viewport, the resolution and the screen. */
 	matches = 0;
-	env.width = (float)window->viewport_exact_width;
-	env.height = (float)window->viewport_exact_height;
-	env.dark = window->dark;
-	env.resolution = (float)window->device_scale;
-	env.device_width = (float)window->screen_width;
-	env.device_height = (float)window->screen_height;
-	env.scripting = (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0;
+	bind_window_media_env(window, &env);
 	status = css_media_text_matches(units.data, units.length, &env, &matches);
 	wb_units_release(&units);
 	if (status != 0)

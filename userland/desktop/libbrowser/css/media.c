@@ -155,7 +155,8 @@ static int media_query_holds(const struct css_media_query *query, const struct c
 static size_t media_skip_space(const struct css_token *tokens, size_t count, size_t index);
 static size_t media_close(const struct css_token *tokens, size_t count, size_t open);
 static int media_or_splits(const struct css_token *tokens, size_t count, size_t index, int depth, size_t start);
-static int media_calc_sum(const struct css_token *tokens, size_t count, size_t *index, int depth, float *value, int *is_length);
+static int media_calc_sum(const struct css_token *tokens, size_t count, size_t *index, int depth, const struct css_media_env *env, float *value, int *is_length);
+static int media_length_unit(const struct css_token *token, const struct css_media_env *env, float *value);
 
 /*
  * Reads a media query list into the arena.
@@ -304,6 +305,137 @@ css_media_text_matches(
 		*matches = css_media_matches(parsed, env);
 	wb_arena_release(&arena);
 	return error;
+}
+
+/*
+ * Reads a sizes attribute (a list of "(media condition) length" entries
+ * and a last length) written as text, and gives the width in pixels of the
+ * first entry whose condition holds; with none, the viewport's width.
+ * An entry that is not understood or has a negative length is skipped.
+ * Returns 0, or ENOMEM.
+ */
+int
+css_sizes_text_width(
+	const uint16_t *units,
+	size_t length,
+	const struct css_media_env *env,
+	float *width)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	size_t count;
+	size_t start;
+	size_t end;
+	size_t last;
+	size_t open;
+	size_t media_end;
+	size_t index;
+	size_t scan;
+	int depth;
+	int error;
+	int is_length;
+	int found;
+	int holds;
+	float size;
+	struct css_media *parsed;
+
+	/* The default is the viewport. */
+	*width = env->width;
+	wb_arena_init(&arena, 1024);
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error != 0) {
+		wb_arena_release(&arena);
+		return error;
+	}
+	if (count > 0)
+		count--;
+
+	/* Each entry runs to the next comma outside any group. */
+	found = 0;
+	start = 0;
+	while (start <= count && !found) {
+		depth = 0;
+		end = start;
+		while (end < count) {
+			if (tokens[end].type == CSS_TOKEN_OPEN_PAREN || tokens[end].type == CSS_TOKEN_FUNCTION)
+				depth++;
+			else if (tokens[end].type == CSS_TOKEN_CLOSE_PAREN && depth > 0)
+				depth--;
+			else if (tokens[end].type == CSS_TOKEN_COMMA && depth == 0)
+				break;
+			end++;
+		}
+
+		/* The last component of the entry is its length. */
+		last = end;
+		while (last > start && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
+			last--;
+		if (last > start) {
+			open = last - 1U;
+			if (tokens[open].type == CSS_TOKEN_CLOSE_PAREN) {
+				depth = 0;
+				scan = last;
+				open = last;
+				while (scan > start) {
+					scan--;
+					if (tokens[scan].type == CSS_TOKEN_CLOSE_PAREN) {
+						depth++;
+					} else if (tokens[scan].type == CSS_TOKEN_OPEN_PAREN ||
+					    tokens[scan].type == CSS_TOKEN_FUNCTION) {
+						depth--;
+						if (depth == 0) {
+							open = scan;
+							break;
+						}
+					}
+				}
+			}
+			size = 0;
+			is_length = 0;
+			if (open < last) {
+				if (tokens[open].type == CSS_TOKEN_DIMENSION && open == last - 1U) {
+					is_length = media_length_unit(&tokens[open], env, &size) == 0;
+				} else if (tokens[open].type == CSS_TOKEN_NUMBER && open == last - 1U) {
+					is_length = tokens[open].number == 0;
+					size = 0;
+				} else if (tokens[open].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[open], "calc")) {
+					int calc_length;
+
+					index = open + 1U;
+					calc_length = 0;
+					is_length = media_calc_sum(tokens, last, &index, 0, env, &size, &calc_length) == 0 &&
+					    calc_length &&
+					    media_skip_space(tokens, last, index) == last - 1U;
+				}
+			}
+			if (is_length && size < 0)
+				is_length = 0;
+
+			/* What comes before the length is the entry's condition. */
+			if (is_length) {
+				media_end = open;
+				while (media_end > start && tokens[media_end - 1U].type == CSS_TOKEN_WHITESPACE)
+					media_end--;
+				index = media_skip_space(tokens, media_end, start);
+				if (index >= media_end) {
+					found = 1;
+				} else {
+					error = css_media_parse(&arena, tokens + start, media_end - start, NULL, &parsed);
+					if (error == ENOMEM) {
+						wb_arena_release(&arena);
+						return ENOMEM;
+					}
+					holds = error == 0 && css_media_matches(parsed, env);
+					found = holds;
+				}
+				if (found)
+					*width = size;
+			}
+		}
+		start = end + 1U;
+	}
+	wb_arena_release(&arena);
+	return 0;
 }
 
 /*
@@ -836,7 +968,7 @@ media_value(
 		int error;
 
 		index++;
-		error = media_calc_sum(tokens, count, &index, 0, &result, &is_length);
+		error = media_calc_sum(tokens, count, &index, 0, NULL, &result, &is_length);
 		if (error != 0 || !is_length)
 			return EINVAL;
 		index = media_skip_space(tokens, count, index);
@@ -1239,19 +1371,97 @@ media_or_splits(
 	return 1;
 }
 
-/* Reads a calc() term: a number, a length (px, em, rem) or a parenthesized sum. */
+/*
+ * Reads a dimension token as a length in pixels: the absolute units, em
+ * and rem at the initial size, and (with an environment) the viewport
+ * units.  Returns EINVAL for any other unit.
+ */
+static int
+media_length_unit(
+	const struct css_token *token,
+	const struct css_media_env *env,
+	float *value)
+{
+	struct css_token rest;
+	float number;
+	float scale;
+
+	number = (float)token->number;
+	if (css_ident_equal(token, "px")) {
+		*value = number;
+		return 0;
+	}
+	if (css_ident_equal(token, "em") || css_ident_equal(token, "rem")) {
+		*value = number * MEDIA_EM_PIXELS;
+		return 0;
+	}
+	if (css_ident_equal(token, "ex") || css_ident_equal(token, "ch")) {
+		*value = number * MEDIA_EM_PIXELS * 0.5f;
+		return 0;
+	}
+	if (css_ident_equal(token, "cm")) {
+		*value = number * 96.0f / 2.54f;
+		return 0;
+	}
+	if (css_ident_equal(token, "mm")) {
+		*value = number * 96.0f / 25.4f;
+		return 0;
+	}
+	if (css_ident_equal(token, "q")) {
+		*value = number * 96.0f / 101.6f;
+		return 0;
+	}
+	if (css_ident_equal(token, "in")) {
+		*value = number * 96.0f;
+		return 0;
+	}
+	if (css_ident_equal(token, "pt")) {
+		*value = number * 96.0f / 72.0f;
+		return 0;
+	}
+	if (css_ident_equal(token, "pc")) {
+		*value = number * 16.0f;
+		return 0;
+	}
+
+	/* The viewport units (with the d, s and l forms of the same size). */
+	if (env == NULL)
+		return EINVAL;
+	rest = *token;
+	if (rest.length >= 3U && (rest.text[1] == 'v' || rest.text[1] == 'V') &&
+	    (rest.text[0] == 'd' || rest.text[0] == 'D' ||
+	     rest.text[0] == 's' || rest.text[0] == 'S' ||
+	     rest.text[0] == 'l' || rest.text[0] == 'L')) {
+		rest.text++;
+		rest.length--;
+	}
+	if (css_ident_equal(&rest, "vw"))
+		scale = env->width;
+	else if (css_ident_equal(&rest, "vh"))
+		scale = env->height;
+	else if (css_ident_equal(&rest, "vmin"))
+		scale = env->width < env->height ? env->width : env->height;
+	else if (css_ident_equal(&rest, "vmax"))
+		scale = env->width > env->height ? env->width : env->height;
+	else
+		return EINVAL;
+	*value = number * scale / 100.0f;
+	return 0;
+}
+
+/* Reads a calc() term: a number, a length or a parenthesized sum. */
 static int
 media_calc_atom(
 	const struct css_token *tokens,
 	size_t count,
 	size_t *index,
 	int depth,
+	const struct css_media_env *env,
 	float *value,
 	int *is_length)
 {
 	const struct css_token *token;
 	int error;
-	int is_word;
 
 	/* The token. */
 	*index = media_skip_space(tokens, count, *index);
@@ -1269,17 +1479,9 @@ media_calc_atom(
 
 	/* A length. */
 	if (token->type == CSS_TOKEN_DIMENSION) {
-		is_word = css_ident_equal(token, "px");
-		if (is_word) {
-			*value = (float)token->number;
-		} else {
-			is_word = css_ident_equal(token, "em");
-			if (!is_word)
-				is_word = css_ident_equal(token, "rem");
-			if (!is_word)
-				return EINVAL;
-			*value = (float)token->number * MEDIA_EM_PIXELS;
-		}
+		error = media_length_unit(token, env, value);
+		if (error != 0)
+			return error;
 		*is_length = 1;
 		(*index)++;
 		return 0;
@@ -1288,7 +1490,7 @@ media_calc_atom(
 	/* A group, or a nested calc(). */
 	if (token->type == CSS_TOKEN_OPEN_PAREN || (token->type == CSS_TOKEN_FUNCTION && css_ident_equal(token, "calc"))) {
 		(*index)++;
-		error = media_calc_sum(tokens, count, index, depth + 1, value, is_length);
+		error = media_calc_sum(tokens, count, index, depth + 1, env, value, is_length);
 		if (error != 0)
 			return error;
 		*index = media_skip_space(tokens, count, *index);
@@ -1309,6 +1511,7 @@ media_calc_product(
 	size_t count,
 	size_t *index,
 	int depth,
+	const struct css_media_env *env,
 	float *value,
 	int *is_length)
 {
@@ -1317,7 +1520,7 @@ media_calc_product(
 	int error;
 	uint32_t operator;
 
-	error = media_calc_atom(tokens, count, index, depth, value, is_length);
+	error = media_calc_atom(tokens, count, index, depth, env, value, is_length);
 	if (error != 0)
 		return error;
 	for (;;) {
@@ -1327,7 +1530,7 @@ media_calc_product(
 			return 0;
 		operator = tokens[*index].delim;
 		(*index)++;
-		error = media_calc_atom(tokens, count, index, depth, &other, &other_length);
+		error = media_calc_atom(tokens, count, index, depth, env, &other, &other_length);
 		if (error != 0)
 			return error;
 		if (operator == '*') {
@@ -1350,6 +1553,7 @@ media_calc_sum(
 	size_t count,
 	size_t *index,
 	int depth,
+	const struct css_media_env *env,
 	float *value,
 	int *is_length)
 {
@@ -1358,7 +1562,7 @@ media_calc_sum(
 	int error;
 	uint32_t operator;
 
-	error = media_calc_product(tokens, count, index, depth, value, is_length);
+	error = media_calc_product(tokens, count, index, depth, env, value, is_length);
 	if (error != 0)
 		return error;
 	for (;;) {
@@ -1368,7 +1572,7 @@ media_calc_sum(
 			return 0;
 		operator = tokens[*index].delim;
 		(*index)++;
-		error = media_calc_product(tokens, count, index, depth, &other, &other_length);
+		error = media_calc_product(tokens, count, index, depth, env, &other, &other_length);
 		if (error != 0)
 			return error;
 		if (other_length != *is_length)

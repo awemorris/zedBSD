@@ -1063,6 +1063,9 @@ void bind_window_set_viewport_exact(struct bind_window *window, int width, int h
 void bind_window_set_device_scale(struct bind_window *window, double scale);
 /* The screen's size in CSS pixels (0 and 0: not known, the viewport stands for it). */
 void bind_window_set_screen(struct bind_window *window, int width, int height);
+/* Fills what a media query of the window is tested against (its viewport, color scheme, resolution, screen and scripting). */
+struct css_media_env;
+void bind_window_media_env(const struct bind_window *window, struct css_media_env *env);
 /* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
 /* Asks for a rendering update when an IntersectionObserver watches something in the window and none runs (the scroll, the layout or the document changed). 0 or ENOMEM. */

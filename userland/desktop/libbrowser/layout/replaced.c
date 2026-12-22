@@ -71,8 +71,8 @@ layout_replaced_size(
 	natural_height = 0;
 	has_ratio = 0;
 	if (box->image != NULL) {
-		natural_width = layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff);
-		natural_height = layout_from_px((float)img_natural_height(box->image) * box->style->zoom_eff);
+		natural_width = layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff / layout_image_density(box));
+		natural_height = layout_from_px((float)img_natural_height(box->image) * box->style->zoom_eff / layout_image_density(box));
 		has_ratio = !box->image->no_ratio;
 	}
 

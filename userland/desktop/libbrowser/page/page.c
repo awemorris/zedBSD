@@ -1052,6 +1052,12 @@ page_set_viewport(
 	int width,
 	int height)
 {
+	/* The images that chose their picture by the viewport's size choose again when it changes (a box made before keeps the old one). */
+	if (page->images_responsive && (page->viewport_width != width || page->viewport_height != height)) {
+		page->images_whole_generation++;
+		dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	}
+
 	/* The size a script's question lays the page out at, and the window object's. */
 	page->viewport_width = width;
 	page->viewport_height = height;
