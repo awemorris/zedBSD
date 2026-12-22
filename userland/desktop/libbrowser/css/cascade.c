@@ -4102,10 +4102,18 @@ cascade_compute(
 		style->current_colors |= 1U << 5;
 	}
 
-	/* And in a gradient stop's color. */
+	/* And in a gradient stop's color and a filter primitive's flood and lighting colors. */
 	if (style->stop_color == CSS_CURRENT_COLOR) {
 		style->stop_color = style->color;
 		style->current_colors |= 1U << 6;
+	}
+	if (style->flood_color == CSS_CURRENT_COLOR) {
+		style->flood_color = style->color;
+		style->current_colors |= 1U << 7;
+	}
+	if (style->lighting_color == CSS_CURRENT_COLOR) {
+		style->lighting_color = style->color;
+		style->current_colors |= 1U << 8;
 	}
 
 	/* And in the stops of the gradients of the background, the mask, the border image and shape-outside. */
@@ -4378,6 +4386,9 @@ css_initial_style(
 	style->stroke_miterlimit = 4.0f;
 	style->stop_color = 0xff000000U;
 	style->stop_opacity = 1.0f;
+	style->flood_color = 0xff000000U;
+	style->flood_opacity = 1.0f;
+	style->lighting_color = 0xffffffffU;
 	style->background_color = 0;
 	style->background_image = NULL;
 	style->background_more = NULL;
@@ -4851,6 +4862,15 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "stop-opacity");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_value(&units, "stop-opacity", value);
+		value = dom_attribute_ascii(element, "flood-color");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "flood-color", value);
+		value = dom_attribute_ascii(element, "flood-opacity");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "flood-opacity", value);
+		value = dom_attribute_ascii(element, "lighting-color");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "lighting-color", value);
 	}
 
 	/* An svg element's width and height are presentation attributes too, so a percentage is one of the containing block. */
@@ -13263,6 +13283,15 @@ cascade_apply(
 	case CSS_PROP_STOP_OPACITY:
 		style->stop_opacity = value->number;
 		break;
+	case CSS_PROP_FLOOD_COLOR:
+		style->flood_color = value->color;
+		break;
+	case CSS_PROP_FLOOD_OPACITY:
+		style->flood_opacity = value->number;
+		break;
+	case CSS_PROP_LIGHTING_COLOR:
+		style->lighting_color = value->color;
+		break;
 	case CSS_PROP_STROKE_WIDTH:
 		style->stroke_width = cascade_length(engine, value, style->font_size);
 		break;
@@ -14145,6 +14174,15 @@ cascade_inherit(
 		break;
 	case CSS_PROP_STOP_OPACITY:
 		style->stop_opacity = parent->stop_opacity;
+		break;
+	case CSS_PROP_FLOOD_COLOR:
+		style->flood_color = (parent->current_colors & (1U << 7)) != 0U ? CSS_CURRENT_COLOR : parent->flood_color;
+		break;
+	case CSS_PROP_FLOOD_OPACITY:
+		style->flood_opacity = parent->flood_opacity;
+		break;
+	case CSS_PROP_LIGHTING_COLOR:
+		style->lighting_color = (parent->current_colors & (1U << 8)) != 0U ? CSS_CURRENT_COLOR : parent->lighting_color;
 		break;
 	case CSS_PROP_FILL_RULE:
 		style->fill_rule = parent->fill_rule;
@@ -15840,6 +15878,12 @@ cascade_animation_mix(
 		return 1;
 	case CSS_PROP_STOP_COLOR:
 		style->stop_color = cascade_color_mix_current(from->stop_color, to->stop_color, share, style);
+		return 1;
+	case CSS_PROP_FLOOD_COLOR:
+		style->flood_color = cascade_color_mix_current(from->flood_color, to->flood_color, share, style);
+		return 1;
+	case CSS_PROP_LIGHTING_COLOR:
+		style->lighting_color = cascade_color_mix_current(from->lighting_color, to->lighting_color, share, style);
 		return 1;
 	case CSS_PROP_VISIBILITY:
 		/* Between visible and another value it is visible, but at the ends. */

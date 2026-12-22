@@ -471,6 +471,9 @@ enum css_property {
 	CSS_PROP_DOMINANT_BASELINE,
 	CSS_PROP_STOP_COLOR,
 	CSS_PROP_STOP_OPACITY,
+	CSS_PROP_FLOOD_COLOR,
+	CSS_PROP_FLOOD_OPACITY,
+	CSS_PROP_LIGHTING_COLOR,
 	CSS_PROP_TABLE_LAYOUT,
 	/* The individual transform properties: translate (x, y, z), rotate (axis and angle) and scale (x, y, z). */
 	CSS_PROP_TRANSLATE_X,

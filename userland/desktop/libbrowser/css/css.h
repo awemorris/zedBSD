@@ -1395,6 +1395,10 @@ struct css_style {
 	/* A gradient stop's color (currentcolor made the element's color) and opacity (neither inherited). */
 	uint32_t stop_color;
 	float stop_opacity;
+	/* A filter primitive's flood color and opacity and its lighting color (currentcolor made the element's color; none inherited). */
+	uint32_t flood_color;
+	float flood_opacity;
+	uint32_t lighting_color;
 	/*
 	 * text-shadow (inherited): the first text_shadow_count shadows in their declared order, the first drawn on top (the rest
 	 * zeroed).  A color may be CSS_CURRENT_COLOR, which each user resolves against its own text's color.
@@ -1447,7 +1451,7 @@ struct css_style {
 	/*
 	 * The colors that were currentcolor before the cascade put the color in (a transition compares the keyword, not the color,
 	 * and inherit passes on the keyword): bits 0 to 3 the border sides, bit 4 the background color, bit 5 the outline's color,
-	 * bit 6 the stop color; then bit n of each list, its n-th item's color (the box shadows, the filters' drop shadows, the
+	 * bit 6 the stop color, bit 7 the flood color, bit 8 the lighting color; then bit n of each list, its n-th item's color (the box shadows, the filters' drop shadows, the
 	 * backdrop filters' drop shadows).
 	 */
 	unsigned current_colors;
