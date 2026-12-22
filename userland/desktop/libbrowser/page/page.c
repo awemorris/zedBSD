@@ -122,6 +122,12 @@ static int page_styles_reusable(const struct page *page);
 static void page_styles_settle(struct page *page);
 static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
+static void page_style_painted(void *context, struct dom_element *element);
+static int page_paint_patch_work(void *argument);
+static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, size_t *found);
+static size_t page_paint_marked(const struct dom_document *document);
+static int page_paint_patch_box(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
+static int page_paint_patch_texts(struct layout_tree *tree, struct layout_box *box, const struct layout_box *element_box, const struct css_style *from, int depth);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 static int page_tree_work(void *argument);
 static int page_list_work(void *argument);
@@ -1413,6 +1419,8 @@ page_layout_run(
 	size_t old_iframes;
 	uint32_t old_transition;
 	uint32_t old_visits;
+	int patched;
+	int gated;
 
 	/* A failed rebuild must leave the prior complete layout's image generation intact. */
 	old_laid_out_images = page->laid_out_images;
@@ -1477,7 +1485,22 @@ page_layout_run(
 	args.width = width;
 	args.height = height;
 	args.replaced = NULL;
-	if (page_layout_gate(page, width, height, &frames, &iframes)) {
+	gated = page_layout_gate(page, width, height, &frames, &iframes);
+
+	/*
+	 * The elements whose styles came out different only in what is painted of their boxes: their boxes in the tree that stands
+	 * take the new values (on the style thread, which owns the tree).  When one of them cannot, the page is laid out (the boxes
+	 * of those elements, the ones given new values with them, are not taken from the tree: their marks say so).
+	 */
+	patched = 0;
+	if (gated && (page->document->node.change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U) {
+		error = page_lend(page, page_paint_patch_work, page);
+		if (error == 0)
+			patched = 1;
+		else
+			gated = 0;
+	}
+	if (gated) {
 		/* Every sheet and font is in: document.fonts.ready is resolved at the page's next turn (it may run a script). */
 		if (!page->document->fonts_settled && !page_sheets_pending(page) && !page_fonts_pending(page))
 			page->fonts_ready_due = 1;
@@ -1504,6 +1527,12 @@ page_layout_run(
 		page->laid_out_iframes = iframes;
 		page->laid_out_transition = page->transition_generation;
 		page->laid_out_visits = page->visits_generation;
+
+		/* The display list was made of the boxes as they were painted before some took new values. */
+		if (patched && page->painted) {
+			paint_release(&page->paint);
+			page->painted = 0;
+		}
 
 		/*
 		 * With the cache being verified, the tree is compared with one made
@@ -1543,9 +1572,14 @@ page_layout_run(
 			page->layout_serial++;
 		}
 
+		/*
+		 * The animation and transition events, for a transition that runs, and for the boxes that took new values: the
+		 * transitions of what is only painted are told by the values of the boxes (a transition the page does not move
+		 * ends as it starts).  The marks of what was painted differently go with the layout ones.
+		 */
 		page_frames_fonts_unpainted(page, page->document, &page->layout);
 		page_styles_settle(page);
-		if (css_motions_running(page->motions))
+		if (patched || css_motions_running(page->motions))
 			page_animations_sync(page);
 		dom_changes_clear_layout(page->document);
 		page->layout_gated = 1;
@@ -2258,6 +2292,7 @@ page_layout_verify(
 		/* It tells of the styles that change from now on, as the engine it takes the place of did (the layout is marked by them). */
 		css_engine_set_restyling(page->css, page_style_restyling, page);
 		css_engine_set_changed(page->css, page_style_changed, page);
+		css_engine_set_painted(page->css, page_style_painted, page);
 		if (replaced != NULL)
 			*replaced = 1;
 	} else {
@@ -3589,6 +3624,215 @@ page_style_changed(
 	(void)page;
 }
 
+/* Marks an element whose style came out different only in what is painted of its box, for the box to take the new values (page_paint_patch_work). */
+static void
+page_style_painted(
+	void *context,
+	struct dom_element *element)
+{
+	struct page *page;
+
+	page = context;
+	dom_changes_mark_paint(&element->node);
+	(void)page;
+}
+
+/*
+ * Gives the boxes of the elements marked as painted differently, in the tree
+ * that stands (the previous layout, which the gate lets stand), the values of
+ * their kept styles (a work lent by page_layout).  Every marked element must
+ * have one box in the tree, which can take them (layout_box_paint_patchable):
+ * the boxes are looked at first, and only then changed.  The tree's nodes are
+ * all alive: the gate let the tree stand, so no node left the document since
+ * it was made (a child that leaves marks its parent for a new layout, and one
+ * that is not marked has no box).  Returns 0, EAGAIN when a box cannot take
+ * them (or an element has none, or more than one), or ENOMEM.
+ */
+static int
+page_paint_patch_work(
+	void *argument)
+{
+	struct page *page;
+	struct layout_tree *tree;
+	size_t marked;
+	size_t found;
+	int error;
+
+	/* How many elements are marked. */
+	page = argument;
+	tree = &page->previous_layout;
+	marked = page_paint_marked(page->document);
+
+	/* Each has one box, which can take its values. */
+	error = page_paint_patch_walk(page, tree, 0, &found);
+	if (error != 0)
+		return error;
+	if (found != marked)
+		return EAGAIN;
+
+	/* The boxes take them. */
+	error = page_paint_patch_walk(page, tree, 1, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the boxes paint the new values. */
+	return 0;
+}
+
+/* Counts a document's nodes marked as painted differently, going down the nodes that have the bit below them. */
+static size_t
+page_paint_marked(
+	const struct dom_document *document)
+{
+	const struct dom_node *node;
+	size_t count;
+
+	/* The nodes in tree order, below a node only when it has the bit below it. */
+	count = 0;
+	node = &document->node;
+	for (;;) {
+		if ((node->change & DOM_CHANGED_PAINT) != 0U)
+			count++;
+
+		/* Below it, when something there is marked. */
+		if ((node->change & DOM_CHANGED_PAINT_BELOW) != 0U && node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+
+		/* The next node after its subtree, or the end. */
+		for (;;) {
+			if (node == &document->node)
+				return count;
+			if (node->next != NULL) {
+				node = node->next;
+				break;
+			}
+			node = node->parent;
+		}
+	}
+}
+
+/*
+ * Walks every box of a tree for the boxes of elements marked as painted
+ * differently, and counts them in found: looks at each (patch 0: whether it
+ * can take its element's kept style's values; EAGAIN when not, or when the
+ * element's kept style is stale) or gives it them (patch 1).  The walk keeps
+ * the siblings it has yet to visit on a stack of the depth the layout builds
+ * to; a tree deeper than that is not walked whole (EAGAIN).
+ */
+static int
+page_paint_patch_walk(
+	struct page *page,
+	struct layout_tree *tree,
+	int patch,
+	size_t *found)
+{
+	struct layout_box *pending[LAYOUT_DEPTH_MAX + 1];
+	const struct css_style *from;
+	struct layout_box *box;
+	unsigned depth;
+	int error;
+
+	/* Each box, children first, then the next of its parent's. */
+	*found = 0;
+	depth = 0;
+	box = tree->root;
+	while (box != NULL) {
+		if (box->node_element && box->node != NULL && (box->node->change & DOM_CHANGED_PAINT) != 0U) {
+			(*found)++;
+			from = css_engine_kept_style(page->css, (const struct dom_element *)box->node);
+			if (from == NULL)
+				return EAGAIN;
+			if (!patch && !layout_box_paint_patchable(box, from))
+				return EAGAIN;
+			if (patch) {
+				error = page_paint_patch_box(page, tree, box, from);
+				if (error != 0)
+					return error;
+			}
+		}
+		if (box->first_child != NULL) {
+			if (depth >= LAYOUT_DEPTH_MAX)
+				return EAGAIN;
+			pending[depth++] = box->next;
+			box = box->first_child;
+			continue;
+		}
+		box = box->next;
+		while (box == NULL && depth > 0)
+			box = pending[--depth];
+	}
+
+	/* Succeeded: every box was reached. */
+	return 0;
+}
+
+/*
+ * Gives a box of an element the values of what is painted of it that the
+ * element's style has, and so the text boxes of the element's text that
+ * have the box's values (a text box has its element's style; one of a
+ * pseudo-element's text, or of text given to a slot, has another's).
+ */
+static int
+page_paint_patch_box(
+	struct page *page,
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct css_style *from)
+{
+	int error;
+
+	/* The text boxes first, compared with the box's values before it takes the new ones. */
+	(void)page;
+	error = page_paint_patch_texts(tree, box, box, from, 0);
+	if (error != 0)
+		return error;
+
+	/* The box itself. */
+	error = layout_box_patch_paint(tree, box, from);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the box and its text boxes paint the new values. */
+	return 0;
+}
+
+/* Gives the text boxes of an element's text under box (the element's box, or an anonymous block in it) the element's new values when they have its box's. */
+static int
+page_paint_patch_texts(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct layout_box *element_box,
+	const struct css_style *from,
+	int depth)
+{
+	struct layout_box *child;
+	int error;
+
+	/* Each child: a text box of the element's text, or an anonymous block that holds some. */
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) {
+			error = page_paint_patch_texts(tree, child, element_box, from, depth + 1);
+			if (error != 0)
+				return error;
+			continue;
+		}
+		if (child->kind != LAYOUT_TEXT || child->pseudo != 0 || child->node == NULL || child->node->parent != element_box->node)
+			continue;
+		if (!layout_box_paint_same(child, element_box))
+			continue;
+		error = layout_box_patch_paint(tree, child, from);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the text boxes paint the new values. */
+	return 0;
+}
+
 /* Tells the document's recorder what a change of an element's attribute or state restyles, by the engine's selectors. */
 static unsigned
 page_change_scope(
@@ -4045,6 +4289,7 @@ page_gather_styles(
 	if (page_cache_mode() != PAGE_CACHE_OFF) {
 		page->document->change_scope = page_change_scope;
 		css_engine_set_changed(page->css, page_style_changed, page);
+		css_engine_set_painted(page->css, page_style_painted, page);
 	}
 
 	/* The links whose sheets have arrived tell their scripts (a handler may change the document); a layout or a script leaves them to page_set_time. */

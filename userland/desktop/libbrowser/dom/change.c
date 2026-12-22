@@ -355,8 +355,15 @@ change_note(
 		break;
 
 	case DOM_CHANGE_SHADOW:
-	case DOM_CHANGE_ANIMATION:
 		change_mark(node, DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_LAYOUT);
+		break;
+
+	case DOM_CHANGE_ANIMATION:
+		/*
+		 * The element's style alone is computed again: a value that came out different marks the box for a new layout, or only
+		 * for painting (the style engine tells which), and retires the styles that inherit from it.
+		 */
+		change_mark(node, DOM_CHANGED_STYLE);
 		break;
 
 	case DOM_CHANGE_SCROLL:
@@ -437,7 +444,7 @@ done:
 	return result;
 }
 
-/* Clears the layout bits and the summary of the layout changes (after a layout that read them). */
+/* Clears the layout and paint bits and the summary of the layout changes (after a layout that read them, or after the boxes of the elements painted differently took the new values). */
 void
 dom_changes_clear_layout(
 	struct dom_document *document)
@@ -445,15 +452,15 @@ dom_changes_clear_layout(
 	struct dom_node *node;
 	unsigned bits;
 
-	/* The tree's nodes that have layout bits, and the ones above them. */
+	/* The tree's nodes that have layout or paint bits (a layout made the boxes of the elements painted differently again), and the ones above them. */
 	node = &document->node;
-	if ((node->change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U) {
+	if ((node->change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U) {
 		for (;;) {
 			bits = node->change;
-			node->change &= ~(DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW);
+			node->change &= ~(DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW);
 
 			/* Below it, when something there has bits. */
-			if ((bits & DOM_CHANGED_LAYOUT_BELOW) != 0U && node->first_child != NULL) {
+			if ((bits & (DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT_BELOW)) != 0U && node->first_child != NULL) {
 				node = node->first_child;
 				continue;
 			}
@@ -475,6 +482,36 @@ done:
 	/* The summary the layout has read. */
 	document->change_full_layout = 0U;
 	document->change_count = 0U;
+}
+
+/*
+ * Marks an element whose style came out different only in what is painted
+ * of its box, for the box to take the new values without a new layout.  One
+ * whose box the mark cannot tell of is marked for a new layout instead: one
+ * inside a shadow tree (any change there is one of its host's), and an SVG
+ * element or one under an SVG element (an inline svg is drawn as the layout
+ * makes its box, from the styles of the elements in it).
+ */
+void
+dom_changes_mark_paint(
+	struct dom_node *node)
+{
+	struct dom_node *anchor;
+	int connected;
+
+	/* Only a node in the document is marked. */
+	anchor = change_anchor(node, &connected);
+	if (!connected)
+		return;
+
+	/* One the paint bit cannot tell of. */
+	if (anchor != node || node->type != DOM_ELEMENT || ((const struct dom_element *)node)->ns != DOM_NS_HTML || change_in_svg(node)) {
+		change_mark(anchor, DOM_CHANGED_LAYOUT);
+		return;
+	}
+
+	/* The element's box takes the new values. */
+	change_mark(node, DOM_CHANGED_PAINT);
 }
 
 /* Marks a node for a new layout of its box; one inside a shadow tree marks its host, as any change in it does. */
@@ -678,6 +715,8 @@ change_mark(
 		below |= DOM_CHANGED_STYLE_BELOW;
 	if ((bits & DOM_CHANGED_LAYOUT) != 0U)
 		below |= DOM_CHANGED_LAYOUT_BELOW;
+	if ((bits & DOM_CHANGED_PAINT) != 0U)
+		below |= DOM_CHANGED_PAINT_BELOW;
 	for (ancestor = node->parent; ancestor != NULL; ancestor = ancestor->parent) {
 		if ((ancestor->change & below) == below)
 			break;
@@ -895,7 +934,7 @@ change_clear_subtree(
 		node->change = 0U;
 
 		/* Below it, when something there has bits. */
-		if ((bits & (DOM_CHANGED_STYLE_BELOW | DOM_CHANGED_LAYOUT_BELOW)) != 0U && node->first_child != NULL) {
+		if ((bits & (DOM_CHANGED_STYLE_BELOW | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT_BELOW)) != 0U && node->first_child != NULL) {
 			node = node->first_child;
 			continue;
 		}

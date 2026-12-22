@@ -736,20 +736,8 @@ int
 layout_makes_context(
 	const struct layout_box *box)
 {
-	const struct css_style *style;
-
-	/* The effects that paint the box and its content as one. */
-	style = box->style;
-	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_inset ||
-	    style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0)
-		return 1;
-
-	/* Layout or paint containment. */
-	if ((style->contain & 6U) != 0 || style->content_visibility != 0)
-		return 1;
-
-	/* A fixed or sticky box, z-index auto or not. */
-	return style->position == CSS_POSITION_FIXED || style->position == CSS_POSITION_STICKY;
+	/* What its style makes (the style tells which values do, for the style engine to tell a change of them apart). */
+	return css_style_makes_context(box->style);
 }
 
 /*
@@ -2574,6 +2562,114 @@ box_own_effects(
 	}
 
 	/* Succeeded: the box points at nothing of the engine's. */
+	return 0;
+}
+
+/*
+ * Tells whether a box of an element can take the values a new style of the
+ * element has of what is painted of the box (layout_box_patch_paint) and
+ * stay what a layout would make of it: the element's one box (not cut around
+ * blocks, not a part of one cut, nor a later fragment, nor a pseudo-element's
+ * or a view transition's), as the layout left it (its style the physical
+ * one), whose new opacity neither makes nor ends a stacking context.
+ */
+int
+layout_box_paint_patchable(
+	const struct layout_box *box,
+	const struct css_style *from)
+{
+	struct css_style style;
+
+	/* The element's one box, standing as the layout left it. */
+	if (box->pseudo != 0 || box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL)
+		return 0;
+	if (box->split_of != NULL || box->split_style != NULL || box->split_lead != NULL || box->split_tail != NULL || box->split_part != 0)
+		return 0;
+
+	/* With the new opacity, the box makes a stacking context when it made one before (its other values are the layout's, which the element's style alone does not tell). */
+	memcpy(&style, box->style, sizeof(style));
+	style.opacity = from->opacity;
+	return css_style_makes_context(&style) == css_style_makes_context(box->style);
+}
+
+/* Tells whether two boxes paint the same values of what layout_box_patch_paint gives a box (a text box has its element's). */
+int
+layout_box_paint_same(
+	const struct layout_box *box,
+	const struct layout_box *other)
+{
+	const struct css_style *style;
+	const struct css_style *with;
+
+	/* The colors and the opacity. */
+	style = box->style;
+	with = other->style;
+	if (style->background_color != with->background_color || style->outline_color != with->outline_color || style->opacity != with->opacity)
+		return 0;
+	if (memcmp(style->border_color, with->border_color, sizeof(style->border_color)) != 0)
+		return 0;
+
+	/* The shadows, by what they are (each box has a copy of its own). */
+	if (style->shadow_count != with->shadow_count)
+		return 0;
+	if (style->shadow_count > 0 && memcmp(style->shadows, with->shadows, (size_t)style->shadow_count * sizeof(*style->shadows)) != 0)
+		return 0;
+	return 1;
+}
+
+/*
+ * Gives a box the values of what is painted of it that a style of its
+ * element has (the ones css_style_paint_only lets differ but the custom
+ * properties, which no box reads): the box stays what it was made of and
+ * is only painted differently.  The shadows are written over the box's own
+ * copy of them when they fit in it, so that a change of them that comes
+ * and goes takes no more of the tree's arena each time; otherwise they are
+ * copied into the arena.  Returns 0, or ENOMEM (the box keeps its shadows,
+ * and has the other values).
+ */
+int
+layout_box_patch_paint(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct css_style *from)
+{
+	struct css_style *style;
+	struct css_shadow *shadows;
+
+	/* The colors and the opacity. */
+	style = box->own_style;
+	style->background_color = from->background_color;
+	memcpy(style->border_color, from->border_color, sizeof(style->border_color));
+	style->outline_color = from->outline_color;
+	style->opacity = from->opacity;
+
+	/* No shadow. */
+	if (from->shadows == NULL || from->shadow_count <= 0) {
+		style->shadows = NULL;
+		style->shadow_count = 0;
+		return 0;
+	}
+
+	/* The same shadows. */
+	if (style->shadows != NULL && style->shadow_count == from->shadow_count &&
+	    memcmp(style->shadows, from->shadows, (size_t)from->shadow_count * sizeof(*from->shadows)) == 0)
+		return 0;
+
+	/* Room for them: the box's own copy (box_own_effects made it in the tree's arena, and only the box points at it), or a new one. */
+	if (style->shadows != NULL && style->shadow_count >= from->shadow_count) {
+		shadows = (struct css_shadow *)style->shadows;
+	} else {
+		shadows = wb_arena_alloc(&tree->arena, (size_t)from->shadow_count * sizeof(*shadows));
+		if (shadows == NULL)
+			return ENOMEM;
+	}
+
+	/* The shadows written there. */
+	memcpy(shadows, from->shadows, (size_t)from->shadow_count * sizeof(*shadows));
+	style->shadows = shadows;
+	style->shadow_count = from->shadow_count;
+
+	/* Succeeded: the box paints the style's values. */
 	return 0;
 }
 

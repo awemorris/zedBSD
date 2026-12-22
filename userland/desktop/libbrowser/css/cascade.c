@@ -297,6 +297,12 @@ struct css_engine {
 	/* Told of an element whose style came out different from the one kept (or that had none kept): the layout must be made again for it. */
 	void (*changed)(void *context, struct dom_element *element);
 	void *changed_context;
+	/*
+	 * Told instead of changed of an element whose style came out different only in what is painted of its box (css_style_paint_only):
+	 * its box may be painted again as it stands, with the new values (NULL: changed is told).
+	 */
+	void (*painted)(void *context, struct dom_element *element);
+	void *painted_context;
 	/* Told of the style kept before and the one that takes its place, just before it does. */
 	void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 	void *restyling_context;
@@ -1383,6 +1389,21 @@ css_engine_sweep_values(
 }
 
 /*
+ * Sets the function the engine tells, in place of the changed one, of an
+ * element whose style came out different only in what is painted of its box
+ * (css_style_paint_only); with none, the changed one is told.
+ */
+void
+css_engine_set_painted(
+	struct css_engine *engine,
+	void (*painted)(void *context, struct dom_element *element),
+	void *context)
+{
+	engine->painted = painted;
+	engine->painted_context = context;
+}
+
+/*
  * Sets the function the engine tells of an element whose style came out
  * different from the one it kept before, or that had none kept (the page
  * lays that element's box out again).
@@ -1573,6 +1594,7 @@ css_engine_compute(
 	struct cascade_cached *cached;
 	const struct css_style *before;
 	uint32_t lookups;
+	int paint_only;
 	int missed;
 	int same;
 	int error;
@@ -1591,6 +1613,7 @@ css_engine_compute(
 
 	/* The element itself. */
 	engine->stat_computed++;
+	paint_only = 0;
 	lookups = engine->container_lookups;
 	missed = engine->container_missed;
 	error = cascade_compute_painted(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
@@ -1632,10 +1655,13 @@ css_engine_compute(
 				 * host's custom_style), not from a box's copy of it.  Not for an element some rule for a
 				 * pseudo-element of it matches: the pseudo-element's properties may use them.
 				 */
-				if (cascade_style_same_but_custom(cached->style, style) && style->pseudo_elements == 0)
+				if (cascade_style_same_but_custom(cached->style, style) && style->pseudo_elements == 0) {
 					same = 1;
-				else if (engine->restyling != NULL)
-					engine->restyling(engine->restyling_context, element, cached->style, style);
+				} else {
+					paint_only = engine->painted != NULL && css_style_paint_only(cached->style, style);
+					if (engine->restyling != NULL)
+						engine->restyling(engine->restyling_context, element, cached->style, style);
+				}
 				*cached->style = *style;
 			}
 			cached->contained = engine->compute_contained;
@@ -1656,7 +1682,9 @@ css_engine_compute(
 			engine->root_moved = 0;
 			cascade_retire_others(engine, element);
 		}
-		if (!same && engine->changed != NULL)
+		if (!same && paint_only)
+			engine->painted(engine->painted_context, element);
+		else if (!same && engine->changed != NULL)
 			engine->changed(engine->changed_context, element);
 	}
 
@@ -1714,6 +1742,102 @@ cascade_style_same_but_custom(
 	if (end < sizeof(*style) && memcmp((const char *)kept + end, (const char *)style + end, sizeof(*style) - end) != 0)
 		return 0;
 	return 1;
+}
+
+/*
+ * Tells whether a style makes its box a stacking context without an integer
+ * z-index: an opacity under one, a filter or a backdrop filter, a clip-path,
+ * a transform, isolation, a blend mode, a will-change that names a property
+ * that makes one, layout or paint containment (which content-visibility
+ * brings), or a fixed or sticky position.
+ * https://drafts.csswg.org/css-color-3/#transparency
+ * https://drafts.fxtf.org/filter-effects-2/#BackdropFilterProperty
+ * https://drafts.fxtf.org/css-masking-1/#the-clip-path
+ * https://drafts.csswg.org/css-transforms-1/#transform-rendering
+ * https://drafts.fxtf.org/compositing-1/#isolation
+ * https://drafts.csswg.org/css-will-change-1/#will-change
+ * https://drafts.csswg.org/css-contain-2/#containment-paint
+ * https://drafts.csswg.org/css-position-3/#fixed-pos
+ */
+int
+css_style_makes_context(
+	const struct css_style *style)
+{
+	/* The effects that paint the box and its content as one. */
+	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_inset ||
+	    style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0)
+		return 1;
+
+	/* Layout or paint containment. */
+	if ((style->contain & 6U) != 0 || style->content_visibility != 0)
+		return 1;
+
+	/* A fixed or sticky box, z-index auto or not. */
+	return style->position == CSS_POSITION_FIXED || style->position == CSS_POSITION_STICKY;
+}
+
+/*
+ * Tells whether two styles of an element (the one kept and the one that
+ * takes its place) differ only in what is painted of the element's own box
+ * and not in what any box is made of: the background color, the border
+ * colors, the outline color, the box shadows and the opacity, and the custom
+ * properties with them (they reach a box only through the properties that
+ * use them).  Not when the element has rules for a pseudo-element (whose
+ * style comes from the element's), nor when a background or the shadows come
+ * or go (an inline box's line records the boxes it paints a background or
+ * shadows for), nor when the opacity makes or ends a stacking context.  The
+ * properties that are inherited (the color, the visibility) are not among
+ * them: the boxes of the descendants have their values too.
+ */
+int
+css_style_paint_only(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	struct css_style mixed;
+
+	/* Neither has a pseudo-element's rules. */
+	if (kept->pseudo_elements != 0 || style->pseudo_elements != 0)
+		return 0;
+
+	/* What the layout reads of them: whether there is a background or a shadow, and whether the box makes a stacking context. */
+	if (((kept->background_color >> 24) != 0) != ((style->background_color >> 24) != 0))
+		return 0;
+	if ((kept->shadow_count != 0) != (style->shadow_count != 0))
+		return 0;
+	if (css_style_makes_context(kept) != css_style_makes_context(style))
+		return 0;
+
+	/* The new style with the kept one's values of those properties is the kept one (copied whole, so that what the fields leave between them is compared as it is). */
+	memcpy(&mixed, style, sizeof(mixed));
+	mixed.background_color = kept->background_color;
+	memcpy(mixed.border_color, kept->border_color, sizeof(mixed.border_color));
+	mixed.outline_color = kept->outline_color;
+	mixed.shadows = kept->shadows;
+	mixed.shadow_count = kept->shadow_count;
+	mixed.opacity = kept->opacity;
+	mixed.custom = kept->custom;
+	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
+}
+
+/*
+ * Gives the style the engine keeps for an element, as it is (nothing is
+ * computed and no one is told), or NULL when it keeps none or the one it
+ * keeps is stale.
+ */
+const struct css_style *
+css_engine_kept_style(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct cascade_cached *cached;
+
+	if (engine->style_capacity == 0 || cascade_animation_suppressed)
+		return NULL;
+	cached = cascade_style_slot(engine, element);
+	if (cached->element == NULL || cached->stale)
+		return NULL;
+	return cached->style;
 }
 
 /*
