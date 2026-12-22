@@ -1392,7 +1392,7 @@ struct css_style {
 	int cursor;
 	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
 	int pointer_events;
-	/* The lines of text decoration its text draws (CSS_DECORATION_UNDERLINE, _OVERLINE and _LINE_THROUGH): those its text-decoration-line sets, else its parent's. */
+	/* The lines of text decoration its text draws (CSS_DECORATION_UNDERLINE, _OVERLINE and _LINE_THROUGH): those its text-decoration-line sets, and those its parent carries on to it (the cascade decides where they stop). */
 	int underline;
 	int text_decoration_line;
 	int text_decoration_thickness_kind;
