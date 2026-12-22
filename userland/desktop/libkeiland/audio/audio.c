@@ -26,6 +26,7 @@
 
 #include <errno.h>
 #include <sched.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,8 +45,10 @@
  * writer makes the word odd, writes the halves, and makes it even again, and
  * a reader takes the halves only between two equal even readings.  A 4-byte
  * load and store is one plain move there, so neither side needs CMPXCHG.
+ * Both sides decide by <stdatomic.h>'s ATOMIC_LLONG_LOCK_FREE, whichever
+ * compiler built them.
  */
-#if __GCC_ATOMIC_LLONG_LOCK_FREE == 2
+#if ATOMIC_LLONG_LOCK_FREE == 2
 #define AUDIO_RING_ATOMIC64	1
 #else
 #define AUDIO_RING_ATOMIC64	0
