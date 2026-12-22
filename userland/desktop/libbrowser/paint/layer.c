@@ -22,8 +22,8 @@
 #include <string.h>
 
 /* The bytes of the push constants the layer shaders share: the frame's size, a tint and the counts, and a backdrop's own shape. */
-#define LAYER_PUSH_BYTES	96U
-#define LAYER_PUSH_FLOATS	24U
+#define LAYER_PUSH_BYTES	112U
+#define LAYER_PUSH_FLOATS	28U
 
 /* The widest deviation a backdrop is blurred with at its own size, and the most times a wider one's picture is halved. */
 #define LAYER_BACKDROP_SIGMA	8.0f
@@ -2404,7 +2404,13 @@ layer_record_composite(
 		}
 	}
 
-	/* Cut by the parent's clip, in whole pixels as the CPU renderer cuts the picture of a group. */
+	/* The parent's clip's rectangle, whose fractional edges cut the composition (none for a backdrop). */
+	if (!job->backdrop) {
+		for (index = 0; index < 4; index++)
+			push[24 + index] = job->edges[index];
+	}
+
+	/* Cut by the parent's clip in the whole pixels it touches; the shader cuts the fractional edges (the job's edges). */
 	scissor.offset.x = job->scissor[0];
 	scissor.offset.y = job->scissor[1];
 	scissor.extent.width = (uint32_t)(job->scissor[2] - job->scissor[0]);

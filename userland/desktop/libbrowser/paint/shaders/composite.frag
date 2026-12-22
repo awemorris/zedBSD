@@ -10,8 +10,8 @@
 // opacity function).  Mode 2 is a shadow: the tint's color over the layer's
 // alpha times the tint's.  Mode 3 is a backdrop's filtered pixels: opaque, covered
 // by the opacity and by the rounded corners of the item's own shape.  The result is
-// premultiplied, cut by the rounded corners
-// of the clip around it as the main pipeline's items are (the same steps).  The
+// premultiplied, cut by the fractional edges of the clip's
+// rectangle and by the rounded corners of the clip around it as the main pipeline's items are (the same steps).  The
 // block's functions are indexed at run time (memory is, a push constant is not),
 // and there is no early return: an optimizer turns one into a break out of a
 // switch, which some GPUs' compilers do not take.
@@ -31,7 +31,8 @@ layout(set = 1, binding = 0) uniform Functions {
 // The target's size (unused here), the mode and opacity, the tint, and in x of
 // the extra the number of functions; of a backdrop (mode 3) the item's own shape:
 // its rectangle in pixels (none when z is not past x) and its corners' horizontal
-// and vertical radii.
+// and vertical radii; last the edges of the clip's rectangle in pixels (left,
+// top, right, bottom; none when z is not past x).
 layout(push_constant) uniform Frame {
 	vec4 size;
 	vec4 tint;
@@ -39,6 +40,7 @@ layout(push_constant) uniform Frame {
 	vec4 shape;
 	vec4 shape_x;
 	vec4 shape_y;
+	vec4 edges;
 } frame;
 
 layout(location = 0) noperspective in vec2 pixel_position;
@@ -100,6 +102,17 @@ float rounded(vec2 pixel)
 	return share;
 }
 
+// The share of a pixel the rounded clip's corners leave of the share edge that the
+// clip's rectangle covers by its overlap, as the CPU renderer measures it: the least
+// of the two counts once, as a factor of edge.
+float rounded_within(vec2 pixel, float edge)
+{
+	float share = rounded(pixel);
+	if (edge > 0.0)
+		share = share < edge ? share / edge : 1.0;
+	return share;
+}
+
 void main()
 {
 	vec4 texel = texture(layer, layer_position);
@@ -140,5 +153,12 @@ void main()
 		result = texel * opacity;
 	}
 
-	color = result * rounded(floor(pixel_position));
+	// The clip's rectangle cuts the pixel by its overlap (none given for a backdrop).
+	vec2 pixel = floor(pixel_position);
+	float edge = 1.0;
+	if (frame.edges.z > frame.edges.x) {
+		vec2 overlap = clamp(min(frame.edges.zw, pixel + 1.0) - max(frame.edges.xy, pixel), 0.0, 1.0);
+		edge = overlap.x * overlap.y;
+	}
+	color = result * edge * rounded_within(pixel, edge);
 }
