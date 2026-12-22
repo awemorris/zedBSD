@@ -15,10 +15,13 @@
  * rule holds.  An interval is added to the pixel row's accumulators: the
  * length inside the pixels at its two ends, and a step in a difference
  * array for the whole pixels between them, so that a long interval costs
- * the same as a short one.  When the 16 sample lines of a pixel row are
- * done the accumulators become alphas in a band of one tile row; when the
- * 16 pixel rows of a tile row are done each tile of the band is sorted
- * into empty, full or partial.
+ * the same as a short one.  Each pixel an interval writes to is marked
+ * in a bitmap.  When the 16 sample lines of a pixel row are done the
+ * marked pixels' accumulators become alphas in a band of one tile row,
+ * and each stretch of unmarked pixels between them takes the alpha of the
+ * running steps at once, so a wide row costs little more than its
+ * marked pixels.  When the 16 pixel rows of a tile row are done each tile
+ * of the band is sorted into empty, full or partial.
  *
  * The moved vertices and the crossings are computed in double precision,
  * which keeps every sample line's choice of segments exact: the heights
@@ -56,12 +59,24 @@
  */
 #define RASTER_LINE_LIMIT	((int32_t)1 << 30)
 
+/* The pixels one word of the bitmap of marked pixels holds. */
+#define RASTER_MARK_BITS	64
+
 /*
  * The two ways two coverages are combined pixel by pixel.
  */
 enum raster_combine_mode {
 	RASTER_COMBINE_INTERSECT = 0,
 	RASTER_COMBINE_UNITE = 1
+};
+
+/*
+ * What the alphas of a tile are: all 0, all 255, or anything else.
+ */
+enum raster_tile_kind {
+	RASTER_TILE_EMPTY = 0,
+	RASTER_TILE_FULL = 1,
+	RASTER_TILE_PARTIAL = 2
 };
 
 /*
@@ -122,6 +137,9 @@ struct raster_scan {
 	int32_t dirty_left;
 	int32_t dirty_right;
 
+	/* The pixels of the row whose accumulators an interval wrote to, a bit each (bit p % 64 of word p / 64). */
+	uint64_t *marks;
+
 	/*
 	 * The alphas of the tile row being made: VEC_TILE_SIZE rows of
 	 * band_width bytes, whose column 0 is the pixel column band_left (a
@@ -167,6 +185,9 @@ static int raster_add_run(struct vec_coverage *coverage, int32_t ty, int64_t tx,
 static int raster_add_tile(struct vec_coverage *coverage, int32_t ty, int32_t tx, const unsigned char *alpha);
 static int raster_push_alphas(struct vec_coverage *coverage, int32_t ty, int32_t tx, const unsigned char *alpha);
 static void raster_update_bounds(struct vec_coverage *coverage);
+static enum raster_tile_kind raster_tile_kind(const unsigned char *alpha);
+static void raster_mark(struct raster_scan *scan, int32_t pixel);
+static unsigned char raster_alpha(double sum);
 static int32_t raster_line_from(double y);
 static int raster_segment_lines(const struct raster_scan *scan, uint32_t from, uint32_t to, struct raster_segment *segment);
 static double raster_segment_x(const struct raster_scan *scan, const struct raster_segment *segment, int32_t line);
@@ -603,27 +624,16 @@ raster_push_alphas(
 	int32_t tx,
 	const unsigned char *alpha)
 {
-	size_t zero_count;
-	size_t full_count;
-	size_t index;
+	enum raster_tile_kind kind;
 	int error;
 
-	/* Counts the pixels of alpha 0 and of alpha 255. */
-	zero_count = 0;
-	full_count = 0;
-	for (index = 0; index < VEC_TILE_PIXELS; index++) {
-		if (alpha[index] == 0)
-			zero_count++;
-		else if (alpha[index] == RASTER_ALPHA_MAX)
-			full_count++;
-	}
-
 	/* Drops an empty tile. */
-	if (zero_count == VEC_TILE_PIXELS)
+	kind = raster_tile_kind(alpha);
+	if (kind == RASTER_TILE_EMPTY)
 		return 0;
 
 	/* Keeps a full tile as a run of one. */
-	if (full_count == VEC_TILE_PIXELS) {
+	if (kind == RASTER_TILE_FULL) {
 		error = raster_add_run(coverage, ty, tx, 1);
 		if (error != 0)
 			return error;
@@ -639,6 +649,37 @@ raster_push_alphas(
 
 	/* Succeeded: the partial tile is kept. */
 	return 0;
+}
+
+/*
+ * Tells whether the alphas of a tile are all 0, all 255 or neither, a
+ * word of 8 alphas at a time: all are 0 when the words OR to 0, and all
+ * are 255 (every bit set) when they AND to every bit set.
+ */
+static enum raster_tile_kind
+raster_tile_kind(
+	const unsigned char *alpha)
+{
+	uint64_t word;
+	uint64_t any;
+	uint64_t all;
+	size_t index;
+
+	/* Gathers the bits set in some alpha and the bits set in every one. */
+	any = 0;
+	all = ~(uint64_t)0;
+	for (index = 0; index < VEC_TILE_PIXELS; index += sizeof(word)) {
+		memcpy(&word, &alpha[index], sizeof(word));
+		any |= word;
+		all &= word;
+	}
+
+	/* Names the kind (RASTER_ALPHA_MAX is the byte of every bit set). */
+	if (any == 0)
+		return RASTER_TILE_EMPTY;
+	if (all == ~(uint64_t)0)
+		return RASTER_TILE_FULL;
+	return RASTER_TILE_PARTIAL;
 }
 
 /*
@@ -1164,6 +1205,9 @@ raster_prepare(
 	scan->step = calloc((size_t)scan->width + 2, sizeof(*scan->step));
 	if (scan->step == NULL)
 		return ENOMEM;
+	scan->marks = calloc((size_t)scan->width / RASTER_MARK_BITS + 1, sizeof(*scan->marks));
+	if (scan->marks == NULL)
+		return ENOMEM;
 
 	/* Makes the band of a tile row. */
 	band_bytes = (size_t)scan->band_width * VEC_TILE_SIZE;
@@ -1340,7 +1384,10 @@ raster_add_interval(
 		scan->partial[last] += right - (double)last;
 		scan->step[first + 1] += 1;
 		scan->step[last] -= 1;
+		raster_mark(scan, first + 1);
+		raster_mark(scan, last);
 	}
+	raster_mark(scan, first);
 
 	/* Widens the range of pixels this row has touched. */
 	if (first < scan->dirty_left)
@@ -1397,12 +1444,46 @@ raster_sweep(
 }
 
 /*
+ * Marks a pixel of the row whose accumulators an interval writes to.
+ */
+static void
+raster_mark(
+	struct raster_scan *scan,
+	int32_t pixel)
+{
+	/* Sets the pixel's bit (the pixel is never negative). */
+	scan->marks[(uint32_t)pixel / RASTER_MARK_BITS] |= (uint64_t)1 << ((uint32_t)pixel % RASTER_MARK_BITS);
+}
+
+/*
+ * Turns a pixel's coverage, in sample lines, into its alpha: times 255
+ * over the number of sample lines, rounded.
+ */
+static unsigned char
+raster_alpha(
+	double sum)
+{
+	int32_t alpha;
+
+	/* Scales and rounds, and keeps the result in the range of an alpha. */
+	alpha = (int32_t)(sum / (double)VEC_SUBLINES * (double)RASTER_ALPHA_MAX + 0.5);
+	if (alpha > RASTER_ALPHA_MAX)
+		alpha = RASTER_ALPHA_MAX;
+	if (alpha < 0)
+		alpha = 0;
+	return (unsigned char)alpha;
+}
+
+/*
  * Turns the accumulators of the pixel row just scanned into alphas in the
  * band, and clears the accumulators.
  *
  * Each pixel's coverage is its partial lengths plus the running sum of
  * the steps (the whole intervals over it), over the number of sample
- * lines; the alpha is that times 255, rounded.
+ * lines; the alpha is that times 255, rounded.  An unmarked pixel has no
+ * partial length and no step, so its alpha is that of the running sum
+ * alone, and a stretch of them (whole words of the bitmap at a time) is
+ * filled with it at once.
  */
 static void
 raster_finish_row(
@@ -1410,12 +1491,14 @@ raster_finish_row(
 	int32_t band_row)
 {
 	unsigned char *row;
-	double sum;
+	unsigned char whole;
+	uint64_t bits;
 	int32_t running;
 	int32_t pixel;
 	int32_t last;
-	int32_t alpha;
+	int32_t end;
 	int32_t offset;
+	int32_t word;
 
 	/* Does nothing for a row no interval touched. */
 	if (scan->dirty_left > scan->dirty_right)
@@ -1425,20 +1508,43 @@ raster_finish_row(
 	offset = scan->area.left - scan->band_left;
 	row = scan->band + (size_t)band_row * (size_t)scan->band_width + (size_t)offset;
 
-	/* Makes each touched pixel's alpha from its partial lengths and the running steps. */
+	/* Makes each touched pixel's alpha, a word of the bitmap at a time. */
 	last = scan->dirty_right;
 	if (last > scan->width - 1)
 		last = scan->width - 1;
 	running = 0;
-	for (pixel = scan->dirty_left; pixel <= last; pixel++) {
-		running += scan->step[pixel];
-		sum = scan->partial[pixel] + (double)running;
-		alpha = (int32_t)(sum / (double)VEC_SUBLINES * (double)RASTER_ALPHA_MAX + 0.5);
-		if (alpha > RASTER_ALPHA_MAX)
-			alpha = RASTER_ALPHA_MAX;
-		if (alpha < 0)
-			alpha = 0;
-		row[pixel] = (unsigned char)alpha;
+	whole = 0;
+	pixel = scan->dirty_left;
+	while (pixel <= last) {
+		/* Fills the pixels up to the next word holding a mark with the running sum's alpha. */
+		end = (pixel / RASTER_MARK_BITS + 1) * RASTER_MARK_BITS;
+		bits = scan->marks[pixel / RASTER_MARK_BITS] >> (pixel % RASTER_MARK_BITS);
+		if (bits == 0) {
+			while (end <= last && scan->marks[end / RASTER_MARK_BITS] == 0)
+				end += RASTER_MARK_BITS;
+			if (end > last + 1)
+				end = last + 1;
+			memset(&row[pixel], whole, (size_t)(end - pixel));
+			pixel = end;
+			continue;
+		}
+
+		/* Goes pixel by pixel through a word holding a mark, and clears the marked accumulators. */
+		if (end > last + 1)
+			end = last + 1;
+		for (; pixel < end; pixel++, bits >>= 1) {
+			if ((bits & 1) == 0) {
+				row[pixel] = whole;
+				continue;
+			}
+			if (scan->step[pixel] != 0) {
+				running += scan->step[pixel];
+				whole = raster_alpha((double)running);
+			}
+			row[pixel] = raster_alpha(scan->partial[pixel] + (double)running);
+			scan->partial[pixel] = 0.0;
+			scan->step[pixel] = 0;
+		}
 	}
 
 	/* Widens the range of band columns the tile row has touched. */
@@ -1447,11 +1553,13 @@ raster_finish_row(
 	if (offset + last > scan->band_dirty_right)
 		scan->band_dirty_right = offset + last;
 
-	/* Clears the accumulators the row used (the last step lies one past the last pixel). */
-	for (pixel = scan->dirty_left; pixel <= scan->dirty_right + 1; pixel++) {
+	/* Clears the accumulators past the last pixel (the last step lies one past it) and the marks. */
+	for (pixel = last + 1; pixel <= scan->dirty_right + 1; pixel++) {
 		scan->partial[pixel] = 0.0;
 		scan->step[pixel] = 0;
 	}
+	for (word = scan->dirty_left / RASTER_MARK_BITS; word <= scan->dirty_right / RASTER_MARK_BITS; word++)
+		scan->marks[word] = 0;
 	scan->dirty_left = scan->width;
 	scan->dirty_right = -1;
 }
@@ -1472,14 +1580,12 @@ raster_flush_band(
 {
 	unsigned char alpha[VEC_TILE_PIXELS];
 	const unsigned char *source;
+	enum raster_tile_kind kind;
 	int32_t first_column;
 	int32_t last_column;
 	int32_t column;
 	int32_t row;
 	int32_t tx;
-	size_t zero_count;
-	size_t full_count;
-	size_t index;
 	int error;
 
 	/* Does nothing for a tile row no pixel touched. */
@@ -1498,23 +1604,14 @@ raster_flush_band(
 			memcpy(&alpha[row * VEC_TILE_SIZE], source, VEC_TILE_SIZE);
 		}
 
-		/* Counts the pixels of alpha 0 and of alpha 255. */
-		zero_count = 0;
-		full_count = 0;
-		for (index = 0; index < VEC_TILE_PIXELS; index++) {
-			if (alpha[index] == 0)
-				zero_count++;
-			else if (alpha[index] == RASTER_ALPHA_MAX)
-				full_count++;
-		}
-
 		/* Leaves an empty tile out. */
-		if (zero_count == VEC_TILE_PIXELS)
+		kind = raster_tile_kind(alpha);
+		if (kind == RASTER_TILE_EMPTY)
 			continue;
 
 		/* Adds a full tile to the runs, any other to the partial tiles. */
 		tx = raster_tile_of(scan->band_left) + column;
-		if (full_count == VEC_TILE_PIXELS)
+		if (kind == RASTER_TILE_FULL)
 			error = raster_add_run(out, ty, tx, 1);
 		else
 			error = raster_add_tile(out, ty, tx, alpha);
@@ -1600,11 +1697,13 @@ raster_free(
 	free(scan->active);
 	free(scan->partial);
 	free(scan->step);
+	free(scan->marks);
 	free(scan->band);
 	scan->segments = NULL;
 	scan->active = NULL;
 	scan->partial = NULL;
 	scan->step = NULL;
+	scan->marks = NULL;
 	scan->band = NULL;
 }
 
