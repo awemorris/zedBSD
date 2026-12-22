@@ -1523,6 +1523,29 @@ run_command(
 	return (status >> 8) & 0xff;
 }
 
+/* Tells whether the assembly text of the function name in output holds text. */
+static int
+function_holds(
+	const char *output,
+	const char *name,
+	const char *text)
+{
+	char label[64];
+	const char *start;
+	const char *end;
+	const char *found;
+
+	snprintf(label, sizeof(label), "\n%s:\n", name);
+	start = strstr(output, label);
+	if (start == NULL)
+		return 0;
+
+	snprintf(label, sizeof(label), ".size %s,", name);
+	end = strstr(start, label);
+	found = strstr(start, text);
+	return end != NULL && found != NULL && found < end;
+}
+
 /*
  * Checks what the cc program writes for the frame address, unwind_init, constructors and destructors: the assembly
  * text of the first two, and the object file of the last, which elfdump (it shares no code with the compiler) reads.
@@ -1537,6 +1560,7 @@ test_builtin_object_file(void)
 	static const char source[] =
 		"void *f(void) { return __builtin_frame_address(0); }\n"
 		"void *r(void) { return __builtin_return_address(0); }\n"
+		"void *v(int n, ...) { return __builtin_return_address(0); }\n"
 		"void g(void) { __builtin_unwind_init(); }\n"
 		"void h(void) { }\n"
 		"__attribute__((constructor)) static void c(void) { }\n"
@@ -1639,6 +1663,24 @@ test_builtin_object_file(void)
 		text = strstr(start, "%rbx");
 		CHECK(text == NULL || (end != NULL && text > end));
 	}
+
+	/* riscv64: ra is loaded from where the prologue stored it, 8 bytes above the opened sp, which is below the save area of a variadic function. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target riscv64 --sysroot '%s' -std=c17 -S t.c -o t.s 2>&1 && cat t.s", directory, host_bin, directory);
+	status = run_command(command, output, sizeof(output));
+	CHECK_I64(status, 0);
+	CHECK(function_holds(output, "r", "addi\tsp, sp, -16\n\tsd\tra, 8(sp)\n"));
+	CHECK(function_holds(output, "r", "ld\ta0, -8(s0)"));
+	CHECK(function_holds(output, "v", "addi\tsp, sp, -80\n\tsd\tra, 8(sp)\n"));
+	CHECK(function_holds(output, "v", "ld\ta0, -72(s0)"));
+
+	/* arm64: the frame record at x29 holds x30 above the saved x29, with a save area or without. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target arm64 --sysroot '%s' -std=c17 -S t.c -o t.s 2>&1 && cat t.s", directory, host_bin, directory);
+	status = run_command(command, output, sizeof(output));
+	CHECK_I64(status, 0);
+	CHECK(function_holds(output, "r", "stp\tx29, x30, [sp]\n\tadd\tx29, sp, #0\n"));
+	CHECK(function_holds(output, "r", "ldr\tx0, [x29, #8]"));
+	CHECK(function_holds(output, "v", "stp\tx29, x30, [sp]\n\tadd\tx29, sp, #0\n"));
+	CHECK(function_holds(output, "v", "ldr\tx0, [x29, #8]"));
 
 	/* The object: the lists are sections of the array types, one pointer each, with an absolute relocation to the function. */
 	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot '%s' -std=c17 -c t.c -o t.o 2>&1 && '%s/elfdump' -S -r t.o 2>&1", directory, host_bin, directory, host_bin);
