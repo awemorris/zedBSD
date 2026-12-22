@@ -1599,12 +1599,18 @@ do.
 .B "struct { char c; unsigned a : 7; unsigned b : 2; } __attribute__((packed))"
 has size 3 and alignment 1.
 Such a bit-field is read and written as the smallest unit of 1, 2, 4 or 8
-bytes inside the structure that covers its bytes, and one whose bytes no such
-unit covers (one that touches 9 bytes, or
-.B "unsigned b : 32"
+bytes inside the structure that covers its bytes.
+Where no such unit lies inside the structure
+.RB ( "unsigned b : 32"
 after
 .B "unsigned a : 4"
-in a packed structure of 5 bytes) is an error.
+in a packed structure of 5 bytes, or
+.B "unsigned a : 20"
+in a packed union of 3 bytes),
+the unit starts at the first byte of the bit-field and only the bytes of it
+inside the structure are read and written, in pieces of 4, 2 and 1 bytes, so
+that nothing outside the structure is touched.
+A bit-field that touches 9 bytes is an error.
 The attribute
 .B aligned
 on a bit-field moves its first bit to a multiple of the alignment, packed or
@@ -2290,6 +2296,7 @@ accepts are
 .BR section ,
 .BR used ,
 .BR unused ,
+.BR deprecated ,
 .BR noreturn ,
 .BR always_inline ,
 .BR noinline ,
@@ -2306,7 +2313,6 @@ which are carried out, and
 .BR pure ,
 .BR malloc ,
 .BR warn_unused_result ,
-.BR deprecated ,
 .BR cold ,
 .BR hot ,
 .BR returns_twice ,
@@ -2337,6 +2343,13 @@ which are accepted and have no effect.
 and
 .B mode
 are errors (\(lqnot supported\(rq), and any other name gives a warning and is skipped.
+.PP
+.B deprecated
+(with a message in parentheses, or none) marks what
+.B [[deprecated]]
+marks at the same place, and also a member when it is written after a bit-field's width,
+and a tag when it is written after the keyword or after the member or enumerator list;
+each use of the name then gives a warning.
 .PP
 .B ms_abi
 and
@@ -2467,6 +2480,10 @@ A parameter of a type aligned to more than 16, and the copy of an argument or
 the returned value of such a type that a call makes, is placed on 16 only, with
 no diagnostic; code built by another compiler that relies on the larger
 alignment of such a value, as GCC's wide vector instructions do, may fault.
+An argument that the calling convention passes on the stack is itself placed
+at its full alignment on x86_64, as the System V x86-64 ABI asks, and
+.B va_arg
+finds it there.
 The aligned attribute of a typedef gives the type that alignment and no
 preference.
 .B __builtin_frame_address

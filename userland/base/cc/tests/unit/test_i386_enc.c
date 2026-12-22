@@ -2429,11 +2429,11 @@ test_enc_apply_fixup(void)
 	/* A local label in the same section is resolved by the assembler through the writer: calls and jumps, forward and backward. */
 	check_expected_text("call 1f\nnop\n1: nop", (const unsigned char *)"\xE8\x01\x00\x00\x00\x90\x90", 7);
 	check_expected_text("1: nop\ncall 1b", (const unsigned char *)"\x90\xE8\xFA\xFF\xFF\xFF", 6);
-	check_expected_text("jne 1f\nnop\n1: nop", (const unsigned char *)"\x0F\x85\x01\x00\x00\x00\x90\x90", 8);
-	check_expected_text("1: jmp 1b", (const unsigned char *)"\xE9\xFB\xFF\xFF\xFF", 5);
+	check_expected_text("jne 1f\nnop\n1: nop", (const unsigned char *)"\x75\x01\x90\x90", 4);
+	check_expected_text("1: jmp 1b", (const unsigned char *)"\xEB\xFE", 2);
 	check_expected_text("foo: call foo@PLT", (const unsigned char *)"\xE8\xFB\xFF\xFF\xFF", 5);
 	check_expected_text("call foo\nfoo:", (const unsigned char *)"\xE8\x00\x00\x00\x00", 5);
-	check_expected_text("jmp 2f\n1: nop\n2: jmp 1b", (const unsigned char *)"\xE9\x01\x00\x00\x00\x90\xE9\xFA\xFF\xFF\xFF", 11);
+	check_expected_text("jmp 2f\n1: nop\n2: jmp 1b", (const unsigned char *)"\xEB\x01\x90\xEB\xFD", 5);
 
 	/* A 32-bit PC-relative field wraps modulo 2^32: a distance back by 2^31 or more lands where the matching distance forward does. */
 	check_expected_text("jmp .+2147483648", (const unsigned char *)"\xE9\xFB\xFF\xFF\x7F", 5);

@@ -1083,6 +1083,56 @@ or
 .B call
 through memory, written with no size, have 32 bits (the operand-size prefix
 is written), while the jumps to a label are 16-bit.
+The string instructions
+.RB ( movs ,
+.BR cmps ,
+.BR stos ,
+.BR lods ,
+.BR scas ,
+.B ins
+and
+.BR outs )
+address through
+.B %esi
+and
+.B %edi
+in this mode: the address-size prefix is written, with or without a repeat
+prefix.
+.B calll
+and
+.B callw
+call a label with a 32-bit or a 16-bit displacement in any mode, with the
+operand-size prefix when it is not the size of the mode.
+.B loop ,
+.BR loope ,
+.BR loopz ,
+.B loopne
+and
+.B loopnz
+are one byte of displacement in every mode, and so is the jump on the count
+register:
+.B jcxz
+in 16-bit code and
+.B jecxz
+in 32-bit code (the other is an error there).
+A displacement that does not reach, or a label that the linker may move, is
+an error.
+Padding made by
+.B .balign
+and the like in a section of code is, in the 16-bit modes, the no-operation
+instructions of the LLVM assembler: one to four bytes of
+.BR "90" ,
+.BR "66 90" ,
+.B "8D 74 00"
+and
+.BR "8D B4 00 00" ,
+and a longer padding is as many of the four-byte one as it holds, then the
+rest.
+In 32-bit code every byte is
+.BR 90 .
+A move to
+.B %cs
+is an error.
 In every mode an instruction is written in the shortest form there is, as
 the LLVM assembler writes it: the accumulator forms of the arithmetic group,
 .BR test ,
@@ -1237,16 +1287,26 @@ No debugging information is made, and
 .B \-g
 does nothing.
 .IP \(bu 2
-Branches are never made shorter or longer to suit the distance: on x86_64
-they are always the 32-bit form, and on i386 the form of the mode (32 bits,
-or 16 bits in 16-bit code).
+Branches on x86_64 are never made shorter or longer to suit the distance:
+they are always the 32-bit form.
 The assembler runs in passes for a CPU whose instructions have a short and a
-long form; the i386 asks for it for the arithmetic, compare,
+long form.
+The i386 asks for it for
+.B jmp
+and the conditional jumps to a label, which are written in the two-byte
+form when the label is defined in the same section, is local (not global or
+weak) and the distance fits a signed byte, and in the form of the mode
+otherwise (a 32-bit displacement in 32-bit code, a 16-bit one in 16-bit
+code, with a PC-relative relocation when the label is not local); and for
+the arithmetic, compare,
 .BR push ,
 .B imul
 and the like with an immediate that is not yet known at once, such as a
 difference of labels, which are written with the byte immediate when the
 distance fits a signed byte.
+A
+.B call
+is never made shorter.
 The text is assembled once more for every round of instructions that had to
 be made longer, and at most the number of such instructions plus two times in
 all.

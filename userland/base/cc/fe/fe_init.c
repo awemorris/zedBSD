@@ -78,6 +78,7 @@ static int init_flexible(struct fe_ctx *ctx, struct fe_init *init, const struct 
 static int starts_designation(struct fe_ctx *ctx, unsigned distance);
 static int resolve_designator(struct fe_ctx *ctx, const struct fe_type *type, const struct fe_init_designator *step, int has_bound, uint64_t *index, unsigned *position, int *through);
 static void clear_range(struct fe_ctx *ctx, struct fe_init *init, uint64_t offset, uint64_t size);
+static uint64_t bitfield_extent(const struct fe_init_item *item);
 static void clear_bitfield(struct fe_init *init, uint64_t offset, const struct fe_member *bitfield);
 static void choose_union_member(struct fe_ctx *ctx, struct fe_init *init, struct zc_vec *choices, const struct fe_type *type, uint64_t offset, int depth, unsigned position, int designated);
 static void forget_choices(struct zc_vec *choices, uint64_t offset, uint64_t size, int depth);
@@ -1096,6 +1097,7 @@ add_item(
 		item->bit_offset = bitfield->bit_offset;
 		item->bit_width = bitfield->bit_width;
 		item->bit_unit = bitfield->bit_unit;
+		item->bit_avail = bitfield->bit_avail;
 	}
 
 	init->item_count++;
@@ -1165,7 +1167,7 @@ write_item(
 	/* The store lies inside the object; a bit-field changes the storage unit that holds it. */
 	size = fe_type_size(ctx, item->type, &loc);
 	if (item->bit_width != 0)
-		size = item->bit_unit;
+		size = bitfield_extent(item);
 
 	big_endian = ctx->target->big_endian;
 	if (item->offset + size > data->bytes.length)
@@ -1177,14 +1179,17 @@ write_item(
 	case FE_CONST_INT:
 		if (item->bit_width != 0) {
 			/* A bit-field changes only its own bits of the unit that holds it. */
-			unit = zc_get_endian(data->bytes.data + item->offset, (unsigned)size, big_endian);
+			memset(encoded, 0, sizeof(encoded));
+			memcpy(encoded, data->bytes.data + item->offset, (size_t)size);
+			unit = zc_get_endian(encoded, item->bit_unit, big_endian);
 			mask = ~(uint64_t)0;
 			if (item->bit_width < 64)
 				mask = ((uint64_t)1 << item->bit_width) - 1;
 
 			unit &= ~(mask << item->bit_offset);
 			unit |= (constant.bits & mask) << item->bit_offset;
-			zc_put_endian(data->bytes.data + item->offset, unit, (unsigned)size, big_endian);
+			zc_put_endian(encoded, unit, item->bit_unit, big_endian);
+			memcpy(data->bytes.data + item->offset, encoded, (size_t)size);
 		} else {
 			zc_put_endian(data->bytes.data + item->offset, constant.bits, (unsigned)size, big_endian);
 		}
@@ -2126,6 +2131,18 @@ clear_range(
 	zc_vec_truncate(&init->strings, kept);
 }
 
+/* Returns the bytes of a bit-field's unit that lie within the object: all of them, or the ones bit_avail counts. */
+static uint64_t
+bitfield_extent(
+	const struct fe_init_item *item)
+{
+	/* A unit that reaches beyond the object is cut to what is within. */
+	if (item->bit_avail != 0)
+		return item->bit_avail;
+
+	return item->bit_unit;
+}
+
 /* Drops the stores of one bit-field of the unit at offset: the ones written for it before are replaced. */
 static void
 clear_bitfield(
@@ -2814,6 +2831,7 @@ copy_named_aggregate(
 		init->items[init->item_count - 1].bit_offset = item->bit_offset;
 		init->items[init->item_count - 1].bit_width = item->bit_width;
 		init->items[init->item_count - 1].bit_unit = item->bit_unit;
+		init->items[init->item_count - 1].bit_avail = item->bit_avail;
 	}
 
 	/* Takes the strings that fill character arrays of the part. */

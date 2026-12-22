@@ -40,6 +40,7 @@ static void test_attr_syntax(void);
 static void test_attr_underscored(void);
 static void test_attr_unknown(void);
 static void test_deprecated(void);
+static void test_gnu_deprecated(void);
 static void test_nodiscard(void);
 static void test_maybe_unused(void);
 static void test_fallthrough(void);
@@ -405,8 +406,8 @@ test_attr_unknown(void)
 	check_ok("[[vendor::frob(1)]] int a;\n");
 	check_ok("[[vendor::deprecated]] int a;\nint f(void) { return a; }\n");
 
-	/* gnu:: names mean what __attribute__ means; deprecated and noreturn have no effect in the GNU table here. */
-	check_ok("[[gnu::deprecated]] int a;\nint f(void) { return a; }\n");
+	/* gnu:: names mean what __attribute__ means: deprecated warns at a use, and noreturn on an object has no effect. */
+	check_warning("[[gnu::deprecated]] int a;\nint f(void) { return a; }\n");
 	check_ok("[[gnu::noreturn]] int a;\n");
 	check_ok("[[gnu::aligned(16)]] int a;\nint b [[__gnu__::__aligned__(32)]];\n");
 	check_text("[[gnu::unknown_thing]] int a;\n", 0, 1, "unknown attribute 'unknown_thing' ignored");
@@ -478,6 +479,41 @@ test_deprecated(void)
 
 	/* An attribute that does not apply to an entity is an error: a statement. */
 	check_error("void f(void) { [[deprecated]] return; }\n");
+}
+
+/*
+ * Checks __attribute__((deprecated)) at the places GNU C allows it.
+ *
+ * Expectations: gcc 14 and clang 19 warn at each use of the marked object,
+ * member, typedef name, function and tag, and with the message of
+ * deprecated("..."); the definition of a tag is not a use.  Marks after a
+ * bit-field's width and after a tag's list count as well.
+ */
+static void
+test_gnu_deprecated(void)
+{
+	/* An object, a function and a typedef name. */
+	check_warning("int old __attribute__((deprecated));\nint f(void) { return old; }\n");
+	check_text("void g(void) __attribute__((deprecated(\"use h\")));\nvoid k(void) { g(); }\n", 0, 1, "'g' is deprecated: use h");
+	check_warning("typedef int T __attribute__((deprecated));\nT t;\n");
+	check_ok("int old __attribute__((deprecated));\n");
+
+	/* A member, with the mark after its name, among its specifiers or after its width. */
+	check_warning("struct N { char c; int b __attribute__((deprecated)); };\nint f(struct N *p) { return p->b; }\n");
+	check_warning("struct N { char c; __attribute__((deprecated)) int b; };\nint f(struct N *p) { return p->b; }\n");
+	check_warning("struct N { char c; int b:4 __attribute__((deprecated)); };\nint f(struct N *p) { return p->b; }\n");
+	check_ok("struct N { char c; int b:4 __attribute__((deprecated)); int e:4; };\nint f(struct N *p) { return p->e; }\n");
+
+	/* A tag, with the mark after the keyword or after the list; its definition is not a use. */
+	check_warning("struct __attribute__((deprecated)) S { int a; };\nstruct S s;\n");
+	check_warning("struct S { int a; } __attribute__((deprecated));\nstruct S s;\n");
+	check_warning("union __attribute__((deprecated)) U { int a; };\nunion U u;\n");
+	check_text("enum __attribute__((deprecated(\"old\"))) E { E0 = 1 };\nenum E e;\n", 0, 1, "'E' is deprecated: old");
+	check_warning("enum F { F0 } __attribute__((deprecated));\nenum F f;\n");
+	check_ok("struct __attribute__((deprecated)) S { struct S *next; };\n");
+
+	/* A wrong message is refused; the attribute is still read. */
+	check_error("int h __attribute__((deprecated(1)));\n");
 }
 
 /*
@@ -953,6 +989,7 @@ main(void)
 	test_attr_underscored();
 	test_attr_unknown();
 	test_deprecated();
+	test_gnu_deprecated();
 	test_nodiscard();
 	test_maybe_unused();
 	test_fallthrough();

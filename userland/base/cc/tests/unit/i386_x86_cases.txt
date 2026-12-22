@@ -4509,3 +4509,852 @@ movl (%ebx), %eax
 movb %bl, 4(%bx)
 movw %bx, 4(%si)
 movl %ebx, 4(%esi)
+== branch-short-16
+.code16
+s:
+jmp 1f
+nop
+1: je s
+jne 1b
+jmp s
+jo 2f
+jno 2f
+jb 2f
+jc 2f
+jnae 2f
+jae 2f
+jnb 2f
+jnc 2f
+je 2f
+jz 2f
+jne 2f
+jnz 2f
+jbe 2f
+jna 2f
+ja 2f
+jnbe 2f
+js 2f
+jns 2f
+jp 2f
+jpe 2f
+jnp 2f
+jpo 2f
+jl 2f
+jnge 2f
+jge 2f
+jnl 2f
+jle 2f
+jng 2f
+jg 2f
+jnle 2f
+2:
+jmp .
+jmp .+3
+jmp .-1
+je .
+jmp 3f
+3:
+== relax-edge-16
+.code16
+jmp 1f
+.fill 126,1,0x90
+1: nop
+je 2f
+.fill 126,1,0x90
+2: nop
+jmp 1f
+.fill 127,1,0x90
+1: nop
+je 2f
+.fill 127,1,0x90
+2: nop
+jmp 1f
+.fill 128,1,0x90
+1: nop
+je 2f
+.fill 128,1,0x90
+2: nop
+1: .fill 126,1,0x90
+jmp 1b
+2: .fill 126,1,0x90
+jne 2b
+1: .fill 127,1,0x90
+jmp 1b
+2: .fill 127,1,0x90
+jne 2b
+1: .fill 128,1,0x90
+jmp 1b
+2: .fill 128,1,0x90
+jne 2b
+== call-forms-16
+.code16
+s:
+call s
+calll s
+callw s
+call ext
+calll ext
+callw ext
+call ext+4
+call 1f
+nop
+1: call 1b
+== branch-short-16gcc
+.code16gcc
+s:
+jmp 1f
+nop
+1: je s
+jne 1b
+jmp s
+jo 2f
+jno 2f
+jb 2f
+jc 2f
+jnae 2f
+jae 2f
+jnb 2f
+jnc 2f
+je 2f
+jz 2f
+jne 2f
+jnz 2f
+jbe 2f
+jna 2f
+ja 2f
+jnbe 2f
+js 2f
+jns 2f
+jp 2f
+jpe 2f
+jnp 2f
+jpo 2f
+jl 2f
+jnge 2f
+jge 2f
+jnl 2f
+jle 2f
+jng 2f
+jg 2f
+jnle 2f
+2:
+jmp .
+jmp .+3
+jmp .-1
+je .
+jmp 3f
+3:
+== relax-edge-16gcc
+.code16gcc
+jmp 1f
+.fill 126,1,0x90
+1: nop
+je 2f
+.fill 126,1,0x90
+2: nop
+jmp 1f
+.fill 127,1,0x90
+1: nop
+je 2f
+.fill 127,1,0x90
+2: nop
+jmp 1f
+.fill 128,1,0x90
+1: nop
+je 2f
+.fill 128,1,0x90
+2: nop
+1: .fill 126,1,0x90
+jmp 1b
+2: .fill 126,1,0x90
+jne 2b
+1: .fill 127,1,0x90
+jmp 1b
+2: .fill 127,1,0x90
+jne 2b
+1: .fill 128,1,0x90
+jmp 1b
+2: .fill 128,1,0x90
+jne 2b
+== call-forms-16gcc
+.code16gcc
+s:
+call s
+calll s
+callw s
+call ext
+calll ext
+callw ext
+call ext+4
+call 1f
+nop
+1: call 1b
+== branch-short-32
+.code32
+s:
+jmp 1f
+nop
+1: je s
+jne 1b
+jmp s
+jo 2f
+jno 2f
+jb 2f
+jc 2f
+jnae 2f
+jae 2f
+jnb 2f
+jnc 2f
+je 2f
+jz 2f
+jne 2f
+jnz 2f
+jbe 2f
+jna 2f
+ja 2f
+jnbe 2f
+js 2f
+jns 2f
+jp 2f
+jpe 2f
+jnp 2f
+jpo 2f
+jl 2f
+jnge 2f
+jge 2f
+jnl 2f
+jle 2f
+jng 2f
+jg 2f
+jnle 2f
+2:
+jmp .
+jmp .+3
+jmp .-1
+je .
+jmp 3f
+3:
+== relax-edge-32
+.code32
+jmp 1f
+.fill 126,1,0x90
+1: nop
+je 2f
+.fill 126,1,0x90
+2: nop
+jmp 1f
+.fill 127,1,0x90
+1: nop
+je 2f
+.fill 127,1,0x90
+2: nop
+jmp 1f
+.fill 128,1,0x90
+1: nop
+je 2f
+.fill 128,1,0x90
+2: nop
+1: .fill 126,1,0x90
+jmp 1b
+2: .fill 126,1,0x90
+jne 2b
+1: .fill 127,1,0x90
+jmp 1b
+2: .fill 127,1,0x90
+jne 2b
+1: .fill 128,1,0x90
+jmp 1b
+2: .fill 128,1,0x90
+jne 2b
+== call-forms-32
+.code32
+s:
+call s
+calll s
+callw s
+call ext
+calll ext
+callw ext
+call ext+4
+call 1f
+nop
+1: call 1b
+== relax-chain-16
+.code16
+je L1
+jmp L2
+.fill 125,1,0x90
+L1: nop
+.fill 200,1,0x90
+L2: nop
+je M1
+.fill 123,1,0x90
+M1: nop
+je M2
+.fill 125,1,0x90
+M2: nop
+jmp M1
+== relax-scope-16
+.code16
+.globl g
+g: jmp g
+jmp ext
+je ext
+jmp w
+.weak w
+w: jmp w
+.section .other,"ax"
+o: nop
+.text
+jmp o
+jmp ext+4
+jmp g+1
+jmp o+2
+jmp h
+.hidden h
+h: jmp h
+== relax-chain-32
+.code32
+je L1
+jmp L2
+.fill 125,1,0x90
+L1: nop
+.fill 200,1,0x90
+L2: nop
+je M1
+.fill 123,1,0x90
+M1: nop
+je M2
+.fill 125,1,0x90
+M2: nop
+jmp M1
+== relax-scope-32
+.code32
+.globl g
+g: jmp g
+jmp ext
+je ext
+jmp w
+.weak w
+w: jmp w
+.section .other,"ax"
+o: nop
+.text
+jmp o
+jmp ext+4
+jmp g+1
+jmp o+2
+jmp h
+.hidden h
+h: jmp h
+== relax-scope-plt-32
+.code32
+jmp ext@PLT
+call ext@PLT
+je ext
+jmp 1f
+1: jmp ext@PLT
+== relax-balign-16
+.code16
+jmp 1f
+.fill 120,1,0x90
+.balign 16
+1: nop
+jmp 2f
+.fill 123,1,0x90
+.balign 16
+.fill 1,1,0x90
+2: nop
+jmp 2b
+.balign 4
+jmp 3f
+.fill 122,1,0x90
+.balign 8
+3: nop
+je 3b
+== relax-balign-16gcc
+.code16gcc
+jmp 1f
+.fill 120,1,0x90
+.balign 16
+1: nop
+je 1b
+== relax-fill-16
+.code16
+_start:
+jmp 1f
+nop
+.fill 0x3e-(.-_start),1,0
+1: nop
+== relax-fill-32
+.code32
+_start:
+jmp 1f
+nop
+.fill 0x3e-(.-_start),1,0
+1: nop
+== relax-space-16
+.code16
+start:
+je 1f
+.space 0x40-(.-start)
+1: nop
+jmp start
+== loop-16
+.code16
+s: loop s
+loope s
+loopz s
+loopne s
+loopnz s
+jcxz s
+jcxz 1f
+nop
+1: loop 1b
+loop ext
+jcxz ext
+loop 2f
+.fill 100,1,0x90
+2: nop
+== loop-16gcc
+.code16gcc
+s: loop s
+loope s
+loopne s
+jcxz s
+jcxz 1f
+nop
+1: loop 1b
+== loop-32
+.code32
+s: loop s
+loope s
+loopz s
+loopne s
+loopnz s
+jecxz s
+jecxz 1f
+nop
+1: loop 1b
+loop ext
+jecxz ext
+== padding-16
+.code16
+.fill 31,1,0xcc
+.balign 32
+.fill 30,1,0xcc
+.balign 32
+.fill 29,1,0xcc
+.balign 32
+.fill 28,1,0xcc
+.balign 32
+.fill 27,1,0xcc
+.balign 32
+.fill 26,1,0xcc
+.balign 32
+.fill 25,1,0xcc
+.balign 32
+.fill 24,1,0xcc
+.balign 32
+.fill 23,1,0xcc
+.balign 32
+.fill 22,1,0xcc
+.balign 32
+.fill 21,1,0xcc
+.balign 32
+.fill 20,1,0xcc
+.balign 32
+.fill 19,1,0xcc
+.balign 32
+.fill 18,1,0xcc
+.balign 32
+.fill 17,1,0xcc
+.balign 32
+.fill 16,1,0xcc
+.balign 32
+.fill 15,1,0xcc
+.balign 32
+== padding-16gcc
+.code16gcc
+.fill 31,1,0xcc
+.balign 32
+.fill 30,1,0xcc
+.balign 32
+.fill 29,1,0xcc
+.balign 32
+.fill 28,1,0xcc
+.balign 32
+.fill 27,1,0xcc
+.balign 32
+.fill 26,1,0xcc
+.balign 32
+.fill 25,1,0xcc
+.balign 32
+.fill 24,1,0xcc
+.balign 32
+.fill 23,1,0xcc
+.balign 32
+.fill 22,1,0xcc
+.balign 32
+.fill 21,1,0xcc
+.balign 32
+.fill 20,1,0xcc
+.balign 32
+.fill 19,1,0xcc
+.balign 32
+.fill 18,1,0xcc
+.balign 32
+.fill 17,1,0xcc
+.balign 32
+.fill 16,1,0xcc
+.balign 32
+.fill 15,1,0xcc
+.balign 32
+== padding-16-large
+.code16
+nop
+.fill 45,1,0xcc
+.balign 64
+.fill 44,1,0xcc
+.balign 64
+.fill 43,1,0xcc
+.balign 64
+.fill 42,1,0xcc
+.balign 64
+.fill 41,1,0xcc
+.balign 64
+.fill 40,1,0xcc
+.balign 64
+.fill 39,1,0xcc
+.balign 64
+.fill 31,1,0xcc
+.balign 64
+.fill 30,1,0xcc
+.balign 64
+== padding-data-16
+.code16
+.data
+.byte 1
+.balign 4
+.byte 2
+.balign 8
+.text
+nop
+.balign 4
+.balign 2
+.p2align 3
+.balign 4, 0xcc
+== padding-switch-mode
+.code16
+nop
+.balign 4
+.code32
+nop
+.code16gcc
+.balign 8
+.byte 0
+== org-fill-16
+.code16
+nop
+.org 4
+.org 8, 0xcc
+.fill 3
+.fill 2,2,0x1234
+.fill 2,4,0x12345678
+.fill 1,8,0x1122334455667788
+.fill 0,1,5
+.org 0x30
+nop
+== org-fill-32
+.code32
+st: nop
+.org 4
+.org 8, 0xcc
+.fill 3
+.fill 2,2,0x1234
+.fill 0x30-(.-st),1,0x90
+.org 0x40
+== org-sym-16
+.code16
+a: nop
+b: .org 8
+nop
+.org 0x18
+jmp a
+.fill 0x20-(.-a),1,0x90
+c: je c
+== org-data-16
+.code16
+.data
+.byte 1
+.org 4
+.fill 4,1,7
+.text
+nop
+== string-16
+.code16
+movsb
+movsw
+movsl
+cmpsb
+cmpsw
+cmpsl
+stosb
+stosw
+stosl
+lodsb
+lodsw
+lodsl
+scasb
+scasw
+scasl
+insb
+insw
+insl
+outsb
+outsw
+outsl
+rep movsb
+rep movsl
+repne scasb
+repe cmpsb
+rep stosw
+rep insb
+rep outsl
+repz cmpsl
+repnz scasw
+== string-16gcc
+.code16gcc
+movsb
+movsw
+movsl
+cmpsb
+cmpsw
+cmpsl
+stosb
+stosw
+stosl
+lodsb
+lodsw
+lodsl
+scasb
+scasw
+scasl
+insb
+insw
+insl
+outsb
+outsw
+outsl
+rep movsb
+rep movsl
+repne scasb
+repe cmpsb
+rep stosw
+rep insb
+rep outsl
+repz cmpsl
+repnz scasw
+== string-32
+.code32
+movsb
+movsw
+movsl
+cmpsb
+cmpsw
+cmpsl
+stosb
+stosw
+stosl
+lodsb
+lodsw
+lodsl
+scasb
+scasw
+scasl
+insb
+insw
+insl
+outsb
+outsw
+outsl
+rep movsb
+rep movsl
+repne scasb
+repe cmpsb
+rep stosw
+rep insb
+rep outsl
+repz cmpsl
+repnz scasw
+== indirect-suffix-16
+.code16
+calll *%eax
+calll *(%bx)
+calll *16(%ebx)
+calll *tbl
+callw *%ax
+callw *(%bx)
+callw *4(%esi)
+jmpl *%eax
+jmpl *tbl(,%ebx,4)
+jmpl *(%bx,%si)
+jmpw *%ax
+jmpw *(%bx)
+jmpw *tbl
+== indirect-suffix-16gcc
+.code16gcc
+calll *%eax
+calll *(%bx)
+calll *16(%ebx)
+calll *tbl
+callw *%ax
+callw *(%bx)
+callw *4(%esi)
+jmpl *%eax
+jmpl *tbl(,%ebx,4)
+jmpl *(%bx,%si)
+jmpw *%ax
+jmpw *(%bx)
+jmpw *tbl
+== indirect-suffix-32
+.code32
+calll *%eax
+calll *(%bx)
+calll *16(%ebx)
+calll *tbl
+callw *%ax
+callw *(%bx)
+callw *4(%esi)
+jmpl *%eax
+jmpl *tbl(,%ebx,4)
+jmpl *(%bx,%si)
+jmpw *%ax
+jmpw *(%bx)
+jmpw *tbl
+== jcc-names-16
+.code16
+s:
+jo s
+jno s
+jb s
+jc s
+jnae s
+jae s
+jnb s
+jnc s
+je s
+jz s
+jne s
+jnz s
+jbe s
+jna s
+ja s
+jnbe s
+js s
+jns s
+jp s
+jpe s
+jnp s
+jpo s
+jl s
+jnge s
+jge s
+jnl s
+jle s
+jng s
+jg s
+jnle s
+jo ext
+jno ext
+jb ext
+jc ext
+jnae ext
+jae ext
+jnb ext
+jnc ext
+je ext
+jz ext
+jne ext
+jnz ext
+jbe ext
+jna ext
+ja ext
+jnbe ext
+js ext
+jns ext
+jp ext
+jpe ext
+jnp ext
+jpo ext
+jl ext
+jnge ext
+jge ext
+jnl ext
+jle ext
+jng ext
+jg ext
+jnle ext
+== jcc-names-32
+.code32
+s:
+jo s
+jno s
+jb s
+jc s
+jnae s
+jae s
+jnb s
+jnc s
+je s
+jz s
+jne s
+jnz s
+jbe s
+jna s
+ja s
+jnbe s
+js s
+jns s
+jp s
+jpe s
+jnp s
+jpo s
+jl s
+jnge s
+jge s
+jnl s
+jle s
+jng s
+jg s
+jnle s
+jo ext
+jno ext
+jb ext
+jc ext
+jnae ext
+jae ext
+jnb ext
+jnc ext
+je ext
+jz ext
+jne ext
+jnz ext
+jbe ext
+jna ext
+ja ext
+jnbe ext
+js ext
+jns ext
+jp ext
+jpe ext
+jnp ext
+jpo ext
+jl ext
+jnge ext
+jge ext
+jnl ext
+jle ext
+jng ext
+jg ext
+jnle ext
