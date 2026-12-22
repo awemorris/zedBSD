@@ -2677,7 +2677,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	64U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	19U
+#define PAGE_TRANSITION_ALL	40U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -2777,9 +2777,16 @@ static struct page_transition_cache *
 page_transition_cache_of(
 	struct page *page)
 {
+	/*
+	 * The values that may be currentcolor (the border colors, the outline's color, the shadows and the filters) are not among them:
+	 * the style has them as the color, so a new color would start their transitions too.
+	 */
 	static const char *const everything[PAGE_TRANSITION_ALL] = {
 		"opacity", "transform", "color", "background-color", "visibility", "width", "height", "top", "right", "bottom", "left",
-		"margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left"
+		"margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left",
+		"min-width", "max-width", "min-height", "max-height", "translate", "scale", "rotate", "font-size", "font-weight", "line-height",
+		"letter-spacing", "text-indent", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+		"outline-width", "outline-offset", "z-index", "row-gap", "column-gap"
 	};
 	struct page_transition_cache *cache;
 	const char *name;
@@ -3063,11 +3070,15 @@ page_transition_plan(
 	return 0;
 }
 
-/* Finds the record of a property of an element, or makes it (NULL when it cannot). */
+/*
+ * Finds the record of a property of an element, or makes it (NULL when it cannot).  The records are made in the order of the entries of
+ * the plan, so the one at the place of the entry (hint) is tried first.
+ */
 static struct dom_transition_record *
 page_transition_record(
 	struct dom_element *element,
 	int property,
+	size_t hint,
 	int *added)
 {
 	struct dom_transition_record *grown;
@@ -3075,6 +3086,8 @@ page_transition_record(
 	size_t capacity;
 
 	*added = 0;
+	if (hint < element->transition_count && element->transitions[hint].property == property)
+		return &element->transitions[hint];
 	for (index = 0; index < element->transition_count; index++) {
 		if (element->transitions[index].property == property)
 			return &element->transitions[index];
@@ -3152,7 +3165,7 @@ page_transition_report(
 		style = entry->motion >= 0 ? cascaded : given;
 		if (!bind_computed_key(style, entry->property, &key))
 			continue;
-		record = page_transition_record(element, entry->property, &added);
+		record = page_transition_record(element, entry->property, index, &added);
 		if (record == NULL)
 			return ENOMEM;
 		if (record->pass == pass->number)
@@ -3346,7 +3359,7 @@ page_style_restyling(
 			continue;
 		if (moved < 0 && (!bind_computed_key(after, entry->property, &to) || from == to))
 			continue;
-		record = page_transition_record(element, entry->property, &added);
+		record = page_transition_record(element, entry->property, index, &added);
 		if (record == NULL)
 			return;
 		if (!added && record->pass == pass) {
