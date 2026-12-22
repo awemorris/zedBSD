@@ -95,6 +95,9 @@ static const struct motion_length motion_lengths[] = {
 /* Pi, as the angles' degrees need it. */
 #define MOTION_PI 3.14159265358979323846
 
+/* The device pixels a number scaled to another zoom may differ from the cascade's by its float's error, and be the same. */
+#define MOTION_ZOOM_SLACK (1.0f / 64.0f)
+
 /* How long an animation whose values only turn shows each step, in seconds: its frames come at this rate, not at every one. */
 #define MOTION_TURN_STEP 0.08
 
@@ -1228,28 +1231,48 @@ motion_channel_apply(
 	return motion_put(intern, style, kind, &from);
 }
 
-/* Scales the pixels of a length (a percentage's added pixels too). */
+/* Takes a number scaled to another zoom as the one it nears by less than MOTION_ZOOM_SLACK (the float's error, not a change). */
+static void
+motion_snap(
+	float *value,
+	float near)
+{
+	if (fabsf(*value - near) <= MOTION_ZOOM_SLACK)
+		*value = near;
+}
+
+/* Scales the pixels of a length (a percentage's added pixels too), and snaps them to a length of the same unit (NULL for none). */
 static void
 motion_scale_length(
 	struct css_length *length,
-	float ratio)
+	float ratio,
+	const struct css_length *near)
 {
-	if (length->unit == CSS_UNIT_PX)
+	if (length->unit == CSS_UNIT_PX) {
 		length->value *= ratio;
-	else if (length->unit == CSS_UNIT_PERCENT)
+		if (near != NULL && near->unit == CSS_UNIT_PX)
+			motion_snap(&length->value, near->value);
+	} else if (length->unit == CSS_UNIT_PERCENT) {
 		length->offset *= ratio;
+		if (near != NULL && near->unit == CSS_UNIT_PERCENT)
+			motion_snap(&length->offset, near->offset);
+	}
 }
 
 /*
  * Scales the pixels of a value the table owns (the functions are copied, and scaled in the copy): the lengths, the translations
- * of the functions and of a matrix, and the distance of a perspective.  ENOMEM leaves the value as it was.
+ * of the functions and of a matrix, and the distance of a perspective.  Each scaled number that nears the same number of another
+ * value (near, NULL for none) is taken as it, so that a value only scaled is equal to the one the cascade gives under the new
+ * zoom.  ENOMEM leaves the value as it was.
  */
 static int
 motion_scale(
 	int channel,
 	struct motion_value *value,
-	float ratio)
+	float ratio,
+	const struct motion_value *near)
 {
+	const struct css_transform_op *other;
 	struct css_transform_op *ops;
 	int index;
 
@@ -1262,18 +1285,27 @@ motion_scale(
 			return ENOMEM;
 		memcpy(ops, value->ops, (size_t)value->count * sizeof(*ops));
 		for (index = 0; index < value->count; index++) {
+			other = near != NULL && near->count == value->count && near->ops[index].kind == ops[index].kind ? &near->ops[index] : NULL;
 			switch (ops[index].kind) {
 			case CSS_TRANSFORM_TRANSLATE:
-				motion_scale_length(&ops[index].length[0], ratio);
-				motion_scale_length(&ops[index].length[1], ratio);
+				motion_scale_length(&ops[index].length[0], ratio, other != NULL ? &other->length[0] : NULL);
+				motion_scale_length(&ops[index].length[1], ratio, other != NULL ? &other->length[1] : NULL);
 				ops[index].number[0] *= ratio;
+				if (other != NULL)
+					motion_snap(&ops[index].number[0], other->number[0]);
 				break;
 			case CSS_TRANSFORM_MATRIX:
 				ops[index].number[4] *= ratio;
 				ops[index].number[5] *= ratio;
+				if (other != NULL) {
+					motion_snap(&ops[index].number[4], other->number[4]);
+					motion_snap(&ops[index].number[5], other->number[5]);
+				}
 				break;
 			case CSS_TRANSFORM_PERSPECTIVE:
 				ops[index].number[0] *= ratio;
+				if (other != NULL)
+					motion_snap(&ops[index].number[0], other->number[0]);
 				break;
 			default:
 				break;
@@ -1283,27 +1315,30 @@ motion_scale(
 		value->ops = ops;
 		break;
 	case CSS_MOTION_TRANSLATE:
-		motion_scale_length(&value->translate[0], ratio);
-		motion_scale_length(&value->translate[1], ratio);
+		motion_scale_length(&value->translate[0], ratio, near != NULL ? &near->translate[0] : NULL);
+		motion_scale_length(&value->translate[1], ratio, near != NULL ? &near->translate[1] : NULL);
 		value->translate_z *= ratio;
+		if (near != NULL)
+			motion_snap(&value->translate_z, near->translate_z);
 		break;
 	case CSS_MOTION_SCALE:
 	case MOTION_OPACITY:
 		break;
 	default:
-		motion_scale_length(&value->length, ratio);
+		motion_scale_length(&value->length, ratio, near != NULL ? &near->length : NULL);
 		break;
 	}
 	return 0;
 }
 
 /*
- * The document's zoom changed since an element's record took its values (a device pixel for a CSS pixel is another): its
- * lengths were scaled, not changed.  Each value the cascade gave last becomes the one it gives now, so that no transition starts,
- * and a transition that runs goes on to the value the cascade gives now from its first value scaled (the same CSS pixels), at
- * the time it had.  One that can no longer move there (the same computation changed the value to auto) ends.
+ * The document's zoom changed since an element's record took its values (a device pixel for a CSS pixel is another): the values
+ * the cascade gave last and the ones of a transition that runs are scaled, so that they are the same CSS pixels.  A value only
+ * scaled is then the one the cascade gives now, and starts no transition; one the same computation changed (a media query of the
+ * resolution) differs from it, and moves as any change does (css_motions_apply goes on).  When there is no memory, the channels
+ * forget their values and their transitions end: the next computation takes the values as the first, and nothing is scaled twice.
  */
-static int
+static void
 motion_rezoom(
 	struct motion_record *record,
 	const struct css_style *style,
@@ -1314,29 +1349,28 @@ motion_rezoom(
 	int kind;
 	int error;
 
-	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+	error = 0;
+	for (kind = 0; kind < MOTION_CHANNELS_ALL && error == 0; kind++) {
 		channel = &record->channel[kind];
 		if (!channel->has_last || channel->animated)
 			continue;
 		motion_get(style, kind, &base);
-		error = motion_keep(&channel->last, &base);
-		if (error != 0)
-			return error;
-		if (channel->run == NULL)
-			continue;
-		error = motion_scale(kind, &channel->run->from, ratio);
-		if (error != 0)
-			return error;
-		if (!motion_interpolable(kind, &channel->run->from, &base)) {
-			motion_run_free(channel->run);
-			channel->run = NULL;
-			continue;
-		}
-		error = motion_keep(&channel->run->to, &base);
-		if (error != 0)
-			return error;
+		error = motion_scale(kind, &channel->last, ratio, &base);
+		if (error == 0 && channel->run != NULL)
+			error = motion_scale(kind, &channel->run->from, ratio, NULL);
+		if (error == 0 && channel->run != NULL)
+			error = motion_scale(kind, &channel->run->to, ratio, &base);
 	}
-	return 0;
+	if (error == 0)
+		return;
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		channel = &record->channel[kind];
+		if (channel->animated)
+			continue;
+		motion_run_free(channel->run);
+		channel->run = NULL;
+		channel->has_last = 0;
+	}
 }
 
 /*
@@ -1364,11 +1398,10 @@ css_motions_apply(
 	if (record == NULL && style->transition_duration == NULL && style->transition_delay == NULL)
 		return 0;
 
-	/* A new zoom of the document scales the values, which is no change of them. */
+	/* A new zoom of the document scales the values first: one only scaled is no change of it, one changed with it is. */
 	if (record != NULL && record->zoom > 0.0f && style->zoom_base > 0.0f && record->zoom != style->zoom_base) {
-		error = motion_rezoom(record, style, style->zoom_base / record->zoom);
-		if (error != 0)
-			return error;
+		motion_rezoom(record, style, style->zoom_base / record->zoom);
+		record->zoom = style->zoom_base;
 	}
 	now = motion_now(motions);
 	motion_items(style, items);

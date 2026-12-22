@@ -3255,9 +3255,6 @@ page_script_changes(
 	if (plan->script_mask == 0 || before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
 
-	/* A new zoom of the document scales the lengths and changes no value: no transition starts from it. */
-	if (before->zoom_base != after->zoom_base)
-		return;
 	animated = before->animation_name != NULL || before->animation_more != NULL || after->animation_name != NULL || after->animation_more != NULL;
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
 		property = cache->script_properties[index];
@@ -3298,6 +3295,7 @@ page_style_restyling(
 	uint32_t pass;
 	double from;
 	double to;
+	int zoomed;
 	int moved;
 	int added;
 
@@ -3314,12 +3312,12 @@ page_style_restyling(
 		return;
 
 	/*
-	 * A new zoom of the document (its device pixels for a CSS pixel) scales every length and changes no value: it starts no
-	 * transition, and the transitions that run go on with their values scaled (css_motions_apply).  A change of a value the same
-	 * restyle makes takes the new value at once.
+	 * A new zoom of the document (its device pixels for a CSS pixel) scales every length, which is no change: the key of a length
+	 * the motions move is of device pixels then, and only the motions (which scale what they kept) tell whether its value changed
+	 * too (a media query of the resolution).  A record of a change is of the new zoom, so that the next pass compares its key; a
+	 * key of the old zoom that nothing changed is only taken again there.
 	 */
-	if (before->zoom_base != after->zoom_base)
-		return;
+	zoomed = before->zoom_base != after->zoom_base;
 	cache = page_transition_cache_of(page);
 	if (cache == NULL || page_transition_plan(cache, after, &plan) != 0)
 		return;
@@ -3328,18 +3326,20 @@ page_style_restyling(
 
 		/* A value a running transition moves changed when the cascade's did (the styles have the transition's frames). */
 		moved = entry->motion >= 0 ? css_motions_moved(page->motions, element, entry->motion) : -1;
-		if (moved == 0 || !bind_computed_key(before, entry->property, &from))
+		if (moved == 0 || (zoomed && entry->motion >= 0 && moved < 0) || !bind_computed_key(before, entry->property, &from))
 			continue;
 		if (moved < 0 && (!bind_computed_key(after, entry->property, &to) || from == to))
 			continue;
 		record = page_transition_record(element, entry->property, &added);
 		if (record == NULL)
 			return;
-		if (!added && record->pass == pass)
+		if (!added && record->pass == pass) {
+			record->zoom = after->zoom_base;
 			continue;
+		}
 		record->key = from;
 		record->smooth = (uint32_t)bind_computed_smooth(before, entry->property);
-		record->zoom = before->zoom_base;
+		record->zoom = after->zoom_base;
 		record->pass = pass;
 	}
 }
