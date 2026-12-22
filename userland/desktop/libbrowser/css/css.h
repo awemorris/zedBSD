@@ -1825,6 +1825,9 @@ void css_animation_off(int off);
 int css_style_animation_held(const struct css_style *style, const char *name);
 /* The bit of a property (by its CSS name) in a style's bits of the properties; -1 for an unknown name. */
 int css_style_animation_bit(const struct css_style *style, const char *name);
+/* The property whose bit a property name has in the bits (its first longhand; -1 for an unknown name), and the bit a property has in a style's bits (-1 for none). */
+int css_animation_property(const char *name);
+int css_style_animation_key(const struct css_style *style, int property);
 /* Adds the bits of the properties an element's @keyframes animations declare (by its style): all of them to declared, those of the ones with an effect now to bits; gives whether it added one. */
 int css_engine_animated_properties(const struct css_engine *engine, const struct dom_element *element, const struct css_style *style, unsigned char bits[CSS_STYLE_HELD_BYTES], unsigned char declared[CSS_STYLE_HELD_BYTES]);
 int css_animation_is_off(void);

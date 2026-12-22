@@ -14616,15 +14616,14 @@ css_animation_off(
 }
 
 /*
- * The bit a property (by its CSS name) has in a style's bits of the properties (css_style.animation_held, and those
- * css_engine_animated_properties gives): that of its group, or of the physical side a logical one names.  A name the parser knows as a
- * shorthand (transform, transform-origin, a corner's radius, object-position, background-size) has that of its first longhand: those
- * have no names of their own, so a keyframe declares them all together (of grid-template and position-try, whose parts have names, a
- * keyframe of a later part alone is not found).  -1 for an unknown name.
+ * The property whose bit a property (by its CSS name) has in a style's bits of the properties (css_style.animation_held, and those
+ * css_engine_animated_properties gives).  A name the parser knows as a shorthand (transform, transform-origin, a corner's radius,
+ * object-position, background-size) has that of its first longhand: those have no names of their own, so a keyframe declares them all
+ * together (of grid-template and position-try, whose parts have names, a keyframe of a later part alone is not found).  -1 for an
+ * unknown name.
  */
 int
-css_style_animation_bit(
-	const struct css_style *style,
+css_animation_property(
 	const char *name)
 {
 	/* The names the engine reports that the parser does not know (the longhands of mask-position, by their prefixed names). */
@@ -14642,7 +14641,7 @@ css_style_animation_bit(
 
 	for (index = 0; index < sizeof(prefixed) / sizeof(prefixed[0]); index++) {
 		if (strcmp(name, prefixed[index].name) == 0)
-			return cascade_animation_held_key(style, prefixed[index].property);
+			return prefixed[index].property;
 	}
 
 	/* The name as the parser's token. */
@@ -14654,7 +14653,25 @@ css_style_animation_bit(
 	memset(&token, 0, sizeof(token));
 	token.text = units;
 	token.length = length;
-	return cascade_animation_held_key(style, css_property_first_longhand(css_property_lookup(&token)));
+	return css_property_first_longhand(css_property_lookup(&token));
+}
+
+/* The bit a property (css_animation_property's) has in a style's bits of the properties: that of its group, or of the physical side a logical one names.  -1 for none. */
+int
+css_style_animation_key(
+	const struct css_style *style,
+	int property)
+{
+	return cascade_animation_held_key(style, property);
+}
+
+/* The bit a property (by its CSS name) has in a style's bits of the properties (css_animation_property's, css_style_animation_key's). */
+int
+css_style_animation_bit(
+	const struct css_style *style,
+	const char *name)
+{
+	return cascade_animation_held_key(style, css_animation_property(name));
 }
 
 /* Whether an !important declaration of the style's element sets a property (by its CSS name), which the element's animations then leave. */
