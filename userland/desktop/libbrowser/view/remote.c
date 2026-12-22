@@ -257,7 +257,7 @@ struct view_remote {
 	int frames_count;
 	/*
 	 * The frames of its parent's document and its top's, as its window names them (struct remote_slot), the number
-	 * its parent's iframe has among its top's (0: its parent is its top), and the documents and their tree generations
+	 * its parent's iframe has among its top's (0: its parent is its top), and the documents and their embed generations
 	 * the lists were made from (NULL: made again at the next look).  The view's agent's holder makes them.
 	 */
 	struct wb_vector parent_slots;
@@ -2804,8 +2804,8 @@ remote_slots_visit(
 
 /*
  * Makes again the lists of the frames of a frame's parent's document and its top's, which its window names by number
- * (the view's agent held), unless nothing changed in the documents since they were made (force: whatever they were made
- * of).  A list that cannot be made stays as it was.
+ * (the view's agent held), unless no iframe went in or out of the documents since they were made (their embed
+ * generations; force: whatever they were made of).  A list that cannot be made stays as it was.
  */
 static void
 remote_slots_refresh(
@@ -2831,7 +2831,7 @@ remote_slots_refresh(
 	if (parent == NULL || top == NULL || parent->detached || top->detached || parent->document == NULL || top->document == NULL)
 		return;
 	if (!force && remote->slots_parent_document == parent->document && remote->slots_top_document == top->document &&
-	    remote->slots_parent_generation == parent->document->tree_generation && remote->slots_top_generation == top->document->tree_generation)
+	    remote->slots_parent_generation == parent->document->embed_generation && remote->slots_top_generation == top->document->embed_generation)
 		return;
 
 	/* The lists, each in one walk; the number its parent's iframe has among its top's frames. */
@@ -2864,8 +2864,8 @@ remote_slots_refresh(
 	remote->parent_number = parent_number;
 	remote->slots_parent_document = parent->document;
 	remote->slots_top_document = top->document;
-	remote->slots_parent_generation = parent->document->tree_generation;
-	remote->slots_top_generation = top->document->tree_generation;
+	remote->slots_parent_generation = parent->document->embed_generation;
+	remote->slots_top_generation = top->document->embed_generation;
 
 	wb_mutex_unlock(&remotes->lock);
 	wb_vector_release(&old_parent);
