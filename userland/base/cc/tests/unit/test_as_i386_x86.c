@@ -371,7 +371,11 @@ test_refused(void)
 		".code32\nloope 1f\n.fill 200,1,0x90\n1: nop", ".code16\nloop ext@PLT", ".code32\njecxz ext@PLT",
 
 		/* A move to the code segment register. */
-		"movw %ax, %cs", "movl %eax, %cs", "movw (%bx), %cs", ".code16\nmovw %ax, %cs", ".code16\nmovw (%bx), %cs"
+		"movw %ax, %cs", "movl %eax, %cs", "movw (%bx), %cs", ".code16\nmovw %ax, %cs", ".code16\nmovw (%bx), %cs",
+
+		/* A size prefix word of the size of the mode, twice, against the registers of the address or the size of the instruction, or before a lone lock. */
+		".code16\ndata16 nop", ".code16\naddr16 nop", "data32 nop", "addr32 nop", ".code16\ndata32 data16 nop",
+		".code16\naddr32 movw (%bx), %cx", "addr16 movl (%eax), %ecx", "data16 movl %eax, %ecx", "lock data32"
 	};
 	unsigned index;
 
@@ -409,6 +413,30 @@ test_directives(void)
 }
 
 /*
+ * Checks the size prefix words: data16 and data32 set the size of the operands, addr16 and addr32 the size of the
+ * address, and alone they are their bytes.  The bytes are those GNU as writes.
+ */
+static void
+test_size_prefixes(void)
+{
+	static const unsigned char code16[] = {
+		0x67, 0x0f, 0x01, 0x15, 0x34, 0x12, 0x00, 0x00, 0x67, 0x66, 0x0f, 0x01, 0x15, 0x34, 0x12, 0x00,
+		0x00, 0x66, 0xea, 0x00, 0x00, 0x01, 0x00, 0x08, 0x00, 0x67, 0xa4, 0x67, 0x90, 0x67, 0xe2, 0x00
+	};
+	static const unsigned char code32[] = { 0x67, 0x0f, 0x01, 0x16, 0x34, 0x12, 0x66, 0xc3, 0x67, 0xa1, 0x34, 0x12 };
+	static const unsigned char alone[] = { 0x66, 0x67, 0xf3, 0x66 };
+
+	/* In 16-bit code the words make the address and the operands 32 bits. */
+	check_bytes(".code16\naddr32 lgdt 0x1234\ndata32 addr32 lgdt 0x1234\ndata32 ljmp $8, $0x10000\naddr32 movsb\naddr32 nop\naddr32 loop 1f\n1:\n", code16, sizeof(code16));
+
+	/* In 32-bit code they make them 16 bits. */
+	check_bytes("addr16 lgdt 0x1234\ndata16 ret\naddr16 movl 0x1234, %eax\n", code32, sizeof(code32));
+
+	/* Alone, the words are their bytes in the order written. */
+	check_bytes(".code16\ndata32 addr32\nrep data32\n", alone, sizeof(alone));
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -420,6 +448,7 @@ main(void)
 	test_vectors();
 	test_refused();
 	test_directives();
+	test_size_prefixes();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_as_i386_x86");
