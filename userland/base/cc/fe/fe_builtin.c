@@ -516,6 +516,31 @@ fe_builtin_table_name(
 }
 
 /*
+ * The name of the attribute at index of the attribute table, in table
+ * order; NULL when index is past the last one.  *supported is 0 for an
+ * attribute that is an error to use, and 1 for every other.
+ */
+const char *
+fe_builtin_attribute_name(
+	size_t index,
+	int *supported)
+{
+	size_t count;
+
+	/* An index past the table has no name. */
+	count = sizeof(attribute_table) / sizeof(attribute_table[0]);
+	if (index >= count)
+		return NULL;
+
+	/* Succeeded: the name of that entry, and whether using it is no error. */
+	*supported = 1;
+	if (attribute_table[index].kind == ATTRIBUTE_UNSUPPORTED)
+		*supported = 0;
+
+	return attribute_table[index].name;
+}
+
+/*
  * Types a FE_E_BUILTIN_CALL.
  *
  * The arguments are typed here, since the call node came from a name that was
