@@ -1239,6 +1239,15 @@ page_set_frames_presented(
 	page->frames_presented = presented;
 }
 
+/* Lets the page keep the bodies of the images far from the viewport undecoded (the window's view, which scrolls, asks for it). */
+void
+page_set_images_defer(
+	struct page *page,
+	int defer)
+{
+	page->images_defer = defer;
+}
+
 /* Lets the page's timers end a round early when the embedder's function says so (an input waits). */
 void
 page_set_yield(

@@ -473,13 +473,17 @@ struct page {
 	size_t images_done;
 	/*
 	 * The tiers of the images (images.c): the number of the display list the images were last found in, the scroll and the
-	 * direction (1: down) the tiers were last made for, whether they are to be made again, how many bodies are held undecoded,
+	 * direction (1: down) the tiers were last made for, whether they are to be made again, whether bodies may be held undecoded
+	 * (the window's view sets it; the other pages decode every picture), whether a picture decoded in place changed its size and
+	 * the layout is to follow, how many bodies are held undecoded,
 	 * and how many near pictures' jobs are queued or running and the pixels they will have (the page's thread alone counts them).
 	 */
 	uint32_t images_note;
 	double images_tier_scroll;
 	int images_scroll_down;
 	int images_tiers_dirty;
+	int images_defer;
+	int images_late;
 	size_t images_held;
 	size_t images_near_running;
 	size_t images_near_bytes;
@@ -1097,6 +1101,7 @@ void page_set_screen(struct page *page, int width, int height);
 void page_set_fonts(struct page *page, const struct text_font_paths *paths);
 void page_set_font_companions(struct page *page, const struct text_font_companions *companions);
 void page_set_frames_presented(struct page *page, int presented);
+void page_set_images_defer(struct page *page, int defer);
 void page_set_yield(struct page *page, int (*yield)(void *context), void *context);
 int page_yield(void *context);
 void page_frame_presented(struct page *page);
