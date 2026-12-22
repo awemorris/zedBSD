@@ -414,6 +414,7 @@ loader_h2_attach(
 	memset(&request->end, 0, sizeof(request->end));
 	request->timing.protocol = LOADER_PROTOCOL_H2;
 	request->timing.sent_us = wb_stats_now_us();
+	request->asked_at = now;
 	link->streams++;
 	link->idle_since = 0;
 	wb_stats_add(WB_STAT_NET_H2_STREAMS_COUNT, 1);
@@ -913,6 +914,9 @@ loader_link_section_end(
 	error = loader_link_grow(link, request, before);
 	if (error != 0)
 		return error;
+
+	/* The header lines tell those waiting for the answer whether they may take it (they go at the loader's next tick). */
+	loader_heard(request, request->raw.data, request->raw.length);
 
 	/* Succeeded: the header lines are whole. */
 	return 0;
