@@ -480,6 +480,14 @@ struct page {
 	int closing;
 	/* The document's page is showing: set by its pageshow, cleared by its pagehide (HTML's page showing). */
 	int showing;
+	/*
+	 * The page is put away for Back and Forward: what its scripts' requests bring is held, held_bytes of it, for when
+	 * it is shown again; held_over, when that grew too large, makes it one not to be shown again as it was left.
+	 */
+	int put_away;
+	size_t held_bytes;
+	unsigned held_count;
+	int held_over;
 	/* Why the last load of a location failed over TLS ("" when it did not), for the load callback. */
 	char failure_reason[NET_TLS_REASON_MAX];
 	/* Defer nested ready-script drains while the outer insertion-order loop runs. */
@@ -730,6 +738,8 @@ int page_scripts_run_ready(struct page *page);
 int page_scripts_pending(const struct page *page);
 /* Tells whether an external script the page inserted has yet to run, its fetch under way or its turn to come (script.c). */
 int page_scripts_unfinished(const struct page *page);
+/* Gives a page shown again what its scripts' requests brought while it was put away, in the order it came (script.c). */
+void page_bring_back(struct page *page);
 int page_sheets_fire_links(struct page *page);
 /* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);

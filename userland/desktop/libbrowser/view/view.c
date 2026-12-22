@@ -6321,8 +6321,12 @@ view_keep(
 	if (page == view->page && index == view->history_index)
 		(void)view_update_location(view);
 
-	/* A page put away runs nothing: its iframes' threads end (they are made again when it is shown again). */
+	/*
+	 * A page put away runs nothing: its iframes' threads end (they are made again when it is shown again), and what its
+	 * requests bring is held until then.
+	 */
 	page_frames_suspend(page);
+	page->put_away = 1;
 
 	/* Room, made by letting the oldest go, and a page kept before for the same step goes too. */
 	for (slot = view->kept_count; slot > 0; slot--) {
@@ -6360,9 +6364,10 @@ view_kept_remove(
 /*
  * Shows again the page kept for a step of the history, as it was left: its
  * document, its scroll, and its clock going on from when it was left (its
- * timers did not run meanwhile); the page shown is kept in its turn.  A
- * load under way stops.  Returns ENOENT when no page is kept for the step,
- * ENOMEM.
+ * timers did not run meanwhile), then the responses its scripts' requests
+ * brought meanwhile; the page shown is kept in its turn.  A load under way
+ * stops.  Returns ENOENT when no page is kept for the step (or the one kept
+ * had more responses come than it could hold, and goes), ENOMEM.
  */
 static int
 view_restore(
@@ -6374,14 +6379,15 @@ view_restore(
 	char *copy;
 	int error;
 
-	/* The page kept for the step, whose location is still the step's. */
+	/* The page kept for the step, whose location is still the step's and which holds all its responses. */
 	for (slot = 0; slot < view->kept_count; slot++) {
 		if (view->kept[slot].index == index)
 			break;
 	}
 	if (slot == view->kept_count || view->page == NULL)
 		return ENOENT;
-	if (view->kept[slot].page->base == NULL || strcmp(view->kept[slot].page->base, view->history[index]) != 0) {
+	if (view->kept[slot].page->base == NULL || strcmp(view->kept[slot].page->base, view->history[index]) != 0 ||
+	    view->kept[slot].page->held_over) {
 		view_kept_remove(view, slot, 1);
 		return ENOENT;
 	}
@@ -6432,8 +6438,9 @@ view_restore(
 		view->callbacks.committed(view->callbacks.context, view);
 	view_redraw(view);
 
-	/* The page hears that it is shown again from the pages kept for the history. */
+	/* The page hears that it is shown again from the pages kept for the history, then what its requests brought meanwhile. */
 	(void)page_page_transition(view->page, "pageshow", 1);
+	page_bring_back(view->page);
 
 	/* Succeeded: the page is shown again. */
 	return 0;

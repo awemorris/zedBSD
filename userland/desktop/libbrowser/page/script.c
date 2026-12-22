@@ -112,6 +112,9 @@ struct page_script {
 /* The most redirects a script's request follows. */
 #define SCRIPT_REDIRECTS_MAX 20
 
+/* The most bytes the responses held for a page put away for the history hold together (past it, the page is not shown again as it was). */
+#define SCRIPT_HELD_MAX 1024000U
+
 struct script_access {
 	int own;
 	int mode;
@@ -162,6 +165,16 @@ struct page_fetch_request {
 
 	/* The unsafe header names of a hop whose preflight is out (NULL otherwise; the entry's own). */
 	char *names;
+
+	/* The outcome that came while the page was put away (held), its place in the order they came, and its own copies. */
+	int held;
+	unsigned held_order;
+	int held_error;
+	int held_status;
+	int held_type;
+	char *held_url;
+	struct wb_buffer held_headers;
+	struct wb_buffer held_body;
 };
 
 /*
@@ -285,6 +298,7 @@ static int script_hop_redirect(struct page *page, const struct script_access *ac
 static int script_hops_now(struct page *page, const struct script_access *access, struct script_hop *hop, struct net_response *response);
 static int script_fetch_go(struct page_fetch_request *entry, int preflighted);
 static void script_fetch_unlink(struct page_fetch_request *entry);
+static void script_fetch_end(struct page_fetch_request *entry, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_node_inserted(void *context, struct dom_node *node);
 static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
@@ -2841,12 +2855,94 @@ script_fetch_arrived(
 		length = response->body.length;
 	}
 
-	/* Settlement queues Promise jobs, which this task then runs; the entry is gone before the script can cancel it. */
-	script_fetch_unlink(entry);
-	entry->done(entry->done_context, error, response_status, response_url, headers, bytes, length, type);
-	(void)bind_checkpoint(entry->page->window);
+	/* The script hears of it now, or when its page is shown again. */
+	script_fetch_end(entry, error, response_status, response_url, headers, bytes, length, type);
 	wb_buffer_release(&exposed);
-	script_fetch_free(entry);
+}
+
+/*
+ * Ends a script's request with its outcome: its callback hears of it in this task, or, while the page is put away
+ * for the history, the outcome is held for page_bring_back.  Past SCRIPT_HELD_MAX held, the page is one not to be
+ * shown again: nothing of it is held or fetched any more.  The entry is gone when this returns.
+ */
+static void
+script_fetch_end(
+	struct page_fetch_request *entry,
+	int error,
+	int status,
+	const char *url,
+	const char *headers,
+	const unsigned char *bytes,
+	size_t length,
+	int type)
+{
+	struct page *page;
+	size_t size;
+
+	/* Settlement queues Promise jobs, which this task then runs; the entry is gone before the script can cancel it. */
+	page = entry->page;
+	if (!page->put_away) {
+		script_fetch_unlink(entry);
+		entry->done(entry->done_context, error, status, url, headers, bytes, length, type);
+		(void)bind_checkpoint(page->window);
+		script_fetch_free(entry);
+		return;
+	}
+
+	/* A page put away keeps a copy, which stays in the table (a script shown again may still cancel it). */
+	size = length + strlen(headers) + (url != NULL ? strlen(url) : 0U);
+	if (size <= SCRIPT_HELD_MAX - page->held_bytes) {
+		entry->held_url = url != NULL ? strdup(url) : NULL;
+		if ((url == NULL || entry->held_url != NULL) && wb_buffer_append_string(&entry->held_headers, headers) == 0 &&
+		    wb_buffer_append(&entry->held_body, bytes, length) == 0) {
+			entry->held = 1;
+			entry->held_order = page->held_count++;
+			entry->held_error = error;
+			entry->held_status = status;
+			entry->held_type = type;
+			page->held_bytes += size;
+			return;
+		}
+	}
+
+	/* Too much (or no memory) to hold: the page's requests go, this one with them. */
+	page->held_over = 1;
+	page->held_bytes = 0;
+	while (page->fetches.count != 0) {
+		entry = *(struct page_fetch_request **)wb_vector_at(&page->fetches, page->fetches.count - 1U);
+		page->fetches.count--;
+		net_request_cancel(entry->request);
+		script_fetch_free(entry);
+	}
+}
+
+/* Gives a page shown again what its scripts' requests brought while it was put away, in the order it came. */
+void
+page_bring_back(
+	struct page *page)
+{
+	struct page_fetch_request *entry;
+	struct page_fetch_request *first;
+	size_t index;
+
+	/* The first held, each time (a script may cancel the others, or put the page away again). */
+	page->put_away = 0;
+	while (!page->put_away) {
+		first = NULL;
+		for (index = 0; index < page->fetches.count; index++) {
+			entry = *(struct page_fetch_request **)wb_vector_at(&page->fetches, index);
+			if (entry->held && (first == NULL || entry->held_order < first->held_order))
+				first = entry;
+		}
+		if (first == NULL)
+			break;
+		page->held_bytes -= first->held_body.length + first->held_headers.length + (first->held_url != NULL ? strlen(first->held_url) : 0U);
+		script_fetch_unlink(first);
+		first->done(first->done_context, first->held_error, first->held_status, first->held_url,
+		    wb_buffer_string(&first->held_headers), first->held_body.data, first->held_body.length, first->held_type);
+		(void)bind_checkpoint(page->window);
+		script_fetch_free(first);
+	}
 }
 
 /*
@@ -2880,10 +2976,7 @@ script_preflight_arrived(
 	}
 
 	/* Refused or failed: the script's callback is told, as for any failed request. */
-	script_fetch_unlink(entry);
-	entry->done(entry->done_context, error, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
-	(void)bind_checkpoint(entry->page->window);
-	script_fetch_free(entry);
+	script_fetch_end(entry, error, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
 }
 
 /*
@@ -2960,6 +3053,9 @@ script_fetch_free(
 {
 	script_hop_release(&entry->hop);
 	free(entry->names);
+	free(entry->held_url);
+	wb_buffer_release(&entry->held_headers);
+	wb_buffer_release(&entry->held_body);
 	free(entry);
 }
 
