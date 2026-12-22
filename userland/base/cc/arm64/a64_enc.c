@@ -27,7 +27,9 @@
  * immediate; "[base]", "[base, #imm]", "[base, #imm]!", "[base], #imm" and
  * "[base, xm{, lsl #n}]" for memory; ":lo12:sym" and the other names listed
  * in a64_modifier_names in front of a symbol, with or without the "#";
- * "lsl #n", "lsr #n" and "asr #n" after a register; the names of the
+ * "lsl #n", "lsr #n", "asr #n" and "ror #n" after a register, and the
+ * extensions "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw" and
+ * "sxtx" with an optional "#n" after the index of an extended register; the names of the
  * condition codes, of the system registers, of the barrier
  * options as operands of their own; a constant needs no "#".  The label of a branch, of cbz and cbnz,
  * of adr and of adrp is always a symbol, whatever its spelling.
@@ -91,7 +93,9 @@ enum a64_form_operand {
 	A64F_WSP, A64F_XSP,		/* general register, SP allowed at 31 */
 	A64F_S, A64F_D, A64F_Q,		/* V register as scalar */
 	A64F_IMM,			/* '#' immediate (range by the field kinds) */
-	A64F_SHIFT,			/* optional ", lsl|lsr|asr #n" */
+	A64F_SHIFT,			/* optional ", lsl|lsr|asr|ror #n" */
+	A64F_EXTEND,			/* ", uxtb|uxth|uxtw|sxtb|sxth|sxtw {#n}" after a 32-bit index */
+	A64F_EXTEND_OPT,		/* optional ", <extension> {#n}" or ", lsl #n" after an index */
 	A64F_MEM_UOFF,			/* [Xn|SP{, #uimm12 * scale}] or with :lo12: */
 	A64F_MEM_SOFF9,			/* [Xn|SP{, #simm9}] (ldur/stur) */
 	A64F_MEM_PAIR,			/* [Xn|SP{, #simm7 * scale}] */
@@ -121,6 +125,8 @@ enum a64_field_kind {
 	A64FK_IMM16_HW,		/* bits 20:5 and hw in 22:21 */
 	A64FK_BITMASK,		/* N at 22, immr at 21:16, imms at 15:10 */
 	A64FK_SHIFT,		/* type at 23:22, amount at 15:10 */
+	A64FK_EXTEND,		/* option at 15:13, amount at 12:10; lsl is the extension of the full width */
+	A64FK_EXTEND_W,		/* the same for the 32-bit index of a 64-bit instruction (no uxtx, sxtx or lsl) */
 	A64FK_UBFM_LSL,		/* lsl #n as immr = -n mod size, imms = size - 1 - n */
 	A64FK_UBFM_LSR,		/* lsr/asr #n as immr = n, imms = size - 1 */
 	A64FK_COND,		/* bits 15:12 (csinc, inverted for cset) or 3:0 (b.cond) */
@@ -222,7 +228,8 @@ static const struct a64_form a64_forms[] = {
 	{ "movn", 3, { A64F_W, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_IMM16_HW, A64FK_NONE, 0, 0 }, 0, 0x12800000U },
 
 	/*
-	 * ADD and SUB: immediate, shifted register, and extended register with option UXTX for the forms that name the stack pointer.
+	 * ADD and SUB: immediate, shifted register, and extended register (with a 32-bit or a 64-bit
+	 * index; the default extension, and lsl, of a form that names the stack pointer is UXTX or UXTW).
 	 *
 	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
 	 * the A64 instruction set description (A64 ISA release 2023-09).
@@ -231,15 +238,42 @@ static const struct a64_form a64_forms[] = {
 	{ "add", 4, { A64F_WSP, A64F_WSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0x11000000U },
 	{ "add", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x8B000000U },
 	{ "add", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x0B000000U },
-	{ "add", 3, { A64F_XSP, A64F_XSP, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x8B206000U },
+	{ "add", 4, { A64F_XSP, A64F_XSP, A64F_W, A64F_EXTEND, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND_W, 0 }, 0, 0x8B200000U },
+	{ "add", 4, { A64F_XSP, A64F_XSP, A64F_X, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0x8B206000U },
+	{ "add", 4, { A64F_WSP, A64F_WSP, A64F_W, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0x0B204000U },
 	{ "sub", 4, { A64F_XSP, A64F_XSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0xD1000000U },
 	{ "sub", 4, { A64F_WSP, A64F_WSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0x51000000U },
 	{ "sub", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xCB000000U },
 	{ "sub", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x4B000000U },
-	{ "sub", 3, { A64F_XSP, A64F_XSP, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0xCB206000U },
+	{ "sub", 4, { A64F_XSP, A64F_XSP, A64F_W, A64F_EXTEND, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND_W, 0 }, 0, 0xCB200000U },
+	{ "sub", 4, { A64F_XSP, A64F_XSP, A64F_X, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0xCB206000U },
+	{ "sub", 4, { A64F_WSP, A64F_WSP, A64F_W, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0x4B204000U },
 
 	/*
-	 * CMP and CMN: the aliases of SUBS and ADDS with the destination register ZR.
+	 * ADDS and SUBS: immediate, shifted register and extended register.  The
+	 * destination is the zero register at 31; the first source may be the stack pointer
+	 * in the immediate and the extended forms.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "adds", 4, { A64F_X, A64F_XSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0xB1000000U },
+	{ "adds", 4, { A64F_W, A64F_WSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0x31000000U },
+	{ "adds", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xAB000000U },
+	{ "adds", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x2B000000U },
+	{ "adds", 4, { A64F_X, A64F_XSP, A64F_W, A64F_EXTEND, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND_W, 0 }, 0, 0xAB200000U },
+	{ "adds", 4, { A64F_X, A64F_XSP, A64F_X, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0xAB206000U },
+	{ "adds", 4, { A64F_W, A64F_WSP, A64F_W, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0x2B204000U },
+	{ "subs", 4, { A64F_X, A64F_XSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0xF1000000U },
+	{ "subs", 4, { A64F_W, A64F_WSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0x71000000U },
+	{ "subs", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xEB000000U },
+	{ "subs", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x6B000000U },
+	{ "subs", 4, { A64F_X, A64F_XSP, A64F_W, A64F_EXTEND, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND_W, 0 }, 0, 0xEB200000U },
+	{ "subs", 4, { A64F_X, A64F_XSP, A64F_X, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0xEB206000U },
+	{ "subs", 4, { A64F_W, A64F_WSP, A64F_W, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0x6B204000U },
+
+	/*
+	 * CMP and CMN: the aliases of SUBS and ADDS with the destination register ZR (immediate, shifted register and extended register).
 	 *
 	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
 	 * the A64 instruction set description (A64 ISA release 2023-09).
@@ -252,6 +286,12 @@ static const struct a64_form a64_forms[] = {
 	{ "cmn", 3, { A64F_WSP, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_IMM12, A64FK_NONE, 0, 0 }, 0, 0x3100001FU },
 	{ "cmn", 3, { A64F_X, A64F_X, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0xAB00001FU },
 	{ "cmn", 3, { A64F_W, A64F_W, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0x2B00001FU },
+	{ "cmp", 3, { A64F_XSP, A64F_W, A64F_EXTEND, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_EXTEND_W, 0, 0 }, 0, 0xEB20001FU },
+	{ "cmp", 3, { A64F_XSP, A64F_X, A64F_EXTEND_OPT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_EXTEND, 0, 0 }, 0, 0xEB20601FU },
+	{ "cmp", 3, { A64F_WSP, A64F_W, A64F_EXTEND_OPT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_EXTEND, 0, 0 }, 0, 0x6B20401FU },
+	{ "cmn", 3, { A64F_XSP, A64F_W, A64F_EXTEND, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_EXTEND_W, 0, 0 }, 0, 0xAB20001FU },
+	{ "cmn", 3, { A64F_XSP, A64F_X, A64F_EXTEND_OPT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_EXTEND, 0, 0 }, 0, 0xAB20601FU },
+	{ "cmn", 3, { A64F_WSP, A64F_W, A64F_EXTEND_OPT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_EXTEND, 0, 0 }, 0, 0x2B20401FU },
 
 	/*
 	 * AND, ORR and EOR: bitmask immediate (the destination may be the stack pointer) and shifted register.
@@ -271,6 +311,26 @@ static const struct a64_form a64_forms[] = {
 	{ "eor", 3, { A64F_WSP, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_BITMASK, 0, 0 }, 0, 0x52000000U },
 	{ "eor", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xCA000000U },
 	{ "eor", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x4A000000U },
+
+	/*
+	 * ANDS (bitmask immediate and shifted register; the destination is the zero register at 31),
+	 * and BIC, BICS, ORN and EON, the shifted register forms with the second source inverted.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "ands", 3, { A64F_X, A64F_X, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_BITMASK, 0, 0 }, 0, 0xF2000000U },
+	{ "ands", 3, { A64F_W, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_BITMASK, 0, 0 }, 0, 0x72000000U },
+	{ "ands", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xEA000000U },
+	{ "ands", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x6A000000U },
+	{ "bic", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x8A200000U },
+	{ "bic", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x0A200000U },
+	{ "bics", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xEA200000U },
+	{ "bics", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x6A200000U },
+	{ "orn", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xAA200000U },
+	{ "orn", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x2A200000U },
+	{ "eon", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xCA200000U },
+	{ "eon", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x4A200000U },
 
 	/*
 	 * TST: the alias of ANDS with the destination register ZR.
@@ -295,7 +355,7 @@ static const struct a64_form a64_forms[] = {
 	{ "mov", 2, { A64F_WSP, A64F_WSP, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x11000000U },
 
 	/*
-	 * MVN (alias of ORN with Rn = ZR), NEG (alias of SUB shifted with Rn = ZR) and MUL (alias of MADD with Ra = ZR).
+	 * MVN (alias of ORN with Rn = ZR), NEG and NEGS (aliases of SUB and SUBS shifted with Rn = ZR) and MUL (alias of MADD with Ra = ZR).
 	 *
 	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
 	 * the A64 instruction set description (A64 ISA release 2023-09).
@@ -304,8 +364,29 @@ static const struct a64_form a64_forms[] = {
 	{ "mvn", 3, { A64F_W, A64F_W, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0x2A2003E0U },
 	{ "neg", 3, { A64F_X, A64F_X, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0xCB0003E0U },
 	{ "neg", 3, { A64F_W, A64F_W, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0x4B0003E0U },
+	{ "negs", 3, { A64F_X, A64F_X, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0xEB0003E0U },
+	{ "negs", 3, { A64F_W, A64F_W, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0x6B0003E0U },
 	{ "mul", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x9B007C00U },
 	{ "mul", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1B007C00U },
+
+	/*
+	 * ADC, ADCS, SBC and SBCS, and NGC and NGCS (aliases of SBC and SBCS with Rn = ZR).
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "adc", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x9A000000U },
+	{ "adc", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1A000000U },
+	{ "adcs", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0xBA000000U },
+	{ "adcs", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x3A000000U },
+	{ "sbc", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0xDA000000U },
+	{ "sbc", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x5A000000U },
+	{ "sbcs", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0xFA000000U },
+	{ "sbcs", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x7A000000U },
+	{ "ngc", 2, { A64F_X, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0xDA0003E0U },
+	{ "ngc", 2, { A64F_W, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0x5A0003E0U },
+	{ "ngcs", 2, { A64F_X, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0xFA0003E0U },
+	{ "ngcs", 2, { A64F_W, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0x7A0003E0U },
 
 	/*
 	 * SDIV and UDIV.
@@ -1229,12 +1310,28 @@ static const struct a64_sysop_name a64_sysop_names[] = {
 };
 
 /*
- * The names of the shifts that may follow a register, in the order of the shift field (lsl 00, lsr 01, asr 10).
+ * The names of the shifts that may follow a register, in the order of the shift field (lsl 00, lsr 01, asr 10, ror 11).
  */
 static const char *const a64_shift_names[] = {
 	"lsl",
 	"lsr",
 	"asr",
+	"ror",
+	NULL
+};
+
+/*
+ * The names of the extensions that may follow the index of an extended register, in the order of the option field.
+ */
+static const char *const a64_extend_names[] = {
+	"uxtb",
+	"uxth",
+	"uxtw",
+	"uxtx",
+	"sxtb",
+	"sxth",
+	"sxtw",
+	"sxtx",
 	NULL
 };
 
@@ -1570,6 +1667,29 @@ a64_parse_operand(
 					return -1;
 				operand->kind = A64_OPD_SHIFT;
 				operand->shift_type = index;
+				operand->shift_amount = amount;
+				return 0;
+			}
+		}
+
+		/* An extension, whose amount may follow after a '#'. */
+		for (index = 0;
+		     a64_extend_names[index] != NULL;
+		     index++) {
+			different = strcmp(name, a64_extend_names[index]);
+			if (different == 0) {
+				as_lex_next(lex, &token);
+				amount = 0;
+				status = as_lex_peek(lex, &token);
+				if (status != 0)
+					return -1;
+				if (token.kind == AS_TOK_PUNCT && token.punct == '#') {
+					status = a64_parse_shift_amount(ctx, lex, &amount);
+					if (status != 0)
+						return -1;
+				}
+				operand->kind = A64_OPD_EXTEND;
+				operand->value = index;
 				operand->shift_amount = amount;
 				return 0;
 			}
@@ -2200,11 +2320,11 @@ a64_find_form(
 		if (different != 0)
 			continue;
 
-		/* The operand count must be the form's, or one less when the form ends with an optional shift. */
+		/* The operand count must be the form's, or one less when the form ends with an optional shift or extension. */
 		if (inst->operand_count != form->operand_count) {
 			if (form->operand_count == 0)
 				continue;
-			if (form->operands[form->operand_count - 1] != A64F_SHIFT)
+			if (form->operands[form->operand_count - 1] != A64F_SHIFT && form->operands[form->operand_count - 1] != A64F_EXTEND_OPT)
 				continue;
 			if (inst->operand_count + 1 != form->operand_count)
 				continue;
@@ -2306,6 +2426,17 @@ a64_operand_matches(
 			return 0;
 		return 1;
 
+	case A64F_EXTEND:
+		if (operand->kind != A64_OPD_EXTEND)
+			return 0;
+		return 1;
+
+	case A64F_EXTEND_OPT:
+		/* An extension, or lsl for the extension of the full width. */
+		if (operand->kind != A64_OPD_EXTEND && operand->kind != A64_OPD_SHIFT)
+			return 0;
+		return 1;
+
 	case A64F_MEM_UOFF:
 	case A64F_MEM_SOFF9:
 	case A64F_MEM_PAIR:
@@ -2386,6 +2517,7 @@ a64_put_field(
 	unsigned immr;
 	unsigned imms;
 	unsigned amount;
+	unsigned option;
 	int status;
 
 	/* Chooses the field. */
@@ -2488,7 +2620,40 @@ a64_put_field(
 			*message = "the shift amount is out of range";
 			return -1;
 		}
+
+		/* ROR is a shift of the logical instructions only; the encodings of add and subtract (bits 28:24 01011) do not have it. */
+		if (operand->shift_type == 3 && (*word & 0x1F000000U) == 0x0B000000U) {
+			*message = "ror does not apply to an add or a subtract";
+			return -1;
+		}
 		*word |= (operand->shift_type << 22) | (operand->shift_amount << 10);
+		return 0;
+
+	case A64FK_EXTEND:
+	case A64FK_EXTEND_W:
+		/* The option and the amount of an extended register, in place of the default option of the form. */
+		if (operand->kind == A64_OPD_SHIFT) {
+			if (field_kind == A64FK_EXTEND_W || operand->shift_type != 0) {
+				*message = "only an extension or lsl may follow this index";
+				return -1;
+			}
+			option = size == 8 ? 3U : 2U;
+		} else {
+			option = operand->value;
+			if (field_kind == A64FK_EXTEND_W && (option & 3U) == 3U) {
+				*message = "a 32-bit index takes uxtb, uxth, uxtw, sxtb, sxth or sxtw";
+				return -1;
+			}
+			if (field_kind == A64FK_EXTEND && size == 8 && (option & 3U) != 3U) {
+				*message = "a 64-bit index takes uxtx, sxtx or lsl";
+				return -1;
+			}
+		}
+		if (operand->shift_amount > 4) {
+			*message = "the amount of an extension is from 0 to 4";
+			return -1;
+		}
+		*word = (*word & ~(uint32_t)0xFC00U) | (option << 13) | (operand->shift_amount << 10);
 		return 0;
 
 	case A64FK_UBFM_LSL:
