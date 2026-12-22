@@ -1909,6 +1909,7 @@ box_first_line(
 			kept->backdrop_filter_count = 0;
 			kept->shadows = NULL;
 			kept->shadow_count = 0;
+			kept->background_more = NULL;
 			box->first_line_style = kept;
 			box_mark_first_line(box);
 		}
@@ -2697,7 +2698,7 @@ box_new(
 	return box;
 }
 
-/* Gives a box's own copy of its style copies of its filters, backdrop filters and box shadows in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
+/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows and background lists in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
 static int
 box_own_effects(
 	struct layout_tree *tree,
@@ -2706,6 +2707,7 @@ box_own_effects(
 	struct css_filter *filters;
 	struct css_transform_op *ops;
 	struct css_shadow *shadows;
+	struct css_background_more *layers;
 
 	/* The filters. */
 	if (style->filters != NULL && style->filter_count > 0) {
@@ -2741,6 +2743,15 @@ box_own_effects(
 			return ENOMEM;
 		memcpy(shadows, style->shadows, (size_t)style->shadow_count * sizeof(*shadows));
 		style->shadows = shadows;
+	}
+
+	/* The lists of the background's layers (an animation's are shared values). */
+	if (style->background_more != NULL) {
+		layers = wb_arena_alloc(&tree->arena, sizeof(*layers));
+		if (layers == NULL)
+			return ENOMEM;
+		memcpy(layers, style->background_more, sizeof(*layers));
+		style->background_more = layers;
 	}
 
 	/* Succeeded: the box points at nothing of the engine's. */
