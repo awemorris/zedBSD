@@ -142,6 +142,7 @@ box_build_tree(
 	tree->containing_height_definite = 1;
 	tree->serial = portable_atomic_add_fetch(&box_serial, 1, PORTABLE_RELAXED);
 	tree->cached = cached || previous != NULL;
+	tree->trace = layout_trace_enabled();
 	if (previous != NULL)
 		(void)layout_reuse_open(tree, previous);
 	css_engine_set_viewport(css, (float)width / css_engine_base_zoom(css), (float)height / css_engine_base_zoom(css));

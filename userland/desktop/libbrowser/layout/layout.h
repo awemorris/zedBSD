@@ -628,6 +628,8 @@ struct layout_box {
 	layout_unit transform_dy;
 	/* What the flex container the box is an item of remembers of its last layout (flex.c; NULL: nothing). */
 	struct layout_memo *memo;
+	/* A hash of the operations laid on the box (layout_trace_operation), kept while the tree traces; 0 otherwise. */
+	uint64_t trace;
 };
 
 /*
@@ -843,6 +845,8 @@ struct layout_tree {
 	/* Set around the layout of a row item at its width (it is the lead one), and while a record may not stand in for a layout. */
 	int replay_lead;
 	int replay_off;
+	/* Whether the boxes fold the operations laid on them into their trace (set when the tree is built; layout_trace_enable). */
+	int trace;
 };
 
 /*
@@ -962,6 +966,57 @@ layout_memo_touch(
 			break;
 	}
 }
+
+/* The operations a box's trace folds (layout_trace_operation). */
+#define LAYOUT_TRACE_BLOCK		1U
+#define LAYOUT_TRACE_NARROWEST		2U
+#define LAYOUT_TRACE_MIN_CONTENT	3U
+#define LAYOUT_TRACE_MAX_CONTENT	4U
+
+/* Folds a word into a hash. */
+static inline uint64_t
+layout_trace_fold(
+	uint64_t hash,
+	uint64_t word)
+{
+	hash = (hash ^ word) * 0x100000001b3ULL;
+	hash ^= hash >> 29;
+	return hash;
+}
+
+/*
+ * Folds an operation laid on a box into the box's trace, with what it was given: the width, the measurements in
+ * progress and the containing block's height, and a value of the operation's own (extra).  Two layouts that do
+ * the same to every box, in the same order, leave the same trace in each, whatever order the boxes of different
+ * parts of the tree were visited in.  A tree that does not trace does nothing.
+ */
+static inline void
+layout_trace_operation(
+	const struct layout_tree *tree,
+	struct layout_box *box,
+	unsigned operation,
+	layout_unit width,
+	int extra)
+{
+	uint64_t hash;
+
+	if (!tree->trace)
+		return;
+	hash = layout_trace_fold(box->trace, operation);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)width);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)tree->measuring);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)tree->narrowest);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)tree->narrowest_level);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)tree->max_content_level);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)(tree->containing_height_definite ? tree->containing_height : 0));
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)tree->containing_height_definite);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)extra);
+	box->trace = hash;
+}
+
+/* Tells whether the trees built from now on trace their boxes' operations, and sets it (dump.c; the page's verify modes set it). */
+int layout_trace_enabled(void);
+void layout_trace_enable(int on);
 
 /* Gives a copy of a box (made with *clone = *box) a copy of the box's style of its own, and own tracks where the box has them.  0 or ENOMEM. */
 int layout_style_clone(struct layout_tree *tree, struct layout_box *clone, const struct layout_box *box);
@@ -1106,6 +1161,7 @@ layout_unit layout_flex_content_width(const struct layout_box *box);
 void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 void layout_font_language(const struct css_style *style, struct text_font *font);
 int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);
+int layout_dump_deep(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);
 struct dom_node *layout_hit_node(const struct layout_tree *tree, layout_unit x, layout_unit y);
 int layout_hit_elements(const struct layout_tree *tree, layout_unit x, layout_unit y, struct wb_vector *elements, struct dom_node **target);

@@ -273,6 +273,7 @@ flex_memo_state(
 	copy.replayed = 0;
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
+	copy.trace = 0;
 	return flex_hash_wide(FLEX_MEMO_SEED, &copy, sizeof(copy));
 }
 
@@ -694,6 +695,7 @@ flex_pack_box(
 	pack->count++;
 	memcpy(&copy, box, sizeof(copy));
 	copy.memo = NULL;
+	copy.trace = 0;
 
 	/* Where the lines are kept is the box's own memory, which a layout may take again from elsewhere. */
 	copy.lines = NULL;
