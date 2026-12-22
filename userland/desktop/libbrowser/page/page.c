@@ -17,6 +17,7 @@
 #include "base/os-system.h"
 #include "base/stats.h"
 #include "bind/internal.h"
+#include "bind/webauthn-core.h"
 #include "html/encoding.h"
 #include "net/net.h"
 #include "xml/dom.h"
@@ -804,9 +805,20 @@ page_finish_html(
 	return 0;
 }
 
+/* Tells whether a document at a URL is in a secure context: about:blank and about:srcdoc are (they take their parent's), https, a file, and http to the machine itself are. */
+static int
+page_url_trustworthy(
+	const struct net_url *url)
+{
+	if (strcmp(url->scheme, "about") == 0)
+		return url->path != NULL && (strcmp(url->path, "blank") == 0 || strcmp(url->path, "srcdoc") == 0);
+	return webauthn_secure_context(url->scheme, url->host != NULL ? url->host : "");
+}
+
 /*
  * Fixes the origin of the document the page is about to load, from the location it was given: it stays what it is
  * when the document's URL changes later.  A document its headers sandbox without allow-same-origin has an opaque one already.
+ * A document not in a secure context loses the members only one has, before its first script runs.
  */
 static int
 page_origin_note(
@@ -814,16 +826,15 @@ page_origin_note(
 {
 	struct bind_origin origin;
 	struct net_url url;
+	int trustworthy;
 	int error;
 
-	/* The sandbox the document's headers set gave it an origin of its own. */
-	if (page_origin_sandboxed(page))
-		return 0;
-
-	/* The origin the location names; a page without a location, or one that does not parse, has an origin of its own. */
+	/* The location; a page without one, or one that does not parse, has an origin of its own. */
 	memset(&url, 0, sizeof(url));
+	trustworthy = 1;
 	error = page_url(page, &url);
 	if (error == 0) {
+		trustworthy = page_url_trustworthy(&url);
 		error = bind_origin_of_url(&url, &origin);
 		net_url_release(&url);
 	} else if (error == EINVAL) {
@@ -833,7 +844,18 @@ page_origin_note(
 	if (error != 0)
 		return error;
 
-	/* The page and its window keep it. */
+	/* A sandbox does not change whether the document is in a secure context. */
+	if (!trustworthy && page->window != NULL) {
+		error = bind_window_set_insecure(page->window);
+		if (error != 0)
+			return error;
+	}
+
+	/* The sandbox the document's headers set gave it an origin of its own. */
+	if (page_origin_sandboxed(page))
+		return 0;
+
+	/* The page and its window keep the origin. */
 	page->origin = origin;
 	if (page->window != NULL)
 		bind_window_set_origin(page->window, &origin);
