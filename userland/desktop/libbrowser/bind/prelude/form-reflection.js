@@ -74,14 +74,17 @@
         });
       }
     });
-    // details reflects name too (its exclusive accordion's group), but it has no disabled.
-    if (g.HTMLDetailsElement && !('name' in g.HTMLDetailsElement.prototype)) {
-      OBJECT_DEFINE_PROPERTY(g.HTMLDetailsElement.prototype, 'name', {
+    // Elements that are not form controls reflect name too, with no disabled: details (its exclusive accordion's group), map (what an
+    // image's usemap names), and param, embed, img and frame.
+    ['HTMLDetailsElement', 'HTMLMapElement', 'HTMLParamElement', 'HTMLEmbedElement', 'HTMLImageElement', 'HTMLFrameElement'].forEach(function (name) {
+      var P = g[name] && g[name].prototype;
+      if (!P || 'name' in P) return;
+      OBJECT_DEFINE_PROPERTY(P, 'name', {
         get: function () { var v = this.getAttribute('name'); return v === null ? '' : v; },
         set: function (v) { this.setAttribute('name', String(v)); },
         configurable: true, enumerable: true
       });
-    }
+    });
     if (g.HTMLTextAreaElement && !('type' in g.HTMLTextAreaElement.prototype))
       OBJECT_DEFINE_PROPERTY(g.HTMLTextAreaElement.prototype, 'type', { get: function () { return 'textarea'; }, configurable: true, enumerable: true });
     if (!g.HTMLSelectElement) return;
