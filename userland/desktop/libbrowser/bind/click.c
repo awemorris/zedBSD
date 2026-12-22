@@ -30,7 +30,7 @@ static int click_follow(struct bind_window *window, struct dom_element *element,
 static int click_end(struct bind_window *window, struct click_activation *activation, int canceled, int status);
 static void click_release(struct bind_window *window, struct click_activation *activation, unsigned count);
 static int click_restore(struct dom_element *element, struct dom_element *previous, int checked, int indeterminate);
-static int click_submit(struct bind_window *window, struct dom_element *element, int *activated);
+static int click_submit(struct bind_window *window, struct dom_element *element, int user, int *activated);
 static int click_link(struct dom_element *element);
 static int click_space(char c);
 static struct vm_string *click_base_target(struct dom_document *document);
@@ -554,14 +554,14 @@ click_end(
 	/* A checkbox or radio notifies its change. */
 	status = click_notify(window, element, activation->checked, &activation->roots[2]);
 
-	/* A submit button submits its form. */
+	/* A submit button submits its form.  A trusted click (a label's for the user's) is the user's: the submission or the link followed says so. */
 	submitted = 0;
 	if (status == 0)
-		status = click_submit(window, element, &submitted);
+		status = click_submit(window, element, activation->place.trusted, &submitted);
 
 	/* A link the click landed in is followed, unless a submit button with a form owner took the activation. */
 	if (status == 0 && !submitted)
-		status = click_follow(window, element, activation->origin, activation->composed, 0);
+		status = click_follow(window, element, activation->origin, activation->composed, activation->place.trusted);
 
 	/* The roots, released whatever happened. */
 	click_release(window, activation, 4U);
@@ -1068,11 +1068,12 @@ click_notify(
 	return 0;
 }
 
-/* Submits the form of a current actual input or button Submit button; sets activated when the button took the activation. */
+/* Submits the form of a current actual input or button Submit button (user: the user started it); sets activated when the button took the activation. */
 static int
 click_submit(
 	struct bind_window *window,
 	struct dom_element *element,
+	int user,
 	int *activated)
 {
 	struct dom_element *form;
@@ -1105,7 +1106,7 @@ click_submit(
 
 	/* The actual form guard and submitter graph remain retained through arbitrary submit callbacks. */
 	*activated = 1;
-	status = bind_submit_form(window, form, element, 0, &canceled);
+	status = bind_submit_form(window, form, element, user, &canceled);
 	if (status != 0)
 		return status;
 
