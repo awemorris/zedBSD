@@ -6,18 +6,27 @@
  */
 
 /*
- * Linear scan register allocation with spilling.
+ * Linear scan register allocation with lifetime holes and spilling.
  *
- * Instructions are numbered, every virtual register gets one live interval
- * over those positions, and the intervals are scanned in order of their
- * start; physical registers a calling convention fixes are fixed ranges
- * that intervals must avoid.  When no register is free, the interval that
- * ends last is spilled to a slot and its uses are rewritten to reload
- * through the class's two scratch registers.  Copies between registers that
- * end up equal are removed only for instructions the target marks as
- * copies.
+ * Instructions are numbered, and every virtual register gets one live
+ * interval over those positions: a list of the ranges where it is live, so
+ * that the stretches where its value is not needed (the other arm of a
+ * branch, an error path) are holes another register may use.  The intervals
+ * are scanned in order of their start; at each start the scanned intervals
+ * are told apart into the active ones (live at that position) and the
+ * inactive ones (in a hole).  Physical registers a calling convention fixes
+ * are fixed ranges that intervals must avoid.  When no register is free, the
+ * intervals that hold the cheapest register to take are spilled to slots
+ * unless the current one is cheaper, where the cost of an interval is its
+ * uses and definitions, each weighted by ten to the depth of its loop, per
+ * position it covers.  The uses of a spilled interval are rewritten to
+ * reload through the class's two scratch registers.  Copies between
+ * registers that end up equal are removed only for instructions the target
+ * marks as copies.
  *
- * Procedure referenced: [LSRA] 1999, "The Linear Scan Algorithm".
+ * Procedures referenced: [LSRA] 1999, "The Linear Scan Algorithm"; [LIFETIME]
+ * 2005, "Optimized Interval Splitting in a Linear Scan Register Allocator"
+ * (the ranges with holes, the active and inactive sets).
  */
 
 #include <stdlib.h>
@@ -41,6 +50,18 @@
 #define RA_NO_POSITION		0xffffffffU
 
 /*
+ * The deepest loop nesting that raises the weight of a reference; deeper
+ * loops weigh the same as this one.
+ */
+#define RA_MAX_LOOP_WEIGHT_DEPTH	5
+
+/*
+ * The scale of the spill weight, which is kept in integers: the weighted
+ * references times this, divided by the positions covered.
+ */
+#define RA_WEIGHT_SCALE		4096U
+
+/*
  * The most virtual registers one instruction can name that need a scratch
  * register: two per operand (a base and an index).
  */
@@ -59,12 +80,14 @@ struct ra_range {
 
 /*
  * The live interval of one virtual register: the register and its class,
- * start and end, the assigned physical register or spill slot, the hint,
- * and whether it was spilled.
+ * the ranges where it is live (in order, apart from each other), start and
+ * end (those of the first and the last range), the assigned physical
+ * register or spill slot, the hint, and whether it was spilled.
  *
- * It also keeps what the interval was built from (the first read and write,
- * the last reference, the first block it enters live and the last it leaves
- * live), and the head of the list of the registers it is copied to or from.
+ * It also keeps the cost of spilling it (the references weighted by loop
+ * depth, the positions its ranges cover, and the weight made of the two),
+ * the range the scan looks at next, and the head of the list of the
+ * registers it is copied to or from.
  */
 struct ra_interval {
 	cg_reg vreg;
@@ -76,11 +99,11 @@ struct ra_interval {
 	cg_reg hint;
 	int spilled;
 	int present;
-	uint32_t first_write;
-	uint32_t first_read;
-	uint32_t last_use;
-	uint32_t first_live_in;
-	uint32_t last_live_out;
+	struct zc_vec ranges;
+	size_t cursor;
+	uint64_t reference_weight;
+	uint64_t covered;
+	uint64_t weight;
 	uint32_t copy_head;
 };
 
@@ -103,8 +126,9 @@ struct ra_fixed {
 
 /*
  * The state of one allocation: the function, the target, the liveness, the
- * instruction positions, the intervals, the fixed ranges, the active list
- * and the diagnostics.  It lives for one cg_allocate call.
+ * instruction positions, the loop depth of each block, the intervals, the
+ * fixed ranges, the active and inactive lists and the diagnostics.  It lives
+ * for one cg_allocate call.
  */
 struct ra_state {
 	struct cg_func *func;
@@ -115,11 +139,13 @@ struct ra_state {
 	uint32_t *block_first;
 	uint32_t *block_last;
 	uint32_t position_count;
+	uint32_t *block_depth;
 	struct ra_interval *intervals;
 	struct ra_interval **order;
 	size_t order_count;
 	struct ra_fixed fixed[CG_VREG_BASE];
 	struct zc_vec active;
+	struct zc_vec inactive;
 	struct zc_vec copies;
 };
 
@@ -140,23 +166,33 @@ struct ra_ref {
 };
 
 static void number_positions(struct ra_state *state);
+static void compute_loop_depths(struct ra_state *state);
 static void build_intervals(struct ra_state *state);
+static void build_block_ranges(struct ra_state *state, uint32_t block_number, uint32_t *open_end, struct zc_vec *touched);
+static void note_definition(struct ra_state *state, cg_reg reg, uint32_t position, uint32_t block_number, uint32_t *open_end);
+static void note_use(struct ra_state *state, cg_reg reg, uint32_t position, uint32_t block_number, uint32_t *open_end, struct zc_vec *touched);
+static uint64_t loop_weight(const struct ra_state *state, uint32_t block_number);
+static void add_range(struct ra_state *state, uint32_t vreg_number, uint32_t start, uint32_t end);
+static void finish_interval(struct ra_interval *interval);
+static void order_ranges(struct ra_interval *interval);
 static void build_fixed_ranges(struct ra_state *state);
 static void collect_hints(struct ra_state *state);
 static void sort_intervals(struct ra_interval **items, size_t count);
 static void linear_scan(struct ra_state *state, unsigned reg_class);
-static void expire_old(struct ra_state *state, struct ra_interval *current);
+static void update_sets(struct ra_state *state, struct ra_interval *current);
+static int interval_covers(struct ra_interval *interval, uint32_t position);
+static int intervals_intersect(const struct ra_interval *left, const struct ra_interval *right);
+static void remove_spilled(struct zc_vec *list);
 static int preg_free_for(struct ra_state *state, cg_reg preg, const struct ra_interval *interval);
 static cg_reg choose_preg(struct ra_state *state, const struct ra_interval *interval);
 static void spill_at(struct ra_state *state, struct ra_interval *current);
 static int fixed_overlaps(const struct ra_fixed *fixed, uint32_t start, uint32_t end);
+static int fixed_overlaps_interval(const struct ra_fixed *fixed, const struct ra_interval *interval);
 static void rewrite(struct ra_state *state);
 static int rewrite_inst(struct ra_state *state, struct cg_block *block, uint32_t *position);
 static void record_callee_saved(struct ra_state *state);
 static void remove_identity_copies(struct ra_state *state);
 static void inst_info(const struct cg_target_ops *ops, const struct cg_inst *inst, struct cg_operand_info *info);
-static void note_read(struct ra_state *state, cg_reg reg, uint32_t position);
-static void note_write(struct ra_state *state, cg_reg reg, uint32_t position);
 static void add_fixed_range(struct ra_state *state, cg_reg preg, uint32_t start, uint32_t end);
 static void normalize_fixed_ranges(struct ra_state *state);
 static void add_copy_link(struct ra_state *state, cg_reg reg, cg_reg other);
@@ -198,6 +234,7 @@ cg_allocate(
 	state.diag = diag;
 	state.optimize = optimize;
 	zc_vec_init(&state.active, sizeof(struct ra_interval *));
+	zc_vec_init(&state.inactive, sizeof(struct ra_interval *));
 	zc_vec_init(&state.copies, sizeof(struct ra_copy));
 	for (reg_class = 0;
 	     reg_class < CG_VREG_BASE;
@@ -214,6 +251,7 @@ cg_allocate(
 	/* Finds which registers are live where, and numbers the instructions. */
 	cg_liveness_compute(func, ops, &state.liveness);
 	number_positions(&state);
+	compute_loop_depths(&state);
 
 	/* Builds the interval of every virtual register and the ranges that physical registers are busy. */
 	build_intervals(&state);
@@ -312,25 +350,214 @@ number_positions(
 	state->position_count = 2 * instruction_number;
 }
 
-/* Builds the live interval of every virtual register. */
+/*
+ * Finds the loop depth of every block: the number of natural loops it is in.
+ * A loop is found from a back edge (an edge to a block still on the path of
+ * the depth-first walk), and holds its header and every block that reaches
+ * the edge's source without passing the header.  Loops of one header count
+ * once.  The depth only weighs the cost of spilling, so a graph that is not
+ * reducible only gets a rougher weight.
+ */
+static void
+compute_loop_depths(
+	struct ra_state *state)
+{
+	const struct cg_block *block;
+	const uint32_t *successors;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t next_block;
+	uint32_t *edge_count;
+	uint32_t *edge_start;
+	uint32_t *edge_fill;
+	uint32_t *edges;
+	uint32_t *stack;
+	uint32_t *next_succ;
+	uint32_t *marks;
+	unsigned char *color;
+	unsigned char *done;
+	uint32_t *back_header;
+	uint32_t *back_tail;
+	size_t back_count;
+	size_t succ_number;
+	size_t back_number;
+	size_t other_number;
+	size_t total_edges;
+	size_t stack_top;
+	size_t list_top;
+	uint32_t header;
+	uint32_t member;
+	uint32_t pred_index;
+
+	/* A block has depth 0 until a loop holds it. */
+	block_count = cg_block_count(state->func);
+	state->block_depth = zc_xcalloc((size_t)block_count + 1, sizeof(uint32_t));
+	if (block_count == 0)
+		return;
+
+	/* Counts the edges into each block, to make the predecessor lists. */
+	edge_count = zc_xcalloc((size_t)block_count + 1, sizeof(uint32_t));
+	edge_start = zc_xcalloc((size_t)block_count + 2, sizeof(uint32_t));
+	edge_fill = zc_xcalloc((size_t)block_count + 1, sizeof(uint32_t));
+	total_edges = 0;
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = cg_block_at(state->func, block_number);
+		successors = block->succs.items;
+		for (succ_number = 0;
+		     succ_number < block->succs.count;
+		     succ_number++) {
+			edge_count[successors[succ_number]]++;
+			total_edges++;
+		}
+	}
+
+	/* Lays the lists out one after another. */
+	edge_start[0] = 0;
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++)
+		edge_start[block_number + 1] = edge_start[block_number] + edge_count[block_number];
+
+	edges = zc_xcalloc(total_edges + 1, sizeof(uint32_t));
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = cg_block_at(state->func, block_number);
+		successors = block->succs.items;
+		for (succ_number = 0;
+		     succ_number < block->succs.count;
+		     succ_number++) {
+			pred_index = successors[succ_number];
+			edges[edge_start[pred_index] + edge_fill[pred_index]] = block_number;
+			edge_fill[pred_index]++;
+		}
+	}
+
+	/* Walks the graph from the entry, depth first, and keeps the back edges. */
+	color = zc_xcalloc((size_t)block_count + 1, sizeof(unsigned char));
+	stack = zc_xcalloc((size_t)block_count + 1, sizeof(uint32_t));
+	next_succ = zc_xcalloc((size_t)block_count + 1, sizeof(uint32_t));
+	back_header = zc_xcalloc(total_edges + 1, sizeof(uint32_t));
+	back_tail = zc_xcalloc(total_edges + 1, sizeof(uint32_t));
+	back_count = 0;
+	stack_top = 0;
+	stack[0] = 0;
+	stack_top = 1;
+	color[0] = 1;
+	while (stack_top > 0) {
+		block_number = stack[stack_top - 1];
+		block = cg_block_at(state->func, block_number);
+		successors = block->succs.items;
+
+		/* Every successor was looked at: the block is finished. */
+		if (next_succ[block_number] >= block->succs.count) {
+			color[block_number] = 2;
+			stack_top--;
+			continue;
+		}
+
+		next_block = successors[next_succ[block_number]];
+		next_succ[block_number]++;
+
+		/* An edge to a block on the path closes a loop. */
+		if (color[next_block] == 1) {
+			back_header[back_count] = next_block;
+			back_tail[back_count] = block_number;
+			back_count++;
+		} else if (color[next_block] == 0) {
+			color[next_block] = 1;
+			stack[stack_top] = next_block;
+			stack_top++;
+		}
+	}
+
+	/* Adds one to every block of the loop of each header, once per header. */
+	marks = zc_xcalloc((size_t)block_count + 1, sizeof(uint32_t));
+	done = zc_xcalloc((size_t)block_count + 1, sizeof(unsigned char));
+	for (back_number = 0;
+	     back_number < back_count;
+	     back_number++) {
+		header = back_header[back_number];
+		if (done[header])
+			continue;
+
+		done[header] = 1;
+
+		/* The marks of this loop are the number of the header plus one. */
+		marks[header] = header + 1;
+		list_top = 0;
+		for (other_number = back_number;
+		     other_number < back_count;
+		     other_number++) {
+			if (back_header[other_number] != header)
+				continue;
+
+			member = back_tail[other_number];
+			if (marks[member] == header + 1)
+				continue;
+
+			marks[member] = header + 1;
+			stack[list_top] = member;
+			list_top++;
+		}
+
+		/* The blocks that reach a source of the loop are in the loop. */
+		while (list_top > 0) {
+			list_top--;
+			member = stack[list_top];
+			for (pred_index = edge_start[member];
+			     pred_index < edge_start[member + 1];
+			     pred_index++) {
+				if (marks[edges[pred_index]] == header + 1)
+					continue;
+
+				marks[edges[pred_index]] = header + 1;
+				stack[list_top] = edges[pred_index];
+				list_top++;
+			}
+		}
+
+		for (block_number = 0;
+		     block_number < block_count;
+		     block_number++) {
+			if (marks[block_number] == header + 1)
+				state->block_depth[block_number]++;
+		}
+	}
+
+	/* Releases the tables of the walk. */
+	free(edge_count);
+	free(edge_start);
+	free(edge_fill);
+	free(edges);
+	free(stack);
+	free(next_succ);
+	free(marks);
+	free(color);
+	free(done);
+	free(back_header);
+	free(back_tail);
+}
+
+/*
+ * Builds the live interval of every virtual register: the ranges of
+ * positions where its value is live, found block by block from the end of
+ * each block backward, and what it costs to spill it.
+ */
 static void
 build_intervals(
 	struct ra_state *state)
 {
 	const struct cg_func *func;
-	const struct cg_block *block;
-	const struct cg_inst *inst;
-	const struct cg_operand *operand;
-	struct cg_operand_info info;
 	struct ra_interval *interval;
+	struct zc_vec touched;
+	uint32_t *open_end;
 	uint32_t vreg_count;
 	uint32_t vreg_number;
+	uint32_t next_number;
 	uint32_t block_number;
-	uint32_t inst_number;
-	unsigned position;
-	uint32_t read_point;
-	uint32_t write_point;
-	cg_reg reg;
 
 	/* Starts every interval empty. */
 	func = state->func;
@@ -345,105 +572,319 @@ build_intervals(
 		interval->preg = CG_REG_NONE;
 		interval->slot = -1;
 		interval->hint = CG_REG_NONE;
-		interval->first_write = RA_NO_POSITION;
-		interval->first_read = RA_NO_POSITION;
-		interval->first_live_in = RA_NO_POSITION;
+		zc_vec_init(&interval->ranges, sizeof(struct ra_range));
 	}
 
-	/* Notes where every instruction reads and writes each virtual register. */
-	for (block_number = 0;
-	     block_number < cg_block_count(func);
-	     block_number++) {
-		block = cg_block_at(func, block_number);
+	/* The end of the range a register has open in the block being walked, or none. */
+	open_end = zc_xcalloc((size_t)vreg_count + 1, sizeof(uint32_t));
+	for (vreg_number = 0;
+	     vreg_number < vreg_count;
+	     vreg_number++)
+		open_end[vreg_number] = RA_NO_POSITION;
 
-		for (inst_number = 0;
-		     inst_number < cg_inst_count(block);
-		     inst_number++) {
-			inst = cg_inst_at(block, inst_number);
-			inst_info(state->ops, inst, &info);
-			read_point = state->block_first[block_number] + 2 * inst_number;
-			write_point = read_point + 1;
-
-			for (position = 0;
-			     position < inst->operand_count;
-			     position++) {
-				operand = &inst->op[position];
-
-				/* A register operand is read, written, or both. */
-				if (operand->kind == CG_OPD_REG) {
-					if ((info.flags[position] & CG_USE) != 0)
-						note_read(state, operand->u.reg, read_point);
-
-					/* An early definition is written before the instruction reads, so its register cannot be one the instruction reads. */
-					if ((info.flags[position] & CG_EARLY_DEF) != 0)
-						note_write(state, operand->u.reg, read_point);
-					else if ((info.flags[position] & CG_DEF) != 0)
-						note_write(state, operand->u.reg, write_point);
-				}
-
-				/* The base and the index of a memory operand are read. */
-				if (operand->kind == CG_OPD_MEM) {
-					note_read(state, operand->u.mem.base, read_point);
-					note_read(state, operand->u.mem.index, read_point);
-				}
-			}
-		}
+	/* Walks the blocks from the last to the first, so the ranges of a register are found from the highest position down. */
+	zc_vec_init(&touched, sizeof(uint32_t));
+	for (next_number = cg_block_count(func);
+	     next_number > 0;
+	     next_number--) {
+		block_number = next_number - 1;
+		build_block_ranges(state, block_number, open_end, &touched);
 	}
 
-	/* Extends the intervals over the blocks a register enters or leaves live. */
-	for (block_number = 0;
-	     block_number < cg_block_count(func);
-	     block_number++) {
-		for (vreg_number = 0;
-		     vreg_number < vreg_count;
-		     vreg_number++) {
-			reg = CG_VREG_BASE + vreg_number;
-			interval = &state->intervals[vreg_number];
+	zc_vec_free(&touched);
+	free(open_end);
 
-			if (cg_regset_has(&state->liveness.live_in[block_number], reg)) {
-				interval->present = 1;
-				if (state->block_first[block_number] < interval->first_live_in)
-					interval->first_live_in = state->block_first[block_number];
-			}
-
-			if (cg_regset_has(&state->liveness.live_out[block_number], reg)) {
-				interval->present = 1;
-				if (state->block_last[block_number] > interval->last_live_out)
-					interval->last_live_out = state->block_last[block_number];
-			}
-		}
-	}
-
-	/* Fixes the start and the end: one range from the first write (or the first read of a register nothing writes) to the last read or the end of the last block it leaves live. */
+	/* Puts the ranges of every register in order and fixes its start, its end and its spill weight. */
 	for (vreg_number = 0;
 	     vreg_number < vreg_count;
 	     vreg_number++) {
 		interval = &state->intervals[vreg_number];
-		if (!interval->present)
+		order_ranges(interval);
+		finish_interval(interval);
+	}
+}
+
+/*
+ * Finds the ranges of every register inside one block.
+ *
+ * A register live out of the block is live to its end.  Walking the
+ * instructions backward, a read opens a range at the read point unless one
+ * is open, and a write closes the open range at the write point (a write
+ * that nothing reads is a range of that point alone).  The ranges still
+ * open at the top of the block reach back to its first position.
+ */
+static void
+build_block_ranges(
+	struct ra_state *state,
+	uint32_t block_number,
+	uint32_t *open_end,
+	struct zc_vec *touched)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	const struct cg_operand *operand;
+	struct cg_operand_info info;
+	const uint32_t *words;
+	uint32_t *touched_items;
+	uint32_t word_number;
+	uint32_t word_count;
+	uint32_t bit_number;
+	uint32_t vreg_number;
+	uint32_t *entry;
+	uint32_t inst_number;
+	unsigned position;
+	uint32_t read_point;
+	uint32_t write_point;
+	size_t touched_number;
+
+	/* A register live out of the block has its range open from the last position. */
+	block = cg_block_at(state->func, block_number);
+	words = state->liveness.live_out[block_number].words;
+	word_count = (uint32_t)((state->liveness.live_out[block_number].bit_count + 31) / 32);
+	zc_vec_truncate(touched, 0);
+	for (word_number = CG_VREG_BASE / 32;
+	     word_number < word_count;
+	     word_number++) {
+		if (words[word_number] == 0)
 			continue;
 
-		if (interval->first_write == RA_NO_POSITION) {
-			interval->start = interval->first_read;
-		} else {
-			interval->start = interval->first_write;
-			if (interval->first_live_in < interval->start)
-				interval->start = interval->first_live_in;
+		for (bit_number = 0;
+		     bit_number < 32;
+		     bit_number++) {
+			if (((words[word_number] >> bit_number) & 1U) == 0)
+				continue;
 
-			if (interval->first_read < interval->start)
-				interval->start = interval->first_read;
+			vreg_number = word_number * 32 + bit_number - CG_VREG_BASE;
+			if (vreg_number >= state->func->vreg_count)
+				continue;
+
+			open_end[vreg_number] = state->block_last[block_number];
+			entry = zc_vec_push(touched);
+			*entry = vreg_number;
+		}
+	}
+
+	/* Walks the instructions from the last to the first. */
+	for (inst_number = cg_inst_count(block);
+	     inst_number > 0;
+	     inst_number--) {
+		inst = cg_inst_at(block, inst_number - 1);
+		inst_info(state->ops, inst, &info);
+		read_point = state->block_first[block_number] + 2 * (inst_number - 1);
+		write_point = read_point + 1;
+
+		/* What the instruction writes ends the ranges that are open; an early definition is written at the read point. */
+		for (position = 0;
+		     position < inst->operand_count;
+		     position++) {
+			operand = &inst->op[position];
+			if (operand->kind != CG_OPD_REG)
+				continue;
+
+			if ((info.flags[position] & CG_EARLY_DEF) != 0)
+				note_definition(state, operand->u.reg, read_point, block_number, open_end);
+			else if ((info.flags[position] & CG_DEF) != 0)
+				note_definition(state, operand->u.reg, write_point, block_number, open_end);
 		}
 
-		/* A register seen only through the live sets starts where it first enters live. */
-		if (interval->start == RA_NO_POSITION)
-			interval->start = interval->first_live_in;
+		/* What it reads opens the ranges that are not open: the registers it names and the base and index of its memory operands. */
+		for (position = 0;
+		     position < inst->operand_count;
+		     position++) {
+			operand = &inst->op[position];
 
-		interval->end = interval->last_use;
-		if (interval->last_live_out > interval->end)
-			interval->end = interval->last_live_out;
+			if (operand->kind == CG_OPD_REG && (info.flags[position] & CG_USE) != 0)
+				note_use(state, operand->u.reg, read_point, block_number, open_end, touched);
 
-		if (interval->end < interval->start)
-			interval->end = interval->start;
+			if (operand->kind == CG_OPD_MEM) {
+				note_use(state, operand->u.mem.base, read_point, block_number, open_end, touched);
+				note_use(state, operand->u.mem.index, read_point, block_number, open_end, touched);
+			}
+		}
 	}
+
+	/* A range still open at the top of the block begins with the block. */
+	touched_items = touched->items;
+	for (touched_number = 0;
+	     touched_number < touched->count;
+	     touched_number++) {
+		vreg_number = touched_items[touched_number];
+		if (open_end[vreg_number] == RA_NO_POSITION)
+			continue;
+
+		add_range(state, vreg_number, state->block_first[block_number], open_end[vreg_number]);
+		open_end[vreg_number] = RA_NO_POSITION;
+	}
+}
+
+/* The weight one reference in a block adds to the cost of spilling: ten to the power of the block's loop depth. */
+static uint64_t
+loop_weight(
+	const struct ra_state *state,
+	uint32_t block_number)
+{
+	uint32_t depth;
+	uint64_t factor;
+
+	/* A deeper loop than the limit weighs as much as the limit. */
+	depth = state->block_depth[block_number];
+	if (depth > RA_MAX_LOOP_WEIGHT_DEPTH)
+		depth = RA_MAX_LOOP_WEIGHT_DEPTH;
+
+	/* Ten times more for each level. */
+	factor = 1;
+	while (depth > 0) {
+		factor *= 10;
+		depth--;
+	}
+
+	return factor;
+}
+
+/* Notes that a virtual register is written at a position: its open range, if any, begins here. */
+static void
+note_definition(
+	struct ra_state *state,
+	cg_reg reg,
+	uint32_t position,
+	uint32_t block_number,
+	uint32_t *open_end)
+{
+	struct ra_interval *interval;
+	uint32_t vreg_number;
+
+	/* Only a virtual register has an interval. */
+	if (!cg_reg_is_virtual(reg))
+		return;
+
+	vreg_number = reg - CG_VREG_BASE;
+	interval = &state->intervals[vreg_number];
+	interval->reference_weight += loop_weight(state, block_number);
+
+	/* The register is live from here to the end of the open range; a write nothing reads is live at the write only. */
+	if (open_end[vreg_number] != RA_NO_POSITION) {
+		add_range(state, vreg_number, position, open_end[vreg_number]);
+		open_end[vreg_number] = RA_NO_POSITION;
+	} else {
+		add_range(state, vreg_number, position, position);
+	}
+}
+
+/* Notes that a virtual register is read at a position: opens a range ending here unless one is open. */
+static void
+note_use(
+	struct ra_state *state,
+	cg_reg reg,
+	uint32_t position,
+	uint32_t block_number,
+	uint32_t *open_end,
+	struct zc_vec *touched)
+{
+	struct ra_interval *interval;
+	uint32_t vreg_number;
+	uint32_t *entry;
+
+	/* Only a virtual register has an interval. */
+	if (!cg_reg_is_virtual(reg))
+		return;
+
+	/* A reference in a loop costs ten times more for each level of the loop. */
+	vreg_number = reg - CG_VREG_BASE;
+	interval = &state->intervals[vreg_number];
+	interval->reference_weight += loop_weight(state, block_number);
+
+	/* The register is live from some earlier position up to this read. */
+	if (open_end[vreg_number] == RA_NO_POSITION) {
+		open_end[vreg_number] = position;
+		entry = zc_vec_push(touched);
+		*entry = vreg_number;
+	}
+}
+
+/* Adds a range to a register's list; the ranges arrive from the highest position down, and one that touches the last added is merged into it. */
+static void
+add_range(
+	struct ra_state *state,
+	uint32_t vreg_number,
+	uint32_t start,
+	uint32_t end)
+{
+	struct ra_interval *interval;
+	struct ra_range *last;
+	struct ra_range *range;
+
+	/* A range that overlaps or adjoins the lowest one so far makes it longer. */
+	interval = &state->intervals[vreg_number];
+	if (interval->ranges.count > 0) {
+		last = zc_vec_at(&interval->ranges, interval->ranges.count - 1);
+		if ((uint64_t)end + 1 >= last->start) {
+			if (start < last->start)
+				last->start = start;
+
+			if (end > last->end)
+				last->end = end;
+
+			return;
+		}
+	}
+
+	/* Otherwise it is a range of its own. */
+	range = zc_vec_push(&interval->ranges);
+	range->start = start;
+	range->end = end;
+}
+
+/* Reverses the ranges of an interval into ascending order. */
+static void
+order_ranges(
+	struct ra_interval *interval)
+{
+	struct ra_range *ranges;
+	struct ra_range swap;
+	size_t low;
+	size_t high;
+
+	/* Fewer than two ranges are in order already. */
+	if (interval->ranges.count < 2)
+		return;
+
+	/* Swaps from both ends toward the middle. */
+	ranges = interval->ranges.items;
+	for (low = 0, high = interval->ranges.count - 1;
+	     low < high;
+	     low++, high--) {
+		swap = ranges[low];
+		ranges[low] = ranges[high];
+		ranges[high] = swap;
+	}
+}
+
+/* Sets the start, the end and the spill weight of an interval from its ranges. */
+static void
+finish_interval(
+	struct ra_interval *interval)
+{
+	const struct ra_range *ranges;
+	size_t range_number;
+
+	/* A register with no range is not in the function. */
+	if (interval->ranges.count == 0)
+		return;
+
+	interval->present = 1;
+	ranges = interval->ranges.items;
+	interval->start = ranges[0].start;
+	interval->end = ranges[interval->ranges.count - 1].end;
+
+	/* The positions the ranges cover. */
+	interval->covered = 0;
+	for (range_number = 0;
+	     range_number < interval->ranges.count;
+	     range_number++)
+		interval->covered += (uint64_t)ranges[range_number].end - ranges[range_number].start + 1;
+
+	/* The cost of spilling: the weighted references per position covered, in integers. */
+	interval->weight = interval->reference_weight * RA_WEIGHT_SCALE / interval->covered;
 }
 
 /* Builds the ranges where each physical register is fixed by an instruction. */
@@ -687,7 +1128,7 @@ sort_intervals(
 	free(buffer);
 }
 
-/* Scans the intervals of one class in order of their start and gives each a register, or spills one. */
+/* Scans the intervals of one class in order of their start and gives each a register, or spills some. */
 static void
 linear_scan(
 	struct ra_state *state,
@@ -700,6 +1141,7 @@ linear_scan(
 
 	/* Starts with no interval holding a register. */
 	zc_vec_truncate(&state->active, 0);
+	zc_vec_truncate(&state->inactive, 0);
 
 	/* Takes the intervals of the class in order of their start. */
 	for (order_number = 0;
@@ -709,10 +1151,10 @@ linear_scan(
 		if (current->reg_class != reg_class)
 			continue;
 
-		/* Frees the registers of the intervals that ended before this one starts. */
-		expire_old(state, current);
+		/* Sorts the intervals that hold registers into those live at this start and those in a hole, and frees the ones that ended. */
+		update_sets(state, current);
 
-		/* Gives the interval a free register, or spills one interval when there is none. */
+		/* Gives the interval a free register, or spills when there is none. */
 		preg = choose_preg(state, current);
 		if (preg != CG_REG_NONE) {
 			current->preg = preg;
@@ -724,17 +1166,73 @@ linear_scan(
 	}
 }
 
-/* Drops the active intervals that end before current starts. */
+/* Tells whether a position is inside one of the ranges of an interval; the positions asked for never go back. */
+static int
+interval_covers(
+	struct ra_interval *interval,
+	uint32_t position)
+{
+	const struct ra_range *ranges;
+
+	/* Passes the ranges that ended before the position. */
+	ranges = interval->ranges.items;
+	while (interval->cursor < interval->ranges.count &&
+	       ranges[interval->cursor].end < position)
+		interval->cursor++;
+
+	/* No range is left. */
+	if (interval->cursor >= interval->ranges.count)
+		return 0;
+
+	/* The range that ends at or after the position holds it when it begins no later. */
+	if (ranges[interval->cursor].start <= position)
+		return 1;
+
+	return 0;
+}
+
+/* Tells whether any range of one interval shares a position with a range of the other. */
+static int
+intervals_intersect(
+	const struct ra_interval *left,
+	const struct ra_interval *right)
+{
+	const struct ra_range *left_ranges;
+	const struct ra_range *right_ranges;
+	size_t left_index;
+	size_t right_index;
+
+	/* Walks both lists in order, always moving past the range that ends first. */
+	left_ranges = left->ranges.items;
+	right_ranges = right->ranges.items;
+	left_index = 0;
+	right_index = 0;
+	while (left_index < left->ranges.count && right_index < right->ranges.count) {
+		if (left_ranges[left_index].end < right_ranges[right_index].start) {
+			left_index++;
+		} else if (right_ranges[right_index].end < left_ranges[left_index].start) {
+			right_index++;
+		} else {
+			return 1;
+		}
+	}
+
+	/* Succeeded: no two ranges meet. */
+	return 0;
+}
+
+/* Sorts the intervals that hold registers for the start of current: drops those that ended, and moves the rest between the active list (live at the start) and the inactive list (in a hole). */
 static void
-expire_old(
+update_sets(
 	struct ra_state *state,
 	struct ra_interval *current)
 {
 	struct ra_interval **entries;
+	struct ra_interval **entry;
 	size_t entry_number;
 	size_t kept_count;
 
-	/* Keeps the intervals that still hold their register, in the order they were given it. */
+	/* An active interval that ended is dropped, and one in a hole becomes inactive. */
 	entries = state->active.items;
 	kept_count = 0;
 	for (entry_number = 0;
@@ -743,14 +1241,43 @@ expire_old(
 		if (entries[entry_number]->end < current->start)
 			continue;
 
+		if (!interval_covers(entries[entry_number], current->start)) {
+			entry = zc_vec_push(&state->inactive);
+			*entry = entries[entry_number];
+			entries = state->active.items;
+			continue;
+		}
+
 		entries[kept_count] = entries[entry_number];
 		kept_count++;
 	}
 
 	zc_vec_truncate(&state->active, kept_count);
+
+	/* An inactive interval that ended is dropped, and one whose next range has begun becomes active again. */
+	entries = state->inactive.items;
+	kept_count = 0;
+	for (entry_number = 0;
+	     entry_number < state->inactive.count;
+	     entry_number++) {
+		if (entries[entry_number]->end < current->start)
+			continue;
+
+		if (interval_covers(entries[entry_number], current->start)) {
+			entry = zc_vec_push(&state->active);
+			*entry = entries[entry_number];
+			entries = state->inactive.items;
+			continue;
+		}
+
+		entries[kept_count] = entries[entry_number];
+		kept_count++;
+	}
+
+	zc_vec_truncate(&state->inactive, kept_count);
 }
 
-/* Tells whether preg can be given to the interval: no active interval holds it and no fixed range of it meets the interval. */
+/* Tells whether preg can be given to the interval: no active interval holds it, no inactive interval holding it has a range that meets the interval's, and no fixed range of it meets the interval. */
 static int
 preg_free_for(
 	struct ra_state *state,
@@ -761,7 +1288,7 @@ preg_free_for(
 	size_t entry_number;
 	int overlaps;
 
-	/* A register an active interval holds is taken. */
+	/* A register an active interval holds is taken: that interval is live where this one starts. */
 	entries = state->active.items;
 	for (entry_number = 0;
 	     entry_number < state->active.count;
@@ -770,11 +1297,23 @@ preg_free_for(
 			return 0;
 	}
 
+	/* A register an inactive interval holds is taken when that interval is live again somewhere this one is live. */
+	entries = state->inactive.items;
+	for (entry_number = 0;
+	     entry_number < state->inactive.count;
+	     entry_number++) {
+		if (entries[entry_number]->preg != preg)
+			continue;
+
+		if (intervals_intersect(entries[entry_number], interval))
+			return 0;
+	}
+
 	/* A register that an instruction fixes during the interval is taken. */
 	if (preg >= CG_VREG_BASE)
 		return 0;
 
-	overlaps = fixed_overlaps(&state->fixed[preg], interval->start, interval->end);
+	overlaps = fixed_overlaps_interval(&state->fixed[preg], interval);
 	if (overlaps)
 		return 0;
 
@@ -833,46 +1372,143 @@ choose_preg(
 	return CG_REG_NONE;
 }
 
-/* Spills the interval that ends last: the current one, or an active one whose register the current one takes. */
+/* Drops the intervals that were spilled from a list. */
+static void
+remove_spilled(
+	struct zc_vec *list)
+{
+	struct ra_interval **entries;
+	size_t entry_number;
+	size_t kept_count;
+
+	/* Keeps the others in their order. */
+	entries = list->items;
+	kept_count = 0;
+	for (entry_number = 0;
+	     entry_number < list->count;
+	     entry_number++) {
+		if (entries[entry_number]->spilled)
+			continue;
+
+		entries[kept_count] = entries[entry_number];
+		kept_count++;
+	}
+
+	zc_vec_truncate(list, kept_count);
+}
+
+/*
+ * Finds a register for current when none is free: the register whose holders
+ * that meet current cost least to spill together.  They are spilled and the
+ * register goes to current when that costs less than spilling current (at
+ * equal cost, when the holders end later); otherwise current is spilled.
+ */
 static void
 spill_at(
 	struct ra_state *state,
 	struct ra_interval *current)
 {
+	const struct cg_reg_class *reg_class;
 	struct ra_interval **entries;
-	struct ra_interval *victim;
+	struct ra_interval **entry;
+	size_t position;
 	size_t entry_number;
-	size_t victim_number;
-	int overlaps;
+	uint64_t cost;
+	uint32_t latest_end;
+	uint64_t best_cost;
+	uint32_t best_end;
+	cg_reg best_preg;
 	cg_reg preg;
 
-	/* Finds the active interval that ends last; of equal ends, the one of the higher register number. */
-	entries = state->active.items;
-	victim = NULL;
-	victim_number = 0;
-	for (entry_number = 0;
-	     entry_number < state->active.count;
-	     entry_number++) {
-		if (victim == NULL ||
-		    entries[entry_number]->end > victim->end ||
-		    (entries[entry_number]->end == victim->end &&
-		     entries[entry_number]->vreg > victim->vreg)) {
-			victim = entries[entry_number];
-			victim_number = entry_number;
+	/* Looks at each register the class hands out. */
+	reg_class = &state->ops->classes[current->reg_class];
+	best_preg = CG_REG_NONE;
+	best_cost = 0;
+	best_end = 0;
+	for (position = 0;
+	     reg_class->allocatable[position] != CG_REG_NONE;
+	     position++) {
+		preg = reg_class->allocatable[position];
+
+		/* A register an instruction fixes during the interval cannot be taken at any cost. */
+		if (fixed_overlaps_interval(&state->fixed[preg], current))
+			continue;
+
+		/* The cost is that of the intervals that hold the register and meet the interval. */
+		cost = 0;
+		latest_end = 0;
+		entries = state->active.items;
+		for (entry_number = 0;
+		     entry_number < state->active.count;
+		     entry_number++) {
+			if (entries[entry_number]->preg != preg)
+				continue;
+
+			cost += entries[entry_number]->weight;
+			if (entries[entry_number]->end > latest_end)
+				latest_end = entries[entry_number]->end;
+		}
+
+		entries = state->inactive.items;
+		for (entry_number = 0;
+		     entry_number < state->inactive.count;
+		     entry_number++) {
+			if (entries[entry_number]->preg != preg)
+				continue;
+
+			if (!intervals_intersect(entries[entry_number], current))
+				continue;
+
+			cost += entries[entry_number]->weight;
+			if (entries[entry_number]->end > latest_end)
+				latest_end = entries[entry_number]->end;
+		}
+
+		/* The cheapest register wins; of equal cost, the one whose holders end last. */
+		if (best_preg == CG_REG_NONE ||
+		    cost < best_cost ||
+		    (cost == best_cost && latest_end > best_end)) {
+			best_preg = preg;
+			best_cost = cost;
+			best_end = latest_end;
 		}
 	}
 
-	/* The current interval takes the victim's register when the victim lives longer and the register is not fixed during the current interval. */
-	if (victim != NULL && victim->end > current->end) {
-		preg = victim->preg;
-		overlaps = fixed_overlaps(&state->fixed[preg], current->start, current->end);
-		if (!overlaps) {
-			current->preg = preg;
-			victim->preg = CG_REG_NONE;
-			victim->spilled = 1;
-			entries[victim_number] = current;
-			return;
+	/* Takes the register from its holders when they are the cheaper to spill. */
+	if (best_preg != CG_REG_NONE &&
+	    (best_cost < current->weight ||
+	     (best_cost == current->weight && best_end > current->end))) {
+		entries = state->active.items;
+		for (entry_number = 0;
+		     entry_number < state->active.count;
+		     entry_number++) {
+			if (entries[entry_number]->preg != best_preg)
+				continue;
+
+			entries[entry_number]->preg = CG_REG_NONE;
+			entries[entry_number]->spilled = 1;
 		}
+
+		entries = state->inactive.items;
+		for (entry_number = 0;
+		     entry_number < state->inactive.count;
+		     entry_number++) {
+			if (entries[entry_number]->preg != best_preg)
+				continue;
+
+			if (!intervals_intersect(entries[entry_number], current))
+				continue;
+
+			entries[entry_number]->preg = CG_REG_NONE;
+			entries[entry_number]->spilled = 1;
+		}
+
+		remove_spilled(&state->active);
+		remove_spilled(&state->inactive);
+		current->preg = best_preg;
+		entry = zc_vec_push(&state->active);
+		*entry = current;
+		return;
 	}
 
 	/* Otherwise the current interval itself lives in memory. */
@@ -912,6 +1548,28 @@ fixed_overlaps(
 		return 1;
 
 	/* Succeeded: no range meets the interval. */
+	return 0;
+}
+
+/* Tells whether any fixed range of a register meets any range of an interval. */
+static int
+fixed_overlaps_interval(
+	const struct ra_fixed *fixed,
+	const struct ra_interval *interval)
+{
+	const struct ra_range *ranges;
+	size_t range_number;
+
+	/* One range that meets a fixed range is enough. */
+	ranges = interval->ranges.items;
+	for (range_number = 0;
+	     range_number < interval->ranges.count;
+	     range_number++) {
+		if (fixed_overlaps(fixed, ranges[range_number].start, ranges[range_number].end))
+			return 1;
+	}
+
+	/* Succeeded: no range meets a fixed range. */
 	return 0;
 }
 
@@ -1137,52 +1795,6 @@ inst_info(
 
 	/* Lets the target fill in what it knows about this instruction. */
 	ops->operand_info(inst, info);
-}
-
-/* Notes that a virtual register is read at a position. */
-static void
-note_read(
-	struct ra_state *state,
-	cg_reg reg,
-	uint32_t position)
-{
-	struct ra_interval *interval;
-
-	/* Only a virtual register has an interval. */
-	if (!cg_reg_is_virtual(reg))
-		return;
-
-	/* Keeps the first read and the last reference. */
-	interval = &state->intervals[reg - CG_VREG_BASE];
-	interval->present = 1;
-	if (position < interval->first_read)
-		interval->first_read = position;
-
-	if (position > interval->last_use)
-		interval->last_use = position;
-}
-
-/* Notes that a virtual register is written at a position. */
-static void
-note_write(
-	struct ra_state *state,
-	cg_reg reg,
-	uint32_t position)
-{
-	struct ra_interval *interval;
-
-	/* Only a virtual register has an interval. */
-	if (!cg_reg_is_virtual(reg))
-		return;
-
-	/* Keeps the first write and the last reference. */
-	interval = &state->intervals[reg - CG_VREG_BASE];
-	interval->present = 1;
-	if (position < interval->first_write)
-		interval->first_write = position;
-
-	if (position > interval->last_use)
-		interval->last_use = position;
 }
 
 /* Adds one range to the fixed ranges of a physical register. */
@@ -1575,15 +2187,23 @@ static void
 free_state(
 	struct ra_state *state)
 {
+	uint32_t vreg_number;
 	unsigned preg;
 
 	/* Releases the tables and lists. */
 	cg_liveness_free(&state->liveness);
 	free(state->block_first);
 	free(state->block_last);
+	free(state->block_depth);
+	for (vreg_number = 0;
+	     state->intervals != NULL && vreg_number < state->func->vreg_count;
+	     vreg_number++)
+		zc_vec_free(&state->intervals[vreg_number].ranges);
+
 	free(state->intervals);
 	free(state->order);
 	zc_vec_free(&state->active);
+	zc_vec_free(&state->inactive);
 	zc_vec_free(&state->copies);
 	for (preg = 0;
 	     preg < CG_VREG_BASE;

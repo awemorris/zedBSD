@@ -130,6 +130,26 @@ append_return(
 	cg_append(block, FAKE_RET, 0, NULL);
 }
 
+/* Appends jnz condition, target and then br otherwise: the two terminators of a conditional branch. */
+static void
+append_branch(
+	struct cg_block *block,
+	cg_reg condition,
+	uint32_t target,
+	uint32_t otherwise)
+{
+	struct cg_inst *inst;
+
+	/* jnz condition, target */
+	inst = cg_append(block, FAKE_JNZ, 2, NULL);
+	inst->op[0] = cg_opd_reg(condition, 8);
+	inst->op[1] = cg_opd_block(target);
+
+	/* br otherwise */
+	inst = cg_append(block, FAKE_BR, 1, NULL);
+	inst->op[0] = cg_opd_block(otherwise);
+}
+
 /* Appends call of the first symbol. */
 static void
 append_call(
@@ -531,7 +551,7 @@ test_ra_pressure_spill(void)
 	cg_reg first;
 	cg_reg results[5];
 
-	/* Six values live together over four registers: the two that start last and end last go to memory, as the scan rule says (the current interval is spilled when no active one ends later). */
+	/* Six values live together over four registers, each defined once and read once.  A value costs its references per position it covers (4096 times that, in integers), so the longest one is the cheapest to give up: the fifth value (v4, 1024) takes the register of v0 (682), and the sixth (v5, 1365) that of v2 (819, which ends later than v1 at the same cost). */
 	make_function(&arena, &func);
 	block = cg_block_new(&func);
 	first = append_values(&func, block, 6);
@@ -556,27 +576,27 @@ test_ra_pressure_spill(void)
 	CHECK_U64(cg_slot_at(&func, 1)->is_spill, 1);
 	CHECK_U64(virtual_operand_count(&func), 0);
 	CHECK_STR(block_text(block),
-		  "li r1, 1\n"
-		  "li r2, 2\n"
-		  "li r3, 3\n"
-		  "li r4, 4\n"
-		  "li r5, 5\n"
+		  "li r5, 1\n"
 		  "st [s0], r5\n"
-		  "li r5, 6\n"
+		  "li r2, 2\n"
+		  "li r5, 3\n"
 		  "st [s1], r5\n"
-		  "add r1, r1, r2\n"
-		  "add r2, r3, r4\n"
+		  "li r4, 4\n"
+		  "li r1, 5\n"
+		  "li r3, 6\n"
 		  "ld r5, [s0]\n"
-		  "ld r6, [s1]\n"
-		  "add r3, r5, r6\n"
-		  "add r1, r1, r2\n"
+		  "add r2, r5, r2\n"
+		  "ld r5, [s1]\n"
+		  "add r4, r5, r4\n"
 		  "add r1, r1, r3\n"
+		  "add r2, r2, r4\n"
+		  "add r1, r2, r1\n"
 		  "out r1\n"
 		  "li r1, 0\n"
 		  "ret\n");
 	drop_function(&arena, &func);
 
-	/* A short interval that starts while four long ones hold the registers takes the register of the one that ends last, which goes to memory. */
+	/* A short interval that starts while four long ones hold the registers takes the register of the cheapest to give up, the one that covers the most positions for its two references, which goes to memory. */
 	make_function(&arena, &func);
 	block = cg_block_new(&func);
 	first = append_values(&func, block, 5);
@@ -605,7 +625,7 @@ test_ra_pressure_spill(void)
 		  "ret\n");
 	drop_function(&arena, &func);
 
-	/* When two active intervals end last at the same place, the one of the higher register number is spilled: here v2 and v3 are both read by the last add. */
+	/* Of the active intervals that cost the same to spill, the one that ends last is given up: v0, v1 and v2 cost 682 each and v2 ends last. */
 	make_function(&arena, &func);
 	block = cg_block_new(&func);
 	first = append_values(&func, block, 5);
@@ -620,21 +640,21 @@ test_ra_pressure_spill(void)
 	CHECK_STR(block_text(block),
 		  "li r1, 1\n"
 		  "li r2, 2\n"
-		  "li r3, 3\n"
-		  "li r5, 4\n"
+		  "li r5, 3\n"
 		  "st [s0], r5\n"
-		  "li r4, 5\n"
-		  "out r4\n"
+		  "li r4, 4\n"
+		  "li r3, 5\n"
+		  "out r3\n"
 		  "out r1\n"
 		  "out r2\n"
 		  "ld r5, [s0]\n"
-		  "add r1, r3, r5\n"
+		  "add r1, r5, r4\n"
 		  "out r1\n"
 		  "li r1, 0\n"
 		  "ret\n");
 	drop_function(&arena, &func);
 
-	/* A current interval that ends where the longest active one ends is itself spilled, since the active one does not outlive it. */
+	/* The four active intervals cost 819 each and the current one 1024: the active one that ends last (v3) is given up. */
 	make_function(&arena, &func);
 	block = cg_block_new(&func);
 	first = append_values(&func, block, 5);
@@ -650,14 +670,14 @@ test_ra_pressure_spill(void)
 		  "li r1, 1\n"
 		  "li r2, 2\n"
 		  "li r3, 3\n"
-		  "li r4, 4\n"
-		  "li r5, 5\n"
+		  "li r5, 4\n"
 		  "st [s0], r5\n"
+		  "li r4, 5\n"
 		  "out r1\n"
 		  "out r2\n"
 		  "out r3\n"
 		  "ld r5, [s0]\n"
-		  "add r1, r4, r5\n"
+		  "add r1, r5, r4\n"
 		  "out r1\n"
 		  "li r1, 0\n"
 		  "ret\n");
@@ -909,12 +929,12 @@ test_ra_tied_spill(void)
 	cg_reg first;
 	cg_reg tied;
 
-	/* Four values hold the registers; the fifth lives longest and goes to memory, and its two-address instruction reads and writes it through one scratch register. */
+	/* The tied value is defined first and read last, with five references over 28 positions (731: the add reads it twice and writes it once), the cheapest of the five values that are live together: it goes to memory when the fifth value (v4, 1365) needs a register, and its two-address instruction reads and writes it through one scratch register. */
 	make_function(&arena, &func);
 	block = cg_block_new(&func);
-	first = append_values(&func, block, 4);
 	tied = cg_vreg_new(&func, 0);
 	append_li(block, tied, 5);
+	first = append_values(&func, block, 4);
 	inst = cg_append(block, FAKE_ADDT, 3, NULL);
 	inst->op[0] = cg_opd_reg(tied, 8);
 	inst->op[1] = cg_opd_reg(tied, 8);
@@ -923,23 +943,31 @@ test_ra_tied_spill(void)
 	append_out(block, first + 1);
 	append_out(block, first + 2);
 	append_out(block, first + 3);
+	append_out(block, first + 3);
+	append_out(block, first + 3);
+	append_out(block, first + 3);
+	append_out(block, first + 3);
 	append_out(block, tied);
 	append_return(block);
 	CHECK_U64(same_outputs_after_allocation(&func, 0), 1);
 	CHECK_STR(block_text(block),
-		  "li r1, 1\n"
-		  "li r2, 2\n"
-		  "li r3, 3\n"
-		  "li r4, 4\n"
 		  "li r5, 5\n"
 		  "st [s0], r5\n"
+		  "li r2, 1\n"
+		  "li r3, 2\n"
+		  "li r4, 3\n"
+		  "li r1, 4\n"
 		  "ld r5, [s0]\n"
-		  "addt r5, r5, r1\n"
+		  "addt r5, r5, r2\n"
 		  "st [s0], r5\n"
-		  "out r1\n"
 		  "out r2\n"
 		  "out r3\n"
 		  "out r4\n"
+		  "out r1\n"
+		  "out r1\n"
+		  "out r1\n"
+		  "out r1\n"
+		  "out r1\n"
 		  "ld r5, [s0]\n"
 		  "out r5\n"
 		  "li r1, 0\n"
@@ -959,16 +987,16 @@ test_ra_spill_three_address(void)
 	cg_reg right;
 	cg_reg sum;
 
-	/* The two operands and the result all live in memory: the operands are read through scratch registers 5 and 6, the result reuses scratch register 5 and is stored after the instruction. */
+	/* The two operands and the result all live in memory: the operands are read through scratch registers 5 and 6, the result reuses scratch register 5 and is stored after the instruction.  The three are defined first and read last, with two or three references over 18 to 24 positions (455 to 512), so they are the ones given up when the four values that follow need registers (1024 each). */
 	make_function(&arena, &func);
 	block = cg_block_new(&func);
-	first = append_values(&func, block, 4);
 	left = cg_vreg_new(&func, 0);
 	right = cg_vreg_new(&func, 0);
 	sum = cg_vreg_new(&func, 0);
 	append_li(block, left, 5);
 	append_li(block, right, 6);
 	append_op3(block, FAKE_ADD, sum, left, right);
+	first = append_values(&func, block, 4);
 	append_out(block, first);
 	append_out(block, first + 1);
 	append_out(block, first + 2);
@@ -980,10 +1008,6 @@ test_ra_spill_three_address(void)
 	CHECK_U64(same_outputs_after_allocation(&func, 0), 1);
 	CHECK_U64(spill_slot_count(&func), 3);
 	CHECK_STR(block_text(block),
-		  "li r1, 1\n"
-		  "li r2, 2\n"
-		  "li r3, 3\n"
-		  "li r4, 4\n"
 		  "li r5, 5\n"
 		  "st [s0], r5\n"
 		  "li r5, 6\n"
@@ -992,10 +1016,14 @@ test_ra_spill_three_address(void)
 		  "ld r6, [s1]\n"
 		  "add r5, r5, r6\n"
 		  "st [s2], r5\n"
-		  "out r1\n"
-		  "out r2\n"
-		  "out r3\n"
+		  "li r4, 1\n"
+		  "li r3, 2\n"
+		  "li r2, 3\n"
+		  "li r1, 4\n"
 		  "out r4\n"
+		  "out r3\n"
+		  "out r2\n"
+		  "out r1\n"
 		  "ld r5, [s2]\n"
 		  "out r5\n"
 		  "ld r5, [s0]\n"
@@ -1126,14 +1154,14 @@ test_ra_scratch_limit(void)
 		  "ret\n");
 	drop_function(&arena, &func);
 
-	/* When the operand and the early result both live in memory, the operand is read through scratch register 5 and the result is written through register 6, which the operand's reload does not use. */
+	/* When the operand and the early result both live in memory, the operand is read through scratch register 5 and the result is written through register 6, which the operand's reload does not use.  The early result is live from the read point of the add, so it overlaps its operand; both are defined first and read last, so they are given up for the four values that follow (second costs 744 and third 431, against 1024). */
 	make_function(&arena, &func);
 	block = cg_block_new(&func);
-	first = append_values(&func, block, 4);
 	second = cg_vreg_new(&func, 0);
 	third = cg_vreg_new(&func, 0);
 	append_li(block, second, 5);
 	append_op3(block, FAKE_ADD, third, second, second);
+	first = append_values(&func, block, 4);
 	append_out(block, first);
 	append_out(block, first + 1);
 	append_out(block, first + 2);
@@ -1143,19 +1171,19 @@ test_ra_scratch_limit(void)
 	append_return(block);
 	CHECK_U64(allocate_with(&func, &early_ops, 0), 0);
 	CHECK_STR(block_text(block),
-		  "li r1, 1\n"
-		  "li r2, 2\n"
-		  "li r3, 3\n"
-		  "li r4, 4\n"
 		  "li r5, 5\n"
 		  "st [s0], r5\n"
 		  "ld r5, [s0]\n"
 		  "add r6, r5, r5\n"
 		  "st [s1], r6\n"
-		  "out r1\n"
-		  "out r2\n"
+		  "li r3, 1\n"
+		  "li r4, 2\n"
+		  "li r2, 3\n"
+		  "li r1, 4\n"
 		  "out r3\n"
 		  "out r4\n"
+		  "out r2\n"
+		  "out r1\n"
 		  "ld r5, [s1]\n"
 		  "out r5\n"
 		  "ld r5, [s0]\n"
@@ -1296,6 +1324,211 @@ test_ra_callee_saved_recorded(void)
 	CHECK_U64(allocate(&func, 0), 0);
 	CHECK_U64(func.used_callee_saved, 0);
 	CHECK_U64(func.has_calls, 0);
+	drop_function(&arena, &func);
+}
+
+/* Checks ra holes. */
+static void
+test_ra_holes(void)
+{
+	struct zc_arena arena;
+	struct cg_func func;
+	struct cg_block *block;
+	cg_reg kept;
+	cg_reg condition;
+	cg_reg first;
+	unsigned taken;
+
+	/*
+	 * A value that is read only in the last block is live in the first and
+	 * the last but not in the block between them (reached from the first
+	 * and ending in a return).  Four other values live together in that
+	 * block, and one of them takes the register of the value, which is in a
+	 * hole there: no value goes to memory.  Both ways of the branch are
+	 * run.
+	 */
+	for (taken = 0;
+	     taken < 2;
+	     taken++) {
+		make_function(&arena, &func);
+		block = cg_block_new(&func);
+		cg_block_new(&func);
+		cg_block_new(&func);
+		kept = cg_vreg_new(&func, 0);
+		condition = cg_vreg_new(&func, 0);
+		append_li(block, kept, 9);
+		append_li(block, condition, (int64_t)taken);
+		append_branch(block, condition, 2, 1);
+		first = append_values(&func, cg_block_at(&func, 1), 4);
+		append_out(cg_block_at(&func, 1), first);
+		append_out(cg_block_at(&func, 1), first + 1);
+		append_out(cg_block_at(&func, 1), first + 2);
+		append_out(cg_block_at(&func, 1), first + 3);
+		append_return(cg_block_at(&func, 1));
+		append_out(cg_block_at(&func, 2), kept);
+		append_return(cg_block_at(&func, 2));
+		CHECK_U64(same_outputs_after_allocation(&func, 0), 1);
+		CHECK_U64(spill_slot_count(&func), 0);
+		CHECK_STR(block_text(block),
+			  taken ? "li r1, 9\n"
+				  "li r2, 1\n"
+				  "jnz r2, b2\n"
+				  "br b1\n"
+				: "li r1, 9\n"
+				  "li r2, 0\n"
+				  "jnz r2, b2\n"
+				  "br b1\n");
+		CHECK_STR(block_text(cg_block_at(&func, 1)),
+			  "li r1, 1\n"
+			  "li r2, 2\n"
+			  "li r3, 3\n"
+			  "li r4, 4\n"
+			  "out r1\n"
+			  "out r2\n"
+			  "out r3\n"
+			  "out r4\n"
+			  "li r1, 0\n"
+			  "ret\n");
+		CHECK_STR(block_text(cg_block_at(&func, 2)),
+			  "out r1\n"
+			  "li r1, 0\n"
+			  "ret\n");
+		drop_function(&arena, &func);
+	}
+
+	/*
+	 * A value read after a branch that does not cross the call in the other
+	 * arm is not live across the call, so it takes caller-saved register 1
+	 * and the function saves no register.
+	 */
+	make_function(&arena, &func);
+	block = cg_block_new(&func);
+	cg_block_new(&func);
+	cg_block_new(&func);
+	kept = cg_vreg_new(&func, 0);
+	condition = cg_vreg_new(&func, 0);
+	append_li(block, kept, 7);
+	append_li(block, condition, 1);
+	append_branch(block, condition, 2, 1);
+	append_li(cg_block_at(&func, 1), 1, 1);
+	append_li(cg_block_at(&func, 1), 2, 2);
+	append_call(cg_block_at(&func, 1));
+	append_return(cg_block_at(&func, 1));
+	append_out(cg_block_at(&func, 2), kept);
+	append_return(cg_block_at(&func, 2));
+	CHECK_U64(same_outputs_after_allocation(&func, 0), 1);
+	CHECK_U64(spill_slot_count(&func), 0);
+	CHECK_U64(func.used_callee_saved, 0);
+	CHECK_STR(block_text(block),
+		  "li r1, 7\n"
+		  "li r2, 1\n"
+		  "jnz r2, b2\n"
+		  "br b1\n");
+	CHECK_STR(block_text(cg_block_at(&func, 2)),
+		  "out r1\n"
+		  "li r1, 0\n"
+		  "ret\n");
+	drop_function(&arena, &func);
+}
+
+/* Checks ra loop weight. */
+static void
+test_ra_loop_weight(void)
+{
+	struct zc_arena arena;
+	struct cg_func func;
+	struct cg_block *entry;
+	struct cg_block *body;
+	struct cg_block *exit_block;
+	struct cg_inst *inst;
+	cg_reg heavy_first;
+	cg_reg heavy_second;
+	cg_reg looped;
+	cg_reg outside;
+	cg_reg inner;
+	cg_reg condition;
+	unsigned count;
+
+	/*
+	 * Two values are live across a loop and a third starts inside it with no
+	 * register left.  The one the loop reads costs 11 references (1 + 10)
+	 * over 37 positions (1217), the one that is read twice after the loop 3
+	 * references over 38 (323), the two that are read five times before the
+	 * loop and once after it 7 over 46 (623) each, so the value read after
+	 * the loop goes to memory; with no weight for the loop the value the
+	 * loop reads would cost 221 and go instead.
+	 */
+	make_function(&arena, &func);
+	entry = cg_block_new(&func);
+	body = cg_block_new(&func);
+	exit_block = cg_block_new(&func);
+	heavy_first = cg_vreg_new(&func, 0);
+	heavy_second = cg_vreg_new(&func, 0);
+	looped = cg_vreg_new(&func, 0);
+	outside = cg_vreg_new(&func, 0);
+	inner = cg_vreg_new(&func, 0);
+	condition = cg_vreg_new(&func, 0);
+	append_li(entry, heavy_first, 1);
+	append_li(entry, heavy_second, 2);
+	append_li(entry, looped, 3);
+	append_li(entry, outside, 4);
+	for (count = 0;
+	     count < 5;
+	     count++)
+		append_out(entry, heavy_first);
+
+	for (count = 0;
+	     count < 5;
+	     count++)
+		append_out(entry, heavy_second);
+
+	inst = cg_append(entry, FAKE_BR, 1, NULL);
+	inst->op[0] = cg_opd_block(1);
+	append_li(body, inner, 9);
+	append_out(body, inner);
+	append_out(body, looped);
+	append_li(body, condition, 0);
+	append_branch(body, condition, 1, 2);
+	append_out(exit_block, outside);
+	append_out(exit_block, outside);
+	append_out(exit_block, heavy_first);
+	append_out(exit_block, heavy_second);
+	append_return(exit_block);
+	CHECK_U64(same_outputs_after_allocation(&func, 0), 1);
+	CHECK_U64(spill_slot_count(&func), 1);
+	CHECK_STR(block_text(entry),
+		  "li r1, 1\n"
+		  "li r2, 2\n"
+		  "li r3, 3\n"
+		  "li r5, 4\n"
+		  "st [s0], r5\n"
+		  "out r1\n"
+		  "out r1\n"
+		  "out r1\n"
+		  "out r1\n"
+		  "out r1\n"
+		  "out r2\n"
+		  "out r2\n"
+		  "out r2\n"
+		  "out r2\n"
+		  "out r2\n"
+		  "br b1\n");
+	CHECK_STR(block_text(body),
+		  "li r4, 9\n"
+		  "out r4\n"
+		  "out r3\n"
+		  "li r4, 0\n"
+		  "jnz r4, b1\n"
+		  "br b2\n");
+	CHECK_STR(block_text(exit_block),
+		  "ld r5, [s0]\n"
+		  "out r5\n"
+		  "ld r5, [s0]\n"
+		  "out r5\n"
+		  "out r1\n"
+		  "out r2\n"
+		  "li r1, 0\n"
+		  "ret\n");
 	drop_function(&arena, &func);
 }
 
@@ -1449,6 +1682,8 @@ main(void)
 	test_ra_spill_before_first_terminator();
 	test_ra_identity_copy_only_is_copy();
 	test_ra_callee_saved_recorded();
+	test_ra_holes();
+	test_ra_loop_weight();
 	test_ra_deterministic();
 	test_ra_random_equivalence();
 
