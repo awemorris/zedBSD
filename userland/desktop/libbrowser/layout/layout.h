@@ -780,6 +780,8 @@ struct layout_tree {
 	int marker_taken;
 	/* The computing ahead of the styles while the boxes are built (NULL otherwise). */
 	struct layout_ahead *ahead;
+	/* Whether the parts of the build are timed (BROWSER_LAYOUT_PAR_PROFILE), read once when the build begins. */
+	int construct_profile;
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;
