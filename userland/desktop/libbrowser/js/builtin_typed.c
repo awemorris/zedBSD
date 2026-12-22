@@ -58,9 +58,13 @@ static const unsigned typed_sizes[TYPED_TYPES] = {1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 
 struct typed_buffer {
 	struct vm_cell cell;
 	size_t length;
+	/* The most bytes a resizable buffer may grow to (its length for a fixed-length one); data holds this many. */
+	size_t max_length;
 	unsigned char *data;
 	/* Transferred to another agent: it has no bytes; its views reach none either (their length reads as 0). */
 	int detached;
+	/* Made with a maxByteLength: resize changes its length (data never moves). */
+	int resizable;
 };
 
 /* A typed array's view of a buffer. */
@@ -71,9 +75,12 @@ struct typed_view {
 	uint32_t offset;
 	uint32_t length;
 	uint32_t type;
-	uint32_t reserved;
+	uint32_t flags;
 	struct vm_heap *heap;
 };
+
+/* A view made over a resizable buffer without a length: its length follows the buffer's. */
+#define TYPED_VIEW_TRACKING	1U
 
 static void typed_view_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void typed_buffer_finalize(struct vm_heap *heap, struct vm_cell *cell);
@@ -87,6 +94,7 @@ static int typed_own_keys(struct vm_heap *heap, struct vm_object *object, struct
 static int typed_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int typed_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 static int typed_make_buffer(struct vm_realm *realm, size_t length, struct vm_object *prototype, vm_value *result);
+static int typed_alloc_buffer(struct vm_realm *realm, size_t length, size_t max_length, int resizable, struct vm_object *prototype, vm_value *result);
 
 static const struct vm_native_operations typed_operations = {
 	typed_get_own, typed_own_keys, typed_define, typed_delete, NULL};
@@ -223,7 +231,7 @@ static const char typed_weak_prelude[] =
 static int typed_numeric_index(const struct typed_view *view, vm_value key, int *canonical, int *valid, uint32_t *index);
 static struct vm_object *typed_type_prototype(struct vm_realm *realm, int type);
 static int typed_convert(struct vm_realm *realm, int type, vm_value value, double *number, uint64_t *big);
-static int typed_make_view(struct vm_realm *realm, int type, struct vm_object *prototype, vm_value buffer_object, uint32_t offset, uint32_t length, int data_view, vm_value *result);
+static int typed_make_view(struct vm_realm *realm, int type, struct vm_object *prototype, vm_value buffer_object, uint32_t offset, uint32_t length, int data_view, uint32_t flags, vm_value *result);
 
 /* Marks a view's buffer object. */
 static void
@@ -464,21 +472,32 @@ typed_store(
 	}
 }
 
-/* Tells whether a view's buffer was detached (it then reaches no bytes). */
+/* Tells whether a view reaches past its buffer: the buffer was detached or shrank below the view (IsTypedArrayOutOfBounds, IsViewOutOfBounds). */
 static int
-typed_view_detached(
+typed_view_out_of_bounds(
 	const struct typed_view *view)
 {
-	return view->buffer->detached;
+	const struct typed_buffer *buffer;
+
+	buffer = view->buffer;
+	if (buffer->detached)
+		return 1;
+	if ((size_t)view->offset > buffer->length)
+		return 1;
+	if (view->flags & TYPED_VIEW_TRACKING)
+		return 0;
+	return (size_t)view->offset + (size_t)view->length * typed_sizes[view->type] > buffer->length;
 }
 
-/* The elements (a DataView: the bytes) a view reaches now: none once its buffer was detached. */
+/* The elements (a DataView: the bytes) a view reaches now: none once it is out of bounds, what the buffer holds past the offset when it tracks it. */
 static uint32_t
 typed_view_length(
 	const struct typed_view *view)
 {
-	if (view->buffer->detached)
+	if (typed_view_out_of_bounds(view))
 		return 0U;
+	if (view->flags & TYPED_VIEW_TRACKING)
+		return (uint32_t)((view->buffer->length - view->offset) / typed_sizes[view->type]);
 	return view->length;
 }
 
@@ -536,7 +555,7 @@ js_typed_view_detached(
 
 	/* A DataView is not asked: an iterator over a detached one ends at once. */
 	view = typed_view_of(value);
-	return view != NULL && view->buffer->detached;
+	return view != NULL && typed_view_out_of_bounds(view);
 }
 
 /* Tells whether an ArrayBuffer was detached. */
@@ -595,7 +614,7 @@ js_typed_uint8_from(
 		return status;
 
 	/* Succeeded: the whole buffer as a Uint8Array of this realm. */
-	return typed_make_view(realm, TYPED_UINT8, typed_type_prototype(realm, TYPED_UINT8), buffer, 0, (uint32_t)length, 0, result);
+	return typed_make_view(realm, TYPED_UINT8, typed_type_prototype(realm, TYPED_UINT8), buffer, 0, (uint32_t)length, 0, 0, result);
 }
 
 /* Reports the bytes of an ArrayBuffer, a typed array or a DataView (for the host's own users). */
@@ -788,24 +807,29 @@ typed_delete(
 
 /* Making buffers and views. */
 
+/* Makes a buffer of a length that may grow to max_length when resizable (the bytes for max_length are taken now, so data never moves). */
 static int
-typed_make_buffer(
+typed_alloc_buffer(
 	struct vm_realm *realm,
 	size_t length,
+	size_t max_length,
+	int resizable,
 	struct vm_object *prototype,
 	vm_value *result)
 {
 	struct typed_buffer *buffer;
 	struct vm_object *object;
 
-	if (length > TYPED_BYTES_MAX)
+	if (length > TYPED_BYTES_MAX || max_length > TYPED_BYTES_MAX)
 		return vm_throw_range_error(realm, "Array buffer allocation failed");
 	buffer = vm_heap_alloc(realm->heap, &typed_buffer_type, sizeof(*buffer));
 	if (buffer == NULL)
 		return ENOMEM;
 	buffer->length = length;
+	buffer->max_length = max_length;
 	buffer->detached = 0;
-	buffer->data = calloc(length == 0 ? 1U : length, 1U);
+	buffer->resizable = resizable;
+	buffer->data = calloc(max_length == 0 ? 1U : max_length, 1U);
 	if (buffer->data == NULL)
 		return ENOMEM;
 	if (prototype == NULL)
@@ -819,6 +843,17 @@ typed_make_buffer(
 	return 0;
 }
 
+/* Makes a fixed-length buffer. */
+static int
+typed_make_buffer(
+	struct vm_realm *realm,
+	size_t length,
+	struct vm_object *prototype,
+	vm_value *result)
+{
+	return typed_alloc_buffer(realm, length, length, 0, prototype, result);
+}
+
 /* Makes a typed array (or, with data_view, a DataView) over a buffer object. */
 static int
 typed_make_view(
@@ -829,6 +864,7 @@ typed_make_view(
 	uint32_t offset,
 	uint32_t length,
 	int data_view,
+	uint32_t flags,
 	vm_value *result)
 {
 	struct typed_view *view;
@@ -870,6 +906,7 @@ typed_make_view(
 	view->offset = offset;
 	view->length = length;
 	view->type = (uint32_t)type;
+	view->flags = flags;
 	view->heap = realm->heap;
 	object = vm_object_create(realm->heap, prototype);
 	if (object == NULL) {
@@ -924,7 +961,7 @@ typed_make_array(
 	status = typed_make_buffer(realm, length * typed_sizes[type], NULL, &buffer);
 	if (status != 0)
 		return status;
-	return typed_make_view(realm, type, prototype, buffer, 0, (uint32_t)length, 0, result);
+	return typed_make_view(realm, type, prototype, buffer, 0, (uint32_t)length, 0, 0, result);
 }
 
 /* Reads an index argument (ToIndex): an integer from 0 up. */
@@ -977,7 +1014,7 @@ typed_validate(
 	view = typed_view_of(js_argument(args, count, 0));
 	if (view == NULL)
 		return vm_throw_type_error(realm, "this is not a typed array.");
-	if (view->buffer->detached)
+	if (typed_view_out_of_bounds(view))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype method on a detached ArrayBuffer");
 	return 0;
 }
@@ -1075,6 +1112,9 @@ typed_construct(
 			return vm_throw_type_error(realm, "Cannot perform Construct on a detached ArrayBuffer");
 		if (offset > (double)buffer->length)
 			return vm_throw_range_error(realm, "Start offset is outside the bounds of the buffer");
+		/* No length over a resizable buffer: the view tracks the buffer's length. */
+		if (js_argument(args, count, 2) == VM_VALUE_UNDEFINED && buffer->resizable)
+			return typed_make_view(realm, type, prototype, first, (uint32_t)offset, 0, 0, TYPED_VIEW_TRACKING, result);
 		if (js_argument(args, count, 2) == VM_VALUE_UNDEFINED) {
 			if (fmod((double)buffer->length - offset, (double)size) != 0.0)
 				return vm_throw_range_error(realm, "byte length of the typed array should be a multiple of the element size");
@@ -1083,18 +1123,19 @@ typed_construct(
 			if (offset + length * (double)size > (double)buffer->length)
 				return vm_throw_range_error(realm, "Invalid typed array length");
 		}
-		return typed_make_view(realm, type, prototype, first, (uint32_t)offset, (uint32_t)length, 0, result);
+		return typed_make_view(realm, type, prototype, first, (uint32_t)offset, (uint32_t)length, 0, 0, result);
 	}
 
 	/* Another typed array: a converted copy. */
 	source = typed_view_of(first);
 	if (source != NULL) {
-		if (typed_view_detached(source))
+		if (typed_view_out_of_bounds(source))
 			return vm_throw_type_error(realm, "Cannot perform Construct on a detached ArrayBuffer");
-		status = typed_make_array(realm, type, prototype, source->length, &created);
+		total = typed_view_length(source);
+		status = typed_make_array(realm, type, prototype, total, &created);
 		if (status != 0)
 			return status;
-		for (index = 0; index < source->length; index++) {
+		for (index = 0; index < total; index++) {
 			status = typed_load(realm->heap, source->buffer->data + source->offset + (size_t)index * typed_sizes[source->type], (int)source->type, &element);
 			if (status != 0)
 				return status;
@@ -1252,7 +1293,7 @@ typed_byte_offset_get(struct vm_realm *realm, vm_value this_value, const vm_valu
 	status = typed_this(realm, this_value, &view);
 	if (status != 0)
 		return status;
-	*result = vm_value_number(typed_view_detached(view) ? 0.0 : (double)view->offset);
+	*result = vm_value_number(typed_view_out_of_bounds(view) ? 0.0 : (double)view->offset);
 	return 0;
 }
 
@@ -1333,7 +1374,7 @@ typed_species_constructor(
 
 /*
  * TypedArraySpeciesCreate(exemplar, arguments): a typed array of the exemplar's species, made with (length),
- * or with (the exemplar's buffer, offset, length) for a subarray.
+ * or with (the exemplar's buffer, offset, length) for a subarray (with (the buffer, offset) when it tracks the buffer's length).
  */
 static int
 typed_species_create(
@@ -1343,6 +1384,7 @@ typed_species_create(
 	int subarray,
 	uint32_t offset,
 	uint32_t length,
+	uint32_t flags,
 	vm_value *result)
 {
 	struct typed_view *made;
@@ -1358,9 +1400,14 @@ typed_species_create(
 	if (constructor == VM_VALUE_UNDEFINED) {
 		if (!subarray)
 			return typed_make_array(realm, (int)view->type, typed_prototype_of(realm, view), length, result);
-		if (typed_view_detached(view))
+		/* The constructor's own checks: the species lookup may have detached or resized the buffer. */
+		if (view->buffer->detached)
 			return vm_throw_type_error(realm, "Cannot perform Construct on a detached ArrayBuffer");
-		return typed_make_view(realm, (int)view->type, typed_prototype_of(realm, view), view->buffer_object, offset, length, 0, result);
+		if ((size_t)offset > view->buffer->length)
+			return vm_throw_range_error(realm, "Start offset is outside the bounds of the buffer");
+		if (!(flags & TYPED_VIEW_TRACKING) && (size_t)offset + (size_t)length * typed_sizes[view->type] > view->buffer->length)
+			return vm_throw_range_error(realm, "Invalid typed array length");
+		return typed_make_view(realm, (int)view->type, typed_prototype_of(realm, view), view->buffer_object, offset, length, 0, flags, result);
 	}
 
 	/* Another constructor (TypedArrayCreateFromConstructor): its result must be a usable typed array of the same content type. */
@@ -1368,7 +1415,7 @@ typed_species_create(
 		arguments[0] = view->buffer_object;
 		arguments[1] = vm_value_number((double)offset);
 		arguments[2] = vm_value_number((double)length);
-		status = vm_construct(realm, constructor, arguments, 3, constructor, result);
+		status = vm_construct(realm, constructor, arguments, (flags & TYPED_VIEW_TRACKING) ? 2U : 3U, constructor, result);
 	} else {
 		arguments[0] = vm_value_number((double)length);
 		status = vm_construct(realm, constructor, arguments, 1, constructor, result);
@@ -1378,7 +1425,7 @@ typed_species_create(
 	made = typed_view_of(*result);
 	if (made == NULL)
 		return vm_throw_type_error(realm, "species constructor did not return a typed array");
-	if (typed_view_detached(made))
+	if (typed_view_out_of_bounds(made))
 		return vm_throw_type_error(realm, "species constructor returned a typed array on a detached ArrayBuffer");
 	if (!subarray && typed_view_length(made) < length)
 		return vm_throw_type_error(realm, "species constructor returned a typed array that is too short");
@@ -1410,7 +1457,7 @@ typed_prelude_species(
 		return status;
 	if (length < 0.0 || length > (double)UINT32_MAX)
 		return vm_throw_range_error(realm, "Invalid typed array length");
-	return typed_species_create(realm, js_argument(args, count, 0), view, 0, 0, (uint32_t)length, result);
+	return typed_species_create(realm, js_argument(args, count, 0), view, 0, 0, (uint32_t)length, 0, result);
 }
 
 /* The prelude's copy of a typed array as the same type (TypedArrayCreateSameType and its elements), for toSorted, toReversed and with. */
@@ -1450,6 +1497,7 @@ typed_subarray(struct vm_realm *realm, vm_value this_value, const vm_value *args
 	double begin;
 	double end;
 	uint32_t length;
+	uint32_t flags;
 	int status;
 
 	status = typed_this(realm, this_value, &view);
@@ -1464,7 +1512,11 @@ typed_subarray(struct vm_realm *realm, vm_value this_value, const vm_value *args
 		return status;
 	if (end < begin)
 		end = begin;
-	return typed_species_create(realm, this_value, view, 1, view->offset + (uint32_t)begin * typed_sizes[view->type], (uint32_t)(end - begin), result);
+	/* A view that tracks its buffer's length, asked for no end, gives one that tracks it too. */
+	flags = 0;
+	if ((view->flags & TYPED_VIEW_TRACKING) && js_argument(args, count, 1) == VM_VALUE_UNDEFINED)
+		flags = TYPED_VIEW_TRACKING;
+	return typed_species_create(realm, this_value, view, 1, view->offset + (uint32_t)begin * typed_sizes[view->type], (uint32_t)(end - begin), flags, result);
 }
 
 /* %TypedArray%.prototype.slice(begin, end): a copy. */
@@ -1487,9 +1539,9 @@ typed_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, u
 	status = typed_this(realm, this_value, &view);
 	if (status != 0)
 		return status;
-	if (typed_view_detached(view))
+	if (typed_view_out_of_bounds(view))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.slice on a detached ArrayBuffer");
-	length = view->length;
+	length = typed_view_length(view);
 	status = typed_relative(realm, js_argument(args, count, 0), (double)length, 0.0, &begin);
 	if (status != 0)
 		return status;
@@ -1498,15 +1550,20 @@ typed_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, u
 		return status;
 	if (end < begin)
 		end = begin;
-	status = typed_species_create(realm, this_value, view, 0, 0, (uint32_t)(end - begin), result);
+	status = typed_species_create(realm, this_value, view, 0, 0, (uint32_t)(end - begin), 0, result);
 	if (status != 0)
 		return status;
 	if (end == begin)
 		return 0;
 
 	/* A conversion or the species may have detached the buffer: only a slice that reads bytes then fails. */
-	if (typed_view_detached(view))
+	if (typed_view_out_of_bounds(view))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.slice on a detached ArrayBuffer");
+	/* Or shrunk it: only the elements it still holds are copied. */
+	if (end > (double)typed_view_length(view))
+		end = (double)typed_view_length(view);
+	if (end <= begin)
+		return 0;
 	copy = typed_view_of(*result);
 	if (copy->type == view->type) {
 		/* The same type: the bytes, in order one by one (the species may view the same buffer, overlapping). */
@@ -1557,16 +1614,16 @@ typed_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, uns
 	status = typed_to_index(realm, js_argument(args, count, 1), &offset, &thrown);
 	if (status != 0)
 		return status;
-	if (typed_view_detached(view))
+	if (typed_view_out_of_bounds(view))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.set on a detached ArrayBuffer");
 	/* The target's length is taken now: a source's length getter may detach the target. */
 	target_length = (double)typed_view_length(view);
 	list = js_argument(args, count, 0);
 	source = typed_view_of(list);
 	if (source != NULL) {
-		if (typed_view_detached(source))
+		if (typed_view_out_of_bounds(source))
 			return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.set on a detached ArrayBuffer");
-		total = source->length;
+		total = typed_view_length(source);
 	} else {
 		status = vm_to_object(realm, list, &list);
 		if (status != 0)
@@ -1604,22 +1661,94 @@ buffer_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, u
 	return vm_throw_type_error(realm, "Constructor ArrayBuffer requires 'new'");
 }
 
+/* ToIndex for a buffer's sizes: any integer from 0 to 2^53 - 1 (what cannot be allocated fails later, after the prototype is read). */
+static int
+buffer_to_index(
+	struct vm_realm *realm,
+	vm_value value,
+	double *index)
+{
+	int status;
+
+	status = js_builtin_integer(realm, value, index);
+	if (status != 0)
+		return status;
+	if (*index < 0.0 || *index > 9007199254740991.0)
+		return vm_throw_range_error(realm, "Invalid array buffer length");
+	return 0;
+}
+
 static int
 buffer_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
 	struct vm_object *prototype;
+	vm_value options;
+	vm_value key;
+	vm_value max;
+	double length;
+	double max_length;
+	int resizable;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	status = buffer_to_index(realm, js_argument(args, count, 0), &length);
+	if (status != 0)
+		return status;
+
+	/* An options object's maxByteLength makes the buffer resizable up to it (GetArrayBufferMaxByteLengthOption). */
+	resizable = 0;
+	max_length = length;
+	options = js_argument(args, count, 1);
+	if (vm_value_is_object(options)) {
+		key = vm_key_from_ascii(realm->heap, "maxByteLength");
+		if (key == VM_VALUE_EMPTY)
+			return ENOMEM;
+		status = vm_get(realm, options, key, &max);
+		if (status != 0)
+			return status;
+		if (max != VM_VALUE_UNDEFINED) {
+			status = buffer_to_index(realm, max, &max_length);
+			if (status != 0)
+				return status;
+			if (length > max_length)
+				return vm_throw_range_error(realm, "Invalid array buffer max length");
+			resizable = 1;
+		}
+	}
+	status = vm_construct_prototype(realm, realm->new_target, realm->intrinsics[VM_INTRINSIC_ARRAY_BUFFER_PROTOTYPE], &prototype);
+	if (status != 0)
+		return status;
+	if (length > (double)TYPED_BYTES_MAX || max_length > (double)TYPED_BYTES_MAX)
+		return vm_throw_range_error(realm, "Array buffer allocation failed");
+	return typed_alloc_buffer(realm, (size_t)length, (size_t)max_length, resizable, prototype, result);
+}
+
+/* ArrayBuffer.prototype.resize(newLength): a resizable buffer's new length (bytes past the old length read as 0). */
+static int
+buffer_resize(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	struct typed_buffer *buffer;
 	double length;
 	int thrown;
 	int status;
 
-	UNUSED_PARAMETER(this_value);
-	status = vm_construct_prototype(realm, realm->new_target, realm->intrinsics[VM_INTRINSIC_ARRAY_BUFFER_PROTOTYPE], &prototype);
-	if (status != 0)
-		return status;
+	buffer = typed_buffer_of(this_value);
+	if (buffer == NULL || !buffer->resizable)
+		return vm_throw_type_error(realm, "Method ArrayBuffer.prototype.resize called on incompatible receiver");
 	status = typed_to_index(realm, js_argument(args, count, 0), &length, &thrown);
 	if (status != 0)
 		return status;
-	return typed_make_buffer(realm, (size_t)length, prototype, result);
+	if (buffer->detached)
+		return vm_throw_type_error(realm, "Cannot perform ArrayBuffer.prototype.resize on a detached ArrayBuffer");
+	if (length > (double)buffer->max_length)
+		return vm_throw_range_error(realm, "ArrayBuffer.prototype.resize: Invalid length parameter");
+
+	/* The bytes a shrink lets go are cleared now, so a later grow shows zeros there. */
+	if ((size_t)length < buffer->length)
+		memset(buffer->data + (size_t)length, 0, buffer->length - (size_t)length);
+	buffer->length = (size_t)length;
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
 }
 
 static int
@@ -1650,28 +1779,42 @@ buffer_detached(struct vm_realm *realm, vm_value this_value, const vm_value *arg
 	return 0;
 }
 
-/* ArrayBuffer.prototype.resizable: no buffer here can grow or shrink. */
+/* ArrayBuffer.prototype.resizable: whether the buffer was made with a maxByteLength (still so once detached). */
 static int
 buffer_resizable(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
+	struct typed_buffer *buffer;
+
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
-	if (typed_buffer_of(this_value) == NULL)
+	buffer = typed_buffer_of(this_value);
+	if (buffer == NULL)
 		return vm_throw_type_error(realm, "Receiver is not an ArrayBuffer");
-	*result = VM_VALUE_FALSE;
+	*result = vm_value_boolean(buffer->resizable);
 	return 0;
 }
 
-/* ArrayBuffer.prototype.maxByteLength: a fixed-length buffer's byteLength (0 once detached). */
+/* ArrayBuffer.prototype.maxByteLength: a resizable buffer's limit, a fixed-length one's byteLength (0 once detached). */
 static int
 buffer_max_byte_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
-	return buffer_byte_length(realm, this_value, args, count, result);
+	struct typed_buffer *buffer;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	buffer = typed_buffer_of(this_value);
+	if (buffer == NULL)
+		return vm_throw_type_error(realm, "Receiver is not an ArrayBuffer");
+	if (buffer->detached)
+		*result = vm_value_number(0.0);
+	else
+		*result = vm_value_number((double)(buffer->resizable ? buffer->max_length : buffer->length));
+	return 0;
 }
 
-/* ArrayBuffer.prototype.transfer and transferToFixedLength (ArrayBufferCopyAndDetach): every buffer here is fixed-length, so the two are one. */
+/* ArrayBufferCopyAndDetach: transfer keeps a resizable buffer resizable (preserve), transferToFixedLength does not. */
 static int
-buffer_transfer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+buffer_copy_and_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int preserve, vm_value *result)
 {
 	struct typed_buffer *buffer;
 	struct typed_buffer *copy;
@@ -1694,7 +1837,13 @@ buffer_transfer(struct vm_realm *realm, vm_value this_value, const vm_value *arg
 		return vm_throw_type_error(realm, "Cannot transfer a detached ArrayBuffer");
 	if (length > (double)TYPED_BYTES_MAX)
 		return vm_throw_range_error(realm, "Array buffer allocation failed");
-	status = typed_make_buffer(realm, (size_t)length, NULL, result);
+	if (preserve && buffer->resizable) {
+		if (length > (double)buffer->max_length)
+			return vm_throw_range_error(realm, "Invalid array buffer length");
+		status = typed_alloc_buffer(realm, (size_t)length, buffer->max_length, 1, NULL, result);
+	} else {
+		status = typed_make_buffer(realm, (size_t)length, NULL, result);
+	}
 	if (status != 0)
 		return status;
 	copy = typed_buffer_of(*result);
@@ -1703,6 +1852,18 @@ buffer_transfer(struct vm_realm *realm, vm_value this_value, const vm_value *arg
 		memcpy(copy->data, buffer->data, copied);
 	js_typed_detach(this_value);
 	return 0;
+}
+
+static int
+buffer_transfer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	return buffer_copy_and_detach(realm, this_value, args, count, 1, result);
+}
+
+static int
+buffer_transfer_fixed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	return buffer_copy_and_detach(realm, this_value, args, count, 0, result);
 }
 
 static int
@@ -1783,7 +1944,10 @@ buffer_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, 
 	if (buffer->detached)
 		return vm_throw_type_error(realm, "Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer");
 	copy = typed_buffer_of(*result);
-	if (begin < (double)buffer->length && end > begin)
+	/* The species may have shrunk a resizable buffer: only the bytes it still holds are copied. */
+	if (end > (double)buffer->length)
+		end = (double)buffer->length;
+	if (begin < end)
 		memcpy(copy->data, buffer->data + (size_t)begin, (size_t)(end - begin));
 	return 0;
 }
@@ -1822,6 +1986,7 @@ view_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args
 	double offset;
 	double length;
 	double buffer_length;
+	uint32_t flags;
 	int thrown;
 	int status;
 
@@ -1839,6 +2004,12 @@ view_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args
 	if (offset > buffer_length)
 		return vm_throw_range_error(realm, "Start offset is outside the bounds of the buffer");
 	length = buffer_length - offset;
+	/* No length over a resizable buffer: the view tracks the buffer's length. */
+	flags = 0;
+	if (js_argument(args, count, 2) == VM_VALUE_UNDEFINED && buffer->resizable) {
+		flags = TYPED_VIEW_TRACKING;
+		length = 0.0;
+	}
 	if (js_argument(args, count, 2) != VM_VALUE_UNDEFINED) {
 		status = typed_to_index(realm, js_argument(args, count, 2), &length, &thrown);
 		if (status != 0)
@@ -1855,9 +2026,9 @@ view_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args
 		return vm_throw_type_error(realm, "Cannot perform DataView constructor on a detached ArrayBuffer");
 	if (offset > (double)buffer->length)
 		return vm_throw_range_error(realm, "Start offset is outside the bounds of the buffer");
-	if (offset + length > (double)buffer->length)
+	if (!(flags & TYPED_VIEW_TRACKING) && offset + length > (double)buffer->length)
 		return vm_throw_range_error(realm, "Invalid DataView length");
-	return typed_make_view(realm, 0, prototype, js_argument(args, count, 0), (uint32_t)offset, (uint32_t)length, 1, result);
+	return typed_make_view(realm, 0, prototype, js_argument(args, count, 0), (uint32_t)offset, (uint32_t)length, 1, flags, result);
 }
 
 /* Finds a DataView's view. */
@@ -1892,10 +2063,10 @@ view_accessor(struct vm_realm *realm, vm_value this_value, int which, vm_value *
 		*result = view->buffer_object;
 		return 0;
 	}
-	if (typed_view_detached(view))
+	if (typed_view_out_of_bounds(view))
 		return vm_throw_type_error(realm, which == 1 ? "Cannot perform DataView.prototype.byteLength on a detached ArrayBuffer" : "Cannot perform DataView.prototype.byteOffset on a detached ArrayBuffer");
 	if (which == 1)
-		*result = vm_value_number((double)view->length);
+		*result = vm_value_number((double)typed_view_length(view));
 	else
 		*result = vm_value_number((double)view->offset);
 	return 0;
@@ -1963,9 +2134,9 @@ view_access(
 			return status;
 	}
 	little = vm_to_boolean(js_argument(args, count, write ? 2U : 1U));
-	if (typed_view_detached(view))
+	if (typed_view_out_of_bounds(view))
 		return vm_throw_type_error(realm, write ? "Cannot perform DataView.prototype.set on a detached ArrayBuffer" : "Cannot perform DataView.prototype.get on a detached ArrayBuffer");
-	if (offset + (double)size > (double)view->length)
+	if (offset + (double)size > (double)typed_view_length(view))
 		return vm_throw_range_error(realm, "Offset is outside the bounds of the DataView");
 	if (write) {
 		typed_store(type, scratch, number, big);
@@ -2051,7 +2222,7 @@ atomics_validate(
 	*view = typed_view_of(array);
 	if (*view == NULL)
 		return vm_throw_type_error(realm, "Argument is not a typed array.");
-	if (typed_view_detached(*view))
+	if (typed_view_out_of_bounds(*view))
 		return vm_throw_type_error(realm, "Cannot perform Atomics operation on a detached ArrayBuffer");
 	if (waitable) {
 		if ((*view)->type != TYPED_INT32 && (*view)->type != TYPED_BIGINT64)
@@ -2164,7 +2335,7 @@ atomics_access(
 				return status;
 		}
 	}
-	if (typed_view_detached(view))
+	if (typed_view_out_of_bounds(view))
 		return vm_throw_type_error(realm, "Cannot perform Atomics operation on a detached ArrayBuffer");
 	if (index >= typed_view_length(view))
 		return vm_throw_range_error(realm, "Invalid atomic access index");
@@ -2439,7 +2610,9 @@ js_builtin_install_typed(
 	if (error == 0)
 		error = js_builtin_method(realm, prototype, "transfer", 0, buffer_transfer);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "transferToFixedLength", 0, buffer_transfer);
+		error = js_builtin_method(realm, prototype, "transferToFixedLength", 0, buffer_transfer_fixed);
+	if (error == 0)
+		error = js_builtin_method(realm, prototype, "resize", 1, buffer_resize);
 	if (error == 0)
 		error = js_builtin_method(realm, &array_buffer->object, "isView", 1, buffer_is_view);
 	if (error == 0)
