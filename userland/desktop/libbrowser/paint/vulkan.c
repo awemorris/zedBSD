@@ -1358,13 +1358,17 @@ gpu_descriptors(
 	VkDescriptorPoolSize pool_size;
 	VkDescriptorPoolCreateInfo pool;
 	VkDescriptorSetAllocateInfo allocate;
+	VkFormatProperties format_properties;
+	VkFilter filter;
 	VkResult error;
 
-	/* Nearest sampling (the shader fetches texels by their index). */
+	/* Linear filtering where the format's linear-tiled images take it (a glyph's texel is read at its centre, so it has the same value either way; an image is read between its texels), else nearest (the shader's place then picks the texel under it). */
+	vkGetPhysicalDeviceFormatProperties(gpu->physical, VK_FORMAT_B8G8R8A8_UNORM, &format_properties);
+	filter = (format_properties.linearTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0U ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
 	memset(&sampler, 0, sizeof(sampler));
 	sampler.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-	sampler.magFilter = VK_FILTER_NEAREST;
-	sampler.minFilter = VK_FILTER_NEAREST;
+	sampler.magFilter = filter;
+	sampler.minFilter = filter;
 	sampler.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
 	sampler.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	sampler.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -3796,7 +3800,7 @@ gpu_place_part(
 		row_pixels = image->pixels + (size_t)(part->crop_y + row * part->step) * (size_t)image->width;
 		out = (uint32_t *)(void *)(gpu->atlas_map + (size_t)(*y + row) * gpu->atlas_pitch + (size_t)*x * 4U);
 		for (column = 0U; column < part->crop_width; column++)
-			out[column] = row_pixels[part->crop_x + column * part->step];
+			paint_gpu_premultiply_row(&out[column], &row_pixels[part->crop_x + column * part->step], 1U);
 	}
 
 	/* Records the place. */
@@ -3854,10 +3858,10 @@ gpu_place_image(
 	if (!placed)
 		return 0;
 
-	/* Its pixels, 0xAARRGGBB, are the atlas's B8G8R8A8 texels as they lie in a little-endian memory (amd64). */
+	/* Its pixels, 0xAARRGGBB, become the atlas's B8G8R8A8 texels (their colors premultiplied by their alpha) as they lie in a little-endian memory (amd64). */
 	wb_stats_add(WB_STAT_GPU_ATLAS_UPLOAD_BYTES, (int64_t)width * (int64_t)height * 4);
 	for (row = 0U; row < height; row++)
-		memcpy(gpu->atlas_map + (size_t)(place.y + row) * gpu->atlas_pitch + (size_t)place.x * 4U, image->pixels + (size_t)row * width, (size_t)width * 4U);
+		paint_gpu_premultiply_row((uint32_t *)(void *)(gpu->atlas_map + (size_t)(place.y + row) * gpu->atlas_pitch + (size_t)place.x * 4U), image->pixels + (size_t)row * width, width);
 
 	/* Records the place (a whole image: step 0). */
 	place.serial = image->serial;
