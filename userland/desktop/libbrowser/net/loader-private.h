@@ -101,6 +101,17 @@
 #define LOADER_H2_REFUSED_RETRIES	2
 #define LOADER_H2_RETRIES_MAX		8
 
+/* What the end of the request another waited for leaves it (net_request's unshared). */
+#define LOADER_UNSHARED_NONE	0
+#define LOADER_UNSHARED_ALONE	1
+#define LOADER_UNSHARED_TAKE	2
+#define LOADER_UNSHARED_FAILED	3
+
+/* How the requests that waited for another's answer are let go (loader_release_followers). */
+#define LOADER_FOLLOWERS_AGAIN	0
+#define LOADER_FOLLOWERS_ENDED	1
+#define LOADER_FOLLOWERS_FAILED	2
+
 /*
  * A request's states.  LOADER_EXCHANGING is a request whose stream an
  * HTTP/2 connection (a link) carries: it has no socket of its own.
@@ -339,7 +350,16 @@ struct loader_entry {
  * (cache_mode: the one the script gave, or no-cache when its own
  * Cache-Control says max-age=0), the mode the script gave (cache_given),
  * and whether the script's own conditional lines make it say max-age=0
- * (conditional).
+ * (conditional).  awaits is the request of the same URL whose answer it
+ * waits for (loader_leader; the network thread's), NULL for none, and
+ * unshared what that request's end left it: LOADER_UNSHARED_NONE (it may
+ * wait for another), LOADER_UNSHARED_ALONE (it goes on its own),
+ * LOADER_UNSHARED_TAKE (on its own, the kept answer taken as it is unless
+ * it asks to be validated each time) or LOADER_UNSHARED_FAILED (it fails as
+ * that request did, and so do those waiting for it).  TAKE is given only
+ * when that request's answer was a 200: loader_cache_store takes the URL's
+ * older entry out before it decides whether to keep the 200, so the entry
+ * then found is that answer (a change of the store must keep this true).
  */
 struct net_request {
 	struct net_loader *loader;
@@ -434,6 +454,8 @@ struct net_request {
 	int lost;
 	int refused_retries;
 	int h2_retries;
+	struct net_request *awaits;
+	int unshared;
 };
 
 /*
