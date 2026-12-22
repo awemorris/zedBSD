@@ -17,6 +17,7 @@
  */
 
 #include "vm/internal.h"
+#include "base/os-system.h"
 
 #include <errno.h>
 #include <math.h>
@@ -28,6 +29,12 @@
 
 /* The slots past those kept back from scripts, lent while a value made later is made (vm_realm_headroom). */
 #define REALM_STACK_RESERVE (8U * 1024U)
+
+/* The slots committed when a realm is made (64 KiB); the rest of the stack is reserved and committed as runs go deeper. */
+#define REALM_STACK_FIRST (8U * 1024U)
+
+/* The bytes of address space a realm's VM stack reserves. */
+#define REALM_STACK_BYTES ((size_t)(REALM_STACK_SLOTS + REALM_STACK_RESERVE) * sizeof(vm_value))
 
 static void realm_cell_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void realm_cell_finalize(struct vm_heap *heap, struct vm_cell *cell);
@@ -151,6 +158,44 @@ vm_realm_headroom(
 
 	/* The interpreter's entries and the C stack (vm_stack_check) look at the flag. */
 	realm->headroom = on;
+}
+
+/*
+ * Commits the VM stack's slots below need before a frame is written there,
+ * doubling what is committed so that a deep run commits a few times.  The
+ * slots stay committed until the realm is released.  Returns 0, or ENOMEM
+ * when the system would not commit more (nothing changed).
+ */
+int
+vm_realm_stack_commit(
+	struct vm_realm *realm,
+	uint32_t need)
+{
+	uint32_t total;
+	uint32_t want;
+	int error;
+
+	/* Nothing to do when the slots are committed already. */
+	if (need <= realm->stack_committed)
+		return 0;
+
+	/* Twice what is committed, or more when the frame needs it, but never past the stack. */
+	total = REALM_STACK_SLOTS + REALM_STACK_RESERVE;
+	if (need > total)
+		return ENOMEM;
+	want = realm->stack_committed;
+	while (want < need)
+		want = want > total / 2U ? total : want * 2U;
+
+	/* The slots past those committed. */
+	error = wb_os_commit(realm->stack, (size_t)realm->stack_committed * sizeof(vm_value),
+	    (size_t)(want - realm->stack_committed) * sizeof(vm_value));
+	if (error != 0)
+		return error;
+	realm->stack_committed = want;
+
+	/* Succeeded: frames up to need may be written. */
+	return 0;
 }
 
 /*
@@ -761,6 +806,7 @@ realm_create(
 	struct vm_realm **realm)
 {
 	struct vm_realm *made;
+	void *memory;
 	int error;
 
 	/* Managed pointers must already denote cells during intrinsic creation. */
@@ -800,13 +846,21 @@ realm_create(
 	/* Initialize the rejection list before the realm can execute script. */
 	wb_vector_init(&made->rejections, sizeof(vm_value));
 
-	/* Reserves the non-moving stack before any execution or tracing. */
-	made->stack = calloc(REALM_STACK_SLOTS + REALM_STACK_RESERVE, sizeof(vm_value));
-	if (made->stack == NULL) {
+	/* Reserves the non-moving stack before any execution or tracing, and commits its first slots. */
+	memory = NULL;
+	error = wb_os_reserve(REALM_STACK_BYTES, &memory);
+	if (error == 0) {
+		error = wb_os_commit(memory, 0, (size_t)REALM_STACK_FIRST * sizeof(vm_value));
+		if (error != 0)
+			wb_os_release(memory, REALM_STACK_BYTES);
+	}
+	if (error != 0) {
 		if (!managed)
 			free(made);
 		return ENOMEM;
 	}
+	made->stack = memory;
+	made->stack_committed = REALM_STACK_FIRST;
 
 	/* A manual realm needs a root; a managed realm is reached as a cell. */
 	made->stack_capacity = REALM_STACK_SLOTS;
@@ -893,12 +947,13 @@ realm_release(
 {
 	/* These buffers contain values but cleanup never reads the referenced cells. */
 	wb_vector_release(&realm->rejections);
-	free(realm->stack);
+	wb_os_release(realm->stack, REALM_STACK_BYTES);
 
 	/* A failed managed creation can be finalized later without a second free. */
 	realm->stack = NULL;
 	realm->stack_top = 0;
 	realm->stack_capacity = 0;
+	realm->stack_committed = 0;
 
 	/* Succeeded: the stack and queued work no longer own C allocations. */
 	return;

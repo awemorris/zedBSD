@@ -1035,6 +1035,8 @@ struct vm_realm {
 	vm_value *stack;
 	uint32_t stack_capacity;
 	uint32_t stack_top;
+	/* The stack's first slots that are committed (the rest is only reserved); never below stack_top. */
+	uint32_t stack_committed;
 	unsigned depth;
 	/* Counts realm-aware property calls so native fallback chains cannot recurse without a bound. */
 	unsigned property_depth;

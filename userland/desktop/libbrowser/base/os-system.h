@@ -58,6 +58,42 @@ int wb_os_aligned_alloc(size_t alignment, size_t size, void **memory);
 void wb_os_aligned_free(void *memory);
 
 /*
+ * Reserves address space that holds nothing yet: no access, no commit
+ * charge.  wb_os_commit makes its first bytes usable and wb_os_release
+ * gives it all back.  The block never moves.
+ *
+ * size:   bytes; more than 0 (rounded up to whole pages).
+ * memory: receives the block (page aligned), or NULL on failure.
+ * Returns 0, EINVAL (memory NULL, size 0), ENOMEM.
+ * POSIX: mmap PROT_NONE, private and anonymous.  Windows: VirtualAlloc
+ * MEM_RESERVE.
+ */
+int wb_os_reserve(size_t size, void **memory);
+
+/*
+ * Commits bytes of a reserved block: they become readable and writable and
+ * read as zero until written.  Bytes already committed stay as they are.
+ *
+ * memory: a block from wb_os_reserve.
+ * offset: where the bytes start in the block (rounded down to a page).
+ * size:   bytes; more than 0 (the end is rounded up to a page); offset and
+ *         size stay within the reserved size.
+ * Returns 0, EINVAL (memory NULL, size 0), ENOMEM (the system would not
+ * commit them; nothing changed).
+ * POSIX: mprotect PROT_READ | PROT_WRITE.  Windows: VirtualAlloc MEM_COMMIT.
+ */
+int wb_os_commit(void *memory, size_t offset, size_t size);
+
+/*
+ * Releases a block from wb_os_reserve, committed bytes and all.  NULL does
+ * nothing.
+ *
+ * size: the size given to wb_os_reserve.
+ * POSIX: munmap.  Windows: VirtualFree MEM_RELEASE.
+ */
+void wb_os_release(void *memory, size_t size);
+
+/*
  * Fills bytes with random bytes from the system's cryptographically secure
  * generator (for crypto.getRandomValues and randomUUID).
  *

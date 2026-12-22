@@ -425,7 +425,8 @@ vm_interpret_resume(
 	/* Too many entries from C, or a frame that does not fit, is a stack overflow for the script. */
 	code = generator->function->code;
 	size = FRAME_HEADER + code->register_count;
-	if (interpreter_depth_full(realm) || size > realm->stack_capacity - realm->stack_top) {
+	if (interpreter_depth_full(realm) || size > realm->stack_capacity - realm->stack_top ||
+	    vm_realm_stack_commit(realm, realm->stack_top + size) != 0) {
 		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
 		return status;
 	}
@@ -804,6 +805,13 @@ interpreter_push(
 	code = function->code;
 	size = FRAME_HEADER + code->register_count;
 	if (size > realm->stack_capacity - realm->stack_top) {
+		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
+		return status;
+	}
+
+	/* Its slots are committed before they are written; a system that commits no more is an overflow too. */
+	if (size > realm->stack_committed - realm->stack_top &&
+	    vm_realm_stack_commit(realm, realm->stack_top + size) != 0) {
 		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
 		return status;
 	}

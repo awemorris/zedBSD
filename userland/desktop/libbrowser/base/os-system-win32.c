@@ -97,6 +97,75 @@ wb_os_aligned_free(
 }
 
 /*
+ * Reserves address space with no access, which carries no commit charge.
+ */
+int
+wb_os_reserve(
+	size_t size,
+	void **memory)
+{
+	void *block;
+
+	/* Refuses a call that names no place for the block. */
+	if (memory == NULL)
+		return EINVAL;
+
+	/* Leaves the output in its failure state until the reservation has worked. */
+	*memory = NULL;
+
+	/* Refuses an empty block. */
+	if (size == 0)
+		return EINVAL;
+
+	/* Reserves the range; the system rounds it to whole pages. */
+	block = VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
+	if (block == NULL)
+		return ENOMEM;
+
+	/* Hands the block to the caller. */
+	*memory = block;
+
+	/* Succeeded: the caller owns the block. */
+	return 0;
+}
+
+/*
+ * Commits bytes of a reserved block.
+ */
+int
+wb_os_commit(
+	void *memory,
+	size_t offset,
+	size_t size)
+{
+	/* Refuses no block and no bytes. */
+	if (memory == NULL || size == 0)
+		return EINVAL;
+
+	/* Commits the pages the bytes touch; pages already committed stay as they are. */
+	if (VirtualAlloc((char *)memory + offset, size, MEM_COMMIT, PAGE_READWRITE) == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the bytes are usable. */
+	return 0;
+}
+
+/*
+ * Releases a reserved block.
+ */
+void
+wb_os_release(
+	void *memory,
+	size_t size)
+{
+	/* A whole reservation is released by its base with no size. */
+	(void)size;
+	if (memory == NULL)
+		return;
+	(void)VirtualFree(memory, 0, MEM_RELEASE);
+}
+
+/*
  * Fills bytes with random bytes from the system's preferred generator.
  *
  * The request is served in pieces no larger than the generator takes at once.
