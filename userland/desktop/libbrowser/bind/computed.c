@@ -2066,29 +2066,26 @@ computed_find(
 	return 0;
 }
 
-/* Turns an inline-level display into its block-level equivalent (CSS Display 3). */
-static void
-computed_blockify(
+/*
+ * Tells whether the box a node's children make is laid out by a flex or a grid container: the node's (from, an element of
+ * the flat tree), or past those that make no box of their own, their nearest such ancestor's.
+ */
+static int
+computed_flex_or_grid_parent(
 	struct bind_window *window,
-	struct dom_element *element,
-	struct css_style *style)
+	struct dom_node *from)
 {
 	struct css_style *parent_style;
 	struct dom_node *parent;
-	int blockify;
+	int container;
 	int error;
 
-	if (style->display != CSS_DISPLAY_INLINE && style->display != CSS_DISPLAY_INLINE_BLOCK &&
-	    style->display != CSS_DISPLAY_INLINE_TABLE && style->display != CSS_DISPLAY_INLINE_FLEX &&
-	    style->display != CSS_DISPLAY_INLINE_GRID)
-		return;
-	blockify = style->float_side != CSS_FLOAT_NONE || style->position == CSS_POSITION_ABSOLUTE ||
-	    style->position == CSS_POSITION_FIXED;
-	parent = element->node.parent;
-	while (!blockify && parent != NULL && parent->type == DOM_ELEMENT) {
+	container = 0;
+	parent = from;
+	while (parent != NULL && parent->type == DOM_ELEMENT) {
 		parent_style = malloc(sizeof(*parent_style));
 		if (parent_style == NULL)
-			return;
+			return 0;
 		if (window->host.cascaded_style != NULL)
 			error = window->host.cascaded_style(window->host.context, (struct dom_element *)parent, parent_style);
 		else if (window->host.computed_style != NULL)
@@ -2099,16 +2096,57 @@ computed_blockify(
 		/* A parent that makes no box of its own passes the question on to its own parent. */
 		if (error == 0 && parent_style->display == CSS_DISPLAY_CONTENTS) {
 			free(parent_style);
-			parent = parent->parent;
+			parent = dom_flat_parent(parent);
 			continue;
 		}
 		if (error == 0 && (parent_style->display == CSS_DISPLAY_FLEX ||
 		    parent_style->display == CSS_DISPLAY_INLINE_FLEX ||
 		    parent_style->display == CSS_DISPLAY_GRID || parent_style->display == CSS_DISPLAY_INLINE_GRID))
-			blockify = 1;
+			container = 1;
 		free(parent_style);
 		break;
 	}
+	return container;
+}
+
+/*
+ * Tells whether an element's box, or its ::before's or ::after's (pseudo), is a flex or grid item: an in-flow box whose
+ * parent box is a flex or grid container.  Other pseudo-elements and generated content that is none make no item.
+ */
+static int
+computed_flex_or_grid_item(
+	struct bind_window *window,
+	struct dom_element *element,
+	const struct css_style *style,
+	int pseudo)
+{
+	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_CONTENTS ||
+	    style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)
+		return 0;
+	if (pseudo == 0)
+		return computed_flex_or_grid_parent(window, dom_flat_parent(&element->node));
+	if ((pseudo != CSS_PSEUDO_ELEMENT_BEFORE && pseudo != CSS_PSEUDO_ELEMENT_AFTER) || style->content_kind != CSS_CONTENT_LIST)
+		return 0;
+	return computed_flex_or_grid_parent(window, &element->node);
+}
+
+/* Turns an inline-level display into its block-level equivalent (CSS Display 3). */
+static void
+computed_blockify(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct css_style *style)
+{
+	int blockify;
+
+	if (style->display != CSS_DISPLAY_INLINE && style->display != CSS_DISPLAY_INLINE_BLOCK &&
+	    style->display != CSS_DISPLAY_INLINE_TABLE && style->display != CSS_DISPLAY_INLINE_FLEX &&
+	    style->display != CSS_DISPLAY_INLINE_GRID)
+		return;
+	blockify = style->float_side != CSS_FLOAT_NONE || style->position == CSS_POSITION_ABSOLUTE ||
+	    style->position == CSS_POSITION_FIXED;
+	if (!blockify)
+		blockify = computed_flex_or_grid_parent(window, dom_flat_parent(&element->node));
 	if (!blockify)
 		return;
 	if (style->display == CSS_DISPLAY_INLINE_TABLE)
@@ -2446,6 +2484,19 @@ computed_write(
 		found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
 	else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE && window->host.node_box != NULL)
 		found = window->host.node_box(window->host.context, &element->node, &box);
+
+	/*
+	 * An automatic minimum size stays auto only on a flex or grid item; with no box (a pseudo-element's is known only by
+	 * the box the layout gives it) or on any other box it is zero.
+	 */
+	if ((property == COMPUTED_MIN_WIDTH && style->min_width.unit == CSS_UNIT_AUTO) ||
+	    (property == COMPUTED_MIN_HEIGHT && style->min_height.unit == CSS_UNIT_AUTO)) {
+		if (box.no_generated_box || (computed_pseudo != 0 && !found) ||
+		    !computed_flex_or_grid_item(window, element, style, computed_pseudo)) {
+			free(style);
+			return computed_pixels(0.0, out);
+		}
+	}
 
 	/* Serialize the ordinary resolved value before releasing its style copy. */
 	computed_owner = element;
@@ -3029,16 +3080,6 @@ computed_write_used(
 	case COMPUTED_HEIGHT:
 		has_used = used;
 		value = height;
-		break;
-	case COMPUTED_MIN_WIDTH:
-		/* Box absence resolves auto independently of unavailable ordinary bounds. */
-		if (box->no_generated_box && style->min_width.unit == CSS_UNIT_AUTO)
-			has_used = 1;
-		break;
-	case COMPUTED_MIN_HEIGHT:
-		/* The same proof applies to the block-axis automatic minimum. */
-		if (box->no_generated_box && style->min_height.unit == CSS_UNIT_AUTO)
-			has_used = 1;
 		break;
 	case COMPUTED_TOP:
 	case COMPUTED_RIGHT:
