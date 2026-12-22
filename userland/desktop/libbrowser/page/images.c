@@ -3012,6 +3012,18 @@ page_images_pending(
 	return 0;
 }
 
+/*
+ * Tells whether a picture of the document is still with the decode threads: its size may be known (and its load
+ * event fired), but its pixels are not taken in yet.
+ */
+int
+page_images_decoding(
+	const struct page *page)
+{
+	/* Each picture with a job counts until its bitmap is taken in or its job is dropped. */
+	return page->images_decoding != 0;
+}
+
 /* Tells whether a watched <img> waits for an image still on its way. */
 int
 page_images_waiting(
