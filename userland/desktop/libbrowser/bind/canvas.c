@@ -1624,7 +1624,7 @@ canvas_font_set(
 		return ENOMEM;
 	}
 	if (canvas_computed_style(realm, context->element, style) == 0)
-		relative = style->font_size;
+		relative = style->font_size / (style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f);
 	free(style);
 
 	/* The font; text that is not one changes nothing. */

@@ -3202,7 +3202,8 @@ cascade_pseudo_boxes(
 /*
  * Tells whether an element is drawn in the picture of an inline svg, which
  * has no box of its own: one under an SVG element (the picture is drawn of
- * the styles of all inside it, whatever they are).  Too deep a tree says no.
+ * the styles of all inside it, whatever they are), but a foreignObject and what is
+ * inside it, which have boxes.  Too deep a tree says no.
  */
 static int
 cascade_svg_drawn(
@@ -3211,12 +3212,15 @@ cascade_svg_drawn(
 	const struct dom_node *node;
 	unsigned depth;
 
+	/* A foreignObject has a box of its own, and so has the HTML in it. */
+	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
+		return 0;
 	depth = 0U;
 	for (node = element->node.parent; node != NULL; node = node->parent) {
 		if (depth++ > CASCADE_BOXLESS_DEPTH)
 			return 0;
 		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG)
-			return 1;
+			return ((const struct dom_element *)node)->tag != DOM_TAG_FOREIGNOBJECT;
 	}
 	return 0;
 }
@@ -3856,6 +3860,7 @@ cascade_compute(
 	}
 	engine->work.zoom_eff = (parent != NULL ? parent->zoom_eff : engine->base_zoom) * engine->work.zoom_rel;
 	style->zoom_eff = engine->work.zoom_eff;
+	style->zoom_base = engine->base_zoom;
 
 	/* The initial medium widths of the borders and the outline are lengths too: they scale with the zoom. */
 	if (style->zoom_eff != 1.0f) {
@@ -4317,6 +4322,7 @@ css_initial_style(
 	style->zoom = 1.0f;
 	style->animation_iterations = 1.0f;
 	style->zoom_eff = 1.0f;
+	style->zoom_base = 1.0f;
 	style->transform_origin[0].unit = CSS_UNIT_PERCENT;
 	style->transform_origin[0].value = 50.0f;
 	style->transform_origin[0].offset = 0;

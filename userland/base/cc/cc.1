@@ -1948,6 +1948,29 @@ In every revision.
 .B "a static assertion without a message"
 Before C23.
 .TP
+.B "imaginary constants"
+A floating constant with the suffix
+.BR i ,
+.BR I ,
+.B j
+or
+.B J
+(alone, or before or after the letter
+.BR f ,
+.BR F ,
+.B l
+or
+.BR L )
+is the complex number whose real part is +0 and whose imaginary part is the
+constant, of the complex type of its real type:
+.B 2.0fi
+is the
+.B float _Complex
+value 0 + 2i.
+In every revision.
+An integer constant with the suffix is an error, because there are no complex
+integer types.
+.TP
 .B typeof
 The keyword is read from C23 on; the spelling
 .B __typeof__
@@ -2533,9 +2556,10 @@ attribute or its type asks for it, nor can a parameter by the
 .B aligned
 attribute: the compiler reports an error, where GCC and clang realign the stack.
 A parameter of a type aligned to more than 16, and the copy of an argument or
-the returned value of such a type that a call makes, is placed on 16 only, with
-no diagnostic; code built by another compiler that relies on the larger
-alignment of such a value, as GCC's wide vector instructions do, may fault.
+the returned value of such a type that a call makes, is placed at its full
+alignment on x86_64, but on 16 only on the other targets, with no diagnostic;
+there, code built by another compiler that relies on the larger alignment of
+such a value, as GCC's wide vector instructions do, may fault.
 An argument that the calling convention passes on the stack is itself placed
 at its full alignment on x86_64, as the System V x86-64 ABI asks, and
 .B va_arg

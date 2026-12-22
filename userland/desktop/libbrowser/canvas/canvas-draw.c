@@ -256,6 +256,7 @@ canvas_draw_shape(
 	int first_row;
 	int last_row;
 	int row;
+	int whole;
 	int error;
 
 	/* What is beyond a pixel outside the canvas makes no difference inside it, so the edges are held near it. */
@@ -282,8 +283,13 @@ canvas_draw_shape(
 	if (clipped_outer.right <= 0.0 || clipped_outer.left >= (double)surface->width)
 		return;
 
-	/* The pixels, the canvas's own; a canvas without any draws nothing. */
-	error = canvas_touch(surface, note);
+	/*
+	 * The pixels, the canvas's own; a canvas without any draws nothing.  A clear, or an opaque paint, of a
+	 * rectangle without a hole that covers the canvas sets every pixel.
+	 */
+	whole = inner == NULL && (operation == CANVAS_OPERATION_CLEAR || (color >> 24) == 0xffU) && outer->left <= 0.0 && outer->top <= 0.0 &&
+	    outer->right >= (double)surface->width && outer->bottom >= (double)surface->height;
+	error = canvas_touch(surface, (int)floor(clipped_outer.left), first_row, (int)ceil(clipped_outer.right), last_row, whole, note);
 	if (error != 0) {
 		*note = CANVAS_NOTE_NONE;
 		return;
@@ -686,7 +692,7 @@ canvas_composite_coverage(
 	}
 
 	/* The pixels, the canvas's own. */
-	error = canvas_touch(surface, note);
+	error = canvas_touch(surface, shape->bounds.left, shape->bounds.top, shape->bounds.right, shape->bounds.bottom, 0, note);
 	if (error != 0) {
 		*note = CANVAS_NOTE_NONE;
 		return;
