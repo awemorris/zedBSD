@@ -7710,6 +7710,60 @@ cascade_has_reach_kind(
 	}
 }
 
+/* Marks the :has() that mention a name of one element (its tag, classes, id and attribute names) as reached; unresolved counts the ones not reached yet. */
+static void
+cascade_has_element(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	unsigned char *hit,
+	size_t *unresolved)
+{
+	const struct dom_attribute *attribute;
+	size_t index;
+	size_t start;
+	size_t end;
+	uint16_t unit;
+
+	/* The tag. */
+	if (element->local_name != NULL)
+		cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_TAG, element->local_name, 0, element->local_name->length), hit, unresolved);
+
+	/* The classes, word by word. */
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
+	if (attribute != NULL && (engine->has_kinds & (1U << CSS_HAS_CLASS)) != 0U) {
+		start = 0;
+
+		/* Walks the words of the class attribute. */
+		while (start < attribute->value->length) {
+			unit = vm_string_at(attribute->value, start);
+			if (cascade_has_space(unit)) {
+				start++;
+				continue;
+			}
+			end = start;
+
+			/* Finds where the word ends. */
+			while (end < attribute->value->length && !cascade_has_space(vm_string_at(attribute->value, end)))
+				end++;
+			cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_CLASS, attribute->value, start, end - start), hit, unresolved);
+			start = end;
+		}
+	}
+
+	/* The id. */
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
+	if (attribute != NULL)
+		cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ID, attribute->value, 0, attribute->value->length), hit, unresolved);
+
+	/* The attributes by their local names (in any namespace, as a selector with *| looks for them). */
+	if ((engine->has_kinds & (1U << CSS_HAS_ATTRIBUTE)) != 0U) {
+		for (index = 0; index < element->attribute_count; index++) {
+			attribute = &element->attributes[index];
+			cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ATTRIBUTE, attribute->name, 0, attribute->name->length), hit, unresolved);
+		}
+	}
+}
+
 /* Finds which :has() the elements of a subtree (as many as the limit) can make match or stop matching, by the names they mention; hit says each one it reaches. */
 static void
 cascade_has_subtree(
@@ -7717,15 +7771,10 @@ cascade_has_subtree(
 	const struct dom_node *top,
 	unsigned char *hit)
 {
-	const struct dom_element *element;
-	const struct dom_attribute *attribute;
 	const struct dom_node *node;
 	size_t visits;
 	size_t unresolved;
 	size_t index;
-	size_t start;
-	size_t end;
-	uint16_t unit;
 
 	/* What is left to find. */
 	unresolved = 0;
@@ -7746,46 +7795,7 @@ cascade_has_subtree(
 					hit[index] = 1;
 				return;
 			}
-			element = (const struct dom_element *)node;
-
-			/* The tag. */
-			if (element->local_name != NULL)
-				cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_TAG, element->local_name, 0, element->local_name->length), hit, &unresolved);
-
-			/* The classes, word by word. */
-			attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
-			if (attribute != NULL && (engine->has_kinds & (1U << CSS_HAS_CLASS)) != 0U) {
-				start = 0;
-
-				/* Walks the words of the class attribute. */
-				while (start < attribute->value->length) {
-					unit = vm_string_at(attribute->value, start);
-					if (cascade_has_space(unit)) {
-						start++;
-						continue;
-					}
-					end = start;
-
-					/* Finds where the word ends. */
-					while (end < attribute->value->length && !cascade_has_space(vm_string_at(attribute->value, end)))
-						end++;
-					cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_CLASS, attribute->value, start, end - start), hit, &unresolved);
-					start = end;
-				}
-			}
-
-			/* The id. */
-			attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
-			if (attribute != NULL)
-				cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ID, attribute->value, 0, attribute->value->length), hit, &unresolved);
-
-			/* The attributes by their local names (in any namespace, as a selector with *| looks for them). */
-			if ((engine->has_kinds & (1U << CSS_HAS_ATTRIBUTE)) != 0U) {
-				for (index = 0; index < element->attribute_count; index++) {
-					attribute = &element->attributes[index];
-					cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ATTRIBUTE, attribute->name, 0, attribute->name->length), hit, &unresolved);
-				}
-			}
+			cascade_has_element(engine, (const struct dom_element *)node, hit, &unresolved);
 		}
 
 		/* The next node of the subtree, or the end. */
@@ -7800,6 +7810,67 @@ cascade_has_subtree(
 		if (node == top)
 			break;
 		node = node->next;
+	}
+}
+
+/*
+ * Finds which of the :has() that join siblings (+ or ~) and are not yet reached (hit) the neighbours of an element that
+ * came in or went out can make match or stop matching: a + is broken between the element siblings either side of the
+ * place, or made between them when the child leaves.  The element siblings the child came in between are looked at (the
+ * nearest one on each side), or, when it went out and its place is no longer told, the element children of its parent
+ * (as many as the limit, and past it every such :has() is reached).
+ */
+static void
+cascade_has_near(
+	struct css_engine *engine,
+	const struct dom_element *parent,
+	const struct dom_node *child,
+	unsigned char *hit)
+{
+	unsigned char reached[CASCADE_HAS_ENTRIES_MAX];
+	const struct dom_node *node;
+	size_t unresolved;
+	size_t index;
+	size_t run;
+	int all;
+
+	/* What is left to find: the :has() that join siblings and are not reached. */
+	unresolved = 0;
+	for (index = 0; index < engine->has_entry_count; index++) {
+		reached[index] = hit[index] || (engine->has_entries[index]->flags & CSS_HAS_SIBLING) == 0U;
+		if (!reached[index])
+			unresolved++;
+	}
+	all = 0;
+
+	/* The nearest element before and after the child that came in. */
+	if (child->parent != NULL) {
+		for (node = child->previous; node != NULL && node->type != DOM_ELEMENT; node = node->previous)
+			;
+		if (node != NULL)
+			cascade_has_element(engine, (const struct dom_element *)node, reached, &unresolved);
+		for (node = child->next; node != NULL && node->type != DOM_ELEMENT; node = node->next)
+			;
+		if (node != NULL && unresolved != 0)
+			cascade_has_element(engine, (const struct dom_element *)node, reached, &unresolved);
+	} else {
+		/* The elements that were left either side of the child that went out: the children of the parent. */
+		run = 0;
+		for (node = parent->node.first_child; node != NULL && unresolved != 0; node = node->next) {
+			run++;
+			if (run > CASCADE_HAS_CHILD_RUN) {
+				all = 1;
+				break;
+			}
+			if (node->type == DOM_ELEMENT)
+				cascade_has_element(engine, (const struct dom_element *)node, reached, &unresolved);
+		}
+	}
+
+	/* What they reach, of the :has() that join siblings. */
+	for (index = 0; index < engine->has_entry_count; index++) {
+		if ((engine->has_entries[index]->flags & CSS_HAS_SIBLING) != 0U && (all || reached[index]))
+			hit[index] = 1;
 	}
 }
 
@@ -8018,6 +8089,7 @@ cascade_has_invalidate(
 	size_t new_count;
 	size_t index;
 	int subtree;
+	int siblings;
 	int children;
 	int child_known;
 	int child_type;
@@ -8066,6 +8138,7 @@ cascade_has_invalidate(
 
 	/* Which :has() the change reaches, by what each looks at. */
 	subtree = 0;
+	siblings = 0;
 	for (index = 0; index < engine->has_entry_count; index++) {
 		entry = engine->has_entries[index];
 		hit[index] = 0;
@@ -8081,14 +8154,17 @@ cascade_has_invalidate(
 			} else if (child_type == DOM_TEXT) {
 				/* + and ~ and the place among siblings count elements only; text is seen by :empty alone. */
 				hit[index] = (entry->flags & (CSS_HAS_TEXT | CSS_HAS_STRUCT)) != 0U;
-			} else if ((entry->flags & (CSS_HAS_SIBLING | CSS_HAS_STRUCT)) != 0U) {
+			} else if ((entry->flags & CSS_HAS_STRUCT) != 0U || ((entry->flags & CSS_HAS_SIBLING) != 0U && child_type != DOM_ELEMENT)) {
 				hit[index] = 1;
 			} else if (child_type == DOM_ELEMENT) {
-				/* A subtree that came in or went out: the names in it. */
-				if ((entry->flags & CSS_HAS_ANYELEM) != 0U)
+				/* A subtree that came in or went out: the names in it, and for a + or ~ the names of the elements beside its place. */
+				if ((entry->flags & CSS_HAS_ANYELEM) != 0U) {
 					hit[index] = 1;
-				else
+				} else {
 					subtree = 1;
+					if ((entry->flags & CSS_HAS_SIBLING) != 0U)
+						siblings = 1;
+				}
 			} else {
 				hit[index] = 1;
 			}
@@ -8112,6 +8188,10 @@ cascade_has_invalidate(
 	/* A subtree that came in or went out: the :has() that mention a name in it. */
 	if (subtree)
 		cascade_has_subtree(engine, child, hit);
+
+	/* A + or ~ that is not reached yet: the elements either side of the child's place. */
+	if (siblings)
+		cascade_has_near(engine, element, child, hit);
 
 	/* An attribute that changed: the :has() that mention it, its class words or its ids. */
 	if (kind == DOM_CHANGE_ATTRIBUTE) {
