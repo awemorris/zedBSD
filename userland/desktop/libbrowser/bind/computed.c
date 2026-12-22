@@ -292,6 +292,8 @@ static int computed_write_pair(const struct css_length *pair, struct wb_units *o
 static int computed_overflow_axis(int own, int other);
 /* The zoom the style being written was laid out in (lengths are reported without it); each thread's own, as above. */
 static PORTABLE_THREAD_LOCAL float computed_zoom = 1.0f;
+/* The element whose style is being written (its attributes fill attr() in content); NULL when no element is known.  Each thread's own. */
+static PORTABLE_THREAD_LOCAL const struct dom_element *computed_owner;
 
 static int computed_logical_property(const struct css_style *style, int property);
 static int computed_write_radius(const struct css_style *style, int index, struct wb_units *out);
@@ -2252,7 +2254,9 @@ computed_write(
 		found = window->host.node_box(window->host.context, &element->node, &box);
 
 	/* Serialize the ordinary resolved value before releasing its style copy. */
+	computed_owner = element;
 	error = computed_write_used(style, &box, found, property, out);
+	computed_owner = NULL;
 	free(style);
 	/* A failed property serialization cannot publish a complete value. */
 	if (error != 0)
@@ -2310,42 +2314,61 @@ computed_layout_bound(
 	return 0;
 }
 
-/* Writes the computed content: normal for an element, none for a pseudo-element without any, else its strings (quoted) and attr() items. */
+/*
+ * Writes the computed content: normal for an element, none for a pseudo-element without any, else one string (quoted) of its strings
+ * and the values of its attr() items (the element's; a missing attribute adds nothing) joined.  With no element known, each attr()
+ * item is written as it was given.
+ */
 static int
 computed_write_content(
 	const struct css_style *style,
 	struct wb_units *out)
 {
+	const struct css_content_item *item;
+	const struct dom_attribute *attribute;
+	const struct vm_string *part;
 	size_t index;
 	size_t unit;
+	uint32_t code;
+	char escape[8];
 	int error;
 
 	if (style->content == NULL || style->content->count == 0)
 		return computed_ascii(computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER ? "none" : "normal", out);
-	error = 0;
+	error = computed_ascii("\"", out);
 	for (index = 0; error == 0 && index < style->content->count; index++) {
-		if (index != 0)
-			error = computed_ascii(" ", out);
-		if (error != 0)
-			break;
-		if (style->content->items[index].is_attribute) {
-			error = computed_ascii("attr(", out);
-			for (unit = 0; error == 0 && unit < style->content->items[index].text->length; unit++)
-				error = wb_units_append_code_point(out, vm_string_at(style->content->items[index].text, unit));
+		item = &style->content->items[index];
+		part = item->text;
+		if (item->is_attribute && computed_owner == NULL) {
+			/* No element: the item as it was given, outside the string. */
+			error = computed_ascii("\" attr(", out);
+			for (unit = 0; error == 0 && unit < part->length; unit++)
+				error = wb_units_append_code_point(out, vm_string_at(part, unit));
 			if (error == 0)
-				error = computed_ascii(")", out);
+				error = computed_ascii(") \"", out);
 			continue;
 		}
-		error = computed_ascii("\"", out);
-		for (unit = 0; error == 0 && unit < style->content->items[index].text->length; unit++) {
-			if (vm_string_at(style->content->items[index].text, unit) == '"' || vm_string_at(style->content->items[index].text, unit) == '\\')
+		if (item->is_attribute) {
+			attribute = dom_element_find_attribute(computed_owner, DOM_NS_NONE, item->text);
+			part = attribute != NULL ? attribute->value : NULL;
+		}
+		for (unit = 0; error == 0 && part != NULL && unit < part->length; unit++) {
+			code = vm_string_at(part, unit);
+
+			/* A control character is escaped as its code point, a quote or backslash with a backslash. */
+			if (code < 0x20 || code == 0x7f) {
+				snprintf(escape, sizeof(escape), "\\%x ", (unsigned)code);
+				error = computed_ascii(escape, out);
+				continue;
+			}
+			if (code == '"' || code == '\\')
 				error = wb_units_append_code_point(out, '\\');
 			if (error == 0)
-				error = wb_units_append_code_point(out, vm_string_at(style->content->items[index].text, unit));
+				error = wb_units_append_code_point(out, code);
 		}
-		if (error == 0)
-			error = computed_ascii("\"", out);
 	}
+	if (error == 0)
+		error = computed_ascii("\"", out);
 	return error;
 }
 
