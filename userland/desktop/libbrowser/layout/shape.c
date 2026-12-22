@@ -623,8 +623,8 @@ layout_shape_build(
 		memset(radius_y, 0, sizeof(radius_y));
 		if (spec->rounded) {
 			for (index = 0; index < 4U; index++) {
-				radius_x[index] = shape_length(&spec->round[index][0], center_x - value_x);
-				radius_y[index] = shape_length(&spec->round[index][1], center_y - value_y);
+				radius_x[index] = fmaxf(shape_length(&spec->round[index][0], center_x - value_x), 0.0f);
+				radius_y[index] = fmaxf(shape_length(&spec->round[index][1], center_y - value_y), 0.0f);
 			}
 			shape_clamp_radii(center_x - value_x, center_y - value_y, radius_x, radius_y);
 		}
