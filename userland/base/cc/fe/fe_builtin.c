@@ -275,7 +275,29 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_strstr", FE_BUILTIN_STRSTR, 2 },
 	{ "__builtin_strspn", FE_BUILTIN_STRSPN, 2 },
 	{ "__builtin_strcspn", FE_BUILTIN_STRCSPN, 2 },
-	{ "__builtin_strpbrk", FE_BUILTIN_STRPBRK, 2 }
+	{ "__builtin_strpbrk", FE_BUILTIN_STRPBRK, 2 },
+	{ "__builtin_isnan", FE_BUILTIN_ISNAN, 1 },
+	{ "__builtin_isinf", FE_BUILTIN_ISINF, 1 },
+	{ "__builtin_isfinite", FE_BUILTIN_ISFINITE, 1 },
+	{ "__builtin_isnormal", FE_BUILTIN_ISNORMAL, 1 },
+	{ "__builtin_signbit", FE_BUILTIN_SIGNBIT, 1 },
+	{ "__builtin_signbitf", FE_BUILTIN_SIGNBITF, 1 },
+	{ "__builtin_signbitl", FE_BUILTIN_SIGNBITL, 1 },
+	{ "__builtin_isinf_sign", FE_BUILTIN_ISINF_SIGN, 1 },
+	{ "__builtin_fpclassify", FE_BUILTIN_FPCLASSIFY, 6 },
+	{ "__builtin_isgreater", FE_BUILTIN_ISGREATER, 2 },
+	{ "__builtin_isgreaterequal", FE_BUILTIN_ISGREATEREQUAL, 2 },
+	{ "__builtin_isless", FE_BUILTIN_ISLESS, 2 },
+	{ "__builtin_islessequal", FE_BUILTIN_ISLESSEQUAL, 2 },
+	{ "__builtin_islessgreater", FE_BUILTIN_ISLESSGREATER, 2 },
+	{ "__builtin_isunordered", FE_BUILTIN_ISUNORDERED, 2 },
+	{ "__builtin_fabs", FE_BUILTIN_FABS, 1 },
+	{ "__builtin_fabsf", FE_BUILTIN_FABSF, 1 },
+	{ "__builtin_fabsl", FE_BUILTIN_FABSL, 1 },
+	{ "__builtin_copysign", FE_BUILTIN_COPYSIGN, 2 },
+	{ "__builtin_copysignf", FE_BUILTIN_COPYSIGNF, 2 },
+	{ "__builtin_copysignl", FE_BUILTIN_COPYSIGNL, 2 },
+	{ "__builtin_choose_expr", FE_BUILTIN_CHOOSE_EXPR, 3 }
 };
 
 /*
@@ -331,6 +353,97 @@ static const struct library_entry library_table[] = {
 	{ FE_BUILTIN_STRSPN, "strspn", LIBRARY_SIZE, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
 	{ FE_BUILTIN_STRCSPN, "strcspn", LIBRARY_SIZE, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
 	{ FE_BUILTIN_STRPBRK, "strpbrk", LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } }
+};
+
+/*
+ * The kinds of type that the functions of <math.h> use in their prototypes.
+ *
+ * A real kind is the type of the form of the name: float for the f form, long
+ * double for the l form and double for the plain one.
+ */
+enum libm_kind {
+	LIBM_NONE,
+	LIBM_REAL,
+	LIBM_REAL_POINTER,
+	LIBM_INT,
+	LIBM_INT_POINTER,
+	LIBM_LONG,
+	LIBM_LONG_LONG
+};
+
+/*
+ * The most arguments of a function of the libm table.
+ */
+#define LIBM_MAX_ARGUMENTS 3
+
+/*
+ * One function of <math.h> that is also a builtin: the name without its f
+ * or l, and the types of its result and its arguments.
+ */
+struct libm_entry {
+	const char *base;
+	enum libm_kind result;
+	enum libm_kind arguments[LIBM_MAX_ARGUMENTS];
+};
+
+/*
+ * The functions of <math.h> that __builtin_ plus the name calls, each with its f and l forms.
+ *
+ * The table is read-only and lives for the whole run.
+ */
+static const struct libm_entry libm_table[] = {
+	{ "sqrt", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "cbrt", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "floor", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "ceil", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "trunc", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "round", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "rint", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "nearbyint", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "logb", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "exp", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "exp2", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "expm1", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "log", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "log2", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "log10", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "log1p", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "sin", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "cos", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "tan", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "asin", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "acos", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "atan", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "sinh", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "cosh", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "tanh", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "asinh", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "acosh", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "atanh", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "erf", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "erfc", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "tgamma", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "lgamma", LIBM_REAL, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "hypot", LIBM_REAL, { LIBM_REAL, LIBM_REAL, LIBM_NONE } },
+	{ "fmax", LIBM_REAL, { LIBM_REAL, LIBM_REAL, LIBM_NONE } },
+	{ "fmin", LIBM_REAL, { LIBM_REAL, LIBM_REAL, LIBM_NONE } },
+	{ "fdim", LIBM_REAL, { LIBM_REAL, LIBM_REAL, LIBM_NONE } },
+	{ "fmod", LIBM_REAL, { LIBM_REAL, LIBM_REAL, LIBM_NONE } },
+	{ "remainder", LIBM_REAL, { LIBM_REAL, LIBM_REAL, LIBM_NONE } },
+	{ "nextafter", LIBM_REAL, { LIBM_REAL, LIBM_REAL, LIBM_NONE } },
+	{ "pow", LIBM_REAL, { LIBM_REAL, LIBM_REAL, LIBM_NONE } },
+	{ "atan2", LIBM_REAL, { LIBM_REAL, LIBM_REAL, LIBM_NONE } },
+	{ "fma", LIBM_REAL, { LIBM_REAL, LIBM_REAL, LIBM_REAL } },
+	{ "lround", LIBM_LONG, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "lrint", LIBM_LONG, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "llround", LIBM_LONG_LONG, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "llrint", LIBM_LONG_LONG, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "ilogb", LIBM_INT, { LIBM_REAL, LIBM_NONE, LIBM_NONE } },
+	{ "ldexp", LIBM_REAL, { LIBM_REAL, LIBM_INT, LIBM_NONE } },
+	{ "scalbn", LIBM_REAL, { LIBM_REAL, LIBM_INT, LIBM_NONE } },
+	{ "frexp", LIBM_REAL, { LIBM_REAL, LIBM_INT_POINTER, LIBM_NONE } },
+	{ "modf", LIBM_REAL, { LIBM_REAL, LIBM_REAL_POINTER, LIBM_NONE } },
+	{ "remquo", LIBM_REAL, { LIBM_REAL, LIBM_REAL, LIBM_INT_POINTER } }
 };
 
 /*
@@ -400,6 +513,16 @@ static struct ir_operand bits_binary(struct fe_irgen *gen, enum ir_op op, enum i
 static struct ir_operand bits_trailing(struct fe_irgen *gen, enum ir_type type, struct ir_operand operand);
 static int irgen_library(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static int irgen_library_block(struct fe_irgen *gen, const struct fe_expr *call, uint64_t length, struct fe_value *value);
+static int library_emit_call(struct fe_irgen *gen, const struct fe_expr *call, const char *function, struct fe_value *value);
+static const struct libm_entry *libm_find(const char *name, enum fe_type_kind *form);
+static const struct fe_type *libm_type(struct fe_ctx *ctx, enum libm_kind kind, enum fe_type_kind form);
+static struct fe_expr *builtin_libm(struct fe_ctx *ctx, struct fe_expr *call);
+static int irgen_libm(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static int is_real_floating(const struct fe_type *type);
+static struct fe_expr *convert_real_argument(struct fe_ctx *ctx, struct fe_expr *call, unsigned index, const struct fe_type *type);
+static struct fe_expr *builtin_classify(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_choose_expr(struct fe_ctx *ctx, struct fe_expr *call);
+static int irgen_classify(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static struct fe_expr *float_special(struct fe_ctx *ctx, struct fe_expr *call, enum fe_float_const_type type, int is_nan);
 static struct fe_expr *builtin_alloca(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_expect(struct fe_ctx *ctx, struct fe_expr *call);
@@ -605,6 +728,7 @@ fe_builtin_lookup(
 	struct fe_ctx *ctx,
 	const char *name)
 {
+	enum fe_type_kind form;
 	size_t count;
 	size_t index;
 	int different;
@@ -619,8 +743,33 @@ fe_builtin_lookup(
 			return builtin_table[index].builtin;
 	}
 
+	/* A function of <math.h> is a builtin by the name of the function. */
+	if (strncmp(name, "__builtin_", 10) == 0) {
+		if (libm_find(name, &form) != NULL)
+			return FE_BUILTIN_LIBM;
+	}
+
 	/* The name is not a builtin of this compiler. */
 	return FE_BUILTIN_NONE;
+}
+
+/*
+ * The base name of the function of <math.h> at index of the libm table, in
+ * table order; NULL when index is past the last one.
+ */
+const char *
+fe_builtin_libm_name(
+	size_t index)
+{
+	size_t count;
+
+	/* An index past the table has no name. */
+	count = sizeof(libm_table) / sizeof(libm_table[0]);
+	if (index >= count)
+		return NULL;
+
+	/* Succeeded: the name of that entry. */
+	return libm_table[index].base;
 }
 
 /*
@@ -681,7 +830,10 @@ fe_builtin_sema(
 	struct fe_expr *call)
 {
 	const struct builtin_entry *entry;
+	const struct libm_entry *libm;
+	struct builtin_entry libm_entry;
 	struct fe_expr *node;
+	enum fe_type_kind form;
 	size_t count;
 	size_t index;
 	unsigned optional;
@@ -698,10 +850,32 @@ fe_builtin_sema(
 			entry = &builtin_table[index];
 	}
 
+	/* A function of <math.h> is described by the libm table: its name and the number of its arguments. */
+	if (entry == NULL && call->builtin == FE_BUILTIN_LIBM) {
+		libm = libm_find(call->name, &form);
+		if (libm != NULL) {
+			libm_entry.name = call->name;
+			libm_entry.builtin = FE_BUILTIN_LIBM;
+			libm_entry.argument_count = 0;
+			for (index = 0; index < LIBM_MAX_ARGUMENTS; index++) {
+				if (libm->arguments[index] != LIBM_NONE)
+					libm_entry.argument_count++;
+			}
+
+			entry = &libm_entry;
+		}
+	}
+
 	/* A builtin the table does not describe cannot be typed. */
 	if (entry == NULL) {
 		zc_error(ctx->diag, &call->loc, "unsupported builtin '%s'", call->name);
 		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The selection types only the argument it chooses. */
+	if (call->builtin == FE_BUILTIN_CHOOSE_EXPR) {
+		node = builtin_choose_expr(ctx, call);
 		return node;
 	}
 
@@ -879,6 +1053,34 @@ fe_builtin_sema(
 	case FE_BUILTIN_STRCSPN:
 	case FE_BUILTIN_STRPBRK:
 		node = builtin_library(ctx, call);
+		break;
+
+	case FE_BUILTIN_LIBM:
+		node = builtin_libm(ctx, call);
+		break;
+
+	case FE_BUILTIN_ISNAN:
+	case FE_BUILTIN_ISINF:
+	case FE_BUILTIN_ISFINITE:
+	case FE_BUILTIN_ISNORMAL:
+	case FE_BUILTIN_SIGNBIT:
+	case FE_BUILTIN_SIGNBITF:
+	case FE_BUILTIN_SIGNBITL:
+	case FE_BUILTIN_ISINF_SIGN:
+	case FE_BUILTIN_FPCLASSIFY:
+	case FE_BUILTIN_ISGREATER:
+	case FE_BUILTIN_ISGREATEREQUAL:
+	case FE_BUILTIN_ISLESS:
+	case FE_BUILTIN_ISLESSEQUAL:
+	case FE_BUILTIN_ISLESSGREATER:
+	case FE_BUILTIN_ISUNORDERED:
+	case FE_BUILTIN_FABS:
+	case FE_BUILTIN_FABSF:
+	case FE_BUILTIN_FABSL:
+	case FE_BUILTIN_COPYSIGN:
+	case FE_BUILTIN_COPYSIGNF:
+	case FE_BUILTIN_COPYSIGNL:
+		node = builtin_classify(ctx, call);
 		break;
 
 	case FE_BUILTIN_ATOMIC_LOAD:
@@ -1084,6 +1286,36 @@ fe_builtin_irgen(
 	case FE_BUILTIN_STRPBRK:
 		/* The function of the library is called, or a block is copied or filled. */
 		status = irgen_library(gen, call, value);
+		break;
+
+	case FE_BUILTIN_LIBM:
+		/* The function of <math.h> of the same name is called. */
+		status = irgen_libm(gen, call, value);
+		break;
+
+	case FE_BUILTIN_ISNAN:
+	case FE_BUILTIN_ISINF:
+	case FE_BUILTIN_ISFINITE:
+	case FE_BUILTIN_ISNORMAL:
+	case FE_BUILTIN_SIGNBIT:
+	case FE_BUILTIN_SIGNBITF:
+	case FE_BUILTIN_SIGNBITL:
+	case FE_BUILTIN_ISINF_SIGN:
+	case FE_BUILTIN_FPCLASSIFY:
+	case FE_BUILTIN_ISGREATER:
+	case FE_BUILTIN_ISGREATEREQUAL:
+	case FE_BUILTIN_ISLESS:
+	case FE_BUILTIN_ISLESSEQUAL:
+	case FE_BUILTIN_ISLESSGREATER:
+	case FE_BUILTIN_ISUNORDERED:
+	case FE_BUILTIN_FABS:
+	case FE_BUILTIN_FABSF:
+	case FE_BUILTIN_FABSL:
+	case FE_BUILTIN_COPYSIGN:
+	case FE_BUILTIN_COPYSIGNF:
+	case FE_BUILTIN_COPYSIGNL:
+		/* The value is computed by comparisons and by reading and writing the sign byte, with no call. */
+		status = irgen_classify(gen, call, value);
 		break;
 
 	case FE_BUILTIN_UNREACHABLE:
@@ -3884,12 +4116,7 @@ irgen_library(
 	struct fe_value *value)
 {
 	const struct library_entry *entry;
-	struct fe_value argument;
 	struct fe_const length;
-	struct ir_call *ir_call;
-	uint32_t number;
-	unsigned index;
-	ir_vreg result;
 	int is_constant;
 	int status;
 
@@ -3913,6 +4140,34 @@ irgen_library(
 		}
 	}
 
+	/* Everything else is a call. */
+	status = library_emit_call(gen, call, entry->name, value);
+	return status;
+}
+
+/*
+ * Emits a call of the function of that name with the arguments of the builtin call, in order from the left, and makes its result the value.
+ */
+static int
+library_emit_call(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	const char *function,
+	struct fe_value *value)
+{
+	struct fe_value argument;
+	struct ir_call *ir_call;
+	uint32_t number;
+	unsigned index;
+	ir_vreg result;
+	int status;
+
+	/* An object of the name, declared after the call, cannot be called either. */
+	if (library_name_is_object(gen->ctx, function) != 0) {
+		zc_error(gen->ctx->diag, &call->loc, "'%s' is not a function", function);
+		return -1;
+	}
+
 	/* The arguments are read from left to right. */
 	ir_call = ir_call_new(gen->module, call->arg_count);
 	for (index = 0; index < call->arg_count; index++) {
@@ -3928,7 +4183,7 @@ irgen_library(
 	atomic_open_block(gen);
 
 	/* The function is an undefined external symbol of the module. */
-	number = ir_symbol_get(gen->module, entry->name, IR_SYM_FUNCTION);
+	number = ir_symbol_get(gen->module, function, IR_SYM_FUNCTION);
 	ir_call->callee = ir_opd_global(number, 0);
 	ir_call->arg_count = call->arg_count;
 	ir_call->fixed_count = call->arg_count;
@@ -3941,6 +4196,897 @@ irgen_library(
 	atomic_set_scalar(value, ir_call->ret_type, ir_opd_vreg(result));
 
 	/* Succeeded: the result of the call. */
+	return 0;
+}
+
+/*
+ * Finds the entry of the libm table that the name of a builtin stands for, and the form of the name in *form, or NULL.
+ *
+ * The name is __builtin_ and the name of a function, which is the double
+ * form, or that with f (the float form) or l (the long double form) after it.
+ * A name that is exactly a base is the double form before any suffix is cut,
+ * so a base that ends in f or l (ceil, modf, erf) is not misread.
+ */
+static const struct libm_entry *
+libm_find(
+	const char *name,
+	enum fe_type_kind *form)
+{
+	const struct libm_entry *found;
+	const char *rest;
+	size_t count;
+	size_t index;
+	size_t length;
+	size_t base_length;
+
+	/* The name begins with __builtin_. */
+	if (strncmp(name, "__builtin_", 10) != 0)
+		return NULL;
+
+	rest = name + 10;
+	length = strlen(rest);
+	count = sizeof(libm_table) / sizeof(libm_table[0]);
+
+	/* The whole name is a base: the double form. */
+	found = NULL;
+	for (index = 0; index < count; index++) {
+		if (strcmp(rest, libm_table[index].base) == 0) {
+			*form = FE_TY_DOUBLE;
+			found = &libm_table[index];
+			return found;
+		}
+	}
+
+	/* One more letter, f or l, after a base: the float or the long double form. */
+	if (length < 2)
+		return NULL;
+
+	if (rest[length - 1] != 'f' && rest[length - 1] != 'l')
+		return NULL;
+
+	for (index = 0; index < count; index++) {
+		base_length = strlen(libm_table[index].base);
+		if (base_length + 1 != length)
+			continue;
+
+		if (strncmp(rest, libm_table[index].base, base_length) != 0)
+			continue;
+
+		*form = FE_TY_FLOAT;
+		if (rest[length - 1] == 'l')
+			*form = FE_TY_LDOUBLE;
+
+		found = &libm_table[index];
+		return found;
+	}
+
+	/* The name is not that of a function of <math.h>. */
+	return NULL;
+}
+
+/*
+ * Makes the type of a kind of the libm table in the form of the name.
+ */
+static const struct fe_type *
+libm_type(
+	struct fe_ctx *ctx,
+	enum libm_kind kind,
+	enum fe_type_kind form)
+{
+	const struct fe_type *type;
+
+	/* The integers. */
+	if (kind == LIBM_INT)
+		return ctx->basic[FE_TY_INT];
+
+	if (kind == LIBM_LONG)
+		return ctx->basic[FE_TY_LONG];
+
+	if (kind == LIBM_LONG_LONG)
+		return ctx->basic[FE_TY_LLONG];
+
+	if (kind == LIBM_INT_POINTER) {
+		type = fe_type_pointer(ctx, ctx->basic[FE_TY_INT]);
+		return type;
+	}
+
+	/* The real type of the form, or a pointer to it. */
+	type = ctx->basic[form];
+	if (kind == LIBM_REAL_POINTER)
+		type = fe_type_pointer(ctx, type);
+
+	return type;
+}
+
+/*
+ * Types a builtin that stands for a function of <math.h>.
+ *
+ * Each argument is converted as the prototype of the function of that form
+ * says, so the call needs no declaration and has the type of the function's
+ * result.
+ */
+static struct fe_expr *
+builtin_libm(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	const struct libm_entry *entry;
+	struct fe_expr *converted;
+	struct fe_expr *node;
+	enum fe_type_kind form;
+	unsigned index;
+	int failed;
+
+	entry = libm_find(call->name, &form);
+	if (entry == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The name of the function is the symbol of the call, so an object of that name in the unit cannot be called. */
+	if (library_name_is_object(ctx, call->name + 10) != 0) {
+		zc_error(ctx->diag, &call->loc, "'%s' is not a function", call->name + 10);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* Converts the arguments in order, whether or not an earlier one failed. */
+	failed = 0;
+	for (index = 0; index < call->arg_count && index < LIBM_MAX_ARGUMENTS; index++) {
+		converted = fe_sema_assign_convert(ctx, call->args[index], libm_type(ctx, entry->arguments[index], form), "argument");
+		if (is_failed_operand(ctx, converted) != 0)
+			failed = 1;
+
+		call->args[index] = converted;
+	}
+
+	if (failed != 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The call has the type of the result of the function. */
+	call->type = libm_type(ctx, entry->result, form);
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Generates a builtin that stands for a function of <math.h>: a call of the function of the name without the __builtin_.
+ */
+static int
+irgen_libm(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	int status;
+
+	/* The name of the function follows the 10 characters of __builtin_. */
+	status = library_emit_call(gen, call, call->name + 10, value);
+	return status;
+}
+
+/*
+ * Tells whether type is float, double or long double, whatever its qualifiers: 1 or 0.
+ */
+static int
+is_real_floating(
+	const struct fe_type *type)
+{
+	/* The kind does not change with the qualifiers. */
+	if (type->kind == FE_TY_FLOAT || type->kind == FE_TY_DOUBLE || type->kind == FE_TY_LDOUBLE)
+		return 1;
+
+	return 0;
+}
+
+/*
+ * Converts the argument number index of a builtin call to the real type, or reports that it is not a real number: the converted argument, or NULL.
+ */
+static struct fe_expr *
+convert_real_argument(
+	struct fe_ctx *ctx,
+	struct fe_expr *call,
+	unsigned index,
+	const struct fe_type *type)
+{
+	struct fe_expr *argument;
+	struct fe_expr *converted;
+	int is_arithmetic;
+
+	/* A complex number, a pointer and an aggregate are the wrong kind. */
+	argument = call->args[index];
+	is_arithmetic = fe_type_is_arithmetic(argument->type);
+	if (is_arithmetic == 0) {
+		zc_error(ctx->diag, &argument->loc, "the argument of '%s' is not a real number", call->name);
+		return NULL;
+	}
+
+	/* Succeeded: the argument has the wanted type. */
+	converted = fe_sema_convert(ctx, argument, type);
+	return converted;
+}
+
+/*
+ * Types the classification builtins of <math.h>, __builtin_fabs and __builtin_copysign.
+ *
+ * isnan and its relatives take the argument as it is, so that a float is not
+ * widened before it is looked at; the comparison macros convert both
+ * arguments to their common type; the f and l forms and fabs and copysign
+ * convert to their type.  The classifications and the comparisons give an
+ * int, fabs and copysign the real type of the form.
+ */
+static struct fe_expr *
+builtin_classify(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	const struct fe_type *type;
+	const struct fe_type *common;
+	const struct fe_type *left;
+	const struct fe_type *right;
+	struct fe_expr *converted;
+	struct fe_expr *node;
+	unsigned index;
+	unsigned count;
+	int is_result_real;
+	int failed;
+
+	type = NULL;
+	count = 0;
+	is_result_real = 0;
+
+	/* The builtins that convert their arguments to one type say which. */
+	switch (call->builtin) {
+	case FE_BUILTIN_SIGNBITF:
+		type = ctx->basic[FE_TY_FLOAT];
+		count = 1;
+		break;
+
+	case FE_BUILTIN_SIGNBITL:
+		type = ctx->basic[FE_TY_LDOUBLE];
+		count = 1;
+		break;
+
+	case FE_BUILTIN_FABS:
+		type = ctx->basic[FE_TY_DOUBLE];
+		count = 1;
+		is_result_real = 1;
+		break;
+
+	case FE_BUILTIN_FABSF:
+		type = ctx->basic[FE_TY_FLOAT];
+		count = 1;
+		is_result_real = 1;
+		break;
+
+	case FE_BUILTIN_FABSL:
+		type = ctx->basic[FE_TY_LDOUBLE];
+		count = 1;
+		is_result_real = 1;
+		break;
+
+	case FE_BUILTIN_COPYSIGN:
+		type = ctx->basic[FE_TY_DOUBLE];
+		count = 2;
+		is_result_real = 1;
+		break;
+
+	case FE_BUILTIN_COPYSIGNF:
+		type = ctx->basic[FE_TY_FLOAT];
+		count = 2;
+		is_result_real = 1;
+		break;
+
+	case FE_BUILTIN_COPYSIGNL:
+		type = ctx->basic[FE_TY_LDOUBLE];
+		count = 2;
+		is_result_real = 1;
+		break;
+
+	default:
+		break;
+	}
+
+	call->type = ctx->basic[FE_TY_INT];
+	call->is_lvalue = 0;
+
+	if (type != NULL) {
+		failed = 0;
+		for (index = 0; index < count; index++) {
+			converted = convert_real_argument(ctx, call, index, type);
+			if (converted == NULL)
+				failed = 1;
+			else
+				call->args[index] = converted;
+		}
+
+		if (failed != 0) {
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		if (is_result_real != 0)
+			call->type = type;
+
+		/* Succeeded: the typed call. */
+		return call;
+	}
+
+	/* fpclassify takes five ints and then the number. */
+	if (call->builtin == FE_BUILTIN_FPCLASSIFY) {
+		failed = 0;
+		for (index = 0; index < 5; index++) {
+			converted = convert_integer_argument(ctx, call, index, ctx->basic[FE_TY_INT]);
+			if (converted == NULL)
+				failed = 1;
+			else
+				call->args[index] = converted;
+		}
+
+		if (is_real_floating(call->args[5]->type) == 0) {
+			zc_error(ctx->diag, &call->args[5]->loc, "the argument of '%s' is not a real floating type", call->name);
+			failed = 1;
+		}
+
+		if (failed != 0) {
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		/* Succeeded: the typed call. */
+		return call;
+	}
+
+	/* The comparison macros take two real numbers of which one is floating, and compare them in their common type. */
+	if (call->arg_count == 2) {
+		left = call->args[0]->type;
+		right = call->args[1]->type;
+		if (fe_type_is_arithmetic(left) == 0 || fe_type_is_arithmetic(right) == 0 ||
+		    (is_real_floating(left) == 0 && is_real_floating(right) == 0)) {
+			zc_error(ctx->diag, &call->loc, "the arguments of '%s' are not real numbers of which one is floating", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		common = fe_type_usual_arith(ctx, left, right);
+		call->args[0] = fe_sema_convert(ctx, call->args[0], common);
+		call->args[1] = fe_sema_convert(ctx, call->args[1], common);
+
+		/* Succeeded: the typed call. */
+		return call;
+	}
+
+	/* The others look at a number of a real floating type, which is not converted. */
+	if (is_real_floating(call->args[0]->type) == 0) {
+		zc_error(ctx->diag, &call->args[0]->loc, "the argument of '%s' is not a real floating type", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Types __builtin_choose_expr(c, a, b): the node of a when the integer constant c is not zero, and the node of b when it is.
+ *
+ * The argument that is not chosen is never typed, so it may name a type or a
+ * member that the chosen one makes unnecessary.
+ */
+static struct fe_expr *
+builtin_choose_expr(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *condition;
+	struct fe_expr *chosen;
+	struct fe_expr *node;
+	struct fe_const value;
+	int status;
+
+	/* The three arguments are all needed. */
+	if (call->arg_count != 3) {
+		zc_error(ctx->diag, &call->loc, "'%s' takes 3 argument(s), not %u", call->name, call->arg_count);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The condition is typed first and has to be an integer constant. */
+	condition = fe_sema_expr(ctx, call->args[0]);
+	if (is_failed_operand(ctx, condition) == 0)
+		condition = fe_sema_rvalue(ctx, condition);
+
+	if (is_failed_operand(ctx, condition) != 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	status = fe_const_eval(ctx, condition, FE_CONST_INTEGRAL, &value);
+	if (status != 1 || value.kind != FE_CONST_INT) {
+		zc_error(ctx->diag, &condition->loc, "the first argument of '%s' is not an integer constant", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The chosen argument is the node; an lvalue stays an lvalue. */
+	chosen = call->args[2];
+	if (value.bits != 0)
+		chosen = call->args[1];
+
+	node = fe_sema_expr(ctx, chosen);
+
+	/* Succeeded: the typed argument. */
+	return node;
+}
+
+/*
+ * Tells which value classify_bound makes.
+ */
+enum classify_bound_kind {
+	CLASSIFY_ZERO,
+	CLASSIFY_INFINITY,
+	CLASSIFY_MINIMUM
+};
+
+/*
+ * Returns the floating format of a real floating type.
+ */
+static enum zc_fp_format
+classify_format(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	/* float and double have one format on every target; long double is the target's. */
+	if (type->kind == FE_TY_FLOAT)
+		return ZC_FP_BINARY32;
+
+	if (type->kind == FE_TY_DOUBLE)
+		return ZC_FP_BINARY64;
+
+	return ctx->target->long_double_format;
+}
+
+/*
+ * Returns the offset of the byte that holds the sign bit in an object of the type.
+ *
+ * The sign is the top bit of the object: the last byte of the format where
+ * the low byte is first, and the first byte otherwise.
+ */
+static unsigned
+classify_sign_offset(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	enum zc_fp_format format;
+	unsigned size;
+
+	if (ctx->target->big_endian != 0)
+		return 0;
+
+	format = classify_format(ctx, type);
+	size = zc_fp_format_size(format);
+	return size - 1;
+}
+
+/*
+ * Makes the constant zero, infinity or smallest normal number of a type, with the sign, and returns its register.
+ */
+static struct ir_operand
+classify_bound(
+	struct fe_irgen *gen,
+	const struct fe_type *type,
+	enum classify_bound_kind which,
+	int negative)
+{
+	struct ir_operand operand;
+	struct zc_fp value;
+	enum zc_fp_format format;
+	const char *text;
+
+	memset(&value, 0, sizeof(value));
+	if (which == CLASSIFY_ZERO) {
+		value.kind = ZC_FP_ZERO;
+	} else if (which == CLASSIFY_INFINITY) {
+		value.kind = ZC_FP_INFINITE;
+	} else {
+		/* The smallest normal number is two to the least exponent of the format. */
+		format = classify_format(gen->ctx, type);
+		text = "1p-126";
+		if (format == ZC_FP_BINARY64)
+			text = "1p-1022";
+		else if (format != ZC_FP_BINARY32)
+			text = "1p-16382";
+
+		zc_fp_parse_hex(text, strlen(text), format, &value);
+	}
+
+	value.negative = negative;
+	operand = fe_irgen_float_constant(gen, type, &value);
+	return operand;
+}
+
+/*
+ * Returns the operand as a register of the type.
+ */
+static struct ir_operand
+classify_register(
+	struct fe_irgen *gen,
+	enum ir_type type,
+	struct ir_operand operand)
+{
+	ir_vreg vreg;
+
+	/* A register is itself. */
+	if (operand.kind == IR_OPD_VREG)
+		return operand;
+
+	vreg = ir_emit_copy(&gen->builder, type, operand);
+	return ir_opd_vreg(vreg);
+}
+
+/*
+ * Emits the comparison of two numbers of a type and returns the 0 or 1 it gives, an I32.
+ */
+static struct ir_operand
+classify_compare(
+	struct fe_irgen *gen,
+	enum ir_cond cond,
+	enum ir_type type,
+	struct ir_operand left,
+	struct ir_operand right)
+{
+	ir_vreg vreg;
+
+	vreg = ir_emit_compare(&gen->builder, IR_FCMP, cond, type, left, right);
+	return ir_opd_vreg(vreg);
+}
+
+/*
+ * Stores the number into a temporary of its type and returns the address of the temporary; *align is the alignment of the type.
+ */
+static struct ir_operand
+classify_spill(
+	struct fe_irgen *gen,
+	const struct zc_loc *loc,
+	const struct fe_type *type,
+	struct ir_operand number,
+	unsigned *align)
+{
+	uint64_t size;
+	uint32_t slot;
+	ir_vreg address;
+
+	size = fe_type_size(gen->ctx, type, loc);
+	*align = fe_type_align(gen->ctx, type);
+	slot = ir_slot_new(gen->func, size, *align, NULL);
+	address = ir_emit_slotaddr(&gen->builder, slot);
+	ir_emit_store(&gen->builder, fe_type_ir(gen->ctx, type), ir_opd_vreg(address), 0, number, *align, 0);
+	return ir_opd_vreg(address);
+}
+
+/*
+ * Reads the byte that holds the sign bit of the number at address and returns it widened to an I32.
+ */
+static struct ir_operand
+classify_sign_byte(
+	struct fe_irgen *gen,
+	const struct fe_type *type,
+	struct ir_operand address)
+{
+	ir_vreg vreg;
+	unsigned offset;
+
+	offset = classify_sign_offset(gen->ctx, type);
+	vreg = ir_emit_load(&gen->builder, IR_I8, address, (int64_t)offset, 1, 0);
+	vreg = ir_emit_convert(&gen->builder, IR_ZEXT, IR_I32, IR_I8, ir_opd_vreg(vreg));
+	return ir_opd_vreg(vreg);
+}
+
+/*
+ * Writes the low byte of an I32 over the byte that holds the sign bit of the number at address.
+ */
+static void
+classify_store_sign_byte(
+	struct fe_irgen *gen,
+	const struct fe_type *type,
+	struct ir_operand address,
+	struct ir_operand byte)
+{
+	ir_vreg vreg;
+	unsigned offset;
+
+	offset = classify_sign_offset(gen->ctx, type);
+	vreg = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I8, IR_I32, byte);
+	ir_emit_store(&gen->builder, IR_I8, address, (int64_t)offset, ir_opd_vreg(vreg), 1, 0);
+}
+
+/*
+ * Returns the sign bit of a number of a type as 0 or 1, an I32.
+ */
+static struct ir_operand
+classify_sign(
+	struct fe_irgen *gen,
+	const struct zc_loc *loc,
+	const struct fe_type *type,
+	struct ir_operand number)
+{
+	struct ir_operand address;
+	struct ir_operand byte;
+	unsigned align;
+
+	address = classify_spill(gen, loc, type, number, &align);
+	byte = classify_sign_byte(gen, type, address);
+	return bits_binary(gen, IR_LSHR, IR_I32, byte, ir_opd_imm(7));
+}
+
+/*
+ * Returns 1 when x is an infinity, as an I32.
+ */
+static struct ir_operand
+classify_is_infinity(
+	struct fe_irgen *gen,
+	const struct fe_type *type,
+	struct ir_operand x)
+{
+	struct ir_operand positive;
+	struct ir_operand negative;
+	enum ir_type ir_type;
+
+	ir_type = fe_type_ir(gen->ctx, type);
+	positive = classify_compare(gen, IR_FEQ, ir_type, x, classify_bound(gen, type, CLASSIFY_INFINITY, 0));
+	negative = classify_compare(gen, IR_FEQ, ir_type, x, classify_bound(gen, type, CLASSIFY_INFINITY, 1));
+	return bits_binary(gen, IR_OR, IR_I32, positive, negative);
+}
+
+/*
+ * Returns 1 when x is neither an infinity nor a NaN, as an I32.
+ */
+static struct ir_operand
+classify_is_finite(
+	struct fe_irgen *gen,
+	const struct fe_type *type,
+	struct ir_operand x)
+{
+	struct ir_operand below;
+	struct ir_operand above;
+	enum ir_type ir_type;
+
+	ir_type = fe_type_ir(gen->ctx, type);
+	below = classify_compare(gen, IR_FLT, ir_type, x, classify_bound(gen, type, CLASSIFY_INFINITY, 0));
+	above = classify_compare(gen, IR_FGT, ir_type, x, classify_bound(gen, type, CLASSIFY_INFINITY, 1));
+	return bits_binary(gen, IR_AND, IR_I32, below, above);
+}
+
+/*
+ * Returns 1 when x is a finite number of at least the smallest normal magnitude, as an I32.
+ */
+static struct ir_operand
+classify_is_normal(
+	struct fe_irgen *gen,
+	const struct fe_type *type,
+	struct ir_operand x)
+{
+	struct ir_operand a;
+	struct ir_operand b;
+	struct ir_operand c;
+	struct ir_operand d;
+	enum ir_type ir_type;
+
+	/* A positive number from the minimum up to below infinity, or a negative number from the minimum down to above minus infinity. */
+	ir_type = fe_type_ir(gen->ctx, type);
+	a = classify_compare(gen, IR_FGE, ir_type, x, classify_bound(gen, type, CLASSIFY_MINIMUM, 0));
+	b = classify_compare(gen, IR_FLT, ir_type, x, classify_bound(gen, type, CLASSIFY_INFINITY, 0));
+	c = classify_compare(gen, IR_FLE, ir_type, x, classify_bound(gen, type, CLASSIFY_MINIMUM, 1));
+	d = classify_compare(gen, IR_FGT, ir_type, x, classify_bound(gen, type, CLASSIFY_INFINITY, 1));
+	a = bits_binary(gen, IR_AND, IR_I32, a, b);
+	c = bits_binary(gen, IR_AND, IR_I32, c, d);
+	return bits_binary(gen, IR_OR, IR_I32, a, c);
+}
+
+/*
+ * Returns the value that is v where the condition (0 or 1) holds and r where it does not, an I32: r xor ((r xor v) and -c).
+ */
+static struct ir_operand
+classify_select(
+	struct fe_irgen *gen,
+	struct ir_operand r,
+	struct ir_operand condition,
+	struct ir_operand v)
+{
+	struct ir_operand t;
+	ir_vreg mask;
+
+	t = bits_binary(gen, IR_XOR, IR_I32, r, v);
+	mask = ir_emit_unary(&gen->builder, IR_NEG, IR_I32, condition);
+	t = bits_binary(gen, IR_AND, IR_I32, t, ir_opd_vreg(mask));
+	return bits_binary(gen, IR_XOR, IR_I32, r, t);
+}
+
+/*
+ * Generates fabs and copysign: the sign byte of the first number is cleared, and for copysign filled with the sign of the second.
+ */
+static struct ir_operand
+classify_sign_operation(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct ir_operand x,
+	struct ir_operand y,
+	int is_copy)
+{
+	struct ir_operand address;
+	struct ir_operand other;
+	struct ir_operand byte;
+	struct ir_operand sign;
+	const struct fe_type *type;
+	enum ir_type ir_type;
+	unsigned align;
+	unsigned other_align;
+	ir_vreg vreg;
+
+	type = call->type;
+	ir_type = fe_type_ir(gen->ctx, type);
+	address = classify_spill(gen, &call->loc, type, x, &align);
+	byte = classify_sign_byte(gen, type, address);
+	byte = bits_binary(gen, IR_AND, IR_I32, byte, ir_opd_imm(0x7f));
+
+	/* copysign takes the sign bit of the other number. */
+	if (is_copy != 0) {
+		other = classify_spill(gen, &call->loc, type, y, &other_align);
+		sign = classify_sign_byte(gen, type, other);
+		sign = bits_binary(gen, IR_AND, IR_I32, sign, ir_opd_imm(0x80));
+		byte = bits_binary(gen, IR_OR, IR_I32, byte, sign);
+	}
+
+	classify_store_sign_byte(gen, type, address, byte);
+	vreg = ir_emit_load(&gen->builder, ir_type, address, 0, align, 0);
+	return ir_opd_vreg(vreg);
+}
+
+/*
+ * Generates the classification builtins of <math.h>, fabs and copysign with operations of the IR, so no function is called.
+ *
+ * The arguments are read from left to right.  A number is compared with
+ * constants made in its own type; its sign is read from the byte that holds
+ * it, since a comparison cannot tell -0 from 0.
+ */
+static int
+irgen_classify(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	struct fe_value arguments[6];
+	struct ir_operand x;
+	struct ir_operand y;
+	struct ir_operand result;
+	struct ir_operand t;
+	struct ir_operand s;
+	const struct fe_type *type;
+	enum ir_type ir_type;
+	unsigned number;
+	unsigned index;
+	ir_vreg vreg;
+	int status;
+
+	/* The arguments are read from left to right. */
+	for (index = 0; index < call->arg_count; index++) {
+		status = fe_irgen_rvalue(gen, call->args[index], &arguments[index]);
+		if (status != 0)
+			return -1;
+	}
+
+	atomic_open_block(gen);
+
+	/* The number is the last argument of fpclassify, and the first of the others. */
+	number = 0;
+	if (call->builtin == FE_BUILTIN_FPCLASSIFY)
+		number = 5;
+
+	type = call->args[number]->type;
+	ir_type = fe_type_ir(gen->ctx, type);
+	x = classify_register(gen, ir_type, arguments[number].operand);
+	y = x;
+	if (call->arg_count == 2)
+		y = classify_register(gen, ir_type, arguments[1].operand);
+
+	switch (call->builtin) {
+	case FE_BUILTIN_ISNAN:
+		result = classify_compare(gen, IR_FNE, ir_type, x, x);
+		break;
+
+	case FE_BUILTIN_ISINF:
+		result = classify_is_infinity(gen, type, x);
+		break;
+
+	case FE_BUILTIN_ISFINITE:
+		result = classify_is_finite(gen, type, x);
+		break;
+
+	case FE_BUILTIN_ISNORMAL:
+		result = classify_is_normal(gen, type, x);
+		break;
+
+	case FE_BUILTIN_SIGNBIT:
+	case FE_BUILTIN_SIGNBITF:
+	case FE_BUILTIN_SIGNBITL:
+		result = classify_sign(gen, &call->loc, type, x);
+		break;
+
+	case FE_BUILTIN_ISINF_SIGN:
+		/* The sign gives 1 or -1, and the result is that for an infinity and 0 otherwise. */
+		s = classify_sign(gen, &call->loc, type, x);
+		vreg = ir_emit_unary(&gen->builder, IR_NEG, IR_I32, s);
+		t = bits_binary(gen, IR_OR, IR_I32, ir_opd_vreg(vreg), ir_opd_imm(1));
+		s = classify_is_infinity(gen, type, x);
+		vreg = ir_emit_unary(&gen->builder, IR_NEG, IR_I32, s);
+		result = bits_binary(gen, IR_AND, IR_I32, t, ir_opd_vreg(vreg));
+		break;
+
+	case FE_BUILTIN_FPCLASSIFY:
+		/* The subnormal value is the answer unless one of the other cases holds, and the cases exclude each other. */
+		result = classify_register(gen, IR_I32, arguments[3].operand);
+		s = classify_compare(gen, IR_FEQ, ir_type, x, classify_bound(gen, type, CLASSIFY_ZERO, 0));
+		result = classify_select(gen, result, s, arguments[4].operand);
+		s = classify_is_normal(gen, type, x);
+		result = classify_select(gen, result, s, arguments[2].operand);
+		s = classify_is_infinity(gen, type, x);
+		result = classify_select(gen, result, s, arguments[1].operand);
+		s = classify_compare(gen, IR_FNE, ir_type, x, x);
+		result = classify_select(gen, result, s, arguments[0].operand);
+		break;
+
+	case FE_BUILTIN_ISGREATER:
+		result = classify_compare(gen, IR_FGT, ir_type, x, y);
+		break;
+
+	case FE_BUILTIN_ISGREATEREQUAL:
+		result = classify_compare(gen, IR_FGE, ir_type, x, y);
+		break;
+
+	case FE_BUILTIN_ISLESS:
+		result = classify_compare(gen, IR_FLT, ir_type, x, y);
+		break;
+
+	case FE_BUILTIN_ISLESSEQUAL:
+		result = classify_compare(gen, IR_FLE, ir_type, x, y);
+		break;
+
+	case FE_BUILTIN_ISLESSGREATER:
+		t = classify_compare(gen, IR_FLT, ir_type, x, y);
+		s = classify_compare(gen, IR_FGT, ir_type, x, y);
+		result = bits_binary(gen, IR_OR, IR_I32, t, s);
+		break;
+
+	case FE_BUILTIN_ISUNORDERED:
+		t = classify_compare(gen, IR_FNE, ir_type, x, x);
+		s = classify_compare(gen, IR_FNE, ir_type, y, y);
+		result = bits_binary(gen, IR_OR, IR_I32, t, s);
+		break;
+
+	case FE_BUILTIN_FABS:
+	case FE_BUILTIN_FABSF:
+	case FE_BUILTIN_FABSL:
+		result = classify_sign_operation(gen, call, x, x, 0);
+		break;
+
+	case FE_BUILTIN_COPYSIGN:
+	case FE_BUILTIN_COPYSIGNF:
+	case FE_BUILTIN_COPYSIGNL:
+		result = classify_sign_operation(gen, call, x, y, 1);
+		break;
+
+	default:
+		zc_internal_error(__FILE__, __LINE__, "a classification builtin the code generator does not know");
+		return -1;
+	}
+
+	atomic_set_scalar(value, fe_type_ir(gen->ctx, call->type), result);
+
+	/* Succeeded: the value of the builtin. */
 	return 0;
 }
 

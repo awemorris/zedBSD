@@ -313,11 +313,50 @@ static const char *const known_builtins[] = {
 	"__builtin_strspn",
 	"__builtin_strcspn",
 	"__builtin_strpbrk",
+	"__builtin_isnan",
+	"__builtin_isinf",
+	"__builtin_isfinite",
+	"__builtin_isnormal",
+	"__builtin_signbit",
+	"__builtin_signbitf",
+	"__builtin_signbitl",
+	"__builtin_isinf_sign",
+	"__builtin_fpclassify",
+	"__builtin_isgreater",
+	"__builtin_isgreaterequal",
+	"__builtin_isless",
+	"__builtin_islessequal",
+	"__builtin_islessgreater",
+	"__builtin_isunordered",
+	"__builtin_fabs",
+	"__builtin_fabsf",
+	"__builtin_fabsl",
+	"__builtin_copysign",
+	"__builtin_copysignf",
+	"__builtin_copysignl",
+	"__builtin_choose_expr",
 	"__builtin_va_start",
 	"__builtin_va_arg",
 	"__builtin_va_end",
 	"__builtin_va_copy",
-	"__builtin_offsetof"
+	"__builtin_offsetof",
+	"__builtin_types_compatible_p"
+};
+
+/*
+ * The names of the functions of <math.h> that a builtin calls: __builtin_ and
+ * the name, with an f or an l after it for the float and the long double
+ * form, is a builtin.  It is the cpp's own list; a unit test checks it
+ * against the front end's table.
+ */
+static const char *const known_libm_bases[] = {
+	"sqrt", "cbrt", "floor", "ceil", "trunc", "round", "rint", "nearbyint",
+	"logb", "exp", "exp2", "expm1", "log", "log2", "log10", "log1p",
+	"sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh",
+	"asinh", "acosh", "atanh", "erf", "erfc", "tgamma", "lgamma",
+	"hypot", "fmax", "fmin", "fdim", "fmod", "remainder", "nextafter",
+	"pow", "atan2", "fma", "lround", "lrint", "llround", "llrint", "ilogb",
+	"ldexp", "scalbn", "frexp", "modf", "remquo"
 };
 
 /*
@@ -597,7 +636,10 @@ int
 pp_builtin_value(
 	const char *name)
 {
+	const char *rest;
 	size_t index;
+	size_t length;
+	size_t base_length;
 	int different;
 
 	/* Looks the name up among the builtins. */
@@ -607,6 +649,33 @@ pp_builtin_value(
 		different = strcmp(known_builtins[index], name);
 		if (different == 0)
 			return 1;
+	}
+
+	/* A function of <math.h> by the name that follows __builtin_, with or without the f or l of its form. */
+	if (strncmp(name, "__builtin_", 10) == 0) {
+		rest = name + 10;
+		length = strlen(rest);
+		for (index = 0;
+		     index < ZC_COUNTOF(known_libm_bases);
+		     index++) {
+			different = strcmp(known_libm_bases[index], rest);
+			if (different == 0)
+				return 1;
+		}
+
+		if (length >= 2 && (rest[length - 1] == 'f' || rest[length - 1] == 'l')) {
+			for (index = 0;
+			     index < ZC_COUNTOF(known_libm_bases);
+			     index++) {
+				base_length = strlen(known_libm_bases[index]);
+				if (base_length + 1 != length)
+					continue;
+
+				different = strncmp(known_libm_bases[index], rest, base_length);
+				if (different == 0)
+					return 1;
+			}
+		}
 	}
 
 	/* Reports that the name is no builtin. */
