@@ -861,7 +861,7 @@ motion_put(
 		style->flex_shrink = value->number;
 		break;
 	case MOTION_ORDER:
-		style->order = (int)value->number;
+		style->order = motion_z_index_round((double)value->number);
 		break;
 	case MOTION_GRID_COLUMNS:
 	case MOTION_GRID_ROWS:

@@ -17336,7 +17336,7 @@ cascade_animation_compose(
 		return;
 	case CSS_PROP_Z_INDEX:
 		if (!under->z_index_auto && !value->z_index_auto)
-			value->z_index += under->z_index;
+			value->z_index = cascade_z_index_round((double)value->z_index + (double)under->z_index);
 		return;
 	case CSS_PROP_ORDER:
 		value->order = cascade_z_index_round((double)value->order + (double)under->order);
