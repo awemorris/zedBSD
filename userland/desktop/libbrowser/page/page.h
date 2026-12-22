@@ -399,7 +399,7 @@ struct page {
 	size_t images_arrived;
 	/* How many images of the table have their bytes on the decode threads (images.c). */
 	size_t images_decoding;
-	/* How many of those a decode thread decodes now, read and written under the decode threads' lock (images.c). */
+	/* How many of those are not decoded yet (queued or being decoded), read and written under the decode threads' lock (images.c). */
 	size_t images_running;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
