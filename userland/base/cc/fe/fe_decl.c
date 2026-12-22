@@ -243,6 +243,7 @@ static int parse_parameters(struct fe_ctx *ctx, struct fe_derive *derive);
 static int nested_declarator_follows(struct fe_ctx *ctx, int allow_abstract);
 static const struct fe_type *declarator_type(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *base, const struct fe_attrs *spec_attrs);
 static const struct fe_type *apply_call_conv(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_attrs *spec_attrs, const struct fe_type *type);
+static const struct fe_type *attach_call_conv(struct fe_ctx *ctx, const struct zc_loc *loc, unsigned call_conv, const struct fe_type *type);
 static int ms_type_refused(struct fe_ctx *ctx, const struct fe_type *function_type, const struct zc_loc *loc);
 static const struct fe_type *declarator_derive(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *base);
 static const struct fe_type *apply_derive(struct fe_ctx *ctx, const struct fe_derive *derive, const struct fe_type *base);
@@ -3152,6 +3153,8 @@ parse_declarator_nested(
 	int is_paren;
 	int is_star;
 	int nested;
+	unsigned call_conv;
+	int call_conv_conflict;
 
 	declarator = zc_arena_alloc(&ctx->arena, sizeof(*declarator), 8);
 	token = fe_peek(&ctx->lexer, 0);
@@ -3199,11 +3202,15 @@ parse_declarator_nested(
 			if (status == 0)
 				return NULL;
 
-			/* The declared name and its attributes are those of the declarator inside. */
+			/* The declared name and its attributes are those of the declarator inside, except the calling convention, which goes on the type the inside declarator receives. */
 			declarator->inner = inner;
 			declarator->name = inner->name;
 			declarator->loc = inner->loc;
+			call_conv = declarator->attrs.call_conv;
+			call_conv_conflict = declarator->attrs.call_conv_conflict;
 			merge_attrs(&declarator->attrs, &inner->attrs);
+			declarator->attrs.call_conv = call_conv;
+			declarator->attrs.call_conv_conflict = call_conv_conflict;
 		} else if (allow_abstract == 0) {
 			zc_error(ctx->diag, &token->loc, "expected an identifier or '(' in a declarator");
 			return NULL;
@@ -3949,7 +3956,6 @@ apply_call_conv(
 	const struct fe_attrs *spec_attrs,
 	const struct fe_type *type)
 {
-	const struct fe_type *reached;
 	const struct fe_type *result;
 	unsigned call_conv;
 	int conflict;
@@ -3978,19 +3984,46 @@ apply_call_conv(
 	if (call_conv == FE_CC_NONE)
 		return type;
 
+	result = attach_call_conv(ctx, &declarator->loc, call_conv, type);
+
+	/* Succeeded: the type with the convention. */
+	return result;
+}
+
+/*
+ * Puts a calling convention on the first function type that stripping the
+ * pointers and arrays from type reaches; a type that reaches none warns and
+ * stays, and a function type that has another convention already is an error.
+ */
+static const struct fe_type *
+attach_call_conv(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	unsigned call_conv,
+	const struct fe_type *type)
+{
+	const struct fe_type *reached;
+	const struct fe_type *result;
+
 	/* A convention belongs to a function type. */
 	reached = fe_type_reached_function(type);
 	if (reached == NULL) {
 		if (call_conv == FE_CC_MS)
-			zc_warning(ctx->diag, &declarator->loc, "'ms_abi' attribute only applies to function types; ignored");
+			zc_warning(ctx->diag, loc, "'ms_abi' attribute only applies to function types; ignored");
 		else
-			zc_warning(ctx->diag, &declarator->loc, "'sysv_abi' attribute only applies to function types; ignored");
+			zc_warning(ctx->diag, loc, "'sysv_abi' attribute only applies to function types; ignored");
 
 		return type;
 	}
 
+	/* A function type that names a convention (through a typedef) keeps it: another one cannot be written over it. */
+	if (reached->func != NULL && reached->func->call_conv != FE_CC_NONE && reached->func->call_conv != call_conv) {
+		zc_error(ctx->diag, loc, "'ms_abi' and 'sysv_abi' attributes are not compatible");
+		return type;
+	}
+
 	if (call_conv == FE_CC_MS) {
-		if (ms_type_refused(ctx, reached, &declarator->loc) != 0)
+		if (ms_type_refused(ctx, reached, loc) != 0)
 			return type;
 	}
 
@@ -4071,9 +4104,13 @@ declarator_derive(
 		}
 	}
 
-	/* A parenthesized declarator then works on the type built so far. */
-	if (declarator->inner != NULL && too_deep == 0)
+	/* A parenthesized declarator then works on the type built so far; a calling convention it names belongs to the function type that type reaches. */
+	if (declarator->inner != NULL && too_deep == 0) {
+		if (declarator->inner->attrs.call_conv != FE_CC_NONE)
+			type = attach_call_conv(ctx, &declarator->inner->loc, declarator->inner->attrs.call_conv, type);
+
 		type = declarator_derive(ctx, declarator->inner, type);
+	}
 
 	/* Succeeded: the type the derivations give. */
 	return type;
