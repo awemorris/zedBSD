@@ -1622,7 +1622,7 @@ page_layout_run(
 	if (error != 0)
 		goto cleanup;
 
-	/* The inline svg elements that name an element by id, laid out (and drawn) again when such an element may have changed. */
+	/* The inline svg elements that name an element by id, drawn again (laid out when the picture's size changes) when such an element may have changed. */
 	page_svg_references_mark(page);
 
 	/* The styles of every element a tree is made of, made current before it (the previous layout is the one container sizes come from, so after it was moved aside). */
@@ -2236,12 +2236,16 @@ page_layout_previous(
 }
 
 /*
- * Marks for a new layout every inline svg element whose picture names an
- * element by id (page_svg_has_references), when what such a reference draws
- * may have changed since the last marking (the document's
- * svg_reference_generation): the box is built again, which draws the
- * picture again (images.c), and the boxes around it are not taken from the
- * previous tree.
+ * Marks every inline svg element whose picture names an element by id
+ * (page_svg_has_references) for its picture to be drawn again, when what such
+ * a reference draws may have changed since the last marking (the document's
+ * svg_reference_generation).  The mark is a paint one (dom_changes_mark_paint):
+ * the box in the tree that stands draws its picture again (images.c) when the
+ * layout may stand, and the page is laid out only when the picture comes out
+ * of another size (page_paint_patch_box); a layout made for another reason
+ * takes neither its box nor the boxes around it from the previous tree.  An
+ * svg the paint mark cannot tell of (in a shadow tree, or with a
+ * foreignObject) is marked for a new layout instead.
  */
 static void
 page_svg_references_mark(
@@ -2260,7 +2264,7 @@ page_svg_references_mark(
 			continue;
 		element = (const struct dom_element *)walk;
 		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && page_svg_has_references(element))
-			dom_changes_mark_layout(walk);
+			dom_changes_mark_paint(walk);
 	}
 }
 
