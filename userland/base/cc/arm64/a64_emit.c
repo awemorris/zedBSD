@@ -241,8 +241,8 @@ a64_emit_body(
 				}
 			}
 
-			/* A jump to the next block falls through. */
-			if (inst->opcode == A64_B && inst->op[0].kind == CG_OPD_BLOCK && inst->op[0].u.block == block_number + 1) {
+			/* A jump that ends the block, to the block that follows, falls through. */
+			if (inst->opcode == A64_B && inst_number + 1 == inst_count && inst->op[0].kind == CG_OPD_BLOCK && inst->op[0].u.block == block_number + 1) {
 				inst_number++;
 				continue;
 			}
