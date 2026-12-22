@@ -41,6 +41,13 @@
 /* What a frame's size under its zoom may fall short of the whole pixels of its box by (the box's size was divided by the zoom). */
 #define GEOMETRY_PIXEL_SLACK 1e-6
 
+/* How far out of the view (a part of its size, on each side) an element that turns still counts as in sight, and how many of its boxes are read for its visibility. */
+#define GEOMETRY_TURN_MARGIN 0.5
+#define GEOMETRY_TURN_BOXES 256
+
+/* The visibility: hidden of a style (the keyword the cascade gives). */
+#define GEOMETRY_VISIBILITY_HIDDEN 1
+
 /*
  * One slot of the page's index of boxes: a node and its first box (an
  * empty slot has no node).
@@ -2688,6 +2695,82 @@ page_node_has_box(
 	const struct dom_node *node)
 {
 	return geometry_first_box(page, node) != NULL;
+}
+
+/* Tells whether a box and the boxes below it are all visibility: hidden (a box past the budget counts as shown). */
+static int
+geometry_all_hidden(
+	const struct layout_box *box,
+	int depth,
+	int *budget)
+{
+	const struct layout_box *child;
+
+	if (depth > LAYOUT_DEPTH_MAX || --*budget < 0 || box->style == NULL || box->style->visibility != GEOMETRY_VISIBILITY_HIDDEN)
+		return 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (!geometry_all_hidden(child, depth + 1, budget))
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Tells whether an element of the page's document whose animation only turns may be in sight, by the layout that stands: 0 when its
+ * boxes are all visibility: hidden, or when where it is painted (its transforms taken; the layout moved it by the scroll of its
+ * scroll containers) is more than
+ * GEOMETRY_TURN_MARGIN of the view away from what the view shows.  Whatever the layout cannot tell for sure counts as in sight: an
+ * element without a box of its own place, one fixed to the viewport or sticky (or in such a box), one in a frame, or a layout under way.
+ */
+int
+page_turn_seen(
+	void *context,
+	const struct dom_element *element)
+{
+	struct page *page;
+	const struct layout_box *first;
+	const struct layout_box *up;
+	struct layout_rect rect;
+	double edges[4];
+	double view[4];
+	int budget;
+
+	page = context;
+	if (element->node.document != page->document || page->frame_seen_given || !page->laid_out || page->laying_out || page->painting != 0 ||
+	    page->gate_verifying)
+		return 1;
+	first = geometry_first_box(page, &element->node);
+	if (first == NULL || first->style == NULL || !geometry_own_place(first))
+		return 1;
+
+	/* Hidden, and nothing inside it shown. */
+	budget = GEOMETRY_TURN_BOXES;
+	if (geometry_all_hidden(first, 0, &budget))
+		return 0;
+
+	/* Where it is painted, under the transforms of it and its ancestors. */
+	rect.x = first->x;
+	rect.y = first->y;
+	rect.width = first->border[CSS_LEFT] + first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT] + first->border[CSS_RIGHT];
+	rect.height = first->border[CSS_TOP] + first->padding[CSS_TOP] + first->height + first->padding[CSS_BOTTOM] + first->border[CSS_BOTTOM];
+	geometry_scale_rect(first, &rect);
+	edges[0] = layout_to_px(rect.x);
+	edges[1] = layout_to_px(rect.y);
+	edges[2] = edges[0] + layout_to_px(rect.width);
+	edges[3] = edges[1] + layout_to_px(rect.height);
+
+	/* A box that moves with the view (or one in such a box) is in sight; the layout moved the content of the scroll containers already. */
+	for (up = first; up != NULL; up = up->parent) {
+		if (up->style == NULL || up->style->position == CSS_POSITION_STICKY || up->style->position == CSS_POSITION_FIXED || layout_fixed_to_viewport(up))
+			return 1;
+	}
+
+	/* What the view shows, grown on each side. */
+	view[0] = page->scroll_x - page->viewport_width * GEOMETRY_TURN_MARGIN;
+	view[1] = page->scroll_y - page->viewport_height * GEOMETRY_TURN_MARGIN;
+	view[2] = page->scroll_x + page->viewport_width * (1.0 + GEOMETRY_TURN_MARGIN);
+	view[3] = page->scroll_y + page->viewport_height * (1.0 + GEOMETRY_TURN_MARGIN);
+	return geometry_edges_meet(edges, view);
 }
 
 /*

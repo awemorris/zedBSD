@@ -1148,6 +1148,8 @@ void page_frames_note(void *context, struct bind_window *window, int what);
 int page_frames_waiting(struct page *page);
 /* Tells whether a node of the page's own document has a box in the layout, by the box index (the layout must be current). */
 int page_node_has_box(struct page *page, const struct dom_node *node);
+/* Tells whether an element of the page whose animation only turns may be in sight (0: hidden, or far out of the view; a css_motions_mark test). */
+int page_turn_seen(void *context, const struct dom_element *element);
 int page_pseudo_box(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 struct dom_node *page_hit_node(struct page *page, int x, int y, int *offset_x, int *offset_y);
 struct dom_node *page_hit_node_in(struct page *page, int x, int y, int *offset_x, int *offset_y, const struct layout_tree **found);

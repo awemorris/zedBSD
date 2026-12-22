@@ -4691,7 +4691,8 @@ prelude_set_transition_live(
 
 /*
  * animationTick(): notes the change of the elements with a running transition (the frame that follows computes their styles again);
- * true when any still runs, else the milliseconds until the next step of the animations that only turn, else false.
+ * true when any still runs, else the milliseconds until the next step of the animations that only turn, else false (when the ones
+ * that turn are all out of sight too, until a scroll, bind_note_scroll, or a layout asks for their steps again).
  */
 static int
 prelude_animation_tick(
@@ -4713,6 +4714,7 @@ prelude_animation_tick(
 	rest = 0;
 	if (window->host.animation_tick != NULL)
 		running = window->host.animation_tick(window->host.context, &rest);
+	window->turns_unseen = running == 0 && rest < 0;
 	*result = running == 0 && rest > 0 ? vm_value_int32(rest) : vm_value_boolean(running != 0);
 	return 0;
 }

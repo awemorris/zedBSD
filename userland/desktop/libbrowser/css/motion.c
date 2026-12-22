@@ -1500,12 +1500,15 @@ motion_turning(
 /*
  * Tells the document that every element with a running transition or animation changes (its style is computed again for the next
  * frame), and ends the transitions whose time is out (the next computation gives those elements the value the cascade does).  When
- * the step of the animations that only turn is due, their elements change too, and they show the clock's time again.  Returns how
- * many transitions and animations still run (the ones that only turn not counted).
+ * the step of the animations that only turn is due, their elements change too, and they show the clock's time again; an element the
+ * test seen says is out of sight (NULL: all are in sight) keeps the time it shows, and takes no step.  Returns how many transitions
+ * and animations still run (the ones that only turn not counted).
  */
 int
 css_motions_mark(
-	struct css_motions *motions)
+	struct css_motions *motions,
+	int (*seen)(void *context, const struct dom_element *element),
+	void *context)
 {
 	struct motion_record *record;
 	struct motion_run *run;
@@ -1514,6 +1517,7 @@ css_motions_mark(
 	int running;
 	int touched;
 	int turning;
+	int shown;
 	int step;
 	int kind;
 
@@ -1526,6 +1530,7 @@ css_motions_mark(
 		if (record == NULL)
 			continue;
 		touched = 0;
+		shown = -1;
 		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 			run = record->channel[kind].run;
 			if (run == NULL)
@@ -1541,6 +1546,10 @@ css_motions_mark(
 		for (kind = 0; kind < record->anim_count; kind++) {
 			/* One that only turns takes the table's step. */
 			if (!record->anim[kind].live && motion_turning(&record->anim[kind], now)) {
+				if (shown < 0)
+					shown = seen == NULL || seen(context, record->element);
+				if (!shown)
+					continue;
 				turning = 1;
 				if (step && record->anim[kind].still) {
 					record->anim[kind].still = 0;
@@ -1567,21 +1576,25 @@ css_motions_mark(
 
 /*
  * The milliseconds until the next step of the animations whose values only turn (at least 1), which css_motions_mark takes; 0 when
- * none turns.
+ * none turns, -1 when the test seen (NULL: all are in sight) says that every element that turns is out of sight.
  */
 int
 css_motions_turn_rest(
-	const struct css_motions *motions)
+	const struct css_motions *motions,
+	int (*seen)(void *context, const struct dom_element *element),
+	void *context)
 {
 	const struct motion_record *record;
 	double now;
 	double rest;
 	size_t index;
+	int unseen;
 	int kind;
 
 	if (motions == NULL)
 		return 0;
 	now = motion_now(motions);
+	unseen = 0;
 	for (index = 0; index < motions->capacity; index++) {
 		record = motions->slots[index];
 		if (record == NULL)
@@ -1589,11 +1602,15 @@ css_motions_turn_rest(
 		for (kind = 0; kind < record->anim_count; kind++) {
 			if (record->anim[kind].live || !motion_turning(&record->anim[kind], now))
 				continue;
+			if (seen != NULL && !seen(context, record->element)) {
+				unseen = 1;
+				break;
+			}
 			rest = ceil((motions->turn_at - now) * 1000.0);
 			return rest < 1.0 ? 1 : (rest > 1000.0 ? 1000 : (int)rest);
 		}
 	}
-	return 0;
+	return unseen ? -1 : 0;
 }
 
 /* A layout begins: the records made from now on are of its epoch. */

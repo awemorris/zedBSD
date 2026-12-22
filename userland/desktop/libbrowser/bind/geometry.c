@@ -2578,6 +2578,12 @@ bind_note_scroll(
 		window = ((struct dom_document *)target)->view;
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
+
+	/* The animations that only turn and were all out of sight may come into it: they are asked to take their step again. */
+	if (window->turns_unseen) {
+		window->turns_unseen = 0;
+		(void)bind_animation_sync(window, 5, NULL, NULL, 0.0, 0.0, 0.0);
+	}
 	status = geometry_scroll_add(window, target, BIND_SCROLL_EVENT);
 	if (status == 0 && !user) {
 		if (geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index))

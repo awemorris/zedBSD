@@ -554,6 +554,8 @@ struct bind_window {
 	/* The number of the pass of the page's layouts the transition events are on, and whether the prelude has transitions running. */
 	uint32_t transition_pass;
 	int transition_live;
+	/* The animations that only turn stopped their steps as all of them were out of sight (a scroll asks for their steps again). */
+	int turns_unseen;
 	/* The prelude's function that tells the media query lists whose result changed (NULL until the prelude sets it). */
 	struct vm_cell *media_query_hook;
 	/* The prelude's function that fires visualViewport's resize event (NULL until the prelude sets it). */
