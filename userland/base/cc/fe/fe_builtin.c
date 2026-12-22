@@ -224,7 +224,95 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__atomic_thread_fence", FE_BUILTIN_ATOMIC_THREAD_FENCE, 1 },
 	{ "__atomic_signal_fence", FE_BUILTIN_ATOMIC_SIGNAL_FENCE, 1 },
 	{ "__atomic_always_lock_free", FE_BUILTIN_ATOMIC_IS_LOCK_FREE, 2 },
-	{ "__atomic_is_lock_free", FE_BUILTIN_ATOMIC_IS_LOCK_FREE, 2 }
+	{ "__atomic_is_lock_free", FE_BUILTIN_ATOMIC_IS_LOCK_FREE, 2 },
+	{ "__builtin_clz", FE_BUILTIN_CLZ, 1 },
+	{ "__builtin_clzl", FE_BUILTIN_CLZL, 1 },
+	{ "__builtin_clzll", FE_BUILTIN_CLZLL, 1 },
+	{ "__builtin_ctz", FE_BUILTIN_CTZ, 1 },
+	{ "__builtin_ctzl", FE_BUILTIN_CTZL, 1 },
+	{ "__builtin_ctzll", FE_BUILTIN_CTZLL, 1 },
+	{ "__builtin_popcount", FE_BUILTIN_POPCOUNT, 1 },
+	{ "__builtin_popcountl", FE_BUILTIN_POPCOUNTL, 1 },
+	{ "__builtin_popcountll", FE_BUILTIN_POPCOUNTLL, 1 },
+	{ "__builtin_parity", FE_BUILTIN_PARITY, 1 },
+	{ "__builtin_parityl", FE_BUILTIN_PARITYL, 1 },
+	{ "__builtin_parityll", FE_BUILTIN_PARITYLL, 1 },
+	{ "__builtin_ffs", FE_BUILTIN_FFS, 1 },
+	{ "__builtin_ffsl", FE_BUILTIN_FFSL, 1 },
+	{ "__builtin_ffsll", FE_BUILTIN_FFSLL, 1 },
+	{ "__builtin_memcpy", FE_BUILTIN_MEMCPY, 3 },
+	{ "__builtin_memmove", FE_BUILTIN_MEMMOVE, 3 },
+	{ "__builtin_memset", FE_BUILTIN_MEMSET, 3 },
+	{ "__builtin_memcmp", FE_BUILTIN_MEMCMP, 3 },
+	{ "__builtin_memchr", FE_BUILTIN_MEMCHR, 3 },
+	{ "__builtin_strlen", FE_BUILTIN_STRLEN, 1 },
+	{ "__builtin_strcmp", FE_BUILTIN_STRCMP, 2 },
+	{ "__builtin_strncmp", FE_BUILTIN_STRNCMP, 3 },
+	{ "__builtin_strcpy", FE_BUILTIN_STRCPY, 2 },
+	{ "__builtin_strncpy", FE_BUILTIN_STRNCPY, 3 },
+	{ "__builtin_strcat", FE_BUILTIN_STRCAT, 2 },
+	{ "__builtin_strncat", FE_BUILTIN_STRNCAT, 3 },
+	{ "__builtin_strchr", FE_BUILTIN_STRCHR, 2 },
+	{ "__builtin_strrchr", FE_BUILTIN_STRRCHR, 2 },
+	{ "__builtin_strstr", FE_BUILTIN_STRSTR, 2 },
+	{ "__builtin_strspn", FE_BUILTIN_STRSPN, 2 },
+	{ "__builtin_strcspn", FE_BUILTIN_STRCSPN, 2 },
+	{ "__builtin_strpbrk", FE_BUILTIN_STRPBRK, 2 }
+};
+
+/*
+ * The kinds of type that the functions of <string.h> use in their prototypes.
+ */
+enum library_kind {
+	LIBRARY_NONE,
+	LIBRARY_VOID_POINTER,
+	LIBRARY_CONST_VOID_POINTER,
+	LIBRARY_CHAR_POINTER,
+	LIBRARY_CONST_CHAR_POINTER,
+	LIBRARY_SIZE,
+	LIBRARY_INT
+};
+
+/*
+ * The most arguments of a function of the library table.
+ */
+#define LIBRARY_MAX_ARGUMENTS 3
+
+/*
+ * One function of <string.h> that is also a builtin: the builtin, the name of
+ * the function it calls, and the types of its result and its arguments.
+ */
+struct library_entry {
+	enum fe_builtin builtin;
+	const char *name;
+	enum library_kind result;
+	enum library_kind arguments[LIBRARY_MAX_ARGUMENTS];
+};
+
+/*
+ * The functions of <string.h> that the builtins of the same names call.
+ *
+ * The table is read-only and lives for the whole run.
+ */
+static const struct library_entry library_table[] = {
+	{ FE_BUILTIN_MEMCPY, "memcpy", LIBRARY_VOID_POINTER, { LIBRARY_VOID_POINTER, LIBRARY_CONST_VOID_POINTER, LIBRARY_SIZE } },
+	{ FE_BUILTIN_MEMMOVE, "memmove", LIBRARY_VOID_POINTER, { LIBRARY_VOID_POINTER, LIBRARY_CONST_VOID_POINTER, LIBRARY_SIZE } },
+	{ FE_BUILTIN_MEMSET, "memset", LIBRARY_VOID_POINTER, { LIBRARY_VOID_POINTER, LIBRARY_INT, LIBRARY_SIZE } },
+	{ FE_BUILTIN_MEMCMP, "memcmp", LIBRARY_INT, { LIBRARY_CONST_VOID_POINTER, LIBRARY_CONST_VOID_POINTER, LIBRARY_SIZE } },
+	{ FE_BUILTIN_MEMCHR, "memchr", LIBRARY_VOID_POINTER, { LIBRARY_CONST_VOID_POINTER, LIBRARY_INT, LIBRARY_SIZE } },
+	{ FE_BUILTIN_STRLEN, "strlen", LIBRARY_SIZE, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRCMP, "strcmp", LIBRARY_INT, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRNCMP, "strncmp", LIBRARY_INT, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_SIZE } },
+	{ FE_BUILTIN_STRCPY, "strcpy", LIBRARY_CHAR_POINTER, { LIBRARY_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRNCPY, "strncpy", LIBRARY_CHAR_POINTER, { LIBRARY_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_SIZE } },
+	{ FE_BUILTIN_STRCAT, "strcat", LIBRARY_CHAR_POINTER, { LIBRARY_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRNCAT, "strncat", LIBRARY_CHAR_POINTER, { LIBRARY_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_SIZE } },
+	{ FE_BUILTIN_STRCHR, "strchr", LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_INT, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRRCHR, "strrchr", LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_INT, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRSTR, "strstr", LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRSPN, "strspn", LIBRARY_SIZE, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRCSPN, "strcspn", LIBRARY_SIZE, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRPBRK, "strpbrk", LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } }
 };
 
 /*
@@ -282,6 +370,18 @@ static int is_failed_operand(const struct fe_ctx *ctx, const struct fe_expr *exp
 static int type_arguments(struct fe_ctx *ctx, struct fe_expr *call, int as_values);
 static struct fe_expr *convert_integer_argument(struct fe_ctx *ctx, struct fe_expr *call, unsigned index, const struct fe_type *type);
 static struct fe_expr *builtin_bswap(struct fe_ctx *ctx, struct fe_expr *call, enum fe_type_kind kind);
+static struct fe_expr *builtin_bits(struct fe_ctx *ctx, struct fe_expr *call);
+static int bits_fold(struct fe_ctx *ctx, const struct fe_expr *call, uint64_t *folded);
+static struct fe_expr *builtin_library(struct fe_ctx *ctx, struct fe_expr *call);
+static const struct library_entry *library_find(enum fe_builtin builtin);
+static const struct fe_type *library_type(struct fe_ctx *ctx, enum library_kind kind);
+static enum ir_ext library_ext(struct fe_ctx *ctx, const struct fe_type *type);
+static int irgen_bits(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static struct ir_operand bits_popcount(struct fe_irgen *gen, enum ir_type type, struct ir_operand operand);
+static struct ir_operand bits_binary(struct fe_irgen *gen, enum ir_op op, enum ir_type type, struct ir_operand left, struct ir_operand right);
+static struct ir_operand bits_trailing(struct fe_irgen *gen, enum ir_type type, struct ir_operand operand);
+static int irgen_library(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static int irgen_library_block(struct fe_irgen *gen, const struct fe_expr *call, uint64_t length, struct fe_value *value);
 static struct fe_expr *float_special(struct fe_ctx *ctx, struct fe_expr *call, enum fe_float_const_type type, int is_nan);
 static struct fe_expr *builtin_alloca(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_expect(struct fe_ctx *ctx, struct fe_expr *call);
@@ -680,6 +780,45 @@ fe_builtin_sema(
 		node = builtin_overflow(ctx, call);
 		break;
 
+	case FE_BUILTIN_CLZ:
+	case FE_BUILTIN_CLZL:
+	case FE_BUILTIN_CLZLL:
+	case FE_BUILTIN_CTZ:
+	case FE_BUILTIN_CTZL:
+	case FE_BUILTIN_CTZLL:
+	case FE_BUILTIN_POPCOUNT:
+	case FE_BUILTIN_POPCOUNTL:
+	case FE_BUILTIN_POPCOUNTLL:
+	case FE_BUILTIN_PARITY:
+	case FE_BUILTIN_PARITYL:
+	case FE_BUILTIN_PARITYLL:
+	case FE_BUILTIN_FFS:
+	case FE_BUILTIN_FFSL:
+	case FE_BUILTIN_FFSLL:
+		node = builtin_bits(ctx, call);
+		break;
+
+	case FE_BUILTIN_MEMCPY:
+	case FE_BUILTIN_MEMMOVE:
+	case FE_BUILTIN_MEMSET:
+	case FE_BUILTIN_MEMCMP:
+	case FE_BUILTIN_MEMCHR:
+	case FE_BUILTIN_STRLEN:
+	case FE_BUILTIN_STRCMP:
+	case FE_BUILTIN_STRNCMP:
+	case FE_BUILTIN_STRCPY:
+	case FE_BUILTIN_STRNCPY:
+	case FE_BUILTIN_STRCAT:
+	case FE_BUILTIN_STRNCAT:
+	case FE_BUILTIN_STRCHR:
+	case FE_BUILTIN_STRRCHR:
+	case FE_BUILTIN_STRSTR:
+	case FE_BUILTIN_STRSPN:
+	case FE_BUILTIN_STRCSPN:
+	case FE_BUILTIN_STRPBRK:
+		node = builtin_library(ctx, call);
+		break;
+
 	case FE_BUILTIN_ATOMIC_LOAD:
 	case FE_BUILTIN_ATOMIC_STORE:
 	case FE_BUILTIN_ATOMIC_EXCHANGE:
@@ -800,6 +939,47 @@ fe_builtin_irgen(
 	case FE_BUILTIN_MUL_OVERFLOW:
 		/* The result and whether it overflowed are computed on 64-bit numbers. */
 		status = irgen_overflow(gen, call, value);
+		break;
+
+	case FE_BUILTIN_CLZ:
+	case FE_BUILTIN_CLZL:
+	case FE_BUILTIN_CLZLL:
+	case FE_BUILTIN_CTZ:
+	case FE_BUILTIN_CTZL:
+	case FE_BUILTIN_CTZLL:
+	case FE_BUILTIN_POPCOUNT:
+	case FE_BUILTIN_POPCOUNTL:
+	case FE_BUILTIN_POPCOUNTLL:
+	case FE_BUILTIN_PARITY:
+	case FE_BUILTIN_PARITYL:
+	case FE_BUILTIN_PARITYLL:
+	case FE_BUILTIN_FFS:
+	case FE_BUILTIN_FFSL:
+	case FE_BUILTIN_FFSLL:
+		/* The count is made of shifts, masks and sums, which every target has. */
+		status = irgen_bits(gen, call, value);
+		break;
+
+	case FE_BUILTIN_MEMCPY:
+	case FE_BUILTIN_MEMMOVE:
+	case FE_BUILTIN_MEMSET:
+	case FE_BUILTIN_MEMCMP:
+	case FE_BUILTIN_MEMCHR:
+	case FE_BUILTIN_STRLEN:
+	case FE_BUILTIN_STRCMP:
+	case FE_BUILTIN_STRNCMP:
+	case FE_BUILTIN_STRCPY:
+	case FE_BUILTIN_STRNCPY:
+	case FE_BUILTIN_STRCAT:
+	case FE_BUILTIN_STRNCAT:
+	case FE_BUILTIN_STRCHR:
+	case FE_BUILTIN_STRRCHR:
+	case FE_BUILTIN_STRSTR:
+	case FE_BUILTIN_STRSPN:
+	case FE_BUILTIN_STRCSPN:
+	case FE_BUILTIN_STRPBRK:
+		/* The function of the library is called, or a block is copied or filled. */
+		status = irgen_library(gen, call, value);
 		break;
 
 	case FE_BUILTIN_UNREACHABLE:
@@ -2718,6 +2898,590 @@ irgen_bswap(
 	value->operand = merged;
 
 	/* Succeeded: the swapped value. */
+	return 0;
+}
+
+/*
+ * Types __builtin_clz, __builtin_ctz, __builtin_popcount, __builtin_parity and __builtin_ffs, each with the L and LL forms.
+ *
+ * The argument is converted to the unsigned type of the form (the int type of
+ * the form for ffs) and the result is an int.  A call whose argument is a
+ * constant is folded to an int constant, except clz and ctz of zero, which
+ * have no value and are left to run time.
+ */
+static struct fe_expr *
+builtin_bits(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	static const enum fe_type_kind unsigned_kinds[3] = { FE_TY_UINT, FE_TY_ULONG, FE_TY_ULLONG };
+	static const enum fe_type_kind signed_kinds[3] = { FE_TY_INT, FE_TY_LONG, FE_TY_LLONG };
+	struct fe_expr *converted;
+	struct fe_expr *node;
+	const struct fe_type *type;
+	uint64_t folded;
+	unsigned offset;
+	unsigned family;
+	unsigned size;
+	int is_folded;
+
+	/* The builtins of one family are three in a row: plain, L and LL. */
+	offset = (unsigned)call->builtin - (unsigned)FE_BUILTIN_CLZ;
+	family = offset / 3;
+	size = offset % 3;
+
+	/* The argument is converted to the type of the form. */
+	if (family == 4)
+		type = ctx->basic[signed_kinds[size]];
+	else
+		type = ctx->basic[unsigned_kinds[size]];
+
+	converted = convert_integer_argument(ctx, call, 0, type);
+	if (converted == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The count is an int. */
+	call->args[0] = converted;
+	call->type = ctx->basic[FE_TY_INT];
+	call->is_lvalue = 0;
+
+	/* A constant argument gives a constant, which an array size or an enumerator may use. */
+	is_folded = bits_fold(ctx, call, &folded);
+	if (is_folded != 0) {
+		call->kind = FE_E_INT;
+		call->int_type = FE_ICT_INT;
+		call->int_value = folded;
+		call->args = NULL;
+		call->arg_count = 0;
+	}
+
+	/* Succeeded: the typed call, or the constant. */
+	return call;
+}
+
+/*
+ * Folds a bit builtin whose argument is a constant: 1 and the value in *folded, or 0 when the call stays.
+ */
+static int
+bits_fold(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	uint64_t *folded)
+{
+	static const enum zc_ctype ctypes[3] = { ZC_CT_INT, ZC_CT_LONG, ZC_CT_LONG_LONG };
+	struct fe_const constant;
+	uint64_t x;
+	unsigned offset;
+	unsigned family;
+	unsigned width;
+	unsigned bit;
+	unsigned count;
+	int is_constant;
+	int status;
+
+	/* Only an integer constant is folded. */
+	is_constant = fe_const_probe(ctx, call->args[0]);
+	if (is_constant == 0)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[0], FE_CONST_INTEGRAL, &constant);
+	if (status != 1 || constant.kind != FE_CONST_INT)
+		return 0;
+
+	/* The value is cut to the width of the type. */
+	offset = (unsigned)call->builtin - (unsigned)FE_BUILTIN_CLZ;
+	family = offset / 3;
+	width = (unsigned)ctx->target->size[ctypes[offset % 3]] * 8;
+	x = constant.bits;
+	if (width < 64)
+		x &= ((uint64_t)1 << width) - 1;
+
+	/* The count of leading and trailing zeros of zero has no value. */
+	if (x == 0 && (family == 0 || family == 1))
+		return 0;
+
+	/* Counts the bits that matter. */
+	count = 0;
+	switch (family) {
+	case 0:
+		for (bit = width; bit > 0 && ((x >> (bit - 1)) & 1) == 0; bit--)
+			count++;
+
+		break;
+
+	case 1:
+		for (bit = 0; bit < width && ((x >> bit) & 1) == 0; bit++)
+			count++;
+
+		break;
+
+	case 2:
+	case 3:
+		for (bit = 0; bit < width; bit++)
+			count += (unsigned)((x >> bit) & 1);
+
+		if (family == 3)
+			count &= 1;
+
+		break;
+
+	default:
+		/* The place of the lowest set bit, counted from one; zero for zero. */
+		if (x != 0) {
+			for (bit = 0; ((x >> bit) & 1) == 0; bit++)
+				;
+
+			count = bit + 1;
+		}
+
+		break;
+	}
+
+	/* Succeeded: the folded count. */
+	*folded = count;
+	return 1;
+}
+
+/*
+ * Finds the entry of the library table that a builtin calls, or NULL.
+ */
+static const struct library_entry *
+library_find(
+	enum fe_builtin builtin)
+{
+	size_t count;
+	size_t index;
+
+	/* Compares the builtin with each entry. */
+	count = sizeof(library_table) / sizeof(library_table[0]);
+	for (index = 0; index < count; index++) {
+		if (library_table[index].builtin == builtin)
+			return &library_table[index];
+	}
+
+	/* The builtin is not a function of the library. */
+	return NULL;
+}
+
+/*
+ * Makes the type of a kind of the library table.
+ */
+static const struct fe_type *
+library_type(
+	struct fe_ctx *ctx,
+	enum library_kind kind)
+{
+	const struct fe_type *base;
+
+	/* The integers. */
+	if (kind == LIBRARY_SIZE)
+		return ctx->size_type;
+
+	if (kind == LIBRARY_INT)
+		return ctx->basic[FE_TY_INT];
+
+	/* A pointer to void or to char, with const for the kinds that say so. */
+	base = ctx->basic[FE_TY_CHAR];
+	if (kind == LIBRARY_VOID_POINTER || kind == LIBRARY_CONST_VOID_POINTER)
+		base = ctx->basic[FE_TY_VOID];
+
+	if (kind == LIBRARY_CONST_VOID_POINTER || kind == LIBRARY_CONST_CHAR_POINTER)
+		base = fe_type_qualified(ctx, base, FE_QUAL_CONST);
+
+	return fe_type_pointer(ctx, base);
+}
+
+/*
+ * Types a builtin that stands for a function of <string.h>.
+ *
+ * Each argument is converted as the prototype of the function says, so the
+ * call needs no declaration and gives the type of the function's result.
+ */
+static struct fe_expr *
+builtin_library(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	const struct library_entry *entry;
+	struct fe_expr *converted;
+	struct fe_expr *node;
+	unsigned index;
+	int failed;
+
+	entry = library_find(call->builtin);
+	if (entry == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* Converts the arguments in order, whether or not an earlier one failed. */
+	failed = 0;
+	for (index = 0; index < call->arg_count && index < LIBRARY_MAX_ARGUMENTS; index++) {
+		converted = fe_sema_assign_convert(ctx, call->args[index], library_type(ctx, entry->arguments[index]), "argument");
+		if (is_failed_operand(ctx, converted) != 0)
+			failed = 1;
+
+		call->args[index] = converted;
+	}
+
+	if (failed != 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The call has the type of the result of the function. */
+	call->type = library_type(ctx, entry->result);
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Returns the extension an argument or a result of this type gets when it is narrower than a register: the sign for a signed integer, zeros for an unsigned one.
+ */
+static enum ir_ext
+library_ext(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	enum ir_type ir_type;
+	int is_integer;
+	int is_signed;
+
+	/* Only an integer narrower than 64 bits is widened. */
+	is_integer = fe_type_is_integer(type);
+	if (is_integer == 0)
+		return IR_EXT_NONE;
+
+	ir_type = fe_type_ir(ctx, type);
+	if (ir_type != IR_I8 && ir_type != IR_I16 && ir_type != IR_I32)
+		return IR_EXT_NONE;
+
+	/* The sign of the type says which. */
+	is_signed = fe_type_is_signed(ctx, type);
+	if (is_signed != 0)
+		return IR_EXT_SIGN;
+
+	return IR_EXT_ZERO;
+}
+
+/*
+ * Emits a binary operation and returns its result as an operand.
+ */
+static struct ir_operand
+bits_binary(
+	struct fe_irgen *gen,
+	enum ir_op op,
+	enum ir_type type,
+	struct ir_operand left,
+	struct ir_operand right)
+{
+	ir_vreg vreg;
+
+	vreg = ir_emit_binary(&gen->builder, op, type, left, right);
+	return ir_opd_vreg(vreg);
+}
+
+/*
+ * Emits the number of set bits of operand, a register of type: the sum of the bits is made by adding the halves of ever wider fields, with no multiplication.
+ *
+ * The result is a register of the same type.
+ */
+static struct ir_operand
+bits_popcount(
+	struct fe_irgen *gen,
+	enum ir_type type,
+	struct ir_operand operand)
+{
+	struct ir_operand x;
+	struct ir_operand t;
+	struct ir_operand a;
+	struct ir_operand b;
+	int64_t m1;
+	int64_t m2;
+	int64_t m4;
+
+	/* The masks of the fields of 1, 2 and 4 bits. */
+	m1 = 0x55555555;
+	m2 = 0x33333333;
+	m4 = 0x0f0f0f0f;
+	if (type == IR_I64) {
+		m1 = (int64_t)(((uint64_t)0x55555555UL << 32) | 0x55555555UL);
+		m2 = (int64_t)(((uint64_t)0x33333333UL << 32) | 0x33333333UL);
+		m4 = (int64_t)(((uint64_t)0x0f0f0f0fUL << 32) | 0x0f0f0f0fUL);
+	}
+
+	/* Each field of 2 bits holds the count of its 2 bits. */
+	t = bits_binary(gen, IR_LSHR, type, operand, ir_opd_imm(1));
+	t = bits_binary(gen, IR_AND, type, t, ir_opd_imm(m1));
+	x = bits_binary(gen, IR_SUB, type, operand, t);
+
+	/* Each field of 4 bits holds the count of its 4 bits. */
+	a = bits_binary(gen, IR_AND, type, x, ir_opd_imm(m2));
+	b = bits_binary(gen, IR_LSHR, type, x, ir_opd_imm(2));
+	b = bits_binary(gen, IR_AND, type, b, ir_opd_imm(m2));
+	x = bits_binary(gen, IR_ADD, type, a, b);
+
+	/* Each byte holds the count of its bits. */
+	t = bits_binary(gen, IR_LSHR, type, x, ir_opd_imm(4));
+	x = bits_binary(gen, IR_ADD, type, x, t);
+	x = bits_binary(gen, IR_AND, type, x, ir_opd_imm(m4));
+
+	/* The bytes are added into the lowest one. */
+	t = bits_binary(gen, IR_LSHR, type, x, ir_opd_imm(8));
+	x = bits_binary(gen, IR_ADD, type, x, t);
+	t = bits_binary(gen, IR_LSHR, type, x, ir_opd_imm(16));
+	x = bits_binary(gen, IR_ADD, type, x, t);
+	if (type == IR_I64) {
+		t = bits_binary(gen, IR_LSHR, type, x, ir_opd_imm(32));
+		x = bits_binary(gen, IR_ADD, type, x, t);
+	}
+
+	/* Succeeded: the count is in the low byte. */
+	return bits_binary(gen, IR_AND, type, x, ir_opd_imm(0xff));
+}
+
+/*
+ * Emits the number of trailing zero bits of operand, a register of type, that is not zero: the bits below the lowest set bit are marked and counted.
+ *
+ * For zero every bit is marked, and the result is the width of the type.
+ */
+static struct ir_operand
+bits_trailing(
+	struct fe_irgen *gen,
+	enum ir_type type,
+	struct ir_operand operand)
+{
+	struct ir_operand below;
+	struct ir_operand inverted;
+	ir_vreg vreg;
+
+	/* x - 1 turns the lowest set bit and the zeros below it over; with the inverse of x only the zeros below remain. */
+	vreg = ir_emit_unary(&gen->builder, IR_NOT, type, operand);
+	inverted = ir_opd_vreg(vreg);
+	below = bits_binary(gen, IR_SUB, type, operand, ir_opd_imm(1));
+	below = bits_binary(gen, IR_AND, type, inverted, below);
+
+	/* Succeeded: the number of marked bits. */
+	return bits_popcount(gen, type, below);
+}
+
+/*
+ * Generates the count of a bit builtin with integer operations of the IR, which every target has.
+ *
+ * The leading zeros are the inverse of the value with all bits below its
+ * highest set bit smeared on, counted; the trailing zeros are counted by
+ * bits_trailing; ffs adds one and gives zero for zero.
+ */
+static int
+irgen_bits(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	struct fe_value argument;
+	struct ir_operand x;
+	struct ir_operand result;
+	struct ir_operand t;
+	struct ir_operand mask;
+	enum ir_type type;
+	unsigned shift;
+	unsigned family;
+	ir_vreg vreg;
+	int status;
+
+	/* The argument was converted to the type of the form. */
+	status = fe_irgen_rvalue(gen, call->args[0], &argument);
+	if (status != 0)
+		return -1;
+
+	atomic_open_block(gen);
+
+	/* The back ends take a register as the first operand of an operation that is not commutative. */
+	type = fe_type_ir(gen->ctx, call->args[0]->type);
+	x = argument.operand;
+	if (x.kind != IR_OPD_VREG) {
+		vreg = ir_emit_copy(&gen->builder, type, x);
+		x = ir_opd_vreg(vreg);
+	}
+
+	family = ((unsigned)call->builtin - (unsigned)FE_BUILTIN_CLZ) / 3;
+	switch (family) {
+	case 0:
+		/* The bits below the highest set bit are set, and the zeros that remain are the leading ones. */
+		result = x;
+		for (shift = 1; shift < (type == IR_I64 ? 64U : 32U); shift *= 2) {
+			t = bits_binary(gen, IR_LSHR, type, result, ir_opd_imm(shift));
+			result = bits_binary(gen, IR_OR, type, result, t);
+		}
+
+		vreg = ir_emit_unary(&gen->builder, IR_NOT, type, result);
+		result = bits_popcount(gen, type, ir_opd_vreg(vreg));
+		break;
+
+	case 1:
+		result = bits_trailing(gen, type, x);
+		break;
+
+	case 2:
+		result = bits_popcount(gen, type, x);
+		break;
+
+	case 3:
+		result = bits_popcount(gen, type, x);
+		result = bits_binary(gen, IR_AND, type, result, ir_opd_imm(1));
+		break;
+
+	default:
+		result = bits_trailing(gen, type, x);
+		break;
+	}
+
+	/* The count is an int. */
+	if (type == IR_I64) {
+		vreg = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I32, IR_I64, result);
+		result = ir_opd_vreg(vreg);
+	}
+
+	/* ffs is the count plus one, and zero for zero. */
+	if (family == 4) {
+		vreg = ir_emit_compare(&gen->builder, IR_ICMP, IR_NE, type, x, ir_opd_imm(0));
+		vreg = ir_emit_unary(&gen->builder, IR_NEG, IR_I32, ir_opd_vreg(vreg));
+		mask = ir_opd_vreg(vreg);
+		result = bits_binary(gen, IR_ADD, IR_I32, result, ir_opd_imm(1));
+		result = bits_binary(gen, IR_AND, IR_I32, result, mask);
+	}
+
+	atomic_set_scalar(value, IR_I32, result);
+
+	/* Succeeded: the count. */
+	return 0;
+}
+
+/*
+ * Generates a memcpy or memset of a constant length as a block copy or fill.
+ *
+ * The alignment is 1, so a target that cannot access unaligned memory copies
+ * byte by byte.  The value is the destination.
+ */
+static int
+irgen_library_block(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	uint64_t length,
+	struct fe_value *value)
+{
+	struct fe_value destination;
+	struct fe_value other;
+	struct ir_operand address;
+	enum ir_type pointer_type;
+	ir_vreg vreg;
+	int status;
+
+	/* The arguments are evaluated from left to right. */
+	status = fe_irgen_rvalue(gen, call->args[0], &destination);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, call->args[1], &other);
+	if (status != 0)
+		return -1;
+
+	atomic_open_block(gen);
+
+	/* The destination is a register, which is also the value of the call. */
+	pointer_type = ir_pointer_type(gen->module);
+	address = destination.operand;
+	if (address.kind != IR_OPD_VREG) {
+		vreg = ir_emit_copy(&gen->builder, pointer_type, address);
+		address = ir_opd_vreg(vreg);
+	}
+
+	/* A zero length does nothing. */
+	if (length != 0) {
+		if (call->builtin == FE_BUILTIN_MEMCPY) {
+			/* The source is a register too. */
+			if (other.operand.kind != IR_OPD_VREG) {
+				vreg = ir_emit_copy(&gen->builder, pointer_type, other.operand);
+				other.operand = ir_opd_vreg(vreg);
+			}
+
+			ir_emit_memcpy(&gen->builder, address, other.operand, length, 1);
+		} else {
+			ir_emit_memset(&gen->builder, address, other.operand, length, 1);
+		}
+	}
+
+	atomic_set_scalar(value, pointer_type, address);
+
+	/* Succeeded: the block is copied or filled. */
+	return 0;
+}
+
+/*
+ * Generates a builtin that stands for a function of <string.h>: a call of the function of the same name.
+ *
+ * The functions are the ones of the library; the symbol is the undefined
+ * external of the module, and is the same one a declaration in <string.h>
+ * makes.
+ */
+static int
+irgen_library(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	const struct library_entry *entry;
+	struct fe_value argument;
+	struct fe_const length;
+	struct ir_call *ir_call;
+	uint32_t number;
+	unsigned index;
+	ir_vreg result;
+	int status;
+
+	entry = library_find(call->builtin);
+	if (entry == NULL)
+		return -1;
+
+	/* memcpy and memset of a constant length are done in place. */
+	if (call->builtin == FE_BUILTIN_MEMCPY || call->builtin == FE_BUILTIN_MEMSET) {
+		status = fe_const_eval(gen->ctx, call->args[2], FE_CONST_INTEGRAL, &length);
+		if (status == 1 && length.kind == FE_CONST_INT)
+			return irgen_library_block(gen, call, length.bits, value);
+	}
+
+	/* The arguments are read from left to right. */
+	ir_call = ir_call_new(gen->module, call->arg_count);
+	for (index = 0; index < call->arg_count; index++) {
+		status = fe_irgen_rvalue(gen, call->args[index], &argument);
+		if (status != 0)
+			return -1;
+
+		ir_call->args[index].value = argument.operand;
+		ir_call->args[index].type = fe_type_ir(gen->ctx, call->args[index]->type);
+		ir_call->args[index].ext = library_ext(gen->ctx, call->args[index]->type);
+	}
+
+	atomic_open_block(gen);
+
+	/* The function is an undefined external symbol of the module. */
+	number = ir_symbol_get(gen->module, entry->name, IR_SYM_FUNCTION);
+	ir_call->callee = ir_opd_global(number, 0);
+	ir_call->arg_count = call->arg_count;
+	ir_call->fixed_count = call->arg_count;
+	ir_call->variadic = 0;
+	ir_call->unprototyped = 0;
+	ir_call->ret_type = fe_type_ir(gen->ctx, call->type);
+	ir_call->ret_ext = library_ext(gen->ctx, call->type);
+
+	result = ir_emit_call(&gen->builder, ir_call);
+	atomic_set_scalar(value, ir_call->ret_type, ir_opd_vreg(result));
+
+	/* Succeeded: the result of the call. */
 	return 0;
 }
 

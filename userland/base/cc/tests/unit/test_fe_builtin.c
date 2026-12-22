@@ -1929,6 +1929,159 @@ test_has_attribute_list(void)
 }
 
 /*
+ * Checks the bit-count builtins (clz, ctz, popcount, parity, ffs) and the builtins that stand for the functions of <string.h>: their types, their
+ * mistakes, their values in the interpreter on a target with a 64-bit long and on one with a 32-bit long, the folding of a constant argument, and the
+ * IR they make (an expansion with no call for the counts, a block copy for a memcpy of constant length and a call of the function otherwise).
+ */
+static void
+test_builtin_bits_and_library(void)
+{
+	static const char bits_declarations[] =
+		"volatile unsigned u;\n"
+		"volatile unsigned long ul;\n"
+		"volatile unsigned long long ull;\n"
+		"volatile int i;\n"
+		"volatile long l;\n"
+		"volatile long long ll;\n";
+	static const char *const bits_sources[3] = {
+		"int main(void) {\n"
+		"\tu = 1; if (__builtin_clz(u) != 31) return 1;\n"
+		"\tu = 0x80000000u; if (__builtin_clz(u) != 0) return 2;\n"
+		"\tull = 1; if (__builtin_clzll(ull) != 63) return 3;\n"
+		"\tul = 1; if (__builtin_clzl(ul) != (int)(8 * sizeof(long)) - 1) return 4;\n"
+		"\tu = 8; if (__builtin_ctz(u) != 3) return 5;\n"
+		"\tull = 1ull << 40; if (__builtin_ctzll(ull) != 40) return 6;\n"
+		"\treturn 0;\n"
+		"}\n",
+		"int main(void) {\n"
+		"\tu = 0xffu; if (__builtin_popcount(u) != 8) return 7;\n"
+		"\tull = ~0ull; if (__builtin_popcountll(ull) != 64) return 8;\n"
+		"\tu = 7; if (__builtin_parity(u) != 1) return 9;\n"
+		"\tull = 3; if (__builtin_parityll(ull) != 0) return 10;\n"
+		"\ti = 0; if (__builtin_ffs(i) != 0) return 11;\n"
+		"\ti = -2147483647 - 1; if (__builtin_ffs(i) != 32) return 12;\n"
+		"\treturn 0;\n"
+		"}\n",
+		"int main(void) {\n"
+		"\tll = (long long)(1ull << 63); if (__builtin_ffsll(ll) != 64) return 13;\n"
+		"\tl = 0; if (__builtin_ffsl(l) != 0) return 14;\n"
+		"\tu = 0; if (__builtin_clz(u) != 32 || __builtin_ctz(u) != 32) return 15;\n"
+		"\tul = 12; if (__builtin_ctzl(ul) != 2 || __builtin_popcountl(ul) != 2) return 16;\n"
+		"\tl = 40; if (__builtin_ffsl(l) != 4) return 17;\n"
+		"\tull = 0x0123456789abcdefull; if (__builtin_popcountll(ull) != 32 || __builtin_clzll(ull) != 7 || __builtin_ctzll(ull) != 0) return 18;\n"
+		"\treturn 0;\n"
+		"}\n"
+	};
+	static const char library_source[] =
+		"volatile unsigned long n;\n"
+		"int main(void) {\n"
+		"\tunsigned char b[9] = { 1, 2, 3, 4, 5, 6, 7, 8, 9 };\n"
+		"\tunsigned char c[9];\n"
+		"\tunsigned long v;\n"
+		"\t__builtin_memcpy(&v, b + 1, 8);\n"
+		"\tif (v != 0x0908070605040302ul) return 1;\n"
+		"\tn = 5; __builtin_memcpy(c, b, n);\n"
+		"\tif (c[4] != 5) return 2;\n"
+		"\tn = 9; __builtin_memset(c, 7, n);\n"
+		"\tif (c[8] != 7) return 3;\n"
+		"\t__builtin_memset(c, 0, 4);\n"
+		"\tif (c[3] != 0 || c[4] != 7) return 4;\n"
+		"\tif (__builtin_strlen(\"abc\") != 3) return 5;\n"
+		"\treturn 0;\n"
+		"}\n";
+	static const char declared_source[] =
+		"void *memcpy(void *, const void *, unsigned long);\n"
+		"int main(void) {\n"
+		"\tunsigned char b[9] = { 1, 2, 3, 4, 5, 6, 7, 8, 9 };\n"
+		"\tunsigned long v;\n"
+		"\t__builtin_memcpy(&v, b + 1, 8);\n"
+		"\tmemcpy(&v, b, 8);\n"
+		"\treturn v == 0x0807060504030201ul ? 0 : 1;\n"
+		"}\n";
+	static const char *const targets[] = { "x86_64", "i386" };
+	struct fe_test_unit unit;
+	size_t index;
+	size_t part;
+	char source[1024];
+	uint32_t symbol;
+	int exit_status;
+	int status;
+
+	/* The counts are ints, and the functions have the types their prototypes give. */
+	check_expression_type("x86_64", "", "__builtin_clz(1u)", "int");
+	check_expression_type("x86_64", "", "__builtin_popcountll(1ull)", "int");
+	check_expression_type("x86_64", "", "__builtin_ffs(1)", "int");
+	check_expression_type("x86_64", "", "__builtin_strlen(\"ab\")", "unsigned long");
+	check_expression_type("x86_64", "", "__builtin_memcpy((void *)0, (void *)0, 1)", "pointer to void");
+	check_expression_type("x86_64", "", "__builtin_strchr(\"a\", 'a')", "pointer to char");
+	check_expression_type("x86_64", "", "__builtin_memcmp((void *)0, (void *)0, 1)", "int");
+
+	/* A wrong number or kind of arguments is one mistake. */
+	CHECK_U64(errors_of("x86_64", "int f(void) { return __builtin_clz(); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "int f(void) { return __builtin_clz(1, 2); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "int f(void) { return __builtin_clz(1.5); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(void *p, void *q) { __builtin_memcpy(p, q); }\n", 0), 1);
+
+	/* A constant argument folds, so the count may be an array size or an enumerator. */
+	CHECK_U64(errors_of("x86_64", "static int a[__builtin_ctz(8u) == 3 ? 1 : -1]; enum { E = __builtin_popcount(0xf0u) };\n", 0), 0);
+	CHECK_U64(errors_of("x86_64", "static int a[__builtin_clz(1u) == 31 && __builtin_ffs(0) == 0 && __builtin_parity(7u) == 1 ? 1 : -1];\n", 0), 0);
+
+	/* The counts and the functions run, on a target whose long has 64 bits and on one whose long has 32. */
+	for (index = 0; index < sizeof(targets) / sizeof(targets[0]); index++) {
+		for (part = 0; part < 3; part++) {
+			snprintf(source, sizeof(source), "%s%s", bits_declarations, bits_sources[part]);
+			status = fe_test_run(targets[index], source, &exit_status, NULL);
+			CHECK_I64(status, 0);
+			CHECK_I64(exit_status, 0);
+		}
+	}
+
+	status = fe_test_run("x86_64", library_source, &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+	status = fe_test_run("x86_64", declared_source, &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
+	/* A memcpy of constant length is a block copy and needs no call. */
+	status = open_unit(&unit, "x86_64", "void f(void *d, const void *s) { __builtin_memcpy(d, s, 8); }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "f", IR_MEMCPY), 1);
+	CHECK_U64(count_operation(&unit, "f", IR_CALL), 0);
+	fe_test_close(&unit);
+
+	/* With a length that is not a constant it is a call of memcpy. */
+	status = open_unit(&unit, "x86_64", "void f(void *d, const void *s, unsigned long n) { __builtin_memcpy(d, s, n); }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "f", IR_CALL), 1);
+	symbol = ir_symbol_find(&unit.module, "memcpy");
+	CHECK(symbol != IR_NONE);
+	fe_test_close(&unit);
+
+	/* The other functions are calls of the function of the same name. */
+	status = open_unit(&unit, "x86_64", "int g(const void *a, const void *b) { return __builtin_memcmp(a, b, 4); }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "g", IR_CALL), 1);
+	symbol = ir_symbol_find(&unit.module, "memcmp");
+	CHECK(symbol != IR_NONE);
+	fe_test_close(&unit);
+
+	/* A count of a value known only at run time is expanded and calls nothing. */
+	status = open_unit(&unit, "x86_64", "int h(unsigned long long x) { return __builtin_clzll(x); }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "h", IR_CALL), 0);
+	fe_test_close(&unit);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1944,6 +2097,7 @@ main(void)
 	test_builtin_gnu_extensions();
 	test_builtin_object_file();
 	test_builtin_trap();
+	test_builtin_bits_and_library();
 	test_builtin_extensions_pedantic();
 	test_builtin_system_header();
 	test_has_builtin_list();
