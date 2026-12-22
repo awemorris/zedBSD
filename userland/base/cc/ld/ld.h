@@ -618,6 +618,14 @@ void lk_ctx_free(struct lk_ctx *ctx);
 int lk_load_inputs(struct lk_ctx *ctx, const struct lk_input *inputs, size_t count);
 
 /*
+ * Returns the target of the first input that names a CPU: an in-memory
+ * object, an ELF file, or the first ELF member of an archive.  NULL when no
+ * input does; a file that cannot be read is passed over (the link reports
+ * it).
+ */
+const struct zc_target *lk_inputs_target(const struct lk_input *inputs, size_t count);
+
+/*
  * Makes one archive member a file of the link and adds its symbols.
  */
 int lk_load_archive_member(struct lk_ctx *ctx, struct lk_archive *archive, size_t member);
