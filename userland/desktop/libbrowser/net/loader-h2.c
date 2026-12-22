@@ -34,13 +34,16 @@
  * What goes wrong is dealt with here too.  A request the server did not
  * process (its GOAWAY left the stream out, or it refused the stream) is
  * sent again, within limits; one whose place needs HTTP/1.1 is sent again
- * over it, and so is every request of a connection that failed before the
- * server's first SETTINGS (the place is taken for an HTTP/1.1 one from
- * then on).  A connection that fails under a request that has had no byte
- * of a response is tried once more.  A link that is silent is found by
- * the requests' time outs and by a PING sent when a request goes over a
- * link that was idle for a while.  When the connection a place's first
- * request opens fails, the requests that wait for it fail with it.
+ * over it.  A connection whose first bytes from the server the session
+ * refuses (not HTTP/2, or a first SETTINGS that breaks the rules) makes its
+ * place an HTTP/1.1 one from then on, and its requests go again over it.  A
+ * connection that merely fails (closed, reset, silent) under a request that
+ * has had no byte of a response is tried once more, when the request may be
+ * sent twice: its method is idempotent, or the link had answered before.  A
+ * link that is silent is found by a PING, sent when a request goes over a
+ * link that was idle for a while and when a stream's time out finds the link
+ * silent.  When the connection a place's first request opens fails, the
+ * requests that wait for it fail with it.
  */
 
 #include "net/net.h"
@@ -69,6 +72,7 @@ static void loader_link_settle(struct loader_link *link);
 static void loader_link_fail(struct loader_link *link, int error);
 static void loader_link_close(struct loader_link *link);
 static void loader_link_again(struct net_request *request);
+static int loader_link_idempotent(const struct net_request *request);
 static void loader_link_fallback(struct net_loader *loader, const char *key);
 static void loader_link_outcome(struct loader_link *link, struct net_request *request);
 static void loader_link_priority(const struct net_request *request, unsigned *urgency, int *incremental);
@@ -405,6 +409,7 @@ loader_h2_attach(
 	request->owed = 0;
 	request->progress = 0;
 	request->lost = 0;
+	request->reused = link->served;
 	memset(&request->end, 0, sizeof(request->end));
 	request->timing.protocol = LOADER_PROTOCOL_H2;
 	request->timing.sent_us = wb_stats_now_us();
@@ -569,6 +574,7 @@ loader_h2_watch(
 {
 	struct loader_link *link;
 	uint64_t progress;
+	int error;
 
 	/* A request on no link has nothing to watch. */
 	link = request->link;
@@ -587,13 +593,29 @@ loader_h2_watch(
 	if (now < request->deadline)
 		return;
 
-	/* Out of time: the stream is cancelled, and the request ends. */
+	/*
+	 * A link that has said nothing for as long may be dead: a PING asks, and the request waits for its answer (or its
+	 * absence, which fails the link and sends the requests it carries again by the same rules, this one too) before it
+	 * is judged.  One slow stream on a link that answers does not fail the link, nor the uploads on it.
+	 */
+	if (now - link->heard_at >= LOADER_TIMEOUT) {
+		if (link->ping_deadline == 0) {
+			error = h2_session_ping(link->session);
+			if (error != 0) {
+				loader_link_fail(link, ETIMEDOUT);
+				return;
+			}
+			link->ping_deadline = now + LOADER_H2_PING_WAIT;
+		}
+		request->deadline = link->ping_deadline;
+		if (request->deadline <= now)
+			request->deadline = now + 1U;
+		return;
+	}
+
+	/* Out of time on a link that is heard from: the stream is cancelled, and the request ends. */
 	loader_h2_detach(request, 1);
 	loader_end(request, ETIMEDOUT);
-
-	/* A connection that said nothing for as long is lost. */
-	if (now - link->heard_at >= LOADER_TIMEOUT)
-		loader_link_fail(link, ETIMEDOUT);
 }
 
 /*
@@ -779,7 +801,8 @@ loader_h2_opener_failed(
 		return;
 	}
 
-	/* Each request that waits for the place ends as the opener did. */
+	/* Each request that waits for the place ends as the opener did; none of them lets another start meanwhile (that one would open the connection again). */
+	loader->hold_release++;
 	for (request = loader->requests; request != NULL; request = request->next) {
 		if (request == opener || request->cancelled || request->state != LOADER_WAITING)
 			continue;
@@ -789,6 +812,7 @@ loader_h2_opener_failed(
 		snprintf(request->reason, sizeof(request->reason), "%s", opener->reason);
 		loader_end(request, error);
 	}
+	loader->hold_release--;
 }
 
 /*
@@ -815,6 +839,9 @@ loader_link_field(
 	/* The link and the request. */
 	link = context;
 	request = stream;
+
+	/* A response came on this link: it works. */
+	link->served = 1;
 
 	/* The first field of the response is its first byte. */
 	if (request->timing.first_byte_us == 0)
@@ -1102,6 +1129,7 @@ loader_link_step(
 		link->heard_at = loader_clock();
 		error = h2_session_receive(link->session, chunk, received);
 		if (error != 0) {
+			link->broke = (error == EPROTO);
 			loader_link_fail(link, error);
 			return;
 		}
@@ -1239,8 +1267,10 @@ loader_link_settle(
  *  - complete: finished as a response read from a connection;
  *  - a connection that failed under it (the link is dead: the stream was
  *    lost with it, not ended): sent again once when no byte of a response
- *    came, and always when the failure was before the server's first
- *    SETTINGS (the place does not speak HTTP/2); else ended with the error;
+ *    came and the request may be sent twice (the link had answered before,
+ *    or its method is idempotent), and always when the session refused the
+ *    server's first bytes (the place does not speak HTTP/2); else ended
+ *    with the error;
  *  - the server did not process it (retry: its GOAWAY left the stream out,
  *    or it refused the stream): sent again, within the limits of refused
  *    streams and of all the HTTP/2 reasons together;
@@ -1254,6 +1284,7 @@ loader_link_outcome(
 	struct net_request *request)
 {
 	const struct h2_end *end;
+	int again;
 	int lost;
 	int error;
 
@@ -1280,8 +1311,13 @@ loader_link_outcome(
 	/* A stream lost with its connection: the session's connection error, or the loader's own ending of a link that failed. */
 	lost = request->lost || (end->error == EPROTO && end->by_peer);
 	if (link->dead && lost) {
-		/* Sent again over HTTP/1.1 (the place does not speak HTTP/2), or once more when no byte of a response came. */
-		if (link->preface_failed || (!request->final_seen && !request->retried)) {
+		/*
+		 * Sent again over HTTP/1.1 (the place does not speak HTTP/2), or once more when no byte of a response came and
+		 * the request may be sent twice: the link had answered before (it may have been closed by the server while the
+		 * request was on its way), or the method is idempotent (RFC 9110 9.2.2).  A POST on a new link is not.
+		 */
+		again = request->reused || loader_link_idempotent(request);
+		if (link->preface_failed || (again && !request->final_seen && !request->retried)) {
 			if (!link->preface_failed)
 				request->retried = 1;
 			if (request->h2_retries < LOADER_H2_RETRIES_MAX) {
@@ -1326,6 +1362,30 @@ loader_link_outcome(
 
 	/* Any other end of the stream ends the request. */
 	loader_end(request, error);
+}
+
+/* Tells whether a request's method is idempotent (RFC 9110 9.2.2); a request without one is a GET. */
+static int
+loader_link_idempotent(
+	const struct net_request *request)
+{
+	static const char *const methods[] = { "GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE" };
+	size_t index;
+	int differs;
+
+	/* No method is a GET. */
+	if (request->method == NULL)
+		return 1;
+
+	/* One of the idempotent methods. */
+	for (index = 0; index < sizeof(methods) / sizeof(methods[0]); index++) {
+		differs = strcmp(request->method, methods[index]);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* Another (POST, PATCH, ...). */
+	return 0;
 }
 
 /* Sends a request again from its beginning (the place's protocol decides over what); one that cannot start ends. */
@@ -1392,9 +1452,9 @@ loader_link_fail(
 	loader = link->loader;
 	link->dead = 1;
 
-	/* A connection that failed before the server's preface: the place does not speak HTTP/2 (to its requests, and to the ones to come). */
+	/* A connection whose first bytes from the server the session refused (not HTTP/2, or a first SETTINGS that breaks the rules): the place does not speak HTTP/2, for its requests and the ones to come.  A connection that merely failed (closed, reset, silent) before the preface is no such sign. */
 	heard = h2_session_heard_settings(link->session);
-	if (!heard) {
+	if (!heard && link->broke) {
 		link->preface_failed = 1;
 		loader_link_fallback(loader, link->key);
 	}

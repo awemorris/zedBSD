@@ -197,7 +197,11 @@ struct net_request;
  * done_next, in the order they ended), the bytes of responses its
  * requests hold (held), since when it carries no stream (idle_since, 0
  * while it carries one), when it was last heard from (heard_at), and its
- * round as a request's (step_round, step_bytes, resume).  The network
+ * round as a request's (step_round, step_bytes, resume).  broke says the
+ * session's receive refused what the server sent (a connection error),
+ * preface_failed that it did so before the server's first SETTINGS (the
+ * place does not speak HTTP/2 after all), served that a response came on
+ * the link.  The network
  * thread's own, in the loader's list; a request on it points to it
  * (request->link).  dead is set once it failed or was closed: its socket,
  * TLS and session are gone, no request points to it, and the next
@@ -225,7 +229,9 @@ struct loader_link {
 	uint64_t idle_since;
 	uint64_t heard_at;
 	uint64_t ping_deadline;
+	int broke;
 	int preface_failed;
+	int served;
 	uint64_t step_round;
 	size_t step_bytes;
 	int resume;
@@ -470,6 +476,8 @@ struct net_loader_client {
  * The names looked up (names, most recently used first, name_count of
  * them) are the network thread's, as are the HTTP/2 connections (links)
  * and the places whose protocol is known (origins, origin_count of them).
+ * While hold_release is set, loader_release_place starts nothing (a
+ * request that ends other requests lets them end before any other starts).
  *
  * The resolvers' threads have the queue of jobs (jobs to jobs_last, in the
  * order they were made), the list of answers and resolver_stopping under
@@ -510,6 +518,7 @@ struct net_loader {
 	struct loader_link *links;
 	struct loader_origin *origins;
 	size_t origin_count;
+	int hold_release;
 	struct wb_thread resolvers[LOADER_RESOLVERS];
 	struct wb_mutex resolver_lock;
 	struct wb_cond resolver_wake;
