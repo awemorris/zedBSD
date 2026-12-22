@@ -827,14 +827,21 @@ bind_picture_images_restart(
 	struct bind_window *window,
 	struct dom_node *source)
 {
+	struct dom_element *element;
 	struct dom_node *walk;
 	int status;
 
 	/* An image that has loaded and is put under a picture: the picture's sources may choose another. */
 	if (window != NULL && window->host.image != NULL && source->parent != NULL &&
 	    dom_element_is(source, DOM_NS_HTML, DOM_TAG_IMG) && dom_element_is(source->parent, DOM_NS_HTML, DOM_TAG_PICTURE) &&
-	    ((struct dom_element *)source)->image_watched)
-		return window->host.image(window->host.context, (struct dom_element *)source, 1, NULL);
+	    ((struct dom_element *)source)->image_watched) {
+		element = (struct dom_element *)source;
+		if (element->image_restart_generation == element->node.document->generation)
+			return 0;
+		status = window->host.image(window->host.context, element, 1, NULL);
+		element->image_restart_generation = element->node.document->generation;
+		return status;
+	}
 	if (window == NULL || window->host.image == NULL || source->parent == NULL ||
 	    !dom_element_is(source, DOM_NS_HTML, DOM_TAG_SOURCE) || !dom_element_is(source->parent, DOM_NS_HTML, DOM_TAG_PICTURE))
 		return 0;
@@ -842,6 +849,7 @@ bind_picture_images_restart(
 		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG))
 			continue;
 		status = window->host.image(window->host.context, (struct dom_element *)walk, 1, NULL);
+		((struct dom_element *)walk)->image_restart_generation = walk->document->generation;
 		if (status != 0)
 			return status;
 	}
@@ -885,7 +893,7 @@ bind_environment_attribute_mutation(
 	    element->tag == DOM_TAG_IMG &&
 	    window->host.image != NULL &&
 	    (vm_string_equal_ascii(name, "src") || vm_string_equal_ascii(name, "srcset") || vm_string_equal_ascii(name, "sizes") ||
-	     vm_string_equal_ascii(name, "crossorigin") || vm_string_equal_ascii(name, "loading")) &&
+	     vm_string_equal_ascii(name, "crossorigin") || (vm_string_equal_ascii(name, "loading") && !element->image_watched)) &&
 	    !bind_template_inert(&element->node)) {
 		status = window->host.image(window->host.context, element, 1, NULL);
 		if (status != 0)
@@ -6493,8 +6501,12 @@ bind_intersection_frame_note(
 	struct dom_document *document;
 	size_t index;
 
-	if (window == NULL || window->detached || window->intersection_count == 0 || window->rendering_active)
+	if (window == NULL || window->detached || (window->intersection_count == 0 && window->lazy_pending == 0) || window->rendering_active)
 		return 0;
+
+	/* Images that wait to come near the viewport are judged against the top-level viewport too. */
+	if (window->lazy_pending != 0 && (which & BIND_WATCH_IMPLICIT) != 0U)
+		return bind_rendering_request(window);
 	pending = window->layout_pending.items;
 	for (index = 0; index < window->layout_pending.count; index++) {
 		observer = (const struct environment_layout_observer *)pending[index];

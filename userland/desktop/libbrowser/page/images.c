@@ -2723,6 +2723,10 @@ page_image_host(
 	if (images_lazy_waits(page, element)) {
 		if (state != NULL)
 			state->state = BIND_IMAGE_LOADING;
+
+		/* A rendering update looks at it, even when nothing else asks for one. */
+		if (page->window != NULL && !page->window->rendering_active)
+			(void)bind_rendering_request(page->window);
 		return 0;
 	}
 
@@ -3367,7 +3371,6 @@ images_cors_check(
 	wb_buffer_release(&origin);
 }
 
-/* Finds the table's image an <img> element shows, or NULL. */
 /*
  * Tells whether an <img> waits to come near the viewport before it loads: loading=lazy (in any case), in the page's
  * own document (a frame's loads at once) with its window running scripts, not told to load yet, and not loading
@@ -3380,6 +3383,7 @@ images_lazy_waits(
 {
 	static const char lazy[] = "lazy";
 	const struct vm_string *value;
+	const struct dom_node *root;
 	size_t index;
 	unsigned int unit;
 
@@ -3402,6 +3406,12 @@ images_lazy_waits(
 			return 0;
 	}
 
+	/* One in a shadow tree is not found by the load pass (nor by the check), so it loads at once. */
+	for (root = &element->node; root->parent != NULL; root = root->parent)
+		;
+	if (root != &element->node.document->node)
+		return 0;
+
 	/* Something to load. */
 	if (dom_attribute_ascii(element, "src") == NULL && dom_attribute_ascii(element, "srcset") == NULL &&
 	    (element->node.parent == NULL || !dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE)))
@@ -3423,7 +3433,6 @@ page_images_lazy_check(
 	double root_rect[4];
 	size_t count;
 	size_t index;
-	size_t fill;
 	int given;
 
 	/* Nothing waits, or nothing is laid out to tell by. */
@@ -3446,7 +3455,7 @@ page_images_lazy_check(
 	for (index = 0; index < 4U; index++)
 		margins.value[index] = 1250.0;
 	given = 0;
-	if (count != 0 && page_intersections(page, page->document, NULL, &margins, NULL, root_rect, &given, items, count) != 0)
+	if (count != 0 && page_intersections(page, page->document, NULL, &margins, &margins, root_rect, &given, items, count) != 0)
 		count = 0;
 
 	/* Each one near enough loads (the document is shown again when it arrives). */
@@ -3463,11 +3472,11 @@ page_images_lazy_check(
 	free(items);
 
 	/* What still waits. */
-	fill = page->images_lazy_pending;
 	if (page->window != NULL)
-		bind_window_set_lazy_pending(page->window, fill);
+		bind_window_set_lazy_pending(page->window, page->images_lazy_pending);
 }
 
+/* Finds the table's image an <img> element shows, or NULL. */
 static struct page_image *
 images_of_element(
 	struct page *page,
