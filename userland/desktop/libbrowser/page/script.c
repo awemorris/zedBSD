@@ -1064,6 +1064,7 @@ page_start_scripts(
 	host.authenticator = &page_authenticator_calls;
 	host.window_opener = script_window_opener;
 	host.image = page_image_host;
+	host.image_current = page_image_current;
 	host.canvas_changed = page_canvas_changed;
 	host.element_bitmap = page_element_bitmap;
 	host.text_system = page_text_system;
@@ -3288,6 +3289,11 @@ script_node_inserted(
 	 */
 	if (window != NULL && (node->flags & DOM_NODE_TEMPLATE_INERT) == 0) {
 		error = page_images_inserted(page, node);
+		if (error != 0)
+			return error;
+
+		/* A <source> that went into a <picture> changes the choice of the images after it. */
+		error = bind_picture_images_restart(window, node);
 		if (error != 0)
 			return error;
 	}

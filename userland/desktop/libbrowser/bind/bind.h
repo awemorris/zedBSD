@@ -790,6 +790,8 @@ struct bind_host {
 	const struct bind_mse_calls *mse;
 	/* An <img>'s state (BIND_IMAGE_*); restart loads its source again, a load or error event to follow. */
 	int (*image)(void *context, struct dom_element *element, int restart, struct bind_image *state);
+	/* Writes the URL an <img> chose from its srcset, sizes and picture (currentSrc); nothing written for none (may be NULL). */
+	int (*image_current)(void *context, struct dom_element *element, struct wb_buffer *location);
 	/* A canvas's picture changed: resized 1 when its bitmap came, went or changed size (the page is laid out again), 0 when it was only drawn on (painted again; may be NULL). */
 	void (*canvas_changed)(void *context, struct dom_element *element, int resized);
 	/*
@@ -1063,6 +1065,8 @@ void bind_window_set_viewport_exact(struct bind_window *window, int width, int h
 void bind_window_set_device_scale(struct bind_window *window, double scale);
 /* The screen's size in CSS pixels (0 and 0: not known, the viewport stands for it). */
 void bind_window_set_screen(struct bind_window *window, int width, int height);
+/* Makes the <img> children after a <source> of a <picture> choose their picture again (their load or error event follows); 0 for any other node. */
+int bind_picture_images_restart(struct bind_window *window, struct dom_node *source);
 /* Fills what a media query of the window is tested against (its viewport, color scheme, resolution, screen and scripting). */
 struct css_media_env;
 void bind_window_media_env(const struct bind_window *window, struct css_media_env *env);

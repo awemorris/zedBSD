@@ -305,6 +305,43 @@ REFLECT_BOOLEAN(, bind_iframe_allow_fullscreen, DOM_TAG_IFRAME, "allowfullscreen
 static const char *const iframe_loadings[] = { "eager", "lazy", NULL };
 REFLECT_ENUMERATED(, bind_iframe_loading, DOM_TAG_IFRAME, "loading", iframe_loadings)
 
+/* HTMLImageElement's reflected attributes besides src (the element's own state is in element.c). */
+REFLECT_STRING(, bind_image_srcset, DOM_TAG_IMG, "srcset")
+REFLECT_STRING(, bind_image_sizes, DOM_TAG_IMG, "sizes")
+
+/* The loading modes; a missing or invalid value is eager. */
+static const char *const image_loadings[] = { "eager", "lazy", NULL };
+REFLECT_ENUMERATED(, bind_image_loading, DOM_TAG_IMG, "loading", image_loadings)
+
+/* The decoding hints; a missing or invalid value is auto. */
+static const char *const image_decodings[] = { "auto", "sync", "async", NULL };
+REFLECT_ENUMERATED(, bind_image_decoding, DOM_TAG_IMG, "decoding", image_decodings)
+
+/* HTMLSourceElement's reflected attributes. */
+REFLECT_URL(static, source_src, DOM_TAG_SOURCE, "src")
+REFLECT_STRING(static, source_srcset, DOM_TAG_SOURCE, "srcset")
+REFLECT_STRING(static, source_sizes, DOM_TAG_SOURCE, "sizes")
+REFLECT_STRING(static, source_media, DOM_TAG_SOURCE, "media")
+REFLECT_STRING(static, source_type, DOM_TAG_SOURCE, "type")
+REFLECT_ULONG(static, source_width, DOM_TAG_SOURCE, "width")
+REFLECT_ULONG(static, source_height, DOM_TAG_SOURCE, "height")
+
+static const struct bind_attribute source_attributes[] = {
+	{ "src", source_src_get, source_src_set },
+	{ "srcset", source_srcset_get, source_srcset_set },
+	{ "sizes", source_sizes_get, source_sizes_set },
+	{ "media", source_media_get, source_media_set },
+	{ "type", source_type_get, source_type_set },
+	{ "width", source_width_get, source_width_set },
+	{ "height", source_height_get, source_height_set },
+	{ NULL, NULL, NULL }
+};
+
+/* The HTMLSourceElement interface (the sources of a picture, a video and an audio). */
+const struct bind_interface bind_html_source_element_interface = {
+	"HTMLSourceElement", BIND_HTML_ELEMENT, 0, NULL, source_attributes, NULL, NULL
+};
+
 /* HTMLSlotElement's name. */
 int
 bind_slot_name_get(
