@@ -460,6 +460,7 @@ as_ctx_init(
 	zc_vec_init(&ctx->numeric_labels, sizeof(struct as_numeric_label));
 	zc_vec_init(&ctx->fixups, sizeof(struct as_pending_fixup));
 	zc_vec_init(&ctx->relax_seen, sizeof(struct as_relax_seen));
+	zc_vec_init(&ctx->literals, sizeof(struct as_literal));
 	as_macro_init(ctx);
 
 	/* The object carries the target's header flags. */
@@ -589,6 +590,9 @@ as_run_pass(
 	/* Assembles every line of the source. */
 	as_process_text(&ctx, source_name, text, length);
 
+	/* Writes the literal pool words that no directive wrote, at the end of their sections. */
+	as_literal_flush_all(&ctx);
+
 	/* Reports a block that the source left open. */
 	as_macro_finish(&ctx);
 
@@ -653,6 +657,7 @@ as_ctx_free(
 	zc_hash_free(&ctx->symbol_index);
 	zc_vec_free(&ctx->fixups);
 	zc_vec_free(&ctx->relax_seen);
+	zc_vec_free(&ctx->literals);
 	as_macro_free_all(ctx);
 	zc_intern_free(&ctx->names);
 

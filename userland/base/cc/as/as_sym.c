@@ -1696,6 +1696,12 @@ as_resolve_fixup(
 	if (status != 0)
 		return -1;
 
+	/* A field that holds only a number is never left to the linker: what has not folded into a constant by now is an error. */
+	if ((fixup->flags & AS_FIXUP_FOLD_ONLY) != 0 && !expr.is_constant) {
+		zc_error(ctx->diag, &pending->loc, "the expression must be a constant at the end of assembly");
+		return -1;
+	}
+
 	/* The value of a data directive that turned out constant (for example the difference of two labels of one section) is written like any data constant; the type the target chose for a relocation does not matter, because there is none. */
 	if (expr.is_constant &&
 	    (fixup->flags & AS_FIXUP_DATA) != 0 &&
