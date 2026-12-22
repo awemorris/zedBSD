@@ -2149,7 +2149,7 @@ inline_build_lines(
 		 * (break-all) is cut so wherever it is on the line.  Where no character of it fits
 		 * after the content the line has, the line ends before it.
 		 */
-		if (wrap_lines && !pieces[index].space && !pieces[index].hangs && x + pieces[index].width + close > line_width &&
+		if (wrap_lines && !pieces[index].space && !pieces[index].hangs && !pieces[index].tab && x + pieces[index].width + close > line_width &&
 		    (index == start || !pieces[index].wrap_before || inline_breaks_all(tree, &pieces[index])) &&
 		    inline_breaks_anywhere(tree, &pieces[index])) {
 			whole = pieces[index];
@@ -2582,9 +2582,13 @@ inline_finish_pieces(
 	size_t index;
 	size_t at;
 	size_t gaps;
+	size_t hang_piece;
+	size_t hang_fragment;
 	layout_unit share;
 	layout_unit grow;
 	layout_unit shift;
+	layout_unit hung;
+	layout_unit limit;
 	int align;
 	int error;
 
@@ -2620,12 +2624,29 @@ inline_finish_pieces(
 			return ENOMEM;
 	}
 
-	/* Sets one fragment per piece along the line, and how far it reaches above and below its baseline. */
+	/*
+	 * Sets one fragment per piece along the line, and how far it reaches above and below its baseline.  The preserved
+	 * white space that ends the line (past the edges of inline boxes) starts at piece hang_piece and fragment
+	 * hang_fragment.
+	 */
 	x = 0;
+	hang_piece = end;
+	hang_fragment = SIZE_MAX;
 	for (index = start; index < end; index++) {
 		/* A forced break has no fragment. */
 		if (pieces[index].forced_break)
 			continue;
+
+		/* Preserved white space and edges may end the line; anything else ends the run of them. */
+		if (pieces[index].hangs || pieces[index].edge != 0) {
+			if (hang_fragment == SIZE_MAX) {
+				hang_piece = index;
+				hang_fragment = line.fragment_count;
+			}
+		} else {
+			hang_piece = end;
+			hang_fragment = SIZE_MAX;
+		}
 
 		/* The fragment's text, font and place. */
 		fragment = &line.fragments[line.fragment_count];
@@ -2765,14 +2786,43 @@ inline_finish_pieces(
 	}
 
 	/*
+	 * The preserved white space that ends the line hangs where it does not fit: it reaches no further than the line's
+	 * end, or than the content before it where that overflows, so that it neither overflows nor moves the alignment.
+	 */
+	if (hang_fragment != SIZE_MAX) {
+		hung = 0;
+		for (index = hang_fragment; index < piece_count; index++) {
+			if (line.fragments[index].edge == 0)
+				hung += line.fragments[index].width;
+		}
+		limit = x - hung;
+		if (limit < line_width)
+			limit = line_width;
+		if (x > limit) {
+			shift = x - limit;
+			for (index = piece_count; index > hang_fragment && shift > 0; index--) {
+				fragment = &line.fragments[index - 1U];
+				if (fragment->edge != 0)
+					continue;
+				grow = fragment->width < shift ? fragment->width : shift;
+				fragment->width -= grow;
+				shift -= grow;
+			}
+			for (index = hang_fragment + 1U; index < piece_count; index++)
+				line.fragments[index].x = line.fragments[index - 1U].x + line.fragments[index - 1U].width;
+			x = limit;
+		}
+	}
+
+	/*
 	 * A wrapped line of a justified block fills its room: its spaces and the gaps beside its CJK characters share what
 	 * is left, the first ones a unit more where it does not divide evenly, and what follows each moves along by its
-	 * growth.
+	 * growth.  The preserved white space that ends the line does not grow.
 	 */
 	gaps = 0;
 	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline && line_width > x) {
-		for (index = start; index < end; index++)
-			gaps += (size_t)inline_justify_gap(pieces, index, end);
+		for (index = start; index < hang_piece; index++)
+			gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
 	}
 	if (gaps != 0) {
 		room = line_width - x;
@@ -2784,7 +2834,7 @@ inline_finish_pieces(
 			if (pieces[index].forced_break)
 				continue;
 			line.fragments[at].x += shift;
-			if (inline_justify_gap(pieces, index, end)) {
+			if (index < hang_piece && inline_justify_gap(pieces, index, hang_piece)) {
 				grow = share;
 				if (room > 0) {
 					grow++;

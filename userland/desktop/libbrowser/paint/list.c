@@ -3762,6 +3762,12 @@ list_fit_prefix(
 		}
 		for (; at < end; at += used) {
 			used = wb_utf16_decode(fragment->text + at, fragment->length - at, &code_point);
+
+			/* A preserved tab is a fragment of its own, as wide as the line made it, its spacing included. */
+			if (code_point == 0x09U && fragment->length == used) {
+				cluster = fragment->width;
+				continue;
+			}
 			error = text_glyph(walk->text, &fragment->font, code_point, 0, &glyph);
 			if (error != 0)
 				return error;
@@ -3771,9 +3777,6 @@ list_fit_prefix(
 				if (error != 0)
 					return error;
 				advance = (layout_unit)glyph.advance_units * LIST_TAB_SPACES;
-				/* A preserved tab is a fragment of its own, as wide as the line made it. */
-				if (fragment->length == used)
-					advance = fragment->width;
 			}
 			cluster += advance;
 			if (layout_word_separator(code_point))
