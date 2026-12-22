@@ -777,6 +777,8 @@ struct dom_document {
 	 * not when it dies: a count may be too high (a definition then looks for elements it does not find), never too low.
 	 */
 	uint16_t custom_waiting[DOM_CUSTOM_BUCKETS];
+	/* In such a document, the view of the document that made it, whose realm makes its nodes' objects (it has no view of its own); NULL: none. */
+	void *template_view;
 	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
 	unsigned long base_generation;
 	/* Grows whenever the document's base URL may change: with base_generation, and when the page's own URL changes (pushState and replaceState). */
