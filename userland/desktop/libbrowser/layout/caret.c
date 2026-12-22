@@ -890,7 +890,7 @@ caret_pick_text(
 		} else if (text_glyph(tree->text, &fragment->font, code_point, 0, &glyph) == 0) {
 			advance += (layout_unit)glyph.advance_units;
 		}
-		if (x - fragment->x < pen + advance / 2)
+		if (!inside && x - fragment->x < pen + advance / 2)
 			break;
 		pen += advance;
 		position += used;
