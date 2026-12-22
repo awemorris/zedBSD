@@ -23,6 +23,11 @@ extern "C" {
 #define KERN_DT_LNK	6U
 #define KERN_DT_SOCK	7U
 
+/*
+ * The record getdents copies out.  A call fills the buffer with as many
+ * whole records as it holds (the kernel may return fewer, at least one
+ * unless at the end) and reports their bytes; zero is the end.
+ */
 struct dirent_record {
 	uint64_t d_ino;
 	uint32_t d_type;
