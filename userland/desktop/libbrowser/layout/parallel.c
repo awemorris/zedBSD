@@ -1,0 +1,355 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The layout's helpers for work that runs on the pool's threads (parallel.h).
+ */
+
+#include "layout/parallel.h"
+#include "base/forkjoin.h"
+#include "userland/desktop/portable.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* How many chunks the grouping of a group's tasks makes at most, whatever its caller asks. */
+#define LAYOUT_CHUNKS_MAX 256U
+
+/* The first values of the nanoseconds a unit of weight takes, before anything was measured. */
+#define LAYOUT_KAPPA_STYLE_FIRST 30000ULL
+#define LAYOUT_KAPPA_PREPARE_FIRST 250ULL
+
+/* A weight under this says too little to be taken for the time of a unit. */
+#define LAYOUT_KAPPA_WEIGHT_LEAST 64ULL
+
+/* The wake cost over which a measure is taken for one made while the pool was busy (1 ms): it is used, not kept. */
+#define LAYOUT_WAKE_KEEP_NS 1000000ULL
+
+/* How many wake costs a task's and a group's least time are: 8 and 16. */
+#define LAYOUT_GRAIN_TASK_WAKES 8ULL
+#define LAYOUT_GRAIN_GROUP_WAKES 16ULL
+
+/*
+ * What the environment says of the layout's threads: -1 until it was read, then the kind; the order and the seed are
+ * stored before the kind is, and read after it.  A race between two readers writes the same values.
+ */
+static int layout_env_kind = -1;
+static int layout_env_order;
+static uint64_t layout_env_seed;
+
+/*
+ * What the environment says of the grain of the style's groups: -1 until it was read, then 0 or 1 (1: BROWSER_LAYOUT_STYLE_GRAIN
+ * is 0, so there is no least time); the least times asked for in nanoseconds (0: not asked for).  Stored before the flag is.
+ */
+static int layout_env_grain = -1;
+static uint64_t layout_env_task_ns;
+static uint64_t layout_env_group_ns;
+
+/*
+ * The pool's wake cost in nanoseconds as this process measured it (0: not measured, or the measure was made while the
+ * pool was busy and is to be made again).  It only steers scheduling, so a race between two writers is harmless.
+ */
+static uint64_t layout_wake_ns;
+
+/*
+ * The nanoseconds a unit of weight takes for each kind of work, a moving average of what the passes measured.  It only
+ * steers scheduling: two threads noting at once leave one of the two values, which is as good.
+ */
+static uint64_t layout_kappas[LAYOUT_KAPPAS] = { LAYOUT_KAPPA_STYLE_FIRST, LAYOUT_KAPPA_PREPARE_FIRST };
+
+static uint64_t layout_grain_read(const char *name);
+
+/*
+ * Tells what the environment says of the layout's threads.
+ */
+void
+layout_parallel_env(
+	struct layout_parallel_env *env)
+{
+	const char *value;
+	char *end;
+	uint64_t seed;
+	int kind;
+	int order;
+	int made;
+	int same;
+	int forward;
+
+	/* Read once: what was read before is given. */
+	made = portable_atomic_load(&layout_env_kind, PORTABLE_ACQUIRE);
+	if (made >= 0) {
+		env->kind = (enum layout_parallel_kind)made;
+		env->order = (enum layout_parallel_order_kind)portable_atomic_load(&layout_env_order, PORTABLE_RELAXED);
+		env->seed = portable_atomic_load(&layout_env_seed, PORTABLE_RELAXED);
+		return;
+	}
+
+	/* BROWSER_LAYOUT_PARALLEL; an unknown value is off. */
+	kind = LAYOUT_PARALLEL_OFF;
+	value = getenv("BROWSER_LAYOUT_PARALLEL");
+	if (value != NULL) {
+		same = strcmp(value, "on") == 0;
+		if (same)
+			kind = LAYOUT_PARALLEL_ON;
+		same = strcmp(value, "verify") == 0;
+		if (same)
+			kind = LAYOUT_PARALLEL_VERIFY;
+		same = strcmp(value, "shuffle") == 0;
+		if (same)
+			kind = LAYOUT_PARALLEL_SHUFFLE;
+		same = strcmp(value, "serial-copy") == 0;
+		if (same)
+			kind = LAYOUT_PARALLEL_SERIAL_COPY;
+	}
+
+	/* BROWSER_LAYOUT_PARALLEL_ORDER: reverse, forward, or a seed (seed=N or N); anything else is forward. */
+	order = LAYOUT_ORDER_FORWARD;
+	seed = 0;
+	value = getenv("BROWSER_LAYOUT_PARALLEL_ORDER");
+	if (value != NULL) {
+		same = strcmp(value, "reverse") == 0;
+		forward = strcmp(value, "forward") == 0;
+		if (same) {
+			order = LAYOUT_ORDER_REVERSE;
+		} else if (value[0] != '\0' && !forward) {
+			if (strncmp(value, "seed=", 5) == 0)
+				value += 5;
+			seed = strtoull(value, &end, 10);
+			if (end != value && *end == '\0')
+				order = LAYOUT_ORDER_SEED;
+			else
+				seed = 0;
+		}
+	}
+
+	/* Keeps what was read, the kind last: it says the others are there. */
+	portable_atomic_store(&layout_env_seed, seed, PORTABLE_RELAXED);
+	portable_atomic_store(&layout_env_order, order, PORTABLE_RELAXED);
+	portable_atomic_store(&layout_env_kind, kind, PORTABLE_RELEASE);
+	env->kind = (enum layout_parallel_kind)kind;
+	env->order = (enum layout_parallel_order_kind)order;
+	env->seed = seed;
+}
+
+/*
+ * Tells the grain of the style's groups.
+ */
+void
+layout_grain_style(
+	struct layout_grain *grain)
+{
+	const char *value;
+	uint64_t cost;
+	uint64_t task_ns;
+	uint64_t group_ns;
+	int parsed;
+	int zero;
+	int same;
+
+	/* The environment, read once. */
+	parsed = portable_atomic_load(&layout_env_grain, PORTABLE_ACQUIRE);
+	if (parsed < 0) {
+		zero = 0;
+		value = getenv("BROWSER_LAYOUT_STYLE_GRAIN");
+		if (value != NULL) {
+			same = strcmp(value, "0") == 0;
+			if (same)
+				zero = 1;
+		}
+		task_ns = layout_grain_read("BROWSER_LAYOUT_STYLE_TASK_US");
+		group_ns = layout_grain_read("BROWSER_LAYOUT_STYLE_GROUP_US");
+		portable_atomic_store(&layout_env_task_ns, task_ns, PORTABLE_RELAXED);
+		portable_atomic_store(&layout_env_group_ns, group_ns, PORTABLE_RELAXED);
+		portable_atomic_store(&layout_env_grain, zero, PORTABLE_RELEASE);
+		parsed = zero;
+	}
+
+	/* No least time at all: every group of two tasks is forked. */
+	if (parsed == 1) {
+		grain->task_ns = 0;
+		grain->group_ns = 0;
+		return;
+	}
+
+	/*
+	 * The multiples of the pool's wake cost.  The cost is measured once for the process and kept; one measured while
+	 * the pool was busy (over a millisecond) is used for this pass and measured again by the next.
+	 */
+	cost = portable_atomic_load(&layout_wake_ns, PORTABLE_RELAXED);
+	if (cost == 0) {
+		cost = wb_fork_wake_cost();
+		if (cost != 0 && cost <= LAYOUT_WAKE_KEEP_NS)
+			portable_atomic_store(&layout_wake_ns, cost, PORTABLE_RELAXED);
+	}
+	grain->task_ns = cost * LAYOUT_GRAIN_TASK_WAKES;
+	grain->group_ns = cost * LAYOUT_GRAIN_GROUP_WAKES;
+
+	/* A time the environment asks for replaces the multiple. */
+	task_ns = portable_atomic_load(&layout_env_task_ns, PORTABLE_RELAXED);
+	if (task_ns != 0)
+		grain->task_ns = task_ns;
+	group_ns = portable_atomic_load(&layout_env_group_ns, PORTABLE_RELAXED);
+	if (group_ns != 0)
+		grain->group_ns = group_ns;
+}
+
+/*
+ * Groups the tasks of a group into chunks of neighbours and tells whether they are worth forking.
+ */
+size_t
+layout_chunks(
+	const uint64_t *est,
+	size_t count,
+	const struct layout_grain *grain,
+	unsigned lanes,
+	uint32_t *ends,
+	uint32_t *order,
+	size_t most)
+{
+	uint64_t sums[LAYOUT_CHUNKS_MAX];
+	uint64_t total;
+	uint64_t target;
+	uint64_t held;
+	uint64_t acc;
+	size_t chunks;
+	size_t index;
+	size_t left;
+	size_t right;
+	uint32_t keep;
+
+	/* One lane, or fewer than two tasks, runs one after another. */
+	if (lanes <= 1U || count < 2U || most == 0U)
+		return 0;
+	if (most > LAYOUT_CHUNKS_MAX)
+		most = LAYOUT_CHUNKS_MAX;
+
+	/* The chunk's least time: the grain's, or an equal share when the grain would make more chunks than most. */
+	total = 0;
+	for (index = 0; index < count; index++)
+		total += est[index];
+	target = (total + most - 1U) / most;
+	if (target < grain->task_ns)
+		target = grain->task_ns;
+	if (target == 0U)
+		target = 1U;
+
+	/* Neighbours are put together until a chunk reaches the least time; what is left is the last chunk. */
+	chunks = 0;
+	acc = 0;
+	for (index = 0; index < count; index++) {
+		acc += est[index];
+		if (acc < target)
+			continue;
+		ends[chunks] = (uint32_t)(index + 1U);
+		sums[chunks] = acc;
+		chunks++;
+		acc = 0;
+	}
+	if (acc != 0U || (chunks != 0U && ends[chunks - 1U] != (uint32_t)count)) {
+		if (chunks == 0U || chunks == most || acc < grain->task_ns) {
+			/* The rest is too small, or there is no room for one more chunk: it joins the chunk before it. */
+			if (chunks != 0U) {
+				ends[chunks - 1U] = (uint32_t)count;
+				sums[chunks - 1U] += acc;
+			} else {
+				ends[0] = (uint32_t)count;
+				sums[0] = acc;
+				chunks = 1;
+			}
+		} else {
+			ends[chunks] = (uint32_t)count;
+			sums[chunks] = acc;
+			chunks++;
+		}
+	}
+
+	/* A single chunk is not worth a fork. */
+	if (chunks < 2U)
+		return 0;
+
+	/* The chunks from the heaviest, the lower index first among equals (an insertion sort: there are few). */
+	for (index = 0; index < chunks; index++)
+		order[index] = (uint32_t)index;
+	for (left = 1U; left < chunks; left++) {
+		keep = order[left];
+		held = sums[keep];
+		for (right = left; right > 0U; right--) {
+			if (sums[order[right - 1U]] >= held)
+				break;
+			order[right] = order[right - 1U];
+		}
+		order[right] = keep;
+	}
+
+	/* The second heaviest chunk, and what is left after the heaviest, must be worth the fork. */
+	if (sums[order[1]] < grain->task_ns)
+		return 0;
+	if (total - sums[order[0]] < grain->group_ns)
+		return 0;
+
+	/* The chunks are worth forking. */
+	return chunks;
+}
+
+/*
+ * Tells how many nanoseconds a unit of weight of a kind of work takes.
+ */
+uint64_t
+layout_kappa(
+	enum layout_kappa_kind kind)
+{
+	uint64_t value;
+
+	/* The moving average, or the first value. */
+	value = portable_atomic_load(&layout_kappas[kind], PORTABLE_RELAXED);
+	return value;
+}
+
+/*
+ * Notes the time weight units of weight took.
+ */
+void
+layout_kappa_note(
+	enum layout_kappa_kind kind,
+	uint64_t ns,
+	uint64_t weight)
+{
+	uint64_t old;
+	uint64_t next;
+
+	/* A small weight says too little. */
+	if (weight < LAYOUT_KAPPA_WEIGHT_LEAST)
+		return;
+
+	/* A quarter of the new unit time and three quarters of the old one; never 0. */
+	old = portable_atomic_load(&layout_kappas[kind], PORTABLE_RELAXED);
+	next = (3U * old + ns / weight) / 4U;
+	if (next == 0U)
+		next = 1U;
+	portable_atomic_store(&layout_kappas[kind], next, PORTABLE_RELAXED);
+}
+
+/* Reads a least time the environment asks for in microseconds, as nanoseconds (0: not asked for, or not a number). */
+static uint64_t
+layout_grain_read(
+	const char *name)
+{
+	const char *value;
+	char *end;
+	uint64_t number;
+
+	/* Only a number counts. */
+	value = getenv(name);
+	if (value == NULL || value[0] == '\0')
+		return 0;
+	number = strtoull(value, &end, 10);
+	if (*end != '\0')
+		return 0;
+
+	/* In nanoseconds. */
+	return number * 1000U;
+}
