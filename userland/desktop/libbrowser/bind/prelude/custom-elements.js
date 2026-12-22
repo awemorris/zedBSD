@@ -244,8 +244,8 @@
       upgrade: function (root) { if (root && root.nodeType) upgradeTree(root); }
     };
     Object.defineProperty(registry, Symbol.toStringTag, { value: 'CustomElementRegistry', configurable: true });
-    def(g, 'customElements', registry);
-    document.createElement = function createElement() {
+    windowValue('customElements', registry);
+    document.createElement = function createElement(localName) {
       var element = REFLECT_APPLY(createElementOriginal, this, arguments);
       if (this === document && element && byName.has(element.localName) && element.namespaceURI === NS) upgrade(element, true);
       return element;

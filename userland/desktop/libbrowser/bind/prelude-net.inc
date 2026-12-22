@@ -915,7 +915,8 @@ static const char prelude_net_source_3[] =
 	"    return id;\n"
 	"  }\n"
 	"  function networkError() { return new TypeError('Failed to fetch'); }\n"
-	"  def(g, 'fetch', function fetch(input, init) {\n"
+	"  def(g, 'fetch', function fetch(input) {\n"
+	"    var init = arguments[1];\n"
 	"    return new SAFE_PROMISE(function (resolve, reject) {\n"
 	"      var request, signal, headers, body, id, finished = false, headed = false, live = null, onabort, abortReason, response;\n"
 	"      try { request = new Request(input, init); } catch (e) { reject(e); return; }\n"
@@ -1087,9 +1088,9 @@ static const char prelude_net_source_3[] =
 	"          case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;\n"
 	"          default: result = native.decodeText(bytes, label === undefined ? null : String(label), 0)[0]; break;\n"
 	"        }\n"
-	"        fire(self, 'progress', n);\n"
-	"        if (self._run !== run) return;\n";
+	"        fire(self, 'progress', n);\n";
 static const char prelude_net_source_4[] =
+	"        if (self._run !== run) return;\n"
 	"        self._state = 2; self._result = result;\n"
 	"        fire(self, 'load', n);\n"
 	"        if (self._state !== 1) fire(self, 'loadend', n);\n"
@@ -1388,9 +1389,9 @@ static const char prelude_net_source_4[] =
 	"          fire(self, 'timeout');\n"
 	"          fire(self, 'loadend');\n"
 	"        }, this._timeout);\n"
-	"      }\n"
-	"      id = this._id = startRequest(this._method, this._url, headerLines(headers), b.src, function (error, status, finalUrl, lines, buffer) {\n";
+	"      }\n";
 static const char prelude_net_source_5[] =
+	"      id = this._id = startRequest(this._method, this._url, headerLines(headers), b.src, function (error, status, finalUrl, lines, buffer) {\n"
 	"        self._finish(error, status, finalUrl, lines, buffer);\n"
 	"      }, this._withCredentials ? 'include' : 'same-origin', 'cors', undefined, undefined, undefined, undefined, function (kind, a, b, c) {\n"
 	"        // A script that ended or began another request in a handler hears no more of this one.\n"

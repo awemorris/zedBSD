@@ -1301,7 +1301,8 @@
     }
     (function () {
       var nativeOpen = g.open;
-      def(g, 'open', function open(url, name, features) {
+      def(g, 'open', function open() {
+        var url = arguments[0], name = arguments[1], features = arguments[2];
         var w, u, out = { navigated: false };
         // The window itself: a navigation of this one (none with no URL).
         if (typeof name === 'string' && /^\s*_self\s*$/i.test(name)) {
@@ -1976,8 +1977,8 @@
       activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
     }
     native.setAttributeNavigator(attributeNavigate);
-    def(g, 'navigation', navigation);
-    def(g, 'history', new History(KEY));
+    windowValue('navigation', navigation);
+    windowValue('history', new History(KEY));
     [['Navigation', Navigation], ['NavigationHistoryEntry', NavigationHistoryEntry], ['NavigationDestination', NavigationDestination],
       ['NavigationTransition', NavigationTransition], ['NavigationActivation', NavigationActivation], ['NavigateEvent', NavigateEvent],
       ['NavigationCurrentEntryChangeEvent', NavigationCurrentEntryChangeEvent], ['History', History]].forEach(function (p) {

@@ -2162,6 +2162,180 @@ bind_console(
 }
 
 /*
+ * The getter of a Window attribute whose value is fixed for the window (the
+ * value its function keeps): read on the window or with no receiver, and an
+ * illegal invocation on anything else.
+ */
+static int
+window_global_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	if (this_value != VM_VALUE_UNDEFINED && this_value != VM_VALUE_NULL && this_value != vm_value_cell(realm->global)) {
+		status = bind_window_of_global(realm, this_value, &window);
+		if (status != 0)
+			return status;
+		if (window == NULL)
+			return bind_throw_illegal(realm);
+	}
+	*result = js_builtin_callee(realm)->data;
+	return 0;
+}
+
+/* The setter of a [Replaceable] attribute: the window gets an own data property of its name (the key its function keeps) with the value. */
+static int
+window_global_replace(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value target;
+	int status;
+
+	target = this_value;
+	if (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL) {
+		target = vm_value_cell(realm->global);
+	} else if (this_value != vm_value_cell(realm->global)) {
+		status = bind_window_of_global(realm, this_value, &window);
+		if (status != 0)
+			return status;
+		if (window == NULL)
+			return bind_throw_illegal(realm);
+	}
+	status = vm_define_data(realm, target, js_builtin_callee(realm)->data, js_argument(args, count, 0));
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/*
+ * Puts a Window attribute whose value is fixed for the window on its global
+ * object: an enumerable accessor (configurable unless attributes leaves it
+ * out) with a getter named "get NAME" that gives the value and, for a
+ * [Replaceable] one, a setter named "set NAME" that replaces it.  Returns 0,
+ * ENOMEM or EIO.
+ */
+int
+bind_window_global_value(
+	struct vm_realm *realm,
+	const char *name,
+	vm_value value,
+	uint32_t attributes,
+	int replaceable)
+{
+	struct vm_function *getter;
+	struct vm_function *setter;
+	struct vm_accessor *accessor;
+	struct vm_cell *roots[3];
+	char function_name[80];
+	vm_value key;
+	vm_value setter_value;
+	unsigned registered;
+	int printed;
+	int error;
+
+	/* The value is kept while the functions are made. */
+	registered = 0U;
+	roots[0] = vm_value_is_cell(value) ? vm_value_as_cell(value) : NULL;
+	error = vm_heap_add_root(realm->heap, &roots[0]);
+	if (error != 0)
+		return error;
+	registered++;
+
+	/* The getter keeps the value. */
+	printed = snprintf(function_name, sizeof(function_name), "get %s", name);
+	if (printed < 0 || (size_t)printed >= sizeof(function_name)) {
+		error = EIO;
+		goto cleanup;
+	}
+	error = js_builtin_function(realm, function_name, 0, window_global_get, NULL, &getter);
+	if (error != 0)
+		goto cleanup;
+	getter->data = value;
+	vm_heap_barrier_value(realm->heap, &getter->object.cell, value);
+	roots[1] = &getter->object.cell;
+	error = vm_heap_add_root(realm->heap, &roots[1]);
+	if (error != 0)
+		goto cleanup;
+	registered++;
+
+	/* The setter of a [Replaceable] one keeps the name. */
+	setter_value = VM_VALUE_UNDEFINED;
+	if (replaceable) {
+		printed = snprintf(function_name, sizeof(function_name), "set %s", name);
+		if (printed < 0 || (size_t)printed >= sizeof(function_name)) {
+			error = EIO;
+			goto cleanup;
+		}
+		key = vm_key_from_ascii(realm->heap, name);
+		if (key == VM_VALUE_EMPTY) {
+			error = ENOMEM;
+			goto cleanup;
+		}
+		error = js_builtin_function(realm, function_name, 1, window_global_replace, NULL, &setter);
+		if (error != 0)
+			goto cleanup;
+		setter->data = key;
+		vm_heap_barrier_value(realm->heap, &setter->object.cell, key);
+		roots[2] = &setter->object.cell;
+		error = vm_heap_add_root(realm->heap, &roots[2]);
+		if (error != 0)
+			goto cleanup;
+		registered++;
+		setter_value = vm_value_cell(setter);
+	}
+
+	/* The pair as the window's property. */
+	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), setter_value);
+	if (accessor == NULL) {
+		error = ENOMEM;
+		goto cleanup;
+	}
+	error = js_builtin_value(realm, realm->global, name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | attributes);
+
+cleanup:
+	while (registered > 0U) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+	return error;
+}
+
+/*
+ * Reports the live window whose global object an object is (the window's
+ * document still has it as its view), or NULL; nothing of the page runs.
+ */
+struct bind_window *
+bind_window_of_object(
+	const struct vm_object *object)
+{
+	const struct vm_realm *realm;
+	struct bind_window *window;
+
+	if (object->native_operations != &window_named_native || !vm_value_is_cell(object->internal))
+		return NULL;
+	realm = (const struct vm_realm *)vm_value_as_cell(object->internal);
+	if (realm->global != object)
+		return NULL;
+	window = realm->host;
+	if (window == NULL || window->document == NULL || window->document->view != window)
+		return NULL;
+	return window;
+}
+
+/*
  * Reports the window a realm is the global object of.
  */
 struct bind_window *
@@ -2851,10 +3025,10 @@ window_define_globals(
 
 	/* window cannot be changed; self can be replaced. */
 	realm = window->realm;
-	error = js_builtin_value(realm, realm->global, "window", vm_value_cell(realm->global), VM_PROPERTY_ENUMERABLE);
+	error = bind_window_global_value(realm, "window", vm_value_cell(realm->global), 0, 0);
 	if (error != 0)
 		return error;
-	error = js_builtin_value(realm, realm->global, "self", vm_value_cell(realm->global), VM_PROPERTY_DEFAULT);
+	error = bind_window_global_value(realm, "self", vm_value_cell(realm->global), VM_PROPERTY_CONFIGURABLE, 1);
 	if (error != 0)
 		return error;
 
@@ -2862,7 +3036,7 @@ window_define_globals(
 	error = bind_wrap(window, &window->document->node, &document);
 	if (error != 0)
 		return error;
-	error = js_builtin_value(realm, realm->global, "document", document, VM_PROPERTY_ENUMERABLE);
+	error = bind_window_global_value(realm, "document", document, 0, 0);
 	if (error != 0)
 		return error;
 
