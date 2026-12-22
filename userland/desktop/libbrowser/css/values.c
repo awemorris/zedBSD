@@ -1576,8 +1576,8 @@ static int values_one_shadow(struct css_parse *parse, const struct css_token *to
 static int values_outline(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_clip_path(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_shape_outside(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
-static int values_shape_basic(const struct css_token *tokens, size_t count, struct css_declared_shape *shape);
-static size_t values_shape_items(const struct css_token *tokens, size_t count, const struct css_token **items, size_t max);
+static int values_shape_basic(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declared_shape *shape);
+static size_t values_shape_items(const struct css_token *tokens, size_t count, const struct css_token **items, size_t *spans, size_t max);
 static int values_clip_shape(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_clip_path_data(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declared_shape *shape);
 static int values_clip(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -10409,12 +10409,7 @@ values_outline(
 	return 0;
 }
 
-/*
- * Parses clip-path: inset() with one to four lengths (the
- * missing ones copied as margin copies its sides; a "round" and its radii
- * after them are not kept) as an inset in the parse's arena; a url() as the
- * reference; none, and the shapes this pass does not clip by, as the keyword 0.
- */
+/* Parses clip-path: a url() as the reference to a clipPath; none, a basic shape or a reference box as values_clip_shape does. */
 static int
 values_clip_path(
 	struct css_parse *parse,
@@ -10422,84 +10417,18 @@ values_clip_path(
 	size_t count,
 	struct css_value *value)
 {
-	struct css_declared_inset *inset;
-	size_t starts[5];
-	size_t lengths[5];
-	size_t components;
-	size_t used;
-	size_t index;
-	int is_inset;
-	int is_round;
-	int error;
-
 	/* A reference to a clipPath. */
 	if (tokens[0].type == CSS_TOKEN_URL || (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url")))
 		return values_url(parse, tokens, count, value);
 
-	/* Any other shape, or a reference box, is a shape. */
-	if (tokens[0].type != CSS_TOKEN_FUNCTION || !css_ident_equal(&tokens[0], "inset"))
-		return values_clip_shape(parse, tokens, count, value);
-
-	/* Anything but inset() clips nothing in this pass. */
-	value->kind = CSS_VALUE_KEYWORD;
-	value->keyword = 0;
-	is_inset = 0;
-	if (tokens[0].type == CSS_TOKEN_FUNCTION)
-		is_inset = css_ident_equal(&tokens[0], "inset");
-	if (!is_inset)
-		return 0;
-
-	/* The arguments, between the function's name and its closing parenthesis. */
-	used = values_function_length(tokens, count);
-	if (used < 2U)
-		return EINVAL;
-	components = values_components(tokens + 1, used - 2U, starts, lengths, 5);
-
-	/* The inset, kept in the arena, zero pixels on every side to start with. */
-	inset = wb_arena_zalloc(parse->arena, sizeof(*inset));
-	if (inset == NULL)
-		return ENOMEM;
-	for (index = 0; index < 4U; index++) {
-		inset->lengths[index].kind = CSS_VALUE_LENGTH;
-		inset->lengths[index].unit = CSS_DUNIT_PX;
-	}
-
-	/* Up to four lengths, until round. */
-	for (index = 0; index < components && index < 4U; index++) {
-		is_round = 0;
-		if (tokens[1U + starts[index]].type == CSS_TOKEN_IDENT)
-			is_round = css_ident_equal(&tokens[1U + starts[index]], "round");
-		if (is_round)
-			break;
-		if (lengths[index] != 1)
-			return EINVAL;
-		error = values_length(&tokens[1U + starts[index]], 0, &inset->lengths[index]);
-		if (error != 0)
-			return error;
-	}
-
-	/* No length at all is no inset. */
-	if (index == 0)
-		return EINVAL;
-
-	/* The missing ones, as margin copies its sides. */
-	if (index < 2U)
-		inset->lengths[1] = inset->lengths[0];
-	if (index < 3U)
-		inset->lengths[2] = inset->lengths[0];
-	if (index < 4U)
-		inset->lengths[3] = inset->lengths[1];
-
-	/* Succeeded: the inset is parsed. */
-	value->kind = CSS_VALUE_INSET;
-	value->inset = inset;
-	return 0;
+	/* Any other value is a shape, a reference box, or both. */
+	return values_clip_shape(parse, tokens, count, value);
 }
 
 /*
- * Parses clip-path: none, or a basic shape (circle(), ellipse(), polygon(),
- * path(), inset() after its box) with a reference box (the border box when
- * none is given) as a shape in the parse's arena; a box alone clips nothing.
+ * Parses clip-path: none, or a basic shape (circle(), ellipse(), inset(),
+ * polygon(), path()) with a reference box (the border box when none is
+ * given) as a shape in the parse's arena; a box alone is the box itself.
  */
 static int
 values_clip_shape(
@@ -10517,7 +10446,7 @@ values_clip_shape(
 	int have_box;
 	int error;
 
-	/* none, and a box alone, are the keyword 0. */
+	/* none is the keyword 0. */
 	value->kind = CSS_VALUE_KEYWORD;
 	value->keyword = 0;
 	components = values_components(tokens, count, starts, lengths, 3);
@@ -10558,14 +10487,14 @@ values_clip_shape(
 		if (css_ident_equal(token, "path"))
 			error = values_clip_path_data(parse, token, lengths[index], shape);
 		else
-			error = values_shape_basic(token, lengths[index], shape);
+			error = values_shape_basic(parse, token, lengths[index], shape);
 		if (error != 0)
 			return error;
 	}
 
-	/* A box alone clips nothing in this pass. */
+	/* A box alone is the box, with its rounded corners. */
 	if (shape->kind == 0)
-		return 0;
+		shape->kind = CSS_SHAPE_BOX;
 
 	/* Succeeded: the shape is parsed. */
 	value->kind = CSS_VALUE_SHAPE;
@@ -10586,6 +10515,7 @@ values_clip_path_data(
 	struct css_declared_shape *shape)
 {
 	const struct css_token *items[4];
+	size_t spans[4];
 	struct vec_path_view view;
 	struct vec_path path;
 	struct vec_rect bounds;
@@ -10598,7 +10528,7 @@ values_clip_path_data(
 	/* The arguments: a fill rule and its comma, then one string (a fourth item is too many). */
 	if (count < 2U || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 		return EINVAL;
-	found = values_shape_items(tokens + 1, count - 2U, items, 4);
+	found = values_shape_items(tokens + 1, count - 2U, items, spans, 4);
 	if (found == 3U) {
 		if (items[0]->type != CSS_TOKEN_IDENT || items[1]->type != CSS_TOKEN_COMMA ||
 		    (!css_ident_equal(items[0], "nonzero") && !css_ident_equal(items[0], "evenodd")))
@@ -10632,6 +10562,9 @@ values_clip_path_data(
 		return EINVAL;
 
 	/* Its corners, clockwise from the top left. */
+	shape->points = wb_arena_zalloc(parse->arena, 4U * sizeof(*shape->points));
+	if (shape->points == NULL)
+		return ENOMEM;
 	shape->kind = CSS_SHAPE_POLYGON;
 	shape->point_count = 4;
 	for (index = 0; index < 4U; index++) {
@@ -10645,23 +10578,33 @@ values_clip_path_data(
 	return 0;
 }
 
-/* Collects the tokens between commas or the end as items without whitespace; returns how many (up to max). */
+/*
+ * Collects the component values (a token, or a function such as calc() with
+ * its arguments) that are not whitespace as items, each with its number of
+ * tokens in spans; returns how many (up to max).
+ */
 static size_t
 values_shape_items(
 	const struct css_token *tokens,
 	size_t count,
 	const struct css_token **items,
+	size_t *spans,
 	size_t max)
 {
 	size_t index;
 	size_t made;
 
-	/* Each token that is not whitespace is an item. */
+	/* Each component that is not whitespace is an item. */
 	made = 0;
-	for (index = 0; index < count && made < max; index++) {
-		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+	index = 0;
+	while (index < count && made < max) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			index++;
 			continue;
+		}
 		items[made] = &tokens[index];
+		spans[made] = values_function_length(&tokens[index], count - index);
+		index += spans[made];
 		made++;
 	}
 
@@ -10669,16 +10612,29 @@ values_shape_items(
 	return made;
 }
 
-/* Parses a length or percentage that is not negative; a non-negative number of zero is allowed. */
+/*
+ * Parses a length or percentage of span tokens, negative only when allowed,
+ * or a calc(), min(), max() or clamp() of them (whose sign is known only
+ * once it is computed).
+ */
 static int
 values_shape_length(
+	struct css_parse *parse,
 	const struct css_token *token,
+	size_t span,
 	int allow_negative,
 	struct css_value *value)
 {
 	int error;
 
+	/* A calculation. */
+	if (token->type == CSS_TOKEN_FUNCTION && (css_ident_equal(token, "calc") || css_ident_equal(token, "-webkit-calc") ||
+	    css_ident_equal(token, "min") || css_ident_equal(token, "max") || css_ident_equal(token, "clamp")))
+		return values_calc(parse, CSS_PROP_CLIP_PATH, token, span, value);
+
 	/* A length or a percentage. */
+	if (span != 1U)
+		return EINVAL;
 	error = values_length(token, 0, value);
 	if (error != 0)
 		return error;
@@ -10702,7 +10658,9 @@ values_shape_percent(
 /* Parses the position after "at" in circle() and ellipse() into the shape's center. */
 static int
 values_shape_position(
+	struct css_parse *parse,
 	const struct css_token **items,
+	const size_t *spans,
 	size_t count,
 	struct css_declared_shape *shape)
 {
@@ -10729,7 +10687,7 @@ values_shape_position(
 			axis = set[0] ? 1 : 0;
 			if (set[axis])
 				return EINVAL;
-			error = values_length(items[index], 0, &shape->at[axis]);
+			error = values_shape_length(parse, items[index], spans[index], 1, &shape->at[axis]);
 			if (error != 0)
 				return error;
 			set[axis] = 1;
@@ -10768,7 +10726,7 @@ values_shape_position(
 		/* The offset from that side: none is the side itself, 0%. */
 		values_shape_percent(&offset, 0.0f);
 		if (index + 1U < count && items[index + 1U]->type != CSS_TOKEN_IDENT) {
-			error = values_length(items[index + 1U], 0, &offset);
+			error = values_shape_length(parse, items[index + 1U], spans[index + 1U], 1, &offset);
 			if (error != 0)
 				return error;
 			index++;
@@ -10784,7 +10742,9 @@ values_shape_position(
 /* Parses a radius of circle() or ellipse(): a length, a percentage, or closest-side or farthest-side. */
 static int
 values_shape_radius(
+	struct css_parse *parse,
 	const struct css_token *token,
+	size_t span,
 	struct css_declared_shape *shape,
 	size_t axis)
 {
@@ -10799,13 +10759,15 @@ values_shape_radius(
 		}
 		return EINVAL;
 	}
-	return values_shape_length(token, 0, &shape->radius[axis]);
+	return values_shape_length(parse, token, span, 0, &shape->radius[axis]);
 }
 
 /* Reads border-radius style lists (one to four values) into the four corners of one axis. */
 static int
 values_shape_corners(
+	struct css_parse *parse,
 	const struct css_token **items,
+	const size_t *spans,
 	size_t count,
 	struct css_declared_shape *shape,
 	size_t axis)
@@ -10818,7 +10780,7 @@ values_shape_corners(
 	if (count == 0 || count > 4U)
 		return EINVAL;
 	for (index = 0; index < count; index++) {
-		error = values_shape_length(items[index], 0, &list[index]);
+		error = values_shape_length(parse, items[index], spans[index], 0, &list[index]);
 		if (error != 0)
 			return error;
 	}
@@ -10834,11 +10796,13 @@ values_shape_corners(
 /* Parses a basic shape function (circle, ellipse, inset, polygon) into a declared shape. */
 static int
 values_shape_basic(
+	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
 	struct css_declared_shape *shape)
 {
 	const struct css_token *items[64];
+	size_t spans[64];
 	const struct css_token *args;
 	size_t arg_count;
 	size_t found;
@@ -10847,6 +10811,8 @@ values_shape_basic(
 	size_t index;
 	size_t point;
 	size_t part;
+	size_t span;
+	size_t vertices;
 	int error;
 
 	/* The arguments between the parentheses. */
@@ -10857,7 +10823,7 @@ values_shape_basic(
 
 	/* circle() and ellipse(): radii, then "at" and a position. */
 	if (css_ident_equal(&tokens[0], "circle") || css_ident_equal(&tokens[0], "ellipse")) {
-		found = values_shape_items(args, arg_count, items, 64);
+		found = values_shape_items(args, arg_count, items, spans, 64);
 		at = found;
 		for (index = 0; index < found; index++) {
 			if (items[index]->type == CSS_TOKEN_IDENT && css_ident_equal(items[index], "at")) {
@@ -10872,7 +10838,7 @@ values_shape_basic(
 			shape->radius_keyword[0] = CSS_SHAPE_CLOSEST;
 			if (at == 1U) {
 				shape->radius_keyword[0] = 0;
-				error = values_shape_radius(items[0], shape, 0);
+				error = values_shape_radius(parse, items[0], spans[0], shape, 0);
 				if (error != 0)
 					return error;
 			}
@@ -10884,13 +10850,13 @@ values_shape_basic(
 			shape->radius_keyword[1] = CSS_SHAPE_CLOSEST;
 			for (index = 0; index < at; index++) {
 				shape->radius_keyword[index] = 0;
-				error = values_shape_radius(items[index], shape, index);
+				error = values_shape_radius(parse, items[index], spans[index], shape, index);
 				if (error != 0)
 					return error;
 			}
 		}
 		if (at < found)
-			return values_shape_position(items + at + 1U, found - at - 1U, shape);
+			return values_shape_position(parse, items + at + 1U, spans + at + 1U, found - at - 1U, shape);
 		values_shape_percent(&shape->at[0], 50.0f);
 		values_shape_percent(&shape->at[1], 50.0f);
 		return 0;
@@ -10899,7 +10865,7 @@ values_shape_basic(
 	/* inset(): up to four lengths, then "round" and the corner radii. */
 	if (css_ident_equal(&tokens[0], "inset")) {
 		shape->kind = CSS_SHAPE_INSET;
-		found = values_shape_items(args, arg_count, items, 64);
+		found = values_shape_items(args, arg_count, items, spans, 64);
 		at = found;
 		for (index = 0; index < found; index++) {
 			if (items[index]->type == CSS_TOKEN_IDENT && css_ident_equal(items[index], "round")) {
@@ -10910,7 +10876,7 @@ values_shape_basic(
 		if (at == 0 || at > 4U)
 			return EINVAL;
 		for (index = 0; index < at; index++) {
-			error = values_length(items[index], 0, &shape->inset[index]);
+			error = values_shape_length(parse, items[index], spans[index], 1, &shape->inset[index]);
 			if (error != 0)
 				return error;
 		}
@@ -10932,11 +10898,11 @@ values_shape_basic(
 			}
 		}
 		shape->rounded = 1;
-		error = values_shape_corners(items + at + 1U, slash - at - 1U, shape, 0);
+		error = values_shape_corners(parse, items + at + 1U, spans + at + 1U, slash - at - 1U, shape, 0);
 		if (error != 0)
 			return error;
 		if (slash < found)
-			return values_shape_corners(items + slash + 1U, found - slash - 1U, shape, 1);
+			return values_shape_corners(parse, items + slash + 1U, spans + slash + 1U, found - slash - 1U, shape, 1);
 		for (index = 0; index < 4U; index++)
 			shape->round[index][1] = shape->round[index][0];
 		return 0;
@@ -10961,19 +10927,30 @@ values_shape_basic(
 			index++;
 		}
 
+		/* The vertices, one more than the commas after the fill rule (a function's own commas are inside it), in the arena. */
+		vertices = 1;
+		for (at = index; at < arg_count; at += values_function_length(&args[at], arg_count - at)) {
+			if (args[at].type == CSS_TOKEN_COMMA)
+				vertices++;
+		}
+		shape->points = wb_arena_zalloc(parse->arena, vertices * sizeof(*shape->points));
+		if (shape->points == NULL)
+			return ENOMEM;
+
 		/* Each vertex: two lengths up to the next comma. */
 		while (index < arg_count) {
 			part = 0;
 			while (index < arg_count && args[index].type != CSS_TOKEN_COMMA) {
+				span = values_function_length(&args[index], arg_count - index);
 				if (args[index].type != CSS_TOKEN_WHITESPACE) {
-					if (part >= 2U || point >= CSS_SHAPE_POINTS)
+					if (part >= 2U || point >= vertices)
 						return EINVAL;
-					error = values_length(&args[index], 0, &shape->points[point][part]);
+					error = values_shape_length(parse, &args[index], span, 1, &shape->points[point][part]);
 					if (error != 0)
 						return error;
 					part++;
 				}
-				index++;
+				index += span;
 			}
 			if (part != 2U)
 				return EINVAL;
@@ -11053,7 +11030,7 @@ values_shape_outside(
 			shape->kind = CSS_SHAPE_GRADIENT;
 			error = css_gradient_parse(parse, token, lengths[index], &shape->gradient);
 		} else {
-			error = values_shape_basic(token, lengths[index], shape);
+			error = values_shape_basic(parse, token, lengths[index], shape);
 		}
 		if (error != 0)
 			return error;

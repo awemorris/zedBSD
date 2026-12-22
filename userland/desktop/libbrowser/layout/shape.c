@@ -61,10 +61,10 @@ struct layout_shape {
 	float corner_x[4];
 	float corner_y[4];
 
-	/* A polygon. */
+	/* A polygon (its vertices in the tree's arena). */
 	unsigned count;
-	float point_x[CSS_SHAPE_POINTS];
-	float point_y[CSS_SHAPE_POINTS];
+	float *point_x;
+	float *point_y;
 
 	/* A gradient: the place along its line (x * tx + y * ty + t0) and the stretches of the line that are opaque enough, inside the image's area (x0 to x1, y0 to y1). */
 	float tx;
@@ -77,6 +77,7 @@ struct layout_shape {
 
 static float shape_length(const struct css_length *length, float reference);
 static void shape_point(int mode, float width, float height, float x, float y, float *out_x, float *out_y);
+static void shape_clip_corners(struct layout_clip_shape *out, const float *radius_x, const float *radius_y);
 static void shape_set_rounded(struct layout_shape *shape, int mode, float width, float height, float left, float top, float right, float bottom, const float *radius_x, const float *radius_y);
 static void shape_box_radii(const struct css_style *style, const layout_unit border[4], const layout_unit padding[4], int reference, float border_width, float border_height, float *radius_x, float *radius_y);
 static void shape_clamp_radii(float width, float height, float *radius_x, float *radius_y);
@@ -211,6 +212,23 @@ shape_clamp_radii(
 	for (index = 0; index < 4; index++) {
 		radius_x[index] *= factor;
 		radius_y[index] *= factor;
+	}
+}
+
+/* Keeps the radii of a clip's corners; a corner is round only when both of its radii are. */
+static void
+shape_clip_corners(
+	struct layout_clip_shape *out,
+	const float *radius_x,
+	const float *radius_y)
+{
+	int index;
+
+	for (index = 0; index < 4; index++) {
+		if (radius_x[index] > 0.0f && radius_y[index] > 0.0f) {
+			out->radius[index][0] = radius_x[index];
+			out->radius[index][1] = radius_y[index];
+		}
 	}
 }
 
@@ -622,6 +640,10 @@ layout_shape_build(
 		shape_set_rounded(shape, mode, width, height, left, top, right, bottom, radius_x, radius_y);
 		break;
 	case CSS_SHAPE_POLYGON:
+		shape->point_x = wb_arena_alloc(&tree->arena, spec->point_count * sizeof(*shape->point_x));
+		shape->point_y = wb_arena_alloc(&tree->arena, spec->point_count * sizeof(*shape->point_y));
+		if (shape->point_x == NULL || shape->point_y == NULL)
+			return ENOMEM;
 		shape->kind = SHAPE_POLYGON;
 		shape->count = spec->point_count;
 		for (index = 0; index < spec->point_count; index++) {
@@ -886,9 +908,11 @@ layout_shape_extent(
 
 /*
  * Finds the rectangle a box's clip-path clips its painting to, in pixels from
- * its border box's top left: inset()'s, the one url() names (looked up by the
- * tree), the circle or ellipse (its corners round by its radii), or the
- * rectangle around a polygon (a path is kept as one); 0 when there is none.
+ * its border box's top left: the one url() names (looked up by the tree), the
+ * circle or ellipse (its corners round by its radii), inset()'s with its
+ * round corners, the reference box alone with the corners its border-radius
+ * gives it, or the rectangle around a polygon (a path is kept as one); 0 when
+ * there is none.
  * https://drafts.fxtf.org/css-masking-1/#the-clip-path
  */
 int
@@ -916,13 +940,13 @@ layout_clip_path_shape(
 	float min_y;
 	float max_x;
 	float max_y;
-	float inset[4];
+	float corner_x[4];
+	float corner_y[4];
 	unsigned index;
-	int side;
 
 	style = box->style;
 	memset(out, 0, sizeof(*out));
-	if (!style->clip_inset && style->clip_url == NULL && style->clip_shape == NULL)
+	if (style->clip_url == NULL && style->clip_shape == NULL)
 		return 0;
 	width = layout_to_px(box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT]);
 	height = layout_to_px(box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
@@ -935,20 +959,6 @@ layout_clip_path_shape(
 		if (tree == NULL || tree->clip_lookup == NULL || owner == NULL || owner->node->type != DOM_ELEMENT)
 			return 0;
 		return tree->clip_lookup(tree->image_context, (const struct dom_element *)owner->node, style->clip_url, width, height, style->zoom_eff, out);
-	}
-
-	/* inset(): each side moved in, a percentage being of the height (top, bottom) or the width (left, right). */
-	if (style->clip_inset) {
-		for (side = 0; side < 4; side++) {
-			inset[side] = 0.0f;
-			if (style->clip[side].unit == CSS_UNIT_PX || style->clip[side].unit == CSS_UNIT_PERCENT)
-				inset[side] = shape_length(&style->clip[side], side == CSS_TOP || side == CSS_BOTTOM ? height : width);
-		}
-		out->x = inset[CSS_LEFT];
-		out->y = inset[CSS_TOP];
-		out->width = fmaxf(width - inset[CSS_LEFT] - inset[CSS_RIGHT], 0.0f);
-		out->height = fmaxf(height - inset[CSS_TOP] - inset[CSS_BOTTOM], 0.0f);
-		return 1;
 	}
 
 	/* The reference box: the border box, or the margin, padding or content box. */
@@ -1018,15 +1028,35 @@ layout_clip_path_shape(
 		out->y = center_y - radius_y;
 		out->width = 2.0f * radius_x;
 		out->height = 2.0f * radius_y;
-		out->radius[0] = radius_x;
-		out->radius[1] = radius_y;
+		for (index = 0; index < 4U; index++) {
+			out->radius[index][0] = radius_x;
+			out->radius[index][1] = radius_y;
+		}
 		return 1;
 	case CSS_SHAPE_INSET:
-		/* The edges moved in from the reference box (the round corners are not kept). */
+		/* The edges moved in from the reference box, and the round corners (a percentage of the inset rectangle) shrunk until they fit. */
 		out->x = left + shape_length(&spec->inset[CSS_LEFT], reference_width);
 		out->y = top + shape_length(&spec->inset[CSS_TOP], reference_height);
 		out->width = fmaxf(right - shape_length(&spec->inset[CSS_RIGHT], reference_width) - out->x, 0.0f);
 		out->height = fmaxf(bottom - shape_length(&spec->inset[CSS_BOTTOM], reference_height) - out->y, 0.0f);
+		if (spec->rounded) {
+			for (index = 0; index < 4U; index++) {
+				corner_x[index] = fmaxf(shape_length(&spec->round[index][0], out->width), 0.0f);
+				corner_y[index] = fmaxf(shape_length(&spec->round[index][1], out->height), 0.0f);
+			}
+			shape_clamp_radii(out->width, out->height, corner_x, corner_y);
+			shape_clip_corners(out, corner_x, corner_y);
+		}
+		return 1;
+	case CSS_SHAPE_BOX:
+		/* The reference box, with the border box's corners grown or shrunk to it. */
+		shape_box_radii(style, box->border, box->padding, spec->box, width, height, corner_x, corner_y);
+		shape_clamp_radii(reference_width, reference_height, corner_x, corner_y);
+		out->x = left;
+		out->y = top;
+		out->width = reference_width;
+		out->height = reference_height;
+		shape_clip_corners(out, corner_x, corner_y);
 		return 1;
 	case CSS_SHAPE_POLYGON:
 		/* The rectangle around the vertices. */

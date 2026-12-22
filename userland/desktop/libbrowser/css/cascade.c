@@ -2956,7 +2956,7 @@ css_style_makes_context(
 	const struct css_style *style)
 {
 	/* The effects that paint the box and its content as one. */
-	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_inset || style->clip_url != NULL ||
+	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
 	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0)
 		return 1;
 
@@ -13254,17 +13254,11 @@ cascade_apply(
 		style->outline_offset = cascade_length(engine, value, style->font_size).value;
 		break;
 	case CSS_PROP_CLIP_PATH:
-		/* An inset's four lengths, or no clip. */
-		style->clip_inset = 0;
+		/* A reference, a shape or a box, or no clip. */
 		style->clip_url = value->kind == CSS_VALUE_URL ? value->url : NULL;
 		style->clip_shape = NULL;
 		if (value->kind == CSS_VALUE_SHAPE && value->shape != NULL)
 			style->clip_shape = cascade_shape(engine, value->shape, style->font_size);
-		if (value->kind == CSS_VALUE_INSET && value->inset != NULL) {
-			style->clip_inset = 1;
-			for (side = 0; side < 4; side++)
-				style->clip[side] = cascade_length(engine, &value->inset->lengths[side], style->font_size);
-		}
 
 		/* The clip is set. */
 		break;
@@ -13504,8 +13498,6 @@ cascade_inherit(
 		style->outline_offset = parent->outline_offset;
 		break;
 	case CSS_PROP_CLIP_PATH:
-		style->clip_inset = parent->clip_inset;
-		memcpy(style->clip, parent->clip, sizeof(style->clip));
 		style->clip_url = parent->clip_url;
 		style->clip_shape = parent->clip_shape;
 		break;
@@ -16845,6 +16837,7 @@ cascade_shape(
 {
 	struct css_shape shape;
 	struct css_shape *made;
+	struct css_length (*points)[2];
 	size_t index;
 
 	/* The shape, zeroed (the padding too, for the comparison of kept copies). */
@@ -16877,10 +16870,19 @@ cascade_shape(
 		}
 	}
 
-	/* The polygon's vertices. */
-	for (index = 0; index < declared->point_count; index++) {
-		made->points[index][0] = cascade_length(engine, &declared->points[index][0], font_size);
-		made->points[index][1] = cascade_length(engine, &declared->points[index][1], font_size);
+	/* The polygon's vertices, kept apart from the shape (a shape that cannot keep them is none). */
+	if (declared->point_count != 0) {
+		points = calloc(declared->point_count, sizeof(*points));
+		if (points == NULL)
+			return NULL;
+		for (index = 0; index < declared->point_count; index++) {
+			points[index][0] = cascade_length(engine, &declared->points[index][0], font_size);
+			points[index][1] = cascade_length(engine, &declared->points[index][1], font_size);
+		}
+		made->points = cascade_keep(engine, points, declared->point_count * sizeof(*points));
+		free(points);
+		if (made->points == NULL)
+			return NULL;
 	}
 
 	/* The shape is kept. */

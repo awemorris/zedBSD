@@ -5700,17 +5700,21 @@ page_svg_clip_shape(
 		/* The one shape's corners, when it is not turned: an ellipse's are half its size, a rect's its radii (in the same percentages' basis). */
 		if (shapes == 1 && only_matrix.b == 0.0f && only_matrix.c == 0.0f) {
 			if (svg_name_is(only, "circle") || svg_name_is(only, "ellipse")) {
-				out->radius[0] = out->width / 2.0f;
-				out->radius[1] = out->height / 2.0f;
+				out->radius[0][0] = out->width / 2.0f;
+				out->radius[0][1] = out->height / 2.0f;
 			} else if (svg_name_is(only, "rect")) {
-				out->radius[0] = svg_parse_attribute_number(only, "rx", 16.0f, -1.0f);
-				out->radius[1] = svg_parse_attribute_number(only, "ry", 16.0f, -1.0f);
-				if (out->radius[0] < 0.0f)
-					out->radius[0] = out->radius[1];
-				if (out->radius[1] < 0.0f)
-					out->radius[1] = out->radius[0];
-				out->radius[0] = fminf(fmaxf(out->radius[0], 0.0f) * fabsf(only_matrix.a), out->width / 2.0f);
-				out->radius[1] = fminf(fmaxf(out->radius[1], 0.0f) * fabsf(only_matrix.d), out->height / 2.0f);
+				out->radius[0][0] = svg_parse_attribute_number(only, "rx", 16.0f, -1.0f);
+				out->radius[0][1] = svg_parse_attribute_number(only, "ry", 16.0f, -1.0f);
+				if (out->radius[0][0] < 0.0f)
+					out->radius[0][0] = out->radius[0][1];
+				if (out->radius[0][1] < 0.0f)
+					out->radius[0][1] = out->radius[0][0];
+				out->radius[0][0] = fminf(fmaxf(out->radius[0][0], 0.0f) * fabsf(only_matrix.a), out->width / 2.0f);
+				out->radius[0][1] = fminf(fmaxf(out->radius[0][1], 0.0f) * fabsf(only_matrix.d), out->height / 2.0f);
+			}
+			for (index = 1; index < 4U; index++) {
+				out->radius[index][0] = out->radius[0][0];
+				out->radius[index][1] = out->radius[0][1];
 			}
 		}
 	}

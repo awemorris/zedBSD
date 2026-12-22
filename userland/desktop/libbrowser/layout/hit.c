@@ -527,11 +527,9 @@ hit_clip_path_out(
 	height = layout_from_px(shape.height);
 	if (x < left || x >= left + width || y < top || y >= top + height)
 		return 1;
-	if (shape.radius[0] <= 0.0f || shape.radius[1] <= 0.0f)
-		return 0;
 	for (corner = 0; corner < 4; corner++) {
-		radius[corner][0] = layout_from_px(shape.radius[0]);
-		radius[corner][1] = layout_from_px(shape.radius[1]);
+		radius[corner][0] = layout_from_px(shape.radius[corner][0]);
+		radius[corner][1] = layout_from_px(shape.radius[corner][1]);
 	}
 	return !layout_round_holds(left, top, width, height, radius, x, y);
 }

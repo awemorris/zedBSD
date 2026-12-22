@@ -822,8 +822,6 @@ struct css_matrix {
  * percentages, with the pixels a calculation adds in offset).
  * https://drafts.csswg.org/css-shapes-1/#shape-outside-property
  */
-#define CSS_SHAPE_POINTS	24
-
 enum css_shape_kind {
 	CSS_SHAPE_BOX = 1,
 	CSS_SHAPE_CIRCLE,
@@ -858,8 +856,8 @@ struct css_shape {
 	struct css_length inset[4];
 	int rounded;
 	struct css_length round[4][2];
-	/* polygon(): the vertices. */
-	struct css_length points[CSS_SHAPE_POINTS][2];
+	/* polygon(): the vertices (point_count of them, x then y), kept as the engine keeps the shape. */
+	const struct css_length (*points)[2];
 	unsigned point_count;
 	/* A gradient (image): its transparency decides the shape. */
 	const struct css_gradient *gradient;
@@ -1416,17 +1414,9 @@ struct css_style {
 	/* Whether a declaration of the cascade gave outline-style a value (the user agent's focus ring then yields to the author's outline). */
 	int outline_style_declared;
 
-	/*
-	 * clip-path: inset(): whether the box's painting is clipped,
-	 * and how far in from each side of its border box (top, right, bottom,
-	 * left; pixels or a percentage of the box's height or width; negative
-	 * reaches outside).
-	 */
-	int clip_inset;
-	struct css_length clip[4];
 	/* clip-path: url(): the reference as written (an atom; NULL for none), which the painting looks up. */
 	struct vm_string *clip_url;
-	/* clip-path: circle(), ellipse(), polygon() (path() as the polygon around it), with its reference box; NULL for none. */
+	/* clip-path: circle(), ellipse(), inset(), polygon() (path() as the polygon around it) or a box alone, with its reference box; NULL for none. */
 	const struct css_shape *clip_shape;
 	/*
 	 * clip: rect() of a positioned box: whether it is clipped, and the
