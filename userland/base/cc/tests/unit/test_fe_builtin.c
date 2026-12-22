@@ -249,7 +249,7 @@ test_builtin_attributes(void)
 
 	fe_test_close(&unit);
 
-	/* The attributes that have no effect are read, with their arguments, and are not diagnosed. */
+	/* Attributes read with their arguments are not diagnosed at a declaration, whether they have an effect or not. */
 	CHECK_U64(errors_of("x86_64", "int p1(const char *, ...) __attribute__((format(printf, 1, 2)));\n"
 	                              "void *p2(int) __attribute__((malloc, nonnull(1), warn_unused_result));\n"
 	                              "int p3(int) __attribute__((const, pure, always_inline, noinline, cold, hot));\n"

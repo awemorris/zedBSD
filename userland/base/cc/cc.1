@@ -2342,7 +2342,10 @@ are errors (\(lqnot supported\(rq), and any other name gives a warning and is sk
 (with a message in parentheses, or none) marks what
 .B [[deprecated]]
 marks at the same place, and also a member when it is written after a bit-field's width,
-and a tag when it is written after the keyword or after the member or enumerator list;
+a tag when it is written after the keyword or after the member or enumerator list,
+and an enumeration constant when it is written after the constant's name and its
+.B [[ ]]
+sequence, if any;
 each use of the name then gives a warning.
 .PP
 .B ms_abi
