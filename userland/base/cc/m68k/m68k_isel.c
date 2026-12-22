@@ -526,6 +526,7 @@ m68k_operand_info(
 		info->is_terminator = 1;
 		break;
 
+	case M68K_ILLEGAL:
 	case M68K_LINK:
 	case M68K_UNLK:
 	case M68K_MOVEM:
@@ -3937,6 +3938,9 @@ m68k_lower_branch(
 
 	/* An unreachable block ends in a jump to itself, since a block needs a terminator. */
 	if (inst->op == IR_UNREACHABLE) {
+		if ((inst->flags & IR_FLAG_TRAP) != 0)
+			m68k_append(isel, M68K_ILLEGAL, 0);
+
 		m68k_emit1(isel, M68K_BRA, cg_opd_block(isel->current));
 		return;
 	}

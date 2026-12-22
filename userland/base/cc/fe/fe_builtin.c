@@ -193,6 +193,7 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_mul_overflow", FE_BUILTIN_MUL_OVERFLOW, 3 },
 	{ "__zcc_complex", FE_BUILTIN_COMPLEX, 2 },
 	{ "__zcc_unreachable", FE_BUILTIN_UNREACHABLE, 0 },
+	{ "__builtin_trap", FE_BUILTIN_TRAP, 0 },
 	{ "__zcc_atomic_load", FE_BUILTIN_ATOMIC_LOAD, 2 },
 	{ "__zcc_atomic_store", FE_BUILTIN_ATOMIC_STORE, 3 },
 	{ "__zcc_atomic_exchange", FE_BUILTIN_ATOMIC_EXCHANGE, 3 },
@@ -584,7 +585,12 @@ fe_builtin_sema(
 		break;
 
 	case FE_BUILTIN_BSWAP64:
-		node = builtin_bswap(ctx, call, FE_TY_ULONG);
+		/* The 64-bit type: unsigned long where long has 8 bytes, unsigned long long where it has 4. */
+		if (ctx->target->size[ZC_CT_LONG] == 8)
+			node = builtin_bswap(ctx, call, FE_TY_ULONG);
+		else
+			node = builtin_bswap(ctx, call, FE_TY_ULLONG);
+
 		break;
 
 	case FE_BUILTIN_INFF:
@@ -627,6 +633,7 @@ fe_builtin_sema(
 		break;
 
 	case FE_BUILTIN_UNREACHABLE:
+	case FE_BUILTIN_TRAP:
 		node = builtin_unreachable(ctx, call);
 		break;
 
@@ -778,6 +785,17 @@ fe_builtin_irgen(
 		}
 
 		ir_emit_unreachable(&gen->builder);
+		status = 0;
+		break;
+
+	case FE_BUILTIN_TRAP:
+		/* The same, with the trapping instruction of the target before the end of the block. */
+		if (gen->builder.block == NULL) {
+			block = ir_block_new(gen->func);
+			ir_builder_set_block(&gen->builder, block);
+		}
+
+		ir_emit_trap(&gen->builder);
 		status = 0;
 		break;
 
@@ -1763,7 +1781,7 @@ builtin_constant_p(
 }
 
 /*
- * Types __zcc_unreachable(): a call that has no value and is never reached.
+ * Types __zcc_unreachable() and __builtin_trap(): a call that has no value and is never reached.
  *
  * The call takes no argument, which the table has checked, and has type
  * void; the code generator ends its block with the unreachable mark.

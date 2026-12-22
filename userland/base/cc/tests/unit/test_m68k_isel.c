@@ -51,7 +51,8 @@ static const char *const opcode_names[M68K_OP_LIMIT] = {
 	"BCC", "BRA", "JMP_TABLE", "JT_TARGET", "BSR", "JSR", "RTS",
 	"LINK", "UNLK", "MOVEM", "ALLOCA_ADDR", "SP_ADJUST",
 	"FMOVE", "FARITH", "FNEG", "FCMP", "FBCC", "FSCC", "FMOVE_FPCR",
-	"CAS"
+	"CAS",
+	"ILLEGAL"
 };
 
 /* The names of the physical registers, indexed by the register number of the target. */
@@ -3904,7 +3905,8 @@ static const struct info_row info_rows[] = {
 	{ M68K_FBCC, 0, 0, 0, 0, 0, 0, 1, 0 },
 	{ M68K_FSCC, 0, CG_DEF, 0, 0, 0, 0, 0, 0 },
 	{ M68K_FMOVE_FPCR, CG_USE, CG_DEF, 0, 0, 0, 0, 0, 0 },
-	{ M68K_CAS, CG_USE | CG_DEF, CG_USE, 0, 0, 0, 0, 0, 0 }
+	{ M68K_CAS, CG_USE | CG_DEF, CG_USE, 0, 0, 0, 0, 0, 0 },
+	{ M68K_ILLEGAL, 0, 0, 0, 0, 0, 0, 0, 0 }
 };
 
 /* Counts the registers of a CG_REG_NONE-terminated list; a NULL list is empty. */

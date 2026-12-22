@@ -299,7 +299,9 @@ revision. They are the ones the headers need and nothing more:
   `cleanup`, `vector_size`, `mode`) is an error rather than being dropped;
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
-  `__builtin_alloca` and `__builtin_expect`;
+  `__builtin_alloca`, `__builtin_expect` and `__builtin_trap` (the target's
+  trapping instruction: `ud2` on x86, `brk #1` on arm64, `ebreak` on riscv64,
+  `trap` on ppc, `illegal` on m68k; control never goes on after it);
 - the builtins that the library headers use for `<stdatomic.h>`,
   `<complex.h>` and `<stddef.h>`: the `__zcc_atomic_*` operations (load, store, exchange,
   compare-exchange, the fetch operations, the fences and the lock-free

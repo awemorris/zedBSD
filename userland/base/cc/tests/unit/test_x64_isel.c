@@ -47,7 +47,7 @@ static const char *const opcode_names[X64_OP_LIMIT] = {
 	"FLD", "FSTP", "FILD", "FISTP", "FARITH", "FCHS", "FUCOMIP", "FPOP",
 	"FNSTCW", "FLDCW",
 	"XCHG", "LOCK_XADD", "LOCK_CMPXCHG", "LOCK_ADD", "LOCK_AND", "LOCK_OR", "LOCK_XOR",
-	"MFENCE", "TLS_GD", "FS_BASE", "ASM"
+	"MFENCE", "TLS_GD", "FS_BASE", "ASM", "UD2"
 };
 
 /* The names of the physical registers, indexed by the register number of the target. */
@@ -3438,7 +3438,8 @@ static const struct info_row info_rows[] = {
 	{ X64_LOCK_OR, 0, CG_USE, 0, 0, 0, 0, 0, 0 },
 	{ X64_LOCK_XOR, 0, CG_USE, 0, 0, 0, 0, 0, 0 },
 	{ X64_MFENCE, 0, 0, 0, 0, 0, 0, 0, 0 },
-	{ X64_FS_BASE, CG_DEF, 0, 0, 0, 0, 0, 0, 0 }
+	{ X64_FS_BASE, CG_DEF, 0, 0, 0, 0, 0, 0, 0 },
+	{ X64_UD2, 0, 0, 0, 0, 0, 0, 0, 0 }
 };
 
 /* Counts the registers of a CG_REG_NONE-terminated list; a NULL list is empty. */

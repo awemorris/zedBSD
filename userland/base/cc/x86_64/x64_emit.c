@@ -501,6 +501,8 @@ x64_mnemonic(
 		break;
 	case X64_MFENCE:
 		return "mfence";
+	case X64_UD2:
+		return "ud2";
 	case X64_JMP_TABLE:
 	case X64_JT_TARGET:
 	case X64_TLS_GD:
@@ -679,6 +681,7 @@ x64_emit_inst(
 	case X64_CQTO:
 	case X64_CLTD:
 	case X64_MFENCE:
+	case X64_UD2:
 	case X64_FCHS:
 		/* These take every operand implicitly. */
 		break;

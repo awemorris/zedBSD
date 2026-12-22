@@ -60,7 +60,8 @@ static const char *const opcode_names[RV_OP_LIMIT] = {
 	"SP_SAVE", "SP_RESTORE",
 	"LR", "SC", "AMO", "FENCE", "CAS", "ATOMIC_SUBWORD",
 	"TLS_LE", "TLS_IE", "TLS_GD",
-	"ASM"
+	"ASM",
+	"TRAP"
 };
 
 /* The ABI names of the physical registers, indexed by the register number of the target (x0 is 1, f0 is 33). */
@@ -4150,6 +4151,7 @@ test_rv_operand_info_every_opcode(void)
 	check_info(RV_CALL, 0, 0, 0, 0, 0, 1, 0);
 	check_info(RV_CALLR, CG_USE, 0, 0, 0, 0, 1, 0);
 	check_info(RV_FENCE, 0, 0, 0, 0, 0, 0, 0);
+	check_info(RV_TRAP, 0, 0, 0, 0, 0, 0, 0);
 	check_info(RV_CAS, CG_EARLY_DEF, CG_USE, CG_USE, CG_USE, 0, 0, 0);
 	check_info(RV_TLS_GD, 0, 0, 0, 0, 0, 1, 0);
 

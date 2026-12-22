@@ -876,7 +876,12 @@ test_irgen_calls(void)
 		{"int main(void) { return __builtin_bswap32(0x01020304u) == 0x04030201u; }", 1, -1, NULL},
 		{"int main(void) { unsigned x = 0xaabbccddu; return (int)(__builtin_bswap32(x) >> 24); }", 221, -1, NULL},
 		{"int main(void) { char *p = (char *)__builtin_alloca(8); p[0] = 3; p[7] = 4; return p[0] * 10 + p[7]; }", 34, -1, NULL},
-		{"int main(void) { return (int)__builtin_expect(5, 1); }", 5, -1, NULL}
+		{"int main(void) { return (int)__builtin_expect(5, 1); }", 5, -1, NULL},
+		/* The 64-bit swap works on a 64-bit type whatever the width of long: it reads the upper half. */
+		{"int main(void) { return __builtin_bswap64(0x0102030405060708ULL) == 0x0807060504030201ULL; }", 1, -1, NULL},
+		{"int main(void) { return (int)(__builtin_bswap64(0x0102030405060708ULL) >> 56); }", 8, -1, NULL},
+		{"int main(void) { return (int)(__builtin_bswap64(0x0100000000000000ULL) & 0xffULL); }", 1, -1, NULL},
+		{"int main(void) { return sizeof(__builtin_bswap64(1)) == 8; }", 1, -1, NULL}
 	};
 	static const struct run_case lp64_cases[] = {
 		{"long g(void) { return 1L << 40; } int main(void) { return (int)(g() >> 38); }", 4, -1, NULL},

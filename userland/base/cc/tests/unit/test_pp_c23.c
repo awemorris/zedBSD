@@ -810,10 +810,11 @@ test_has_builtin(void)
 	expect_if(PP_STD_C23, "__has_builtin(__atomic_load_n)", 1);
 	expect_if(PP_STD_C23, "__has_builtin(__builtin_offsetof)", 1);
 	expect_if(PP_STD_C23, "__has_builtin(__builtin_va_arg)", 1);
+	expect_if(PP_STD_C23, "__has_builtin(__builtin_trap)", 1);
 
 	/* Other names, including the type __builtin_va_list, give 0. */
 	expect_if(PP_STD_C23, "__has_builtin(__builtin_clz)", 0);
-	expect_if(PP_STD_C23, "__has_builtin(__builtin_trap)", 0);
+	expect_if(PP_STD_C23, "__has_builtin(__builtin_nope)", 0);
 	expect_if(PP_STD_C23, "__has_builtin(__builtin_va_list)", 0);
 	expect_if(PP_STD_C23, "__has_builtin(foo)", 0);
 

@@ -1153,6 +1153,8 @@ enum fe_builtin {
 	FE_BUILTIN_COMPLEX,
 	/* C23 <stddef.h> unreachable(): __zcc_unreachable(), no argument, type void; reaching it is undefined (C23 7.21.1) */
 	FE_BUILTIN_UNREACHABLE,
+	/* __builtin_trap(): no argument, type void; the target's trapping instruction, after which control never goes on */
+	FE_BUILTIN_TRAP,
 	FE_BUILTIN_COUNT
 };
 
