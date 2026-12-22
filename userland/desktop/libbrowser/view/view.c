@@ -3360,7 +3360,8 @@ browser_view_commit_text(
  * Brings the page to rest for a headless caller: the page being fetched
  * arrives (and the requests its scripts start are waited for, at most
  * VIEW_SETTLE_NETWORK_MS past budget, then ETIMEDOUT), the page's timers
- * run on a virtual clock up to budget milliseconds, and with
+ * run on a virtual clock up to budget milliseconds past the time its
+ * scripts had read when it was first settled (page_settle_limit), and with
  * BROWSER_SETTLE_LAYOUT the page is laid out, the images its layout asked
  * for arrive, and it is laid out again with them.  A budget that is not a
  * number counts as 0 and a huge one as VIEW_SETTLE_BUDGET_MAX.
@@ -3460,7 +3461,7 @@ browser_view_settle(
 
 		/* Only work still inside the caller's original bound starts another layout pass. */
 		found = page_next_timer(view->page, &due);
-		if (!found || due > budget) {
+		if (!found || due > page_settle_limit(view->page, budget)) {
 			settled = 1;
 			break;
 		}
