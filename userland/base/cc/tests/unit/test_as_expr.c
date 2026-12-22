@@ -323,6 +323,95 @@ test_expr_difference_same_section(void)
 	run_free(&result);
 }
 
+/* Assembles source and checks the two bytes the last .toyconst of it wrote at the end of .data: what the core made of the expression, then its low byte. */
+static void
+expect_toyconst(
+	const char *source,
+	unsigned char kind,
+	unsigned char value)
+{
+	const struct zc_obj_section *data;
+	struct run result;
+
+	run_toy(&result, source);
+	CHECK_I64(result.status, 0);
+	data = run_section(&result, ".data");
+	CHECK(data != NULL);
+	if (data != NULL && data->data.length >= 2) {
+		CHECK_U64(data->data.data[data->data.length - 2], kind);
+		CHECK_U64(data->data.data[data->data.length - 1], value);
+	}
+	run_free(&result);
+}
+
+/* Checks expr layout constant. */
+static void
+test_expr_layout_constant(void)
+{
+	const struct zc_obj_section *data;
+	struct run result;
+
+	/* The distance between two labels already placed in one section is a constant when the expression is read; it is marked as depending on the layout. */
+	expect_toyconst(".data\na: .byte 1\nb:\n.toyconst b-a\n", 2, 1);
+	expect_toyconst(".data\na: .byte 1\nb:\n.toyconst (b-a)\n", 2, 1);
+	expect_toyconst(".data\na: .byte 1\n.byte 2\nb:\n.toyconst b-a+5\n", 2, 7);
+	expect_toyconst(".data\na: .byte 1\nb:\n.toyconst b+4-a\n", 2, 5);
+	expect_toyconst(".data\na: .byte 1\nb:\n.toyconst b-a-4\n", 2, 0xfd);
+
+	/* Whatever is made of such a constant is one, through every operator and the unary ones. */
+	expect_toyconst(".data\na: .byte 1\nb:\n.toyconst 10-(b-a)\n", 2, 9);
+	expect_toyconst(".data\na: .byte 1\nb:\n.toyconst -(b-a)\n", 2, 0xff);
+	expect_toyconst(".data\na: .byte 1\nb:\n.toyconst ~(b-a)\n", 2, 0xfe);
+	expect_toyconst(".data\na: .byte 1\n.byte 2\nb:\n.toyconst (b-a)*3\n", 2, 6);
+	expect_toyconst(".data\na: .byte 1\n.byte 2\nb:\n.toyconst (b-a)<<2\n", 2, 8);
+	expect_toyconst(".data\na: .byte 1\nb:\n.toyconst +(b-a)\n", 2, 1);
+
+	/* A label of a global or weak symbol does not matter: the distance of two labels of one section is the same whoever sees them. */
+	expect_toyconst(".data\n.globl a\n.weak b\na: .byte 1\nb:\n.toyconst b-a\n", 2, 1);
+
+	/* A name set to such a distance is one too. */
+	expect_toyconst(".data\na: .byte 1\nb:\n.set d, b-a\n.toyconst d\n", 2, 1);
+	expect_toyconst(".data\na: .byte 1\nb:\nd = b-a\n.toyconst d+1\n", 2, 2);
+
+	/* A plain constant is not marked, nor is a label minus itself. */
+	expect_toyconst(".data\n.toyconst 5\n", 1, 5);
+	expect_toyconst(".data\na: .byte 1\n.toyconst a-a\n", 1, 0);
+	expect_toyconst(".data\n.set k, 3\n.toyconst k+1\n", 1, 4);
+
+	/* A difference that cannot be known yet stays a difference of symbols: a label not placed yet, an undefined name, labels of two sections, a name set to a label. */
+	expect_toyconst(".data\na: .byte 1\n.toyconst f-a\nf:\n", 0, 0);
+	expect_toyconst(".data\na: .byte 1\n.toyconst ext-a\n", 0, 0);
+	expect_toyconst(".text\nb: t.nop\n.data\na: .byte 1\n.toyconst b-a\n", 0, 0);
+	expect_toyconst(".data\na: .byte 1\n.set e, a\nb:\n.toyconst b-e\n", 0, 0);
+
+	/* The distance reaches the data directives and the space directives, which could not use it before. */
+	run_toy(&result, ".data\na: .byte 1\n.byte 2\nb:\n.long b-a\n.byte 9-(b-a)\n");
+	CHECK_I64(result.status, 0);
+	data = run_section(&result, ".data");
+	CHECK(data != NULL);
+	if (data != NULL) {
+		CHECK_U64(data->data.length, 7);
+		CHECK_U64(data->data.data[2], 2);
+		CHECK_U64(data->data.data[6], 7);
+		CHECK_U64(data->relocs.count, 0);
+	}
+	run_free(&result);
+	run_toy(&result, ".data\na: .byte 1\nb: .byte 2\nc:\n.space 6-(c-a)-1, 0x55\n.byte 3\n");
+	CHECK_I64(result.status, 0);
+	data = run_section(&result, ".data");
+	CHECK(data != NULL);
+	if (data != NULL) {
+		CHECK_U64(data->data.length, 6);
+		CHECK_U64(data->data.data[2], 0x55);
+		CHECK_U64(data->data.data[5], 3);
+	}
+	run_free(&result);
+
+	/* A distance that goes forward is still not a constant for a directive that needs one at once. */
+	expect_failure(".data\na: .byte 1\n.space f-a\nf:\n", "constant");
+	expect_failure(".data\na: .byte 1\n.fill f-a\nf:\n", "constant");
+}
+
 /* Checks expr difference cross section error. */
 static void
 test_expr_difference_cross_section_error(void)
@@ -530,6 +619,7 @@ main(void)
 	test_expr_precedence();
 	test_expr_symbol_plus_const();
 	test_expr_difference_same_section();
+	test_expr_layout_constant();
 	test_expr_difference_cross_section_error();
 	test_expr_too_complex();
 	test_expr_dot();

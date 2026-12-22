@@ -11,8 +11,13 @@
  * encoding behind struct as_target_ops.
  *
  * The syntax is the one the compiler writes and the tree's .S files use
- * (AT&T for x86_64).  Branches are never relaxed: x86_64 branches and
- * calls are always rel32, the other CPUs have fixed-size instructions.
+ * (AT&T for x86_64).  A CPU whose instructions have a short and a long form
+ * (struct as_target_ops.may_relax) asks the core to choose between them with
+ * as_relax_item: the core assembles the text in several passes until the
+ * choices stop changing, starting with every instruction short and only
+ * ever making one longer.  The other CPUs assemble in one pass: x86_64
+ * branches and calls are always rel32, and the other CPUs have fixed-size
+ * instructions.
  * The part after "Internal to the assembler" is shared by the as_*.c files
  * and the CPU encoders.
  */
@@ -38,6 +43,7 @@ struct as_expr {
 	int64_t value;
 	int is_constant;		/* no symbols remain */
 	unsigned modifier;		/* target modifier such as @PLT, @GOTPCREL, :lo12:, %pcrel_hi; 0 none */
+	int layout_constant;		/* is_constant, and the value is a distance between two labels of one section, worked out when the expression was read: it depends on how long the instructions before it were made */
 };
 
 /*
@@ -84,7 +90,38 @@ struct as_target_ops {
 	uint32_t (*data_reloc)(unsigned size, int pc_relative, unsigned modifier);
 	/* Fills `size` bytes of padding in an executable section with no-ops; -1 when size cannot be filled. */
 	int (*fill_code)(unsigned char *out, size_t size);
+	/* 1 when instructions of this CPU choose between a short and a long form through as_relax_item, so that the core assembles in passes; 0 (or an initializer that stops before this field) for one pass. */
+	int may_relax;
+	/* Like fill_code, but sees the assembly (the CPU's mode, for example); when not NULL it is used instead of fill_code. */
+	int (*fill_code_at)(struct as_ctx *ctx, unsigned char *out, size_t size);
 };
+
+/*
+ * What a relax item is: an instruction whose length is chosen after the
+ * layout is known.
+ */
+#define AS_RELAX_BRANCH8 1U	/* short form when target - (start + short_length) is an int8 and the target is a local definition of the same section */
+#define AS_RELAX_IMM8 2U	/* short form when the expression ends up a constant that is an int8 */
+
+/*
+ * The question an instruction asks as_relax_item.
+ */
+struct as_relax_request {
+	unsigned kind;			/* AS_RELAX_BRANCH8 or AS_RELAX_IMM8 */
+	struct as_expr expr;		/* the target of the branch, or the immediate */
+	unsigned short_length;		/* the length of the short form of the instruction (AS_RELAX_BRANCH8) */
+};
+
+/*
+ * Tells whether this relax item is written in its short form in this pass:
+ * 1 for the short form, 0 for the long one.
+ *
+ * The instruction asks with as_offset still at its first byte, then writes
+ * the form it was told.  Only a CPU with may_relax calls it; any other call
+ * is an internal error.  The answer for the first pass is "short"; later
+ * passes use what the earlier ones found, and an item once long stays long.
+ */
+int as_relax_item(struct as_ctx *ctx, const struct as_relax_request *request);
 
 /*
  * Returns the assembler part of arch, or NULL when the tools have none.
@@ -307,6 +344,7 @@ struct as_symbol {
 	uint32_t obj_index;		/* zc_obj symbol index once written, else 0 */
 	struct zc_loc defined_at;
 	unsigned char other;		/* st_other bits above the visibility, set by a target directive; 0 otherwise */
+	int layout_constant;		/* an absolute symbol set to a distance between two labels (as_expr.layout_constant) */
 };
 
 /*
@@ -325,6 +363,38 @@ struct as_numeric_label {
 	uint64_t number;
 	uint32_t count;			/* definitions seen */
 	struct zc_vec instances;	/* uint32_t symbol ids, index k = instance k (reserved forward ones too) */
+};
+
+/*
+ * What the passes of an assembly remember about one relax item: its kind
+ * and whether it is long.  The items of all passes are numbered by the order
+ * the instructions ask for them, which is the same in every pass.
+ */
+struct as_relax_item_state {
+	unsigned kind;			/* AS_RELAX_* of the request that made it */
+	int long_form;			/* 1 once the short form was found not to reach; never goes back */
+};
+
+/*
+ * The choices of the passes of one assembly of a CPU with may_relax; it
+ * lives for the whole assembly, through every pass.
+ */
+struct as_relax_state {
+	struct zc_vec items;		/* struct as_relax_item_state */
+	int items_known;		/* 1 once the first pass has numbered the items */
+	int changed;			/* 1 when the check at the end of the pass made an item long */
+	int had_errors;			/* 1 once a pass met an error: a statement that failed asked for no items, so the numbering of later passes may differ */
+};
+
+/*
+ * One question asked in the pass being run, kept for the check at its end,
+ * when the symbols have their places.
+ */
+struct as_relax_seen {
+	struct as_relax_request request;
+	uint32_t section;
+	uint64_t start;			/* the section offset the instruction begins at */
+	struct zc_loc loc;
 };
 
 #define AS_SECTION_STACK_MAX 16
@@ -358,6 +428,19 @@ struct as_ctx {
 	unsigned expr_depth;		/* the parentheses open in the expression being read */
 	const char *const *include_dirs;	/* the directories .incbin searches after the current directory, borrowed for the assembly; NULL for none */
 	size_t include_dir_count;	/* the number of include_dirs */
+	struct as_relax_state *relax;	/* the choices of the passes, or NULL when the CPU assembles in one pass */
+	size_t relax_cursor;		/* the number of relax items asked for so far in this pass */
+	struct zc_vec relax_seen;	/* struct as_relax_seen, in the order asked */
+	unsigned long errors_before;	/* the diagnostic's error count when this pass began */
+	int relax_error_seen;		/* 1 once an item was asked for after the first error of this pass */
+	size_t relax_error_cursor;	/* the number of items asked for before that error: the items from here on may be numbered wrongly in this pass */
 };
+
+/*
+ * Ends a trial pass of a CPU with may_relax: asks every relax item asked for
+ * in the pass whether its short form reaches in the layout the pass made,
+ * and makes the ones that do not long (state.changed tells that some did).
+ */
+void as_relax_check(struct as_ctx *ctx);
 
 #endif

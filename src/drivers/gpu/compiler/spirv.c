@@ -6947,10 +6947,11 @@ drv_gpu_spirv_load_block_indirect(
 	uint32_t place;
 	uint32_t value;
 	uint32_t end;
+	uint64_t end64;
 
-	/* An empty array has no element to read. */
+	/* An empty array or non-4-byte-aligned stride is invalid. */
 	length = pointer->dynamic_length;
-	if (length == 0U) {
+	if (length == 0U || (pointer->dynamic_stride & 3U) != 0U) {
 		parser->error = EINVAL;
 		return;
 	}
@@ -7004,7 +7005,12 @@ drv_gpu_spirv_load_block_indirect(
 			record->comp[column_index * rows + row] = value;
 
 			/* Widens the block's range to the word in the first element and in the last. */
-			end = place + (length - 1U) * pointer->dynamic_stride + 4U;
+			end64 = (uint64_t)place + (uint64_t)(length - 1U) * pointer->dynamic_stride + 4ULL;
+			if (end64 > UINT32_MAX) {
+				parser->error = EINVAL;
+				return;
+			}
+			end = (uint32_t)end64;
 			if (uniform->size == 0U) {
 				uniform->offset = place;
 				uniform->size = end - place;

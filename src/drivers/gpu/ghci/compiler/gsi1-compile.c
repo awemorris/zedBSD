@@ -102,6 +102,10 @@
 /* The lanes of a warp: a padded compute group has one more than the warps of the unit but one. */
 #define GSI1_UNIT_WARP_LANES		32U
 
+/* The largest hardware group the pipeline state's fields hold: x and y of 10 bits, z up to 64. */
+#define GSI1_GROUP_AXIS_MAX		1023U
+#define GSI1_GROUP_DEPTH_MAX		64U
+
 /*
  * The iteration counts: the Newton steps of the reciprocal, and the
  * Goldschmidt steps of the square root (the last one is followed by one
@@ -120,6 +124,7 @@ static int compile_sunk(const struct drv_gpu_shader_ir *ir, const struct ghci_gs
 static int compile_once(const struct drv_gpu_shader_ir *ir, const struct ghci_gsi1_options *options, int spill, struct ghci_gsi1_program **program, struct ghci_gsi1_diagnostic *diagnostic, int *short_of_registers);
 static int prepare(struct gsi1_lowering *lowering);
 static int group_is_padded(const struct gsi1_lowering *lowering);
+static int barrier_in_loop(const struct drv_gpu_shader_ir *ir);
 static int compute_prologue(struct gsi1_lowering *lowering);
 static int allocate_tables(struct gsi1_lowering *lowering);
 static int check_instructions(struct gsi1_lowering *lowering);
@@ -149,10 +154,12 @@ static int lower_skip(struct gsi1_lowering *lowering, const struct drv_gpu_shade
 static int lower_kill(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction);
 static int lower_derivative(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static void give_scratch(struct gsi1_lowering *lowering);
+static void retire_value(struct gsi1_lowering *lowering, uint32_t value);
 static void retire(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction);
 static void retire_inputs(struct gsi1_lowering *lowering, uint32_t upto);
 static int finish(struct gsi1_lowering *lowering);
 static int resolve_branches(struct gsi1_lowering *lowering);
+static int factor_group(uint32_t need, uint32_t unit, uint32_t *size);
 static int build_program(struct gsi1_lowering *lowering, struct ghci_gsi1_program *program);
 static void free_tables(struct gsi1_lowering *lowering);
 
@@ -204,7 +211,7 @@ ghci_gsi1_compile(
 	parse_diagnostic.word_offset = 0U;
 	parse_diagnostic.reason = NULL;
 	features = DRV_GPU_SPIRV_FEATURES_GHCI | DRV_GPU_SPIRV_FEATURE_SAMPLER_ARRAYS | DRV_GPU_SPIRV_FEATURE_BUFFER_ARRAYS |
-		   DRV_GPU_SPIRV_FEATURE_VIEW_INDEX;
+		   DRV_GPU_SPIRV_FEATURE_VIEW_INDEX | DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS;
 	if (options != NULL && options->dispatch_base != 0U)
 		features |= DRV_GPU_SPIRV_FEATURE_DISPATCH_BASE;
 	error = drv_gpu_shader_parse_features(words, word_count, stage, features, &ir, &parse_diagnostic);
@@ -494,23 +501,33 @@ gsi1_ir_sources(
 		}
 		return (int)count;
 	case DRV_GPU_IR_TEXTURE:
-	case DRV_GPU_IR_IMAGE_READ:
 		/* The message's parameters are src[1] consecutive values from src[0]. */
 		if (instruction->src[1] == 0U)
 			return -1;
 		if (instruction->src[1] > DRV_GPU_IR_TEXTURE_MAX_PARAMS)
 			return -1;
 
-		/* Lists the parameters, plus the optional predicate. */
+		/* Lists the parameters. */
+		for (index = 0U; index < instruction->src[1]; index++)
+			sources[index] = instruction->src[0] + index;
+		return (int)instruction->src[1];
+	case DRV_GPU_IR_IMAGE_READ:
+		/* The src[1] coordinates from src[0]: three (x, y and the layer, as the lowering reads them), or four. */
+		if (instruction->src[1] < 3U)
+			return -1;
+		if (instruction->src[1] > 4U)
+			return -1;
+
+		/* Lists the coordinates, plus the optional predicate. */
 		for (index = 0U; index < instruction->src[1]; index++)
 			sources[index] = instruction->src[0] + index;
 		count = instruction->src[1];
-		if (instruction->op == DRV_GPU_IR_IMAGE_READ && instruction->component != 0U)
+		if (instruction->component != 0U)
 			sources[count++] = instruction->src[2];
 		return (int)count;
 	case DRV_GPU_IR_IMAGE_WRITE:
-		/* The src[1] coordinates from src[0], then the four texel values from src[2]. */
-		if (instruction->src[1] == 0U)
+		/* The src[1] coordinates from src[0] (three or four, as a read's), then the four texel values from src[2]. */
+		if (instruction->src[1] < 3U)
 			return -1;
 		if (instruction->src[1] > 4U)
 			return -1;
@@ -524,6 +541,10 @@ gsi1_ir_sources(
 		if (instruction->component != 0U)
 			sources[count++] = instruction->src[3];
 		return (int)count;
+	case DRV_GPU_IR_LOAD_UBO_INDIRECT:
+		/* The byte offset that the immediate is added to. */
+		count = 1U;
+		break;
 	case DRV_GPU_IR_LOAD_STORAGE:
 	case DRV_GPU_IR_LOAD_SHARED:
 		/* The offset, and the predicate of a guarded load. */
@@ -1352,6 +1373,51 @@ gsi1_emit_exec(
 	}
 }
 
+/*
+ * Narrows EXEC to the lanes of a Boolean for one access.
+ *
+ * The first narrowing of an access saves EXEC (exec.save) into a scratch
+ * register, *save, which starts as GSI1_NO_OPERAND; a later one only ands
+ * its Boolean in, so gsi1_restore_exec() brings back the EXEC from before
+ * them all.
+ */
+int
+gsi1_narrow_exec(
+	struct gsi1_lowering *lowering,
+	uint32_t *save,
+	uint32_t condition)
+{
+	int error;
+
+	/* The first narrowing keeps EXEC in a scratch register. */
+	if (*save == GSI1_NO_OPERAND) {
+		error = gsi1_scratch(lowering, save);
+		if (error != 0)
+			return error;
+		gsi1_emit_exec(lowering, GSI1_EXEC_SAVE, *save);
+	}
+
+	/* Keeps the Boolean's lanes. */
+	gsi1_emit_exec(lowering, GSI1_EXEC_AND, condition);
+
+	/* Succeeded: EXEC holds the Boolean's lanes. */
+	return 0;
+}
+
+/*
+ * Restores the EXEC that gsi1_narrow_exec() saved; nothing when the access
+ * did not narrow it (save is GSI1_NO_OPERAND).
+ */
+void
+gsi1_restore_exec(
+	struct gsi1_lowering *lowering,
+	uint32_t save)
+{
+	/* exec.set from the saved Boolean. */
+	if (save != GSI1_NO_OPERAND)
+		gsi1_emit_exec(lowering, GSI1_EXEC_SET, save);
+}
+
 /* Finds the interface record of an input location; NULL when the program has none. */
 const struct drv_gpu_shader_ir_io *
 gsi1_find_input(
@@ -1403,10 +1469,15 @@ compile_parsed(
 	struct drv_gpu_shader_optimize_options optimize_options;
 	int error;
 
-	/* Optimizes a private copy: every block runs (nothing is skipped), and the known bits fold. */
+	/*
+	 * Optimizes a private copy: every block runs (nothing is skipped), the
+	 * known bits fold, and the lowering takes every operation the pass
+	 * knows.
+	 */
 	kern_memset(&optimize_options, 0, sizeof(optimize_options));
 	optimize_options.runs_every_block = 1U;
 	optimize_options.simplify = 1U;
+	optimize_options.extended_operations = 1U;
 	kern_memset(optimize_options.needed, 1, sizeof(optimize_options.needed));
 	kern_memset(&optimized, 0, sizeof(optimized));
 	error = drv_gpu_shader_optimize(parsed, &optimize_options, &optimized);
@@ -1530,7 +1601,7 @@ compile_once(
 	/* Checks the program and plans its values, inputs, outputs and uniforms. */
 	error = prepare(lowering);
 
-	/* A compute program whose workgroup is padded switches the extra invocations off first. */
+	/* A compute program whose workgroup is padded tells the extra invocations apart first. */
 	if (error == 0)
 		error = compute_prologue(lowering);
 
@@ -1611,16 +1682,56 @@ group_is_padded(
 }
 
 /*
- * Starts a padded compute program: the invocations past the workgroup's
- * own size are switched off (sltu t, lidn, size; exec.and t).
+ * Reports whether a program has a workgroup barrier inside a loop: a warp
+ * whose lanes all left a loop does not pass its barriers again, so a padded
+ * group's warps past the workgroup must stay in the loop with the others.
+ * A barrier outside every loop synchronizes the warps whatever their EXEC.
+ */
+static int
+barrier_in_loop(
+	const struct drv_gpu_shader_ir *ir)
+{
+	uint32_t index;
+	uint32_t depth;
+
+	/* Follows the loops' starts and ends down to each barrier. */
+	depth = 0U;
+	for (index = 0U; index < ir->instruction_count; index++) {
+		if (ir->instructions[index].op == DRV_GPU_IR_LOOP_BEGIN) {
+			/* One loop deeper. */
+			depth++;
+		} else if (ir->instructions[index].op == DRV_GPU_IR_LOOP_END && depth != 0U) {
+			/* One loop out. */
+			depth--;
+		} else if (ir->instructions[index].op == DRV_GPU_IR_BARRIER && depth != 0U) {
+			/* A barrier the loop's warps pass once per pass. */
+			return 1;
+		}
+	}
+
+	/* Every barrier is outside the loops, or there is none. */
+	return 0;
+}
+
+/*
+ * Starts a padded compute program with the Boolean lidn < invocations
+ * (sltu t, lidn, invocations): the invocations past the workgroup's own
+ * size are switched off (exec.and t), or, when a loop has a barrier, kept
+ * on with the Boolean in lowering->padded_active, by which the writes and
+ * the atomics leave them out; their loads are clamped to the buffers.
  */
 static int
 compute_prologue(
 	struct gsi1_lowering *lowering)
 {
 	const struct drv_gpu_shader_ir *ir;
+	uint64_t invocations;
 	uint32_t reg;
+	uint32_t limit;
+	uint32_t mark;
 	int padded;
+	int fits;
+	int looped;
 	int error;
 
 	/* Only a padded group. */
@@ -1628,13 +1739,37 @@ compute_prologue(
 	if (padded == 0)
 		return 0;
 
-	/* The invocations of the workgroup stay on. */
+	/* The register of the Boolean. */
 	ir = lowering->ir;
+	invocations = (uint64_t)ir->local_size[0] * ir->local_size[1] * ir->local_size[2];
 	error = gsi1_take_register(lowering, &reg);
 	if (error != 0)
 		return error;
-	gsi1_emit_alu_immediate(lowering, GSI1_F3_SLTU, reg, GSI1_LIDN,
-	    (int32_t)(ir->local_size[0] * ir->local_size[1] * ir->local_size[2]));
+
+	/* lidn < invocations: the count in the immediate, or in a scratch register when it does not fit. */
+	fits = gsi1_immediate_fits((int64_t)invocations);
+	if (fits != 0) {
+		gsi1_emit_alu_immediate(lowering, GSI1_F3_SLTU, reg, GSI1_LIDN, (int32_t)invocations);
+	} else {
+		mark = gsi1_scratch_mark(lowering);
+		error = gsi1_scratch(lowering, &limit);
+		if (error != 0) {
+			gsi1_give_register(lowering, reg);
+			return error;
+		}
+		gsi1_emit_constant(lowering, limit, (uint32_t)invocations);
+		gsi1_emit_alu(lowering, GSI1_F3_SLTU, GSI1_F7_BASE, reg, GSI1_LIDN, limit);
+		gsi1_scratch_release(lowering, mark);
+	}
+
+	/* A barrier in a loop keeps the extra invocations on, with the Boolean kept to the end. */
+	looped = barrier_in_loop(ir);
+	if (looped != 0) {
+		lowering->padded_active = (uint8_t)reg;
+		return 0;
+	}
+
+	/* Otherwise the extra invocations are off. */
 	gsi1_emit_exec(lowering, GSI1_EXEC_AND, reg);
 	gsi1_give_register(lowering, reg);
 
@@ -1783,6 +1918,9 @@ allocate_tables(
 	for (index = 0U; index < GSI1_INPUT_COUNT; index++)
 		lowering->input_reg[index] = GSI1_NO_OPERAND;
 
+	/* No padded group's Boolean is kept until the prologue keeps one. */
+	lowering->padded_active = GSI1_NO_OPERAND;
+
 	/* No output channel has its value, its register or its last store yet. */
 	for (index = 0U; index < GSI1_OUTPUT_CHANNELS; index++) {
 		lowering->output_value[index] = GSI1_NOT_DEFINED;
@@ -1895,10 +2033,16 @@ classify_values(
 		if (defines != 1)
 			continue;
 
-		/* A value a MOVE writes, and one met before, is a register value. */
+		/*
+		 * A value a MOVE writes, and one met before, is a register value;
+		 * an operand or constant an earlier definition gave it goes, so
+		 * that the value takes a register of its own.
+		 */
 		if (lowering->moved[dst] != 0U ||
 		    lowering->kind[dst] != GSI1_VALUE_NONE) {
 			lowering->kind[dst] = GSI1_VALUE_REGISTER;
+			lowering->operand[dst] = GSI1_NO_OPERAND;
+			lowering->constant[dst] = 0U;
 			continue;
 		}
 
@@ -2407,9 +2551,11 @@ define_destination(
 		if (error != 0)
 			return error;
 
-		/* Each result names its register, which stays until the instruction is done. */
+		/* Each result names its register (and the register its value), which stays until the instruction is done. */
 		for (channel = 0U; channel < 4U; channel++) {
 			lowering->operand[instruction->dst + channel] = (uint8_t)(reg + channel);
+			if (lowering->spill.enabled != 0)
+				lowering->spill.reg_owner[reg + channel] = instruction->dst + channel;
 			gsi1_spill_pin(lowering, instruction->dst + channel);
 		}
 		*dst = reg;
@@ -2430,12 +2576,17 @@ define_destination(
 		return 0;
 	}
 
-	/* A value seen before (a loop variable) keeps its register; a new one takes the lowest free. */
+	/*
+	 * A value seen before (a loop variable) keeps its register; a new one
+	 * takes the lowest free, which names the value as its owner.
+	 */
 	if (lowering->operand[instruction->dst] == GSI1_NO_OPERAND) {
 		error = gsi1_take_register(lowering, &reg);
 		if (error != 0)
 			return error;
 		lowering->operand[instruction->dst] = (uint8_t)reg;
+		if (lowering->spill.enabled != 0)
+			lowering->spill.reg_owner[reg] = instruction->dst;
 	}
 
 	/* The register stays until the instruction is done. */
@@ -2636,6 +2787,7 @@ lower_local_id(
 {
 	const uint32_t *size;
 	uint32_t axis;
+	uint32_t quotient;
 	int error;
 
 	/* The workgroup's size and the axis. */
@@ -2646,35 +2798,51 @@ lower_local_id(
 	else if (component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Z)
 		axis = 2U;
 
+	/* An axis of size 1 (or none declared) is always zero, written into dst all the same. */
+	if (size[axis] <= 1U) {
+		gsi1_emit_move(lowering, dst, GSI1_ZERO);
+		return 0;
+	}
+
 	/* x: the remainder of the linear index by the width. */
 	if (axis == 0U) {
 		error = emit_divide_constant(lowering, dst, GSI1_LIDN, size[0], 1);
 		return error;
 	}
 
-	/* The linear index over the width (the width is more than 1 when another axis is). */
+	/* The linear index over the width into dst, or the linear index itself for a width of 1. */
+	quotient = GSI1_LIDN;
 	if (size[0] > 1U) {
 		error = emit_divide_constant(lowering, dst, GSI1_LIDN, size[0], 0);
 		if (error != 0)
 			return error;
-	} else {
-		gsi1_emit_move(lowering, dst, GSI1_LIDN);
+		quotient = dst;
 	}
 
 	/* y: the remainder by the height, when a depth follows (the quotient is below the height otherwise). */
 	if (axis == 1U) {
 		if (size[2] > 1U) {
-			error = emit_divide_constant(lowering, dst, dst, size[1], 1);
+			error = emit_divide_constant(lowering, dst, quotient, size[1], 1);
 			return error;
 		}
+
+		/* The quotient is y; dst gets it when it is still the linear index. */
+		if (quotient != dst)
+			gsi1_emit_move(lowering, dst, quotient);
 		return 0;
 	}
 
 	/* z: the quotient by the height. */
 	if (size[1] > 1U) {
-		error = emit_divide_constant(lowering, dst, dst, size[1], 0);
+		error = emit_divide_constant(lowering, dst, quotient, size[1], 0);
 		return error;
 	}
+
+	/* A height of 1: the quotient is z; dst gets it when it is still the linear index. */
+	if (quotient != dst)
+		gsi1_emit_move(lowering, dst, quotient);
+
+	/* Succeeded: dst holds the ID. */
 	return 0;
 }
 
@@ -3044,22 +3212,26 @@ lower_immediate(
 	if (known == 0)
 		return 0;
 
-	/* A product takes the immediate form only as a shift by a power of two. */
+	/*
+	 * A product takes the immediate form only as a shift by a power of two,
+	 * whose count (0 to 31) fits the shift's field whatever the constant.
+	 */
 	shift = 0U;
+	immediate = 0;
 	if (instruction->op == DRV_GPU_IR_IMUL) {
 		if (constant == 0U || (constant & (constant - 1U)) != 0U)
 			return 0;
 		while ((1U << shift) != constant)
 			shift++;
+	} else {
+		/* The immediate: the constant, negated for a subtraction. */
+		immediate = (int64_t)(int32_t)constant;
+		if (instruction->op == DRV_GPU_IR_ISUB)
+			immediate = -immediate;
+		fits = gsi1_immediate_fits(immediate);
+		if (fits == 0)
+			return 0;
 	}
-
-	/* The immediate: the constant, negated for a subtraction. */
-	immediate = (int64_t)(int32_t)constant;
-	if (instruction->op == DRV_GPU_IR_ISUB)
-		immediate = -immediate;
-	fits = gsi1_immediate_fits(immediate);
-	if (fits == 0)
-		return 0;
 
 	/* The register source. */
 	error = gsi1_source(lowering, other, &a);
@@ -3435,10 +3607,32 @@ give_scratch(
 	lowering->scratch_count = 0U;
 }
 
+/* Gives back the register of a register value that has one (once). */
+static void
+retire_value(
+	struct gsi1_lowering *lowering,
+	uint32_t value)
+{
+	uint32_t reg;
+
+	/* Only a register value in its register. */
+	if (lowering->kind[value] != GSI1_VALUE_REGISTER)
+		return;
+	reg = lowering->operand[value];
+	if (reg == GSI1_NO_OPERAND)
+		return;
+
+	/* The register goes back, owned by no value. */
+	gsi1_give_register(lowering, reg);
+	if (lowering->spill.enabled != 0 && reg < GSI1_REGISTERS_MAX)
+		lowering->spill.reg_owner[reg] = GSI1_NOT_DEFINED;
+	lowering->operand[value] = GSI1_NO_OPERAND;
+}
+
 /*
  * Gives back the registers of the values whose last read was the
- * instruction just lowered, and of the values it defined that nothing
- * reads.
+ * instruction just lowered, of the values it defined that nothing reads,
+ * and at a loop's end of the values whose lives extend_loops() took to it.
  */
 static void
 retire(
@@ -3459,32 +3653,27 @@ retire(
 	count = gsi1_ir_sources(instruction, sources);
 	for (index = 0U; count > 0 && index < (uint32_t)count; index++) {
 		value = sources[index];
-		if (lowering->kind[value] != GSI1_VALUE_REGISTER)
-			continue;
-		if (lowering->last_use[value] != until)
-			continue;
-		if (lowering->operand[value] == GSI1_NO_OPERAND)
-			continue;
-
-		/* The value's register goes back, once. */
-		gsi1_give_register(lowering, lowering->operand[value]);
-		lowering->operand[value] = GSI1_NO_OPERAND;
+		if (lowering->last_use[value] == until)
+			retire_value(lowering, value);
 	}
 
 	/* The values defined here that nothing reads. */
 	defines = gsi1_ir_defines(instruction);
 	for (index = 0U; index < (uint32_t)defines; index++) {
 		value = instruction->dst + index;
-		if (lowering->kind[value] != GSI1_VALUE_REGISTER)
-			continue;
-		if (lowering->last_use[value] != 0U)
-			continue;
-		if (lowering->operand[value] == GSI1_NO_OPERAND)
-			continue;
+		if (lowering->last_use[value] == 0U)
+			retire_value(lowering, value);
+	}
 
-		/* The unread value's register goes back. */
-		gsi1_give_register(lowering, lowering->operand[value]);
-		lowering->operand[value] = GSI1_NO_OPERAND;
+	/*
+	 * A loop's end does not read the values made before the loop that its
+	 * body reads, whose lives end here: every value whose life is over goes.
+	 */
+	if (instruction->op == DRV_GPU_IR_LOOP_END) {
+		for (value = 0U; value < lowering->ir->value_count; value++) {
+			if (lowering->last_use[value] <= until)
+				retire_value(lowering, value);
+		}
 	}
 }
 
@@ -3540,6 +3729,12 @@ finish(
 	error = gsi1_io_finish(lowering);
 	if (error != 0)
 		return error;
+
+	/* A padded group's Boolean is needed no more. */
+	if (lowering->padded_active != GSI1_NO_OPERAND) {
+		gsi1_give_register(lowering, lowering->padded_active);
+		lowering->padded_active = GSI1_NO_OPERAND;
+	}
 
 	/* end. */
 	kern_memset(&extra, 0, sizeof(extra));
@@ -3601,6 +3796,56 @@ resolve_branches(
 }
 
 /*
+ * Finds the hardware's group of a padded workgroup: need to unit lanes
+ * (every warp of the unit, the last one with at least one lane) as x, y and
+ * z within the pipeline state's fields, x and y each the largest factor
+ * that fits.  Returns 0 with the three in size[], or ENOTSUP when no count
+ * of the range factors so.
+ */
+static int
+factor_group(
+	uint32_t need,
+	uint32_t unit,
+	uint32_t *size)
+{
+	uint64_t lanes;
+	uint32_t rest;
+	uint32_t axis;
+	uint32_t factor;
+
+	/* A count x holds alone. */
+	if (need <= GSI1_GROUP_AXIS_MAX) {
+		size[0] = need;
+		size[1] = 1U;
+		size[2] = 1U;
+		return 0;
+	}
+
+	/* Each count in turn: x, then y, the largest factor that fits, and z what is left. */
+	for (lanes = need; lanes <= unit; lanes++) {
+		rest = (uint32_t)lanes;
+		for (axis = 0U; axis < 2U; axis++) {
+			factor = rest;
+			if (factor > GSI1_GROUP_AXIS_MAX)
+				factor = GSI1_GROUP_AXIS_MAX;
+			while (rest % factor != 0U)
+				factor--;
+			size[axis] = factor;
+			rest /= factor;
+		}
+
+		/* The count factors when z holds what is left. */
+		if (rest <= GSI1_GROUP_DEPTH_MAX) {
+			size[2] = rest;
+			return 0;
+		}
+	}
+
+	/* No count of the range factors within the fields. */
+	return ENOTSUP;
+}
+
+/*
  * Fills in the program record: the code, two words to an instruction,
  * and what the pipeline state and the executor take from the compile.
  */
@@ -3610,13 +3855,31 @@ build_program(
 	struct ghci_gsi1_program *program)
 {
 	const struct drv_gpu_shader_ir *ir;
+	uint32_t group[3];
 	uint32_t *words;
 	uint32_t total;
 	uint32_t index;
 	uint32_t registers;
+	uint32_t need;
+	int padded;
+	int error;
 
 	/* Names the module being written. */
 	ir = lowering->ir;
+
+	/* A compute program's hardware group: its workgroup, or a padded group's whole unit but the last warp's lanes less one. */
+	group[0] = ir->local_size[0];
+	group[1] = ir->local_size[1];
+	group[2] = ir->local_size[2];
+	padded = group_is_padded(lowering);
+	if (padded != 0) {
+		need = lowering->options.unit_lanes - GSI1_UNIT_WARP_LANES + 1U;
+		error = factor_group(need, lowering->options.unit_lanes, group);
+		if (error != 0) {
+			error = gsi1_refuse(lowering, ENOTSUP, "a padded workgroup whose hardware group the pipeline state cannot hold");
+			return error;
+		}
+	}
 
 	/* Allocates the code: two words per instruction. */
 	total = lowering->count * GSI1_WORDS_PER_INSTRUCTION;
@@ -3671,15 +3934,10 @@ build_program(
 		program->local_size[1] = ir->local_size[1];
 		program->local_size[2] = ir->local_size[2];
 
-		/* The hardware's group: the workgroup, or the whole unit but one lane less than its last warp's. */
-		program->hardware_size[0] = ir->local_size[0];
-		program->hardware_size[1] = ir->local_size[1];
-		program->hardware_size[2] = ir->local_size[2];
-		if (group_is_padded(lowering) != 0) {
-			program->hardware_size[0] = lowering->options.unit_lanes - GSI1_UNIT_WARP_LANES + 1U;
-			program->hardware_size[1] = 1U;
-			program->hardware_size[2] = 1U;
-		}
+		/* The hardware's group: the workgroup, or the padded group found above. */
+		program->hardware_size[0] = group[0];
+		program->hardware_size[1] = group[1];
+		program->hardware_size[2] = group[2];
 	}
 
 	/* The constant bank's words, the scratch memory and the pipeline's tables for the executor. */

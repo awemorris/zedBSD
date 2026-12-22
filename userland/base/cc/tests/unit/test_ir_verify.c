@@ -1613,6 +1613,51 @@ test_v23_thread_local(void)
 	fixture_close(&f);
 }
 
+/*
+ * Checks v26: the Microsoft x64 convention belongs to a module for x86_64,
+ * in the body of a function and in a call.
+ */
+static void
+test_v26_call_conv(void)
+{
+	struct fixture f;
+	struct ir_call *call;
+	uint32_t callee;
+
+	/* A function and a call of the convention in an x86_64 module pass. */
+	fixture_open_default(&f);
+	f.func->call_conv = IR_CC_MS_X64;
+	callee = ir_symbol_get(&f.module, "callee", IR_SYM_FUNCTION);
+	call = ir_call_new(&f.module, 0);
+	call->callee = ir_opd_global(callee, 0);
+	call->ret_type = IR_VOID;
+	call->call_conv = IR_CC_MS_X64;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* The same function in an arm64 module breaks V26. */
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	f.func->call_conv = IR_CC_MS_X64;
+	finish(&f);
+	CHECK(has_rule(&f, "V26"));
+	fixture_close(&f);
+
+	/* And so does a call. */
+	fixture_open(&f, &zc_target_riscv64, IR_I32, 0);
+	callee = ir_symbol_get(&f.module, "callee", IR_SYM_FUNCTION);
+	call = ir_call_new(&f.module, 0);
+	call->callee = ir_opd_global(callee, 0);
+	call->ret_type = IR_VOID;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(is_clean(&f));
+	call->call_conv = IR_CC_MS_X64;
+	CHECK(has_rule(&f, "V26"));
+	fixture_close(&f);
+}
+
 /* Checks v24 discardable. */
 static void
 test_v24_discardable(void)
@@ -2567,6 +2612,7 @@ main(void)
 	test_v25_inline_asm();
 	test_v25_inline_asm_riscv64();
 	test_v25_inline_asm_arm64();
+	test_v26_call_conv();
 	test_pointer_type();
 
 	/* Prints the summary line the test runner reads. */

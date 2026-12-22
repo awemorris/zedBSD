@@ -400,6 +400,9 @@ print_attrs(
 	if (symbol->func != NULL && symbol->func->calls_returns_twice)
 		zc_buf_puts(out, " returnstwice");
 
+	if (symbol->func != NULL && symbol->func->call_conv == IR_CC_MS_X64)
+		zc_buf_puts(out, " msabi");
+
 	if (symbol->section != NULL) {
 		zc_buf_puts(out, " section ");
 		print_string(symbol->section, out);
@@ -819,6 +822,9 @@ print_call(
 
 	if (call->unprototyped)
 		zc_buf_puts(out, " unprototyped");
+
+	if (call->call_conv == IR_CC_MS_X64)
+		zc_buf_puts(out, " msabi");
 
 	if (call->ret_type == IR_BLK) {
 		zc_buf_puts(out, " ret A");

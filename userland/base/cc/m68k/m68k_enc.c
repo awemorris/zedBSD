@@ -577,7 +577,9 @@ const struct as_target_ops m68k_as_target_ops = {
 	m68k_as_modifier,
 	m68k_as_directive,
 	m68k_as_data_reloc,
-	m68k_as_fill_code
+	m68k_as_fill_code,
+	0,
+	NULL
 };
 
 /*

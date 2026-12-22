@@ -1268,7 +1268,9 @@ const struct as_target_ops p32_as_target_ops = {
 	ppc_as_modifier,
 	ppc_as_directive,
 	p32_as_data_reloc,
-	ppc_as_fill_code
+	ppc_as_fill_code,
+	0,
+	NULL
 };
 
 /*
@@ -1282,7 +1284,9 @@ const struct as_target_ops p64_as_target_ops = {
 	ppc_as_modifier,
 	ppc_as_directive,
 	p64_as_data_reloc,
-	ppc_as_fill_code
+	ppc_as_fill_code,
+	0,
+	NULL
 };
 
 /*

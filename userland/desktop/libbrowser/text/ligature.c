@@ -26,7 +26,10 @@
  */
 
 #include "text/text.h"
+#include "base/thread.h"
+#include "userland/desktop/portable.h"
 
+#include <assert.h>
 #include <string.h>
 #include <truetype/truetype.h>
 
@@ -43,6 +46,9 @@
 
 /* The most lookups of the feature that are read. */
 #define LIGATURE_LOOKUPS	32U
+
+/* Guards the reading of a face's tables (once for a face's file), which any thread of a shared text system may ask for first. */
+static struct wb_static_mutex ligature_lock = WB_STATIC_MUTEX_INIT;
 
 /*
  * The characters after the first, their glyphs in the face and where each
@@ -63,7 +69,8 @@ struct ligature_run {
 
 static int ligature_u16(const struct wb_buffer *data, size_t at, unsigned *value);
 static int ligature_u32(const struct wb_buffer *data, size_t at, uint32_t *value);
-static void ligature_read(struct text_face *face);
+static void ligature_read(const struct text_system *system, struct text_face *face);
+static void ligature_parse(struct text_face *face);
 static size_t ligature_lang_sys(const struct wb_buffer *data, size_t scripts);
 static void ligature_add_lookup(struct text_face *face, size_t lookups, unsigned lookup, int vertical);
 static void ligature_vertical_read(struct text_face *face, size_t feature_list, size_t lookup_list);
@@ -105,10 +112,10 @@ text_ligature(
 	if (font->face < 0 || font->face >= TEXT_FACES || offset >= length)
 		return 0;
 	face = &system->faces[font->face];
-	if (!face->open || face->bytes == NULL)
+	if (!text_face_open(system, font->face) || face->bytes == NULL)
 		return 0;
-	if (face->ligature_bytes != face->bytes)
-		ligature_read(face);
+	if (portable_atomic_load(&face->ligature_bytes, PORTABLE_ACQUIRE) != face->bytes)
+		ligature_read(system, face);
 	if (face->ligature_count == 0)
 		return 0;
 
@@ -187,12 +194,57 @@ ligature_u32(
 }
 
 /*
- * Reads the ligature and single substitution subtables of the face's
- * 'liga', 'rlig' and 'rclt' features (none when the face has no GSUB
- * table, or one it cannot read) and notes the bytes they were read from.
+ * Reads a face's tables once, under a lock: the thread that finds them read
+ * (the bytes they were read from are the face's, published after them) uses
+ * them as they are.  The lock cannot be had only before the program gave its
+ * threads, or when it could not be made; a shared system made sure it could
+ * be (text_ligature_lock_make), so then no other thread reads the face.
  */
 static void
 ligature_read(
+	const struct text_system *system,
+	struct text_face *face)
+{
+	int locked;
+
+	/* One thread reads them; a thread that waited finds them read. */
+	locked = 0;
+	if (wb_static_mutex_lock(&ligature_lock) == 0)
+		locked = 1;
+	assert(locked || !system->shared);
+	(void)system;
+	if (portable_atomic_load(&face->ligature_bytes, PORTABLE_ACQUIRE) != face->bytes) {
+		ligature_parse(face);
+		portable_atomic_store(&face->ligature_bytes, face->bytes, PORTABLE_RELEASE);
+	}
+	if (locked)
+		wb_static_mutex_unlock(&ligature_lock);
+}
+
+/*
+ * Makes the lock that reads the faces' tables, before a text system is shared
+ * (text_system_share): sharing fails when it cannot be made.  Returns 0, or
+ * what making it reported.
+ */
+int
+text_ligature_lock_make(void)
+{
+	int error;
+
+	error = wb_static_mutex_lock(&ligature_lock);
+	if (error != 0)
+		return error;
+	wb_static_mutex_unlock(&ligature_lock);
+	return 0;
+}
+
+/*
+ * Reads the ligature and single substitution subtables of the face's
+ * 'liga', 'rlig' and 'rclt' features (none when the face has no GSUB
+ * table, or one it cannot read).
+ */
+static void
+ligature_parse(
 	struct text_face *face)
 {
 	const struct wb_buffer *data;
@@ -218,7 +270,6 @@ ligature_read(
 	uint32_t table_offset;
 	uint32_t table_count;
 
-	face->ligature_bytes = face->bytes;
 	face->ligature_glyphs = 0;
 	face->ligature_first_least = UINT32_MAX;
 	face->ligature_first_most = 0;
@@ -411,8 +462,8 @@ text_vertical_index(
 	face = &system->faces[face_index];
 	if (!face->open || face->bytes == NULL)
 		return index;
-	if (face->ligature_bytes != face->bytes)
-		ligature_read(face);
+	if (portable_atomic_load(&face->ligature_bytes, PORTABLE_ACQUIRE) != face->bytes)
+		ligature_read(system, face);
 
 	/* Each lookup in turn changes the glyph by the first of its subtables that covers it; one past the face's glyphs is none. */
 	found = index;

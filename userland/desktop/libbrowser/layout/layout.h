@@ -771,6 +771,9 @@ struct layout_tree {
 	uint32_t font_scope;
 	/* The fonts the families picked, LAYOUT_FONT_MEMO of them in the arena (NULL: none are remembered). */
 	struct layout_font_memo *font_memo;
+	/* The text system's select_serial the fonts of every box were prepared under (box_fonts_prepare; 0: not all were), and whether the build gave a list item taken from the previous tree another marker. */
+	uint64_t font_prepared;
+	int marker_taken;
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;

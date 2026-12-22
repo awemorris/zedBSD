@@ -469,6 +469,20 @@ enum fe_type_kind {
 
 
 /*
+ * The calling conventions a function type can name by an attribute.
+ *
+ * FE_CC_NONE is no attribute: the convention of the target.  On x86_64 the
+ * convention of a function is the Microsoft one when FE_CC_MS is named, and
+ * the System V one otherwise (FE_CC_SYSV only records that it was written).
+ */
+#define FE_CC_NONE	0U
+#define FE_CC_MS	1U
+#define FE_CC_SYSV	2U
+
+/* Tells whether a function's parameter part names the Microsoft x64 convention (NULL names none). */
+#define FE_FUNC_IS_MS(info)	((info) != NULL && (info)->call_conv == FE_CC_MS)
+
+/*
  * One parameter of a function type.
  */
 struct fe_param {
@@ -482,6 +496,7 @@ struct fe_param {
  * The parameter part of a function type.
  */
 struct fe_func_info {
+	unsigned call_conv;		/* FE_CC_*: the calling convention an attribute named; FE_CC_NONE when none */
 	int prototyped;			/* has a parameter type list (6.5.4.3) */
 	int variadic;			/* ends in ", ..." */
 	unsigned param_count;
@@ -597,6 +612,23 @@ const struct fe_type *fe_type_array(struct fe_ctx *ctx, const struct fe_type *el
  * Returns the type function returning ret with the parameter part info.
  */
 const struct fe_type *fe_type_function(struct fe_ctx *ctx, const struct fe_type *ret, const struct fe_func_info *info);
+
+/*
+ * Returns the type that is type with the calling convention cc on the first
+ * function type that stripping pointers and arrays from it reaches, or type
+ * itself when no function type is reached (the caller tells the two apart by
+ * comparing the returned pointer with type).
+ *
+ * The node of the function type is a copy with its own parameter part; the
+ * pointers and arrays above it are rebuilt, and keep their qualifiers.
+ */
+const struct fe_type *fe_type_with_call_conv(struct fe_ctx *ctx, const struct fe_type *type, unsigned cc);
+
+/*
+ * Returns the first function type that stripping pointers and arrays from
+ * type reaches, or NULL when there is none.
+ */
+const struct fe_type *fe_type_reached_function(const struct fe_type *type);
 
 /*
  * Creates the incomplete tag information of a new struct, union or enum, with its type.
@@ -905,6 +937,8 @@ struct fe_attrs {
 	unsigned constructor_priority;	/* the N of constructor(N), 0 to 65535 */
 	int has_destructor_priority;	/* destructor(N) was written: N is destructor_priority */
 	unsigned destructor_priority;	/* the N of destructor(N), 0 to 65535 */
+	unsigned call_conv;		/* __attribute__((ms_abi)) or ((sysv_abi)): FE_CC_*; FE_CC_NONE when neither */
+	int call_conv_conflict;		/* both ms_abi and sysv_abi were merged in: the declaration reports the error */
 };
 
 /*

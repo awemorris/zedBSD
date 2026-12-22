@@ -1024,6 +1024,331 @@ test_layout_counts(void)
 	zc_arena_free(&arena);
 }
 
+/* Checks that the layout's masks of the slots that carry arguments in each kind of register are the ones expected. */
+static void
+check_masks(
+	const char *name,
+	const struct x64_call_layout *layout,
+	unsigned gp_mask,
+	unsigned sse_mask)
+{
+	unsigned long failures_before;
+
+	/* Compares the two masks and the stack bytes are checked by the caller. */
+	failures_before = check_failures;
+	CHECK_U64(layout->gp_mask, gp_mask);
+	CHECK_U64(layout->sse_mask, sse_mask);
+	note_case(name, failures_before);
+}
+
+/*
+ * The Microsoft x64 convention, expected from the Microsoft document "x64 calling convention": the first four
+ * slots are rcx, rdx, r8, r9 (xmm0 to xmm3 for floating point, by position), every slot after is 8 bytes at 8 * slot
+ * above rsp, and the caller always reserves 32 bytes of shadow space, so the area is the number of slots rounded up
+ * to an even number and never below 32 bytes.
+ */
+static void
+test_ms_integer_slots(void)
+{
+	static const cg_reg registers[4] = { X64_RCX, X64_RDX, X64_R8, X64_R9 };
+	static const uint64_t area[9] = { 32, 32, 32, 32, 32, 48, 48, 64, 64 };
+	static const unsigned masks[9] = { 0, 1, 3, 7, 15, 15, 15, 15, 15 };
+	enum ir_type types[8];
+	const struct ir_agg *aggs[8];
+	struct zc_arena arena;
+	struct x64_call_layout layout;
+	unsigned count;
+	unsigned index;
+	unsigned long failures_before;
+
+	/* Eight integers of mixed width: the width is the size of the part and not the slot. */
+	types[0] = IR_I8;
+	types[1] = IR_I16;
+	types[2] = IR_I32;
+	types[3] = IR_I64;
+	types[4] = IR_I64;
+	types[5] = IR_I32;
+	types[6] = IR_I8;
+	types[7] = IR_I64;
+	for (index = 0; index < 8; index++)
+		aggs[index] = NULL;
+
+	zc_arena_init(&arena, 0);
+	for (count = 0; count <= 8; count++) {
+		failures_before = check_failures;
+		x64_layout_call_ms(count, types, aggs, count, IR_VOID, NULL, &arena, &layout);
+		CHECK_U64(layout.stack_bytes, area[count]);
+		check_masks("integers", &layout, masks[count], 0);
+		for (index = 0; index < count && index < 4; index++)
+			check_register("integer slot", &layout.args[index], 0, registers[index], 0, ir_type_size(types[index]), 0);
+
+		for (index = 4; index < count; index++)
+			check_stack("integer stack", &layout.args[index], 8 * index, 8);
+
+		if (check_failures != failures_before)
+			printf("  in case %u integers\n", count);
+	}
+
+	zc_arena_free(&arena);
+}
+
+/* A floating argument takes the vector register of its position, and the slot is not used by the integer register. */
+static void
+test_ms_mixed_slots(void)
+{
+	enum ir_type types[6];
+	const struct ir_agg *aggs[6];
+	struct zc_arena arena;
+	struct x64_call_layout layout;
+
+	types[0] = IR_I64;
+	types[1] = IR_F64;
+	types[2] = IR_I32;
+	types[3] = IR_F32;
+	types[4] = IR_F64;
+	types[5] = IR_I8;
+	aggs[0] = aggs[1] = aggs[2] = aggs[3] = aggs[4] = aggs[5] = NULL;
+	zc_arena_init(&arena, 0);
+	x64_layout_call_ms(6, types, aggs, 6, IR_VOID, NULL, &arena, &layout);
+	check_register("mixed 0", &layout.args[0], 0, X64_RCX, 0, 8, 0);
+	check_register("mixed 1", &layout.args[1], 0, X64_XMM1, 0, 8, 1);
+	check_register("mixed 2", &layout.args[2], 0, X64_R8, 0, 4, 0);
+	check_register("mixed 3", &layout.args[3], 0, X64_XMM3, 0, 4, 1);
+	check_stack("mixed 4", &layout.args[4], 32, 8);
+	check_stack("mixed 5", &layout.args[5], 40, 8);
+	CHECK_U64(layout.args[1].part_count, 1);
+	check_masks("mixed", &layout, 5, 10);
+	check_totals("mixed", &layout, 2, 2, 48);
+	zc_arena_free(&arena);
+}
+
+/* An aggregate of 1, 2, 4 or 8 bytes is an integer of its size; any other size is passed by the address of a copy. */
+static void
+test_ms_aggregates(void)
+{
+	static const unsigned sizes[11] = { 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24 };
+	static const int by_reference[11] = { 0, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1 };
+	static const struct ir_agg_leaf one_double[] = { {0, IR_F64} };
+	static const struct ir_agg_leaf two_doubles[] = { {0, IR_F64}, {8, IR_F64} };
+	static const struct ir_agg_leaf bytes[] = { {0, IR_I8} };
+	struct ir_agg agg[11];
+	enum ir_type types[1];
+	const struct ir_agg *aggs[1];
+	struct zc_arena arena;
+	struct x64_call_layout layout;
+	unsigned index;
+	unsigned long failures_before;
+
+	zc_arena_init(&arena, 0);
+	types[0] = IR_BLK;
+	for (index = 0; index < 11; index++) {
+		agg[index].size = sizes[index];
+		agg[index].align = 1;
+		agg[index].leaf_count = 1;
+		agg[index].leaves = bytes;
+		agg[index].flags = 0;
+		aggs[0] = &agg[index];
+		failures_before = check_failures;
+		x64_layout_call_ms(1, types, aggs, 1, IR_VOID, NULL, &arena, &layout);
+		CHECK_U64(layout.args[0].by_reference, by_reference[index]);
+		if (by_reference[index])
+			check_register("by reference", &layout.args[0], 0, X64_RCX, 0, 8, 0);
+		else
+			check_register("by value", &layout.args[0], 0, X64_RCX, 0, sizes[index], 0);
+
+		check_masks("aggregate", &layout, 1, 0);
+		check_totals("aggregate", &layout, 1, 0, 32);
+		if (check_failures != failures_before)
+			printf("  in case aggregate of %u bytes\n", sizes[index]);
+	}
+
+	/* A structure of one double is still an integer: it travels in rcx and not in xmm0. */
+	agg[0].size = 8;
+	agg[0].align = 8;
+	agg[0].leaf_count = 1;
+	agg[0].leaves = one_double;
+	aggs[0] = &agg[0];
+	x64_layout_call_ms(1, types, aggs, 1, IR_VOID, NULL, &arena, &layout);
+	check_register("{double}", &layout.args[0], 0, X64_RCX, 0, 8, 0);
+	check_masks("{double}", &layout, 1, 0);
+
+	/* A complex double is 16 bytes, so it is passed by the address of a copy. */
+	agg[1].size = 16;
+	agg[1].align = 8;
+	agg[1].leaf_count = 2;
+	agg[1].leaves = two_doubles;
+	agg[1].flags = IR_AGG_COMPLEX;
+	aggs[0] = &agg[1];
+	x64_layout_call_ms(1, types, aggs, 1, IR_VOID, NULL, &arena, &layout);
+	CHECK_U64(layout.args[0].by_reference, 1);
+	check_register("complex double", &layout.args[0], 0, X64_RCX, 0, 8, 0);
+
+	zc_arena_free(&arena);
+}
+
+/* Aggregates in the later slots: 8 bytes on the stack, the aggregate of 8 bytes by value and any other by address. */
+static void
+test_ms_aggregates_on_stack(void)
+{
+	static const struct ir_agg_leaf bytes[] = { {0, IR_I8} };
+	struct ir_agg small;
+	struct ir_agg large;
+	enum ir_type types[6];
+	const struct ir_agg *aggs[6];
+	struct zc_arena arena;
+	struct x64_call_layout layout;
+
+	small.size = 8;
+	small.align = 8;
+	small.leaf_count = 1;
+	small.leaves = bytes;
+	small.flags = 0;
+	large = small;
+	large.size = 20;
+	types[0] = IR_I64;
+	types[1] = IR_I64;
+	types[2] = IR_I64;
+	types[3] = IR_I64;
+	types[4] = IR_BLK;
+	types[5] = IR_BLK;
+	aggs[0] = aggs[1] = aggs[2] = aggs[3] = NULL;
+	aggs[4] = &small;
+	aggs[5] = &large;
+	zc_arena_init(&arena, 0);
+	x64_layout_call_ms(6, types, aggs, 6, IR_VOID, NULL, &arena, &layout);
+	check_stack("slot 4", &layout.args[4], 32, 8);
+	CHECK_U64(layout.args[4].by_reference, 0);
+	check_stack("slot 5", &layout.args[5], 40, 8);
+	CHECK_U64(layout.args[5].by_reference, 1);
+	check_totals("aggregates on the stack", &layout, 4, 0, 48);
+	zc_arena_free(&arena);
+}
+
+/* The results: rax, xmm0, or a hidden pointer in rcx (slot 0) that shifts every argument by one slot. */
+static void
+test_ms_results(void)
+{
+	static const struct ir_agg_leaf one_double[] = { {0, IR_F64} };
+	static const struct ir_agg_leaf bytes[] = { {0, IR_I8} };
+	static const unsigned sizes[6] = { 1, 2, 4, 8, 16, 24 };
+	static const int hidden[6] = { 0, 0, 0, 0, 1, 1 };
+	enum ir_type types[4];
+	const struct ir_agg *aggs[4];
+	struct ir_agg ret;
+	struct zc_arena arena;
+	struct x64_call_layout layout;
+	unsigned index;
+	unsigned long failures_before;
+
+	zc_arena_init(&arena, 0);
+	aggs[0] = aggs[1] = aggs[2] = aggs[3] = NULL;
+	types[0] = IR_I64;
+	types[1] = IR_I64;
+	types[2] = IR_I64;
+	types[3] = IR_I64;
+	ret.align = 8;
+	ret.leaf_count = 1;
+	ret.leaves = bytes;
+	ret.flags = 0;
+	for (index = 0; index < 6; index++) {
+		ret.size = sizes[index];
+		failures_before = check_failures;
+		x64_layout_call_ms(4, types, aggs, 4, IR_BLK, &ret, &arena, &layout);
+		CHECK_U64(layout.ret.by_hidden_pointer, hidden[index]);
+		if (hidden[index]) {
+			/* Four integers and the pointer are five slots: the fourth integer is the fifth slot, on the stack at 32. */
+			CHECK_U64(layout.ret.part_count, 0);
+			check_register("after hidden 0", &layout.args[0], 0, X64_RDX, 0, 8, 0);
+			check_register("after hidden 1", &layout.args[1], 0, X64_R8, 0, 8, 0);
+			check_register("after hidden 2", &layout.args[2], 0, X64_R9, 0, 8, 0);
+			check_stack("after hidden 3", &layout.args[3], 32, 8);
+			check_masks("hidden", &layout, 15, 0);
+			CHECK_U64(layout.stack_bytes, 48);
+		} else {
+			check_register("small result", &layout.ret, 0, X64_RAX, 0, sizes[index], 0);
+			check_register("slot 0 after small result", &layout.args[0], 0, X64_RCX, 0, 8, 0);
+			CHECK_U64(layout.stack_bytes, 32);
+		}
+
+		if (check_failures != failures_before)
+			printf("  in case result of %u bytes\n", sizes[index]);
+	}
+
+	/* A structure of one double comes back in rax too. */
+	ret.size = 8;
+	ret.align = 8;
+	ret.leaves = one_double;
+	x64_layout_call_ms(0, NULL, NULL, 0, IR_BLK, &ret, &arena, &layout);
+	check_register("{double} result", &layout.ret, 0, X64_RAX, 0, 8, 0);
+
+	/* The scalar results. */
+	x64_layout_call_ms(0, NULL, NULL, 0, IR_F64, NULL, &arena, &layout);
+	check_register("double result", &layout.ret, 0, X64_XMM0, 0, 8, 1);
+	x64_layout_call_ms(0, NULL, NULL, 0, IR_F32, NULL, &arena, &layout);
+	check_register("float result", &layout.ret, 0, X64_XMM0, 0, 4, 1);
+	x64_layout_call_ms(0, NULL, NULL, 0, IR_I8, NULL, &arena, &layout);
+	check_register("char result", &layout.ret, 0, X64_RAX, 0, 1, 0);
+	x64_layout_call_ms(0, NULL, NULL, 0, IR_I64, NULL, &arena, &layout);
+	check_register("long result", &layout.ret, 0, X64_RAX, 0, 8, 0);
+	x64_layout_call_ms(0, NULL, NULL, 0, IR_VOID, NULL, &arena, &layout);
+	check_no_result("void result", &layout.ret);
+	check_totals("empty call", &layout, 0, 0, 32);
+	zc_arena_free(&arena);
+}
+
+/* The floating arguments from fixed_count on are also in the integer register of their slot. */
+static void
+test_ms_variadic(void)
+{
+	enum ir_type types[6];
+	const struct ir_agg *aggs[6];
+	struct zc_arena arena;
+	struct x64_call_layout layout;
+
+	types[0] = IR_I64;
+	types[1] = IR_F64;
+	types[2] = IR_F64;
+	types[3] = IR_I32;
+	types[4] = IR_F64;
+	types[5] = IR_F32;
+	aggs[0] = aggs[1] = aggs[2] = aggs[3] = aggs[4] = aggs[5] = NULL;
+	zc_arena_init(&arena, 0);
+
+	/* A format and then doubles: slots 1 and 2 are both in xmm and in the integer register, slot 3 is an integer, slot 4 and 5 are on the stack once. */
+	x64_layout_call_ms(6, types, aggs, 1, IR_VOID, NULL, &arena, &layout);
+	CHECK_U64(layout.args[0].part_count, 1);
+	CHECK_U64(layout.args[1].part_count, 2);
+	check_register("variadic 1 xmm", &layout.args[1], 0, X64_XMM1, 0, 8, 1);
+	check_register("variadic 1 integer", &layout.args[1], 1, X64_RDX, 0, 8, 0);
+	CHECK_U64(layout.args[2].part_count, 2);
+	check_register("variadic 2 xmm", &layout.args[2], 0, X64_XMM2, 0, 8, 1);
+	check_register("variadic 2 integer", &layout.args[2], 1, X64_R8, 0, 8, 0);
+	check_register("variadic 3", &layout.args[3], 0, X64_R9, 0, 4, 0);
+	check_stack("variadic 4", &layout.args[4], 32, 8);
+	check_stack("variadic 5", &layout.args[5], 40, 8);
+	check_masks("variadic", &layout, 15, 6);
+	CHECK_U64(layout.stack_bytes, 48);
+
+	/* A call with no prototype repeats every floating argument. */
+	x64_layout_call_ms(3, types, aggs, 0, IR_VOID, NULL, &arena, &layout);
+	CHECK_U64(layout.args[0].part_count, 1);
+	CHECK_U64(layout.args[1].part_count, 2);
+	check_masks("unprototyped", &layout, 7, 6);
+
+	/* The same arguments in a prototyped call are not repeated. */
+	x64_layout_call_ms(3, types, aggs, 3, IR_VOID, NULL, &arena, &layout);
+	CHECK_U64(layout.args[1].part_count, 1);
+	check_masks("prototyped", &layout, 1, 6);
+
+	/* A float in the variable part is repeated too, as the low half of the register. */
+	types[0] = IR_F32;
+	x64_layout_call_ms(1, types, aggs, 0, IR_VOID, NULL, &arena, &layout);
+	CHECK_U64(layout.args[0].part_count, 2);
+	check_register("variadic float xmm", &layout.args[0], 0, X64_XMM0, 0, 4, 1);
+	check_register("variadic float integer", &layout.args[0], 1, X64_RCX, 0, 4, 0);
+	zc_arena_free(&arena);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1051,6 +1376,12 @@ main(void)
 	test_layout_long_double_arg_alignment();
 	test_layout_stack_alignment();
 	test_layout_counts();
+	test_ms_integer_slots();
+	test_ms_mixed_slots();
+	test_ms_aggregates();
+	test_ms_aggregates_on_stack();
+	test_ms_results();
+	test_ms_variadic();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_x64_abi");

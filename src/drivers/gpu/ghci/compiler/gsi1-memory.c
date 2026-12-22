@@ -26,6 +26,12 @@
  * buffer's last word, so that an access stays within the range the
  * descriptor bound.  An access the IR predicates narrows EXEC to the
  * predicate's lanes for that one instruction.
+ *
+ * A padded compute group whose loops have a barrier keeps the lanes past
+ * its workgroup in EXEC (gsi1-compile.c): its writes and atomics narrow
+ * EXEC to the workgroup's lanes as well, and its loads of a storage buffer
+ * and indirect loads of a uniform block are clamped, so that what those
+ * lanes compute neither changes memory nor reads outside the buffers.
  */
 
 #include "gsi1-private.h"
@@ -45,6 +51,7 @@ static int take_entry(struct gsi1_lowering *lowering, uint32_t kind, const struc
 static uint32_t find_dynamic(const struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_uniform *uniform);
 static int reads_texel_buffer(const struct gsi1_lowering *lowering, uint32_t uniform);
 static int read_entry_word(struct gsi1_lowering *lowering, uint32_t reg, uint32_t offset);
+static int emit_load_word_offset(struct gsi1_lowering *lowering, uint32_t dst, uint32_t address, uint32_t offset);
 static int lower_uniform_word(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int lower_storage(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int lower_atomic(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
@@ -55,7 +62,6 @@ static int atomic_sub(uint32_t operation, uint32_t *sub);
 static int lower_system_word(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int storage_binding(struct gsi1_lowering *lowering, uint32_t uniform, const struct gsi1_binding **binding);
 static int predicate_begin(struct gsi1_lowering *lowering, uint32_t predicate, uint32_t *save);
-static void predicate_end(struct gsi1_lowering *lowering, uint32_t save);
 static void emit_fence(struct gsi1_lowering *lowering, uint32_t fences);
 
 /*
@@ -126,6 +132,7 @@ gsi1_memory_lower(
 	switch (instruction->op) {
 	case DRV_GPU_IR_LOAD_PUSH:
 	case DRV_GPU_IR_LOAD_UBO:
+	case DRV_GPU_IR_LOAD_UBO_INDIRECT:
 		error = lower_uniform_word(lowering, instruction, dst);
 		break;
 	case DRV_GPU_IR_LOAD_STORAGE:
@@ -712,9 +719,46 @@ read_entry_word(
 }
 
 /*
+ * Emits lw dst at a byte offset from an address in a scratch register: the
+ * offset in lw's immediate, or, past the immediate's 22 bits, added to the
+ * address first (which changes the scratch register).
+ */
+static int
+emit_load_word_offset(
+	struct gsi1_lowering *lowering,
+	uint32_t dst,
+	uint32_t address,
+	uint32_t offset)
+{
+	uint32_t reg;
+	int fits;
+	int error;
+
+	/* An offset the immediate holds. */
+	fits = gsi1_immediate_fits((int64_t)offset);
+	if (fits != 0) {
+		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, (int32_t)offset, 0U));
+		return 0;
+	}
+
+	/* A larger one: the offset into a scratch register, added to the address. */
+	error = gsi1_scratch(lowering, &reg);
+	if (error != 0)
+		return error;
+	gsi1_emit_constant(lowering, reg, offset);
+	gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_BASE, address, address, reg);
+
+	/* lw from the sum. */
+	gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, 0, 0U));
+
+	/* Succeeded: the word is in dst. */
+	return 0;
+}
+
+/*
  * Lowers a push-constant word that is not a c operand, from the bank's
- * second part (lwc), and a uniform block's word, with lw from the
- * block's address.
+ * second part (lwc), and a uniform block's direct or indirect word, with
+ * lw from the block's address.
  */
 static int
 lower_uniform_word(
@@ -725,9 +769,13 @@ lower_uniform_word(
 	const struct drv_gpu_shader_ir *ir;
 	const struct gsi1_binding *binding;
 	uint32_t word;
+	uint32_t place;
+	uint32_t index;
 	uint32_t offset;
 	uint32_t address;
 	uint32_t dynamic;
+	int clamp;
+	int fits;
 	int error;
 
 	/* A word that is a c operand needs no instruction. */
@@ -755,13 +803,56 @@ lower_uniform_word(
 		return error;
 	}
 	binding = &lowering->binding[instruction->location];
+	place = instruction->immediate & ~3U;
+
+	/* An indirect word is at the value src[0] plus the immediate. */
+	if (instruction->op == DRV_GPU_IR_LOAD_UBO_INDIRECT) {
+		error = gsi1_source(lowering, instruction->src[0], &index);
+		if (error != 0)
+			return error;
+
+		/* Clamped with robustBufferAccess, and for the lanes a padded group runs past its workgroup. */
+		clamp = 0;
+		if (lowering->options.robust_buffer_access != 0U)
+			clamp = 1;
+		if (lowering->padded_active != GSI1_NO_OPERAND)
+			clamp = 1;
+
+		/* Unclamped: the block's address plus the value, then lw at the immediate from it. */
+		if (clamp == 0) {
+			error = gsi1_buffer_address(lowering, binding, index, 0, &address);
+			if (error != 0)
+				return error;
+			error = emit_load_word_offset(lowering, dst, address, place);
+			return error;
+		}
+
+		/* Clamped: the whole offset first, the value plus the immediate. */
+		error = gsi1_scratch(lowering, &offset);
+		if (error != 0)
+			return error;
+		fits = gsi1_immediate_fits((int64_t)place);
+		if (fits != 0) {
+			gsi1_emit_alu_immediate(lowering, GSI1_F3_ADD, offset, index, (int32_t)place);
+		} else {
+			gsi1_emit_constant(lowering, offset, place);
+			gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_BASE, offset, index, offset);
+		}
+
+		/* lw at the clamped offset's address. */
+		error = gsi1_buffer_address(lowering, binding, offset, 1, &address);
+		if (error != 0)
+			return error;
+		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, 0, 0U));
+		return 0;
+	}
 
 	/* With robustBufferAccess the word's offset is clamped to the block like a storage buffer's. */
 	if (lowering->options.robust_buffer_access != 0U) {
 		error = gsi1_scratch(lowering, &offset);
 		if (error != 0)
 			return error;
-		gsi1_emit_constant(lowering, offset, instruction->immediate & ~3U);
+		gsi1_emit_constant(lowering, offset, place);
 		error = gsi1_buffer_address(lowering, binding, offset, 1, &address);
 		if (error != 0)
 			return error;
@@ -780,11 +871,9 @@ lower_uniform_word(
 		gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_BASE, address, address, dynamic);
 	}
 
-	/* lw at the word's offset from it. */
-	gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, (int32_t)(instruction->immediate & ~3U), 0U));
-
-	/* Succeeded: the uniform word is in dst. */
-	return 0;
+	/* lw at the word's offset from it (an offset past lw's immediate added first). */
+	error = emit_load_word_offset(lowering, dst, address, place);
+	return error;
 }
 
 /*
@@ -840,9 +929,10 @@ lower_storage(
 		return error;
 
 	/*
-	 * The clamp: always with robustBufferAccess, and for a load a graphics
+	 * The clamp: always with robustBufferAccess, for a load a graphics
 	 * stage does not predicate (its lanes outside the block may hold any
-	 * offset).
+	 * offset), and for any load of a padded group that keeps the lanes past
+	 * its workgroup on (they may hold any offset, predicated or not).
 	 */
 	predicated = 0;
 	if (instruction->component != 0U)
@@ -851,6 +941,8 @@ lower_storage(
 	if (lowering->options.robust_buffer_access != 0U)
 		clamp = 1;
 	if (instruction->op == DRV_GPU_IR_LOAD_STORAGE && predicated == 0 && lowering->ir->stage != DRV_GPU_STAGE_COMPUTE)
+		clamp = 1;
+	if (instruction->op == DRV_GPU_IR_LOAD_STORAGE && lowering->padded_active != GSI1_NO_OPERAND)
 		clamp = 1;
 
 	/* The address. */
@@ -866,13 +958,18 @@ lower_storage(
 			return error;
 	}
 
-	/* The predicate narrows EXEC for the access. */
+	/* The predicate narrows EXEC for the access, and a padded group's Boolean for a store. */
 	save = GSI1_NO_OPERAND;
 	if (predicated != 0) {
 		predicate = instruction->src[1];
 		if (instruction->op == DRV_GPU_IR_STORE_STORAGE)
 			predicate = instruction->src[2];
 		error = predicate_begin(lowering, predicate, &save);
+		if (error != 0)
+			return error;
+	}
+	if (instruction->op == DRV_GPU_IR_STORE_STORAGE && lowering->padded_active != GSI1_NO_OPERAND) {
+		error = gsi1_narrow_exec(lowering, &save, lowering->padded_active);
 		if (error != 0)
 			return error;
 	}
@@ -885,8 +982,7 @@ lower_storage(
 	}
 
 	/* EXEC comes back. */
-	if (save != GSI1_NO_OPERAND)
-		predicate_end(lowering, save);
+	gsi1_restore_exec(lowering, save);
 
 	/* Succeeded: the access is lowered. */
 	return 0;
@@ -987,15 +1083,16 @@ lower_atomic(
 			return error;
 	}
 
-	/* So does a texel outside its image. */
+	/* So does a texel outside its image, and a padded group's Boolean (the lanes past its workgroup). */
 	if (inside != GSI1_NO_OPERAND) {
-		if (save == GSI1_NO_OPERAND) {
-			error = gsi1_scratch(lowering, &save);
-			if (error != 0)
-				return error;
-			gsi1_emit_exec(lowering, GSI1_EXEC_SAVE, save);
-		}
-		gsi1_emit_exec(lowering, GSI1_EXEC_AND, inside);
+		error = gsi1_narrow_exec(lowering, &save, inside);
+		if (error != 0)
+			return error;
+	}
+	if (lowering->padded_active != GSI1_NO_OPERAND) {
+		error = gsi1_narrow_exec(lowering, &save, lowering->padded_active);
+		if (error != 0)
+			return error;
 	}
 
 	/* atom.op dst, (address), data[, compare]. */
@@ -1004,8 +1101,7 @@ lower_atomic(
 	gsi1_emit(lowering, gsi1_encode_r4(GSI1_OP_CUSTOM0, GSI1_F3_ATOM, dst, address, data, compare, &extra));
 
 	/* EXEC comes back. */
-	if (save != GSI1_NO_OPERAND)
-		predicate_end(lowering, save);
+	gsi1_restore_exec(lowering, save);
 
 	/* Succeeded: the atomic is lowered. */
 	return 0;
@@ -1086,13 +1182,18 @@ lower_shared(
 			return error;
 	}
 
-	/* The predicate narrows EXEC for the access. */
+	/* The predicate narrows EXEC for the access, and a padded group's Boolean for a store. */
 	save = GSI1_NO_OPERAND;
 	if (instruction->component != 0U) {
 		predicate = instruction->src[1];
 		if (instruction->op == DRV_GPU_IR_STORE_SHARED)
 			predicate = instruction->src[2];
 		error = predicate_begin(lowering, predicate, &save);
+		if (error != 0)
+			return error;
+	}
+	if (instruction->op == DRV_GPU_IR_STORE_SHARED && lowering->padded_active != GSI1_NO_OPERAND) {
+		error = gsi1_narrow_exec(lowering, &save, lowering->padded_active);
 		if (error != 0)
 			return error;
 	}
@@ -1105,8 +1206,7 @@ lower_shared(
 	}
 
 	/* EXEC comes back. */
-	if (save != GSI1_NO_OPERAND)
-		predicate_end(lowering, save);
+	gsi1_restore_exec(lowering, save);
 
 	/* Succeeded: the access is lowered. */
 	return 0;
@@ -1276,27 +1376,8 @@ predicate_begin(
 	if (error != 0)
 		return error;
 
-	/* Takes the scratch register EXEC is kept in. */
-	error = gsi1_scratch(lowering, save);
-	if (error != 0)
-		return error;
-
 	/* Saves EXEC and keeps the predicate's lanes. */
-	gsi1_emit_exec(lowering, GSI1_EXEC_SAVE, *save);
-	gsi1_emit_exec(lowering, GSI1_EXEC_AND, condition);
-
-	/* Succeeded: EXEC holds the predicate's lanes. */
-	return 0;
-}
-
-/* Restores the EXEC predicate_begin() saved. */
-static void
-predicate_end(
-	struct gsi1_lowering *lowering,
-	uint32_t save)
-{
-	/* exec.set from the saved Boolean. */
-	gsi1_emit_exec(lowering, GSI1_EXEC_SET, save);
+	return gsi1_narrow_exec(lowering, save, condition);
 }
 
 /* Emits fence with the IR's fence bits, which are GSI1's. */

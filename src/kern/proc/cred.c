@@ -29,6 +29,7 @@ extern unsigned long spin_lock_irqsave(struct spinlock *) __attribute__((weak));
 extern void spin_unlock_irqrestore(struct spinlock *, unsigned long) __attribute__((weak));
 
 static int xattr_namespace_access(const struct inode *inode, const struct ucred *cred, const char *name, int write_access);
+static int access_by_acl(struct inode *inode, const struct ucred *cred, int requested);
 
 /*
  * Allocates the root credential with every identity zero.
@@ -320,7 +321,6 @@ vfs_access(
 	const struct ucred *cred,
 	int requested)
 {
-	struct posix_acl acl;
 	mode_t bits;
 	unsigned shift;
 	int error;
@@ -345,14 +345,8 @@ vfs_access(
 	}
 
 	/* An access ACL decides when the inode has one. */
-	error = posix_acl_load((struct inode *)(uintptr_t)inode,
-	    POSIX_ACL_XATTR_ACCESS, &acl);
-	if (error == 0) {
-		error = posix_acl_check_access(&acl, inode, cred, requested);
-		return error;
-	}
-
-	if (error != ENODATA && error != EOPNOTSUPP)
+	error = access_by_acl((struct inode *)(uintptr_t)inode, cred, requested);
+	if (error != ENODATA)
 		return error;
 
 	/* Selects the owner, group, or other bits of the mode. */
@@ -921,4 +915,56 @@ xattr_namespace_access(
 
 	/* Reports an unknown namespace. */
 	return EOPNOTSUPP;
+}
+
+/*
+ * Judges an access by the inode's access ACL.
+ *
+ * Reports ENODATA when the inode has no ACL, so that the caller judges by
+ * the mode bits.  An inode once found to have none is not asked again
+ * until its extended attributes change: reading the attribute took most
+ * of a permission check that the name cache had otherwise made cheap.
+ */
+static int
+access_by_acl(
+	struct inode *inode,
+	const struct ucred *cred,
+	int requested)
+{
+	struct posix_acl acl;
+	unsigned state;
+	int error;
+
+	/* An inode known to have no ACL is judged by its mode. */
+	state = atomic_load_acquire(&inode->i_acl_state);
+	if ((state & INODE_ACL_ABSENT) != 0)
+		return ENODATA;
+
+	/* Reads the ACL, which decides when the inode has one. */
+	error = posix_acl_load(inode, POSIX_ACL_XATTR_ACCESS, &acl);
+	if (error == 0) {
+		error = posix_acl_check_access(&acl, inode, cred, requested);
+
+		/* Reports the refusal the ACL gave. */
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the ACL permits the access. */
+		return 0;
+	}
+
+	/* Reports a failure to read the attribute. */
+	if (error != ENODATA && error != EOPNOTSUPP)
+		return error;
+
+	/*
+	 * Remembers that there is none, unless the attributes changed since
+	 * the state was read: then the exchange fails and the next check
+	 * reads the attribute again.
+	 */
+	(void)atomic_compare_exchange(&inode->i_acl_state, &state,
+	    state | INODE_ACL_ABSENT);
+
+	/* Reports that the mode bits decide. */
+	return ENODATA;
 }

@@ -410,6 +410,7 @@ tests/run-c90.sh
 tests/run-diff.sh
 tests/run-host.sh
 tests/run-omp.sh
+tests/run-uefi-sweep.sh
 tests/rvdec.c
 tests/rvdec.h
 tests/selfhost-sources.txt
@@ -439,6 +440,7 @@ tests/unit/test_as_line.c
 tests/unit/test_as_m68k_tree.c
 tests/unit/test_as_main.c
 tests/unit/test_as_pipeline.c
+tests/unit/test_as_relax.c
 tests/unit/test_as_ppc_tree.c
 tests/unit/test_as_sym.c
 tests/unit/test_ccd_c11.c
@@ -478,6 +480,7 @@ tests/unit/test_fe_init.c
 tests/unit/test_fe_init_c99.c
 tests/unit/test_fe_irgen_expr.c
 tests/unit/test_fe_irgen_stmt.c
+tests/unit/test_fe_ms_abi.c
 tests/unit/test_fe_omp_check.c
 tests/unit/test_fe_omp_irgen.c
 tests/unit/test_fe_omp_loop.c
@@ -589,6 +592,7 @@ tests/unit/test_x64_enc.c
 tests/unit/test_x64_fp.c
 tests/unit/test_x64_frame.c
 tests/unit/test_x64_isel.c
+tests/unit/test_x64_ms_run.c
 tests/unit/test_x64_run.c
 tests/unit/test_zc_core.c
 tests/unit/test_zc_elf.c

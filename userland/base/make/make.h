@@ -209,8 +209,9 @@ struct target {
 struct pattern_rule {
 	struct pattern_rule *next;
 	char *target_pattern;
-	char **prerequisites;
-	size_t prerequisite_count;
+	char **prerequisites;		/* the ordinary ones, then the order-only ones */
+	size_t prerequisite_count;	/* the ordinary ones */
+	size_t order_only_count;	/* the order-only ones after them */
 	struct target *holder;		/* receives the rule's recipe while it is read */
 	int terminal;			/* written with :: */
 };

@@ -45,6 +45,7 @@ struct index_item {
 };
 
 static int index_kind_of(const struct css_selector *selector, struct vm_string **key);
+static void index_ancestors(const struct css_selector *selector, uint32_t *hashes);
 static int index_item_compare(const void *left, const void *right);
 static int index_table_make(struct wb_arena *arena, struct css_index_table *table, size_t keys);
 static void index_table_insert(struct css_index_table *table, struct vm_string *key, uint32_t start, uint32_t count);
@@ -134,10 +135,11 @@ css_index_build(
 		return ENOMEM;
 	}
 
-	/* Copies the rule and selector of each item. */
+	/* Copies the rule and selector of each item, with the names its ancestors must have. */
 	for (position = 0; position < list.count; position++) {
 		index->entries[position].rule = items[position].rule;
 		index->entries[position].selector = items[position].selector;
+		index_ancestors(&sheet->rules[items[position].rule].selectors[items[position].selector], index->entries[position].ancestors);
 	}
 
 	/* The index holds every item. */
@@ -222,6 +224,75 @@ css_index_find(
 
 	/* Succeeded: the key's run of entries. */
 	return bucket;
+}
+
+/*
+ * Hashes a name (an atom) for the cascade's ancestor filter: 24 bits, two
+ * counters of 12 bits each, and the top bit set so that no hash is 0.
+ */
+uint32_t
+css_index_name_hash(
+	const struct vm_string *name)
+{
+	uint64_t bits;
+
+	/* The atom's address stands for the name. */
+	bits = ((uint64_t)(uintptr_t)name >> 4) * 0x9e3779b97f4a7c15ULL;
+	return (uint32_t)(bits >> 40) | 0x80000000U;
+}
+
+/*
+ * Finds the ids, classes and types a selector asks of the element's
+ * ancestors: those of each compound joined to the compound on its right by
+ * a descendant or child combinator, nearest first, up to
+ * CSS_INDEX_ANCESTORS.  Such a compound matches an ancestor of the element
+ * (a sibling the combinators on its right reach has the element's parent).
+ * A selector that can reach other elements (::part(), ::slotted(), :host,
+ * a view transition pseudo-element) gets none; the other pseudo-elements
+ * (::first-line, ::first-letter, ::details-content) belong to the element
+ * the cascade is styling, and their ancestors are that element's.
+ */
+static void
+index_ancestors(
+	const struct css_selector *selector,
+	uint32_t *hashes)
+{
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	size_t position;
+	size_t count;
+	size_t at;
+	int kind;
+
+	/* None, unless every compound is about the element and its ancestors. */
+	memset(hashes, 0, CSS_INDEX_ANCESTORS * sizeof(*hashes));
+	for (at = 0; at < selector->count; at++) {
+		compound = &selector->compounds[at];
+		if (compound->pseudo_element >= CSS_PSEUDO_ELEMENT_VT_ROOT && compound->pseudo_element <= CSS_PSEUDO_ELEMENT_VT_NEW)
+			return;
+		for (position = 0; position < compound->count; position++) {
+			simple = &compound->simples[position];
+			if (simple->kind == CSS_SIMPLE_PART || simple->kind == CSS_SIMPLE_SLOTTED)
+				return;
+			if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS &&
+			    (simple->pseudo == CSS_PSEUDO_HOST || simple->pseudo == CSS_PSEUDO_HOST_FN || simple->pseudo == CSS_PSEUDO_HOST_CONTEXT))
+				return;
+		}
+	}
+
+	/* The names of the ancestor compounds, from the nearest. */
+	count = 0;
+	for (at = selector->count; at-- > 1 && count < CSS_INDEX_ANCESTORS;) {
+		if (selector->compounds[at].combinator != CSS_COMBINATOR_DESCENDANT && selector->compounds[at].combinator != CSS_COMBINATOR_CHILD)
+			continue;
+		compound = &selector->compounds[at - 1U];
+		for (position = 0; position < compound->count && count < CSS_INDEX_ANCESTORS; position++) {
+			simple = &compound->simples[position];
+			kind = simple->kind;
+			if ((kind == CSS_SIMPLE_ID || kind == CSS_SIMPLE_CLASS || kind == CSS_SIMPLE_TYPE) && simple->name != NULL)
+				hashes[count++] = css_index_name_hash(simple->name);
+		}
+	}
 }
 
 /*

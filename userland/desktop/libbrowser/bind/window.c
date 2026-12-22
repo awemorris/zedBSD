@@ -38,6 +38,10 @@
 /* A script fetched from a URL, whose errors are muted unless the URL is of the document's origin. */
 #define WINDOW_SCRIPT_EXTERNAL	2
 
+/* How far each read of a clock that leaps to the timers moves it past the last read, in milliseconds. */
+#define WINDOW_CLOCK_STEP	0.005
+
+static struct bind_window *window_top(struct bind_window *window);
 static double window_date_clock(struct vm_realm *realm);
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, const vm_value *args, unsigned count, vm_value *ports);
@@ -520,18 +524,31 @@ bind_window_set_time(
  * The time a script reads: the window's time plus the whole milliseconds
  * that passed since it was last given (a task that runs long still sees
  * time pass), and never less than what was last read.  The window's own time
- * stays as the task began.
+ * stays as the task began.  Once the page's clock leaps to its timers
+ * (bind_window_follow_page_clock), a read at a time already read sees
+ * WINDOW_CLOCK_STEP pass instead of the monotonic clock: the same on every
+ * run, whatever the machine's speed and load.
  */
 double
 bind_window_current_time(
 	struct bind_window *window)
 {
+	struct bind_window *top;
 	uint64_t mono;
 	double now;
 	double live;
 
 	/* The time the page gave the window. */
 	now = window->now;
+
+	/* A clock that leaps to the timers moves a step at each read past the last. */
+	top = window_top(window);
+	if (top != NULL && top->clock_origin != 0) {
+		if (window->clock_seen >= now)
+			now = window->clock_seen + WINDOW_CLOCK_STEP;
+		window->clock_seen = now;
+		return now;
+	}
 
 	/* The time that has passed since the window was last given its time, in whole milliseconds. */
 	if (window->base_ns != 0) {
@@ -553,7 +570,8 @@ bind_window_current_time(
 /*
  * Makes Date follow the window's time from now on: the time it reads now
  * stays what it is, and it then moves as the window's time does (also when
- * the page's clock leaps ahead to its next timer).  The frames follow their
+ * the page's clock leaps ahead to its next timer).  The scripts' reads move
+ * by steps from then on (bind_window_current_time).  The frames follow their
  * top-level window's.
  */
 void
@@ -571,18 +589,16 @@ bind_window_follow_page_clock(
 	window->clock_origin = bind_epoch_milliseconds() - now;
 }
 
-/* Reads Date's time for a window's realm: its top-level window's origin plus its time once it follows the page's clock, else the system's clock. */
-static double
-window_date_clock(
-	struct vm_realm *realm)
+/* Reports the top-level window of a window's frames (the window itself when it is not a frame's), within the depth the frames go to. */
+static struct bind_window *
+window_top(
+	struct bind_window *window)
 {
-	struct bind_window *window;
 	struct bind_window *top;
 	struct bind_window *parent;
 	unsigned depth;
 
-	/* The top-level window keeps whether the page's clock is followed. */
-	window = bind_window_of(realm);
+	/* Up the frames' parents. */
 	top = window;
 	for (depth = 0; top != NULL && depth < 64U; depth++) {
 		parent = bind_window_frame_parent(top);
@@ -590,6 +606,20 @@ window_date_clock(
 			break;
 		top = parent;
 	}
+	return top;
+}
+
+/* Reads Date's time for a window's realm: its top-level window's origin plus its time once it follows the page's clock, else the system's clock. */
+static double
+window_date_clock(
+	struct vm_realm *realm)
+{
+	struct bind_window *window;
+	struct bind_window *top;
+
+	/* The top-level window keeps whether the page's clock is followed. */
+	window = bind_window_of(realm);
+	top = window_top(window);
 
 	/* Not following: the system's clock. */
 	if (window == NULL || top == NULL || top->clock_origin == 0)

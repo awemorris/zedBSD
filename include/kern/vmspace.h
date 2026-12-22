@@ -671,6 +671,19 @@ vmspace_copy_from(
 	size_t size);
 
 /*
+ * Copies a user range within one page into kernel memory up to and
+ * including its first NUL.  Reports in terminated the bytes copied with
+ * the NUL, or 0 when the range holds none and was copied whole.
+ */
+int
+vmspace_copy_string_from(
+	struct vmspace *vm,
+	char *destination,
+	uintptr_t source,
+	size_t size,
+	size_t *terminated);
+
+/*
  * Makes bytes written into an executable user range of a (possibly other)
  * address space visible to instruction fetch, through the frames' kernel
  * aliases.
