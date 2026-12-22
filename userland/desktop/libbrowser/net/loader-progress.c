@@ -200,7 +200,7 @@ loader_progress_sent(
 	/* Nothing to tell, or nothing new. */
 	if (request->on_progress == NULL || !request->has_body)
 		return;
-	if (request->decode.head)
+	if (request->decode.head || request->decode.off)
 		return;
 	if (sent <= request->sent_told)
 		return;

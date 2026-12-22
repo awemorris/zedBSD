@@ -3340,6 +3340,8 @@ script_fetch_progress(
 			entry->progress_off = 1;
 			wb_buffer_release(&exposed);
 			net_progress_release(&progress);
+			if (told)
+				(void)bind_checkpoint(page->window);
 			return;
 		}
 		headers = cors ? wb_buffer_string(&exposed) : wb_buffer_string(&progress.headers);
