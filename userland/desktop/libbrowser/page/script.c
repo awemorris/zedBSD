@@ -199,6 +199,7 @@ static int script_settle_network(struct page *page, double wait, double *elapsed
 static int script_settle_rounds(struct page *page, double budget);
 static int script_requests_waiting(const struct page *page);
 static int page_fire_load_events(struct page *page);
+static void script_layout_fonts(struct page *page);
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
 static int script_window_opener(void *context);
@@ -3907,6 +3908,9 @@ page_fire_load(
 	if (error != 0)
 		return error;
 
+	/* The text the document shows asks for its web fonts before the load is decided. */
+	script_layout_fonts(page);
+
 	/* A resource still on its way holds the window's load back. */
 	if (page_load_waiting(page)) {
 		page->load_pending = 1;
@@ -3920,6 +3924,25 @@ page_fire_load(
 
 	/* Succeeded: the load events have run. */
 	return 0;
+}
+
+/*
+ * Lays the page out, when its document declared web fonts that no layout
+ * has met yet, so that the faces its text wants start loading and hold
+ * the window's load back as its other resources do (without a loader they
+ * are read in this layout, before the load).  A page that cannot be laid
+ * out yet (no size or fonts from its view) leaves them to its first layout.
+ */
+static void
+script_layout_fonts(
+	struct page *page)
+{
+	/* No face waits for a layout to be asked for. */
+	if (!page_fonts_unlaid(page))
+		return;
+
+	/* The layout a script's geometry query would make. */
+	(void)page_layout_current(page);
 }
 
 /*
@@ -3942,9 +3965,10 @@ page_fire_load_resume(
 	if (error != 0)
 		return error;
 
-	/* A listener that ran for those sheets may have fired the load already; or a resource is still on its way. */
+	/* A listener that ran for those sheets may have fired the load already; or a resource (a web font their text asks for among them) is still on its way. */
 	if (!page->load_pending)
 		return 0;
+	script_layout_fonts(page);
 	if (page_load_waiting(page))
 		return 0;
 

@@ -692,6 +692,26 @@ page_fonts_pending_scope(
 	return 0;
 }
 
+/* Whether a web font of the page's own document is declared and no layout has met it yet (none asked whether its text wants it). */
+int
+page_fonts_unlaid(
+	const struct page *page)
+{
+	const struct page_font *font;
+	uint32_t scope;
+	size_t index;
+
+	scope = page->document->font_scope;
+	if (scope == 0)
+		return 0;
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (font->scope == scope && font->state == FONTS_DECLARED && font->entry < 0)
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Frees the page's web fonts, cancelling the fetches under way.
  */
