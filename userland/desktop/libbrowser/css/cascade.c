@@ -2300,10 +2300,11 @@ cascade_compute(
 	wb_vector_release(&list);
 	wb_arena_release(&scratch);
 
-	/* currentcolor in the border colors becomes the color. */
+	/* currentcolor in the border colors becomes the color; a side of no style has no width, but inherit passes on the cascaded one. */
 	for (side = 0; side < 4; side++) {
 		if (style->border_color[side] == CSS_CURRENT_COLOR)
 			style->border_color[side] = style->color;
+		style->border_width_cascaded[side] = style->border_width[side];
 		if (style->border_style[side] == CSS_BORDER_NONE)
 			style->border_width[side] = 0;
 	}
@@ -2570,6 +2571,7 @@ css_initial_style(
 		style->padding[side].unit = CSS_UNIT_PX;
 		style->offset[side].unit = CSS_UNIT_AUTO;
 		style->border_width[side] = 3;
+		style->border_width_cascaded[side] = 3;
 		style->border_style[side] = CSS_BORDER_NONE;
 		style->border_color[side] = CSS_CURRENT_COLOR;
 	}
@@ -10104,7 +10106,7 @@ cascade_inherit(
 	case CSS_PROP_BORDER_RIGHT_WIDTH:
 	case CSS_PROP_BORDER_BOTTOM_WIDTH:
 	case CSS_PROP_BORDER_LEFT_WIDTH:
-		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = parent->border_width[property - CSS_PROP_BORDER_TOP_WIDTH];
+		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = parent->border_width_cascaded[property - CSS_PROP_BORDER_TOP_WIDTH];
 		break;
 	case CSS_PROP_BORDER_TOP_STYLE:
 	case CSS_PROP_BORDER_RIGHT_STYLE:

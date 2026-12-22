@@ -1316,7 +1316,10 @@ struct css_style {
 	struct css_length vertical_offset;
 	int z_index;
 	int z_index_auto;
+	/* The border widths as used: none for a side's style makes its width 0. */
 	float border_width[4];
+	/* The border widths as the cascade gave them, before a style of none made them 0: what inherit passes on. */
+	float border_width_cascaded[4];
 	int border_style[4];
 	uint32_t border_color[4];
 
@@ -1605,6 +1608,7 @@ void css_query_destroy(struct css_query *query);
 
 /* The inline style of scripts (parser.c, values.c). */
 int css_declaration_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid);
+int css_supports_condition(struct vm_heap *heap, const uint16_t *units, size_t length, int *holds);
 const char *css_property_name(size_t index);
 const char *css_property_standard_name(const uint16_t *name, size_t length);
 int css_number_serialize(const uint16_t *units, size_t length, struct wb_units *out, int *handled);
