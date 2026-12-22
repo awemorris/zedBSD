@@ -96,11 +96,13 @@ struct view_commit {
  * What the program placed last for the drawing (front.c, under the front's
  * lock): the scroll (y, in pixels, as browser_view_scroll_to got it) and its
  * placement's number (y_place, 0 for none), the shift past an end (over, in
- * pixels) and its number (over_place, 0 for none).  A placement whose number
+ * pixels) and its number (over_place, 0 for none); y_place_us is when the scroll was placed (microseconds of
+ * wb_stats_now_us).  A placement whose number
  * is above a committed frame's place_done is one the frame does not show yet.
  */
 struct view_draw {
 	uint64_t y_place;
+	int64_t y_place_us;
 	double y;
 	uint64_t over_place;
 	double over;
@@ -183,7 +185,7 @@ int view_front_overscroll(struct browser_view *view, double dx, double dy);
 int view_front_pointer_move(struct browser_view *view, float x, float y, uint32_t modifiers);
 int view_front_pointer_button(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
 int view_front_pointer_leave(struct browser_view *view);
-int view_front_wheel(struct browser_view *view, float x, float y, float delta_x, float delta_y, uint32_t modifiers);
+int view_front_wheel(struct browser_view *view, float x, float y, float delta_x, float delta_y, uint32_t modifiers, int notify);
 int view_front_touch(struct browser_view *view, int kind, uint32_t contact, float x, float y, uint32_t modifiers);
 int view_front_touch_tap(struct browser_view *view, uint32_t contact, float x, float y, int button, uint32_t modifiers);
 int view_front_scroll_gesture(struct browser_view *view, int step, uint32_t gesture, float x, float y, float dx, float dy);
@@ -226,7 +228,7 @@ void view_commit_release(struct view_commit *commit);
 void view_front_presented(struct browser_view *view, uint64_t serial);
 
 /* The drawing thread's note that it drew a committed frame at a scroll (view.c, once the frame is drawn): a present of it is the one its input waits for. */
-void view_front_drawn(struct browser_view *view, const struct view_commit *commit, layout_unit drawn_scroll);
+void view_front_drawn(struct browser_view *view, const struct view_commit *commit, layout_unit drawn_scroll, int64_t place_us);
 
 /* The scroll the drawing thread drew last (front.c), from any thread. */
 layout_unit view_front_drawn_scroll(const struct browser_view *view);

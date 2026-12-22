@@ -634,6 +634,8 @@ struct bind_listener {
 	int once;
 	int handler;
 	int inactive;
+	/* The option passive: -1 when the call gave none, 0 for false, 1 for true (a passive listener's preventDefault does nothing). */
+	int passive;
 	uint32_t generation;
 	struct vm_realm *incumbent;
 };
@@ -680,6 +682,8 @@ struct bind_event {
 	int phase;
 	int bubbles;
 	int cancelable;
+	/* Set while a passive listener runs: preventDefault then does nothing. */
+	int passive_call;
 	/* Event.composed: whether the event's path crosses out of a shadow tree. */
 	int composed;
 	int canceled;

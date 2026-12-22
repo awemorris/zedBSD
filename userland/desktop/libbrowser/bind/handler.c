@@ -241,6 +241,7 @@ handler_slot(
 	listener.once = 0;
 	listener.handler = 1;
 	listener.inactive = 0;
+	listener.passive = -1;
 	listener.generation = element->created;
 	listener.incumbent = NULL;
 	status = bind_listeners_of(window, current, 1, listeners);
@@ -281,6 +282,7 @@ handler_append(
 	listener.once = 0;
 	listener.handler = 1;
 	listener.inactive = 0;
+	listener.passive = -1;
 	listener.generation = window->document->generation;
 	status = bind_listeners_of(window, current, 1, &listeners);
 	if (status != 0)
@@ -547,6 +549,7 @@ handler_standalone_changed(
 	listener.once = 0;
 	listener.handler = 1;
 	listener.inactive = 0;
+	listener.passive = -1;
 	listener.generation = element->node.document->generation;
 	listener.incumbent = NULL;
 	status = bind_node_listeners(&element->node, 1, &listeners);

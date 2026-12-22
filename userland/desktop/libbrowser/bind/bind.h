@@ -1216,7 +1216,9 @@ int bind_element_disabled(struct dom_element *element);
 
 /* The events of the keyboard, the wheel and the focus (input.c). */
 int bind_fire_key_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_key *key, int *canceled);
-int bind_fire_wheel_event(struct bind_window *window, struct dom_node *target, const struct bind_mouse *mouse, int *canceled);
+int bind_fire_wheel_event(struct bind_window *window, struct dom_node *target, const struct bind_mouse *mouse, int cancelable, int *canceled);
+/* Tells whether the page may cancel a wheel turned over a node (a listener that is not passive on the way up to the window). */
+int bind_wheel_held(struct bind_window *window, struct dom_node *target);
 int bind_fire_focus_event(struct bind_window *window, struct dom_node *target, const char *type, int bubbles, struct dom_node *related);
 
 /* The pointer events (pointer.c); related is the other target of an enter, leave, over or out, or NULL. */

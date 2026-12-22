@@ -58,6 +58,10 @@ struct view_stats {
 	int64_t input_present_count;
 	int64_t input_present_max_us;
 	uint32_t input_present_buckets[VIEW_STATS_BUCKETS];
+	/* The same for a placed scroll: from its placement by the program to the present that shows it. */
+	int64_t place_present_count;
+	int64_t place_present_max_us;
+	uint32_t place_present_buckets[VIEW_STATS_BUCKETS];
 	int64_t input_effect_count;
 	int64_t input_effect_last_us;
 	int64_t task_count;
@@ -86,8 +90,10 @@ void view_stats_navigation(struct view_stats *stats);
 void view_stats_mark(struct view_stats *stats, enum view_mark mark, int64_t at_us);
 void view_stats_note_list(struct view_stats *stats, const struct paint_list *list, layout_unit scroll_y, unsigned height);
 void view_stats_input_presented(struct view_stats *stats, int64_t waited_us);
+void view_stats_place_presented(struct view_stats *stats, int64_t waited_us);
 size_t view_stats_bucket(int64_t waited_us);
 int64_t view_stats_p95_us(const struct view_stats *stats);
+int64_t view_stats_place_p95_us(const struct view_stats *stats);
 void view_stats_raise(int64_t *slot, int64_t value);
 
 #endif

@@ -162,12 +162,14 @@ page_mouse_event(
 
 /*
  * Fires a wheel event at the element under a point of the page; *canceled
- * says whether a listener canceled the scroll.
+ * says whether a listener canceled the scroll (an event that is not
+ * cancelable is only told of the wheel, as the page has scrolled already).
  */
 int
 page_wheel_event(
 	struct page *page,
 	const struct page_pointer *pointer,
+	int cancelable,
 	int *canceled)
 {
 	struct bind_mouse mouse;
@@ -191,7 +193,7 @@ page_wheel_event(
 	mouse.delta_x = pointer->delta_x;
 	mouse.delta_y = pointer->delta_y;
 	page_input_frame_point(page, target, pointer->x, pointer->y, &mouse);
-	error = bind_fire_wheel_event(page_input_window(page, target), target, &mouse, canceled);
+	error = bind_fire_wheel_event(page_input_window(page, target), target, &mouse, cancelable, canceled);
 	if (error != 0)
 		return error;
 

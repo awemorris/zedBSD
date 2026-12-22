@@ -91,6 +91,7 @@ enum front_kind {
 	FRONT_BUTTON,
 	FRONT_LEAVE,
 	FRONT_WHEEL,
+	FRONT_WHEEL_NOTIFY,
 	FRONT_TOUCH,
 	FRONT_TOUCH_TAP,
 	FRONT_SCROLL_GESTURE,
@@ -305,6 +306,7 @@ struct view_front {
 	int present_seen;
 	uint64_t drawn_serial;
 	int64_t drawn_input_us;
+	int64_t drawn_place_us;
 	int64_t drawn_nav;
 	layout_unit drawn_scroll;
 	int presents;
@@ -936,7 +938,7 @@ view_front_touch_tap(
 	return 0;
 }
 
-/* Queues a turn of the wheel. */
+/* Queues a turn of the wheel, or (notify) the page's being told of a turn it was scrolled for. */
 int
 view_front_wheel(
 	struct browser_view *view,
@@ -944,14 +946,15 @@ view_front_wheel(
 	float y,
 	float delta_x,
 	float delta_y,
-	uint32_t modifiers)
+	uint32_t modifiers,
+	int notify)
 {
 	struct front_item item;
 	int error;
 
 	/* The entry. */
 	memset(&item, 0, sizeof(item));
-	item.kind = FRONT_WHEEL;
+	item.kind = notify ? FRONT_WHEEL_NOTIFY : FRONT_WHEEL;
 	item.x = x;
 	item.y = y;
 	item.dx = delta_x;
@@ -1549,8 +1552,11 @@ void
 view_front_drawn(
 	struct browser_view *view,
 	const struct view_commit *commit,
-	layout_unit drawn_scroll)
+	layout_unit drawn_scroll,
+	int64_t place_us)
 {
+	int64_t none;
+
 	struct view_front *front;
 	uint64_t drawn;
 
@@ -1561,6 +1567,11 @@ view_front_drawn(
 
 	/* The scroll drawn, also when the frame is drawn again at another (the drawing of a placement the view's thread has not run). */
 	portable_atomic_store(&front->drawn_scroll, drawn_scroll, PORTABLE_RELAXED);
+
+	/* A placement drawn waits for its present from when it was placed (the oldest one not presented yet). */
+	none = 0;
+	if (place_us != 0)
+		(void)portable_atomic_compare_exchange(&front->drawn_place_us, &none, place_us, 0, PORTABLE_RELAXED, PORTABLE_RELAXED);
 
 	/* A frame drawn again is not a new one. */
 	drawn = portable_atomic_load(&front->drawn_serial, PORTABLE_ACQUIRE);
@@ -1601,6 +1612,7 @@ view_front_presented(
 	struct view_stats *stats;
 	int64_t now;
 	int64_t input_us;
+	int64_t place_us;
 	int64_t nav;
 	uint64_t drawn;
 
@@ -1620,6 +1632,9 @@ view_front_presented(
 		input_us = portable_atomic_exchange(&front->drawn_input_us, 0, PORTABLE_RELAXED);
 		if (input_us != 0)
 			view_stats_input_presented(stats, now - input_us);
+		place_us = portable_atomic_exchange(&front->drawn_place_us, 0, PORTABLE_RELAXED);
+		if (place_us != 0)
+			view_stats_place_presented(stats, now - place_us);
 		nav = portable_atomic_load(&front->drawn_nav, PORTABLE_RELAXED);
 		if (nav == portable_atomic_load(&stats->nav_count, PORTABLE_ACQUIRE))
 			view_stats_mark(stats, VIEW_MARK_PRESENT_FIRST, now);
@@ -2250,6 +2265,9 @@ front_execute(
 	case FRONT_WHEEL:
 		error = browser_view_wheel(view, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy, item->modifiers);
 		break;
+	case FRONT_WHEEL_NOTIFY:
+		error = browser_view_wheel_notify(view, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy, item->modifiers);
+		break;
 	case FRONT_TOUCH:
 		error = browser_view_touch(view, item->number, (uint32_t)item->sequence, (float)item->x, (float)item->y, item->modifiers);
 		break;
@@ -2752,6 +2770,7 @@ front_push(
 	int64_t now;
 	int64_t older_pushed_us;
 	int64_t older_stamp_us;
+	size_t end;
 	int input;
 	int press;
 	int merged;
@@ -2784,6 +2803,18 @@ front_push(
 	last = NULL;
 	if (front->items.count != 0)
 		last = wb_vector_at(&front->items, front->items.count - 1U);
+
+	/* A notice of the wheel does not depend on where the page is scrolled: the placements at the end of the mailbox are passed over to find the notice it adds to. */
+	if (item->kind == FRONT_WHEEL_NOTIFY) {
+		end = front->items.count;
+		while (end != 0U) {
+			last = wb_vector_at(&front->items, end - 1U);
+			if (last->kind != FRONT_SCROLL_TO && last->kind != FRONT_OVERSCROLL)
+				break;
+			last = NULL;
+			end--;
+		}
+	}
 	if (last != NULL && last->kind == item->kind) {
 		if (item->kind == FRONT_MOVE || item->kind == FRONT_RESIZE || item->kind == FRONT_SCHEME || item->kind == FRONT_SCREEN) {
 			/* The newer move, size, scheme or screen stands for both, with the older times (the wait of the first). */
@@ -2806,7 +2837,7 @@ front_push(
 			last->dx += item->dx;
 			last->dy += item->dy;
 			merged = 1;
-		} else if (item->kind == FRONT_WHEEL && last->modifiers == item->modifiers) {
+		} else if ((item->kind == FRONT_WHEEL || item->kind == FRONT_WHEEL_NOTIFY) && last->modifiers == item->modifiers) {
 			/* The turns add up, at the newer place. */
 			last->dx += item->dx;
 			last->dy += item->dy;
@@ -2834,6 +2865,7 @@ front_push(
 	placed = 0;
 	if (!merged && error == 0 && item->kind == FRONT_SCROLL_TO) {
 		front->draw.y_place = item->place;
+		front->draw.y_place_us = now;
 		front->draw.y = item->y;
 		placed = front->latest != NULL;
 	}
@@ -2887,7 +2919,7 @@ front_scroll_superseded(
 		item = wb_vector_at(taken, next);
 		if (item->kind == FRONT_SCROLL_TO)
 			return 1;
-		if (item->kind != FRONT_OVERSCROLL)
+		if (item->kind != FRONT_OVERSCROLL && item->kind != FRONT_WHEEL_NOTIFY)
 			return 0;
 	}
 
@@ -2906,6 +2938,7 @@ front_input_kind(
 	case FRONT_BUTTON:
 	case FRONT_LEAVE:
 	case FRONT_WHEEL:
+	case FRONT_WHEEL_NOTIFY:
 	case FRONT_TOUCH:
 	case FRONT_TOUCH_TAP:
 	case FRONT_SCROLL_GESTURE:

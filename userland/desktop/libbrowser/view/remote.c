@@ -3712,7 +3712,7 @@ remote_input(
 	/* A wheel goes to the element under it. */
 	order = strcmp(entry->type, "wheel");
 	if (order == 0) {
-		(void)page_wheel_event(page, &pointer, &canceled);
+		(void)page_wheel_event(page, &pointer, 1, &canceled);
 		return;
 	}
 
