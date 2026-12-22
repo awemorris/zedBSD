@@ -588,6 +588,9 @@
     return { src: String(body), type: 'text/plain;charset=UTF-8' };
   }
   var ReadableStreamClass = g.ReadableStream;
+  // The source of the body of a Response made of a stream (the stream itself is the response's _stream), and the stream
+  // functions streams.js shares.
+  var STREAM_BODY = {}, STREAMS = native.shared.streamBody || null;
   function bodyMixin(C) {
     var P = C.prototype;
     // The stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.
@@ -608,6 +611,7 @@
     function consume(self) {
       if (self._used) return PROMISE_REJECT(new TypeError('Body has already been consumed.'));
       if (self._stream && (self._stream.locked || self._stream._disturbed)) return PROMISE_REJECT(new TypeError('Body is unusable: Body has already been read'));
+      if (self._body === STREAM_BODY) { self._used = true; return STREAMS.readAll(self._stream); }
       if (self._body !== null) self._used = true;
       return PROMISE_RESOLVE(self._body);
     }
@@ -646,7 +650,12 @@
   // ---- Response
   class Response {
     constructor(body, init) {
-      var b = extractBody(body), status, statusText, headers;
+      var b, stream = null, status, statusText, headers;
+      if (STREAMS && STREAMS.is(body)) {
+        if (STREAMS.unusable(body)) throw new SAFE_TYPE_ERROR("Failed to construct 'Response': Response body object should not be disturbed or locked");
+        stream = body;
+        b = { src: STREAM_BODY, type: null };
+      } else b = extractBody(body);
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Response': The provided value is not of type 'ResponseInit'.");
       if (init === undefined || init === null) init = { __proto__: null };
       // The members are read once each in the order of their names, and status is converted as an unsigned short (modulo 65536).
@@ -660,7 +669,7 @@
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       hidden(this, '_body', b.src);
       hidden(this, '_used', false);
-      hidden(this, '_stream', null);
+      hidden(this, '_stream', stream);
       hidden(this, '_owned', false);
       hidden(this, '_cloned', false);
       hidden(this, '_aborted', false);
@@ -680,12 +689,18 @@
     get redirected() { return this._redirected; }
     get type() { return this._type; }
     clone() {
-      var r;
+      var r, branches;
       if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed))) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
       r = new Response(null, { __proto__: null, status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });
       this._cloned = r._cloned = true;
       r._headers._guard = this._headers._guard;
       r._body = this._body; r._url = this._url; r._redirected = this._redirected; r._type = this._type; r._status = this._status;
+      // A body made of a stream is split into two streams that each give every chunk.
+      if (this._body === STREAM_BODY) {
+        branches = STREAMS.tee(this._stream);
+        this._stream = branches[0];
+        r._stream = branches[1];
+      }
       return r;
     }
     static error() { var r = new Response(null, { __proto__: null, status: 200 }); r._status = 0; r._type = 'error'; r._headers._guard = 'immutable'; return r; }
