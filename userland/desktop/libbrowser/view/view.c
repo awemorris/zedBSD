@@ -614,7 +614,7 @@ static void view_before_unload(struct browser_view *view);
 static int view_key_default(struct browser_view *view, const char *key, uint32_t modifiers);
 static int view_key_named(const char *key);
 static int view_move_focus(struct browser_view *view, int backward);
-static int view_activate(struct browser_view *view);
+static int view_activate(struct browser_view *view, int space);
 static int view_scroll_into_view(struct browser_view *view);
 static void view_scroll_pages(struct browser_view *view, int pages);
 static void view_scroll_to(struct browser_view *view, int place);
@@ -2975,6 +2975,7 @@ browser_view_key(
 	int handled;
 	int typing;
 	int entering;
+	int armed;
 	int error;
 	int windowed;
 
@@ -3023,9 +3024,26 @@ browser_view_key(
 		view_changed(view);
 	}
 
-	/* A release, or a canceled keydown, has no default action. */
-	if (!pressed || canceled)
+	/* A release of Space presses what its press armed, unless keyup was canceled or the focus left it; another release has no default action. */
+	if (!pressed) {
+		armed = 0;
+		if (view->page != NULL && strcmp(event.key, " ") == 0)
+			armed = page_space_release(view->page);
+		if (armed && !canceled && (modifiers & (BROWSER_MOD_ALT | BROWSER_MOD_META)) == 0U) {
+			error = view_activate(view, 1);
+			if (error != 0)
+				return error;
+		}
 		return 0;
+	}
+
+	/* A canceled keydown has no default action. */
+	if (canceled)
+		return 0;
+
+	/* Space arms the focused element it presses (a canceled keypress does not disarm it). */
+	if (view->page != NULL && strcmp(event.key, " ") == 0 && (modifiers & (BROWSER_MOD_ALT | BROWSER_MOD_META)) == 0U)
+		(void)page_space_press(view->page);
 
 	/* A key that types text without Control, Alt or Meta gets keypress too, with the text as its key; so does Enter, under its own name. */
 	typing = text != NULL && text[0] != '\0';
@@ -8916,7 +8934,7 @@ view_key_default(
 			error = view_move_focus(view, shift);
 		break;
 	case VIEW_KEY_ENTER:
-		error = view_activate(view);
+		error = view_activate(view, 0);
 		break;
 	case VIEW_KEY_DOWN:
 		view_scroll(view, (layout_unit)VIEW_LINE_SCROLL * LAYOUT_UNIT);
@@ -8931,11 +8949,11 @@ view_key_default(
 		view_scroll_pages(view, -1);
 		break;
 	case VIEW_KEY_SPACE:
-		/* Space presses a focused button or checkbox; otherwise it goes down a page, and up with Shift. */
+		/* Space presses a focused button or checkbox when let go (browser_view_key); otherwise it goes down a page, and up with Shift. */
 		pressable = page_focus_pressable(view->page);
 		if (pressable)
-			error = view_activate(view);
-		else if (shift)
+			break;
+		if (shift)
 			view_scroll_pages(view, -1);
 		else
 			view_scroll_pages(view, 1);
@@ -9003,7 +9021,8 @@ view_move_focus(
 /* Activates the focused element (Enter): its click, and the link it is in is followed unless the click was canceled. */
 static int
 view_activate(
-	struct browser_view *view)
+	struct browser_view *view,
+	int space)
 {
 	struct wb_buffer href;
 	int found;
@@ -9011,7 +9030,7 @@ view_activate(
 
 	/* The click at the focused element, and its link. */
 	wb_buffer_init(&href);
-	error = page_activate_focused(view->page, &href, &found);
+	error = page_activate_focused(view->page, space, &href, &found);
 	if (error != 0) {
 		wb_buffer_release(&href);
 		return error;

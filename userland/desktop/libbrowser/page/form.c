@@ -78,7 +78,7 @@ static int form_changed(struct page *page, struct dom_element *element);
 static size_t form_step_back(const struct wb_units *units, size_t offset);
 static size_t form_step_on(const struct wb_units *units, size_t offset);
 static size_t form_limit(const struct dom_element *element);
-static struct dom_element *form_default_button(struct dom_element *form);
+static struct dom_element *form_default_button(struct dom_element *form, int enabled);
 static int form_disabled(const struct dom_element *element);
 static int form_toggle(struct page *page, struct dom_element *element);
 static const struct dom_node *form_next(const struct dom_node *node, const struct dom_node *root);
@@ -193,6 +193,7 @@ page_activate_control(
 	struct dom_element *submitter;
 	struct bind_mouse mouse;
 	int kind;
+	int field;
 	int disabled;
 	int canceled;
 	int error;
@@ -211,8 +212,9 @@ page_activate_control(
 	if (disabled)
 		return 0;
 
-	/* A checkbox or a radio button changes. */
-	if (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO) {
+	/* A checkbox or a radio button changes (by implicit submission, Enter on one submits its form below). */
+	field = kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD;
+	if ((kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO) && !implicit) {
 		*handled = 1;
 		error = form_toggle(page, element);
 		return error;
@@ -232,7 +234,7 @@ page_activate_control(
 	submitter = NULL;
 	if (kind == DOM_CONTROL_SUBMIT)
 		submitter = element;
-	if (implicit && (kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD))
+	if (implicit && (field || kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO))
 		submitter = element;
 	if (submitter == NULL)
 		return 0;
@@ -246,10 +248,14 @@ page_activate_control(
 	/*
 	 * A field submits through its form's default button: that button's click
 	 * is fired, and a form with no such button submits without one.  A
-	 * disabled default button submits nothing.
+	 * disabled default button submits nothing.  A checkbox or a radio button
+	 * submits through the first submit button that is not disabled, and
+	 * not without one.
 	 */
 	if (submitter != element || kind != DOM_CONTROL_SUBMIT) {
-		submitter = form_default_button(form);
+		submitter = form_default_button(form, !field);
+		if (submitter == NULL && !field)
+			return 0;
 		if (submitter != NULL) {
 			disabled = dom_element_disabled(submitter);
 			if (disabled)
@@ -1295,7 +1301,8 @@ form_limit(
 /* Finds a form's default button: the first submit button in tree order whose form owner it is (NULL when it has none). */
 static struct dom_element *
 form_default_button(
-	struct dom_element *form)
+	struct dom_element *form,
+	int enabled)
 {
 	const struct dom_node *root;
 	const struct dom_node *node;
@@ -1310,10 +1317,10 @@ form_default_button(
 		if (node->type != DOM_ELEMENT)
 			continue;
 
-		/* The first submit button the form owns is the default one. */
+		/* The first submit button the form owns is the default one (with enabled, the first that is not disabled). */
 		element = (struct dom_element *)node;
 		kind = dom_control_kind(element);
-		if (kind == DOM_CONTROL_SUBMIT && dom_form_owner(element) == form)
+		if (kind == DOM_CONTROL_SUBMIT && dom_form_owner(element) == form && (!enabled || !dom_element_disabled(element)))
 			return element;
 	}
 

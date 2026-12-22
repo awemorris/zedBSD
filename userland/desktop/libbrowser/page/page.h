@@ -703,6 +703,8 @@ struct page {
 	/* Whether a box of the page's layout has a touch-action other than auto (set when the layout is built). */
 	int touch_actions_used;
 	int focus_visible;
+	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */
+	int space_armed;
 	int window_focused;
 	uint32_t focus_generation;
 	uint32_t painted_focus;
@@ -1063,7 +1065,9 @@ int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
 int page_unload(struct page *page);
 int page_close(struct page *page);
-int page_activate_focused(struct page *page, struct wb_buffer *href, int *found);
+int page_activate_focused(struct page *page, int space, struct wb_buffer *href, int *found);
+int page_space_press(struct page *page);
+int page_space_release(struct page *page);
 int page_click_control(struct page *page, int x, int y, struct wb_buffer *href, int *found);
 int page_click_follow(struct page *page, int x, int y, int frames_only, int *handled);
 int page_click_activate(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);

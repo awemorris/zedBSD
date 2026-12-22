@@ -105,7 +105,7 @@ static int input_link_downloads(struct page *page, const struct dom_node *node);
 static int input_compare_stops(const struct input_stop *left, const struct input_stop *right);
 static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
 static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
-static int input_activate_control(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
+static int input_activate_control(struct page *page, struct dom_element *element, int space, struct wb_buffer *href, int *found);
 static int input_activate_link(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 static int input_click_activate(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found, int *activated);
 static int input_element_at(struct page *page, int x, int y, int deep, int make, struct dom_node **target, int *blank);
@@ -1372,6 +1372,7 @@ page_autofocus_flush(
 int
 page_activate_focused(
 	struct page *page,
+	int space,
 	struct wb_buffer *href,
 	int *found)
 {
@@ -1393,7 +1394,7 @@ page_activate_focused(
 	/* A form control is activated as a control (a field submits its form, a button is clicked). */
 	kind = dom_control_kind(element);
 	if (kind != DOM_CONTROL_NONE) {
-		error = input_activate_control(page, element, href, found);
+		error = input_activate_control(page, element, space, href, found);
 
 		/* The view navigates the page only: a form's submission is done by its own window's script side (page_activate_control). */
 		if (element->node.document != page->document)
@@ -1870,6 +1871,36 @@ page_focus_pressable(
 }
 
 /*
+ * Space is pressed at the focused element (its keydown was not canceled):
+ * one that Space presses is armed, for the release to press it.  Returns
+ * whether it was armed.
+ */
+int
+page_space_press(
+	struct page *page)
+{
+	page->space_armed = page_focus_pressable(page);
+	return page->space_armed;
+}
+
+/*
+ * Space is let go: tells whether its press armed the focused element and
+ * the focus has not left it since (one Space still presses), and disarms.
+ */
+int
+page_space_release(
+	struct page *page)
+{
+	int armed;
+
+	armed = page->space_armed;
+	page->space_armed = 0;
+	if (!armed)
+		return 0;
+	return page_focus_pressable(page);
+}
+
+/*
  * Finds the rectangle of the focused element on the laid out page, in
  * layout units; returns whether there is a focused element with a box.
  */
@@ -2136,6 +2167,7 @@ static int
 input_activate_control(
 	struct page *page,
 	struct dom_element *element,
+	int space,
 	struct wb_buffer *href,
 	int *found)
 {
@@ -2148,10 +2180,11 @@ input_activate_control(
 	int error;
 	int ended;
 
-	/* A field submits its form as Enter in it does. */
+	/* A field submits its form as Enter in it does; so does Enter on a checkbox or a radio button, which does not change it. */
 	*found = 0;
 	kind = dom_control_kind(element);
-	if (kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD) {
+	if (kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD ||
+	    (!space && (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO))) {
 		error = page_activate_control(page, element, 1, href, found, &handled);
 		return error;
 	}
@@ -2427,6 +2460,7 @@ input_focused(
 		page_compose_end(page, page->focused);
 		page->focused = NULL;
 		page->focus_visible = 0;
+		page->space_armed = 0;
 		page->focus_generation++;
 		return NULL;
 	}
@@ -2461,6 +2495,7 @@ input_focus_document(
 		page_compose_end(page, page->focused);
 		page->focused = NULL;
 		page->focus_visible = 0;
+		page->space_armed = 0;
 	}
 	page->focus_document = NULL;
 	page->focus_generation++;
@@ -2537,6 +2572,7 @@ input_set_focus_in(
 	 */
 	page->focused = NULL;
 	page->focus_visible = 0;
+	page->space_armed = 0;
 	page->focus_generation++;
 	page->document->compose_session++;
 
