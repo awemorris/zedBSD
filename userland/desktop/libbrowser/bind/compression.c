@@ -52,12 +52,18 @@
 #define COMPRESSION_HEADER_LENGTH 10U
 #define COMPRESSION_TRAILER_LENGTH 8U
 
+/* The states of a stream: closed, made and waiting for its first bytes, and with zlib's stream set up. */
+#define COMPRESSION_OPEN_CLOSED 0
+#define COMPRESSION_OPEN_WAITING 1
+#define COMPRESSION_OPEN_STARTED 2
+
 /* The longest message of a fault. */
 #define COMPRESSION_MESSAGE_LENGTH 160U
 
 /*
  * The state of one stream, the cell its handle object wraps: its format and
- * direction, whether zlib's stream is set up and not yet ended, whether the
+ * direction, whether it is closed (0), waiting for its first bytes (1) or has
+ * zlib's stream set up (2), whether the
  * gzip header was made, the phase of reading, the bytes held until the gzip
  * header is whole, the gzip trailer read so far, the checksum and the length
  * of the data (the input of a compressor, the output of a decompressor), and
@@ -80,6 +86,7 @@ struct compression_stream {
 
 static void compression_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void compression_close(struct compression_stream *state);
+static int compression_start(struct compression_stream *state);
 static int compression_of(struct vm_realm *realm, vm_value value, struct compression_stream **state);
 static int compression_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int compression_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -155,16 +162,42 @@ compression_close(
 	struct compression_stream *state)
 {
 	/* zlib's stream, if it is still set up. */
-	if (state->open) {
+	if (state->open == COMPRESSION_OPEN_STARTED) {
 		if (state->compress)
 			deflateEnd(&state->stream);
 		else
 			inflateEnd(&state->stream);
-		state->open = 0;
 	}
+	state->open = COMPRESSION_OPEN_CLOSED;
 
 	/* The bytes of a gzip header that was not whole. */
 	wb_buffer_release(&state->pending);
+}
+
+/* Sets up zlib's stream of a stream that has none yet, at its first bytes or its end. */
+static int
+compression_start(
+	struct compression_stream *state)
+{
+	int window;
+	int status;
+
+	/* Set up already. */
+	if (state->open == COMPRESSION_OPEN_STARTED)
+		return 0;
+
+	/* The zlib wrapper for "deflate", raw deflate data for the others (gzip's wrapper is made here). */
+	window = state->format == COMPRESSION_DEFLATE ? MAX_WBITS : -MAX_WBITS;
+	if (state->compress)
+		status = deflateInit2(&state->stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, window, 8, Z_DEFAULT_STRATEGY);
+	else
+		status = inflateInit2(&state->stream, window);
+	if (status != Z_OK)
+		return status == Z_MEM_ERROR ? ENOMEM : EINVAL;
+
+	/* Succeeded. */
+	state->open = COMPRESSION_OPEN_STARTED;
+	return 0;
 }
 
 /* Finds the state of the stream a handle is, throwing a TypeError otherwise. */
@@ -220,7 +253,6 @@ compression_open(
 	struct vm_object *object;
 	int32_t format;
 	int compress;
-	int window;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -241,7 +273,7 @@ compression_open(
 		return ENOMEM;
 	state->format = (int)format;
 	state->compress = compress;
-	state->open = 0;
+	state->open = COMPRESSION_OPEN_WAITING;
 	state->header_sent = 0;
 	state->phase = format == COMPRESSION_GZIP && !compress ? COMPRESSION_PHASE_HEADER : COMPRESSION_PHASE_BODY;
 	wb_buffer_init(&state->pending);
@@ -251,16 +283,7 @@ compression_open(
 	memset(state->trailer, 0, sizeof(state->trailer));
 	memset(&state->stream, 0, sizeof(state->stream));
 
-	/* The zlib wrapper for "deflate", raw deflate data for the others (gzip's wrapper is made here). */
-	window = format == COMPRESSION_DEFLATE ? MAX_WBITS : -MAX_WBITS;
-	if (compress)
-		status = deflateInit2(&state->stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, window, 8, Z_DEFAULT_STRATEGY);
-	else
-		status = inflateInit2(&state->stream, window);
-	if (status != Z_OK)
-		return status == Z_MEM_ERROR ? ENOMEM : EINVAL;
-	state->open = 1;
-
+	/* zlib's own state is not made yet: a stream that is dropped unused holds no more than its cell. */
 	/* The object with no prototype, which wraps the state. */
 	object = vm_object_create(realm->heap, NULL);
 	if (object == NULL) {
@@ -304,8 +327,15 @@ compression_write(
 	}
 
 	/* A stream that ended or failed takes no more. */
-	if (!state->open) {
+	if (state->open == COMPRESSION_OPEN_CLOSED) {
 		status = vm_throw_type_error(realm, "The stream is closed.");
+		return status;
+	}
+
+	/* zlib's state is made with the first bytes. */
+	status = compression_start(state);
+	if (status != 0) {
+		compression_close(state);
 		return status;
 	}
 
@@ -378,7 +408,7 @@ compression_flush(
 	status = compression_of(realm, js_argument(args, count, 0), &state);
 	if (status != 0)
 		return status;
-	if (!state->open) {
+	if (state->open == COMPRESSION_OPEN_CLOSED) {
 		status = vm_throw_type_error(realm, "The stream is closed.");
 		return status;
 	}
@@ -396,6 +426,11 @@ compression_flush(
 	}
 
 	/* A compressor: the header (for a stream that had no data), the end of the deflate data and the trailer. */
+	status = compression_start(state);
+	if (status != 0) {
+		compression_close(state);
+		return status;
+	}
 	wb_buffer_init(&out);
 	status = compression_append_header(state, &out);
 	if (status == 0)

@@ -11750,7 +11750,13 @@ static const char prelude_source_40[] =
 	"        TA_SET = UNCURRY(Uint8Array.prototype.set);\n"
 	"    // Reads every chunk of a stream (each a Uint8Array) and joins them into one new Uint8Array; a chunk of another kind errors the stream.\n"
 	"    function rsReadAllBytes(stream) {\n"
-	"      var reader = new ReadableStreamDefaultReader(stream), d = dNew(), chunks = [], total = 0, sync = false, more = false;\n"
+	"      var reader, d = dNew(), chunks = [], total = 0, sync = false, more = false;\n"
+	"      try {\n"
+	"        reader = new ReadableStreamDefaultReader(stream);\n"
+	"      } catch (x) {\n"
+	"        dReject(d, x);\n"
+	"        return d.promise;\n"
+	"      }\n"
 	"      function step() {\n"
 	"        do {\n"
 	"          more = false;\n"
@@ -11762,17 +11768,23 @@ static const char prelude_source_40[] =
 	"      function onRead(r) {\n"
 	"        var out, i, at, e;\n"
 	"        if (r.done) {\n"
-	"          out = new SAFE_UINT8(total);\n"
-	"          at = 0;\n"
-	"          for (i = 0; i < chunks.length; i++) {\n"
-	"            TA_SET(out, chunks[i], at);\n"
-	"            at += TA_LENGTH(chunks[i]);\n"
+	"          try {\n"
+	"            out = new SAFE_UINT8(total);\n"
+	"            at = 0;\n"
+	"            for (i = 0; i < chunks.length; i++) {\n"
+	"              TA_SET(out, chunks[i], at);\n"
+	"              at += TA_LENGTH(chunks[i]);\n"
+	"            }\n"
+	"          } catch (x) {\n"
+	"            dReject(d, new TypeError('Failed to fetch'));\n"
+	"            return;\n"
 	"          }\n"
 	"          dResolve(d, out);\n"
 	"          return;\n"
 	"        }\n"
 	"        try {\n"
 	"          if (OBJECT_TO_STRING(r.value) !== '[object Uint8Array]') throw 0;\n"
+	"          total += TA_LENGTH(r.value);\n"
 	"        } catch (x) {\n"
 	"          e = new TypeError('Failed to fetch');\n"
 	"          PROMISE_THEN(rsCancel(stream, e), undefined, noop);\n"
@@ -11780,7 +11792,6 @@ static const char prelude_source_40[] =
 	"          return;\n"
 	"        }\n"
 	"        chunks[chunks.length] = r.value;\n"
-	"        total += TA_LENGTH(r.value);\n"
 	"        if (sync) more = true;\n"
 	"        else step();\n"
 	"      }\n"
@@ -11790,7 +11801,17 @@ static const char prelude_source_40[] =
 	"    }\n"
 	"    native.shared.streamBody = {\n"
 	"      __proto__: null,\n"
-	"      is: function (v) { return v instanceof ReadableStream; },\n"
+	"      is: function (v) {\n"
+	"        // Judged by the stream's own slots, so that an object that only looks like one is not taken for one.\n"
+	"        var c;\n"
+	"        try {\n"
+	"          if (typeof v !== 'object' || v === null) return false;\n"
+	"          c = v._controller;\n"
+	"          return c !== undefined && c !== null && typeof c === 'object' && WEAK_MAP_GET(SOURCES, c) !== undefined && c._stream === v;\n"
+	"        } catch (x) {\n"
+	"          return false;\n"
+	"        }\n"
+	"      },\n"
 	"      unusable: function (s) { return !!s._reader || !!s._disturbed; },\n"
 	"      readAll: rsReadAllBytes,\n"
 	"      tee: function (s) { return rsTee(s); }\n"
@@ -11843,7 +11864,8 @@ static const char prelude_source_40[] =
 	"    OBJECT_DEFINE_PROPERTY(ITERATOR_PROTOTYPE, SYMBOL_TO_STRING_TAG, { __proto__: null, value: 'ReadableStream AsyncIterator', configurable: true });\n"
 	"    ReadableStream.prototype.values = function values() {\n"
 	"      var options = arguments[0], preventCancel = false, it;\n"
-	"      if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');\n"
+	"      if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');\n";
+static const char prelude_source_41[] =
 	"      if (options !== undefined && options !== null) {\n"
 	"        if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError(\"Failed to execute 'values' on 'ReadableStream': The provided value is not of type 'ReadableStreamIteratorOptions'.\");\n"
 	"        preventCancel = !!options.preventCancel;\n"
@@ -11852,8 +11874,7 @@ static const char prelude_source_40[] =
 	"      it = OBJECT_CREATE(ITERATOR_PROTOTYPE);\n"
 	"      WEAK_MAP_SET(ITERATORS, it, { reader: new ReadableStreamDefaultReader(this), preventCancel: preventCancel, ongoing: null, finished: false });\n"
 	"      return it;\n"
-	"    };\n";
-static const char prelude_source_41[] =
+	"    };\n"
 	"    def(ReadableStream.prototype, Symbol.asyncIterator, ReadableStream.prototype.values);\n"
 	"\n"
 	"    // ---- The checks of a chunk of bytes, as they are before a page's scripts run\n"
@@ -12146,7 +12167,8 @@ static const char prelude_source_41[] =
 	"      function () { var o = mediaSrcObjects.get(this); return o === undefined ? null : o; },\n"
 	"      function (value) {\n"
 	"        if (value === undefined) value = null;\n"
-	"        if (value !== null && typeof value !== 'object' && typeof value !== 'function') {\n"
+	"        if (value !== null && typeof value !== 'object' && typeof value !== 'function') {\n";
+static const char prelude_source_42[] =
 	"          throw new TypeError(\"Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type 'MediaStream or MediaSource or Blob'.\");\n"
 	"        }\n"
 	"        if (value === null) mediaSrcObjects.delete(this); else mediaSrcObjects.set(this, value);\n"
@@ -12157,8 +12179,7 @@ static const char prelude_source_41[] =
 	"        var value = this.getAttribute('crossorigin');\n"
 	"        if (value === null) return null;\n"
 	"        return value === 'use-credentials' ? 'use-credentials' : 'anonymous';\n"
-	"      },\n";
-static const char prelude_source_42[] =
+	"      },\n"
 	"      function (value) { if (value === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', String(value)); });\n"
 	"    mediaAccessor(P, 'preload',\n"
 	"      function () {\n"
@@ -12443,7 +12464,8 @@ static const char prelude_source_42[] =
 	"  }\n"
 	"  // Takes a SourceBuffer out of a list; the event is the caller's (one event may stand for several).\n"
 	"  function mseListRemove(list, sb) {\n"
-	"    var at = list._items.indexOf(sb);\n"
+	"    var at = list._items.indexOf(sb);\n";
+static const char prelude_source_43[] =
 	"    if (at < 0) return false;\n"
 	"    list._items.splice(at, 1);\n"
 	"    mseListSync(list);\n"
@@ -12463,8 +12485,7 @@ static const char prelude_source_42[] =
 	"    return false;\n"
 	"  }\n"
 	"  class SourceBuffer extends EventTarget {\n"
-	"    constructor(token, parent, id) {\n";
-static const char prelude_source_43[] =
+	"    constructor(token, parent, id) {\n"
 	"      if (token !== mseBufferToken) throw new TypeError('Illegal constructor');\n"
 	"      super();\n"
 	"      hidden(this, '_parent', parent);\n"
@@ -12723,7 +12744,8 @@ static const char prelude_source_43[] =
 	"      begin = Number(start);\n"
 	"      finish = Number(end);\n"
 	"      if (!isFinite(begin) || !isFinite(finish)) throw new TypeError(\"Failed to execute 'setLiveSeekableRange' on 'MediaSource': The provided double value is non-finite.\");\n"
-	"      if (this._state !== 'open') throw mseDOM(\"Failed to execute 'setLiveSeekableRange' on 'MediaSource': The MediaSource's readyState is not 'open'.\", 'InvalidStateError');\n"
+	"      if (this._state !== 'open') throw mseDOM(\"Failed to execute 'setLiveSeekableRange' on 'MediaSource': The MediaSource's readyState is not 'open'.\", 'InvalidStateError');\n";
+static const char prelude_source_44[] =
 	"      if (begin < 0 || begin > finish) throw new TypeError(\"Failed to execute 'setLiveSeekableRange' on 'MediaSource': The start must be from 0 up to the end.\");\n"
 	"      native.mseLive(this._id, 1, begin, finish);\n"
 	"    }\n"
@@ -12732,8 +12754,7 @@ static const char prelude_source_43[] =
 	"      native.mseLive(this._id, 0, 0, 0);\n"
 	"    }\n"
 	"    static isTypeSupported(type) {\n"
-	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'isTypeSupported' on 'MediaSource': 1 argument required, but only 0 present.\");\n";
-static const char prelude_source_44[] =
+	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'isTypeSupported' on 'MediaSource': 1 argument required, but only 0 present.\");\n"
 	"      return native.mediaType(String(type), 1) === 2;\n"
 	"    }\n"
 	"    static get canConstructInDedicatedWorker() { return false; }\n"
@@ -13047,7 +13068,8 @@ static const char prelude_source_44[] =
 	"    get clientDataJSON() { return this._clientData; }\n"
 	"  }\n"
 	"  tag(AuthenticatorResponse, 'AuthenticatorResponse');\n"
-	"  class AuthenticatorAttestationResponse extends AuthenticatorResponse {\n"
+	"  class AuthenticatorAttestationResponse extends AuthenticatorResponse {\n";
+static const char prelude_source_45[] =
 	"    get attestationObject() { return this._attestation; }\n"
 	"    getTransports() {\n"
 	"      var bits = this._transports, names = [], n;\n"
@@ -13060,8 +13082,7 @@ static const char prelude_source_44[] =
 	"  }\n"
 	"  tag(AuthenticatorAttestationResponse, 'AuthenticatorAttestationResponse');\n"
 	"  class AuthenticatorAssertionResponse extends AuthenticatorResponse {\n"
-	"    get authenticatorData() { return this._authData; }\n";
-static const char prelude_source_45[] =
+	"    get authenticatorData() { return this._authData; }\n"
 	"    get signature() { return this._signature; }\n"
 	"    get userHandle() { return this._userHandle; }\n"
 	"  }\n"

@@ -945,7 +945,13 @@
         TA_SET = UNCURRY(Uint8Array.prototype.set);
     // Reads every chunk of a stream (each a Uint8Array) and joins them into one new Uint8Array; a chunk of another kind errors the stream.
     function rsReadAllBytes(stream) {
-      var reader = new ReadableStreamDefaultReader(stream), d = dNew(), chunks = [], total = 0, sync = false, more = false;
+      var reader, d = dNew(), chunks = [], total = 0, sync = false, more = false;
+      try {
+        reader = new ReadableStreamDefaultReader(stream);
+      } catch (x) {
+        dReject(d, x);
+        return d.promise;
+      }
       function step() {
         do {
           more = false;
@@ -957,17 +963,23 @@
       function onRead(r) {
         var out, i, at, e;
         if (r.done) {
-          out = new SAFE_UINT8(total);
-          at = 0;
-          for (i = 0; i < chunks.length; i++) {
-            TA_SET(out, chunks[i], at);
-            at += TA_LENGTH(chunks[i]);
+          try {
+            out = new SAFE_UINT8(total);
+            at = 0;
+            for (i = 0; i < chunks.length; i++) {
+              TA_SET(out, chunks[i], at);
+              at += TA_LENGTH(chunks[i]);
+            }
+          } catch (x) {
+            dReject(d, new TypeError('Failed to fetch'));
+            return;
           }
           dResolve(d, out);
           return;
         }
         try {
           if (OBJECT_TO_STRING(r.value) !== '[object Uint8Array]') throw 0;
+          total += TA_LENGTH(r.value);
         } catch (x) {
           e = new TypeError('Failed to fetch');
           PROMISE_THEN(rsCancel(stream, e), undefined, noop);
@@ -975,7 +987,6 @@
           return;
         }
         chunks[chunks.length] = r.value;
-        total += TA_LENGTH(r.value);
         if (sync) more = true;
         else step();
       }
@@ -985,7 +996,17 @@
     }
     native.shared.streamBody = {
       __proto__: null,
-      is: function (v) { return v instanceof ReadableStream; },
+      is: function (v) {
+        // Judged by the stream's own slots, so that an object that only looks like one is not taken for one.
+        var c;
+        try {
+          if (typeof v !== 'object' || v === null) return false;
+          c = v._controller;
+          return c !== undefined && c !== null && typeof c === 'object' && WEAK_MAP_GET(SOURCES, c) !== undefined && c._stream === v;
+        } catch (x) {
+          return false;
+        }
+      },
       unusable: function (s) { return !!s._reader || !!s._disturbed; },
       readAll: rsReadAllBytes,
       tee: function (s) { return rsTee(s); }
