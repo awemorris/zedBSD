@@ -57,8 +57,29 @@ struct style_memo_entry {
 	uint16_t units[STYLE_MEMO_UNITS];
 };
 
+/*
+ * What a window remembers of how the values of a shorthand's longhands put
+ * together: a direct-mapped table keyed by the shorthand and the characters
+ * of the values (a longer key is not remembered).  The answer depends on
+ * them alone, never on where the strings are.
+ */
+#define STYLE_JOIN_ENTRIES	128U
+#define STYLE_JOIN_KEY_UNITS	128U
+#define STYLE_JOIN_TEXT_UNITS	64U
+
+struct style_join_entry {
+	uint16_t key_length;
+	uint16_t text_length;
+	uint8_t row;
+	uint8_t result;
+	uint8_t omitted;
+	uint16_t key[STYLE_JOIN_KEY_UNITS];
+	uint16_t text[STYLE_JOIN_TEXT_UNITS];
+};
+
 struct style_memo {
 	struct style_memo_entry entries[STYLE_MEMO_ENTRIES];
+	struct style_join_entry joins[STYLE_JOIN_ENTRIES];
 };
 
 /*
@@ -4011,15 +4032,17 @@ style_append_ascii(
 	struct wb_units *units,
 	const char *word)
 {
-	uint16_t unit;
+	size_t length;
+	size_t at;
 	int status;
 
-	for (; *word != '\0'; word++) {
-		unit = (uint16_t)(unsigned char)*word;
-		status = wb_units_append(units, &unit, 1);
-		if (status != 0)
-			return status;
-	}
+	length = strlen(word);
+	status = wb_units_reserve(units, length);
+	if (status != 0)
+		return status;
+	for (at = 0; at < length; at++)
+		units->data[units->length + at] = (uint16_t)(unsigned char)word[at];
+	units->length += length;
 	return 0;
 }
 
@@ -4283,6 +4306,149 @@ cleanup:
 	return 0;
 }
 
+/* The window's memory of the style engine's answers (made when it is first needed). */
+static struct style_memo *
+style_memo_of(
+	struct vm_realm *realm)
+{
+	struct bind_window *window;
+
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return NULL;
+	if (window->style_memo == NULL)
+		window->style_memo = calloc(1, sizeof(*window->style_memo));
+	return window->style_memo;
+}
+
+/*
+ * Makes the key of the values of a shorthand's longhands: each one's length
+ * and then its characters.  *length is 0 when the values are too long to be
+ * a key.
+ */
+static uint32_t
+style_join_key(
+	const struct style_expansion *expansion,
+	struct vm_string *const *values,
+	uint16_t *key,
+	size_t *length)
+{
+	const unsigned char *narrow;
+	const struct vm_string *value;
+	const uint16_t *wide;
+	uint32_t hash;
+	size_t used;
+	size_t index;
+	unsigned at;
+
+	used = 0;
+	hash = 2166136261U;
+	for (at = 0; at < expansion->count; at++) {
+		value = values[at];
+		if (value->length >= STYLE_JOIN_KEY_UNITS - used) {
+			*length = 0;
+			return 0;
+		}
+		key[used] = (uint16_t)value->length;
+		hash = (hash ^ key[used++]) * 16777619U;
+		if ((value->flags & VM_STRING_WIDE) != 0) {
+			wide = vm_string_units(value);
+			for (index = 0; index < value->length; index++) {
+				key[used + index] = wide[index];
+				hash = (hash ^ wide[index]) * 16777619U;
+			}
+		} else {
+			narrow = vm_string_latin1(value);
+			for (index = 0; index < value->length; index++) {
+				key[used + index] = narrow[index];
+				hash = (hash ^ narrow[index]) * 16777619U;
+			}
+		}
+		used += value->length;
+	}
+	*length = used;
+	return hash;
+}
+
+/*
+ * Puts the values of a shorthand's longhands together as the shorthand's
+ * value, appended to out, as style_expansion_join does, and also tells
+ * (*ok) whether the style engine reads the shorthand with that value: the
+ * declaration is the text from start on (the name, a colon and a space,
+ * then the value).  The answer depends on the values' characters alone, so
+ * the window keeps it.
+ */
+static int
+style_expansion_make(
+	struct vm_realm *realm,
+	const struct style_expansion *expansion,
+	struct vm_string *const *values,
+	struct wb_units *out,
+	size_t start,
+	int *ok,
+	int *omitted)
+{
+	uint16_t key[STYLE_JOIN_KEY_UNITS];
+	struct style_join_entry *entry;
+	struct style_memo *memo;
+	size_t key_length;
+	size_t base;
+	uint32_t hash;
+	int check;
+	int valid;
+	int status;
+
+	/* What the window remembers of these values. */
+	base = out->length;
+	*omitted = 0;
+	entry = NULL;
+	memo = style_memo_of(realm);
+	if (memo != NULL) {
+		hash = style_join_key(expansion, values, key, &key_length);
+		if (key_length != 0) {
+			hash ^= (uint32_t)(expansion - style_expansions) * 2654435761U;
+			entry = &memo->joins[hash & (STYLE_JOIN_ENTRIES - 1U)];
+			if (entry->key_length == key_length && entry->row == (uint8_t)(expansion - style_expansions) &&
+			    memcmp(entry->key, key, key_length * sizeof(uint16_t)) == 0) {
+				*ok = entry->result;
+				*omitted = entry->omitted;
+				if (entry->result == 0)
+					return 0;
+				return wb_units_append(out, entry->text, entry->text_length);
+			}
+		}
+	}
+
+	/* The value, and the engine reading it (the longhands may have values the shorthand does not take). */
+	status = style_expansion_join(expansion, values, out, base, ok, omitted, &check);
+	if (status != 0)
+		return status;
+	valid = 1;
+	if (*ok && check)
+		status = style_valid_text(realm, out->data + start, out->length - start, &valid);
+	if (status != 0)
+		return status;
+	if (*ok && !valid) {
+		*ok = 0;
+		out->length = base;
+	}
+
+	/* Remembered when it is short enough. */
+	if (entry != NULL && (!*ok || out->length - base <= STYLE_JOIN_TEXT_UNITS)) {
+		entry->key_length = (uint16_t)key_length;
+		entry->row = (uint8_t)(expansion - style_expansions);
+		memcpy(entry->key, key, key_length * sizeof(uint16_t));
+		entry->result = (uint8_t)(*ok != 0);
+		entry->omitted = (uint8_t)(*ok != 0 && *omitted != 0);
+		entry->text_length = 0;
+		if (*ok) {
+			entry->text_length = (uint16_t)(out->length - base);
+			memcpy(entry->text, out->data + base, entry->text_length * sizeof(uint16_t));
+		}
+	}
+	return 0;
+}
+
 /*
  * Finds the values of a shorthand's longhands in declarations.  *complete
  * is 1 when every longhand is there, none of them is taken (consumed, when
@@ -4290,7 +4456,9 @@ cleanup:
  * declaration of a shorthand that sets any of them stands among them (it
  * would be put before the ones after it).  The places (when given) are
  * those of the first declarations of the longhands, and the families (when
- * given) are those of the declarations' names.
+ * given) are those of the declarations' names.  The longhands may be known
+ * to start at a place (from, or UINT32_MAX), which is looked at before the
+ * whole list is.
  */
 static void
 style_expansion_gather(
@@ -4298,6 +4466,7 @@ style_expansion_gather(
 	const struct style_expansion *expansion,
 	const uint8_t *consumed,
 	const uint8_t *families,
+	uint32_t from,
 	struct vm_string **values,
 	uint32_t *places,
 	int *important,
@@ -4319,24 +4488,43 @@ style_expansion_gather(
 	*complete = 0;
 	*important = 0;
 
-	/* The first declaration of each longhand. */
-	for (at = 0; at < expansion->count; at++)
-		found[at] = UINT32_MAX;
-	filled = 0;
+	/* The longhands in the order of the table, from a place (a property is declared once), are the first declarations of them. */
 	family = style_expansion_family(expansion);
-	for (index = 0; index < list->names->length && filled < expansion->count; index++) {
-		if (families != NULL && families[index] != family)
-			continue;
-		name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
-		style_probe_set(&probe, name);
-		slot = style_probe_member(expansion, &probe);
-		if (slot < 0 || found[slot] != UINT32_MAX)
-			continue;
-		found[slot] = index;
-		filled++;
+	filled = 0;
+	if (from != UINT32_MAX && families != NULL && from <= list->names->length &&
+	    list->names->length - from >= expansion->count) {
+		for (at = 0; at < expansion->count; at++) {
+			if (families[from + at] != family)
+				break;
+			name = (const struct vm_string *)vm_value_as_cell(list->names->elements[from + at]);
+			style_probe_set(&probe, name);
+			if (!style_probe_is(&probe, &expansion->longhands[at]))
+				break;
+			found[at] = from + at;
+		}
+		if (at == expansion->count)
+			filled = at;
 	}
-	if (filled != expansion->count)
-		return;
+
+	/* The first declaration of each longhand. */
+	if (filled != expansion->count) {
+		for (at = 0; at < expansion->count; at++)
+			found[at] = UINT32_MAX;
+		filled = 0;
+		for (index = 0; index < list->names->length && filled < expansion->count; index++) {
+			if (families != NULL && families[index] != family)
+				continue;
+			name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+			style_probe_set(&probe, name);
+			slot = style_probe_member(expansion, &probe);
+			if (slot < 0 || found[slot] != UINT32_MAX)
+				continue;
+			found[slot] = index;
+			filled++;
+		}
+		if (filled != expansion->count)
+			return;
+	}
 
 	/* None of them taken, and one priority. */
 	first = found[0];
@@ -4387,8 +4575,6 @@ style_expansion_get(
 	int important;
 	int complete;
 	int omitted;
-	int check;
-	int valid;
 	int ok;
 	int status;
 
@@ -4396,7 +4582,7 @@ style_expansion_get(
 	expansion = style_expansion_of(name);
 	if (expansion == NULL)
 		return 0;
-	style_expansion_gather(list, expansion, NULL, NULL, values, NULL, &important, &complete);
+	style_expansion_gather(list, expansion, NULL, NULL, UINT32_MAX, values, NULL, &important, &complete);
 	if (!complete)
 		return 0;
 
@@ -4407,11 +4593,8 @@ style_expansion_get(
 		status = wb_units_append(&joined, style_colon_space, 2);
 	start = joined.length;
 	if (status == 0)
-		status = style_expansion_join(expansion, values, &joined, start, &ok, &omitted, &check);
-	valid = 1;
-	if (status == 0 && ok && check)
-		status = style_valid_text(realm, joined.data, joined.length, &valid);
-	if (status == 0 && ok && valid) {
+		status = style_expansion_make(realm, expansion, values, &joined, 0, &ok, &omitted);
+	if (status == 0 && ok) {
 		text = vm_string_from_units(realm->heap, joined.data + start, joined.length - start);
 		if (text == NULL) {
 			status = ENOMEM;
@@ -4438,7 +4621,7 @@ style_expansion_important(
 	expansion = style_expansion_of(name);
 	if (expansion == NULL)
 		return 0;
-	style_expansion_gather(list, expansion, NULL, NULL, values, NULL, &important, &complete);
+	style_expansion_gather(list, expansion, NULL, NULL, UINT32_MAX, values, NULL, &important, &complete);
 	return complete && important;
 }
 
@@ -4577,7 +4760,7 @@ style_set_shorthand(
  * Writes the declaration of a place of the list, or the shorthand the
  * longhand at it is part of with the other longhands of it (the ones it
  * puts together are marked in consumed).  *lossy is set to 1 when the
- * shorthand does not read back as the declarations it puts together.
+ * shorthand leaves out what its value does not say.
  */
 static int
 style_serialize_at(
@@ -4601,14 +4784,11 @@ style_serialize_at(
 	size_t row;
 	size_t mark;
 	size_t start;
-	size_t value;
 	unsigned at;
 	uint8_t family;
 	int priority;
 	int complete;
 	int omitted;
-	int check;
-	int valid;
 	int ok;
 	int status;
 
@@ -4625,7 +4805,7 @@ style_serialize_at(
 		expansion = &style_expansions[row];
 		if (style_expansion_family(expansion) != family || style_probe_member(expansion, &probe) < 0)
 			continue;
-		style_expansion_gather(list, expansion, consumed, families, values, places, &priority, &complete);
+		style_expansion_gather(list, expansion, consumed, families, index, values, places, &priority, &complete);
 		if (!complete)
 			continue;
 
@@ -4639,23 +4819,13 @@ style_serialize_at(
 			status = style_append_ascii(units, expansion->name);
 		if (status == 0)
 			status = wb_units_append(units, style_colon_space, 2);
-		value = units->length;
 		if (status == 0)
-			status = style_expansion_join(expansion, values, units, value, &ok, &omitted, &check);
+			status = style_expansion_make(realm, expansion, values, units, start, &ok, &omitted);
 		if (status != 0)
 			return status;
-		if (!ok) {
-			units->length = mark;
-			continue;
-		}
 
 		/* One the engine does not read stays as its longhands. */
-		valid = 1;
-		if (check)
-			status = style_valid_text(realm, units->data + start, units->length - start, &valid);
-		if (status != 0)
-			return status;
-		if (!valid) {
+		if (!ok) {
 			units->length = mark;
 			continue;
 		}
@@ -4668,12 +4838,9 @@ style_serialize_at(
 		if (status != 0)
 			return status;
 
-		/* Longhands that were not together, or left out what the value does not say, do not read back as they were. */
-		for (at = 0; at < expansion->count; at++) {
+		/* A value that leaves out what the longhands say does not read back as they were. */
+		for (at = 0; at < expansion->count; at++)
 			consumed[places[at]] = 1;
-			if (places[at] != places[0] + at)
-				*lossy = 1;
-		}
 		if (omitted)
 			*lossy = 1;
 		*grouped = 1;
