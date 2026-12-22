@@ -465,10 +465,22 @@ test_lex_punct(void)
 	expect_punct(&lex, '<');
 	expect_punct(&lex, AS_PUNCT_SHR);
 	expect_punct(&lex, '>');
-	expect_punct(&lex, '<');
+	expect_punct(&lex, AS_PUNCT_NE);
 	expect_punct(&lex, '>');
-	expect_punct(&lex, '>');
 	expect_punct(&lex, '<');
+	expect_end(&lex);
+
+	/* The comparison and logical operators are one punctuator each. */
+	as_lex_free(&lex);
+	lex_start(&lex, sink, "== != <= >= && || =!");
+	expect_punct(&lex, AS_PUNCT_EQ);
+	expect_punct(&lex, AS_PUNCT_NE);
+	expect_punct(&lex, AS_PUNCT_LE);
+	expect_punct(&lex, AS_PUNCT_GE);
+	expect_punct(&lex, AS_PUNCT_LAND);
+	expect_punct(&lex, AS_PUNCT_LOR);
+	expect_punct(&lex, '=');
+	expect_punct(&lex, '!');
 	expect_end(&lex);
 
 	/* A register such as %rax is a '%' and a name. */

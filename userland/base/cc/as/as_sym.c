@@ -35,7 +35,16 @@
 /* A binary operator level of the expression grammar: reads one operand of the level below. */
 typedef int (*as_operand_parser)(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
 
-/* The punctuators of the "|" level, from the weakest binding level of the grammar. */
+/* The punctuators of the "||" level, the weakest binding level of the grammar. */
+static const int as_operators_logical_or[] = { AS_PUNCT_LOR };
+
+/* The punctuators of the "&&" level. */
+static const int as_operators_logical_and[] = { AS_PUNCT_LAND };
+
+/* The punctuators of the comparison level. */
+static const int as_operators_compare[] = { AS_PUNCT_EQ, AS_PUNCT_NE, AS_PUNCT_LE, AS_PUNCT_GE, '<', '>' };
+
+/* The punctuators of the "|" level. */
 static const int as_operators_or[] = { '|' };
 
 /* The punctuators of the "^" level. */
@@ -56,6 +65,10 @@ static const int as_operators_mul[] = { '*', '/', '%' };
 static struct as_symbol *as_symbol_get(const struct as_ctx *ctx, uint32_t id);
 static void as_expr_constant(struct as_expr *out, int64_t value);
 static void as_error_complex(struct as_ctx *ctx);
+static int as_compare(int op, int64_t left, int64_t right);
+static int as_parse_logical_or(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
+static int as_parse_logical_and(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
+static int as_parse_compare(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
 static int as_parse_chain(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out, as_operand_parser lower, const int *operators, size_t count);
 static int as_parse_unary_depth(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out, unsigned depth);
 static int as_parse_name(struct as_ctx *ctx, struct as_lexer *lex, const struct as_token *token, struct as_expr *out);
@@ -103,7 +116,7 @@ as_parse_expr(
 	int status;
 
 	/* Reads the whole expression, starting from the weakest operator. */
-	status = as_parse_or(ctx, lex, &value);
+	status = as_parse_logical_or(ctx, lex, &value);
 	if (status != 0)
 		return -1;
 
@@ -498,6 +511,60 @@ as_parse_chain(
 	return 0;
 }
 
+/* Reads the "||" level, which is the whole of an expression. */
+static int
+as_parse_logical_or(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct as_expr *out)
+{
+	int status;
+
+	/* Reads "&&" expressions joined by "||". */
+	status = as_parse_chain(ctx, lex, out, as_parse_logical_and, as_operators_logical_or, ZC_COUNTOF(as_operators_logical_or));
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the level. */
+	return 0;
+}
+
+/* Reads the "&&" level. */
+static int
+as_parse_logical_and(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct as_expr *out)
+{
+	int status;
+
+	/* Reads comparisons joined by "&&". */
+	status = as_parse_chain(ctx, lex, out, as_parse_compare, as_operators_logical_and, ZC_COUNTOF(as_operators_logical_and));
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the level. */
+	return 0;
+}
+
+/* Reads the comparison level. */
+static int
+as_parse_compare(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct as_expr *out)
+{
+	int status;
+
+	/* Reads "|" expressions joined by comparisons. */
+	status = as_parse_chain(ctx, lex, out, as_parse_or, as_operators_compare, ZC_COUNTOF(as_operators_compare));
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the level. */
+	return 0;
+}
+
 /* Reads the "|" level. */
 static int
 as_parse_or(
@@ -748,7 +815,7 @@ as_parse_primary(
 		}
 
 		ctx->expr_depth++;
-		status = as_parse_or(ctx, lex, out);
+		status = as_parse_logical_or(ctx, lex, out);
 		ctx->expr_depth--;
 		if (status != 0)
 			return -1;
@@ -915,6 +982,28 @@ as_numeric_count(
 	return 0;
 }
 
+/* Tells whether the comparison op holds between two signed values: 1 or 0. */
+static int
+as_compare(
+	int op,
+	int64_t left,
+	int64_t right)
+{
+	if (op == AS_PUNCT_EQ)
+		return left == right;
+	if (op == AS_PUNCT_NE)
+		return left != right;
+	if (op == AS_PUNCT_LE)
+		return left <= right;
+	if (op == AS_PUNCT_GE)
+		return left >= right;
+	if (op == '<')
+		return left < right;
+
+	/* The remaining comparison is '>'. */
+	return left > right;
+}
+
 /* Combines two constants in 64-bit two's complement: 0, or -1 after a diagnostic. */
 static int
 as_combine_constants(
@@ -930,6 +1019,7 @@ as_combine_constants(
 	uint64_t magnitude_right;
 	uint64_t result;
 	int negative;
+	int holds;
 
 	unsigned_left = (uint64_t)left;
 	unsigned_right = (uint64_t)right;
@@ -1004,6 +1094,32 @@ as_combine_constants(
 		} else {
 			result = unsigned_left >> unsigned_right;
 		}
+		break;
+
+	case AS_PUNCT_EQ:
+	case AS_PUNCT_NE:
+	case AS_PUNCT_LE:
+	case AS_PUNCT_GE:
+	case '<':
+	case '>':
+		/* A comparison is signed, and is -1 when it holds and 0 when it does not, as in other assemblers. */
+		holds = as_compare(op, left, right);
+		result = 0;
+		if (holds)
+			result = ~(uint64_t)0;
+		break;
+
+	case AS_PUNCT_LAND:
+		/* The logical operators are 1 or 0. */
+		result = 0;
+		if (left != 0 && right != 0)
+			result = 1;
+		break;
+
+	case AS_PUNCT_LOR:
+		result = 0;
+		if (left != 0 || right != 0)
+			result = 1;
 		break;
 
 	default:
