@@ -1099,9 +1099,10 @@ lower_atomic(
 	 * its barriers) still get a result, the one an atomic that changed
 	 * nothing would return: a texel outside its image reads as zero, a word
 	 * of shared memory is read with lds, a storage buffer's word with an
-	 * atom.add of zero at the clamped address (which reads it where the
-	 * atomics are made, not through the data cache).  Nothing is read when
-	 * no instruction reads the result.
+	 * atom.add of zero at the clamped address, and in a padded group a
+	 * texel inside its image with an atom.add of zero too (which read it
+	 * where the atomics are made, not through the data cache).  Nothing is
+	 * read when no instruction reads the result.
 	 */
 	if (dst != GSI1_NO_OPERAND && lowering->last_use[instruction->dst] != 0U &&
 	    (inside != GSI1_NO_OPERAND || lowering->padded_active != GSI1_NO_OPERAND)) {
@@ -1110,6 +1111,15 @@ lower_atomic(
 			gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_CUSTOM0, GSI1_F3_LDS, dst, address, 0, 0U));
 		} else if (binding == NULL) {
 			gsi1_emit_alu_immediate(lowering, GSI1_F3_ADD, dst, GSI1_ZERO, 0);
+			if (lowering->padded_active != GSI1_NO_OPERAND) {
+				if (inside != GSI1_NO_OPERAND) {
+					error = gsi1_narrow_exec(lowering, &save, inside);
+					if (error != 0)
+						return error;
+				}
+				extra.sub = GSI1_ATOM_ADD;
+				gsi1_emit(lowering, gsi1_encode_r4(GSI1_OP_CUSTOM0, GSI1_F3_ATOM, dst, address, GSI1_ZERO, 0U, &extra));
+			}
 		} else {
 			extra.sub = GSI1_ATOM_ADD;
 			gsi1_emit(lowering, gsi1_encode_r4(GSI1_OP_CUSTOM0, GSI1_F3_ATOM, dst, kept, GSI1_ZERO, 0U, &extra));

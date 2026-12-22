@@ -2663,7 +2663,11 @@ extend_body(
 				lowering->input_until[inputs[source]] = end + 1U;
 		}
 
-		/* The values it makes first that are read after the loop take their registers at its start. */
+		/*
+		 * The values it makes first that are read after the loop take
+		 * their registers at its start.  The frontend does not make such
+		 * a value now, so this is a guard that no module reaches.
+		 */
 		defines = gsi1_ir_defines(&ir->instructions[inner]);
 		for (source = 0U; source < (uint32_t)defines; source++) {
 			value = ir->instructions[inner].dst + source;
@@ -2738,7 +2742,7 @@ lower_all(
 /*
  * Gives the values extend_loops() found made in the loop starting at
  * `start` and read after it their registers now (define_destination()
- * then keeps them).
+ * then keeps them).  A guard: the frontend makes no such value now.
  */
 static int
 take_loop_registers(
@@ -3271,9 +3275,12 @@ lower_float(
  * divisor: the product q, rounded once more with the residual
  * e = dividend - q * divisor (exact, by fnmsub) as q + e * reciprocal,
  * which makes a quotient that is an integer exactly that integer (floor,
- * mod and integer-valued divisions depend on it).  Where e is an infinity
- * or a NaN (q overflowed, or the divisor is an infinity or 0 that the
- * reciprocal clamped) the product is kept.
+ * mod and integer-valued divisions depend on it).  The residual corrects
+ * the product only where it is smaller than the dividend, as it is
+ * wherever the reciprocal is close to the divisor's.  Elsewhere the product
+ * is kept: where q overflowed or the divisor is an infinity, e is an infinity
+ * or a NaN, and where the reciprocal clamped a divisor of 0 or one past
+ * 2^126, e is the dividend itself or larger than it.
  */
 static int
 emit_division(
@@ -3286,7 +3293,7 @@ emit_division(
 	struct gsi1_extra extra;
 	uint32_t quotient;
 	uint32_t residual;
-	uint32_t finite;
+	uint32_t smaller;
 	uint32_t source;
 	int error;
 
@@ -3307,7 +3314,7 @@ emit_division(
 	error = gsi1_scratch(lowering, &residual);
 	if (error != 0)
 		return error;
-	error = gsi1_scratch(lowering, &finite);
+	error = gsi1_scratch(lowering, &smaller);
 	if (error != 0)
 		return error;
 
@@ -3315,11 +3322,10 @@ emit_division(
 	gsi1_emit_float(lowering, GSI1_F7_FMUL, GSI1_RM_RNE, quotient, dividend, reciprocal, 0U);
 	gsi1_emit_fused(lowering, GSI1_OP_NMSUB, residual, quotient, source, dividend, 0U);
 
-	/* e - e is 0 where e is finite; e becomes 0 elsewhere. */
-	gsi1_emit_float(lowering, GSI1_F7_FSUB, GSI1_RM_RNE, finite, residual, residual, 0U);
-	gsi1_emit_float(lowering, GSI1_F7_FCMP, GSI1_F3_FEQ, finite, finite, GSI1_ZERO, 0U);
+	/* |e| < |dividend| (false for a NaN); e becomes 0 elsewhere. */
+	gsi1_emit_float(lowering, GSI1_F7_FCMP, GSI1_F3_FLT, smaller, residual, dividend, GSI1_W1_A1 | GSI1_W1_A2);
 	kern_memset(&extra, 0, sizeof(extra));
-	gsi1_emit(lowering, gsi1_encode_r4(GSI1_OP_CUSTOM3, GSI1_F3_SEL, residual, finite, residual, GSI1_ZERO, &extra));
+	gsi1_emit(lowering, gsi1_encode_r4(GSI1_OP_CUSTOM3, GSI1_F3_SEL, residual, smaller, residual, GSI1_ZERO, &extra));
 
 	/* dst = q + e * reciprocal. */
 	gsi1_emit_fused(lowering, GSI1_OP_MADD, dst, residual, reciprocal, quotient, 0U);
@@ -4062,6 +4068,16 @@ retire(
 	count = gsi1_ir_sources(instruction, sources);
 	for (index = 0U; count > 0 && index < (uint32_t)count; index++) {
 		value = sources[index];
+		if (lowering->last_use[value] == until)
+			retire_value(lowering, value);
+	}
+
+	/*
+	 * The divisor of a division, which find_divisions() kept alive to the
+	 * product without making it one of the product's sources.
+	 */
+	if (lowering->division[lowering->index] != 0U) {
+		value = (lowering->division[lowering->index] & ~GSI1_DIVISION_SECOND) - 1U;
 		if (lowering->last_use[value] == until)
 			retire_value(lowering, value);
 	}
