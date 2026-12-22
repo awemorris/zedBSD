@@ -90,6 +90,10 @@ struct inline_unseen {
 	size_t hang_count;
 };
 
+/* How a line meets a word that the lines cut (inline_finish_line). */
+#define INLINE_LINE_REST	1U	/* it starts with the rest of the word the line before it cut */
+#define INLINE_LINE_CUT		2U	/* it ends inside its last piece, which the next line goes on with */
+
 /*
  * The state of cutting a block's content into pieces: the block's width
  * (which replaced boxes are sized in), the pieces so far, the word being
@@ -265,7 +269,7 @@ static int inline_run_fills(const struct layout_tree *tree, const struct inline_
 static int inline_breaks_all(const struct layout_tree *tree, const struct inline_piece *piece);
 static int inline_is_wbr(const struct layout_box *box);
 static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, const struct wb_vector *lone, int clones);
-static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct wb_vector *lone, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
+static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t begin, size_t start, size_t end, unsigned int cuts, const struct wb_vector *lone, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
 static int inline_justify_gap(const struct inline_piece *pieces, size_t index, size_t end);
 static int inline_finish_pieces(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_unseen *unseen, const struct inline_bidi_context *bidi, size_t bidi_start, size_t bidi_end, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int wrapped);
 static int inline_place_floats(struct layout_tree *tree, struct layout_box *content, struct layout_box *box, int depth, layout_unit *floor);
@@ -1929,8 +1933,10 @@ inline_build_lines(
 	layout_unit before;
 	layout_unit band;
 	layout_unit close;
+	size_t begin;
 	size_t start;
 	size_t index;
+	unsigned int rest;
 	int opened;
 	int retries;
 	int wrap_lines;
@@ -1960,7 +1966,9 @@ inline_build_lines(
 	/* Walks the pieces, ending a line at a forced break or when the next word does not fit. */
 	wb_vector_init(&lines, sizeof(struct layout_line));
 	cursor = 0;
+	begin = 0;
 	start = 0;
+	rest = 0;
 	x = 0;
 	opened = 0;
 	line_content = 0;
@@ -1972,7 +1980,7 @@ inline_build_lines(
 		/* The last line, when no piece is left. */
 		if (index >= count) {
 			before = cursor;
-			error = inline_finish_line(tree, box, pieces, start, count, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 0);
+			error = inline_finish_line(tree, box, pieces, begin, start, count, rest, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 0);
 			if (error != 0) {
 				wb_vector_release(&lines);
 				return error;
@@ -1993,7 +2001,7 @@ inline_build_lines(
 			break;
 		}
 
-		/* Spaces at the start of a line are dropped. */
+		/* Spaces at the start of a line are dropped (begin stays where the line began, before them). */
 		if (pieces[index].space && index == start) {
 			start++;
 			index++;
@@ -2034,13 +2042,13 @@ inline_build_lines(
 					/* A left edge that the run continues after goes to the next line with what follows it. */
 					while (index > start && pieces[index - 1U].edge == 1)
 						index--;
-					error = inline_finish_line(tree, box, pieces, start, index, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
+					error = inline_finish_line(tree, box, pieces, begin, start, index, rest, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
 				} else {
 					pieces[index].length = units;
 					pieces[index].width = head;
 					if (whole.unit != SIZE_MAX)
 						pieces[index].source_length = layout_text_source(whole.box, whole.unit + units, 1) - whole.source;
-					error = inline_finish_line(tree, box, pieces, start, index + 1U, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
+					error = inline_finish_line(tree, box, pieces, begin, start, index + 1U, rest | INLINE_LINE_CUT, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
 					pieces[index] = whole;
 				}
 				if (error != 0) {
@@ -2071,7 +2079,9 @@ inline_build_lines(
 					pieces[index].source = layout_text_source(whole.box, pieces[index].unit, 0);
 					pieces[index].source_length = whole.source + whole.source_length - pieces[index].source;
 				}
+				begin = index;
 				start = index;
+				rest = units != 0 ? INLINE_LINE_REST : 0U;
 				x = 0;
 				opened = 0;
 				line_content = 0;
@@ -2098,7 +2108,7 @@ inline_build_lines(
 		/* A forced break ends the line with what came before it. */
 		if (pieces[index].forced_break) {
 			before = cursor;
-			error = inline_finish_line(tree, box, pieces, start, index, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 0);
+			error = inline_finish_line(tree, box, pieces, begin, start, index, rest, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 0);
 			if (error != 0) {
 				wb_vector_release(&lines);
 				return error;
@@ -2130,7 +2140,9 @@ inline_build_lines(
 
 			/* The next line starts after the break. */
 			index++;
+			begin = index;
 			start = index;
+			rest = 0;
 			x = 0;
 			opened = 0;
 			line_content = 0;
@@ -2154,7 +2166,7 @@ inline_build_lines(
 		if (wraps && !pieces[index].space && x + inline_run_width(pieces, index, count, line_width - x) + close > line_width &&
 		    !inline_run_fills(tree, pieces, index, count, line_width - x - close)) {
 			before = cursor;
-			error = inline_finish_line(tree, box, pieces, start, index, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
+			error = inline_finish_line(tree, box, pieces, begin, start, index, rest, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
 			if (error != 0) {
 				wb_vector_release(&lines);
 				return error;
@@ -2173,7 +2185,9 @@ inline_build_lines(
 			}
 
 			/* The next line starts with the word. */
+			begin = index;
 			start = index;
+			rest = 0;
 			x = 0;
 			opened = 0;
 			line_content = 0;
@@ -2227,18 +2241,22 @@ inline_build_lines(
 }
 
 /*
- * Makes one line of pieces [start, end).  The boxes that repeat their borders and padding on each line (clones) get the
- * edges that open them at the line's start and close them at its end, as pieces around the line's own.  wrapped is set
- * for a line that ends where the lines wrap (neither the last line nor one a forced break ends), which justification
- * stretches.
+ * Makes one line of pieces [start, end).  begin is where the line began, before the spaces at its start that it drops.
+ * cuts says whether the line starts with the rest of a word the line before it cut (INLINE_LINE_REST) and whether it
+ * ends inside a word that the next line goes on with (INLINE_LINE_CUT).  The boxes that repeat their borders and padding
+ * on each line (clones) get the edges that open them at the line's start and close them at its end, as pieces around the
+ * line's own.  wrapped is set for a line that ends where the lines wrap (neither the last line nor one a forced break
+ * ends), which justification stretches.
  */
 static int
 inline_finish_line(
 	struct layout_tree *tree,
 	struct layout_box *box,
 	const struct inline_piece *pieces,
+	size_t begin,
 	size_t start,
 	size_t end,
+	unsigned int cuts,
 	const struct wb_vector *lone,
 	const struct inline_bidi_context *bidi,
 	layout_unit *cursor,
@@ -2266,24 +2284,26 @@ inline_finish_line(
 
 	/*
 	 * The boxes the line holds the struts of without pieces: the empty ones
-	 * after its first piece up to the next line's (those before its first
-	 * piece too, at the block's start or after a forced break), and the
-	 * forced break that ends it.
+	 * after where it began up to the next line's first piece (those before
+	 * where it began too, at the block's start or after a forced break), and
+	 * the forced break that ends it.  A word cut across lines holds the boxes
+	 * before it on its first line and those after it on its last.
 	 */
 	notes = lone->items;
 	low = 0;
 	high = lone->count;
 	while (low < high) {
 		index = low + (high - low) / 2U;
-		if (notes[index].at < start)
+		if (notes[index].at < begin)
 			low = index + 1U;
 		else
 			high = index;
 	}
 	first = low;
-	while (first < lone->count && notes[first].at == start && !notes[first].brk && start != 0 && !pieces[start - 1U].forced_break)
+	while (first < lone->count && notes[first].at == begin && !notes[first].brk &&
+	    ((cuts & INLINE_LINE_REST) != 0 || (begin != 0 && !pieces[begin - 1U].forced_break)))
 		first++;
-	for (last = first; last < lone->count && notes[last].at <= end; last++)
+	for (last = first; last < lone->count && (notes[last].at < end || (notes[last].at == end && (cuts & INLINE_LINE_CUT) == 0)); last++)
 		continue;
 	unseen.lone = notes + first;
 	unseen.lone_count = last - first;
