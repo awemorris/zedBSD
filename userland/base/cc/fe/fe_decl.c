@@ -1628,6 +1628,9 @@ parse_struct_or_union(
 	if (status != 0)
 		return ctx->basic[FE_TY_INT];
 
+	/* The marks among the GNU attributes before the tag are the tag's, as those of the standard sequence are. */
+	merge_marks(&tag_attrs, &attrs);
+
 	/* Reads the tag, when there is one. */
 	tag = NULL;
 	tag_loc = loc;
@@ -1933,6 +1936,9 @@ parse_member_declarations(
 	if (has_attrs != 0)
 		fe_builtin_apply_record_attrs(ctx, record, &trailing);
 
+	/* Their marks are the tag's from here on. */
+	apply_tag_attrs(ctx, record, &trailing, 1, &record->loc);
+
 	/* Checks the flexible array member, then lays the record out. */
 	count = (unsigned)members.count;
 	status = check_flexible_member(ctx, record, (struct fe_member *)members.items, count);
@@ -2030,6 +2036,9 @@ parse_enum(
 	if (status != 0)
 		return ctx->basic[FE_TY_INT];
 
+	/* The marks among the GNU attributes before the tag are the tag's, as those of the standard sequence are. */
+	merge_marks(&tag_attrs, &attrs);
+
 	/* Reads the tag, when there is one. */
 	tag = NULL;
 	tag_loc = loc;
@@ -2084,15 +2093,16 @@ parse_enum(
 	type = parse_enum_definition(ctx, tag, &tag_loc, &loc, has_spec, packed);
 
 	/*
-	 * The attributes after the keyword mark the enumeration, and so the
-	 * constants it declares (C23 6.7.13.5 EXAMPLE: the use of an enumerator
-	 * of a deprecated enumeration is diagnosed).
+	 * The attributes after the keyword mark the enumeration, as those after
+	 * its list did, and a deprecated one marks the constants it declares
+	 * (C23 6.7.13.5 EXAMPLE: the use of an enumerator of a deprecated
+	 * enumeration is diagnosed).
 	 */
 	if (type->kind == FE_TY_ENUM) {
 		record = type->record;
 		apply_tag_attrs(ctx, record, &tag_attrs, has_brace, &tag_loc);
 
-		if (tag_attrs.deprecated != 0 && has_brace != 0) {
+		if (record->attrs != NULL && record->attrs->deprecated != 0 && has_brace != 0) {
 			/* Each constant the enumeration declared is deprecated as well, with the same message unless it has its own. */
 			for (index = 0;
 			     index < record->member_count;
@@ -2103,7 +2113,7 @@ parse_enum(
 
 				constant->attrs.deprecated = 1;
 				if (constant->attrs.deprecated_message == NULL)
-					constant->attrs.deprecated_message = tag_attrs.deprecated_message;
+					constant->attrs.deprecated_message = record->attrs->deprecated_message;
 			}
 		}
 	}
@@ -2658,11 +2668,13 @@ parse_enumerators(
 	if (status == 0)
 		skip_declaration(ctx);
 
-	/* Attributes after the list are read before the enumeration is completed, since packed changes its size; the others are not applied. */
+	/* Attributes after the list are read before the enumeration is completed, since packed changes its size; their marks are the tag's. */
 	memset(&trailing, 0, sizeof(trailing));
 	parse_attributes_if_present(ctx, &trailing);
 	if (trailing.packed != 0)
 		mark_enum_packed(ctx, record, loc);
+
+	apply_tag_attrs(ctx, record, &trailing, 1, loc);
 
 	/* An enumeration has at least one enumerator. */
 	count = (unsigned)entries.count;
@@ -6626,6 +6638,10 @@ parse_member_declarator(
 	entry.forced_align = spec_attrs->aligned;
 	entry.is_packed = spec_attrs->packed;
 
+	/* The marks are gathered from the start of the declaration, the specifiers, the declarator and the width. */
+	combined = *member_attrs;
+	merge_marks(&combined, spec_attrs);
+
 	/* A declarator with a name, unless the member is an unnamed bit-field. */
 	has_colon = token_is_punct(ctx, 0, FE_P_COLON);
 	if (has_colon == 0) {
@@ -6641,15 +6657,7 @@ parse_member_declarator(
 		/* The attributes written after the member's name are kept with those of its declaration; nodiscard and noreturn are for functions only. */
 		reject_function_attrs(ctx, &declarator->attrs, &loc);
 		clear_function_attrs(&declarator->attrs);
-
-		combined = *member_attrs;
 		merge_marks(&combined, &declarator->attrs);
-		if (combined.maybe_unused != 0 || combined.deprecated != 0) {
-			kept = zc_arena_alloc(&ctx->arena, sizeof(*kept), 8);
-			memset(kept, 0, sizeof(*kept));
-			merge_marks(kept, &combined);
-			entry.attrs = kept;
-		}
 
 		/* A member is not an ordinary identifier, so it cannot have a variably modified type (C99 6.7.5.2p2). */
 		is_vm = fe_type_is_variably_modified(type);
@@ -6680,6 +6688,7 @@ parse_member_declarator(
 
 		reject_function_attrs(ctx, &width_attrs, &loc);
 		merge_member_layout_attrs(&entry, &width_attrs);
+		merge_marks(&combined, &width_attrs);
 
 		/* A bit-field has an integer type; C90 6.5.2.1 allows only int, unsigned int and _Bool, and C17 6.7.2.1p5 leaves the others to the implementation, which accepts them and refuses _Atomic. */
 		bad = 0;
@@ -6744,6 +6753,14 @@ parse_member_declarator(
 			if (from_system == 0)
 				zc_warning(ctx->diag, &loc, "'%s' has a type with a flexible array member", entry.name);
 		}
+	}
+
+	/* A member marked deprecated or maybe unused keeps the marks for its uses. */
+	if (combined.maybe_unused != 0 || combined.deprecated != 0) {
+		kept = zc_arena_alloc(&ctx->arena, sizeof(*kept), 8);
+		memset(kept, 0, sizeof(*kept));
+		merge_marks(kept, &combined);
+		entry.attrs = kept;
 	}
 
 	/* A name may be used for one member only, counting the members of unnamed struct and union members. */

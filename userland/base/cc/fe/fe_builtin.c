@@ -39,8 +39,8 @@
  * How an attribute name is treated once its underscores are stripped.
  *
  * The first six change the object or the type, unused marks the declaration
- * as meant to stay unused, the next is read and has no effect on the code,
- * and the last is refused.
+ * as meant to stay unused, deprecated makes each use of the name warn, the
+ * next is read and has no effect on the code, and the last is refused.
  */
 enum attribute_kind {
 	ATTRIBUTE_PACKED,
@@ -51,6 +51,7 @@ enum attribute_kind {
 	ATTRIBUTE_USED,
 	ATTRIBUTE_NORETURN,
 	ATTRIBUTE_UNUSED,
+	ATTRIBUTE_DEPRECATED,
 	ATTRIBUTE_CONSTRUCTOR,
 	ATTRIBUTE_DESTRUCTOR,
 	ATTRIBUTE_NOINLINE,
@@ -92,7 +93,7 @@ static const struct attribute_entry attribute_table[] = {
 	{ "pure", ATTRIBUTE_IGNORED },
 	{ "malloc", ATTRIBUTE_IGNORED },
 	{ "warn_unused_result", ATTRIBUTE_IGNORED },
-	{ "deprecated", ATTRIBUTE_IGNORED },
+	{ "deprecated", ATTRIBUTE_DEPRECATED },
 	{ "always_inline", ATTRIBUTE_ALWAYS_INLINE },
 	{ "noinline", ATTRIBUTE_NOINLINE },
 	{ "ms_abi", ATTRIBUTE_MS_ABI },
@@ -274,6 +275,7 @@ static void apply_call_conv(struct fe_ctx *ctx, const struct zc_loc *loc, const 
 static void apply_priority(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, int *has_priority, unsigned *priority);
 static void apply_visibility(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_section(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
+static void apply_deprecated(struct fe_ctx *ctx, const char *name, struct fe_attrs *attrs);
 static int is_failed_operand(const struct fe_ctx *ctx, const struct fe_expr *expr);
 static int type_arguments(struct fe_ctx *ctx, struct fe_expr *call, int as_values);
 static struct fe_expr *convert_integer_argument(struct fe_ctx *ctx, struct fe_expr *call, unsigned index, const struct fe_type *type);
@@ -1001,6 +1003,10 @@ parse_one_attribute(
 		skip_attribute_arguments(ctx);
 		break;
 
+	case ATTRIBUTE_DEPRECATED:
+		apply_deprecated(ctx, name, attrs);
+		break;
+
 	case ATTRIBUTE_CONSTRUCTOR:
 		attrs->constructor = 1;
 		apply_priority(ctx, &loc, name, &attrs->has_constructor_priority, &attrs->constructor_priority);
@@ -1214,6 +1220,37 @@ apply_section(
 
 	/* The object or function is placed in that section. */
 	attrs->section = text;
+}
+
+/*
+ * Reads deprecated or deprecated("message") and marks attrs, so each use of the name warns.
+ *
+ * The mark stays when the argument is wrong; the first message given is kept.
+ */
+static void
+apply_deprecated(
+	struct fe_ctx *ctx,
+	const char *name,
+	struct fe_attrs *attrs)
+{
+	const char *text;
+	int has_argument;
+	int status;
+
+	attrs->deprecated = 1;
+
+	/* The message is optional. */
+	has_argument = is_punct_next(ctx, FE_P_LPAREN);
+	if (has_argument == 0)
+		return;
+
+	status = attribute_string_argument(ctx, name, &text);
+	if (status != 0)
+		return;
+
+	/* Succeeded: the reason is part of the warning. */
+	if (attrs->deprecated_message == NULL)
+		attrs->deprecated_message = text;
 }
 
 /*
