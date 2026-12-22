@@ -43,13 +43,15 @@
 #define OS_ALIGNMENT_MAX	65536U
 
 /*
- * The flag that marks an anonymous mapping as code memory, where the layer
- * has one: zedBSD's MAP_JIT (the mapping whose pages may become executable),
- * and on Linux MAP_NORESERVE (any private mapping may; the flag only keeps a
- * reservation from being counted before it is made accessible).
+ * The extra mapping flag of a code memory reservation, defined where the
+ * layer serves code memory.  zedBSD needs none: an ordinary private mapping
+ * may go from writable to executable, and MAP_JIT would only let the kernel
+ * accept pages that are writable and executable at once, which this layer
+ * never asks for.  On Linux MAP_NORESERVE keeps pages made writable later out
+ * of the overcommit count in its heuristic modes.
  */
-#if defined(__ZEDBSD__) && defined(MAP_JIT)
-#define OS_CODE_MAP_FLAG	MAP_JIT
+#if defined(__ZEDBSD__)
+#define OS_CODE_MAP_FLAG	0
 #elif defined(__linux__)
 #define OS_CODE_MAP_FLAG	MAP_NORESERVE
 #endif

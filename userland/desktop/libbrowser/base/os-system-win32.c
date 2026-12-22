@@ -316,9 +316,8 @@ wb_os_code_seal(
 	if (!VirtualProtect(start, size, PAGE_EXECUTE_READ, &old))
 		return os_code_error(GetLastError());
 
-	/* Makes the written instructions visible to instruction fetch. */
-	if (!FlushInstructionCache(GetCurrentProcess(), start, size))
-		return os_code_error(GetLastError());
+	/* Makes the written instructions visible to instruction fetch (the pages are already code, so a failure is not reported, as the POSIX cache clear reports none). */
+	(void)FlushInstructionCache(GetCurrentProcess(), start, size);
 
 	/* Succeeded: the pages are code. */
 	return 0;
