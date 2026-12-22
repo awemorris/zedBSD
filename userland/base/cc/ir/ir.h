@@ -394,6 +394,16 @@ struct ir_param {
 };
 
 /*
+ * How a function may be copied into its callers.
+ */
+enum ir_inline_mode {
+	IR_INLINE_DEFAULT,		/* by size */
+	IR_INLINE_HINT,			/* declared inline: a larger size is allowed */
+	IR_INLINE_NEVER,		/* __attribute__((noinline)) */
+	IR_INLINE_ALWAYS		/* __attribute__((always_inline)): any size */
+};
+
+/*
  * The body of a defined function: parameters, slots, blocks and registers. Not
  * SSA: a register may be assigned any number of times.
  */
@@ -410,6 +420,8 @@ struct ir_func {
 	struct zc_vec vreg_types;	/* enum ir_type, index = vreg */
 	int calls_alloca;
 	int saves_all_callee_saved;	/* __builtin_unwind_init: every callee-saved register is saved in the prologue */
+	enum ir_inline_mode inline_mode;	/* how callers may copy this body; IR_INLINE_DEFAULT by default */
+	int calls_returns_twice;	/* the body calls setjmp or a function like it: a register value does not survive the second return, so no pass may move values across calls; 0 by default */
 	struct zc_vec omp_regions;	/* struct ir_omp_region, in the order om_region_begin made them; empty (made by ir_func_new) in a function with no OpenMP region and after outlining */
 };
 
@@ -583,6 +595,7 @@ struct ir_module {
 	unsigned features;		/* ZC_FEAT_* in force; starts as the target's default_features */
 	int openmp;			/* the translation unit was compiled with -fopenmp: the outlining pass may run; 0 by default */
 	int omp_runtime_used;		/* 1 once an om_* builder emitted a call of the OpenMP runtime (__zomp_*); outlining then keeps a reference to the runtime's ABI mark; 0 by default */
+	int no_inline;			/* -fno-inline: the body of one function is never copied into another; 0 by default */
 	struct zc_vec toplevel_asm;	/* const char *, arena-owned, file-scope asm texts in source order */
 };
 
@@ -1252,5 +1265,37 @@ unsigned ir_opt_cse(struct ir_func *func);
  * effect; returns the change count.
  */
 unsigned ir_opt_dead_code(struct ir_func *func);
+
+/*
+ * Replaces a register that is a copy of another register, or of an integer
+ * constant, by its source in every use the copy reaches, including uses in
+ * other blocks; the source must hold the same value wherever the copy is
+ * read. A function that calls setjmp is left alone. Returns the number of
+ * operands replaced.
+ */
+unsigned ir_opt_single_copies(struct ir_func *func);
+
+/*
+ * Redirects a branch whose target block only tests a value that the branching
+ * block has just set to a constant straight to the side of the test that the
+ * constant selects; the tested block is left for ir_opt_simplify_cfg to
+ * remove. A function that calls setjmp is left alone. Returns the number of
+ * branches redirected.
+ */
+unsigned ir_opt_thread_constant(struct ir_func *func);
+
+/*
+ * Clears the address_taken mark of every slot that ir_opt_promote could now
+ * promote (its address no longer escapes); promotion itself is left to the
+ * next ir_opt_promote. A function that calls setjmp is left alone. Returns
+ * the number of slots released.
+ */
+unsigned ir_opt_release_slots(struct ir_func *func);
+
+/*
+ * Runs the whole optimization pipeline on one function; the module gives the
+ * target and the symbols that calls refer to.
+ */
+void ir_opt_function(const struct ir_module *module, struct ir_func *func);
 
 #endif

@@ -371,6 +371,7 @@ set_module_options(
 	module->features = options->features;
 	module->pic = options->pic;
 	module->openmp = openmp_in_effect(options);
+	module->no_inline = options->no_inline;
 
 	/* Code for a shared object (asked for by an option or by the kind of link) cannot assume it is in the executable. */
 	module->may_be_shared = options->shared_code;

@@ -53,6 +53,8 @@ enum attribute_kind {
 	ATTRIBUTE_UNUSED,
 	ATTRIBUTE_CONSTRUCTOR,
 	ATTRIBUTE_DESTRUCTOR,
+	ATTRIBUTE_NOINLINE,
+	ATTRIBUTE_ALWAYS_INLINE,
 	ATTRIBUTE_IGNORED,
 	ATTRIBUTE_UNSUPPORTED
 };
@@ -89,8 +91,8 @@ static const struct attribute_entry attribute_table[] = {
 	{ "malloc", ATTRIBUTE_IGNORED },
 	{ "warn_unused_result", ATTRIBUTE_IGNORED },
 	{ "deprecated", ATTRIBUTE_IGNORED },
-	{ "always_inline", ATTRIBUTE_IGNORED },
-	{ "noinline", ATTRIBUTE_IGNORED },
+	{ "always_inline", ATTRIBUTE_ALWAYS_INLINE },
+	{ "noinline", ATTRIBUTE_NOINLINE },
 	{ "cold", ATTRIBUTE_IGNORED },
 	{ "hot", ATTRIBUTE_IGNORED },
 	{ "returns_twice", ATTRIBUTE_IGNORED },
@@ -390,7 +392,7 @@ fe_builtin_apply_record_attrs(
 }
 
 /*
- * Applies weak, visibility, section, used, aligned and noreturn attributes to a symbol.
+ * Applies weak, visibility, section, used, noinline, always_inline, aligned and noreturn attributes to a symbol.
  *
  * The attributes of a later declaration are added to what the symbol has: a
  * weak or used symbol stays so, the larger alignment wins, and the later
@@ -421,6 +423,13 @@ fe_builtin_apply_symbol_attrs(
 	/* A used symbol is kept even when nothing refers to it. */
 	if (attrs->used != 0)
 		symbol->attrs.used = 1;
+
+	/* The inlining attributes of a function stay with the symbol, so a definition keeps what its earlier declaration said. */
+	if (attrs->noinline != 0)
+		symbol->attrs.noinline = 1;
+
+	if (attrs->always_inline != 0)
+		symbol->attrs.always_inline = 1;
 
 	/* The alignment of an object only grows. */
 	if (attrs->aligned > symbol->attrs.aligned)
@@ -949,6 +958,16 @@ parse_one_attribute(
 
 	case ATTRIBUTE_USED:
 		attrs->used = 1;
+		skip_attribute_arguments(ctx);
+		break;
+
+	case ATTRIBUTE_NOINLINE:
+		attrs->noinline = 1;
+		skip_attribute_arguments(ctx);
+		break;
+
+	case ATTRIBUTE_ALWAYS_INLINE:
+		attrs->always_inline = 1;
 		skip_attribute_arguments(ctx);
 		break;
 
