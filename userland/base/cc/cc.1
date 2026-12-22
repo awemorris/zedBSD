@@ -527,6 +527,11 @@ and an empty or unknown level are the same as
 .TP
 .B \-fno-inline
 Do not copy the body of one function into another.
+A function declared
+.B always_inline
+is not copied either: the option turns the copying off as a whole, as
+.B \-O0
+does.
 .B \-finline
 cancels it; the last of the two options wins.
 .TP
@@ -2167,6 +2172,8 @@ accepts are
 .BR used ,
 .BR unused ,
 .BR noreturn ,
+.BR always_inline ,
+.BR noinline ,
 .B constructor
 and
 .BR destructor ,
@@ -2179,8 +2186,6 @@ which are carried out, and
 .BR malloc ,
 .BR warn_unused_result ,
 .BR deprecated ,
-.BR always_inline ,
-.BR noinline ,
 .BR cold ,
 .BR hot ,
 .BR returns_twice ,

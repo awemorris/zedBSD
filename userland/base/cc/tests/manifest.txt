@@ -83,6 +83,7 @@ ir/ir_core.c
 ir/ir_interp.c
 ir/ir_lower.c
 ir/ir_opt.c
+ir/ir_inline.c
 ir/ir_parse.c
 ir/ir_print.c
 ir/ir_verify.c

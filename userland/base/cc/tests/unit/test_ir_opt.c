@@ -167,9 +167,9 @@ static void check_float_kept(const struct zc_target *target, const struct float_
 static void verify_all_passes(const char *label, const char *text, const struct zc_target *target);
 static char *tree_path(const char *relative);
 static int fixture_open_c(struct fixture *fixture, const struct zc_target *target, const char *path);
-static void check_equivalent_pair(const char *label, struct fixture *plain, struct fixture *optimized, int expect_exit_zero, int reparse, unsigned long *before_count, unsigned long *after_count);
+static void check_equivalent_pair(const char *label, struct fixture *plain, struct fixture *optimized, int expect_exit_zero, int reparse, int no_inline, unsigned long *before_count, unsigned long *after_count);
 static void check_equivalent_text(const char *label, const char *text, const struct zc_target *target, unsigned long *before_count, unsigned long *after_count);
-static void check_equivalent_c(const char *label, const char *path, const struct zc_target *target, unsigned long *before_count, unsigned long *after_count);
+static void check_equivalent_c(const char *label, const char *path, const struct zc_target *target, int no_inline, unsigned long *before_count, unsigned long *after_count);
 static int is_single_program(const char *file);
 static int sort_names(const void *left, const void *right);
 
@@ -4413,7 +4413,7 @@ fixture_open_c(
 /*
  * Optimizes one of two copies of a program and checks that the two run alike; adds the instruction counts to before_count and after_count.
  *
- * When reparse is not 0, the optimized module is also printed and read back (the text of a program the front end made and one written by hand both do), and the module read back runs like the others.
+ * When reparse is not 0, the optimized module is also printed and read back (the text of a program the front end made and one written by hand both do), and the module read back runs like the others.  When no_inline is not 0 the optimized copy is made without the copying of function bodies, so the instruction counts show what the other passes remove.
  */
 static void
 check_equivalent_pair(
@@ -4422,6 +4422,7 @@ check_equivalent_pair(
 	struct fixture *optimized,
 	int expect_exit_zero,
 	int reparse,
+	int no_inline,
 	unsigned long *before_count,
 	unsigned long *after_count)
 {
@@ -4439,6 +4440,7 @@ check_equivalent_pair(
 	int again_ready;
 
 	/* Runs the whole pipeline on one copy. */
+	optimized->module.no_inline = no_inline;
 	ir_opt_run(&optimized->module, 1);
 	verify_fixture(optimized);
 
@@ -4532,7 +4534,7 @@ check_equivalent_text(
 	}
 
 	if (opened == 0)
-		check_equivalent_pair(label, &plain, &optimized, 0, 1, before_count, after_count);
+		check_equivalent_pair(label, &plain, &optimized, 0, 1, 0, before_count, after_count);
 
 	if (optimized_opened)
 		fixture_close(&optimized);
@@ -4548,6 +4550,7 @@ check_equivalent_c(
 	const char *label,
 	const char *path,
 	const struct zc_target *target,
+	int no_inline,
 	unsigned long *before_count,
 	unsigned long *after_count)
 {
@@ -4565,7 +4568,7 @@ check_equivalent_c(
 	}
 
 	if (opened == 0)
-		check_equivalent_pair(label, &plain, &optimized, 1, 1, before_count, after_count);
+		check_equivalent_pair(label, &plain, &optimized, 1, 1, no_inline, before_count, after_count);
 
 	if (optimized_opened)
 		fixture_close(&optimized);
@@ -4636,8 +4639,11 @@ test_equivalence(void)
 	size_t program_count;
 	unsigned long before_count;
 	unsigned long after_count;
+	unsigned long scratch_before;
+	unsigned long scratch_after;
 	unsigned index;
 	unsigned target_number;
+	unsigned round;
 	int wanted;
 	int error;
 
@@ -4692,17 +4698,27 @@ test_equivalence(void)
 	/* The conformance programs found: 55 single-file programs. */
 	CHECK_U64(program_count, 55);
 
-	/* Each program for each target: compiled, printed, then run both ways and compared; a program exits 0 when its checks pass. */
-	for (target_number = 0;
-	     target_number < 3;
-	     target_number++) {
-		for (index = 0;
-		     index < program_count;
-		     index++) {
-			name = zc_vec_at(&names, index);
-			path = zc_path_join(c90_dir, *name);
-			check_equivalent_c(*name, path, targets[target_number], &before_count, &after_count);
-			free(path);
+	/* Each program for each target: compiled, printed, then run both ways and compared; a program exits 0 when its checks pass.  The first round optimizes without copying function bodies and counts the instructions; the second copies them and only compares the runs, since a copy adds instructions. */
+	scratch_before = 0;
+	scratch_after = 0;
+	for (round = 0;
+	     round < 2;
+	     round++) {
+		for (target_number = 0;
+		     target_number < 3;
+		     target_number++) {
+			for (index = 0;
+			     index < program_count;
+			     index++) {
+				name = zc_vec_at(&names, index);
+				path = zc_path_join(c90_dir, *name);
+				if (round == 0)
+					check_equivalent_c(*name, path, targets[target_number], 1, &before_count, &after_count);
+				else
+					check_equivalent_c(*name, path, targets[target_number], 0, &scratch_before, &scratch_after);
+
+				free(path);
+			}
 		}
 	}
 
@@ -4720,6 +4736,702 @@ test_equivalence(void)
 
 	zc_vec_free(&names);
 	free(c90_dir);
+}
+
+/*
+ * Reads text and runs it, which must end with expected_exit; makes a second copy, sets the module flags on it, runs the whole pipeline over it, and checks that it runs alike.  Returns 0 and leaves the optimized copy open in after, or -1 with after not open.
+ */
+static int
+open_inlined(
+	const char *label,
+	const char *text,
+	int may_be_shared,
+	int no_inline,
+	int expected_exit,
+	struct fixture *after)
+{
+	struct fixture before;
+	struct ir_interp_result before_result;
+	struct ir_interp_result after_result;
+	int opened;
+	int ran_before;
+	int ran_after;
+
+	/* Runs the program as written. */
+	opened = fixture_open(&before, &zc_target_x86_64, text, 1);
+	if (opened != 0) {
+		fixture_close(&before);
+		return -1;
+	}
+
+	ran_before = run_module(&before, &before_result);
+	if (ran_before == 0) {
+		CHECK_I64(before_result.status, IR_INTERP_EXIT);
+		CHECK_I64(before_result.exit_code, expected_exit);
+	}
+
+	/* Reads it again and optimizes it as the compiler does. */
+	opened = fixture_open(after, &zc_target_x86_64, text, 1);
+	if (opened != 0) {
+		fixture_close(after);
+		if (ran_before == 0)
+			ir_interp_result_free(&before_result);
+
+		fixture_close(&before);
+		return -1;
+	}
+
+	after->module.may_be_shared = may_be_shared;
+	after->module.no_inline = no_inline;
+	run_pass(after, PASS_ALL);
+	verify_fixture(after);
+
+	/* The two runs end alike. */
+	ran_after = run_module(after, &after_result);
+	if (ran_before == 0 && ran_after == 0)
+		expect_same_result(label, &before_result, &after_result);
+
+	if (ran_after == 0)
+		ir_interp_result_free(&after_result);
+
+	if (ran_before == 0)
+		ir_interp_result_free(&before_result);
+
+	fixture_close(&before);
+	return 0;
+}
+
+/*
+ * Returns how many calls the function name holds after the pipeline, or 1000000 when there is no such function.
+ */
+static unsigned
+calls_in(
+	struct fixture *fixture,
+	const char *name)
+{
+	struct ir_func *func;
+
+	func = test_func(fixture, name);
+	if (func == NULL)
+		return 1000000;
+
+	return count_op(func, IR_CALL);
+}
+
+/*
+ * Returns the symbol the first call of a function names, or IR_NONE when it has no direct call.
+ */
+static uint32_t
+first_callee(
+	struct fixture *fixture,
+	const char *name)
+{
+	const struct ir_func *func;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+
+	func = test_func(fixture, name);
+	if (func == NULL)
+		return IR_NONE;
+
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < ir_inst_count(block);
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->op == IR_CALL && inst->call->callee.kind == IR_OPD_GLOBAL)
+				return inst->call->callee.u.global.symbol;
+		}
+	}
+
+	return IR_NONE;
+}
+
+/*
+ * Writes a function of one i32 parameter that applies op with the constants 1, 2, ... count one after the other to it and returns the result; returns the length written.
+ */
+static size_t
+chain_function(
+	char *out,
+	const char *name,
+	const char *words,
+	const char *op,
+	unsigned count)
+{
+	size_t length;
+	unsigned step;
+
+	length = (size_t)sprintf(out, "func $%s %s (i32 v1) -> i32 {\nb0:\n", name, words);
+	for (step = 1;
+	     step <= count;
+	     step++)
+		length += (size_t)sprintf(out + length, "  v%u = %s.i32 v%u, %u\n", step + 1, op, step, step);
+
+	length += (size_t)sprintf(out + length, "  ret v%u\n}\n", count + 1);
+	return length;
+}
+
+/*
+ * Writes a main that calls $g(i32 0), $g(i32 1), ... in a loop below bound and returns the sum of the results; returns the length written.
+ */
+static size_t
+loop_main(
+	char *out,
+	unsigned bound)
+{
+	return (size_t)sprintf(out,
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = const.i32 0\n"
+	    "  v2 = const.i32 0\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v3 = icmp.slt.i32 v1, %u\n"
+	    "  cbr v3, b2, b3\n"
+	    "b2:\n"
+	    "  v4 = call.i32 $g(i32 v1)\n"
+	    "  v2 = add.i32 v2, v4\n"
+	    "  v1 = add.i32 v1, 1\n"
+	    "  br b1\n"
+	    "b3:\n"
+	    "  ret v2\n"
+	    "}\n", bound);
+}
+
+/* Checks the copying of function bodies into their callers. */
+static void
+test_inline(void)
+{
+	static const char g_double[] =
+	    "func $g local (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = mul.i32 v1, 2\n"
+	    "  ret v2\n"
+	    "}\n";
+	static const char main_once[] =
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = call.i32 $g(i32 21)\n"
+	    "  ret v1\n"
+	    "}\n";
+	struct fixture fixture;
+	char text[8192];
+	char *big;
+	size_t length;
+	size_t big_size;
+	uint32_t number;
+	unsigned bad;
+	unsigned index;
+	int opened;
+
+	/* I1: a small local function is copied, and the function nobody calls any more is not written. */
+	sprintf(text, "%s%s", g_double, main_once);
+	opened = open_inlined("small", text, 0, 0, 42, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 0);
+		number = ir_symbol_find(&fixture.module, "g");
+		CHECK(number != IR_NONE);
+		if (number != IR_NONE)
+			CHECK_I64(ir_symbol_at(&fixture.module, number)->discardable, 1);
+
+		fixture_close(&fixture);
+	}
+
+	/* I2: noinline keeps the call. */
+	sprintf(text, "%s%s", "func $g local noinline (i32 v1) -> i32 {\nb0:\n  v2 = mul.i32 v1, 2\n  ret v2\n}\n", main_once);
+	opened = open_inlined("noinline", text, 0, 0, 42, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 1);
+		fixture_close(&fixture);
+	}
+
+	/* I22: so does -fno-inline. */
+	sprintf(text, "%s%s", g_double, main_once);
+	opened = open_inlined("no_inline", text, 0, 1, 42, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 1);
+		fixture_close(&fixture);
+	}
+
+	/* I3: the call a function makes to itself stays, in the function and in the copy. */
+	opened = open_inlined("recursion",
+	    "func $g local (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = icmp.eq.i32 v1, 0\n"
+	    "  cbr v2, b1, b2\n"
+	    "b1:\n"
+	    "  ret 1\n"
+	    "b2:\n"
+	    "  v3 = sub.i32 v1, 1\n"
+	    "  v4 = call.i32 $g(i32 v3)\n"
+	    "  v5 = mul.i32 v1, v4\n"
+	    "  ret v5\n"
+	    "}\n"
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = call.i32 $g(i32 5)\n"
+	    "  ret v1\n"
+	    "}\n", 0, 0, 120, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "g"), 1);
+		CHECK_U64(calls_in(&fixture, "main"), 1);
+		fixture_close(&fixture);
+	}
+
+	/* I4: a variadic function is not copied. */
+	opened = open_inlined("variadic",
+	    "func $g local (i32 v1, ...) -> i32 {\n"
+	    "b0:\n"
+	    "  ret v1\n"
+	    "}\n"
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = call.i32 $g(i32 1, i32 2) fixed 1 variadic\n"
+	    "  ret v1\n"
+	    "}\n", 0, 0, 1, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 1);
+		fixture_close(&fixture);
+	}
+
+	/* I5: a weak function may be replaced at link time. */
+	sprintf(text, "%s%s", "func $g global weak (i32 v1) -> i32 {\nb0:\n  v2 = mul.i32 v1, 2\n  ret v2\n}\n", main_once);
+	opened = open_inlined("weak", text, 0, 0, 42, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 1);
+		fixture_close(&fixture);
+	}
+
+	/* I6: in an object that may be shared, a global function with default visibility may be replaced by another module. */
+	sprintf(text, "%s%s", "func $g global (i32 v1) -> i32 {\nb0:\n  v2 = mul.i32 v1, 2\n  ret v2\n}\n", main_once);
+	opened = open_inlined("shared", text, 1, 0, 42, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 1);
+		fixture_close(&fixture);
+	}
+
+	opened = open_inlined("not shared", text, 0, 0, 42, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 0);
+		CHECK_I64(ir_symbol_at(&fixture.module, ir_symbol_find(&fixture.module, "g"))->discardable, 0);
+		fixture_close(&fixture);
+	}
+
+	/* I7: always_inline is copied even then. */
+	sprintf(text, "%s%s", "func $g global alwaysinline (i32 v1) -> i32 {\nb0:\n  v2 = mul.i32 v1, 2\n  ret v2\n}\n", main_once);
+	opened = open_inlined("always", text, 1, 0, 42, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 0);
+		fixture_close(&fixture);
+	}
+
+	/* I8: a function that allocates stack is not copied. */
+	sprintf(text, "%s%s", "func $g local (i32 v1) -> i32 {\nb0:\n  v2 = alloca 16 align 8\n  v3 = add.i32 v1, 1\n  ret v3\n}\n", "func $main global () -> i32 {\nb0:\n  v1 = call.i32 $g(i32 41)\n  ret v1\n}\n");
+	opened = open_inlined("alloca", text, 0, 0, 42, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 1);
+		fixture_close(&fixture);
+	}
+
+	/* I9: a function that calls setjmp takes no copies. */
+	sprintf(text, "%s%s", g_double,
+	    "func $main global returnstwice () -> i32 {\nb0:\n  v1 = call.i32 $g(i32 21)\n  ret v1\n}\n");
+	opened = open_inlined("returns twice", text, 0, 0, 42, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 1);
+		fixture_close(&fixture);
+	}
+
+	/* I10: a global function of cost 51 is too big for the small limit, and global, so it is not the single call either. */
+	length = chain_function(text, "g", "global", "xor", 50);
+	sprintf(text + length,
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = call.i32 $g(i32 1)\n"
+	    "  v2 = call.i32 $g(i32 2)\n"
+	    "  v3 = add.i32 v1, v2\n"
+	    "  ret v3\n"
+	    "}\n");
+	opened = open_inlined("big global", text, 0, 0, 99, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 2);
+		CHECK_I64(ir_symbol_at(&fixture.module, ir_symbol_find(&fixture.module, "g"))->discardable, 0);
+		fixture_close(&fixture);
+	}
+
+	/* I12: a function declared inline may be as big as 80. */
+	length = chain_function(text, "g", "global inlinehint", "xor", 50);
+	sprintf(text + length,
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = call.i32 $g(i32 1)\n"
+	    "  v2 = call.i32 $g(i32 2)\n"
+	    "  v3 = add.i32 v1, v2\n"
+	    "  ret v3\n"
+	    "}\n");
+	opened = open_inlined("hinted", text, 0, 0, 99, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 0);
+		fixture_close(&fixture);
+	}
+
+	/* I11: a big local function called once is copied wherever it is called. */
+	length = chain_function(text, "g", "local", "xor", 50);
+	sprintf(text + length,
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = call.i32 $g(i32 1)\n"
+	    "  ret v1\n"
+	    "}\n");
+	opened = open_inlined("single", text, 0, 0, 50, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 0);
+		CHECK_I64(ir_symbol_at(&fixture.module, ir_symbol_find(&fixture.module, "g"))->discardable, 1);
+		fixture_close(&fixture);
+	}
+
+	/* I13 and I14: a function of cost 20 called from 700 places is not copied (20 times 700 is above 12000); one of cost 10 is (it is tiny). */
+	big_size = 700 * 96 + 4096;
+	big = malloc(big_size);
+	CHECK(big != NULL);
+	if (big != NULL) {
+		for (index = 0;
+		     index < 2;
+		     index++) {
+			length = chain_function(big, "g", "local", "add", index == 0 ? 19 : 9);
+			for (number = 0;
+			     number < 700;
+			     number++)
+				length += (size_t)sprintf(big + length,
+				    "func $c%u global (i32 v1) -> i32 {\nb0:\n  v2 = call.i32 $g(i32 v1)\n  ret v2\n}\n", (unsigned)number);
+
+			sprintf(big + length,
+			    "func $main global () -> i32 {\nb0:\n  v1 = call.i32 $c0(i32 3)\n  ret v1\n}\n");
+			opened = open_inlined(index == 0 ? "spread" : "tiny", big, 0, 0, index == 0 ? 193 : 48, &fixture);
+			if (opened == 0) {
+				bad = 0;
+				for (number = 0;
+				     number < 700;
+				     number++) {
+					sprintf(text, "c%u", (unsigned)number);
+					if (calls_in(&fixture, text) != (index == 0 ? 1U : 0U))
+						bad++;
+				}
+
+				CHECK_U64(bad, 0);
+				fixture_close(&fixture);
+			}
+		}
+
+		free(big);
+	}
+
+	/* I15: a slot whose address goes to a function that is copied is not in memory any more. */
+	opened = open_inlined("slot through a copy",
+	    "func $h local (i64 v1) -> void {\n"
+	    "b0:\n"
+	    "  store.i32 [v1+0], 9 align 4\n"
+	    "  ret\n"
+	    "}\n"
+	    "func $g local () -> i32 {\n"
+	    "  slot s0 size 4 align 4 taken\n"
+	    "b0:\n"
+	    "  v1 = slotaddr s0\n"
+	    "  call.void $h(i64 v1)\n"
+	    "  v2 = load.i32 [v1+0] align 4\n"
+	    "  ret v2\n"
+	    "}\n"
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = call.i32 $g()\n"
+	    "  ret v1\n"
+	    "}\n", 0, 0, 9, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "g"), 0);
+		CHECK_U64(count_op(test_func(&fixture, "g"), IR_LOAD), 0);
+		CHECK_U64(count_op(test_func(&fixture, "g"), IR_STORE), 0);
+		fixture_close(&fixture);
+	}
+
+	/* I16: the caller's slot whose address is passed to a function that is copied is released too. */
+	opened = open_inlined("caller slot",
+	    "func $g global (i64 v1) -> void {\n"
+	    "b0:\n"
+	    "  store.i32 [v1+0], 5 align 4\n"
+	    "  ret\n"
+	    "}\n"
+	    "func $main global () -> i32 {\n"
+	    "  slot s0 size 4 align 4 taken\n"
+	    "b0:\n"
+	    "  v1 = slotaddr s0\n"
+	    "  call.void $g(i64 v1)\n"
+	    "  v2 = load.i32 [v1+0] align 4\n"
+	    "  ret v2\n"
+	    "}\n", 0, 0, 5, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 0);
+		CHECK_U64(count_op(test_func(&fixture, "main"), IR_LOAD), 0);
+		/* Promotion took the slot away, or at least it no longer escapes. */
+		CHECK(test_func(&fixture, "main")->slots.count == 0 || ir_slot_at(test_func(&fixture, "main"), 0)->address_taken == 0);
+		fixture_close(&fixture);
+	}
+
+	/* I17: a function with no value is copied. */
+	opened = open_inlined("void",
+	    "func $g local () -> void {\n"
+	    "b0:\n"
+	    "  ret\n"
+	    "}\n"
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  call.void $g()\n"
+	    "  ret 7\n"
+	    "}\n", 0, 0, 7, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 0);
+		fixture_close(&fixture);
+	}
+
+	/* I18: a switch of the copied function is moved to the new blocks: 10 + 20 + 30 + 40. */
+	length = (size_t)sprintf(text,
+	    "func $g local (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  switch.i32 v1 [0: b1, 1: b2, 2: b3] default b4\n"
+	    "b1:\n"
+	    "  ret 10\n"
+	    "b2:\n"
+	    "  ret 20\n"
+	    "b3:\n"
+	    "  ret 30\n"
+	    "b4:\n"
+	    "  ret 40\n"
+	    "}\n");
+	loop_main(text + length, 4);
+	opened = open_inlined("switch", text, 0, 0, 100, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 0);
+		fixture_close(&fixture);
+	}
+
+	/* I19: a function with two returns: 5 times 1, then 6 + 7 + 8. */
+	length = (size_t)sprintf(text,
+	    "func $g local (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = icmp.slt.i32 v1, 5\n"
+	    "  cbr v2, b1, b2\n"
+	    "b1:\n"
+	    "  ret 1\n"
+	    "b2:\n"
+	    "  v3 = add.i32 v1, 1\n"
+	    "  ret v3\n"
+	    "}\n");
+	loop_main(text + length, 8);
+	opened = open_inlined("two returns", text, 0, 0, 26, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 0);
+		fixture_close(&fixture);
+	}
+
+	/* I20: two calls in one block with an instruction between: g(3) is 6, g(7) is 14. */
+	sprintf(text, "%s%s", g_double,
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = call.i32 $g(i32 3)\n"
+	    "  v2 = add.i32 v1, 1\n"
+	    "  v3 = call.i32 $g(i32 v2)\n"
+	    "  ret v3\n"
+	    "}\n");
+	opened = open_inlined("two calls", text, 0, 0, 14, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 0);
+		fixture_close(&fixture);
+	}
+
+	/* I21: a chain of small functions is copied from the end: h is 5, g is 10, f is 13. */
+	opened = open_inlined("chain",
+	    "func $h local (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = add.i32 v1, 1\n"
+	    "  ret v2\n"
+	    "}\n"
+	    "func $g local (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = call.i32 $h(i32 v1)\n"
+	    "  v3 = mul.i32 v2, 2\n"
+	    "  ret v3\n"
+	    "}\n"
+	    "func $f local (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = call.i32 $g(i32 v1)\n"
+	    "  v3 = add.i32 v2, 3\n"
+	    "  ret v3\n"
+	    "}\n"
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = call.i32 $f(i32 4)\n"
+	    "  ret v1\n"
+	    "}\n", 0, 0, 13, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 0);
+		fixture_close(&fixture);
+	}
+
+	/* I23: functions that call each other are one component, and neither is copied into the other. */
+	opened = open_inlined("mutual recursion",
+	    "declare func $g\n"
+	    "func $f local (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = icmp.eq.i32 v1, 0\n"
+	    "  cbr v2, b1, b2\n"
+	    "b1:\n"
+	    "  ret 0\n"
+	    "b2:\n"
+	    "  v3 = sub.i32 v1, 1\n"
+	    "  v4 = call.i32 $g(i32 v3)\n"
+	    "  v5 = add.i32 v4, 1\n"
+	    "  ret v5\n"
+	    "}\n"
+	    "func $g local (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = icmp.eq.i32 v1, 0\n"
+	    "  cbr v2, b1, b2\n"
+	    "b1:\n"
+	    "  ret 0\n"
+	    "b2:\n"
+	    "  v3 = sub.i32 v1, 1\n"
+	    "  v4 = call.i32 $f(i32 v3)\n"
+	    "  v5 = add.i32 v4, 1\n"
+	    "  ret v5\n"
+	    "}\n"
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = call.i32 $f(i32 6)\n"
+	    "  ret v1\n"
+	    "}\n", 0, 0, 6, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "f"), 1);
+		CHECK_U64(calls_in(&fixture, "g"), 1);
+		CHECK_U64(first_callee(&fixture, "f"), ir_symbol_find(&fixture.module, "g"));
+		CHECK_U64(first_callee(&fixture, "g"), ir_symbol_find(&fixture.module, "f"));
+		fixture_close(&fixture);
+	}
+}
+
+/* Checks the passes that the copying of function bodies relies on, on shapes the front end makes. */
+static void
+test_inline_support(void)
+{
+	/* A chain of two copies in a loop, read while the first register moves on: m and u are the old value of i. */
+	expect_pass_keeps_meaning("two-step chain in a loop",
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = const.i32 0\n"
+	    "  v2 = const.i32 0\n"
+	    "  v3 = const.i32 0\n"
+	    "  v4 = const.i32 0\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v5 = icmp.slt.i32 v1, 10\n"
+	    "  cbr v5, b2, b3\n"
+	    "b2:\n"
+	    "  v3 = copy.i32 v1\n"
+	    "  v4 = copy.i32 v3\n"
+	    "  v1 = add.i32 v1, 1\n"
+	    "  v2 = add.i32 v2, v4\n"
+	    "  v2 = add.i32 v2, v3\n"
+	    "  br b1\n"
+	    "b3:\n"
+	    "  ret v2\n"
+	    "}\n",
+	    PASS_SINGLE, 90);
+	expect_pass_keeps_meaning("two-step chain in a loop, all passes",
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = const.i32 0\n"
+	    "  v2 = const.i32 0\n"
+	    "  v3 = const.i32 0\n"
+	    "  v4 = const.i32 0\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v5 = icmp.slt.i32 v1, 10\n"
+	    "  cbr v5, b2, b3\n"
+	    "b2:\n"
+	    "  v3 = copy.i32 v1\n"
+	    "  v4 = copy.i32 v3\n"
+	    "  v1 = add.i32 v1, 1\n"
+	    "  v2 = add.i32 v2, v4\n"
+	    "  v2 = add.i32 v2, v3\n"
+	    "  br b1\n"
+	    "b3:\n"
+	    "  ret v2\n"
+	    "}\n",
+	    PASS_ALL, 90);
+
+	/* A chain whose first link is a constant: both copies read 5. */
+	expect_pass_keeps_meaning("chain from a constant",
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = const.i32 5\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v2 = copy.i32 v1\n"
+	    "  v3 = copy.i32 v2\n"
+	    "  br b2\n"
+	    "b2:\n"
+	    "  v4 = add.i32 v3, v2\n"
+	    "  ret v4\n"
+	    "}\n",
+	    PASS_SINGLE, 10);
+
+	/* A branch on a register that the test block itself branches back from: the constant 0 sends the first visit out. */
+	expect_pass_keeps_meaning("branch back to the test block",
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = const.i32 0\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  cbr v1, b1, b2\n"
+	    "b2:\n"
+	    "  ret 7\n"
+	    "}\n",
+	    PASS_THREAD, 7);
+
+	/* The two-instruction form, with the tested value read beyond the branch: t is 1 on the way to b2 and 0 on the way to b3. */
+	expect_pass_keeps_meaning("tested value read later, true side",
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = const.i32 5\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v2 = icmp.ne.i32 v1, 0\n"
+	    "  cbr v2, b2, b3\n"
+	    "b2:\n"
+	    "  ret v2\n"
+	    "b3:\n"
+	    "  v3 = add.i32 v2, 20\n"
+	    "  ret v3\n"
+	    "}\n",
+	    PASS_THREAD, 1);
+	expect_pass_keeps_meaning("tested value read later, false side",
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = const.i32 0\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v2 = icmp.ne.i32 v1, 0\n"
+	    "  cbr v2, b2, b3\n"
+	    "b2:\n"
+	    "  ret v2\n"
+	    "b3:\n"
+	    "  v3 = add.i32 v2, 20\n"
+	    "  ret v3\n"
+	    "}\n",
+	    PASS_THREAD, 20);
 }
 
 /*
@@ -4749,6 +5461,8 @@ main(void)
 	test_verify_after_each_pass();
 	test_side_effect_ops_kept();
 	test_equivalence();
+	test_inline();
+	test_inline_support();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ir_opt");
