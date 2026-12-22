@@ -424,7 +424,7 @@ test_waiting(void)
 	up(&env, 0);
 	env_close(&env);
 
-	/* A finger lifted while it waits: nothing scrolls, the page had the whole touch. */
+	/* A finger lifted while it waits and no answer comes: at the guess the drag is carried out (it moves the page as far as the fingers moved, 4 moves of 6 pixels, at least a half of that), and the page was told of the lift. */
 	env_open(&env, 1, -1);
 	x = 100.0f;
 	y = 400.0f;
@@ -433,7 +433,7 @@ test_waiting(void)
 	up(&env, 0);
 	rounds(&env, 5);
 	CHECK(env.touch.owner == SHELL_TOUCH_OWNER_NONE, "lifted while waiting: owner %d", env.touch.owner);
-	CHECK(env.scroll < 0.5, "lifted while waiting: scrolled %.1f", env.scroll);
+	CHECK(env.scroll > 12.0, "lifted while waiting: scrolled only %.1f", env.scroll);
 	CHECK(env.log[env.log_count - 1U].kind == SHELL_TOUCH_PAGE_UP, "lifted while waiting: the page got no lift");
 	env_close(&env);
 }
