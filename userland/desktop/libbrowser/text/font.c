@@ -195,6 +195,7 @@ static int font_family_is(const struct text_system *system, const void *key, con
 static const struct text_composite *font_family_composite(struct text_system *system, uint32_t scope, const void *family, int weight, int italic);
 static int font_first_available(struct text_system *system, const struct text_composite *composite, struct text_font *font);
 static int font_chain_add(struct text_system *system, const struct text_chain *chain);
+static int font_face_bold(const struct text_system *system, const struct text_font *font);
 static unsigned font_composite_find(struct text_system *system, int composite, uint32_t code_point, int *face_index, int *waiting);
 static unsigned font_face_find(struct text_system *system, int face, uint32_t code_point, int *face_index);
 static const struct font_space *font_space_of(uint32_t code_point);
@@ -599,8 +600,8 @@ text_load_face(
 /*
  * Gives a declared face up: it is not used again, and a composite whose
  * every member failed is not a font.  Failing a failed face does nothing.
- * The glyph cache is kept: a character resolved while the face was not open
- * came from another face and still does.
+ * The glyph cache is cleared when fonts have chains: a character resolved
+ * while the face was awaited may be drawn from the next composite now.
  */
 void
 text_fail_face(
@@ -621,6 +622,10 @@ text_fail_face(
 		system->wanted--;
 	system->composites[member->composite].live--;
 	member->state = TEXT_DECLARED_FAILED;
+
+	/* A glyph cached while the member was awaited came from another face, and the font may now be drawn from the next composite. */
+	if (system->chain_count > 0)
+		font_cache_clear(system);
 }
 
 /*
@@ -734,6 +739,7 @@ text_select_families(
 	int composite;
 	int entry;
 	int chosen;
+	int added;
 
 	/* Each family's composite, once, in the order of the list. */
 	memset(&chain, 0, sizeof(chain));
@@ -764,12 +770,12 @@ text_select_families(
 		chosen = font_first_available(system, &system->composites[chain.composites[entry]], font);
 
 	/* The chain, the one the system has or a new one; without room, the font stays its default face. */
-	index = (size_t)font_chain_add(system, &chain);
-	if ((int)index < 0) {
+	added = font_chain_add(system, &chain);
+	if (added < 0) {
 		font->face = font->default_face;
 		return 1;
 	}
-	font->composite = (int)index + 1;
+	font->composite = added + 1;
 	return 1;
 }
 
@@ -1638,12 +1644,15 @@ font_find(
 	if (code_point >= TEXT_GLYPH_NUMBERED) {
 		if (font->face < 0 || font->face >= TEXT_FACES || !system->faces[font->face].open)
 			return 0;
+		*bold = font_face_bold(system, font);
 		return code_point - TEXT_GLYPH_NUMBERED;
 	}
 
 	/* A default ignorable code point is drawn as nothing: the font's own space. */
-	if (font_ignorable_is(code_point))
+	if (font_ignorable_is(code_point)) {
+		*bold = font_face_bold(system, font);
 		return truetype_glyph_index(system->faces[*face_index].face, 0x20U);
+	}
 
 	/* The members of the chain's composites cover the code points of their ranges, the first composite first. */
 	index = 0;
@@ -1655,6 +1664,10 @@ font_find(
 				*bold = (int)((chain->bold >> entry) & 1U);
 				return index;
 			}
+
+			/* A composite whose member is on its way is waited for: the later composites are not asked for meanwhile. */
+			if (*waiting != 0)
+				break;
 		}
 
 		/* The members were looked at by their ranges (the first available face is among them): the default face the style chose is next. */
@@ -1870,6 +1883,37 @@ font_composite_find(
 
 	/* No member has it. */
 	return 0;
+}
+
+/*
+ * Whether the font's own face is drawn bold when a glyph is not looked up in
+ * the chain (a ligature's, a default ignorable's): the chain's bit of the
+ * composite that has the face as a member, else the font's.
+ */
+static int
+font_face_bold(
+	const struct text_system *system,
+	const struct text_font *font)
+{
+	const struct text_chain *chain;
+	const struct text_family *member;
+	int entry;
+	int next;
+
+	/* A font without a chain draws as it asks for. */
+	if (font->composite <= 0 || font->composite - 1 >= system->chain_count)
+		return font->bold;
+
+	/* The composite of the chain that has the face as an open member. */
+	chain = &system->chains[font->composite - 1];
+	for (entry = 0; entry < chain->count; entry++) {
+		for (next = system->composites[chain->composites[entry]].last; next >= 0; next = member->previous) {
+			member = &system->families[next];
+			if (member->state == TEXT_DECLARED_LOADED && member->face == font->face)
+				return (int)((chain->bold >> entry) & 1U);
+		}
+	}
+	return font->bold;
 }
 
 /* Finds the face and index of a code point's glyph and measures its advance and box. */

@@ -1100,7 +1100,9 @@ layout_font_of(
 	const struct css_style *style,
 	struct text_font *font)
 {
+	const void *families[CSS_FAMILIES_MAX];
 	int monospace;
+	int index;
 
 	/* The monospace family uses the monospace face. */
 	monospace = 0;
@@ -1112,7 +1114,9 @@ layout_font_of(
 	/* The families of the list the page's web fonts have draw before it, in the list's order. */
 	if (tree->text->family_count == 0)
 		return;
-	(void)text_select_families(tree->text, tree->font_scope, (const void *const *)style->families, (size_t)style->family_count, style->font_weight, style->font_italic, font);
+	for (index = 0; index < style->family_count; index++)
+		families[index] = style->families[index];
+	(void)text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font);
 }
 
 /*
