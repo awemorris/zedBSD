@@ -1,0 +1,85 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Computing the styles ahead of the walks that need them.
+ *
+ * The building of the boxes (box_build_tree) and the restyle walk (layout_restyle) ask the engine for the style of
+ * every element, one after another.  A pass can open a computing ahead of its own: the style of an element is computed
+ * by the cascade on a lane of the engine, which writes nothing of the engine's but what it leaves in a record, and
+ * the walk that keeps the styles takes the result (or, where the two are to be compared, computes the style itself).
+ */
+
+#ifndef KEILAND_BROWSER_LAYOUT_AHEAD_H
+#define KEILAND_BROWSER_LAYOUT_AHEAD_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+struct css_engine;
+struct css_style;
+struct dom_document;
+struct dom_element;
+
+/* The pass whose styles are computed ahead: the building of the boxes (box_build_tree) or the restyle walk (layout_restyle). */
+enum layout_ahead_pass {
+	LAYOUT_AHEAD_BUILD,
+	LAYOUT_AHEAD_RESTYLE
+};
+
+/*
+ * How the styles are given (BROWSER_LAYOUT_STYLE_AHEAD).  The value is read when a pass opens; an unknown value is
+ * the default.
+ *  - off: the engine computes each style as the walk asks
+ *  - inline: each style that is not kept is computed on a lane of its own as a check; the engine's own computation
+ *    is the one used, and the two are compared, but for an element with motions or a transition, whose lane style
+ *    is committed
+ *  - serial: the styles below the root are computed ahead on one lane, in one walk, before the walk that keeps them
+ *    (a build only when the engine keeps no style yet)
+ */
+enum layout_ahead_mode {
+	LAYOUT_AHEAD_OFF,
+	LAYOUT_AHEAD_INLINE,
+	LAYOUT_AHEAD_SERIAL
+};
+
+/* The mode used when BROWSER_LAYOUT_STYLE_AHEAD is not set. */
+#define LAYOUT_AHEAD_DEFAULT	LAYOUT_AHEAD_SERIAL
+
+/* The most bytes the styles computed ahead take in one pass (16 MiB on a 64-bit machine, 4 MiB on a 32-bit one): the walk computes no more past them. */
+#define LAYOUT_AHEAD_BYTES_MAX	((size_t)(sizeof(void *) >= 8U ? 16U : 4U) * 1024U * 1024U)
+
+struct layout_ahead;
+
+/*
+ * Opens a pass's computing ahead.
+ *  - images: the pass looks images up (an <svg> or <object> may be shown as one)
+ *  - *ahead is NULL, with 0, when the mode is off and the log (BROWSER_LAYOUT_STYLE_LOG) is 0: then nothing is done
+ *  - when the log is on, the engine's log begins (css_engine_style_log_begin)
+ *  - a BUILD pass notes whether the engine keeps no style now (css_engine_kept_styles): only then does serial run
+ * Returns 0 or ENOMEM (*ahead NULL).
+ */
+int layout_ahead_open(struct css_engine *css, struct dom_document *document, enum layout_ahead_pass pass, int images, struct layout_ahead **ahead);
+
+/*
+ * Closes a pass's computing ahead.
+ *  - when the log is on: writes the log's line and the counts' line on standard error
+ *  - frees all
+ * A NULL ahead is nothing.
+ */
+void layout_ahead_close(struct layout_ahead *ahead);
+
+/*
+ * Gives an element its style for the building of the boxes: what css_engine_compute would give, with the same counts,
+ * marks and callbacks, in the same order.  parent is NULL for the root.  ahead may be NULL.
+ */
+int layout_ahead_compute(struct layout_ahead *ahead, struct css_engine *css, struct dom_element *element, const struct css_style *parent, struct css_style *style);
+
+/* The same for the restyle walk: what css_engine_restyle gives (*style, 0 or ENOENT or an error).  ahead may be NULL. */
+int layout_ahead_restyle(struct layout_ahead *ahead, struct css_engine *css, struct dom_element *element, const struct css_style *parent, struct css_style *scratch, const struct css_style **style);
+
+#endif

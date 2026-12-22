@@ -15,6 +15,7 @@
 
 #include "layout/layout.h"
 #include "layout/profile.h"
+#include "layout/ahead.h"
 #include "css/intern.h"
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
@@ -172,6 +173,11 @@ box_build_tree(
 		(void)layout_reuse_open(tree, previous);
 	css_engine_set_viewport(css, (float)width / css_engine_base_zoom(css), (float)height / css_engine_base_zoom(css));
 
+	/* The styles may be computed ahead of the walk that builds the boxes; without memory for it the walk computes them itself. */
+	error = layout_ahead_open(css, document, LAYOUT_AHEAD_BUILD, image_lookup != NULL, &tree->ahead);
+	if (error != 0)
+		tree->ahead = NULL;
+
 	/* Builds the boxes of the root element. */
 	for (node = document->node.first_child; node != NULL; node = node->next) {
 		if (node->type != DOM_ELEMENT)
@@ -179,10 +185,17 @@ box_build_tree(
 
 		/* The root element's box has no parent. */
 		error = box_build_element(tree, css, (struct dom_element *)node, NULL, NULL, 0);
-		if (error != 0)
+		if (error != 0) {
+			layout_ahead_close(tree->ahead);
+			tree->ahead = NULL;
 			return error;
+		}
 		break;
 	}
+
+	/* The styles are all given: the computing ahead is done, and tells what it did. */
+	layout_ahead_close(tree->ahead);
+	tree->ahead = NULL;
 
 	/* A document without a rendered root has nothing to lay out. */
 	root = tree->root;
@@ -1501,7 +1514,7 @@ box_build_element(
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-	error = css_engine_compute(css, element, parent_style, style);
+	error = layout_ahead_compute(tree->ahead, css, element, parent_style, style);
 	if (error != 0) {
 		free(style);
 		return error;
