@@ -320,9 +320,10 @@ struct page_pointer_state {
 	struct dom_element *capture;
 	struct dom_element *pending;
 	/*
-	 * The element the pointer is over and its ancestors in the flat tree as its last boundary events found them
-	 * (over_count of them, the element first; the rest NULL), which tell where it leaves from when listeners took
-	 * the element out of its place since.
+	 * The elements the pointer is over in each document from the page's own down through iframes, each with its
+	 * ancestors in the flat tree up to its document as its last boundary events found them (over_count of them, the
+	 * page's own first, the element first in each; the rest NULL), which tell where it leaves from when listeners
+	 * took the element or an iframe out of its place since.
 	 */
 	struct dom_node *over_chain[PAGE_POINTER_CHAIN_MAX];
 	size_t over_count;
