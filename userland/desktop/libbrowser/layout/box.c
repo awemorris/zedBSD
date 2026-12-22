@@ -125,6 +125,8 @@ static layout_unit box_transform_reach(const struct layout_box *box);
 static void box_transform_translation(const struct layout_box *box, const struct css_style *style, layout_unit *dx, layout_unit *dy);
 static void box_static_inline(const struct layout_box *block, struct layout_box *box, layout_unit x, layout_unit y, struct box_static_walk *walk);
 static void box_static_line(const struct layout_box *block, struct layout_box *child, layout_unit x, layout_unit y, struct box_static_walk *walk);
+static int box_static_within(const struct layout_box *box, const struct layout_box *outer, const struct layout_box *block);
+static int box_line_right(const struct layout_line *line, const struct layout_box *block, layout_unit *right);
 static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 
 /* The number the next tree gets (boxes carry the number of the tree that made them). */
@@ -825,7 +827,7 @@ layout_paints_effect(
 	/* A filter (the root's is not applied), a clip-path, a clip: rect() of a positioned box. */
 	if (box->style->filter_count != 0 && box->parent != NULL)
 		return 1;
-	if (box->style->clip_url != NULL || box->style->clip_shape != NULL)
+	if (box->style->clip_url != NULL || box->style->clip_shape != NULL || box->style->mask_image != NULL || box->style->mask_gradient != NULL)
 		return 1;
 	return box->style->clip_rect && (box->style->position == CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_FIXED);
 }
@@ -863,7 +865,7 @@ layout_makes_context(
 			return 1;
 		return style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
 		    style->clip_shape != NULL || style->isolation != 0 || style->mix_blend_mode != 0 || (style->will_change_contains & CSS_WILL_CHANGE_INLINE) != 0 ||
-		    style->position == CSS_POSITION_STICKY;
+		    style->position == CSS_POSITION_STICKY || style->mask_image != NULL || style->mask_gradient != NULL;
 	}
 
 	/* What its style makes (the style tells which values do, for the style engine to tell a change of them apart). */
@@ -4692,10 +4694,12 @@ box_is_whitespace(
 	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)
 		return 0;
 
-	/* Every character must be a space, tab or line feed. */
+	/* Every character must be a space, tab or line feed; under pre-line a line feed is a forced break that stays. */
 	for (index = 0; index < box->text_length; index++) {
 		space = text_is_space(box->text[index]);
 		if (!space)
+			return 0;
+		if (box->text[index] == 0x0aU && box->style->white_space == CSS_WHITE_SPACE_PRE_LINE)
 			return 0;
 	}
 
@@ -5155,8 +5159,8 @@ box_table_children(
 			continue;
 		}
 
-		/* Whitespace between the parts goes. */
-		whitespace = box_is_whitespace(child);
+		/* Whitespace between the parts goes, preserved or not. */
+		whitespace = box_is_blank(child);
 		if (whitespace && cell == NULL) {
 			child = next;
 			continue;
@@ -5924,6 +5928,9 @@ box_static_inline(
 			child->static_y = y;
 			child->static_x_from_right = 0;
 			child->static_x_align = CSS_ALIGN_AUTO;
+			child->static_y_align = CSS_ALIGN_AUTO;
+			child->static_y_area_height = 0;
+			child->static_y_safe = 0;
 			if (block->style->direction == CSS_DIRECTION_RTL && block->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 				/* In a right to left block it would have started at the right edge. */
 				child->static_x = x + block->width;
@@ -5984,12 +5991,15 @@ box_static_inline(
 
 /*
  * Moves the static position of a box out of the flow among a block's lines
- * to its line: its inline start after the last fragment of the content
- * before it (that content's own relative offsets taken out), at the line's
- * content start when no content comes before it, and its block start at the
- * line's (the right edge in vertical-rl).  A horizontal right to left line
- * only moves it down to its line; a sideways line and a vertical right to
- * left one keep the content's start.
+ * to its line.  Along the line (from the line's left, which runs up a
+ * sideways line) it goes after the last fragment of the content before it
+ * (that content's own relative offsets taken out), or to the line's content
+ * start when no content comes before it on the line.  In a right to left
+ * block a box the bidirectional order sets at the right-to-left level stands
+ * with its right side there instead: at the left of the content before it
+ * (of the whole left-to-right run that content ends), or at the line's right
+ * end when no content comes before it on the line.  Across, it goes to the
+ * line's block start (the right edge in vertical-rl).
  */
 static void
 box_static_line(
@@ -6001,18 +6011,24 @@ box_static_line(
 {
 	const struct layout_line *line;
 	const struct layout_fragment *fragment;
+	const struct layout_fragment *fragments;
 	const struct layout_box *before;
 	const struct layout_box *solid;
 	const struct layout_box *owner;
+	const struct layout_box *mine;
 	layout_unit along;
 	layout_unit along_solid;
 	layout_unit edge;
+	layout_unit pos;
 	layout_unit dx;
 	layout_unit dy;
 	size_t found;
 	size_t found_solid;
+	size_t first;
+	size_t first_solid;
 	size_t index;
 	size_t at;
+	size_t count;
 	int depth;
 	int after;
 	int broke;
@@ -6020,16 +6036,19 @@ box_static_line(
 	int inline_level;
 	int hit;
 	int rtl;
+	int end;
+	int bottom;
 
 	rtl = block->style->direction == CSS_DIRECTION_RTL;
-	if (block->line_count == 0 || block->vertical_inline == 2 || (block->vertical_inline != 0 && rtl))
+	if (block->line_count == 0)
 		return;
 
 	/*
 	 * The line and the end of the last fragment that the content before it
 	 * (or a box inside that) made; when that content made none (whitespace
 	 * collapsed away), the last content before it that is not whitespace,
-	 * unless that is a forced break.
+	 * unless that is a forced break.  first is the leftmost of those
+	 * fragments on the line.
 	 */
 	before = walk->before;
 	solid = walk->solid;
@@ -6037,10 +6056,13 @@ box_static_line(
 		solid = before;
 	found = SIZE_MAX;
 	found_solid = SIZE_MAX;
+	first = 0;
+	first_solid = 0;
 	along = 0;
 	along_solid = 0;
 	broke = 0;
 	broke_solid = 0;
+	mine = before;
 	if (before != NULL && before->kind != LAYOUT_LINE_BREAK) {
 		/*
 		 * Its lines follow the ones of that content; a line of only other
@@ -6063,13 +6085,21 @@ box_static_line(
 				layout_inline_offset(fragment->box, block, &dx, &dy);
 				edge = fragment->x - dx + fragment->width;
 				if (owner == before) {
-					if (found != index || edge > along)
+					if (found != index) {
 						along = edge;
+						first = at;
+					} else if (edge > along) {
+						along = edge;
+					}
 					found = index;
 					broke = 0;
 				} else {
-					if (found_solid != index || edge > along_solid)
+					if (found_solid != index) {
 						along_solid = edge;
+						first_solid = at;
+					} else if (edge > along_solid) {
+						along_solid = edge;
+					}
 					found_solid = index;
 					broke_solid = 0;
 				}
@@ -6092,7 +6122,9 @@ box_static_line(
 		if (found == SIZE_MAX) {
 			found = found_solid;
 			along = along_solid;
+			first = first_solid;
 			broke = broke_solid;
+			mine = solid;
 		}
 		if (found != SIZE_MAX)
 			walk->line = found;
@@ -6104,17 +6136,27 @@ box_static_line(
 	 * when no line follows, where a next line would begin.  A box that was
 	 * block-level before it left the flow would otherwise have started a
 	 * line of its own after that content: the next line's block start, at
-	 * the line's inline start.
+	 * the line's inline start.  In a right to left block the line's start is
+	 * its right end.
 	 */
 	after = 0;
+	end = 0;
+	pos = 0;
 	inline_level = child->style->display == CSS_DISPLAY_INLINE || child->style->display == CSS_DISPLAY_INLINE_BLOCK ||
 	    child->style->display == CSS_DISPLAY_INLINE_TABLE || child->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    child->style->display == CSS_DISPLAY_INLINE_GRID;
 	if (found != SIZE_MAX && broke && found + 1U < block->line_count) {
 		found++;
 		along = 0;
-		if (inline_level && block->lines[found].fragment_count != 0)
-			along = block->lines[found].fragments[0].x;
+		line = &block->lines[found];
+		if (rtl) {
+			end = 1;
+			pos = block->vertical_inline == 0 ? block->width : block->height;
+			if (inline_level && box_line_right(line, block, &edge))
+				pos = line->left + edge;
+		} else if (inline_level && line->fragment_count != 0) {
+			along = line->fragments[0].x;
+		}
 	} else if (found != SIZE_MAX && (broke || !inline_level)) {
 		after = 1;
 		along = 0;
@@ -6125,17 +6167,60 @@ box_static_line(
 		if (walk->breaks >= block->line_count)
 			return;
 		found = walk->breaks;
-		if (block->lines[found].fragment_count != 0)
-			along = block->lines[found].fragments[0].x;
+		line = &block->lines[found];
+		if (rtl) {
+			/* A paragraph's start is at the right-to-left level: the line's right end. */
+			end = 1;
+			if (box_line_right(line, block, &edge))
+				along = edge;
+			pos = line->left + along;
+		} else if (line->fragment_count != 0) {
+			along = line->fragments[0].x;
+		}
 	}
 	line = &block->lines[found];
+	if (!end)
+		pos = line->left + along;
 
-	/* Across a horizontal line, down a vertical one. */
-	if (block->vertical_inline == 0) {
-		if (!rtl) {
-			child->static_x = x + line->left + along;
-			child->static_x_from_right = 0;
+	/*
+	 * After content in a right to left line put in the bidirectional order:
+	 * at the left-to-right level when the content before it ends a
+	 * left-to-right run that goes on after it (or ends the line, and what
+	 * follows the line is left-to-right), else at the right-to-left level.
+	 */
+	fragments = line->fragments;
+	count = line->fragment_count;
+	if (rtl && after) {
+		end = 1;
+		pos = block->vertical_inline == 0 ? block->width : block->height;
+	} else if (rtl && !end && count != 0 && fragments[0].level != 0 && first < count) {
+		at = first;
+		if (fragments[at].level == 2) {
+			while (at + 1U < count && fragments[at + 1U].level == 2 && box_static_within(fragments[at + 1U].box, mine, block))
+				at++;
 		}
+		index = first;
+		while (index > 0 && fragments[index].level == 2 && fragments[index - 1U].level == 2)
+			index--;
+		if (fragments[at].level != 2)
+			end = 1;
+		else if (at + 1U < count && fragments[at + 1U].level == 2)
+			end = 0;
+		else
+			end = index != 0 || line->after_level != 2;
+		fragment = end ? &fragments[index] : &fragments[at];
+		layout_inline_offset(fragment->box, block, &dx, &dy);
+		pos = line->left + fragment->x - dx + (end ? 0 : fragment->width);
+	} else if (rtl && !end && count != 0 && block->vertical_inline == 0) {
+		/* A line left in its order keeps the right edge. */
+		pos = block->width;
+		end = 1;
+	}
+
+	/* Across a horizontal line, down a vertical one and up a sideways one. */
+	if (block->vertical_inline == 0) {
+		child->static_x = x + pos;
+		child->static_x_from_right = end;
 		child->static_y = y + line->y + (after ? line->height : 0);
 	} else {
 		child->static_x_from_right = 0;
@@ -6146,13 +6231,63 @@ box_static_line(
 		} else if (after) {
 			child->static_x += line->height;
 		}
-		child->static_y = y + line->left + along;
+		bottom = end;
+		child->static_y = y + pos;
+		if (block->vertical_inline == 2) {
+			bottom = !end;
+			child->static_y = y + block->height - pos;
+		}
+		if (bottom)
+			child->static_y_align = CSS_ALIGN_END;
 	}
 
 	/* It moves with the relatively positioned inline boxes around it. */
 	layout_inline_offset(child, block, &dx, &dy);
 	child->static_x += dx;
 	child->static_y += dy;
+}
+
+/* Whether a box is a given one or inside it, up to a block. */
+static int
+box_static_within(
+	const struct layout_box *box,
+	const struct layout_box *outer,
+	const struct layout_box *block)
+{
+	int depth;
+
+	for (depth = 0; box != NULL && box != block && depth < 64; depth++, box = box->parent) {
+		if (box == outer)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * The right end of a line's content: the furthest right a fragment of it
+ * reaches, leaving out the block's list marker (which hangs outside the
+ * content, or sits at its left).  0 when the line holds no such fragment.
+ */
+static int
+box_line_right(
+	const struct layout_line *line,
+	const struct layout_box *block,
+	layout_unit *right)
+{
+	const struct layout_fragment *fragment;
+	size_t at;
+	int found;
+
+	found = 0;
+	for (at = 0; at < line->fragment_count; at++) {
+		fragment = &line->fragments[at];
+		if (fragment->box == block && fragment->text == block->marker)
+			continue;
+		if (!found || fragment->x + fragment->width > *right)
+			*right = fragment->x + fragment->width;
+		found = 1;
+	}
+	return found;
 }
 
 /*

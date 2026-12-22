@@ -161,6 +161,17 @@ clone_shallow(
 		error = dom_input_clone_checked(copy_element, element);
 		if (error != 0)
 			return error;
+
+		/* A details copy made open tells of it (its toggle), as one opened later does. */
+		for (index = 0; dom_element_is(copy, DOM_NS_HTML, DOM_TAG_DETAILS) && index < copy_element->attribute_count; index++) {
+			if (copy_element->attributes[index].ns != DOM_NS_NONE ||
+			    !vm_string_equal_ascii(copy_element->attributes[index].name, "open"))
+				continue;
+			error = dom_element_attribute_made(copy_element, &copy_element->attributes[index]);
+			if (error != 0)
+				return error;
+			break;
+		}
 		break;
 	case DOM_TEXT:
 		text = (struct dom_character_data *)source;

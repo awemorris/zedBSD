@@ -78,6 +78,8 @@ static const struct dump_case dump_cases[] = {
 	  "(block (asm \"x\" (out \"=&r\" a) (in \"0\" b)))" },
 	{ "{ __asm__(\"%%\" ::: \"r8d\", \"r15b\", \"xmm9\", \"%ah\"); }",
 	  "(block (asm \"%%\" (clobber \"r8\" \"r15\" \"xmm9\" \"rax\")))" },
+	{ "{ __asm__(\"x\" ::: \"ymm0\", \"%ymm15\", \"xmm0\"); }",
+	  "(block (asm \"x\" (clobber \"xmm0\" \"xmm15\")))" },
 	{ "{ __asm__(\"a\\\"b\\\\c\"); }",
 	  "(block (asm basic \"a\\\"b\\\\c\"))" },
 	{ "{ __asm__ volatile(\"inb %w1, %0\" : \"=a\"(a) : \"Nd\"(p)); }",
@@ -1008,6 +1010,29 @@ test_translation_forms(void)
 		CHECK_I64(ir_verify(&unit.module, &unit.diag), 0);
 		fe_test_close(&unit);
 	}
+
+	/* A ymm clobber is kept by the name of its xmm register. */
+	status = open_source(&unit, "x86_64", "void f(void){__asm__ volatile(\"x\":::\"ymm7\",\"%ymm12\");}\n", FE_STD_C89, 0);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, 0);
+		func = find_function(&unit.module, "f");
+		inst = NULL;
+		if (func != NULL)
+			inst = find_asm(func, 0, &block, &position);
+
+		CHECK(inst != NULL);
+		if (inst != NULL) {
+			CHECK_U64(inst->inline_asm->clobber_count, 2);
+			if (inst->inline_asm->clobber_count == 2) {
+				CHECK_STR(inst->inline_asm->clobbers[0], "xmm7");
+				CHECK_STR(inst->inline_asm->clobbers[1], "xmm12");
+			}
+		}
+
+		CHECK_I64(ir_verify(&unit.module, &unit.diag), 0);
+		fe_test_close(&unit);
+	}
 }
 
 /*
@@ -1075,6 +1100,7 @@ test_riscv64_asm(void)
 	/* A register of x86_64 is no register here. */
 	expect_riscv64_error("__asm__(\"x\" : : : \"rax\");", "unknown asm clobber 'rax'");
 	expect_riscv64_error("__asm__(\"x\" : : : \"xmm0\");", "unknown asm clobber 'xmm0'");
+	expect_riscv64_error("__asm__(\"x\" : : : \"ymm0\");", "unknown asm clobber 'ymm0'");
 
 	/* The letters of x86_64 and the letters this tree does not take. */
 	for (index = 0; index < sizeof(unknown_letters) / sizeof(unknown_letters[0]); index++) {

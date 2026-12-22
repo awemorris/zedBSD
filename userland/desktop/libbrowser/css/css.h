@@ -1365,6 +1365,8 @@ struct css_style {
 	int filter_count;
 	/* will-change: what the properties it names would make of the box, as the CSS_WILL_CHANGE_* bits (0 is auto). */
 	int will_change_contains;
+	/* The names will-change gives, with ", " between them, as an atom (NULL for auto). */
+	struct vm_string *will_change_names;
 	/* contain: size 1, layout 2, paint 4, style 8, inline-size 16. */
 	unsigned contain;
 	/* touch-action: the specified keywords as CSS_TOUCH_ACTION_* bits; 0 is auto. Not inherited. */

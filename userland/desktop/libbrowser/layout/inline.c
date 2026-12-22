@@ -3268,7 +3268,7 @@ inline_reorder(
 	int top;
 	int lowest;
 
-	if (count < 2U)
+	if (count == 0)
 		return;
 	kind = malloc(count * 3U);
 	if (kind == NULL)
@@ -3390,8 +3390,11 @@ inline_reorder(
 
 	/* The pieces take the places in turn, from where the first one began. */
 	x = line->fragments[0].x;
-	for (index = 0; index < count; index++)
+	for (index = 0; index < count; index++) {
 		copy[index] = line->fragments[order[index]];
+		copy[index].level = level[order[index]];
+	}
+	line->after_level = after == INLINE_BIDI_LEFT ? 2 : 1;
 	for (index = 0; index < count; index++) {
 		line->fragments[index] = copy[index];
 		line->fragments[index].x = x;
@@ -4548,7 +4551,7 @@ inline_decorated(
 {
 	int side;
 
-	if (box->style->clip_url != NULL || box->style->clip_shape != NULL)
+	if (box->style->clip_url != NULL || box->style->clip_shape != NULL || box->style->mask_image != NULL || box->style->mask_gradient != NULL)
 		return 1;
 
 	if ((box->style->background_color >> 24) != 0 || layout_box_has_background(box))

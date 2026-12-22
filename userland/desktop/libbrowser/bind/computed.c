@@ -238,6 +238,21 @@ enum computed_property {
 	COMPUTED_FLOOD_COLOR,
 	COMPUTED_FLOOD_OPACITY,
 	COMPUTED_LIGHTING_COLOR,
+	COMPUTED_STROKE_MITERLIMIT,
+	COMPUTED_APPEARANCE,
+	COMPUTED_ASPECT_RATIO,
+	COMPUTED_CLIP,
+	COMPUTED_CLIP_PATH,
+	COMPUTED_CONTAIN,
+	COMPUTED_CONTAINER_TYPE,
+	COMPUTED_DOMINANT_BASELINE,
+	COMPUTED_FILL_RULE,
+	COMPUTED_OBJECT_FIT,
+	COMPUTED_STROKE_LINECAP,
+	COMPUTED_STROKE_LINEJOIN,
+	COMPUTED_TEXT_ANCHOR,
+	COMPUTED_TEXT_DECORATION_THICKNESS,
+	COMPUTED_WILL_CHANGE,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -326,7 +341,10 @@ static int computed_background_image(const struct css_style *style, struct wb_un
 static int computed_background_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
 static int computed_mask_entry(const struct css_style *style, int property, struct wb_units *out);
-static int computed_shape_outside(const struct css_shape *shape, struct wb_units *out);
+static int computed_shape_outside(const struct css_shape *shape, int omitted, struct wb_units *out);
+static int computed_contain(unsigned contain, struct wb_units *out);
+static int computed_control(const struct dom_element *element);
+static int computed_clip(const struct css_style *style, struct wb_units *out);
 static int computed_shape_circle(const struct css_shape *shape, struct wb_units *out);
 static int computed_shape_polygon(const struct css_shape *shape, struct wb_units *out);
 static int computed_shape_inset(const struct css_shape *shape, struct wb_units *out);
@@ -472,6 +490,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "flood-color", COMPUTED_FLOOD_COLOR },
 	{ "flood-opacity", COMPUTED_FLOOD_OPACITY },
 	{ "lighting-color", COMPUTED_LIGHTING_COLOR },
+	{ "stroke-miterlimit", COMPUTED_STROKE_MITERLIMIT },
 	{ "border-top-left-radius", COMPUTED_RADIUS_FIRST + 0 },
 	{ "border-top-right-radius", COMPUTED_RADIUS_FIRST + 1 },
 	{ "border-bottom-right-radius", COMPUTED_RADIUS_FIRST + 2 },
@@ -678,6 +697,20 @@ static const struct computed_entry computed_entries[] = {
 	{ "shape-image-threshold", COMPUTED_SHAPE_IMAGE_THRESHOLD },
 	{ "shape-outside", COMPUTED_SHAPE_OUTSIDE },
 	{ "object-position", COMPUTED_OBJECT_POSITION },
+	{ "appearance", COMPUTED_APPEARANCE },
+	{ "aspect-ratio", COMPUTED_ASPECT_RATIO },
+	{ "clip", COMPUTED_CLIP },
+	{ "clip-path", COMPUTED_CLIP_PATH },
+	{ "contain", COMPUTED_CONTAIN },
+	{ "container-type", COMPUTED_CONTAINER_TYPE },
+	{ "dominant-baseline", COMPUTED_DOMINANT_BASELINE },
+	{ "fill-rule", COMPUTED_FILL_RULE },
+	{ "object-fit", COMPUTED_OBJECT_FIT },
+	{ "stroke-linecap", COMPUTED_STROKE_LINECAP },
+	{ "stroke-linejoin", COMPUTED_STROKE_LINEJOIN },
+	{ "text-anchor", COMPUTED_TEXT_ANCHOR },
+	{ "text-decoration-thickness", COMPUTED_TEXT_DECORATION_THICKNESS },
+	{ "will-change", COMPUTED_WILL_CHANGE },
 	{ NULL, 0 }
 };
 
@@ -692,6 +725,21 @@ static const char *const computed_clips[] = { "border-box", "padding-box", "cont
 
 /* The names of the reference boxes of shape-outside, by enum css_shape_box. */
 static const char *const computed_shape_boxes[] = { "margin-box", "border-box", "padding-box", "content-box" };
+
+/* The names of object-fit, by enum css_object_fit. */
+static const char *const computed_object_fits[] = { "fill", "contain", "cover", "none", "scale-down" };
+
+/* The names of container-type, by enum css_container_type. */
+static const char *const computed_container_types[] = { "normal", "inline-size", "size" };
+
+/* The names of the SVG keywords, by the style's numbers for them (css_style): stroke-linecap, stroke-linejoin, fill-rule, text-anchor and dominant-baseline. */
+static const char *const computed_linecaps[] = { "butt", "round", "square" };
+static const char *const computed_linejoins[] = { "miter", "round", "bevel" };
+static const char *const computed_fill_rules[] = { "nonzero", "evenodd" };
+static const char *const computed_text_anchors[] = { "start", "middle", "end" };
+static const char *const computed_baselines[] = {
+	"auto", "alphabetic", "middle", "central", "hanging", "mathematical", "ideographic", "text-before-edge", "text-after-edge"
+};
 
 /* The names of display, by enum css_display. */
 static const char *const computed_displays[] = {
@@ -3862,6 +3910,9 @@ computed_write_keyword(
 	case COMPUTED_LIGHTING_COLOR:
 		error = computed_keyed_color(style->lighting_color, (style->current_colors & (1U << 8)) != 0U, out);
 		break;
+	case COMPUTED_STROKE_MITERLIMIT:
+		error = computed_number(style->stroke_miterlimit, out);
+		break;
 	case COMPUTED_OUTLINE_OFFSET:
 		error = computed_pixels(style->outline_offset, out);
 		break;
@@ -3957,7 +4008,7 @@ computed_write_keyword(
 		error = computed_number(style->shape_threshold, out);
 		break;
 	case COMPUTED_SHAPE_OUTSIDE:
-		error = computed_shape_outside(style->shape_outside, out);
+		error = computed_shape_outside(style->shape_outside, CSS_SHAPE_MARGIN_BOX, out);
 		break;
 	case COMPUTED_MASK_IMAGE:
 		/* The mask's first layer, the only one the engine keeps: a gradient, the URL in quotes, or none. */
@@ -4410,6 +4461,69 @@ computed_write_keyword(
 		break;
 	case COMPUTED_SCALE:
 		error = computed_write_scale(style, out);
+		break;
+	case COMPUTED_APPEARANCE:
+		/* auto (and the theme's other keywords, which draw as it) only matters for a control: any other element is none. */
+		error = computed_ascii(style->appearance != CSS_APPEARANCE_NONE && computed_owner != NULL && computed_control(computed_owner) ?
+		    "auto" : "none", out);
+		break;
+	case COMPUTED_ASPECT_RATIO:
+		/* The ratio is kept as width over height, so it is written over 1. */
+		if (style->aspect_ratio <= 0.0f) {
+			error = computed_ascii("auto", out);
+			break;
+		}
+		error = style->aspect_auto ? computed_ascii("auto ", out) : 0;
+		if (error == 0)
+			error = computed_number(style->aspect_ratio, out);
+		if (error == 0)
+			error = computed_ascii(" / 1", out);
+		break;
+	case COMPUTED_CLIP:
+		error = computed_clip(style, out);
+		break;
+	case COMPUTED_CLIP_PATH:
+		if (style->clip_url != NULL)
+			error = computed_write_url(style->clip_url, out);
+		else
+			error = computed_shape_outside(style->clip_shape, CSS_SHAPE_BORDER_BOX, out);
+		break;
+	case COMPUTED_CONTAIN:
+		error = computed_contain(style->contain, out);
+		break;
+	case COMPUTED_CONTAINER_TYPE:
+		error = computed_name(computed_container_types, 3, style->container_type, out);
+		break;
+	case COMPUTED_DOMINANT_BASELINE:
+		error = computed_name(computed_baselines, 9, style->dominant_baseline, out);
+		break;
+	case COMPUTED_FILL_RULE:
+		error = computed_name(computed_fill_rules, 2, style->fill_rule, out);
+		break;
+	case COMPUTED_OBJECT_FIT:
+		error = computed_name(computed_object_fits, 5, style->object_fit, out);
+		break;
+	case COMPUTED_STROKE_LINECAP:
+		error = computed_name(computed_linecaps, 3, style->stroke_linecap, out);
+		break;
+	case COMPUTED_STROKE_LINEJOIN:
+		error = computed_name(computed_linejoins, 3, style->stroke_linejoin, out);
+		break;
+	case COMPUTED_TEXT_ANCHOR:
+		error = computed_name(computed_text_anchors, 3, style->text_anchor, out);
+		break;
+	case COMPUTED_TEXT_DECORATION_THICKNESS:
+		/* auto, from-font, or a length (2). */
+		if (style->text_decoration_thickness_kind == 2)
+			error = computed_length(&style->text_decoration_thickness, out);
+		else
+			error = computed_ascii(style->text_decoration_thickness_kind == 1 ? "from-font" : "auto", out);
+		break;
+	case COMPUTED_WILL_CHANGE:
+		if (style->will_change_names == NULL)
+			error = computed_ascii("auto", out);
+		else
+			error = vm_string_append_units(style->will_change_names, out);
 		break;
 	default:
 		/* transform: the engine has none. */
@@ -5055,12 +5169,13 @@ computed_mask_entry(
 }
 
 /*
- * Writes shape-outside: none, a reference box, a gradient, or a basic shape with the components that stand for
- * the defaults left out (the closest-side radii, the center, the margin box, corners of no radius).
+ * Writes shape-outside or clip-path: none, a reference box, a gradient, or a basic shape with the components that
+ * stand for the defaults left out (the closest-side radii, the center, the box omitted names, corners of no radius).
  */
 static int
 computed_shape_outside(
 	const struct css_shape *shape,
+	int omitted,
 	struct wb_units *out)
 {
 	int error;
@@ -5087,13 +5202,82 @@ computed_shape_outside(
 	if (error != 0)
 		return error;
 
-	/* The reference box after it, unless it is the margin box. */
-	if (shape->box == CSS_SHAPE_MARGIN_BOX)
+	/* The reference box after it, unless it is the property's default (omitted). */
+	if (shape->box == omitted)
 		return 0;
 	error = computed_ascii(" ", out);
 	if (error != 0)
 		return error;
 	return computed_name(computed_shape_boxes, 4, shape->box, out);
+}
+
+/* Writes contain: none, strict, content, or its keywords in the order size (or inline-size), layout, style, paint. */
+static int
+computed_contain(
+	unsigned contain,
+	struct wb_units *out)
+{
+	static const struct {
+		unsigned bit;
+		const char *name;
+	} words[] = { { 1U, "size" }, { 16U, "inline-size" }, { 2U, "layout" }, { 8U, "style" }, { 4U, "paint" } };
+	size_t index;
+	int written;
+	int error;
+
+	if (contain == 0U)
+		return computed_ascii("none", out);
+	if (contain == 15U)
+		return computed_ascii("strict", out);
+	if (contain == 14U)
+		return computed_ascii("content", out);
+	written = 0;
+	for (index = 0; index < sizeof(words) / sizeof(words[0]); index++) {
+		/* size covers inline-size. */
+		if ((contain & words[index].bit) == 0U || (words[index].bit == 16U && (contain & 1U) != 0U))
+			continue;
+		error = computed_ascii(written ? " " : "", out);
+		if (error == 0)
+			error = computed_ascii(words[index].name, out);
+		if (error != 0)
+			return error;
+		written = 1;
+	}
+	return 0;
+}
+
+/* Whether an element is one a theme draws when its appearance is auto: a form control, a meter or a progress bar. */
+static int
+computed_control(
+	const struct dom_element *element)
+{
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	return element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_SELECT ||
+	    element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_METER || element->tag == DOM_TAG_PROGRESS;
+}
+
+/* Writes clip: auto, or rect() with its four edges (an auto edge as auto) and ", " between them. */
+static int
+computed_clip(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int side;
+	int error;
+
+	if (!style->clip_rect)
+		return computed_ascii("auto", out);
+	error = computed_ascii("rect(", out);
+	for (side = 0; side < 4 && error == 0; side++) {
+		if (side > 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_length(&style->clip_edges[side], out);
+	}
+	if (error != 0)
+		return error;
+	return computed_ascii(")", out);
 }
 
 /* Writes polygon(): the vertices, x and y, with ", " between them. */

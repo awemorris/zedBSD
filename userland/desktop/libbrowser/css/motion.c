@@ -1862,6 +1862,27 @@ motion_scale(
 }
 
 /*
+ * Makes the channels of an element's record that no animation gives a value forget the values the cascade gave and end their
+ * transitions: the next computation takes its values as the first, and starts no transition from them.
+ */
+static void
+motion_forget(
+	struct motion_record *record)
+{
+	struct motion_channel *channel;
+	int kind;
+
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		channel = &record->channel[kind];
+		if (channel->animated)
+			continue;
+		motion_run_free(channel->run);
+		channel->run = NULL;
+		channel->has_last = 0;
+	}
+}
+
+/*
  * The document's zoom changed since an element's record took its values (a device pixel for a CSS pixel is another): the values
  * the cascade gave last and the ones of a transition that runs are scaled, so that they are the same CSS pixels.  A value only
  * scaled is then the one the cascade gives now, and starts no transition; one the same computation changed (a media query of the
@@ -1893,14 +1914,7 @@ motion_rezoom(
 	}
 	if (error == 0)
 		return;
-	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
-		channel = &record->channel[kind];
-		if (channel->animated)
-			continue;
-		motion_run_free(channel->run);
-		channel->run = NULL;
-		channel->has_last = 0;
-	}
+	motion_forget(record);
 }
 
 /*
@@ -1941,7 +1955,8 @@ motion_seed(
  * Starts, runs and ends the transitions of an element's style, which the cascade just computed.  An element is looked at once it
  * has a transition (a duration or a delay that makes a positive time) for one of the properties or an animation that gives values;
  * it is forgotten when it has none and nothing runs.  The style the element had before (NULL: none) gives the values a first change
- * starts from.
+ * starts from.  A style of display: none is no style to change from: its values are forgotten, and what ran ends, so that the change
+ * that shows the element again starts no transition.
  */
 int
 css_motions_apply(
@@ -1991,6 +2006,12 @@ css_motions_apply(
 				return error;
 		}
 	}
+	/*
+	 * Nothing runs in a style of display: none, nor from one (one computed while the element was not displayed that the table did
+	 * not see too); the values it seeds are forgotten below.
+	 */
+	if (record != NULL && (style->display == CSS_DISPLAY_NONE || (before != NULL && before->display == CSS_DISPLAY_NONE)))
+		motion_forget(record);
 	any = 0;
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
@@ -2011,6 +2032,8 @@ css_motions_apply(
 	if (record == NULL)
 		return 0;
 	record->zoom = style->zoom_base;
+	if (style->display == CSS_DISPLAY_NONE)
+		motion_forget(record);
 
 	/* An animation the style no longer asks for is forgotten (a new one with the same name begins again). */
 	if (!record->anim_seen && record->anim_count > 0) {

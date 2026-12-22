@@ -40,6 +40,7 @@ static int element_hidden_until_found(const struct vm_string *value);
 static int details_open_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int details_open_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int details_toggle_task(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int details_toggle_unqueue(struct bind_window *window, struct dom_element *element, int *found);
 static int element_get_attribute(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_set_attribute(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_remove_attribute(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -915,7 +916,11 @@ cleanup:
 	return 0;
 }
 
-/* Queues one details toggle through the page's existing task timer. */
+/*
+ * Queues a details toggle task as a timer of the browser's own; one that is
+ * queued goes, and the new one at the end of the queue tells of all the
+ * changes since the state before the first.
+ */
 int
 bind_details_queue_toggle(
 	struct bind_window *window,
@@ -926,11 +931,20 @@ bind_details_queue_toggle(
 	vm_value arguments[2];
 	vm_value timer_id;
 	unsigned registered;
+	int was_open;
+	int found;
 	int status;
 
-	/* A pending task delivers the final state once for this element. */
-	if (element->toggle_pending)
-		return 0;
+	/* The state before the first change; a task queued on another window's timers tells of this change too. */
+	was_open = element->toggle_was_open;
+	if (!element->toggle_pending)
+		was_open = dom_attribute_ascii(element, "open") == NULL;
+	else {
+		status = details_toggle_unqueue(window, element, &found);
+		if (status != 0 || !found)
+			return status;
+	}
+	element->toggle_pending = 0;
 	roots[0] = &element->node.cell;
 	roots[1] = NULL;
 	registered = 0U;
@@ -949,9 +963,11 @@ bind_details_queue_toggle(
 	function->data = vm_value_cell(element);
 	arguments[0] = vm_value_cell(function);
 	arguments[1] = vm_value_int32(0);
-	status = bind_set_timeout(window->realm, VM_VALUE_UNDEFINED, arguments, 2U, &timer_id);
-	if (status == 0)
+	status = bind_set_own_timer(window->realm, VM_VALUE_UNDEFINED, arguments, 2U, &timer_id);
+	if (status == 0) {
 		element->toggle_pending = 1;
+		element->toggle_was_open = was_open;
+	}
 
 cleanup:
 	while (registered != 0U) {
@@ -959,6 +975,36 @@ cleanup:
 		vm_heap_remove_root(window->realm->heap, &roots[registered]);
 	}
 	return status;
+}
+
+/* Takes the element's toggle task off the window's timers, if it is there (found: 1). */
+static int
+details_toggle_unqueue(
+	struct bind_window *window,
+	struct dom_element *element,
+	int *found)
+{
+	const struct bind_timer *timer;
+	const struct vm_function *function;
+	vm_value id;
+	vm_value result;
+	size_t index;
+
+	*found = 0;
+	for (index = 0; index < window->timers.count; index++) {
+		timer = wb_vector_at(&window->timers, index);
+		if (!timer->own || timer->animation || !vm_value_is_object(timer->callback) ||
+		    vm_value_as_cell(timer->callback)->type != &vm_function_type)
+			continue;
+		function = (const struct vm_function *)vm_value_as_cell(timer->callback);
+		if (function->native != details_toggle_task || function->data != vm_value_cell(element))
+			continue;
+
+		*found = 1;
+		id = vm_value_number((double)timer->id);
+		return bind_clear_own_timer(window->realm, VM_VALUE_UNDEFINED, &id, 1U, &result);
+	}
+	return 0;
 }
 
 /* Runs after the current script task and sends one non-bubbling toggle. */

@@ -765,9 +765,9 @@ bind_elements_from_point(
 	status = ENOENT;
 	if (view != NULL && !view->detached) {
 		if (view->frame != NULL && view->host.child_elements_at != NULL)
-			status = view->host.child_elements_at(view->host.context, view, point[0], point[1], &hits, &target);
+			status = view->host.child_elements_at(view->host.context, view, point[0], point[1], all, &hits, &target);
 		else if (view->frame == NULL && view->host.elements_at != NULL)
-			status = view->host.elements_at(view->host.context, point[0], point[1], &hits, &target);
+			status = view->host.elements_at(view->host.context, point[0], point[1], all, &hits, &target);
 	}
 	if (status != 0 && status != ENOENT) {
 		wb_vector_release(&hits);
