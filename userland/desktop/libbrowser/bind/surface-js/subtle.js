@@ -15,7 +15,7 @@
   // A TypeError and the errors of the normalization are prefixed with "Failed to execute 'X' on 'SubtleCrypto': ",
   // the errors the operation itself makes are not.
   var call = host.call;
-  var records = new host.WeakMap();
+  var records = host.registry(new host.WeakMap());
 
   // The usages in the order a key lists them, as bits.
   var USAGES = ['encrypt', 'decrypt', 'sign', 'verify', 'deriveKey', 'deriveBits', 'wrapKey', 'unwrapKey'];

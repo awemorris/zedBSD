@@ -543,6 +543,8 @@ struct bind_window {
 	struct vm_object *crypto_object;
 	struct vm_object *subtle_object;
 	struct vm_object *subtle_group;
+	/* A top-level window's: the WeakMap the subtle groups of all the windows of its tree keep their keys' records in (NULL until a group gives it; traced). */
+	struct vm_cell *subtle_registry;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;
@@ -1402,6 +1404,8 @@ int bind_define_operation(struct vm_realm *realm, struct vm_object *object, cons
 int bind_install_prelude(struct bind_window *window);
 /* Gives the function a script group's source evaluates to (bind/surface-js/<name>.js), compiled once for the heap (0, ENOENT for no such group, or an error number). */
 int bind_prelude_group(struct vm_realm *realm, const char *name, vm_value *function);
+/* Gives the top-level window of a frame's window (NULL: none; see bind/prelude.c). */
+int bind_prelude_joint_top(struct vm_realm *realm, struct bind_window *window, struct bind_window **top);
 void bind_requests_release(struct bind_window *window);
 void bind_requests_cancel(struct bind_window *window);
 int bind_follow_hyperlink(struct bind_window *window, struct dom_element *element, int user);
