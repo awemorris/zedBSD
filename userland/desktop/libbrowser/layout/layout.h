@@ -292,7 +292,8 @@ struct layout_box {
 	/*
 	 * The box's own copy of its style, which the layout of the box writes through layout_style_w (style points at it).
 	 * style == own_style: every box has a copy of its own.
-	 * Only a pointer layout_style_w returned writes own_style; ->own_style is written only in layout_style_w, box_new and layout_style_clone.
+	 * Only a pointer layout_style_w returned writes own_style; ->own_style is written only in layout_style_w, box_new and layout_style_clone,
+	 * and in layout_box_patch_paint, which gives a box of a tree that stands the new values of what is painted of it and of its transform.
 	 * A whole copy of a box (the saved box of a placement, a paint's placed and snapped boxes) keeps pointing at the original's own_style, and nothing writes through it.
 	 */
 	struct css_style *own_style;
@@ -623,6 +624,15 @@ struct layout_box {
 	/* How far the box's own transform moved its border box from where the layout placed it: the translation, and the shift a scale the layout did makes. */
 	layout_unit transform_dx;
 	layout_unit transform_dy;
+	/*
+	 * A box with nothing inside that its transform scaled (box_apply_scale): its border widths and content size before
+	 * the scale, which a new transform of a tree that stands is applied to (layout_box_patch_paint).  unscaled is 0 when
+	 * the layout did not scale the box (its sizes are those).
+	 */
+	int unscaled;
+	layout_unit unscaled_border[4];
+	layout_unit unscaled_width;
+	layout_unit unscaled_height;
 	/* What the flex container the box is an item of remembers of its last layout (flex.c; NULL: nothing). */
 	struct layout_memo *memo;
 };
@@ -874,11 +884,13 @@ void layout_replaced_size(struct layout_box *box, layout_unit containing_width, 
 void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
 int layout_is_positioned(const struct layout_box *box);
 int layout_makes_context(const struct layout_box *box);
-/* Tells whether a box of an element can take what a new style of the element paints of it and stay what a layout would make. */
-int layout_box_paint_patchable(const struct layout_box *box, const struct css_style *from);
+/* Tells whether a box of an element can take what a new style of the element paints of it, and its transform, and stay what a layout would make. */
+int layout_box_paint_patchable(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *from);
+/* Tells whether a box's transform is not the one a style of its element has (layout_box_patch_paint moves the box then). */
+int layout_box_transform_differs(const struct layout_box *box, const struct css_style *from);
 /* Tells whether two boxes paint the same values of what layout_box_patch_paint gives a box. */
 int layout_box_paint_same(const struct layout_box *box, const struct layout_box *other);
-/* Gives a box the values a style of its element has of what is painted of it (the box stays what it was made of): 0 or ENOMEM. */
+/* Gives a box the values a style of its element has of what is painted of it, and its transform (the box stays what it was made of, moved and scaled as a layout would): 0 or ENOMEM. */
 int layout_box_patch_paint(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 int layout_is_layered(const struct layout_box *box);
 /* The most clipping boxes a layer is clipped or searched inside of: what the renderers keep (PAINT_CLIP_DEPTH). */

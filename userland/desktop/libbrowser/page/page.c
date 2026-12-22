@@ -73,6 +73,20 @@ struct page_layout_args {
 	int *replaced;
 };
 
+/*
+ * What the boxes of the elements painted differently are given in the tree
+ * that stands (page_paint_patch_work): the page, and what a walk of the tree
+ * found: the boxes of marked elements, how many of them take a new transform,
+ * whether a box of the tree is placed by an anchor, and how many boxes moved.
+ */
+struct page_paint_patch {
+	struct page *page;
+	size_t found;
+	size_t moving;
+	int anchored;
+	size_t moved;
+};
+
 struct page_tree_args {
 	struct page *page;
 	struct layout_tree *tree;
@@ -124,7 +138,7 @@ static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
 static void page_style_painted(void *context, struct dom_element *element);
 static int page_paint_patch_work(void *argument);
-static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, size_t *found);
+static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, struct page_paint_patch *walk);
 static size_t page_paint_marked(const struct dom_document *document);
 static int page_paint_patch_box(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 static int page_paint_patch_texts(struct layout_tree *tree, struct layout_box *box, const struct layout_box *element_box, const struct css_style *from, int depth);
@@ -1419,6 +1433,7 @@ page_layout_run(
 	size_t old_iframes;
 	uint32_t old_transition;
 	uint32_t old_visits;
+	struct page_paint_patch patch;
 	int patched;
 	int gated;
 
@@ -1493,8 +1508,10 @@ page_layout_run(
 	 * of those elements, the ones given new values with them, are not taken from the tree: their marks say so).
 	 */
 	patched = 0;
+	memset(&patch, 0, sizeof(patch));
 	if (gated && (page->document->node.change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U) {
-		error = page_lend(page, page_paint_patch_work, page);
+		patch.page = page;
+		error = page_lend(page, page_paint_patch_work, &patch);
 		if (error == 0)
 			patched = 1;
 		else
@@ -1581,6 +1598,10 @@ page_layout_run(
 		page_styles_settle(page);
 		if (patched || css_motions_running(page->motions))
 			page_animations_sync(page);
+
+		/* A box that a new transform moved moves what an observer watches (a failure for memory only loses this evaluation). */
+		if (patch.moved != 0U)
+			page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
 		dom_changes_clear_layout(page->document);
 		page->layout_gated = 1;
 		page->cache.gated++;
@@ -3652,26 +3673,29 @@ static int
 page_paint_patch_work(
 	void *argument)
 {
+	struct page_paint_patch *walk;
 	struct page *page;
 	struct layout_tree *tree;
 	size_t marked;
-	size_t found;
 	int error;
 
 	/* How many elements are marked. */
-	page = argument;
+	walk = argument;
+	page = walk->page;
 	tree = &page->previous_layout;
 	marked = page_paint_marked(page->document);
 
-	/* Each has one box, which can take its values. */
-	error = page_paint_patch_walk(page, tree, 0, &found);
+	/* Each has one box, which can take its values; none takes a new transform in a tree an anchor places a box in (the anchor may be in what moves). */
+	error = page_paint_patch_walk(page, tree, 0, walk);
 	if (error != 0)
 		return error;
-	if (found != marked)
+	if (walk->found != marked)
+		return EAGAIN;
+	if (walk->moving != 0U && walk->anchored)
 		return EAGAIN;
 
 	/* The boxes take them. */
-	error = page_paint_patch_walk(page, tree, 1, &found);
+	error = page_paint_patch_walk(page, tree, 1, walk);
 	if (error != 0)
 		return error;
 
@@ -3715,18 +3739,20 @@ page_paint_marked(
 
 /*
  * Walks every box of a tree for the boxes of elements marked as painted
- * differently, and counts them in found: looks at each (patch 0: whether it
- * can take its element's kept style's values; EAGAIN when not, or when the
- * element's kept style is stale) or gives it them (patch 1).  The walk keeps
- * the siblings it has yet to visit on a stack of the depth the layout builds
- * to; a tree deeper than that is not walked whole (EAGAIN).
+ * differently, and counts them in the walk's found: looks at each (patch 0:
+ * whether it can take its element's kept style's values; EAGAIN when not, or
+ * when the element's kept style is stale), counting the ones that take a new
+ * transform and noting a box placed by an anchor, or gives them the values
+ * (patch 1), counting the ones that move.  The walk keeps the siblings it
+ * has yet to visit on a stack of the depth the layout builds to; a tree
+ * deeper than that is not walked whole (EAGAIN).
  */
 static int
 page_paint_patch_walk(
 	struct page *page,
 	struct layout_tree *tree,
 	int patch,
-	size_t *found)
+	struct page_paint_patch *walk)
 {
 	struct layout_box *pending[LAYOUT_DEPTH_MAX + 1];
 	const struct css_style *from;
@@ -3735,17 +3761,28 @@ page_paint_patch_walk(
 	int error;
 
 	/* Each box, children first, then the next of its parent's. */
-	*found = 0;
+	walk->found = 0;
+	walk->moving = 0;
+	walk->anchored = 0;
+	walk->moved = 0;
 	depth = 0;
 	box = tree->root;
 	while (box != NULL) {
+		if (box->anchored || box->anchor_box != NULL)
+			walk->anchored = 1;
 		if (box->node_element && box->node != NULL && (box->node->change & DOM_CHANGED_PAINT) != 0U) {
-			(*found)++;
+			walk->found++;
 			from = css_engine_kept_style(page->css, (const struct dom_element *)box->node);
 			if (from == NULL)
 				return EAGAIN;
-			if (!patch && !layout_box_paint_patchable(box, from))
+			if (!patch && !layout_box_paint_patchable(tree, box, from))
 				return EAGAIN;
+			if (layout_box_transform_differs(box, from)) {
+				if (patch)
+					walk->moved++;
+				else
+					walk->moving++;
+			}
 			if (patch) {
 				error = page_paint_patch_box(page, tree, box, from);
 				if (error != 0)
@@ -3783,11 +3820,16 @@ page_paint_patch_box(
 {
 	int error;
 
-	/* The text boxes first, compared with the box's values before it takes the new ones. */
+	/*
+	 * The text boxes first, compared with the box's values before it takes the new ones.  A shadow host's are of the text its
+	 * slots were given (the slot's style, the default one's display: contents putting them under the host's box).
+	 */
 	(void)page;
-	error = page_paint_patch_texts(tree, box, box, from, 0);
-	if (error != 0)
-		return error;
+	if (((const struct dom_element *)box->node)->shadow_root == NULL) {
+		error = page_paint_patch_texts(tree, box, box, from, 0);
+		if (error != 0)
+			return error;
+	}
 
 	/* The box itself. */
 	error = layout_box_patch_paint(tree, box, from);
