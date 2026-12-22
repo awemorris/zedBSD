@@ -203,7 +203,7 @@ static void gpu_pass_split(struct paint_gpu *gpu, VkImageLayout final_layout);
 static size_t gpu_commands_run(struct paint_gpu *gpu, VkCommandBuffer commands, const struct wb_vector *list, size_t first, VkExtent2D extent);
 static int gpu_region(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, VkExtent2D extent, int *first_x, int *first_y, int *width, int *height);
 static int gpu_stage_backdrop(struct gpu_stager *stager, const struct paint_item *item, layout_unit item_scroll, const struct paint_clip *clip, int *outcome);
-static int gpu_span_away(const struct paint_list *list, const struct paint_span *span, const struct paint_scroll *scroll, VkExtent2D extent);
+static int gpu_span_away(const struct paint_list *list, const struct paint_span *span, const struct paint_scroll *scroll, float first, float last);
 static VkResult gpu_descriptors(struct paint_gpu *gpu);
 static VkResult gpu_atlas(struct paint_gpu *gpu, uint32_t size);
 static void gpu_atlas_free(struct paint_gpu *gpu);
@@ -536,6 +536,7 @@ gpu_prefetch_textures(
 	float value;
 	size_t index;
 	size_t limit;
+	size_t span;
 	size_t end;
 	int pass;
 
@@ -581,7 +582,17 @@ gpu_prefetch_textures(
 		clips.top[0] = -1e30f;
 		clips.right[0] = 1e30f;
 		clips.bottom[0] = 1e30f;
+		span = 0;
 		for (index = 0; index < list->items.count; index++) {
+			/* A run of items that draws only above or below the screen looked at holds none of its images (it leaves the clips as it found them). */
+			if (list->spans != NULL) {
+				while (span < list->span_count && list->spans[span].end <= index)
+					span++;
+				if (span < list->span_count && list->spans[span].first == index && gpu_span_away(list, &list->spans[span], scroll, top, bottom)) {
+					index = list->spans[span].end - 1U;
+					continue;
+				}
+			}
 			item = wb_vector_at(&list->items, index);
 
 			/* A group drawn as a picture is left to the frame that draws it (one that changes nothing is only its items). */
@@ -2788,7 +2799,7 @@ gpu_stage(
 		if (stager.depth == 0 && list->spans != NULL) {
 			while (span < list->span_count && list->spans[span].end <= index)
 				span++;
-			if (span < list->span_count && list->spans[span].first == index && gpu_span_away(list, &list->spans[span], scroll, extent)) {
+			if (span < list->span_count && list->spans[span].first == index && gpu_span_away(list, &list->spans[span], scroll, 0.0f, (float)extent.height)) {
 				index = list->spans[span].end - 1U;
 				continue;
 			}
@@ -2956,16 +2967,18 @@ failed:
 }
 
 /*
- * Tells whether a run of a list's items draws nothing in a target: every row
- * it can draw in is above or below it at the run's scroll (a pixel of
- * margin each way for the renderers' rounding).
+ * Tells whether a run of a list's items draws nothing in the rows of a
+ * target from first to last (in its pixels; the target itself is from 0 to
+ * its height): every row it can draw in is above or below them at the run's
+ * scroll (a pixel of margin each way for the renderers' rounding).
  */
 static int
 gpu_span_away(
 	const struct paint_list *list,
 	const struct paint_span *span,
 	const struct paint_scroll *scroll,
-	VkExtent2D extent)
+	float first,
+	float last)
 {
 	layout_unit item_scroll;
 	float top;
@@ -2979,7 +2992,7 @@ gpu_span_away(
 	item_scroll = paint_item_scroll(scroll, wb_vector_at(&list->items, span->first));
 	top = (float)(span->top - item_scroll) / (float)LAYOUT_UNIT;
 	bottom = (float)(span->bottom - item_scroll) / (float)LAYOUT_UNIT;
-	return bottom < -1.0f || top > (float)extent.height + 1.0f;
+	return bottom < first - 1.0f || top > last + 1.0f;
 }
 
 /* Hashes pixels: 64-bit FNV-1a over each pixel as one word. */
