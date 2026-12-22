@@ -867,17 +867,38 @@ layout_is_layered(
 
 /*
  * Tells whether a box is an inline replaced box (an image, a frame or a
- * control in its line) that is relatively or stickily positioned: it is
- * painted in its own turn as a positioned box is, where its line put it.
+ * control in its line) or an inline box that is relatively or stickily
+ * positioned: it is painted in its own turn as a positioned box is, where its
+ * lines put it.  A part of an inline box cut around its blocks that stands
+ * between them is painted with the cut box (a block of its own) instead.
  * https://drafts.csswg.org/css2/#elaborate-stacking-contexts
  */
 static int
 box_positioned_replaced(
 	const struct layout_box *box)
 {
-	if (box->kind != LAYOUT_REPLACED)
+	if (box->kind != LAYOUT_REPLACED && (box->kind != LAYOUT_INLINE || box->split_part == 3))
 		return 0;
 	return box->style->position == CSS_POSITION_RELATIVE || box->style->position == CSS_POSITION_STICKY;
+}
+
+/*
+ * Finds the innermost positioned inline box around a piece of a block's lines
+ * (the piece itself when it is one), up to the block: the layer whose turn
+ * paints the piece, or NULL when the block's own painting does.
+ */
+const struct layout_box *
+layout_line_layer(
+	const struct layout_box *piece,
+	const struct layout_box *block)
+{
+	const struct layout_box *node;
+
+	for (node = piece->kind == LAYOUT_INLINE ? piece : piece->parent; node != NULL && node != block && node->kind == LAYOUT_INLINE; node = node->parent) {
+		if (layout_is_layered(node))
+			return node;
+	}
+	return NULL;
 }
 
 /* The position of a box out of the flow (what it escapes up to its containing block), else 0. */

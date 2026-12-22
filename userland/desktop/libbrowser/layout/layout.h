@@ -1028,6 +1028,8 @@ int layout_box_paint_same(const struct layout_box *box, const struct layout_box 
 /* Gives a box the values a style of its element has of what is painted of it, and its transform (the box stays what it was made of, moved and scaled as a layout would): 0 or ENOMEM. */
 int layout_box_patch_paint(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 int layout_is_layered(const struct layout_box *box);
+/* The innermost positioned inline box around a piece of a block's lines up to the block, whose turn paints it (NULL: the block's painting). */
+const struct layout_box *layout_line_layer(const struct layout_box *piece, const struct layout_box *block);
 /* The most clipping boxes a layer is clipped or searched inside of: what the renderers keep (PAINT_CLIP_DEPTH). */
 #define LAYOUT_CLIP_DEPTH	64
 int layout_z_index_applies(const struct layout_box *box);
