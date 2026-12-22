@@ -2233,10 +2233,98 @@ test_lower_overaligned_slot(void)
 		"1: RET mask=1",
 		NULL
 	};
+	static const char *const stack_ir[] = {
+		"agg A0 size 32 align 32",
+		"func $f global (blk A0 s0) -> void {",
+		"  slot s0 size 32 align 32 taken",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const stack_expected[] = {
+		"0: LEA v0.8, [s0+0].8",
+		"0: ADD v0.8, $31",
+		"0: AND v0.8, $-32",
+		"0: MOV v1.8, [%rbp+16].8",
+		"0: MOV [v0+0].8, v1.8",
+		"0: MOV v1.8, [%rbp+24].8",
+		"0: MOV [v0+8].8, v1.8",
+		"0: MOV v1.8, [%rbp+32].8",
+		"0: MOV [v0+16].8, v1.8",
+		"0: MOV v1.8, [%rbp+40].8",
+		"0: MOV [v0+24].8, v1.8",
+		"0: JMP b1",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const ms_ir[] = {
+		"agg A0 size 32 align 32",
+		"agg A1 size 8 align 64 leaves 0:i64",
+		"func $f global msabi (blk A0 s0, blk A1 s1, i64 v1, i64 v2, blk A0 s2, blk A1 s3) -> void {",
+		"  slot s0 size 32 align 32 taken",
+		"  slot s1 size 8 align 64 taken",
+		"  slot s2 size 32 align 32 taken",
+		"  slot s3 size 8 align 64 taken",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const ms_expected[] = {
+		"0: MOV v2.8, %rcx.8",
+		"0: LEA v3.8, [s1+0].8",
+		"0: ADD v3.8, $63",
+		"0: AND v3.8, $-64",
+		"0: MOV [v3+0].8, %rdx.8",
+		"0: MOV v0.8, %r8.8",
+		"0: MOV v1.8, %r9.8",
+		"0: LEA v4.8, [s0+0].8",
+		"0: ADD v4.8, $31",
+		"0: AND v4.8, $-32",
+		"0: MOV v5.8, [v2+0].8",
+		"0: MOV [v4+0].8, v5.8",
+		"0: MOV v5.8, [v2+8].8",
+		"0: MOV [v4+8].8, v5.8",
+		"0: MOV v5.8, [v2+16].8",
+		"0: MOV [v4+16].8, v5.8",
+		"0: MOV v5.8, [v2+24].8",
+		"0: MOV [v4+24].8, v5.8",
+		"0: MOV v6.8, [%rbp+48].8",
+		"0: LEA v7.8, [s2+0].8",
+		"0: ADD v7.8, $31",
+		"0: AND v7.8, $-32",
+		"0: MOV v8.8, [v6+0].8",
+		"0: MOV [v7+0].8, v8.8",
+		"0: MOV v8.8, [v6+8].8",
+		"0: MOV [v7+8].8, v8.8",
+		"0: MOV v8.8, [v6+16].8",
+		"0: MOV [v7+16].8, v8.8",
+		"0: MOV v8.8, [v6+24].8",
+		"0: MOV [v7+24].8, v8.8",
+		"0: LEA v9.8, [s3+0].8",
+		"0: ADD v9.8, $63",
+		"0: AND v9.8, $-64",
+		"0: MOV v10.8, [%rbp+56].8",
+		"0: MOV [v9+0].8, v10.8",
+		"0: JMP b1",
+		"1: RET mask=0",
+		NULL
+	};
 	struct fixture fx;
 
 	/* The parameter is rebuilt and the slot read at rounded addresses, never at a constant offset from rbp. */
 	expect_function("over-aligned slots", ir, "f", -1, expected);
+
+	/* An aggregate in memory on the caller's stack is copied to the rounded address of its slot. */
+	expect_function("over-aligned parameter on the stack", stack_ir, "f", -1, stack_expected);
+
+	/*
+	 * In the Microsoft convention, an aggregate of 8 bytes in a register or on the stack, and one passed by
+	 * address in a register or on the stack, are each copied to the rounded address of its slot.  No C type has
+	 * 8 bytes aligned to 64, but such an aggregate takes the paths of those of 8 bytes.
+	 */
+	expect_function("over-aligned parameters of the Microsoft convention", ms_ir, "f", -1, ms_expected);
 
 	/* Each slot keeps the frame's alignment and grows by its alignment less 16. */
 	fixture_parse(&fx, ir);

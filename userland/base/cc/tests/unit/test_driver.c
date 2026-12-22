@@ -2918,8 +2918,9 @@ test_runtime_lowering_end_to_end(void)
 
 /*
  * Checks that a parameter, an argument and a returned value of a type aligned
- * above 16 compile on every target: their frame slots get the 16 the stack
- * keeps, as a declared automatic object of such a type is an error.
+ * above 16 compile on every target: their frame slots get the alignment of
+ * the type on x86_64 and the 16 the stack keeps elsewhere, as a declared
+ * automatic object of such a type is an error.
  */
 static void
 test_overaligned_slots_end_to_end(void)
