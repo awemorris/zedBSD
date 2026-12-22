@@ -38,6 +38,8 @@ static void mark_symbol(const struct ir_module *module, uint32_t symbol, unsigne
 static void mark_operand(const struct ir_module *module, const struct ir_operand *operand, unsigned char *referenced, struct zc_vec *worklist);
 static int is_discardable_definition(const struct ir_symbol *symbol);
 static int verify_symbols(const struct ir_module *module, const struct cg_func *machine, struct zc_diag *diag);
+static int check_general_regs(const struct ir_func *func, const char *name, struct zc_diag *diag);
+static int agg_has_float(const struct ir_agg *agg);
 
 /*
  * Returns the code generator of arch, or NULL when the tools have none for it.
@@ -246,11 +248,20 @@ compile_function(
 	machine.section = entry->section;
 	zc_buf_init(&text);
 
-	/* Lowers the function into machine form: the calling convention and the instruction selection. */
+	/* Code that keeps to the general registers has no floating-point value. */
 	failed = 0;
-	status = ops->lower_function(&machine, module, entry->func, diag);
-	if (status != 0)
-		failed = 1;
+	if ((module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0) {
+		status = check_general_regs(entry->func, entry->name, diag);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* Lowers the function into machine form: the calling convention and the instruction selection. */
+	if (!failed) {
+		status = ops->lower_function(&machine, module, entry->func, diag);
+		if (status != 0)
+			failed = 1;
+	}
 
 	/* Checks what the target produced before anything relies on it. */
 	if (!failed) {
@@ -276,7 +287,7 @@ compile_function(
 	/* A function that asked for every callee-saved register to be saved has the prologue save them all. */
 	if (!failed && entry->func->saves_all_callee_saved) {
 		for (class_number = 0;
-		     class_number < ops->class_count;
+		     class_number < ops->class_count && (class_number == 0 || (module->features & ZC_FEAT_GENERAL_REGS_ONLY) == 0);
 		     class_number++)
 			machine.used_callee_saved |= ops->classes[class_number].callee_saved;
 	}
@@ -579,4 +590,68 @@ verify_symbols(
 
 	/* Succeeded: every symbol operand names a symbol of the module. */
 	return 0;
+}
+
+/* Tells whether an aggregate passed by value has a floating-point member: 1 or 0. */
+static int
+agg_has_float(
+	const struct ir_agg *agg)
+{
+	unsigned index;
+
+	if (agg == NULL)
+		return 0;
+	for (index = 0; index < agg->leaf_count; index++) {
+		if (ir_type_is_float(agg->leaves[index].type))
+			return 1;
+	}
+	return 0;
+}
+
+/* Refuses a function that needs a floating-point register under -mgeneral-regs-only: 0, or -1 after a diagnostic. */
+static int
+check_general_regs(
+	const struct ir_func *func,
+	const char *name,
+	struct zc_diag *diag)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	const struct ir_param *param;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned number;
+
+	if (ir_type_is_float(func->ret_type) || agg_has_float(func->ret_agg)) {
+		zc_error(diag, NULL, "%s: a floating-point result is not allowed with -mgeneral-regs-only", name);
+		return -1;
+	}
+	for (number = 0; number < func->params.count; number++) {
+		param = ir_param_at(func, number);
+		if (ir_type_is_float(param->type) || agg_has_float(param->agg)) {
+			zc_error(diag, NULL, "%s: a floating-point parameter is not allowed with -mgeneral-regs-only", name);
+			return -1;
+		}
+	}
+	for (block_number = 0; block_number < ir_block_count(func); block_number++) {
+		block = ir_block_at(func, block_number);
+		for (inst_number = 0; inst_number < ir_inst_count(block); inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (ir_type_is_float(inst->type) || ir_type_is_float(inst->from_type) || agg_has_float(inst->agg))
+				goto refused;
+			if (inst->op != IR_CALL)
+				continue;
+			if (ir_type_is_float(inst->call->ret_type) || agg_has_float(inst->call->ret_agg))
+				goto refused;
+			for (number = 0; number < inst->call->arg_count; number++) {
+				if (ir_type_is_float(inst->call->args[number].type) || agg_has_float(inst->call->args[number].agg))
+					goto refused;
+			}
+		}
+	}
+	return 0;
+
+refused:
+	zc_error(diag, &inst->loc, "%s: floating-point code is not allowed with -mgeneral-regs-only", name);
+	return -1;
 }

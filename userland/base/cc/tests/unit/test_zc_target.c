@@ -150,7 +150,7 @@ test_new_rows(void)
 			{ 1, 2, 4, 4, 4, 4, 4, 4, 4 },
 			1, ZC_CT_INT, 1, ZC_FP_BINARY64, 16, 3, 0, 0x400000UL, 0, "/lib/ld.so",
 			ZC_ELFCLASS32, 0, 1, ZC_CT_INT, 0,
-			ZC_FEAT_SOFT_FLOAT | ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686, 48
+			ZC_FEAT_SOFT_FLOAT | ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686 | ZC_FEAT_GENERAL_REGS_ONLY, 48
 		},
 		/* ppc32: char unsigned; long long and double aligned to 8; ELF32 big endian RELA. */
 		{
@@ -210,7 +210,7 @@ test_existing_rows(void)
 		CHECK(table[index]->rel_objects == 0);
 		CHECK_U64(table[index]->size_type, ZC_CT_LONG);
 		CHECK_U64(table[index]->default_features, 0);
-		CHECK_U64(table[index]->allowed_features, 0);
+		CHECK_U64(table[index]->allowed_features, table[index]->arch == ZC_ARCH_RISCV64 ? 0 : ZC_FEAT_GENERAL_REGS_ONLY);
 		CHECK_I64(table[index]->atomic_align_to_size, 1);
 	}
 }

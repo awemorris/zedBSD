@@ -302,7 +302,7 @@ static void parse_default_flags(struct ccd_options *options, struct parse_state 
 static int machine_word_applies(const struct parse_state *state, const struct machine_word *word, const struct zc_target *target);
 static void apply_machine_words(struct ccd_options *options, const struct parse_state *state, struct zc_diag *diag);
 static int apply_machine_word(const struct zc_target *target, const char *word, unsigned *features, struct zc_diag *diag);
-static int apply_lp64_word(const struct zc_target *target, const char *word, struct zc_diag *diag);
+static int apply_lp64_word(const struct zc_target *target, const char *word, unsigned *features, struct zc_diag *diag);
 static int apply_i386_word(const char *word, unsigned *features, struct zc_diag *diag);
 static int apply_ppc32_word(const char *word, struct zc_diag *diag);
 static int apply_ppc64_word(const char *word, struct zc_diag *diag);
@@ -1644,7 +1644,7 @@ apply_machine_word(
 	}
 
 	/* x86_64, arm64 and riscv64. */
-	status = apply_lp64_word(target, word, diag);
+	status = apply_lp64_word(target, word, features, diag);
 	return status;
 }
 
@@ -1653,6 +1653,7 @@ static int
 apply_lp64_word(
 	const struct zc_target *target,
 	const char *word,
+	unsigned *features,
 	struct zc_diag *diag)
 {
 	int matched;
@@ -1682,6 +1683,17 @@ apply_lp64_word(
 		else
 			zc_error(diag, NULL, "`%s' is not supported: the target is 64 bit with hardware floating point", word);
 		return -1;
+	}
+
+	/* Code that keeps out of the floating-point and vector registers (x86_64 and arm64). */
+	different = strcmp(word, "-mgeneral-regs-only");
+	if (different == 0) {
+		if (target->arch == ZC_ARCH_RISCV64) {
+			zc_error(diag, NULL, "`%s' is not supported for riscv64", word);
+			return -1;
+		}
+		*features |= ZC_FEAT_GENERAL_REGS_ONLY;
+		return 0;
 	}
 
 	/* The 64-bit targets have hardware floating point only. */
@@ -1771,6 +1783,13 @@ apply_i386_word(
 	different = strcmp(word, "-m80387");
 	if (different == 0) {
 		*features &= ~ZC_FEAT_SOFT_FLOAT;
+		return 0;
+	}
+
+	/* Code that keeps out of the floating-point registers. */
+	different = strcmp(word, "-mgeneral-regs-only");
+	if (different == 0) {
+		*features |= ZC_FEAT_GENERAL_REGS_ONLY;
 		return 0;
 	}
 

@@ -3100,6 +3100,46 @@ test_lower_alloca(void)
 	fixture_close(&fx);
 }
 
+/* Checks that a variadic function lowered with no floating-point register allowed saves none of them, and starts va_start with the registers used up. */
+static void
+test_lower_vastart_general_regs_only(void)
+{
+	static const char *const variadic_ir[] = {
+		"func $f global (i32 v1, ...) -> i32 {",
+		"  slot s0 size 24 align 8 taken \"ap\"",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  vastart [v2]",
+		"  v3 = vaarg.i32 [v2]",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	struct zc_buf actual;
+	const char *text;
+
+	/* The same function as the integer case of the lowering above, with the features set before it is lowered. */
+	fixture_parse(&fx, variadic_ir);
+	if (fx.parsed) {
+		fx.module.features |= ZC_FEAT_GENERAL_REGS_ONLY;
+		fixture_lower(&fx, "f");
+	}
+	if (fx.lowered) {
+		zc_buf_init(&actual);
+		print_function(&actual, &fx.module, &fx.func);
+		zc_buf_putc(&actual, 0);
+		text = (const char *)actual.data;
+
+		/* The six general registers are saved, no XMM register is, and the first floating-point offset is the end of the save area. */
+		CHECK(strstr(text, "MOV [s1+40].8, %r9.8") != NULL);
+		CHECK(strstr(text, "MOVAPS") == NULL);
+		CHECK(strstr(text, "[v1+4].4, $176") != NULL);
+		zc_buf_free(&actual);
+	}
+	fixture_close(&fx);
+}
+
 /* Checks lower vastart vaarg int: va_start fills the four fields; va_arg takes from the registers or the stack, joining after. */
 static void
 test_lower_vastart_vaarg_int(void)
@@ -4516,6 +4556,7 @@ main(void)
 	test_lower_memcpy_inline_and_call();
 	test_lower_alloca();
 	test_lower_vastart_vaarg_int();
+	test_lower_vastart_general_regs_only();
 	test_operand_info_every_opcode();
 	test_successors();
 	test_register_classes();

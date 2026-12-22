@@ -81,6 +81,7 @@ struct zc_target {
 #define ZC_FEAT_PPC_FSQRT	0x0010U	/* the optional fsqrt (970); not used by C89 code */
 #define ZC_FEAT_M68K_040	0x0020U	/* 68040 FPU subset: no FINTRZ and the other trapped instructions */
 #define ZC_FEAT_M68K_881	0x0040U	/* a 68881/68882 coprocessor with a 68030 */
+#define ZC_FEAT_GENERAL_REGS_ONLY	0x0080U	/* no floating-point or vector register (-mgeneral-regs-only) */
 
 /*
  * The targets.  Each is an object of its own, so that constant tables

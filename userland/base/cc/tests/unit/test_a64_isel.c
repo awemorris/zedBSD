@@ -1851,6 +1851,47 @@ test_a64_lower_vastart_vaarg_int(void)
 	expect_function("int", ir, "f", expected);
 }
 
+/* Checks that a variadic function lowered with no floating-point register allowed saves none of them, and has no V save area to point at. */
+static void
+test_a64_lower_vastart_general_regs_only(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i32 v1, ...) -> i32 {",
+		"  slot s0 size 32 align 8 taken \"ap\"",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  vastart [v2]",
+		"  v3 = vaarg.i32 [v2]",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	struct zc_buf actual;
+	const char *text;
+
+	/* The same function as the integer case of the lowering above, with the features set before it is lowered. */
+	fixture_parse(&fx, ir);
+	if (fx.parsed) {
+		fx.module.features |= ZC_FEAT_GENERAL_REGS_ONLY;
+		fixture_lower(&fx, "f");
+	}
+	if (fx.lowered) {
+		zc_buf_init(&actual);
+		print_function(&actual, &fx.module, &fx.func);
+		zc_buf_putc(&actual, 0);
+		text = (const char *)actual.data;
+
+		/* The eight x registers are saved and no V register is; the V top and the V offset of the list are zero. */
+		CHECK(strstr(text, "STR %x7.8, [s1+56].8") != NULL);
+		CHECK(strstr(text, "STR_FP") == NULL);
+		CHECK(strstr(text, "STR %xzr.8, [v1+16].8") != NULL);
+		CHECK(strstr(text, "STR %xzr.4, [v1+28].4") != NULL);
+		zc_buf_free(&actual);
+	}
+	fixture_close(&fx);
+}
+
 /* Checks lower vaarg hfa: the members of a floating-point aggregate are 16 bytes apart in the save area and contiguous on the stack. */
 static void
 test_a64_lower_vaarg_hfa(void)
@@ -4873,6 +4914,7 @@ main(void)
 	test_a64_lower_memcpy_inline_and_call();
 	test_a64_lower_alloca();
 	test_a64_lower_vastart_vaarg_int();
+	test_a64_lower_vastart_general_regs_only();
 	test_a64_lower_vaarg_hfa();
 	test_a64_lower_vaarg_passed_list();
 	test_a64_lower_copy_const_branch();

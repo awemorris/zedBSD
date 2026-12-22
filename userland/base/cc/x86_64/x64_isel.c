@@ -1021,7 +1021,7 @@ x64_lower_entry(
 			x64_emit2(isel, X64_MOV, cg_opd_slot(slot, 8 * (int64_t)number, 8), cg_opd_reg(x64_gp_argument_registers[number], 8));
 
 		for (number = 0;
-		     number < 8;
+		     number < 8 && (isel->module->features & ZC_FEAT_GENERAL_REGS_ONLY) == 0;
 		     number++)
 			x64_emit2(isel, X64_MOVAPS, cg_opd_slot(slot, X64_SAVE_AREA_SSE_OFFSET + 16 * (int64_t)number, 16), cg_opd_reg(x64_sse_argument_registers[number], 16));
 	}
@@ -3779,6 +3779,8 @@ x64_lower_vastart(
 	/* The first unnamed general argument is at the offset past the registers the named ones use. */
 	gp_offset = 8 * (int64_t)isel->params.gp_used;
 	fp_offset = (int64_t)X64_SAVE_AREA_SSE_OFFSET + 16 * (int64_t)isel->params.sse_used;
+	if ((isel->module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
+		fp_offset = (int64_t)X64_SAVE_AREA_SIZE;
 	x64_emit2(isel, X64_MOV, x64_memory_at(&list, 0, 4), cg_opd_imm(gp_offset, 4));
 	x64_emit2(isel, X64_MOV, x64_memory_at(&list, 4, 4), cg_opd_imm(fp_offset, 4));
 
