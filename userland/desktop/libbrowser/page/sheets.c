@@ -96,6 +96,8 @@ struct page_sheet {
 	int referrer_policy;
 	/* Until its request is sent, the window of the frame document that first named it, its referrer (NULL: the page's). */
 	struct bind_window *window;
+	/* The page's preload of it it waits for, which has not ended (NULL for none). */
+	struct page_prefetched *waiting_on;
 };
 
 /*
@@ -200,7 +202,7 @@ page_sheets_pending(
 	/* Any entry with a request under way. */
 	for (index = 0; index < page->sheets.count; index++) {
 		entry = *(struct page_sheet *const *)wb_vector_at(&page->sheets, index);
-		if ((entry->request != NULL || entry->deferred) && entry->top)
+		if ((entry->request != NULL || entry->deferred || entry->waiting_on != NULL) && entry->top)
 			return 1;
 	}
 
@@ -247,7 +249,7 @@ page_sheets_blocking(
 	/* Any blocking entry with a request under way. */
 	for (index = 0; index < page->sheets.count; index++) {
 		entry = *(struct page_sheet *const *)wb_vector_at(&page->sheets, index);
-		if (entry->request != NULL && entry->blocking)
+		if ((entry->request != NULL || entry->waiting_on != NULL) && entry->blocking)
 			return 1;
 	}
 
@@ -950,6 +952,7 @@ sheets_external(
 	struct page_sheet **found)
 {
 	const struct page_prefetched *ahead;
+	struct page_prefetched *taken;
 	const struct net_send *with;
 	struct page_sheet *entry;
 	struct net_response response;
@@ -989,10 +992,23 @@ sheets_external(
 		ahead = page_prefetched_find(page, entry->location);
 	else
 		ahead = page_prefetched_find_cors(page, entry->location, entry->mode, entry->origin.text);
+
+	/* Else a preload of the sheet in its mode (one still on its way is waited for). */
+	taken = NULL;
+	if (ahead == NULL)
+		taken = page_preload_take(page, entry->location, NET_FETCH_STYLE, entry->mode, entry->mode != PAGE_CORS_NONE ? entry->origin.text : NULL, 1);
+	if (taken != NULL)
+		ahead = taken;
 	remote = net_loader_takes(entry->location);
 	with = sheets_send(entry, &send, header, sizeof(header));
-	if (ahead != NULL) {
+	if (taken != NULL && taken->pending) {
+		/* Its end parses the sheet (page_sheets_preload_end). */
+		entry->waiting_on = taken;
+		taken->sheet_waiter = entry;
+	} else if (ahead != NULL) {
 		error = sheets_take_ahead(page, entry, ahead);
+		if (taken != NULL)
+			wb_buffer_release(&taken->bytes);
 		if (error == ENOMEM) {
 			sheets_free(entry);
 			return error;
@@ -1309,6 +1325,50 @@ sheets_arrived(
 }
 
 /*
+ * Ends a sheet's wait for the page's preload of it: parsed with the checks
+ * of one that arrived when it came (its bytes are given up then), fetched by
+ * the sheet itself when it ended badly (or was let go).  The page is styled
+ * again with it.
+ */
+void
+page_sheets_preload_end(
+	struct page_sheet *entry,
+	struct page_prefetched *ahead)
+{
+	struct page *page;
+	int error;
+
+	/* The sheet waits no longer. */
+	page = entry->page;
+	entry->waiting_on = NULL;
+
+	/* One that ended badly: the sheet's own fetch (one that cannot start failed). */
+	if (ahead->error != 0 || ahead->status < 200 || ahead->status > 299) {
+		error = EINVAL;
+		if (page->loader != NULL) {
+			entry->client = page_client(page);
+			error = sheets_request(page, entry);
+		}
+		if (error == 0)
+			return;
+	} else {
+		/* One that came: parsed, then given up; the sheets it imports start on their way. */
+		error = sheets_take_ahead(page, entry, ahead);
+		wb_buffer_release(&ahead->bytes);
+		if (error == 0)
+			sheets_fetch_imports(page, entry);
+	}
+	if (error != 0)
+		entry->failed = 1;
+
+	/* The page is styled again with it. */
+	if (entry->frame)
+		page->frame_sheets_generation++;
+	if (entry->top)
+		page->sheets_generation++;
+}
+
+/*
  * Parses a sheet the view fetched ahead, with the checks of one that
  * arrived (sheets_arrived): the fetch succeeded with a 2xx status, a CORS
  * one's response lets the asking origin read it, and in a standards-mode
@@ -1452,8 +1512,12 @@ static void
 sheets_free(
 	struct page_sheet *entry)
 {
-	/* The fetch under way is cancelled (its callback is not called). */
+	/* The fetch under way is cancelled (its callback is not called), and a preload it waits for forgets it. */
 	net_request_cancel(entry->request);
+	if (entry->waiting_on != NULL) {
+		entry->waiting_on->sheet_waiter = NULL;
+		entry->waiting_on->used = 0;
+	}
 	css_sheet_destroy(entry->sheet);
 	free(entry->text);
 	free(entry->location);
@@ -1815,7 +1879,7 @@ sheets_frame_walk(
 		/* Still on its way: itself, or a sheet it imports. */
 		if (mode == SHEETS_FRAME_PENDING) {
 			failed = 0;
-			if (entry->request != NULL || entry->deferred || !sheets_imports_settled(page, entry, 1, &failed))
+			if (entry->request != NULL || entry->deferred || entry->waiting_on != NULL || !sheets_imports_settled(page, entry, 1, &failed))
 				*pending = 1;
 		}
 

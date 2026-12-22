@@ -102,6 +102,8 @@ struct page_font {
 	int held;
 	struct page *page;
 	struct net_request *request;
+	/* The page's preload of its source it waits for, which has not ended (NULL for none). */
+	struct page_prefetched *waiting_on;
 	/* A frame document's face: the referrer its fetches carry (NULL: none) and its policy, as the document gave them when it was declared. */
 	int framed;
 	char *referrer;
@@ -1047,6 +1049,7 @@ fonts_start(
 	struct page_font *font)
 {
 	struct net_send send;
+	struct page_prefetched *taken;
 	struct page *page;
 	struct wb_buffer bytes;
 	const char *location;
@@ -1065,8 +1068,20 @@ fonts_start(
 	remote = net_loader_takes(location);
 	if (page->loader != NULL && remote)
 		font->bytes = fonts_kept_find(font, location);
+	taken = NULL;
+	if (font->bytes == NULL && page->loader != NULL && remote && !font->framed)
+		taken = page_preload_take(page, location, NET_FETCH_FONT, PAGE_CORS_NONE, NULL, 1);
 	if (font->bytes != NULL) {
 		font->state = FONTS_ARRIVED;
+	} else if (taken != NULL && taken->pending) {
+		/* The page's preload of it, still on its way, is waited for (page_fonts_preload_end). */
+		font->waiting_on = taken;
+		taken->font_waiter = font;
+		return;
+	} else if (taken != NULL) {
+		/* The page's preload of it came: read as a fetch's response would be. */
+		fonts_read(font, (const unsigned char *)taken->bytes.data, taken->bytes.length);
+		wb_buffer_release(&taken->bytes);
 	} else if (page->loader != NULL && remote) {
 		memset(&send, 0, sizeof(send));
 		wb_buffer_init(&bytes);
@@ -1285,6 +1300,32 @@ fonts_arrived(
 		font->page->fonts_generation++;
 }
 
+/*
+ * Ends a font's wait for the page's preload of its source: read when it came
+ * well (its bytes are given up then), fetched again by the font otherwise.
+ * The page is laid out again with it.
+ */
+void
+page_fonts_preload_end(
+	struct page_font *font,
+	struct page_prefetched *entry)
+{
+	/* The font waits no longer. */
+	font->waiting_on = NULL;
+
+	/* One that ended badly (or was let go): the font's own fetch. */
+	if (entry->error != 0 || entry->status < 200 || entry->status > 299) {
+		fonts_start(font);
+		return;
+	}
+
+	/* One that came: read, then given up. */
+	fonts_read(font, (const unsigned char *)entry->bytes.data, entry->bytes.length);
+	wb_buffer_release(&entry->bytes);
+	if (font->state != FONTS_DECODING)
+		font->page->fonts_generation++;
+}
+
 /* Tells whether a face is on its way: its fetch started and it neither came nor failed (nor was given up). */
 static int
 fonts_loading(
@@ -1445,8 +1486,12 @@ fonts_free(
 {
 	int index;
 
-	/* The fetch under way is cancelled (its callback is not called), and a file being unpacked is left to its thread. */
+	/* The fetch under way is cancelled (its callback is not called), a preload it waits for forgets it, and a file being unpacked is left to its thread. */
 	net_request_cancel(font->request);
+	if (font->waiting_on != NULL) {
+		font->waiting_on->font_waiter = NULL;
+		font->waiting_on->used = 0;
+	}
 	fonts_drop_job(font);
 	wb_buffer_release(&font->data);
 	text_bytes_release(font->bytes);
