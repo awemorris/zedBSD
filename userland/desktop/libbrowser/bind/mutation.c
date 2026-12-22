@@ -3333,6 +3333,38 @@ mutation_reactions_next(
 }
 
 /*
+ * Takes the custom elements' observers that were served off the agent's list, so that they queue no notification
+ * of their own; their transient registrations are settled here, as the notification would.  The running
+ * notification walks a list of its own, so the list may shrink now.  One whose registrations cannot be settled
+ * stays for the notification.
+ */
+static void
+mutation_reactions_settle(
+	struct bind_mutation_agent *agent)
+{
+	struct mutation_observer *observer;
+	struct vm_cell **items;
+	size_t index;
+	size_t kept;
+	int settled;
+
+	items = agent->pending.items;
+	kept = 0;
+	for (index = 0; index < agent->pending.count; index++) {
+		observer = (struct mutation_observer *)items[index];
+		settled = observer->custom && observer->records.count == 0;
+		if (settled && observer->core->transient_count != 0U)
+			settled = mutation_purge_core(observer->core, MUTATION_PURGE_TRANSIENT, 0) == 0;
+		if (!settled) {
+			items[kept++] = items[index];
+			continue;
+		}
+		observer->pending = 0;
+	}
+	agent->pending.count = kept;
+}
+
+/*
  * Delivers the records of the custom elements' observers at the end of the native call that made them, so that
  * the reactions of an element run inside the call that changed it.  After a call that failed (deferred) nothing
  * is run: the notification microtask serves them.
@@ -3362,8 +3394,11 @@ mutation_reactions(
 	agent = window->mutation_agent;
 	for (;;) {
 		observer = mutation_reactions_next(agent);
-		if (observer == NULL)
+		if (observer == NULL) {
+			if (!deferred)
+				mutation_reactions_settle(agent);
 			return 0;
+		}
 
 		/* An observer of a window that is gone or retired delivers nothing. */
 		owner = mutation_owner_window(observer);

@@ -293,8 +293,9 @@ var latest = reported[reported.length - 1];
 check('report-error-from-prelude', reported.length === before + 1 && latest.error === boom && latest.message !== 'Script error.' && latest.lineno > 0,
   before + ' ' + reported.length + ' ' + (latest && latest.error === boom) + ' ' + (latest && latest.message) + ' ' + (latest && latest.lineno));
 
-// A custom element's callback that runs where the change ends (no script of the page on the stack) and throws
-// is reported as thrown from the callback: the event names the exception and its place, not "Script error.".
+// A custom element's callback that runs where the change ends (inside the platform call that made it, under the
+// page's script that called it) and throws is reported as thrown from the callback: the event names the exception
+// and its place, not "Script error.".
 var boomLater = new Error('boom later');
 var beforeLater = reported.length;
 customElements.define('x-reports-later', class extends HTMLElement { connectedCallback() { throw boomLater; } });
@@ -319,6 +320,21 @@ reactionLog.push('s2');
 reactor.remove();
 reactionLog.push('s3');
 
+// A custom element's reaction leaves no notification of its own queued behind it: in a later task, a
+// MutationObserver's callback for a change a microtask makes runs after the microtasks queued before that change.
+var notifyLog = [];
+setTimeout(function () {
+  var target = document.createElement('div');
+  new MutationObserver(function () { notifyLog.push('MO'); }).observe(target, { childList: true });
+  customElements.define('x-reaction-notify', class extends HTMLElement { connectedCallback() { notifyLog.push('conn'); } });
+  document.body.appendChild(document.createElement('x-reaction-notify'));
+  Promise.resolve().then(function () {
+    notifyLog.push('p1');
+    Promise.resolve().then(function () { notifyLog.push('p2'); });
+    target.appendChild(document.createElement('span'));
+  });
+}, 0);
+
 // The animation frames run, and the cancelled one does not; then the page is done.
 setTimeout(function () {
   var later = reported[beforeLater];
@@ -327,6 +343,7 @@ setTimeout(function () {
     beforeLater + ' ' + reported.length + ' ' + (later && later.message) + ' ' + (later && later.lineno));
   check('reaction-sync', reportedAfterAppend === beforeLater + 1, beforeLater + ' ' + reportedAfterAppend);
   check('reaction-order', reactionLog.join(',') === 'conn,s1,attr,s2,disc,s3', reactionLog.join(','));
+  check('reaction-notify-order', notifyLog.join(',') === 'conn,p1,p2,MO', notifyLog.join(','));
   check('webkit-frame-called', animations.join(',') === 'anumber', animations.join(','));
   console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
 }, 200);
