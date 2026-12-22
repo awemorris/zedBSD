@@ -2714,7 +2714,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	50U
+#define PAGE_TRANSITION_ALL	52U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -2840,8 +2840,9 @@ page_transition_cache_of(
 		"margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left",
 		"min-width", "max-width", "min-height", "max-height", "translate", "scale", "rotate", "font-size", "font-weight", "line-height",
 		"letter-spacing", "word-spacing", "text-indent", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
-		"outline-width", "outline-offset", "z-index", "row-gap", "column-gap", "border-top-color", "border-right-color",
-		"border-bottom-color", "border-left-color", "outline-color", "box-shadow", "text-shadow", "filter", "text-decoration-color"
+		"outline-width", "outline-offset", "z-index", "row-gap", "column-gap", "grid-template-columns", "grid-template-rows",
+		"border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "outline-color", "box-shadow", "text-shadow",
+		"filter", "text-decoration-color"
 	};
 	struct page_transition_cache *cache;
 	const char *name;
