@@ -1188,7 +1188,7 @@ i386_encode(
 		}
 	}
 
-	/* A far pointer has its selector after the offset; one that still holds a symbol must fold to a number by the end of the assembly. */
+	/* A far pointer has its selector after the offset; one that still holds a symbol must fold to a number from 0 to 65535 by the end of the assembly. */
 	if (form->operands[0] == I386F_FARSEL) {
 		symbolic = i386_is_symbolic(&inst->op[0].expr);
 		if (symbolic) {
@@ -1197,7 +1197,7 @@ i386_encode(
 				return -1;
 			}
 			i386_add_fixup(&body, body.length, 2, 0, ZC_R_386_16, &inst->op[0].expr);
-			body.fixups[body.fixup_count - 1].flags = AS_FIXUP_FOLD_ONLY;
+			body.fixups[body.fixup_count - 1].flags = AS_FIXUP_FOLD_ONLY | AS_FIXUP_UNSIGNED;
 			i386_put_bytes(&body, 0, 2);
 		} else {
 			i386_put_bytes(&body, (uint64_t)inst->op[0].expr.value, 2);
