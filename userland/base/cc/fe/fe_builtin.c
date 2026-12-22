@@ -3441,6 +3441,45 @@ library_find(
 }
 
 /*
+ * Returns nonzero when an object of the unit has the symbol name of a function of the library, which then cannot be called by that name.
+ *
+ * Every identifier with linkage counts wherever it is declared, and so does
+ * a symbol of the module, such as one an asm label named.  A local object
+ * without linkage has a symbol name of its own and does not count.  The
+ * functions are generated after the whole unit is read, so there a
+ * declaration after the call counts too.
+ */
+static int
+library_name_is_object(
+	struct fe_ctx *ctx,
+	const char *name)
+{
+	const struct fe_symbol *entity;
+	uint32_t number;
+	size_t index;
+
+	/* An identifier with linkage of the name, declared in any scope. */
+	entity = fe_scope_entity(ctx, name);
+	if (entity != NULL && entity->kind != FE_SYM_FUNCTION)
+		return 1;
+
+	/* An object that an asm label gave the name. */
+	for (index = 0; index < ctx->file_symbols.count; index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		if (entity->kind == FE_SYM_OBJECT && entity->asm_name != NULL && strcmp(entity->asm_name, name) == 0)
+			return 1;
+	}
+
+	/* An object symbol the module already holds, such as a runtime function's name an object took. */
+	number = ir_symbol_find(ctx->module, name);
+	if (number != IR_NONE && ir_symbol_at(ctx->module, number)->kind != IR_SYM_FUNCTION)
+		return 1;
+
+	/* No object has the name. */
+	return 0;
+}
+
+/*
  * Makes the type of a kind of the library table.
  */
 static const struct fe_type *
@@ -3482,7 +3521,6 @@ builtin_library(
 	const struct library_entry *entry;
 	struct fe_expr *converted;
 	struct fe_expr *node;
-	const struct fe_symbol *symbol;
 	unsigned index;
 	int failed;
 
@@ -3493,8 +3531,7 @@ builtin_library(
 	}
 
 	/* The name of the function is the symbol of the call, so an object of that name in the unit cannot be called. */
-	symbol = fe_scope_lookup(ctx, entry->name);
-	if (symbol != NULL && symbol->kind == FE_SYM_OBJECT) {
+	if (library_name_is_object(ctx, entry->name) != 0) {
 		zc_error(ctx->diag, &call->loc, "'%s' is not a function", entry->name);
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
@@ -3833,8 +3870,7 @@ irgen_library(
 		return -1;
 
 	/* An object of the name, declared after the call, cannot be called either. */
-	number = ir_symbol_find(gen->module, entry->name);
-	if (number != IR_NONE && ir_symbol_at(gen->module, number)->kind != IR_SYM_FUNCTION) {
+	if (library_name_is_object(gen->ctx, entry->name) != 0) {
 		zc_error(gen->ctx->diag, &call->loc, "'%s' is not a function", entry->name);
 		return -1;
 	}
