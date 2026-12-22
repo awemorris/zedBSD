@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The Window interface is the interface of the global object, so its regular
+  attributes and operations, and the event handler attributes of the window,
+  are properties of the global object itself (WebIDL, [Global]) and not of
+  Window.prototype.  Expected values come from WebIDL and the HTML Standard:
+  an attribute is an accessor that is enumerable and configurable, an
+  operation is a function that is enumerable, writable and configurable.
+  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><body>
+<iframe id="frame" srcdoc="<p>x</p>"></iframe>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+var setTimer = window.setTimeout, getOwn = Object.getOwnPropertyDescriptor;
+
+// The attributes of the Window interface.
+var attributes = ('parent top frames closed frameElement innerWidth innerHeight scrollX scrollY pageXOffset pageYOffset ' +
+  'localStorage sessionStorage').split(' ');
+// The operations of the Window interface.
+var operations = ('setTimeout setInterval clearTimeout clearInterval requestAnimationFrame cancelAnimationFrame ' +
+  'queueMicrotask postMessage getComputedStyle scrollTo scroll scrollBy').split(' ');
+// The event handler attributes of the window: GlobalEventHandlers and WindowEventHandlers.
+var handlers = ('onabort onblur onchange onclick oncontextmenu ondblclick onerror onfocus oninput onkeydown onkeypress ' +
+  'onkeyup onload onmousedown onmouseenter onmouseleave onmousemove onmouseout onmouseover onmouseup onreset onresize ' +
+  'onscroll onselect onsubmit onwheel oncanplay ondurationchange onended onloadeddata onloadedmetadata onpause onplay ' +
+  'onplaying onseeked onseeking ontimeupdate onauxclick onbeforeinput onbeforematch onbeforetoggle oncancel ' +
+  'oncanplaythrough onclose ondrag ondragend ondragenter ondragleave ondragover ondragstart ondrop onemptied onformdata ' +
+  'oninvalid onloadstart onprogress onratechange onscrollend onsecuritypolicyviolation onselectionchange onselectstart ' +
+  'onslotchange onstalled onsuspend ontoggle ontransitioncancel ontransitionend ontransitionrun ontransitionstart ' +
+  'onanimationcancel onanimationend onanimationiteration onanimationstart onvolumechange onwaiting onpointerdown ' +
+  'onpointermove onpointerup onpointercancel onpointerover onpointerout onpointerenter onpointerleave ' +
+  'ongotpointercapture onlostpointercapture onafterprint onbeforeprint onbeforeunload onhashchange onlanguagechange ' +
+  'onmessage onmessageerror onoffline ononline onpagehide onpageshow onpopstate onrejectionhandled onstorage ' +
+  'onunhandledrejection onunload').split(' ');
+check('count', attributes.length + operations.length + handlers.length === 126, attributes.length + ' ' + operations.length + ' ' + handlers.length);
+
+var proto = Window.prototype, protoNames = Object.getOwnPropertyNames(proto), i, name, d, bad;
+
+// Every attribute and handler is an own accessor of the window, enumerable and configurable.  top is [LegacyUnforgeable]
+// (not configurable) in WebIDL; that is checked apart.
+bad = [];
+for (i = 0; i < attributes.length + handlers.length; i++) {
+  name = i < attributes.length ? attributes[i] : handlers[i - attributes.length];
+  d = getOwn(window, name);
+  if (!d || typeof d.get !== 'function' || d.enumerable !== true || (name !== 'top' && d.configurable !== true)) bad.push(name);
+}
+check('own-accessors', bad.length === 0, bad.join(','));
+d = getOwn(window, 'top');
+check('own-top-enumerable', !!d && typeof d.get === 'function' && d.enumerable === true, '');
+
+// Every operation is an own data property that is a function, enumerable, writable and configurable.
+bad = [];
+for (i = 0; i < operations.length; i++) {
+  d = getOwn(window, operations[i]);
+  if (!d || typeof d.value !== 'function' || d.enumerable !== true || d.writable !== true || d.configurable !== true) bad.push(operations[i]);
+}
+check('own-operations', bad.length === 0, bad.join(','));
+
+// None of them is left on Window.prototype, which has only its constructor (and Symbol.toStringTag).
+bad = [];
+for (i = 0; i < protoNames.length; i++) if (protoNames[i] !== 'constructor') bad.push(protoNames[i]);
+check('prototype-only-constructor', bad.length === 0 && protoNames.length === 1, protoNames.join(','));
+check('prototype-tag', Object.prototype.toString.call(proto) === '[object Window]' || proto[Symbol.toStringTag] === 'Window', String(proto[Symbol.toStringTag]));
+check('prototype-constructor', proto.constructor === Window, '');
+check('global-prototype', Object.getPrototypeOf(window) === Window.prototype, '');
+
+// The accessors see the window, also for undefined and null, and refuse another object.
+d = getOwn(window, 'onclick');
+check('handler-this-undefined', d.get.call(undefined) === null, '');
+try { d.get.call({}); check('handler-this-object', false, 'no TypeError'); }
+catch (e) { check('handler-this-object', e instanceof TypeError, String(e)); }
+d = getOwn(window, 'innerWidth');
+check('attribute-value', typeof d.get.call(window) === 'number' && typeof window.innerWidth === 'number', '');
+
+// A handler set on the window is called for the event, and read back.
+var handled = '';
+function handler(e) { handled += e.type; }
+window.onclick = handler;
+check('handler-readback', window.onclick === handler, '');
+window.dispatchEvent(new Event('click'));
+check('handler-called', handled === 'click', handled);
+window.onclick = null;
+window.dispatchEvent(new Event('click'));
+check('handler-cleared', handled === 'click' && window.onclick === null, handled);
+
+// The timer is called later, and clearTimeout cancels one.
+var ticks = '';
+setTimer(function () { ticks += 'a'; }, 1);
+var cancelled = setTimer(function () { ticks += 'b'; }, 1);
+window.clearTimeout(cancelled);
+
+// The storage event reaches this window when a window of the same origin changes the area.
+var storageKey = null;
+window.addEventListener('storage', function (e) { storageKey = e.key; });
+window.addEventListener('load', function () {
+  var other = document.getElementById('frame').contentWindow;
+  try { other.localStorage.setItem('surfaceKey', 'v'); } catch (e) { storageKey = 'throws ' + e; }
+});
+
+// delete removes an own property of the global object like any other.
+setTimer(function () {
+  check('timer-called', ticks === 'a', ticks);
+  check('storage-event', storageKey === 'surfaceKey', String(storageKey));
+  delete window.setTimeout;
+  check('delete-operation', typeof setTimeout === 'undefined' && !('setTimeout' in window), typeof setTimeout);
+  delete window.parent;
+  check('delete-attribute', !('parent' in window), '');
+  check('done', true, '');
+  console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+}, 100);
+</script>
+<script>
+// A function declaration may take the name of a configurable accessor of the global object, as in a browser.
+var declared = 0;
+function onload() { declared = 1; }
+function innerWidth() { return 1; }
+check('declaration-allowed', typeof window.onload === 'function' && typeof window.innerWidth === 'function', typeof window.onload);
+</script>
+</body></html>

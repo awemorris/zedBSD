@@ -9076,8 +9076,7 @@ static const char prelude_source_31[] =
 	"      }\n"
 	"      return null;\n"
 	"    }\n"
-	"    var windowProto = Object.getPrototypeOf(g);\n"
-	"    var topOf = getter(windowProto, 'top'), localOf = getter(windowProto, 'localStorage'), sessionOf = getter(windowProto, 'sessionStorage');\n"
+	"    var topOf = getter(g, 'top'), localOf = getter(g, 'localStorage'), sessionOf = getter(g, 'sessionStorage');\n"
 	"    var urlOf = getter(g.Document.prototype, 'URL'), byTag = UNCURRY(g.Document.prototype.getElementsByTagName);\n"
 	"    var frameWindow = [getter(g.HTMLIFrameElement && g.HTMLIFrameElement.prototype, 'contentWindow'), getter(g.HTMLFrameElement && g.HTMLFrameElement.prototype, 'contentWindow')];\n"
 	"    // The storage event of a change another window of this origin made: that window queued it as a task of this one.\n"
@@ -9168,11 +9167,11 @@ static const char prelude_source_31[] =
 	"      get: function () { return kind(this); },\n"
 	"      set: function (v) { if (v === null) this.removeAttribute('popover'); else this.setAttribute('popover', String(v)); },\n"
 	"      configurable: true, enumerable: true\n"
-	"    });\n";
-static const char prelude_source_32[] =
+	"    });\n"
 	"    def(g.Element.prototype, 'showPopover', function showPopover() {\n"
 	"      need(this);\n"
-	"      if (open(this)) return;\n"
+	"      if (open(this)) return;\n";
+static const char prelude_source_32[] =
 	"      if (!this.isConnected) throw new DOMException('The element is not connected.', 'InvalidStateError');\n"
 	"      if (kind(this) === 'auto') {\n"
 	"        Array.from(document.querySelectorAll('[popover]:popover-open')).forEach(function (other) {\n"
@@ -9506,10 +9505,10 @@ static const char prelude_source_32[] =
 	"      var p;\n"
 	"      while ((p = parentOf(n)) !== null && p !== undefined) n = p;\n"
 	"      return n;\n"
-	"    }\n";
-static const char prelude_source_33[] =
+	"    }\n"
 	"    function childrenOf(n, out) {\n"
-	"      var t = n.nodeType, kids, i, c;\n"
+	"      var t = n.nodeType, kids, i, c;\n";
+static const char prelude_source_33[] =
 	"      if (t !== 1 && t !== 9 && t !== 11) return;\n"
 	"      kids = n.childNodes;\n"
 	"      for (i = 0; i < kids.length; i++) {\n"
@@ -9874,9 +9873,9 @@ static const char prelude_source_33[] =
 	"        return run(this._tree, contextNode, typeArg(type));\n"
 	"      }\n"
 	"    }\n"
-	"    tag(XPathExpression, 'XPathExpression');\n";
+	"    tag(XPathExpression, 'XPathExpression');\n"
+	"    function createExpression(expression, resolver) {\n";
 static const char prelude_source_34[] =
-	"    function createExpression(expression, resolver) {\n"
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'createExpression': 1 argument required, but only 0 present.\");\n"
 	"      return new XPathExpression(KEY, parse(String(expression), resolver));\n"
 	"    }\n"
