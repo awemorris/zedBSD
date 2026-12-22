@@ -1440,9 +1440,10 @@ struct css_style {
 	int border_style[4];
 	uint32_t border_color[4];
 	/*
-	 * The colors that were currentcolor before the cascade put the color in (a transition compares the keyword, not the color):
-	 * bits 0 to 3 the border sides, bit 4 the background color, bit 5 the outline's color; then bit n of each list, its n-th
-	 * item's color (the box shadows, the filters' drop shadows, the backdrop filters' drop shadows).
+	 * The colors that were currentcolor before the cascade put the color in (a transition compares the keyword, not the color,
+	 * and inherit passes on the keyword): bits 0 to 3 the border sides, bit 4 the background color, bit 5 the outline's color,
+	 * bit 6 the stop color; then bit n of each list, its n-th item's color (the box shadows, the filters' drop shadows, the
+	 * backdrop filters' drop shadows).
 	 */
 	unsigned current_colors;
 	unsigned current_shadows;
