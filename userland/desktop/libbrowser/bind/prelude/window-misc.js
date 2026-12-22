@@ -3,6 +3,16 @@
 // SPDX-License-Identifier: Zlib
 
   // ---- Small objects scripts probe for
+  // The state of this window's navigator in the registry: what its getters answer, which another window's getter asks with it as this.
+  var NAVIGATOR_STATE = { kind: 'Navigator' };
+  if (g.navigator) WEAK_MAP_SET(REGISTRY, g.navigator, NAVIGATOR_STATE);
+  function navigatorState(self) {
+    var s;
+    NAVIGATOR_CHECK(self);
+    s = WEAK_MAP_GET(REGISTRY, self);
+    if (s === undefined || s.kind !== 'Navigator') throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return s;
+  }
   // A secure context: https, a file, or a host that is the machine itself (localhost, 127.x.x.x, ::1).
   // The page's address is not known when this runs (the window starts at about:blank), so it is asked at each use.
   function secureContext() {
@@ -62,9 +72,9 @@
         var out = {}, asked, i;
         try {
           checkReceiver(this);
-          if (arguments.length < 1) throw new TypeError("Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': 1 argument required, but only 0 present.");
+          if (arguments.length < 1) throw contextTypeError("Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': ", '1 argument required, but only 0 present.');
           if (hints === null || typeof hints !== 'object' || typeof hints[Symbol.iterator] !== 'function') {
-            throw new TypeError("Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': The provided value cannot be converted to a sequence.");
+            throw contextTypeError("Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': ", 'The provided value cannot be converted to a sequence.');
           }
           asked = Array.from(hints, String);
           for (i = 0; i < order.length; i++) {
@@ -106,7 +116,7 @@
     var PDF_TYPES = ['application/pdf', 'text/pdf'];
     var PDF_DESCRIPTION = 'Portable Document Format';
     var ARRAY_VALUES = Array.prototype.values;
-    var STATE = new SAFE_WEAK_MAP();
+    var STATE = REGISTRY;
     var navigatorPrototype = g.Navigator ? g.Navigator.prototype : REFLECT_GET_PROTOTYPE_OF(g.navigator);
     var plugins = null, types = null;
     function add(a, v) { REFLECT_DEFINE_PROPERTY(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
@@ -154,7 +164,7 @@
           return REFLECT_SET(t, k, v, r);
         },
         defineProperty: function (t, k, d) {
-          if (index(k) >= 0) throw new SAFE_TYPE_ERROR('Failed to set an indexed property [' + k + "] on '" + s.kind + "': Index property setter is not supported.");
+          if (index(k) >= 0) throw contextTypeError('Failed to set an indexed property [' + k + "] on '" + s.kind + "': ", 'Index property setter is not supported.');
           if (named(k) >= 0) return false;
           return REFLECT_DEFINE_PROPERTY(t, k, d);
         },
@@ -178,7 +188,7 @@
     // The interface object of a name, which refuses to be called or constructed; its prototype gets the members (in their order,
     // enumerable), the constructor, the tag and, for a list, Array.prototype.values as its iterator.
     function interfaceObject(name, members, iterable) {
-      var C = [function () { throw new SAFE_TYPE_ERROR(new.target === undefined ? 'Illegal constructor' : "Failed to construct '" + name + "': Illegal constructor"); }][0];
+      var C = [function () { throw illegalConstructor(name, new.target); }][0];
       var keys = REFLECT_OWN_KEYS(members), proto = C.prototype, i, d;
       OBJECT_DEFINE_PROPERTY(C, 'name', { __proto__: null, value: name });
       REFLECT_DELETE_PROPERTY(proto, 'constructor');
@@ -200,13 +210,13 @@
         get length() { return state(this, kind).length; },
         item(index) {
           var s = state(this, kind), i;
-          if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to execute 'item' on '" + kind + "': 1 argument required, but only 0 present.");
+          if (arguments.length < 1) throw contextTypeError("Failed to execute 'item' on '" + kind + "': ", '1 argument required, but only 0 present.');
           i = index >>> 0;
           return i < s.length ? s.item(i) : null;
         },
         namedItem(name) {
           var s = state(this, kind), i;
-          if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to execute 'namedItem' on '" + kind + "': 1 argument required, but only 0 present.");
+          if (arguments.length < 1) throw contextTypeError("Failed to execute 'namedItem' on '" + kind + "': ", '1 argument required, but only 0 present.');
           i = find(s.names, `${name}`);
           return i < 0 ? null : s.item(i);
         }
@@ -249,17 +259,21 @@
       plugins = legacy(PluginArray.prototype, { kind: 'PluginArray', length: list.length, names: PDF_PLUGINS, item: function (j) { return list[j]; } });
       types = legacy(MimeTypeArray.prototype, { kind: 'MimeTypeArray', length: mimes.length, names: PDF_TYPES, item: function (j) { return mimes[j]; } });
     }
+    // The getters answer for the navigator they are called on, with the lists of its window.
+    NAVIGATOR_STATE.plugins = function () { made(); return plugins; };
+    NAVIGATOR_STATE.mimeTypes = function () { made(); return types; };
+    // navigator.deviceMemory: the machine's memory in GiB as Chrome approximates it (undefined outside a secure context, its window's).
+    NAVIGATOR_STATE.deviceMemory = function () { return secureContext() ? native.deviceMemory() : undefined; };
     OBJECT_DEFINE_PROPERTY(navigatorPrototype, 'plugins', {
-      __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get plugins() { NAVIGATOR_CHECK(this); made(); return plugins; } }, 'plugins').get,
+      __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get plugins() { return navigatorState(this).plugins(); } }, 'plugins').get,
       enumerable: true, configurable: true
     });
     OBJECT_DEFINE_PROPERTY(navigatorPrototype, 'mimeTypes', {
-      __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get mimeTypes() { NAVIGATOR_CHECK(this); made(); return types; } }, 'mimeTypes').get,
+      __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get mimeTypes() { return navigatorState(this).mimeTypes(); } }, 'mimeTypes').get,
       enumerable: true, configurable: true
     });
-    // navigator.deviceMemory: the machine's memory in GiB as Chrome approximates it (undefined outside a secure context).
     OBJECT_DEFINE_PROPERTY(navigatorPrototype, 'deviceMemory', {
-      __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get deviceMemory() { NAVIGATOR_CHECK(this); return secureContext() ? native.deviceMemory() : undefined; } }, 'deviceMemory').get,
+      __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get deviceMemory() { return navigatorState(this).deviceMemory(); } }, 'deviceMemory').get,
       enumerable: true, configurable: true
     });
   })();
@@ -286,42 +300,49 @@
       'top-level-storage-access': 'The requested origin is invalid.', 'web-app-installation': 'The Web App Install API is not enabled.',
       'push': ['prompt', 'notifications'], 'fullscreen': ['granted', 'fullscreen']
     };
-    var FAILED = "Failed to execute 'query' on 'Permissions': ";
-    var KEYS = new SAFE_WEAK_MAP(), token = {}, permissions = null;
-    function Permissions() { throw new SAFE_TYPE_ERROR(new.target === undefined ? 'Illegal constructor' : "Failed to construct 'Permissions': Illegal constructor"); }
+    var FAILED = "Failed to execute 'query' on 'Permissions': ", READ_NAME = "Failed to read the 'name' property from 'PermissionDescriptor': ";
+    var KEYS = REGISTRY, token = {}, permissions = null, SAFE_EVENT_TARGET = EventTarget;
+    function Permissions() { throw illegalConstructor('Permissions', new.target); }
     function status(self) {
       var s = WEAK_MAP_GET(KEYS, self);
       if (s === undefined || s.kind !== 'PermissionStatus') throw new SAFE_TYPE_ERROR('Illegal invocation');
       return s;
     }
-    class PermissionStatus extends EventTarget {
-      constructor(key, state, name) {
-        if (key !== token) throw new SAFE_TYPE_ERROR('Illegal constructor');
-        super();
-        WEAK_MAP_SET(KEYS, this, { kind: 'PermissionStatus', state: state, name: name });
-      }
-      get name() { return status(this).name; }
-      get state() { return status(this).state; }
-    }
+    // An interface object, not a class: called without new it says what Chrome says, and it has no parameters (length 0).
+    var PermissionStatus = [function () {
+      var self;
+      if (new.target === undefined || arguments[0] !== token) throw illegalConstructor('PermissionStatus', new.target);
+      self = REFLECT_CONSTRUCT(SAFE_EVENT_TARGET, [], new.target);
+      WEAK_MAP_SET(KEYS, self, { kind: 'PermissionStatus', state: arguments[1], name: arguments[2] });
+      return self;
+    }][0];
+    OBJECT_DEFINE_PROPERTY(PermissionStatus, 'name', { __proto__: null, value: 'PermissionStatus' });
+    OBJECT_DEFINE_PROPERTY(PermissionStatus, 'prototype', {
+      __proto__: null,
+      value: OBJECT_CREATE(SAFE_EVENT_TARGET.prototype, {
+        name: { get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get name() { return status(this).name; } }, 'name').get, enumerable: true, configurable: true },
+        state: { get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get state() { return status(this).state; } }, 'state').get, enumerable: true, configurable: true }
+      }),
+      writable: false
+    });
+    OBJECT_SET_PROTOTYPE_OF(PermissionStatus, SAFE_EVENT_TARGET);
     var members = {
       query(permissionDesc) {
         var name, answer;
         try {
-          if (WEAK_MAP_GET(KEYS, this) !== 'Permissions') throw new SAFE_TYPE_ERROR(FAILED + 'Illegal invocation');
-          if (arguments.length < 1) throw new SAFE_TYPE_ERROR(FAILED + '1 argument required, but only 0 present.');
+          if (WEAK_MAP_GET(KEYS, this) !== 'Permissions') throw contextTypeError(FAILED, 'Illegal invocation');
+          if (arguments.length < 1) throw contextTypeError(FAILED, '1 argument required, but only 0 present.');
           if (permissionDesc !== undefined && permissionDesc !== null && typeof permissionDesc !== 'object' && typeof permissionDesc !== 'function') {
-            throw new SAFE_TYPE_ERROR(FAILED + "The provided value is not of type 'PermissionDescriptor'.");
+            throw contextTypeError(FAILED, "The provided value is not of type 'PermissionDescriptor'.");
           }
           name = permissionDesc === undefined || permissionDesc === null ? undefined : permissionDesc.name;
-          if (name === undefined) throw new SAFE_TYPE_ERROR(FAILED + "Failed to read the 'name' property from 'PermissionDescriptor': Required member is undefined.");
+          if (name === undefined) throw contextTypeError(FAILED + READ_NAME, 'Required member is undefined.');
           name = `${name}`;
           answer = ANSWERS[name];
-          if (answer === undefined) {
-            throw new SAFE_TYPE_ERROR(FAILED + "Failed to read the 'name' property from 'PermissionDescriptor': The provided value '" + name + "' is not a valid enum value of type PermissionName.");
-          }
-          if (typeof answer === 'string') throw new SAFE_TYPE_ERROR(FAILED + answer);
+          if (answer === undefined) throw contextTypeError(FAILED + READ_NAME, "The provided value '" + name + "' is not a valid enum value of type PermissionName.");
+          if (typeof answer === 'string') throw contextTypeError(FAILED, answer);
           if (name === 'push' && !permissionDesc.userVisibleOnly) throw new SAFE_DOM_EXCEPTION(FAILED + "Push Permission without userVisibleOnly:true isn't supported yet.", 'NotSupportedError');
-          if (name === 'fullscreen' && !permissionDesc.allowWithoutGesture) throw new SAFE_TYPE_ERROR(FAILED + 'Fullscreen Permission only supports allowWithoutGesture:true.');
+          if (name === 'fullscreen' && !permissionDesc.allowWithoutGesture) throw contextTypeError(FAILED, 'Fullscreen Permission only supports allowWithoutGesture:true.');
           return new SAFE_PROMISE(function (resolve) { SET_TIMEOUT(function () { resolve(new PermissionStatus(token, answer[0], answer[1])); }, 0); });
         } catch (e) {
           return PROMISE_REJECT(e);
@@ -334,23 +355,22 @@
     OBJECT_DEFINE_PROPERTY(Permissions, 'prototype', { __proto__: null, writable: false });
     tag(Permissions, 'Permissions');
     // The status's members in the order the interface lists them, the constructor last.
-    delete PermissionStatus.prototype.constructor;
-    Object.defineProperties(PermissionStatus.prototype, { name: { enumerable: true }, state: { enumerable: true } });
     ownHandler(PermissionStatus.prototype, 'change');
     OBJECT_DEFINE_PROPERTY(PermissionStatus.prototype, 'constructor', { __proto__: null, value: PermissionStatus, writable: true, configurable: true, enumerable: false });
     tag(PermissionStatus, 'PermissionStatus');
     def(g, 'Permissions', Permissions);
     def(g, 'PermissionStatus', PermissionStatus);
+    // The getter answers for the navigator it is called on, with the Permissions of its window.
+    NAVIGATOR_STATE.permissions = function () {
+      if (permissions === null) {
+        permissions = OBJECT_CREATE(Permissions.prototype);
+        WEAK_MAP_SET(KEYS, permissions, 'Permissions');
+      }
+      return permissions;
+    };
     OBJECT_DEFINE_PROPERTY(g.Navigator ? g.Navigator.prototype : REFLECT_GET_PROTOTYPE_OF(g.navigator), 'permissions', {
       __proto__: null,
-      get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get permissions() {
-        NAVIGATOR_CHECK(this);
-        if (permissions === null) {
-          permissions = OBJECT_CREATE(Permissions.prototype);
-          WEAK_MAP_SET(KEYS, permissions, 'Permissions');
-        }
-        return permissions;
-      } }, 'permissions').get,
+      get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get permissions() { return navigatorState(this).permissions(); } }, 'permissions').get,
       enumerable: true, configurable: true
     });
   })();
@@ -366,10 +386,10 @@
     function now() { return PERFORMANCE_NOW !== null && performanceObject ? REFLECT_APPLY(PERFORMANCE_NOW, performanceObject, []) : 0; }
     EVENT_TARGET_ADD(g, 'DOMContentLoaded', function () { if (parsed === 0) parsed = now(); }, true);
     EVENT_TARGET_ADD(g, 'load', function () { if (loaded === 0) loaded = now(); }, true);
-    function seconds(ms) { return ms === 0 ? 0 : Math.round(origin() + ms) / 1000; }
+    function seconds(ms) { return ms === 0 ? 0 : MATH_ROUND(origin() + ms) / 1000; }
     // Chrome's functions have no names (each is taken from an array, so that it gets none).
     var loadTimes = [function () {
-      var start = Math.round(origin()) / 1000, protocol = location.protocol, web = protocol === 'https:' || protocol === 'http:';
+      var start = MATH_ROUND(origin()) / 1000, protocol = location.protocol, web = protocol === 'https:' || protocol === 'http:';
       return {
         requestTime: start, startLoadTime: start, commitLoadTime: start, finishDocumentLoadTime: seconds(parsed), finishLoadTime: seconds(loaded),
         firstPaintTime: seconds(parsed), firstPaintAfterLoadTime: 0, navigationType: 'Other', wasFetchedViaSpdy: false,
@@ -378,7 +398,7 @@
       };
     }][0];
     var csi = [function () {
-      return { startE: Math.round(origin()), onloadT: loaded === 0 ? 0 : Math.round(origin() + loaded), pageT: Math.round(now() * 1000) / 1000, tran: 15 };
+      return { startE: MATH_ROUND(origin()), onloadT: loaded === 0 ? 0 : MATH_ROUND(origin() + loaded), pageT: MATH_ROUND(now() * 1000) / 1000, tran: 15 };
     }][0];
     function refuse(name, args) { if (args.length > 0) throw new SAFE_TYPE_ERROR('Error in invocation of app.' + name + '(): '); }
     var app = {

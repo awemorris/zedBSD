@@ -117,6 +117,15 @@ enum js_word {
 };
 
 /*
+ * What a token has that strict code forbids (its legacy_octal): an octal
+ * escape or an octal literal (01), or else \8 or \9 in a string or a
+ * decimal literal with a leading zero (08).  A string with both kinds of
+ * escape has the kind of its last one, as V8 tells it.
+ */
+#define JS_LEGACY_OCTAL		1
+#define JS_LEGACY_DECIMAL	2
+
+/*
  * One token: its kind, the punctuator it is, its place in the source,
  * whether a line terminator comes before it, and its value: the cooked
  * characters of an identifier, a string or a template part (and the raw
@@ -136,9 +145,10 @@ struct js_token {
 	uint32_t column;
 	int newline_before;
 	int escaped;
-	int legacy_octal;
+	int legacy_octal;	/* JS_LEGACY_OCTAL or JS_LEGACY_DECIMAL, or 0 */
 	int template_tail;
 	int invalid_cooked;
+	const char *invalid_escape;	/* a template part's first invalid escape, in V8's words */
 	const uint16_t *text;
 	size_t text_length;
 	const uint16_t *raw;
@@ -339,11 +349,12 @@ int js_token_is(const struct js_token *token, const char *word);
 int js_token_is_reserved(const struct js_token *token, int strict);
 int js_word_is_reserved(const uint16_t *text, size_t length, int strict);
 int js_word_of(const uint16_t *text, size_t length);
+void js_fail_unexpected(struct js_parser *parser);
+const char *js_legacy_octal_message(int legacy_octal, int number);
 
 /* The parser's shared parts (parser.c). */
 void js_fail(struct js_parser *parser, const char *message);
 void js_fail_at(struct js_parser *parser, uint32_t line, uint32_t column, const char *message);
-void js_fail_unexpected(struct js_parser *parser);
 struct js_node *js_node_new(struct js_parser *parser, int kind);
 int js_export_is_declaration(const struct js_node *node);
 void *js_arena_copy(struct js_parser *parser, const void *data, size_t size);

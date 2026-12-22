@@ -90,6 +90,8 @@ static int prelude_request_submit(struct vm_realm *realm, vm_value this_value, c
 static struct dom_element *prelude_form_argument(vm_value value);
 static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratch);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_joint_top(struct vm_realm *realm, struct bind_window *window, struct bind_window **top);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1963,6 +1965,54 @@ prelude_set_follower(
 	/* Succeeded: the window keeps it (its trace marks it). */
 	window = bind_window_of(realm);
 	window->follow_hyperlink = vm_value_as_cell(follower);
+	return 0;
+}
+
+/*
+ * registry(candidate): the WeakMap the preludes of all the windows of a top-level window's tree keep the state of their
+ * objects in, so that a function of one window's prelude finds the state of another window's object (one browser's
+ * functions work on the objects of all its frames): the top-level window's, which is candidate when it has none yet (its
+ * prelude runs before any of its frames' does).  A window whose top-level window is not found (or is of another heap)
+ * keeps its own.
+ */
+static int
+prelude_registry(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *top;
+	vm_value candidate;
+	int is_object;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The window whose tree it serves. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return 0;
+	status = prelude_joint_top(realm, window, &top);
+	if (status != 0)
+		return status;
+	if (top == NULL || top->realm->heap != realm->heap)
+		top = window;
+
+	/* The first one given is kept (the window's trace marks it). */
+	if (top->prelude_registry == NULL) {
+		candidate = js_argument(args, count, 0);
+		is_object = vm_value_is_object(candidate);
+		if (!is_object)
+			return vm_throw_type_error(realm, "registry: parameter 1 is not an object.");
+		top->prelude_registry = vm_value_as_cell(candidate);
+	}
+
+	/* Succeeded: the registry. */
+	*result = vm_value_cell(top->prelude_registry);
 	return 0;
 }
 
@@ -6897,6 +6947,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "formQuery", 2, prelude_form_query, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "formQuery", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "registry", 1, prelude_registry, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "registry", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setHyperlinkFollower", 1, prelude_set_follower, NULL, &function);
 	if (status == 0)

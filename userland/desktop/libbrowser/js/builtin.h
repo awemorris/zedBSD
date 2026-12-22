@@ -24,7 +24,6 @@
 
 /* The groups (builtin_*.c). */
 int js_builtin_install_error(struct vm_realm *realm);
-struct vm_string *js_function_name(struct vm_realm *realm, struct vm_function *function);
 void js_builtin_source_origin(struct vm_realm *realm, struct vm_script_source *made);
 int js_builtin_install_object(struct vm_realm *realm);
 int js_builtin_install_function(struct vm_realm *realm);

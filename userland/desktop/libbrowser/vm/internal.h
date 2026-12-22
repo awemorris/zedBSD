@@ -769,6 +769,9 @@ void vm_atom_table_release(struct vm_heap *heap);
 /* Adds what the global variable caches counted to the process's counters (access.c). */
 void vm_global_ic_flush(struct vm_heap *heap);
 
+/* Throws the TypeError of reading (write 0) or writing a property of undefined or null, naming the key as V8 does (access.c). */
+int vm_throw_nullish_access(struct vm_realm *realm, vm_value base, vm_value key, int write);
+
 /* Strings (string.c). */
 size_t vm_heap_cell_size(size_t size);
 struct vm_string *vm_string_alloc(struct vm_heap *heap, size_t length, int wide);

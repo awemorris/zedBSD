@@ -143,6 +143,10 @@ js_builtin_install_object(
 {
 	const struct object_entry *entry;
 	struct vm_function *constructor;
+	struct vm_property property;
+	vm_value key;
+	int found;
+	int is_object;
 	int error;
 
 	/* The constructor over the realm's Object.prototype. */
@@ -168,6 +172,15 @@ js_builtin_install_object(
 	error = js_builtin_accessor(realm, realm->object_prototype, "__proto__", object_proto_get, object_proto_set);
 	if (error != 0)
 		return error;
+
+	/* Object.prototype.toString, which tells an object a key of an access to undefined or null can name without running it. */
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_TO_STRING);
+	found = vm_object_get_own_ordinary(realm->object_prototype, key, &property);
+	is_object = 0;
+	if (found > 0)
+		is_object = vm_value_is_object(*property.value);
+	if (is_object)
+		realm->intrinsics[VM_INTRINSIC_OBJECT_TO_STRING] = (struct vm_object *)vm_value_as_cell(*property.value);
 
 	/* Succeeded: Object is installed. */
 	return 0;

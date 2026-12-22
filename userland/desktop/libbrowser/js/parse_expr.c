@@ -519,13 +519,13 @@ js_parse_property_name(
 		key = js_node_new(parser, JS_NODE_PRIVATE_NAME);
 		break;
 	case JS_TOKEN_STRING:
-		if (token->legacy_octal && parser->context.strict)
-			js_fail(parser, "Octal escape sequences are not allowed in strict mode.");
+		if (token->legacy_octal != 0 && parser->context.strict)
+			js_fail(parser, js_legacy_octal_message(token->legacy_octal, 0));
 		key = js_node_new(parser, JS_NODE_STRING);
 		break;
 	case JS_TOKEN_NUMBER:
-		if (token->legacy_octal && parser->context.strict)
-			js_fail(parser, "Octal literals are not allowed in strict mode.");
+		if (token->legacy_octal != 0 && parser->context.strict)
+			js_fail(parser, js_legacy_octal_message(token->legacy_octal, 1));
 		key = js_node_new(parser, JS_NODE_NUMBER);
 		key->number = token->number;
 		break;
@@ -1532,16 +1532,16 @@ expr_primary(
 		node = expr_word(parser);
 		return node;
 	case JS_TOKEN_NUMBER:
-		if (token->legacy_octal && parser->context.strict)
-			js_fail(parser, "Octal literals are not allowed in strict mode.");
+		if (token->legacy_octal != 0 && parser->context.strict)
+			js_fail(parser, js_legacy_octal_message(token->legacy_octal, 1));
 		node = expr_literal(parser, JS_NODE_NUMBER);
 		return node;
 	case JS_TOKEN_BIGINT:
 		node = expr_literal(parser, JS_NODE_BIGINT);
 		return node;
 	case JS_TOKEN_STRING:
-		if (token->legacy_octal && parser->context.strict)
-			js_fail(parser, "Octal escape sequences are not allowed in strict mode.");
+		if (token->legacy_octal != 0 && parser->context.strict)
+			js_fail(parser, js_legacy_octal_message(token->legacy_octal, 0));
 		node = expr_literal(parser, JS_NODE_STRING);
 		return node;
 	case JS_TOKEN_TEMPLATE:
@@ -2158,7 +2158,7 @@ expr_template(
 		if (token->kind != JS_TOKEN_TEMPLATE)
 			js_fail(parser, "a template part is expected");
 		if (token->invalid_cooked && !tagged)
-			js_fail(parser, "invalid escape in a template");
+			js_fail(parser, token->invalid_escape != NULL ? token->invalid_escape : "Invalid escape sequence");
 		part = js_node_new(parser, JS_NODE_TEMPLATE_STRING);
 		part->text = token->text;
 		part->word = token->word;
