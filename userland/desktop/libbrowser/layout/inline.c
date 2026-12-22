@@ -178,6 +178,8 @@ static const struct layout_box *inline_common_ancestor(const struct layout_box *
 static layout_unit inline_run_width(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static size_t inline_run_end(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_run_splits(struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
+static int inline_run_fills(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
+static int inline_breaks_all(const struct layout_tree *tree, const struct inline_piece *piece);
 static int inline_is_wbr(const struct layout_box *box);
 static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, int clones);
 static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
@@ -1481,6 +1483,43 @@ inline_run_splits(
 	return 0;
 }
 
+/*
+ * Tells whether the unbreakable run that starts at a piece is wider than a
+ * limit at a word that breaks between any two letters (word-break:
+ * break-all): that word is broken to fill the line rather than moved with
+ * the run to the next one.
+ */
+static int
+inline_run_fills(
+	const struct layout_tree *tree,
+	const struct inline_piece *pieces,
+	size_t index,
+	size_t count,
+	layout_unit limit)
+{
+	layout_unit sum;
+	size_t k;
+
+	sum = 0;
+	for (k = index; k < count; k++) {
+		if (k > index && (pieces[k].space || pieces[k].forced_break || pieces[k].wrap_before))
+			return 0;
+		sum += pieces[k].width;
+		if (sum > limit)
+			return inline_breaks_all(tree, &pieces[k]);
+	}
+	return 0;
+}
+
+/* Tells whether a word may break between any two letters (word-break: break-all) where it overflows a line. */
+static int
+inline_breaks_all(
+	const struct layout_tree *tree,
+	const struct inline_piece *piece)
+{
+	return inline_breaks_anywhere(tree, piece) && piece->box->style->word_break == CSS_WORD_BREAK_BREAK_ALL;
+}
+
 /* Tells whether a box is a word break opportunity element. */
 static int
 inline_is_wbr(
@@ -1530,7 +1569,8 @@ inline_breaks_anywhere(
 
 	/* The values that let a word break anywhere. */
 	style = piece->box->style;
-	if (style->word_break == CSS_WORD_BREAK_BREAK_WORD || style->overflow_wrap == CSS_OVERFLOW_WRAP_ANYWHERE)
+	if (style->word_break == CSS_WORD_BREAK_BREAK_ALL || style->word_break == CSS_WORD_BREAK_BREAK_WORD ||
+	    style->overflow_wrap == CSS_OVERFLOW_WRAP_ANYWHERE)
 		return 1;
 	if (style->overflow_wrap == CSS_OVERFLOW_WRAP_BREAK_WORD && tree->narrowest == 0)
 		return 1;
@@ -1777,11 +1817,13 @@ inline_build_lines(
 		/*
 		 * A word wider than the room, at a line's start or inside a run that cannot break and
 		 * that starts the line, where it may break anywhere, is cut where the room ends, and
-		 * the rest of it starts the next line.  Where no character of it fits after the
-		 * content the line has, the line ends before it.
+		 * the rest of it starts the next line; a word that breaks between any two letters
+		 * (break-all) is cut so wherever it is on the line.  Where no character of it fits
+		 * after the content the line has, the line ends before it.
 		 */
 		if (wrap_lines && !pieces[index].space && x + pieces[index].width + close > line_width &&
-		    (index == start || !pieces[index].wrap_before) && inline_breaks_anywhere(tree, &pieces[index])) {
+		    (index == start || !pieces[index].wrap_before || inline_breaks_all(tree, &pieces[index])) &&
+		    inline_breaks_anywhere(tree, &pieces[index])) {
 			whole = pieces[index];
 			error = inline_split_point(tree, &whole, line_width - x - close, !line_content, &units, &head);
 			if (error != 0) {
@@ -1905,14 +1947,16 @@ inline_build_lines(
 		/*
 		 * A word that overflows a line that has something ends the line
 		 * before it, where lines may break before it, when the unbreakable
-		 * run that starts with it does not fit.
+		 * run that starts with it does not fit (unless the run overflows at
+		 * a word that break-all cuts to fill the line).
 		 */
 		wraps = 0;
 		if (!box->vertical_inline && index > start)
 			wraps = pieces[index].wrap_before;
 		if (wraps && !pieces[index].space && clones)
 			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, line_width - x), 2);
-		if (wraps && !pieces[index].space && x + inline_run_width(pieces, index, count, line_width - x) + close > line_width) {
+		if (wraps && !pieces[index].space && x + inline_run_width(pieces, index, count, line_width - x) + close > line_width &&
+		    !inline_run_fills(tree, pieces, index, count, line_width - x - close)) {
 			before = cursor;
 			error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
 			if (error != 0) {
