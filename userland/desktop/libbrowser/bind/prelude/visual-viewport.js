@@ -30,7 +30,7 @@
     });
   }
   class VisualViewport extends EventTarget {
-    constructor(key) {
+    constructor(key = undefined) {
       if (key !== KEY) throw new TypeError('Illegal constructor');
       super();
     }

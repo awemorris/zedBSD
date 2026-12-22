@@ -8,7 +8,7 @@
   var mqlState = new SAFE_WEAK_MAP();
   var mqlSerial = 0, mqlLive = [];
   class MediaQueryListEvent extends Event {
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       if (arguments.length < 1) throw new TypeError("Failed to construct 'MediaQueryListEvent': 1 argument required, but only 0 present.");
       super(type, init);
       WEAK_MAP_SET(mqlState, this, { media: init && init.media !== undefined ? String(init.media) : '', matches: !!(init && init.matches) });
@@ -51,7 +51,7 @@
     mqlUntrack(m, st);
   }
   class MediaQueryList extends EventTarget {
-    constructor(key, media) {
+    constructor(key = undefined, media) {
       if (key !== KEY) throw new TypeError('Illegal constructor');
       super();
       WEAK_MAP_SET(mqlState, this, { media: media, serial: ++mqlSerial, live: false, callbacks: [], onchange: null, onchangeBy: null, handler: null, last: native.mediaMatches(media) });

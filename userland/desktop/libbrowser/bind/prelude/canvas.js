@@ -21,12 +21,12 @@
       });
     });
     var exports = {
-      toDataURL: function toDataURL(type, quality) {
+      toDataURL: function toDataURL(type = undefined, quality) {
         // Only PNG is made: any other type is PNG too. A canvas with no area, or none that can have pixels, gives the empty data URL.
         var url = native.canvasEncode(this, 0);
         return url === undefined ? 'data:,' : url;
       },
-      toBlob: function toBlob(callback, type, quality) {
+      toBlob: function toBlob(callback, type = undefined, quality) {
         if (arguments.length < 1) throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': 1 argument required, but only 0 present.");
         if (typeof callback !== 'function') throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': The callback provided as parameter 1 is not a function.");
         // The picture is taken now; the callback comes in a task of its own, with a Blob (null when there was no picture).
@@ -141,7 +141,7 @@
     var metricsToken = {};
     var METRIC_NAMES = ['width', 'actualBoundingBoxLeft', 'actualBoundingBoxRight', 'fontBoundingBoxAscent', 'fontBoundingBoxDescent', 'actualBoundingBoxAscent', 'actualBoundingBoxDescent', 'emHeightAscent', 'emHeightDescent', 'hangingBaseline', 'alphabeticBaseline', 'ideographicBaseline'];
     class TextMetrics {
-      constructor(token, numbers) {
+      constructor(token = undefined, numbers) {
         if (token !== metricsToken) throw new TypeError('Illegal constructor');
         metricsState.set(this, numbers);
       }

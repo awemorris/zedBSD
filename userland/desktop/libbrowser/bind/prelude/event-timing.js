@@ -7,7 +7,7 @@
     var Native = g.PerformanceObserver, Entry = g.PerformanceEntry, KEY2 = {};
     if (typeof Native !== 'function' || g.PerformanceEventTiming) return;
     class PerformanceEventTiming {
-      constructor(key) { if (key !== KEY2) throw new TypeError('Illegal constructor'); }
+      constructor(key = undefined) { if (key !== KEY2) throw new TypeError('Illegal constructor'); }
       get entryType() { return 'event'; }
       get processingStart() { return this.startTime; }
       get processingEnd() { return this.startTime; }

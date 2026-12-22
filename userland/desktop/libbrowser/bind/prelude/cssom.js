@@ -172,7 +172,7 @@
     var TYPES = { style: 1, import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, '-webkit-keyframes': 7, keyframe: 8, namespace: 10, 'counter-style': 11, supports: 12 };
     function throwIllegal(k) { if (k !== RK) throw new TypeError('Illegal constructor'); }
     class CSSRule {
-      constructor(k) { throwIllegal(k); }
+      constructor(k = undefined) { throwIllegal(k); }
       get type() { return TYPES[this._kind] || 0; }
       get cssText() { return this._text(); }
       set cssText(v) { }
@@ -255,7 +255,7 @@
         if (!this._list) hidden(this, '_list', arrayList(this));
         return this._list;
       }
-      insertRule(text, index) {
+      insertRule(text, index = undefined) {
         var n = this._children.length, parsed, rule;
         index = index === undefined ? 0 : index >>> 0;
         if (index > n) throw new DOMException('The index is outside the rule list.', 'IndexSizeError');
@@ -389,7 +389,7 @@
       return out;
     }
     class CSSPositionTryDescriptors {
-      constructor(k, rule) { throwIllegal(k); hidden(this, '_rule', rule); hidden(this, '_list', []); }
+      constructor(k = undefined, rule) { throwIllegal(k); hidden(this, '_rule', rule); hidden(this, '_list', []); }
       get length() { return this._list.length; }
       item(i) { var d = this._list[i >>> 0]; return d ? d[0] : ''; }
       getPropertyValue(name) {
@@ -694,7 +694,7 @@
       enumerable: true, configurable: true
     });
     // A rule that cannot be one is refused here (the engine's list keeps what it can parse).
-    SheetProto.insertRule = function insertRule(rule, index) {
+    SheetProto.insertRule = function insertRule(rule, index = undefined) {
       var r = parseRule(String(rule));
       if (r.at === 'position-try' && !/^--[^\s,{}]+$/.test(r.prelude)) throw new DOMException('The input is not one supported CSS rule.', 'SyntaxError');
       return arguments.length > 1 ? REFLECT_APPLY(nativeInsert, this, [rule, index]) : REFLECT_APPLY(nativeInsert, this, [rule]);
@@ -800,7 +800,7 @@
     var NativeSheet = g.CSSStyleSheet, proto, holders = new WeakMap(), C;
     if (typeof NativeSheet !== 'function' || !NativeSheet.prototype || !native.sheetMark) return;
     proto = NativeSheet.prototype;
-    C = function CSSStyleSheet(options) {
+    C = function CSSStyleSheet(options = undefined) {
       var el, sheet;
       if (!new.target) throw new TypeError("Failed to construct 'CSSStyleSheet': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
       el = document.createElement('style');

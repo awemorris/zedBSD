@@ -165,7 +165,7 @@
     var entryOf;
     class NavigationHistoryEntry extends EventTarget {
       #e;
-      constructor(key, entry) {
+      constructor(key = undefined, entry) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
         super();
         this.#e = entry;
@@ -187,7 +187,7 @@
     }
 
     class NavigationDestination {
-      constructor(key, d) {
+      constructor(key = undefined, d) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
         hidden(this, '_d', d);
       }
@@ -201,7 +201,7 @@
     tag(NavigationDestination, 'NavigationDestination');
 
     class NavigationTransition {
-      constructor(key, type, from) {
+      constructor(key = undefined, type, from) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
         hidden(this, '_type', type);
         hidden(this, '_from', from);
@@ -217,7 +217,7 @@
     tag(NavigationTransition, 'NavigationTransition');
 
     class NavigationActivation {
-      constructor(key, from, entry, type) {
+      constructor(key = undefined, from, entry, type) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
         hidden(this, '_from', from);
         hidden(this, '_entry', entry);
@@ -272,7 +272,7 @@
       get info() { return this.#i.info; }
       get hasUAVisualTransition() { return this.#i.hasUAVisualTransition; }
       get sourceElement() { return this.#i.sourceElement; }
-      intercept(options) {
+      intercept(options = undefined) {
         var n = this.#n, handler, focusReset, scroll;
         options = dictionary(options, 'NavigationInterceptOptions');
         handler = options.handler;
@@ -841,7 +841,7 @@
       return native.handoverPending() || initialBlank();
     }
     class Navigation extends EventTarget {
-      constructor(key) {
+      constructor(key = undefined) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
         super();
       }
@@ -881,7 +881,7 @@
       get activation() { return activation; }
       get canGoBack() { return native.fullyActive() && !native.isOpaque() && shownRange()[0] < current; }
       get canGoForward() { return native.fullyActive() && !native.isOpaque() && shownRange()[1] > current; }
-      navigate(url, options) {
+      navigate(url, options = undefined) {
         var handling, u, state = null, t;
         if (native.isOpaque()) return neverSettles();
         options = dictionary(options, 'NavigationNavigateOptions');
@@ -902,7 +902,7 @@
         if (upcomingTracker === t) { upcomingTracker = null; return earlyError(abortError()); }
         return trackerResult(t);
       }
-      reload(options) {
+      reload(options = undefined) {
         var state, t;
         if (native.isOpaque()) return neverSettles();
         options = dictionary(options, 'NavigationReloadOptions');
@@ -917,7 +917,7 @@
         if (upcomingTracker === t) { upcomingTracker = null; return earlyError(abortError()); }
         return trackerResult(t);
       }
-      traverseTo(key, options) {
+      traverseTo(key, options = undefined) {
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': The document has an opaque origin."));
         if (arguments.length < 1) throw new TypeError("Failed to execute 'traverseTo' on 'Navigation': 1 argument required.");
         key = String(key);
@@ -926,14 +926,14 @@
         if (!findShown(key)) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': Invalid key."));
         return traverseToKey(key, options);
       }
-      back(options) {
+      back(options = undefined) {
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document is not fully active."));
         if (shownRange()[0] >= current) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': Cannot go back."));
         return traverseToKey(entries[current - 1].key, options);
       }
-      forward(options) {
+      forward(options = undefined) {
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document is not fully active."));
@@ -1093,7 +1093,7 @@
       return h.__zedHistory;
     }
     class History {
-      constructor(key) {
+      constructor(key = undefined) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
         OBJECT_DEFINE_PROPERTY(this, '__zedHistory', { __proto__: null, value: historySteps });
       }
@@ -1101,15 +1101,15 @@
       get state() { return stepsOf(this).state(); }
       get scrollRestoration() { return stepsOf(this).scrollRestoration(); }
       set scrollRestoration(v) { var s = stepsOf(this); s.setScrollRestoration(String(v)); }
-      go(delta) { var s = stepsOf(this); s.go(delta === undefined ? 0 : Number(delta) | 0, 'go'); }
+      go(delta = undefined) { var s = stepsOf(this); s.go(delta === undefined ? 0 : Number(delta) | 0, 'go'); }
       back() { stepsOf(this).go(-1, 'back'); }
       forward() { stepsOf(this).go(1, 'forward'); }
-      pushState(data, unused, url) {
+      pushState(data, unused, url = undefined) {
         var s = stepsOf(this);
         if (arguments.length < 2) throw new TypeError("Failed to execute 'pushState' on 'History': 2 arguments required.");
         s.pushOrReplace(data, url, 'push');
       }
-      replaceState(data, unused, url) {
+      replaceState(data, unused, url = undefined) {
         var s = stepsOf(this);
         if (arguments.length < 2) throw new TypeError("Failed to execute 'replaceState' on 'History': 2 arguments required.");
         s.pushOrReplace(data, url, 'replace');
@@ -1344,7 +1344,7 @@
   // elements have an animation (a name with @keyframes) and for how long; the events come at the animation's times, on the page's timers.
   if (!g.AnimationEvent) {
     class AnimationEvent extends Event {
-      constructor(type, init) {
+      constructor(type, init = undefined) {
         super(type, init);
         init = init || {};
         hidden(this, '_name', init.animationName === undefined ? '' : String(init.animationName));
@@ -1567,7 +1567,7 @@
   // are the transition).  The built-ins are the ones taken before any script of the page ran.
   if (!g.TransitionEvent) {
     class TransitionEvent extends Event {
-      constructor(type, init) {
+      constructor(type, init = undefined) {
         super(type, init);
         init = init || {};
         hidden(this, '_property', init.propertyName === undefined ? '' : String(init.propertyName));
@@ -1926,7 +1926,7 @@
     native.setFormSubmitter(function (form, submitter, user) { submitForm(form, submitter, user); });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
       def(g.HTMLFormElement.prototype, 'submit', function submit() { submitForm(this, null); });
-      def(g.HTMLFormElement.prototype, 'requestSubmit', function requestSubmit(submitter) {
+      def(g.HTMLFormElement.prototype, 'requestSubmit', function requestSubmit(submitter = undefined) {
         if (submitter !== undefined && submitter !== null) {
           if (!/^(submit|image)$/.test(submitter.type) || !/^(button|input)$/.test(submitter.localName))
             throw new TypeError("Failed to execute 'requestSubmit' on 'HTMLFormElement': The specified element is not a submit button.");

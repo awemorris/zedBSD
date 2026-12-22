@@ -37,7 +37,7 @@
       native.setPopover(this, true);
       native.focus(this, 4);
     });
-    def(P, 'close', function close(returnValue) {
+    def(P, 'close', function close(returnValue = undefined) {
       var d = this;
       if (!isOpen(d)) return;
       if (returnValue !== undefined) hidden(d, '__zedReturn', String(returnValue));

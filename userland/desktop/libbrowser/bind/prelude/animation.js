@@ -48,9 +48,9 @@
       return typeof frames === 'object' ? Object.assign({}, frames) : [];
     }
     class AnimationEffect {
-      constructor(key) { if (key !== ANIM) throw new TypeError('Illegal constructor'); }
+      constructor(key = undefined) { if (key !== ANIM) throw new TypeError('Illegal constructor'); }
       getTiming() { return Object.assign({}, this._timing); }
-      updateTiming(timing) { this._timing = timingFrom(timing, this._timing); if (this._anim) this._anim._retime(); }
+      updateTiming(timing = undefined) { this._timing = timingFrom(timing, this._timing); if (this._anim) this._anim._retime(); }
       getComputedTiming() {
         var t = this._timing, d = t.duration === 'auto' ? 0 : t.duration, active = d > 0 ? d * t.iterations : 0, a = this._anim, local = a ? a.currentTime : null, p = null, it = null, r;
         if (local !== null) p = timingProgress(t.delay, d, t.iterations, t.direction, t.fill, local);
@@ -69,7 +69,7 @@
     tag(AnimationEffect, 'AnimationEffect');
     // https://drafts.csswg.org/web-animations-1/#the-keyframeeffect-interface: an effect from a target, keyframes and timing (or a copy of another).
     class KeyframeEffect extends AnimationEffect {
-      constructor(target, keyframes, options) {
+      constructor(target, keyframes = undefined, options) {
         super(ANIM);
         var source = isKeyframeEffect(target) ? target : null, o = options !== null && typeof options === 'object' ? options : {};
         if (target === undefined) target = null;
@@ -121,13 +121,13 @@
     def(g, 'KeyframeEffect', KeyframeEffect);
     // The document's timeline: its time is the page's time (performance.now()) less its origin.
     class AnimationTimeline {
-      constructor(key) { if (key !== ANIM) throw new TypeError('Illegal constructor'); hidden(this, '_origin', 0); }
+      constructor(key = undefined) { if (key !== ANIM) throw new TypeError('Illegal constructor'); hidden(this, '_origin', 0); }
       get currentTime() { return PERFORMANCE_NOW() - this._origin; }
       get duration() { return null; }
     }
     tag(AnimationTimeline, 'AnimationTimeline');
     class DocumentTimeline extends AnimationTimeline {
-      constructor(options) { super(ANIM); if (options && options.originTime !== undefined) this._origin = +options.originTime || 0; }
+      constructor(options = undefined) { super(ANIM); if (options && options.originTime !== undefined) this._origin = +options.originTime || 0; }
     }
     tag(DocumentTimeline, 'DocumentTimeline');
     def(g, 'AnimationTimeline', AnimationTimeline);
@@ -140,7 +140,7 @@
     });
     // An animation (https://drafts.csswg.org/web-animations-1/#the-animation-interface): idle until it plays; what it animates is its effect's.
     class Animation extends EventTarget {
-      constructor(effect, timeline) {
+      constructor(effect = undefined, timeline) {
         super();
         if (effect !== undefined && effect !== null && !isKeyframeEffect(effect)) throw new TypeError('The effect is not a KeyframeEffect');
         hidden(this, '_effect', null);
@@ -235,7 +235,7 @@
         EVENT_TARGET_DISPATCH(this, ev);
       }
       reverse() {}
-      updatePlaybackRate() {}
+      updatePlaybackRate(playbackRate) {}
       persist() {
         var was = this._replace;
         this._replace = 'persisted';
@@ -322,14 +322,14 @@
     ownHandler(Animation.prototype, 'finish');
     ownHandler(Animation.prototype, 'cancel');
     ownHandler(Animation.prototype, 'remove');
-    def(g.Element.prototype, 'animate', function animate(keyframes, options) {
+    def(g.Element.prototype, 'animate', function animate(keyframes, options = undefined) {
       var o = options !== null && typeof options === 'object' ? options : {}, anim = new Animation(new KeyframeEffect(this, keyframes, options), o.timeline === undefined ? documentTimeline(document) : o.timeline);
       if (o.id !== undefined) anim.id = String(o.id);
       playAnimation(anim);
       return anim;
     });
     // The animations of an element (not those of its pseudo-elements), and with subtree the ones of its pseudo-elements and of its descendants too.
-    def(g.Element.prototype, 'getAnimations', function getAnimations(options) {
+    def(g.Element.prototype, 'getAnimations', function getAnimations(options = undefined) {
       var self = this, subtree = options !== null && typeof options === 'object' && !!options.subtree, pool = setValues(all), out = [], i, a;
       for (i = 0; i < pool.length; i++) {
         a = pool[i];
@@ -510,7 +510,7 @@
       native.viewTransitionStyle(target.kind, target.name, text.trim());
     }
     var plainAnimate = g.Element.prototype.animate;
-    def(g.Element.prototype, 'animate', function animate(keyframes, options) {
+    def(g.Element.prototype, 'animate', function animate(keyframes, options = undefined) {
       var anim = REFLECT_APPLY(plainAnimate, this, [keyframes, options]), pseudo = options && typeof options === 'object' ? vtPseudoOf(options.pseudoElement) : null;
       if (pseudo && this === document.documentElement) {
         hidden(anim, '_pseudo', pseudo);

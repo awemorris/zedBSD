@@ -18,7 +18,7 @@
     }
     function markHandled(p) { PROMISE_THEN(p, undefined, function () {}); return p; }
     class ViewTransitionTypeSet extends Set {
-      constructor(key) {
+      constructor(key = undefined) {
         if (key !== VT) throw new TypeError('Illegal constructor');
         super();
       }
@@ -30,7 +30,7 @@
     function typesChanged(set) { if (current && current._types === set) native.viewTransitionActive(1, Array.from(set)); }
     tag(ViewTransitionTypeSet, 'ViewTransitionTypeSet');
     class ViewTransition {
-      constructor(key) {
+      constructor(key = undefined) {
         if (key !== VT) throw new TypeError('Illegal constructor');
         hidden(this, '_ready', deferred());
         hidden(this, '_done', deferred());
@@ -109,7 +109,7 @@
       };
       REQUEST_ANIMATION_FRAME(frame);
     }
-    g.Document.prototype.startViewTransition = function startViewTransition(callbackOptions) {
+    g.Document.prototype.startViewTransition = function startViewTransition(callbackOptions = undefined) {
       var t = new ViewTransition(VT), cb = callbackOptions, update = null, i, list;
       if (typeof cb === 'function') {
         update = cb;

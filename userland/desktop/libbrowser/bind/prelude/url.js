@@ -41,7 +41,7 @@
     }
   }
   class URLSearchParams {
-    constructor(init) {
+    constructor(init = undefined) {
       hidden(this, '_l', []);
       hidden(this, '_u', null);
       if (init === undefined || init === null) return;
@@ -73,14 +73,14 @@
     _changed() { if (this._u) this._u._setSearch(this.toString()); }
     get size() { return this._l.length; }
     append(k, v) { this._l.push([SAFE_STRING(k), SAFE_STRING(v)]); this._changed(); }
-    delete(k, v) {
+    delete(k, v = undefined) {
       k = SAFE_STRING(k);
       this._l = this._l.filter(function (e) { return !(e[0] === k && (v === undefined || e[1] === SAFE_STRING(v))); });
       this._changed();
     }
     get(k) { k = SAFE_STRING(k); for (var i = 0; i < this._l.length; i++) if (this._l[i][0] === k) return this._l[i][1]; return null; }
     getAll(k) { k = SAFE_STRING(k); return this._l.filter(function (e) { return e[0] === k; }).map(function (e) { return e[1]; }); }
-    has(k, v) {
+    has(k, v = undefined) {
       k = SAFE_STRING(k);
       return this._l.some(function (e) { return e[0] === k && (v === undefined || e[1] === SAFE_STRING(v)); });
     }
@@ -101,7 +101,7 @@
       this._l = l.map(function (x) { return x[0]; });
       this._changed();
     }
-    forEach(f, thisArg) { this._l.slice().forEach(function (e) { REFLECT_APPLY(f, thisArg, [e[1], e[0], this]); }, this); }
+    forEach(f, thisArg = undefined) { this._l.slice().forEach(function (e) { REFLECT_APPLY(f, thisArg, [e[1], e[0], this]); }, this); }
     keys() { return this._l.map(function (e) { return e[0]; })[Symbol.iterator](); }
     values() { return this._l.map(function (e) { return e[1]; })[Symbol.iterator](); }
     entries() { return this._l.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }
@@ -119,14 +119,14 @@
     return true;
   }
   class URL {
-    constructor(url, base) {
+    constructor(url, base = undefined) {
       var r = parseURL(SAFE_STRING(url), base === undefined ? undefined : SAFE_STRING(base));
       if (!r) throw new TypeError("Failed to construct 'URL': Invalid URL");
       hidden(this, '_r', r);
       hidden(this, '_sp', null);
     }
-    static canParse(url, base) { return !!parseURL(SAFE_STRING(url), base === undefined ? undefined : SAFE_STRING(base)); }
-    static parse(url, base) { try { return new URL(url, base); } catch (e) { return null; } }
+    static canParse(url, base = undefined) { return !!parseURL(SAFE_STRING(url), base === undefined ? undefined : SAFE_STRING(base)); }
+    static parse(url, base = undefined) { try { return new URL(url, base); } catch (e) { return null; } }
     static createObjectURL(object) {
       var url, bytes, record = null;
       if (arguments.length < 1) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': 1 argument required, but only 0 present.");

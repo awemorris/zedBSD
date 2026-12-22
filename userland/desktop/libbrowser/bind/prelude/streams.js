@@ -133,7 +133,7 @@
     }
 
     class ReadableStreamDefaultController {
-      constructor(token, stream) {
+      constructor(token = undefined, stream) {
         if (token !== TOKEN) throw new TypeError('Illegal constructor');
         hidden(this, '_stream', stream);
         hidden(this, '_queue', []);
@@ -145,7 +145,7 @@
         hidden(this, '_hwm', 1);
       }
       get desiredSize() { return desiredSize(this); }
-      enqueue(chunk) {
+      enqueue(chunk = undefined) {
         if (!rcCanCloseOrEnqueue(this)) throw new TypeError('Failed to execute \'enqueue\' on \'ReadableStreamDefaultController\': Cannot enqueue a chunk into a closed or closing stream');
         rcEnqueue(this, chunk);
       }
@@ -153,7 +153,7 @@
         if (!rcCanCloseOrEnqueue(this)) throw new TypeError('Failed to execute \'close\' on \'ReadableStreamDefaultController\': The stream is not in a state that permits close');
         rcClose(this);
       }
-      error(e) { rcError(this, e); }
+      error(e = undefined) { rcError(this, e); }
     }
     tag(ReadableStreamDefaultController, 'ReadableStreamDefaultController');
     def(g, 'ReadableStreamDefaultController', ReadableStreamDefaultController);
@@ -176,7 +176,7 @@
       get closed() { return this._closedPromise; }
       read() { return rsRead(this); }
       releaseLock() { rsReleaseReader(this); }
-      cancel(reason) {
+      cancel(reason = undefined) {
         if (!this._stream) return rsReject(new TypeError('This readable stream reader has been released and cannot be used to cancel its previous owner stream'));
         return rsCancel(this._stream, reason);
       }
@@ -185,7 +185,7 @@
     def(g, 'ReadableStreamDefaultReader', ReadableStreamDefaultReader);
 
     class ReadableStream {
-      constructor(underlyingSource, strategy) {
+      constructor(underlyingSource = undefined, strategy) {
         var source = underlyingSource === undefined || underlyingSource === null ? {} : underlyingSource, c, start, pull, cancel, hwm = 1, size, by;
         if (typeof source !== 'object' && typeof source !== 'function') throw new TypeError("Failed to construct 'ReadableStream': The underlying source is not an object");
         if (source.type !== undefined) throw new RangeError("Failed to construct 'ReadableStream': Invalid type is specified");
@@ -213,12 +213,12 @@
         }, function (e) { rcError(c, e); });
       }
       get locked() { return this._reader !== null && this._reader !== undefined; }
-      getReader(options) {
+      getReader(options = undefined) {
         var mode = options === undefined || options === null ? undefined : options.mode;
         if (mode !== undefined) throw new TypeError("Failed to execute 'getReader' on 'ReadableStream': This stream does not support the '" + String(mode) + "' reader mode");
         return new ReadableStreamDefaultReader(this);
       }
-      cancel(reason) {
+      cancel(reason = undefined) {
         if (this.locked) return rsReject(new TypeError("Failed to execute 'cancel' on 'ReadableStream': Cannot cancel a stream that already has a reader"));
         return rsCancel(this, reason);
       }
@@ -484,7 +484,7 @@
     }
 
     class WritableStreamDefaultController {
-      constructor(token, stream) {
+      constructor(token = undefined, stream) {
         if (token !== TOKEN) throw new TypeError('Illegal constructor');
         hidden(this, '_stream', stream);
         hidden(this, '_queue', []);
@@ -495,7 +495,7 @@
         brand(this, B_WS_CONTROLLER);
       }
       get signal() { checkBrand(this, B_WS_CONTROLLER); return this._abort._s; }
-      error(e) {
+      error(e = undefined) {
         checkBrand(this, B_WS_CONTROLLER);
         if (this._stream._state === 'writable') wsStartErroring(this._stream, e);
       }
@@ -532,7 +532,7 @@
       get closed() { return isBrand(this, B_WS_WRITER) ? this._closed.promise : brandReject(); }
       get ready() { return isBrand(this, B_WS_WRITER) ? this._ready.promise : brandReject(); }
       get desiredSize() { checkBrand(this, B_WS_WRITER); return wrDesiredSize(this); }
-      abort(reason) {
+      abort(reason = undefined) {
         if (!isBrand(this, B_WS_WRITER)) return brandReject();
         if (!this._stream) return rsReject(new TypeError('Failed to execute \'abort\' on \'WritableStreamDefaultWriter\': This writable stream writer has been released and cannot be used to abort its previous owner stream'));
         return wsAbort(this._stream, reason);
@@ -545,13 +545,13 @@
         return wsClose(s);
       }
       releaseLock() { checkBrand(this, B_WS_WRITER); wrRelease(this); }
-      write(chunk) { return isBrand(this, B_WS_WRITER) ? wrWrite(this, chunk) : brandReject(); }
+      write(chunk = undefined) { return isBrand(this, B_WS_WRITER) ? wrWrite(this, chunk) : brandReject(); }
     }
     tag(WritableStreamDefaultWriter, 'WritableStreamDefaultWriter');
     def(g, 'WritableStreamDefaultWriter', WritableStreamDefaultWriter);
 
     class WritableStream {
-      constructor(underlyingSink, strategy) {
+      constructor(underlyingSink = undefined, strategy) {
         var sink = underlyingSink === undefined || underlyingSink === null ? {} : underlyingSink, c, start, st, by;
         if (typeof sink !== 'object' && typeof sink !== 'function') throw new TypeError("Failed to construct 'WritableStream': The underlying sink is not an object");
         if (sink.type !== undefined) throw new RangeError("Failed to construct 'WritableStream': Invalid type is specified");
@@ -586,7 +586,7 @@
         });
       }
       get locked() { checkBrand(this, B_WS); return this._writer !== null && this._writer !== undefined; }
-      abort(reason) {
+      abort(reason = undefined) {
         if (!isBrand(this, B_WS)) return brandReject();
         if (this._writer !== null) return rsReject(new TypeError("Failed to execute 'abort' on 'WritableStream': Cannot abort a locked stream"));
         return wsAbort(this, reason);
@@ -689,7 +689,7 @@
     }
 
     class TransformStreamDefaultController {
-      constructor(token, stream) {
+      constructor(token = undefined, stream) {
         if (token !== TOKEN) throw new TypeError('Illegal constructor');
         hidden(this, '_stream', stream);
         hidden(this, '_transformer', undefined);
@@ -701,8 +701,8 @@
         brand(this, B_TS_CONTROLLER);
       }
       get desiredSize() { checkBrand(this, B_TS_CONTROLLER); return desiredSize(this._stream._rc); }
-      enqueue(chunk) { checkBrand(this, B_TS_CONTROLLER); tsEnqueue(this, chunk); }
-      error(e) { checkBrand(this, B_TS_CONTROLLER); tsError(this._stream, e); }
+      enqueue(chunk = undefined) { checkBrand(this, B_TS_CONTROLLER); tsEnqueue(this, chunk); }
+      error(e = undefined) { checkBrand(this, B_TS_CONTROLLER); tsError(this._stream, e); }
       terminate() {
         var s;
         checkBrand(this, B_TS_CONTROLLER);
@@ -715,7 +715,7 @@
     def(g, 'TransformStreamDefaultController', TransformStreamDefaultController);
 
     class TransformStream {
-      constructor(transformer, writableStrategy, readableStrategy) {
+      constructor(transformer = undefined, writableStrategy, readableStrategy) {
         var obj = transformer === undefined || transformer === null ? {} : transformer, self = this, by, c, start, ws, rs, startD = dNew();
         if (typeof obj !== 'object' && typeof obj !== 'function') throw new TypeError("Failed to construct 'TransformStream': The transformer is not an object");
         if (obj.readableType !== undefined) throw new RangeError("Failed to construct 'TransformStream': Invalid readable type specified");
@@ -856,7 +856,7 @@
       if (!shuttingDown) loop();
       return d.promise;
     }
-    ReadableStream.prototype.pipeTo = function pipeTo(destination, options) {
+    ReadableStream.prototype.pipeTo = function pipeTo(destination, options = undefined) {
       var o;
       try {
         if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');
@@ -867,7 +867,7 @@
       } catch (e) { return rsReject(e); }
       return rsPipe(this, destination, o);
     };
-    ReadableStream.prototype.pipeThrough = function pipeThrough(transform, options) {
+    ReadableStream.prototype.pipeThrough = function pipeThrough(transform, options = undefined) {
       var readable, writable, o;
       if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');
       if (transform === undefined || transform === null || (typeof transform !== 'object' && typeof transform !== 'function')) throw new TypeError("Failed to execute 'pipeThrough' on 'ReadableStream': The provided value is not of type 'ReadableWritablePair'");
@@ -1104,7 +1104,7 @@
         return st;
       }
       class TextDecoderStream {
-        constructor(label, options) {
+        constructor(label = undefined, options) {
           var dec, ts;
           try { dec = new NATIVE_DECODER(label === undefined ? 'utf-8' : label, options); } catch (e) {
             if (e instanceof RangeError) throw new RangeError("Failed to construct 'TextDecoderStream': The encoding label provided ('" + String(label) + "') is invalid.");
