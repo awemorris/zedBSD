@@ -105,6 +105,27 @@ enum page_cache_mode {
 	PAGE_CACHE_VERIFY
 };
 
+/* How the layout may use several threads (BROWSER_LAYOUT_PARALLEL, read once for the process). */
+enum page_parallel_mode {
+	/* One thread (the default). */
+	PAGE_PARALLEL_OFF,
+	/* The threads there are. */
+	PAGE_PARALLEL_ON,
+	/* As ON; every layout is then made again whole, once as the mode says and once on one thread, and the two are compared, deeply. */
+	PAGE_PARALLEL_VERIFY,
+	/* As VERIFY, with every group of tasks run (on several threads) in an order the order setting gives. */
+	PAGE_PARALLEL_SHUFFLE,
+	/* As VERIFY, with the tasks' copies and merges made on one thread, in the order the order setting gives. */
+	PAGE_PARALLEL_SERIAL_COPY
+};
+
+/* The order shuffle and serial-copy run the tasks of a group in (BROWSER_LAYOUT_PARALLEL_ORDER: forward, reverse, or seed=N or N for a shuffle by that seed). */
+enum page_parallel_order {
+	PAGE_ORDER_FORWARD,
+	PAGE_ORDER_REVERSE,
+	PAGE_ORDER_SEED
+};
+
 /* What the cache did for a page, counted for BROWSER_LAYOUT_CACHE_STATS. */
 struct page_cache_counts {
 	/* The style engines made. */
@@ -128,6 +149,9 @@ struct page_cache_counts {
 	uint64_t restyle_hits;
 	/* The layouts the last tree stood for (nothing the boxes are made of had changed). */
 	uint64_t gated;
+	/* The layouts compared with one made on one thread (BROWSER_LAYOUT_PARALLEL=verify), and the differences found. */
+	uint64_t parallel_verified;
+	uint64_t parallel_differ;
 };
 
 /*
@@ -657,6 +681,9 @@ struct page_pointer {
 
 /* Pages (page.c). */
 enum page_cache_mode page_cache_mode(void);
+enum page_parallel_mode page_parallel_mode(void);
+enum page_parallel_order page_parallel_order(uint64_t *seed);
+int page_parallel_deep(void);
 void page_cache_report(struct page *page);
 void page_cache_fold(struct page *page);
 int page_create(struct page **page, const void *stack_base);
