@@ -346,12 +346,15 @@ style_fork_configure(void)
 	if (processors >= 2U)
 		most = processors - 1U;
 
-	/* The setting of the environment replaces it when it is a number (not a negative one), up to a few threads for each processor. */
+	/*
+	 * The setting of the environment replaces it when it begins with a digit (strtoul would skip a leading space and
+	 * accept a sign), up to a few threads for each processor.
+	 */
 	limit = STYLE_FORK_MOST;
 	if (processors != 0U && processors * STYLE_FORK_PER_CPU < limit)
 		limit = processors * STYLE_FORK_PER_CPU;
 	setting = getenv("BROWSER_LAYOUT_THREADS");
-	if (setting != NULL && setting[0] != '\0' && setting[0] != '-') {
+	if (setting != NULL && setting[0] >= '0' && setting[0] <= '9') {
 		number = strtoul(setting, &end, 10);
 		if (*end == '\0') {
 			most = limit;

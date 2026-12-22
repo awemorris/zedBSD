@@ -58,6 +58,9 @@
 /* What the measure reports when no thread answered in time: the wait it gave up after. */
 #define FORK_PROBE_LATE_NS	FORK_PROBE_WAIT_NS
 
+/* How long after a measure that was not kept the next one may run, in nanoseconds. */
+#define FORK_PROBE_RETRY_NS	100000000ULL
+
 /* How long an idle thread polls for a group before it sleeps, when the polling is on, in nanoseconds. */
 #define FORK_SPIN_NS		100000ULL
 
@@ -102,7 +105,8 @@ struct fork_worker {
  * yet (pending), the threads that poll (spinning) and the ones of them a
  * group counted on (spin_taken), the threads to be made (start_want) and
  * whether a caller is making them (starting), ending, and the measure of the
- * wake's cost.  work is signalled to wake a sleeping thread, joined is
+ * wake's cost (and the time before which a measure that was not kept is not
+ * made again).  work is signalled to wake a sleeping thread, joined is
  * broadcast when a group is finished and when the measure is.  lanes is
  * atomic: 1 plus the threads there may be.  registered is the number of
  * groups in the list, atomic so that a task reads it without the lock.
@@ -132,6 +136,7 @@ struct fork_pool {
 	int ending;
 	int probe_state;
 	uint64_t wake_ns;
+	uint64_t probe_retry_ns;
 	unsigned registered;
 	unsigned generation;
 };
@@ -165,6 +170,7 @@ static void fork_poll(struct fork_pool *pool, unsigned seen);
 static void fork_unlink(struct fork_pool *pool, struct fork_group *group);
 static int fork_probe_task(void *context, size_t index, unsigned lane);
 static uint64_t fork_probe_measure(int *enough);
+static unsigned fork_started(struct fork_pool *pool);
 
 /*
  * Configures the process's pool, once: the first call wins and a later one
@@ -372,6 +378,7 @@ wb_fork_wake_cost(void)
 {
 	struct fork_pool *pool;
 	uint64_t cost;
+	uint64_t now;
 	unsigned lanes;
 	int waited;
 	int enough;
@@ -399,6 +406,14 @@ wb_fork_wake_cost(void)
 		wb_mutex_unlock(&pool->lock);
 		return cost;
 	}
+
+	/* A measure that was not kept is not made again at once: the cost it found is given until the retry time. */
+	now = wb_os_monotonic_ns();
+	if (now < pool->probe_retry_ns) {
+		cost = pool->wake_ns;
+		wb_mutex_unlock(&pool->lock);
+		return cost;
+	}
 	pool->probe_state = FORK_PROBE_MAKING;
 
 	wb_mutex_unlock(&pool->lock);
@@ -412,8 +427,12 @@ wb_fork_wake_cost(void)
 
 	pool->wake_ns = cost;
 	pool->probe_state = FORK_PROBE_NONE;
-	if (enough)
+	if (enough) {
 		pool->probe_state = FORK_PROBE_MADE;
+	} else {
+		now = wb_os_monotonic_ns();
+		pool->probe_retry_ns = now + FORK_PROBE_RETRY_NS;
+	}
 	wb_cond_broadcast(&pool->joined);
 
 	wb_mutex_unlock(&pool->lock);
@@ -899,6 +918,8 @@ fork_probe_measure(
 	unsigned left;
 	unsigned right;
 	unsigned free_threads;
+	unsigned started_before;
+	unsigned started_after;
 	int woke;
 
 	/* Group after group; each answered one gives a sample. */
@@ -912,6 +933,9 @@ fork_probe_measure(
 		if (free_threads == 0U)
 			continue;
 
+		/* How many threads the pool had made before the group, to tell whether the group made one. */
+		started_before = fork_started(&fork_pool);
+
 		memset(&probe, 0, sizeof(probe));
 		probe.handed_ns = wb_os_monotonic_ns();
 		begun = probe.handed_ns;
@@ -924,6 +948,14 @@ fork_probe_measure(
 
 		/* The groups together may take only so long. */
 		spent += wb_os_monotonic_ns() - begun;
+
+		/* A group that made a thread took the time to start it, which is not the wake's cost: it is not a sample. */
+		started_after = fork_started(&fork_pool);
+		if (started_after != started_before) {
+			if (spent >= FORK_PROBE_BUDGET_NS)
+				break;
+			continue;
+		}
 		woke = portable_atomic_load(&probe.woke, PORTABLE_ACQUIRE);
 		if (woke != 0) {
 			samples[count] = probe.woke_ns;
@@ -947,4 +979,22 @@ fork_probe_measure(
 		samples[right] = held;
 	}
 	return samples[count / 2U];
+}
+
+/* Reports how many threads the pool has made so far. */
+static unsigned
+fork_started(
+	struct fork_pool *pool)
+{
+	unsigned started;
+
+	/* The count is kept under the pool's lock. */
+	wb_mutex_lock(&pool->lock);
+
+	started = pool->started;
+
+	wb_mutex_unlock(&pool->lock);
+
+	/* The threads made. */
+	return started;
 }
