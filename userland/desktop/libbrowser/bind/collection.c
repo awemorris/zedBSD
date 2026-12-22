@@ -24,6 +24,7 @@ enum collection_kind {
 	COLLECTION_TABLE_ROWS,
 	COLLECTION_SECTION_ROWS,
 	COLLECTION_ROW_CELLS,
+	COLLECTION_MAP_AREAS,
 	COLLECTION_OPTIONS,
 	COLLECTION_IMAGES,
 	COLLECTION_SCRIPTS,
@@ -88,6 +89,7 @@ static int table_bodies(struct vm_realm *realm, vm_value receiver, const vm_valu
 static int table_rows(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int section_rows(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int row_cells(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int map_areas(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int form_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int form_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int form_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
@@ -266,6 +268,17 @@ const struct bind_interface bind_html_table_section_element_interface = {
 /* Actual tr nodes inherit ordinary HTMLElement behavior and native live cells. */
 const struct bind_interface bind_html_table_row_element_interface = {
 	"HTMLTableRowElement", BIND_HTML_ELEMENT, 0, NULL, row_attributes, row_operations, NULL
+};
+
+/* A map's areas are its descendant HTML area elements, nested ones included. */
+static const struct bind_attribute map_attributes[] = {
+	{ "areas", map_areas, NULL },
+	{ NULL, NULL, NULL }
+};
+
+/* Actual map elements own one SameObject live area collection. */
+const struct bind_interface bind_html_map_element_interface = {
+	"HTMLMapElement", BIND_HTML_ELEMENT, 0, NULL, map_attributes, NULL, NULL
 };
 
 static int collection_create(struct vm_realm *realm, struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
@@ -1368,6 +1381,16 @@ collection_matches(
 			return 0;
 
 		/* Succeeded: this current descendant is an actual HTML namespace script element. */
+		return 1;
+	}
+
+	/* A map's areas are its HTML area descendants of the exact local name, whatever their attributes. */
+	if (state->kind == COLLECTION_MAP_AREAS) {
+		same = collection_table_html(node, DOM_TAG_AREA);
+		if (!same)
+			return 0;
+
+		/* Succeeded: this current descendant is an actual HTML namespace area element. */
 		return 1;
 	}
 
@@ -2793,6 +2816,11 @@ collection_table_get(
 		actual = collection_table_html(node, DOM_TAG_TR);
 		cache = &element->cells_collection;
 		break;
+	case COLLECTION_MAP_AREAS:
+		/* A map is never a row, so it keeps its areas where a row keeps its cells. */
+		actual = collection_table_html(node, DOM_TAG_MAP);
+		cache = &element->cells_collection;
+		break;
 	default:
 		return EINVAL;
 	}
@@ -2908,6 +2936,29 @@ row_cells(
 
 	/* The shared cache path rejects another root brand before constructing the live collection. */
 	status = collection_table_get(realm, receiver, COLLECTION_ROW_CELLS, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the correctly branded root supplies its complete SameObject live collection. */
+	return 0;
+}
+
+/* Returns this actual map's SameObject descendant area collection. */
+static int
+map_areas(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared cache path rejects another root brand before constructing the live collection. */
+	status = collection_table_get(realm, receiver, COLLECTION_MAP_AREAS, result);
 	if (status != 0)
 		return status;
 

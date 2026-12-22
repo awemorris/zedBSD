@@ -100,10 +100,6 @@ const struct bind_interface bind_html_li_element_interface = {
 	"HTMLLIElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
-const struct bind_interface bind_html_map_element_interface = {
-	"HTMLMapElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
-};
-
 const struct bind_interface bind_html_marquee_element_interface = {
 	"HTMLMarqueeElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
