@@ -177,13 +177,16 @@ layout_hit_node(
  * boxes have them (not retargeted).  Also gives the element a click there
  * targets (NULL when there is none): for a text, the element it is a child of
  * in the document tree, which is not always the element of the box around it
- * (a text a slot holds is a child of the shadow host).
+ * (a text a slot holds is a child of the shadow host).  Unless all is set, only
+ * the first element and the target are wanted: the boxes under the point are
+ * listed only when the box found there has no element to stand for it.
  */
 int
 layout_hit_elements(
 	const struct layout_tree *tree,
 	layout_unit x,
 	layout_unit y,
+	int all,
 	struct wb_vector *elements,
 	struct dom_node **target)
 {
@@ -216,10 +219,13 @@ layout_hit_elements(
 		}
 	}
 
+	/* The element found and its target are all elementFromPoint needs. */
+	if (status != 0 || (!all && *target != NULL && elements->count > 0))
+		return status;
+
 	/* Then every box under the point, from the one painted last. */
 	wb_vector_init(&boxes, sizeof(const struct layout_box *));
-	if (status == 0)
-		status = list_ordered(tree, x, y, &boxes);
+	status = list_ordered(tree, x, y, &boxes);
 	for (index = 0; status == 0 && index < boxes.count; index++)
 		status = list_element(*(const struct layout_box **)wb_vector_at(&boxes, index), elements);
 	wb_vector_release(&boxes);
