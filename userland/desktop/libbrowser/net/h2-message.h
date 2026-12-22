@@ -136,6 +136,14 @@ int h2_request_from_text(const struct wb_buffer *text, const char *scheme, struc
 int h2_request_priority(struct h2_request *request, unsigned urgency, int incremental, struct h2_priority_fields *flags);
 
 /*
+ * Writes the priority field's value of RFC 9218 (4, 5) that
+ * h2_request_priority adds: "u=N", with ", i" when incremental.
+ * urgency: 0 to H2_URGENCY_MAX.  incremental: 0 or 1.  value: room for
+ * H2_PRIORITY_VALUE_MAX octets.  Returns the octets written (3 or 6).
+ */
+size_t h2_priority_value(unsigned urgency, int incremental, uint8_t *value);
+
+/*
  * Frees what a request holds (fields and storage) and leaves it all zero;
  * body is a view and is not freed.  request: not NULL; one released or
  * all zero is fine (calling it twice is harmless).

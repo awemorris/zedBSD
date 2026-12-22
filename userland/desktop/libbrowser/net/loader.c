@@ -1463,6 +1463,7 @@ loader_intake(
 {
 	struct net_request *taken;
 	struct net_request *request;
+	int urged;
 	int error;
 	int stop;
 
@@ -1481,6 +1482,7 @@ loader_intake(
 	}
 
 	/* The running requests whose urge was asked wait as the others do. */
+	urged = loader->urge_asked;
 	if (loader->urge_asked) {
 		for (request = loader->requests; request != NULL; request = request->next) {
 			if (request->asked_urge)
@@ -1510,6 +1512,14 @@ loader_intake(
 	stop = loader->stopping;
 
 	wb_mutex_unlock(&loader->lock);
+
+	/* Each running request urged now that has its HTTP/2 stream already: the server is told its new priority. */
+	if (urged) {
+		for (request = loader->requests; request != NULL; request = request->next) {
+			if (!request->cancelled && request->link != NULL)
+				loader_h2_reprioritize(request);
+		}
+	}
 
 	/* Each running request cancelled now: its stream or its connection closed, its place given up, and back to the caller. */
 	for (request = loader->requests; request != NULL; request = request->next) {

@@ -354,6 +354,7 @@ loader_h2_attach(
 		h2_request_release(&request->h2);
 		return error;
 	}
+	request->urgency = urgency;
 
 	/* Its stream (the session borrows the body from the request's text until the stream ends). */
 	memset(&submit, 0, sizeof(submit));
@@ -1571,4 +1572,42 @@ loader_link_priority(
 		*incremental = 0;
 		break;
 	}
+
+	/* What is fetched ahead and may not be used goes after what is, before an image (until it is urged). */
+	if (request->speculative && *urgency < 2U)
+		*urgency = 2;
+}
+
+/*
+ * Tells the server a request's new priority: a PRIORITY_UPDATE for its
+ * stream when the priority it has now differs from the one the stream was
+ * last given.  Best effort: without memory the stream keeps the old one.
+ */
+void
+loader_h2_reprioritize(
+	struct net_request *request)
+{
+	uint8_t value[H2_PRIORITY_VALUE_MAX];
+	size_t length;
+	unsigned urgency;
+	int incremental;
+	int error;
+
+	/* Only a request whose stream is open on a link. */
+	if (request->link == NULL || request->stream == 0U)
+		return;
+
+	/* Nothing to tell when the priority is the same. */
+	loader_link_priority(request, &urgency, &incremental);
+	if (urgency == request->urgency)
+		return;
+
+	/* The whole value, as the priority field would carry it (RFC 9218 7). */
+	length = h2_priority_value(urgency, incremental, value);
+	error = h2_session_priority_update(request->link->session, request->stream, value, length);
+	if (error != 0)
+		return;
+
+	/* Succeeded: the stream has its new priority. */
+	request->urgency = urgency;
 }

@@ -235,6 +235,44 @@ h2_session_cancel(
 }
 
 /*
+ * Changes an open stream's priority.
+ */
+int
+h2_session_priority_update(
+	struct h2_session *session,
+	uint32_t id,
+	const uint8_t *value,
+	size_t length)
+{
+	struct h2_stream *stream;
+	int kind;
+	int error;
+
+	assert(session->in_callback == 0);
+
+	/* Only an open stream has a priority to change. */
+	if (id == 0U)
+		return 0;
+	kind = h2_session_classify(session, id, &stream);
+	if (kind != H2_ID_OPEN)
+		return 0;
+
+	/* Writes the frame. */
+	wb_buffer_clear(&session->frame_scratch);
+	error = h2_frame_write_priority_update(&session->frame_scratch, id, value, length);
+	if (error != 0)
+		return error;
+
+	/* Queues it as the client's own, after the stream's HEADERS. */
+	error = h2_queue_frames(session, session->frame_scratch.data, session->frame_scratch.length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the server learns the new priority. */
+	return 0;
+}
+
+/*
  * Returns receive credit for content the caller has taken.
  */
 void

@@ -60,10 +60,14 @@
 
 /*
  * The PRIORITY_UPDATE frame of RFC 9218, which only a client sends: the
- * client never does, and receiving one is a connection error (h2.h).
+ * client sends it on stream 0 to change an open stream's priority, and
+ * receiving one is a connection error (h2.h).
  * Value referenced: RFC 9218 section 7.1 (the frame type).
  */
 #define H2_PRIORITY_UPDATE	0x10U
+
+/* The longest priority field value the client writes ("u=N, i"), with room to spare. */
+#define H2_PRIORITY_VALUE_MAX	16U
 
 /*
  * Flags (RFC 9113 6); a flag's meaning is the frame type's, and the bits
@@ -279,6 +283,15 @@ int h2_frame_write_goaway(struct wb_buffer *out, uint32_t last_stream, uint32_t 
 
 /* A RST_STREAM frame (RFC 9113 6.4): stream 1 to H2_STREAM_MAX, code any 32-bit value. */
 int h2_frame_write_rst_stream(struct wb_buffer *out, uint32_t stream, uint32_t code);
+
+/*
+ * A PRIORITY_UPDATE frame (RFC 9218 7.1) on stream 0: the 31-bit
+ * Prioritized Stream ID, then the priority field's value as it would be
+ * written in the priority header field (RFC 9218 4, 5).  prioritized: 1
+ * to H2_STREAM_MAX.  value: length octets, 1 to H2_PRIORITY_VALUE_MAX,
+ * visible ASCII and spaces only (not checked further).
+ */
+int h2_frame_write_priority_update(struct wb_buffer *out, uint32_t prioritized, const uint8_t *value, size_t length);
 
 /*
  * A WINDOW_UPDATE frame (RFC 9113 6.9): stream 0 (the connection) to
