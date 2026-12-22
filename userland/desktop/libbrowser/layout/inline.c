@@ -308,6 +308,7 @@ static layout_unit inline_advance(struct inline_cutter *cutter, uint32_t code_po
 static int inline_wrap_before(struct inline_cutter *cutter, struct layout_box *box, uint32_t first, int atomic, int continues);
 static void inline_mark_wrap(struct inline_cutter *cutter, int wrap);
 static const struct layout_box *inline_common_ancestor(const struct layout_box *block, const struct layout_box *a, const struct layout_box *b);
+static void inline_run_tabs(struct layout_tree *tree, const struct layout_box *box, struct inline_piece *pieces, size_t index, size_t count, layout_unit line_left, layout_unit line_width, layout_unit x);
 static layout_unit inline_run_width(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static size_t inline_run_end(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_run_splits(struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
@@ -1654,6 +1655,35 @@ inline_common_ancestor(
 }
 
 /*
+ * Measures the preserved tabs of the unbreakable run that starts at a piece
+ * at x where the run would put them on the line, so that the run is
+ * measured with them; a tab is measured again where it is placed.
+ */
+static void
+inline_run_tabs(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	struct inline_piece *pieces,
+	size_t index,
+	size_t count,
+	layout_unit line_left,
+	layout_unit line_width,
+	layout_unit x)
+{
+	layout_unit sum;
+	size_t k;
+
+	sum = pieces[index].width;
+	for (k = index + 1U; k < count && sum <= line_width; k++) {
+		if (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before)
+			break;
+		if (pieces[k].tab)
+			pieces[k].width = inline_tab_width(tree, box, &pieces[k], line_left, line_width, x + sum);
+		sum += pieces[k].width;
+	}
+}
+
+/*
  * Measures the width of the unbreakable run that starts at a piece: it
  * goes on until a space, a forced break or a piece lines may break before,
  * and stops adding once it is wider than a limit.
@@ -2160,6 +2190,10 @@ inline_build_lines(
 		/* A preserved tab reaches the next tab stop. */
 		if (pieces[index].tab)
 			pieces[index].width = inline_tab_width(tree, box, &pieces[index], line_left, line_width, x);
+
+		/* The tabs of the run that starts here are measured where they would be. */
+		if ((wrap_lines && index == start) || (index > start && pieces[index].wrap_before))
+			inline_run_tabs(tree, box, pieces, index, count, line_left, line_width, x);
 
 		/*
 		 * A word wider than the room, at a line's start or inside a run that cannot break and
