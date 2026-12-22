@@ -1310,6 +1310,15 @@ static const struct a64_vector system_vectors[] = {
 	{ "tlbi vaale1, x8", 0xD50887E8U, "TLBI VAALE1: op2=7, Rt=8" },
 	{ "eret", 0xD69F03E0U, "ERET: the fixed word" },
 	{ "mrs x1, CurrentEL", 0xD5384241U, "a system register in any case: CurrentEL op0=3 op1=0 CRn=4 CRm=2 op2=2, Rt=1" },
+	{ "msr daifset, #0xf", 0xD5034FDFU, "MSR (immediate) DAIFSet: op1=3 CRn=4 CRm=15 op2=6" },
+	{ "msr daifclr, #6", 0xD50346FFU, "MSR (immediate) DAIFClr: op1=3 CRm=6 op2=7" },
+	{ "msr spsel, #1", 0xD50041BFU, "MSR (immediate) SPSel: op1=0 CRm=1 op2=5" },
+	{ "msr pan, #1", 0xD500419FU, "MSR (immediate) PAN: op1=0 op2=4" },
+	{ "msr uao, #1", 0xD500417FU, "MSR (immediate) UAO: op1=0 op2=3" },
+	{ "msr dit, #1", 0xD503415FU, "MSR (immediate) DIT: op1=3 op2=2" },
+	{ "msr ssbs, #1", 0xD503413FU, "MSR (immediate) SSBS: op1=3 op2=1" },
+	{ "msr DAIFSet, #2", 0xD50342DFU, "a processor state field in any case" },
+	{ "msr spsel, x0", 0xD5184200U, "MSR (register) SPSel: the register form stays" },
 	{ "mrs x0, TPIDR_EL0", 0xD53BD040U, "TPIDR_EL0 written in upper case is the same register" },
 	{ "add w9, w9, 40", 0x1100A129U, "ADD of an immediate written without the hash: the same word as #40" },
 	{ "mov x9, 40", 0xD2800509U, "MOVZ x9, #40 written without the hash" }
@@ -2615,7 +2624,7 @@ test_a64_enc_fp(void)
 }
 
 /*
- * Checks svc, brk, the hints, mrs, msr, the barriers, dc, ic, tlbi and eret.
+ * Checks svc, brk, the hints, mrs, msr (register and immediate), the barriers, dc, ic, tlbi and eret.
  */
 static void
 test_a64_enc_system(void)
@@ -2627,7 +2636,8 @@ test_a64_enc_system(void)
 		"mrs x0, s1_0_c0_c0_0", "mrs x0, s3_8_c0_c0_0", "mrs x0, s3_0_c16_c0_0", "msr cntvct_el0, w0", "mrs w0, cntvct_el0",
 		"dsb", "dsb #11", "isb sy", "isb #3", "yield x0", "hint #128", "hint x0", "hint", "wfi x0", "sev #1",
 		"dc zzz, x0", "ic civac, x0", "dc civac", "dc civac, w0", "ic ivau, sp", "dc ivau, x0", "dc x0, x1", "msr tpidr_el0, #1", "msr x0, x1",
-		"bti x0", "bti k", "bti c, j", "bti #34", "psb", "psb x0", "tsb c", "paciasp x0", "csdb #1", "mrs x0, midr_el9", "eret x0", "tlbi x0", "tlbi zzz", "tlbi vae1, w0"
+		"bti x0", "bti k", "bti c, j", "bti #34", "psb", "psb x0", "tsb c", "paciasp x0", "csdb #1", "mrs x0, midr_el9", "eret x0", "tlbi x0", "tlbi zzz", "tlbi vae1, w0",
+		"msr daifset, #16", "msr daifset, #-1", "msr daifset, x0", "mrs x0, daifset", "msr daifclr, #foo"
 	};
 	char text[TEXT_SIZE];
 	unsigned immediate;

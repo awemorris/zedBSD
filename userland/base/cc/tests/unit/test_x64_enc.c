@@ -661,7 +661,20 @@ static const struct x64_vector system_vectors[] = {
 	{ "movq %gs:8, %rsp", "65 48 8B 24 25 08 00 00 00", "65 before REX.W; mod 00 rm 100, SIB 00 100 101" },
 	{ "movl %ecx, %gs:4(%r13,%r14,8)", "65 43 89 4C F5 04", "65, REX.X+B; ModRM 01 001 100, SIB 11 110 101, disp8" },
 	{ "movdqu (%rdi), %xmm0", "F3 0F 6F 07", "MOVDQU xmm, xmm/m128 = F3 0F 6F /r" },
-	{ "movdqu %xmm15, 16(%r8)", "F3 45 0F 7F 78 10", "MOVDQU xmm/m128, xmm = F3 0F 7F /r; F3 before REX.R+B" }
+	{ "movdqu %xmm15, 16(%r8)", "F3 45 0F 7F 78 10", "MOVDQU xmm/m128, xmm = F3 0F 7F /r; F3 before REX.R+B" },
+	{ "movw %ax, %ds", "8E D8", "MOV Sreg, r/m16 = 8E /r without 66: reg=3 (ds) rm=ax: ModRM 11 011 000" },
+	{ "movw %ax, %es", "8E C0", "reg=0 (es): ModRM 11 000 000" },
+	{ "movw %ax, %ss", "8E D0", "reg=2 (ss): ModRM 11 010 000" },
+	{ "movl %eax, %ds", "8E D8", "the 32-bit register names the same load" },
+	{ "movq %rax, %ss", "48 8E D0", "REX.W + 8E /r" },
+	{ "movw (%rax), %gs", "8E 28", "a load from memory: reg=5 (gs), ModRM 00 101 000" },
+	{ "movw %ds, %ax", "66 8C D8", "MOV r16, Sreg = 66 8C /r: reg=3 rm=ax" },
+	{ "movl %ds, %eax", "8C D8", "MOV r32, Sreg = 8C /r" },
+	{ "movq %ds, %rax", "48 8C D8", "MOV r64, Sreg = REX.W + 8C /r" },
+	{ "movq %fs, %rax", "48 8C E0", "%fs without ':' is the register: reg=4" },
+	{ "movl %gs, %r9d", "41 8C E9", "reg=5 (gs), REX.B for r9d: ModRM 11 101 001" },
+	{ "movw %fs, (%rax)", "8C 20", "a store to memory is 16 bits wide without 66: ModRM 00 100 000" },
+	{ "movw %cs, %ax", "66 8C C8", "%cs may be stored: reg=1" }
 };
 
 /*
@@ -871,7 +884,8 @@ static const char *const rejected_texts[] = {
 
 	/* A register the encoder does not use, or one that does not exist. */
 	"movq %ah, %rax", "movb %ah, %al", "movq %rip, %rax", "movq %foo, %rax", "movq %ds:0, %rax", "movq %cs:0, %rax",
-	"movq %fs, %rax", "movq %gs, %rax", "movq %RAX, %rbx", "movq %xmm16, %xmm0",
+	"movq %RAX, %rbx", "movq %xmm16, %xmm0", "movw %ax, %cs", "movq %rax, %cs", "movw %ds, %es", "movw $1, %ds",
+	"movb %al, %ds", "movw %ax, %DS", "movq %ss:0, %rax", "movq %es:(%rax), %rbx", "addw %ax, %ds",
 
 	/* A memory operand that cannot be encoded. */
 	"movq (%rax,%rsp), %rbx", "movq (%rax,%rbx,3), %rcx", "movq (%eax), %rbx", "movq (%rax,%ebx), %rcx",

@@ -62,7 +62,7 @@ static int a64_system_operation_lookup(const char *mnemonic, const char *name, u
 static int a64_parse_system_operation(struct as_ctx *ctx, struct as_lexer *lex, const char *mnemonic, struct a64_asm_operand *operand);
 static int a64_has_operation_names(const char *mnemonic);
 static int a64_is_system_register_place(const char *mnemonic, unsigned operand_index);
-static int a64_system_register_token(const struct as_token *token, unsigned *value);
+static int a64_system_register_token(const struct as_token *token, unsigned *value, unsigned *pstate);
 
 /* The numbers of the :name: modifiers in as_expr.modifier; 1 is the number every target keeps for PLT, which arm64 does not accept. */
 #define A64_MOD_LO12		2U
@@ -87,6 +87,13 @@ static int a64_system_register_token(const struct as_token *token, unsigned *val
 	(((op0) << 14) | ((op1) << 11) | ((crn) << 7) | ((crm) << 3) | (op2))
 
 /*
+ * The encoded op1:CRn:op2 of a processor state field that msr #imm writes, CRn
+ * being 4 and CRm the immediate, in the order of bits 18:5 of MSR (immediate).
+ */
+#define A64_PSTATE(op1, op2) \
+	(((op1) << 11) | (4U << 7) | (op2))
+
+/*
  * What one operand position of a form accepts.
  */
 enum a64_form_operand {
@@ -108,7 +115,8 @@ enum a64_form_operand {
 	A64F_LABEL26, A64F_LABEL19, A64F_LABEL14,	/* PC-relative branch targets */
 	A64F_ADR, A64F_ADRP,		/* PC-relative address targets */
 	A64F_COND, A64F_SYSREG, A64F_BARRIER,
-	A64F_SYSOP			/* the operation of dc, ic and prfm, a name the instruction reads itself */
+	A64F_SYSOP,			/* the operation of dc, ic and prfm, a name the instruction reads itself */
+	A64F_PSTATE			/* a processor state field of msr #imm (daifset, spsel, ...) */
 };
 
 /*
@@ -152,7 +160,9 @@ enum a64_field_kind {
 	A64FK_CRM,		/* bits 11:8 (dmb and dsb option) */
 	A64FK_HINT,		/* bits 11:5 (hint number, 0 to 127) */
 	A64FK_SYSOP,		/* bits 18:5 (op1, CRn, CRm, op2 of dc and ic) */
-	A64FK_IMM16_SVC		/* bits 20:5 (svc, brk) */
+	A64FK_IMM16_SVC,	/* bits 20:5 (svc, brk) */
+	A64FK_PSTATE,		/* bits 18:5 (op1, CRn, op2 of msr #imm) */
+	A64FK_CRM_IMM		/* bits 11:8, a constant from 0 to 15 (the immediate of msr #imm) */
 };
 
 /*
@@ -863,13 +873,14 @@ static const struct a64_form a64_forms[] = {
 	{ "clrex", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD5033F5FU },
 
 	/*
-	 * MSR (register), ISB, DSB, the hint aliases YIELD, WFI, SEV and SEVL, HINT, and the SYS aliases DC, IC and TLBI
+	 * MSR (register), MSR (immediate), ISB, DSB, the hint aliases YIELD, WFI, SEV and SEVL, HINT, and the SYS aliases DC, IC and TLBI
 	 * (Rt is 31 when the operation takes no register).
 	 *
 	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
 	 * the A64 instruction set description (A64 ISA release 2023-09).
 	 */
 	{ "msr", 2, { A64F_SYSREG, A64F_X, 0, 0, 0 }, { A64FK_SYSREG, A64FK_RD, 0, 0, 0 }, 0, 0xD5000000U },
+	{ "msr", 2, { A64F_PSTATE, A64F_IMM, 0, 0, 0 }, { A64FK_PSTATE, A64FK_CRM_IMM, 0, 0, 0 }, 0, 0xD500001FU },
 	{ "isb", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD5033FDFU },
 	{ "dsb", 1, { A64F_BARRIER, 0, 0, 0, 0 }, { A64FK_CRM, 0, 0, 0, 0 }, 0, 0xD503309FU },
 	{ "yield", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503203FU },
@@ -1380,6 +1391,23 @@ static const struct a64_barrier_name a64_barrier_names[] = {
 	{ "ld", 13 },
 	{ "st", 14 },
 	{ "sy", 15 },
+	{ NULL, 0 }
+};
+
+/*
+ * The processor state fields that msr #imm writes, and their encoded op1:CRn:op2.
+ *
+ * Values referenced: [ARMARM] MSR (immediate), the table of the PSTATE fields
+ * (UAO, PAN, SPSel, SSBS, DIT, DAIFSet, DAIFClr).
+ */
+static const struct a64_sysreg_name a64_pstate_names[] = {
+	{ "uao", A64_PSTATE(0U, 3U) },
+	{ "pan", A64_PSTATE(0U, 4U) },
+	{ "spsel", A64_PSTATE(0U, 5U) },
+	{ "ssbs", A64_PSTATE(3U, 1U) },
+	{ "dit", A64_PSTATE(3U, 2U) },
+	{ "daifset", A64_PSTATE(3U, 6U) },
+	{ "daifclr", A64_PSTATE(3U, 7U) },
 	{ NULL, 0 }
 };
 
@@ -2130,18 +2158,23 @@ a64_is_system_register_place(
 }
 
 /*
- * Tells whether a name token is a system register, by its name or in the general form: 1 with the encoded value, or 0.
+ * Tells whether a name token is a system register, by its name or in the general form, or a processor state field of
+ * msr #imm: 1 for a system register (with the encoded value, and the field plus 1 in pstate when it is also one, else
+ * 0), 2 for a processor state field alone (in pstate), or 0.
  */
 static int
 a64_system_register_token(
 	const struct as_token *token,
-	unsigned *value)
+	unsigned *value,
+	unsigned *pstate)
 {
 	char name[32];
 	size_t index;
+	int different;
 	int found;
 
 	/* A name too long for any system register is not one. */
+	*pstate = 0;
 	if (token->length >= sizeof(name))
 		return 0;
 
@@ -2149,9 +2182,16 @@ a64_system_register_token(
 	for (index = 0; index < token->length; index++)
 		name[index] = (char)tolower((unsigned char)token->text[index]);
 	name[token->length] = '\0';
+	for (index = 0;
+	     a64_pstate_names[index].name != NULL;
+	     index++) {
+		different = strcmp(name, a64_pstate_names[index].name);
+		if (different == 0)
+			*pstate = a64_pstate_names[index].value + 1U;
+	}
 	found = a64_system_register_lookup(name, value);
 	if (found != 0)
-		return 0;
+		return *pstate != 0 ? 2 : 0;
 
 	/* Succeeded: the name is a system register. */
 	return 1;
@@ -2243,6 +2283,7 @@ a64_as_instruction(
 	unsigned index;
 	unsigned code;
 	int label_index;
+	unsigned pstate;
 	int is_system_register;
 	int at_end;
 	int accepted;
@@ -2265,8 +2306,9 @@ a64_as_instruction(
 			return -1;
 		is_system_register = 0;
 		code = 0;
+		pstate = 0;
 		if (token.kind == AS_TOK_NAME && a64_is_system_register_place(mnemonic, inst.operand_count))
-			is_system_register = a64_system_register_token(&token, &code);
+			is_system_register = a64_system_register_token(&token, &code, &pstate);
 		if (token.kind == AS_TOK_NAME && inst.operand_count == 0 && a64_has_operation_names(mnemonic)) {
 			/* The operation of dc, ic, bti, psb, tsb and prfm is a name only here, so that its names stay free as symbols elsewhere. */
 			status = a64_parse_system_operation(ctx, lex, mnemonic, &inst.op[0]);
@@ -2274,8 +2316,9 @@ a64_as_instruction(
 			/* A system register is a name only in its place in mrs and msr, so that its names stay free as symbols elsewhere. */
 			as_lex_next(lex, &token);
 			memset(&inst.op[inst.operand_count], 0, sizeof(inst.op[0]));
-			inst.op[inst.operand_count].kind = A64_OPD_SYSREG;
+			inst.op[inst.operand_count].kind = is_system_register == 2 ? A64_OPD_PSTATE : A64_OPD_SYSREG;
 			inst.op[inst.operand_count].value = code;
+			inst.op[inst.operand_count].pstate = pstate;
 			status = 0;
 		} else if (token.kind == AS_TOK_NAME && (int)inst.operand_count == label_index) {
 			/* A name in the place of a label is a symbol, whatever else its spelling means. */
@@ -2847,6 +2890,13 @@ a64_operand_matches(
 			return 0;
 		return 1;
 
+	case A64F_PSTATE:
+		if (operand->kind != A64_OPD_PSTATE && operand->kind != A64_OPD_SYSREG)
+			return 0;
+		if (operand->pstate == 0)
+			return 0;
+		return 1;
+
 	default:
 		/* A position the table never uses matches nothing. */
 		return 0;
@@ -3162,6 +3212,24 @@ a64_put_field(
 
 	case A64FK_SYSOP:
 		*word |= (operand->value & 0x3FFFU) << 5;
+		return 0;
+
+	case A64FK_PSTATE:
+		*word |= ((operand->pstate - 1U) & 0x3FFFU) << 5;
+		return 0;
+
+	case A64FK_CRM_IMM:
+		/* The immediate of msr #imm, 0 to 15. */
+		if (operand->expr.modifier != 0 || !a64_is_constant(&operand->expr)) {
+			*message = "the immediate must be a constant";
+			return -1;
+		}
+		value = operand->expr.value;
+		if (value < 0 || value > 15) {
+			*message = "the immediate does not fit in 4 bits";
+			return -1;
+		}
+		*word |= (uint32_t)value << 8;
 		return 0;
 
 	case A64FK_IMM16_SVC:
