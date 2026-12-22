@@ -108,7 +108,7 @@ struct layout_fragment {
 	layout_unit ascent;
 	layout_unit descent;
 	layout_unit shift;
-	/* A fragment of no text that stands for an inline box's left or right margin, border and padding (1 left, 2 right). */
+	/* A fragment of no text that stands for an inline box's start or end margin, border and padding (1 start, 2 end: the left and the right, or the other way in a right-to-left box). */
 	int edge;
 	/* Where the fragment's text starts in its text node's data, and how many units of the data it stands for (a collapsed space: its whole run). */
 	size_t source;
@@ -699,6 +699,8 @@ struct layout_tree {
 	int measuring;
 	/* The min-content measurements in progress (a break at overflow-wrap: break-word does not count in one). */
 	int narrowest;
+	/* The min-content measurement innermost in progress (its measuring count, 0 when a max-content one is inside it or none is). */
+	int narrowest_level;
 	/* The max-content measurement in progress (its measuring count, 0 for none) and the box it measures. */
 	int max_content_level;
 	const struct layout_box *max_content_root;
@@ -1020,6 +1022,7 @@ int layout_hit_elements(const struct layout_tree *tree, layout_unit x, layout_un
 int layout_point_into(const struct layout_box *box, layout_unit *x, layout_unit *y);
 int layout_node_bounds(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);
 int layout_node_bounds_from(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect);
+int layout_inline_split(const struct layout_box *box);
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
 void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);

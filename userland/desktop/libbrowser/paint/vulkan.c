@@ -78,8 +78,13 @@ _Static_assert(PAINT_GPU_ATLAS_SIZE == 2048U, "paint/shaders/display.frag names 
  * it was cut to its clip (left, top, right, bottom), with its corners'
  * horizontal radii in source and vertical ones in texels; a piece of a
  * blurred shadow (kind GPU_KIND_SHADOW) keeps the shadow's rounded rectangle
- * in the same fields (shape, source and texels) and the Gaussian's standard
- * deviation in pixels in the first of atlas.
+ * in the same fields (shape, source and texels), the Gaussian's standard
+ * deviation in pixels in the first of atlas (0: an inset shadow without
+ * blur) and whether it is inset in the last (1: it covers what the
+ * rectangle leaves).  A glyph that shows an image (the last of atlas 1)
+ * keeps the image's place in the atlas and its tile's top left in pixels
+ * in shape, and the image's size in texels and its texels to a pixel in
+ * texels.
  */
 struct gpu_instance {
 	float rect[4];
@@ -205,6 +210,7 @@ static VkResult gpu_commands(struct paint_gpu *gpu);
 static int gpu_stage(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 static int gpu_stage_rect(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
 static int gpu_stage_text(struct paint_gpu *gpu, const struct paint_item *item, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
+static int gpu_stage_fill(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, struct gpu_instance *instance);
 static int gpu_stage_video(struct paint_gpu *gpu, struct gpu_level *level, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static int gpu_stage_layer(struct gpu_stager *stager, size_t index, size_t end, const struct paint_item *group, layout_unit group_scroll, int *outcome);
 static void gpu_jobs_release(struct paint_gpu *gpu);
@@ -2766,6 +2772,7 @@ gpu_stage_rect(
 			instance.texels[corner] = shadow.radii[corner][1];
 		}
 		instance.atlas[0] = layout_to_px(item->shadow->deviation);
+		instance.atlas[3] = item->shadow->inset ? 1.0f : 0.0f;
 	} else if (item->rounded) {
 		/* A rounded one keeps its whole rectangle and its radii for the shader, which the cut to the clip below must not move. */
 		for (corner = 0; corner < 4; corner++) {
@@ -2840,10 +2847,12 @@ gpu_stage_text(
 	if (!item->vertical && baseline - (int)item->font.pixels * 2 > (int)extent.height)
 		return 0;
 
-	/* Each glyph with ink. */
+	/* Each glyph with ink, filled with the color or the image (which the atlas has to hold first). */
 	memset(&instance, 0, sizeof(instance));
 	gpu_color(item->color, instance.color);
 	instance.atlas[2] = item->vertical == 2 ? GPU_KIND_UP_GLYPH : item->vertical ? GPU_KIND_VERTICAL_GLYPH : GPU_KIND_GLYPH;
+	if (item->image != NULL && !gpu_stage_fill(gpu, item, scroll_y, &instance))
+		return 0;
 	for (index = 0; index < item->glyph_count; index++) {
 		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
 		if (error != 0)
@@ -2918,6 +2927,72 @@ gpu_stage_text(
 
 	/* Succeeded: the run's glyphs are staged. */
 	return 0;
+}
+
+/*
+ * Sets up the instance of a text item's glyphs that show an image: the
+ * image's place in the atlas (every step-th texel of one larger than the
+ * atlas), its size there, and the tile's top left on whole pixels with
+ * the texels to a pixel, as the CPU renderer finds them.  0 when the image
+ * has no pixels or the atlas no room (the glyphs are left out of this frame).
+ */
+static int
+gpu_stage_fill(
+	struct paint_gpu *gpu,
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	struct gpu_instance *instance)
+{
+	struct paint_gpu_image part;
+	const struct img_bitmap *image;
+	uint32_t atlas_x;
+	uint32_t atlas_y;
+	float left;
+	float top;
+	float period_x;
+	float period_y;
+	int placed;
+
+	/* The stand-in of a video has no pixels. */
+	image = item->image;
+	if (image->pixels == NULL || image->width <= 0 || image->height <= 0)
+		return 0;
+
+	/* The tile on whole pixels, and its texels to a pixel. */
+	left = floorf(layout_to_px(item->x + item->fill_x) + 0.5f);
+	top = floorf(layout_to_px(item->y - scroll_y + item->fill_y) + 0.5f);
+	period_x = layout_to_px(item->fill_width);
+	period_y = layout_to_px(item->fill_height);
+	instance->shape[2] = left;
+	instance->shape[3] = top;
+	instance->texels[0] = (float)image->width;
+	instance->texels[1] = (float)image->height;
+	instance->texels[2] = period_x > 0.0f ? (float)image->width / period_x : 0.0f;
+	instance->texels[3] = period_y > 0.0f ? (float)image->height / period_y : 0.0f;
+
+	/* Its pixels in the atlas: the whole image, or every step-th texel of one larger than the atlas. */
+	if (image->width > (int)PAINT_GPU_ATLAS_SIZE || image->height > (int)PAINT_GPU_ATLAS_SIZE) {
+		memset(&part, 0, sizeof(part));
+		part.serial = image->serial;
+		part.step = 1U;
+		while ((uint32_t)image->width > part.step * PAINT_GPU_ATLAS_SIZE || (uint32_t)image->height > part.step * PAINT_GPU_ATLAS_SIZE)
+			part.step++;
+		part.crop_width = ((uint32_t)image->width + part.step - 1U) / part.step;
+		part.crop_height = ((uint32_t)image->height + part.step - 1U) / part.step;
+		placed = gpu_place_part(gpu, image, &part, &atlas_x, &atlas_y);
+		instance->texels[0] = (float)part.crop_width;
+		instance->texels[1] = (float)part.crop_height;
+		instance->texels[2] = period_x > 0.0f ? (float)part.crop_width / period_x : 0.0f;
+		instance->texels[3] = period_y > 0.0f ? (float)part.crop_height / period_y : 0.0f;
+	} else {
+		placed = gpu_place_image(gpu, image, &atlas_x, &atlas_y);
+	}
+	if (!placed)
+		return 0;
+	instance->shape[0] = (float)atlas_x;
+	instance->shape[1] = (float)atlas_y;
+	instance->atlas[3] = 1.0f;
+	return 1;
 }
 
 /*

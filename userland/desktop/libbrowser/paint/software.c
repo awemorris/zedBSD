@@ -2210,12 +2210,14 @@ software_shadow_rect(
 	float coverage_y;
 	float plain_from;
 	float plain_to;
+	float share;
 	int first_x;
 	int last_x;
 	int first_y;
 	int last_y;
 	int run_end;
 	int column;
+	int inset;
 	int x;
 	int y;
 
@@ -2249,26 +2251,43 @@ software_shadow_rect(
 	if (last_y > bitmap->height)
 		last_y = bitmap->height;
 
-	/* The shadow's shape and deviation. */
+	/* The shadow's shape and deviation, and whether it covers what the shape leaves. */
 	paint_shadow_shape(item, scroll_y, &shadow.shape);
 	sigma = layout_to_px(item->shadow->deviation);
+	inset = item->shadow->inset;
+
+	/* An inset shadow without blur covers what the shape leaves of each pixel by area. */
+	if (sigma <= 0.0f) {
+		for (y = first_y; y < last_y; y++) {
+			coverage_y = software_overlap(top, bottom, y);
+			software_clip_plain(clip, y, &plain_from, &plain_to);
+			for (x = first_x; x < last_x; x++) {
+				coverage_x = software_overlap(left, right, x) * coverage_y * (1.0f - vec_rrect_coverage(&shadow.shape, (float)x, (float)y));
+				if (!((float)x + 0.5f >= plain_from && (float)x + 0.5f < plain_to))
+					coverage_x *= paint_clip_cover(clip, x, y);
+				software_blend(bitmap, x, y, item->color, coverage_x, 1);
+			}
+		}
+		return;
+	}
 	software_shadow_prepare(&shadow, sigma);
 
-	/* Each run of columns, and in it each pixel by the shadow's coverage there (and the clips' corners'). */
+	/* Each run of columns, and in it each pixel by the shadow's coverage there, or what it leaves for an inset one (and the clips' corners'). */
 	for (x = first_x; x < last_x; x = run_end) {
 		run_end = last_x - x > SOFTWARE_SHADOW_RUN ? x + SOFTWARE_SHADOW_RUN : last_x;
 		software_shadow_columns(&shadow, x, run_end - x, columns);
 		for (y = first_y; y < last_y; y++) {
 			coverage_y = software_overlap(top, bottom, y);
 			software_shadow_row(&shadow, (float)y, &row);
-			if (row.empty)
+			if (row.empty && !inset)
 				continue;
 			software_clip_plain(clip, y, &plain_from, &plain_to);
 			for (column = x; column < run_end; column++) {
 				coverage_x = software_overlap(left, right, column) * coverage_y;
 				if (coverage_x <= 0.0f)
 					continue;
-				coverage_x *= software_shadow_cover(&shadow, &row, &columns[column - x], (float)column);
+				share = row.empty ? 0.0f : software_shadow_cover(&shadow, &row, &columns[column - x], (float)column);
+				coverage_x *= inset ? 1.0f - share : share;
 				if (!((float)column + 0.5f >= plain_from && (float)column + 0.5f < plain_to))
 					coverage_x *= paint_clip_cover(clip, column, y);
 				software_blend(bitmap, column, y, item->color, coverage_x, 1);
@@ -2760,7 +2779,16 @@ software_text(
 	const struct paint_clip *clip)
 {
 	struct text_glyph glyph;
+	const struct img_bitmap *fill;
 	float coverage;
+	float fill_x;
+	float fill_y;
+	float period_x;
+	float period_y;
+	float scale_x;
+	float scale_y;
+	uint32_t color;
+	uint32_t fade;
 	int baseline;
 	int origin_x;
 	int origin_y;
@@ -2770,11 +2798,31 @@ software_text(
 	int row;
 	int pixel_x;
 	int pixel_y;
+	int u;
+	int v;
 	size_t index;
 	int error;
 
 	/* The baseline, on a whole pixel. */
 	baseline = (int)floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+
+	/* Glyphs that show an image: its tile's place on whole pixels and its texels to a pixel, as an image's are found. */
+	fill = item->image;
+	fill_x = 0.0f;
+	fill_y = 0.0f;
+	scale_x = 0.0f;
+	scale_y = 0.0f;
+	fade = item->color >> 24;
+	if (fill != NULL) {
+		if (fill->pixels == NULL || fill->width <= 0 || fill->height <= 0)
+			return 0;
+		fill_x = floorf(layout_to_px(item->x + item->fill_x) + 0.5f);
+		fill_y = floorf(layout_to_px(item->y - scroll_y + item->fill_y) + 0.5f);
+		period_x = layout_to_px(item->fill_width);
+		period_y = layout_to_px(item->fill_height);
+		scale_x = period_x > 0.0f ? (float)fill->width / period_x : 0.0f;
+		scale_y = period_y > 0.0f ? (float)fill->height / period_y : 0.0f;
+	}
 
 	/* Each glyph's box first; the coverage bitmap is drawn only for a glyph that reaches the clip. */
 	for (index = 0; index < item->glyph_count; index++) {
@@ -2836,8 +2884,21 @@ software_text(
 				coverage = (float)glyph.bitmap[(size_t)row * (size_t)glyph.width + (size_t)column] / 255.0f;
 				if (coverage > 0.0f && clip->round_count > 0)
 					coverage *= paint_clip_cover(clip, pixel_x, pixel_y);
-				if (coverage > 0.0f)
-					software_blend(bitmap, pixel_x, pixel_y, item->color, coverage, 1);
+				if (coverage <= 0.0f)
+					continue;
+
+				/* The color, or the texel of the tiles under the pixel's centre (one before the first tile is the first's) faded by the item's alpha. */
+				color = item->color;
+				if (fill != NULL) {
+					u = (int)floorf(((float)pixel_x + 0.5f - fill_x) * scale_x);
+					v = (int)floorf(((float)pixel_y + 0.5f - fill_y) * scale_y);
+					u = u < 0 ? 0 : u % fill->width;
+					v = v < 0 ? 0 : v % fill->height;
+					color = fill->pixels[(size_t)v * (size_t)fill->width + (size_t)u];
+					if (fade != 255U)
+						color = (color & 0x00ffffffU) | ((((color >> 24) * fade + 127U) / 255U) << 24);
+				}
+				software_blend(bitmap, pixel_x, pixel_y, color, coverage, 1);
 			}
 		}
 	}

@@ -128,6 +128,12 @@ struct values_name {
 	int property;
 };
 
+/* An alias among the property names and the standard name it stands for. */
+struct values_alias {
+	const char *alias;
+	const char *standard;
+};
+
 /*
  * One keyword of a property and the value it stands for.
  */
@@ -146,6 +152,7 @@ struct values_bg_layer {
 	struct css_value image;
 	struct css_value repeat;
 	struct css_value attachment;
+	struct css_value clip;
 	struct css_value x;
 	struct css_value y;
 	struct css_value width;
@@ -208,6 +215,7 @@ static const struct values_name values_names[] = {
 	{ "background-repeat", CSS_PROP_BACKGROUND_REPEAT },
 	{ "background-attachment", CSS_PROP_BACKGROUND_ATTACHMENT },
 	{ "background-clip", CSS_PROP_BACKGROUND_CLIP },
+	{ "-webkit-background-clip", CSS_PROP_BACKGROUND_CLIP },
 	{ "background-position-x", CSS_PROP_BACKGROUND_POSITION_X },
 	{ "background-position-y", CSS_PROP_BACKGROUND_POSITION_Y },
 	{ "font-size", CSS_PROP_FONT_SIZE },
@@ -257,6 +265,8 @@ static const struct values_name values_names[] = {
 	{ "box-sizing", CSS_PROP_BOX_SIZING },
 	{ "content-visibility", CSS_PROP_CONTENT_VISIBILITY },
 	{ "-webkit-box-sizing", CSS_PROP_BOX_SIZING },
+	{ "box-decoration-break", CSS_PROP_BOX_DECORATION_BREAK },
+	{ "-webkit-box-decoration-break", CSS_PROP_BOX_DECORATION_BREAK },
 	{ "content", CSS_PROP_CONTENT },
 	{ "flex-direction", CSS_PROP_FLEX_DIRECTION },
 	{ "-webkit-flex-direction", CSS_PROP_FLEX_DIRECTION },
@@ -268,12 +278,14 @@ static const struct values_name values_names[] = {
 	{ "align-items", CSS_PROP_ALIGN_ITEMS },
 	{ "-webkit-align-items", CSS_PROP_ALIGN_ITEMS },
 	{ "align-content", CSS_PROP_ALIGN_CONTENT },
+	{ "-webkit-align-content", CSS_PROP_ALIGN_CONTENT },
 	{ "align-self", CSS_PROP_ALIGN_SELF },
 	{ "-webkit-align-self", CSS_PROP_ALIGN_SELF },
 	{ "justify-self", CSS_PROP_JUSTIFY_SELF },
 	{ "row-gap", CSS_PROP_ROW_GAP },
 	{ "grid-row-gap", CSS_PROP_ROW_GAP },
 	{ "column-gap", CSS_PROP_COLUMN_GAP },
+	{ "-webkit-column-gap", CSS_PROP_COLUMN_GAP },
 	{ "grid-column-gap", CSS_PROP_COLUMN_GAP },
 	{ "flex-grow", CSS_PROP_FLEX_GROW },
 	{ "-webkit-flex-grow", CSS_PROP_FLEX_GROW },
@@ -282,8 +294,10 @@ static const struct values_name values_names[] = {
 	{ "flex-basis", CSS_PROP_FLEX_BASIS },
 	{ "-webkit-flex-basis", CSS_PROP_FLEX_BASIS },
 	{ "order", CSS_PROP_ORDER },
+	{ "-webkit-order", CSS_PROP_ORDER },
 	{ "vertical-align", CSS_PROP_VERTICAL_ALIGN },
 	{ "opacity", CSS_PROP_OPACITY },
+	{ "-webkit-opacity", CSS_PROP_OPACITY },
 	{ "box-shadow", CSS_PROP_BOX_SHADOW },
 	{ "text-shadow", CSS_PROP_TEXT_SHADOW },
 	{ "-webkit-box-shadow", CSS_PROP_BOX_SHADOW },
@@ -291,14 +305,18 @@ static const struct values_name values_names[] = {
 	{ "outline-width", CSS_PROP_OUTLINE_WIDTH },
 	{ "-webkit-text-stroke-width", CSS_PROP_TEXT_STROKE_WIDTH },
 	{ "-webkit-text-stroke", SHORT_TEXT_STROKE },
+	{ "-webkit-text-fill-color", CSS_PROP_TEXT_FILL_COLOR },
 	{ "outline-style", CSS_PROP_OUTLINE_STYLE },
 	{ "outline-color", CSS_PROP_OUTLINE_COLOR },
 	{ "outline-offset", CSS_PROP_OUTLINE_OFFSET },
 	{ "clip-path", CSS_PROP_CLIP_PATH },
 	{ "clip", CSS_PROP_CLIP },
 	{ "shape-outside", CSS_PROP_SHAPE_OUTSIDE },
+	{ "-webkit-shape-outside", CSS_PROP_SHAPE_OUTSIDE },
 	{ "shape-margin", CSS_PROP_SHAPE_MARGIN },
+	{ "-webkit-shape-margin", CSS_PROP_SHAPE_MARGIN },
 	{ "shape-image-threshold", CSS_PROP_SHAPE_IMAGE_THRESHOLD },
+	{ "-webkit-shape-image-threshold", CSS_PROP_SHAPE_IMAGE_THRESHOLD },
 	{ "direction", CSS_PROP_DIRECTION },
 	{ "writing-mode", CSS_PROP_WRITING_MODE },
 	{ "text-orientation", CSS_PROP_TEXT_ORIENTATION },
@@ -317,10 +335,14 @@ static const struct values_name values_names[] = {
 	{ "caption-side", CSS_PROP_CAPTION_SIDE },
 	{ "table-layout", CSS_PROP_TABLE_LAYOUT },
 	{ "column-count", CSS_PROP_COLUMN_COUNT },
+	{ "-webkit-column-count", CSS_PROP_COLUMN_COUNT },
 	{ "column-width", CSS_PROP_COLUMN_WIDTH },
+	{ "-webkit-column-width", CSS_PROP_COLUMN_WIDTH },
 	{ "column-fill", CSS_PROP_COLUMN_FILL },
 	{ "column-span", CSS_PROP_COLUMN_SPAN },
+	{ "-webkit-column-span", CSS_PROP_COLUMN_SPAN },
 	{ "columns", SHORT_COLUMNS },
+	{ "-webkit-columns", SHORT_COLUMNS },
 	{ "break-before", CSS_PROP_BREAK_BEFORE },
 	{ "break-after", CSS_PROP_BREAK_AFTER },
 	{ "break-inside", CSS_PROP_BREAK_INSIDE },
@@ -357,6 +379,7 @@ static const struct values_name values_names[] = {
 	{ "flex", SHORT_FLEX },
 	{ "-webkit-flex", SHORT_FLEX },
 	{ "flex-flow", SHORT_FLEX_FLOW },
+	{ "-webkit-flex-flow", SHORT_FLEX_FLOW },
 	{ "gap", SHORT_GAP },
 	{ "grid-gap", SHORT_GAP },
 	{ "border-radius", SHORT_BORDER_RADIUS },
@@ -391,23 +414,37 @@ static const struct values_name values_names[] = {
 	{ "view-transition-class", CSS_PROP_VIEW_TRANSITION_CLASS },
 	{ "zoom", CSS_PROP_ZOOM },
 	{ "animation-name", CSS_PROP_ANIMATION_NAME },
+	{ "-webkit-animation-name", CSS_PROP_ANIMATION_NAME },
 	{ "animation-duration", CSS_PROP_ANIMATION_DURATION },
+	{ "-webkit-animation-duration", CSS_PROP_ANIMATION_DURATION },
 	{ "animation-delay", CSS_PROP_ANIMATION_DELAY },
+	{ "-webkit-animation-delay", CSS_PROP_ANIMATION_DELAY },
 	{ "animation-play-state", CSS_PROP_ANIMATION_PLAY_STATE },
+	{ "-webkit-animation-play-state", CSS_PROP_ANIMATION_PLAY_STATE },
 	{ "animation-timing-function", CSS_PROP_ANIMATION_TIMING_FUNCTION },
+	{ "-webkit-animation-timing-function", CSS_PROP_ANIMATION_TIMING_FUNCTION },
 	{ "mix-blend-mode", CSS_PROP_MIX_BLEND_MODE },
 	{ "animation-iteration-count", CSS_PROP_ANIMATION_ITERATION_COUNT },
+	{ "-webkit-animation-iteration-count", CSS_PROP_ANIMATION_ITERATION_COUNT },
 	{ "animation-direction", CSS_PROP_ANIMATION_DIRECTION },
+	{ "-webkit-animation-direction", CSS_PROP_ANIMATION_DIRECTION },
 	{ "isolation", CSS_PROP_ISOLATION },
 	{ "transition-property", CSS_PROP_TRANSITION_PROPERTY },
+	{ "-webkit-transition-property", CSS_PROP_TRANSITION_PROPERTY },
 	{ "transition-duration", CSS_PROP_TRANSITION_DURATION },
+	{ "-webkit-transition-duration", CSS_PROP_TRANSITION_DURATION },
 	{ "transition-delay", CSS_PROP_TRANSITION_DELAY },
+	{ "-webkit-transition-delay", CSS_PROP_TRANSITION_DELAY },
 	{ "transition-timing-function", CSS_PROP_TRANSITION_TIMING_FUNCTION },
+	{ "-webkit-transition-timing-function", CSS_PROP_TRANSITION_TIMING_FUNCTION },
 	{ "transition-behavior", CSS_PROP_TRANSITION_BEHAVIOR },
 	{ "animation-fill-mode", CSS_PROP_ANIMATION_FILL_MODE },
+	{ "-webkit-animation-fill-mode", CSS_PROP_ANIMATION_FILL_MODE },
 	{ "animation-composition", CSS_PROP_ANIMATION_COMPOSITION },
 	{ "animation", SHORT_ANIMATION },
+	{ "-webkit-animation", SHORT_ANIMATION },
 	{ "transition", SHORT_TRANSITION },
+	{ "-webkit-transition", SHORT_TRANSITION },
 	{ "container", SHORT_CONTAINER },
 	{ "border-spacing", SHORT_BORDER_SPACING },
 	{ "margin", SHORT_MARGIN },
@@ -423,6 +460,7 @@ static const struct values_name values_names[] = {
 	{ "background", SHORT_BACKGROUND },
 	{ "background-position", SHORT_BACKGROUND_POSITION },
 	{ "background-size", SHORT_BACKGROUND_SIZE },
+	{ "-webkit-background-size", SHORT_BACKGROUND_SIZE },
 	{ "mask-image", CSS_PROP_MASK_IMAGE },
 	{ "-webkit-mask-image", CSS_PROP_MASK_IMAGE },
 	{ "mask-repeat", CSS_PROP_MASK_REPEAT },
@@ -488,6 +526,78 @@ static const struct values_name values_names[] = {
 	{ "inset-inline", SHORT_INSET_INLINE },
 	{ "inset-block", SHORT_INSET_BLOCK },
 	{ NULL, 0 }
+};
+
+/*
+ * The aliases among the property names: each is read as the property of its
+ * standard name, which scripts see in its place (as other browsers show
+ * -webkit-transform as transform).  A legacy name that is a shorthand of its
+ * own (page-break-before) and a prefixed property with no standard one
+ * (-webkit-text-stroke) are not aliases.
+ */
+static const struct values_alias values_aliases[] = {
+	{ "-webkit-transform", "transform" },
+	{ "-webkit-transform-origin", "transform-origin" },
+	{ "-webkit-box-sizing", "box-sizing" },
+	{ "-webkit-flex", "flex" },
+	{ "-webkit-flex-direction", "flex-direction" },
+	{ "-webkit-flex-wrap", "flex-wrap" },
+	{ "-webkit-flex-flow", "flex-flow" },
+	{ "-webkit-flex-grow", "flex-grow" },
+	{ "-webkit-flex-shrink", "flex-shrink" },
+	{ "-webkit-flex-basis", "flex-basis" },
+	{ "-webkit-order", "order" },
+	{ "-webkit-justify-content", "justify-content" },
+	{ "-webkit-align-items", "align-items" },
+	{ "-webkit-align-self", "align-self" },
+	{ "-webkit-align-content", "align-content" },
+	{ "grid-gap", "gap" },
+	{ "grid-row-gap", "row-gap" },
+	{ "grid-column-gap", "column-gap" },
+	{ "-webkit-box-shadow", "box-shadow" },
+	{ "-moz-box-shadow", "box-shadow" },
+	{ "-webkit-appearance", "appearance" },
+	{ "word-wrap", "overflow-wrap" },
+	{ "-webkit-filter", "filter" },
+	{ "-webkit-backdrop-filter", "backdrop-filter" },
+	{ "-webkit-clip-path", "clip-path" },
+	{ "-webkit-opacity", "opacity" },
+	{ "-webkit-border-radius", "border-radius" },
+	{ "-moz-border-radius", "border-radius" },
+	{ "-webkit-border-top-left-radius", "border-top-left-radius" },
+	{ "-webkit-border-top-right-radius", "border-top-right-radius" },
+	{ "-webkit-border-bottom-right-radius", "border-bottom-right-radius" },
+	{ "-webkit-border-bottom-left-radius", "border-bottom-left-radius" },
+	{ "-webkit-background-clip", "background-clip" },
+	{ "-webkit-background-size", "background-size" },
+	{ "-webkit-mask", "mask" },
+	{ "-webkit-mask-image", "mask-image" },
+	{ "-webkit-mask-repeat", "mask-repeat" },
+	{ "-webkit-mask-position", "mask-position" },
+	{ "-webkit-mask-size", "mask-size" },
+	{ "-webkit-columns", "columns" },
+	{ "-webkit-column-count", "column-count" },
+	{ "-webkit-column-width", "column-width" },
+	{ "-webkit-column-gap", "column-gap" },
+	{ "-webkit-column-span", "column-span" },
+	{ "-webkit-shape-outside", "shape-outside" },
+	{ "-webkit-shape-margin", "shape-margin" },
+	{ "-webkit-shape-image-threshold", "shape-image-threshold" },
+	{ "-webkit-transition", "transition" },
+	{ "-webkit-transition-property", "transition-property" },
+	{ "-webkit-transition-duration", "transition-duration" },
+	{ "-webkit-transition-delay", "transition-delay" },
+	{ "-webkit-transition-timing-function", "transition-timing-function" },
+	{ "-webkit-animation", "animation" },
+	{ "-webkit-animation-name", "animation-name" },
+	{ "-webkit-animation-duration", "animation-duration" },
+	{ "-webkit-animation-delay", "animation-delay" },
+	{ "-webkit-animation-direction", "animation-direction" },
+	{ "-webkit-animation-fill-mode", "animation-fill-mode" },
+	{ "-webkit-animation-iteration-count", "animation-iteration-count" },
+	{ "-webkit-animation-play-state", "animation-play-state" },
+	{ "-webkit-animation-timing-function", "animation-timing-function" },
+	{ NULL, NULL }
 };
 
 /* The keywords of display. */
@@ -810,6 +920,13 @@ static const struct values_keyword values_box_sizing[] = {
 	{ NULL, 0 }
 };
 
+/* The keywords of box-decoration-break. */
+static const struct values_keyword values_box_decoration_break[] = {
+	{ "slice", CSS_BOX_DECORATION_SLICE },
+	{ "clone", CSS_BOX_DECORATION_CLONE },
+	{ NULL, 0 }
+};
+
 /* The keywords of border widths, in pixels. */
 static const struct values_keyword values_border_width[] = {
 	{ "thin", 1 },
@@ -1009,7 +1126,7 @@ static const struct values_keyword values_background_clip[] = {
 	{ "border-box", 0 },
 	{ "padding-box", 1 },
 	{ "content-box", 2 },
-	{ "text", 0 },
+	{ "text", 3 },
 	{ NULL, 0 }
 };
 
@@ -1380,6 +1497,7 @@ static int values_background_size(struct css_parse *parse, const struct css_toke
 static int values_mask_pair(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
 static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_takes_length(int property);
+static int values_nonnegative(int property);
 static int values_flex(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_unitless_function(const struct css_token *tokens, size_t count);
 static int values_flex_number(struct css_parse *parse, const struct css_token *tokens, size_t count, float *number);
@@ -1556,6 +1674,32 @@ css_property_lookup(
 
 	/* The property is not one this pass knows. */
 	return -1;
+}
+
+/*
+ * Reports the standard name of a property name (in lower case) the engine
+ * reads as an alias of another, or NULL for any other name.
+ */
+const char *
+css_property_standard_name(
+	const uint16_t *name,
+	size_t length)
+{
+	const char *alias;
+	size_t index;
+	size_t at;
+
+	/* Compares the name with each alias. */
+	for (index = 0; values_aliases[index].alias != NULL; index++) {
+		alias = values_aliases[index].alias;
+		for (at = 0; at < length && alias[at] != '\0' && name[at] == (uint16_t)(unsigned char)alias[at]; at++)
+			continue;
+		if (at == length && alias[at] == '\0')
+			return values_aliases[index].standard;
+	}
+
+	/* Not an alias. */
+	return NULL;
 }
 
 /*
@@ -2691,6 +2835,12 @@ values_single(
 		return EINVAL;
 	memset(value, 0, sizeof(*value));
 
+	/* A negative number, percentage or length written out is no value of a property that cannot be negative. */
+	if (count == 1 && values_nonnegative(property) &&
+	    (tokens[0].type == CSS_TOKEN_NUMBER || tokens[0].type == CSS_TOKEN_PERCENTAGE || tokens[0].type == CSS_TOKEN_DIMENSION) &&
+	    tokens[0].number < 0)
+		return EINVAL;
+
 	/* A background longhand with a comma has a value for each layer. */
 	if ((property == CSS_PROP_BACKGROUND_IMAGE ||
 	    property == CSS_PROP_BACKGROUND_REPEAT ||
@@ -2968,6 +3118,7 @@ values_single(
 	if (property == CSS_PROP_COLOR ||
 	    property == CSS_PROP_BACKGROUND_COLOR ||
 	    property == CSS_PROP_TEXT_DECORATION_COLOR ||
+	    property == CSS_PROP_TEXT_FILL_COLOR ||
 	    property == CSS_PROP_STOP_COLOR ||
 	    (property >= CSS_PROP_BORDER_TOP_COLOR && property <= CSS_PROP_BORDER_LEFT_COLOR)) {
 		error = css_parse_color(tokens, count, &value->color);
@@ -3609,6 +3760,9 @@ values_single(
 	case CSS_PROP_BOX_SIZING:
 		table = values_box_sizing;
 		break;
+	case CSS_PROP_BOX_DECORATION_BREAK:
+		table = values_box_decoration_break;
+		break;
 	case CSS_PROP_CONTENT_VISIBILITY:
 		table = values_content_visibility;
 		break;
@@ -4043,7 +4197,7 @@ values_families(
 	return 0;
 }
 
-/* Splits a value into its space-separated components (functions whole); returns how many. */
+/* Splits a value into its component values (functions and parenthesized blocks whole); returns how many. */
 static size_t
 values_components(
 	const struct css_token *tokens,
@@ -4066,7 +4220,11 @@ values_components(
 			continue;
 		}
 
-		/* The component starts here and runs to whitespace outside a function. */
+		/*
+		 * The component is one component value: a token, or a function or
+		 * parenthesized block whole.  Whitespace between components is
+		 * optional, as when only a comment separates them.
+		 */
 		start = index;
 		depth = 0;
 		do {
@@ -4075,7 +4233,7 @@ values_components(
 			if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
 				depth--;
 			index++;
-		} while (index < count && (depth > 0 || tokens[index].type != CSS_TOKEN_WHITESPACE));
+		} while (index < count && depth > 0);
 		starts[made] = start;
 		lengths[made] = index - start;
 		made++;
@@ -4492,6 +4650,67 @@ values_wide_keyword(
 	case SHORT_MARGIN:
 		first = CSS_PROP_MARGIN_TOP;
 		break;
+	case SHORT_BORDER:
+		/* The width, style and color of every side. */
+		for (first = CSS_TOP; first <= CSS_LEFT; first++) {
+			values_add(out, made, CSS_PROP_BORDER_TOP_WIDTH + first, value);
+			values_add(out, made, CSS_PROP_BORDER_TOP_STYLE + first, value);
+			values_add(out, made, CSS_PROP_BORDER_TOP_COLOR + first, value);
+		}
+		return;
+	case SHORT_BORDER_TOP:
+	case SHORT_BORDER_RIGHT:
+	case SHORT_BORDER_BOTTOM:
+	case SHORT_BORDER_LEFT:
+		/* The width, style and color of one side. */
+		first = CSS_TOP + property - SHORT_BORDER_TOP;
+		values_add(out, made, CSS_PROP_BORDER_TOP_WIDTH + first, value);
+		values_add(out, made, CSS_PROP_BORDER_TOP_STYLE + first, value);
+		values_add(out, made, CSS_PROP_BORDER_TOP_COLOR + first, value);
+		return;
+	case SHORT_FONT:
+		/* The longhands the font shorthand sets. */
+		values_add(out, made, CSS_PROP_FONT_STYLE, value);
+		values_add(out, made, CSS_PROP_FONT_WEIGHT, value);
+		values_add(out, made, CSS_PROP_FONT_SIZE, value);
+		values_add(out, made, CSS_PROP_LINE_HEIGHT, value);
+		values_add(out, made, CSS_PROP_FONT_FAMILY, value);
+		return;
+	case SHORT_LIST_STYLE:
+		values_add(out, made, CSS_PROP_LIST_STYLE_POSITION, value);
+		values_add(out, made, CSS_PROP_LIST_STYLE_TYPE, value);
+		return;
+	case SHORT_FLEX:
+		values_add(out, made, CSS_PROP_FLEX_GROW, value);
+		values_add(out, made, CSS_PROP_FLEX_SHRINK, value);
+		values_add(out, made, CSS_PROP_FLEX_BASIS, value);
+		return;
+	case SHORT_FLEX_FLOW:
+		values_add(out, made, CSS_PROP_FLEX_DIRECTION, value);
+		values_add(out, made, CSS_PROP_FLEX_WRAP, value);
+		return;
+	case SHORT_GAP:
+		values_add(out, made, CSS_PROP_ROW_GAP, value);
+		values_add(out, made, CSS_PROP_COLUMN_GAP, value);
+		return;
+	case SHORT_COLUMNS:
+		values_add(out, made, CSS_PROP_COLUMN_WIDTH, value);
+		values_add(out, made, CSS_PROP_COLUMN_COUNT, value);
+		return;
+	case SHORT_TEXT_STROKE:
+		values_add(out, made, CSS_PROP_TEXT_STROKE_WIDTH, value);
+		return;
+	case SHORT_CONTAINER:
+		values_add(out, made, CSS_PROP_CONTAINER_TYPE, value);
+		return;
+	case SHORT_BORDER_SPACING:
+		values_add(out, made, CSS_PROP_BORDER_SPACING_X, value);
+		values_add(out, made, CSS_PROP_BORDER_SPACING_Y, value);
+		return;
+	case SHORT_OVERFLOW:
+		values_add(out, made, CSS_PROP_OVERFLOW_X, value);
+		values_add(out, made, CSS_PROP_OVERFLOW_Y, value);
+		return;
 	case SHORT_MARGIN_INLINE:
 		values_add(out, made, CSS_PROP_MARGIN_INLINE_START, value);
 		values_add(out, made, CSS_PROP_MARGIN_INLINE_END, value);
@@ -4635,6 +4854,8 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_BACKGROUND_COLOR, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, value);
+		values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, value);
+		values_add(out, made, CSS_PROP_BACKGROUND_CLIP, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_WIDTH, value);
@@ -4733,11 +4954,11 @@ values_wide_keyword(
 }
 
 /*
- * Parses the background shorthand: its color, image, repeat, position
- * and, after a slash, its size, in any order; what it leaves out takes
- * its initial value (transparent, none, repeat, 0% 0%, auto).  A comma
- * separates the layers: each layer has an image, repeat, attachment,
- * position and size, and the last one the color.
+ * Parses the background shorthand: its color, image, repeat, boxes,
+ * position and, after a slash, its size, in any order; what it leaves out
+ * takes its initial value (transparent, none, repeat, border-box, 0% 0%,
+ * auto).  A comma separates the layers: each layer has an image, repeat,
+ * attachment, clip, position and size, and the last one the color.
  */
 static int
 values_background(
@@ -4750,8 +4971,8 @@ values_background(
 	struct values_bg_layer layer;
 	struct values_bg_layer scratch;
 	struct values_bg_layer *target;
-	struct css_value_layers *lists[7];
-	struct css_value merged[7];
+	struct css_value_layers *lists[8];
+	struct css_value merged[8];
 	struct css_value color;
 	size_t next;
 	size_t start;
@@ -4772,6 +4993,7 @@ values_background(
 		values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, &layer.image);
 		values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, &layer.repeat);
 		values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, &layer.attachment);
+		values_add(out, made, CSS_PROP_BACKGROUND_CLIP, &layer.clip);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, &layer.x);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, &layer.y);
 		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_WIDTH, &layer.width);
@@ -4782,7 +5004,7 @@ values_background(
 	}
 
 	/* Several layers: a list for each longhand but the color, which only the last layer names. */
-	for (at = 0; at < 7U; at++) {
+	for (at = 0; at < 8U; at++) {
 		error = values_layers_value(parse, values_list_layers(tokens, count), &lists[at], &merged[at]);
 		if (error != 0)
 			return error;
@@ -4820,7 +5042,8 @@ values_background(
 			lists[4]->items[entry] = target->y;
 			lists[5]->items[entry] = target->width;
 			lists[6]->items[entry] = target->height;
-			for (at = 0; at < 7U; at++)
+			lists[7]->items[entry] = target->clip;
+			for (at = 0; at < 8U; at++)
 				lists[at]->count = entry + 1U;
 		}
 		entry++;
@@ -4831,6 +5054,7 @@ values_background(
 	values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, &merged[0]);
 	values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, &merged[1]);
 	values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, &merged[2]);
+	values_add(out, made, CSS_PROP_BACKGROUND_CLIP, &merged[7]);
 	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, &merged[3]);
 	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, &merged[4]);
 	values_add(out, made, CSS_PROP_BACKGROUND_SIZE_WIDTH, &merged[5]);
@@ -4842,8 +5066,8 @@ values_background(
 
 /*
  * Reads one layer of the background shorthand: its image, repeat,
- * attachment, position and (after a slash) size, in any order, and its
- * color when it is the last layer (last is true).  What the layer leaves
+ * attachment, boxes, position and (after a slash) size, in any order, and
+ * its color when it is the last layer (last is true).  What the layer leaves
  * out takes its initial value.
  */
 static int
@@ -4879,6 +5103,10 @@ values_layer_of(
 	size_t rest;
 	int after_slash;
 	int attachment_seen;
+	int origin_seen;
+	int origin;
+	int clip_seen;
+	int is_text;
 	int color_seen;
 	int image_seen;
 	int is_url;
@@ -4902,12 +5130,17 @@ values_layer_of(
 	memset(&layer->attachment, 0, sizeof(layer->attachment));
 	layer->attachment.kind = CSS_VALUE_KEYWORD;
 	layer->attachment.keyword = CSS_BACKGROUND_SCROLL;
+	memset(&layer->clip, 0, sizeof(layer->clip));
+	layer->clip.kind = CSS_VALUE_KEYWORD;
 	position_count = 0;
 	position_end = 0;
 	size_count = 0;
 	repeat_count = 0;
 	after_slash = 0;
 	attachment_seen = 0;
+	origin_seen = 0;
+	origin = 0;
+	clip_seen = 0;
 	color_seen = 0;
 	image_seen = 0;
 
@@ -4992,6 +5225,29 @@ values_layer_of(
 			continue;
 		}
 
+		/*
+		 * A box: the first is the origin and, unless a second one follows,
+		 * the clip as well; text is a clip only.  The origin is not kept
+		 * (images are placed in the padding box).
+		 */
+		named = values_keyword(values_background_clip, &tokens[index], &keyword);
+		if (mask)
+			named = 0;
+		if (named) {
+			is_text = css_ident_equal(&tokens[index], "text");
+			if (!origin_seen && !is_text) {
+				origin_seen = 1;
+				origin = keyword;
+			} else {
+				if (clip_seen)
+					return EINVAL;
+				clip_seen = 1;
+				layer->clip.keyword = keyword;
+			}
+			index += rest;
+			continue;
+		}
+
 		/* The attachment controls whether positioning uses the box or the viewport. */
 		named = values_keyword(values_attachment, &tokens[index], &keyword);
 		if (mask)
@@ -5053,6 +5309,10 @@ values_layer_of(
 		color_seen = 1;
 		index += rest;
 	}
+
+	/* A single box is the clip too. */
+	if (origin_seen && !clip_seen)
+		layer->clip.keyword = origin;
 
 	/* The repeat, the position and the size from their parts. */
 	error = values_repeat_parts(repeats, repeat_count, &layer->repeat);
@@ -6112,7 +6372,7 @@ values_position_split(
 	return 0;
 }
 
-/* Tells whether a token starts a calculation a position may hold. */
+/* Tells whether a token starts a calculation (calc(), min(), max() or clamp()) a position or a grid track may hold. */
 static int
 values_position_function(
 	const struct css_token *token)
@@ -6539,10 +6799,12 @@ values_size_parts(
 	if (width->keyword != CSS_UNIT_AUTO)
 		return 0;
 
-	/* The width: a length, a percentage or auto. */
+	/* The width: a length, a percentage or auto, not negative. */
 	error = values_length(parts[0], 1, width);
 	if (error != 0)
 		return error;
+	if (width->kind == CSS_VALUE_LENGTH && width->number < 0)
+		return EINVAL;
 	if (count == 1)
 		return 0;
 
@@ -6550,6 +6812,8 @@ values_size_parts(
 	error = values_length(parts[1], 1, height);
 	if (error != 0)
 		return error;
+	if (height->kind == CSS_VALUE_LENGTH && height->number < 0)
+		return EINVAL;
 
 	/* Succeeded: both sides. */
 	return 0;
@@ -6875,6 +7139,35 @@ values_background_list(
 
 	/* Succeeded: the list has the kept entries. */
 	return 0;
+}
+
+/*
+ * Tells whether a longhand (in its physical grammar) cannot be negative,
+ * where a negative number written out makes the declaration invalid; a
+ * calculation is kept and held in range when it is used.
+ */
+static int
+values_nonnegative(
+	int property)
+{
+	/* The sizes, the border and outline widths, the spacing, the font's size and line height, and the gaps. */
+	if (property >= CSS_PROP_WIDTH && property <= CSS_PROP_MAX_HEIGHT)
+		return 1;
+	if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH)
+		return 1;
+	switch (property) {
+	case CSS_PROP_OUTLINE_WIDTH:
+	case CSS_PROP_TEXT_STROKE_WIDTH:
+	case CSS_PROP_BORDER_SPACING_X:
+	case CSS_PROP_BORDER_SPACING_Y:
+	case CSS_PROP_FONT_SIZE:
+	case CSS_PROP_LINE_HEIGHT:
+	case CSS_PROP_ROW_GAP:
+	case CSS_PROP_COLUMN_GAP:
+		return 1;
+	default:
+		return 0;
+	}
 }
 
 /* Tells whether a longhand takes a length, and so may take a calculation. */
@@ -8835,8 +9128,10 @@ values_one_shadow(
 			return error;
 	}
 
-	/* The two offsets are required. */
+	/* The two offsets are required, and a blur written out cannot be negative. */
 	if (lengths_seen < 2U)
+		return EINVAL;
+	if (lengths_seen > 2U && shadow->lengths[2].unit != CSS_DUNIT_CALC && shadow->lengths[2].number < 0)
 		return EINVAL;
 
 	/* Succeeded: the shadow is parsed. */
@@ -9111,10 +9406,8 @@ values_shape_position(
 			continue;
 		}
 
-		/* The offset from that side. */
-		memset(&offset, 0, sizeof(offset));
-		offset.kind = CSS_VALUE_LENGTH;
-		offset.unit = CSS_DUNIT_PX;
+		/* The offset from that side: none is the side itself, 0%. */
+		values_shape_percent(&offset, 0.0f);
 		if (index + 1U < count && items[index + 1U]->type != CSS_TOKEN_IDENT) {
 			error = values_length(items[index + 1U], 0, &offset);
 			if (error != 0)
@@ -10502,8 +10795,8 @@ values_one_track(
 
 	/* Functional breadths use their existing grammar before keyword classification. */
 	if (tokens[0].type == CSS_TOKEN_FUNCTION) {
-		/* A calculated length is an ordinary breadth without an explicit lower bound. */
-		is_calc = css_ident_equal(&tokens[0], "calc");
+		/* A calculated length (calc(), min(), max() or clamp()) is an ordinary breadth without an explicit lower bound. */
+		is_calc = values_position_function(&tokens[0]);
 		if (is_calc) {
 			error = values_track_size(parse, tokens, count, &track->kind, &track->size);
 			if (error != 0)
@@ -10540,8 +10833,8 @@ values_one_track(
 				if (tokens[start].type != CSS_TOKEN_FUNCTION)
 					return EINVAL;
 
-				/* Keeps the existing calc acceptance without adding another function grammar. */
-				is_calc = css_ident_equal(&tokens[start], "calc");
+				/* A calculation: calc(), min(), max() or clamp(). */
+				is_calc = values_position_function(&tokens[start]);
 				if (!is_calc)
 					return EINVAL;
 
@@ -10621,10 +10914,10 @@ values_track_size(
 	int same;
 	int error;
 
-	/* A calculated length uses the existing length calculation parser. */
+	/* A calculated length (calc(), min(), max() or clamp()) uses the existing length calculation parser. */
 	while (count > 1U && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
 		count--;
-	if (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "calc")) {
+	if (values_position_function(&tokens[0])) {
 		if (values_function_length(tokens, count) != count)
 			return EINVAL;
 		*kind = CSS_TRACK_LENGTH;

@@ -8,16 +8,18 @@
 /*
  * Where a line may break: a simplified form of UAX #14 for the first pass.
  *
- * A line may break after a space, and between two characters when either
- * is a CJK ideograph, kana or hangul, except before closing punctuation
- * and small kana and after opening punctuation (the basic Japanese
- * kinsoku rules).  The full Line_Break classes come with the Unicode
+ * A line may break after a space or a zero width space, and between two
+ * characters when either is a CJK ideograph, kana or hangul, except before
+ * closing punctuation and small kana and after opening punctuation (the
+ * basic Japanese kinsoku rules); with word-break: keep-all, not between
+ * two letters.  The full Line_Break classes come with the Unicode
  * tables (p010's follow-up).
  */
 
 #include "text/text.h"
 
 static int linebreak_is_cjk(uint32_t c);
+static int linebreak_is_cjk_letter(uint32_t c);
 static int linebreak_no_break_before(uint32_t c);
 static int linebreak_no_break_after(uint32_t c);
 
@@ -50,9 +52,9 @@ text_break_between(
 	int cjk_after;
 	int forbidden;
 
-	/* A break after a space. */
+	/* A break after a space or a zero width space. */
 	space = text_is_space(before);
-	if (space)
+	if (space || before == 0x200bU)
 		return 1;
 
 	/* Never before closing punctuation, never after opening punctuation. */
@@ -74,6 +76,48 @@ text_break_between(
 
 	/* Elsewhere inside a word there is no break. */
 	return 0;
+}
+
+/*
+ * Tells whether a line may break between two code points where words are
+ * kept whole (word-break: keep-all): where they may break otherwise, but
+ * not between two letters, CJK or not; beside CJK punctuation, after a
+ * space and after a zero width space they still may.
+ */
+int
+text_break_keep_all(
+	uint32_t before,
+	uint32_t after)
+{
+	/* Only where a line may break anyway. */
+	if (!text_break_between(before, after))
+		return 0;
+
+	/* After a space or a zero width space. */
+	if (text_is_space(before) || before == 0x200bU)
+		return 1;
+
+	/* Beside CJK punctuation; the letters of a word stay together. */
+	if (linebreak_is_cjk(before) && !linebreak_is_cjk_letter(before))
+		return 1;
+	if (linebreak_is_cjk(after) && !linebreak_is_cjk_letter(after))
+		return 1;
+	return 0;
+}
+
+/*
+ * Tells whether a line may break between two characters of a word that
+ * breaks between any letters (word-break: break-all): anywhere but before
+ * closing punctuation and after opening punctuation.
+ */
+int
+text_break_letters(
+	uint32_t before,
+	uint32_t after)
+{
+	if (linebreak_no_break_before(after) || linebreak_no_break_after(before))
+		return 0;
+	return 1;
 }
 
 /* Tells whether a code point is a CJK ideograph, kana, hangul or CJK punctuation. */
@@ -103,6 +147,31 @@ linebreak_is_cjk(
 
 	/* Anything else is not CJK. */
 	return 0;
+}
+
+/* Tells whether a CJK code point is a letter (an ideograph, kana, hangul or a fullwidth letter or digit), not punctuation. */
+static int
+linebreak_is_cjk_letter(
+	uint32_t c)
+{
+	/* The iteration and closing marks, hiragana and katakana (not the double hyphen and the middle dot). */
+	if (c >= 0x3005U && c <= 0x3007U)
+		return 1;
+	if (c >= 0x3041U && c <= 0x30ffU && c != 0x30a0U && c != 0x30fbU)
+		return 1;
+
+	/* The fullwidth digits and Latin letters, and the halfwidth katakana. */
+	if ((c >= 0xff10U && c <= 0xff19U) || (c >= 0xff21U && c <= 0xff3aU) || (c >= 0xff41U && c <= 0xff5aU))
+		return 1;
+	if (c >= 0xff66U && c <= 0xff9fU)
+		return 1;
+
+	/* The ideographs and hangul (all of the rest of what is CJK outside the punctuation blocks). */
+	if (c >= 0x3000U && c <= 0x303fU)
+		return 0;
+	if (c >= 0xff00U && c <= 0xffefU)
+		return 0;
+	return linebreak_is_cjk(c);
 }
 
 /* Tells whether a line may not break before a code point (closing punctuation, small kana). */

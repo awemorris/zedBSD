@@ -48,7 +48,7 @@
 /*
  * One cached glyph: its key (face, bold, size and code point), what the
  * layout needs, the bitmap once it is drawn, and whether a bold glyph is
- * its face's bold companion's (drawn without the widening).
+ * its face's bold companion's (drawn without the emboldening).
  */
 struct text_glyph_entry {
 	uint64_t key;
@@ -169,6 +169,8 @@ static void font_bytes_count(struct text_bytes *bytes);
 static unsigned font_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int *face_index);
 static int font_measure(struct text_system *system, const struct text_font *font, uint32_t code_point, struct text_glyph_entry *entry);
 static int font_draw(struct text_system *system, const struct text_font *font, struct text_glyph_entry *entry);
+static int font_embolden(const struct text_font *font, const struct text_glyph_entry *entry);
+static void font_spread(uint8_t *line, size_t step, int count, int radius, uint8_t *copy);
 static int font_open_face(struct text_face *face, const char *path);
 static int font_file_get(const char *path, struct text_bytes **bytes);
 static int font_file_read(const char *path, struct text_bytes **bytes);
@@ -1521,7 +1523,7 @@ font_measure(
 	int design_advance;
 	int face_index;
 	int advance;
-	int widened;
+	int margin;
 	int error;
 
 	/* The face that has the glyph, and its index there. */
@@ -1529,7 +1531,7 @@ font_measure(
 
 	/*
 	 * A bold glyph its face's bold companion has (Mahora Bold)
-	 * is drawn from it as it is; any other is widened by a pixel here.
+	 * is drawn from it as it is; any other is emboldened here.
 	 */
 	face = &system->faces[face_index];
 	entry->bold_face = 0;
@@ -1564,36 +1566,40 @@ font_measure(
 		entry->glyph.advance_units = (int32_t)(units * (float)space->numerator / (float)space->denominator + 0.5f);
 		advance = (entry->glyph.advance_units + 32) / 64;
 	}
-	widened = 0;
-	if (font->bold && !entry->bold_face)
-		widened = 1;
 
-	/* A default ignorable code point takes no width, has no ink and is not widened. */
+	/* A default ignorable code point takes no width and has no ink. */
 	if (font_ignorable_is(code_point)) {
 		entry->glyph.advance_units = 0;
 		advance = 0;
 		measured.width = 0;
-		widened = 0;
 	}
-	entry->glyph.advance_units += widened * 64;
 
-	/* Records it; a widened bold glyph's advance is a pixel wider, and the box of a glyph with ink is a pixel wider than its outline (the room of that widening, which the drawn bitmap keeps). */
+	/* The whole pixels an emboldened glyph's ink reaches out on each side (its advance stays the face's). */
+	margin = (font_embolden(font, entry) + 255) >> 8;
+
+	/*
+	 * Records it; the box of a glyph with ink is its outline's with the
+	 * emboldening's margin on every side, and a pixel wider (a column the
+	 * drawn bitmap keeps empty).
+	 */
 	entry->glyph.face = face_index;
 	entry->glyph.index = index;
-	entry->glyph.advance = advance + widened;
+	entry->glyph.advance = advance;
 	entry->glyph.width = 0;
-	if (measured.width > 0 && measured.height > 0)
-		entry->glyph.width = (int)measured.width + 1;
-	entry->glyph.height = (int)measured.height;
-	entry->glyph.left = measured.left;
-	entry->glyph.top = measured.top;
+	entry->glyph.height = 0;
+	if (measured.width > 0 && measured.height > 0) {
+		entry->glyph.width = (int)measured.width + 2 * margin + 1;
+		entry->glyph.height = (int)measured.height + 2 * margin;
+	}
+	entry->glyph.left = measured.left - margin;
+	entry->glyph.top = measured.top + margin;
 	entry->glyph.bitmap = NULL;
 
 	/* Succeeded: the entry is measured. */
 	return 0;
 }
 
-/* Draws a measured glyph's coverage bitmap into the box its measure gave, widened by a pixel when bold. */
+/* Draws a measured glyph's coverage bitmap into the box its measure gave, emboldened when bold without a bold face. */
 static int
 font_draw(
 	struct text_system *system,
@@ -1603,7 +1609,12 @@ font_draw(
 	struct truetype_glyph measured;
 	struct text_face *face;
 	uint8_t *pixels;
+	uint8_t *copy;
+	size_t stride;
 	size_t size;
+	size_t offset;
+	int radius;
+	int margin;
 	int width;
 	int height;
 	int x;
@@ -1612,13 +1623,17 @@ font_draw(
 
 	/* An empty glyph (a space) has no pixels. */
 	entry->drawn = 1;
-	width = entry->glyph.width - 1;
+	width = entry->glyph.width;
 	height = entry->glyph.height;
 	if (width <= 0 || height <= 0)
 		return 0;
 
-	/* Draws the glyph into a buffer one pixel wider than it, for the bold widening. */
-	size = (size_t)(width + 1) * (size_t)height;
+	/* Draws the outline inside the box, past the emboldening's margin on the left and the top. */
+	radius = font_embolden(font, entry);
+	margin = (radius + 255) >> 8;
+	stride = (size_t)width;
+	size = stride * (size_t)height;
+	offset = (size_t)margin * stride + (size_t)margin;
 	pixels = calloc(size, 1);
 	if (pixels == NULL)
 		return ENOMEM;
@@ -1627,23 +1642,27 @@ font_draw(
 	if (error == 0)
 		error = truetype_set_pixel_size(face->face, font->pixels);
 	if (error == 0)
-		error = truetype_render_glyph(face->face, entry->glyph.index, &measured, pixels, (size_t)(width + 1), size);
+		error = truetype_render_glyph(face->face, entry->glyph.index, &measured, pixels + offset, stride, size - offset);
 	if (error != 0) {
 		free(pixels);
 		return error;
 	}
 
-	/* Bold widens every row by a pixel (not a glyph of the bold face): each pixel is the stronger of itself and its left neighbour. */
-	if (font->bold && !entry->bold_face) {
-		for (y = 0; y < height; y++) {
-			for (x = width; x > 0; x--) {
-				if (pixels[(size_t)y * (size_t)(width + 1) + (size_t)(x - 1)] > pixels[(size_t)y * (size_t)(width + 1) + (size_t)x])
-					pixels[(size_t)y * (size_t)(width + 1) + (size_t)x] = pixels[(size_t)y * (size_t)(width + 1) + (size_t)(x - 1)];
-			}
+	/* Emboldens it (not a glyph of the bold face): every edge moves out by the radius, along the rows and then the columns. */
+	if (radius > 0) {
+		copy = malloc((size_t)(width > height ? width : height));
+		if (copy == NULL) {
+			free(pixels);
+			return ENOMEM;
 		}
+		for (y = 0; y < height; y++)
+			font_spread(pixels + (size_t)y * stride, 1U, width - 1, radius, copy);
+		for (x = 0; x < width - 1; x++)
+			font_spread(pixels + (size_t)x, stride, height, radius, copy);
+		free(copy);
 	}
 
-	/* Publishes the bitmap: its stride is the glyph's width, which the measure already made one pixel wider than the outline. */
+	/* Publishes the bitmap: its stride is the glyph's width, which the measure already made one pixel wider than the ink. */
 	entry->pixels = pixels;
 	entry->pixel_bytes = size;
 	system->cache_bytes += size;
@@ -1652,6 +1671,80 @@ font_draw(
 
 	/* Succeeded: the glyph has its bitmap. */
 	return 0;
+}
+
+/*
+ * How far each edge of a glyph drawn bold without a bold face moves out, in
+ * 1/256 pixels (0 for another glyph): half a stroke of 1/24 of the em at 9
+ * pixels and below, of 1/32 at 36 and above, and in proportion between.
+ */
+static int
+font_embolden(
+	const struct text_font *font,
+	const struct text_glyph_entry *entry)
+{
+	float size;
+	float ratio;
+
+	/* Only a bold glyph its face's bold companion does not have. */
+	if (!font->bold || entry->bold_face)
+		return 0;
+
+	/* The stroke's share of the em at the drawn size. */
+	size = (float)font->pixels;
+	ratio = 1.0f / 24.0f;
+	if (size >= 36.0f)
+		ratio = 1.0f / 32.0f;
+	else if (size > 9.0f)
+		ratio = 1.0f / 24.0f + (size - 9.0f) * (1.0f / 32.0f - 1.0f / 24.0f) / 27.0f;
+
+	/* Half the stroke, on each side. */
+	return (int)(size * ratio * 128.0f + 0.5f);
+}
+
+/*
+ * Spreads a line of coverage (count pixels, step bytes apart) by radius
+ * 1/256 pixels each way: each pixel becomes the strongest within the whole
+ * pixels of the radius, moved toward the stronger of the next two by the
+ * part of a pixel left over.  copy holds count bytes.
+ */
+static void
+font_spread(
+	uint8_t *line,
+	size_t step,
+	int count,
+	int radius,
+	uint8_t *copy)
+{
+	int whole;
+	int value;
+	int next;
+	int k;
+	int x;
+
+	/* The line as it was. */
+	for (x = 0; x < count; x++)
+		copy[x] = line[(size_t)x * step];
+
+	/* Each pixel, from the line as it was. */
+	whole = radius >> 8;
+	for (x = 0; x < count; x++) {
+		value = 0;
+		for (k = x - whole; k <= x + whole; k++) {
+			if (k >= 0 && k < count && copy[k] > value)
+				value = copy[k];
+		}
+		next = 0;
+		k = x - whole - 1;
+		if (k >= 0)
+			next = copy[k];
+		k = x + whole + 1;
+		if (k < count && copy[k] > next)
+			next = copy[k];
+		if (next > value)
+			value += ((next - value) * (radius & 255) + 128) >> 8;
+		line[(size_t)x * step] = (uint8_t)value;
+	}
 }
 
 /*

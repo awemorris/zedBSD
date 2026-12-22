@@ -28,7 +28,7 @@ static int block_owns_context(const struct layout_box *box);
 static int block_content(struct layout_tree *tree, struct layout_box *box);
 static int block_columns(struct layout_tree *tree, struct layout_box *box);
 static int block_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
-static int block_min_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
+static int block_limit_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int maximum);
 static int block_is_button(const struct layout_box *box);
 static int block_is_intrinsic(const struct css_length *length);
 
@@ -100,9 +100,13 @@ layout_block(
 		return error;
 	}
 
-	/* A min-width of max-content, min-content or fit-content is the content's width, measured first. */
+	/* A min-width or a max-width of max-content, min-content or fit-content is the content's width, measured first. */
 	if (!intrinsic && !box->replaced && block_is_intrinsic(&box->style->min_width)) {
-		error = block_min_intrinsic(tree, box, containing_width);
+		error = block_limit_intrinsic(tree, box, containing_width, 0);
+		return error;
+	}
+	if (!intrinsic && !box->replaced && block_is_intrinsic(&box->style->max_width)) {
+		error = block_limit_intrinsic(tree, box, containing_width, 1);
 		return error;
 	}
 
@@ -204,7 +208,8 @@ layout_block(
 	 * it does not establish a containing block: keep the nearest block
 	 * ancestor's definite height through that generated wrapper.  A flex or
 	 * grid item that started inline is blockified by its container and does
-	 * establish one.
+	 * establish one, and so do a float, a positioned box and the root, which
+	 * are blocks whatever their display says.
 	 */
 	written = NULL;
 	if (box->style->height.unit == CSS_UNIT_PERCENT) {
@@ -214,11 +219,7 @@ layout_block(
 	}
 	saved_containing_height = tree->containing_height;
 	saved_height_definite = tree->containing_height_definite;
-	if (!height_definite && box->kind == LAYOUT_BLOCK && box->style->display == CSS_DISPLAY_INLINE &&
-	    box->parent != NULL && box->parent->style->display != CSS_DISPLAY_FLEX &&
-	    box->parent->style->display != CSS_DISPLAY_INLINE_FLEX &&
-	    box->parent->style->display != CSS_DISPLAY_GRID &&
-	    box->parent->style->display != CSS_DISPLAY_INLINE_GRID) {
+	if (!height_definite && layout_inline_split(box)) {
 		tree->containing_height = saved_containing_height;
 		tree->containing_height_definite = saved_height_definite;
 	} else {
@@ -508,14 +509,16 @@ block_intrinsic(
 	return 0;
 }
 
-/* Lays a box out with its intrinsic-keyword min-width replaced by the pixels the keyword stands for. */
+/* Lays a box out with its intrinsic-keyword min-width (or max-width) replaced by the pixels the keyword stands for. */
 static int
-block_min_intrinsic(
+block_limit_intrinsic(
 	struct layout_tree *tree,
 	struct layout_box *box,
-	layout_unit containing_width)
+	layout_unit containing_width,
+	int maximum)
 {
 	struct css_style *style;
+	struct css_length *field;
 	struct css_length minimum;
 	struct css_length width;
 	layout_unit most;
@@ -524,17 +527,18 @@ block_min_intrinsic(
 	layout_unit used;
 	int error;
 
-	/* The content measured without the minimum, in the box's own copy of the style. */
+	/* The content measured without the limit, in the box's own copy of the style. */
 	style = layout_style_w(tree, box);
 	if (style == NULL)
 		return ENOMEM;
-	minimum = style->min_width;
+	field = maximum ? &style->max_width : &style->min_width;
+	minimum = *field;
 	width = style->width;
-	style->min_width.unit = CSS_UNIT_AUTO;
+	field->unit = maximum ? CSS_UNIT_NONE : CSS_UNIT_AUTO;
 	style->width.unit = CSS_UNIT_AUTO;
 	error = layout_max_content(tree, box, &most);
 	if (error != 0) {
-		style->min_width = minimum;
+		*field = minimum;
 		style->width = width;
 		return error;
 	}
@@ -542,7 +546,7 @@ block_min_intrinsic(
 	if (minimum.unit != CSS_UNIT_MAX_CONTENT) {
 		error = layout_min_content(tree, box, &least);
 		if (error != 0) {
-			style->min_width = minimum;
+			*field = minimum;
 			style->width = width;
 			return error;
 		}
@@ -566,12 +570,12 @@ block_min_intrinsic(
 	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 		used += box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 
-	/* The layout with that minimum, the keyword put back after it. */
-	style->min_width.unit = CSS_UNIT_PX;
-	style->min_width.value = layout_to_px(used);
-	style->min_width.offset = 0;
+	/* The layout with that limit, the keyword put back after it. */
+	field->unit = CSS_UNIT_PX;
+	field->value = layout_to_px(used);
+	field->offset = 0;
 	error = layout_block(tree, box, containing_width);
-	style->min_width = minimum;
+	*field = minimum;
 	return error;
 }
 

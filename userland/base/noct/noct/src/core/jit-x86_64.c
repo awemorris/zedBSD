@@ -712,10 +712,12 @@ jit_visit_iconst_op(
 	int dst;
 	uint32_t val;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	int reg;
 	int slot;
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_IMM32(val);
@@ -2247,7 +2249,9 @@ jit_visit_vindex_hint_op(
 	int base_ofs;
 	uint32_t imm_value;
 	int portable_force;
+#ifdef DEBUG_DUMP
 	int native;
+#endif
 	bool scanned;
 
 	CONSUME_TMPVAR(a);
@@ -2388,7 +2392,6 @@ jit_visit_subjnz_op(
 	int value;
 	int decrement;
 	uint32_t target_lpc;
-	bool hinted;
 	int ofs;
 	int index_ofs;
 	int stop_ofs;
@@ -4761,9 +4764,11 @@ jit_visit_pload8u_op(
 	int32_t byte_disp;
 	uint8_t mod;
 #endif
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool cursor_ok;
 	uint32_t next_use;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(base);
@@ -4891,8 +4896,10 @@ jit_visit_pstore8_op(
 	int32_t byte_disp;
 	uint8_t mod;
 #endif
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool cursor_ok;
+#endif
 
 	CONSUME_TMPVAR(base);
 	CONSUME_TMPVAR(ofs);
@@ -5046,9 +5053,11 @@ jit_visit_pload8s_op(
 	int32_t byte_disp;
 	uint8_t mod;
 #endif
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool cursor_ok;
 	uint32_t next_use;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(base);
@@ -5175,9 +5184,11 @@ jit_visit_pload16u_op(
 	int32_t byte_disp;
 	uint8_t mod;
 #endif
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool cursor_ok;
 	uint32_t next_use;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(base);
@@ -5304,9 +5315,11 @@ jit_visit_pload16s_op(
 	int32_t byte_disp;
 	uint8_t mod;
 #endif
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool cursor_ok;
 	uint32_t next_use;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(base);
@@ -5433,9 +5446,11 @@ jit_visit_pload32_op(
 	int32_t byte_disp;
 	uint8_t mod;
 #endif
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool cursor_ok;
 	uint32_t next_use;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(base);
@@ -5593,8 +5608,10 @@ jit_visit_pstore16_op(
 	int32_t byte_disp;
 	uint8_t mod;
 #endif
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool cursor_ok;
+#endif
 
 	CONSUME_TMPVAR(base);
 	CONSUME_TMPVAR(ofs);
@@ -5688,8 +5705,10 @@ jit_visit_pstore32_op(
 	int32_t byte_disp;
 	uint8_t mod;
 #endif
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool cursor_ok;
+#endif
 
 	CONSUME_TMPVAR(base);
 	CONSUME_TMPVAR(ofs);
@@ -5856,6 +5875,7 @@ jit_visit_iadd_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	int r1;
 	int r2;
 	int rd;
@@ -5872,6 +5892,7 @@ jit_visit_iadd_op(
 	int32_t imm;
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -6024,6 +6045,7 @@ jit_visit_isub_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	int r1;
 	int r2;
 	int rd;
@@ -6040,6 +6062,7 @@ jit_visit_isub_op(
 	int32_t imm;
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -6184,6 +6207,7 @@ jit_visit_imul_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	int r1;
 	int r2;
 	int rd;
@@ -6192,6 +6216,7 @@ jit_visit_imul_op(
 	int32_t imm;
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -6329,12 +6354,14 @@ jit_visit_idiv_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	int r1;
 	int r2;
 	int rd;
 	unsigned pins;
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -6431,12 +6458,14 @@ jit_visit_imod_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	int r1;
 	int r2;
 	int rd;
 	unsigned pins;
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -6536,6 +6565,7 @@ jit_visit_iand_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	int r1;
 	int r2;
 	int rd;
@@ -6550,6 +6580,7 @@ jit_visit_iand_op(
 	int32_t imm;
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -6702,6 +6733,7 @@ jit_visit_ior_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	int r1;
 	int r2;
 	int rd;
@@ -6710,6 +6742,7 @@ jit_visit_ior_op(
 	int32_t imm;
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -6846,6 +6879,7 @@ jit_visit_ixor_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	int r1;
 	int r2;
 	int rd;
@@ -6854,6 +6888,7 @@ jit_visit_ixor_op(
 	int32_t imm;
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -6990,11 +7025,13 @@ jit_visit_ishl_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	int r1;
 	int rd;
 	unsigned pins;
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7092,11 +7129,13 @@ jit_visit_ishr_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	int r1;
 	int rd;
 	unsigned pins;
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7194,8 +7233,10 @@ jit_visit_ilt_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7254,8 +7295,10 @@ jit_visit_ilte_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7314,8 +7357,10 @@ jit_visit_igt_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7374,8 +7419,10 @@ jit_visit_igte_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7434,8 +7481,10 @@ jit_visit_fadd_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7496,8 +7545,10 @@ jit_visit_fsub_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7558,8 +7609,10 @@ jit_visit_fmul_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7620,8 +7673,10 @@ jit_visit_fdiv_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7682,8 +7737,10 @@ jit_visit_flt_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7743,8 +7800,10 @@ jit_visit_flte_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7804,8 +7863,10 @@ jit_visit_fgt_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7864,8 +7925,10 @@ jit_visit_fgte_op(
 	int dst_tmp;
 	int result_type;
 	bool write_tag;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool ok;
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -7932,6 +7995,7 @@ jit_visit_idiv_checked_op(
 	uint8_t *store_target;
 	uint8_t *cold_target;
 	uint8_t *done_target;
+#if defined(NOCT_USE_OPTIMIZER)
 	int r1;
 	int r2;
 	int rd;
@@ -7940,8 +8004,11 @@ jit_visit_idiv_checked_op(
 	int32_t min2;
 	int32_t max2;
 	bool proven;
+#endif
 	bool ok;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);
@@ -8093,6 +8160,7 @@ jit_visit_imod_checked_op(
 	uint8_t *store_target;
 	uint8_t *cold_target;
 	uint8_t *done_target;
+#if defined(NOCT_USE_OPTIMIZER)
 	int r1;
 	int r2;
 	int rd;
@@ -8101,8 +8169,11 @@ jit_visit_imod_checked_op(
 	int32_t min2;
 	int32_t max2;
 	bool proven;
+#endif
 	bool ok;
+#if defined(NOCT_USE_OPTIMIZER)
 	bool elided;
+#endif
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(src1);

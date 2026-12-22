@@ -278,4 +278,23 @@ void
 om_leave_blocking(
 	struct rt_env *env);
 
+#if defined(NOCT_USE_MULTITHREAD)
+/*
+ * Stop every other thread before the VM is destroyed.
+ *
+ * The calling thread becomes the STW executor. Other threads park at their
+ * next safepoint, and stay parked until om_resume_threads() is called.
+ */
+void
+om_stop_threads(
+	struct rt_env *env);
+
+/*
+ * Resume the threads stopped by om_stop_threads().
+ */
+void
+om_resume_threads(
+	struct rt_env *env);
+#endif
+
 #endif

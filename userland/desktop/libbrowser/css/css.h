@@ -303,6 +303,8 @@ struct css_gradient {
 	unsigned corner;
 	/* Whether the stops repeat along the line (repeating-*-gradient). */
 	unsigned repeating;
+	/* A -webkit- form: a linear one to a corner runs from the corner across to it rather than at the standard angle. */
+	unsigned legacy;
 	unsigned circle;
 	unsigned extent[2];
 	struct css_gradient_length radius[2];
@@ -617,7 +619,8 @@ enum css_white_space {
 };
 
 /*
- * The values of border-style this pass tells apart (every style is drawn solid, but a form control whose borders
+ * The values of border-style this pass tells apart (each style is drawn as itself, except that a rounded
+ * dotted or dashed border is drawn solid, and a form control whose borders
  * are all inset or outset, as the user agent's sheet gives it, is drawn
  * the way the platform draws such a control).
  */
@@ -637,6 +640,12 @@ enum css_border_style {
 enum css_box_sizing {
 	CSS_BOX_SIZING_CONTENT,
 	CSS_BOX_SIZING_BORDER
+};
+
+/* The values of box-decoration-break: whether a box split across lines keeps one border and padding (slice) or repeats them on every fragment (clone). */
+enum css_box_decoration_break {
+	CSS_BOX_DECORATION_SLICE,
+	CSS_BOX_DECORATION_CLONE
 };
 
 /* The values of list-style-type. */
@@ -1110,6 +1119,7 @@ struct css_style {
 	struct css_length padding[4];
 	struct css_length offset[4];
 	int box_sizing;
+	int box_decoration_break;
 	/* content-visibility: 0 visible, 1 auto, 2 hidden (the content is skipped and the box is size-contained). */
 	int content_visibility;
 
@@ -1223,6 +1233,9 @@ struct css_style {
 	float outline_width;
 	/* -webkit-text-stroke-width (not painted: only reported). */
 	float text_stroke_width;
+	/* -webkit-text-fill-color, the color glyphs are filled with when set (not set: currentcolor, the color). */
+	uint32_t text_fill_color;
+	int text_fill_set;
 	int outline_style;
 	uint32_t outline_color;
 	float outline_offset;
@@ -1276,7 +1289,7 @@ struct css_style {
 	/* The background image when it is a gradient (in the engine's arena; NULL for none). */
 	const struct css_gradient *background_gradient;
 	int background_repeat;
-	/* background-clip: 0 border-box, 1 padding-box, 2 content-box (text paints as the border box). */
+	/* background-clip: 0 border-box, 1 padding-box, 2 content-box, 3 text (the glyphs of the box's text). */
 	int background_clip;
 	int background_attachment;
 	struct css_length background_position[2];
@@ -1540,6 +1553,7 @@ void css_query_destroy(struct css_query *query);
 /* The inline style of scripts (parser.c, values.c). */
 int css_declaration_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid);
 const char *css_property_name(size_t index);
+const char *css_property_standard_name(const uint16_t *name, size_t length);
 int css_number_serialize(const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);

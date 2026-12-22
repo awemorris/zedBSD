@@ -191,8 +191,9 @@ struct text_metrics {
  * coverage bitmap (one byte a pixel, width by height, placed left and top
  * from the pen and baseline).  The box (width, height, left and top) is
  * known before the bitmap is drawn: width is the bitmap's stride, a pixel
- * wider than the outline, and width and height are zero for a glyph
- * without ink.
+ * wider than the ink (the outline, with the margin of a bold glyph drawn
+ * without a bold face), and width and height are zero for a glyph without
+ * ink.
  */
 struct text_glyph {
 	int face;
@@ -275,6 +276,8 @@ int text_font_x_height(struct text_system *system, const struct text_font *font,
 /* Line breaking (linebreak.c). */
 int text_is_space(uint32_t code_point);
 int text_break_between(uint32_t before, uint32_t after);
+int text_break_keep_all(uint32_t before, uint32_t after);
+int text_break_letters(uint32_t before, uint32_t after);
 
 /*
  * A walk over a text's grapheme clusters (Unicode's extended grapheme

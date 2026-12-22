@@ -81,6 +81,8 @@ struct inline_cutter {
 	int soft_break;
 	int word_wrap;
 	size_t open_edge;
+	/* Whether an inline box of the block repeats its borders and padding on each line (box-decoration-break: clone). */
+	int clones;
 	const uint16_t *word;
 	size_t word_length;
 	layout_unit word_width;
@@ -101,6 +103,12 @@ struct inline_cutter {
 struct inline_reach {
 	layout_unit above;
 	layout_unit below;
+};
+
+/* The box last found to move pieces of a line off the baseline, and how far its pieces reach together. */
+struct inline_align_group {
+	const struct layout_box *owner;
+	struct inline_reach reach;
 };
 
 /* The bidirectional classes the order of a right-to-left line tells apart. */
@@ -132,7 +140,10 @@ static const uint16_t inline_space[1] = { 0x20U };
 
 static void inline_collect(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_edge(struct inline_cutter *cutter, struct layout_box *box, int edge);
-static int inline_decorations(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, size_t count);
+static size_t inline_edge_place(const struct inline_cutter *cutter, const struct layout_box *box);
+static int inline_within(const struct layout_box *node, const struct layout_box *box);
+static int inline_decorations(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, size_t count, layout_unit above, layout_unit below);
+static void inline_decoration_extent(struct layout_tree *tree, const struct layout_box *box, const struct layout_line *line, size_t count, layout_unit above, layout_unit below, struct layout_decoration *decoration);
 static void *inline_store_take(struct layout_tree *tree, struct layout_box *box, size_t size, int clear);
 static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_replaced(struct inline_cutter *cutter, struct layout_box *box);
@@ -145,13 +156,21 @@ static int inline_is_legend(const struct layout_box *box, const struct layout_bo
 static int inline_last_baseline(const struct layout_box *box, layout_unit *baseline, int depth);
 static void inline_reorder(struct layout_line *line, size_t count, const struct inline_bidi_context *bidi, size_t piece_start, size_t piece_end);
 static int inline_reorders(const struct layout_box *box);
+static int inline_edge_left(const struct layout_box *box, int edge);
+static layout_unit inline_edge_width(const struct layout_box *box, int edge);
+static layout_unit inline_clone_width(const struct inline_piece *pieces, size_t at, int edge);
+static int inline_clone_edges(const struct inline_piece *pieces, size_t at, int edge, struct layout_box **boxes, size_t room);
+static int inline_clone_own(const struct inline_piece *pieces, size_t at, const struct layout_box *node, int edge);
+static int inline_fragment_in(const struct layout_fragment *fragment, const struct layout_box *box);
+static void inline_place_edges(struct layout_line *line, size_t count, int reordered);
 static int inline_bidi_class(uint32_t code_point);
 static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, int *last_strong, int *kind);
 static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, unsigned char *before, unsigned char *after);
 static void inline_align(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, struct inline_reach *reach, size_t count, layout_unit *above, layout_unit *below);
 static layout_unit inline_shift(struct layout_tree *tree, const struct layout_box *box, const struct css_style *style, const struct inline_reach *reach);
 static layout_unit inline_half_x_height(struct layout_tree *tree, const struct css_style *style);
-static const struct css_style *inline_align_style(const struct layout_fragment *fragment, const struct layout_box *block);
+static const struct layout_box *inline_align_box(const struct layout_fragment *fragment, const struct layout_box *block);
+static void inline_align_reach(struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct inline_reach *reach, size_t count, size_t index, struct inline_align_group *group, struct inline_reach *out);
 static void inline_place_atomics(const struct layout_line *line);
 static void inline_replaced_extent(const struct layout_box *box, layout_unit *above, layout_unit *below);
 static layout_unit inline_margin_height(const struct layout_box *box);
@@ -165,10 +184,14 @@ static int inline_wrap_before(struct inline_cutter *cutter, struct layout_box *b
 static void inline_mark_wrap(struct inline_cutter *cutter, int wrap);
 static const struct layout_box *inline_common_ancestor(const struct layout_box *block, const struct layout_box *a, const struct layout_box *b);
 static layout_unit inline_run_width(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
+static size_t inline_run_end(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_run_splits(struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
+static int inline_run_fills(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
+static int inline_breaks_all(const struct layout_tree *tree, const struct inline_piece *piece);
 static int inline_is_wbr(const struct layout_box *box);
-static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count);
-static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width);
+static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, int clones);
+static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
+static int inline_finish_pieces(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_bidi_context *bidi, size_t bidi_start, size_t bidi_end, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int wrapped);
 static int inline_place_floats(struct layout_tree *tree, struct layout_box *content, struct layout_box *box, int depth, layout_unit *floor);
 static void inline_room(struct layout_tree *tree, struct layout_box *box, layout_unit cursor, layout_unit band, int first, layout_unit *left, layout_unit *width, layout_unit *room);
 static void inline_indent(const struct layout_box *box, layout_unit *left, layout_unit *width);
@@ -285,7 +308,8 @@ layout_inline(
 	box->vertical_inline = vertical;
 
 	/* Packs the pieces into lines. */
-	error = inline_build_lines(tree, box, cutter.pieces.items, cutter.pieces.count);
+	error = inline_build_lines(tree, box, cutter.pieces.items, cutter.pieces.count,
+	    cutter.clones && !box->vertical_inline && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB);
 	wb_vector_release(&cutter.pieces);
 	if (error != 0)
 		return error;
@@ -617,31 +641,36 @@ inline_collect(
 	}
 
 	/* An inline box's children, in order, between the spacers of its horizontal margin, border and padding. */
-	if (box->kind == LAYOUT_INLINE)
+	if (box->kind == LAYOUT_INLINE) {
+		if (box->style->box_decoration_break == CSS_BOX_DECORATION_CLONE)
+			cutter->clones = 1;
 		inline_add_edge(cutter, box, 1);
+	}
 	for (child = box->first_child; child != NULL; child = child->next)
 		inline_collect(cutter, child);
 	if (box->kind == LAYOUT_INLINE)
 		inline_add_edge(cutter, box, 2);
 }
 
-/* Adds the spacer of an inline box's left (1) or right (2) margin, border and padding: a piece of no text. */
+/*
+ * Adds the spacer of an inline box's start (1) or end (2) margin, border and padding: a piece of no text.  The start is
+ * the left, or the right in a right-to-left box.
+ */
 static void
 inline_add_edge(
 	struct inline_cutter *cutter,
 	struct layout_box *box,
 	int edge)
 {
+	struct inline_piece *pieces;
 	struct inline_piece piece;
 	layout_unit width;
-	int left;
+	size_t at;
 	int error;
 
 	/* The sides are resolved against the block's width. */
 	layout_box_model(box, cutter->width);
-	left = edge == 1;
-	width = left ? box->margin[CSS_LEFT] + box->border[CSS_LEFT] + box->padding[CSS_LEFT] :
-	    box->margin[CSS_RIGHT] + box->border[CSS_RIGHT] + box->padding[CSS_RIGHT];
+	width = inline_edge_width(box, edge);
 	if (width == 0)
 		return;
 
@@ -653,17 +682,61 @@ inline_add_edge(
 	piece.edge = edge;
 	piece.unit = SIZE_MAX;
 	layout_font_of(cutter->tree, box->style, &piece.font);
+	at = cutter->pieces.count;
+	if (edge == 2)
+		at = inline_edge_place(cutter, box);
 	error = wb_vector_push(&cutter->pieces, &piece);
 	if (error != 0) {
 		cutter->error = error;
 		return;
 	}
+	if (at + 1U < cutter->pieces.count) {
+		pieces = cutter->pieces.items;
+		memmove(&pieces[at + 1U], &pieces[at], (cutter->pieces.count - 1U - at) * sizeof(*pieces));
+		pieces[at] = piece;
+	}
 
-	/* A left edge goes with the content after it; a right edge ends that. */
+	/* A start edge goes with the content after it; an end edge ends that. */
 	if (edge == 1 && cutter->open_edge == SIZE_MAX)
 		cutter->open_edge = cutter->pieces.count - 1U;
 	if (edge == 2)
 		cutter->open_edge = SIZE_MAX;
+}
+
+/*
+ * Where an inline box's end edge goes among the pieces so far: after them, or, when they end with a forced break
+ * inside the box, before that break and the collapsed spaces before it that the line drops, so that the box ends
+ * on the line the break ends rather than at the start of the next.
+ */
+static size_t
+inline_edge_place(
+	const struct inline_cutter *cutter,
+	const struct layout_box *box)
+{
+	const struct inline_piece *pieces;
+	size_t at;
+
+	at = cutter->pieces.count;
+	pieces = cutter->pieces.items;
+	if (at == 0 || !pieces[at - 1U].forced_break || !inline_within(pieces[at - 1U].box, box))
+		return at;
+	at--;
+	while (at > 0 && pieces[at - 1U].space && inline_within(pieces[at - 1U].box, box))
+		at--;
+	return at;
+}
+
+/* Whether a box is inside another (or is it). */
+static int
+inline_within(
+	const struct layout_box *node,
+	const struct layout_box *box)
+{
+	for (; node != NULL; node = node->parent) {
+		if (node == box)
+			return 1;
+	}
+	return 0;
 }
 
 /* Cuts a text box's text into words, collapsed spaces and forced breaks. */
@@ -760,7 +833,10 @@ inline_cut_text(
 		before = cutter->cluster;
 		joins = text_cluster_add(&cutter->cluster, code_point);
 		continues = joins && !text_is_space(cutter->previous);
-		opportunity = text_break_between(cutter->previous, code_point);
+		if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
+			opportunity = text_break_keep_all(cutter->previous, code_point);
+		else
+			opportunity = text_break_between(cutter->previous, code_point);
 		if (continues)
 			opportunity = 0;
 		if (cutter->word != NULL && opportunity && wrap_lines)
@@ -1268,6 +1344,8 @@ inline_wrap_before(
 	/* Beside a replaced or inline-block box a break is always allowed. */
 	if (atomic || cutter->previous_atomic)
 		opportunity = 1;
+	else if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
+		opportunity = text_break_keep_all(cutter->previous, first);
 	else
 		opportunity = text_break_between(cutter->previous, first);
 	if (!opportunity)
@@ -1367,6 +1445,26 @@ inline_run_width(
 	return sum;
 }
 
+/* Finds the last piece of the run inline_run_width measures. */
+static size_t
+inline_run_end(
+	const struct inline_piece *pieces,
+	size_t index,
+	size_t count,
+	layout_unit limit)
+{
+	layout_unit sum;
+	size_t k;
+
+	sum = pieces[index].width;
+	for (k = index + 1U; k < count && sum <= limit; k++) {
+		if (pieces[k].space || pieces[k].forced_break || pieces[k].wrap_before)
+			break;
+		sum += pieces[k].width;
+	}
+	return k - 1U;
+}
+
 /*
  * Tells whether the unbreakable run that starts at a piece is wider than a
  * limit at a piece that is broken inside, after some content of the run
@@ -1396,6 +1494,43 @@ inline_run_splits(
 			content = 1;
 	}
 	return 0;
+}
+
+/*
+ * Tells whether the unbreakable run that starts at a piece is wider than a
+ * limit at a word that breaks between any two letters (word-break:
+ * break-all): that word is broken to fill the line rather than moved with
+ * the run to the next one.
+ */
+static int
+inline_run_fills(
+	const struct layout_tree *tree,
+	const struct inline_piece *pieces,
+	size_t index,
+	size_t count,
+	layout_unit limit)
+{
+	layout_unit sum;
+	size_t k;
+
+	sum = 0;
+	for (k = index; k < count; k++) {
+		if (k > index && (pieces[k].space || pieces[k].forced_break || pieces[k].wrap_before))
+			return 0;
+		sum += pieces[k].width;
+		if (sum > limit)
+			return inline_breaks_all(tree, &pieces[k]);
+	}
+	return 0;
+}
+
+/* Tells whether a word may break between any two letters (word-break: break-all) where it overflows a line. */
+static int
+inline_breaks_all(
+	const struct layout_tree *tree,
+	const struct inline_piece *piece)
+{
+	return inline_breaks_anywhere(tree, piece) && piece->box->style->word_break == CSS_WORD_BREAK_BREAK_ALL;
 }
 
 /* Tells whether a box is a word break opportunity element. */
@@ -1447,7 +1582,8 @@ inline_breaks_anywhere(
 
 	/* The values that let a word break anywhere. */
 	style = piece->box->style;
-	if (style->word_break == CSS_WORD_BREAK_BREAK_WORD || style->overflow_wrap == CSS_OVERFLOW_WRAP_ANYWHERE)
+	if (style->word_break == CSS_WORD_BREAK_BREAK_ALL || style->word_break == CSS_WORD_BREAK_BREAK_WORD ||
+	    style->overflow_wrap == CSS_OVERFLOW_WRAP_ANYWHERE)
 		return 1;
 	if (style->overflow_wrap == CSS_OVERFLOW_WRAP_BREAK_WORD && tree->narrowest == 0)
 		return 1;
@@ -1483,8 +1619,17 @@ inline_split_point(
 	size_t used;
 	layout_unit letter;
 	struct text_cluster walk;
+	uint32_t last;
+	size_t fit;
+	layout_unit fit_width;
+	int letters;
 	int joined;
 	int error;
+
+	/* A word that breaks between any letters still keeps closing punctuation off a line's start and opening punctuation off its end. */
+	letters = inline_breaks_all(tree, piece);
+	fit = 0;
+	fit_width = 0;
 
 	/* The walk goes on from the cluster the piece's first character may continue. */
 	letter = layout_letter_spacing(piece->box->style);
@@ -1509,6 +1654,7 @@ inline_split_point(
 				advance = (layout_unit)glyph.advance_units * INLINE_TAB_SPACES;
 			}
 			cluster += advance;
+			last = code_point;
 			end += used;
 			if (end >= piece->length)
 				break;
@@ -1522,9 +1668,17 @@ inline_split_point(
 			break;
 		whole += cluster;
 		offset = end;
+		if (!letters || offset >= piece->length || text_break_letters(last, code_point)) {
+			fit = offset;
+			fit_width = whole;
+		}
 	}
 
-	/* Reports the front part. */
+	/* Reports the front part (where the punctuation lets it end, unless none does and one character must be taken). */
+	if (fit != 0 || !least) {
+		offset = fit;
+		whole = fit_width;
+	}
 	*units = offset;
 	*width = whole;
 	return 0;
@@ -1587,7 +1741,8 @@ inline_build_lines(
 	struct layout_tree *tree,
 	struct layout_box *box,
 	struct inline_piece *pieces,
-	size_t count)
+	size_t count,
+	int clones)
 {
 	struct inline_piece whole;
 	size_t units;
@@ -1608,8 +1763,10 @@ inline_build_lines(
 	layout_unit advance;
 	layout_unit before;
 	layout_unit band;
+	layout_unit close;
 	size_t start;
 	size_t index;
+	int opened;
 	int retries;
 	int wrap_lines;
 	int wraps;
@@ -1640,6 +1797,7 @@ inline_build_lines(
 	cursor = 0;
 	start = 0;
 	x = 0;
+	opened = 0;
 	line_content = 0;
 	index = 0;
 	band = 0;
@@ -1649,7 +1807,7 @@ inline_build_lines(
 		/* The last line, when no piece is left. */
 		if (index >= count) {
 			before = cursor;
-			error = inline_finish_line(tree, box, pieces, start, count, bidi, &cursor, &lines, lines.count == 0, line_left, line_width);
+			error = inline_finish_line(tree, box, pieces, start, count, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 0);
 			if (error != 0) {
 				wb_vector_release(&lines);
 				return error;
@@ -1661,6 +1819,7 @@ inline_build_lines(
 				retries++;
 				index = start;
 				x = 0;
+				opened = 0;
 				line_content = 0;
 				inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 				continue;
@@ -1676,35 +1835,47 @@ inline_build_lines(
 			continue;
 		}
 
+		/* A line that starts inside boxes that repeat their borders and padding starts with their start sides. */
+		close = 0;
+		if (clones) {
+			if (!opened) {
+				x += inline_clone_width(pieces, start, 1);
+				opened = 1;
+			}
+			close = inline_clone_width(pieces, index, 2);
+		}
+
 		/*
 		 * A word wider than the room, at a line's start or inside a run that cannot break and
 		 * that starts the line, where it may break anywhere, is cut where the room ends, and
-		 * the rest of it starts the next line.  Where no character of it fits after the
-		 * content the line has, the line ends before it.
+		 * the rest of it starts the next line; a word that breaks between any two letters
+		 * (break-all) is cut so wherever it is on the line.  Where no character of it fits
+		 * after the content the line has, the line ends before it.
 		 */
-		if (wrap_lines && !pieces[index].space && x + pieces[index].width > line_width &&
-		    (index == start || !pieces[index].wrap_before) && inline_breaks_anywhere(tree, &pieces[index])) {
+		if (wrap_lines && !pieces[index].space && x + pieces[index].width + close > line_width &&
+		    (index == start || !pieces[index].wrap_before || inline_breaks_all(tree, &pieces[index])) &&
+		    inline_breaks_anywhere(tree, &pieces[index])) {
 			whole = pieces[index];
-			error = inline_split_point(tree, &whole, line_width - x, !line_content, &units, &head);
+			error = inline_split_point(tree, &whole, line_width - x - close, !line_content, &units, &head);
 			if (error != 0) {
 				wb_vector_release(&lines);
 				return error;
 			}
 
 			/* A front part that is all of it, or a character that is too wide for the room beside a float, is left to the rules below. */
-			if (units < whole.length && !(head > line_width - x && line_room < box->width && !line_content)) {
+			if (units < whole.length && !(head > line_width - x - close && line_room < box->width && !line_content)) {
 				before = cursor;
 				if (units == 0) {
 					/* A left edge that the run continues after goes to the next line with what follows it. */
 					while (index > start && pieces[index - 1U].edge == 1)
 						index--;
-					error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width);
+					error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
 				} else {
 					pieces[index].length = units;
 					pieces[index].width = head;
 					if (whole.unit != SIZE_MAX)
 						pieces[index].source_length = layout_text_source(whole.box, whole.unit + units, 1) - whole.source;
-					error = inline_finish_line(tree, box, pieces, start, index + 1U, bidi, &cursor, &lines, lines.count == 0, line_left, line_width);
+					error = inline_finish_line(tree, box, pieces, start, index + 1U, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
 					pieces[index] = whole;
 				}
 				if (error != 0) {
@@ -1718,6 +1889,7 @@ inline_build_lines(
 					retries++;
 					index = start;
 					x = 0;
+					opened = 0;
 					line_content = 0;
 					inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 					continue;
@@ -1736,6 +1908,7 @@ inline_build_lines(
 				}
 				start = index;
 				x = 0;
+				opened = 0;
 				line_content = 0;
 				band = 0;
 				retries = 0;
@@ -1760,7 +1933,7 @@ inline_build_lines(
 		/* A forced break ends the line with what came before it. */
 		if (pieces[index].forced_break) {
 			before = cursor;
-			error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width);
+			error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 0);
 			if (error != 0) {
 				wb_vector_release(&lines);
 				return error;
@@ -1776,6 +1949,7 @@ inline_build_lines(
 				retries++;
 				index = start;
 				x = 0;
+				opened = 0;
 				line_content = 0;
 				inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 				continue;
@@ -1793,6 +1967,7 @@ inline_build_lines(
 			index++;
 			start = index;
 			x = 0;
+			opened = 0;
 			line_content = 0;
 			band = 0;
 			retries = 0;
@@ -1803,14 +1978,18 @@ inline_build_lines(
 		/*
 		 * A word that overflows a line that has something ends the line
 		 * before it, where lines may break before it, when the unbreakable
-		 * run that starts with it does not fit.
+		 * run that starts with it does not fit (unless the run overflows at
+		 * a word that break-all cuts to fill the line).
 		 */
 		wraps = 0;
 		if (!box->vertical_inline && index > start)
 			wraps = pieces[index].wrap_before;
-		if (wraps && !pieces[index].space && x + inline_run_width(pieces, index, count, line_width - x) > line_width) {
+		if (wraps && !pieces[index].space && clones)
+			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, line_width - x), 2);
+		if (wraps && !pieces[index].space && x + inline_run_width(pieces, index, count, line_width - x) + close > line_width &&
+		    !inline_run_fills(tree, pieces, index, count, line_width - x - close)) {
 			before = cursor;
-			error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width);
+			error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
 			if (error != 0) {
 				wb_vector_release(&lines);
 				return error;
@@ -1822,6 +2001,7 @@ inline_build_lines(
 				retries++;
 				index = start;
 				x = 0;
+				opened = 0;
 				line_content = 0;
 				inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 				continue;
@@ -1830,6 +2010,7 @@ inline_build_lines(
 			/* The next line starts with the word. */
 			start = index;
 			x = 0;
+			opened = 0;
 			line_content = 0;
 			band = 0;
 			retries = 0;
@@ -1881,9 +2062,10 @@ inline_build_lines(
 }
 
 /*
- * Makes one line of pieces [start, end): its fragments, their vertical
- * alignment, the line's height, baseline and horizontal alignment, and
- * the places of the inline blocks on it.
+ * Makes one line of pieces [start, end).  The boxes that repeat their borders and padding on each line (clones) get the
+ * edges that open them at the line's start and close them at its end, as pieces around the line's own.  wrapped is set
+ * for a line that ends where the lines wrap (neither the last line nor one a forced break ends), which justification
+ * stretches.
  */
 static int
 inline_finish_line(
@@ -1897,7 +2079,94 @@ inline_finish_line(
 	struct wb_vector *lines,
 	int first_line,
 	layout_unit line_left,
-	layout_unit line_width)
+	layout_unit line_width,
+	int clones,
+	int wrapped)
+{
+	struct layout_box **boxes;
+	struct inline_piece *local;
+	struct inline_piece edge;
+	size_t opening;
+	size_t closing;
+	size_t used;
+	size_t index;
+	int error;
+
+	/* Trailing spaces hang past the line and are dropped. */
+	while (end > start && pieces[end - 1U].space)
+		end--;
+	if (!clones || end == start)
+		return inline_finish_pieces(tree, box, pieces, start, end, bidi, start, end, cursor, lines, first_line, line_left, line_width, wrapped);
+	opening = (size_t)inline_clone_edges(pieces, start, 1, NULL, 0);
+	closing = (size_t)inline_clone_edges(pieces, end - 1U, 2, NULL, 0);
+	if (opening == 0 && closing == 0)
+		return inline_finish_pieces(tree, box, pieces, start, end, bidi, start, end, cursor, lines, first_line, line_left, line_width, wrapped);
+
+	/* The edges to add, and room for them and the line's pieces. */
+	boxes = malloc((opening + closing) * sizeof(*boxes));
+	local = malloc((opening + closing + (end - start)) * sizeof(*local));
+	if (boxes == NULL || local == NULL) {
+		free(boxes);
+		free(local);
+		return ENOMEM;
+	}
+	used = 0;
+
+	/* The boxes opened come outermost first. */
+	inline_clone_edges(pieces, start, 1, boxes, opening);
+	for (index = opening; index > 0; index--) {
+		memset(&edge, 0, sizeof(edge));
+		edge.box = boxes[index - 1U];
+		edge.width = inline_edge_width(edge.box, 1);
+		edge.edge = 1;
+		edge.unit = SIZE_MAX;
+		layout_font_of(tree, edge.box->style, &edge.font);
+		local[used++] = edge;
+	}
+	for (index = start; index < end; index++)
+		local[used++] = pieces[index];
+
+	/* The boxes closed come innermost first. */
+	inline_clone_edges(pieces, end - 1U, 2, boxes, closing);
+	for (index = 0; index < closing; index++) {
+		memset(&edge, 0, sizeof(edge));
+		edge.box = boxes[index];
+		edge.width = inline_edge_width(edge.box, 2);
+		edge.edge = 2;
+		edge.unit = SIZE_MAX;
+		layout_font_of(tree, edge.box->style, &edge.font);
+		local[used++] = edge;
+	}
+	error = inline_finish_pieces(tree, box, local, 0, used, bidi, start, end, cursor, lines, first_line, line_left, line_width, wrapped);
+	free(boxes);
+	free(local);
+	return error;
+}
+
+/*
+ * Makes one line of pieces [start, end): its fragments, their vertical
+ * alignment, the line's height, baseline and horizontal alignment, and
+ * the places of the inline blocks on it.  bidi_start and bidi_end are where the
+ * line's own pieces stand in the block's, for the bidirectional context.
+ * A wrapped line of a justified block spreads the room it leaves over its
+ * spaces.
+ */
+static int
+inline_finish_pieces(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct inline_piece *pieces,
+	size_t start,
+	size_t end,
+	const struct inline_bidi_context *bidi,
+	size_t bidi_start,
+	size_t bidi_end,
+	layout_unit *cursor,
+	struct wb_vector *lines,
+	int first_line,
+	layout_unit line_left,
+	layout_unit line_width,
+	int wrapped)
 {
 	struct layout_line line;
 	struct layout_fragment *fragment;
@@ -1914,6 +2183,11 @@ inline_finish_line(
 	size_t count;
 	size_t piece_count;
 	size_t index;
+	size_t at;
+	size_t spaces;
+	layout_unit share;
+	layout_unit grow;
+	layout_unit shift;
 	int align;
 	int error;
 
@@ -2093,16 +2367,50 @@ inline_finish_line(
 		fragment->descent = (layout_unit)metrics.descent * LAYOUT_UNIT;
 	}
 
+	/*
+	 * A wrapped line of a justified block fills its room: the spaces between its words share what is left, the first
+	 * ones a unit more where it does not divide evenly, and what follows each space moves along by its growth.
+	 */
+	spaces = 0;
+	for (index = start; index < end; index++) {
+		if (pieces[index].space)
+			spaces++;
+	}
+	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline && spaces != 0 && line_width > x) {
+		room = line_width - x;
+		share = room / (layout_unit)spaces;
+		room -= share * (layout_unit)spaces;
+		shift = 0;
+		at = 0;
+		for (index = start; index < end && at < piece_count; index++) {
+			if (pieces[index].forced_break)
+				continue;
+			line.fragments[at].x += shift;
+			if (pieces[index].space) {
+				grow = share;
+				if (room > 0) {
+					grow++;
+					room--;
+				}
+				line.fragments[at].width += grow;
+				shift += grow;
+			}
+			at++;
+		}
+		x += shift;
+	}
+
 	/* vertical-align places the pieces, and the line grows to hold them over the strut. */
 	inline_align(tree, box, &line, reach, piece_count, &above, &below);
 	free(reach);
 
-	/* The pieces of a right-to-left line stand in the order the bidirectional algorithm gives them. */
+	/* The pieces of a right-to-left line stand in the order the bidirectional algorithm gives them, and each box's edges at their sides. */
 	if (inline_reorders(box))
-		inline_reorder(&line, piece_count, bidi, start, end);
+		inline_reorder(&line, piece_count, bidi, bidi_start, bidi_end);
+	inline_place_edges(&line, piece_count, inline_reorders(box));
 
 	/* The inline boxes with a background, borders or padding take their share of the line. */
-	error = inline_decorations(tree, box, &line, piece_count);
+	error = inline_decorations(tree, box, &line, piece_count, above, below);
 	if (error != 0)
 		return error;
 
@@ -2291,6 +2599,184 @@ static int
 inline_reorders(const struct layout_box *box)
 {
 	return box->style->direction == CSS_DIRECTION_RTL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB;
+}
+
+/* Whether an inline box's start (1) or end (2) edge is its left side: a right-to-left box on a horizontal line starts at its right. */
+static int
+inline_edge_left(
+	const struct layout_box *box,
+	int edge)
+{
+	if (inline_reorders(box))
+		return edge == 2;
+	return edge == 1;
+}
+
+/* The width of an inline box's start (1) or end (2) edge: the margin, border and padding of its side. */
+static layout_unit
+inline_edge_width(
+	const struct layout_box *box,
+	int edge)
+{
+	if (inline_edge_left(box, edge))
+		return box->margin[CSS_LEFT] + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	return box->margin[CSS_RIGHT] + box->border[CSS_RIGHT] + box->padding[CSS_RIGHT];
+}
+
+/*
+ * Whether a line's piece is a box's own edge that keeps the box from taking a repeated one: any of its edges at the start of
+ * a line (an end edge there, after a forced break, closes the box rather than opening it again), its end edge at the end.
+ */
+static int
+inline_clone_own(
+	const struct inline_piece *pieces,
+	size_t at,
+	const struct layout_box *node,
+	int edge)
+{
+	if (node != pieces[at].box)
+		return 0;
+	if (edge == 1)
+		return pieces[at].edge != 0;
+	return pieces[at].edge == edge;
+}
+
+/*
+ * Lists the inline boxes that repeat their borders and padding on each line (box-decoration-break: clone) and have an edge
+ * to add around a line's piece: the boxes the piece is inside, from the innermost out, except the box whose own edge the piece
+ * is.  An opening line (edge 1) takes the boxes that began before its first piece; a closing one (edge 2), the boxes that end
+ * after its last.  Returns how many, and stores up to room of them.
+ */
+static int
+inline_clone_edges(
+	const struct inline_piece *pieces,
+	size_t at,
+	int edge,
+	struct layout_box **boxes,
+	size_t room)
+{
+	struct layout_box *node;
+	size_t used;
+
+	used = 0;
+	node = pieces[at].box;
+	if (node->kind != LAYOUT_INLINE)
+		node = node->parent;
+	for (; node != NULL && node->kind == LAYOUT_INLINE; node = node->parent) {
+		if (node->style->box_decoration_break != CSS_BOX_DECORATION_CLONE)
+			continue;
+		if (inline_clone_own(pieces, at, node, edge))
+			continue;
+		if (inline_edge_width(node, edge) == 0)
+			continue;
+		if (used < room)
+			boxes[used] = node;
+		used++;
+	}
+	return (int)used;
+}
+
+/* The width of the edges inline_clone_edges lists. */
+static layout_unit
+inline_clone_width(
+	const struct inline_piece *pieces,
+	size_t at,
+	int edge)
+{
+	struct layout_box *node;
+	layout_unit sum;
+
+	sum = 0;
+	node = pieces[at].box;
+	if (node->kind != LAYOUT_INLINE)
+		node = node->parent;
+	for (; node != NULL && node->kind == LAYOUT_INLINE; node = node->parent) {
+		if (node->style->box_decoration_break != CSS_BOX_DECORATION_CLONE)
+			continue;
+		if (inline_clone_own(pieces, at, node, edge))
+			continue;
+		sum += inline_edge_width(node, edge);
+	}
+	return sum;
+}
+
+/* Whether a fragment is of an inline box, or of what is inside it. */
+static int
+inline_fragment_in(
+	const struct layout_fragment *fragment,
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+
+	for (up = fragment->box; up != NULL; up = up->parent) {
+		if (up == box)
+			return 1;
+		if (up != fragment->box && up->kind != LAYOUT_INLINE)
+			break;
+	}
+	return 0;
+}
+
+/*
+ * Puts each edge of an inline box on a line at the side it stands for: at the left or the right end of the run of the
+ * box's fragments around it.  A right-to-left box starts at its right, and the bidirectional order (reordered set) may
+ * leave an edge inside the run.  A move puts an outer box's edge out of an inner box's run, so the passes go on until
+ * one moves nothing (a pass settles the boxes one level deeper; there are no more levels than fragments).
+ */
+static void
+inline_place_edges(
+	struct layout_line *line,
+	size_t count,
+	int reordered)
+{
+	struct layout_fragment moving;
+	const struct layout_box *box;
+	layout_unit x;
+	size_t index;
+	size_t first;
+	size_t last;
+	size_t at;
+	size_t pass;
+	int moved;
+
+	moved = 1;
+	for (pass = 0; moved && pass <= count; pass++) {
+		moved = 0;
+		for (index = 0; index < count; index++) {
+			if (line->fragments[index].edge == 0)
+				continue;
+
+			/* A left-to-right box's edges are at its sides already, unless the line was reordered. */
+			box = line->fragments[index].box;
+			if (!reordered && !inline_reorders(box))
+				continue;
+
+			/* The run of the box's fragments around the edge, and the end of it the edge belongs at. */
+			first = index;
+			while (first > 0 && inline_fragment_in(&line->fragments[first - 1U], box))
+				first--;
+			last = index;
+			while (last + 1U < count && inline_fragment_in(&line->fragments[last + 1U], box))
+				last++;
+			at = inline_edge_left(box, line->fragments[index].edge) ? first : last;
+			if (at == index)
+				continue;
+
+			/* The edge moves there, and the run's fragments take their places in turn from where it began. */
+			x = line->fragments[first].x;
+			moving = line->fragments[index];
+			if (at < index)
+				memmove(&line->fragments[at + 1U], &line->fragments[at], (index - at) * sizeof(moving));
+			else
+				memmove(&line->fragments[index], &line->fragments[index + 1U], (at - index) * sizeof(moving));
+			line->fragments[at] = moving;
+			for (; first <= last; first++) {
+				line->fragments[first].x = x;
+				x += line->fragments[first].width;
+			}
+			moved = 1;
+		}
+	}
 }
 
 /* The bidirectional class of a code point; what no range holds is left-to-right. */
@@ -2611,7 +3097,10 @@ inline_align(
 	layout_unit *below)
 {
 	struct layout_fragment *fragment;
+	const struct layout_box *owner;
 	const struct css_style *style;
+	struct inline_align_group group;
+	struct inline_reach piece;
 	layout_unit top_height;
 	layout_unit bottom_height;
 	layout_unit height;
@@ -2621,15 +3110,18 @@ inline_align(
 	/* The pieces placed from the baseline raise the line; those at its top or bottom wait. */
 	top_height = 0;
 	bottom_height = 0;
+	group.owner = NULL;
 	for (index = 0; index < count; index++) {
 		fragment = &line->fragments[index];
-		height = reach[index].above + reach[index].below;
 
-		/* The piece's alignment: the baseline, unless a style around it says otherwise. */
+		/* The piece's alignment: the baseline, unless a box around it says otherwise; then it moves with that box's pieces. */
 		align = CSS_VALIGN_BASELINE;
-		style = inline_align_style(fragment, box);
+		owner = inline_align_box(fragment, box);
+		style = owner != NULL ? owner->style : NULL;
 		if (style != NULL)
 			align = style->vertical_align;
+		inline_align_reach(tree, box, line, reach, count, index, &group, &piece);
+		height = piece.above + piece.below;
 
 		/* A piece at the line's top or bottom needs the line at least as tall as itself. */
 		if (align == CSS_VALIGN_TOP) {
@@ -2648,11 +3140,11 @@ inline_align(
 		/* The shift from the baseline, and how far the shifted piece reaches. */
 		fragment->shift = 0;
 		if (style != NULL)
-			fragment->shift = inline_shift(tree, box, style, &reach[index]);
-		if (reach[index].above - fragment->shift > *above)
-			*above = reach[index].above - fragment->shift;
-		if (reach[index].below + fragment->shift > *below)
-			*below = reach[index].below + fragment->shift;
+			fragment->shift = inline_shift(tree, box, style, &piece);
+		if (piece.above - fragment->shift > *above)
+			*above = piece.above - fragment->shift;
+		if (piece.below + fragment->shift > *below)
+			*below = piece.below + fragment->shift;
 	}
 
 	/* A piece at the top grows the line downwards, one at the bottom upwards. */
@@ -2664,48 +3156,94 @@ inline_align(
 	/* The pieces at the top and the bottom go to those edges. */
 	for (index = 0; index < count; index++) {
 		fragment = &line->fragments[index];
-		style = inline_align_style(fragment, box);
-		if (style == NULL)
+		owner = inline_align_box(fragment, box);
+		if (owner == NULL)
 			continue;
 
 		/* Its top on the line's top, or its bottom on the line's bottom. */
+		style = owner->style;
+		if (style->vertical_align != CSS_VALIGN_TOP && style->vertical_align != CSS_VALIGN_BOTTOM)
+			continue;
+		inline_align_reach(tree, box, line, reach, count, index, &group, &piece);
 		if (style->vertical_align == CSS_VALIGN_TOP)
-			fragment->shift = reach[index].above - *above;
-		if (style->vertical_align == CSS_VALIGN_BOTTOM)
-			fragment->shift = *below - reach[index].below;
+			fragment->shift = piece.above - *above;
+		else
+			fragment->shift = *below - piece.below;
 	}
 }
 
 /*
- * Picks the style whose vertical-align moves a fragment, or NULL for the
- * baseline: an atomic piece's own; for text, that of the nearest inline
- * box around it that leaves the baseline (text straight in the block
+ * Picks the box whose vertical-align moves a fragment, or NULL for the
+ * baseline: an atomic piece's or an inline box's edge's own box when it
+ * leaves the baseline, else the nearest inline box around the fragment
+ * that does, which carries its content along (text straight in the block
  * stays on the baseline, since vertical-align does not apply to blocks).
  */
-static const struct css_style *
-inline_align_style(
+static const struct layout_box *
+inline_align_box(
 	const struct layout_fragment *fragment,
 	const struct layout_box *block)
 {
 	const struct layout_box *ancestor;
 
-	/* A replaced box or an inline block is aligned by its own style. */
-	if (fragment->box->kind != LAYOUT_TEXT) {
-		if (fragment->box->style->vertical_align == CSS_VALIGN_BASELINE)
-			return NULL;
-		return fragment->box->style;
-	}
+	/* A replaced box, an inline block or an edge is aligned by its own style first. */
+	if (fragment->box->kind != LAYOUT_TEXT && fragment->box->style->vertical_align != CSS_VALIGN_BASELINE)
+		return fragment->box;
 
-	/* Text: the inline boxes around it, up to the block. */
+	/* Then by the inline boxes around it, up to the block. */
 	for (ancestor = fragment->box->parent; ancestor != NULL && ancestor != block; ancestor = ancestor->parent) {
 		if (ancestor->kind != LAYOUT_INLINE)
 			break;
 		if (ancestor->style->vertical_align != CSS_VALIGN_BASELINE)
-			return ancestor->style;
+			return ancestor;
 	}
 
-	/* No inline box around the text leaves the baseline. */
+	/* Nothing around it leaves the baseline. */
 	return NULL;
+}
+
+/*
+ * Finds how far a piece reaches above and below the baseline it is aligned
+ * by: its own reach when it stays on the line's baseline or moves by its
+ * own style, else that of the inline box moving it, whose pieces keep its
+ * baseline and so reach together as far as its strut and the furthest of
+ * them.  The group remembers the last box measured.
+ */
+static void
+inline_align_reach(
+	struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	const struct inline_reach *reach,
+	size_t count,
+	size_t index,
+	struct inline_align_group *group,
+	struct inline_reach *out)
+{
+	const struct layout_box *owner;
+	size_t at;
+
+	/* A piece on the baseline, or moved by its own style, reaches as far as itself. */
+	owner = inline_align_box(&line->fragments[index], block);
+	if (owner == NULL || (owner == line->fragments[index].box && owner->kind != LAYOUT_INLINE)) {
+		*out = reach[index];
+		return;
+	}
+
+	/* The inline box's strut and the pieces it moves, measured once while the same box goes on. */
+	if (group->owner != owner) {
+		group->owner = owner;
+		inline_line_height(tree, owner->style, &group->reach.above, &group->reach.below);
+		for (at = 0; at < count; at++) {
+			if (inline_align_box(&line->fragments[at], block) != owner)
+				continue;
+			if (reach[at].above > group->reach.above)
+				group->reach.above = reach[at].above;
+			if (reach[at].below > group->reach.below)
+				group->reach.below = reach[at].below;
+		}
+	}
+	*out = group->reach;
 }
 
 /*
@@ -3172,7 +3710,7 @@ layout_letter_spacing(
 	return layout_from_px(length->value);
 }
 
-/* Tells whether an inline box paints something of its own: a background, a border, padding or an outline. */
+/* Tells whether an inline box paints something of its own: a background, a border, padding, an outline or a shadow. */
 static int
 inline_decorated(
 	const struct layout_box *box)
@@ -3181,7 +3719,7 @@ inline_decorated(
 
 	if ((box->style->background_color >> 24) != 0 || layout_box_has_background(box))
 		return 1;
-	if (box->style->outline_width > 0)
+	if (box->style->outline_width > 0 || box->style->shadow_count != 0)
 		return 1;
 	for (side = 0; side < 4; side++) {
 		if (box->border[side] != 0 || box->padding[side] != 0)
@@ -3200,7 +3738,9 @@ inline_decorations(
 	struct layout_tree *tree,
 	struct layout_box *box,
 	struct layout_line *line,
-	size_t count)
+	size_t count,
+	layout_unit above,
+	layout_unit below)
 {
 	struct layout_decoration *list;
 	struct layout_decoration *found;
@@ -3208,8 +3748,6 @@ inline_decorations(
 	struct layout_box *node;
 	layout_unit start;
 	layout_unit end;
-	layout_unit up;
-	layout_unit down;
 	size_t used;
 	size_t capacity;
 	size_t index;
@@ -3251,10 +3789,15 @@ inline_decorations(
 				found->box = node;
 				found->x = fragment->x;
 				found->width = fragment->width;
-				found->shift = fragment->shift;
+
+				/* A box that repeats its borders and padding on each line has both of its sides on every one. */
+				if (node->style->box_decoration_break == CSS_BOX_DECORATION_CLONE) {
+					found->has_left = 1;
+					found->has_right = 1;
+				}
 			}
 
-			/* Its span grows to hold the fragment, and its reach with it. */
+			/* Its span grows to hold the fragment. */
 			start = found->x;
 			end = found->x + found->width;
 			if (fragment->x < start)
@@ -3263,23 +3806,18 @@ inline_decorations(
 				end = fragment->x + fragment->width;
 			found->x = start;
 			found->width = end - start;
-			up = fragment->ascent;
-			down = fragment->descent;
-			if (fragment->edge == 0 || fragment->box != node) {
-				if (up > found->ascent)
-					found->ascent = up;
-				if (down > found->descent)
-					found->descent = down;
-			} else if (found->ascent == 0 && found->descent == 0) {
-				found->ascent = up;
-				found->descent = down;
+			if (fragment->box == node && fragment->edge != 0) {
+				if (inline_edge_left(node, fragment->edge))
+					found->has_left = 1;
+				else
+					found->has_right = 1;
 			}
-			if (fragment->box == node && fragment->edge == 1)
-				found->has_left = 1;
-			if (fragment->box == node && fragment->edge == 2)
-				found->has_right = 1;
 		}
 	}
+
+	/* Each box reaches as far as its own font, at its own baseline. */
+	for (at = 0; at < used; at++)
+		inline_decoration_extent(tree, box, line, count, above, below, &list[at]);
 
 	/* An outer box is painted before the boxes inside it: the records go by the depth of their boxes. */
 	for (index = 1; index < used; index++) {
@@ -3319,6 +3857,77 @@ inline_decorations(
 	}
 	free(list);
 	return 0;
+}
+
+/*
+ * Finds how far a decorated inline box reaches above and below the baseline on a line, and where its baseline is: its
+ * content area is its own font's ascent and descent (those of its own text on the line), whatever its atomic pieces
+ * and the inline boxes inside it reach, and its baseline is its own text's, else that of the pieces moved along with
+ * it, else the one its vertical-align and the inline boxes around it give it.
+ */
+static void
+inline_decoration_extent(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct layout_line *line,
+	size_t count,
+	layout_unit above,
+	layout_unit below,
+	struct layout_decoration *decoration)
+{
+	const struct layout_fragment *fragment;
+	const struct layout_box *mover;
+	const struct layout_box *node;
+	const struct css_style *style;
+	struct inline_reach reach;
+	layout_unit unused;
+	size_t index;
+	int own;
+
+	/* Its own text on the line: the font its glyphs are in, and their baseline. */
+	node = decoration->box;
+	own = 0;
+	for (index = 0; index < count; index++) {
+		fragment = &line->fragments[index];
+		if (fragment->box->kind != LAYOUT_TEXT || fragment->box->parent != node)
+			continue;
+		if (!own || fragment->ascent > decoration->ascent)
+			decoration->ascent = fragment->ascent;
+		if (!own || fragment->descent > decoration->descent)
+			decoration->descent = fragment->descent;
+		if (!own)
+			decoration->shift = fragment->shift;
+		own = 1;
+	}
+	if (own)
+		return;
+
+	/* Otherwise its style's font, on the baseline unless it or an inline box around it leaves it. */
+	layout_strut(tree, node->style, &decoration->ascent, &decoration->descent, &unused);
+	decoration->shift = 0;
+	mover = NULL;
+	for (; node != NULL && node != box && node->kind == LAYOUT_INLINE && mover == NULL; node = node->parent) {
+		if (node->style->vertical_align != CSS_VALIGN_BASELINE)
+			mover = node;
+	}
+	if (mover == NULL)
+		return;
+
+	/* That box's baseline is where the pieces it moves stand. */
+	for (index = 0; index < count; index++) {
+		if (inline_align_box(&line->fragments[index], box) == mover) {
+			decoration->shift = line->fragments[index].shift;
+			return;
+		}
+	}
+	style = mover->style;
+	inline_line_height(tree, decoration->box->style, &reach.above, &reach.below);
+	if (style->vertical_align == CSS_VALIGN_TOP)
+		decoration->shift = reach.above - above;
+	else if (style->vertical_align == CSS_VALIGN_BOTTOM)
+		decoration->shift = below - reach.below;
+	else
+		decoration->shift = inline_shift(tree, box, style, &reach);
 }
 
 /*

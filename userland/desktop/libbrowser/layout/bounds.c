@@ -18,16 +18,42 @@
 
 #include "layout/layout.h"
 
+#include <stdint.h>
 #include <string.h>
+
+/* How many boxes bounds_boxed keeps its answers for, and how many fonts bounds_font keeps the ascent and descent of. */
+#define BOUNDS_MEMO_SIZE	127
+#define BOUNDS_FONTS	4
+
+/* The answers already found while one node's rectangles are listed: of bounds_inline_boxed by box, and of fonts. */
+struct bounds_memo {
+	const struct layout_tree *tree;
+	const struct layout_box *box[BOUNDS_MEMO_SIZE];
+	unsigned char boxed[BOUNDS_MEMO_SIZE];
+	const struct css_style *font[BOUNDS_FONTS];
+	layout_unit ascent[BOUNDS_FONTS];
+	layout_unit descent[BOUNDS_FONTS];
+	size_t fonts;
+};
 
 static void bounds_walk(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found, int depth);
 static void bounds_lines(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found);
 static void bounds_add(struct layout_rect *rect, int *found, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static const struct layout_box *bounds_start(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node);
 static const struct layout_box *bounds_find(const struct layout_box *box, const struct dom_node *node, int depth);
-static void bounds_line_walk(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, int culled, struct layout_rect *rects, size_t max, size_t *count, int depth);
-static int bounds_inline_boxed(const struct layout_box *box);
-static const struct layout_box *bounds_unit(const struct layout_box *piece, const struct dom_node *node);
+static void bounds_line_walk(struct bounds_memo *memo, const struct layout_box *box, const struct dom_node *node, const struct layout_box *own, int culled, int wbr, struct layout_rect *rects, size_t max, size_t *count, int depth);
+static void bounds_split_walk(struct bounds_memo *memo, const struct layout_box *box, const struct dom_node *node, int culled, int wbr, struct layout_rect *rects, size_t max, size_t *count, int depth);
+static int bounds_inline_boxed(struct bounds_memo *memo, const struct layout_box *box);
+static void bounds_font(struct bounds_memo *memo, const struct css_style *style, layout_unit *ascent, layout_unit *descent);
+static int bounds_boxed(struct bounds_memo *memo, const struct layout_box *box);
+static const struct layout_box *bounds_unit(struct bounds_memo *memo, const struct layout_box *piece, const struct dom_node *node);
+static void bounds_put(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_box *band, struct layout_rect *rect, struct layout_rect *rects, size_t max, size_t *count);
+static int bounds_same_font(const struct css_style *a, const struct css_style *b);
+static int bounds_is_wbr(const struct layout_box *box);
+static int bounds_before(const struct layout_box *a, const struct layout_box *b, const struct layout_box *block);
+static int bounds_has_wbr(const struct layout_box *box);
+static const struct layout_box *bounds_after(const struct layout_box *box, const struct layout_box *block, int into);
+static int bounds_wbr_between(struct bounds_memo *memo, const struct layout_box *block, const struct layout_line *line, const struct dom_node *node, const struct layout_box *from, const struct layout_box *to, const struct layout_fragment *at, int end, struct layout_rect *rects, size_t max, size_t *count);
 static void bounds_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 
 /*
@@ -363,10 +389,11 @@ bounds_add(
 
 /*
  * Lists the rectangles an inline node takes (what getClientRects reports for an inline element).  An inline box
- * that paints or places something of its own (bounds_inline_boxed) takes one rectangle on each line, the union of
- * its pieces there.  Any other inline box makes no box of its own, and lists what its content makes instead: each
- * run of a text node's pieces on a line, each forced line break, and each such boxed inline box below it on a line.
- * Returns how many were written to rects (at most max).
+ * that paints or places something of its own (bounds_inline_boxed) takes one rectangle on each line, across its
+ * pieces there and as tall as its own font (bounds_put).  Any other inline box makes no box of its own, and lists
+ * what its content makes instead: each run of a text node's pieces on a line, each forced line break, each <wbr>,
+ * and each such boxed inline box below it on a line.  An inline box that holds blocks also lists a rectangle for
+ * each run of its blocks (bounds_split_walk).  Returns how many were written to rects (at most max).
  */
 size_t
 layout_node_line_rects(
@@ -377,17 +404,34 @@ layout_node_line_rects(
 	size_t max)
 {
 	const struct layout_box *start;
+	const struct layout_box *own;
+	struct bounds_memo memo;
 	size_t count;
 	int culled;
+	int wbr;
+
+	/* An inline box that holds blocks lists the pieces of its lines and a rectangle for each run of its blocks. */
+	count = 0;
+	memset(&memo, 0, sizeof(memo));
+	memo.tree = tree;
+	if (box != NULL && box->node == node && layout_inline_split(box)) {
+		culled = !bounds_inline_boxed(&memo, box);
+		/* The runs of its blocks are lines of anonymous blocks, which word breaks do not cut. */
+		bounds_split_walk(&memo, box, node, culled, 0, rects, max, &count, 0);
+		return count;
+	}
 
 	/* Whether the node lists its content's pieces rather than its lines. */
-	culled = box != NULL && box->kind == LAYOUT_INLINE && box->node == node && !bounds_inline_boxed(box);
+	culled = box != NULL && box->kind == LAYOUT_INLINE && box->node == node && !bounds_inline_boxed(&memo, box);
+	wbr = culled && bounds_has_wbr(box);
+	own = NULL;
+	if (!culled && box != NULL && box->kind == LAYOUT_INLINE && box->node == node)
+		own = box;
 
 	/* The part of the box tree that holds the node's lines, in order. */
-	count = 0;
 	start = bounds_start(tree, box, node);
 	if (start != NULL)
-		bounds_line_walk(tree, start, node, culled, rects, max, &count, 0);
+		bounds_line_walk(&memo, start, node, own, culled, wbr, rects, max, &count, 0);
 
 	/* Succeeded: the rectangles of the lines. */
 	return count;
@@ -395,14 +439,22 @@ layout_node_line_rects(
 
 /*
  * Tells whether an inline box has a box of its own on its lines: when it paints a background, a border, a shadow or
- * an outline, has margins or padding, is positioned or painted in a layer of its own, or is the nearest inline box
- * around an atomic piece of its line.
+ * an outline, has margins or padding, is positioned or painted in a layer of its own, is the nearest inline box
+ * around an atomic piece of its line, or holds right inside it an inline box with margins, off the baseline, or with
+ * a font of another ascent or descent.
  */
 static int
 bounds_inline_boxed(
+	struct bounds_memo *memo,
 	const struct layout_box *box)
 {
 	const struct layout_box *child;
+	const struct css_style *style;
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit child_ascent;
+	layout_unit child_descent;
+	int measured;
 	int side;
 
 	/* What it paints of its own. */
@@ -419,9 +471,35 @@ bounds_inline_boxed(
 	if (box->style->position != CSS_POSITION_STATIC || box->style->opacity < 1.0f || box->style->filter_count > 0)
 		return 1;
 
-	/* An atomic piece (a replaced box or an inline block) right inside it. */
+	/*
+	 * An atomic piece (a replaced box or an inline block) right inside it, or an inline box with margins, off the
+	 * baseline, or with a font of other ascent and descent (one of the same font has the same).
+	 */
+	measured = 0;
+	ascent = 0;
+	descent = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (!child->out_of_flow && !child->floating && (child->kind == LAYOUT_REPLACED || child->atomic))
+		if (child->out_of_flow || child->floating)
+			continue;
+		if (child->kind == LAYOUT_REPLACED || child->atomic)
+			return 1;
+		if (child->kind != LAYOUT_INLINE)
+			continue;
+		for (side = 0; side < 4; side++) {
+			if (child->margin[side] != 0)
+				return 1;
+		}
+		style = child->style;
+		if (style->vertical_align != CSS_VALIGN_BASELINE)
+			return 1;
+		if (bounds_same_font(box->style, style))
+			continue;
+		if (!measured) {
+			bounds_font(memo, box->style, &ascent, &descent);
+			measured = 1;
+		}
+		bounds_font(memo, style, &child_ascent, &child_descent);
+		if (child_ascent != ascent || child_descent != descent)
 			return 1;
 	}
 
@@ -429,9 +507,73 @@ bounds_inline_boxed(
 	return 0;
 }
 
+/* Tells whether two styles choose the same font: the same size, family, weight, slant and language. */
+static int
+bounds_same_font(
+	const struct css_style *a,
+	const struct css_style *b)
+{
+	int index;
+
+	if (a == b)
+		return 1;
+	if (a->font_size != b->font_size || a->generic_family != b->generic_family || a->font_weight != b->font_weight ||
+	    a->font_italic != b->font_italic || a->language != b->language || a->family_count != b->family_count)
+		return 0;
+	for (index = 0; index < a->family_count; index++) {
+		if (a->families[index] != b->families[index])
+			return 0;
+	}
+	return 1;
+}
+
+/* Finds the ascent and descent of a style's font (layout_strut), measured once for each font. */
+static void
+bounds_font(
+	struct bounds_memo *memo,
+	const struct css_style *style,
+	layout_unit *ascent,
+	layout_unit *descent)
+{
+	layout_unit above;
+	size_t index;
+	size_t slot;
+
+	for (index = 0; index < memo->fonts && index < BOUNDS_FONTS; index++) {
+		if (bounds_same_font(memo->font[index], style)) {
+			*ascent = memo->ascent[index];
+			*descent = memo->descent[index];
+			return;
+		}
+	}
+	layout_strut(memo->tree, style, ascent, descent, &above);
+	slot = memo->fonts % BOUNDS_FONTS;
+	memo->font[slot] = style;
+	memo->ascent[slot] = *ascent;
+	memo->descent[slot] = *descent;
+	memo->fonts++;
+}
+
+/* Tells whether an inline box has a box of its own on its lines (bounds_inline_boxed), found once for each box. */
+static int
+bounds_boxed(
+	struct bounds_memo *memo,
+	const struct layout_box *box)
+{
+	size_t slot;
+
+	slot = (size_t)(((uintptr_t)box >> 4) % BOUNDS_MEMO_SIZE);
+	if (memo->box[slot] != box) {
+		memo->boxed[slot] = (unsigned char)bounds_inline_boxed(memo, box);
+		memo->box[slot] = box;
+	}
+	return memo->boxed[slot];
+}
+
 /* Finds what a piece of a culled node's line is listed as: the outermost boxed inline box around it below the node, else the piece's own box. */
 static const struct layout_box *
 bounds_unit(
+	struct bounds_memo *memo,
 	const struct layout_box *piece,
 	const struct dom_node *node)
 {
@@ -441,7 +583,7 @@ bounds_unit(
 	/* The boxes between the piece and the node's own. */
 	unit = piece;
 	for (up = piece->parent; up != NULL && up->kind == LAYOUT_INLINE && up->node != node; up = up->parent) {
-		if (bounds_inline_boxed(up))
+		if (bounds_boxed(memo, up))
 			unit = up;
 	}
 
@@ -513,23 +655,339 @@ bounds_line_end(
 	rect->height = ascent + descent;
 }
 
-/* Adds the rectangles of a block's lines, and of the blocks below it. */
+/*
+ * Tells whether a box is an inline box laid out as a block because it holds blocks: its lines are in the anonymous
+ * blocks among its children.  The root, a float, a positioned box and a flex or grid item are blocks of their own.
+ */
+int
+layout_inline_split(
+	const struct layout_box *box)
+{
+	int display;
+
+	if (box->kind != LAYOUT_BLOCK || box->style->display != CSS_DISPLAY_INLINE || box->atomic || box->floating || box->out_of_flow)
+		return 0;
+	if (box->parent == NULL)
+		return 0;
+	display = box->parent->style->display;
+	return display != CSS_DISPLAY_FLEX && display != CSS_DISPLAY_INLINE_FLEX && display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID;
+}
+
+/*
+ * Adds a rectangle of a line to the list.  A boxed inline box's rectangle (band) is as tall as its own font's ascent
+ * and descent with its padding and border, at its own baseline, whatever its content reaches.
+ */
 static void
-bounds_line_walk(
+bounds_put(
 	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	const struct layout_box *band,
+	struct layout_rect *rect,
+	struct layout_rect *rects,
+	size_t max,
+	size_t *count)
+{
+	const struct layout_fragment *fragment;
+	const struct layout_box *up;
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit above;
+	layout_unit shift;
+	size_t item;
+	int pass;
+	int seen;
+
+	/* The baseline the box is on: that of its text, else of its edges, else the line's when nothing around it moves it. */
+	seen = 0;
+	shift = 0;
+	if (band != NULL && band->kind == LAYOUT_INLINE && !block->vertical_inline) {
+		for (pass = 0; pass < 2 && !seen; pass++) {
+			for (item = 0; item < line->fragment_count && !seen; item++) {
+				fragment = &line->fragments[item];
+				if (fragment->box == NULL)
+					continue;
+				if (pass == 0 ? fragment->box->kind == LAYOUT_TEXT && fragment->box->parent == band : fragment->box == band) {
+					shift = fragment->shift;
+					seen = 1;
+				}
+			}
+		}
+		if (!seen) {
+			seen = 1;
+			for (up = band; up != NULL && up != block && up->kind == LAYOUT_INLINE; up = up->parent) {
+				if (up->style->vertical_align != CSS_VALIGN_BASELINE)
+					seen = 0;
+			}
+		}
+		if (seen) {
+			layout_strut(tree, band->style, &ascent, &descent, &above);
+			rect->y = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP] + line->y + line->baseline + shift - ascent -
+			    band->border[CSS_TOP] - band->padding[CSS_TOP];
+			rect->height = band->border[CSS_TOP] + band->padding[CSS_TOP] + ascent + descent + band->padding[CSS_BOTTOM] + band->border[CSS_BOTTOM];
+		}
+	}
+	if (*count < max)
+		rects[(*count)++] = *rect;
+}
+
+/* Tells whether a box is a <wbr>'s. */
+static int
+bounds_is_wbr(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_WBR;
+}
+
+/* Tells whether a box or one below it is a <wbr>'s (walked in tree order without recursion; a text box is none). */
+static int
+bounds_has_wbr(
+	const struct layout_box *box)
+{
+	const struct layout_box *walk;
+
+	walk = box;
+	for (;;) {
+		if (walk->kind != LAYOUT_TEXT && bounds_is_wbr(walk))
+			return 1;
+		if (walk->first_child != NULL) {
+			walk = walk->first_child;
+			continue;
+		}
+		while (walk != box && walk->next == NULL)
+			walk = walk->parent;
+		if (walk == box)
+			return 0;
+		walk = walk->next;
+	}
+}
+
+/*
+ * Tells whether a box comes before another in tree order inside a block (the block itself comes before all its
+ * content).  Walks from the two towards each other, so it takes as long as they are apart.
+ */
+static int
+bounds_before(
+	const struct layout_box *a,
+	const struct layout_box *b,
+	const struct layout_box *block)
+{
+	const struct layout_box *x;
+	const struct layout_box *y;
+	int deep_a;
+	int deep_b;
+
+	if (a == b)
+		return 0;
+
+	/* The two at the same depth: one is inside the other when they meet. */
+	deep_a = 0;
+	for (x = a; x != NULL && x != block; x = x->parent)
+		deep_a++;
+	deep_b = 0;
+	for (y = b; y != NULL && y != block; y = y->parent)
+		deep_b++;
+	for (x = a; deep_a > deep_b; deep_a--)
+		x = x->parent;
+	for (y = b; deep_b > deep_a; deep_b--)
+		y = y->parent;
+	if (x == NULL || y == NULL)
+		return 0;
+	if (x == y)
+		return x == a;
+
+	/* Their outermost boxes that are siblings, in the order their siblings put them. */
+	while (x->parent != y->parent) {
+		if (x->parent == NULL || y->parent == NULL)
+			return 0;
+		x = x->parent;
+		y = y->parent;
+	}
+	for (a = x->next, b = y->next;; a = a->next, b = b->next) {
+		if (a == y)
+			return 1;
+		if (b == x || a == NULL)
+			return 0;
+		if (b == NULL)
+			return 1;
+	}
+}
+
+/*
+ * Finds the box after a box in tree order inside a block's inline content (into: its first child first, unless it
+ * is a piece of its own, or a float or a positioned box), or NULL at the block's end.
+ */
+static const struct layout_box *
+bounds_after(
+	const struct layout_box *box,
+	const struct layout_box *block,
+	int into)
+{
+	if (into && box->first_child != NULL && box->kind == LAYOUT_INLINE && !box->atomic && !box->floating && !box->out_of_flow)
+		return box->first_child;
+	for (; box != NULL && box != block; box = box->parent) {
+		if (box->next != NULL)
+			return box->next;
+	}
+	return NULL;
+}
+
+/*
+ * Lists the <wbr> elements of a culled node between two pieces of a line (from the box after from, or the block's
+ * start when from is the block, up to to, or to the block's end when to is NULL): each empty, where the piece at ends
+ * (end) or starts.  Lists none when to is not after from (pieces of one box, or a line reordered for its direction).
+ * Returns how many there are.
+ */
+static int
+bounds_wbr_between(
+	struct bounds_memo *memo,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	const struct dom_node *node,
+	const struct layout_box *from,
+	const struct layout_box *to,
+	const struct layout_fragment *at,
+	int end,
+	struct layout_rect *rects,
+	size_t max,
+	size_t *count)
+{
+	const struct layout_tree *tree;
+	const struct layout_box *walk;
+	struct layout_rect rect;
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit above;
+	layout_unit x;
+	int pass;
+	int found;
+
+	tree = memo->tree;
+	if (from == to || (to != NULL && !bounds_before(from, to, block)))
+		return 0;
+	found = 0;
+	for (pass = 0; pass < 2; pass++) {
+		for (walk = from == block ? block->first_child : bounds_after(from, block, 0); walk != NULL && walk != to; walk = bounds_after(walk, block, 1)) {
+			if (!bounds_is_wbr(walk) || !dom_is_inclusive_ancestor(node, walk->node) || bounds_unit(memo, walk, node) != walk)
+				continue;
+			if (pass == 0) {
+				found++;
+				continue;
+			}
+			x = at->x + (end ? at->width : 0);
+			if (block->vertical_inline) {
+				rect.x = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT] + line->y;
+				rect.y = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP] + line->left + x;
+				rect.width = line->height;
+				rect.height = 0;
+			} else {
+				layout_strut(tree, walk->style, &ascent, &descent, &above);
+				rect.x = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT] + line->left + x;
+				rect.y = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP] + line->y + line->baseline + at->shift - ascent;
+				rect.width = 0;
+				rect.height = ascent + descent;
+			}
+			if (*count < max)
+				rects[(*count)++] = rect;
+		}
+		if (walk != to || found == 0)
+			return 0;
+		if (rects == NULL)
+			return found;
+	}
+	return found;
+}
+
+/*
+ * Adds the rectangles of an inline box laid out as a block because it holds blocks: those of the lines of its
+ * anonymous blocks, and one for each run of its blocks, as wide as its content and from the first one's border box
+ * to the last one's.
+ */
+static void
+bounds_split_walk(
+	struct bounds_memo *memo,
 	const struct layout_box *box,
 	const struct dom_node *node,
 	int culled,
+	int wbr,
 	struct layout_rect *rects,
 	size_t max,
 	size_t *count,
 	int depth)
 {
 	const struct layout_box *child;
+	struct layout_rect run;
+	layout_unit bottom;
+	layout_unit top;
+	int found;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+	found = 0;
+	memset(&run, 0, sizeof(run));
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->floating || child->out_of_flow)
+			continue;
+		if (child->kind == LAYOUT_ANONYMOUS_BLOCK || layout_inline_split(child)) {
+			if (found && *count < max)
+				rects[(*count)++] = run;
+			found = 0;
+			if (child->kind == LAYOUT_ANONYMOUS_BLOCK)
+				bounds_line_walk(memo, child, node, NULL, culled, wbr, rects, max, count, depth + 1);
+			else
+				bounds_split_walk(memo, child, node, culled, wbr, rects, max, count, depth + 1);
+			continue;
+		}
+		top = child->y;
+		bottom = child->y + child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
+		if (!found) {
+			run.x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+			run.width = box->width;
+			run.y = top;
+			run.height = bottom - top;
+			found = 1;
+			continue;
+		}
+		if (top < run.y) {
+			run.height += run.y - top;
+			run.y = top;
+		}
+		if (bottom > run.y + run.height)
+			run.height = bottom - run.y;
+	}
+	if (found && *count < max)
+		rects[(*count)++] = run;
+}
+
+/* Adds the rectangles of a block's lines, and of the blocks below it. */
+static void
+bounds_line_walk(
+	struct bounds_memo *memo,
+	const struct layout_box *box,
+	const struct dom_node *node,
+	const struct layout_box *own,
+	int culled,
+	int wbr,
+	struct layout_rect *rects,
+	size_t max,
+	size_t *count,
+	int depth)
+{
+	const struct layout_tree *tree;
+	const struct layout_box *child;
 	const struct layout_box *unit;
 	const struct layout_box *previous;
+	const struct layout_box *last;
+	const struct layout_box *to;
 	const struct layout_line *line;
+	const struct layout_line *ahead;
 	const struct layout_fragment *fragment;
+	const struct layout_fragment *at;
 	struct layout_rect rect;
 	layout_unit left;
 	layout_unit top;
@@ -537,12 +995,14 @@ bounds_line_walk(
 	layout_unit y;
 	size_t index;
 	size_t item;
+	size_t next;
 	int found;
 	int inside;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
+	tree = memo->tree;
 
 	/* Each line of a block of lines gives the union of its fragments of the node, or of each run of one unit's. */
 	if (box->children_inline) {
@@ -552,9 +1012,28 @@ bounds_line_walk(
 			line = &box->lines[index];
 			found = 0;
 			previous = NULL;
+			last = index == 0 ? box : NULL;
+			at = NULL;
+			if (wbr && index > 0 && box->lines[index - 1U].break_box != NULL && box->lines[index - 1U].break_box->kind == LAYOUT_LINE_BREAK)
+				last = box->lines[index - 1U].break_box;
 			memset(&rect, 0, sizeof(rect));
 			for (item = 0; item < line->fragment_count; item++) {
 				fragment = &line->fragments[item];
+
+				/* The word breaks of a culled node between this piece and the one before end the run before them. */
+				if (wbr && fragment->box != NULL && fragment->box != box && fragment->edge == 0) {
+					if (last != NULL && bounds_wbr_between(memo, box, line, node, last, fragment->box, at != NULL ? at : fragment, at != NULL, NULL, 0, count) > 0) {
+						if (found != 0)
+							bounds_put(tree, box, line, previous, &rect, rects, max, count);
+						found = 0;
+						previous = NULL;
+						memset(&rect, 0, sizeof(rect));
+						(void)bounds_wbr_between(memo, box, line, node, last, fragment->box, at != NULL ? at : fragment, at != NULL, rects, max, count);
+					}
+					last = fragment->box;
+					at = fragment;
+				}
+
 				inside = 0;
 				if (fragment->box != NULL && fragment->box->node != NULL)
 					inside = dom_is_inclusive_ancestor(node, fragment->box->node);
@@ -562,10 +1041,9 @@ bounds_line_walk(
 					continue;
 
 				/* A culled node starts a rectangle where another unit's pieces start. */
-				unit = culled ? bounds_unit(fragment->box, node) : NULL;
+				unit = culled ? bounds_unit(memo, fragment->box, node) : NULL;
 				if (unit != previous && found != 0) {
-					if (*count < max)
-						rects[(*count)++] = rect;
+					bounds_put(tree, box, line, previous, &rect, rects, max, count);
 					found = 0;
 					memset(&rect, 0, sizeof(rect));
 				}
@@ -580,12 +1058,29 @@ bounds_line_walk(
 				y = top + line->y + line->baseline + fragment->shift - fragment->ascent;
 				bounds_add(&rect, &found, x, y, fragment->width, fragment->ascent + fragment->descent);
 			}
-			if (found != 0 && *count < max)
-				rects[(*count)++] = rect;
+			if (found != 0)
+				bounds_put(tree, box, line, culled ? previous : own, &rect, rects, max, count);
+
+			/* The word breaks of a culled node after the line's last piece, up to the next line's first or the line's break. */
+			if (wbr && last != NULL && at != NULL) {
+				to = NULL;
+				if (line->break_box != NULL && line->break_box->kind == LAYOUT_LINE_BREAK) {
+					to = line->break_box;
+				} else {
+					for (next = index + 1U; next < box->line_count && to == NULL; next++) {
+						ahead = &box->lines[next];
+						for (item = 0; item < ahead->fragment_count && to == NULL; item++) {
+							if (ahead->fragments[item].box != NULL && ahead->fragments[item].box != box && ahead->fragments[item].edge == 0)
+								to = ahead->fragments[item].box;
+						}
+					}
+				}
+				(void)bounds_wbr_between(memo, box, line, node, last, to, at, 1, rects, max, count);
+			}
 
 			/* A culled node lists the forced break of its own that ends the line. */
 			if (culled && line->break_box != NULL && line->break_box->node != NULL &&
-			    dom_is_inclusive_ancestor(node, line->break_box->node) && bounds_unit(line->break_box, node) == line->break_box &&
+			    dom_is_inclusive_ancestor(node, line->break_box->node) && bounds_unit(memo, line->break_box, node) == line->break_box &&
 			    *count < max) {
 				bounds_line_end(tree, box, line, &rect);
 				rects[(*count)++] = rect;
@@ -597,6 +1092,6 @@ bounds_line_walk(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->atomic || child->floating || child->out_of_flow)
 			continue;
-		bounds_line_walk(tree, child, node, culled, rects, max, count, depth + 1);
+		bounds_line_walk(memo, child, node, own, culled, wbr, rects, max, count, depth + 1);
 	}
 }

@@ -374,6 +374,11 @@ shape_build_gradient(
 	} else if ((gradient->corner & (CSS_GRADIENT_LEFT | CSS_GRADIENT_RIGHT)) == 0) {
 		direction_x = 0.0f;
 		direction_y = (gradient->corner & CSS_GRADIENT_BOTTOM) != 0 ? 1.0f : -1.0f;
+	} else if (gradient->legacy) {
+		/* A -webkit- one's corner: the line runs from the corner across the box to it. */
+		norm = sqrtf(width * width + height * height);
+		direction_x = ((gradient->corner & CSS_GRADIENT_RIGHT) != 0 ? 1.0f : -1.0f) * width / norm;
+		direction_y = ((gradient->corner & CSS_GRADIENT_BOTTOM) != 0 ? 1.0f : -1.0f) * height / norm;
 	} else {
 		norm = sqrtf(width * width + height * height);
 		direction_x = ((gradient->corner & CSS_GRADIENT_RIGHT) != 0 ? 1.0f : -1.0f) * height / norm;

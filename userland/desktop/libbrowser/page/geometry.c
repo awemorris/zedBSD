@@ -788,7 +788,8 @@ page_node_rects(
 	size_t *count)
 {
 	struct page *page;
-	struct layout_rect lines[64];
+	struct layout_rect local[64];
+	struct layout_rect *lines;
 	const struct layout_box *first;
 	size_t found;
 	size_t index;
@@ -799,13 +800,22 @@ page_node_rects(
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
 	first = geometry_first_box(page, node);
-	if (first == NULL || geometry_own_place(first))
+	if (first == NULL || first->kind == LAYOUT_REPLACED || (geometry_own_place(first) && !layout_inline_split(first)))
 		return 0;
-	if (max > sizeof(lines) / sizeof(lines[0]))
-		max = sizeof(lines) / sizeof(lines[0]);
+
+	/* Room for as many as asked for, on the heap when that is more than a few. */
+	lines = local;
+	if (max > sizeof(local) / sizeof(local[0])) {
+		lines = max <= SIZE_MAX / sizeof(*lines) ? malloc(max * sizeof(*lines)) : NULL;
+		if (lines == NULL)
+			return 0;
+	}
 	found = layout_node_line_rects(&page->layout, first, node, lines, max);
-	if (found == 0)
+	if (found == 0) {
+		if (lines != local)
+			free(lines);
 		return 0;
+	}
 
 	/* The rectangles in pixels, where they are painted. */
 	for (index = 0; index < found; index++) {
@@ -816,6 +826,8 @@ page_node_rects(
 		rects[index].height = layout_to_px(lines[index].height);
 	}
 	*count = found;
+	if (lines != local)
+		free(lines);
 
 	/* Succeeded: one rectangle for each line. */
 	return 1;
@@ -891,7 +903,8 @@ page_text_rects(
 	size_t *count)
 {
 	struct page *page;
-	struct layout_rect lines[64];
+	struct layout_rect local[64];
+	struct layout_rect *lines;
 	struct layout_finder find;
 	size_t found;
 	size_t index;
@@ -901,13 +914,22 @@ page_text_rects(
 	*count = 0;
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
-	if (max > sizeof(lines) / sizeof(lines[0]))
-		max = sizeof(lines) / sizeof(lines[0]);
+
+	/* Room for as many as asked for, on the heap when that is more than a few. */
+	lines = local;
+	if (max > sizeof(local) / sizeof(local[0])) {
+		lines = max <= SIZE_MAX / sizeof(*lines) ? malloc(max * sizeof(*lines)) : NULL;
+		if (lines == NULL)
+			return 0;
+	}
 	find.lookup = geometry_box_lookup;
 	find.context = page;
 	found = layout_text_rects(&page->layout, &find, node, start, end, lines, max);
-	if (found == 0)
+	if (found == 0) {
+		if (lines != local)
+			free(lines);
 		return 0;
+	}
 
 	/* The rectangles in pixels. */
 	for (index = 0; index < found; index++) {
@@ -917,6 +939,8 @@ page_text_rects(
 		rects[index].height = layout_to_px(lines[index].height);
 	}
 	*count = found;
+	if (lines != local)
+		free(lines);
 
 	/* Succeeded: one rectangle for each line. */
 	return 1;

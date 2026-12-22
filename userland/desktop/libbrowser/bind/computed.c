@@ -48,6 +48,7 @@ enum computed_property {
 	COMPUTED_OVERFLOW_INLINE,
 	COMPUTED_OVERFLOW_BLOCK,
 	COMPUTED_BOX_SIZING,
+	COMPUTED_BOX_DECORATION_BREAK,
 	COMPUTED_CONTENT_VISIBILITY,
 	COMPUTED_WIDTH,
 	COMPUTED_HEIGHT,
@@ -193,6 +194,16 @@ enum computed_property {
 	COMPUTED_TOUCH_ACTION,
 	COMPUTED_FILL,
 	COMPUTED_STROKE,
+	COMPUTED_BACKGROUND_REPEAT,
+	COMPUTED_BACKGROUND_ATTACHMENT,
+	COMPUTED_BACKGROUND_CLIP,
+	COMPUTED_BACKGROUND_POSITION_X,
+	COMPUTED_BACKGROUND_POSITION_Y,
+	COMPUTED_BACKGROUND_POSITION,
+	COMPUTED_BACKGROUND_SIZE,
+	COMPUTED_SHAPE_MARGIN,
+	COMPUTED_SHAPE_IMAGE_THRESHOLD,
+	COMPUTED_SHAPE_OUTSIDE,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -272,10 +283,21 @@ static int computed_write_content(const struct css_style *style, struct wb_units
 static int computed_write_overflow(const struct css_style *style, struct wb_units *out);
 static int computed_write_url(const struct vm_string *url, struct wb_units *out);
 static int computed_background_image(const struct css_style *style, struct wb_units *out);
+static int computed_background_list(const struct css_style *style, int property, struct wb_units *out);
+static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
+static int computed_shape_outside(const struct css_shape *shape, struct wb_units *out);
+static int computed_shape_circle(const struct css_shape *shape, struct wb_units *out);
+static int computed_shape_polygon(const struct css_shape *shape, struct wb_units *out);
+static int computed_shape_inset(const struct css_shape *shape, struct wb_units *out);
+static int computed_shape_radius(const struct css_shape *shape, int axis, struct wb_units *out);
+static void computed_shape_center(const struct css_shape *shape, int axis, struct css_length *center);
+static int computed_write_sides(const struct css_length *const *sides, struct wb_units *out);
+static int computed_length_same(const struct css_length *one, const struct css_length *other);
 static int computed_gradient(const struct css_gradient *gradient, struct wb_units *out);
 static int computed_gradient_geometry(const struct css_gradient *gradient, struct wb_units *out, int *written);
 static int computed_gradient_length(const struct css_gradient_length *length, struct wb_units *out);
 static int computed_gradient_middle(const struct css_gradient *gradient);
+static int computed_gradient_legacy_corner(const struct css_gradient *gradient);
 static int computed_gradient_center(const struct css_gradient *gradient, struct wb_units *out);
 static int computed_gradient_edge(const struct css_gradient_length *length, const char *near_edge, const char *far_edge, struct wb_units *out);
 static int computed_gradient_stop(const struct css_gradient *gradient, unsigned index, struct wb_units *out);
@@ -360,6 +382,8 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "perspective", "none" },
 	{ "transform-style", "flat" },
 	{ "mask-image", "none" },
+	/* The engine places every background image in the padding box. */
+	{ "background-origin", "padding-box" },
 	{ "quotes", "auto" },
 	{ "counter-reset", "none" },
 	{ "list-style-image", "none" },
@@ -429,6 +453,8 @@ static const struct computed_entry computed_entries[] = {
 	{ "overflow-inline", COMPUTED_OVERFLOW_INLINE },
 	{ "overflow-block", COMPUTED_OVERFLOW_BLOCK },
 	{ "box-sizing", COMPUTED_BOX_SIZING },
+	{ "box-decoration-break", COMPUTED_BOX_DECORATION_BREAK },
+	{ "-webkit-box-decoration-break", COMPUTED_BOX_DECORATION_BREAK },
 	{ "content-visibility", COMPUTED_CONTENT_VISIBILITY },
 	{ "width", COMPUTED_WIDTH },
 	{ "height", COMPUTED_HEIGHT },
@@ -463,6 +489,12 @@ static const struct computed_entry computed_entries[] = {
 	{ "color", COMPUTED_COLOR },
 	{ "background-color", COMPUTED_BACKGROUND_COLOR },
 	{ "background-image", COMPUTED_BACKGROUND_IMAGE },
+	{ "background-repeat", COMPUTED_BACKGROUND_REPEAT },
+	{ "background-attachment", COMPUTED_BACKGROUND_ATTACHMENT },
+	{ "background-clip", COMPUTED_BACKGROUND_CLIP },
+	{ "background-position-x", COMPUTED_BACKGROUND_POSITION_X },
+	{ "background-position-y", COMPUTED_BACKGROUND_POSITION_Y },
+	{ "background-size", COMPUTED_BACKGROUND_SIZE },
 	{ "opacity", COMPUTED_OPACITY },
 	{ "box-shadow", COMPUTED_BOX_SHADOW },
 	{ "text-shadow", COMPUTED_TEXT_SHADOW },
@@ -570,8 +602,23 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-decoration-style", COMPUTED_TEXT_DECORATION_STYLE },
 	{ "text-decoration-skip-ink", COMPUTED_TEXT_DECORATION_SKIP_INK },
 	{ "text-decoration-color", COMPUTED_TEXT_DECORATION_COLOR },
+	{ "shape-margin", COMPUTED_SHAPE_MARGIN },
+	{ "shape-image-threshold", COMPUTED_SHAPE_IMAGE_THRESHOLD },
+	{ "shape-outside", COMPUTED_SHAPE_OUTSIDE },
 	{ NULL, 0 }
 };
+
+/* The names of background-repeat, by enum css_background_repeat. */
+static const char *const computed_repeats[] = { "repeat", "repeat-x", "repeat-y", "no-repeat" };
+
+/* The names of background-attachment, by enum css_background_attachment. */
+static const char *const computed_attachments[] = { "scroll", "fixed" };
+
+/* The names of background-clip, by the style's number for it. */
+static const char *const computed_clips[] = { "border-box", "padding-box", "content-box", "text" };
+
+/* The names of the reference boxes of shape-outside, by enum css_shape_box. */
+static const char *const computed_shape_boxes[] = { "margin-box", "border-box", "padding-box", "content-box" };
 
 /* The names of display, by enum css_display. */
 static const char *const computed_displays[] = {
@@ -602,6 +649,9 @@ static const char *const computed_extents[] = { "", "closest-side", "closest-cor
 
 /* The names of box-sizing, by enum css_box_sizing. */
 static const char *const computed_box_sizings[] = { "content-box", "border-box" };
+
+/* The names of box-decoration-break, by enum css_box_decoration_break. */
+static const char *const computed_box_decoration_breaks[] = { "slice", "clone" };
 
 /* The names of content-visibility. */
 static const char *const computed_content_visibilities[] = { "visible", "auto", "hidden" };
@@ -1484,6 +1534,11 @@ computed_find(
 	/* Shorthands can be read but do not appear in the longhand item() list. */
 	if (vm_string_equal_ascii(name, "text-decoration")) {
 		*property = COMPUTED_TEXT_DECORATION;
+		return 1;
+	}
+	same = vm_string_equal_ascii(name, "background-position");
+	if (same) {
+		*property = COMPUTED_BACKGROUND_POSITION;
 		return 1;
 	}
 
@@ -2591,7 +2646,7 @@ bind_computed_smooth(
 		{ COMPUTED_JUSTIFY_CONTENT, COMPUTED_ALIGN_CONTENT }, { COMPUTED_TEXT_TRANSFORM, COMPUTED_TEXT_TRANSFORM },
 		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_TEXT_ORIENTATION },
 		{ COMPUTED_GRID_AUTO_FLOW, COMPUTED_GRID_AREA }, { COMPUTED_FLEX_FLOW, COMPUTED_MIX_BLEND_MODE },
-		{ COMPUTED_CONTENT, COMPUTED_TOUCH_ACTION }
+		{ COMPUTED_CONTENT, COMPUTED_TOUCH_ACTION }, { COMPUTED_BACKGROUND_REPEAT, COMPUTED_BACKGROUND_CLIP }
 	};
 	struct css_background_layer layer;
 	const struct css_length *length;
@@ -2713,6 +2768,9 @@ computed_write_keyword(
 	case COMPUTED_BOX_SIZING:
 		error = computed_name(computed_box_sizings, 2, style->box_sizing, out);
 		break;
+	case COMPUTED_BOX_DECORATION_BREAK:
+		error = computed_name(computed_box_decoration_breaks, 2, style->box_decoration_break, out);
+		break;
 	case COMPUTED_CONTENT_VISIBILITY:
 		error = computed_name(computed_content_visibilities, 3, style->content_visibility, out);
 		break;
@@ -2794,6 +2852,24 @@ computed_write_keyword(
 	case COMPUTED_BACKGROUND_IMAGE:
 		/* The image of each layer, with ", " between them. */
 		error = computed_background_image(style, out);
+		break;
+	case COMPUTED_BACKGROUND_REPEAT:
+	case COMPUTED_BACKGROUND_ATTACHMENT:
+	case COMPUTED_BACKGROUND_CLIP:
+	case COMPUTED_BACKGROUND_POSITION_X:
+	case COMPUTED_BACKGROUND_POSITION_Y:
+	case COMPUTED_BACKGROUND_POSITION:
+	case COMPUTED_BACKGROUND_SIZE:
+		error = computed_background_list(style, property, out);
+		break;
+	case COMPUTED_SHAPE_MARGIN:
+		error = computed_length(&style->shape_margin, out);
+		break;
+	case COMPUTED_SHAPE_IMAGE_THRESHOLD:
+		error = computed_number(style->shape_threshold, out);
+		break;
+	case COMPUTED_SHAPE_OUTSIDE:
+		error = computed_shape_outside(style->shape_outside, out);
 		break;
 	case COMPUTED_OPACITY:
 		error = computed_number(style->opacity, out);
@@ -3763,6 +3839,387 @@ computed_background_image(
 	return 0;
 }
 
+/* Writes a background longhand (or background-position) that has an entry for each layer, with ", " between them. */
+static int
+computed_background_list(
+	const struct css_style *style,
+	int property,
+	struct wb_units *out)
+{
+	struct css_background_layer layer;
+	int layers;
+	int index;
+	int error;
+
+	/* Each layer's entry, the lists cycled to the image list's length. */
+	layers = css_background_layer_count(style);
+	for (index = 0; index < layers; index++) {
+		css_background_layer(style, index, &layer);
+		if (index > 0) {
+			error = computed_ascii(", ", out);
+			if (error != 0)
+				return error;
+		}
+		error = computed_background_entry(&layer, property, out);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every layer is written. */
+	return 0;
+}
+
+/* Writes one layer's entry of a background longhand (or background-position). */
+static int
+computed_background_entry(
+	const struct css_background_layer *layer,
+	int property,
+	struct wb_units *out)
+{
+	int error;
+
+	/* The keywords. */
+	if (property == COMPUTED_BACKGROUND_REPEAT)
+		return computed_name(computed_repeats, 4, layer->repeat, out);
+	if (property == COMPUTED_BACKGROUND_ATTACHMENT)
+		return computed_name(computed_attachments, 2, layer->attachment, out);
+	if (property == COMPUTED_BACKGROUND_CLIP)
+		return computed_name(computed_clips, 4, layer->clip, out);
+
+	/* One axis of the position, or both after a space. */
+	if (property == COMPUTED_BACKGROUND_POSITION_X)
+		return computed_length(&layer->position[0], out);
+	if (property == COMPUTED_BACKGROUND_POSITION_Y)
+		return computed_length(&layer->position[1], out);
+	if (property == COMPUTED_BACKGROUND_POSITION) {
+		error = computed_length(&layer->position[0], out);
+		if (error != 0)
+			return error;
+		error = computed_ascii(" ", out);
+		if (error != 0)
+			return error;
+		return computed_length(&layer->position[1], out);
+	}
+
+	/* The size: contain, cover, auto for both axes auto, or the width and the height. */
+	if (layer->size_keyword == CSS_BACKGROUND_SIZE_CONTAIN)
+		return computed_ascii("contain", out);
+	if (layer->size_keyword == CSS_BACKGROUND_SIZE_COVER)
+		return computed_ascii("cover", out);
+	if (layer->size[0].unit == CSS_UNIT_AUTO && layer->size[1].unit == CSS_UNIT_AUTO)
+		return computed_ascii("auto", out);
+	error = computed_length(&layer->size[0], out);
+	if (error != 0)
+		return error;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	return computed_length(&layer->size[1], out);
+}
+
+/*
+ * Writes shape-outside: none, a reference box, a gradient, or a basic shape with the components that stand for
+ * the defaults left out (the closest-side radii, the center, the margin box, corners of no radius).
+ */
+static int
+computed_shape_outside(
+	const struct css_shape *shape,
+	struct wb_units *out)
+{
+	int error;
+
+	/* None, a box alone, or a gradient. */
+	if (shape == NULL)
+		return computed_ascii("none", out);
+	if (shape->kind == CSS_SHAPE_BOX)
+		return computed_name(computed_shape_boxes, 4, shape->box, out);
+	if (shape->kind == CSS_SHAPE_GRADIENT) {
+		if (shape->gradient == NULL)
+			return computed_ascii("none", out);
+		return computed_gradient(shape->gradient, out);
+	}
+
+	/* The basic shape. */
+	if (shape->kind == CSS_SHAPE_CIRCLE || shape->kind == CSS_SHAPE_ELLIPSE) {
+		error = computed_shape_circle(shape, out);
+	} else if (shape->kind == CSS_SHAPE_INSET) {
+		error = computed_shape_inset(shape, out);
+	} else {
+		error = computed_shape_polygon(shape, out);
+	}
+	if (error != 0)
+		return error;
+
+	/* The reference box after it, unless it is the margin box. */
+	if (shape->box == CSS_SHAPE_MARGIN_BOX)
+		return 0;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	return computed_name(computed_shape_boxes, 4, shape->box, out);
+}
+
+/* Writes polygon(): the vertices, x and y, with ", " between them. */
+static int
+computed_shape_polygon(
+	const struct css_shape *shape,
+	struct wb_units *out)
+{
+	unsigned index;
+	int error;
+
+	/* Each vertex. */
+	error = computed_ascii("polygon(", out);
+	if (error != 0)
+		return error;
+	for (index = 0; index < shape->point_count; index++) {
+		if (index > 0) {
+			error = computed_ascii(", ", out);
+			if (error != 0)
+				return error;
+		}
+		error = computed_length(&shape->points[index][0], out);
+		if (error != 0)
+			return error;
+		error = computed_ascii(" ", out);
+		if (error != 0)
+			return error;
+		error = computed_length(&shape->points[index][1], out);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the function is closed. */
+	return computed_ascii(")", out);
+}
+
+/* Writes circle() or ellipse(): the radii unless both are closest-side, then "at" and the center unless it is the middle. */
+static int
+computed_shape_circle(
+	const struct css_shape *shape,
+	struct wb_units *out)
+{
+	struct css_length center[2];
+	int radii;
+	int middle;
+	int error;
+
+	/* The function's name. */
+	if (shape->kind == CSS_SHAPE_CIRCLE)
+		error = computed_ascii("circle(", out);
+	else
+		error = computed_ascii("ellipse(", out);
+	if (error != 0)
+		return error;
+
+	/* The radii when either is not closest-side: a circle's one, an ellipse's two. */
+	radii = 0;
+	if (shape->radius_keyword[0] != CSS_SHAPE_CLOSEST)
+		radii = 1;
+	if (shape->kind == CSS_SHAPE_ELLIPSE && shape->radius_keyword[1] != CSS_SHAPE_CLOSEST)
+		radii = 1;
+	if (radii) {
+		error = computed_shape_radius(shape, 0, out);
+		if (error != 0)
+			return error;
+	}
+	if (radii && shape->kind == CSS_SHAPE_ELLIPSE) {
+		error = computed_ascii(" ", out);
+		if (error != 0)
+			return error;
+		error = computed_shape_radius(shape, 1, out);
+		if (error != 0)
+			return error;
+	}
+
+	/* The center, as percentages from the left and the top. */
+	computed_shape_center(shape, 0, &center[0]);
+	computed_shape_center(shape, 1, &center[1]);
+	middle = 1;
+	if (center[0].unit != CSS_UNIT_PERCENT || center[0].value != 50.0f || center[0].offset != 0.0f)
+		middle = 0;
+	if (center[1].unit != CSS_UNIT_PERCENT || center[1].value != 50.0f || center[1].offset != 0.0f)
+		middle = 0;
+
+	/* "at" and the center, after a space when a radius came before it. */
+	if (!middle) {
+		if (radii) {
+			error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+		}
+		error = computed_ascii("at ", out);
+		if (error != 0)
+			return error;
+		error = computed_length(&center[0], out);
+		if (error != 0)
+			return error;
+		error = computed_ascii(" ", out);
+		if (error != 0)
+			return error;
+		error = computed_length(&center[1], out);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the function is closed. */
+	return computed_ascii(")", out);
+}
+
+/* Writes one radius of circle() or ellipse(): closest-side, farthest-side or its length. */
+static int
+computed_shape_radius(
+	const struct css_shape *shape,
+	int axis,
+	struct wb_units *out)
+{
+	if (shape->radius_keyword[axis] == CSS_SHAPE_CLOSEST)
+		return computed_ascii("closest-side", out);
+	if (shape->radius_keyword[axis] == CSS_SHAPE_FARTHEST)
+		return computed_ascii("farthest-side", out);
+	return computed_length(&shape->radius[axis], out);
+}
+
+/* Gives one coordinate of a circle's or an ellipse's center from the start side: an offset from the end side is turned around. */
+static void
+computed_shape_center(
+	const struct css_shape *shape,
+	int axis,
+	struct css_length *center)
+{
+	const struct css_length *at;
+
+	/* From the start side, as it is. */
+	at = &shape->at[axis];
+	*center = *at;
+	if (!shape->at_end[axis])
+		return;
+
+	/* From the end side: 100% less the offset. */
+	center->unit = CSS_UNIT_PERCENT;
+	if (at->unit == CSS_UNIT_PERCENT) {
+		center->value = 100.0f - at->value;
+		center->offset = -at->offset;
+	} else {
+		center->value = 100.0f;
+		center->offset = -at->value;
+	}
+}
+
+/* Writes inset(): the sides as few as say them, then "round" and the corner radii unless every one is zero. */
+static int
+computed_shape_inset(
+	const struct css_shape *shape,
+	struct wb_units *out)
+{
+	const struct css_length *across[4];
+	const struct css_length *down[4];
+	const struct css_length *sides[4];
+	int different;
+	int rounded;
+	int same;
+	int index;
+	int error;
+
+	/* The sides: top, right, bottom, left. */
+	for (index = 0; index < 4; index++)
+		sides[index] = &shape->inset[index];
+	error = computed_ascii("inset(", out);
+	if (error != 0)
+		return error;
+	error = computed_write_sides(sides, out);
+	if (error != 0)
+		return error;
+
+	/* The corners' radii, horizontal and vertical, and whether any is not zero or the two lists differ. */
+	rounded = 0;
+	different = 0;
+	for (index = 0; index < 4; index++) {
+		across[index] = &shape->round[index][0];
+		down[index] = &shape->round[index][1];
+		if (across[index]->value != 0.0f || across[index]->offset != 0.0f)
+			rounded = 1;
+		if (down[index]->value != 0.0f || down[index]->offset != 0.0f)
+			rounded = 1;
+		same = computed_length_same(across[index], down[index]);
+		if (!same)
+			different = 1;
+	}
+	if (shape->rounded && rounded) {
+		error = computed_ascii(" round ", out);
+		if (error != 0)
+			return error;
+		error = computed_write_sides(across, out);
+		if (error != 0)
+			return error;
+		if (different) {
+			error = computed_ascii(" / ", out);
+			if (error != 0)
+				return error;
+			error = computed_write_sides(down, out);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the function is closed. */
+	return computed_ascii(")", out);
+}
+
+/* Writes four values (top, right, bottom, left, or the corners in that turn) as few as say them, as margin does. */
+static int
+computed_write_sides(
+	const struct css_length *const *sides,
+	struct wb_units *out)
+{
+	int count;
+	int index;
+	int same;
+	int error;
+
+	/* How many: the left is the right's, the bottom the top's, the right the top's. */
+	count = 4;
+	same = computed_length_same(sides[3], sides[1]);
+	if (same) {
+		count = 3;
+		same = computed_length_same(sides[2], sides[0]);
+	}
+	if (same && count == 3) {
+		count = 2;
+		same = computed_length_same(sides[1], sides[0]);
+	}
+	if (same && count == 2)
+		count = 1;
+
+	/* Each, after a space. */
+	for (index = 0; index < count; index++) {
+		if (index > 0) {
+			error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+		}
+		error = computed_length(sides[index], out);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the values are written. */
+	return 0;
+}
+
+/* Tells whether two computed lengths are the same value. */
+static int
+computed_length_same(
+	const struct css_length *one,
+	const struct css_length *other)
+{
+	if (one->unit != other->unit)
+		return 0;
+	if (one->value != other->value || one->offset != other->offset)
+		return 0;
+	return 1;
+}
+
 /* Writes a URL as url("...") (background-image). */
 static int
 computed_write_url(
@@ -3792,19 +4249,33 @@ computed_gradient(
 	const struct css_gradient *gradient,
 	struct wb_units *out)
 {
-	static const char *const names[3][2] = {
+	static const char *const names[4][2] = {
 		{ "linear-gradient(", "repeating-linear-gradient(" },
 		{ "radial-gradient(", "repeating-radial-gradient(" },
-		{ "conic-gradient(", "repeating-conic-gradient(" }
+		{ "conic-gradient(", "repeating-conic-gradient(" },
+		{ "-webkit-linear-gradient(", "-webkit-repeating-linear-gradient(" }
 	};
 	unsigned index;
+	int repeating;
+	int legacy;
+	int name;
 	int written;
 	int error;
 
-	/* The function's name, which tells the kind and whether it repeats. */
+	/*
+	 * The function's name, which tells the kind and whether it repeats; a -webkit- linear gradient from a corner keeps
+	 * its prefix, as the standard form to that corner runs at another angle.
+	 */
 	if (gradient->kind < 0 || gradient->kind > 2)
 		return EINVAL;
-	error = computed_ascii(names[gradient->kind][gradient->repeating != 0 ? 1 : 0], out);
+	name = gradient->kind;
+	legacy = computed_gradient_legacy_corner(gradient);
+	if (legacy)
+		name = 3;
+	repeating = 0;
+	if (gradient->repeating != 0)
+		repeating = 1;
+	error = computed_ascii(names[name][repeating], out);
 	if (error != 0)
 		return error;
 
@@ -3839,11 +4310,31 @@ computed_gradient_geometry(
 	struct wb_units *out,
 	int *written)
 {
+	int legacy;
 	int words;
 	int error;
 
-	/* A linear gradient: "to" and the sides, or an angle; "to bottom" is the default. */
+	/* A -webkit- linear gradient from a corner: the two sides it starts from, the horizontal one first. */
 	words = 0;
+	legacy = computed_gradient_legacy_corner(gradient);
+	if (legacy) {
+		if ((gradient->corner & CSS_GRADIENT_RIGHT) != 0)
+			error = computed_ascii("left ", out);
+		else
+			error = computed_ascii("right ", out);
+		if (error != 0)
+			return error;
+		if ((gradient->corner & CSS_GRADIENT_BOTTOM) != 0)
+			error = computed_ascii("top", out);
+		else
+			error = computed_ascii("bottom", out);
+		if (error != 0)
+			return error;
+		*written = 1;
+		return 0;
+	}
+
+	/* A linear gradient: "to" and the sides, or an angle; "to bottom" is the default. */
 	if (gradient->kind == CSS_GRADIENT_LINEAR) {
 		if (gradient->corner != 0 && gradient->corner != CSS_GRADIENT_BOTTOM) {
 			error = computed_ascii("to", out);
@@ -3974,6 +4465,21 @@ computed_gradient_geometry(
 	return 0;
 }
 
+/* Tells whether a gradient is a -webkit- linear one from a corner (it runs from the corner to the corner across). */
+static int
+computed_gradient_legacy_corner(
+	const struct css_gradient *gradient)
+{
+	/* A side of each axis. */
+	if (gradient->kind != CSS_GRADIENT_LINEAR || gradient->legacy == 0)
+		return 0;
+	if ((gradient->corner & (CSS_GRADIENT_LEFT | CSS_GRADIENT_RIGHT)) == 0)
+		return 0;
+	if ((gradient->corner & (CSS_GRADIENT_TOP | CSS_GRADIENT_BOTTOM)) == 0)
+		return 0;
+	return 1;
+}
+
 /* Tells whether a gradient's center is the middle of its box, the default. */
 static int
 computed_gradient_middle(
@@ -4100,7 +4606,6 @@ computed_gradient_stop(
 	struct wb_units *out)
 {
 	const struct css_gradient_stop *stop;
-	int omit;
 	int error;
 
 	/* The color of a color stop. */
@@ -4114,19 +4619,8 @@ computed_gradient_stop(
 			return error;
 	}
 
-	/* The position a stop has when it is left out: the start for the first stop, the end for the last. */
-	omit = 0;
+	/* A position the style sheet did not write is left out; a written one stays, even the one a stop would have without it. */
 	if (stop->unit == CSS_GRADIENT_AT_AUTO)
-		omit = 1;
-	if (stop->hint == 0 && index == 0 && stop->position == 0.0f)
-		omit = 1;
-	if (stop->hint == 0 && index + 1U == gradient->count) {
-		if (stop->unit == CSS_GRADIENT_AT_PERCENT && stop->position == 100.0f)
-			omit = 1;
-		if (stop->unit == CSS_GRADIENT_AT_DEGREES && stop->position == 360.0f)
-			omit = 1;
-	}
-	if (omit)
 		return 0;
 
 	/* A space between a color and its position. */

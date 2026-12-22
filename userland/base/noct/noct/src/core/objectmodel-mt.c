@@ -2990,6 +2990,33 @@ om_leave_blocking(
 }
 
 /*
+ * Parks every other thread and keeps the world stopped.
+ */
+void
+om_stop_threads(
+	struct rt_env *env)
+{
+	/*
+	 * Leaves the in-flight set first, so that a thread waiting as the
+	 * STW executor can finish, then waits for all threads to park.
+	 */
+	if (env->is_in_flight)
+		enter_safepoint(env);
+	promote_to_stw_executor(env);
+}
+
+/*
+ * Ends the stop-the-world section started by om_stop_threads().
+ */
+void
+om_resume_threads(
+	struct rt_env *env)
+{
+	demote_from_stw_executor(env);
+	leave_safepoint(env);
+}
+
+/*
  * ============================================================================
  *  Memory Ordering Memo
  * ============================================================================
