@@ -252,7 +252,7 @@ static struct fe_expr *dropped_vla_length(const struct fe_type *declared);
 static struct fe_derive *declarator_last_derive(const struct fe_declarator *declarator);
 static struct fe_derive *declarator_function(const struct fe_declarator *declarator);
 static void check_alignas(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, enum fe_symbol_kind kind, enum fe_storage storage, const struct zc_loc *loc, const char *name);
-static void check_automatic_alignment(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, const struct zc_loc *loc, const char *name);
+static void check_automatic_alignment(struct fe_ctx *ctx, const struct fe_type *type, unsigned requested, const struct zc_loc *loc, const char *name);
 static int check_thread_local(struct fe_ctx *ctx, enum fe_symbol_kind kind, enum fe_storage storage, int is_function, int at_file_scope, const struct zc_loc *loc, const char *name);
 static struct fe_symbol *declare(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, const struct fe_type *type, int is_definition, int has_initializer);
 static enum fe_linkage decide_linkage(struct fe_ctx *ctx, enum fe_storage storage, int is_function, const char *name, struct fe_symbol **prior);
@@ -3663,6 +3663,10 @@ parse_parameter_list(
 		clear_function_attrs(&declarator->attrs);
 		merge_attrs(&param_attrs, &declarator->attrs);
 
+		/* A named parameter lives in a stack slot, which an aligned attribute cannot ask more of than the slots of the targets give. */
+		if (param_attrs.aligned > AUTOMATIC_ALIGN_LIMIT && declarator->name != NULL)
+			zc_error(ctx->diag, &loc, "requested alignment is not supported for the parameter '%s'", declarator->name);
+
 		/* A [*] in a parameter is remembered, since a definition cannot have one. */
 		if (derive->has_star_parameter == 0) {
 			has_star = declarator_find_star(declarator, &star_loc);
@@ -4534,13 +4538,14 @@ check_alignas(
  * The slots of the stack frames are laid out at 16 at most, so a request
  * above that, or a type that needs more, is refused (C17 6.7.5p3 and p4: an
  * object shall not be declared with an extended alignment the implementation
- * does not support for its storage duration).
+ * does not support for its storage duration).  requested is the strictest of
+ * _Alignas and the aligned attributes of the declaration, 0 for none.
  */
 static void
 check_automatic_alignment(
 	struct fe_ctx *ctx,
-	const struct fe_declspec *spec,
 	const struct fe_type *type,
+	unsigned requested,
 	const struct zc_loc *loc,
 	const char *name)
 {
@@ -4548,8 +4553,8 @@ check_automatic_alignment(
 
 	/* The strictest of the type's alignment and the request is the object's. */
 	align = fe_type_align(ctx, type);
-	if (spec->alignas > align)
-		align = spec->alignas;
+	if (requested > align)
+		align = requested;
 
 	if (align > AUTOMATIC_ALIGN_LIMIT)
 		zc_error(ctx->diag, loc, "requested alignment is not supported for the automatic object '%s'", name);
@@ -4622,6 +4627,7 @@ declare(
 	enum fe_symbol_kind kind;
 	enum fe_linkage linkage;
 	enum fe_storage storage;
+	unsigned requested;
 	int is_function;
 	int is_const;
 	int is_main;
@@ -4820,8 +4826,16 @@ declare(
 	if (kind == FE_SYM_OBJECT &&
 	    linkage == FE_LINK_NONE &&
 	    at_file_scope == 0 &&
-	    storage != FE_SC_STATIC)
-		check_automatic_alignment(ctx, spec, type, &loc, name);
+	    storage != FE_SC_STATIC) {
+		requested = spec->alignas;
+		if (spec->attrs.aligned > requested)
+			requested = spec->attrs.aligned;
+
+		if (declarator->attrs.aligned > requested)
+			requested = declarator->attrs.aligned;
+
+		check_automatic_alignment(ctx, type, requested, &loc, name);
+	}
 
 	/* Makes the symbol that this declaration adds to the scope. */
 	symbol = fe_scope_declare(ctx, name, kind, &loc);
