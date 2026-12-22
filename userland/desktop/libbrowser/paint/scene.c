@@ -998,6 +998,9 @@ paint_frames_resolve(
 		return error;
 	}
 
+	/* The runs of the drawing's items a renderer may pass over (none without memory: every item is walked). */
+	scene_spans(&drawing->list);
+
 	/* Succeeded: the drawing's list shows the frames too. */
 	return 0;
 }
