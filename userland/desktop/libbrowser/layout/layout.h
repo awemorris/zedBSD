@@ -776,6 +776,24 @@ struct layout_clip_shape {
 	float radius[2];
 };
 
+/* A rectangle drawn over the picture of a replaced element, in the picture's pixels, and its colour (0xAARRGGBB). */
+struct layout_overlay_rect {
+	int x;
+	int y;
+	int width;
+	int height;
+	uint32_t color;
+};
+
+/* The most rectangles drawn over one picture. */
+#define LAYOUT_OVERLAY_RECTS	32U
+
+/*
+ * Gives the rectangles drawn over the picture of a replaced element whose picture is of a size in pixels (a video's
+ * controls), at most capacity, in painting order; the count (0: none).
+ */
+typedef size_t (*layout_overlay_lookup)(void *context, const struct dom_element *element, int width, int height, struct layout_overlay_rect *rects, size_t capacity);
+
 /* Finds the shape a clip-path url() of an element names for its border box of a size in pixels; 0 when it names no clipPath (nothing is clipped). */
 typedef int (*layout_clip_lookup)(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
 
@@ -817,6 +835,8 @@ struct layout_tree {
 	layout_frame_remote frame_remote;
 	/* Gives the shape a clip-path url() names, for the painting. */
 	layout_clip_lookup clip_lookup;
+	/* Gives what is drawn over the picture of a replaced element (a video's controls), for the painting. */
+	layout_overlay_lookup overlay_lookup;
 	struct wb_arena arena;
 	struct layout_box *root;
 	struct text_system *text;

@@ -1977,6 +1977,7 @@ page_layout_work(
 	page->layout.frame_paint = page_frame_paint;
 	page->layout.frame_remote = page_frame_remote;
 	page->layout.clip_lookup = page_svg_clip_shape;
+	page->layout.overlay_lookup = page_media_overlay;
 	page_layout_count(page);
 	if (error != 0)
 		return error;
@@ -2008,6 +2009,7 @@ page_layout_work(
 		page->layout.frame_paint = page_frame_paint;
 		page->layout.frame_remote = page_frame_remote;
 		page->layout.clip_lookup = page_svg_clip_shape;
+	page->layout.overlay_lookup = page_media_overlay;
 		page_layout_count(page);
 		if (error != 0)
 			return error;
@@ -2392,6 +2394,7 @@ page_layout_whole(
 	whole->frame_paint = page_frame_paint;
 	whole->frame_remote = page_frame_remote;
 	whole->clip_lookup = page_svg_clip_shape;
+	whole->overlay_lookup = page_media_overlay;
 
 	/* Succeeded: the tree and its engine are the caller's. */
 	*made = fresh;
