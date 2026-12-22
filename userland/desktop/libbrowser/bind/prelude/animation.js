@@ -1210,9 +1210,14 @@
       return given ? value : null;
     }
     // Whether an item of transition-property names a property the prelude moves: its own name, all, or a shorthand that stands for it.
-    var TRANSITION_SHORTHANDS = { 'background-color': 'background' };
+    var TRANSITION_SHORTHANDS = {
+      __proto__: null, 'background-color': ['background'], 'grid-template-columns': ['grid-template', 'grid'], 'grid-template-rows': ['grid-template', 'grid']
+    };
     function transitionNames(item, prop) {
-      return item === prop || item === 'all' || TRANSITION_SHORTHANDS[prop] === item;
+      var list = TRANSITION_SHORTHANDS[prop], i;
+      if (item === prop || item === 'all') return true;
+      for (i = 0; list !== undefined && i < list.length; i++) if (list[i] === item) return true;
+      return false;
     }
     // The transition the item of the element's transition lists that names a property asks for (the last one), or null when none does.
     function transitionItem(prop, cs) {

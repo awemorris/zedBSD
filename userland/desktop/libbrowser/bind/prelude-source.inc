@@ -8833,9 +8833,14 @@ static const char prelude_source_31[] =
 	"      return given ? value : null;\n"
 	"    }\n"
 	"    // Whether an item of transition-property names a property the prelude moves: its own name, all, or a shorthand that stands for it.\n"
-	"    var TRANSITION_SHORTHANDS = { 'background-color': 'background' };\n"
+	"    var TRANSITION_SHORTHANDS = {\n"
+	"      __proto__: null, 'background-color': ['background'], 'grid-template-columns': ['grid-template', 'grid'], 'grid-template-rows': ['grid-template', 'grid']\n"
+	"    };\n"
 	"    function transitionNames(item, prop) {\n"
-	"      return item === prop || item === 'all' || TRANSITION_SHORTHANDS[prop] === item;\n"
+	"      var list = TRANSITION_SHORTHANDS[prop], i;\n"
+	"      if (item === prop || item === 'all') return true;\n"
+	"      for (i = 0; list !== undefined && i < list.length; i++) if (list[i] === item) return true;\n"
+	"      return false;\n"
 	"    }\n"
 	"    // The transition the item of the element's transition lists that names a property asks for (the last one), or null when none does.\n"
 	"    function transitionItem(prop, cs) {\n"
@@ -9052,12 +9057,12 @@ static const char prelude_source_31[] =
 	"    }\n"
 	"  })();\n"
 	"  // ---- document.fonts: load() fetches the document's web faces a font names for a text (it rejects when one fails), check() tells whether they are in (native.fontsLoad)\n"
-	"  (function () {\n"
+	"  (function () {\n";
+static const char prelude_source_32[] =
 	"    var desc = typeof g.Document === 'function' ? Object.getOwnPropertyDescriptor(g.Document.prototype, 'fonts') : null;\n"
 	"    if (!desc || !desc.get) return;\n"
 	"    var fontsLoad = native.fontsLoad;\n"
-	"    function notFont(font) { return new SAFE_DOM_EXCEPTION(\"Could not resolve '\" + font + \"' as a font.\", 'SyntaxError'); }\n";
-static const char prelude_source_32[] =
+	"    function notFont(font) { return new SAFE_DOM_EXCEPTION(\"Could not resolve '\" + font + \"' as a font.\", 'SyntaxError'); }\n"
 	"    function netError() { return new SAFE_DOM_EXCEPTION('A network error occurred.', 'NetworkError'); }\n"
 	"    OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'fonts', {\n"
 	"      get: function () {\n"
@@ -9326,14 +9331,14 @@ static const char prelude_source_32[] =
 	"    accessor('rangeCount', function (st, r) { return r ? 1 : 0; });\n"
 	"    accessor('type', function (st, r) { return !r ? 'None' : COLLAPSED(r) ? 'Caret' : 'Range'; });\n"
 	"    def(Selection.prototype, 'getRangeAt', function getRangeAt(index) {\n"
-	"      var r = live(state(this));\n"
+	"      var r = live(state(this));\n";
+static const char prelude_source_33[] =
 	"      if (!r || (index >>> 0) !== 0) throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'getRangeAt' on 'Selection': \" + (index >>> 0) + ' is not a valid index.', 'IndexSizeError');\n"
 	"      return r;\n"
 	"    });\n"
 	"    def(Selection.prototype, 'addRange', function addRange(range) {\n"
 	"      var st = state(this);\n"
-	"      if (!(range instanceof SAFE_RANGE)) throw new TypeError(\"Failed to execute 'addRange' on 'Selection': parameter 1 is not of type 'Range'.\");\n";
-static const char prelude_source_33[] =
+	"      if (!(range instanceof SAFE_RANGE)) throw new TypeError(\"Failed to execute 'addRange' on 'Selection': parameter 1 is not of type 'Range'.\");\n"
 	"      if (ROOT(START_NODE(range)) !== st.doc || live(st)) return;\n"
 	"      set(st, range, false);\n"
 	"    });\n"
@@ -9618,14 +9623,14 @@ static const char prelude_source_33[] =
 	"  // ---- Symbol.unscopables of the DOM interfaces: the names a with statement or an event handler attribute does not take from the object\n"
 	"  (function () {\n"
 	"    var u = function (C, names) {\n"
-	"      if (typeof C !== 'function') return;\n"
+	"      if (typeof C !== 'function') return;\n";
+static const char prelude_source_34[] =
 	"      var o = Object.create(null);\n"
 	"      for (var i = 0; i < names.length; i++) o[names[i]] = true;\n"
 	"      OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.unscopables, { __proto__: null, value: o, writable: false, enumerable: false, configurable: true });\n"
 	"    };\n"
 	"    u(g.Element, ['after', 'append', 'before', 'prepend', 'remove', 'replaceChildren', 'replaceWith', 'slot']);\n"
-	"    u(g.Document, ['append', 'fullscreen', 'prepend', 'replaceChildren']);\n";
-static const char prelude_source_34[] =
+	"    u(g.Document, ['append', 'fullscreen', 'prepend', 'replaceChildren']);\n"
 	"    u(g.DocumentFragment, ['append', 'prepend', 'replaceChildren']);\n"
 	"    u(g.CharacterData, ['after', 'before', 'remove', 'replaceWith']);\n"
 	"    u(g.DocumentType, ['after', 'before', 'remove', 'replaceWith']);\n"
@@ -9964,7 +9969,8 @@ static const char prelude_source_34[] =
 	"        case 'self': out.push(n); break;\n"
 	"        case 'parent': p = parentOf(n); if (p !== null && p !== undefined) out.push(p); break;\n"
 	"        case 'attribute':\n"
-	"          if (n.nodeType === 1) { at = n.attributes; for (i = 0; i < at.length; i++) out.push(at[i]); }\n"
+	"          if (n.nodeType === 1) { at = n.attributes; for (i = 0; i < at.length; i++) out.push(at[i]); }\n";
+static const char prelude_source_35[] =
 	"          break;\n"
 	"        case 'descendant': descendants(n, out, false); break;\n"
 	"        default: descendants(n, out, true); break;\n"
@@ -9975,8 +9981,7 @@ static const char prelude_source_34[] =
 	"      var t = n.nodeType;\n"
 	"      if (t === 9) return n.documentElement ? n.documentElement.textContent : '';\n"
 	"      if (t === 1 || t === 11) return n.textContent;\n"
-	"      if (t === 2) return n.value;\n";
-static const char prelude_source_35[] =
+	"      if (t === 2) return n.value;\n"
 	"      return n.nodeValue === null || n.nodeValue === undefined ? '' : String(n.nodeValue);\n"
 	"    }\n"
 	"    function isHtmlDocument(node) {\n"
@@ -10320,13 +10325,13 @@ static const char prelude_source_35[] =
 	"  })();\n"
 	"  // ---- HTMLElement.innerText and outerText: the text as it is rendered (an approximation of the HTML standard's rendered text collection)\n"
 	"  (function () {\n"
-	"    if (typeof g.HTMLElement !== 'function' || 'innerText' in g.HTMLElement.prototype) return;\n"
+	"    if (typeof g.HTMLElement !== 'function' || 'innerText' in g.HTMLElement.prototype) return;\n";
+static const char prelude_source_36[] =
 	"    var replaceChildren = g.Element.prototype.replaceChildren;\n"
 	"    // A fragment of the text with a <br> in place of each line break (an empty part makes no Text).\n"
 	"    var textFragment = function (element, value) {\n"
 	"      var doc = element.ownerDocument, fragment = doc.createDocumentFragment(), parts = String(value).split(/\\r\\n|\\r|\\n/);\n"
-	"      for (var i = 0; i < parts.length; i++) {\n";
-static const char prelude_source_36[] =
+	"      for (var i = 0; i < parts.length; i++) {\n"
 	"        if (i > 0) fragment.appendChild(doc.createElement('br'));\n"
 	"        if (parts[i] !== '') fragment.appendChild(doc.createTextNode(parts[i]));\n"
 	"      }\n"
@@ -10585,14 +10590,14 @@ static const char prelude_source_36[] =
 	"      var d = Object.getOwnPropertyDescriptor(ImageData.prototype, name);\n"
 	"      d.enumerable = true;\n"
 	"      OBJECT_DEFINE_PROPERTY(ImageData.prototype, name, d);\n"
-	"    });\n"
+	"    });\n";
+static const char prelude_source_37[] =
 	"    tag(ImageData, 'ImageData');\n"
 	"    if (!g.ImageData) def(g, 'ImageData', ImageData);\n"
 	"\n"
 	"    // A TextMetrics: twelve read-only numbers a context's measureText measured; a script cannot make one.\n"
 	"    var metricsState = new WeakMap();\n"
-	"    var metricsToken = {};\n";
-static const char prelude_source_37[] =
+	"    var metricsToken = {};\n"
 	"    var METRIC_NAMES = ['width', 'actualBoundingBoxLeft', 'actualBoundingBoxRight', 'fontBoundingBoxAscent', 'fontBoundingBoxDescent', 'actualBoundingBoxAscent', 'actualBoundingBoxDescent', 'emHeightAscent', 'emHeightDescent', 'hangingBaseline', 'alphabeticBaseline', 'ideographicBaseline'];\n"
 	"    class TextMetrics {\n"
 	"      constructor(token = undefined, numbers) {\n"
@@ -10838,13 +10843,13 @@ static const char prelude_source_37[] =
 	"        native.canvasAttributes(this);\n"
 	"        if (arguments.length < 2) throw argumentsRequired('isPointInStroke', 2, arguments.length);\n"
 	"        var v = numbers(arguments, 2);\n"
-	"        if (v === null) return false;\n"
+	"        if (v === null) return false;\n";
+static const char prelude_source_38[] =
 	"        return native.canvasOp(this, OP.isPointInStroke, v[0], v[1]);\n"
 	"      },\n"
 	"      setLineDash(segments) {\n"
 	"        var list, i;\n"
-	"        native.canvasAttributes(this);\n";
-static const char prelude_source_38[] =
+	"        native.canvasAttributes(this);\n"
 	"        if (arguments.length < 1) throw new TypeError(\"Failed to execute 'setLineDash' on '\" + O + \"': 1 argument required, but only 0 present.\");\n"
 	"        if (segments === null || (typeof segments !== 'object' && typeof segments !== 'function') || typeof segments[Symbol.iterator] !== 'function') throw new TypeError(\"Failed to execute 'setLineDash' on '\" + O + \"': The provided value cannot be converted to a sequence.\");\n"
 	"        list = Array.from(segments, Number);\n"
@@ -11131,11 +11136,11 @@ static const char prelude_source_38[] =
 	"        hidden(this, '_requests', []);\n"
 	"        hidden(this, '_closedResolve', undefined);\n"
 	"        hidden(this, '_closedReject', undefined);\n"
-	"        hidden(this, '_closedPromise', new SAFE_PROMISE(function (resolve, reject) { self._closedResolve = resolve; self._closedReject = reject; }));\n"
+	"        hidden(this, '_closedPromise', new SAFE_PROMISE(function (resolve, reject) { self._closedResolve = resolve; self._closedReject = reject; }));\n";
+static const char prelude_source_39[] =
 	"        PROMISE_THEN(this._closedPromise, undefined, noop);\n"
 	"        stream._reader = this;\n"
-	"        if (stream._state === 'closed') this._closedResolve(undefined);\n";
-static const char prelude_source_39[] =
+	"        if (stream._state === 'closed') this._closedResolve(undefined);\n"
 	"        else if (stream._state === 'errored') this._closedReject(stream._storedError);\n"
 	"      }\n"
 	"      get closed() { return this._closedPromise; }\n"
@@ -11437,12 +11442,12 @@ static const char prelude_source_39[] =
 	"      e = new TypeError('This writable stream writer has been released and cannot be used to monitor the stream\\'s state');\n"
 	"      wrEnsureRejected(w, '_ready', e);\n"
 	"      wrEnsureRejected(w, '_closed', e);\n"
-	"      s._writer = null;\n"
+	"      s._writer = null;\n";
+static const char prelude_source_40[] =
 	"      w._stream = null;\n"
 	"    }\n"
 	"    function wrDesiredSize(w) {\n"
-	"      var s = w._stream;\n";
-static const char prelude_source_40[] =
+	"      var s = w._stream;\n"
 	"      if (!s) throw new TypeError('Failed to execute \\'desiredSize\\' on \\'WritableStreamDefaultWriter\\': This writable stream writer has been released and cannot be used to monitor the stream\\'s state');\n"
 	"      if (s._state === 'errored' || s._state === 'erroring') return null;\n"
 	"      if (s._state === 'closed') return 0;\n"
