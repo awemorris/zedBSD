@@ -664,6 +664,8 @@ logical_unflip(
 {
 	struct layout_box *child;
 	layout_unit logical_height;
+	layout_unit inner_width;
+	layout_unit inner_height;
 	size_t index;
 	int own;
 
@@ -673,6 +675,19 @@ logical_unflip(
 	/* The box itself, placed by its parent's mode; its contents run by its own. */
 	logical_box_to_physical(box, mode, parent_width, parent_height, !root);
 	own = logical_mode_of(box->physical_style);
+
+	/*
+	 * The content box the children are placed in.  An inline box's children
+	 * (inline blocks, floats, the static places of boxes out of the flow) are
+	 * placed in its block's content box, by the block's lines.
+	 */
+	inner_width = box->width;
+	inner_height = box->height;
+	if (box->kind == LAYOUT_INLINE) {
+		inner_width = parent_width;
+		inner_height = parent_height;
+		own = mode;
+	}
 
 	/* Its lines are drawn down the page; vertical-rl stacks them from the right. */
 	if (box->children_inline && box->line_count > 0) {
@@ -686,14 +701,14 @@ logical_unflip(
 	/* Each child: one of the domain wholly, another domain's root (already physical inside) as one box. */
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->physical_style != NULL) {
-			logical_unflip(child, own, box->width, box->height, 0);
+			logical_unflip(child, own, inner_width, inner_height, 0);
 		} else if (!child->out_of_flow) {
-			logical_box_to_physical(child, own, box->width, box->height, 1);
+			logical_box_to_physical(child, own, inner_width, inner_height, 1);
 		}
 
 		/* A child out of the flow keeps its static place and the area its parent gave it. */
 		if (child->out_of_flow)
-			logical_static_to_physical(child, own, box->width);
+			logical_static_to_physical(child, own, inner_width);
 	}
 }
 
