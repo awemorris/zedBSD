@@ -305,6 +305,7 @@ static const struct values_name values_names[] = {
 	{ "outline-width", CSS_PROP_OUTLINE_WIDTH },
 	{ "-webkit-text-stroke-width", CSS_PROP_TEXT_STROKE_WIDTH },
 	{ "-webkit-text-stroke", SHORT_TEXT_STROKE },
+	{ "-webkit-text-fill-color", CSS_PROP_TEXT_FILL_COLOR },
 	{ "outline-style", CSS_PROP_OUTLINE_STYLE },
 	{ "outline-color", CSS_PROP_OUTLINE_COLOR },
 	{ "outline-offset", CSS_PROP_OUTLINE_OFFSET },
@@ -1125,7 +1126,7 @@ static const struct values_keyword values_background_clip[] = {
 	{ "border-box", 0 },
 	{ "padding-box", 1 },
 	{ "content-box", 2 },
-	{ "text", 0 },
+	{ "text", 3 },
 	{ NULL, 0 }
 };
 
@@ -3117,6 +3118,7 @@ values_single(
 	if (property == CSS_PROP_COLOR ||
 	    property == CSS_PROP_BACKGROUND_COLOR ||
 	    property == CSS_PROP_TEXT_DECORATION_COLOR ||
+	    property == CSS_PROP_TEXT_FILL_COLOR ||
 	    property == CSS_PROP_STOP_COLOR ||
 	    (property >= CSS_PROP_BORDER_TOP_COLOR && property <= CSS_PROP_BORDER_LEFT_COLOR)) {
 		error = css_parse_color(tokens, count, &value->color);
