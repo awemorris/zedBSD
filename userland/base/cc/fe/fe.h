@@ -1753,6 +1753,11 @@ struct fe_expr *fe_sema_error(struct fe_ctx *ctx, const struct zc_loc *loc);
 int fe_builtin_parse_attributes(struct fe_ctx *ctx, struct fe_attrs *attrs);
 
 /*
+ * Reads the arguments of a GNU attribute whose name was read and adds it to attrs: 1, or 0 when it has no effect.
+ */
+int fe_builtin_parse_named_attribute(struct fe_ctx *ctx, const struct zc_loc *loc, const char *spelling, size_t length, struct fe_attrs *attrs);
+
+/*
  * Applies packed and aligned attributes to a tag.
  */
 void fe_builtin_apply_record_attrs(struct fe_ctx *ctx, struct fe_record *record, const struct fe_attrs *attrs);
@@ -1781,8 +1786,8 @@ int fe_builtin_irgen(struct fe_irgen *gen, const struct fe_expr *call, struct fe
  * The attributes of C23 6.7.13 that the front end tells apart: the standard
  * attributes, an unknown attribute without a prefix (a constraint violation
  * of 6.7.13.2p2, diagnosed with a warning and ignored), and an attribute
- * with a prefix (ignored without a diagnostic: no vendor attribute is
- * supported, 6.7.13.1p2).
+ * with a prefix (ignored without a diagnostic, 6.7.13.1p2, except gnu::name,
+ * which is read as __attribute__((name))).
  */
 enum fe_std_attr {
 	FE_ATTR_DEPRECATED,		/* deprecated, __deprecated__ (6.7.13.5) */
@@ -1793,7 +1798,8 @@ enum fe_std_attr {
 	FE_ATTR_UNSEQUENCED,		/* unsequenced, __unsequenced__ (6.7.13.8.3) */
 	FE_ATTR_REPRODUCIBLE,		/* reproducible, __reproducible__ (6.7.13.8.2) */
 	FE_ATTR_UNKNOWN,		/* any other identifier without a prefix */
-	FE_ATTR_PREFIXED		/* prefix :: identifier */
+	FE_ATTR_PREFIXED,		/* prefix :: identifier, ignored */
+	FE_ATTR_GNU			/* gnu::name or __gnu__::name that has an effect: read as __attribute__((name)) into gnu */
 };
 
 /*
@@ -1807,7 +1813,13 @@ struct fe_attr {
 	const char *name;		/* interned spelling of the attribute token, "prefix::name" for FE_ATTR_PREFIXED */
 	const char *message;		/* deprecated and nodiscard: the string of the argument clause, interned without quotes; NULL without a clause */
 	int is_noreturn_keyword;	/* FE_ATTR_NORETURN spelled _Noreturn or ___Noreturn__ (obsolescent, 6.7.13.7p2) */
+	struct fe_attrs *gnu;		/* FE_ATTR_GNU: what the attribute asks for (arena) */
 };
+
+/*
+ * Adds the attributes of from to into: flags add up, the larger alignment wins, and the later visibility and section replace the earlier.
+ */
+void fe_decl_merge_attrs(struct fe_attrs *into, const struct fe_attrs *from);
 
 /*
  * The attributes of one attribute specifier sequence: every [[ ]] in a row,
