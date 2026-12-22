@@ -1006,15 +1006,6 @@ struct alt_vector {
 };
 
 /*
- * The opcodes of the encodings the encoder does not write: the opcode byte, once the prefixes are skipped, under the mask equals the match.
- */
-struct alt_pattern {
-	const char *name;
-	unsigned mask;
-	unsigned match;
-};
-
-/*
  * Instructions in the encodings the encoder does not write, with the encoder's encodings of the same instructions worked out by hand.
  *
  * The encoder writes the one-byte forms of inc, dec, xchg with the accumulator, the ALU operations, test and the moves with an absolute address when they exist, D0 and D1 for a shift by one, CC for int 3, 83 /n ib when an immediate fits a signed byte, and the 8-bit displacement of a jump to a target it reaches.
@@ -1080,13 +1071,6 @@ static const struct alt_vector alt_vectors[] = {
 	{ "88 05 FC FF FF FF", "movb\t%al, -4", "A2 FC FF FF FF", "88 /r with ModRM 00:000:101 against A2 MOV moffs8,AL" },
 	{ "89 05 00 00 00 00", "movl\t%eax, 0", "A3 00 00 00 00", "89 /r with ModRM 00:000:101 against A3 MOV moffs32,eAX" },
 	{ "CD 03", "int\t$3", "CC", "CD ib INT imm8 with ib = 3 against CC INT3" }
-};
-
-/*
- * The opcodes of the encodings the encoder does not write, for the byte round trip: whatever decodes from random bytes with one of these opcodes and is written differently is accepted.
- */
-static const struct alt_pattern alt_patterns[] = {
-	{ "jump with a 32-bit displacement to a target the short form reaches (E9)", 0xFF, 0xE9 }
 };
 
 /*
@@ -1160,6 +1144,7 @@ static void run_roundtrip_case(const struct rt_form *form);
 static void check_alt_vectors(const struct alt_vector *vectors, size_t count, const char *group);
 static int prefixes_reordered(const unsigned char *bytes, unsigned length, const unsigned char *other, unsigned other_length);
 static const char *explain_difference(const unsigned char *bytes, unsigned length, const unsigned char *written, unsigned written_length);
+static int written_short_branch(const unsigned char *bytes, unsigned length, unsigned position, unsigned two_byte, unsigned opcode, const unsigned char *written, unsigned written_length);
 static void run_random_roundtrip_bytes(void);
 
 /*
@@ -2499,7 +2484,7 @@ prefixes_reordered(
 /*
  * Names why the bytes of a decoded instruction may differ from the bytes the encoder writes for it, or returns NULL when they are not one of the encodings the encoder does not write.
  *
- * The encodings are those whose prefixes are in another order, whose opcode is in the table of the unusual ones, the other direction of an operation between two registers, the second of the two opcodes of an x87 operation on %st with itself, a SIB byte with no index, a displacement or an immediate wider than its value needs, a register moved or pushed through ModRM, and the alias of TEST.
+ * The encodings are those whose prefixes are in another order, a jump with a long displacement to a target the short form reaches, the other direction of an operation between two registers, the second of the two opcodes of an x87 operation on %st with itself, a SIB byte with no index, a displacement or an immediate wider than its value needs, a register moved or pushed through ModRM, and the alias of TEST.
  *
  * Values referenced: [SDM2] 2.1.5 Tables 2-2 and 2-3 (ModRM, SIB and displacement), Appendix A Table A-2 (the opcodes) and Table A-6 (the groups 1, 3, 5 and 11).
  */
@@ -2544,19 +2529,17 @@ explain_difference(
 		opcode = bytes[position + 1];
 	}
 
-	/* The table of the unusual opcodes applies to the one-byte map only. */
-	if (two_byte == 0) {
-		for (index = 0;
-		     index < ZC_COUNTOF(alt_patterns);
-		     index++) {
-			if ((opcode & alt_patterns[index].mask) == alt_patterns[index].match)
-				return alt_patterns[index].name;
-		}
+	/* A jump with a long displacement to a target the short form reaches is written with the short form of the same condition and target. */
+	if (two_byte == 0 && opcode == 0xE9) {
+		if (written_short_branch(bytes, length, position, two_byte, opcode, written, written_length) != 0)
+			return "jump with a 32-bit displacement to a target the short form reaches (E9)";
+		return NULL;
 	}
-
-	/* A conditional jump with a 32-bit displacement to a target the short form reaches is written with the short form. */
-	if (two_byte != 0 && (opcode & 0xF0U) == 0x80U)
-		return "conditional jump with a 32-bit displacement to a target the short form reaches";
+	if (two_byte != 0 && (opcode & 0xF0U) == 0x80U) {
+		if (written_short_branch(bytes, length, position, two_byte, opcode, written, written_length) != 0)
+			return "conditional jump with a 32-bit displacement to a target the short form reaches";
+		return NULL;
+	}
 
 	/* INT with the count 3 is the one-byte INT3. */
 	if (two_byte == 0 && opcode == 0xCD && length == position + 2 && bytes[position + 1] == 3U)
@@ -2682,6 +2665,74 @@ explain_difference(
 
 	/* No encoding of the table. */
 	return NULL;
+}
+
+/*
+ * Tells whether written is the short form of the long jump in bytes: the same prefixes, EB for E9 or 70+cc for 0F 80+cc, and a byte displacement to the same target.  1 when it is, 0 when it is not.
+ *
+ * Values referenced: [SDM2] JMP and Jcc (EB cb, 70+cc cb, E9 cd, 0F 80+cc cd; the displacement counts from the end of the instruction).
+ */
+static int
+written_short_branch(
+	const unsigned char *bytes,
+	unsigned length,
+	unsigned position,
+	unsigned two_byte,
+	unsigned opcode,
+	const unsigned char *written,
+	unsigned written_length)
+{
+	unsigned displacement_position;
+	unsigned displacement_size;
+	unsigned short_opcode;
+	uint32_t displacement;
+	uint32_t short_displacement;
+	uint32_t mask;
+	uint32_t long_target;
+	uint32_t short_target;
+	unsigned index;
+
+	/* The short form is the same prefixes, an opcode and a byte. */
+	if (written_length != position + 2)
+		return 0;
+	if (memcmp(written, bytes, position) != 0)
+		return 0;
+	short_opcode = 0xEBU;
+	if (two_byte != 0)
+		short_opcode = 0x70U | (opcode & 0x0FU);
+	if (written[position] != short_opcode)
+		return 0;
+
+	/* The long displacement is the rest of the instruction: four bytes, or two under the operand-size prefix. */
+	displacement_position = position + 1 + two_byte;
+	if (displacement_position >= length)
+		return 0;
+	displacement_size = length - displacement_position;
+	if (displacement_size != 2 && displacement_size != 4)
+		return 0;
+	displacement = 0;
+	for (index = 0;
+	     index < displacement_size;
+	     index++)
+		displacement |= (uint32_t)bytes[displacement_position + index] << (8 * index);
+	mask = 0xFFFFFFFFU;
+	if (displacement_size == 2) {
+		mask = 0xFFFFU;
+		if ((displacement & 0x8000U) != 0)
+			displacement |= 0xFFFF0000U;
+	}
+
+	/* Both are counted from the start of the instruction, in the width of the instruction pointer. */
+	long_target = (uint32_t)length + displacement;
+	short_displacement = written[position + 1];
+	if ((short_displacement & 0x80U) != 0)
+		short_displacement |= 0xFFFFFF00U;
+	short_target = (uint32_t)written_length + short_displacement;
+	if (((long_target ^ short_target) & mask) != 0)
+		return 0;
+
+	/* Succeeded: the same jump, short. */
+	return 1;
 }
 
 /*

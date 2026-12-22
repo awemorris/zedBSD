@@ -21,9 +21,11 @@
 
 #include "paint/paint.h"
 #include "base/base.h"
+#include "base/stats.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +46,8 @@ struct scene_image {
 #define SCENE_FRAME_DEPTH	8
 
 static int scene_images(struct paint_scene *scene);
+static void scene_damage_add(const struct paint_item *item, layout_unit scroll_y, int width, int height, int *left, int *top, int *right, int *bottom);
+static int scene_damage_meets(const struct paint_item *item, layout_unit scroll_y, int left, int top, int right, int bottom);
 static int scene_resolve(const struct paint_list *list, paint_frame_lookup lookup, void *context, struct paint_drawing *drawing,
     const int *faces, layout_unit dx, layout_unit dy, unsigned depth, uint32_t pin, int frame_ok);
 static int scene_face(struct paint_drawing *drawing, const struct paint_scene *scene, int face);
@@ -77,6 +81,9 @@ paint_scene_make(
 	scene->list = *list;
 	paint_list_init(list);
 	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
+	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
+	scene->renewable = scene->list.frames.count == 0;
+	scene->partial = 1;
 
 	/* The images its items draw, held and copied. */
 	error = scene_images(scene);
@@ -84,6 +91,10 @@ paint_scene_make(
 		paint_scene_release(scene);
 		return error;
 	}
+
+	/* Only a scene that may be renewed is drawn again in part. */
+	if (!scene->renewable)
+		scene->partial = 0;
 
 	/* The font files the glyphs are drawn from, face by face. */
 	for (face = 0; face < TEXT_FACES; face++)
@@ -126,14 +137,280 @@ paint_scene_release(
 		img_hold_release(*hold);
 	}
 	wb_vector_release(&scene->holds);
+	wb_vector_release(&scene->live);
 
 	/* The font files. */
 	for (face = 0; face < TEXT_FACES; face++)
 		text_bytes_release(scene->faces[face]);
 
-	/* The list, its frames' documents with it. */
+	/* The list, its frames' documents with it, and the scene it shares them with. */
 	paint_release(&scene->list);
+	paint_scene_release(scene->base);
 	free(scene);
+}
+
+/*
+ * Makes a scene of the same items as old, a scene the page renews in place
+ * of painting its list again when only the pixels of its canvases and
+ * videos changed: each live image item takes the picture its record has
+ * now (held), every other item is old's as it was.  The new scene holds
+ * the scene whose arena, frames and pins it shares.  Called on the thread
+ * of the page, whose records the live items were copied from and which
+ * still stand (the layout the list was made of stands).  Reports 0 (with
+ * *out NULL when no picture changed since old took it: old stands as it
+ * is), EAGAIN when old may not be renewed or a picture is no longer of the
+ * shape the list has (the page paints its list again), or ENOMEM.
+ */
+int
+paint_scene_renew(
+	const struct paint_scene *old,
+	const struct text_system *text,
+	struct paint_scene **out)
+{
+	const struct paint_scene_live *live;
+	const struct img_bitmap *source;
+	struct paint_scene *scene;
+	struct paint_item *item;
+	struct img_bitmap *copy;
+	struct img_hold *hold;
+	size_t bytes;
+	size_t index;
+	int changed;
+	int face;
+	int error;
+
+	/* Only a scene without frames painted in or video holes, whose pictures keep their shape. */
+	*out = NULL;
+	if (!old->renewable)
+		return EAGAIN;
+	changed = 0;
+	for (index = 0; index < old->live.count; index++) {
+		live = wb_vector_at(&old->live, index);
+		item = wb_vector_at(&old->list.items, live->index);
+		source = live->source;
+		if (source->width != item->image->width || source->height != item->image->height ||
+		    source->layer != item->image->layer || (source->pixels == NULL) != (item->image->pixels == NULL))
+			return EAGAIN;
+		if (source->serial != item->image->serial || source->pixels != item->image->pixels)
+			changed = 1;
+	}
+
+	/* No live picture changed (what changed is not in the list, such as a canvas it does not show): old stands. */
+	if (!changed)
+		return 0;
+
+	/* The scene: old's place, its items copied, sharing the root scene. */
+	scene = calloc(1, sizeof(*scene));
+	if (scene == NULL)
+		return ENOMEM;
+	scene->refs = 1U;
+	paint_list_init(&scene->list);
+	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
+	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
+	scene->renewable = 1;
+	scene->partial = old->partial;
+	scene->backdrops = old->backdrops;
+	scene->base = old->base != NULL ? old->base : (struct paint_scene *)old;
+	paint_scene_retain(scene->base);
+	scene->list.canvas_color = old->list.canvas_color;
+	scene->list.width = old->list.width;
+	scene->list.height = old->list.height;
+	scene->list.canvas_set = old->list.canvas_set;
+	scene->list.pin_flags = old->list.pin_flags;
+	scene->list.pins = old->list.pins;
+	scene->list.pin_count = old->list.pin_count;
+	for (face = 0; face < TEXT_FACES; face++)
+		scene->faces[face] = text_face_bytes(text, face);
+	bytes = old->list.items.count * sizeof(struct paint_item);
+	if (bytes != 0) {
+		scene->list.items.items = malloc(bytes);
+		if (scene->list.items.items == NULL) {
+			paint_scene_release(scene);
+			return ENOMEM;
+		}
+		memcpy(scene->list.items.items, old->list.items.items, bytes);
+		scene->list.items.count = old->list.items.count;
+		scene->list.items.capacity = old->list.items.count;
+	}
+	scene->list.stats_bytes = bytes;
+	wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)bytes);
+
+	/* Each live item: the record as the page has it now, held. */
+	error = 0;
+	for (index = 0; index < old->live.count && error == 0; index++) {
+		live = wb_vector_at(&old->live, index);
+		item = wb_vector_at(&scene->list.items, live->index);
+		copy = wb_arena_alloc(&scene->list.arena, sizeof(*copy));
+		if (copy == NULL) {
+			error = ENOMEM;
+			break;
+		}
+		hold = img_hold_retain(live->source);
+		if (hold != NULL) {
+			error = wb_vector_push(&scene->holds, &hold);
+			if (error != 0) {
+				img_hold_release(hold);
+				break;
+			}
+		}
+		*copy = *live->source;
+		copy->hold = NULL;
+		item->image = copy;
+		error = wb_vector_push(&scene->live, live);
+	}
+	if (error != 0) {
+		paint_scene_release(scene);
+		return error;
+	}
+
+	/* Succeeded: the scene points at nothing the page changes. */
+	*out = scene;
+	return 0;
+}
+
+/*
+ * Finds the part of a picture of drawn that scene draws otherwise, scene
+ * drawn at the same scroll into a target of a size: scene is drawn's or
+ * one renewed from the same list (the same items), and differs from it
+ * only in the pictures of its live images.  Reports 1 with the part
+ * (empty when nothing differs), or 0 when scene must be drawn whole: another
+ * list, a scene not drawn in part, other faces, a picture whose change shows
+ * beyond its rectangle, or a backdrop over the part (which reads what is
+ * drawn around it).
+ */
+int
+paint_scene_damage(
+	const struct paint_scene *drawn,
+	const struct paint_scene *scene,
+	const struct paint_scroll *scroll,
+	int width,
+	int height,
+	struct paint_clip *damage)
+{
+	const struct paint_scene_live *live;
+	const struct paint_item *before;
+	const struct paint_item *item;
+	layout_unit item_scroll;
+	size_t index;
+	int left;
+	int top;
+	int right;
+	int bottom;
+	int face;
+
+	/* The same list, drawn in part, on the same faces. */
+	if (!scene->partial || !drawn->partial)
+		return 0;
+	if ((drawn->base != NULL ? drawn->base : drawn) != (scene->base != NULL ? scene->base : scene))
+		return 0;
+	if (drawn->list.items.count != scene->list.items.count || drawn->live.count != scene->live.count)
+		return 0;
+	for (face = 0; face < TEXT_FACES; face++) {
+		if (drawn->faces[face] != scene->faces[face])
+			return 0;
+	}
+
+	/* The rectangles of the live images whose picture changed, together. */
+	left = width;
+	top = height;
+	right = 0;
+	bottom = 0;
+	for (index = 0; index < scene->live.count; index++) {
+		live = wb_vector_at(&scene->live, index);
+		item = wb_vector_at(&scene->list.items, live->index);
+		before = wb_vector_at(&drawn->list.items, live->index);
+		if (item->image == before->image || (item->image->serial == before->image->serial && item->image->pixels == before->image->pixels))
+			continue;
+		if (live->spread)
+			return 0;
+		item_scroll = paint_item_scroll(scroll, item);
+		scene_damage_add(item, item_scroll, width, height, &left, &top, &right, &bottom);
+	}
+
+	/* A backdrop over the part reads what is drawn around it. */
+	if (left < right && top < bottom && scene->backdrops) {
+		for (index = 0; index < scene->list.items.count; index++) {
+			item = wb_vector_at(&scene->list.items, index);
+			if (item->kind == PAINT_BACKDROP && scene_damage_meets(item, paint_item_scroll(scroll, item), left, top, right, bottom))
+				return 0;
+		}
+	}
+
+	/* The part, on whole pixels (none when nothing changed). */
+	memset(damage, 0, sizeof(*damage));
+	if (left >= right || top >= bottom)
+		return 1;
+	damage->left = (float)left;
+	damage->top = (float)top;
+	damage->right = (float)right;
+	damage->bottom = (float)bottom;
+	damage->pixel_left = left;
+	damage->pixel_top = top;
+	damage->pixel_right = right;
+	damage->pixel_bottom = bottom;
+	return 1;
+}
+
+/* Grows a part by the pixels an item's rectangle touches, inside the target. */
+static void
+scene_damage_add(
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	int width,
+	int height,
+	int *left,
+	int *top,
+	int *right,
+	int *bottom)
+{
+	float first_x;
+	float first_y;
+	float last_x;
+	float last_y;
+
+	/* The pixels the rectangle crosses, cut to the target. */
+	first_x = floorf(layout_to_px(item->x));
+	first_y = floorf(layout_to_px(item->y - scroll_y));
+	last_x = ceilf(layout_to_px(item->x + item->width));
+	last_y = ceilf(layout_to_px(item->y - scroll_y + item->height));
+	if (first_x < 0.0f)
+		first_x = 0.0f;
+	if (first_y < 0.0f)
+		first_y = 0.0f;
+	if (last_x > (float)width)
+		last_x = (float)width;
+	if (last_y > (float)height)
+		last_y = (float)height;
+	if (first_x >= last_x || first_y >= last_y)
+		return;
+
+	/* The part grown by them. */
+	if ((int)first_x < *left)
+		*left = (int)first_x;
+	if ((int)first_y < *top)
+		*top = (int)first_y;
+	if ((int)last_x > *right)
+		*right = (int)last_x;
+	if ((int)last_y > *bottom)
+		*bottom = (int)last_y;
+}
+
+/* Tells whether an item's rectangle touches a part. */
+static int
+scene_damage_meets(
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	int left,
+	int top,
+	int right,
+	int bottom)
+{
+	/* Apart on an axis, or not. */
+	if (layout_to_px(item->x + item->width) <= (float)left || layout_to_px(item->x) >= (float)right)
+		return 0;
+	if (layout_to_px(item->y - scroll_y + item->height) <= (float)top || layout_to_px(item->y - scroll_y) >= (float)bottom)
+		return 0;
+	return 1;
 }
 
 /*
@@ -150,8 +427,10 @@ scene_images(
 	struct paint_item *item;
 	struct img_hold *hold;
 	struct img_bitmap *copy;
+	struct paint_scene_live live;
 	size_t capacity;
 	size_t index;
+	size_t groups;
 	int error;
 
 	/* The table, at least twice as large as the items, a power of two. */
@@ -164,12 +443,39 @@ scene_images(
 
 	/* Each image item, its bitmap copied once. */
 	error = 0;
+	groups = 0;
 	for (index = 0; index < scene->list.items.count; index++) {
 		item = wb_vector_at(&scene->list.items, index);
 
-		/* A video item has no image: the picture it stands for is not the scene's. */
+		/* The groups the item is in, and the backdrops (both for a drawing in part). */
+		if (item->kind == PAINT_GROUP)
+			groups++;
+		if (item->kind == PAINT_GROUP_END && groups != 0)
+			groups--;
+		if (item->kind == PAINT_BACKDROP)
+			scene->backdrops = 1;
+
+		/* A video item has no image: the picture it stands for is not the scene's (nor can a renewed scene follow it). */
+		if (item->kind == PAINT_VIDEO) {
+			scene->renewable = 0;
+			scene->partial = 0;
+		}
 		if (item->kind == PAINT_VIDEO || item->image == NULL)
 			continue;
+
+		/* A layer's hole is not drawn in part. */
+		if (item->image->layer != 0)
+			scene->partial = 0;
+
+		/* A live item: the record it was copied from, for a renewed scene to read again. */
+		if (item->live) {
+			live.index = index;
+			live.source = item->image;
+			live.spread = groups != 0;
+			error = wb_vector_push(&scene->live, &live);
+			if (error != 0)
+				break;
+		}
 
 		/* An image of an arena lives as long as the list; one that has its size and no pixels yet is copied (the page puts them into its own record later, while the scene is drawn). */
 		if (item->image->hold == NULL && (item->image->pixels != NULL || item->image->layer != 0))

@@ -661,6 +661,9 @@ struct page {
 	uint32_t media_next_source;
 	uint32_t media_generation;
 	uint32_t painted_media;
+	/* The pictures the videos drew into their bitmaps since (a count), and the count when the display list was last made or its scene renewed. */
+	uint32_t media_picture_generation;
+	uint32_t painted_media_picture;
 	/* The canvases drawn on since the page was laid out (a count), and the count when the display list was last made. */
 	uint32_t canvas_generation;
 	uint32_t painted_canvas;
@@ -1231,6 +1234,9 @@ int page_image_host(void *context, struct dom_element *element, int restart, str
 int page_images_inserted(struct page *page, struct dom_node *node);
 int page_image_parsed(void *context, struct dom_element *element);
 void page_canvas_changed(void *context, struct dom_element *element, int resized);
+int page_paint_pixels_only(const struct page *page);
+void page_paint_pixels_taken(struct page *page);
+void page_paint_pixels_same(struct page *page);
 const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *element, unsigned *flags);
 struct text_system *page_text_system(void *context);
 int page_images_checkpoint(struct page *page);

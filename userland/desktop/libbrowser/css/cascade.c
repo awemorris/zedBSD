@@ -998,6 +998,7 @@ static int cascade_animation_held_key(const struct css_style *style, int propert
 static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
 static int cascade_length_add(const struct css_length *below, struct css_length *length);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
+static int cascade_border_image_gradient_only(const struct css_border_image *kept, const struct css_border_image *image);
 
 /*
  * Whether a script reads a style without the animation filters and tracks
@@ -1024,6 +1025,8 @@ static void cascade_work_release(struct cascade_work *work);
 static const struct css_try_rule *cascade_try_rule(const struct css_engine *engine, const struct vm_string *name, const void *tree);
 static void cascade_anchor(struct css_engine *engine, struct css_style *style, int property, const struct css_anchor_expr *expr);
 static const struct css_grid_areas *cascade_keep_areas(struct css_engine *engine, const struct css_grid_areas *areas);
+static const struct css_quotes *cascade_keep_quotes(struct css_engine *engine, const struct css_quotes *quotes);
+static const struct css_counter_list *cascade_keep_counters(struct css_engine *engine, const struct css_value *value);
 static const struct css_content *cascade_keep_content(struct css_engine *engine, const struct css_content *content);
 static float cascade_font_size(struct css_engine *engine, const struct css_value *value, float parent_size);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
@@ -1517,6 +1520,22 @@ css_engine_names_generated_attribute(
 	}
 
 	/* No sheet's attr() names it. */
+	return 0;
+}
+
+/* Tells whether a sheet of the author's writes a counter or a quote (the user agent's own do not count). */
+int
+css_engine_orders_content(
+	const struct css_engine *engine)
+{
+	const struct cascade_sheet *entry;
+	size_t sheet;
+
+	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		entry = wb_vector_at(&engine->sheets, sheet);
+		if (entry->sheet->origin != CSS_ORIGIN_USER_AGENT && entry->sheet->orders_content)
+			return 1;
+	}
 	return 0;
 }
 
@@ -2948,10 +2967,10 @@ css_style_makes_context(
 /*
  * Tells whether two styles of an element (the one kept and the one that
  * takes its place) differ only in what is painted of the element's own box
- * and not in what any box is made of: the background color, the place and
- * size of the background's one layer, a gradient that is the background (the
- * layout reads only whether there is one; it is drawn of the style each time)
- * unless there are more layers, the border colors, the outline color
+ * and not in what any box is made of: the background color, the places and
+ * sizes of the background's layers, the gradients of the layers, of the mask
+ * and of the border image that have one in both (the layout reads only
+ * whether there is one; they are drawn of the style each time), the border colors, the outline color
  * and offset, the corner radii, the box shadows and the opacity, the place
  * of a replaced element's content, the text decoration's color, and the custom properties
  * with them (they reach a box only through the properties that use them);
@@ -3027,9 +3046,13 @@ css_style_paint_only(
 	if (cascade_background_places_only(kept->background_more, style->background_more))
 		mixed.background_more = kept->background_more;
 
-	/* A gradient, when both have one of the background's one layer (a currentcolor one follows the color): the layout reads only whether there is one. */
-	if (kept->background_gradient != NULL && style->background_gradient != NULL && kept->background_more == NULL && style->background_more == NULL)
+	/* A gradient of the background's first layer, of the mask or of the border image, when both have one (a currentcolor one follows the color): the layout reads only whether there is one. */
+	if (kept->background_gradient != NULL && style->background_gradient != NULL)
 		mixed.background_gradient = kept->background_gradient;
+	if (kept->mask_gradient != NULL && style->mask_gradient != NULL)
+		mixed.mask_gradient = kept->mask_gradient;
+	if (cascade_border_image_gradient_only(kept->border_image, style->border_image))
+		mixed.border_image = kept->border_image;
 
 	/* A transform that changes, when both have one (the box contains the boxes out of the flow inside it either way). */
 	if (!css_style_transform_same(kept, style)) {
@@ -3049,7 +3072,10 @@ css_style_paint_only(
 	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
 }
 
-/* Whether two lists of background layers, both there, differ at most in the places and sizes of the layers (which only the painter reads). */
+/*
+ * Whether two lists of background layers, both there, differ at most in the places and sizes of the layers and in the
+ * gradients of layers that have one in both (which only the painter reads: the layout reads only whether there is one).
+ */
 static int
 cascade_background_places_only(
 	const struct css_background_more *kept,
@@ -3057,6 +3083,7 @@ cascade_background_places_only(
 {
 	struct css_background_more placed;
 	int list;
+	int slot;
 
 	if (kept == NULL || more == NULL || kept == more)
 		return 0;
@@ -3066,7 +3093,26 @@ cascade_background_places_only(
 	memcpy(placed.position, kept->position, sizeof(placed.position));
 	memcpy(placed.size_keyword, kept->size_keyword, sizeof(placed.size_keyword));
 	memcpy(placed.size, kept->size, sizeof(placed.size));
+	for (slot = 0; slot < CSS_BACKGROUND_LAYERS; slot++) {
+		if (placed.gradient[slot] != NULL && kept->gradient[slot] != NULL)
+			placed.gradient[slot] = kept->gradient[slot];
+	}
 	return memcmp(&placed, kept, sizeof(placed)) == 0;
+}
+
+/* Whether two border images, both there, differ only in their gradients, both there (which only the painter reads). */
+static int
+cascade_border_image_gradient_only(
+	const struct css_border_image *kept,
+	const struct css_border_image *image)
+{
+	struct css_border_image painted;
+
+	if (kept == NULL || image == NULL || kept == image || kept->gradient == NULL || image->gradient == NULL)
+		return 0;
+	painted = *image;
+	painted.gradient = kept->gradient;
+	return memcmp(&painted, kept, sizeof(painted)) == 0;
 }
 
 /*
@@ -3747,6 +3793,7 @@ cascade_compute(
 		style->visibility = parent->visibility;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
+		style->quotes = parent->quotes;
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
 		style->text_stroke_width = parent->text_stroke_width;
 		style->text_fill_color = parent->text_fill_color;
@@ -12414,6 +12461,7 @@ cascade_apply(
 		    property == CSS_PROP_BORDER_COLLAPSE ||
 		    property == CSS_PROP_CAPTION_SIDE ||
 		    property == CSS_PROP_LIST_STYLE_TYPE ||
+		    property == CSS_PROP_QUOTES ||
 		    property == CSS_PROP_LIST_STYLE_POSITION)
 			inherited = 1;
 
@@ -13228,6 +13276,21 @@ cascade_apply(
 
 		/* The content is set. */
 		break;
+	case CSS_PROP_QUOTES:
+		/* auto is NULL; none is a list without strings. */
+		style->quotes = NULL;
+		if (value->kind == CSS_VALUE_QUOTES && value->quotes != NULL)
+			style->quotes = cascade_keep_quotes(engine, value->quotes);
+		break;
+	case CSS_PROP_COUNTER_RESET:
+		style->counter_reset = cascade_keep_counters(engine, value);
+		break;
+	case CSS_PROP_COUNTER_INCREMENT:
+		style->counter_increment = cascade_keep_counters(engine, value);
+		break;
+	case CSS_PROP_COUNTER_SET:
+		style->counter_set = cascade_keep_counters(engine, value);
+		break;
 	default:
 		break;
 	}
@@ -13286,6 +13349,18 @@ cascade_inherit(
 	case CSS_PROP_CONTENT:
 		style->content_kind = parent->content_kind;
 		style->content = parent->content;
+		break;
+	case CSS_PROP_QUOTES:
+		style->quotes = parent->quotes;
+		break;
+	case CSS_PROP_COUNTER_RESET:
+		style->counter_reset = parent->counter_reset;
+		break;
+	case CSS_PROP_COUNTER_INCREMENT:
+		style->counter_increment = parent->counter_increment;
+		break;
+	case CSS_PROP_COUNTER_SET:
+		style->counter_set = parent->counter_set;
 		break;
 	case CSS_PROP_FLEX_DIRECTION:
 		style->flex_direction = parent->flex_direction;
@@ -14837,10 +14912,79 @@ cascade_animation_paints(
 	return 0;
 }
 
+/* The length properties the motions' table has a transition channel for, by the names it knows them. */
+static const struct {
+	int property;
+	const char *name;
+} cascade_motion_lengths[] = {
+	{ CSS_PROP_WIDTH, "width" },
+	{ CSS_PROP_HEIGHT, "height" },
+	{ CSS_PROP_MIN_WIDTH, "min-width" },
+	{ CSS_PROP_MAX_WIDTH, "max-width" },
+	{ CSS_PROP_MIN_HEIGHT, "min-height" },
+	{ CSS_PROP_MAX_HEIGHT, "max-height" },
+	{ CSS_PROP_MARGIN_TOP, "margin-top" },
+	{ CSS_PROP_MARGIN_RIGHT, "margin-right" },
+	{ CSS_PROP_MARGIN_BOTTOM, "margin-bottom" },
+	{ CSS_PROP_MARGIN_LEFT, "margin-left" },
+	{ CSS_PROP_PADDING_TOP, "padding-top" },
+	{ CSS_PROP_PADDING_RIGHT, "padding-right" },
+	{ CSS_PROP_PADDING_BOTTOM, "padding-bottom" },
+	{ CSS_PROP_PADDING_LEFT, "padding-left" },
+	{ CSS_PROP_TOP, "top" },
+	{ CSS_PROP_RIGHT, "right" },
+	{ CSS_PROP_BOTTOM, "bottom" },
+	{ CSS_PROP_LEFT, "left" }
+};
+
+/*
+ * The bits of css_motions_animation_apply's masks for the channels an @keyframes rule gives (a logical property by its physical side)
+ * that the clock does not mark: the lengths, which the cascade mixes after the clock, and the opacity, transform, translate and scale an
+ * !important declaration holds, which the animation leaves.  A transition neither follows them nor starts on them while it has an effect.
+ */
+static int
+cascade_animation_given_mask(
+	const struct css_engine *engine,
+	const struct css_style *style,
+	const struct css_keyframes_rule *rule)
+{
+	size_t index;
+	size_t declaration;
+	size_t at;
+	int property;
+	int channel;
+	int mask;
+
+	mask = 0;
+	for (index = 0; index < rule->frame_count; index++) {
+		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
+			property = cascade_margin_property(rule->frames[index].declarations[declaration].property, style->writing_mode,
+			    style->direction, style->writing_sideways);
+			if (property == CSS_PROP_OPACITY || cascade_animation_channel_of(property) >= 0) {
+				if (!cascade_animation_held(engine, style, property))
+					continue;
+				mask |= property == CSS_PROP_OPACITY ? CSS_MOTION_OPACITY_MASK : 1 << cascade_animation_channel_of(property);
+				continue;
+			}
+			for (at = 0; at < sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]); at++) {
+				if (cascade_motion_lengths[at].property == property)
+					break;
+			}
+			if (at == sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]))
+				continue;
+			channel = css_motion_channel(cascade_motion_lengths[at].name);
+			if (channel >= 0)
+				mask |= 1 << channel;
+		}
+	}
+	return mask;
+}
+
 /*
  * Applies the opacity and the transform, translate and scale an @keyframes animation (the index of its name) gives by the page's
  * clock (the table of the element's motions keeps when the animation began), and tells the table whether the page is to go on asking
  * for frames.  *got gets whether the animation has an effect now and *progress where it is (for the properties the caller mixes).
+ * The lengths it gives are marked to the table too, which the caller mixes, and the channels an !important declaration holds.
  * Returns 0, changing nothing, when it could not (no memory).
  */
 static int
@@ -14882,6 +15026,8 @@ cascade_animation_clocked(
 	}
 	if (*got && cascade_animation_opacity(engine, style, parent, rule, animation, scratch, *progress))
 		mask |= CSS_MOTION_OPACITY_MASK;
+	if (*got)
+		mask |= cascade_animation_given_mask(engine, style, rule);
 	css_motions_animation_apply(engine->motions, element, index, mask, moves);
 	free(work);
 	return 1;
@@ -14936,6 +15082,10 @@ cascade_animation_group(
 	case CSS_PROP_DIRECTION:
 	case CSS_PROP_WRITING_MODE:
 	case CSS_PROP_CONTENT:
+	case CSS_PROP_QUOTES:
+	case CSS_PROP_COUNTER_RESET:
+	case CSS_PROP_COUNTER_INCREMENT:
+	case CSS_PROP_COUNTER_SET:
 	case CSS_PROP_TEXT_ORIENTATION:
 	case CSS_PROP_ZOOM:
 	case CSS_PROP_VIEW_TRANSITION_NAME:
@@ -16218,6 +16368,13 @@ cascade_animation(
 
 	/* Only animations with a name. */
 	if (cascade_animation_suppressed || !css_style_animates(style))
+		return;
+
+	/*
+	 * An element of no display runs none: its style is the one without them, and no clock begins for it (one below such an element is
+	 * computed with them at their start, as nothing runs its clocks there).
+	 */
+	if (style->display == CSS_DISPLAY_NONE)
 		return;
 
 	/* The last @keyframes rule of each name (an animation without one has no effect). */
@@ -18082,6 +18239,45 @@ cascade_keep_content(
 	made.count = content->count;
 
 	/* Succeeded: the list lives as long as the engine. */
+	return cascade_keep(engine, &made, sizeof(made));
+}
+
+/* Keeps a quotes value in the engine's arena (one copy of each distinct value); NULL when there is no memory. */
+static const struct css_quotes *
+cascade_keep_quotes(
+	struct css_engine *engine,
+	const struct css_quotes *quotes)
+{
+	struct css_quotes made;
+	size_t index;
+
+	/* Rebuilt field by field so the bytes compared for a copy kept before hold no padding. */
+	memset(&made, 0, sizeof(made));
+	made.count = quotes->count > CSS_QUOTE_STRINGS ? CSS_QUOTE_STRINGS : quotes->count;
+	for (index = 0; index < made.count; index++)
+		made.strings[index] = quotes->strings[index];
+	return cascade_keep(engine, &made, sizeof(made));
+}
+
+/* Keeps the counter list of a declared value (NULL for none) in the engine's arena (one copy of each distinct list). */
+static const struct css_counter_list *
+cascade_keep_counters(
+	struct css_engine *engine,
+	const struct css_value *value)
+{
+	struct css_counter_list made;
+	size_t index;
+
+	if (value->kind != CSS_VALUE_COUNTERS || value->counters == NULL || value->counters->count == 0)
+		return NULL;
+
+	/* Rebuilt field by field so the bytes compared for a copy kept before hold no padding. */
+	memset(&made, 0, sizeof(made));
+	made.count = value->counters->count > CSS_COUNTER_OPS ? CSS_COUNTER_OPS : value->counters->count;
+	for (index = 0; index < made.count; index++) {
+		made.ops[index].name = value->counters->ops[index].name;
+		made.ops[index].value = value->counters->ops[index].value;
+	}
 	return cascade_keep(engine, &made, sizeof(made));
 }
 

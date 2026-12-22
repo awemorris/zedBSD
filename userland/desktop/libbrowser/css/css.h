@@ -1093,6 +1093,28 @@ struct css_content {
 	size_t count;
 };
 
+/* The most operations a counter-reset, counter-increment or counter-set keeps, and the most strings a quotes keeps. */
+#define CSS_COUNTER_OPS 8
+#define CSS_QUOTE_STRINGS 16
+
+/* One counter operation: the counter's name (a string of the style engine's heap, compared by its text) and the number it is reset to, incremented by or set to. */
+struct css_counter_op {
+	struct vm_string *name;
+	int value;
+};
+
+/* The operations of one counter-reset, counter-increment or counter-set, in order. */
+struct css_counter_list {
+	size_t count;
+	struct css_counter_op ops[CSS_COUNTER_OPS];
+};
+
+/* A quotes value: the strings in pairs (open, close) from the outermost; count 0 is none. */
+struct css_quotes {
+	size_t count;
+	struct vm_string *strings[CSS_QUOTE_STRINGS];
+};
+
 /*
  * The layers of a multiple background beyond the first, with the lists they
  * come from.
@@ -1569,6 +1591,11 @@ struct css_style {
 	 */
 	int content_kind;
 	const struct css_content *content;
+	/* quotes (NULL is auto), and the counter lists (NULL is none), in the engine's arena. */
+	const struct css_quotes *quotes;
+	const struct css_counter_list *counter_reset;
+	const struct css_counter_list *counter_increment;
+	const struct css_counter_list *counter_set;
 	int pseudo_elements;
 	/*
 	 * For an element: a sum that tells which rules for its pseudo-elements match it (it differs
@@ -1761,6 +1788,7 @@ int css_engine_create(struct css_engine **engine, struct vm_heap *heap);
 void css_engine_set_visited_lookup(struct css_engine *engine, int (*lookup)(void *, struct dom_element *), void *context);
 void css_engine_destroy(struct css_engine *engine);
 int css_engine_add_sheet(struct css_engine *engine, const uint16_t *units, size_t length);
+int css_engine_orders_content(const struct css_engine *engine);
 int css_engine_add_sheet_origin(struct css_engine *engine, const uint16_t *units, size_t length, int origin);
 int css_engine_add_parsed(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
 int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);

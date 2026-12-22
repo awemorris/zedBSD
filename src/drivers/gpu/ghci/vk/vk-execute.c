@@ -351,7 +351,8 @@ struct event_write {
  * a multiview pass began (view_state, which each view starts from), the
  * hardware tables of the bind being made, the events written, and the
  * first error, which refuses the submission.  waits_in_pass says that
- * the conversion met a wait for events inside a render pass, and
+ * the conversion met a wait for events inside a render pass (or an
+ * execute of secondary buffers inside one), and
  * buffer_waits that the primary buffer being converted has one (its
  * end's conversion found it).  quiet says that the log
  * shows nothing of it (the conversion at the end of a command buffer),
@@ -1598,12 +1599,16 @@ bind_pipeline(
 	uint32_t point;
 	uint64_t identity;
 
-	/* The bind point and the pipeline, of the session and of that kind. */
+	/* The bind point and the pipeline, of the session and the device and of that kind (its code is in its device's heap). */
 	point = read32(reader);
 	identity = read64(reader);
 	object = ghci_vk_object_find(exec->session, GHCI_VK_PIPELINE, identity);
 	if (object == NULL || object->as.pipeline == NULL || object->as.pipeline->bind_point != point) {
 		refuse(exec, EINVAL, "a bind of a pipeline the session does not have");
+		return;
+	}
+	if (object->device != exec->device) {
+		refuse(exec, EINVAL, "a bind of another device's pipeline");
 		return;
 	}
 	if (point != (uint32_t)VK_PIPELINE_BIND_POINT_GRAPHICS && point != (uint32_t)VK_PIPELINE_BIND_POINT_COMPUTE) {
@@ -4495,9 +4500,10 @@ clear_byte_srgb(
  * end of the recording asks only what the recording decides: the
  * submission's conversion asks the rest again.  The colour is the words
  * of a VkClearColorValue (floats).
- * Returns 1 when the bytes are written, or would be by a submission (the
- * pass loads the attachment and no draw is needed), or 0 for any other
- * case (the clear draw runs).
+ * Returns 1 when the bytes are written (the pass loads the attachment
+ * and no draw is needed), or 0 for any other case (the clear draw runs),
+ * the conversion at the end of the recording included (host_cleared then
+ * says that a submission may write them).
  */
 static int
 host_color_clear(
@@ -4508,7 +4514,6 @@ host_color_clear(
 	const uint32_t *value)
 {
 	const struct ghci_vk_framebuffer *framebuffer;
-	struct ghci_vk_object *image;
 	struct ghci_vk_object *memory;
 	struct ghci_allocation *allocation;
 	uint8_t pixel[4];
@@ -4562,11 +4567,10 @@ host_color_clear(
 	if (view->width != framebuffer->width || view->height != framebuffer->height || view->layers != 1U)
 		return 0;
 
-	/* The image's memory is host memory with the processor's view of it. */
-	image = ghci_vk_object_find(exec->session, GHCI_VK_IMAGE, view->image);
-	if (image == NULL || image->as.image.memory == 0U)
+	/* The view's memory (the one its address is in, not freed) is host memory with the processor's view of it. */
+	if (view->gone || view->memory == 0U)
 		return 0;
-	memory = ghci_vk_object_find(exec->session, GHCI_VK_MEMORY, image->as.image.memory);
+	memory = ghci_vk_object_find(exec->session, GHCI_VK_MEMORY, view->memory);
 	if (memory == NULL || memory->as.memory.mapping == NULL || memory->as.memory.allocation == NULL)
 		return 0;
 	allocation = memory->as.memory.allocation;
@@ -4602,13 +4606,15 @@ host_color_clear(
 	/*
 	 * The conversion at the end of the recording writes nothing: the
 	 * image may be shown or drawn into until a submission runs.  It
-	 * makes the packets a submission would (the pass loads the
-	 * attachment), and keeps the buffer from being baked, so that every
-	 * submission converts it again and writes the clear.
+	 * keeps the buffer from being baked, so that every submission
+	 * converts it again and asks again, and makes the packets of the
+	 * clear draw, which a submission places when its device's earlier
+	 * work has not passed: the draw's program and temporary memory are
+	 * made ready with the rest.
 	 */
 	exec->host_cleared = 1;
 	if (exec->quiet)
-		return 1;
+		return 0;
 
 	/* The first row pixel by pixel, the others as copies of it. */
 	row = allocation->view + offset;
@@ -4633,24 +4639,20 @@ static int
 device_busy(
 	struct exec *exec)
 {
-	struct ghci_ticket last;
 	unsigned long irq;
-	int submitted;
+	int busy;
 
-	/* The device's last ticket, under the interrupt's lock. */
+	/* The device's last ticket and its state, in one section of the interrupt's lock. */
+	busy = 0;
 	irq = spin_lock_irqsave(&exec->session->device->irq_lock);
 
-	last = exec->device->last;
-	submitted = exec->device->submitted;
+	if (exec->device->submitted && ghci_cp_ticket_locked(exec->session->device, &exec->device->last) == GHCI_TICKET_PENDING)
+		busy = 1;
 
 	spin_unlock_irqrestore(&exec->session->device->irq_lock, irq);
 
-	/* Nothing placed, or placed and passed (or ended by a reset). */
-	if (!submitted || ghci_cp_ticket(exec->session->device, &last) != GHCI_TICKET_PENDING)
-		return 0;
-
-	/* Succeeded: still to run. */
-	return 1;
+	/* Succeeded: 1 while still to run, 0 for nothing placed, or placed and passed (or ended by a reset). */
+	return busy;
 }
 
 /*
@@ -6615,7 +6617,7 @@ event_write(
 	uint32_t index;
 	int error;
 
-	/* The event, of the session, outside a render pass. */
+	/* The event, of the session and the device (its word is in its device's heap), outside a render pass. */
 	identity = read64(reader);
 	(void)read32(reader);
 	if (reader->error != 0)
@@ -6627,6 +6629,10 @@ event_write(
 	object = ghci_vk_object_find(exec->session, GHCI_VK_EVENT, identity);
 	if (object == NULL) {
 		refuse(exec, EINVAL, "a set of an event the session does not have");
+		return;
+	}
+	if (object->device != exec->device) {
+		refuse(exec, EINVAL, "a set of another device's event");
 		return;
 	}
 
@@ -6716,6 +6722,10 @@ wait_events(
 		object = ghci_vk_object_find(exec->session, GHCI_VK_EVENT, identities[index]);
 		if (object == NULL) {
 			refuse(exec, EINVAL, "a wait for an event the session does not have");
+			return;
+		}
+		if (object->device != exec->device) {
+			refuse(exec, EINVAL, "a wait for another device's event");
 			return;
 		}
 		for (at = 0U; at < exec->event_count; at++) {
@@ -6821,9 +6831,13 @@ query(
 		first += exec->pass.ordinal;
 	}
 
-	/* A pool of the session and queries in it. */
+	/* A pool of the session and the device (its slots are in its device's memory) and queries in it. */
 	if (object == NULL || first > object->as.query_pool.count || count > object->as.query_pool.count - first) {
 		refuse(exec, EINVAL, "a query of a pool the session does not have, or past it");
+		return;
+	}
+	if (object->device != exec->device) {
+		refuse(exec, EINVAL, "a query of another device's pool");
 		return;
 	}
 	pool = &object->as.query_pool;
@@ -6996,6 +7010,14 @@ execute_commands(
 			refuse(exec, EINVAL, "an execute within a secondary buffer");
 			return;
 		}
+
+		/*
+		 * In a render pass: the secondary buffer may be recorded again
+		 * (with a wait) after this buffer's end, so its end takes the
+		 * pass to have a wait in it.
+		 */
+		if (exec->pass.active)
+			exec->waits_in_pass = 1;
 		(void)buffer_convert(exec, object, 1);
 	}
 }

@@ -191,6 +191,10 @@ enum css_value_kind {
 	CSS_VALUE_ANCHOR_NAMES,
 	CSS_VALUE_GRADIENT,
 	CSS_VALUE_TRY,
+	/* A counter-reset, counter-increment or counter-set list. */
+	CSS_VALUE_COUNTERS,
+	/* A quotes list (an empty one is none). */
+	CSS_VALUE_QUOTES,
 	/* A comma separated list of values of one longhand (a background with several layers). */
 	CSS_VALUE_LAYERS
 };
@@ -296,6 +300,10 @@ enum css_property {
 	CSS_PROP_BOX_SIZING,
 	CSS_PROP_BOX_DECORATION_BREAK,
 	CSS_PROP_CONTENT,
+	CSS_PROP_QUOTES,
+	CSS_PROP_COUNTER_RESET,
+	CSS_PROP_COUNTER_INCREMENT,
+	CSS_PROP_COUNTER_SET,
 	CSS_PROP_FLEX_DIRECTION,
 	CSS_PROP_FLEX_WRAP,
 	CSS_PROP_JUSTIFY_CONTENT,
@@ -629,6 +637,10 @@ struct css_value {
 		const struct css_gradient *gradient;
 		/* CSS_VALUE_CONTENT. */
 		const struct css_content *content;
+		/* CSS_VALUE_COUNTERS. */
+		const struct css_counter_list *counters;
+		/* CSS_VALUE_QUOTES. */
+		const struct css_quotes *quotes;
 		/* CSS_VALUE_SHADOWS. */
 		const struct css_shadow_list *shadows;
 		/* CSS_VALUE_FILTERS. */
@@ -1089,6 +1101,12 @@ struct css_sheet {
 	 */
 	struct css_token *attr_names;
 	size_t attr_name_count;
+	/*
+	 * Whether the sheet writes a counter or a quote (counter-reset, counter-increment, counter-set, counter(), counters() or
+	 * a quote word): the boxes of such a page are numbered in the order of the document, which a box taken from an earlier
+	 * tree would not pass through.
+	 */
+	int orders_content;
 	/*
 	 * What the sheet's selectors look at (CASCADE_FEATURE_*, the user agent's
 	 * counting not told apart), found by css_index_build with the index: an

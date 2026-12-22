@@ -147,7 +147,9 @@ struct paint_item {
 	int texel_width;
 	int texel_height;
 	/* An image that is a mask: its texels' alpha covers the item's color (their colors are unused). */
-	int tint;
+	uint8_t tint;
+	/* An image item showing the picture of a canvas or a video, which the page draws again while the list stands (paint_scene_renew takes its pixels as they are then). */
+	uint8_t live;
 	/* A clockwise vertical item's (1) distance from its baseline x to the middle of its em box, where its upright glyphs stand. */
 	layout_unit middle;
 	/* A backdrop item's filter functions (the box's style, kept by the page). */
@@ -243,6 +245,22 @@ struct paint_scene {
 	struct paint_list list;
 	struct wb_vector holds;
 	struct text_bytes *faces[TEXT_FACES];
+	/* The scene a renewed one shares its arena, frames and pins with (held; NULL: none, the scene is made of a list). */
+	struct paint_scene *base;
+	/* The live image items (struct paint_scene_live), and whether the scene may be renewed (no frame of the page painted in, no video layer's hole). */
+	struct wb_vector live;
+	int renewable;
+	/* Whether a picture of the scene may be drawn again in part where only its live images changed (no video, no layer's hole), and whether it has backdrops (which read what is drawn around them). */
+	int partial;
+	int backdrops;
+};
+
+/* A live image item of a scene: its index, and the record of the page it was copied from. */
+struct paint_scene_live {
+	size_t index;
+	const struct img_bitmap *source;
+	/* Inside a group, whose filters or map may show a change of its picture beyond its rectangle. */
+	int spread;
 };
 
 /*
@@ -418,6 +436,8 @@ int paint_build(struct paint_list *list, const struct layout_tree *tree);
 void paint_release(struct paint_list *list);
 void paint_list_init(struct paint_list *list);
 int paint_scene_make(struct paint_list *list, const struct text_system *text, struct paint_scene **out);
+int paint_scene_renew(const struct paint_scene *old, const struct text_system *text, struct paint_scene **out);
+int paint_scene_damage(const struct paint_scene *drawn, const struct paint_scene *scene, const struct paint_scroll *scroll, int width, int height, struct paint_clip *damage);
 void paint_scene_retain(struct paint_scene *scene);
 void paint_scene_release(struct paint_scene *scene);
 void paint_drawing_init(struct paint_drawing *drawing);
@@ -454,6 +474,7 @@ int paint_bitmap_create(struct paint_bitmap *bitmap, int width, int height);
 void paint_bitmap_release(struct paint_bitmap *bitmap);
 int paint_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
+int paint_software_part(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, const struct paint_clip *part);
 int paint_video_hole(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video, int *first_x, int *first_y, int *last_x, int *last_y);
 const struct img_bitmap *paint_video_picture(const struct paint_item *item, layout_unit scroll_y, struct paint_video_state *video);
 int paint_group_draws(const struct paint_item *group);

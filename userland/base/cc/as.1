@@ -1115,8 +1115,10 @@ register:
 in 16-bit code and
 .B jecxz
 in 32-bit code (the other is an error there).
-A displacement that does not reach, or a label that the linker may move, is
-an error.
+A label that the linker may replace, a label of another section and a name
+that is not defined are left to the linker with an
+.B R_386_PC8
+relocation; a displacement that is known and does not reach is an error.
 Padding made by
 .B .balign
 and the like in a section of code is, in the 16-bit modes, the no-operation
@@ -1310,6 +1312,8 @@ is never made shorter.
 The text is assembled once more for every round of instructions that had to
 be made longer, and at most the number of such instructions plus two times in
 all.
+After an error the instructions that follow it take the long form, so that
+the error is not followed by one for every jump that does not reach.
 A distance between two labels that is read at once (as in
 .BR ".fill 8 \- (. \- start)" )
 is a constant to every CPU, so on x86_64 an immediate or displacement made of

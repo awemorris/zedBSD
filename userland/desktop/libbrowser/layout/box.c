@@ -60,7 +60,9 @@ static void box_fonts_prepare_box(struct layout_tree *tree, const struct layout_
 static int box_fonts_inline_level(const struct layout_box *box);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
-static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo);
+static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo, int depth);
+static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
+static void box_counters_leave(struct layout_tree *tree, int depth);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
 static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom_node *node, const struct css_style *style, int writable);
 static void box_append(struct layout_box *parent, struct layout_box *child);
@@ -170,7 +172,7 @@ box_build_tree(
 	tree->cached = cached || previous != NULL;
 	tree->trace = layout_trace_enabled();
 	tree->construct_profile = layout_profile_on();
-	if (previous != NULL)
+	if (previous != NULL && !css_engine_orders_content(css))
 		(void)layout_reuse_open(tree, previous);
 	css_engine_set_viewport(css, (float)width / css_engine_base_zoom(css), (float)height / css_engine_base_zoom(css));
 
@@ -190,10 +192,21 @@ box_build_tree(
 		if (error != 0) {
 			layout_ahead_close(tree->ahead);
 			tree->ahead = NULL;
+			free(tree->counters);
+			tree->counters = NULL;
+			tree->counter_count = 0;
+			tree->counter_capacity = 0;
 			return error;
 		}
 		break;
 	}
+
+	/* The counters are only in scope while the boxes are built. */
+	free(tree->counters);
+	tree->counters = NULL;
+	tree->counter_count = 0;
+	tree->counter_capacity = 0;
+	tree->quote_depth = 0;
 
 	/* The styles are all given: the computing ahead is done, and tells what it did. */
 	layout_ahead_close(tree->ahead);
@@ -1656,12 +1669,16 @@ box_build_element(
 		return error;
 	}
 
+	/* The element's counters are set, in the order of the document, before anything of it or inside it. */
+	box_counters_apply(tree, element, style, depth);
+
 	/* display: contents makes no box; ordinary children's boxes go to the parent. */
 	if (style->display == CSS_DISPLAY_CONTENTS && parent != NULL) {
 		/* iframe descendants never represent fallback content, even without an iframe box. */
 		error = 0;
 		if (!is_iframe && !is_loaded_object)
 			error = box_build_children(tree, css, &element->node, style, parent, depth + 1);
+		box_counters_leave(tree, depth);
 		free(style);
 		return error;
 	}
@@ -1782,7 +1799,7 @@ box_build_element(
 	started = 0;
 	if (tree->construct_profile)
 		started = layout_profile_construct_start();
-	error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_BEFORE);
+	error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_BEFORE, depth);
 	if (tree->construct_profile)
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error != 0)
@@ -1797,7 +1814,7 @@ box_build_element(
 		started = layout_profile_construct_start();
 	error = box_details_content(tree, css, element, box);
 	if (error == 0)
-		error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_AFTER);
+		error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_AFTER, depth);
 	if (error == 0)
 		error = box_first_letter(tree, css, element, box);
 	if (error == 0)
@@ -1823,6 +1840,9 @@ box_build_element(
 		goto done;
 
 done:
+	/* The counters the element's descendants made go out of scope. */
+	box_counters_leave(tree, depth);
+
 	/* The computed style is not needed once the children are built. */
 	free(style);
 
@@ -2093,6 +2113,433 @@ box_details_content(
 	return error;
 }
 
+/* The most counters in scope at once; the ones past it are not made. */
+#define BOX_COUNTERS_MAX 1024
+
+/* The key two names of a counter are compared by: list-item is the one counter the list items make, and has no name of its own. */
+static const struct vm_string *
+box_counter_key(
+	const struct vm_string *name)
+{
+	if (vm_string_equal_ascii(name, "list-item"))
+		return NULL;
+	return name;
+}
+
+/* Tells whether a counter in the stack has a name (as box_counter_key gives it). */
+static int
+box_counter_named(
+	const struct layout_counter *counter,
+	const struct vm_string *key)
+{
+	if (counter->name == NULL || key == NULL)
+		return counter->name == key;
+	return counter->name == key || vm_string_equal(counter->name, key);
+}
+
+/* Finds the innermost counter of a name; NULL for none. */
+static struct layout_counter *
+box_counter_innermost(
+	struct layout_tree *tree,
+	const struct vm_string *key)
+{
+	size_t index;
+
+	for (index = tree->counter_count; index > 0; index--) {
+		if (box_counter_named(&tree->counters[index - 1U], key))
+			return &tree->counters[index - 1U];
+	}
+	return NULL;
+}
+
+/* Makes a counter in the stack (none when the room runs out); returns it, or NULL. */
+static struct layout_counter *
+box_counter_push(
+	struct layout_tree *tree,
+	const struct vm_string *key,
+	int value,
+	int depth)
+{
+	struct layout_counter *grown;
+	size_t capacity;
+
+	if (tree->counter_count >= BOX_COUNTERS_MAX)
+		return NULL;
+	if (tree->counter_count == tree->counter_capacity) {
+		capacity = tree->counter_capacity == 0 ? 16U : tree->counter_capacity * 2U;
+		grown = realloc(tree->counters, capacity * sizeof(*grown));
+		if (grown == NULL)
+			return NULL;
+		tree->counters = grown;
+		tree->counter_capacity = capacity;
+	}
+	tree->counters[tree->counter_count].name = key;
+	tree->counters[tree->counter_count].value = value;
+	tree->counters[tree->counter_count].depth = depth;
+	tree->counter_count++;
+	return &tree->counters[tree->counter_count - 1U];
+}
+
+/* Resets a counter: a counter of the same name an earlier sibling made is replaced, else a new one is nested. */
+static void
+box_counter_reset(
+	struct layout_tree *tree,
+	const struct vm_string *key,
+	int value,
+	int depth)
+{
+	struct layout_counter *counter;
+
+	counter = box_counter_innermost(tree, key);
+	if (counter != NULL && counter->depth == depth) {
+		counter->value = value;
+		return;
+	}
+	(void)box_counter_push(tree, key, value, depth);
+}
+
+/* Adds to a counter (making it at this depth when none is in scope), staying in the range of an int. */
+static void
+box_counter_add(
+	struct layout_tree *tree,
+	const struct vm_string *key,
+	int amount,
+	int depth)
+{
+	struct layout_counter *counter;
+	int64_t sum;
+
+	counter = box_counter_innermost(tree, key);
+	if (counter == NULL)
+		counter = box_counter_push(tree, key, 0, depth);
+	if (counter == NULL)
+		return;
+	sum = (int64_t)counter->value + amount;
+	if (sum > 2147483647)
+		sum = 2147483647;
+	if (sum < -2147483647)
+		sum = -2147483647;
+	counter->value = (int)sum;
+}
+
+/* Sets a counter (making it at this depth when none is in scope). */
+static void
+box_counter_set(
+	struct layout_tree *tree,
+	const struct vm_string *key,
+	int value,
+	int depth)
+{
+	struct layout_counter *counter;
+
+	counter = box_counter_innermost(tree, key);
+	if (counter == NULL)
+		counter = box_counter_push(tree, key, 0, depth);
+	if (counter != NULL)
+		counter->value = value;
+}
+
+/* Tells whether a counter list has an operation on a counter of a name. */
+static int
+box_counter_listed(
+	const struct css_counter_list *list,
+	const struct vm_string *key)
+{
+	size_t index;
+
+	if (list == NULL)
+		return 0;
+	for (index = 0; index < list->count; index++) {
+		if (box_counter_key(list->ops[index].name) == key)
+			return 1;
+	}
+	return 0;
+}
+
+/* Reads an element's attribute as an integer (white space before it and a sign allowed; 1 when it holds one). */
+static int
+box_attribute_integer(
+	const struct dom_element *element,
+	const char *name,
+	int *value)
+{
+	const struct vm_string *text;
+	size_t index;
+	size_t at;
+	uint16_t unit;
+	int64_t number;
+	int negative;
+	int digits;
+
+	for (index = 0; index < element->attribute_count; index++) {
+		if (element->attributes[index].ns == DOM_NS_NONE && vm_string_equal_ascii(element->attributes[index].name, name))
+			break;
+	}
+	if (index == element->attribute_count)
+		return 0;
+	text = element->attributes[index].value;
+	at = 0;
+	while (at < text->length) {
+		unit = vm_string_at(text, at);
+		if (unit != 0x20U && unit != 0x09U && unit != 0x0aU && unit != 0x0cU && unit != 0x0dU)
+			break;
+		at++;
+	}
+	negative = 0;
+	if (at < text->length && (vm_string_at(text, at) == '-' || vm_string_at(text, at) == '+')) {
+		negative = vm_string_at(text, at) == '-';
+		at++;
+	}
+	number = 0;
+	digits = 0;
+	while (at < text->length) {
+		unit = vm_string_at(text, at);
+		if (unit < '0' || unit > '9')
+			break;
+		if (number < 2147483647)
+			number = number * 10 + (unit - '0');
+		digits++;
+		at++;
+	}
+	if (digits == 0)
+		return 0;
+	if (number > 2147483647)
+		number = 2147483647;
+	*value = (int)(negative ? -number : number);
+	return 1;
+}
+
+/*
+ * Sets the counters of an element (or of a pseudo-element, whose element is NULL) in the order the document builds them: the
+ * lists an ol, ul or menu starts, counter-reset, counter-increment, the list item's own count, then counter-set.  The counters
+ * made stay until the element's parent is left (box_counters_leave).
+ */
+static void
+box_counters_apply(
+	struct layout_tree *tree,
+	const struct dom_element *element,
+	const struct css_style *style,
+	int depth)
+{
+	const struct css_counter_list *list;
+	size_t index;
+	size_t first;
+	size_t kept;
+	size_t outer;
+	int start;
+
+	/*
+	 * A counter an earlier sibling made is inherited only when the parent has none of the name: the siblings' counters
+	 * (the entries of this depth at the top of the stack) of a name the outer ones have are dropped.
+	 */
+	first = tree->counter_count;
+	while (first > 0 && tree->counters[first - 1U].depth == depth)
+		first--;
+	kept = first;
+	for (index = first; index < tree->counter_count; index++) {
+		for (outer = 0; outer < first; outer++) {
+			if (box_counter_named(&tree->counters[outer], tree->counters[index].name))
+				break;
+		}
+		if (outer == first)
+			tree->counters[kept++] = tree->counters[index];
+	}
+	tree->counter_count = kept;
+
+	/* The lists of a style with counters are what the later reuse must not take boxes of. */
+	if (style->counter_reset != NULL || style->counter_increment != NULL || style->counter_set != NULL)
+		tree->ordered_content = 1;
+
+	/* An ordered or unordered list starts the count of its items (an ol from its start attribute). */
+	if (element != NULL && element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_OL || element->tag == DOM_TAG_UL || element->tag == DOM_TAG_MENU) &&
+	    !box_counter_listed(style->counter_reset, NULL)) {
+		start = 1;
+		if (element->tag == DOM_TAG_OL && !box_attribute_integer(element, "start", &start))
+			start = 1;
+		box_counter_reset(tree, NULL, start - 1, depth);
+	}
+
+	list = style->counter_reset;
+	for (index = 0; list != NULL && index < list->count; index++)
+		box_counter_reset(tree, box_counter_key(list->ops[index].name), list->ops[index].value, depth);
+	list = style->counter_increment;
+	for (index = 0; list != NULL && index < list->count; index++)
+		box_counter_add(tree, box_counter_key(list->ops[index].name), list->ops[index].value, depth);
+
+	/* A list item counts itself unless counter-increment says what list-item does. */
+	if (style->display == CSS_DISPLAY_LIST_ITEM && !box_counter_listed(style->counter_increment, NULL))
+		box_counter_add(tree, NULL, 1, depth);
+	list = style->counter_set;
+	for (index = 0; list != NULL && index < list->count; index++)
+		box_counter_set(tree, box_counter_key(list->ops[index].name), list->ops[index].value, depth);
+}
+
+/* Ends the scope of the counters the elements below the one at a depth made. */
+static void
+box_counters_leave(
+	struct layout_tree *tree,
+	int depth)
+{
+	while (tree->counter_count > 0 && tree->counters[tree->counter_count - 1U].depth > depth)
+		tree->counter_count--;
+}
+
+/* Appends a decimal number's digits (with the sign), at least a number of digits wide. */
+static int
+box_append_decimal(
+	struct wb_units *text,
+	int value,
+	int width)
+{
+	char digits[16];
+	uint64_t magnitude;
+	size_t length;
+	int error;
+
+	magnitude = value < 0 ? (uint64_t)(-(int64_t)value) : (uint64_t)value;
+	length = 0;
+	do {
+		digits[length++] = (char)('0' + (int)(magnitude % 10U));
+		magnitude /= 10U;
+	} while (magnitude != 0);
+	while ((int)length < width)
+		digits[length++] = '0';
+	error = 0;
+	if (value < 0)
+		error = wb_units_append_code_point(text, '-');
+	while (error == 0 && length > 0)
+		error = wb_units_append_code_point(text, (uint32_t)digits[--length]);
+	return error;
+}
+
+/* Appends a value in an alphabetic system of the given letters (a bijective count: a, b, ... z, aa, ab, ...). */
+static int
+box_append_alphabetic(
+	struct wb_units *text,
+	int value,
+	const uint32_t *letters,
+	int base)
+{
+	uint32_t digits[40];
+	size_t length;
+	int error;
+
+	length = 0;
+	while (value > 0 && length < 40U) {
+		value--;
+		digits[length++] = letters[value % base];
+		value /= base;
+	}
+	error = 0;
+	while (error == 0 && length > 0)
+		error = wb_units_append_code_point(text, digits[--length]);
+	return error;
+}
+
+/* Appends a value in a counter style (a value out of the style's range is drawn as a decimal one). */
+static int
+box_counter_format(
+	struct wb_units *text,
+	int value,
+	int counter_style)
+{
+	static const struct {
+		int value;
+		const char *letters;
+	} romans[13] = {
+		{ 1000, "m" }, { 900, "cm" }, { 500, "d" }, { 400, "cd" }, { 100, "c" }, { 90, "xc" }, { 50, "l" },
+		{ 40, "xl" }, { 10, "x" }, { 9, "ix" }, { 5, "v" }, { 4, "iv" }, { 1, "i" }
+	};
+	uint32_t letters[26];
+	size_t entry;
+	size_t at;
+	char letter;
+	int error;
+	int remaining;
+
+	switch (counter_style) {
+	case CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO:
+		return box_append_decimal(text, value, 2);
+	case CSS_COUNTER_STYLE_LOWER_ROMAN:
+	case CSS_COUNTER_STYLE_UPPER_ROMAN:
+		if (value < 1 || value > 3999)
+			return box_append_decimal(text, value, 0);
+		error = 0;
+		remaining = value;
+		for (entry = 0; error == 0 && entry < 13U; entry++) {
+			while (error == 0 && remaining >= romans[entry].value) {
+				for (at = 0; error == 0 && romans[entry].letters[at] != '\0'; at++) {
+					letter = romans[entry].letters[at];
+					if (counter_style == CSS_COUNTER_STYLE_UPPER_ROMAN)
+						letter = (char)(letter - 'a' + 'A');
+					error = wb_units_append_code_point(text, (uint32_t)letter);
+				}
+				remaining -= romans[entry].value;
+			}
+		}
+		return error;
+	case CSS_COUNTER_STYLE_LOWER_ALPHA:
+	case CSS_COUNTER_STYLE_UPPER_ALPHA:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		for (entry = 0; entry < 26U; entry++)
+			letters[entry] = (uint32_t)(entry + (counter_style == CSS_COUNTER_STYLE_UPPER_ALPHA ? 'A' : 'a'));
+		return box_append_alphabetic(text, value, letters, 26);
+	case CSS_COUNTER_STYLE_LOWER_GREEK:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+
+		/* Alpha to rho, then sigma to omega (the final sigma is not a letter of the count). */
+		for (entry = 0; entry < 24U; entry++)
+			letters[entry] = (uint32_t)(entry < 17U ? 0x03b1U + entry : 0x03c3U + (entry - 17U));
+		return box_append_alphabetic(text, value, letters, 24);
+	case CSS_COUNTER_STYLE_DISC:
+		return wb_units_append_code_point(text, 0x2022U);
+	case CSS_COUNTER_STYLE_CIRCLE:
+		return wb_units_append_code_point(text, 0x25e6U);
+	case CSS_COUNTER_STYLE_SQUARE:
+		return wb_units_append_code_point(text, 0x25aaU);
+	case CSS_COUNTER_STYLE_DISCLOSURE_OPEN:
+		return wb_units_append_code_point(text, 0x25beU);
+	case CSS_COUNTER_STYLE_DISCLOSURE_CLOSED:
+		return wb_units_append_code_point(text, 0x25b8U);
+	case CSS_COUNTER_STYLE_NONE:
+		return 0;
+	default:
+		return box_append_decimal(text, value, 0);
+	}
+}
+
+/* Appends the quote of a nesting level, the opening one or the closing one (none appends nothing; auto is the curly quotes). */
+static int
+box_quote_append(
+	struct wb_units *text,
+	const struct css_style *style,
+	int level,
+	int open)
+{
+	const struct css_quotes *quotes;
+	size_t pair;
+	size_t index;
+	int error;
+
+	quotes = style->quotes;
+	if (quotes == NULL) {
+		if (level == 0)
+			return wb_units_append_code_point(text, open ? 0x201cU : 0x201dU);
+		return wb_units_append_code_point(text, open ? 0x2018U : 0x2019U);
+	}
+	if (quotes->count == 0)
+		return 0;
+	pair = (size_t)level;
+	if (pair > quotes->count / 2U - 1U)
+		pair = quotes->count / 2U - 1U;
+	error = 0;
+	for (index = 0; error == 0 && index < quotes->strings[pair * 2U + (open ? 0U : 1U)]->length; index++)
+		error = wb_units_append_code_point(text, vm_string_at(quotes->strings[pair * 2U + (open ? 0U : 1U)], index));
+	return error;
+}
+
 /*
  * Builds an element's ::before or ::after box as the first or
  * last child of the element's box: a box of its display with its content
@@ -2104,7 +2551,8 @@ box_build_pseudo(
 	struct css_engine *css,
 	struct dom_element *element,
 	struct layout_box *box,
-	int pseudo)
+	int pseudo,
+	int depth)
 {
 	struct css_style *style;
 	struct layout_box *generated;
@@ -2113,10 +2561,14 @@ box_build_pseudo(
 	const struct vm_string *part;
 	struct dom_attribute *attribute;
 	struct wb_units text;
+	struct layout_counter *counter;
+	const struct vm_string *key;
 	uint16_t *units;
 	uint16_t unit;
 	size_t index;
 	size_t position;
+	size_t unit_at;
+	size_t found;
 	int out_of_flow;
 	int floating;
 	int atomic;
@@ -2143,13 +2595,62 @@ box_build_pseudo(
 		return 0;
 	}
 
-	/* The text: the items' strings and attributes' values, joined. */
+	/* The pseudo-element's own counters; they stay in scope for the element's children, and go with the element. */
+	box_counters_apply(tree, NULL, style, depth + 1);
+
+	/* The text: the items' strings and attributes' values, the counters' numbers and the quotes, joined. */
 	wb_units_init(&text);
 	error = 0;
 	for (index = 0; index < style->content->count && error == 0; index++) {
 		item = &style->content->items[index];
 		if (item->is_alt)
 			continue;
+
+		/* A counter's number (0 when none is in scope), or every one in scope of the name joined by the separator. */
+		if (item->kind == CSS_CONTENT_ITEM_COUNTER || item->kind == CSS_CONTENT_ITEM_COUNTERS) {
+			tree->ordered_content = 1;
+			key = box_counter_key(item->text);
+			if (item->kind == CSS_CONTENT_ITEM_COUNTER) {
+				counter = box_counter_innermost(tree, key);
+				error = box_counter_format(&text, counter != NULL ? counter->value : 0, item->counter_style);
+				continue;
+			}
+			found = 0;
+			for (position = 0; position < tree->counter_count && error == 0; position++) {
+				if (!box_counter_named(&tree->counters[position], key))
+					continue;
+				if (found > 0) {
+					for (unit_at = 0; unit_at < item->separator->length && error == 0; unit_at++) {
+						unit = vm_string_at(item->separator, unit_at);
+						error = wb_units_append(&text, &unit, 1);
+					}
+				}
+				if (error == 0)
+					error = box_counter_format(&text, tree->counters[position].value, item->counter_style);
+				found++;
+			}
+			if (found == 0 && error == 0)
+				error = box_counter_format(&text, 0, item->counter_style);
+			continue;
+		}
+
+		/* The quotes: an opening one is one level in, a closing one is one level out (when there is a level). */
+		if (item->kind == CSS_CONTENT_ITEM_OPEN_QUOTE || item->kind == CSS_CONTENT_ITEM_NO_OPEN_QUOTE) {
+			tree->ordered_content = 1;
+			if (item->kind == CSS_CONTENT_ITEM_OPEN_QUOTE)
+				error = box_quote_append(&text, style, tree->quote_depth, 1);
+			tree->quote_depth++;
+			continue;
+		}
+		if (item->kind == CSS_CONTENT_ITEM_CLOSE_QUOTE || item->kind == CSS_CONTENT_ITEM_NO_CLOSE_QUOTE) {
+			tree->ordered_content = 1;
+			if (tree->quote_depth > 0) {
+				tree->quote_depth--;
+				if (item->kind == CSS_CONTENT_ITEM_CLOSE_QUOTE)
+					error = box_quote_append(&text, style, tree->quote_depth, 0);
+			}
+			continue;
+		}
 
 		/* A string or an attribute's value adds its characters; the other items add nothing here. */
 		if (item->kind != CSS_CONTENT_ITEM_STRING && item->kind != CSS_CONTENT_ITEM_ATTR)
@@ -3063,7 +3564,7 @@ layout_box_paint_same(
 		return 0;
 	if (style->color != with->color || style->paint_color != with->paint_color)
 		return 0;
-	if (style->background_gradient != with->background_gradient)
+	if (style->background_gradient != with->background_gradient || style->mask_gradient != with->mask_gradient || style->border_image != with->border_image)
 		return 0;
 	if (memcmp(style->border_color, with->border_color, sizeof(style->border_color)) != 0)
 		return 0;
@@ -3129,7 +3630,7 @@ box_patch_colors(
 	style->background_size_keyword = from->background_size_keyword;
 	memcpy(style->object_position, from->object_position, sizeof(style->object_position));
 
-	/* The lists of the layers (only their places and sizes differ): over the box's own copy, which box_own_effects made. */
+	/* The lists of the layers (only their places and sizes, and the gradients of the layers, differ): over the box's own copy, which box_own_effects made. */
 	if (style->background_more != NULL && from->background_more != NULL)
 		memcpy((struct css_background_more *)style->background_more, from->background_more, sizeof(*style->background_more));
 
@@ -3150,9 +3651,13 @@ box_patch_colors(
 	style->paint_color = from->paint_color;
 	css_style_svg_paint_take(style, from);
 
-	/* The gradient: the layout reads only whether there is one, and it is drawn of the style each time. */
-	if (style->background_gradient != NULL && from->background_gradient != NULL && style->background_more == NULL && from->background_more == NULL)
+	/* The gradients of the background, the mask and the border image: the layout reads only whether there is one, and they are drawn of the style each time. */
+	if (style->background_gradient != NULL && from->background_gradient != NULL)
 		style->background_gradient = from->background_gradient;
+	if (style->mask_gradient != NULL && from->mask_gradient != NULL)
+		style->mask_gradient = from->mask_gradient;
+	if (style->border_image != NULL && from->border_image != NULL && style->border_image->gradient != NULL && from->border_image->gradient != NULL)
+		style->border_image = from->border_image;
 
 	/* No shadow. */
 	if (from->shadows == NULL || from->shadow_count <= 0) {

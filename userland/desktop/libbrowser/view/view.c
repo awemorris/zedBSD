@@ -381,6 +381,11 @@ struct browser_view {
 	/* What the drawing of drawn resolved of its frames of other agents (kept with it). */
 	struct paint_drawing drawn_frames;
 	int drawn_frames_set;
+	/* The picture the CPU drew last of a scene that may be drawn again in part, the scene (held) and the scroll it was drawn at. */
+	struct paint_bitmap cpu_kept;
+	struct paint_scene *cpu_kept_scene;
+	layout_unit cpu_kept_scroll_y;
+	layout_unit cpu_kept_pin_scroll;
 	/* The frame of another agent the pointer's press went into, which the keys go to (0: the page). */
 	uint64_t input_frame;
 	/* The frame of another agent the mouse's press went into, which has the mouse while a button is held (0: the page has it). */
@@ -547,6 +552,7 @@ static int view_parse_timeout(const struct browser_view *view);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
+static int view_renew_scene(struct browser_view *view);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
 static void view_clamp_scroll(struct browser_view *view, int user);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
@@ -616,6 +622,8 @@ static int view_page_yield(void *context);
 static void view_stats_poll(struct browser_view *view);
 static int view_draw_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
 static int view_draw_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
+static int view_draw_kept(struct browser_view *view, struct paint_scene *scene, const struct paint_scroll *scroll, int width, int height, struct paint_video_state *video);
+static void view_kept_forget(struct browser_view *view);
 static void view_stats_gauges(struct browser_view *view);
 static uint32_t view_document_generation(const struct browser_view *view);
 static int view_pointer_button_run(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers, uint32_t contact);
@@ -877,6 +885,7 @@ browser_view_destroy(
 	view_commit_release(view->drawn);
 	if (view->drawn_frames_set)
 		paint_drawing_release(&view->drawn_frames);
+	view_kept_forget(view);
 	if (view->render_text_open)
 		text_system_close(&view->render_text);
 	wb_mutex_destroy(&view->render_lock);
@@ -4446,11 +4455,22 @@ view_render_cpu(
 		}
 	}
 
-	/* Draws the scene's display list into the bitmap, leaving the holes the video layers show through. */
+	/*
+	 * Draws the scene's display list into the bitmap, leaving the holes the video layers show through; a scene that
+	 * may be drawn in part is drawn into the view's kept picture (only where it changed when that holds a picture of
+	 * the same list) and copied from there.
+	 */
 	list = paint_drawing_list(commit->scene, &drawing);
 	if (view->video != NULL)
 		view_video_state_open(view->video, commit->serial, &video);
-	error = view_draw_software_at(list, &view->render_text, &scroll, &bitmap, view->video != NULL ? &video : NULL);
+	if (list == &commit->scene->list && commit->scene->partial && commit->scene->live.count != 0) {
+		error = view_draw_kept(view, commit->scene, &scroll, (int)width, (int)height, view->video != NULL ? &video : NULL);
+		for (row = 0; error == 0 && row < height; row++)
+			memcpy(bitmap.pixels + (size_t)row * width, view->cpu_kept.pixels + (size_t)row * width, (size_t)width * sizeof(uint32_t));
+	} else {
+		view_kept_forget(view);
+		error = view_draw_software_at(list, &view->render_text, &scroll, &bitmap, view->video != NULL ? &video : NULL);
+	}
 	if (view->video != NULL)
 		view_video_state_close(view->video, &video, error == 0);
 
@@ -7358,6 +7378,36 @@ view_update(
 	return 0;
 }
 
+/*
+ * Renews the view's scene in place of painting the page again, when only the pixels of its canvases and videos
+ * changed since its list went into the scene (page_paint_pixels_only); reports whether it did.
+ */
+static int
+view_renew_scene(
+	struct browser_view *view)
+{
+	struct paint_scene *made;
+
+	/* Only the scene of the page's list, which only those pixels moved on from. */
+	if (view->scene == NULL || view->scene_generation != view->page->paint_generation || !page_paint_pixels_only(view->page))
+		return 0;
+	if (paint_scene_renew(view->scene, &view->page->text, &made) != 0)
+		return 0;
+
+	/* No picture changed: the scene stands, under its number. */
+	if (made == NULL) {
+		page_paint_pixels_same(view->page);
+		return 1;
+	}
+
+	/* The new scene in place of the old, under the page's new number. */
+	paint_scene_release(view->scene);
+	view->scene = made;
+	page_paint_pixels_taken(view->page);
+	view->scene_generation = view->page->paint_generation;
+	return 1;
+}
+
 /* Lays the page out at the view's size and paints it when it changed (view_update). */
 static int
 view_update_page(
@@ -7365,6 +7415,7 @@ view_update_page(
 {
 	int changed;
 	int repaint;
+	int sticky;
 	int kept;
 	int error;
 
@@ -7382,8 +7433,10 @@ view_update_page(
 	changed = page_needs_layout(view->page);
 	if (!changed && !view->resized) {
 		repaint = page_needs_paint(view->page);
-		repaint |= page_sticky_sync(view->page, view->scroll_y);
-		if (!repaint)
+		sticky = page_sticky_sync(view->page, view->scroll_y);
+		if (!repaint && !sticky)
+			return 0;
+		if (!sticky && view_renew_scene(view))
 			return 0;
 		error = page_paint(view->page);
 		if (error != 0)
@@ -9005,6 +9058,75 @@ view_draw_software_at(
 	error = paint_software_at(list, text, scroll, bitmap, video);
 	wb_stats_add(WB_STAT_CPU_DRAW_US, wb_stats_now_us() - started);
 	return error;
+}
+
+/*
+ * Draws a scene that may be drawn in part into the view's kept picture
+ * (the drawing thread's, the render lock held): only the part that differs
+ * when the picture is of the same list at the same scroll and size
+ * (paint_scene_damage), else the whole of it.  The picture is then the
+ * scene's.
+ */
+static int
+view_draw_kept(
+	struct browser_view *view,
+	struct paint_scene *scene,
+	const struct paint_scroll *scroll,
+	int width,
+	int height,
+	struct paint_video_state *video)
+{
+	struct paint_clip damage;
+	int64_t started;
+	int partial;
+	int error;
+
+	/* A picture of another size is made again. */
+	if (view->cpu_kept.pixels != NULL && (view->cpu_kept.width != width || view->cpu_kept.height != height))
+		view_kept_forget(view);
+	if (view->cpu_kept.pixels == NULL) {
+		error = paint_bitmap_create(&view->cpu_kept, width, height);
+		if (error != 0)
+			return error;
+	}
+
+	/* Only the part that changed since the picture, or the whole. */
+	partial = view->cpu_kept_scene != NULL && view->cpu_kept_scroll_y == scroll->scroll_y && view->cpu_kept_pin_scroll == scroll->pin_scroll &&
+	    paint_scene_damage(view->cpu_kept_scene, scene, scroll, width, height, &damage);
+	paint_scene_release(view->cpu_kept_scene);
+	view->cpu_kept_scene = NULL;
+	started = wb_stats_now_us();
+	if (partial && damage.pixel_right > damage.pixel_left)
+		error = paint_software_part(&scene->list, &view->render_text, scroll, &view->cpu_kept, video, &damage);
+	else if (partial) {
+		error = 0;
+		if (video != NULL)
+			video->count = 0;
+	} else
+		error = paint_software_at(&scene->list, &view->render_text, scroll, &view->cpu_kept, video);
+	wb_stats_add(WB_STAT_CPU_DRAW_US, wb_stats_now_us() - started);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture is the scene's. */
+	paint_scene_retain(scene);
+	view->cpu_kept_scene = scene;
+	view->cpu_kept_scroll_y = scroll->scroll_y;
+	view->cpu_kept_pin_scroll = scroll->pin_scroll;
+	return 0;
+}
+
+/* Lets go of the view's kept picture and its scene. */
+static void
+view_kept_forget(
+	struct browser_view *view)
+{
+	/* The scene, then the pixels. */
+	paint_scene_release(view->cpu_kept_scene);
+	view->cpu_kept_scene = NULL;
+	if (view->cpu_kept.pixels != NULL)
+		paint_bitmap_release(&view->cpu_kept);
+	memset(&view->cpu_kept, 0, sizeof(view->cpu_kept));
 }
 
 /*
