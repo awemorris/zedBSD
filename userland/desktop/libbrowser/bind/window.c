@@ -383,10 +383,6 @@ bind_window_create(
 	wb_vector_init(&made->layout_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->layout_serving, sizeof(struct vm_cell *));
 	wb_vector_init(&made->scroll_pending, sizeof(struct bind_scroll_pending));
-	wb_vector_init(&made->mutation_pending, sizeof(struct vm_cell *));
-	wb_vector_init(&made->mutation_notifying, sizeof(struct vm_cell *));
-	wb_vector_init(&made->slot_signals, sizeof(struct vm_cell *));
-	wb_vector_init(&made->slot_firing, sizeof(struct vm_cell *));
 
 	/* Lets the heap see the cells the window holds. */
 	error = vm_heap_add_tracer(realm->heap, window_trace, made);
@@ -495,7 +491,6 @@ bind_window_detach(
 	bind_webauthn_end(window, 1);
 	window->timers.count = 0;
 	vm_jobs_retire(window->realm);
-	window->mutation_notify_queued = 0;
 	bind_environment_disconnect(window);
 
 	/* Succeeded: saved Window/Document/function references retain quiet state. */
@@ -1313,7 +1308,7 @@ window_checkpoint_run(
 	/* A detached context never delivers work queued by later saved functions. */
 	if (window->detached) {
 		vm_jobs_retire(window->realm);
-		window->mutation_notify_queued = 0;
+		bind_mutation_dropped(window, 0);
 		return 0;
 	}
 
@@ -1342,7 +1337,7 @@ window_checkpoint_run(
 		status = vm_run_jobs(window->realm, window_report_job, window_report_job_failure, window);
 
 	/* The queue is empty after a run, so no notification microtask is queued any more. */
-	window->mutation_notify_queued = 0;
+	bind_mutation_dropped(window, 1);
 	if (status != 0) {
 		window_report_stop(window, status);
 		goto cleanup;
@@ -1383,7 +1378,7 @@ bind_window_terminated(
 
 	/* Nothing the task queued runs (the frames of a page share the queue, and the task). */
 	vm_jobs_clear(window->realm->heap);
-	window->mutation_notify_queued = 0;
+	bind_mutation_dropped(window, 1);
 	window->terminated = 1;
 
 	/* One line for the task. */
