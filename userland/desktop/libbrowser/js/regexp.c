@@ -26,7 +26,12 @@
  * Case-insensitive matching compares Canonicalize: the one-unit uppercase
  * of a character without the u flag (never from beyond ASCII into it), and
  * a simple case folding from the simple mappings with it.  Not in this
- * pass: the modifiers ((?i:...)) and duplicate group names.
+ * pass: the modifiers ((?i:...)).
+ *
+ * Groups in different alternatives of a disjunction may share a name (at
+ * most one of them takes part in a match); a reference to such a name is
+ * a sequence of references to each of them, of which all but the one that
+ * took part match nothing.
  *
  * The v flag reads the pattern as u does, with a class that nests and
  * combines: a class is built as a set of code points (a union, an
@@ -218,11 +223,17 @@ struct regexp_charset {
 	int may_contain_strings;
 };
 
-/* A named capture: its number and its name in the name units. */
+/*
+ * A named capture: its number, its name in the name units, and whether it
+ * is in an earlier alternative of a disjunction still being parsed (a
+ * group there cannot take part in a match with the one being parsed, so
+ * may share its name).
+ */
 struct regexp_name {
 	uint32_t capture;
 	uint32_t offset;
 	uint32_t length;
+	int hidden;
 };
 
 /*
@@ -404,6 +415,7 @@ static uint32_t regexp_peek(const struct regexp_parser *parser, size_t *size);
 static int regexp_node_new(struct regexp_parser *parser, int kind, int32_t *index);
 static struct regexp_node *regexp_node(const struct regexp_parser *parser, int32_t index);
 static int regexp_parse_disjunction(struct regexp_parser *parser, int32_t *result);
+static void regexp_hide_names(struct regexp_parser *parser, size_t first, int hidden);
 static int regexp_parse_alternative(struct regexp_parser *parser, int32_t *result);
 static int regexp_parse_term(struct regexp_parser *parser, int32_t *result);
 static int regexp_parse_quantifier(struct regexp_parser *parser, int32_t atom, uint32_t capture_first, int32_t *result);
@@ -1099,9 +1111,11 @@ regexp_parse_disjunction(
 	int32_t alternative;
 	int32_t last;
 	int32_t unit;
+	size_t names;
 	int error;
 
 	/* The first alternative; without a | it is the whole disjunction. */
+	names = parser->names.count;
 	error = regexp_parse_alternative(parser, &alternative);
 	if (error != 0)
 		return error;
@@ -1118,6 +1132,8 @@ regexp_parse_disjunction(
 	regexp_node(parser, alternation)->first = alternative;
 	last = alternative;
 	while (unit == '|') {
+		/* The names of the alternatives before may be used again in this one. */
+		regexp_hide_names(parser, names, 1);
 		parser->position++;
 		error = regexp_parse_alternative(parser, &alternative);
 		if (error != 0)
@@ -1127,9 +1143,29 @@ regexp_parse_disjunction(
 		unit = regexp_unit(parser, 0);
 	}
 
+	/* After the disjunction, a group may take part with any of its groups. */
+	regexp_hide_names(parser, names, 0);
+
 	/* Succeeded: the alternation. */
 	*result = alternation;
 	return 0;
+}
+
+/* Hides from the check for duplicate names (or shows again) the names from the first on. */
+static void
+regexp_hide_names(
+	struct regexp_parser *parser,
+	size_t first,
+	int hidden)
+{
+	struct regexp_name *name;
+	size_t index;
+
+	/* Each of those names. */
+	for (index = first; index < parser->names.count; index++) {
+		name = wb_vector_at(&parser->names, index);
+		name->hidden = hidden;
+	}
 }
 
 /* Parses the terms of one alternative, up to a |, a ) or the end. */
@@ -1539,14 +1575,14 @@ regexp_parse_group(
 			capturing = 0;
 			parser->position += 2U;
 		} else if (unit == '<') {
-			/* The name, unique in the pattern. */
+			/* The name, unique among the groups that may take part in a match with this one. */
 			parser->position += 2U;
 			error = regexp_parse_group_name(parser, &offset, &length);
 			if (error != 0)
 				return error;
 			for (index = 0; index < parser->names.count; index++) {
 				other = wb_vector_at(&parser->names, index);
-				if (other->length != length)
+				if (other->hidden || other->length != length)
 					continue;
 				same = memcmp(&parser->name_units.data[other->offset], &parser->name_units.data[offset], length * sizeof(uint16_t));
 				if (same == 0)
@@ -1557,6 +1593,7 @@ regexp_parse_group(
 			name.capture = parser->capture_count;
 			name.offset = offset;
 			name.length = length;
+			name.hidden = 0;
 			error = wb_vector_push(&parser->names, &name);
 			if (error != 0)
 				return error;
@@ -4479,46 +4516,78 @@ regexp_compare_ranges(
 	return 0;
 }
 
-/* Resolves each named reference to its group's number; a name no group has is an error. */
+/*
+ * Resolves each named reference to its group's number, or to a sequence of
+ * references to each group of a name several share; a name no group has is
+ * an error.
+ */
 static int
 regexp_resolve_names(
 	struct regexp_parser *parser)
 {
-	struct regexp_node *node;
 	struct regexp_name *name;
+	int32_t reference;
+	int32_t last;
+	uint32_t capture;
 	size_t index;
 	size_t other;
-	int found;
+	size_t found;
 	int same;
+	int error;
 
 	/* Each named reference. */
+	capture = 0;
+	last = -1;
 	for (index = 0; index < parser->nodes.count; index++) {
-		node = wb_vector_at(&parser->nodes, index);
-		if (node->kind != REGEXP_NODE_NAMED_BACKREF)
+		if (regexp_node(parser, (int32_t)index)->kind != REGEXP_NODE_NAMED_BACKREF)
 			continue;
 
-		/* The group of that name. */
+		/* The groups of that name. */
 		found = 0;
 		for (other = 0; other < parser->names.count; other++) {
 			name = wb_vector_at(&parser->names, other);
-			if (name->length != node->name_length)
+			if (name->length != regexp_node(parser, (int32_t)index)->name_length)
 				continue;
-			same = memcmp(&parser->name_units.data[name->offset], &parser->name_units.data[node->name_offset],
-			    name->length * sizeof(uint16_t));
+			same = memcmp(&parser->name_units.data[name->offset],
+			    &parser->name_units.data[regexp_node(parser, (int32_t)index)->name_offset], name->length * sizeof(uint16_t));
 			if (same != 0)
 				continue;
-			node->kind = REGEXP_NODE_BACKREF;
-			node->value = name->capture;
-			found = 1;
-			break;
+			found++;
+			if (found == 1) {
+				capture = name->capture;
+				continue;
+			}
+
+			/* A second group: the reference becomes a sequence, starting with the first group's. */
+			if (found == 2) {
+				error = regexp_node_new(parser, REGEXP_NODE_BACKREF, &reference);
+				if (error != 0)
+					return error;
+				regexp_node(parser, reference)->value = capture;
+				regexp_node(parser, (int32_t)index)->kind = REGEXP_NODE_SEQUENCE;
+				regexp_node(parser, (int32_t)index)->first = reference;
+				last = reference;
+			}
+
+			/* This group's reference ends the sequence. */
+			error = regexp_node_new(parser, REGEXP_NODE_BACKREF, &reference);
+			if (error != 0)
+				return error;
+			regexp_node(parser, reference)->value = name->capture;
+			regexp_node(parser, last)->next = reference;
+			last = reference;
 		}
 
-		/* A reference to a name no group has. */
-		if (!found)
+		/* A reference to a name no group has, or to the one group of its name. */
+		if (found == 0)
 			return regexp_fail(parser, "invalid named capture referenced");
+		if (found == 1) {
+			regexp_node(parser, (int32_t)index)->kind = REGEXP_NODE_BACKREF;
+			regexp_node(parser, (int32_t)index)->value = capture;
+		}
 	}
 
-	/* Succeeded: every reference has its group. */
+	/* Succeeded: every reference has its groups. */
 	return 0;
 }
 
