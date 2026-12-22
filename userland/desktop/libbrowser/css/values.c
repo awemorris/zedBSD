@@ -1727,6 +1727,28 @@ css_property_lookup(
 }
 
 /*
+ * Gives the first longhand a property stands for: a longhand itself, a
+ * shorthand the first of those a CSS-wide keyword of it declares.  -1 for
+ * an unknown property or a shorthand that declares none.
+ */
+int
+css_property_first_longhand(
+	int property)
+{
+	struct css_declaration expanded[VALUES_EXPANSION_MAX];
+	struct css_value value;
+	size_t made;
+
+	if (property < CSS_PROP_COUNT)
+		return property;
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_INITIAL;
+	made = 0;
+	values_wide_keyword(property, &value, expanded, &made);
+	return made == 0 ? -1 : expanded[0].property;
+}
+
+/*
  * Reports the standard name of a property name (in lower case) the engine
  * reads as an alias of another, or NULL for any other name.
  */

@@ -14556,31 +14556,32 @@ css_animation_off(
 
 /*
  * The bit a property (by its CSS name) has in a style's bits of the properties (css_style.animation_held, and those
- * css_engine_animated_properties gives): that of its group, or of the physical side a logical one names.  -1 for an unknown name.
+ * css_engine_animated_properties gives): that of its group, or of the physical side a logical one names.  A name the parser knows as a
+ * shorthand (transform, transform-origin, a corner's radius, object-position, background-size) has that of its first longhand: those
+ * have no names of their own, so a keyframe declares them all together (of grid-template and position-try, whose parts have names, a
+ * keyframe of a later part alone is not found).  -1 for an unknown name.
  */
 int
 css_style_animation_bit(
 	const struct css_style *style,
 	const char *name)
 {
-	/* The shorthands that stand for one group of the animations (the parser knows them only as shorthands). */
+	/* The names the engine reports that the parser does not know (the longhands of mask-position, by their prefixed names). */
 	static const struct {
 		const char *name;
 		int property;
-	} groups[] = {
-		{ "transform", CSS_PROP_TRANSFORM_SET },
-		{ "translate", CSS_PROP_TRANSLATE_X },
-		{ "rotate", CSS_PROP_ROTATE_X },
-		{ "scale", CSS_PROP_SCALE_X }
+	} prefixed[] = {
+		{ "-webkit-mask-position-x", CSS_PROP_MASK_POSITION_X },
+		{ "-webkit-mask-position-y", CSS_PROP_MASK_POSITION_Y }
 	};
 	uint16_t units[64];
 	struct css_token token;
 	size_t length;
 	size_t index;
 
-	for (index = 0; index < sizeof(groups) / sizeof(groups[0]); index++) {
-		if (strcmp(name, groups[index].name) == 0)
-			return cascade_animation_key(groups[index].property);
+	for (index = 0; index < sizeof(prefixed) / sizeof(prefixed[0]); index++) {
+		if (strcmp(name, prefixed[index].name) == 0)
+			return cascade_animation_held_key(style, prefixed[index].property);
 	}
 
 	/* The name as the parser's token. */
@@ -14592,7 +14593,7 @@ css_style_animation_bit(
 	memset(&token, 0, sizeof(token));
 	token.text = units;
 	token.length = length;
-	return cascade_animation_held_key(style, css_property_lookup(&token));
+	return cascade_animation_held_key(style, css_property_first_longhand(css_property_lookup(&token)));
 }
 
 /* Whether an !important declaration of the style's element sets a property (by its CSS name), which the element's animations then leave. */
