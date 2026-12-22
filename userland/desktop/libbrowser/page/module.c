@@ -60,6 +60,8 @@ static int module_graph_ensure(struct page_modules *m);
 static int module_run_root(struct page_modules *m, const char *url, struct dom_element *element);
 static int module_fetch_response(struct page_modules *m, const char *url, struct net_response *response);
 static int module_fetch_blob(struct page_modules *m, const char *url, struct net_response *response);
+static int module_fetch_ahead(struct page_modules *m, const char *url, const char *origin, int credentials, int own, struct net_response *response);
+static int module_refused(struct page_modules *m, const char *url, const char *origin);
 static int module_response_at(const char *url, const struct net_response *response, int *same);
 static struct vm_string *module_url_string(struct vm_heap *heap, const char *url);
 static int module_specifier_relative(const char *specifier);
@@ -1228,7 +1230,6 @@ module_fetch_response(
 	struct wb_buffer origin;
 	struct wb_buffer source;
 	struct wb_buffer header;
-	struct wb_buffer message;
 	struct net_send send;
 	size_t index;
 	int credentials;
@@ -1254,6 +1255,23 @@ module_fetch_response(
 		own = strncmp(url, "data:", 5U) == 0 || page_origin_owns(wb_buffer_string(&origin), url);
 	else
 		own = page_url_own_origin(page, url);
+
+	/* The credentials its root asked for, and what the view fetched ahead as this request. */
+	credentials = 0;
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+		if (entry->external && entry->credentials && strcmp(entry->url, url) == 0)
+			credentials = 1;
+	}
+	status = given ? 0 : page_origin_text(page, &origin);
+	if (status == 0 && strncmp(url, "data:", 5U) != 0)
+		status = module_fetch_ahead(m, url, wb_buffer_string(&origin), credentials, own, response);
+	else if (status == 0)
+		status = ENOENT;
+	if (status != ENOENT) {
+		wb_buffer_release(&origin);
+		return status;
+	}
 	if (own) {
 		wb_buffer_release(&origin);
 		net_http_set_kind(NET_FETCH_SCRIPT);
@@ -1263,17 +1281,9 @@ module_fetch_response(
 	}
 
 	/* Another origin's, with the credentials its root asked for. */
-	credentials = 0;
-	for (index = 0; index < m->scripts.count; index++) {
-		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
-		if (entry->external && entry->credentials && strcmp(entry->url, url) == 0)
-			credentials = 1;
-	}
 	wb_buffer_init(&source);
 	wb_buffer_init(&header);
-	status = given ? 0 : page_origin_text(page, &origin);
-	if (status == 0)
-		status = wb_buffer_printf(&header, "Origin: %s\r\n", wb_buffer_string(&origin));
+	status = wb_buffer_printf(&header, "Origin: %s\r\n", wb_buffer_string(&origin));
 	if (status == 0) {
 		memset(&send, 0, sizeof(send));
 		send.headers = wb_buffer_string(&header);
@@ -1288,15 +1298,71 @@ module_fetch_response(
 	if (status == 0 && !page_cors_allows_origin(wb_buffer_string(&origin), (const char *)response->headers.data, response->headers.length, credentials)) {
 		net_response_release(response);
 		net_response_init(response);
-		wb_buffer_init(&message);
-		if (wb_buffer_printf(&message, "Access to the module script at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
-		    url, wb_buffer_string(&origin)) == 0)
-			bind_console(modules_window(m), BIND_CONSOLE_ERROR, wb_buffer_string(&message));
-		wb_buffer_release(&message);
-		status = EACCES;
+		status = module_refused(m, url, wb_buffer_string(&origin));
 	}
 	wb_buffer_release(&origin);
 	return status;
+}
+
+/*
+ * Reads what the view fetched ahead as the request module_fetch_response would make (the CORS mode the module's root asked
+ * for, from origin, serialized) into response.  ENOENT when nothing was; EACCES when another origin's response does not let
+ * origin read it; else the error its fetch ended with, or 0.
+ */
+static int
+module_fetch_ahead(
+	struct page_modules *m,
+	const char *url,
+	const char *origin,
+	int credentials,
+	int own,
+	struct net_response *response)
+{
+	const struct page_prefetched *ahead;
+	int status;
+
+	/* One fetched in this mode from this origin, as it ended. */
+	ahead = page_prefetched_find_cors(m->page, url, credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, origin);
+	if (ahead == NULL)
+		return ENOENT;
+	if (ahead->error != 0)
+		return ahead->error;
+
+	/* Another origin's must let the asking origin read it. */
+	if (!own && !page_cors_allows_origin(origin, (const char *)ahead->headers.data, ahead->headers.length, credentials))
+		return module_refused(m, url, origin);
+
+	/* Its response, copied. */
+	response->status = ahead->status;
+	status = wb_buffer_append_string(&response->url, ahead->final_url != NULL ? ahead->final_url : url);
+	if (status == 0)
+		status = wb_buffer_append(&response->content_type, ahead->mime.data, ahead->mime.length);
+	if (status == 0)
+		status = wb_buffer_append(&response->headers, ahead->headers.data, ahead->headers.length);
+	if (status == 0)
+		status = wb_buffer_append(&response->body, ahead->bytes.data, ahead->bytes.length);
+	if (status != 0) {
+		net_response_release(response);
+		net_response_init(response);
+	}
+	return status;
+}
+
+/* Says on the console that a module of another origin does not let origin read it; returns EACCES. */
+static int
+module_refused(
+	struct page_modules *m,
+	const char *url,
+	const char *origin)
+{
+	struct wb_buffer message;
+
+	wb_buffer_init(&message);
+	if (wb_buffer_printf(&message, "Access to the module script at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
+	    url, origin) == 0)
+		bind_console(modules_window(m), BIND_CONSOLE_ERROR, wb_buffer_string(&message));
+	wb_buffer_release(&message);
+	return EACCES;
 }
 
 /* Reads the Blob an object URL names as a response: its bytes, its type, the URL (a frame's graph reads the page's own too when it is of the page's origin). */
