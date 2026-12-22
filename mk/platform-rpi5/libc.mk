@@ -250,11 +250,11 @@ $(LIBC_OUT_DIR)/crt1.o: $(CRT1_SRC)
 #
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/entry.o: src/rtld/entry-aarch64.S
 	@mkdir -p $(dir $@)
-	$(CC) --target=aarch64-unknown-zedbsd -march=armv8-a -mno-outline-atomics -c $< -o $@
+	$(CC) --target=aarch64-unknown-zedbsd -march=armv8-a -mno-outline-atomics -nostdinc -c $< -o $@
 
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/tlsdesc.o: src/rtld/tlsdesc-arm64.S
 	@mkdir -p $(dir $@)
-	$(CC) --target=aarch64-unknown-zedbsd -march=armv8-a -mno-outline-atomics -c $< -o $@
+	$(CC) --target=aarch64-unknown-zedbsd -march=armv8-a -mno-outline-atomics -nostdinc -c $< -o $@
 
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/rtld.o: src/rtld/rtld.c
 	@mkdir -p $(dir $@)
