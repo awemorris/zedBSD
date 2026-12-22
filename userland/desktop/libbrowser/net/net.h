@@ -135,6 +135,8 @@ struct net_send {
 	int scripted;
 	/* How it uses the HTTP cache: a NET_CACHE_* (0 is the default mode). */
 	int cache;
+	/* Whether it fetches ahead what may not be used (a preload): it waits for a place behind all but images until it is urged (net_request_urge). */
+	int speculative;
 };
 
 /* The modes of a request (net_send). */
@@ -374,6 +376,8 @@ int net_loader_fetch(struct net_loader *loader, const char *url, net_request_don
 int net_loader_fetch_kind(struct net_loader *loader, const char *url, int kind, net_request_done done, void *context, struct net_request **request);
 int net_loader_send(struct net_loader *loader, const char *url, int kind, const struct net_send *send, net_request_done done, void *context, struct net_request **request);
 void net_request_cancel(struct net_request *request);
+/* Lets a speculative request that something now needs wait for a place as the others do; from its client's thread, before its callback. */
+void net_request_urge(struct net_request *request);
 /* Leaves a request out of its client's pending count (one nothing waits for), from its client's thread. */
 void net_request_uncount(struct net_request *request);
 /* Copies a request's times; any thread that holds the request may ask. */

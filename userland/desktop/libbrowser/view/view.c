@@ -6691,6 +6691,9 @@ view_prefetch_start(
 		send.cookie_site = url;
 		send.cookie_initiator = (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0 ? "null" : url;
 
+		/* A script's preload may never be used: it waits behind the others until the page needs it (page_preload_take). */
+		send.speculative = script->late == PAGE_SCAN_PRELOAD && script->kind == NET_FETCH_SCRIPT;
+
 		/* A crossorigin script is asked for as the CORS request the parser would make, and keeps the origin it was asked from. */
 		wb_buffer_init(&header);
 		if (script->cors != PAGE_CORS_NONE) {

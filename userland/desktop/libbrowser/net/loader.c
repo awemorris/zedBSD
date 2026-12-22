@@ -462,6 +462,7 @@ loader_start(
 		made->mode = send->mode;
 		made->frame = send->frame;
 		made->scripted = send->scripted;
+		made->speculative = send->speculative != 0;
 		if (send->body != NULL && send->body_length > 0) {
 			made->body = malloc(send->body_length);
 			if (made->body != NULL) {
@@ -563,6 +564,34 @@ net_request_cancel(
 	wb_mutex_unlock(&loader->lock);
 
 	/* The network thread wakes to do so. */
+	loader_poke(loader);
+}
+
+/*
+ * Lets a speculative request that something now needs wait for its place
+ * as the others do (it went behind them, net_send); one that has its place
+ * already goes on as it is.
+ */
+void
+net_request_urge(
+	struct net_request *request)
+{
+	struct net_loader *loader;
+
+	/* Nothing to urge: none, one called back already, or one cancelled. */
+	if (request == NULL || request->delivered || request->dropped)
+		return;
+
+	/* The network thread is asked to let it go with the others. */
+	loader = request->loader;
+	wb_mutex_lock(&loader->lock);
+
+	request->asked_urge = 1;
+	loader->urge_asked = 1;
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* The network thread wakes to take it before a place is next given. */
 	loader_poke(loader);
 }
 
@@ -1444,9 +1473,21 @@ loader_intake(
 	loader->incoming = NULL;
 	loader->incoming_last = NULL;
 
-	/* A new request may have been cancelled already. */
-	for (request = taken; request != NULL; request = request->queue_next)
+	/* A new request may have been cancelled, or urged, already. */
+	for (request = taken; request != NULL; request = request->queue_next) {
 		request->cancelled = request->asked_cancel;
+		if (request->asked_urge)
+			request->speculative = 0;
+	}
+
+	/* The running requests whose urge was asked wait as the others do. */
+	if (loader->urge_asked) {
+		for (request = loader->requests; request != NULL; request = request->next) {
+			if (request->asked_urge)
+				request->speculative = 0;
+		}
+		loader->urge_asked = 0;
+	}
 
 	/* The running requests whose cancel was asked. */
 	if (loader->cancel_asked) {
@@ -3249,14 +3290,19 @@ loader_connections(
 /*
  * Tells what a request is worth in the order of those that wait for a
  * place (the lower goes first): 0 for a document, a style sheet, a script
- * or what a script fetches, 1 for an image.
+ * or what a script fetches, 1 for what is fetched ahead and may not be used
+ * (net_send's speculative, until it is urged), 2 for an image.
  */
 static int
 loader_priority(
 	const struct net_request *request)
 {
-	/* An image waits for what the page is made of and what its scripts fetch. */
+	/* An image waits for what the page is made of and what its scripts fetch, and for what may be used. */
 	if (request->kind == NET_FETCH_IMAGE)
+		return 2;
+
+	/* What may not be used waits for what is. */
+	if (request->speculative)
 		return 1;
 	return 0;
 }
