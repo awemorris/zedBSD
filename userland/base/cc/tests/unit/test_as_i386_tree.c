@@ -1251,8 +1251,8 @@ test_refused_forms(void)
 	/* A modifier the target does not know. */
 	CHECK(assemble_refused("\t.data\n\t.long ext@bogus\n") >= 1);
 
-	/* The 64-bit mode is not supported, and nor is the Intel syntax. */
-	CHECK(assemble_refused("\t.code64\n\tnop\n") >= 1);
+	/* 64-bit code has no 64-bit field that holds a symbol, and the Intel syntax is not supported. */
+	CHECK(assemble_refused("\t.code64\n\tmovabsq $ext, %rax\n") >= 1);
 	CHECK(assemble_refused("\t.intel_syntax noprefix\n\tnop\n") >= 1);
 
 	/* A 64-bit register is not an i386 operand. */

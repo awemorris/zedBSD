@@ -351,8 +351,8 @@ test_refused(void)
 		".code16\nmovw 0x10000(%bx), %cx", ".code16\nmovw -32769(%bx), %cx", ".code16\nmovw 0x10000, %cx", ".code16\nmovw -32769, %cx",
 		".code16\nmovw %cx, 0x12345", "movw 0x10000(%bx), %cx", "movw 70000(%si), %cx",
 
-		/* The 64-bit mode, and the Intel syntax. */
-		".code64\nnop", ".intel_syntax\nnop", ".intel_syntax noprefix\nnop", ".att_syntax noprefix\nnop", ".att_syntax bogus\nnop",
+		/* A 64-bit field that holds a symbol in 64-bit code, and the Intel syntax. */
+		".code64\nmovabsq $ext, %rax", ".intel_syntax\nnop", ".intel_syntax noprefix\nnop", ".att_syntax noprefix\nnop", ".att_syntax bogus\nnop",
 
 		/* A prefix word twice, or with nothing to prefix. */
 		"rep rep nop", "repne rep nop", "lock lock addl $1, (%eax)", "lock", "rep lock", "lock rep",

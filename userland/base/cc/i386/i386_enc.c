@@ -17,7 +17,9 @@
  * label is rel32 in 32-bit code and rel16 in 16-bit code; a jump to a label is
  * the same unless the assembler's relaxation says that the label is local, in
  * the same section and near enough, and then it is the two-byte form with rel8
- * (loop and jcxz have no other form).  The
+ * (loop and jcxz have no other form).  64-bit code (.code64) is the x86_64
+ * encoder's, which gives the fields it leaves to the linker the i386
+ * relocations.  The
  * encoder takes every instruction of every processor level (486: bswap,
  * xadd, cmpxchg; 586: cmpxchg8b; 686: cmov, fcomip, fucomip); the compiler
  * keeps to the level it was asked for.
@@ -76,6 +78,7 @@
 #include "cg/cg.h"
 #include "as/as.h"
 #include "i386/i386.h"
+#include "x86_64/x64.h"
 
 /* The architecture's limit on the length of one instruction. */
 #define I386_MAX_INSTRUCTION	15
@@ -1473,7 +1476,8 @@ i386_format_inst(
  * A leading "lock", "rep", "repe", "repz", "repne" or "repnz" is a prefix
  * word: the real mnemonic follows it.  A repeat prefix with nothing after it
  * is the prefix byte alone.  The instruction is written in the mode the last
- * .code16, .code16gcc or .code32 set.
+ * .code16, .code16gcc, .code32 or .code64 set; 64-bit code is handed to the
+ * x86_64 encoder.
  */
 int
 i386_as_instruction(
@@ -1500,9 +1504,13 @@ i386_as_instruction(
 	int accepted;
 	int status;
 
+	/* The 64-bit code (.code64) is the x86_64 encoder's. */
+	mode = as_get_state(ctx, I386_MODE_SLOT);
+	if (mode == I386_MODE_64)
+		return x64_as_target_ops.instruction(ctx, mnemonic, lex);
+
 	/* Starts from an instruction with no operands, in the mode the directives set. */
 	memset(&inst, 0, sizeof(inst));
-	mode = as_get_state(ctx, I386_MODE_SLOT);
 	inst.code_bits = 32;
 	if (mode == I386_MODE_16 || mode == I386_MODE_16GCC)
 		inst.code_bits = 16;
@@ -1792,8 +1800,8 @@ i386_as_modifier(
 }
 
 /*
- * Handles the directives of the target: .code16, .code16gcc and .code32 (the mode of the instructions that
- * follow, which section changes leave as it is), and .att_syntax, which is the only syntax there is; any other
+ * Handles the directives of the target: .code16, .code16gcc, .code32 and .code64 (the mode of the instructions
+ * that follow, which section changes leave as it is), and .att_syntax, which is the only syntax there is; any other
  * directive is the core's.
  */
 int
@@ -1823,11 +1831,11 @@ i386_as_directive(
 		return 1;
 	}
 
-	/* The 64-bit mode is not one of this target yet. */
+	/* The 64-bit mode: the x86_64 encoder writes its instructions. */
 	different = strcmp(name, "code64");
 	if (different == 0) {
-		zc_error(as_diag(ctx), as_location(ctx), "the 64-bit mode (.code64) is not supported");
-		return -1;
+		as_set_state(ctx, I386_MODE_SLOT, I386_MODE_64);
+		return 1;
 	}
 
 	/* The AT&T syntax is the one the assembler reads; "prefix" is what it means by default. */
