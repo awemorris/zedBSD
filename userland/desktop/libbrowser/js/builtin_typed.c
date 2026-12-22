@@ -292,6 +292,7 @@ static const char typed_weak_prelude[] =
 static int typed_numeric_index(const struct typed_view *view, vm_value key, int *canonical, int *valid, uint32_t *index);
 static struct vm_object *typed_type_prototype(struct vm_realm *realm, int type);
 static int typed_convert(struct vm_realm *realm, int type, vm_value value, double *number, uint64_t *big);
+static int typed_set_from_typed(struct vm_realm *realm, const struct typed_view *view, uint32_t offset, const struct typed_view *source, uint32_t total);
 static int typed_make_view(struct vm_realm *realm, int type, struct vm_object *prototype, vm_value buffer_object, uint32_t offset, uint32_t length, int data_view, uint32_t flags, vm_value *result);
 
 /* Marks a view's buffer object. */
@@ -1196,14 +1197,9 @@ typed_construct(
 		status = typed_make_array(realm, type, prototype, total, &created);
 		if (status != 0)
 			return status;
-		for (index = 0; index < total; index++) {
-			status = typed_load(realm->heap, source->buffer->data + source->offset + (size_t)index * typed_sizes[source->type], (int)source->type, &element);
-			if (status != 0)
-				return status;
-			status = vm_set(realm, created, vm_value_int32((int32_t)index), element, 1);
-			if (status != 0)
-				return status;
-		}
+		status = typed_set_from_typed(realm, typed_view_of(created), 0, source, total);
+		if (status != 0)
+			return status;
 		*result = created;
 		return 0;
 	}
