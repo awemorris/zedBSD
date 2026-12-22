@@ -78,13 +78,12 @@ struct page_layout_args {
  * What the boxes of the elements painted differently are given in the tree
  * that stands (page_paint_patch_work): the page, and what a walk of the tree
  * found: the boxes of marked elements, how many of them take a new transform,
- * whether a box of the tree is placed by an anchor, and how many boxes moved.
+ * and how many boxes moved.
  */
 struct page_paint_patch {
 	struct page *page;
 	size_t found;
 	size_t moving;
-	int anchored;
 	size_t moved;
 };
 
@@ -144,6 +143,7 @@ static void page_style_painted(void *context, struct dom_element *element);
 static int page_paint_patch_work(void *argument);
 static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, struct page_paint_patch *walk);
 static size_t page_paint_marked(const struct dom_document *document);
+static int page_paint_anchored(const struct layout_tree *tree);
 static int page_paint_patch_box(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 static int page_paint_patch_texts(struct layout_tree *tree, struct layout_box *box, const struct layout_box *element_box, const struct css_style *from, int depth);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
@@ -4019,7 +4019,7 @@ page_paint_patch_work(
 		return error;
 	if (walk->found != marked)
 		return EAGAIN;
-	if (walk->moving != 0U && walk->anchored)
+	if (walk->moving != 0U && page_paint_anchored(tree))
 		return EAGAIN;
 
 	/* The boxes take them. */
@@ -4065,15 +4065,50 @@ page_paint_marked(
 	}
 }
 
+/* Tells whether an anchor places a box of a tree (a tree deeper than the layout builds to is taken to have one). */
+static int
+page_paint_anchored(
+	const struct layout_tree *tree)
+{
+	const struct layout_box *pending[LAYOUT_DEPTH_MAX + 1];
+	const struct layout_box *box;
+	unsigned depth;
+
+	/* Each box, children first, then the next of its parent's. */
+	depth = 0;
+	box = tree->root;
+	while (box != NULL) {
+		if (box->anchored || box->anchor_box != NULL)
+			return 1;
+		if (box->first_child != NULL) {
+			if (depth >= LAYOUT_DEPTH_MAX)
+				return 1;
+			pending[depth++] = box->next;
+			box = box->first_child;
+			continue;
+		}
+		box = box->next;
+		while (box == NULL && depth > 0)
+			box = pending[--depth];
+	}
+
+	/* No box is placed by an anchor. */
+	return 0;
+}
+
 /*
- * Walks every box of a tree for the boxes of elements marked as painted
+ * Walks the boxes of a tree for the boxes of elements marked as painted
  * differently, and counts them in the walk's found: looks at each (patch 0:
  * whether it can take its element's kept style's values; EAGAIN when not, or
  * when the element's kept style is stale), counting the ones that take a new
- * transform and noting a box placed by an anchor, or gives them the values
- * (patch 1), counting the ones that move.  The walk keeps the siblings it
- * has yet to visit on a stack of the depth the layout builds to; a tree
- * deeper than that is not walked whole (EAGAIN).
+ * transform, or gives them the values (patch 1), counting the ones that
+ * move.  A box is built under the boxes of its element's ancestors (or
+ * anonymous ones), so the walk goes below a box only when its node is marked
+ * or has a mark below it, or it has no node; below a shadow host's box,
+ * where the boxes of the shadow tree hold those of the host's children, it
+ * goes below every box.  The walk keeps the siblings it has yet to visit on
+ * a stack of the depth the layout builds to; a branch deeper than that is
+ * not walked whole (EAGAIN).
  */
 static int
 page_paint_patch_walk(
@@ -4086,18 +4121,18 @@ page_paint_patch_walk(
 	const struct css_style *from;
 	struct layout_box *box;
 	unsigned depth;
+	unsigned whole;
+	int below;
 	int error;
 
-	/* Each box, children first, then the next of its parent's. */
+	/* Each box, children first, then the next of its parent's; whole is the depth from which the walk goes below every box (none yet). */
 	walk->found = 0;
 	walk->moving = 0;
-	walk->anchored = 0;
 	walk->moved = 0;
 	depth = 0;
+	whole = LAYOUT_DEPTH_MAX + 2U;
 	box = tree->root;
 	while (box != NULL) {
-		if (box->anchored || box->anchor_box != NULL)
-			walk->anchored = 1;
 		if (box->node_element && box->node != NULL && (box->node->change & DOM_CHANGED_PAINT) != 0U) {
 			walk->found++;
 			from = css_engine_kept_style(page->css, (const struct dom_element *)box->node);
@@ -4117,9 +4152,12 @@ page_paint_patch_walk(
 					return error;
 			}
 		}
-		if (box->first_child != NULL) {
+		below = depth >= whole || box->node == NULL || (box->node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U;
+		if (box->first_child != NULL && below) {
 			if (depth >= LAYOUT_DEPTH_MAX)
 				return EAGAIN;
+			if (depth < whole && box->node_element && box->node != NULL && ((const struct dom_element *)box->node)->shadow_root != NULL)
+				whole = depth + 1U;
 			pending[depth++] = box->next;
 			box = box->first_child;
 			continue;
@@ -4127,9 +4165,11 @@ page_paint_patch_walk(
 		box = box->next;
 		while (box == NULL && depth > 0)
 			box = pending[--depth];
+		if (depth < whole)
+			whole = LAYOUT_DEPTH_MAX + 2U;
 	}
 
-	/* Succeeded: every box was reached. */
+	/* Succeeded: every box of a marked element was reached. */
 	return 0;
 }
 
