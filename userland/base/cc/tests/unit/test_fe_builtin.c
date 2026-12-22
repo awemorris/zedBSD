@@ -323,6 +323,16 @@ test_builtin_attributes(void)
 	CHECK_U64(errors_of("x86_64", "int a __attribute__((section(\"\")));\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("x86_64", "int a __attribute__((section(L\"x\")));\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("x86_64", "int a __attribute__((aligned(L\"x\")));\n", FE_TEST_SYNTAX_ONLY), 1);
+
+	/* An object of automatic storage or a parameter cannot be aligned above 16 by the attribute, before or after its declarator; a static one can. */
+	CHECK_U64(errors_of("x86_64", "void h(void) { __attribute__((aligned(128))) int x; }\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("x86_64", "void h(void) { int x __attribute__((aligned(32))); }\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("riscv64", "void h(void) { int x __attribute__((aligned(64))) = 0; int *p = &x; }\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("x86_64", "void h(void) { int x __attribute__((aligned)), y __attribute__((aligned(16))); }\n", FE_TEST_SYNTAX_ONLY), 0);
+	CHECK_U64(errors_of("x86_64", "void h(void) { static int s __attribute__((aligned(128))); extern int e __attribute__((aligned(64))); }\n", FE_TEST_SYNTAX_ONLY), 0);
+	CHECK_U64(errors_of("x86_64", "void f(int p __attribute__((aligned(64))));\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("x86_64", "void f(int p __attribute__((aligned(32)))) { }\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("x86_64", "void f(int p __attribute__((aligned(16)))) { }\n", FE_TEST_SYNTAX_ONLY), 0);
 	status = open_unit(&unit, "x86_64", "int a __attribute__((aligned(3), weak));\nint after;\n", FE_TEST_SYNTAX_ONLY);
 	CHECK_I64(status, 0);
 	fe_test_parse(&unit);
@@ -1310,7 +1320,7 @@ test_builtin_gnu_extensions(void)
 			printf("  alignof case %s: %s\n", alignof_cases[index].target, alignof_cases[index].condition);
 	}
 
-	CHECK_U64(errors_of("x86_64", "void f(void) { int u __attribute__((aligned(32))); typedef char t[__alignof__(u) == 32 ? 1 : -1]; }\n", 0), 0);
+	CHECK_U64(errors_of("x86_64", "void f(void) { int u __attribute__((aligned(16))); typedef char t[__alignof__(u) == 16 ? 1 : -1]; }\n", 0), 0);
 
 	/*
 	 * An object outside a function, and a static one inside, is placed at the alignment __alignof__ reports for it,

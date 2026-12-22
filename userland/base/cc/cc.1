@@ -2418,6 +2418,13 @@ structure (1 in a packed one).
 The compiler places an object of those i386 types that has static storage
 (outside a function, or static inside one) on 8 bytes, as GCC does, but one of
 automatic storage still on 4.
+An object of automatic storage cannot be aligned to more than 16, whether
+.BR _Alignas ,
+the
+.B aligned
+attribute or its type asks for it, nor can a parameter by the
+.B aligned
+attribute: the compiler reports an error, where GCC and clang realign the stack.
 The aligned attribute of a typedef gives the type that alignment and no
 preference.
 .B __builtin_frame_address
