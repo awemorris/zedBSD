@@ -699,6 +699,8 @@ struct layout_tree {
 	int measuring;
 	/* The min-content measurements in progress (a break at overflow-wrap: break-word does not count in one). */
 	int narrowest;
+	/* The min-content measurement innermost in progress (its measuring count, 0 when a max-content one is inside it or none is). */
+	int narrowest_level;
 	/* The max-content measurement in progress (its measuring count, 0 for none) and the box it measures. */
 	int max_content_level;
 	const struct layout_box *max_content_root;

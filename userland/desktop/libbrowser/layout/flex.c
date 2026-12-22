@@ -262,6 +262,7 @@ flex_memo_context(
 	context = flex_hash(context, &room, sizeof(room));
 	context = flex_hash(context, &tree->measuring, sizeof(tree->measuring));
 	context = flex_hash(context, &tree->narrowest, sizeof(tree->narrowest));
+	context = flex_hash(context, &tree->narrowest_level, sizeof(tree->narrowest_level));
 	context = flex_hash(context, &tree->containing_height, sizeof(tree->containing_height));
 	context = flex_hash(context, &tree->containing_height_definite, sizeof(tree->containing_height_definite));
 	context = flex_hash(context, &child->table_wrapper_height, sizeof(child->table_wrapper_height));
@@ -2004,6 +2005,25 @@ flex_base_size(
 		/* A finite width maximum limits the eventual hypothetical size. */
 		if (own->max_width.unit == CSS_UNIT_PX || own->max_width.unit == CSS_UNIT_PERCENT)
 			item->maximum = flex_length(&own->max_width, box->width) - sizing;
+
+		/* An intrinsic keyword maximum is the content's width it names (fit-content: the room, within the two). */
+		if (own->max_width.unit == CSS_UNIT_MAX_CONTENT || own->max_width.unit == CSS_UNIT_MIN_CONTENT ||
+		    own->max_width.unit == CSS_UNIT_FIT_CONTENT) {
+			layout_unit most;
+			layout_unit least;
+
+			error = layout_max_content_unlimited(tree, child, &most);
+			if (error == 0)
+				error = flex_min_content(tree, child, &least);
+			if (error != 0)
+				return error;
+			item->maximum = own->max_width.unit == CSS_UNIT_MIN_CONTENT ? least : most;
+			if (own->max_width.unit == CSS_UNIT_FIT_CONTENT && available >= 0 &&
+			    available - item->frame - item->margin_start - item->margin_end < most)
+				item->maximum = available - item->frame - item->margin_start - item->margin_end;
+			if (item->maximum < least)
+				item->maximum = least;
+		}
 	} else {
 		/* Explicit height limits apply on a column main axis (percentages of a definite height). */
 		if (own->min_height.unit == CSS_UNIT_PX ||
@@ -2112,6 +2132,7 @@ flex_base_size(
 	/*
 	 * A row container being measured counts the item's max-content contribution: its width when it is given, else its content's
 	 * width, kept to its base when it does not grow (or not above it when it does not shrink), then within its minimum and maximum.
+	 * In a min-content measurement it counts the item's min-content contribution instead: its content's narrowest width.
 	 */
 	if (tree->measuring != 0 && row) {
 		layout_unit content;
@@ -2119,6 +2140,10 @@ flex_base_size(
 
 		if (own->width.unit == CSS_UNIT_PX) {
 			content = layout_from_px(own->width.value) - sizing;
+		} else if (tree->narrowest_level != 0 && tree->narrowest_level == tree->measuring) {
+			error = flex_min_content(tree, child, &content);
+			if (error != 0)
+				return error;
 		} else {
 			error = layout_max_content_unlimited(tree, child, &content);
 			if (error != 0)

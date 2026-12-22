@@ -825,7 +825,10 @@ inline_cut_text(
 		before = cutter->cluster;
 		joins = text_cluster_add(&cutter->cluster, code_point);
 		continues = joins && !text_is_space(cutter->previous);
-		opportunity = text_break_between(cutter->previous, code_point);
+		if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
+			opportunity = text_break_keep_all(cutter->previous, code_point);
+		else
+			opportunity = text_break_between(cutter->previous, code_point);
 		if (continues)
 			opportunity = 0;
 		if (cutter->word != NULL && opportunity && wrap_lines)
@@ -1333,6 +1336,8 @@ inline_wrap_before(
 	/* Beside a replaced or inline-block box a break is always allowed. */
 	if (atomic || cutter->previous_atomic)
 		opportunity = 1;
+	else if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
+		opportunity = text_break_keep_all(cutter->previous, first);
 	else
 		opportunity = text_break_between(cutter->previous, first);
 	if (!opportunity)

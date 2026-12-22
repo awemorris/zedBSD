@@ -536,6 +536,7 @@ layout_max_content(
 	struct wb_vector floats;
 	const struct layout_box *saved_root;
 	int saved_level;
+	int saved_narrowest;
 	int error;
 
 	/* An orthogonal grid item's width is its block size. */
@@ -558,8 +559,10 @@ layout_max_content(
 	tree->measuring++;
 	saved_level = tree->max_content_level;
 	saved_root = tree->max_content_root;
+	saved_narrowest = tree->narrowest_level;
 	tree->max_content_level = 0;
 	tree->max_content_root = NULL;
+	tree->narrowest_level = 0;
 	if (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB && box->physical_style == NULL) {
 		tree->max_content_level = tree->measuring;
 		tree->max_content_root = box;
@@ -569,6 +572,7 @@ layout_max_content(
 	layout_context_end(tree, &context);
 	tree->max_content_level = saved_level;
 	tree->max_content_root = saved_root;
+	tree->narrowest_level = saved_narrowest;
 	if (error != 0) {
 		tree->measuring--;
 		return error;
@@ -701,6 +705,7 @@ layout_narrowest(
 	struct layout_context context;
 	struct wb_vector floats;
 	struct css_length given;
+	int saved_level;
 	int kept;
 	int error;
 
@@ -729,9 +734,12 @@ layout_narrowest(
 	own->width.unit = CSS_UNIT_AUTO;
 	tree->measuring++;
 	tree->narrowest++;
+	saved_level = tree->narrowest_level;
+	tree->narrowest_level = tree->measuring;
 	layout_context_begin(tree, &context, &floats);
 	error = layout_block(tree, box, 0);
 	layout_context_end(tree, &context);
+	tree->narrowest_level = saved_level;
 	tree->narrowest--;
 	tree->measuring--;
 	own->width = given;
