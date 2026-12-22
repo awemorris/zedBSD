@@ -529,22 +529,26 @@ csp_check_run(
 }
 
 /*
- * Gives a frame's document the policies of its parent (an initial blank document and a srcdoc document are under them).
+ * Gives a frame's document the policies of its parent (an initial blank document and a srcdoc document are under them):
+ * the first count of them (the ones it had when that many were all it had; a window's policies are only added to).
  *
  * The copies are made from the policies' text and keep the parent's 'self'.  Returns 0, or ENOMEM.
  */
 int
 bind_csp_inherit(
 	struct bind_window *to,
-	const struct bind_window *from)
+	const struct bind_window *from,
+	size_t count)
 {
 	struct bind_csp_policy *copy;
 	const struct bind_csp_policy *policy;
 	size_t index;
 	int error;
 
-	/* Copies each policy of the parent. */
-	for (index = 0; index < from->csp_count; index++) {
+	/* Copies each of those policies of the parent. */
+	if (count > from->csp_count)
+		count = from->csp_count;
+	for (index = 0; index < count; index++) {
 		policy = from->csp[index];
 		copy = NULL;
 		error = csp_parse(NULL, policy->source, strlen(policy->source), policy->report_only, policy->from_meta, policy->self, &copy);

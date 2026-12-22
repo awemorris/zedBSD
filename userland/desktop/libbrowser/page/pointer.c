@@ -45,7 +45,7 @@
 
 static struct page_pointer_state *pointer_find(struct page *page, int32_t id);
 static int pointer_connected(const struct dom_node *node);
-static struct dom_node *pointer_target(struct page *page, const struct page_pointer_state *state, const struct page_pointer *input);
+static int pointer_target(struct page *page, const struct page_pointer_state *state, const struct page_pointer *input, int make, struct dom_node **target, int *blank);
 static double pointer_pressure(unsigned buttons);
 static int pointer_held_button(unsigned buttons);
 static int pointer_send(struct page *page, const struct page_pointer_state *state, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
@@ -190,19 +190,30 @@ pointer_connected(
 	return dom_is_connected(node);
 }
 
-/* Finds the element a pointer's events go to: the one that captures it, or the one under the place. */
-static struct dom_node *
+/*
+ * Finds the element a pointer's events go to: the one that captures it, or the one under the place.  *blank says the
+ * place is in a blank document whose context is not made yet, where nothing listens: the element is its iframe, which
+ * the pointer is over (for the boundary events of the iframe's document), and no other event goes to it.  A press
+ * (make) makes that context first.  Returns 0, or ENOMEM.
+ */
+static int
 pointer_target(
 	struct page *page,
 	const struct page_pointer_state *state,
-	const struct page_pointer *input)
+	const struct page_pointer *input,
+	int make,
+	struct dom_node **target,
+	int *blank)
 {
 	/* The capturing element, while it is in a document. */
-	if (state->capture != NULL && pointer_connected(&state->capture->node))
-		return &state->capture->node;
+	*blank = 0;
+	if (state->capture != NULL && pointer_connected(&state->capture->node)) {
+		*target = &state->capture->node;
+		return 0;
+	}
 
 	/* The element under the place. */
-	return page_input_element_at(page, input->x, input->y, 1);
+	return page_input_target_at(page, input->x, input->y, make, target, blank);
 }
 
 /* Tells the number of the button held that a movement stands for (the main one first, then the middle and the secondary), or -1 for none. */
@@ -651,6 +662,7 @@ pointer_move(
 	struct dom_node *target;
 	struct dom_node *old;
 	int canceled;
+	int blank;
 	int error;
 
 	/* A capture asked for takes hold first, and decides where the events go. */
@@ -658,9 +670,9 @@ pointer_move(
 	error = pointer_process_capture(page, state, input, -1);
 	if (error != 0)
 		return error;
-	target = pointer_target(page, state, input);
-	if (target == NULL)
-		return 0;
+	error = pointer_target(page, state, input, 0, &target, &blank);
+	if (error != 0 || target == NULL)
+		return error;
 
 	/* The element it is over changed. */
 	old = NULL;
@@ -673,7 +685,9 @@ pointer_move(
 			return error;
 	}
 
-	/* The move. */
+	/* The move (none in a blank document, where nothing listens). */
+	if (blank)
+		return 0;
 	error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, -1, state->buttons, NULL, &canceled);
 	if (error != 0)
 		return error;
@@ -699,17 +713,18 @@ pointer_press(
 	struct dom_node *old;
 	unsigned before;
 	int pointer_canceled;
+	int blank;
 	int error;
 
-	/* The buttons held now; a capture asked for takes hold first. */
+	/* The buttons held now; a capture asked for takes hold first.  A press goes into a blank document (its context is made). */
 	before = state->buttons;
 	state->buttons = input->buttons;
 	error = pointer_process_capture(page, state, input, input->button);
 	if (error != 0)
 		return error;
-	target = pointer_target(page, state, input);
-	if (target == NULL)
-		return 0;
+	error = pointer_target(page, state, input, 1, &target, &blank);
+	if (error != 0 || target == NULL)
+		return error;
 
 	/* The element it is over changed (a press with no move before it). */
 	old = NULL;
@@ -743,7 +758,10 @@ pointer_press(
 		*canceled = 1;
 		return 0;
 	}
-	error = pointer_mouse_event(page, pointer_target(page, state, input), "mousedown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, canceled);
+	error = pointer_target(page, state, input, 1, &target, &blank);
+	if (error != 0 || target == NULL)
+		return error;
+	error = pointer_mouse_event(page, target, "mousedown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, canceled);
 	if (error != 0)
 		return error;
 
@@ -763,6 +781,7 @@ pointer_release(
 	struct dom_node *old;
 	int pointer_canceled;
 	int held;
+	int blank;
 	int error;
 
 	/* The buttons held now; a capture asked for takes hold first. */
@@ -770,9 +789,9 @@ pointer_release(
 	error = pointer_process_capture(page, state, input, input->button);
 	if (error != 0)
 		return error;
-	target = pointer_target(page, state, input);
-	if (target == NULL)
-		return 0;
+	error = pointer_target(page, state, input, 0, &target, &blank);
+	if (error != 0 || target == NULL)
+		return error;
 
 	/* The element it is over changed (a release with no move before it). */
 	old = NULL;
@@ -785,17 +804,17 @@ pointer_release(
 			return error;
 	}
 
-	/* The last button up is pointerup; another is a move that changes the buttons. */
-	if (state->buttons == 0U) {
+	/* The last button up is pointerup; another is a move that changes the buttons (neither in a blank document, where nothing listens). */
+	error = 0;
+	if (!blank && state->buttons == 0U)
 		error = pointer_event(page, state, target, "pointerup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, 0U, NULL, &pointer_canceled);
-	} else {
+	else if (!blank)
 		error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, &pointer_canceled);
-	}
 	if (error != 0)
 		return error;
 
 	/* The mouse event, to the element that had the pointer when it went up. */
-	if (!state->prevent_mouse) {
+	if (!state->prevent_mouse && !blank) {
 		error = pointer_mouse_event(page, target, "mouseup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, canceled);
 		if (error != 0)
 			return error;
@@ -809,9 +828,11 @@ pointer_release(
 		if (error != 0)
 			return error;
 
-		/* The pointer is then over what is under it, which the capture kept from it. */
+		/* The pointer is then over what is under it, which the capture kept from it (a blank document's iframe, for one). */
 		if (held) {
-			target = page_input_element_at(page, input->x, input->y, 1);
+			error = page_input_target_at(page, input->x, input->y, 0, &target, &blank);
+			if (error != 0)
+				return error;
 			old = NULL;
 			if (state->over != NULL)
 				old = &state->over->node;
@@ -951,15 +972,16 @@ page_pointer_compat(
 	struct dom_node *old;
 	int prevented;
 	int ignored;
+	int blank;
 	int error;
 
-	/* The mouse is where the tap is. */
+	/* The mouse is where the tap is; a press goes into a blank document (its context is made), and nothing listens in one at a release. */
 	*canceled = 0;
 	state = &page->pointers[0];
 	prevented = pointer_touch_prevented(page, contact);
-	target = page_input_element_at(page, pointer->x, pointer->y, 1);
-	if (target == NULL)
-		return 0;
+	error = page_input_target_at(page, pointer->x, pointer->y, what == PAGE_POINTER_PRESS, &target, &blank);
+	if (error != 0 || target == NULL || blank)
+		return error;
 
 	/* The press: the boundary events with no button down, mousemove, then mousedown with the button. */
 	if (what == PAGE_POINTER_PRESS) {
@@ -1029,6 +1051,7 @@ pointer_touch_down(
 	struct dom_node *target;
 	int canceled;
 	int primary;
+	int blank;
 	size_t index;
 	int error;
 
@@ -1050,10 +1073,10 @@ pointer_touch_down(
 	if (state == NULL)
 		return 0;
 
-	/* The element under the finger. */
-	target = page_input_element_at(page, input->x, input->y, 1);
-	if (target == NULL)
-		return 0;
+	/* The element under the finger (a blank document it is in gets its context). */
+	error = page_input_target_at(page, input->x, input->y, 1, &target, &blank);
+	if (error != 0 || target == NULL)
+		return error;
 
 	/* The pointer: a finger is down with the main button's bit, and is over the target. */
 	state->used = 1;
@@ -1093,6 +1116,7 @@ pointer_touch_move(
 	struct dom_node *target;
 	struct dom_node *old;
 	int canceled;
+	int blank;
 	int error;
 
 	/* A capture asked for takes hold first, and decides where the events go. */
@@ -1100,9 +1124,9 @@ pointer_touch_move(
 	error = pointer_process_capture(page, state, input, -1);
 	if (error != 0)
 		return error;
-	target = pointer_target(page, state, input);
-	if (target == NULL)
-		return 0;
+	error = pointer_target(page, state, input, 0, &target, &blank);
+	if (error != 0 || target == NULL)
+		return error;
 
 	/* The element it is over changed. */
 	old = NULL;
@@ -1115,7 +1139,9 @@ pointer_touch_move(
 			return error;
 	}
 
-	/* The move. */
+	/* The move (none in a blank document, where nothing listens). */
+	if (blank)
+		return 0;
 	error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, -1, 1U, NULL, &canceled);
 	if (error != 0)
 		return error;
@@ -1136,6 +1162,7 @@ pointer_touch_up(
 	struct dom_node *old;
 	int button;
 	int canceled;
+	int blank;
 	int error;
 
 	/* The finger holds nothing now; a capture asked for takes hold first, and decides where the event goes. */
@@ -1146,7 +1173,9 @@ pointer_touch_up(
 	error = pointer_process_capture(page, state, input, button);
 	if (error != 0)
 		return error;
-	target = pointer_target(page, state, input);
+	error = pointer_target(page, state, input, 0, &target, &blank);
+	if (error != 0)
+		return error;
 	if (target == NULL) {
 		pointer_touch_free(state);
 		return 0;
@@ -1163,11 +1192,14 @@ pointer_touch_up(
 			return error;
 	}
 
-	/* The event: a cancelation cannot be canceled, and the tap that follows an up asks whether pointerdown was. */
+	/* The event (none in a blank document, where nothing listens): a cancelation cannot be canceled, and the tap that follows an up asks whether pointerdown was. */
+	error = 0;
 	if (cancel) {
-		error = pointer_event(page, state, target, "pointercancel", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, input, button, 0U, NULL, &canceled);
+		if (!blank)
+			error = pointer_event(page, state, target, "pointercancel", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, input, button, 0U, NULL, &canceled);
 	} else {
-		error = pointer_event(page, state, target, "pointerup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, button, 0U, NULL, &canceled);
+		if (!blank)
+			error = pointer_event(page, state, target, "pointerup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, button, 0U, NULL, &canceled);
 		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].contact = state->contact;
 		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].id = state->id;
 		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].prevent = state->prevent_mouse;

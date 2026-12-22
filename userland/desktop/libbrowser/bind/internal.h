@@ -1009,6 +1009,27 @@ int bind_window_reachable(struct bind_window *viewer, struct bind_window *target
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, struct bind_window **window);
 int bind_frame_initial(struct bind_window *parent, struct dom_element *element, struct bind_window **window);
+/* Whether a connected iframe would get an initial blank context now (a script's first look at it may make it instead). */
+int bind_frame_blank_later(struct bind_window *parent, const struct dom_element *element);
+/* Whether an iframe's insertion loaded its blank document without making its context, which bind_frame_initial makes. */
+int bind_frame_blank_waits(const struct dom_element *element);
+/*
+ * What an iframe whose insertion loaded its blank document without making its context keeps for the context made
+ * later (an element's frame_blank): the sandboxing flags of its sandbox attribute, how many of its parent's
+ * Content-Security-Policies it is under, and its parent's document base URL (NUL-terminated UTF-8), all as they
+ * were at its insertion.
+ */
+struct bind_frame_blank {
+	unsigned sandbox;
+	size_t policies;
+	char base[];
+};
+/* Keeps, as the parent has them now, what the blank document's context made later takes (0, or ENOMEM). */
+int bind_frame_blank_keep(struct bind_window *parent, struct dom_element *element);
+/* What a frame's context made now takes, kept at its insertion (NULL: the element and its parent as they are now). */
+const struct bind_frame_blank *bind_frame_blank_kept(const struct dom_element *element);
+/* The sandboxing flags of a frame's context made now: those kept at its insertion, else its sandbox attribute's. */
+unsigned bind_frame_sandbox_made(struct dom_element *element);
 /* How many frames a window's document has (its window.length to another window), and the index-th as the viewer sees it. */
 unsigned bind_window_frame_count(struct bind_window *window);
 /* Each iframe element of a window's document, counted as bind_window_frame_count does, in one walk. */

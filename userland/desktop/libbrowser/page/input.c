@@ -1714,20 +1714,33 @@ page_input_frame_point(
 	mouse->client_y = mouse->page_y - layout_to_px(tree->scroll_y);
 }
 
-/* Finds the element under a point of the document, or the root element when no box is there. */
-struct dom_node *
-page_input_element_at(
+/*
+ * Finds the element under a point of the document, or the root element when no box is there (deep: in the document of
+ * the iframe the point is in).  *blank says the point is in the document of a blank iframe whose browsing context is
+ * not made yet: nothing in it listens, and the element is the iframe, which stands for that document in its own.  A
+ * press (make) makes that context first.  Returns 0, or why making it failed (ENOMEM).
+ */
+static int
+input_element_at(
 	struct page *page,
 	int x,
 	int y,
-	int deep)
+	int deep,
+	int make,
+	struct dom_node **target,
+	int *blank)
 {
 	struct dom_node *node;
+	int error;
 
 	/* The deepest box under the point, which may be text (in an iframe's document when the point is in one); on an image map's img, the area. */
+	*target = NULL;
+	*blank = 0;
 	node = NULL;
 	if (page->laid_out && deep) {
-		node = page_hit_target(page, x, y);
+		error = page_hit_target(page, x, y, make, &node, blank);
+		if (error != 0)
+			return error;
 	} else if (page->laid_out) {
 		node = page_hit_svg(&page->layout, layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT),
 		    (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
@@ -1747,7 +1760,38 @@ page_input_element_at(
 	}
 
 	/* The element. */
+	*target = node;
+	return 0;
+}
+
+/* Finds the element under a point of the document, or the root element when no box is there; NULL in a blank document whose context is not made yet (input_element_at, which makes no context). */
+struct dom_node *
+page_input_element_at(
+	struct page *page,
+	int x,
+	int y,
+	int deep)
+{
+	struct dom_node *node;
+	int blank;
+
+	(void)input_element_at(page, x, y, deep, 0, &node, &blank);
+	if (blank)
+		return NULL;
 	return node;
+}
+
+/* Finds the element under a point of the document, in the document of the iframe it is in, as input_element_at does (make: a press, which makes a blank document's context). */
+int
+page_input_target_at(
+	struct page *page,
+	int x,
+	int y,
+	int make,
+	struct dom_node **target,
+	int *blank)
+{
+	return input_element_at(page, x, y, 1, make, target, blank);
 }
 
 /* Finds where the keys go: the focused element, or the body, or the root element. */

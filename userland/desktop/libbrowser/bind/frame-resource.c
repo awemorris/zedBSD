@@ -13,6 +13,7 @@
 #include "net/net.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int frame_document_base(struct dom_document *document, struct wb_buffer *out);
@@ -393,12 +394,16 @@ bind_frame_install(
 	struct bind_host host;
 	struct bind_origin origin;
 	struct wb_buffer base;
+	const struct bind_frame_blank *kept;
 	unsigned index;
 	unsigned registered;
 	int error;
 
 	/* Failed construction never exposes a partially created child owner. */
 	*window = NULL;
+
+	/* A blank document its insertion loaded takes what was kept then, as a context made then would have. */
+	kept = bind_frame_blank_kept(element);
 
 	/* The browsing context takes its name from the element when it is made. */
 	bind_frame_name_start(element);
@@ -429,7 +434,7 @@ bind_frame_install(
 
 	/* The document's origin is decided once, now, from what it is made from; its URL changing later does not change it. */
 	if (error == 0)
-		error = frame_document_origin(parent, bind_frame_sandbox_flags(element) | parent->sandbox, document, initiator, blocked, &origin);
+		error = frame_document_origin(parent, bind_frame_sandbox_made(element) | parent->sandbox, document, initiator, blocked, &origin);
 
 	/* Create a separately collectible realm under the same tab heap and agent. */
 	realm = NULL;
@@ -532,8 +537,19 @@ bind_frame_install(
 		error = bind_window_create(realm, document, &host, &made);
 	}
 
-	/* Blank and srcdoc contexts copy the parent's document base URL as it is now; its later changes do not follow. */
-	if (error == 0 && (document->resource_url == NULL || vm_string_equal_ascii(document->resource_url, "about:srcdoc"))) {
+	/*
+	 * Blank and srcdoc contexts copy the parent's document base URL as it is now (one kept at the insertion: as it
+	 * was then); its later changes do not follow.
+	 */
+	if (error == 0 && kept != NULL) {
+		made->base_url = vm_string_from_utf8(heap, kept->base, strlen(kept->base));
+		if (made->base_url == NULL)
+			error = ENOMEM;
+
+		/* Such a document is under the policies its parent was under then (a parent's policies are only added to). */
+		if (error == 0)
+			error = bind_csp_inherit(made, parent, kept->policies);
+	} else if (error == 0 && (document->resource_url == NULL || vm_string_equal_ascii(document->resource_url, "about:srcdoc"))) {
 		error = frame_document_base(parent->document, &base);
 		if (error == 0) {
 			made->base_url = vm_string_from_utf8(heap, wb_buffer_string(&base), base.length);
@@ -543,7 +559,7 @@ bind_frame_install(
 
 		/* Such a document is under the policies its parent is under. */
 		if (error == 0)
-			error = bind_csp_inherit(made, parent);
+			error = bind_csp_inherit(made, parent, parent->csp_count);
 	}
 
 	/* Publish only after all fallible ownership initialization has succeeded. */
@@ -598,6 +614,73 @@ bind_frame_install(
 
 	/* Succeeded: the element owns a complete collectible child context. */
 	return 0;
+}
+
+/*
+ * Keeps what the context of an iframe's blank document, made later, takes from the time of the iframe's insertion:
+ * the flags of its sandbox attribute, its parent's document base URL and how many policies its parent is under.
+ * What it kept before goes.  Returns 0, or ENOMEM (nothing is kept then).
+ */
+int
+bind_frame_blank_keep(
+	struct bind_window *parent,
+	struct dom_element *element)
+{
+	struct bind_frame_blank *blank;
+	struct wb_buffer base;
+	int error;
+
+	/* What an earlier insertion kept is not this one's. */
+	free(element->frame_blank);
+	element->frame_blank = NULL;
+
+	/* The parent's base URL now, as a blank document made now copies it. */
+	wb_buffer_init(&base);
+	error = frame_document_base(parent->document, &base);
+	if (error != 0) {
+		wb_buffer_release(&base);
+		return error;
+	}
+	blank = malloc(sizeof(*blank) + base.length + 1U);
+	if (blank == NULL) {
+		wb_buffer_release(&base);
+		return ENOMEM;
+	}
+	memcpy(blank->base, wb_buffer_string(&base), base.length);
+	blank->base[base.length] = '\0';
+	wb_buffer_release(&base);
+
+	/* The flags the sandbox attribute sets now, and the policies the parent is under now. */
+	blank->sandbox = bind_frame_sandbox_flags(element);
+	blank->policies = parent->csp_count;
+	element->frame_blank = blank;
+	return 0;
+}
+
+/*
+ * Gives what an iframe's insertion kept for the context of its blank document made now: NULL when nothing is kept,
+ * or the context made now is not of that document (a navigation started since, or it has one already).
+ */
+const struct bind_frame_blank *
+bind_frame_blank_kept(
+	const struct dom_element *element)
+{
+	if (element->frame_blank == NULL || !bind_frame_blank_waits(element))
+		return NULL;
+	return element->frame_blank;
+}
+
+/* Gives the sandboxing flags a frame's context made now has from its element: those kept at its insertion, if any, else its sandbox attribute's. */
+unsigned
+bind_frame_sandbox_made(
+	struct dom_element *element)
+{
+	const struct bind_frame_blank *kept;
+
+	kept = bind_frame_blank_kept(element);
+	if (kept != NULL)
+		return kept->sandbox;
+	return bind_frame_sandbox_flags(element);
 }
 
 /*
