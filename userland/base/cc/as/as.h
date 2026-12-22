@@ -162,6 +162,12 @@ enum as_token_kind {
 /* Two-character punctuators, as values of as_token.punct beyond single characters. */
 #define AS_PUNCT_SHL	256	/* << */
 #define AS_PUNCT_SHR	257	/* >> */
+#define AS_PUNCT_EQ	258	/* == */
+#define AS_PUNCT_NE	259	/* != and <> */
+#define AS_PUNCT_LE	260	/* <= */
+#define AS_PUNCT_GE	261	/* >= */
+#define AS_PUNCT_LAND	262	/* && */
+#define AS_PUNCT_LOR	263	/* || */
 
 /*
  * One token of a statement.
@@ -451,6 +457,7 @@ struct as_ctx {
 	unsigned long noted_errors;	/* the error count at the last "in the expansion of macro" note, so that an error is noted once */
 	unsigned long macro_count;	/* the macro expansions so far, for \@ */
 	int exit_macro;			/* .exitm seen: the rest of the macro's expansion is skipped */
+	struct zc_vec conds;		/* struct as_cond (as_macro.c): the open .if, innermost last */
 };
 
 /*
@@ -487,6 +494,14 @@ int as_macro_directive(struct as_ctx *ctx, const char *name, const char *text, s
  * no such macro, -1 after a diagnostic.
  */
 int as_macro_call(struct as_ctx *ctx, const char *name, size_t name_length, const char *text, size_t length);
+
+/*
+ * Passes over a statement that an .if made false, carrying out only the
+ * conditional directives: 1 when the statement was taken (skipped or
+ * carried out), 0 when statements are being assembled, -1 after a
+ * diagnostic.
+ */
+int as_cond_skip(struct as_ctx *ctx, const char *text, size_t length);
 
 /*
  * Ends a trial pass of a CPU with may_relax: asks every relax item asked for

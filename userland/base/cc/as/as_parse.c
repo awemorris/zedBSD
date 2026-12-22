@@ -1002,6 +1002,13 @@ as_statement(
 	if (status > 0)
 		return 0;
 
+	/* A statement that an .if made false is not read either, except for the conditional directives. */
+	status = as_cond_skip(ctx, text, length);
+	if (status < 0)
+		return -1;
+	if (status > 0)
+		return 0;
+
 	as_lex_init(&lex, text, length, &ctx->loc, ctx->diag);
 
 	/* Defines the labels that begin the statement. */

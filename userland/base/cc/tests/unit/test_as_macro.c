@@ -7,7 +7,7 @@
 
 /*
  * Unit tests of the assembler's text blocks: .macro, .rept, .irp and .irpc,
- * .exitm and .purgem.
+ * .exitm and .purgem, and of the conditional directives.
  *
  * Every program below puts its result in the bytes of .text with .byte, so
  * that the expected bytes are worked out by hand from the arguments: the
@@ -646,6 +646,231 @@ test_label_distance_count(void)
 		     expected, sizeof(expected));
 }
 
+/* Checks the conditional directives: every test, every branch, and nesting. */
+static void
+test_conditionals(void)
+{
+	static const unsigned char first[] = { 1 };
+	static const unsigned char second[] = { 2 };
+	static const unsigned char elseif_taken[] = { 2 };
+	static const unsigned char defined[] = { 1, 2 };
+	static const unsigned char blanks[] = { 1, 2 };
+	static const unsigned char same_text[] = { 1, 3, 4 };
+	static const unsigned char same_string[] = { 1, 3 };
+	static const unsigned char against_zero[] = { 1, 5, 6, 7 };
+	static const unsigned char nested[] = { 2, 3 };
+	static const unsigned char skipped[] = { 1 };
+	static const unsigned char counted[] = { 2, 1, 0 };
+	static const unsigned char exited[] = { 1, 3 };
+	static const unsigned char repeated[] = { 1, 1, 1 };
+	static const unsigned char blank_argument[] = { 1, 2 };
+	static const unsigned char forward[] = { 2 };
+
+	/* .if takes the first branch when the value is not zero, and .else otherwise. */
+	expect_bytes(".if 1\n.byte 1\n.else\n.byte 2\n.endif\n", first, sizeof(first));
+	expect_bytes(".if 0\n.byte 1\n.else\n.byte 2\n.endif\n", second, sizeof(second));
+	expect_bytes(".if 1 - 1\n.byte 1\n.endif\n", NULL, 0);
+
+	/* Only the first true branch is assembled. */
+	expect_bytes(".if 0\n.byte 1\n"
+		     ".elseif 1\n.byte 2\n"
+		     ".elseif 1\n.byte 3\n"
+		     ".else\n.byte 4\n"
+		     ".endif\n",
+		     elseif_taken, sizeof(elseif_taken));
+
+	/* .ifdef, .ifndef and .ifnotdef look at symbols that have a value. */
+	expect_bytes("x = 5\n"
+		     ".ifdef x\n.byte 1\n.endif\n"
+		     ".ifndef y\n.byte 2\n.endif\n"
+		     ".ifnotdef x\n.byte 3\n.endif\n",
+		     defined, sizeof(defined));
+
+	/* A symbol named before it is defined is not defined yet, and the test does not define it. */
+	expect_bytes(".ifdef later\n.byte 1\n.endif\nlater:\n.byte 2\n", forward, sizeof(forward));
+
+	/* .ifb and .ifnb look for operands. */
+	expect_bytes(".ifb\n.byte 1\n.endif\n"
+		     ".ifnb x\n.byte 2\n.endif\n"
+		     ".ifb x\n.byte 3\n.endif\n",
+		     blanks, sizeof(blanks));
+
+	/* .ifc compares the bytes between the blanks, and a comma in a string does not divide. */
+	expect_bytes(".ifc  ab , ab\n.byte 1\n.endif\n"
+		     ".ifc a,b\n.byte 2\n.endif\n"
+		     ".ifnc a,b\n.byte 3\n.endif\n"
+		     ".ifc \"a,b\",\"a,b\"\n.byte 4\n.endif\n",
+		     same_text, sizeof(same_text));
+
+	/* The quotes are part of the text: "a" and a are not the same. */
+	expect_bytes(".ifc \"a\",a\n.byte 1\n.endif\n", NULL, 0);
+
+	/* .ifeqs and .ifnes compare two strings. */
+	expect_bytes(".ifeqs \"a\",\"a\"\n.byte 1\n.endif\n"
+		     ".ifeqs \"a\",\"b\"\n.byte 2\n.endif\n"
+		     ".ifnes \"a\",\"b\"\n.byte 3\n.endif\n",
+		     same_string, sizeof(same_string));
+
+	/* The tests against zero: ifeq 0 and ifle 0 hold; ifne 0, ifgt 0 and ifge -1 do not; iflt -1 does not but ifge 1 does. */
+	expect_bytes(".ifeq 0\n.byte 1\n.endif\n"
+		     ".ifne 0\n.byte 2\n.endif\n"
+		     ".ifge -1\n.byte 3\n.endif\n"
+		     ".ifgt 0\n.byte 4\n.endif\n"
+		     ".ifle 0\n.byte 5\n.endif\n"
+		     ".iflt -1\n.byte 6\n.endif\n"
+		     ".ifge 1\n.byte 7\n.endif\n",
+		     against_zero, sizeof(against_zero));
+
+	/* An .if inside a branch that is assembled is tested; the rest of the outer branch goes on after it. */
+	expect_bytes(".if 1\n"
+		     ".if 0\n.byte 1\n.else\n.byte 2\n.endif\n"
+		     ".byte 3\n"
+		     ".endif\n",
+		     nested, sizeof(nested));
+
+	/* A branch that is not assembled is read only for the conditional directives, so its text may be anything. */
+	expect_bytes(".if 0\n"
+		     ".nosuchdirective\n"
+		     "bogus!!! @@\n"
+		     ".macro m\n"
+		     ".if undefined_symbol garbage\n"
+		     ".else\n"
+		     ".endif\n"
+		     ".endif\n"
+		     ".byte 1\n",
+		     skipped, sizeof(skipped));
+
+	/* A macro or a block in a branch that is not assembled is not opened. */
+	expect_bytes(".if 0\n.macro m\n.endif\n.byte 2\n", second, sizeof(second));
+
+	/* A macro that calls itself stops where its .if says: the arguments grow 2, 2-1, 2-1-1, and compare as 2 > 0, 1 > 0, 0 > 0. */
+	expect_bytes(".macro count v\n"
+		     ".byte \\v\n"
+		     ".if \\v > 0\n"
+		     "count \\v-1\n"
+		     ".endif\n"
+		     ".endm\n"
+		     "count 2\n",
+		     counted, sizeof(counted));
+
+	/* .exitm leaves the macro and the conditional it is in without a complaint. */
+	expect_bytes(".macro m\n"
+		     ".byte 1\n"
+		     ".if 1\n"
+		     ".exitm\n"
+		     ".endif\n"
+		     ".byte 2\n"
+		     ".endm\n"
+		     "m\n"
+		     ".byte 3\n",
+		     exited, sizeof(exited));
+
+	/* An .if in the body of a .rept is tested in each repetition. */
+	expect_bytes(".rept 3\n"
+		     ".if 1\n.byte 1\n.else\n.byte 2\n.endif\n"
+		     ".endr\n",
+		     repeated, sizeof(repeated));
+
+	/* An argument that is missing makes .ifb true, one that is given makes it false. */
+	expect_bytes(".macro m a\n"
+		     ".ifb \\a\n.byte 1\n.else\n.byte 2\n.endif\n"
+		     ".endm\n"
+		     "m\n"
+		     "m 5\n",
+		     blank_argument, sizeof(blank_argument));
+}
+
+/* Checks the mistakes of the conditional directives. */
+static void
+test_conditional_errors(void)
+{
+	struct run result;
+	int said;
+
+	/* A closing or continuing directive with nothing open. */
+	expect_failure(".endif\n", "'.endif' without '.if'");
+	expect_failure(".else\n", "'.else' without '.if'");
+	expect_failure(".elseif 1\n", "'.elseif' without '.if'");
+
+	/* An .if that is not closed. */
+	expect_failure(".if 1\n", "'.if' without '.endif'");
+	expect_failure(".if 0\n.ifdef x\n", "'.ifdef' without '.endif'");
+
+	/* Branches in the wrong order. */
+	expect_failure(".if 1\n.else\n.else\n.endif\n", "'.else' after '.else'");
+	expect_failure(".if 1\n.else\n.elseif 1\n.endif\n", "'.elseif' after '.else'");
+
+	/* An expression that is not known now. */
+	expect_failure(".if undefined_symbol\n.endif\n", "must be a constant known before the layout");
+
+	/* Text that does not belong. */
+	expect_failure(".if 1 x\n.endif\n", "junk at the end of the statement");
+	expect_failure(".if 1\n.endif junk\n", "junk at the end of the statement");
+	expect_failure(".if 1\n.else junk\n.endif\n", "junk at the end of the statement");
+	expect_failure(".ifdef a b\n.endif\n", "junk at the end of the statement");
+	expect_failure(".ifdef\n.endif\n", "expected a symbol name");
+	expect_failure(".ifc a\n.endif\n", "expected ','");
+	expect_failure(".ifeqs a,\"b\"\n.endif\n", "expected a string");
+	expect_failure(".ifeqs \"a\" \"b\"\n.endif\n", "expected ','");
+
+	/* A conditional that a macro opens must end in the macro. */
+	expect_failure(".macro m\n.if 1\n.endm\nm\n.endif\n", "not ended in the same expansion");
+
+	/* A closing directive in a macro does not close an .if outside it. */
+	run_with(&result, &as_toy_ops, ".if 1\n.macro m\n.endif\n.endm\nm\n");
+	CHECK_I64(result.status, -1);
+	said = run_said(&result, "'.endif' without '.if'");
+	CHECK_I64(said, 1);
+	said = run_said(&result, "in the expansion of macro 'm'");
+	CHECK_I64(said, 1);
+	run_free(&result);
+
+	/* A test in error assembles no branch, the .else one included. */
+	run_with(&result, &as_toy_ops, ".if undefined_symbol\n.byte 1\n.else\n.byte 2\n.endif\n.byte 3\n");
+	CHECK_I64(result.status, -1);
+	expect_text(&result, (const unsigned char *)"\3", 1);
+	CHECK_U64(result.diag.error_count, 1);
+	run_free(&result);
+}
+
+/* Checks the conditionals on the CPUs that assemble in passes. */
+static void
+test_conditional_passes(void)
+{
+	static const unsigned char settled[] = { 0xB0, 0xFE, 1, 2 };
+	static const unsigned char distance[] = { 0, 1 };
+	struct run result;
+	int said;
+
+	/* A symbol defined in the first pass is still defined in the second, and the bytes are the same in both. */
+	run_with(&result,
+		 &as_toy_relax_ops,
+		 "top:\n"
+		 "t.br top\n"
+		 ".ifndef x\n"
+		 "x = 1\n"
+		 ".endif\n"
+		 ".ifdef x\n"
+		 ".byte 1\n"
+		 ".endif\n"
+		 ".if x == 1\n"
+		 ".byte 2\n"
+		 ".endif\n");
+	CHECK_I64(result.status, 0);
+	expect_text(&result, settled, sizeof(settled));
+	run_free(&result);
+
+	/* A distance between two labels is refused where the layout is chosen later, and taken where it is final. */
+	run_with(&result,
+		 &as_toy_relax_ops,
+		 "a:\nt.nop\nb:\n.if b - a\n.byte 1\n.endif\n");
+	CHECK_I64(result.status, -1);
+	said = run_said(&result, "known before the layout");
+	CHECK_I64(said, 1);
+	run_free(&result);
+	expect_bytes("a:\nt.nop\nb:\n.if b - a\n.byte 1\n.endif\n", distance, sizeof(distance));
+}
+
 int
 main(void)
 {
@@ -665,6 +890,9 @@ main(void)
 	test_recursion_note();
 	test_passes();
 	test_label_distance_count();
+	test_conditionals();
+	test_conditional_errors();
+	test_conditional_passes();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_as_macro");

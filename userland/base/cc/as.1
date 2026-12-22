@@ -21,10 +21,11 @@ reads assembly text and writes one ELF relocatable object.
 The text is read as it stands: there is no preprocessing, so the C macros,
 .B #include
 and conditional lines are not carried out (the assembler's own
-.B .macro
-and
+.BR .macro ,
 .B .rept
-blocks are; see
+and
+.B .if
+are; see
 .BR DIRECTIVES ).
 A source file with the suffix
 .B .S
@@ -292,6 +293,9 @@ strongest:
 .PP
 .RS
 .nf
+||
+&&
+==  !=  <>  <  <=  >  >=
 |
 ^
 &
@@ -313,6 +317,19 @@ division by zero is an error.
 is an arithmetic shift, and a shift count must be from 0 to 63.
 .B !
 gives 1 for 0 and 0 for any other value.
+A comparison is signed and gives \-1 when it holds and 0 when it does not;
+.B <>
+is another way to write
+.BR != .
+.B &&
+and
+.B ||
+give 1 or 0, from whether each side is not zero.
+The comparisons bind more loosely than
+.B |
+and so on, so that
+.B 1|2==3
+holds.
 .PP
 A value that involves a symbol can be only a symbol plus or minus a
 constant, or the difference of two symbols plus or minus a constant (the
@@ -1150,6 +1167,94 @@ It is an error outside every expansion.
 .TP
 .BI .purgem " name"
 Forget the macro, which is an error when there is none.
+.TP
+.BI .if " expression"
+.TQ
+.BI .ifne " expression"
+.TQ
+.BI .ifeq " expression"
+.TQ
+.BI .ifge " expression"
+.TQ
+.BI .ifgt " expression"
+.TQ
+.BI .ifle " expression"
+.TQ
+.BI .iflt " expression"
+.TQ
+.BI .ifdef " symbol"
+.TQ
+.BI .ifndef " symbol"
+.TQ
+.BI .ifnotdef " symbol"
+.TQ
+.BI .ifb " operands"
+.TQ
+.BI .ifnb " operands"
+.TQ
+.BI .ifc " text" ", " text
+.TQ
+.BI .ifnc " text" ", " text
+.TQ
+.BI .ifeqs " string" ", " string
+.TQ
+.BI .ifnes " string" ", " string
+.TQ
+.BI .elseif " expression"
+.TQ
+.B .else
+.TQ
+.B .endif
+Assemble the statements of the first branch whose test holds, and skip the
+others.
+.B .if
+and
+.B .ifne
+hold when the expression is not zero;
+.BR .ifeq ,
+.BR .ifge ,
+.BR .ifgt ,
+.B .ifle
+and
+.B .iflt
+hold when it is equal to zero, or at least, more than, at most or less than
+zero.
+.B .ifdef
+holds when the symbol has a value or a place, and does not make a symbol of
+a name that was never seen.
+.B .ifb
+holds when nothing follows it but blanks.
+.B .ifc
+holds when the two pieces of text, which end at the first comma outside a
+string and lose the blanks around them, have the same bytes, quotes included.
+.B .ifeqs
+holds when the two strings, each in double quotes, are the same.
+The directives with
+.B n
+in the name hold when the test does not.
+.B .elseif
+tests only when no branch before it was assembled.
+A skipped branch is not read: only the conditional directives in it are
+looked at, and they are counted so that the
+.B .endif
+matches; a macro or a block in it is not opened.
+The expression of
+.BR .if ,
+.B .elseif
+and the
+.B .if
+directives with a sign is a constant known when the statement is read; on a
+CPU that assembles in passes (the i386) it must not depend on the distance
+between labels.
+When a test is in error no branch is assembled.
+A conditional must end in the expansion it was opened in, and a
+.BR .else ,
+.B .elseif
+or
+.B .endif
+belongs to a conditional opened there; the exception is
+.BR .exitm ,
+which leaves the conditionals of the expansion it ends.
 .SS "Directives of the targets"
 .TP
 .B .code64

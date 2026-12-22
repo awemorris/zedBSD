@@ -146,6 +146,75 @@ struct as_expansion {
 	struct zc_loc call;		/* where the call or the block was */
 };
 
+/*
+ * The kinds of conditional directive.  The .if family opens a conditional,
+ * .elseif and .else start its next branch and .endif closes it.
+ */
+#define AS_COND_IF	1U	/* an expression compared with zero */
+#define AS_COND_IFDEF	2U	/* a symbol defined or not */
+#define AS_COND_IFB	3U	/* operands blank or not */
+#define AS_COND_IFC	4U	/* two pieces of text the same or not */
+#define AS_COND_IFEQS	5U	/* two strings the same or not */
+#define AS_COND_ELSEIF	6U
+#define AS_COND_ELSE	7U
+#define AS_COND_ENDIF	8U
+
+/* How the value of an expression is compared with zero (AS_COND_IF and AS_COND_ELSEIF). */
+#define AS_TEST_NE	1U
+#define AS_TEST_EQ	2U
+#define AS_TEST_GE	3U
+#define AS_TEST_GT	4U
+#define AS_TEST_LE	5U
+#define AS_TEST_LT	6U
+
+/*
+ * One conditional directive.  sense is the comparison for an expression,
+ * and for the other tests 1 when a true test assembles the branch, 0 when
+ * a false one does.
+ */
+struct as_cond_directive {
+	const char *name;		/* without the dot */
+	unsigned kind;			/* AS_COND_* */
+	unsigned sense;
+};
+
+/*
+ * One open conditional, from its .if to its .endif.  A conditional opened
+ * where statements are skipped is skipped whole: it starts as taken.
+ */
+struct as_cond {
+	const char *name;		/* the directive that opened it, without the dot (static) */
+	int active;			/* the statements of the present branch are assembled */
+	int taken;			/* a branch was assembled, or none may be: later branches are skipped */
+	int else_seen;			/* .else was seen */
+	unsigned level;			/* the expansion depth it was opened at */
+	struct zc_loc loc;		/* the opening directive */
+};
+
+/* The conditional directives, by name without the dot.  It is constant and lives as long as the program. */
+static const struct as_cond_directive as_cond_directives[] = {
+	{ "if", AS_COND_IF, AS_TEST_NE },
+	{ "ifne", AS_COND_IF, AS_TEST_NE },
+	{ "ifeq", AS_COND_IF, AS_TEST_EQ },
+	{ "ifge", AS_COND_IF, AS_TEST_GE },
+	{ "ifgt", AS_COND_IF, AS_TEST_GT },
+	{ "ifle", AS_COND_IF, AS_TEST_LE },
+	{ "iflt", AS_COND_IF, AS_TEST_LT },
+	{ "ifdef", AS_COND_IFDEF, 1 },
+	{ "ifndef", AS_COND_IFDEF, 0 },
+	{ "ifnotdef", AS_COND_IFDEF, 0 },
+	{ "ifb", AS_COND_IFB, 1 },
+	{ "ifnb", AS_COND_IFB, 0 },
+	{ "ifc", AS_COND_IFC, 1 },
+	{ "ifnc", AS_COND_IFC, 0 },
+	{ "ifeqs", AS_COND_IFEQS, 1 },
+	{ "ifnes", AS_COND_IFEQS, 0 },
+	{ "elseif", AS_COND_ELSEIF, AS_TEST_NE },
+	{ "else", AS_COND_ELSE, 0 },
+	{ "endif", AS_COND_ENDIF, 0 },
+	{ NULL, 0, 0 }
+};
+
 static void as_body_init(struct as_body *body);
 static void as_body_free(struct as_body *body);
 static void as_body_add(struct as_body *body, const char *text, size_t length, const struct zc_loc *loc);
@@ -180,6 +249,16 @@ static int as_bind_keyword(const struct as_arg *arg, struct as_binding *bindings
 static void as_bindings_free(struct as_binding *bindings, size_t count);
 static void as_substitute(struct zc_buf *out, const char *text, size_t length, const struct as_expansion *expansion);
 static int as_run_body(struct as_ctx *ctx, const struct as_body *body, const struct as_expansion *expansion);
+static const struct as_cond_directive *as_cond_find(const char *name, size_t length);
+static int as_cond_apply(struct as_ctx *ctx, const struct as_cond_directive *entry, const char *text, size_t length);
+static void as_cond_open(struct as_ctx *ctx, const struct as_cond_directive *entry, int active, int taken);
+static int as_cond_test(struct as_ctx *ctx, const struct as_cond_directive *entry, const char *text, size_t length, int *truth);
+static int as_cond_expr(struct as_ctx *ctx, const struct as_cond_directive *entry, const char *text, size_t length, int *truth);
+static int as_cond_defined(struct as_ctx *ctx, const struct as_cond_directive *entry, const char *text, size_t length, int *truth);
+static int as_cond_same_text(struct as_ctx *ctx, const struct as_cond_directive *entry, const char *text, size_t length, int *truth);
+static int as_cond_same_string(struct as_ctx *ctx, const struct as_cond_directive *entry, const char *text, size_t length, int *truth);
+static size_t as_string_end(const char *text, size_t length, size_t index);
+static int as_cond_close_level(struct as_ctx *ctx, unsigned level, int quietly);
 
 /*
  * Initializes the tables of an assembly.
@@ -196,6 +275,7 @@ as_macro_init(
 	ctx->noted_errors = 0;
 	ctx->macro_count = 0;
 	ctx->exit_macro = 0;
+	zc_vec_init(&ctx->conds, sizeof(struct as_cond));
 }
 
 /*
@@ -220,6 +300,7 @@ as_macro_free_all(
 
 	/* Frees a block that was still being recorded. */
 	as_block_discard(ctx);
+	zc_vec_free(&ctx->conds);
 }
 
 /*
@@ -229,20 +310,24 @@ void
 as_macro_finish(
 	struct as_ctx *ctx)
 {
+	const struct as_cond *cond;
 	const char *closer;
 
-	/* A source that left no block open has nothing to report. */
-	if (ctx->block == NULL)
-		return;
+	/* Names the opening directive of a block left open and the one that was missing, and drops the block. */
+	if (ctx->block != NULL) {
+		closer = "endr";
+		if (ctx->block->kind == AS_BLOCK_MACRO)
+			closer = "endm";
+		zc_error(ctx->diag, &ctx->block->loc, "'.%s' without '.%s'", as_block_directive_name(ctx->block->kind), closer);
+		as_block_discard(ctx);
+	}
 
-	/* Names the opening directive and the one that was missing. */
-	closer = "endr";
-	if (ctx->block->kind == AS_BLOCK_MACRO)
-		closer = "endm";
-	zc_error(ctx->diag, &ctx->block->loc, "'.%s' without '.%s'", as_block_directive_name(ctx->block->kind), closer);
-
-	/* Drops the unfinished block. */
-	as_block_discard(ctx);
+	/* Names the innermost conditional left open, and forgets them all. */
+	if (ctx->conds.count > 0) {
+		cond = zc_vec_at(&ctx->conds, ctx->conds.count - 1);
+		zc_error(ctx->diag, &cond->loc, "'.%s' without '.endif'", cond->name);
+		zc_vec_truncate(&ctx->conds, 0);
+	}
 }
 
 /*
@@ -338,12 +423,22 @@ as_macro_directive(
 	const char *text,
 	size_t length)
 {
+	const struct as_cond_directive *cond;
 	struct as_block *block;
 	size_t name_length;
 	unsigned kind;
 	int status;
 
 	name_length = strlen(name);
+
+	/* A conditional directive opens, continues or closes a conditional. */
+	cond = as_cond_find(name, name_length);
+	if (cond != NULL) {
+		status = as_cond_apply(ctx, cond, text, length);
+		if (status != 0)
+			return -1;
+		return 1;
+	}
 
 	/* A closing directive with nothing open is a mistake. */
 	if (as_word_is(name, name_length, "endm")) {
@@ -518,6 +613,505 @@ as_macro_call(
 
 	/* Succeeded: the macro was expanded. */
 	return 1;
+}
+
+/*
+ * Passes over a statement that an .if made false, carrying out only the
+ * conditional directives: 1 when the statement was taken (skipped or
+ * carried out), 0 when statements are being assembled, -1 after a
+ * diagnostic.
+ */
+int
+as_cond_skip(
+	struct as_ctx *ctx,
+	const char *text,
+	size_t length)
+{
+	const struct as_cond *cond;
+	const struct as_cond_directive *entry;
+	size_t start;
+	size_t word_length;
+	size_t after;
+	int found;
+	int status;
+
+	/* Outside a conditional, or in a branch that is assembled, the statement is an ordinary one. */
+	if (ctx->conds.count == 0)
+		return 0;
+	cond = zc_vec_at(&ctx->conds, ctx->conds.count - 1);
+	if (cond->active)
+		return 0;
+
+	/* Only a conditional directive is looked at; its labels are skipped with the rest. */
+	found = as_first_word(text, length, &start, &word_length);
+	if (!found)
+		return 1;
+	if (word_length < 2 || text[start] != '.')
+		return 1;
+	entry = as_cond_find(text + start + 1, word_length - 1);
+	if (entry == NULL)
+		return 1;
+
+	/* Carries out the directive on the operands after its name. */
+	after = start + word_length;
+	status = as_cond_apply(ctx, entry, text + after, length - after);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the statement was taken. */
+	return 1;
+}
+
+/*
+ * Finds the conditional directive of the name (without the dot), or NULL.
+ */
+static const struct as_cond_directive *
+as_cond_find(
+	const char *name,
+	size_t length)
+{
+	const struct as_cond_directive *entry;
+	int same;
+
+	/* Looks the name up in the table. */
+	for (entry = as_cond_directives;
+	     entry->name != NULL;
+	     entry++) {
+		same = as_word_is(name, length, entry->name);
+		if (same)
+			return entry;
+	}
+
+	/* Any other name is not a conditional directive. */
+	return NULL;
+}
+
+/*
+ * Carries out a conditional directive whose operands are the length bytes
+ * at text.  0, or -1 after a diagnostic.
+ */
+static int
+as_cond_apply(
+	struct as_ctx *ctx,
+	const struct as_cond_directive *entry,
+	const char *text,
+	size_t length)
+{
+	struct as_cond *cond;
+	size_t after;
+	int enclosing;
+	int truth;
+	int status;
+
+	/* The .if family opens a conditional. */
+	if (entry->kind != AS_COND_ELSEIF && entry->kind != AS_COND_ELSE && entry->kind != AS_COND_ENDIF) {
+		/* Inside a skipped branch the whole conditional is skipped, and its test is not read. */
+		enclosing = 1;
+		if (ctx->conds.count > 0) {
+			cond = zc_vec_at(&ctx->conds, ctx->conds.count - 1);
+			enclosing = cond->active;
+		}
+		if (!enclosing) {
+			as_cond_open(ctx, entry, 0, 1);
+			return 0;
+		}
+
+		/* A test in error skips every branch, so that the .endif still matches. */
+		status = as_cond_test(ctx, entry, text, length, &truth);
+		if (status != 0) {
+			as_cond_open(ctx, entry, 0, 1);
+			return -1;
+		}
+		as_cond_open(ctx, entry, truth, truth);
+		return 0;
+	}
+
+	/* The other directives belong to a conditional opened in the same expansion. */
+	cond = NULL;
+	if (ctx->conds.count > 0)
+		cond = zc_vec_at(&ctx->conds, ctx->conds.count - 1);
+	if (cond == NULL || cond->level != ctx->expansion_depth) {
+		zc_error(ctx->diag, &ctx->loc, "'.%s' without '.if'", entry->name);
+		return -1;
+	}
+
+	/* .elseif tests only when no branch before it was assembled. */
+	if (entry->kind == AS_COND_ELSEIF) {
+		if (cond->else_seen) {
+			zc_error(ctx->diag, &ctx->loc, "'.elseif' after '.else'");
+			cond->active = 0;
+			cond->taken = 1;
+			return -1;
+		}
+		if (cond->taken) {
+			cond->active = 0;
+			return 0;
+		}
+		status = as_cond_test(ctx, entry, text, length, &truth);
+		cond = zc_vec_at(&ctx->conds, ctx->conds.count - 1);
+		if (status != 0) {
+			cond->taken = 1;
+			return -1;
+		}
+		cond->active = truth;
+		cond->taken = truth;
+		return 0;
+	}
+
+	/* .else assembles its branch when no branch before it was; .endif closes the conditional. */
+	status = 0;
+	if (entry->kind == AS_COND_ELSE) {
+		if (cond->else_seen) {
+			zc_error(ctx->diag, &ctx->loc, "'.else' after '.else'");
+			status = -1;
+		}
+		cond->active = !cond->taken;
+		cond->taken = 1;
+		cond->else_seen = 1;
+	} else {
+		zc_vec_truncate(&ctx->conds, ctx->conds.count - 1);
+	}
+
+	/* Nothing may follow either of them. */
+	after = as_skip_blanks(text, length, 0);
+	if (after < length) {
+		zc_error(ctx->diag, &ctx->loc, "junk at the end of the statement");
+		status = -1;
+	}
+
+	/* Reports whether the directive was written correctly; the conditional moved on either way. */
+	return status;
+}
+
+/*
+ * Opens a conditional at the present place and expansion depth.
+ */
+static void
+as_cond_open(
+	struct as_ctx *ctx,
+	const struct as_cond_directive *entry,
+	int active,
+	int taken)
+{
+	struct as_cond *cond;
+
+	cond = zc_vec_push(&ctx->conds);
+	cond->name = entry->name;
+	cond->active = active;
+	cond->taken = taken;
+	cond->else_seen = 0;
+	cond->level = ctx->expansion_depth;
+	cond->loc = ctx->loc;
+}
+
+/*
+ * Works out the test of an .if or an .elseif: *truth is 1 when its branch
+ * is assembled.  0, or -1 after a diagnostic.
+ */
+static int
+as_cond_test(
+	struct as_ctx *ctx,
+	const struct as_cond_directive *entry,
+	const char *text,
+	size_t length,
+	int *truth)
+{
+	size_t after;
+	int blank;
+
+	*truth = 0;
+
+	/* An expression, a symbol, or text. */
+	if (entry->kind == AS_COND_IF || entry->kind == AS_COND_ELSEIF)
+		return as_cond_expr(ctx, entry, text, length, truth);
+	if (entry->kind == AS_COND_IFDEF)
+		return as_cond_defined(ctx, entry, text, length, truth);
+	if (entry->kind == AS_COND_IFC)
+		return as_cond_same_text(ctx, entry, text, length, truth);
+	if (entry->kind == AS_COND_IFEQS)
+		return as_cond_same_string(ctx, entry, text, length, truth);
+
+	/* .ifb and .ifnb: whether anything but blanks follows the directive. */
+	after = as_skip_blanks(text, length, 0);
+	blank = after >= length;
+	*truth = blank == (int)entry->sense;
+	return 0;
+}
+
+/*
+ * Compares the expression of .if, .elseif and the .ifeq family with zero.
+ * 0, or -1 after a diagnostic.
+ */
+static int
+as_cond_expr(
+	struct as_ctx *ctx,
+	const struct as_cond_directive *entry,
+	const char *text,
+	size_t length,
+	int *truth)
+{
+	struct as_lexer lex;
+	struct as_expr expr;
+	int status;
+	int at_end;
+
+	/* Reads the expression, which must be the whole of the operands. */
+	as_lex_init(&lex, text, length, &ctx->loc, ctx->diag);
+	status = as_parse_expr(ctx, &lex, &expr);
+	at_end = 0;
+	if (status == 0)
+		at_end = as_lex_at_end(&lex);
+	as_lex_free(&lex);
+	if (status != 0)
+		return -1;
+	if (!at_end) {
+		zc_error(ctx->diag, &ctx->loc, "junk at the end of the statement");
+		return -1;
+	}
+
+	/*
+	 * The value must be known now.  Where the CPU assembles in passes, a
+	 * value that depends on the layout could choose another branch in the
+	 * next pass, and change the numbers of the relax items with it.
+	 */
+	if (!expr.is_constant || (expr.layout_constant && ctx->relax != NULL)) {
+		zc_error(ctx->diag, &ctx->loc, "the expression of '.%s' must be a constant known before the layout", entry->name);
+		return -1;
+	}
+
+	/* Compares the value with zero. */
+	if (entry->sense == AS_TEST_NE)
+		*truth = expr.value != 0;
+	else if (entry->sense == AS_TEST_EQ)
+		*truth = expr.value == 0;
+	else if (entry->sense == AS_TEST_GE)
+		*truth = expr.value >= 0;
+	else if (entry->sense == AS_TEST_GT)
+		*truth = expr.value > 0;
+	else if (entry->sense == AS_TEST_LE)
+		*truth = expr.value <= 0;
+	else
+		*truth = expr.value < 0;
+
+	/* Succeeded: the test is known. */
+	return 0;
+}
+
+/*
+ * Tells whether the symbol named by .ifdef, .ifndef or .ifnotdef has been
+ * defined.  The symbol is only looked up: a name that was never seen is not
+ * made a symbol.  0, or -1 after a diagnostic.
+ */
+static int
+as_cond_defined(
+	struct as_ctx *ctx,
+	const struct as_cond_directive *entry,
+	const char *text,
+	size_t length,
+	int *truth)
+{
+	const struct as_symbol *symbol;
+	struct as_lexer lex;
+	struct as_token token;
+	void *found;
+	int defined;
+	int status;
+	int at_end;
+
+	/* Reads the name, which must be the whole of the operands. */
+	as_lex_init(&lex, text, length, &ctx->loc, ctx->diag);
+	status = as_lex_next(&lex, &token);
+	at_end = 0;
+	if (status == 0 && token.kind == AS_TOK_NAME)
+		at_end = as_lex_at_end(&lex);
+	as_lex_free(&lex);
+	if (status != 0)
+		return -1;
+	if (token.kind != AS_TOK_NAME) {
+		zc_error(ctx->diag, &ctx->loc, "expected a symbol name after '.%s'", entry->name);
+		return -1;
+	}
+	if (!at_end) {
+		zc_error(ctx->diag, &ctx->loc, "junk at the end of the statement");
+		return -1;
+	}
+
+	/* A symbol is defined once it has a place or a value. */
+	defined = 0;
+	found = zc_hash_get(&ctx->symbol_index, token.text, token.length);
+	if (found != NULL) {
+		symbol = zc_vec_at(&ctx->symbols, (size_t)found - 1);
+		defined = symbol->defined;
+	}
+	*truth = defined == (int)entry->sense;
+
+	/* Succeeded: the test is known. */
+	return 0;
+}
+
+/*
+ * Compares the two pieces of text of .ifc and .ifnc: the first ends at the
+ * first comma outside a string, the second at the end of the statement, and
+ * the blanks around each are not compared.  0, or -1 after a diagnostic.
+ */
+static int
+as_cond_same_text(
+	struct as_ctx *ctx,
+	const struct as_cond_directive *entry,
+	const char *text,
+	size_t length,
+	int *truth)
+{
+	size_t index;
+	size_t first_start;
+	size_t first_end;
+	size_t second_start;
+	size_t second_end;
+	int same;
+
+	/* Finds the comma, passing over strings whole. */
+	index = 0;
+	while (index < length && text[index] != ',') {
+		if (text[index] == '"') {
+			index = as_string_end(text, length, index);
+			continue;
+		}
+		index++;
+	}
+	if (index >= length) {
+		zc_error(ctx->diag, &ctx->loc, "expected ',' between the operands of '.%s'", entry->name);
+		return -1;
+	}
+
+	/* Trims the blanks from both pieces. */
+	first_start = as_skip_blanks(text, index, 0);
+	first_end = as_trim_end(text, index);
+	second_start = as_skip_blanks(text, length, index + 1);
+	second_end = as_trim_end(text, length);
+	if (second_end < second_start)
+		second_end = second_start;
+
+	/* The pieces are the same when they have the same bytes. */
+	same = 0;
+	if (first_end - first_start == second_end - second_start)
+		same = memcmp(text + first_start, text + second_start, first_end - first_start) == 0;
+	*truth = same == (int)entry->sense;
+
+	/* Succeeded: the test is known. */
+	return 0;
+}
+
+/*
+ * Compares the two strings of .ifeqs and .ifnes, each written in double
+ * quotes; the bytes between the quotes are compared as written.  0, or -1
+ * after a diagnostic.
+ */
+static int
+as_cond_same_string(
+	struct as_ctx *ctx,
+	const struct as_cond_directive *entry,
+	const char *text,
+	size_t length,
+	int *truth)
+{
+	size_t first_start;
+	size_t first_end;
+	size_t second_start;
+	size_t second_end;
+	size_t after;
+	int same;
+
+	/* Reads the first string and the comma. */
+	first_start = as_skip_blanks(text, length, 0);
+	if (first_start >= length || text[first_start] != '"') {
+		zc_error(ctx->diag, &ctx->loc, "expected a string after '.%s'", entry->name);
+		return -1;
+	}
+	first_end = as_string_end(text, length, first_start);
+	after = as_skip_blanks(text, length, first_end);
+	if (after >= length || text[after] != ',') {
+		zc_error(ctx->diag, &ctx->loc, "expected ',' between the operands of '.%s'", entry->name);
+		return -1;
+	}
+
+	/* Reads the second string, which ends the statement. */
+	second_start = as_skip_blanks(text, length, after + 1);
+	if (second_start >= length || text[second_start] != '"') {
+		zc_error(ctx->diag, &ctx->loc, "expected a string after ','");
+		return -1;
+	}
+	second_end = as_string_end(text, length, second_start);
+	after = as_skip_blanks(text, length, second_end);
+	if (after < length) {
+		zc_error(ctx->diag, &ctx->loc, "junk at the end of the statement");
+		return -1;
+	}
+
+	/* An unterminated string ends at the end of the text; it is compared as it is. */
+	same = 0;
+	if (first_end - first_start == second_end - second_start)
+		same = memcmp(text + first_start, text + second_start, first_end - first_start) == 0;
+	*truth = same == (int)entry->sense;
+
+	/* Succeeded: the test is known. */
+	return 0;
+}
+
+/*
+ * Returns the index after the string whose opening quote is at index; a
+ * backslash hides the character after it.
+ */
+static size_t
+as_string_end(
+	const char *text,
+	size_t length,
+	size_t index)
+{
+	/* Passes the opening quote and the characters up to the closing one. */
+	index++;
+	while (index < length && text[index] != '"') {
+		if (text[index] == '\\')
+			index++;
+		index++;
+	}
+	if (index < length)
+		index++;
+	if (index > length)
+		index = length;
+
+	/* Reports where the string ends. */
+	return index;
+}
+
+/*
+ * Closes the conditionals opened at the expansion depth level, which have
+ * to end there.  Without quietly each one is an error.  0, or -1 after a
+ * diagnostic.
+ */
+static int
+as_cond_close_level(
+	struct as_ctx *ctx,
+	unsigned level,
+	int quietly)
+{
+	const struct as_cond *cond;
+	int status;
+
+	/* Closes them from the innermost. */
+	status = 0;
+	while (ctx->conds.count > 0) {
+		cond = zc_vec_at(&ctx->conds, ctx->conds.count - 1);
+		if (cond->level != level)
+			break;
+		if (!quietly) {
+			zc_error(ctx->diag, &cond->loc, "'.%s' not ended in the same expansion", cond->name);
+			status = -1;
+		}
+		zc_vec_truncate(&ctx->conds, ctx->conds.count - 1);
+	}
+
+	/* Reports whether every one was ended where it was opened. */
+	return status;
 }
 
 /*
@@ -769,6 +1363,11 @@ as_run_body(
 		as_block_discard(ctx);
 		failed = 1;
 	}
+
+	/* So must a conditional, except that .exitm leaves the ones it is in. */
+	status = as_cond_close_level(ctx, ctx->expansion_depth, ctx->exit_macro);
+	if (status != 0)
+		failed = 1;
 	ctx->expansion_depth--;
 
 	/* Reports whether every statement was assembled. */
