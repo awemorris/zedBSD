@@ -1422,6 +1422,7 @@ list_replaced_turn(
 	const struct layout_line *line;
 	size_t index;
 	size_t item;
+	int clips;
 
 	/* The block whose lines hold it. */
 	for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
@@ -1429,16 +1430,18 @@ list_replaced_turn(
 	if (block == NULL || list_vt_inline_left_out(walk, box, block))
 		return;
 
-	/* Its fragment, painted as its line paints it. */
+	/* Its fragment, painted as its line paints it, inside the clip-paths of the inline boxes around it. */
 	for (index = 0; index < block->line_count; index++) {
 		line = &block->lines[index];
 		for (item = 0; item < line->fragment_count; item++) {
 			if (line->fragments[item].box != box)
 				continue;
+			clips = list_inline_clips(walk, block, box->parent);
 			walk->replaced_turn = box;
 			list_line_fragment(walk, block, box, 0, line, &line->fragments[item],
 			    block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT], block->y + block->border[CSS_TOP] + block->padding[CSS_TOP]);
 			walk->replaced_turn = NULL;
+			list_unclips(walk, clips);
 			return;
 		}
 	}
