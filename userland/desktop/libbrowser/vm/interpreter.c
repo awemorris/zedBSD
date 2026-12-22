@@ -1146,6 +1146,8 @@ interpreter_loop(
 					slow = 0;
 					break;
 				}
+
+				/* The next instruction. */
 				pc += 1U;
 				continue;
 			case VM_OP_MOV:
@@ -1234,6 +1236,8 @@ interpreter_loop(
 					} else {
 						wide -= (int64_t)vm_value_as_int32(right);
 					}
+
+					/* The result, an int32 when it fits. */
 					registers[op[1]] = interpreter_whole(wide);
 					pc += 4U;
 					continue;
@@ -1250,6 +1254,8 @@ interpreter_loop(
 				} else {
 					registers[op[1]] = vm_value_number(left_number - right_number);
 				}
+
+				/* The next instruction. */
 				pc += 4U;
 				continue;
 			case VM_OP_MUL:
@@ -1267,6 +1273,8 @@ interpreter_loop(
 				} else {
 					registers[op[1]] = vm_value_number(left_number / right_number);
 				}
+
+				/* The next instruction. */
 				pc += 4U;
 				continue;
 			case VM_OP_MOD:
@@ -1325,6 +1333,8 @@ interpreter_loop(
 						pc += 3U;
 					}
 				}
+
+				/* The run goes on from there. */
 				continue;
 			case VM_OP_INC:
 			case VM_OP_DEC:
@@ -1343,6 +1353,8 @@ interpreter_loop(
 					} else {
 						wide--;
 					}
+
+					/* The result, an int32 when it fits. */
 					registers[op[1]] = interpreter_whole(wide);
 					pc += 3U;
 					continue;
@@ -1355,6 +1367,8 @@ interpreter_loop(
 				} else {
 					registers[op[1]] = vm_value_number(left_number - 1.0);
 				}
+
+				/* The next instruction. */
 				pc += 3U;
 				continue;
 			case VM_OP_TO_NUMBER:
@@ -1392,6 +1406,8 @@ interpreter_loop(
 					vm_env_slots(env)[index] = registers[op[4]];
 					vm_heap_barrier_value(realm->heap, &env->cell, registers[op[4]]);
 				}
+
+				/* The next instruction. */
 				pc += 5U;
 				continue;
 			case VM_OP_GET_PROP:
@@ -1415,6 +1431,8 @@ interpreter_loop(
 					slow = 0;
 					break;
 				}
+
+				/* The value read. */
 				registers[op[1]] = value;
 				pc += 4U;
 				continue;
@@ -1427,6 +1445,8 @@ interpreter_loop(
 					slow = 0;
 					break;
 				}
+
+				/* The next instruction. */
 				pc += 4U;
 				continue;
 			case VM_OP_GET_GLOBAL:
@@ -1437,6 +1457,8 @@ interpreter_loop(
 					slow = 0;
 					break;
 				}
+
+				/* The value read. */
 				registers[op[1]] = value;
 				pc += 3U;
 				continue;
@@ -1449,6 +1471,8 @@ interpreter_loop(
 					slow = 0;
 					break;
 				}
+
+				/* The next instruction. */
 				pc += 3U;
 				continue;
 			case VM_OP_GET_ELEM:
@@ -1514,6 +1538,8 @@ interpreter_loop(
 					if (!plain)
 						break;
 				}
+
+				/* This value as it is. */
 				registers[op[1]] = value;
 				pc += 2U;
 				continue;
@@ -1666,7 +1692,7 @@ interpreter_loose(
 	if (left_nullish && right_nullish)
 		return 1;
 
-	/* And no number or boolean. */
+	/* null or undefined on the left equals no number or boolean. */
 	if (left_nullish) {
 		simple = vm_value_is_number(right);
 		if (!simple)
@@ -1674,6 +1700,8 @@ interpreter_loose(
 		if (simple)
 			return 0;
 	}
+
+	/* Nor beside null or undefined on the right. */
 	if (right_nullish) {
 		simple = vm_value_is_number(left);
 		if (!simple)
