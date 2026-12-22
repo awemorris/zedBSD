@@ -231,6 +231,9 @@ enum computed_property {
 	COMPUTED_MASK_POSITION,
 	COMPUTED_MASK_SIZE,
 	COMPUTED_STOP_COLOR,
+	COMPUTED_STOP_OPACITY,
+	COMPUTED_FILL_OPACITY,
+	COMPUTED_STROKE_OPACITY,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -454,6 +457,9 @@ static const struct computed_entry computed_entries[] = {
 	{ "stroke", COMPUTED_STROKE },
 	{ "stroke-width", COMPUTED_STROKE_WIDTH },
 	{ "stop-color", COMPUTED_STOP_COLOR },
+	{ "stop-opacity", COMPUTED_STOP_OPACITY },
+	{ "fill-opacity", COMPUTED_FILL_OPACITY },
+	{ "stroke-opacity", COMPUTED_STROKE_OPACITY },
 	{ "border-top-left-radius", COMPUTED_RADIUS_FIRST + 0 },
 	{ "border-top-right-radius", COMPUTED_RADIUS_FIRST + 1 },
 	{ "border-bottom-right-radius", COMPUTED_RADIUS_FIRST + 2 },
@@ -3730,6 +3736,15 @@ computed_write_keyword(
 		break;
 	case COMPUTED_STOP_COLOR:
 		error = computed_keyed_color(style->stop_color, (style->current_colors & (1U << 6)) != 0U, out);
+		break;
+	case COMPUTED_STOP_OPACITY:
+		error = computed_number(style->stop_opacity, out);
+		break;
+	case COMPUTED_FILL_OPACITY:
+		error = computed_number(style->fill_opacity, out);
+		break;
+	case COMPUTED_STROKE_OPACITY:
+		error = computed_number(style->stroke_opacity, out);
 		break;
 	case COMPUTED_OUTLINE_OFFSET:
 		error = computed_pixels(style->outline_offset, out);
