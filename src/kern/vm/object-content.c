@@ -747,8 +747,11 @@ retry_lookup:
 			continue;
 		}
 
-		/* Faults the page in and copies the overlapping bytes out of it. */
-		error = vm_object_fault(object, page_offset, &page);
+		/*
+		 * Faults the page in and copies the overlapping bytes out of
+		 * it; a page under write-back is read without waiting for it.
+		 */
+		error = vm_object_fault(object, page_offset, 0, &page);
 		if (error != 0)
 			break;
 		irq = spin_lock_irqsave(&object->lock);
