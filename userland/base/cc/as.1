@@ -830,6 +830,22 @@ The operand of
 and
 .B csrrci
 that names the control and status register is a constant from 0 to 4095 or one of the names
+.BR fflags ,
+.BR frm ,
+.BR fcsr ,
+.BR seed ,
+.BR sstatus ,
+.BR sie ,
+.BR stvec ,
+.BR scounteren ,
+.BR senvcfg ,
+.BR sscratch ,
+.BR sepc ,
+.BR scause ,
+.BR stval ,
+.BR sip ,
+.BR stimecmp ,
+.BR satp ,
 .BR cycle ,
 .B time
 and
@@ -841,9 +857,13 @@ The instructions known are those of the base integer set, the multiplication
 and division set, the atomic set, the single and double precision
 floating-point sets, the instructions that read and write the control and
 status registers, and
-.B fence.i
-and
+.BR fence.i ,
 .BR pause ,
+.BR sret ,
+.BR mret ,
+.B wfi
+and
+.BR sfence.vma ,
 and the pseudo-instructions
 .BR nop ,
 .BR mv ,
@@ -873,6 +893,8 @@ and the pseudo-instructions
 .BR rdtime ,
 .BR rdcycle ,
 .BR rdinstret ,
+.BR frcsr ,
+.BR fscsr ,
 .BR beqz ,
 .BR bnez ,
 .BR blez ,
@@ -890,7 +912,7 @@ and the pseudo-instructions
 .B fabs.s
 and
 .BR fabs.d .
-The compressed instructions and the instructions of the privileged
+The compressed instructions and the other instructions of the privileged
 architecture are unknown.
 The assembler never makes a compressed form and never leaves a relocation
 that asks the linker to shorten code.
@@ -1585,11 +1607,20 @@ Any other architecture is an error.
 .BR relax ,
 .BR rvc ,
 .BR norvc ,
-.B pic
-and
+.BR pic ,
 .B nopic
+and
+.B arch
 are accepted and have no effect, since no relaxation and no compression is
-done; other names are errors.
+done and every instruction above is known whatever extensions
+.B arch
+names; other names are errors.
+.TP
+.BR .half ", " .dword
+(riscv64) The same as
+.B .short
+and
+.BR .quad .
 .TP
 .B .attribute
 (riscv64) Accepted, with the rest of the line, and dropped.

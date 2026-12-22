@@ -100,7 +100,7 @@ enum rv_format {
 	RV_FMT_R_UNARY,		/* floating with a fixed rs2 field (conversions, moves) */
 	RV_FMT_AMO,		/* funct5, aq, rl */
 	RV_FMT_FENCE,
-	RV_FMT_SYSTEM,		/* ecall, ebreak: fixed words */
+	RV_FMT_SYSTEM,		/* ecall, ebreak, sret, mret, wfi: fixed words */
 	RV_FMT_CSR		/* csr in bits 31:20, rs1 or a 5-bit immediate in 19:15, funct3, rd */
 };
 
@@ -130,7 +130,7 @@ enum rv_pseudo_kind {
 	RV_PS_BGT, RV_PS_BLE, RV_PS_BGTU, RV_PS_BLEU,
 	RV_PS_FMV_S, RV_PS_FMV_D, RV_PS_FNEG_S, RV_PS_FNEG_D, RV_PS_FABS_S, RV_PS_FABS_D,
 	RV_PS_CSRR, RV_PS_CSRW, RV_PS_CSRS, RV_PS_CSRC, RV_PS_CSRWI, RV_PS_CSRSI, RV_PS_CSRCI,
-	RV_PS_RDTIME, RV_PS_RDCYCLE, RV_PS_RDINSTRET
+	RV_PS_RDTIME, RV_PS_RDCYCLE, RV_PS_RDINSTRET, RV_PS_FRCSR, RV_PS_FSCSR
 };
 
 /*
@@ -156,7 +156,7 @@ struct rv_form {
 	unsigned char opcode;		/* bits 6..0 */
 	unsigned char funct3;		/* bits 14..12; for RV_FMT_R_RM the default when no rm is written is DYN */
 	unsigned char funct7;		/* bits 31..25 (R), funct6 for SHIFT64, funct5 for AMO (bits 31..27), fm for FENCE */
-	unsigned char rs2_fixed;	/* R_UNARY: the fixed rs2 field; SYSTEM: the fixed imm12; FENCE with no operands: pred << 4 | succ; 0xff when rs2 is an operand */
+	unsigned char rs2_fixed;	/* R_UNARY: the fixed rs2 field; SYSTEM: the low 8 bits of the fixed imm12 (funct7 holds the rest); FENCE with no operands: pred << 4 | succ; 0xff when rs2 is an operand */
 	unsigned char operand_count;
 	unsigned char operands[4];	/* enum rv_form_operand in written order */
 	unsigned char rm_fixed;		/* 0xff: rm from the operand or DYN; else forced (fmv, fsgnj, feq...) */
@@ -292,6 +292,20 @@ static const struct rv_form rv_forms[] = {
 	{ "fence.tso", RV_FMT_FENCE, 0x0F, 0x0, 0x08, 0x33, 0, { 0, 0, 0, 0 }, 0xFF },
 	{ "ecall", RV_FMT_SYSTEM, 0x73, 0x0, 0x00, 0x00, 0, { 0, 0, 0, 0 }, 0xFF },
 	{ "ebreak", RV_FMT_SYSTEM, 0x73, 0x0, 0x00, 0x01, 0, { 0, 0, 0, 0 }, 0xFF },
+
+	/*
+	 * The privileged instructions a supervisor uses: the trap returns and wfi are fixed words, sfence.vma takes
+	 * rs1 and rs2, each x0 when not written.
+	 *
+	 * Values referenced: the RISC-V privileged architecture manual, "Supervisor Instructions" and its instruction
+	 * listing (SRET 0x10200073, MRET 0x30200073, WFI 0x10500073, SFENCE.VMA funct7 0001001, rd = 0).
+	 */
+	{ "sret", RV_FMT_SYSTEM, 0x73, 0x0, 0x08, 0x02, 0, { 0, 0, 0, 0 }, 0xFF },
+	{ "mret", RV_FMT_SYSTEM, 0x73, 0x0, 0x18, 0x02, 0, { 0, 0, 0, 0 }, 0xFF },
+	{ "wfi", RV_FMT_SYSTEM, 0x73, 0x0, 0x08, 0x05, 0, { 0, 0, 0, 0 }, 0xFF },
+	{ "sfence.vma", RV_FMT_R, 0x73, 0x0, 0x09, 0xFF, 0, { 0, 0, 0, 0 }, 0xFF },
+	{ "sfence.vma", RV_FMT_R, 0x73, 0x0, 0x09, 0xFF, 1, { RV_FO_XS1, 0, 0, 0 }, 0xFF },
+	{ "sfence.vma", RV_FMT_R, 0x73, 0x0, 0x09, 0xFF, 2, { RV_FO_XS1, RV_FO_XS2, 0, 0 }, 0xFF },
 
 	/*
 	 * FENCE.I (the same opcode as fence with funct3 001 and no field set) and PAUSE (a fence with pred = W and succ = 0).
@@ -495,6 +509,9 @@ static const struct rv_pseudo rv_pseudos[] = {
 	{ "rdtime", RV_PS_RDTIME, 1, { RV_FO_XD, 0, 0 } },
 	{ "rdcycle", RV_PS_RDCYCLE, 1, { RV_FO_XD, 0, 0 } },
 	{ "rdinstret", RV_PS_RDINSTRET, 1, { RV_FO_XD, 0, 0 } },
+	{ "frcsr", RV_PS_FRCSR, 1, { RV_FO_XD, 0, 0 } },
+	{ "fscsr", RV_PS_FSCSR, 1, { RV_FO_XS1, 0, 0 } },
+	{ "fscsr", RV_PS_FSCSR, 2, { RV_FO_XD, RV_FO_XS1, 0 } },
 
 	/* The end of the table. */
 	{ NULL, 0, 0, { 0, 0, 0 } }
@@ -682,11 +699,31 @@ static const struct rv_name_number rv_round_names[] = {
 };
 
 /*
- * The names of the CSRs the assembler knows and their numbers: the counters a user program may read.  Any other CSR is written as its number.
+ * The names of the CSRs the assembler knows and their numbers: the floating-point CSRs, the entropy source, the
+ * counters a user program may read and the supervisor CSRs.  Any other CSR is written as its number.
  *
- * Values referenced: [RVISA] chapter "Zicntr" (cycle 0xC00, time 0xC01, instret 0xC02) and the CSR address table of the privileged architecture (user counter/timers).
+ * Values referenced: [RVISA] chapters "F" (fflags 0x001, frm 0x002, fcsr 0x003), "Zkr" (seed 0x015) and "Zicntr"
+ * (cycle 0xC00, time 0xC01, instret 0xC02); the RISC-V privileged architecture manual, the CSR address table
+ * (sstatus 0x100, sie 0x104, stvec 0x105, scounteren 0x106, senvcfg 0x10A, sscratch 0x140, sepc 0x141,
+ * scause 0x142, stval 0x143, sip 0x144, stimecmp 0x14D, satp 0x180).
  */
 static const struct rv_name_number rv_csr_names[] = {
+	{ "fflags", 0x001U },
+	{ "frm", 0x002U },
+	{ "fcsr", 0x003U },
+	{ "seed", 0x015U },
+	{ "sstatus", 0x100U },
+	{ "sie", 0x104U },
+	{ "stvec", 0x105U },
+	{ "scounteren", 0x106U },
+	{ "senvcfg", 0x10AU },
+	{ "sscratch", 0x140U },
+	{ "sepc", 0x141U },
+	{ "scause", 0x142U },
+	{ "stval", 0x143U },
+	{ "sip", 0x144U },
+	{ "stimecmp", 0x14DU },
+	{ "satp", 0x180U },
 	{ "cycle", 0xC00U },
 	{ "time", 0xC01U },
 	{ "instret", 0xC02U },
@@ -1091,7 +1128,7 @@ rv_as_modifier(
 }
 
 /*
- * Handles .option and .attribute; 0 for others.
+ * Handles .option, .attribute, .half and .dword; 0 for others.
  *
  * Neither relaxation nor compression is ever done, so the options are accepted and ignored, and the
  * attributes (a section the linker does not read) are accepted and dropped.
@@ -1131,6 +1168,14 @@ rv_as_directive(
 		/* Succeeded: the attribute is dropped. */
 		return 1;
 	}
+
+	/* The data directives spelled the riscv64 way: .half is .short and .dword is .quad. */
+	different = strcmp(name, "half");
+	if (different == 0)
+		return as_directive(ctx, "short", lex);
+	different = strcmp(name, "dword");
+	if (different == 0)
+		return as_directive(ctx, "quad", lex);
 
 	/* Any other directive is the core's. */
 	return 0;
@@ -1828,6 +1873,22 @@ rv_expand_pseudo(
 		operands[1] = rv_make_immediate(0xC02);
 		operands[2] = rv_make_register(RV_X0);
 		status = rv_encode_template(inst, "csrrs", 3, operands, out, message);
+		break;
+
+	case RV_PS_FRCSR:
+		operands[0] = inst->op[0];
+		operands[1] = rv_make_immediate(0x003);
+		operands[2] = rv_make_register(RV_X0);
+		status = rv_encode_template(inst, "csrrs", 3, operands, out, message);
+		break;
+
+	case RV_PS_FSCSR:
+		operands[0] = rv_make_register(RV_X0);
+		operands[1] = rv_make_immediate(0x003);
+		operands[2] = inst->op[inst->operand_count - 1];
+		if (inst->operand_count == 2)
+			operands[0] = inst->op[0];
+		status = rv_encode_template(inst, "csrrw", 3, operands, out, message);
 		break;
 
 	case RV_PS_FMV_S:
@@ -2617,7 +2678,7 @@ rv_build_register_word(
 		break;
 
 	case RV_FMT_SYSTEM:
-		*word = ((uint32_t)form->rs2_fixed << 20) | form->opcode;
+		*word = ((uint32_t)form->funct7 << 25) | ((uint32_t)form->rs2_fixed << 20) | form->opcode;
 		break;
 
 	default:
@@ -2733,7 +2794,7 @@ rv_csr_value(
 {
 	/* A CSR is a name that was read as its number, or a number written out. */
 	if (expr == NULL || !expr->is_constant || expr->modifier != 0) {
-		*message = "the CSR must be a constant or the name of a counter";
+		*message = "the CSR must be a constant or the name of a known CSR";
 		return -1;
 	}
 
@@ -3390,7 +3451,7 @@ rv_names_for_mnemonic(
 	if (different == 0)
 		return RV_NAMES_FENCE;
 
-	/* The Zicsr instructions take the name of a counter. */
+	/* The Zicsr instructions take the name of a CSR. */
 	different = strncmp(mnemonic, "csr", 3);
 	if (different == 0)
 		return RV_NAMES_CSR;
@@ -3642,7 +3703,8 @@ rv_patch_field(
 }
 
 /*
- * Reads the argument of .option: the names that are accepted and ignored because no relaxation and no compression is done.
+ * Reads the argument of .option: the names that are accepted and ignored because no relaxation and no compression is
+ * done, and because every instruction the encoder knows is accepted whatever extensions arch names.
  */
 static int
 rv_directive_option(
@@ -3650,7 +3712,7 @@ rv_directive_option(
 	struct as_lexer *lex)
 {
 	static const char *const accepted[] = {
-		"push", "pop", "norelax", "relax", "rvc", "norvc", "pic", "nopic", NULL
+		"push", "pop", "norelax", "relax", "rvc", "norvc", "pic", "nopic", "arch", NULL
 	};
 	struct as_token token;
 	char name[RV_NAME_MAX];
