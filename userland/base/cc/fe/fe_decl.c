@@ -2483,6 +2483,7 @@ parse_enumerators(
 	struct enum_value value;
 	struct enum_value previous;
 	struct fe_attrs enumerator_attrs;
+	struct fe_attrs gnu;
 	struct fe_attrs trailing;
 	struct fe_attr_seq sequence;
 	struct zc_vec entries;
@@ -2554,6 +2555,17 @@ parse_enumerators(
 			zc_vec_free(&entries);
 			return -1;
 		}
+
+		/* GNU attributes may follow the sequence; only their marks mean anything for a constant. */
+		memset(&gnu, 0, sizeof(gnu));
+		status = parse_attributes_if_present(ctx, &gnu);
+		if (status != 0) {
+			skip_declaration(ctx);
+			zc_vec_free(&entries);
+			return -1;
+		}
+
+		merge_marks(&enumerator_attrs, &gnu);
 
 		/* An explicit value is a constant expression; one that cannot be evaluated leaves the implicit value. */
 		has_value = 0;

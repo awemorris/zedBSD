@@ -512,9 +512,10 @@ test_deprecated(void)
  * Checks __attribute__((deprecated)) at the places GNU C allows it.
  *
  * Expectations: gcc 14 and clang 19 warn at each use of the marked object,
- * member, typedef name, function and tag, and with the message of
- * deprecated("..."); the definition of a tag is not a use.  Marks after a
- * bit-field's width and after a tag's list count as well.
+ * member, typedef name, function, tag and enumeration constant, and with the
+ * message of deprecated("..."); the definition of a tag is not a use.  Marks
+ * after a bit-field's width, after a tag's list and after the name of a
+ * constant (following its [[]] sequence, as gcc reads it) count as well.
  */
 static void
 test_gnu_deprecated(void)
@@ -539,8 +540,15 @@ test_gnu_deprecated(void)
 	check_warning("enum F { F0 } __attribute__((deprecated));\nenum F f;\n");
 	check_ok("struct __attribute__((deprecated)) S { struct S *next; };\n");
 
+	/* A constant, with the mark after its name, after its [[]] sequence or before its value. */
+	check_warning("enum K { K0 __attribute__((deprecated)), K1 };\nint f(void) { return K0; }\n");
+	check_ok("enum K { K0 __attribute__((deprecated)), K1 };\nint f(void) { return K1; }\n");
+	check_warning("enum M { M0 [[maybe_unused]] __attribute__((deprecated)) };\nint f(void) { return M0; }\n");
+	check_text("enum L { L0 __attribute__((deprecated(\"use L1\"))) = 3, L1 };\nint f(void) { return L0; }\n", 0, 1, "'L0' is deprecated: use L1");
+
 	/* A wrong message is refused; the attribute is still read. */
 	check_error("int h __attribute__((deprecated(1)));\n");
+	check_error("enum R { R0 __attribute__((deprecated(1))), R1 };\n");
 }
 
 /*
