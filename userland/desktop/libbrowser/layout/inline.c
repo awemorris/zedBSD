@@ -1606,8 +1606,17 @@ inline_split_point(
 	size_t used;
 	layout_unit letter;
 	struct text_cluster walk;
+	uint32_t last;
+	size_t fit;
+	layout_unit fit_width;
+	int letters;
 	int joined;
 	int error;
+
+	/* A word that breaks between any letters still keeps closing punctuation off a line's start and opening punctuation off its end. */
+	letters = inline_breaks_all(tree, piece);
+	fit = 0;
+	fit_width = 0;
 
 	/* The walk goes on from the cluster the piece's first character may continue. */
 	letter = layout_letter_spacing(piece->box->style);
@@ -1632,6 +1641,7 @@ inline_split_point(
 				advance = (layout_unit)glyph.advance_units * INLINE_TAB_SPACES;
 			}
 			cluster += advance;
+			last = code_point;
 			end += used;
 			if (end >= piece->length)
 				break;
@@ -1645,9 +1655,17 @@ inline_split_point(
 			break;
 		whole += cluster;
 		offset = end;
+		if (!letters || offset >= piece->length || text_break_letters(last, code_point)) {
+			fit = offset;
+			fit_width = whole;
+		}
 	}
 
-	/* Reports the front part. */
+	/* Reports the front part (where the punctuation lets it end, unless none does and one character must be taken). */
+	if (fit != 0 || !least) {
+		offset = fit;
+		whole = fit_width;
+	}
 	*units = offset;
 	*width = whole;
 	return 0;
