@@ -296,6 +296,9 @@ struct page_frame_calls {
  */
 #define PAGE_POINTERS_MAX 11U
 
+/* The most ancestors a pointer's boundary events walk, and the most of the element it is over that it keeps. */
+#define PAGE_POINTER_CHAIN_MAX 256U
+
 /* The most autofocus candidates a page keeps (input.c); the ones inserted past them are not taken. */
 #define PAGE_AUTOFOCUS_MAX 16U
 struct page_pointer_state {
@@ -316,6 +319,13 @@ struct page_pointer_state {
 	struct dom_element *over;
 	struct dom_element *capture;
 	struct dom_element *pending;
+	/*
+	 * The element the pointer is over and its ancestors in the flat tree as its last boundary events found them
+	 * (over_count of them, the element first; the rest NULL), which tell where it leaves from when listeners took
+	 * the element out of its place since.
+	 */
+	struct dom_node *over_chain[PAGE_POINTER_CHAIN_MAX];
+	size_t over_count;
 	/* The node a press of the mouse landed on, which its focus moves to (NULL for none). */
 	struct dom_node *pressed;
 	/* The element the mouse's press landed on, which the click of its release needs (NULL for none), and the element that click goes to, which the release chose (NULL: no click). */

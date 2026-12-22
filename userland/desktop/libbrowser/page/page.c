@@ -231,6 +231,7 @@ page_create(
 {
 	struct page *created;
 	size_t index;
+	size_t chain;
 	int error;
 
 	/* How the layout may use threads is read (and with it whether the trees trace their boxes) before any tree is built. */
@@ -305,6 +306,8 @@ page_create(
 			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].click);
 		if (error == 0)
 			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].link);
+		for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX && error == 0; chain++)
+			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].over_chain[chain]);
 		if (error != 0) {
 			vm_heap_destroy(created->heap);
 			free(created);
