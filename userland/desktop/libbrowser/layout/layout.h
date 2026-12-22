@@ -119,6 +119,11 @@ struct layout_fragment {
 	size_t source_length;
 	/* Where the fragment's text starts in its text box's text (a word's), or SIZE_MAX (a collapsed space, an edge, an atomic piece). */
 	size_t unit;
+	/*
+	 * How much of the preserved white space that ends a line hangs past its end and is taken off the width (the
+	 * text is width + hang wide, past the right, or past the left in a right-to-left run).
+	 */
+	layout_unit hang;
 };
 
 /*

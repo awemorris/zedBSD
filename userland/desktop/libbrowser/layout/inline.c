@@ -2840,6 +2840,7 @@ inline_finish_pieces(
 					continue;
 				grow = fragment->width < shift ? fragment->width : shift;
 				fragment->width -= grow;
+				fragment->hang = grow;
 				shift -= grow;
 			}
 			for (index = hang_fragment + 1U; index < piece_count; index++)
