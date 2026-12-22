@@ -77,6 +77,7 @@ static int prelude_language(struct vm_realm *realm, vm_value this_value, const v
 static int prelude_intl_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_trusted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_event_uninitialize(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_element_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1458,6 +1459,28 @@ prelude_event_trusted(
 
 	event = bind_event_of(js_argument(args, count, 0));
 	*result = vm_value_boolean(event != NULL && event->trusted);
+	return 0;
+}
+
+/* eventUninitialize(event): leaves an event the prelude has just made as createEvent leaves its events, uninitialized until a legacy initializer runs. */
+static int
+prelude_event_uninitialize(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* An event that is being dispatched keeps its flag; any other value is left alone. */
+	event = bind_event_of(js_argument(args, count, 0));
+	if (event != NULL && !event->dispatching)
+		event->initialized = 0;
+	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }
 
@@ -7018,6 +7041,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "eventTrusted", 1, prelude_event_trusted, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "eventTrusted", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "eventUninitialize", 1, prelude_event_uninitialize, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "eventUninitialize", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
 	if (status == 0)

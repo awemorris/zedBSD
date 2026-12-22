@@ -76,6 +76,28 @@
       ['sample', text, ''], ['sourceFile', text, ''], ['statusCode', ushort, 0], ['violatedDirective', text, '']]);
   })();
 
+  // createEvent's legacy names of the interfaces above, which the native factory does not know. Any other call goes to the native as it
+  // is (it checks the receiver and the name), the name is converted once, and an event made here is left uninitialized as the native's are.
+  (function () {
+    var D = g.Document && g.Document.prototype, d = D ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(D, 'createEvent') : undefined;
+    if (!d || typeof d.value !== 'function') return;
+    var CREATE = d.value, NODE_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'nodeType').get);
+    var NAMES = { __proto__: null, hashchangeevent: 'HashChangeEvent', storageevent: 'StorageEvent' };
+    function isDocument(v) { try { return NODE_TYPE(v) === 9; } catch (e) { return false; } }
+    d.value = { createEvent(name) {
+      var text, key, event;
+      if (arguments.length < 1 || !isDocument(this)) return REFLECT_APPLY(CREATE, this, arguments);
+      // The names match ASCII case-insensitively, so a name with any other character is none of them.
+      text = `${name}`;
+      key = REGEXP_TEST(/[^\x00-\x7f]/, text) ? undefined : NAMES[STRING_TO_LOWER_CASE(text)];
+      if (key === undefined || EVENT_INTERFACES[key] === undefined) return REFLECT_APPLY(CREATE, this, [text]);
+      event = new EVENT_INTERFACES[key]('');
+      native.eventUninitialize(event);
+      return event;
+    } }.createEvent;
+    OBJECT_DEFINE_PROPERTY(D, 'createEvent', d);
+  })();
+
   // The violation of a policy comes as a task, with the target (or null for the document) and the fields in the order below.
   (function () {
     var C = EVENT_INTERFACES.SecurityPolicyViolationEvent;
