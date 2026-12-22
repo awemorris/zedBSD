@@ -4259,6 +4259,7 @@ view_render_place(
 	const struct paint_list *list;
 	layout_unit layout;
 	layout_unit over;
+	double y;
 	int placed_y;
 	int placed_over;
 
@@ -4280,8 +4281,13 @@ view_render_place(
 
 	/* The placed scroll and shift, kept as the view's thread keeps them. */
 	layout = commit->layout_scroll;
-	if (placed_y)
-		layout = view_scroll_clamped(layout_from_px((float)draw->y), commit->document_height, commit->height);
+	if (placed_y) {
+		/* The program's pixels count the scale it placed at; the frame's, the scale it was made at. */
+		y = draw->y;
+		if (draw->y_scale > 0.0 && commit->scale > 0.0)
+			y = y * commit->scale / draw->y_scale;
+		layout = view_scroll_clamped(layout_from_px((float)y), commit->document_height, commit->height);
+	}
 	over = commit->overscroll;
 	if (placed_over)
 		over = view_overscroll_shift(draw->over, commit->height);

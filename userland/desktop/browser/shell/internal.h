@@ -172,9 +172,11 @@ struct shell_window {
 	/*
 	 * The window's scale (96ths; KL_SCALE_BASE at 100 %), and the size of
 	 * its screen in the page's CSS pixels as the view was last told (0
-	 * while the screen is not known).
+	 * while the screen is not known).  The scale the SCALE line last
+	 * told is scale_told (0 before the first).
 	 */
 	unsigned scale;
+	unsigned scale_told;
 	int32_t screen_width;
 	int32_t screen_height;
 

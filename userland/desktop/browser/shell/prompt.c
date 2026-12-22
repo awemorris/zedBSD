@@ -335,6 +335,8 @@ shell_prompt_resize(
 	prompt->window_width = width;
 	prompt->window_height = height;
 	prompt->scale = scale != 0U ? scale : KL_SCALE_BASE;
+	if (prompt->ui != NULL)
+		kl_ui_set_scale(prompt->ui, prompt->scale);
 	if (!prompt->shown)
 		return;
 
