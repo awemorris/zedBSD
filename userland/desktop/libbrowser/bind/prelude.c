@@ -71,6 +71,7 @@ static int prelude_compile(struct bind_window *window, const struct prelude_piec
 static int prelude_set_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_keep_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_has_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -521,6 +522,35 @@ prelude_take_listeners(
 	wb_buffer_release(&own);
 	wb_buffer_release(&theirs);
 	return status == ENOMEM ? status : 0;
+}
+
+/* hasListeners(target): whether an event target has a listener now (an event handler that was cleared is none). */
+static int
+prelude_has_listeners(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_listeners *listeners;
+	size_t index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(0);
+	status = bind_listeners_of(bind_window_of(realm), js_argument(args, count, 0), 0, &listeners);
+	if (status == EINVAL)
+		return 0;
+	if (status != 0)
+		return status;
+	for (index = 0; listeners != NULL && index < listeners->count; index++) {
+		if (!listeners->items[index].inactive) {
+			*result = vm_value_boolean(1);
+			break;
+		}
+	}
+	return 0;
 }
 
 /*
@@ -6562,7 +6592,8 @@ prelude_request_headers(
  * absent for the default.  progress, when a function, is called while a response is still coming, with (0, status,
  * url, headers, type) for its head and then (1, bytes) for each part of its body (an ArrayBuffer), before the callback;
  * the callback still has the whole body.  upload, when a function (and progress is one too), is called with (sent, total)
- * as more of the body goes out, before the head.
+ * as more of the body goes out, before the head.  preflight, when true, has a CORS request to another origin ask the
+ * server's leave first even when its method and headers need none.
  */
 static int
 prelude_send(
@@ -6701,6 +6732,7 @@ prelude_send(
 		request.window = window;
 		request.redirect = redirect;
 		request.cache = cache;
+		request.preflight = vm_to_boolean(js_argument(args, count, 13));
 		if (pending->progress != NULL) {
 			request.head = prelude_request_head;
 			request.chunk = prelude_request_chunk;
@@ -7860,6 +7892,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "cancel", 1, prelude_cancel, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "cancel", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "hasListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "syncGet", 1, prelude_sync_get, NULL, &function);
 	if (status == 0)
