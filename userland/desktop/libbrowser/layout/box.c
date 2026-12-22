@@ -3493,11 +3493,12 @@ layout_box_transform_differs(
  * stacking context either way), not the root, nor an atomic or replaced
  * piece of a line, whose transform scales, turns or skews when it did if
  * something is inside it (whether the boxes inside it are painted in their
- * own turns depends on that), that is not in a sticky box (whose pin is made
- * of where it and its containing block stand), nor placed by an anchor or in
- * a tree any anchor places a box in.  A box in a fixed one that the viewport
- * holds, or that is one, can take it: that pin moves it by the page's scroll
- * alone.  A scrolled container that holds it holds its scroll within where
+ * own turns depends on that), that is not a sticky box (whose pin is made of
+ * where it and its containing block stand), nor placed by an anchor or in a
+ * tree any anchor places a box in.  A box in a sticky one, or in a fixed one
+ * that the viewport holds, or that is the fixed one, can take it: that pin is
+ * made of the holding box and what is around it, and moves the box by as far
+ * as it moves the holding box.  A scrolled container that holds it holds its scroll within where
  * the boxes inside it reach down before a scale, so the new transform must
  * move the box as far down as the old one did there (one that turns or
  * scales it, or moves it across).
@@ -3544,12 +3545,17 @@ box_transform_patchable(
 	if (!layout_bakes_scale(box) && box_linear_part(box->style, &matrix) != box_linear_part(from, &matrix))
 		return 0;
 
-	/* Not placed by an anchor, nor held by a sticky box (a fixed one in the viewport moves by the scroll alone); whether a scrolled container holds it. */
+	/*
+	 * Not placed by an anchor, nor a sticky box itself (a box that holds it, sticky or a fixed one in the viewport, moves it
+	 * by its pin alone); whether a scrolled container holds it.
+	 */
 	if (box->anchored || box->anchor_box != NULL)
+		return 0;
+	if (box->style->position == CSS_POSITION_STICKY)
 		return 0;
 	scrolled = 0;
 	for (up = box; up != NULL; up = up->parent) {
-		if ((up->pin != 0 && !layout_fixed_to_viewport(up)) || up->style->position == CSS_POSITION_STICKY)
+		if (up->pin != 0 && !layout_fixed_to_viewport(up) && (up == box || up->style->position != CSS_POSITION_STICKY))
 			return 0;
 		if (up != box && layout_scroll_offset(up, &scroll_x, &scroll_y))
 			scrolled = 1;
