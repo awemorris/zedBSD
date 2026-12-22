@@ -3292,6 +3292,7 @@ list_fragment(
 	float opacity;
 	int inside;
 	int reached;
+	int hidden;
 	int error;
 
 	/* A fragment of a hidden box paints nothing. */
@@ -3399,7 +3400,9 @@ list_fragment(
 		item.color = fragment->box->style->text_fill_color;
 	if (opacity < 1.0f)
 		item.color = (item.color & 0x00ffffffU) | ((uint32_t)((float)(item.color >> 24) * opacity + 0.5f) << 24);
-	if (fragment->box->style->text_shadow_set) {
+	/* Text whose web font is still loading in its block period takes its place without showing (its underline still runs). */
+	hidden = text_font_hidden(walk->text, &fragment->font);
+	if (fragment->box->style->text_shadow_set && !hidden) {
 		shadow = item;
 		shadow.x += layout_from_px(fragment->box->style->text_shadow.x);
 		shadow.y += layout_from_px(fragment->box->style->text_shadow.y);
@@ -3415,7 +3418,7 @@ list_fragment(
 	}
 
 	/* Glyphs without alpha are not drawn. */
-	if ((item.color >> 24) != 0U) {
+	if ((item.color >> 24) != 0U && !hidden) {
 		error = list_push_text(walk, &item);
 		if (error != 0) {
 			walk->error = error;

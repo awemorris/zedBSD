@@ -25,6 +25,16 @@
  * The faces of each document are its own: a frame's document's are declared
  * when the page lays it out, in the scope of that document, and a style
  * finds only the faces of its document.
+ *
+ * While a face loads, its font-display says what its text shows, with the
+ * limits Chromium keeps from the start of its fetch: in the block period
+ * the text takes its place without showing, in the swap period it shows in
+ * the fallback, and in the failure period the face is given up (one that
+ * arrives later is not used).  block keeps the block period for 3 seconds,
+ * fallback for 0.1 second and then swaps until 3 seconds, swap and optional
+ * never block, and optional gives a face up whose text was laid out when
+ * it has not come in 0.1 second.  auto is block, but no longer blocks once
+ * the page is 2 seconds old.
  */
 
 #include "page/page.h"
@@ -67,6 +77,23 @@ struct page_font {
 	int referrer_policy;
 	/* The origin of that document, the initiator of its fetches' cookies (NULL: the page's). */
 	char *initiator;
+	/* Its font-display, when its first fetch started (the page's time; negative before), whether its text asked for it, and whether its text is hidden. */
+	int display;
+	double started;
+	int drawn;
+	int hidden;
+};
+
+/* The limits of a face's loading after its fetch starts, and the page's age after which font-display: auto no longer blocks (milliseconds). */
+#define FONTS_SHORT_MS		100.0
+#define FONTS_LONG_MS		3000.0
+#define FONTS_AUTO_MS		2000.0
+
+/* What a loading face's text does: hide, show in the fallback, or give the face up. */
+enum fonts_period {
+	FONTS_BLOCK,
+	FONTS_SWAP,
+	FONTS_FAILURE
 };
 
 /*
@@ -95,6 +122,8 @@ static void fonts_next_source(struct page_font *font);
 static void fonts_read(struct page_font *font, const unsigned char *bytes, size_t length);
 static void fonts_arrived(void *context, struct net_request *request);
 static void fonts_free(struct page_font *font);
+static int fonts_period(const struct page_font *font, double now);
+static int fonts_loading(const struct page_font *font);
 
 /*
  * Starts a page's table of web fonts empty.
@@ -243,6 +272,8 @@ fonts_open_arrived(
 				font->state = FONTS_FAILED;
 			} else {
 				declared = 1;
+				font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
+				text_hide_face(&page->text, font->entry, font->hidden);
 			}
 		}
 
@@ -495,6 +526,8 @@ page_fonts_fetch_wanted(
 			taken = text_take_wanted(&page->text, font->entry);
 		if (!taken && font->state != FONTS_WANTED)
 			continue;
+		if (taken)
+			font->drawn = 1;
 
 		/* A source that fails here at once is followed by the next. */
 		fonts_start(font);
@@ -640,6 +673,8 @@ fonts_add_face(
 	font->page = page;
 	font->state = FONTS_DECLARED;
 	font->entry = -1;
+	font->display = face->display;
+	font->started = -1.0;
 	wb_buffer_init(&font->data);
 
 	/* Its ranges are its own. */
@@ -853,10 +888,12 @@ fonts_start(
 	int remote;
 	int error;
 
-	/* The source being tried. */
+	/* The source being tried (the periods of its font-display count from the first). */
 	page = font->page;
 	font->state = FONTS_FETCHING;
 	location = font->sources[font->source];
+	if (font->started < 0.0)
+		font->started = page->now;
 
 	/* An http or https font with a loader is fetched without blocking. */
 	remote = net_loader_takes(location);
@@ -1023,6 +1060,136 @@ fonts_arrived(
 
 	/* The page is laid out again with it. */
 	font->page->fonts_generation++;
+}
+
+/* Tells whether a face is on its way: its fetch started and it neither came nor failed. */
+static int
+fonts_loading(
+	const struct page_font *font)
+{
+	if (font->started < 0.0 || font->held)
+		return 0;
+	return font->state == FONTS_WANTED || font->state == FONTS_FETCHING;
+}
+
+/* Tells the period of a face's font-display at a time of the page (before its fetch starts, its first). */
+static int
+fonts_period(
+	const struct page_font *font,
+	double now)
+{
+	double elapsed;
+
+	/* How long it has been on its way. */
+	elapsed = 0.0;
+	if (font->started >= 0.0 && now > font->started)
+		elapsed = now - font->started;
+
+	/* The periods of each value. */
+	switch (font->display) {
+	case CSS_FONT_DISPLAY_BLOCK:
+		if (elapsed < FONTS_LONG_MS)
+			return FONTS_BLOCK;
+		return FONTS_SWAP;
+	case CSS_FONT_DISPLAY_SWAP:
+		return FONTS_SWAP;
+	case CSS_FONT_DISPLAY_FALLBACK:
+		if (elapsed < FONTS_SHORT_MS)
+			return FONTS_BLOCK;
+		if (elapsed < FONTS_LONG_MS)
+			return FONTS_SWAP;
+		return FONTS_FAILURE;
+	case CSS_FONT_DISPLAY_OPTIONAL:
+		if (font->drawn && elapsed >= FONTS_SHORT_MS)
+			return FONTS_FAILURE;
+		return FONTS_SWAP;
+	default:
+		if (now >= FONTS_AUTO_MS || elapsed >= FONTS_LONG_MS)
+			return FONTS_SWAP;
+		return FONTS_BLOCK;
+	}
+}
+
+/*
+ * Moves the faces on their way to the periods of their font-display at the
+ * page's time: a face whose text stops (or starts) hiding lays the page
+ * out again, and one in its failure period fails (its fetch is cancelled).
+ * The page's thread calls it at each turn, before the timers.
+ */
+void
+page_fonts_periods(
+	struct page *page)
+{
+	struct page_font *font;
+	size_t index;
+	int period;
+	int hidden;
+
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+
+		/* A face nothing fetches yet hides as its period says when it starts (its text is not drawn yet: nothing to lay out again). */
+		if (font->state == FONTS_DECLARED && font->entry >= 0 && page->text_open) {
+			font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
+			text_hide_face(&page->text, font->entry, font->hidden);
+			continue;
+		}
+		if (!fonts_loading(font))
+			continue;
+		period = fonts_period(font, page->now);
+
+		/* Given up: what comes later is not used. */
+		if (period == FONTS_FAILURE) {
+			net_request_cancel(font->request);
+			font->request = NULL;
+			font->state = FONTS_FAILED;
+			page->fonts_generation++;
+			continue;
+		}
+
+		/* Its text hides, or shows in the fallback. */
+		hidden = period == FONTS_BLOCK;
+		if (hidden != font->hidden) {
+			font->hidden = hidden;
+			if (page->text_open && font->entry >= 0)
+				text_hide_face(&page->text, font->entry, hidden);
+			page->fonts_generation++;
+		}
+	}
+}
+
+/* Tells when the next face on its way changes the period of its font-display (0: none does). */
+int
+page_fonts_next_period(
+	const struct page *page,
+	double *due)
+{
+	const struct page_font *font;
+	double limits[3];
+	size_t index;
+	size_t limit;
+	int found;
+
+	found = 0;
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (!fonts_loading(font) || font->display == CSS_FONT_DISPLAY_SWAP)
+			continue;
+
+		/* The limits after its start, and the page's age for auto. */
+		limits[0] = font->started + FONTS_SHORT_MS;
+		limits[1] = font->started + FONTS_LONG_MS;
+		limits[2] = FONTS_AUTO_MS;
+		for (limit = 0; limit < 3; limit++) {
+			if (limits[limit] <= page->now)
+				continue;
+			if (found && limits[limit] >= *due)
+				continue;
+			*due = limits[limit];
+			found = 1;
+		}
+	}
+	return found;
 }
 
 /* Frees one entry: its fetch, bytes, ranges and locations. */

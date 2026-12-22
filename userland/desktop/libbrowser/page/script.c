@@ -4187,6 +4187,7 @@ page_set_time(
 
 	/* The web fonts read while a script ran come before the timers. */
 	page_fonts_release_held(page);
+	page_fonts_periods(page);
 
 	/* The timers due by then. */
 	error = bind_run_timers(page->window);
@@ -4242,10 +4243,17 @@ page_next_timer(
 	const struct page *page,
 	double *due)
 {
+	double font_due;
 	int found;
 
 	/* The window keeps the timers. */
 	found = bind_next_timer(page->window, due);
+
+	/* A web font on its way changes what its text shows at the limits of its font-display. */
+	if (page_fonts_next_period(page, &font_due) && (!found || font_due < *due)) {
+		*due = font_due;
+		found = 1;
+	}
 
 	/* What a layout left for page_set_time is due at once. */
 	if (page->link_events.count != 0 || page->fonts_ready_due || page->frame_fonts_due || page->fonts_held) {

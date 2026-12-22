@@ -162,8 +162,9 @@ enum text_declared_state {
  * pointer the caller matches by identity, the page's atom of the name), the
  * composite it belongs to and the member declared before it in the same
  * composite (-1 for none), the code points it covers (sorted and joined,
- * owned; none for every code point), where it is, and its slot of faces
- * once it is open (-1 until then).
+ * owned; none for every code point), where it is, its slot of faces
+ * once it is open (-1 until then), and whether its text is hidden while
+ * it loads.
  */
 struct text_family {
 	int composite;
@@ -172,6 +173,8 @@ struct text_family {
 	size_t range_count;
 	int state;
 	int face;
+	/* Whether the text it would draw is hidden while it loads (the block period of its font-display). */
+	int hidden;
 };
 
 /*
@@ -288,6 +291,8 @@ void text_faces_declared(struct text_system *system);
 int text_load_face(struct text_system *system, int entry, struct wb_buffer *data);
 void text_fail_face(struct text_system *system, int entry);
 int text_take_wanted(struct text_system *system, int entry);
+void text_hide_face(struct text_system *system, int entry, int hidden);
+int text_font_hidden(const struct text_system *system, const struct text_font *font);
 int text_select_family(struct text_system *system, uint32_t scope, const void *family, int weight, int italic, struct text_font *font);
 struct text_bytes *text_face_bytes(const struct text_system *system, int face);
 void text_bytes_release(struct text_bytes *bytes);
