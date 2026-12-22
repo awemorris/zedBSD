@@ -3303,6 +3303,7 @@ list_fragment(
 	size_t ligature_units;
 	float opacity;
 	float width;
+	uint32_t decoration;
 	int inside;
 	int error;
 
@@ -3435,7 +3436,11 @@ list_fragment(
 
 	/* The stroke over them: the glyphs drawn as their outlines, in the stroke color when it is set and the color otherwise. */
 	width = fragment->box->style->text_stroke_width;
+	decoration = item.color;
 	if (width > 0.0f) {
+		/* No wider than the outline a glyph is drawn with (a NaN is no width at all). */
+		if (width > (float)(TEXT_STROKE_MAX / 256U))
+			width = (float)(TEXT_STROKE_MAX / 256U);
 		stroke = item;
 		stroke.font.stroke = (unsigned)(width * 256.0f + 0.5f);
 		stroke.color = fragment->color;
@@ -3444,6 +3449,8 @@ list_fragment(
 		if (opacity < 1.0f)
 			stroke.color = (stroke.color & 0x00ffffffU) | ((uint32_t)((float)(stroke.color >> 24) * opacity + 0.5f) << 24);
 		if ((stroke.color >> 24) != 0U && stroke.font.stroke != 0U) {
+			/* An outlined text's lines take the outline's color. */
+			decoration = stroke.color;
 			error = list_push_text(walk, &stroke);
 			if (error != 0) {
 				walk->error = error;
@@ -3454,7 +3461,7 @@ list_fragment(
 
 	/* The lines of its text decoration (a vertical line keeps its underline as it was). */
 	if (fragment->underline != 0 && !vertical) {
-		list_text_decoration(walk, fragment, glyphs, count, x, baseline, item.color, opacity);
+		list_text_decoration(walk, fragment, glyphs, count, x, baseline, decoration, opacity);
 		return;
 	}
 	if ((fragment->underline & CSS_DECORATION_UNDERLINE) != 0) {
@@ -6142,6 +6149,7 @@ list_group_fit(
 	layout_unit width;
 	layout_unit height;
 	layout_unit size;
+	layout_unit pad;
 	size_t index;
 
 	if (walk->error != 0 || start >= walk->list->items.count)
@@ -6167,16 +6175,19 @@ list_group_fit(
 			list_group_turned_bounds(item, &x, &y, &width, &height);
 		if (item->kind == PAINT_TEXT) {
 			size = layout_from_px(item->font.size);
+
+			/* An outline reaches half its width beyond the ink. */
+			pad = layout_from_px((float)item->font.stroke / 512.0f);
 			if (item->vertical) {
-				x -= 2 * size;
-				y -= item->width + size;
-				width = 4 * size;
-				height = 2 * item->width + 2 * size;
+				x -= 2 * size + pad;
+				y -= item->width + size + pad;
+				width = 4 * size + 2 * pad;
+				height = 2 * item->width + 2 * size + 2 * pad;
 			} else {
-				x -= size;
-				y -= 2 * size;
-				width = item->width + 2 * size;
-				height = 3 * size;
+				x -= size + pad;
+				y -= 2 * size + pad;
+				width = item->width + 2 * size + 2 * pad;
+				height = 3 * size + 2 * pad;
 			}
 		}
 		if (width <= 0 || height <= 0)
@@ -6374,6 +6385,7 @@ list_scale(
 		}
 		if (item->kind == PAINT_TEXT) {
 			unsigned pixels;
+			float stroke_scaled;
 
 			/* The glyphs' pen positions and the font follow the horizontal scale, the size the vertical one. */
 			glyphs = wb_arena_alloc(&walk->list->arena, item->glyph_count * sizeof(*glyphs));
@@ -6389,7 +6401,14 @@ list_scale(
 			pixels = (unsigned)((float)item->font.pixels * scale_y + 0.5f);
 			item->font.pixels = pixels < 1U ? 1U : pixels;
 			item->font.size *= scale_y;
-			item->font.stroke = (unsigned)((float)item->font.stroke * scale_y + 0.5f);
+			if (item->font.stroke != 0U) {
+				stroke_scaled = (float)item->font.stroke * scale_y + 0.5f;
+				if (!(stroke_scaled >= 1.0f))
+					stroke_scaled = 1.0f;
+				if (stroke_scaled > (float)TEXT_STROKE_MAX)
+					stroke_scaled = (float)TEXT_STROKE_MAX;
+				item->font.stroke = (unsigned)stroke_scaled;
+			}
 
 			/* The tile its glyphs show, from the item's origin. */
 			item->fill_x = (layout_unit)((float)item->fill_x * scale_x);
