@@ -22,7 +22,7 @@
  *
  * The input is an ArrayBuffer, a typed array or a DataView, or else any
  * array-like object (its length and its elements, each byte taken modulo
- * 256), such as an array or the array encode returns.
+ * 256), such as an array.
  */
 
 #include "bind/internal.h"
@@ -202,7 +202,7 @@ encoding_encoder_encoding(
 	return 0;
 }
 
-/* Writes a string's UTF-8 as an array of the bytes' numbers (encode). */
+/* Writes a string's UTF-8 as a new Uint8Array of its bytes (encode). */
 static int
 encoding_encode(
 	struct vm_realm *realm,
@@ -213,14 +213,12 @@ encoding_encode(
 {
 	unsigned char bytes[4];
 	struct vm_string *input;
-	struct vm_object *array;
+	struct wb_buffer out;
 	vm_value input_value;
 	uint32_t code_point;
-	uint32_t made;
 	size_t index;
 	size_t step;
 	size_t length;
-	size_t byte;
 	int status;
 
 	/* The encoder. */
@@ -241,30 +239,27 @@ encoding_encode(
 	if (status != 0)
 		return status;
 
-	/* The array the bytes go into. */
-	status = bind_array_create(realm, &array);
-	if (status != 0)
-		return status;
-
-	/* Each code point's bytes. */
-	made = 0;
+	/* Each code point's bytes, gathered outside the heap. */
+	wb_buffer_init(&out);
+	status = 0;
 	index = 0;
-	while (index < input->length) {
+	while (status == 0 && index < input->length) {
 		step = encoding_next_code_point(input, index, &code_point);
 		length = wb_utf8_encode(code_point, bytes);
-		for (byte = 0; byte < length; byte++) {
-			status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)made), vm_value_int32(bytes[byte]), VM_PROPERTY_DEFAULT);
-			if (status != 0)
-				return status;
-			made++;
-		}
+		status = wb_buffer_append(&out, bytes, length);
 
 		/* The next code point. */
 		index += step;
 	}
 
+	/* The bytes as a Uint8Array. */
+	if (status == 0)
+		status = js_typed_uint8_from(realm, out.data, out.length, result);
+	wb_buffer_release(&out);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: the bytes. */
-	*result = vm_value_cell(array);
 	return 0;
 }
 
