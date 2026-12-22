@@ -468,6 +468,8 @@ struct page {
 	int images_list_valid;
 	/* Whether an <img> chose its picture by the window's size (a srcset with widths, a <picture>): a change of the viewport makes the choices anew. */
 	int images_responsive;
+	/* The count of <img> elements with loading=lazy that wait to come near the viewport, as the last load pass found it. */
+	size_t images_lazy_pending;
 	/* The viewport's size in CSS pixels and the scale the last publication of it had (images_responsive images choose again when they change). */
 	double images_view_width;
 	double images_view_height;
@@ -1020,6 +1022,7 @@ void page_net_cancel(struct net_request *request);
 int page_net_result(const struct net_request *request, const unsigned char **bytes, size_t *length, const char **url);
 const char *page_net_reason(const struct net_request *request);
 int page_load_images(struct page *page);
+void page_images_lazy_check(struct page *page);
 void page_set_viewport(struct page *page, int width, int height);
 /* Tells the page the device pixels in a CSS pixel (its lengths are laid out in them, its scripts see the viewport divided by it). */
 void page_set_device_scale(struct page *page, double scale);

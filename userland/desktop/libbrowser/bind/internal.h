@@ -392,6 +392,8 @@ struct bind_window {
 	/* The (observer, target) pairs IntersectionObservers and ResizeObservers watch, and the document's generation the last rendering update's observers saw. */
 	size_t intersection_count;
 	size_t resize_count;
+	/* The count of <img> elements with loading=lazy that wait to come near the viewport (the host tells it). */
+	size_t lazy_pending;
 	uint32_t observer_generation;
 	/* The document's generation the host's frames_note last saw. */
 	uint32_t frames_generation;

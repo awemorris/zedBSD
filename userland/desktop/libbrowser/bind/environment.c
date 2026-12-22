@@ -753,6 +753,7 @@ bind_environment_disconnect(
 	}
 	window->intersection_count = 0;
 	window->resize_count = 0;
+	window->lazy_pending = 0;
 	wb_vector_clear(&window->layout_pending);
 	wb_vector_clear(&window->layout_serving);
 	wb_vector_clear(&window->scroll_pending);
@@ -819,7 +820,7 @@ bind_environment_install(
 /*
  * Makes the <img> children of a <picture> that follow one of its <source> children choose their picture again (the
  * source's attributes or its going in changed which they take); each loads anew, its load or error event to follow.
- * Any other node does nothing.
+ * An <img> that went into a <picture> after it loaded chooses again too.  Any other node does nothing.
  */
 int
 bind_picture_images_restart(
@@ -829,6 +830,11 @@ bind_picture_images_restart(
 	struct dom_node *walk;
 	int status;
 
+	/* An image that has loaded and is put under a picture: the picture's sources may choose another. */
+	if (window != NULL && window->host.image != NULL && source->parent != NULL &&
+	    dom_element_is(source, DOM_NS_HTML, DOM_TAG_IMG) && dom_element_is(source->parent, DOM_NS_HTML, DOM_TAG_PICTURE) &&
+	    ((struct dom_element *)source)->image_watched)
+		return window->host.image(window->host.context, (struct dom_element *)source, 1, NULL);
 	if (window == NULL || window->host.image == NULL || source->parent == NULL ||
 	    !dom_element_is(source, DOM_NS_HTML, DOM_TAG_SOURCE) || !dom_element_is(source->parent, DOM_NS_HTML, DOM_TAG_PICTURE))
 		return 0;
@@ -879,7 +885,7 @@ bind_environment_attribute_mutation(
 	    element->tag == DOM_TAG_IMG &&
 	    window->host.image != NULL &&
 	    (vm_string_equal_ascii(name, "src") || vm_string_equal_ascii(name, "srcset") || vm_string_equal_ascii(name, "sizes") ||
-	     vm_string_equal_ascii(name, "crossorigin")) &&
+	     vm_string_equal_ascii(name, "crossorigin") || vm_string_equal_ascii(name, "loading")) &&
 	    !bind_template_inert(&element->node)) {
 		status = window->host.image(window->host.context, element, 1, NULL);
 		if (status != 0)
@@ -6439,7 +6445,7 @@ bind_intersection_note(
 	struct bind_window *window)
 {
 	/* Nothing watches, or the update that runs reaches what changed itself. */
-	if (window == NULL || window->detached || window->intersection_count == 0 || window->rendering_active)
+	if (window == NULL || window->detached || (window->intersection_count == 0 && window->lazy_pending == 0) || window->rendering_active)
 		return 0;
 	return bind_rendering_request(window);
 }
@@ -6452,7 +6458,7 @@ bind_layout_observer_note(
 	/* Nothing watches, or the update that runs reaches what changed itself. */
 	if (window == NULL || window->detached || window->rendering_active)
 		return 0;
-	if (window->intersection_count == 0 && window->resize_count == 0)
+	if (window->intersection_count == 0 && window->resize_count == 0 && window->lazy_pending == 0)
 		return 0;
 	return bind_rendering_request(window);
 }
