@@ -6504,10 +6504,10 @@ style_length(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* A computed declaration lists the properties it reports. */
+	/* A computed declaration lists the properties it reports, none for an element outside a shown document. */
 	computed = bind_computed_element(this_value, &element);
 	if (computed) {
-		*result = vm_value_int32((int32_t)bind_computed_count());
+		*result = vm_value_int32((int32_t)bind_computed_length(element));
 		return 0;
 	}
 
@@ -6547,7 +6547,9 @@ style_item(
 		status = vm_to_uint32(realm, js_argument(args, count, 0), &index);
 		if (status != 0)
 			return status;
-		name = bind_computed_name(index);
+		name = NULL;
+		if (index < bind_computed_length(element))
+			name = bind_computed_name(index);
 		if (name == NULL)
 			name = "";
 		status = bind_string(realm, name, result);

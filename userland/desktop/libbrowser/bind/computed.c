@@ -296,6 +296,7 @@ static PORTABLE_THREAD_LOCAL struct vm_string *computed_pseudo_name;
 
 static void computed_trace(struct vm_heap *heap, struct vm_cell *cell);
 static int computed_name_at(const struct vm_object *declaration, uint32_t index, struct vm_string **name);
+static size_t computed_listed(const struct vm_object *declaration);
 static int computed_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int computed_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int computed_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
@@ -1419,6 +1420,28 @@ bind_computed_count(void)
 	return computed_order_count;
 }
 
+/*
+ * Reports how many properties a computed declaration of an element lists:
+ * none for an element outside a document shown in a window (one not
+ * connected, or of a document with no window or a detached one).
+ */
+size_t
+bind_computed_length(
+	const struct dom_element *element)
+{
+	const struct bind_window *window;
+
+	/* An element connected to a document shown in a window. */
+	if (element == NULL || !dom_is_connected(&element->node))
+		return 0;
+	window = element->node.document->view;
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* Succeeded: the whole list. */
+	return bind_computed_count();
+}
+
 /* Reports the name of the property at a place of the list, or NULL past its end (item). */
 const char *
 bind_computed_name(
@@ -1457,6 +1480,8 @@ computed_name_at(
 	node = bind_node_of(ref->element);
 	if (node == NULL || node->document == NULL)
 		return 0;
+	if (index >= bind_computed_length((const struct dom_element *)node))
+		return 0;
 	text = bind_computed_name(index);
 	if (text == NULL || name == NULL)
 		return 0;
@@ -1466,6 +1491,18 @@ computed_name_at(
 	if (*name == NULL)
 		return ENOMEM;
 	return 0;
+}
+
+/* Reports how many properties a computed declaration lists, as its length does. */
+static size_t
+computed_listed(
+	const struct vm_object *declaration)
+{
+	struct computed_ref *ref;
+
+	/* Its element's. */
+	ref = (struct computed_ref *)vm_value_as_cell(declaration->internal);
+	return bind_computed_length((const struct dom_element *)bind_node_of(ref->element));
 }
 
 /* Supplies the read-only entry of an index that has a name, and leaves every other key to ordinary storage. */
@@ -1513,10 +1550,8 @@ computed_own_keys(
 	size_t index;
 	int status;
 
-	UNUSED_PARAMETER(object);
-
 	/* Each index as the key a script's access gives it. */
-	count = bind_computed_count();
+	count = computed_listed(object);
 	for (index = 0; index < count; index++) {
 		if (index <= (size_t)INT32_MAX) {
 			key = vm_value_int32((int32_t)index);
@@ -1570,7 +1605,6 @@ computed_delete(
 	int is_index;
 
 	UNUSED_PARAMETER(heap);
-	UNUSED_PARAMETER(object);
 
 	/* Every other key is deleted as an ordinary property. */
 	*handled = 0;
@@ -1581,7 +1615,7 @@ computed_delete(
 
 	/* An index with a name stays; one without succeeds. */
 	*handled = 1;
-	if (index < bind_computed_count())
+	if (index < computed_listed(object))
 		*deleted = 0;
 	return 0;
 }
