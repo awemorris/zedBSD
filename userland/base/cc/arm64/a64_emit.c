@@ -242,7 +242,7 @@ a64_emit_body(
 			}
 
 			/* A jump to the next block falls through. */
-			if (inst->opcode == A64_B && inst->op[0].u.block == block_number + 1) {
+			if (inst->opcode == A64_B && inst->op[0].kind == CG_OPD_BLOCK && inst->op[0].u.block == block_number + 1) {
 				inst_number++;
 				continue;
 			}

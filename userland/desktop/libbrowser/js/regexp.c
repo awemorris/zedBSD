@@ -266,7 +266,8 @@ enum regexp_op {
  * (-1 when there is none to look for).  When every match must start with
  * one of a few characters, first_known says so, first_set holds the code
  * units below 256 that can start a match (a bit each), and first_wide says
- * whether one of 256 or more can.
+ * whether one of 256 or more can.  required_unit is a code unit every match
+ * contains (-1 when there is none), looked for before any attempt.
  */
 struct js_regexp_program {
 	unsigned flags;
@@ -293,6 +294,7 @@ struct js_regexp_program {
 	int first_known;
 	int first_wide;
 	uint8_t first_set[32];
+	int32_t required_unit;
 };
 
 /*
@@ -455,7 +457,8 @@ static int regexp_add_property(struct regexp_parser *parser, uint32_t code);
 static const struct js_property *regexp_find_property(uint32_t kind, const char *name);
 static int regexp_add_range(struct regexp_parser *parser, uint32_t first, uint32_t last);
 static int regexp_add_set(struct regexp_parser *parser, int letter);
-static void regexp_finish_class(struct regexp_parser *parser, uint32_t range_first);
+static int regexp_finish_class(struct regexp_parser *parser, uint32_t range_first);
+static int regexp_fold_class(struct regexp_parser *parser, uint32_t range_first, size_t held, const struct wb_case_simple *table, size_t count);
 static size_t regexp_merge_ranges(struct regexp_range *ranges, size_t count);
 static int regexp_compare_ranges(const void *left, const void *right);
 static int regexp_resolve_names(struct regexp_parser *parser);
@@ -471,6 +474,7 @@ static int regexp_is_word_char(const struct js_regexp_program *program, uint32_t
 static int regexp_is_line_terminator(uint32_t code_point);
 static uint32_t regexp_canonicalize(uint32_t code_point, int unicode);
 static uint32_t regexp_simple_map(const struct wb_case_simple *table, size_t count, uint32_t code_point);
+static int regexp_ranges_has(const struct regexp_range *ranges, size_t count, uint32_t code_point);
 static int regexp_class_has(const struct js_regexp_program *program, uint32_t class_index, uint32_t code_point);
 static int regexp_class_matches(const struct js_regexp_program *program, uint32_t class_index, uint32_t code_point, int fold);
 static uint32_t regexp_input_unit(const struct js_regexp_input *input, size_t index);
@@ -489,6 +493,8 @@ static int regexp_attempt(struct regexp_matcher *matcher, size_t start, int *mat
 static void regexp_first_set(struct js_regexp_program *program);
 static void regexp_first_add(struct js_regexp_program *program, const uint32_t *words);
 static size_t regexp_first_skip(const struct js_regexp_program *program, const struct js_regexp_input *input, size_t position);
+static int32_t regexp_required_unit(const struct regexp_parser *parser, int32_t index);
+static size_t regexp_find_unit(const struct js_regexp_input *input, size_t position, uint32_t unit);
 
 /* The operand counts of the instructions, in the order of enum regexp_op. */
 static const unsigned regexp_operands[] = {
@@ -600,6 +606,7 @@ js_regexp_compile(
 	struct regexp_compiler compiler;
 	struct js_regexp_program *made;
 	int32_t root;
+	int32_t required;
 	uint32_t *first;
 	size_t index;
 	int error;
@@ -671,6 +678,9 @@ js_regexp_compile(
 		return error;
 	}
 
+	/* A code unit every match contains, found while the tree is there. */
+	required = regexp_required_unit(&parser, root);
+
 	/* Fills the program in; the parser's other state goes. */
 	made->flags = flags;
 	made->code = compiler.code.items;
@@ -713,6 +723,11 @@ js_regexp_compile(
 	/* Otherwise the characters every match must start with, when the program's start tells. */
 	if (made->first_unit < 0)
 		regexp_first_set(made);
+
+	/* A unit every match contains is looked for first, unless the match's first unit already is. */
+	made->required_unit = -1;
+	if (required != made->first_unit)
+		made->required_unit = required;
 
 	/* Succeeded: the program. */
 	*program = made;
@@ -817,6 +832,7 @@ js_regexp_match(
 	struct regexp_candidate local_candidates[REGEXP_INLINE_CANDIDATES];
 	size_t *words;
 	size_t position;
+	size_t required_at;
 	size_t slot_count;
 	size_t counter_count;
 	uint32_t unit;
@@ -868,15 +884,11 @@ js_regexp_match(
 	sticky = (program->flags & JS_REGEXP_STICKY) != 0;
 	unicode = regexp_is_unicode(program->flags);
 	position = start;
+	required_at = 0;
 	while (position <= input->length) {
 		/* A match that must start with one unit skips the positions without it. */
 		if (!sticky && program->first_unit >= 0) {
-			while (position < input->length) {
-				unit = regexp_input_unit(input, position);
-				if (unit == (uint32_t)program->first_unit)
-					break;
-				position++;
-			}
+			position = regexp_find_unit(input, position, (uint32_t)program->first_unit);
 
 			/* No unit left to start a match with. */
 			if (position >= input->length)
@@ -885,6 +897,13 @@ js_regexp_match(
 			/* A match that must start with one of a set of characters skips the positions without one. */
 			position = regexp_first_skip(program, input, position);
 			if (position >= input->length)
+				break;
+		}
+
+		/* A match from here contains the required unit at or after here; once found, it is looked for again only when passed. */
+		if (!sticky && program->required_unit >= 0 && position >= required_at) {
+			required_at = regexp_find_unit(input, position, (uint32_t)program->required_unit);
+			if (required_at >= input->length)
 				break;
 		}
 
@@ -2213,7 +2232,9 @@ regexp_parse_class(
 
 	/* The ] ends the class; its ranges sorted and merged. */
 	parser->position++;
-	regexp_finish_class(parser, range_first);
+	error = regexp_finish_class(parser, range_first);
+	if (error != 0)
+		return error;
 	made.range_first = range_first;
 	made.range_count = (uint32_t)parser->ranges.count - range_first;
 	error = wb_vector_push(&parser->classes, &made);
@@ -2395,7 +2416,9 @@ regexp_class_node(
 
 	/* The class of the ranges. */
 	memset(&made, 0, sizeof(made));
-	regexp_finish_class(parser, range_first);
+	error = regexp_finish_class(parser, range_first);
+	if (error != 0)
+		return error;
 	made.range_first = range_first;
 	made.range_count = (uint32_t)parser->ranges.count - range_first;
 	error = wb_vector_push(&parser->classes, &made);
@@ -4315,23 +4338,94 @@ regexp_add_set(
 	return 0;
 }
 
-/* Sorts and merges the ranges of the class being built (those from range_first on). */
-static void
+/*
+ * Sorts and merges the ranges of the class being built (those from
+ * range_first on).  When case does not matter the class takes the
+ * canonical form of each member too, and a match looks for the input
+ * character or its canonical form in it: two characters match when their
+ * canonical forms are the same, and a canonical form is its own.
+ */
+static int
 regexp_finish_class(
 	struct regexp_parser *parser,
 	uint32_t range_first)
 {
 	struct regexp_range *ranges;
 	size_t count;
+	int error;
 
-	/* Nothing to merge in fewer than two. */
+	/* An empty class has nothing to sort or fold. */
 	count = parser->ranges.count - range_first;
-	if (count < 2U)
-		return;
+	if (count == 0)
+		return 0;
 
-	/* The table ends after the merged ranges. */
+	/* Sorted and merged. */
 	ranges = wb_vector_at(&parser->ranges, range_first);
 	parser->ranges.count = range_first + regexp_merge_ranges(ranges, count);
+	if ((parser->flags & JS_REGEXP_IGNORE_CASE) == 0)
+		return 0;
+
+	/* The canonical forms (only a character a case table maps can change; without u, only by its uppercase), sorted in. */
+	count = parser->ranges.count - range_first;
+	error = regexp_fold_class(parser, range_first, count, wb_case_upper, wb_case_upper_count);
+	if (error == 0 && parser->unicode)
+		error = regexp_fold_class(parser, range_first, count, wb_case_lower, wb_case_lower_count);
+	if (error != 0)
+		return error;
+	ranges = wb_vector_at(&parser->ranges, range_first);
+	parser->ranges.count = range_first + regexp_merge_ranges(ranges, parser->ranges.count - range_first);
+	return 0;
+}
+
+/*
+ * Adds, at the table's end, the canonical form of each character of a case
+ * table that the class's first held (merged) ranges hold and that changes.
+ * A character whose mapping is held needs nothing: without u its canonical
+ * form is itself or that mapping, and under u it is the mapping's (but for
+ * the dotted and dotless i), which is added when the mapping is reached.
+ */
+static int
+regexp_fold_class(
+	struct regexp_parser *parser,
+	uint32_t range_first,
+	size_t held,
+	const struct wb_case_simple *table,
+	size_t count)
+{
+	const struct regexp_range *ranges;
+	uint32_t code_point;
+	uint32_t mapping;
+	uint32_t canonical;
+	uint32_t last;
+	size_t range;
+	size_t index;
+	int error;
+
+	/* The table's characters in each range (both are sorted). */
+	index = 0;
+	for (range = 0; range < held; range++) {
+		ranges = wb_vector_at(&parser->ranges, range_first);
+		while (index < count && table[index].code_point < ranges[range].first)
+			index++;
+		last = ranges[range].last;
+		for (; index < count && table[index].code_point <= last; index++) {
+			/* A held mapping, or a canonical form that is the character or is held, adds nothing. */
+			code_point = table[index].code_point;
+			mapping = table[index].mapping;
+			ranges = wb_vector_at(&parser->ranges, range_first);
+			if (code_point != 0x0130U && code_point != 0x0131U && regexp_ranges_has(ranges, held, mapping))
+				continue;
+			canonical = regexp_canonicalize(code_point, parser->unicode);
+			if (canonical == code_point || regexp_ranges_has(ranges, held, canonical))
+				continue;
+			error = regexp_add_range(parser, canonical, canonical);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the canonical forms are at the table's end. */
+	return 0;
 }
 
 /* Sorts ranges by their first code point and merges those that overlap or touch; returns how many are left. */
@@ -4917,6 +5011,70 @@ regexp_can_be_empty(
 	return 1;
 }
 
+/*
+ * Finds a code unit every match must contain at or after where it starts
+ * (-1 for none): a character outside alternatives, optional parts and
+ * lookarounds (a lookbehind reads before the start).  Under i only an
+ * ASCII character that is not a letter is taken, as no other character
+ * folds to one.  Of a sequence's, the one least common in text is taken
+ * (the last of equals).
+ */
+static int32_t
+regexp_required_unit(
+	const struct regexp_parser *parser,
+	int32_t index)
+{
+	const struct regexp_node *node;
+	int32_t child;
+	int32_t found;
+	int32_t unit;
+	int found_rank;
+	int rank;
+
+	/* Each kind of node that holds a character for certain. */
+	node = regexp_node(parser, index);
+	switch (node->kind) {
+	case REGEXP_NODE_CHAR:
+		if (node->value > 0xFFFFU)
+			return -1;
+		if ((parser->flags & JS_REGEXP_IGNORE_CASE) != 0) {
+			if (node->value >= 0x80U || ((node->value | 0x20U) >= 'a' && (node->value | 0x20U) <= 'z'))
+				return -1;
+		}
+		return (int32_t)node->value;
+	case REGEXP_NODE_SEQUENCE:
+		/* Letters, digits and spaces rank lowest, common punctuation next. */
+		found = -1;
+		found_rank = -1;
+		for (child = node->first; child >= 0; child = regexp_node(parser, child)->next) {
+			unit = regexp_required_unit(parser, child);
+			if (unit < 0)
+				continue;
+			rank = 2;
+			if (unit == ' ' || (unit >= '0' && unit <= '9') || ((unit | 0x20) >= 'a' && (unit | 0x20) <= 'z'))
+				rank = 0;
+			else if (unit > 0 && unit < 0x80 && strchr(".,-_/:;'\"()", (int)unit) != NULL)
+				rank = 1;
+			if (rank >= found_rank) {
+				found = unit;
+				found_rank = rank;
+			}
+		}
+		return found;
+	case REGEXP_NODE_GROUP:
+		return regexp_required_unit(parser, node->first);
+	case REGEXP_NODE_REPEAT:
+		if (node->min == 0)
+			return -1;
+		return regexp_required_unit(parser, node->first);
+	default:
+		break;
+	}
+
+	/* Alternatives, optional parts, classes, lookarounds and the rest. */
+	return -1;
+}
+
 /* Tells whether a character is a word character for \b and \B. */
 static int
 regexp_is_word_char(
@@ -5026,16 +5184,28 @@ regexp_class_has(
 	uint32_t code_point)
 {
 	const struct regexp_class *class;
-	const struct regexp_range *ranges;
+	int has;
+
+	/* The class's sorted ranges. */
+	class = &program->classes[class_index];
+	has = regexp_ranges_has(&program->ranges[class->range_first], class->range_count, code_point);
+	return has;
+}
+
+/* Tells whether sorted, merged ranges hold a code point. */
+static int
+regexp_ranges_has(
+	const struct regexp_range *ranges,
+	size_t count,
+	uint32_t code_point)
+{
 	size_t low;
 	size_t high;
 	size_t middle;
 
-	/* A binary search of the class's sorted ranges. */
-	class = &program->classes[class_index];
-	ranges = &program->ranges[class->range_first];
+	/* A binary search of the ranges. */
 	low = 0;
-	high = class->range_count;
+	high = count;
 	while (low < high) {
 		middle = low + (high - low) / 2U;
 		if (code_point < ranges[middle].first) {
@@ -5053,8 +5223,8 @@ regexp_class_has(
 
 /*
  * Tells whether a class matches a character: when case does not matter,
- * the character, its canonical form or its simple lower- or uppercase in
- * the ranges counts.
+ * the character or its canonical form in the ranges (which hold their
+ * members' canonical forms too) counts.
  */
 static int
 regexp_class_matches(
@@ -5080,21 +5250,11 @@ regexp_class_matches(
 		return has;
 	}
 
-	/* The character itself, or its case variants when case does not matter. */
+	/* The character itself, or its canonical form when case does not matter. */
 	has = regexp_class_has(program, class_index, code_point);
 	if (!has && fold) {
 		other = regexp_canonicalize(code_point, regexp_is_unicode(program->flags));
 		has = regexp_class_has(program, class_index, other);
-		if (!has) {
-			other = regexp_simple_map(wb_case_lower, wb_case_lower_count, code_point);
-			has = regexp_class_has(program, class_index, other);
-		}
-
-		/* The simple uppercase. */
-		if (!has) {
-			other = regexp_simple_map(wb_case_upper, wb_case_upper_count, code_point);
-			has = regexp_class_has(program, class_index, other);
-		}
 	}
 
 	/* A negated class matches what the ranges do not hold. */
@@ -6221,5 +6381,34 @@ regexp_first_skip(
 		}
 		position++;
 	}
+	return position;
+}
+
+/* Finds a code unit in the input from a position; the input's length when it is not there. */
+static size_t
+regexp_find_unit(
+	const struct js_regexp_input *input,
+	size_t position,
+	uint32_t unit)
+{
+	const unsigned char *found;
+
+	/* Nothing left to look in. */
+	if (position >= input->length)
+		return input->length;
+
+	/* Latin-1 bytes hold no wide unit; memchr looks for a narrow one. */
+	if (input->units == NULL) {
+		if (unit >= 256U)
+			return input->length;
+		found = memchr(input->latin1 + position, (int)unit, input->length - position);
+		if (found == NULL)
+			return input->length;
+		return (size_t)(found - input->latin1);
+	}
+
+	/* UTF-16 units, one by one. */
+	while (position < input->length && input->units[position] != unit)
+		position++;
 	return position;
 }
