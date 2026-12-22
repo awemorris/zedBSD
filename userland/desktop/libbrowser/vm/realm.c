@@ -765,6 +765,7 @@ realm_create(
 
 	/* No realm-aware property operation is active before the realm is published. */
 	made->property_depth = 0;
+	made->lazy_making = NULL;
 
 	/* Initialize the rejection list before the realm can execute script. */
 	wb_vector_init(&made->rejections, sizeof(vm_value));

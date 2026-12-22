@@ -888,9 +888,18 @@ typedef int (*vm_lazy_compile)(struct vm_realm *realm, struct vm_code *stub);
  * it is first read (the number its lazy value carries): stores it and
  * returns 0, or returns an error number.  It runs no script and adds no
  * property to the global object and removes none; it may allocate, so a
- * read of such a property may collect.
+ * read of such a property may collect.  It may read the global object's
+ * other names made later, which are made first; a read of the name it is
+ * making fails with ELOOP (it never reads the global object for what it
+ * needs, which a script may have replaced, so it never needs that).
  */
 typedef int (*vm_lazy_make)(struct vm_realm *realm, uint32_t number, vm_value *value);
+
+/* A value of the global object being made now (its lazy value's number), on the C stack of the read, with the one it is nested in. */
+struct vm_lazy_frame {
+	const struct vm_lazy_frame *outer;
+	uint32_t number;
+};
 
 /*
  * Asks the host whether a string may be compiled as code (eval and the Function constructor): 0 allows it, VM_THROWN
@@ -1006,6 +1015,8 @@ struct vm_realm {
 	unsigned property_depth;
 	/* The arrays being joined now, innermost first: one met again joins as empty (a cycle). */
 	const struct vm_join_frame *joining;
+	/* The global object's values being made now, innermost first: one read again while it is made fails (ELOOP). */
+	const struct vm_lazy_frame *lazy_making;
 	void *host;
 	/* Where the microtasks of a retired realm are queued instead (a live realm that drains them), or NULL. */
 	struct vm_realm *job_target;
@@ -1260,8 +1271,10 @@ int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value ke
  * Puts an object's named properties in an order: the keys given first, then
  * the rest as they were.  A key given that the object lacks is added with
  * its fill value and attributes (fill VM_VALUE_EMPTY: only moved when it is
- * there).  A fill value must be no cell (a lazy value, or empty).  0, or
- * ENOMEM with the object as it was.
+ * there).  A fill value must be no cell (a lazy value, or empty).  Only
+ * named keys of an object that is no array (EINVAL for an array index or an
+ * array, whose elements and length the order does not cover).  0, or
+ * EINVAL or ENOMEM with the object as it was.
  */
 int vm_object_order_keys(struct vm_heap *heap, struct vm_object *object, const vm_value *keys, const vm_value *fill, const uint32_t *attributes, uint32_t count);
 /* Adds a property for which the caller has the shape that names it and its slot: room for the slot, then the value and the shape.  ENOMEM leaves the object as it was. */

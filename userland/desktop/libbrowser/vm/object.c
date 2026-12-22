@@ -25,6 +25,7 @@
 
 #include "vm/internal.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -756,8 +757,11 @@ vm_object_get_own_attributes(
  * which the property then points to again.  The maker may allocate; the
  * object stays where it is (the caller's pointer to it is on the stack the
  * collector scans, which pins it), and its slots are read again afterwards.
- * Once the realm has no maker (its window was released) the property reads
- * as undefined.  0, or an error number with the slot as it was.
+ * The maker may read the object's other lazy values; a read of one that is
+ * being made already (the maker reading its own name, directly or through
+ * another) fails with ELOOP instead of recurring without a bound.  Once the
+ * realm has no maker (its window was released) the property reads as
+ * undefined.  0, or an error number with the slot as it was.
  */
 static int
 object_lazy_settle(
@@ -765,6 +769,8 @@ object_lazy_settle(
 	vm_value key,
 	struct vm_property *property)
 {
+	const struct vm_lazy_frame *making;
+	struct vm_lazy_frame frame;
 	struct vm_realm *realm;
 	struct vm_shape *shape;
 	uint32_t number;
@@ -780,13 +786,28 @@ object_lazy_settle(
 	if (realm->global != object)
 		return EINVAL;
 	number = vm_value_lazy_number(*property->value);
+
+	/* A value read again while it is being made is a loop. */
+	for (making = realm->lazy_making; making != NULL; making = making->outer) {
+		if (making->number == number)
+			return ELOOP;
+	}
+
+	/* The maker runs with the value noted as being made. */
 	shape = object->shape;
 	value = VM_VALUE_UNDEFINED;
 	if (realm->lazy_make != NULL) {
+		frame.outer = realm->lazy_making;
+		frame.number = number;
+		realm->lazy_making = &frame;
 		error = realm->lazy_make(realm, number, &value);
+		realm->lazy_making = frame.outer;
 		if (error != 0)
 			return error;
 	}
+
+	/* The object did not move while the maker ran (a moving collector must pin a global object). */
+	assert(realm->global == object);
 
 	/* The maker adds no property, so the slot is where it was; a value a nested read stored first stays. */
 	if (object->shape != shape || !vm_shape_find(object->shape, key, &slot, &attributes))
@@ -2116,7 +2137,9 @@ object_reshape(
  * object ordered the same way, so the objects share it.
  *
  * A fill value must be no cell (a lazy value, or empty): it is stored with
- * no write barrier.  The slots are made anew with the allocator
+ * no write barrier.  Only named keys of an object that is no array: an array
+ * index (which belongs in the elements) or an array (whose first slot is its
+ * length) is refused with EINVAL.  The slots are made anew with the allocator
  * object_grow_slots uses, and replace the old ones only once all is made, so
  * ENOMEM leaves the object as it was.  O(N) in the object's properties and
  * the keys given.
@@ -2145,7 +2168,17 @@ vm_object_order_keys(
 	uint32_t index;
 	uint32_t slot;
 	uint32_t found_attributes;
+	int is_index;
 	int error;
+
+	/* Named keys only, of an object whose slots hold only named properties. */
+	if ((object->flags & VM_OBJECT_ARRAY) != 0U || object->kind == VM_KIND_ARRAY)
+		return EINVAL;
+	for (index = 0; index < count; index++) {
+		is_index = vm_key_array_index(keys[index], &slot);
+		if (is_index)
+			return EINVAL;
+	}
 
 	/* The old layout, and room for the new one. */
 	old_count = vm_shape_count(object->shape);
