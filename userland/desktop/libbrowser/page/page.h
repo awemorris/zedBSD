@@ -274,6 +274,8 @@ struct page_frame_calls {
 	void (*remote_before_unload)(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
 	/* Tells the frames of other agents the page holds what of them the top-level viewport shows now (the view's agent held). */
 	void (*remote_seen)(void *context, struct page *page);
+	/* Tells the frames of other agents which of their items the page's display list lets a layer below the window show videos in (after each list; the view's agent held). */
+	void (*remote_layers)(void *context, struct page *page);
 };
 
 /*
@@ -631,7 +633,7 @@ struct page {
 	/* The canvases drawn on since the page was laid out (a count), and the count when the display list was last made. */
 	uint32_t canvas_generation;
 	uint32_t painted_canvas;
-	/* The board of the view's video layers the page's videos post to (NULL: none, a video is drawn into the frame), and whether a layer may show them (not a frame's: its parent's drawing makes no hole in it). */
+	/* The board of the view's video layers the page's videos post to (NULL: none, a video is drawn into the frame), and whether a layer may show them (a frame's page: when its parent's list has a hole for it). */
 	struct view_video *video;
 	int video_layers;
 	struct css_engine *query_css;
@@ -1214,6 +1216,7 @@ int page_media_host(void *context, struct dom_element *element, int request, dou
 int page_media_click(struct page *page, struct dom_element *element, int x, int y);
 /* The board of video layers the page's videos post to (NULL for none) and whether a layer may show them, and the list the page painted, whose videos tell which may (media.c). */
 void page_set_video(struct page *page, struct view_video *video, int layers);
+void page_set_video_layers(struct page *page, int layers);
 void page_media_note_list(struct page *page);
 /* The window's calls for a media element's time ranges and text (bind_host.media_ranges and media_text). */
 int page_media_ranges(void *context, struct dom_element *element, int which, struct wb_vector *ranges);
