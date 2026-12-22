@@ -144,7 +144,8 @@ static int page_finish_html(struct page *page, int started);
 static int page_file_xhtml(const char *path);
 static int page_link_visited(void *context, struct dom_element *element);
 static int page_container_size(void *context, const struct dom_element *container, float *width, float *height);
-static int page_containers_moved(const struct page *page);
+static int page_container_size_in(void *context, const struct dom_element *container, float *width, float *height);
+static int page_containers_moved(const struct css_engine *engine, const struct layout_tree *tree);
 static int page_text_of(const struct dom_node *node, struct wb_units *units);
 static const struct dom_node *page_find_title(const struct dom_node *node, int depth);
 static int page_dump_node(const struct dom_node *node, int depth, struct wb_buffer *out);
@@ -1810,7 +1811,7 @@ page_layout_work(
 	for (pass = 0; pass < PAGE_CONTAINER_PASSES; pass++) {
 		missed = css_engine_container_missed(page->css);
 		if (!missed)
-			missed = page_containers_moved(page);
+			missed = page_containers_moved(page->css, &page->layout);
 		if (!missed)
 			break;
 
@@ -2151,6 +2152,7 @@ page_layout_verify(
 	int *replaced)
 {
 	struct layout_tree whole;
+	struct layout_tree next;
 	struct paint_list our_list;
 	struct paint_list their_list;
 	struct css_engine *fresh;
@@ -2158,6 +2160,7 @@ page_layout_verify(
 	struct wb_buffer our_dump;
 	struct wb_buffer their_dump;
 	int differs;
+	int pass;
 	int error;
 
 	/* The engine that kept nothing, and the whole tree built with it as the page's was. */
@@ -2170,8 +2173,26 @@ page_layout_verify(
 	live = page->css;
 	page->css = fresh;
 	memset(&whole, 0, sizeof(whole));
+
+	/*
+	 * The query containers' sizes are first those of the tree given (the previous tree, which the page's lookup reads, may
+	 * have given its boxes to it), then the whole tree's own: it is laid out again while a size was not known or moved.
+	 */
+	css_engine_set_container_lookup(fresh, page_container_size_in, ours);
 	error = layout_build(&whole, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height,
 	    layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
+	for (pass = 0; error == 0 && pass < PAGE_CONTAINER_PASSES; pass++) {
+		if (!css_engine_container_missed(fresh) && !page_containers_moved(fresh, &whole))
+			break;
+		css_engine_set_container_lookup(fresh, page_container_size_in, &whole);
+		css_engine_forget_styles(fresh);
+		memset(&next, 0, sizeof(next));
+		error = layout_build(&next, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height,
+		    layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
+		layout_release(&whole);
+		whole = next;
+	}
+	css_engine_set_container_lookup(fresh, page_container_size, page);
 	page->css = live;
 	if (error != 0) {
 		layout_release(&whole);
@@ -3218,12 +3239,13 @@ page_dump_style(
 }
 
 /*
- * Tells whether a query container the styles used has another size (by
- * more than half a pixel) in the page's layout, or none.
+ * Tells whether a query container the styles of an engine used has another
+ * size (by more than half a pixel) in a tree laid out with them, or none.
  */
 static int
 page_containers_moved(
-	const struct page *page)
+	const struct css_engine *engine,
+	const struct layout_tree *tree)
 {
 	const struct dom_element *container;
 	const struct layout_box *box;
@@ -3234,10 +3256,10 @@ page_containers_moved(
 	size_t index;
 
 	/* Each container the engine used. */
-	count = css_engine_container_uses(page->css);
+	count = css_engine_container_uses(engine);
 	for (index = 0; index < count; index++) {
-		css_engine_container_use(page->css, index, &container, &width, &height);
-		box = layout_box_of(&page->layout, &container->node);
+		css_engine_container_use(engine, index, &container, &width, &height);
+		box = layout_box_of(tree, &container->node);
 		if (box == NULL)
 			return 1;
 
@@ -3266,14 +3288,29 @@ page_container_size(
 	float *width,
 	float *height)
 {
-	const struct layout_box *box;
 	struct page *page;
 
 	/* The previous layout's box of the container. */
 	page = context;
 	if (!page->previous_laid_out)
 		return 0;
-	box = layout_box_of(&page->previous_layout, &container->node);
+	return page_container_size_in(&page->previous_layout, container, width, height);
+}
+
+/* Finds a query container's content box size in a tree (the context); 0 when the tree does not have the container. */
+static int
+page_container_size_in(
+	void *context,
+	const struct dom_element *container,
+	float *width,
+	float *height)
+{
+	const struct layout_tree *tree;
+	const struct layout_box *box;
+
+	/* The tree's box of the container. */
+	tree = context;
+	box = layout_box_of(tree, &container->node);
 	if (box == NULL)
 		return 0;
 
