@@ -53,8 +53,11 @@
 #define TEXT_WEB_FACES		256
 #define TEXT_FACES		(TEXT_FACE_WEB + TEXT_WEB_FACES)
 
-/* The most faces a text system holds declared (and composites): the glyph cache's key keeps a composite's number in 14 bits. */
+/* The most faces a text system holds declared (and composites, and chains): the glyph cache's key keeps a chain's number in 14 bits. */
 #define TEXT_DECLARED_MAX	8192
+
+/* The most composites a font draws from (the families of a font-family list the page has faces for). */
+#define TEXT_CHAIN_MAX		8
 
 /* The widest outline a glyph is drawn as, in 1/256 pixels (twice the most the glyph cache spreads it by). */
 #define TEXT_STROKE_MAX		(64U << 8)
@@ -239,11 +242,25 @@ struct text_composite {
 };
 
 /*
+ * The composites a font draws from, in the order of its font-family list
+ * (the first that has a character draws it), and which of them are drawn
+ * bold (bit n for the nth: a bold weight asked of a composite lighter than
+ * bold).
+ */
+struct text_chain {
+	int count;
+	unsigned bold;
+	int composites[TEXT_CHAIN_MAX];
+};
+
+/*
  * A font as a style selects it: a face (the one that gives its vertical
- * measures), the composite whose members draw the characters the face lacks
- * (the number of the composite plus one; 0 for none), its size (in pixels,
- * fractional: the layout measures with it), the whole pixel size its glyphs
- * are drawn at, whether it is drawn bold, and whether the characters its
+ * measures), the chain of composites whose members draw the characters
+ * (the number of the chain in the text system plus one; 0 for none), its
+ * size (in pixels, fractional: the layout measures with it), the whole
+ * pixel size its glyphs are drawn at, whether a bold weight is asked for
+ * (the glyphs of its default face and of a composite lighter than bold are
+ * drawn bold), and whether the characters its
  * faces lack come from the Japanese fallback before the general one (the
  * text's language is Japanese: its kanji take the Japanese forms), the
  * width of the outline its glyphs are drawn as in place of their ink (in
@@ -282,11 +299,13 @@ struct text_metrics {
  * without a bold face), and width and height are zero for a glyph without
  * ink.  A character a declared face covers and draws once it is open is
  * drawn from the next face until then, and the glyph names that face (the
- * number of the declared face plus one; 0 for none).
+ * number of the declared face plus one; 0 for none).  bold tells whether
+ * the glyph is drawn bold (from its face's bold companion, or emboldened).
  */
 struct text_glyph {
 	int face;
 	int waiting;
+	int bold;
 	unsigned index;
 	int advance;
 	int32_t advance_units;
@@ -309,6 +328,10 @@ struct text_system {
 	struct text_composite *composites;
 	int composite_count;
 	int composite_capacity;
+	/* The chains of composites the fonts selected so far draw from (text_select_families); kept until the system closes. */
+	struct text_chain *chains;
+	int chain_count;
+	int chain_capacity;
 	/* How many web faces are open (the slots of faces used), and how many declared faces are wanted and not yet taken. */
 	int web_count;
 	int wanted;
@@ -346,7 +369,7 @@ void text_fail_face(struct text_system *system, int entry);
 int text_take_wanted(struct text_system *system, int entry);
 int text_hide_face(struct text_system *system, int entry, int hidden);
 int text_glyph_hidden(struct text_system *system, const struct text_glyph *glyph);
-int text_select_family(struct text_system *system, uint32_t scope, const void *family, int weight, int italic, struct text_font *font);
+int text_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, int weight, int italic, struct text_font *font);
 struct text_bytes *text_face_bytes(const struct text_system *system, int face);
 void text_bytes_release(struct text_bytes *bytes);
 int text_system_use_face(struct text_system *system, int face, struct text_bytes *bytes, int *changed);

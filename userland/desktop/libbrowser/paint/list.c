@@ -3246,6 +3246,7 @@ list_push_text(
 	size_t start;
 	size_t index;
 	int run_face;
+	int run_bold;
 	int error;
 
 	/* A font without a composite is one item, as it is. */
@@ -3256,21 +3257,24 @@ list_push_text(
 		return error;
 	}
 
-	/* Each run of glyphs that one face draws. */
+	/* Each run of glyphs that one face draws, bold or not. */
 	start = 0;
 	run_face = -1;
+	run_bold = 0;
 	for (index = 0; index <= item->glyph_count; index++) {
 		/* The face this glyph is drawn from (past the last glyph, none: it ends the run). */
 		glyph.face = -1;
+		glyph.bold = 0;
 		if (index < item->glyph_count) {
 			error = text_glyph(walk->text, &item->font, item->glyphs[index].code_point, 0, &glyph);
 			if (error != 0)
 				return error;
 		}
-		if (index > start && glyph.face != run_face) {
+		if (index > start && (glyph.face != run_face || glyph.bold != run_bold)) {
 			/* The run before it is complete. */
 			run = *item;
 			run.font.face = run_face;
+			run.font.bold = run_bold;
 			run.font.composite = 0;
 			run.glyphs = item->glyphs + start;
 			run.glyph_count = index - start;
@@ -3280,6 +3284,7 @@ list_push_text(
 			start = index;
 		}
 		run_face = glyph.face;
+		run_bold = glyph.bold;
 	}
 	return 0;
 }
@@ -3882,6 +3887,7 @@ list_glyph_ink(
 	run = *font;
 	if (run.composite != 0) {
 		run.face = glyph.face;
+		run.bold = glyph.bold;
 		run.composite = 0;
 	}
 	error = text_glyph(text, &run, code_point, 1, &glyph);
