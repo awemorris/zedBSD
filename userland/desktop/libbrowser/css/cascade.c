@@ -1097,6 +1097,8 @@ static struct dom_element *cascade_next_element(struct dom_element *element);
 static void cascade_apply(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct css_declaration *declaration);
 static int cascade_margin_property(int property, int writing_mode, int direction, int sideways);
 static void cascade_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
+static void cascade_svg_target_own(const struct css_style *style, struct css_svg_target *target);
+static void cascade_svg_target(struct css_style *style, const struct css_style *parent, int property);
 static struct css_length cascade_flex_basis(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_length(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_zero_length(void);
@@ -3485,6 +3487,63 @@ cascade_border_image_gradient_only(
 	return memcmp(&painted, kept, sizeof(painted)) == 0;
 }
 
+/* A style's own values of the inherited SVG properties a transition moves, as what their transitions go to. */
+static void
+cascade_svg_target_own(
+	const struct css_style *style,
+	struct css_svg_target *target)
+{
+	target->fill_color = style->fill_color;
+	target->stroke_color = style->stroke_color;
+	target->fill_kind = style->fill_kind;
+	target->stroke_kind = style->stroke_kind;
+	target->fill_opacity = style->fill_opacity;
+	target->stroke_opacity = style->stroke_opacity;
+	target->stroke_width = style->stroke_width;
+	target->stroke_miterlimit = style->stroke_miterlimit;
+}
+
+/*
+ * Sets what the transitions of a property the cascade just gave a value go to, when it is one of css_svg_target's: the
+ * parent's, when it took the parent's value (parent given), or else the value the style has now.
+ */
+static void
+cascade_svg_target(
+	struct css_style *style,
+	const struct css_style *parent,
+	int property)
+{
+	struct css_svg_target own;
+	const struct css_svg_target *from;
+
+	cascade_svg_target_own(style, &own);
+	from = parent != NULL ? &parent->svg_target : &own;
+	switch (property) {
+	case CSS_PROP_FILL:
+		style->svg_target.fill_color = from->fill_color;
+		style->svg_target.fill_kind = from->fill_kind;
+		break;
+	case CSS_PROP_STROKE:
+		style->svg_target.stroke_color = from->stroke_color;
+		style->svg_target.stroke_kind = from->stroke_kind;
+		break;
+	case CSS_PROP_FILL_OPACITY:
+		style->svg_target.fill_opacity = from->fill_opacity;
+		break;
+	case CSS_PROP_STROKE_OPACITY:
+		style->svg_target.stroke_opacity = from->stroke_opacity;
+		break;
+	case CSS_PROP_STROKE_WIDTH:
+		style->svg_target.stroke_width = from->stroke_width;
+		break;
+	case CSS_PROP_STROKE_MITERLIMIT:
+		style->svg_target.stroke_miterlimit = from->stroke_miterlimit;
+		break;
+	default:
+		break;
+	}
+}
+
 /*
  * Gives a style another's values of what only the picture of an inline svg is drawn of: the fill and the stroke and the
  * properties that go with them (all inherited, and read by no box but the svg's, which draws its picture of them).
@@ -3509,6 +3568,7 @@ css_style_svg_paint_take(
 	style->dominant_baseline = from->dominant_baseline;
 	style->fill_url = from->fill_url;
 	style->stroke_url = from->stroke_url;
+	style->svg_target = from->svg_target;
 }
 
 /*
@@ -4265,6 +4325,7 @@ cascade_compute(
 		style->stroke_opacity = parent->stroke_opacity;
 		style->stroke_width = parent->stroke_width;
 		style->stroke_miterlimit = parent->stroke_miterlimit;
+		style->svg_target = parent->svg_target;
 		style->stroke_linecap = parent->stroke_linecap;
 		style->stroke_linejoin = parent->stroke_linejoin;
 		style->fill_rule = parent->fill_rule;
@@ -4863,6 +4924,7 @@ css_initial_style(
 	style->stroke_width.value = 1.0f;
 	style->stroke_width.unit = CSS_UNIT_PX;
 	style->stroke_miterlimit = 4.0f;
+	cascade_svg_target_own(style, &style->svg_target);
 	style->stop_color = 0xff000000U;
 	style->stop_opacity = 1.0f;
 	style->flood_color = 0xff000000U;
@@ -14452,6 +14514,7 @@ cascade_apply(
 	default:
 		break;
 	}
+	cascade_svg_target(style, NULL, property);
 }
 
 /*
@@ -15237,6 +15300,7 @@ cascade_inherit(
 	default:
 		break;
 	}
+	cascade_svg_target(style, parent, property);
 }
 
 /* Stores an alignment keyword; flex-start and flex-end are start and end that remember how they were written. */
@@ -17742,8 +17806,10 @@ cascade_animation_others(
 			cascade_lock_enter(engine);
 			mixed = cascade_animation_mix(engine->intern, group, &work[0], &work[1], share, style);
 			cascade_lock_leave(engine);
-			if (mixed)
+			if (mixed) {
+				cascade_svg_target(style, NULL, group);
 				continue;
+			}
 
 			/* A value that does not mix is the nearer keyframe's. */
 			chosen = share < 0.5f ? from_frame : to_frame;

@@ -1270,6 +1270,21 @@ enum css_table_layout {
 #define CSS_STYLE_HELD_BYTES 40
 
 /*
+ * The inherited SVG properties a transition moves, without the values running transitions show: what an element's own
+ * transitions of them go to (the after-change values), the cascade's and the animations' values, or an inherited one's parent's.
+ */
+struct css_svg_target {
+	uint32_t fill_color;
+	uint32_t stroke_color;
+	int fill_kind;
+	int stroke_kind;
+	float fill_opacity;
+	float stroke_opacity;
+	struct css_length stroke_width;
+	float stroke_miterlimit;
+};
+
+/*
  * The computed style of one element: every property this pass knows, with
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
@@ -1405,6 +1420,8 @@ struct css_style {
 	int dominant_baseline;
 	struct vm_string *fill_url;
 	struct vm_string *stroke_url;
+	/* What the transitions of the fill, the stroke and the properties that go with them go to (see css_svg_target). */
+	struct css_svg_target svg_target;
 	/* A gradient stop's color (currentcolor made the element's color) and opacity (neither inherited). */
 	uint32_t stop_color;
 	float stop_opacity;

@@ -692,6 +692,54 @@ motion_get(
 }
 
 /*
+ * Makes a value motion_get read of an inherited property the one its transitions go to: the style's value without what running
+ * transitions show (an inherited value's parent's after-change value; css_style.color_target and svg_target).  A paint server
+ * is the cascade's, as no transition runs to it.
+ */
+static void
+motion_target(
+	const struct css_style *style,
+	int channel,
+	struct motion_value *value)
+{
+	const struct motion_field *field;
+	int kind;
+
+	if (channel >= MOTION_LENGTH_FIRST && channel < MOTION_FIELD_FIRST) {
+		if (motion_lengths[channel - MOTION_LENGTH_FIRST].offset == offsetof(struct css_style, stroke_width))
+			value->length = style->svg_target.stroke_width;
+		return;
+	}
+	if (channel < MOTION_FIELD_FIRST)
+		return;
+	field = &motion_fields[channel - MOTION_FIELD_FIRST];
+	switch (field->kind) {
+	case MOTION_FIELD_COLOR:
+		value->color = style->color_target;
+		break;
+	case MOTION_FIELD_PAINT:
+		if (value->keyword == 2)
+			break;
+		kind = field->side == MOTION_SVG_FILL ? style->svg_target.fill_kind : style->svg_target.stroke_kind;
+		value->color = field->side == MOTION_SVG_FILL ? style->svg_target.fill_color : style->svg_target.stroke_color;
+		value->current = kind == CSS_PAINT_CURRENT;
+		value->keyword = kind == CSS_PAINT_NONE ? 1 : 0;
+		break;
+	case MOTION_FIELD_SVG_OPACITY:
+		if (field->side == MOTION_SVG_FILL)
+			value->number = style->svg_target.fill_opacity;
+		else if (field->side == MOTION_SVG_STROKE)
+			value->number = style->svg_target.stroke_opacity;
+		break;
+	case MOTION_FIELD_MITER_LIMIT:
+		value->number = style->svg_target.stroke_miterlimit;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
  * Writes a value into a style (the functions of transform become the engine's shared value; without an intern the style borrows
  * them); ENOMEM leaves the style as it was.
  */
@@ -1844,11 +1892,12 @@ motion_channel_apply(
 	}
 
 	/*
-	 * The color's transition goes to the color without the ones that run (an inherited color's from its parent's after-change
-	 * color): while none of its own runs, the element shows what it inherits.
+	 * An inherited property's transition goes to the value without the ones that run (an inherited value's from its parent's
+	 * after-change value): while none of its own runs, the element shows what it inherits.
 	 */
-	if (kind >= MOTION_FIELD_FIRST && motion_fields[kind - MOTION_FIELD_FIRST].kind == MOTION_FIELD_COLOR)
-		base.color = style->color_target;
+	motion_target(style, kind, &base);
+	if (motion_field_color(kind) && base.current)
+		base.color = style->color;
 	if (!channel->has_last) {
 		/* The first time the element is seen: there is no value to change from. */
 		error = motion_keep(&channel->last, &base);
@@ -2110,6 +2159,7 @@ motion_rezoom(
 		if (!channel->has_last || channel->animated)
 			continue;
 		motion_get(style, kind, &base);
+		motion_target(style, kind, &base);
 		error = motion_scale(kind, &channel->last, ratio, &base);
 		if (error == 0 && channel->run != NULL)
 			error = motion_scale(kind, &channel->run->from, ratio, NULL);
@@ -2156,10 +2206,8 @@ motion_channels_take(
 	for (kind = 0; usable && kind < MOTION_CHANNELS_ALL; kind++) {
 		motion_get(before, kind, &was);
 		motion_get(style, kind, &value);
-		if (kind >= MOTION_FIELD_FIRST && motion_fields[kind - MOTION_FIELD_FIRST].kind == MOTION_FIELD_COLOR) {
-			was.color = before->color_target;
-			value.color = style->color_target;
-		}
+		motion_target(before, kind, &was);
+		motion_target(style, kind, &value);
 		if (!motion_equal(kind, &was, &value))
 			moved |= motion_bit(kind);
 		if (items[kind].found && items[kind].duration + items[kind].delay > 0.0)
@@ -2179,8 +2227,7 @@ motion_channels_take(
 		return 0;
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		motion_get(before, kind, &was);
-		if (kind >= MOTION_FIELD_FIRST && motion_fields[kind - MOTION_FIELD_FIRST].kind == MOTION_FIELD_COLOR)
-			was.color = before->color_target;
+		motion_target(before, kind, &was);
 		error = motion_keep(&record->channel[kind].last, &was);
 		if (error != 0)
 			return error;
