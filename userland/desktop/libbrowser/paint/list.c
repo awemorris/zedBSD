@@ -65,6 +65,9 @@
 /* How many spaces a tab stands for in preserved whitespace (as in the layout). */
 #define LIST_TAB_SPACES		8
 
+/* Pi, for the wave of a wavy decoration. */
+#define LIST_PI			3.14159265f
+
 /* The visibility value that hides a box's own painting. */
 #define LIST_VISIBILITY_HIDDEN	1
 
@@ -287,6 +290,12 @@ static void list_inline_decoration_vertical(struct list_walk *walk, const struct
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static void list_rect(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
+struct list_deco;
+static const struct layout_box *list_deco_box(const struct layout_fragment *fragment, int line);
+static void list_deco_column(struct list_walk *walk, layout_unit x, layout_unit width, float top, float bottom, uint32_t color);
+static void list_deco_fade(struct list_walk *walk, layout_unit x, layout_unit width, float row, float cover, uint32_t color);
+static void list_deco_line(struct list_walk *walk, const struct list_deco *deco, layout_unit left, layout_unit right, layout_unit edge, int away);
+static void list_text_decoration(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, uint32_t color, float opacity);
 static void list_replaced(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_replaced_vertical(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline_x, layout_unit top);
 static void list_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
@@ -2744,7 +2753,7 @@ list_line_ellipsis(
 	mark.length = 1;
 	mark.font = line->ellipsis_font;
 	mark.color = line->ellipsis_color;
-	mark.underline = box->style->underline;
+	mark.underline = box->style->underline & CSS_DECORATION_UNDERLINE;
 	mark.width = line->ellipsis_width;
 	list_fragment(walk, &mark, left + line->left + end, top + line->y + line->baseline, 0);
 }
@@ -3414,8 +3423,12 @@ list_fragment(
 		}
 	}
 
-	/* An underline runs under the fragment, a tenth of the size below the baseline. */
-	if (fragment->underline) {
+	/* The lines of its text decoration (a vertical line keeps its underline as it was). */
+	if (fragment->underline != 0 && !vertical) {
+		list_text_decoration(walk, fragment, x, baseline, item.color, opacity);
+		return;
+	}
+	if ((fragment->underline & CSS_DECORATION_UNDERLINE) != 0) {
 		offset = layout_from_px(fragment->font.size / 10.0f + 0.5f);
 		offset = (offset / LAYOUT_UNIT) * LAYOUT_UNIT;
 		if (offset < LAYOUT_UNIT)
@@ -3425,6 +3438,311 @@ list_fragment(
 		if (thickness < LAYOUT_UNIT)
 			thickness = LAYOUT_UNIT;
 		list_rect(walk, x, baseline + offset, fragment->width, thickness, item.color);
+	}
+}
+
+/*
+ * The geometry of one fragment's text decoration, in pixels as floats where
+ * the pattern needs them and in layout units where it is snapped: the
+ * thickness (thickness), the height of a solid or double line (line), the side
+ * of a dot or a dash (dot), the gap between the lines of a double one (gap),
+ * and the wavelength and the amplitude of a wavy one.
+ */
+struct list_deco {
+	int style;
+	uint32_t color;
+	float thickness;
+	layout_unit line;
+	layout_unit dot;
+	layout_unit gap;
+	float wavelength;
+	float amplitude;
+};
+
+/*
+ * Finds the box whose text-decoration gives one of a fragment's lines its
+ * style, colour and thickness: the nearest of the fragment's box and its
+ * ancestors that sets the line (an anonymous box, or an inline box that sets
+ * none, passes it on), and the fragment's own box when none is found.
+ */
+static const struct layout_box *
+list_deco_box(
+	const struct layout_fragment *fragment,
+	int line)
+{
+	const struct layout_box *box;
+
+	for (box = fragment->box; box != NULL; box = box->parent) {
+		if ((box->style->text_decoration_line & line) != 0)
+			return box;
+	}
+	return fragment->box;
+}
+
+/*
+ * Fills a rectangle whose top and bottom edges may fall inside a pixel row:
+ * the rows it covers fully in its color, and each partly covered row at the
+ * top and the bottom in the color with its alpha scaled by the part covered,
+ * so that a slanted line built of such columns keeps its edges smooth.
+ */
+static void
+list_deco_column(
+	struct list_walk *walk,
+	layout_unit x,
+	layout_unit width,
+	float top,
+	float bottom,
+	uint32_t color)
+{
+	float row;
+
+	/* The row the top cuts, faded by the part of it covered. */
+	row = floorf(top);
+	if (row < top) {
+		list_deco_fade(walk, x, width, row, (row + 1.0f < bottom ? row + 1.0f : bottom) - top, color);
+		row += 1.0f;
+	}
+
+	/* The rows covered whole. */
+	if (floorf(bottom) > row) {
+		list_rect(walk, x, layout_from_px(row), width, layout_from_px(floorf(bottom)) - layout_from_px(row), color);
+		row = floorf(bottom);
+	}
+
+	/* The row the bottom cuts. */
+	if (row < bottom && row >= top)
+		list_deco_fade(walk, x, width, row, bottom - row, color);
+}
+
+/* Fills one pixel row of a column in a color whose alpha is scaled by the part of the row covered. */
+static void
+list_deco_fade(
+	struct list_walk *walk,
+	layout_unit x,
+	layout_unit width,
+	float row,
+	float cover,
+	uint32_t color)
+{
+	uint32_t alpha;
+
+	alpha = (uint32_t)((float)(color >> 24) * cover + 0.5f);
+	list_rect(walk, x, layout_from_px(row), width, LAYOUT_UNIT, (color & 0x00ffffffU) | (alpha << 24));
+}
+
+/*
+ * Draws one line of a fragment's decoration from left to right along edge,
+ * the side of it nearest the text: its top for an underline (away 1), its
+ * bottom for an overline (away -1) and its middle for a line-through (away 0).
+ * Dots, dashes and waves are placed by the page's x, so that a decoration
+ * cut into the fragments of its words runs on unbroken across them.
+ */
+static void
+list_deco_line(
+	struct list_walk *walk,
+	const struct list_deco *deco,
+	layout_unit left,
+	layout_unit right,
+	layout_unit edge,
+	int away)
+{
+	struct list_shape dot;
+	layout_unit height;
+	layout_unit top;
+	int64_t dash;
+	int64_t gap;
+	int64_t start;
+	int64_t stop;
+	float center;
+	float step;
+	float column;
+	float next;
+	float begin;
+	float end;
+	int64_t first;
+	int64_t last;
+	int64_t pixel;
+	int64_t stride;
+	float at[3];
+	float wave;
+	float slope;
+	float spread;
+	float low;
+	float high;
+	int rounded;
+	int corner;
+	int index;
+
+	/* The band the line takes (a dot's side for dots and dashes, the line's thickness for the others). */
+	height = deco->style == CSS_DECORATION_DOTTED || deco->style == CSS_DECORATION_DASHED ? deco->dot : deco->line;
+	top = away > 0 ? edge : away < 0 ? edge - height : edge - height / 2;
+
+	switch (deco->style) {
+	case CSS_DECORATION_DOUBLE:
+		/* Two lines, the second away from the text (below a line-through). */
+		list_rect(walk, left, top, right - left, height, deco->color);
+		list_rect(walk, left, away < 0 ? top - deco->gap : top + deco->gap, right - left, height, deco->color);
+		break;
+	case CSS_DECORATION_DOTTED:
+	case CSS_DECORATION_DASHED:
+		/* Dots as long as the band, or dashes three times (twice from 3px) with a gap of two (one), from the page's left. */
+		rounded = 0;
+		if (deco->style == CSS_DECORATION_DOTTED) {
+			dash = deco->dot;
+			gap = deco->dot;
+			rounded = deco->dot > 3 * LAYOUT_UNIT;
+		} else if (deco->dot >= 3 * LAYOUT_UNIT) {
+			dash = 2 * (int64_t)deco->dot;
+			gap = deco->dot;
+		} else {
+			dash = 3 * (int64_t)deco->dot;
+			gap = 2 * (int64_t)deco->dot;
+		}
+		start = (int64_t)left - (((int64_t)left % (dash + gap)) + dash + gap) % (dash + gap);
+		for (; start < (int64_t)right && walk->error == 0; start += dash + gap) {
+			if (rounded) {
+				/* A round dot belongs to the fragment its middle is in. */
+				if (start + dash / 2 < (int64_t)left || start + dash / 2 >= (int64_t)right)
+					continue;
+				dot.x = (layout_unit)start;
+				dot.y = top;
+				dot.width = (layout_unit)dash;
+				dot.height = height;
+				for (corner = 0; corner < 4; corner++) {
+					dot.radius[corner][0] = height / 2;
+					dot.radius[corner][1] = height / 2;
+				}
+				list_round_fill(walk, &dot, deco->color);
+				continue;
+			}
+
+			/* A square dot or a dash, cut to the fragment. */
+			stop = start + dash < (int64_t)right ? start + dash : (int64_t)right;
+			list_rect(walk, (layout_unit)(start > (int64_t)left ? start : (int64_t)left), top,
+			    (layout_unit)(stop - (start > (int64_t)left ? start : (int64_t)left)), height, deco->color);
+		}
+		break;
+	case CSS_DECORATION_WAVY:
+		/*
+		 * A sine wave as wide as the thickness, kept to the edge on the side away from the text: a
+		 * column of each pixel, as tall as the wave reaches in it, its partly covered rows faded.
+		 */
+		if ((deco->color >> 24) == 0)
+			break;
+		center = layout_to_px(edge) + (float)away * (deco->amplitude + deco->thickness / 2.0f);
+		step = 2.0f * LIST_PI / deco->wavelength;
+		begin = layout_to_px(left);
+		end = layout_to_px(right);
+		first = (int64_t)floorf(begin);
+		last = (int64_t)ceilf(end);
+		/* A line wider than a few thousand pixels is built of columns of four pixels, to keep the item count bounded. */
+		stride = last - first > 4096 ? (last - first + 4095) / 4096 * 4 : 1;
+		for (pixel = first; pixel < last && walk->error == 0; pixel += stride) {
+			/* The wave at the column's two sides and its middle, and its slope there. */
+			column = (float)pixel > begin ? (float)pixel : begin;
+			next = (float)(pixel + stride) < end ? (float)(pixel + stride) : end;
+			if (!(next > column))
+				continue;
+			at[0] = column;
+			at[1] = next;
+			at[2] = (column + next) / 2.0f;
+			slope = deco->amplitude * step * cosf(step * at[2]);
+			spread = deco->thickness / 2.0f * sqrtf(1.0f + slope * slope);
+			low = center + deco->amplitude * sinf(step * at[0]);
+			high = low;
+			for (index = 1; index < 3; index++) {
+				wave = center + deco->amplitude * sinf(step * at[index]);
+				if (wave < low)
+					low = wave;
+				if (wave > high)
+					high = wave;
+			}
+			list_deco_column(walk, layout_from_px(column), layout_from_px(next) - layout_from_px(column),
+			    low - spread, high + spread, deco->color);
+		}
+		break;
+	default:
+		list_rect(walk, left, top, right - left, height, deco->color);
+		break;
+	}
+}
+
+/*
+ * Paints a fragment's text decoration: each line it carries, in the style,
+ * the colour and the thickness of the box that set the line.  The thickness
+ * is the length given (a percentage is of the font size), else a tenth of the
+ * font size, at least a pixel.  An underline keeps a gap of half of it (at
+ * least a pixel) below the baseline, an overline stands on the font's ascent,
+ * and a line-through is a third of the ascent up from the baseline.
+ */
+static void
+list_text_decoration(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	layout_unit x,
+	layout_unit baseline,
+	uint32_t color,
+	float opacity)
+{
+	static const int lines[3] = { CSS_DECORATION_UNDERLINE, CSS_DECORATION_OVERLINE, CSS_DECORATION_LINE_THROUGH };
+	const struct layout_box *box;
+	const struct css_style *style;
+	const struct css_length *length;
+	struct list_deco deco;
+	layout_unit edge;
+	float thickness;
+	int index;
+	int away;
+
+	for (index = 0; index < 3 && walk->error == 0; index++) {
+		if ((fragment->underline & lines[index]) == 0)
+			continue;
+
+		/* The style that set the line, and its colour (the text's own when that is the fragment's currentcolor). */
+		box = list_deco_box(fragment, lines[index]);
+		style = box->style;
+		memset(&deco, 0, sizeof(deco));
+		deco.style = style->text_decoration_style;
+		deco.color = color;
+		if (!style->text_decoration_current_color || box != fragment->box) {
+			deco.color = style->text_decoration_current_color ? style->paint_color : style->text_decoration_color;
+			if (opacity < 1.0f)
+				deco.color = (deco.color & 0x00ffffffU) | ((uint32_t)((float)(deco.color >> 24) * opacity + 0.5f) << 24);
+		}
+
+		/* The thickness, and from it the line, the dot, the gap of a double line and the wave. */
+		thickness = fragment->font.size / 10.0f;
+		if (style->text_decoration_thickness_kind == 2) {
+			length = &style->text_decoration_thickness;
+			thickness = length->value + length->offset;
+			if (length->unit == CSS_UNIT_PERCENT)
+				thickness = length->value * fragment->font.size / 100.0f + length->offset;
+		}
+		/* At least a pixel (a NaN too), and no more than a size the layout units can hold. */
+		if (!(thickness >= 1.0f))
+			thickness = 1.0f;
+		if (thickness > 4096.0f)
+			thickness = 4096.0f;
+		deco.thickness = thickness;
+		deco.line = (layout_unit)floorf(thickness) * LAYOUT_UNIT;
+		deco.dot = (layout_unit)floorf(thickness + 0.5f) * LAYOUT_UNIT;
+		deco.gap = (layout_unit)floorf(thickness + 1.5f) * LAYOUT_UNIT;
+		deco.wavelength = 4.0f * thickness + 3.0f;
+		deco.amplitude = thickness < 1.5f ? 1.5f : thickness;
+
+		/* Where the line keeps to the text. */
+		if (lines[index] == CSS_DECORATION_UNDERLINE) {
+			edge = baseline + (layout_unit)ceilf(thickness / 2.0f) * LAYOUT_UNIT;
+			away = 1;
+		} else if (lines[index] == CSS_DECORATION_OVERLINE) {
+			edge = baseline - fragment->ascent;
+			away = -1;
+		} else {
+			edge = baseline - (layout_unit)ceilf(layout_to_px(fragment->ascent) / 3.0f + thickness / 2.0f) * LAYOUT_UNIT +
+			    deco.line / 2;
+			away = 0;
+		}
+		list_deco_line(walk, &deco, x, x + fragment->width, edge, away);
 	}
 }
 
