@@ -47,6 +47,7 @@ static int node_clone(struct vm_realm *realm, vm_value this_value, const vm_valu
 static int node_link(struct vm_realm *realm, vm_value this_value, struct dom_node *linked, vm_value *result);
 static int node_prototype_index(const struct dom_node *node);
 static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, vm_value value);
+static int node_details_inserted(struct dom_node *node);
 
 /*
  * The attributes of Node.  The table is constant for the life of the
@@ -492,8 +493,8 @@ bind_insert_nodes(
 			return status;
 		dom_insert_before(parent, node, reference);
 
-		/* Succeeded: the node is in. */
-		return 0;
+		/* Succeeded: the node is in (an open details of it may have closed). */
+		return node_details_inserted(node);
 	}
 
 	/* A fragment's children are held while they leave it. */
@@ -524,7 +525,39 @@ bind_insert_nodes(
 	for (index = 0; index < inserted->count; index++)
 		dom_insert_before(parent, inserted->nodes[index], reference);
 
+	/* The details elements they hold, once all are in. */
+	for (index = 0; index < inserted->count; index++) {
+		status = node_details_inserted(inserted->nodes[index]);
+		if (status != 0)
+			return status;
+	}
+
 	/* Succeeded: every child is in. */
+	return 0;
+}
+
+/*
+ * Runs the insertion steps of the HTML details elements in a subtree that
+ * went in, before its record: an open one closes when another of its name
+ * group is open already.
+ */
+static int
+node_details_inserted(
+	struct dom_node *node)
+{
+	struct dom_node *walk;
+	int status;
+
+	/* Each details, in tree order. */
+	for (walk = node; walk != NULL; walk = bind_following(walk, node)) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_DETAILS))
+			continue;
+		status = dom_details_exclusive((struct dom_element *)walk, 0);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: at most one of each group is open. */
 	return 0;
 }
 
@@ -749,9 +782,12 @@ bind_insert(
 	if (reference != NULL)
 		previous = reference->previous;
 
-	/* Any other node than a fragment goes in at once, without allocating. */
+	/* Any other node than a fragment goes in at once; an open details in it may close. */
 	if (node->type != DOM_DOCUMENT_FRAGMENT) {
 		dom_insert_before(parent, node, reference);
+		status = node_details_inserted(node);
+		if (status != 0)
+			return status;
 		status = bind_environment_children_mutation(window, parent, &node, 1, NULL, 0, previous, reference);
 		if (status != 0)
 			return status;
