@@ -3921,7 +3921,8 @@ page_transitions_walk(
 
 /*
  * Whether an element is shown by the layout the transition pass walked (the pass is the context): it had a box in the walk, or it is of
- * display: contents (no box of its own, its children's boxes go to its parent's) and the element above it is shown.  An element above
+ * display: contents (no box of its own, its children's boxes go to its parent's) or an element inside an svg (the svg's box draws it)
+ * and the element above it is shown.  An element above
  * that has a shadow tree, or a parent that is not an element, gives no answer the walk can tell and counts as not shown.
  */
 static int
@@ -3939,10 +3940,13 @@ page_motion_shown(
 		if (element->transition_box_pass == pass->number)
 			return 1;
 		kept = css_engine_kept_style(pass->page->css, element);
-		if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
-			return 0;
 		up = element->node.parent;
-		if (up == NULL || up->type != DOM_ELEMENT || ((const struct dom_element *)up)->shadow_root != NULL)
+		if (kept == NULL || up == NULL || up->type != DOM_ELEMENT || ((const struct dom_element *)up)->shadow_root != NULL)
+			return 0;
+
+		/* An element inside an svg has no box (the svg's box draws it): it is shown when the svg is, but not one of display: none. */
+		if (kept->display != CSS_DISPLAY_CONTENTS &&
+		    (element->ns != DOM_NS_SVG || ((const struct dom_element *)up)->ns != DOM_NS_SVG || kept->display == CSS_DISPLAY_NONE))
 			return 0;
 		element = (const struct dom_element *)up;
 	}

@@ -15316,7 +15316,18 @@ static const struct {
 	{ CSS_PROP_Z_INDEX, "z-index" },
 	{ CSS_PROP_TEXT_DECORATION_COLOR, "text-decoration-color" },
 	{ CSS_PROP_COLOR, "color" },
-	{ CSS_PROP_BACKGROUND_COLOR, "background-color" }
+	{ CSS_PROP_BACKGROUND_COLOR, "background-color" },
+	{ CSS_PROP_STROKE_WIDTH, "stroke-width" },
+	{ CSS_PROP_FILL, "fill" },
+	{ CSS_PROP_STROKE, "stroke" },
+	{ CSS_PROP_FILL_OPACITY, "fill-opacity" },
+	{ CSS_PROP_STROKE_OPACITY, "stroke-opacity" },
+	{ CSS_PROP_STROKE_MITERLIMIT, "stroke-miterlimit" },
+	{ CSS_PROP_STOP_COLOR, "stop-color" },
+	{ CSS_PROP_STOP_OPACITY, "stop-opacity" },
+	{ CSS_PROP_FLOOD_COLOR, "flood-color" },
+	{ CSS_PROP_FLOOD_OPACITY, "flood-opacity" },
+	{ CSS_PROP_LIGHTING_COLOR, "lighting-color" }
 };
 
 /*
