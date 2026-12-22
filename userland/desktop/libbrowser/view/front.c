@@ -677,16 +677,18 @@ int
 view_front_resize(
 	struct browser_view *view,
 	unsigned width,
-	unsigned height)
+	unsigned height,
+	double scale)
 {
 	struct front_item item;
 	int error;
 
-	/* The entry. */
+	/* The entry (a scale of 0 keeps the view's own). */
 	memset(&item, 0, sizeof(item));
 	item.kind = FRONT_RESIZE;
 	item.width = width;
 	item.height = height;
+	item.x = scale;
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
@@ -2259,7 +2261,7 @@ front_execute(
 		browser_view_stop(view);
 		break;
 	case FRONT_RESIZE:
-		error = browser_view_resize(view, item->width, item->height);
+		error = browser_view_resize_scaled(view, item->width, item->height, item->x);
 		front->dirty = 1;
 		break;
 	case FRONT_SCHEME:
@@ -2864,6 +2866,10 @@ front_push(
 			/* The newer move, size, scheme or screen stands for both, with the older times (the wait of the first). */
 			older_pushed_us = last->pushed_us;
 			older_stamp_us = last->stamp_us;
+
+			/* A size with no scale of its own keeps the scale of the one it stands for. */
+			if (item->kind == FRONT_RESIZE && item->x == 0.0)
+				item->x = last->x;
 			*last = *item;
 			last->pushed_us = older_pushed_us;
 			last->stamp_us = older_stamp_us;

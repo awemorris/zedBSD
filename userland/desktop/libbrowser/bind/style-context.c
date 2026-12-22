@@ -184,6 +184,7 @@ bind_style_context_engine(
 	css_engine_set_color_scheme(context->engine, window->dark);
 	css_engine_set_scripting(context->engine, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	css_engine_set_screen(context->engine, (float)window->screen_width, (float)window->screen_height);
+	css_engine_set_base_zoom(context->engine, (float)window->device_scale);
 	*engine = context->engine;
 
 	/* Succeeded: the caller can query the child's current cascade. */
