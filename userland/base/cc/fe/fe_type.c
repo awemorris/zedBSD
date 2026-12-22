@@ -2423,6 +2423,7 @@ place_bitfield(
 		unit_bytes = 1;
 
 	member->bit_unit = (unsigned)unit_bytes;
+	member->bit_avail = 0;
 	align = fe_type_align(ctx, member->type);
 	width = member->bit_width;
 	unit_bits = unit_bytes * 8;
@@ -2582,12 +2583,15 @@ place_window_bitfield(
  *
  * The bytes the field touches decide the unit: the smallest of 1, 2, 4 and 8
  * bytes that covers them, set to end at the field's last byte when the
- * record has the bytes before it, or else to start at the record.  A unit
- * that would end beyond the record is an error (an m68k bit-field of more
- * than 32 bits at the start of a record of less than 8 bytes, or a packed
- * bit-field of 24 bits that fills a record of 3 bytes), and so is a field
- * that touches 9 bytes, which only a packed record has.  An unnamed field is
- * never read or written and keeps no unit.
+ * record has the bytes before it, or else to start at the record.  Where no
+ * such unit lies within the record, a field that is not packed is an error
+ * (an m68k bit-field of more than 32 bits at the start of a record of less
+ * than 8 bytes).  A packed field (a bit-field of 24 bits that fills a record
+ * of 3 bytes, a packed union of 3 bytes) gets a unit that starts at its first
+ * byte, and member->bit_avail gives the bytes of it that lie within the
+ * record; the field's bits are all in them.  A field that touches 9 bytes,
+ * which only a packed record has, is an error.  An unnamed field is never
+ * read or written and keeps no unit.
  */
 static void
 choose_window_units(
@@ -2602,6 +2606,7 @@ choose_window_units(
 	uint64_t last;
 	uint64_t span;
 	uint64_t start;
+	unsigned avail;
 	unsigned unit;
 	unsigned index;
 	int uses_window;
@@ -2631,7 +2636,14 @@ choose_window_units(
 				start = 0;
 		}
 
-		if (span > unit || start + unit > record->size) {
+		/* No unit of 1, 2, 4 or 8 bytes within the record covers the bytes of a packed field: the unit starts at the field's first byte and reaches beyond the record, and only the bytes within the record are read and written. */
+		avail = 0;
+		if (span <= unit && start + unit > record->size && member_packed(record, member) != 0) {
+			start = first;
+			avail = (unsigned)(record->size - start);
+		}
+
+		if (span > unit || (avail == 0 && start + unit > record->size)) {
 			if (member_packed(record, member) != 0)
 				zc_error(ctx->diag, &member->loc, "packed bit-field '%s' spans %u bytes, which no access of 1, 2, 4 or 8 bytes within the record covers", member_label(member), (unsigned)span);
 			else
@@ -2642,6 +2654,7 @@ choose_window_units(
 
 		member->offset = start;
 		member->bit_unit = unit;
+		member->bit_avail = avail;
 		if (ctx->target->big_endian != 0)
 			member->bit_offset = (unsigned)((uint64_t)unit * 8 - (first_bit - start * 8) - member->bit_width);
 		else
@@ -2697,6 +2710,7 @@ place_union_bitfield(
 
 	unit = (unsigned)unit_bytes;
 	member->bit_unit = unit;
+	member->bit_avail = 0;
 	if (member->bit_width > unit * 8) {
 		zc_error(ctx->diag, &member->loc, "width of bit-field '%s' exceeds its type", member_label(member));
 		return -1;

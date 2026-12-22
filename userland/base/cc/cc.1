@@ -1599,12 +1599,18 @@ do.
 .B "struct { char c; unsigned a : 7; unsigned b : 2; } __attribute__((packed))"
 has size 3 and alignment 1.
 Such a bit-field is read and written as the smallest unit of 1, 2, 4 or 8
-bytes inside the structure that covers its bytes, and one whose bytes no such
-unit covers (one that touches 9 bytes, or
-.B "unsigned b : 32"
+bytes inside the structure that covers its bytes.
+Where no such unit lies inside the structure
+.RB ( "unsigned b : 32"
 after
 .B "unsigned a : 4"
-in a packed structure of 5 bytes) is an error.
+in a packed structure of 5 bytes, or
+.B "unsigned a : 20"
+in a packed union of 3 bytes),
+the unit starts at the first byte of the bit-field and only the bytes of it
+inside the structure are read and written, in pieces of 4, 2 and 1 bytes, so
+that nothing outside the structure is touched.
+A bit-field that touches 9 bytes is an error.
 The attribute
 .B aligned
 on a bit-field moves its first bit to a multiple of the alignment, packed or

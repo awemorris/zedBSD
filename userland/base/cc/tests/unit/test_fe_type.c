@@ -1337,11 +1337,44 @@ test_type_packed_bitfield(void)
 	check_layout(record, 5, 1);
 	check_bit(record, 2, 4, 0, 1);
 
-	/* {unsigned a:4, b:32}: b touches 5 bytes of a 5-byte struct, which no unit covers. */
+	/* {unsigned a:4, b:32}: b touches 5 bytes of a 5-byte struct, which no unit within it covers; its unit of 8 starts at byte 0 and 5 bytes of it lie within the struct. */
 	set_bitfield(&members[0], "a", plain_uint, 4);
 	set_bitfield(&members[1], "b", plain_uint, 32);
 	record = build_record_with(&unit, FE_TY_STRUCT, "D", members, 2, 1, 0, &status);
-	CHECK_I64(fe_test_diag_contains(&unit, "spans 5 bytes"), 1);
+	CHECK_I64(status, 0);
+	check_layout(record, 5, 1);
+	check_bit(record, 1, 0, 4, 8);
+	CHECK_U64(record->members[1].bit_avail, 5);
+	CHECK_U64(record->members[0].bit_avail, 0);
+	agg = fe_type_agg(&unit.ctx, record->type);
+	CHECK_U64(agg->leaf_count, 2);
+	check_bit_leaf(agg, 1, 0, IR_I32, 5);
+
+	/* {char c; long long b:40 packed; char e}: b touches bytes 1-5 of 7; its unit of 8 starts at byte 1 and 6 bytes of it lie within the struct. */
+	set_member(&members[0], "c", plain_char);
+	set_bitfield(&members[1], "b", basic(&unit, FE_TY_LLONG), 40);
+	members[1].is_packed = 1;
+	set_member(&members[2], "e", plain_char);
+	record = build_record_with(&unit, FE_TY_STRUCT, "D2", members, 3, 0, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 7, 1);
+	check_bit(record, 1, 1, 0, 8);
+	CHECK_U64(record->members[1].bit_avail, 6);
+
+	/* A packed union {unsigned a:20}: 3 bytes, a unit of 4 of which 3 bytes lie within the union. */
+	set_bitfield(&members[0], "a", plain_uint, 20);
+	record = build_record_with(&unit, FE_TY_UNION, "D3", members, 1, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 3, 1);
+	check_bit(record, 0, 0, 0, 4);
+	CHECK_U64(record->members[0].bit_avail, 3);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+
+	/* A field that touches 9 bytes is still an error: {unsigned a:4; unsigned long long b:64}. */
+	set_bitfield(&members[0], "a", plain_uint, 4);
+	set_bitfield(&members[1], "b", basic(&unit, FE_TY_ULLONG), 64);
+	record = build_record_with(&unit, FE_TY_STRUCT, "D4", members, 2, 1, 0, &status);
+	CHECK_I64(fe_test_diag_contains(&unit, "spans 9 bytes"), 1);
 	CHECK_U64(fe_test_error_count(&unit), 1);
 
 	/* A packed union {unsigned a:3; unsigned short b:9}: 2 bytes, alignment 1, units of 1 and 2. */
@@ -1373,6 +1406,16 @@ test_type_packed_bitfield(void)
 	check_bit_leaf(agg, 0, 0, IR_I32, 1);
 	check_bit_leaf(agg, 1, 0, IR_I32, 2);
 	check_bit_leaf(agg, 2, 1, IR_I32, 3);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+
+	/* {unsigned a:4, b:32}: b is bits 4-35 from the most significant end of a unit of 8, so 64 - 4 - 32 = 28, of which 5 bytes lie within the struct. */
+	set_bitfield(&members[0], "a", plain_uint, 4);
+	set_bitfield(&members[1], "b", plain_uint, 32);
+	record = build_record_with(&unit, FE_TY_STRUCT, "F2", members, 2, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 5, 1);
+	check_bit(record, 1, 0, 28, 8);
+	CHECK_U64(record->members[1].bit_avail, 5);
 	CHECK_U64(fe_test_error_count(&unit), 0);
 	fe_test_close(&unit);
 
