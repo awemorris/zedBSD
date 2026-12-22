@@ -3606,19 +3606,6 @@ cascade_compute(
 			style->border_width[side] = 0;
 	}
 
-	/* A checkbox or a radio button the theme draws has neither padding nor a border: the theme's box is its border box. */
-	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && style->appearance != CSS_APPEARANCE_NONE) {
-		kind = dom_control_kind(element);
-		if (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO) {
-			for (side = 0; side < 4; side++) {
-				memset(&style->padding[side], 0, sizeof(style->padding[side]));
-				style->padding[side].unit = CSS_UNIT_PX;
-				style->border_style[side] = CSS_BORDER_NONE;
-				style->border_width[side] = 0;
-			}
-		}
-	}
-
 	/* An outline of no style has no width, but inherit passes on the cascaded one. */
 	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
@@ -3631,6 +3618,19 @@ cascade_compute(
 	engine->work.animation_held = any_held ? held : NULL;
 	cascade_animation(engine, element, style, parent, pseudo);
 	engine->work.animation_held = NULL;
+
+	/* A checkbox or a radio button the theme draws has neither padding nor a border: the theme's box is its border box (so no animation gives it a border). */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && style->appearance != CSS_APPEARANCE_NONE) {
+		kind = dom_control_kind(element);
+		if (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO) {
+			for (side = 0; side < 4; side++) {
+				memset(&style->padding[side], 0, sizeof(style->padding[side]));
+				style->padding[side].unit = CSS_UNIT_PX;
+				style->border_style[side] = CSS_BORDER_NONE;
+				style->border_width[side] = 0;
+			}
+		}
+	}
 
 	/* currentcolor becomes the color, the one the animations left: in the border colors, the background color and the outline's color. */
 	for (side = 0; side < 4; side++) {
@@ -14433,7 +14433,6 @@ cascade_animation_group(
 	case CSS_PROP_CONTENT:
 	case CSS_PROP_TEXT_ORIENTATION:
 	case CSS_PROP_ZOOM:
-	case CSS_PROP_FONT_SIZE:
 	case CSS_PROP_VIEW_TRANSITION_NAME:
 	case CSS_PROP_VIEW_TRANSITION_CLASS:
 	case CSS_PROP_ANIMATION_NAME:
@@ -14443,17 +14442,7 @@ cascade_animation_group(
 	case CSS_PROP_ANIMATION_TIMING_FUNCTION:
 	case CSS_PROP_ANIMATION_ITERATION_COUNT:
 	case CSS_PROP_ANIMATION_DIRECTION:
-	case CSS_PROP_BOX_SHADOW:
-	case CSS_PROP_TEXT_SHADOW:
 	case CSS_PROP_STOP_COLOR:
-	case CSS_PROP_BORDER_TOP_WIDTH:
-	case CSS_PROP_BORDER_RIGHT_WIDTH:
-	case CSS_PROP_BORDER_BOTTOM_WIDTH:
-	case CSS_PROP_BORDER_LEFT_WIDTH:
-	case CSS_PROP_BORDER_TOP_STYLE:
-	case CSS_PROP_BORDER_RIGHT_STYLE:
-	case CSS_PROP_BORDER_BOTTOM_STYLE:
-	case CSS_PROP_BORDER_LEFT_STYLE:
 	case CSS_PROP_BORDER_INLINE_START_WIDTH:
 	case CSS_PROP_BORDER_INLINE_END_WIDTH:
 	case CSS_PROP_BORDER_BLOCK_START_WIDTH:
@@ -14462,8 +14451,6 @@ cascade_animation_group(
 	case CSS_PROP_BORDER_INLINE_END_STYLE:
 	case CSS_PROP_BORDER_BLOCK_START_STYLE:
 	case CSS_PROP_BORDER_BLOCK_END_STYLE:
-	case CSS_PROP_OUTLINE_WIDTH:
-	case CSS_PROP_OUTLINE_STYLE:
 	case CSS_PROP_BACKGROUND_IMAGE:
 	case CSS_PROP_BACKGROUND_REPEAT:
 	case CSS_PROP_BACKGROUND_ATTACHMENT:
@@ -14597,9 +14584,155 @@ cascade_animation_length(
 	case CSS_PROP_LEFT:
 		*nonnegative = 0;
 		return &style->offset[group - CSS_PROP_TOP];
+	case CSS_PROP_RADIUS_TOP_LEFT_X:
+	case CSS_PROP_RADIUS_TOP_LEFT_Y:
+	case CSS_PROP_RADIUS_TOP_RIGHT_X:
+	case CSS_PROP_RADIUS_TOP_RIGHT_Y:
+	case CSS_PROP_RADIUS_BOTTOM_RIGHT_X:
+	case CSS_PROP_RADIUS_BOTTOM_RIGHT_Y:
+	case CSS_PROP_RADIUS_BOTTOM_LEFT_X:
+	case CSS_PROP_RADIUS_BOTTOM_LEFT_Y:
+		return &style->radius[(group - CSS_PROP_RADIUS_TOP_LEFT_X) / 2][(group - CSS_PROP_RADIUS_TOP_LEFT_X) % 2];
+	case CSS_PROP_ROW_GAP:
+		return &style->row_gap;
+	case CSS_PROP_COLUMN_GAP:
+		return &style->column_gap;
+	case CSS_PROP_STROKE_WIDTH:
+		return &style->stroke_width;
+	case CSS_PROP_LINE_HEIGHT:
+		return &style->line_height;
+	case CSS_PROP_LETTER_SPACING:
+		*nonnegative = 0;
+		return &style->letter_spacing;
+	case CSS_PROP_TEXT_INDENT:
+		*nonnegative = 0;
+		return &style->text_indent;
 	default:
 		return NULL;
 	}
+}
+
+/* The pixels a property of a group sets (NULL for one that is not a number of pixels), and whether it is never negative. */
+static float *
+cascade_animation_pixels(
+	struct css_style *style,
+	int group,
+	int *nonnegative)
+{
+	*nonnegative = 1;
+	switch (group) {
+	case CSS_PROP_BORDER_TOP_WIDTH:
+	case CSS_PROP_BORDER_RIGHT_WIDTH:
+	case CSS_PROP_BORDER_BOTTOM_WIDTH:
+	case CSS_PROP_BORDER_LEFT_WIDTH:
+		return &style->border_width[group - CSS_PROP_BORDER_TOP_WIDTH];
+	case CSS_PROP_OUTLINE_WIDTH:
+		return &style->outline_width;
+	case CSS_PROP_FONT_SIZE:
+		return &style->font_size;
+	case CSS_PROP_BORDER_SPACING_X:
+	case CSS_PROP_BORDER_SPACING_Y:
+		return &style->border_spacing[group - CSS_PROP_BORDER_SPACING_X];
+	case CSS_PROP_OUTLINE_OFFSET:
+		*nonnegative = 0;
+		return &style->outline_offset;
+	default:
+		return NULL;
+	}
+}
+
+/* The color of a paint that is a color, or CSS_CURRENT_COLOR for currentcolor (0 for none or a reference, which do not mix). */
+static int
+cascade_animation_paint(
+	int kind,
+	const struct vm_string *url,
+	uint32_t color,
+	uint32_t *out)
+{
+	if (url != NULL || (kind != CSS_PAINT_COLOR && kind != CSS_PAINT_CURRENT))
+		return 0;
+	*out = kind == CSS_PAINT_CURRENT ? CSS_CURRENT_COLOR : color;
+	return 1;
+}
+
+/*
+ * Mixes two box shadow lists at a share into a style: the shorter is made as long with transparent shadows of no size (inset as the
+ * other's), and each pair mixes its lengths and color.  Returns 0, changing nothing, for a pair of which one is inset and the other not.
+ */
+static int
+cascade_animation_shadows(
+	struct css_intern *intern,
+	const struct css_style *from,
+	const struct css_style *to,
+	float share,
+	struct css_style *style)
+{
+	struct css_shadow built[CSS_SHADOWS];
+	struct css_shadow pad;
+	const struct css_shadow *a;
+	const struct css_shadow *b;
+	const struct css_shadow *items;
+	int count;
+	int index;
+
+	count = from->shadow_count > to->shadow_count ? from->shadow_count : to->shadow_count;
+	if (count > CSS_SHADOWS)
+		count = CSS_SHADOWS;
+	memset(built, 0, sizeof(built));
+	for (index = 0; index < count; index++) {
+		a = index < from->shadow_count ? &from->shadows[index] : NULL;
+		b = index < to->shadow_count ? &to->shadows[index] : NULL;
+		memset(&pad, 0, sizeof(pad));
+		pad.inset = a != NULL ? a->inset : b->inset;
+		if (a == NULL)
+			a = &pad;
+		if (b == NULL)
+			b = &pad;
+		if (a->inset != b->inset)
+			return 0;
+		built[index].x = a->x + (b->x - a->x) * share;
+		built[index].y = a->y + (b->y - a->y) * share;
+		built[index].blur = a->blur + (b->blur - a->blur) * share;
+		if (built[index].blur < 0.0f)
+			built[index].blur = 0.0f;
+		built[index].spread = a->spread + (b->spread - a->spread) * share;
+		built[index].color = cascade_color_mix_current(a->color, b->color, share, style);
+		built[index].inset = a->inset;
+	}
+	if (css_intern_shadows(intern, built, count, &items) != 0)
+		return 0;
+	style->shadows = items;
+	style->shadow_count = count;
+	return 1;
+}
+
+/* Mixes two text shadows at a share into a style, a missing one standing in as a transparent shadow of no size. */
+static int
+cascade_animation_text_shadow(
+	const struct css_style *from,
+	const struct css_style *to,
+	float share,
+	struct css_style *style)
+{
+	struct css_shadow a;
+	struct css_shadow b;
+
+	if (!from->text_shadow_set && !to->text_shadow_set)
+		return 0;
+	memset(&a, 0, sizeof(a));
+	memset(&b, 0, sizeof(b));
+	if (from->text_shadow_set)
+		a = from->text_shadow;
+	if (to->text_shadow_set)
+		b = to->text_shadow;
+	style->text_shadow.x = a.x + (b.x - a.x) * share;
+	style->text_shadow.y = a.y + (b.y - a.y) * share;
+	style->text_shadow.blur = a.blur + (b.blur - a.blur) * share;
+	if (style->text_shadow.blur < 0.0f)
+		style->text_shadow.blur = 0.0f;
+	style->text_shadow.color = cascade_color_mix_current(a.color, b.color, share, style);
+	style->text_shadow_set = 1;
+	return 1;
 }
 
 /* Adds two colors with their channels premultiplied by the alpha (the alpha held to 1). */
@@ -14644,6 +14777,7 @@ cascade_animation_compose(
 {
 	struct css_length *length;
 	struct css_length *below;
+	float *pixels;
 	int nonnegative;
 	int index;
 
@@ -14676,6 +14810,11 @@ cascade_animation_compose(
 	default:
 		break;
 	}
+	pixels = cascade_animation_pixels(value, group, &nonnegative);
+	if (pixels != NULL) {
+		*pixels += *cascade_animation_pixels(under, group, &nonnegative);
+		return;
+	}
 	length = cascade_animation_length(value, group, &nonnegative);
 	below = cascade_animation_length(under, group, &nonnegative);
 	if (length == NULL || (below->unit != CSS_UNIT_PX && below->unit != CSS_UNIT_PERCENT) ||
@@ -14702,6 +14841,7 @@ cascade_animation_compose(
  */
 static int
 cascade_animation_mix(
+	struct css_intern *intern,
 	int group,
 	struct css_style *from,
 	struct css_style *to,
@@ -14711,6 +14851,11 @@ cascade_animation_mix(
 	struct css_length *length;
 	struct css_length *a;
 	struct css_length *b;
+	float *pixels;
+	float *pixels_from;
+	float *pixels_to;
+	uint32_t paint_a;
+	uint32_t paint_b;
 	float percent_a;
 	float percent_b;
 	float pixels_a;
@@ -14743,6 +14888,50 @@ cascade_animation_mix(
 	case CSS_PROP_OUTLINE_COLOR:
 		style->outline_color = cascade_color_mix_current(from->outline_color, to->outline_color, share, style);
 		return 1;
+	case CSS_PROP_TEXT_DECORATION_COLOR:
+		if (from->text_decoration_current_color && to->text_decoration_current_color) {
+			style->text_decoration_color = CSS_CURRENT_COLOR;
+			style->text_decoration_current_color = 1;
+			return 1;
+		}
+		style->text_decoration_color = cascade_color_mix(from->text_decoration_current_color ? style->color : from->text_decoration_color,
+		    to->text_decoration_current_color ? style->color : to->text_decoration_color, share);
+		style->text_decoration_current_color = 0;
+		return 1;
+	case CSS_PROP_TEXT_FILL_COLOR:
+		if (!from->text_fill_set && !to->text_fill_set)
+			return 0;
+		style->text_fill_color = cascade_color_mix(from->text_fill_set ? from->text_fill_color : style->color,
+		    to->text_fill_set ? to->text_fill_color : style->color, share);
+		style->text_fill_set = 1;
+		return 1;
+	case CSS_PROP_TEXT_STROKE_COLOR:
+		if (!from->text_stroke_set && !to->text_stroke_set)
+			return 0;
+		style->text_stroke_color = cascade_color_mix(from->text_stroke_set ? from->text_stroke_color : style->color,
+		    to->text_stroke_set ? to->text_stroke_color : style->color, share);
+		style->text_stroke_set = 1;
+		return 1;
+	case CSS_PROP_FILL:
+		if (!cascade_animation_paint(from->fill_kind, from->fill_url, from->fill_color, &paint_a) ||
+		    !cascade_animation_paint(to->fill_kind, to->fill_url, to->fill_color, &paint_b))
+			return 0;
+		style->fill_color = cascade_color_mix_current(paint_a, paint_b, share, style);
+		style->fill_kind = style->fill_color == CSS_CURRENT_COLOR ? CSS_PAINT_CURRENT : CSS_PAINT_COLOR;
+		style->fill_url = NULL;
+		return 1;
+	case CSS_PROP_STROKE:
+		if (!cascade_animation_paint(from->stroke_kind, from->stroke_url, from->stroke_color, &paint_a) ||
+		    !cascade_animation_paint(to->stroke_kind, to->stroke_url, to->stroke_color, &paint_b))
+			return 0;
+		style->stroke_color = cascade_color_mix_current(paint_a, paint_b, share, style);
+		style->stroke_kind = style->stroke_color == CSS_CURRENT_COLOR ? CSS_PAINT_CURRENT : CSS_PAINT_COLOR;
+		style->stroke_url = NULL;
+		return 1;
+	case CSS_PROP_BOX_SHADOW:
+		return cascade_animation_shadows(intern, from, to, share, style);
+	case CSS_PROP_TEXT_SHADOW:
+		return cascade_animation_text_shadow(from, to, share, style);
 	case CSS_PROP_ROTATE_X:
 		turns_a = (from->transform_own & CSS_OWN_ROTATE) != 0;
 		turns_b = (to->transform_own & CSS_OWN_ROTATE) != 0;
@@ -14765,11 +14954,30 @@ cascade_animation_mix(
 	default:
 		break;
 	}
+	pixels = cascade_animation_pixels(style, group, &nonnegative);
+	if (pixels != NULL) {
+		pixels_from = cascade_animation_pixels(from, group, &nonnegative);
+		pixels_to = cascade_animation_pixels(to, group, &nonnegative);
+		*pixels = *pixels_from + (*pixels_to - *pixels_from) * share;
+		if (nonnegative && *pixels < 0.0f)
+			*pixels = 0.0f;
+		if (group == CSS_PROP_FONT_SIZE)
+			style->font_size_keyword = 0;
+		return 1;
+	}
 	length = cascade_animation_length(style, group, &nonnegative);
 	if (length == NULL)
 		return 0;
 	a = cascade_animation_length(from, group, &nonnegative);
 	b = cascade_animation_length(to, group, &nonnegative);
+	if (a->unit == CSS_UNIT_NUMBER && b->unit == CSS_UNIT_NUMBER) {
+		/* A line height of a number mixes as one. */
+		length->unit = CSS_UNIT_NUMBER;
+		length->value = a->value + (b->value - a->value) * share;
+		if (length->value < 0.0f)
+			length->value = 0.0f;
+		return 1;
+	}
 	if ((a->unit != CSS_UNIT_PX && a->unit != CSS_UNIT_PERCENT) || (b->unit != CSS_UNIT_PX && b->unit != CSS_UNIT_PERCENT))
 		return 0;
 
@@ -14810,8 +15018,8 @@ cascade_animation_has_others(
 }
 
 /*
- * Applies the properties of an @keyframes rule the cascade mixes nowhere else (the colors, the rotate property, the lengths of the
- * box, and the others at the nearer keyframe) at a progress: each between the keyframes around the progress that set it, the style's
+ * Applies the properties of an @keyframes rule the cascade mixes nowhere else (the colors, the rotate property, the lengths and pixels of the box
+ * and the text, the shadows, and the others at the nearer keyframe) at a progress: each between the keyframes around the progress that set it, the style's
  * own value standing in for a missing one, by the timing function of the keyframe before it.  With colors only the color, else all
  * but the color (the color is mixed first, so that currentcolor in the other colors is the color it ends as).  work is two styles of room.
  */
@@ -14880,7 +15088,7 @@ cascade_animation_others(
 				if (cascade_animation_composite(animation, to_frame) != 0)
 					cascade_animation_compose(group, style, &work[1]);
 			}
-			if (cascade_animation_mix(group, &work[0], &work[1], share, style))
+			if (cascade_animation_mix(engine->intern, group, &work[0], &work[1], share, style))
 				continue;
 
 			/* A value that does not mix is the nearer keyframe's. */
@@ -14895,8 +15103,9 @@ cascade_animation_others(
  * Applies an @keyframes animation (the index of its name): its opacity, transform, translate and scale by the clock of the page's
  * motions (where it has them; else its opacity where the animation is shown without a clock), and its backdrop-filter, filter and
  * grid tracks at the same progress, mixed between the keyframes around it by the timing function of the keyframe before it, the
- * style's own value standing in for a missing 0% or 100%.  Its other properties, the colors, the rotate property and the lengths of the box,
- * are left to the caller to mix by cascade_animation_others.  Returns whether the animation has an effect now; *at gets its progress.
+ * style's own value standing in for a missing 0% or 100%.  Its other properties (the colors, the rotate property, the lengths, the
+ * pixels and the shadows) are left to the caller to mix by cascade_animation_others.  Returns whether the animation has an effect now;
+ * *at gets its progress.
  */
 static int
 cascade_animation_one(
@@ -15154,6 +15363,8 @@ cascade_animation(
 	int found;
 	int clocks;
 	int pass;
+	int failed;
+	int side;
 
 	/* Only animations with a name. */
 	if (cascade_animation_suppressed || !css_style_animates(style))
@@ -15181,6 +15392,11 @@ cascade_animation(
 	}
 	if (clocks && !engine->work.visited_pass && css_motions_animation_names(engine->motions, element, names, count) != 0)
 		clocks = 0;
+
+	/* The animations mix the widths of the borders and the outline as the cascade gave them. */
+	for (side = 0; side < 4; side++)
+		style->border_width[side] = style->border_width_cascaded[side];
+	style->outline_width = style->outline_width_cascaded;
 	for (index = 0; index < count; index++) {
 		got[index] = 0;
 		if (rules[index] == NULL)
@@ -15191,19 +15407,32 @@ cascade_animation(
 
 	/* The color of all of them, then their other properties, so that currentcolor in those is the color the animations end with. */
 	others = NULL;
-	for (pass = 0; pass < 2; pass++) {
+	failed = 0;
+	for (pass = 0; !failed && pass < 2; pass++) {
 		for (index = 0; index < count; index++) {
 			if (!got[index] || !cascade_animation_has_others(rules[index]))
 				continue;
 			if (others == NULL)
 				others = malloc(2U * sizeof(*others));
-			if (others == NULL)
-				return;
+			if (others == NULL) {
+				failed = 1;
+				break;
+			}
 			css_animation_at(style, index, &animation);
 			cascade_animation_others(engine, style, parent, rules[index], &animation, others, progress[index], pass == 0);
 		}
 	}
 	free(others);
+
+	/* A side or an outline of no style has no width again. */
+	for (side = 0; side < 4; side++) {
+		style->border_width_cascaded[side] = style->border_width[side];
+		if (style->border_style[side] == CSS_BORDER_NONE)
+			style->border_width[side] = 0;
+	}
+	style->outline_width_cascaded = style->outline_width;
+	if (style->outline_style == CSS_BORDER_NONE)
+		style->outline_width = 0;
 }
 
 /* Fills a full array of tracks with zeros and then the first count tracks of a run (a NULL run or a count that is too large is no tracks or CSS_TRACKS). */
