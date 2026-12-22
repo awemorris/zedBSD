@@ -10,7 +10,7 @@
  *
  *   browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
- *   browser --run [--width=N] [--height=N] [--screen=WxH] FILE
+ *   browser --run [--width=N] [--height=N] [--screen=WxH] [--click=X,Y] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
  *   browser --dump=tokens [--module] FILE.js
  *   browser --dump=ast-positions [--module] [--strict] FILE.js
@@ -29,7 +29,7 @@
  * a script, without a window; the tests use them on the host and in the
  * guest.  The modes that load a page do it through a view (<browser/browser.h>),
  * as the window does: the page's scripts run, its timers run on a virtual
- * clock up to --settle-ms (5000 by default, browser_view_settle), and the page is
+ * clock up to --settle-ms past its load (5000 by default, browser_view_settle), and the page is
  * drawn with the CPU (browser_view_draw_pixels), with the GPU into an
  * offscreen image read back (browser_offscreen, --render-gpu), or dumped
  * (browser_view_dump).  --run writes the page's console to standard
@@ -146,6 +146,9 @@ struct main_options {
 	unsigned screen_width;
 	unsigned screen_height;
 	double device_scale;
+	int click;
+	float click_x;
+	float click_y;
 };
 
 /*
@@ -236,6 +239,7 @@ static int main_parse_frames(const char *text, unsigned *frames);
 static int main_write_ppm(const char *path, const uint32_t *pixels, unsigned width, unsigned height);
 static int main_parse_size(const char *text, unsigned *size);
 static int main_parse_screen(const char *text, unsigned *width, unsigned *height);
+static int main_parse_click(const char *text, struct main_options *options);
 static int main_parse_scale(const char *text, double *scale);
 static int main_parse_budget(const char *text, double *budget);
 static const char *main_value(const char *argument, const char *name);
@@ -459,6 +463,19 @@ main_run_page(
 	status = main_open(options, PORTABLE_FRAME_ADDRESS(), 0, &page);
 	if (status != 0)
 		return status;
+
+	/* The pointer, pressed and let go at the place --click gave, and the wheel turned there, then the page settles again. */
+	if (options->click) {
+		(void)browser_view_pointer_move(page.view, options->click_x, options->click_y, 0U);
+		(void)browser_view_pointer_button(page.view, options->click_x, options->click_y, BROWSER_BUTTON_PRIMARY, 1, 0U);
+		(void)browser_view_pointer_button(page.view, options->click_x, options->click_y, BROWSER_BUTTON_PRIMARY, 0, 0U);
+		(void)browser_view_wheel(page.view, options->click_x, options->click_y, 0.0f, 40.0f, 0U);
+		status = main_settle(&page, 0U);
+		if (status != 0) {
+			main_close(&page);
+			return 1;
+		}
+	}
 
 	/* The page is no longer needed. */
 	main_close(&page);
@@ -1483,6 +1500,16 @@ main_parse(
 			continue;
 		}
 
+		/* A click and a turn of the wheel at a place of the view (--run). */
+		value = main_value(argv[index], "--click=");
+		if (value != NULL) {
+			error = main_parse_click(value, options);
+			if (error != 0)
+				return error;
+
+			continue;
+		}
+
 		/* An unknown option is refused. */
 		if (argv[index][0] == '-') {
 			fprintf(stderr, "browser: unknown option %s\n", argv[index]);
@@ -1593,6 +1620,37 @@ main_parse_scale(
 	return 0;
 }
 
+/* Reads the place of a click, X,Y in the view's pixels. */
+static int
+main_parse_click(
+	const char *text,
+	struct main_options *options)
+{
+	double x;
+	double y;
+	char *end;
+
+	/* Two numbers with a comma between. */
+	errno = 0;
+	x = strtod(text, &end);
+	if (errno != 0 || end == text || *end != ',') {
+		fprintf(stderr, "browser: %s is not a place\n", text);
+		return EINVAL;
+	}
+	text = end + 1;
+	y = strtod(text, &end);
+	if (errno != 0 || end == text || *end != '\0' || !(x >= 0.0 && x <= 65536.0 && y >= 0.0 && y <= 65536.0)) {
+		fprintf(stderr, "browser: %s is not a place\n", text);
+		return EINVAL;
+	}
+
+	/* Succeeded: the place. */
+	options->click = 1;
+	options->click_x = (float)x;
+	options->click_y = (float)y;
+	return 0;
+}
+
 /* Reads a screen size, WIDTHxHEIGHT in pixels. */
 static int
 main_parse_screen(
@@ -1685,7 +1743,7 @@ main_usage(
 		"usage: browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]\n"
 		"       browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--device-scale=S] [--font=PATH]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
-		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] FILE\n"
+		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--click=X,Y] FILE\n"
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] [--render-frames=1..360] FILE\n"
 		"       browser --dump=ast [--module] [--strict] FILE.js\n"

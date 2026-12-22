@@ -1569,17 +1569,28 @@ bind_event_init_mouse(
 }
 
 /*
- * Copies the pointer of a trusted event into it; the place on the screen
- * is the place in the viewport, as the window sits at the screen's origin.
+ * Copies the pointer of a trusted event into it, in the CSS pixels of the window the event is fired in (the host's
+ * places and distances count the window's device pixels); the place on the screen is the place in the viewport, as the
+ * window sits at the screen's origin.  A MouseEvent and a WheelEvent tell whole pixels of them, which their getters make.
  */
 void
 bind_event_set_mouse(
+	const struct bind_window *window,
 	struct bind_event *event,
 	const struct bind_mouse *mouse)
 {
+	double zoom;
+
+	zoom = window->device_scale > 0.0 ? window->device_scale : 1.0;
 	event->mouse = *mouse;
-	event->screen_x = mouse->client_x;
-	event->screen_y = mouse->client_y;
+	event->mouse.client_x /= zoom;
+	event->mouse.client_y /= zoom;
+	event->mouse.page_x /= zoom;
+	event->mouse.page_y /= zoom;
+	event->mouse.delta_x /= zoom;
+	event->mouse.delta_y /= zoom;
+	event->screen_x = event->mouse.client_x;
+	event->screen_y = event->mouse.client_y;
 }
 
 /*
@@ -5275,7 +5286,7 @@ event_fire(
 
 	/* The pointer and the count of the clicks, for a mouse event. */
 	if (mouse != NULL) {
-		bind_event_set_mouse(event, mouse);
+		bind_event_set_mouse(window, event, mouse);
 		event->detail = vm_value_int32(mouse->detail);
 	}
 	event->related = related;

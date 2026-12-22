@@ -28,7 +28,7 @@
 #include "fe/fe.h"
 #include "fe/fe_omp.h"
 
-/* The most alignment a frame slot has: the stack pointer is kept a multiple of 16 bytes on every target. */
+/* The most alignment a frame slot has where the back end does not round: the stack pointer is kept a multiple of 16 bytes on every target. */
 #define FRAME_SLOT_ALIGN_LIMIT		16U
 
 
@@ -41,7 +41,7 @@ static void set_scalar(struct fe_value *value, enum ir_type type, struct ir_oper
 static void set_address(struct fe_value *value, struct ir_operand operand, enum ir_type type, int64_t offset, unsigned align, int is_volatile);
 static unsigned reduce_align(unsigned align, int64_t offset);
 static unsigned copy_align(unsigned type_align, unsigned first, unsigned second);
-static unsigned frame_slot_align(unsigned align);
+static unsigned frame_slot_align(const struct fe_irgen *gen, unsigned align);
 static void set_parameter_slot_align(struct fe_irgen *gen, uint32_t slot, unsigned align);
 static int type_is_volatile(const struct fe_type *type);
 static int lvalue_is_volatile(const struct fe_expr *expr);
@@ -1100,12 +1100,20 @@ copy_align(
  *
  * A declared automatic object is never aligned more than the frame holds (the
  * declaration is an error), but a parameter, an argument or a returned value
- * of an over-aligned type still needs a slot, which gets what the frame holds.
+ * of an over-aligned type still needs a slot.  The x86_64 back end gives a
+ * slot any alignment by rounding its address up inside a larger slot, which
+ * code of other compilers that writes a returned value with aligned vector
+ * stores needs; elsewhere the slot gets what the frame holds.
  */
 static unsigned
 frame_slot_align(
+	const struct fe_irgen *gen,
 	unsigned align)
 {
+	/* The back end rounds the address of a slot aligned to more than the frame keeps. */
+	if (gen->ctx->target->arch == ZC_ARCH_X86_64)
+		return align;
+
 	/* More than the stack pointer keeps cannot be given. */
 	if (align > FRAME_SLOT_ALIGN_LIMIT)
 		return FRAME_SLOT_ALIGN_LIMIT;
@@ -1128,7 +1136,7 @@ set_parameter_slot_align(
 	if (frame_slot->align < align)
 		frame_slot->align = align;
 
-	frame_slot->align = frame_slot_align(frame_slot->align);
+	frame_slot->align = frame_slot_align(gen, frame_slot->align);
 }
 
 /* Tells whether a read or write of an object of the type must not be removed or merged: 1 or 0. */
@@ -2215,7 +2223,7 @@ local_slot(
 	if (symbol->attrs.aligned > align)
 		align = symbol->attrs.aligned;
 
-	align = frame_slot_align(align);
+	align = frame_slot_align(gen, align);
 	number = ir_slot_new(gen->func, size, align, symbol->name);
 	symbol->slot = number + 1;
 
@@ -2246,7 +2254,7 @@ temporary_slot(
 	uint32_t number;
 
 	/* The slot starts address taken, which is right for a temporary that is copied through its address. */
-	number = ir_slot_new(gen->func, size, frame_slot_align(align), NULL);
+	number = ir_slot_new(gen->func, size, frame_slot_align(gen, align), NULL);
 
 	/* Succeeded: the slot. */
 	return number;
@@ -4400,7 +4408,7 @@ gen_statement_expression(
 			copy = emit_slot_address(gen, slot);
 			source = address_operand(gen, value);
 			copy_aggregate(gen, copy, source, size, copy_align(align, value->align, 0), 0);
-			set_address(value, copy, IR_BLK, 0, frame_slot_align(align), 0);
+			set_address(value, copy, IR_BLK, 0, frame_slot_align(gen, align), 0);
 		}
 	}
 

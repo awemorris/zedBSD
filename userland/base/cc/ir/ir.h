@@ -411,7 +411,7 @@ struct ir_param {
 	enum ir_type type;
 	enum ir_ext ext;
 	ir_vreg vreg;			/* scalar parameter value */
-	uint32_t slot;			/* IR_BLK: the slot the backend fills from the ABI locations, of the layout's size and at least the layout's alignment, or 16 when the layout asks for more (the front end raises it to that of the type, up to 16) */
+	uint32_t slot;			/* IR_BLK: the slot the backend fills from the ABI locations, of the layout's size and at least the layout's alignment, or 16 when the layout asks for more (the front end raises it to that of the type, up to 16 but on x86_64, whose back end rounds the address of a slot aligned to more) */
 	const struct ir_agg *agg;	/* IR_BLK only */
 };
 

@@ -1347,6 +1347,7 @@ page_start_scripts(
 	host.view_transition_time = page_view_transition_time;
 	host.animation_tick = page_animation_tick;
 	host.animation_elapsed = page_animation_elapsed;
+	host.transition_change = page_transition_change;
 	host.view_transition_time_of = page_view_transition_time_of;
 	host.import_module = page_import_module;
 	host.view_transition_names = page_view_transition_names;
@@ -5334,6 +5335,30 @@ page_next_timer(
 }
 
 /*
+ * Reports the page's clock at which a settle of budget milliseconds ends:
+ * budget past the time its scripts had read when it was first settled.
+ * Its load ran on the monotonic clock, so that time counts the machine's
+ * speed; counting from it gives the page the same time to run on a slow
+ * machine as on a fast one.
+ */
+double
+page_settle_limit(
+	struct page *page,
+	double budget)
+{
+	/* The first settle takes the time the scripts read, before they follow the page's clock. */
+	if (!page->settle_based) {
+		page->settle_base = bind_window_current_time(page->window);
+		if (page->settle_base < page->now)
+			page->settle_base = page->now;
+		page->settle_based = 1;
+	}
+
+	/* The budget past it. */
+	return page->settle_base + budget;
+}
+
+/*
  * Settles virtual timers and actual pending child resources within explicit bounds.
  * No round of its timers ends early meanwhile: its bound counts whole rounds.
  */
@@ -5342,14 +5367,18 @@ page_settle(
 	struct page *page,
 	double budget)
 {
+	double limit;
 	int error;
+
+	/* Where the budget ends on the page's clock, taken before Date follows it. */
+	limit = page_settle_limit(page, budget);
 
 	/* Date follows the page's clock from now on, which leaps to the timers. */
 	bind_window_follow_page_clock(page->window);
 
 	/* The rounds, with the early end of a round off. */
 	page->settling++;
-	error = script_settle_rounds(page, budget);
+	error = script_settle_rounds(page, limit);
 	page->settling--;
 
 	/* The rounds' result. */

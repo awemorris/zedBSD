@@ -133,7 +133,7 @@ bind_fire_pointer_event(
 		return status;
 
 	/* The place, the count of the clicks, the pointer and the other target. */
-	bind_event_set_mouse(event, mouse);
+	bind_event_set_mouse(window, event, mouse);
 	event->detail = vm_value_int32(mouse->detail);
 	event->related = related_value;
 	vm_heap_barrier_value(window->realm->heap, &event->cell, related_value);

@@ -823,6 +823,19 @@ struct dom_document {
 	/* Grows each time the style pass takes the style bits (dom_changes_take_style): what was marked before it is marked no more. */
 	uint32_t style_taken;
 	/*
+	 * A node in the document's tree that has DOM_CHANGED_RESTYLE_BELOW, as every node above it has (through the hosts of
+	 * the shadow trees it is in), or NULL: marking a node for the walk that brings styles current stops climbing there
+	 * (change.c).  It is forgotten at every change of the document; when the walk takes the bit from it, the node above it
+	 * is remembered instead, and when the walk takes the bit from another node it stays only if it is found a few nodes
+	 * above that one.  It does not keep the node alive (a node in the tree is kept by the tree).
+	 */
+	struct dom_node *restyle_chain;
+	/*
+	 * The element whose style the walk that brings styles current is computing now, or NULL: a node below it that is marked
+	 * for the walk then gives the bit below to the nodes up to the element, not above it (change.c).
+	 */
+	struct dom_node *restyle_computing;
+	/*
 	 * Tells what a change of an element's attribute (the name given, and the value it had: the dom_attribute_absent for one it
 	 * did not have, NULL when it is not known), of its state (kind), or of its children (the child that came in or went out,
 	 * NULL when it is not known) can restyle; NULL: everything below it (DOM_RESTYLE_*).  It may mark other elements for a new
@@ -1027,6 +1040,8 @@ void dom_changes_mark_restyle(struct dom_node *node);
 void dom_changes_mark_restyle_tree(struct dom_node *node);
 /* Marks the element children of a node (an element, a shadow root, or a shadow host's light tree), and the ancestors above them once. */
 void dom_changes_mark_restyle_children(struct dom_node *node);
+/* Takes DOM_CHANGED_RESTYLE_BELOW and DOM_CHANGED_RESTYLE_SUBTREE from an element of its document's tree that the walk that brings styles current goes into (or past). */
+void dom_changes_take_restyle_below(struct dom_node *node);
 /* Counts a child just linked under its parent in the parent's counts of children with bits, or takes one about to be unlinked out of them (change.c). */
 void dom_changes_linked(struct dom_node *child);
 void dom_changes_unlinking(struct dom_node *child);
