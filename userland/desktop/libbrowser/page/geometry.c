@@ -1370,9 +1370,9 @@ page_computed_style(
 	const struct dom_node *walk;
 	struct page *page;
 
-	/* An element outside the document has no style. */
+	/* An element outside the document, or out of its flat tree, has no style. */
 	page = context;
-	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
 		return ENOENT;
@@ -1434,9 +1434,9 @@ page_cascaded_style(
 	int bound;
 	int error;
 
-	/* An element outside the document has no style. */
+	/* An element outside the document, or out of its flat tree, has no style. */
 	page = context;
-	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
 		return ENOENT;
@@ -1487,9 +1487,9 @@ page_custom_style(
 	struct page *page;
 	int error;
 
-	/* An element outside the document has no style. */
+	/* An element outside the document, or out of its flat tree, has no style. */
 	page = context;
-	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
 		return ENOENT;

@@ -1084,6 +1084,7 @@ const struct vm_string *dom_slot_name(const struct dom_node *node);
 int dom_slot_is_first(const struct dom_element *slot);
 int dom_slot_assignable(const struct dom_element *slot, const struct dom_node *node);
 struct dom_node *dom_flat_parent(const struct dom_node *node);
+struct dom_node *dom_flat_parent_assigned(const struct dom_node *node);
 struct dom_node *dom_event_parent(const struct dom_node *node, const struct dom_node *origin, int composed);
 int dom_shadow_including_ancestor(const struct dom_node *a, const struct dom_node *b);
 struct dom_node *dom_retarget(struct dom_node *a, const struct dom_node *b);
