@@ -36,6 +36,7 @@
 #include <browser/browser.h>
 
 #include <stddef.h>
+#include <stdint.h>
 
 /* The limit of the persistent HTTP cache when the options give 0 (256 MiB). */
 #define WB_INSTANCE_CACHE_LIMIT		((size_t)256U * 1024U * 1024U)
@@ -66,6 +67,10 @@ struct net_cache;
  *                instance with views is not destroyed.
  * is_default:    1 for the process's default instance, which the program
  *                does not see and browser_instance_destroy refuses.
+ * serial:        a number no other instance of the process has had (one
+ *                that is destroyed may leave its address to a later one,
+ *                its number it does not), for what the process keeps
+ *                apart per instance.
  */
 struct browser_instance {
 	struct wb_storage_queue *queue;
@@ -75,6 +80,7 @@ struct browser_instance {
 	struct wb_mutex storage_lock;
 	size_t cache_limit;
 	size_t view_count;
+	uint64_t serial;
 	int is_default;
 };
 

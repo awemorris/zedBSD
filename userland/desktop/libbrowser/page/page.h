@@ -747,6 +747,7 @@ int page_fonts_load(void *context, struct dom_document *document, const struct c
 int page_fonts_pending_scope(const struct page *page, uint32_t scope);
 int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
+void page_fonts_wanted(void *owner, int entry);
 void page_fonts_release(struct page *page);
 
 /* Scripts, events and time (script.c). */
