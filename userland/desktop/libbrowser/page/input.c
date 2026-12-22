@@ -2103,12 +2103,14 @@ input_activate_control(
 	struct wb_buffer *href,
 	int *found)
 {
+	struct bind_click_state state;
 	struct bind_mouse mouse;
 	int handled;
 	int canceled;
 	int pressable;
 	int kind;
 	int error;
+	int ended;
 
 	/* A field submits its form as Enter in it does. */
 	*found = 0;
@@ -2123,12 +2125,47 @@ input_activate_control(
 	if (!pressable)
 		return 0;
 
-	/* The click, from the keyboard: no place and the main button. */
+	/* A disabled control gets no click, and a checked radio button is not pressed again. */
+	if (page_input_disabled_around(&element->node))
+		return 0;
+	if (kind == DOM_CONTROL_RADIO && dom_control_checked(element))
+		return 0;
+
+	/* What a checkbox or a radio button changes before the click stays while the listeners run. */
+	memset(&state, 0, sizeof(state));
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&state.element);
+	if (error != 0)
+		return error;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&state.previous);
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&state.element);
+		return error;
+	}
+
+	/* The click, from the keyboard: no place and the main button; a checkbox or a radio button changes before its listeners, and back when one cancels it. */
+	canceled = 0;
+	error = bind_click_pre_activate(&state, element);
+	if (state.element != NULL)
+		page->focus_generation++;
 	memset(&mouse, 0, sizeof(mouse));
-	error = bind_fire_pointer_event(page_input_window(page, &element->node), &element->node, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, NULL, NULL, &canceled);
+	if (error == 0)
+		error = bind_fire_pointer_event(page_input_window(page, &element->node), &element->node, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, NULL, NULL, &canceled);
+	if (state.element != NULL) {
+		ended = bind_click_post_activate(page_input_window(page, &state.element->node), &state, error != 0 || canceled);
+		if (error == 0)
+			error = ended;
+		page->focus_generation++;
+	}
+	handled = state.element != NULL;
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&state.previous);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&state.element);
 	if (error != 0)
 		return error;
 	if (canceled)
+		return 0;
+
+	/* A checkbox or a radio button changed, and told of it, around its click. */
+	if (handled)
 		return 0;
 
 	/* What the control does. */
