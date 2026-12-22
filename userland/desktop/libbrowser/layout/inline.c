@@ -27,6 +27,7 @@
  */
 
 #include "layout/layout.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -123,6 +124,29 @@ struct inline_align_node {
 /* The nodes and pieces of a short line fit on the stack; a longer line's go on the heap. */
 #define INLINE_ALIGN_ROOM	32U
 
+/*
+ * A decorated inline box on a line, while inline_decorations goes along it: its
+ * record, how deep its box is in the tree (found when the records are put in order), and whether its own text is on
+ * the line.
+ */
+struct inline_decoration_work {
+	struct layout_decoration record;
+	size_t depth;
+	int own;
+};
+
+/* A line of up to this many decorated boxes finds their records one by one; a line of more, through a table. */
+#define INLINE_DECORATION_SCAN	8U
+
+/* The records of a line's decorations so far, and the table they are found through (none while they are few). */
+struct inline_decoration_list {
+	struct inline_decoration_work *list;
+	size_t used;
+	size_t capacity;
+	size_t *table;
+	size_t mask;
+};
+
 /* The bidirectional classes the order of a right-to-left line tells apart. */
 #define INLINE_BIDI_NEUTRAL	0	/* whitespace, punctuation, symbols, marks */
 #define INLINE_BIDI_LEFT	1	/* L */
@@ -155,7 +179,6 @@ static void inline_add_edge(struct inline_cutter *cutter, struct layout_box *box
 static size_t inline_edge_place(const struct inline_cutter *cutter, const struct layout_box *box);
 static int inline_within(const struct layout_box *node, const struct layout_box *box);
 static int inline_decorations(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, size_t count, const struct inline_align_node *nodes, size_t node_count);
-static void inline_decoration_extent(struct layout_tree *tree, const struct layout_line *line, size_t count, const struct inline_align_node *nodes, size_t node_count, struct layout_decoration *decoration);
 static void *inline_store_take(struct layout_tree *tree, struct layout_box *box, size_t size, int clear);
 static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_replaced(struct inline_cutter *cutter, struct layout_box *box);
@@ -3920,6 +3943,239 @@ inline_decorated(
 	return 0;
 }
 
+/* Hashes a box for the table of a line's decorations. */
+static size_t
+inline_decoration_hash(
+	const struct layout_box *box)
+{
+	return (size_t)((((uintptr_t)box >> 4) * 0x9e3779b97f4a7c15ULL) >> 20);
+}
+
+/* Finds a box's record through the table of a line's decorations, or SIZE_MAX when it has none. */
+PORTABLE_NOINLINE static size_t
+inline_decoration_probe(
+	const struct inline_decoration_work *list,
+	const size_t *table,
+	size_t mask,
+	const struct layout_box *box)
+{
+	size_t slot;
+
+	for (slot = inline_decoration_hash(box) & mask; table[slot] != 0; slot = (slot + 1U) & mask) {
+		if (list[table[slot] - 1U].record.box == box)
+			return table[slot] - 1U;
+	}
+	return SIZE_MAX;
+}
+
+/* Finds a box's record among a line's decorations (through the table when it has one), or SIZE_MAX when it has none. */
+static size_t
+inline_decoration_find(
+	const struct inline_decoration_work *list,
+	size_t used,
+	const size_t *table,
+	size_t mask,
+	const struct layout_box *box)
+{
+	size_t at;
+
+	if (table != NULL)
+		return inline_decoration_probe(list, table, mask, box);
+	for (at = 0; at < used; at++) {
+		if (list[at].record.box == box)
+			return at;
+	}
+	return SIZE_MAX;
+}
+
+/* Puts a record in the table of a line's decorations. */
+PORTABLE_NOINLINE static void
+inline_decoration_insert(
+	size_t *table,
+	size_t mask,
+	const struct inline_decoration_work *list,
+	size_t at)
+{
+	size_t slot;
+
+	for (slot = inline_decoration_hash(list[at].record.box) & mask; table[slot] != 0; slot = (slot + 1U) & mask)
+		continue;
+	table[slot] = at + 1U;
+}
+
+/*
+ * Makes room in the table of a line's decorations for one more record: a line of a few records has no table, and a
+ * table is made (of all the records so far) when it gets more, and made again twice as big when it is half full.
+ */
+PORTABLE_NOINLINE static int
+inline_decoration_table(
+	size_t **table,
+	size_t *mask,
+	const struct inline_decoration_work *list,
+	size_t used)
+{
+	size_t *grown;
+	size_t size;
+	size_t at;
+
+	if (used < INLINE_DECORATION_SCAN || (*table != NULL && (used + 1U) * 2U <= *mask + 1U))
+		return 0;
+	size = *table == NULL ? INLINE_DECORATION_SCAN * 4U : (*mask + 1U) * 2U;
+	grown = calloc(size, sizeof(*grown));
+	if (grown == NULL)
+		return ENOMEM;
+	free(*table);
+	*table = grown;
+	*mask = size - 1U;
+	for (at = 0; at < used; at++)
+		inline_decoration_insert(grown, *mask, list, at);
+	return 0;
+}
+
+/*
+ * Writes a line's records in the order they are painted in: by the depth of their boxes, an outer box before the
+ * boxes inside it, and the boxes of one depth in the order the line met them.
+ */
+static int
+inline_decoration_order(
+	struct layout_decoration *out,
+	struct inline_decoration_work *list,
+	size_t used)
+{
+	size_t room[INLINE_ALIGN_ROOM];
+	const struct layout_box *walker;
+	size_t *start;
+	size_t low;
+	size_t high;
+	size_t total;
+	size_t count;
+	size_t at;
+	int sorted;
+
+	/* A box's depth is how many boxes it is inside. */
+	if (used == 1) {
+		out[0] = list[0].record;
+		return 0;
+	}
+	for (at = 0; at < used; at++) {
+		for (walker = list[at].record.box->parent; walker != NULL; walker = walker->parent)
+			list[at].depth++;
+	}
+	low = list[0].depth;
+	high = low;
+	sorted = 1;
+	for (at = 1; at < used; at++) {
+		if (list[at].depth < list[at - 1U].depth)
+			sorted = 0;
+		if (list[at].depth < low)
+			low = list[at].depth;
+		if (list[at].depth > high)
+			high = list[at].depth;
+	}
+	if (sorted) {
+		for (at = 0; at < used; at++)
+			out[at] = list[at].record;
+		return 0;
+	}
+
+	/* Each depth's records start after those of the depths above it. */
+	start = room;
+	if (high - low + 1U > INLINE_ALIGN_ROOM) {
+		start = malloc((high - low + 1U) * sizeof(*start));
+		if (start == NULL)
+			return ENOMEM;
+	}
+	memset(start, 0, (high - low + 1U) * sizeof(*start));
+	for (at = 0; at < used; at++)
+		start[list[at].depth - low]++;
+	total = 0;
+	for (at = 0; at <= high - low; at++) {
+		count = start[at];
+		start[at] = total;
+		total += count;
+	}
+	for (at = 0; at < used; at++)
+		out[start[list[at].depth - low]++] = list[at].record;
+	if (start != room)
+		free(start);
+	return 0;
+}
+
+/*
+ * Takes a fragment into the record of a decorated inline box around it on a
+ * line (made at the box's first fragment): the record's span grows to hold the
+ * fragment, and the box's own text on the line sets how far it reaches.
+ */
+static int
+inline_decoration_add(
+	struct inline_decoration_list *decorations,
+	const struct layout_fragment *fragment,
+	struct layout_box *node)
+{
+	struct inline_decoration_work *found;
+	layout_unit start;
+	layout_unit end;
+	size_t at;
+	int error;
+
+	at = inline_decoration_find(decorations->list, decorations->used, decorations->table, decorations->mask, node);
+	if (at == SIZE_MAX) {
+		error = inline_decoration_table(&decorations->table, &decorations->mask, decorations->list, decorations->used);
+		if (error != 0)
+			return error;
+		if (decorations->used == decorations->capacity) {
+			decorations->capacity = decorations->capacity == 0 ? 4U : decorations->capacity * 2U;
+			found = realloc(decorations->list, decorations->capacity * sizeof(*found));
+			if (found == NULL)
+				return ENOMEM;
+			decorations->list = found;
+		}
+		at = decorations->used++;
+		found = &decorations->list[at];
+		memset(found, 0, sizeof(*found));
+		found->record.box = node;
+		found->record.x = fragment->x;
+		found->record.width = fragment->width;
+		if (decorations->table != NULL)
+			inline_decoration_insert(decorations->table, decorations->mask, decorations->list, at);
+
+		/* A box that repeats its borders and padding on each line has both of its sides on every one. */
+		if (node->style->box_decoration_break == CSS_BOX_DECORATION_CLONE) {
+			found->record.has_left = 1;
+			found->record.has_right = 1;
+		}
+	}
+	found = &decorations->list[at];
+
+	/* Its span grows to hold the fragment. */
+	start = found->record.x;
+	end = found->record.x + found->record.width;
+	if (fragment->x < start)
+		start = fragment->x;
+	if (fragment->x + fragment->width > end)
+		end = fragment->x + fragment->width;
+	found->record.x = start;
+	found->record.width = end - start;
+	if (fragment->box == node && fragment->edge != 0) {
+		if (inline_edge_left(node, fragment->edge))
+			found->record.has_left = 1;
+		else
+			found->record.has_right = 1;
+	}
+
+	/* Its own text on the line reaches as far as the font its glyphs are in, on their baseline. */
+	if (fragment->box->kind == LAYOUT_TEXT && fragment->box->parent == node) {
+		if (!found->own || fragment->ascent > found->record.ascent)
+			found->record.ascent = fragment->ascent;
+		if (!found->own || fragment->descent > found->record.descent)
+			found->record.descent = fragment->descent;
+		if (!found->own)
+			found->record.shift = fragment->shift;
+		found->own = 1;
+	}
+	return 0;
+}
+
 /*
  * Finds, for a laid-out line, what each decorated inline box on it covers: the
  * span of its fragments (its left and right edges when the line holds them),
@@ -3934,170 +4190,64 @@ inline_decorations(
 	const struct inline_align_node *nodes,
 	size_t node_count)
 {
-	struct layout_decoration *list;
-	struct layout_decoration *found;
+	struct inline_decoration_list decorations;
+	struct inline_decoration_work *list;
 	struct layout_fragment *fragment;
 	struct layout_box *node;
-	layout_unit start;
-	layout_unit end;
-	size_t used;
-	size_t capacity;
+	layout_unit unused;
 	size_t index;
 	size_t at;
-	int decorated;
+	int error;
 
 	/* A line of no inline boxes with decoration has none. */
-	list = NULL;
-	used = 0;
-	capacity = 0;
+	line->decorations = NULL;
+	line->decoration_count = 0;
+	memset(&decorations, 0, sizeof(decorations));
+	error = 0;
 	for (index = 0; index < count; index++) {
 		fragment = &line->fragments[index];
 		node = fragment->box;
 		if (node->kind != LAYOUT_INLINE)
 			node = node->parent;
 		for (; node != NULL && node->kind == LAYOUT_INLINE; node = node->parent) {
-			decorated = inline_decorated(node);
-			if (!decorated)
+			if (!inline_decorated(node))
 				continue;
-
-			/* The box's record on this line, made at its first fragment. */
-			found = NULL;
-			for (at = 0; at < used; at++) {
-				if (list[at].box == node)
-					found = &list[at];
-			}
-			if (found == NULL) {
-				if (used == capacity) {
-					capacity = capacity == 0 ? 4U : capacity * 2U;
-					found = realloc(list, capacity * sizeof(*list));
-					if (found == NULL) {
-						free(list);
-						return ENOMEM;
-					}
-					list = found;
-				}
-				found = &list[used++];
-				memset(found, 0, sizeof(*found));
-				found->box = node;
-				found->x = fragment->x;
-				found->width = fragment->width;
-
-				/* A box that repeats its borders and padding on each line has both of its sides on every one. */
-				if (node->style->box_decoration_break == CSS_BOX_DECORATION_CLONE) {
-					found->has_left = 1;
-					found->has_right = 1;
-				}
-			}
-
-			/* Its span grows to hold the fragment. */
-			start = found->x;
-			end = found->x + found->width;
-			if (fragment->x < start)
-				start = fragment->x;
-			if (fragment->x + fragment->width > end)
-				end = fragment->x + fragment->width;
-			found->x = start;
-			found->width = end - start;
-			if (fragment->box == node && fragment->edge != 0) {
-				if (inline_edge_left(node, fragment->edge))
-					found->has_left = 1;
-				else
-					found->has_right = 1;
-			}
+			error = inline_decoration_add(&decorations, fragment, node);
+			if (error != 0)
+				goto out;
 		}
 	}
+	list = decorations.list;
+	if (decorations.used == 0)
+		goto out;
 
-	/* Each box reaches as far as its own font, at its own baseline. */
-	for (at = 0; at < used; at++)
-		inline_decoration_extent(tree, line, count, nodes, node_count, &list[at]);
-
-	/* An outer box is painted before the boxes inside it: the records go by the depth of their boxes. */
-	for (index = 1; index < used; index++) {
-		struct layout_decoration moving;
-		size_t depth_moving;
-		size_t depth_before;
-		const struct layout_box *walker;
-
-		moving = list[index];
-		depth_moving = 0;
-		for (walker = moving.box->parent; walker != NULL; walker = walker->parent)
-			depth_moving++;
-		at = index;
-		while (at > 0) {
-			depth_before = 0;
-			for (walker = list[at - 1U].box->parent; walker != NULL; walker = walker->parent)
-				depth_before++;
-			if (depth_before <= depth_moving)
-				break;
-			list[at] = list[at - 1U];
-			at--;
-		}
-		list[at] = moving;
+	/* A box with none of its own text on the line reaches as far as its style's font, on the baseline vertical-align gave it (at its first node). */
+	for (at = 0; at < decorations.used; at++) {
+		if (!list[at].own)
+			layout_strut(tree, list[at].record.box->style, &list[at].record.ascent, &list[at].record.descent, &unused);
+	}
+	for (index = node_count; index > 0; index--) {
+		at = inline_decoration_find(list, decorations.used, decorations.table, decorations.mask, nodes[index - 1U].box);
+		if (at != SIZE_MAX && !list[at].own)
+			list[at].record.shift = nodes[index - 1U].shift;
 	}
 
-	/* The records move into the arena with the line. */
-	line->decorations = NULL;
-	line->decoration_count = 0;
-	if (used != 0) {
-		line->decorations = inline_store_take(tree, box, used * sizeof(*list), 0);
-		if (line->decorations == NULL) {
-			free(list);
-			return ENOMEM;
-		}
-		memcpy(line->decorations, list, used * sizeof(*list));
-		line->decoration_count = used;
+	/* The records move into the arena with the line, an outer box's before those of the boxes inside it. */
+	line->decorations = inline_store_take(tree, box, decorations.used * sizeof(*line->decorations), 0);
+	if (line->decorations == NULL) {
+		error = ENOMEM;
+		goto out;
 	}
-	free(list);
-	return 0;
-}
-
-/*
- * Finds how far a decorated inline box reaches above and below the baseline on a line, and where its baseline is: its
- * content area is its own font's ascent and descent (those of its own text on the line), whatever its atomic pieces
- * and the inline boxes inside it reach, and its baseline is the one vertical-align gave it on the line.
- */
-static void
-inline_decoration_extent(
-	struct layout_tree *tree,
-	const struct layout_line *line,
-	size_t count,
-	const struct inline_align_node *nodes,
-	size_t node_count,
-	struct layout_decoration *decoration)
-{
-	const struct layout_fragment *fragment;
-	const struct layout_box *node;
-	layout_unit unused;
-	size_t index;
-	int own;
-
-	/* Its own text on the line: the font its glyphs are in, and their baseline. */
-	node = decoration->box;
-	own = 0;
-	for (index = 0; index < count; index++) {
-		fragment = &line->fragments[index];
-		if (fragment->box->kind != LAYOUT_TEXT || fragment->box->parent != node)
-			continue;
-		if (!own || fragment->ascent > decoration->ascent)
-			decoration->ascent = fragment->ascent;
-		if (!own || fragment->descent > decoration->descent)
-			decoration->descent = fragment->descent;
-		if (!own)
-			decoration->shift = fragment->shift;
-		own = 1;
+	error = inline_decoration_order(line->decorations, list, decorations.used);
+	if (error != 0) {
+		line->decorations = NULL;
+		goto out;
 	}
-	if (own)
-		return;
-
-	/* Otherwise its style's font, on the baseline vertical-align gave the box. */
-	layout_strut(tree, node->style, &decoration->ascent, &decoration->descent, &unused);
-	decoration->shift = 0;
-	for (index = 0; index < node_count; index++) {
-		if (nodes[index].box == node) {
-			decoration->shift = nodes[index].shift;
-			return;
-		}
-	}
+	line->decoration_count = decorations.used;
+out:
+	free(decorations.table);
+	free(decorations.list);
+	return error;
 }
 
 /*
