@@ -514,6 +514,7 @@ static void view_stats_put(struct browser_stats *stats, const char *name, int64_
 static int view_pixels(const uint32_t *pixels, unsigned width, unsigned height, size_t stride);
 static int view_target(const struct browser_target *target);
 static uint64_t view_clock(void);
+static double view_since(uint64_t epoch);
 static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
 static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy, const char *initiator);
 static void view_script_navigation(struct browser_view *view);
@@ -1494,7 +1495,7 @@ browser_view_timeout(
 	found = page_next_timer(view->page, &due);
 	if (!found)
 		return timeout;
-	page_now = (double)(view_clock() - view->page_epoch);
+	page_now = view_since(view->page_epoch);
 	wait = due - page_now;
 	if (wait < 0.0)
 		wait = 0.0;
@@ -1642,7 +1643,7 @@ view_process_round(
 
 	/* The timers due by now, in the page's own time (each callback a unit of its own). */
 	phase = view_front_unit_begin(view, 1);
-	error = page_set_time(view->page, (double)(view_clock() - view->page_epoch));
+	error = page_set_time(view->page, view_since(view->page_epoch));
 	view_front_unit_end(phase);
 
 	/* A script whose task was asked to end is no error of the page (the console said so). */
@@ -1727,7 +1728,7 @@ view_page_time_sync(
 		return;
 
 	/* The view's clock less the page's start. */
-	page_advance_time(view->page, (double)(view_clock() - view->page_epoch));
+	page_advance_time(view->page, view_since(view->page_epoch));
 }
 
 /* Reports the clock of a page of the view, in milliseconds since it began (its timers' time), for the iframes' threads. */
@@ -1738,10 +1739,10 @@ view_page_time(
 {
 	/* A page not shown yet (parsed, or waiting for its sheets) counts from when it was made. */
 	if (page != view->page)
-		return (double)(view_clock() - view->open_epoch);
+		return view_since(view->open_epoch);
 
 	/* The view's clock less the page's start. */
-	return (double)(view_clock() - view->page_epoch);
+	return view_since(view->page_epoch);
 }
 
 /* How far the page is scrolled, in pixels. */
@@ -5064,7 +5065,7 @@ view_settle_state(
 	}
 
 	/* The page's clock, and the work under way. */
-	now = (double)(view_clock() - view->page_epoch);
+	now = view_since(view->page_epoch);
 	busy = fetching || view->page->frame_loads.count != 0;
 	requests = 0;
 	if (view->loader != NULL)
@@ -5737,6 +5738,22 @@ view_clock(void)
 	return now / 1000000U;
 }
 
+/* The milliseconds since a reading of view_clock, to a tenth of a millisecond (a page's time). */
+static double
+view_since(
+	uint64_t epoch)
+{
+	uint64_t now;
+
+	/* The clock, in tenths of a millisecond. */
+	now = wb_os_monotonic_ns() / 100000U;
+
+	/* A moment not reached yet is now. */
+	if (now <= epoch * 10U)
+		return 0.0;
+	return (double)(now - epoch * 10U) / 10.0;
+}
+
 /*
  * Makes the page of a location the one shown, as a new step of the history
  * or one already in it: a file or data: page at once, an http or https
@@ -5843,7 +5860,7 @@ view_make_page(
 	view->open_epoch = view_clock();
 
 	/* Its scripts' time counts from here. */
-	page_advance_time(made, 0.0);
+	page_advance_time(made, view_since(view->open_epoch));
 
 	/* A view of the caller's thread that waits in each load (a headless one) reads its clock by steps, as a settle does, so that its pages run alike on every run. */
 	if (view->fetch == BROWSER_FETCH_AT_ONCE && view->front == NULL)
@@ -7043,7 +7060,7 @@ view_parse_advance(
 	error = 0;
 
 	/* Its scripts read its clock as it is now. */
-	page_advance_time(page, (double)(view_clock() - view->open_epoch));
+	page_advance_time(page, view_since(view->open_epoch));
 
 	/* Feeds what can be fed (what came during a feed may allow more). */
 	for (;;) {
@@ -7148,7 +7165,7 @@ view_parse_timers(
 	if (page == NULL || view->parsing_feeding != NULL)
 		return;
 	view->parsing_feeding = page;
-	error = page_set_time(page, (double)(view_clock() - view->open_epoch));
+	error = page_set_time(page, view_since(view->open_epoch));
 	view->parsing_feeding = NULL;
 
 	/* A stop or a new load in a timer let the page go: it goes now. */
@@ -7184,7 +7201,7 @@ view_parse_timeout(
 		return -1;
 
 	/* Its time to go, on its own clock. */
-	wait = due - (double)(view_clock() - view->open_epoch);
+	wait = due - view_since(view->open_epoch);
 	if (wait < 0.0)
 		wait = 0.0;
 	if (wait > VIEW_WAIT_MAX)
