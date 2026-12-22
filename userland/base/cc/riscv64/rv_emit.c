@@ -164,7 +164,7 @@ static unsigned rv_layout_length(const struct cg_inst *inst, unsigned char long_
 /*
  * Writes one function's body as riscv64 assembly: block labels, instructions, lengthened branches and jump tables.
  *
- * A jump to the next block is written like any other jump: its length is four bytes in the count of the branch distances too.
+ * A jump to the next block is left out of the text, but the count of the branch distances keeps its four bytes, so a branch the count finds near is near in the text too.
  */
 void
 rv_emit_body(
@@ -232,6 +232,13 @@ rv_emit_body(
 					global_index++;
 				}
 
+				continue;
+			}
+
+			/* A jump to the block that follows falls through; the layout counted it, so every branch distance is still within what it found. */
+			if (inst->opcode == RV_J && inst->op[0].kind == CG_OPD_BLOCK && inst->op[0].u.block == block_number + 1) {
+				inst_number++;
+				global_index++;
 				continue;
 			}
 

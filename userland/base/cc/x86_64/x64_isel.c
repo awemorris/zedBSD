@@ -1936,11 +1936,18 @@ x64_two_address(
 	if (second.kind == CG_OPD_REG && second.u.reg == result && !first_is_target)
 		target = x64_new_register(isel, X64_CLASS_GPR);
 
-	/* Puts the first operand in the target unless it is there already. */
+	/*
+	 * Puts the first operand in the target unless it is there already.  The
+	 * copy is a full-width move whatever the size, so the allocator may drop it
+	 * when both get one register: the operation that follows writes the low
+	 * size bytes, and the bits above them are not part of the value (a 32-bit
+	 * operation clears them, and a zero extension is an instruction of its
+	 * own).
+	 */
 	if (first.kind == CG_OPD_IMM)
 		x64_move_constant(isel, target, (uint64_t)first.u.imm, size);
 	else if (first.u.reg != target)
-		x64_emit2(isel, X64_MOV, cg_opd_reg(target, size), cg_opd_reg(first.u.reg, size));
+		x64_emit2(isel, X64_MOV, cg_opd_reg(target, 8), cg_opd_reg(first.u.reg, 8));
 
 	/* Operates on the target with the second operand. */
 	x64_emit2(isel, opcode, cg_opd_reg(target, size), second);
@@ -2006,11 +2013,11 @@ x64_lower_unary(
 	size = ir_type_size(inst->type);
 	source = x64_value(isel, &inst->a[0], inst->type);
 
-	/* Puts the operand in the result unless it is there already. */
+	/* Puts the operand in the result unless it is there already, by a full-width move as in x64_two_address. */
 	if (source.kind == CG_OPD_IMM)
 		x64_move_constant(isel, result, (uint64_t)source.u.imm, size);
 	else if (source.u.reg != result)
-		x64_emit2(isel, X64_MOV, cg_opd_reg(result, size), source);
+		x64_emit2(isel, X64_MOV, cg_opd_reg(result, 8), cg_opd_reg(source.u.reg, 8));
 
 	/* Negates or complements the result in place. */
 	opcode = X64_NOT;
@@ -2211,12 +2218,12 @@ x64_lower_shift(
 		x64_emit2(isel, X64_MOV, cg_opd_reg(X64_RCX, 8), cg_opd_reg(count.u.reg, 8));
 	}
 
-	/* Puts the value in the result. */
+	/* Puts the value in the result, by a full-width move as in x64_two_address. */
 	value = x64_value(isel, &inst->a[0], inst->type);
 	if (value.kind == CG_OPD_IMM)
 		x64_move_constant(isel, result, (uint64_t)value.u.imm, size);
 	else if (value.u.reg != result)
-		x64_emit2(isel, X64_MOV, cg_opd_reg(result, size), value);
+		x64_emit2(isel, X64_MOV, cg_opd_reg(result, 8), cg_opd_reg(value.u.reg, 8));
 
 	/* Shifts by an immediate, which the hardware reads modulo the width, or by cl. */
 	if (inst->a[1].kind == IR_OPD_IMM) {

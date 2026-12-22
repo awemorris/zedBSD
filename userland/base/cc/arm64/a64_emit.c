@@ -162,7 +162,7 @@ static void a64_emit_thread_pointer_forms(const struct ir_module *module, const 
 /*
  * Writes one function's body as arm64 assembly: block labels, instructions, far branches and jump tables.
  *
- * A branch to the block that follows is left out.  The words of a jump table follow the instruction that reads it, and the table's entries are not instructions of their own.
+ * A branch to the block that follows is left out, and a conditional branch to it before a branch elsewhere becomes the opposite conditional branch.  The words of a jump table follow the instruction that reads it, and the table's entries are not instructions of their own.
  */
 void
 a64_emit_body(
@@ -173,6 +173,8 @@ a64_emit_body(
 	const struct cg_block *block;
 	const struct cg_inst *inst;
 	const struct cg_inst *entry;
+	const struct cg_inst *next;
+	struct cg_inst inverted;
 	uint32_t block_count;
 	uint32_t block_number;
 	uint32_t inst_count;
@@ -216,6 +218,27 @@ a64_emit_body(
 				}
 
 				continue;
+			}
+
+			/* A conditional branch to the next block, before a branch elsewhere, becomes the opposite conditional branch to that place (the conditions come in pairs that differ in their lowest bit). */
+			if (inst->opcode == A64_BCOND && inst_number + 2 == inst_count &&
+			    inst->op[0].u.imm < A64_CC_AL &&
+			    inst->op[1].kind == CG_OPD_BLOCK && inst->op[1].u.block == block_number + 1) {
+				next = cg_inst_at(block, inst_number + 1);
+				if (next->opcode == A64_B && next->op[0].kind == CG_OPD_BLOCK) {
+					inverted = *inst;
+					inverted.op[0].u.imm = inst->op[0].u.imm ^ 1;
+					inverted.op[1] = next->op[0];
+					if (large) {
+						a64_emit_far_conditional(func, module, &inverted, far_serial, out);
+						far_serial++;
+					} else {
+						a64_emit_inst(func, module, &inverted, out);
+					}
+
+					inst_number += 2;
+					continue;
+				}
 			}
 
 			/* A jump to the next block falls through. */
