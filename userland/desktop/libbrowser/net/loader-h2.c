@@ -896,8 +896,6 @@ loader_link_section_end(
 	size_t before;
 	int error;
 
-	UNUSED_PARAMETER(end_stream);
-
 	/* Only the final response's header section ends in the raw bytes. */
 	link = context;
 	request = stream;
@@ -917,6 +915,14 @@ loader_link_section_end(
 
 	/* The header lines tell those waiting for the answer whether they may take it (they go at the loader's next tick). */
 	loader_heard(request, request->raw.data, request->raw.length);
+
+	/* The body begins here; a request that asked to be told has the head handed over unless the response ends with it. */
+	request->decode.body_start = request->raw.length;
+	if (request->on_progress != NULL && !end_stream) {
+		error = loader_progress(request, request->decode.body_start);
+		if (error != 0)
+			return loader_link_drop(link, request, error);
+	}
 
 	/* Succeeded: the header lines are whole. */
 	return 0;
@@ -942,8 +948,6 @@ loader_link_data(
 	struct net_request *request;
 	int error;
 
-	UNUSED_PARAMETER(end_stream);
-
 	/* Nothing to keep (the end of the content comes with the stream's end). */
 	link = context;
 	request = stream;
@@ -963,6 +967,13 @@ loader_link_data(
 	link->held += size;
 	request->owed += size;
 	wb_stats_add(WB_STAT_NET_RAW_BYTES, (int64_t)size);
+
+	/* A request that asked to be told has the body handed over as far as it has come, unless the response ends with these bytes. */
+	if (request->on_progress != NULL && !end_stream && request->final_seen) {
+		error = loader_progress(request, request->decode.body_start);
+		if (error != 0)
+			return loader_link_drop(link, request, error);
+	}
 
 	/* Succeeded: the content is kept. */
 	return 0;
@@ -1399,6 +1410,13 @@ loader_link_again(
 	struct net_request *request)
 {
 	int error;
+
+	/* An answer that was handed over in part cannot be taken back: the request ends. */
+	error = loader_progress_reset(request);
+	if (error != 0) {
+		loader_end(request, error);
+		return;
+	}
 
 	/* Nothing of the earlier answer stays. */
 	wb_buffer_clear(&request->raw);
