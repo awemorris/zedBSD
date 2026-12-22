@@ -2232,6 +2232,9 @@ On x86_64 the constraint letters are
 .B S
 .B D
 (a general register, or that register),
+.B q
+(a general register, as
+.BR r ),
 .B x
 (an SSE register),
 .B m
@@ -2250,6 +2253,47 @@ or
 and
 .B &
 marks an early output.
+On every target the letters of one constraint are alternatives, of which
+the compiler takes the first register letter, else
+.BR m ,
+else
+.B i
+or
+.BR n ;
+.B g
+is read as
+.BR r ,
+and a constant letter of the target (on x86_64
+.BR I ,
+.BR J ,
+.BR K ,
+.BR L ,
+.BR M ,
+.BR N ,
+.BR O ,
+.B e
+and
+.BR Z ;
+on riscv64
+.BR I ,
+.B J
+and
+.BR K ;
+on arm64
+.BR I ,
+.BR J ,
+.BR K ,
+.BR L ,
+.BR M ,
+.B N
+and
+.BR Z )
+is accepted only beside another letter and is never taken, so
+.B \(dqNd\(dq
+is
+.BR d .
+A digit stands alone, and a comma (a set of alternatives that all the
+operands share) is an error.
 In the template
 .B %%
 is one percent sign and
