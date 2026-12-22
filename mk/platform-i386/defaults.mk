@@ -215,6 +215,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	sed \
 	seq \
 	service \
+	sha256sum \
 	shutdown \
 	sleep \
 	sort \
