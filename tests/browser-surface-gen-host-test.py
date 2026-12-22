@@ -62,7 +62,8 @@ G  Animation  6  cw  iface
 G  PerformanceEntry  7  cw  iface
 G  Slide  8  cw  iface
 G  Entry  9  cw  iface
-G  crypto  10  ec  getter
+G  CSSMarginRule  10  cw  iface
+G  crypto  11  ec  getter
 I  Plain  Object  0  illegal
 P  Plain  constructor  op  0  -
 P  Plain  size  attr  -  long
@@ -70,6 +71,10 @@ P  Plain  name  attr-rw  -  DOMString
 P  Plain  go  op  2  -
 P  Plain  @@iterator  op  0  -
 P  Plain  LIMIT  const  7  -
+P  Plain  when  attr  -  DOMHighResTimeStamp?
+P  Plain  onx  attr-rw  -  EventHandler
+P  Plain  amount  attr  -  Millisecond
+P  Plain  other  attr  -  XRSpace?
 I  Kid  Plain  0  illegal
 P  Kid  constructor  op  0  -
 P  Kid  extra  attr  -  boolean
@@ -84,6 +89,9 @@ I  Slide  Animation  0  illegal
 P  Slide  constructor  op  0  -
 I  Entry  PerformanceEntry  0  illegal
 P  Entry  constructor  op  0  -
+I  CSSMarginRule  Object  0  illegal
+P  CSSMarginRule  constructor  op  0  -
+P  CSSMarginRule  style  attr-rw  -  CSSStyleDeclaration
 """)
 
 EXPOSE = tsv("""
@@ -103,6 +111,8 @@ X  Slide  lazy  illegal  none
 R  Slide  global:Animation
 X  Entry  lazy  illegal  none
 R  Entry  bind:BIND_PERFORMANCE_ENTRY
+X  CSSMarginRule  lazy  illegal  none
+R  CSSMarginRule  object
 """)
 
 
@@ -149,42 +159,47 @@ def main():
 	# Maker 2, Tools 3, PlainAlias 4, Slide 5, Entry 6); Plain's members come first (5), then Kid's (1), Maker's (3), Tools' (1).
 	inc = accepts("the small table", CHROME, EXPOSE)
 	for line in (
-		'\t{ "size", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, 0, 0.0, NULL, NULL },',
-		'\t{ "name", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, 0, 0.0, NULL, NULL },',
-		'\t{ "go", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, 2, 0.0, NULL, NULL },',
-		'\t{ "@@iterator", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_ITERATOR, 0, 0.0, NULL, NULL },',
-		'\t{ "LIMIT", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, 0, 7.0, NULL, NULL },',
-		'\t{ "value", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, 0, 0.0, maker_value, NULL },',
-		'\t{ "from", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, 1, 0.0, maker_from, NULL },',
-		'\t{ "ZERO", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, 0, 0.0, NULL, NULL },',
-		'\t{ "make", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, 0, 0.0, tools_make, NULL },',
+		'\t{ "size", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_LONG, 0, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "name", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "go", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, NULL, NULL },',
+		'\t{ "@@iterator", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_ITERATOR, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "when", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOUBLE, 1, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "onx", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_EVENT_HANDLER, 1, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "amount", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG_LONG, 0, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "other", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 1, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "style", SURFACE_ATTRIBUTE_FORWARD, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, "cssText", NULL, NULL },',
+		'\t{ "LIMIT", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 7.0, NULL, NULL, NULL },',
+		'\t{ "value", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOUBLE, 0, 0, 0.0, NULL, maker_value, NULL },',
+		'\t{ "from", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, maker_from, NULL },',
+		'\t{ "ZERO", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },',
+		'\t{ "make", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, tools_make, NULL },',
 		'\t{ "Plain", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, '
-		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 0, 5 }, /* 0 */',
+		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 0, 9 }, /* 0 */',
 		'\t{ "Kid", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_SURFACE, 0, '
-		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 5, 1 }, /* 1 */',
+		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 9, 1 }, /* 1 */',
 		'\t{ "Maker", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, '
-		'SURFACE_PARENT_OBJECT, 0, 0, 1, make_maker, NULL, 6, 3 }, /* 2 */',
+		'SURFACE_PARENT_OBJECT, 0, 0, 1, make_maker, NULL, 10, 3 }, /* 2 */',
 		'\t{ "Tools", SURFACE_NAMESPACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, '
-		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 9, 1 }, /* 3 */',
+		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 13, 1 }, /* 3 */',
 		'\t{ "PlainAlias", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_SURFACE, 0, '
-		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 10, 0 }, /* 4 */',
+		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 14, 0 }, /* 4 */',
 		'\t{ "Slide", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, '
-		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 10, 0 }, /* 5 */',
+		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 14, 0 }, /* 5 */',
 		'\t{ "Entry", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, '
-		'SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 10, 0 }, /* 6 */',
+		'SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 14, 0 }, /* 6 */',
 		'\t{ "Object", -1 },', '\t{ "Plain", 0 },', '\t{ "Tools", 3 },', '\t{ "PlainAlias", 4 },', '\t{ "Animation", -1 },',
-		'\t{ "Entry", 6 },', '\t{ "crypto", -1 },',
+		'\t{ "Entry", 6 },', '\t{ "CSSMarginRule", 7 },', '\t{ "crypto", -1 },',
 		'\t"Animation",',
 		"int maker_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);",
 		"int make_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);",
-		"#define SURFACE_MEMBER_COUNT 10", "#define SURFACE_INTERFACE_COUNT 7", "#define SURFACE_ORDER_COUNT 11",
+		"#define SURFACE_MEMBER_COUNT 15", "#define SURFACE_INTERFACE_COUNT 8", "#define SURFACE_ORDER_COUNT 12",
 		"#define SURFACE_GLOBAL_COUNT 1", "#define SURFACE_GROUP_COUNT 0",
 	):
 		check(line in inc.split("\n") or line in inc, "the small table lacks: " + line)
 	# The Chrome order of the names is the table's order, and the same input writes the same file.
 	order = [l for l in inc.split("\n") if l.startswith('\t{ "') and l.endswith(" },") and "SURFACE" not in l]
 	check([l.split('"')[1] for l in order] == ["Object", "Plain", "Kid", "Maker", "Tools", "PlainAlias", "Animation", "PerformanceEntry",
-	      "Slide", "Entry", "crypto"], "surface_order is not in the observed order")
+	      "Slide", "Entry", "CSSMarginRule", "crypto"], "surface_order is not in the observed order")
 	status, _, again = run(CHROME, EXPOSE)
 	check(status == 0 and again == inc, "the same input did not write the same file")
 	status, _, _ = run(CHROME, EXPOSE, extra=["--check"])
@@ -210,7 +225,8 @@ def main():
 	existing = EXPOSE.replace("X\tPlain\tlazy\tillegal\tnone", "X\tPlain\tlazy\tillegal\texisting:bind:BIND_EVENT_TARGET")
 	refuses("rule 7: existing objects and a stub", CHROME, existing, "rule 7")
 	existing_all = existing + "".join("M\tPlain\t%s\tnative:plain_%s\n" % (m, i) for i, m in enumerate(("size", "go", "@@iterator")))
-	existing_all += "M\tPlain\tname\tnative:plain_name,plain_set_name\n"
+	existing_all += "M\tPlain\tname\tnative:plain_name,plain_set_name\nM\tPlain\tonx\tnative:plain_onx,plain_set_onx\n"
+	existing_all += "M\tPlain\twhen\tnative:plain_when\nM\tPlain\tamount\tnative:plain_amount\nM\tPlain\tother\tnative:plain_other\n"
 	inc = accepts("rule 7: existing objects with native members", CHROME, existing_all)
 	check('SURFACE_INSTANCES_EXISTING, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_BIND, 0, BIND_EVENT_TARGET' in inc,
 	      "an existing prototype is not written as the bind interface")
@@ -231,6 +247,12 @@ def main():
 	# Rule 10: symbols.
 	refuses("rule 10: Symbol.toStringTag", CHROME.replace("@@iterator", "@@toStringTag"), EXPOSE, "rule 10")
 	refuses("rule 10: an unknown symbol", CHROME.replace("@@iterator", "@@nothing"), EXPOSE, "rule 10")
+	# A read-only attribute with a setter that forwards: it takes a getter only, and must have a setter in the observation.
+	refuses("a forwarding attribute with a setter function", CHROME, EXPOSE + "M\tCSSMarginRule\tstyle\tnative:get_style,set_style\n", "setter")
+	inc = accepts("a forwarding attribute with a getter", CHROME, EXPOSE + "M\tCSSMarginRule\tstyle\tnative:get_style\n")
+	check('"style", SURFACE_ATTRIBUTE_FORWARD, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, "cssText", get_style, NULL' in inc,
+	      "a forwarding attribute is not written with its getter and the name it forwards to")
+	refuses("a forwarding attribute that has no setter in the observation", CHROME.replace("style\tattr-rw", "style\tattr"), EXPOSE, "forwards")
 	# Other inputs that are wrong.
 	refuses("an X row of a name that is not observed", CHROME, EXPOSE + "X\tNowhere\tlazy\tillegal\tnone\nR\tNowhere\tobject\n", "not a G row")
 	refuses("an interface with no R row", CHROME, EXPOSE.replace("R\tPlain\tobject\n", ""), "no R row")
@@ -249,8 +271,8 @@ def main():
 	refuses("a script group that names the global object", CHROME, scripted, "window", files={"surface-js/tools.js": "({ make: function () { return window; } })\n"})
 	inc = accepts("a script group", CHROME, scripted, files={"surface-js/tools.js": "({ make: function () { return 1; } })\n"})
 	check("#define SURFACE_GROUP_COUNT 1" in inc and '\t"tools",' in inc and
-	      '\t{ "make", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, 0, 0.0, NULL, NULL },' in inc and
-	      "SURFACE_PARENT_OBJECT, 1, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 9, 1 }, /* 3 */" in inc, "a script group is not written as group 1")
+	      '\t{ "make", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },' in inc and
+	      "SURFACE_PARENT_OBJECT, 1, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 13, 1 }, /* 3 */" in inc, "a script group is not written as group 1")
 	refuses("two script groups in one interface", CHROME, scripted.replace("M\tMaker\tvalue\tnative:maker_value", "M\tMaker\tvalue\tscript:other").replace("X\tMaker\tlazy\tnative:make_maker", "X\tMaker\tlazy\tscript:tools"), "group",
 	        files={"surface-js/tools.js": "({})\n", "surface-js/other.js": "({})\n"})
 

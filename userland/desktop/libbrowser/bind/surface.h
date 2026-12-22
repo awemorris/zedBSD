@@ -34,13 +34,15 @@ enum surface_behavior {
 };
 
 /*
- * Where a member is and what it is: the prototype's attribute (read-only
- * or not), operation or constant, or the interface object's attribute,
- * operation or constant.
+ * Where a member is and what it is: the prototype's attribute (read-only,
+ * writable, or read-only with a setter that assigns the value to the
+ * attribute that forward names of the object the getter gives), operation or
+ * constant, or the interface object's attribute, operation or constant.
  */
 enum surface_member_kind {
 	SURFACE_ATTRIBUTE,
 	SURFACE_ATTRIBUTE_WRITABLE,
+	SURFACE_ATTRIBUTE_FORWARD,
 	SURFACE_OPERATION,
 	SURFACE_CONSTANT,
 	SURFACE_STATIC_ATTRIBUTE,
@@ -57,6 +59,36 @@ enum surface_symbol {
 	SURFACE_SYMBOL_ITERATOR,
 	SURFACE_SYMBOL_ASYNC_ITERATOR,
 	SURFACE_SYMBOL_UNSCOPABLES
+};
+
+/*
+ * The type of an attribute as a value of it is converted to it (WebIDL's
+ * conversions): the typedefs of the observed table are resolved, and a type
+ * that is not one of these (an interface, an enumeration, a union, a
+ * sequence, a promise) is SURFACE_IDL_OTHER.  An operation and a constant have
+ * SURFACE_IDL_NONE.
+ */
+enum surface_idl {
+	SURFACE_IDL_NONE,
+	SURFACE_IDL_BOOLEAN,
+	SURFACE_IDL_BYTE,
+	SURFACE_IDL_OCTET,
+	SURFACE_IDL_SHORT,
+	SURFACE_IDL_UNSIGNED_SHORT,
+	SURFACE_IDL_LONG,
+	SURFACE_IDL_UNSIGNED_LONG,
+	SURFACE_IDL_LONG_LONG,
+	SURFACE_IDL_UNSIGNED_LONG_LONG,
+	SURFACE_IDL_FLOAT,
+	SURFACE_IDL_UNRESTRICTED_FLOAT,
+	SURFACE_IDL_DOUBLE,
+	SURFACE_IDL_UNRESTRICTED_DOUBLE,
+	SURFACE_IDL_DOMSTRING,
+	SURFACE_IDL_USVSTRING,
+	SURFACE_IDL_BYTESTRING,
+	SURFACE_IDL_EVENT_HANDLER,
+	SURFACE_IDL_ANY,
+	SURFACE_IDL_OTHER
 };
 
 /*
@@ -127,10 +159,13 @@ struct surface_member {
 	uint8_t kind;          /* enum surface_member_kind */
 	uint8_t behavior;      /* enum surface_behavior */
 	uint8_t symbol;        /* enum surface_symbol */
+	uint8_t idl;           /* an attribute's type, enum surface_idl; SURFACE_IDL_NONE for an operation and a constant */
+	uint8_t nullable;      /* 1 if an attribute's type is nullable */
 	uint16_t length;       /* an operation's length; 0 otherwise */
 	double constant;       /* a constant's value; 0 otherwise */
+	const char *forward;   /* SURFACE_ATTRIBUTE_FORWARD: the name of the attribute the setter assigns to; NULL otherwise */
 	vm_native getter;      /* SURFACE_NATIVE: the function (the method, or the attribute's getter); NULL otherwise */
-	vm_native setter;      /* SURFACE_NATIVE and SURFACE_ATTRIBUTE_WRITABLE: the setter; NULL otherwise */
+	vm_native setter;      /* SURFACE_NATIVE and SURFACE_ATTRIBUTE_WRITABLE: the setter (SURFACE_ATTRIBUTE_FORWARD has none: the forwarding is the same for all); NULL otherwise */
 };
 
 /*

@@ -59,6 +59,32 @@ PROTOTYPE_KINDS = {"attr": "SURFACE_ATTRIBUTE", "attr-rw": "SURFACE_ATTRIBUTE_WR
                    "const": "SURFACE_CONSTANT"}
 STATIC_KINDS = {"sattr": "SURFACE_STATIC_ATTRIBUTE", "sop": "SURFACE_STATIC_OPERATION", "const": "SURFACE_STATIC_CONSTANT"}
 
+# The typedefs of the types in surface-chrome.tsv (which keeps the types of the specifications as they are), as the specifications define them.
+TYPEDEFS = {
+    "DOMHighResTimeStamp": "double", "EpochTimeStamp": "unsigned long long", "Millisecond": "unsigned long long",
+    "Megabit": "unrestricted double", "GPUSize64Out": "unsigned long long", "GPUSize32Out": "unsigned long",
+    "GPUIntegerCoordinateOut": "unsigned long", "GPUFlagsConstant": "unsigned long", "CSSOMString": "DOMString",
+    "EventHandler": "EventHandlerNonNull?", "MediaProvider": "(MediaStream or MediaSource or Blob)",
+    "CSSNumberish": "(double or CSSNumericValue)",
+    "ArrayBufferView": "(Int8Array or Int16Array or Int32Array or Uint8Array or Uint16Array or Uint32Array or Uint8ClampedArray or "
+                       "BigInt64Array or BigUint64Array or Float32Array or Float64Array or DataView)",
+}
+
+# The types a value is converted to as the specification of WebIDL says, as the C enumerators name them; any other type (an interface,
+# an enumeration, a union, a sequence, a promise) is SURFACE_IDL_OTHER.
+IDL_TYPES = {
+    "boolean": "SURFACE_IDL_BOOLEAN", "byte": "SURFACE_IDL_BYTE", "octet": "SURFACE_IDL_OCTET", "short": "SURFACE_IDL_SHORT",
+    "unsigned short": "SURFACE_IDL_UNSIGNED_SHORT", "long": "SURFACE_IDL_LONG", "unsigned long": "SURFACE_IDL_UNSIGNED_LONG",
+    "long long": "SURFACE_IDL_LONG_LONG", "unsigned long long": "SURFACE_IDL_UNSIGNED_LONG_LONG", "float": "SURFACE_IDL_FLOAT",
+    "unrestricted float": "SURFACE_IDL_UNRESTRICTED_FLOAT", "double": "SURFACE_IDL_DOUBLE",
+    "unrestricted double": "SURFACE_IDL_UNRESTRICTED_DOUBLE", "DOMString": "SURFACE_IDL_DOMSTRING", "USVString": "SURFACE_IDL_USVSTRING",
+    "ByteString": "SURFACE_IDL_BYTESTRING", "EventHandlerNonNull": "SURFACE_IDL_EVENT_HANDLER", "any": "SURFACE_IDL_ANY",
+}
+
+# The read-only attributes that have a setter (the attributes with [PutForwards]): the setter assigns the value to the attribute of the
+# object the getter gives that has this name, so the member is not an attribute that a value is assigned to as it is.
+PUT_FORWARDS = {("HTMLMediaElement", "controlsList"): "value", ("CSSMarginRule", "style"): "cssText"}
+
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 NUMBER = re.compile(r"-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?")
 GROUP = re.compile(r"[a-z][a-z0-9-]*")
@@ -220,6 +246,21 @@ def parse_behavior(where, text, writable):
             fail(where, "a writable attribute needs a getter and a setter")
         return "native", names[0], names[1] if len(names) == 2 else None, None
     fail(where, "the behavior is %r (stub, native:<getter>[,<setter>], script:<group> or absent)" % text)
+
+
+def idl_type(where, text):
+    """Returns (the enumerator of the type, 1 if the type is nullable) of a type of surface-chrome.tsv, with its typedefs resolved."""
+    if text == "-":
+        return "SURFACE_IDL_NONE", 0
+    nullable = 0
+    for _ in range(4):
+        if text.endswith("?"):
+            nullable = 1
+            text = text[:-1]
+        if text not in TYPEDEFS:
+            break
+        text = TYPEDEFS[text]
+    return IDL_TYPES.get(text, "SURFACE_IDL_OTHER"), nullable
 
 
 def c_double(where, text):
@@ -412,12 +453,12 @@ def build(bind_dir):
 
         # The members, in the observed order: the prototype's, then the interface object's.  The constructor row is not a member.
         members = []
-        for member, kind, value, idl_type, member_row in iface["proto"]:
+        for member, kind, value, idl_type_text, member_row in iface["proto"]:
             if member != "constructor" and not namespace:
-                members.append((member, kind, value, member_row, False))
-        for member, kind, value, idl_type, member_row in iface["static"]:
-            members.append((member, kind, value, member_row, True))
-        for member, kind, value, member_row, static in members:
+                members.append((member, kind, value, idl_type_text, member_row, False))
+        for member, kind, value, idl_type_text, member_row in iface["static"]:
+            members.append((member, kind, value, idl_type_text, member_row, True))
+        for member, kind, value, idl_type_text, member_row, static in members:
             where_member = "%s.%s (surface-chrome.tsv:%d)" % (name, member, member_row)
             symbol = "SURFACE_SYMBOL_NONE"
             if member.startswith("@@"):
@@ -428,7 +469,10 @@ def build(bind_dir):
                 fail(where_member, "the member name is odd")
             decided = m.get((name, member))
             is_constant = kind == "const"
-            writable = kind == "attr-rw"
+            forward = PUT_FORWARDS.get((name, member))
+            if forward is not None and kind != "attr-rw":
+                fail(where_member, "a member that forwards its setter is an attribute with a setter in the observation")
+            writable = kind == "attr-rw" and forward is None
             if decided is not None:
                 behavior, getter, setter, group = parse_behavior("surface-expose.tsv:%d: M %s.%s" % (decided[1], name, member), decided[0], writable)
             else:
@@ -470,7 +514,11 @@ def build(bind_dir):
                 length = int(value) if kind in ("op", "sop") else 0
                 constant = "0.0"
             kind_enum = STATIC_KINDS[kind] if static else PROTOTYPE_KINDS[kind]
-            entry["members"].append((member, kind_enum, behavior_enum, symbol, length, constant, getter or "NULL", setter or "NULL"))
+            if forward is not None:
+                kind_enum = "SURFACE_ATTRIBUTE_FORWARD"
+            idl, nullable = idl_type(where_member, idl_type_text)
+            entry["members"].append((member, kind_enum, behavior_enum, symbol, idl, nullable, length, constant,
+                                     c_string(forward) if forward is not None else "NULL", getter or "NULL", setter or "NULL"))
 
     # A loop of parents, and an eager interface whose parent is made later.
     for entry in out_interfaces:
@@ -550,13 +598,14 @@ def write_inc(interfaces, globals_, number_of, globals_used, group_names, native
     out.append("#define SURFACE_MEMBER_COUNT %d\n" % total)
     out.append("static const struct surface_member surface_members[] = {\n")
     if total == 0:
-        out.append("\t{ NULL, SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, 0, 0.0, NULL, NULL }\n")
+        out.append("\t{ NULL, SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL }\n")
     for entry in interfaces:
         if not entry["members"]:
             continue
         out.append("\t/* %s */\n" % entry["name"])
-        for member, kind, behavior, symbol, length, constant, getter, setter in entry["members"]:
-            out.append("\t{ %s, %s, %s, %s, %d, %s, %s, %s },\n" % (c_string(member), kind, behavior, symbol, length, constant, getter, setter))
+        for member, kind, behavior, symbol, idl, nullable, length, constant, forward, getter, setter in entry["members"]:
+            out.append("\t{ %s, %s, %s, %s, %s, %d, %d, %s, %s, %s, %s },\n" % (c_string(member), kind, behavior, symbol, idl, nullable, length,
+                                                                                constant, forward, getter, setter))
     out.append("};\n")
 
     # The interfaces, by surface number.
