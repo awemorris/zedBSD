@@ -1180,6 +1180,11 @@ struct dom_element *dom_select_chosen(struct dom_element *select);
 int dom_select_list_rows(struct dom_element *select);
 struct dom_node *dom_select_row_next(struct dom_node *select, struct dom_node *previous, int *nested);
 int dom_optgroup_label(const struct dom_element *optgroup, struct wb_units *out);
+#define DOM_SELECT_ONLY		0
+#define DOM_SELECT_TOGGLE	1
+#define DOM_SELECT_RANGE	2
+int dom_select_choose(struct dom_element *select, struct dom_element *option, struct dom_element *anchor, int how);
+long dom_select_row_count(struct dom_node *select);
 
 /* Explicit native setters use current radio membership without automatic mutation hooks. */
 int dom_input_is_radio(const struct dom_element *element);

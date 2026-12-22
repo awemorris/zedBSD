@@ -967,6 +967,8 @@ struct layout_tree {
 	size_t stack_room;
 	size_t stack_flow;
 	int stack_kept;
+	/* The focused element while the view has its program's focus (NULL: none), which the painting shows (a list box's chosen rows); the page sets it before each painting. */
+	const struct dom_element *focused;
 };
 
 /*
