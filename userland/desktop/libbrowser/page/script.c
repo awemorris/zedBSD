@@ -82,6 +82,9 @@ struct page_script {
 
 	/* A policy's nonce or 'strict-dynamic' let a classic script in: what it imports is let in too. */
 	int csp_trusted;
+
+	/* The preload this script waits for, which has not ended (NULL for none). */
+	struct page_prefetched *waiting_on;
 };
 
 /*
@@ -227,6 +230,7 @@ static int script_scan_tag(const unsigned char *bytes, size_t length, size_t *at
 static int script_scan_tag_end(const unsigned char *bytes, size_t length, size_t at);
 static int script_scan_stylesheet(const struct wb_buffer *rel);
 static int script_scan_media_screen(const struct wb_buffer *media);
+static int script_scan_preload(const struct wb_buffer *rel);
 static int script_scan_value(const unsigned char *bytes, size_t start, size_t end, struct wb_buffer *out);
 static int script_scan_type_runs(const struct wb_buffer *type);
 static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, int policy, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *policies, size_t *known);
@@ -295,6 +299,8 @@ static void script_complete(struct page_script *entry);
 static int script_stop_parser(void *context, struct bind_window *window);
 static void script_arrived(void *context, struct net_request *request);
 static void script_release(struct page_script *entry);
+static int script_take_ahead(struct page_script *entry, const struct page_prefetched *ahead);
+static void script_waiter_go(struct page_script *waiter, struct page_prefetched *entry);
 
 /* Starts the page's list of dynamic external scripts empty. */
 void
@@ -329,9 +335,15 @@ page_scripts_release(
 		script_fetch_free(fetch);
 	}
 
-	/* The scripts fetched ahead own their location and bytes. */
+	/* The scripts fetched ahead own their location and bytes; one still on its way is cancelled, and the view told it is gone. */
 	for (index = 0; index < page->prefetched.count; index++) {
 		prefetched = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
+		if (prefetched->pending) {
+			if (*prefetched->request != NULL)
+				page_net_cancel(*prefetched->request);
+			*prefetched->request = NULL;
+			*prefetched->owner = NULL;
+		}
 		free(prefetched->location);
 		free(prefetched->final_url);
 		wb_buffer_release(&prefetched->mime);
@@ -375,6 +387,12 @@ page_scripts_release(
  * size_t) and late whether only the end of the parse needs it (an int, 1 for
  * a deferred script), at the same index: the parse can go as far as the first
  * tag of one the parse needs that has not come.
+ *
+ * A <link rel=preload as=script> without crossorigin (and whose media holds)
+ * is fetched ahead too, for the script a script of the page adds later: late
+ * is PAGE_SCAN_PRELOAD for it, which the parse never waits for, neither
+ * before its tag nor at its end (a script tag of the same URL makes it an
+ * ordinary one).
  */
 int
 page_scan_scripts(
@@ -409,6 +427,7 @@ page_scan_scripts(
 	int has_disabled;
 	int deferred;
 	int runs;
+	int preload;
 	int found;
 	int meta;
 	int policy;
@@ -452,6 +471,34 @@ page_scan_scripts(
 				break;
 			}
 			runs = error == 0 && has_type && has_src && src.length != 0 && script_scan_stylesheet(&type);
+			preload = error == 0 && has_type && has_src && src.length != 0 && !runs && script_scan_preload(&type);
+
+			/* A preloaded script (no CORS, for a screen) is fetched ahead for the script that names it later, which the parse need not wait for. */
+			if (preload) {
+				tag = start;
+				wb_buffer_clear(&type);
+				wb_buffer_clear(&src_unused);
+				error = script_scan_tag(bytes, length, &tag, "as", &type, &has_type, "media", &src_unused, &has_disabled);
+				if (error == 0)
+					preload = has_type && script_scan_value_is(&type, "script") && (!has_disabled || script_scan_media_screen(&src_unused));
+				if (error == 0 && preload) {
+					tag = start;
+					wb_buffer_clear(&type);
+					wb_buffer_clear(&src_unused);
+					error = script_scan_tag(bytes, length, &tag, "crossorigin", &src_unused, &has_disabled, "media", &type, &has_type);
+					preload = error == 0 && !has_disabled;
+				}
+				if (error == 0 && preload) {
+					count = locations->count;
+					policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
+					error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
+					if (error == 0)
+						error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, locations, offsets, late);
+				}
+				if (error != 0)
+					break;
+				continue;
+			}
 
 			/* A disabled link, one whose media may not hold, or a CORS one (fetched ahead without CORS here) is left to the parser. */
 			tag = start;
@@ -612,8 +659,16 @@ script_scan_note(
 
 	/* A resource already named is needed as early as the earlier tag needs it: late only when both are; one that is not fetched adds nothing. */
 	if (locations->count == count) {
-		if (known != (size_t)-1 && !deferred)
+		if (known == (size_t)-1 || deferred == PAGE_SCAN_PRELOAD)
+			return 0;
+
+		/* A script the parser needs, named by an earlier preload, is needed where its own tag is. */
+		if (*(int *)wb_vector_at(late, known) == PAGE_SCAN_PRELOAD) {
+			*(size_t *)wb_vector_at(offsets, known) = tag;
+			*(int *)wb_vector_at(late, known) = deferred;
+		} else if (!deferred) {
 			*(int *)wb_vector_at(late, known) = 0;
+		}
 		return 0;
 	}
 
@@ -625,12 +680,69 @@ script_scan_note(
 }
 
 /*
+ * Sets what a fetch ahead brought into an entry: how it ended (an errno
+ * value, or the status, the Content-Type and the headers of the response,
+ * NULL for none), its bytes, and the URL it came from after its redirects
+ * (NULL for none).  The entry keeps what it was given before.
+ */
+static int
+script_prefetched_set(
+	struct page_prefetched *entry,
+	const char *final_url,
+	int error,
+	int response_status,
+	const char *mime,
+	const char *headers,
+	size_t headers_length,
+	const unsigned char *bytes,
+	size_t length)
+{
+	char *copy;
+	int status;
+
+	/* The URL the response came from. */
+	copy = NULL;
+	if (final_url != NULL) {
+		copy = strdup(final_url);
+		if (copy == NULL)
+			return ENOMEM;
+	}
+
+	/* How the fetch ended, and the bytes it brought. */
+	wb_buffer_release(&entry->mime);
+	wb_buffer_release(&entry->headers);
+	wb_buffer_release(&entry->bytes);
+	status = 0;
+	if (mime != NULL)
+		status = wb_buffer_append(&entry->mime, mime, strlen(mime));
+	if (status == 0 && headers != NULL && headers_length != 0)
+		status = wb_buffer_append(&entry->headers, headers, headers_length);
+	if (status == 0)
+		status = wb_buffer_append(&entry->bytes, bytes, length);
+	if (status != 0) {
+		wb_buffer_release(&entry->mime);
+		wb_buffer_release(&entry->headers);
+		wb_buffer_release(&entry->bytes);
+		free(copy);
+		return status;
+	}
+	free(entry->final_url);
+	entry->final_url = copy;
+	entry->error = error;
+	entry->status = response_status;
+
+	/* Succeeded: the entry holds the result. */
+	return 0;
+}
+
+/*
  * Keeps a script or a style sheet the view fetched before the document
  * was parsed: how its fetch ended (an errno value, or the status, the
  * Content-Type and the headers of the response, NULL for none) and its bytes, under the
  * location it was fetched from; the parser and the sheets take it from
  * here instead of fetching it.  final_url (NULL for none) is the URL the
- * response came from after its redirects.
+ * response came from after its redirects.  A preload is taken by the first
+ * script the page adds with its URL, not by the parser.
  */
 int
 page_add_prefetched(
@@ -643,7 +755,8 @@ page_add_prefetched(
 	const char *headers,
 	size_t headers_length,
 	const unsigned char *bytes,
-	size_t length)
+	size_t length,
+	int preload)
 {
 	struct page_prefetched *entry;
 	int status;
@@ -653,6 +766,10 @@ page_add_prefetched(
 	if (entry == NULL)
 		return ENOMEM;
 	wb_buffer_init(&entry->bytes);
+	wb_buffer_init(&entry->mime);
+	wb_buffer_init(&entry->headers);
+	entry->preload = preload;
+	entry->page = page;
 
 	/* Its location. */
 	entry->location = strdup(location);
@@ -661,40 +778,12 @@ page_add_prefetched(
 		return ENOMEM;
 	}
 
-	/* The URL the response came from. */
-	if (final_url != NULL) {
-		entry->final_url = strdup(final_url);
-		if (entry->final_url == NULL) {
-			free(entry->location);
-			free(entry);
-			return ENOMEM;
-		}
-	}
-
 	/* How the fetch ended, and the bytes it brought. */
-	entry->error = error;
-	entry->status = response_status;
-	wb_buffer_init(&entry->mime);
-	wb_buffer_init(&entry->headers);
-	status = 0;
-	if (mime != NULL)
-		status = wb_buffer_append(&entry->mime, mime, strlen(mime));
-	if (status == 0 && headers != NULL && headers_length != 0)
-		status = wb_buffer_append(&entry->headers, headers, headers_length);
-	if (status == 0)
-		status = wb_buffer_append(&entry->bytes, bytes, length);
-	if (status != 0) {
-		wb_buffer_release(&entry->mime);
-		wb_buffer_release(&entry->headers);
-		wb_buffer_release(&entry->bytes);
-		free(entry->final_url);
-		free(entry->location);
-		free(entry);
-		return status;
+	status = script_prefetched_set(entry, final_url, error, response_status, mime, headers, headers_length, bytes, length);
+	if (status == 0) {
+		/* The page's table keeps it until the page goes. */
+		status = wb_vector_push(&page->prefetched, &entry);
 	}
-
-	/* The page's table keeps it until the page goes. */
-	status = wb_vector_push(&page->prefetched, &entry);
 	if (status != 0) {
 		wb_buffer_release(&entry->mime);
 		wb_buffer_release(&entry->headers);
@@ -707,6 +796,123 @@ page_add_prefetched(
 
 	/* Succeeded: the parser finds the script here. */
 	return 0;
+}
+
+/*
+ * Keeps a place for a preload whose fetch has not ended: a script of the page
+ * that names its location waits for it instead of fetching it again.  owner
+ * and request are the view's fields for it: the page clears them (and
+ * cancels the request) when it goes first.
+ */
+int
+page_add_prefetched_pending(
+	struct page *page,
+	const char *location,
+	struct page_prefetched **owner,
+	struct net_request **request)
+{
+	struct page_prefetched *entry;
+	int status;
+
+	/* The entry, which holds nothing yet. */
+	entry = calloc(1, sizeof(*entry));
+	if (entry == NULL)
+		return ENOMEM;
+	wb_buffer_init(&entry->bytes);
+	wb_buffer_init(&entry->mime);
+	wb_buffer_init(&entry->headers);
+	entry->preload = 1;
+	entry->pending = 1;
+	entry->page = page;
+	entry->owner = owner;
+	entry->request = request;
+	entry->location = strdup(location);
+	if (entry->location == NULL) {
+		free(entry);
+		return ENOMEM;
+	}
+
+	/* The page's table keeps it until the page goes. */
+	status = wb_vector_push(&page->prefetched, &entry);
+	if (status != 0) {
+		free(entry->location);
+		free(entry);
+		return status;
+	}
+	*owner = entry;
+
+	/* Succeeded: the preload's end fills it in. */
+	return 0;
+}
+
+/*
+ * Gives a pending preload what its fetch brought (the entry is the page's
+ * from here), and lets the script that waits for it go on.
+ */
+void
+page_prefetched_fill(
+	struct page_prefetched *entry,
+	const char *final_url,
+	int error,
+	int response_status,
+	const char *mime,
+	const char *headers,
+	size_t headers_length,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct page_script *waiter;
+	struct page *page;
+	int status;
+
+	/* What it brought; without memory for that the fetch ended in failure. */
+	status = script_prefetched_set(entry, final_url, error, response_status, mime, headers, headers_length, bytes, length);
+	if (status != 0) {
+		entry->error = status;
+		entry->status = 0;
+	}
+
+	/* No longer on its way; the view's fields forget it. */
+	entry->pending = 0;
+	*entry->owner = NULL;
+	entry->owner = NULL;
+	entry->request = NULL;
+
+	/* The script that waited goes on at once, as a script whose own fetch ended does. */
+	waiter = entry->waiter;
+	entry->waiter = NULL;
+	if (waiter == NULL)
+		return;
+	page = entry->page;
+	script_waiter_go(waiter, entry);
+	(void)script_run_ready(page);
+	(void)page_fire_load_resume(page);
+}
+
+/*
+ * Ends a pending preload the view lets go of (its fetch is cancelled): the
+ * script that waits for it fails, and runs its error at the next checkpoint.
+ */
+void
+page_prefetched_cancel(
+	struct page_prefetched *entry)
+{
+	struct page_script *waiter;
+
+	/* No longer on its way; nothing came. */
+	entry->pending = 0;
+	entry->error = ECANCELED;
+	entry->status = 0;
+	*entry->owner = NULL;
+	entry->owner = NULL;
+	entry->request = NULL;
+
+	/* The script that waited fails to load. */
+	waiter = entry->waiter;
+	entry->waiter = NULL;
+	if (waiter == NULL)
+		return;
+	script_waiter_go(waiter, entry);
 }
 
 /*
@@ -3243,6 +3449,96 @@ script_prepare_dynamic(
 	return error;
 }
 
+/*
+ * Takes the first preload of a location that no script took, once the page
+ * has the one that arrived well (a pending one is taken too); NULL when none.
+ * A script then reads it instead of fetching it again.
+ */
+static struct page_prefetched *
+script_preload_take(
+	struct page *page,
+	const char *location)
+{
+	struct page_prefetched *entry;
+	size_t index;
+	int same;
+
+	/* Each script fetched ahead, by its location. */
+	for (index = 0; index < page->prefetched.count; index++) {
+		entry = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
+		if (!entry->preload || entry->used)
+			continue;
+		same = strcmp(entry->location, location);
+		if (same != 0)
+			continue;
+
+		/* One that ended badly is fetched again by the script. */
+		if (!entry->pending && (entry->error != 0 || entry->status < 200 || entry->status > 299))
+			continue;
+		entry->used = 1;
+		return entry;
+	}
+
+	/* No preload is left for the location. */
+	return NULL;
+}
+
+/*
+ * Ends a script's wait for what the view fetched ahead as its own fetch
+ * ends: its source decoded and its URL the one after the redirects, or why it
+ * failed.  Returns 0, or ENOMEM (the entry then has no source).
+ */
+static int
+script_take_ahead(
+	struct page_script *entry,
+	const struct page_prefetched *ahead)
+{
+	char *location_final;
+	int error;
+
+	/* A fetch that ended badly is a script that fails to load. */
+	error = 0;
+	if (ahead->error != 0 || ahead->status < 200 || ahead->status > 299) {
+		entry->failed = 1;
+		entry->fail_error = ahead->error != 0 ? ahead->error : EINVAL;
+	} else {
+		error = script_decode(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
+		if (error == 0 && ahead->final_url != NULL) {
+			location_final = strdup(ahead->final_url);
+			if (location_final == NULL) {
+				error = ENOMEM;
+			} else {
+				free(entry->location);
+				entry->location = location_final;
+			}
+		}
+	}
+	entry->ready = 1;
+	return error;
+}
+
+/*
+ * Ends the wait of a script for a preload that has ended: the preload's bytes
+ * are given up once read (a script reads a preload once), and a script that
+ * could not read them fails to load.
+ */
+static void
+script_waiter_go(
+	struct page_script *waiter,
+	struct page_prefetched *entry)
+{
+	int error;
+
+	/* The script no longer waits. */
+	waiter->waiting_on = NULL;
+	error = script_take_ahead(waiter, entry);
+	wb_buffer_release(&entry->bytes);
+	if (error != 0) {
+		waiter->failed = 1;
+		waiter->fail_error = error;
+	}
+}
+
 /* Makes an entry for an external dynamic script (or a parser-inserted async one) and starts or performs its fetch. */
 static int
 script_prepare_external(
@@ -3253,6 +3549,7 @@ script_prepare_external(
 	int parser_async)
 {
 	const struct page_prefetched *ahead;
+	struct page_prefetched *taken;
 	struct page_script *entry;
 	struct wb_buffer href;
 	struct wb_buffer location;
@@ -3363,29 +3660,25 @@ script_prepare_external(
 	/* Web URLs use the page's asynchronous loader; local bytes are ready for the next checkpoint. */
 	remote = net_loader_takes(entry->location);
 	ahead = NULL;
+	taken = NULL;
 	if (parser_async && !blank && window == page->window)
 		ahead = page_prefetched_find(page, entry->location);
+	if (ahead == NULL && !blank && window == page->window) {
+		taken = script_preload_take(page, entry->location);
+		ahead = taken;
+	}
 	if (blank) {
 		entry->failed = 1;
 		entry->ready = 1;
+	} else if (taken != NULL && taken->pending) {
+		/* A preload still on its way is waited for, not fetched again: its end lets the script go on. */
+		entry->waiting_on = taken;
+		taken->waiter = entry;
 	} else if (ahead != NULL) {
 		/* A script the view fetched ahead ends as its fetch ended, without the network. */
-		if (ahead->error != 0 || ahead->status < 200 || ahead->status > 299) {
-			entry->failed = 1;
-			entry->fail_error = ahead->error != 0 ? ahead->error : EINVAL;
-		} else {
-			error = script_decode(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
-			if (error == 0 && ahead->final_url != NULL) {
-				location_final = strdup(ahead->final_url);
-				if (location_final == NULL) {
-					error = ENOMEM;
-				} else {
-					free(entry->location);
-					entry->location = location_final;
-				}
-			}
-		}
-		entry->ready = 1;
+		error = script_take_ahead(entry, ahead);
+		if (taken != NULL)
+			wb_buffer_release(&taken->bytes);
 	} else if (page->loader != NULL && remote) {
 		/* The document of the window the script belongs to is the request's referrer (bytes holds its URL meanwhile). */
 		memset(&send, 0, sizeof(send));
@@ -3664,6 +3957,10 @@ script_complete(
 {
 	entry->done = 1;
 	entry->ready = 0;
+	if (entry->waiting_on != NULL) {
+		entry->waiting_on->waiter = NULL;
+		entry->waiting_on = NULL;
+	}
 	if (entry->rooted)
 		vm_heap_remove_root(entry->page->heap, (struct vm_cell **)&entry->element);
 	if (entry->document_rooted)
@@ -3851,6 +4148,8 @@ script_release(
 	if (entry == NULL)
 		return;
 	net_request_cancel(entry->request);
+	if (entry->waiting_on != NULL)
+		entry->waiting_on->waiter = NULL;
 	if (entry->rooted)
 		vm_heap_remove_root(entry->page->heap, (struct vm_cell **)&entry->element);
 	if (entry->document_rooted)
@@ -5126,6 +5425,8 @@ page_prefetched_find(
 	/* Each script fetched ahead, by its location. */
 	for (index = 0; index < page->prefetched.count; index++) {
 		entry = *(const struct page_prefetched **)wb_vector_at(&page->prefetched, index);
+		if (entry->preload)
+			continue;
 		same = strcmp(entry->location, location);
 		if (same == 0)
 			return entry;
@@ -5387,6 +5688,30 @@ script_scan_stylesheet(
 
 	/* A style sheet, and not an alternate one. */
 	return sheet && !alternate;
+}
+
+/* Tells whether a link's rel names a preload (one of its tokens, ignoring case). */
+static int
+script_scan_preload(
+	const struct wb_buffer *rel)
+{
+	const unsigned char *text;
+	size_t at;
+	size_t start;
+
+	/* Each token separated by spaces. */
+	text = (const unsigned char *)rel->data;
+	at = 0;
+	while (at < rel->length) {
+		while (at < rel->length && (text[at] == ' ' || text[at] == '\t' || text[at] == '\n' || text[at] == '\r' || text[at] == '\f'))
+			at++;
+		start = at;
+		while (at < rel->length && text[at] != ' ' && text[at] != '\t' && text[at] != '\n' && text[at] != '\r' && text[at] != '\f')
+			at++;
+		if (at - start == 7U && script_scan_starts(text, at, start, "preload"))
+			return 1;
+	}
+	return 0;
 }
 
 /* Tells whether a link's media is blank, all or screen (ignoring case and the spaces around it). */

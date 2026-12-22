@@ -74,7 +74,26 @@ struct page_prefetched {
 	struct wb_buffer mime;
 	struct wb_buffer headers;
 	struct wb_buffer bytes;
+	/* A script fetched for a preload: the first script the page adds with its URL takes it (used), and the parser does not. */
+	int preload;
+	int used;
+	/*
+	 * A preload whose fetch has not ended: its end fills it in
+	 * (page_prefetched_fill), and the script that took it goes on then
+	 * (waiter).  owner and request point at the view's own fields for it,
+	 * which the page clears when it lets the entry go.
+	 */
+	int pending;
+	struct page *page;
+	struct page_script *waiter;
+	struct page_prefetched **owner;
+	struct net_request **request;
 };
+
+struct page_script;
+
+/* What page_scan_scripts reports in late for a preloaded script: the parse waits for it neither before its tag nor at its end. */
+#define PAGE_SCAN_PRELOAD 2
 
 /* How the cache of style and layout works (BROWSER_LAYOUT_CACHE, read once for the process). */
 enum page_cache_mode {
@@ -711,7 +730,10 @@ int page_sheets_link_state(void *context, struct dom_element *element, struct bi
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
 int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies);
-int page_add_prefetched(struct page *page, const char *location, const char *final_url, int error, int response_status, const char *mime, const char *headers, size_t headers_length, const unsigned char *bytes, size_t length);
+int page_add_prefetched(struct page *page, const char *location, const char *final_url, int error, int response_status, const char *mime, const char *headers, size_t headers_length, const unsigned char *bytes, size_t length, int preload);
+int page_add_prefetched_pending(struct page *page, const char *location, struct page_prefetched **owner, struct net_request **request);
+void page_prefetched_fill(struct page_prefetched *entry, const char *final_url, int error, int response_status, const char *mime, const char *headers, size_t headers_length, const unsigned char *bytes, size_t length);
+void page_prefetched_cancel(struct page_prefetched *entry);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 
 /* Style sheets (sheets.c). */
