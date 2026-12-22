@@ -122,6 +122,7 @@ static size_t geometry_count_boxes(const struct layout_box *box, int depth);
 static void geometry_index_boxes(struct page *page, const struct layout_box *box, int depth);
 static size_t geometry_slot_of(const struct page *page, const struct dom_node *node);
 static int geometry_cascade(struct page *page, struct dom_element *element, struct css_style *style, int *bound);
+static int geometry_computed_style(struct page *page, struct dom_element *element, struct css_style *style);
 static int geometry_hidden(struct page *page, struct dom_node *node);
 static int geometry_cascade_work(void *argument);
 static int geometry_root_flow(struct page *page, struct dom_element *root, struct css_style *style, int *bound);
@@ -1295,11 +1296,8 @@ page_computed_style(
 	struct dom_element *element,
 	struct css_style *style)
 {
-	const struct layout_box *box;
 	const struct dom_node *walk;
 	struct page *page;
-	int laid_out;
-	int error;
 
 	/* An element outside the document has no style. */
 	page = context;
@@ -1307,6 +1305,21 @@ page_computed_style(
 		continue;
 	if (walk != &page->document->node)
 		return ENOENT;
+
+	/* Its style. */
+	return geometry_computed_style(page, element, style);
+}
+
+/* Computes the style of an element of the page's document as page_computed_style does: its box's, or else the cascade's. */
+static int
+geometry_computed_style(
+	struct page *page,
+	struct dom_element *element,
+	struct css_style *style)
+{
+	const struct layout_box *box;
+	int laid_out;
+	int error;
 
 	/* The box's style, when the element has a box (a script reading the style without an animation's value takes the cascade's). */
 	laid_out = geometry_layout(page);
@@ -1360,7 +1373,7 @@ page_cascaded_style(
 	/* A page laid out as it is now, or one showing a view transition, takes its boxes' styles. */
 	changed = page_needs_layout(page);
 	if (!changed || page->transition_on) {
-		error = page_computed_style(context, element, style);
+		error = geometry_computed_style(page, element, style);
 		return error;
 	}
 
@@ -1379,7 +1392,7 @@ page_cascaded_style(
 
 	/* A style the layout decides is the layout's. */
 	if (bound) {
-		error = page_computed_style(context, element, style);
+		error = geometry_computed_style(page, element, style);
 		return error;
 	}
 

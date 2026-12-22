@@ -296,18 +296,20 @@ static void list_inline_decoration_vertical(struct list_walk *walk, const struct
     layout_unit left, layout_unit top, layout_unit height, int mode, int outline, int breaks);
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
+static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point, int32_t advance);
 static void list_rect(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
 struct list_deco;
 static const struct layout_box *list_deco_box(const struct layout_fragment *fragment, int line);
-static void list_deco_column(struct list_walk *walk, layout_unit x, layout_unit width, float top, float bottom, uint32_t color);
-static void list_deco_fade(struct list_walk *walk, layout_unit x, layout_unit width, float row, float cover, uint32_t color);
+static void list_deco_rect(struct list_walk *walk, const struct list_deco *deco, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
+static void list_deco_column(struct list_walk *walk, const struct list_deco *deco, layout_unit x, layout_unit width, float top, float bottom, uint32_t color);
+static void list_deco_fade(struct list_walk *walk, const struct list_deco *deco, layout_unit x, layout_unit width, float row, float cover, uint32_t color);
 static void list_deco_line(struct list_walk *walk, const struct list_deco *deco, layout_unit left, layout_unit right, layout_unit edge, int away);
 static int list_ink_kept(uint32_t code_point);
 static int list_glyph_ink(struct text_system *text, const struct text_font *font, uint32_t code_point, float top, float bottom, int *left, int *right);
 static void list_deco_skipping(struct list_walk *walk, const struct list_deco *deco, const struct layout_fragment *fragment,
     const struct paint_glyph *glyphs, size_t count, layout_unit x, layout_unit baseline, layout_unit edge, int away);
 static void list_text_decoration(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_glyph *glyphs, size_t count,
-    layout_unit x, layout_unit baseline, uint32_t color, float opacity);
+    layout_unit x, layout_unit baseline, uint32_t color, float opacity, int vertical, layout_unit middle);
 static void list_replaced(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_replaced_vertical(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline_x, layout_unit top);
 static void list_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
@@ -733,6 +735,7 @@ paint_dump(
 	struct wb_buffer *out)
 {
 	const struct paint_item *item;
+	uint32_t code_point;
 	size_t index;
 	size_t glyph;
 	int corner;
@@ -843,8 +846,12 @@ paint_dump(
 			    (double)layout_to_px(item->fill_x), (double)layout_to_px(item->fill_y),
 			    (double)layout_to_px(item->fill_width), (double)layout_to_px(item->fill_height));
 		wb_buffer_append_string(out, " \"");
-		for (glyph = 0; glyph < item->glyph_count; glyph++)
-			wb_buffer_append_utf8(out, item->glyphs[glyph].code_point);
+		for (glyph = 0; glyph < item->glyph_count; glyph++) {
+			code_point = item->glyphs[glyph].code_point;
+			if (TEXT_GLYPH_IS_UPRIGHT(code_point))
+				code_point -= TEXT_GLYPH_UPRIGHT;
+			wb_buffer_append_utf8(out, code_point);
+		}
 		wb_buffer_append_string(out, "\"\n");
 	}
 
@@ -3277,6 +3284,53 @@ list_push_text(
 	return 0;
 }
 
+/*
+ * Tells whether a character of a fragment of a clockwise vertical line stands
+ * upright: by text-orientation, and when mixed by its Vertical_Orientation
+ * (a rotated one that its face has a vertical form of stands as that form).
+ * The layout does not yet advance an upright character by an em, so a rotated
+ * one narrower than most of an em stays turned even in upright text (standing,
+ * it would overlap the next).  advance is the character's own, in 1/64 pixels.
+ * https://drafts.csswg.org/css-writing-modes-4/#text-orientation
+ * https://www.unicode.org/reports/tr50/
+ */
+static int
+list_upright(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	uint32_t code_point,
+	int32_t advance)
+{
+	const struct css_style *style;
+	struct text_glyph plain;
+	struct text_glyph form;
+	int orientation;
+
+	/* sideways-rl and sideways turn every glyph. */
+	style = fragment->box->style;
+	if (code_point >= TEXT_UPRIGHT_LIMIT || style->writing_sideways != 0 ||
+	    style->text_orientation == CSS_TEXT_ORIENTATION_SIDEWAYS)
+		return 0;
+
+	/* upright stands every character that is as wide as it needs, and mixed those by their orientation. */
+	orientation = text_orientation(code_point);
+	if (style->text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT)
+		return orientation != TEXT_ORIENTATION_R || (float)advance >= fragment->font.size * 64.0f * 0.9f;
+	switch (orientation) {
+	case TEXT_ORIENTATION_U:
+	case TEXT_ORIENTATION_TU:
+		return 1;
+	case TEXT_ORIENTATION_TR:
+		break;
+	default:
+		return 0;
+	}
+	if (text_glyph(walk->text, &fragment->font, code_point, 0, &plain) != 0 ||
+	    text_glyph(walk->text, &fragment->font, TEXT_GLYPH_UPRIGHT + code_point, 0, &form) != 0)
+		return 0;
+	return form.index != plain.index;
+}
+
 /* Adds a fragment's glyphs as a text item, and its underline. */
 static void
 list_fragment(
@@ -3295,8 +3349,6 @@ list_fragment(
 	uint32_t code_point;
 	uint32_t ligature;
 	layout_unit pen;
-	layout_unit offset;
-	layout_unit thickness;
 	layout_unit letter;
 	size_t count;
 	size_t used;
@@ -3391,8 +3443,10 @@ list_fragment(
 			return;
 		}
 
-		/* Places it and moves the pen on. */
+		/* Places it and moves the pen on (by its own advance, which the layout measured, also when it stands upright). */
 		glyphs[count].code_point = code_point;
+		if (vertical == 1 && code_point < TEXT_GLYPH_NUMBERED && list_upright(walk, fragment, code_point, glyph.advance_units))
+			glyphs[count].code_point = TEXT_GLYPH_UPRIGHT + code_point;
 		glyphs[count].x = pen;
 		count++;
 		pen += (layout_unit)glyph.advance_units;
@@ -3404,6 +3458,7 @@ list_fragment(
 	memset(&item, 0, sizeof(item));
 	item.kind = PAINT_TEXT;
 	item.vertical = vertical;
+	item.middle = (fragment->ascent - fragment->descent) / 2;
 	item.x = x;
 	item.y = baseline;
 	item.width = fragment->width;
@@ -3473,22 +3528,9 @@ list_fragment(
 		}
 	}
 
-	/* The lines of its text decoration (a vertical line keeps its underline as it was). */
-	if (fragment->underline != 0 && !vertical) {
-		list_text_decoration(walk, fragment, glyphs, count, x, baseline, decoration, opacity);
-		return;
-	}
-	if ((fragment->underline & CSS_DECORATION_UNDERLINE) != 0) {
-		offset = layout_from_px(fragment->font.size / 10.0f + 0.5f);
-		offset = (offset / LAYOUT_UNIT) * LAYOUT_UNIT;
-		if (offset < LAYOUT_UNIT)
-			offset = LAYOUT_UNIT;
-		thickness = layout_from_px(fragment->font.size / 16.0f + 0.5f);
-		thickness = (thickness / LAYOUT_UNIT) * LAYOUT_UNIT;
-		if (thickness < LAYOUT_UNIT)
-			thickness = LAYOUT_UNIT;
-		list_rect(walk, x, baseline + offset, fragment->width, thickness, item.color);
-	}
+	/* The lines of its text decoration. */
+	if (fragment->underline != 0)
+		list_text_decoration(walk, fragment, glyphs, count, x, baseline, decoration, opacity, vertical, item.middle);
 }
 
 /*
@@ -3507,6 +3549,8 @@ struct list_deco {
 	layout_unit gap;
 	float wavelength;
 	float amplitude;
+	/* The turn of a vertical line's decoration (1 clockwise, 2 counterclockwise; 0 none): see list_deco_rect. */
+	int turn;
 };
 
 /*
@@ -3530,6 +3574,30 @@ list_deco_box(
 }
 
 /*
+ * Fills a rectangle of a decoration.  A vertical line's decoration is laid
+ * out as a horizontal one along its inline axis and turned: clockwise (turn
+ * 1), x is the page's y and y the page's x negated; counterclockwise (turn
+ * 2), x is the page's y negated and y the page's x.
+ */
+static void
+list_deco_rect(
+	struct list_walk *walk,
+	const struct list_deco *deco,
+	layout_unit x,
+	layout_unit y,
+	layout_unit width,
+	layout_unit height,
+	uint32_t color)
+{
+	if (deco->turn == 1)
+		list_rect(walk, -(y + height), x, height, width, color);
+	else if (deco->turn == 2)
+		list_rect(walk, y, -(x + width), height, width, color);
+	else
+		list_rect(walk, x, y, width, height, color);
+}
+
+/*
  * Fills a rectangle whose top and bottom edges may fall inside a pixel row:
  * the rows it covers fully in its color, and each partly covered row at the
  * top and the bottom in the color with its alpha scaled by the part covered,
@@ -3538,6 +3606,7 @@ list_deco_box(
 static void
 list_deco_column(
 	struct list_walk *walk,
+	const struct list_deco *deco,
 	layout_unit x,
 	layout_unit width,
 	float top,
@@ -3549,25 +3618,26 @@ list_deco_column(
 	/* The row the top cuts, faded by the part of it covered. */
 	row = floorf(top);
 	if (row < top) {
-		list_deco_fade(walk, x, width, row, (row + 1.0f < bottom ? row + 1.0f : bottom) - top, color);
+		list_deco_fade(walk, deco, x, width, row, (row + 1.0f < bottom ? row + 1.0f : bottom) - top, color);
 		row += 1.0f;
 	}
 
 	/* The rows covered whole. */
 	if (floorf(bottom) > row) {
-		list_rect(walk, x, layout_from_px(row), width, layout_from_px(floorf(bottom)) - layout_from_px(row), color);
+		list_deco_rect(walk, deco, x, layout_from_px(row), width, layout_from_px(floorf(bottom)) - layout_from_px(row), color);
 		row = floorf(bottom);
 	}
 
 	/* The row the bottom cuts. */
 	if (row < bottom && row >= top)
-		list_deco_fade(walk, x, width, row, bottom - row, color);
+		list_deco_fade(walk, deco, x, width, row, bottom - row, color);
 }
 
 /* Fills one pixel row of a column in a color whose alpha is scaled by the part of the row covered. */
 static void
 list_deco_fade(
 	struct list_walk *walk,
+	const struct list_deco *deco,
 	layout_unit x,
 	layout_unit width,
 	float row,
@@ -3577,7 +3647,7 @@ list_deco_fade(
 	uint32_t alpha;
 
 	alpha = (uint32_t)((float)(color >> 24) * cover + 0.5f);
-	list_rect(walk, x, layout_from_px(row), width, LAYOUT_UNIT, (color & 0x00ffffffU) | (alpha << 24));
+	list_deco_rect(walk, deco, x, layout_from_px(row), width, LAYOUT_UNIT, (color & 0x00ffffffU) | (alpha << 24));
 }
 
 /*
@@ -3630,8 +3700,8 @@ list_deco_line(
 	switch (deco->style) {
 	case CSS_DECORATION_DOUBLE:
 		/* Two lines, the second away from the text (below a line-through). */
-		list_rect(walk, left, top, right - left, height, deco->color);
-		list_rect(walk, left, away < 0 ? top - deco->gap : top + deco->gap, right - left, height, deco->color);
+		list_deco_rect(walk, deco, left, top, right - left, height, deco->color);
+		list_deco_rect(walk, deco, left, away < 0 ? top - deco->gap : top + deco->gap, right - left, height, deco->color);
 		break;
 	case CSS_DECORATION_DOTTED:
 	case CSS_DECORATION_DASHED:
@@ -3662,13 +3732,24 @@ list_deco_line(
 					dot.radius[corner][0] = height / 2;
 					dot.radius[corner][1] = height / 2;
 				}
+				if (deco->turn == 1) {
+					dot.x = -(top + height);
+					dot.y = (layout_unit)start;
+					dot.width = height;
+					dot.height = (layout_unit)dash;
+				} else if (deco->turn == 2) {
+					dot.x = top;
+					dot.y = -(layout_unit)(start + dash);
+					dot.width = height;
+					dot.height = (layout_unit)dash;
+				}
 				list_round_fill(walk, &dot, deco->color);
 				continue;
 			}
 
 			/* A square dot or a dash, cut to the fragment. */
 			stop = start + dash < (int64_t)right ? start + dash : (int64_t)right;
-			list_rect(walk, (layout_unit)(start > (int64_t)left ? start : (int64_t)left), top,
+			list_deco_rect(walk, deco, (layout_unit)(start > (int64_t)left ? start : (int64_t)left), top,
 			    (layout_unit)(stop - (start > (int64_t)left ? start : (int64_t)left)), height, deco->color);
 		}
 		break;
@@ -3707,12 +3788,12 @@ list_deco_line(
 				if (wave > high)
 					high = wave;
 			}
-			list_deco_column(walk, layout_from_px(column), layout_from_px(next) - layout_from_px(column),
+			list_deco_column(walk, deco, layout_from_px(column), layout_from_px(next) - layout_from_px(column),
 			    low - spread, high + spread, deco->color);
 		}
 		break;
 	default:
-		list_rect(walk, left, top, right - left, height, deco->color);
+		list_deco_rect(walk, deco, left, top, right - left, height, deco->color);
 		break;
 	}
 }
@@ -3887,7 +3968,10 @@ list_deco_skipping(
 		else if (deco->style == CSS_DECORATION_DOUBLE)
 			top -= layout_to_px(deco->gap);
 	}
+	/* A clockwise line's glyph rows run from the baseline's pixel column the other way. */
 	base = floorf(layout_to_px(baseline) + 0.5f);
+	if (deco->turn == 1)
+		base = -floorf(layout_to_px(-baseline) + 0.5f);
 	top = top - base + 0.5f;
 	bottom = bottom - base - 0.5f;
 	if (bottom < top) {
@@ -3904,6 +3988,9 @@ list_deco_skipping(
 	gap_right = 0;
 	pending = 0;
 	for (index = 0; index < count && walk->error == 0; index++) {
+		/* An upright glyph of a vertical line keeps it (its ink is not in the line's axes). */
+		if (TEXT_GLYPH_IS_UPRIGHT(glyphs[index].code_point))
+			continue;
 		if (!all && list_ink_kept(glyphs[index].code_point))
 			continue;
 		crossed = list_glyph_ink(walk->text, &fragment->font, glyphs[index].code_point, top, bottom, &ink_left, &ink_right);
@@ -3956,7 +4043,9 @@ list_text_decoration(
 	layout_unit x,
 	layout_unit baseline,
 	uint32_t color,
-	float opacity)
+	float opacity,
+	int vertical,
+	layout_unit middle)
 {
 	static const int lines[3] = { CSS_DECORATION_UNDERLINE, CSS_DECORATION_OVERLINE, CSS_DECORATION_LINE_THROUGH };
 	const struct layout_box *box;
@@ -3964,9 +4053,31 @@ list_text_decoration(
 	const struct css_length *length;
 	struct list_deco deco;
 	layout_unit edge;
+	layout_unit start;
+	layout_unit line;
+	layout_unit half;
 	float thickness;
+	int upright;
 	int index;
 	int away;
+
+	/*
+	 * The inline start and the baseline in the decoration's own axes (list_deco_rect): a
+	 * vertical line's turn with the glyphs; one whose glyphs may stand upright is
+	 * decorated about the em box centred on its middle, as its upright glyphs stand.
+	 */
+	start = x;
+	line = baseline;
+	if (vertical == 1) {
+		start = baseline;
+		line = -x;
+	} else if (vertical == 2) {
+		start = -baseline;
+		line = x;
+	}
+	upright = vertical == 1 && fragment->box->style->writing_sideways == 0 &&
+	    fragment->box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS;
+	half = layout_from_px(fragment->font.size) / 2;
 
 	for (index = 0; index < 3 && walk->error == 0; index++) {
 		if ((fragment->underline & lines[index]) == 0)
@@ -4003,24 +4114,34 @@ list_text_decoration(
 		deco.gap = (layout_unit)floorf(thickness + 1.5f) * LAYOUT_UNIT;
 		deco.wavelength = 4.0f * thickness + 3.0f;
 		deco.amplitude = thickness < 1.5f ? 1.5f : thickness;
+		deco.turn = vertical;
 
 		/* Where the line keeps to the text. */
-		if (lines[index] == CSS_DECORATION_UNDERLINE) {
-			edge = baseline + (layout_unit)ceilf(thickness / 2.0f) * LAYOUT_UNIT;
+		if (upright && lines[index] == CSS_DECORATION_UNDERLINE) {
+			edge = line - middle + half + (layout_unit)ceilf(thickness / 2.0f) * LAYOUT_UNIT;
+			away = 1;
+		} else if (upright && lines[index] == CSS_DECORATION_OVERLINE) {
+			edge = line - middle - half;
+			away = -1;
+		} else if (upright) {
+			edge = line - middle;
+			away = 0;
+		} else if (lines[index] == CSS_DECORATION_UNDERLINE) {
+			edge = line + (layout_unit)ceilf(thickness / 2.0f) * LAYOUT_UNIT;
 			away = 1;
 		} else if (lines[index] == CSS_DECORATION_OVERLINE) {
-			edge = baseline - fragment->ascent;
+			edge = line - fragment->ascent;
 			away = -1;
 		} else {
-			edge = baseline - (layout_unit)ceilf(layout_to_px(fragment->ascent) / 3.0f + thickness / 2.0f) * LAYOUT_UNIT +
+			edge = line - (layout_unit)ceilf(layout_to_px(fragment->ascent) / 3.0f + thickness / 2.0f) * LAYOUT_UNIT +
 			    deco.line / 2;
 			away = 0;
 		}
 		/* An underline and an overline skip the ink of the glyphs they cross, unless the style keeps them whole. */
 		if (away != 0 && fragment->box->style->text_decoration_skip_ink != CSS_DECORATION_SKIP_NONE)
-			list_deco_skipping(walk, &deco, fragment, glyphs, count, x, baseline, edge, away);
+			list_deco_skipping(walk, &deco, fragment, glyphs, count, start, line, edge, away);
 		else
-			list_deco_line(walk, &deco, x, x + fragment->width, edge, away);
+			list_deco_line(walk, &deco, start, start + fragment->width, edge, away);
 	}
 }
 

@@ -51,6 +51,44 @@
 /* How many declarations a serialization marks without allocating. */
 #define STYLE_CONSUMED_ROOM	64U
 
+/* How many declarations an element keeps the parts of its written text for (more are written whole each time). */
+#define STYLE_STARTS_ROOM	64U
+
+/* The families of shorthands: those whose longhands start alike (a name in none is no longhand of a shorthand). */
+enum style_family {
+	STYLE_FAMILY_NONE,
+	STYLE_FAMILY_BORDER,
+	STYLE_FAMILY_MARGIN,
+	STYLE_FAMILY_PADDING,
+	STYLE_FAMILY_INSET,
+	STYLE_FAMILY_OUTLINE,
+	STYLE_FAMILY_OVERFLOW,
+	STYLE_FAMILY_GAP
+};
+
+/*
+ * Where each declaration's part of a written text starts, and where the
+ * text ends (at[count]).  The part of the longhands a shorthand puts
+ * together is at the first of them and the others' parts are empty; a part
+ * after another starts with the space between them.  kept is 0 when the
+ * declarations were too many to keep the places of.
+ */
+struct style_starts {
+	uint32_t at[STYLE_STARTS_ROOM + 1U];
+	int kept;
+};
+
+/*
+ * The text an element's declarations were last written as, with the places
+ * of their parts (an array of the numbers style_starts holds), and the only
+ * declaration whose value or priority has changed since (changed).
+ */
+struct style_previous {
+	const struct vm_string *text;
+	const struct vm_object *starts;
+	uint32_t changed;
+};
+
 struct style_memo_entry {
 	uint16_t length;
 	uint8_t valid;
@@ -172,7 +210,7 @@ const struct bind_interface bind_css_style_declaration_interface = {
 static int style_element(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int style_read(struct vm_realm *realm, struct dom_element *element, struct style_list *list, int change, int *exact, vm_value *key);
 static int style_parse(struct vm_realm *realm, const uint16_t *units, size_t length, struct style_list *list, int *clean);
-static int style_cache_store(struct vm_realm *realm, struct dom_element *element, const struct style_list *list, vm_value key, int exact);
+static int style_cache_store(struct vm_realm *realm, struct dom_element *element, const struct style_list *list, vm_value key, int exact, const struct style_starts *starts);
 static int style_round_trips(const struct vm_string *text, int name);
 static int style_value_close(struct vm_realm *realm, struct vm_string *value, struct vm_string **out);
 static int style_parse_one(struct vm_realm *realm, const uint16_t *units, size_t start, size_t end, int open, struct style_list *list);
@@ -181,8 +219,9 @@ static int style_value_suspect(const uint16_t *units, size_t start, size_t end);
 static int style_name_decode(const uint16_t *units, size_t start, size_t end, struct wb_units *out, int *ok);
 static void style_trim(const uint16_t *units, size_t *start, size_t *end);
 static int style_strip_important(const uint16_t *units, size_t start, size_t *end);
-static int style_write(struct vm_realm *realm, struct dom_element *element, const struct style_list *list, struct vm_string **written, int *readback);
-static int style_serialize(struct vm_realm *realm, const struct style_list *list, int canonical, struct wb_units *units, int *lossy);
+static int style_write(struct vm_realm *realm, struct dom_element *element, const struct style_list *list, const struct style_previous *previous, struct style_starts *starts, struct vm_string **written, int *readback);
+static int style_serialize(struct vm_realm *realm, const struct style_list *list, int canonical, struct wb_units *units, int *lossy, const struct style_previous *previous, struct style_starts *starts);
+static int style_append_previous(struct wb_units *units, const struct style_previous *previous, uint32_t first, uint32_t last, uint32_t *starts);
 static uint8_t style_name_family(const struct vm_string *name);
 static int style_serialize_at(struct vm_realm *realm, const struct style_list *list, uint32_t index, uint8_t *consumed, const uint8_t *families, struct wb_units *units, int *grouped, int *lossy);
 static int style_find(const struct style_list *list, const struct vm_string *name, uint32_t *index);
@@ -702,7 +741,7 @@ style_read(
 
 	/* A reader shares them with the later readers (an element with no source has nothing worth keeping). */
 	if (!change && source != NULL) {
-		status = style_cache_store(realm, element, list, from, clean);
+		status = style_cache_store(realm, element, list, from, clean, NULL);
 		if (status != 0) {
 			style_list_release(realm, list);
 			return status;
@@ -715,9 +754,11 @@ style_read(
 
 /*
  * Keeps declarations as the ones an element's style reads from a source.
- * The slots of the element's array are the source, the three arrays and
- * whether the declarations are exact; the source is kept as a cell, so it
- * cannot be taken for another string of the same address.
+ * The slots of the element's array are the source, the three arrays,
+ * whether the declarations are exact, the places of the declarations' parts
+ * of the text they were written as (starts, when given) and that text (the
+ * source, or nothing when the places are not kept).  The strings are kept
+ * as cells, so they cannot be taken for others of the same address.
  */
 static int
 style_cache_store(
@@ -725,11 +766,17 @@ style_cache_store(
 	struct dom_element *element,
 	const struct style_list *list,
 	vm_value key,
-	int exact)
+	int exact,
+	const struct style_starts *starts)
 {
 	struct vm_object *cache;
+	struct vm_object *places;
 	struct vm_cell *root;
+	uint32_t count;
+	uint32_t at;
 	int32_t index;
+	int present;
+	int keep;
 	int status;
 
 	/* The element's array, made the first time. */
@@ -742,7 +789,7 @@ style_cache_store(
 		status = vm_heap_add_root(realm->heap, &root);
 		if (status != 0)
 			return status;
-		for (index = 0; index < 5 && status == 0; index++)
+		for (index = 0; index < 7 && status == 0; index++)
 			status = vm_object_define(realm->heap, cache, vm_value_int32(index), VM_VALUE_UNDEFINED, VM_PROPERTY_DEFAULT);
 		vm_heap_remove_root(realm->heap, &root);
 		if (status != 0)
@@ -751,11 +798,50 @@ style_cache_store(
 		dom_node_barrier(&element->node, cache);
 	}
 
+	/* Forgets the places kept for an earlier text; they are kept again below when this one has them. */
+	cache->elements[6] = VM_VALUE_UNDEFINED;
+	places = NULL;
+	keep = 0;
+	if (starts != NULL && starts->kept) {
+		keep = vm_value_is_cell(key);
+	}
+
+	/* Finds or makes the array that holds the places of the parts (it stays with the element from one writing to the next). */
+	status = 0;
+	count = list->names->length + 1U;
+	if (keep) {
+		present = vm_value_is_object(cache->elements[5]);
+		if (present) {
+			places = (struct vm_object *)vm_value_as_cell(cache->elements[5]);
+		} else {
+			status = bind_array_create(realm, &places);
+			if (status == 0) {
+				cache->elements[5] = vm_value_cell(places);
+				vm_heap_barrier(realm->heap, &cache->cell, places);
+			}
+		}
+	}
+
+	/* Gives the array a number for every place (the numbers are set below, after the last allocation). */
+	while (keep && status == 0 && places->length < count) {
+		status = vm_object_define(realm->heap, places, vm_value_int32((int32_t)places->length), vm_value_int32(0), VM_PROPERTY_DEFAULT);
+	}
+
+	/* Keeps no places when they could not be made (the declarations are kept all the same). */
+	if (status != 0)
+		places = NULL;
+
+	/* Stores the places of the parts. */
+	for (at = 0; places != NULL && at < count; at++)
+		places->elements[at] = vm_value_int32((int32_t)starts->at[at]);
+
 	/* Succeeded: the declarations and the source they stand for (stored with no allocation before the barrier). */
 	cache->elements[1] = vm_value_cell(list->names);
 	cache->elements[2] = vm_value_cell(list->values);
 	cache->elements[3] = vm_value_cell(list->priorities);
 	cache->elements[4] = vm_value_boolean(exact);
+	if (places != NULL)
+		cache->elements[6] = key;
 	cache->elements[0] = key;
 	vm_heap_barrier_owner(realm->heap, &cache->cell);
 	return 0;
@@ -1546,13 +1632,17 @@ style_strip_important(
 /*
  * Writes declarations to an element's style attribute as other browsers
  * serialize them.  *readback is 1 when reading the attribute again gives
- * the declarations as they are.
+ * the declarations as they are.  The text they were last written as
+ * (previous, when given) gives the parts that have not changed, and starts
+ * is given the places of the parts of the new text.
  */
 static int
 style_write(
 	struct vm_realm *realm,
 	struct dom_element *element,
 	const struct style_list *list,
+	const struct style_previous *previous,
+	struct style_starts *starts,
 	struct vm_string **written,
 	int *readback)
 {
@@ -1586,7 +1676,7 @@ style_write(
 	status = wb_units_reserve(&raw, STYLE_WRITE_ROOM);
 	if (status != 0)
 		goto cleanup;
-	status = style_serialize(realm, list, 0, &raw, &lossy);
+	status = style_serialize(realm, list, 0, &raw, &lossy, previous, starts);
 	if (status != 0)
 		goto cleanup;
 	*readback = !lossy;
@@ -1594,7 +1684,7 @@ style_write(
 	for (index = 0; index < list->names->length; index++)
 		factors |= style_factor_name((const struct vm_string *)vm_value_as_cell(list->names->elements[index]));
 	if (factors) {
-		status = style_serialize(realm, list, 1, &visible, NULL);
+		status = style_serialize(realm, list, 1, &visible, NULL, NULL, NULL);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -1640,7 +1730,13 @@ cleanup:
  * Writes declarations as "name: value;" (with " !important" when they are),
  * separated by spaces.  Longhands that make a shorthand are written as it,
  * in the place of the first of them; *lossy (when given) is set to 1 when
- * what is written does not read back as the declarations were.
+ * what is written does not read back as the declarations were.  Given the
+ * text the declarations were last written as (previous, which read back as
+ * they were), the parts of the declarations that cannot have changed are
+ * taken from it: a value is written by itself or with the longhands of its
+ * family alone, so only the changed declaration and the others of its
+ * family are written again.  starts (when given) is given where the parts
+ * start.
  */
 static int
 style_serialize(
@@ -1648,7 +1744,9 @@ style_serialize(
 	const struct style_list *list,
 	int canonical,
 	struct wb_units *units,
-	int *lossy)
+	int *lossy,
+	const struct style_previous *previous,
+	struct style_starts *starts)
 {
 	static const uint16_t colon[] = {':', ' '};
 	static const uint16_t important[] = {' ', '!', 'i', 'm', 'p', 'o', 'r', 't', 'a', 'n', 't'};
@@ -1661,10 +1759,40 @@ style_serialize(
 	uint8_t *families;
 	uint8_t *spare;
 	uint32_t index;
+	uint32_t count;
+	uint32_t last;
+	uint32_t *places;
+	uint8_t family;
+	int copy;
 	int ignored;
 	int grouped;
 	int priority;
+	int usable;
+	int keep;
 	int status;
+
+	/* Decides whether the places of the parts are kept, which they are for a list that is not long. */
+	count = list->names->length;
+	keep = 0;
+	if (starts != NULL && count <= STYLE_STARTS_ROOM)
+		keep = 1;
+	if (starts != NULL)
+		starts->kept = keep;
+
+	/* Drops the earlier text unless its places were kept for as many declarations as there are now. */
+	if (previous != NULL) {
+		usable = 1;
+		if (previous->changed >= count)
+			usable = 0;
+		else if (previous->starts->length <= count)
+			usable = 0;
+		else if (!vm_value_is_int32(previous->starts->elements[count]))
+			usable = 0;
+		else if ((uint32_t)vm_value_as_int32(previous->starts->elements[count]) != previous->text->length)
+			usable = 0;
+		if (!usable)
+			previous = NULL;
+	}
 
 	/* The declarations a shorthand has put together are not written again, and the names that may be a shorthand's longhands are known (a long list needs room of its own). */
 	if (lossy == NULL)
@@ -1683,11 +1811,40 @@ style_serialize(
 	for (index = 0; index < list->names->length; index++)
 		families[index] = style_name_family((const struct vm_string *)vm_value_as_cell(list->names->elements[index]));
 
-	/* Each declaration. */
+	/* Writes each declaration, taking the ones that cannot have changed from the earlier text. */
+	family = STYLE_FAMILY_NONE;
+	if (previous != NULL)
+		family = families[previous->changed];
 	status = 0;
 	for (index = 0; index < list->names->length && status == 0; index++) {
+		/* Notes where this declaration's part starts. */
+		if (keep)
+			starts->at[index] = (uint32_t)units->length;
 		if (consumed[index])
 			continue;
+
+		/* Copies the declarations that are not of the changed one's family as they were written before. */
+		copy = 0;
+		if (previous != NULL && index != previous->changed) {
+			if (family == STYLE_FAMILY_NONE)
+				copy = 1;
+			else if (families[index] != family)
+				copy = 1;
+		}
+		if (copy) {
+			last = index + 1U;
+			while (last < count && last != previous->changed) {
+				if (family != STYLE_FAMILY_NONE && families[last] == family)
+					break;
+				last++;
+			}
+			places = NULL;
+			if (keep)
+				places = starts->at;
+			status = style_append_previous(units, previous, index, last, places);
+			index = last - 1U;
+			continue;
+		}
 		name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
 		value = (struct vm_string *)vm_value_as_cell(list->values->elements[index]);
 		priority = vm_to_boolean(list->priorities->elements[index]);
@@ -1721,6 +1878,10 @@ style_serialize(
 		if (status == 0)
 			status = wb_units_append(units, &semicolon, 1);
 	}
+
+	/* Notes where the text ends, which is where the part of the last declaration ends. */
+	if (keep)
+		starts->at[count] = (uint32_t)units->length;
 	free(spare);
 
 	/* A failure to grow the text. */
@@ -1728,6 +1889,96 @@ style_serialize(
 		return status;
 
 	/* Succeeded: the text. */
+	return 0;
+}
+
+/*
+ * Appends the parts of declarations (first to before last) in the text
+ * declarations were last written as, after a space unless they are the
+ * first of the new text, and tells where the parts of the declarations
+ * after the first start in it (starts, when given).
+ */
+static int
+style_append_previous(
+	struct wb_units *units,
+	const struct style_previous *previous,
+	uint32_t first,
+	uint32_t last,
+	uint32_t *starts)
+{
+	static const uint16_t space = ' ';
+	const unsigned char *narrow;
+	const uint16_t *wide;
+	uint32_t start;
+	uint32_t end;
+	uint32_t place;
+	uint32_t at;
+	uint16_t unit;
+	size_t mark;
+	size_t base;
+	int status;
+
+	/* Finds the parts in the earlier text. */
+	start = (uint32_t)vm_value_as_int32(previous->starts->elements[first]);
+	end = (uint32_t)vm_value_as_int32(previous->starts->elements[last]);
+	if (end > previous->text->length)
+		return EINVAL;
+	if (start > end)
+		return EINVAL;
+
+	/* Reads the earlier text as it is stored. */
+	wide = NULL;
+	narrow = NULL;
+	if ((previous->text->flags & VM_STRING_WIDE) != 0)
+		wide = vm_string_units(previous->text);
+	else
+		narrow = vm_string_latin1(previous->text);
+
+	/* Leaves out the space that came before the parts. */
+	if (start < end) {
+		if (wide != NULL)
+			unit = wide[start];
+		else
+			unit = narrow[start];
+		if (unit == ' ')
+			start++;
+	}
+
+	/* Puts a space before the parts, unless they are the first or say nothing. */
+	mark = units->length;
+	if (start != end && mark != 0) {
+		status = wb_units_append(units, &space, 1);
+		if (status != 0)
+			return status;
+	}
+	base = units->length;
+
+	/* Copies their characters. */
+	if (wide != NULL) {
+		status = wb_units_append(units, wide + start, end - start);
+		if (status != 0)
+			return status;
+	} else {
+		status = wb_units_reserve(units, end - start);
+		if (status != 0)
+			return status;
+
+		for (at = start; at < end; at++)
+			units->data[units->length++] = narrow[at];
+	}
+
+	/* Tells where the later parts start (an empty part before the first that says something is at the space). */
+	if (starts != NULL) {
+		for (at = first + 1U; at < last; at++) {
+			place = (uint32_t)vm_value_as_int32(previous->starts->elements[at]);
+			if (place <= start)
+				starts[at] = (uint32_t)mark;
+			else
+				starts[at] = (uint32_t)(base + (place - start));
+		}
+	}
+
+	/* Succeeded: the parts are in the new text. */
 	return 0;
 }
 
@@ -1770,7 +2021,13 @@ style_set(
 	int important)
 {
 	struct style_list list;
+	struct style_previous previous;
+	const struct style_previous *earlier;
+	struct style_starts starts;
 	const struct style_expansion *expansion;
+	const struct vm_string *kept_text;
+	const struct vm_object *kept_starts;
+	struct vm_object *cache;
 	struct vm_string *written;
 	struct vm_cell *roots[2];
 	uint32_t index;
@@ -1782,6 +2039,8 @@ style_set(
 	int present;
 	int read_exact;
 	int exact;
+	int untouched;
+	int kept;
 	int valid;
 	int whole;
 	int changed;
@@ -1856,8 +2115,34 @@ style_set(
 		goto roots_cleanup;
 	length = list.names->length;
 	exact = read_exact;
+
+	/*
+	 * Finds the text these very declarations were last written as, which
+	 * the element keeps with the places of their parts when it can.
+	 */
+	previous.text = NULL;
+	kept_text = NULL;
+	kept_starts = NULL;
+	cache = element->inline_style_cache;
+	kept = 0;
+	if (key != VM_VALUE_NULL && cache != NULL) {
+		if (cache->elements[6] != key)
+			kept = 0;
+		else if (cache->elements[1] != vm_value_cell(list.names))
+			kept = 0;
+		else
+			kept = vm_value_is_object(cache->elements[5]);
+	}
+	if (kept) {
+		kept_text = (const struct vm_string *)vm_value_as_cell(key);
+		kept_starts = (const struct vm_object *)vm_value_as_cell(cache->elements[5]);
+	}
+
+	/* Tells whether the declaration set is the only thing that changes (the other changes are written whole). */
+	untouched = 1;
 	if (vm_string_equal_ascii(name, "text-decoration")) {
-		/* A later shorthand replaces all four earlier longhand values. */
+		/* A later shorthand replaces all four earlier longhand values, so more than this declaration changes. */
+		untouched = 0;
 		index = 0U;
 		while (index < list.names->length) {
 			struct vm_string *earlier;
@@ -1874,6 +2159,7 @@ style_set(
 	}
 	if (style_decoration_longhand(name)) {
 		exact = 0;
+		untouched = 0;
 		status = style_decoration_expand(realm, &list);
 		if (status != 0)
 			goto cleanup;
@@ -1889,12 +2175,15 @@ style_set(
 		goto cleanup;
 	if (expanded)
 		exact = 0;
-	if (expanded || present)
+	if (expanded || present) {
 		length = UINT32_MAX;
+		untouched = 0;
+	}
 
 	/* A shorthand takes the place of its longhands, or of the declarations it covers when its value stays whole. */
 	expansion = style_expansion_of(name);
 	if (expansion != NULL) {
+		untouched = 0;
 		status = style_set_shorthand(realm, &list, expansion, important, value, &whole, &changed);
 		if (status != 0)
 			goto cleanup;
@@ -1902,7 +2191,7 @@ style_set(
 			/* Longhands in place of the value change nothing when they already have it. */
 			if (!changed) {
 				if (key != VM_VALUE_NULL)
-					(void)style_cache_store(realm, element, &list, key, read_exact);
+					(void)style_cache_store(realm, element, &list, key, read_exact, NULL);
 				goto cleanup;
 			}
 			goto write;
@@ -1922,7 +2211,7 @@ style_set(
 		}
 		if (later == length) {
 			if (key != VM_VALUE_NULL)
-				(void)style_cache_store(realm, element, &list, key, read_exact);
+				(void)style_cache_store(realm, element, &list, key, read_exact, NULL);
 			goto cleanup;
 		}
 	}
@@ -1946,17 +2235,28 @@ style_set(
 			}
 
 			/* A later declaration of it. */
+			untouched = 0;
 			status = style_list_remove_at(realm, &list, later);
 			if (status != 0)
 				goto cleanup;
+		}
+
+		/* Nothing but this declaration has changed since the declarations were last written. */
+		if (untouched && kept_text != NULL) {
+			previous.text = kept_text;
+			previous.starts = kept_starts;
+			previous.changed = index;
 		}
 	}
 
 write:
 	/* Succeeded: the attribute holds the declarations, which the element keeps unless another change came in between. */
-	status = style_write(realm, element, &list, &written, &readback);
+	earlier = NULL;
+	if (previous.text != NULL)
+		earlier = &previous;
+	status = style_write(realm, element, &list, earlier, &starts, &written, &readback);
 	if (status == 0 && exact && readback && element->inline_style_source == written)
-		(void)style_cache_store(realm, element, &list, vm_value_cell(written), 1);
+		(void)style_cache_store(realm, element, &list, vm_value_cell(written), 1, &starts);
 
 cleanup:
 	/* The serialized attribute now owns the values; no caller root remains. */
@@ -1987,6 +2287,7 @@ style_remove(
 	vm_value *old_value)
 {
 	struct style_list list;
+	struct style_starts starts;
 	const struct style_expansion *expansion;
 	struct vm_cell *old_root;
 	struct vm_string *value;
@@ -2081,14 +2382,14 @@ style_remove(
 	/* Nothing removed leaves the attribute as it is, and the declarations (if they were not split) what the element keeps. */
 	if (!removed) {
 		if (!expanded && key != VM_VALUE_NULL)
-			(void)style_cache_store(realm, element, &list, key, exact);
+			(void)style_cache_store(realm, element, &list, key, exact, NULL);
 		goto cleanup;
 	}
 
 	/* Succeeded: the attribute holds the rest, which the element keeps unless another change came in between. */
-	status = style_write(realm, element, &list, &written, &readback);
+	status = style_write(realm, element, &list, NULL, &starts, &written, &readback);
 	if (status == 0 && exact && readback && !expanded && element->inline_style_source == written)
-		(void)style_cache_store(realm, element, &list, vm_value_cell(written), 1);
+		(void)style_cache_store(realm, element, &list, vm_value_cell(written), 1, &starts);
 
 cleanup:
 	/* The caller receives a value after the transient list is no longer used. */
@@ -2441,7 +2742,15 @@ static int
 style_factor_name(
 	const struct vm_string *name)
 {
+	uint16_t first;
 	int same;
+
+	/* Refuses at once a name that cannot be one: they are 9 or 11 characters long and start with an 'f'. */
+	if (name->length != 9U && name->length != 11U)
+		return 0;
+	first = vm_string_at(name, 0);
+	if (first != 'f')
+		return 0;
 
 	/* The grow factor has one nonnegative numeric component. */
 	same = vm_string_equal_ascii(name, "flex-grow");
@@ -3514,18 +3823,6 @@ style_expansion_member(
 	style_probe_set(&probe, name);
 	return style_probe_member(expansion, &probe);
 }
-
-/* The families of shorthands: those whose longhands start alike (a name in none is no longhand of a shorthand). */
-enum style_family {
-	STYLE_FAMILY_NONE,
-	STYLE_FAMILY_BORDER,
-	STYLE_FAMILY_MARGIN,
-	STYLE_FAMILY_PADDING,
-	STYLE_FAMILY_INSET,
-	STYLE_FAMILY_OUTLINE,
-	STYLE_FAMILY_OVERFLOW,
-	STYLE_FAMILY_GAP
-};
 
 /* Tells whether characters begin with a prefix (the prefix is a string literal). */
 #define STYLE_BYTES_START(bytes, length, prefix) \
@@ -5313,7 +5610,7 @@ style_css_text_get(
 
 	/* Their text. */
 	wb_units_init(&units);
-	status = style_serialize(realm, &list, 1, &units, NULL);
+	status = style_serialize(realm, &list, 1, &units, NULL, NULL, NULL);
 	style_list_release(realm, &list);
 	if (status != 0) {
 		wb_units_release(&units);
@@ -5343,6 +5640,7 @@ style_css_text_set(
 	struct dom_element *element;
 	struct style_list given;
 	struct style_list kept;
+	struct style_starts starts;
 	struct vm_string *text;
 	struct vm_string *written;
 	struct vm_string *name;
@@ -5408,9 +5706,9 @@ style_css_text_set(
 	}
 
 	/* Succeeded: the attribute holds them. */
-	status = style_write(realm, element, &kept, &written, &readback);
+	status = style_write(realm, element, &kept, NULL, &starts, &written, &readback);
 	if (status == 0 && clean && readback && element->inline_style_source == written)
-		(void)style_cache_store(realm, element, &kept, vm_value_cell(written), 1);
+		(void)style_cache_store(realm, element, &kept, vm_value_cell(written), 1, &starts);
 
 cleanup:
 	/* Each temporary list and converted input leaves the root set. */

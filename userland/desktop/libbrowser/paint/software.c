@@ -2798,6 +2798,7 @@ software_text(
 	int row;
 	int pixel_x;
 	int pixel_y;
+	int turned;
 	int u;
 	int v;
 	size_t index;
@@ -2834,8 +2835,14 @@ software_text(
 		if (glyph.width <= 0 || glyph.height <= 0)
 			continue;
 
-		/* The box's top left, from the pen and the baseline. */
-		if (item->vertical == 2) {
+		/* The box's top left, from the pen and the baseline; an upright glyph is centred on the em box's middle, its em box in the middle of its advance. */
+		turned = item->vertical == 2 || (item->vertical == 1 && !TEXT_GLYPH_IS_UPRIGHT(item->glyphs[index].code_point));
+		if (item->vertical == 1 && !turned) {
+			origin_x = (int)floorf(layout_to_px(item->x + item->middle - glyph.advance_units / 2) + 0.5f) + glyph.left;
+			origin_y = (int)floorf(layout_to_px(item->y - scroll_y + item->glyphs[index].x +
+			    (glyph.advance_units - (layout_unit)(item->font.size * 64.0f + 0.5f)) / 2 +
+			    text_upright_top(text, &item->font, glyph.face)) + 0.5f) - glyph.top;
+		} else if (item->vertical == 2) {
 			origin_x = (int)floorf(layout_to_px(item->x) + 0.5f) - glyph.top;
 			origin_y = (int)floorf(layout_to_px(item->y - scroll_y - item->glyphs[index].x) + 0.5f) - glyph.left - glyph.width;
 		} else if (item->vertical) {
@@ -2848,7 +2855,7 @@ software_text(
 		}
 
 		/* A glyph whose box lies outside the clip draws nothing, and its bitmap is not drawn. */
-		if (item->vertical) {
+		if (turned) {
 			box_right = origin_x + glyph.height;
 			box_bottom = origin_y + glyph.width;
 		} else {
@@ -2871,10 +2878,10 @@ software_text(
 			for (column = 0; column < glyph.width; column++) {
 				pixel_x = origin_x + column;
 				pixel_y = origin_y + row;
-				if (item->vertical == 2) {
+				if (turned && item->vertical == 2) {
 					pixel_x = origin_x + row;
 					pixel_y = origin_y + glyph.width - 1 - column;
-				} else if (item->vertical) {
+				} else if (turned) {
 					pixel_x = origin_x + glyph.height - 1 - row;
 					pixel_y = origin_y + column;
 				}

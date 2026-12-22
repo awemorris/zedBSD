@@ -719,9 +719,9 @@ test_a64_emit_far_branches(void)
 		"\tret",
 		NULL
 	};
+	/* The branch to the next block and the jump over it become the opposite branch to block 3. */
 	static const char *const table_near_tail[] = {
-		"\tb.eq\t.L@F.2",
-		"\tb\t.L@F.3",
+		"\tb.ne\t.L@F.3",
 		".L@F.2:",
 		"\tret",
 		".L@F.3:",
@@ -729,10 +729,9 @@ test_a64_emit_far_branches(void)
 		NULL
 	};
 	static const char *const table_far_tail[] = {
-		"\tb.ne\t.L@F.c0",
-		"\tb\t.L@F.2",
-		".L@F.c0:",
+		"\tb.eq\t.L@F.c0",
 		"\tb\t.L@F.3",
+		".L@F.c0:",
 		".L@F.2:",
 		"\tret",
 		".L@F.3:",

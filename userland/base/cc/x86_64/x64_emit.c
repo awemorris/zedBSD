@@ -92,6 +92,7 @@ static const char *x64_join_mnemonic(const char *base, const char *suffix_first,
 static void x64_emit_number(struct zc_buf *out, int64_t value);
 static void x64_emit_register(struct zc_buf *out, cg_reg reg, unsigned size);
 static void x64_emit_reversed(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out);
+static int x64_jumps_to(const struct cg_inst *inst, uint32_t target);
 static void x64_emit_tls_call(const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out);
 
 /*
@@ -99,6 +100,10 @@ static void x64_emit_tls_call(const struct ir_module *module, const struct cg_in
  *
  * Every block gets a label, the entry block too.  A table jump is followed in
  * its block by the entries of its table, which are written with it as data.
+ * A jump to the block that follows is left out, and a block that ends in a
+ * conditional jump to the block that follows and a jump elsewhere ends in
+ * the opposite conditional jump instead (the condition codes come in pairs
+ * that differ in their lowest bit).
  */
 void
 x64_emit_body(
@@ -108,6 +113,8 @@ x64_emit_body(
 {
 	const struct cg_block *block;
 	const struct cg_inst *inst;
+	const struct cg_inst *next;
+	struct cg_inst inverted;
 	uint32_t func_symbol;
 	uint32_t block_number;
 	uint32_t inst_number;
@@ -139,9 +146,52 @@ x64_emit_body(
 				continue;
 			}
 
+			/* A jump to the block that follows, at the end of its block, falls through. */
+			if (inst->opcode == X64_JMP && inst_number + 1 == cg_inst_count(block) && x64_jumps_to(inst, block_number + 1))
+				continue;
+
+			/* A conditional jump to the block that follows, before a jump elsewhere, becomes the opposite conditional jump to that place. */
+			if (inst->opcode == X64_JCC && inst_number + 2 == cg_inst_count(block) && x64_jumps_to(inst, block_number + 1)) {
+				next = cg_inst_at(block, inst_number + 1);
+				if (next->opcode == X64_JMP && next->op[0].kind == CG_OPD_BLOCK) {
+					inverted = *inst;
+					inverted.op[0].u.imm = (int64_t)(((unsigned)inst->op[0].u.imm & 15U) ^ 1U);
+					inverted.op[1] = next->op[0];
+					x64_emit_inst(func, module, &inverted, out);
+					inst_number++;
+					continue;
+				}
+			}
+
 			x64_emit_inst(func, module, inst, out);
 		}
 	}
+}
+
+/*
+ * Tells whether inst is a direct jump, conditional or not, to the block numbered target.
+ */
+static int
+x64_jumps_to(
+	const struct cg_inst *inst,
+	uint32_t target)
+{
+	const struct cg_operand *operand;
+
+	/* The block is the only operand of a jump and the second of a conditional jump. */
+	if (inst->opcode == X64_JMP)
+		operand = &inst->op[0];
+	else if (inst->opcode == X64_JCC)
+		operand = &inst->op[1];
+	else
+		return 0;
+
+	/* An indirect jump has no block. */
+	if (operand->kind != CG_OPD_BLOCK)
+		return 0;
+
+	/* Succeeded: the jump goes to the block or elsewhere. */
+	return operand->u.block == target;
 }
 
 /*

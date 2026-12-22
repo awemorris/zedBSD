@@ -493,9 +493,9 @@ parse_options(
 		}
 
 		/* Configures GC graduate space size. */
-		match = strncmp(argv[i], "--gc-graduate-size=", 21);
+		match = strncmp(argv[i], "--gc-graduate-size=", 19);
 		if (match == 0) {
-			config.gc_graduate_size = (size_t)atoi(argv[i] + 21);
+			config.gc_graduate_size = (size_t)atoi(argv[i] + 19);
 			file_arg++;
 			continue;
 		}
@@ -509,9 +509,9 @@ parse_options(
 		}
 
 		/* Configures the large-object promotion threshold. */
-		match = strncmp(argv[i], "--gc-lop-threshold=", 18);
+		match = strncmp(argv[i], "--gc-lop-threshold=", 19);
 		if (match == 0) {
-			config.gc_lop_threshold = (size_t)atoi(argv[i] + 18);
+			config.gc_lop_threshold = (size_t)atoi(argv[i] + 19);
 			file_arg++;
 			continue;
 		}

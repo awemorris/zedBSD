@@ -721,11 +721,15 @@ bounds_put(
 	layout_unit descent;
 	layout_unit above;
 	layout_unit shift;
+	layout_unit dx;
 	size_t item;
 	int pass;
 	int seen;
 
-	/* The baseline the box is on: that of its text, else of its edges, else the line's when nothing around it moves it. */
+	/*
+	 * The baseline the box is on: that of its text, else of its edges, else the line's when nothing around it moves it
+	 * (moved by the relative offsets of the box and the inline boxes around it, as its pieces are).
+	 */
 	seen = 0;
 	shift = 0;
 	if (band != NULL && layout_inline_split(band))
@@ -748,6 +752,8 @@ bounds_put(
 				if (up->style->vertical_align != CSS_VALIGN_BASELINE)
 					seen = 0;
 			}
+			if (seen)
+				layout_inline_offset(band, block, &dx, &shift);
 		}
 		if (seen) {
 			layout_strut(tree, band->style, &ascent, &descent, &above);

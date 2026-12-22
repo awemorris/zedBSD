@@ -57,6 +57,22 @@
 #endif
 
 /*
+ * Build-time overrides of the region sizes.
+ */
+#if defined(NOCT_GC_NURSERY_SIZE)
+#undef RT_GC_DEFAULT_NURSERY_SIZE
+#define RT_GC_DEFAULT_NURSERY_SIZE		(NOCT_GC_NURSERY_SIZE)
+#endif
+#if defined(NOCT_GC_GRADUATE_SIZE)
+#undef RT_GC_DEFAULT_GRADUATE_SIZE
+#define RT_GC_DEFAULT_GRADUATE_SIZE		(NOCT_GC_GRADUATE_SIZE)
+#endif
+#if defined(NOCT_GC_TENURE_SIZE)
+#undef RT_GC_DEFAULT_TENURE_SIZE
+#define RT_GC_DEFAULT_TENURE_SIZE		(NOCT_GC_TENURE_SIZE)
+#endif
+
+/*
  * Large Object Promotion Threshold: A new object that has a size
  * beyond this value will be allocated directly in the tenure region.
  */
@@ -157,10 +173,18 @@ struct rt_gc_info {
 	size_t work_cap;
 	size_t work_top;
 
-	/* Objects promoted to tenure region during the current young collection. */
-	struct rt_gc_object **promoted;
-	size_t promoted_cap;
-	size_t promoted_top;
+	/*
+	 * Set when a young collection could not grow the worklist and
+	 * dropped a slot; the collection rescans the reached containers.
+	 */
+	bool work_overflow;
+
+	/*
+	 * Set when the survivors of the young generation do not fit in
+	 * the free space; young collections are skipped until an old
+	 * collection completes.
+	 */
+	bool young_gc_deferred;
 };
 
 /*

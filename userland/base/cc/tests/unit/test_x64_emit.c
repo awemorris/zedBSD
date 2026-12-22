@@ -408,7 +408,7 @@ test_emit_rip_got_plt(void)
 		"\tcall\t*%r11",
 		"\tcall\t*8(%rbx)",
 		"\tcall\t*g@GOTPCREL(%rip)",
-		"\tjmp\t.L2.1",
+		"\tjmp\t.L2.0",
 		".L2.1:",
 		"\tjne\t.L2.0",
 		"\tret",
@@ -443,8 +443,8 @@ test_emit_rip_got_plt(void)
 	add2(block, X64_CALL, cg_opd_mem(X64_RBX, CG_REG_NONE, 1, 8, 8), cg_opd_imm(0, 8));
 	add2(block, X64_CALL, cg_opd_symmem(fx.call_symbol + 1, 0, CG_REF_GOT, 8), cg_opd_imm(0, 8));
 
-	/* Branches name blocks by their labels; the second operand of the conditional one is the target. */
-	add1(block, X64_JMP, cg_opd_block(1));
+	/* Branches name blocks by their labels; the second operand of the conditional one is the target (a jump to the next block would fall through). */
+	add1(block, X64_JMP, cg_opd_block(0));
 	block = cg_block_new(&fx.func);
 	add2(block, X64_JCC, cg_opd_imm(X64_CC_NE, 4), cg_opd_block(0));
 	add1(block, X64_RET, cg_opd_imm(0, 4));
@@ -912,6 +912,47 @@ test_emit_block_labels(void)
 	fixture_close(&fx);
 }
 
+/* Checks that a jump to the next block falls through and that a conditional jump to it before a jump elsewhere is inverted. */
+static void
+test_emit_fall_through(void)
+{
+	static const char *const expected[] = {
+		".L2.0:",
+		"\tcmpl\t$2, %eax",
+		"\tjbe\t.L2.2",
+		".L2.1:",
+		"\tjne\t.L2.0",
+		"\tjmp\t.L2.3",
+		".L2.2:",
+		".L2.3:",
+		"\tret",
+		NULL
+	};
+	struct emit_fixture fx;
+	struct cg_block *block;
+
+	fixture_open(&fx);
+
+	/* A conditional jump to the next block and a jump to a later one: the opposite condition jumps to the later one. */
+	block = cg_block_new(&fx.func);
+	add2(block, X64_CMP, cg_opd_reg(X64_RAX, 4), cg_opd_imm(2, 4));
+	add2(block, X64_JCC, cg_opd_imm(X64_CC_A, 4), cg_opd_block(1));
+	add1(block, X64_JMP, cg_opd_block(2));
+
+	/* A conditional jump elsewhere stays, and so does the jump after it to a block that does not follow. */
+	block = cg_block_new(&fx.func);
+	add2(block, X64_JCC, cg_opd_imm(X64_CC_NE, 4), cg_opd_block(0));
+	add1(block, X64_JMP, cg_opd_block(3));
+
+	/* A jump to the next block is left out. */
+	block = cg_block_new(&fx.func);
+	add1(block, X64_JMP, cg_opd_block(3));
+	block = cg_block_new(&fx.func);
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	expect_text("fall through", &fx, expected);
+	fixture_close(&fx);
+}
+
 /* Checks emit c17 forms. */
 static void
 test_emit_c17_forms(void)
@@ -1007,6 +1048,7 @@ main(void)
 	test_emit_zext32_and_zero();
 	test_emit_jump_table();
 	test_emit_block_labels();
+	test_emit_fall_through();
 	test_emit_c17_forms();
 
 	/* Prints the summary line the test runner reads. */
