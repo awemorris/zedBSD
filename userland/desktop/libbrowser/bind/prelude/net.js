@@ -44,18 +44,31 @@
   var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);
   var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),
       EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);
-  // The event handlers (onload and the like) that XMLHttpRequest and FileReader call themselves (fire below), by object and type: each
-  // is { f: the function, t: native.incumbent() of the script that set it }, and fire calls f with that script's realm as the
-  // incumbent (HTML's callback context), as the browser calls the handlers of its own objects.
+  // The event handlers (onload and the like) of XMLHttpRequest and FileReader, by object and type: each is { f: the function,
+  // t: native.incumbent() of the script that set it, l: the listener that calls f with that script's realm as the incumbent (HTML's
+  // callback context) }. The listener is added where the handler was first set, so it runs in its place among the other listeners;
+  // a new value keeps the place, and null takes the listener away (the next value is added at the end).
   var OWN_HANDLERS = new WeakMap(), OBJECT_CREATE = Object.create, WEAK_MAP_GET = Function.prototype.call.bind(WeakMap.prototype.get), WEAK_MAP_SET = Function.prototype.call.bind(WeakMap.prototype.set);
   function ownHandlers(proto, types) {
     types.forEach(function (type) {
       OBJECT_DEFINE_PROPERTY(proto, 'on' + type, { __proto__: null,
         get: function () { var all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type]; return h ? h.f : null; },
         set: function (v) {
-          var all = WEAK_MAP_GET(OWN_HANDLERS, this);
+          var self = this, all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type];
+          if (typeof v !== 'function' && (typeof v !== 'object' || v === null)) v = null;
+          if (v === null) {
+            if (h) { EVENT_TARGET_REMOVE(this, type, h.l); all[type] = null; }
+            return;
+          }
+          if (h) { h.f = v; h.t = native.incumbent(); return; }
+          h = { f: v, t: native.incumbent(), l: null };
+          h.l = function (e) {
+            if (typeof h.f !== 'function') return;
+            if (native.callAs(h.t, h.f, self, e) === false) e.preventDefault();
+          };
+          EVENT_TARGET_ADD(this, type, h.l);
           if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(OWN_HANDLERS, this, all); }
-          all[type] = typeof v === 'function' || (typeof v === 'object' && v !== null) ? { f: v, t: native.incumbent() } : null;
+          all[type] = h;
         },
         configurable: true, enumerable: true
       });
@@ -1045,10 +1058,6 @@
     var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : total === undefined ?
       new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded }) :
       new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total, lengthComputable: total > 0 });
-    var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];
-    if (h && typeof h.f === 'function') {
-      try { native.callAs(h.t, h.f, target, ev); } catch (e) { SET_TIMEOUT(function () { throw e; }, 0); }
-    }
     EVENT_TARGET_DISPATCH(target, ev);
   }
   function setState(xhr, state) {
