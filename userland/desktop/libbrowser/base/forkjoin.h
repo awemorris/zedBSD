@@ -98,7 +98,11 @@ unsigned wb_fork_idle(void);
  * of it runs a task, measured on the first call (a few empty groups) and
  * kept.  A measure made while the pool was busy (too few answers) is not
  * kept: the call reports what it saw and a later call (not within 100 ms)
- * measures again, up to four measures; the fourth is kept whatever it saw.
+ * measures again.  From the fourth measure that was not kept on, the
+ * smallest sample the measures saw is kept when it is at most 1 ms; a larger
+ * one is reported and measured again 10 s later, and when no measure saw a
+ * sample at all, the 2 ms a measure gives up after is reported and the next
+ * measure waits twice as long as the last one did (from 100 ms up to 1.6 s).
  * Reports 0 when the pool has no thread.
  */
 uint64_t wb_fork_wake_cost(void);

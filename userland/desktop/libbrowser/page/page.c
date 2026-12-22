@@ -6011,11 +6011,13 @@ page_gather_styles(
 	int error;
 
 	/*
-	 * What the layout learned of the time of this document's styles goes on to the new engine while the sheets are the
-	 * ones the last engine was made with (a sheet that came or went changes it, and the new engine learns it again).
+	 * What the layout learned of the time of this document's styles goes on to the new engine while its CSS may be the
+	 * last engine's: no fetched sheet arrived since that engine was made (the count of the sheets that came), and no change
+	 * since may have changed the set of sheets (a sheet that went, a style or link element put in, taken out or edited).
+	 * Otherwise the new engine learns it again.
 	 */
 	carried = 0;
-	if (page->css != NULL && page->styled_sheets == page->sheets_generation) {
+	if (page->css != NULL && page->styled_sheets == page->sheets_generation && !dom_change_needs_sheets(page->document)) {
 		memo = *css_engine_ahead_memo(page->css);
 		carried = 1;
 	}

@@ -697,7 +697,7 @@ ahead_walk(
 			ahead->gain_ns = gain;
 			if (gain <= 0 || ahead->env.gate == LAYOUT_GATE_SKIP) {
 				ahead->counts.skip_gain++;
-				return;
+				goto out;
 			}
 		}
 
@@ -720,11 +720,11 @@ ahead_walk(
 			if (gated) {
 				if ((uint64_t)gain * drops < least) {
 					ahead->counts.skip_small++;
-					return;
+					goto out;
 				}
 			} else if (drops * ahead->kappa < least) {
 				ahead->counts.skip_small++;
-				return;
+				goto out;
 			}
 		}
 	}
@@ -735,7 +735,7 @@ ahead_walk(
 	ahead->arena_used = 1;
 	ahead->table = calloc(AHEAD_TABLE_INITIAL, sizeof(*ahead->table));
 	if (ahead->table == NULL)
-		return;
+		goto out;
 	ahead->capacity = AHEAD_TABLE_INITIAL;
 
 	/* The root's own slot: its children are computed from the style the pass gave them. */
@@ -864,6 +864,9 @@ done:
 		ahead->counts.atom_locks += css_atom_locks() - atoms_before;
 	}
 	ahead->counts.us += wb_stats_now_us() - began;
+
+	/* Every way out of the walk: whether the pass now hands the styles to the engine as they are asked for. */
+out:
 	ahead_direct_update(ahead);
 }
 
@@ -978,6 +981,14 @@ layout_ahead_compute(
 			if (parent == NULL && ahead->mode != LAYOUT_AHEAD_OFF)
 				ahead->counts.unvisited++;
 		}
+
+		/*
+		 * A parallel build that computes nothing ahead (its walk was skipped, or has not begun) times some of the engine's
+		 * own styles all the same: what they take keeps the memo the gain is figured from that of this page, not only of
+		 * the pilot that once measured it.
+		 */
+		if (ahead->mode == LAYOUT_AHEAD_PARALLEL && ahead->fresh && parent != NULL)
+			return ahead_own_compute(ahead, css, element, parent, style);
 		return css_engine_compute(css, element, parent, style);
 	}
 
