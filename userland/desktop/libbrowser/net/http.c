@@ -1710,10 +1710,10 @@ net_http_peek_caching(
 		if (found)
 			http_cache_control(value, value_length, &control);
 
-		/* An ETag. */
+		/* An ETag that is not empty (the last one counts, as the parse keeps the last). */
 		found = http_header_value(line, line_length, "etag", &value, &value_length);
 		if (found)
-			caching->etag = 1;
+			caching->etag = value_length != 0;
 
 		/* The length of the body. */
 		found = http_header_value(line, line_length, "content-length", &value, &value_length);

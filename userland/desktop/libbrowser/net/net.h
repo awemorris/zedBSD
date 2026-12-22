@@ -238,8 +238,9 @@ struct net_http_framing {
 /*
  * What a response's header lines say of its caching, read before its body
  * comes (net_http_peek_caching): the status, Cache-Control's max-age (-1
- * when not given), no-store and no-cache, whether it has an ETag, whether
- * Vary names *, and its Content-Length when it gives one (has_length).
+ * when not given), no-store and no-cache, whether it has an ETag that is
+ * not empty, whether Vary names *, and its Content-Length when it gives
+ * one (has_length).
  */
 struct net_http_caching {
 	int status;

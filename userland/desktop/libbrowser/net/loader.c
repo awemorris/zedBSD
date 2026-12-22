@@ -150,7 +150,7 @@ static struct net_request *loader_leader(struct net_request *request);
 static void loader_release_followers(struct net_request *leader, int how);
 static int loader_follow_over(const struct net_request *request, uint64_t now, uint64_t *until);
 static void loader_follow_check(struct net_loader *loader, uint64_t now);
-static int loader_answer_unkept(const struct net_http_caching *caching);
+static int loader_answer_unkept(const struct net_http_caching *caching, int validating);
 static void loader_reap(struct net_loader *loader);
 static void loader_free(struct net_request *request);
 static int loader_retry(struct net_request *request);
@@ -3274,15 +3274,18 @@ loader_release_followers(
  * it could not take it from the cache at its end: what loader_cache_store
  * does not keep (not a 200, no-store, no max-age above 0 and no ETag,
  * Vary: *, larger than LOADER_CACHE_MAX by its Content-Length) and what
- * loader_begin does not take as it is (no-cache, max-age=0).  A 304 (the
- * kept entry revalidated) says nothing yet.
+ * loader_begin does not take as it is (no-cache, max-age=0).  A 304 to a
+ * request that revalidates a kept entry (validating) says nothing yet; one
+ * to a request that does not (the script's own conditional lines) is not
+ * kept.
  */
 static int
 loader_answer_unkept(
-	const struct net_http_caching *caching)
+	const struct net_http_caching *caching,
+	int validating)
 {
 	if (caching->status == 304)
-		return 0;
+		return !validating;
 	if (caching->status != 200 || caching->no_store || caching->no_cache || caching->max_age == 0 || caching->vary_any)
 		return 1;
 	if (caching->max_age <= 0 && !caching->etag)
@@ -3310,15 +3313,16 @@ loader_heard(
 	if (error == 0 && caching.status < 200)
 		return;
 	request->heard = 1;
-	request->unkept = error != 0 || loader_answer_unkept(&caching);
+	request->unkept = error != 0 || loader_answer_unkept(&caching, request->validating != NULL);
 }
 
 /*
  * Tells whether a request that waits for another's answer goes on its own
  * now: the other's header lines said the cache will not keep the answer,
- * or it was asked and has not answered for LOADER_FOLLOW_WAIT since it was
- * asked or since this one began to wait (the later).  *until is when it
- * will, by the time alone (LOADER_NEVER when it will not).
+ * or, for a script's fetch (which may be a long poll; the other is of the
+ * same kind), it was asked and has not answered for LOADER_FOLLOW_WAIT
+ * since it was asked or since this one began to wait (the later).  *until
+ * is when it will, by the time alone (LOADER_NEVER when it will not).
  */
 static int
 loader_follow_over(
@@ -3329,12 +3333,12 @@ loader_follow_over(
 	const struct net_request *leader;
 	uint64_t since;
 
-	/* Not by the time while the other was not asked or has answered. */
+	/* Not by the time for other kinds, nor while the other was not asked or has answered. */
 	leader = request->awaits;
 	*until = LOADER_NEVER;
 	if (leader->unkept)
 		return 1;
-	if (leader->heard || leader->asked_at == 0)
+	if (request->kind != NET_FETCH_SCRIPT_API || leader->heard || leader->asked_at == 0)
 		return 0;
 	since = request->follow_since;
 	if (leader->asked_at > since)
@@ -3635,7 +3639,8 @@ loader_priority(
 /*
  * Starts the request that waits for the place and goes first, when the
  * place has room again: the one of the highest priority, and among those
- * the one that began to wait first; one that cannot start fails.
+ * the one that began to wait first; one that cannot start fails.  One that
+ * comes to wait for another's answer instead leaves the room to the next.
  */
 void
 loader_release_place(
@@ -3651,25 +3656,34 @@ loader_release_place(
 	if (key[0] == '\0' || loader->hold_release != 0)
 		return;
 
-	/* The request that goes first among those waiting for the place. */
-	first = NULL;
-	for (request = loader->requests; request != NULL; request = request->next) {
-		if (request->cancelled || request->state != LOADER_WAITING || request->awaits != NULL)
-			continue;
-		differs = strcmp(request->key, key);
-		if (differs != 0)
-			continue;
-		if (first == NULL || loader_priority(request) < loader_priority(first)
-		    || (loader_priority(request) == loader_priority(first) && request->wait_order < first->wait_order))
-			first = request;
-	}
+	for (;;) {
+		/* The request that goes first among those waiting for the place. */
+		first = NULL;
+		for (request = loader->requests; request != NULL; request = request->next) {
+			if (request->cancelled || request->state != LOADER_WAITING || request->awaits != NULL)
+				continue;
+			differs = strcmp(request->key, key);
+			if (differs != 0)
+				continue;
+			if (first == NULL || loader_priority(request) < loader_priority(first)
+			    || (loader_priority(request) == loader_priority(first) && request->wait_order < first->wait_order))
+				first = request;
+		}
 
-	/* It starts. */
-	if (first == NULL)
+		/* It starts; the end of one that cannot start frees the room again. */
+		if (first == NULL)
+			return;
+		error = loader_begin(first);
+		if (error != 0) {
+			loader_end(first, error);
+			return;
+		}
+
+		/* One that came to wait for another's answer leaves its room to the next. */
+		if (first->state == LOADER_WAITING && first->awaits != NULL)
+			continue;
 		return;
-	error = loader_begin(first);
-	if (error != 0)
-		loader_end(first, error);
+	}
 }
 
 /*

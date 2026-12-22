@@ -108,10 +108,11 @@
 #define LOADER_UNSHARED_FAILED	3
 
 /*
- * How long a request waits for the answer of another of the same URL that
- * was asked and has not answered with its header lines (a long poll, a
- * slow server), from when it began to wait or the other was asked, the
- * later: past it, it goes on its own (milliseconds).
+ * How long a script's fetch waits for the answer of another of the same
+ * URL that was asked and has not answered with its header lines (a long
+ * poll), from when it began to wait or the other was asked, the later:
+ * past it, it goes on its own (milliseconds).  Other kinds wait for the
+ * header lines however long they take.
  */
 #define LOADER_FOLLOW_WAIT	1500U
 
@@ -360,7 +361,9 @@ struct loader_entry {
  * and whether the script's own conditional lines make it say max-age=0
  * (conditional).  awaits is the request of the same URL whose answer it
  * waits for (loader_leader; the network thread's), NULL for none, and
- * unshared what that request's end left it: LOADER_UNSHARED_NONE (it may
+ * unshared what that request left it, at its end or before (its header
+ * lines said the cache will not keep its answer, or this one waited past
+ * LOADER_FOLLOW_WAIT; then always ALONE): LOADER_UNSHARED_NONE (it may
  * wait for another), LOADER_UNSHARED_ALONE (it goes on its own),
  * LOADER_UNSHARED_TAKE (on its own, the kept answer taken as it is unless
  * it asks to be validated each time) or LOADER_UNSHARED_FAILED (it fails as
