@@ -652,6 +652,23 @@ static const struct values_keyword values_display[] = {
 	{ NULL, 0 }
 };
 
+/*
+ * The inner display types that combine with an outer one, and the
+ * values the block and the inline pairs are (CSS Display 3 §2.1).
+ */
+static const struct {
+	const char *name;
+	int block;
+	int inline_value;
+} values_display_inner[] = {
+	{ "flow", CSS_DISPLAY_BLOCK, CSS_DISPLAY_INLINE },
+	{ "flow-root", CSS_DISPLAY_BLOCK, CSS_DISPLAY_INLINE_BLOCK },
+	{ "table", CSS_DISPLAY_TABLE, CSS_DISPLAY_INLINE_TABLE },
+	{ "flex", CSS_DISPLAY_FLEX, CSS_DISPLAY_INLINE_FLEX },
+	{ "grid", CSS_DISPLAY_GRID, CSS_DISPLAY_INLINE_GRID },
+	{ NULL, 0, 0 }
+};
+
 /* The keywords of border-collapse. */
 static const struct values_keyword values_border_collapse[] = {
 	{ "separate", 0 },
@@ -1471,6 +1488,7 @@ static const struct values_color values_colors[] = {
 static uint32_t values_name_step(uint32_t hash, uint32_t c);
 static void values_name_index(void *argument);
 static int values_keyword(const struct values_keyword *table, const struct css_token *token, int *value);
+static int values_display_words(const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_unit(const struct css_token *token, int *unit);
 static int values_length(const struct css_token *token, int allow_keywords, struct css_value *value);
 static int values_flex_basis(const struct css_token *token, struct css_value *value);
@@ -2930,6 +2948,69 @@ values_keyword(
 	return 0;
 }
 
+/*
+ * Reads display written as more than one keyword: an outer type (block
+ * or inline), an inner type, and list-item, each at most once and in any
+ * order.  list-item takes only a flow or flow-root inner type, and no
+ * inline one, which has no value here.
+ */
+static int
+values_display_words(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	size_t index;
+	size_t words;
+	int outer;
+	int inner;
+	int item;
+	int row;
+
+	/* Each word is one of the three parts, not seen before. */
+	outer = -1;
+	inner = -1;
+	item = 0;
+	words = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (tokens[index].type != CSS_TOKEN_IDENT)
+			return EINVAL;
+		words++;
+		if (outer < 0 && css_ident_equal(&tokens[index], "block"))
+			outer = 0;
+		else if (outer < 0 && css_ident_equal(&tokens[index], "inline"))
+			outer = 1;
+		else if (!item && css_ident_equal(&tokens[index], "list-item"))
+			item = 1;
+		else {
+			for (row = 0; values_display_inner[row].name != NULL; row++) {
+				if (css_ident_equal(&tokens[index], values_display_inner[row].name))
+					break;
+			}
+			if (inner >= 0 || values_display_inner[row].name == NULL)
+				return EINVAL;
+			inner = row;
+		}
+	}
+	if (words < 2U ||
+	    (item && (outer == 1 || inner > 1)))
+		return EINVAL;
+
+	/* The value the pair is, flow when no inner type is written. */
+	value->kind = CSS_VALUE_KEYWORD;
+	if (inner < 0)
+		inner = 0;
+	if (item)
+		value->keyword = CSS_DISPLAY_LIST_ITEM;
+	else if (outer == 1)
+		value->keyword = values_display_inner[inner].inline_value;
+	else
+		value->keyword = values_display_inner[inner].block;
+	return 0;
+}
+
 /* Looks a dimension's unit up; returns 1 and the unit when it is a length unit. */
 static int
 values_unit(
@@ -3970,6 +4051,11 @@ values_single(
 			value->number = 1;
 		return 0;
 	}
+
+	/* display also takes its multi-keyword forms. */
+	if (property == CSS_PROP_DISPLAY &&
+	    count > 1U)
+		return values_display_words(tokens, count, value);
 
 	/* The other properties take one token. */
 	if (count != 1)
