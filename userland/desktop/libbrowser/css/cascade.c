@@ -5426,8 +5426,9 @@ cascade_candidate_matches(
 
 /*
  * Tells whether an element matches a selector, for its style.  What the
- * selector asked of the places of elements among their siblings is recorded
- * on them (DOM_NODE_PLACE_*) only when the selector matches, or would match
+ * selector asked of the places of elements among their siblings, and the
+ * elements it asked a :has() of, are recorded on them (DOM_NODE_PLACE_*,
+ * DOM_NODE_HAS_ASKED) only when the selector matches, or would match
  * with other places: matched again as if every place were the one wanted
  * (positional pseudo-classes, :has() and a :not() that asks of places hold,
  * and a sibling joined by + or ~ is taken to match), it fails only when no
@@ -6187,6 +6188,9 @@ cascade_has(
 	const struct css_simple *simple)
 {
 	int matches;
+
+	/* The element is one a style may hang on the answer of (cascade_has_try looks for it). */
+	cascade_children_note(engine, element, DOM_NODE_HAS_ASKED);
 
 	/* What the elements it looks at ask of their places does not style them (a change among them is traced by cascade_has_invalidate). */
 	engine->children_quiet++;
@@ -7879,7 +7883,12 @@ cascade_has_anchor_may_match(
 	return 1;
 }
 
-/* Marks an element for a new style when it can match the compound a :has() is asked of; the budget of the change shrinks, and ENOSPC says it is spent. */
+/*
+ * Marks an element for a new style when a :has() was asked of it for a style (DOM_NODE_HAS_ASKED) and it can match the
+ * compound the :has() is asked of; the budget of the change shrinks, and ENOSPC says it is spent.  An element no :has()
+ * was asked of styles nothing by the answer: what may come to ask one there (a new subject below it, a class that makes
+ * a compound match) restyles those that ask, which ask it again then.
+ */
 static int
 cascade_has_try(
 	struct css_engine *engine,
@@ -7891,6 +7900,8 @@ cascade_has_try(
 	if (*budget == 0)
 		return ENOSPC;
 	(*budget)--;
+	if ((node->flags & DOM_NODE_HAS_ASKED) == 0U)
+		return 0;
 	if (node->type == DOM_ELEMENT && cascade_has_anchor_may_match(engine, (const struct dom_element *)node, entry->anchor) &&
 	    (entry->outer == NULL || cascade_has_anchor_may_match(engine, (const struct dom_element *)node, entry->outer)))
 		dom_changes_mark_style(node, bits);
@@ -8777,7 +8788,7 @@ cascade_shadow_matches(
 	return cascade_selector_matches(engine, host, &sub, index, anchor);
 }
 
-/* Records on an element what a selector asked of its place among its siblings (DOM_NODE_PLACE_*), or keeps it for cascade_selector_test. */
+/* Records on an element what a selector asked of its place among its siblings (DOM_NODE_PLACE_*), or that it asked a :has() of it (DOM_NODE_HAS_ASKED), or keeps it for cascade_selector_test. */
 static void
 cascade_children_note(
 	struct css_engine *engine,
