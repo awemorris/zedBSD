@@ -638,7 +638,7 @@ layout_z_index_applies(
 	if (box->style->z_index_auto)
 		return 0;
 
-	/* Positioned boxes, an inline replaced one among them. */
+	/* Positioned boxes, an inline replaced box and a relatively or stickily positioned inline box among them. */
 	if (layout_is_positioned(box) || box_positioned_inline(box))
 		return 1;
 
@@ -828,8 +828,9 @@ layout_makes_context(
 
 /*
  * Tells whether a box is painted in its own turn of its stacking context:
- * a positioned box (an inline replaced one too), a flex or grid item with a z-index (which stacks as
- * a positioned box does without being positioned), or a block that makes
+ * a positioned box (an inline replaced box and a relatively or stickily
+ * positioned inline box too), a flex or grid item with a z-index (which
+ * stacks as a positioned box does without being positioned), or a block that makes
  * a stacking context (layout_makes_context; stacked as a positioned box
  * with z-index 0) unless a box around it, up to the nearest
  * layer (that one included), applies an effect (a scale, a filter, a
@@ -845,7 +846,10 @@ layout_is_layered(
 {
 	const struct layout_box *up;
 
-	/* Positioned boxes (an inline replaced one too), and flex and grid items with a z-index. */
+	/*
+	 * Positioned boxes (an inline replaced box and a relatively or stickily positioned inline box too), and flex and grid
+	 * items with a z-index.
+	 */
 	if (layout_is_positioned(box) || box_positioned_inline(box) || layout_z_index_applies(box))
 		return 1;
 
@@ -917,6 +921,7 @@ layout_inline_line_run(
 	size_t start;
 	size_t index;
 	size_t distance;
+	size_t next;
 	int found;
 
 	/* A line of the run: the hint's, then the lines either side of it, one further out each time. */
@@ -935,12 +940,24 @@ layout_inline_line_run(
 	if (!found)
 		return 0;
 
-	/* The whole run around it. */
+	/*
+	 * The whole run around it, over the empty lines (a break's, which hold no piece) between its lines: an empty line
+	 * joins the run only when a line beyond it holds a piece too.
+	 */
 	*from = index;
-	while (*from > 0 && layout_line_has(&block->lines[*from - 1U], block, box))
-		(*from)--;
-	for (*to = index + 1U; *to < block->line_count && layout_line_has(&block->lines[*to], block, box); (*to)++)
-		;
+	for (next = index; next > 0; next--) {
+		if (layout_line_has(&block->lines[next - 1U], block, box))
+			*from = next - 1U;
+		else if (block->lines[next - 1U].fragment_count != 0)
+			break;
+	}
+	*to = index + 1U;
+	for (next = index + 1U; next < block->line_count; next++) {
+		if (layout_line_has(&block->lines[next], block, box))
+			*to = next + 1U;
+		else if (block->lines[next].fragment_count != 0)
+			break;
+	}
 	hint->block = block;
 	hint->line = *from;
 	return 1;
