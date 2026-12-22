@@ -429,6 +429,40 @@ test_relax_org(void)
 	run_free(&result);
 }
 
+/* Checks relax errors that appear only in a longer layout. */
+static void
+test_relax_late_errors(void)
+{
+	static const unsigned char immediate[] = { 0xb2, 0x00 };
+	struct run result;
+	const struct zc_obj_section *text;
+
+	/*
+	 * The division is by 3 while the first branch is short, and by 0 once it is long: the immediate asks for no item in that pass,
+	 * and the branch after it is met where the immediate was.  The error is the real pass's, said once, and nothing aborts.
+	 */
+	run_relax(&result, ".text\nc: t.br far\nd:\nt.imm 1/((c-d)+5)\nt.br c\n.space 200\nfar: t.nop\n");
+	CHECK_I64(result.status, -1);
+	CHECK_I64(run_said_times(&result, "division by zero"), 1);
+	CHECK_U64(result.diag.error_count, 1);
+	run_free(&result);
+
+	/*
+	 * The same shape the other way: the division is by 0 while both branches are short and by 3 once the first is long.
+	 * The immediate is not asked for in the first pass, so the second branch takes the number the immediate has later; that branch must not be made long
+	 * in its place.  The immediate is 1/3 = 0, which is short: 0xb2 0x00, after the five bytes of the first branch.
+	 */
+	run_relax(&result, ".text\na: t.br far\nb:\nt.imm 1/((b-a)-2)\nt.br far\n.space 200\nfar: t.nop\n");
+	CHECK_I64(result.status, 0);
+	text = run_section(&result, ".text");
+	CHECK(text != NULL);
+	if (text != NULL) {
+		CHECK_U64(text->data.length, 5 + 2 + 5 + 200 + 1);
+		CHECK_MEM(text->data.data + 5, immediate, 2);
+	}
+	run_free(&result);
+}
+
 /* Checks relax diagnostics: an error is said once, by the real pass, however many passes there were. */
 static void
 test_relax_diagnostics(void)
@@ -504,6 +538,7 @@ main(void)
 	test_relax_targets();
 	test_relax_immediate();
 	test_relax_org();
+	test_relax_late_errors();
 	test_relax_diagnostics();
 	test_relax_plain();
 

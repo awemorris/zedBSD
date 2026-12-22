@@ -328,6 +328,13 @@ as_relax_item(
 	if (state == NULL)
 		zc_internal_error(__FILE__, __LINE__, "relax item in a target without may_relax");
 
+	/* A statement that failed asked for no items, so the items after the first error of the pass may be numbered one off: remembers where it was. */
+	pass_failed = (ctx->diag->error_count != ctx->errors_before);
+	if (pass_failed && !ctx->relax_error_seen) {
+		ctx->relax_error_seen = 1;
+		ctx->relax_error_cursor = ctx->relax_cursor;
+	}
+
 	/* Remembers the question for the check at the end of the pass, when the labels have their places. */
 	seen = zc_vec_push(&ctx->relax_seen);
 	seen->request = *request;
@@ -343,7 +350,7 @@ as_relax_item(
 	if (index < state->items.count) {
 		item = zc_vec_at(&state->items, index);
 		if (item->kind != request->kind) {
-			if (!state->had_errors)
+			if (!state->had_errors && !pass_failed)
 				zc_internal_error(__FILE__, __LINE__, "the kind of a relax item changed between passes");
 			item->kind = request->kind;
 		}
@@ -353,7 +360,6 @@ as_relax_item(
 	}
 
 	/* The first pass meets every item for the first time, and a pass that failed may have met more than before: each new item starts short. */
-	pass_failed = (ctx->diag->error_count != ctx->errors_before);
 	if (!state->items_known || state->had_errors || pass_failed) {
 		item = zc_vec_push(&state->items);
 		item->kind = request->kind;

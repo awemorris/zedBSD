@@ -432,6 +432,8 @@ struct as_ctx {
 	size_t relax_cursor;		/* the number of relax items asked for so far in this pass */
 	struct zc_vec relax_seen;	/* struct as_relax_seen, in the order asked */
 	unsigned long errors_before;	/* the diagnostic's error count when this pass began */
+	int relax_error_seen;		/* 1 once an item was asked for after the first error of this pass */
+	size_t relax_error_cursor;	/* the number of items asked for before that error: the items from here on may be numbered wrongly in this pass */
 };
 
 /*

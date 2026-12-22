@@ -1077,7 +1077,17 @@ test_dir_fill(void)
 	static const unsigned char two[] = { 0x34, 0x12, 0x34, 0x12 };
 	static const unsigned char four[] = { 0x04, 0x03, 0x02, 0x01 };
 	static const unsigned char eight[] = { 0x04, 0x03, 0x02, 0x01, 0, 0, 0, 0 };
-	static const unsigned char eight_high[] = { 0x88, 0x77, 0x66, 0x55, 0, 0, 0, 0 };
+	static const unsigned char eight_high[] = { 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11 };
+	static const unsigned char eight_minus[] = { 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	static const unsigned char three[] = { 0x44, 0x33, 0x22 };
+	static const unsigned char five[] = { 0x55, 0x44, 0x33, 0x22, 0x11 };
+	static const unsigned char six[] = { 0x66, 0x55, 0x44, 0x33, 0x22, 0x11 };
+	static const unsigned char seven[] = { 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11 };
+	static const unsigned char three_big[] = { 0x22, 0x33, 0x44 };
+	static const unsigned char five_big[] = { 0x11, 0x22, 0x33, 0x44, 0x55 };
+	static const unsigned char six_big[] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
+	static const unsigned char seven_big[] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 };
+	static const unsigned char eight_minus_big[] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe };
 	static const unsigned char two_big[] = { 0x12, 0x34 };
 	static const unsigned char eight_big[] = { 0, 0, 0, 0, 0x01, 0x02, 0x03, 0x04 };
 	static const unsigned char distance[] = { 1, 7, 7, 7, 7 };
@@ -1093,9 +1103,16 @@ test_dir_fill(void)
 	expect_toy_bytes(".data\n.fill 1, 4, 0x01020304\n", ".data", four, sizeof(four));
 	expect_toy_bytes(".data\n.fill 0, 4, 1\n.fill 1, 4, 0x01020304\n", ".data", four, sizeof(four));
 
-	/* A unit of more than four bytes holds a 32-bit value, and zeros above it. */
+	/* A unit of eight bytes holds the whole 64-bit value, so a negative one fills it with ones. */
 	expect_toy_bytes(".data\n.fill 1, 8, 0x01020304\n", ".data", eight, sizeof(eight));
 	expect_toy_bytes(".data\n.fill 1, 8, 0x1122334455667788\n", ".data", eight_high, sizeof(eight_high));
+	expect_toy_bytes(".data\n.fill 1, 8, -2\n", ".data", eight_minus, sizeof(eight_minus));
+
+	/* The sizes that are not a power of two hold the low bytes of the value. */
+	expect_toy_bytes(".data\n.fill 1, 3, 0x11223344\n", ".data", three, sizeof(three));
+	expect_toy_bytes(".data\n.fill 1, 5, 0x1122334455\n", ".data", five, sizeof(five));
+	expect_toy_bytes(".data\n.fill 1, 6, 0x112233445566\n", ".data", six, sizeof(six));
+	expect_toy_bytes(".data\n.fill 1, 7, 0x11223344556677\n", ".data", seven, sizeof(seven));
 
 	/* The unit has the byte order of the target. */
 	run_cpu(&result, &zc_target_ppc32, "#", ".data\n.fill 1, 2, 0x1234\n");
@@ -1105,6 +1122,26 @@ test_dir_fill(void)
 	run_cpu(&result, &zc_target_ppc32, "#", ".data\n.fill 1, 8, 0x01020304\n");
 	CHECK_I64(result.status, 0);
 	expect_bytes(&result, ".data", eight_big, sizeof(eight_big));
+	run_free(&result);
+	run_cpu(&result, &zc_target_ppc32, "#", ".data\n.fill 1, 8, -2\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", eight_minus_big, sizeof(eight_minus_big));
+	run_free(&result);
+	run_cpu(&result, &zc_target_ppc32, "#", ".data\n.fill 1, 3, 0x11223344\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", three_big, sizeof(three_big));
+	run_free(&result);
+	run_cpu(&result, &zc_target_ppc32, "#", ".data\n.fill 1, 5, 0x1122334455\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", five_big, sizeof(five_big));
+	run_free(&result);
+	run_cpu(&result, &zc_target_ppc32, "#", ".data\n.fill 1, 6, 0x112233445566\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", six_big, sizeof(six_big));
+	run_free(&result);
+	run_cpu(&result, &zc_target_ppc32, "#", ".data\n.fill 1, 7, 0x11223344556677\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", seven_big, sizeof(seven_big));
 	run_free(&result);
 
 	/* The count may be a distance between labels, as in padding to a fixed size. */
@@ -1122,6 +1159,18 @@ test_dir_fill(void)
 	CHECK(section != NULL);
 	if (section != NULL)
 		CHECK_U64(section->data.length, 4100);
+	run_free(&result);
+
+	run_toy(&result, ".data\n.fill 2000, 3, 0x010203\n");
+	CHECK_I64(result.status, 0);
+	section = run_section(&result, ".data");
+	CHECK(section != NULL);
+	if (section != NULL) {
+		CHECK_U64(section->data.length, 6000);
+		CHECK_U64(section->data.data[0], 3);
+		CHECK_U64(section->data.data[5999], 1);
+		CHECK_U64(section->data.data[4096], 2);
+	}
 	run_free(&result);
 
 	/* In a section with no contents the units only count, and only zero fits. */

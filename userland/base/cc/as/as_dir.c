@@ -1257,6 +1257,7 @@ as_dir_fill(
 	uint64_t index;
 	uint64_t total;
 	uint64_t piece;
+	uint64_t whole;
 	uint64_t bits;
 	int accepted;
 	int status;
@@ -1292,16 +1293,16 @@ as_dir_fill(
 		return -1;
 	}
 
-	/* The unit holds the value in the byte order of the target; a unit of more than four bytes holds a 32-bit value and zeros above it. */
+	/* The unit holds the low size bytes of the value in the byte order of the target, a byte at a time because the sizes are not only 1, 2, 4 and 8. */
 	memset(unit, 0, sizeof(unit));
 	bits = (uint64_t)value;
-	if (size <= 4) {
-		zc_put_endian(unit, bits, (unsigned)size, ctx->target->big_endian);
-	} else if (ctx->target->big_endian) {
-		/* The 32-bit value is the low-order end of the unit, which is its last four bytes. */
-		zc_put_endian(unit + (size - 4), bits & 0xffffffffUL, 4, 1);
-	} else {
-		zc_put_endian(unit, bits & 0xffffffffUL, 4, 0);
+	for (index = 0;
+	     index < (uint64_t)size;
+	     index++) {
+		if (ctx->target->big_endian)
+			unit[(uint64_t)size - 1 - index] = (unsigned char)((bits >> (8 * index)) & 0xff);
+		else
+			unit[index] = (unsigned char)((bits >> (8 * index)) & 0xff);
 	}
 
 	/* A section with no contents in the file only grows, and only by zeros. */
@@ -1329,16 +1330,17 @@ as_dir_fill(
 		return -1;
 	}
 
-	/* Writes the units 4096 bytes at a time, which is a whole number of units of every size. */
+	/* Writes the units in pieces of as many whole units as the buffer holds. */
+	whole = (uint64_t)sizeof(chunk) / (uint64_t)size * (uint64_t)size;
 	for (index = 0;
-	     index < sizeof(chunk);
+	     index < whole;
 	     index += (uint64_t)size)
 		memcpy(chunk + index, unit, (size_t)size);
 	total = (uint64_t)repeat * (uint64_t)size;
 	while (total > 0) {
 		piece = total;
-		if (piece > sizeof(chunk))
-			piece = sizeof(chunk);
+		if (piece > whole)
+			piece = whole;
 		as_emit_bytes(ctx, chunk, (size_t)piece);
 		total -= piece;
 	}

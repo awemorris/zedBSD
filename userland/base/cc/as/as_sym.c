@@ -252,6 +252,7 @@ as_relax_check(
 	struct as_relax_item_state *item;
 	const struct as_relax_seen *seen;
 	size_t count;
+	size_t limit;
 	size_t index;
 	int pass_failed;
 	int fits;
@@ -271,9 +272,16 @@ as_relax_check(
 		zc_internal_error(__FILE__, __LINE__, "the number of relax items changed between passes");
 	state->items_known = 1;
 
+	/* After the first error of the pass the numbering of the items is not to be trusted: those are left to the next pass. */
+	limit = count;
+	if (ctx->relax_error_seen)
+		limit = ctx->relax_error_cursor;
+	if (limit > state->items.count)
+		limit = state->items.count;
+
 	/* Makes long every short item that does not reach in this pass's layout; an item once long stays long. */
 	for (index = 0;
-	     index < count && index < state->items.count;
+	     index < limit;
 	     index++) {
 		item = zc_vec_at(&state->items, index);
 		if (item->long_form)
