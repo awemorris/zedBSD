@@ -591,6 +591,7 @@ tests/unit/test_x64_enc.c
 tests/unit/test_x64_fp.c
 tests/unit/test_x64_frame.c
 tests/unit/test_x64_isel.c
+tests/unit/test_x64_ms_run.c
 tests/unit/test_x64_run.c
 tests/unit/test_zc_core.c
 tests/unit/test_zc_elf.c

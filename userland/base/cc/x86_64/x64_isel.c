@@ -106,6 +106,31 @@ static const cg_reg x64_call_results[] = {
 static cg_reg x64_call_uses[7][9][2][16];
 
 /*
+ * The implicit uses of a call of the Microsoft convention, by the mask of the
+ * slots that carry an argument in rcx, rdx, r8 and r9 (bits 0 to 3) and the
+ * mask of those in xmm0 to xmm3, each terminated.  Filled once by
+ * x64_init_call_tables.
+ */
+static cg_reg x64_call_uses_ms[16][16][9];
+
+/*
+ * The registers that carry the first four slots in the Microsoft convention.
+ *
+ * Values referenced: Microsoft "x64 calling convention" (parameter passing).
+ */
+static const cg_reg x64_ms_gp_argument_registers[4] = {
+	X64_RCX, X64_RDX, X64_R8, X64_R9
+};
+
+/* The vector registers that carry the first four slots in the Microsoft convention. */
+static const cg_reg x64_ms_sse_argument_registers[4] = {
+	X64_XMM0, X64_XMM1, X64_XMM2, X64_XMM3
+};
+
+/* The bit of the packed operand of a call that says the Microsoft convention. */
+#define X64_CALL_MS_BIT		9U
+
+/*
  * The implicit uses of a return, by the mask of rax (1), rdx (2), xmm0 (4)
  * and xmm1 (8), each terminated.  Filled once by x64_init_call_tables.
  */
@@ -195,6 +220,8 @@ const struct cg_target_ops x64_cg_target_ops = {
 struct x64_call_request {
 	struct cg_operand callee;		/* a symbol or a register operand */
 	int pass_al;				/* tell a variadic callee how many XMM registers are used */
+	int ms_abi;				/* the callee is entered by the Microsoft x64 convention */
+	unsigned fixed_count;			/* Microsoft convention: arguments from here on are repeated in the integer register when floating point */
 	unsigned arg_count;
 	const enum ir_type *types;
 	const enum ir_ext *exts;
@@ -210,6 +237,7 @@ struct x64_call_request {
 static void x64_count_uses(struct x64_isel *isel);
 static void x64_map_registers(struct x64_isel *isel);
 static void x64_lower_entry(struct x64_isel *isel);
+static void x64_lower_entry_ms(struct x64_isel *isel);
 static void x64_lower_block(struct x64_isel *isel, const struct ir_block *block);
 static void x64_lower_inst(struct x64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
 static struct cg_operand x64_value(struct x64_isel *isel, const struct ir_operand *operand, enum ir_type type);
@@ -323,6 +351,9 @@ x64_lower_function(
 	isel.arena = out->arena;
 	isel.hidden_return = CG_REG_NONE;
 	isel.save_area_slot = -1;
+	if (func->call_conv == IR_CC_MS_X64)
+		out->target_flags |= X64_FUNC_MS_ABI;
+
 	errors_before = diag->error_count;
 
 	/* Counts the uses of each register, then gives every register and slot its machine form. */
@@ -520,6 +551,15 @@ x64_operand_info(
 		general_count = (unsigned)(packed & 15U);
 		sse_count = (unsigned)((packed >> 4) & 15U);
 		passes_al = (unsigned)((packed >> 8) & 1U);
+		if (((packed >> X64_CALL_MS_BIT) & 1U) != 0) {
+			/* The Microsoft convention packs a mask of slots for each kind of register. */
+			info->clobbers = x64_call_clobbers;
+			info->implicit_uses = x64_call_uses_ms[packed & 15U][(packed >> 4) & 15U];
+			info->implicit_defs = x64_call_results;
+			info->is_call = 1;
+			break;
+		}
+
 		if (general_count > 6)
 			zc_internal_error(__FILE__, __LINE__, "call with more than six general registers");
 		if (sse_count > 8)
@@ -883,6 +923,12 @@ x64_lower_entry(
 	func = isel->func;
 	count = (unsigned)func->params.count;
 
+	/* A function of the Microsoft convention has its own layout and its own copies. */
+	if (func->call_conv == IR_CC_MS_X64) {
+		x64_lower_entry_ms(isel);
+		return;
+	}
+
 	/* Lays out the parameters as a caller would have placed them. */
 	types = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(enum ir_type), sizeof(enum ir_type));
 	aggs = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(const struct ir_agg *), sizeof(const struct ir_agg *));
@@ -955,6 +1001,119 @@ x64_lower_entry(
 			/* A scalar in a register is copied to its virtual register. */
 			size = ir_type_size(param->type);
 			source = cg_opd_reg(loc->parts[0].reg, size);
+			x64_copy_value(isel, param->type, isel->vreg_map[param->vreg], &source);
+		}
+	}
+
+	/* Goes on to the first IR block. */
+	x64_emit1(isel, X64_JMP, cg_opd_block(isel->block_base));
+}
+
+/*
+ * Lowers the entry of a function of the Microsoft convention.
+ *
+ * Every parameter that arrives in a register is taken out of it first, in one pass without calls, since a copy of
+ * an aggregate may call memcpy and that destroys the registers still to be read; then the parameters on the
+ * stack and the aggregates passed by address are copied.
+ */
+static void
+x64_lower_entry_ms(
+	struct x64_isel *isel)
+{
+	const struct ir_func *func;
+	const struct ir_param *param;
+	const struct x64_arg_loc *loc;
+	struct cg_operand object;
+	struct cg_operand source;
+	struct cg_operand pointer;
+	enum ir_type *types;
+	const struct ir_agg **aggs;
+	cg_reg *pointers;
+	unsigned count;
+	unsigned number;
+	unsigned size;
+
+	func = isel->func;
+	count = (unsigned)func->params.count;
+
+	/* A definition with variable arguments is refused by the front end. */
+	if (func->variadic)
+		zc_internal_error(__FILE__, __LINE__, "variadic function of the Microsoft convention");
+
+	/* Lays out the parameters as a caller would have placed them. */
+	types = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(enum ir_type), sizeof(enum ir_type));
+	aggs = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(const struct ir_agg *), sizeof(const struct ir_agg *));
+	pointers = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(cg_reg), sizeof(cg_reg));
+	for (number = 0;
+	     number < count;
+	     number++) {
+		param = ir_param_at(func, number);
+		types[number] = param->type;
+		aggs[number] = param->agg;
+		pointers[number] = CG_REG_NONE;
+	}
+
+	x64_layout_call_ms(count, types, (const struct ir_agg *const *)aggs, count, func->ret_type, func->ret_agg, isel->arena, &isel->params);
+
+	/* A result in memory comes with its address in rcx; keep it for the return. */
+	if (isel->params.ret.by_hidden_pointer) {
+		isel->hidden_return = x64_new_register(isel, X64_CLASS_GPR);
+		x64_emit2(isel, X64_MOV, cg_opd_reg(isel->hidden_return, 8), cg_opd_reg(X64_RCX, 8));
+	}
+
+	/* First pass: whatever arrives in a register is moved out of it. */
+	for (number = 0;
+	     number < count;
+	     number++) {
+		param = ir_param_at(func, number);
+		loc = &isel->params.args[number];
+		if (loc->on_stack)
+			continue;
+
+		if (loc->by_reference) {
+			/* The address of the caller's copy waits in a virtual register. */
+			pointers[number] = x64_new_register(isel, X64_CLASS_GPR);
+			x64_emit2(isel, X64_MOV, cg_opd_reg(pointers[number], 8), cg_opd_reg(loc->parts[0].reg, 8));
+		} else if (param->type == IR_BLK) {
+			/* An aggregate of 1, 2, 4 or 8 bytes is rebuilt in its slot from the register. */
+			object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 8);
+			x64_store_part(isel, &object, &loc->parts[0], loc->parts[0].reg);
+		} else {
+			/* A scalar goes to its virtual register. */
+			size = ir_type_size(param->type);
+			source = cg_opd_reg(loc->parts[0].reg, size);
+			x64_copy_value(isel, param->type, isel->vreg_map[param->vreg], &source);
+		}
+	}
+
+	/* Second pass: whatever is in memory is copied. */
+	for (number = 0;
+	     number < count;
+	     number++) {
+		param = ir_param_at(func, number);
+		loc = &isel->params.args[number];
+
+		/* The caller's stack slots start at rbp + 16, past the saved rbp and the return address. */
+		source = cg_opd_mem(X64_RBP, CG_REG_NONE, 1, 16 + (int64_t)loc->stack_offset, 8);
+
+		if (loc->by_reference) {
+			/* The aggregate is copied from the caller's copy into the slot of this parameter. */
+			if (loc->on_stack) {
+				pointers[number] = x64_new_register(isel, X64_CLASS_GPR);
+				x64_emit2(isel, X64_MOV, cg_opd_reg(pointers[number], 8), source);
+			}
+
+			object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 8);
+			pointer = cg_opd_mem(pointers[number], CG_REG_NONE, 1, 0, 8);
+			x64_copy_memory(isel, &object, &pointer, param->agg->size);
+		} else if (!loc->on_stack) {
+			continue;
+		} else if (param->type == IR_BLK) {
+			object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 8);
+			x64_copy_memory(isel, &object, &source, param->agg->size);
+		} else {
+			size = ir_type_size(param->type);
+			source.size = size;
 			x64_copy_value(isel, param->type, isel->vreg_map[param->vreg], &source);
 		}
 	}
@@ -2936,15 +3095,41 @@ x64_emit_call(
 {
 	struct x64_call_layout layout;
 	struct cg_inst *call;
+	struct cg_operand copy;
+	struct cg_operand vector_register;
+	const struct x64_arg_loc *loc;
+	int64_t *copy_slots;
 	cg_reg hidden_address;
+	cg_reg address;
 	unsigned number;
 	unsigned passes_al;
 	uint64_t packed;
 
 	/* Places the arguments and the result by the calling convention. */
-	x64_layout_call(request->arg_count, request->types, request->aggs, request->ret_type, request->ret_agg, isel->arena, &layout);
+	copy_slots = NULL;
+	if (request->ms_abi)
+		x64_layout_call_ms(request->arg_count, request->types, request->aggs, request->fixed_count, request->ret_type, request->ret_agg, isel->arena, &layout);
+	else
+		x64_layout_call(request->arg_count, request->types, request->aggs, request->ret_type, request->ret_agg, isel->arena, &layout);
+
 	if (layout.stack_bytes > isel->max_call_stack)
 		isel->max_call_stack = layout.stack_bytes;
+
+	/* An aggregate passed by address is copied into a slot of the frame first, since the copy may call memcpy. */
+	if (request->ms_abi) {
+		copy_slots = zc_arena_alloc(isel->arena, ((size_t)request->arg_count + 1) * sizeof(int64_t), sizeof(int64_t));
+		for (number = 0;
+		     number < request->arg_count;
+		     number++) {
+			copy_slots[number] = -1;
+			if (!layout.args[number].by_reference)
+				continue;
+
+			copy_slots[number] = (int64_t)cg_slot_new(isel->out, (unsigned)request->aggs[number]->size, 16);
+			copy = cg_opd_slot((uint32_t)copy_slots[number], 0, 8);
+			x64_copy_memory(isel, &copy, &request->values[number], request->aggs[number]->size);
+		}
+	}
 
 	/* The address of a result in memory is made before the argument registers are busy. */
 	hidden_address = CG_REG_NONE;
@@ -2955,25 +3140,49 @@ x64_emit_call(
 	for (number = 0;
 	     number < request->arg_count;
 	     number++) {
-		if (layout.args[number].on_stack)
-			x64_store_stack_argument(isel, request, number, &layout.args[number]);
+		loc = &layout.args[number];
+		if (!loc->on_stack)
+			continue;
+
+		if (loc->by_reference) {
+			/* The address of the copy takes the 8 bytes of its slot. */
+			address = x64_new_register(isel, X64_CLASS_GPR);
+			x64_emit2(isel, X64_LEA, cg_opd_reg(address, 8), cg_opd_slot((uint32_t)copy_slots[number], 0, 8));
+			x64_emit2(isel, X64_MOV, cg_opd_mem(X64_RSP, CG_REG_NONE, 1, (int64_t)loc->stack_offset, 8), cg_opd_reg(address, 8));
+		} else {
+			x64_store_stack_argument(isel, request, number, loc);
+		}
 	}
 
-	/* The result's address is the first argument, in rdi. */
+	/* The result's address is the first argument, in rdi, or in rcx in the Microsoft convention. */
 	if (hidden_address != CG_REG_NONE)
-		x64_emit2(isel, X64_MOV, cg_opd_reg(X64_RDI, 8), cg_opd_reg(hidden_address, 8));
+		x64_emit2(isel, X64_MOV, cg_opd_reg(request->ms_abi ? X64_RCX : X64_RDI, 8), cg_opd_reg(hidden_address, 8));
 
 	/* Then the arguments in registers. */
 	for (number = 0;
 	     number < request->arg_count;
 	     number++) {
-		if (!layout.args[number].on_stack)
-			x64_place_register_argument(isel, request, number, &layout.args[number]);
+		loc = &layout.args[number];
+		if (loc->on_stack)
+			continue;
+
+		if (loc->by_reference) {
+			x64_emit2(isel, X64_LEA, cg_opd_reg(loc->parts[0].reg, 8), cg_opd_slot((uint32_t)copy_slots[number], 0, 8));
+			continue;
+		}
+
+		x64_place_register_argument(isel, request, number, loc);
+
+		/* A floating value of a variadic call is also in the integer register of its slot. */
+		if (request->ms_abi && loc->part_count == 2) {
+			vector_register = cg_opd_reg(loc->parts[0].reg, 8);
+			x64_emit2(isel, X64_MOVQ_TO_GPR, cg_opd_reg(loc->parts[1].reg, 8), vector_register);
+		}
 	}
 
 	/* A variadic callee is told in al how many XMM registers hold arguments. */
 	passes_al = 0;
-	if (request->pass_al) {
+	if (request->pass_al && !request->ms_abi) {
 		passes_al = 1;
 		x64_move_constant(isel, X64_RAX, layout.sse_used, 4);
 	}
@@ -2982,6 +3191,12 @@ x64_emit_call(
 	packed = (uint64_t)layout.gp_used;
 	packed |= (uint64_t)layout.sse_used << 4;
 	packed |= (uint64_t)passes_al << 8;
+	if (request->ms_abi) {
+		packed = (uint64_t)layout.gp_mask;
+		packed |= (uint64_t)layout.sse_mask << 4;
+		packed |= (uint64_t)1 << X64_CALL_MS_BIT;
+	}
+
 	packed |= layout.stack_bytes << 16;
 	call = x64_append(isel, X64_CALL, 2);
 	call->op[0] = request->callee;
@@ -3043,6 +3258,16 @@ x64_lower_call(
 	request.pass_al = 0;
 	if (call->variadic || call->unprototyped)
 		request.pass_al = 1;
+
+	/* The Microsoft convention repeats the floating arguments of the variable part in the integer registers; no prototype makes every argument variable. */
+	if (call->call_conv == IR_CC_MS_X64) {
+		request.ms_abi = 1;
+		request.fixed_count = count;
+		if (call->unprototyped)
+			request.fixed_count = 0;
+		else if (call->variadic)
+			request.fixed_count = call->fixed_count;
+	}
 
 	request.arg_count = count;
 	request.types = types;
@@ -3723,6 +3948,32 @@ x64_init_call_tables(void)
 
 				x64_call_uses[general_count][sse_count][passes_al][count] = CG_REG_NONE;
 			}
+		}
+	}
+
+	/* A call of the Microsoft convention reads the registers of the slots its two masks name. */
+	for (general_count = 0;
+	     general_count < 16;
+	     general_count++) {
+		for (sse_count = 0;
+		     sse_count < 16;
+		     sse_count++) {
+			count = 0;
+			for (number = 0;
+			     number < 4;
+			     number++) {
+				if ((general_count & (1U << number)) != 0)
+					x64_call_uses_ms[general_count][sse_count][count++] = x64_ms_gp_argument_registers[number];
+			}
+
+			for (number = 0;
+			     number < 4;
+			     number++) {
+				if ((sse_count & (1U << number)) != 0)
+					x64_call_uses_ms[general_count][sse_count][count++] = x64_ms_sse_argument_registers[number];
+			}
+
+			x64_call_uses_ms[general_count][sse_count][count] = CG_REG_NONE;
 		}
 	}
 

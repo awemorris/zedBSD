@@ -2232,6 +2232,35 @@ passed to or returned from a function of the Microsoft convention are errors or
 warnings of the usual kind, and a function of the Microsoft convention that takes
 a variable argument list is only called, not defined.
 On the other targets the two attributes give a warning and are skipped.
+In the Microsoft convention the first four arguments are in
+.BR rcx ,
+.BR rdx ,
+.B r8
+and
+.B r9
+(the floating ones in
+.B xmm0
+to
+.B xmm3
+by position), later arguments are 8 bytes each above
+32 bytes of shadow space that the caller always reserves, an aggregate of 1, 2, 4
+or 8 bytes is passed as an integer and any other aggregate by the address of a
+copy, a result of those sizes or a floating result is in
+.B rax
+or
+.BR xmm0 ,
+and any other result is written where
+.B rcx
+points.
+A function of that convention keeps
+.BR rsi ,
+.B rdi
+and
+.B xmm6
+to
+.BR xmm15 ;
+the floating arguments of the variable part of a call are also in the integer
+register of their slot.
 .PP
 A function with
 .B constructor

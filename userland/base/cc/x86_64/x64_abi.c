@@ -16,6 +16,10 @@
  * argument area at rsp.
  *
  * Procedure referenced: [X64] 1.0, 3.2.3 "Parameter Passing" (classification).
+ *
+ * The Microsoft x64 convention (x64_layout_call_ms and the frame of a
+ * function that uses it) follows the Microsoft documents "x64 calling
+ * convention" and "x64 ABI conventions" and UEFI 2.10 section 2.3.4.
  */
 
 #include <string.h>
@@ -34,8 +38,29 @@
 /* How many vector registers the arguments of a call can take. */
 #define X64_ARG_SSE_COUNT	8U
 
-/* The most registers a function can save in its prologue: rbx and r12 to r15. */
-#define X64_CALLEE_SAVED_MAX	5U
+/* The most registers a function can save in its prologue: rbx and r12 to r15, and rsi and rdi in the Microsoft convention. */
+#define X64_CALLEE_SAVED_MAX	7U
+
+/* How many argument slots the Microsoft convention keeps in registers. */
+#define X64_MS_REGISTER_SLOTS	4U
+
+/* The bytes of shadow space the caller reserves above the return address in the Microsoft convention. */
+#define X64_MS_SHADOW_BYTES	32U
+
+/* The first and last vector register the Microsoft convention makes the callee keep, and the bytes of their save area. */
+#define X64_MS_FIRST_SAVED_XMM	6U
+#define X64_MS_SAVED_XMM_COUNT	10U
+#define X64_MS_XMM_SAVE_BYTES	(16U * X64_MS_SAVED_XMM_COUNT)
+
+/* The general registers that carry the first four slots in the Microsoft convention. */
+static const cg_reg x64_ms_gp_registers[X64_MS_REGISTER_SLOTS] = {
+	X64_RCX, X64_RDX, X64_R8, X64_R9
+};
+
+/* The vector registers that carry the first four slots in the Microsoft convention. */
+static const cg_reg x64_ms_sse_registers[X64_MS_REGISTER_SLOTS] = {
+	X64_XMM0, X64_XMM1, X64_XMM2, X64_XMM3
+};
 
 /* The general registers that carry arguments, in the order the psABI hands them out. */
 static const cg_reg x64_argument_gp_registers[X64_ARG_GP_COUNT] = {
@@ -69,8 +94,10 @@ static void x64_classify_complex(const struct ir_agg *agg, struct x64_classifica
 static unsigned x64_callee_saved_list(const struct cg_func *func, cg_reg *list);
 static uint64_t x64_layout_slots(struct cg_func *func, uint64_t save_bytes);
 static uint64_t x64_outgoing_area(const struct cg_func *func);
-static void x64_insert_prologue(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t frame_size);
-static void x64_insert_epilogues(struct cg_func *func, const cg_reg *saved, unsigned saved_count);
+static void x64_insert_prologue(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t frame_size, uint64_t xmm_depth);
+static void x64_insert_epilogues(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t xmm_depth);
+static int x64_ms_is_integer_aggregate(const struct ir_agg *agg);
+static void x64_ms_place_slot(struct x64_call_layout *layout, struct x64_arg_loc *loc, unsigned slot, unsigned size, int is_sse);
 static void x64_resolve_slots(struct cg_func *func, uint64_t outgoing);
 
 /*
@@ -321,6 +348,160 @@ x64_layout_call(
 }
 
 /*
+ * Places the arguments and the return value of a call or of a function's parameters by the Microsoft x64 convention.
+ *
+ * Slot n is the nth argument, counted after the hidden result pointer when there is one.  Slots 0 to 3 are rcx, rdx, r8 and r9
+ * (xmm0 to xmm3 for a float or double, by position and not by kind); slot n from 4 is at 8 * n above rsp at the call, which is
+ * above the 32 bytes of shadow space the caller always reserves.  An aggregate of 1, 2, 4 or 8 bytes is an integer of that size;
+ * any other aggregate is passed by the address of a copy.  A float or double from fixed_count on is also put in the integer
+ * register of its slot.
+ *
+ * Procedure referenced: Microsoft "x64 calling convention" (parameter passing, return values, varargs).
+ */
+void
+x64_layout_call_ms(
+	unsigned count,
+	const enum ir_type *types,
+	const struct ir_agg *const *aggs,
+	unsigned fixed_count,
+	enum ir_type ret_type,
+	const struct ir_agg *ret_agg,
+	struct zc_arena *arena,
+	struct x64_call_layout *layout)
+{
+	struct x64_arg_loc *loc;
+	struct x64_part *part;
+	const struct ir_agg *agg;
+	unsigned arg_number;
+	unsigned first_slot;
+	unsigned slot;
+	unsigned size;
+	unsigned slot_count;
+
+	/* Starts from an empty layout. */
+	memset(layout, 0, sizeof(*layout));
+	layout->arg_count = count;
+	first_slot = 0;
+
+	/* Gives the arguments their places, in the arena of the caller. */
+	if (count > 0)
+		layout->args = zc_arena_alloc(arena, (size_t)count * sizeof(struct x64_arg_loc), 8);
+
+	for (arg_number = 0;
+	     arg_number < count;
+	     arg_number++)
+		memset(&layout->args[arg_number], 0, sizeof(struct x64_arg_loc));
+
+	/* Decides where the result comes back. */
+	if (ret_type == IR_BLK) {
+		if (x64_ms_is_integer_aggregate(ret_agg)) {
+			/* An aggregate of 1, 2, 4 or 8 bytes comes back in rax whatever its members are. */
+			part = &layout->ret.parts[0];
+			part->reg = X64_RAX;
+			part->value_offset = 0;
+			part->size = (unsigned)ret_agg->size;
+			part->is_sse = 0;
+			layout->ret.part_count = 1;
+		} else {
+			/* Any other aggregate is written where rcx points, the first slot, and rax returns that address. */
+			layout->ret.by_hidden_pointer = 1;
+			first_slot = 1;
+			layout->gp_mask |= 1U;
+		}
+	} else if (ret_type == IR_F32 || ret_type == IR_F64) {
+		/* A float or double comes back in xmm0. */
+		part = &layout->ret.parts[0];
+		part->reg = X64_XMM0;
+		part->value_offset = 0;
+		part->size = ir_type_size(ret_type);
+		part->is_sse = 1;
+		layout->ret.part_count = 1;
+	} else if (ret_type == IR_F80) {
+		/* The front end refuses long double in a function of this convention. */
+		zc_internal_error(__FILE__, __LINE__, "long double in a Microsoft x64 result");
+	} else if (ret_type != IR_VOID) {
+		/* An integer or pointer comes back in rax. */
+		part = &layout->ret.parts[0];
+		part->reg = X64_RAX;
+		part->value_offset = 0;
+		part->size = ir_type_size(ret_type);
+		part->is_sse = 0;
+		layout->ret.part_count = 1;
+	}
+
+	/* Places the arguments from left to right, one slot each. */
+	for (arg_number = 0;
+	     arg_number < count;
+	     arg_number++) {
+		loc = &layout->args[arg_number];
+		slot = first_slot + arg_number;
+
+		if (types[arg_number] == IR_VOID)
+			zc_internal_error(__FILE__, __LINE__, "void argument");
+
+		if (types[arg_number] == IR_F80)
+			zc_internal_error(__FILE__, __LINE__, "long double in a Microsoft x64 argument");
+
+		if (types[arg_number] == IR_BLK) {
+			agg = aggs[arg_number];
+			if (x64_ms_is_integer_aggregate(agg)) {
+				/* A small aggregate is an integer of its own size. */
+				size = (unsigned)agg->size;
+			} else {
+				/* Any other is a copy made by the caller, passed by its address. */
+				loc->by_reference = 1;
+				size = 8;
+			}
+
+			x64_ms_place_slot(layout, loc, slot, size, 0);
+			if (!loc->by_reference && loc->on_stack)
+				loc->stack_size = cg_align_up(agg->size, 8);
+
+			continue;
+		}
+
+		size = ir_type_size(types[arg_number]);
+		if (types[arg_number] == IR_F32 || types[arg_number] == IR_F64) {
+			/* A floating value goes by its position to the vector register, and a variadic one is repeated in the integer register. */
+			x64_ms_place_slot(layout, loc, slot, size, 1);
+			if (!loc->on_stack && arg_number >= fixed_count) {
+				part = &loc->parts[1];
+				part->reg = x64_ms_gp_registers[slot];
+				part->value_offset = 0;
+				part->size = size;
+				part->is_sse = 0;
+				loc->part_count = 2;
+				layout->gp_mask |= 1U << slot;
+			}
+
+			continue;
+		}
+
+		x64_ms_place_slot(layout, loc, slot, size, 0);
+	}
+
+	/* The area the caller builds holds every slot and is never smaller than the shadow space. */
+	slot_count = first_slot + count;
+	if (slot_count < X64_MS_REGISTER_SLOTS)
+		slot_count = X64_MS_REGISTER_SLOTS;
+
+	layout->stack_bytes = cg_align_up((uint64_t)slot_count * 8, 16);
+
+	/* Reports how many registers of each kind carry arguments. */
+	layout->gp_used = 0;
+	layout->sse_used = 0;
+	for (slot = 0;
+	     slot < X64_MS_REGISTER_SLOTS;
+	     slot++) {
+		if ((layout->gp_mask & (1U << slot)) != 0)
+			layout->gp_used++;
+
+		if ((layout->sse_mask & (1U << slot)) != 0)
+			layout->sse_used++;
+	}
+}
+
+/*
  * Lays out the frame of an allocated function: slot offsets from rbp, callee-saved saves, the outgoing argument area, prologue and epilogues.
  *
  * rbp is the frame pointer of every function.  Below the saved rbp come the
@@ -338,10 +519,27 @@ x64_finish_frame(
 	uint64_t slots_depth;
 	uint64_t outgoing;
 	uint64_t frame_size;
+	uint64_t xmm_depth;
 
 	/* Finds the preserved registers the allocation used, which the prologue has to save. */
 	saved_count = x64_callee_saved_list(func, saved);
+
+	/* A function of the Microsoft convention also keeps rsi, rdi and xmm6 to xmm15, which this code generator treats as free. */
+	xmm_depth = 0;
+	if ((func->target_flags & X64_FUNC_MS_ABI) != 0) {
+		saved[saved_count] = X64_RSI;
+		saved_count++;
+		saved[saved_count] = X64_RDI;
+		saved_count++;
+	}
+
 	save_bytes = (uint64_t)saved_count * 8;
+
+	/* The vector registers are saved below the general ones in a block that starts at a multiple of 16 below rbp, which is itself a multiple of 16. */
+	if ((func->target_flags & X64_FUNC_MS_ABI) != 0) {
+		xmm_depth = cg_align_up(save_bytes, 16) + X64_MS_XMM_SAVE_BYTES;
+		save_bytes = xmm_depth;
+	}
 
 	/* Places the slots below the saves and measures the arguments of the calls. */
 	slots_depth = x64_layout_slots(func, save_bytes);
@@ -353,8 +551,8 @@ x64_finish_frame(
 		zc_internal_error(__FILE__, __LINE__, "frame larger than 2 GiB");
 
 	/* Opens the entry block and closes every return. */
-	x64_insert_prologue(func, saved, saved_count, frame_size);
-	x64_insert_epilogues(func, saved, saved_count);
+	x64_insert_prologue(func, saved, saved_count, frame_size, xmm_depth);
+	x64_insert_epilogues(func, saved, saved_count, xmm_depth);
 
 	/* Turns the slot operands into rbp offsets and points stack allocations above the arguments. */
 	x64_resolve_slots(func, outgoing);
@@ -732,6 +930,58 @@ x64_classify_complex(
 	x64_classify_agg(&plain, out);
 }
 
+/* Tells whether an aggregate travels as an integer in the Microsoft convention: its size is 1, 2, 4 or 8. */
+static int
+x64_ms_is_integer_aggregate(
+	const struct ir_agg *agg)
+{
+	/* Only these four sizes fit one register slot. */
+	if (agg->size == 1 || agg->size == 2 || agg->size == 4 || agg->size == 8)
+		return 1;
+
+	return 0;
+}
+
+/*
+ * Gives one argument its slot: a register part of size bytes in the register of its kind, or 8 bytes on the stack.
+ *
+ * The slot's bit is set in the layout's mask of the kind.
+ */
+static void
+x64_ms_place_slot(
+	struct x64_call_layout *layout,
+	struct x64_arg_loc *loc,
+	unsigned slot,
+	unsigned size,
+	int is_sse)
+{
+	struct x64_part *part;
+
+	/* A slot from the fifth on is on the stack above the shadow space. */
+	if (slot >= X64_MS_REGISTER_SLOTS) {
+		loc->part_count = 0;
+		loc->on_stack = 1;
+		loc->stack_offset = (uint64_t)slot * 8;
+		loc->stack_size = 8;
+		return;
+	}
+
+	/* A slot of the first four has its own register of each kind. */
+	part = &loc->parts[0];
+	part->value_offset = 0;
+	part->size = size;
+	part->is_sse = is_sse;
+	if (is_sse) {
+		part->reg = x64_ms_sse_registers[slot];
+		layout->sse_mask |= 1U << slot;
+	} else {
+		part->reg = x64_ms_gp_registers[slot];
+		layout->gp_mask |= 1U << slot;
+	}
+
+	loc->part_count = 1;
+}
+
 /* Lists the callee-saved registers the function uses, in register order. */
 static unsigned
 x64_callee_saved_list(
@@ -854,12 +1104,14 @@ x64_insert_prologue(
 	struct cg_func *func,
 	const cg_reg *saved,
 	unsigned saved_count,
-	uint64_t frame_size)
+	uint64_t frame_size,
+	uint64_t xmm_depth)
 {
 	struct cg_block *block;
 	struct cg_inst *inst;
 	uint32_t position;
 	unsigned saved_number;
+	unsigned xmm_number;
 
 	/* The entry block opens with the frame pointer chain. */
 	block = cg_block_at(func, 0);
@@ -891,6 +1143,18 @@ x64_insert_prologue(
 		inst->op[1] = cg_opd_reg(saved[saved_number], 8);
 		position++;
 	}
+
+	/* A function of the Microsoft convention saves xmm6 to xmm15, 16 bytes each, in the block below the general saves. */
+	if (xmm_depth != 0) {
+		for (xmm_number = 0;
+		     xmm_number < X64_MS_SAVED_XMM_COUNT;
+		     xmm_number++) {
+			inst = cg_insert(block, position, X64_MOVAPS, 2, NULL);
+			inst->op[0] = cg_opd_mem(X64_RBP, CG_REG_NONE, 1, -(int64_t)xmm_depth + 16 * (int64_t)xmm_number, 16);
+			inst->op[1] = cg_opd_reg(X64_XMM0 + X64_MS_FIRST_SAVED_XMM + xmm_number, 16);
+			position++;
+		}
+	}
 }
 
 /* Inserts an epilogue before every return. */
@@ -898,7 +1162,8 @@ static void
 x64_insert_epilogues(
 	struct cg_func *func,
 	const cg_reg *saved,
-	unsigned saved_count)
+	unsigned saved_count,
+	uint64_t xmm_depth)
 {
 	struct cg_block *block;
 	struct cg_inst *inst;
@@ -906,6 +1171,7 @@ x64_insert_epilogues(
 	uint32_t inst_number;
 	uint32_t position;
 	unsigned saved_number;
+	unsigned xmm_number;
 
 	/* Visits every block, since any of them may return. */
 	for (block_number = 0;
@@ -922,6 +1188,15 @@ x64_insert_epilogues(
 
 			/* Restores the preserved registers from their saves. */
 			position = inst_number;
+			for (xmm_number = 0;
+			     xmm_depth != 0 && xmm_number < X64_MS_SAVED_XMM_COUNT;
+			     xmm_number++) {
+				inst = cg_insert(block, position, X64_MOVAPS, 2, NULL);
+				inst->op[0] = cg_opd_reg(X64_XMM0 + X64_MS_FIRST_SAVED_XMM + xmm_number, 16);
+				inst->op[1] = cg_opd_mem(X64_RBP, CG_REG_NONE, 1, -(int64_t)xmm_depth + 16 * (int64_t)xmm_number, 16);
+				position++;
+			}
+
 			for (saved_number = 0;
 			     saved_number < saved_count;
 			     saved_number++) {
