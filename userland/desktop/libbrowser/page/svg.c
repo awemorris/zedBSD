@@ -276,7 +276,10 @@ struct svg_run {
 	const struct dom_element *root;
 	/* Two scratch styles for the computed styles of the SVG elements (NULL: their CSS is not looked at). */
 	struct css_style *scratch;
-	/* Set when a style was computed here instead of given from the ones the engine keeps (a use's copy, or one it keeps none of). */
+	/*
+	 * Set when a style was computed here that the engine's svg_epoch and the markup do not stand for: one it keeps none
+	 * of, or a use's copy of an element whose style the engine does not keep current.
+	 */
 	int computed;
 	/* The fonts text is drawn with (NULL: text draws nothing). */
 	struct text_system *text;
@@ -4537,7 +4540,11 @@ svg_css_style(
  * element is drawn into a clip path (only its outline counts).  An element
  * drawn for a <use> is styled as the use's copy of it, from its parent's style
  * in the copy (the use's for the top): the style goes into copy (allocated
- * when NULL, freed by the caller), which kept is set to.
+ * when NULL, freed by the caller), which kept is set to.  Such a copy comes
+ * out the same while its parent's does, the markup does and the element's
+ * own style stays current in the engine (a change of the rules, of the
+ * element's state or of what it is measured against makes that stale, which
+ * moves the engine's svg_epoch).
  */
 static const struct css_style *
 svg_css_of(
@@ -4557,7 +4564,8 @@ svg_css_of(
 			return NULL;
 		if (*copy == NULL)
 			*copy = malloc(sizeof(**copy));
-		run->computed = 1;
+		if (!css_engine_style_current(run->css, element))
+			run->computed = 1;
 		if (*copy == NULL || css_engine_compute_copy(run->css, (struct dom_element *)element, run->targets[run->use_count - 1], parent, *copy) != 0)
 			return NULL;
 		*kept = *copy;
@@ -4685,7 +4693,8 @@ svg_hash_paint(
  * depends on besides the svg's own markup and paint); 0 when the picture has none or no engine.
  * The digest follows the values drawn (colors, sizes, the gradients' own
  * content), never an address, so a style that changed gives another digest.
- * kept is set when every style it folded was one the engine keeps (the
+ * kept is set when every style it folded was one the engine keeps, or a
+ * use's copy of an element whose style it keeps current (svg_css_of; the
  * digest then stays while the engine's css_engine_svg_epoch and the markup do).
  */
 uint64_t
