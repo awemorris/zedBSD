@@ -1032,6 +1032,8 @@ struct dom_node *page_input_element_at(struct page *page, int x, int y, int deep
 int page_input_target_at(struct page *page, int x, int y, int make, struct dom_node **target, int *blank);
 struct bind_window *page_input_window(struct page *page, const struct dom_node *node);
 void page_input_frame_point(struct page *page, const struct dom_node *target, int x, int y, struct bind_mouse *mouse);
+/* Tells whether a node is a disabled form control (a fieldset is not one) or in one, in the flat tree: the user's mousedown, mouseup and click do not reach it. */
+int page_input_disabled_around(const struct dom_node *node);
 int page_key_event(struct page *page, const char *type, const struct bind_key *key, int *canceled);
 int page_focus_at(struct page *page, int x, int y);
 int page_focus_pressed(struct page *page, int x, int y);
