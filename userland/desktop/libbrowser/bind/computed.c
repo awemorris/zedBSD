@@ -3416,7 +3416,8 @@ computed_hash_fields(
 		value = computed_hash_length(value, &style->radius[side][0]);
 		value = computed_hash_length(value, &style->radius[side][1]);
 	} else if (property >= COMPUTED_BORDER_TOP_WIDTH && property <= COMPUTED_BORDER_LEFT_WIDTH) {
-		value = computed_hash_bytes(value, &style->border_width[property - COMPUTED_BORDER_TOP_WIDTH], sizeof(style->border_width[0]));
+		/* The width the cascade gave: a side of no style shows none, but a change of its style alone is no change of the width. */
+		value = computed_hash_bytes(value, &style->border_width_cascaded[property - COMPUTED_BORDER_TOP_WIDTH], sizeof(style->border_width_cascaded[0]));
 	} else if (property >= COMPUTED_TOP && property <= COMPUTED_LEFT) {
 		/* A relative box's auto side follows the one across from it. */
 		side = property - COMPUTED_TOP;
@@ -3465,7 +3466,8 @@ computed_hash_fields(
 			value = computed_hash_length(value, &style->word_spacing);
 			break;
 		case COMPUTED_OUTLINE_WIDTH:
-			value = computed_hash_bytes(value, &style->outline_width, sizeof(style->outline_width));
+			/* The width the cascade gave, which is the computed value whatever the outline's style. */
+			value = computed_hash_bytes(value, &style->outline_width_cascaded, sizeof(style->outline_width_cascaded));
 			break;
 		case COMPUTED_OUTLINE_OFFSET:
 			value = computed_hash_bytes(value, &style->outline_offset, sizeof(style->outline_offset));
@@ -4438,7 +4440,8 @@ computed_write_keyword(
 		error = computed_length(&style->column_gap, out);
 		break;
 	case COMPUTED_OUTLINE_WIDTH:
-		error = computed_pixels(style->outline_width, out);
+		/* An outline of no style draws nothing, but its width is still the one the cascade gave (a border's is not, above). */
+		error = computed_pixels(style->outline_width_cascaded, out);
 		break;
 	case COMPUTED_OUTLINE_STYLE:
 		error = computed_name(computed_border_styles, 9, style->outline_style, out);
