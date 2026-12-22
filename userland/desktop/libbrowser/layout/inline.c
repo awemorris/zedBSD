@@ -178,10 +178,12 @@ static const struct layout_box *inline_common_ancestor(const struct layout_box *
 static layout_unit inline_run_width(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static size_t inline_run_end(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_run_splits(struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
+static int inline_run_fills(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
+static int inline_breaks_all(const struct layout_tree *tree, const struct inline_piece *piece);
 static int inline_is_wbr(const struct layout_box *box);
 static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, int clones);
-static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones);
-static int inline_finish_pieces(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_bidi_context *bidi, size_t bidi_start, size_t bidi_end, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width);
+static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
+static int inline_finish_pieces(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_bidi_context *bidi, size_t bidi_start, size_t bidi_end, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int wrapped);
 static int inline_place_floats(struct layout_tree *tree, struct layout_box *content, struct layout_box *box, int depth, layout_unit *floor);
 static void inline_room(struct layout_tree *tree, struct layout_box *box, layout_unit cursor, layout_unit band, int first, layout_unit *left, layout_unit *width, layout_unit *room);
 static void inline_indent(const struct layout_box *box, layout_unit *left, layout_unit *width);
@@ -1481,6 +1483,43 @@ inline_run_splits(
 	return 0;
 }
 
+/*
+ * Tells whether the unbreakable run that starts at a piece is wider than a
+ * limit at a word that breaks between any two letters (word-break:
+ * break-all): that word is broken to fill the line rather than moved with
+ * the run to the next one.
+ */
+static int
+inline_run_fills(
+	const struct layout_tree *tree,
+	const struct inline_piece *pieces,
+	size_t index,
+	size_t count,
+	layout_unit limit)
+{
+	layout_unit sum;
+	size_t k;
+
+	sum = 0;
+	for (k = index; k < count; k++) {
+		if (k > index && (pieces[k].space || pieces[k].forced_break || pieces[k].wrap_before))
+			return 0;
+		sum += pieces[k].width;
+		if (sum > limit)
+			return inline_breaks_all(tree, &pieces[k]);
+	}
+	return 0;
+}
+
+/* Tells whether a word may break between any two letters (word-break: break-all) where it overflows a line. */
+static int
+inline_breaks_all(
+	const struct layout_tree *tree,
+	const struct inline_piece *piece)
+{
+	return inline_breaks_anywhere(tree, piece) && piece->box->style->word_break == CSS_WORD_BREAK_BREAK_ALL;
+}
+
 /* Tells whether a box is a word break opportunity element. */
 static int
 inline_is_wbr(
@@ -1530,7 +1569,8 @@ inline_breaks_anywhere(
 
 	/* The values that let a word break anywhere. */
 	style = piece->box->style;
-	if (style->word_break == CSS_WORD_BREAK_BREAK_WORD || style->overflow_wrap == CSS_OVERFLOW_WRAP_ANYWHERE)
+	if (style->word_break == CSS_WORD_BREAK_BREAK_ALL || style->word_break == CSS_WORD_BREAK_BREAK_WORD ||
+	    style->overflow_wrap == CSS_OVERFLOW_WRAP_ANYWHERE)
 		return 1;
 	if (style->overflow_wrap == CSS_OVERFLOW_WRAP_BREAK_WORD && tree->narrowest == 0)
 		return 1;
@@ -1566,8 +1606,17 @@ inline_split_point(
 	size_t used;
 	layout_unit letter;
 	struct text_cluster walk;
+	uint32_t last;
+	size_t fit;
+	layout_unit fit_width;
+	int letters;
 	int joined;
 	int error;
+
+	/* A word that breaks between any letters still keeps closing punctuation off a line's start and opening punctuation off its end. */
+	letters = inline_breaks_all(tree, piece);
+	fit = 0;
+	fit_width = 0;
 
 	/* The walk goes on from the cluster the piece's first character may continue. */
 	letter = layout_letter_spacing(piece->box->style);
@@ -1592,6 +1641,7 @@ inline_split_point(
 				advance = (layout_unit)glyph.advance_units * INLINE_TAB_SPACES;
 			}
 			cluster += advance;
+			last = code_point;
 			end += used;
 			if (end >= piece->length)
 				break;
@@ -1605,9 +1655,17 @@ inline_split_point(
 			break;
 		whole += cluster;
 		offset = end;
+		if (!letters || offset >= piece->length || text_break_letters(last, code_point)) {
+			fit = offset;
+			fit_width = whole;
+		}
 	}
 
-	/* Reports the front part. */
+	/* Reports the front part (where the punctuation lets it end, unless none does and one character must be taken). */
+	if (fit != 0 || !least) {
+		offset = fit;
+		whole = fit_width;
+	}
 	*units = offset;
 	*width = whole;
 	return 0;
@@ -1736,7 +1794,7 @@ inline_build_lines(
 		/* The last line, when no piece is left. */
 		if (index >= count) {
 			before = cursor;
-			error = inline_finish_line(tree, box, pieces, start, count, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones);
+			error = inline_finish_line(tree, box, pieces, start, count, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 0);
 			if (error != 0) {
 				wb_vector_release(&lines);
 				return error;
@@ -1777,11 +1835,13 @@ inline_build_lines(
 		/*
 		 * A word wider than the room, at a line's start or inside a run that cannot break and
 		 * that starts the line, where it may break anywhere, is cut where the room ends, and
-		 * the rest of it starts the next line.  Where no character of it fits after the
-		 * content the line has, the line ends before it.
+		 * the rest of it starts the next line; a word that breaks between any two letters
+		 * (break-all) is cut so wherever it is on the line.  Where no character of it fits
+		 * after the content the line has, the line ends before it.
 		 */
 		if (wrap_lines && !pieces[index].space && x + pieces[index].width + close > line_width &&
-		    (index == start || !pieces[index].wrap_before) && inline_breaks_anywhere(tree, &pieces[index])) {
+		    (index == start || !pieces[index].wrap_before || inline_breaks_all(tree, &pieces[index])) &&
+		    inline_breaks_anywhere(tree, &pieces[index])) {
 			whole = pieces[index];
 			error = inline_split_point(tree, &whole, line_width - x - close, !line_content, &units, &head);
 			if (error != 0) {
@@ -1796,13 +1856,13 @@ inline_build_lines(
 					/* A left edge that the run continues after goes to the next line with what follows it. */
 					while (index > start && pieces[index - 1U].edge == 1)
 						index--;
-					error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones);
+					error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
 				} else {
 					pieces[index].length = units;
 					pieces[index].width = head;
 					if (whole.unit != SIZE_MAX)
 						pieces[index].source_length = layout_text_source(whole.box, whole.unit + units, 1) - whole.source;
-					error = inline_finish_line(tree, box, pieces, start, index + 1U, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones);
+					error = inline_finish_line(tree, box, pieces, start, index + 1U, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
 					pieces[index] = whole;
 				}
 				if (error != 0) {
@@ -1860,7 +1920,7 @@ inline_build_lines(
 		/* A forced break ends the line with what came before it. */
 		if (pieces[index].forced_break) {
 			before = cursor;
-			error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones);
+			error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 0);
 			if (error != 0) {
 				wb_vector_release(&lines);
 				return error;
@@ -1905,16 +1965,18 @@ inline_build_lines(
 		/*
 		 * A word that overflows a line that has something ends the line
 		 * before it, where lines may break before it, when the unbreakable
-		 * run that starts with it does not fit.
+		 * run that starts with it does not fit (unless the run overflows at
+		 * a word that break-all cuts to fill the line).
 		 */
 		wraps = 0;
 		if (!box->vertical_inline && index > start)
 			wraps = pieces[index].wrap_before;
 		if (wraps && !pieces[index].space && clones)
 			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, line_width - x), 2);
-		if (wraps && !pieces[index].space && x + inline_run_width(pieces, index, count, line_width - x) + close > line_width) {
+		if (wraps && !pieces[index].space && x + inline_run_width(pieces, index, count, line_width - x) + close > line_width &&
+		    !inline_run_fills(tree, pieces, index, count, line_width - x - close)) {
 			before = cursor;
-			error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones);
+			error = inline_finish_line(tree, box, pieces, start, index, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
 			if (error != 0) {
 				wb_vector_release(&lines);
 				return error;
@@ -1988,7 +2050,9 @@ inline_build_lines(
 
 /*
  * Makes one line of pieces [start, end).  The boxes that repeat their borders and padding on each line (clones) get the
- * edges that open them at the line's start and close them at its end, as pieces around the line's own.
+ * edges that open them at the line's start and close them at its end, as pieces around the line's own.  wrapped is set
+ * for a line that ends where the lines wrap (neither the last line nor one a forced break ends), which justification
+ * stretches.
  */
 static int
 inline_finish_line(
@@ -2003,7 +2067,8 @@ inline_finish_line(
 	int first_line,
 	layout_unit line_left,
 	layout_unit line_width,
-	int clones)
+	int clones,
+	int wrapped)
 {
 	struct layout_box **boxes;
 	struct inline_piece *local;
@@ -2018,11 +2083,11 @@ inline_finish_line(
 	while (end > start && pieces[end - 1U].space)
 		end--;
 	if (!clones || end == start)
-		return inline_finish_pieces(tree, box, pieces, start, end, bidi, start, end, cursor, lines, first_line, line_left, line_width);
+		return inline_finish_pieces(tree, box, pieces, start, end, bidi, start, end, cursor, lines, first_line, line_left, line_width, wrapped);
 	opening = (size_t)inline_clone_edges(pieces, start, 1, NULL, 0);
 	closing = (size_t)inline_clone_edges(pieces, end - 1U, 2, NULL, 0);
 	if (opening == 0 && closing == 0)
-		return inline_finish_pieces(tree, box, pieces, start, end, bidi, start, end, cursor, lines, first_line, line_left, line_width);
+		return inline_finish_pieces(tree, box, pieces, start, end, bidi, start, end, cursor, lines, first_line, line_left, line_width, wrapped);
 
 	/* The edges to add, and room for them and the line's pieces. */
 	boxes = malloc((opening + closing) * sizeof(*boxes));
@@ -2059,7 +2124,7 @@ inline_finish_line(
 		layout_font_of(tree, edge.box->style, &edge.font);
 		local[used++] = edge;
 	}
-	error = inline_finish_pieces(tree, box, local, 0, used, bidi, start, end, cursor, lines, first_line, line_left, line_width);
+	error = inline_finish_pieces(tree, box, local, 0, used, bidi, start, end, cursor, lines, first_line, line_left, line_width, wrapped);
 	free(boxes);
 	free(local);
 	return error;
@@ -2070,6 +2135,8 @@ inline_finish_line(
  * alignment, the line's height, baseline and horizontal alignment, and
  * the places of the inline blocks on it.  bidi_start and bidi_end are where the
  * line's own pieces stand in the block's, for the bidirectional context.
+ * A wrapped line of a justified block spreads the room it leaves over its
+ * spaces.
  */
 static int
 inline_finish_pieces(
@@ -2085,7 +2152,8 @@ inline_finish_pieces(
 	struct wb_vector *lines,
 	int first_line,
 	layout_unit line_left,
-	layout_unit line_width)
+	layout_unit line_width,
+	int wrapped)
 {
 	struct layout_line line;
 	struct layout_fragment *fragment;
@@ -2102,6 +2170,11 @@ inline_finish_pieces(
 	size_t count;
 	size_t piece_count;
 	size_t index;
+	size_t at;
+	size_t spaces;
+	layout_unit share;
+	layout_unit grow;
+	layout_unit shift;
 	int align;
 	int error;
 
@@ -2279,6 +2352,39 @@ inline_finish_pieces(
 		/* In layout units. */
 		fragment->ascent = (layout_unit)metrics.ascent * LAYOUT_UNIT;
 		fragment->descent = (layout_unit)metrics.descent * LAYOUT_UNIT;
+	}
+
+	/*
+	 * A wrapped line of a justified block fills its room: the spaces between its words share what is left, the first
+	 * ones a unit more where it does not divide evenly, and what follows each space moves along by its growth.
+	 */
+	spaces = 0;
+	for (index = start; index < end; index++) {
+		if (pieces[index].space)
+			spaces++;
+	}
+	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline && spaces != 0 && line_width > x) {
+		room = line_width - x;
+		share = room / (layout_unit)spaces;
+		room -= share * (layout_unit)spaces;
+		shift = 0;
+		at = 0;
+		for (index = start; index < end && at < piece_count; index++) {
+			if (pieces[index].forced_break)
+				continue;
+			line.fragments[at].x += shift;
+			if (pieces[index].space) {
+				grow = share;
+				if (room > 0) {
+					grow++;
+					room--;
+				}
+				line.fragments[at].width += grow;
+				shift += grow;
+			}
+			at++;
+		}
+		x += shift;
 	}
 
 	/* vertical-align places the pieces, and the line grows to hold them over the strut. */

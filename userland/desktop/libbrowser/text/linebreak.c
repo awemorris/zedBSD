@@ -76,6 +76,21 @@ text_break_between(
 	return 0;
 }
 
+/*
+ * Tells whether a line may break between two characters of a word that
+ * breaks between any letters (word-break: break-all): anywhere but before
+ * closing punctuation and after opening punctuation.
+ */
+int
+text_break_letters(
+	uint32_t before,
+	uint32_t after)
+{
+	if (linebreak_no_break_before(after) || linebreak_no_break_after(before))
+		return 0;
+	return 1;
+}
+
 /* Tells whether a code point is a CJK ideograph, kana, hangul or CJK punctuation. */
 static int
 linebreak_is_cjk(
