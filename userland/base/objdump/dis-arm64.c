@@ -54,9 +54,11 @@ struct a64_text {
 	size_t size;		/* its size, which may be 0 */
 	size_t length;		/* the bytes written, never more than size - 1 */
 	unsigned int operands;	/* how many operands are written, to place the commas */
+	int has_reference;	/* the target of a branch, or a PC-relative address, is written (last) */
+	uint64_t reference;	/* that address */
 };
 
-static int a64_decode(const unsigned char *bytes, size_t length, uint64_t address, char *text, size_t text_size, size_t *consumed);
+static int a64_decode(const unsigned char *bytes, size_t length, uint64_t address, char *text, size_t text_size, size_t *consumed, struct objdump_reference *reference);
 static int a64_decode_word(uint32_t word, uint64_t address, struct a64_text *text);
 static int a64_decode_immediate(uint32_t word, uint64_t address, struct a64_text *text);
 static int a64_decode_add_subtract_immediate(uint32_t word, struct a64_text *text);
@@ -146,19 +148,25 @@ a64_decode(
 	uint64_t address,
 	char *text,
 	size_t text_size,
-	size_t *consumed)
+	size_t *consumed,
+	struct objdump_reference *reference)
 {
 	struct a64_text out;
 	uint32_t word;
 	int status;
 
-	/* Starts with an empty text, which stays a valid string whatever happens. */
+	/* Starts with an empty text, which stays a valid string whatever happens, and names no address. */
 	out.data = text;
 	out.size = text_size;
 	out.length = 0;
 	out.operands = 0;
+	out.has_reference = 0;
+	out.reference = 0;
 	if (text_size > 0)
 		text[0] = '\0';
+
+	if (reference != NULL)
+		reference->has_address = 0;
 
 	/* Refuses a cut-off instruction. */
 	if (length < 4) {
@@ -180,13 +188,19 @@ a64_decode(
 	if (status != 0) {
 		out.length = 0;
 		out.operands = 0;
+		out.has_reference = 0;
 		if (text_size > 0)
 			text[0] = '\0';
 
 		a64_text_word_data(&out, word);
 	}
 
-	/* Reports the instruction. */
+	/* Reports the instruction and the address it names. */
+	if (reference != NULL) {
+		reference->has_address = out.has_reference;
+		reference->address = out.reference;
+	}
+
 	return 0;
 }
 
@@ -3397,6 +3411,8 @@ a64_text_target(
 {
 	a64_text_separator(text);
 	a64_text_hex(text, target);
+	text->has_reference = 1;
+	text->reference = target;
 }
 
 /*

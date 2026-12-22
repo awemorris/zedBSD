@@ -125,6 +125,7 @@ change_note(
 	struct dom_node *parent;
 	unsigned scope;
 	unsigned bits;
+	unsigned affected;
 	int connected;
 
 	/* The generation, as before. */
@@ -145,6 +146,7 @@ change_note(
 	/* A change that reaches the whole document. */
 	if (kind == DOM_CHANGE_DOCUMENT) {
 		document->tree_generation++;
+		document->embed_generation++;
 		document->base_generation++;
 		document->change_count++;
 		document->change_full_style = 1;
@@ -241,9 +243,12 @@ change_note(
 
 	/* The tables of embedding elements and of ids follow the shape of the tree: a subtree with such an element going in or out (a child not known may have one), or an id that changed (an attribute not known may be one). */
 	if (kind == DOM_CHANGE_CHILDREN) {
+		affected = child == NULL ? DOM_LOOKUP_EMBEDDER : dom_lookup_affected_by(child);
+		if ((affected & DOM_LOOKUP_EMBEDDER) != 0U)
+			document->embed_generation++;
 		if (child == NULL) {
 			document->tree_generation++;
-		} else if (dom_lookup_affected_by(child)) {
+		} else if (affected != 0U) {
 			/* One that came in is counted into the table of ids where it can be; one that went out makes it again. */
 			if (child->parent != NULL)
 				dom_lookup_inserted(document, child);

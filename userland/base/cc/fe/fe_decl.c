@@ -7061,15 +7061,22 @@ merge_attrs(
 	if (from->std_noreturn != 0)
 		into->std_noreturn = 1;
 
-	/* A constructor or a destructor stays one; the later priority replaces the earlier. */
+	/* A constructor or a destructor stays one; the later priority of each replaces the earlier. */
 	if (from->constructor != 0)
 		into->constructor = 1;
 
 	if (from->destructor != 0)
 		into->destructor = 1;
 
-	if (from->priority != 0)
-		into->priority = from->priority;
+	if (from->has_constructor_priority != 0) {
+		into->has_constructor_priority = 1;
+		into->constructor_priority = from->constructor_priority;
+	}
+
+	if (from->has_destructor_priority != 0) {
+		into->has_destructor_priority = 1;
+		into->destructor_priority = from->destructor_priority;
+	}
 
 	/* The marks of the standard attributes add up. */
 	merge_marks(into, from);
@@ -7155,7 +7162,10 @@ clear_function_attrs(
 	attrs->always_inline = 0;
 	attrs->constructor = 0;
 	attrs->destructor = 0;
-	attrs->priority = 0;
+	attrs->has_constructor_priority = 0;
+	attrs->constructor_priority = 0;
+	attrs->has_destructor_priority = 0;
+	attrs->destructor_priority = 0;
 }
 
 /*

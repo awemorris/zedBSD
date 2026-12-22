@@ -66,6 +66,9 @@ layout_block(
 	int wanted;
 	int error;
 
+	/* The layout, for the box's trace. */
+	layout_trace_operation(tree, box, LAYOUT_TRACE_BLOCK, containing_width, box->replaced);
+
 	/* What a flex container remembers of this box, and of the boxes it is in, no longer holds. */
 	layout_memo_touch(tree, box);
 
