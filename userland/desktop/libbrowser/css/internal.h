@@ -985,19 +985,26 @@ struct css_has_entry {
 #define CSS_POSITION_SIBLINGS	0x4U
 #define CSS_POSITION_WIDE	0x8U
 
-/* One use of a name: where it stands, and the compound it is in (with the one around the :is() or :not() it is the last compound of), which the element that changed must be able to match; a NULL compound needs no test. */
+/*
+ * One use of a name: where it stands, and the compound it is in (with the one around the :is() or :not() it is the last compound
+ * of), which the element that changed must be able to match; a NULL compound needs no test.  subject is the key the rule index
+ * files the use's selector under (the id, class or type of its last compound, an atom): of the elements below or after the one
+ * that changed, only those looked up by it can match the selector.  NULL is any element.
+ */
 struct css_name_use {
 	const struct css_compound *compound;
 	const struct css_compound *outer;
+	struct vm_string *subject;
 	unsigned position;
 };
 
 /* How many uses of one name at a position other than the element's own are tested one by one before they all count. */
 #define CSS_NAME_USES_MAX 16U
 
-/* One attribute selector on class or id (the simple selector), where it stands, and which of the two attributes it is on. */
+/* One attribute selector on class or id (the simple selector), the key of its selector's subject (as css_name_use has it), where it stands, and which of the two attributes it is on. */
 struct css_name_test {
 	const struct css_simple *simple;
+	struct vm_string *subject;
 	unsigned position;
 	int is_class;
 };
