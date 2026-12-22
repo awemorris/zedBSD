@@ -439,10 +439,24 @@ or
 .BR "[base, xm{, lsl #n}]" .
 A register may be followed by
 .BR lsl ,
-.B lsr
-or
+.BR lsr ,
 .B asr
-and an amount.
+or
+.B ror
+and an amount
+.RB ( ror
+only in the logical instructions), and the index of an extended register by
+.BR uxtb ,
+.BR uxth ,
+.BR uxtw ,
+.BR uxtx ,
+.BR sxtb ,
+.BR sxth ,
+.B sxtw
+or
+.B sxtx
+and an optional amount from 0 to 4, as in
+.BR "add x0, x1, w2, sxtw #2" .
 A conditional branch is written with the condition after a dot
 .RB ( b.eq ,
 .BR b.ne ).
