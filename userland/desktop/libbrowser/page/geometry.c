@@ -1290,6 +1290,8 @@ page_elements_at(
 		status = geometry_svg_elements(&page->layout, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT), elements, target);
 	if (status == 0 && *target != NULL)
 		*target = page_hit_image_map(&page->layout, *target, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT));
+	if (status == 0 && *target != NULL)
+		*target = page_hit_list_box(&page->layout, *target, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT));
 	return status;
 }
 
@@ -1345,6 +1347,8 @@ page_child_elements_at(
 		status = layout_hit_elements(&tree, (layout_unit)((x + document->scroll_x) * zoom * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * zoom * LAYOUT_UNIT), all, elements, target);
 	if (status == 0)
 		status = geometry_svg_elements(&tree, (layout_unit)((x + document->scroll_x) * zoom * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * zoom * LAYOUT_UNIT), elements, target);
+	if (status == 0 && *target != NULL)
+		*target = page_hit_list_box(&tree, *target, (layout_unit)((x + document->scroll_x) * zoom * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * zoom * LAYOUT_UNIT));
 	if (status == 0 && *target != NULL)
 		*target = page_hit_image_map(&tree, *target, (layout_unit)((x + document->scroll_x) * zoom * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * zoom * LAYOUT_UNIT));
 	layout_release(&tree);

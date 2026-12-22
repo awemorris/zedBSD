@@ -2187,6 +2187,7 @@ input_element_at(
 	} else if (page->laid_out) {
 		node = page_hit_svg(&page->layout, layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT),
 		    (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
+		node = page_hit_list_box(&page->layout, node, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
 		node = page_hit_image_map(&page->layout, node, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
 	}
 
