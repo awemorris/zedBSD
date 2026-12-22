@@ -15856,11 +15856,18 @@ css_engine_animated_properties(
 	unsigned char bits[CSS_STYLE_HELD_BYTES],
 	unsigned char declared[CSS_STYLE_HELD_BYTES])
 {
+	static const uint16_t unset_text[] = { 'u', 'n', 's', 'e', 't' };
+	struct css_declaration longhands[CASCADE_EXPANSION_MAX];
 	const struct css_keyframes_rule *rule;
 	const struct css_keyframe *frame;
 	struct css_animation animation;
+	struct css_parse parse;
+	struct css_token unset;
+	struct wb_arena arena;
 	size_t at;
 	size_t declaration;
+	size_t made;
+	size_t item;
 	int count;
 	int index;
 	int key;
@@ -15869,6 +15876,15 @@ css_engine_animated_properties(
 
 	if (!css_style_animates(style) || style->display == CSS_DISPLAY_NONE)
 		return 0;
+
+	/* A declaration that waits for var() declares every longhand of its property, as unset does. */
+	wb_arena_init(&arena, 0);
+	parse.heap = engine->heap;
+	parse.arena = &arena;
+	memset(&unset, 0, sizeof(unset));
+	unset.type = CSS_TOKEN_IDENT;
+	unset.text = unset_text;
+	unset.length = 5;
 	added = 0;
 	count = css_animation_count(style);
 	for (index = 0; index < count; index++) {
@@ -15880,16 +15896,26 @@ css_engine_animated_properties(
 		for (at = 0; at < rule->frame_count; at++) {
 			frame = &rule->frames[at];
 			for (declaration = 0; declaration < frame->declaration_count; declaration++) {
-				key = cascade_animation_held_key(style, frame->declarations[declaration].property);
-				if (key < 0)
-					continue;
-				declared[key / 8] |= (unsigned char)(1U << (key % 8));
-				if (effect)
-					bits[key / 8] |= (unsigned char)(1U << (key % 8));
-				added = 1;
+				made = 1;
+				longhands[0].property = frame->declarations[declaration].property;
+				if (longhands[0].property == CSS_PROP_PENDING) {
+					made = 0;
+					if (css_parse_property(&parse, frame->declarations[declaration].pending_property, &unset, 1, longhands, &made) != 0)
+						made = 0;
+				}
+				for (item = 0; item < made; item++) {
+					key = cascade_animation_held_key(style, longhands[item].property);
+					if (key < 0)
+						continue;
+					declared[key / 8] |= (unsigned char)(1U << (key % 8));
+					if (effect)
+						bits[key / 8] |= (unsigned char)(1U << (key % 8));
+					added = 1;
+				}
 			}
 		}
 	}
+	wb_arena_release(&arena);
 	return added;
 }
 
@@ -17382,6 +17408,71 @@ cascade_animation_customs(
 }
 
 /*
+ * An @keyframes rule with each declaration that waits for var() replaced by the declarations its value makes with a style's custom
+ * properties (in an arena, as cascade_resolve_pending does for the declarations that match an element): the rule itself when none
+ * waits, or when there is no memory for the copy.
+ */
+static const struct css_keyframes_rule *
+cascade_keyframes_resolved(
+	struct css_engine *engine,
+	const struct css_style *style,
+	const struct css_keyframes_rule *rule,
+	struct wb_arena *arena)
+{
+	struct css_keyframes_rule *copy;
+	struct css_keyframe *frames;
+	struct css_declaration *declarations;
+	const struct cascade_match *matches;
+	struct cascade_match match;
+	struct wb_vector list;
+	size_t index;
+	size_t at;
+	int pending;
+
+	/* Only a rule with a declaration that waits. */
+	pending = 0;
+	for (index = 0; index < rule->frame_count && !pending; index++) {
+		for (at = 0; at < rule->frames[index].declaration_count && !pending; at++)
+			pending = rule->frames[index].declarations[at].property == CSS_PROP_PENDING;
+	}
+	if (!pending)
+		return rule;
+	copy = wb_arena_alloc(arena, sizeof(*copy));
+	frames = wb_arena_alloc(arena, rule->frame_count * sizeof(*frames));
+	if (copy == NULL || frames == NULL)
+		return rule;
+	*copy = *rule;
+	copy->frames = frames;
+
+	/* Each keyframe's declarations, in order, those that waited resolved in their places. */
+	wb_vector_init(&list, sizeof(struct cascade_match));
+	memset(&match, 0, sizeof(match));
+	for (index = 0; index < rule->frame_count; index++) {
+		frames[index] = rule->frames[index];
+		wb_vector_clear(&list);
+		for (at = 0; at < rule->frames[index].declaration_count; at++) {
+			match.declaration = &rule->frames[index].declarations[at];
+			if (wb_vector_push(&list, &match) != 0)
+				break;
+		}
+		declarations = NULL;
+		if (at == rule->frames[index].declaration_count && cascade_resolve_pending(engine, style, &list, arena) == 0)
+			declarations = wb_arena_alloc(arena, list.count * sizeof(*declarations) + 1U);
+		if (declarations == NULL) {
+			wb_vector_release(&list);
+			return rule;
+		}
+		matches = list.items;
+		for (at = 0; at < list.count; at++)
+			declarations[at] = *matches[at].declaration;
+		frames[index].declarations = declarations;
+		frames[index].declaration_count = list.count;
+	}
+	wb_vector_release(&list);
+	return copy;
+}
+
+/*
  * Applies the @keyframes animations of a style, each by the clock of the page's motions where it has them (the last of them over
  * the ones before it: each begins from the style the animations before it made).
  */
@@ -17394,11 +17485,13 @@ cascade_animation(
 	int pseudo)
 {
 	const struct css_keyframes_rule *rules[CSS_ANIMATIONS];
+	const struct css_keyframes_rule *given[CSS_ANIMATIONS];
 	const struct vm_string *names[CSS_ANIMATIONS];
 	float progress[CSS_ANIMATIONS];
 	int got[CSS_ANIMATIONS];
 	struct css_animation animation;
 	struct css_style *others;
+	struct wb_arena resolved;
 	int count;
 	int index;
 	int found;
@@ -17431,6 +17524,14 @@ cascade_animation(
 	if (!found)
 		return;
 
+	/* Their values with var() take the element's custom properties (the rules as written keep the custom properties they show). */
+	wb_arena_init(&resolved, 0);
+	for (index = 0; index < count; index++) {
+		given[index] = rules[index];
+		if (rules[index] != NULL)
+			rules[index] = cascade_keyframes_resolved(engine, style, rules[index], &resolved);
+	}
+
 	/* The clocks the element has for the names. */
 	clocks = pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && engine->motions != NULL;
 	if (clocks && engine->work.ahead) {
@@ -17459,7 +17560,7 @@ cascade_animation(
 			if (!got[index])
 				continue;
 			css_animation_at(style, index, &animation);
-			cascade_animation_customs(engine, rules[index], &animation, progress[index]);
+			cascade_animation_customs(engine, given[index], &animation, progress[index]);
 		}
 	}
 
@@ -17481,6 +17582,7 @@ cascade_animation(
 		}
 	}
 	free(others);
+	wb_arena_release(&resolved);
 
 	/* A side or an outline of no style has no width again. */
 	for (side = 0; side < 4; side++) {
