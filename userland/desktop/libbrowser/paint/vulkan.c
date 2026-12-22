@@ -2949,8 +2949,8 @@ gpu_stage_fill(
 	uint32_t atlas_y;
 	float left;
 	float top;
-	float right;
-	float bottom;
+	float period_x;
+	float period_y;
 	int placed;
 
 	/* The stand-in of a video has no pixels. */
@@ -2961,14 +2961,14 @@ gpu_stage_fill(
 	/* The tile on whole pixels, and its texels to a pixel. */
 	left = floorf(layout_to_px(item->x + item->fill_x) + 0.5f);
 	top = floorf(layout_to_px(item->y - scroll_y + item->fill_y) + 0.5f);
-	right = floorf(layout_to_px(item->x + item->fill_x + item->fill_width) + 0.5f);
-	bottom = floorf(layout_to_px(item->y - scroll_y + item->fill_y + item->fill_height) + 0.5f);
+	period_x = layout_to_px(item->fill_width);
+	period_y = layout_to_px(item->fill_height);
 	instance->shape[2] = left;
 	instance->shape[3] = top;
 	instance->texels[0] = (float)image->width;
 	instance->texels[1] = (float)image->height;
-	instance->texels[2] = right > left ? (float)image->width / (right - left) : 0.0f;
-	instance->texels[3] = bottom > top ? (float)image->height / (bottom - top) : 0.0f;
+	instance->texels[2] = period_x > 0.0f ? (float)image->width / period_x : 0.0f;
+	instance->texels[3] = period_y > 0.0f ? (float)image->height / period_y : 0.0f;
 
 	/* Its pixels in the atlas: the whole image, or every step-th texel of one larger than the atlas. */
 	if (image->width > (int)PAINT_GPU_ATLAS_SIZE || image->height > (int)PAINT_GPU_ATLAS_SIZE) {
@@ -2982,8 +2982,8 @@ gpu_stage_fill(
 		placed = gpu_place_part(gpu, image, &part, &atlas_x, &atlas_y);
 		instance->texels[0] = (float)part.crop_width;
 		instance->texels[1] = (float)part.crop_height;
-		instance->texels[2] /= (float)part.step;
-		instance->texels[3] /= (float)part.step;
+		instance->texels[2] = period_x > 0.0f ? (float)part.crop_width / period_x : 0.0f;
+		instance->texels[3] = period_y > 0.0f ? (float)part.crop_height / period_y : 0.0f;
 	} else {
 		placed = gpu_place_image(gpu, image, &atlas_x, &atlas_y);
 	}

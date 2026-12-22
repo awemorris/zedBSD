@@ -158,8 +158,8 @@ struct list_walk {
  * A background layer (image set) or a background color (image NULL) that its box's background-clip cuts to the
  * glyphs of the text the box paints: the tile and its place (from the first tile at or before the painting area),
  * the painting area (rounded as the border box is) and, for an image that does not repeat on an axis, the tile's
- * extent that bounds it (bounded).  A box's fills are given up (owner NULL) when its background is painted again
- * (an inline box's, on each line).
+ * extent that bounds it (bounded).  A box's fills are dropped from the walk's list when its background is painted
+ * again (an inline box's, on each line).
  */
 struct list_text_fill {
 	struct list_text_fill *next;
@@ -183,7 +183,7 @@ struct list_text_fill {
 	layout_unit bound_height;
 };
 
-/* The most backgrounds cut to text that one run of glyphs shows (those of deeper boxes are left out). */
+/* The most backgrounds cut to text that one run of glyphs shows (the first recorded, those of the outer boxes, are left out). */
 #define LIST_TEXT_FILLS_MAX	8
 
 /* Where in the list the items of one pin start (list_walk.pin_runs). */
@@ -314,7 +314,7 @@ static void list_box_background(struct list_walk *walk, const struct layout_box 
 static void list_fill_begin(struct list_walk *walk, const struct layout_box *owner);
 static struct list_text_fill *list_fill_add(struct list_walk *walk, const struct layout_box *box);
 static int list_fill_reaches(const struct layout_box *owner, const struct layout_box *box);
-static void list_text_fills(struct list_walk *walk, const struct layout_box *box, const struct paint_item *item, float opacity);
+static int list_text_fills(struct list_walk *walk, const struct layout_box *box, const struct paint_item *item, float opacity);
 static void list_canvas_background(struct list_walk *walk, const struct layout_tree *tree);
 static int list_vt_left_out(const struct list_walk *walk, const struct layout_box *box);
 static int list_vt_inline_left_out(const struct list_walk *walk, const struct layout_box *node, const struct layout_box *block);
@@ -3161,7 +3161,9 @@ list_inline_decoration_vertical(
 
 	/* Its shadows, background, inset shadows and borders. */
 	first = walk->list->items.count;
+	list_fill_begin(walk, decoration->box);
 	list_inline_paint(walk, &placed, open, NULL, NULL);
+	walk->fill_owner = NULL;
 	if (opacity < 1.0f)
 		list_fade(walk, first, opacity);
 }
@@ -3243,6 +3245,7 @@ list_fragment(
 	size_t used;
 	size_t position;
 	float opacity;
+	int reached;
 	int error;
 
 	/* A fragment of a hidden box paints nothing. */
@@ -3320,22 +3323,23 @@ list_fragment(
 	item.x = x;
 	item.y = baseline;
 	item.width = fragment->width;
-	item.color = fragment->color;
-	/* A transparent fill beside a stroke keeps the text colour: the stroke is not painted yet, and the text
-	 * would vanish. */
-	if (fragment->box->style->text_fill_set &&
-	    !((fragment->box->style->text_fill_color >> 24) == 0 && fragment->box->style->text_stroke_width > 0.0f))
-		item.color = fragment->box->style->text_fill_color;
-	opacity = list_inline_opacity(fragment->box);
-	if (opacity < 1.0f)
-		item.color = (item.color & 0x00ffffffU) | ((uint32_t)((float)(item.color >> 24) * opacity + 0.5f) << 24);
 	item.font = fragment->font;
 	item.glyphs = glyphs;
 	item.glyph_count = count;
+	opacity = list_inline_opacity(fragment->box);
 
 	/* The backgrounds cut to text that reach it go under its shadow. */
+	reached = 0;
 	if (walk->fills != NULL)
-		list_text_fills(walk, fragment->box, &item, opacity);
+		reached = list_text_fills(walk, fragment->box, &item, opacity);
+
+	/* A transparent fill beside a stroke keeps the text colour unless a background shows through it: the stroke is not painted yet, and the text would vanish. */
+	item.color = fragment->color;
+	if (fragment->box->style->text_fill_set &&
+	    !((fragment->box->style->text_fill_color >> 24) == 0 && fragment->box->style->text_stroke_width > 0.0f && reached == 0))
+		item.color = fragment->box->style->text_fill_color;
+	if (opacity < 1.0f)
+		item.color = (item.color & 0x00ffffffU) | ((uint32_t)((float)(item.color >> 24) * opacity + 0.5f) << 24);
 	if (fragment->box->style->text_shadow_set) {
 		shadow = item;
 		shadow.x += layout_from_px(fragment->box->style->text_shadow.x);
@@ -3350,10 +3354,14 @@ list_fragment(
 			return;
 		}
 	}
-	error = list_push_text(walk, &item);
-	if (error != 0) {
-		walk->error = error;
-		return;
+
+	/* Glyphs without alpha are not drawn. */
+	if ((item.color >> 24) != 0U) {
+		error = list_push_text(walk, &item);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
 	}
 
 	/* An underline runs under the fragment, a tenth of the size below the baseline. */
@@ -4744,18 +4752,21 @@ list_box_background(
 
 /*
  * Starts painting the background of a box (owner): its fills recorded before (an inline box's on the line before) are
- * given up, and the backgrounds cut to text that it paints now become its fills.
+ * dropped, and the backgrounds cut to text that it paints now become its fills.
  */
 static void
 list_fill_begin(
 	struct list_walk *walk,
 	const struct layout_box *owner)
 {
-	struct list_text_fill *fill;
+	struct list_text_fill **link;
 
-	for (fill = walk->fills; fill != NULL; fill = fill->next) {
-		if (fill->owner == owner)
-			fill->owner = NULL;
+	link = &walk->fills;
+	while (*link != NULL) {
+		if ((*link)->owner == owner)
+			*link = (*link)->next;
+		else
+			link = &(*link)->next;
 	}
 	walk->fill_owner = owner;
 }
@@ -4813,9 +4824,10 @@ list_fill_reaches(
 /*
  * Adds, under a text item of a box, the backgrounds cut to text that its glyphs show: the outermost box's first and a
  * box's color under its layers, each the glyphs filled with its color or its image's tiles inside its painting area.
- * opacity is the inline boxes' around the text (the box's own fade applies to what it paints).
+ * opacity is the inline boxes' around the text (the box's own fade applies to what it paints).  Returns how many
+ * fills reach the text.
  */
-static void
+static int
 list_text_fills(
 	struct list_walk *walk,
 	const struct layout_box *box,
@@ -4830,14 +4842,16 @@ list_text_fills(
 	size_t count;
 	size_t at;
 	uint32_t alpha;
+	int reached;
 	int error;
 
 	/* The fills that reach the text, the last recorded first. */
 	count = 0;
 	for (fill = walk->fills; fill != NULL && count < LIST_TEXT_FILLS_MAX; fill = fill->next) {
-		if (fill->owner != NULL && list_fill_reaches(fill->owner, box))
+		if (list_fill_reaches(fill->owner, box))
 			found[count++] = fill;
 	}
+	reached = count;
 
 	/* Each, the first recorded first, inside its painting area. */
 	while (count > 0 && walk->error == 0) {
@@ -4886,6 +4900,7 @@ list_text_fills(
 			list_unclip(walk);
 		list_unclip(walk);
 	}
+	return reached;
 }
 
 /*
@@ -4994,7 +5009,9 @@ list_canvas_background(
 	area.y = root->y + root->border[CSS_TOP];
 	area.width = root->padding[CSS_LEFT] + root->width + root->padding[CSS_RIGHT];
 	area.height = root->padding[CSS_TOP] + root->height + root->padding[CSS_BOTTOM];
+	list_fill_begin(walk, walk->canvas_box);
 	list_background_image(walk, walk->canvas_box, &area, &painting, NULL);
+	walk->fill_owner = NULL;
 }
 
 /*
@@ -5150,11 +5167,13 @@ list_background_layer(
 		end_y = painting->y + painting->height;
 	}
 
-	/* Cut to text, the tiles fill the glyphs of the box's text inside the painting area (and the tile on an axis that does not repeat). */
-	if (clip_box != NULL && layer->clip == 3 && walk->fill_owner != NULL) {
+	/* Cut to text, the tiles fill the glyphs of the box's text inside the painting area (and the tile on an axis that does not repeat); the canvas's, those of the page. */
+	if ((clip_box != NULL || box == walk->canvas_box) && layer->clip == 3 && walk->fill_owner != NULL) {
 		text_fill = list_fill_add(walk, box);
 		if (text_fill == NULL)
 			return;
+		if (clip_box == NULL)
+			text_fill->rounded = 0;
 		text_fill->image = image;
 		text_fill->tile_x = start_x;
 		text_fill->tile_y = start_y;
