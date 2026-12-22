@@ -83,6 +83,7 @@ ir/ir_core.c
 ir/ir_interp.c
 ir/ir_lower.c
 ir/ir_opt.c
+ir/ir_inline.c
 ir/ir_parse.c
 ir/ir_print.c
 ir/ir_verify.c
@@ -507,6 +508,7 @@ tests/unit/test_i386_fp.c
 tests/unit/test_i386_isel.c
 tests/unit/test_i386_link.c
 tests/unit/test_i386_reloc.c
+tests/unit/test_inline_chain.c
 tests/unit/test_interp_omp.c
 tests/unit/test_ir_core.c
 tests/unit/test_ir_interp.c

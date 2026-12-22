@@ -527,8 +527,23 @@ and an empty or unknown level are the same as
 .TP
 .B \-fno-inline
 Do not copy the body of one function into another.
+A function declared
+.B always_inline
+is not copied either: the option turns the copying off as a whole, as
+.B \-O0
+does.
 .B \-finline
 cancels it; the last of the two options wins.
+Otherwise the optimizer copies a call when the function it names is declared
+.BR always_inline ,
+when that function is small, or when it is static and this is its only call,
+as long as the calling function does not grow too much in size or in stack
+frame.
+A function declared
+.B always_inline
+is copied whatever its size, so a chain of such functions in which each
+calls the next more than once grows exponentially in code size and in
+compile time, as with other compilers.
 .TP
 .B \-g
 Accepted.
@@ -2173,6 +2188,8 @@ accepts are
 .BR used ,
 .BR unused ,
 .BR noreturn ,
+.BR always_inline ,
+.BR noinline ,
 .BR ms_abi ,
 .BR sysv_abi ,
 .B constructor
@@ -2187,8 +2204,6 @@ which are carried out, and
 .BR malloc ,
 .BR warn_unused_result ,
 .BR deprecated ,
-.BR always_inline ,
-.BR noinline ,
 .BR cold ,
 .BR hot ,
 .BR returns_twice ,
