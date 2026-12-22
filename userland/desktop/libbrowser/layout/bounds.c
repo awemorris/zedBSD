@@ -36,13 +36,27 @@ struct bounds_memo {
 	size_t fonts;
 };
 
+/*
+ * Where the lines of a boxed inline box that holds blocks stand: whether no line of it has come since its start or
+ * its last run of blocks (it then has an empty rectangle there), whether a run has come, and the empty rectangle at
+ * the end of the last run.
+ */
+struct bounds_gap {
+	int open;
+	int ran;
+	struct layout_rect end;
+};
+
 static void bounds_walk(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found, int depth);
 static void bounds_lines(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found);
 static void bounds_add(struct layout_rect *rect, int *found, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static const struct layout_box *bounds_start(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node);
 static const struct layout_box *bounds_find(const struct layout_box *box, const struct dom_node *node, int depth);
 static void bounds_line_walk(struct bounds_memo *memo, const struct layout_box *box, const struct dom_node *node, const struct layout_box *own, int culled, int wbr, struct layout_rect *rects, size_t max, size_t *count, int depth);
-static void bounds_split_walk(struct bounds_memo *memo, const struct layout_box *box, const struct dom_node *node, int culled, int wbr, struct layout_rect *rects, size_t max, size_t *count, int depth);
+static void bounds_split_walk(struct bounds_memo *memo, const struct layout_box *box, const struct dom_node *node, const struct layout_box *own, struct bounds_gap *gap, struct layout_rect *rects, size_t max, size_t *count, int depth);
+static void bounds_split_own(struct bounds_memo *memo, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max, size_t *count, int depth);
+static int bounds_split_unit(struct bounds_memo *memo, const struct layout_box *box);
+static void bounds_run(struct layout_rect *rects, size_t max, size_t *count, const struct layout_rect *run, struct bounds_gap *gap);
 static int bounds_inline_boxed(struct bounds_memo *memo, const struct layout_box *box);
 static void bounds_font(struct bounds_memo *memo, const struct css_style *style, layout_unit *ascent, layout_unit *descent);
 static int bounds_boxed(struct bounds_memo *memo, const struct layout_box *box);
@@ -394,8 +408,9 @@ bounds_add(
  * pieces there and as tall as its own font (bounds_put).  Any other inline box makes no box of its own, and lists
  * what its content makes instead: each run of a text node's pieces on a line, each forced line break, each <wbr>,
  * and each such boxed inline box below it on a line.  An inline box that holds blocks also lists a rectangle for
- * each run of its blocks (bounds_split_walk).  Writes the first max of them to rects, and returns how many there
- * are, more than max when rects has too little room for them all.
+ * each run of its blocks (bounds_split_walk), and has a box of its own when a block is right inside it.  Writes the
+ * first max of them to rects, and returns how many there are, more than max when rects has too little room for them
+ * all.
  */
 size_t
 layout_node_line_rects(
@@ -417,9 +432,11 @@ layout_node_line_rects(
 	memset(&memo, 0, sizeof(memo));
 	memo.tree = tree;
 	if (box != NULL && box->node == node && layout_inline_split(box)) {
-		culled = !bounds_inline_boxed(&memo, box);
 		/* The runs of its blocks are lines of anonymous blocks, which word breaks do not cut. */
-		bounds_split_walk(&memo, box, node, culled, 0, rects, max, &count, 0);
+		if (bounds_split_unit(&memo, box))
+			bounds_split_own(&memo, box, node, rects, max, &count, 0);
+		else
+			bounds_split_walk(&memo, box, node, NULL, NULL, rects, max, &count, 0);
 		return count;
 	}
 
@@ -703,7 +720,7 @@ bounds_put(
 	/* The baseline the box is on: that of its text, else of its edges, else the line's when nothing around it moves it. */
 	seen = 0;
 	shift = 0;
-	if (band != NULL && band->kind == LAYOUT_INLINE && !block->vertical_inline) {
+	if (band != NULL && (band->kind == LAYOUT_INLINE || layout_inline_split(band)) && !block->vertical_inline) {
 		for (pass = 0; pass < 2 && !seen; pass++) {
 			for (item = 0; item < line->fragment_count && !seen; item++) {
 				fragment = &line->fragments[item];
@@ -917,23 +934,86 @@ bounds_wbr_between(
 }
 
 /*
+ * Tells whether an inline box laid out as a block because it holds blocks has a box of its own on its lines: when a
+ * block is right inside it (not only inside an inline box inside it), or it has one for what it paints or places.
+ */
+static int
+bounds_split_unit(
+	struct bounds_memo *memo,
+	const struct layout_box *box)
+{
+	const struct layout_box *child;
+
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (!child->floating && !child->out_of_flow && child->kind != LAYOUT_ANONYMOUS_BLOCK && !layout_inline_split(child))
+			return 1;
+	}
+	return bounds_boxed(memo, box);
+}
+
+/*
+ * Adds the rectangles of an inline box that holds blocks and has a box of its own: one on each of its lines, one for
+ * each run of its blocks, and an empty one on each line around a run that has nothing of it.
+ */
+static void
+bounds_split_own(
+	struct bounds_memo *memo,
+	const struct layout_box *box,
+	const struct dom_node *node,
+	struct layout_rect *rects,
+	size_t max,
+	size_t *count,
+	int depth)
+{
+	struct bounds_gap gap;
+
+	memset(&gap, 0, sizeof(gap));
+	gap.open = 1;
+	bounds_split_walk(memo, box, node, box, &gap, rects, max, count, depth);
+	if (gap.open && gap.ran)
+		bounds_list(rects, max, count, &gap.end);
+}
+
+/* Lists a run of blocks, and notes that no line of the boxed inline box around it has come after it yet. */
+static void
+bounds_run(
+	struct layout_rect *rects,
+	size_t max,
+	size_t *count,
+	const struct layout_rect *run,
+	struct bounds_gap *gap)
+{
+	bounds_list(rects, max, count, run);
+	if (gap == NULL)
+		return;
+	gap->open = 1;
+	gap->ran = 1;
+	gap->end.x = run->x;
+	gap->end.y = run->y + run->height;
+	gap->end.width = 0;
+	gap->end.height = 0;
+}
+
+/*
  * Adds the rectangles of an inline box laid out as a block because it holds blocks: those of the lines of its
- * anonymous blocks, and one for each run of its blocks, as wide as its content and from the first one's border box
- * to the last one's.
+ * anonymous blocks (as own's when it is not NULL, else as a culled node's), and one for each run of its blocks, as
+ * wide as its content and from the first one's border box to the last one's.  Below a culled node, an inline box
+ * that holds blocks and has a box of its own lists its rectangles as one unit (bounds_split_own).
  */
 static void
 bounds_split_walk(
 	struct bounds_memo *memo,
 	const struct layout_box *box,
 	const struct dom_node *node,
-	int culled,
-	int wbr,
+	const struct layout_box *own,
+	struct bounds_gap *gap,
 	struct layout_rect *rects,
 	size_t max,
 	size_t *count,
 	int depth)
 {
 	const struct layout_box *child;
+	struct layout_rect empty;
 	struct layout_rect run;
 	layout_unit bottom;
 	layout_unit top;
@@ -948,12 +1028,17 @@ bounds_split_walk(
 			continue;
 		if (child->kind == LAYOUT_ANONYMOUS_BLOCK || layout_inline_split(child)) {
 			if (found)
-				bounds_list(rects, max, count, &run);
+				bounds_run(rects, max, count, &run, gap);
 			found = 0;
-			if (child->kind == LAYOUT_ANONYMOUS_BLOCK)
-				bounds_line_walk(memo, child, node, NULL, culled, wbr, rects, max, count, depth + 1);
-			else
-				bounds_split_walk(memo, child, node, culled, wbr, rects, max, count, depth + 1);
+			if (child->kind == LAYOUT_ANONYMOUS_BLOCK) {
+				bounds_line_walk(memo, child, node, own, own == NULL, 0, rects, max, count, depth + 1);
+				if (gap != NULL && child->line_count > 0)
+					gap->open = 0;
+			} else if (own == NULL && bounds_split_unit(memo, child)) {
+				bounds_split_own(memo, child, node, rects, max, count, depth + 1);
+			} else {
+				bounds_split_walk(memo, child, node, own, gap, rects, max, count, depth + 1);
+			}
 			continue;
 		}
 		top = child->y;
@@ -964,6 +1049,13 @@ bounds_split_walk(
 			run.y = top;
 			run.height = bottom - top;
 			found = 1;
+			if (gap != NULL && gap->open) {
+				empty.x = run.x;
+				empty.y = top;
+				empty.width = 0;
+				empty.height = 0;
+				bounds_list(rects, max, count, &empty);
+			}
 			continue;
 		}
 		if (top < run.y) {
@@ -974,7 +1066,7 @@ bounds_split_walk(
 			run.height = bottom - run.y;
 	}
 	if (found)
-		bounds_list(rects, max, count, &run);
+		bounds_run(rects, max, count, &run, gap);
 }
 
 /* Adds the rectangles of a block's lines, and of the blocks below it. */
