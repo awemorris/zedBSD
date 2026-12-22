@@ -64,6 +64,9 @@
 /* The size of the atlas's table of glyphs when the first glyph arrives. */
 #define GPU_SLOTS_MIN		1024U
 
+/* The most instances a backdrop's key names; past it the picture is not kept (the key would cost more than it saves). */
+#define GPU_BACKDROP_KEY_INSTANCES	2048U
+
 /* The kinds of instance, as the fragment shader reads them. */
 #define GPU_KIND_RECT		0.0f
 #define GPU_KIND_GLYPH		1.0f
@@ -2710,10 +2713,15 @@ gpu_backdrop_meets(
 	float bottom,
 	const int grab[4])
 {
+	/* Wholly to the left or to the right of the part: it does not meet. */
 	if (floorf(left) - 1.0f >= (float)(grab[0] + grab[2]) || ceilf(right) + 1.0f <= (float)grab[0])
 		return 0;
+
+	/* Wholly above or below the part: it does not meet. */
 	if (floorf(top) - 1.0f >= (float)(grab[1] + grab[3]) || ceilf(bottom) + 1.0f <= (float)grab[1])
 		return 0;
+
+	/* Succeeded: it meets the part. */
 	return 1;
 }
 
@@ -2736,13 +2744,17 @@ gpu_backdrop_key(
 	const struct paint_gpu_layer *picture;
 	const struct paint_gpu_texture *texture;
 	uint64_t hash;
+	uint32_t picture_tag;
 	size_t index;
 	size_t at;
+	size_t met;
 	int meets;
 
 	/* What is drawn before it is the commands of the page so far, from the first. */
 	gpu = stager->gpu;
 	commands = stager->page.commands;
+	met = 0;
+	picture_tag = 0x50494354U;
 	hash = layer_key_backdrop(item->filters, item->filter_count, grab, paint_canvas_pixel(stager->list->canvas_color), gpu->atlas_generation);
 	for (index = 0; index < commands->count; index++) {
 		command = wb_vector_at(commands, index);
@@ -2752,10 +2764,14 @@ gpu_backdrop_key(
 			job = wb_vector_at(&gpu->jobs, command->first);
 			if (!gpu_backdrop_meets((float)job->scissor[0], (float)job->scissor[1], (float)job->scissor[2], (float)job->scissor[3], grab))
 				continue;
+
+			/* A picture that is not kept cannot be named, so neither can what is drawn over it. */
 			picture = wb_vector_at(&gpu->layers->table, job->layer);
 			if (picture->temp || picture->key == 0U)
 				return 0;
-			hash = layer_key_mix(hash, &command->kind, sizeof(command->kind));
+
+			/* A picture and a backdrop's picture compose the same way, so a backdrop that is kept now is not told from one that was not. */
+			hash = layer_key_mix(hash, &picture_tag, sizeof(picture_tag));
 			hash = layer_key_mix(hash, &picture->key, sizeof(picture->key));
 			hash = layer_key_mix(hash, &picture->picture_width, sizeof(picture->picture_width));
 			hash = layer_key_mix(hash, &picture->picture_height, sizeof(picture->picture_height));
@@ -2768,12 +2784,17 @@ gpu_backdrop_key(
 			hash = layer_key_mix(hash, &job->map_y, sizeof(job->map_y));
 			hash = layer_key_mix(hash, job->scissor, sizeof(job->scissor));
 			hash = layer_key_mix(hash, job->clip, sizeof(job->clip));
+			hash = layer_key_mix(hash, job->edges, sizeof(job->edges));
 			hash = layer_key_mix(hash, job->radius_x, sizeof(job->radius_x));
 			hash = layer_key_mix(hash, job->radius_y, sizeof(job->radius_y));
 			hash = layer_key_mix(hash, &job->functions, sizeof(job->functions));
+
+			/* The values of its filters are in the uniform block. */
 			if (job->functions > 0)
 				hash = layer_key_mix(hash, gpu->layers->uniform_map + job->block / sizeof(float), (size_t)job->functions * LAYER_FUNCTION_FLOATS * sizeof(float));
 			hash = layer_key_mix(hash, &job->backdrop, sizeof(job->backdrop));
+
+			/* A backdrop's composition adds the part it covers, its opacity and its shape. */
 			if (job->backdrop) {
 				hash = layer_key_mix(hash, &job->part_x, sizeof(job->part_x));
 				hash = layer_key_mix(hash, &job->part_y, sizeof(job->part_y));
@@ -2791,11 +2812,20 @@ gpu_backdrop_key(
 			instance = wb_vector_at(&gpu->staged, at);
 			if (!gpu_backdrop_meets(instance->rect[0], instance->rect[1], instance->rect[2], instance->rect[3], grab))
 				continue;
+
+			/* So many instances meet it that naming them costs more than drawing the picture again. */
+			met++;
+			if (met > GPU_BACKDROP_KEY_INSTANCES)
+				return 0;
+
+			/* The kind of the command is named once, before the first instance of it. */
 			if (!meets)
 				hash = layer_key_mix(hash, &command->kind, sizeof(command->kind));
 			meets = 1;
-			hash = layer_key_mix(hash, instance, sizeof(*instance));
+			hash = layer_key_mix_words(hash, instance, sizeof(*instance));
 		}
+
+		/* An image's pixels are named by the serial of its texture. */
 		if (meets && command->kind == GPU_COMMAND_IMAGE) {
 			texture = wb_vector_at(&gpu->textures->table, command->texture);
 			hash = layer_key_mix(hash, &texture->serial, sizeof(texture->serial));
@@ -2864,16 +2894,23 @@ gpu_stage_backdrop(
 	error = gpu_level_flush(gpu, &stager->page);
 	if (error != 0)
 		return error;
+
+	/* The part of the target the filters read, and the key of what the picture is made of. */
 	grab[0] = read_x;
 	grab[1] = read_y;
 	grab[2] = read_width;
 	grab[3] = read_height;
 	key = gpu_backdrop_key(stager, item, grab);
+
+	/* This frame's keys are what the next frame looks for. */
 	if (key != 0U && gpu->backdrop_now_count < PAINT_GPU_BACKDROP_SEEN)
 		gpu->backdrop_now[gpu->backdrop_now_count++] = key;
-	for (seen = 0; key != 0U && seen < gpu->backdrop_seen_count; seen++)
+
+	/* Only a key that the last frame had too is kept; the first time it is drawn and not kept. */
+	for (seen = 0; key != 0U && seen < gpu->backdrop_seen_count; seen++) {
 		if (gpu->backdrop_seen[seen] == key)
 			break;
+	}
 	if (key != 0U && seen == gpu->backdrop_seen_count)
 		key = 0U;
 

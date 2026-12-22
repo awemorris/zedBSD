@@ -381,6 +381,7 @@ layer_key_mix(
 	const unsigned char *bytes;
 	size_t index;
 
+	/* Each byte is xored into the low bits of the hash, then the hash is spread by the prime. */
 	bytes = data;
 	for (index = 0; index < size; index++) {
 		hash ^= (uint64_t)bytes[index];
@@ -388,5 +389,28 @@ layer_key_mix(
 	}
 
 	/* Succeeded: the hash with the bytes in it. */
+	return hash;
+}
+
+/* Mixes size bytes at data into a hash, a 32-bit word at a time (size is a multiple of 4; a quarter of the steps of layer_key_mix). */
+uint64_t
+layer_key_mix_words(
+	uint64_t hash,
+	const void *data,
+	size_t size)
+{
+	const unsigned char *bytes;
+	uint32_t word;
+	size_t index;
+
+	/* Each word is copied out (the data need not be aligned), xored into the hash and spread by the prime. */
+	bytes = data;
+	for (index = 0; index + 4U <= size; index += 4U) {
+		memcpy(&word, bytes + index, sizeof(word));
+		hash ^= (uint64_t)word;
+		hash *= KEY_PRIME;
+	}
+
+	/* Succeeded: the hash with the words in it. */
 	return hash;
 }
