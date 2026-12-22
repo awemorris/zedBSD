@@ -608,6 +608,7 @@ as_run_pass(
 	/* Ends the trial; one that settled the choices quietly made the same text the real pass would, so it becomes the real pass. */
 	as_relax_check(&ctx);
 	if (!relax->changed &&
+	    !ctx.print_seen &&
 	    diag->error_count == errors_before &&
 	    diag->warning_count == warnings_before) {
 		ctx.diag = finish_diag;

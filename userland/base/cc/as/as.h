@@ -458,6 +458,7 @@ struct as_ctx {
 	unsigned long macro_count;	/* the macro expansions so far, for \@ */
 	int exit_macro;			/* .exitm seen: the rest of the macro's expansion is skipped */
 	struct zc_vec conds;		/* struct as_cond (as_macro.c): the open .if, innermost last */
+	int print_seen;			/* 1 once a muted trial pass met .print, which only the real pass writes */
 };
 
 /*

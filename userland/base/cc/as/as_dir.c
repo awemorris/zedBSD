@@ -50,6 +50,10 @@ struct as_section_default {
 /* The most symbols one .globl, .weak, .hidden or similar directive may name. */
 #define AS_SYMBOL_LIST_MAX 64
 
+/* The kind of diagnostic .error and .warning raise (the entry's argument). */
+#define AS_MESSAGE_ERROR 0
+#define AS_MESSAGE_WARNING 1
+
 /* The largest alignment a directive may ask for: 2^24 bytes. */
 #define AS_ALIGN_MAX_LOG2 24U
 
@@ -109,6 +113,9 @@ static int as_dir_comm(struct as_ctx *ctx, struct as_lexer *lex, const struct as
 static int as_dir_set(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_file(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_ignore(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_err(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_message(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_print(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 
 /*
  * The core directives, by name without the leading '.'.
@@ -165,6 +172,10 @@ static const struct as_directive_entry as_directives[] = {
 	{ "loc", as_dir_ignore, 0 },
 	{ "addrsig", as_dir_ignore, 0 },
 	{ "addrsig_sym", as_dir_ignore, 0 },
+	{ "err", as_dir_err, 0 },
+	{ "error", as_dir_message, AS_MESSAGE_ERROR },
+	{ "warning", as_dir_message, AS_MESSAGE_WARNING },
+	{ "print", as_dir_print, 0 },
 	{ NULL, NULL, 0 }
 };
 
@@ -1788,6 +1799,148 @@ as_dir_ignore(
 	lex->has_peeked = 0;
 
 	/* Succeeded: the directive is accepted and dropped. */
+	return 0;
+}
+
+/* Carries out .err: an error that needs no text after it. */
+static int
+as_dir_err(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const struct as_directive_entry *entry)
+{
+	ZC_UNUSED_PARAMETER(lex);
+	ZC_UNUSED_PARAMETER(entry);
+
+	/* Reports the error; whatever follows is not read, because the statement has failed. */
+	zc_error(ctx->diag, &ctx->loc, ".err encountered");
+	return -1;
+}
+
+/*
+ * Reads the quoted string that .error, .warning and .print take, as a copy
+ * (the lexer frees its own at the next token): 0 with *text (to be freed) and
+ * *length; 1 with nothing read when more text follows the string, which the
+ * statement reports; or -1 after a diagnostic.
+ */
+static int
+as_read_message_string(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const char *complaint,
+	char **text,
+	size_t *length)
+{
+	struct as_token token;
+	char *copy;
+	int at_end;
+	int status;
+
+	/* The operand is a quoted string. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind != AS_TOK_STRING) {
+		zc_error(ctx->diag, &ctx->loc, "%s", complaint);
+		return -1;
+	}
+
+	/* Keeps the bytes past the next token. */
+	copy = zc_xmalloc(token.string_length + 1);
+	if (token.string_length != 0)
+		memcpy(copy, token.string, token.string_length);
+	copy[token.string_length] = '\0';
+	*length = token.string_length;
+
+	/* Text after the string is reported by the statement, and the directive does nothing then. */
+	at_end = as_lex_at_end(lex);
+	if (!at_end) {
+		free(copy);
+		return 1;
+	}
+
+	/* Succeeded: the copy. */
+	*text = copy;
+	return 0;
+}
+
+/* Carries out .error and .warning: the quoted message, or a fixed one when none is given. */
+static int
+as_dir_message(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const struct as_directive_entry *entry)
+{
+	const char *complaint;
+	char *text;
+	size_t length;
+	int at_end;
+	int status;
+
+	/* Without an operand the directive says only that it was invoked. */
+	at_end = as_lex_at_end(lex);
+	if (at_end) {
+		if (entry->argument == AS_MESSAGE_ERROR) {
+			zc_error(ctx->diag, &ctx->loc, ".error directive invoked in source file");
+			return -1;
+		}
+		zc_warning(ctx->diag, &ctx->loc, ".warning directive invoked in source file");
+		return 0;
+	}
+
+	/* Reads the string, whose escapes the lexer has already resolved. */
+	if (entry->argument == AS_MESSAGE_ERROR)
+		complaint = "the operand of .error must be a quoted string";
+	else
+		complaint = "the operand of .warning must be a quoted string";
+	status = as_read_message_string(ctx, lex, complaint, &text, &length);
+	if (status < 0)
+		return -1;
+	if (status > 0)
+		return 0;
+
+	/* Gives the message. */
+	if (entry->argument == AS_MESSAGE_ERROR) {
+		zc_error(ctx->diag, &ctx->loc, "%.*s", (int)length, text);
+		free(text);
+		return -1;
+	}
+	zc_warning(ctx->diag, &ctx->loc, "%.*s", (int)length, text);
+	free(text);
+	return 0;
+}
+
+/* Carries out .print: writes the quoted string and a newline to the standard output. */
+static int
+as_dir_print(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const struct as_directive_entry *entry)
+{
+	char *text;
+	size_t length;
+	int status;
+
+	ZC_UNUSED_PARAMETER(entry);
+
+	/* Reads the string. */
+	status = as_read_message_string(ctx, lex, "expected a quoted string after .print", &text, &length);
+	if (status < 0)
+		return -1;
+	if (status > 0)
+		return 0;
+
+	/* A trial pass is muted, so the real pass is the one that writes; it is kept from being skipped. */
+	if (ctx->diag->muted) {
+		ctx->print_seen = 1;
+		free(text);
+		return 0;
+	}
+
+	/* Writes the text. */
+	fwrite(text, 1, length, stdout);
+	fputc('\n', stdout);
+	free(text);
 	return 0;
 }
 
