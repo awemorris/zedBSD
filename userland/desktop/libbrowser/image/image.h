@@ -50,6 +50,12 @@ struct img_bitmap {
 	int width;
 	int height;
 	uint64_t serial;
+	/*
+	 * The serial the bitmap was made with, which it keeps when its pixels are drawn again (img_bitmap_renew): a GPU
+	 * that holds an older serial of the same lineage holds a picture the bitmap no longer shows.  0 for a bitmap
+	 * not made by img_bitmap_create.
+	 */
+	uint64_t lineage;
 	/* Set for a vector picture that has no size and no ratio of its own (the default size stands in). */
 	int no_ratio;
 	/* A vector picture whose width or height attribute is zero, or that is drawn smaller than its attributes' size, has that natural size apart from its bitmap's (has_natural). */

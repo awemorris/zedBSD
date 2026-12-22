@@ -44,7 +44,8 @@
 
 /*
  * One image's texture: the serial of the image it holds (0 for a place that
- * holds none), its size in texels (rounded up), and its Vulkan objects.  map
+ * holds none) and that image's lineage (img_bitmap), its size in texels
+ * (rounded up), and its Vulkan objects.  map
  * is where the first row is and pitch the bytes between rows.  used is the
  * frame it was last drawn in and stamp the time of that, in microseconds.
  * ready says it left its first layout, written that the host wrote it since
@@ -53,6 +54,7 @@
  */
 struct paint_gpu_texture {
 	uint64_t serial;
+	uint64_t lineage;
 	uint32_t width;
 	uint32_t height;
 	VkImage image;

@@ -174,9 +174,11 @@ texture_wanted(
  * Finds the texture of an image, or makes it (copying the pixels in), for the
  * frame being staged: 1 when the image is drawn from the texture at *index, 0
  * when it goes to the atlas.  A texture of the same serial is the same pixels,
- * so it is used as it is.  Room is made by giving up the least recently used
- * texture that the frame being staged has not drawn (a texture of the same
- * size takes the new image in place).
+ * so it is used as it is, and one of an older serial of the image's lineage
+ * holds a picture nobody draws again, which the new one takes the place of.
+ * Room is made by giving up the least recently used texture that the frame
+ * being staged has not drawn (a texture of the same size takes the new image
+ * in place).
  */
 int
 texture_take(
@@ -216,10 +218,26 @@ texture_take(
 	height = texture_round((uint32_t)image->height);
 	need = (size_t)width * (size_t)height * 4U;
 
-	/* Room: the least recently used textures that no frame being staged has drawn go, until the table and the budget take one more. */
+	/*
+	 * An older picture of the same bitmap (a video's or a canvas's, drawn again) that the frame being staged has not
+	 * drawn is not drawn again: its texture takes the new picture when it is of the size, and goes when it is not.
+	 */
 	slot = 0;
 	reused = 0;
-	while (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > PAINT_GPU_TEXTURE_BUDGET) {
+	for (at = 0; image->lineage != 0U && at < textures->table.count; at++) {
+		texture = wb_vector_at(&textures->table, at);
+		if (!texture->live || texture->lineage != image->lineage || texture->used >= gpu->frame)
+			continue;
+		if (texture->width == width && texture->height == height) {
+			slot = at;
+			reused = 1;
+			break;
+		}
+		texture_destroy(gpu, textures, texture);
+	}
+
+	/* Room: the least recently used textures that no frame being staged has drawn go, until the table and the budget take one more. */
+	while (!reused && (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > PAINT_GPU_TEXTURE_BUDGET)) {
 		if (!texture_oldest(textures, gpu->frame, &victim))
 			break;
 		texture = wb_vector_at(&textures->table, victim);
@@ -256,6 +274,7 @@ texture_take(
 	/* The texture holds this image now, and the frame draws it. */
 	texture->written = 1;
 	texture->serial = image->serial;
+	texture->lineage = image->lineage;
 	texture->used = gpu->frame;
 	texture->stamp = now;
 	*index = slot;
