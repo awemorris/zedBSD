@@ -13,6 +13,7 @@
 #define KEILAND_BROWSER_VM_INTERNAL_H
 
 #include "vm/vm.h"
+#include "vm/jit/jit.h"
 #include "userland/desktop/portable.h"
 
 /* How many steps of long native functions go between two looks at the request to end the task (a power of two, less one). */
@@ -487,6 +488,9 @@ struct vm_heap {
 
 	/* How the global variable caches fared since they were last added to the process's counters: hits, misses looked at, misses given up on. */
 	uint64_t ic_global_counts[3];
+
+	/* The just-in-time compilers' part: their configuration and mode, the units' states, the code memory and the counts. */
+	struct vm_jit_heap jit;
 };
 
 /* The property key of a common name (VM_COMMON_KEY_*): no table probe and no allocation. */

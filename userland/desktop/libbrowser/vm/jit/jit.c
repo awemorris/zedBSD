@@ -1,0 +1,804 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The configuration of the just-in-time compilers, the heap's part of them,
+ * the code units' budgets and the place they run out at (vm_jit_hot), and the
+ * heap's counts that go to the process's counters.
+ *
+ * The configuration is read once in the process from the environment and
+ * copied into each heap when the heap is made, so a change to the environment
+ * later has no effect (as with BROWSER_JS_LAZY).  A value that is not what its
+ * name takes is ignored and one out of its range is brought to the nearer
+ * end; nothing is written about either.
+ */
+
+#include "vm/jit/jit.h"
+#include "vm/bytecode.h"
+#include "vm/internal.h"
+#include "base/os-system.h"
+#include "base/stats.h"
+#include "base/thread.h"
+
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The defaults of the environment's values. */
+#define JIT_DEFAULT_BASELINE		8U
+#define JIT_DEFAULT_OPT			1000U
+#define JIT_DEFAULT_LOOP_WEIGHT		100U
+#define JIT_DEFAULT_MAX_WORDS		20000U
+#define JIT_DEFAULT_OPT_MAX_WORDS	4000U
+#define JIT_DEFAULT_VERSIONS		2U
+#define JIT_DEFAULT_DEOPT_MAX		8U
+#define JIT_DEFAULT_SEAL_BYTES		16384U
+#define JIT_DEFAULT_SEAL_MS		50U
+#define JIT_DEFAULT_FLUSH_GAP_MS	1000U
+
+/* The default code memory of a machine with more than JIT_SMALL_MEMORY of physical memory (or that does not tell), and of one with less. */
+#define JIT_CODE_MAX_LARGE		((size_t)16U * 1024U * 1024U)
+#define JIT_CODE_MAX_SMALL		((size_t)8U * 1024U * 1024U)
+#define JIT_SMALL_MEMORY		((uint64_t)2U * 1024U * 1024U * 1024U)
+
+/* The range of BROWSER_JIT_CODE_MAX: one chunk of 4 KiB pages to 1 GiB. */
+#define JIT_CODE_MAX_LOW		((uint64_t)256U * 1024U)
+#define JIT_CODE_MAX_HIGH		((uint64_t)1024U * 1024U * 1024U)
+
+/* The upper ends of the other ranges. */
+#define JIT_WORDS_MAX			(1U << 24)	/* BROWSER_JIT_MAX_WORDS */
+#define JIT_VERSIONS_MAX		16U		/* BROWSER_JIT_VERSIONS */
+#define JIT_DEOPT_LIMIT			(1U << 16)	/* BROWSER_JIT_DEOPT_MAX */
+#define JIT_GAP_MS_MAX			(1U << 20)	/* BROWSER_JIT_FLUSH_GAP_MS */
+
+/* The choices of the switches (their values are 0 to the count less one). */
+#define JIT_MODES			3U
+#define JIT_SWITCH			2U
+#define JIT_FAILS			6U
+
+/* The nanoseconds of a millisecond. */
+#define JIT_NS_PER_MS			1000000U
+
+/* The counters of the measurement's points follow one another in the order of the points. */
+_Static_assert(WB_STAT_JS_JIT_M_HOT_N1024K1000_COUNT - WB_STAT_JS_JIT_M_HOT_N2K10_COUNT + 1 == VM_JIT_MEASURE_POINTS,
+	       "a counter for each point of the measurement, in its order");
+
+/* The process's configuration, made once (vm_jit_config_process). */
+static struct vm_jit_config jit_process_config;
+static struct wb_once jit_process_once = WB_ONCE_INIT;
+
+static void jit_process_make(void *argument);
+static const char *jit_getenv(const char *name, void *context);
+static int jit_parse_number(const char *text, const char **end, uint64_t *number);
+static void jit_parse_choice(const char *text, uint32_t count, uint32_t *field);
+static void jit_parse_range(const char *text, uint32_t low, uint32_t high, uint32_t *field);
+static void jit_parse_pair(const char *text, uint32_t low, uint32_t high, uint32_t *first, uint32_t *second);
+static void jit_parse_size(const char *text, size_t *field);
+static void jit_parse_dump(const char *text, char *field);
+static uint32_t jit_clamp(uint64_t number, uint32_t low, uint32_t high);
+static void jit_heap_configure(struct vm_jit_heap *jit, const struct vm_jit_config *config);
+static int32_t jit_initial_budget(const struct vm_jit_heap *jit);
+static void jit_stats_add(enum wb_stat stat, uint64_t count);
+
+/*
+ * Tells whether this build can run the machine code the compilers make:
+ * x86_64 on zedBSD, Linux (not Android) and Windows, and riscv64 and arm64
+ * on zedBSD.
+ */
+int
+vm_jit_supported(void)
+{
+#if (defined(__x86_64__) || defined(_M_X64)) && \
+    (defined(__ZEDBSD__) || (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32))
+	/* x86_64 on a system whose code memory the compilers know. */
+	return 1;
+#elif defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64 && defined(__ZEDBSD__)
+	/* riscv64 on zedBSD. */
+	return 1;
+#elif defined(__aarch64__) && defined(__ZEDBSD__)
+	/* arm64 on zedBSD. */
+	return 1;
+#else
+	/* Any other: the interpreter only. */
+	return 0;
+#endif
+}
+
+/*
+ * Fills a configuration with the defaults of the environment's values.
+ *
+ * The code memory is the larger default; vm_jit_config_process chooses the
+ * smaller one on a machine with little memory.
+ */
+void
+vm_jit_config_default(
+	struct vm_jit_config *config)
+{
+	/* Nothing on, no directory to dump into. */
+	memset(config, 0, sizeof(*config));
+
+	/* When the compilers look at a unit. */
+	config->mode = VM_JIT_MODE_OFF;
+	config->baseline_calls = JIT_DEFAULT_BASELINE;
+	config->opt_calls = JIT_DEFAULT_OPT;
+	config->loop_weight = JIT_DEFAULT_LOOP_WEIGHT;
+
+	/* What they take, and how far the optimizing one goes. */
+	config->max_words = JIT_DEFAULT_MAX_WORDS;
+	config->opt_max_words = JIT_DEFAULT_OPT_MAX_WORDS;
+	config->versions = JIT_DEFAULT_VERSIONS;
+	config->deopt_max = JIT_DEFAULT_DEOPT_MAX;
+
+	/* The code memory and how it is sealed and flushed. */
+	config->code_max = JIT_CODE_MAX_LARGE;
+	config->seal_bytes = JIT_DEFAULT_SEAL_BYTES;
+	config->seal_ms = JIT_DEFAULT_SEAL_MS;
+	config->flush_gap_ms = JIT_DEFAULT_FLUSH_GAP_MS;
+	config->seal_misses = VM_JIT_SEAL_MISSES;
+	config->region_fail = VM_JIT_FAIL_NONE;
+}
+
+/*
+ * Lays the environment's values over a configuration.
+ *
+ * lookup gives the value of a name (NULL when it is not set).  A value that
+ * is not of its name's form leaves its item as it was; a number out of its
+ * range is brought to the nearer end.
+ */
+void
+vm_jit_config_parse(
+	struct vm_jit_config *config,
+	const char *(*lookup)(const char *name, void *context),
+	void *context)
+{
+	const char *value;
+
+	/* The mode: 0, 1 or 2. */
+	value = lookup("BROWSER_JIT", context);
+	jit_parse_choice(value, JIT_MODES, &config->mode);
+
+	/* The calls before the baseline compiler and before the optimizing one. */
+	value = lookup("BROWSER_JIT_BASELINE", context);
+	jit_parse_range(value, 1U, VM_JIT_CALLS_MAX, &config->baseline_calls);
+	value = lookup("BROWSER_JIT_OPT", context);
+	jit_parse_range(value, 1U, VM_JIT_CALLS_MAX, &config->opt_calls);
+
+	/* The loop heads that count as one call. */
+	value = lookup("BROWSER_JIT_LOOP_WEIGHT", context);
+	jit_parse_range(value, 1U, VM_JIT_WEIGHT_MAX, &config->loop_weight);
+
+	/* The largest units the compilers take: the baseline one's, and the optimizing one's after a comma. */
+	value = lookup("BROWSER_JIT_MAX_WORDS", context);
+	jit_parse_pair(value, 1U, JIT_WORDS_MAX, &config->max_words, &config->opt_max_words);
+
+	/* The versions of a unit and the exits before it is not optimized again. */
+	value = lookup("BROWSER_JIT_VERSIONS", context);
+	jit_parse_range(value, 1U, JIT_VERSIONS_MAX, &config->versions);
+	value = lookup("BROWSER_JIT_DEOPT_MAX", context);
+	jit_parse_range(value, 1U, JIT_DEOPT_LIMIT, &config->deopt_max);
+
+	/* The code memory, in bytes, kibibytes (K) or mebibytes (M). */
+	value = lookup("BROWSER_JIT_CODE_MAX", context);
+	jit_parse_size(value, &config->code_max);
+
+	/* The switches of the tests and the tools. */
+	value = lookup("BROWSER_JIT_EAGER", context);
+	jit_parse_choice(value, JIT_SWITCH, &config->eager);
+	value = lookup("BROWSER_JIT_STRESS_EXIT", context);
+	jit_parse_pair(value, 0U, UINT32_MAX, &config->stress_exit, &config->stress_seed);
+	value = lookup("BROWSER_JIT_VERIFY_IR", context);
+	jit_parse_choice(value, JIT_SWITCH, &config->verify_ir);
+	value = lookup("BROWSER_JIT_IR_ONLY", context);
+	jit_parse_choice(value, JIT_SWITCH, &config->ir_only);
+	value = lookup("BROWSER_JIT_DUMP", context);
+	jit_parse_dump(value, config->dump);
+	value = lookup("BROWSER_JIT_MEASURE", context);
+	jit_parse_choice(value, JIT_SWITCH, &config->measure);
+
+	/* When written code is sealed, and how often a full region is flushed. */
+	value = lookup("BROWSER_JIT_SEAL_BYTES", context);
+	jit_parse_range(value, 0U, UINT32_MAX, &config->seal_bytes);
+	value = lookup("BROWSER_JIT_SEAL_MS", context);
+	jit_parse_range(value, 0U, UINT32_MAX, &config->seal_ms);
+	value = lookup("BROWSER_JIT_FLUSH_GAP_MS", context);
+	jit_parse_range(value, 1U, JIT_GAP_MS_MAX, &config->flush_gap_ms);
+	value = lookup("BROWSER_JIT_SEAL_MISSES", context);
+	jit_parse_range(value, 1U, VM_JIT_CALLS_MAX, &config->seal_misses);
+
+	/* The failure a region's test asks for. */
+	value = lookup("BROWSER_JIT_REGION_FAIL", context);
+	jit_parse_choice(value, JIT_FAILS, &config->region_fail);
+}
+
+/*
+ * Gives the process's configuration: the defaults, the code memory chosen by
+ * the machine's memory, and the environment's values over them, made once.
+ */
+const struct vm_jit_config *
+vm_jit_config_process(void)
+{
+	/* Made by the first caller; every other one waits for it. */
+	wb_once_run(&jit_process_once, jit_process_make, NULL);
+
+	/* Succeeded: the configuration. */
+	return &jit_process_config;
+}
+
+/*
+ * Makes an empty code region of a limit: no reservation, generation 1.
+ *
+ * The page size is not read here: the first put reads it.
+ */
+void
+vm_jit_region_init(
+	struct vm_jit_region *region,
+	size_t limit,
+	uint32_t flush_gap_ms,
+	uint32_t fail_test)
+{
+	/* Nothing reserved, committed, written or failed. */
+	memset(region, 0, sizeof(*region));
+
+	/* The limit, the gap between flushes and the failure of the tests. */
+	region->limit = limit;
+	region->flush_gap_ns = (uint64_t)flush_gap_ms * JIT_NS_PER_MS;
+	region->fail_test = fail_test;
+
+	/* The first generation (0 means none). */
+	region->generation = 1;
+}
+
+/*
+ * Gives a new heap its part of the compilers: the process's configuration,
+ * the mode in effect, the budgets and an empty code region.
+ *
+ * It allocates nothing and calls no system function, so it does not fail.
+ */
+void
+vm_jit_heap_init(
+	struct vm_heap *heap)
+{
+	const struct vm_jit_config *config;
+
+	/* The process's configuration. */
+	config = vm_jit_config_process();
+
+	/* No code unit, no miss, no time read yet. */
+	heap->jit.codes = NULL;
+	heap->jit.unsealed_misses = 0;
+	heap->jit.clock_task = 0;
+	heap->jit.clock_ns = 0;
+	memset(&heap->jit.counts, 0, sizeof(heap->jit.counts));
+	heap->jit.region.base = NULL;
+
+	/* The configuration and what follows from it. */
+	jit_heap_configure(&heap->jit, config);
+}
+
+/*
+ * Gives a heap a configuration of its own, for the tests and the tools.
+ *
+ * Called before the heap's first code unit is made: a unit made before keeps
+ * the budget it was given.  The code region is made again from the
+ * configuration while it has no reservation.
+ */
+void
+vm_jit_heap_set_config(
+	struct vm_heap *heap,
+	const struct vm_jit_config *config)
+{
+	/* The configuration and what follows from it. */
+	jit_heap_configure(&heap->jit, config);
+}
+
+/*
+ * Lets go of a heap's part of the compilers when the heap is destroyed,
+ * after every cell was finalized: its counts go to the process's.
+ *
+ * A heap destroyed before vm_jit_heap_init (all zero) has nothing to let go.
+ */
+void
+vm_jit_heap_release(
+	struct vm_heap *heap)
+{
+	/* What the heap counted since its last exit. */
+	vm_jit_flush_stats(heap);
+}
+
+/*
+ * Gives a new code unit its budget.  Called by every maker of a code unit's
+ * cell, right after the cell is allocated.
+ */
+void
+vm_jit_code_init(
+	struct vm_heap *heap,
+	struct vm_code *code)
+{
+	/* The heap's budget of a new unit. */
+	code->jit_budget = heap->jit.initial_budget;
+}
+
+/*
+ * Frees a dead code unit's state of the compilers.  Called by the unit's
+ * finalize, which may run long after the unit died: it touches no other cell
+ * and nothing of the thread, and only frees and updates the heap's fields.
+ */
+void
+vm_jit_code_free(
+	struct vm_heap *heap,
+	struct vm_code *code)
+{
+	struct vm_jit_code *state;
+
+	/* A unit the compilers never looked at has nothing. */
+	state = code->jit;
+	if (state == NULL)
+		return;
+
+	/* Its machine code of the region's generation is dead code now. */
+	if (state->generation != 0U && state->generation == heap->jit.region.generation)
+		heap->jit.region.dead += state->code_bytes;
+
+	/* Off the heap's list. */
+	if (state->prev != NULL)
+		state->prev->next = state->next;
+	else
+		heap->jit.codes = state->next;
+	if (state->next != NULL)
+		state->next->prev = state->prev;
+
+	/* What it owns, then the state itself. */
+	free(state->measure);
+	free(state);
+	code->jit = NULL;
+}
+
+/*
+ * Decides what a code unit whose budget ran out does: at a function's entry
+ * (VM_JIT_HOT_CALL) or at a loop's head (VM_JIT_HOT_LOOP, with the loop
+ * hint's offset in pc, which the caller also wrote into its run).
+ *
+ * Sets the unit's next budget and returns VM_JIT_HOT_GO_ON to run on as if
+ * nothing happened, or VM_JIT_HOT_REDISPATCH when the run is to go on where
+ * its pc now says.  It makes no cell (so it never collects), never flushes
+ * the code region and never fails: a failure inside stays inside.
+ */
+int
+vm_jit_hot(
+	struct vm_realm *realm,
+	struct vm_code *code,
+	unsigned why,
+	uint32_t pc)
+{
+	struct vm_jit_heap *jit;
+
+	UNUSED_PARAMETER(why);
+	UNUSED_PARAMETER(pc);
+
+	/* The heap's part. */
+	jit = &realm->heap->jit;
+
+	/* The measurement looks at every entry and loop head. */
+	if (jit->config.measure != 0U) {
+		code->jit_budget = 0;
+		return VM_JIT_HOT_GO_ON;
+	}
+
+	/* The mode that only builds the intermediate code looks at each unit once. */
+	if (jit->config.ir_only != 0U) {
+		jit->counts.hot++;
+		jit->counts.dirty = 1;
+		code->jit_budget = INT32_MAX;
+		return VM_JIT_HOT_GO_ON;
+	}
+
+	/* A unit the compilers would take up. */
+	if (jit->mode != VM_JIT_MODE_OFF) {
+		jit->counts.hot++;
+		jit->counts.dirty = 1;
+		code->jit_budget = INT32_MAX;
+		return VM_JIT_HOT_GO_ON;
+	}
+
+	/* No compiler: the budget goes out of reach. */
+	code->jit_budget = INT32_MAX;
+	return VM_JIT_HOT_GO_ON;
+}
+
+/*
+ * Counts the instructions a code unit ran between two places the
+ * measurement divides its run at.
+ */
+void
+vm_jit_measure_segment(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	uint64_t count)
+{
+	UNUSED_PARAMETER(heap);
+	UNUSED_PARAMETER(code);
+	UNUSED_PARAMETER(count);
+}
+
+/*
+ * Adds what a heap counted since the last time to the process's counters,
+ * and starts the heap's counts again from zero.
+ */
+void
+vm_jit_flush_stats(
+	struct vm_heap *heap)
+{
+	struct vm_jit_counts *counts;
+	unsigned index;
+
+	/* Nothing was added since the last time. */
+	counts = &heap->jit.counts;
+	if (counts->dirty == 0)
+		return;
+
+	/* The compilers and the code region. */
+	jit_stats_add(WB_STAT_JS_JIT_HOT_COUNT, counts->hot);
+	jit_stats_add(WB_STAT_JS_JIT_SEAL_COUNT, counts->seals);
+	jit_stats_add(WB_STAT_JS_JIT_SEAL_WASTE_BYTES, counts->seal_waste);
+	jit_stats_add(WB_STAT_JS_JIT_FLUSH_COUNT, counts->flushes);
+	jit_stats_add(WB_STAT_JS_JIT_FAIL_COUNT, counts->fails);
+
+	/* The measurement's instructions, by kind. */
+	jit_stats_add(WB_STAT_JS_JIT_M_INSNS_COUNT, counts->m_insns);
+	jit_stats_add(WB_STAT_JS_JIT_M_RAW_COUNT, counts->m_raw);
+
+	/* The instructions run after each of its points. */
+	for (index = 0; index < VM_JIT_MEASURE_POINTS; index++)
+		jit_stats_add((enum wb_stat)(WB_STAT_JS_JIT_M_HOT_N2K10_COUNT + index), counts->m_hot[index]);
+
+	/* The ones the compilers would have run, the units and what could not be counted. */
+	jit_stats_add(WB_STAT_JS_JIT_M_BASE_COUNT, counts->m_base);
+	jit_stats_add(WB_STAT_JS_JIT_M_OPT_COUNT, counts->m_opt);
+	jit_stats_add(WB_STAT_JS_JIT_M_CODES_COUNT, counts->m_codes);
+	jit_stats_add(WB_STAT_JS_JIT_M_LOST_COUNT, counts->m_lost);
+
+	/* The heap counts from zero again. */
+	memset(counts, 0, sizeof(*counts));
+}
+
+/* Makes the process's configuration (wb_once_run's call). */
+static void
+jit_process_make(
+	void *argument)
+{
+	uint64_t memory;
+	int error;
+
+	UNUSED_PARAMETER(argument);
+
+	/* The defaults. */
+	vm_jit_config_default(&jit_process_config);
+
+	/* The smaller code memory on a machine that tells it has little memory. */
+	error = wb_os_physical_memory(&memory);
+	if (error == 0 && memory <= JIT_SMALL_MEMORY)
+		jit_process_config.code_max = JIT_CODE_MAX_SMALL;
+
+	/* The environment's values over them. */
+	vm_jit_config_parse(&jit_process_config, jit_getenv, NULL);
+}
+
+/* Gives an environment variable's value (vm_jit_config_parse's lookup of the process). */
+static const char *
+jit_getenv(
+	const char *name,
+	void *context)
+{
+	const char *value;
+
+	UNUSED_PARAMETER(context);
+
+	/* The value, NULL when the name is not set. */
+	value = getenv(name);
+	return value;
+}
+
+/*
+ * Reads a decimal number at the start of a text, which must begin with a
+ * digit (no sign, no space).  Gives where the digits end; a number too large
+ * for the conversion reads as the largest.  Returns 0 or EINVAL.
+ */
+static int
+jit_parse_number(
+	const char *text,
+	const char **end,
+	uint64_t *number)
+{
+	char *stop;
+	unsigned long converted;
+
+	/* A digit first: strtoul would take a sign and spaces. */
+	if (text[0] < '0' || text[0] > '9')
+		return EINVAL;
+
+	/* The digits. */
+	errno = 0;
+	converted = strtoul(text, &stop, 10);
+	*number = (uint64_t)converted;
+	if (errno == ERANGE)
+		*number = UINT64_MAX;
+	*end = stop;
+
+	/* Succeeded: the number and where it ends. */
+	return 0;
+}
+
+/* Sets a switch from a value that is one digit below count; any other value leaves it. */
+static void
+jit_parse_choice(
+	const char *text,
+	uint32_t count,
+	uint32_t *field)
+{
+	/* No value. */
+	if (text == NULL)
+		return;
+
+	/* One digit, and nothing after it. */
+	if (text[0] < '0' || text[0] >= (char)('0' + count))
+		return;
+	if (text[1] != '\0')
+		return;
+
+	/* Succeeded: the switch. */
+	*field = (uint32_t)(text[0] - '0');
+}
+
+/* Sets a number from a value that is a decimal number alone, brought into [low, high]; any other value leaves it. */
+static void
+jit_parse_range(
+	const char *text,
+	uint32_t low,
+	uint32_t high,
+	uint32_t *field)
+{
+	const char *end;
+	uint64_t number;
+	int error;
+
+	/* No value. */
+	if (text == NULL)
+		return;
+
+	/* The number, with nothing after it. */
+	error = jit_parse_number(text, &end, &number);
+	if (error != 0)
+		return;
+	if (end[0] != '\0')
+		return;
+
+	/* Succeeded: the number within the range. */
+	*field = jit_clamp(number, low, high);
+}
+
+/*
+ * Sets one or two numbers from a value "first" or "first,second", each
+ * brought into [low, high]; without the second, the second field stays.
+ * Any other value leaves both.
+ */
+static void
+jit_parse_pair(
+	const char *text,
+	uint32_t low,
+	uint32_t high,
+	uint32_t *first,
+	uint32_t *second)
+{
+	const char *end;
+	uint64_t first_number;
+	uint64_t second_number;
+	int error;
+
+	/* No value. */
+	if (text == NULL)
+		return;
+
+	/* The first number. */
+	error = jit_parse_number(text, &end, &first_number);
+	if (error != 0)
+		return;
+
+	/* The first number alone. */
+	if (end[0] == '\0') {
+		*first = jit_clamp(first_number, low, high);
+		return;
+	}
+
+	/* Else a comma and the second number, with nothing after it. */
+	if (end[0] != ',')
+		return;
+	error = jit_parse_number(end + 1, &end, &second_number);
+	if (error != 0)
+		return;
+	if (end[0] != '\0')
+		return;
+
+	/* Succeeded: both numbers within the range. */
+	*first = jit_clamp(first_number, low, high);
+	*second = jit_clamp(second_number, low, high);
+}
+
+/*
+ * Sets a size from a value that is a decimal number of bytes, or of
+ * kibibytes or mebibytes with K or M after it, brought into
+ * [JIT_CODE_MAX_LOW, JIT_CODE_MAX_HIGH]; any other value leaves it.
+ */
+static void
+jit_parse_size(
+	const char *text,
+	size_t *field)
+{
+	const char *end;
+	uint64_t number;
+	uint64_t unit;
+	int error;
+
+	/* No value. */
+	if (text == NULL)
+		return;
+
+	/* The number. */
+	error = jit_parse_number(text, &end, &number);
+	if (error != 0)
+		return;
+
+	/* Its unit. */
+	unit = 1;
+	if (end[0] == 'K') {
+		unit = 1024U;
+		end++;
+	} else if (end[0] == 'M') {
+		unit = (uint64_t)1024U * 1024U;
+		end++;
+	}
+	if (end[0] != '\0')
+		return;
+
+	/* The bytes, in 64 bits whatever the width of a long. */
+	if (number > UINT64_MAX / unit)
+		number = UINT64_MAX;
+	else
+		number *= unit;
+
+	/* Succeeded: the size within the range. */
+	if (number < JIT_CODE_MAX_LOW)
+		number = JIT_CODE_MAX_LOW;
+	if (number > JIT_CODE_MAX_HIGH)
+		number = JIT_CODE_MAX_HIGH;
+	*field = (size_t)number;
+}
+
+/* Sets the directory to dump into, when it fits with its NUL; a longer value leaves it. */
+static void
+jit_parse_dump(
+	const char *text,
+	char *field)
+{
+	size_t length;
+
+	/* No value. */
+	if (text == NULL)
+		return;
+
+	/* Too long. */
+	length = strlen(text);
+	if (length >= VM_JIT_DUMP_MAX)
+		return;
+
+	/* Succeeded: the directory. */
+	memcpy(field, text, length + 1U);
+}
+
+/* Brings a number into [low, high]. */
+static uint32_t
+jit_clamp(
+	uint64_t number,
+	uint32_t low,
+	uint32_t high)
+{
+	/* Below the range. */
+	if (number < low)
+		return low;
+
+	/* Above it. */
+	if (number > high)
+		return high;
+
+	return (uint32_t)number;
+}
+
+/*
+ * Gives a heap's part a configuration: the mode in effect, the weight of an
+ * entry, a new unit's budget, and an empty code region while it has no
+ * reservation.
+ */
+static void
+jit_heap_configure(
+	struct vm_jit_heap *jit,
+	const struct vm_jit_config *config)
+{
+	uint32_t weight;
+	int supported;
+
+	/* The heap's copy. */
+	memcpy(&jit->config, config, sizeof(jit->config));
+
+	/* The mode in effect: none where the machine code cannot run, and none while measuring. */
+	supported = vm_jit_supported();
+	jit->mode = VM_JIT_MODE_OFF;
+	if (supported && config->measure == 0U)
+		jit->mode = config->mode;
+
+	/* What an entry takes from a budget: the loop heads of one call. */
+	weight = config->loop_weight;
+	if (weight > VM_JIT_WEIGHT_MAX)
+		weight = VM_JIT_WEIGHT_MAX;
+	jit->call_weight = (int32_t)weight;
+
+	/* A new unit's budget. */
+	jit->initial_budget = jit_initial_budget(jit);
+
+	/* The code region, unless it already has a reservation. */
+	if (jit->region.base == NULL)
+		vm_jit_region_init(&jit->region, config->code_max, config->flush_gap_ms, config->region_fail);
+}
+
+/*
+ * Gives a new unit's budget: 0 when every unit is looked at from its first
+ * entry (the measurement, the intermediate code alone, eager), out of reach
+ * with no compiler, else what runs out at the baseline count's call.
+ */
+static int32_t
+jit_initial_budget(
+	const struct vm_jit_heap *jit)
+{
+	uint64_t budget;
+
+	/* The measurement and the intermediate code alone look at every unit at once, whatever the mode. */
+	if (jit->config.measure != 0U)
+		return 0;
+	if (jit->config.ir_only != 0U)
+		return 0;
+
+	/* No compiler. */
+	if (jit->mode == VM_JIT_MODE_OFF)
+		return INT32_MAX;
+
+	/* Eager: the first call. */
+	if (jit->config.eager != 0U)
+		return 0;
+
+	/* N calls of weight k: below zero at the N-th call. */
+	budget = (uint64_t)jit->config.baseline_calls * (uint64_t)jit->call_weight;
+	if (budget == 0U)
+		return 0;
+	budget--;
+	if (budget > (uint64_t)INT32_MAX)
+		return INT32_MAX;
+
+	return (int32_t)budget;
+}
+
+/* Adds a count to a process's counter when it is not zero. */
+static void
+jit_stats_add(
+	enum wb_stat stat,
+	uint64_t count)
+{
+	/* Nothing to add. */
+	if (count == 0U)
+		return;
+
+	/* The process's counter. */
+	wb_stats_add(stat, (int64_t)count);
+}
