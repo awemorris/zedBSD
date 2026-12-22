@@ -489,6 +489,7 @@ vm_object_content_prepare(
 
 		/* Takes the page out of service for this transaction, and the search past it. */
 		page->flags |= VM_OBJECT_PAGE_BUSY;
+		vm_object_page_isync_drop(page);
 		vm_object_prefetch_retire(page);
 		page->content_generation = content->generation;
 		has_mappings = page->mapping_count != 0;
@@ -1049,8 +1050,9 @@ resize_grow_keep_eof_page(
 		return EAGAIN;
 	}
 
-	/* Takes the page out of service while its mappings go. */
+	/* Takes the page out of service while its mappings go; its tail may be cleared. */
 	page->flags |= VM_OBJECT_PAGE_BUSY;
+	vm_object_page_isync_drop(page);
 	has_mappings = page->mapping_count != 0;
 
 	spin_unlock_irqrestore(&object->lock, irq);

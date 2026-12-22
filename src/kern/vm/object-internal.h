@@ -229,6 +229,7 @@ void vm_object_page_store_mark(struct vm_object_page *page);
  * the mappings an object records.
  */
 int vm_object_range_has_wired_mapping(struct vm_object *object, uint64_t start, uint64_t end);
+void vm_object_page_isync_drop(struct vm_object_page *page);
 int vm_object_page_io_candidate(const struct vm_object *object);
 ssize_t vm_object_file_read_fallback(void *argument, off_t offset, void *buffer, size_t length);
 

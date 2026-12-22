@@ -639,6 +639,7 @@ vm_object_content_prepare_delayed(
 	for (index = 0; index < count; index++) {
 		if (pages[index] != NULL) {
 			pages[index]->flags |= VM_OBJECT_PAGE_BUSY;
+			vm_object_page_isync_drop(pages[index]);
 			pages[index]->content_generation = content->generation;
 		}
 	}
@@ -1175,6 +1176,9 @@ vm_object_page_dirty_mark(
 {
 	/* A page that has been written is no longer a prefetch of the file. */
 	vm_object_prefetch_retire(page);
+
+	/* New contents are not yet in step with the instruction stream. */
+	vm_object_page_isync_drop(page);
 
 	/* Records the new contents as not yet written back. */
 	page->flags |= VM_OBJECT_PAGE_DIRTY;

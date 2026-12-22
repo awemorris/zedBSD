@@ -15,6 +15,14 @@
 
 /* CTR_EL0: log2 of the smallest instruction and data cache lines, in words. */
 #define CTR_IMINLINE_MASK ((uint64_t)15U)
+
+/*
+ * CTR_EL0: how the level 1 instruction cache is indexed and tagged.  Only
+ * PIPT matters here; a type that is not known to be PIPT is taken as VIPT.
+ */
+#define CTR_L1IP_MASK ((uint64_t)3U << 14)
+#define CTR_L1IP_VIPT ((uint64_t)2U << 14)
+#define CTR_L1IP_PIPT ((uint64_t)3U << 14)
 #define CTR_DMINLINE_SHIFT 16U
 #define CTR_DMINLINE_MASK ((uint64_t)15U << CTR_DMINLINE_SHIFT)
 
@@ -25,9 +33,10 @@
  * A CPU reads its own CTR_EL0, but a range it cleans or invalidates may sit
  * in another CPU's caches, and code it writes may run on another CPU, so
  * the maintenance must suit every CPU: IDC and DIC only when all have them,
- * and each loop stepped by the smallest line any of them has.  Until every
- * CPU is up, IDC and DIC are not used at all: a CPU that lacks them could
- * still come up and run code whose clean or invalidation was left out.
+ * a PIPT instruction cache only when all have one, and each loop stepped
+ * by the smallest line any of them has.  Until every CPU is up, IDC, DIC
+ * and PIPT are not used at all: a CPU that lacks them could still come up
+ * and run code whose clean or invalidation was left out.
  * The type the maintenance follows is zero (CTR_EL0 is never zero, its bit
  * 31 is one) until the boot CPU has read its own.
  */
@@ -367,7 +376,8 @@ hal_io_outp32(
 
 /*
  * Merges one CPU's cache type into a merged one: IDC and DIC stay only if
- * both have them, and each smallest line is the smaller of the two.
+ * both have them, the instruction cache type only if both have the same,
+ * and each smallest line is the smaller of the two.
  */
 static uint64_t
 cache_type_merge(
@@ -379,6 +389,8 @@ cache_type_merge(
 		merged &= ~CTR_IDC;
 	if ((ctr & CTR_DIC) == 0)
 		merged &= ~CTR_DIC;
+	if ((ctr & CTR_L1IP_MASK) != (merged & CTR_L1IP_MASK))
+		merged = (merged & ~CTR_L1IP_MASK) | CTR_L1IP_VIPT;
 
 	/* Each loop steps by the smaller line. */
 	if ((ctr & CTR_IMINLINE_MASK) < (merged & CTR_IMINLINE_MASK))
@@ -407,6 +419,17 @@ cache_type_fold(
 					      __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
 }
 
+/*
+ * Leaves out of a cache type what may be used only once every CPU is up:
+ * IDC and DIC, and an instruction cache type of PIPT.
+ */
+static uint64_t
+cache_type_unconfirmed(
+	uint64_t ctr)
+{
+	return (ctr & ~(CTR_IDC | CTR_DIC | CTR_L1IP_MASK)) | CTR_L1IP_VIPT;
+}
+
 /* Reads the calling CPU's own cache type. */
 static uint64_t
 cache_type_local(
@@ -422,7 +445,7 @@ cache_type_local(
  * Reports the cache type the maintenance follows.
  *
  * Before the boot CPU has read its own, the calling CPU's lines are used
- * and IDC and DIC are not.
+ * and IDC, DIC and PIPT are not.
  */
 static uint64_t
 cache_type(
@@ -432,7 +455,7 @@ cache_type(
 
 	ctr = __atomic_load_n(&cache_type_used, __ATOMIC_ACQUIRE);
 	if (ctr == 0)
-		ctr = cache_type_local() & ~(CTR_IDC | CTR_DIC);
+		ctr = cache_type_unconfirmed(cache_type_local());
 	return ctr;
 }
 
@@ -447,14 +470,14 @@ arm64_cache_type_boot(
 
 	ctr = cache_type_local();
 	__atomic_store_n(&cache_type_seen, ctr, __ATOMIC_RELAXED);
-	__atomic_store_n(&cache_type_used, ctr & ~(CTR_IDC | CTR_DIC), __ATOMIC_RELEASE);
+	__atomic_store_n(&cache_type_used, cache_type_unconfirmed(ctr), __ATOMIC_RELEASE);
 }
 
 /*
  * Merges a secondary CPU's cache type, before it joins the kernel.
  *
- * Its lines take effect at once; whether IDC and DIC may be used is
- * decided once every CPU is up.  A CPU whose type differs from the boot
+ * Its lines take effect at once; whether IDC, DIC and PIPT may be used
+ * is decided once every CPU is up.  A CPU whose type differs from the boot
  * CPU's is reported, since the maintenance then follows the common part.
  */
 void
@@ -467,15 +490,15 @@ arm64_cache_type_join(
 	ctr = cache_type_local();
 	boot = __atomic_load_n(&cache_type_seen, __ATOMIC_RELAXED);
 	cache_type_fold(&cache_type_seen, ctr);
-	cache_type_fold(&cache_type_used, ctr & ~(CTR_IDC | CTR_DIC));
+	cache_type_fold(&cache_type_used, cache_type_unconfirmed(ctr));
 	if (ctr != boot)
 		hal_printf("hal: CPU %u cache type %x differs from %x seen so far\n",
 			   cpu, (uint32_t)ctr, (uint32_t)boot);
 }
 
 /*
- * Lets the maintenance use IDC and DIC where every CPU has them, once
- * every CPU the kernel was told about is up.
+ * Lets the maintenance use IDC, DIC and PIPT where every CPU has them,
+ * once every CPU the kernel was told about is up.
  */
 void
 arm64_cache_type_final(
@@ -485,6 +508,38 @@ arm64_cache_type_final(
 
 	ctr = __atomic_load_n(&cache_type_seen, __ATOMIC_RELAXED);
 	__atomic_store_n(&cache_type_used, ctr, __ATOMIC_RELEASE);
+}
+
+/*
+ * Reports whether an earlier synchronization of a frame's instruction
+ * stream holds for any later mapping of it, as long as its bytes have not
+ * changed.
+ *
+ * That is so when every CPU's instruction cache is PIPT, since the earlier
+ * invalidation by the direct map's address dropped the lines of the frame
+ * whatever address code reaches it by, or when no CPU needs its
+ * instruction cache invalidated (DIC).  A VIPT instruction cache may keep
+ * lines of the frame under another address, and is not trusted.
+ */
+int
+arm64_isync_holds_for_frame(
+	void)
+{
+	uint64_t ctr;
+
+	/* The type every CPU shares, once all are up. */
+	ctr = cache_type();
+
+	/* No CPU's instruction cache needs invalidating. */
+	if ((ctr & CTR_DIC) != 0)
+		return 1;
+
+	/* Every CPU's instruction cache is tagged by the physical address. */
+	if ((ctr & CTR_L1IP_MASK) == CTR_L1IP_PIPT)
+		return 1;
+
+	/* Otherwise every mapping synchronizes again. */
+	return 0;
 }
 
 /* Reports the smallest data cache line of every CPU, in bytes. */

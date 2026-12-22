@@ -2786,6 +2786,12 @@ user_leaf_flags(
 /*
  * Makes code written through the data side visible to instruction fetch
  * before a user page becomes executable.
+ *
+ * The synchronization is fence.i on every hart that is up, which holds for
+ * any address the frame is later reached by; a hart that comes up later
+ * runs fence.i at its entry.  So a caller that knows the bytes have not
+ * changed since an earlier synchronization (HAL_SPACE_ISYNCED) needs none
+ * again.
  */
 static void
 sync_executable(
@@ -2797,6 +2803,10 @@ sync_executable(
 
 	/* Only memory that is to be executed. */
 	if ((attr & HAL_SPACE_EXEC) == 0)
+		return;
+
+	/* Bytes already in step with instruction fetch since an earlier synchronization. */
+	if ((attr & HAL_SPACE_ISYNCED) != 0)
 		return;
 
 	/* Its bytes through the kernel's direct map. */

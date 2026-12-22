@@ -215,6 +215,7 @@ retry:
 
 			page->flags &= ~VM_OBJECT_PAGE_ERROR;
 			page->flags |= VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_FILL;
+			vm_object_page_isync_drop(page);
 			page->error = 0;
 			spin_unlock_irqrestore(&object->lock, irq);
 			goto read_page;
@@ -858,8 +859,12 @@ vm_object_mapping_add(
 	 */
 	if (mapping->region != NULL &&
 	    (mapping->region->flags & VM_REGION_SHARED) != 0 &&
-	    (mapping->region->max_prot & HAL_SPACE_WRITE) != 0)
+	    (mapping->region->max_prot & HAL_SPACE_WRITE) != 0) {
 		object_page->owner->store_mapped = 1;
+
+		/* Its stores change the bytes with nothing else to see them. */
+		vm_object_page_isync_drop(object_page);
+	}
 
 	waitq_wake_all(&object_page->owner->page_waitq);
 
@@ -948,6 +953,119 @@ vm_object_mark_dirty(
 
 	spin_unlock_irqrestore(&page->owner->lock, irq);
 	vm_metadata_leave();
+}
+
+/*
+ * Prepares the attributes of a mapping of a held object page.
+ *
+ * The page's bytes cannot change through a write() while the caller holds
+ * it, since a content transaction waits for every hold to go.  They can
+ * change through a shared mapping that may store into the object, which
+ * is why no hint is given while one exists, and why a mapping that may
+ * store drops the page's ISYNCED before it is made.
+ */
+uint32_t
+vm_object_page_map_attr(
+	struct vm_object_page *page,
+	uint32_t attr,
+	unsigned *stamp)
+{
+	struct vm_object *object;
+	unsigned long irq;
+	uint32_t prepared;
+
+	/* Starts from the attributes without any hint. */
+	prepared = attr & ~(uint32_t)HAL_SPACE_ISYNCED;
+	*stamp = 0;
+
+	/* A mapping that neither stores nor executes leaves the page as it is. */
+	if ((attr & (HAL_SPACE_WRITE | HAL_SPACE_EXEC)) == 0)
+		return prepared;
+
+	/* A page no object owns has no lock to decide under. */
+	object = page->owner;
+	if (object == NULL)
+		return prepared;
+
+	/* Decides under the owner's lock, noting the drops so far. */
+	irq = spin_lock_irqsave(&object->lock);
+
+	if ((attr & HAL_SPACE_WRITE) != 0) {
+		/* A mapping that may store may change the bytes. */
+		vm_object_page_isync_drop(page);
+	} else if ((page->flags & VM_OBJECT_PAGE_ISYNCED) != 0 &&
+		   object->store_mapped == 0) {
+		/* The instruction stream already follows the bytes. */
+		prepared |= HAL_SPACE_ISYNCED;
+	}
+	*stamp = page->isync_drops;
+
+	spin_unlock_irqrestore(&object->lock, irq);
+
+	/* Succeeded: the attributes to map with. */
+	return prepared;
+}
+
+/*
+ * Records that a mapping prepared by vm_object_page_map_attr() was made.
+ *
+ * An executable mapping that cannot store and was made without the hint
+ * synchronized the instruction stream with the bytes; unless they may have
+ * changed since it was prepared, the page keeps that as ISYNCED.  The
+ * caller still holds the page, by its fault's hold or by a mapping.
+ */
+void
+vm_object_page_map_done(
+	struct vm_object_page *page,
+	uint32_t attr,
+	unsigned stamp)
+{
+	struct vm_object *object;
+	unsigned long irq;
+
+	/* Only an executable mapping that cannot store synchronized anything. */
+	if ((attr & HAL_SPACE_EXEC) == 0)
+		return;
+	if ((attr & HAL_SPACE_WRITE) != 0)
+		return;
+
+	/* A mapping made with the hint found the page synchronized already. */
+	if ((attr & HAL_SPACE_ISYNCED) != 0)
+		return;
+
+	/* A page no object owns has no lock to record under. */
+	object = page->owner;
+	if (object == NULL)
+		return;
+
+	/*
+	 * Sets ISYNCED only if no drop came in between, no transaction owns
+	 * the page, and no shared mapping may store into the object.
+	 */
+	irq = spin_lock_irqsave(&object->lock);
+
+	if (page->isync_drops == stamp &&
+	    (page->flags & (VM_OBJECT_PAGE_BUSY |
+	     VM_OBJECT_PAGE_FILL |
+	     VM_OBJECT_PAGE_ERROR)) == 0 &&
+	    object->store_mapped == 0)
+		page->flags |= VM_OBJECT_PAGE_ISYNCED;
+
+	spin_unlock_irqrestore(&object->lock, irq);
+}
+
+/*
+ * Drops a page's ISYNCED before its bytes may change.
+ *
+ * The caller holds the owner's lock.  Each drop is counted, so that a
+ * mapping prepared before it does not set ISYNCED again afterwards.
+ */
+void
+vm_object_page_isync_drop(
+	struct vm_object_page *page)
+{
+	page->flags &= ~VM_OBJECT_PAGE_ISYNCED;
+	page->isync_drops++;
 }
 
 /*

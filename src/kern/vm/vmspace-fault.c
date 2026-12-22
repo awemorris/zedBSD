@@ -137,6 +137,8 @@ vmspace_fault(
 	int cow_object;
 	int swapped;
 	uint64_t maximum_offset;
+	uint32_t map_attr;
+	unsigned isync_stamp;
 	unsigned long irq;
 
 	/* Starts with nothing reserved, nothing mapped, and no error. */
@@ -655,13 +657,15 @@ retry:
 
 		/* Maps the object page, read-only when it is copied on write. */
 		page->object_page = object_page;
+		map_attr = region->prot;
+		if (snapshot_cached)
+			map_attr &= ~HAL_SPACE_WRITE;
+		map_attr = vm_object_page_map_attr(object_page, map_attr, &isync_stamp);
 		mapped = vm_space_map(vm->space,
 				      (void *)page_address,
 				      object_page->pmem.paddr,
 				      PAGE_SIZE,
-				      snapshot_cached ?
-				      region->prot & ~HAL_SPACE_WRITE :
-				      region->prot, VM_PHYS_MAP_PAGES) == HAL_OK;
+				      map_attr, VM_PHYS_MAP_PAGES) == HAL_OK;
 		if (!mapped) {
 			/*
 			 * The fault hold keeps this cache page out of object
@@ -680,6 +684,9 @@ retry:
 
 			goto remove_placeholder;
 		}
+
+		/* Notes an instruction stream the map brought in step with the page. */
+		vm_object_page_map_done(object_page, map_attr, isync_stamp);
 
 		page->flags |= VM_PAGE_RESIDENT | VM_MAPPING_MAPPED;
 
@@ -1188,7 +1195,10 @@ vmspace_exec_cache_fault(
 	struct vm_private_page *fresh;
 	uintptr_t address;
 	uint32_t prot;
+	uint32_t map_attr;
+	unsigned isync_stamp;
 	unsigned long irq;
+	int status;
 	int error, writing, unmapped;
 	int pinned;
 	int waiting;
@@ -1279,10 +1289,26 @@ vmspace_exec_cache_fault(
 	    region->prot != prot || (prot & required) == 0))
 		error = EAGAIN;
 
-	if (error == 0 && vm_space_map(vm->space, (void *)address,
-	    writing ? fresh->pmem.paddr : source->pmem.paddr, PAGE_SIZE,
-	    writing ? prot : prot & ~HAL_SPACE_WRITE, VM_PHYS_MAP_PAGES) != HAL_OK)
-		error = ENOMEM;
+	/*
+	 * Maps the private copy for a write, or the object page read-only,
+	 * telling the HAL when the object page's instruction stream is in
+	 * step already.
+	 */
+	if (error == 0 && writing) {
+		status = vm_space_map(vm->space, (void *)address,
+		    fresh->pmem.paddr, PAGE_SIZE, prot, VM_PHYS_MAP_PAGES);
+		if (status != HAL_OK)
+			error = ENOMEM;
+	} else if (error == 0) {
+		map_attr = vm_object_page_map_attr(source,
+		    prot & ~HAL_SPACE_WRITE, &isync_stamp);
+		status = vm_space_map(vm->space, (void *)address,
+		    source->pmem.paddr, PAGE_SIZE, map_attr, VM_PHYS_MAP_PAGES);
+		if (status != HAL_OK)
+			error = ENOMEM;
+		else
+			vm_object_page_map_done(source, map_attr, isync_stamp);
+	}
 
 	/* Publishes the mapping, taking a private copy when this was a write. */
 	if (error == 0) {
@@ -1413,6 +1439,8 @@ vmspace_fault_around_page_locked(
 	struct vm_page *page;
 	off_t offset;
 	size_t index;
+	uint32_t map_attr;
+	unsigned isync_stamp;
 	int may_store;
 	int error;
 
@@ -1479,14 +1507,18 @@ vmspace_fault_around_page_locked(
 	if (copy_on_write)
 		page->flags |= VM_MAPPING_COW;
 
-	/* Installs the translation. */
+	/* Installs the translation, with the hint where the page has it. */
+	map_attr = vm_object_page_map_attr(object_page, prot, &isync_stamp);
 	error = vm_space_map(vm->space, (void *)address,
-	    object_page->pmem.paddr, PAGE_SIZE, prot, VM_PHYS_MAP_PAGES);
+	    object_page->pmem.paddr, PAGE_SIZE, map_attr, VM_PHYS_MAP_PAGES);
 	if (error != HAL_OK) {
 		vm_page_free_metadata(page);
 		vm_object_fault_release(object_page);
 		return -1;
 	}
+
+	/* Notes an instruction stream the map brought in step with the page. */
+	vm_object_page_map_done(object_page, map_attr, isync_stamp);
 
 	/* Records the translation. */
 	page->flags |= VM_MAPPING_MAPPED;
