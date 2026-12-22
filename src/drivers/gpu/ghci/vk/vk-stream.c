@@ -70,7 +70,8 @@ static int stream_blob(struct ghci_vk_session *session, uint32_t resource_id, ui
  * submissions the session's devices hold back go as far as they may on
  * this thread, which may wait for the ring's room: a piece the service
  * thread cannot place at once (one longer than half the ring between two
- * cuts) then goes at the client's next frame.  Returns 0 once every
+ * cuts) then goes at the client's next frame.  The memory a device kept
+ * while it held submissions goes once it holds none.  Returns 0 once every
  * command ran, EIO for a session the GPU core stopped or isolated,
  * EINVAL for a malformed command, or the error of the command that
  * failed.
@@ -118,6 +119,10 @@ ghci_vk_stream_execute(
 	for (device = session->devices; device != NULL; device = device->next) {
 		if (device->holds != NULL)
 			(void)ghci_vk_holds_advance(session, device, 1);
+
+		/* The memory freed while it held submissions, once they are all placed. */
+		if (device->freed != NULL)
+			ghci_vk_memory_flush(session, device);
 	}
 
 	mutex_unlock(&session->hold_lock);
