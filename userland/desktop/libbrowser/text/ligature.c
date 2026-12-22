@@ -12,9 +12,9 @@
  * applies by default: the standard ligatures ('liga'), the required ones
  * ('rlig') and the required contextual alternates ('rclt').  An icon font
  * names each icon this way: the letters of "close" become the glyph of a
- * cross.  The single substitutions (type 1) of the same features then
- * change the ligature's glyph, as an icon font's style picks its icons'
- * forms.
+ * cross.  The single substitutions (type 1) of the same features in later
+ * lookups then change the ligature's glyph, as an icon font's style picks
+ * its icons' forms.
  *
  * The features are taken from the Latin script's default language system
  * (else the default script's, else the first script's), and their
@@ -133,8 +133,11 @@ text_ligature(
 				return 0;
 			continue;
 		}
-		for (single = 0; single < face->ligature_single_count; single++)
+		for (single = 0; single < face->ligature_single_count; single++) {
+			if (face->ligature_single_lookups[single] <= face->ligature_table_lookups[index])
+				continue;
 			found = ligature_single(&face->bytes->data, face->ligature_singles[single], found);
+		}
 		if (found == 0 || found >= face->ligature_glyphs)
 			return 0;
 		*glyph = TEXT_GLYPH_NUMBERED + found;
@@ -397,10 +400,14 @@ ligature_add_lookup(
 			continue;
 
 		/* A ligature substitution of format 1, or a single substitution of format 1 or 2. */
-		if (kind == 4U && format == 1U && face->ligature_count < TEXT_LIGATURE_TABLES)
+		if (kind == 4U && format == 1U && face->ligature_count < TEXT_LIGATURE_TABLES) {
+			face->ligature_table_lookups[face->ligature_count] = (uint16_t)lookup;
 			face->ligature_tables[face->ligature_count++] = (uint32_t)subtable;
-		if (kind == 1U && (format == 1U || format == 2U) && face->ligature_single_count < TEXT_LIGATURE_TABLES)
+		}
+		if (kind == 1U && (format == 1U || format == 2U) && face->ligature_single_count < TEXT_LIGATURE_TABLES) {
+			face->ligature_single_lookups[face->ligature_single_count] = (uint16_t)lookup;
 			face->ligature_singles[face->ligature_single_count++] = (uint32_t)subtable;
+		}
 	}
 }
 
