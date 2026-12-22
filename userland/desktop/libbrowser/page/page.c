@@ -3447,6 +3447,19 @@ page_paint_pixels_taken(
 }
 
 /*
+ * Takes a renewal that found no picture changed (page_paint_pixels_only, paint_scene_renew with no scene): the scene
+ * the page's list went into shows the canvases and the videos as they are, under the number it has.
+ */
+void
+page_paint_pixels_same(
+	struct page *page)
+{
+	/* The drawings since are in the scene already. */
+	page->painted_canvas = page->canvas_generation;
+	page->painted_media_picture = page->media_picture_generation;
+}
+
+/*
  * Builds the display list of the laid out page with its focus ring and
  * caret (a work lent by page_paint).
  */
