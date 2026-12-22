@@ -10464,7 +10464,7 @@ values_clip_shape(
 	for (index = 0; index < components; index++) {
 		token = &tokens[starts[index]];
 
-		/* A reference box; the boxes of SVG are the border box for a CSS box. */
+		/* A reference box; for a CSS box, fill-box is the content box and stroke-box and view-box the border box (css-box-4). */
 		if (token->type == CSS_TOKEN_IDENT) {
 			if (have_box)
 				return EINVAL;
@@ -10473,10 +10473,10 @@ values_clip_shape(
 				shape->box = CSS_SHAPE_MARGIN_BOX;
 			else if (css_ident_equal(token, "padding-box"))
 				shape->box = CSS_SHAPE_PADDING_BOX;
-			else if (css_ident_equal(token, "content-box"))
+			else if (css_ident_equal(token, "content-box") || css_ident_equal(token, "fill-box"))
 				shape->box = CSS_SHAPE_CONTENT_BOX;
-			else if (!css_ident_equal(token, "border-box") && !css_ident_equal(token, "fill-box") &&
-			    !css_ident_equal(token, "stroke-box") && !css_ident_equal(token, "view-box"))
+			else if (!css_ident_equal(token, "border-box") && !css_ident_equal(token, "stroke-box") &&
+			    !css_ident_equal(token, "view-box"))
 				return EINVAL;
 			continue;
 		}
