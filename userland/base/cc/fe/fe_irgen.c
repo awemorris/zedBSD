@@ -2446,6 +2446,7 @@ gen_convert(
 
 		converted = address_operand(gen, &operand);
 		set_scalar(value, address_ir_type(gen), converted);
+		value->pointee_align = operand.align;
 		return 0;
 	}
 
@@ -2529,6 +2530,7 @@ gen_unary(
 
 		result = address_operand(gen, &operand);
 		set_scalar(value, address_ir_type(gen), result);
+		value->pointee_align = operand.align;
 		return 0;
 	}
 
@@ -2543,8 +2545,9 @@ gen_unary(
 			return 0;
 		}
 
+		/* An element of an array in a packed structure is no more aligned than the array. */
 		ir_type = fe_type_ir(gen->ctx, expr->type);
-		align = fe_type_align(gen->ctx, expr->type);
+		align = copy_align(fe_type_align(gen->ctx, expr->type), operand.pointee_align, 0);
 		is_volatile = lvalue_is_volatile(expr);
 		set_address(value, operand.operand, ir_type, 0, align, is_volatile);
 		return 0;
@@ -2670,6 +2673,7 @@ gen_pointer_arith(
 	const struct fe_value *pointer_value;
 	const struct fe_value *integer_value;
 	struct ir_operand size;
+	unsigned align;
 	int status;
 
 	/* The left operand is evaluated first. */
@@ -2717,7 +2721,10 @@ gen_pointer_arith(
 	else
 		result = emit_binary(gen, IR_SUB, address_ir_type(gen), pointer_value->operand, offset);
 
+	/* A move by whole elements keeps what is known of the alignment of the elements. */
+	align = pointer_value->pointee_align;
 	set_scalar(value, address_ir_type(gen), result);
+	value->pointee_align = align;
 
 	/* Succeeded: the moved pointer. */
 	return 0;
@@ -3283,7 +3290,7 @@ gen_member(
 		base.kind = FE_VALUE_ADDRESS;
 		base.type = IR_BLK;
 		base.offset = 0;
-		base.align = fe_type_align(gen->ctx, expr->left->type->base);
+		base.align = copy_align(fe_type_align(gen->ctx, expr->left->type->base), base.pointee_align, 0);
 	} else {
 		status = fe_irgen_expr(gen, expr->left, &base);
 		if (status != 0)

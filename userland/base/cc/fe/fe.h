@@ -1961,6 +1961,7 @@ struct fe_value {
 	int bit_signed;			/* BITFIELD: sign-extend on read */
 	int is_volatile;
 	unsigned align;			/* ADDRESS: known alignment of the object */
+	unsigned pointee_align;		/* SCALAR pointer: known alignment of what it points to when it is lower than its type says (an array decayed from a packed member); 0 when only the type is known */
 	enum ir_type bit_type;		/* BITFIELD: type of the value, which is wider than the unit type when the unit is cut down to the bytes the field covers */
 };
 
