@@ -1089,22 +1089,18 @@ layout_clip_path_shape(
 }
 
 /*
- * Finds the rectangle an inline box's clip-path clips its painting to, in the
- * page's pixels: the shape is worked out over the box's border box where
- * it stands on all the block's lines (the union of its spans), as the box
- * would be if it were laid out whole.  0 when the box is not clipped, or
- * stands in a vertical writing mode.
+ * Finds an inline box as one piece over the union of its spans on the block's lines (each a border box as the
+ * line's decoration says): placed is a copy of the box that stands there (its content the border box less its
+ * edges).  0 when the box has no span, or stands in a vertical writing mode.
  */
 int
-layout_inline_clip_shape(
-	const struct layout_tree *tree,
+layout_inline_border_union(
 	const struct layout_box *block,
 	const struct layout_box *box,
-	struct layout_clip_shape *out)
+	struct layout_box *placed)
 {
 	const struct layout_line *line;
 	const struct layout_decoration *decoration;
-	struct layout_box placed;
 	layout_unit origin_x;
 	layout_unit origin_y;
 	layout_unit x0;
@@ -1120,13 +1116,10 @@ layout_inline_clip_shape(
 	size_t item;
 	int found;
 
-	memset(out, 0, sizeof(*out));
-	if (box->style->clip_url == NULL && box->style->clip_shape == NULL)
-		return 0;
 	if (block->vertical_inline != 0)
 		return 0;
 
-	/* The spans of the box on each line, each a border box as the line's decoration says. */
+	/* The spans of the box on each line. */
 	origin_x = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
 	origin_y = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
 	min_x = 0;
@@ -1165,13 +1158,37 @@ layout_inline_clip_shape(
 		return 0;
 
 	/* The box as one piece over the union, its content the border box less its edges. */
-	placed = *box;
-	placed.x = min_x;
-	placed.y = min_y;
+	*placed = *box;
+	placed->x = min_x;
+	placed->y = min_y;
 	side = max_x - min_x - box->border[CSS_LEFT] - box->padding[CSS_LEFT] - box->padding[CSS_RIGHT] - box->border[CSS_RIGHT];
-	placed.width = side < 0 ? 0 : side;
+	placed->width = side < 0 ? 0 : side;
 	side = max_y - min_y - box->border[CSS_TOP] - box->padding[CSS_TOP] - box->padding[CSS_BOTTOM] - box->border[CSS_BOTTOM];
-	placed.height = side < 0 ? 0 : side;
+	placed->height = side < 0 ? 0 : side;
+	return 1;
+}
+
+/*
+ * Finds the rectangle an inline box's clip-path clips its painting to, in the
+ * page's pixels: the shape is worked out over the box's border box where
+ * it stands on all the block's lines (the union of its spans), as the box
+ * would be if it were laid out whole.  0 when the box is not clipped, or
+ * stands in a vertical writing mode.
+ */
+int
+layout_inline_clip_shape(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_box *box,
+	struct layout_clip_shape *out)
+{
+	struct layout_box placed;
+
+	memset(out, 0, sizeof(*out));
+	if (box->style->clip_url == NULL && box->style->clip_shape == NULL)
+		return 0;
+	if (!layout_inline_border_union(block, box, &placed))
+		return 0;
 	if (!layout_clip_path_shape(tree, &placed, out))
 		return 0;
 

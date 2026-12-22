@@ -4548,7 +4548,7 @@ inline_decorated(
 {
 	int side;
 
-	if (box->style->clip_url != NULL || box->style->clip_shape != NULL)
+	if (box->style->clip_url != NULL || box->style->clip_shape != NULL || box->style->mask_image != NULL || box->style->mask_gradient != NULL)
 		return 1;
 
 	if ((box->style->background_color >> 24) != 0 || layout_box_has_background(box))
