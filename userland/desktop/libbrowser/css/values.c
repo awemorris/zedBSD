@@ -8779,6 +8779,12 @@ values_calc_unit(
 	case CSS_DUNIT_REM:
 		sum->rem += number;
 		break;
+	case CSS_DUNIT_LH:
+		sum->lh += number;
+		break;
+	case CSS_DUNIT_RLH:
+		sum->rlh += number;
+		break;
 	case CSS_DUNIT_VW:
 	case CSS_DUNIT_VI:
 		sum->vw += number;
@@ -8819,6 +8825,8 @@ values_calc_scale(
 	sum->em *= factor;
 	sum->ex *= factor;
 	sum->rem *= factor;
+	sum->lh *= factor;
+	sum->rlh *= factor;
 	sum->vw *= factor;
 	sum->vh *= factor;
 	sum->vmin *= factor;
@@ -8918,6 +8926,8 @@ values_calc_add(
 	sum->em += sign * other->em;
 	sum->ex += sign * other->ex;
 	sum->rem += sign * other->rem;
+	sum->lh += sign * other->lh;
+	sum->rlh += sign * other->rlh;
 	sum->vw += sign * other->vw;
 	sum->vh += sign * other->vh;
 	sum->vmin += sign * other->vmin;
