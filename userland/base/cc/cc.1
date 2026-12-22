@@ -1965,6 +1965,27 @@ with the same rules, accepted in every revision and never reported.
 .BR __builtin_ "... names"
 Accepted in every revision, never reported.
 .TP
+.B "a statement expression"
+A compound statement in parentheses, used as an expression:
+.RB \(lq "({ " "... " "})" \(rq .
+It is accepted inside a function in every revision and never reported.
+Its value is that of the last statement of the block when that is an expression
+statement (an array or a function becomes a pointer, and the value is not an
+lvalue); otherwise it has type
+.BR void .
+Null statements after the last statement are not counted, and when the last
+statement has labels, the statement they label is the one that counts.
+A jump from outside, by
+.B goto
+or by a
+.B case
+label of a
+.B switch
+outside, to a label inside one is an error.
+The word
+.B __extension__
+before an expression is accepted and has no effect.
+.TP
 .B __asm__
 .TQ
 .B __asm
