@@ -2916,6 +2916,49 @@ test_runtime_lowering_end_to_end(void)
 	}
 }
 
+/*
+ * Checks that a parameter, an argument and a returned value of a type aligned
+ * above 16 compile on every target: their frame slots get the 16 the stack
+ * keeps, as a declared automatic object of such a type is an error.
+ */
+static void
+test_overaligned_slots_end_to_end(void)
+{
+	static const char source[] =
+		"struct S { _Alignas(64) int x; int y[3]; };\n"
+		"typedef int T __attribute__((aligned(64)));\n"
+		"extern struct S g;\n"
+		"struct S r(void);\n"
+		"int f(struct S s) { int *q = &s.x; return *q; }\n"
+		"int t(T p) { int *q = &p; return *q; }\n"
+		"struct S id(struct S s) { s.y[0] = 1; return s; }\n"
+		"int c(void) { return f(g) + r().x + f(r()) + id(g).x; }\n";
+	static const char *const targets[] = {
+		"x86_64", "arm64", "riscv64", "i386", "ppc32", "ppc64", "m68k"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_overaligned_slots_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* Each target makes an object, with no diagnostic. */
+	write_file_in_run("oa.c", source);
+	for (index = 0; index < ZC_COUNTOF(targets); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -c --target %s --sysroot /s -nostdinc -o oa.o oa.c > oa.out 2> oa.err && test ! -s oa.err", run_directory, host_bin, targets[index]);
+		status = run_command(command);
+		if (status != 0)
+			printf("  %s failed with status %d\n", targets[index], status);
+		CHECK_I64(status, 0);
+	}
+}
+
 /* Checks the cc program with -pthread, -pipe, -g variants, -include, -Wp, (no files of the target are needed: nothing is linked and no header of the system is read). */
 static void
 test_extra_options_end_to_end(void)
@@ -3553,6 +3596,7 @@ main(void)
 	test_machine_pic_and_link();
 	test_machine_end_to_end();
 	test_runtime_lowering_end_to_end();
+	test_overaligned_slots_end_to_end();
 	test_extra_options_end_to_end();
 	test_end_to_end();
 
