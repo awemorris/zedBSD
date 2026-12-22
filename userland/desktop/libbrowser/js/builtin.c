@@ -793,6 +793,13 @@ js_builtin_string(
 
 /*
  * Makes an array of values while retaining every input and the unpublished Array.
+ *
+ * The input cells are kept alive through root slots, which the collector may
+ * move a cell out of, but the elements are installed from values itself, so
+ * every cell in values must stay where it is until this returns: values must
+ * be on the C stack (pinned by the scan) or hold cells pinned by value (a
+ * native's arguments, or a copy a tracer marks with vm_heap_mark_value).
+ * An array in C heap memory that nothing marks by value is not allowed.
  */
 int
 js_builtin_array(
