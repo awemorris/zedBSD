@@ -953,13 +953,16 @@ struct css_has_name {
 
 /*
  * One :has() of a sheet (index.c): the compound it stands in (the element
- * it is asked of), what it looks at (CSS_HAS_*), how deep below the anchor
+ * it is asked of), with the compound around the :is() or :not() it is the
+ * last compound of (outer, NULL for none: the element matches it too),
+ * what it looks at (CSS_HAS_*), how deep below the anchor
  * its arguments reach when each of them is a chain of child combinators
  * (0 when one is not), and the names its arguments mention.  Everything
  * lives in the sheet's arena.
  */
 struct css_has_entry {
 	const struct css_compound *anchor;
+	const struct css_compound *outer;
 	unsigned flags;
 	unsigned child_depth;
 	const struct css_has_name *names;
