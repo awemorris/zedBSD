@@ -583,7 +583,7 @@ vm_heap_alloc(
 	}
 
 	/* A cell that may move is made young, while the heap makes young cells and no pretenure scope runs. */
-	if (type != NULL && (type->flags & VM_CELL_PRETENURE) == 0U && heap->pretenure == 0U && !heap->young_off) {
+	if (!heap->young_off && type != NULL && (type->flags & VM_CELL_PRETENURE) == 0U && heap->pretenure == 0U) {
 		cell = heap_alloc_young(heap, type, size_class);
 		if (cell != NULL)
 			return cell;
@@ -821,7 +821,7 @@ heap_mark_cell(
 	int marked;
 
 	/* The check of the barrier with young cells: a slot of a clean old cell that refers to a young cell is a store without its barrier. */
-	if (heap->verify_owner != NULL && heap->pool_count != 0U) {
+	if (heap->pool_count != 0U && heap->verify_owner != NULL) {
 		block = heap_pool_of(heap, (uintptr_t)cell);
 		if (block != NULL && (block->role == VM_ROLE_EDEN || block->role == VM_ROLE_SURVIVOR))
 			heap_verify_target(heap, cell, 1);
@@ -829,7 +829,7 @@ heap_mark_cell(
 	}
 
 	/* A minor collection marks only the young cells (an old or tenured one is live by its rules). */
-	if (heap->minor) {
+	if (heap->pool_count != 0U && heap->minor) {
 		block = heap_pool_of(heap, (uintptr_t)cell);
 		if (block == NULL || block->role == VM_ROLE_TENURED)
 			return;
