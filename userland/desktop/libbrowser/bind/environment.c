@@ -856,6 +856,78 @@ bind_picture_images_restart(
 	return 0;
 }
 
+/* Takes up the change of an <img>'s source or loading mode that waited for the microtask checkpoint, unless a load since did. */
+static int
+image_update_job(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	element = (struct dom_element *)vm_value_as_cell(js_builtin_callee(realm)->data);
+	window = element->node.document->view;
+	if (!element->image_update_queued || window == NULL || window->detached || window->host.image == NULL ||
+	    bind_template_inert(&element->node))
+		return 0;
+	return window->host.image(window->host.context, element, 1, NULL);
+}
+
+/*
+ * Makes an <img> load again once the script that changed its source or loading mode is done (at the next microtask
+ * checkpoint), so that what the script set after (loading=lazy, another source) counts; anything that asks for its
+ * state before takes the change up at once.
+ */
+static int
+image_update_queue(
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	struct vm_function *function;
+	struct vm_cell *roots[2];
+	unsigned registered;
+	int status;
+
+	/* One waiting change serves all the changes until it runs (unless the queue was dropped since). */
+	if (element->image_update_queued && element->image_update_generation == vm_jobs_generation(window->realm->heap))
+		return 0;
+	roots[0] = &element->node.cell;
+	roots[1] = NULL;
+	registered = 0U;
+	status = vm_heap_add_root(window->realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	registered++;
+	status = js_builtin_function(window->realm, "image update", 0, image_update_job, NULL, &function);
+	if (status != 0)
+		goto cleanup;
+	roots[1] = &function->object.cell;
+	status = vm_heap_add_root(window->realm->heap, &roots[1]);
+	if (status != 0)
+		goto cleanup;
+	registered++;
+	function->data = vm_value_cell(element);
+	status = vm_enqueue_job(window->realm, vm_value_cell(function), VM_VALUE_UNDEFINED);
+	if (status == 0) {
+		element->image_update_queued = 1;
+		element->image_update_generation = vm_jobs_generation(window->realm->heap);
+	}
+
+cleanup:
+	while (registered != 0U) {
+		registered--;
+		vm_heap_remove_root(window->realm->heap, &roots[registered]);
+	}
+	return status;
+}
+
 /*
  * Queues ordinary attribute snapshots for the native observer registrations
  * of a Document, with or without an active window.
@@ -885,7 +957,7 @@ bind_environment_attribute_mutation(
 	existed = old_value != NULL;
 
 	/*
-	 * An image whose source or CORS mode changed loads it again, its load or error event to follow.
+	 * An image whose source or CORS mode changed loads it again, its load or error event to follow, once the script is done.
 	 * One of a template's inert contents document does not load.
 	 */
 	if (window != NULL && ns == DOM_NS_NONE &&
@@ -895,7 +967,7 @@ bind_environment_attribute_mutation(
 	    (vm_string_equal_ascii(name, "src") || vm_string_equal_ascii(name, "srcset") || vm_string_equal_ascii(name, "sizes") ||
 	     vm_string_equal_ascii(name, "crossorigin") || (vm_string_equal_ascii(name, "loading") && !element->image_watched)) &&
 	    !bind_template_inert(&element->node)) {
-		status = window->host.image(window->host.context, element, 1, NULL);
+		status = image_update_queue(window, element);
 		if (status != 0)
 			return status;
 	}

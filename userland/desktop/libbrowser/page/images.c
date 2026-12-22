@@ -2719,6 +2719,12 @@ page_image_host(
 	if (!page_document_shown(page, element->node.document))
 		return 0;
 
+	/* A change of its source or loading mode that waits for the microtask checkpoint is taken up now. */
+	if (element->image_update_queued) {
+		element->image_update_queued = 0;
+		restart = 1;
+	}
+
 	/* An image with loading=lazy that is far from the viewport is not fetched, nor watched, until it comes near. */
 	if (images_lazy_waits(page, element)) {
 		if (state != NULL)
@@ -3406,10 +3412,13 @@ images_lazy_waits(
 			return 0;
 	}
 
-	/* One in a shadow tree is not found by the load pass (nor by the check), so it loads at once. */
+	/*
+	 * One in a shadow tree is not found by the load pass (nor by the check), so it loads at once.  One in no document
+	 * waits: it is looked at when it goes into one.
+	 */
 	for (root = &element->node; root->parent != NULL; root = root->parent)
 		;
-	if (root != &element->node.document->node)
+	if (root != &element->node.document->node && dom_shadow_host(root) != NULL)
 		return 0;
 
 	/* Something to load. */
