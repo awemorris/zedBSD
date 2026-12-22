@@ -14,6 +14,7 @@
  */
 
 #include "layout/layout.h"
+#include "layout/profile.h"
 #include "css/intern.h"
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
@@ -122,9 +123,17 @@ box_build_tree(
 	struct dom_node *node;
 	struct layout_box *root;
 	layout_unit total;
+	int64_t begun;
+	int64_t built;
+	int64_t first;
+	int64_t absolute;
+	int64_t second;
+	int64_t finished;
 	int error;
 
 	/* Starts an empty tree for the viewport. */
+	begun = layout_profile_now();
+	layout_profile_build_begin();
 	memset(tree, 0, sizeof(*tree));
 	wb_arena_init(&tree->arena, 0);
 	tree->text = text;
@@ -180,10 +189,13 @@ box_build_tree(
 		box_mark_vertical(tree);
 
 	/* Lays the root out in the viewport and makes every position absolute; the flex containers remember what they laid out while it is done. */
+	layout_profile_layout_begin();
+	built = layout_profile_now();
 	tree->memo_epoch = tree->serial * 4 + 1;
 	tree->memo_on = 1;
 	error = layout_block(tree, root, tree->viewport_width);
 	tree->memo_on = 0;
+	first = layout_profile_now();
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_STRETCH_COUNT, (int64_t)tree->memo_stretch);
@@ -200,6 +212,7 @@ box_build_tree(
 		root->x = tree->viewport_width - root->margin[CSS_RIGHT] - root->border[CSS_RIGHT] -
 		    root->padding[CSS_RIGHT] - root->width - root->padding[CSS_LEFT] - root->border[CSS_LEFT];
 	layout_absolute(root, 0, 0);
+	absolute = layout_profile_now();
 
 	/* The document is as tall as the root's margin box. */
 	total = root->margin[CSS_TOP] + root->border[CSS_TOP] + root->padding[CSS_TOP] + root->height +
@@ -211,6 +224,7 @@ box_build_tree(
 	tree->memo_on = 1;
 	error = layout_position(tree);
 	tree->memo_on = 0;
+	second = layout_profile_now();
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_STRETCH_COUNT, (int64_t)tree->memo_stretch);
@@ -232,6 +246,16 @@ box_build_tree(
 	error = layout_sticky_build(tree);
 	if (error != 0)
 		return error;
+
+	/* How the time went by stage, and how much memory the tree took. */
+	finished = layout_profile_now();
+	wb_stats_add(WB_STAT_LAYOUT_BUILD_US, built - begun);
+	wb_stats_add(WB_STAT_LAYOUT_PASS1_US, first - built);
+	wb_stats_add(WB_STAT_LAYOUT_ABSOLUTE_US, absolute - first);
+	wb_stats_add(WB_STAT_LAYOUT_PASS2_US, second - absolute);
+	wb_stats_add(WB_STAT_LAYOUT_POST_US, finished - second);
+	wb_stats_add(WB_STAT_LAYOUT_ARENA_BYTES, (int64_t)wb_arena_bytes(&tree->arena));
+	layout_profile_build_end(tree, built - begun, first - built, absolute - first, second - absolute, finished - second);
 
 	/* Succeeded: the tree is laid out. */
 	return 0;
