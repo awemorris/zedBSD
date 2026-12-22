@@ -5793,7 +5793,7 @@ computed_filter_list(
 	return error;
 }
 
-/* Serializes the text shadows in their declared order, each as its color and its offsets and blur in pixels, or none. */
+/* Serializes the text shadows in their declared order, each as its color (currentcolor the color) and its offsets and blur in pixels, or none. */
 static int
 computed_text_shadow(
 	const struct css_style *style,
@@ -5814,7 +5814,7 @@ computed_text_shadow(
 		if (index != 0)
 			error = computed_ascii(", ", out);
 		if (error == 0)
-			error = computed_color(shadow->color, out);
+			error = computed_color(shadow->color == CSS_CURRENT_COLOR ? style->color : shadow->color, out);
 		if (error == 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)

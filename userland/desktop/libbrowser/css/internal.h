@@ -16,9 +16,6 @@
 
 #include "css/css.h"
 
-/* Reserved currentcolor encoding, resolved by the cascade against the text color. */
-#define CSS_CURRENT_COLOR 0x00000001U
-
 /* How many families a declared font-family keeps. */
 #define CSS_DECLARED_FAMILIES CSS_FAMILIES_MAX
 

@@ -3851,12 +3851,11 @@ cascade_compute(
 	if (style->stop_color == CSS_CURRENT_COLOR)
 		style->stop_color = style->color;
 
-	/* And in the drop shadows of the filters and in the box shadows' colors. */
+	/*
+	 * And in the drop shadows of the filters and in the box shadows' colors.  The text shadows keep it (they are
+	 * inherited, and each element's text resolves it against its own color where it is used).
+	 */
 	cascade_effects_color(engine, style);
-	for (shadow = 0; shadow < style->text_shadow_count; shadow++) {
-		if (style->text_shadows[shadow].color == CSS_CURRENT_COLOR)
-			style->text_shadows[shadow].color = style->color;
-	}
 
 	/* The writing mode of a table's row groups, rows and columns is the table's (and so is their direction in a vertical table, whose columns the table orders). */
 	if (parent != NULL && (style->display == CSS_DISPLAY_TABLE_ROW || style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||

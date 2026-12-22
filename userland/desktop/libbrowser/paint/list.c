@@ -4228,6 +4228,7 @@ list_text_shadows(
 	struct paint_item shadows[CSS_SHADOWS];
 	float blurs[CSS_SHADOWS];
 	size_t group;
+	uint32_t color;
 	int index;
 	int count;
 	int blurred;
@@ -4236,19 +4237,20 @@ list_text_shadows(
 	int groups;
 	int error;
 
-	/* The shadows that show, in the order they are drawn, faded by the inline boxes around the text. */
+	/* The shadows that show, in the order they are drawn (currentcolor the text's color), faded by the inline boxes around the text. */
 	style = fragment->box->style;
 	count = 0;
 	blurred = 0;
 	joinable = 1;
 	for (index = style->text_shadow_count - 1; index >= 0; index--) {
 		from = &style->text_shadows[index];
+		color = from->color == CSS_CURRENT_COLOR ? fragment->color : from->color;
 		shadows[count] = *item;
 		shadows[count].x += layout_from_px(from->x);
 		shadows[count].y += layout_from_px(from->y);
-		shadows[count].color = from->color;
+		shadows[count].color = color;
 		if (opacity < 1.0f)
-			shadows[count].color = (from->color & 0x00ffffffU) | ((uint32_t)((float)(from->color >> 24) * opacity + 0.5f) << 24);
+			shadows[count].color = (color & 0x00ffffffU) | ((uint32_t)((float)(color >> 24) * opacity + 0.5f) << 24);
 		if ((shadows[count].color >> 24) == 0U)
 			continue;
 		blurs[count] = from->blur;
