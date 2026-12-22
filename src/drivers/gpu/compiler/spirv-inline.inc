@@ -79,6 +79,12 @@
 /* The most loops nested around a return the inlining rewrites (the parser's MAX_LOOP_DEPTH). */
 #define INLINE_MAX_LOOP_DEPTH 8U
 
+/*
+ * The most words a list of the rewritten module may hold: 4 MiB, far past
+ * the words of any shader that lowers to MAX_IR_INSTRUCTIONS.
+ */
+#define INLINE_MAX_WORDS (1U << 20)
+
 /* Where an instruction's result id is: none, word 1 (a label), word 2. */
 #define INLINE_RESULT_NONE 0U
 #define INLINE_RESULT_LABEL 1U
@@ -1008,14 +1014,19 @@ drv_gpu_spirv_inline_loop_exit(
 	 * A merge block that starts with OpPhi cannot take a branch after its
 	 * label: the phis must stay first in their block, and the new label
 	 * would leave them naming the wrong predecessors.  Debug lines may
-	 * come before the phis.
+	 * come before the phis, and so may the extended instructions of a
+	 * debug information set (OpenCL.DebugInfo.100); an extended
+	 * instruction of any other set before an OpPhi makes the module
+	 * invalid, where skipping it only refuses it here.
 	 */
 	next = offset + (inliner->code[offset] >> 16);
 	opcode = OP_NOP;
 	while (next < function->end) {
 		opcode = inliner->code[next] & 0xFFFFU;
 		count = inliner->code[next] >> 16;
-		if ((opcode != OP_LINE && opcode != OP_NO_LINE) || count == 0U)
+		if (count == 0U)
+			break;
+		if (opcode != OP_LINE && opcode != OP_NO_LINE && opcode != OP_EXT_INST)
 			break;
 		next += count;
 	}
@@ -1654,7 +1665,11 @@ drv_gpu_spirv_inline_find(
 	return NULL;
 }
 
-/* Appends words to a list, growing it. */
+/*
+ * Appends words to a list, growing it.  Returns ENOTSUP for a list past
+ * INLINE_MAX_WORDS: calls inlined into each other can double a body at
+ * every level of a module of a few hundred words.
+ */
 static int
 drv_gpu_spirv_inline_push(
 	struct drv_gpu_spirv_words *list,
@@ -1663,6 +1678,10 @@ drv_gpu_spirv_inline_push(
 {
 	uint32_t *grown;
 	uint32_t capacity;
+
+	/* Refuses a list longer than any module the parser lowers. */
+	if (count > INLINE_MAX_WORDS || list->count > INLINE_MAX_WORDS - count)
+		return ENOTSUP;
 
 	/* Grows the list to hold the words (at least doubling). */
 	if (list->count + count > list->capacity) {

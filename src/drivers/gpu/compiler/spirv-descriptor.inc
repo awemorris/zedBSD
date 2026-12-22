@@ -68,9 +68,11 @@ drv_gpu_spirv_add_buffer_uniform(
 	if (type == NULL ||
 	    type->kind != ID_TYPE_ARRAY ||
 	    (parser->features & DRV_GPU_SPIRV_FEATURE_BUFFER_ARRAYS) == 0U) {
-		if (parser->ir->uniform_count >= parser->uniform_capacity)
-			return ENOSPC;
-		drv_gpu_spirv_add_uniform(parser, id, kind);
+		error = drv_gpu_spirv_add_uniform(parser, id, kind);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the block is listed. */
 		return 0;
 	}
 
@@ -324,7 +326,9 @@ drv_gpu_spirv_add_descriptor_array(
 	/* Lists each element as a uniform of its own. */
 	for (element = 0U; element < type->length; element++) {
 		slot = &parser->ir->uniforms[parser->ir->uniform_count];
-		drv_gpu_spirv_add_uniform(parser, id, kind);
+		error = drv_gpu_spirv_add_uniform(parser, id, kind);
+		if (error != 0)
+			return error;
 		slot->element = element;
 	}
 
