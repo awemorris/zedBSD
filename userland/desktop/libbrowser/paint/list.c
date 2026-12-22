@@ -3617,7 +3617,7 @@ list_deco_line(
 		first = (int64_t)floorf(begin);
 		last = (int64_t)ceilf(end);
 		/* A line wider than a few thousand pixels is built of columns of four pixels, to keep the item count bounded. */
-		stride = last - first > 4096 ? 4 : 1;
+		stride = last - first > 4096 ? (last - first + 4095) / 4096 * 4 : 1;
 		for (pixel = first; pixel < last && walk->error == 0; pixel += stride) {
 			/* The wave at the column's two sides and its middle, and its slope there. */
 			column = (float)pixel > begin ? (float)pixel : begin;
