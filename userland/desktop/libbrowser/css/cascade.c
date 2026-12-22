@@ -13743,6 +13743,16 @@ cascade_apply(
 		    property == CSS_PROP_LIST_STYLE_POSITION)
 			inherited = 1;
 
+		/*
+		 * content: inherit keeps the initial value, as Chrome does: an element's content, and the attr() in it, never
+		 * passes to a child or to its ::before and ::after (whose text a change of the attribute would not lay out again).
+		 */
+		if (value->kind == CSS_VALUE_INHERIT && property == CSS_PROP_CONTENT) {
+			style->content_kind = CSS_CONTENT_NONE;
+			style->content = NULL;
+			return;
+		}
+
 		/* Explicit inheritance and inherited unset take the parent value. */
 		if (value->kind == CSS_VALUE_INHERIT || inherited) {
 			if (parent != NULL)
