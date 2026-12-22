@@ -1563,8 +1563,7 @@ static int values_border_radius(struct css_parse *parse, const struct css_token 
 static int values_text_stroke(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_corner_radius(struct css_parse *parse, int corner, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_radii(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *radii);
-static int values_box_shadow(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
-static int values_text_shadow(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_shadows(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value, int text);
 static int values_one_shadow(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declared_shadow *shadow);
 static int values_outline(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_clip_path(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -3380,7 +3379,7 @@ values_single(
 	/* box-shadow takes a list of shadows. */
 	if (property == CSS_PROP_BOX_SHADOW) {
 		/* Parse the selected component with its established native grammar. */
-		error = values_box_shadow(parse, tokens, count, value);
+		error = values_shadows(parse, tokens, count, value, 0);
 		if (error != 0)
 			return error;
 
@@ -3391,7 +3390,7 @@ values_single(
 	/* Text shadows retain the established multi-component grammar. */
 	if (property == CSS_PROP_TEXT_SHADOW) {
 		/* Parse the selected component with its established native grammar. */
-		error = values_text_shadow(parse, tokens, count, value);
+		error = values_shadows(parse, tokens, count, value, 1);
 		if (error != 0)
 			return error;
 
@@ -9374,17 +9373,22 @@ values_text_stroke(
 }
 
 /*
- * Parses box-shadow: none, or a comma-separated list of
- * shadows (the first CSS_SHADOWS of them are kept), in the parse's arena.
+ * Parses box-shadow, or text-shadow (text set): none, or a comma-separated
+ * list of shadows (the first CSS_SHADOWS of them are kept), in the parse's
+ * arena.  A text shadow has no inset and no spread (not even a zero one),
+ * and every one of its list is checked, kept or not.
  */
 static int
-values_box_shadow(
+values_shadows(
 	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
-	struct css_value *value)
+	struct css_value *value,
+	int text)
 {
 	struct css_shadow_list *list;
+	struct css_declared_shadow spare;
+	struct css_declared_shadow *shadow;
 	size_t start;
 	size_t index;
 	size_t used;
@@ -9419,11 +9423,15 @@ values_box_shadow(
 		}
 
 		/* One shadow from start to here, kept while there is room. */
-		if (list->count < CSS_SHADOWS) {
-			error = values_one_shadow(parse, tokens + start, index - start, &list->shadows[list->count]);
+		if (list->count < CSS_SHADOWS || text) {
+			shadow = list->count < CSS_SHADOWS ? &list->shadows[list->count] : &spare;
+			error = values_one_shadow(parse, tokens + start, index - start, shadow);
 			if (error != 0)
 				return error;
-			list->count++;
+			if (text && (shadow->inset || shadow->written > 3))
+				return EINVAL;
+			if (list->count < CSS_SHADOWS)
+				list->count++;
 		}
 
 		/* The next shadow starts after the comma. */
@@ -9607,35 +9615,6 @@ values_filter_argument(
 		return 0;
 	}
 	return EINVAL;
-}
-
-/* Parses one text shadow (its offsets, its blur and its color), or none; a list remains unsupported. */
-static int
-values_text_shadow(
-	struct css_parse *parse,
-	const struct css_token *tokens,
-	size_t count,
-	struct css_value *value)
-{
-	struct css_shadow_list *list;
-	int error;
-
-	list = wb_arena_zalloc(parse->arena, sizeof(*list));
-	if (list == NULL)
-		return ENOMEM;
-	value->kind = CSS_VALUE_SHADOWS;
-	value->shadows = list;
-	if (count == 1 && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(tokens, "none"))
-		return 0;
-
-	error = values_one_shadow(parse, tokens, count, &list->shadows[0]);
-	if (error != 0)
-		return error;
-	/* A text shadow has no inset and no spread (not even a zero one). */
-	if (list->shadows[0].inset || list->shadows[0].written > 3)
-		return EINVAL;
-	list->count = 1;
-	return 0;
 }
 
 /* Parses one shadow: inset, two to four lengths and a color, the keyword and the color at either end. */
