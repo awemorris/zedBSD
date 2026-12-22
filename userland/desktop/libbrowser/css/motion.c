@@ -1983,6 +1983,10 @@ motion_channels_take(
 	for (kind = 0; usable && kind < MOTION_CHANNELS_ALL; kind++) {
 		motion_get(before, kind, &was);
 		motion_get(style, kind, &value);
+		if (kind >= MOTION_FIELD_FIRST && motion_fields[kind - MOTION_FIELD_FIRST].kind == MOTION_FIELD_COLOR) {
+			was.color = before->color_target;
+			value.color = style->color_target;
+		}
 		if (!motion_equal(kind, &was, &value))
 			moved |= motion_bit(kind);
 		if (items[kind].found && items[kind].duration + items[kind].delay > 0.0)
@@ -2002,6 +2006,8 @@ motion_channels_take(
 		return 0;
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		motion_get(before, kind, &was);
+		if (kind >= MOTION_FIELD_FIRST && motion_fields[kind - MOTION_FIELD_FIRST].kind == MOTION_FIELD_COLOR)
+			was.color = before->color_target;
 		error = motion_keep(&record->channel[kind].last, &was);
 		if (error != 0)
 			return error;
