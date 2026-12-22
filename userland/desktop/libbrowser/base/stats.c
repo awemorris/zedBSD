@@ -137,6 +137,7 @@ static const char *const stats_names[] = {
 	"shell.present.raf.us",
 	"cpu.draw.us",
 	"style.us",
+	"style.restyle.us",
 	"layout.us",
 	"paint.us",
 	"layout.count",
