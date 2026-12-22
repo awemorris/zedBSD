@@ -14,7 +14,9 @@
 // item_source and item_texels, not on whole pixels) that a Gaussian of deviation item_atlas.x
 // centred on the pixel covers, in the same steps as paint/software.c's (an inset
 // one without blur, item_atlas.x 0, by the area the rectangle covers), or for an
-// inset shadow (item_atlas.w 1) the share the rectangle leaves.  The color goes out premultiplied (its
+// inset shadow (item_atlas.w 1) the share the rectangle leaves.  A glyph that shows an image (item_atlas.w 1)
+// takes the image's texel under the pixel's centre in place of its color: the image's place in the atlas and its
+// tile's top left in item_shape, its size in texels and its texels to a pixel in item_texels, the tiles repeated.  The color goes out premultiplied (its
 // alpha times the coverage, and the color times that), and the blend state
 // (one, one minus source alpha) mixes it over the target.  The atlas is read
 // through a nearest sampler at a texel's centre (no texelFetch, which the
@@ -224,7 +226,16 @@ void main()
 			coverage = fetch(vec2(texel)).a;
 		}
 
-		float alpha = item_color.a * coverage * rounded(pixel);
-		color = vec4(item_color.rgb * alpha, alpha);
+		// A glyph that shows an image (item_atlas.w 1): the texel of the tiles under the pixel's centre (one before the
+		// first tile is the first's), its alpha scaled by the item's, in place of the color, as the CPU renderer finds it.
+		vec4 shade = item_color;
+		if (item_atlas.z > 0.5 && item_atlas.z < 4.5 && item_atlas.w > 0.5) {
+			vec2 place = max(floor((pixel + 0.5 - item_shape.zw) * item_texels.zw), vec2(0.0));
+			place -= item_texels.xy * floor((place + 0.5) / item_texels.xy);
+			vec4 texel = fetch(floor(item_shape.xy) + place);
+			shade = vec4(texel.rgb, texel.a * item_color.a);
+		}
+		float alpha = shade.a * coverage * rounded(pixel);
+		color = vec4(shade.rgb * alpha, alpha);
 	}
 }

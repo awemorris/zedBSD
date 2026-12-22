@@ -98,6 +98,21 @@ vm_heap_mark_value(
 	vm_heap_mark(heap, vm_value_as_cell(value));
 }
 
+/* Marks by value the values a C array keeps (struct vm_value_list, a tracer's context). */
+void
+vm_value_list_trace(
+	struct vm_heap *heap,
+	void *context)
+{
+	const struct vm_value_list *list;
+	size_t index;
+
+	/* Each value filled in so far. */
+	list = context;
+	for (index = 0; index < list->count; index++)
+		vm_heap_mark_value(heap, list->values[index]);
+}
+
 /*
  * Tells whether a value is an object that behaves as undefined under typeof,
  * ToBoolean and == (a plain object carrying the HTMLDDA flag).
@@ -1958,9 +1973,13 @@ object_reshape(
 			break;
 		}
 
-		/* The value keeps its place in the order. */
-		slots[kept] = object->slots[old_slots[index]];
+		/* The value keeps its place in the order: its old slot is noted, and it is read once nothing more is made (a collection may move it). */
+		old_slots[kept] = old_slots[index];
 		kept++;
+	}
+	if (error == 0) {
+		for (index = 0; index < kept; index++)
+			slots[index] = object->slots[old_slots[index]];
 	}
 
 	/* The lists of the old layout are no longer needed. */

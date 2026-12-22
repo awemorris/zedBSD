@@ -289,10 +289,14 @@ vm_interpret_start(
  * a frame hold values, except in code with raw numbers (VM_CODE_RAW), whose
  * words may be anything: each that points into a cell pins it.  A stack that
  * does not walk to its top as frames (it never should) has the rest of its
- * words taken as words that may point into cells.
+ * words taken as words that may point into cells.  While the barrier is
+ * checked, each register is taken as a word that may point inside a cell,
+ * which would pin it rather than move it, should a register ever hold one.
  *
  * A frame's size comes from its function's code, which is read before the
- * function's slot is visited.
+ * function's slot is visited; while the slots are fixed, the function may
+ * have moved already, and its code is read at its new place (code never
+ * moves).
  */
 void
 vm_interpreter_trace_stack(
@@ -317,6 +321,8 @@ vm_interpreter_trace_stack(
 		is_cell = vm_value_is_cell(frame[FRAME_FUNCTION]);
 		if (is_cell) {
 			cell = vm_value_as_cell(frame[FRAME_FUNCTION]);
+			if (cell->type == &vm_forwarded_type)
+				cell = ((struct vm_forwarded *)cell)->to;
 			if (cell->type == &vm_function_type)
 				function = (struct vm_function *)cell;
 		}
@@ -341,13 +347,16 @@ vm_interpreter_trace_stack(
 		vm_heap_visit_value(heap, &frame[FRAME_THIS]);
 		vm_heap_visit_value(heap, &frame[FRAME_NEW_TARGET]);
 
-		/* The registers: values, or raw words for code with raw numbers. */
-		for (index = FRAME_HEADER; index < size; index++) {
-			if (raw) {
+		/* The registers: values, or raw words for code with raw numbers (and under the check of the barrier). */
+		if (raw) {
+			for (index = FRAME_HEADER; index < size; index++)
 				vm_heap_mark_word(heap, (uintptr_t)frame[index]);
-				continue;
-			}
-			vm_heap_visit_word(heap, &frame[index]);
+		} else if (heap->verify != VM_GC_VERIFY_OFF) {
+			for (index = FRAME_HEADER; index < size; index++)
+				vm_heap_visit_word(heap, &frame[index]);
+		} else {
+			for (index = FRAME_HEADER; index < size; index++)
+				vm_heap_visit_value(heap, &frame[index]);
 		}
 
 		/* The next frame starts after this one's registers. */
@@ -2468,7 +2477,7 @@ interpreter_suspend(
 	/* The frame: its registers, its header's values and where it goes on. */
 	memcpy(generator->registers, registers, (size_t)count * sizeof(vm_value));
 	generator->this_value = frame[FRAME_THIS];
-	generator->argument_count = frame[FRAME_ARGC];
+	generator->argument_count = (uint32_t)frame[FRAME_ARGC];
 	generator->new_target = frame[FRAME_NEW_TARGET];
 	generator->pc = next;
 	generator->value_register = words[2];

@@ -300,6 +300,8 @@ struct css_engine {
 	const struct dom_node *apply_tree;
 	struct vm_string *atom_part;
 	struct vm_string *atom_exportparts;
+	/* The generic family the initial font-family names, as the UA sheet's root does. */
+	struct vm_string *atom_serif;
 	/*
 	 * Which elements are roots of which @scope (allocated when first used;
 	 * NULL before), and the generation that makes its entries current:
@@ -645,8 +647,10 @@ css_engine_create(
 	created->atom_href = vm_atom_from_ascii(heap, "href");
 	created->atom_part = vm_atom_from_ascii(heap, "part");
 	created->atom_exportparts = vm_atom_from_ascii(heap, "exportparts");
+	created->atom_serif = vm_atom_from_ascii(heap, "serif");
 	created->scope_any = 1;
-	if (created->atom_id == NULL || created->atom_class == NULL || created->atom_style == NULL || created->atom_href == NULL) {
+	if (created->atom_id == NULL || created->atom_class == NULL || created->atom_style == NULL || created->atom_href == NULL ||
+	    created->atom_serif == NULL) {
 		free(created);
 		return ENOMEM;
 	}
@@ -2072,6 +2076,8 @@ cascade_compute(
 		style->underline = parent->underline;
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
 		style->text_stroke_width = parent->text_stroke_width;
+		style->text_fill_color = parent->text_fill_color;
+		style->text_fill_set = parent->text_fill_set;
 		style->text_shadow = parent->text_shadow;
 		style->text_shadow_set = parent->text_shadow_set;
 		style->custom = parent->custom;
@@ -8750,6 +8756,7 @@ cascade_apply(
 		    property == CSS_PROP_WORD_BREAK ||
 		    property == CSS_PROP_OVERFLOW_WRAP ||
 		    property == CSS_PROP_TEXT_SHADOW ||
+		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
@@ -8785,6 +8792,17 @@ cascade_apply(
 	if (value->kind == CSS_VALUE_INITIAL || value->kind == CSS_VALUE_UNSET) {
 		css_initial_style(&initial);
 		cascade_inherit(engine, style, &initial, property);
+
+		/* The initial size is medium, a keyword: sized in the element's zoom like a declared medium. */
+		if (property == CSS_PROP_FONT_SIZE)
+			style->font_size *= engine->zoom_eff;
+
+		/* The initial family is the UA's default, the serif generic. */
+		if (property == CSS_PROP_FONT_FAMILY) {
+			style->families[0] = engine->atom_serif;
+			style->family_count = 1;
+			style->generic_family = CSS_FAMILY_SERIF;
+		}
 		return;
 	}
 
@@ -9478,6 +9496,11 @@ cascade_apply(
 	case CSS_PROP_TEXT_STROKE_WIDTH:
 		style->text_stroke_width = cascade_length(engine, value, style->font_size).value;
 		break;
+	case CSS_PROP_TEXT_FILL_COLOR:
+		/* currentcolor stays a keyword (inherited as one): the glyphs then take the color. */
+		style->text_fill_set = value->color != CSS_CURRENT_COLOR;
+		style->text_fill_color = value->color;
+		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = value->keyword;
 		break;
@@ -9688,6 +9711,10 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_STROKE_WIDTH:
 		style->text_stroke_width = parent->text_stroke_width;
+		break;
+	case CSS_PROP_TEXT_FILL_COLOR:
+		style->text_fill_color = parent->text_fill_color;
+		style->text_fill_set = parent->text_fill_set;
 		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = parent->outline_style;
@@ -12765,13 +12792,15 @@ cascade_monospace_size(
 	if (!style->font_size_keyword)
 		return;
 
-	/* The family the size was measured for: the parent's, or the others' for a keyword declared here. */
+	/* The family the size was measured for: the parent's, or the others' for a keyword (or initial, which is medium) declared here. */
 	reference_monospace = 0;
 	if (parent != NULL)
 		reference_monospace = cascade_monospace_only(parent);
 	if (font_size != NULL &&
 	    font_size->value.kind == CSS_VALUE_LENGTH &&
 	    font_size->value.unit == CSS_DUNIT_FONT_KEYWORD)
+		reference_monospace = 0;
+	if (font_size != NULL && font_size->value.kind == CSS_VALUE_INITIAL)
 		reference_monospace = 0;
 
 	/* Nothing changes while the family stays on the same side. */

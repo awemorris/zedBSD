@@ -74,6 +74,7 @@ static void collection_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void collection_weak_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void collection_weak_visit(struct vm_heap *heap, struct vm_cell *cell);
 static void collection_weak_clear(struct vm_heap *heap, struct vm_cell *cell);
+static void collection_weak_update(struct vm_heap *heap, struct vm_cell *cell);
 static void collection_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int collection_install_one(struct vm_realm *realm, const char *name, uint32_t kind, struct vm_object **prototype);
 static int collection_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -120,9 +121,9 @@ static const struct vm_cell_type collection_weak_type = {
 	"weak collection", collection_weak_trace, collection_finalize, VM_CELL_LAZY_SWEEP
 };
 
-/* The weak part of a weak collection's table: the heap's calls to mark the values of reached keys and to drop the rest. */
+/* The weak part of a weak collection's table: the heap's calls to mark the values of reached keys, to drop the rest, and to find the moved ones. */
 static const struct vm_weak_type collection_weak_part = {
-	collection_weak_visit, collection_weak_clear
+	collection_weak_visit, collection_weak_clear, collection_weak_update
 };
 
 /* The methods of each collection's prototype (the kinds whose this they take are the bits). */
@@ -320,6 +321,27 @@ collection_weak_clear(
 		bucket = table->entries[index].hash & (table->bucket_count - 1U);
 		table->entries[index].chain = table->buckets[bucket];
 		table->buckets[bucket] = index;
+	}
+}
+
+/*
+ * Visits the keys and values a weak table kept, after a collection moved
+ * cells: each moved one is found at its new address (a key's hash is its
+ * identity, which moves with it, so the chains stay as they are).
+ */
+static void
+collection_weak_update(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct collection_table *table;
+	uint32_t index;
+
+	/* Each entry's key and value (a removed one has neither). */
+	table = (struct collection_table *)cell;
+	for (index = 0; index < table->count; index++) {
+		vm_heap_visit_value(heap, &table->entries[index].key);
+		vm_heap_visit_value(heap, &table->entries[index].value);
 	}
 }
 
@@ -1086,24 +1108,32 @@ collection_hash(
 	struct vm_heap *heap,
 	vm_value key)
 {
+	const struct vm_cell_type *type;
+	struct vm_cell *cell;
 	uint64_t bits;
-	int is_string;
+	int is_cell;
 	int is_object;
 
-	/* A string by its characters. */
-	is_string = vm_value_is_string(key);
-	if (is_string)
-		return vm_string_hash((struct vm_string *)vm_value_as_cell(key));
-
-	/* A BigInt by its digits. */
-	if (vm_value_as_bigint(key) != NULL)
-		return vm_bigint_hash(vm_value_as_bigint(key));
-
-	/* An object by its identity, which it keeps wherever it is; anything else by its bits; either mixed. */
+	/* A string by its characters, a BigInt by its digits (the cell's type read once). */
 	bits = key;
-	is_object = vm_value_is_object(key);
-	if (is_object)
-		bits = vm_object_identity(heap, (struct vm_object *)vm_value_as_cell(key));
+	is_cell = vm_value_is_cell(key);
+	if (is_cell) {
+		cell = vm_value_as_cell(key);
+		type = cell->type;
+		if (type == &vm_string_type)
+			return vm_string_hash((struct vm_string *)cell);
+		if (type == &vm_bigint_type)
+			return vm_bigint_hash((struct vm_bigint *)cell);
+
+		/* An object by its identity, which it keeps wherever it is (a symbol, never moved, by its bits). */
+		if (type != &vm_symbol_type) {
+			is_object = vm_value_is_object(key);
+			if (is_object)
+				bits = vm_object_identity(heap, (struct vm_object *)cell);
+		}
+	}
+
+	/* Mixed. */
 	bits ^= bits >> 33;
 	bits *= 0xff51afd7ed558ccdULL;
 	bits ^= bits >> 33;

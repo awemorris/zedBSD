@@ -45,6 +45,9 @@ static int tool_hook_gc(struct vm_realm *realm, vm_value this_value, const vm_va
 static int tool_hook_stress(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_stats(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_verify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_move(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_minor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_tenure(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /*
  * Runs a JavaScript file, or writes its syntax tree or its code, as the
@@ -398,8 +401,10 @@ tool_define_hook(
 
 /*
  * Defines the functions a heap test script uses: gc() collects, gcstress(on)
- * makes every allocation collect first, heapstats() reports the heap, and
- * gcverify(mode) checks the write barrier at each collection.
+ * makes every allocation collect first, heapstats() reports the heap,
+ * gcverify(mode) checks the write barrier at each collection, gcmove(on)
+ * has every collection move what it may, gcminorgc() runs a minor
+ * collection, and gctenure(max) sets the oldest age of a young cell.
  */
 static int
 tool_define_hooks(
@@ -415,6 +420,12 @@ tool_define_hooks(
 		error = tool_define_hook(realm, "heapstats", 0, tool_hook_stats);
 	if (error == 0)
 		error = tool_define_hook(realm, "gcverify", 1, tool_hook_verify);
+	if (error == 0)
+		error = tool_define_hook(realm, "gcmove", 1, tool_hook_move);
+	if (error == 0)
+		error = tool_define_hook(realm, "gcminorgc", 0, tool_hook_minor);
+	if (error == 0)
+		error = tool_define_hook(realm, "gctenure", 1, tool_hook_tenure);
 	return error;
 }
 
@@ -464,6 +475,76 @@ tool_hook_verify(
 		mode = VM_GC_VERIFY_REPORT;
 	vm_heap_set_verify(realm->heap, mode, 0);
 	*result = vm_value_double((double)vm_heap_verify_violations(realm->heap));
+	return 0;
+}
+
+/*
+ * gcmove(on): while on is true, every collection moves each cell it may and
+ * poisons the old places (the test of moving).  The result is how many
+ * cells were moved so far.
+ */
+static int
+tool_hook_move(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+
+	/* The switch, and the count. */
+	vm_heap_set_move_stress(realm->heap, count > 0 && vm_to_boolean(args[0]), 0);
+	*result = vm_value_double((double)vm_heap_moved_cells(realm->heap));
+	return 0;
+}
+
+/* gcminorgc(): runs a minor collection; reports how many have run. */
+static int
+tool_hook_minor(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The collection, and the count. */
+	vm_heap_minor_collect(realm->heap);
+	*result = vm_value_double((double)vm_heap_minor_collections(realm->heap));
+	return 0;
+}
+
+/* gctenure(max): a young cell lives through at most max minor collections before it is made old. */
+static int
+tool_hook_tenure(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	double max;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The number, within the ages. */
+	max = 0;
+	if (count > 0) {
+		status = vm_to_number(realm, args[0], &max);
+		if (status != 0)
+			return status;
+	}
+	if (!(max >= 0))
+		max = 0;
+	if (max > 15)
+		max = 15;
+	vm_heap_set_tenure(realm->heap, (unsigned)max);
+	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }
 

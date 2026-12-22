@@ -1233,6 +1233,9 @@ struct css_style {
 	float outline_width;
 	/* -webkit-text-stroke-width (not painted: only reported). */
 	float text_stroke_width;
+	/* -webkit-text-fill-color, the color glyphs are filled with when set (not set: currentcolor, the color). */
+	uint32_t text_fill_color;
+	int text_fill_set;
 	int outline_style;
 	uint32_t outline_color;
 	float outline_offset;
@@ -1286,7 +1289,7 @@ struct css_style {
 	/* The background image when it is a gradient (in the engine's arena; NULL for none). */
 	const struct css_gradient *background_gradient;
 	int background_repeat;
-	/* background-clip: 0 border-box, 1 padding-box, 2 content-box (text paints as the border box). */
+	/* background-clip: 0 border-box, 1 padding-box, 2 content-box, 3 text (the glyphs of the box's text). */
 	int background_clip;
 	int background_attachment;
 	struct css_length background_position[2];

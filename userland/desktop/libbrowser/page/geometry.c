@@ -776,8 +776,9 @@ page_intersections(
 }
 
 /*
- * Lists the rectangles of an inline node's lines for bind_host.node_rects.
- * Reports 0 for a node whose one box is its rectangle, or in a child Document.
+ * Lists the rectangles of an inline node's lines for bind_host.node_rects:
+ * writes the first max, and counts them all.  Reports 0 for a node whose one
+ * box is its rectangle, or in a child Document.
  */
 int
 page_node_rects(
@@ -792,6 +793,7 @@ page_node_rects(
 	struct layout_rect *lines;
 	const struct layout_box *first;
 	size_t found;
+	size_t written;
 	size_t index;
 
 	/* Only the primary document's inline content is listed by line. */
@@ -817,8 +819,9 @@ page_node_rects(
 		return 0;
 	}
 
-	/* The rectangles in pixels, where they are painted. */
-	for (index = 0; index < found; index++) {
+	/* The rectangles in pixels, where they are painted: those there was room for. */
+	written = found < max ? found : max;
+	for (index = 0; index < written; index++) {
 		geometry_scale_rect(first, &lines[index]);
 		rects[index].x = layout_to_px(lines[index].x);
 		rects[index].y = layout_to_px(lines[index].y);

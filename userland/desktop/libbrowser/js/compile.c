@@ -2200,12 +2200,18 @@ compile_trace(
 	vm_value *constant;
 	size_t index;
 
-	/* The source string the finished code units share, the stub being compiled, and the records the stubs made so far hold. */
+	/* The source string the finished code units share, the stub being compiled, the records of the scopes around the code, and the records the stubs made so far hold. */
 	compiler = context;
 	if (compiler->source_string != NULL)
 		vm_heap_mark(heap, &compiler->source_string->cell);
-	if (compiler->lazy_root != NULL)
+	if (compiler->lazy_root != NULL) {
 		vm_heap_mark(heap, &compiler->lazy_root->cell);
+		/* The record the scopes were put back from: they point at it (its outer records are held by value already). */
+		if (compiler->lazy_root->constant_count != 0U)
+			vm_heap_mark_value(heap, compiler->lazy_root->constants[0]);
+	}
+	if (compiler->eval_record != NULL)
+		vm_heap_mark_value(heap, vm_value_cell(compiler->eval_record));
 	for (index = 0; index < compiler->records.count; index++)
 		vm_heap_mark(heap, &(*(struct js_scope_record **)wb_vector_at(&compiler->records, index))->cell);
 

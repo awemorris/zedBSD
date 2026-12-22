@@ -163,6 +163,15 @@ struct paint_item {
 	const struct paint_shadow *shadow;
 	layout_unit shadow_x;
 	layout_unit shadow_y;
+	/*
+	 * A text item whose glyphs show an image (image set) in place of its color: one tile of the image, its top left
+	 * (fill_x, fill_y) from the item's (x, y) and its size, repeated on both axes (a clip around the item bounds an
+	 * axis that does not repeat).  The color's alpha fades it.
+	 */
+	layout_unit fill_x;
+	layout_unit fill_y;
+	layout_unit fill_width;
+	layout_unit fill_height;
 };
 
 /*

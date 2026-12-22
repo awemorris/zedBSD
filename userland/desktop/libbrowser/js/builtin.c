@@ -24,11 +24,29 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int builtin_install_all(struct vm_realm *realm);
+
 /*
- * Installs the built-in objects on a realm's global object.
+ * Installs the built-in objects on a realm's global object.  They are made
+ * among the old cells: they live as long as the realm, and C structures keep
+ * the intrinsics by their addresses.
  */
 int
 js_install_builtins(
+	struct vm_realm *realm)
+{
+	int error;
+
+	/* Every cell of the built-ins is made old. */
+	vm_heap_pretenure_begin(realm->heap);
+	error = builtin_install_all(realm);
+	vm_heap_pretenure_end(realm->heap);
+	return error;
+}
+
+/* Installs the built-in objects, one family after another. */
+static int
+builtin_install_all(
 	struct vm_realm *realm)
 {
 	int error;

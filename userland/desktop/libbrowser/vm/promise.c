@@ -493,11 +493,13 @@ promise_trace(
 	/* The object's shape, prototype, slots and elements. */
 	vm_object_trace(heap, cell);
 
-	/* The value or the reason, and the first reaction (each marks the next). */
+	/* The value or the reason, and the first reaction (each marks the next) and the last. */
 	promise = (struct vm_promise *)cell;
 	vm_heap_visit_value(heap, &promise->result);
 	if (promise->first != NULL)
 		VM_HEAP_VISIT_FIELD(heap, promise->first);
+	if (promise->last != NULL)
+		VM_HEAP_VISIT_FIELD(heap, promise->last);
 }
 
 /* Marks what a promise's job refers to: the next reaction, its handlers, the promise it settles and the run it resumes. */

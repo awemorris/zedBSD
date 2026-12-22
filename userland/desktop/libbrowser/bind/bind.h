@@ -669,7 +669,8 @@ struct bind_host {
 	double (*frame_view_transition_duration)(void *context, struct dom_element *element);
 	/*
 	 * Lists the rectangles of an inline node's lines (one for each line it takes part in): returns 1 and the count
-	 * (at most max) when the node is laid out as inline content, 0 when its one box is its rectangle.
+	 * when the node is laid out as inline content, 0 when its one box is its rectangle.  Writes the first max; the
+	 * count is of them all, more than max when rects has too little room.
 	 */
 	int (*node_rects)(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
 	/* The caret's rectangle at a boundary point, in the page's pixels; 0 when it has none. */

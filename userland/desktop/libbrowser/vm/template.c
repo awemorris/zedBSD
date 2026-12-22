@@ -126,12 +126,16 @@ struct vm_template {
 
 /*
  * The cells a heap has made for the strings and the BigInts of a template,
- * by their numbers, so that a cell the template holds twice is one cell of
- * the heap.
+ * by their numbers (string_count and bigint_count of them), so that a cell
+ * the template holds twice is one cell of the heap.  The arrays keep the
+ * cells' addresses while later cells are made, so a tracer marks them by
+ * value (no collection moves them meanwhile).
  */
 struct template_memo {
 	struct vm_string **strings;
 	struct vm_bigint **bigints;
+	uint32_t string_count;
+	uint32_t bigint_count;
 };
 
 /*
@@ -201,6 +205,7 @@ static struct vm_code *template_code_cell(struct vm_heap *heap, const struct tem
 static struct vm_string *template_string_cell(struct vm_heap *heap, const struct vm_template *template, struct template_memo *memo, uint32_t index);
 static struct vm_bigint *template_bigint_cell(struct vm_heap *heap, const struct vm_template *template, struct template_memo *memo, uint32_t index);
 static int template_fill_cell(struct vm_heap *heap, const struct vm_template *template, struct vm_code **made, struct template_memo *memo, uint32_t index);
+static void template_memo_trace(struct vm_heap *heap, void *context);
 
 /*
  * Finds the template published under a key.
@@ -346,6 +351,8 @@ vm_template_instantiate(
 		free(made);
 		return ENOMEM;
 	}
+	memo.string_count = template->string_count;
+	memo.bigint_count = template->bigint_count;
 
 	/* Makes the program's cell, which the heap keeps alive from here until the work is done. */
 	made[0] = template_code_cell(heap, &template->codes[0]);
@@ -363,6 +370,14 @@ vm_template_instantiate(
 		free(made);
 		return error;
 	}
+	error = vm_heap_add_tracer_fast(heap, template_memo_trace, &memo);
+	if (error != 0) {
+		vm_heap_remove_root_fast(heap, &root);
+		free(memo.strings);
+		free(memo.bigints);
+		free(made);
+		return error;
+	}
 
 	/*
 	 * Fills each code unit, in the order of the template, so that a cell
@@ -372,6 +387,7 @@ vm_template_instantiate(
 	error = 0;
 	for (index = 0; error == 0 && index < template->code_count; index++)
 		error = template_fill_cell(heap, template, made, &memo, index);
+	vm_heap_remove_tracer_fast(heap, template_memo_trace, &memo);
 	vm_heap_remove_root_fast(heap, &root);
 
 	/* Reports a code unit or a string the heap could not make. */
@@ -950,6 +966,27 @@ template_code_cell(
 
 	/* Succeeded: the cell. */
 	return made;
+}
+
+/* Marks the cells the memo keeps by value: they stay where they are while the memo has their addresses. */
+static void
+template_memo_trace(
+	struct vm_heap *heap,
+	void *context)
+{
+	const struct template_memo *memo;
+	uint32_t index;
+
+	/* The strings and the BigInts made so far. */
+	memo = context;
+	for (index = 0; index < memo->string_count; index++) {
+		if (memo->strings[index] != NULL)
+			vm_heap_mark(heap, &memo->strings[index]->cell);
+	}
+	for (index = 0; index < memo->bigint_count; index++) {
+		if (memo->bigints[index] != NULL)
+			vm_heap_mark(heap, &memo->bigints[index]->cell);
+	}
 }
 
 /* Gives the heap's string for a number of the template, making it once as a string or an atom. */

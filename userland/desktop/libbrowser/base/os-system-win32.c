@@ -399,6 +399,31 @@ wb_os_data_directory(
 }
 
 /*
+ * Reports the bytes of physical memory the machine has.
+ */
+int
+wb_os_physical_memory(
+	uint64_t *bytes)
+{
+	MEMORYSTATUSEX status;
+
+	/* Refuses a call that names no place for the answer. */
+	if (bytes == NULL)
+		return EINVAL;
+	*bytes = 0;
+
+	/* The system's account of its memory. */
+	memset(&status, 0, sizeof(status));
+	status.dwLength = sizeof(status);
+	if (!GlobalMemoryStatusEx(&status))
+		return ENOTSUP;
+	*bytes = (uint64_t)status.ullTotalPhys;
+
+	/* Succeeded: the bytes. */
+	return 0;
+}
+
+/*
  * Reports that the C library's allocator does not tell what it has handed out.
  */
 int

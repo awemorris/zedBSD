@@ -615,7 +615,7 @@ static const char *const computed_repeats[] = { "repeat", "repeat-x", "repeat-y"
 static const char *const computed_attachments[] = { "scroll", "fixed" };
 
 /* The names of background-clip, by the style's number for it. */
-static const char *const computed_clips[] = { "border-box", "padding-box", "content-box" };
+static const char *const computed_clips[] = { "border-box", "padding-box", "content-box", "text" };
 
 /* The names of the reference boxes of shape-outside, by enum css_shape_box. */
 static const char *const computed_shape_boxes[] = { "margin-box", "border-box", "padding-box", "content-box" };
@@ -3884,7 +3884,7 @@ computed_background_entry(
 	if (property == COMPUTED_BACKGROUND_ATTACHMENT)
 		return computed_name(computed_attachments, 2, layer->attachment, out);
 	if (property == COMPUTED_BACKGROUND_CLIP)
-		return computed_name(computed_clips, 3, layer->clip, out);
+		return computed_name(computed_clips, 4, layer->clip, out);
 
 	/* One axis of the position, or both after a space. */
 	if (property == COMPUTED_BACKGROUND_POSITION_X)

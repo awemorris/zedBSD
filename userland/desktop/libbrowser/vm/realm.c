@@ -788,8 +788,10 @@ realm_create(
 		}
 	}
 
-	/* Creates the existing globals and intrinsic skeleton in this realm. */
+	/* Creates the existing globals and intrinsic skeleton in this realm, among the old cells (C structures keep them by address). */
+	vm_heap_pretenure_begin(heap);
 	error = realm_fill(made);
+	vm_heap_pretenure_end(heap);
 	if (error != 0) {
 		if (managed) {
 			realm_release(made);
@@ -880,19 +882,22 @@ realm_trace(
 	struct vm_realm *realm;
 	uint32_t index;
 
-	/* The intrinsic objects, where made. */
+	/*
+	 * The intrinsic objects, where made, by value: they are made old and
+	 * never move, since C structures keep their addresses as well.
+	 */
 	realm = context;
 	if (realm->object_prototype != NULL)
-		VM_HEAP_VISIT_FIELD(heap, realm->object_prototype);
+		vm_heap_mark(heap, &realm->object_prototype->cell);
 	if (realm->function_prototype != NULL)
-		VM_HEAP_VISIT_FIELD(heap, realm->function_prototype);
+		vm_heap_mark(heap, &realm->function_prototype->cell);
 	if (realm->array_prototype != NULL)
-		VM_HEAP_VISIT_FIELD(heap, realm->array_prototype);
+		vm_heap_mark(heap, &realm->array_prototype->cell);
 
 	/* The other intrinsic objects the built-ins made. */
 	for (index = 0; index < VM_INTRINSICS; index++) {
 		if (realm->intrinsics[index] != NULL)
-			VM_HEAP_VISIT_FIELD(heap, realm->intrinsics[index]);
+			vm_heap_mark(heap, &realm->intrinsics[index]->cell);
 	}
 
 	/* The well-known symbols (a symbol is never moved). */
@@ -901,9 +906,9 @@ realm_trace(
 			vm_heap_mark(heap, &realm->symbols[index]->cell);
 	}
 
-	/* The global object, the exception being thrown, and the native call's callee and new.target. */
+	/* The global object (made old and kept by C structures too, so by value), the exception being thrown, and the native call's callee and new.target. */
 	if (realm->global != NULL)
-		VM_HEAP_VISIT_FIELD(heap, realm->global);
+		vm_heap_mark(heap, &realm->global->cell);
 	vm_heap_visit_value(heap, &realm->exception);
 	vm_heap_visit_value(heap, &realm->throw_value);
 	vm_heap_visit_value(heap, &realm->throw_source);

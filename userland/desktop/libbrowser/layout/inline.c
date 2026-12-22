@@ -105,6 +105,12 @@ struct inline_reach {
 	layout_unit below;
 };
 
+/* The box last found to move pieces of a line off the baseline, and how far its pieces reach together. */
+struct inline_align_group {
+	const struct layout_box *owner;
+	struct inline_reach reach;
+};
+
 /* The bidirectional classes the order of a right-to-left line tells apart. */
 #define INLINE_BIDI_NEUTRAL	0	/* whitespace, punctuation, symbols, marks */
 #define INLINE_BIDI_LEFT	1	/* L */
@@ -163,7 +169,8 @@ static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, un
 static void inline_align(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, struct inline_reach *reach, size_t count, layout_unit *above, layout_unit *below);
 static layout_unit inline_shift(struct layout_tree *tree, const struct layout_box *box, const struct css_style *style, const struct inline_reach *reach);
 static layout_unit inline_half_x_height(struct layout_tree *tree, const struct css_style *style);
-static const struct css_style *inline_align_style(const struct layout_fragment *fragment, const struct layout_box *block);
+static const struct layout_box *inline_align_box(const struct layout_fragment *fragment, const struct layout_box *block);
+static void inline_align_reach(struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct inline_reach *reach, size_t count, size_t index, struct inline_align_group *group, struct inline_reach *out);
 static void inline_place_atomics(const struct layout_line *line);
 static void inline_replaced_extent(const struct layout_box *box, layout_unit *above, layout_unit *below);
 static layout_unit inline_margin_height(const struct layout_box *box);
@@ -3112,7 +3119,10 @@ inline_align(
 	layout_unit *below)
 {
 	struct layout_fragment *fragment;
+	const struct layout_box *owner;
 	const struct css_style *style;
+	struct inline_align_group group;
+	struct inline_reach piece;
 	layout_unit top_height;
 	layout_unit bottom_height;
 	layout_unit height;
@@ -3122,15 +3132,18 @@ inline_align(
 	/* The pieces placed from the baseline raise the line; those at its top or bottom wait. */
 	top_height = 0;
 	bottom_height = 0;
+	group.owner = NULL;
 	for (index = 0; index < count; index++) {
 		fragment = &line->fragments[index];
-		height = reach[index].above + reach[index].below;
 
-		/* The piece's alignment: the baseline, unless a style around it says otherwise. */
+		/* The piece's alignment: the baseline, unless a box around it says otherwise; then it moves with that box's pieces. */
 		align = CSS_VALIGN_BASELINE;
-		style = inline_align_style(fragment, box);
+		owner = inline_align_box(fragment, box);
+		style = owner != NULL ? owner->style : NULL;
 		if (style != NULL)
 			align = style->vertical_align;
+		inline_align_reach(tree, box, line, reach, count, index, &group, &piece);
+		height = piece.above + piece.below;
 
 		/* A piece at the line's top or bottom needs the line at least as tall as itself. */
 		if (align == CSS_VALIGN_TOP) {
@@ -3149,11 +3162,11 @@ inline_align(
 		/* The shift from the baseline, and how far the shifted piece reaches. */
 		fragment->shift = 0;
 		if (style != NULL)
-			fragment->shift = inline_shift(tree, box, style, &reach[index]);
-		if (reach[index].above - fragment->shift > *above)
-			*above = reach[index].above - fragment->shift;
-		if (reach[index].below + fragment->shift > *below)
-			*below = reach[index].below + fragment->shift;
+			fragment->shift = inline_shift(tree, box, style, &piece);
+		if (piece.above - fragment->shift > *above)
+			*above = piece.above - fragment->shift;
+		if (piece.below + fragment->shift > *below)
+			*below = piece.below + fragment->shift;
 	}
 
 	/* A piece at the top grows the line downwards, one at the bottom upwards. */
@@ -3165,48 +3178,94 @@ inline_align(
 	/* The pieces at the top and the bottom go to those edges. */
 	for (index = 0; index < count; index++) {
 		fragment = &line->fragments[index];
-		style = inline_align_style(fragment, box);
-		if (style == NULL)
+		owner = inline_align_box(fragment, box);
+		if (owner == NULL)
 			continue;
 
 		/* Its top on the line's top, or its bottom on the line's bottom. */
+		style = owner->style;
+		if (style->vertical_align != CSS_VALIGN_TOP && style->vertical_align != CSS_VALIGN_BOTTOM)
+			continue;
+		inline_align_reach(tree, box, line, reach, count, index, &group, &piece);
 		if (style->vertical_align == CSS_VALIGN_TOP)
-			fragment->shift = reach[index].above - *above;
-		if (style->vertical_align == CSS_VALIGN_BOTTOM)
-			fragment->shift = *below - reach[index].below;
+			fragment->shift = piece.above - *above;
+		else
+			fragment->shift = *below - piece.below;
 	}
 }
 
 /*
- * Picks the style whose vertical-align moves a fragment, or NULL for the
- * baseline: an atomic piece's own; for text, that of the nearest inline
- * box around it that leaves the baseline (text straight in the block
+ * Picks the box whose vertical-align moves a fragment, or NULL for the
+ * baseline: an atomic piece's or an inline box's edge's own box when it
+ * leaves the baseline, else the nearest inline box around the fragment
+ * that does, which carries its content along (text straight in the block
  * stays on the baseline, since vertical-align does not apply to blocks).
  */
-static const struct css_style *
-inline_align_style(
+static const struct layout_box *
+inline_align_box(
 	const struct layout_fragment *fragment,
 	const struct layout_box *block)
 {
 	const struct layout_box *ancestor;
 
-	/* A replaced box or an inline block is aligned by its own style. */
-	if (fragment->box->kind != LAYOUT_TEXT) {
-		if (fragment->box->style->vertical_align == CSS_VALIGN_BASELINE)
-			return NULL;
-		return fragment->box->style;
-	}
+	/* A replaced box, an inline block or an edge is aligned by its own style first. */
+	if (fragment->box->kind != LAYOUT_TEXT && fragment->box->style->vertical_align != CSS_VALIGN_BASELINE)
+		return fragment->box;
 
-	/* Text: the inline boxes around it, up to the block. */
+	/* Then by the inline boxes around it, up to the block. */
 	for (ancestor = fragment->box->parent; ancestor != NULL && ancestor != block; ancestor = ancestor->parent) {
 		if (ancestor->kind != LAYOUT_INLINE)
 			break;
 		if (ancestor->style->vertical_align != CSS_VALIGN_BASELINE)
-			return ancestor->style;
+			return ancestor;
 	}
 
-	/* No inline box around the text leaves the baseline. */
+	/* Nothing around it leaves the baseline. */
 	return NULL;
+}
+
+/*
+ * Finds how far a piece reaches above and below the baseline it is aligned
+ * by: its own reach when it stays on the line's baseline or moves by its
+ * own style, else that of the inline box moving it, whose pieces keep its
+ * baseline and so reach together as far as its strut and the furthest of
+ * them.  The group remembers the last box measured.
+ */
+static void
+inline_align_reach(
+	struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	const struct inline_reach *reach,
+	size_t count,
+	size_t index,
+	struct inline_align_group *group,
+	struct inline_reach *out)
+{
+	const struct layout_box *owner;
+	size_t at;
+
+	/* A piece on the baseline, or moved by its own style, reaches as far as itself. */
+	owner = inline_align_box(&line->fragments[index], block);
+	if (owner == NULL || (owner == line->fragments[index].box && owner->kind != LAYOUT_INLINE)) {
+		*out = reach[index];
+		return;
+	}
+
+	/* The inline box's strut and the pieces it moves, measured once while the same box goes on. */
+	if (group->owner != owner) {
+		group->owner = owner;
+		inline_line_height(tree, owner->style, &group->reach.above, &group->reach.below);
+		for (at = 0; at < count; at++) {
+			if (inline_align_box(&line->fragments[at], block) != owner)
+				continue;
+			if (reach[at].above > group->reach.above)
+				group->reach.above = reach[at].above;
+			if (reach[at].below > group->reach.below)
+				group->reach.below = reach[at].below;
+		}
+	}
+	*out = group->reach;
 }
 
 /*
@@ -3825,8 +3884,8 @@ inline_decorations(
 /*
  * Finds how far a decorated inline box reaches above and below the baseline on a line, and where its baseline is: its
  * content area is its own font's ascent and descent (those of its own text on the line), whatever its atomic pieces
- * and the inline boxes inside it reach, and its baseline is its own text's, else the one its vertical-align and the
- * inline boxes around it give it.
+ * and the inline boxes inside it reach, and its baseline is its own text's, else that of the pieces moved along with
+ * it, else the one its vertical-align and the inline boxes around it give it.
  */
 static void
 inline_decoration_extent(
@@ -3839,6 +3898,7 @@ inline_decoration_extent(
 	struct layout_decoration *decoration)
 {
 	const struct layout_fragment *fragment;
+	const struct layout_box *mover;
 	const struct layout_box *node;
 	const struct css_style *style;
 	struct inline_reach reach;
@@ -3867,13 +3927,22 @@ inline_decoration_extent(
 	/* Otherwise its style's font, on the baseline unless it or an inline box around it leaves it. */
 	layout_strut(tree, node->style, &decoration->ascent, &decoration->descent, &unused);
 	decoration->shift = 0;
-	style = NULL;
-	for (; node != NULL && node != box && node->kind == LAYOUT_INLINE && style == NULL; node = node->parent) {
+	mover = NULL;
+	for (; node != NULL && node != box && node->kind == LAYOUT_INLINE && mover == NULL; node = node->parent) {
 		if (node->style->vertical_align != CSS_VALIGN_BASELINE)
-			style = node->style;
+			mover = node;
 	}
-	if (style == NULL)
+	if (mover == NULL)
 		return;
+
+	/* That box's baseline is where the pieces it moves stand. */
+	for (index = 0; index < count; index++) {
+		if (inline_align_box(&line->fragments[index], box) == mover) {
+			decoration->shift = line->fragments[index].shift;
+			return;
+		}
+	}
+	style = mover->style;
 	inline_line_height(tree, decoration->box->style, &reach.above, &reach.below);
 	if (style->vertical_align == CSS_VALIGN_TOP)
 		decoration->shift = reach.above - above;

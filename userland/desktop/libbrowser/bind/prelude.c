@@ -1887,6 +1887,7 @@ prelude_rect_list(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_value_list held;
 	struct vm_object *array;
 	vm_value length_value;
 	vm_value *rects;
@@ -1911,20 +1912,28 @@ prelude_rect_list(
 		return vm_throw_type_error(realm, "rectList: parameter 1 is not an array.");
 	number = (uint32_t)length;
 
-	/* Its entries (the array keeps them alive). */
+	/* Its entries, marked by value while this array has their addresses (a getter may collect). */
 	rects = malloc((number == 0U ? 1U : number) * sizeof(*rects));
 	if (rects == NULL)
 		return ENOMEM;
+	held.values = rects;
+	held.count = 0;
+	status = vm_heap_add_tracer(realm->heap, vm_value_list_trace, &held);
+	if (status != 0) {
+		free(rects);
+		return status;
+	}
 	for (index = 0; index < number; index++) {
 		status = vm_get(realm, vm_value_cell(array), vm_value_int32((int32_t)index), &rects[index]);
-		if (status != 0) {
-			free(rects);
-			return status;
-		}
+		if (status != 0)
+			break;
+		held.count = index + 1U;
 	}
 
 	/* Succeeded: the list. */
-	status = bind_rect_list_create(realm, rects, number, result);
+	if (status == 0)
+		status = bind_rect_list_create(realm, rects, number, result);
+	vm_heap_remove_tracer(realm->heap, vm_value_list_trace, &held);
 	free(rects);
 	return status;
 }

@@ -604,9 +604,11 @@ generator_trace(
 	vm_heap_visit_value(heap, &generator->new_target);
 	vm_heap_visit_value(heap, &generator->promise);
 
-	/* An async generator's waiting requests (each marks the next). */
+	/* An async generator's waiting requests (each marks the next), and the last. */
 	if (generator->queue_first != NULL)
 		VM_HEAP_VISIT_FIELD(heap, generator->queue_first);
+	if (generator->queue_last != NULL)
+		VM_HEAP_VISIT_FIELD(heap, generator->queue_last);
 
 	/* The registers kept while it is suspended: values, unless its code keeps raw numbers in them (then each word that points into a cell pins it). */
 	if (generator->registers == NULL)
