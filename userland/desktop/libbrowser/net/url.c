@@ -937,14 +937,24 @@ net_percent_decode(
 	size_t length,
 	struct wb_buffer *out)
 {
+	unsigned char *write;
 	size_t index;
 	int high;
 	int low;
 	int error;
 
-	/* Each byte, or the byte an escape names. */
-	error = 0;
-	for (index = 0; error == 0 && index < length; index++) {
+	/* An empty text adds nothing (and leaves an empty buffer without storage). */
+	if (length == 0)
+		return 0;
+
+	/* The decoded text is never longer than the text: room for all of it at once. */
+	error = wb_buffer_reserve(out, length);
+	if (error != 0)
+		return error;
+
+	/* Each byte, or the byte an escape names, written straight into the room. */
+	write = out->data + out->length;
+	for (index = 0; index < length; index++) {
 		/* An escape of two hexadecimal digits is one byte. */
 		high = -1;
 		low = -1;
@@ -955,18 +965,18 @@ net_percent_decode(
 
 		/* The byte the escape names. */
 		if (high >= 0 && low >= 0) {
-			error = wb_buffer_append_byte(out, (unsigned char)(high * 16 + low));
+			*write++ = (unsigned char)(high * 16 + low);
 			index += 2U;
 			continue;
 		}
 
 		/* Any other byte stays. */
-		error = wb_buffer_append_byte(out, (unsigned char)text[index]);
+		*write++ = (unsigned char)text[index];
 	}
 
-	/* A buffer that could not grow. */
-	if (error != 0)
-		return error;
+	/* The bytes written, with the NUL kept after them. */
+	out->length = (size_t)(write - out->data);
+	out->data[out->length] = '\0';
 
 	/* Succeeded: the text is decoded. */
 	return 0;
