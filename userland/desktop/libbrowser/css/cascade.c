@@ -1654,7 +1654,7 @@ css_engine_parse_media(
 	return 0;
 }
 
-/* Tells whether any sheet has an @keyframes rule of a name (an animation of that name runs). */
+/* Tells whether any sheet has an @keyframes rule of a name (an animation of that name runs), or of any name when name is NULL. */
 int
 css_engine_has_keyframes(
 	const struct css_engine *engine,
@@ -1668,7 +1668,9 @@ css_engine_has_keyframes(
 	for (index = 0; index < engine->sheets.count; index++) {
 		if (sheets[index].sheet == NULL)
 			continue;
-		for (at = 0; at < sheets[index].sheet->keyframe_count; at++) {
+		if (name == NULL && sheets[index].sheet->keyframe_count != 0)
+			return 1;
+		for (at = 0; name != NULL && at < sheets[index].sheet->keyframe_count; at++) {
 			if (vm_string_equal(sheets[index].sheet->keyframes[at].name, name))
 				return 1;
 		}
