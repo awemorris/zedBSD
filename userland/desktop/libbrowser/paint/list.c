@@ -1696,9 +1696,12 @@ list_group_backdrop(
 	int before;
 	float fade;
 
-	/* Only a box whose backdrop goes before its group, and that paints its own. */
+	/*
+	 * Only a box whose backdrop goes before its group, and that paints its own.  An inline box has no border box of
+	 * its own here (its spans are where its lines put them, and its group is fitted to them): it draws none.
+	 */
 	before = list_backdrop_before(box);
-	if (!before || box->style->visibility == LIST_VISIBILITY_HIDDEN || walk->error != 0)
+	if (!before || box->kind == LAYOUT_INLINE || box->style->visibility == LIST_VISIBILITY_HIDDEN || walk->error != 0)
 		return;
 
 	/* A layer's backdrop is cut by the clips around it, as its painting is; one faded away paints none. */
@@ -4052,8 +4055,10 @@ list_inline_paint(
 	int rounded;
 	int imaged;
 
-	/* The shadows go under the box, then its background color. */
+	/* The shadows go under the box, then its backdrop filter over what is drawn so far (as a block's, over its span), then its background color. */
 	list_shadows(walk, placed, open);
+	if (placed->style->backdrop_filter_count != 0 && !list_backdrop_before(placed))
+		list_backdrop(walk, placed);
 	list_background_color(walk, placed);
 
 	/* The background image over the color, placed in the area it was given. */
