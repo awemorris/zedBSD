@@ -90,7 +90,7 @@ css_index_build(
 	if (error != 0)
 		return error;
 
-	/* The positions of its classes and ids (without the memory for them, a change of a class or an id restyles as any other attribute's does). */
+	/* The positions of its classes, ids, attributes and the pseudo-classes that read them (without the memory for them, such a change restyles the whole subtree). */
 	index_positions_build(sheet);
 
 	/* Files every selector of every rule under its key. */

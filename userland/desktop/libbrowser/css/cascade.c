@@ -13895,6 +13895,10 @@ cascade_attribute_scope(
 	if (cascade_folded_atom(engine, attribute, &name) != 0)
 		return 1;
 
+	/* class and id named in another case (on a foreign element): their selectors are not indexed with the other attributes. */
+	if (name != NULL && (name == engine->atom_class || name == engine->atom_id))
+		return 1;
+
 	/* Its value now (NULL: it was taken away), compared with the one before when that is known. */
 	now_value = NULL;
 	for (index = 0; index < element->attribute_count; index++) {
