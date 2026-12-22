@@ -4699,8 +4699,8 @@ page_svg_style_digest(
 	uint64_t hash;
 	int found;
 
-	/* Without an engine and the root's style, nothing inside is styled. */
 	*kept = 0;
+	/* Without an engine and the root's style, nothing inside is styled. */
 	if (paint == NULL || paint->css == NULL || paint->style == NULL)
 		return 0;
 
