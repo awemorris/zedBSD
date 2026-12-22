@@ -261,6 +261,16 @@ flex_memo_state(
 	copy.item_column = 0;
 	copy.height_indefinite = 0;
 	copy.table_wrapper_height = 0;
+
+	/* What a tree makes of the box's place in it, which a record of another tree compares. */
+	copy.parent = NULL;
+	copy.next = NULL;
+	copy.abs_x = 0;
+	copy.abs_y = 0;
+	copy.transform_dx = 0;
+	copy.transform_dy = 0;
+	copy.reuse_skipped = 0;
+	copy.replayed = 0;
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
 	return flex_hash_wide(FLEX_MEMO_SEED, &copy, sizeof(copy));
@@ -802,6 +812,37 @@ flex_pack_differ(
 	abort();
 }
 
+/* Takes what a layout made of an item's own box. */
+static void
+flex_memo_out_take(
+	const struct layout_box *child,
+	struct layout_memo_out *out)
+{
+	out->width = child->width;
+	out->height = child->height;
+	memcpy(out->margin, child->margin, sizeof(out->margin));
+	memcpy(out->border, child->border, sizeof(out->border));
+	memcpy(out->padding, child->padding, sizeof(out->padding));
+	out->collapsed_top = child->collapsed_top;
+	out->collapsed_bottom = child->collapsed_bottom;
+	out->baselines = layout_inner_baselines(child, &out->first_baseline, &out->last_baseline);
+}
+
+/* Puts back what a layout made of an item's own box. */
+static void
+flex_memo_out_apply(
+	struct layout_box *child,
+	const struct layout_memo_out *out)
+{
+	child->width = out->width;
+	child->height = out->height;
+	memcpy(child->margin, out->margin, sizeof(out->margin));
+	memcpy(child->border, out->border, sizeof(out->border));
+	memcpy(child->padding, out->padding, sizeof(out->padding));
+	child->collapsed_top = out->collapsed_top;
+	child->collapsed_bottom = out->collapsed_bottom;
+}
+
 /* Makes the margins across of an item that are auto come out as zero, and tells whether it changed one. */
 static int
 flex_item_tidy(
@@ -848,9 +889,16 @@ flex_item_layout(
 	uint64_t style;
 	int measured;
 	int same;
+	int was_valid;
+	int lead;
 	int error;
 
+	/* The call is the lead one of a row item only for the item itself, not for the items below it. */
+	lead = tree->replay_lead;
+	tree->replay_lead = 0;
+
 	/* An item the record cannot hold is laid out as it is. */
+	was_valid = 0;
 	same = 0;
 	measured = 0;
 	key = 0;
@@ -866,6 +914,40 @@ flex_item_layout(
 
 		/* The record holds while nothing has touched what it is of (the item is hashed only when the rest could hold). */
 		record = child->memo;
+		was_valid = record != NULL && record->valid;
+
+		/*
+		 * An item of an earlier tree that comes out of the same layout as its record has (in the layout it ended with,
+		 * or in the lead one before it) is put back as that layout left it, when what it is given and the item are what
+		 * they were.  What is below it is the earlier tree's, moved to where the item is by the final pass.
+		 */
+		if (was_valid && !tree->replay_off && !flex_memo_verifying() && layout_reuse_replayable(tree, child)) {
+			const struct layout_memo_out *out;
+			uint64_t want;
+
+			out = NULL;
+			want = 0;
+			if (record->key == key) {
+				out = &record->out;
+				want = record->state;
+			} else if (lead && record->lead_valid && record->lead_key == key) {
+				out = &record->lead_out;
+				want = record->lead_state;
+			}
+			if (out != NULL) {
+				flex_memo_out_apply(child, out);
+				if (flex_memo_state(child) == want && !(tidy && flex_item_tidy(child) != 0)) {
+					record->applied = out;
+					record->stale = out != &record->out;
+					child->reuse_skipped = 1;
+					child->replayed = 1;
+					if (!record->stale)
+						record->epoch = tree->memo_epoch;
+					tree->memo_live++;
+					return 0;
+				}
+			}
+		}
 		if (record != NULL && record->valid && record->epoch == tree->memo_epoch &&
 		    (record->key == key || (final != NULL && record->measured && record->context == context)) &&
 		    flex_memo_state(child) == record->state) {
@@ -938,6 +1020,19 @@ flex_item_layout(
 	record->margin_top = child->margin[CSS_TOP];
 	record->margin_bottom = child->margin[CSS_BOTTOM];
 	record->neutral = 0;
+
+	/* What the layout made of the item's own box, and, for the lead one of a row, as the layout before the last. */
+	flex_memo_out_take(child, &record->out);
+	record->stale = 0;
+	record->applied = &record->out;
+	if (!was_valid)
+		record->lead_valid = 0;
+	if (lead) {
+		record->lead_key = key;
+		record->lead_state = record->state;
+		record->lead_out = record->out;
+		record->lead_valid = 1;
+	}
 
 	/* Left to its content in height, the layout may stand in for the one at that height. */
 	record->measured = child->style->height.unit == CSS_UNIT_AUTO && child->style->min_height.unit == CSS_UNIT_AUTO &&
@@ -3183,7 +3278,9 @@ flex_lay_sized(
 		own->margin[CSS_RIGHT].unit = CSS_UNIT_PX;
 		own->margin[CSS_RIGHT].value = layout_to_px(item->margin_end);
 		own->margin[CSS_RIGHT].offset = 0;
+		tree->replay_lead = 1;
 		error = flex_item_layout(tree, child, 0, box->width, 0, NULL);
+		tree->replay_lead = 0;
 		return error;
 	}
 
@@ -3520,7 +3617,21 @@ flex_relay_cross(
 			return error;
 	}
 
-	/* Succeeded: every applicable item and its descendants use the cross size. */
+	/*
+	 * Succeeded: every applicable item and its descendants use the cross size.  An item that was put back as the
+	 * layout before the stretch made it, and was not stretched now, is laid out (what is below it is the stretched
+	 * one's).
+	 */
+	for (index = 0; index < count; index++) {
+		child = items[index].box;
+		if (child->memo == NULL || !child->memo->stale || !child->replayed || child->born == tree->serial)
+			continue;
+		tree->replay_off++;
+		error = flex_lay_item(tree, box, &items[index], row);
+		tree->replay_off--;
+		if (error != 0)
+			return error;
+	}
 	return 0;
 }
 
