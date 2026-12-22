@@ -433,7 +433,8 @@ fonts_scan(
 
 /*
  * Tells where the faces of a document that a font (document.fonts.load and
- * check) names for a text are, as a bind_fonts_state.  With start, the faces
+ * check) names for a text are, as a bind_fonts_state (failed before coming,
+ * coming before unasked).  With start, the faces
  * not asked for are fetched first and the fonts that arrived are opened when
  * the text system is, so a canvas draws with them at once; the layout still
  * lays the page out again.  0, or ENOMEM.
@@ -495,12 +496,13 @@ page_fonts_load(
 	error = fonts_scan(page, document, font, points, count, 0, &coming, &unasked, &failed);
 	if (error != 0)
 		return error;
-	if (coming)
+	/* One face that failed is told first: load() rejects then, without waiting for the others. */
+	if (failed)
+		*state = BIND_FONTS_FAILED;
+	else if (coming)
 		*state = BIND_FONTS_COMING;
 	else if (unasked)
 		*state = BIND_FONTS_UNASKED;
-	else if (failed)
-		*state = BIND_FONTS_FAILED;
 
 	/* Succeeded: where the faces are. */
 	return 0;
