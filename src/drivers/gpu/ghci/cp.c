@@ -47,7 +47,7 @@
 
 static int liveness(struct ghci_device *device, int want_interrupt, int *raised);
 static void poll_instead(struct ghci_device *device);
-static void release_memory(struct ghci_device *device);
+static void release_memory(struct ghci_device *device, int master_off);
 static int ring_room(struct ghci_device *device, uint32_t need, int log_entry);
 static void ring_store(struct ghci_device *device, uint32_t index, uint32_t word);
 static void retire_log(struct ghci_device *device);
@@ -80,26 +80,26 @@ ghci_cp_start(
 		device->ring_bytes = GHCI_RING_BYTES;
 	if (device->ring_bytes < GHCI_RING_BYTES_MIN || device->ring_bytes > GHCI_RING_BYTES_MAX ||
 	    (device->ring_bytes & (device->ring_bytes - 1U)) != 0U) {
-		release_memory(device);
+		release_memory(device, !device->bus_master_found);
 		return EINVAL;
 	}
 
 	/* The ring and the fence page, in host memory below the driver's limit. */
 	error = ghci_memory_alloc(device, device->ring_bytes, 0U, &device->ring.memory);
 	if (error != 0) {
-		release_memory(device);
+		release_memory(device, !device->bus_master_found);
 		return error;
 	}
 	error = ghci_memory_alloc(device, GHCI_FENCE_PAGE_BYTES, 0U, &device->fence_page);
 	if (error != 0) {
-		release_memory(device);
+		release_memory(device, !device->bus_master_found);
 		return error;
 	}
 
 	/* The buffer CMD_QUERY_CAPS writes the capability block to, in the same memory. */
 	error = ghci_memory_alloc(device, GHCI_CAPS_ANSWER_BYTES, 0U, &device->caps_answer);
 	if (error != 0) {
-		release_memory(device);
+		release_memory(device, !device->bus_master_found);
 		return error;
 	}
 	device->ring.dwords = device->ring_bytes / 4U;
@@ -121,7 +121,7 @@ ghci_cp_start(
 	/* The interrupt, taken only now that the reset has cleared what a kernel before this one left. */
 	error = device->bus_ops->interrupt_take(device);
 	if (error != 0) {
-		release_memory(device);
+		release_memory(device, !device->bus_master_found);
 		return error;
 	}
 	device->interrupt_taken = 1;
@@ -237,9 +237,10 @@ poll_instead(
  * Stops the command processor at the detach or after a failed start: it
  * halts, resets and stops, the interrupt and bus mastering go, the poll
  * thread leaves, and the memory is given back unless the GPU or a late
- * handler may still reach it.  The fence page waits for the flip records
- * the display controller still owes: one that stays due while bus
- * mastering stays on keeps the page in the quarantine.
+ * handler may still reach it.  The reset does not stop the display: while
+ * bus mastering stays on (the firmware left it on for a boot display),
+ * what the display may still read or write (scan_unsure, which the
+ * display's detach marked) stays in the quarantine.
  *
  * Returns 0, or EBUSY when the interrupt could not be let go (a handler
  * may still run): the memory is then kept and the caller keeps the
@@ -249,12 +250,10 @@ int
 ghci_cp_stop(
 	struct ghci_device *device)
 {
-	struct ghci_allocation *record_page;
 	enum ghci_device_state state;
 	unsigned long irq;
 	uint32_t ctrl;
 	int reset_done;
-	int records_done;
 	int master_off;
 	int released;
 	int error;
@@ -266,13 +265,15 @@ ghci_cp_stop(
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
-	/* A running processor halts first, between packets. */
+	/* A running processor halts first, between packets; an idle one (RUN never set, a failed start) has nothing to halt. */
 	if (state == GHCI_STATE_RUNNING) {
 		ctrl = ghci_read(device, GHCI_REG_CTRL);
-		ghci_write(device, GHCI_REG_CTRL, ctrl | GHCI_CTRL_HALT);
-		error = ghci_wait_halted(device);
-		if (error != 0)
-			kern_logf("ghci: %s: processor did not halt at the stop\n", device->name);
+		if ((ctrl & GHCI_CTRL_RUN) != 0U) {
+			ghci_write(device, GHCI_REG_CTRL, ctrl | GHCI_CTRL_HALT);
+			error = ghci_wait_halted(device);
+			if (error != 0)
+				kern_logf("ghci: %s: processor did not halt at the stop\n", device->name);
+		}
 	}
 
 	/* The reset stops every access to the ring and the page tables. */
@@ -282,14 +283,6 @@ ghci_cp_stop(
 	if (error != 0) {
 		kern_logf("ghci: %s: reset at the stop did not end\n", device->name);
 		reset_done = 0;
-	}
-
-	/* The display's flip records still due go to the fence page now that the processor is idle. */
-	records_done = 1;
-	error = ghci_display_records_settle(device);
-	if (error != 0) {
-		kern_logf("ghci: %s: a flip's record still due at the stop\n", device->name);
-		records_done = 0;
 	}
 
 	/* No interrupt (the handler restores nothing from here), nothing running. */
@@ -324,6 +317,9 @@ ghci_cp_stop(
 			master_off = 1;
 			device->bus_master_set = 0;
 		}
+	} else if (!device->bus_master_found) {
+		/* Never turned on (a start that failed before it). */
+		master_off = 1;
 	}
 
 	/* The poll thread leaves before the fence page it reads goes; one that may still run keeps them as a handler does. */
@@ -343,22 +339,9 @@ ghci_cp_stop(
 		return 0;
 	}
 
-	/* A record that may still come while bus mastering stays on keeps the fence page out of the allocator. */
-	record_page = NULL;
-	if (!records_done && !master_off) {
-		record_page = device->fence_page;
-		device->fence_page = NULL;
-	}
-
-	/* The sessions' records and the memory go back. */
+	/* The sessions' records and the memory go back (what the display may still reach only once bus mastering is off). */
 	ghci_vm_fini(device);
-	release_memory(device);
-
-	/* The fence page waits in the quarantine, never given back while the device lives. */
-	if (record_page != NULL) {
-		kern_logf("ghci: %s: fence page kept for a record still due\n", device->name);
-		ghci_memory_quarantine(device, record_page);
-	}
+	release_memory(device, master_off);
 
 	/* Succeeded: the device holds nothing the GPU may reach. */
 	return 0;
@@ -1305,12 +1288,18 @@ liveness(
 
 /*
  * Gives back the device's own memory: the ring, the fence page, the fault log ring,
- * the capability block's buffer and the quarantine.
+ * the capability block's buffer and the quarantine.  master_off says bus
+ * mastering is off, so that no display reaches host memory any more:
+ * until it is, what a display may still read or write stays in the
+ * quarantine.
  */
 static void
 release_memory(
-	struct ghci_device *device)
+	struct ghci_device *device,
+	int master_off)
 {
+	uint32_t turned;
+
 	int error;
 
 	/* Each run, if it was taken; one that cannot be given back is kept in the quarantine. */
@@ -1335,8 +1324,11 @@ release_memory(
 		ghci_memory_quarantine(device, device->caps_answer);
 	device->caps_answer = NULL;
 
-	/* The quarantine of a lost device, now that the GPU reaches nothing, then the local allocator. */
-	ghci_memory_release_quarantine(device);
+	/* The quarantine, now that the GPU reaches nothing (and no display once bus mastering is off), then the local allocator. */
+	turned = 0U;
+	if (master_off)
+		turned = GHCI_DISPLAYS_ALL;
+	ghci_memory_release_quarantine(device, turned);
 	ghci_memory_local_stop(device);
 }
 

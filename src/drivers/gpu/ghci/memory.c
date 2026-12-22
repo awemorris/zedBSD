@@ -259,24 +259,56 @@ ghci_memory_quarantine(
 }
 
 /*
- * Gives back every run of the quarantine; only after bus mastering is
- * off, or the GPU reset and stopped, so that no DMA reaches them.
+ * Gives back the runs of the quarantine that nothing may reach any more.
+ * The caller says what stopped: turned has the bits of the displays seen
+ * to turn (GHCI_DISPLAYS_ALL once bus mastering is off), which no run
+ * waits for any longer.  A run a display of another bit may still read
+ * stays, and so does one the GPU was given while the device is lost (it
+ * goes once the GPU is reset or stopped), and one whose free fails (the
+ * next call tries again).  The caller holds the device's lock or owns the
+ * device alone.
  */
 void
 ghci_memory_release_quarantine(
-	struct ghci_device *device)
+	struct ghci_device *device,
+	uint32_t turned)
 {
 	struct ghci_allocation *allocation;
+	struct ghci_allocation *kept;
+	enum ghci_device_state state;
+	unsigned long irq;
 	int error;
 
-	/* Each run in turn; one whose view cannot be removed stays. */
+	/* The device's life, as the recovery last set it. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	state = device->state;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* Each run in turn; what stays joins the quarantine again. */
+	kept = NULL;
 	while (device->quarantined != NULL) {
 		allocation = device->quarantined;
 		device->quarantined = allocation->next;
-		error = ghci_memory_free(device, allocation);
-		if (error != 0)
-			break;
+
+		/* The displays seen to turn read it no more. */
+		allocation->scan_unsure &= ~turned;
+
+		/* Free only when no display may read it and a lost GPU cannot reach it. */
+		error = EBUSY;
+		if (allocation->scan_unsure == 0U && !(state == GHCI_STATE_LOST && allocation->reached))
+			error = ghci_memory_free(device, allocation);
+		if (error == 0)
+			continue;
+
+		/* Kept for a later call. */
+		allocation->next = kept;
+		kept = allocation;
 	}
+
+	/* What stays. */
+	device->quarantined = kept;
 }
 
 /*
@@ -331,7 +363,7 @@ ghci_memory_unhold(
 	}
 
 	/* Memory the display controller may still read waits too. */
-	if (allocation->scan_unsure) {
+	if (allocation->scan_unsure != 0U) {
 		ghci_memory_quarantine(device, allocation);
 		return;
 	}
