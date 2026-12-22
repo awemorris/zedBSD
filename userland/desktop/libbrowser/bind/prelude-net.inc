@@ -826,20 +826,19 @@ static const char prelude_net_source_2[] =
 	"    var u;\n"
 	"    value = String(value);\n"
 	"    if (value === '') return '';\n"
-	"    u = absoluteURL(value, apiBase());\n"
+	"    u = absoluteURL(value, apiBase());\n";
+static const char prelude_net_source_3[] =
 	"    if (u === 'about:client' || !native.ownsURL(u)) return 'about:client';\n"
 	"    return u;\n"
 	"  }\n"
 	"  class Request {\n"
 	"    constructor(input, init) {\n"
-	"      var src = input instanceof Request ? input : null, b, method, headers, mode, cache;\n";
-static const char prelude_net_source_3[] =
+	"      var src = input instanceof Request ? input : null, b, method, headers, mode, cache;\n"
 	"      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value is not of type 'RequestInit'.\");\n"
 	"      if (init === undefined || init === null) init = { __proto__: null };\n"
 	"      hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));\n"
 	"      method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');\n"
-	"      if (METHODS[method.toUpperCase()]) method = method.toUpperCase();\n";
-static const char prelude_net_source_3[] =
+	"      if (METHODS[method.toUpperCase()]) method = method.toUpperCase();\n"
 	"      if (!/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/.test(method)) throw new TypeError(\"Failed to construct 'Request': '\" + method + \"' is not a valid HTTP method.\");\n"
 	"      if (/^(connect|trace|track)$/i.test(method)) throw new TypeError(\"Failed to construct 'Request': '\" + method + \"' HTTP method is unsupported.\");\n"
 	"      if (init.mode !== undefined && (MODES.indexOf(String(init.mode)) < 0 || String(init.mode) === 'navigate'))\n"
@@ -1091,14 +1090,14 @@ static const char prelude_net_source_3[] =
 	"        fire(self, 'progress', n);\n"
 	"        if (self._run !== run) return;\n"
 	"        self._state = 2; self._result = result;\n"
-	"        fire(self, 'load', n);\n"
+	"        fire(self, 'load', n);\n";
+static const char prelude_net_source_4[] =
 	"        if (self._state !== 1) fire(self, 'loadend', n);\n"
 	"      }, 0);\n"
 	"    }\n"
 	"    readAsArrayBuffer(blob) { this._read(blob, 'buffer'); }\n"
 	"    readAsBinaryString(blob) { this._read(blob, 'binary'); }\n"
-	"    readAsText(blob, label) { this._read(blob, 'text', label); }\n";
-static const char prelude_net_source_4[] =
+	"    readAsText(blob, label) { this._read(blob, 'text', label); }\n"
 	"    readAsDataURL(blob) { this._read(blob, 'url'); }\n"
 	"    abort() {\n"
 	"      if (this._state === 0 || this._state === 2) { this._result = null; return; }\n"
@@ -1110,8 +1109,7 @@ static const char prelude_net_source_4[] =
 	"  [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]].forEach(function (c) {\n"
 	"    Object.defineProperty(FileReader, c[0], { value: c[1], enumerable: true });\n"
 	"    Object.defineProperty(FileReader.prototype, c[0], { value: c[1], enumerable: true });\n"
-	"  });\n";
-static const char prelude_net_source_4[] =
+	"  });\n"
 	"  tag(FileReader, 'FileReader');\n"
 	"  ownHandlers(FileReader.prototype, READER_EVENTS);\n"
 	"  if (!g.FileReader) def(g, 'FileReader', FileReader);\n"
@@ -1394,15 +1392,15 @@ static const char prelude_net_source_4[] =
 	"    }\n"
 	"    abort() {\n"
 	"      var active = this._id !== 0 || this._timer !== 0;\n"
-	"      this._abortQuiet();\n"
+	"      this._abortQuiet();\n";
+static const char prelude_net_source_5[] =
 	"      if (this._state === 4 || (this._state === 1 && !this._sent) || this._state === 0) { this._state = 0; return; }\n"
 	"      if (active || this._state === 2 || this._state === 3 || this._sent) {\n"
 	"        this._status = 0; this._clear(); this._responseHeaders = new Headers();\n"
 	"        setState(this, 4);\n"
 	"        fire(this, 'abort');\n"
 	"        fire(this, 'loadend');\n"
-	"      }\n";
-static const char prelude_net_source_5[] =
+	"      }\n"
 	"      this._state = 0;\n"
 	"    }\n"
 	"  }\n"
@@ -1413,8 +1411,7 @@ static const char prelude_net_source_5[] =
 	"  tag(XMLHttpRequest, 'XMLHttpRequest');\n"
 	"  ownHandlers(XMLHttpRequest.prototype, ['readystatechange']);\n"
 	"  def(g, 'XMLHttpRequestEventTarget', XMLHttpRequestEventTarget);\n"
-	"  def(g, 'XMLHttpRequestUpload', XMLHttpRequestUpload);\n";
-static const char prelude_net_source_5[] =
+	"  def(g, 'XMLHttpRequestUpload', XMLHttpRequestUpload);\n"
 	"  def(g, 'XMLHttpRequest', XMLHttpRequest);\n"
 	"  native.shared.publishMembers();\n"
 	"})\n"
