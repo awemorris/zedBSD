@@ -1505,6 +1505,19 @@ function_default_prototype(
 	return 0;
 }
 
+/* Marks the callee and new.target a running native invocation set aside, by value (pinned where they are). */
+static void
+function_saved_trace(
+	struct vm_heap *heap,
+	void *context)
+{
+	const vm_value *saved;
+
+	saved = context;
+	vm_heap_mark_value(heap, saved[0]);
+	vm_heap_mark_value(heap, saved[1]);
+}
+
 /* Runs a native in its selected execution realm while retaining scoped callee/new.target state. */
 static int
 function_run_native(
@@ -1517,7 +1530,6 @@ function_run_native(
 	vm_value new_target,
 	vm_value *result)
 {
-	struct function_roots roots;
 	struct vm_native_frame frame;
 	vm_value saved[2];
 	int status;
@@ -1540,11 +1552,11 @@ function_run_native(
 	/* Retains suspended callee and new.target edges before temporarily replacing them. */
 	saved[0] = realm->callee;
 	saved[1] = realm->new_target;
-	status = function_retain(realm, saved, 2, NULL, 0, &roots);
+	status = vm_heap_add_tracer_fast(realm->heap, function_saved_trace, saved);
 	if (status != 0)
 		return status;
 
-	/* The public dispatcher already owns direct function, receiver and argument inputs. */
+	/* The caller owns the function (which keeps its realm), receiver and arguments: vm_call's roots or the calling frame's registers. */
 	realm->callee = vm_value_cell(function);
 	realm->new_target = new_target;
 	realm->natives = &frame;
@@ -1562,7 +1574,7 @@ function_run_native(
 
 cleanup:
 	/* Suspended state returns to the realm before temporary roots are released. */
-	function_release(&roots);
+	vm_heap_remove_tracer_fast(realm->heap, function_saved_trace, saved);
 	if (status != 0)
 		return status;
 
@@ -1617,6 +1629,43 @@ vm_transfer_exception(
 {
 	/* The same transfer as a call into a foreign function. */
 	function_transfer_exception(caller, callee, status);
+}
+
+/*
+ * Calls an ordinary native function of the calling frame's own realm from
+ * bytecode and stores its result.
+ *
+ * The callee, receiver and arguments are registers of the calling frame on
+ * the realm's VM stack, which the collector visits while the native runs, so
+ * the call takes no invocation roots of its own (vm_call does, for values
+ * that may be anywhere in C memory).  What the native copies from them into
+ * its C variables is pinned by the scan of the C stack, as any value it
+ * reads is.  Returns 0, VM_THROWN with the realm's exception set, or an
+ * errno value.
+ */
+int
+vm_call_native_frame(
+	struct vm_realm *realm,
+	struct vm_function *function,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_realm *saved_caller;
+	int status;
+
+	/* A native-less function cannot be executed. */
+	*result = VM_VALUE_UNDEFINED;
+	if (function->native == NULL)
+		return ENOSYS;
+
+	/* The native runs in the caller's realm, which is its own, and is told who called it. */
+	saved_caller = realm->caller;
+	realm->caller = realm;
+	status = function_run_native(realm, function, function->native, this_value, args, count, VM_VALUE_UNDEFINED, result);
+	realm->caller = saved_caller;
+	return status;
 }
 
 /* Marks a function's environment, code, data and collectible child realm. */
