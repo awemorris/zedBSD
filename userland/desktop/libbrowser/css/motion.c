@@ -119,13 +119,14 @@ enum motion_field_kind {
 	MOTION_FIELD_PAINT,
 	MOTION_FIELD_SVG_COLOR,
 	MOTION_FIELD_SVG_OPACITY,
-	MOTION_FIELD_MITER_LIMIT
+	MOTION_FIELD_MITER_LIMIT,
+	MOTION_FIELD_LINES
 };
 
 /*
  * A property of a style's own field a transition moves (a width, an offset or a color of the border or the outline, z-index, the
- * color of the text decoration, an SVG paint, color, opacity or the miter limit): its name, the shorthands that name it too
- * (separated by a space), what it is and, for the border, the side (for an SVG property, which one).
+ * color of the text decoration, an SVG paint, color, opacity, the miter limit, orphans or widows): its name, the shorthands that name it too
+ * (separated by a space), what it is and, for the border, the side (for an SVG property, which one; 0 for orphans, 1 for widows).
  */
 struct motion_field {
 	const char *name;
@@ -169,7 +170,9 @@ static const struct motion_field motion_fields[] = {
 	{ "stop-opacity", "", MOTION_FIELD_SVG_OPACITY, MOTION_SVG_STOP },
 	{ "flood-color", "", MOTION_FIELD_SVG_COLOR, MOTION_SVG_FLOOD },
 	{ "flood-opacity", "", MOTION_FIELD_SVG_OPACITY, MOTION_SVG_FLOOD },
-	{ "lighting-color", "", MOTION_FIELD_SVG_COLOR, MOTION_SVG_LIGHTING }
+	{ "lighting-color", "", MOTION_FIELD_SVG_COLOR, MOTION_SVG_LIGHTING },
+	{ "orphans", "", MOTION_FIELD_LINES, 0 },
+	{ "widows", "", MOTION_FIELD_LINES, 1 }
 };
 
 /* The bit of an outline color in a style's current_colors (the borders' are their sides). */
@@ -724,6 +727,9 @@ motion_get(
 			case MOTION_FIELD_MITER_LIMIT:
 				value->number = style->stroke_miterlimit;
 				break;
+			case MOTION_FIELD_LINES:
+				value->number = (float)(field->side == 0 ? style->orphans : style->widows);
+				break;
 			default:
 				value->color = style->outline_color;
 				value->current = (int)((style->current_colors >> MOTION_OUTLINE_CURRENT) & 1U);
@@ -937,6 +943,12 @@ motion_put(
 				break;
 			case MOTION_FIELD_MITER_LIMIT:
 				style->stroke_miterlimit = value->number;
+				break;
+			case MOTION_FIELD_LINES:
+				if (field->side == 0)
+					style->orphans = (int)value->number;
+				else
+					style->widows = (int)value->number;
 				break;
 			default:
 				style->outline_color = value->color;
@@ -1523,6 +1535,10 @@ motion_mix(
 			case MOTION_FIELD_MITER_LIMIT:
 				if (out->number < 1.0f)
 					out->number = 1.0f;
+				break;
+			case MOTION_FIELD_LINES:
+				/* An integer of 1 to 32767 (what the parser keeps): the nearest one, a half going up. */
+				out->number = fminf(32767.0f, fmaxf(1.0f, floorf(out->number + 0.5f)));
 				break;
 			default:
 				if (out->number < 0.0f)
