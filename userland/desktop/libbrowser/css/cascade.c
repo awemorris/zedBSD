@@ -990,6 +990,7 @@ static int cascade_decoration_stops(const struct dom_element *element, const str
 static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
 static void cascade_sheet_leave(struct css_engine *engine);
 static int cascade_share_hint_named(const struct dom_element *element, const struct dom_attribute *attribute);
+static int cascade_share_inline(struct css_engine *engine, const struct dom_element *element, const struct css_declaration **declarations, size_t *count);
 static void cascade_share_begin(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share);
 static int cascade_share_find(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share, struct css_style *style, struct css_cascade_record *record);
 static void cascade_share_store(struct css_engine *engine, const struct css_style *parent, const struct css_style *style, struct cascade_share *share, unsigned taint, int looked, int contained);
@@ -5375,7 +5376,8 @@ cascade_hint_add(
  * Gives the declarations one hint's text parses to: the ones the engine keeps for the text, or else parsed and kept in
  * its table.  While lanes share the engine, once the table is full (CASCADE_HINT_MAX, CASCADE_HINT_UNITS), and for an
  * empty text or one longer than CASCADE_HINT_LONGEST, a text the table lacks is parsed into the scratch arena for this
- * element only.  What the engine keeps is never written: one who would change a declaration changes a copy.
+ * element only (with no scratch arena, nothing is parsed then and ENOENT is returned).  What the engine keeps is never
+ * written: one who would change a declaration changes a copy.
  */
 static int
 cascade_hint_parse(
@@ -5411,6 +5413,8 @@ cascade_hint_parse(
 	/* Only the thread that uses the engine adds to the table, and only while no lane reads it. */
 	if (engine->lanes_lock != NULL || home->hint_count >= CASCADE_HINT_MAX || length == 0 || length > CASCADE_HINT_LONGEST ||
 	    home->hint_units + length > CASCADE_HINT_UNITS) {
+		if (scratch == NULL)
+			return ENOENT;
 		error = css_parse_declarations(engine->heap, scratch, text, length, &parsed, count);
 		*declarations = parsed;
 		return error;
@@ -11994,14 +11998,61 @@ cascade_share_hint_named(
 }
 
 /*
+ * Gives the declarations of an element's style attribute (none: no declarations) for its key: those the engine keeps for
+ * the text, so that one text gives one set.  Fails (and the element is refused) when the engine does not keep its text,
+ * and when the declarations name a URL that is resolved against the element's own base (cascade_collect).
+ */
+static int
+cascade_share_inline(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	const struct css_declaration **declarations,
+	size_t *count)
+{
+	struct dom_attribute *attribute;
+	struct vm_string *source;
+	struct wb_units units;
+	int error;
+
+	/* The text the cascade reads: the declarations' own source, else the attribute. */
+	*declarations = NULL;
+	*count = 0;
+	source = element->inline_style_source;
+	if (source == NULL) {
+		attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_style);
+		if (attribute == NULL)
+			return 0;
+		source = attribute->value;
+	}
+
+	/* The declarations the engine keeps for it (an empty text gives none). */
+	wb_units_init(&units);
+	error = vm_string_append_units(source, &units);
+	if (error == 0 && units.length != 0)
+		error = cascade_hint_parse(engine, NULL, units.data, units.length, declarations, count);
+	wb_units_release(&units);
+	if (error != 0) {
+		*declarations = NULL;
+		*count = 0;
+		return error;
+	}
+
+	/* A URL of the element's own. */
+	if ((engine->url_resolve != NULL || engine->element_url_resolve != NULL) && cascade_names_urls(*declarations, *count))
+		return EINVAL;
+	return 0;
+}
+
+/*
  * Makes the key of an element, and tells whether its style may be given to others and taken from others.  Only the engine's
  * own cascade of an element itself makes one.  An element whose parent is not an element (the root, the top of a shadow tree),
  * or that has no style table to be kept in, has none.  The parent stands in the key by its token when the engine has one for
  * it, else by its address (then only its own children match).  What is left out of the key is what the style of an element
  * of this key reads of the others: the places of elements, their states and what is below them (the selectors that read them
- * are asked again, cascade_share_find), and what is on the parent's style (compared).  The attributes that make its
- * presentational hints are in the key (cascade_share_hint_named).  An element whose style reads more than that is refused:
- * its own style attribute, its language, the state of a control, a shadow tree it hosts.
+ * are asked again, cascade_share_find), and what is on the parent's style (compared).  Its style attribute is in the key
+ * by the declarations it gives (cascade_share_inline).  The attributes that make its presentational hints are in the key
+ * (cascade_share_hint_named).  An element whose style reads more than that is refused: its language, the state of a
+ * control, a shadow tree it hosts.
  */
 static void
 cascade_share_begin(
@@ -12014,11 +12065,13 @@ cascade_share_begin(
 	struct dom_element *above;
 	struct dom_attribute *attribute;
 	struct dom_attribute *classes;
+	const struct css_declaration *declarations;
 	struct vm_string *const *atoms;
 	struct vm_string *id;
 	struct vm_string *type;
 	uint64_t hash;
 	size_t room;
+	size_t declaration_count;
 	size_t count;
 	size_t index;
 	size_t named;
@@ -12047,9 +12100,11 @@ cascade_share_begin(
 	if (!engine->share_names_valid)
 		cascade_share_names_build(engine);
 
-	/* What its style reads that no key holds: its style attribute, a shadow tree, the state of a control. */
-	if (element->inline_style_source != NULL || dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_style) != NULL)
+	/* Its style attribute, by the declarations it gives. */
+	if (cascade_share_inline(engine, element, &declarations, &declaration_count) != 0)
 		share->refused = 1;
+
+	/* What its style reads that no key holds: a shadow tree, the state of a control. */
 	if (element->shadow_root != NULL || element->control != NULL)
 		share->refused = 1;
 	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_SELECT ||
@@ -12076,6 +12131,12 @@ cascade_share_begin(
 		ok = 0;
 	if (ok)
 		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)id);
+
+	/* The declarations of its style attribute, by their count and address (an empty set by its count alone: its address tells nothing). */
+	if (ok)
+		ok = cascade_share_put(&share->key, (uint64_t)declaration_count);
+	if (ok)
+		ok = cascade_share_put(&share->key, declaration_count != 0 ? (uint64_t)(uintptr_t)declarations : (uint64_t)0);
 
 	/* The classes some sheet names (the words that are atoms). */
 	count = 0;
