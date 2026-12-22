@@ -1230,6 +1230,7 @@ int bind_computed_element(vm_value value, struct dom_element **element);
 int bind_computed_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
 int bind_computed_held(struct vm_realm *realm, vm_value declaration, const char *name, int *held);
 int bind_computed_animation_elapsed(struct vm_realm *realm, vm_value declaration, int index, double *elapsed);
+int bind_computed_transition_change(struct vm_realm *realm, vm_value declaration, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 size_t bind_computed_count(void);
 const char *bind_computed_name(size_t index);
 const char *bind_computed_fallback_name(size_t index);
@@ -1329,6 +1330,8 @@ int bind_transition_end(struct bind_window *window);
 /* A key of the resolved value of a property (a number bind_computed_property gives) of a laid-out style (computed.c): equal keys, equal values; 0 for a property not reported. */
 int bind_computed_property(const char *name, const char **canonical);
 int bind_computed_key(const struct css_style *style, int property, double *key);
+/* Writes the resolved value of such a property of a style when the layout does not decide it (computed.c): 1, or 0 for one it decides (or no memory). */
+int bind_computed_style_text(const struct css_style *style, int property, struct wb_units *out);
 /* The kind of the value of such a property for a transition (computed.c): 0, or two different kinds, give none unless it allows the discrete. */
 int bind_computed_smooth(const struct css_style *style, int property);
 int bind_units(struct vm_realm *realm, const uint16_t *units, size_t length, vm_value *value);

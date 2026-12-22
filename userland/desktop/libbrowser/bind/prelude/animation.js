@@ -1212,10 +1212,53 @@
       st.anim = kept;
       return given ? value : null;
     }
-    // CSS transitions: a change of the computed value of a property that has a transition (read at the style recalculation, here the
-    // next read after the change) starts one from the value before the change.  One reading of the clock serves the whole call, so a
-    // transition started here is at time 0 exactly.
+    // The transition the item of the element's transition lists that names a property asks for (the last one), or null when none does.
+    function transitionItem(prop, cs) {
+      var props = cs.getPropertyValue('transition-property').split(',').map(function (s) { return s.trim(); }), i, n, index = -1, dur, delay;
+      for (i = 0, n = props.length; i < n; i++) if (props[i] === prop || props[i] === 'all') index = i;
+      if (index < 0 || props[0] === 'none') return null;
+      dur = seconds(nth(cs.getPropertyValue('transition-duration'), index));
+      delay = seconds(nth(cs.getPropertyValue('transition-delay'), index));
+      if (!(dur + delay > 0)) return null;
+      return { dur: dur, delay: delay, behavior: nth(cs.getPropertyValue('transition-behavior'), index), timing: nth(cs.getPropertyValue('transition-timing-function'), index) };
+    }
+    // CSS transitions: the page's styles note a change of the computed value of a property that has a transition when they find it (at
+    // the style recalculation) with the value before it, and its time runs from the frame that follows, as the engine's own transitions do.
+    // A transition that ran when the change came starts the new one from the value it showed then.
+    var changeOut = [0, 0];
     function transitionValue(el, prop, base, st, cs) {
+      var from = native.transitionChange(cs, prop, changeOut), tr = st.trans[prop], serial, elapsed, item, type, current, now;
+      if (from === undefined) return transitionValueOwn(el, prop, base, st, cs);
+      st.last[prop] = base;
+      if (from === null) { delete st.trans[prop]; return base; }
+      serial = changeOut[0];
+      elapsed = changeOut[1];
+      now = nowSeconds();
+      if (tr && tr.serial === serial) {
+        // A change that gives no transition (or one the value left) is marked as used up, so that the next read does not start it.
+        if (tr.spent) return base;
+        if (tr.to !== base) { st.trans[prop] = { serial: serial, spent: true }; return base; }
+        tr.start = now - elapsed;
+        current = transitionAt(tr, el, prop, now);
+        return current === null ? base : current;
+      }
+      st.trans[prop] = { serial: serial, spent: true };
+      item = transitionItem(prop, cs);
+      if (item === null) return base;
+      if (tr && tr.to === from) {
+        current = transitionAt(tr, el, prop, now - elapsed);
+        if (current !== null) from = current;
+      }
+      type = TYPE_OF[prop] || 'discrete';
+      if (!(item.behavior === 'allow-discrete' || interpolable(type, from, base))) return base;
+      tr = st.trans[prop] = { from: from, to: base, dur: item.dur, delay: item.delay, timing: item.timing, start: now - elapsed, type: type, discrete: type === 'discrete', serial: serial };
+      current = transitionAt(tr, el, prop, now);
+      return current === null ? base : current;
+    }
+    // The same where the page's styles do not note the changes (another window's document, the grid templates, which the layout gives):
+    // a change is found at the next read after it, from the value read before.  One reading of the clock serves the whole call, so a
+    // transition started here is at time 0 exactly.
+    function transitionValueOwn(el, prop, base, st, cs) {
       var last = st.last[prop], tr = st.trans[prop], current = base, type = TYPE_OF[prop] || 'discrete', props, i, n, index, dur, delay, behavior, timing, from, now = nowSeconds();
       if (tr) {
         if (tr.to !== base) { delete st.trans[prop]; tr = null; }
@@ -1275,7 +1318,8 @@
       } else {
         base = cs.getPropertyValue(prop);
       }
-      value = transitionValue(el, prop, base, st, cs);
+      // The engine gives the colors of an animation it runs (not noted as changes), so those are found by reading.
+      value = named && ENGINE_ANIMATED[prop] === 1 ? transitionValueOwn(el, prop, base, st, cs) : transitionValue(el, prop, base, st, cs);
       // An !important declaration of the property comes after the animations in the cascade: they leave it (their clocks still run).
       held = (named || SET_SIZE(all) !== 0) && native.animationHeld(cs, prop);
       v = unshown ? null : shown !== null ? (shown !== base ? shown : null) : cssAnimationValue(el, prop, value, st, cs);
