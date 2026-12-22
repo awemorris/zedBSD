@@ -100,6 +100,7 @@ static int prelude_position_at(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_custom_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_shadow_roots(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_javascript_url_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5251,6 +5252,71 @@ prelude_set_custom_state(
 	return 0;
 }
 
+/*
+ * shadowRoots(root): the open shadow roots of the elements under a node (not those inside the shadow trees), in the
+ * tree order of their hosts, in a new array; what asking each element of root.querySelectorAll('*') for its shadowRoot
+ * finds, without a call for each element.
+ */
+static int
+prelude_shadow_roots(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *root;
+	struct dom_node *node;
+	struct dom_node **items;
+	struct dom_element *element;
+	struct vm_object *array;
+	struct wb_vector found;
+	size_t index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	status = bind_array_create(realm, &array);
+	if (status != 0)
+		return status;
+	*result = vm_value_cell(array);
+	root = bind_node_of(js_argument(args, count, 0));
+	if (root == NULL)
+		return 0;
+
+	/* The descendants in tree order (into a first child, else to a next sibling of the node or of an ancestor), before any wrapper is made. */
+	wb_vector_init(&found, sizeof(struct dom_node *));
+	status = 0;
+	node = root->first_child;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			if (element->shadow_root != NULL && !dom_shadow_of(element->shadow_root)->closed) {
+				status = wb_vector_push(&found, &element->shadow_root);
+				if (status != 0)
+					break;
+			}
+		}
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
+
+	/* The roots' objects. */
+	items = found.items;
+	for (index = 0; status == 0 && index < found.count; index++)
+		status = bind_array_push_node(window, array, items[index]);
+	wb_vector_release(&found);
+	return status;
+}
+
 /* javascriptURLAllowed(source): whether the document's policies let the script of a javascript: URL run (reporting it when they do not). */
 static int
 prelude_javascript_url_allowed(
@@ -6887,6 +6953,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setCustomState", 2, prelude_set_custom_state, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setCustomState", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "shadowRoots", 1, prelude_shadow_roots, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "shadowRoots", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "javascriptURLAllowed", 1, prelude_javascript_url_allowed, NULL, &function);
 	if (status == 0)
