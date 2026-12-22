@@ -262,6 +262,8 @@ int media_mse_ranges(const struct page_media *media, int which, struct wb_vector
 
 /* What media.c gives media-element.c and media-mse.c. */
 int media_attribute(struct page *page, const struct dom_element *element, const char *name, struct wb_buffer *value);
+struct bind_window *media_window(const struct page_media *media);
+int media_resolve(struct page_media *media, const char *href, struct wb_buffer *location);
 int media_fetch_start(struct page_media *media, const char *location);
 void media_engine_stop(struct page_media *media);
 void media_fetch_clear(struct page_media *media);

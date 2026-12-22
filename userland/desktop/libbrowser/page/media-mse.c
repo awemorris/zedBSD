@@ -101,8 +101,8 @@ media_mse_detach(
 	media_mse_release(media);
 
 	/* The script's MediaSource closes, and its SourceBuffers go. */
-	if (media->page->window != NULL)
-		(void)bind_media_notify(media->page->window, media->element, BIND_MEDIA_NOTIFY_DETACH, NULL, NULL);
+	if (media_window(media) != NULL)
+		(void)bind_media_notify(media_window(media), media->element, BIND_MEDIA_NOTIFY_DETACH, NULL, NULL);
 }
 
 /*
@@ -369,9 +369,9 @@ mse_add(
 		return error;
 
 	/* A SourceBuffer added after the engine opened is buffered but not played: the page is told once. */
-	if (mse->engine_open && !mse->warned_late && media->page->window != NULL) {
+	if (mse->engine_open && !mse->warned_late && media_window(media) != NULL) {
 		mse->warned_late = 1;
-		bind_console(media->page->window, BIND_CONSOLE_WARN, "a SourceBuffer added after playback started is not played");
+		bind_console(media_window(media), BIND_CONSOLE_WARN, "a SourceBuffer added after playback started is not played");
 	}
 
 	/* Its number, counted in the MediaSource. */
