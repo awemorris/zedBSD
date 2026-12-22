@@ -1437,8 +1437,10 @@ int bind_computed_key(const struct css_style *style, int property, double *key);
 int bind_computed_zoomless(int property);
 /* Writes the resolved value of such a property of a style when the layout does not decide it (computed.c): 1, or 0 for one it decides (or no memory). */
 int bind_computed_style_text(const struct css_style *style, int property, struct wb_units *out);
-/* The kind of the value of such a property for a transition (computed.c): 0, or two different kinds, give none unless it allows the discrete. */
-int bind_computed_smooth(const struct css_style *style, int property);
+/* The kind of the value of such a property for a transition (computed.c): 0, or two kinds that do not agree, give none unless it allows the discrete. */
+uint32_t bind_computed_smooth(const struct css_style *style, int property);
+/* Whether a transition moves such a property between values of two kinds bind_computed_smooth gave (computed.c). */
+int bind_computed_smooth_between(int property, uint32_t from, uint32_t to);
 int bind_units(struct vm_realm *realm, const uint16_t *units, size_t length, vm_value *value);
 int bind_to_string(struct vm_realm *realm, vm_value value, struct vm_string **string);
 int bind_to_atom(struct vm_realm *realm, vm_value value, int lower, struct vm_string **atom);

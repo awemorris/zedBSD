@@ -3626,13 +3626,13 @@ page_transition_report(
 		} else {
 			changed = record->animated == PAGE_KEY_SHOWN;
 		}
-		smooth = (uint32_t)bind_computed_smooth(compared, entry->property);
+		smooth = bind_computed_smooth(compared, entry->property);
 		changed = changed && !added && !ticked && record->pass + 1U == pass->number && record->key != compared_key &&
 		    record->zoom == compared->zoom_base;
-		if (changed && !entry->discrete && (record->smooth == 0U || record->smooth != smooth))
+		if (changed && !entry->discrete && !bind_computed_smooth_between(entry->property, record->smooth, smooth))
 			record->born = pass->number;
 		record->key = taken_key;
-		record->smooth = taken == compared ? smooth : (uint32_t)bind_computed_smooth(taken, entry->property);
+		record->smooth = taken == compared ? smooth : bind_computed_smooth(taken, entry->property);
 		record->zoom = taken->zoom_base;
 		record->pass = pass->number;
 		record->animated = how;
@@ -3822,7 +3822,7 @@ page_style_restyling(
 			continue;
 		}
 		record->key = from;
-		record->smooth = (uint32_t)bind_computed_smooth(before, entry->property);
+		record->smooth = bind_computed_smooth(before, entry->property);
 		record->zoom = after->zoom_base;
 		record->pass = pass;
 	}
