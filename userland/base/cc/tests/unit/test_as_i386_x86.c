@@ -364,7 +364,14 @@ test_refused(void)
 		"movl %cr1, %eax", "movl %cr5, %eax", "movl %cr, %eax", "movl %crx, %eax", "movw %hs, %cx",
 
 		/* A segment override of no memory operand. */
-		"movl %es:%eax, %ecx", "movl %es:, %ecx"
+		"movl %es:%eax, %ecx", "movl %es:, %ecx",
+
+		/* A jump on the count register of the other mode, and a loop that does not reach its label or goes through the table of procedures. */
+		".code16\njecxz 1f\n1: nop", ".code32\njcxz 1f\n1: nop", ".code16\nloop 1f\n.fill 200,1,0x90\n1: nop",
+		".code32\nloope 1f\n.fill 200,1,0x90\n1: nop", ".code16\nloop ext@PLT", ".code32\njecxz ext@PLT",
+
+		/* A move to the code segment register. */
+		"movw %ax, %cs", "movl %eax, %cs", "movw (%bx), %cs", ".code16\nmovw %ax, %cs", ".code16\nmovw (%bx), %cs"
 	};
 	unsigned index;
 
