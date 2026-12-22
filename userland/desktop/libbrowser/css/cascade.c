@@ -3589,19 +3589,6 @@ cascade_compute(
 			style->border_width[side] = 0;
 	}
 
-	/* A checkbox or a radio button the theme draws has neither padding nor a border: the theme's box is its border box. */
-	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && style->appearance != CSS_APPEARANCE_NONE) {
-		kind = dom_control_kind(element);
-		if (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO) {
-			for (side = 0; side < 4; side++) {
-				memset(&style->padding[side], 0, sizeof(style->padding[side]));
-				style->padding[side].unit = CSS_UNIT_PX;
-				style->border_style[side] = CSS_BORDER_NONE;
-				style->border_width[side] = 0;
-			}
-		}
-	}
-
 	/* An outline of no style has no width, but inherit passes on the cascaded one. */
 	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
@@ -3614,6 +3601,19 @@ cascade_compute(
 	engine->work.animation_held = any_held ? held : NULL;
 	cascade_animation(engine, element, style, parent, pseudo);
 	engine->work.animation_held = NULL;
+
+	/* A checkbox or a radio button the theme draws has neither padding nor a border: the theme's box is its border box (so no animation gives it a border). */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && style->appearance != CSS_APPEARANCE_NONE) {
+		kind = dom_control_kind(element);
+		if (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO) {
+			for (side = 0; side < 4; side++) {
+				memset(&style->padding[side], 0, sizeof(style->padding[side]));
+				style->padding[side].unit = CSS_UNIT_PX;
+				style->border_style[side] = CSS_BORDER_NONE;
+				style->border_width[side] = 0;
+			}
+		}
+	}
 
 	/* currentcolor becomes the color, the one the animations left: in the border colors, the background color and the outline's color. */
 	for (side = 0; side < 4; side++) {
@@ -15346,6 +15346,7 @@ cascade_animation(
 	int found;
 	int clocks;
 	int pass;
+	int failed;
 	int side;
 
 	/* Only animations with a name. */
@@ -15389,14 +15390,15 @@ cascade_animation(
 
 	/* The color of all of them, then their other properties, so that currentcolor in those is the color the animations end with. */
 	others = NULL;
-	for (pass = 0; pass < 2; pass++) {
+	failed = 0;
+	for (pass = 0; !failed && pass < 2; pass++) {
 		for (index = 0; index < count; index++) {
 			if (!got[index] || !cascade_animation_has_others(rules[index]))
 				continue;
 			if (others == NULL)
 				others = malloc(2U * sizeof(*others));
 			if (others == NULL) {
-				pass = 2;
+				failed = 1;
 				break;
 			}
 			css_animation_at(style, index, &animation);
