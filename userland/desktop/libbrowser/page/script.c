@@ -260,6 +260,7 @@ static int script_preflight_lines(struct page *page, const struct script_access 
 static int script_cors_method_listed(const char *method, const char *list, size_t list_length);
 static int script_preflight_check(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names, const struct net_response *response);
 static int script_preflight_now(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names);
+static void script_preflight_send(struct page *page, const struct script_access *access, const char *lines, struct net_send *send);
 static void script_preflight_arrived(void *context, struct net_request *request);
 static int script_hop_init(struct script_hop *hop, const char *location, const struct bind_request *request);
 static void script_hop_release(struct script_hop *hop);
@@ -1804,6 +1805,26 @@ script_preflight_check(
 }
 
 /*
+ * Fills what the preflight of a hop of a script's request sends, with its header lines: no credentials, no redirect
+ * followed, and started by the request's origin as the hop is (what its Sec-Fetch-Site is judged against).
+ */
+static void
+script_preflight_send(
+	struct page *page,
+	const struct script_access *access,
+	const char *lines,
+	struct net_send *send)
+{
+	memset(send, 0, sizeof(*send));
+	send->method = "OPTIONS";
+	send->headers = lines;
+	send->credentials = NET_CREDENTIALS_OMIT;
+	send->redirect = NET_REDIRECT_MANUAL;
+	send->mode = NET_MODE_CORS;
+	script_access_cookie_send(page, access, send);
+}
+
+/*
  * Sends the preflight of a hop of a script's request (its unsafe header names joined by commas) and waits for it.
  * Returns 0 when the response allows the hop, EACCES when it does not, or why the preflight failed.
  */
@@ -1821,11 +1842,7 @@ script_preflight_now(
 
 	wb_buffer_init(&lines);
 	error = script_preflight_lines(page, access, hop, names, &lines);
-	memset(&send, 0, sizeof(send));
-	send.method = "OPTIONS";
-	send.headers = wb_buffer_string(&lines);
-	send.credentials = NET_CREDENTIALS_OMIT;
-	send.redirect = NET_REDIRECT_MANUAL;
+	script_preflight_send(page, access, wb_buffer_string(&lines), &send);
 	net_response_init(&response);
 	if (error == 0) {
 		error = page_send_response_now(page, hop->location, NET_FETCH_SCRIPT_API, &send, &response);
@@ -2577,11 +2594,7 @@ script_fetch_go(
 	if (error == 0 && preflight && !preflighted) {
 		entry->names = strdup(wb_buffer_string(&names));
 		error = entry->names == NULL ? ENOMEM : script_preflight_lines(entry->page, &entry->access, &entry->hop, entry->names, &asked);
-		memset(&send, 0, sizeof(send));
-		send.method = "OPTIONS";
-		send.headers = wb_buffer_string(&asked);
-		send.credentials = NET_CREDENTIALS_OMIT;
-		send.redirect = NET_REDIRECT_MANUAL;
+		script_preflight_send(entry->page, &entry->access, wb_buffer_string(&asked), &send);
 		if (error == 0)
 			error = net_loader_client_send(page_client(entry->page), entry->hop.location, NET_FETCH_SCRIPT_API, &send,
 			    script_preflight_arrived, entry, &entry->request);

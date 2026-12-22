@@ -742,8 +742,12 @@ net_http_request_text_send(
 	if (error == 0)
 		error = wb_buffer_printf(request, "\r\nUser-Agent: %s\r\n", net_user_agent());
 
-	/* The low entropy client hints, which a secure connection carries (never plain http). */
-	if (error == 0 && strcmp(url->scheme, "https") == 0) {
+	/*
+	 * The low entropy client hints, which a secure connection carries (never plain http); a CORS preflight, the only
+	 * request that names the method it asks leave for (no script may give that line), carries none.
+	 */
+	if (error == 0 && strcmp(url->scheme, "https") == 0 &&
+	    (send == NULL || !http_has_header(send->headers, "access-control-request-method"))) {
 		error = wb_buffer_append_string(request, "sec-ch-ua: ");
 		if (error == 0)
 			error = net_agent_brand_header(0, request);
