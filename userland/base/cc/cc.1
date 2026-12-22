@@ -1362,6 +1362,27 @@ and
 .B "unsigned long long"
 that holds every value as its type, and its constants then have the
 enumeration type; an enumeration may also name its underlying type.
+In every standard, an enumeration with the attribute
+.BR packed ,
+written after
+.B enum
+or after the list of enumerators, has as its type the first of
+.BR "unsigned char" ,
+.BR "unsigned short" ,
+.BR "unsigned int" ,
+.B "unsigned long"
+and
+.B "unsigned long long"
+that holds every value when no value is negative, and otherwise the first of
+.BR "signed char" ,
+.BR short ,
+.BR int ,
+.B long
+and
+.BR "long long" ;
+its constants keep the type the rules above give them, and the attribute is
+ignored with a warning on an enumeration that names its underlying type, as GCC
+does.
 .SS Floating point
 .B float
 is the IEEE 754 binary32 format and
@@ -1614,7 +1635,8 @@ The value of a bit-field of a
 type is converted to that type itself, whatever the width.
 .PP
 Before C23 an enumeration type is
-.BR int :
+.BR int
+unless it is packed:
 its size is 4 and its enumeration constants have the type
 .BR int .
 From C23 on it may be another type, as the section on integers says.

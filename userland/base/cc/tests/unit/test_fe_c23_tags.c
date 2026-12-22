@@ -48,6 +48,7 @@ static void test_tag_redefinition_mismatch(void);
 static void test_tag_compatible_across_scopes(void);
 static void test_tag_self_reference(void);
 static void test_enum_regression_c17(void);
+static void test_enum_packed(void);
 
 /*
  * Makes the preprocessor and the front end of a unit follow standard.
@@ -799,6 +800,65 @@ test_enum_regression_c17(void)
 }
 
 /*
+ * Checks the packed attribute on an enumeration, before C23 and in C23.
+ *
+ * Expectations: the packed attribute of GCC on an enumerated type (the
+ * narrowest integer type that holds every value, unsigned when no value is
+ * negative; the constants keep the type int when their value fits it; a fixed
+ * underlying type is kept and the attribute is ignored with a warning); every
+ * value was compared with GCC 14 and Clang 19.
+ */
+static void
+test_enum_packed(void)
+{
+	static const enum fe_standard standards[2] = { FE_STD_C17, FE_STD_C23 };
+	enum fe_standard standard;
+	unsigned index;
+
+	for (index = 0; index < 2; index++) {
+		standard = standards[index];
+
+		/* 0 and 1 fit unsigned char: size 1, alignment 1, unsigned. */
+		check_run_std("enum __attribute__((packed)) A { A0, A1 };\nint main(void) { return sizeof(enum A) * 100 + _Alignof(enum A) * 10 + ((enum A)-1 > 0); }\n", standard, 111);
+
+		/* After the list, with a negative value: signed char. */
+		check_run_std("enum B { B0 = -1, B1 = 100 } __attribute__((packed));\nint main(void) { return sizeof(enum B) * 10 + ((enum B)-1 < 0); }\n", standard, 11);
+
+		/* 255 still fits unsigned char; 300 and -200 need two bytes; 128 with -1 needs a signed short; 70000 needs four. */
+		check_run_std("enum __attribute__((__packed__)) G { G0 = 255 };\nint main(void) { return sizeof(enum G); }\n", standard, 1);
+		check_run_std("enum __attribute__((packed)) C { C0 = 300 };\nint main(void) { return sizeof(enum C) * 10 + _Alignof(enum C); }\n", standard, 22);
+		check_run_std("enum __attribute__((packed)) D { D0 = -200 };\nint main(void) { return sizeof(enum D); }\n", standard, 2);
+		check_run_std("enum __attribute__((packed)) I { I0 = 128, I1 = -1 };\nint main(void) { return sizeof(enum I); }\n", standard, 2);
+		check_run_std("enum __attribute__((packed)) E { E0 = 70000 };\nint main(void) { return sizeof(enum E); }\n", standard, 4);
+
+		/* A typedef of an anonymous enumeration with the attribute after the list. */
+		check_run_std("typedef enum { T0 } __attribute__((packed)) T;\nint main(void) { return sizeof(T); }\n", standard, 1);
+
+		/* The constants stay int. */
+		check_run_std("enum __attribute__((packed)) A { A0 };\nint main(void) { return sizeof(A0); }\n", standard, 4);
+
+		/* A bit-field of a packed enumeration takes one byte, and the next member follows it. */
+		check_run_std("enum __attribute__((packed)) Q2 { Q0, Q1 };\nstruct Q { enum Q2 q : 2; char c; };\nint main(void) { struct Q s; s.q = Q1; s.c = 5; return sizeof(struct Q) * 10 + s.q + s.c; }\n", standard, 26);
+
+		/* Without the attribute the size is that of int. */
+		check_run_std("enum N { N0 };\nint main(void) { return sizeof(enum N); }\n", standard, 4);
+	}
+
+	/* In C23 the enumeration is compatible with the narrow type, and a constant that fits int is still an int. */
+	check_run("enum __attribute__((packed)) A { A0 };\nint main(void) { return _Generic((enum A)0, unsigned char: 1, default: 2); }\n", 1);
+	check_run("enum __attribute__((packed)) B { B0 = -1 };\nint main(void) { return _Generic((enum B)0, signed char: 1, default: 2); }\n", 1);
+	check_run("enum __attribute__((packed)) A { A0 };\nint main(void) { return _Generic(A0, int: 1, default: 2); }\n", 1);
+
+	/* A value past every int: the type is the one that holds it either way. */
+	check_run("enum __attribute__((packed)) F { F0 = 0x100000000 };\nint main(void) { return sizeof(enum F); }\n", 8);
+
+	/* A fixed underlying type is kept, and the attribute is ignored with a warning wherever it is written. */
+	check_warnings("enum __attribute__((packed)) X : int { X0 };\n", FE_STD_C23, 0, 1);
+	check_warnings("enum Y : int { Y0 } __attribute__((packed));\n", FE_STD_C23, 0, 1);
+	check_run("enum __attribute__((packed)) X : int { X0 };\nint main(void) { return sizeof(enum X); }\n", 4);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -818,6 +878,7 @@ main(void)
 	test_tag_compatible_across_scopes();
 	test_tag_self_reference();
 	test_enum_regression_c17();
+	test_enum_packed();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_c23_tags");
