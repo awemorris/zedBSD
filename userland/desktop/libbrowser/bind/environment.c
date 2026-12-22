@@ -2654,12 +2654,21 @@ environment_device_pixel_ratio(
 	unsigned count,
 	vm_value *result)
 {
+	struct bind_window *window;
+	int status;
+
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* A frame's document is drawn at the zoom its element's box has now. */
+	window = bind_window_of(realm);
+	status = bind_frame_viewport(window);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: the ratio. */
-	*result = vm_value_number(bind_window_of(realm)->device_scale);
+	*result = vm_value_number(window->device_scale);
 	return 0;
 }
 
@@ -6545,7 +6554,7 @@ bind_intersection_note(
 	/* Nothing watches, or the update that runs reaches what changed itself. */
 	if (window == NULL || window->detached || (window->intersection_count == 0 && window->lazy_pending == 0) || window->rendering_active)
 		return 0;
-	return bind_rendering_request(window);
+	return bind_rendering_request_prompt(window);
 }
 
 /* Asks for a rendering update when an IntersectionObserver or a ResizeObserver watches something in the window and none runs. */

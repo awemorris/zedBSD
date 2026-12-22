@@ -155,6 +155,73 @@ static const char *const standard_attributes[] = {
 	"unsequenced"
 };
 
+/*
+ * The names __has_builtin knows: the builtin functions of the front end,
+ * and the keywords it reads as builtin functions.  It is the cpp's own
+ * list; a unit test checks it against the front end's table.
+ */
+static const char *const known_builtins[] = {
+	"__builtin_bswap16",
+	"__builtin_bswap32",
+	"__builtin_bswap64",
+	"__builtin_inff",
+	"__builtin_inf",
+	"__builtin_infl",
+	"__builtin_huge_valf",
+	"__builtin_huge_val",
+	"__builtin_huge_vall",
+	"__builtin_nanf",
+	"__builtin_nan",
+	"__builtin_nanl",
+	"__builtin_alloca",
+	"__builtin_expect",
+	"__builtin_constant_p",
+	"__builtin_frame_address",
+	"__builtin_unwind_init",
+	"__builtin___clear_cache",
+	"__builtin_add_overflow",
+	"__builtin_sub_overflow",
+	"__builtin_mul_overflow",
+	"__zcc_complex",
+	"__zcc_unreachable",
+	"__zcc_atomic_load",
+	"__zcc_atomic_store",
+	"__zcc_atomic_exchange",
+	"__zcc_atomic_compare_exchange_strong",
+	"__zcc_atomic_compare_exchange_weak",
+	"__zcc_atomic_fetch_add",
+	"__zcc_atomic_fetch_sub",
+	"__zcc_atomic_fetch_and",
+	"__zcc_atomic_fetch_or",
+	"__zcc_atomic_fetch_xor",
+	"__zcc_atomic_thread_fence",
+	"__zcc_atomic_signal_fence",
+	"__zcc_atomic_is_lock_free",
+	"__atomic_load_n",
+	"__atomic_store_n",
+	"__atomic_exchange_n",
+	"__atomic_compare_exchange_n",
+	"__atomic_fetch_add",
+	"__atomic_fetch_sub",
+	"__atomic_fetch_and",
+	"__atomic_fetch_or",
+	"__atomic_fetch_xor",
+	"__atomic_add_fetch",
+	"__atomic_sub_fetch",
+	"__atomic_and_fetch",
+	"__atomic_or_fetch",
+	"__atomic_xor_fetch",
+	"__atomic_thread_fence",
+	"__atomic_signal_fence",
+	"__atomic_always_lock_free",
+	"__atomic_is_lock_free",
+	"__builtin_va_start",
+	"__builtin_va_arg",
+	"__builtin_va_end",
+	"__builtin_va_copy",
+	"__builtin_offsetof"
+};
+
 static int parse_conditional(struct pp_expr_state *state, struct pp_value *value);
 static int parse_binary(struct pp_expr_state *state, int precedence, struct pp_value *value);
 static int parse_unary(struct pp_expr_state *state, struct pp_value *value);
@@ -236,7 +303,7 @@ pp_eval_if(
 		return -1;
 	}
 
-	/* Replaces every __has_include, __has_embed and __has_c_attribute operator by its value, before any macro is expanded. */
+	/* Replaces every __has_include, __has_embed, __has_c_attribute and __has_builtin operator by its value, before any macro is expanded. */
 	status = replace_has_operators(pp, &line);
 	if (status < 0) {
 		zc_vec_free(&line);
@@ -380,6 +447,29 @@ pp_eval_limit(
 
 	/* Succeeded: the width limit. */
 	*value = result.bits;
+	return 0;
+}
+
+/*
+ * Returns the value of __has_builtin for one name.
+ */
+int
+pp_builtin_value(
+	const char *name)
+{
+	size_t index;
+	int different;
+
+	/* Looks the name up among the builtins. */
+	for (index = 0;
+	     index < ZC_COUNTOF(known_builtins);
+	     index++) {
+		different = strcmp(known_builtins[index], name);
+		if (different == 0)
+			return 1;
+	}
+
+	/* Reports that the name is no builtin. */
 	return 0;
 }
 
@@ -1927,7 +2017,7 @@ note_overflow(
 	zc_warning(state->pp->diag, &token->loc, "integer overflow in preprocessor expression");
 }
 
-/* Tells whether a name is one of the three operators of #if that count as defined macros (C23 6.10.2 paragraph 11). */
+/* Tells whether a name is one of the operators of #if that count as defined macros (C23 6.10.2 paragraph 11). */
 static int
 is_has_operator_name(
 	const struct pp_state *pp,
@@ -1939,6 +2029,8 @@ is_has_operator_name(
 	if (name == pp->name_has_embed)
 		return 1;
 	if (name == pp->name_has_c_attribute)
+		return 1;
+	if (name == pp->name_has_builtin)
 		return 1;
 
 	/* No other name is. */
@@ -2052,7 +2144,7 @@ replace_c_attribute(
 }
 
 /*
- * Replaces every __has_include, __has_embed and __has_c_attribute operator of a #if line by its value; 0, or -1 after a diagnostic.
+ * Replaces every __has_include, __has_embed, __has_c_attribute and __has_builtin operator of a #if line by its value; 0, or -1 after a diagnostic.
  *
  * It runs before the macros of the line are expanded, so that the operand
  * of __has_include is the header as it is written.  The operand of defined
@@ -2124,7 +2216,8 @@ replace_has_operators(
 		/* A name that is none of the operators is kept. */
 		if (token->spelling != pp->name_has_include &&
 		    token->spelling != pp->name_has_embed &&
-		    token->spelling != pp->name_has_c_attribute) {
+		    token->spelling != pp->name_has_c_attribute &&
+		    token->spelling != pp->name_has_builtin) {
 			slot = zc_vec_push(&replaced);
 			*slot = *token;
 			index++;
@@ -2179,6 +2272,19 @@ replace_has_operators(
 				result.spelling = pp_intern(pp, "1", 1);
 			else if (embed_value == 2)
 				result.spelling = pp_intern(pp, "2", 1);
+			result.length = 1;
+		} else if (token->spelling == pp->name_has_builtin) {
+			/* The operand is one name, which is not expanded. */
+			if (operand_count != 1 || tokens[index + 2].kind != PP_TOKEN_IDENTIFIER) {
+				zc_error(pp->diag, &token->loc, "malformed __has_builtin");
+				failed = 1;
+				continue;
+			}
+
+			found = pp_builtin_value(tokens[index + 2].spelling);
+			result.spelling = pp_intern(pp, "0", 1);
+			if (found != 0)
+				result.spelling = pp_intern(pp, "1", 1);
 			result.length = 1;
 		} else {
 			status = replace_c_attribute(pp, &tokens[index + 2], operand_count, token, &result);

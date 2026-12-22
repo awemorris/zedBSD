@@ -90,7 +90,9 @@ static struct layout_box *box_anonymous_of(struct layout_tree *tree, const struc
 static int box_flex_items(struct layout_tree *tree, struct layout_box *box);
 static int box_build_transition(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *root);
 static void box_anonymous_style(const struct css_style *parent, struct css_style *style);
-static void box_marker(struct layout_box *box, int ordinal);
+static void box_marker(struct layout_box *box, int number);
+static void box_list_end_take(struct layout_tree *tree, const struct dom_element *element, struct layout_box *box, int depth);
+static void box_list_end_give(struct layout_tree *tree, const struct dom_element *element, const struct layout_box *box, int depth);
 static struct layout_box *box_marker_target(struct layout_box *item);
 static void box_relative_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 static void box_relative_within(const struct layout_box *box, const struct layout_box *containing, layout_unit *dx, layout_unit *dy);
@@ -586,8 +588,8 @@ int
 layout_contains_absolute(
 	const struct layout_box *box)
 {
-	/* Positioned, or transformed. */
-	return layout_is_positioned(box) || layout_contains_fixed(box);
+	/* Positioned, or transformed, or an svg with the boxes of its foreignObject elements under it. */
+	return layout_is_positioned(box) || layout_contains_fixed(box) || box->svg_foreign;
 }
 
 /* Tells whether a box is the containing block of the fixed boxes inside it: a block with a transform, a filter, layout or paint containment (css_style_contains_fixed). */
@@ -722,7 +724,7 @@ layout_paint_map(
 	out->d = matrix.d;
 
 	/* A plain scale of a box with nothing inside was done by the layout. */
-	if (box->first_child == NULL && box->lines == NULL && layout_paint_map_plain(out))
+	if (layout_bakes_scale(box) && layout_paint_map_plain(out))
 		return 0;
 
 	/* The origin, from the border box's top left. */
@@ -791,10 +793,10 @@ layout_paints_effect(
 	if (box_linear_part(box->style, &matrix))
 		return 1;
 
-	/* A filter (the root's is not applied), a clip-path inset(), a clip: rect() of a positioned box. */
+	/* A filter (the root's is not applied), a clip-path inset() or url(), a clip: rect() of a positioned box. */
 	if (box->style->filter_count != 0 && box->parent != NULL)
 		return 1;
-	if (box->style->clip_inset)
+	if (box->style->clip_inset || box->style->clip_url != NULL || box->style->clip_shape != NULL)
 		return 1;
 	return box->style->clip_rect && (box->style->position == CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_FIXED);
 }
@@ -1601,6 +1603,19 @@ layout_kind_of(
 	}
 }
 
+/* Builds the box of an element under a box (the build of the children does it for each child; foreign.c, for the elements an svg's walk finds). */
+int
+layout_build_element(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *parent_style,
+	struct layout_box *parent,
+	int depth)
+{
+	return box_build_element(tree, css, element, parent_style, parent, depth);
+}
+
 /* Builds the box of an element (none for display: none) and of its children. */
 static int
 box_build_element(
@@ -1614,6 +1629,8 @@ box_build_element(
 	struct css_style *style;
 	struct layout_box *box;
 	struct layout_kind kinds;
+	struct layout_svg_fo *foreign;
+	struct css_style *own;
 	const struct img_bitmap *image;
 	int64_t started;
 	float unused_density;
@@ -1624,9 +1641,14 @@ box_build_element(
 	int is_bare;
 	int is_iframe;
 	int is_loaded_object;
+	int list_value;
 	int atomic;
 	int kind;
 	int error;
+
+	/* What an svg's walk handed this element (whatever way the build goes on): taken at once, so that no other element gets it. */
+	foreign = tree->foreign_next;
+	tree->foreign_next = NULL;
 
 	/* Boxes past the depth limit are dropped. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -1641,6 +1663,13 @@ box_build_element(
 		if (tree->construct_profile)
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_REUSE, started);
 		if (box != NULL) {
+			/*
+			 * Its own counters are set, and a list's count is where its items left it; those below it end in it
+			 * (box_counters_apply stops taking from a tree where they do not).
+			 */
+			box_counters_apply(tree, element, box->style, depth);
+			box_list_end_give(tree, element, box, depth);
+			box_counters_leave(tree, depth);
 			box_append(parent, box);
 			return 0;
 		}
@@ -1671,6 +1700,7 @@ box_build_element(
 
 	/* The element's counters are set, in the order of the document, before anything of it or inside it. */
 	box_counters_apply(tree, element, style, depth);
+	list_value = tree->list_value;
 
 	/* display: contents makes no box; ordinary children's boxes go to the parent. */
 	if (style->display == CSS_DISPLAY_CONTENTS && parent != NULL) {
@@ -1705,6 +1735,12 @@ box_build_element(
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
 
+	/* A foreignObject an svg's walk found is an absolute block, placed and scaled by what the svg's layout gives it. */
+	if (foreign != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
+		layout_svg_foreign_style(style, foreign);
+	else
+		foreign = NULL;
+
 	/* What kind of box it makes and how it stands. */
 	layout_kind_of(element, style, parent == NULL, image != NULL, &kinds);
 	kind = kinds.kind;
@@ -1735,6 +1771,7 @@ box_build_element(
 	box->out_of_flow = out_of_flow;
 	box->floating = floating;
 	box->atomic = atomic;
+	box->svg_fo = foreign;
 
 	/* A replaced box shows its element's image (the one found above, or looked up now), and has no children. */
 	if (replaced && !is_control) {
@@ -1773,9 +1810,23 @@ box_build_element(
 		box_append(parent, box);
 	}
 
-	/* A loaded object or iframe keeps fallback children only in the DOM. */
+	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
 	if (replaced || is_iframe || is_loaded_object) {
 		error = 0;
+		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
+			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
+
+			/* An svg cuts what is in it at its edges (the user agent's rule for an svg that is not the root), the boxes of its foreignObject elements too. */
+			if (error == 0 && box->svg_foreign) {
+				own = layout_style_w(tree, box);
+				if (own == NULL) {
+					error = ENOMEM;
+					goto done;
+				}
+				own->overflow_x = CSS_OVERFLOW_HIDDEN;
+				own->overflow_y = CSS_OVERFLOW_HIDDEN;
+			}
+		}
 		goto done;
 	}
 
@@ -1840,8 +1891,12 @@ box_build_element(
 		goto done;
 
 done:
-	/* The counters the element's descendants made go out of scope. */
+	/* The counters the element's descendants made go out of scope; a list's count is kept with its box; a list item's number is its own again. */
 	box_counters_leave(tree, depth);
+	if (error == 0 && box != NULL)
+		box_list_end_take(tree, element, box, depth);
+	if (style->display == CSS_DISPLAY_LIST_ITEM)
+		tree->list_value = list_value;
 
 	/* The computed style is not needed once the children are built. */
 	free(style);
@@ -2176,12 +2231,14 @@ box_counter_push(
 	tree->counters[tree->counter_count].name = key;
 	tree->counters[tree->counter_count].value = value;
 	tree->counters[tree->counter_count].depth = depth;
+	tree->counters[tree->counter_count].reversed = 0;
+	tree->counters[tree->counter_count].list = 0;
 	tree->counter_count++;
 	return &tree->counters[tree->counter_count - 1U];
 }
 
-/* Resets a counter: a counter of the same name an earlier sibling made is replaced, else a new one is nested. */
-static void
+/* Resets a counter (counting up): a counter of the same name an earlier sibling made is replaced, else a new one is nested; returns it, or NULL. */
+static struct layout_counter *
 box_counter_reset(
 	struct layout_tree *tree,
 	const struct vm_string *key,
@@ -2193,9 +2250,11 @@ box_counter_reset(
 	counter = box_counter_innermost(tree, key);
 	if (counter != NULL && counter->depth == depth) {
 		counter->value = value;
-		return;
+		counter->reversed = 0;
+		counter->list = 0;
+		return counter;
 	}
-	(void)box_counter_push(tree, key, value, depth);
+	return box_counter_push(tree, key, value, depth);
 }
 
 /* Adds to a counter (making it at this depth when none is in scope), staying in the range of an int. */
@@ -2309,6 +2368,38 @@ box_attribute_integer(
 	return 1;
 }
 
+/* Tells whether a node is an HTML ol, ul or menu (a list that counts its items). */
+static int
+box_list_element(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	return element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_OL || element->tag == DOM_TAG_UL || element->tag == DOM_TAG_MENU);
+}
+
+/*
+ * Counts a list's items for a reversed count: its li children that are not hidden.  HTML counts the li elements the list owns,
+ * those under another element in it (as <ol reversed><div><li>) too; only the children are counted here.
+ */
+static int
+box_list_items(
+	const struct dom_element *list)
+{
+	const struct dom_node *child;
+	int count;
+
+	count = 0;
+	for (child = list->node.first_child; child != NULL; child = child->next) {
+		if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_LI) && dom_attribute_ascii((const struct dom_element *)child, "hidden") == NULL && count < 2147483646)
+			count++;
+	}
+	return count;
+}
+
 /*
  * Sets the counters of an element (or of a pseudo-element, whose element is NULL) in the order the document builds them: the
  * lists an ol, ul or menu starts, counter-reset, counter-increment, the list item's own count, then counter-set.  The counters
@@ -2322,10 +2413,14 @@ box_counters_apply(
 	int depth)
 {
 	const struct css_counter_list *list;
+	struct layout_counter *counter;
 	size_t index;
 	size_t first;
 	size_t kept;
 	size_t outer;
+	int reversed;
+	int counts;
+	int numbered;
 	int start;
 
 	/*
@@ -2350,13 +2445,16 @@ box_counters_apply(
 	if (style->counter_reset != NULL || style->counter_increment != NULL || style->counter_set != NULL)
 		tree->ordered_content = 1;
 
-	/* An ordered or unordered list starts the count of its items (an ol from its start attribute). */
-	if (element != NULL && element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_OL || element->tag == DOM_TAG_UL || element->tag == DOM_TAG_MENU) &&
-	    !box_counter_listed(style->counter_reset, NULL)) {
-		start = 1;
-		if (element->tag == DOM_TAG_OL && !box_attribute_integer(element, "start", &start))
-			start = 1;
-		box_counter_reset(tree, NULL, start - 1, depth);
+	/* An ordered or unordered list starts the count of its items: an ol from its start attribute, a reversed one down from it (or from the number of its items). */
+	if (element != NULL && box_list_element(&element->node) && !box_counter_listed(style->counter_reset, NULL)) {
+		reversed = element->tag == DOM_TAG_OL && dom_attribute_ascii(element, "reversed") != NULL;
+		if (element->tag != DOM_TAG_OL || !box_attribute_integer(element, "start", &start))
+			start = reversed ? box_list_items(element) : 1;
+		counter = box_counter_reset(tree, NULL, reversed ? (start < 2147483647 ? start + 1 : start) : start - 1, depth);
+		if (counter != NULL) {
+			counter->reversed = reversed;
+			counter->list = 1;
+		}
 	}
 
 	list = style->counter_reset;
@@ -2366,12 +2464,40 @@ box_counters_apply(
 	for (index = 0; list != NULL && index < list->count; index++)
 		box_counter_add(tree, box_counter_key(list->ops[index].name), list->ops[index].value, depth);
 
-	/* A list item counts itself unless counter-increment says what list-item does. */
-	if (style->display == CSS_DISPLAY_LIST_ITEM && !box_counter_listed(style->counter_increment, NULL))
-		box_counter_add(tree, NULL, 1, depth);
+	/*
+	 * A list item counts itself (down in a reversed list) unless counter-increment says what list-item does; a summary does
+	 * not.  An li with a value attribute takes it as its number (HTML's hint of counter-set: list-item, in whatever list holds
+	 * it), unless the author's counter-set takes the hint's place.
+	 *
+	 * The boxes taken from the tree do not pass through here, so a tree is not taken from when an item changes a count its
+	 * parent list did not start: that changes what follows its parent.  Nor when a numbered item counts with one no list
+	 * started (one made in its place or by an earlier sibling item): a list or item put before it later would carry the count
+	 * on to it.  A count an earlier sibling list started is given back from the list's box when the list is taken.
+	 */
+	if (style->display == CSS_DISPLAY_LIST_ITEM) {
+		counter = box_counter_innermost(tree, NULL);
+		counts = !box_counter_listed(style->counter_increment, NULL) && (element == NULL || !dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SUMMARY));
+		numbered = element != NULL && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_LI) && style->counter_set == NULL &&
+		    box_attribute_integer(element, "value", &start);
+		if ((counts || numbered) && counter != NULL && counter->depth < depth &&
+		    (counter->depth != depth - 1 || element == NULL || !box_list_element(element->node.parent)))
+			tree->ordered_content = 1;
+		if ((counts || numbered) && style->list_style == CSS_LIST_DECIMAL && (counter == NULL || (counter->depth == depth && !counter->list)))
+			tree->ordered_content = 1;
+		if (counts)
+			box_counter_add(tree, NULL, counter != NULL && counter->reversed ? -1 : 1, depth);
+		if (numbered)
+			box_counter_set(tree, NULL, start, depth);
+	}
 	list = style->counter_set;
 	for (index = 0; list != NULL && index < list->count; index++)
 		box_counter_set(tree, box_counter_key(list->ops[index].name), list->ops[index].value, depth);
+
+	/* A list item's number is its count as it is now. */
+	if (element != NULL && style->display == CSS_DISPLAY_LIST_ITEM) {
+		counter = box_counter_innermost(tree, NULL);
+		tree->list_value = counter != NULL ? counter->value : 0;
+	}
 }
 
 /* Ends the scope of the counters the elements below the one at a depth made. */
@@ -2382,6 +2508,50 @@ box_counters_leave(
 {
 	while (tree->counter_count > 0 && tree->counters[tree->counter_count - 1U].depth > depth)
 		tree->counter_count--;
+}
+
+/*
+ * Keeps with the box of an ol, ul or menu the count its items left (after box_counters_leave): the count stays in scope for
+ * the list's later siblings, and a box taken from the tree does not pass through the items.  A list that started no count
+ * (the stack was full) is not taken from the tree.
+ */
+static void
+box_list_end_take(
+	struct layout_tree *tree,
+	const struct dom_element *element,
+	struct layout_box *box,
+	int depth)
+{
+	const struct layout_counter *counter;
+
+	if (!box_list_element(&element->node))
+		return;
+	counter = box_counter_innermost(tree, NULL);
+	if (counter == NULL || counter->depth != depth || !counter->list) {
+		tree->ordered_content = 1;
+		return;
+	}
+	box->list_end = counter->value;
+}
+
+/*
+ * Gives the count of a list whose box is taken from the tree the value its items left: the list's own attributes and its
+ * children are as they were, and only its children changed the count (the items that change it from deeper stop the taking).
+ */
+static void
+box_list_end_give(
+	struct layout_tree *tree,
+	const struct dom_element *element,
+	const struct layout_box *box,
+	int depth)
+{
+	struct layout_counter *counter;
+
+	if (!box_list_element(&element->node))
+		return;
+	counter = box_counter_innermost(tree, NULL);
+	if (counter != NULL && counter->depth == depth && counter->list)
+		counter->value = box->list_end;
 }
 
 /* Appends a decimal number's digits (with the sign), at least a number of digits wide. */
@@ -2982,8 +3152,7 @@ box_build_child(
 	struct dom_node *child,
 	const struct css_style *style,
 	struct layout_box *box,
-	int depth,
-	int *ordinal)
+	int depth)
 {
 	const struct dom_character_data *text;
 	struct layout_box *text_box;
@@ -3001,7 +3170,6 @@ box_build_child(
 		if (error != 0)
 			return error;
 		if (box->last_child != NULL && box->last_child->node == child && box->last_child->style->display == CSS_DISPLAY_LIST_ITEM) {
-			(*ordinal)++;
 			taken = box->last_child->born != tree->serial;
 			target = box->last_child;
 			if (taken) {
@@ -3009,7 +3177,7 @@ box_build_child(
 				saved_length = target->marker_length;
 				memcpy(saved, target->marker, sizeof(saved));
 			}
-			box_marker(box->last_child, *ordinal);
+			box_marker(box->last_child, tree->list_value);
 
 			/*
 			 * A list item taken from the previous tree whose marker is another one is laid out again, with what is
@@ -3066,14 +3234,12 @@ box_build_children(
 	struct dom_element *host;
 	struct dom_node *child;
 	int assigned;
-	int ordinal;
 	int error;
 
 	/* An element with a shadow tree stands for the shadow tree's children. */
-	ordinal = 0;
 	if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->shadow_root != NULL) {
 		for (child = ((struct dom_element *)node)->shadow_root->first_child; child != NULL; child = child->next) {
-			error = box_build_child(tree, css, child, style, box, depth, &ordinal);
+			error = box_build_child(tree, css, child, style, box, depth);
 			if (error != 0)
 				return error;
 		}
@@ -3089,7 +3255,7 @@ box_build_children(
 				if (dom_slot_of(child) != (struct dom_element *)node)
 					continue;
 				assigned = 1;
-				error = box_build_child(tree, css, child, style, box, depth, &ordinal);
+				error = box_build_child(tree, css, child, style, box, depth);
 				if (error != 0)
 					return error;
 			}
@@ -3100,7 +3266,7 @@ box_build_children(
 
 	/* Each child: an element's boxes, or a text box. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		error = box_build_child(tree, css, child, style, box, depth, &ordinal);
+		error = box_build_child(tree, css, child, style, box, depth);
 		if (error != 0)
 			return error;
 	}
@@ -3284,6 +3450,10 @@ layout_box_paint_patchable(
 {
 	struct css_style style;
 
+	/* The box of a foreignObject is placed and transformed by its svg's layout, not by its element's style. */
+	if (box->svg_fo != NULL)
+		return 0;
+
 	/* The element's one box, standing as the layout left it. */
 	if (box->pseudo != 0 || box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL || box->try_base != NULL)
 		return 0;
@@ -3353,7 +3523,7 @@ box_transform_patchable(
 		return 0;
 	if (!(box->style->transform_set || box->style->transform_own != 0) || !(from->transform_set || from->transform_own != 0))
 		return 0;
-	if ((box->first_child != NULL || box->lines != NULL) && box_linear_part(box->style, &matrix) != box_linear_part(from, &matrix))
+	if (!layout_bakes_scale(box) && box_linear_part(box->style, &matrix) != box_linear_part(from, &matrix))
 		return 0;
 
 	/* Not placed by an anchor, and not held by a scrolled container or a pinned box. */
@@ -3371,7 +3541,7 @@ box_transform_patchable(
 		return 0;
 
 	/* Scaled by the layout as its transform says (a box another tree made as it is may not have been), or its content box where the final pass put it. */
-	if (box->first_child == NULL && box->lines == NULL) {
+	if (layout_bakes_scale(box)) {
 		box_scale_of(box->style, &scale_x, &scale_y);
 		scaled = !(scale_x == 1.0f && scale_y == 1.0f) && scale_x >= 0 && scale_y >= 0;
 		if (scaled != box->unscaled)
@@ -3419,7 +3589,7 @@ box_transform_reach(
 
 	/* Where the placing put it: at its place before the transform, with its sizes before the scale, moved by its translation. */
 	memcpy(&base, box, sizeof(base));
-	if (base.first_child == NULL && base.lines == NULL && base.unscaled) {
+	if (layout_bakes_scale(&base) && base.unscaled) {
 		memcpy(base.border, base.unscaled_border, sizeof(base.border));
 		base.width = base.unscaled_width;
 		base.height = base.unscaled_height;
@@ -3486,7 +3656,7 @@ box_transform_place(
 	y = box->y - box->transform_dy;
 
 	/* A box with something inside: the translation alone moved it (its scale is painted). */
-	if (box->first_child != NULL || box->lines != NULL) {
+	if (!layout_bakes_scale(box)) {
 		dx = 0;
 		dy = 0;
 		box_transform_offset(box, &dx, &dy);
@@ -5084,16 +5254,18 @@ box_marker_target(
 	return box;
 }
 
-/* Gives a list item its marker: a bullet, or its number and a period. */
+/* Gives a list item its marker: a bullet, or its number (with its sign) and a period. */
 static void
 box_marker(
 	struct layout_box *item,
-	int ordinal)
+	int number)
 {
 	struct layout_box *box;
 	char digits[16];
+	uint32_t magnitude;
 	size_t length;
 	size_t index;
+	size_t sign;
 
 	/* The box whose first line carries the marker. */
 	box = box_marker_target(item);
@@ -5122,19 +5294,23 @@ box_marker(
 		box->marker_length = 1;
 		break;
 	case CSS_LIST_DECIMAL:
-		/* The number and a period. */
+		/* The sign, the digits (as many as the marker holds) and a period. */
+		sign = number < 0 ? 1U : 0U;
+		magnitude = number < 0 ? 0U - (uint32_t)number : (uint32_t)number;
 		length = 0;
-		while (ordinal > 0 && length < 6) {
-			digits[length] = (char)('0' + ordinal % 10);
-			ordinal /= 10;
+		do {
+			digits[length] = (char)('0' + magnitude % 10U);
+			magnitude /= 10U;
 			length++;
-		}
+		} while (magnitude > 0 && sign + length < 7U);
+		if (sign != 0)
+			box->marker[0] = '-';
 
 		/* The digits were gathered from the lowest; the marker reads from the highest. */
 		for (index = 0; index < length; index++)
-			box->marker[index] = (uint16_t)digits[length - 1U - index];
-		box->marker[length] = '.';
-		box->marker_length = length + 1U;
+			box->marker[sign + index] = (uint16_t)digits[length - 1U - index];
+		box->marker[sign + length] = '.';
+		box->marker_length = sign + length + 1U;
 		break;
 	default:
 		break;
@@ -5185,8 +5361,8 @@ box_scale_one(
 	layout_unit minimum;
 	int index;
 
-	/* A box with nothing inside, which the transform scales. */
-	if (box->first_child != NULL || box->lines != NULL)
+	/* A box with nothing inside, which the transform scales (an svg with the boxes of its foreignObject elements is one too: they are placed for the scale). */
+	if (!layout_bakes_scale(box))
 		return;
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
 		return;
@@ -5498,7 +5674,7 @@ box_static_inline(
 		}
 
 		/* A float or an inline block moves with the content box, and with the relatively positioned inline boxes around it. */
-		if (child->floating != CSS_FLOAT_NONE || child->atomic) {
+		if (child->floating != CSS_FLOAT_NONE || child->atomic || child->svg_foreign) {
 			layout_inline_offset(child, block, &dx, &dy);
 			layout_absolute(child, x + dx, y + dy);
 			continue;

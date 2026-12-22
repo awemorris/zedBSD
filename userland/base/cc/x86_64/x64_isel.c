@@ -55,6 +55,9 @@
 /* The most values a jump table may have, and the largest span of case values it may cover. */
 #define X64_JUMP_TABLE_LIMIT		65536U
 
+/* The alignment the frame keeps for its slots: rbp is a multiple of 16, and so is every slot offset from it. */
+#define X64_SLOT_ALIGN			16U
+
 /*
  * The general registers of the integer arguments, in order: rdi, rsi, rdx,
  * rcx, r8, r9.
@@ -278,6 +281,8 @@ static void x64_add_offset(struct x64_isel *isel, cg_reg address, int64_t offset
 /* The helpers of this file that the design does not name. */
 static void x64_note_use(unsigned *use_count, const struct ir_operand *operand);
 static int x64_foldable_address(const struct x64_isel *isel, const struct ir_inst *inst);
+static int x64_slot_overaligned(const struct x64_isel *isel, uint32_t ir_slot);
+static struct cg_operand x64_slot_object(struct x64_isel *isel, uint32_t ir_slot);
 static struct cg_operand x64_force_register(struct x64_isel *isel, struct cg_operand operand);
 static struct cg_operand x64_force_encodable(struct x64_isel *isel, struct cg_operand operand);
 static void x64_two_address(struct x64_isel *isel, uint32_t opcode, cg_reg result, unsigned size, struct cg_operand first, struct cg_operand second);
@@ -312,6 +317,7 @@ static void x64_lower_constant(struct x64_isel *isel, const struct ir_inst *inst
 static void x64_lower_copy(struct x64_isel *isel, const struct ir_inst *inst);
 static void x64_lower_runtime_call(struct x64_isel *isel, const char *name, const struct cg_operand *first, const struct cg_operand *second, const struct cg_operand *third);
 static void x64_emit_call(struct x64_isel *isel, const struct x64_call_request *request);
+static cg_reg x64_copy_address(struct x64_isel *isel, uint32_t slot, unsigned align);
 static void x64_store_stack_argument(struct x64_isel *isel, const struct x64_call_request *request, unsigned number, const struct x64_arg_loc *loc);
 static void x64_place_register_argument(struct x64_isel *isel, const struct x64_call_request *request, unsigned number, const struct x64_arg_loc *loc);
 static void x64_take_call_result(struct x64_isel *isel, const struct x64_call_request *request, const struct x64_call_layout *layout);
@@ -673,6 +679,52 @@ x64_note_use(
 		use_count[operand->u.vreg]++;
 }
 
+/* Returns whether an IR slot is aligned to more than the frame keeps, so its address is rounded up where it is used. */
+static int
+x64_slot_overaligned(
+	const struct x64_isel *isel,
+	uint32_t ir_slot)
+{
+	const struct ir_slot *slot;
+
+	/* A slot that has no place in the frame has no address to round. */
+	slot = ir_slot_at(isel->func, ir_slot);
+	if (slot->size == 0)
+		return 0;
+
+	/* Succeeded: whether the alignment is more than the frame keeps. */
+	return slot->align > X64_SLOT_ALIGN;
+}
+
+/*
+ * Returns the memory of an IR slot, through its address rounded up to its alignment when it is over-aligned.
+ *
+ * Such a slot has the alignment less 16 bytes more than its size, and its start is a multiple of 16, so the
+ * rounded address plus the size stays inside the slot.
+ */
+static struct cg_operand
+x64_slot_object(
+	struct x64_isel *isel,
+	uint32_t ir_slot)
+{
+	const struct ir_slot *slot;
+	cg_reg address;
+
+	/* A slot the frame aligns well enough is a constant offset from rbp. */
+	if (!x64_slot_overaligned(isel, ir_slot))
+		return cg_opd_slot((uint32_t)isel->slot_map[ir_slot], 0, 8);
+
+	/* The start of the slot, rounded up to the alignment. */
+	slot = ir_slot_at(isel->func, ir_slot);
+	address = x64_new_register(isel, X64_CLASS_GPR);
+	x64_emit2(isel, X64_LEA, cg_opd_reg(address, 8), cg_opd_slot((uint32_t)isel->slot_map[ir_slot], 0, 8));
+	x64_emit2(isel, X64_ADD, cg_opd_reg(address, 8), cg_opd_imm((int64_t)slot->align - 1, 8));
+	x64_emit2(isel, X64_AND, cg_opd_reg(address, 8), cg_opd_imm(-(int64_t)slot->align, 8));
+
+	/* Succeeded: the memory at the rounded address. */
+	return cg_opd_mem(address, CG_REG_NONE, 1, 0, 8);
+}
+
 /* Tells whether a definition can be folded into the address of the one load or store that uses it. */
 static int
 x64_foldable_address(
@@ -682,9 +734,9 @@ x64_foldable_address(
 	const struct ir_symbol *symbol;
 	int local;
 
-	/* The address of a slot is a constant offset from the frame. */
+	/* The address of a slot is a constant offset from the frame, unless the slot's address has to be rounded up. */
 	if (inst->op == IR_SLOTADDR)
-		return 1;
+		return !x64_slot_overaligned(isel, inst->slot);
 
 	/* Anything else must be the address of a defined, bound symbol that is not thread-local. */
 	if (inst->op != IR_GLOBALADDR)
@@ -849,12 +901,18 @@ x64_map_registers(
 	isel->f80_slot = zc_arena_alloc(isel->arena, register_total * sizeof(int32_t), sizeof(int32_t));
 	isel->slot_map = zc_arena_alloc(isel->arena, ((size_t)slot_count + 1) * sizeof(int32_t), sizeof(int32_t));
 
-	/* Creates the frame slots first and in order, so that IR slot n is machine slot n. */
+	/*
+	 * Creates the frame slots first and in order, so that IR slot n is machine slot n.  A slot aligned to more than
+	 * the frame keeps gets room to round its address up to the alignment.
+	 */
 	for (slot_number = 0;
 	     slot_number < slot_count;
 	     slot_number++) {
 		ir_slot = ir_slot_at(func, slot_number);
-		isel->slot_map[slot_number] = (int32_t)cg_slot_new(isel->out, ir_slot->size, ir_slot->align);
+		if (x64_slot_overaligned(isel, slot_number))
+			isel->slot_map[slot_number] = (int32_t)cg_slot_new(isel->out, ir_slot->size + ir_slot->align - X64_SLOT_ALIGN, X64_SLOT_ALIGN);
+		else
+			isel->slot_map[slot_number] = (int32_t)cg_slot_new(isel->out, ir_slot->size, ir_slot->align);
 	}
 
 	/* The registers fill a by-value aggregate parameter's slot eight bytes at a time, so the slot must be a multiple of eight. */
@@ -982,7 +1040,7 @@ x64_lower_entry(
 
 		if (param->type == IR_BLK) {
 			/* An aggregate in registers is rebuilt in its slot, an eightbyte at a time. */
-			object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 8);
+			object = x64_slot_object(isel, param->slot);
 			for (part_number = 0;
 			     part_number < loc->part_count;
 			     part_number++)
@@ -1009,7 +1067,7 @@ x64_lower_entry(
 
 		if (param->type == IR_BLK) {
 			/* An aggregate parameter is rebuilt in its slot. */
-			object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 8);
+			object = x64_slot_object(isel, param->slot);
 			x64_copy_memory(isel, &object, &source, param->agg->size);
 		} else if (param->type == IR_F80) {
 			/* A long double parameter always comes on the stack; it is copied to its slot. */
@@ -1094,7 +1152,7 @@ x64_lower_entry_ms(
 			x64_emit2(isel, X64_MOV, cg_opd_reg(pointers[number], 8), cg_opd_reg(loc->parts[0].reg, 8));
 		} else if (param->type == IR_BLK) {
 			/* An aggregate of 1, 2, 4 or 8 bytes is rebuilt in its slot from the register. */
-			object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 8);
+			object = x64_slot_object(isel, param->slot);
 			x64_store_part(isel, &object, &loc->parts[0], loc->parts[0].reg);
 		} else {
 			/* A scalar goes to its virtual register. */
@@ -1121,13 +1179,13 @@ x64_lower_entry_ms(
 				x64_emit2(isel, X64_MOV, cg_opd_reg(pointers[number], 8), source);
 			}
 
-			object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 8);
+			object = x64_slot_object(isel, param->slot);
 			pointer = cg_opd_mem(pointers[number], CG_REG_NONE, 1, 0, 8);
 			x64_copy_memory(isel, &object, &pointer, param->agg->size);
 		} else if (!loc->on_stack) {
 			continue;
 		} else if (param->type == IR_BLK) {
-			object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 8);
+			object = x64_slot_object(isel, param->slot);
 			x64_copy_memory(isel, &object, &source, param->agg->size);
 		} else {
 			size = ir_type_size(param->type);
@@ -1187,6 +1245,7 @@ x64_lower_inst(
 	const struct ir_inst *next)
 {
 	const struct ir_inst *branch;
+	const struct ir_slot *ir_slot;
 	struct cg_operand destination;
 	struct cg_operand source;
 	cg_reg result;
@@ -1206,10 +1265,15 @@ x64_lower_inst(
 		break;
 
 	case IR_SLOTADDR:
-		/* An address folded into its load or store makes no instruction. */
+		/* An address folded into its load or store makes no instruction; that of an over-aligned slot is rounded up. */
 		if (isel->folded_address[inst->result] == NULL) {
 			result = isel->vreg_map[inst->result];
 			x64_emit2(isel, X64_LEA, cg_opd_reg(result, 8), cg_opd_slot((uint32_t)isel->slot_map[inst->slot], 0, 8));
+			if (x64_slot_overaligned(isel, inst->slot)) {
+				ir_slot = ir_slot_at(isel->func, inst->slot);
+				x64_emit2(isel, X64_ADD, cg_opd_reg(result, 8), cg_opd_imm((int64_t)ir_slot->align - 1, 8));
+				x64_emit2(isel, X64_AND, cg_opd_reg(result, 8), cg_opd_imm(-(int64_t)ir_slot->align, 8));
+			}
 		}
 		break;
 
@@ -3105,6 +3169,29 @@ x64_take_call_result(
 	x64_copy_value(isel, request->ret_type, request->result, &source);
 }
 
+/*
+ * Returns a new register holding the address of the copy of an aggregate passed by address.  A copy aligned to more
+ * than the 16 bytes the frame keeps has the alignment less 16 bytes more room, and its address is rounded up.
+ */
+static cg_reg
+x64_copy_address(
+	struct x64_isel *isel,
+	uint32_t slot,
+	unsigned align)
+{
+	cg_reg address;
+
+	address = x64_new_register(isel, X64_CLASS_GPR);
+	x64_emit2(isel, X64_LEA, cg_opd_reg(address, 8), cg_opd_slot(slot, 0, 8));
+	if (align > 16) {
+		x64_emit2(isel, X64_ADD, cg_opd_reg(address, 8), cg_opd_imm((int64_t)align - 1, 8));
+		x64_emit2(isel, X64_AND, cg_opd_reg(address, 8), cg_opd_imm(-(int64_t)align, 8));
+	}
+
+	/* Succeeded: the register of the address. */
+	return address;
+}
+
 /* Lowers one call: arguments, the call instruction and the result. */
 static void
 x64_emit_call(
@@ -3122,6 +3209,7 @@ x64_emit_call(
 	cg_reg saved_stack;
 	unsigned number;
 	unsigned passes_al;
+	unsigned align;
 	uint64_t packed;
 
 	/* Places the arguments and the result by the calling convention. */
@@ -3134,7 +3222,10 @@ x64_emit_call(
 	if (layout.stack_bytes > isel->max_call_stack)
 		isel->max_call_stack = layout.stack_bytes;
 
-	/* An aggregate passed by address is copied into a slot of the frame first, since the copy may call memcpy. */
+	/*
+	 * An aggregate passed by address is copied into a slot of the frame first, since the copy may call memcpy.  The
+	 * callee may rely on the aggregate's alignment, so a copy aligned to more than 16 bytes gets room to round up.
+	 */
 	if (request->ms_abi) {
 		copy_slots = zc_arena_alloc(isel->arena, ((size_t)request->arg_count + 1) * sizeof(int64_t), sizeof(int64_t));
 		for (number = 0;
@@ -3144,8 +3235,11 @@ x64_emit_call(
 			if (!layout.args[number].by_reference)
 				continue;
 
-			copy_slots[number] = (int64_t)cg_slot_new(isel->out, (unsigned)request->aggs[number]->size, 16);
+			align = request->aggs[number]->align;
+			copy_slots[number] = (int64_t)cg_slot_new(isel->out, (unsigned)request->aggs[number]->size + (align > 16 ? align - 16 : 0), 16);
 			copy = cg_opd_slot((uint32_t)copy_slots[number], 0, 8);
+			if (align > 16)
+				copy = cg_opd_mem(x64_copy_address(isel, (uint32_t)copy_slots[number], align), CG_REG_NONE, 1, 0, 8);
 			x64_copy_memory(isel, &copy, &request->values[number], request->aggs[number]->size);
 		}
 	}
@@ -3177,8 +3271,7 @@ x64_emit_call(
 
 		if (loc->by_reference) {
 			/* The address of the copy takes the 8 bytes of its slot. */
-			address = x64_new_register(isel, X64_CLASS_GPR);
-			x64_emit2(isel, X64_LEA, cg_opd_reg(address, 8), cg_opd_slot((uint32_t)copy_slots[number], 0, 8));
+			address = x64_copy_address(isel, (uint32_t)copy_slots[number], request->aggs[number]->align);
 			x64_emit2(isel, X64_MOV, cg_opd_mem(X64_RSP, CG_REG_NONE, 1, (int64_t)loc->stack_offset, 8), cg_opd_reg(address, 8));
 		} else {
 			x64_store_stack_argument(isel, request, number, loc);
@@ -3196,6 +3289,12 @@ x64_emit_call(
 		loc = &layout.args[number];
 		if (loc->on_stack)
 			continue;
+
+		if (loc->by_reference && request->aggs[number]->align > 16) {
+			address = x64_copy_address(isel, (uint32_t)copy_slots[number], request->aggs[number]->align);
+			x64_emit2(isel, X64_MOV, cg_opd_reg(loc->parts[0].reg, 8), cg_opd_reg(address, 8));
+			continue;
+		}
 
 		if (loc->by_reference) {
 			x64_emit2(isel, X64_LEA, cg_opd_reg(loc->parts[0].reg, 8), cg_opd_slot((uint32_t)copy_slots[number], 0, 8));

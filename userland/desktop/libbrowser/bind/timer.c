@@ -269,6 +269,33 @@ bind_window_advance_time(
 }
 
 /*
+ * Tells the window, and the frames nested in its document, the size of the
+ * screen in CSS pixels (bind_window_set_screen).
+ */
+void
+bind_window_set_screen_tree(
+	struct bind_window *window,
+	int width,
+	int height)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+
+	/* The window's own. */
+	bind_window_set_screen(window, width, height);
+
+	/* The frames' documents, to the depth the timers go to. */
+	if (window->document == NULL || window->context_depth >= 64U)
+		return;
+	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child != NULL && !child->detached)
+			bind_window_set_screen_tree(child, width, height);
+	}
+}
+
+/*
  * Runs the timers due at the window's time, earliest first, each
  * followed by a microtask checkpoint.  Returns 0, or ENOMEM.
  */
@@ -688,6 +715,59 @@ bind_rendering_request(
 	return 0;
 }
 
+/*
+ * Asks for a rendering update for a scroll: as bind_rendering_request does, but when no update has run since the
+ * last present the update is due at once instead of with the next present, so that what the scroll brought into
+ * view (the IntersectionObservers' entries) is not held for a frame.  Still one update for each present.
+ */
+int
+bind_rendering_request_prompt(
+	struct bind_window *window)
+{
+	struct bind_timer *timer;
+	uint64_t presented;
+	size_t index;
+	int counted;
+	int status;
+
+	/* Asked for as usual. */
+	status = bind_rendering_request(window);
+	if (status != 0 || window->detached)
+		return status;
+
+	/* A child document's update comes after its parent's (its layout is measured there), with the present. */
+	if (bind_window_frame_parent(window) != NULL)
+		return 0;
+
+	/* Only where frames are counted, after the first present, and when this present has had no update yet. */
+	counted = 0;
+	presented = 0;
+	if (window->host.frame_count != NULL)
+		counted = window->host.frame_count(window->host.context, &presented);
+	if (!counted || presented < 1U)
+		return 0;
+	if (window->rendered_known && window->rendered_present >= presented)
+		return 0;
+
+	/*
+	 * The update's own frame is due now, and the update takes the animation frame callbacks that wait for the next present
+	 * too (also those asked for before it runs), before the observers, as an update does.
+	 */
+	for (index = 0; index < window->timers.count; index++) {
+		timer = wb_vector_at(&window->timers, index);
+		if (timer->id != 0U || !timer->animation || timer->callback != VM_VALUE_EMPTY || timer->frame == 0U)
+			continue;
+		timer->frame = presented;
+		timer->due = window->now;
+		window->prompted = 1;
+		window->prompted_present = presented;
+		break;
+	}
+
+	/* Succeeded: the update runs in the next round of the timers. */
+	return 0;
+}
+
 /* Asks the document's Content-Security-Policies whether a string may be made into code by a timer; a report-only policy reports and allows it. */
 static int
 timer_string_allowed(
@@ -985,6 +1065,7 @@ timer_run_frame(
 	struct bind_timer copy;
 	uint64_t steps_from;
 	uint64_t steps_to;
+	uint64_t presented;
 	size_t index;
 	size_t kept;
 	void *unit;
@@ -992,6 +1073,7 @@ timer_run_frame(
 	int eligible;
 	int stopped;
 	int kept_any;
+	int counted;
 	int status;
 
 	/* A frame inside a frame's callbacks runs on its own, without a second update. */
@@ -1003,6 +1085,16 @@ timer_run_frame(
 		status = timer_run(window, &copy);
 		bind_unit_end(unit);
 		return status;
+	}
+
+	/* Notes the present this update follows: a scroll's update that comes before the next present need not wait for it. */
+	counted = 0;
+	presented = 0;
+	if (window->host.frame_count != NULL)
+		counted = window->host.frame_count(window->host.context, &presented);
+	if (counted) {
+		window->rendered_present = presented;
+		window->rendered_known = 1;
 	}
 
 	/*
@@ -1065,6 +1157,7 @@ timer_run_frame(
 		kept++;
 	}
 	window->timers.count = kept;
+	window->prompted = 0;
 	qsort(window->frame_callbacks.items, window->frame_callbacks.count, sizeof(struct bind_timer), timer_compare_sequence);
 
 	/* The update that was asked for is this one (unless another one's frame is still queued). */
@@ -1221,6 +1314,10 @@ timer_waits_frame(
 	if (!counted)
 		return 0;
 	if (presented >= timer->frame)
+		return 0;
+
+	/* The update brought forward takes the callbacks of the next present too. */
+	if (window->prompted && window->prompted_present == presented && timer->frame == presented + 1U)
 		return 0;
 
 	/* Succeeded: still waiting. */

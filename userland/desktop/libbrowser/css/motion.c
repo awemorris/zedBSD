@@ -141,7 +141,10 @@ struct motion_channel {
  * long it had run when it was paused (-1 while it runs), the time it ends (infinity for an endless one), the channels its keyframes
  * give a value now (a bit each), whether it is not paused and its time is not out (timed), and whether the page is to ask for frames
  * for it (live): its values move, it is timed.  One that began since the last frame is pending: its start follows the clock until the
- * next frame fixes it, and it asks for that frame.  A clock with no name has no animation.
+ * next frame fixes it, and it asks for that frame.  A clock with no name has no animation.  The time into the animation the last
+ * computation of the style showed is kept (shown); one that is timed but asks for no frames (its values only turn) is still: it
+ * shows the time it had when it became so (still_at) at every computation from then on, so that its style does not depend on
+ * when it is computed again.
  */
 struct motion_clock {
 	uint16_t *name;
@@ -149,25 +152,44 @@ struct motion_clock {
 	double start;
 	double held;
 	double end;
+	double shown;
+	double still_at;
 	int mask;
 	int timed;
 	int live;
+	int pending;
+	int still;
+};
+
+/*
+ * The last change of the cascade's value of a property the page's script moves: the value before it (a copy), when its transition
+ * started (seconds of the clock; it follows the clock while pending, until the next frame fixes it), how long it lasts from then
+ * (delay and duration) and the number that tells it from the other changes.
+ */
+struct motion_script {
+	uint16_t *from;
+	size_t from_length;
+	double start;
+	double span;
+	uint32_t serial;
 	int pending;
 };
 
 /*
  * The element's record.  The animations' clocks, one for each name of the style's animation-name (anim_count of them, in its order),
  * the channels any of them gives a value now (anim_mask), and whether the style asked for animations in the computation under way
- * (anim_seen).
+ * (anim_seen).  zoom is the zoom of the document its values were taken under (css_style.zoom_base; 0 before the first).
  */
 struct motion_record {
 	struct dom_element *element;
 	uint32_t born;
+	float zoom;
 	struct motion_channel channel[MOTION_CHANNELS_ALL];
 	struct motion_clock anim[CSS_ANIMATIONS];
 	int anim_count;
 	int anim_mask;
 	int anim_seen;
+	struct motion_script script[CSS_MOTION_SCRIPTS];
 };
 
 /* The table: open addressing on the element's address (a power of two of slots), a removal moving the ones behind it back. */
@@ -178,6 +200,7 @@ struct css_motions {
 	double (*clock)(void *context);
 	void *clock_context;
 	uint32_t epoch;
+	uint32_t serial;
 };
 
 /* The transition a style asks of a property: the item of its lists that belongs to it. */
@@ -263,7 +286,26 @@ motion_record_free(
 	}
 	for (index = 0; index < record->anim_count; index++)
 		free(record->anim[index].name);
+	for (index = 0; index < CSS_MOTION_SCRIPTS; index++)
+		free(record->script[index].from);
 	free(record);
+}
+
+/* Whether any change a record keeps of a property the script moves still has its transition to run, or waits for its first frame. */
+static int
+motion_script_live(
+	const struct motion_record *record,
+	double now)
+{
+	const struct motion_script *script;
+	int index;
+
+	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
+		script = &record->script[index];
+		if (script->serial != 0U && (script->pending || now - script->start < script->span))
+			return 1;
+	}
+	return 0;
 }
 
 /* The value of a property in a style (borrowing its functions). */
@@ -1175,6 +1217,117 @@ motion_channel_apply(
 	return motion_put(intern, style, kind, &from);
 }
 
+/* Scales the pixels of a length (a percentage's added pixels too). */
+static void
+motion_scale_length(
+	struct css_length *length,
+	float ratio)
+{
+	if (length->unit == CSS_UNIT_PX)
+		length->value *= ratio;
+	else if (length->unit == CSS_UNIT_PERCENT)
+		length->offset *= ratio;
+}
+
+/*
+ * Scales the pixels of a value the table owns (the functions are copied, and scaled in the copy): the lengths, the translations
+ * of the functions and of a matrix, and the distance of a perspective.  ENOMEM leaves the value as it was.
+ */
+static int
+motion_scale(
+	int channel,
+	struct motion_value *value,
+	float ratio)
+{
+	struct css_transform_op *ops;
+	int index;
+
+	switch (channel) {
+	case CSS_MOTION_TRANSFORM:
+		if (value->count <= 0)
+			return 0;
+		ops = malloc((size_t)value->count * sizeof(*ops));
+		if (ops == NULL)
+			return ENOMEM;
+		memcpy(ops, value->ops, (size_t)value->count * sizeof(*ops));
+		for (index = 0; index < value->count; index++) {
+			switch (ops[index].kind) {
+			case CSS_TRANSFORM_TRANSLATE:
+				motion_scale_length(&ops[index].length[0], ratio);
+				motion_scale_length(&ops[index].length[1], ratio);
+				ops[index].number[0] *= ratio;
+				break;
+			case CSS_TRANSFORM_MATRIX:
+				ops[index].number[4] *= ratio;
+				ops[index].number[5] *= ratio;
+				break;
+			case CSS_TRANSFORM_PERSPECTIVE:
+				ops[index].number[0] *= ratio;
+				break;
+			default:
+				break;
+			}
+		}
+		free((void *)value->ops);
+		value->ops = ops;
+		break;
+	case CSS_MOTION_TRANSLATE:
+		motion_scale_length(&value->translate[0], ratio);
+		motion_scale_length(&value->translate[1], ratio);
+		value->translate_z *= ratio;
+		break;
+	case CSS_MOTION_SCALE:
+	case MOTION_OPACITY:
+		break;
+	default:
+		motion_scale_length(&value->length, ratio);
+		break;
+	}
+	return 0;
+}
+
+/*
+ * The document's zoom changed since an element's record took its values (a device pixel for a CSS pixel is another): its
+ * lengths were scaled, not changed.  Each value the cascade gave last becomes the one it gives now, so that no transition starts,
+ * and a transition that runs goes on to the value the cascade gives now from its first value scaled (the same CSS pixels), at
+ * the time it had.  One that can no longer move there (the same computation changed the value to auto) ends.
+ */
+static int
+motion_rezoom(
+	struct motion_record *record,
+	const struct css_style *style,
+	float ratio)
+{
+	struct motion_channel *channel;
+	struct motion_value base;
+	int kind;
+	int error;
+
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		channel = &record->channel[kind];
+		if (!channel->has_last || channel->animated)
+			continue;
+		motion_get(style, kind, &base);
+		error = motion_keep(&channel->last, &base);
+		if (error != 0)
+			return error;
+		if (channel->run == NULL)
+			continue;
+		error = motion_scale(kind, &channel->run->from, ratio);
+		if (error != 0)
+			return error;
+		if (!motion_interpolable(kind, &channel->run->from, &base)) {
+			motion_run_free(channel->run);
+			channel->run = NULL;
+			continue;
+		}
+		error = motion_keep(&channel->run->to, &base);
+		if (error != 0)
+			return error;
+	}
+	return 0;
+}
+
 /*
  * Starts, runs and ends the transitions of an element's style, which the cascade just computed.  An element is looked at once it
  * has a transition (a duration or a delay that makes a positive time) for one of the properties or an animation that gives values;
@@ -1199,6 +1352,13 @@ css_motions_apply(
 	record = motion_find(motions, element);
 	if (record == NULL && style->transition_duration == NULL && style->transition_delay == NULL)
 		return 0;
+
+	/* A new zoom of the document scales the values, which is no change of them. */
+	if (record != NULL && record->zoom > 0.0f && style->zoom_base > 0.0f && record->zoom != style->zoom_base) {
+		error = motion_rezoom(record, style, style->zoom_base / record->zoom);
+		if (error != 0)
+			return error;
+	}
 	now = motion_now(motions);
 	motion_items(style, items);
 	any = 0;
@@ -1220,6 +1380,7 @@ css_motions_apply(
 	}
 	if (record == NULL)
 		return 0;
+	record->zoom = style->zoom_base;
 
 	/* An animation the style no longer asks for is forgotten (a new one with the same name begins again). */
 	if (!record->anim_seen && record->anim_count > 0) {
@@ -1232,7 +1393,7 @@ css_motions_apply(
 	if (!any && !record->anim_seen) {
 		for (kind = 0; kind < MOTION_CHANNELS_ALL && record->channel[kind].run == NULL; kind++)
 			;
-		if (kind == MOTION_CHANNELS_ALL)
+		if (kind == MOTION_CHANNELS_ALL && !motion_script_live(record, now))
 			motion_remove_slot(motions, motion_find_slot(motions, element));
 	} else {
 		record->anim_seen = 0;
@@ -1449,6 +1610,11 @@ css_motions_running(
 			if (motions->slots[index]->channel[kind].run != NULL)
 				return 1;
 		}
+		/* A change of a property the script moves waits for a frame to start its transition. */
+		for (kind = 0; kind < CSS_MOTION_SCRIPTS; kind++) {
+			if (motions->slots[index]->script[kind].pending)
+				return 1;
+		}
 	}
 	return 0;
 }
@@ -1622,6 +1788,14 @@ css_motions_animation_progress(
 	ended = time >= span;
 	clock->end = clock->start + (double)animation->delay + span;
 	clock->timed = !animation->paused && !ended;
+
+	/* A still clock shows the time it became still at, whenever the style is computed. */
+	if (clock->timed && clock->still)
+		time = clock->still_at;
+
+	/* The time shown, for the clock to become still at. */
+	clock->shown = time;
+
 	if (time < 0.0) {
 		/* Before its delay. */
 		if (!animation->backwards)
@@ -1683,6 +1857,103 @@ css_motions_animation_elapsed(
 }
 
 /*
+ * Notes a change of the cascade's value of a property the page's script moves (its number, below CSS_MOTION_SCRIPTS): the value
+ * before it and how long its transition lasts from its start.  It starts at the next frame, as a transition of the table does.  Gives
+ * ENOMEM, keeping nothing of it, when it cannot be kept.
+ */
+int
+css_motions_script_change(
+	struct css_motions *motions,
+	struct dom_element *element,
+	int property,
+	const uint16_t *from,
+	size_t length,
+	double span)
+{
+	struct motion_record *record;
+	struct motion_script *script;
+	uint16_t *copy;
+
+	if (property < 0 || property >= CSS_MOTION_SCRIPTS)
+		return 0;
+	copy = malloc((length != 0U ? length : 1U) * sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	if (length != 0U)
+		memcpy(copy, from, length * sizeof(*copy));
+	record = motion_find(motions, element);
+	if (record == NULL) {
+		record = motion_add(motions, element);
+		if (record == NULL) {
+			free(copy);
+			return ENOMEM;
+		}
+	}
+	script = &record->script[property];
+	free(script->from);
+	script->from = copy;
+	script->from_length = length;
+	script->start = motion_now(motions);
+	script->span = span;
+	script->pending = 1;
+	motions->serial++;
+	if (motions->serial == 0U)
+		motions->serial = 1U;
+	script->serial = motions->serial;
+	return 0;
+}
+
+/* Ends the changes the table keeps of the properties of a mask (a bit each) of an element: their transitions are cancelled (the properties left its transition list). */
+void
+css_motions_script_cancel(
+	struct css_motions *motions,
+	const struct dom_element *element,
+	int mask)
+{
+	struct motion_record *record;
+	int index;
+
+	if (motions == NULL || mask == 0)
+		return;
+	record = motion_find(motions, element);
+	if (record == NULL)
+		return;
+	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
+		if ((mask & (1 << index)) != 0) {
+			record->script[index].serial = 0U;
+			record->script[index].pending = 0;
+		}
+	}
+}
+
+/* Gives the last change the table keeps of a property the script moves of an element (css_motions_script_change); 0 when it keeps none. */
+int
+css_motions_script_find(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int property,
+	uint32_t *serial,
+	double *elapsed,
+	const uint16_t **from,
+	size_t *length)
+{
+	const struct motion_record *record;
+	const struct motion_script *script;
+
+	if (motions == NULL || property < 0 || property >= CSS_MOTION_SCRIPTS)
+		return 0;
+	record = motion_find(motions, element);
+	if (record == NULL || record->script[property].serial == 0U)
+		return 0;
+	script = &record->script[property];
+	*serial = script->serial;
+	*elapsed = script->pending ? 0.0 : motion_now(motions) - script->start;
+	*from = script->from;
+	*length = script->from_length;
+	return 1;
+}
+
+/*
  * Tells the table what an element's animation (the index of its name) does to the style the cascade is computing (after
  * css_motions_animation_progress): the channels (a bit for each of transform, translate, scale, opacity and the lengths, the bit of a
  * channel css_motion_channel names) it gives a value now, and whether the values its keyframes give change over its time (the page then
@@ -1707,6 +1978,16 @@ css_motions_animation_apply(
 		return;
 	clock->mask = mask;
 	clock->live = clock->timed && (moves || clock->pending);
+
+	/* Timed with no frames asked (past its delay), it stays at the time it shows now; it moves again when it asks for them. */
+	if (!clock->timed || moves || clock->pending) {
+		clock->still = 0;
+	} else if (!clock->still && clock->shown >= 0.0) {
+		clock->still = 1;
+		clock->still_at = clock->shown;
+	}
+
+	/* The channels the element's animations give. */
 	record->anim_mask |= mask;
 }
 
@@ -1735,6 +2016,12 @@ css_motions_start_pending(
 			if (run != NULL && run->pending) {
 				run->pending = 0;
 				run->start = now;
+			}
+		}
+		for (kind = 0; kind < CSS_MOTION_SCRIPTS; kind++) {
+			if (record->script[kind].pending) {
+				record->script[kind].pending = 0;
+				record->script[kind].start = now;
 			}
 		}
 		for (kind = 0; kind < record->anim_count; kind++) {

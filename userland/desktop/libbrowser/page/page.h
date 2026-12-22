@@ -214,7 +214,8 @@ struct page_cache_counts {
  * viewport_width and viewport_height its size, with which a script's
  * question lays the page out when it changed, and dark its color scheme
  * (nonzero for the dark one, prefers-color-scheme); scroll_x and scroll_y are
- * how far the view is scrolled, in CSS pixels.  scroll_requested says a
+ * how far the view is scrolled, in device pixels (the layout's; a script
+ * sees them divided by device_scale).  scroll_requested says a
  * script moved them, which the view takes as its scroll.
  * layout_serial counts the layouts; box_index (box_index_capacity slots,
  * open addressing by the node) finds each node's first box of the layout
@@ -269,7 +270,7 @@ struct page_remote_response {
  * document loaded (page_remote_loaded); remote_close ends it (the iframe
  * left its document, shows a document of the page's agent again, or the
  * page is put away); remote_frame gives the number of its frame item,
- * told the size the page lays it out at (on any of the page's threads, the
+ * told the size the page lays it out at and the zoom it is under (on any of the page's threads, the
  * style thread's too; 0: none).  The calls that change it are made with the
  * page's tasks held.
  */
@@ -279,7 +280,7 @@ struct page_frame_calls {
 	void (*ring)(void *context, void *runner);
 	int (*remote_load)(void *context, struct page *page, struct dom_element *element, const struct page_remote_response *response);
 	void (*remote_close)(void *context, struct dom_element *element);
-	uint64_t (*remote_frame)(void *context, const struct dom_element *element, int width, int height);
+	uint64_t (*remote_frame)(void *context, const struct dom_element *element, int width, int height, float zoom);
 	const struct bind_remote_calls *remote;
 	/* Has the frames of other agents some iframes show fire beforeunload, all at once, and waits up to milliseconds for them (the view's agent held). */
 	void (*remote_before_unload)(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
@@ -471,6 +472,22 @@ struct page {
 	/* How many of those are not decoded yet (queued or being decoded), and how many are decoded and not taken in yet, read and written under the decode threads' lock (images.c). */
 	size_t images_running;
 	size_t images_done;
+	/*
+	 * The tiers of the images (images.c): the number of the display list the images were last found in, the scroll and the
+	 * direction (1: down) the tiers were last made for, whether they are to be made again, whether bodies may be held undecoded
+	 * (the window's view sets it; the other pages decode every picture), whether a picture decoded in place changed its size and
+	 * the layout is to follow, how many bodies are held undecoded,
+	 * and how many near pictures' jobs are queued or running and the pixels they will have (the page's thread alone counts them).
+	 */
+	uint32_t images_note;
+	double images_tier_scroll;
+	int images_scroll_down;
+	int images_tiers_dirty;
+	int images_defer;
+	int images_late;
+	size_t images_held;
+	size_t images_near_running;
+	size_t images_near_bytes;
 	/* How many pictures got their pixels in a bitmap the layout had the size of (images.c), and the count when the display list was last made. */
 	uint32_t images_pixels_generation;
 	uint32_t painted_images_pixels;
@@ -701,6 +718,9 @@ struct page {
 	int (*yield)(void *context);
 	void *yield_context;
 	int settling;
+	/* The time the page's scripts had read when it was first settled (its load, however long it took): a settle's budget counts from there. */
+	int settle_based;
+	double settle_base;
 	uint32_t layout_serial;
 	struct page_box_slot *box_index;
 	size_t box_index_capacity;
@@ -708,6 +728,7 @@ struct page {
 	/* The view transition (transition.c): its state, whether there is one, and the counts that tell the layout it changed. */
 	struct layout_transition transition;
 	int transition_on;
+	/* Advanced whenever anything a layout reads of the view transition changes, before the next layout: a layout kept or reused across the same generation relies on it. */
 	uint32_t transition_generation;
 	uint32_t laid_out_transition;
 	/* Whether a view transition is active and its types (for :active-view-transition; the style engines are told). */
@@ -940,6 +961,7 @@ int page_set_time(struct page *page, double now);
 void page_advance_time(struct page *page, double now);
 int page_next_timer(const struct page *page, double *due);
 int page_settle(struct page *page, double budget);
+double page_settle_limit(struct page *page, double budget);
 int page_needs_layout(struct page *page);
 
 /* The user's input and the focus (input.c). */
@@ -1069,6 +1091,8 @@ int page_net_result(const struct net_request *request, const unsigned char **byt
 const char *page_net_reason(const struct net_request *request);
 int page_load_images(struct page *page);
 void page_images_lazy_check(struct page *page);
+void page_images_note_list(struct page *page);
+void page_images_tiers_check(struct page *page);
 void page_set_viewport(struct page *page, int width, int height);
 /* Tells the page the device pixels in a CSS pixel (its lengths are laid out in them, its scripts see the viewport divided by it). */
 void page_set_device_scale(struct page *page, double scale);
@@ -1078,6 +1102,7 @@ void page_set_screen(struct page *page, int width, int height);
 void page_set_fonts(struct page *page, const struct text_font_paths *paths);
 void page_set_font_companions(struct page *page, const struct text_font_companions *companions);
 void page_set_frames_presented(struct page *page, int presented);
+void page_set_images_defer(struct page *page, int defer);
 void page_set_yield(struct page *page, int (*yield)(void *context), void *context);
 int page_yield(void *context);
 void page_frame_presented(struct page *page);
@@ -1133,6 +1158,7 @@ void page_view_transition_time(void *context, double milliseconds);
 /* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
 int page_animation_tick(void *context);
 int page_animation_elapsed(void *context, struct dom_element *element, int index, double *elapsed);
+int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 int page_view_transition_names(void *context, struct wb_units *units);
 void page_view_transition_style(void *context, int pseudo, const struct vm_string *name, const char *text);
@@ -1155,9 +1181,11 @@ void page_scroll_clamp(double *value, double low, double high);
 int page_scroll_wheel(struct page *page, int x, int y, double delta_x, double delta_y);
 /*
  * A scroller the person moves (an element or a frame's document): where it is scrolled (x, y), how far it goes
- * (low_x..high_x, low_y..high_y, from the scroll origin) and the size it shows (width, height), in the page's pixels.
+ * (low_x..high_x, low_y..high_y, from the scroll origin) and the size it shows (width, height), in the page's pixels;
+ * zoom is how many of them an element's own scroll (CSS pixels of its document) counts for (0: not an element's).
  */
 struct page_scroll_state {
+	double zoom;
 	double x;
 	double y;
 	double low_x;
@@ -1214,6 +1242,7 @@ struct page_svg_paint {
 uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
 uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_has_references(const struct dom_element *svg);
+int page_svg_clip_shape(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
 const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
@@ -1234,12 +1263,14 @@ int page_image_parsed(void *context, struct dom_element *element);
 void page_canvas_changed(void *context, struct dom_element *element, int resized);
 int page_paint_pixels_only(const struct page *page);
 void page_paint_pixels_taken(struct page *page);
+int page_paint_pixels_follow(const struct page *page);
 void page_paint_pixels_same(struct page *page);
 const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *element, unsigned *flags);
 struct text_system *page_text_system(void *context);
 int page_images_checkpoint(struct page *page);
 int page_images_waiting(const struct page *page);
 int page_images_pending(const struct page *page);
+int page_images_decoding(const struct page *page);
 int page_images_ready(const struct page *page);
 
 /* The media of <video> and <audio> (media.c). */

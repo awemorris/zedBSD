@@ -99,6 +99,7 @@ static void test_elifdef(void);
 static void test_warning_directive(void);
 static void test_has_include(void);
 static void test_has_c_attribute(void);
+static void test_has_builtin(void);
 static void test_if_true_false(void);
 static void test_binary_constants(void);
 static void test_digit_separators(void);
@@ -800,6 +801,40 @@ test_has_c_attribute(void)
 	expect_if_error(PP_STD_C23, "__has_c_attribute(nodiscard");
 }
 
+/* Checks __has_builtin. */
+static void
+test_has_builtin(void)
+{
+	/* Builtin functions and the keywords that are used like functions give 1. */
+	expect_if(PP_STD_C23, "__has_builtin(__builtin_constant_p)", 1);
+	expect_if(PP_STD_C23, "__has_builtin(__atomic_load_n)", 1);
+	expect_if(PP_STD_C23, "__has_builtin(__builtin_offsetof)", 1);
+	expect_if(PP_STD_C23, "__has_builtin(__builtin_va_arg)", 1);
+
+	/* Other names, including the type __builtin_va_list, give 0. */
+	expect_if(PP_STD_C23, "__has_builtin(__builtin_clz)", 0);
+	expect_if(PP_STD_C23, "__has_builtin(__builtin_trap)", 0);
+	expect_if(PP_STD_C23, "__has_builtin(__builtin_va_list)", 0);
+	expect_if(PP_STD_C23, "__has_builtin(foo)", 0);
+
+	/* The operator counts as a defined name and can be guarded. */
+	expect_if(PP_STD_C23, "defined(__has_builtin) && __has_builtin(__builtin_expect)", 1);
+
+	/* It is known in every edition. */
+	expect_if(PP_STD_C89, "__has_builtin(__builtin_expect)", 1);
+	expect_if(PP_STD_C17, "__has_builtin(__builtin_expect)", 1);
+
+	/* The operand is one name that is not expanded. */
+	expect_standard(PP_STD_C23, "#define B __builtin_expect\n#if __has_builtin(B)\nT\n#else\nF\n#endif\n", "F", 0, 0);
+
+	/* Malformed uses are one error each. */
+	expect_if_error(PP_STD_C23, "__has_builtin");
+	expect_if_error(PP_STD_C23, "__has_builtin()");
+	expect_if_error(PP_STD_C23, "__has_builtin(1)");
+	expect_if_error(PP_STD_C23, "__has_builtin(a b)");
+	expect_if_error(PP_STD_C23, "__has_builtin(x");
+}
+
 /* Checks true and false in #if. */
 static void
 test_if_true_false(void)
@@ -1319,10 +1354,12 @@ test_c23_predefines(void)
 static void
 test_has_operators_in_ifdef(void)
 {
-	/* The three operators count as defined macros in every standard. */
+	/* The operators count as defined macros in every standard. */
 	expect_standard(PP_STD_C23, "#ifdef __has_c_attribute\nY\n#endif\n", "Y", 0, 0);
 	expect_standard(PP_STD_C23, "#ifdef __has_include\nY\n#endif\n", "Y", 0, 0);
 	expect_standard(PP_STD_C23, "#ifdef __has_embed\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C23, "#ifdef __has_builtin\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C89, "#if defined(__has_builtin)\nY\n#endif\n", "Y", 0, 0);
 	expect_standard(PP_STD_C23, "#ifndef __has_include\nN\n#else\nY\n#endif\n", "Y", 0, 0);
 	expect_standard(PP_STD_C17, "#ifdef __has_include\nY\n#endif\n", "Y", 0, 0);
 	expect_standard(PP_STD_C89, "#ifdef __has_c_attribute\nY\n#endif\n", "Y", 0, 0);
@@ -1621,6 +1658,7 @@ main(void)
 	test_warning_directive();
 	test_has_include();
 	test_has_c_attribute();
+	test_has_builtin();
 	test_if_true_false();
 	test_binary_constants();
 	test_digit_separators();

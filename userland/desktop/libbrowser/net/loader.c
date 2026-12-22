@@ -145,6 +145,12 @@ static int loader_send(struct net_request *request);
 static int loader_receive(struct net_request *request);
 static void loader_close(struct net_request *request);
 static void loader_retire(struct net_request *request);
+static int loader_shareable(const struct net_request *request);
+static struct net_request *loader_leader(struct net_request *request);
+static void loader_release_followers(struct net_request *leader, int how);
+static int loader_follow_over(const struct net_request *request, uint64_t now, uint64_t *until);
+static void loader_follow_check(struct net_loader *loader, uint64_t now);
+static int loader_answer_unkept(const struct net_http_caching *caching, int validating);
 static void loader_reap(struct net_loader *loader);
 static void loader_free(struct net_request *request);
 static int loader_retry(struct net_request *request);
@@ -1529,6 +1535,7 @@ loader_intake(
 			loader_h2_detach(request, 1);
 		loader_close(request);
 		loader_release_place(loader, request->key);
+		loader_release_followers(request, LOADER_FOLLOWERS_AGAIN);
 		loader_retire(request);
 	}
 
@@ -1580,6 +1587,9 @@ loader_tick(
 		if (!request->cancelled && request->state == LOADER_READY)
 			loader_end(request, 0);
 	}
+
+	/* Those waiting for another's answer that need not wait any more. */
+	loader_follow_check(loader, now);
 
 	/* The idle connections kept too long (HTTP/2 ones too), and the names whose addresses are old. */
 	loader_expire_idle(loader, now);
@@ -1812,11 +1822,20 @@ loader_timeout(
 	const struct net_request *request;
 	const struct loader_connection *kept;
 	uint64_t earliest;
+	uint64_t until;
 	uint64_t now;
 
-	/* The earliest deadline of a request that runs. */
+	/* The earliest deadline of a request that runs, or that waits for another's answer (loader_follow_over). */
 	earliest = LOADER_NEVER;
+	now = loader_clock();
 	for (request = loader->requests; request != NULL; request = request->next) {
+		if (!request->cancelled && request->state == LOADER_WAITING && request->awaits != NULL) {
+			if (loader_follow_over(request, now, &until))
+				return 0;
+			if (until < earliest)
+				earliest = until;
+			continue;
+		}
 		if (request->cancelled || request->state == LOADER_ENDED || request->state == LOADER_WAITING)
 			continue;
 		if (request->state == LOADER_READY || request->resume)
@@ -1870,6 +1889,7 @@ loader_begin(
 	struct loader_entry *entry;
 	struct loader_job *job;
 	struct loader_name *name;
+	struct net_request *leader;
 	struct wb_buffer url;
 	char host[256];
 	char port_text[16];
@@ -1887,6 +1907,15 @@ loader_begin(
 	int differs;
 	int error;
 	int port;
+	int held;
+
+	/* Whether the request held something of its place as it comes here (after a redirect or a retry; not new, nor after a wait). */
+	held = request->key[0] != '\0' && request->state != LOADER_WAITING;
+
+	/* Nothing of an exchange under way: not asked, no header lines heard. */
+	request->asked_at = 0;
+	request->heard = 0;
+	request->unkept = 0;
 
 	/* The place the request goes to, and when the request began (the first time only: a retry or a wait for a place keeps it). */
 	loader = request->loader;
@@ -1935,6 +1964,16 @@ loader_begin(
 		fresh = 0;
 	else
 		fresh = loader_cache_fresh(entry, now);
+
+	/*
+	 * The answer of the request this one waited for, just kept, is taken as it is (once), unless it is to be validated
+	 * each time (loader_answer_unkept lets those waiting go before the end for such an answer, as for one not kept).
+	 */
+	if (request->unshared == LOADER_UNSHARED_TAKE) {
+		if (entry != NULL && (mode == NET_CACHE_DEFAULT || mode == NET_CACHE_FORCE_CACHE) && !entry->no_cache && entry->max_age != 0)
+			fresh = 1;
+		request->unshared = LOADER_UNSHARED_ALONE;
+	}
 	if (fresh) {
 		error = loader_cache_answer(request, entry);
 		if (error != 0)
@@ -1944,9 +1983,32 @@ loader_begin(
 		return 0;
 	}
 
-	/* A stale entry with an ETag is revalidated, but not for a request that takes only what is kept. */
+	/* Nothing of a revalidation yet. */
 	request->validating = NULL;
 	request->revalidated = 0;
+
+	/*
+	 * Another request of the URL already going for an answer the cache may keep: this one waits for it and begins again
+	 * when that one ends (loader_release_followers).  What it waits for is urged when it waits for a place behind the others.
+	 */
+	leader = loader_leader(request);
+	if (leader != NULL) {
+		request->awaits = leader;
+		request->follow_since = now;
+		if (leader->speculative && !request->speculative) {
+			leader->speculative = 0;
+			if (leader->link != NULL)
+				loader_h2_reprioritize(leader);
+		}
+		loader_wait(request, 0);
+
+		/* What it held of the place (after a redirect, the kept connection it leaves idle) may go to one waiting for it. */
+		if (held)
+			loader_release_place(loader, request->key);
+		return 0;
+	}
+
+	/* A stale entry with an ETag is revalidated, but not for a request that takes only what is kept. */
 	if (entry != NULL && entry->etag.length != 0 && (mode == NET_CACHE_DEFAULT || mode == NET_CACHE_NO_CACHE))
 		request->validating = entry;
 
@@ -2672,6 +2734,7 @@ loader_send(
 	/* Succeeded: the request is sent over HTTP/1.1, and the response is read. */
 	request->timing.sent_us = wb_stats_now_us();
 	request->timing.protocol = LOADER_PROTOCOL_H1;
+	request->asked_at = loader_clock();
 	request->state = LOADER_RECEIVING;
 	request->wants = WB_OS_POLL_READABLE;
 	return 0;
@@ -2684,6 +2747,7 @@ loader_receive(
 {
 	unsigned char chunk[LOADER_CHUNK];
 	size_t received;
+	int headed;
 	int error;
 
 	/* Over TLS, or the socket. */
@@ -2731,7 +2795,12 @@ loader_receive(
 
 	/* A response its framing says is complete ends here, its connection kept when it may be. */
 	request->deadline = loader_clock() + LOADER_TIMEOUT;
+	headed = request->framing.headers_done;
 	net_http_framing_update(&request->framing, request->raw.data, request->raw.length);
+
+	/* The header lines, once whole, tell those waiting for the answer whether they may take it. */
+	if (!headed && request->framing.headers_done)
+		loader_heard(request, request->raw.data, request->framing.body_start);
 	if (request->framing.done) {
 		error = loader_finish(request);
 		return error;
@@ -2757,11 +2826,14 @@ loader_finish(
 	struct wb_buffer url_text;
 	struct wb_buffer merged;
 	struct wb_buffer old_headers;
+	struct wb_buffer old_text;
+	struct wb_buffer new_text;
 	struct net_url next;
 	char old_key[LOADER_KEY_MAX];
 	int64_t delta;
 	long number;
 	int differs;
+	int moved;
 	int recording;
 	int redirected;
 	int is_web;
@@ -2911,6 +2983,15 @@ loader_finish(
 	if (request->credentials == NET_CREDENTIALS_SAME_ORIGIN && !net_url_same_origin(&request->url, &next))
 		request->cookies_off = 1;
 
+	/* Whether the URL changes (not a redirect to itself). */
+	moved = 1;
+	wb_buffer_init(&old_text);
+	wb_buffer_init(&new_text);
+	if (net_url_serialize(&request->url, 1, &old_text) == 0 && net_url_serialize(&next, 1, &new_text) == 0)
+		moved = strcmp(wb_buffer_string(&old_text), wb_buffer_string(&new_text)) != 0;
+	wb_buffer_release(&old_text);
+	wb_buffer_release(&new_text);
+
 	/* The request starts again there, its times from the start; the place it held is given up, which another request may take. */
 	net_url_release(&request->url);
 	request->url = next;
@@ -2919,6 +3000,14 @@ loader_finish(
 	snprintf(old_key, sizeof(old_key), "%s", request->key);
 	request->state = LOADER_READY;
 	request->wants = 0;
+
+	/*
+	 * Those that waited for its answer at the old URL go there on their own, all at once (its answer, a redirect, is not
+	 * kept).  At a new URL the request may wait for another's answer again; redirected to itself, it goes on its own, or
+	 * the requests of the URL would each wait for the next in turn.
+	 */
+	loader_release_followers(request, LOADER_FOLLOWERS_ENDED);
+	request->unshared = moved ? LOADER_UNSHARED_NONE : LOADER_UNSHARED_ALONE;
 	error = loader_begin(request);
 	differs = strcmp(old_key, request->key);
 	if (differs != 0)
@@ -2999,14 +3088,29 @@ loader_end(
 {
 	const char *kept;
 	int opening;
+	int unreached;
 
 	/* Ended once. */
 	if (request->state == LOADER_ENDED || request->cancelled)
 		return;
 
-	/* Whether the request was opening an HTTP/2 connection that did not come to be: the requests waiting for it share its fate. */
-	opening = error != 0 && request->offer == NET_TLS_OFFER_H2 &&
+	/*
+	 * Whether the request failed before its connection was made, and whether it was opening an HTTP/2 connection that
+	 * did not come to be (the requests waiting for it share its fate).
+	 */
+	unreached = error != 0 &&
 	    (request->state == LOADER_RESOLVING || request->state == LOADER_CONNECTING || request->state == LOADER_HANDSHAKE);
+	opening = unreached && request->offer == NET_TLS_OFFER_H2;
+
+	/*
+	 * Whether those that waited for its answer fail as it did: its URL's place could not be reached (but not when the
+	 * place's requests go on without the HTTP/2 connection it opened: loader_h2_opener_failed), or was silent, or the
+	 * request failed with the one it waited for, or while the loader holds the releases (nothing may start then).
+	 */
+	if (opening && (loader_h2_origin(request->loader, request->key) == LOADER_PROTOCOL_H1 || loader_h2_usable(request->loader, request->key) != NULL))
+		unreached = 0;
+	unreached = unreached || error == ETIMEDOUT || request->unshared == LOADER_UNSHARED_FAILED;
+	unreached = error != 0 && (unreached || request->loader->hold_release != 0);
 
 	/* When the request ended, and how long its steps took. */
 	request->timing.finished_us = wb_stats_now_us();
@@ -3032,8 +3136,9 @@ loader_end(
 	if (opening)
 		loader_h2_opener_failed(request, error);
 
-	/* A request waiting for its place may go. */
+	/* A request waiting for its place may go, and so may those that waited for its answer. */
 	loader_release_place(request->loader, request->key);
+	loader_release_followers(request, unreached ? LOADER_FOLLOWERS_FAILED : LOADER_FOLLOWERS_ENDED);
 
 	/* Back to the caller. */
 	loader_retire(request);
@@ -3059,6 +3164,212 @@ loader_retire(
 	else
 		loader->ended = request;
 	loader->ended_last = request;
+}
+
+/*
+ * Tells whether a request may share another's answer through the cache: a
+ * GET without a body that reads and writes the cache by its freshness (or
+ * takes what is kept), and not of media (whose ranges the cache does not
+ * keep).
+ */
+static int
+loader_shareable(
+	const struct net_request *request)
+{
+	if (request->method != NULL && strcmp(request->method, "GET") != 0)
+		return 0;
+	if (request->has_body || !request->cache_read || !request->cache_write || request->kind == NET_FETCH_MEDIA)
+		return 0;
+	return request->cache_mode == NET_CACHE_DEFAULT || request->cache_mode == NET_CACHE_FORCE_CACHE;
+}
+
+/*
+ * Finds the request whose answer a request waits for: another one of the
+ * same URL (without its fragment), the same kind, the same header lines of
+ * the script's and the same use of cookies, which may share too, under way and not itself waiting for
+ * another's, nor with an answer the cache will not keep (unkept); NULL for none, and for one that goes on its own.  Only a
+ * request that waits for none is chosen, so the waits make trees, never a
+ * circle (one waited for may come to wait itself, as it begins again).
+ */
+static struct net_request *
+loader_leader(
+	struct net_request *request)
+{
+	struct net_request *other;
+	struct wb_buffer url;
+	struct wb_buffer text;
+	int same;
+
+	if (request->unshared != LOADER_UNSHARED_NONE || !loader_shareable(request))
+		return NULL;
+	wb_buffer_init(&url);
+	for (other = request->loader->requests; other != NULL; other = other->next) {
+		if (other == request || other->cancelled || other->retired || other->awaits != NULL || other->kind != request->kind)
+			continue;
+		if (other->state == LOADER_ENDED || other->state == LOADER_READY || other->unkept || other->cookies_off != request->cookies_off)
+			continue;
+		if (strcmp(other->headers != NULL ? other->headers : "", request->headers != NULL ? request->headers : "") != 0)
+			continue;
+		if (strcmp(other->key, request->key) != 0 || other->url.path == NULL || request->url.path == NULL
+		    || strcmp(other->url.path, request->url.path) != 0 || !loader_shareable(other))
+			continue;
+
+		/* The request's own URL, made once, when a request of the same place and path is there. */
+		if (url.length == 0 && net_url_serialize(&request->url, 1, &url) != 0)
+			break;
+		wb_buffer_init(&text);
+		same = net_url_serialize(&other->url, 1, &text) == 0 && strcmp(wb_buffer_string(&text), wb_buffer_string(&url)) == 0;
+		wb_buffer_release(&text);
+		if (same) {
+			wb_buffer_release(&url);
+			return other;
+		}
+	}
+	wb_buffer_release(&url);
+	return NULL;
+}
+
+/*
+ * Lets go the requests that waited for a request's answer (how is a
+ * LOADER_FOLLOWERS_*).  Again (it was cancelled): they begin again, and
+ * may wait for another.  Ended (or redirected): they begin again on their
+ * own, all at once; the cache answers those it kept the answer for, as it
+ * is when it was the answer of a 200 that need not be validated each time.
+ * Failed (its place was not reached, or was silent): they end as it did,
+ * and so do those that waited for them.  One that cannot begin ends.
+ */
+static void
+loader_release_followers(
+	struct net_request *leader,
+	int how)
+{
+	struct net_request *request;
+	int error;
+
+	for (request = leader->loader->requests; request != NULL; request = request->next) {
+		if (request->awaits != leader)
+			continue;
+		request->awaits = NULL;
+		if (request->cancelled || request->state != LOADER_WAITING)
+			continue;
+		if (how == LOADER_FOLLOWERS_FAILED) {
+			snprintf(request->reason, sizeof(request->reason), "%s", leader->reason);
+			request->unshared = LOADER_UNSHARED_FAILED;
+			loader_end(request, leader->error);
+			continue;
+		}
+		if (how == LOADER_FOLLOWERS_ENDED) {
+			request->unshared = LOADER_UNSHARED_ALONE;
+			if (leader->error == 0 && leader->response.status == 200)
+				request->unshared = LOADER_UNSHARED_TAKE;
+		}
+		error = loader_begin(request);
+		if (error != 0)
+			loader_end(request, error);
+	}
+}
+
+/*
+ * Tells, by a final answer's header lines alone, whether those waiting for
+ * it could not take it from the cache at its end: what loader_cache_store
+ * does not keep (not a 200, no-store, no max-age above 0 and no ETag,
+ * Vary: *, larger than LOADER_CACHE_MAX by its Content-Length) and what
+ * loader_begin does not take as it is (no-cache, max-age=0).  A 304 to a
+ * request that revalidates a kept entry (validating) says nothing yet; one
+ * to a request that does not (the script's own conditional lines) is not
+ * kept.
+ */
+static int
+loader_answer_unkept(
+	const struct net_http_caching *caching,
+	int validating)
+{
+	if (caching->status == 304)
+		return !validating;
+	if (caching->status != 200 || caching->no_store || caching->no_cache || caching->max_age == 0 || caching->vary_any)
+		return 1;
+	if (caching->max_age <= 0 && !caching->etag)
+		return 1;
+	return caching->has_length && caching->length > LOADER_CACHE_MAX;
+}
+
+/*
+ * Notes that a request's final answer's header lines came (raw, the
+ * response's first length bytes, has them all), and whether the cache
+ * will keep the answer: when it will not, those waiting for it go on their
+ * own at the next tick (loader_tick), and no other comes to wait for it.
+ */
+void
+loader_heard(
+	struct net_request *request,
+	const unsigned char *raw,
+	size_t length)
+{
+	struct net_http_caching caching;
+	int error;
+
+	/* An answer before the final one says nothing; one that cannot be read is not kept. */
+	error = net_http_peek_caching(raw, length, &caching);
+	if (error == 0 && caching.status < 200)
+		return;
+	request->heard = 1;
+	request->unkept = error != 0 || loader_answer_unkept(&caching, request->validating != NULL);
+}
+
+/*
+ * Tells whether a request that waits for another's answer goes on its own
+ * now: the other's header lines said the cache will not keep the answer,
+ * or, for a script's fetch (which may be a long poll; the other is of the
+ * same kind), it was asked and has not answered for LOADER_FOLLOW_WAIT
+ * since it was asked or since this one began to wait (the later).  *until
+ * is when it will, by the time alone (LOADER_NEVER when it will not).
+ */
+static int
+loader_follow_over(
+	const struct net_request *request,
+	uint64_t now,
+	uint64_t *until)
+{
+	const struct net_request *leader;
+	uint64_t since;
+
+	/* Not by the time for other kinds, nor while the other was not asked or has answered. */
+	leader = request->awaits;
+	*until = LOADER_NEVER;
+	if (leader->unkept)
+		return 1;
+	if (request->kind != NET_FETCH_SCRIPT_API || leader->heard || leader->asked_at == 0)
+		return 0;
+	since = request->follow_since;
+	if (leader->asked_at > since)
+		since = leader->asked_at;
+	*until = since + LOADER_FOLLOW_WAIT;
+	return now >= *until;
+}
+
+/* Lets the requests that wait for another's answer go on their own when they have waited enough (loader_follow_over). */
+static void
+loader_follow_check(
+	struct net_loader *loader,
+	uint64_t now)
+{
+	struct net_request *request;
+	uint64_t until;
+	int error;
+
+	for (request = loader->requests; request != NULL; request = request->next) {
+		if (request->cancelled || request->state != LOADER_WAITING || request->awaits == NULL)
+			continue;
+		if (!loader_follow_over(request, now, &until))
+			continue;
+
+		/* It begins on its own; one that cannot begin ends. */
+		request->awaits = NULL;
+		request->unshared = LOADER_UNSHARED_ALONE;
+		error = loader_begin(request);
+		if (error != 0)
+			loader_end(request, error);
+	}
 }
 
 /* Takes the requests that went back to the caller out of the network thread's list. */
@@ -3328,7 +3639,8 @@ loader_priority(
 /*
  * Starts the request that waits for the place and goes first, when the
  * place has room again: the one of the highest priority, and among those
- * the one that began to wait first; one that cannot start fails.
+ * the one that began to wait first; one that cannot start fails.  One that
+ * comes to wait for another's answer instead leaves the room to the next.
  */
 void
 loader_release_place(
@@ -3344,25 +3656,34 @@ loader_release_place(
 	if (key[0] == '\0' || loader->hold_release != 0)
 		return;
 
-	/* The request that goes first among those waiting for the place. */
-	first = NULL;
-	for (request = loader->requests; request != NULL; request = request->next) {
-		if (request->cancelled || request->state != LOADER_WAITING)
-			continue;
-		differs = strcmp(request->key, key);
-		if (differs != 0)
-			continue;
-		if (first == NULL || loader_priority(request) < loader_priority(first)
-		    || (loader_priority(request) == loader_priority(first) && request->wait_order < first->wait_order))
-			first = request;
-	}
+	for (;;) {
+		/* The request that goes first among those waiting for the place. */
+		first = NULL;
+		for (request = loader->requests; request != NULL; request = request->next) {
+			if (request->cancelled || request->state != LOADER_WAITING || request->awaits != NULL)
+				continue;
+			differs = strcmp(request->key, key);
+			if (differs != 0)
+				continue;
+			if (first == NULL || loader_priority(request) < loader_priority(first)
+			    || (loader_priority(request) == loader_priority(first) && request->wait_order < first->wait_order))
+				first = request;
+		}
 
-	/* It starts. */
-	if (first == NULL)
+		/* It starts; the end of one that cannot start frees the room again. */
+		if (first == NULL)
+			return;
+		error = loader_begin(first);
+		if (error != 0) {
+			loader_end(first, error);
+			return;
+		}
+
+		/* One that came to wait for another's answer leaves its room to the next. */
+		if (first->state == LOADER_WAITING && first->awaits != NULL)
+			continue;
 		return;
-	error = loader_begin(first);
-	if (error != 0)
-		loader_end(first, error);
+	}
 }
 
 /*
@@ -3390,7 +3711,7 @@ loader_release_waiters(
 	for (;;) {
 		first = NULL;
 		for (request = loader->requests; request != NULL; request = request->next) {
-			if (request->cancelled || request->state != LOADER_WAITING)
+			if (request->cancelled || request->state != LOADER_WAITING || request->awaits != NULL)
 				continue;
 			differs = strcmp(request->key, key);
 			if (differs != 0)
@@ -3411,7 +3732,9 @@ loader_release_waiters(
 			continue;
 		}
 
-		/* One that waits again keeps the rest waiting. */
+		/* One that waits again keeps the rest waiting; one that came to wait for another's answer leaves its room to them. */
+		if (first->state == LOADER_WAITING && first->awaits != NULL)
+			continue;
 		if (first->state == LOADER_WAITING)
 			return;
 	}
@@ -3676,7 +3999,7 @@ loader_cache_store(
 	if (entry != NULL)
 		loader_cache_free(loader, entry);
 
-	/* A 200 that says it may be kept, and not larger than the cache. */
+	/* A 200 that says it may be kept, and not larger than the cache (loader_answer_unkept judges the same by the header lines). */
 	keep = !request->response.no_store;
 	if (request->response.max_age <= 0 && request->response.etag.length == 0)
 		keep = 0;

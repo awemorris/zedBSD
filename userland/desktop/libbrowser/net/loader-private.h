@@ -101,6 +101,26 @@
 #define LOADER_H2_REFUSED_RETRIES	2
 #define LOADER_H2_RETRIES_MAX		8
 
+/* What the end of the request another waited for leaves it (net_request's unshared). */
+#define LOADER_UNSHARED_NONE	0
+#define LOADER_UNSHARED_ALONE	1
+#define LOADER_UNSHARED_TAKE	2
+#define LOADER_UNSHARED_FAILED	3
+
+/*
+ * How long a script's fetch waits for the answer of another of the same
+ * URL that was asked and has not answered with its header lines (a long
+ * poll), from when it began to wait or the other was asked, the later:
+ * past it, it goes on its own (milliseconds).  Other kinds wait for the
+ * header lines however long they take.
+ */
+#define LOADER_FOLLOW_WAIT	1500U
+
+/* How the requests that waited for another's answer are let go (loader_release_followers). */
+#define LOADER_FOLLOWERS_AGAIN	0
+#define LOADER_FOLLOWERS_ENDED	1
+#define LOADER_FOLLOWERS_FAILED	2
+
 /*
  * A request's states.  LOADER_EXCHANGING is a request whose stream an
  * HTTP/2 connection (a link) carries: it has no socket of its own.
@@ -339,7 +359,25 @@ struct loader_entry {
  * (cache_mode: the one the script gave, or no-cache when its own
  * Cache-Control says max-age=0), the mode the script gave (cache_given),
  * and whether the script's own conditional lines make it say max-age=0
- * (conditional).
+ * (conditional).  awaits is the request of the same URL whose answer it
+ * waits for (loader_leader; the network thread's), NULL for none, and
+ * unshared what that request left it, at its end or before (its header
+ * lines said the cache will not keep its answer, or this one waited past
+ * LOADER_FOLLOW_WAIT; then always ALONE): LOADER_UNSHARED_NONE (it may
+ * wait for another), LOADER_UNSHARED_ALONE (it goes on its own),
+ * LOADER_UNSHARED_TAKE (on its own, the kept answer taken as it is unless
+ * it asks to be validated each time) or LOADER_UNSHARED_FAILED (it fails as
+ * that request did, and so do those waiting for it).  TAKE is given only
+ * when that request's answer was a 200: loader_cache_store takes the URL's
+ * older entry out before it decides whether to keep the 200, so the entry
+ * then found is that answer (a change of the store must keep this true).
+ * follow_since is when it began to wait for that request (loader_clock).
+ * Of the exchange under way (each start of the request clears them):
+ * asked_at is when the request went out (loader_clock; 0 before), heard
+ * says its final answer's header lines came, and unkept says those lines
+ * tell that the cache will not keep the answer for those waiting for it
+ * to take (loader_heard): those then go on their own, and no other comes
+ * to wait for it.
  */
 struct net_request {
 	struct net_loader *loader;
@@ -434,6 +472,12 @@ struct net_request {
 	int lost;
 	int refused_retries;
 	int h2_retries;
+	struct net_request *awaits;
+	int unshared;
+	uint64_t follow_since;
+	uint64_t asked_at;
+	int heard;
+	int unkept;
 };
 
 /*
@@ -556,6 +600,9 @@ struct net_loader {
  * loader_clock: the loader's monotonic clock, in milliseconds.
  * loader_begin: starts a request at its URL (or again, after a wait or a
  *   redirect); 0 or why it cannot start (the caller ends it).
+ * loader_heard: notes that a request's final answer's header lines came
+ *   (raw, the response's first length bytes, has them all): whether the
+ *   cache will keep it decides whether those waiting for it go on their own.
  * loader_finish: finishes a response whose raw bytes are whole (parsed,
  *   ended, or started again at a redirect's Location); 0, EAGAIN (started
  *   again), or why it failed (the caller ends the request).
@@ -570,6 +617,7 @@ struct net_loader {
  */
 uint64_t loader_clock(void);
 int loader_begin(struct net_request *request);
+void loader_heard(struct net_request *request, const unsigned char *raw, size_t length);
 int loader_finish(struct net_request *request);
 void loader_end(struct net_request *request, int error);
 int loader_prepare(struct net_request *request);

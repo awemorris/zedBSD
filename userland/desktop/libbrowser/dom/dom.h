@@ -429,7 +429,8 @@ struct dom_past_names {
  * What the layouts last reported of one property of an element that has a transition: a key of its value, the pass that reported it,
  * the kind of that value for a transition (bind_computed_smooth's: 0 for auto or a keyword, which none moves), and the pass before
  * which no transition runs from (0 when none: the pass whose walk made the record, or the pass that changed the value to or from one
- * that cannot be moved, or to one of another kind).
+ * that cannot be moved, or to one of another kind), and the zoom of the document the key's value was under (css_style.zoom_base;
+ * the key of a length changes with it, which is no change of the value).
  */
 struct dom_transition_record {
 	int32_t property;
@@ -437,6 +438,7 @@ struct dom_transition_record {
 	double key;
 	uint32_t born;
 	uint32_t smooth;
+	float zoom;
 };
 
 /*
@@ -781,6 +783,8 @@ struct dom_document {
 	uint32_t svg_reference_generation;
 	/* Grows when the markup an inline svg's picture is drawn from may change: a node in or under an SVG element changes, goes in or out, or a subtree with an SVG element goes into the document (change.c). */
 	uint32_t svg_markup_generation;
+	/* Set, and never cleared, once an SVG foreignObject was made in the document, or nodes came from a document where one had (dom_adopt): without it no svg has the boxes of one. */
+	int svg_foreign_seen;
 	/* Set, and never cleared, once an element of the document got a shadow root, or nodes came from a document where one had (dom_adopt). */
 	int shadow_attached;
 	/* The document a template's contents are of, made when first needed (NULL: none yet); template_inert is set in such a document, which is its own. */
@@ -822,6 +826,19 @@ struct dom_document {
 	uint32_t change_count;
 	/* Grows each time the style pass takes the style bits (dom_changes_take_style): what was marked before it is marked no more. */
 	uint32_t style_taken;
+	/*
+	 * A node in the document's tree that has DOM_CHANGED_RESTYLE_BELOW, as every node above it has (through the hosts of
+	 * the shadow trees it is in), or NULL: marking a node for the walk that brings styles current stops climbing there
+	 * (change.c).  It is forgotten at every change of the document; when the walk takes the bit from it, the node above it
+	 * is remembered instead, and when the walk takes the bit from another node it stays only if it is found a few nodes
+	 * above that one.  It does not keep the node alive (a node in the tree is kept by the tree).
+	 */
+	struct dom_node *restyle_chain;
+	/*
+	 * The element whose style the walk that brings styles current is computing now, or NULL: a node below it that is marked
+	 * for the walk then gives the bit below to the nodes up to the element, not above it (change.c).
+	 */
+	struct dom_node *restyle_computing;
 	/*
 	 * Tells what a change of an element's attribute (the name given, and the value it had: the dom_attribute_absent for one it
 	 * did not have, NULL when it is not known), of its state (kind), or of its children (the child that came in or went out,
@@ -1027,6 +1044,8 @@ void dom_changes_mark_restyle(struct dom_node *node);
 void dom_changes_mark_restyle_tree(struct dom_node *node);
 /* Marks the element children of a node (an element, a shadow root, or a shadow host's light tree), and the ancestors above them once. */
 void dom_changes_mark_restyle_children(struct dom_node *node);
+/* Takes DOM_CHANGED_RESTYLE_BELOW and DOM_CHANGED_RESTYLE_SUBTREE from an element of its document's tree that the walk that brings styles current goes into (or past). */
+void dom_changes_take_restyle_below(struct dom_node *node);
 /* Counts a child just linked under its parent in the parent's counts of children with bits, or takes one about to be unlinked out of them (change.c). */
 void dom_changes_linked(struct dom_node *child);
 void dom_changes_unlinking(struct dom_node *child);

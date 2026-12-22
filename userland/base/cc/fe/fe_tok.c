@@ -167,7 +167,8 @@ static const struct keyword_entry keyword_table[] = {
 	{ "__real__", FE_KW_REAL, KW_LEVEL_ALL },
 	{ "__real", FE_KW_REAL, KW_LEVEL_ALL },
 	{ "__imag__", FE_KW_IMAG, KW_LEVEL_ALL },
-	{ "__imag", FE_KW_IMAG, KW_LEVEL_ALL }
+	{ "__imag", FE_KW_IMAG, KW_LEVEL_ALL },
+	{ "__label__", FE_KW_LABEL, KW_LEVEL_ALL }
 };
 
 /*
@@ -260,6 +261,7 @@ static int convert_integer(struct fe_lexer *lexer, const struct pp_token *pp_tok
 static int convert_float(struct fe_lexer *lexer, const struct pp_token *pp_token, struct fe_token *token);
 static int strip_digit_separators(struct fe_lexer *lexer, const struct pp_token *pp_token, int is_hex, int is_float, struct pp_token *stripped);
 static int has_decimal_float_suffix(const char *text, size_t length);
+static int imaginary_suffix(const char *text, size_t length, int is_float, size_t *position);
 static int separator_digit(int character, int is_hex_digit);
 static int parse_binary_digits(const char *digits, size_t length, uint64_t *value);
 static int hex_digit_value(int character);
@@ -473,8 +475,11 @@ fe_convert_pp_number(
 	int is_binary;
 	int is_float;
 	int has_separator;
+	int is_imaginary;
 	int status;
 	int character;
+	size_t position;
+	char *copy;
 
 	/* Starts the token as an int constant; the conversion changes it when the number is a float. */
 	token_begin(token, pp_token, FE_T_INT_CONST);
@@ -522,6 +527,27 @@ fe_convert_pp_number(
 		}
 	}
 
+	/*
+	 * The GNU imaginary suffix is taken out of the text, so the
+	 * conversions below read the constant without it.  This compiler has
+	 * no complex integer types, so only a floating constant takes it.
+	 */
+	is_imaginary = imaginary_suffix(plain.spelling, plain.length, is_float, &position);
+	if (is_imaginary != 0) {
+		if (is_float == 0) {
+			zc_error(lexer->diag, &pp_token->loc, "imaginary integer constant \"%s\" is not supported", text);
+			token_set_zero_int(token);
+			return 0;
+		}
+
+		copy = zc_arena_alloc(lexer->arena, plain.length, 1);
+		memcpy(copy, plain.spelling, position);
+		memcpy(copy + position, plain.spelling + position + 1, plain.length - position - 1);
+		copy[plain.length - 1] = '\0';
+		plain.spelling = copy;
+		plain.length = plain.length - 1;
+	}
+
 	/* A hexadecimal floating constant is a C99 feature. */
 	if (is_float != 0 && is_hex != 0) {
 		if (lexer->options->standard == FE_STD_C89) {
@@ -536,6 +562,8 @@ fe_convert_pp_number(
 		if (status == 0)
 			return 0;
 
+		token->imaginary = is_imaginary;
+
 		/* Succeeded: the hexadecimal floating constant is converted. */
 		return 1;
 	}
@@ -547,6 +575,8 @@ fe_convert_pp_number(
 		token->length = pp_token->length;
 		if (status == 0)
 			return 0;
+
+		token->imaginary = is_imaginary;
 
 		/* Succeeded: the floating constant is converted. */
 		return 1;
@@ -2377,6 +2407,59 @@ has_decimal_float_suffix(
 		return 0;
 
 	/* Succeeded: a floating constant with a decimal suffix. */
+	return 1;
+}
+
+/*
+ * Finds the GNU imaginary suffix of a number: 1 with *position at its letter, or 0 when it has none.
+ *
+ * The suffix is one of the letters i, I, j and J, among the letters of the
+ * suffix of the constant and in any place there: only the letters f, F, l
+ * and L of a floating constant, or u, U, l and L of an integer constant, may
+ * follow it.  None of the four letters is a digit, so it cannot stand
+ * elsewhere in a well-formed constant.  A number with two of them has no
+ * suffix that this function takes, and stays invalid.
+ */
+static int
+imaginary_suffix(
+	const char *text,
+	size_t length,
+	int is_float,
+	size_t *position)
+{
+	size_t index;
+	size_t count;
+	int character;
+
+	/* Finds the letter, which has to be the only one of its kind. */
+	count = 0;
+	for (index = 0; index < length; index++) {
+		character = (unsigned char)text[index];
+		if (character == 'i' || character == 'I' || character == 'j' || character == 'J') {
+			*position = index;
+			count++;
+		}
+	}
+
+	if (count != 1 || *position == 0)
+		return 0;
+
+	/* What follows it is the rest of the suffix. */
+	for (index = *position + 1; index < length; index++) {
+		character = (unsigned char)text[index];
+		if (character == 'l' || character == 'L')
+			continue;
+
+		if (is_float != 0 && (character == 'f' || character == 'F'))
+			continue;
+
+		if (is_float == 0 && (character == 'u' || character == 'U'))
+			continue;
+
+		return 0;
+	}
+
+	/* Succeeded: the letter is in the suffix. */
 	return 1;
 }
 

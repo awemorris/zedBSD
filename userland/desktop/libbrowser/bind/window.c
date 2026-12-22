@@ -752,6 +752,17 @@ bind_window_set_viewport_exact(
 	window->viewport_exact_height = exact_height;
 }
 
+/* Gives the real sizes of the window's viewport, in CSS pixels (visualViewport's and the media queries'). */
+void
+bind_window_viewport_exact(
+	const struct bind_window *window,
+	double *width,
+	double *height)
+{
+	*width = window->viewport_exact_width;
+	*height = window->viewport_exact_height;
+}
+
 /*
  * Tells the window the size of the viewport, in CSS pixels
  * (innerWidth and innerHeight), a whole number of them.

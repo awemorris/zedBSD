@@ -160,6 +160,7 @@ static const struct css_style *page_paint_contents_kept(struct page *page, const
 static int page_paint_first_letter_above(const struct layout_box *box);
 static void page_paint_patch_fragments(const struct layout_box *box, uint32_t color);
 static int page_svg_picture_box(const struct layout_box *box);
+static int page_img_patchable(struct page *page, struct layout_tree *tree, const struct layout_box *box);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 static int page_tree_work(void *argument);
 static int page_list_work(void *argument);
@@ -1126,10 +1127,13 @@ page_set_device_scale(
 	struct page *page,
 	double scale)
 {
+	double old;
+
 	if (!(scale > 0.0))
 		scale = 1.0;
 	if (scale == page->device_scale)
 		return;
+	old = page->device_scale > 0.0 ? page->device_scale : 1.0;
 	page->device_scale = scale;
 	if (page->css != NULL)
 		css_engine_set_base_zoom(page->css, (float)scale);
@@ -1137,6 +1141,13 @@ page_set_device_scale(
 		css_engine_set_base_zoom(page->query_css, (float)scale);
 	bind_window_set_device_scale(page->window, scale);
 	page_viewport_publish(page, page->viewport_width, page->viewport_height);
+
+	/* The scroll counts device pixels: it keeps the place it shows.  Every box is measured again, and none of the old layout is reused. */
+	page->scroll_x *= scale / old;
+	page->scroll_y *= scale / old;
+	page->reuse_valid = 0;
+	if (page->document != NULL)
+		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
 }
 
 /*
@@ -1179,7 +1190,7 @@ page_set_screen(
 	}
 	page->screen_width = width;
 	page->screen_height = height;
-	bind_window_set_screen(page->window, width, height);
+	bind_window_set_screen_tree(page->window, width, height);
 
 	/* The engines made already test the new screen. */
 	if (page->css != NULL)
@@ -1226,6 +1237,15 @@ page_set_frames_presented(
 {
 	/* The presents decide from now on. */
 	page->frames_presented = presented;
+}
+
+/* Lets the page keep the bodies of the images far from the viewport undecoded (the window's view, which scrolls, asks for it). */
+void
+page_set_images_defer(
+	struct page *page,
+	int defer)
+{
+	page->images_defer = defer;
 }
 
 /* Lets the page's timers end a round early when the embedder's function says so (an input waits). */
@@ -1288,8 +1308,9 @@ page_frame_count(
 }
 
 /*
- * Tells the page how far its view is scrolled, in CSS pixels (the
- * scripts' scrollX, scrollY and client rectangles).
+ * Tells the page how far its view is scrolled, in device pixels (the
+ * layout's; the scripts' scrollX, scrollY and client rectangles are these
+ * divided by the page's device_scale).
  */
 void
 page_set_scroll(
@@ -1952,6 +1973,7 @@ page_layout_work(
 	page->layout.image_variant = page_image_variant;
 	page->layout.frame_paint = page_frame_paint;
 	page->layout.frame_remote = page_frame_remote;
+	page->layout.clip_lookup = page_svg_clip_shape;
 	page_layout_count(page);
 	if (error != 0)
 		return error;
@@ -1982,6 +2004,7 @@ page_layout_work(
 		page->layout.image_variant = page_image_variant;
 		page->layout.frame_paint = page_frame_paint;
 		page->layout.frame_remote = page_frame_remote;
+		page->layout.clip_lookup = page_svg_clip_shape;
 		page_layout_count(page);
 		if (error != 0)
 			return error;
@@ -2363,6 +2386,7 @@ page_layout_whole(
 	whole->image_variant = page_image_variant;
 	whole->frame_paint = page_frame_paint;
 	whole->frame_remote = page_frame_remote;
+	whole->clip_lookup = page_svg_clip_shape;
 
 	/* Succeeded: the tree and its engine are the caller's. */
 	*made = fresh;
@@ -2664,7 +2688,20 @@ struct page_transition_plan {
 	int used;
 	size_t count;
 	struct page_transition_entry *entries;
+	int script_mask;
+	double script_span[CSS_MOTION_SCRIPTS];
 };
+
+/*
+ * The properties the prelude moves itself (its transitions give their values to getComputedStyle), in the order of the numbers of the
+ * page's motions; the colors are the ones an animation of the engine gives values too.  The grid templates, which the prelude moves as
+ * well, are read from the layout and are left to the prelude.
+ */
+static const char *const page_script_names[CSS_MOTION_SCRIPTS] = {
+	"flex-grow", "flex-shrink", "order", "flex-basis", "backdrop-filter", "background-color", "color", "anchor-name", "position-anchor",
+	"position-area", "position-try-fallbacks", "position-try-order"
+};
+#define PAGE_SCRIPT_COLORS ((1 << 5) | (1 << 6))
 
 /*
  * The plans of a page, found by the four lists of a style (the lists are atoms, which the heap never frees or gives to another
@@ -2676,6 +2713,7 @@ struct page_transition_cache {
 	size_t all_count;
 	int all_properties[PAGE_TRANSITION_ALL];
 	const char *all_names[PAGE_TRANSITION_ALL];
+	int script_properties[CSS_MOTION_SCRIPTS];
 	struct page_transition_plan plans[PAGE_TRANSITION_SLOTS];
 };
 
@@ -2747,6 +2785,8 @@ page_transition_cache_of(
 			cache->all_properties[cache->all_count] = property;
 			cache->all_names[cache->all_count++] = name;
 		}
+		for (index = 0; index < CSS_MOTION_SCRIPTS; index++)
+			cache->script_properties[index] = bind_computed_property(page_script_names[index], NULL);
 		cache->document = page->document;
 		page->transition_cache = cache;
 	}
@@ -2904,6 +2944,7 @@ page_transition_read(
 	size_t index;
 	size_t first;
 	int discrete;
+	int script;
 	double duration;
 	double delay;
 
@@ -2914,12 +2955,23 @@ page_transition_read(
 	delay_count = page_transition_split(style->transition_delay, delays);
 	behavior_count = page_transition_split(style->transition_behavior, behaviors);
 	count = style->transition_property == NULL ? 1U : property_count;
-	if (duration_count == 0U)
-		count = 0U;
+	plan->script_mask = 0;
 	for (index = 0; index < count; index++) {
-		duration = page_transition_time(durations[index % duration_count], 0.0);
+		duration = duration_count == 0U ? 0.0 : page_transition_time(durations[index % duration_count], 0.0);
 		delay = delay_count == 0U ? 0.0 : page_transition_time(delays[index % delay_count], 0.0);
-		if (duration < 0.0 || duration + delay <= 0.0)
+
+		/* The properties the prelude moves: the last item that names one decides (one of no time takes it out). */
+		for (script = 0; script < CSS_MOTION_SCRIPTS; script++) {
+			if (style->transition_property != NULL && strcmp(properties[index], "all") != 0 && strcmp(properties[index], page_script_names[script]) != 0)
+				continue;
+			if (duration < 0.0 || duration + delay <= 0.0) {
+				plan->script_mask &= ~(1 << script);
+				continue;
+			}
+			plan->script_mask |= 1 << script;
+			plan->script_span[script] = (delay + duration) / 1000.0;
+		}
+		if (duration_count == 0U || duration < 0.0 || duration + delay <= 0.0)
 			continue;
 		first = build.count;
 		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration);
@@ -3027,6 +3079,7 @@ page_transition_record(
 	element->transitions[element->transition_count].key = 0.0;
 	element->transitions[element->transition_count].born = 0U;
 	element->transitions[element->transition_count].smooth = 0U;
+	element->transitions[element->transition_count].zoom = 0.0f;
 	return &element->transitions[element->transition_count++];
 }
 
@@ -3095,14 +3148,16 @@ page_transition_report(
 		 * The record is written before the call: the prelude's code runs in it.  A record made here marks that the element had none
 		 * since the pass before (it went out of the document and came back): a transition still running from before is stopped.  So
 		 * does a change between values that cannot be moved (auto and a length, two keywords, values of two kinds), which starts none
-		 * unless the transition allows the discrete values.
+		 * unless the transition allows the discrete values.  A key taken under another zoom of the document (its device pixels for a
+		 * CSS pixel changed) is only taken again: the lengths were scaled, not changed, and start no transition.
 		 */
 		smooth = (uint32_t)bind_computed_smooth(style, entry->property);
-		changed = !added && record->pass + 1U == pass->number && record->key != key;
+		changed = !added && record->pass + 1U == pass->number && record->key != key && record->zoom == style->zoom_base;
 		if (changed && !entry->discrete && (record->smooth == 0U || record->smooth != smooth))
 			record->born = pass->number;
 		record->key = key;
 		record->smooth = smooth;
+		record->zoom = style->zoom_base;
 		record->pass = pass->number;
 		if (added)
 			record->born = pass->number;
@@ -3114,6 +3169,97 @@ page_transition_report(
 	}
 	page_transition_forget(element, pass->number);
 	return 0;
+}
+
+/* Whether a property the prelude moves (its number in page_script_names) has the same value in two styles for sure (fields or shared lists the same). */
+static int
+page_script_same(
+	const struct css_style *before,
+	const struct css_style *after,
+	int index)
+{
+	switch (index) {
+	case 0:
+		return before->flex_grow == after->flex_grow;
+	case 1:
+		return before->flex_shrink == after->flex_shrink;
+	case 2:
+		return before->order == after->order;
+	case 3:
+		return before->flex_basis.value == after->flex_basis.value && before->flex_basis.unit == after->flex_basis.unit &&
+		    before->flex_basis.offset == after->flex_basis.offset && before->zoom_eff == after->zoom_eff;
+	case 4:
+		return before->backdrop_filters == after->backdrop_filters && before->backdrop_filter_count == after->backdrop_filter_count;
+	case 5:
+		return before->background_color == after->background_color;
+	case 6:
+		return before->color == after->color;
+	case 7:
+		return before->anchor_names == after->anchor_names;
+	case 8:
+		return before->position_anchor == after->position_anchor && before->position_anchor_kind == after->position_anchor_kind;
+	case 9:
+		return before->position_area == after->position_area;
+	case 10:
+		return before->position_try == after->position_try;
+	case 11:
+		return before->position_try_order == after->position_try_order;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * The style of an element changes: the properties the prelude moves that have a transition in the new style and a different value from
+ * the old one are noted in the page's motions with the old value, so that the prelude starts their transitions from it at the time of
+ * the change (as the style engine does its own), whenever the script reads them.  The properties the new style has no transition for
+ * end the transitions that run.  Not for an element that has no box before or after (display: none), nor for a color an animation of
+ * the engine may give values (its frames are no change).  Runs no script.
+ */
+static void
+page_script_changes(
+	struct page *page,
+	struct dom_element *element,
+	const struct css_style *before,
+	const struct css_style *after)
+{
+	const struct page_transition_plan *plan;
+	struct page_transition_cache *cache;
+	struct wb_units units;
+	double from;
+	double to;
+	int animated;
+	int property;
+	int index;
+
+	if (page->motions == NULL)
+		return;
+	if (after->transition_duration == NULL && after->transition_delay == NULL && before->transition_duration == NULL && before->transition_delay == NULL)
+		return;
+	cache = page_transition_cache_of(page);
+	if (cache == NULL || page_transition_plan(cache, after, &plan) != 0)
+		return;
+	css_motions_script_cancel(page->motions, element, ~plan->script_mask & ((1 << CSS_MOTION_SCRIPTS) - 1));
+	if (plan->script_mask == 0 || before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
+		return;
+
+	/* A new zoom of the document scales the lengths and changes no value: no transition starts from it. */
+	if (before->zoom_base != after->zoom_base)
+		return;
+	animated = before->animation_name != NULL || before->animation_more != NULL || after->animation_name != NULL || after->animation_more != NULL;
+	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
+		property = cache->script_properties[index];
+		if ((plan->script_mask & (1 << index)) == 0 || property < 0 || (animated && (PAGE_SCRIPT_COLORS & (1 << index)) != 0))
+			continue;
+		if (page_script_same(before, after, index))
+			continue;
+		if (!bind_computed_key(before, property, &from) || !bind_computed_key(after, property, &to) || from == to)
+			continue;
+		wb_units_init(&units);
+		if (bind_computed_style_text(before, property, &units))
+			(void)css_motions_script_change(page->motions, element, index, units.data, units.length, plan->script_span[index]);
+		wb_units_release(&units);
+	}
 }
 
 /*
@@ -3144,6 +3290,7 @@ page_style_restyling(
 	int added;
 
 	page = context;
+	page_script_changes(page, element, before, after);
 	if (after->transition_duration == NULL)
 		return;
 	if (page->window == NULL || !bind_transition_enabled(page->window))
@@ -3152,6 +3299,14 @@ page_style_restyling(
 	if (pass == 0U || element->transition_box_pass != pass || page->animations_syncing)
 		return;
 	if (before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
+		return;
+
+	/*
+	 * A new zoom of the document (its device pixels for a CSS pixel) scales every length and changes no value: it starts no
+	 * transition, and the transitions that run go on with their values scaled (css_motions_apply).  A change of a value the same
+	 * restyle makes takes the new value at once.
+	 */
+	if (before->zoom_base != after->zoom_base)
 		return;
 	cache = page_transition_cache_of(page);
 	if (cache == NULL || page_transition_plan(cache, after, &plan) != 0)
@@ -3172,6 +3327,7 @@ page_style_restyling(
 			continue;
 		record->key = from;
 		record->smooth = (uint32_t)bind_computed_smooth(before, entry->property);
+		record->zoom = before->zoom_base;
 		record->pass = pass;
 	}
 }
@@ -3363,6 +3519,39 @@ page_animation_tick(
 	return css_motions_mark(page->motions);
 }
 
+/*
+ * The last change of a property the prelude moves (by its CSS name) of an element of the page's document that the page's styles saw
+ * (page_script_changes): 1 with its number, the seconds its transition has run (0 until its first frame) and the value before it; 0
+ * when none is kept; -1 when the page does not keep them (another document's element, another property).
+ */
+int
+page_transition_change(
+	void *context,
+	struct dom_element *element,
+	const char *name,
+	uint32_t *serial,
+	double *elapsed,
+	const uint16_t **from,
+	size_t *length)
+{
+	const struct dom_node *walk;
+	struct page *page;
+	int index;
+
+	page = context;
+	if (page->motions == NULL || page->document == NULL)
+		return -1;
+	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+		continue;
+	if (walk != &page->document->node)
+		return -1;
+	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
+		if (strcmp(page_script_names[index], name) == 0)
+			return css_motions_script_find(page->motions, element, index, serial, elapsed, from, length);
+	}
+	return -1;
+}
+
 /* The time an element's @keyframes animation (the index of its name) has run by the page's clock; 0 when it has no clock there. */
 int
 page_animation_elapsed(
@@ -3465,6 +3654,9 @@ page_paint(
 	/* The videos the list has, and whether a layer could show each (before the list goes into a scene). */
 	page_media_note_list(page);
 
+	/* The images the list has, in the tiers their distance from the viewport gives them. */
+	page_images_note_list(page);
+
 	/* The frames of other agents, told whether their videos may be layers where they are. */
 	if (page->frame_calls != NULL && page->frame_calls->remote_layers != NULL)
 		page->frame_calls->remote_layers(page->frame_calls_context, page);
@@ -3486,8 +3678,8 @@ page_paint_skip(
 }
 
 /*
- * Takes the renewal of the scene the page's list went into (page_paint_pixels_only): the list shows the canvases and
- * the videos as they are now, under a new number, and the shared style values go as after a paint.
+ * Takes the renewal of the scene the page's list went into (page_paint_pixels_only): the list shows the canvases, the
+ * videos and the pictures' pixels as they are now, under a new number, and the shared style values go as after a paint.
  */
 void
 page_paint_pixels_taken(
@@ -3496,20 +3688,23 @@ page_paint_pixels_taken(
 	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
 	page->painted_canvas = page->canvas_generation;
 	page->painted_media_picture = page->media_picture_generation;
+	page->painted_images_pixels = page->images_pixels_generation;
 	css_engine_sweep_values(page->css);
 }
 
 /*
- * Takes a renewal that found no picture changed (page_paint_pixels_only, paint_scene_renew with no scene): the scene
- * the page's list went into shows the canvases and the videos as they are, under the number it has.
+ * Takes the pixels that came to the canvases, the videos' pictures and the pictures while the scene the page's list
+ * went into already shows them (paint_scene_renew found no picture changed), or while the list waits to go into a scene
+ * (page_paint_pixels_follow, its items point at the records the pixels went into): the list stands, its number with it.
  */
 void
 page_paint_pixels_same(
 	struct page *page)
 {
-	/* The drawings since are in the scene already. */
+	/* The drawings and pictures since are in the scene, or will be in the one made of the list (whose videos' pictures did not move: page_paint_pixels_follow). */
 	page->painted_canvas = page->canvas_generation;
 	page->painted_media_picture = page->media_picture_generation;
+	page->painted_images_pixels = page->images_pixels_generation;
 }
 
 /*
@@ -4330,6 +4525,8 @@ page_paint_patch_walk(
 				return EAGAIN;
 			if (!patch && page_svg_picture_box(box) && (!box->replaced || box->image == NULL || tree->image_lookup == NULL))
 				return EAGAIN;
+			if (!patch && !page_img_patchable(page, tree, box))
+				return EAGAIN;
 			if (!patch && box->style->paint_color != from->paint_color && !page_paint_color_patchable(box, box, 0))
 				return EAGAIN;
 			if (layout_box_transform_differs(box, from)) {
@@ -4454,8 +4651,44 @@ page_paint_patch_box(
 		box->image = image;
 	}
 
+	/* An <img>'s picture, as a layout would find it now (page_img_patchable let one that moves no box differ). */
+	if (dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) && box->replaced && tree->image_lookup != NULL) {
+		box->image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, &density);
+		box->image_density = density;
+	}
+
 	/* Succeeded: the box and its text boxes paint the new values. */
 	return 0;
+}
+
+/*
+ * Tells whether an <img>'s box can show the picture a layout would find for its element now without the layout: the
+ * picture and its density are the ones it has, or the box comes out of the same size in the same place with any
+ * picture (none, or one of any natural size): its width and height are both lengths of their own, and it is not a
+ * flex or grid item, whose automatic minimum size and stretching read the picture's natural size.
+ */
+static int
+page_img_patchable(
+	struct page *page,
+	struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct img_bitmap *image;
+	float density;
+	int display;
+
+	/* Only an <img>'s box shows a picture its element finds. */
+	if (!dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) || !box->replaced || tree->image_lookup == NULL)
+		return 1;
+	image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, &density);
+	if (image == box->image && !(density < box->image_density) && !(density > box->image_density))
+		return 1;
+
+	/* Another picture: a box sized by lengths alone, not placed by a flex or grid container. */
+	if (box->control != DOM_CONTROL_NONE || box->parent == NULL || box->style->width.unit != CSS_UNIT_PX || box->style->height.unit != CSS_UNIT_PX)
+		return 0;
+	display = box->parent->style->display;
+	return display != CSS_DISPLAY_FLEX && display != CSS_DISPLAY_INLINE_FLEX && display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID;
 }
 
 /* Tells whether a box is an inline svg's (its picture is drawn of what is inside the svg). */

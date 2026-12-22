@@ -23,6 +23,9 @@
 /* A longer URL of an embedding document is not handed to a frame of another agent. */
 #define FRAME_ANCESTOR_URL_MAX	65536U
 
+/* What a frame's size under its zoom may fall short of the whole pixels of its box by (the box's size was divided by the zoom). */
+#define FRAME_PIXEL_SLACK	1e-6
+
 /* One pending response owns a stable precise root and copied metadata until its task ends. */
 struct frame_load {
 	struct page *page;
@@ -2585,13 +2588,11 @@ page_frame_remote(
 {
 	struct page *page;
 
-	UNUSED_PARAMETER(zoom);
-
 	/* Only the frames the page's calls gave. */
 	page = context;
 	if (element->frame_remote == NULL || page->frame_calls == NULL || page->frame_calls->remote_frame == NULL)
 		return 0;
-	return page->frame_calls->remote_frame(page->frame_calls_context, element, (int)layout_to_px(width), (int)layout_to_px(height));
+	return page->frame_calls->remote_frame(page->frame_calls_context, element, (int)layout_to_px(width), (int)layout_to_px(height), zoom);
 }
 
 /* A frame of another agent the page shows started to load a document: the window's load waits for it (the page's tasks held). */
@@ -3356,7 +3357,8 @@ frame_size_walk(
 			element = (const struct dom_element *)box->node;
 			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->frame_remote != NULL && page->frame_calls != NULL &&
 			    page->frame_calls->remote_frame != NULL)
-				(void)page->frame_calls->remote_frame(page->frame_calls_context, element, (int)layout_to_px(box->width), (int)layout_to_px(box->height));
+				(void)page->frame_calls->remote_frame(page->frame_calls_context, element, (int)layout_to_px(box->width), (int)layout_to_px(box->height),
+				    box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f);
 			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
 				child = (const struct vm_realm *)element->child_context;
 				window = child->host;
@@ -3790,6 +3792,8 @@ frame_tree(
 	double high_x;
 	double low_y;
 	double high_y;
+	double exact_width;
+	double exact_height;
 	int viewport_width;
 	int viewport_height;
 	int status;
@@ -3802,17 +3806,18 @@ frame_tree(
 	if (status != 0 || engine == NULL || window->detached)
 		return 0;
 
-	/* No size given: the frame's own, in its unzoomed pixels, under the zoom it has. */
+	/* No size given: the frame's own, in its unzoomed pixels (the real ones, its box's divided by the zoom), under the zoom it has. */
 	if (zoom <= 0.0f)
 		zoom = css_engine_base_zoom(engine);
+	bind_window_viewport_exact(window, &exact_width, &exact_height);
 	if (layout_to_px(width) > 0)
 		viewport_width = (int)layout_to_px(width);
 	else
-		viewport_width = (int)((float)viewport_width * zoom);
+		viewport_width = (int)(exact_width * (double)zoom + FRAME_PIXEL_SLACK);
 	if (layout_to_px(height) > 0)
 		viewport_height = (int)layout_to_px(height);
 	else
-		viewport_height = (int)((float)viewport_height * zoom);
+		viewport_height = (int)(exact_height * (double)zoom + FRAME_PIXEL_SLACK);
 	tree = calloc(1, sizeof(*tree));
 	if (tree == NULL)
 		return ENOMEM;
@@ -3843,6 +3848,7 @@ frame_tree(
 	tree->image_variant = page_image_variant;
 	tree->frame_paint = page_frame_paint;
 	tree->frame_remote = page_frame_remote;
+	tree->clip_lookup = page_svg_clip_shape;
 	*out = tree;
 	return 0;
 }
@@ -4672,19 +4678,20 @@ frame_scroller_move(
 		element = (struct dom_element *)node;
 		if (!dom_is_connected(node) || !page_user_scroll_range(tree, element, state))
 			return 0;
-		next_x = element->scroll_x;
-		next_y = element->scroll_y;
+		next_x = state->x;
+		next_y = state->y;
 		if (state->high_x > state->low_x)
 			next_x += delta_x;
 		if (state->high_y > state->low_y)
 			next_y += delta_y;
 		page_scroll_clamp(&next_x, state->low_x, state->high_x);
 		page_scroll_clamp(&next_y, state->low_y, state->high_y);
-		if (next_x == element->scroll_x && next_y == element->scroll_y)
+		if (next_x == state->x && next_y == state->y)
 			return 0;
 		if (apply) {
-			element->scroll_x = next_x;
-			element->scroll_y = next_y;
+			/* The state counts the layout's pixels; the element keeps CSS pixels of its document. */
+			element->scroll_x = next_x / state->zoom;
+			element->scroll_y = next_y / state->zoom;
 			state->x = next_x;
 			state->y = next_y;
 			dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);

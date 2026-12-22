@@ -15,9 +15,10 @@
  * WASAPI (a clock that drops the frames while there is no device, tried
  * again each second and when the default device changes), "null" is the
  * clock only, and "wav:<absolute directory>" writes WAV files there.
- * With auto the open answers with the clock at once and WASAPI, whose
- * first open may take long, is opened by the thread right after, so the
- * open of a stream does not wait for the device.
+ * With auto the open answers with the clock at once, and the watch of
+ * the default device and WASAPI, whose first use may take long, are
+ * started by the thread right after, so the open of a stream does not
+ * wait for the device.
  *
  * Everything in audio_pump_state is this thread's alone.  A device call
  * is never made with the state lock or the position's lock held.
@@ -190,6 +191,10 @@ audio_pump_run(
 		return;
 	}
 
+	/* Auto: the default device is watched from now, before WASAPI is first tried, so that one that comes later is found (its first start may be slow, so it waits for the answer). */
+	if (pump->sink->kind == AUDIO_SINK_AUTO && pump->com)
+		pump->watcher = audio_watcher_start(stream->wake);
+
 	/* Serves the stream until it is closed. */
 	for (;;) {
 		/* What the application handed over: the close, or a control. */
@@ -360,11 +365,7 @@ pump_open_first(
 		return KL_AUDIO_ERROR_NONE;
 	}
 
-	/* Auto: the default device is watched so that one that comes later is found. */
-	if (pump->com)
-		pump->watcher = audio_watcher_start(stream->wake);
-
-	/* A clock answers the open at once (the first open of WASAPI may take longer than the open waits). */
+	/* Auto: a clock answers the open at once (the first open of WASAPI may take longer than the open waits). */
 	error = pump_open_with(stream, &audio_clock_null_ops, &device);
 	if (error != KL_AUDIO_ERROR_NONE)
 		return error;
@@ -711,6 +712,7 @@ pump_gone(
 	struct audio_device *device;
 	unsigned error;
 	int status;
+	int fresh;
 	int64_t lived;
 
 	/* The device that went is closed. */
@@ -723,7 +725,8 @@ pump_gone(
 
 	/* Auto: the default device as it is now, unless the one that went had only just been opened (a device that fails at once goes to the clock, to be tried again a second later, and is not opened again and again). */
 	error = KL_AUDIO_ERROR_NO_DEVICE;
-	if (pump->sink->kind == AUDIO_SINK_AUTO && pump->com && lived >= (int64_t)AUDIO_RETRY_MS * PUMP_MS_NS)
+	fresh = lived < (int64_t)AUDIO_RETRY_MS * PUMP_MS_NS;
+	if (pump->sink->kind == AUDIO_SINK_AUTO && pump->com && !fresh)
 		error = pump_open_with(stream, &audio_wasapi_ops, &device);
 	if (error == KL_AUDIO_ERROR_NONE) {
 		pump_install(stream, &audio_wasapi_ops, device);
@@ -744,7 +747,9 @@ pump_gone(
 			pump->on_fallback = 1U;
 			pump->retry_due_ns = audio_now_ns() + (int64_t)AUDIO_RETRY_MS * PUMP_MS_NS;
 		}
-		if (pump->sink->kind == AUDIO_SINK_AUTO)
+		if (pump->sink->kind == AUDIO_SINK_AUTO && pump->com && fresh)
+			audio_say("keiland: sound: null: the device failed at once: retrying in a second");
+		else if (pump->sink->kind == AUDIO_SINK_AUTO)
 			audio_say("keiland: sound: null: no device");
 		else
 			audio_say("keiland: sound: device lost: playing to null");

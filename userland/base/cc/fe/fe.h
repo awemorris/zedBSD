@@ -67,6 +67,7 @@ struct fe_value;
 #define FE_EXT_BINARY_CONSTANT		14U	/* 0b and 0B integer constants: standard from C23 */
 #define FE_EXT_TYPEOF			15U	/* __typeof__ and __typeof_unqual__: standard (as typeof) from C23 */
 #define FE_EXT_STATIC_ASSERT_MESSAGE	16U	/* a static assertion without a message: standard from C23 */
+#define FE_EXT_IMAGINARY_CONSTANT	17U	/* a floating constant with the suffix i or j (GNU): never standard */
 
 /*
  * The deepest nesting the front end reads and checks by recursion: the
@@ -199,6 +200,8 @@ enum fe_keyword {
 	FE_KW_DECIMAL128,	/* _Decimal128: as _Decimal32 */
 	FE_KW_REAL,		/* __real__, __real (GNU) */
 	FE_KW_IMAG,		/* __imag__, __imag (GNU) */
+	/* GNU */
+	FE_KW_LABEL,		/* __label__: a local label declaration at the start of a block */
 	FE_KW_COUNT
 };
 
@@ -296,6 +299,7 @@ struct fe_token {
 	int wide;			/* FE_T_CHAR_CONST, FE_T_STRING: L prefix */
 	enum fe_char_kind char_kind;	/* FE_T_CHAR_CONST, FE_T_STRING: prefix (u, U, u8 are C11) */
 	int hex_float;			/* FE_T_FLOAT_CONST written in hexadecimal (C99) */
+	int imaginary;			/* FE_T_FLOAT_CONST with the suffix i, I, j or J (GNU): the value is the imaginary part */
 	struct zc_fp float_value;	/* FE_T_FLOAT_CONST, rounded to its type's format */
 	enum fe_float_const_type float_type;
 	const unsigned char *bytes;	/* FE_T_STRING: element values in target order, with the terminating zero; arena */
@@ -553,7 +557,7 @@ struct fe_member {
 	int is_packed;			/* __attribute__((packed)) on the member: it is placed as in a packed record, whatever the record */
 	struct zc_loc loc;
 	unsigned bit_unit;		/* bit-field: size in bytes (1, 2, 4 or 8) of the storage unit that is read and written whole */
-	unsigned bit_avail;		/* bit-field: bytes of the storage unit that lie within the record when the unit reaches beyond it (the rest is not read or written); 0 when the whole unit does */
+	unsigned bit_avail;		/* bit-field: bytes of the storage unit from its start that the field may use when the unit reaches beyond them: past the record, into a member that is not a bit-field, or across a zero-width bit-field (the rest is not read or written); 0 when the whole unit may be used */
 	const struct fe_attrs *attrs;	/* C23 standard attributes of the member ([[deprecated]], [[maybe_unused]]: deprecated, maybe_unused and their messages are read); NULL for none (arena) */
 };
 
@@ -997,6 +1001,8 @@ struct fe_symbol {
 	uint32_t slot;			/* local auto object: frame slot index + 1; 0 none yet */
 	uint32_t label_block;		/* LABEL: IR block index + 1 */
 	int label_defined;		/* LABEL */
+	struct fe_symbol *label_function;	/* LABEL whose address was taken (&&label): the function it is in; the value of the address is that function's address plus label_ordinal */
+	unsigned label_ordinal;		/* LABEL whose address was taken: 1 for the first of the function, in the order the addresses are first taken */
 	const struct fe_vla_scope *vla_scope;	/* LABEL: the innermost variable length array in scope where it is defined, NULL for none (C99 6.8.6.1) */
 	const struct fe_stmt_expr_scope *stmt_expr_scope;	/* LABEL: the innermost statement expression it is defined in, NULL for none */
 	struct fe_symbol *shadowed;	/* same name in the enclosing scope (lookup chain) */
@@ -1067,6 +1073,7 @@ void fe_scope_set_entity(struct fe_ctx *ctx, struct fe_symbol *entity);
  * Function-wide label, created on first mention.
  */
 struct fe_symbol *fe_label_lookup(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc);
+struct fe_symbol *fe_label_declare_local(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc);
 
 /*
  * The typedef-name rule of 6.5.6.
@@ -1110,7 +1117,8 @@ enum fe_expr_kind {
 	/* GNU */
 	FE_E_STMT_EXPR,		/* ({ block }): body; left is the value of its last expression statement (past trailing null statements and through labels) after sema, NULL for void */
 	FE_E_REAL,		/* __real__ left: the real part of a complex operand, an lvalue when the operand is */
-	FE_E_IMAG		/* __imag__ left: the imaginary part of a complex operand, an lvalue when the operand is */
+	FE_E_IMAG,		/* __imag__ left: the imaginary part of a complex operand, an lvalue when the operand is */
+	FE_E_LABEL_ADDR		/* &&label: symbol is the label; the value is the address of the function plus the label's ordinal */
 };
 
 /*
@@ -1368,6 +1376,10 @@ struct fe_function {
 	unsigned *param_entry_order;	/* the indexes of the parameters in the order their sizes and typeof operands are evaluated on entry (an old-style definition's order of declaration, each index once); NULL for the order of the indexes */
 	unsigned param_count;
 	struct zc_hash labels;		/* name -> struct fe_symbol * (FE_SYM_LABEL) */
+	struct zc_vec addr_labels;	/* while parsing: struct fe_symbol * of every label whose address was taken, in label_ordinal order */
+	struct fe_symbol **addr_label_list;	/* the labels whose address was taken, label_ordinal - 1 the index (arena), set at the end of the body */
+	unsigned addr_label_count;
+	struct zc_vec local_labels;	/* while parsing: struct fe_symbol * of every local label (__label__) of the blocks open, innermost last; they hide the function-wide labels of the same name */
 	struct fe_stmt *body;
 	struct zc_vec switch_stack;	/* struct fe_switch_info *: innermost last */
 	unsigned loop_depth;		/* break/continue checks */
@@ -1396,7 +1408,7 @@ struct fe_init_item {
 	unsigned bit_offset;		/* bit-field sub-object */
 	unsigned bit_width;		/* 0 when not a bit-field */
 	unsigned bit_unit;		/* bit-field: size in bytes of its storage unit */
-	unsigned bit_avail;		/* bit-field: bytes of the unit within the object; 0 when the whole unit is */
+	unsigned bit_avail;		/* bit-field: bytes of the unit the field may use; 0 when the whole unit may be used */
 };
 
 /*
@@ -1813,6 +1825,11 @@ void fe_builtin_apply_symbol_attrs(struct fe_ctx *ctx, struct fe_symbol *symbol,
 enum fe_builtin fe_builtin_lookup(struct fe_ctx *ctx, const char *name);
 
 /*
+ * The name of the index-th builtin of the table, or NULL past the last one.
+ */
+const char *fe_builtin_table_name(size_t index);
+
+/*
  * Types a FE_E_BUILTIN_CALL.
  */
 struct fe_expr *fe_builtin_sema(struct fe_ctx *ctx, struct fe_expr *call);
@@ -2018,7 +2035,7 @@ struct fe_value {
 	unsigned align;			/* ADDRESS: known alignment of the object */
 	unsigned pointee_align;		/* SCALAR pointer: known alignment of what it points to when it is lower than its type says (an array decayed from a packed member); 0 when only the type is known */
 	enum ir_type bit_type;		/* BITFIELD: type of the value, which is wider than the unit type when the unit is cut down to the bytes the field covers */
-	unsigned bit_avail;		/* BITFIELD: bytes of the unit within the object, read and written in pieces; 0 when the whole unit is */
+	unsigned bit_avail;		/* BITFIELD: bytes of the unit the field may use, read and written in pieces; 0 when the whole unit may be used */
 };
 
 /*

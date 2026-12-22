@@ -63,29 +63,30 @@ struct hit_slot {
 
 static int hit_unscale(const struct layout_box *box, layout_unit *x, layout_unit *y);
 static int hit_into(const struct layout_box *box, const struct layout_box *top, layout_unit *x, layout_unit *y);
-static const struct layout_box *hit_box(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
-static const struct layout_box *hit_block(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
-static void hit_flow_block(const struct layout_box *box, layout_unit x, layout_unit y, int depth, struct hit_flow *flow);
-static void hit_flow_inline(const struct layout_box *box, layout_unit x, layout_unit y, int depth, struct hit_flow *flow);
+static const struct layout_box *hit_box(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
+static const struct layout_box *hit_block(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
+static void hit_flow_block(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth, struct hit_flow *flow);
+static void hit_flow_inline(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth, struct hit_flow *flow);
 static int hit_is_items(const struct layout_box *box);
-static const struct layout_box *hit_items(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int text);
-static const struct layout_box *hit_items_unsorted(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int text);
-static int hit_item(const struct layout_box *item, layout_unit x, layout_unit y, int depth, int text, const struct layout_box **found);
+static const struct layout_box *hit_items(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth, int text);
+static const struct layout_box *hit_items_unsorted(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth, int text);
+static int hit_item(const struct layout_tree *tree, const struct layout_box *item, layout_unit x, layout_unit y, int depth, int text, const struct layout_box **found);
 static int hit_slot_compare(const void *first, const void *second);
 static const struct layout_box *hit_lines(const struct layout_box *box, layout_unit x, layout_unit y);
-static const struct layout_box *hit_in(const struct layout_box *box, layout_unit x, layout_unit y, int what);
-static const struct layout_box *hit_turn(const struct layout_stack_entry *turn, layout_unit x, layout_unit y, int what);
-static const struct layout_box *hit_inline_floats(const struct layout_box *box, layout_unit x, layout_unit y, int depth);
+static const struct layout_box *hit_in(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int what);
+static const struct layout_box *hit_turn(const struct layout_tree *tree, const struct layout_stack_entry *turn, layout_unit x, layout_unit y, int what);
+static const struct layout_box *hit_inline_floats(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 static int hit_target(const struct layout_box *box);
 static int hit_unclipped(const struct layout_box *layer, layout_unit x, layout_unit y);
 static int hit_clipped_out(const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_inside(const struct layout_box *box, layout_unit x, layout_unit y);
+static int hit_clip_path_out(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y);
 static int list_element(const struct layout_box *box, struct wb_vector *elements);
 static int list_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, struct wb_vector *boxes);
-static int list_turn(const struct layout_stack_entry *turn, layout_unit x, layout_unit y, struct wb_vector *boxes);
-static int list_unit(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int skip, struct wb_vector *boxes);
-static int list_walk(const struct layout_box *box, layout_unit x, layout_unit y, int depth, int skip, struct wb_vector *parts);
+static int list_turn(const struct layout_tree *tree, const struct layout_stack_entry *turn, layout_unit x, layout_unit y, struct wb_vector *boxes);
+static int list_unit(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth, int skip, struct wb_vector *boxes);
+static int list_walk(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth, int skip, struct wb_vector *parts);
 static int list_walk_inline(const struct layout_box *box, layout_unit x, layout_unit y, int depth, struct wb_vector *parts);
 static void list_sort_items(struct wb_vector *items, size_t first);
 
@@ -265,12 +266,12 @@ list_ordered(
 	/* The layers above the flow, the flow, then the layers below it. */
 	status = 0;
 	for (index = order.count; status == 0 && index > flow_index; index--)
-		status = list_turn(wb_vector_at(&order, index - 1U), x, y, boxes);
+		status = list_turn(tree, wb_vector_at(&order, index - 1U), x, y, boxes);
 	/* The root's own box is painted below the layers under the flow (its background is the canvas). */
 	if (status == 0)
-		status = list_unit(tree->root, x, y, 0, 1, boxes);
+		status = list_unit(tree, tree->root, x, y, 0, 1, boxes);
 	for (index = flow_index; status == 0 && index > 0; index--)
-		status = list_turn(wb_vector_at(&order, index - 1U), x, y, boxes);
+		status = list_turn(tree, wb_vector_at(&order, index - 1U), x, y, boxes);
 	if (status == 0 && !tree->root->anchor_hidden && hit_target(tree->root) && hit_inside(tree->root, x, y))
 		status = wb_vector_push(boxes, &tree->root);
 	wb_vector_release(&order);
@@ -280,6 +281,7 @@ list_ordered(
 /* Lists the boxes under a point in one turn of a layer: the whole box, its own border box only, or what is inside it. */
 static int
 list_turn(
+	const struct layout_tree *tree,
 	const struct layout_stack_entry *turn,
 	layout_unit x,
 	layout_unit y,
@@ -296,10 +298,10 @@ list_turn(
 	if (!hit_into(box, NULL, &x, &y))
 		return 0;
 	if (turn->part != LAYOUT_STACK_BACKGROUND)
-		return list_unit(box, x, y, 0, turn->part == LAYOUT_STACK_CONTENT, boxes);
+		return list_unit(tree, box, x, y, 0, turn->part == LAYOUT_STACK_CONTENT, boxes);
 
 	/* The background turn: the box itself, when its border box holds the point where its scale puts it. */
-	if (box->anchor_hidden || !hit_target(box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y))
+	if (box->anchor_hidden || !hit_target(box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) || hit_clip_path_out(tree, box, x, y))
 		return 0;
 	return wb_vector_push(boxes, &box);
 }
@@ -313,6 +315,7 @@ list_turn(
  */
 static int
 list_unit(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
@@ -331,7 +334,7 @@ list_unit(
 	/* The boxes under the point, each kind apart, in tree order. */
 	for (kind = 0; kind < LIST_KINDS; kind++)
 		wb_vector_init(&parts[kind], sizeof(const struct layout_box *));
-	status = list_walk(box, x, y, depth, skip, parts);
+	status = list_walk(tree, box, x, y, depth, skip, parts);
 
 	/* Each kind from the box painted last, an inline block or a float with what it holds. */
 	for (kind = 0; status == 0 && kind < LIST_KINDS; kind++) {
@@ -342,7 +345,7 @@ list_unit(
 			if (kind == LIST_ATOMIC || kind == LIST_FLOAT) {
 				/* Where the part is painted: the scales between the box and it undone. */
 				if (hit_into(part, box, &part_x, &part_y))
-					status = list_unit(part, part_x, part_y, depth + 1, 0, boxes);
+					status = list_unit(tree, part, part_x, part_y, depth + 1, 0, boxes);
 			} else
 				status = wb_vector_push(boxes, &part);
 		}
@@ -355,6 +358,7 @@ list_unit(
 /* Gathers the boxes under a point in a block of a flow and its in-flow descendants in tree order, as hit_flow_block searches them. */
 static int
 list_walk(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
@@ -372,7 +376,7 @@ list_walk(
 		return 0;
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return 0;
-	if (!hit_unscale(box, &x, &y))
+	if (!hit_unscale(box, &x, &y) || hit_clip_path_out(tree, box, x, y))
 		return 0;
 	if (!hit_inside(box, x, y) && hit_clipped_out(box, x, y))
 		return 0;
@@ -418,7 +422,7 @@ list_walk(
 		if (child->floating != CSS_FLOAT_NONE)
 			status = wb_vector_push(&parts[LIST_FLOAT], &child);
 		else
-			status = list_walk(child, x, y, depth + 1, 0, parts);
+			status = list_walk(tree, child, x, y, depth + 1, 0, parts);
 		if (status != 0)
 			return status;
 	}
@@ -498,9 +502,44 @@ hit_inside(
 	return layout_round_holds(box->x, box->y, width, height, radius, x, y);
 }
 
+/* Tells whether a point is outside the shape a box's clip-path clips its painting to (nothing of the box or inside it is hit there). */
+static int
+hit_clip_path_out(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y)
+{
+	struct layout_clip_shape shape;
+	layout_unit radius[4][2];
+	layout_unit left;
+	layout_unit top;
+	layout_unit width;
+	layout_unit height;
+	int corner;
+
+	/* The shape, as the painting clips to it. */
+	if (!layout_clip_path_shape(tree, box, &shape))
+		return 0;
+	left = box->x + layout_from_px(shape.x);
+	top = box->y + layout_from_px(shape.y);
+	width = layout_from_px(shape.width);
+	height = layout_from_px(shape.height);
+	if (x < left || x >= left + width || y < top || y >= top + height)
+		return 1;
+	if (shape.radius[0] <= 0.0f || shape.radius[1] <= 0.0f)
+		return 0;
+	for (corner = 0; corner < 4; corner++) {
+		radius[corner][0] = layout_from_px(shape.radius[0]);
+		radius[corner][1] = layout_from_px(shape.radius[1]);
+	}
+	return !layout_round_holds(left, top, width, height, radius, x, y);
+}
+
 /* Searches a block and its descendants for the text under a point. */
 static const struct layout_box *
 hit_box(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
@@ -517,8 +556,8 @@ hit_box(
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return NULL;
 
-	/* The point where the box is laid out, its scale undone (nothing is under it in a box scaled to nothing). */
-	if (!hit_unscale(box, &x, &y))
+	/* The point where the box is laid out, its scale undone (nothing is under it in a box scaled to nothing, nor outside its clip-path). */
+	if (!hit_unscale(box, &x, &y) || hit_clip_path_out(tree, box, x, y))
 		return NULL;
 
 	/* A block that clips its overflow paints none of its content outside its padding box. */
@@ -527,7 +566,7 @@ hit_box(
 
 	/* A block of lines: a float among its content, or the fragment under the point. */
 	if (box->children_inline) {
-		found = hit_inline_floats(box, x, y, depth);
+		found = hit_inline_floats(tree, box, x, y, depth);
 		if (found != NULL)
 			return found;
 		found = hit_lines(box, x, y);
@@ -536,11 +575,11 @@ hit_box(
 
 	/* The items of a flex or grid container are searched from the one painted last. */
 	if (hit_is_items(box))
-		return hit_items(box, x, y, depth, 1);
+		return hit_items(tree, box, x, y, depth, 1);
 
 	/* A block of blocks: the first child with text under the point. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		found = hit_box(child, x, y, depth + 1);
+		found = hit_box(tree, child, x, y, depth + 1);
 		if (found != NULL)
 			return found;
 	}
@@ -650,6 +689,7 @@ hit_lines(
  */
 static const struct layout_box *
 hit_block(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
@@ -661,7 +701,7 @@ hit_block(
 	flow.block = NULL;
 	flow.floated = NULL;
 	flow.atomic = NULL;
-	hit_flow_block(box, x, y, depth, &flow);
+	hit_flow_block(tree, box, x, y, depth, &flow);
 
 	/* The phase painted last wins. */
 	if (flow.atomic != NULL)
@@ -674,6 +714,7 @@ hit_block(
 /* Searches a block of a flow and its in-flow descendants in tree order, keeping the last box found of each phase. */
 static void
 hit_flow_block(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
@@ -695,8 +736,8 @@ hit_flow_block(
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return;
 
-	/* The point where the box is laid out, its scale undone (nothing is under it in a box scaled to nothing). */
-	if (!hit_unscale(box, &x, &y))
+	/* The point where the box is laid out, its scale undone (nothing is under it in a box scaled to nothing, nor outside its clip-path). */
+	if (!hit_unscale(box, &x, &y) || hit_clip_path_out(tree, box, x, y))
 		return;
 
 	/* The box itself is hit only inside its border box; its content only inside its padding box when it clips its overflow (on the axes it clips). */
@@ -715,7 +756,7 @@ hit_flow_block(
 
 	/* The items of a flex or grid container paint each as a whole, over the in-flow blocks and the floats. */
 	if (!box->children_inline && hit_is_items(box)) {
-		found = hit_items(box, x, y, depth, 0);
+		found = hit_items(tree, box, x, y, depth, 0);
 		if (found != NULL)
 			flow->atomic = found;
 		return;
@@ -723,7 +764,7 @@ hit_flow_block(
 
 	/* A block of lines: its floats and inline blocks. */
 	if (box->children_inline) {
-		hit_flow_inline(box, x, y, depth + 1, flow);
+		hit_flow_inline(tree, box, x, y, depth + 1, flow);
 		return;
 	}
 
@@ -732,18 +773,19 @@ hit_flow_block(
 		if (layout_is_layered(child))
 			continue;
 		if (child->floating != CSS_FLOAT_NONE) {
-			found = hit_block(child, x, y, depth + 1);
+			found = hit_block(tree, child, x, y, depth + 1);
 			if (found != NULL)
 				flow->floated = found;
 			continue;
 		}
-		hit_flow_block(child, x, y, depth + 1, flow);
+		hit_flow_block(tree, child, x, y, depth + 1, flow);
 	}
 }
 
 /* Searches the floats and inline blocks among a block's inline content in tree order (inline boxes are searched through). */
 static void
 hit_flow_inline(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
@@ -762,15 +804,15 @@ hit_flow_inline(
 		if (child->out_of_flow || layout_is_layered(child))
 			continue;
 		if (child->floating != CSS_FLOAT_NONE) {
-			found = hit_block(child, x, y, depth + 1);
+			found = hit_block(tree, child, x, y, depth + 1);
 			if (found != NULL)
 				flow->floated = found;
 		} else if (child->atomic) {
-			found = hit_block(child, x, y, depth + 1);
+			found = hit_block(tree, child, x, y, depth + 1);
 			if (found != NULL)
 				flow->atomic = found;
 		} else {
-			hit_flow_inline(child, x, y, depth + 1, flow);
+			hit_flow_inline(tree, child, x, y, depth + 1, flow);
 		}
 	}
 }
@@ -787,6 +829,7 @@ hit_is_items(
 /* Finds the topmost block holding a point among a container's items, searching them from the last in order painting (order, then document order). */
 static const struct layout_box *
 hit_items(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
@@ -814,7 +857,7 @@ hit_items(
 	/* The items in document order (without memory for them, searched without the list). */
 	slots = malloc(count * sizeof(*slots));
 	if (slots == NULL)
-		return hit_items_unsorted(box, x, y, depth, text);
+		return hit_items_unsorted(tree, box, x, y, depth, text);
 	index = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		slots[index].box = child;
@@ -829,7 +872,7 @@ hit_items(
 	/* From the item painted last. */
 	found = NULL;
 	for (index = count; index > 0; index--) {
-		if (hit_item(slots[index - 1U].box, x, y, depth, text, &found))
+		if (hit_item(tree, slots[index - 1U].box, x, y, depth, text, &found))
 			break;
 	}
 	free(slots);
@@ -839,6 +882,7 @@ hit_items(
 /* Searches a container's items from the last in order painting without a list of them, each step taking the item that paints last among those not yet searched. */
 static const struct layout_box *
 hit_items_unsorted(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
@@ -876,7 +920,7 @@ hit_items_unsorted(
 		}
 		if (best == NULL)
 			return NULL;
-		if (hit_item(best, x, y, depth, text, &found))
+		if (hit_item(tree, best, x, y, depth, text, &found))
 			return found;
 		limit_set = 1;
 		limit_order = best_order;
@@ -887,6 +931,7 @@ hit_items_unsorted(
 /* Searches one item of a container; tells whether the search ends there (the box found, or an item without text over the point). */
 static int
 hit_item(
+	const struct layout_tree *tree,
 	const struct layout_box *item,
 	layout_unit x,
 	layout_unit y,
@@ -897,16 +942,16 @@ hit_item(
 	/* A layered item is painted over the flow and is searched by its own layer, not under a block (the layers are searched by the caller). */
 	*found = NULL;
 	if (text)
-		*found = hit_box(item, x, y, depth + 1);
+		*found = hit_box(tree, item, x, y, depth + 1);
 	else if (!layout_is_layered(item))
-		*found = hit_block(item, x, y, depth + 1);
+		*found = hit_block(tree, item, x, y, depth + 1);
 	if (*found != NULL)
 		return 1;
 
 	/* An item over the point without text of its own covers the ones under it (one the pointer passes through does not), where its scale puts it. */
 	if (!text || !hit_target(item) || !hit_unscale(item, &x, &y))
 		return 0;
-	return hit_inside(item, x, y);
+	return hit_inside(item, x, y) && !hit_clip_path_out(tree, item, x, y);
 }
 
 /* Orders two items of a container as they paint: by order, then in document order. */
@@ -930,6 +975,7 @@ hit_slot_compare(
 /* Searches one layer (a positioned box, or the root's normal flow) for text, then for a block when asked. */
 static const struct layout_box *
 hit_in(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
@@ -938,13 +984,13 @@ hit_in(
 	const struct layout_box *found;
 
 	/* The text first. */
-	found = hit_box(box, x, y, 0);
+	found = hit_box(tree, box, x, y, 0);
 	if (found != NULL)
 		return found;
 
 	/* Then the topmost block, when that is wanted. */
 	if (what == HIT_ANY)
-		found = hit_block(box, x, y, 0);
+		found = hit_block(tree, box, x, y, 0);
 
 	/* The box found, or NULL. */
 	return found;
@@ -953,6 +999,7 @@ hit_in(
 /* Searches one turn of a layer: the whole box, its own border box only (its background turn), or what is inside it (its content turn). */
 static const struct layout_box *
 hit_turn(
+	const struct layout_tree *tree,
 	const struct layout_stack_entry *turn,
 	layout_unit x,
 	layout_unit y,
@@ -968,16 +1015,17 @@ hit_turn(
 
 	/* The whole box. */
 	if (turn->part == LAYOUT_STACK_WHOLE)
-		return hit_in(box, x, y, what);
+		return hit_in(tree, box, x, y, what);
 
 	/* The content: its text and the blocks inside it, the box itself being hit in its background turn. */
 	if (turn->part == LAYOUT_STACK_CONTENT) {
-		found = hit_in(box, x, y, what);
+		found = hit_in(tree, box, x, y, what);
 		return found == box ? NULL : found;
 	}
 
 	/* The background: the box itself when its border box holds the point and a block is wanted. */
-	if (what != HIT_ANY || box->anchor_hidden || !hit_target(box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y))
+	if (what != HIT_ANY || box->anchor_hidden || !hit_target(box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) ||
+	    hit_clip_path_out(tree, box, x, y))
 		return NULL;
 	return box;
 }
@@ -1010,16 +1058,16 @@ hit_ordered(
 	for (index = order.count; found == NULL && index > flow_index; index--) {
 		turn = wb_vector_at(&order, index - 1U);
 		if (hit_unclipped(turn->box, x, y))
-			found = hit_turn(turn, x, y, what);
+			found = hit_turn(tree, turn, x, y, what);
 	}
 
 	/* The flow, then the layers under it. */
 	if (found == NULL)
-		found = hit_in(tree->root, x, y, what);
+		found = hit_in(tree, tree->root, x, y, what);
 	for (index = flow_index; found == NULL && index > 0; index--) {
 		turn = wb_vector_at(&order, index - 1U);
 		if (hit_unclipped(turn->box, x, y))
-			found = hit_turn(turn, x, y, what);
+			found = hit_turn(tree, turn, x, y, what);
 	}
 
 	/* The box found, or NULL. */
@@ -1031,6 +1079,7 @@ hit_ordered(
 /* Searches the floats and the inline blocks among a block's inline content for the text under a point. */
 static const struct layout_box *
 hit_inline_floats(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
@@ -1048,9 +1097,9 @@ hit_inline_floats(
 		if (child->out_of_flow)
 			continue;
 		if (child->floating != CSS_FLOAT_NONE || child->atomic) {
-			found = hit_box(child, x, y, depth + 1);
+			found = hit_box(tree, child, x, y, depth + 1);
 		} else {
-			found = hit_inline_floats(child, x, y, depth + 1);
+			found = hit_inline_floats(tree, child, x, y, depth + 1);
 		}
 
 		/* The first text found. */

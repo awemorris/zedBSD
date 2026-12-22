@@ -10,7 +10,7 @@
  *
  *   browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
- *   browser --run [--width=N] [--height=N] [--screen=WxH] FILE
+ *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--click=X,Y] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
  *   browser --dump=tokens [--module] FILE.js
  *   browser --dump=ast-positions [--module] [--strict] FILE.js
@@ -29,7 +29,7 @@
  * a script, without a window; the tests use them on the host and in the
  * guest.  The modes that load a page do it through a view (<browser/browser.h>),
  * as the window does: the page's scripts run, its timers run on a virtual
- * clock up to --settle-ms (5000 by default, browser_view_settle), and the page is
+ * clock up to --settle-ms past its load (5000 by default, browser_view_settle), and the page is
  * drawn with the CPU (browser_view_draw_pixels), with the GPU into an
  * offscreen image read back (browser_offscreen, --render-gpu), or dumped
  * (browser_view_dump).  --run writes the page's console to standard
@@ -62,6 +62,12 @@
  * script tools, and the window through shell/.
  * --ca-file (in any mode that loads a page) trusts the CA certificates of
  * a PEM file besides the system's roots for https (the tests' own CA).
+ *
+ * --rescale=S (--run) shows the page in S device pixels for a CSS pixel
+ * once it settled, as a window moved to an output of another scale is:
+ * the view's size in CSS pixels stays, its device pixels change, and the
+ * page settles again for the same budget (before the --click, whose place
+ * is in the new device pixels).
  */
 
 #include "browser-main.h"
@@ -146,6 +152,10 @@ struct main_options {
 	unsigned screen_width;
 	unsigned screen_height;
 	double device_scale;
+	double rescale;
+	int click;
+	float click_x;
+	float click_y;
 };
 
 /*
@@ -215,6 +225,7 @@ static int main_parse(int argc, char **argv, struct main_options *options);
 static int main_dump(const struct main_options *options);
 static int main_render(const struct main_options *options);
 static int main_run_page(const struct main_options *options);
+static int main_rescale(struct main_page *page);
 static int main_open(const struct main_options *options, const void *stack_base, unsigned flags, struct main_page *page);
 static int main_settle(struct main_page *page, unsigned flags);
 static void main_close(struct main_page *page);
@@ -236,7 +247,8 @@ static int main_parse_frames(const char *text, unsigned *frames);
 static int main_write_ppm(const char *path, const uint32_t *pixels, unsigned width, unsigned height);
 static int main_parse_size(const char *text, unsigned *size);
 static int main_parse_screen(const char *text, unsigned *width, unsigned *height);
-static int main_parse_scale(const char *text, double *scale);
+static int main_parse_click(const char *text, struct main_options *options);
+static int main_parse_scale(const char *text, const char *option, double *scale);
 static int main_parse_budget(const char *text, double *budget);
 static const char *main_value(const char *argument, const char *name);
 static void main_usage(FILE *stream);
@@ -447,6 +459,46 @@ main_render(
 	return 0;
 }
 
+/*
+ * Shows a settled page at the scale --rescale gave: the view's size in device pixels changes with the scale, so that its size
+ * in CSS pixels stays, and the page settles again for as long once more (its timers run on to twice the budget past the time it
+ * was first settled at).  Reports 0, or 1 after saying why it failed.
+ */
+static int
+main_rescale(
+	struct main_page *page)
+{
+	const struct main_options *options;
+	double width;
+	double height;
+	int error;
+
+	options = page->options;
+	width = (double)options->shell.width * options->rescale / options->device_scale;
+	height = (double)options->shell.height * options->rescale / options->device_scale;
+	if (width < 1.0)
+		width = 1.0;
+	if (height < 1.0)
+		height = 1.0;
+	error = 0;
+	if (options->threads)
+		error = main_drawer_start(page);
+
+	/* The page's animation frames go on while it settles at the new scale (the drawing stands still again after). */
+	if (error == 0)
+		error = browser_view_resize_scaled(page->view, (unsigned)(width + 0.5), (unsigned)(height + 0.5), options->rescale);
+	if (error == 0)
+		error = browser_view_settle(page->view, options->settle_budget * 2.0, 0U);
+	main_drawer_stop(page);
+	if (error != 0) {
+		fprintf(stderr, "browser: cannot rescale %s: %s\n", options->shell.start, wb_os_error_text(error));
+		return 1;
+	}
+
+	/* Succeeded: the page settled at the new scale. */
+	return 0;
+}
+
 /* Loads a page, runs its scripts and timers, and writes its console to standard output. */
 static int
 main_run_page(
@@ -459,6 +511,28 @@ main_run_page(
 	status = main_open(options, PORTABLE_FRAME_ADDRESS(), 0, &page);
 	if (status != 0)
 		return status;
+
+	/* The page shown at the scale --rescale gave, with the view's size in CSS pixels kept, then settled again. */
+	if (options->rescale > 0.0) {
+		status = main_rescale(&page);
+		if (status != 0) {
+			main_close(&page);
+			return 1;
+		}
+	}
+
+	/* The pointer, pressed and let go at the place --click gave, and the wheel turned there, then the page settles again. */
+	if (options->click) {
+		(void)browser_view_pointer_move(page.view, options->click_x, options->click_y, 0U);
+		(void)browser_view_pointer_button(page.view, options->click_x, options->click_y, BROWSER_BUTTON_PRIMARY, 1, 0U);
+		(void)browser_view_pointer_button(page.view, options->click_x, options->click_y, BROWSER_BUTTON_PRIMARY, 0, 0U);
+		(void)browser_view_wheel(page.view, options->click_x, options->click_y, 0.0f, 40.0f, 0U);
+		status = main_settle(&page, 0U);
+		if (status != 0) {
+			main_close(&page);
+			return 1;
+		}
+	}
 
 	/* The page is no longer needed. */
 	main_close(&page);
@@ -1476,7 +1550,27 @@ main_parse(
 		/* The device pixels in a CSS pixel the headless pages are shown in. */
 		value = main_value(argv[index], "--device-scale=");
 		if (value != NULL) {
-			error = main_parse_scale(value, &options->device_scale);
+			error = main_parse_scale(value, "--device-scale", &options->device_scale);
+			if (error != 0)
+				return error;
+
+			continue;
+		}
+
+		/* The device pixels in a CSS pixel the page is shown in once it settled (--run). */
+		value = main_value(argv[index], "--rescale=");
+		if (value != NULL) {
+			error = main_parse_scale(value, "--rescale", &options->rescale);
+			if (error != 0)
+				return error;
+
+			continue;
+		}
+
+		/* A click and a turn of the wheel at a place of the view (--run). */
+		value = main_value(argv[index], "--click=");
+		if (value != NULL) {
+			error = main_parse_click(value, options);
 			if (error != 0)
 				return error;
 
@@ -1571,10 +1665,11 @@ main_parse_size(
 	return 0;
 }
 
-/* Reads a device scale, a number from 0.25 to 8. */
+/* Reads a device scale, a number from 0.25 to 8 (option is the name the error names). */
 static int
 main_parse_scale(
 	const char *text,
+	const char *option,
 	double *scale)
 {
 	double value;
@@ -1584,12 +1679,43 @@ main_parse_scale(
 	errno = 0;
 	value = strtod(text, &end);
 	if (errno != 0 || end == text || *end != '\0' || !(value >= 0.25 && value <= 8.0)) {
-		fprintf(stderr, "browser: --device-scale takes 0.25 to 8\n");
+		fprintf(stderr, "browser: %s takes 0.25 to 8\n", option);
 		return EINVAL;
 	}
 
 	/* Succeeded: the scale fits. */
 	*scale = value;
+	return 0;
+}
+
+/* Reads the place of a click, X,Y in the view's pixels. */
+static int
+main_parse_click(
+	const char *text,
+	struct main_options *options)
+{
+	double x;
+	double y;
+	char *end;
+
+	/* Two numbers with a comma between. */
+	errno = 0;
+	x = strtod(text, &end);
+	if (errno != 0 || end == text || *end != ',') {
+		fprintf(stderr, "browser: %s is not a place\n", text);
+		return EINVAL;
+	}
+	text = end + 1;
+	y = strtod(text, &end);
+	if (errno != 0 || end == text || *end != '\0' || !(x >= 0.0 && x <= 65536.0 && y >= 0.0 && y <= 65536.0)) {
+		fprintf(stderr, "browser: %s is not a place\n", text);
+		return EINVAL;
+	}
+
+	/* Succeeded: the place. */
+	options->click = 1;
+	options->click_x = (float)x;
+	options->click_y = (float)y;
 	return 0;
 }
 
@@ -1685,7 +1811,7 @@ main_usage(
 		"usage: browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]\n"
 		"       browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--device-scale=S] [--font=PATH]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
-		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] FILE\n"
+		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--click=X,Y] FILE\n"
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] [--render-frames=1..360] FILE\n"
 		"       browser --dump=ast [--module] [--strict] FILE.js\n"

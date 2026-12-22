@@ -28,7 +28,7 @@
 #include "fe/fe.h"
 #include "fe/fe_omp.h"
 
-/* The most alignment a frame slot has: the stack pointer is kept a multiple of 16 bytes on every target. */
+/* The most alignment a frame slot has where the back end does not round: the stack pointer is kept a multiple of 16 bytes on every target. */
 #define FRAME_SLOT_ALIGN_LIMIT		16U
 
 
@@ -41,7 +41,7 @@ static void set_scalar(struct fe_value *value, enum ir_type type, struct ir_oper
 static void set_address(struct fe_value *value, struct ir_operand operand, enum ir_type type, int64_t offset, unsigned align, int is_volatile);
 static unsigned reduce_align(unsigned align, int64_t offset);
 static unsigned copy_align(unsigned type_align, unsigned first, unsigned second);
-static unsigned frame_slot_align(unsigned align);
+static unsigned frame_slot_align(const struct fe_irgen *gen, unsigned align);
 static void set_parameter_slot_align(struct fe_irgen *gen, uint32_t slot, unsigned align);
 static int type_is_volatile(const struct fe_type *type);
 static int lvalue_is_volatile(const struct fe_expr *expr);
@@ -125,6 +125,8 @@ static int gen_for(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_switch(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_case(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_goto(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_computed_goto(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_label_address(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_label(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static void enter_label(struct fe_irgen *gen, struct fe_symbol *label);
 static int gen_break_continue(struct fe_irgen *gen, const struct fe_stmt *stmt);
@@ -553,7 +555,6 @@ irgen_expr_nested(
 	const struct fe_expr *expr,
 	struct fe_value *value)
 {
-	struct fe_value discarded;
 	int status;
 
 	/* The instructions made for the node carry its place in the source. */
@@ -657,8 +658,8 @@ irgen_expr_nested(
 		break;
 
 	case FE_E_COMMA:
-		/* The left value is only evaluated; the right one is the value of the pair, read as a value, which is an atomic read for an atomic object. */
-		status = fe_irgen_expr(gen, expr->left, &discarded);
+		/* The left value is only evaluated, and read when it is a volatile or atomic object; the right one is the value of the pair, read as a value, which is an atomic read for an atomic object. */
+		status = gen_expression_statement(gen, expr->left);
 		if (status == 0)
 			status = fe_irgen_rvalue(gen, expr->right, value);
 
@@ -689,6 +690,10 @@ irgen_expr_nested(
 
 	case FE_E_STMT_EXPR:
 		status = gen_statement_expression(gen, expr, value);
+		break;
+
+	case FE_E_LABEL_ADDR:
+		status = gen_label_address(gen, expr, value);
 		break;
 
 	default:
@@ -1106,12 +1111,20 @@ copy_align(
  *
  * A declared automatic object is never aligned more than the frame holds (the
  * declaration is an error), but a parameter, an argument or a returned value
- * of an over-aligned type still needs a slot, which gets what the frame holds.
+ * of an over-aligned type still needs a slot.  The x86_64 back end gives a
+ * slot any alignment by rounding its address up inside a larger slot, which
+ * code of other compilers that writes a returned value with aligned vector
+ * stores needs; elsewhere the slot gets what the frame holds.
  */
 static unsigned
 frame_slot_align(
+	const struct fe_irgen *gen,
 	unsigned align)
 {
+	/* The back end rounds the address of a slot aligned to more than the frame keeps. */
+	if (gen->ctx->target->arch == ZC_ARCH_X86_64)
+		return align;
+
 	/* More than the stack pointer keeps cannot be given. */
 	if (align > FRAME_SLOT_ALIGN_LIMIT)
 		return FRAME_SLOT_ALIGN_LIMIT;
@@ -1134,7 +1147,7 @@ set_parameter_slot_align(
 	if (frame_slot->align < align)
 		frame_slot->align = align;
 
-	frame_slot->align = frame_slot_align(frame_slot->align);
+	frame_slot->align = frame_slot_align(gen, frame_slot->align);
 }
 
 /* Tells whether a read or write of an object of the type must not be removed or merged: 1 or 0. */
@@ -2221,7 +2234,7 @@ local_slot(
 	if (symbol->attrs.aligned > align)
 		align = symbol->attrs.aligned;
 
-	align = frame_slot_align(align);
+	align = frame_slot_align(gen, align);
 	number = ir_slot_new(gen->func, size, align, symbol->name);
 	symbol->slot = number + 1;
 
@@ -2252,7 +2265,7 @@ temporary_slot(
 	uint32_t number;
 
 	/* The slot starts address taken, which is right for a temporary that is copied through its address. */
-	number = ir_slot_new(gen->func, size, frame_slot_align(align), NULL);
+	number = ir_slot_new(gen->func, size, frame_slot_align(gen, align), NULL);
 
 	/* Succeeded: the slot. */
 	return number;
@@ -3903,7 +3916,8 @@ bitfield_write(
  * Generates an expression statement: the value is thrown away.
  *
  * A volatile scalar object named alone is still read once, because reading
- * it is an access the program asked for (C90 6.5.3).
+ * it is an access the program asked for (C90 6.5.3); an atomic one is read
+ * by an atomic load.
  */
 static int
 gen_expression_statement(
@@ -3915,11 +3929,14 @@ gen_expression_statement(
 	int is_scalar;
 	int status;
 
-	/* An lvalue of a volatile scalar is loaded for the access. */
+	/* An lvalue of a volatile or an atomic scalar is loaded for the access. */
 	is_volatile = 0;
 	is_scalar = fe_type_is_scalar(expr->type);
-	if (expr->is_lvalue != 0 && is_scalar != 0)
+	if (expr->is_lvalue != 0 && is_scalar != 0) {
 		is_volatile = lvalue_is_volatile(expr);
+		if (is_volatile == 0 && lvalue_atomic_type(expr) != NULL)
+			is_volatile = 1;
+	}
 
 	if (is_volatile != 0)
 		status = fe_irgen_rvalue(gen, expr, &value);
@@ -4451,7 +4468,7 @@ gen_statement_expression(
 			copy = emit_slot_address(gen, slot);
 			source = address_operand(gen, value);
 			copy_aggregate(gen, copy, source, size, copy_align(align, value->align, 0), 0);
-			set_address(value, copy, IR_BLK, 0, frame_slot_align(align), 0);
+			set_address(value, copy, IR_BLK, 0, frame_slot_align(gen, align), 0);
 		}
 	}
 
@@ -5131,6 +5148,13 @@ gen_goto(
 	struct ir_block *target;
 	unsigned goto_depth;
 	unsigned label_depth;
+	int status;
+
+	/* A goto * jumps to a label by the address it holds. */
+	if (stmt->label == NULL) {
+		status = gen_computed_goto(gen, stmt);
+		return status;
+	}
 
 	/* How many variable length arrays are in scope at the goto and at the label (none when no node). */
 	goto_depth = 0;
@@ -5153,6 +5177,118 @@ gen_goto(
 	target = label_block(gen, stmt->label);
 	current_block(gen);
 	ir_emit_br(&gen->builder, target);
+
+	/* Succeeded: the block ends with the jump. */
+	return 0;
+}
+
+/*
+ * Generates the address of a label: the address of its function plus the
+ * number the label has in the function.
+ */
+static int
+gen_label_address(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct ir_operand address;
+	uint32_t number;
+
+	number = fe_irgen_symbol(gen->ctx, expr->symbol->label_function);
+	address = emit_global_address(gen, number, (int64_t)expr->symbol->label_ordinal);
+	set_scalar(value, address_ir_type(gen), address);
+
+	/* Succeeded: the address of the label. */
+	return 0;
+}
+
+/*
+ * Generates goto * (GNU): the pointer minus the address of the function is the
+ * number of a label whose address was taken, and a switch jumps to its block.
+ *
+ * Any other value is not the address of a label, so it is a place control never
+ * reaches.  A jump out of the scope of a variable length array gives its stack
+ * back, in a block of its own for each label.
+ */
+static int
+gen_computed_goto(
+	struct fe_irgen *gen,
+	const struct fe_stmt *stmt)
+{
+	struct fe_value value;
+	struct fe_symbol *label;
+	struct ir_switch *table;
+	struct ir_operand base;
+	struct ir_operand number;
+	struct ir_block *block;
+	enum ir_type type;
+	unsigned goto_depth;
+	unsigned label_depth;
+	unsigned index;
+	unsigned count;
+	int status;
+
+	status = fe_irgen_rvalue(gen, stmt->expr, &value);
+	if (status != 0)
+		return -1;
+
+	count = gen->function->addr_label_count;
+	goto_depth = 0;
+	if (stmt->vla_scope != NULL)
+		goto_depth = stmt->vla_scope->depth;
+
+	if (goto_depth != gen->vla_saves.count)
+		zc_internal_error(__FILE__, __LINE__, "the variable length array scopes of the parser and the code generator differ");
+
+	/* The number of the label is the distance from the function. */
+	type = address_ir_type(gen);
+	base = emit_global_address(gen, fe_irgen_symbol(gen->ctx, gen->function->symbol), 0);
+	number = emit_binary(gen, IR_SUB, type, value.operand, base);
+
+	/* The cases are the numbers 1 to count, which is the order the table needs. */
+	table = ir_switch_new(gen->module, count);
+	block = new_block(gen);
+	table->default_block = block->index;
+	for (index = 0; index < count; index++) {
+		label = gen->function->addr_label_list[index];
+		label_depth = 0;
+		if (label->vla_scope != NULL)
+			label_depth = label->vla_scope->depth;
+
+		/* A label in an enclosing scope needs the stack restored first. */
+		if (goto_depth > label_depth)
+			block = new_block(gen);
+		else
+			block = label_block(gen, label);
+
+		table->cases[index].value = label->label_ordinal;
+		table->cases[index].block = block->index;
+	}
+
+	current_block(gen);
+	ir_emit_switch(&gen->builder, type, number, table);
+
+	/* The default block ends in a place that control never reaches. */
+	block = ir_block_at(gen->func, table->default_block);
+	start_block(gen, block);
+	ir_emit_unreachable(&gen->builder);
+
+	/* The blocks that restore the stack end with the jump to the label. */
+	for (index = 0; index < count; index++) {
+		label = gen->function->addr_label_list[index];
+		label_depth = 0;
+		if (label->vla_scope != NULL)
+			label_depth = label->vla_scope->depth;
+
+		if (goto_depth <= label_depth)
+			continue;
+
+		block = ir_block_at(gen->func, table->cases[index].block);
+		start_block(gen, block);
+		gen_vla_restore_to(gen, label_depth);
+		ir_emit_br(&gen->builder, label_block(gen, label));
+	}
 
 	/* Succeeded: the block ends with the jump. */
 	return 0;

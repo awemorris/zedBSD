@@ -818,6 +818,12 @@ struct bind_host {
 	int (*animation_tick)(void *context);
 	/* The time an element's @keyframes animation (the index of its name) has run by the page's clock, in seconds; 0 when it has no clock there (may be NULL). */
 	int (*animation_elapsed)(void *context, struct dom_element *element, int index, double *elapsed);
+	/*
+	 * The last change the page's styles saw of a property the prelude moves (by its CSS name) of an element: 1 with a number that tells
+	 * it, the seconds its transition has run by the page's clock (0 until its first frame) and the value before it (units the page keeps
+	 * until the next change); 0 when none was seen; -1 when the page does not keep them (may be NULL).
+	 */
+	int (*transition_change)(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 	/* Loads, links and evaluates a module (a JSON module when json) a specifier names, resolved against a base URL, for import(); source_flags are the VM_SOURCE_* flags of the script that called import(). Gives its namespace, or throws. */
 	int (*import_module)(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
@@ -1063,10 +1069,14 @@ void bind_window_advance_time(struct bind_window *window, double now);
 void bind_window_set_viewport(struct bind_window *window, int width, int height);
 /* The viewport's whole sizes (innerWidth, innerHeight) and its real sizes in CSS pixels (visualViewport, media queries). */
 void bind_window_set_viewport_exact(struct bind_window *window, int width, int height, double exact_width, double exact_height);
+/* Gives the viewport's real sizes in CSS pixels (the ones bind_window_set_viewport_exact told). */
+void bind_window_viewport_exact(const struct bind_window *window, double *width, double *height);
 /* The device pixels per CSS pixel (devicePixelRatio); a value that is not positive is 1. */
 void bind_window_set_device_scale(struct bind_window *window, double scale);
 /* The screen's size in CSS pixels (0 and 0: not known, the viewport stands for it). */
 void bind_window_set_screen(struct bind_window *window, int width, int height);
+/* The same for the window and the frames nested in its document. */
+void bind_window_set_screen_tree(struct bind_window *window, int width, int height);
 /* Makes the <img> children after a <source> of a <picture> choose their picture again (their load or error event follows); 0 for any other node. */
 int bind_picture_images_restart(struct bind_window *window, struct dom_node *source);
 /* Makes an <img> load again at the next microtask checkpoint (its source, loading mode or picture changed). */

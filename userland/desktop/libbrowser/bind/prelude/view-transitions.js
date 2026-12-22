@@ -147,6 +147,10 @@
             if (t._updateDone === 1) activate(t); else waiting = true;
           });
           callUpdate(t);
+          // An update callback that has not settled in four seconds skips the transition.
+          SET_TIMEOUT(function () {
+            if (t._phase !== 'done' && t._updateDone === undefined) skip(t, new DOMException('Transition was aborted because of timeout in DOM update.', 'TimeoutError'));
+          }, 4000);
           PROMISE_THEN(t._done.promise, function () { if (fired && waiting) REQUEST_ANIMATION_FRAME(function () { activate(t); }); }, function (e) { skip(t, e); });
         }, 0);
       });

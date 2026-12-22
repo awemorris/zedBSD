@@ -361,9 +361,9 @@ bind_fire_wheel_event(
 		return status;
 
 	/* The pointer and the distances, and the legacy ones: 120 to a notch of 100 pixels, the other way. */
-	bind_event_set_mouse(event, mouse);
-	event->wheel_delta_x = input_wheel_from_delta(-mouse->delta_x * 120.0 / 100.0);
-	event->wheel_delta_y = input_wheel_from_delta(-mouse->delta_y * 120.0 / 100.0);
+	bind_event_set_mouse(window, event, mouse);
+	event->wheel_delta_x = input_wheel_from_delta(-event->mouse.delta_x * 120.0 / 100.0);
+	event->wheel_delta_y = input_wheel_from_delta(-event->mouse.delta_y * 120.0 / 100.0);
 
 	/* The dispatch. */
 	status = bind_dispatch(window, target_value, event_value, canceled);

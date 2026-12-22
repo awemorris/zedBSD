@@ -153,6 +153,7 @@ ZC_STUB_STATIC static struct fe_expr *sema_sizeof_vla(struct fe_ctx *ctx, struct
 static struct fe_expr *sema_nullptr(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_complex_part(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_statement_expression(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *sema_label_address(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_nullptr_equality(struct fe_ctx *ctx, struct fe_expr *expr, struct fe_expr *left, struct fe_expr *right);
 
 /*
@@ -361,6 +362,10 @@ fe_sema_expr(
 	case FE_E_REAL:
 	case FE_E_IMAG:
 		typed = sema_complex_part(ctx, expr);
+		break;
+
+	case FE_E_LABEL_ADDR:
+		typed = sema_label_address(ctx, expr);
 		break;
 
 	default:
@@ -4642,9 +4647,10 @@ sema_nullptr(
  * Types the GNU __real__ and __imag__.
  *
  * On a complex operand the value is one of its two parts, an lvalue when the
- * operand is, with the qualifiers of the operand.  On a real operand
- * __real__ is the operand itself and __imag__ is a zero of its type, which is
- * not an lvalue.
+ * operand is, with the qualifiers of the operand; an atomic complex number has
+ * no parts that can be reached.  On a real operand __real__ is the operand
+ * itself and __imag__ is a zero of its type, which is not an lvalue and is a
+ * constant when the operand is one.
  */
 static struct fe_expr *
 sema_complex_part(
@@ -4659,6 +4665,7 @@ sema_complex_part(
 	const char *message;
 	int is_complex;
 	int is_valid;
+	int is_constant;
 
 	left = fe_sema_expr(ctx, expr->left);
 	expr->left = left;
@@ -4671,6 +4678,13 @@ sema_complex_part(
 	/* A complex operand gives one of its parts. */
 	is_complex = fe_type_is_complex(left->type);
 	if (is_complex != 0) {
+		/* The parts of an atomic complex number cannot be accessed atomically, so they are not reached. */
+		if ((left->type->quals & FE_QUAL_ATOMIC) != 0) {
+			zc_error(ctx->diag, &expr->loc, "accessing a part of an atomic complex number");
+			node = fe_sema_error(ctx, &expr->loc);
+			return node;
+		}
+
 		type = fe_type_complex_part(ctx, left->type);
 		if (left->type->quals != 0)
 			type = fe_type_qualified(ctx, type, left->type->quals);
@@ -4699,11 +4713,16 @@ sema_complex_part(
 		return left;
 
 	/* Its imaginary part is a zero of its type, after the operand is evaluated. */
+	is_constant = fe_const_probe(ctx, left);
 	value = fe_sema_rvalue(ctx, left);
 	zero = fe_expr_new(ctx, FE_E_INT, &expr->loc);
 	zero->type = ctx->basic[FE_TY_INT];
 	zero->int_type = FE_ICT_INT;
 	zero = fe_sema_convert(ctx, zero, left->type);
+
+	/* A constant operand has nothing to evaluate, so the zero stands alone and is a constant too. */
+	if (is_constant != 0)
+		return zero;
 
 	expr->kind = FE_E_COMMA;
 	expr->left = value;
@@ -4712,6 +4731,34 @@ sema_complex_part(
 	expr->is_lvalue = 0;
 
 	/* Succeeded: the typed zero. */
+	return expr;
+}
+
+/*
+ * Types &&label: a void * that is not an lvalue.
+ *
+ * The first address taken of a label gives it the next number of its function
+ * (from 1) and puts it in the function's list, which code generation reads.
+ * The value is the address of the function plus the number.
+ */
+static struct fe_expr *
+sema_label_address(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr)
+{
+	struct fe_symbol *label;
+
+	label = expr->symbol;
+	if (label != NULL && ctx->function != NULL && label->label_ordinal == 0) {
+		*(struct fe_symbol **)zc_vec_push(&ctx->function->addr_labels) = label;
+		label->label_ordinal = (unsigned)ctx->function->addr_labels.count;
+		label->label_function = ctx->function->symbol;
+	}
+
+	expr->type = fe_type_pointer(ctx, ctx->basic[FE_TY_VOID]);
+	expr->is_lvalue = 0;
+
+	/* Succeeded: the typed address. */
 	return expr;
 }
 
