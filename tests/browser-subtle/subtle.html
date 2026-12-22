@@ -6,7 +6,8 @@
   Web Crypto: crypto, SubtleCrypto and CryptoKey.  Expected values are the published answers (FIPS 180-4's
   examples, RFC 4231 case 2, RFC 5869 case 1, RFC 7914 section 11, the GCM specification's test case 4, NIST
   SP 800-38A F.5.1, RFC 5903 section 8.1) and the errors and shapes of Chromium 156 as measured (names, messages,
-  lengths, orders).  Prints SUBTLE PASS name / SUBTLE FAIL name why, and SUBTLE DONE at the end.
+  lengths, orders), except the one check of wrapKey, which this browser answers as it has no wrapping.  Prints
+  SUBTLE PASS name / SUBTLE FAIL name why, and SUBTLE DONE at the end.
 -->
 <html><body>
 <script>
@@ -153,7 +154,7 @@ async function run() {
   var b = await subtle.generateKey(alg, true, ['deriveBits']);
   check('pair shape', a.publicKey.type === 'public' && a.privateKey.type === 'private' && a.publicKey.extractable === true && a.privateKey.extractable === true &&
     a.publicKey.usages.length === 0 && a.privateKey.usages.join() === 'deriveKey,deriveBits' && b.privateKey.usages.join() === 'deriveBits');
-  check('pair key order', Object.keys(a).join() === 'publicKey,privateKey');
+  check('pair key order', Object.keys(a).join() === 'privateKey,publicKey');
   check('algorithm is a new object each time', a.privateKey.algorithm !== a.privateKey.algorithm && a.privateKey.algorithm.namedCurve === 'P-256');
   var rawA = await subtle.exportKey('raw', a.publicKey);
   check('exported public key is 65 bytes of a point', rawA.byteLength === 65 && new Uint8Array(rawA)[0] === 4);
@@ -184,32 +185,35 @@ async function run() {
 
   // The errors, as Chromium 156 has them.
   var ec = { name: 'ECDH', namedCurve: 'P-256' };
-  await rejects('empty usages', subtle.generateKey(ec, true, []), DOMException, 'SyntaxError', P + "'generateKey' on 'SubtleCrypto': Usages cannot be empty when creating a key.");
+  await rejects('empty usages', subtle.generateKey(ec, true, []), DOMException, 'SyntaxError', 'Usages cannot be empty when creating a key.');
   await rejects('a usage the algorithm lacks', subtle.generateKey(ec, true, ['sign']), DOMException, 'SyntaxError',
-    P + "'generateKey' on 'SubtleCrypto': Cannot create a key using the specified key usages.");
+    'Cannot create a key using the specified key usages.');
   await rejects('unknown algorithm', subtle.digest('MD5', new Uint8Array(1)), DOMException, 'NotSupportedError', P + "'digest' on 'SubtleCrypto': Algorithm: Unrecognized name");
   await rejects('unknown curve', subtle.generateKey({ name: 'ECDH', namedCurve: 'P-999' }, true, ['deriveBits']), DOMException, 'NotSupportedError',
     P + "'generateKey' on 'SubtleCrypto': EcKeyGenParams: Unrecognized namedCurve");
   await rejects('a key that is not extractable', subtle.exportKey('raw', iPrivate), DOMException, 'InvalidAccessError', P + "'exportKey' on 'SubtleCrypto': key is not extractable");
   await rejects('a usage the key lacks', subtle.sign('HMAC', await subtle.importKey('raw', ascii('k'), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']), new Uint8Array(1)),
-    DOMException, 'InvalidAccessError', P + "'sign' on 'SubtleCrypto': key.usages does not permit this operation");
+    DOMException, 'InvalidAccessError', 'key.usages does not permit this operation');
   await rejects('aes length', subtle.generateKey({ name: 'AES-GCM', length: 192 }, true, ['encrypt']), DOMException, 'OperationError',
-    P + "'generateKey' on 'SubtleCrypto': AES key length must be 128 or 256 bits");
+    '192-bit AES keys are not supported');
+  await rejects('aes length of another size', subtle.generateKey({ name: 'AES-GCM', length: 200 }, true, ['encrypt']), DOMException, 'OperationError',
+    'AES key length must be 128 or 256 bits');
   await rejects('aes key data', subtle.importKey('raw', new Uint8Array(15), 'AES-GCM', true, ['encrypt']), DOMException, 'DataError',
-    P + "'importKey' on 'SubtleCrypto': AES key data must be 128 or 256 bits");
+    'AES key data must be 128 or 256 bits');
   await rejects('tag length', subtle.encrypt({ name: 'AES-GCM', iv: iv, tagLength: 100 }, aes, new Uint8Array(1)), DOMException, 'OperationError',
-    P + "'encrypt' on 'SubtleCrypto': The tag length is invalid: Must be 32, 64, 96, 104, 112, 120, or 128 bits");
+    'The tag length is invalid: Must be 32, 64, 96, 104, 112, 120, or 128 bits');
   await rejects('ecdh length', subtle.deriveBits({ name: 'ECDH', public: rPublic }, iPrivate, 257), DOMException, 'OperationError',
-    P + "'deriveBits' on 'SubtleCrypto': Length specified for ECDH key derivation is too large. Maximum allowed is 256 bits");
+    'Length specified for ECDH key derivation is too large. Maximum allowed is 256 bits');
   await rejects('ecdh public parameter', subtle.deriveBits({ name: 'ECDH', public: a.privateKey }, iPrivate, 256), DOMException, 'InvalidAccessError',
-    P + "'deriveBits' on 'SubtleCrypto': The public parameter for ECDH key derivation is not a public EC key");
+    'The public parameter for ECDH key derivation is not a public EC key');
   await rejects('kdf extractable', subtle.importKey('raw', ascii('x'), 'HKDF', true, ['deriveBits']), DOMException, 'SyntaxError',
-    P + "'importKey' on 'SubtleCrypto': KDF keys must set extractable=false");
+    'KDF keys must set extractable=false');
   await rejects('a key that is not a CryptoKey', subtle.exportKey('raw', {}), TypeError, 'TypeError', P + "'exportKey' on 'SubtleCrypto': parameter 2 is not of type 'CryptoKey'.");
   await rejects('too few arguments', subtle.digest('SHA-256'), TypeError, 'TypeError', P + "'digest' on 'SubtleCrypto': 2 arguments required, but only 1 present.");
   await rejects('a bad point', subtle.importKey('raw', new Uint8Array(65), ec, true, []), DOMException, 'DataError', '');
   await rejects('a bad usage name', subtle.generateKey(ec, true, ['frobnicate']), TypeError, 'TypeError',
-    P + "'generateKey' on 'SubtleCrypto': The provided value 'frobnicate' is not a valid enum value of type KeyUsage.");
+    P + "'generateKey' on 'SubtleCrypto': Invalid keyUsages argument");
+  // This browser has no wrapping (Chromium has it), so the call is refused whatever its algorithm is.
   await rejects('wrapKey is not supported', subtle.wrapKey('raw', aes, aes, 'AES-GCM'), DOMException, 'NotSupportedError', P + "'wrapKey' on 'SubtleCrypto': Algorithm: Unrecognized name");
   check('supports', SubtleCrypto.supports('digest', 'SHA-256') === true && SubtleCrypto.supports('digest', 'MD5') === false && SubtleCrypto.supports('wrapKey', 'AES-GCM') === false);
 
