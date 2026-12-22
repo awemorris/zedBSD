@@ -4641,6 +4641,8 @@ test_equivalence(void)
 	unsigned long after_count;
 	unsigned long scratch_before;
 	unsigned long scratch_after;
+	unsigned long plain_before;
+	unsigned long plain_after;
 	unsigned index;
 	unsigned target_number;
 	unsigned round;
@@ -4698,7 +4700,9 @@ test_equivalence(void)
 	/* The conformance programs found: 55 single-file programs. */
 	CHECK_U64(program_count, 55);
 
-	/* Each program for each target: compiled, printed, then run both ways and compared; a program exits 0 when its checks pass.  The first round optimizes without copying function bodies and counts the instructions; the second copies them and only compares the runs, since a copy adds instructions. */
+	/* Each program for each target: compiled, printed, then run both ways and compared; a program exits 0 when its checks pass.  The first round optimizes without copying function bodies and counts the instructions; the second copies them, compares the runs and counts apart, since a copy adds instructions. */
+	plain_before = before_count;
+	plain_after = after_count;
 	scratch_before = 0;
 	scratch_after = 0;
 	for (round = 0;
@@ -4725,6 +4729,19 @@ test_equivalence(void)
 	/* The passes do remove instructions: the optimized programs are at least a tenth smaller in total. */
 	CHECK(after_count < before_count);
 	CHECK(after_count * 10 < before_count * 9);
+
+	/*
+	 * The copying starts from the same programs, and the passes after it
+	 * keep the copies small.  A global function stays when it is copied, so
+	 * the conformance programs nearly double (1.87 times); without the
+	 * passes after the copying they grow four times, and without the release
+	 * of the slots whose address went into a copy 1.94 times.
+	 */
+	plain_before = before_count - plain_before;
+	plain_after = after_count - plain_after;
+	printf("  c90 instructions: %lu before, %lu without copies, %lu with copies\n", plain_before, plain_after, scratch_after);
+	CHECK_U64(scratch_before, plain_before);
+	CHECK(scratch_after * 10 <= plain_after * 19);
 
 	/* Frees the program names. */
 	for (index = 0;
@@ -4919,7 +4936,33 @@ test_inline(void)
 	    "  v1 = call.i32 $g(i32 21)\n"
 	    "  ret v1\n"
 	    "}\n";
+	static const char h_store[] =
+	    "func $h global noinline (i64 v1) -> void {\n"
+	    "b0:\n"
+	    "  store.i32 [v1+0], 9 align 4\n"
+	    "  ret\n"
+	    "}\n";
+	static const char main_twice[] =
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = call.i32 $g(i32 1)\n"
+	    "  v2 = call.i32 $g(i32 2)\n"
+	    "  v3 = add.i32 v1, v2\n"
+	    "  ret v3\n"
+	    "}\n";
+	static const char *const excluded_callees[] = {
+		"func $g local returnstwice (i32 v1) -> i32 {\nb0:\n  v2 = mul.i32 v1, 2\n  ret v2\n}\n",
+		"func $g local saves_all (i32 v1) -> i32 {\nb0:\n  v2 = mul.i32 v1, 2\n  ret v2\n}\n",
+		"func $g local section \".text.g\" (i32 v1) -> i32 {\nb0:\n  v2 = mul.i32 v1, 2\n  ret v2\n}\n",
+		"func $g local (i32 v1) -> i32 {\nb0:\n  v2 = stacksave\n  stackrestore v2\n  v3 = mul.i32 v1, 2\n  ret v3\n}\n"
+	};
+	static const char *const mismatched_calls[] = {
+		"func $main global () -> i32 {\nb0:\n  v1 = call.i32 $g(i64 21)\n  ret v1\n}\n",
+		"func $main global () -> i32 {\nb0:\n  v1 = call.i32 $g(i32 21) unprototyped\n  ret v1\n}\n"
+	};
 	struct fixture fixture;
+	struct fixture other;
+	struct ir_func *func;
 	char text[8192];
 	char *big;
 	size_t length;
@@ -4927,17 +4970,22 @@ test_inline(void)
 	uint32_t number;
 	unsigned bad;
 	unsigned index;
+	unsigned expected;
 	int opened;
+	int other_opened;
 
-	/* I1: a small local function is copied, and the function nobody calls any more is not written. */
+	/* I1: a small local function is copied, and the function nobody calls any more is dropped: not written, its body gone. */
 	sprintf(text, "%s%s", g_double, main_once);
 	opened = open_inlined("small", text, 0, 0, 42, &fixture);
 	if (opened == 0) {
 		CHECK_U64(calls_in(&fixture, "main"), 0);
 		number = ir_symbol_find(&fixture.module, "g");
 		CHECK(number != IR_NONE);
-		if (number != IR_NONE)
+		if (number != IR_NONE) {
 			CHECK_I64(ir_symbol_at(&fixture.module, number)->discardable, 1);
+			CHECK(ir_symbol_at(&fixture.module, number)->func == NULL);
+			CHECK_I64(ir_symbol_at(&fixture.module, number)->defined, 0);
+		}
 
 		fixture_close(&fixture);
 	}
@@ -5131,14 +5179,14 @@ test_inline(void)
 		free(big);
 	}
 
-	/* I15: a slot whose address goes to a function that is copied is not in memory any more. */
+	/* I15: a slot whose address goes to a function that is copied is not in memory any more (g is global so that its body stays to be looked at). */
 	opened = open_inlined("slot through a copy",
 	    "func $h local (i64 v1) -> void {\n"
 	    "b0:\n"
 	    "  store.i32 [v1+0], 9 align 4\n"
 	    "  ret\n"
 	    "}\n"
-	    "func $g local () -> i32 {\n"
+	    "func $g global () -> i32 {\n"
 	    "  slot s0 size 4 align 4 taken\n"
 	    "b0:\n"
 	    "  v1 = slotaddr s0\n"
@@ -5320,6 +5368,137 @@ test_inline(void)
 		CHECK_U64(first_callee(&fixture, "g"), ir_symbol_find(&fixture.module, "f"));
 		fixture_close(&fixture);
 	}
+
+	/* I24: a callee that calls setjmp, saves every register, has a section of its own or saves the stack pointer is not copied. */
+	for (index = 0;
+	     index < sizeof(excluded_callees) / sizeof(excluded_callees[0]);
+	     index++) {
+		sprintf(text, "%s%s", excluded_callees[index], main_once);
+		opened = open_inlined("excluded callee", text, 0, 0, 42, &fixture);
+		if (opened == 0) {
+			CHECK_U64(calls_in(&fixture, "main"), 1);
+			fixture_close(&fixture);
+		}
+	}
+
+	/* I25: a call whose argument has another type than the parameter, or that has no prototype, is not copied. */
+	for (index = 0;
+	     index < sizeof(mismatched_calls) / sizeof(mismatched_calls[0]);
+	     index++) {
+		sprintf(text, "%s%s", g_double, mismatched_calls[index]);
+		opened = open_inlined("mismatched call", text, 0, 0, 42, &fixture);
+		if (opened == 0) {
+			CHECK_U64(calls_in(&fixture, "main"), 1);
+			fixture_close(&fixture);
+		}
+	}
+
+	/* I26: a function marked to be kept is not the single call (and cost 51 is too big for the small limit), and it stays. */
+	length = chain_function(text, "g", "local keep", "xor", 50);
+	sprintf(text + length, "%s", main_once);
+	expected = 21;
+	for (number = 1;
+	     number <= 50;
+	     number++)
+		expected ^= (unsigned)number;
+
+	opened = open_inlined("kept", text, 0, 0, (int)expected, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 1);
+		CHECK(test_func(&fixture, "g") != NULL);
+		fixture_close(&fixture);
+	}
+
+	/* I27: the two copies of one callee in one caller share its slot of 64 bytes. */
+	sprintf(text, "%s%s%s", h_store,
+	    "func $g local (i32 v1) -> i32 {\n"
+	    "  slot s0 size 64 align 8 taken\n"
+	    "b0:\n"
+	    "  v2 = slotaddr s0\n"
+	    "  call.void $h(i64 v2)\n"
+	    "  v3 = load.i32 [v2+0] align 4\n"
+	    "  v4 = add.i32 v3, v1\n"
+	    "  ret v4\n"
+	    "}\n", main_twice);
+	opened = open_inlined("shared slots", text, 0, 0, 21, &fixture);
+	if (opened == 0) {
+		func = test_func(&fixture, "main");
+		CHECK_U64(first_callee(&fixture, "main"), ir_symbol_find(&fixture.module, "h"));
+		CHECK_U64(func->slots.count, 1);
+		if (func->slots.count == 1)
+			CHECK_U64(ir_slot_at(func, 0)->size, 64);
+
+		fixture_close(&fixture);
+	}
+
+	/* I28: a callee with a slot of 4096 bytes would take the frame of a caller of none past 256 bytes, so it is not copied; always_inline is copied all the same. */
+	for (index = 0;
+	     index < 2;
+	     index++) {
+		sprintf(text, "%sfunc $g local%s (i32 v1) -> i32 {\n%s%s", h_store, index == 0 ? "" : " alwaysinline",
+		    "  slot s0 size 4096 align 8 taken\n"
+		    "b0:\n"
+		    "  v2 = slotaddr s0\n"
+		    "  call.void $h(i64 v2)\n"
+		    "  v3 = load.i32 [v2+0] align 4\n"
+		    "  v4 = add.i32 v3, v1\n"
+		    "  ret v4\n"
+		    "}\n", main_twice);
+		opened = open_inlined(index == 0 ? "large frame" : "large frame, always_inline", text, 0, 0, 21, &fixture);
+		if (opened == 0) {
+			func = test_func(&fixture, "main");
+			if (index == 0) {
+				CHECK_U64(first_callee(&fixture, "main"), ir_symbol_find(&fixture.module, "g"));
+				CHECK_U64(func->slots.count, 0);
+			} else {
+				CHECK_U64(first_callee(&fixture, "main"), ir_symbol_find(&fixture.module, "h"));
+				CHECK_U64(func->slots.count, 1);
+			}
+
+			fixture_close(&fixture);
+		}
+	}
+
+	/* I29: the single call is copied up to a callee of cost 4000 (3999 operations and the return), not one of 4001. */
+	big_size = 4100 * 40;
+	big = malloc(big_size);
+	CHECK(big != NULL);
+	if (big != NULL) {
+		for (index = 0;
+		     index < 2;
+		     index++) {
+			length = chain_function(big, "g", "local", "xor", 3999 + index);
+			sprintf(big + length, "%s", main_once);
+			expected = 21;
+			for (number = 1;
+			     number <= 3999 + index;
+			     number++)
+				expected ^= (unsigned)number;
+
+			opened = open_inlined(index == 0 ? "single of 4000" : "single of 4001", big, 0, 0, (int)expected, &fixture);
+			if (opened == 0) {
+				CHECK_U64(calls_in(&fixture, "main"), index);
+				fixture_close(&fixture);
+			}
+		}
+
+		free(big);
+	}
+
+	/* I30: a program with no call to copy has the same instructions with and without the copying. */
+	sprintf(text, "%s%s", "func $g local noinline (i32 v1) -> i32 {\nb0:\n  v2 = mul.i32 v1, 2\n  ret v2\n}\n", main_once);
+	opened = open_inlined("nothing to copy", text, 0, 0, 42, &fixture);
+	other_opened = open_inlined("nothing to copy, no_inline", text, 0, 1, 42, &other);
+	if (opened == 0 && other_opened == 0) {
+		CHECK_U64(count_all(test_func(&fixture, "main")), count_all(test_func(&other, "main")));
+		CHECK_U64(count_all(test_func(&fixture, "g")), count_all(test_func(&other, "g")));
+	}
+
+	if (opened == 0)
+		fixture_close(&fixture);
+
+	if (other_opened == 0)
+		fixture_close(&other);
 }
 
 /* Checks the passes that the copying of function bodies relies on, on shapes the front end makes. */

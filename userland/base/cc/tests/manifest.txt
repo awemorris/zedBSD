@@ -505,6 +505,7 @@ tests/unit/test_i386_fp.c
 tests/unit/test_i386_isel.c
 tests/unit/test_i386_link.c
 tests/unit/test_i386_reloc.c
+tests/unit/test_inline_chain.c
 tests/unit/test_interp_omp.c
 tests/unit/test_ir_core.c
 tests/unit/test_ir_interp.c

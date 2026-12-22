@@ -534,6 +534,16 @@ is not copied either: the option turns the copying off as a whole, as
 does.
 .B \-finline
 cancels it; the last of the two options wins.
+Otherwise the optimizer copies a call when the function it names is declared
+.BR always_inline ,
+when that function is small, or when it is static and this is its only call,
+as long as the calling function does not grow too much in size or in stack
+frame.
+A function declared
+.B always_inline
+is copied whatever its size, so a chain of such functions in which each
+calls the next more than once grows exponentially in code size and in
+compile time, as with other compilers.
 .TP
 .B \-g
 Accepted.

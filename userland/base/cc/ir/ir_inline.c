@@ -12,17 +12,28 @@
  * connected components of the direct-call graph), so the cost of a callee is
  * its cost after its own optimization and its own copies.  A call is copied
  * when the callee is declared always_inline, when the callee is small, or
- * when the callee is internal and this is its only call.  Three limits keep
- * the code from growing without bound: a callee that is not tiny is not
- * copied when its cost times the number of calls in the module is large, a
- * caller may grow to a multiple of its own cost (and to a fixed floor), and
- * no caller grows past a hard ceiling.  Calls inside one strongly connected
- * component (recursion) are never copied, and neither are calls of a function
- * that another module may replace.
+ * when the callee is internal, not too big and this is its only call.  Four
+ * limits keep the code and the work from growing without bound: a callee
+ * that is not tiny is not copied when its cost times the number of calls in
+ * the module is large, a caller may grow to a multiple of its own cost (and
+ * to a fixed floor), no caller grows past a hard ceiling, and the frame of a
+ * caller grows only to a multiple of its own size (and to a fixed floor), so
+ * that a copied callee's large local arrays do not sit in a recursive
+ * caller's frame.  Calls inside one strongly connected component (recursion)
+ * are never copied, and neither are calls of a function that another module
+ * may replace.
  *
  * A copy puts the callee's registers, slots and blocks after the caller's,
  * turns the parameters into copies of the arguments and each return into a
  * copy of the result followed by a branch to the rest of the caller's block.
+ * The copies of one callee in one caller share one set of slots.  An internal
+ * callee whose last call was copied and whose address is not taken is
+ * dropped from the module at once, so the memory held stays near that of the
+ * biggest function rather than growing with every body copied.
+ *
+ * Like the inliners of other compilers, a chain of always_inline functions
+ * in which each calls the next more than once grows exponentially, since
+ * such calls are copied whatever their size.
  */
 
 #include <stdlib.h>
@@ -54,6 +65,20 @@
 /* And never above this cost. */
 #define INLINE_MAX	20000
 
+/* The largest callee copied because its call is its only one. */
+#define INLINE_SINGLE	4000
+
+/* A caller's frame may always grow to this many bytes. */
+#define INLINE_FRAME	256
+
+/* Or by this many times its own size. */
+#define INLINE_FRAME_GROWTH	10
+
+/* What callee_inlinable remembers per symbol. */
+#define INLINABLE_UNKNOWN	0
+#define INLINABLE_YES		1
+#define INLINABLE_NO		2
+
 /*
  * Why a call is copied; the order is the order in which calls are accepted.
  */
@@ -82,24 +107,32 @@ struct inline_state {
 	struct ir_module *module;
 	uint32_t symbol_count;
 	unsigned *cost;			/* per symbol: the cost of the body once it is done */
+	uint64_t *frame;		/* per symbol: the bytes of the slots of the body once it is done */
 	unsigned *calls;		/* per symbol: direct calls in the module, kept up to date */
 	unsigned char *address_used;	/* per symbol: referenced other than as a direct callee */
 	uint32_t *scc;			/* per symbol: its strongly connected component */
 	unsigned char *done;		/* per symbol: optimized and its own calls expanded */
+	unsigned char *inlinable;	/* per symbol: what callee_inlinable found, once a done body was asked about */
+	unsigned char *taken;		/* per symbol: 1 while the caller being worked on has accepted a call of it */
+	uint32_t *slot_base;		/* per symbol: the first slot of its copies in the caller being expanded, or IR_NONE */
 };
 
 static unsigned inst_cost(const struct ir_inst *inst);
 static unsigned func_cost(const struct ir_func *func);
+static uint64_t func_frame(const struct ir_func *func);
 static int direct_callee(const struct ir_module *module, const struct ir_inst *inst, uint32_t *symbol);
 static void count_references(struct inline_state *state);
 static uint32_t *number_sccs(struct inline_state *state, uint32_t *count);
-static int callee_inlinable(const struct inline_state *state, uint32_t symbol);
+static int callee_inlinable(struct inline_state *state, uint32_t symbol);
+static int body_inlinable(const struct inline_state *state, uint32_t symbol);
 static int site_matches(const struct ir_inst *inst, const struct ir_func *callee);
 static int site_compare(const void *left, const void *right);
 static int site_position_compare(const void *left, const void *right);
 static unsigned inline_calls(struct inline_state *state, struct ir_func *func);
 static void expand_sites(struct inline_state *state, struct ir_func *func, const struct inline_site *sites, unsigned count);
-static void expand_site(struct inline_state *state, struct ir_func *func, struct ir_block *piece, const struct ir_inst *call, const struct ir_func *callee, struct zc_vec *order, struct zc_vec *final);
+static uint32_t copy_slots(struct ir_func *func, const struct ir_func *callee);
+static void expand_site(struct inline_state *state, struct ir_func *func, struct ir_block *piece, const struct ir_inst *call, const struct ir_func *callee, uint32_t slot_base, struct zc_vec *order, struct zc_vec *final);
+static void drop_body(struct inline_state *state, uint32_t symbol);
 static void compact_vregs(struct ir_func *func);
 
 /*
@@ -122,10 +155,18 @@ ir_inline_run(
 	state.module = module;
 	state.symbol_count = ir_symbol_count(module);
 	state.cost = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.cost));
+	state.frame = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.frame));
 	state.calls = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.calls));
 	state.address_used = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.address_used));
 	state.scc = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.scc));
 	state.done = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.done));
+	state.inlinable = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.inlinable));
+	state.taken = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.taken));
+	state.slot_base = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.slot_base));
+	for (index = 0;
+	     index <= state.symbol_count;
+	     index++)
+		state.slot_base[index] = IR_NONE;
 
 	/* How each symbol is used, and the order in which the functions are worked on. */
 	count_references(&state);
@@ -150,18 +191,23 @@ ir_inline_run(
 			compact_vregs(func);
 		}
 
-		/* The cost callers see is the cost of the finished body. */
+		/* The cost and the frame callers see are those of the finished body. */
 		state.cost[symbol] = func_cost(func);
+		state.frame[symbol] = func_frame(func);
 		state.done[symbol] = 1;
 	}
 
 	/* The tables are no longer needed. */
 	free(order);
 	free(state.cost);
+	free(state.frame);
 	free(state.calls);
 	free(state.address_used);
 	free(state.scc);
 	free(state.done);
+	free(state.inlinable);
+	free(state.taken);
+	free(state.slot_base);
 }
 
 /*
@@ -223,6 +269,31 @@ func_cost(
 		     inst_number < inst_count;
 		     inst_number++)
 			total += inst_cost(ir_inst_at(block, inst_number));
+	}
+
+	return total;
+}
+
+/*
+ * Returns the bytes the slots of a body take in its frame, each rounded up to its alignment.
+ */
+static uint64_t
+func_frame(
+	const struct ir_func *func)
+{
+	const struct ir_slot *slot;
+	uint64_t total;
+	uint64_t align;
+	uint32_t slot_number;
+
+	total = 0;
+	for (slot_number = 0;
+	     slot_number < func->slots.count;
+	     slot_number++) {
+		slot = ir_slot_at(func, slot_number);
+		align = slot->align == 0 ? 1 : slot->align;
+		total = (total + align - 1) / align * align;
+		total += slot->size;
 	}
 
 	return total;
@@ -486,10 +557,25 @@ number_sccs(
 }
 
 /*
- * Tells whether the body of a function may be copied into another function.
+ * Tells whether the body of a function may be copied into another function; the answer is kept, since a body that is done no longer changes.
  */
 static int
 callee_inlinable(
+	struct inline_state *state,
+	uint32_t symbol)
+{
+	/* Each body is looked at once, however many calls name it. */
+	if (state->inlinable[symbol] == INLINABLE_UNKNOWN)
+		state->inlinable[symbol] = body_inlinable(state, symbol) ? INLINABLE_YES : INLINABLE_NO;
+
+	return state->inlinable[symbol] == INLINABLE_YES;
+}
+
+/*
+ * Works out whether the body of a function may be copied into another function.
+ */
+static int
+body_inlinable(
 	const struct inline_state *state,
 	uint32_t symbol)
 {
@@ -664,7 +750,7 @@ site_position_compare(
 /*
  * Chooses the calls of one function that are copied and copies them; returns how many.
  *
- * Calls declared always_inline are taken first, then the small callees by cost, then the callees called only once, each as long as the caller stays within its limit.
+ * Calls declared always_inline are taken first, then the small callees by cost, then the callees called only once, each as long as the caller's cost and frame stay within their limits.
  */
 static unsigned
 inline_calls(
@@ -681,6 +767,9 @@ inline_calls(
 	uint32_t block_number;
 	uint32_t inst_number;
 	uint32_t symbol;
+	uint64_t frame_limit;
+	uint64_t frame_total;
+	uint64_t frame_extra;
 	unsigned before;
 	unsigned budget;
 	unsigned total;
@@ -703,6 +792,17 @@ inline_calls(
 
 	if (budget > INLINE_MAX)
 		budget = INLINE_MAX;
+
+	/*
+	 * The most its frame may take: the slots of the copies of different
+	 * callees do not share, and a recursive caller holds its frame once per
+	 * level.  The limits are those GCC calls large-stack-frame (256 bytes)
+	 * and large-stack-frame-growth (1000 percent).
+	 */
+	frame_total = func_frame(func);
+	frame_limit = frame_total + frame_total * INLINE_FRAME_GROWTH;
+	if (frame_limit < INLINE_FRAME)
+		frame_limit = INLINE_FRAME;
 
 	/* Collects the calls that may be copied and why. */
 	zc_vec_init(&sites, sizeof(struct inline_site));
@@ -742,7 +842,8 @@ inline_calls(
 			} else if (callee->linkage == IR_LINK_INTERNAL &&
 				   !callee->keep &&
 				   state->calls[symbol] == 1 &&
-				   !state->address_used[symbol]) {
+				   !state->address_used[symbol] &&
+				   state->cost[symbol] <= INLINE_SINGLE) {
 				site->kind = INLINE_KIND_SINGLE;
 			} else if (state->cost[symbol] <= limit &&
 				   (state->cost[symbol] <= INLINE_TINY ||
@@ -769,7 +870,7 @@ inline_calls(
 		return 0;
 	}
 
-	/* Accepts the sites in order of kind and cost while the caller stays within its limit. */
+	/* Accepts the sites in order of kind and cost while the caller stays within its limits; the copies of one callee share their slots, so its frame counts once. */
 	items = sites.items;
 	qsort(items, sites.count, sizeof(*items), site_compare);
 	total = before;
@@ -787,7 +888,23 @@ inline_calls(
 			continue;
 		}
 
+		frame_extra = state->taken[site->callee] ? 0 : state->frame[site->callee];
+		if (site->kind != INLINE_KIND_ALWAYS && frame_extra != 0 && frame_total + frame_extra > frame_limit) {
+			site->callee = IR_NONE;
+			continue;
+		}
+
 		total += site->cost;
+		frame_total += frame_extra;
+		state->taken[site->callee] = 1;
+	}
+
+	/* The marks are for this caller only. */
+	for (site_number = 0;
+	     site_number < sites.count;
+	     site_number++) {
+		if (items[site_number].callee != IR_NONE)
+			state->taken[items[site_number].callee] = 0;
 	}
 
 	/* Keeps the accepted sites, back in the order they stand in the function. */
@@ -810,16 +927,20 @@ inline_calls(
 	qsort(items, kept, sizeof(*items), site_position_compare);
 	expand_sites(state, func, items, kept);
 
-	/* An internal function nothing refers to any more need not be written. */
+	/* An internal function nothing refers to any more need not be written; one with no call left is dropped now. */
 	for (site_number = 0;
 	     site_number < kept;
 	     site_number++) {
 		symbol = items[site_number].callee;
 		callee = ir_symbol_at(module, symbol);
-		if (callee->linkage == IR_LINK_INTERNAL &&
-		    !callee->keep &&
-		    !state->address_used[symbol])
-			ir_symbol_at(module, symbol)->discardable = 1;
+		if (callee->linkage != IR_LINK_INTERNAL ||
+		    callee->keep ||
+		    state->address_used[symbol])
+			continue;
+
+		ir_symbol_at(module, symbol)->discardable = 1;
+		if (state->calls[symbol] == 0 && callee->func != NULL)
+			drop_body(state, symbol);
 	}
 
 	zc_vec_free(&sites);
@@ -855,6 +976,8 @@ expand_sites(
 	uint32_t block_number;
 	uint32_t inst_number;
 	uint32_t case_number;
+	uint32_t callee_symbol;
+	const struct ir_func *callee;
 	unsigned next_site;
 
 	module = state->module;
@@ -893,11 +1016,26 @@ expand_sites(
 			if (next_site < count &&
 			    sites[next_site].block == block_number &&
 			    sites[next_site].inst == inst_number) {
+				/*
+				 * The copies of one callee share one set of slots.  Their
+				 * lives do not overlap: each copy is entered from its own
+				 * call and left for the rest of that call's block, the
+				 * callee is in another strongly connected component, so no
+				 * copy contains a call that this round copies, and the
+				 * calls a copy keeps get frames of their own.  A copy that
+				 * reads a slot before writing it reads a value the C program
+				 * could not rely on either.
+				 */
+				callee_symbol = sites[next_site].callee;
+				callee = ir_symbol_at(module, callee_symbol)->func;
+				if (state->slot_base[callee_symbol] == IR_NONE)
+					state->slot_base[callee_symbol] = copy_slots(func, callee);
+
 				/* The part before the call ends in a branch into the copy. */
 				flag = zc_vec_at(&final, final.count - 1);
 				*flag = 1;
-				expand_site(state, func, piece, inst, ir_symbol_at(module, sites[next_site].callee)->func, &order, &final);
-				state->calls[sites[next_site].callee]--;
+				expand_site(state, func, piece, inst, callee, state->slot_base[callee_symbol], &order, &final);
+				state->calls[callee_symbol]--;
 
 				/* The rest of the block goes in a block after the copy. */
 				next_piece = ir_block_new(func);
@@ -956,6 +1094,12 @@ expand_sites(
 		}
 	}
 
+	/* The shared slots are for this caller only. */
+	for (next_site = 0;
+	     next_site < count;
+	     next_site++)
+		state->slot_base[sites[next_site].callee] = IR_NONE;
+
 	zc_vec_free(&order);
 	zc_vec_free(&final);
 	free(old);
@@ -963,9 +1107,35 @@ expand_sites(
 }
 
 /*
+ * Gives a function a copy of each slot of a callee, in order; returns the number of the first.
+ */
+static uint32_t
+copy_slots(
+	struct ir_func *func,
+	const struct ir_func *callee)
+{
+	const struct ir_slot *from_slot;
+	uint32_t slot_base;
+	uint32_t made_slot;
+	uint32_t slot_number;
+
+	/* The copies follow the caller's own slots. */
+	slot_base = (uint32_t)func->slots.count;
+	for (slot_number = 0;
+	     slot_number < callee->slots.count;
+	     slot_number++) {
+		from_slot = ir_slot_at(callee, slot_number);
+		made_slot = ir_slot_new(func, from_slot->size, from_slot->align, from_slot->name);
+		ir_slot_at(func, made_slot)->address_taken = from_slot->address_taken;
+	}
+
+	return slot_base;
+}
+
+/*
  * Copies one callee into a function at one call.
  *
- * The call ended piece; piece gets the argument copies and a branch to the callee's first block.  The callee's blocks are added to order (final is 1 for each: their terminators already name new blocks); the block after the last of them is the one the caller puts after the call.
+ * The call ended piece; piece gets the argument copies and a branch to the callee's first block.  The callee's slot k is slot_base + k of the function.  The callee's blocks are added to order (final is 1 for each: their terminators already name new blocks); the block after the last of them is the one the caller puts after the call.
  */
 static void
 expand_site(
@@ -974,6 +1144,7 @@ expand_site(
 	struct ir_block *piece,
 	const struct ir_inst *call,
 	const struct ir_func *callee,
+	uint32_t slot_base,
 	struct zc_vec *order,
 	struct zc_vec *final)
 {
@@ -981,14 +1152,11 @@ expand_site(
 	const struct ir_param *param;
 	const struct ir_inst *source;
 	const struct ir_block *from;
-	const struct ir_slot *from_slot;
 	struct ir_block *to;
 	struct ir_block **entry;
 	struct ir_inst *copy;
 	struct ir_operand *operand;
 	unsigned char *flag;
-	uint32_t made_slot;
-	uint32_t slot_base;
 	uint32_t block_base;
 	uint32_t block_total;
 	uint32_t continue_block;
@@ -999,7 +1167,6 @@ expand_site(
 	unsigned operand_count;
 	unsigned operand_number;
 	unsigned param_number;
-	unsigned slot_number;
 	ir_vreg vreg_base;
 	ir_vreg vreg;
 
@@ -1011,16 +1178,6 @@ expand_site(
 	     vreg <= callee->vreg_count;
 	     vreg++)
 		ir_vreg_new(func, ir_vreg_type(callee, vreg));
-
-	/* Its slots follow the caller's too. */
-	slot_base = (uint32_t)func->slots.count;
-	for (slot_number = 0;
-	     slot_number < callee->slots.count;
-	     slot_number++) {
-		from_slot = ir_slot_at(callee, slot_number);
-		made_slot = ir_slot_new(func, from_slot->size, from_slot->align, from_slot->name);
-		ir_slot_at(func, made_slot)->address_taken = from_slot->address_taken;
-	}
 
 	/* Each parameter takes the value of its argument. */
 	for (param_number = 0;
@@ -1118,6 +1275,55 @@ expand_site(
 				state->calls[callee_symbol]++;
 		}
 	}
+}
+
+/*
+ * Drops the body of an internal function that nothing calls or refers to any more: the calls it makes stop counting, its blocks and lists are freed, and the symbol becomes a declaration, which the code generator does not write.
+ */
+static void
+drop_body(
+	struct inline_state *state,
+	uint32_t symbol)
+{
+	struct ir_symbol *entry;
+	struct ir_func *func;
+	struct ir_block *block;
+	uint32_t block_number;
+	uint32_t inst_number;
+	uint32_t callee_symbol;
+
+	entry = ir_symbol_at(state->module, symbol);
+	func = entry->func;
+
+	/* The calls in the body no longer happen. */
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < ir_inst_count(block);
+		     inst_number++) {
+			if (direct_callee(state->module, ir_inst_at(block, inst_number), &callee_symbol) && state->calls[callee_symbol] != 0)
+				state->calls[callee_symbol]--;
+		}
+	}
+
+	/* Frees what the body holds outside the module's arena, as ir_module_free would. */
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		zc_vec_free(&block->insts);
+		free(block);
+	}
+
+	zc_vec_free(&func->blocks);
+	zc_vec_free(&func->params);
+	zc_vec_free(&func->slots);
+	zc_vec_free(&func->vreg_types);
+	zc_vec_free(&func->omp_regions);
+	entry->func = NULL;
+	entry->defined = 0;
 }
 
 /*
