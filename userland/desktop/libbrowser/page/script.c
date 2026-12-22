@@ -23,6 +23,7 @@
 #include "base/os-file.h"
 #include "base/os-time.h"
 #include "base/stats.h"
+#include "base/thread.h"
 #include "net/net.h"
 #include "base/os-error.h"
 
@@ -220,6 +221,7 @@ static const char *const script_types[] = {
 };
 
 static int script_settle_network(struct page *page, double wait, double *elapsed);
+static int script_settle_pause(double wait, double *elapsed);
 static int script_settle_rounds(struct page *page, double budget);
 static int script_requests_waiting(const struct page *page);
 static int page_fire_load_events(struct page *page);
@@ -1397,6 +1399,44 @@ script_settle_network(
 	*elapsed = (double)(after - before) / 1000000;
 
 	/* Succeeded: one actual network step completed outside child script/event dispatch. */
+	return 0;
+}
+
+/* Waits about wait milliseconds without a loader (only an engine's thread goes on meanwhile), and says how long it waited. */
+static int
+script_settle_pause(
+	double wait,
+	double *elapsed)
+{
+	struct wb_mutex mutex;
+	struct wb_cond cond;
+	uint64_t before;
+	uint64_t after;
+	int error;
+
+	/* A condition nobody signals, waited on until its limit. */
+	*elapsed = 0;
+	before = wb_os_monotonic_ns();
+	mutex.handle = NULL;
+	cond.handle = NULL;
+	error = wb_mutex_init(&mutex);
+	if (error == 0)
+		error = wb_cond_init(&cond);
+	if (error == 0) {
+		wb_mutex_lock(&mutex);
+		(void)wb_cond_wait_for(&cond, &mutex, (uint32_t)wait + 1U);
+		wb_mutex_unlock(&mutex);
+	}
+	wb_cond_destroy(&cond);
+	wb_mutex_destroy(&mutex);
+	if (error != 0)
+		return error;
+
+	/* The time that went by. */
+	after = wb_os_monotonic_ns();
+	if (after < before)
+		return EIO;
+	*elapsed = (double)(after - before) / 1000000;
 	return 0;
 }
 
@@ -5332,6 +5372,7 @@ script_settle_rounds(
 	int found;
 	int images;
 	int requests;
+	int opening;
 	int error;
 
 	/* Only actual child work slows virtual jumps; ordinary timer-only settling stays fast. */
@@ -5346,6 +5387,12 @@ script_settle_rounds(
 		error = page_images_checkpoint(page);
 		if (error != 0)
 			return error;
+
+		/* The media, found without waiting for a layout and followed as in the window's round: a resource an element waits to choose is chosen now. */
+		error = page_load_media(page);
+		if (error != 0)
+			return error;
+		page_media_process(page);
 		found = page_next_timer(page, &due);
 
 		/* An image on its way is waited for within the bound, but does not keep the page unsettled past it. */
@@ -5354,8 +5401,11 @@ script_settle_rounds(
 		/* A script's request on its way is waited for past the clock's bound, as the window's clock does. */
 		requests = page->loader != NULL && script_requests_waiting(page);
 
+		/* A media's engine opening its file on its own thread is waited for within the bound too. */
+		opening = page_media_opening(page) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
+
 		/* Pending real responses need descriptor progress before the virtual clock can leap ahead. */
-		if (page->frame_loads.count != 0 || images || requests) {
+		if (page->frame_loads.count != 0 || images || requests || opening) {
 			/* Unfinished real work cannot be reported as settled at an exhausted bound. */
 			limit = SCRIPT_SETTLE_NETWORK_MS;
 			if (requests && budget > 0)
@@ -5373,7 +5423,10 @@ script_settle_rounds(
 				wait = due - page->now;
 			if (wait < 0)
 				wait = 0;
-			error = script_settle_network(page, wait, &elapsed);
+			if (page->loader == NULL && page->frame_loads.count == 0)
+				error = script_settle_pause(wait, &elapsed);
+			else
+				error = script_settle_network(page, wait, &elapsed);
 			if (error != 0)
 				return error;
 
