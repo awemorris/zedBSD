@@ -1405,6 +1405,9 @@ struct css_style {
 	int dominant_baseline;
 	struct vm_string *fill_url;
 	struct vm_string *stroke_url;
+	/* Whether a reference above names its fallback (none included): read only with the URL, it keeps url(...) alone apart from url(...) none. */
+	int fill_url_fallback;
+	int stroke_url_fallback;
 	/* A gradient stop's color (currentcolor made the element's color) and opacity (neither inherited). */
 	uint32_t stop_color;
 	float stop_opacity;
