@@ -1281,6 +1281,9 @@ media_engine_stop(
 	/* A video shown in a layer ends it with the engine, and the next engine starts with the pictures scaled into the bitmap. */
 	media_layer_end(media);
 
+	/* No engine draws into the spares any more. */
+	media_spares_release(media);
+
 	/* The canvas's still goes with the engine. */
 	img_bitmap_release(&media->still);
 	if (media->still_scaler != NULL)
@@ -2726,9 +2729,11 @@ media_picture_done(
 
 /*
  * Gives the pixels a whole picture of the video is drawn into, every one
- * of them drawn over (nothing is copied): the bitmap's when nobody else
- * holds them, otherwise a spare's (a picture before, which no frame holds
- * any more), made anew when every spare is still held or none is kept.
+ * of them drawn over (nothing is copied, but for a video that does not
+ * play): the bitmap's when nobody else holds them, otherwise a spare's (a
+ * picture before, which no frame holds any more), made anew when every
+ * spare is still held or none is kept.  A video that does not play keeps
+ * no spare: its bitmap is made its own.
  * media_target_done makes them the bitmap's once drawn; pixels not drawn
  * stay the spare's.  Returns NULL without memory.
  */
@@ -2744,6 +2749,13 @@ media_target(
 	if (!img_bitmap_shared(&media->bitmap))
 		return media->bitmap.pixels;
 
+	/* A video that does not play draws seldom: the bitmap is made its own (one copy for a picture drawn), and no spare is kept. */
+	if (media->status.state != MEDIA_PLAYING) {
+		if (img_bitmap_writable(&media->bitmap) != 0)
+			return NULL;
+		return media->bitmap.pixels;
+	}
+
 	/* A spare that is free, of the bitmap's size. */
 	for (index = 0; index < MEDIA_SPARES; index++) {
 		spare = &media->spare[index];
@@ -2752,7 +2764,7 @@ media_target(
 			return spare->pixels;
 	}
 
-	/* New pixels, in place of a spare that is empty or of another size, else of the first (a frame keeps the old). */
+	/* New pixels, in place of a spare that is empty or of another size, else of the first (the frame that holds its pixels keeps them). */
 	if (img_bitmap_create(&fresh, media->bitmap.width, media->bitmap.height) != 0)
 		return NULL;
 	spare = &media->spare[0];
@@ -2781,10 +2793,14 @@ media_target_done(
 	uint32_t *before;
 	int index;
 
-	/* The spare drawn into (none: the bitmap's own were). */
+	/* The bitmap's own were drawn into: nothing changes places. */
+	if (pixels == media->bitmap.pixels)
+		return;
+
+	/* The spare drawn into. */
 	for (index = 0; index < MEDIA_SPARES; index++) {
 		spare = &media->spare[index];
-		if (pixels != media->bitmap.pixels && spare->pixels == pixels) {
+		if (spare->pixels == pixels) {
 			/* The two change places. */
 			before = media->bitmap.pixels;
 			hold = media->bitmap.hold;
