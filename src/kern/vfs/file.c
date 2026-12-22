@@ -189,6 +189,8 @@ extern int readahead_observe(struct readahead_state *, uint64_t, size_t, uint64_
 extern int readahead_submit(struct file *, struct inode *, const struct readahead_request *) __attribute__((weak));
 extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((weak));
 static void file_readahead_reset_owned(struct file *file);
+static int file_readdir_check(struct file *file);
+static int file_readdir_locked(struct file *file, struct dirent *entry, int *eof);
 static void file_readahead_completed(struct file *file, struct inode *inode, off_t start, ssize_t result, off_t eof, uint64_t generation, uint64_t useful);
 extern int vm_object_read_coherent_useful(struct inode *, off_t, void *, size_t, ssize_t *, size_t *) __attribute__((weak));
 extern int disk_cache_acquire(struct disk *, struct disk **) __attribute__((weak));
@@ -2961,7 +2963,100 @@ file_readdir(
 	int error;
 
 	/* Requires a directory whose filesystem can list it. */
-	if (file == NULL || entry == NULL || eof == NULL)
+	if (entry == NULL || eof == NULL)
+		return EINVAL;
+	error = file_readdir_check(file);
+	if (error != 0)
+		return error;
+
+	/* Reads one entry under the file's lock. */
+	mutex_lock(&file->f_lock);
+	error = file_readdir_locked(file, entry, eof);
+	mutex_unlock(&file->f_lock);
+
+	return error;
+}
+
+/*
+ * Reads up to limit directory entries in one hold of the file's lock.
+ *
+ * Each entry is handed to emit with its index in the call; an error emit
+ * reports ends the call after that entry.  The backend may keep the
+ * directory bytes it read between the entries of the call.  Reports how
+ * many entries were handed over in count, and an error only when none
+ * was.
+ */
+int
+file_readdir_many(
+	struct file *file,
+	int (*emit)(void *, const struct dirent *, size_t),
+	void *context,
+	size_t limit,
+	size_t *count)
+{
+	struct file_readdir_window *window;
+	struct dirent entry;
+	size_t emitted;
+	int eof;
+	int error;
+
+	/* Requires a directory whose filesystem can list it. */
+	if (emit == NULL || count == NULL)
+		return EINVAL;
+	*count = 0;
+	error = file_readdir_check(file);
+	if (error != 0)
+		return error;
+
+	/*
+	 * Takes the window the backend keeps directory bytes in; without
+	 * memory for it, every entry is read on its own.
+	 */
+	window = NULL;
+	if (limit > 1U) {
+		window = kern_malloc(sizeof(*window));
+		if (window != NULL)
+			window->fw_length = 0;
+	}
+
+	/* Reads entries until the limit, the end, or an error. */
+	emitted = 0;
+	mutex_lock(&file->f_lock);
+	file->f_readdir_window = window;
+	while (emitted < limit) {
+		error = file_readdir_locked(file, &entry, &eof);
+		if (error != 0 || eof)
+			break;
+
+		/*
+		 * Hands the entry over.  The cursor has passed an entry emit
+		 * could not take, as it has after a single read that fails to
+		 * copy its entry out.
+		 */
+		error = emit(context, &entry, emitted);
+		if (error != 0)
+			break;
+		emitted++;
+	}
+	file->f_readdir_window = NULL;
+	mutex_unlock(&file->f_lock);
+	kern_free(window);
+
+	/* Entries already handed over are a success. */
+	*count = emitted;
+	if (emitted != 0)
+		return 0;
+
+	return error;
+}
+
+/* Checks that a file is a directory this caller may list. */
+static int
+file_readdir_check(
+	struct file *file)
+{
+	/* Requires a directory. */
+	if (file == NULL)
 		return EINVAL;
 	if (file->f_inode == NULL || file->f_inode->i_type != INODE_DIR)
 		return ENOTDIR;
@@ -2972,29 +3067,38 @@ file_readdir(
 	if (file->f_ops == NULL || file->f_ops->readdir == NULL)
 		return EOPNOTSUPP;
 
-	/* Mount points are listed first, from the mount cursor. */
-	mutex_lock(&file->f_lock);
+	return 0;
+}
 
+/*
+ * Reads the next directory entry under the file's lock: mount points
+ * first, from the mount cursor, then the backend entries a mount does not
+ * shadow.
+ */
+static int
+file_readdir_locked(
+	struct file *file,
+	struct dirent *entry,
+	int *eof)
+{
+	int error;
+
+	/* Mount points are listed first, from the mount cursor. */
 	error = mount_readdir_child(&file->f_path, &file->f_mount_cursor, entry);
 	if (error == 0) {
 		*eof = 0;
-		mutex_unlock(&file->f_lock);
 		return 0;
 	}
-
-	if (error != ENOENT) {
-		mutex_unlock(&file->f_lock);
+	if (error != ENOENT)
 		return error;
-	}
 
 	/* Then the backend entries, minus those a mount shadows. */
 	for (;;) {
 		error = file->f_ops->readdir(file, entry, eof);
-		if (error != 0 || *eof ||
-		    !mount_child_shadows(&file->f_path, entry->d_name)) {
-			mutex_unlock(&file->f_lock);
+		if (error != 0 || *eof)
 			return error;
-		}
+		if (!mount_child_shadows(&file->f_path, entry->d_name))
+			return 0;
 	}
 }
 

@@ -116,6 +116,8 @@ _Static_assert(sizeof(struct tcp_info) <= SYSCALL_SOCKET_OPTION_MAX,
 #define SYSCALL_ATOMIC_CHUNK 128U
 /* A poll or select of this many descriptors keeps its array on the stack. */
 #define SYSCALL_POLL_INLINE 32U
+/* The most directory records one getdents(2) call fills. */
+#define GETDENTS_RECORDS_MAX 64U
 #define SYSCALL_EXT __attribute__((section(".hightext")))
 #define SYSCALL_SYSCTL_VALUE_MAX 512U
 #define SYSCALL_SYSCTL_OUTPUT_MAX (1024U * 1024U)
@@ -137,6 +139,12 @@ struct sockaddr_output_pin {
 	struct uaccess_pin address;
 	struct uaccess_pin length;
 	socklen_t capacity;
+};
+
+/* What getdents(2) copies records out through. */
+struct getdents_output {
+	struct uaccess_pin pin;
+	struct dirent_record record;
 };
 
 struct syscall_inode_ref {
@@ -217,6 +225,7 @@ static int descriptor_link_target(struct process *process, const struct inode *a
 static int descriptor_link_getattr(struct process *process, struct inode *alias, struct stat *status);
 static uint32_t dirent_type(enum inode_type type);
 static intptr_t sys_getdents_call(const uintptr_t args[6]);
+static int getdents_emit(void *context, const struct dirent *entry, size_t index);
 static intptr_t sys_chdir_call(const uintptr_t args[6]);
 static intptr_t sys_chroot_call(const uintptr_t args[6]);
 static intptr_t sys_flock_call(const uintptr_t args[6]);
@@ -3617,17 +3626,20 @@ dirent_type(
 	}
 }
 
-/* Handles getdents(2), one entry per call. */
+/*
+ * Handles getdents(2): fills the buffer with as many whole records as it
+ * holds, up to GETDENTS_RECORDS_MAX, and reports their bytes.  A buffer
+ * of one record is read one entry per call, as before.
+ */
 static intptr_t
 sys_getdents_call(
 	const uintptr_t args[6])
 {
 	struct process *process;
 	struct file *file;
-	struct uaccess_pin pin;
-	struct dirent_record output;
-	struct dirent entry;
-	int eof;
+	struct getdents_output output;
+	size_t limit;
+	size_t count;
 	int error;
 
 	process = current_process();
@@ -3639,42 +3651,54 @@ sys_getdents_call(
 	/* The buffer must hold one record. */
 	if (file == NULL)
 		return -EBADF;
-	if (args[2] < sizeof(output)) {
+	if (args[2] < sizeof(struct dirent_record)) {
 		(void)file_close(file);
 		return -EINVAL;
 	}
 
-	error = uaccess_pin(args[1], sizeof(output), HAL_SPACE_WRITE, &pin);
+	/* Counts the whole records the buffer holds, up to the cap. */
+	limit = args[2] / sizeof(struct dirent_record);
+	if (limit > GETDENTS_RECORDS_MAX)
+		limit = GETDENTS_RECORDS_MAX;
+
+	error = uaccess_pin(args[1], limit * sizeof(struct dirent_record),
+			    HAL_SPACE_WRITE, &output.pin);
 	if (error != 0) {
 		(void)file_close(file);
 		return -error;
 	}
 
-	/* Reads one entry and copies it out. */
-	error = file_readdir(file, &entry, &eof);
-	if (error != 0) {
-		uaccess_unpin(&pin);
-		(void)file_close(file);
-		return -error;
-	}
-
-	if (eof) {
-		uaccess_unpin(&pin);
-		(void)file_close(file);
-		return 0;
-	}
-
-	/* Renders the entry in the layout the caller expects and copies it out. */
-	kern_memset(&output, 0, sizeof(output));
-	output.d_ino = entry.d_ino;
-	output.d_type = dirent_type(entry.d_type);
-	kern_strncpy(output.d_name, entry.d_name, sizeof(output.d_name) - 1U);
-	error = copyout_pinned(&pin, 0, &output, sizeof(output));
-	uaccess_unpin(&pin);
+	/* Reads the entries and copies each out as it comes. */
+	error = file_readdir_many(file, getdents_emit, &output, limit, &count);
+	uaccess_unpin(&output.pin);
 	(void)file_close(file);
 	if (error != 0)
 		return -error;
-	return (intptr_t)sizeof(output);
+	return (intptr_t)(count * sizeof(struct dirent_record));
+}
+
+/* Renders one directory entry as the record getdents(2) copies out. */
+static int
+getdents_emit(
+	void *context,
+	const struct dirent *entry,
+	size_t index)
+{
+	struct getdents_output *output;
+	int error;
+
+	output = context;
+
+	/* Renders the entry in the layout the caller expects and copies it out. */
+	kern_memset(&output->record, 0, sizeof(output->record));
+	output->record.d_ino = entry->d_ino;
+	output->record.d_type = dirent_type(entry->d_type);
+	kern_strncpy(output->record.d_name, entry->d_name,
+		     sizeof(output->record.d_name) - 1U);
+	error = copyout_pinned(&output->pin, index * sizeof(output->record),
+			       &output->record, sizeof(output->record));
+
+	return error;
 }
 
 /* Handles chdir(2). */

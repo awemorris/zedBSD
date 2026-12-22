@@ -148,9 +148,54 @@ enum {
 	SPAWN_ACTION_TCSETPGRP,
 };
 
+/* The directory records a stream reads from the kernel in one call. */
+#define DIR_BUFFER_RECORDS 16U
+
+/* The directory records posix_getdents reads from the kernel in one call. */
+#define GETDENTS_BUFFER_RECORDS 8U
+
+/*
+ * A position telldir hands out: the descriptor offset to seek to and the
+ * entries to step over from there.
+ */
+struct dir_position {
+	off_t offset;
+	size_t skip;
+};
+
 struct __dir_stream {
 	int fd;
 	struct dirent current;
+
+	/* Records read from the kernel; those from index to count are unread. */
+	size_t count;
+	size_t index;
+
+	/* The descriptor offset the buffer was read from, when known. */
+	off_t buffer_offset;
+	int buffer_known;
+
+	/* The descriptor offset the next read starts from, when known. */
+	off_t next_offset;
+	int next_known;
+
+	/*
+	 * The offset the stream was last opened, rewound or sought at, and
+	 * the entries handed out since.
+	 */
+	off_t anchor_offset;
+	int anchor_known;
+	size_t ordinal;
+
+	/* Set once telldir needs it: every read learns its offset. */
+	int track;
+
+	/* The positions telldir handed out, which seekdir takes by number. */
+	struct dir_position *positions;
+	size_t position_count;
+	size_t position_capacity;
+
+	struct dirent_record buffer[DIR_BUFFER_RECORDS];
 };
 
 static volatile uint32_t stream_registry_lock;
@@ -364,6 +409,11 @@ static void stream_enter(FILE *stream, int *cancel_state);
 static void stream_leave(FILE *stream, int cancel_state);
 static ssize_t stream_read_direct(FILE *stream, void *buffer, size_t length);
 static int stream_ensure_buffer(FILE *stream);
+static DIR *dir_stream_open(int fd, off_t offset, int known);
+static void dir_stream_move(DIR *directory, off_t offset, int known);
+static ssize_t dir_stream_fill(DIR *directory);
+static const struct dirent_record *dir_stream_take(DIR *directory);
+static long dir_stream_position_save(DIR *directory, off_t offset, size_t skip);
 static int64_t floor_div(int64_t value, int64_t divisor);
 static void civil_from_days(int64_t days, int *year, unsigned *month, unsigned *day, unsigned *year_day);
 static int64_t days_from_civil(int64_t year, unsigned month, unsigned day);
@@ -5323,7 +5373,7 @@ posix_getdents(
 	size_t size,
 	int flags)
 {
-	struct dirent_record source;
+	struct dirent_record source[GETDENTS_BUFFER_RECORDS];
 	struct posix_dent *destination;
 	size_t name_length;
 	size_t record_length;
@@ -5335,6 +5385,9 @@ posix_getdents(
 	unsigned char *next;
 	size_t remaining;
 	size_t written;
+	size_t wanted;
+	size_t received;
+	size_t index;
 	int single_probe;
 
 	next = buffer;
@@ -5361,8 +5414,17 @@ posix_getdents(
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
-		result = call(KERN_SYS_getdents, fd, (uintptr_t)&source,
-			      sizeof(source), 0, 0, 0);
+		/*
+		 * Asks for as many records as surely fit what is left, or for
+		 * one when even one may not.
+		 */
+		wanted = remaining / maximum_record;
+		if (wanted == 0U)
+			wanted = 1U;
+		if (wanted > GETDENTS_BUFFER_RECORDS)
+			wanted = GETDENTS_BUFFER_RECORDS;
+		result = call(KERN_SYS_getdents, fd, (uintptr_t)source,
+			      wanted * sizeof(source[0]), 0, 0, 0);
 
 		/* Checks the operation result. */
 		if (result < 0)
@@ -5372,34 +5434,48 @@ posix_getdents(
 		if (result == 0)
 			break;
 
-		name_length = strnlen(source.d_name, NAME_MAX);
-		record_length =
-		    (name_offset + name_length + 1U + alignment - 1U) &
-		    ~(alignment - 1U);
-
-		/* Handles the record length condition. */
-		if (record_length > remaining) {
-			errno = EINVAL;
+		/* A reply that is not whole records of what was asked is broken. */
+		if ((size_t)result % sizeof(source[0]) != 0U ||
+		    (size_t)result > wanted * sizeof(source[0])) {
+			errno = EIO;
 
 			/* Returns the computed result. */
 			return written != 0U ? (ssize_t)written : -1;
 		}
-		destination = (struct posix_dent *)(void *)next;
-		destination->d_ino = source.d_ino;
-		destination->d_reclen = (reclen_t)record_length;
-		destination->d_type = (unsigned char)source.d_type;
-		memcpy(destination->d_name, source.d_name, name_length);
-		destination->d_name[name_length] = '\0';
+		received = (size_t)result / sizeof(source[0]);
 
-		/* Handles the record length condition. */
-		if (record_length > name_offset + name_length + 1U) {
-			memset(next + name_offset + name_length + 1U, 0,
-			       record_length - name_offset - name_length - 1U);
+		/* Converts every record the kernel returned. */
+		for (index = 0; index < received; index++) {
+			name_length = strnlen(source[index].d_name, NAME_MAX);
+			record_length =
+			    (name_offset + name_length + 1U + alignment - 1U) &
+			    ~(alignment - 1U);
+
+			/* Handles the record length condition. */
+			if (record_length > remaining) {
+				errno = EINVAL;
+
+				/* Returns the computed result. */
+				return written != 0U ? (ssize_t)written : -1;
+			}
+			destination = (struct posix_dent *)(void *)next;
+			destination->d_ino = source[index].d_ino;
+			destination->d_reclen = (reclen_t)record_length;
+			destination->d_type = (unsigned char)source[index].d_type;
+			memcpy(destination->d_name, source[index].d_name,
+			       name_length);
+			destination->d_name[name_length] = '\0';
+
+			/* Handles the record length condition. */
+			if (record_length > name_offset + name_length + 1U) {
+				memset(next + name_offset + name_length + 1U, 0,
+				       record_length - name_offset - name_length - 1U);
+			}
+
+			next += record_length;
+			remaining -= record_length;
+			written += record_length;
 		}
-
-		next += record_length;
-		remaining -= record_length;
-		written += record_length;
 
 		/* Handles the single probe condition. */
 		if (single_probe || remaining < maximum_record)
@@ -5418,25 +5494,17 @@ opendir(
 	const char *path)
 {
 	DIR *directory;
+	int fd;
 
-	directory = malloc(sizeof(*directory));
-
-	/* Handles the directory availability. */
-	if (directory == NULL) {
-		errno = ENOMEM;
-
-		/* Reports that no result is available. */
+	/* Opens the directory. */
+	fd = open(path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0)
 		return NULL;
-	}
-	directory->fd = open(path, O_RDONLY | O_DIRECTORY);
 
-	/* Handles the directory condition. */
-	if (directory->fd < 0) {
-		free(directory);
-
-		/* Reports that no result is available. */
-		return NULL;
-	}
+	/* Wraps the descriptor, which reads from the start. */
+	directory = dir_stream_open(fd, 0, 1);
+	if (directory == NULL)
+		(void)close(fd);
 
 	/* Returns the computed result. */
 	return directory;
@@ -5451,6 +5519,7 @@ fdopendir(
 {
 	DIR *directory;
 	struct stat status;
+	off_t offset;
 	int flags;
 
 	/* Handles a failed fstat operation. */
@@ -5469,16 +5538,13 @@ fdopendir(
 	/* Checks the active flags. */
 	if (flags < 0)
 		return NULL;
-	directory = malloc(sizeof(*directory));
 
-	/* Handles the directory availability. */
-	if (directory == NULL) {
-		errno = ENOMEM;
-
-		/* Reports that no result is available. */
-		return NULL;
-	}
-	directory->fd = fd;
+	/* The stream reads from where the descriptor is now. */
+	offset = lseek(fd, 0, SEEK_CUR);
+	if (offset < 0)
+		directory = dir_stream_open(fd, 0, 0);
+	else
+		directory = dir_stream_open(fd, offset, 1);
 
 	/* Returns the computed result. */
 	return directory;
@@ -5491,8 +5557,7 @@ struct dirent *
 readdir(
 	DIR *directory)
 {
-	struct dirent_record entry;
-	intptr_t result;
+	const struct dirent_record *entry;
 
 	/* Handles the directory availability. */
 	if (directory == NULL) {
@@ -5501,15 +5566,14 @@ readdir(
 		/* Reports that no result is available. */
 		return NULL;
 	}
-	result = call(KERN_SYS_getdents, directory->fd, (uintptr_t)&entry,
-		      sizeof(entry), 0, 0, 0);
 
-	/* Checks the operation result. */
-	if (result <= 0)
+	/* Takes the next record, reading more from the kernel when none is left. */
+	entry = dir_stream_take(directory);
+	if (entry == NULL)
 		return NULL;
-	directory->current.d_ino = entry.d_ino;
-	directory->current.d_type = entry.d_type;
-	strncpy(directory->current.d_name, entry.d_name,
+	directory->current.d_ino = entry->d_ino;
+	directory->current.d_type = (uint8_t)entry->d_type;
+	strncpy(directory->current.d_name, entry->d_name,
 		sizeof(directory->current.d_name) - 1U);
 	directory->current.d_name[sizeof(directory->current.d_name) - 1U] =
 	    '\0';
@@ -5708,6 +5772,7 @@ closedir(
 		return -1;
 	}
 	result = close(directory->fd);
+	free(directory->positions);
 	free(directory);
 
 	/* Returns the computed result. */
@@ -5721,32 +5786,67 @@ void
 rewinddir(
 	DIR *directory)
 {
+	off_t offset;
+
 	/* Handles the directory availability. */
-	if (directory != NULL)
-		(void)lseek(directory->fd, 0, SEEK_SET);
+	if (directory == NULL)
+		return;
+
+	/* Moves the descriptor to the start and forgets what was read. */
+	offset = lseek(directory->fd, 0, SEEK_SET);
+	dir_stream_move(directory, 0, offset == 0);
 }
 
 /*
  * Implements the seekdir operation.
+ *
+ * The position names an offset and the entries to step over from it.
  */
 void
 seekdir(
 	DIR *directory,
 	long location)
 {
-	/* Handles the directory availability. */
-	if (directory != NULL && location >= 0)
-		(void)lseek(directory->fd, (off_t)location, SEEK_SET);
+	struct dir_position position;
+	off_t offset;
+	size_t skipped;
+	int saved_errno;
+
+	/* Takes only a position telldir handed out for this stream. */
+	if (directory == NULL || location < 0)
+		return;
+	if ((unsigned long)location >= directory->position_count)
+		return;
+	position = directory->positions[location];
+
+	/* Moves the descriptor and forgets what was read. */
+	offset = lseek(directory->fd, position.offset, SEEK_SET);
+	if (offset != position.offset)
+		return;
+	dir_stream_move(directory, position.offset, 1);
+
+	/* Steps over the entries the position counts, keeping errno. */
+	saved_errno = errno;
+	for (skipped = 0; skipped < position.skip; skipped++) {
+		if (dir_stream_take(directory) == NULL)
+			break;
+	}
+	errno = saved_errno;
 }
 
 /*
  * Implements the telldir operation.
+ *
+ * Hands out the number of a position saved in the stream: an offset and
+ * the entries to step over from it.
  */
 long
 telldir(
 	DIR *directory)
 {
-	off_t location;
+	off_t offset;
+	size_t skip;
+	int known;
 
 	/* Handles the directory availability. */
 	if (directory == NULL) {
@@ -5755,10 +5855,50 @@ telldir(
 		/* Reports operation failure. */
 		return -1;
 	}
-	location = lseek(directory->fd, 0, SEEK_CUR);
 
-	/* Returns the computed result. */
-	return location < 0 || location > LONG_MAX ? -1L : (long)location;
+	/*
+	 * With records unread, the next entry is inside what was read: it
+	 * is that many entries from the offset the buffer was read from.
+	 */
+	if (directory->index < directory->count) {
+		offset = directory->buffer_offset;
+		known = directory->buffer_known;
+		skip = directory->index;
+	} else {
+		/* With none, the descriptor is at the next entry. */
+		if (!directory->next_known) {
+			offset = lseek(directory->fd, 0, SEEK_CUR);
+			if (offset < 0)
+				return -1;
+			directory->next_offset = offset;
+			directory->next_known = 1;
+		}
+		offset = directory->next_offset;
+		known = 1;
+		skip = 0;
+	}
+
+	/* An offset past the start names the entry. */
+	if (known && offset != 0)
+		return dir_stream_position_save(directory, offset, skip);
+
+	/*
+	 * Otherwise the entries are counted from where the stream was last
+	 * moved to: a seek to the start lists the mount points again, which
+	 * the count includes.  Without a known offset, later reads learn
+	 * theirs.
+	 */
+	if (directory->anchor_known) {
+		if (!known)
+			directory->track = 1;
+		return dir_stream_position_save(directory,
+		    directory->anchor_offset, directory->ordinal);
+	}
+	if (known)
+		return dir_stream_position_save(directory, offset, skip);
+
+	errno = EBADF;
+	return -1;
 }
 
 /*
@@ -5778,6 +5918,180 @@ dirfd(
 
 	/* Returns the computed result. */
 	return directory->fd;
+}
+
+/* Wraps a directory descriptor in a stream that reads from an offset. */
+static DIR *
+dir_stream_open(
+	int fd,
+	off_t offset,
+	int known)
+{
+	DIR *directory;
+
+	/* Allocates the stream. */
+	directory = malloc(sizeof(*directory));
+	if (directory == NULL) {
+		errno = ENOMEM;
+
+		/* Reports that no result is available. */
+		return NULL;
+	}
+
+	/* Starts with nothing read and no position handed out. */
+	directory->fd = fd;
+	directory->track = 0;
+	directory->positions = NULL;
+	directory->position_count = 0;
+	directory->position_capacity = 0;
+	dir_stream_move(directory, offset, known);
+
+	return directory;
+}
+
+/* Forgets what a stream read, after its descriptor moved to an offset. */
+static void
+dir_stream_move(
+	DIR *directory,
+	off_t offset,
+	int known)
+{
+	/* Drops the unread records. */
+	directory->count = 0;
+	directory->index = 0;
+	directory->buffer_offset = 0;
+	directory->buffer_known = 0;
+
+	/* The next read and the positions counted from here start at the offset. */
+	directory->next_offset = offset;
+	directory->next_known = known;
+	directory->anchor_offset = offset;
+	directory->anchor_known = known;
+	directory->ordinal = 0;
+}
+
+/*
+ * Reads the next records of a stream from the kernel.  Reports how many,
+ * zero at the end, or -1 with errno.
+ */
+static ssize_t
+dir_stream_fill(
+	DIR *directory)
+{
+	off_t offset;
+	intptr_t result;
+
+	/* Learns where the read starts when telldir may need to name it. */
+	if (!directory->next_known && directory->track) {
+		offset = lseek(directory->fd, 0, SEEK_CUR);
+		if (offset >= 0) {
+			directory->next_offset = offset;
+			directory->next_known = 1;
+		}
+	}
+	directory->buffer_offset = directory->next_offset;
+	directory->buffer_known = directory->next_known;
+	directory->count = 0;
+	directory->index = 0;
+
+	/*
+	 * Asks for a buffer of records.  A kernel that reads one entry a call
+	 * returns one.
+	 */
+	result = call(KERN_SYS_getdents, directory->fd,
+		      (uintptr_t)directory->buffer, sizeof(directory->buffer),
+		      0, 0, 0);
+	if (result < 0)
+		return -1;
+
+	/* A reply that is not whole records of the buffer is broken. */
+	if ((size_t)result % sizeof(directory->buffer[0]) != 0U ||
+	    (size_t)result > sizeof(directory->buffer)) {
+		errno = EIO;
+		return -1;
+	}
+	directory->count = (size_t)result / sizeof(directory->buffer[0]);
+
+	/* The next read starts where this one ended, which is not known. */
+	if (directory->count != 0U)
+		directory->next_known = 0;
+
+	return (ssize_t)directory->count;
+}
+
+/*
+ * Takes the next record of a stream, reading more when none is left.
+ * Reports NULL at the end, and on an error with errno.
+ */
+static const struct dirent_record *
+dir_stream_take(
+	DIR *directory)
+{
+	ssize_t count;
+
+	/* Reads more records when every one read was taken. */
+	if (directory->index >= directory->count) {
+		count = dir_stream_fill(directory);
+		if (count <= 0)
+			return NULL;
+	}
+
+	/* Takes the record and counts it from the last move. */
+	directory->ordinal++;
+	return &directory->buffer[directory->index++];
+}
+
+/*
+ * Saves a position in a stream and hands out its number, reusing the
+ * last one when it is the same.  Reports -1 with errno without memory.
+ */
+static long
+dir_stream_position_save(
+	DIR *directory,
+	off_t offset,
+	size_t skip)
+{
+	struct dir_position *grown;
+	struct dir_position *last;
+	size_t capacity;
+
+	/* The last position saved may be this one. */
+	if (directory->position_count != 0U) {
+		last = &directory->positions[directory->position_count - 1U];
+		if (last->offset == offset && last->skip == skip)
+			return (long)(directory->position_count - 1U);
+	}
+
+	/* Refuses a number that long cannot hold. */
+	if (directory->position_count >= (size_t)LONG_MAX) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+
+	/* Grows the table when it is full. */
+	if (directory->position_count == directory->position_capacity) {
+		capacity = directory->position_capacity * 2U;
+		if (capacity == 0U)
+			capacity = 8U;
+		if (capacity > SIZE_MAX / sizeof(*grown)) {
+			errno = ENOMEM;
+			return -1;
+		}
+		grown = realloc(directory->positions, capacity * sizeof(*grown));
+		if (grown == NULL) {
+			errno = ENOMEM;
+			return -1;
+		}
+		directory->positions = grown;
+		directory->position_capacity = capacity;
+	}
+
+	/* Saves the position. */
+	directory->positions[directory->position_count].offset = offset;
+	directory->positions[directory->position_count].skip = skip;
+	directory->position_count++;
+
+	return (long)(directory->position_count - 1U);
 }
 
 /*
