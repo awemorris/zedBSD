@@ -2554,19 +2554,24 @@ css_style_makes_context(
  * Tells whether two styles of an element (the one kept and the one that
  * takes its place) differ only in what is painted of the element's own box
  * and not in what any box is made of: the background color, the border
- * colors, the outline color, the box shadows and the opacity, and the custom
- * properties with them (they reach a box only through the properties that
- * use them); and the transform of an element that has one in both (the
- * transform moves the box and what is in it, and scales a box with nothing
- * inside, after everything is laid out: layout_box_patch_paint does that
- * again).  Not when the element has rules for a pseudo-element that makes a
- * box of it (whose style comes from the element's; root tells whether the
- * element is the document's root, the only one a view transition's are
- * made of), nor when a background or the shadows come or go (an inline
- * box's line records the boxes it paints a background or shadows for), nor
- * when the opacity makes or ends a stacking context.  The properties that are
- * inherited (the color, the visibility) are not among them: the boxes of
- * the descendants have their values too.
+ * colors, the outline color and offset, the corner radii, the box shadows
+ * and the opacity, the text decoration's color, and the custom properties
+ * with them (they reach a box only through the properties that use them);
+ * and the transform of an element that has one in both (the transform moves
+ * the box and what is in it, and scales a box with nothing inside, after
+ * everything is laid out: layout_box_patch_paint does that again).  Not when
+ * the element has rules for a pseudo-element that makes a box of it (whose
+ * style comes from the element's; root tells whether the element is the
+ * document's root, the only one a view transition's are made of), nor when a
+ * background or the shadows come or go (an inline box's line records the
+ * boxes it paints a background or shadows for), nor when the opacity makes
+ * or ends a stacking context, nor when the radii change of a box whose
+ * shape-outside may be made of them (the floats' shapes are laid out).  Of
+ * the properties that are inherited, the text's fill and stroke colors and
+ * its shadow are among them: they are read from the text boxes when they are
+ * painted, and each descendant that inherits them is told of its own new
+ * style (one with no box of its own lays the page out).  The color and the
+ * visibility are not: the lines record them.
  */
 int
 css_style_paint_only(
@@ -2587,12 +2592,24 @@ css_style_paint_only(
 		return 0;
 	if (css_style_makes_context(kept) != css_style_makes_context(style))
 		return 0;
+	if (style->shape_outside != NULL && memcmp(kept->radius, style->radius, sizeof(style->radius)) != 0)
+		return 0;
 
 	/* The new style with the kept one's values of those properties is the kept one (copied whole, so that what the fields leave between them is compared as it is). */
 	memcpy(&mixed, style, sizeof(mixed));
 	mixed.background_color = kept->background_color;
 	memcpy(mixed.border_color, kept->border_color, sizeof(mixed.border_color));
 	mixed.outline_color = kept->outline_color;
+	mixed.outline_offset = kept->outline_offset;
+	memcpy(mixed.radius, kept->radius, sizeof(mixed.radius));
+	mixed.text_decoration_color = kept->text_decoration_color;
+	mixed.text_decoration_current_color = kept->text_decoration_current_color;
+	mixed.text_fill_color = kept->text_fill_color;
+	mixed.text_fill_set = kept->text_fill_set;
+	mixed.text_stroke_color = kept->text_stroke_color;
+	mixed.text_stroke_set = kept->text_stroke_set;
+	memcpy(&mixed.text_shadow, &kept->text_shadow, sizeof(mixed.text_shadow));
+	mixed.text_shadow_set = kept->text_shadow_set;
 	mixed.shadows = kept->shadows;
 	mixed.shadow_count = kept->shadow_count;
 	mixed.opacity = kept->opacity;
