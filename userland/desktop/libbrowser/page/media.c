@@ -114,7 +114,8 @@ static const struct media_threads media_threads = {
 static struct wb_once media_log_once = WB_ONCE_INIT;
 
 static void media_free(struct page *page, struct page_media *media);
-static int media_walk(struct page *page, struct dom_node *node, int depth);
+static int media_walk(struct page *page, struct dom_node *node, int depth, int *frames);
+static void media_resume_known(struct page *page);
 static int media_add(struct page *page, struct dom_element *element, struct page_media **added);
 static void media_start(struct page_media *media, const unsigned char *bytes, size_t length);
 static int media_open_engine(struct page_media *media, const char *path, const struct media_source *source);
@@ -255,11 +256,55 @@ int
 page_load_media(
 	struct page *page)
 {
+	uint32_t shape;
+	int frames;
 	int error;
 
+	/* No element went in or out since a walk that met no iframe: none is new, and the empty ones are the table's. */
+	shape = page->document->shape_generation;
+	if (page->media_walked && page->media_walked_shape == shape) {
+		media_resume_known(page);
+		return 0;
+	}
+
 	/* Every element of the document. */
-	error = media_walk(page, &page->document->node, 0);
-	return error;
+	page->media_walked = 0;
+	frames = 0;
+	error = media_walk(page, &page->document->node, 0, &frames);
+	if (error != 0)
+		return error;
+
+	/* The walk holds for the next layout too, unless an iframe's document may hold media or starting them changed the tree. */
+	if (!frames && shape == page->document->shape_generation) {
+		page->media_walked_shape = shape;
+		page->media_walked = 1;
+	}
+	return 0;
+}
+
+/*
+ * Looks again at the media of the table that are empty and have no choice made, as the walk does: the ones whose element is in
+ * the document's tree (not a shadow tree's or a frame's) within the depth the walk goes to.
+ */
+static void
+media_resume_known(
+	struct page *page)
+{
+	const struct dom_node *node;
+	struct page_media *media;
+	size_t index;
+	int depth;
+
+	for (index = 0; index < page->media.count; index++) {
+		media = *(struct page_media **)wb_vector_at(&page->media, index);
+		if (media->element == NULL || media->network_state != BIND_MEDIA_NETWORK_EMPTY || media->select_pending)
+			continue;
+		depth = 0;
+		for (node = &media->element->node; node->parent != NULL; node = node->parent)
+			depth++;
+		if (node == &page->document->node && depth <= MEDIA_DEPTH)
+			media_element_resume(media);
+	}
 }
 
 /*
@@ -936,12 +981,13 @@ page_media_text(
 	return wb_buffer_append_string(text, chosen);
 }
 
-/* Starts the media of a node's <video> and <audio> descendants (and its own). */
+/* Starts the media of a node's <video> and <audio> descendants (and its own); *frames is set when an iframe is met. */
 static int
 media_walk(
 	struct page *page,
 	struct dom_node *node,
-	int depth)
+	int depth,
+	int *frames)
 {
 	const struct bind_window *window;
 	struct page_media *known;
@@ -972,10 +1018,12 @@ media_walk(
 		}
 
 		/* The document of an iframe of this agent has its media played by this page too (one of another agent plays its own). */
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME)
+			*frames = 1;
 		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
 			window = ((const struct vm_realm *)element->child_context)->host;
 			if (window != NULL && !window->detached && window->document != NULL) {
-				error = media_walk(page, &window->document->node, depth + 1);
+				error = media_walk(page, &window->document->node, depth + 1, frames);
 				if (error != 0)
 					return error;
 			}
@@ -984,7 +1032,7 @@ media_walk(
 
 	/* The children, in document order. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		error = media_walk(page, child, depth + 1);
+		error = media_walk(page, child, depth + 1, frames);
 		if (error != 0)
 			return error;
 	}
