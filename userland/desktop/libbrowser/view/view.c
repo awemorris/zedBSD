@@ -1490,6 +1490,21 @@ view_idle_collect(
 	return collected;
 }
 
+/* Finalizes the dead cells the last collection of the page's heap left, for about budget_us microseconds; how many blocks wait still. */
+size_t
+view_idle_sweep(
+	struct browser_view *view,
+	uint64_t budget_us)
+{
+	size_t left;
+
+	/* No page, no heap. */
+	if (view->page == NULL)
+		return 0;
+	left = vm_heap_idle_sweep(view->page->heap, budget_us);
+	return left;
+}
+
 /* Does the round of a view that runs on this thread (browser_view_process). */
 static void
 view_process_round(
