@@ -1419,7 +1419,10 @@ list_box(
 	list_box_part(walk, box, layer, depth, LIST_BOX_FULL);
 }
 
-/* Paints one turn of a layer: the whole box, its background and borders under its negative layers, or its content over them. */
+/*
+ * Paints one turn of a layer: the whole box, its background and borders under its negative layers, or its content over
+ * them.  An inline box paints nothing under them: its lines paint all of it over them.
+ */
 static void
 list_layer_turn(
 	struct list_walk *walk,
@@ -1427,8 +1430,10 @@ list_layer_turn(
 {
 	if (turn->box->kind == LAYOUT_REPLACED)
 		list_replaced_turn(walk, turn->box);
-	else if (turn->box->kind == LAYOUT_INLINE)
-		list_inline_turn(walk, turn->box);
+	else if (turn->box->kind == LAYOUT_INLINE) {
+		if (turn->part != LAYOUT_STACK_BACKGROUND)
+			list_inline_turn(walk, turn->box);
+	}
 	else if (turn->part == LAYOUT_STACK_BACKGROUND)
 		list_box_part(walk, turn->box, turn->box, 0, LIST_BOX_DECORATION);
 	else if (turn->part == LAYOUT_STACK_CONTENT)
