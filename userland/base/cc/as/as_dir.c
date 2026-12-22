@@ -1098,6 +1098,10 @@ as_dir_data(
 			size = 2;
 	}
 
+	/* An empty list writes nothing. */
+	if (as_lex_at_end(lex))
+		return 0;
+
 	/* Writes each comma-separated value. */
 	while (1) {
 		status = as_parse_expr(ctx, lex, &expr);

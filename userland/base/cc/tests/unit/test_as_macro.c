@@ -262,6 +262,7 @@ static void
 test_macro_vararg_separator_quotes(void)
 {
 	static const unsigned char vararg[] = { 1, 2, 3 };
+	static const unsigned char empty_vararg[] = { 1, 2 };
 	static const unsigned char separator[] = { 10 };
 	static const unsigned char quoted[] = { 'a', 'b' };
 	static const unsigned char inside_quotes[] = { '<', 'a', 'b', '>' };
@@ -274,6 +275,15 @@ test_macro_vararg_separator_quotes(void)
 		     ".endm\n"
 		     "v 1, 2, 3\n",
 		     vararg, sizeof(vararg));
+
+	/* An empty vararg leaves ".byte" with no values, which writes nothing. */
+	expect_bytes(".macro db a:vararg\n"
+		     ".byte \\a\n"
+		     ".endm\n"
+		     ".byte 1\n"
+		     "db\n"
+		     ".byte 2\n",
+		     empty_vararg, sizeof(empty_vararg));
 
 	/* \n\() is the text "1" then "0": the byte is ten. */
 	expect_bytes(".macro m n\n"
