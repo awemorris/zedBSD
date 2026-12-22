@@ -112,33 +112,69 @@ printf 'func main() { }\n' > "$work/main.noct"
 "$NOCT" --compile "$work/main.noct"
 "$NOCT" --compile --app "$work/main.nap" "$work/main.noct"
 
-if "$NOCT" --gpu-list > "$work/gpu-list.out" 2>&1; then
-    echo 'accelerator-disabled build accepted --gpu-list' >&2
-    exit 1
+# The accelerator-disabled checks apply only to a build without accelerator
+# support.  NOCT_EXPECT_ACCEL (0 or 1) states the build; otherwise the CMake
+# cache is read, and without one the --gpu-list diagnostic decides.
+"$NOCT" --gpu-list > "$work/gpu-list.out" 2>&1 || true
+accel_enabled=${NOCT_EXPECT_ACCEL:-}
+if [ -z "$accel_enabled" ]; then
+    if [ -f "$build_dir/CMakeCache.txt" ]; then
+        if grep -q '^NOCT_ENABLE_ACCEL:BOOL=ON$' \
+                "$build_dir/CMakeCache.txt"; then
+            accel_enabled=1
+        else
+            accel_enabled=0
+        fi
+    elif grep -q 'GPU acceleration is not available in this build.' \
+            "$work/gpu-list.out"; then
+        accel_enabled=0
+    else
+        accel_enabled=1
+    fi
 fi
-grep -q 'GPU acceleration is not available in this build.' \
-    "$work/gpu-list.out"
+case "$accel_enabled" in
+0|1) ;;
+*)
+    echo 'NOCT_EXPECT_ACCEL must be 0 or 1.' >&2
+    exit 2
+    ;;
+esac
 
-if "$NOCT" --gpu "$work/main.noct" > "$work/gpu.out" 2>&1; then
-    echo 'accelerator-disabled build accepted --gpu' >&2
-    exit 1
-fi
-grep -q 'GPU acceleration is not available in this build.' "$work/gpu.out"
+if [ "$accel_enabled" -eq 0 ]; then
+    if "$NOCT" --gpu-list > "$work/gpu-list.out" 2>&1; then
+        echo 'accelerator-disabled build accepted --gpu-list' >&2
+        exit 1
+    fi
+    grep -q 'GPU acceleration is not available in this build.' \
+        "$work/gpu-list.out"
 
-if "$NOCT" --gpu=Noct-Test "$work/main.noct" \
-        > "$work/gpu-name.out" 2>&1; then
-    echo 'accelerator-disabled build accepted --gpu=NAME' >&2
-    exit 1
-fi
-grep -q 'GPU acceleration is not available in this build.' \
-    "$work/gpu-name.out"
+    if "$NOCT" --gpu "$work/main.noct" > "$work/gpu.out" 2>&1; then
+        echo 'accelerator-disabled build accepted --gpu' >&2
+        exit 1
+    fi
+    grep -q 'GPU acceleration is not available in this build.' "$work/gpu.out"
 
-if "$NOCT" --gpu -e 'return' > "$work/gpu-oneliner.out" 2>&1; then
-    echo 'accelerator-disabled build accepted --gpu with -e' >&2
-    exit 1
+    if "$NOCT" --gpu=Noct-Test "$work/main.noct" \
+            > "$work/gpu-name.out" 2>&1; then
+        echo 'accelerator-disabled build accepted --gpu=NAME' >&2
+        exit 1
+    fi
+    grep -q 'GPU acceleration is not available in this build.' \
+        "$work/gpu-name.out"
+
+    if "$NOCT" --gpu -e 'return' > "$work/gpu-oneliner.out" 2>&1; then
+        echo 'accelerator-disabled build accepted --gpu with -e' >&2
+        exit 1
+    fi
+    grep -q 'GPU acceleration is not available in this build.' \
+        "$work/gpu-oneliner.out"
+else
+    if grep -q 'GPU acceleration is not available in this build.' \
+            "$work/gpu-list.out"; then
+        echo 'accelerator-enabled build rejected --gpu-list as unavailable' >&2
+        exit 1
+    fi
 fi
-grep -q 'GPU acceleration is not available in this build.' \
-    "$work/gpu-oneliner.out"
 
 if "$NOCT" --gpu= "$work/main.noct" > "$work/gpu-empty.out" 2>&1; then
     echo 'empty GPU name was accepted' >&2
