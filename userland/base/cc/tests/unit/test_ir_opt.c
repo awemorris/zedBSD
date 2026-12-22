@@ -5459,27 +5459,51 @@ test_inline(void)
 		}
 	}
 
-	/* I29: the single call is copied up to a callee of cost 4000 (3999 operations and the return), not one of 4001. */
-	big_size = 4100 * 40;
+	/*
+	 * I29: in a chain of local functions f0 to f10 of cost 46 and more, each
+	 * calling the one before once, each single call is copied while the
+	 * copies nest at most 8 deep: f8 holds the copies of f7 to f0, f9 keeps
+	 * its call of f8, and f10 and main take the copies of f9 and f10.
+	 */
+	big_size = 11 * 1600 + 4096;
 	big = malloc(big_size);
 	CHECK(big != NULL);
 	if (big != NULL) {
-		for (index = 0;
-		     index < 2;
-		     index++) {
-			length = chain_function(big, "g", "local", "xor", 3999 + index);
-			sprintf(big + length, "%s", main_once);
-			expected = 21;
-			for (number = 1;
-			     number <= 3999 + index;
-			     number++)
-				expected ^= (unsigned)number;
+		length = 0;
+		for (number = 0;
+		     number <= 10;
+		     number++) {
+			length += (size_t)sprintf(big + length, "func $f%u local (i32 v1) -> i32 {\nb0:\n", (unsigned)number);
+			if (number == 0)
+				length += (size_t)sprintf(big + length, "  v2 = copy.i32 v1\n");
+			else
+				length += (size_t)sprintf(big + length, "  v2 = call.i32 $f%u(i32 v1)\n", (unsigned)number - 1);
 
-			opened = open_inlined(index == 0 ? "single of 4000" : "single of 4001", big, 0, 0, (int)expected, &fixture);
-			if (opened == 0) {
-				CHECK_U64(calls_in(&fixture, "main"), index);
-				fixture_close(&fixture);
-			}
+			for (index = 1;
+			     index <= 45;
+			     index++)
+				length += (size_t)sprintf(big + length, "  v%u = xor.i32 v%u, %u\n", index + 2, index + 1, index);
+
+			length += (size_t)sprintf(big + length, "  ret v47\n}\n");
+		}
+
+		sprintf(big + length, "func $main global () -> i32 {\nb0:\n  v1 = call.i32 $f10(i32 21)\n  ret v1\n}\n");
+		expected = 21;
+		for (number = 0;
+		     number <= 10;
+		     number++) {
+			for (index = 1;
+			     index <= 45;
+			     index++)
+				expected ^= index;
+		}
+
+		opened = open_inlined("nested single calls", big, 0, 0, (int)expected, &fixture);
+		if (opened == 0) {
+			CHECK_U64(calls_in(&fixture, "main"), 1);
+			CHECK_U64(first_callee(&fixture, "main"), ir_symbol_find(&fixture.module, "f8"));
+			CHECK_U64(calls_in(&fixture, "f8"), 0);
+			fixture_close(&fixture);
 		}
 
 		free(big);

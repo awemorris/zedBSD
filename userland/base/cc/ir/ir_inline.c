@@ -12,16 +12,19 @@
  * connected components of the direct-call graph), so the cost of a callee is
  * its cost after its own optimization and its own copies.  A call is copied
  * when the callee is declared always_inline, when the callee is small, or
- * when the callee is internal, not too big and this is its only call.  Four
- * limits keep the code and the work from growing without bound: a callee
- * that is not tiny is not copied when its cost times the number of calls in
- * the module is large, a caller may grow to a multiple of its own cost (and
- * to a fixed floor), no caller grows past a hard ceiling, and the frame of a
- * caller grows only to a multiple of its own size (and to a fixed floor), so
- * that a copied callee's large local arrays do not sit in a recursive
- * caller's frame.  Calls inside one strongly connected component (recursion)
- * are never copied, and neither are calls of a function that another module
- * may replace.
+ * when the callee is internal and this is its only call, as long as such
+ * copies do not nest too deep (a chain of functions that each call the next
+ * once would otherwise be copied into one another to the end, and the body
+ * of each would be optimized again at every step).  Four more limits keep
+ * the code and the work from growing without bound: a callee that is not
+ * tiny is not copied when its cost times the number of calls in the module
+ * is large, a caller may grow to a multiple of its own cost (and to a fixed
+ * floor), no caller grows past a hard ceiling, and the frame of a caller
+ * grows only to a multiple of its own size (and to a fixed floor), so that a
+ * copied callee's large local arrays do not sit in a recursive caller's
+ * frame.  Calls inside one strongly connected component (recursion) are
+ * never copied, and neither are calls of a function that another module may
+ * replace.
  *
  * A copy puts the callee's registers, slots and blocks after the caller's,
  * turns the parameters into copies of the arguments and each return into a
@@ -65,8 +68,8 @@
 /* And never above this cost. */
 #define INLINE_MAX	20000
 
-/* The largest callee copied because its call is its only one. */
-#define INLINE_SINGLE	4000
+/* A callee copied because its call is its only one may itself hold copies of that kind this many deep. */
+#define INLINE_SINGLE_DEPTH	8
 
 /* A caller's frame may always grow to this many bytes. */
 #define INLINE_FRAME	256
@@ -112,6 +115,7 @@ struct inline_state {
 	unsigned char *address_used;	/* per symbol: referenced other than as a direct callee */
 	uint32_t *scc;			/* per symbol: its strongly connected component */
 	unsigned char *done;		/* per symbol: optimized and its own calls expanded */
+	unsigned *depth;		/* per symbol: how deep the copies of single calls in its body nest */
 	unsigned char *inlinable;	/* per symbol: what callee_inlinable found, once a done body was asked about */
 	unsigned char *taken;		/* per symbol: 1 while the caller being worked on has accepted a call of it */
 	uint32_t *slot_base;		/* per symbol: the first slot of its copies in the caller being expanded, or IR_NONE */
@@ -160,6 +164,7 @@ ir_inline_run(
 	state.address_used = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.address_used));
 	state.scc = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.scc));
 	state.done = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.done));
+	state.depth = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.depth));
 	state.inlinable = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.inlinable));
 	state.taken = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.taken));
 	state.slot_base = zc_xcalloc((size_t)state.symbol_count + 1, sizeof(*state.slot_base));
@@ -205,6 +210,7 @@ ir_inline_run(
 	free(state.address_used);
 	free(state.scc);
 	free(state.done);
+	free(state.depth);
 	free(state.inlinable);
 	free(state.taken);
 	free(state.slot_base);
@@ -843,7 +849,7 @@ inline_calls(
 				   !callee->keep &&
 				   state->calls[symbol] == 1 &&
 				   !state->address_used[symbol] &&
-				   state->cost[symbol] <= INLINE_SINGLE) {
+				   state->depth[symbol] < INLINE_SINGLE_DEPTH) {
 				site->kind = INLINE_KIND_SINGLE;
 			} else if (state->cost[symbol] <= limit &&
 				   (state->cost[symbol] <= INLINE_TINY ||
@@ -926,6 +932,15 @@ inline_calls(
 
 	qsort(items, kept, sizeof(*items), site_position_compare);
 	expand_sites(state, func, items, kept);
+
+	/* A copy of a single call nests one deeper than the copies in its body. */
+	for (site_number = 0;
+	     site_number < kept;
+	     site_number++) {
+		symbol = items[site_number].callee;
+		if (items[site_number].kind == INLINE_KIND_SINGLE && state->depth[func->symbol] < state->depth[symbol] + 1)
+			state->depth[func->symbol] = state->depth[symbol] + 1;
+	}
 
 	/* An internal function nothing refers to any more need not be written; one with no call left is dropped now. */
 	for (site_number = 0;
