@@ -67,7 +67,28 @@ struct fake_view {
 	int tail;
 	double published;
 	int lag;
+	uint32_t asked;
 };
+
+/* The view takes the touch's question of which scroller a gesture moves, at the end of a round. */
+static void
+view_ask(struct shell_touch *touch, struct fake_view *view)
+{
+	struct shell_touch_question question;
+
+	if (shell_touch_question(touch, &question))
+		view->asked = question.gesture;
+}
+
+/* The view's answer for the gesture asked, at the start of the next round: the page's own scroll. */
+static void
+view_answer(struct shell_touch *touch, struct fake_view *view)
+{
+	if (view->asked == 0U || shell_touch_asking(touch) != view->asked)
+		return;
+	shell_touch_target(touch, view->asked, SHELL_TOUCH_ANSWER_PAGE, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+	view->asked = 0U;
+}
 
 /* Runs the scrolls due at this round. */
 static void
@@ -143,6 +164,7 @@ round_once(struct shell_touch *touch, struct fake_view *view, int round, unsigne
 	fake_run(view, round);
 	pending = use_pending && view->head < view->tail;
 	shell_touch_layout(touch, token, view->published, DOCUMENT, VIEW, pending);
+	view_answer(touch, view);
 	if (type != 0) {
 		memset(&event, 0, sizeof(event));
 		event.type = (unsigned)type;
@@ -157,6 +179,7 @@ round_once(struct shell_touch *touch, struct fake_view *view, int round, unsigne
 		fake_place(view, round, scroll);
 		*sent = scroll;
 	}
+	view_ask(touch, view);
 	now_us += ROUND_US;
 	return moved;
 }

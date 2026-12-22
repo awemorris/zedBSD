@@ -289,12 +289,15 @@ struct shell_touch {
 	 * inner_gesture is the gesture of the inner scroller whose distance is
 	 * not taken yet (it stays after the gesture is over, until the view gets it).
 	 * pad_x and pad_y hold the pad moves dropped while the view was asked, for the first move after the answer.
+	 * pad_down says the touch pad's fingers move the page's scroll and have not lifted (a scroll taken over
+	 * under them is the same gesture).
 	 */
 	int target;
 	uint32_t scroll_gesture;
 	uint32_t next_scroll_gesture;
 	int asked;
 	int pad_waiting;
+	int pad_down;
 	double pad_x;
 	double pad_y;
 	struct shell_touch_question question;

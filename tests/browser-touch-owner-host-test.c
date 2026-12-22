@@ -70,6 +70,9 @@ struct env {
 	int answer;
 	uint64_t answer_at;
 
+	/* The gesture the view was asked which scroller it moves (0: none), answered at the next round: the page's scroll. */
+	uint32_t asked;
+
 	/* The touch's printed lines. */
 	char *text;
 	size_t text_size;
@@ -117,6 +120,9 @@ poll(struct env *env)
 	unsigned index;
 
 	shell_touch_page_uses(&env->touch, env->uses);
+	if (env->asked != 0U && shell_touch_asking(&env->touch) == env->asked)
+		shell_touch_target(&env->touch, env->asked, SHELL_TOUCH_ANSWER_PAGE, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+	env->asked = 0U;
 	if (env->answer < 0 || now_us < env->answer_at)
 		return;
 	count = shell_touch_unanswered(&env->touch, contacts, SHELL_TOUCH_FINGERS);
@@ -140,6 +146,7 @@ drain(struct env *env)
 static void
 round_once(struct env *env)
 {
+	struct shell_touch_question question;
 	double scroll;
 	double overscroll;
 
@@ -150,6 +157,8 @@ round_once(struct env *env)
 		env->scroll = scroll;
 		env->overscroll = overscroll;
 	}
+	if (shell_touch_question(&env->touch, &question))
+		env->asked = question.gesture;
 	drain(env);
 	now_us += ROUND_US;
 }
