@@ -23,6 +23,9 @@
 /* A longer URL of an embedding document is not handed to a frame of another agent. */
 #define FRAME_ANCESTOR_URL_MAX	65536U
 
+/* What a frame's size under its zoom may fall short of the whole pixels of its box by (the box's size was divided by the zoom). */
+#define FRAME_PIXEL_SLACK	1e-6
+
 /* One pending response owns a stable precise root and copied metadata until its task ends. */
 struct frame_load {
 	struct page *page;
@@ -3789,6 +3792,8 @@ frame_tree(
 	double high_x;
 	double low_y;
 	double high_y;
+	double exact_width;
+	double exact_height;
 	int viewport_width;
 	int viewport_height;
 	int status;
@@ -3801,17 +3806,18 @@ frame_tree(
 	if (status != 0 || engine == NULL || window->detached)
 		return 0;
 
-	/* No size given: the frame's own, in its unzoomed pixels, under the zoom it has. */
+	/* No size given: the frame's own, in its unzoomed pixels (the real ones, its box's divided by the zoom), under the zoom it has. */
 	if (zoom <= 0.0f)
 		zoom = css_engine_base_zoom(engine);
+	bind_window_viewport_exact(window, &exact_width, &exact_height);
 	if (layout_to_px(width) > 0)
 		viewport_width = (int)layout_to_px(width);
 	else
-		viewport_width = (int)((float)viewport_width * zoom);
+		viewport_width = (int)(exact_width * (double)zoom + FRAME_PIXEL_SLACK);
 	if (layout_to_px(height) > 0)
 		viewport_height = (int)layout_to_px(height);
 	else
-		viewport_height = (int)((float)viewport_height * zoom);
+		viewport_height = (int)(exact_height * (double)zoom + FRAME_PIXEL_SLACK);
 	tree = calloc(1, sizeof(*tree));
 	if (tree == NULL)
 		return ENOMEM;

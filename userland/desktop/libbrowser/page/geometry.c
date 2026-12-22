@@ -38,6 +38,9 @@
 /* The deepest element whose style is computed without a box. */
 #define GEOMETRY_STYLE_DEPTH 512
 
+/* What a frame's size under its zoom may fall short of the whole pixels of its box by (the box's size was divided by the zoom). */
+#define GEOMETRY_PIXEL_SLACK 1e-6
+
 /*
  * One slot of the page's index of boxes: a node and its first box (an
  * empty slot has no node).
@@ -113,6 +116,7 @@ static void geometry_rect_unscale(struct bind_rect *rect, double zoom);
 static void geometry_margins_scale(const struct bind_margins *margins, double zoom, struct bind_margins *out);
 static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct layout_tree *tree, int *width, int *height, double *zoom);
+static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
 static void geometry_overflow(const struct layout_box *box, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
 static void geometry_textarea_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
@@ -1313,16 +1317,16 @@ page_child_elements_at(
 	if (!(x >= 0.0) || !(y >= 0.0) || x >= width || y >= height)
 		return ENOENT;
 
-	/* The document is laid out in the pixels of its zoom: its viewport, scroll and the point are scaled to them. */
+	/* The document is laid out in the pixels of its zoom, at the size its paint has: its viewport, scroll and the point are scaled to them. */
 	zoom = (double)css_engine_base_zoom(engine);
-	if (width <= 0 || height <= 0 || (double)width * zoom > (double)(INT_MAX / LAYOUT_UNIT) || (double)height * zoom > (double)(INT_MAX / LAYOUT_UNIT))
+	if (!geometry_child_size(window, zoom, &width, &height) || width <= 0 || height <= 0)
 		return ENOENT;
 	root = &document->node.cell;
 	status = vm_heap_add_root(page->heap, &root);
 	if (status != 0)
 		return status;
 	memset(&tree, 0, sizeof(tree));
-	status = page_lend_layout(page, &tree, engine, document, (int)lround((double)width * zoom), (int)lround((double)height * zoom), layout_from_px((float)(document->scroll_x * zoom)), layout_from_px((float)(document->scroll_y * zoom)), NULL);
+	status = page_lend_layout(page, &tree, engine, document, width, height, layout_from_px((float)(document->scroll_x * zoom)), layout_from_px((float)(document->scroll_y * zoom)), NULL);
 	if (status == 0 && bind_window_child_document(window) != document)
 		status = ENOENT;
 	if (status == 0)
@@ -1882,7 +1886,6 @@ geometry_side(
 	return 0;
 }
 
-/* Serializes the same actual border/content geometry from primary or child box trees. */
 /*
  * Tells the zoom the page's own document is under: its device pixels for each CSS pixel.  The layout, the paint and the
  * view's scroll are in device pixels; what a script sees is in CSS pixels.
@@ -1980,7 +1983,10 @@ geometry_tree_box(
 	return 1;
 }
 
-/* Reports a node's box in the pixels of the layout of tree. */
+/*
+ * Reports a node's box in the pixels of the layout of tree: the same border and content geometry from the page's own tree or
+ * a child's.
+ */
 static int
 geometry_tree_box_layout(
 	const struct layout_tree *tree,
@@ -2475,17 +2481,14 @@ geometry_child_box(
 	if (engine == NULL)
 		goto release_roots;
 
-	/* Checked bounds precede signed fixed-unit viewport multiplication (the document is laid out in the pixels of its zoom). */
+	/* Checked bounds precede signed fixed-unit viewport multiplication (the document is laid out in the pixels of its zoom, at the size its paint has). */
 	zoom = (double)css_engine_base_zoom(engine);
-	if (width >= 0 &&
-	    height >= 0 &&
-	    (double)width * zoom <= (double)(INT_MAX / LAYOUT_UNIT) &&
-	    (double)height * zoom <= (double)(INT_MAX / LAYOUT_UNIT)) {
+	if (width >= 0 && height >= 0 && geometry_child_size(window, zoom, &width, &height)) {
 		/*
 		 * A frame's document is laid out, painted and hit at its own scroll (frame_tree, page_child_elements_at):
 		 * the page's scroll is the top document's and does not place the frame's fixed and sticky boxes.
 		 */
-		status = page_lend_layout(page, &tree, engine, document, (int)lround((double)width * zoom), (int)lround((double)height * zoom), layout_from_px((float)(document->scroll_x * zoom)), layout_from_px((float)(document->scroll_y * zoom)), NULL);
+		status = page_lend_layout(page, &tree, engine, document, width, height, layout_from_px((float)(document->scroll_x * zoom)), layout_from_px((float)(document->scroll_y * zoom)), NULL);
 		if (status != 0) {
 			layout_release(&tree);
 			goto release_roots;
@@ -2545,13 +2548,11 @@ geometry_child_tree(
 	if (status != 0 || engine == NULL || bind_window_child_document(window) != document)
 		return 0;
 
-	/* The document is laid out in the pixels of its zoom, and the size given is the viewport's in them. */
+	/* The document is laid out in the pixels of its zoom, and the size given is the viewport's in them (the size its paint has). */
 	zoom = (double)css_engine_base_zoom(engine);
 	*zoom_out = zoom > 0.0 ? zoom : 1.0;
-	if (*width <= 0 || *height <= 0 || (double)*width * zoom > (double)(INT_MAX / LAYOUT_UNIT) || (double)*height * zoom > (double)(INT_MAX / LAYOUT_UNIT))
+	if (*width <= 0 || *height <= 0 || !geometry_child_size(window, zoom, width, height) || *width <= 0 || *height <= 0)
 		return 0;
-	*width = (int)lround((double)*width * zoom);
-	*height = (int)lround((double)*height * zoom);
 
 	/* The document stays alive while it is laid out. */
 	root = &document->node.cell;
@@ -2564,6 +2565,32 @@ geometry_child_tree(
 		layout_release(tree);
 		return 0;
 	}
+	return 1;
+}
+
+/*
+ * Gives the size a frame's document is laid out at in the pixels of its zoom: the real size of its viewport (its frame's box
+ * divided by the zoom) times the zoom, in whole pixels down, as its paint lays it out at the box's size.  Returns 0 when the
+ * size does not fit the layout's units.
+ */
+static int
+geometry_child_size(
+	const struct bind_window *window,
+	double zoom,
+	int *width,
+	int *height)
+{
+	double exact_width;
+	double exact_height;
+
+	bind_window_viewport_exact(window, &exact_width, &exact_height);
+	exact_width *= zoom;
+	exact_height *= zoom;
+	if (!(exact_width >= 0.0) || !(exact_height >= 0.0) || exact_width > (double)(INT_MAX / LAYOUT_UNIT) ||
+	    exact_height > (double)(INT_MAX / LAYOUT_UNIT))
+		return 0;
+	*width = (int)floor(exact_width + GEOMETRY_PIXEL_SLACK);
+	*height = (int)floor(exact_height + GEOMETRY_PIXEL_SLACK);
 	return 1;
 }
 

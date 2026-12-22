@@ -78,6 +78,10 @@
 /* How far a button may go from its press, in the frame's pixels, and its release still be a click (as in the view). */
 #define REMOTE_CLICK_SLOP	4
 
+/* The size of a frame its parent has not given one yet, in CSS pixels (an iframe's default size; the zoom makes them device pixels). */
+#define REMOTE_DEFAULT_WIDTH	300.0f
+#define REMOTE_DEFAULT_HEIGHT	150.0f
+
 /* What waits in a frame's inbox. */
 enum remote_entry_kind {
 	REMOTE_ENTRY_LOAD,
@@ -690,8 +694,6 @@ view_remotes_load(
 	remote->attached = 1;
 	remote->parent_is_top = element->node.document->view == page->window;
 	remote->dark = page->dark;
-	remote->screen_width = page->screen_width;
-	remote->screen_height = page->screen_height;
 	remote->tally = page->frame_tally;
 	bind_frame_tally_retain(remote->tally);
 	wb_vector_init(&remote->inbox, sizeof(struct remote_entry));
@@ -722,10 +724,21 @@ view_remotes_load(
 		return error;
 	}
 
-	/* Its number and its place in the list. */
+	/*
+	 * Its number and its place in the list.  The screen and the zoom it begins with are taken under the lock the program's telling
+	 * of them writes (the screen as the program last told it, else the parent's; the zoom of the parent's page until its parent's
+	 * layout tells the frame's own).
+	 */
 	wb_mutex_lock(&remotes->lock);
 
 	remote->number = remotes->next_number++;
+	remote->screen_width = remotes->screen_width;
+	remote->screen_height = remotes->screen_height;
+	if (remote->screen_width <= 0 || remote->screen_height <= 0) {
+		remote->screen_width = page->screen_width;
+		remote->screen_height = page->screen_height;
+	}
+	remote->zoom = page->device_scale > 0.0 ? (float)page->device_scale : 1.0f;
 	error = wb_vector_push(&remotes->live, &remote);
 
 	wb_mutex_unlock(&remotes->lock);
@@ -3659,9 +3672,9 @@ remote_show(
 	/* The size and the relatives its parent gives. */
 	wb_mutex_lock(&remotes->lock);
 
-	width = remote->width > 0 ? remote->width : 300;
-	height = remote->height > 0 ? remote->height : 150;
 	zoom = remote->zoom > 0.0f ? remote->zoom : 1.0f;
+	width = remote->width > 0 ? remote->width : (int)(REMOTE_DEFAULT_WIDTH * zoom + 0.5f);
+	height = remote->height > 0 ? remote->height : (int)(REMOTE_DEFAULT_HEIGHT * zoom + 0.5f);
 	parent_is_top = remote->parent_is_top;
 	screen_width = remote->screen_width;
 	screen_height = remote->screen_height;
@@ -4099,9 +4112,9 @@ remote_commit(
 	remotes = remote->remotes;
 	wb_mutex_lock(&remotes->lock);
 
-	width = remote->width > 0 ? remote->width : 300;
-	height = remote->height > 0 ? remote->height : 150;
 	zoom = remote->zoom > 0.0f ? remote->zoom : 1.0f;
+	width = remote->width > 0 ? remote->width : (int)(REMOTE_DEFAULT_WIDTH * zoom + 0.5f);
+	height = remote->height > 0 ? remote->height : (int)(REMOTE_DEFAULT_HEIGHT * zoom + 0.5f);
 	screen_width = remote->screen_width;
 	screen_height = remote->screen_height;
 
@@ -4119,9 +4132,13 @@ remote_commit(
 	changed = width != remote->laid_width || height != remote->laid_height || zoom != remote->laid_zoom ||
 	    screen_width != remote->laid_screen_width || screen_height != remote->laid_screen_height || page_needs_layout(page);
 	if (changed) {
-		/* The zoom first: the viewport is given in device pixels, which it counts in CSS pixels. */
+		/*
+		 * The zoom first: the viewport is given in device pixels, which it counts in CSS pixels.  The screen is told only when it
+		 * changed (telling it walks the frames inside, and a layout for any other change, an animation's, runs at each frame).
+		 */
 		page_set_device_scale(page, (double)zoom);
-		page_set_screen(page, screen_width, screen_height);
+		if (screen_width != remote->laid_screen_width || screen_height != remote->laid_screen_height)
+			page_set_screen(page, screen_width, screen_height);
 		page_set_viewport(page, width, height);
 		error = page_open_fonts(page, page->font_paths);
 		if (error == 0)
