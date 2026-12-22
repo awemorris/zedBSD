@@ -235,8 +235,8 @@ rv_emit_body(
 				continue;
 			}
 
-			/* A jump to the block that follows falls through; the layout counted it, so every branch distance is still within what it found. */
-			if (inst->opcode == RV_J && inst->op[0].kind == CG_OPD_BLOCK && inst->op[0].u.block == block_number + 1) {
+			/* A jump that ends the block, to the block that follows, falls through; the layout counted it, so every branch distance is still within what it found. */
+			if (inst->opcode == RV_J && inst_number + 1 == inst_count && inst->op[0].kind == CG_OPD_BLOCK && inst->op[0].u.block == block_number + 1) {
 				inst_number++;
 				global_index++;
 				continue;

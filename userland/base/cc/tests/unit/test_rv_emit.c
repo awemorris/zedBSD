@@ -1055,6 +1055,31 @@ test_rv_emit_block_labels(void)
 	fixture_close(&fx);
 }
 
+/* Checks that a jump to the next block is left out only when it ends its block: one that another instruction follows is kept. */
+static void
+test_rv_emit_jump_before_instruction(void)
+{
+	static const char *const expected[] = {
+		".L@F.0:",
+		"\tj\t.L@F.1",
+		"\tret",
+		".L@F.1:",
+		"\tret",
+		NULL
+	};
+	struct fixture fx;
+	struct cg_block *second;
+
+	/* Block 0 jumps to block 1 and then returns; block 1 returns. */
+	fixture_open(&fx);
+	second = cg_block_new(&fx.func);
+	add1(fx.block, RV_J, cg_opd_block(1));
+	add_return(fx.block);
+	add_return(second);
+	expect_text("jump before an instruction", &fx, expected);
+	fixture_close(&fx);
+}
+
 /* Checks the floating-point forms: the sign-injection moves name the source twice, a conversion to an integer rounds toward zero. */
 static void
 test_rv_emit_fp_rounding(void)
@@ -2492,6 +2517,7 @@ main(void)
 	test_rv_emit_li_sequences();
 	test_rv_emit_jump_table();
 	test_rv_emit_block_labels();
+	test_rv_emit_jump_before_instruction();
 	test_rv_emit_fp_rounding();
 	test_rv_emit_long_branch();
 	test_rv_emit_c17_forms();

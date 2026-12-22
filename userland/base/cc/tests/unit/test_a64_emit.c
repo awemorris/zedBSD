@@ -750,6 +750,29 @@ test_a64_emit_far_branches(void)
 	expect_tail("table past the limit", 1, 245749, table_far_tail);
 }
 
+/* Checks a64 emit jumps that are not to a block: a jump whose operand is a symbol is kept even when the number of the symbol is the number of the next block. */
+static void
+test_a64_emit_jump_to_symbol(void)
+{
+	static const char *const expected[] = {
+		".L@F.0:",
+		"\tb\tmemcpy",
+		".L@F.1:",
+		"\tret",
+		NULL
+	};
+	struct fixture fx;
+	struct cg_block *second;
+
+	/* Block 0 ends with a jump to the first symbol of the module, memcpy, whose number plus one is the number of block 1. */
+	fixture_open(&fx);
+	second = cg_block_new(&fx.func);
+	add_inst(fx.block, A64_B, 1, cg_opd_sym(1, 0, CG_REF_CALL), cg_opd_none(), cg_opd_none());
+	add_return(second);
+	expect_text("jump to a symbol", &fx, expected);
+	fixture_close(&fx);
+}
+
 /* Checks a64 emit block labels: every block has a label, block 0 included, a jump to the next block is left out and other jumps and branches name their targets. */
 static void
 test_a64_emit_block_labels(void)
@@ -1300,6 +1323,7 @@ main(void)
 	test_a64_emit_jump_table();
 	test_a64_emit_far_branches();
 	test_a64_emit_block_labels();
+	test_a64_emit_jump_to_symbol();
 	test_a64_emit_opcodes_text();
 	test_a64_emit_simple_forms();
 	test_a64_emit_c17_forms();

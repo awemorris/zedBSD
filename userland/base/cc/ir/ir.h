@@ -1240,6 +1240,14 @@ unsigned ir_opt_promote(struct ir_func *func);
 unsigned ir_opt_copy_propagate(struct ir_func *func);
 
 /*
+ * Rewrites a computation or a load whose value is already in a register
+ * (computed, loaded or stored there earlier on every path into the block,
+ * along chains of blocks that have one predecessor) as a copy of that
+ * register; returns the change count.
+ */
+unsigned ir_opt_cse(struct ir_func *func);
+
+/*
  * Removes computations whose results are never used and that have no side
  * effect; returns the change count.
  */

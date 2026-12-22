@@ -953,6 +953,83 @@ test_emit_fall_through(void)
 	fixture_close(&fx);
 }
 
+/* Checks that a floating-point comparison's branches, which end a block as two conditional jumps and a jump, invert only the conditional jump that goes to the next block. */
+static void
+test_emit_fall_through_second_branch(void)
+{
+	static const char *const expected[] = {
+		".L2.0:",
+		"\tcmpl\t$2, %eax",
+		"\tja\t.L2.2",
+		"\tjae\t.L2.3",
+		".L2.1:",
+		"\tret",
+		".L2.2:",
+		"\tret",
+		".L2.3:",
+		"\tret",
+		NULL
+	};
+	struct emit_fixture fx;
+	struct cg_block *block;
+
+	fixture_open(&fx);
+
+	/* Two conditional jumps and a jump: the first goes to block 2, the second to the next block, the jump to block 3. */
+	block = cg_block_new(&fx.func);
+	add2(block, X64_CMP, cg_opd_reg(X64_RAX, 4), cg_opd_imm(2, 4));
+	add2(block, X64_JCC, cg_opd_imm(X64_CC_A, 4), cg_opd_block(2));
+	add2(block, X64_JCC, cg_opd_imm(X64_CC_B, 4), cg_opd_block(1));
+	add1(block, X64_JMP, cg_opd_block(3));
+
+	/* Three blocks that return. */
+	block = cg_block_new(&fx.func);
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	block = cg_block_new(&fx.func);
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	block = cg_block_new(&fx.func);
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	expect_text("fall through, second jump", &fx, expected);
+	fixture_close(&fx);
+}
+
+/* Checks that the register moves that copy a value to the register it is already in are gone from compiled code: a chain of additions keeps one register, with no move between the steps. */
+static void
+test_emit_copies_removed(void)
+{
+	static const char text[] =
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = add.i32 v1, 1\n"
+	    "  v3 = add.i32 v2, 2\n"
+	    "  v4 = mul.i32 v3, v3\n"
+	    "  ret v4\n"
+	    "}\n";
+	struct zc_diag diag;
+	struct ir_module module;
+	struct zc_buf out;
+	int status;
+
+	/* Reads the function and writes the assembly of the whole module. */
+	zc_diag_init(&diag, "test_x64_emit", NULL);
+	ir_module_init(&module, &zc_target_x86_64, &diag);
+	status = ir_parse(text, strlen(text), "test.ir", &module);
+	CHECK_I64(status, 0);
+	zc_buf_init(&out);
+	if (status == 0) {
+		status = cg_compile(&module, 1, &out, &diag);
+		CHECK_I64(status, 0);
+		zc_buf_putc(&out, 0);
+	}
+
+	/* The two additions follow one another on the same register: a move between them would have been the copy of a value to itself. */
+	if (status == 0)
+		CHECK(strstr((const char *)out.data, "\taddl\t$1, %eax\n\taddl\t$2, %eax\n") != NULL);
+
+	zc_buf_free(&out);
+	ir_module_free(&module);
+}
+
 /* Checks emit c17 forms. */
 static void
 test_emit_c17_forms(void)
@@ -1049,6 +1126,8 @@ main(void)
 	test_emit_jump_table();
 	test_emit_block_labels();
 	test_emit_fall_through();
+	test_emit_fall_through_second_branch();
+	test_emit_copies_removed();
 	test_emit_c17_forms();
 
 	/* Prints the summary line the test runner reads. */

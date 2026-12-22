@@ -8,7 +8,8 @@
 /*
  * The -O1 passes: control-flow simplification, promotion of scalar slots to
  * registers without SSA, constant folding, copy propagation and dead code
- * removal.
+ * removal, plus the removal of repeated computations and repeated loads
+ * along chains of blocks.
  *
  * Liveness is the classic backward data-flow over blocks with bit sets
  * (Procedure referenced: [DRAGON] 10.6, live-variable analysis).  Folding
@@ -63,6 +64,15 @@
 /* The number of operands every instruction has inline (a[0] to a[2]). */
 #define OPT_INLINE_OPERANDS 3U
 
+/* The most entries of the list of known memory values that one lookup or one store looks at; older entries are given up. */
+#define CSE_MEMORY_WINDOW 64U
+
+/* "No entry" in the table of known computations, and "no block" in the chains of the block tree. */
+#define CSE_NONE 0xffffffffU
+
+/* Offsets farther from zero than this are not compared, which keeps the range arithmetic far from overflow. */
+#define CSE_OFFSET_LIMIT ((int64_t)1 << 40)
+
 /*
  * A set of registers or blocks as a bit array: the words and the number of
  * bits.  Freed by bitset_free.
@@ -106,6 +116,131 @@ struct copy_state {
 	unsigned *dest_version;
 	unsigned *source_version;
 	unsigned current_epoch;
+};
+
+/*
+ * What a step of the walk over the block tree must take back when the walk
+ * leaves the block.
+ */
+enum cse_undo_kind {
+	CSE_UNDO_VERSION,		/* a register was given a new version: value is the old one */
+	CSE_UNDO_EXPR,			/* a computation was entered in a bucket: index is the bucket */
+	CSE_UNDO_KILL			/* a known memory value was given up: index is its place in the list */
+};
+
+/*
+ * One step to take back, kept on a stack so that leaving a block restores
+ * exactly the state that held on entering it.
+ */
+struct cse_undo {
+	enum cse_undo_kind kind;
+	uint32_t index;
+	unsigned value;
+};
+
+/*
+ * One computation known to be available: the operation and operands that
+ * name it, the register that holds its value and the versions of every
+ * register involved, which tell whether the entry still holds.
+ */
+struct cse_expr {
+	enum ir_op op;
+	enum ir_type type;
+	enum ir_type from_type;
+	enum ir_cond cond;
+	uint32_t slot;
+	struct ir_operand operand[OPT_INLINE_OPERANDS];
+	unsigned operand_version[OPT_INLINE_OPERANDS];
+	ir_vreg result;
+	unsigned result_version;
+	uint32_t next;			/* the next entry of the same bucket, CSE_NONE at the end */
+};
+
+/*
+ * What an address is measured from: a register (as it is at one version), a
+ * symbol, or a frame slot (the register holds the address SLOTADDR made, so
+ * two registers made from one slot name the same base).
+ */
+enum cse_base_kind {
+	CSE_BASE_REGISTER,
+	CSE_BASE_SYMBOL,
+	CSE_BASE_SLOT
+};
+
+/*
+ * One value known to be in memory: the address as a base and an offset, the
+ * type and size of the access, and the register that holds the value (the
+ * register a load set, or the one a store wrote).
+ */
+struct cse_memory {
+	enum cse_base_kind base;
+	ir_vreg vreg;			/* CSE_BASE_REGISTER: the register and the version it had */
+	unsigned base_version;
+	uint32_t symbol;		/* CSE_BASE_SYMBOL */
+	uint32_t slot;			/* CSE_BASE_SLOT */
+	int64_t offset;
+	uint64_t size;
+	enum ir_type type;
+	ir_vreg value;
+	unsigned value_version;
+	int dead;			/* 1 once something may have changed the memory */
+};
+
+/*
+ * The address of one access as the walk sees it: whether it is known, and
+ * the base register (with its version) or symbol and the offset from it.
+ */
+struct cse_address {
+	int known;
+	enum cse_base_kind base;
+	ir_vreg vreg;
+	unsigned version;
+	uint32_t symbol;
+	uint32_t slot;
+	int64_t offset;
+	uint64_t size;
+};
+
+/*
+ * What the walk over one function's block tree keeps: a version per
+ * register (every assignment makes a new one, so an entry that names an old
+ * version is stale), the table of available computations, the list of known
+ * memory values and the stack of steps to take back.
+ *
+ * A block whose only predecessor is another block inherits everything known
+ * at the end of that block; the state is rolled back when the walk leaves a
+ * block so that its siblings see what the parent knew.
+ */
+struct cse_state {
+	unsigned *version;
+	uint32_t *slot_of;		/* per register: 1 + the slot of the SLOTADDR that set it, 0 for any other */
+	unsigned *slot_version;		/* per register: the version it had when slot_of was written; slot_of holds only while it is still the current one */
+	unsigned next_version;		/* the version the next assignment gets; never reused */
+	uint32_t *buckets;
+	uint32_t bucket_count;		/* a power of two */
+	struct zc_vec exprs;		/* struct cse_expr */
+	struct zc_vec memory;		/* struct cse_memory; entries below floor are given up */
+	size_t floor;
+	struct zc_vec undo;		/* struct cse_undo */
+};
+
+/*
+ * The size of the state when the walk entered a block, to roll back to.
+ */
+struct cse_scope {
+	size_t undo_count;
+	size_t memory_count;
+	size_t floor;
+};
+
+/*
+ * One block on the stack of the walk: the block, the next child to visit
+ * and the state to roll back to on leaving it.
+ */
+struct cse_frame {
+	uint32_t block;
+	uint32_t child;
+	struct cse_scope scope;
 };
 
 static void optimize_function(struct ir_func *func, const struct ir_module *module);
@@ -157,6 +292,29 @@ static void record_definition(const struct ir_inst *inst, struct fold_state *sta
 static void forget_known(struct fold_state *state);
 static void remove_unused_slots(struct ir_func *func);
 static void delete_inst(struct ir_block *block, uint32_t index);
+static void cse_build_forest(const struct ir_func *func, uint32_t *first_child, uint32_t *next_sibling, unsigned char *is_child);
+static unsigned cse_walk_tree(struct cse_state *state, struct ir_func *func, uint32_t root, const uint32_t *first_child, const uint32_t *next_sibling, unsigned char *visited, struct cse_frame *stack);
+static void cse_save_scope(const struct cse_state *state, struct cse_scope *scope);
+static void cse_restore_scope(struct cse_state *state, const struct cse_scope *scope);
+static unsigned cse_walk_block(struct cse_state *state, struct ir_func *func, struct ir_block *block);
+static void cse_define(struct cse_state *state, ir_vreg vreg);
+static int cse_is_candidate(const struct ir_inst *inst);
+static int cse_changes_memory(const struct ir_inst *inst);
+static void cse_forget_memory(struct cse_state *state);
+static uint32_t cse_mix(uint32_t hash, uint64_t value);
+static unsigned cse_operand_version(const struct cse_state *state, const struct ir_operand *operand);
+static int cse_operand_equal(const struct ir_operand *left, const struct ir_operand *right);
+static uint32_t cse_hash(const struct cse_state *state, const struct ir_inst *inst);
+static int cse_expr_matches(const struct cse_state *state, const struct ir_func *func, const struct cse_expr *expr, const struct ir_inst *inst);
+static void cse_rewrite_as_copy(const struct ir_func *func, struct ir_inst *inst, ir_vreg source);
+static unsigned cse_value_inst(struct cse_state *state, const struct ir_func *func, struct ir_inst *inst);
+static void cse_address_of(const struct cse_state *state, const struct ir_inst *inst, struct cse_address *address);
+static int cse_same_base(const struct cse_memory *memory, const struct cse_address *address);
+static int cse_cannot_overlap(const struct cse_memory *memory, const struct cse_address *address);
+static int cse_ranges_disjoint(int64_t first_offset, uint64_t first_size, int64_t second_offset, uint64_t second_size);
+static void cse_add_memory(struct cse_state *state, const struct cse_address *address, enum ir_type type, ir_vreg value);
+static unsigned cse_load_inst(struct cse_state *state, const struct ir_func *func, struct ir_inst *inst);
+static void cse_store_inst(struct cse_state *state, const struct ir_func *func, const struct ir_inst *inst);
 
 /*
  * Optimizes every function of the module at level.
@@ -451,6 +609,119 @@ ir_opt_copy_propagate(
 }
 
 /*
+ * Removes repeated computations and repeated loads along chains of blocks; returns the change count.
+ *
+ * A block whose only predecessor is another block runs right after the end
+ * of that block, so everything known there is known at its start.  The
+ * blocks form a forest by that rule (a join point or a loop header starts a
+ * new tree), and each tree is walked from its root with what is known so
+ * far; the walk takes back what a block added before it goes to its
+ * sibling.  A register may be assigned many times, so every assignment gives
+ * the register a new version and an entry is used only while the versions it
+ * was made with are the current ones.
+ *
+ * A pure computation that is available in an earlier register becomes a
+ * copy of that register.  A load becomes a copy of the register that holds
+ * the value known to be at its address: the register an earlier load of the
+ * same address set, or the one a store of the same type wrote there.  Calls,
+ * atomics, fences, assembly, block copies and volatile accesses forget every
+ * memory value; a store forgets the values it may overlap, which are all of
+ * them except those at the same base register and a disjoint range.  The
+ * copies are left for copy propagation and dead code removal.
+ */
+unsigned
+ir_opt_cse(
+	struct ir_func *func)
+{
+	struct cse_state state;
+	struct cse_frame *stack;
+	struct ir_block *block;
+	uint32_t *first_child;
+	uint32_t *next_sibling;
+	unsigned char *is_child;
+	unsigned char *visited;
+	uint32_t block_count;
+	uint32_t block_number;
+	size_t inst_total;
+	size_t register_count;
+	unsigned changes;
+
+	changes = 0;
+	block_count = ir_block_count(func);
+	register_count = (size_t)func->vreg_count + 1;
+
+	/* Counts the instructions, which sizes the table of computations. */
+	inst_total = 0;
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_total += ir_inst_count(block);
+	}
+
+	/* Makes the state: no register has been assigned and nothing is known. */
+	state.version = zc_xcalloc(register_count, sizeof(unsigned));
+	state.slot_of = zc_xcalloc(register_count, sizeof(uint32_t));
+	state.slot_version = zc_xcalloc(register_count, sizeof(unsigned));
+	state.next_version = 1;
+	state.bucket_count = 16;
+	while (state.bucket_count < inst_total)
+		state.bucket_count *= 2;
+
+	state.buckets = zc_xmalloc((size_t)state.bucket_count * sizeof(uint32_t));
+	memset(state.buckets, 0xff, (size_t)state.bucket_count * sizeof(uint32_t));
+	zc_vec_init(&state.exprs, sizeof(struct cse_expr));
+	zc_vec_init(&state.memory, sizeof(struct cse_memory));
+	zc_vec_init(&state.undo, sizeof(struct cse_undo));
+	state.floor = 0;
+
+	/* Makes the forest of blocks and the stack the walk uses. */
+	first_child = zc_xmalloc((size_t)block_count * sizeof(uint32_t));
+	next_sibling = zc_xmalloc((size_t)block_count * sizeof(uint32_t));
+	is_child = zc_xcalloc(block_count, 1);
+	visited = zc_xcalloc(block_count, 1);
+	stack = zc_xmalloc((size_t)block_count * sizeof(struct cse_frame));
+	cse_build_forest(func, first_child, next_sibling, is_child);
+
+	/* Walks the tree under each root, in block order. */
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		if (is_child[block_number])
+			continue;
+
+		changes += cse_walk_tree(&state, func, block_number, first_child, next_sibling, visited, stack);
+	}
+
+	/* A block no root reaches is in a cycle that nothing enters; it is walked on its own with nothing known. */
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		if (visited[block_number])
+			continue;
+
+		changes += cse_walk_tree(&state, func, block_number, first_child, next_sibling, visited, stack);
+	}
+
+	/* Releases the state. */
+	free(stack);
+	free(visited);
+	free(is_child);
+	free(next_sibling);
+	free(first_child);
+	zc_vec_free(&state.undo);
+	zc_vec_free(&state.memory);
+	zc_vec_free(&state.exprs);
+	free(state.buckets);
+	free(state.slot_version);
+	free(state.slot_of);
+	free(state.version);
+
+	/* Reports how many instructions became copies. */
+	return changes;
+}
+
+/*
  * Removes computations whose results are never used and that have no side effect; returns the change count.
  */
 unsigned
@@ -492,7 +763,7 @@ optimize_function(
 	unsigned round;
 	unsigned changes;
 
-	/* Each round is the cleanup, the promotion (the first round only), folding, propagation and removal. */
+	/* Each round is the cleanup, the promotion (the first round only), folding, sharing of repeated values, propagation and removal. */
 	for (round = 0;
 	     round < OPT_MAX_ROUNDS;
 	     round++) {
@@ -501,6 +772,7 @@ optimize_function(
 			changes += ir_opt_promote(func);
 
 		changes += ir_opt_fold(module, func);
+		changes += ir_opt_cse(func);
 		changes += ir_opt_copy_propagate(func);
 		changes += ir_opt_dead_code(func);
 
@@ -3021,4 +3293,844 @@ delete_inst(
 	items = block->insts.items;
 	memmove(&items[index], &items[index + 1], (count - index - 1) * sizeof(struct ir_inst));
 	zc_vec_truncate(&block->insts, count - 1);
+}
+
+/*
+ * Makes the forest of blocks for the walk: a block is a child of the block it
+ * is entered from when that is its only entering edge.
+ */
+static void
+cse_build_forest(
+	const struct ir_func *func,
+	uint32_t *first_child,
+	uint32_t *next_sibling,
+	unsigned char *is_child)
+{
+	const struct ir_block *block;
+	const struct ir_inst *terminator;
+	uint32_t *edge_count;
+	uint32_t *source;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t target;
+	unsigned target_count;
+	unsigned target_number;
+
+	block_count = ir_block_count(func);
+	edge_count = zc_xcalloc(block_count, sizeof(uint32_t));
+	source = zc_xcalloc(block_count, sizeof(uint32_t));
+
+	/* Counts the edges that enter each block and remembers where the last one came from. */
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		if (inst_count == 0)
+			continue;
+
+		terminator = ir_inst_at(block, inst_count - 1);
+		target_count = terminator_target_count(terminator);
+		for (target_number = 0;
+		     target_number < target_count;
+		     target_number++) {
+			target = *terminator_target_at(terminator, target_number);
+			if (target >= block_count)
+				continue;
+
+			edge_count[target]++;
+			source[target] = block_number;
+		}
+	}
+
+	/* Starts with no children and every block a root. */
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		first_child[block_number] = CSE_NONE;
+		next_sibling[block_number] = CSE_NONE;
+		is_child[block_number] = 0;
+	}
+
+	/* Links each block with a single entering edge from another block under that block; the entry block is always a root. */
+	for (block_number = block_count;
+	     block_number > 1;
+	     block_number--) {
+		target = block_number - 1;
+		if (edge_count[target] != 1)
+			continue;
+
+		if (source[target] == target)
+			continue;
+
+		is_child[target] = 1;
+		next_sibling[target] = first_child[source[target]];
+		first_child[source[target]] = target;
+	}
+
+	free(edge_count);
+	free(source);
+}
+
+/*
+ * Walks the tree of blocks under root with an empty state; returns the change count.
+ *
+ * The walk is iterative, since a chain of blocks can be long: a block is
+ * entered, its children are walked one after the other, and what the block
+ * added is taken back when it is left.
+ */
+static unsigned
+cse_walk_tree(
+	struct cse_state *state,
+	struct ir_func *func,
+	uint32_t root,
+	const uint32_t *first_child,
+	const uint32_t *next_sibling,
+	unsigned char *visited,
+	struct cse_frame *stack)
+{
+	struct cse_frame *frame;
+	uint32_t child;
+	size_t depth;
+	unsigned changes;
+
+	changes = 0;
+
+	/* Enters the root. */
+	visited[root] = 1;
+	depth = 1;
+	stack[0].block = root;
+	stack[0].child = first_child[root];
+	cse_save_scope(state, &stack[0].scope);
+	changes += cse_walk_block(state, func, ir_block_at(func, root));
+
+	/* Goes down to the next child that has not been walked, or up when there is none. */
+	while (depth > 0) {
+		frame = &stack[depth - 1];
+		child = frame->child;
+		while (child != CSE_NONE && visited[child])
+			child = next_sibling[child];
+
+		if (child == CSE_NONE) {
+			cse_restore_scope(state, &frame->scope);
+			depth--;
+			continue;
+		}
+
+		frame->child = next_sibling[child];
+		visited[child] = 1;
+		stack[depth].block = child;
+		stack[depth].child = first_child[child];
+		cse_save_scope(state, &stack[depth].scope);
+		depth++;
+		changes += cse_walk_block(state, func, ir_block_at(func, child));
+	}
+
+	/* Reports how many instructions the walk rewrote. */
+	return changes;
+}
+
+/* Records the size of the state, so that it can be taken back to this point. */
+static void
+cse_save_scope(
+	const struct cse_state *state,
+	struct cse_scope *scope)
+{
+	scope->undo_count = state->undo.count;
+	scope->memory_count = state->memory.count;
+	scope->floor = state->floor;
+}
+
+/* Takes back every step made since scope was recorded. */
+static void
+cse_restore_scope(
+	struct cse_state *state,
+	const struct cse_scope *scope)
+{
+	struct cse_undo undo;
+	struct cse_expr *expr;
+	struct cse_memory *memory;
+
+	/* Takes back the steps in the reverse of the order they were made in. */
+	while (state->undo.count > scope->undo_count) {
+		undo = *(struct cse_undo *)zc_vec_at(&state->undo, state->undo.count - 1);
+		zc_vec_truncate(&state->undo, state->undo.count - 1);
+
+		switch (undo.kind) {
+		case CSE_UNDO_VERSION:
+			state->version[undo.index] = undo.value;
+			break;
+
+		case CSE_UNDO_EXPR:
+			expr = zc_vec_at(&state->exprs, state->exprs.count - 1);
+			state->buckets[undo.index] = expr->next;
+			zc_vec_truncate(&state->exprs, state->exprs.count - 1);
+			break;
+
+		case CSE_UNDO_KILL:
+			memory = zc_vec_at(&state->memory, undo.index);
+			memory->dead = 0;
+			break;
+		}
+	}
+
+	/* The values the block added to the list go, and the window is what it was. */
+	zc_vec_truncate(&state->memory, scope->memory_count);
+	state->floor = scope->floor;
+}
+
+/*
+ * Walks the instructions of one block in order, rewriting those whose value is already known; returns the change count.
+ */
+static unsigned
+cse_walk_block(
+	struct cse_state *state,
+	struct ir_func *func,
+	struct ir_block *block)
+{
+	struct ir_inst *inst;
+	uint32_t inst_count;
+	uint32_t inst_number;
+	unsigned changes;
+
+	changes = 0;
+	inst_count = ir_inst_count(block);
+
+	/* Each instruction is a computation, a load, a store, something that changes memory, or none of those. */
+	for (inst_number = 0;
+	     inst_number < inst_count;
+	     inst_number++) {
+		inst = ir_inst_at(block, inst_number);
+
+		if (cse_is_candidate(inst)) {
+			changes += cse_value_inst(state, func, inst);
+		} else if (inst->op == IR_LOAD) {
+			changes += cse_load_inst(state, func, inst);
+		} else if (inst->op == IR_STORE) {
+			cse_store_inst(state, func, inst);
+		} else {
+			if (cse_changes_memory(inst))
+				cse_forget_memory(state);
+
+			cse_define(state, inst->result);
+
+			/* The register that now holds a frame slot's address names that slot as a base, however many registers do. */
+			if (inst->op == IR_SLOTADDR) {
+				state->slot_of[inst->result] = inst->slot + 1;
+				state->slot_version[inst->result] = state->version[inst->result];
+			}
+		}
+	}
+
+	/* Reports how many instructions were rewritten. */
+	return changes;
+}
+
+/*
+ * Gives a register a new version, so that every entry made with the old one is stale.
+ */
+static void
+cse_define(
+	struct cse_state *state,
+	ir_vreg vreg)
+{
+	struct cse_undo *undo;
+
+	/* An instruction with no result assigns nothing. */
+	if (vreg == 0)
+		return;
+
+	/* Keeps the old version for the walk to put back, then takes a version no one has had. */
+	undo = zc_vec_push(&state->undo);
+	undo->kind = CSE_UNDO_VERSION;
+	undo->index = vreg;
+	undo->value = state->version[vreg];
+	state->version[vreg] = state->next_version;
+	state->next_version++;
+}
+
+/*
+ * Tells whether an instruction is a pure computation whose result may be shared: 1 or 0.
+ *
+ * Constants and addresses of symbols and slots are left out: they cost one
+ * instruction to make again, and sharing them would hold a register for a
+ * long time.
+ */
+static int
+cse_is_candidate(
+	const struct ir_inst *inst)
+{
+	/* Only operations that depend on their operands alone qualify. */
+	switch (inst->op) {
+	case IR_ADD:
+	case IR_SUB:
+	case IR_MUL:
+	case IR_SDIV:
+	case IR_UDIV:
+	case IR_SREM:
+	case IR_UREM:
+	case IR_AND:
+	case IR_OR:
+	case IR_XOR:
+	case IR_SHL:
+	case IR_LSHR:
+	case IR_ASHR:
+	case IR_NEG:
+	case IR_NOT:
+	case IR_FADD:
+	case IR_FSUB:
+	case IR_FMUL:
+	case IR_FDIV:
+	case IR_FNEG:
+	case IR_ICMP:
+	case IR_FCMP:
+	case IR_SEXT:
+	case IR_ZEXT:
+	case IR_TRUNC:
+	case IR_SITOFP:
+	case IR_UITOFP:
+	case IR_FPTOSI:
+	case IR_FPTOUI:
+	case IR_FPEXT:
+	case IR_FPTRUNC:
+		return inst->result != 0;
+
+	default:
+		break;
+	}
+
+	/* Everything else is not shared. */
+	return 0;
+}
+
+/*
+ * Tells whether an instruction may change memory in a way the walk cannot describe: 1 or 0.
+ */
+static int
+cse_changes_memory(
+	const struct ir_inst *inst)
+{
+	/* Calls, atomics, fences, assembly, block operations and the variable-argument and stack operations. */
+	switch (inst->op) {
+	case IR_MEMCPY:
+	case IR_MEMSET:
+	case IR_ALLOCA:
+	case IR_STACKRESTORE:
+	case IR_ATOMIC_LOAD:
+	case IR_ATOMIC_STORE:
+	case IR_ATOMIC_RMW:
+	case IR_CMPXCHG:
+	case IR_FENCE:
+	case IR_CALL:
+	case IR_VASTART:
+	case IR_VAARG:
+	case IR_VACOPY:
+	case IR_VAEND:
+	case IR_ASM:
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* The rest only read memory, or do not touch it. */
+	return 0;
+}
+
+/*
+ * Gives up every known memory value.
+ */
+static void
+cse_forget_memory(
+	struct cse_state *state)
+{
+	/* The values below the floor are not looked at, so raising the floor to the end forgets them all at once. */
+	state->floor = state->memory.count;
+}
+
+/* Mixes one value into a hash. */
+static uint32_t
+cse_mix(
+	uint32_t hash,
+	uint64_t value)
+{
+	hash ^= (uint32_t)(value & 0xffffffffU);
+	hash *= 16777619U;
+	hash ^= (uint32_t)(value >> 32);
+	hash *= 16777619U;
+	return hash;
+}
+
+/* Returns the version of the register an operand names; 0 for any other operand. */
+static unsigned
+cse_operand_version(
+	const struct cse_state *state,
+	const struct ir_operand *operand)
+{
+	if (operand->kind != IR_OPD_VREG)
+		return 0;
+
+	return state->version[operand->u.vreg];
+}
+
+/* Tells whether two operands are the same register, constant, symbol address or block: 1 or 0. */
+static int
+cse_operand_equal(
+	const struct ir_operand *left,
+	const struct ir_operand *right)
+{
+	/* The kinds must agree first; each kind then compares what it holds. */
+	if (left->kind != right->kind)
+		return 0;
+
+	switch (left->kind) {
+	case IR_OPD_VREG:
+		return left->u.vreg == right->u.vreg;
+
+	case IR_OPD_IMM:
+		return left->u.imm == right->u.imm;
+
+	case IR_OPD_GLOBAL:
+		return left->u.global.symbol == right->u.global.symbol && left->u.global.offset == right->u.global.offset;
+
+	case IR_OPD_BLOCK:
+		return left->u.block == right->u.block;
+
+	default:
+		break;
+	}
+
+	/* Two empty operands are the same. */
+	return 1;
+}
+
+/*
+ * Returns the hash of the computation an instruction makes, with the versions its operands have now.
+ */
+static uint32_t
+cse_hash(
+	const struct cse_state *state,
+	const struct ir_inst *inst)
+{
+	const struct ir_operand *operand;
+	uint32_t hash;
+	unsigned index;
+
+	/* The operation and its types, condition and slot. */
+	hash = 2166136261U;
+	hash = cse_mix(hash, (uint64_t)inst->op);
+	hash = cse_mix(hash, (uint64_t)inst->type);
+	hash = cse_mix(hash, (uint64_t)inst->from_type);
+	hash = cse_mix(hash, (uint64_t)inst->cond);
+	hash = cse_mix(hash, (uint64_t)inst->slot);
+
+	/* Each operand: what it is and, for a register, the version it has. */
+	for (index = 0;
+	     index < OPT_INLINE_OPERANDS;
+	     index++) {
+		operand = &inst->a[index];
+		hash = cse_mix(hash, (uint64_t)operand->kind);
+		if (operand->kind == IR_OPD_VREG)
+			hash = cse_mix(hash, (uint64_t)operand->u.vreg);
+		else if (operand->kind == IR_OPD_IMM)
+			hash = cse_mix(hash, operand->u.imm);
+		else if (operand->kind == IR_OPD_GLOBAL)
+			hash = cse_mix(hash, ((uint64_t)operand->u.global.symbol << 32) ^ (uint64_t)operand->u.global.offset);
+
+		hash = cse_mix(hash, (uint64_t)cse_operand_version(state, operand));
+	}
+
+	return hash;
+}
+
+/*
+ * Tells whether an entry holds the value an instruction computes, now: 1 or 0.
+ */
+static int
+cse_expr_matches(
+	const struct cse_state *state,
+	const struct ir_func *func,
+	const struct cse_expr *expr,
+	const struct ir_inst *inst)
+{
+	unsigned operand_number;
+
+	/* The same operation on the same types, condition and slot. */
+	if (expr->op != inst->op || expr->type != inst->type || expr->from_type != inst->from_type)
+		return 0;
+
+	if (expr->cond != inst->cond || expr->slot != inst->slot)
+		return 0;
+
+	/* The same operands, each register at the version it had when the entry was made. */
+	for (operand_number = 0;
+	     operand_number < OPT_INLINE_OPERANDS;
+	     operand_number++) {
+		if (!cse_operand_equal(&expr->operand[operand_number], &inst->a[operand_number]))
+			return 0;
+
+		if (expr->operand_version[operand_number] != cse_operand_version(state, &inst->a[operand_number]))
+			return 0;
+	}
+
+	/* The register that holds the value must not have been assigned since, and must have the type of the result. */
+	if (state->version[expr->result] != expr->result_version)
+		return 0;
+
+	if (ir_vreg_type(func, expr->result) != ir_vreg_type(func, inst->result))
+		return 0;
+
+	/* The entry holds the value. */
+	return 1;
+}
+
+/*
+ * Rewrites an instruction as a copy of a register, which has the type of the instruction's result.
+ */
+static void
+cse_rewrite_as_copy(
+	const struct ir_func *func,
+	struct ir_inst *inst,
+	ir_vreg source)
+{
+	struct ir_operand operand;
+
+	/* The copy takes the register, and the type of the result (a comparison's own type is the type of its operands). */
+	memset(&operand, 0, sizeof(operand));
+	operand.kind = IR_OPD_VREG;
+	operand.u.vreg = source;
+	rewrite_as_copy(inst, &operand);
+	inst->type = ir_vreg_type(func, inst->result);
+}
+
+/*
+ * Handles a pure computation: it becomes a copy when the value is already in a register, and is entered otherwise; returns 1 for a rewrite.
+ */
+static unsigned
+cse_value_inst(
+	struct cse_state *state,
+	const struct ir_func *func,
+	struct ir_inst *inst)
+{
+	struct cse_expr *expr;
+	struct cse_undo *undo;
+	const struct cse_expr *found;
+	uint32_t bucket;
+	uint32_t index;
+	unsigned operand_number;
+	int reads_result;
+
+	/* Looks for the value among the computations known so far. */
+	bucket = cse_hash(state, inst) & (state->bucket_count - 1);
+	index = state->buckets[bucket];
+	while (index != CSE_NONE) {
+		found = zc_vec_at(&state->exprs, index);
+		if (cse_expr_matches(state, func, found, inst))
+			break;
+
+		index = found->next;
+	}
+
+	/* A value that is known becomes a copy; the result gets a new version unless the instruction already set that register to this value. */
+	if (index != CSE_NONE) {
+		found = zc_vec_at(&state->exprs, index);
+		if (found->result != inst->result)
+			cse_define(state, inst->result);
+
+		cse_rewrite_as_copy(func, inst, found->result);
+		return 1;
+	}
+
+	/* A value that is not known: the instruction assigns its result, which then holds the value. */
+	reads_result = 0;
+	for (operand_number = 0;
+	     operand_number < OPT_INLINE_OPERANDS;
+	     operand_number++) {
+		if (inst->a[operand_number].kind == IR_OPD_VREG && inst->a[operand_number].u.vreg == inst->result)
+			reads_result = 1;
+	}
+
+	cse_define(state, inst->result);
+
+	/* An instruction that reads the register it sets cannot be found again, since its operand has a new version. */
+	if (reads_result)
+		return 0;
+
+	/* Enters the computation at the head of its bucket. */
+	expr = zc_vec_push(&state->exprs);
+	expr->op = inst->op;
+	expr->type = inst->type;
+	expr->from_type = inst->from_type;
+	expr->cond = inst->cond;
+	expr->slot = inst->slot;
+	for (operand_number = 0;
+	     operand_number < OPT_INLINE_OPERANDS;
+	     operand_number++) {
+		expr->operand[operand_number] = inst->a[operand_number];
+		expr->operand_version[operand_number] = cse_operand_version(state, &inst->a[operand_number]);
+	}
+
+	expr->result = inst->result;
+	expr->result_version = state->version[inst->result];
+	expr->next = state->buckets[bucket];
+	state->buckets[bucket] = (uint32_t)(state->exprs.count - 1);
+
+	/* The entry is taken back when the block is left. */
+	undo = zc_vec_push(&state->undo);
+	undo->kind = CSE_UNDO_EXPR;
+	undo->index = bucket;
+	undo->value = 0;
+
+	/* The instruction is unchanged. */
+	return 0;
+}
+
+/*
+ * Describes the address of a load or a store: the base register or symbol, the offset and the size of the access.
+ */
+static void
+cse_address_of(
+	const struct cse_state *state,
+	const struct ir_inst *inst,
+	struct cse_address *address)
+{
+	const struct ir_operand *base;
+
+	memset(address, 0, sizeof(*address));
+	address->size = ir_type_size(inst->type);
+
+	/* A register and an offset, or a symbol and an offset; anything else is not described. */
+	base = &inst->a[0];
+	if (base->kind == IR_OPD_VREG) {
+		address->known = 1;
+		address->base = CSE_BASE_REGISTER;
+		address->vreg = base->u.vreg;
+		address->version = state->version[base->u.vreg];
+		address->offset = inst->offset;
+
+		/* A register that holds the address of a frame slot is that slot. */
+		if (state->slot_of[base->u.vreg] != 0 && state->slot_version[base->u.vreg] == address->version) {
+			address->base = CSE_BASE_SLOT;
+			address->slot = state->slot_of[base->u.vreg] - 1;
+		}
+	} else if (base->kind == IR_OPD_GLOBAL) {
+		address->known = 1;
+		address->base = CSE_BASE_SYMBOL;
+		address->symbol = base->u.global.symbol;
+		address->offset = base->u.global.offset + inst->offset;
+	}
+
+	/* An offset too far from zero, or an access of no size, is not worked with. */
+	if (address->offset > CSE_OFFSET_LIMIT || address->offset < -CSE_OFFSET_LIMIT || address->size == 0)
+		address->known = 0;
+}
+
+/*
+ * Tells whether a known memory value is addressed from the same base as an access, the register having the same value: 1 or 0.
+ */
+static int
+cse_same_base(
+	const struct cse_memory *memory,
+	const struct cse_address *address)
+{
+	/* The same kind of base first. */
+	if (memory->base != address->base)
+		return 0;
+
+	/* A register is the same base only at the version the access sees now, so that it holds the same address. */
+	if (address->base == CSE_BASE_REGISTER)
+		return memory->vreg == address->vreg && memory->base_version == address->version;
+
+	if (address->base == CSE_BASE_SLOT)
+		return memory->slot == address->slot;
+
+	return memory->symbol == address->symbol;
+}
+
+/*
+ * Tells whether an access cannot touch a byte of a known memory value: 1 or 0.
+ *
+ * That holds when both are measured from the same base at disjoint ranges,
+ * and when they are in different frame slots.
+ */
+static int
+cse_cannot_overlap(
+	const struct cse_memory *memory,
+	const struct cse_address *address)
+{
+	/* Two different frame slots are different objects. */
+	if (memory->base == CSE_BASE_SLOT && address->base == CSE_BASE_SLOT && memory->slot != address->slot)
+		return 1;
+
+	/* The same base, and ranges that share no byte. */
+	if (cse_same_base(memory, address))
+		return cse_ranges_disjoint(memory->offset, memory->size, address->offset, address->size);
+
+	return 0;
+}
+
+/*
+ * Tells whether two byte ranges, given by offset and size, share no byte: 1 or 0.
+ */
+static int
+cse_ranges_disjoint(
+	int64_t first_offset,
+	uint64_t first_size,
+	int64_t second_offset,
+	uint64_t second_size)
+{
+	if (first_offset + (int64_t)first_size <= second_offset)
+		return 1;
+
+	if (second_offset + (int64_t)second_size <= first_offset)
+		return 1;
+
+	return 0;
+}
+
+/*
+ * Enters a value known to be in memory at an address, the register that holds it being value.
+ */
+static void
+cse_add_memory(
+	struct cse_state *state,
+	const struct cse_address *address,
+	enum ir_type type,
+	ir_vreg value)
+{
+	struct cse_memory *memory;
+
+	/* When the window is full the oldest value is given up. */
+	if (state->memory.count - state->floor >= CSE_MEMORY_WINDOW)
+		state->floor++;
+
+	memory = zc_vec_push(&state->memory);
+	memory->base = address->base;
+	memory->vreg = address->vreg;
+	memory->base_version = address->version;
+	memory->symbol = address->symbol;
+	memory->slot = address->slot;
+	memory->offset = address->offset;
+	memory->size = address->size;
+	memory->type = type;
+	memory->value = value;
+	memory->value_version = state->version[value];
+	memory->dead = 0;
+}
+
+/*
+ * Handles a load: it becomes a copy when the value at its address is in a register, and is entered otherwise; returns 1 for a rewrite.
+ */
+static unsigned
+cse_load_inst(
+	struct cse_state *state,
+	const struct ir_func *func,
+	struct ir_inst *inst)
+{
+	struct cse_address address;
+	const struct cse_memory *memory;
+	size_t index;
+	ir_vreg source;
+
+	/* A volatile access is an observable event: it is kept, and nothing is known across it. */
+	if ((inst->flags & IR_FLAG_VOLATILE) != 0) {
+		cse_forget_memory(state);
+		cse_define(state, inst->result);
+		return 0;
+	}
+
+	/* Only scalar loads at an address the walk can describe are followed. */
+	cse_address_of(state, inst, &address);
+	if (!address.known || (!ir_type_is_int(inst->type) && !ir_type_is_float(inst->type))) {
+		cse_define(state, inst->result);
+		return 0;
+	}
+
+	/* Looks for the value among the known memory values, the newest first. */
+	for (index = state->memory.count;
+	     index > state->floor;
+	     index--) {
+		memory = zc_vec_at(&state->memory, index - 1);
+		if (memory->dead || memory->type != inst->type || memory->offset != address.offset)
+			continue;
+
+		if (!cse_same_base(memory, &address))
+			continue;
+
+		/* The register that holds the value must not have been assigned since, and must have the type of the load. */
+		if (state->version[memory->value] != memory->value_version)
+			continue;
+
+		if (ir_vreg_type(func, memory->value) != inst->type)
+			continue;
+
+		/* The value is in a register: the load becomes a copy of it. */
+		source = memory->value;
+		if (source != inst->result)
+			cse_define(state, inst->result);
+
+		cse_rewrite_as_copy(func, inst, source);
+		return 1;
+	}
+
+	/* Not known: the load sets its result, which then holds the value, unless the load overwrote its own base register. */
+	cse_define(state, inst->result);
+	if (address.base == CSE_BASE_REGISTER && address.vreg == inst->result)
+		return 0;
+
+	cse_add_memory(state, &address, inst->type, inst->result);
+	return 0;
+}
+
+/*
+ * Handles a store: it gives up every known value it may overlap and, when it writes a register, enters that register as the value at its address.
+ */
+static void
+cse_store_inst(
+	struct cse_state *state,
+	const struct ir_func *func,
+	const struct ir_inst *inst)
+{
+	struct cse_address address;
+	struct cse_memory *memory;
+	struct cse_undo *undo;
+	size_t index;
+
+	/* A volatile store is an observable event; one at an address the walk cannot describe may change anything. */
+	cse_address_of(state, inst, &address);
+	if ((inst->flags & IR_FLAG_VOLATILE) != 0 || !address.known) {
+		cse_forget_memory(state);
+		return;
+	}
+
+	/* Every known value stays unless it is at the same base and a disjoint range: another base may be the same memory. */
+	for (index = state->floor;
+	     index < state->memory.count;
+	     index++) {
+		memory = zc_vec_at(&state->memory, index);
+		if (memory->dead)
+			continue;
+
+		if (cse_cannot_overlap(memory, &address))
+			continue;
+
+		memory->dead = 1;
+		undo = zc_vec_push(&state->undo);
+		undo->kind = CSE_UNDO_KILL;
+		undo->index = (uint32_t)index;
+		undo->value = 0;
+	}
+
+	/* A scalar register of the type of the store is the value at the address now. */
+	if (inst->a[1].kind != IR_OPD_VREG)
+		return;
+
+	if (!ir_type_is_int(inst->type) && !ir_type_is_float(inst->type))
+		return;
+
+	if (ir_vreg_type(func, inst->a[1].u.vreg) != inst->type)
+		return;
+
+	cse_add_memory(state, &address, inst->type, inst->a[1].u.vreg);
 }
