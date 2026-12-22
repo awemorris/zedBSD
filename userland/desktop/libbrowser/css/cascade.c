@@ -14554,29 +14554,56 @@ css_animation_off(
 	cascade_animation_suppressed = off;
 }
 
+/*
+ * The bit a property (by its CSS name) has in a style's bits of the properties (css_style.animation_held, and those
+ * css_engine_animated_properties gives): that of its group, or of the physical side a logical one names.  -1 for an unknown name.
+ */
+int
+css_style_animation_bit(
+	const struct css_style *style,
+	const char *name)
+{
+	/* The shorthands that stand for one group of the animations (the parser knows them only as shorthands). */
+	static const struct {
+		const char *name;
+		int property;
+	} groups[] = {
+		{ "transform", CSS_PROP_TRANSFORM_SET },
+		{ "translate", CSS_PROP_TRANSLATE_X },
+		{ "rotate", CSS_PROP_ROTATE_X },
+		{ "scale", CSS_PROP_SCALE_X }
+	};
+	uint16_t units[64];
+	struct css_token token;
+	size_t length;
+	size_t index;
+
+	for (index = 0; index < sizeof(groups) / sizeof(groups[0]); index++) {
+		if (strcmp(name, groups[index].name) == 0)
+			return cascade_animation_key(groups[index].property);
+	}
+
+	/* The name as the parser's token. */
+	for (length = 0; name[length] != '\0'; length++) {
+		if (length == sizeof(units) / sizeof(units[0]))
+			return -1;
+		units[length] = (uint16_t)(unsigned char)name[length];
+	}
+	memset(&token, 0, sizeof(token));
+	token.text = units;
+	token.length = length;
+	return cascade_animation_held_key(style, css_property_lookup(&token));
+}
+
 /* Whether an !important declaration of the style's element sets a property (by its CSS name), which the element's animations then leave. */
 int
 css_style_animation_held(
 	const struct css_style *style,
 	const char *name)
 {
-	uint16_t units[64];
-	struct css_token token;
-	size_t length;
 	int key;
 
-	/* The name as the parser's token. */
-	for (length = 0; name[length] != '\0'; length++) {
-		if (length == sizeof(units) / sizeof(units[0]))
-			return 0;
-		units[length] = (uint16_t)(unsigned char)name[length];
-	}
-	memset(&token, 0, sizeof(token));
-	token.text = units;
-	token.length = length;
-
-	/* Its bit, or that of its group. */
-	key = cascade_animation_held_key(style, css_property_lookup(&token));
+	key = css_style_animation_bit(style, name);
 	if (key < 0)
 		return 0;
 	return (style->animation_held[key / 8] & (1U << (key % 8))) != 0;
@@ -15327,6 +15354,81 @@ cascade_keyframes_rule(
 		}
 	}
 	return rule;
+}
+
+/*
+ * Whether an element's animation (the index of its name in its style) has an effect now by its clock in the page's motions (the page's
+ * time, which a style computed before the time went on may not show yet): not before its delay without backwards fill, nor after its
+ * end without forwards fill.  One with no clock counts.
+ */
+static int
+cascade_animation_in_effect(
+	const struct css_engine *engine,
+	const struct dom_element *element,
+	int index,
+	const struct css_animation *animation)
+{
+	double elapsed;
+	double time;
+
+	if (engine->motions == NULL || !css_motions_animation_elapsed(engine->motions, element, index, &elapsed))
+		return 1;
+	time = elapsed - (double)animation->delay;
+	if (time < 0.0)
+		return animation->backwards;
+	if (animation->duration > 0.0f && (animation->iterations < 0.0f || time < (double)animation->duration * (double)animation->iterations))
+		return 1;
+	return animation->forwards;
+}
+
+/*
+ * Adds the bits (css_style_animation_bit's) of the properties the @keyframes animations of an element's style declare: to declared
+ * those of every animation that has a rule, and to bits those of the animations that have an effect now by the element's clocks.
+ * Gives whether it added one.
+ */
+int
+css_engine_animated_properties(
+	const struct css_engine *engine,
+	const struct dom_element *element,
+	const struct css_style *style,
+	unsigned char bits[CSS_STYLE_HELD_BYTES],
+	unsigned char declared[CSS_STYLE_HELD_BYTES])
+{
+	const struct css_keyframes_rule *rule;
+	const struct css_keyframe *frame;
+	struct css_animation animation;
+	size_t at;
+	size_t declaration;
+	int count;
+	int index;
+	int key;
+	int added;
+	int effect;
+
+	if (!css_style_animates(style) || style->display == CSS_DISPLAY_NONE)
+		return 0;
+	added = 0;
+	count = css_animation_count(style);
+	for (index = 0; index < count; index++) {
+		css_animation_at(style, index, &animation);
+		rule = animation.name != NULL ? cascade_keyframes_rule(engine, animation.name) : NULL;
+		if (rule == NULL)
+			continue;
+		effect = cascade_animation_in_effect(engine, element, index, &animation);
+		for (at = 0; at < rule->frame_count; at++) {
+			frame = &rule->frames[at];
+			for (declaration = 0; declaration < frame->declaration_count; declaration++) {
+				key = cascade_animation_held_key(style, frame->declarations[declaration].property);
+				if (key < 0)
+					continue;
+				declared[key / 8] |= (unsigned char)(1U << (key % 8));
+				if (effect)
+					bits[key / 8] |= (unsigned char)(1U << (key % 8));
+				added = 1;
+			}
+		}
+	}
+	return added;
 }
 
 /* The group a property of the keyframes is mixed in by cascade_animation_others (the rotate longhands are one); -1 for one mixed elsewhere or that a keyframe does not move. */
