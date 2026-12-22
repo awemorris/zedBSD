@@ -77,8 +77,9 @@ struct page_prefetched {
 	/* The CORS mode it was fetched in (a PAGE_CORS_*) and, for a CORS one, the origin its request was made from (NULL for none). */
 	int cors;
 	char *cors_origin;
-	/* A script fetched for a preload: the first script the page adds with its URL takes it (used), and the parser does not. */
+	/* A resource fetched for a preload: the first script, sheet or font of its kind (a NET_FETCH_*) the page adds with its URL takes it (used), and the parser does not. */
 	int preload;
+	int kind;
 	int used;
 	/*
 	 * A preload whose fetch has not ended: its end fills it in
@@ -89,11 +90,15 @@ struct page_prefetched {
 	int pending;
 	struct page *page;
 	struct page_script *waiter;
+	struct page_sheet *sheet_waiter;
+	struct page_font *font_waiter;
 	struct page_prefetched **owner;
 	struct net_request **request;
 };
 
 struct page_script;
+struct page_sheet;
+struct page_font;
 
 /* What page_scan_scripts reports in late for a preloaded script: the parse waits for it neither before its tag nor at its end. */
 #define PAGE_SCAN_PRELOAD 2
@@ -839,12 +844,13 @@ int page_sheets_link_state(void *context, struct dom_element *element, struct bi
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
 int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies, struct wb_vector *modes);
-int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int preload, int cors, const char *cors_origin);
-int page_add_prefetched_pending(struct page *page, const char *location, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
+int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int preload, int kind, int cors, const char *cors_origin);
+int page_add_prefetched_pending(struct page *page, const char *location, int kind, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
 void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes);
 void page_prefetched_cancel(struct page_prefetched *entry);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 const struct page_prefetched *page_prefetched_find_cors(const struct page *page, const char *location, int cors, const char *origin);
+struct page_prefetched *page_preload_take(struct page *page, const char *location, int kind, int cors, const char *origin, int pending);
 
 /* Style sheets (sheets.c). */
 void page_sheets_init(struct page *page);
@@ -862,7 +868,7 @@ int page_images_frame_pending(const struct page *page, const struct dom_document
 int page_sheets_frame_fire(struct page *page, struct bind_window *window);
 int page_sheets_pending(const struct page *page);
 int page_sheets_blocking(const struct page *page);
-int page_sheets_blocking_for(const struct page *page, const struct net_loader_client *client);
+int page_sheets_blocking_for(struct page *page, struct net_loader_client *client);
 void page_sheets_release(struct page *page);
 
 /* Web fonts (fonts.c). */
@@ -876,6 +882,8 @@ void page_fonts_release_held(struct page *page);
 void page_fonts_periods(struct page *page);
 int page_fonts_next_period(const struct page *page, double *due);
 int page_fonts_family_same(const void *left, const void *right);
+void page_fonts_preload_end(struct page_font *font, struct page_prefetched *entry);
+void page_sheets_preload_end(struct page_sheet *entry, struct page_prefetched *ahead);
 int page_fonts_load(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
 int page_fonts_pending_scope(const struct page *page, uint32_t scope);
 int page_fonts_unlaid(const struct page *page);

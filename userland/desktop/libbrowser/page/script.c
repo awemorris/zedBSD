@@ -417,11 +417,12 @@ page_scripts_release(
  * a deferred script), at the same index: the parse can go as far as the first
  * tag of one the parse needs that has not come.
  *
- * A <link rel=preload as=script> (and whose media holds) is fetched ahead
- * too, in the CORS mode its crossorigin attribute asks for, for the script a
- * script of the page adds later: late is PAGE_SCAN_PRELOAD for it, which the
- * parse never waits for, neither before its tag nor at its end (a script tag
- * of the same URL makes it an ordinary one).  At most SCRIPT_PRELOAD_MAX
+ * A <link rel=preload> as a script, a style sheet or a font (and whose media
+ * holds) is fetched ahead too, in the CORS mode its crossorigin attribute asks
+ * for, for the one of that kind the page adds later: late is
+ * PAGE_SCAN_PRELOAD for it, which the parse never waits for, neither before
+ * its tag nor at its end (a script tag, or a <link rel=stylesheet>, of the
+ * same URL makes it an ordinary one).  At most SCRIPT_PRELOAD_MAX
  * preloads are named, besides the SCRIPT_PREFETCH_MAX others.  A
  * <link rel=modulepreload> is fetched ahead in the CORS mode of a module
  * script, for the modules the end of the parse runs: it is late like a
@@ -474,6 +475,7 @@ page_scan_scripts(
 	int runs;
 	int module;
 	int preload;
+	int kind;
 	int found;
 	int meta;
 	int policy;
@@ -542,14 +544,23 @@ page_scan_scripts(
 				continue;
 			}
 
-			/* A preloaded script (in its CORS mode, for a screen) is fetched ahead for the script that names it later, which the parse need not wait for. */
+			/* A preloaded script, sheet or font (in its CORS mode, for a screen) is fetched ahead for the one that names it later, which the parse need not wait for. */
 			if (preload) {
 				tag = start;
 				wb_buffer_clear(&type);
 				wb_buffer_clear(&src_unused);
 				error = script_scan_tag(bytes, length, &tag, "as", &type, &has_type, "media", &src_unused, &has_disabled);
+				kind = 0;
+				if (error == 0 && has_type) {
+					if (script_scan_value_is(&type, "script"))
+						kind = NET_FETCH_SCRIPT;
+					else if (script_scan_value_is(&type, "style"))
+						kind = NET_FETCH_STYLE;
+					else if (script_scan_value_is(&type, "font"))
+						kind = NET_FETCH_FONT;
+				}
 				if (error == 0)
-					preload = has_type && script_scan_value_is(&type, "script") && (!has_disabled || script_scan_media_screen(&src_unused));
+					preload = kind != 0 && (!has_disabled || script_scan_media_screen(&src_unused));
 				if (error == 0 && preload) {
 					tag = start;
 					wb_buffer_clear(&type);
@@ -563,7 +574,7 @@ page_scan_scripts(
 				if (error == 0 && preload) {
 					count = locations->count;
 					policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
-					error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
+					error = script_scan_add(use, &src, kind, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 					if (error == 0)
 						error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes);
 					if (error == 0 && locations->count != count)
@@ -818,7 +829,8 @@ script_prefetched_set(
  * here instead of fetching it.  final_url (NULL for none) is the URL the
  * response came from after its redirects.  The entry takes final_url, mime,
  * headers and bytes when it is kept (they are then left empty).  A preload
- * is taken by the first script the page adds with its URL, not by the parser.
+ * is taken by the first script, sheet or font of its kind (a NET_FETCH_*) the
+ * page adds with its URL, not by the parser.
  * cors is the CORS mode it was fetched in (a PAGE_CORS_*), and cors_origin the
  * origin a CORS one's request was made from (copied; NULL for none).
  */
@@ -833,6 +845,7 @@ page_add_prefetched(
 	struct wb_buffer *headers,
 	struct wb_buffer *bytes,
 	int preload,
+	int kind,
 	int cors,
 	const char *cors_origin)
 {
@@ -847,6 +860,7 @@ page_add_prefetched(
 	wb_buffer_init(&entry->mime);
 	wb_buffer_init(&entry->headers);
 	entry->preload = preload;
+	entry->kind = kind;
 	entry->page = page;
 	entry->cors = cors;
 
@@ -887,6 +901,7 @@ int
 page_add_prefetched_pending(
 	struct page *page,
 	const char *location,
+	int kind,
 	int cors,
 	const char *cors_origin,
 	struct page_prefetched **owner,
@@ -903,6 +918,7 @@ page_add_prefetched_pending(
 	wb_buffer_init(&entry->mime);
 	wb_buffer_init(&entry->headers);
 	entry->preload = 1;
+	entry->kind = kind;
 	entry->pending = 1;
 	entry->page = page;
 	entry->owner = owner;
@@ -949,6 +965,8 @@ page_prefetched_fill(
 	struct wb_buffer *bytes)
 {
 	struct page_script *waiter;
+	struct page_sheet *sheet;
+	struct page_font *font;
 	struct page *page;
 
 	/* What it brought. */
@@ -959,6 +977,16 @@ page_prefetched_fill(
 	*entry->owner = NULL;
 	entry->owner = NULL;
 	entry->request = NULL;
+
+	/* A sheet or a font that waited reads it now. */
+	sheet = entry->sheet_waiter;
+	entry->sheet_waiter = NULL;
+	if (sheet != NULL)
+		page_sheets_preload_end(sheet, entry);
+	font = entry->font_waiter;
+	entry->font_waiter = NULL;
+	if (font != NULL)
+		page_fonts_preload_end(font, entry);
 
 	/* The script that waited goes on at once, as a script whose own fetch ended does. */
 	waiter = entry->waiter;
@@ -981,6 +1009,8 @@ page_prefetched_cancel(
 	struct page_prefetched *entry)
 {
 	struct page_script *waiter;
+	struct page_sheet *sheet;
+	struct page_font *font;
 
 	/* No longer on its way; nothing came. */
 	entry->pending = 0;
@@ -989,6 +1019,16 @@ page_prefetched_cancel(
 	*entry->owner = NULL;
 	entry->owner = NULL;
 	entry->request = NULL;
+
+	/* A sheet or a font that waited fetches it itself. */
+	sheet = entry->sheet_waiter;
+	entry->sheet_waiter = NULL;
+	if (sheet != NULL)
+		page_sheets_preload_end(sheet, entry);
+	font = entry->font_waiter;
+	entry->font_waiter = NULL;
+	if (font != NULL)
+		page_fonts_preload_end(font, entry);
 
 	/* The script that waited fetches it itself (one that cannot fails at the next checkpoint). */
 	waiter = entry->waiter;
@@ -3791,27 +3831,36 @@ script_prepare_dynamic(
 }
 
 /*
- * Takes the first preload of a location that no script took, once the page
- * has the one that arrived well (a pending one is taken too); NULL when none.
- * A script then reads it instead of fetching it again.
+ * Takes the first preload of a location for a kind of resource (a
+ * NET_FETCH_*) that nothing took, fetched in a CORS mode (a PAGE_CORS_*)
+ * from an origin (its serialization; NULL for none), once the page has the
+ * one that arrived well (a pending one too, when the caller can wait for
+ * it); NULL when none.  The script, sheet or font then reads it instead of
+ * fetching it again.  A font is fetched in no CORS mode of its own here, so
+ * a font's preload of any mode serves it.
  */
-static struct page_prefetched *
-script_preload_take(
+struct page_prefetched *
+page_preload_take(
 	struct page *page,
 	const char *location,
+	int kind,
 	int cors,
-	const char *origin)
+	const char *origin,
+	int pending)
 {
 	struct page_prefetched *entry;
 	size_t index;
 	int same;
 
-	/* Each script fetched ahead, by its location. */
+	/* Each resource fetched ahead, by its location. */
 	for (index = 0; index < page->prefetched.count; index++) {
 		entry = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
-		if (!entry->preload || entry->used || entry->cors != cors)
+		if (!entry->preload || entry->used || entry->kind != kind || (entry->pending && !pending))
 			continue;
-		if (cors != PAGE_CORS_NONE && (entry->cors_origin == NULL || origin == NULL || strcmp(entry->cors_origin, origin) != 0))
+		/* A font's fetch has no CORS mode yet, so a font compares none; compare them again once it has one. */
+		if (kind != NET_FETCH_FONT && entry->cors != cors)
+			continue;
+		if (kind != NET_FETCH_FONT && cors != PAGE_CORS_NONE && (entry->cors_origin == NULL || origin == NULL || strcmp(entry->cors_origin, origin) != 0))
 			continue;
 		same = strcmp(entry->location, location);
 		if (same != 0)
@@ -3872,7 +3921,7 @@ script_take_ahead(
  * are given up once read (a script reads a preload once), and a script that
  * could not read them fails to load.  A preload that ended badly (or was let
  * go) is not read: the script fetches itself, as one that finds such a
- * preload already ended does (script_preload_take).
+ * preload already ended does (page_preload_take).
  */
 static void
 script_waiter_go(
@@ -4095,7 +4144,7 @@ script_prepare_external(
 		wb_buffer_init(&origin);
 		status = cors != PAGE_CORS_NONE ? script_request_origin(page, window, &origin) : 0;
 		if (status == 0)
-			taken = script_preload_take(page, entry->location, cors, cors != PAGE_CORS_NONE ? wb_buffer_string(&origin) : NULL);
+			taken = page_preload_take(page, entry->location, NET_FETCH_SCRIPT, cors, cors != PAGE_CORS_NONE ? wb_buffer_string(&origin) : NULL, 1);
 		wb_buffer_release(&origin);
 		ahead = taken;
 	}

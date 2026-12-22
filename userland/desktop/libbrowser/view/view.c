@@ -219,6 +219,8 @@ struct view_prefetch_script {
 	int arrived;
 	/* A preload (late is PAGE_SCAN_PRELOAD) the page keeps a place for while it is on its way (NULL once it ended or the page let it go). */
 	struct page_prefetched *pending;
+	/* What it is fetched for (a NET_FETCH_*). */
+	int kind;
 	/* The CORS mode it is fetched in (a PAGE_CORS_*), and the origin a CORS one is asked from (NULL for none). */
 	int cors;
 	char *cors_origin;
@@ -6662,6 +6664,7 @@ view_prefetch_start(
 		script->offset = *(const size_t *)wb_vector_at(&offsets, index);
 		script->late = *(const int *)wb_vector_at(&late, index);
 		script->cors = *(const int *)wb_vector_at(&modes, index);
+		script->kind = *(const int *)wb_vector_at(&kinds, index);
 		wb_buffer_init(&script->mime);
 		wb_buffer_init(&script->headers);
 		wb_buffer_init(&script->bytes);
@@ -6691,7 +6694,7 @@ view_prefetch_start(
 			error = script->cors_origin == NULL ? ENOMEM : page_script_cors_fill(origin.text, script->cors, location, &header, &send);
 		}
 		if (error == 0)
-			error = page_net_fetch_send(view->loader, location, *(const int *)wb_vector_at(&kinds, index), &send, view_prefetch_arrived, script, &script->request);
+			error = page_net_fetch_send(view->loader, location, script->kind, &send, view_prefetch_arrived, script, &script->request);
 		wb_buffer_release(&header);
 		if (error != 0) {
 			script->request = NULL;
@@ -6766,7 +6769,7 @@ view_prefetch_start(
 		if (script->arrived)
 			view_prefetch_hand(page, script);
 		else if (script->late == PAGE_SCAN_PRELOAD)
-			(void)page_add_prefetched_pending(page, script->location, script->cors, script->cors_origin, &script->pending, &script->request);
+			(void)page_add_prefetched_pending(page, script->location, script->kind, script->cors, script->cors_origin, &script->pending, &script->request);
 	}
 
 	/* The page has what it was made with. */
@@ -6848,7 +6851,7 @@ view_prefetch_hand(
 	struct view_prefetch_script *script)
 {
 	(void)page_add_prefetched(page, script->location, &script->final_url, script->error, script->status, &script->mime, &script->headers, &script->bytes,
-	    script->late == PAGE_SCAN_PRELOAD, script->cors, script->cors_origin);
+	    script->late == PAGE_SCAN_PRELOAD, script->kind, script->cors, script->cors_origin);
 	wb_buffer_release(&script->mime);
 	wb_buffer_release(&script->headers);
 	wb_buffer_release(&script->bytes);
