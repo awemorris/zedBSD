@@ -1048,6 +1048,10 @@ timer_run_frame(
 		return status;
 	}
 
+	/* The animations are brought to the frame's time before any callback (update animations). */
+	if (window->host.animation_tick != NULL)
+		(void)window->host.animation_tick(window->host.context);
+
 	/* They leave the queue, and run in the order they were made. */
 	kept = 0;
 	for (index = 0; index < window->timers.count; index++) {

@@ -1786,6 +1786,8 @@ int css_motions_apply(struct css_motions *motions, struct css_intern *intern, st
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /* Notes the change of every element with a running transition (its style is to be computed again); gives how many still run. */
 int css_motions_mark(struct css_motions *motions);
+/* The animations and transitions that began since the last frame start at this one. */
+void css_motions_start_pending(struct css_motions *motions);
 /* Whether any transition runs. */
 int css_motions_running(const struct css_motions *motions);
 /* A layout begins: the records made from now on belong to it. */
