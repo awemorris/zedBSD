@@ -40,4 +40,11 @@ int wb_job_queue(struct wb_job *job);
 void wb_job_wait(struct wb_job *job);
 void wb_job_drop(struct wb_job *job);
 
+/*
+ * Whether the owner has dropped a running job.  Called from a job's work to
+ * learn that its result is no longer wanted, so it may end early; returns
+ * 0 until then.  The job is still freed after work returns, as before.
+ */
+int wb_job_dropped(struct wb_job *job);
+
 #endif

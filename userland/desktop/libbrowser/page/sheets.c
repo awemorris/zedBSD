@@ -1492,6 +1492,14 @@ sheets_parse_prepared(
 	return sheets_resolve_sheet(page, entry);
 }
 
+/* Whether a sheet's job was dropped meanwhile (so the parse may stop). */
+static int
+sheets_job_stop(
+	void *context)
+{
+	return wb_job_dropped(context);
+}
+
 /*
  * The work of a sheet's job: the text decoded, and the first part of the
  * parse made, on the parse thread.
@@ -1505,8 +1513,10 @@ sheets_job_work(
 	sheet = (struct page_sheet_job *)job;
 	wb_units_init(&sheet->units);
 	sheet->error = wb_utf8_to_units(sheet->bytes, sheet->length, &sheet->units);
+	if (sheet->error == 0 && wb_job_dropped(job))
+		sheet->error = ECANCELED;
 	if (sheet->error == 0)
-		sheet->error = css_sheet_prepare(sheet->units.data, sheet->units.length, &sheet->prepared);
+		sheet->error = css_sheet_prepare(sheet->units.data, sheet->units.length, sheets_job_stop, job, &sheet->prepared);
 }
 
 /* Frees a sheet's job: its text, the decoded units and the prepared sheet. */

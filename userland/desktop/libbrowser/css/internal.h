@@ -1106,6 +1106,7 @@ extern const char css_user_agent_sheet[];
 
 /* The tokenizer (tokenizer.c). */
 int css_tokenize(struct wb_arena *arena, const uint16_t *units, size_t length, struct css_token **tokens, size_t *count);
+int css_tokenize_stop(struct wb_arena *arena, const uint16_t *units, size_t length, int (*stop)(void *context), void *stop_context, struct css_token **tokens, size_t *count);
 
 /* The parser (parser.c). */
 int css_parse_sheet(struct vm_heap *heap, const uint16_t *units, size_t length, int origin, struct css_sheet *sheet);

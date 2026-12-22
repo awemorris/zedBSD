@@ -10,7 +10,8 @@
  *
  * One thread is started the first time a job is queued and runs for the rest
  * of the process.  A job is queued, running or done; a job dropped while it
- * runs is freed by the thread that ran it.
+ * runs is freed by the thread that ran it, and its work can see the drop
+ * (wb_job_dropped) and end early.
  */
 
 #include "base/job.h"
@@ -145,6 +146,19 @@ wb_job_drop(
 		job_remove(job);
 	wb_static_mutex_unlock(&job_lock);
 	job->free(job);
+}
+
+/* Whether a running job has been dropped (the flag is read under the lock). */
+int
+wb_job_dropped(
+	struct wb_job *job)
+{
+	int dropped;
+
+	(void)wb_static_mutex_lock(&job_lock);
+	dropped = job->dropped;
+	wb_static_mutex_unlock(&job_lock);
+	return dropped;
 }
 
 /*
