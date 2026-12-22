@@ -1461,6 +1461,11 @@ struct css_style {
 
 	/* The colors. */
 	uint32_t color;
+	/*
+	 * The color without the values running transitions show (the after-change color its own transitions go to): what the cascade
+	 * and the animations gave, or what an inherited color's parent has here.
+	 */
+	uint32_t color_target;
 	/* Only painting uses visited link color; script-visible computed color stays unvisited. */
 	uint32_t paint_color;
 	uint32_t background_color;

@@ -3180,6 +3180,7 @@ css_style_paint_only(
 	mixed.opacity = kept->opacity;
 	mixed.custom = kept->custom;
 	mixed.color = kept->color;
+	mixed.color_target = kept->color_target;
 	mixed.paint_color = kept->paint_color;
 	css_style_svg_paint_take(&mixed, kept);
 	if (cascade_background_places_only(kept->background_more, style->background_more))
@@ -3940,6 +3941,7 @@ cascade_compute(
 	}
 	if (parent != NULL) {
 		style->color = parent->color;
+		style->color_target = parent->color_target;
 		style->paint_color = parent->paint_color;
 		style->fill_color = parent->fill_color;
 		style->fill_kind = parent->fill_kind;
@@ -4513,6 +4515,7 @@ css_initial_style(
 
 	/* The initial values that are not zero. */
 	style->color = 0xff000000U;
+	style->color_target = style->color;
 	style->paint_color = style->color;
 	style->fill_color = 0xff000000U;
 	style->fill_kind = CSS_PAINT_COLOR;
@@ -13002,11 +13005,15 @@ cascade_apply(
 		break;
 	case CSS_PROP_COLOR:
 		style->color = value->color;
+		style->color_target = value->color;
 		if (value->color == CSS_CURRENT_COLOR) {
 			/* currentcolor in color itself is the parent's color. */
 			style->color = 0xff000000U;
-			if (parent != NULL)
+			style->color_target = style->color;
+			if (parent != NULL) {
 				style->color = parent->color;
+				style->color_target = parent->color_target;
+			}
 		}
 
 		break;
@@ -14044,6 +14051,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_COLOR:
 		style->color = parent->color;
+		style->color_target = parent->color_target;
 		break;
 	case CSS_PROP_BACKGROUND_COLOR:
 		style->background_color = (parent->current_colors & (1U << 4)) != 0U ? CSS_CURRENT_COLOR : parent->background_color;
@@ -16295,6 +16303,7 @@ cascade_animation_mix(
 		return 1;
 	case CSS_PROP_COLOR:
 		style->color = cascade_color_mix(from->color, to->color, share);
+		style->color_target = style->color;
 		return 1;
 	case CSS_PROP_BACKGROUND_COLOR:
 		style->background_color = cascade_color_mix_current(from->background_color, to->background_color, share, style);
