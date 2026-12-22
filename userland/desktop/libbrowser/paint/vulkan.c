@@ -518,10 +518,12 @@ gpu_prefetch_textures(
 
 	/* The screen next to the one shown, in the page's pixels. */
 	top = layout_to_px(scroll->scroll_y);
-	bottom = top + (float)extent.height;
 	if (gpu->prefetch_up) {
 		bottom = top;
 		top -= (float)extent.height;
+	} else {
+		top += (float)extent.height;
+		bottom = top + (float)extent.height;
 	}
 
 	/* The images in it, in painting order, as far as the frame's bytes go. */
