@@ -1226,6 +1226,8 @@ test_dir_set_equ_assign(void)
 	static const unsigned char expected[] = { 5, 0, 0, 0, 11, 0, 0, 0, 12, 0, 0, 0 };
 	static const unsigned char late[] = { 9, 0, 0, 0 };
 	static const unsigned char negative[] = { 0xfd };
+	static const unsigned char reset[] = { 5, 6, 6, 7 };
+	static const unsigned char counted[] = { 0, 1, 2 };
 	struct run result;
 
 	/* A symbol set to a constant has that value, however it is set. */
@@ -1246,10 +1248,22 @@ test_dir_set_equ_assign(void)
 	run_free(&result);
 	expect_toy_bytes(".set K, -3\n.data\n.byte K\n", ".data", negative, 1);
 
-	/* A symbol cannot be set twice, or set after it is defined. */
-	expect_failure(".set K, 5\n.set K, 6\n", "already defined");
+	/* A symbol set again has the new value from there on; the uses before keep the old one. */
+	expect_toy_bytes(".set K, 5\n.data\n.byte K\n.set K, 6\n.byte K\n", ".data", reset, 2);
+	expect_toy_bytes("K = 1\n.equ K, K + 1\nK = K * 3\n.data\n.byte K\n", ".data", reset + 2, 1);
+	expect_toy_bytes(".set I, 0\n.data\n.byte I\n.set I, I + 1\n.byte I\n.set I, I + 1\n.byte I\n", ".data", counted, 3);
+	run_toy(&result, ".set K, x\n.set K, 7\n.data\n.byte K\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", reset + 3, 1);
+	expect_symbol(&result, "K", ZC_STB_LOCAL, ZC_STT_NOTYPE, ZC_STV_DEFAULT, ZC_OBJ_ABS, 7, 0);
+	run_free(&result);
+
+	/* A symbol cannot be set after it is defined, or set again where a use waits for the end. */
 	expect_failure("a: t.nop\n.set a, 1\n", "already defined");
 	expect_failure("a: t.nop\na = 1\n", "already defined");
+	expect_failure(".data\n.long K\n.set K, 5\n.set K, 6\n", "cannot be set again");
+	expect_failure(".set K, x\n.data\n.long K\n.set K, 6\n", "cannot be set again");
+	expect_failure(".set K, x\n.set K, K + 1\n", "cannot be set again");
 
 	/* Faulty forms. */
 	expect_failure(".set x\n", "expected ','");
