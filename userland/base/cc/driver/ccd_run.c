@@ -292,7 +292,7 @@ open_preprocessor(
 	size_t index;
 
 	/* Starts the options for the target, which also fills in the target's predefined macros. */
-	pp_options_init(pp_options, options->target);
+	pp_options_init(pp_options, zc_target_for_features(options->target, options->features));
 	ccd_add_feature_macros(pp_options, options->target, options->features);
 	pp_options->standard = options->standard;
 
@@ -447,7 +447,7 @@ compile_to_assembly(
 	fe.openmp = openmp_in_effect(options);
 
 	/* Translates the source into IR; the unit stops here when it had an error. */
-	ir_module_init(&module, options->target, diag);
+	ir_module_init(&module, zc_target_for_features(options->target, options->features), diag);
 	set_module_options(options, &module);
 	status = fe_translate(&fe, pp, &module, diag);
 	if (status != 0 || diag->error_count != errors_before) {
