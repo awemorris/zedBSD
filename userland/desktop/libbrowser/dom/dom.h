@@ -758,6 +758,8 @@ struct dom_document {
 	uint32_t svg_reference_generation;
 	/* Grows when the markup an inline svg's picture is drawn from may change: a node in or under an SVG element changes, goes in or out, or a subtree with an SVG element goes into the document (change.c). */
 	uint32_t svg_markup_generation;
+	/* Set, and never cleared, once an element of the document got a shadow root, or nodes came from a document where one had (dom_adopt). */
+	int shadow_attached;
 	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
 	unsigned long base_generation;
 	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (an embed_generation, lookup.c). */

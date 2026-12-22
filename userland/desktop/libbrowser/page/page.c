@@ -3735,6 +3735,13 @@ page_update_styles(
 	if (page_styles_reusable(page)) {
 		/* A change that asks for every style retires them all (each is computed again and compared with the one kept). */
 		everything = page->document->change_full_style != 0U;
+
+		/*
+		 * A shadow tree that came after the engine was made: the document's sheets are kept to the document's tree from now
+		 * on, as for an engine made with it (the elements put in the tree since are computed again; none was in it before).
+		 */
+		if (page->document->shadow_attached)
+			css_engine_set_shadow_scopes(page->css);
 		pass.page = page;
 		pass.covered = NULL;
 		pass.siblings = 0;
