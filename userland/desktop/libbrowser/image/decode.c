@@ -150,7 +150,8 @@ img_decode(
 /*
  * Reads an image's size from its first bytes alone, with no pixels decoded:
  * the Y and X of a JPEG's frame header (SOFn), the IHDR of a PNG, the logical
- * screen of a GIF and the headers of a WebP.  Reports 0 and the size;
+ * screen of a GIF and the headers of a WebP, with a JPEG's sides changed
+ * round when its EXIF orientation turns it a quarter.  Reports 0 and the size;
  * ENOTSUP for bytes of another kind (and for a GIF whose logical screen is
  * empty, which the decoder sizes by its first image instead); EINVAL for a
  * header that is cut short or damaged, or that gives no size or one over
@@ -166,6 +167,8 @@ img_probe(
 {
 	enum img_kind kind;
 	size_t count;
+	int orientation;
+	int turned;
 	int wide;
 	int high;
 	int error;
@@ -193,6 +196,16 @@ img_probe(
 	}
 	if (error != 0)
 		return error;
+
+	/* A JPEG that its EXIF orientation turns a quarter is decoded with its sides changed round. */
+	if (kind == IMG_JPEG) {
+		orientation = img_jpeg_orientation(bytes, length);
+		if (orientation >= 5) {
+			turned = wide;
+			wide = high;
+			high = turned;
+		}
+	}
 
 	/* A size with pixels, and not more than the decoders take. */
 	if (wide <= 0 || high <= 0)
