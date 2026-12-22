@@ -25,6 +25,8 @@
  */
 
 #include "js/builtin.h"
+#include "js/regexp.h"
+#include "js/unicode-props.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -243,7 +245,7 @@ error_create(
 		if (status != 0)
 			return status;
 	} else {
-		message = vm_string_from_utf8(realm->heap, "", 0);
+		message = vm_atom_from_ascii(realm->heap, "");
 		if (message == NULL)
 			return ENOMEM;
 	}
@@ -789,35 +791,50 @@ error_name_equal(
 }
 
 /*
- * Tells whether a name is a word (an identifier's form: no dot, space or
- * other ASCII punctuation, and no digit first); only a word gets the type
- * before it (V8 leaves "obj.g" or "a b" as they are).
+ * Tells whether a name is a word, as V8 tests a function's name before it
+ * puts the type before it (String::IsIdentifier): unit by unit, the first
+ * ID_Start, $, _ or a backslash, each other ID_Continue, $, _, a backslash
+ * or a zero-width joiner or non-joiner.  A surrogate is neither, and a
+ * backslash counts whatever follows it: V8 leaves "obj.g", "a b" or a name
+ * with an emoji as they are, and puts the type before a name with a
+ * backslash in it, an escape or not.
  */
 static int
 error_name_is_word(
 	const struct error_name *name)
 {
+	const struct js_property *start;
+	const struct js_property *part;
 	uint32_t length;
 	uint32_t index;
 	uint16_t unit;
-	int space;
+	int has;
 
 	/* An empty name is none. */
 	length = error_name_length(name);
 	if (length == 0U)
 		return 0;
 
-	/* Each unit: a letter, $ or _, a digit after the first, or a unit past ASCII that is no space. */
+	/* Each unit: ASCII's letters, $, _ and the backslash, a digit or a joiner after the first, or a unit of the set past ASCII. */
+	start = NULL;
+	part = NULL;
 	for (index = 0; index < length; index++) {
 		unit = error_name_at(name, index);
-		if ((unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z') || unit == '$' || unit == '_')
+		if ((unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z') || unit == '$' || unit == '_' || unit == '\\')
 			continue;
-		if (unit >= '0' && unit <= '9' && index != 0U)
+		if (index != 0U && ((unit >= '0' && unit <= '9') || unit == 0x200CU || unit == 0x200DU))
 			continue;
 		if (unit < 0x80U)
 			return 0;
-		space = vm_is_space(unit);
-		if (space)
+		if (index == 0U) {
+			start = js_unicode_property(JS_PROPERTY_BINARY, "ID_Start");
+			has = start != NULL && js_unicode_property_has(start, unit);
+		} else {
+			if (part == NULL)
+				part = js_unicode_property(JS_PROPERTY_BINARY, "ID_Continue");
+			has = part != NULL && js_unicode_property_has(part, unit);
+		}
+		if (!has)
 			return 0;
 	}
 

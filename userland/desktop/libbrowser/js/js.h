@@ -146,6 +146,7 @@ enum js_node_kind {
 #define JS_FLAG_EVAL_NEW_TARGET	0x200000U	/* made by the compiler: a direct eval's call whose code may write new.target */
 #define JS_FLAG_FIELD_INIT	0x800000U	/* made by the compiler: the function that defines a class's instance fields (and its private methods) on this */
 #define JS_FLAG_FIELD_NEW_TARGET	0x100000U	/* made by the compiler: a new.target in an instance field's initializer, or a direct eval's call in a class's field initializer or static block (the code's new.target is undefined, and it cannot use arguments) */
+#define JS_FLAG_STATICS_NAMED	0x2000000U	/* set by the compiler: a class whose static blocks the walk of the code around it named (js_infer_names), which its static function does not walk again */
 
 /* The kinds of property and method (op of JS_NODE_PROPERTY and JS_NODE_METHOD). */
 enum js_property_kind {

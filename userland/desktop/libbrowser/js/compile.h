@@ -424,6 +424,9 @@ PORTABLE_NORETURN void js_compile_out_of_memory(struct js_compiler *compiler);
 void js_infer_names(struct wb_arena *arena, struct js_node *node, const struct js_node *class_node, const uint16_t *name, size_t name_length);
 const uint16_t *js_function_inferred_name(const struct js_node *node, size_t *length);
 
+/* A BigInt literal's decimal numeral, its property key (compile_expr.c). */
+const uint16_t *js_bigint_numeral(struct wb_arena *arena, const struct js_node *node, size_t *length);
+
 /* The scope pass (scope.c). */
 struct js_function_info *js_scope_analyze(struct js_compiler *compiler, struct js_node *program);
 int js_scope_has_env_kind(const struct js_scope *scope);

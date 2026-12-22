@@ -749,9 +749,9 @@ implementation_settle(
 			if (has)
 				node->flags |= DOM_NODE_SCRIPT_STARTED;
 			else
-				node->flags &= (uint16_t)~DOM_NODE_PARSER_CREATED;
+				node->flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
 		} else {
-			node->flags &= (uint16_t)~DOM_NODE_PARSER_CREATED;
+			node->flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
 		}
 
 		/* A template's contents are never connected; a shadow tree is as connected as its host. */

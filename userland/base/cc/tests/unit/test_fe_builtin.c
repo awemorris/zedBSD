@@ -42,6 +42,7 @@
 
 static int open_unit(struct fe_test_unit *unit, const char *target, const char *source, unsigned flags);
 static unsigned long errors_of(const char *target, const char *source, unsigned flags);
+static unsigned long errors_of_c17(const char *target, const char *source);
 static unsigned long warnings_of(const char *target, const char *source, unsigned flags);
 static void diagnostics_of(const char *target, const char *source, unsigned flags, int pedantic_errors, unsigned long *errors, unsigned long *warnings);
 static const char *expr_type_text(const struct fe_expr *expr);
@@ -1008,6 +1009,42 @@ count_operation(
 	return count;
 }
 
+/* Counts the stores of a function of the unit that are marked volatile. */
+static unsigned
+count_volatile_stores(
+	struct fe_test_unit *unit,
+	const char *name)
+{
+	const struct ir_symbol *symbol;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	unsigned count;
+	size_t block_number;
+	size_t inst_number;
+
+	symbol = find_object(unit, name);
+	if (symbol == NULL || symbol->func == NULL)
+		return 0;
+
+	/* Walks every instruction of every block. */
+	count = 0;
+	for (block_number = 0;
+	     block_number < symbol->func->blocks.count;
+	     block_number++) {
+		block = ir_block_at(symbol->func, (uint32_t)block_number);
+		for (inst_number = 0;
+		     inst_number < ir_inst_count(block);
+		     inst_number++) {
+			inst = ir_inst_at(block, (uint32_t)inst_number);
+			if (inst->op == IR_STORE && (inst->flags & IR_FLAG_VOLATILE) != 0)
+				count++;
+		}
+	}
+
+	/* Succeeded: the count. */
+	return count;
+}
+
 /*
  * Returns the object of the unit that sits in a section and holds the address of the function, or NULL.
  */
@@ -1041,6 +1078,16 @@ find_listing(
 	return NULL;
 }
 
+/* The declarations the checks of __alignof__ on i386 and x86_64 read. */
+#define DECLARATIONS_I386 \
+	"struct D { char c; double d; long long l; } sd, *pd; double v; long long w; double av[2]; " \
+	"int x __attribute__((aligned(16))); char y __attribute__((aligned(32)));"
+#define DECLARATIONS_X86_64 \
+	"struct __attribute__((packed)) P { char c; int i; } sp; " \
+	"struct A { char c; int i __attribute__((aligned(8))); } sa, *pa; " \
+	"struct Q { char c; struct __attribute__((packed)) { char d; int k; }; } sq; " \
+	"int x __attribute__((aligned(16))); extern int z; extern int z __attribute__((aligned(64)));"
+
 /*
  * Checks the builtins __builtin_frame_address, __builtin_unwind_init and the three overflow builtins, the
  * alignment operators and the constructor and destructor attributes.
@@ -1057,12 +1104,49 @@ test_builtin_gnu_extensions(void)
 		int overflowed;
 		const char *stored;
 	};
+	struct alignof_case {
+		const char *target;
+		const char *declarations;
+		const char *condition;
+	};
+	static const struct alignof_case alignof_cases[] = {
+		{ "i386", DECLARATIONS_I386, "__alignof__(double) == 8" },
+		{ "i386", DECLARATIONS_I386, "__alignof__(long long) == 8" },
+		{ "i386", DECLARATIONS_I386, "__alignof(unsigned long long) == 8" },
+		{ "i386", DECLARATIONS_I386, "__alignof__(double[3]) == 8" },
+		{ "i386", DECLARATIONS_I386, "__alignof__(long double) == 4" },
+		{ "i386", DECLARATIONS_I386, "__alignof__(struct D) == 4" },
+		{ "i386", DECLARATIONS_I386, "__alignof__(sd.d) == 4" },
+		{ "i386", DECLARATIONS_I386, "__alignof__(pd->l) == 4" },
+		{ "i386", DECLARATIONS_I386, "__alignof__(v) == 8" },
+		{ "i386", DECLARATIONS_I386, "__alignof__ w == 8" },
+		{ "i386", DECLARATIONS_I386, "__alignof__(av) == 8" },
+		{ "i386", DECLARATIONS_I386, "__alignof__(x) == 16" },
+		{ "i386", DECLARATIONS_I386, "__alignof__(y) == 32" },
+		{ "i386", DECLARATIONS_I386, "__alignof__(v + 1) == 8" },
+		{ "x86_64", DECLARATIONS_X86_64, "__alignof__(double) == 8" },
+		{ "x86_64", DECLARATIONS_X86_64, "__alignof__(long double) == 16" },
+		{ "x86_64", DECLARATIONS_X86_64, "__alignof__(x) == 16" },
+		{ "x86_64", DECLARATIONS_X86_64, "__alignof__(sp.i) == 1" },
+		{ "x86_64", DECLARATIONS_X86_64, "__alignof__(sa.i) == 8" },
+		{ "x86_64", DECLARATIONS_X86_64, "__alignof__(pa->i) == 8" },
+		{ "x86_64", DECLARATIONS_X86_64, "__alignof__(sq.k) == 1" },
+		{ "x86_64", DECLARATIONS_X86_64, "__alignof__(sq.d) == 1" },
+		{ "x86_64", DECLARATIONS_X86_64, "__alignof__(z) == 64" },
+		{ "m68k", "double v;", "__alignof__(double) == 2" },
+		{ "m68k", "double v;", "__alignof__(v) == 2" },
+		{ "m68k", "double v;", "__alignof__(long long) == 2" },
+	};
 	static const struct overflow_case overflow_cases[] = {
 		{ "int r;", "__builtin_add_overflow(2147483647, 1, &r)", 1, "r == -2147483647 - 1" },
 		{ "unsigned r;", "__builtin_sub_overflow(0u, 1u, &r)", 1, "r == 4294967295u" },
 		{ "long r;", "__builtin_mul_overflow(4294967296L, 4294967296L, &r)", 1, "r == 0" },
 		{ "unsigned char r;", "__builtin_add_overflow(-1, 256, &r)", 0, "r == 255" },
 		{ "long long r;", "__builtin_mul_overflow(-3, 7, &r)", 0, "r == -21" },
+		{ "int r;", "__builtin_mul_overflow(-2147483647 - 1, -1, &r)", 1, "r == -2147483647 - 1" },
+		{ "unsigned long long r;", "__builtin_mul_overflow(4294967295u, 4294967295u, &r)", 0, "r == 18446744065119617025ull" },
+		{ "unsigned r;", "__builtin_mul_overflow(65536, 65536, &r)", 1, "r == 0" },
+		{ "long long r;", "__builtin_mul_overflow(-2147483647 - 1, -2147483647 - 1, &r)", 0, "r == 4611686018427387904LL" },
 		{ "unsigned long long r;", "__builtin_add_overflow(18446744073709551615ULL, 1ULL, &r)", 1, "r == 0" },
 		{ "long long r;", "__builtin_sub_overflow(-9223372036854775807LL - 1, 1LL, &r)", 1, "r == 9223372036854775807LL" },
 		{ "long long r;", "__builtin_sub_overflow(-9223372036854775807LL - 1, 18446744073709551615ULL, &r)", 1, "r == -9223372036854775807LL" },
@@ -1080,6 +1164,7 @@ test_builtin_gnu_extensions(void)
 	const struct ir_symbol *object;
 	const struct fe_symbol *attributed;
 	char source[1024];
+	unsigned long errors;
 	size_t index;
 	int exit_status;
 	int status;
@@ -1152,6 +1237,23 @@ test_builtin_gnu_extensions(void)
 	CHECK_U64(errors_of("x86_64", "void f(int *p) { __builtin_add_overflow(1.0, 2, p); }\n", 0), 1);
 	CHECK_U64(errors_of("x86_64", "void f(int *p) { __builtin_add_overflow(1, 2); }\n", 0), 1);
 
+	/* A product of two numbers of 32 bits or less cannot leave 64 bits, so it needs no division; a wider one does. */
+	status = open_unit(&unit, "x86_64",
+	                   "int f(int a, unsigned b, long *r) { return __builtin_mul_overflow(a, b, r); }\n"
+	                   "int g(long a, int b, int *r) { return __builtin_mul_overflow(a, b, r); }\n"
+	                   "int h(int a, int b, volatile int *r) { return __builtin_add_overflow(a, b, r); }\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "f", IR_UDIV), 0);
+	CHECK_U64(count_operation(&unit, "g", IR_UDIV), 1);
+
+	/* The result stored through a pointer to a volatile integer is a volatile store. */
+	CHECK_U64(count_volatile_stores(&unit, "h"), 1);
+	CHECK_U64(count_volatile_stores(&unit, "f"), 0);
+	fe_test_close(&unit);
+
 	/* Each case runs on the three targets of 64 bits: the answer and the stored result are the expected ones. */
 	for (index = 0;
 	     index < ZC_COUNTOF(overflow_cases);
@@ -1192,6 +1294,35 @@ test_builtin_gnu_extensions(void)
 	                     &exit_status, NULL);
 	CHECK_I64(status, 0);
 	CHECK_I64(exit_status, 0);
+
+	/*
+	 * __alignof__ gives the preferred alignment, which on i386 is 8 for double, long long and their arrays outside a
+	 * record (4 in one), and the alignment of a declaration: an object's raised by aligned, a member's in its record.
+	 * A false check is an array of size -1.
+	 */
+	for (index = 0;
+	     index < ZC_COUNTOF(alignof_cases);
+	     index++) {
+		sprintf(source, "%s\ntypedef char check[(%s) ? 1 : -1];\n", alignof_cases[index].declarations, alignof_cases[index].condition);
+		errors = errors_of(alignof_cases[index].target, source, 0);
+		CHECK_U64(errors, 0);
+		if (errors != 0)
+			printf("  alignof case %s: %s\n", alignof_cases[index].target, alignof_cases[index].condition);
+	}
+
+	CHECK_U64(errors_of("x86_64", "void f(void) { int u __attribute__((aligned(32))); typedef char t[__alignof__(u) == 32 ? 1 : -1]; }\n", 0), 0);
+
+	/* In C17, _Alignof keeps the alignment of the ABI; the complex double is preferred as double, and _Alignas raises an object. */
+	CHECK_U64(errors_of_c17("i386",
+	                        "_Alignas(32) char y; _Complex double z;\n"
+	                        "_Static_assert(_Alignof(double) == 4, \"double\");\n"
+	                        "_Static_assert(_Alignof(long long) == 4, \"long long\");\n"
+	                        "_Static_assert(__alignof__(_Complex double) == 8, \"complex double\");\n"
+	                        "_Static_assert(__alignof__(z) == 8, \"z\");\n"
+	                        "_Static_assert(__alignof__(_Complex float) == 4, \"complex float\");\n"
+	                        "_Static_assert(__alignof__(y) == 32, \"y\");\n"),
+	          0);
+	CHECK_U64(errors_of_c17("i386", "_Static_assert(__alignof__(double) == 4, \"wrong\");\n"), 1);
 
 	/* The standard spelling still takes a type only. */
 	CHECK_U64(errors_of("x86_64", "long x; unsigned long a = _Alignof x;\n", 0), 1);
@@ -1245,7 +1376,9 @@ test_builtin_gnu_extensions(void)
 	if (attributed != NULL) {
 		CHECK_I64(attributed->attrs.constructor, 1);
 		CHECK_I64(attributed->attrs.destructor, 0);
-		CHECK_U64(attributed->attrs.priority, 7);
+		CHECK_I64(attributed->attrs.has_constructor_priority, 1);
+		CHECK_U64(attributed->attrs.constructor_priority, 7);
+		CHECK_I64(attributed->attrs.has_destructor_priority, 0);
 	}
 
 	fe_test_close(&unit);
@@ -1253,6 +1386,40 @@ test_builtin_gnu_extensions(void)
 	CHECK_U64(errors_of("x86_64", "void c2(void) __attribute__((destructor(101)));\n", FE_TEST_SYNTAX_ONLY), 0);
 	CHECK_U64(errors_of("x86_64", "void c3(void) __attribute__((constructor(65536)));\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(warnings_of("x86_64", "void c4(void) __attribute__((__constructor__));\n", FE_TEST_SYNTAX_ONLY), 0);
+
+	/* A function that is both keeps a priority for each, and the priority 0 is written as one like any other. */
+	status = open_unit(&unit, "x86_64",
+	                   "__attribute__((constructor(200), destructor(300))) void cd(void) { }\n"
+	                   "__attribute__((destructor(400))) __attribute__((constructor)) void dc(void) { }\n"
+	                   "__attribute__((constructor(0))) void c0(void) { }\n"
+	                   "__attribute__((destructor(0))) void d0(void) { }\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK(find_listing(&unit, ".init_array.00200", "cd") != NULL);
+	CHECK(find_listing(&unit, ".fini_array.00300", "cd") != NULL);
+	CHECK(find_listing(&unit, ".init_array", "dc") != NULL);
+	CHECK(find_listing(&unit, ".fini_array.00400", "dc") != NULL);
+	CHECK(find_listing(&unit, ".init_array.00000", "c0") != NULL);
+	CHECK(find_listing(&unit, ".init_array", "c0") == NULL);
+	CHECK(find_listing(&unit, ".fini_array.00000", "d0") != NULL);
+	fe_test_close(&unit);
+
+	/* A later declaration replaces the priority of the one attribute it writes and keeps the other. */
+	status = open_unit(&unit, "x86_64",
+	                   "void m(void) __attribute__((constructor(150), destructor(250)));\n"
+	                   "void m(void) __attribute__((destructor(350)));\n"
+	                   "void m(void) { }\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK(find_listing(&unit, ".init_array.00150", "m") != NULL);
+	CHECK(find_listing(&unit, ".fini_array.00350", "m") != NULL);
+	fe_test_close(&unit);
 }
 
 /* Runs a shell command and reads its standard output and error: the exit status, or -1. */
@@ -1521,6 +1688,38 @@ errors_of(
 
 	/* Reads the source and takes the count. */
 	diagnostics_of(target, source, flags, 0, &errors, &warnings);
+
+	/* Reports the number of errors. */
+	return errors;
+}
+
+/*
+ * Reads a source as C17 and returns the number of errors.  The test library opens every unit as C90, so the
+ * standard of the preprocessor and of the front end is changed and the keyword table built again before the first
+ * token.
+ */
+static unsigned long
+errors_of_c17(
+	const char *target,
+	const char *source)
+{
+	struct fe_test_unit unit;
+	unsigned long errors;
+	int status;
+
+	/* Opens the source as C90, then switches it to C17. */
+	status = open_unit(&unit, target, source, 0);
+	if (status != 0)
+		return 1;
+
+	unit.options.standard = FE_STD_C17;
+	unit.pp_options.standard = PP_STD_C17;
+	fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
+
+	/* Reads it and takes the count. */
+	fe_test_parse(&unit);
+	errors = fe_test_error_count(&unit);
+	fe_test_close(&unit);
 
 	/* Reports the number of errors. */
 	return errors;

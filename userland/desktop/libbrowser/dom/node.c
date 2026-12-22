@@ -1874,6 +1874,7 @@ dom_shadow_attach(
 	root->closed = closed;
 	root->delegates_focus = delegates_focus;
 	host->shadow_root = &root->node;
+	host->node.document->shadow_attached = 1;
 	dom_note_change(&host->node, DOM_CHANGE_SHADOW, NULL, NULL);
 
 	/* Succeeded: the host has its shadow tree. */
