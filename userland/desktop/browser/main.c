@@ -29,7 +29,7 @@
  * a script, without a window; the tests use them on the host and in the
  * guest.  The modes that load a page do it through a view (<browser/browser.h>),
  * as the window does: the page's scripts run, its timers run on a virtual
- * clock up to --settle-ms (5000 by default, browser_view_settle), and the page is
+ * clock up to --settle-ms past its load (5000 by default, browser_view_settle), and the page is
  * drawn with the CPU (browser_view_draw_pixels), with the GPU into an
  * offscreen image read back (browser_offscreen, --render-gpu), or dumped
  * (browser_view_dump).  --run writes the page's console to standard

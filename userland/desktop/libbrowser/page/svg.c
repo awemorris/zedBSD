@@ -401,6 +401,8 @@ static int svg_visit(struct svg_run *run);
 static int svg_layers_allowed(const struct svg_canvas *canvas, int count);
 static int svg_use_circular(const struct svg_run *run, const struct dom_element *use, const struct dom_element *target);
 static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, int stretch, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
+static int svg_never_drawn(const struct dom_element *element);
+static int svg_draws_nothing(const struct dom_element *svg);
 static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_paint_shape(struct svg_canvas *canvas, const struct dom_element *element, struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_shape_covers(const struct svg_shape *shape, float x, float y, enum svg_rule rule);
@@ -663,6 +665,19 @@ svg_render(
 	matrix.e = shift_x;
 	matrix.f = shift_y;
 
+	/* A picture of nothing (its children only define or describe): the bitmap is transparent, with no canvas drawn. */
+	if (hit == NULL && svg_draws_nothing(svg)) {
+		error = img_bitmap_create(bitmap, pixel_width, pixel_height);
+		if (error != 0)
+			return error;
+		bitmap->no_ratio = no_size;
+		bitmap->vector = 1;
+		bitmap->has_natural = natural_set;
+		bitmap->natural_width = natural_width;
+		bitmap->natural_height = natural_height;
+		return 0;
+	}
+
 	/* The canvas: transparent (a hit test's has no pixels). */
 	memset(&run, 0, sizeof(run));
 	if (hit != NULL)
@@ -780,7 +795,8 @@ svg_render(
 	bitmap->has_natural = natural_set;
 	bitmap->natural_width = natural_width;
 	bitmap->natural_height = natural_height;
-	for (row = 0; row < pixel_height; row++) {
+	/* Only the rows drawn on: the others stay as the new bitmap is, transparent. */
+	for (row = canvas.top; row < canvas.bottom; row++) {
 		for (column = 0; column < pixel_width; column++) {
 			float *pixel;
 			float alpha;
@@ -817,6 +833,46 @@ svg_render(
 	free(canvas.pixels);
 	free(canvas.coverage);
 	return 0;
+}
+
+/* Tells whether an SVG element is never drawn where it stands: a definition, or an element that only describes. */
+static int
+svg_never_drawn(
+	const struct dom_element *element)
+{
+	return svg_name_is(element, "defs") ||
+	    svg_name_is(element, "clipPath") ||
+	    svg_name_is(element, "mask") ||
+	    svg_name_is(element, "linearGradient") ||
+	    svg_name_is(element, "radialGradient") ||
+	    svg_name_is(element, "filter") ||
+	    svg_name_is(element, "style") ||
+	    svg_name_is(element, "title") ||
+	    svg_name_is(element, "desc") ||
+	    svg_name_is(element, "symbol") ||
+	    svg_name_is(element, "pattern");
+}
+
+/*
+ * Tells whether drawing an <svg> draws nothing: none of its children is an SVG
+ * element that svg_walk draws (a sprite sheet's svg holds only its <defs> or
+ * <symbol> elements, which <use> elsewhere draws).
+ */
+static int
+svg_draws_nothing(
+	const struct dom_element *svg)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+
+	for (child = svg->node.first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)child;
+		if (element->ns == DOM_NS_SVG && !svg_never_drawn(element))
+			return 0;
+	}
+	return 1;
 }
 
 /* Draws the children of a node, each with the transform and style it brings. */
@@ -861,17 +917,7 @@ svg_walk(
 			break;
 
 		/* What is not drawn: definitions and the elements that only describe. */
-		if (svg_name_is(element, "defs") ||
-		    svg_name_is(element, "clipPath") ||
-		    svg_name_is(element, "mask") ||
-		    svg_name_is(element, "linearGradient") ||
-		    svg_name_is(element, "radialGradient") ||
-		    svg_name_is(element, "filter") ||
-		    svg_name_is(element, "style") ||
-		    svg_name_is(element, "title") ||
-		    svg_name_is(element, "desc") ||
-		    svg_name_is(element, "symbol") ||
-		    svg_name_is(element, "pattern"))
+		if (svg_never_drawn(element))
 			continue;
 
 		/* Its transform, composed after the parent's. */
