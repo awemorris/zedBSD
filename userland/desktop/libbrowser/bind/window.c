@@ -271,9 +271,9 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_dom_rect_list_interface
 };
 
-static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind, int trusted);
+static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind, int trusted, uint32_t line, uint32_t column);
 static int window_checkpoint_run(struct bind_window *window);
-static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, int trusted, vm_value *completion);
+static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, int trusted, uint32_t line, uint32_t column, vm_value *completion);
 static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
 static int window_document_base(struct bind_window *window, struct vm_string **base);
 static int window_script_muted(struct bind_window *window, const char *url);
@@ -887,6 +887,29 @@ bind_run_script_source(
 	int known_inline,
 	int trusted)
 {
+	int status;
+
+	/* A source of its own: its places count from its first character. */
+	status = bind_run_script_at(window, source, length, name, known_inline, trusted, 1U, 1U);
+	return status;
+}
+
+/*
+ * Runs a classic script as bind_run_script_source does, whose text starts
+ * on line and in column (1-based) of its document, as a parser-inserted
+ * inline script's does: its errors and stacks give the document's places.
+ */
+int
+bind_run_script_at(
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *name,
+	int known_inline,
+	int trusted,
+	uint32_t line,
+	uint32_t column)
+{
 	void *unit;
 	int kind;
 	int status;
@@ -902,7 +925,7 @@ bind_run_script_source(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, name, kind, trusted);
+	status = window_script_run(window, source, length, name, kind, trusted, line, column);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1010,7 +1033,7 @@ bind_run_script_external(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, url, WINDOW_SCRIPT_EXTERNAL, trusted);
+	status = window_script_run(window, source, length, url, WINDOW_SCRIPT_EXTERNAL, trusted, 1U, 1U);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1029,7 +1052,9 @@ window_script_run(
 	size_t length,
 	const char *name,
 	int kind,
-	int trusted)
+	int trusted,
+	uint32_t line,
+	uint32_t column)
 {
 	vm_value completion;
 	int64_t started;
@@ -1037,7 +1062,7 @@ window_script_run(
 
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
-	status = window_run_source(window, source, length, kind, name, trusted, &completion);
+	status = window_run_source(window, source, length, kind, name, trusted, line, column, &completion);
 	if (!window->detached && window->host.script_time != NULL)
 		window->host.script_time(window->host.context, name, kind == WINDOW_SCRIPT_INLINE, wb_stats_now_us() - started);
 
@@ -1783,6 +1808,8 @@ window_run_source(
 	int kind,
 	const char *url,
 	int trusted,
+	uint32_t line,
+	uint32_t column,
 	vm_value *completion)
 {
 	struct js_syntax_error syntax;
@@ -1868,7 +1895,7 @@ window_run_source(
 	}
 
 	/* The ordinary production parser and compiler remain unchanged. */
-	status = js_parse(source, length, 0, &program, &syntax);
+	status = js_parse_at(source, length, 0, line, column, &program, &syntax);
 	if (status == 0) {
 		status = js_compile(realm, &program, &function, &syntax);
 		js_program_release(&program);

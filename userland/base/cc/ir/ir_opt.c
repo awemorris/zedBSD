@@ -210,6 +210,10 @@ struct cse_address {
  * A block whose only predecessor is another block inherits everything known
  * at the end of that block; the state is rolled back when the walk leaves a
  * block so that its siblings see what the parent knew.
+ *
+ * slot_of and slot_version are not rolled back: versions are never reused,
+ * so a stale pair no longer matches the register's version and the address
+ * is then measured from a plain register, which is the safe side.
  */
 struct cse_state {
 	unsigned *version;
@@ -3915,10 +3919,14 @@ cse_address_of(
 			address->slot = state->slot_of[base->u.vreg] - 1;
 		}
 	} else if (base->kind == IR_OPD_GLOBAL) {
-		address->known = 1;
-		address->base = CSE_BASE_SYMBOL;
-		address->symbol = base->u.global.symbol;
-		address->offset = base->u.global.offset + inst->offset;
+		/* Each part is bounded before they are added, so that the sum cannot overflow. */
+		if (base->u.global.offset <= CSE_OFFSET_LIMIT && base->u.global.offset >= -CSE_OFFSET_LIMIT &&
+		    inst->offset <= CSE_OFFSET_LIMIT && inst->offset >= -CSE_OFFSET_LIMIT) {
+			address->known = 1;
+			address->base = CSE_BASE_SYMBOL;
+			address->symbol = base->u.global.symbol;
+			address->offset = base->u.global.offset + inst->offset;
+		}
 	}
 
 	/* An offset too far from zero, or an access of no size, is not worked with. */
