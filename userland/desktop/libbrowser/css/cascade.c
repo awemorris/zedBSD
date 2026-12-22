@@ -998,6 +998,7 @@ static int cascade_animation_held_key(const struct css_style *style, int propert
 static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
 static int cascade_length_add(const struct css_length *below, struct css_length *length);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
+static int cascade_border_image_gradient_only(const struct css_border_image *kept, const struct css_border_image *image);
 
 /*
  * Whether a script reads a style without the animation filters and tracks
@@ -2966,10 +2967,10 @@ css_style_makes_context(
 /*
  * Tells whether two styles of an element (the one kept and the one that
  * takes its place) differ only in what is painted of the element's own box
- * and not in what any box is made of: the background color, the place and
- * size of the background's one layer, a gradient that is the background (the
- * layout reads only whether there is one; it is drawn of the style each time)
- * unless there are more layers, the border colors, the outline color
+ * and not in what any box is made of: the background color, the places and
+ * sizes of the background's layers, the gradients of the layers, of the mask
+ * and of the border image that have one in both (the layout reads only
+ * whether there is one; they are drawn of the style each time), the border colors, the outline color
  * and offset, the corner radii, the box shadows and the opacity, the place
  * of a replaced element's content, the text decoration's color, and the custom properties
  * with them (they reach a box only through the properties that use them);
@@ -3045,9 +3046,13 @@ css_style_paint_only(
 	if (cascade_background_places_only(kept->background_more, style->background_more))
 		mixed.background_more = kept->background_more;
 
-	/* A gradient, when both have one of the background's one layer (a currentcolor one follows the color): the layout reads only whether there is one. */
-	if (kept->background_gradient != NULL && style->background_gradient != NULL && kept->background_more == NULL && style->background_more == NULL)
+	/* A gradient of the background's first layer, of the mask or of the border image, when both have one (a currentcolor one follows the color): the layout reads only whether there is one. */
+	if (kept->background_gradient != NULL && style->background_gradient != NULL)
 		mixed.background_gradient = kept->background_gradient;
+	if (kept->mask_gradient != NULL && style->mask_gradient != NULL)
+		mixed.mask_gradient = kept->mask_gradient;
+	if (cascade_border_image_gradient_only(kept->border_image, style->border_image))
+		mixed.border_image = kept->border_image;
 
 	/* A transform that changes, when both have one (the box contains the boxes out of the flow inside it either way). */
 	if (!css_style_transform_same(kept, style)) {
@@ -3067,7 +3072,10 @@ css_style_paint_only(
 	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
 }
 
-/* Whether two lists of background layers, both there, differ at most in the places and sizes of the layers (which only the painter reads). */
+/*
+ * Whether two lists of background layers, both there, differ at most in the places and sizes of the layers and in the
+ * gradients of layers that have one in both (which only the painter reads: the layout reads only whether there is one).
+ */
 static int
 cascade_background_places_only(
 	const struct css_background_more *kept,
@@ -3075,6 +3083,7 @@ cascade_background_places_only(
 {
 	struct css_background_more placed;
 	int list;
+	int slot;
 
 	if (kept == NULL || more == NULL || kept == more)
 		return 0;
@@ -3084,7 +3093,26 @@ cascade_background_places_only(
 	memcpy(placed.position, kept->position, sizeof(placed.position));
 	memcpy(placed.size_keyword, kept->size_keyword, sizeof(placed.size_keyword));
 	memcpy(placed.size, kept->size, sizeof(placed.size));
+	for (slot = 0; slot < CSS_BACKGROUND_LAYERS; slot++) {
+		if (placed.gradient[slot] != NULL && kept->gradient[slot] != NULL)
+			placed.gradient[slot] = kept->gradient[slot];
+	}
 	return memcmp(&placed, kept, sizeof(placed)) == 0;
+}
+
+/* Whether two border images, both there, differ only in their gradients, both there (which only the painter reads). */
+static int
+cascade_border_image_gradient_only(
+	const struct css_border_image *kept,
+	const struct css_border_image *image)
+{
+	struct css_border_image painted;
+
+	if (kept == NULL || image == NULL || kept == image || kept->gradient == NULL || image->gradient == NULL)
+		return 0;
+	painted = *image;
+	painted.gradient = kept->gradient;
+	return memcmp(&painted, kept, sizeof(painted)) == 0;
 }
 
 /*
