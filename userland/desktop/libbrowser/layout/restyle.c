@@ -24,10 +24,9 @@
 #include <errno.h>
 #include <stdlib.h>
 
-/* What the walk carries: the engine, the document whose tree it walks, and the one style it computes into (the kept style is what the walk goes on with). */
+/* What the walk carries: the engine and the one style it computes into (the kept style is what the walk goes on with). */
 struct restyle_walk {
 	struct css_engine *css;
-	struct dom_document *document;
 	struct css_style *scratch;
 	struct layout_ahead *ahead;
 	/* Whether the walk goes only to the elements the engine marked as stale (and the children of one it computed), not to every one. */
@@ -141,7 +140,7 @@ restyle_element(
 	computed = !css_engine_style_current(walk->css, element);
 	element->node.change &= ~DOM_CHANGED_RESTYLE;
 
-	/* Whether every element below is visited: the caller's, or a tree marked whole (its elements carry no marks of their own). */
+	/* Whether every element below is visited: the caller's, or a tree marked whole (its elements carry no marks of their own); the top of such a tree may be current before the walk (a style read earlier computed it), so the chain of computed elements alone does not lead to the ones below it. */
 	below = whole || (element->node.change & DOM_CHANGED_RESTYLE_SUBTREE) != 0U;
 
 	/* The style, current: kept by the engine (ENOENT when it keeps none). */
@@ -154,7 +153,7 @@ restyle_element(
 		struct dom_node *child;
 
 		/* Every column is visited: what is marked below is taken now (as below an element walked into). */
-		dom_changes_take_restyle_below(walk->document, &element->node);
+		dom_changes_take_restyle_below(&element->node);
 		for (child = element->node.first_child; child != NULL; child = child->next) {
 			if (child->type != DOM_ELEMENT || !dom_element_is(child, DOM_NS_HTML, DOM_TAG_COL))
 				continue;
@@ -183,7 +182,7 @@ restyle_element(
 		layout_ahead_run(walk->ahead, element, style, depth + 1);
 
 	/* What is marked below is taken now: a mark the walk sets again below (a style it computes retires its children) is for the next walk. */
-	dom_changes_take_restyle_below(walk->document, &element->node);
+	dom_changes_take_restyle_below(&element->node);
 
 	/* The children inherit from this style (a display: contents element's children do too). */
 	return restyle_children(walk, &element->node, style, depth + 1, computed, below || element->shadow_root != NULL);
@@ -234,7 +233,6 @@ layout_restyle(
 
 	/* The one style the walk computes into. */
 	walk.css = css;
-	walk.document = document;
 	walk.scratch = malloc(sizeof(*walk.scratch));
 	if (walk.scratch == NULL)
 		return ENOMEM;

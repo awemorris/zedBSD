@@ -174,6 +174,10 @@ struct page_media {
 	char *error_message;		/* malloc'd, NULL none */
 	int object;			/* srcObject is not null */
 	int select_pending;		/* the resource selection waits for the stable state */
+	int select_mode;		/* how the choice under way chose (media-element.c's ELEMENT_SELECT_*) */
+	int select_next;		/* a <source> child failed: the next is looked for at the stable state */
+	int select_waiting;		/* every <source> child failed: one inserted after the pointer is waited for */
+	struct dom_node *select_pointer;	/* the child the choice last passed (a root of the heap), NULL before the first */
 	unsigned load_serial;
 	uint64_t seek_carried_us;	/* when the seek under way was first looked at with the engine done, 0 before */
 	uint64_t seeks_asked;		/* engine seeks asked since the engine opened (0 again at each open: the engine's seeked counts from its open) */

@@ -25,6 +25,15 @@
  * A bit that is no longer needed may stay set (it only makes the next pass
  * look at more); a bit that is needed is never missing.
  *
+ * Each node also counts its children that have bits (changed_style: any style
+ * bit or one below; changed_layout: any layout or paint bit or one below), so
+ * that a walk which has seen them all passes the rest of the siblings.  The
+ * count of a node is the number of its children in the list that have a bit
+ * of the kind, or more (DOM_CHANGED_UNCOUNTED: not known, every child is
+ * looked at).  It is kept wherever a bit of the kinds is set or cleared
+ * (change_recount) and wherever a child is linked or unlinked
+ * (dom_changes_linked, dom_changes_unlinking).
+ *
  * The summary: change_sheets (the set of style sheets may have changed),
  * change_full_style and change_full_layout (compute everything again), and
  * change_count (how many changes are recorded; past DOM_CHANGE_LIMIT the
@@ -33,9 +42,22 @@
  */
 
 #include "dom/dom.h"
+#include "base/thread.h"
+#include "userland/desktop/portable.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 /* How deep the search for style and link elements goes before it says there may be one. */
 #define CHANGE_SCAN_DEPTH	512U
+
+/* The bits a node's parent counts it for: the style ones, and the layout and paint ones. */
+#define CHANGE_STYLE_KIND	(DOM_CHANGED_STYLE_BITS | DOM_CHANGED_STYLE_BELOW)
+#define CHANGE_LAYOUT_KIND	(DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)
+
+/* How many nodes above an element the walk takes the restyle bits from are looked at for the node the document remembers. */
+#define CHANGE_CHAIN_STEPS	4
 
 static void change_note(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns, const struct vm_string *old_value);
 static int change_attribute_direct(const struct dom_element *element, int ns, const struct vm_string *name);
@@ -44,6 +66,9 @@ static int change_name_has_prefix(const struct vm_string *name, const char *asci
 static struct dom_node *change_anchor(struct dom_node *node, int *connected);
 static void change_mark(struct dom_node *node, unsigned bits);
 static void change_mark_restyle(struct dom_node *node, unsigned bits);
+static struct dom_node *change_above(const struct dom_node *node);
+static int change_chain_verifying(void);
+static void change_chain_verify(const struct dom_document *document, const struct dom_node *chain);
 static void change_mark_picture_images(struct dom_node *picture);
 static int change_is_sheet(const struct dom_node *node);
 static int change_is_html_style(const struct dom_node *node);
@@ -58,6 +83,9 @@ static struct dom_node *change_svg_children_picture(struct dom_node *node);
 static int change_is_inert(const struct dom_node *parent, const struct dom_node *child);
 static int change_has_svg(const struct dom_node *node, unsigned depth);
 static void change_clear_subtree(struct dom_node *root);
+static void change_recount(struct dom_node *node, unsigned was);
+static void change_count(struct dom_node *parent, unsigned bits, int up);
+static void change_count_step(uint16_t *count, int up);
 
 /*
  * Records a change of a document's tree: the node's bits and the document's
@@ -503,20 +531,21 @@ dom_changes_take_style(
 		for (;;) {
 			bits = node->change;
 			node->change &= ~(DOM_CHANGED_STYLE_BITS | DOM_CHANGED_STYLE_BELOW);
+			change_recount(node, bits);
 			if ((bits & DOM_CHANGED_STYLE_BITS) != 0U && visit != NULL && result == 0)
 				result = visit(context, node, bits & DOM_CHANGED_STYLE_BITS);
 
-			/* Below it, when something there has bits. */
-			if ((bits & DOM_CHANGED_STYLE_BELOW) != 0U && node->first_child != NULL) {
+			/* Below it, when a child there has bits. */
+			if ((bits & DOM_CHANGED_STYLE_BELOW) != 0U && node->changed_style != 0U && node->first_child != NULL) {
 				node = node->first_child;
 				continue;
 			}
 
-			/* The next node after its subtree, or the end. */
+			/* The next node after its subtree (none when no sibling left has bits), or the end. */
 			for (;;) {
 				if (node == &document->node)
 					goto done;
-				if (node->next != NULL) {
+				if (node->next != NULL && node->parent->changed_style != 0U) {
 					node = node->next;
 					break;
 				}
@@ -548,18 +577,21 @@ dom_changes_clear_layout(
 		for (;;) {
 			bits = node->change;
 			node->change &= ~(DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW);
+			change_recount(node, bits);
 
-			/* Below it, when something there has bits. */
-			if ((bits & (DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT_BELOW)) != 0U && node->first_child != NULL) {
+			/* Below it, when a child there has bits. */
+			if ((bits & (DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT_BELOW)) != 0U && node->changed_layout != 0U && node->first_child != NULL) {
 				node = node->first_child;
 				continue;
 			}
 
-			/* The next node after its subtree, or the end. */
+			/* The next node after its subtree (none when no sibling left has bits), or the end; every child of a parent whose last one is passed has none. */
 			for (;;) {
 				if (node == &document->node)
 					goto done;
-				if (node->next != NULL) {
+				if (node->next == NULL)
+					node->parent->changed_layout = 0U;
+				if (node->next != NULL && node->parent->changed_layout != 0U) {
 					node = node->next;
 					break;
 				}
@@ -840,9 +872,13 @@ change_mark(
 {
 	struct dom_node *ancestor;
 	unsigned below;
+	unsigned was;
 
-	/* The node's own bits. */
+	/* The node's own bits (and its parent's count of children with bits). */
+	was = node->change;
 	node->change |= bits;
+	if (node->change != was)
+		change_recount(node, was);
 
 	/* The bits of the ancestors that say something is below, up to one that has them already (all of its ancestors do). */
 	below = 0U;
@@ -855,7 +891,9 @@ change_mark(
 	for (ancestor = node->parent; ancestor != NULL; ancestor = ancestor->parent) {
 		if ((ancestor->change & below) == below)
 			break;
+		was = ancestor->change;
 		ancestor->change |= below;
+		change_recount(ancestor, was);
 	}
 }
 
@@ -884,7 +922,7 @@ change_mark_restyle(
 	if (node == document->restyle_chain)
 		return;
 
-	/* Each ancestor up to the root, or up to the node remembered (the root's, or a host's when it is a shadow root). */
+	/* Each ancestor up to the node remembered, or up to the top: at the root of a tree, on to the host when it is a shadow root. */
 	lowest = (bits & DOM_CHANGED_RESTYLE_BELOW) != 0U ? node : NULL;
 	at = node;
 	for (;;) {
@@ -897,6 +935,8 @@ change_mark_restyle(
 			at = &shadow->host->node;
 		}
 		if (at == document->restyle_chain) {
+			if (change_chain_verifying())
+				change_chain_verify(document, at);
 			if (lowest != NULL)
 				document->restyle_chain = lowest;
 			return;
@@ -912,35 +952,105 @@ change_mark_restyle(
 }
 
 /*
- * Takes the restyle bits below an element of a document's tree that the walk goes into (or past).  When the node the
- * document remembers is the element (or its shadow root), the element's parent (or host) is remembered instead: it and
- * every node above it have the bit still.  Any other node is forgotten, as the element may be above it.
+ * Takes the restyle bits below an element of its document's tree that the walk goes into (or past).  When the node the
+ * document remembers is the element (or its shadow root), the node above the element is remembered instead: it and
+ * every node above it have the bit still.  One found a few nodes above the element stays; any other is forgotten, as the
+ * element may be above it.
  */
 void
 dom_changes_take_restyle_below(
-	struct dom_document *document,
 	struct dom_node *node)
 {
-	struct dom_shadow_root *shadow;
+	struct dom_document *document;
 	struct dom_node *remembered;
+	struct dom_node *at;
+	int steps;
 
 	/* The bits. */
 	node->change &= ~(DOM_CHANGED_RESTYLE_BELOW | DOM_CHANGED_RESTYLE_SUBTREE);
 
-	/* The node remembered, when it is the element or its shadow root, moves up to what is above the element. */
+	/* Nothing remembered. */
+	document = node->document;
 	remembered = document->restyle_chain;
 	if (remembered == NULL)
 		return;
-	if (remembered != node && (node->type != DOM_ELEMENT || remembered != ((struct dom_element *)node)->shadow_root)) {
-		document->restyle_chain = NULL;
+
+	/* The element (or its shadow root): the node above it. */
+	if (remembered == node || (node->type == DOM_ELEMENT && remembered == ((struct dom_element *)node)->shadow_root)) {
+		document->restyle_chain = change_above(node);
 		return;
 	}
-	if (node->parent != NULL) {
-		document->restyle_chain = node->parent;
-		return;
+
+	/* A node a few above the element keeps its bit; one not found there may be below the element. */
+	at = change_above(node);
+	for (steps = 0; at != NULL && steps < CHANGE_CHAIN_STEPS; steps++) {
+		if (at == remembered)
+			return;
+		at = change_above(at);
 	}
+	document->restyle_chain = NULL;
+}
+
+/* Whether each climb that stops at the node a document remembers checks the nodes above it (BROWSER_RESTYLE_CHAIN_VERIFY is 1), read once for the process. */
+static struct wb_once change_verifying_once = WB_ONCE_INIT;
+static int change_verifying;
+
+/* Reads whether the environment asks for the check, once. */
+static void
+change_chain_verifying_read(
+	void *argument)
+{
+	const char *value;
+
+	UNUSED_PARAMETER(argument);
+	value = getenv("BROWSER_RESTYLE_CHAIN_VERIFY");
+	change_verifying = value != NULL && strcmp(value, "1") == 0;
+}
+
+/* Tells whether a climb that stops at the node a document remembers checks the nodes above it (BROWSER_RESTYLE_CHAIN_VERIFY is 1). */
+static int
+change_chain_verifying(void)
+{
+	wb_once_run(&change_verifying_once, change_chain_verifying_read, NULL);
+	return change_verifying;
+}
+
+/* Checks that the node a document remembers and every node above it have the restyle bit below, up to the document; stops when one does not. */
+static void
+change_chain_verify(
+	const struct dom_document *document,
+	const struct dom_node *chain)
+{
+	const struct dom_node *at;
+	unsigned steps;
+
+	steps = 0;
+	for (at = chain; at != NULL; at = change_above(at)) {
+		if ((at->change & DOM_CHANGED_RESTYLE_BELOW) == 0U) {
+			fprintf(stderr, "restyle-chain: the node %u above the one remembered has no restyle bit below\n", steps);
+			abort();
+		}
+		if (at == &document->node)
+			return;
+		steps++;
+	}
+	fprintf(stderr, "restyle-chain: the node remembered is out of the document\n");
+	abort();
+}
+
+/* The node above a node, as the restyle bits are climbed: its parent, or at the root of a shadow tree its host (NULL at the top). */
+static struct dom_node *
+change_above(
+	const struct dom_node *node)
+{
+	struct dom_shadow_root *shadow;
+
+	if (node->parent != NULL)
+		return node->parent;
 	shadow = dom_shadow_of(node);
-	document->restyle_chain = shadow != NULL && shadow->host != NULL ? &shadow->host->node : NULL;
+	if (shadow == NULL || shadow->host == NULL)
+		return NULL;
+	return &shadow->host->node;
 }
 
 /* Tells whether a node is an element that brings a style sheet: an HTML style or link, or an SVG style. */
@@ -1202,9 +1312,13 @@ change_clear_subtree(
 	for (;;) {
 		bits = node->change;
 		node->change = 0U;
+		change_recount(node, bits);
 
 		/* Below it, when something there has bits. */
 		if ((bits & (DOM_CHANGED_STYLE_BELOW | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT_BELOW | DOM_CHANGED_RESTYLE_BELOW)) != 0U && node->first_child != NULL) {
+			/* Its children's bits all go: so do its counts of them. */
+			node->changed_style = 0U;
+			node->changed_layout = 0U;
 			node = node->first_child;
 			continue;
 		}
@@ -1220,4 +1334,64 @@ change_clear_subtree(
 			node = node->parent;
 		}
 	}
+}
+
+/* Counts a child just linked under its parent (it may come with bits) in the parent's counts of children with bits. */
+void
+dom_changes_linked(
+	struct dom_node *child)
+{
+	change_count(child->parent, child->change, 1);
+}
+
+/* Takes a child about to be unlinked from its parent out of the parent's counts of children with bits. */
+void
+dom_changes_unlinking(
+	struct dom_node *child)
+{
+	change_count(child->parent, child->change, 0);
+}
+
+/* Tells a node's parent that the node came to have bits of a kind (style, or layout and paint) or lost them, from was to what it has now. */
+static void
+change_recount(
+	struct dom_node *node,
+	unsigned was)
+{
+	unsigned now;
+
+	now = node->change;
+	if (((was & CHANGE_STYLE_KIND) != 0U) != ((now & CHANGE_STYLE_KIND) != 0U))
+		change_count(node->parent, CHANGE_STYLE_KIND, (now & CHANGE_STYLE_KIND) != 0U);
+	if (((was & CHANGE_LAYOUT_KIND) != 0U) != ((now & CHANGE_LAYOUT_KIND) != 0U))
+		change_count(node->parent, CHANGE_LAYOUT_KIND, (now & CHANGE_LAYOUT_KIND) != 0U);
+}
+
+/* Counts a child with bits (of the kinds in bits) in its parent's counts, or takes it out of them. */
+static void
+change_count(
+	struct dom_node *parent,
+	unsigned bits,
+	int up)
+{
+	if (parent == NULL)
+		return;
+	if ((bits & CHANGE_STYLE_KIND) != 0U)
+		change_count_step(&parent->changed_style, up);
+	if ((bits & CHANGE_LAYOUT_KIND) != 0U)
+		change_count_step(&parent->changed_layout, up);
+}
+
+/* One more child with bits, or one fewer; a count that reached DOM_CHANGED_UNCOUNTED stays there. */
+static void
+change_count_step(
+	uint16_t *count,
+	int up)
+{
+	if (*count == DOM_CHANGED_UNCOUNTED)
+		return;
+	if (up)
+		(*count)++;
+	else if (*count != 0U)
+		(*count)--;
 }

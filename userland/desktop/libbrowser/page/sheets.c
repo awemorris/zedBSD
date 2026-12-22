@@ -1362,12 +1362,14 @@ sheets_resolve_url(
 	if (error == 0 && page_url_blank(wb_buffer_string(&text)))
 		error = EINVAL;
 
-	/* A fragment alone (after the spaces and controls the URL parser skips) keeps the location's query. */
+	/* A fragment alone stays as written, for the reference to name an element of the document (a file location would lose it); an empty URL keeps the location's query. */
 	if (error == 0) {
 		lead = 0;
 		while (lead < text.length && (unsigned char)text.data[lead] <= 0x20U)
 			lead++;
-		if (lead == text.length || text.data[lead] == '#')
+		if (lead < text.length && text.data[lead] == '#')
+			error = EINVAL;
+		else if (lead == text.length)
 			resolving->fragment = 1;
 	}
 	if (error == 0)

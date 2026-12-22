@@ -314,6 +314,9 @@ struct dom_node {
 	uint32_t flags;	/* DOM_NODE_* */
 	/* What changed under the node since the style and layout last read it (DOM_CHANGED_*, change.c). */
 	uint32_t change;
+	/* How many children have style bits, and how many have layout or paint bits (change.c); DOM_CHANGED_UNCOUNTED: too many to count. */
+	uint16_t changed_style;
+	uint16_t changed_layout;
 	struct dom_document *document;
 	struct dom_node *parent;
 	struct dom_node *first_child;
@@ -454,7 +457,7 @@ struct dom_element {
 	uint16_t ns;
 	uint16_t tag;
 	uint32_t created;
-	/* The pass of the transition events of the last layout that had a box for the element (0 for none). */
+	/* The pass of the transition events of the last layout that showed the element: a box for it, or one below it when it is of display: contents (0 for none). */
 	uint32_t transition_box_pass;
 	/* Whether the element went out of the document since a layout last named its animation (named again, the animation starts anew). */
 	uint8_t animation_left;
@@ -822,8 +825,9 @@ struct dom_document {
 	/*
 	 * A node in the document's tree that has DOM_CHANGED_RESTYLE_BELOW, as every node above it has (through the hosts of
 	 * the shadow trees it is in), or NULL: marking a node for the walk that brings styles current stops climbing there
-	 * (change.c).  It is forgotten at every change of the document and when the walk takes the bit from it or above it;
-	 * it does not keep the node alive (a node in the tree is kept by the tree).
+	 * (change.c).  It is forgotten at every change of the document; when the walk takes the bit from it, the node above it
+	 * is remembered instead, and when the walk takes the bit from another node it stays only if it is found a few nodes
+	 * above that one.  It does not keep the node alive (a node in the tree is kept by the tree).
 	 */
 	struct dom_node *restyle_chain;
 	/*
@@ -945,11 +949,14 @@ struct dom_element *dom_fragment_host(const struct dom_node *node);
 /* The element's kept style is stale or not kept yet: the walk that brings styles current computes it (it is not a style bit: the style pass leaves it). The BELOW bit says there is one below. */
 #define DOM_CHANGED_RESTYLE		0x100U
 #define DOM_CHANGED_RESTYLE_BELOW	0x200U
-/* Every element below the node may have a stale kept style without a mark of its own: the walk goes to all of them. */
+/* Every element below the node may have a stale kept style without a mark of its own: the walk goes to all of them (the node itself may be current before the walk, a style read earlier having computed it, so what is computed on the way down is not enough to reach them). */
 #define DOM_CHANGED_RESTYLE_SUBTREE	0x400U
 
 /* The bits a style pass takes (and the ones that mean a node itself needs its style computed again). */
 #define DOM_CHANGED_STYLE_BITS		(DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS)
+
+/* A node's count of children with bits that went past what it holds: the children are all looked at. */
+#define DOM_CHANGED_UNCOUNTED		0xFFFFU
 
 /* How many changes a document records before it stops telling them apart and asks for a full style and layout. */
 #define DOM_CHANGE_LIMIT		10000U
@@ -1028,8 +1035,11 @@ void dom_changes_mark_restyle(struct dom_node *node);
 void dom_changes_mark_restyle_tree(struct dom_node *node);
 /* Marks the element children of a node (an element, a shadow root, or a shadow host's light tree), and the ancestors above them once. */
 void dom_changes_mark_restyle_children(struct dom_node *node);
-/* Takes DOM_CHANGED_RESTYLE_BELOW and DOM_CHANGED_RESTYLE_SUBTREE from an element of the document's tree that the walk that brings styles current goes into (or past). */
-void dom_changes_take_restyle_below(struct dom_document *document, struct dom_node *node);
+/* Takes DOM_CHANGED_RESTYLE_BELOW and DOM_CHANGED_RESTYLE_SUBTREE from an element of its document's tree that the walk that brings styles current goes into (or past). */
+void dom_changes_take_restyle_below(struct dom_node *node);
+/* Counts a child just linked under its parent in the parent's counts of children with bits, or takes one about to be unlinked out of them (change.c). */
+void dom_changes_linked(struct dom_node *child);
+void dom_changes_unlinking(struct dom_node *child);
 
 /* Shadow trees (shadow.c). */
 struct dom_shadow_root *dom_shadow_attach(struct dom_element *host, int closed, int delegates_focus);

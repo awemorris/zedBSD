@@ -46,6 +46,10 @@ static int media_element_has_attribute(const struct page_media *media, const cha
 static int media_element_choose(const struct page_media *media, struct wb_buffer *text);
 static void media_element_select_begin(struct page_media *media);
 static void media_element_select_resource(struct page_media *media, const char *text, size_t length);
+static struct dom_node *media_element_after_pointer(const struct page_media *media);
+static int media_element_is_source(const struct dom_node *node);
+static void media_element_select_child(struct page_media *media);
+static void media_element_queue_at(struct page_media *media, struct dom_element *target, const char *type);
 static int media_element_is_video(const struct page_media *media);
 static void media_element_timeupdate(struct page_media *media);
 static void media_element_playing(struct page_media *media);
@@ -119,6 +123,10 @@ media_element_load(
 
 	/* A choice not yet made is dropped, and the fetches of the one before are told apart. */
 	media->select_pending = 0;
+	media->select_next = 0;
+	media->select_waiting = 0;
+	media->select_pointer = NULL;
+	media->select_mode = ELEMENT_SELECT_NONE;
 	media->load_serial++;
 
 	/* A load that was under way is aborted. */
@@ -191,6 +199,16 @@ media_element_resume(
 {
 	int wanted;
 
+	/* An element whose <source> children all failed goes on when one is now after the last it passed. */
+	if (media->select_waiting) {
+		if (media_element_after_pointer(media) == NULL)
+			return;
+		media->select_waiting = 0;
+		media->network_state = BIND_MEDIA_NETWORK_LOADING;
+		media->select_next = 1;
+		return;
+	}
+
 	/* Only an element with nothing loaded and no choice made. */
 	if (media->network_state != BIND_MEDIA_NETWORK_EMPTY || media->select_pending)
 		return;
@@ -234,6 +252,13 @@ media_element_select_run(
 	struct wb_buffer text;
 	int mode;
 
+	/* After a <source> child failed: the next one, at this stable state. */
+	if (media->select_next) {
+		media->select_next = 0;
+		media_element_select_child(media);
+		return;
+	}
+
 	/* Only a choice that was asked for. */
 	if (!media->select_pending)
 		return;
@@ -249,8 +274,17 @@ media_element_select_run(
 	}
 
 	/* Loading begins. */
+	media->select_mode = mode;
 	media->network_state = BIND_MEDIA_NETWORK_LOADING;
 	media_element_queue(media, "loadstart");
+
+	/* The <source> children are tried one by one from the first. */
+	if (mode == ELEMENT_SELECT_CHILDREN) {
+		wb_buffer_release(&text);
+		media->select_pointer = NULL;
+		media_element_select_child(media);
+		return;
+	}
 
 	/* A srcObject is a MediaSource or nothing this element can play. */
 	if (mode == ELEMENT_SELECT_OBJECT) {
@@ -259,7 +293,7 @@ media_element_select_run(
 		return;
 	}
 
-	/* A URL: from the src attribute or from the first <source> child. */
+	/* A URL: from the src attribute. */
 	media_element_select_resource(media, wb_buffer_string(&text), text.length);
 	wb_buffer_release(&text);
 }
@@ -425,13 +459,8 @@ media_element_queue(
 	struct page_media *media,
 	const char *type)
 {
-	struct bind_window *window;
-
-	/* A page without scripts has nobody to tell. */
-	window = media_window(media);
-	if (window == NULL)
-		return;
-	(void)bind_media_notify(window, media->element, BIND_MEDIA_NOTIFY_EVENT, type, NULL);
+	/* At the element itself. */
+	media_element_queue_at(media, media->element, type);
 }
 
 /*
@@ -468,6 +497,17 @@ media_element_fail(
 	/* Only the first failure of a load counts. */
 	if (media->error != 0)
 		return;
+
+	/* A <source> child failed before the metadata: the error is the child's, and the next child is looked for at the stable state (the element has no error). */
+	if (media->select_mode == ELEMENT_SELECT_CHILDREN && media->ready_state == BIND_MEDIA_HAVE_NOTHING) {
+		if (media->select_next || media->select_waiting)
+			return;
+		media_engine_stop(media);
+		if (media->select_pointer != NULL && media_element_is_source(media->select_pointer))
+			media_element_queue_at(media, (struct dom_element *)media->select_pointer, "error");
+		media->select_next = 1;
+		return;
+	}
 
 	/* The reason, kept for MediaError.message. */
 	copy = strdup(message);
@@ -637,6 +677,10 @@ media_element_network(
 
 	/* The time, for the pace of the progress events. */
 	now = (double)wb_os_monotonic_ns() / 1000000000.0;
+
+	/* The fetching of a <source> child that failed tells nothing. */
+	if (media->select_next || media->select_waiting)
+		return;
 
 	/* A request went out: an idle element loads again (no event). */
 	if (what == MEDIA_NET_SENT) {
@@ -879,21 +923,16 @@ media_element_has_attribute(
 
 /*
  * Finds what the resource selection would load: the srcObject, the src
- * attribute, or the first <source> child with a src whose type can be
- * played; text gets the attribute's value.  Returns ELEMENT_SELECT_*.
+ * attribute, or the <source> children; text gets the src attribute's
+ * value.  Returns ELEMENT_SELECT_*.
  */
 static int
 media_element_choose(
 	const struct page_media *media,
 	struct wb_buffer *text)
 {
-	const struct dom_element *child_element;
 	const struct dom_node *child;
-	struct wb_buffer type;
-	unsigned answer;
-	unsigned kinds;
 	int found;
-	int error;
 
 	/* A srcObject comes first. */
 	if (media->object)
@@ -904,29 +943,12 @@ media_element_choose(
 	if (found)
 		return ELEMENT_SELECT_ATTRIBUTE;
 
-	/* Then the first <source> child that has a src and a type that can be played. */
+	/* Then any <source> child (each is tried in turn, and one that cannot be played fails with its own error). */
 	for (child = media->element->node.first_child; child != NULL; child = child->next) {
-		if (child->type != DOM_ELEMENT)
-			continue;
-		child_element = (const struct dom_element *)child;
-		if (child_element->ns != DOM_NS_HTML || child_element->tag != DOM_TAG_SOURCE)
-			continue;
-		found = media_attribute(media->page, child_element, "src", text);
-		if (!found)
-			continue;
-
-		/* A type the browser cannot play passes the candidate over. */
-		wb_buffer_init(&type);
-		found = media_attribute(media->page, child_element, "type", &type);
-		if (found && type.length > 0U) {
-			error = wb_media_type_check(wb_buffer_string(&type), type.length, MEDIA_TYPE_PLAY, &answer, &kinds);
-			wb_buffer_release(&type);
-			if (error != 0 || answer == MEDIA_TYPE_NO)
-				continue;
-		} else {
-			wb_buffer_release(&type);
+		if (media_element_is_source(child)) {
+			wb_buffer_clear(text);
+			return ELEMENT_SELECT_CHILDREN;
 		}
-		return ELEMENT_SELECT_CHILDREN;
 	}
 
 	/* Nothing to load. */
@@ -1004,6 +1026,7 @@ media_element_select_resource(
 		}
 
 		/* The MediaSource was attached: the blob URL is the current source, and the element stays loading until the stream ends. */
+		free(media->current_src);
 		media->current_src = strdup(wb_buffer_string(&location));
 		wb_buffer_release(&location);
 		if (media->current_src == NULL)
@@ -1012,6 +1035,7 @@ media_element_select_resource(
 	}
 
 	/* The location is the current source, and its fetching starts. */
+	free(media->current_src);
 	media->current_src = strdup(wb_buffer_string(&location));
 	wb_buffer_release(&location);
 	if (media->current_src == NULL) {
@@ -1021,6 +1045,122 @@ media_element_select_resource(
 	error = media_fetch_start(media, media->current_src);
 	if (error != 0)
 		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
+}
+
+/*
+ * The child after the one the choice last passed: the first child before
+ * any, or when the one passed is no longer a child of the element.
+ */
+static struct dom_node *
+media_element_after_pointer(
+	const struct page_media *media)
+{
+	/* From the start. */
+	if (media->select_pointer == NULL || media->select_pointer->parent != &media->element->node)
+		return media->element->node.first_child;
+	return media->select_pointer->next;
+}
+
+/* Tells whether a node is an HTML <source> element. */
+static int
+media_element_is_source(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	/* An element of HTML's namespace with the tag. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_SOURCE)
+		return 0;
+	return 1;
+}
+
+/*
+ * Tries the <source> children after the one last passed: a child without
+ * a src, with an empty one, or with a type that cannot be played fails at
+ * once (its error event) and the next is taken; the first other one is
+ * loaded.  When none is left the element waits for one to be inserted.
+ */
+static void
+media_element_select_child(
+	struct page_media *media)
+{
+	struct dom_element *candidate;
+	struct dom_node *node;
+	struct wb_buffer text;
+	struct wb_buffer type;
+	unsigned answer;
+	unsigned kinds;
+	int found;
+	int error;
+
+	/* What the candidate before had begun is given up. */
+	if (media->mse != NULL)
+		media_mse_detach(media);
+	media_engine_stop(media);
+	media_fetch_clear(media);
+	media->network_state = BIND_MEDIA_NETWORK_LOADING;
+
+	/* Each child after the pointer, the pointer passing it. */
+	for (;;) {
+		node = media_element_after_pointer(media);
+		if (node == NULL)
+			break;
+		media->select_pointer = node;
+		if (!media_element_is_source(node))
+			continue;
+		candidate = (struct dom_element *)node;
+
+		/* A src that is there and not empty. */
+		wb_buffer_init(&text);
+		found = media_attribute(media->page, candidate, "src", &text);
+		if (!found || text.length == 0U) {
+			wb_buffer_release(&text);
+			media_element_queue_at(media, candidate, "error");
+			continue;
+		}
+
+		/* A type that can be played, when one is given. */
+		wb_buffer_init(&type);
+		found = media_attribute(media->page, candidate, "type", &type);
+		error = 0;
+		answer = MEDIA_TYPE_MAYBE;
+		if (found && type.length > 0U)
+			error = wb_media_type_check(wb_buffer_string(&type), type.length, MEDIA_TYPE_PLAY, &answer, &kinds);
+		wb_buffer_release(&type);
+		if (error != 0 || answer == MEDIA_TYPE_NO) {
+			wb_buffer_release(&text);
+			media_element_queue_at(media, candidate, "error");
+			continue;
+		}
+
+		/* The candidate is loaded (a failure of it comes back to media_element_fail). */
+		media_element_select_resource(media, wb_buffer_string(&text), text.length);
+		wb_buffer_release(&text);
+		return;
+	}
+
+	/* None is left: the element waits for a <source> child inserted after the last one. */
+	media->network_state = BIND_MEDIA_NETWORK_NO_SOURCE;
+	media->select_waiting = 1;
+}
+
+/* Queues an event of a type at an element: the media element or one of its <source> children (a media event does not bubble). */
+static void
+media_element_queue_at(
+	struct page_media *media,
+	struct dom_element *target,
+	const char *type)
+{
+	struct bind_window *window;
+
+	/* A page without scripts has nobody to tell. */
+	window = media_window(media);
+	if (window == NULL)
+		return;
+	(void)bind_media_notify(window, target, BIND_MEDIA_NOTIFY_EVENT, type, NULL);
 }
 
 /* Tells whether the element is a <video>. */

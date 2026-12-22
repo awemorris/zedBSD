@@ -30,6 +30,7 @@
 #include <mmreg.h>
 #include <ksmedia.h>
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,16 +84,18 @@ struct audio_device {
 
 /*
  * The watch of the default device: what is told of a change.  It is
- * called by the system on threads of its own, so it only sets the mark and
- * signals the pump, which does the rest.  The reference counts are kept
- * and never free it; audio_watcher_stop does.
+ * called by the system on threads of its own, so it only sets its mark and
+ * signals the pump, which does the rest.  The system may hold references
+ * (and be in a call) after the watch is stopped, so the record goes with
+ * the last reference, and it keeps nothing of the stream: the mark is its
+ * own and wake is its own handle of the pump's event.
  */
 struct audio_watcher {
 	IMMNotificationClient notify;
 	IMMDeviceEnumerator *enumerator;
-	LONG references;
+	volatile LONG references;
 	HANDLE wake;
-	volatile LONG *mark;
+	volatile LONG mark;
 };
 
 static unsigned wasapi_open(const struct audio_device_format *format, struct audio_device **device);
@@ -153,26 +156,30 @@ const struct audio_device_ops audio_wasapi_ops = {
  */
 struct audio_watcher *
 audio_watcher_start(
-	HANDLE wake,
-	volatile LONG *mark)
+	HANDLE wake)
 {
 	struct audio_watcher *watcher;
 	HRESULT result;
+	BOOL duplicated;
 
 	/* The record, which the system's calls reach. */
 	watcher = calloc(1, sizeof(*watcher));
 	if (watcher == NULL)
 		return NULL;
 
-	/* What the calls do: set the mark and signal the pump. */
+	/* What the calls do: set the mark and signal the pump, through a handle of the record's own (the stream may go first). */
 	watcher->notify.lpVtbl = &watch_vtbl;
 	watcher->references = 1;
-	watcher->wake = wake;
-	watcher->mark = mark;
+	duplicated = DuplicateHandle(GetCurrentProcess(), wake, GetCurrentProcess(), &watcher->wake, 0, FALSE, DUPLICATE_SAME_ACCESS);
+	if (!duplicated) {
+		free(watcher);
+		return NULL;
+	}
 
 	/* The device enumerator. */
 	result = CoCreateInstance(&wasapi_clsid_enumerator, NULL, CLSCTX_ALL, &wasapi_iid_enumerator, (void **)&watcher->enumerator);
 	if (FAILED(result)) {
+		(void)CloseHandle(watcher->wake);
 		free(watcher);
 		return NULL;
 	}
@@ -180,8 +187,10 @@ audio_watcher_start(
 	/* The enumerator tells the changes to the record. */
 	result = IMMDeviceEnumerator_RegisterEndpointNotificationCallback(watcher->enumerator, &watcher->notify);
 	if (FAILED(result)) {
+		/* The record goes with its last reference (the enumerator may have taken one). */
 		IMMDeviceEnumerator_Release(watcher->enumerator);
-		free(watcher);
+		watcher->enumerator = NULL;
+		(void)IMMNotificationClient_Release(&watcher->notify);
 		return NULL;
 	}
 
@@ -202,11 +211,34 @@ audio_watcher_stop(
 	if (watcher == NULL)
 		return;
 
-	/* The enumerator no longer calls the record, and then it can go. */
+	/* The enumerator no longer calls the record. */
 	result = IMMDeviceEnumerator_UnregisterEndpointNotificationCallback(watcher->enumerator, &watcher->notify);
 	(void)result;
 	IMMDeviceEnumerator_Release(watcher->enumerator);
-	free(watcher);
+	watcher->enumerator = NULL;
+
+	/* The pump's reference: the record goes with the last, which the system may still hold. */
+	(void)IMMNotificationClient_Release(&watcher->notify);
+}
+
+/*
+ * Takes the mark of a change.
+ */
+LONG
+audio_watcher_take(
+	struct audio_watcher *watcher)
+{
+	LONG mark;
+
+	/* Nothing watched. */
+	if (watcher == NULL)
+		return 0;
+
+	/* The mark, cleared. */
+	mark = InterlockedExchange(&watcher->mark, 0);
+
+	/* Succeeded: whether a change was told. */
+	return mark;
 }
 
 /*
@@ -499,9 +531,11 @@ wasapi_delay(
 		return padding;
 	}
 
-	/* What was written and the clock has not played. */
+	/* What was written and the clock has not played (a clock that stopped cannot make it more than a long holds). */
 	played = audio_math_frames_from_position(position, device->clock_frequency, device->rate);
 	held = audio_math_delay(device->device_written, played);
+	if (held > (uint64_t)LONG_MAX)
+		held = (uint64_t)LONG_MAX;
 
 	/* Succeeded: the frames held. */
 	return (long)held;
@@ -757,7 +791,7 @@ watch_query(
 	return E_NOINTERFACE;
 }
 
-/* Counts a reference (the record is never freed by them). */
+/* Counts a reference. */
 static ULONG STDMETHODCALLTYPE
 watch_add(
 	IMMNotificationClient *self)
@@ -773,7 +807,7 @@ watch_add(
 	return (ULONG)references;
 }
 
-/* Gives a reference back (the record is freed by audio_watcher_stop). */
+/* Gives a reference back; the last frees the record. */
 static ULONG STDMETHODCALLTYPE
 watch_release(
 	IMMNotificationClient *self)
@@ -784,6 +818,12 @@ watch_release(
 	/* The record the client is in. */
 	watcher = (struct audio_watcher *)self;
 	references = InterlockedDecrement(&watcher->references);
+
+	/* The last reference: the handle and the record. */
+	if (references == 0) {
+		(void)CloseHandle(watcher->wake);
+		free(watcher);
+	}
 
 	/* Succeeded: the count. */
 	return (ULONG)references;
@@ -872,6 +912,6 @@ watch_signal(
 	struct audio_watcher *watcher)
 {
 	/* The mark the pump takes, and the wake that makes it look. */
-	(void)InterlockedExchange(watcher->mark, 1);
+	(void)InterlockedExchange(&watcher->mark, 1);
 	(void)SetEvent(watcher->wake);
 }
