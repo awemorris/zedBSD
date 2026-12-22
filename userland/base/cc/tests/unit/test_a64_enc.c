@@ -169,6 +169,17 @@ static const struct a64_vector addsub_vectors[] = {
 	{ "sub x1, x2, #0xfff000", 0xD17FFC41U, "SUB: 0xFFF000 is imm12=0xFFF with sh=1: 0xd1000000 | 1<<22 | 0xFFF<<10 | 2<<5 | 1" },
 	{ "sub w1, w2, #8192", 0x51400841U, "SUB 32-bit: 8192 is imm12=2 with sh=1: 0x51000000 | 1<<22 | 2<<10 | 2<<5 | 1" },
 	{ "sub x1, x2, #7, lsl #0", 0xD1001C41U, "SUB with lsl #0: 0xd1000000 | 7<<10 | 2<<5 | 1" },
+	{ "add x1, x2, #-1", 0xD1000441U, "ADD of -1 is SUB of 1: 0xd1000000 | 1<<10 | 2<<5 | 1" },
+	{ "add w1, w2, #-4095", 0x513FFC41U, "ADD 32-bit of -4095 is SUB of 4095: 0x51000000 | 4095<<10 | 2<<5 | 1" },
+	{ "add x1, x2, #-4096", 0xD1400441U, "ADD of -4096 is SUB of 1 with sh=1: 0xd1000000 | 1<<22 | 1<<10 | 2<<5 | 1" },
+	{ "add x1, x2, #-1, lsl #12", 0xD1400441U, "ADD of -1, lsl #12 is SUB of 1 with sh=1: 0xd1000000 | 1<<22 | 1<<10 | 2<<5 | 1" },
+	{ "add sp, sp, #-16", 0xD10043FFU, "ADD of -16 is SUB of 16, sp: 0xd1000000 | 16<<10 | 31<<5 | 31" },
+	{ "sub x1, x2, #-0xfff000", 0x917FFC41U, "SUB of -0xFFF000 is ADD of 0xFFF with sh=1: 0x91000000 | 1<<22 | 0xFFF<<10 | 2<<5 | 1" },
+	{ "adds x1, x2, #-1", 0xF1000441U, "ADDS of -1 is SUBS of 1: 0xf1000000 | 1<<10 | 2<<5 | 1" },
+	{ "subs w1, wsp, #-5", 0x310017E1U, "SUBS 32-bit of -5 is ADDS of 5, wsp: 0x31000000 | 5<<10 | 31<<5 | 1" },
+	{ "cmp x2, #-1", 0xB100045FU, "CMP of -1 is CMN of 1: 0xb1000000 | 1<<10 | 2<<5 | 31" },
+	{ "cmn w2, #-4096", 0x7140045FU, "CMN 32-bit of -4096 is CMP of 1 with sh=1: 0x71000000 | 1<<22 | 1<<10 | 2<<5 | 31" },
+	{ "add x1, x2, #-0", 0x91000041U, "ADD of -0 stays ADD of 0: 0x91000000 | 0<<10 | 2<<5 | 1" },
 	{ "add x3, x4, x5, lsl #7", 0x8B051C83U, "ADD (shifted register) 64-bit, shift lsl: 0x8b000000 | 0<<22 | 5<<16 | 7<<10 | 4<<5 | 3" },
 	{ "add w3, w4, w5, lsl #5", 0x0B051483U, "ADD (shifted register) 32-bit, shift lsl: 0xb000000 | 0<<22 | 5<<16 | 5<<10 | 4<<5 | 3" },
 	{ "add x3, x4, x5, lsr #8", 0x8B452083U, "ADD (shifted register) 64-bit, shift lsr: 0x8b000000 | 1<<22 | 5<<16 | 8<<10 | 4<<5 | 3" },
@@ -278,7 +289,14 @@ static const struct a64_vector logimm_vectors[] = {
 	{ "and x0, xzr, #0xff", 0x92401FE0U, "AND (immediate): Rn=31 is the zero register: 0x92000000 | 1<<22 | 0<<16 | 7<<10 | 31<<5 | 0" },
 	{ "tst x1, #0xff", 0xF2401C3FU, "ANDS (immediate) 64-bit with Rd=31: 0xF2000000 | 1<<22 | 0<<16 | 7<<10 | 1<<5 | 31" },
 	{ "tst w1, #0xff", 0x72001C3FU, "ANDS (immediate) 32-bit with Rd=31: 0x72000000 | 0<<22 | 0<<16 | 7<<10 | 1<<5 | 31" },
-	{ "tst x3, #0x8000000000000000", 0xF241007FU, "ANDS (immediate): one 1 rotated right by 1: 0xF2000000 | 1<<22 | 1<<16 | 0<<10 | 3<<5 | 31" }
+	{ "tst x3, #0x8000000000000000", 0xF241007FU, "ANDS (immediate): one 1 rotated right by 1: 0xF2000000 | 1<<22 | 1<<16 | 0<<10 | 3<<5 | 31" },
+	{ "bic x1, x2, #0xffffffffffffff00", 0x92401C41U, "BIC of a value is AND of its complement 0xff: 0x92000000 | 1<<22 | 0<<16 | 7<<10 | 2<<5 | 1" },
+	{ "bic w1, w2, #1", 0x121F7841U, "BIC 32-bit: AND of 0xfffffffe: 0x12000000 | 0<<22 | 31<<16 | 30<<10 | 2<<5 | 1" },
+	{ "bic w1, w2, #-256", 0x12001C41U, "BIC 32-bit of -256: AND of 0xff: 0x12000000 | 0<<22 | 0<<16 | 7<<10 | 2<<5 | 1" },
+	{ "bic sp, x2, #1", 0x927FF85FU, "BIC to sp: AND of 0xfffffffffffffffe: 0x92000000 | 1<<22 | 63<<16 | 62<<10 | 2<<5 | 31" },
+	{ "bics x1, x2, #1", 0xF27FF841U, "BICS: ANDS of 0xfffffffffffffffe: 0xF2000000 | 1<<22 | 63<<16 | 62<<10 | 2<<5 | 1" },
+	{ "orn w1, w2, #0xff", 0x32185C41U, "ORN 32-bit: ORR of 0xffffff00: 0x32000000 | 0<<22 | 24<<16 | 23<<10 | 2<<5 | 1" },
+	{ "eon x1, x2, #0x5555555555555555", 0xD201F041U, "EON: EOR of 0xaaaaaaaaaaaaaaaa: 0xd2000000 | 0<<22 | 1<<16 | 60<<10 | 2<<5 | 1" }
 };
 
 /*
@@ -1582,8 +1600,9 @@ static const char *const rejected_texts[] = {
 	"add wsp, w0, wsp", "mov x0, wsp", "sxtb x0, wsp", "cset sp, eq",
 
 	/* Immediates that do not fit. */
-	"add x0, x1, #4097", "add x0, x1, #-1", "sub x0, x1, #0x1000000", "add x0, x1, #4096, lsl #12", "add x0, x1, #1, lsl #1", "add x0, x1, #1, lsl #24",
-	"add x0, x1, #1, lsr #12", "add x0, x1, #1, asr #12", "cmp x0, #4097", "cmn x0, #-1", "and x0, x1, #0", "and x0, x1, #-1", "orr x0, x1, #5", "eor w0, w1, #0x100000000",
+	"add x0, x1, #4097", "add x0, x1, #-4097", "add x0, x1, #-1, lsl #1", "add x0, x1, #-foo", "sub x0, x1, #0x1000000", "add x0, x1, #4096, lsl #12", "add x0, x1, #1, lsl #1", "add x0, x1, #1, lsl #24",
+	"add x0, x1, #1, lsr #12", "add x0, x1, #1, asr #12", "cmp x0, #4097", "cmn x0, #-4097", "bic x0, x1, #0", "bic x0, x1, #-1", "bic w0, w1, #0xffffffff", "bic w0, w1, #0x100000000",
+	"bics sp, x1, #1", "orn x0, x1, #5", "eon x0, x1, #foo", "and x0, x1, #0", "and x0, x1, #-1", "orr x0, x1, #5", "eor w0, w1, #0x100000000",
 	"tst x0, #0x1234", "movz x0, #65536", "movz x0, #-1", "movk w0, #1, lsl #32", "movn x0, #1, lsl #64", "movz x0, #1, lsl #8", "movz x0, #1, lsl #17",
 	"movz x0, #1, lsr #16", "mov x0, #0x123456", "mov x0, #0x1234567890", "mov w0, #0x100000000", "mov w0, #-0x80000001", "mov x0, #foo", "mov x0, #:lo12:foo",
 	"lsl x0, x1, #64", "lsl w0, w1, #32", "lsr x0, x1, #-1", "asr w0, w1, #32", "lsl x0, x1, #foo", "add x0, x1, x2, lsl #64", "add w0, w1, w2, lsl #32", "add x0, x1, x2, ror #1",
@@ -2231,8 +2250,8 @@ static void
 test_a64_enc_add_sub_imm(void)
 {
 	static const char *const refused[] = {
-		"add x0, x1, #4097", "sub x0, x1, #0x1000000", "add x0, x1, #-1", "add x0, x1, #4096, lsl #12", "add x0, x1, #1, lsl #1",
-		"add x0, x1, #1, lsl #24", "add x0, x1, #1, lsr #12", "cmp x0, #4097", "cmn x0, #-1", "add x0, x1, #0xfff001", "sub w0, w1, #0x1001000",
+		"add x0, x1, #4097", "sub x0, x1, #0x1000000", "add x0, x1, #-0x1000000", "add x0, x1, #-4097", "add x0, x1, #4096, lsl #12", "add x0, x1, #1, lsl #1",
+		"add x0, x1, #1, lsl #24", "add x0, x1, #1, lsr #12", "cmp x0, #4097", "cmn x0, #-4097", "add x0, x1, #0xfff001", "sub w0, w1, #0x1001000",
 		"add x0, x1, #1, lsl #12, lsl #12", "cmp x0, #1, asr #12"
 	};
 	char text[TEXT_SIZE];
@@ -2255,6 +2274,12 @@ test_a64_enc_add_sub_imm(void)
 		if (immediate != 0) {
 			sprintf(text, "add x3, x4, #0x%x", immediate << 12);
 			check_assembled_word(text, 0x91400000U | (immediate << 10) | (4U << 5) | 3U);
+
+			/* A negative immediate is the opposite instruction of its magnitude. */
+			sprintf(text, "add x3, x4, #-%u", immediate);
+			check_assembled_word(text, 0xD1000000U | (immediate << 10) | (4U << 5) | 3U);
+			sprintf(text, "cmn w4, #-0x%x", immediate << 12);
+			check_assembled_word(text, 0x71400000U | (immediate << 10) | (4U << 5) | 31U);
 		}
 	}
 
