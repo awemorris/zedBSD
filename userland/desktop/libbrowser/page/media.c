@@ -17,8 +17,9 @@
  * decoded (and an http source without a loader fetched) at once, and the
  * engine reads those bytes from memory.  Each engine's sound is a source of
  * the process's mixer, its volume the source's gain.  Each engine's wake
- * rings the page's loader (net_loader_ring), whose network thread tells the
- * view, which then follows the engines: the element's state is moved on,
+ * wakes the page's thread (page_wake: the loader's own client, or the
+ * frame's own thread), which then follows the engines (page_media_process,
+ * from the view or the frame's round): the element's state is moved on,
  * when an engine opened the video's size lays the page out again, and when
  * a picture came it is scaled into the element's bitmap (the video's own
  * size, which the layout and the painting take as an <img>'s) and the page
@@ -212,8 +213,8 @@ page_media_release(
 	/*
 	 * Each media: its fetching and engine given up (the block cache is
 	 * stopped first so that the engine's thread does not wait for the
-	 * network; the engine's thread rings the loader, so it stops before the
-	 * loader goes), then the rest.
+	 * network; the engine's thread wakes the page, so it stops before the
+	 * page and its loader go), then the rest.
 	 */
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
@@ -1487,36 +1488,40 @@ media_thread_join(
 }
 
 /*
- * Gives the wake an engine of a media calls: one that rings the page's
- * loader, so that the view hears when the engine's state changed or a
- * picture came (without a loader, none: the engine is followed when the
- * view runs for other reasons, a playing one at its pictures' times).
+ * Gives the wake an engine of a media calls: one that wakes the page's
+ * thread, so that it hears when the engine's state changed or a picture
+ * came (a page with neither a loader nor a wake of its own, none: the
+ * engine is followed when the page runs for other reasons, a playing one
+ * at its pictures' times).
  */
 static media_wake_function
 media_waker(
 	const struct page_media *media)
 {
-	/* A page without a loader has nobody to ring, but a video the presenter takes pictures from. */
-	if (media->page->loader == NULL && (media->page->video == NULL || media->layer_id == 0U))
+	/* A page with nobody to wake has none, but a video the presenter takes pictures from. */
+	if (media->page->loader == NULL && media->page->wake == NULL && (media->page->video == NULL || media->layer_id == 0U))
 		return NULL;
 
-	/* The loader's ring, and the presenter's wake. */
+	/* The page's wake, and the presenter's. */
 	return media_wake;
 }
 
-/* An engine's wake, on the engine's thread or the page's: the presenter is woken and the page's loader is rung. */
+/*
+ * An engine's wake, on the engine's thread or the page's: the presenter is
+ * woken and so is the page's thread (page_wake).  The engines end before
+ * the page goes (page_media_release), so the page outlives every call.
+ */
 static void
 media_wake(
 	void *context)
 {
 	struct page_media *media;
 
-	/* The presenter looks at the engines' pictures, and the loader tells the view. */
+	/* The presenter looks at the engines' pictures, and the page's thread follows the engines. */
 	media = context;
 	if (media->page->video != NULL && media->layer_id != 0U)
 		view_video_source_wake(media->page->video);
-	if (media->page->loader != NULL)
-		net_loader_ring(media->page->loader);
+	page_wake(media->page);
 }
 
 /*
@@ -1609,7 +1614,7 @@ media_range_prepare(
 	}
 	wb_buffer_release(&value);
 
-	/* The block cache; the engine's reads ring the page's loader when they lack a block. */
+	/* The block cache; the engine's reads wake the page's thread when they lack a block. */
 	error = media_range_create(MEDIA_RANGE_BUDGET, media_wake, media, &media->range);
 	if (error != 0) {
 		media->range = NULL;
