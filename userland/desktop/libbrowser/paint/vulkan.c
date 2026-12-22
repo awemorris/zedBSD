@@ -190,6 +190,37 @@ struct gpu_stager {
 	struct paint_video_state inner;
 };
 
+/*
+ * An image of the page in the last frame staged (gpu_replay): the item's
+ * index, its instance and the command that draws it from its texture
+ * (GPU_REPLAY_NONE: none), its picture's serial and whether it had pixels,
+ * whether it is live, what it showed (GPU_REPLAY_*), and the clip it was cut
+ * to (for a live one drawn).
+ */
+struct gpu_replay_image {
+	size_t index;
+	size_t staged;
+	size_t command;
+	uint64_t serial;
+	int pixels;
+	int live;
+	int state;
+	struct paint_clip clip;
+};
+
+/* No instance, or no command. */
+#define GPU_REPLAY_NONE		((size_t)-1)
+
+/* What a live item showed: one instance of the page, nothing (outside the target or its clips), or something drawn otherwise (inside a group drawn as a picture, or not an image item). */
+#define GPU_REPLAY_DRAWN	0
+#define GPU_REPLAY_HIDDEN	1
+#define GPU_REPLAY_HELD		2
+
+/* What an image item's instance reads (gpu_image_instance): none is made, the atlas, or a texture of its own. */
+#define GPU_IMAGE_NONE		0
+#define GPU_IMAGE_ATLAS		1
+#define GPU_IMAGE_TEXTURE	2
+
 /* What opening a group as a picture asks of the walk over the list (gpu_stage_layer). */
 #define GPU_LAYER_OPENED	0
 #define GPU_LAYER_DONE		1
@@ -230,7 +261,11 @@ static int gpu_stage_image(struct paint_gpu *gpu, struct gpu_level *level, const
 static int gpu_place(struct paint_gpu *gpu, const struct text_glyph *glyph, uint32_t *x, uint32_t *y);
 static int gpu_place_image(struct paint_gpu *gpu, const struct img_bitmap *image, uint32_t *x, uint32_t *y);
 static int gpu_place_part(struct paint_gpu *gpu, const struct img_bitmap *image, const struct paint_gpu_image *part, uint32_t *x, uint32_t *y);
-static int gpu_image_push(struct paint_gpu *gpu, struct gpu_instance *instance, const struct paint_item *item, const struct paint_clip *clip);
+static int gpu_replay(struct paint_gpu *gpu, const struct paint_list *list, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
+static int gpu_replay_note(struct paint_gpu *gpu, size_t index, const struct paint_item *item, size_t staged, const struct wb_vector *commands, size_t command, const struct paint_clip *clip);
+static void gpu_replay_finish(struct paint_gpu *gpu, const struct paint_list *list, const struct paint_scroll *scroll, VkExtent2D extent, const struct paint_video_state *video);
+static int gpu_image_instance(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip, struct gpu_instance *out, size_t *texture);
+static void gpu_image_finish(struct gpu_instance *instance, const struct paint_item *item, const struct paint_clip *clip);
 static int gpu_stage_part(struct paint_gpu *gpu, const struct paint_item *item, VkExtent2D extent, struct gpu_instance *instance, uint32_t texel_x, uint32_t texel_y, uint32_t *x, uint32_t *y);
 static int gpu_shelf(struct paint_gpu *gpu, uint32_t width, uint32_t height, uint32_t *x, uint32_t *y);
 static struct paint_gpu_slot *gpu_slot(struct paint_gpu *gpu, const uint8_t *bitmap);
@@ -283,6 +318,8 @@ paint_gpu_open(
 	wb_vector_init(&gpu->jobs, sizeof(struct paint_gpu_job));
 	wb_vector_init(&gpu->images, sizeof(struct paint_gpu_image));
 	wb_vector_init(&gpu->groups, sizeof(struct paint_gpu_group));
+	wb_vector_init(&gpu->replay_images, sizeof(struct gpu_replay_image));
+	wb_vector_init(&gpu->replay_dirty, sizeof(size_t));
 
 	/* The pass that draws into the caller's images, and the ones that divide a frame at a backdrop filter (a frame is drawn without them if they cannot be made). */
 	error = gpu_pass(gpu, final_layout);
@@ -404,6 +441,7 @@ gpu_prepare(
 	int status;
 	int fresh;
 	int grown;
+	int ready;
 	VkResult error;
 
 	/* The last frame has finished: the pictures over the budget go, and the new frame is counted. */
@@ -420,7 +458,18 @@ gpu_prepare(
 	for (count = 0; count < GPU_STAGE_COUNTS; count++)
 		counts[count] = wb_stats_get(gpu_stage_counts[count]);
 	gpu->dropped = 0U;
-	status = gpu_stage(gpu, list, text, scroll, extent, video);
+
+	/* A frame of the list the last frame staged, as it was but for its live pictures, is drawn again; any other is staged. */
+	ready = gpu->replay_valid;
+	gpu->replay_valid = 0;
+	gpu->replayed = ready && gpu_replay(gpu, list, scroll, extent, video);
+	if (gpu->replayed) {
+		status = 0;
+	} else {
+		for (count = 0; count < GPU_STAGE_COUNTS; count++)
+			wb_stats_set(gpu_stage_counts[count], counts[count]);
+		status = gpu_stage(gpu, list, text, scroll, extent, video);
+	}
 
 	/* The atlas filled up with earlier frames' glyphs: it starts over, and the frame is staged again from an empty atlas (the pictures it took are given back first). */
 	if (status == 0 && gpu->full && !fresh) {
@@ -472,6 +521,7 @@ gpu_prepare(
 	/* The instances into the buffer. */
 	if (gpu->staged.count != 0)
 		gpu_vertices(gpu);
+	gpu->vertices_current = 1;
 
 	/* The compositions of the frame's pictures. */
 	error = layer_stage(gpu);
@@ -482,6 +532,12 @@ gpu_prepare(
 	error = gpu_settle(gpu);
 	if (error != VK_SUCCESS)
 		return error;
+
+	/* What a frame of the same list may draw again: what this one drew again, or what it staged. */
+	if (gpu->replayed)
+		gpu->replay_valid = 1;
+	else
+		gpu_replay_finish(gpu, list, scroll, extent, video);
 
 	/* Succeeded: the frame can be recorded. */
 	return VK_SUCCESS;
@@ -938,6 +994,8 @@ paint_gpu_close(
 	free(gpu->levels);
 	wb_vector_release(&gpu->images);
 	wb_vector_release(&gpu->groups);
+	wb_vector_release(&gpu->replay_images);
+	wb_vector_release(&gpu->replay_dirty);
 	free(gpu->slots);
 	memset(gpu, 0, sizeof(*gpu));
 }
@@ -1486,6 +1544,7 @@ gpu_atlas(
 	gpu->atlas_pitch = (size_t)layout.rowPitch;
 	gpu->atlas_fresh = 1;
 	gpu->atlas_size = size;
+	gpu->atlas_generation++;
 
 	/* Clears it: no glyph is placed yet. */
 	for (row = 0U; row < size; row++)
@@ -1605,8 +1664,27 @@ gpu_vertices(
 	struct gpu_vertex *vertex;
 	size_t index;
 	size_t corner;
+	size_t at;
 
 	items = gpu->staged.items;
+
+	/* A frame drawn again writes only the instances it changed, when the buffer holds the others. */
+	if (gpu->replayed && gpu->vertices_current) {
+		for (index = 0; index < gpu->replay_dirty.count; index++) {
+			at = *(const size_t *)wb_vector_at(&gpu->replay_dirty, index);
+			vertex = (struct gpu_vertex *)gpu->instance_map + at * GPU_CORNERS;
+			for (corner = 0; corner < GPU_CORNERS; corner++) {
+				vertex->corner[0] = square[corner][0];
+				vertex->corner[1] = square[corner][1];
+				vertex->corner[2] = 0.0f;
+				vertex->corner[3] = 0.0f;
+				vertex->item = items[at];
+				vertex++;
+			}
+		}
+		return;
+	}
+
 	vertex = gpu->instance_map;
 	for (index = 0; index < gpu->staged.count; index++) {
 		for (corner = 0; corner < GPU_CORNERS; corner++) {
@@ -1671,6 +1749,7 @@ gpu_instances(
 
 	/* Succeeded: room for count instances. */
 	gpu->instance_capacity = count;
+	gpu->vertices_current = 0;
 	return VK_SUCCESS;
 }
 
@@ -2473,6 +2552,10 @@ retry:
 	job.layer = layer;
 	job.source = layer;
 	job.cached = cached;
+	job.key = key;
+	job.text = text;
+	job.group = index;
+	job.group_end = end;
 	job.origin_x = source_x;
 	job.origin_y = source_y;
 	job.width = (uint32_t)width;
@@ -2525,7 +2608,8 @@ retry:
 		return error;
 	}
 
-	/* Otherwise its items are staged next, in a level of their own. */
+	/* Otherwise its items are staged next, in a level of their own (a frame that draws a picture is not drawn again). */
+	gpu->replay_blocked = 1;
 	wb_stats_add(WB_STAT_GPU_LAYER_RENDERS_COUNT, 1);
 	wb_stats_add(WB_STAT_GPU_GROUP_COUNT, 1);
 	level = &stager->nested[stager->depth];
@@ -2752,9 +2836,11 @@ gpu_stage(
 	int status;
 	int apart;
 
-	/* Starts the frame's instances, commands and jobs empty. */
+	/* Starts the frame's instances, commands and jobs empty, and what a frame drawn again would need. */
 	wb_vector_clear(&gpu->staged);
 	gpu_jobs_release(gpu);
+	wb_vector_clear(&gpu->replay_images);
+	gpu->replay_blocked = 0;
 	if (video != NULL)
 		video->count = 0;
 
@@ -2866,6 +2952,7 @@ gpu_stage(
 			}
 
 			/* Drawn apart: a group of the page that holds a backdrop, or a filtered one that no picture could be had for. */
+			gpu->replay_blocked = 1;
 			skipped = 0;
 			status = gpu_stage_group(gpu, level, list, text, scroll, index, whole, extent, paint_clips_top(&level->clips), video, &skipped);
 			if (status != 0)
@@ -2888,6 +2975,7 @@ gpu_stage(
 				wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
 				continue;
 			}
+			gpu->replay_blocked = 1;
 			status = gpu_stage_backdrop(&stager, used, item_scroll, paint_clips_top(&level->clips), &outcome);
 			if (status != 0)
 				goto failed;
@@ -2915,15 +3003,20 @@ gpu_stage(
 
 		/* A video is one instance: a hole or a black rectangle. */
 		if (item->kind == PAINT_VIDEO) {
+			gpu->replay_blocked = 1;
 			status = gpu_stage_video(gpu, level, used, item_scroll, paint_clips_top(&level->clips));
 			if (status != 0)
 				goto failed;
 			continue;
 		}
 
-		/* An image is one instance. */
+		/* An image is one instance (one of the page is noted for a frame drawn again). */
 		if (item->kind == PAINT_IMAGE) {
+			whole = gpu->staged.count;
+			end = level->commands->count;
 			status = gpu_stage_image(gpu, level, used, item_scroll, level->extent, paint_clips_top(&level->clips));
+			if (status == 0 && stager.depth == 0)
+				status = gpu_replay_note(gpu, index, item, whole, level->commands, end, paint_clips_top(&level->clips));
 			if (status != 0)
 				goto failed;
 			continue;
@@ -2980,6 +3073,219 @@ gpu_span_away(
 	top = (float)(span->top - item_scroll) / (float)LAYOUT_UNIT;
 	bottom = (float)(span->bottom - item_scroll) / (float)LAYOUT_UNIT;
 	return bottom < -1.0f || top > (float)extent.height + 1.0f;
+}
+
+/*
+ * Draws the frame the last one staged again for a list of the same lineage
+ * (its items are the same but for the pictures of its live ones), at the
+ * same scroll, extent and atlas: the pictures of its groups are taken again
+ * (each must be kept as it was), the textures of its images are marked as
+ * the frame's, and each live item whose picture changed has its instance
+ * made again in its place.  Reports 1 when the frame is ready so (the
+ * instances changed are listed for the buffer), 0 when it must be staged:
+ * what the attempt took is given back.
+ */
+static int
+gpu_replay(
+	struct paint_gpu *gpu,
+	const struct paint_list *list,
+	const struct paint_scroll *scroll,
+	VkExtent2D extent,
+	struct paint_video_state *video)
+{
+	struct gpu_replay_image *entry;
+	struct paint_gpu_command *command;
+	struct paint_gpu_job *job;
+	const struct paint_item *item;
+	struct gpu_instance instance;
+	size_t index;
+	size_t layer;
+	size_t texture;
+	int cached;
+	int pixels;
+	int drawn;
+
+	/* The same lineage at the same scroll, extent and atlas. */
+	wb_vector_clear(&gpu->replay_dirty);
+	if (list->lineage == 0U || list->lineage != gpu->replay_lineage)
+		return 0;
+	if (scroll->scroll_y != gpu->replay_scroll.scroll_y || scroll->pin_scroll != gpu->replay_scroll.pin_scroll ||
+	    scroll->pins != gpu->replay_scroll.pins || scroll->pin_count != gpu->replay_scroll.pin_count)
+		return 0;
+	if (extent.width != gpu->replay_extent.width || extent.height != gpu->replay_extent.height)
+		return 0;
+	if (gpu->full || gpu->atlas_generation != gpu->replay_generation)
+		return 0;
+
+	/* The pictures of its groups, each the one kept, with the blocks of the color functions it is composed with. */
+	for (index = 0; index < gpu->jobs.count; index++) {
+		job = wb_vector_at(&gpu->jobs, index);
+		if (layer_take(gpu, job->key, job->width, job->height, job->text, &layer, &cached) != 0)
+			goto refused;
+		if (!cached || layer != job->layer)
+			goto refused;
+		wb_stats_add(WB_STAT_GPU_LAYER_HITS_COUNT, 1);
+		item = wb_vector_at(&list->items, job->group);
+		if (gpu_group_filtered(item) && layer_filters(gpu, job, item->filters, item->filter_count, item->transformed) != 0)
+			goto refused;
+	}
+
+	/* The textures of its images, each still the one drawn (a live picture that changed takes its own below). */
+	for (index = 0; index < gpu->replay_images.count; index++) {
+		entry = wb_vector_at(&gpu->replay_images, index);
+		if (entry->command == GPU_REPLAY_NONE)
+			continue;
+		item = wb_vector_at(&list->items, entry->index);
+		if (item->image->serial == entry->serial && !texture_touch(gpu, item->image))
+			goto refused;
+	}
+
+	/* Each live picture that changed: in the instance it had, or nowhere when it showed nothing. */
+	for (index = 0; index < gpu->replay_images.count; index++) {
+		entry = wb_vector_at(&gpu->replay_images, index);
+		if (!entry->live)
+			continue;
+		item = wb_vector_at(&list->items, entry->index);
+		pixels = item->image != NULL && item->image->pixels != NULL;
+		if (item->image != NULL && item->image->serial == entry->serial && pixels == entry->pixels)
+			continue;
+		if (entry->state == GPU_REPLAY_HELD || item->image == NULL || pixels != entry->pixels)
+			goto refused;
+		entry->serial = item->image->serial;
+		if (entry->state == GPU_REPLAY_HIDDEN)
+			continue;
+		drawn = gpu_image_instance(gpu, item, paint_item_scroll(scroll, item), extent, &entry->clip, &instance, &texture);
+		if (gpu->full || drawn == GPU_IMAGE_NONE || (drawn == GPU_IMAGE_TEXTURE) != (entry->command != GPU_REPLAY_NONE))
+			goto refused;
+		*(struct gpu_instance *)wb_vector_at(&gpu->staged, entry->staged) = instance;
+		if (wb_vector_push(&gpu->replay_dirty, &entry->staged) != 0)
+			goto refused;
+		if (drawn == GPU_IMAGE_TEXTURE) {
+			command = wb_vector_at(&gpu->commands, entry->command);
+			command->texture = texture;
+		}
+	}
+
+	/* Drawn again: no video in it. */
+	if (video != NULL)
+		video->count = 0;
+	wb_stats_add(WB_STAT_GPU_REPLAY_COUNT, 1);
+	return 1;
+
+refused:
+	layer_frame_reset(gpu);
+	return 0;
+}
+
+/*
+ * Notes an image of the page the frame staged (the walk staged it from
+ * instance staged on, its commands from command on) for a frame drawn
+ * again: a live one, and one drawn from a texture.  0, or ENOMEM.
+ */
+static int
+gpu_replay_note(
+	struct paint_gpu *gpu,
+	size_t index,
+	const struct paint_item *item,
+	size_t staged,
+	const struct wb_vector *commands,
+	size_t command,
+	const struct paint_clip *clip)
+{
+	struct gpu_replay_image entry;
+	const struct paint_gpu_command *last;
+
+	/* The command that draws it from its texture, if it made one (after the range before it). */
+	memset(&entry, 0, sizeof(entry));
+	entry.command = GPU_REPLAY_NONE;
+	if (commands->count > command) {
+		last = wb_vector_at(commands, commands->count - 1U);
+		if (last->kind == GPU_COMMAND_IMAGE)
+			entry.command = commands->count - 1U;
+	}
+	if (!item->live && entry.command == GPU_REPLAY_NONE)
+		return 0;
+
+	/* What it showed. */
+	entry.index = index;
+	entry.staged = gpu->staged.count > staged ? staged : GPU_REPLAY_NONE;
+	entry.serial = item->image->serial;
+	entry.pixels = item->image->pixels != NULL;
+	entry.live = item->live;
+	entry.state = entry.staged != GPU_REPLAY_NONE ? GPU_REPLAY_DRAWN : GPU_REPLAY_HIDDEN;
+	if (item->live)
+		entry.clip = *clip;
+	return wb_vector_push(&gpu->replay_images, &entry);
+}
+
+/*
+ * Keeps what the frame just staged for a frame of the same list to draw
+ * again, when it can be: the live items the walk did not meet are noted as
+ * showing nothing, or as held when a group drawn as a picture holds them or
+ * they are not image items.
+ */
+static void
+gpu_replay_finish(
+	struct paint_gpu *gpu,
+	const struct paint_list *list,
+	const struct paint_scroll *scroll,
+	VkExtent2D extent,
+	const struct paint_video_state *video)
+{
+	struct gpu_replay_image entry;
+	const struct gpu_replay_image *noted;
+	const struct paint_gpu_job *job;
+	const struct paint_item *item;
+	size_t live;
+	size_t at;
+	size_t count;
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* A list of no lineage, or a frame that drew something it cannot draw again. */
+	if (list->lineage == 0U || gpu->replay_blocked || gpu->full || gpu->dropped != 0U || (video != NULL && video->count != 0))
+		return;
+
+	/* Each live item the walk did not note (those it noted are in the order of the items). */
+	count = gpu->replay_images.count;
+	for (live = 0; live < list->live_count; live++) {
+		low = 0;
+		high = count;
+		while (low < high) {
+			middle = low + (high - low) / 2U;
+			noted = wb_vector_at(&gpu->replay_images, middle);
+			if (noted->index < list->live[live].index)
+				low = middle + 1U;
+			else
+				high = middle;
+		}
+		if (low < count && ((const struct gpu_replay_image *)wb_vector_at(&gpu->replay_images, low))->index == list->live[live].index)
+			continue;
+		item = wb_vector_at(&list->items, list->live[live].index);
+		memset(&entry, 0, sizeof(entry));
+		entry.index = list->live[live].index;
+		entry.staged = GPU_REPLAY_NONE;
+		entry.command = GPU_REPLAY_NONE;
+		entry.serial = item->image != NULL ? item->image->serial : 0U;
+		entry.pixels = item->image != NULL && item->image->pixels != NULL;
+		entry.live = 1;
+		entry.state = item->kind == PAINT_IMAGE ? GPU_REPLAY_HIDDEN : GPU_REPLAY_HELD;
+		for (at = 0; at < gpu->jobs.count && entry.state == GPU_REPLAY_HIDDEN; at++) {
+			job = wb_vector_at(&gpu->jobs, at);
+			if (entry.index > job->group && entry.index <= job->group_end)
+				entry.state = GPU_REPLAY_HELD;
+		}
+		if (wb_vector_push(&gpu->replay_images, &entry) != 0)
+			return;
+	}
+
+	/* Succeeded: a frame of the list at this scroll, extent and atlas may be drawn again. */
+	gpu->replay_lineage = list->lineage;
+	gpu->replay_scroll = *scroll;
+	gpu->replay_extent = extent;
+	gpu->replay_generation = gpu->atlas_generation;
+	gpu->replay_valid = 1;
 }
 
 /* Hashes pixels: 64-bit FNV-1a over each pixel as one word. */
@@ -3560,21 +3866,56 @@ gpu_stage_image(
 	const struct paint_clip *clip)
 {
 	struct gpu_instance instance;
+	size_t texture;
+	int drawn;
+	int error;
+
+	/* Its instance, if it draws anything. */
+	drawn = gpu_image_instance(gpu, item, scroll_y, extent, clip, &instance, &texture);
+	if (drawn == GPU_IMAGE_NONE)
+		return 0;
+	error = wb_vector_push(&gpu->staged, &instance);
+	if (error != 0)
+		return error;
+
+	/* One drawn from a texture of its own is a command of its own. */
+	if (drawn == GPU_IMAGE_TEXTURE)
+		return gpu_level_texture(level, gpu->staged.count - 1U, texture);
+
+	/* Succeeded: the image is staged. */
+	return 0;
+}
+
+/*
+ * Makes the instance of an image item (the part of an image larger than the
+ * atlas that it shows is placed there): GPU_IMAGE_NONE when it draws
+ * nothing (or does not fit the atlas), GPU_IMAGE_ATLAS when it reads the
+ * atlas, GPU_IMAGE_TEXTURE when it reads the texture at *texture.
+ */
+static int
+gpu_image_instance(
+	struct paint_gpu *gpu,
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	VkExtent2D extent,
+	const struct paint_clip *clip,
+	struct gpu_instance *out,
+	size_t *texture)
+{
+	struct gpu_instance instance;
 	uint32_t atlas_x;
 	uint32_t atlas_y;
 	uint32_t texel_x;
 	uint32_t texel_y;
 	uint32_t texture_width;
 	uint32_t texture_height;
-	size_t texture;
 	int texel_width;
 	int texel_height;
 	int placed;
-	int error;
 
 	/* The stand-in of a video has no pixels for the atlas. */
 	if (item->image->pixels == NULL)
-		return 0;
+		return GPU_IMAGE_NONE;
 
 	/* The texels stretched over the item: the whole image, or the rectangle of it the item names. */
 	texel_x = 0U;
@@ -3613,23 +3954,22 @@ gpu_stage_image(
 	if (instance.rect[3] > clip->bottom)
 		instance.rect[3] = clip->bottom;
 	if (instance.rect[2] <= instance.rect[0] || instance.rect[3] <= instance.rect[1])
-		return 0;
+		return GPU_IMAGE_NONE;
 
 	/* An image above or below the target draws nothing. */
 	if (instance.rect[3] <= 0.0f || instance.rect[1] >= (float)extent.height)
-		return 0;
+		return GPU_IMAGE_NONE;
 
 	/* A large image is drawn from a texture of its own: the shader reads the rectangle of texels from its first, in a texture of the size it is told. */
-	if (texture_wanted(gpu, item->image) && texture_take(gpu, item->image, &texture)) {
-		texture_size(gpu, texture, &texture_width, &texture_height);
+	if (texture_wanted(gpu, item->image) && texture_take(gpu, item->image, texture)) {
+		texture_size(gpu, *texture, &texture_width, &texture_height);
 		instance.atlas[0] = (float)texel_x;
 		instance.atlas[1] = (float)texel_y;
 		instance.texels[2] = (float)texture_width;
 		instance.texels[3] = (float)texture_height;
-		error = gpu_image_push(gpu, &instance, item, clip);
-		if (error != 0)
-			return error;
-		return gpu_level_texture(level, gpu->staged.count - 1U, texture);
+		gpu_image_finish(&instance, item, clip);
+		*out = instance;
+		return GPU_IMAGE_TEXTURE;
 	}
 
 	/*
@@ -3645,22 +3985,21 @@ gpu_stage_image(
 		atlas_y += texel_y;
 	}
 	if (!placed)
-		return 0;
+		return GPU_IMAGE_NONE;
 	instance.atlas[0] = (float)atlas_x;
 	instance.atlas[1] = (float)atlas_y;
-	return gpu_image_push(gpu, &instance, item, clip);
+	gpu_image_finish(&instance, item, clip);
+	*out = instance;
+	return GPU_IMAGE_ATLAS;
 }
 
-/* Completes an image's instance (its place and texels are set) with its kind, alpha, tint and rounded clip, and adds it to the frame's. */
-static int
-gpu_image_push(
-	struct paint_gpu *gpu,
+/* Completes an image's instance (its place and texels are set) with its kind, alpha, tint and rounded clip. */
+static void
+gpu_image_finish(
 	struct gpu_instance *instance,
 	const struct paint_item *item,
 	const struct paint_clip *clip)
 {
-	int error;
-
 	instance->atlas[2] = GPU_KIND_IMAGE;
 
 	/* The image's alpha scales its texels'; a mask's texels cover the item's color. */
@@ -3670,14 +4009,6 @@ gpu_image_push(
 		instance->atlas[3] = 1.0f;
 	}
 	gpu_round(instance, clip);
-
-	/* Adds it. */
-	error = wb_vector_push(&gpu->staged, instance);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the image is staged. */
-	return 0;
 }
 
 /*
@@ -3996,6 +4327,7 @@ gpu_atlas_reset(
 	gpu->shelf_y = 0U;
 	gpu->shelf_height = 0U;
 	gpu->full = 0;
+	gpu->atlas_generation++;
 	wb_stats_add(WB_STAT_GPU_ATLAS_RESETS_COUNT, 1);
 }
 
