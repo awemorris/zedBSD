@@ -4054,14 +4054,21 @@ cascade_compute(
 	}
 
 	/* currentcolor becomes the color, the one the animations left: in the border colors, the background color and the outline's color. */
+	style->current_colors = 0U;
 	for (side = 0; side < 4; side++) {
-		if (style->border_color[side] == CSS_CURRENT_COLOR)
+		if (style->border_color[side] == CSS_CURRENT_COLOR) {
 			style->border_color[side] = style->color;
+			style->current_colors |= 1U << side;
+		}
 	}
-	if (style->background_color == CSS_CURRENT_COLOR)
+	if (style->background_color == CSS_CURRENT_COLOR) {
 		style->background_color = style->color;
-	if (style->outline_color == CSS_CURRENT_COLOR)
+		style->current_colors |= 1U << 4;
+	}
+	if (style->outline_color == CSS_CURRENT_COLOR) {
 		style->outline_color = style->color;
+		style->current_colors |= 1U << 5;
+	}
 
 	/* And in a gradient stop's color. */
 	if (style->stop_color == CSS_CURRENT_COLOR)
@@ -16641,10 +16648,13 @@ cascade_effects_color(
 	int count;
 	int index;
 	int pass;
-	int wants;
+	unsigned wants;
 	int error;
 
-	/* The filters, then the backdrop filters. */
+	/* The filters, then the backdrop filters (which items were currentcolor is kept). */
+	style->current_filters = 0U;
+	style->current_backdrops = 0U;
+	style->current_shadows = 0U;
 	for (pass = 0; pass < 2; pass++) {
 		list = pass == 0 ? style->filters : style->backdrop_filters;
 		count = pass == 0 ? style->filter_count : style->backdrop_filter_count;
@@ -16652,12 +16662,16 @@ cascade_effects_color(
 			count = CSS_FILTERS;
 
 		/* A list with no drop shadow of currentcolor stays the value it is. */
-		wants = 0;
+		wants = 0U;
 		for (index = 0; list != NULL && index < count; index++) {
 			if (list[index].kind == CSS_FILTER_DROP_SHADOW && list[index].color == CSS_CURRENT_COLOR)
-				wants = 1;
+				wants |= 1U << index;
 		}
-		if (!wants)
+		if (pass == 0)
+			style->current_filters = wants;
+		else
+			style->current_backdrops = wants;
+		if (wants == 0U)
 			continue;
 
 		/* The color in, and the list as a shared value; with no memory for it the style keeps the mark. */
@@ -16679,12 +16693,13 @@ cascade_effects_color(
 	count = style->shadow_count;
 	if (count > CSS_SHADOWS)
 		count = CSS_SHADOWS;
-	wants = 0;
+	wants = 0U;
 	for (index = 0; style->shadows != NULL && index < count; index++) {
 		if (style->shadows[index].color == CSS_CURRENT_COLOR)
-			wants = 1;
+			wants |= 1U << index;
 	}
-	if (!wants)
+	style->current_shadows = wants;
+	if (wants == 0U)
 		return;
 	memset(fixed_shadows, 0, sizeof(fixed_shadows));
 	memcpy(fixed_shadows, style->shadows, (size_t)count * sizeof(fixed_shadows[0]));

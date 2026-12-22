@@ -1439,6 +1439,15 @@ struct css_style {
 	float border_width_cascaded[4];
 	int border_style[4];
 	uint32_t border_color[4];
+	/*
+	 * The colors that were currentcolor before the cascade put the color in (a transition compares the keyword, not the color):
+	 * bits 0 to 3 the border sides, bit 4 the background color, bit 5 the outline's color; then bit n of each list, its n-th
+	 * item's color (the box shadows, the filters' drop shadows, the backdrop filters' drop shadows).
+	 */
+	unsigned current_colors;
+	unsigned current_shadows;
+	unsigned current_filters;
+	unsigned current_backdrops;
 
 	/* The colors. */
 	uint32_t color;

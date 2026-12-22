@@ -305,6 +305,8 @@ static int computed_overflow_axis(int own, int other);
 static PORTABLE_THREAD_LOCAL float computed_zoom = 1.0f;
 /* The element whose style is being written (its attributes fill attr() in content); NULL when no element is known.  Each thread's own. */
 static PORTABLE_THREAD_LOCAL const struct dom_element *computed_owner;
+/* Whether the text being written is a transition's key: a color that was currentcolor is written as the keyword.  Each thread's own. */
+static PORTABLE_THREAD_LOCAL int computed_keying;
 
 static int computed_logical_property(const struct css_style *style, int property);
 static int computed_write_radius(const struct css_style *style, int index, struct wb_units *out);
@@ -352,6 +354,7 @@ static int computed_length(const struct css_length *length, struct wb_units *out
 static int computed_pixels(double value, struct wb_units *out);
 static int computed_number(double value, struct wb_units *out);
 static int computed_color(uint32_t color, struct wb_units *out);
+static int computed_keyed_color(uint32_t color, int current, struct wb_units *out);
 static int computed_paint(int kind, uint32_t color, uint32_t current, struct wb_units *out);
 static int computed_ascii(const char *ascii, struct wb_units *out);
 static int computed_animation_list(const struct css_style *style, int property, struct wb_units *out);
@@ -363,7 +366,7 @@ static int computed_transition(const struct css_style *style, struct wb_units *o
 static int computed_text_shadow(const struct css_style *style, struct wb_units *out);
 static int computed_box_shadow(const struct css_style *style, struct wb_units *out);
 static int computed_backdrop_filter(const struct css_style *style, struct wb_units *out);
-static int computed_filter_list(const struct css_filter *filters, int count, struct wb_units *out);
+static int computed_filter_list(const struct css_filter *filters, int count, unsigned current, struct wb_units *out);
 
 /* The state of a computed declaration, which marks its element's object. */
 static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL, 0 };
@@ -3162,6 +3165,19 @@ computed_hash_length(
 	return computed_hash_bytes(hash, &length->offset, sizeof(length->offset));
 }
 
+/* Mixes a color that may be currentcolor into a hash: the keyword whatever the color is, or the color. */
+static uint64_t
+computed_hash_color(
+	uint64_t hash,
+	uint32_t color,
+	int current)
+{
+	hash = computed_hash_bytes(hash, &current, sizeof(current));
+	if (!current)
+		hash = computed_hash_bytes(hash, &color, sizeof(color));
+	return hash;
+}
+
 /*
  * Hashes the style's fields a property of the ones a transition most often names (and the ones of numbers "all" stands for) is made
  * of; returns 0 for any other property (its text is hashed then).  The hash is of the computed value, as the text of it would be.
@@ -3176,6 +3192,29 @@ computed_hash_fields(
 	int side;
 
 	value = 14695981039346656037ULL;
+
+	/* A color that may be currentcolor (the cascade put the color in for the keyword, which is the computed value). */
+	if (property >= COMPUTED_BORDER_TOP_COLOR && property <= COMPUTED_BORDER_LEFT_COLOR) {
+		side = property - COMPUTED_BORDER_TOP_COLOR;
+		*hash = computed_hash_color(value, style->border_color[side], (style->current_colors & (1U << side)) != 0U);
+		return 1;
+	}
+	switch (property) {
+	case COMPUTED_OUTLINE_COLOR:
+		*hash = computed_hash_color(value, style->outline_color, (style->current_colors & (1U << 5)) != 0U);
+		return 1;
+	case COMPUTED_TEXT_DECORATION_COLOR:
+		*hash = computed_hash_color(value, style->text_decoration_color, style->text_decoration_current_color);
+		return 1;
+	case COMPUTED_TEXT_STROKE_COLOR:
+		*hash = computed_hash_color(value, style->text_stroke_color, !style->text_stroke_set);
+		return 1;
+	case COMPUTED_TEXT_FILL_COLOR:
+		*hash = computed_hash_color(value, style->text_fill_color, !style->text_fill_set);
+		return 1;
+	default:
+		break;
+	}
 
 	/* The zoom scales only the lengths; a color, an opacity and a visibility are the same under any. */
 	if (property != COMPUTED_OPACITY && property != COMPUTED_COLOR && property != COMPUTED_BACKGROUND_COLOR && property != COMPUTED_VISIBILITY)
@@ -3255,7 +3294,7 @@ computed_hash_fields(
 			value = computed_hash_bytes(value, &style->color, sizeof(style->color));
 			break;
 		case COMPUTED_BACKGROUND_COLOR:
-			value = computed_hash_bytes(value, &style->background_color, sizeof(style->background_color));
+			value = computed_hash_color(value, style->background_color, (style->current_colors & (1U << 4)) != 0U);
 			break;
 		case COMPUTED_VISIBILITY:
 			value = computed_hash_bytes(value, &style->visibility, sizeof(style->visibility));
@@ -3311,7 +3350,9 @@ bind_computed_key(
 	memset(&box, 0, sizeof(box));
 	wb_units_init(&units);
 	computed_zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
+	computed_keying = 1;
 	error = computed_write_used(style, &box, 0, property, &units);
+	computed_keying = 0;
 	if (error != 0) {
 		wb_units_release(&units);
 		return 0;
@@ -3762,7 +3803,7 @@ computed_write_keyword(
 		error = computed_backdrop_filter(style, out);
 		break;
 	case COMPUTED_FILTER:
-		error = computed_filter_list(style->filters, style->filter_count, out);
+		error = computed_filter_list(style->filters, style->filter_count, style->current_filters, out);
 		break;
 	case COMPUTED_BOX_SHADOW:
 		error = computed_box_shadow(style, out);
@@ -5748,7 +5789,7 @@ computed_paint(
 	if (kind == CSS_PAINT_NONE)
 		return computed_ascii("none", out);
 	if (kind == CSS_PAINT_CURRENT)
-		return computed_color(current, out);
+		return computed_keyed_color(current, 1, out);
 	return computed_color(color, out);
 }
 
@@ -6175,14 +6216,15 @@ computed_backdrop_filter(
 	const struct css_style *style,
 	struct wb_units *out)
 {
-	return computed_filter_list(style->backdrop_filters, style->backdrop_filter_count, out);
+	return computed_filter_list(style->backdrop_filters, style->backdrop_filter_count, style->current_backdrops, out);
 }
 
-/* Serializes a filter list. */
+/* Serializes a filter list (current: which items' drop shadows were currentcolor, bit n the n-th's). */
 static int
 computed_filter_list(
 	const struct css_filter *filters,
 	int count,
+	unsigned current,
 	struct wb_units *out)
 {
 	static const char *const names[] = {
@@ -6209,7 +6251,7 @@ computed_filter_list(
 		if (error == 0)
 			error = computed_ascii("(", out);
 		if (error == 0 && filter->kind == CSS_FILTER_DROP_SHADOW) {
-			error = computed_color(filter->color, out);
+			error = computed_keyed_color(filter->color, index < CSS_FILTERS && (current & (1U << index)) != 0U, out);
 			if (error == 0)
 				error = computed_ascii(" ", out);
 			if (error == 0)
@@ -6257,7 +6299,7 @@ computed_text_shadow(
 		if (index != 0)
 			error = computed_ascii(", ", out);
 		if (error == 0)
-			error = computed_color(shadow->color == CSS_CURRENT_COLOR ? style->color : shadow->color, out);
+			error = computed_keyed_color(shadow->color == CSS_CURRENT_COLOR ? style->color : shadow->color, shadow->color == CSS_CURRENT_COLOR, out);
 		if (error == 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)
@@ -6301,7 +6343,7 @@ computed_box_shadow(
 
 		/* The color, then the offsets, the blur (never negative) and the spread. */
 		if (error == 0)
-			error = computed_color(shadow->color, out);
+			error = computed_keyed_color(shadow->color, index < CSS_SHADOWS && (style->current_shadows & (1U << index)) != 0U, out);
 		if (error == 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)
@@ -6430,6 +6472,18 @@ computed_number(
 
 	/* Succeeded: the text. */
 	return computed_ascii(text, out);
+}
+
+/* Writes a color that may have been currentcolor: the keyword when a transition's key is being written and it was, else the color. */
+static int
+computed_keyed_color(
+	uint32_t color,
+	int current,
+	struct wb_units *out)
+{
+	if (computed_keying && current)
+		return computed_ascii("currentcolor", out);
+	return computed_color(color, out);
 }
 
 /*
