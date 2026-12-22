@@ -123,6 +123,7 @@ struct pp_options {
 	struct zc_vec forced_includes;	/* const char *, -include files in order, read before the main file */
 	const char *standard_dir;	/* searched last unless no_standard_includes: "/usr/include" */
 	int no_standard_includes;	/* -nostdinc */
+	int no_library_includes;	/* -nostdlibinc: standard_dir is searched only for a freestanding header and from a file found there */
 	struct zc_vec predefines;	/* struct pp_define, filled by pp_options_init from the target */
 	struct zc_vec defines;		/* struct pp_define, -D and -U from the command line */
 	int assembler;			/* preprocessing a .S file: unknown '#' lines are dropped, unterminated quotes are allowed */
@@ -300,6 +301,7 @@ struct pp_source {
 	int at_line_start;		/* nothing but white space read on this line yet */
 	int guard_state;		/* include-guard detection: none, candidate after #ifndef X / #define X, closed at a matching last #endif */
 	int system;			/* opened through -isystem or the standard directory: its tokens get PP_TOKEN_SYSTEM_HEADER */
+	int standard;			/* opened from the standard directory, or next to a file opened from it */
 	const char *guard_name;		/* interned macro name of a candidate guard */
 };
 

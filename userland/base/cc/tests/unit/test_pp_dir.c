@@ -102,6 +102,7 @@ struct run_config {
 	unsigned forced_count;
 	const char *standard_dir;
 	int no_standard_includes;
+	int no_library_includes;
 	int assembler;
 	int preprocessed;
 	int pedantic;
@@ -190,6 +191,7 @@ harness_open(
 	pp_options_init(&harness->options, config->target);
 	harness->options.standard_dir = config->standard_dir;
 	harness->options.no_standard_includes = config->no_standard_includes;
+	harness->options.no_library_includes = config->no_library_includes;
 	harness->options.assembler = config->assembler;
 	harness->options.preprocessed = config->preprocessed;
 	harness->options.pedantic = config->pedantic;
@@ -525,6 +527,10 @@ tree_setup(void)
 	tree_write("inc2/a.h", "INC2\n");
 	tree_write("sys/a.h", "SYS\n");
 	tree_write("std/a.h", "STD\n");
+	tree_write("std/stdint.h", "#include <inner.h>\n#include \"near.h\"\nFREE\n");
+	tree_write("std/inner.h", "INNER\n");
+	tree_write("std/near.h", "NEAR\n");
+	tree_write("std/stdio.h", "HOSTED\n");
 	tree_write("sub/b.h", "#include \"c.h\"\nB\n");
 	tree_write("sub/c.h", "C\n");
 
@@ -1011,6 +1017,35 @@ test_include_search(void)
 	run_text(&config, &result);
 	expect_text(&result, "", 1, 0);
 	config.no_standard_includes = 0;
+
+	/* With -nostdlibinc the standard directory is searched only for a freestanding header and from the files found there. */
+	config.no_library_includes = 1;
+	run_text(&config, &result);
+	expect_text(&result, "", 1, 0);
+	run_config_init(&config, "#include <stdint.h>\n");
+	config.name = main_here;
+	config.standard_dir = std;
+	config.no_library_includes = 1;
+	run_text(&config, &result);
+	expect_text(&result, "INNER NEAR FREE", 0, 0);
+	run_config_init(&config, "#include <stdio.h>\n");
+	config.name = main_here;
+	config.standard_dir = std;
+	config.no_library_includes = 1;
+	run_text(&config, &result);
+	expect_text(&result, "", 1, 0);
+	config.no_library_includes = 0;
+	run_text(&config, &result);
+	expect_text(&result, "HOSTED", 0, 0);
+
+	/* -nostdinc wins over -nostdlibinc: not even a freestanding header is found. */
+	run_config_init(&config, "#include <stdint.h>\n");
+	config.name = main_here;
+	config.standard_dir = std;
+	config.no_library_includes = 1;
+	config.no_standard_includes = 1;
+	run_text(&config, &result);
+	expect_text(&result, "", 1, 0);
 
 	/* The same name through "..." falls back to the same lists after the directory of the file. */
 	run_config_init(&config, "#include \"a.h\"\n");
