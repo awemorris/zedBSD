@@ -318,7 +318,7 @@ list_turn(
 	if (box->kind == LAYOUT_REPLACED)
 		return hit_replaced_turn(tree, box, x, y) != NULL ? wb_vector_push(boxes, &box) : 0;
 	if (box->kind == LAYOUT_INLINE)
-		return hit_list_inline_turn(tree, box, x, y, boxes, hint);
+		return turn->part != LAYOUT_STACK_BACKGROUND ? hit_list_inline_turn(tree, box, x, y, boxes, hint) : 0;
 	if (turn->part != LAYOUT_STACK_BACKGROUND)
 		return list_unit(tree, box, x, y, 0, turn->part == LAYOUT_STACK_CONTENT, boxes);
 
@@ -1787,7 +1787,7 @@ hit_turn(
 	if (box->kind == LAYOUT_REPLACED)
 		return hit_replaced_turn(tree, box, x, y);
 	if (box->kind == LAYOUT_INLINE)
-		return hit_inline_turn(tree, box, x, y, what, hint);
+		return turn->part != LAYOUT_STACK_BACKGROUND ? hit_inline_turn(tree, box, x, y, what, hint) : NULL;
 	if (turn->part == LAYOUT_STACK_WHOLE)
 		return hit_in(tree, box, x, y, what);
 

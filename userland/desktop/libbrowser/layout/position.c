@@ -322,7 +322,7 @@ position_emit(
 		*(struct position_entry *)wb_vector_at(&entries, place) = moved;
 	}
 
-	/* A context root other than the page's is painted first: whole, or only its background and borders when negative layers go over them. */
+	/* A context root other than the page's is painted first: whole, or only what goes under its negative layers when it has some. */
 	split = 0;
 	if (flow_index == NULL) {
 		entry = entries.count != 0 ? wb_vector_at(&entries, 0) : NULL;
@@ -382,11 +382,17 @@ position_emit(
 	return 0;
 }
 
-/* Tells whether a context root's background and borders can be painted apart from its content: a block that is not a form control, a replaced box or a view transition's image. */
+/*
+ * Tells whether a context root's content can be painted apart from what is under its negative layers: a block that is
+ * not a form control, a replaced box or a view transition's image (its background and borders go under them), or an
+ * inline box (all of it goes over them: its backgrounds and borders are painted with its lines).
+ */
 static int
 position_splits(
 	const struct layout_box *box)
 {
+	if (box->kind == LAYOUT_INLINE)
+		return 1;
 	return box->kind == LAYOUT_BLOCK && box->control == DOM_CONTROL_NONE && !box->replaced && box->vt_old == NULL && box->vt_new == NULL;
 }
 
