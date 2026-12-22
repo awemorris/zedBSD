@@ -46,7 +46,14 @@
  *  - consumed: lane styles committed (the elements with motions)
  *  - own: styles the engine computed (those compared are among them)
  *  - hits: styles the engine gave from the ones it kept
- * The root of a build, which a lane never computes, is among the unvisited ones.
+ * In serial mode:
+ *  - computed: styles computed on the lane by the walk that computes ahead; kept: styles it predicted to be given from the kept ones
+ *  - stopped, failed: styles the lane gave up or could not make (the elements below them are left to the pass: unvisited)
+ *  - hits: styles the engine gave from the ones it kept; consumed: styles computed ahead that were committed
+ *  - own: styles the engine computed; of them mispredicted: the slot was predicted kept, or computed from another parent style
+ *    (parent_differs); unvisited: no slot (the walk did not reach the element)
+ *  - unused: styles computed ahead that were not committed
+ * The root, which a lane never computes, is among the unvisited ones.
  */
 struct ahead_counts {
 	uint64_t computed;
@@ -464,6 +471,7 @@ ahead_compute_inline(
 	int kept;
 	int good;
 	int moves;
+	int off;
 	int error;
 
 	/* A lane does not compute the root, whose values are the engine's. */
@@ -482,7 +490,8 @@ ahead_compute_inline(
 	}
 
 	/* Animations suppressed on the thread leave values out that a lane would not: the engine computes. */
-	if (css_animation_is_off()) {
+	off = css_animation_is_off();
+	if (off) {
 		ahead->counts.own++;
 		error = css_engine_compute(css, element, parent, style);
 		return error;
@@ -630,6 +639,7 @@ ahead_restyle_inline(
 	int current;
 	int good;
 	int moves;
+	int off;
 	int error;
 
 	/* A style that is current is the one to give (the engine counts it). */
@@ -641,7 +651,8 @@ ahead_restyle_inline(
 	}
 
 	/* A lane does not compute the root, and computes nothing while animations are suppressed. */
-	if (parent == NULL || css_animation_is_off()) {
+	off = css_animation_is_off();
+	if (parent == NULL || off) {
 		ahead->counts.own++;
 		error = css_engine_restyle(css, element, parent, scratch, style);
 		return error;

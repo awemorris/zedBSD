@@ -2366,6 +2366,7 @@ css_lane_close(
 	struct css_lane *lane)
 {
 	size_t at;
+	int written;
 	int status;
 
 	/* A NULL lane is nothing to close. */
@@ -2374,7 +2375,8 @@ css_lane_close(
 
 	/* A field of the shared part that differs from the copy was written by the lane's cascades. */
 	status = 0;
-	if (memcmp(&lane->view, lane->head, sizeof(lane->head)) != 0) {
+	written = memcmp(&lane->view, lane->head, sizeof(lane->head)) != 0;
+	if (written) {
 		for (at = 0; at < sizeof(lane->head); at++) {
 			if (((const unsigned char *)&lane->view)[at] != lane->head[at])
 				break;
