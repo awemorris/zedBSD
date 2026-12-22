@@ -96,6 +96,20 @@
         configurable: true, enumerable: true
       });
     }
+    // size reflects the attribute as an unsigned long whose default is 0: a value that is not a non-negative integer, or is above
+    // 2147483647, reads as 0, and setting one above that range writes 0.
+    if (!('size' in S)) {
+      OBJECT_DEFINE_PROPERTY(S, 'size', {
+        get: function () {
+          var m = /^[ \t\n\f\r]*([+-]?)([0-9]+)/.exec(this.getAttribute('size')), n;
+          if (m === null) return 0;
+          n = Number(m[2]);
+          return (m[1] === '-' && n !== 0) || n > 2147483647 ? 0 : n;
+        },
+        set: function (v) { v = v >>> 0; this.setAttribute('size', String(v <= 2147483647 ? v : 0)); },
+        configurable: true, enumerable: true
+      });
+    }
     if (!('type' in S))
       OBJECT_DEFINE_PROPERTY(S, 'type', { get: function () { return this.multiple ? 'select-multiple' : 'select-one'; }, configurable: true, enumerable: true });
     if (g.HTMLOptionElement) {
