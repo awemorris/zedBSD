@@ -51,10 +51,9 @@ awk '
 # The expected texts of the table of pairs, without the comment of a RIP-relative operand.
 awk -F'\t' '/^[^#]/ && $2 != "-" && $2 != "" { text = $2; sub(/  # .*$/, "", text); print text }' "$pairs" > "$work/pairs-texts.all"
 
-# Leaves out what the decoder does not cover and what the assembler cannot round-trip,
-# and the texts of more than one line (written with the escape of a new line).
+# Leaves out what the decoder does not cover and what the assembler cannot round-trip.
 filter() {
-	grep -v -e '@' -e foo -e '^\.' -e '\\' \
+	grep -v -e '@' -e foo -e '^\.' \
 	    -e '^j[a-z]* [0-9]' -e '^call [0-9]' -e '^loop' -e '^jrcxz' -e ' 0x[0-9a-f]*$' "$1" | sort -u
 }
 
@@ -105,8 +104,9 @@ fi
 awk -F'\t' '/^    [0-9a-f]+:\t/ && $3 != "" { print $3 }' "$work/first.dump" > "$work/second.s"
 
 # The moves to and from the control and debug registers must come out in a form the
-# assembler takes back (with the suffix), so they are part of the round trip.
-system_moves=$(grep -c -e '^movq %[cd]r[0-9]' -e '^movq %r[0-9a-z]*, %[cd]r[0-9]' "$work/second.s")
+# assembler takes back (mov without a suffix, as GNU objdump writes them), so they are
+# part of the round trip.
+system_moves=$(grep -c -e '^mov %[cd]r[0-9]' -e '^mov %r[0-9a-z]*, %[cd]r[0-9]' "$work/second.s")
 if [ "$system_moves" -eq 0 ]; then
 	echo "FAIL: no move to or from a control or debug register went round"
 	failures=$((failures + 1))
