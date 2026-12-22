@@ -793,10 +793,26 @@ static const char *const computed_justifies[] = {
 	"auto", "normal", "stretch", "start", "end", "center", "baseline", "space-between", "space-around", "space-evenly", "left", "right", "self-start", "self-end"
 };
 
+/* Tells whether count UTF-16 units are the ASCII text given (of that length). */
+static int
+computed_units_ascii(
+	const uint16_t *units,
+	size_t count,
+	const char *text)
+{
+	size_t index;
+
+	for (index = 0; index < count; index++) {
+		if (text[index] == '\0' || units[index] != (uint16_t)(unsigned char)text[index])
+			return 0;
+	}
+	return text[count] == '\0';
+}
+
 /*
- * Reads getComputedStyle's pseudo-element argument: 0 when it is none or ::before or ::after (they are not told
- * apart here), a view transition pseudo-element (CSS_PSEUDO_ELEMENT_VT_*) with its name (NULL for *), or -1 when
- * it does not parse as one.
+ * Reads getComputedStyle's pseudo-element argument: 0 when it is none or one not told apart here, ::before, ::after
+ * or ::first-line (CSS_PSEUDO_ELEMENT_*, also with one colon), a view transition pseudo-element
+ * (CSS_PSEUDO_ELEMENT_VT_*) with its name (NULL for *), or -1 when it does not parse as one.
  */
 static int
 computed_pseudo_of(
@@ -837,6 +853,9 @@ computed_pseudo_of(
 		if (index + 7U == length && units[index] == ':' && units[index + 1U] == 'b' && units[index + 2U] == 'e' &&
 		    units[index + 3U] == 'f' && units[index + 4U] == 'o' && units[index + 5U] == 'r' && units[index + 6U] == 'e')
 			return CSS_PSEUDO_ELEMENT_BEFORE;
+		if (index + 11U == length && units[index] == ':' &&
+		    computed_units_ascii(units + index + 1U, 10U, "first-line"))
+			return CSS_PSEUDO_ELEMENT_FIRST_LINE;
 		return units[index] == ':' ? 0 : -1;
 	}
 	index += 2U;
@@ -848,6 +867,8 @@ computed_pseudo_of(
 		return CSS_PSEUDO_ELEMENT_BEFORE;
 	if (strcmp(word, "after") == 0)
 		return CSS_PSEUDO_ELEMENT_AFTER;
+	if (strcmp(word, "first-line") == 0)
+		return CSS_PSEUDO_ELEMENT_FIRST_LINE;
 	if (strncmp(word, "view-transition", 15) != 0)
 		return 0;
 	pseudo = 0;
@@ -2227,7 +2248,7 @@ computed_write(
 	    (computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER) &&
 	    window->host.pseudo_box != NULL)
 		found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
-	else if (layout_bound && window->host.node_box != NULL)
+	else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE && window->host.node_box != NULL)
 		found = window->host.node_box(window->host.context, &element->node, &box);
 
 	/* Serialize the ordinary resolved value before releasing its style copy. */

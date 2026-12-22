@@ -191,6 +191,8 @@ struct list_walk {
 	size_t blur_end[CSS_SHADOWS];
 	size_t blur_tail;
 	size_t blur_pins;
+	/* While the first line of a block with a ::first-line style is painted, the block (NULL otherwise). */
+	const struct layout_box *first_line;
 };
 
 /* The most items after a text shadow group that a fragment's shadow is moved in front of to join it (past it, a new group starts). */
@@ -359,6 +361,7 @@ static void list_inline_decoration_vertical(struct list_walk *walk, const struct
     layout_unit left, layout_unit top, layout_unit height, int mode, int outline, int breaks);
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
+static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
 static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point, int32_t advance);
 static void list_rect(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
 struct list_deco;
@@ -3428,6 +3431,7 @@ list_lines(
 	const struct layout_box *layer,
 	int depth)
 {
+	const struct layout_box *first_line;
 	const struct layout_line *line;
 	const struct layout_fragment *fragment;
 	layout_unit left;
@@ -3440,8 +3444,12 @@ list_lines(
 	top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 
 	/* Each fragment of each line, on the line's baseline moved by its vertical alignment. */
+	first_line = walk->first_line;
 	for (index = 0; index < box->line_count; index++) {
 		line = &box->lines[index];
+
+		/* The block, on its first line when it has a ::first-line style (its shadows go to the text there). */
+		walk->first_line = index == 0 && box->first_line_style != NULL ? box : NULL;
 
 		/* The inline boxes' backgrounds and borders go under the line's text. */
 		for (item = 0; item < line->decoration_count; item++) {
@@ -3466,6 +3474,7 @@ list_lines(
 			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
 		}
 	}
+	walk->first_line = first_line;
 
 	/* The inline boxes' outlines go over all the lines' text: one closed outline around each line's span of a box. */
 	for (index = 0; index < box->line_count; index++) {
@@ -4134,7 +4143,7 @@ list_fragment(
 	if (opacity < 1.0f)
 		item.color = (item.color & 0x00ffffffU) | ((uint32_t)((float)(item.color >> 24) * opacity + 0.5f) << 24);
 	joined = 0;
-	if (fragment->box->style->text_shadow_count > 0 && !hidden && !list_glyphs_blank(glyphs, count)) {
+	if (list_shadow_style(walk, fragment)->text_shadow_count > 0 && !hidden && !list_glyphs_blank(glyphs, count)) {
 		joined = list_text_shadows(walk, fragment, &item, baseline, vertical, opacity);
 		if (walk->error != 0)
 			return;
@@ -4238,7 +4247,7 @@ list_text_shadows(
 	int error;
 
 	/* The shadows that show, in the order they are drawn (currentcolor the text's color), faded by the inline boxes around the text. */
-	style = fragment->box->style;
+	style = list_shadow_style(walk, fragment);
 	count = 0;
 	blurred = 0;
 	joinable = 1;
@@ -4308,6 +4317,29 @@ list_text_shadows(
 	walk->blur_groups = groups;
 	walk->blur_pins = walk->pin_runs.count;
 	return 1;
+}
+
+/*
+ * The style whose text shadows a fragment is drawn with: on the first line of a block with a ::first-line style, the
+ * ::first-line's when the fragment's box has the block's shadows (it inherits them, as it inherits the color the
+ * layout gives it from there), its box's otherwise.
+ */
+static const struct css_style *
+list_shadow_style(
+	const struct list_walk *walk,
+	const struct layout_fragment *fragment)
+{
+	const struct css_style *own;
+	const struct css_style *block;
+
+	own = fragment->box->style;
+	if (walk->first_line == NULL)
+		return own;
+	block = walk->first_line->style;
+	if (own->text_shadow_count != block->text_shadow_count ||
+	    memcmp(own->text_shadows, block->text_shadows, sizeof(own->text_shadows)) != 0)
+		return own;
+	return walk->first_line->first_line_style;
 }
 
 /*
