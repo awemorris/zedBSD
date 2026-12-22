@@ -226,11 +226,11 @@ bind_style_context_compute(
 			}
 		}
 
-		/* Continues toward the connected Document root. */
-		walk = dom_flat_parent(walk);
+		/* Continues toward the connected Document root through the flat tree. */
+		walk = dom_flat_parent_assigned(walk);
 	}
 
-	/* Disconnected subtrees have no CSSOM resolved values. */
+	/* Disconnected subtrees and nodes out of the flat tree have no CSSOM resolved values. */
 	if (walk != &window->document->node) {
 		wb_vector_release(&ancestors);
 		return ENOENT;
@@ -362,6 +362,7 @@ style_context_gather(
 	struct dom_node *walk;
 	struct dom_element *element;
 	struct wb_buffer text;
+	size_t index;
 	int error;
 
 	/* The document's base URL, the links' hrefs resolve against it. */
@@ -389,6 +390,10 @@ style_context_gather(
 		/* Advances to the next connected node in document order. */
 		walk = bind_following(walk, root);
 	}
+
+	/* The custom properties the window's scripts registered come last: such a registration wins over an @property rule. */
+	for (index = 0; error == 0 && index < window->registered_sheets.count; index++)
+		error = css_engine_add_parsed(context->engine, *(struct css_sheet **)wb_vector_at(&window->registered_sheets, index), NULL, 0);
 
 	/* Every author sheet is ready, or the error that stopped the walk. */
 	wb_buffer_release(&text);

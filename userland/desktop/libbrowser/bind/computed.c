@@ -18,8 +18,8 @@
  * as other browsers write them (lengths in px, colors as rgb() or
  * rgba()).  An element outside the document reads as empty strings.  The
  * declaration cannot be changed (NoModificationAllowedError), its cssText
- * is empty (as in Chromium), and a pseudo-element's style is the
- * element's.
+ * is empty (as in Chromium), and a pseudo-element's style is the one the
+ * cascade gives it, inheriting from the element's.
  */
 
 #include "base/thread.h"
@@ -376,7 +376,8 @@ static int computed_track_minimum(const struct css_track *track, struct wb_units
 static int computed_track_breadth(const struct css_track *track, struct wb_units *out);
 static int computed_name(const char *const *names, size_t count, int value, struct wb_units *out);
 static int computed_align(int value, int flex, struct wb_units *out);
-static void computed_blockify(struct bind_window *window, struct dom_element *element, struct css_style *style);
+static void computed_pseudo_display(struct css_style *style, int pseudo);
+static void computed_blockify(struct bind_window *window, struct dom_element *element, struct css_style *style, int pseudo);
 static int computed_length(const struct css_length *length, struct wb_units *out);
 static int computed_pixels(double value, struct wb_units *out);
 static int computed_number(double value, struct wb_units *out);
@@ -904,9 +905,9 @@ computed_units_ascii(
 }
 
 /*
- * Reads getComputedStyle's pseudo-element argument: 0 when it is none or one not told apart here, ::before, ::after
- * or ::first-line (CSS_PSEUDO_ELEMENT_*, also with one colon), a view transition pseudo-element
- * (CSS_PSEUDO_ELEMENT_VT_*) with its name (NULL for *), or -1 when it does not parse as one.
+ * Reads getComputedStyle's pseudo-element argument: 0 when it is none or one not told apart here, ::before, ::after,
+ * ::first-letter or ::first-line (CSS_PSEUDO_ELEMENT_*, also with one colon), ::marker, a view transition
+ * pseudo-element (CSS_PSEUDO_ELEMENT_VT_*) with its name (NULL for *), or -1 when it does not parse as one.
  */
 static int
 computed_pseudo_of(
@@ -950,6 +951,9 @@ computed_pseudo_of(
 		if (index + 11U == length && units[index] == ':' &&
 		    computed_units_ascii(units + index + 1U, 10U, "first-line"))
 			return CSS_PSEUDO_ELEMENT_FIRST_LINE;
+		if (index + 13U == length && units[index] == ':' &&
+		    computed_units_ascii(units + index + 1U, 12U, "first-letter"))
+			return CSS_PSEUDO_ELEMENT_FIRST_LETTER;
 		return units[index] == ':' ? 0 : -1;
 	}
 	index += 2U;
@@ -963,6 +967,10 @@ computed_pseudo_of(
 		return CSS_PSEUDO_ELEMENT_AFTER;
 	if (strcmp(word, "first-line") == 0)
 		return CSS_PSEUDO_ELEMENT_FIRST_LINE;
+	if (strcmp(word, "first-letter") == 0)
+		return CSS_PSEUDO_ELEMENT_FIRST_LETTER;
+	if (strcmp(word, "marker") == 0)
+		return CSS_PSEUDO_ELEMENT_MARKER;
 	if (strncmp(word, "view-transition", 15) != 0)
 		return 0;
 	pseudo = 0;
@@ -1008,8 +1016,8 @@ computed_pseudo_of(
 }
 
 /*
- * Makes the computed declaration of an element's style
- * (window.getComputedStyle); the pseudo-element argument is not read.
+ * Makes the computed declaration of an element's style, or of its
+ * pseudo-element's (window.getComputedStyle).
  */
 int
 bind_get_computed_style(
@@ -2130,22 +2138,57 @@ computed_flex_or_grid_item(
 	return computed_flex_or_grid_parent(window, &element->node);
 }
 
-/* Turns an inline-level display into its block-level equivalent (CSS Display 3). */
+/*
+ * Gives a pseudo-element the display and the placement its box has whatever its rules say: a marker is inline inside
+ * its list item and an inline block, keeping its spaces, outside it; a first letter is inline unless it floats, when it
+ * is a block; a first line is inline.  None of them is positioned, and only a first letter floats.
+ */
+static void
+computed_pseudo_display(
+	struct css_style *style,
+	int pseudo)
+{
+	if (pseudo == CSS_PSEUDO_ELEMENT_MARKER) {
+		style->display = style->list_style_inside ? CSS_DISPLAY_INLINE : CSS_DISPLAY_INLINE_BLOCK;
+		if (!style->list_style_inside)
+			style->white_space = CSS_WHITE_SPACE_PRE;
+		style->float_side = CSS_FLOAT_NONE;
+	} else if (pseudo == CSS_PSEUDO_ELEMENT_FIRST_LETTER) {
+		style->display = style->float_side != CSS_FLOAT_NONE ? CSS_DISPLAY_BLOCK : CSS_DISPLAY_INLINE;
+	} else if (pseudo == CSS_PSEUDO_ELEMENT_FIRST_LINE) {
+		style->display = CSS_DISPLAY_INLINE;
+		style->float_side = CSS_FLOAT_NONE;
+	} else {
+		return;
+	}
+	style->position = CSS_POSITION_STATIC;
+}
+
+/*
+ * Turns an inline-level display into its block-level equivalent (CSS Display 3).  The box of a ::before, an ::after
+ * or a ::marker (pseudo) is a child of its element's; a first letter or line is never blockified.
+ */
 static void
 computed_blockify(
 	struct bind_window *window,
 	struct dom_element *element,
-	struct css_style *style)
+	struct css_style *style,
+	int pseudo)
 {
 	int blockify;
 
+	if (pseudo == CSS_PSEUDO_ELEMENT_FIRST_LETTER || pseudo == CSS_PSEUDO_ELEMENT_FIRST_LINE)
+		return;
 	if (style->display != CSS_DISPLAY_INLINE && style->display != CSS_DISPLAY_INLINE_BLOCK &&
 	    style->display != CSS_DISPLAY_INLINE_TABLE && style->display != CSS_DISPLAY_INLINE_FLEX &&
 	    style->display != CSS_DISPLAY_INLINE_GRID)
 		return;
 	blockify = style->float_side != CSS_FLOAT_NONE || style->position == CSS_POSITION_ABSOLUTE ||
 	    style->position == CSS_POSITION_FIXED;
-	if (!blockify)
+	if (!blockify && (pseudo == CSS_PSEUDO_ELEMENT_BEFORE || pseudo == CSS_PSEUDO_ELEMENT_AFTER ||
+	    pseudo == CSS_PSEUDO_ELEMENT_MARKER))
+		blockify = computed_flex_or_grid_parent(window, &element->node);
+	else if (!blockify)
 		blockify = computed_flex_or_grid_parent(window, dom_flat_parent(&element->node));
 	if (!blockify)
 		return;
@@ -2428,6 +2471,9 @@ computed_write(
 		return error;
 	}
 
+	/* A pseudo-element's own display and placement. */
+	computed_pseudo_display(style, computed_pseudo);
+
 	/* Lengths are reported unzoomed: the zoom the element's lengths were scaled by is taken off in the numbers written. */
 	computed_zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
 
@@ -2453,7 +2499,7 @@ computed_write(
 
 	/* The computed display of a floated, positioned or flex or grid item box is blockified. */
 	if (property == COMPUTED_DISPLAY)
-		computed_blockify(window, element, style);
+		computed_blockify(window, element, style, computed_pseudo);
 
 	/* The grid-template shorthand is its longhands put together. */
 	if (property == COMPUTED_GRID_TEMPLATE) {
@@ -2482,7 +2528,8 @@ computed_write(
 	    (computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER) &&
 	    window->host.pseudo_box != NULL)
 		found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
-	else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE && window->host.node_box != NULL)
+	else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
+	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER && window->host.node_box != NULL)
 		found = window->host.node_box(window->host.context, &element->node, &box);
 
 	/*
@@ -3889,7 +3936,12 @@ computed_write_keyword(
 	/* Chooses by the property. */
 	switch (property) {
 	case COMPUTED_DISPLAY:
-		error = computed_name(computed_displays, sizeof(computed_displays) / sizeof(computed_displays[0]), style->display, out);
+		if (style->display_root && style->display == CSS_DISPLAY_BLOCK)
+			error = computed_ascii("flow-root", out);
+		else if (style->display_root && style->display == CSS_DISPLAY_LIST_ITEM)
+			error = computed_ascii("flow-root list-item", out);
+		else
+			error = computed_name(computed_displays, sizeof(computed_displays) / sizeof(computed_displays[0]), style->display, out);
 		break;
 	case COMPUTED_POSITION:
 		error = computed_name(computed_positions, sizeof(computed_positions) / sizeof(computed_positions[0]), style->position, out);

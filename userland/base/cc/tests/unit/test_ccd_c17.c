@@ -1146,8 +1146,10 @@ test_ccrun_strict_ansi(void)
 	if (host_bin == NULL)
 		return;
 	snprintf(path, sizeof(path), "%s/ccrun", host_bin);
-	if (access(path, X_OK) != 0) {
-		printf("SKIP test_ccrun_strict_ansi: no ccrun (run-host.sh all builds it)\n");
+	status = access(path, X_OK);
+	if (status != 0) {
+		printf("  test_ccrun_strict_ansi: ccrun is not built (run-host.sh builds it)\n");
+		CHECK(status == 0);
 		return;
 	}
 

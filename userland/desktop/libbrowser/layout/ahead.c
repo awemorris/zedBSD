@@ -52,6 +52,13 @@
 #define AHEAD_SAMPLE_EVERY 8U
 #define AHEAD_SAMPLE_CAP 8U
 
+/*
+ * One in how many builds the gain decides measures the engine's own style again when the others learned nothing of it:
+ * a walk that takes almost every style leaves too few of the engine's own to time, and the pilot's first elements take
+ * longer than the page's on the whole.  That build computes every style itself (the walk is skipped) and times some.
+ */
+#define AHEAD_OWN_REMEASURE 8U
+
 /* How many elements the table of a pass's slots holds at first (a power of two); it doubles when half full. */
 #define AHEAD_TABLE_INITIAL 1024U
 
@@ -80,6 +87,7 @@
  *  - forks, tasks: the groups the walk forked and the chunks they were made of; locks: the times the lanes took the engine's lock
  *  - skip_small, skip_serial, skip_gain: passes that did not compute ahead for there was too little to gain, no thread to run it on, or no gain in it per element
  *  - pilot: styles of a build the engine computed itself before the walk that computes ahead began (what the gain is measured on)
+ *  - remeasure: builds that skipped the walk to time the engine's own styles again (AHEAD_OWN_REMEASURE)
  *  - style_verified, style_differ: the styles computed ahead that were computed again on a lane of their own (a check), and the ones that differed
  * The root, which a lane never computes, is among the unvisited ones.
  */
@@ -116,6 +124,7 @@ struct ahead_counts {
 	uint64_t links;
 	uint64_t pilot;
 	uint64_t skip_gain;
+	uint64_t remeasure;
 	size_t bytes;
 	uint64_t results_max;
 	int64_t weigh_us;
@@ -255,6 +264,8 @@ struct layout_ahead {
 	uint64_t kappa_lane;
 	int64_t gain_ns;
 	int64_t profile_walk_ns;
+	/* Whether the gain decided the walk of this build (such a build that learned nothing of the engine's own style is counted in the memo's own_stale). */
+	int gain_decided;
 	/* Whether the engine is shared among lanes on several threads in the walk that computes ahead, and the pass's checks of the styles computed ahead. */
 	int concurrent;
 	int verify;
@@ -452,6 +463,7 @@ layout_ahead_close(
 	uint64_t entries;
 	uint64_t hash;
 	uint64_t marks;
+	uint64_t sample;
 	size_t at;
 	unsigned lane;
 
@@ -471,11 +483,27 @@ layout_ahead_close(
 	if (ahead->consume_samples >= AHEAD_SAMPLE_EVERY)
 		layout_kappa_note(LAYOUT_KAPPA_CONSUME, ahead->consume_sample_ns * AHEAD_SAMPLE_EVERY, (uint64_t)ahead->consume_samples * AHEAD_SAMPLE_EVERY);
 	if (ahead->own_samples >= AHEAD_SAMPLE_EVERY) {
-		memo->own_ns = ahead_ema(memo->own_ns, memo->own_samples, ahead->own_sample_ns / ahead->own_samples);
+		/*
+		 * The first build that skipped its walk to time styles of the whole page gives the memo what they took, not
+		 * averaged with what the pilot's first elements took; the ones after it are averaged with it.
+		 */
+		sample = ahead->own_sample_ns / ahead->own_samples;
+		if (counts->remeasure != 0U && memo->own_measured == 0U)
+			memo->own_ns = sample;
+		else
+			memo->own_ns = ahead_ema(memo->own_ns, memo->own_samples, sample);
+		if (counts->remeasure != 0U && memo->own_measured < UINT32_MAX)
+			memo->own_measured++;
 		memo->own_samples++;
 		ahead_memo_elements(memo, (uint64_t)ahead->own_samples * AHEAD_SAMPLE_EVERY);
 		layout_kappa_note(LAYOUT_KAPPA_OWN, ahead->own_sample_ns * AHEAD_SAMPLE_EVERY, (uint64_t)ahead->own_samples * AHEAD_SAMPLE_EVERY);
 	}
+
+	/* How many builds the gain decided in a row learned nothing of the engine's own style (a pilot, timed styles, or a build that measured them: none is counted then). */
+	if (counts->pilot != 0U || ahead->own_samples >= AHEAD_SAMPLE_EVERY || counts->remeasure != 0U)
+		memo->own_stale = 0;
+	else if (ahead->gain_decided && memo->own_stale < UINT32_MAX)
+		memo->own_stale++;
 
 	/* The slots of the walk that computes ahead the walk that keeps the styles did not take, and how much memory they held. */
 	if (ahead->table != NULL) {
@@ -509,7 +537,7 @@ layout_ahead_close(
 		    "skipped=%llu discarded=%llu lane_violations=%llu bytes=%zu results_max=%llu us=%lld "
 		    "stop_readonly=%llu forks=%llu tasks=%llu lanes=%u lane_ns=%llu weigh_us=%lld locks=%llu atom_locks=%llu "
 		    "style_verified=%llu style_differ=%llu skip_small=%llu skip_serial=%llu kappa_ns=%llu task_ns=%llu group_ns=%llu "
-		    "parent_retired=%llu links=%llu pilot=%llu kappa_own=%llu kappa_cons=%llu kappa_lane=%llu gain_ns=%lld skip_gain=%llu\n",
+		    "parent_retired=%llu links=%llu pilot=%llu kappa_own=%llu kappa_cons=%llu kappa_lane=%llu gain_ns=%lld skip_gain=%llu remeasure=%llu\n",
 		    ahead->pass == LAYOUT_AHEAD_BUILD ? "build" : "restyle", ahead_mode_name(ahead->mode),
 		    (unsigned long long)counts->computed, (unsigned long long)counts->kept, (unsigned long long)counts->stopped,
 		    (unsigned long long)counts->stops[CSS_STOP_CONTAINER], (unsigned long long)counts->stops[CSS_STOP_CLOCK],
@@ -529,7 +557,8 @@ layout_ahead_close(
 		    (unsigned long long)ahead->kappa, (unsigned long long)ahead->grain.task_ns, (unsigned long long)ahead->grain.group_ns,
 		    (unsigned long long)counts->parent_retired, (unsigned long long)counts->links,
 		    (unsigned long long)counts->pilot, (unsigned long long)ahead->kappa_own, (unsigned long long)ahead->kappa_cons,
-		    (unsigned long long)ahead->kappa_lane, (long long)ahead->gain_ns, (unsigned long long)counts->skip_gain);
+		    (unsigned long long)ahead->kappa_lane, (long long)ahead->gain_ns, (unsigned long long)counts->skip_gain,
+		    (unsigned long long)counts->remeasure);
 	}
 
 	/* The process's counters get what the pass counted. */
@@ -695,8 +724,19 @@ ahead_walk(
 		if (gated) {
 			gain = ahead_gain(ahead, lanes);
 			ahead->gain_ns = gain;
+			ahead->gain_decided = ahead->pass == LAYOUT_AHEAD_BUILD;
 			if (gain <= 0 || ahead->env.gate == LAYOUT_GATE_SKIP) {
 				ahead->counts.skip_gain++;
+				goto out;
+			}
+
+			/*
+			 * A build that has a gain but followed AHEAD_OWN_REMEASURE - 1 that learned nothing of the engine's own style
+			 * (the walk took almost every style) computes every style itself, to time them: unless it ended a pilot now.
+			 */
+			if (ahead->gain_decided && ahead->counts.pilot == 0U &&
+			    css_engine_ahead_memo(ahead->css)->own_stale >= AHEAD_OWN_REMEASURE - 1U) {
+				ahead->counts.remeasure++;
 				goto out;
 			}
 		}

@@ -117,6 +117,7 @@ struct geometry_paint_run {
 
 static int geometry_tree_box(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box);
 static int geometry_tree_box_layout(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box);
+static int geometry_list_row(struct page *page, struct dom_node *node, struct bind_box *box);
 static double geometry_page_zoom(const struct page *page);
 static double geometry_box_zoom(const struct layout_box *box);
 static void geometry_rect_unscale(struct bind_rect *rect, double zoom);
@@ -124,7 +125,7 @@ static void geometry_margins_scale(const struct bind_margins *margins, double zo
 static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct layout_tree *tree, int *width, int *height, double *zoom);
 static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
-static void geometry_overflow(const struct layout_box *box, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+static void geometry_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
 static void geometry_textarea_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
 static void geometry_lines_overflow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
@@ -258,6 +259,10 @@ page_node_box(
 
 	/* Resolves the first indexed box and its current native bounds. */
 	first = geometry_first_box(page, node);
+
+	/* An option or optgroup of a list box has no box of its own: the row drawn for it stands for one. */
+	if (first == NULL && geometry_list_row(page, node, box))
+		return 1;
 
 	/* A successful layout distinguishes absent boxes from unavailable geometry. */
 	if (first == NULL)
@@ -1370,9 +1375,9 @@ page_computed_style(
 	const struct dom_node *walk;
 	struct page *page;
 
-	/* An element outside the document has no style. */
+	/* An element outside the document, or out of its flat tree, has no style. */
 	page = context;
-	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
 		return ENOENT;
@@ -1434,9 +1439,9 @@ page_cascaded_style(
 	int bound;
 	int error;
 
-	/* An element outside the document has no style. */
+	/* An element outside the document, or out of its flat tree, has no style. */
 	page = context;
-	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
 		return ENOENT;
@@ -1487,9 +1492,9 @@ page_custom_style(
 	struct page *page;
 	int error;
 
-	/* An element outside the document has no style. */
+	/* An element outside the document, or out of its flat tree, has no style. */
 	page = context;
-	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
 		return ENOENT;
@@ -2141,6 +2146,114 @@ geometry_tree_box_layout(
 }
 
 /*
+ * Reports the row a list box draws for an option or optgroup of it, in the CSS pixels of the document: across the select's
+ * content box less the room of its scroll bar, an optgroup's with the rows of its options below it, and the paddings the row
+ * is drawn with.  Returns 0 when the node is not such a row or the select has no box.
+ */
+static int
+geometry_list_row(
+	struct page *page,
+	struct dom_node *node,
+	struct bind_box *box)
+{
+	const struct layout_box *first;
+	struct dom_node *select;
+	struct dom_node *row;
+	struct layout_rect rect;
+	struct bind_box held;
+	layout_unit left;
+	layout_unit top;
+	layout_unit height;
+	layout_unit bar;
+	double zoom;
+	double unit;
+	long index;
+	long count;
+	int nested;
+	int inside;
+	int option;
+
+	/* The select of the list box the node is a row of. */
+	option = dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION);
+	if (!option && !dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTGROUP))
+		return 0;
+	select = node->parent;
+	if (option && select != NULL && dom_element_is(select, DOM_NS_HTML, DOM_TAG_OPTGROUP))
+		select = select->parent;
+	if (select == NULL || !dom_element_is(select, DOM_NS_HTML, DOM_TAG_SELECT) || dom_select_list_rows((struct dom_element *)select) == 0)
+		return 0;
+	first = geometry_first_box(page, select);
+	if (first == NULL || first->control != DOM_CONTROL_SELECT || !page_box_content_origin(&page->layout, first, select, &left, &top))
+		return 0;
+	if (layout_control_list_row(page->layout.text, first->style, &height) != 0 || height <= 0)
+		return 0;
+
+	/* The rows before it, and the rows it takes: one, and an optgroup's options too. */
+	index = 0;
+	count = 0;
+	inside = 0;
+	for (row = dom_select_row_next(select, NULL, &nested); row != NULL; row = dom_select_row_next(select, row, &nested)) {
+		if (row == node) {
+			count = 1;
+			inside = nested;
+		} else if (count == 0) {
+			index++;
+		} else if (nested && row->parent == node) {
+			count++;
+		} else {
+			break;
+		}
+	}
+	if (count == 0 || index > INT_MAX / height - count)
+		return 0;
+
+	/* What it shares with the select: the zoom, the writing mode, the transforms and being fixed to the viewport. */
+	if (!geometry_tree_box(&page->layout, first, select, &held))
+		return 0;
+	memset(box, 0, sizeof(*box));
+	box->zoom = held.zoom;
+	box->device_zoom = held.device_zoom;
+	box->vertical = held.vertical;
+	box->moved_x = held.moved_x;
+	box->moved_y = held.moved_y;
+	box->viewport_fixed = held.viewport_fixed;
+
+	/* The row's rectangle, where the layout places it and where it is painted. */
+	zoom = geometry_box_zoom(first);
+	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * first->style->zoom_eff);
+	rect.x = left;
+	rect.y = top + (layout_unit)index * height;
+	rect.width = first->width > bar ? first->width - bar : 0;
+	rect.height = (layout_unit)count * height;
+	box->x = layout_to_px(rect.x) / zoom;
+	box->y = layout_to_px(rect.y) / zoom;
+	box->width = layout_to_px(rect.width) / zoom;
+	box->height = layout_to_px(rect.height) / zoom;
+	box->offset.x = box->x;
+	box->offset.y = box->y;
+	box->offset.width = box->width;
+	box->offset.height = box->height;
+	geometry_scale_rect(first, &rect);
+	box->drawn.x = layout_to_px(rect.x);
+	box->drawn.y = layout_to_px(rect.y);
+	box->drawn.width = layout_to_px(rect.width);
+	box->drawn.height = layout_to_px(rect.height);
+	geometry_rect_unscale(&box->drawn, zoom);
+
+	/* A block without borders; an option's text is drawn past its start and a pixel is left below it. */
+	box->block = 1;
+	if (option) {
+		unit = (double)first->style->zoom_eff / zoom;
+		box->padding_left = (double)(inside ? LAYOUT_LIST_NESTED : LAYOUT_LIST_START) * unit;
+		box->padding_right = (double)LAYOUT_LIST_START * unit;
+		box->padding_bottom = unit;
+	}
+
+	/* Succeeded: the row. */
+	return 1;
+}
+
+/*
  * Finds where the content box of a node's first box starts in a layout, in layout units from its document's top left:
  * the box's own place for a block or a replaced box that stands as one, its piece of its line for a replaced box
  * among inline content.  Returns 0 when it has none.
@@ -2245,13 +2358,33 @@ geometry_flows(
 }
 
 /*
- * Adds the border boxes of a box's children in the flow and its absolutely
- * positioned ones when it is positioned (and their descendants that do not
- * clip) to a rectangle; a flex or grid item's margins count too.
+ * Tells whether a box out of the flow is placed in root or in a box inside
+ * it (one placed in the initial containing block or the viewport is not).
+ */
+static int
+geometry_placed_inside(
+	const struct layout_box *box,
+	const struct layout_box *root)
+{
+	const struct layout_box *up;
+
+	for (up = layout_containing_box(box); up != NULL; up = up->parent) {
+		if (up == root)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Adds the border boxes of a box's children in the flow, its floats, and
+ * the boxes out of the flow placed in root or in a box inside it (and their
+ * descendants that do not clip) to a rectangle, finding those out of the
+ * flow inside inline boxes too; a flex or grid item's margins count too.
  */
 static void
 geometry_overflow(
 	const struct layout_box *box,
+	const struct layout_box *root,
 	int depth,
 	layout_unit *left,
 	layout_unit *top,
@@ -2266,23 +2399,29 @@ geometry_overflow(
 	layout_unit x1;
 	layout_unit y1;
 	int items;
+	int lines;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > 64)
 		return;
 
 	/* The lines of text reach as far as their fragments do, past the block when they do not wrap. */
-	if (box->children_inline) {
+	lines = box->children_inline || box->kind == LAYOUT_INLINE;
+	if (box->children_inline)
 		geometry_lines_overflow(box, left, top, right, bottom);
-		return;
-	}
 	items = box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		/* A box out of the flow counts when this box (being positioned) is where it is placed. */
-		if (child->out_of_flow &&
-		    (child->style->position != CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_STATIC))
+		/* A box out of the flow counts when it is placed in root or in a box inside it. */
+		if (child->out_of_flow && !geometry_placed_inside(child, root))
 			continue;
+
+		/* Among lines the fragments count; an inline box may hold floats and boxes out of the flow. */
+		if (lines && !child->out_of_flow && child->floating == CSS_FLOAT_NONE) {
+			if (child->kind == LAYOUT_INLINE)
+				geometry_overflow(child, root, depth + 1, left, top, right, bottom);
+			continue;
+		}
 		if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK && child->kind != LAYOUT_REPLACED)
 			continue;
 		x0 = child->x;
@@ -2317,7 +2456,7 @@ geometry_overflow(
 		if (y1 > *bottom)
 			*bottom = y1;
 		if (!layout_clips(child))
-			geometry_overflow(child, depth + 1, left, top, right, bottom);
+			geometry_overflow(child, root, depth + 1, left, top, right, bottom);
 	}
 }
 
@@ -2357,7 +2496,7 @@ geometry_scroll_size(
 	top = pad_bottom;
 	right = pad_left;
 	bottom = pad_top;
-	geometry_overflow(first, 0, &left, &top, &right, &bottom);
+	geometry_overflow(first, first, 0, &left, &top, &right, &bottom);
 
 	/* The content is moved by the scroll: its place before is what is measured. */
 	if (first->node != NULL && first->node->type == DOM_ELEMENT && right > left) {

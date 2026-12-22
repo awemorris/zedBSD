@@ -417,6 +417,26 @@ dom_flat_parent(
 }
 
 /*
+ * Reports the parent of a node in the flat tree as dom_flat_parent does, but none for a node the flat tree leaves
+ * out: a child of a host that no slot takes, and a child of a slot that shows the nodes assigned to it instead.
+ */
+struct dom_node *
+dom_flat_parent_assigned(
+	const struct dom_node *node)
+{
+	struct dom_node *parent;
+
+	parent = node->parent;
+	if (parent == NULL)
+		return NULL;
+	if (parent->type == DOM_ELEMENT && ((struct dom_element *)parent)->shadow_root != NULL && dom_slot_of(node) == NULL)
+		return NULL;
+	if (dom_element_is(parent, DOM_NS_HTML, DOM_TAG_SLOT) && dom_slot_next_assigned((struct dom_element *)parent, NULL) != NULL)
+		return NULL;
+	return dom_flat_parent(node);
+}
+
+/*
  * Reports the parent of a node in the path of an event: the slot a node is assigned to, the host of a
  * shadow root (but not for an event that is not composed, at the root of the tree of its first target),
  * and the parent otherwise.

@@ -608,12 +608,12 @@ click_end(
 	/* A checkbox or radio notifies its change. */
 	status = click_notify(window, element, activation->checked, &activation->roots[2]);
 
-	/* A submit button submits its form.  A trusted click (a label's for the user's) is the user's: the submission or the link followed says so. */
+	/* A submit button submits its form, a reset button resets it.  A trusted click (a label's for the user's) is the user's: the submission or the link followed says so. */
 	submitted = 0;
 	if (status == 0)
 		status = click_submit(window, element, activation->place.trusted, &submitted);
 
-	/* A link the click landed in is followed, unless a submit button with a form owner took the activation. */
+	/* A link the click landed in is followed, unless a submit or reset button with a form owner took the activation. */
 	if (status == 0 && !submitted)
 		status = click_follow(window, element, activation->origin, activation->composed, activation->place.trusted);
 
@@ -1201,7 +1201,7 @@ click_notify(
 	return 0;
 }
 
-/* Submits the form of a current actual input or button Submit button (user: the user started it); sets activated when the button took the activation. */
+/* Submits the form of a current actual input or button Submit button, or resets that of a Reset button (user: the user started it); sets activated when the button took the activation. */
 static int
 click_submit(
 	struct bind_window *window,
@@ -1219,7 +1219,7 @@ click_submit(
 	/* Current type and ordinary live owner are recomputed after every click listener. */
 	*activated = 0;
 	kind = click_kind(element);
-	if (kind != DOM_CONTROL_SUBMIT)
+	if (kind != DOM_CONTROL_SUBMIT && kind != DOM_CONTROL_RESET)
 		return 0;
 
 	/* A listener can disable this nonmutable submit input before activation begins. */
@@ -1231,6 +1231,12 @@ click_submit(
 	form = dom_form_owner(element);
 	if (form == NULL)
 		return 0;
+
+	/* A reset button resets its form, wherever the form is. */
+	if (kind == DOM_CONTROL_RESET) {
+		*activated = 1;
+		return bind_reset_form(window, form, &canceled);
+	}
 
 	/* Only a connected submitter (in a shadow tree or not) of an actual browsing document has submission events here. */
 	connected = dom_is_connected(&element->node);

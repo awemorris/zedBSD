@@ -109,6 +109,8 @@ struct css_filter {
 /* The first letter and the first formatted line of a block container. */
 #define CSS_PSEUDO_ELEMENT_FIRST_LETTER 10
 #define CSS_PSEUDO_ELEMENT_FIRST_LINE 11
+/* A list item's marker, whose style only scripts ask for (it makes no box of its own here). */
+#define CSS_PSEUDO_ELEMENT_MARKER 12
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
@@ -384,6 +386,13 @@ enum css_display {
 	CSS_DISPLAY_INLINE_GRID,
 	CSS_DISPLAY_INLINE_FLEX
 };
+
+/*
+ * The flag a parsed display value carries with block or list-item when its
+ * inner type is flow-root; the cascade gives the rest as the display and
+ * sets the style's display_root.
+ */
+#define CSS_DISPLAY_ROOT 0x100
 
 /* The values of position. */
 enum css_position {
@@ -1261,13 +1270,29 @@ enum css_table_layout {
 #define CSS_STYLE_HELD_BYTES 40
 
 /*
+ * The inherited SVG properties a transition moves, without the values running transitions show: what an element's own
+ * transitions of them go to (the after-change values), the cascade's and the animations' values, or an inherited one's parent's.
+ */
+struct css_svg_target {
+	uint32_t fill_color;
+	uint32_t stroke_color;
+	int fill_kind;
+	int stroke_kind;
+	float fill_opacity;
+	float stroke_opacity;
+	struct css_length stroke_width;
+	float stroke_miterlimit;
+};
+
+/*
  * The computed style of one element: every property this pass knows, with
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
  */
 struct css_style {
-	/* The box. */
+	/* The box; display_root is set when a block or list-item display's inner type is flow-root. */
 	int display;
+	int display_root;
 	int position;
 	int float_side;
 	int clear;
@@ -1395,6 +1420,8 @@ struct css_style {
 	int dominant_baseline;
 	struct vm_string *fill_url;
 	struct vm_string *stroke_url;
+	/* What the transitions of the fill, the stroke and the properties that go with them go to (see css_svg_target). */
+	struct css_svg_target svg_target;
 	/* A gradient stop's color (currentcolor made the element's color) and opacity (neither inherited). */
 	uint32_t stop_color;
 	float stop_opacity;
@@ -1757,6 +1784,7 @@ int css_rule_model_replace(struct css_rule_model *model, const uint16_t *units, 
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
 void css_sheet_destroy(struct css_sheet *sheet);
+int css_sheet_create_property(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *name, size_t name_length, const uint16_t *syntax, size_t syntax_length, int inherits, const uint16_t *initial, size_t initial_length);
 size_t css_sheet_import_count(const struct css_sheet *sheet);
 size_t css_sheet_font_face_count(const struct css_sheet *sheet);
 const struct css_font_face *css_sheet_font_face(const struct css_sheet *sheet, size_t index);
@@ -2226,6 +2254,8 @@ struct css_ahead_memo {
 	uint32_t own_samples;
 	uint32_t lane_samples;
 	uint32_t own_elements;	/* how many elements own_ns was learned from (it stops growing at the most a uint32_t holds) */
+	uint32_t own_stale;	/* how many builds in a row the gain decided learned nothing of own_ns */
+	uint32_t own_measured;	/* how many builds skipped their walk to time styles of the whole page for own_ns */
 };
 
 /* The memo of the engine; written only by the thread that uses the engine while no lane is open. */

@@ -14,6 +14,7 @@
 
 #include "bind/internal.h"
 #include "html/html.h"
+#include "css/css.h"
 #include "net/net.h"
 #include "base/os-error.h"
 #include "base/stats.h"
@@ -410,6 +411,7 @@ bind_window_create(
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
+	wb_vector_init(&made->registered_sheets, sizeof(struct css_sheet *));
 	wb_vector_init(&made->port_carried, sizeof(uint64_t));
 	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
 	wb_vector_init(&made->layout_pending, sizeof(struct vm_cell *));
@@ -3905,6 +3907,7 @@ window_release(
 	void *context)
 {
 	struct bind_window *window;
+	size_t index;
 
 	/* Removes registrations while the C realm and heap tables still exist. */
 	window = context;
@@ -3913,6 +3916,9 @@ window_release(
 	bind_surface_release(window);
 	bind_style_context_release(window);
 	bind_style_memo_release(window);
+	for (index = 0; index < window->registered_sheets.count; index++)
+		css_sheet_destroy(*(struct css_sheet **)wb_vector_at(&window->registered_sheets, index));
+	wb_vector_release(&window->registered_sheets);
 	if (window->realm->host == window)
 		window->realm->host = NULL;
 	window->realm->host_trace = NULL;

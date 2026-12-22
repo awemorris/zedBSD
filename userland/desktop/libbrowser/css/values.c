@@ -647,7 +647,7 @@ static const struct values_keyword values_display[] = {
 	{ "grid", CSS_DISPLAY_GRID },
 	{ "inline-grid", CSS_DISPLAY_INLINE_GRID },
 	{ "flow", CSS_DISPLAY_BLOCK },
-	{ "flow-root", CSS_DISPLAY_BLOCK },
+	{ "flow-root", CSS_DISPLAY_BLOCK | CSS_DISPLAY_ROOT },
 	{ "contents", CSS_DISPLAY_CONTENTS },
 	{ NULL, 0 }
 };
@@ -662,7 +662,7 @@ static const struct {
 	int inline_value;
 } values_display_inner[] = {
 	{ "flow", CSS_DISPLAY_BLOCK, CSS_DISPLAY_INLINE },
-	{ "flow-root", CSS_DISPLAY_BLOCK, CSS_DISPLAY_INLINE_BLOCK },
+	{ "flow-root", CSS_DISPLAY_BLOCK | CSS_DISPLAY_ROOT, CSS_DISPLAY_INLINE_BLOCK },
 	{ "table", CSS_DISPLAY_TABLE, CSS_DISPLAY_INLINE_TABLE },
 	{ "flex", CSS_DISPLAY_FLEX, CSS_DISPLAY_INLINE_FLEX },
 	{ "grid", CSS_DISPLAY_GRID, CSS_DISPLAY_INLINE_GRID },
@@ -3003,7 +3003,7 @@ values_display_words(
 	if (inner < 0)
 		inner = 0;
 	if (item)
-		value->keyword = CSS_DISPLAY_LIST_ITEM;
+		value->keyword = CSS_DISPLAY_LIST_ITEM | (inner == 1 ? CSS_DISPLAY_ROOT : 0);
 	else if (outer == 1)
 		value->keyword = values_display_inner[inner].inline_value;
 	else
@@ -3148,6 +3148,7 @@ values_single(
 	int is_unsafe;
 	float flex_factor;
 	struct values_fixed fixed;
+	struct css_token number_token;
 
 	/* A mask longhand keeps its first layer, read in the background's grammar. */
 	if (property == CSS_PROP_MASK_IMAGE || property == CSS_PROP_MASK_REPEAT) {
@@ -3192,6 +3193,38 @@ values_single(
 	    (tokens[0].type == CSS_TOKEN_NUMBER || tokens[0].type == CSS_TOKEN_PERCENTAGE || tokens[0].type == CSS_TOKEN_DIMENSION) &&
 	    tokens[0].number < 0)
 		return EINVAL;
+
+	/*
+	 * A number property may be a calculation of numbers: its result, rounded for an integer and held in the
+	 * property's range, is read as the one number token it stands for.
+	 */
+	if ((property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT ||
+	     property == CSS_PROP_FONT_WEIGHT || property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK ||
+	     property == CSS_PROP_STROKE_MITERLIMIT || property == CSS_PROP_SHAPE_IMAGE_THRESHOLD) &&
+	    count > 1 && tokens[0].type == CSS_TOKEN_FUNCTION) {
+		if (values_fixed_calc(tokens, count, &fixed) != 0)
+			return EINVAL;
+		if (fixed.type == VALUES_FIXED_PERCENT && property == CSS_PROP_SHAPE_IMAGE_THRESHOLD)
+			fixed.value /= 100.0f;
+		else if (fixed.type != VALUES_FIXED_NUMBER)
+			return EINVAL;
+		if (property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT)
+			fixed.value = floorf(fixed.value + 0.5f);
+		if (property == CSS_PROP_COLUMN_COUNT && fixed.value < 1.0f)
+			fixed.value = 1.0f;
+		if (property == CSS_PROP_FONT_WEIGHT)
+			fixed.value = fixed.value < 1.0f ? 1.0f : fixed.value > 1000.0f ? 1000.0f : fixed.value;
+		if ((property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK) && fixed.value < 0.0f)
+			fixed.value = 0.0f;
+		if (property == CSS_PROP_STROKE_MITERLIMIT && fixed.value < 1.0f)
+			fixed.value = 1.0f;
+		number_token = tokens[0];
+		number_token.type = CSS_TOKEN_NUMBER;
+		number_token.number = fixed.value;
+		number_token.integer = fixed.value == floorf(fixed.value);
+		tokens = &number_token;
+		count = 1;
+	}
 
 	/* A background longhand with a comma has a value for each layer. */
 	if ((property == CSS_PROP_BACKGROUND_IMAGE ||
@@ -3883,7 +3916,7 @@ values_single(
 		return 0;
 	}
 
-	/* Its style is a border's, and auto a solid one. */
+	/* Its style is a border's except hidden, and auto a solid one. */
 	if (property == CSS_PROP_OUTLINE_STYLE) {
 		is_auto = css_ident_equal(&tokens[0], "auto");
 		if (count == 1 &&
@@ -3892,6 +3925,11 @@ values_single(
 			value->keyword = CSS_BORDER_SOLID;
 			return 0;
 		}
+
+		/* hidden is no outline's style: it makes the whole declaration invalid. */
+		if (count == 1 &&
+		    css_ident_equal(&tokens[0], "hidden"))
+			return EINVAL;
 
 		/* Any other style uses the existing border-style grammar. */
 		error = values_single(parse, CSS_PROP_BORDER_TOP_STYLE, tokens, count, value);
@@ -8353,6 +8391,7 @@ values_calc_arguments(
 	struct values_term term;
 	size_t index;
 	size_t made;
+	size_t each;
 	int numbers;
 	int error;
 
@@ -8398,11 +8437,16 @@ values_calc_arguments(
 	if (numbers != 0 && numbers != (int)made)
 		return EINVAL;
 
-	/* A calculation of numbers alone is reported as its number. */
+	/* A calculation of numbers alone is reported as its number: the one min(), max() or clamp() picks. */
 	calc->count = made;
 	if (numbers != 0) {
-		if (made != 1)
-			return EINVAL;
+		for (each = 1; each < made; each++) {
+			if ((operation == CSS_CALC_MIN && calc->sums[each].px < calc->sums[0].px) ||
+			    (operation == CSS_CALC_MAX && calc->sums[each].px > calc->sums[0].px))
+				calc->sums[0].px = calc->sums[each].px;
+		}
+		if (operation == CSS_CALC_CLAMP)
+			calc->sums[0].px = fmaxf(calc->sums[0].px, fminf(calc->sums[1].px, calc->sums[2].px));
 		calc->count = 0;
 	}
 
@@ -8630,9 +8674,13 @@ values_calc_value(
 		if (error != 0)
 			return error;
 
-		/* A nested child must carry a dimensional expression. */
-		if (nested->count == 0)
-			return EINVAL;
+		/* A child of numbers alone is the number it picks. */
+		if (nested->count == 0) {
+			term->is_number = 1;
+			term->number = nested->sums[0].px;
+			*index += used;
+			return 0;
+		}
 
 		/* Retains the validated child with its initial multiplication factor. */
 		term->sum.nested = nested;

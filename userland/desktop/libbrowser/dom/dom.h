@@ -502,7 +502,7 @@ struct dom_element {
 	int option_dirty;
 	/* The current nearest select is traced and reconciled immediately after tree mutations. */
 	struct dom_node *option_select;
-	/* Table, section and row roots retain their distinct SameObject live wrappers. */
+	/* Table, section and row roots retain their distinct SameObject live wrappers; a map keeps its areas in cells_collection. */
 	struct vm_object *bodies_collection;
 	struct vm_object *rows_collection;
 	struct vm_object *cells_collection;
@@ -513,6 +513,8 @@ struct dom_element {
 	int toggle_was_open;
 	/* Native submission events suppress same-form reentrancy until dispatch completes. */
 	int firing_submission_events;
+	/* A form being reset fires no other reset event and resets nothing more until the reset ends. */
+	int resetting;
 	/* A form whose entry list is being constructed submits nothing and builds no other list until it ends. */
 	int constructing_entry_list;
 	/* An image's load is watched for its load or error event once its source is first seen (not again while a new one waits to come near the viewport). */
@@ -1084,6 +1086,7 @@ const struct vm_string *dom_slot_name(const struct dom_node *node);
 int dom_slot_is_first(const struct dom_element *slot);
 int dom_slot_assignable(const struct dom_element *slot, const struct dom_node *node);
 struct dom_node *dom_flat_parent(const struct dom_node *node);
+struct dom_node *dom_flat_parent_assigned(const struct dom_node *node);
 struct dom_node *dom_event_parent(const struct dom_node *node, const struct dom_node *origin, int composed);
 int dom_shadow_including_ancestor(const struct dom_node *a, const struct dom_node *b);
 struct dom_node *dom_retarget(struct dom_node *a, const struct dom_node *b);
@@ -1149,6 +1152,7 @@ int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, str
 struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
 void dom_form_past_names_prune(struct dom_element *form);
 int dom_form_encoding(const struct dom_element *form);
+int dom_form_reset(struct dom_element *form);
 
 /* Editing hosts, disabling and :read-write (form.c). */
 int dom_element_editable(const struct dom_element *element);

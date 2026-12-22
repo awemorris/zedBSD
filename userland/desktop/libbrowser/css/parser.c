@@ -3412,7 +3412,7 @@ parser_shadow_pseudo(
 	return error;
 }
 
-/* Reads a pseudo-element's name: ::before and ::after make boxes, any other never matches. */
+/* Reads a pseudo-element's name: the ones this pass styles (::before and ::after make boxes), any other never matches. */
 static void
 parser_pseudo_element(
 	const struct css_token *token,
@@ -3461,6 +3461,11 @@ parser_pseudo_element(
 		return;
 	simple->pseudo = CSS_PSEUDO_ELEMENT_FIRST_LINE;
 	if (css_ident_equal(token, "first-line"))
+		return;
+
+	/* A list item's marker. */
+	simple->pseudo = CSS_PSEUDO_ELEMENT_MARKER;
+	if (css_ident_equal(token, "marker"))
 		return;
 
 	/* Any other (::placeholder, ::-webkit-scrollbar ...) is not drawn. */
@@ -4825,7 +4830,7 @@ static const char *const parser_length_units[] = { "px", "cm", "mm", "q", "in", 
     "ic", "ric", "lh", "rlh", "vw", "vh", "vi", "vb", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "cqw", "cqh", "cqi", "cqb",
     "cqmin", "cqmax", NULL };
 static const char *const parser_absolute_units[] = { "px", "cm", "mm", "q", "in", "pt", "pc", "deg", "rad", "grad", "turn", "s", "ms", "hz",
-    "khz", "dpi", "dpcm", "dppx", "x", NULL };
+    "khz", "dpi", "dpcm", "dppx", "x", "vw", "vh", "vi", "vb", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", NULL };
 static const char *const parser_angle_units[] = { "deg", "rad", "grad", "turn", NULL };
 static const char *const parser_time_units[] = { "s", "ms", NULL };
 
@@ -5000,6 +5005,103 @@ parser_value_independent(
 			return 0;
 	}
 	return 1;
+}
+
+/*
+ * Makes a sheet that holds only the registration of a custom property a script asked for (CSS.registerProperty): its name,
+ * syntax string, whether it inherits and its initial value (NULL: none).  Returns EINVAL, with no sheet, when the registration
+ * is not valid: a name that is no custom property's, a string that is no syntax, or an initial value that the syntax does not
+ * take or that is not computationally independent (one is needed by every syntax but the universal one).
+ */
+int
+css_sheet_create_property(
+	struct css_sheet **sheet,
+	struct vm_heap *heap,
+	const uint16_t *name,
+	size_t name_length,
+	const uint16_t *syntax,
+	size_t syntax_length,
+	int inherits,
+	const uint16_t *initial,
+	size_t initial_length)
+{
+	struct css_property_rule *rule;
+	struct css_token *tokens;
+	struct css_token *kept;
+	struct css_token string;
+	struct css_sheet *made;
+	size_t count;
+	size_t start;
+	size_t index;
+	int error;
+
+	/* An empty sheet, then the rule in its arena. */
+	*sheet = NULL;
+	if (name_length < 3U || name[0] != '-' || name[1] != '-')
+		return EINVAL;
+	error = css_sheet_create(&made, heap, NULL, 0);
+	if (error != 0)
+		return error;
+	rule = wb_arena_alloc(&made->arena, sizeof(*rule));
+	if (rule == NULL) {
+		css_sheet_destroy(made);
+		return ENOMEM;
+	}
+	memset(rule, 0, sizeof(*rule));
+	memset(&string, 0, sizeof(string));
+	string.type = CSS_TOKEN_STRING;
+	string.text = syntax;
+	string.length = syntax_length;
+	rule->syntax = parser_syntax_kind(&string);
+	rule->inherits = inherits != 0;
+	error = rule->syntax < 0 ? EINVAL : 0;
+
+	/* The initial value's tokens (their texts in the sheet's arena), without the whitespace around them; a semicolon ends no value here. */
+	if (error == 0 && initial != NULL) {
+		error = css_tokenize_loose(&made->arena, initial, initial_length, NULL, NULL, &tokens, &count);
+		if (error == 0) {
+			start = 0;
+			while (start < count && tokens[start].type == CSS_TOKEN_WHITESPACE)
+				start++;
+			while (count > start && (tokens[count - 1U].type == CSS_TOKEN_WHITESPACE || tokens[count - 1U].type == CSS_TOKEN_EOF))
+				count--;
+			for (index = start; index < count && error == 0; index++) {
+				if (tokens[index].type == CSS_TOKEN_SEMICOLON || tokens[index].type == CSS_TOKEN_BAD_STRING ||
+				    tokens[index].type == CSS_TOKEN_BAD_URL)
+					error = EINVAL;
+			}
+			if (error == 0 && count > start) {
+				kept = wb_arena_alloc(&made->arena, (count - start) * sizeof(*kept));
+				if (kept == NULL)
+					error = ENOMEM;
+				else
+					memcpy(kept, tokens + start, (count - start) * sizeof(*kept));
+				rule->initial = kept;
+				rule->initial_count = kept == NULL ? 0 : count - start;
+			}
+			wb_arena_loose_free(tokens);
+		}
+	}
+	if (error == 0 && rule->initial_count == 0 && rule->syntax != CSS_SYNTAX_ANY)
+		error = EINVAL;
+	if (error == 0 && rule->initial_count != 0 && (!css_syntax_matches(rule->syntax, rule->initial, rule->initial_count) ||
+	    !parser_value_independent(rule->initial, rule->initial_count)))
+		error = EINVAL;
+	if (error == 0) {
+		rule->name = css_atom_from_units(heap, name, name_length);
+		if (rule->name == NULL)
+			error = ENOMEM;
+	}
+	if (error != 0) {
+		css_sheet_destroy(made);
+		return error;
+	}
+
+	/* Succeeded: the caller owns the sheet. */
+	made->properties = rule;
+	made->property_count = 1;
+	*sheet = made;
+	return 0;
 }
 
 /*
