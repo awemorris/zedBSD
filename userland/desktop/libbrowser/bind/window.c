@@ -60,7 +60,7 @@ static const struct vm_native_operations window_named_native = {
 };
 
 /*
- * The attributes of Window's prototype.  The table is constant for the
+ * The attributes of the Window interface, which the global object has.  The table is constant for the
  * life of the program.
  */
 static const struct bind_attribute window_attributes[] = {
@@ -81,7 +81,7 @@ static const struct bind_attribute window_attributes[] = {
 };
 
 /*
- * The operations of Window's prototype: the timers and queueMicrotask.
+ * The operations of the Window interface, which the global object has: the timers and queueMicrotask.
  * The table is constant for the life of the program.
  */
 static const struct bind_operation window_operations[] = {
@@ -2611,6 +2611,7 @@ window_make_interface(
 	struct vm_realm *realm;
 	struct vm_object *parent;
 	struct vm_object *prototype;
+	struct vm_object *target;
 	struct vm_function *constructor;
 	vm_native construct;
 	int error;
@@ -2632,9 +2633,14 @@ window_make_interface(
 		return ENOMEM;
 	window->prototypes[index] = prototype;
 
+	/* The Window interface is the global one: its attributes, operations and handlers are the global object's own properties. */
+	target = prototype;
+	if (index == BIND_WINDOW)
+		target = realm->global;
+
 	/* The attributes, accessors on the prototype, enumerable and configurable as WebIDL's are. */
 	for (attribute = table->attributes; attribute != NULL && attribute->name != NULL; attribute++) {
-		error = js_builtin_accessor_flags(realm, prototype, attribute->name, attribute->getter, attribute->setter,
+		error = js_builtin_accessor_flags(realm, target, attribute->name, attribute->getter, attribute->setter,
 		    VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 		if (error != 0)
 			return error;
@@ -2647,7 +2653,7 @@ window_make_interface(
 
 	/* The operations, methods on the prototype, enumerable, writable and configurable as WebIDL's are. */
 	for (operation = table->operations; operation != NULL && operation->name != NULL; operation++) {
-		error = bind_define_operation(realm, prototype, operation->name, operation->length, operation->method);
+		error = bind_define_operation(realm, target, operation->name, operation->length, operation->method);
 		if (error != 0)
 			return error;
 	}
@@ -2661,7 +2667,7 @@ window_make_interface(
 	    index == BIND_HTML_BODY_ELEMENT ||
 	    index == BIND_HTML_FRAME_SET_ELEMENT ||
 	    index == BIND_SHADOW_ROOT) {
-		error = bind_define_handlers(window, prototype, index);
+		error = bind_define_handlers(window, target, index);
 		if (error != 0)
 			return error;
 	}
