@@ -93,6 +93,14 @@
 /* The bytes taken from a session for one TLS write, kept until all are written (the TLS library's retry rule). */
 #define LOADER_H2_WIRE		(16384U + 9U)
 
+/* How long an HTTP/2 connection may carry no stream before a new stream on it also sends a PING, and how long its answer may take (milliseconds). */
+#define LOADER_H2_PING_IDLE	10000U
+#define LOADER_H2_PING_WAIT	3000U
+
+/* The most times a request is sent again because the server refused its stream (REFUSED_STREAM), and for every HTTP/2 reason together (a GOAWAY's are not limited by the first). */
+#define LOADER_H2_REFUSED_RETRIES	2
+#define LOADER_H2_RETRIES_MAX		8
+
 /*
  * A request's states.  LOADER_EXCHANGING is a request whose stream an
  * HTTP/2 connection (a link) carries: it has no socket of its own.
@@ -216,6 +224,8 @@ struct loader_link {
 	size_t held;
 	uint64_t idle_since;
 	uint64_t heard_at;
+	uint64_t ping_deadline;
+	int preface_failed;
 	uint64_t step_round;
 	size_t step_bytes;
 	int resume;
@@ -313,7 +323,10 @@ struct loader_entry {
  * request is on its link's done list (linked by done_next); owed counts
  * the content bytes given to it that the session has not been told of
  * (h2_session_consume); progress is the session's progress of the stream
- * last seen (h2_session_progress), by which its time out moves.
+ * last seen (h2_session_progress), by which its time out moves; lost says
+ * the connection failed under the stream (it did not end by itself);
+ * refused_retries and h2_retries count how many times the request was
+ * sent again for a refused stream and for any HTTP/2 reason.
  *
  * What the request does with the cache (loader_cache_use): whether it may
  * write it (cache_write) and read it (cache_read), the mode it works by
@@ -407,6 +420,9 @@ struct net_request {
 	struct net_request *done_next;
 	size_t owed;
 	uint64_t progress;
+	int lost;
+	int refused_retries;
+	int h2_retries;
 };
 
 /*
@@ -581,6 +597,11 @@ void loader_release_waiters(struct net_loader *loader, const char *key);
  *   end; 0 when one gave way), or earliest when none is sooner.
  * loader_h2_release: frees the dead links, or, when all is 1 (the loader
  *   ends), every link and the places' protocols.
+ * loader_h2_opener_failed: a request that was opening an HTTP/2 connection
+ *   to a place ended with an error before its handshake did: the requests
+ *   that wait for that connection end with the same error, unless the
+ *   place has a link by now or is known to speak HTTP/1.1 (they go on by
+ *   the usual ways).
  */
 int loader_h2_origin(struct net_loader *loader, const char *key);
 void loader_h2_remember(struct net_loader *loader, const char *key, int protocol);
@@ -597,5 +618,6 @@ void loader_h2_watch(struct net_request *request, uint64_t now);
 void loader_h2_expire(struct net_loader *loader, uint64_t now);
 uint64_t loader_h2_earliest(const struct net_loader *loader, uint64_t earliest);
 void loader_h2_release(struct net_loader *loader, int all);
+void loader_h2_opener_failed(struct net_request *opener, int error);
 
 #endif

@@ -29,7 +29,18 @@
  * opened the other requests to the place wait for it; a link takes as
  * many streams as the session allows, and the requests past that wait
  * for one to end.  A link that carries no stream is closed after
- * LOADER_IDLE, with a GOAWAY.
+ * LOADER_IDLE, with a GOAWAY (at once when it can take no stream).
+ *
+ * What goes wrong is dealt with here too.  A request the server did not
+ * process (its GOAWAY left the stream out, or it refused the stream) is
+ * sent again, within limits; one whose place needs HTTP/1.1 is sent again
+ * over it, and so is every request of a connection that failed before the
+ * server's first SETTINGS (the place is taken for an HTTP/1.1 one from
+ * then on).  A connection that fails under a request that has had no byte
+ * of a response is tried once more.  A link that is silent is found by
+ * the requests' time outs and by a PING sent when a request goes over a
+ * link that was idle for a while.  When the connection a place's first
+ * request opens fails, the requests that wait for it fail with it.
  */
 
 #include "net/net.h"
@@ -57,6 +68,9 @@ static int loader_link_write(struct loader_link *link);
 static void loader_link_settle(struct loader_link *link);
 static void loader_link_fail(struct loader_link *link, int error);
 static void loader_link_close(struct loader_link *link);
+static void loader_link_again(struct net_request *request);
+static void loader_link_fallback(struct net_loader *loader, const char *key);
+static void loader_link_outcome(struct loader_link *link, struct net_request *request);
 static void loader_link_priority(const struct net_request *request, unsigned *urgency, int *incremental);
 
 /* The calls of every link's session: its context is the link, a stream's is its request. */
@@ -315,6 +329,7 @@ loader_h2_attach(
 	struct h2_priority_fields flags;
 	struct h2_submit submit;
 	unsigned urgency;
+	uint64_t now;
 	uint32_t id;
 	int incremental;
 	int error;
@@ -371,18 +386,27 @@ loader_h2_attach(
 		return error;
 	}
 
+	/* A link that carried nothing for a while may be dead without knowing: a PING after the request tells (the request goes again if it is). */
+	now = loader_clock();
+	if (link->idle_since != 0 && now - link->idle_since >= LOADER_H2_PING_IDLE && link->ping_deadline == 0) {
+		error = h2_session_ping(link->session);
+		if (error == 0)
+			link->ping_deadline = now + LOADER_H2_PING_WAIT;
+	}
+
 	/* The request is the link's stream, with nothing of a response yet and the whole time out. */
 	request->link = link;
 	request->stream = id;
 	request->state = LOADER_EXCHANGING;
 	request->wants = 0;
-	request->deadline = loader_clock() + LOADER_TIMEOUT;
+	request->deadline = now + LOADER_TIMEOUT;
 	request->final_seen = 0;
 	request->error_seen = 0;
 	request->owed = 0;
 	request->progress = 0;
+	request->lost = 0;
 	memset(&request->end, 0, sizeof(request->end));
-	request->timing.protocol = NET_TLS_PROTOCOL_H2;
+	request->timing.protocol = LOADER_PROTOCOL_H2;
 	request->timing.sent_us = wb_stats_now_us();
 	link->streams++;
 	link->idle_since = 0;
@@ -534,7 +558,9 @@ loader_h2_ready(
 /*
  * Watches a request whose stream a link carries: progress of the stream
  * (bytes sent or received) moves its time out; none for LOADER_TIMEOUT
- * cancels the stream and ends the request with ETIMEDOUT.
+ * cancels the stream and ends the request with ETIMEDOUT.  A link that
+ * has been heard from for no longer than that has failed with it: it is
+ * closed, and what else it carried goes again or ends.
  */
 void
 loader_h2_watch(
@@ -564,13 +590,20 @@ loader_h2_watch(
 	/* Out of time: the stream is cancelled, and the request ends. */
 	loader_h2_detach(request, 1);
 	loader_end(request, ETIMEDOUT);
+
+	/* A connection that said nothing for as long is lost. */
+	if (now - link->heard_at >= LOADER_TIMEOUT)
+		loader_link_fail(link, ETIMEDOUT);
 }
 
 /*
- * Closes the links that carry no stream and have been idle since before a
- * time (LOADER_NEVER: all of them), and those that drain and carry no
- * stream any more: each sends a GOAWAY (written once, without waiting)
- * and closes, and the requests waiting for the place go.
+ * Looks at the links that carry no stream or wait for a PING's answer:
+ * a PING not answered in time, with nothing heard since it was sent,
+ * fails its link; one that carries no stream and has been idle since before
+ * a time (LOADER_NEVER: all of them), or drains, or can take no stream
+ * (the identifiers are spent, or the server allows none) is closed: it
+ * sends a GOAWAY (written once, without waiting), and the requests waiting
+ * for the place go.
  */
 void
 loader_h2_expire(
@@ -578,16 +611,35 @@ loader_h2_expire(
 	uint64_t now)
 {
 	struct loader_link *link;
+	int submittable;
 	int state;
 
-	/* Each live link without a stream. */
+	/* Each live link. */
 	for (link = loader->links; link != NULL; link = link->next) {
-		if (link->dead || link->streams != 0)
+		if (link->dead)
 			continue;
 
-		/* An open one is kept for LOADER_IDLE; one that drains or failed goes at once. */
+		/* A PING answered is done with; one not answered in time, with no byte heard since it was sent, is a lost connection. */
+		if (link->ping_deadline != 0) {
+			if (h2_session_ping_answered(link->session)) {
+				link->ping_deadline = 0;
+			} else if (now != LOADER_NEVER && now >= link->ping_deadline) {
+				if (link->heard_at + LOADER_H2_PING_WAIT <= link->ping_deadline) {
+					loader_link_fail(link, ETIMEDOUT);
+					continue;
+				}
+				link->ping_deadline = 0;
+			}
+		}
+
+		/* One that carries a stream is looked after by the requests' time outs. */
+		if (link->streams != 0)
+			continue;
+
+		/* An open one that takes streams is kept for LOADER_IDLE; one that drains, failed, or takes none goes at once. */
 		state = h2_session_state(link->session);
-		if (now != LOADER_NEVER && state == H2_SESSION_OPEN && link->idle_since + LOADER_IDLE > now)
+		submittable = h2_session_can_submit(link->session);
+		if (now != LOADER_NEVER && state == H2_SESSION_OPEN && submittable && link->idle_since + LOADER_IDLE > now)
 			continue;
 
 		/* Its end is said, it closes, and any request waiting for the place goes elsewhere. */
@@ -599,8 +651,10 @@ loader_h2_expire(
 
 /*
  * Tells the earliest time a link must be looked at: 0 when one gave way
- * and reads on at the next round, else the earliest end of an idle link's
- * keep, when it is before earliest.  Returns that time, or earliest.
+ * and reads on at the next round, or can take no stream and carries none
+ * (it is closed at once), else the earliest end of an idle link's keep or
+ * of a PING's answer, when it is before earliest.  Returns that time, or
+ * earliest.
  */
 uint64_t
 loader_h2_earliest(
@@ -608,6 +662,8 @@ loader_h2_earliest(
 	uint64_t earliest)
 {
 	const struct loader_link *link;
+	int submittable;
+	int state;
 
 	/* Each live link. */
 	for (link = loader->links; link != NULL; link = link->next) {
@@ -618,8 +674,18 @@ loader_h2_earliest(
 		if (link->resume)
 			return 0;
 
-		/* An idle one closes at the end of its keep. */
-		if (link->streams == 0 && link->idle_since + LOADER_IDLE < earliest)
+		/* The answer of a PING is due. */
+		if (link->ping_deadline != 0 && link->ping_deadline < earliest)
+			earliest = link->ping_deadline;
+
+		/* One that carries no stream: it takes no new one, or it closes at the end of its keep. */
+		if (link->streams != 0)
+			continue;
+		state = h2_session_state(link->session);
+		submittable = h2_session_can_submit(link->session);
+		if (state != H2_SESSION_OPEN || !submittable)
+			return 0;
+		if (link->idle_since + LOADER_IDLE < earliest)
 			earliest = link->idle_since + LOADER_IDLE;
 	}
 
@@ -686,6 +752,43 @@ loader_h2_release(
 
 	/* None is left. */
 	loader->origin_count = 0;
+}
+
+/*
+ * A request that was opening an HTTP/2 connection to a place ended with an
+ * error before its handshake did (the lookup, the connection or the
+ * handshake failed or timed out): the requests that wait for that
+ * connection end with the same error and the same TLS reason, at once (as
+ * they would have had they opened it), not one after the other.  Unless
+ * the place has a link by now, or is known to speak HTTP/1.1: the waiting
+ * requests go on by the usual ways then.
+ */
+void
+loader_h2_opener_failed(
+	struct net_request *opener,
+	int error)
+{
+	struct net_loader *loader;
+	struct net_request *request;
+	int differs;
+
+	/* A place that has a link, or speaks HTTP/1.1, needs no connection of this kind. */
+	loader = opener->loader;
+	if (loader_h2_origin(loader, opener->key) == LOADER_PROTOCOL_H1 || loader_h2_usable(loader, opener->key) != NULL) {
+		loader_release_waiters(loader, opener->key);
+		return;
+	}
+
+	/* Each request that waits for the place ends as the opener did. */
+	for (request = loader->requests; request != NULL; request = request->next) {
+		if (request == opener || request->cancelled || request->state != LOADER_WAITING)
+			continue;
+		differs = strcmp(request->key, opener->key);
+		if (differs != 0)
+			continue;
+		snprintf(request->reason, sizeof(request->reason), "%s", opener->reason);
+		loader_end(request, error);
+	}
 }
 
 /*
@@ -815,10 +918,10 @@ loader_link_data(
 	if (size == 0)
 		return 0;
 
-	/* Within the limits. */
-	if (size > LOADER_MAX_RESPONSE - request->raw.length)
+	/* Within the limits (a count already past one, as a drop leaves it, is not a room). */
+	if (request->raw.length >= LOADER_MAX_RESPONSE || size > LOADER_MAX_RESPONSE - request->raw.length)
 		return loader_link_drop(link, request, EFBIG);
-	if (size > LOADER_H2_LINK_BYTES - link->held)
+	if (link->held >= LOADER_H2_LINK_BYTES || size > LOADER_H2_LINK_BYTES - link->held)
 		return loader_link_drop(link, request, EFBIG);
 
 	/* The bytes, kept, and owed back to the session as credit. */
@@ -994,19 +1097,23 @@ loader_link_step(
 			return;
 		}
 
-		/* The bytes go into the session, and the streams that ended are finished. */
+		/* The bytes go into the session; a connection error fails the link (it finishes the streams that ended before it), else the streams that ended are finished. */
 		link->read_wants = 0;
 		link->heard_at = loader_clock();
 		error = h2_session_receive(link->session, chunk, received);
-		loader_link_settle(link);
 		if (error != 0) {
 			loader_link_fail(link, error);
 			return;
 		}
+		loader_link_settle(link);
 
 		/* A link that ended meanwhile reads no more. */
 		if (link->dead)
 			return;
+
+		/* The answer of a PING came with them. */
+		if (link->ping_deadline != 0 && h2_session_ping_answered(link->session))
+			link->ping_deadline = 0;
 
 		/* What the receive made to send goes at once. */
 		error = loader_link_write(link);
@@ -1081,9 +1188,11 @@ loader_link_write(
  * Finishes the requests whose streams ended during the last receive: the
  * credit of the content the open streams took goes back to the session
  * first; then each ended request leaves the link and is finished (parsed,
- * ended or redirected) or ended with how its stream failed, in the order
- * the streams ended.  Last, when the link has room for a stream again or
- * takes no new ones, the requests waiting for the place go.
+ * ended or redirected), sent again, or ended with how its stream failed
+ * (loader_link_outcome), in the order the streams ended.  Last, when the
+ * link has room for a stream again or takes no new ones, the requests
+ * waiting for the place go.  A link that is dead has no session any more:
+ * only the requests it carried are dealt with.
  */
 static void
 loader_link_settle(
@@ -1091,44 +1200,25 @@ loader_link_settle(
 {
 	struct net_loader *loader;
 	struct net_request *request;
-	struct h2_end end;
-	int error_seen;
 	int submittable;
 	int state;
-	int error;
 
 	/* The credit of the content each open stream took. */
 	loader = link->loader;
-	for (request = loader->requests; request != NULL; request = request->next) {
+	for (request = loader->requests; request != NULL && !link->dead; request = request->next) {
 		if (request->link != link || request->done_queued || request->owed == 0)
 			continue;
 		h2_session_consume(link->session, request->stream, request->owed);
 		request->owed = 0;
 	}
 
-	/* Each request whose stream ended, in the order they ended. */
+	/* Each request whose stream ended, in the order they ended: it leaves the link, and what became of it is decided. */
 	while (link->done != NULL) {
-		/* Off the link, with how its stream ended. */
 		request = link->done;
-		end = request->end;
-		error_seen = request->error_seen;
 		loader_h2_detach(request, 0);
 		if (request->cancelled || request->state == LOADER_ENDED)
 			continue;
-
-		/* A stream that failed, or a response the calls could not keep, ends the request. */
-		error = end.error;
-		if (error_seen != 0)
-			error = error_seen;
-		if (error != 0) {
-			loader_end(request, error);
-			continue;
-		}
-
-		/* A complete response is finished as one read from a connection. */
-		error = loader_finish(request);
-		if (error != 0 && error != EAGAIN)
-			loader_end(request, error);
+		loader_link_outcome(link, request);
 	}
 
 	/* A dead link is left to the one that failed it. */
@@ -1143,11 +1233,150 @@ loader_link_settle(
 }
 
 /*
- * Fails a link: it is dead at once (no request goes over it any more),
- * the requests whose streams ended are finished, every other request it
- * carries ends with the failure (and the TLS reason), the connection
- * closes, and the requests waiting for the place go (over a new
- * connection).
+ * Decides what became of a request whose stream ended and that left its
+ * link (request->end says how the stream ended, request->error_seen what
+ * the calls of the session found):
+ *  - complete: finished as a response read from a connection;
+ *  - a connection that failed under it (the link is dead: the stream was
+ *    lost with it, not ended): sent again once when no byte of a response
+ *    came, and always when the failure was before the server's first
+ *    SETTINGS (the place does not speak HTTP/2); else ended with the error;
+ *  - the server did not process it (retry: its GOAWAY left the stream out,
+ *    or it refused the stream): sent again, within the limits of refused
+ *    streams and of all the HTTP/2 reasons together;
+ *  - HTTP_1_1_REQUIRED (its reset, or its GOAWAY's code): the place goes
+ *    to HTTP/1.1 and the request is sent again;
+ *  - anything else ends it with the error.
+ */
+static void
+loader_link_outcome(
+	struct loader_link *link,
+	struct net_request *request)
+{
+	const struct h2_end *end;
+	int lost;
+	int error;
+
+	/* How it ended: the calls' own finding (a response they could not keep) comes before the stream's. */
+	end = &request->end;
+	error = end->error;
+	if (request->error_seen != 0)
+		error = request->error_seen;
+
+	/* A complete response is finished as one read from a connection. */
+	if (error == 0) {
+		error = loader_finish(request);
+		if (error != 0 && error != EAGAIN)
+			loader_end(request, error);
+		return;
+	}
+
+	/* The calls' finding is the request's own, whatever became of the link. */
+	if (request->error_seen != 0) {
+		loader_end(request, error);
+		return;
+	}
+
+	/* A stream lost with its connection: the session's connection error, or the loader's own ending of a link that failed. */
+	lost = request->lost || (end->error == EPROTO && end->by_peer);
+	if (link->dead && lost) {
+		/* Sent again over HTTP/1.1 (the place does not speak HTTP/2), or once more when no byte of a response came. */
+		if (link->preface_failed || (!request->final_seen && !request->retried)) {
+			if (!link->preface_failed)
+				request->retried = 1;
+			if (request->h2_retries < LOADER_H2_RETRIES_MAX) {
+				request->h2_retries++;
+				loader_link_again(request);
+				return;
+			}
+		}
+		loader_end(request, error);
+		return;
+	}
+
+	/* The place needs HTTP/1.1: it is noted, and the request goes again (its place's protocol sends it over HTTP/1.1). */
+	if (error == EPROTONOSUPPORT || (end->retry && end->code == H2_HTTP_1_1_REQUIRED)) {
+		loader_link_fallback(link->loader, request->key);
+		if (request->h2_retries >= LOADER_H2_RETRIES_MAX) {
+			loader_end(request, ECONNRESET);
+			return;
+		}
+		request->h2_retries++;
+		loader_link_again(request);
+		return;
+	}
+
+	/* The server did not process it: it goes again, as many times as the limits say. */
+	if (end->retry) {
+		if (end->refused) {
+			request->refused_retries++;
+			if (request->refused_retries > LOADER_H2_REFUSED_RETRIES) {
+				loader_end(request, ECONNRESET);
+				return;
+			}
+		}
+		if (request->h2_retries >= LOADER_H2_RETRIES_MAX) {
+			loader_end(request, ECONNRESET);
+			return;
+		}
+		request->h2_retries++;
+		loader_link_again(request);
+		return;
+	}
+
+	/* Any other end of the stream ends the request. */
+	loader_end(request, error);
+}
+
+/* Sends a request again from its beginning (the place's protocol decides over what); one that cannot start ends. */
+static void
+loader_link_again(
+	struct net_request *request)
+{
+	int error;
+
+	/* Nothing of the earlier answer stays. */
+	wb_buffer_clear(&request->raw);
+	request->final_seen = 0;
+	request->error_seen = 0;
+	request->lost = 0;
+	request->timing.first_byte_us = 0;
+	memset(&request->end, 0, sizeof(request->end));
+
+	/* From the place's connections (or a wait for them). */
+	error = loader_begin(request);
+	if (error != 0 && error != EAGAIN)
+		loader_end(request, error);
+}
+
+/* Notes that a place speaks HTTP/1.1 only, as a fallback (counted once a place). */
+static void
+loader_link_fallback(
+	struct net_loader *loader,
+	const char *key)
+{
+	int protocol;
+
+	/* A place that was taken for an HTTP/1.1 one already is not counted again. */
+	protocol = loader_h2_origin(loader, key);
+	if (protocol == LOADER_PROTOCOL_H1)
+		return;
+
+	/* Noted, and counted. */
+	loader_h2_remember(loader, key, LOADER_PROTOCOL_H1);
+	wb_stats_add(WB_STAT_NET_H2_FALLBACKS_COUNT, 1);
+}
+
+/*
+ * Fails a link: it is dead at once (no request goes over it any more).  A
+ * link that failed before the server's first SETTINGS makes its place an
+ * HTTP/1.1 one.  Each request still on it has lost its stream: it is put
+ * on the done list with the failure and the TLS reason of a broken
+ * connection; the connection closes (a GOAWAY the session has queued is
+ * written once), which destroys the session, and only then are the
+ * requests finished (sent again or ended, loader_link_settle): none of
+ * them is ended while the session still borrows its body.  Last, the
+ * requests waiting for the place go (over a new connection).
  */
 static void
 loader_link_fail(
@@ -1157,54 +1386,77 @@ loader_link_fail(
 	struct net_loader *loader;
 	struct net_request *request;
 	const char *reason;
+	int heard;
 
 	/* Dead first, so that nothing started from here goes over it. */
 	loader = link->loader;
 	link->dead = 1;
 
-	/* The streams that ended (a connection error ends them all) are finished. */
-	loader_link_settle(link);
+	/* A connection that failed before the server's preface: the place does not speak HTTP/2 (to its requests, and to the ones to come). */
+	heard = h2_session_heard_settings(link->session);
+	if (!heard) {
+		link->preface_failed = 1;
+		loader_link_fallback(loader, link->key);
+	}
 
-	/* Every request still on it ends with the failure, and the TLS reason of a broken connection. */
+	/* The streams the session ended with the connection are on the done list already; every other one is lost with it. */
 	reason = net_tls_reason(link->tls);
 	for (request = loader->requests; request != NULL; request = request->next) {
 		if (request->link != link)
 			continue;
-		loader_h2_detach(request, 0);
-		if (reason[0] != '\0')
+		if (!request->done_queued) {
+			memset(&request->end, 0, sizeof(request->end));
+			request->end.error = error;
+			request->end.by_peer = 1;
+			request->lost = 1;
+			loader_link_queue(link, request);
+		}
+
+		/* The reason of a request that failed with the connection is the connection's. */
+		if (reason[0] != '\0' && request->end.error != 0)
 			snprintf(request->reason, sizeof(request->reason), "%s", reason);
-		loader_end(request, error);
 	}
 
-	/* The connection closes, and those waiting for the place go. */
+	/* The connection closes (its session goes with it), then the requests it carried are finished. */
 	loader_link_close(link);
+	loader_link_settle(link);
+
+	/* The requests waiting for the place go over a new connection. */
 	loader_release_waiters(loader, link->key);
 }
 
 /*
  * Closes a link's connection: what is left to send (a GOAWAY) is written
- * once without waiting, then TLS, the socket and the session go and the
- * link is dead (freed at the next gathering of the wait).
+ * without waiting, then TLS, the socket and the session go and the link is
+ * dead (freed at the next gathering of the wait).  The requests it carried
+ * must not be ended before this returns (the session may borrow their
+ * bodies until it is destroyed).
  */
 static void
 loader_link_close(
 	struct loader_link *link)
 {
+	size_t written;
 	size_t sent;
 	unsigned wants;
 	int error;
 
-	/* What is left to send, once. */
-	if (link->wire_sent == link->wire_used) {
-		link->wire_used = h2_session_take(link->session, link->wire, sizeof(link->wire));
-		link->wire_sent = 0;
-	}
-
-	/* Written without waiting: what TLS cannot take now is lost with the connection. */
-	if (link->wire_sent < link->wire_used) {
+	/* What is left to send, taken from the session in turn, written without waiting: what TLS cannot take now is lost with the connection. */
+	written = 0;
+	for (;;) {
+		if (link->wire_sent == link->wire_used) {
+			if (written >= LOADER_STEP_BYTES)
+				break;
+			link->wire_used = h2_session_take(link->session, link->wire, sizeof(link->wire));
+			link->wire_sent = 0;
+			if (link->wire_used == 0)
+				break;
+		}
 		error = net_tls_write_some(link->tls, link->wire + link->wire_sent, link->wire_used - link->wire_sent, &sent, &wants);
-		if (error == 0)
-			link->wire_sent += sent;
+		if (error != 0 || sent == 0)
+			break;
+		link->wire_sent += sent;
+		written += sent;
 	}
 
 	/* TLS, the socket and the session. */

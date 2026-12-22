@@ -2603,7 +2603,7 @@ loader_send(
 
 	/* Succeeded: the request is sent over HTTP/1.1, and the response is read. */
 	request->timing.sent_us = wb_stats_now_us();
-	request->timing.protocol = NET_TLS_PROTOCOL_H1;
+	request->timing.protocol = LOADER_PROTOCOL_H1;
 	request->state = LOADER_RECEIVING;
 	request->wants = WB_OS_POLL_READABLE;
 	return 0;
@@ -2930,10 +2930,15 @@ loader_end(
 	int error)
 {
 	const char *kept;
+	int opening;
 
 	/* Ended once. */
 	if (request->state == LOADER_ENDED || request->cancelled)
 		return;
+
+	/* Whether the request was opening an HTTP/2 connection that did not come to be: the requests waiting for it share its fate. */
+	opening = error != 0 && request->offer == NET_TLS_OFFER_H2 &&
+	    (request->state == LOADER_RESOLVING || request->state == LOADER_CONNECTING || request->state == LOADER_HANDSHAKE);
 
 	/* When the request ended, and how long its steps took. */
 	request->timing.finished_us = wb_stats_now_us();
@@ -2954,6 +2959,10 @@ loader_end(
 	loader_close(request);
 	request->state = LOADER_ENDED;
 	request->error = error;
+
+	/* The requests that waited for the connection it opened end as it did (it was their only way over HTTP/2). */
+	if (opening)
+		loader_h2_opener_failed(request, error);
 
 	/* A request waiting for its place may go. */
 	loader_release_place(request->loader, request->key);
