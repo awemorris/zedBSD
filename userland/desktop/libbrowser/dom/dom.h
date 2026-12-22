@@ -502,7 +502,7 @@ struct dom_element {
 	int option_dirty;
 	/* The current nearest select is traced and reconciled immediately after tree mutations. */
 	struct dom_node *option_select;
-	/* Table, section and row roots retain their distinct SameObject live wrappers. */
+	/* Table, section and row roots retain their distinct SameObject live wrappers; a map keeps its areas in cells_collection. */
 	struct vm_object *bodies_collection;
 	struct vm_object *rows_collection;
 	struct vm_object *cells_collection;
