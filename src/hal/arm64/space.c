@@ -1305,9 +1305,11 @@ arm64_space_select_system(
  * cleaned to the point of unification and dropped from the instruction
  * cache, or the CPU fetches stale bytes.
  *
- * A caller that knows the bytes have not changed since an earlier
- * synchronization (HAL_SPACE_ISYNCED) needs none again where that earlier
- * one holds for every address of the frame.
+ * The earlier synchronization of a frame holds for every address it is
+ * later fetched through: by address only where every CPU's instruction
+ * cache is PIPT, whole otherwise.  So a caller that knows the bytes have
+ * not changed since an earlier synchronization (HAL_SPACE_ISYNCED) needs
+ * none again.
  *
  * Returns 1 when the instruction caches are still to be invalidated whole
  * (arm64_sync_instruction_stream_whole()), which the caller does once for
@@ -1319,8 +1321,6 @@ sync_executable(
 	size_t size,
 	uint32_t attr)
 {
-	int holds;
-
 	/* Only cacheable memory that is to be executed. */
 	if ((attr & HAL_SPACE_EXEC) == 0)
 		return 0;
@@ -1328,11 +1328,8 @@ sync_executable(
 		return 0;
 
 	/* Bytes already in step with instruction fetch since an earlier synchronization. */
-	if ((attr & HAL_SPACE_ISYNCED) != 0) {
-		holds = arm64_isync_holds_for_frame();
-		if (holds)
-			return 0;
-	}
+	if ((attr & HAL_SPACE_ISYNCED) != 0)
+		return 0;
 
 	/* Its bytes through the kernel's direct map. */
 	return arm64_sync_instruction_stream_part(arm64_phys_to_direct((uintptr_t)physical), size);

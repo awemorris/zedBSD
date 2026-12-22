@@ -455,25 +455,6 @@ arm64_cache_type_final(
 	__atomic_store_n(&cache_type_used, ctr, __ATOMIC_RELEASE);
 }
 
-/*
- * Reports whether an earlier synchronization of a frame's instruction
- * stream holds for any later mapping of it, as long as its bytes have not
- * changed.
- *
- * That is so when every CPU's instruction cache is PIPT, since the earlier
- * invalidation by the direct map's address dropped the lines of the frame
- * whatever address code reaches it by, or when no CPU needs its
- * instruction cache invalidated (DIC).  A VIPT instruction cache may keep
- * lines of the frame under another address, and is not trusted.
- */
-int
-arm64_isync_holds_for_frame(
-	void)
-{
-	/* The type every CPU shares, once all are up. */
-	return arm64_cache_type_isync_holds(cache_type());
-}
-
 /* Reports the smallest data cache line of every CPU, in bytes. */
 static size_t
 cache_line_size(

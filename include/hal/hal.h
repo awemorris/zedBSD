@@ -781,9 +781,12 @@ typedef void *hal_space_t;
  * by any CPU through any mapping, including the direct map, or through
  * device DMA.
  *
- * A port whose instruction caches are tagged by physical address, or that
- * synchronizes instruction fetch with every such change, may then skip the
- * instruction stream synchronization it would do for the new translation.
+ * A port whose synchronization of a frame holds for every address the frame
+ * is later fetched through (instruction caches indexed and tagged by
+ * physical address, or a synchronization that invalidates every instruction
+ * cache whole), or that synchronizes instruction fetch with every such
+ * change, may then skip the instruction stream synchronization it would do
+ * for the new translation.
  * Any other port ignores it and synchronizes as without the hint.
  *
  * It is a hint only: it never adds a permission and is not stored with the
