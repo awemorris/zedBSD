@@ -19,9 +19,11 @@
  *   window N | close | wait-window N MS
  *   touch-down ID T | touch-move ID T | touch-up ID | touch-cancel
  *
- * A target T is "X,Y" (a place in the view), "#id" (the middle of the
- * element the page reported with a "@@RECT id x y w h" console line) or
- * "#id@DX,DY" (DX,DY from its top left corner).  "pad DY" places the scroll
+ * A target T is "X,Y" (a place in the view's pixels), "#id" (the middle of
+ * the element the page reported with a "@@RECT id x y w h" console line,
+ * which counts the page's CSS pixels) or "#id@DX,DY" (DX,DY CSS pixels from
+ * its top left corner); the places of an element are turned into the view's
+ * pixels by the window's scale.  "pad DY" places the scroll
  * DY pixels further, as a finger does (browser_view_scroll_to, then
  * browser_view_set_overscroll 0: the pair the touch round places); it takes
  * no target.  The input is given to the
@@ -100,9 +102,10 @@ enum autopilot_load {
 };
 
 /*
- * One rectangle the page reported for an element, in the view's pixels as
- * the page's viewport has them.  A later report of the same id replaces the
- * earlier one, so the table holds the places of the latest layout.
+ * One rectangle the page reported for an element, in the page's CSS pixels
+ * (the view's pixels are the window's scale of them).  A later report of the
+ * same id replaces the earlier one, so the table holds the places of the
+ * latest layout.
  */
 struct autopilot_rect {
 	char id[AUTOPILOT_ID_MAX];
@@ -131,8 +134,9 @@ struct autopilot_key {
  * the clicks that had an effect when it began), the number of the window the
  * commands are for (target), the window wait-window waits for and how many
  * windows the program has opened so far (opened), whether the target changed
- * and the loop is to look again (retarget), and the rectangles the page
- * reported.  read is the last reading of the view's counters, kept here
+ * and the loop is to look again (retarget), the pixels of the window in a CSS
+ * pixel of the page (scale; the rectangles the page reported are in CSS
+ * pixels), and the rectangles the page reported.  read is the last reading of the view's counters, kept here
  * because it is large.
  *
  * It is the program's thread's (the load callback and the console callback
@@ -162,6 +166,7 @@ struct shell_autopilot {
 	unsigned wait_window;
 	unsigned opened;
 	int retarget;
+	double scale;
 	unsigned rect_count;
 	struct autopilot_rect rects[AUTOPILOT_RECT_MAX];
 	struct browser_stats read;
@@ -271,6 +276,11 @@ shell_autopilot_round(
 	/* Nothing is asked of the loop yet, and how many windows were opened is known. */
 	*requests = 0U;
 	autopilot->opened = opened;
+
+	/* The window's pixels in a CSS pixel now (the targets of elements are turned into the view's pixels). */
+	autopilot->scale = 1.0;
+	if (window->scale != 0U)
+		autopilot->scale = (double)window->scale / (double)KL_SCALE_BASE;
 
 	/* Carries out commands until one waits, asks something of the loop, or the file ends. */
 	for (;;) {
@@ -1180,9 +1190,11 @@ autopilot_find_rect(
 }
 
 /*
- * Turns a target of a command into a place in the view: "#id" is the middle
- * of the element's rectangle, "#id@DX,DY" is DX,DY from its top left
- * corner, and "X,Y" is a place in the view.  Returns 0 with the place, or 1
+ * Turns a target of a command into a place in the view (its pixels): "#id" is
+ * the middle of the element's rectangle, "#id@DX,DY" is DX,DY from its top
+ * left corner (the rectangle and the offset are in the page's CSS pixels,
+ * which are the window's scale of the view's pixels), and "X,Y" is a place in
+ * the view's pixels as it is.  Returns 0 with the place, or 1
  * when the target is not of these forms or the id has no rectangle.
  */
 static int
@@ -1226,8 +1238,8 @@ autopilot_resolve(
 
 	/* The middle of the element. */
 	if (at == NULL) {
-		*x = (float)(rect->x + rect->width / 2.0);
-		*y = (float)(rect->y + rect->height / 2.0);
+		*x = (float)((rect->x + rect->width / 2.0) * autopilot->scale);
+		*y = (float)((rect->y + rect->height / 2.0) * autopilot->scale);
 		return 0;
 	}
 
@@ -1235,8 +1247,8 @@ autopilot_resolve(
 	count = sscanf(at + 1, "%lf,%lf", &offset_x, &offset_y);
 	if (count != 2)
 		return 1;
-	*x = (float)(rect->x + offset_x);
-	*y = (float)(rect->y + offset_y);
+	*x = (float)((rect->x + offset_x) * autopilot->scale);
+	*y = (float)((rect->y + offset_y) * autopilot->scale);
 
 	/* Succeeded: the place of the target. */
 	return 0;

@@ -882,6 +882,123 @@
       return readable;
     };
 
+    // ---- tee and async iteration
+    function lockedTypeError(who) {
+      return new TypeError("Failed to execute '" + who + "' on 'ReadableStream': ReadableStreamDefaultReader constructor can only accept readable streams that are not yet locked to a reader");
+    }
+    // Two branches that each get every chunk of the stream (the same objects); the stream is cancelled, with both reasons, when both are.
+    function rsTee(stream) {
+      var reader = new ReadableStreamDefaultReader(stream), reading = false, readAgain = false, canceled = [false, false],
+          reasons = [undefined, undefined], cancelD = dNew(), branches = [], rcs = [];
+      function settleCancel() { if (!canceled[0] || !canceled[1]) dResolve(cancelD, undefined); }
+      function pull() {
+        if (reading) { readAgain = true; return PROMISE_RESOLVE(undefined); }
+        reading = true;
+        rsReadWith(reader, function (r) {
+          if (r.done) {
+            reading = false;
+            if (!canceled[0]) rcClose(rcs[0]);
+            if (!canceled[1]) rcClose(rcs[1]);
+            settleCancel();
+            return;
+          }
+          PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
+            var i;
+            readAgain = false;
+            for (i = 0; i < 2; i++) if (!canceled[i] && rcCanCloseOrEnqueue(rcs[i])) rcEnqueue(rcs[i], r.value);
+            reading = false;
+            if (readAgain) pull();
+          });
+        }, function () { reading = false; });
+        return PROMISE_RESOLVE(undefined);
+      }
+      function branch(i) {
+        branches[i] = new ReadableStream({
+          __proto__: null,
+          pull: pull,
+          cancel: function (reason) {
+            canceled[i] = true;
+            reasons[i] = reason;
+            if (canceled[1 - i]) dResolve(cancelD, rsCancel(stream, [reasons[0], reasons[1]]));
+            return cancelD.promise;
+          }
+        });
+        rcs[i] = branches[i]._controller;
+      }
+      branch(0);
+      branch(1);
+      PROMISE_THEN(reader._closedPromise, undefined, function (e) {
+        rcError(rcs[0], e);
+        rcError(rcs[1], e);
+        settleCancel();
+      });
+      return [branches[0], branches[1]];
+    }
+    ReadableStream.prototype.tee = function tee() {
+      if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');
+      if (this._reader) throw lockedTypeError('tee');
+      return rsTee(this);
+    };
+    // The async iterator of a stream, as Web IDL makes one: its state is { reader, preventCancel, ongoing (the promise of the last
+    // next() not yet settled, or null), finished }.
+    var ITERATORS = new SAFE_WEAK_MAP();
+    var ITERATOR_PROTOTYPE = OBJECT_CREATE(REFLECT_GET_PROTOTYPE_OF(REFLECT_GET_PROTOTYPE_OF((async function* () { }).prototype)));
+    function iterResult(value, done) { return { value: value, done: done }; }
+    function iterNextSteps(st) {
+      if (st.finished) return PROMISE_RESOLVE(iterResult(undefined, true));
+      return new SAFE_PROMISE(function (resolve, reject) {
+        rsReadWith(st.reader, function (r) {
+          st.ongoing = null;
+          if (!r.done) { resolve(iterResult(r.value, false)); return; }
+          st.finished = true;
+          rsReleaseReader(st.reader);
+          resolve(iterResult(undefined, true));
+        }, function (e) {
+          st.ongoing = null;
+          st.finished = true;
+          rsReleaseReader(st.reader);
+          reject(e);
+        });
+      });
+    }
+    function iterReturnSteps(st, value) {
+      var reader = st.reader, result;
+      if (st.finished) return PROMISE_RESOLVE(undefined);
+      st.finished = true;
+      result = st.preventCancel ? PROMISE_RESOLVE(undefined) : rsCancel(reader._stream, value);
+      rsReleaseReader(reader);
+      return result;
+    }
+    OBJECT_DEFINE_PROPERTY(ITERATOR_PROTOTYPE, 'next', { __proto__: null, writable: true, enumerable: true, configurable: true, value: function next() {
+      var st = WEAK_MAP_GET(ITERATORS, this), p;
+      if (!st) return rsReject(new TypeError("Failed to execute 'next' on 'AsyncIterator_ReadableStream': Illegal invocation"));
+      function steps() { return iterNextSteps(st); }
+      p = st.ongoing ? PROMISE_THEN(st.ongoing, steps, steps) : steps();
+      st.ongoing = p;
+      return p;
+    } });
+    OBJECT_DEFINE_PROPERTY(ITERATOR_PROTOTYPE, 'return', { __proto__: null, writable: true, enumerable: true, configurable: true, value: ({ return() {
+      var st = WEAK_MAP_GET(ITERATORS, this), value = arguments[0], p;
+      if (!st) return rsReject(new TypeError("Failed to execute 'return' on 'AsyncIterator_ReadableStream': Illegal invocation"));
+      function steps() { return iterReturnSteps(st, value); }
+      p = st.ongoing ? PROMISE_THEN(st.ongoing, steps, steps) : steps();
+      return PROMISE_THEN(p, function () { return iterResult(value, true); });
+    } }).return });
+    OBJECT_DEFINE_PROPERTY(ITERATOR_PROTOTYPE, SYMBOL_TO_STRING_TAG, { __proto__: null, value: 'ReadableStream AsyncIterator', configurable: true });
+    ReadableStream.prototype.values = function values() {
+      var options = arguments[0], preventCancel = false, it;
+      if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');
+      if (options !== undefined && options !== null) {
+        if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError("Failed to execute 'values' on 'ReadableStream': The provided value is not of type 'ReadableStreamIteratorOptions'.");
+        preventCancel = !!options.preventCancel;
+      }
+      if (this._reader) throw lockedTypeError('values');
+      it = OBJECT_CREATE(ITERATOR_PROTOTYPE);
+      WEAK_MAP_SET(ITERATORS, it, { reader: new ReadableStreamDefaultReader(this), preventCancel: preventCancel, ongoing: null, finished: false });
+      return it;
+    };
+    def(ReadableStream.prototype, Symbol.asyncIterator, ReadableStream.prototype.values);
+
     // ---- TextDecoderStream and TextEncoderStream, on the native TextDecoder and TextEncoder
     if (typeof g.TextDecoder === 'function' && typeof g.TextEncoder === 'function') (function () {
       var NATIVE_DECODER = g.TextDecoder, NATIVE_ENCODER = g.TextEncoder, IS_VIEW = ArrayBuffer.isView,

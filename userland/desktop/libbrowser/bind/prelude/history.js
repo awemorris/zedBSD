@@ -1489,9 +1489,13 @@
       for (; item !== null; item = item.next) stop(item.element, item.state);
     }
     // A transition of the page's transforms runs: a frame callback notes the elements' changes (so that the frame computes their styles again) until none runs.
-    var pumping = false;
+    // When only animations that turn run, the next frame is asked for at their next step (a timer), not at once.
+    var pumping = false, resting = 0;
+    function wake() { resting = 0; REQUEST_ANIMATION_FRAME(pump); }
     function pump() {
-      if (native.animationTick()) REQUEST_ANIMATION_FRAME(pump);
+      var rest = native.animationTick();
+      if (rest === true) REQUEST_ANIMATION_FRAME(pump);
+      else if (rest) resting = SET_TIMEOUT(wake, rest);
       else pumping = false;
     }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
@@ -1500,8 +1504,10 @@
       // The times come from single floats: they are taken to the microsecond, as the page wrote them.
       delay = FLOOR(delay * 1000 + 0.5) / 1000;
       duration = FLOOR(duration * 1000 + 0.5) / 1000;
-      if (op === 3) {
-        if (!pumping) { pumping = true; REQUEST_ANIMATION_FRAME(pump); }
+      if (op === 3 || op === 5) {
+        // A transition that runs does not wait for the step of the ones that turn.
+        if (op === 3 && resting) { CLEAR_TIMEOUT(resting); wake(); }
+        else if (!pumping) { pumping = true; REQUEST_ANIMATION_FRAME(pump); }
         return;
       }
       // A layout begins (animations named in one that did not end start now, not to be lost).

@@ -1175,7 +1175,7 @@ double page_view_transition_duration(void *context);
 int page_view_transition_tick(struct page *page);
 void page_view_transition_time(void *context, double milliseconds);
 /* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
-int page_animation_tick(void *context);
+int page_animation_tick(void *context, int *rest);
 int page_animation_elapsed(void *context, struct dom_element *element, int index, double *elapsed);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
@@ -1263,12 +1263,16 @@ uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_has_references(const struct dom_element *svg);
 int page_svg_clip_shape(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
+
+/* The size an inline svg is drawn at when laid out at none (page_svg_render's with width and height 0), with no pixels. */
+int page_svg_measure(const struct dom_element *svg, const struct page_svg_paint *paint, struct img_bitmap *bitmap);
 const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 struct dom_node *page_hit_target(struct page *page, int x, int y);
 struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
+int page_image_svg_pixels(struct page *page, const struct layout_box *box);
 const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);
 int page_image_url_pending(void *context, const struct vm_string *url);
 void page_images_release(struct page *page);
@@ -1298,6 +1302,7 @@ void page_media_init(struct page *page);
 void page_media_release(struct page *page);
 int page_load_media(struct page *page);
 const struct img_bitmap *page_media_bitmap(const struct page *page, const struct dom_element *element);
+size_t page_media_overlay(void *context, const struct dom_element *element, int width, int height, struct layout_overlay_rect *rects, size_t capacity);
 const struct img_bitmap *page_media_picture(struct page *page, const struct dom_element *element, unsigned *flags);
 int page_url_own_origin(const struct page *page, const char *url);
 int page_origin_text(const struct page *page, struct wb_buffer *origin);

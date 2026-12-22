@@ -270,7 +270,10 @@ bind_window_advance_time(
 
 /*
  * Tells the window, and the frames nested in its document, the size of the
- * screen in CSS pixels (bind_window_set_screen).
+ * screen in CSS pixels (bind_window_set_screen): the window's own is the
+ * size given, a frame's is the same screen in the frame's own CSS pixels
+ * (a frame laid out at a zoom has pixels of another size,
+ * bind_window_inherit_screen).
  */
 void
 bind_window_set_screen_tree(
@@ -290,8 +293,10 @@ bind_window_set_screen_tree(
 		return;
 	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
 		child = bind_frame_child(&walk->node);
-		if (child != NULL && !child->detached)
-			bind_window_set_screen_tree(child, width, height);
+		if (child != NULL && !child->detached) {
+			bind_window_inherit_screen(child, window);
+			bind_window_set_screen_tree(child, child->screen_width, child->screen_height);
+		}
 	}
 }
 
@@ -1075,6 +1080,7 @@ timer_run_frame(
 	int kept_any;
 	int counted;
 	int status;
+	int rest;
 
 	/* A frame inside a frame's callbacks runs on its own, without a second update. */
 	if (window->rendering_active) {
@@ -1142,7 +1148,7 @@ timer_run_frame(
 
 	/* The animations are brought to the frame's time before any callback (update animations). */
 	if (window->host.animation_tick != NULL)
-		(void)window->host.animation_tick(window->host.context);
+		(void)window->host.animation_tick(window->host.context, &rest);
 
 	/* They leave the queue, and run in the order they were made. */
 	kept = 0;

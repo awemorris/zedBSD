@@ -156,6 +156,58 @@ static const char *const standard_attributes[] = {
 };
 
 /*
+ * The names __has_attribute knows: the attributes that __attribute__ takes
+ * without an error.  It is the cpp's own list; the front end keeps its own
+ * table, and a unit test checks the two against each other.  fallthrough is
+ * not here because __attribute__((fallthrough)) is not read as a statement.
+ */
+static const char *const gnu_attributes[] = {
+	"packed",
+	"aligned",
+	"weak",
+	"visibility",
+	"section",
+	"used",
+	"noreturn",
+	"format",
+	"format_arg",
+	"nonnull",
+	"unused",
+	"const",
+	"pure",
+	"malloc",
+	"warn_unused_result",
+	"deprecated",
+	"always_inline",
+	"noinline",
+	"ms_abi",
+	"sysv_abi",
+	"cold",
+	"hot",
+	"returns_twice",
+	"sentinel",
+	"may_alias",
+	"artificial",
+	"gnu_inline",
+	"leaf",
+	"nothrow",
+	"flatten",
+	"no_sanitize_address",
+	"no_sanitize",
+	"no_instrument_function",
+	"optimize",
+	"target",
+	"returns_nonnull",
+	"alloc_size",
+	"warning",
+	"error",
+	"noclone",
+	"no_stack_protector",
+	"constructor",
+	"destructor"
+};
+
+/*
  * The names __has_builtin knows: the builtin functions of the front end,
  * and the keywords it reads as builtin functions.  It is the cpp's own
  * list; a unit test checks it against the front end's table.
@@ -303,7 +355,7 @@ pp_eval_if(
 		return -1;
 	}
 
-	/* Replaces every __has_include, __has_embed, __has_c_attribute and __has_builtin operator by its value, before any macro is expanded. */
+	/* Replaces every __has_include, __has_embed, __has_c_attribute, __has_builtin and __has_attribute operator by its value, before any macro is expanded. */
 	status = replace_has_operators(pp, &line);
 	if (status < 0) {
 		zc_vec_free(&line);
@@ -520,6 +572,46 @@ pp_c_attribute_value(
 	}
 
 	/* Reports that the implementation has no attribute of that name. */
+	return 0;
+}
+
+/*
+ * Returns the value of __has_attribute for one name.
+ *
+ * A name that is spelled with two underscores before and after it stands
+ * for the plain name.  Every attribute that __attribute__ takes gives 1,
+ * whatever it does with the attribute.
+ */
+int
+pp_gnu_attribute_value(
+	const char *name)
+{
+	size_t length;
+	size_t start;
+	size_t index;
+	int different;
+
+	/* The form __name__ is the attribute name; a name of only underscores is not one. */
+	length = strlen(name);
+	start = 0;
+	if (length > 4 && name[0] == '_' && name[1] == '_' && name[length - 1] == '_' && name[length - 2] == '_') {
+		start = 2;
+		length -= 4;
+	}
+
+	/* Looks the name up among the attributes. */
+	for (index = 0;
+	     index < ZC_COUNTOF(gnu_attributes);
+	     index++) {
+		if (strlen(gnu_attributes[index]) != length)
+			continue;
+
+		different = strncmp(gnu_attributes[index], name + start, length);
+		if (different == 0)
+			return 1;
+	}
+
+	/* Reports that the compiler has no attribute of that name. */
 	return 0;
 }
 
@@ -2032,6 +2124,8 @@ is_has_operator_name(
 		return 1;
 	if (name == pp->name_has_builtin)
 		return 1;
+	if (name == pp->name_has_attribute)
+		return 1;
 
 	/* No other name is. */
 	return 0;
@@ -2144,7 +2238,7 @@ replace_c_attribute(
 }
 
 /*
- * Replaces every __has_include, __has_embed, __has_c_attribute and __has_builtin operator of a #if line by its value; 0, or -1 after a diagnostic.
+ * Replaces every __has_include, __has_embed, __has_c_attribute, __has_builtin and __has_attribute operator of a #if line by its value; 0, or -1 after a diagnostic.
  *
  * It runs before the macros of the line are expanded, so that the operand
  * of __has_include is the header as it is written.  The operand of defined
@@ -2217,7 +2311,8 @@ replace_has_operators(
 		if (token->spelling != pp->name_has_include &&
 		    token->spelling != pp->name_has_embed &&
 		    token->spelling != pp->name_has_c_attribute &&
-		    token->spelling != pp->name_has_builtin) {
+		    token->spelling != pp->name_has_builtin &&
+		    token->spelling != pp->name_has_attribute) {
 			slot = zc_vec_push(&replaced);
 			*slot = *token;
 			index++;
@@ -2282,6 +2377,19 @@ replace_has_operators(
 			}
 
 			found = pp_builtin_value(tokens[index + 2].spelling);
+			result.spelling = pp_intern(pp, "0", 1);
+			if (found != 0)
+				result.spelling = pp_intern(pp, "1", 1);
+			result.length = 1;
+		} else if (token->spelling == pp->name_has_attribute) {
+			/* The operand is one name, which is not expanded. */
+			if (operand_count != 1 || tokens[index + 2].kind != PP_TOKEN_IDENTIFIER) {
+				zc_error(pp->diag, &token->loc, "malformed __has_attribute");
+				failed = 1;
+				continue;
+			}
+
+			found = pp_gnu_attribute_value(tokens[index + 2].spelling);
 			result.spelling = pp_intern(pp, "0", 1);
 			if (found != 0)
 				result.spelling = pp_intern(pp, "1", 1);

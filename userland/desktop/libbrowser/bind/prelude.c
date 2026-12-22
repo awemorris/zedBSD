@@ -4559,7 +4559,8 @@ bind_viewport_steps(
 /*
  * Tells the prelude about the animations of the elements after a layout: op 0 starts a round, 1 names an element that has an
  * animation (its name, and its delay, duration and iteration count in milliseconds and times), 2 ends the round (the elements not named stop),
- * 3 says that a transition runs (the prelude asks for frames, and notes the elements' changes at each of them, until none does), and 4 names
+ * 3 says that a transition runs (the prelude asks for frames, and notes the elements' changes at each of them, until none does), 5 that
+ * only animations that turn run (the prelude asks for a frame at each of their steps, as animationTick says), and 4 names
  * an element as 1 does after it went out of the document and came back (an animation it ran is cancelled, and it starts anew).  8 added
  * to 1 or 4 says that the element's animation is paused (its time, and so its events, stand still until it runs again).
  */
@@ -4688,7 +4689,10 @@ prelude_set_transition_live(
 	return 0;
 }
 
-/* animationTick(): notes the change of the elements with a running transition (the frame that follows computes their styles again); whether any still runs. */
+/*
+ * animationTick(): notes the change of the elements with a running transition (the frame that follows computes their styles again);
+ * true when any still runs, else the milliseconds until the next step of the animations that only turn, else false.
+ */
 static int
 prelude_animation_tick(
 	struct vm_realm *realm,
@@ -4698,12 +4702,18 @@ prelude_animation_tick(
 	vm_value *result)
 {
 	struct bind_window *window;
+	int running;
+	int rest;
 
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 	window = bind_window_of(realm);
-	*result = vm_value_boolean(window->host.animation_tick != NULL && window->host.animation_tick(window->host.context) != 0);
+	running = 0;
+	rest = 0;
+	if (window->host.animation_tick != NULL)
+		running = window->host.animation_tick(window->host.context, &rest);
+	*result = running == 0 && rest > 0 ? vm_value_int32(rest) : vm_value_boolean(running != 0);
 	return 0;
 }
 
@@ -5906,12 +5916,16 @@ static const char *const prelude_redirect_names[] = {"follow", "error", "manual"
 /* The names of a request's cache mode, in the order of the BIND_CACHE_* values.  Read only, for the life of the program. */
 static const char *const prelude_cache_names[] = {"default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"};
 
-/* A script request under way: its number, the script's callback (a heap root) and the host's handle. */
+/*
+ * A script request under way: its number, the script's callback (a heap root), the script's progress callback (a
+ * heap root; NULL when the script asked for none) and the host's handle.
+ */
 struct bind_request_pending {
 	struct bind_request_pending *next;
 	struct bind_window *window;
 	unsigned long id;
 	struct vm_cell *callback;
+	struct vm_cell *progress;
 	void *handle;
 };
 
@@ -6052,6 +6066,8 @@ prelude_request_end(
 	if (*link == pending)
 		*link = pending->next;
 	vm_heap_remove_root(pending->window->realm->heap, &pending->callback);
+	if (pending->progress != NULL)
+		vm_heap_remove_root(pending->window->realm->heap, &pending->progress);
 	free(pending);
 }
 
@@ -6108,6 +6124,87 @@ prelude_request_done(
 	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 6, &returned);
 	(void)bind_callback_status(window, result, "a request callback");
 	prelude_request_end(pending);
+}
+
+/*
+ * The head of a response that is still coming: calls the script's progress callback with (0, status, url, headers,
+ * type).  The request stays pending: its completion follows.
+ */
+static void
+prelude_request_head(
+	void *context,
+	int status,
+	const char *url,
+	const char *headers,
+	int type)
+{
+	struct bind_request_pending *pending;
+	struct bind_window *window;
+	struct vm_realm *realm;
+	vm_value arguments[5];
+	vm_value callback;
+	vm_value returned;
+	int result;
+
+	/* The window is kept: the script may end this request, which frees the record. */
+	pending = context;
+	window = pending->window;
+	if (getenv("BROWSER_NET_DUMP") != NULL)
+		fprintf(stderr, "request %lu: head status %d\n", pending->id, status);
+	realm = window->realm;
+	callback = vm_value_cell(pending->progress);
+	arguments[0] = vm_value_int32(0);
+	arguments[1] = vm_value_int32(status);
+	arguments[2] = vm_value_cell(vm_string_from_utf8(realm->heap, url == NULL ? "" : url, url == NULL ? 0 : strlen(url)));
+	arguments[3] = vm_value_cell(vm_string_from_utf8(realm->heap, headers == NULL ? "" : headers, headers == NULL ? 0 : strlen(headers)));
+	arguments[4] = vm_value_int32(type);
+	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 5, &returned);
+	(void)bind_callback_status(window, result, "a request progress callback");
+}
+
+/*
+ * The next bytes of the body of a response that is still coming: calls the script's progress callback with (1, bytes
+ * as an ArrayBuffer).  Bytes that cannot be made into a buffer end the request with ENOMEM.
+ */
+static void
+prelude_request_chunk(
+	void *context,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct bind_request_pending *pending;
+	struct bind_window *window;
+	struct vm_realm *realm;
+	vm_value arguments[2];
+	vm_value callback;
+	vm_value returned;
+	int result;
+	int made;
+
+	/* The bytes as a buffer. */
+	pending = context;
+	window = pending->window;
+	if (getenv("BROWSER_NET_DUMP") != NULL)
+		fprintf(stderr, "request %lu: chunk %lu\n", pending->id, (unsigned long)length);
+	realm = window->realm;
+	callback = vm_value_cell(pending->progress);
+	arguments[0] = vm_value_int32(1);
+	made = js_typed_buffer_from(realm, bytes, length, &arguments[1]);
+	if (made != 0) {
+		if (made == VM_THROWN)
+			realm->exception = VM_VALUE_UNDEFINED;
+
+		/* A gap in what was handed over cannot be told from the rest: the request ends as one that ran out of memory. */
+		if (pending->handle != NULL && window->host.request_cancel != NULL)
+			window->host.request_cancel(window->host.context, pending->handle);
+		pending->handle = NULL;
+		prelude_request_done(pending, ENOMEM, 0, NULL, NULL, NULL, 0, BIND_RESPONSE_BASIC);
+		return;
+	}
+
+	/* The script's callback. */
+	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 2, &returned);
+	(void)bind_callback_status(window, result, "a request progress callback");
 }
 
 /* Fetch's forbidden request-header names, in lower case; names that begin with "proxy-" or "sec-" are forbidden too. */
@@ -6333,11 +6430,13 @@ prelude_request_headers(
 }
 
 /*
- * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache): starts a request; returns
- * its number.  The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
+ * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress): starts a
+ * request; returns its number.  The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
  * referrer is "about:client" or absent for the document, "" for none, or a URL of the document's origin;
  * referrerPolicy is a referrer policy's token, or "" or absent for the document's; cache is a cache mode's name, or
- * absent for the default.
+ * absent for the default.  progress, when a function, is called while a response is still coming, with (0, status,
+ * url, headers, type) for its head and then (1, bytes) for each part of its body (an ArrayBuffer), before the callback;
+ * the callback still has the whole body.
  */
 static int
 prelude_send(
@@ -6359,6 +6458,7 @@ prelude_send(
 	struct wb_buffer referrer;
 	struct wb_buffer policy;
 	vm_value callback;
+	vm_value progress;
 	void *handle;
 	unsigned long id;
 	int has_referrer;
@@ -6379,6 +6479,7 @@ prelude_send(
 	callback = js_argument(args, count, 4);
 	if (!vm_value_is_callable(callback))
 		return vm_throw_type_error(realm, "A request needs a callback.");
+	progress = js_argument(args, count, 11);
 	wb_buffer_init(&method);
 	wb_buffer_init(&href);
 	wb_buffer_init(&headers);
@@ -6429,6 +6530,16 @@ prelude_send(
 			free(pending);
 	}
 
+	/* A script that asked to be told of the response as it comes has its callback kept too. */
+	if (status == 0 && vm_value_is_callable(progress)) {
+		pending->progress = vm_value_as_cell(progress);
+		status = vm_heap_add_root(realm->heap, &pending->progress);
+		if (status != 0) {
+			vm_heap_remove_root(realm->heap, &pending->callback);
+			free(pending);
+		}
+	}
+
 	/* The window owns the record before the host can complete synchronously. */
 	if (status == 0) {
 		pending->next = window->requests;
@@ -6450,6 +6561,10 @@ prelude_send(
 		request.window = window;
 		request.redirect = redirect;
 		request.cache = cache;
+		if (pending->progress != NULL) {
+			request.head = prelude_request_head;
+			request.chunk = prelude_request_chunk;
+		}
 		handle = NULL;
 		if (status == 0) {
 			status = ENOSYS;
@@ -6997,6 +7112,8 @@ bind_requests_release(
 	while (pending != NULL) {
 		next = pending->next;
 		vm_heap_remove_root(window->realm->heap, &pending->callback);
+		if (pending->progress != NULL)
+			vm_heap_remove_root(window->realm->heap, &pending->progress);
 		free(pending);
 		pending = next;
 	}

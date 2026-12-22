@@ -1503,6 +1503,28 @@ vm_heap_stats(
 }
 
 /*
+ * Tells whether size bytes more would fit under the heap's limit (always,
+ * without one).  When collect is set and they would not, the heap collects
+ * first, unless it is lent or collecting, and is asked again.
+ */
+int
+vm_heap_has_room(
+	struct vm_heap *heap,
+	size_t size,
+	int collect)
+{
+	/* No limit, or room left as the counts stand. */
+	if (heap->limit == 0 || (heap->live_bytes <= heap->limit && size <= heap->limit - heap->live_bytes))
+		return 1;
+	if (!collect || heap->lent != 0U || heap->collecting)
+		return 0;
+
+	/* The garbage since the last collection does not count. */
+	vm_heap_collect(heap);
+	return heap->live_bytes <= heap->limit && size <= heap->limit - heap->live_bytes;
+}
+
+/*
  * The write barrier's call (vm.h), for an owner that is not young and may now
  * refer to a young cell: dirties the card the owner starts in and the block's
  * summary, or goes to vm_heap_barrier_sized for a type whose cells may be

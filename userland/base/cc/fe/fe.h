@@ -198,6 +198,8 @@ enum fe_keyword {
 	FE_KW_DECIMAL32,	/* _Decimal32: read only to diagnose it (decimal floating types are not supported) */
 	FE_KW_DECIMAL64,	/* _Decimal64: as _Decimal32 */
 	FE_KW_DECIMAL128,	/* _Decimal128: as _Decimal32 */
+	FE_KW_REAL,		/* __real__, __real (GNU) */
+	FE_KW_IMAG,		/* __imag__, __imag (GNU) */
 	/* GNU */
 	FE_KW_LABEL,		/* __label__: a local label declaration at the start of a block */
 	FE_KW_COUNT
@@ -1114,6 +1116,8 @@ enum fe_expr_kind {
 	FE_E_NULLPTR,		/* nullptr (C23 6.4.4.6): type nullptr_t, a null pointer constant */
 	/* GNU */
 	FE_E_STMT_EXPR,		/* ({ block }): body; left is the value of its last expression statement (past trailing null statements and through labels) after sema, NULL for void */
+	FE_E_REAL,		/* __real__ left: the real part of a complex operand, an lvalue when the operand is */
+	FE_E_IMAG,		/* __imag__ left: the imaginary part of a complex operand, an lvalue when the operand is */
 	FE_E_LABEL_ADDR		/* &&label: symbol is the label; the value is the address of the function plus the label's ordinal */
 };
 
@@ -1824,6 +1828,13 @@ enum fe_builtin fe_builtin_lookup(struct fe_ctx *ctx, const char *name);
  * The name of the index-th builtin of the table, or NULL past the last one.
  */
 const char *fe_builtin_table_name(size_t index);
+
+/*
+ * The name of the index-th attribute of the table that __attribute__ reads,
+ * or NULL past the last one; *supported is 0 for an attribute that is an
+ * error to use.
+ */
+const char *fe_builtin_attribute_name(size_t index, int *supported);
 
 /*
  * Types a FE_E_BUILTIN_CALL.

@@ -1949,8 +1949,10 @@ void css_motions_set_clock(struct css_motions *motions, double (*clock)(void *co
 int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, struct css_style *style);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
-/* Notes the change of every element with a running transition (its style is to be computed again); gives how many still run. */
+/* Notes the change of every element with a running transition (its style is to be computed again), and of the ones that only turn at their step; gives how many still run. */
 int css_motions_mark(struct css_motions *motions);
+/* The milliseconds until the next step of the animations that only turn (at least 1); 0 when none turns. */
+int css_motions_turn_rest(const struct css_motions *motions);
 /* The animations and transitions that began since the last frame start at this one. */
 void css_motions_start_pending(struct css_motions *motions);
 /* Whether any transition runs. */
@@ -2192,7 +2194,7 @@ int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *ele
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
-int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, const struct css_style *parent, struct css_style *style);
+int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, float elapsed, const struct css_style *parent, struct css_style *style);
 void css_initial_style(struct css_style *style);
 
 /* The matrices of transforms (css/transform.c); width and height are the border box in pixels, for the percentages. */

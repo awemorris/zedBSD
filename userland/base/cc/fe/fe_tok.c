@@ -164,6 +164,10 @@ static const struct keyword_entry keyword_table[] = {
 	{ "__typeof", FE_KW_TYPEOF, KW_LEVEL_ALL },
 	{ "__typeof_unqual__", FE_KW_TYPEOF_UNQUAL, KW_LEVEL_ALL },
 	{ "__typeof_unqual", FE_KW_TYPEOF_UNQUAL, KW_LEVEL_ALL },
+	{ "__real__", FE_KW_REAL, KW_LEVEL_ALL },
+	{ "__real", FE_KW_REAL, KW_LEVEL_ALL },
+	{ "__imag__", FE_KW_IMAG, KW_LEVEL_ALL },
+	{ "__imag", FE_KW_IMAG, KW_LEVEL_ALL },
 	{ "__label__", FE_KW_LABEL, KW_LEVEL_ALL }
 };
 

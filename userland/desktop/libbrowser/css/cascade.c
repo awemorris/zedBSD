@@ -368,6 +368,8 @@ struct cascade_work {
 	int vt_class_count;
 	int vt_names;
 	int vt_siblings;
+	/* The seconds the view transition's animations have run for the pseudo-element being styled (negative: no clock). */
+	float vt_elapsed;
 	/* The element being styled. */
 	struct dom_element *current;
 	/* The @scope root :scope and & stand for while a scoped selector is matched (NULL: the root element). */
@@ -842,6 +844,7 @@ static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
+static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_has_index_build(struct css_engine *engine);
@@ -2347,7 +2350,8 @@ css_engine_commit(
 				} else {
 					outcome = CASCADE_LOG_CHANGED;
 					paint_only = engine->painted != NULL &&
-					    (css_style_paint_only(cached->style, style, cascade_element_root(element)) || cascade_svg_drawn(element));
+					    (css_style_paint_only(cached->style, style, cascade_element_root(element)) || cascade_svg_drawn(element) ||
+					    cascade_img_shown(element, cached->style, style, cascade_element_root(element)));
 					if (paint_only)
 						outcome = CASCADE_LOG_PAINTED;
 					if (engine->restyling != NULL) {
@@ -2993,7 +2997,8 @@ css_style_makes_context(
  * fragments of the lines (which record the color of the text), the marker
  * and the ellipses of a block and of the anonymous blocks in it the new color,
  * or lays out again when it cannot (a first line with a style of its own,
- * lines that are a fragment's).  The visibility is not: the lines record it.
+ * lines that are a fragment's).  The visibility is not: the boxes inside a box and its anonymous boxes inherit it.  Only an <img>'s
+ * own is let go (cascade_img_shown), when no box is inside its box.
  */
 int
 css_style_paint_only(
@@ -3223,6 +3228,27 @@ cascade_svg_drawn(
 			return ((const struct dom_element *)node)->tag != DOM_TAG_FOREIGNOBJECT;
 	}
 	return 0;
+}
+
+/*
+ * Tells whether a new style of an <img> differs from the kept one, besides what is painted of its box
+ * (css_style_paint_only), only in whether the box is shown: no box inside it inherits that, and of the box only the
+ * painter and the pointer read it (the boxes an anchor places read their anchor's: the page lays them out then).
+ */
+static int
+cascade_img_shown(
+	const struct dom_element *element,
+	const struct css_style *kept,
+	const struct css_style *style,
+	int root)
+{
+	struct css_style shown;
+
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || element->shadow_root != NULL || kept->visibility == style->visibility)
+		return 0;
+	memcpy(&shown, style, sizeof(shown));
+	shown.visibility = kept->visibility;
+	return css_style_paint_only(kept, &shown, root);
 }
 
 /* Tells whether an element is an SVG use, whose copy of what it names inherits its custom properties too. */
@@ -3536,6 +3562,7 @@ css_engine_compute_vt_pseudo(
 	const struct vm_string *name,
 	const struct vm_string *classes,
 	int siblings,
+	float elapsed,
 	const struct css_style *parent,
 	struct css_style *style)
 {
@@ -3570,8 +3597,10 @@ css_engine_compute_vt_pseudo(
 		}
 	}
 	engine->work.vt_names = 1;
+	engine->work.vt_elapsed = elapsed;
 	error = css_engine_compute_pseudo(engine, element, pseudo, parent, style);
 	engine->work.vt_names = 0;
+	engine->work.vt_elapsed = -1.0f;
 	return error;
 }
 
@@ -14513,6 +14542,55 @@ cascade_animation_settled(
 }
 
 /*
+ * The progress through the keyframes (0 to 1) of an animation that has run for some seconds by a clock of its own (a view
+ * transition's, which holds a paused one at its start), with its delay, iterations, direction and fill.  Returns 0 when it has no
+ * effect then.
+ */
+static int
+cascade_animation_timed(
+	const struct css_animation *animation,
+	float seconds,
+	float *progress)
+{
+	float at;
+	long whole;
+	int reverse;
+
+	if (animation->paused)
+		seconds = 0.0f;
+	seconds -= animation->delay;
+	if (seconds < 0.0f) {
+		/* Before its delay. */
+		if (!animation->backwards)
+			return 0;
+		at = 0.0f;
+		whole = 0;
+	} else if (animation->iterations >= 0.0f &&
+	    (animation->duration <= 0.0f || seconds >= animation->duration * animation->iterations)) {
+		/* Ended: the end of the last iteration, or where a fractional count stops. */
+		if (!animation->forwards)
+			return 0;
+		at = animation->iterations;
+		whole = (long)at;
+		at -= (float)whole;
+		if (at == 0.0f && whole > 0) {
+			at = 1.0f;
+			whole--;
+		}
+	} else if (animation->duration <= 0.0f) {
+		return 0;
+	} else {
+		at = seconds / animation->duration;
+		whole = (long)at;
+		at -= (float)whole;
+	}
+	reverse = animation->direction == 1 || (animation->direction == 2 && (whole & 1) != 0) ||
+	    (animation->direction == 3 && (whole & 1) == 0);
+	*progress = reverse ? 1.0f - at : at;
+	return 1;
+}
+
+/*
  * Applies the timing function of the keyframe an interval of an animation starts from to the share of the interval passed: the
  * keyframe's own animation-timing-function, else the animation's (which a missing keyframe at an end has).
  */
@@ -14756,8 +14834,9 @@ cascade_animation_effect(
 
 /*
  * Whether a channel (-1 is opacity) shows the same in two styles: for the transforms, the part of the matrix the layout acts on (the
- * translation, and the scale when it is a plain one), so that a spinner that only turns asks for no frames.  A length in a
- * transform may be a percentage of the box, so the two styles are compared in two sizes of box.
+ * translation, and the scale when it is a plain one), so that a spinner that only turns asks for frames at the lower rate of a turn
+ * (2: the values differ only there; 1: they are the same).  A length in a transform may be a percentage of the box, so the two
+ * styles are compared in two sizes of box.
  */
 static int
 cascade_animation_same(
@@ -14785,14 +14864,14 @@ cascade_animation_same(
 		if (left[index] != right[index])
 			return 0;
 	}
-	return 1;
+	return 2;
 }
 
 /*
  * Finds what an @keyframes rule makes of a channel (-1 is opacity): whether the values its keyframes give change over the animation
  * (they are not all the same, the style's own standing in for a missing 0% or 100%), and, for a channel and a progress to apply, the
  * value between the keyframes around the progress, mixed into the style by the timing function of the keyframe before it.  Returns whether a keyframe sets the channel; *moves gets
- * whether its values change.  work is three styles of room.
+ * whether its values change (1), or change only where the layout does not look (2: they turn).  work is three styles of room.
  */
 static int
 cascade_animation_motion(
@@ -14824,6 +14903,7 @@ cascade_animation_motion(
 	int have_ref;
 	int sets;
 	int moved;
+	int same;
 
 	from = &work[0];
 	to = &work[1];
@@ -14868,8 +14948,12 @@ cascade_animation_motion(
 		if (!have_ref) {
 			*ref = *scratch;
 			have_ref = 1;
-		} else if (!cascade_animation_same(channel, ref, scratch)) {
-			moved = 1;
+		} else {
+			same = cascade_animation_same(channel, ref, scratch);
+			if (same == 0)
+				moved = 1;
+			else if (same == 2 && moved == 0)
+				moved = 2;
 		}
 		if (!apply)
 			continue;
@@ -14900,7 +14984,10 @@ cascade_animation_motion(
 	return 1;
 }
 
-/* Whether a keyframe of an @keyframes rule sets a filter, a backdrop-filter or grid tracks (the cascade mixes those after the clock). */
+/*
+ * Whether a keyframe of an @keyframes rule sets a filter, a backdrop-filter, grid tracks or another property the cascade mixes after
+ * the clock (1), or of those only the rotate, which turns (2).
+ */
 static int
 cascade_animation_paints(
 	const struct css_keyframes_rule *rule)
@@ -14908,18 +14995,22 @@ cascade_animation_paints(
 	size_t index;
 	size_t declaration;
 	int property;
+	int turns;
 
+	turns = 0;
 	for (index = 0; index < rule->frame_count; index++) {
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			property = rule->frames[index].declarations[declaration].property;
 			if (property == CSS_PROP_FILTER || property == CSS_PROP_BACKDROP_FILTER ||
 			    property == CSS_PROP_GRID_TEMPLATE_COLUMNS || property == CSS_PROP_GRID_TEMPLATE_ROWS)
 				return 1;
-			if (cascade_animation_group(property) >= 0 && cascade_animation_group(property) != CSS_PROP_ROTATE_X)
+			if (cascade_animation_group(property) == CSS_PROP_ROTATE_X)
+				turns = 2;
+			else if (cascade_animation_group(property) >= 0)
 				return 1;
 		}
 	}
-	return 0;
+	return turns;
 }
 
 /* The length properties the motions' table has a transition channel for, by the names it knows them. */
@@ -15038,7 +15129,7 @@ cascade_animation_clocked(
 		mask |= CSS_MOTION_OPACITY_MASK;
 	if (*got)
 		mask |= cascade_animation_given_mask(engine, style, rule);
-	css_motions_animation_apply(engine->motions, element, index, mask, moves);
+	css_motions_animation_apply(engine->motions, element, index, mask, (moves & 1) != 0 ? 1 : moves);
 	free(work);
 	return 1;
 }
@@ -16110,6 +16201,39 @@ cascade_animation_others(
 }
 
 /*
+ * Applies the opacity, transform, translate and scale of an @keyframes animation of a view transition's pseudo-element at a
+ * progress; a group's transform is left while it is the UA's that the layout places.  Returns 0 when it could not (no memory).
+ */
+static int
+cascade_animation_vt(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct css_keyframes_rule *rule,
+	const struct css_animation *animation,
+	struct css_style *scratch,
+	float progress)
+{
+	struct css_style *work;
+	int channel;
+	int more;
+
+	work = malloc(3U * sizeof(*work));
+	if (work == NULL)
+		return 0;
+	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
+		if (channel == CSS_MOTION_TRANSFORM && style->transform_op_count == 1 &&
+		    style->transform_ops[0].kind == CSS_TRANSFORM_TRANSLATE &&
+		    style->transform_ops[0].length[0].value == CSS_VT_TRANSLATE_PENDING)
+			continue;
+		(void)cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, channel, 1, progress, &more);
+	}
+	(void)cascade_animation_opacity(engine, style, parent, rule, animation, scratch, progress);
+	free(work);
+	return 1;
+}
+
+/*
  * Applies an @keyframes animation (the index of its name): its opacity, transform, translate and scale by the clock of the page's
  * motions (where it has them; else its opacity where the animation is shown without a clock), and its backdrop-filter, filter and
  * grid tracks at the same progress, mixed between the keyframes around it by the timing function of the keyframe before it, the
@@ -16172,7 +16296,14 @@ cascade_animation_one(
 	got = 0;
 	progress = 0.0f;
 	clocked = clocks && cascade_animation_clocked(engine, element, style, parent, rule, animation, index_of, scratch, &progress, &got);
-	if (!clocked) {
+	if (!clocked && engine->work.vt_names && engine->work.vt_elapsed >= 0.0f) {
+		/* A view transition's pseudo-element runs by the transition's clock (the group's UA transform is not yet known, so it is left). */
+		got = cascade_animation_timed(animation, engine->work.vt_elapsed, &progress);
+		if (got && !cascade_animation_vt(engine, style, parent, rule, animation, scratch, progress)) {
+			free(scratch);
+			return 0;
+		}
+	} else if (!clocked) {
 		got = cascade_animation_settled(animation, &progress);
 		if (got)
 			(void)cascade_animation_opacity(engine, style, parent, rule, animation, scratch, progress);

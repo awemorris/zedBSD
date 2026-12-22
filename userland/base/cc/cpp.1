@@ -692,7 +692,7 @@ In the expression
 .BI defined " name"
 and
 .BI defined( name )
-tell whether a macro is defined, and the four operators below are known in
+tell whether a macro is defined, and the five operators below are known in
 every edition:
 .B __has_include
 .RI ( header ),
@@ -706,14 +706,23 @@ whether the file can be read and whether it is empty (it gives the values of
 .B __STDC_EMBED_FOUND__
 and
 .BR __STDC_EMBED_EMPTY__ ,
-that is 0, 1 and 2); and
+that is 0, 1 and 2);
 .B __has_c_attribute
 .RI ( name ),
-which is 0 for every attribute when the edition is before C23; and
+which is 0 for every attribute when the edition is before C23;
 .B __has_builtin
 .RI ( name ),
 which is 1 when the name is a builtin function of the compiler (the operand is
-one name and is not expanded) and 0 otherwise.
+one name and is not expanded) and 0 otherwise; and
+.B __has_attribute
+.RI ( name ),
+which is 1 when
+.B __attribute__
+takes the attribute without an error, as
+.I name
+or
+.IR __name__ ,
+and 0 otherwise (the operand is one name and is not expanded).
 The lines of a group that is skipped are not diagnosed beyond the directives
 that open and close groups.
 A group that is not closed in the file that opened it is an error.
