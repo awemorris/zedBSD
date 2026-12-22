@@ -818,45 +818,9 @@ bind_environment_install(
 }
 
 /*
- * Makes the <img> children of a <picture> that follow one of its <source> children choose their picture again (the
- * source's attributes or its going in changed which they take); each loads anew, its load or error event to follow.
- * An <img> that went into a <picture> after it loaded chooses again too.  Any other node does nothing.
+ * Takes up the change of an <img> that waited for the microtask checkpoint, unless its load took it up since.  One in a
+ * document with no live window keeps it waiting: it is taken up when the element goes into a document that has one.
  */
-int
-bind_picture_images_restart(
-	struct bind_window *window,
-	struct dom_node *source)
-{
-	struct dom_element *element;
-	struct dom_node *walk;
-	int status;
-
-	/* An image that has loaded and is put under a picture: the picture's sources may choose another. */
-	if (window != NULL && window->host.image != NULL && source->parent != NULL &&
-	    dom_element_is(source, DOM_NS_HTML, DOM_TAG_IMG) && dom_element_is(source->parent, DOM_NS_HTML, DOM_TAG_PICTURE) &&
-	    ((struct dom_element *)source)->image_watched) {
-		element = (struct dom_element *)source;
-		if (element->image_restart_generation == element->node.document->generation)
-			return 0;
-		status = window->host.image(window->host.context, element, 1, NULL);
-		element->image_restart_generation = element->node.document->generation;
-		return status;
-	}
-	if (window == NULL || window->host.image == NULL || source->parent == NULL ||
-	    !dom_element_is(source, DOM_NS_HTML, DOM_TAG_SOURCE) || !dom_element_is(source->parent, DOM_NS_HTML, DOM_TAG_PICTURE))
-		return 0;
-	for (walk = source->next; walk != NULL; walk = walk->next) {
-		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG))
-			continue;
-		status = window->host.image(window->host.context, (struct dom_element *)walk, 1, NULL);
-		((struct dom_element *)walk)->image_restart_generation = walk->document->generation;
-		if (status != 0)
-			return status;
-	}
-	return 0;
-}
-
-/* Takes up the change of an <img>'s source or loading mode that waited for the microtask checkpoint, unless a load since did. */
 static int
 image_update_job(
 	struct vm_realm *realm,
@@ -873,6 +837,7 @@ image_update_job(
 	UNUSED_PARAMETER(count);
 	*result = VM_VALUE_UNDEFINED;
 	element = (struct dom_element *)vm_value_as_cell(js_builtin_callee(realm)->data);
+	element->image_update_job_queued = 0;
 	window = element->node.document->view;
 	if (!element->image_update_queued || window == NULL || window->detached || window->host.image == NULL ||
 	    bind_template_inert(&element->node))
@@ -881,12 +846,12 @@ image_update_job(
 }
 
 /*
- * Makes an <img> load again once the script that changed its source or loading mode is done (at the next microtask
- * checkpoint), so that what the script set after (loading=lazy, another source) counts; anything that asks for its
- * state before takes the change up at once.
+ * Makes an <img> load again once the script that changed its source, loading mode or picture is done (at the next
+ * microtask checkpoint), so that what the script set after (loading=lazy, another source) counts; a script that asks
+ * for its state before takes the change up at once.
  */
-static int
-image_update_queue(
+int
+bind_image_update_queue(
 	struct bind_window *window,
 	struct dom_element *element)
 {
@@ -895,8 +860,9 @@ image_update_queue(
 	unsigned registered;
 	int status;
 
-	/* One waiting change serves all the changes until it runs (unless the queue was dropped since). */
-	if (element->image_update_queued && element->image_update_generation == vm_jobs_generation(window->realm->heap))
+	/* One queued microtask serves all the changes until it runs (unless the queue was dropped since). */
+	element->image_update_queued = 1;
+	if (element->image_update_job_queued && element->image_update_generation == vm_jobs_generation(window->realm->heap))
 		return 0;
 	roots[0] = &element->node.cell;
 	roots[1] = NULL;
@@ -916,7 +882,7 @@ image_update_queue(
 	function->data = vm_value_cell(element);
 	status = vm_enqueue_job(window->realm, vm_value_cell(function), VM_VALUE_UNDEFINED);
 	if (status == 0) {
-		element->image_update_queued = 1;
+		element->image_update_job_queued = 1;
 		element->image_update_generation = vm_jobs_generation(window->realm->heap);
 	}
 
@@ -926,6 +892,58 @@ cleanup:
 		vm_heap_remove_root(window->realm->heap, &roots[registered]);
 	}
 	return status;
+}
+
+/* Tells whether an <img>'s waiting change is left to the microtask queued for it: one is queued, and runs in a live window. */
+int
+bind_image_update_waits(
+	const struct dom_element *element)
+{
+	const struct bind_window *window;
+
+	window = element->node.document->view;
+	return element->image_update_queued && element->image_update_job_queued && window != NULL && !window->detached &&
+	    element->image_update_generation == vm_jobs_generation(window->realm->heap);
+}
+
+/*
+ * Makes the <img> children of a <picture> that follow one of its <source> children choose their picture again (the
+ * source's attributes or its going in changed which they take); each loads anew once the script is done, its load or
+ * error event to follow.
+ * An <img> that went into a <picture> after it loaded chooses again too.  Any other node does nothing.
+ */
+int
+bind_picture_images_restart(
+	struct bind_window *window,
+	struct dom_node *source)
+{
+	struct dom_element *element;
+	struct dom_node *walk;
+	int status;
+
+	/* An image that has loaded and is put under a picture: the picture's sources may choose another. */
+	if (window != NULL && window->host.image != NULL && source->parent != NULL &&
+	    dom_element_is(source, DOM_NS_HTML, DOM_TAG_IMG) && dom_element_is(source->parent, DOM_NS_HTML, DOM_TAG_PICTURE) &&
+	    ((struct dom_element *)source)->image_watched) {
+		element = (struct dom_element *)source;
+		if (element->image_restart_generation == element->node.document->generation)
+			return 0;
+		status = bind_image_update_queue(window, element);
+		element->image_restart_generation = element->node.document->generation;
+		return status;
+	}
+	if (window == NULL || window->host.image == NULL || source->parent == NULL ||
+	    !dom_element_is(source, DOM_NS_HTML, DOM_TAG_SOURCE) || !dom_element_is(source->parent, DOM_NS_HTML, DOM_TAG_PICTURE))
+		return 0;
+	for (walk = source->next; walk != NULL; walk = walk->next) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG))
+			continue;
+		status = bind_image_update_queue(window, (struct dom_element *)walk);
+		((struct dom_element *)walk)->image_restart_generation = walk->document->generation;
+		if (status != 0)
+			return status;
+	}
+	return 0;
 }
 
 /*
@@ -967,7 +985,7 @@ bind_environment_attribute_mutation(
 	    (vm_string_equal_ascii(name, "src") || vm_string_equal_ascii(name, "srcset") || vm_string_equal_ascii(name, "sizes") ||
 	     vm_string_equal_ascii(name, "crossorigin") || (vm_string_equal_ascii(name, "loading") && !element->image_watched)) &&
 	    !bind_template_inert(&element->node)) {
-		status = image_update_queue(window, element);
+		status = bind_image_update_queue(window, element);
 		if (status != 0)
 			return status;
 	}

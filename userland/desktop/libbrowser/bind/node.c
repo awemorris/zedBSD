@@ -2074,9 +2074,13 @@ bind_images_adopted(
 	if (window == NULL || window->detached || window->host.image == NULL || bind_template_inert(node))
 		return 0;
 
-	/* Each image not watched before, in shadow-including tree order. */
+	/*
+	 * Each image not watched before, or with a change that waits (one in a document with no window was not taken up),
+	 * in shadow-including tree order; one whose change the queued microtask takes up is left to it.
+	 */
 	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
-		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || ((struct dom_element *)walk)->image_watched)
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || bind_image_update_waits((struct dom_element *)walk) ||
+		    (((struct dom_element *)walk)->image_watched && !((struct dom_element *)walk)->image_update_queued))
 			continue;
 		status = window->host.image(window->host.context, (struct dom_element *)walk, 0, NULL);
 		if (status != 0)

@@ -733,8 +733,11 @@ images_element(
 	const struct bind_window *window;
 	int error;
 
-	/* An HTML <img> loads its source (not again while it is watched since the last layout loaded it). */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG) {
+	/*
+	 * An HTML <img> loads its source (not again while it is watched since the last layout loaded it).  One whose change
+	 * the queued microtask takes up is left to it, so that what the script sets after counts.
+	 */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && !bind_image_update_waits(element)) {
 		/* One with loading=lazy waits until it comes near the viewport. */
 		if (images_lazy_waits(page, element))
 			page->images_lazy_pending++;
@@ -2832,9 +2835,14 @@ page_images_inserted(
 	struct dom_node *walk;
 	int error;
 
-	/* Each image not watched before; the walk runs no script, so the subtree stays as it is. */
+	/*
+	 * Each image not watched before, or with a change that waits (one in a document with no window was not taken up);
+	 * one whose change the queued microtask takes up is left to it, so that what the script sets after counts.  The walk
+	 * runs no script, so the subtree stays as it is.
+	 */
 	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
-		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || ((struct dom_element *)walk)->image_watched)
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || bind_image_update_waits((struct dom_element *)walk) ||
+		    (((struct dom_element *)walk)->image_watched && !((struct dom_element *)walk)->image_update_queued))
 			continue;
 		error = page_image_host(page, (struct dom_element *)walk, 0, NULL);
 		if (error != 0)
