@@ -191,6 +191,10 @@ layout_reuse_replayable(
 		return 0;
 	if (box->style->animation_name != NULL)
 		return 0;
+
+	/* Nor one with an element under it painted differently: the earlier tree's boxes have the old values (the box is in this tree, so its element is alive). */
+	if (box->node != NULL && (box->node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
+		return 0;
 	return box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok);
 }
 
