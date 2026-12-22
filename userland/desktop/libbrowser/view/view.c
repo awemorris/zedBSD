@@ -219,6 +219,9 @@ struct view_prefetch_script {
 	int arrived;
 	/* A preload (late is PAGE_SCAN_PRELOAD) the page keeps a place for while it is on its way (NULL once it ended or the page let it go). */
 	struct page_prefetched *pending;
+	/* The CORS mode it is fetched in (a PAGE_CORS_*), and the origin a CORS one is asked from (NULL for none). */
+	int cors;
+	char *cors_origin;
 	/* The next of the view's preloads kept for a page after its load let the list of the load go (view->preloads). */
 	struct view_prefetch_script *next;
 	int error;
@@ -6526,13 +6529,17 @@ view_prefetch_start(
 	const char *mime,
 	size_t mime_length)
 {
-	struct net_send cookies;
+	struct net_send send;
 	struct view_prefetch_script *script;
 	struct wb_vector locations;
 	struct wb_vector kinds;
 	struct wb_vector offsets;
 	struct wb_vector late;
 	struct wb_vector policies;
+	struct wb_vector modes;
+	struct wb_buffer header;
+	struct bind_origin origin;
+	struct net_url parsed;
 	struct page *page;
 	char *location;
 	char *copy;
@@ -6544,13 +6551,22 @@ view_prefetch_start(
 	/* Nothing waits yet. */
 	view_prefetch_clear(view);
 
+	/* The origin the document's requests are made from, as its page will have it (one its headers sandbox is opaque). */
+	memset(&parsed, 0, sizeof(parsed));
+	if ((view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0 || net_url_parse(url, strlen(url), NULL, &parsed) != 0)
+		bind_origin_opaque(&origin);
+	else
+		(void)bind_origin_of_url(&parsed, &origin);
+	net_url_release(&parsed);
+
 	/* The scripts and sheets the document names (a failure to scan leaves the parser to read them). */
 	wb_vector_init(&locations, sizeof(char *));
 	wb_vector_init(&kinds, sizeof(int));
 	wb_vector_init(&offsets, sizeof(size_t));
 	wb_vector_init(&late, sizeof(int));
 	wb_vector_init(&policies, sizeof(int));
-	error = page_scan_scripts(url, bytes, length, &locations, &kinds, &offsets, &late, &policies);
+	wb_vector_init(&modes, sizeof(int));
+	error = page_scan_scripts(url, bytes, length, &locations, &kinds, &offsets, &late, &policies, &modes);
 
 	/* None: the document need not wait. */
 	if (error != 0 || locations.count == 0) {
@@ -6565,6 +6581,7 @@ view_prefetch_start(
 		wb_vector_release(&offsets);
 		wb_vector_release(&late);
 		wb_vector_release(&policies);
+		wb_vector_release(&modes);
 		return error;
 	}
 
@@ -6592,6 +6609,7 @@ view_prefetch_start(
 		script->location = location;
 		script->offset = *(const size_t *)wb_vector_at(&offsets, index);
 		script->late = *(const int *)wb_vector_at(&late, index);
+		script->cors = *(const int *)wb_vector_at(&modes, index);
 		wb_buffer_init(&script->mime);
 		wb_buffer_init(&script->headers);
 		wb_buffer_init(&script->bytes);
@@ -6608,14 +6626,26 @@ view_prefetch_start(
 		policy = *(const int *)wb_vector_at(&policies, index);
 		if (policy == 0)
 			policy = net_http_referrer_policy_header(view->arrived_headers, view->arrived_headers_length);
-		memset(&cookies, 0, sizeof(cookies));
-		cookies.cookie_site = url;
-		cookies.cookie_initiator = (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0 ? "null" : url;
-		error = page_net_fetch(view->loader, location, *(const int *)wb_vector_at(&kinds, index), url, policy, &cookies, view_prefetch_arrived, script, &script->request);
+		memset(&send, 0, sizeof(send));
+		send.referrer = url;
+		send.referrer_policy = policy;
+		send.cookie_site = url;
+		send.cookie_initiator = (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0 ? "null" : url;
+
+		/* A crossorigin script is asked for as the CORS request the parser would make, and keeps the origin it was asked from. */
+		wb_buffer_init(&header);
+		if (script->cors != PAGE_CORS_NONE) {
+			script->cors_origin = strdup(origin.text);
+			error = script->cors_origin == NULL ? ENOMEM : page_script_cors_fill(origin.text, script->cors, location, &header, &send);
+		}
+		if (error == 0)
+			error = page_net_fetch_send(view->loader, location, *(const int *)wb_vector_at(&kinds, index), &send, view_prefetch_arrived, script, &script->request);
+		wb_buffer_release(&header);
 		if (error != 0) {
 			script->request = NULL;
 			view->prefetches.count--;
 			free(location);
+			free(script->cors_origin);
 			free(script);
 			error = 0;
 			continue;
@@ -6635,6 +6665,7 @@ view_prefetch_start(
 	wb_vector_release(&offsets);
 	wb_vector_release(&late);
 	wb_vector_release(&policies);
+	wb_vector_release(&modes);
 
 	/* Without memory the waiting ends: the requests started are cancelled and the parser reads what it needs at once. */
 	if (error != 0) {
@@ -6765,7 +6796,7 @@ view_prefetch_hand(
 	struct view_prefetch_script *script)
 {
 	(void)page_add_prefetched(page, script->location, &script->final_url, script->error, script->status, &script->mime, &script->headers, &script->bytes,
-	    script->late == PAGE_SCAN_PRELOAD);
+	    script->late == PAGE_SCAN_PRELOAD, script->cors, script->cors_origin);
 	wb_buffer_release(&script->mime);
 	wb_buffer_release(&script->headers);
 	wb_buffer_release(&script->bytes);
@@ -7112,6 +7143,7 @@ view_prefetch_free_one(
 		page_net_cancel(script->request);
 	free(script->location);
 	free(script->final_url);
+	free(script->cors_origin);
 	wb_buffer_release(&script->mime);
 	wb_buffer_release(&script->headers);
 	wb_buffer_release(&script->bytes);
