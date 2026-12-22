@@ -6127,7 +6127,6 @@ values_animation(
 	size_t part;
 	size_t at;
 	size_t length;
-	int any_fill;
 	int error;
 
 	/* How many animations there are. */
@@ -6154,7 +6153,6 @@ values_animation(
 		lists[part]->count = kept;
 	}
 	wb_units_init(&joined);
-	any_fill = 0;
 	error = 0;
 	entry = 0;
 	start = 0;
@@ -6173,8 +6171,6 @@ values_animation(
 						lists[part]->items[entry] = scratch[at].value;
 				}
 			}
-			if (fill != NULL)
-				any_fill = 1;
 			length = 0;
 			if (entry != 0) {
 				units[length++] = ',';
@@ -6193,18 +6189,16 @@ values_animation(
 		start = end + 1U;
 	}
 
-	/* The lists, and the fill modes (as their text) when some animation has one. */
+	/* The lists, and the fill modes as their text (one for each animation, none where it has no fill mode). */
 	if (error == 0) {
 		for (part = 0; part < 7U; part++)
 			values_add(out, made, properties[part], &listed[part]);
 		memset(&value, 0, sizeof(value));
 		value.kind = CSS_VALUE_KEYWORD;
-		if (any_fill) {
-			value.keyword = 2;
-			value.ident = vm_atom_from_units(parse->heap, joined.data, joined.length);
-			if (value.ident == NULL)
-				error = ENOMEM;
-		}
+		value.keyword = 2;
+		value.ident = vm_atom_from_units(parse->heap, joined.data, joined.length);
+		if (value.ident == NULL)
+			error = ENOMEM;
 		if (error == 0)
 			values_add(out, made, CSS_PROP_ANIMATION_FILL_MODE, &value);
 	}
