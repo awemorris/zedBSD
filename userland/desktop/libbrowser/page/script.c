@@ -2638,7 +2638,9 @@ script_fetch_free(
 int
 page_run_script_element(
 	void *context,
-	struct dom_element *script)
+	struct dom_element *script,
+	uint32_t line,
+	uint32_t column)
 {
 	struct page *page;
 	struct dom_attribute *src;
@@ -2760,7 +2762,7 @@ page_run_script_element(
 	if (error == 0 && allowed)
 		error = bind_window_enter_script(page->window, script, &scope);
 	if (error == 0 && allowed) {
-		error = bind_run_script_source(page->window, text.data, text.length, name, 1, trusted);
+		error = bind_run_script_at(page->window, text.data, text.length, name, 1, trusted, line, column);
 		bind_window_leave_script(page->window, &scope);
 	}
 	wb_units_release(&text);

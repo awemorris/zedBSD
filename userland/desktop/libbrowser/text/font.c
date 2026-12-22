@@ -190,6 +190,7 @@ static const unsigned char *font_table(const struct wb_buffer *data, const char 
 static void font_typo_metrics(const struct text_face *face, struct truetype_design_metrics *design);
 static int font_weight_distance(const struct text_composite *composite, int weight);
 static void font_want(struct text_system *system, int entry);
+static int font_open_member(struct text_system *system, int entry, struct text_bytes *bytes);
 static int font_range_contains(const struct text_family *family, uint32_t code_point);
 static int font_family_is(const struct text_system *system, const void *key, const void *family);
 static const struct text_composite *font_family_composite(struct text_system *system, uint32_t scope, const void *family, int weight, int italic);
@@ -411,7 +412,7 @@ text_select_font(
  * Declares a web face: one @font-face rule's family, weights, style and
  * unicode-range (ranges sorted and joined; none for every code point).  It
  * is not open and not fetched: a character in its range being measured or
- * drawn makes it wanted (text_take_wanted), and text_load_face opens it.
+ * drawn makes it wanted (text_take_wanted), and text_load_face_bytes opens it.
  * The face joins the composite of its scope (the document whose rule it is),
  * family, weights and style.  *entry is its number.  Returns ENOSPC at the most faces a system declares, ENOMEM.
  */
@@ -537,17 +538,73 @@ text_faces_declared(
 }
 
 /*
- * Opens a declared face on a font file's bytes; the face takes them from
- * data (which is left empty).  Returns ENOSPC (and the face fails) when the
- * system holds as many open web faces as it can, EINVAL for a face that is
- * open or failed, or the error of a file that does not open (the face stays
- * as it was, for the page to try another file).
+ * Opens a declared face on a font file's bytes, which the caller holds (the
+ * face takes a hold of its own).  Returns ENOSPC (and the face fails) when
+ * the system holds as many open web faces as it can, EINVAL for a face that
+ * is open or failed, or the error of a file that does not open (the face
+ * stays as it was, for the page to try another file).
  */
 int
-text_load_face(
+text_load_face_bytes(
 	struct text_system *system,
 	int entry,
-	struct wb_buffer *data)
+	struct text_bytes *bytes)
+{
+	int error;
+
+	error = font_open_member(system, entry, bytes);
+	if (error == ENOSPC)
+		text_fail_face(system, entry);
+	if (error != 0)
+		return error;
+
+	/* A character drawn from another face while it was awaited may be drawn from it now. */
+	font_cache_clear(system);
+	return 0;
+}
+
+/*
+ * Opens a face on bytes the caller holds while it is being made wanted
+ * (from face_wanted): no glyph was looked up in it before, so the cached
+ * ones stay.  Returns ENOSPC (the face stays wanted) or what
+ * text_load_face_bytes does.
+ */
+int
+text_open_wanted(
+	struct text_system *system,
+	int entry,
+	struct text_bytes *bytes)
+{
+	if (entry < 0 || entry >= system->family_count || system->families[entry].state != TEXT_DECLARED_WANTED)
+		return EINVAL;
+	return font_open_member(system, entry, bytes);
+}
+
+/* Makes a font file's bytes held once from data (left empty); 0 or ENOMEM. */
+int
+text_bytes_make(
+	struct wb_buffer *data,
+	struct text_bytes **bytes)
+{
+	struct text_bytes *made;
+
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->refs = 1U;
+	made->data = *data;
+	wb_buffer_init(data);
+	font_bytes_count(made);
+	*bytes = made;
+	return 0;
+}
+
+/* Opens a declared face on held bytes (taking a hold), without forgetting the cached glyphs; ENOSPC leaves the face as it was. */
+static int
+font_open_member(
+	struct text_system *system,
+	int entry,
+	struct text_bytes *bytes)
 {
 	struct text_face *face;
 	struct text_family *member;
@@ -562,27 +619,17 @@ text_load_face(
 		return EINVAL;
 
 	/* The next web face's slot. */
-	if (system->web_count >= TEXT_WEB_FACES) {
-		text_fail_face(system, entry);
+	if (system->web_count >= TEXT_WEB_FACES)
 		return ENOSPC;
-	}
 	index = TEXT_FACE_WEB + system->web_count;
 	face = &system->faces[index];
 
-	/* The face takes the bytes and opens its first face. */
-	face->bytes = calloc(1, sizeof(*face->bytes));
-	if (face->bytes == NULL)
-		return ENOMEM;
-	face->bytes->refs = 1U;
-	face->bytes->data = *data;
-	wb_buffer_init(data);
-	font_bytes_count(face->bytes);
-	error = truetype_open(face->bytes->data.data, face->bytes->data.length, 0, &face->face);
-	if (error != 0) {
-		text_bytes_release(face->bytes);
-		face->bytes = NULL;
+	/* The face opens on the bytes, which it holds. */
+	error = truetype_open(bytes->data.data, bytes->data.length, 0, &face->face);
+	if (error != 0)
 		return error;
-	}
+	portable_atomic_fetch_add(&bytes->refs, 1U, PORTABLE_RELAXED);
+	face->bytes = bytes;
 
 	/* The face is open, and a character may now be drawn from it. */
 	face->open = 1;
@@ -591,9 +638,6 @@ text_load_face(
 	member->state = TEXT_DECLARED_LOADED;
 	member->face = index;
 	system->web_count++;
-	font_cache_clear(system);
-
-	/* Succeeded: the face is open. */
 	return 0;
 }
 
@@ -712,16 +756,20 @@ text_glyph_hidden(
  * Picks the composites a font draws from for the families of a font-family
  * list, a weight and a style: for each family, the composite CSS font
  * matching picks in short (font_family_composite), in the order of the
- * list (a family named again keeps its first place).  The font draws a
- * character from the first of them that has it, then from its default face.
- * A composite is drawn bold when a bold weight is asked of it and it is
- * lighter than bold.  Reports whether a family has a composite.
+ * list (a family named again keeps its first place).  A generic family
+ * (NULL in the list) has the default face in its place: what the families
+ * before it lack is drawn from the default face before the families after
+ * it are asked (one that ends the list is left out: the default face is
+ * next anyway).  The font draws a character from the first of them that
+ * has it, then from its default face.  A composite is drawn bold when a
+ * bold weight is asked of it and it is lighter than bold.  Reports whether
+ * a family has a composite.
  *
  * The font's face becomes the first available face: the first member, from
  * the last declared back, that covers U+0020 and has not failed, of the
  * first composite that has one; when it is not open yet it is made wanted
  * and the face the caller selected (text_select_font, which must come
- * first) stays.
+ * first) stays.  It stays too when a generic family comes before them.
  */
 int
 text_select_families(
@@ -744,30 +792,43 @@ text_select_families(
 	/* Each family's composite, once, in the order of the list. */
 	memset(&chain, 0, sizeof(chain));
 	for (index = 0; index < family_count && chain.count < TEXT_CHAIN_MAX; index++) {
-		best = font_family_composite(system, scope, families[index], weight, italic);
-		if (best == NULL)
-			continue;
-		composite = (int)(best - system->composites);
+		best = NULL;
+		composite = TEXT_CHAIN_DEFAULT;
+		if (families[index] != NULL) {
+			best = font_family_composite(system, scope, families[index], weight, italic);
+			if (best == NULL)
+				continue;
+			composite = (int)(best - system->composites);
+		}
 		for (entry = 0; entry < chain.count; entry++) {
 			if (chain.composites[entry] == composite)
 				break;
 		}
 		if (entry < chain.count)
 			continue;
-		if (weight >= FONT_BOLD_WEIGHT && best->weight_max < FONT_BOLD_WEIGHT)
+		if (best != NULL && weight >= FONT_BOLD_WEIGHT && best->weight_max < FONT_BOLD_WEIGHT)
 			chain.bold |= 1U << chain.count;
 		chain.composites[chain.count] = composite;
 		chain.count++;
+	}
+
+	/* The default face is next after the chain anyway: a generic family at its end is left out (its place zero, as unused places are). */
+	while (chain.count > 0 && chain.composites[chain.count - 1] == TEXT_CHAIN_DEFAULT) {
+		chain.count--;
+		chain.composites[chain.count] = 0;
 	}
 
 	/* No family has one: the font is the default face. */
 	if (chain.count == 0)
 		return 0;
 
-	/* The first available face, from the first composite that has a member for the space. */
+	/* The first available face, from the first composite that has a member for the space; a generic family before it keeps the default face. */
 	chosen = 0;
-	for (entry = 0; entry < chain.count && !chosen; entry++)
+	for (entry = 0; entry < chain.count && !chosen; entry++) {
+		if (chain.composites[entry] == TEXT_CHAIN_DEFAULT)
+			break;
 		chosen = font_first_available(system, &system->composites[chain.composites[entry]], font);
+	}
 
 	/* The chain, the one the system has or a new one; without room, the font stays its default face. */
 	added = font_chain_add(system, &chain);
@@ -862,10 +923,10 @@ font_first_available(
 			continue;
 
 		/* It gives the font's face once it is open; until then it is wanted. */
+		if (member->state != TEXT_DECLARED_LOADED)
+			font_want(system, (int)(member - system->families));
 		if (member->state == TEXT_DECLARED_LOADED)
 			font->face = member->face;
-		else
-			font_want(system, (int)(member - system->families));
 		return 1;
 	}
 
@@ -937,6 +998,10 @@ font_want(
 		return;
 	member->state = TEXT_DECLARED_WANTED;
 	system->wanted++;
+
+	/* Its owner may open it at once (a file it keeps). */
+	if (system->face_wanted != NULL)
+		system->face_wanted(system->owner, entry);
 }
 
 /* Tells whether a declared face covers a code point by its unicode-range (one without ranges covers all). */
@@ -1594,16 +1659,17 @@ font_bytes_count(
 /*
  * Finds the face that draws a code point of a font and its glyph's index
  * there (0 when none has it): a member of the font's composite that covers
- * the code point and has the glyph (the one declared last first), else the
- * font's own face (the default face the style chose when the composite has
- * the font's face), else (for Japanese text) the Japanese fallback face, else
- * the fallback face, else the monospaced face, else (for other text) the
- * Japanese fallback face, the last that may have it (it has the phonetic
- * letters and many signs the others lack).  A member that is not open yet
- * is made wanted, and the code point is drawn from the next face until it
- * is (*waiting is that member's number plus one, 0 when none waits).  A
- * default ignorable code point is the font's own space (font_measure takes
- * its width away).
+ * the code point and has the glyph (the one declared last first; in a
+ * generic family's place of the chain, the default face the style chose),
+ * else the font's own face (the default face the style chose when the
+ * composite has the font's face), else (for Japanese text) the Japanese
+ * fallback face, else the fallback face, else the monospaced face, else
+ * (for other text) the Japanese fallback face, the last that may have it
+ * (it has the phonetic letters and many signs the others lack).  A member
+ * that is not open yet is made wanted, and the code point is drawn from the
+ * next face until it is (*waiting is that member's number plus one, 0 when
+ * none waits).  A default ignorable code point is the font's own space
+ * (font_measure takes its width away).
  */
 static unsigned
 font_find(
@@ -1659,6 +1725,15 @@ font_find(
 	if (font->composite > 0 && font->composite - 1 < system->chain_count) {
 		chain = &system->chains[font->composite - 1];
 		for (entry = 0; entry < chain->count; entry++) {
+			/* A generic family's place: the default face alone (the fallback faces stay after the chain, so the families after it draw what it lacks). */
+			if (chain->composites[entry] == TEXT_CHAIN_DEFAULT) {
+				index = font_face_find(system, font->default_face, code_point, face_index);
+				if (index != 0) {
+					*bold = font->bold;
+					return index;
+				}
+				continue;
+			}
 			index = font_composite_find(system, chain->composites[entry], code_point, face_index, waiting);
 			if (index != 0) {
 				*bold = (int)((chain->bold >> entry) & 1U);
@@ -1907,6 +1982,8 @@ font_face_bold(
 	/* The composite of the chain that has the face as an open member. */
 	chain = &system->chains[font->composite - 1];
 	for (entry = 0; entry < chain->count; entry++) {
+		if (chain->composites[entry] == TEXT_CHAIN_DEFAULT)
+			continue;
 		for (next = system->composites[chain->composites[entry]].last; next >= 0; next = member->previous) {
 			member = &system->families[next];
 			if (member->state == TEXT_DECLARED_LOADED && member->face == font->face)

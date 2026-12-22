@@ -140,6 +140,8 @@ static void test_realloc_zero(void);
 static void test_growth_at_the_end(void);
 static void test_dedicated_mapping(void);
 static void test_dedicated_realloc(void);
+static void test_calloc_fresh_mapping(void);
+static size_t resident_pages(const uint8_t *start, size_t length);
 static void test_doubling_realloc_with_ops(void);
 static void test_aligned(void);
 static void test_invalid_pointers(void);
@@ -161,6 +163,7 @@ main(void)
 	test_growth_at_the_end();
 	test_dedicated_mapping();
 	test_dedicated_realloc();
+	test_calloc_fresh_mapping();
 	test_totals();
 	test_doubling_realloc_with_ops();
 	test_aligned();
@@ -836,6 +839,95 @@ test_growth_at_the_end(void)
  * A block at or above the threshold has a mapping of its own in the map area,
  * and freeing it gives every committed byte back.
  */
+/*
+ * calloc() of a large block in a fresh zero-filled mapping returns zeros
+ * without writing them, so the pages it does not use stay unpopulated; a
+ * block the heap reuses is still cleared.
+ */
+static void
+test_calloc_fresh_mapping(void)
+{
+	uint8_t *block;
+	size_t size;
+	size_t i;
+	int zero;
+
+	/* Starts a heap whose mappings read as zero. */
+	fake_start((size_t)16 << 20);
+	fake_enable_ops();
+	fake_ops.map_zeroed = 1;
+	size = (size_t)1 << 20;
+
+	/* Dirties a mapping and gives it back, so a reuse would show its bytes. */
+	block = malloc(size);
+	CHECK(block != NULL);
+	fake_fill(block, size, 33);
+	free(block);
+
+	/* The new block reads as zero and only the page of its header is populated. */
+	block = calloc(1, size);
+	CHECK(block != NULL);
+	CHECK(resident_pages(block, size) <= 1U);
+	zero = 1;
+	for (i = 0; i < size; i++) {
+		if (block[i] != 0) {
+			zero = 0;
+			break;
+		}
+	}
+	CHECK(zero);
+	free(block);
+
+	/* A small block from memory the heap already used is still cleared. */
+	block = malloc(1000);
+	CHECK(block != NULL);
+	fake_fill(block, 1000U, 34);
+	free(block);
+	block = calloc(10, 100);
+	CHECK(block != NULL);
+	zero = 1;
+	for (i = 0; i < 1000U; i++) {
+		if (block[i] != 0) {
+			zero = 0;
+			break;
+		}
+	}
+	CHECK(zero);
+	free(block);
+	CHECK(heap_allocator_validate(&heap));
+	fake_ops.map_zeroed = 0;
+}
+
+/* Counts the resident pages of a range, from the first whole page in it. */
+static size_t
+resident_pages(
+	const uint8_t *start,
+	size_t length)
+{
+	unsigned char vector[512];
+	uintptr_t first;
+	uintptr_t end;
+	size_t pages;
+	size_t count;
+	size_t i;
+
+	first = ((uintptr_t)start + fake.page - 1U) & ~(uintptr_t)(fake.page - 1U);
+	end = ((uintptr_t)start + length) & ~(uintptr_t)(fake.page - 1U);
+	if (end <= first)
+		return 0;
+	pages = (end - first) / fake.page;
+	if (pages > sizeof(vector))
+		pages = sizeof(vector);
+	if (mincore((void *)first, pages * fake.page, vector) != 0)
+		return (size_t)-1;
+	count = 0;
+	for (i = 0; i < pages; i++) {
+		if ((vector[i] & 1U) != 0)
+			count++;
+	}
+	return count;
+}
+
 static void
 test_dedicated_mapping(void)
 {

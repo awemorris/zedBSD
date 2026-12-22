@@ -1349,6 +1349,8 @@ page_open_fonts(
 	if (error != 0)
 		return error;
 	page->text.family_same = page_fonts_family_same;
+	page->text.face_wanted = page_fonts_wanted;
+	page->text.owner = page;
 
 	/* Text that declares no language takes the forms of the kanji of the user's language. */
 	language = net_language();

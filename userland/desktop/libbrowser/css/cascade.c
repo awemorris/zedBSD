@@ -508,6 +508,7 @@ static int cascade_has_below(struct css_engine *engine, struct dom_node *node, c
 static int cascade_any_relative(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple, struct dom_element *anchor);
 static int cascade_nth(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static void cascade_children_note(struct css_engine *engine, struct dom_element *element, uint16_t flags);
+static void cascade_children_note_parent(struct css_engine *engine, struct dom_node *parent, uint16_t flags);
 static void cascade_children_keep(struct css_engine *engine, struct dom_node *node, uint16_t flags);
 static uint16_t cascade_adjacent_flags(const struct css_selector *selector, size_t index);
 static int cascade_is_form_element(const struct dom_element *element);
@@ -6237,6 +6238,8 @@ cascade_nth(
 	/* An "of" selector list counts only the elements it matches, and the element must be one of them. */
 	of_selector = simple->arguments != NULL && simple->argument_count > 0 &&
 	    (simple->pseudo == CSS_PSEUDO_NTH_CHILD || simple->pseudo == CSS_PSEUDO_NTH_LAST_CHILD);
+	if (of_selector && element->node.parent != NULL)
+		cascade_children_note_parent(engine, element->node.parent, DOM_NODE_PLACE_OF);
 	if (of_selector && !cascade_any_matches(engine, element, simple))
 		return 0;
 
@@ -6961,10 +6964,19 @@ cascade_change_scope(
 	int details;
 	int quiet;
 
-	/* Selectors that count by a selector, and a :has() that cannot be traced, can be changed by anything. */
+	/* A :has() that cannot be traced can be changed by anything. */
 	features = cascade_features(engine);
-	if ((features & (CASCADE_FEATURE_HAS_NESTED | CASCADE_FEATURE_NTH_OF)) != 0U)
+	if ((features & CASCADE_FEATURE_HAS_NESTED) != 0U)
 		return CSS_RESTYLE_ALL;
+
+	/*
+	 * Selectors that count by a selector (:nth-child(of S)): a change of the element can change whether S matches it,
+	 * and so the places of its siblings, when they were counted so (DOM_NODE_PLACE_OF on the parent).  A change of an
+	 * element above it reaches it, and them, through the subtree it restyles.
+	 */
+	if ((features & CASCADE_FEATURE_NTH_OF) != 0U && element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT &&
+	    (element->node.parent->flags & DOM_NODE_PLACE_OF) != 0U)
+		dom_changes_mark_style(element->node.parent, DOM_CHANGED_STYLE_SUBTREE);
 
 	/* The elements a :has() is asked of that this change reaches are marked for a new style (more than the budget has: all of them are). */
 	if (engine->has_entry_count != 0 && cascade_has_invalidate(engine, element, kind, attribute, child, old_value) != 0)
@@ -7714,7 +7726,8 @@ cascade_has_try(
 	if (*budget == 0)
 		return ENOSPC;
 	(*budget)--;
-	if (node->type == DOM_ELEMENT && cascade_has_anchor_may_match(engine, (const struct dom_element *)node, entry->anchor))
+	if (node->type == DOM_ELEMENT && cascade_has_anchor_may_match(engine, (const struct dom_element *)node, entry->anchor) &&
+	    (entry->outer == NULL || cascade_has_anchor_may_match(engine, (const struct dom_element *)node, entry->outer)))
 		dom_changes_mark_style(node, bits);
 	return 0;
 }
@@ -8554,6 +8567,20 @@ cascade_children_note(
 	parent = element->node.parent;
 	if ((flags & (DOM_NODE_PLACE_PRECEDING | DOM_NODE_PLACE_TYPE_FIRST)) != 0U && parent != NULL && (parent->flags & DOM_NODE_PLACE_SCAN) == 0U)
 		cascade_children_keep(engine, parent, DOM_NODE_PLACE_SCAN);
+}
+
+/* Records on a parent what a selector asked of its children as a whole (DOM_NODE_PLACE_OF), as cascade_children_note does. */
+static void
+cascade_children_note_parent(
+	struct css_engine *engine,
+	struct dom_node *parent,
+	uint16_t flags)
+{
+	/* Nothing is recorded while matching as if every place were wanted, or for a script's query. */
+	if (engine->optimistic || engine->children_quiet)
+		return;
+	if ((parent->flags & flags) != flags)
+		cascade_children_keep(engine, parent, flags);
 }
 
 /* Sets flags on a node, or keeps them while a selector is tested (cascade_selector_test) unless the list is full. */
@@ -12831,6 +12858,21 @@ cascade_generic_is(
 
 	/* Every unit agrees. */
 	return 1;
+}
+
+/* Tells whether a font-family name is a generic family's keyword, which matches in any ASCII case. */
+int
+css_family_generic(
+	const struct vm_string *family)
+{
+	static const char *const generics[] = { "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui" };
+	size_t index;
+
+	for (index = 0; index < sizeof(generics) / sizeof(generics[0]); index++) {
+		if (cascade_generic_is(family, generics[index]))
+			return 1;
+	}
+	return 0;
 }
 
 /*

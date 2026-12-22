@@ -543,7 +543,7 @@ js_regexp_symbol_replace(
 		if (error == 0)
 			error = regexp_get_match(realm, found, &matched);
 		if (error == 0)
-			error = regexp_get(realm, found, "index", &value);
+			error = vm_get(realm, found, vm_common_key_get(realm->heap, VM_COMMON_KEY_INDEX), &value);
 		if (error == 0)
 			error = js_builtin_integer(realm, value, &number);
 		if (error != 0)
@@ -569,7 +569,7 @@ js_regexp_symbol_replace(
 
 		/* The named captures. */
 		if (error == 0)
-			error = regexp_get(realm, found, "groups", &named);
+			error = vm_get(realm, found, vm_common_key_get(realm->heap, VM_COMMON_KEY_GROUPS), &named);
 		if (error != 0)
 			break;
 		arguments = (struct vm_object *)vm_value_as_cell(arguments_value);
@@ -1556,7 +1556,7 @@ js_regexp_symbol_search(
 	}
 
 	/* Succeeded: the match's index. */
-	error = regexp_get(realm, found, "index", result);
+	error = vm_get(realm, found, vm_common_key_get(realm->heap, VM_COMMON_KEY_INDEX), result);
 	if (error != 0)
 		return error;
 	return 0;
@@ -3007,9 +3007,11 @@ regexp_result(
 	}
 
 	/* index and input. */
-	error = js_builtin_value(realm, array, "index", vm_value_number((double)captures[0]), VM_PROPERTY_DEFAULT);
+	error = vm_object_define(realm->heap, array, vm_common_key_get(realm->heap, VM_COMMON_KEY_INDEX),
+	    vm_value_number((double)captures[0]), VM_PROPERTY_DEFAULT);
 	if (error == 0)
-		error = js_builtin_value(realm, array, "input", vm_value_cell(string), VM_PROPERTY_DEFAULT);
+		error = vm_object_define(realm->heap, array, vm_common_key_get(realm->heap, VM_COMMON_KEY_INPUT),
+		    vm_value_cell(string), VM_PROPERTY_DEFAULT);
 	if (error != 0)
 		return error;
 
@@ -3040,7 +3042,8 @@ regexp_result(
 	}
 
 	/* The groups property (undefined without named captures). */
-	error = js_builtin_value(realm, array, "groups", group_value, VM_PROPERTY_DEFAULT);
+	error = vm_object_define(realm->heap, array, vm_common_key_get(realm->heap, VM_COMMON_KEY_GROUPS), group_value,
+	    VM_PROPERTY_DEFAULT);
 	if (error != 0)
 		return error;
 
@@ -3090,8 +3093,8 @@ regexp_result(
 		}
 
 		/* The indices' groups, then the indices. */
-		error = js_builtin_value(realm, (struct vm_object *)vm_value_as_cell(indices), "groups", index_groups_value,
-		    VM_PROPERTY_DEFAULT);
+		error = vm_object_define(realm->heap, (struct vm_object *)vm_value_as_cell(indices),
+		    vm_common_key_get(realm->heap, VM_COMMON_KEY_GROUPS), index_groups_value, VM_PROPERTY_DEFAULT);
 		if (error == 0)
 			error = js_builtin_value(realm, array, "indices", indices, VM_PROPERTY_DEFAULT);
 		if (error != 0)

@@ -1817,6 +1817,9 @@ void css_engine_query_begin(struct css_engine *engine);
 void css_engine_query_scope(struct css_engine *engine, struct dom_element *element);
 int css_engine_query_matches(struct css_engine *engine, struct dom_element *element, const struct css_query *query);
 
+/* Tells whether a font-family name is a generic family's keyword (serif, sans-serif, monospace, cursive, fantasy, system-ui), in any ASCII case. */
+int css_family_generic(const struct vm_string *family);
+
 /* Parses the color string a canvas's fillStyle or strokeStyle was given: 0xAARRGGBB, or *current for currentcolor (canvas-values.c); EINVAL when it is not a color. */
 int css_canvas_color(const uint16_t *units, size_t length, uint32_t *color, int *current);
 

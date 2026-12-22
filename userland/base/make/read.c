@@ -1379,8 +1379,19 @@ process_rule(
 	free(target_text);
 	targets = split_words(recipe_text, &target_count);
 	free(recipe_text);
-	if (target_count == 0)
-		make_file_fatal(reader->file, reader->line, "missing target");
+
+	/*
+	 * No targets (a list that expanded to nothing): the line is accepted
+	 * and has no effect, as in GNU make, and a recipe after it goes
+	 * nowhere.
+	 */
+	if (target_count == 0) {
+		free_words(targets, target_count);
+		reader->rule_targets = make_malloc(sizeof(*reader->rule_targets));
+		reader->rule_count = 0;
+		reader->recipe = recipe_new(reader->file, reader->line);
+		return;
+	}
 
 	/* :: makes a double-colon rule. */
 	double_colon = 0;

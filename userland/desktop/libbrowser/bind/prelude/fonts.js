@@ -13,25 +13,44 @@
       get: function () {
         var doc = this, set = REFLECT_APPLY(desc.get, this, []);
         if (set && typeof set.load !== 'function') {
-          // The load() calls whose faces are on their way while ready is pending: when ready is released, the ones whose
-          // faces are in by then settle first, as a face's fetch ends before the set is done loading.
-          var waiting = [], ready;
+          // The set's loading state: the load() calls not settled yet, whether one fetched a face since ready was last released,
+          // and the ready promise the set shows. The first ready is released when the page is done (the native ready) and its
+          // load() calls are settled; once it is, a load() that fetches a face makes the set loading again, with a new ready
+          // released when the last load() call settles. The status is "loading" until the ready is released.
+          var waiting = [], pending = 0, loading = false, ready, release = null;
           ready = new SAFE_PROMISE(function (resolve) {
-            PROMISE_THEN(set.ready, function (value) {
+            release = resolve;
+            PROMISE_THEN(set.ready, function () {
+              // The load() calls whose faces are in by then settle first, as a face's fetch ends before the set is done loading.
               var list = waiting, i;
               waiting = null;
               for (i = 0; i < list.length; i++) if (!list[i].done) settle(list[i]);
-              resolve(value);
+              if (pending === 0) loaded();
             });
           });
-          OBJECT_DEFINE_PROPERTY(set, 'ready', { __proto__: null, value: ready, writable: false, enumerable: true, configurable: true });
+          // Releases the ready a microtask later, so the reactions of the load() call that settled last still see the set loading;
+          // a load() they start joins this ready.
+          var loaded = function () {
+            PROMISE_THEN(PROMISE_RESOLVE(), function () {
+              var r = release;
+              if (pending !== 0 || r === null) return;
+              release = null;
+              loading = false;
+              r(set);
+            });
+          };
+          OBJECT_DEFINE_PROPERTY(set, 'ready', { __proto__: null, get: function () { return ready; }, enumerable: true, configurable: true });
+          OBJECT_DEFINE_PROPERTY(set, 'status', { __proto__: null, get: function () { return loading ? 'loading' : 'loaded'; }, enumerable: false, configurable: true });
           // Whether a load() call is settled now (its faces in, or one failed); false while one is still on its way.
           var settle = function (w) {
-            var now;
-            try { now = fontsLoad(doc, w.f, w.t, 0); } catch (e) { w.done = true; w.reject(e); return true; }
-            if (now === 1) return false;
+            var now, error, failed = false;
+            try { now = fontsLoad(doc, w.f, w.t, 0); } catch (e) { error = e; failed = true; }
+            if (!failed && now === 1) return false;
             w.done = true;
-            if (now === 3) w.reject(netError()); else w.resolve([]);
+            pending--;
+            if (failed) w.reject(error); else if (now === 3) w.reject(netError()); else w.resolve([]);
+            // The set is loaded once the last call settles (its own reactions run first).
+            if (pending === 0 && waiting === null) loaded();
             return true;
           };
           def(set, 'load', function load(font, text) {
@@ -54,6 +73,9 @@
                 if (!w.done && !settle(w)) SET_TIMEOUT(poll, 16);
               }
               if (waiting) waiting[waiting.length] = w;
+              else if (release === null) ready = new SAFE_PROMISE(function (r) { release = r; });
+              pending++;
+              loading = true;
               SET_TIMEOUT(poll, 16);
             });
           });
@@ -65,7 +87,6 @@
             if (state < 0) throw notFont(f);
             return state === 0;
           });
-          hidden(set, 'status', 'loaded');
         }
         return set;
       },

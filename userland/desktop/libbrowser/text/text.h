@@ -25,7 +25,7 @@
  * unicode-range) make up one composite face.  A declared face is not
  * fetched until a character in its range is measured or drawn: the text
  * system marks it wanted and the page fetches it, then opens it with
- * text_load_face.  Until it is open the character comes from the next
+ * text_load_face_bytes.  Until it is open the character comes from the next
  * member of the composite that has it or from the fallback.  A style's
  * font-family finds a composite before the sans font.  Each face is
  * declared in the scope of the document whose sheet has it, and a style's
@@ -56,8 +56,11 @@
 /* The most faces a text system holds declared (and composites, and chains): the glyph cache's key keeps a chain's number in 14 bits. */
 #define TEXT_DECLARED_MAX	8192
 
-/* The most composites a font draws from (the families of a font-family list the page has faces for). */
+/* The most composites a font draws from (the families of a font-family list the page has faces for, and its generic families). */
 #define TEXT_CHAIN_MAX		8
+
+/* The place of a chain a generic family of the list takes: the default face (the fallback faces stay after the chain). */
+#define TEXT_CHAIN_DEFAULT	(-1)
 
 /* The widest outline a glyph is drawn as, in 1/256 pixels (twice the most the glyph cache spreads it by). */
 #define TEXT_STROKE_MAX		(64U << 8)
@@ -243,9 +246,10 @@ struct text_composite {
 
 /*
  * The composites a font draws from, in the order of its font-family list
- * (the first that has a character draws it), and which of them are drawn
- * bold (bit n for the nth: a bold weight asked of a composite lighter than
- * bold).
+ * (the first that has a character draws it; TEXT_CHAIN_DEFAULT where the
+ * list names a generic family before a later family), and which of them
+ * are drawn bold (bit n for the nth: a bold weight asked of a composite
+ * lighter than bold).
  */
 struct text_chain {
 	int count;
@@ -354,6 +358,9 @@ struct text_system {
 	int japanese;
 	/* Tells whether two family keys that differ name one family (NULL: only the same key does); the owner sets it once the system is open. */
 	int (*family_same)(const void *left, const void *right);
+	/* Told when a declared face is first wanted, with owner (NULL: nobody); it may open the face at once (text_open_wanted). */
+	void (*face_wanted)(void *owner, int entry);
+	void *owner;
 };
 
 /* Fonts (font.c). */
@@ -364,7 +371,9 @@ void text_system_close(struct text_system *system);
 void text_select_font(const struct text_system *system, int monospace, float size, int weight, struct text_font *font);
 int text_declare_face(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, int italic, const struct text_range *ranges, size_t range_count, int *entry);
 void text_faces_declared(struct text_system *system);
-int text_load_face(struct text_system *system, int entry, struct wb_buffer *data);
+int text_load_face_bytes(struct text_system *system, int entry, struct text_bytes *bytes);
+int text_open_wanted(struct text_system *system, int entry, struct text_bytes *bytes);
+int text_bytes_make(struct wb_buffer *data, struct text_bytes **bytes);
 void text_fail_face(struct text_system *system, int entry);
 int text_take_wanted(struct text_system *system, int entry);
 int text_hide_face(struct text_system *system, int entry, int hidden);

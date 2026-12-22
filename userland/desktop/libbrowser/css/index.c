@@ -53,8 +53,8 @@ static size_t index_count_keys(const struct index_item *items, size_t count, int
 static void index_features_selector(const struct css_selector *selector, unsigned *features);
 static unsigned index_features(const struct css_sheet *sheet);
 static int index_has_build(struct css_sheet *sheet);
-static int index_has_selector(struct css_sheet *sheet, struct wb_vector *list, const struct css_selector *selector, int special, unsigned *features);
-static int index_has_make(struct css_sheet *sheet, struct wb_vector *list, const struct css_compound *anchor, const struct css_simple *has, int alone, unsigned *features);
+static int index_has_selector(struct css_sheet *sheet, struct wb_vector *list, const struct css_selector *selector, int special, const struct css_compound *outer, unsigned *features);
+static int index_has_make(struct css_sheet *sheet, struct wb_vector *list, const struct css_compound *anchor, const struct css_compound *outer, const struct css_simple *has, int alone, unsigned *features);
 static int index_has_arguments(const struct css_selector *selector, unsigned *flags, struct wb_vector *names);
 static int index_has_name(struct wb_vector *names, int kind, struct vm_string *name);
 
@@ -541,7 +541,7 @@ index_has_build(
 
 		/* Walks the selectors of one rule. */
 		for (at = 0; at < rule->selector_count; at++) {
-			error = index_has_selector(sheet, &list, &rule->selectors[at], 0, &sheet->features);
+			error = index_has_selector(sheet, &list, &rule->selectors[at], 0, NULL, &sheet->features);
 			if (error != 0) {
 				wb_vector_release(&list);
 				return error;
@@ -552,7 +552,7 @@ index_has_build(
 		for (scope = rule->scope; scope != NULL; scope = scope->parent) {
 			/* Walks the roots of the scope. */
 			for (at = 0; at < scope->root_count; at++) {
-				error = index_has_selector(sheet, &list, &scope->roots[at], 1, &sheet->features);
+				error = index_has_selector(sheet, &list, &scope->roots[at], 1, NULL, &sheet->features);
 				if (error != 0) {
 					wb_vector_release(&list);
 					return error;
@@ -561,7 +561,7 @@ index_has_build(
 
 			/* Walks the limits of the scope. */
 			for (at = 0; at < scope->limit_count; at++) {
-				error = index_has_selector(sheet, &list, &scope->limits[at], 1, &sheet->features);
+				error = index_has_selector(sheet, &list, &scope->limits[at], 1, NULL, &sheet->features);
 				if (error != 0) {
 					wb_vector_release(&list);
 					return error;
@@ -589,7 +589,9 @@ index_has_build(
  * one a :has() cannot be traced in (1: an @scope's root, the argument of
  * :host(), ::slotted() or :nth-child(of S), another :has()), or the argument
  * of an :is() or :not() (2: traced, but what follows its compound in the
- * selector around it is not known here).
+ * selector around it is not known here).  outer is then the compound the
+ * :is() or :not() is written in, which the element a :has() in the last
+ * compound of the argument is asked of matches as well (NULL when not known).
  */
 static int
 index_has_selector(
@@ -597,6 +599,7 @@ index_has_selector(
 	struct wb_vector *list,
 	const struct css_selector *selector,
 	int special,
+	const struct css_compound *outer,
 	unsigned *features)
 {
 	const struct css_compound *compound;
@@ -625,14 +628,14 @@ index_has_selector(
 					if (index + 1U < selector->count && (selector->compounds[index + 1U].combinator == CSS_COMBINATOR_NEXT ||
 					    selector->compounds[index + 1U].combinator == CSS_COMBINATOR_SUBSEQUENT))
 						alone = 0;
-					error = index_has_make(sheet, list, compound, simple, alone, features);
+					error = index_has_make(sheet, list, compound, special == 2 && index + 1U == selector->count ? outer : NULL, simple, alone, features);
 					if (error != 0)
 						return error;
 				}
 
 				/* Any :has() among its arguments cannot be traced. */
 				for (argument = 0; argument < simple->argument_count; argument++) {
-					error = index_has_selector(sheet, list, &simple->arguments[argument], 1, features);
+					error = index_has_selector(sheet, list, &simple->arguments[argument], 1, NULL, features);
 					if (error != 0)
 						return error;
 				}
@@ -646,7 +649,7 @@ index_has_selector(
 
 			/* Walks the selectors it holds. */
 			for (argument = 0; argument < simple->argument_count; argument++) {
-				error = index_has_selector(sheet, list, &simple->arguments[argument], inner, features);
+				error = index_has_selector(sheet, list, &simple->arguments[argument], inner, inner == 2 ? compound : NULL, features);
 				if (error != 0)
 					return error;
 			}
@@ -656,14 +659,16 @@ index_has_selector(
 }
 
 /*
- * Makes the entry of one :has() in the compound anchor, or marks the features when it cannot be traced.  alone says
- * that no + or ~ follows the anchor's compound in its selector.
+ * Makes the entry of one :has() in the compound anchor, or marks the features when it cannot be traced.  outer is the
+ * compound around the :is() or :not() the anchor is the last compound of, which the anchor's element matches too (NULL
+ * for none).  alone says that no + or ~ follows the anchor's compound in its selector.
  */
 static int
 index_has_make(
 	struct css_sheet *sheet,
 	struct wb_vector *list,
 	const struct css_compound *anchor,
+	const struct css_compound *outer,
 	const struct css_simple *has,
 	int alone,
 	unsigned *features)
@@ -728,6 +733,7 @@ index_has_make(
 
 	/* The entry, its names in the arena. */
 	entry.anchor = anchor;
+	entry.outer = outer;
 	entry.flags = flags;
 	entry.child_depth = all_child ? depth : 0U;
 	entry.names = NULL;

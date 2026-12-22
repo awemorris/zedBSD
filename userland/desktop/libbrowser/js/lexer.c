@@ -233,7 +233,9 @@ static int lexer_has_char(const char *text, size_t length, char wanted);
 static void lexer_next(struct js_lexer *lexer, int regexp_allowed);
 
 /*
- * Starts a lexer at the beginning of a source; a hashbang comment on the
+ * Starts a lexer at the beginning of a source whose first character is on
+ * line and in column (1-based, where the source starts in a document that
+ * holds it; 1 and 1 for a source of its own); a hashbang comment on the
  * first line is skipped.
  */
 void
@@ -242,10 +244,12 @@ js_lexer_init(
 	struct js_parser *parser,
 	const uint16_t *source,
 	size_t length,
-	int module)
+	int module,
+	uint32_t line,
+	uint32_t column)
 {
-	/* The source, from its first character on line 1. */
-	js_lexer_init_at(lexer, parser, source, length, module, 0U, 1U, 1U);
+	/* The source, from its first character at the place given. */
+	js_lexer_init_at(lexer, parser, source, length, module, 0U, line, column);
 
 	/* A hashbang (#!) at the very start is a comment to the end of its line. */
 	if (length >= 2U && source[0] == '#' && source[1] == '!')

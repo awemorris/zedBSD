@@ -49,13 +49,28 @@
  * A face freed meanwhile leaves its file to the thread, which frees it.
  * Without a loader, or when no thread can be started, the file is unpacked
  * at once.
+ *
+ * The process keeps the sfnt file of a font its response let be cached
+ * (max-age, not no-store or no-cache) for as long as that says, per
+ * instance, top-level site (scheme and registrable domain), the origin that
+ * fetched it and its URL, up to FONTS_KEPT_BYTES; the faces that use it
+ * share it (text_bytes).  A face that is kept opens from it, with no fetch
+ * and no unpacking: the face that is first wanted by a layout opens in that
+ * layout (page_fonts_wanted), as a fetch Chromium's memory cache answers
+ * does, so that layout measures with the web font and the page is not laid
+ * out and painted again when it comes.  A face first wanted while the page
+ * is painted is fetched instead, and comes at once (fonts_start).
  */
 
 #include "page/page.h"
+#include "base/os-time.h"
 #include "base/thread.h"
 #include "net/net.h"
+#include "net/psl.h"
+#include "storage/instance.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -101,6 +116,22 @@ struct page_font {
 	int given_up;
 	/* While it is decoding, its file on the font threads. */
 	struct fonts_job *job;
+	/* Its sfnt file once it came, held (in place of data) when the process keeps it, and how long its response said it stays fresh (milliseconds; 0: not kept). */
+	struct text_bytes *bytes;
+	uint64_t keep_ms;
+};
+
+/*
+ * An sfnt file the process keeps for the pages that ask for it again: its
+ * key (the instance, the top-level site, the origin that fetched it and
+ * the URL), its bytes (held), and until when it is fresh (the monotonic
+ * clock, nanoseconds).  Under fonts_kept_lock, most recently used first.
+ */
+struct fonts_kept {
+	struct fonts_kept *next;
+	char *key;
+	struct text_bytes *bytes;
+	uint64_t until;
 };
 
 /*
@@ -140,6 +171,14 @@ static struct fonts_job *fonts_jobs_first;
 static struct fonts_job *fonts_jobs_last;
 static unsigned fonts_workers;
 static unsigned fonts_idle;
+
+/* The most bytes of the sfnt files the process keeps. */
+#define FONTS_KEPT_BYTES	((size_t)16 * 1024 * 1024)
+
+/* The files the process keeps, and their bytes. */
+static struct wb_static_mutex fonts_kept_lock = WB_STATIC_MUTEX_INIT;
+static struct fonts_kept *fonts_kept_first;
+static size_t fonts_kept_bytes;
 
 /* The limits of a face's loading after its fetch starts, and the page's age after which font-display: auto no longer blocks (milliseconds). */
 #define FONTS_SHORT_MS		100.0
@@ -189,6 +228,11 @@ static void fonts_arrived(void *context, struct net_request *request);
 static void fonts_free(struct page_font *font);
 static int fonts_period(const struct page_font *font, double now);
 static int fonts_loading(const struct page_font *font);
+static int fonts_kept_host_is_address(const char *host);
+static int fonts_kept_site(const char *origin, size_t length, struct wb_buffer *key);
+static int fonts_kept_key(const struct page_font *font, const char *location, struct wb_buffer *key);
+static struct text_bytes *fonts_kept_find(const struct page_font *font, const char *location);
+static void fonts_keep(struct page_font *font);
 
 /*
  * Starts a page's table of web fonts empty.
@@ -351,7 +395,15 @@ fonts_open_arrived(
 
 		/* A font that arrived is opened under its family (once its face is declared). */
 		if (font->state == FONTS_ARRIVED && font->entry >= 0) {
-			error = text_load_face(&page->text, font->entry, &font->data);
+			error = 0;
+			if (font->bytes == NULL)
+				error = text_bytes_make(&font->data, &font->bytes);
+			if (error != 0) {
+				/* Not the file's fault: its data stays, and the font stays arrived for the next install. */
+				result = error;
+				break;
+			}
+			error = text_load_face_bytes(&page->text, font->entry, font->bytes);
 			if (error == 0) {
 				font->state = FONTS_ADDED;
 			} else if (error == ENOSPC) {
@@ -364,6 +416,8 @@ fonts_open_arrived(
 				fonts_next_source(font);
 			}
 			wb_buffer_release(&font->data);
+			text_bytes_release(font->bytes);
+			font->bytes = NULL;
 		}
 
 		/* A face that failed or was given up (here or on the page's thread) is no font of its family. */
@@ -675,6 +729,15 @@ page_fonts_pending_scope(
 	const struct page *page,
 	uint32_t scope)
 {
+	return page_fonts_unlaid_scope(page, scope) || page_fonts_loading_scope(page, scope);
+}
+
+/* Whether a web font of one document that a layout asked for is being fetched, unpacked or opened (0: it declared none). */
+int
+page_fonts_loading_scope(
+	const struct page *page,
+	uint32_t scope)
+{
 	const struct page_font *font;
 	size_t index;
 
@@ -684,8 +747,6 @@ page_fonts_pending_scope(
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
 		if (font->scope != scope)
 			continue;
-		if (font->state == FONTS_DECLARED && font->entry < 0)
-			return 1;
 		if (font->held || font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_DECODING || font->state == FONTS_ARRIVED)
 			return 1;
 	}
@@ -697,11 +758,18 @@ int
 page_fonts_unlaid(
 	const struct page *page)
 {
+	return page_fonts_unlaid_scope(page, page->document->font_scope);
+}
+
+/* Whether a web font of one document is declared and no layout has met it yet (0: it declared none). */
+int
+page_fonts_unlaid_scope(
+	const struct page *page,
+	uint32_t scope)
+{
 	const struct page_font *font;
-	uint32_t scope;
 	size_t index;
 
-	scope = page->document->font_scope;
 	if (scope == 0)
 		return 0;
 	for (index = 0; index < page->fonts.count; index++) {
@@ -987,13 +1055,18 @@ fonts_start(
 	/* The source being tried (the periods of its font-display count from the first). */
 	page = font->page;
 	font->state = FONTS_FETCHING;
+	font->keep_ms = 0U;
 	location = font->sources[font->source];
 	if (font->started < 0.0)
 		font->started = page->now;
 
-	/* An http or https font with a loader is fetched without blocking. */
+	/* An http or https font the process keeps fresh comes at once; any other with a loader is fetched without blocking. */
 	remote = net_loader_takes(location);
-	if (page->loader != NULL && remote) {
+	if (page->loader != NULL && remote)
+		font->bytes = fonts_kept_find(font, location);
+	if (font->bytes != NULL) {
+		font->state = FONTS_ARRIVED;
+	} else if (page->loader != NULL && remote) {
 		memset(&send, 0, sizeof(send));
 		wb_buffer_init(&bytes);
 		error = page_referrer_send(page, NULL, &bytes, &send);
@@ -1010,21 +1083,21 @@ fonts_start(
 			page->fonts_generation++;
 		}
 		return;
-	}
-
-	/* Any other location is read now. */
-	wb_buffer_init(&bytes);
-	net_http_set_kind(NET_FETCH_FONT);
-	error = page_fetch(page_cookies(page), page->base, location, &bytes, NULL);
-	net_http_set_kind(NET_FETCH_DOCUMENT);
-	if (error == 0) {
-		fonts_read(font, (const unsigned char *)bytes.data, bytes.length);
 	} else {
-		fonts_next_source(font);
-	}
+		/* Any other location is read now. */
+		wb_buffer_init(&bytes);
+		net_http_set_kind(NET_FETCH_FONT);
+		error = page_fetch(page_cookies(page), page->base, location, &bytes, NULL);
+		net_http_set_kind(NET_FETCH_DOCUMENT);
+		if (error == 0) {
+			fonts_read(font, (const unsigned char *)bytes.data, bytes.length);
+		} else {
+			fonts_next_source(font);
+		}
 
-	/* The file's bytes were turned into the font's own (or the font threads'). */
-	wb_buffer_release(&bytes);
+		/* The file's bytes were turned into the font's own (or the font threads'). */
+		wb_buffer_release(&bytes);
+	}
 
 	/* A file the font threads unpack lays the page out again at the turn it comes in. */
 	if (font->state == FONTS_DECODING)
@@ -1151,9 +1224,15 @@ fonts_unpacked(
 		return;
 	}
 
+	/* A file its response lets be kept is the process's too (one given up included). */
+	if (font->keep_ms != 0U)
+		fonts_keep(font);
+
 	/* Given up: its text keeps the fallback. */
 	if (font->given_up) {
 		wb_buffer_release(&font->data);
+		text_bytes_release(font->bytes);
+		font->bytes = NULL;
 		font->state = FONTS_UNUSED;
 		return;
 	}
@@ -1174,6 +1253,7 @@ fonts_arrived(
 {
 	const struct net_response *response;
 	struct page_font *font;
+	uint64_t max_age;
 	int error;
 
 	/* The font, which waits no longer. */
@@ -1185,6 +1265,14 @@ fonts_arrived(
 	response = net_request_response(request);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
+	font->keep_ms = 0U;
+	if (error == 0 && response->max_age > 0 && !response->no_store && !response->no_cache && (response->url.length == 0 || strcmp(wb_buffer_string(&response->url), font->sources[font->source]) == 0)) {
+		/* At most 2^31 seconds, as a cache's age is bounded (counted in 64 bits, as long may have 32). */
+		max_age = (uint64_t)response->max_age;
+		if (max_age > UINT64_C(2147483648))
+			max_age = UINT64_C(2147483648);
+		font->keep_ms = max_age * 1000U;
+	}
 	if (error == 0) {
 		fonts_read(font, (const unsigned char *)response->body.data, response->body.length);
 	} else {
@@ -1365,6 +1453,7 @@ fonts_free(
 	net_request_cancel(font->request);
 	fonts_drop_job(font);
 	wb_buffer_release(&font->data);
+	text_bytes_release(font->bytes);
 	for (index = 0; index < font->source_count; index++)
 		free(font->sources[index]);
 	free(font->ranges);
@@ -1635,4 +1724,251 @@ page_fonts_take(
 		/* The page is laid out again with it. */
 		page->fonts_generation++;
 	}
+}
+
+/*
+ * The text system's word that a declared face is first wanted (owner is
+ * the page): a face the process keeps fresh opens at once, so the layout
+ * that asks for it measures with it, as a fetch the memory cache answers
+ * does in Chromium.  Not while the page is painted (its layout measured
+ * without it): that face is fetched, and comes at once (fonts_start).
+ */
+void
+page_fonts_wanted(
+	void *owner,
+	int entry)
+{
+	struct page_font *font;
+	struct text_bytes *bytes;
+	struct page *page;
+	size_t index;
+	int error;
+
+	page = owner;
+	if (page->painting != 0 || page->gate_verifying || page->loader == NULL)
+		return;
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (font->entry == entry)
+			break;
+	}
+	if (index == page->fonts.count || font->state != FONTS_DECLARED || !net_loader_takes(font->sources[font->source]))
+		return;
+
+	/* Open from the kept file, as if fetched and laid out. */
+	bytes = fonts_kept_find(font, font->sources[font->source]);
+	if (bytes == NULL)
+		return;
+	error = text_open_wanted(&page->text, entry, bytes);
+	text_bytes_release(bytes);
+	if (error != 0)
+		return;
+	font->drawn = 1;
+	font->state = FONTS_ADDED;
+}
+
+/* Tells whether a host is an IP address (a bracketed IPv6 or a dotted IPv4), which has no registrable domain. */
+static int
+fonts_kept_host_is_address(
+	const char *host)
+{
+	size_t index;
+
+	if (host[0] == '[')
+		return 1;
+	for (index = 0; host[index] != '\0'; index++) {
+		if ((host[index] < '0' || host[index] > '9') && host[index] != '.')
+			return 0;
+	}
+	return index != 0;
+}
+
+/* Appends the site of an origin (its scheme and registrable domain, or its host when it has none) to a key; ENOENT for an origin that is no web one. */
+static int
+fonts_kept_site(
+	const char *origin,
+	size_t length,
+	struct wb_buffer *key)
+{
+	struct net_url url;
+	const char *domain;
+	int error;
+
+	if (net_url_parse(origin, length, NULL, &url) != 0)
+		return ENOENT;
+	if (url.scheme == NULL || url.host == NULL || url.host[0] == '\0') {
+		net_url_release(&url);
+		return ENOENT;
+	}
+	domain = fonts_kept_host_is_address(url.host) ? NULL : net_psl_registrable_domain(url.host);
+	if (domain == NULL)
+		domain = url.host;
+	error = wb_buffer_append(key, url.scheme, strlen(url.scheme));
+	if (error == 0)
+		error = wb_buffer_append(key, "://", 3);
+	if (error == 0)
+		error = wb_buffer_append(key, domain, strlen(domain));
+	net_url_release(&url);
+	return error;
+}
+
+/* The key a face's file is kept under: the instance's serial, the top-level site, the origin that fetches it and its URL; ENOENT for a page of no web origin. */
+static int
+fonts_kept_key(
+	const struct page_font *font,
+	const char *location,
+	struct wb_buffer *key)
+{
+	struct page *page;
+	struct browser_instance *instance;
+	const char *top;
+	const char *end;
+	const char *last;
+	const char *initiator;
+	char serial[24];
+	size_t top_length;
+	int error;
+
+	page = font->page;
+	instance = page_instance(page);
+	if (instance == NULL)
+		return ENOENT;
+	top = page->origin.text;
+	top_length = strlen(top);
+	if (page->embedder_origins.length != 0) {
+		end = (const char *)page->embedder_origins.data + page->embedder_origins.length;
+		if (end[-1] == '\n')
+			end--;
+		last = end;
+		while (last > (const char *)page->embedder_origins.data && last[-1] != '\n')
+			last--;
+		top = last;
+		top_length = (size_t)(end - last);
+	}
+	initiator = font->framed && font->initiator != NULL ? font->initiator : page->origin.text;
+	if (top_length == 0 || (top_length == 4 && memcmp(top, "null", 4) == 0) || strcmp(initiator, "null") == 0)
+		return ENOENT;
+
+	/* The instance first: what is kept for one is no other's. */
+	(void)snprintf(serial, sizeof(serial), "%llu\n", (unsigned long long)instance->serial);
+	error = wb_buffer_append(key, serial, strlen(serial));
+	if (error == 0)
+		error = fonts_kept_site(top, top_length, key);
+	if (error == 0)
+		error = wb_buffer_append(key, "\n", 1);
+	if (error == 0)
+		error = wb_buffer_append(key, initiator, strlen(initiator));
+	if (error == 0)
+		error = wb_buffer_append(key, "\n", 1);
+	if (error == 0)
+		error = wb_buffer_append(key, location, strlen(location));
+	if (error == 0)
+		error = wb_buffer_append(key, "", 1);
+	return error;
+}
+
+/* The file the process keeps fresh for a face's location, held (NULL: none). */
+static struct text_bytes *
+fonts_kept_find(
+	const struct page_font *font,
+	const char *location)
+{
+	struct fonts_kept **link;
+	struct fonts_kept *kept;
+	struct text_bytes *bytes;
+	struct wb_buffer key;
+	uint64_t now;
+
+	wb_buffer_init(&key);
+	if (fonts_kept_key(font, location, &key) != 0) {
+		wb_buffer_release(&key);
+		return NULL;
+	}
+	bytes = NULL;
+	now = wb_os_monotonic_ns();
+	(void)wb_static_mutex_lock(&fonts_kept_lock);
+	for (link = &fonts_kept_first; *link != NULL; link = &(*link)->next) {
+		if (strcmp((*link)->key, (const char *)key.data) != 0)
+			continue;
+		kept = *link;
+		*link = kept->next;
+		if (now >= kept->until) {
+			/* Stale: it goes. */
+			fonts_kept_bytes -= kept->bytes->data.length;
+			text_bytes_release(kept->bytes);
+			free(kept->key);
+			free(kept);
+			break;
+		}
+		kept->next = fonts_kept_first;
+		fonts_kept_first = kept;
+		portable_atomic_fetch_add(&kept->bytes->refs, 1U, PORTABLE_RELAXED);
+		bytes = kept->bytes;
+		break;
+	}
+	wb_static_mutex_unlock(&fonts_kept_lock);
+	wb_buffer_release(&key);
+	return bytes;
+}
+
+/* Keeps a face's sfnt file (data, which becomes its held bytes) for the process, in place of an older one of its key; the least recently used go past FONTS_KEPT_BYTES. */
+static void
+fonts_keep(
+	struct page_font *font)
+{
+	struct fonts_kept **link;
+	struct fonts_kept *kept;
+	struct fonts_kept *old;
+	struct wb_buffer key;
+
+	/* The bytes, held by the face from now on. */
+	if (font->bytes == NULL && text_bytes_make(&font->data, &font->bytes) != 0)
+		return;
+	if (font->bytes->data.length > FONTS_KEPT_BYTES)
+		return;
+	wb_buffer_init(&key);
+	kept = calloc(1, sizeof(*kept));
+	if (kept == NULL || fonts_kept_key(font, font->sources[font->source], &key) != 0) {
+		free(kept);
+		wb_buffer_release(&key);
+		return;
+	}
+	kept->key = strdup((const char *)key.data);
+	wb_buffer_release(&key);
+	if (kept->key == NULL) {
+		free(kept);
+		return;
+	}
+	kept->until = wb_os_monotonic_ns() + font->keep_ms * 1000000U;
+	portable_atomic_fetch_add(&font->bytes->refs, 1U, PORTABLE_RELAXED);
+	kept->bytes = font->bytes;
+
+	(void)wb_static_mutex_lock(&fonts_kept_lock);
+	link = &fonts_kept_first;
+	while (*link != NULL) {
+		old = *link;
+		if (strcmp(old->key, kept->key) != 0) {
+			link = &old->next;
+			continue;
+		}
+		*link = old->next;
+		fonts_kept_bytes -= old->bytes->data.length;
+		text_bytes_release(old->bytes);
+		free(old->key);
+		free(old);
+	}
+	kept->next = fonts_kept_first;
+	fonts_kept_first = kept;
+	fonts_kept_bytes += kept->bytes->data.length;
+	while (fonts_kept_bytes > FONTS_KEPT_BYTES) {
+		for (link = &fonts_kept_first; (*link)->next != NULL; link = &(*link)->next)
+			;
+		old = *link;
+		*link = NULL;
+		fonts_kept_bytes -= old->bytes->data.length;
+		text_bytes_release(old->bytes);
+		free(old->key);
+		free(old);
+	}
+	wb_static_mutex_unlock(&fonts_kept_lock);
 }
