@@ -357,6 +357,10 @@ layout_build_reusing(
 {
 	int error;
 
+	/* The boxes the new tree takes leave the previous one, which must not give the painting order it kept for them. */
+	if (previous != NULL)
+		previous->stack_kept = 0;
+
 	/* The tree, then the index of the previous one goes. */
 	error = box_build_tree(tree, previous, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition);
 	layout_reuse_close(tree);
@@ -436,6 +440,10 @@ layout_release(
 	wb_arena_release(&tree->arena);
 	tree->root = NULL;
 	tree->font_memo = NULL;
+	tree->stack_turns = NULL;
+	tree->stack_count = 0;
+	tree->stack_room = 0;
+	tree->stack_kept = 0;
 }
 
 /* Reads whether a style written late stops the process, once. */
@@ -4082,6 +4090,14 @@ box_patch_colors(
 	return 0;
 }
 
+/* What of a box's style decides whether it is a layer, and whether the boxes inside it can be (layout_is_layered). */
+static int
+box_stacking_key(
+	const struct layout_box *box)
+{
+	return layout_makes_context(box) | (layout_paints_effect(box) << 1);
+}
+
 /*
  * Gives a box the values of what is painted of it that a style of its
  * element has (box_patch_colors), and the style's transform when it is a new
@@ -4110,6 +4126,7 @@ layout_box_patch_paint(
 	int skipped;
 	int replayed;
 	int moving;
+	int stacking;
 	int error;
 
 	/* Room for the functions of a new transform, before anything changes. */
@@ -4126,13 +4143,18 @@ layout_box_patch_paint(
 		}
 	}
 
-	/* The colors, the opacity and the shadows. */
+	/* The colors, the opacity and the shadows (the painting order the tree keeps is made again when they change whether the box is a layer or keeps those inside it from being ones). */
+	stacking = box_stacking_key(box);
 	error = box_patch_colors(tree, box, from);
+	if (box_stacking_key(box) != stacking)
+		tree->stack_kept = 0;
 	if (error != 0 || !moving)
 		return error;
 
 	/* The new transform: the box where it puts it, and what is inside it moved as far as the box moved. */
 	box_transform_take(style, from, ops);
+	if (box_stacking_key(box) != stacking)
+		tree->stack_kept = 0;
 	box_transform_place(box, &moved_x, &moved_y);
 	if (moved_x != 0 || moved_y != 0) {
 		skipped = box->reuse_skipped;
