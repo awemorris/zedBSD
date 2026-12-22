@@ -55,6 +55,7 @@
 #define X64_PREFIX_REP		0xF3	/* rep, repe, repz */
 #define X64_PREFIX_REPNE	0xF2	/* repne, repnz */
 #define X64_PREFIX_SEGMENT_FS	0x64
+#define X64_PREFIX_SEGMENT_GS	0x65
 #define X64_PREFIX_OPERAND_SIZE	0x66
 
 /*
@@ -223,10 +224,13 @@ static const struct x64_form x64_forms[] = {
 	{ "movzwl", 2, { X64F_RM16, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xB7, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "movzwq", 2, { X64F_RM16, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xB7, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 LEA instruction page, Opcode table (8D /r), and PUSH and POP pages (50+rd, 58+rd). */
+	/* Values referenced: [SDM2] Vol.2 LEA instruction page, Opcode table (8D /r), and PUSH and POP pages (50+rd, 6A ib, 68 id, FF /6, 58+rd; the immediate is sign-extended to 64 bits). */
 	{ "leaq", 2, { X64F_M, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0x8D, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "leal", 2, { X64F_M, X64F_R32, X64F_NONE }, 0, 0x00, 0, 1, { 0x8D, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "pushq", 1, { X64F_R64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x50, 0x00, 0x00 }, X64_PLUS_R, 0, -1, -1 },
+	{ "pushq", 1, { X64F_IMM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x6A, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
+	{ "pushq", 1, { X64F_IMM32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x68, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
+	{ "pushq", 1, { X64F_RM64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFF, 0x00, 0x00 }, 6, -1, 0, -1 },
 	{ "popq", 1, { X64F_R64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x58, 0x00, 0x00 }, X64_PLUS_R, 0, -1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 ADD instruction page, Opcode table (80 /0 ib, 81 /0 iw/id, 83 /0 ib, 00, 01, 02, 03). */
@@ -451,6 +455,28 @@ static const struct x64_form x64_forms[] = {
 	{ "scasw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xAF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "scasl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xAF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "scasq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xAF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+
+	/*
+	 * The instructions of a kernel's entry and exit paths.
+	 *
+	 * Values referenced: [SDM2] Vol.2 SWAPGS, IRET, SYSRET, RET (far), PUSHF, POPF,
+	 * RDMSR, WRMSR, LGDT/LIDT, LTR and MOVDQU instruction pages, Opcode tables
+	 * (0F 01 F8, REX.W CF, REX.W 0F 07, REX.W CB, 9C, 9D, 0F 32, 0F 30, 0F 01 /2,
+	 * 0F 01 /3, 0F 00 /3, F3 0F 6F /r, F3 0F 7F /r).
+	 */
+	{ "swapgs", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0x01, 0xF8 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "iretq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xCF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "sysretq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0x07, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lretq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xCB, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "pushfq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x9C, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "popfq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x9D, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "rdmsr", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x32, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "wrmsr", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x30, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lgdt", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x01, 0x00 }, 2, -1, 0, -1 },
+	{ "lidt", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x01, 0x00 }, 3, -1, 0, -1 },
+	{ "ltr", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x00, 0x00 }, 3, -1, 0, -1 },
+	{ "movdqu", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x6F, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movdqu", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x7F, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 LDMXCSR and STMXCSR instruction pages, Opcode tables (0F AE /2, 0F AE /3; the operand is a 32-bit memory location). */
 	{ "ldmxcsr", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAE, 0x00 }, 2, -1, 0, -1 },
@@ -739,10 +765,10 @@ static const struct x64_modifier_name x64_modifier_names[] = {
 };
 
 /*
- * The segment registers other than %fs, which the encoder refuses (64-bit code does not use them).
+ * The segment registers other than %fs and %gs, which the encoder refuses (64-bit code does not use them).
  */
 static const char *const x64_other_segment_names[] = {
-	"cs", "ds", "es", "gs", "ss", NULL
+	"cs", "ds", "es", "ss", NULL
 };
 
 /*
@@ -826,7 +852,7 @@ x64_encode(
 	unsigned header_length;
 	unsigned fixup_index;
 	unsigned char byte;
-	int has_segment;
+	unsigned segment_prefix;
 	int is_condition;
 	int is_general;
 	int known;
@@ -886,7 +912,7 @@ x64_encode(
 		rex |= X64_REX_W;
 
 	/* Asks for a REX prefix when an operand is the spl, bpl, sil or dil byte register, and notes a segment override. */
-	has_segment = 0;
+	segment_prefix = 0;
 	for (operand_index = 0;
 	     operand_index < inst->operand_count;
 	     operand_index++) {
@@ -900,7 +926,9 @@ x64_encode(
 			}
 		}
 		if (operand->segment == X64_SEGMENT_FS)
-			has_segment = 1;
+			segment_prefix = X64_PREFIX_SEGMENT_FS;
+		if (operand->segment == X64_SEGMENT_GS)
+			segment_prefix = X64_PREFIX_SEGMENT_GS;
 	}
 
 	/* Takes the reg field, and the register added to the opcode, from the form. */
@@ -949,8 +977,8 @@ x64_encode(
 		x64_put_bytes(out, X64_PREFIX_LOCK, 1);
 	if (inst->rep != 0)
 		x64_put_bytes(out, inst->rep, 1);
-	if (has_segment)
-		x64_put_bytes(out, X64_PREFIX_SEGMENT_FS, 1);
+	if (segment_prefix != 0)
+		x64_put_bytes(out, segment_prefix, 1);
 	if (form->operand_size == 2)
 		x64_put_bytes(out, X64_PREFIX_OPERAND_SIZE, 1);
 	if (form->mandatory_prefix != 0)
@@ -1071,15 +1099,17 @@ x64_parse_operand(
 	memcpy(name, token.text, token.length);
 	name[token.length] = '\0';
 
-	/* "%fs:" overrides the segment of the memory operand that follows. */
+	/* "%fs:" and "%gs:" override the segment of the memory operand that follows. */
 	different = strcmp(name, "fs");
-	if (different == 0) {
+	if (different == 0 || strcmp(name, "gs") == 0) {
 		status = as_lex_accept(lex, ':');
 		if (!status) {
-			zc_error(as_diag(ctx), as_location(ctx), "the %%fs register can only override the segment of a memory operand");
+			zc_error(as_diag(ctx), as_location(ctx), "the %%%s register can only override the segment of a memory operand", name);
 			return -1;
 		}
 		operand->segment = X64_SEGMENT_FS;
+		if (different != 0)
+			operand->segment = X64_SEGMENT_GS;
 		status = x64_parse_memory(ctx, lex, operand);
 		if (status != 0)
 			return -1;
@@ -2243,8 +2273,8 @@ x64_form_matches(
 		if (!matched)
 			return 0;
 
-		/* A 64-bit operation takes a sign-extended 32-bit immediate: no larger than 2^31 - 1. */
-		if (form->operands[index] == X64F_IMM32 && form->rex_w) {
+		/* A 64-bit operation (push included, which needs no REX.W) takes a sign-extended 32-bit immediate: no larger than 2^31 - 1. */
+		if (form->operands[index] == X64F_IMM32 && (form->rex_w || strcmp(form->mnemonic, "pushq") == 0)) {
 			if (inst->op[index].expr.is_constant && inst->op[index].expr.value > 2147483647)
 				return 0;
 		}
@@ -2433,7 +2463,7 @@ x64_emit_immediate(
 	type = ZC_R_X86_64_32S;
 	if (form_operand == X64F_IMM32U)
 		type = ZC_R_X86_64_32;
-	if (form_operand == X64F_IMM32 && form->rex_w == 0) {
+	if (form_operand == X64F_IMM32 && form->rex_w == 0 && strcmp(form->mnemonic, "pushq") != 0) {
 		/* The operand is 32 bits wide, so the value is not sign-extended and a 32-bit address is zero-extended. */
 		type = ZC_R_X86_64_32;
 	}
