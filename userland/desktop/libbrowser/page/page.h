@@ -835,7 +835,7 @@ int page_sheets_link_state(void *context, struct dom_element *element, struct bi
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
 int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies, struct wb_vector *modes);
 int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int preload, int cors, const char *cors_origin);
-int page_add_prefetched_pending(struct page *page, const char *location, struct page_prefetched **owner, struct net_request **request);
+int page_add_prefetched_pending(struct page *page, const char *location, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
 void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes);
 void page_prefetched_cancel(struct page_prefetched *entry);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
