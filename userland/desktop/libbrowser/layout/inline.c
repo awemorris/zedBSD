@@ -3292,7 +3292,7 @@ inline_align(
 			inline_align_hold(&line_reach, &held, &reach[index], 0);
 			fragment = &line->fragments[index];
 			start = fragment->box->parent;
-			if (fragment->box->kind == LAYOUT_TEXT && start != NULL && start != box)
+			if (fragment->box->kind == LAYOUT_TEXT && start != NULL && start != box && fragment->box->style == start->style)
 				start = start->parent;
 			if (start == previous)
 				continue;
