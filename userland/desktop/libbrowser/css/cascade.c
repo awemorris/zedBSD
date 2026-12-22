@@ -13543,6 +13543,7 @@ cascade_apply(
 	struct vm_string *name;
 	int parent_keyword;
 	float parent_size;
+	float root_line;
 
 	/* The CSS-wide keywords. */
 	value = &declaration->value;
@@ -13917,7 +13918,15 @@ cascade_apply(
 			style->line_height.unit = CSS_UNIT_NUMBER;
 			style->line_height.value = value->number;
 		} else {
+			/*
+			 * The root's rlh is the line height of the initial font (in the root's zoom, which rlh is divided by), not
+			 * the root's own line height: that would compound each time the root is computed again.
+			 */
+			root_line = engine->root_line_px;
+			if (parent == NULL)
+				engine->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f * engine->root_zoom;
 			style->line_height = cascade_length(engine, value, style->font_size);
+			engine->root_line_px = root_line;
 			if (style->line_height.unit == CSS_UNIT_PERCENT) {
 				style->line_height.unit = CSS_UNIT_PX;
 				style->line_height.value = style->font_size * style->line_height.value / 100.0f + style->line_height.offset;
