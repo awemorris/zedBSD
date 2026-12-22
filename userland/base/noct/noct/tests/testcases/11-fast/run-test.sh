@@ -5,6 +5,7 @@ set -eu
 suite_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$suite_dir/../../.." && pwd)
 NOCT=${NOCT:-$root/build-static/noct}
+cc=${CC:-cc}
 cd "$suite_dir"
 NOCT_NOOPT=${NOCT_NOOPT:-}
 FAST_EXPECT_OPTIMIZER=${FAST_EXPECT_OPTIMIZER:-1}
@@ -381,7 +382,9 @@ run_bytecode_suite()
 
     if [ "$expect_optimizer" = 1 ]; then
         malformed_dir="$bytecode_dir/malformed"
-        python3 make-malformed-bytecode.py \
+        mkdir -p "$malformed_dir"
+        "$cc" make-malformed-bytecode.c -o "$TMP/make-malformed-bytecode"
+        "$TMP/make-malformed-bytecode" \
             "$bytecode_dir/exact-shape.nbc" \
             "$malformed_dir"
 
