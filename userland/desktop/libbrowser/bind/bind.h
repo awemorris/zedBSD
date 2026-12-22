@@ -1073,6 +1073,8 @@ void bind_window_set_viewport_exact(struct bind_window *window, int width, int h
 void bind_window_set_device_scale(struct bind_window *window, double scale);
 /* The screen's size in CSS pixels (0 and 0: not known, the viewport stands for it). */
 void bind_window_set_screen(struct bind_window *window, int width, int height);
+/* The same for the window and the frames nested in its document. */
+void bind_window_set_screen_tree(struct bind_window *window, int width, int height);
 /* Makes the <img> children after a <source> of a <picture> choose their picture again (their load or error event follows); 0 for any other node. */
 int bind_picture_images_restart(struct bind_window *window, struct dom_node *source);
 /* Makes an <img> load again at the next microtask checkpoint (its source, loading mode or picture changed). */

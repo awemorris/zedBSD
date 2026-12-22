@@ -2063,6 +2063,56 @@ test_lower_param_struct_regs(void)
 	expect_function("parameters on the stack", stack_ir, "f", -1, stack_expected);
 }
 
+/* Checks lower overaligned slot: a slot aligned to more than 16 has room to round its address up, and every use rounds it. */
+static void
+test_lower_overaligned_slot(void)
+{
+	static const char *const ir[] = {
+		"agg A0 size 8 align 32 leaves 0:i64",
+		"func $f global (blk A0 s0) -> i32 {",
+		"  slot s0 size 8 align 32 taken",
+		"  slot s1 size 64 align 64 taken",
+		"b0:",
+		"  v1 = slotaddr s1",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: LEA v2.8, [s0+0].8",
+		"0: ADD v2.8, $31",
+		"0: AND v2.8, $-32",
+		"0: MOV [v2+0].8, %rdi.8",
+		"0: JMP b1",
+		"1: LEA v0.8, [s1+0].8",
+		"1: ADD v0.8, $63",
+		"1: AND v0.8, $-64",
+		"1: MOV v1.4, [v0+4].4",
+		"1: MOV %rax.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+	struct fixture fx;
+
+	/* The parameter is rebuilt and the slot read at rounded addresses, never at a constant offset from rbp. */
+	expect_function("over-aligned slots", ir, "f", -1, expected);
+
+	/* Each slot keeps the frame's alignment and grows by its alignment less 16. */
+	fixture_parse(&fx, ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		CHECK_U64(cg_slot_at(&fx.func, 0)->size, 24);
+		CHECK_U64(cg_slot_at(&fx.func, 0)->align, 16);
+		CHECK_U64(cg_slot_at(&fx.func, 1)->size, 112);
+		CHECK_U64(cg_slot_at(&fx.func, 1)->align, 16);
+	}
+
+	fixture_close(&fx);
+}
+
 /* Checks lower return struct memory: a result in memory is copied to the caller's buffer and its address returned in rax. */
 static void
 test_lower_return_struct_memory(void)
@@ -4225,6 +4275,7 @@ main(void)
 	test_lower_return_narrow_ext();
 	test_lower_call_struct_args();
 	test_lower_param_struct_regs();
+	test_lower_overaligned_slot();
 	test_lower_return_struct_memory();
 	test_lower_return_struct_regs();
 	test_lower_return_struct_long_double();

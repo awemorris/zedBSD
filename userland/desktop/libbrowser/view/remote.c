@@ -276,6 +276,11 @@ struct view_remote {
 	uint64_t epoch_ns;
 	int laid_width;
 	int laid_height;
+	/* The zoom its parent lays it out under (device pixels for a CSS pixel; the frames' lock), and the zoom and the screen its page was laid out with. */
+	float zoom;
+	float laid_zoom;
+	int laid_screen_width;
+	int laid_screen_height;
 	/* The frame's thread's: the button of the mouse's press under way (-1: none) and its place in the frame's viewport. */
 	int press_button;
 	int press_x;
@@ -326,6 +331,9 @@ struct view_remotes {
 	int seeing;
 	/* How many frames the view's drawing presented (the frames' animation frames wait for them). */
 	uint64_t presents;
+	/* The screen's size in CSS pixels the program told (0 and 0: not known). */
+	int screen_width;
+	int screen_height;
 };
 
 static int remote_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
@@ -1034,7 +1042,8 @@ view_remotes_frame(
 	void *context,
 	const struct dom_element *element,
 	int width,
-	int height)
+	int height,
+	float zoom)
 {
 	struct view_remotes *remotes;
 	struct view_remote *remote;
@@ -1050,13 +1059,16 @@ view_remotes_frame(
 		width = 1;
 	if (height < 1)
 		height = 1;
+	if (!(zoom > 0.0f))
+		zoom = 1.0f;
 	changed = 0;
 	wb_mutex_lock(&remotes->lock);
 
 	number = remote->number;
-	if (remote->width != width || remote->height != height) {
+	if (remote->width != width || remote->height != height || remote->zoom != zoom) {
 		remote->width = width;
 		remote->height = height;
+		remote->zoom = zoom;
 		remote->sized = 1;
 		changed = 1;
 	}
@@ -1071,6 +1083,36 @@ view_remotes_frame(
 
 	wb_mutex_unlock(&remotes->lock);
 	return number;
+}
+
+/*
+ * Tells the frames the size of the screen in CSS pixels: the ones there are, and the pages they show, take it on their
+ * threads.
+ */
+void
+view_remotes_set_screen(
+	struct view_remotes *remotes,
+	int width,
+	int height)
+{
+	struct view_remote *remote;
+	size_t index;
+
+	if (remotes == NULL)
+		return;
+	wb_mutex_lock(&remotes->lock);
+	remotes->screen_width = width;
+	remotes->screen_height = height;
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		remote->screen_width = width;
+		remote->screen_height = height;
+		wb_mutex_lock(&remote->lock);
+		remote->rung = 1;
+		wb_cond_signal(&remote->changed);
+		wb_mutex_unlock(&remote->lock);
+	}
+	wb_mutex_unlock(&remotes->lock);
 }
 
 /*
@@ -3593,6 +3635,7 @@ remote_show(
 	struct view_remotes *remotes;
 	struct page *made;
 	struct vm_agent *agent;
+	float zoom;
 	int width;
 	int height;
 	int screen_width;
@@ -3618,6 +3661,7 @@ remote_show(
 
 	width = remote->width > 0 ? remote->width : 300;
 	height = remote->height > 0 ? remote->height : 150;
+	zoom = remote->zoom > 0.0f ? remote->zoom : 1.0f;
 	parent_is_top = remote->parent_is_top;
 	screen_width = remote->screen_width;
 	screen_height = remote->screen_height;
@@ -3626,7 +3670,7 @@ remote_show(
 	wb_mutex_unlock(&remotes->lock);
 
 	/* The new page, its heap's stack this thread's. */
-	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, remote->dark, screen_width, screen_height, &made);
+	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, zoom, remote->dark, screen_width, screen_height, &made);
 	if (error != 0)
 		return;
 
@@ -3674,6 +3718,9 @@ remote_show(
 	page_advance_time(made, 0.0);
 	remote->laid_width = 0;
 	remote->laid_height = 0;
+	remote->laid_zoom = zoom;
+	remote->laid_screen_width = screen_width;
+	remote->laid_screen_height = screen_height;
 	remote->press_button = -1;
 	remote_set_agent(remote, vm_heap_agent(made->heap));
 
@@ -4035,8 +4082,11 @@ remote_commit(
 	struct paint_scene *old;
 	struct page *page;
 	uint64_t committed;
+	float zoom;
 	int width;
 	int height;
+	int screen_width;
+	int screen_height;
 	int changed;
 	int needs_paint;
 	int kept;
@@ -4051,6 +4101,9 @@ remote_commit(
 
 	width = remote->width > 0 ? remote->width : 300;
 	height = remote->height > 0 ? remote->height : 150;
+	zoom = remote->zoom > 0.0f ? remote->zoom : 1.0f;
+	screen_width = remote->screen_width;
+	screen_height = remote->screen_height;
 
 	/*
 	 * A try takes the drawing's readiness: one that makes no scene (a failure, a page not painted yet) waits for
@@ -4063,8 +4116,12 @@ remote_commit(
 
 	/* Laid out again when the page or its size changed, painted again when it shows otherwise (or its scene renewed). */
 	made = NULL;
-	changed = width != remote->laid_width || height != remote->laid_height || page_needs_layout(page);
+	changed = width != remote->laid_width || height != remote->laid_height || zoom != remote->laid_zoom ||
+	    screen_width != remote->laid_screen_width || screen_height != remote->laid_screen_height || page_needs_layout(page);
 	if (changed) {
+		/* The zoom first: the viewport is given in device pixels, which it counts in CSS pixels. */
+		page_set_device_scale(page, (double)zoom);
+		page_set_screen(page, screen_width, screen_height);
 		page_set_viewport(page, width, height);
 		error = page_open_fonts(page, page->font_paths);
 		if (error == 0)
@@ -4081,6 +4138,9 @@ remote_commit(
 			return;
 		remote->laid_width = width;
 		remote->laid_height = height;
+		remote->laid_zoom = zoom;
+		remote->laid_screen_width = screen_width;
+		remote->laid_screen_height = screen_height;
 		if (kept)
 			changed = 0;
 	} else {

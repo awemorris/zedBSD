@@ -269,6 +269,33 @@ bind_window_advance_time(
 }
 
 /*
+ * Tells the window, and the frames nested in its document, the size of the
+ * screen in CSS pixels (bind_window_set_screen).
+ */
+void
+bind_window_set_screen_tree(
+	struct bind_window *window,
+	int width,
+	int height)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+
+	/* The window's own. */
+	bind_window_set_screen(window, width, height);
+
+	/* The frames' documents, to the depth the timers go to. */
+	if (window->document == NULL || window->context_depth >= 64U)
+		return;
+	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child != NULL && !child->detached)
+			bind_window_set_screen_tree(child, width, height);
+	}
+}
+
+/*
  * Runs the timers due at the window's time, earliest first, each
  * followed by a microtask checkpoint.  Returns 0, or ENOMEM.
  */
