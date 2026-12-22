@@ -68,6 +68,7 @@ bind_click(
 	struct bind_window *window,
 	struct dom_element *element)
 {
+	struct bind_window *view;
 	struct bind_event *event;
 	struct vm_cell *roots[2];
 	vm_value value;
@@ -97,10 +98,13 @@ bind_click(
 		return status;
 	}
 
-	/* A script's click is untrusted and its view is the window. */
+	/* A script's click is untrusted; its view is the window of the element's document, and none when that document has no window (a template's contents). */
 	event->trusted = 0;
-	event->view = vm_value_cell(window->realm->global);
-	vm_heap_barrier(window->realm->heap, &event->cell, window->realm->global);
+	view = element->node.document->view;
+	if (view != NULL) {
+		event->view = vm_value_cell(view->realm->global);
+		vm_heap_barrier(window->realm->heap, &event->cell, view->realm->global);
+	}
 
 	/* The guard covers click, cancellation and the activation's listeners. */
 	element->click_in_progress = 1;
