@@ -352,9 +352,9 @@ bind_window_create(
 	made->host = *host;
 	made->frame = host->frame;
 
-	/* A frame's document has the sandbox of its iframe and the flags of its parent's document. */
+	/* A frame's document has the sandbox of its iframe (as it was at the insertion that loaded its blank document) and the flags of its parent's document. */
 	if (host->frame != NULL) {
-		made->sandbox = bind_frame_sandbox_flags(host->frame);
+		made->sandbox = bind_frame_sandbox_made(host->frame);
 		parent = host->frame->node.document->view;
 
 		/* A parent that has no window is not known to be unsandboxed: nothing is allowed then. */

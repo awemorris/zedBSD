@@ -3161,13 +3161,16 @@ page_touch_action(
 	unsigned allowed;
 	int offset_x;
 	int offset_y;
+	int blank;
 
 	/* Everything, unless an element says otherwise. */
 	actions = CSS_TOUCH_ALLOW_ALL | PAGE_TOUCH_DOUBLE_TAP;
 	if (!page->laid_out)
 		return actions;
-	node = page_hit_node_in(page, x, y, &offset_x, &offset_y, &tree);
-	if (node == NULL || tree == NULL)
+
+	/* A blank document whose context is not made yet has no element to say otherwise. */
+	node = page_hit_node_in(page, x, y, &offset_x, &offset_y, &tree, &blank);
+	if (node == NULL || tree == NULL || blank)
 		return actions;
 
 	/* Each element from the one under the point to the root of its document, by the flat tree (a shadow tree's elements, then its host and the host's). */

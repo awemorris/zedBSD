@@ -1360,7 +1360,10 @@ bind_frame_initial(
 	return frame_create(parent->realm, parent, element, window);
 }
 
-/* The index-th iframe of a window's document, in tree order, that has a window or shows a frame of another agent (NULL: none). */
+/*
+ * The index-th iframe of a window's document, in tree order (NULL: none).  One refused a browsing context is counted
+ * too, as a frame whose window is null, so that the others keep their numbers whenever it is refused.
+ */
 static struct dom_element *
 frame_nth(
 	struct bind_window *window,
@@ -1374,15 +1377,14 @@ frame_nth(
 	/* A window gone has no frames. */
 	seen = 0;
 	if (window->detached || window->document == NULL) {
-		*count = 0;
+		if (count != NULL)
+			*count = 0;
 		return NULL;
 	}
 	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
 		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
 			continue;
 		element = (struct dom_element *)walk;
-		if (element->frame_refused && element->frame_remote == NULL)
-			continue;
 		if (seen == index && count == NULL)
 			return element;
 		seen++;
@@ -1424,8 +1426,6 @@ bind_window_frame_each(
 		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
 			continue;
 		element = (struct dom_element *)walk;
-		if (element->frame_refused && element->frame_remote == NULL)
-			continue;
 		status = visit(element, argument);
 		if (status != 0)
 			return status;
@@ -1568,6 +1568,10 @@ frame_create(
 	vm_heap_remove_root(caller->heap, &root);
 	if (status != 0)
 		return status;
+
+	/* What its insertion kept for it is taken. */
+	free(element->frame_blank);
+	element->frame_blank = NULL;
 
 	/* Initial blank contexts are synchronously complete before observation returns. */
 	bind_window_set_ready_state(*window, "complete");
@@ -2091,6 +2095,8 @@ frame_remove_subtree(
 			element->frame_refused = 0;
 			element->frame_name = NULL;
 			element->frame_named = 0;
+			free(element->frame_blank);
+			element->frame_blank = NULL;
 			bind_frame_leave(element);
 
 			/* Its thread ends first (the embedder's), then its context. */
