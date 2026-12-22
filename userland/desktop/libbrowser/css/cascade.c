@@ -14114,7 +14114,7 @@ cascade_apply(
 		if (value->kind == CSS_VALUE_NUMBER)
 			style->z_index_auto = 0;
 		if (value->kind == CSS_VALUE_NUMBER)
-			style->z_index = cascade_z_index_round((double)value->number);
+			style->z_index = value->integer;
 		break;
 	case CSS_PROP_BORDER_TOP_WIDTH:
 	case CSS_PROP_BORDER_RIGHT_WIDTH:
@@ -14584,7 +14584,7 @@ cascade_apply(
 		style->flex_basis = cascade_flex_basis(engine, value, style->font_size);
 		break;
 	case CSS_PROP_ORDER:
-		style->order = cascade_z_index_round((double)value->number);
+		style->order = value->integer;
 		break;
 	case CSS_PROP_RADIUS_TOP_LEFT_X:
 	case CSS_PROP_RADIUS_TOP_LEFT_Y:
