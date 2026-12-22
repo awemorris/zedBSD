@@ -109,11 +109,25 @@ struct drv_gpu_spirv_function {
 	/* 0 not expanded, 1 being expanded (a call back to it is recursion), 2 expanded. */
 	int state;
 
+	/*
+	 * The walk down the calls before the expansion: whether the function
+	 * is on the walk's path (a call back to it is recursion), the offset
+	 * of the next instruction the walk reads in it, and the function whose
+	 * call led to it.
+	 */
+	int walking;
+	uint32_t walk;
+	struct drv_gpu_spirv_function *caller;
+
 	/* The first block's variables (without initializers) and the blocks, OpLabel first. */
 	struct drv_gpu_spirv_words variables;
 	struct drv_gpu_spirv_words blocks;
 
-	/* The id the call's result copies (0 for none), the label of the last block, the blocks' count. */
+	/*
+	 * The id the call's result copies (0 for none), the label of the last
+	 * block, and the blocks' count (with those of the bodies of several
+	 * blocks spliced into it).
+	 */
 	uint32_t result;
 	uint32_t last_label;
 	uint32_t labels;
@@ -200,6 +214,7 @@ struct drv_gpu_spirv_inliner {
 
 static int drv_gpu_spirv_inline(const uint32_t *words, size_t word_count, uint32_t **out, size_t *out_count, struct drv_gpu_compile_diagnostic *diagnostic);
 static int drv_gpu_spirv_inline_scan(struct drv_gpu_spirv_inliner *inliner);
+static int drv_gpu_spirv_inline_expand_all(struct drv_gpu_spirv_inliner *inliner, struct drv_gpu_spirv_function *entry);
 static int drv_gpu_spirv_inline_expand(struct drv_gpu_spirv_inliner *inliner, struct drv_gpu_spirv_function *function);
 static void drv_gpu_spirv_inline_survey(const uint32_t *code, uint32_t begin, uint32_t end, struct drv_gpu_spirv_returns *returns);
 static int drv_gpu_spirv_inline_open(struct drv_gpu_spirv_inliner *inliner, struct drv_gpu_spirv_function *function, struct drv_gpu_spirv_returns *returns, int is_entry);
@@ -319,10 +334,10 @@ drv_gpu_spirv_inline(
 	/* Finds the functions and the entry point's. */
 	error = drv_gpu_spirv_inline_scan(&inliner);
 
-	/* Expands the entry function, and through it every function it calls. */
+	/* Expands the entry function and every function it calls. */
 	if (error == 0) {
 		entry = &inliner.functions[inliner.entry];
-		error = drv_gpu_spirv_inline_expand(&inliner, entry);
+		error = drv_gpu_spirv_inline_expand_all(&inliner, entry);
 	}
 
 	/* Writes the module with the expanded entry function alone. */
@@ -450,9 +465,76 @@ drv_gpu_spirv_inline_scan(
 }
 
 /*
+ * Expands the entry function and every function it calls, each called
+ * function before the functions that call it, so that an expansion finds
+ * its callees expanded.  The walk down the calls keeps its path in the
+ * functions' records, not on the stack, whose use would otherwise grow with
+ * the nesting of the calls (the kernel's stack is small).  Returns 0,
+ * EINVAL, ENOMEM, or ENOTSUP for recursion or an expansion refused.
+ */
+static int
+drv_gpu_spirv_inline_expand_all(
+	struct drv_gpu_spirv_inliner *inliner,
+	struct drv_gpu_spirv_function *entry)
+{
+	const uint32_t *word;
+	struct drv_gpu_spirv_function *function;
+	struct drv_gpu_spirv_function *callee;
+	uint32_t count;
+	int error;
+
+	/* The walk starts in the entry function's body. */
+	entry->walking = 1;
+	entry->walk = entry->body;
+	entry->caller = NULL;
+	function = entry;
+	while (function != NULL) {
+		/* Finds the function's next call of a function not expanded yet. */
+		callee = NULL;
+		while (function->walk < function->end && callee == NULL) {
+			word = inliner->code + function->walk;
+			count = word[0] >> 16;
+			function->walk += count;
+			if ((word[0] & 0xFFFFU) == OP_FUNCTION_CALL && count >= 4U)
+				callee = drv_gpu_spirv_inline_find(inliner, word[3]);
+			if (callee != NULL && callee->state == 2)
+				callee = NULL;
+		}
+
+		/* A call back to a function on the walk's path is recursion. */
+		if (callee != NULL && callee->walking != 0) {
+			/* Records the refusal in the caller's diagnostic. */
+			error = drv_gpu_spirv_inline_refuse(inliner, callee->begin, "a recursive function call");
+			return error;
+		}
+
+		/* The walk goes down into the called function first. */
+		if (callee != NULL) {
+			callee->walking = 1;
+			callee->walk = callee->body;
+			callee->caller = function;
+			function = callee;
+			continue;
+		}
+
+		/* Every function the function calls is expanded: it is expanded, and the walk goes back up. */
+		error = drv_gpu_spirv_inline_expand(inliner, function);
+		if (error != 0)
+			return error;
+		function->walking = 0;
+		function = function->caller;
+	}
+
+	/* Succeeded: the entry function is expanded. */
+	return 0;
+}
+
+/*
  * Expands one function: its variables and blocks, with each call replaced
  * by the called function's expanded body, and its returns rewritten into
- * branches where they must be.
+ * branches where they must be.  The called functions are expanded first
+ * (drv_gpu_spirv_inline_expand_all), so its own call of the expansion
+ * returns at once.
  */
 static int
 drv_gpu_spirv_inline_expand(
@@ -1296,6 +1378,9 @@ drv_gpu_spirv_inline_splice(
 		if (error == 0)
 			error = drv_gpu_spirv_inline_copy(inliner, &caller->blocks, callee->blocks.word, callee->blocks.count);
 		*current = drv_gpu_spirv_inline_id(inliner, callee->last_label);
+
+		/* The caller has the body's blocks now: a call of it splits its caller's block in turn. */
+		caller->labels += callee->labels;
 	}
 	if (error != 0)
 		return error;
