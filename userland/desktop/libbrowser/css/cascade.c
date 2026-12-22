@@ -13975,7 +13975,8 @@ cascade_apply(
 		style->font_size_keyword = cascade_font_size_keyword(value, parent_keyword);
 		break;
 	case CSS_PROP_FONT_WEIGHT:
-		style->font_weight = value->keyword;
+		/* A number keeps its fraction; a keyword is its weight. */
+		style->font_weight = value->kind == CSS_VALUE_NUMBER ? value->number : (float)value->keyword;
 		break;
 	case CSS_PROP_FONT_STYLE:
 		style->font_italic = value->keyword;

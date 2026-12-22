@@ -6453,8 +6453,8 @@ page_dump_style_line(
 	error = page_append_string(out, element->local_name);
 	if (error != 0)
 		return error;
-	error = wb_buffer_printf(out, " display=%s font-size=%.2f weight=%d italic=%d color=#%08x background=#%08x",
-	    displays[style->display], (double)style->font_size, style->font_weight, style->font_italic,
+	error = wb_buffer_printf(out, " display=%s font-size=%.2f weight=%g italic=%d color=#%08x background=#%08x",
+	    displays[style->display], (double)style->font_size, (double)style->font_weight, style->font_italic,
 	    (unsigned)style->color, (unsigned)style->background_color);
 	if (error != 0)
 		return error;

@@ -2126,17 +2126,19 @@ css_parse_font(
 			continue;
 		}
 
-		/* A weight: a keyword or a number from 1 to 1000. */
+		/* A weight: a keyword or a number from 1 to 1000, which keeps its fraction. */
 		found = values_keyword(values_font_weight, &tokens[index], &keyword);
-		if (!found && tokens[index].type == CSS_TOKEN_NUMBER && tokens[index].number >= 1 && tokens[index].number <= 1000) {
+		if (found) {
+			value.kind = CSS_VALUE_KEYWORD;
+			value.keyword = keyword;
+		} else if (tokens[index].type == CSS_TOKEN_NUMBER && tokens[index].number >= 1 && tokens[index].number <= 1000) {
 			found = 1;
-			keyword = (int)tokens[index].number;
+			value.kind = CSS_VALUE_NUMBER;
+			value.number = (float)tokens[index].number;
 		}
 
 		/* The weight is declared. */
 		if (found) {
-			value.kind = CSS_VALUE_KEYWORD;
-			value.keyword = keyword;
 			values_add(out, out_count, CSS_PROP_FONT_WEIGHT, &value);
 			index++;
 			continue;
@@ -4503,22 +4505,22 @@ values_single(
 	/* font-weight: a keyword or a number from 1 to 1000. */
 	if (property == CSS_PROP_FONT_WEIGHT) {
 		found = values_keyword(values_font_weight, &tokens[0], &keyword);
-		if (!found &&
-		    tokens[0].type == CSS_TOKEN_NUMBER &&
-		    tokens[0].number >= 1 &&
-		    tokens[0].number <= 1000) {
-			found = 1;
-			keyword = (int)tokens[0].number;
+		if (found) {
+			/* Publish the validated native keyword after its property-specific restrictions. */
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = keyword;
+			return 0;
+		}
+
+		/* A number keeps its fraction. */
+		if (tokens[0].type == CSS_TOKEN_NUMBER && tokens[0].number >= 1 && tokens[0].number <= 1000) {
+			value->kind = CSS_VALUE_NUMBER;
+			value->number = (float)tokens[0].number;
+			return 0;
 		}
 
 		/* Anything else is not a weight. */
-		if (!found)
-			return EINVAL;
-
-		/* Publish the validated native keyword after its property-specific restrictions. */
-		value->kind = CSS_VALUE_KEYWORD;
-		value->keyword = keyword;
-		return 0;
+		return EINVAL;
 	}
 
 	/* font-size: a keyword or a length. */

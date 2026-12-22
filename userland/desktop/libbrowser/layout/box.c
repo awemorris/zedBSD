@@ -1347,7 +1347,7 @@ box_font_memo_holds(
 {
 	int index;
 
-	if (memo->serial != serial || memo->family_count != style->family_count || memo->weight != style->font_weight ||
+	if (memo->serial != serial || memo->family_count != style->family_count || memo->weight != (int)style->font_weight ||
 	    memo->italic != style->font_italic || memo->default_face != default_face)
 		return 0;
 	for (index = 0; index < style->family_count; index++) {
@@ -1413,7 +1413,7 @@ layout_font_of(
 		for (index = 0; index < style->family_count; index++)
 			memo->families[index] = style->families[index];
 		memo->family_count = style->family_count;
-		memo->weight = style->font_weight;
+		memo->weight = (int)style->font_weight;
 		memo->italic = style->font_italic;
 		memo->default_face = font->default_face;
 		memo->face = font->face;
