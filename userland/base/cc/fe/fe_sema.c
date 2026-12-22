@@ -4635,8 +4635,10 @@ sema_nullptr(
  * read.
  *
  * When the block ends with an expression statement, its expression is the
- * value, converted as an operand is; otherwise the type is void.  The value
- * is not an lvalue.
+ * value, converted as an operand is; otherwise the type is void.  Null
+ * statements after the last statement are passed over, and a label on the
+ * last statement is looked through to the statement it labels, as GCC and
+ * Clang do.  The value is not an lvalue.
  *
  * Procedure referenced: GCC 14 manual, 6.1 Statements and Declarations in
  * Expressions (the last thing in the compound statement should be an
@@ -4651,17 +4653,32 @@ sema_statement_expression(
 	struct fe_stmt *body;
 	struct fe_stmt *last;
 	struct fe_expr *value;
+	unsigned index;
 
 	expr->type = ctx->basic[FE_TY_VOID];
 	expr->is_lvalue = 0;
 	expr->left = NULL;
+	expr->value_item = 0;
 
-	/* A block without a last expression statement has no value. */
+	/* The last statement is the last item that is not a null statement. */
 	body = expr->body;
-	if (body == NULL || body->item_count == 0)
+	if (body == NULL)
 		return expr;
 
-	last = body->items[body->item_count - 1];
+	index = body->item_count;
+	while (index > 0 && body->items[index - 1]->kind == FE_S_NULL)
+		index--;
+
+	/* A block without such a statement has no value. */
+	if (index == 0)
+		return expr;
+
+	/* A label on the last statement leaves the statement it labels as the last. */
+	last = body->items[index - 1];
+	while (last->kind == FE_S_LABEL && last->body != NULL)
+		last = last->body;
+
+	/* A block whose last statement is not an expression statement has no value. */
 	if (last->kind != FE_S_EXPR || last->expr == NULL)
 		return expr;
 
@@ -4670,6 +4687,7 @@ sema_statement_expression(
 	value = fe_sema_rvalue(ctx, value);
 	expr->left = value;
 	expr->type = value->type;
+	expr->value_item = index - 1;
 
 	/* Succeeded: the typed statement expression. */
 	return expr;

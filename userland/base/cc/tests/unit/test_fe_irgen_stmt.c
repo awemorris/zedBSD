@@ -48,6 +48,7 @@ static unsigned long count_symbols(const struct ir_module *module, const char *p
 static const struct ir_inst *first_inst(const struct ir_func *func, enum ir_op op);
 static int compile_status(const char *target, const char *source, unsigned flags, struct fe_test_unit *unit);
 static int compile_c99(const char *source, struct fe_test_unit *unit);
+static void run_c99(const char *source, int64_t expected);
 
 /*
  * Runs every case on every target and checks the exit status.
@@ -205,6 +206,35 @@ compile_c99(
 
 	/* Succeeded: the module holds the unit. */
 	return 0;
+}
+
+/*
+ * Translates source as C99, runs it in the interpreter and checks the exit status.
+ */
+static void
+run_c99(
+	const char *source,
+	int64_t expected)
+{
+	struct fe_test_unit unit;
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	int status;
+
+	status = compile_c99(source, &unit);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		ir_interp_options_init(&options);
+		status = ir_interp_run(&unit.module, &options, &result);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			CHECK_I64(result.status, IR_INTERP_EXIT);
+			CHECK_I64(result.exit_code & 255, expected);
+			ir_interp_result_free(&result);
+		}
+	}
+
+	fe_test_close(&unit);
 }
 
 /*
@@ -479,30 +509,34 @@ test_irgen_stmt_expr(void)
 		/* A goto out of the block: 7 when the jump is not taken, 99 when it is. */
 		{"static int g(int x) { int v = ({ if (x) goto out; 7; }); return v; out: return 99; } int main(void) { return g(0) + g(1) - 106 + 7; }", 7},
 		/* A switch and a goto inside the block that stay inside: 5, then 12. */
-		{"int main(void) { int k = 0; int r = ({ int t = 0; switch (k + 1) { case 1: t = 5; break; default: t = 6; } t; }); int u = ({ int w = 3; again: if (w < 10) { w += 3; goto again; } w; }); return r + u; }", 17}
+		{"int main(void) { int k = 0; int r = ({ int t = 0; switch (k + 1) { case 1: t = 5; break; default: t = 6; } t; }); int u = ({ int w = 3; again: if (w < 10) { w += 3; goto again; } w; }); return r + u; }", 17},
+		/* Null statements after the last expression do not count: 5, and 4 + 3. */
+		{"int main(void) { return ({ 5; ; }); }", 5},
+		{"int main(void) { int x = 4; return ({ x + 3; ; ; }); }", 7},
+		/* A label on the last statement is looked through: 6, 7 under two labels, and 1 + 4 when the goto skips i = 9. */
+		{"int main(void) { return ({ l: 6; }); }", 6},
+		{"int main(void) { return ({ a: b: 7; }); }", 7},
+		{"int main(void) { return ({ int i = 1; goto l; i = 9; l: i + 4; ; }); }", 5}
 	};
 	struct fe_test_unit unit;
-	struct ir_interp_options options;
-	struct ir_interp_result result;
 	int status;
 
 	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
 
 	/* An array of variable length in the block: the sum of the squares of 0 to 4 is 30, and the stack is given back at the end of the block. */
-	status = compile_c99("static int vla_sum(int n) { return ({ int arr[n]; int i, t = 0; for (i = 0; i < n; i++) arr[i] = i * i; for (i = 0; i < n; i++) t += arr[i]; t; }); } int main(void) { return vla_sum(5) + vla_sum(5); }", &unit);
-	CHECK_I64(status, 0);
-	if (status == 0) {
-		ir_interp_options_init(&options);
-		status = ir_interp_run(&unit.module, &options, &result);
-		CHECK_I64(status, 0);
-		if (status == 0) {
-			CHECK_I64(result.status, IR_INTERP_EXIT);
-			CHECK_I64(result.exit_code & 255, 60);
-			ir_interp_result_free(&result);
-		}
-	}
+	run_c99("static int vla_sum(int n) { return ({ int arr[n]; int i, t = 0; for (i = 0; i < n; i++) arr[i] = i * i; for (i = 0; i < n; i++) t += arr[i]; t; }); } int main(void) { return vla_sum(5) + vla_sum(5); }", 60);
 
-	fe_test_close(&unit);
+	/*
+	 * A goto out of a statement expression in the size of an array of
+	 * variable length leaves before the array's scope begins: f(2) is 3 * 10
+	 * and f(9) is -1, plus 1.
+	 */
+	run_c99("static int f(int n) { { int a[({ if (n > 5) goto out; n; })]; a[0] = 3; return a[0] * 10; } out: return -1; } int main(void) { return f(2) + f(9) + 1; }", 30);
+	/* The same in the size of a typedef: g(3) is 3 + 4 and g(9) is 50. */
+	run_c99("static int g(int n) { { typedef int T[({ if (n > 5) goto out; n; })]; T a; a[0] = 4; return (int)(sizeof(T) / sizeof(int)) + a[0]; } out: return 50; } int main(void) { return g(3) + g(9); }", 57);
+	/* Inside the scope of another array, and in a pointer to an array: h(2) is 2 + 1 and h(9) is 1 + 20; p(2) is 8 and p(9) is 40. */
+	run_c99("static int h(int n) { int b[n]; b[0] = 1; { int a[({ if (n > 5) goto out; n; })]; a[0] = 2; return a[0] + b[0]; } out: return b[0] + 20; } int main(void) { return h(2) + h(9); }", 24);
+	run_c99("static int p(int n) { { int (*q)[({ if (n > 5) goto out; n; })] = 0; return (int)sizeof(*q); } out: return 40; } int main(void) { return p(2) + p(9); }", 48);
 
 	/* Outside a function there is no block to run it in. */
 	status = compile_status("x86_64", "int g = ({ 1; }); int main(void) { return 0; }", 0, &unit);
@@ -517,6 +551,12 @@ test_irgen_stmt_expr(void)
 	fe_test_close(&unit);
 
 	status = compile_status("x86_64", "int main(void) { int a = ({ int x = 1; }); return a; }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "from 'void'"), 1);
+	fe_test_close(&unit);
+
+	/* A label on a null statement leaves no expression: the earlier 5 is not the value. */
+	status = compile_status("x86_64", "int main(void) { int a = ({ 5; l: ; }); return a; }", 0, &unit);
 	CHECK_I64(status, -1);
 	CHECK_I64(fe_test_diag_contains(&unit, "from 'void'"), 1);
 	fe_test_close(&unit);

@@ -1105,7 +1105,7 @@ enum fe_expr_kind {
 	/* C23 */
 	FE_E_NULLPTR,		/* nullptr (C23 6.4.4.6): type nullptr_t, a null pointer constant */
 	/* GNU */
-	FE_E_STMT_EXPR		/* ({ block }): body; left is the value of its last expression statement after sema, NULL for void */
+	FE_E_STMT_EXPR		/* ({ block }): body; left is the value of its last expression statement (past trailing null statements and through labels) after sema, NULL for void */
 };
 
 /*
@@ -1208,6 +1208,7 @@ struct fe_expr {
 	struct fe_generic_assoc *assocs;	/* GENERIC (C11) */
 	unsigned assoc_count;
 	struct fe_stmt *body;		/* STMT_EXPR: the FE_S_COMPOUND of the statement expression */
+	unsigned value_item;		/* STMT_EXPR with left: the index in body of the item that gives the value, after sema */
 };
 
 /*

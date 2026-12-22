@@ -123,6 +123,7 @@ static int gen_switch(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_case(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_goto(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_label(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static void enter_label(struct fe_irgen *gen, struct fe_symbol *label);
 static int gen_break_continue(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static struct ir_block *label_block(struct fe_irgen *gen, struct fe_symbol *label);
 static void sort_switch_cases(struct ir_switch *table);
@@ -4202,6 +4203,8 @@ gen_compound(
 /*
  * Generates a statement expression: the items of its block in order, and
  * the value of the last expression statement when the typing found one.
+ * The labels on that statement are entered before the value is read, and
+ * the null statements after it do nothing.
  *
  * An aggregate value is copied into a temporary before the block ends, so
  * that it outlives the objects of the block and the arrays of variable
@@ -4214,6 +4217,7 @@ gen_statement_expression(
 	struct fe_value *value)
 {
 	const struct fe_stmt *body;
+	const struct fe_stmt *last;
 	struct ir_operand copy;
 	struct ir_operand source;
 	ir_vreg saved_stack;
@@ -4232,10 +4236,10 @@ gen_statement_expression(
 	/* The arrays declared from here on end with the block. */
 	base = (unsigned)gen->vla_saves.count;
 
-	/* The items before the value run as statements; the value is the last one. */
+	/* The items before the value run as statements; the value is the item the typing chose. */
 	count = body->item_count;
 	if (expr->left != NULL)
-		count--;
+		count = expr->value_item;
 
 	failed = 0;
 	for (index = 0;
@@ -4246,8 +4250,15 @@ gen_statement_expression(
 			failed = 1;
 	}
 
-	/* The value is read, and an aggregate is copied out of the block. */
+	/* The value is read after the labels on its statement, and an aggregate is copied out of the block. */
 	if (failed == 0 && expr->left != NULL) {
+		last = body->items[expr->value_item];
+		while (last->kind == FE_S_LABEL) {
+			enter_label(gen, last->label);
+			last = last->body;
+		}
+
+		gen->builder.loc = last->loc;
 		status = fe_irgen_rvalue(gen, expr->left, value);
 		if (status != 0)
 			failed = 1;
@@ -4971,13 +4982,9 @@ gen_label(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	struct ir_block *block;
 	int status;
 
-	/* The label's block, made earlier if a goto came first. */
-	block = label_block(gen, stmt->label);
-	branch_to(gen, block);
-	start_block(gen, block);
+	enter_label(gen, stmt->label);
 
 	/* Generates the statement the label is on. */
 	status = fe_irgen_stmt(gen, stmt->body);
@@ -4986,6 +4993,20 @@ gen_label(
 
 	/* Succeeded: the labeled statement is generated. */
 	return 0;
+}
+
+/* Starts the block of a label, into which the code before it falls. */
+static void
+enter_label(
+	struct fe_irgen *gen,
+	struct fe_symbol *label)
+{
+	struct ir_block *block;
+
+	/* The label's block, made earlier if a goto came first. */
+	block = label_block(gen, label);
+	branch_to(gen, block);
+	start_block(gen, block);
 }
 
 /* Generates break or continue (C90 6.6.6.2, 6.6.6.3): a jump to the innermost target. */
@@ -5125,8 +5146,10 @@ gen_compound_literal(
  * (the storage of a variable length array lasts until its block ends) and
  * 6.8.6.1p1 (the scope of the identifier begins at the declaration).
  *
- * Every such identifier saves the stack position first, so that the count
- * of saved positions follows the nesting of the scopes the parser noted.
+ * Every such identifier saves the stack position once its sizes are
+ * evaluated, where its scope begins, so that the count of saved positions
+ * follows the nesting of the scopes the parser noted, also for a jump out
+ * of a statement expression in a size expression.
  * An array of variable length then gets its storage with an allocation and
  * keeps the address in a slot of its own; a typedef and a pointer to such an
  * array keep only the sizes.  is_zeroed says that the array has an empty
@@ -5150,16 +5173,16 @@ gen_vla_declaration(
 	int is_variable_array;
 	int status;
 
-	/* The position of the stack before this identifier is what the end of its scope restores. */
-	current_block(gen);
-	saved_stack = ir_emit_stacksave(&gen->builder);
-	saved_slot = zc_vec_push(&gen->vla_saves);
-	*saved_slot = saved_stack;
-
 	/* A typedef, an object and a parameter own the sizes their declarators wrote; the others are read. */
 	status = gen_vla_evaluate(gen, symbol->type, symbol, 0);
 	if (status != 0)
 		return -1;
+
+	/* The scope begins after the declarator, so a jump out of a size expression counts only the scopes around it. */
+	current_block(gen);
+	saved_stack = ir_emit_stacksave(&gen->builder);
+	saved_slot = zc_vec_push(&gen->vla_saves);
+	*saved_slot = saved_stack;
 
 	/* Only an array of variable length takes storage. */
 	is_variable_array = type_is_vla_array(symbol->type);
