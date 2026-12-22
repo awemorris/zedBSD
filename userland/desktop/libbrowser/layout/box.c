@@ -3015,6 +3015,17 @@ layout_box_paint_same(
 	if (memcmp(style->border_color, with->border_color, sizeof(style->border_color)) != 0)
 		return 0;
 
+	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
+	if (style->outline_offset != with->outline_offset || memcmp(style->radius, with->radius, sizeof(style->radius)) != 0)
+		return 0;
+	if (style->text_decoration_color != with->text_decoration_color || style->text_decoration_current_color != with->text_decoration_current_color)
+		return 0;
+	if (style->text_fill_color != with->text_fill_color || style->text_fill_set != with->text_fill_set ||
+	    style->text_stroke_color != with->text_stroke_color || style->text_stroke_set != with->text_stroke_set)
+		return 0;
+	if (style->text_shadow_set != with->text_shadow_set || memcmp(&style->text_shadow, &with->text_shadow, sizeof(style->text_shadow)) != 0)
+		return 0;
+
 	/* The shadows, by what they are (each box has a copy of its own). */
 	if (style->shadow_count != with->shadow_count)
 		return 0;
@@ -3048,6 +3059,18 @@ box_patch_colors(
 	memcpy(style->border_color, from->border_color, sizeof(style->border_color));
 	style->outline_color = from->outline_color;
 	style->opacity = from->opacity;
+
+	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
+	style->outline_offset = from->outline_offset;
+	memcpy(style->radius, from->radius, sizeof(style->radius));
+	style->text_decoration_color = from->text_decoration_color;
+	style->text_decoration_current_color = from->text_decoration_current_color;
+	style->text_fill_color = from->text_fill_color;
+	style->text_fill_set = from->text_fill_set;
+	style->text_stroke_color = from->text_stroke_color;
+	style->text_stroke_set = from->text_stroke_set;
+	memcpy(&style->text_shadow, &from->text_shadow, sizeof(style->text_shadow));
+	style->text_shadow_set = from->text_shadow_set;
 
 	/* No shadow. */
 	if (from->shadows == NULL || from->shadow_count <= 0) {
