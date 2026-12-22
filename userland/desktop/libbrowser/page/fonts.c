@@ -395,10 +395,15 @@ fonts_open_arrived(
 
 		/* A font that arrived is opened under its family (once its face is declared). */
 		if (font->state == FONTS_ARRIVED && font->entry >= 0) {
-			if (font->bytes != NULL)
-				error = text_load_face_bytes(&page->text, font->entry, font->bytes);
-			else
-				error = text_load_face(&page->text, font->entry, &font->data);
+			error = 0;
+			if (font->bytes == NULL)
+				error = text_bytes_make(&font->data, &font->bytes);
+			if (error != 0) {
+				/* Not the file's fault: its data stays, and the font stays arrived for the next install. */
+				result = error;
+				break;
+			}
+			error = text_load_face_bytes(&page->text, font->entry, font->bytes);
 			if (error == 0) {
 				font->state = FONTS_ADDED;
 			} else if (error == ENOSPC) {
@@ -1036,6 +1041,7 @@ fonts_start(
 	/* The source being tried (the periods of its font-display count from the first). */
 	page = font->page;
 	font->state = FONTS_FETCHING;
+	font->keep_ms = 0U;
 	location = font->sources[font->source];
 	if (font->started < 0.0)
 		font->started = page->now;
@@ -1233,6 +1239,7 @@ fonts_arrived(
 {
 	const struct net_response *response;
 	struct page_font *font;
+	long max_age;
 	int error;
 
 	/* The font, which waits no longer. */
@@ -1245,8 +1252,13 @@ fonts_arrived(
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 	font->keep_ms = 0U;
-	if (error == 0 && response->max_age > 0 && !response->no_store && !response->no_cache)
-		font->keep_ms = (uint64_t)response->max_age * 1000U;
+	if (error == 0 && response->max_age > 0 && !response->no_store && !response->no_cache && (response->url.length == 0 || strcmp(wb_buffer_string(&response->url), font->sources[font->source]) == 0)) {
+		/* At most 2^31 seconds, as a cache's age is bounded. */
+		max_age = response->max_age;
+		if (max_age > 2147483648L)
+			max_age = 2147483648L;
+		font->keep_ms = (uint64_t)max_age * 1000U;
+	}
 	if (error == 0) {
 		fonts_read(font, (const unsigned char *)response->body.data, response->body.length);
 	} else {
@@ -1719,7 +1731,7 @@ page_fonts_wanted(
 	int error;
 
 	page = owner;
-	if (page->painting != 0 || page->loader == NULL)
+	if (page->painting != 0 || page->gate_verifying || page->loader == NULL)
 		return;
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
@@ -1794,6 +1806,7 @@ fonts_kept_key(
 	struct wb_buffer *key)
 {
 	struct page *page;
+	struct browser_instance *instance;
 	const char *top;
 	const char *end;
 	const char *last;
@@ -1803,6 +1816,9 @@ fonts_kept_key(
 	int error;
 
 	page = font->page;
+	instance = page_instance(page);
+	if (instance == NULL)
+		return ENOENT;
 	top = page->origin.text;
 	top_length = strlen(top);
 	if (page->embedder_origins.length != 0) {
@@ -1820,7 +1836,7 @@ fonts_kept_key(
 		return ENOENT;
 
 	/* The instance first: what is kept for one is no other's. */
-	(void)snprintf(serial, sizeof(serial), "%llu\n", (unsigned long long)page_instance(page)->serial);
+	(void)snprintf(serial, sizeof(serial), "%llu\n", (unsigned long long)instance->serial);
 	error = wb_buffer_append(key, serial, strlen(serial));
 	if (error == 0)
 		error = fonts_kept_site(top, top_length, key);

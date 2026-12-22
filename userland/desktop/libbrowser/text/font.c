@@ -412,7 +412,7 @@ text_select_font(
  * Declares a web face: one @font-face rule's family, weights, style and
  * unicode-range (ranges sorted and joined; none for every code point).  It
  * is not open and not fetched: a character in its range being measured or
- * drawn makes it wanted (text_take_wanted), and text_load_face opens it.
+ * drawn makes it wanted (text_take_wanted), and text_load_face_bytes opens it.
  * The face joins the composite of its scope (the document whose rule it is),
  * family, weights and style.  *entry is its number.  Returns ENOSPC at the most faces a system declares, ENOMEM.
  */
@@ -538,31 +538,12 @@ text_faces_declared(
 }
 
 /*
- * Opens a declared face on a font file's bytes; the face takes them from
- * data (which is left empty).  Returns ENOSPC (and the face fails) when the
- * system holds as many open web faces as it can, EINVAL for a face that is
- * open or failed, or the error of a file that does not open (the face stays
- * as it was, for the page to try another file).
+ * Opens a declared face on a font file's bytes, which the caller holds (the
+ * face takes a hold of its own).  Returns ENOSPC (and the face fails) when
+ * the system holds as many open web faces as it can, EINVAL for a face that
+ * is open or failed, or the error of a file that does not open (the face
+ * stays as it was, for the page to try another file).
  */
-int
-text_load_face(
-	struct text_system *system,
-	int entry,
-	struct wb_buffer *data)
-{
-	struct text_bytes *bytes;
-	int error;
-
-	/* The bytes, held here while the face takes its own hold. */
-	error = text_bytes_make(data, &bytes);
-	if (error != 0)
-		return error;
-	error = text_load_face_bytes(system, entry, bytes);
-	text_bytes_release(bytes);
-	return error;
-}
-
-/* As text_load_face, on bytes the caller holds (the face takes a hold of its own). */
 int
 text_load_face_bytes(
 	struct text_system *system,
@@ -586,7 +567,7 @@ text_load_face_bytes(
  * Opens a face on bytes the caller holds while it is being made wanted
  * (from face_wanted): no glyph was looked up in it before, so the cached
  * ones stay.  Returns ENOSPC (the face stays wanted) or what
- * text_load_face does.
+ * text_load_face_bytes does.
  */
 int
 text_open_wanted(
