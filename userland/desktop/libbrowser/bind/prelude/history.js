@@ -1442,8 +1442,9 @@
       iterate(element, state);
     }
     // An animation named anew in a layout waits in a list of its own (the element with it) until the layout ends, so that what the layout
-    // stops is cancelled before it starts.  Then its timers are set (a start with no delay comes before the next frame, as the frame that
-    // starts it sends it), and again from the next frame's time, which its style starts at (its time is pending until then), unless it is held.
+    // stops is cancelled before it starts.  Then its timers are set: named in a frame's rendering update, from that frame's time, which its
+    // style starts at; named in another layout, at once (a start with no delay comes before the next frame, as the frame that starts it
+    // sends it) and again from the next frame's time, which its style starts at (its time is pending until then), unless it is held.
     var fresh = null, freshLast = null;
     function begin(element, holder, key, name, delay, duration, iterations, paused) {
       var state = { name: name, key: key, own: holder, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
@@ -1455,7 +1456,13 @@
       freshLast = item;
     }
     function run(element, state) {
-      var token = state.wait = ++waits;
+      var frame = native.frameTime(), token;
+      if (frame >= 0) {
+        if (state.held < 0) state.origin = frame;
+        arm(element, state);
+        return;
+      }
+      token = state.wait = ++waits;
       arm(element, state);
       REQUEST_ANIMATION_FRAME(function (time) {
         if (state.wait !== token) return;
@@ -1611,15 +1618,21 @@
       remove(element, number);
       SET_TIMEOUT(function () { fire(element, 'transitioncancel', state.name, 0); }, 0);
     }
-    // It runs at once, and its start and end are timed at once (a start with no delay comes before the next frame, as the frame that
-    // starts it sends it) and again from the next frame's time, which its style starts at (its time is pending until then).
+    // It runs at once.  Begun in a frame's rendering update, its start and end are timed from that frame's time, which its style starts
+    // at; begun in another layout, at once (a start with no delay comes before the next frame, as the frame that starts it sends it) and
+    // again from the next frame's time, which its style starts at (its time is pending until then).
     function begin(element, name, number, delay, duration) {
-      var properties = MAP_GET(running, element), state = { name: name, run: 0, start: 0, end: 0, wait: 0 }, token;
+      var properties = MAP_GET(running, element), state = { name: name, run: 0, start: 0, end: 0, wait: 0 }, token, frame;
       if (!properties) { properties = new SAFE_MAP(); MAP_SET(running, element, properties); }
       MAP_SET(properties, number, state);
       runningCount++;
       if (runningCount === 1) setLive();
       state.run = SET_TIMEOUT(function () { fire(element, 'transitionrun', name, 0); }, 0);
+      frame = native.frameTime();
+      if (frame >= 0) {
+        arm(element, name, number, state, delay, duration, PERFORMANCE_NOW ? PERFORMANCE_NOW() - frame : 0);
+        return;
+      }
       arm(element, name, number, state, delay, duration, 0);
       token = state.wait = ++waits;
       REQUEST_ANIMATION_FRAME(function (frame) {

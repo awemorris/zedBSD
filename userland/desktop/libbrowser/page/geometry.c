@@ -1168,6 +1168,13 @@ page_rendering(
 	geometry_layout(page);
 	page->rendering = 0;
 
+	/*
+	 * The animations and transitions this update's styles began start at its frame's time, as the frame that resolved them
+	 * shows them first: not one frame later, at the tick of the next.
+	 */
+	if (page->motions != NULL)
+		css_motions_start_pending(page->motions);
+
 	/* The images with loading=lazy that came near the viewport start to load. */
 	page_images_lazy_check(page);
 

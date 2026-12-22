@@ -156,6 +156,7 @@ static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_valu
 static int prelude_set_transition_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_animation_tick(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_frame_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_transition_seen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -4421,6 +4422,28 @@ prelude_set_transition_hook(
 	return 0;
 }
 
+/*
+ * frameTime(): the time of the frame whose rendering update runs now (milliseconds of the window's clock), or -1 outside one.  The
+ * animations and transitions a layout begins in an update start at its frame's time; ones a layout begins elsewhere wait for the next frame.
+ */
+static int
+prelude_frame_time(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	window = bind_window_of(realm);
+	*result = vm_value_number(window->rendering_active && !window->detached ? window->now : -1.0);
+	return 0;
+}
+
 /* Fills what a media query of the window is tested against. */
 void
 bind_window_media_env(
@@ -7808,6 +7831,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "animationTick", 0, prelude_animation_tick, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "animationTick", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameTime", 0, prelude_frame_time, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "frameTime", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionLive", 1, prelude_set_transition_live, NULL, &function);
 	if (status == 0)
