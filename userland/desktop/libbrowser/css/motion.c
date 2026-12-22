@@ -260,8 +260,8 @@ motion_svg_opacity_at(
 /* All the channels of a record: the keyframes' ones, the lengths, and the fields'. */
 #define MOTION_CHANNELS_ALL (MOTION_FIELD_FIRST + (int)(sizeof(motion_fields) / sizeof(motion_fields[0])))
 
-/* Every channel has a bit of its own in the masks of the animations. */
-typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= 64 ? 1 : -1];
+/* Every channel has a bit of its own in the sets of channels. */
+typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= CSS_MOTION_MASK_WORDS * 64 ? 1 : -1];
 
 /* How many items of a list of a transition's longhands are read, and the longest an item may be. */
 #define MOTION_ITEMS 16
@@ -361,7 +361,7 @@ struct motion_clock {
 	double end;
 	double shown;
 	double still_at;
-	uint64_t mask;
+	struct css_motion_mask mask;
 	int timed;
 	int live;
 	int pending;
@@ -413,13 +413,13 @@ struct motion_record {
 	uint32_t born;
 	float zoom;
 	struct motion_channel *channel;
-	uint64_t moved;
+	struct css_motion_mask moved;
 	int moved_known;
 	int looked;
 	int idle;
 	struct motion_clock anim[CSS_ANIMATIONS];
 	int anim_count;
-	uint64_t anim_mask;
+	struct css_motion_mask anim_mask;
 	int anim_seen;
 	struct motion_script script[CSS_MOTION_SCRIPTS];
 	struct motion_scripted *scripted;
@@ -466,12 +466,28 @@ motion_name(
 	return channel < MOTION_LENGTH_FIRST ? motion_names[channel] : motion_lengths[channel - MOTION_LENGTH_FIRST].name;
 }
 
-/* The bit of the masks of the animations for a channel. */
-static uint64_t
-motion_bit(
+/* Whether a set has a channel. */
+static int
+motion_mask_has(
+	const struct css_motion_mask *mask,
 	int channel)
 {
-	return (uint64_t)1 << channel;
+	return (mask->word[channel / 64] & ((uint64_t)1 << (channel % 64))) != 0;
+}
+
+/* Whether two sets have a channel in common (a set with itself: whether it has any). */
+static int
+motion_mask_meets(
+	const struct css_motion_mask *mask,
+	const struct css_motion_mask *other)
+{
+	int word;
+
+	for (word = 0; word < CSS_MOTION_MASK_WORDS; word++) {
+		if ((mask->word[word] & other->word[word]) != 0)
+			return 1;
+	}
+	return 0;
 }
 
 /* The time a transition runs by: the page's clock when it gave one (seconds), else the monotonic clock. */
@@ -2287,8 +2303,8 @@ motion_channels_take(
 {
 	struct motion_value was;
 	struct motion_value value;
-	uint64_t moved;
-	uint64_t eligible;
+	struct css_motion_mask moved;
+	struct css_motion_mask eligible;
 	int usable;
 	int need;
 	int kind;
@@ -2298,22 +2314,22 @@ motion_channels_take(
 	if (usable && !record->looked)
 		usable = before->zoom_base == style->zoom_base &&
 		    (motions->shown == NULL || motions->shown(motions->shown_context, record->element));
-	moved = 0;
-	eligible = 0;
+	memset(&moved, 0, sizeof(moved));
+	memset(&eligible, 0, sizeof(eligible));
 	for (kind = 0; usable && kind < MOTION_CHANNELS_ALL; kind++) {
 		motion_get(before, kind, &was);
 		motion_get(style, kind, &value);
 		motion_target(before, kind, &was);
 		motion_target(style, kind, &value);
 		if (!motion_equal(kind, &was, &value))
-			moved |= motion_bit(kind);
+			css_motion_mask_add(&moved, kind);
 		if (items[kind].found && items[kind].duration + items[kind].delay > 0.0)
-			eligible |= motion_bit(kind);
+			css_motion_mask_add(&eligible, kind);
 	}
 	record->moved = moved;
 	record->moved_known = usable;
-	need = record->anim_seen && record->anim_mask != 0;
-	if (usable && style->display != CSS_DISPLAY_NONE && (before->zoom_base != style->zoom_base || (!ticked && (moved & eligible) != 0)))
+	need = record->anim_seen && motion_mask_meets(&record->anim_mask, &record->anim_mask);
+	if (usable && style->display != CSS_DISPLAY_NONE && (before->zoom_base != style->zoom_base || (!ticked && motion_mask_meets(&moved, &eligible))))
 		need = 1;
 	if (!need)
 		return 0;
@@ -2399,7 +2415,7 @@ css_motions_apply(
 	idle = record->channel != NULL;
 	for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
-		animated = record->anim_seen && (record->anim_mask & motion_bit(kind)) != 0;
+		animated = record->anim_seen && motion_mask_has(&record->anim_mask, kind);
 		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &items[kind], eligible, animated, ticked, now);
 		if (error != 0)
 			return error;
@@ -2424,7 +2440,7 @@ css_motions_apply(
 			free(record->anim[kind].name);
 		memset(record->anim, 0, sizeof(record->anim));
 		record->anim_count = 0;
-		record->anim_mask = 0;
+		memset(&record->anim_mask, 0, sizeof(record->anim_mask));
 	}
 	if (!any && !record->anim_seen) {
 		if ((record->channel == NULL || idle) && !motion_script_live(record, now))
@@ -2492,7 +2508,7 @@ motion_drop_slot(
 		free(record->anim[index].name);
 	memset(record->anim, 0, sizeof(record->anim));
 	record->anim_count = 0;
-	record->anim_mask = 0;
+	memset(&record->anim_mask, 0, sizeof(record->anim_mask));
 	record->anim_seen = 0;
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++)
 		free(record->script[index].from);
@@ -2706,7 +2722,7 @@ css_motions_layout_retry(
 }
 
 /*
- * The channel of the name of a property the table moves (css_motion_channel_bit gives its bit); -1 for any other.
+ * The channel of the name of a property the table moves (css_motion_mask_add gives it a set's bit); -1 for any other.
  */
 int
 css_motion_channel(
@@ -2721,12 +2737,25 @@ css_motion_channel(
 	return -1;
 }
 
-/* The bit of css_motions_animation_apply's masks for a channel (css_motion_channel's). */
-uint64_t
-css_motion_channel_bit(
+/* Adds a channel (css_motion_channel's, or the opacity's) to a set. */
+void
+css_motion_mask_add(
+	struct css_motion_mask *mask,
 	int channel)
 {
-	return motion_bit(channel);
+	mask->word[channel / 64] |= (uint64_t)1 << (channel % 64);
+}
+
+/* Adds the channels of another set to a set. */
+void
+css_motion_mask_join(
+	struct css_motion_mask *mask,
+	const struct css_motion_mask *other)
+{
+	int word;
+
+	for (word = 0; word < CSS_MOTION_MASK_WORDS; word++)
+		mask->word[word] |= other->word[word];
 }
 
 /*
@@ -2745,7 +2774,7 @@ css_motions_moved(
 		return -1;
 	record = motion_find(motions, element);
 	if (record != NULL && record->channel == NULL)
-		return record->moved_known ? (record->moved & motion_bit(channel)) != 0 : -1;
+		return record->moved_known ? motion_mask_has(&record->moved, channel) : -1;
 	if (record == NULL || !record->channel[channel].has_last)
 		return -1;
 	return record->channel[channel].moved;
@@ -2998,7 +3027,7 @@ css_motions_animation_names(
 	memcpy(record->anim, fresh, (size_t)count * sizeof(fresh[0]));
 	record->anim_count = count;
 	record->anim_seen = 1;
-	record->anim_mask = 0;
+	memset(&record->anim_mask, 0, sizeof(record->anim_mask));
 	return 0;
 }
 
@@ -3221,7 +3250,7 @@ css_motions_script_find(
 
 /*
  * Tells the table what an element's animation (the index of its name) does to the style the cascade is computing (after
- * css_motions_animation_progress): the channels (a bit for each channel, css_motion_channel_bit's, and the opacity's) it gives a
+ * css_motions_animation_progress): the channels (a set of css_motion_channel's and the opacity's) it gives a
  * value now, and whether the values its keyframes give change over its time (moves 1: the page then asks for frames until
  * it ends or is paused), or change only where the layout does not look (2: they turn, and take the steps of
  * css_motions_mark).
@@ -3231,7 +3260,7 @@ css_motions_animation_apply(
 	struct css_motions *motions,
 	const struct dom_element *element,
 	int index,
-	uint64_t mask,
+	const struct css_motion_mask *mask,
 	int moves)
 {
 	struct motion_record *record;
@@ -3245,7 +3274,7 @@ css_motions_animation_apply(
 	/* A script's animation asks for a frame each time while its time runs: the script may read or change it at any of them. */
 	if (index >= CSS_ANIMATIONS)
 		moves = 1;
-	clock->mask = mask;
+	clock->mask = *mask;
 	clock->live = clock->timed && (moves == 1 || clock->pending);
 	clock->turns = moves == 2;
 
@@ -3263,7 +3292,7 @@ css_motions_animation_apply(
 	}
 
 	/* The channels the element's animations give. */
-	record->anim_mask |= mask;
+	css_motion_mask_join(&record->anim_mask, mask);
 }
 
 /*

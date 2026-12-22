@@ -16684,25 +16684,24 @@ static const struct {
 };
 
 /*
- * The bits of css_motions_animation_apply's masks for the channels an @keyframes rule gives (a logical property by its physical side)
+ * Adds to a set of css_motions_animation_apply's the channels an @keyframes rule gives (a logical property by its physical side)
  * that the clock does not mark: the properties of cascade_motion_properties' table, which the cascade mixes after the clock, and
  * the opacity, transform, translate and scale an !important declaration holds, which the animation leaves.  A transition neither
  * follows them nor starts on them while it has an effect (each channel has a bit of its own).
  */
-static uint64_t
+static void
 cascade_animation_given_mask(
 	const struct css_engine *engine,
 	const struct css_style *style,
-	const struct css_keyframes_rule *rule)
+	const struct css_keyframes_rule *rule,
+	struct css_motion_mask *mask)
 {
 	size_t index;
 	size_t declaration;
 	size_t at;
 	int property;
 	int channel;
-	uint64_t mask;
 
-	mask = 0;
 	for (index = 0; index < rule->frame_count; index++) {
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			property = cascade_margin_property(rule->frames[index].declarations[declaration].property, style->writing_mode,
@@ -16710,7 +16709,7 @@ cascade_animation_given_mask(
 			if (property == CSS_PROP_OPACITY || cascade_animation_channel_of(property) >= 0) {
 				if (!cascade_animation_held(engine, style, property))
 					continue;
-				mask |= property == CSS_PROP_OPACITY ? (uint64_t)CSS_MOTION_OPACITY_MASK : (uint64_t)1 << cascade_animation_channel_of(property);
+				css_motion_mask_add(mask, property == CSS_PROP_OPACITY ? CSS_MOTION_OPACITY_CHANNEL : cascade_animation_channel_of(property));
 				continue;
 			}
 			for (at = 0; at < sizeof(cascade_motion_properties) / sizeof(cascade_motion_properties[0]); at++) {
@@ -16721,10 +16720,9 @@ cascade_animation_given_mask(
 				continue;
 			channel = css_motion_channel(cascade_motion_properties[at].name);
 			if (channel >= 0)
-				mask |= css_motion_channel_bit(channel);
+				css_motion_mask_add(mask, channel);
 		}
 	}
-	return mask;
 }
 
 /*
@@ -16749,7 +16747,7 @@ cascade_animation_clocked(
 {
 	struct css_style *work;
 	int channel;
-	uint64_t mask;
+	struct css_motion_mask mask;
 	int moves;
 	int more;
 
@@ -16765,17 +16763,17 @@ cascade_animation_clocked(
 	/* Whether the opacity moves is read from the style before the keyframes change it. */
 	(void)cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, -1, 0, 0.0f, &moves);
 	moves |= cascade_animation_paints(rule);
-	mask = 0;
+	memset(&mask, 0, sizeof(mask));
 	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
 		if (cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, channel, *got, *progress, &more) && *got)
-			mask |= (uint64_t)1 << channel;
+			css_motion_mask_add(&mask, channel);
 		moves |= more;
 	}
 	if (*got && cascade_animation_opacity(engine, style, parent, rule, animation, scratch, *progress))
-		mask |= CSS_MOTION_OPACITY_MASK;
+		css_motion_mask_add(&mask, CSS_MOTION_OPACITY_CHANNEL);
 	if (*got)
-		mask |= cascade_animation_given_mask(engine, style, rule);
-	css_motions_animation_apply(engine->motions, element, index, mask, (moves & 1) != 0 ? 1 : moves);
+		cascade_animation_given_mask(engine, style, rule, &mask);
+	css_motions_animation_apply(engine->motions, element, index, &mask, (moves & 1) != 0 ? 1 : moves);
 	free(work);
 	return 1;
 }

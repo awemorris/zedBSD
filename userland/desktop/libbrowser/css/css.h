@@ -2007,17 +2007,25 @@ void css_engine_counts(const struct css_engine *engine, uint64_t *computed, uint
 uint64_t css_engine_svg_epoch(const struct css_engine *engine);
 void css_engine_set_view_transition(struct css_engine *engine, int active, const struct vm_string *const *types, int count);
 
-/* The properties the table moves (css_motion_channel names them); css_motions_animation_apply's masks have a bit for each. */
+/* The properties the table moves (css_motion_channel names them); css_motions_animation_apply's sets have a bit for each. */
 enum css_motion_kind {
 	CSS_MOTION_TRANSFORM,
 	CSS_MOTION_TRANSLATE,
 	CSS_MOTION_SCALE,
 	CSS_MOTION_CHANNELS
 };
-/* The bit of css_motions_animation_apply's masks for the opacity, which an animation gives apart from those channels. */
-#define CSS_MOTION_OPACITY_MASK (1 << CSS_MOTION_CHANNELS)
-/* The bit of css_motions_animation_apply's masks for a channel css_motion_channel names (each channel has one of its own). */
-uint64_t css_motion_channel_bit(int channel);
+/* The channel of the opacity, which an animation gives apart from those channels. */
+#define CSS_MOTION_OPACITY_CHANNEL CSS_MOTION_CHANNELS
+/* The words of 64 bits of a set of channels: every channel the table moves has a bit of its own. */
+#define CSS_MOTION_MASK_WORDS 2
+/* A set of channels (css_motion_channel's and the opacity's): a channel is the bit channel % 64 of the word channel / 64; all zero is empty. */
+struct css_motion_mask {
+	uint64_t word[CSS_MOTION_MASK_WORDS];
+};
+/* Adds a channel to a set. */
+void css_motion_mask_add(struct css_motion_mask *mask, int channel);
+/* Adds the channels of another set to a set. */
+void css_motion_mask_join(struct css_motion_mask *mask, const struct css_motion_mask *other);
 
 /*
  * The transitions of transform, translate, scale, opacity, flex-grow, flex-shrink, order, the lengths (width, height, their
@@ -2083,7 +2091,7 @@ int css_motions_script_find(const struct css_motions *motions, const struct dom_
 /* Ends the changes kept of the properties of a mask (a bit each) of an element, so that their transitions stop (the properties left its transition list). */
 void css_motions_script_cancel(struct css_motions *motions, const struct dom_element *element, int mask);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
-void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, uint64_t mask, int moves);
+void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, const struct css_motion_mask *mask, int moves);
 /*
  * The animations a script gave an element (Element.animate), at most CSS_SCRIPTED of them in the order of their numbers.  Their clocks
  * are numbered after the animations of the style's names: CSS_ANIMATIONS + the index here.
