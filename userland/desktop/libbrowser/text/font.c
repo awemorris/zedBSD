@@ -187,6 +187,7 @@ static void font_fallback_ja_open(struct text_system *system);
 static void font_cache_clear(struct text_system *system);
 static uint64_t font_generation_next(void);
 static const unsigned char *font_table(const struct wb_buffer *data, const char *tag, size_t length);
+static void font_typo_metrics(const struct text_face *face, struct truetype_design_metrics *design);
 static int font_weight_distance(const struct text_composite *composite, int weight);
 static void font_want(struct text_system *system, int entry);
 static int font_range_contains(const struct text_family *family, uint32_t code_point);
@@ -1008,6 +1009,7 @@ text_font_metrics(
 		return error;
 	if (design.units_per_em == 0)
 		return EINVAL;
+	font_typo_metrics(face, &design);
 
 	/*
 	 * Scales each to the fractional size and rounds each to whole pixels, the
@@ -1020,6 +1022,46 @@ text_font_metrics(
 
 	/* Succeeded: the measures are filled. */
 	return 0;
+}
+
+/*
+ * Takes the OS/2 table's typographic ascent, descent and line gap in place
+ * of the hhea table's when the OS/2 table asks for them (bit 7 of
+ * fsSelection, USE_TYPO_METRICS), as Chromium's font code does, and when
+ * the hhea table has neither an ascent nor a descent, as FreeType does for
+ * it.  The hhea values stay when the face has no whole OS/2 table or its
+ * typographic ascent is not above its descent.
+ */
+static void
+font_typo_metrics(
+	const struct text_face *face,
+	struct truetype_design_metrics *design)
+{
+	const unsigned char *os2;
+	unsigned selection;
+	int ascent;
+	int descent;
+
+	/* The OS/2 table, as long as its first version's (78 bytes). */
+	if (face->bytes == NULL)
+		return;
+	os2 = font_table(&face->bytes->data, "OS/2", 78U);
+	if (os2 == NULL)
+		return;
+
+	/* fsSelection, sTypoAscender and sTypoDescender (big-endian). */
+	selection = ((unsigned)os2[62] << 8) | (unsigned)os2[63];
+	ascent = (int)(int16_t)(((unsigned)os2[68] << 8) | (unsigned)os2[69]);
+	descent = (int)(int16_t)(((unsigned)os2[70] << 8) | (unsigned)os2[71]);
+	if ((selection & 0x80U) == 0 && (design->ascent != 0 || design->descent != 0))
+		return;
+	if (ascent - descent <= 0)
+		return;
+
+	/* The typographic measures, with sTypoLineGap. */
+	design->ascent = ascent;
+	design->descent = descent;
+	design->line_gap = (int)(int16_t)(((unsigned)os2[72] << 8) | (unsigned)os2[73]);
 }
 
 /*
