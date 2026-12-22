@@ -126,6 +126,7 @@ static void software_blend(struct paint_bitmap *bitmap, int x, int y, uint32_t c
 static uint32_t software_alpha(uint32_t alpha_byte, uint32_t target_alpha);
 static float software_overlap(float start, float end, int pixel);
 static void software_clip_plain(const struct paint_clip *clip, int y, float *from, float *to);
+static float software_clip_within(const struct paint_clip *clip, int x, int y, float edge);
 
 /*
  * Allocates a bitmap of a size, cleared to black.
@@ -2269,6 +2270,7 @@ software_rect(
 	float right;
 	float bottom;
 	float coverage_x;
+	float edge;
 	float coverage_y;
 	struct vec_rrect shape;
 	float band_top;
@@ -2390,14 +2392,15 @@ software_rect(
 				x--;
 				continue;
 			}
-			coverage_x = software_overlap(left, right, x) * coverage_y;
+			edge = software_overlap(left, right, x) * coverage_y;
+			coverage_x = edge;
 			if (corner_row && ((float)x < corner_left || (float)(x + 1) > corner_right)) {
 				float own = vec_rrect_coverage(&shape, (float)x, (float)y);
 				if (own < coverage_x)
 					coverage_x = own;
 			}
 			if (!((float)x + 0.5f >= plain_from && (float)x + 0.5f < plain_to))
-				coverage_x *= paint_clip_cover(clip, x, y);
+				coverage_x *= software_clip_within(clip, x, y, edge);
 			software_blend(bitmap, x, y, item->color, coverage_x, 1);
 		}
 	}
@@ -2427,6 +2430,7 @@ software_shadow_rect(
 	float right;
 	float bottom;
 	float coverage_x;
+	float edge;
 	float coverage_y;
 	float plain_from;
 	float plain_to;
@@ -2482,9 +2486,10 @@ software_shadow_rect(
 			coverage_y = software_overlap(top, bottom, y);
 			software_clip_plain(clip, y, &plain_from, &plain_to);
 			for (x = first_x; x < last_x; x++) {
-				coverage_x = software_overlap(left, right, x) * coverage_y * (1.0f - vec_rrect_coverage(&shadow.shape, (float)x, (float)y));
+				edge = software_overlap(left, right, x) * coverage_y;
+				coverage_x = edge * (1.0f - vec_rrect_coverage(&shadow.shape, (float)x, (float)y));
 				if (!((float)x + 0.5f >= plain_from && (float)x + 0.5f < plain_to))
-					coverage_x *= paint_clip_cover(clip, x, y);
+					coverage_x *= software_clip_within(clip, x, y, edge);
 				software_blend(bitmap, x, y, item->color, coverage_x, 1);
 			}
 		}
@@ -2503,13 +2508,13 @@ software_shadow_rect(
 				continue;
 			software_clip_plain(clip, y, &plain_from, &plain_to);
 			for (column = x; column < run_end; column++) {
-				coverage_x = software_overlap(left, right, column) * coverage_y;
-				if (coverage_x <= 0.0f)
+				edge = software_overlap(left, right, column) * coverage_y;
+				if (edge <= 0.0f)
 					continue;
 				share = row.empty ? 0.0f : software_shadow_cover(&shadow, &row, &columns[column - x], (float)column);
-				coverage_x *= inset ? 1.0f - share : share;
+				coverage_x = edge * (inset ? 1.0f - share : share);
 				if (!((float)column + 0.5f >= plain_from && (float)column + 0.5f < plain_to))
-					coverage_x *= paint_clip_cover(clip, column, y);
+					coverage_x *= software_clip_within(clip, column, y, edge);
 				software_blend(bitmap, column, y, item->color, coverage_x, 1);
 			}
 		}
@@ -2889,7 +2894,7 @@ software_image(
 			if (fade != 255U)
 				texel = (texel & 0x00ffffffU) | ((((texel >> 24) * fade + 127U) / 255U) << 24);
 			if (!((float)x + 0.5f >= plain_from && (float)x + 0.5f < plain_to))
-				coverage_x *= paint_clip_cover(clip, x, y);
+				coverage_x *= software_clip_within(clip, x, y, coverage_x * coverage_y);
 			software_blend(bitmap, x, y, texel, coverage_x * coverage_y, 0);
 		}
 	}
@@ -3367,6 +3372,29 @@ software_clip_plain(
 			}
 		}
 	}
+}
+
+/*
+ * Measures how much of a pixel the rounded corners of the clips around it
+ * leave of the share edge that the item's rectangle, cut to the clip,
+ * already covers by its overlap.  Where a curve meets the straight edge it
+ * runs along (a fractional edge), both measure the same strip of the pixel,
+ * so the corners' share counts once: the least of the two, as a factor of
+ * edge (1 where the corners leave at least as much as the edge covers).
+ */
+static float
+software_clip_within(
+	const struct paint_clip *clip,
+	int x,
+	int y,
+	float edge)
+{
+	float cover;
+
+	cover = paint_clip_cover(clip, x, y);
+	if (edge > 0.0f && cover < edge)
+		return cover / edge;
+	return edge > 0.0f ? 1.0f : cover;
 }
 
 /* Measures how much of a pixel's span [pixel, pixel + 1) lies in [start, end). */

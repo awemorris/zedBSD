@@ -115,6 +115,18 @@ float rounded(vec2 pixel)
 	return share;
 }
 
+// The share of a pixel the rounded clip's corners leave of the share edge that the
+// item's rectangle, cut to the clip, covers by its overlap, as the CPU renderer
+// measures it: where a curve runs along the straight edge both measure the same
+// strip, so the least of the two counts once, as a factor of edge.
+float rounded_within(vec2 pixel, float edge)
+{
+	float share = rounded(pixel);
+	if (edge > 0.0)
+		share = share < edge ? share / edge : 1.0;
+	return share;
+}
+
 // The error function, by Abramowitz and Stegun's formula 7.1.26, as paint/vector/vec-rrect.c's
 // vec_erf evaluates it.
 float shadow_erf(float x)
@@ -184,6 +196,7 @@ void main()
 {
 	vec2 pixel = floor(pixel_position);
 	float coverage;
+	float edge = 0.0;
 
 	if (item_atlas.z > 1.5 && item_atlas.z < 2.5) {
 		// An image: the rectangle's overlap, and the texel under the pixel's centre.
@@ -194,7 +207,7 @@ void main()
 		place = clamp(place, vec2(0.5), item_texels.xy - 0.5);
 		vec2 side = item_texels.z > 0.0 ? item_texels.zw : vec2(frame.size.z);
 		vec4 texel = texture(glyphs, (floor(item_atlas.xy) + place) / side);
-		float share = item_color.a * overlap.x * overlap.y * rounded(pixel);
+		float share = item_color.a * overlap.x * overlap.y * rounded_within(pixel, overlap.x * overlap.y);
 		color = item_atlas.w > 0.5 ? vec4(item_color.rgb, 1.0) * (texel.a * share) : texel * share;
 	} else {
 		if (item_atlas.z < 0.5) {
@@ -203,6 +216,7 @@ void main()
 			vec2 high = min(item_rect.zw, pixel + 1.0);
 			vec2 overlap = clamp(high - low, 0.0, 1.0);
 			coverage = overlap.x * overlap.y;
+			edge = coverage;
 		} else if (item_atlas.z > 4.5) {
 			// A rounded rectangle (kind 5): the overlap with the quad's rectangle (cut to its clip), and the share its
 			// own corners leave.  A piece of a shadow (kind 6): the overlap, times the shadow's Gaussian coverage (an
@@ -211,6 +225,7 @@ void main()
 			vec2 high = min(item_rect.zw, pixel + 1.0);
 			vec2 overlap = clamp(high - low, 0.0, 1.0);
 			float share;
+			edge = overlap.x * overlap.y;
 			if (item_atlas.z > 5.5 && item_atlas.x > 0.0)
 				share = shadow(pixel, item_shape, item_source, item_texels, item_atlas.x);
 			else
@@ -246,7 +261,7 @@ void main()
 			vec4 texel = fetch(floor(item_shape.xy) + place);
 			shade = vec4(texel.a > 0.0 ? texel.rgb / texel.a : vec3(0.0), texel.a * item_color.a);
 		}
-		float alpha = shade.a * coverage * rounded(pixel);
+		float alpha = shade.a * coverage * rounded_within(pixel, edge);
 		color = vec4(shade.rgb * alpha, alpha);
 	}
 }
