@@ -132,6 +132,8 @@
 #define LIST_ROW_CHOSEN_COLOR	0xffc8c8c8U
 #define LIST_ROW_CHOSEN_TEXT	0xff323232U
 #define LIST_ROW_DISABLED_TEXT	0xff6d6d6dU
+#define LIST_ROW_ACTIVE_COLOR	0xff1967d2U
+#define LIST_ROW_ACTIVE_TEXT	0xffffffffU
 #define LIST_ROW_GROUP_WEIGHT	700
 
 /* The character a password field shows for each of its characters. */
@@ -3762,6 +3764,12 @@ list_fit_prefix(
 		}
 		for (; at < end; at += used) {
 			used = wb_utf16_decode(fragment->text + at, fragment->length - at, &code_point);
+
+			/* A preserved tab is a fragment of its own, as wide as the line made it, its spacing included. */
+			if (code_point == 0x09U && fragment->length == used) {
+				cluster = fragment->width;
+				continue;
+			}
 			error = text_glyph(walk->text, &fragment->font, code_point, 0, &glyph);
 			if (error != 0)
 				return error;
@@ -6413,7 +6421,7 @@ list_list_box(
 	if (inner.width < 0)
 		inner.width = 0;
 	list_clip_rect(walk, &inner);
-	top = content->y;
+	top = content->y - layout_from_px((float)(element->scroll_y * box->style->zoom_eff));
 	wb_units_init(&label);
 	layout_shown_init(&shown);
 	disabled = dom_element_disabled(element);
@@ -6424,7 +6432,10 @@ list_list_box(
 		if (dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION)) {
 			option = (struct dom_element *)row;
 			error = dom_option_text(option, &label);
-			if (option->option_selected) {
+			if (option->option_selected && walk->source != NULL && walk->source->focused == element) {
+				list_rect(walk, inner.x, top, inner.width, height, LIST_ROW_ACTIVE_COLOR);
+				color = LIST_ROW_ACTIVE_TEXT;
+			} else if (option->option_selected) {
 				list_rect(walk, inner.x, top, inner.width, height, LIST_ROW_CHOSEN_COLOR);
 				color = LIST_ROW_CHOSEN_TEXT;
 			}
@@ -9280,7 +9291,7 @@ list_round_edges(
 	for (side = 0; side < 4; side++) {
 		widths[side] = edges->side[side];
 		colors[side] = counts[side] > 0 ? bands[side][0].color : edges->color[side];
-		if (edges->style[side] == CSS_BORDER_NONE)
+		if (edges->style[side] == CSS_BORDER_NONE || edges->style[side] == CSS_BORDER_HIDDEN)
 			colors[side] = 0;
 	}
 	list_round_ring(walk, outer, widths, colors);

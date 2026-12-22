@@ -117,6 +117,7 @@ struct geometry_paint_run {
 
 static int geometry_tree_box(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box);
 static int geometry_tree_box_layout(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box);
+static int geometry_list_row(struct page *page, struct dom_node *node, struct bind_box *box);
 static double geometry_page_zoom(const struct page *page);
 static double geometry_box_zoom(const struct layout_box *box);
 static void geometry_rect_unscale(struct bind_rect *rect, double zoom);
@@ -127,6 +128,7 @@ static int geometry_child_size(const struct bind_window *window, double zoom, in
 static void geometry_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
 static void geometry_textarea_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
+static void geometry_list_box_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
 static void geometry_lines_overflow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static int geometry_layout(struct page *page);
 static const struct layout_box *geometry_first_box(struct page *page, const struct dom_node *node);
@@ -258,6 +260,10 @@ page_node_box(
 
 	/* Resolves the first indexed box and its current native bounds. */
 	first = geometry_first_box(page, node);
+
+	/* An option or optgroup of a list box has no box of its own: the row drawn for it stands for one. */
+	if (first == NULL && geometry_list_row(page, node, box))
+		return 1;
 
 	/* A successful layout distinguishes absent boxes from unavailable geometry. */
 	if (first == NULL)
@@ -1737,10 +1743,14 @@ page_user_scroll_range(
 	double range_x;
 	double range_y;
 	double zoom;
+	int list;
 
 	memset(state, 0, sizeof(*state));
 	first = layout_box_of(tree, &element->node);
-	if (first == NULL || first->kind != LAYOUT_BLOCK || !layout_clips(first))
+	if (first == NULL)
+		return 0;
+	list = first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_SELECT;
+	if (!list && (first->kind != LAYOUT_BLOCK || !layout_clips(first)))
 		return 0;
 	memset(&box, 0, sizeof(box));
 	if (!geometry_tree_box_layout(tree, first, (struct dom_node *)&element->node, &box) || !box.scrolls)
@@ -1748,9 +1758,9 @@ page_user_scroll_range(
 	zoom = geometry_box_zoom(first);
 	range_x = box.scroll_width - (box.width - box.border_left - box.border_right);
 	range_y = box.scroll_height - (box.height - box.border_top - box.border_bottom);
-	if (range_x < 0.0 || !geometry_user_axis(first->style->overflow_x, first->style->overflow_y))
+	if (range_x < 0.0 || list || !geometry_user_axis(first->style->overflow_x, first->style->overflow_y))
 		range_x = 0.0;
-	if (range_y < 0.0 || !geometry_user_axis(first->style->overflow_y, first->style->overflow_x))
+	if (range_y < 0.0 || (!list && !geometry_user_axis(first->style->overflow_y, first->style->overflow_x)))
 		range_y = 0.0;
 	if (box.scroll_flip_x)
 		state->low_x = -range_x;
@@ -2131,12 +2141,124 @@ geometry_tree_box_layout(
 		    first->style->overflow_y == CSS_OVERFLOW_AUTO);
 	}
 
+	/* A list box scrolls over its rows. */
+	if (first != NULL && first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_SELECT && node->type == DOM_ELEMENT)
+		geometry_list_box_size(tree, first, (struct dom_element *)node, box);
+
 	/* A textarea scrolls over the lines of its value. */
 	if (first != NULL && first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_TEXTAREA &&
 	    node->type == DOM_ELEMENT)
 		geometry_textarea_size(tree, first, (struct dom_element *)node, box);
 
 	/* Succeeded: the node has a box. */
+	return 1;
+}
+
+/*
+ * Reports the row a list box draws for an option or optgroup of it, in the CSS pixels of the document: across the select's
+ * content box less the room of its scroll bar, an optgroup's with the rows of its options below it, and the paddings the row
+ * is drawn with.  Returns 0 when the node is not such a row or the select has no box.
+ */
+static int
+geometry_list_row(
+	struct page *page,
+	struct dom_node *node,
+	struct bind_box *box)
+{
+	const struct layout_box *first;
+	struct dom_node *select;
+	struct dom_node *row;
+	struct layout_rect rect;
+	struct bind_box held;
+	layout_unit left;
+	layout_unit top;
+	layout_unit height;
+	layout_unit bar;
+	double zoom;
+	double unit;
+	long index;
+	long count;
+	int nested;
+	int inside;
+	int option;
+
+	/* The select of the list box the node is a row of. */
+	option = dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION);
+	if (!option && !dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTGROUP))
+		return 0;
+	select = node->parent;
+	if (option && select != NULL && dom_element_is(select, DOM_NS_HTML, DOM_TAG_OPTGROUP))
+		select = select->parent;
+	if (select == NULL || !dom_element_is(select, DOM_NS_HTML, DOM_TAG_SELECT) || dom_select_list_rows((struct dom_element *)select) == 0)
+		return 0;
+	first = geometry_first_box(page, select);
+	if (first == NULL || first->control != DOM_CONTROL_SELECT || !page_box_content_origin(&page->layout, first, select, &left, &top))
+		return 0;
+	if (layout_control_list_row(page->layout.text, first->style, &height) != 0 || height <= 0)
+		return 0;
+
+	/* The rows before it, and the rows it takes: one, and an optgroup's options too. */
+	index = 0;
+	count = 0;
+	inside = 0;
+	for (row = dom_select_row_next(select, NULL, &nested); row != NULL; row = dom_select_row_next(select, row, &nested)) {
+		if (row == node) {
+			count = 1;
+			inside = nested;
+		} else if (count == 0) {
+			index++;
+		} else if (nested && row->parent == node) {
+			count++;
+		} else {
+			break;
+		}
+	}
+	if (count == 0 || index > INT_MAX / height - count)
+		return 0;
+
+	/* What it shares with the select: the zoom, the writing mode, the transforms and being fixed to the viewport. */
+	if (!geometry_tree_box(&page->layout, first, select, &held))
+		return 0;
+	memset(box, 0, sizeof(*box));
+	box->zoom = held.zoom;
+	box->device_zoom = held.device_zoom;
+	box->vertical = held.vertical;
+	box->moved_x = held.moved_x;
+	box->moved_y = held.moved_y;
+	box->viewport_fixed = held.viewport_fixed;
+
+	/* The row's rectangle, where the layout places it and where it is painted. */
+	zoom = geometry_box_zoom(first);
+	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * first->style->zoom_eff);
+	rect.x = left;
+	rect.y = top + (layout_unit)index * height - layout_from_px((float)(((struct dom_element *)select)->scroll_y * first->style->zoom_eff));
+	rect.width = first->width > bar ? first->width - bar : 0;
+	rect.height = (layout_unit)count * height;
+	box->x = layout_to_px(rect.x) / zoom;
+	box->y = layout_to_px(rect.y) / zoom;
+	box->width = layout_to_px(rect.width) / zoom;
+	box->height = layout_to_px(rect.height) / zoom;
+	box->offset.x = box->x;
+	box->offset.y = box->y;
+	box->offset.width = box->width;
+	box->offset.height = box->height;
+	geometry_scale_rect(first, &rect);
+	box->drawn.x = layout_to_px(rect.x);
+	box->drawn.y = layout_to_px(rect.y);
+	box->drawn.width = layout_to_px(rect.width);
+	box->drawn.height = layout_to_px(rect.height);
+	geometry_rect_unscale(&box->drawn, zoom);
+
+	/* A block without borders; an option's text is drawn past its start and a pixel is left below it. */
+	box->block = 1;
+	if (option) {
+		unit = (double)first->style->zoom_eff / zoom;
+		box->padding_left = (double)(inside ? LAYOUT_LIST_NESTED : LAYOUT_LIST_START) * unit;
+		box->padding_right = (double)LAYOUT_LIST_START * unit;
+		box->padding_bottom = unit;
+	}
+
+	/* Succeeded: the row. */
 	return 1;
 }
 
@@ -3311,6 +3433,33 @@ page_touch_action(
 
 	/* Succeeded: the actions the browser keeps. */
 	return actions;
+}
+
+/* Writes what a list box scrolls over: its rows, below its padding box's top (a select drawn as a drop-down menu scrolls over nothing). */
+static void
+geometry_list_box_size(
+	const struct layout_tree *tree,
+	const struct layout_box *first,
+	struct dom_element *element,
+	struct bind_box *box)
+{
+	layout_unit row;
+	layout_unit padding;
+	double rows;
+
+	if (dom_select_list_rows(element) == 0)
+		return;
+	if (layout_control_list_row(tree->text, first->style, &row) != 0)
+		return;
+	padding = first->padding[CSS_TOP] + first->height + first->padding[CSS_BOTTOM];
+	rows = (double)dom_select_row_count(&element->node) * layout_to_px(row) + layout_to_px(first->padding[CSS_TOP] + first->padding[CSS_BOTTOM]);
+	box->scroll_width = layout_to_px(first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT]);
+	box->scroll_height = layout_to_px(padding);
+	if (rows > box->scroll_height)
+		box->scroll_height = rows;
+	box->scroll_flip_x = 0;
+	box->scroll_flip_y = 0;
+	box->scrolls = 1;
 }
 
 /*

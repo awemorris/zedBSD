@@ -468,6 +468,8 @@ struct dom_element {
 	uint32_t transition_touched;
 	/* Whether the element went out of the document since a layout last named its animation (named again, the animation starts anew). */
 	uint8_t animation_left;
+	/* Whether a script gave the element an animation (Element.animate) that the page's motions keep: its style is computed alone, with them. */
+	uint8_t animation_scripted;
 	struct dom_attribute *attributes;
 	size_t attribute_count;
 	size_t attribute_capacity;
@@ -513,6 +515,10 @@ struct dom_element {
 	int toggle_was_open;
 	/* Native submission events suppress same-form reentrancy until dispatch completes. */
 	int firing_submission_events;
+	/* A form being reset fires no other reset event and resets nothing more until the reset ends. */
+	int resetting;
+	/* An output's default value once a script set its value (the form's reset gives it back), or NULL: its text is its default value. */
+	struct vm_string *output_default;
 	/* A form whose entry list is being constructed submits nothing and builds no other list until it ends. */
 	int constructing_entry_list;
 	/* An image's load is watched for its load or error event once its source is first seen (not again while a new one waits to come near the viewport). */
@@ -1182,6 +1188,7 @@ int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, str
 struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
 void dom_form_past_names_prune(struct dom_element *form);
 int dom_form_encoding(const struct dom_element *form);
+int dom_form_reset(struct dom_element *form);
 
 /* Editing hosts, disabling and :read-write (form.c). */
 int dom_element_editable(const struct dom_element *element);
@@ -1209,6 +1216,11 @@ struct dom_element *dom_select_chosen(struct dom_element *select);
 int dom_select_list_rows(struct dom_element *select);
 struct dom_node *dom_select_row_next(struct dom_node *select, struct dom_node *previous, int *nested);
 int dom_optgroup_label(const struct dom_element *optgroup, struct wb_units *out);
+#define DOM_SELECT_ONLY		0
+#define DOM_SELECT_TOGGLE	1
+#define DOM_SELECT_RANGE	2
+int dom_select_choose(struct dom_element *select, struct dom_element *option, struct dom_element *anchor, int how);
+long dom_select_row_count(struct dom_node *select);
 
 /* Explicit native setters use current radio membership without automatic mutation hooks. */
 int dom_input_is_radio(const struct dom_element *element);

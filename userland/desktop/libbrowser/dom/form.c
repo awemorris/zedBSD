@@ -23,6 +23,7 @@ static int form_labelable(const struct dom_element *element);
 static void form_past_remove(struct dom_past_names *names, size_t index);
 static int form_edit_state(const struct dom_element *element);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
+static int form_reset_control(struct dom_element *element);
 
 /* The most units of a label of accept-charset that is looked at; a longer one names no encoding. */
 #define FORM_LABEL_MAX	64U
@@ -868,4 +869,102 @@ dom_element_read_write(
 
 	/* Any other element is read-write when it is editable. */
 	return dom_element_editable(element);
+}
+
+/*
+ * Puts each control a form owns back to its default (the form's reset, after its reset event was not canceled): an
+ * input's value and checkedness follow its attributes again, a textarea's value its text, and a select's options
+ * their selected attributes.  The controls are taken in tree order, so of radio buttons checked by default the last
+ * stays checked.
+ */
+int
+dom_form_reset(
+	struct dom_element *form)
+{
+	struct dom_node *root;
+	struct dom_node *node;
+	struct dom_element *element;
+	int status;
+
+	/* Each listed control of the form's own tree that it owns (a form attribute counts). */
+	root = form_root(&form->node);
+	for (node = root; node != NULL; node = form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)node;
+		if (!dom_form_listed(element) || dom_form_owner(element) != form)
+			continue;
+		status = form_reset_control(element);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the form's controls have their defaults. */
+	return 0;
+}
+
+/* Puts one control back to its default (an input, a textarea or a select; another has no state to reset). */
+static int
+form_reset_control(
+	struct dom_element *element)
+{
+	struct dom_control *control;
+	struct dom_node *node;
+	struct dom_element *option;
+	struct wb_units value;
+	int default_checked;
+	int kind;
+	int status;
+
+	/* A select's options follow their selected attributes again, then the select's rules choose. */
+	if (form_html(element, DOM_TAG_SELECT)) {
+		for (node = dom_select_option_next(&element->node, NULL); node != NULL; node = dom_select_option_next(&element->node, node)) {
+			option = (struct dom_element *)node;
+			option->option_dirty = 0;
+			option->option_selected = dom_attribute_ascii(option, "selected") != NULL;
+		}
+		dom_select_reset(&element->node);
+		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+		return 0;
+	}
+
+	/* Only an input and a textarea have a value and checkedness of their own. */
+	if (!form_html(element, DOM_TAG_INPUT) && !form_html(element, DOM_TAG_TEXTAREA))
+		return 0;
+
+	/* The value follows the attribute (or a textarea's text) again; what an input method was composing goes. */
+	control = element->control;
+	if (control != NULL) {
+		control->dirty = 0;
+		wb_units_clear(&control->value);
+		control->checked_dirty = 0;
+		if (control->preedit.length != 0)
+			element->node.document->compose_session++;
+		wb_units_clear(&control->preedit);
+		control->preedit_cursor = 0;
+		control->preedit_begin = 0;
+		wb_units_init(&value);
+		status = dom_control_value(element, &value);
+		if (status == 0)
+			dom_control_collapse(control, value.length);
+		wb_units_release(&value);
+		if (status != 0)
+			return status;
+	}
+
+	/* A checkbox's or radio button's checkedness follows its checked attribute again (a radio button checked so unchecks the rest of its group). */
+	kind = dom_control_kind(element);
+	if (form_html(element, DOM_TAG_INPUT) && (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO)) {
+		default_checked = dom_attribute_ascii(element, "checked") != NULL;
+		status = dom_input_set_checked(element, default_checked, 0);
+		if (status != 0)
+			return status;
+		/* Later changes of the attribute are followed (a radio button checked by default keeps its group unchecked). */
+		if (kind == DOM_CONTROL_CHECKBOX || !default_checked)
+			element->control->checked_initialized = 0;
+	}
+
+	/* Painting and submission see the default state. */
+	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+	return 0;
 }

@@ -89,6 +89,7 @@ enum bind_location_part_index {
 };
 
 struct canvas_surface;
+struct css_animation;
 struct css_canvas_font;
 struct css_engine;
 struct css_style;
@@ -859,6 +860,12 @@ struct bind_host {
 	/* The time an element's @keyframes animation (the index of its name) has run by the page's clock, in seconds; 0 when it has no clock there (may be NULL). */
 	int (*animation_elapsed)(void *context, struct dom_element *element, int index, double *elapsed);
 	/*
+	 * Sets an element's animation a script gave it (Element.animate) of a number: its keyframes (the text of an @keyframes rule's
+	 * block), its timing (no name, no timing function), the easing of its whole iteration, and the time it is at (seconds), which runs
+	 * (state 1) or is held (2); state 0 ends it.  0 or ENOMEM (may be NULL).
+	 */
+	int (*script_animation)(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, int state);
+	/*
 	 * The last change the page's styles saw of a property the prelude moves (by its CSS name) of an element: 1 with a number that tells
 	 * it, the seconds its transition has run by the page's clock (0 until its first frame) and the value before it (units the page keeps
 	 * until the next change); 0 when none was seen; -1 when the page does not keep them (may be NULL).
@@ -1290,6 +1297,7 @@ struct bind_click_state {
 int bind_click_pre_activate(struct bind_click_state *state, struct dom_element *element);
 int bind_click_post_activate(struct bind_window *window, struct bind_click_state *state, int canceled);
 int bind_submit_form(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int user, int *canceled);
+int bind_reset_form(struct bind_window *window, struct dom_element *form, int *canceled);
 int bind_element_disabled(struct dom_element *element);
 
 /* The events of the keyboard, the wheel and the focus (input.c). */

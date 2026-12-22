@@ -6174,6 +6174,7 @@ environment_resize_measure(
 	double left;
 	double top;
 	double swap;
+	size_t index;
 	int found;
 
 	/* Nothing is known of an element that has no block box. */
@@ -6208,6 +6209,19 @@ environment_resize_measure(
 	top = (box.y + content_top) * window->device_scale;
 	sizes->device[0] = floor(left + content_width * window->device_scale + 0.5) - floor(left + 0.5);
 	sizes->device[1] = floor(top + content_height * window->device_scale + 0.5) - floor(top + 0.5);
+
+	/*
+	 * A zoomed element reports its rectangle and its content and border boxes in its own pixels, as other browsers
+	 * do: they are divided by the zoom it is under.  The device pixel box stays in device pixels.
+	 */
+	if (box.zoom > 0.0 && box.zoom != 1.0) {
+		for (index = 0; index < 4; index++)
+			sizes->rect[index] /= box.zoom;
+		for (index = 0; index < 2; index++) {
+			sizes->content[index] /= box.zoom;
+			sizes->border[index] /= box.zoom;
+		}
+	}
 
 	/* In a vertical writing mode the inline axis is the vertical one. */
 	if (box.vertical) {

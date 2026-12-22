@@ -28,6 +28,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,6 +98,7 @@ static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, c
 static int prelude_entry_list_busy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_charset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_request_submit(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_reset_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *prelude_form_argument(vm_value value);
 static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratch);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -168,6 +170,8 @@ static int prelude_view_transition_duration(struct vm_realm *realm, vm_value thi
 static int prelude_view_transition_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2390,6 +2394,27 @@ prelude_request_submit(
 	if (node != NULL && node->type == DOM_ELEMENT)
 		submitter = (struct dom_element *)node;
 	return bind_submit_form(bind_window_of(realm), form, submitter, 0, &canceled);
+}
+
+/* resetForm(form): resets a form for a script's reset(): the reset event, then the controls' defaults unless it is canceled. */
+static int
+prelude_reset_form(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *form;
+	int canceled;
+
+	UNUSED_PARAMETER(this_value);
+
+	*result = VM_VALUE_UNDEFINED;
+	form = prelude_form_argument(js_argument(args, count, 0));
+	if (form == NULL)
+		return vm_throw_type_error(realm, "resetForm: parameter 1 is not a form.");
+	return bind_reset_form(bind_window_of(realm), form, &canceled);
 }
 
 /*
@@ -5357,6 +5382,89 @@ prelude_sheet_adopt(
 	return 0;
 }
 
+/*
+ * scriptAnimation(element, id, keyframes, duration, delay, iterations, direction, fill, easing, composite, current, state): sets what
+ * an animation a script gave an element (Element.animate) of a number shows: the block of an @keyframes rule, its timing
+ * (milliseconds; iterations Infinity for an endless one; direction 0 to 3 as animation-direction's; fill 1 backwards, 2 forwards, 3
+ * both; composite 0 replace, 1 add, 2 accumulate), the easing of its whole iteration and the time it is at (milliseconds), which
+ * runs (state 1) or is held (2).  scriptAnimation(element, id) ends it.
+ */
+static int
+prelude_script_animation(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct dom_element *element;
+	struct css_animation timing;
+	struct vm_string *text;
+	struct wb_buffer easing;
+	uint16_t *units;
+	double number[8];
+	uint32_t id;
+	size_t index;
+	int present;
+	int status;
+	int at;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 2U)
+		return 0;
+	node = bind_node_of(args[0]);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	element = (struct dom_element *)node;
+	window = bind_window_of(realm);
+	if (node->document != NULL && node->document->view != NULL)
+		window = node->document->view;
+	if (window->host.script_animation == NULL || window->detached)
+		return 0;
+	status = vm_to_uint32(realm, args[1], &id);
+	if (status != 0)
+		return status;
+	if (count < 12U)
+		return window->host.script_animation(window->host.context, element, id, NULL, 0, NULL, NULL, 0.0, 0);
+
+	/* The keyframes' units. */
+	status = vm_to_string(realm, args[2], &text);
+	if (status != 0)
+		return status;
+	units = malloc((text->length != 0U ? text->length : 1U) * sizeof(*units));
+	if (units == NULL)
+		return ENOMEM;
+	for (index = 0; index < text->length; index++)
+		units[index] = vm_string_at(text, index);
+
+	/* The numbers of the timing: duration, delay, iterations, direction, fill, (easing), composite, current, state. */
+	for (at = 0; at < 8 && status == 0; at++)
+		status = vm_to_number(realm, args[at < 5 ? 3 + at : 4 + at], &number[at]);
+	if (status != 0) {
+		free(units);
+		return status;
+	}
+	memset(&timing, 0, sizeof(timing));
+	timing.duration = number[0] > 0.0 ? (float)(number[0] / 1000.0) : 0.0f;
+	timing.delay = isfinite(number[1]) ? (float)(number[1] / 1000.0) : 0.0f;
+	timing.iterations = isinf(number[2]) ? -1.0f : (number[2] >= 0.0 ? (float)number[2] : 1.0f);
+	timing.direction = number[3] >= 0.0 && number[3] <= 3.0 ? (int)number[3] : 0;
+	timing.backwards = ((int)number[4] & 1) != 0;
+	timing.forwards = ((int)number[4] & 2) != 0;
+	timing.composite = number[5] >= 0.0 && number[5] <= 2.0 ? (int)number[5] : 0;
+	wb_buffer_init(&easing);
+	status = prelude_utf8_argument(args, count, 8U, &easing, &present);
+	if (status == 0)
+		status = window->host.script_animation(window->host.context, element, id, units, text->length, &timing,
+		    present ? wb_buffer_string(&easing) : NULL, isfinite(number[6]) ? number[6] / 1000.0 : 0.0, number[7] == 2.0 ? 2 : 1);
+	wb_buffer_release(&easing);
+	free(units);
+	return status;
+}
+
 /* viewTransitionStyle(pseudo, name, declarations): what a script's animation gives a view transition pseudo-element now. */
 static int
 prelude_view_transition_style(
@@ -5395,6 +5503,74 @@ prelude_view_transition_style(
 		window->host.view_transition_style(window->host.context, (int)pseudo, name, wb_buffer_string(&text));
 	wb_buffer_release(&text);
 	return status;
+}
+
+/*
+ * registerProperty(name, syntax, inherits, initial): registers a custom property for the window's cascade (initial undefined:
+ * none); false when the registration is not valid (an initial value its syntax does not take, or one that is not
+ * computationally independent).  The caller has checked the rest, and that the name is not registered yet.
+ */
+static int
+prelude_register_property(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	static const uint16_t none[1];
+	struct bind_window *window;
+	struct vm_string *string;
+	struct css_sheet *sheet;
+	struct wb_units name;
+	struct wb_units syntax;
+	struct wb_units initial;
+	vm_value value;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(0);
+	window = bind_window_of(realm);
+	wb_units_init(&name);
+	wb_units_init(&syntax);
+	wb_units_init(&initial);
+	status = vm_to_string(realm, js_argument(args, count, 0), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &name);
+	if (status == 0)
+		status = vm_to_string(realm, js_argument(args, count, 1), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &syntax);
+	value = js_argument(args, count, 3);
+	present = value != VM_VALUE_UNDEFINED;
+	if (status == 0 && present)
+		status = vm_to_string(realm, value, &string);
+	if (status == 0 && present)
+		status = vm_string_append_units(string, &initial);
+	sheet = NULL;
+	if (status == 0)
+		status = css_sheet_create_property(&sheet, realm->heap, name.data, name.length, syntax.data, syntax.length,
+		    vm_to_boolean(js_argument(args, count, 2)), present ? (initial.data != NULL ? initial.data : none) : NULL,
+		    initial.length);
+	wb_units_release(&name);
+	wb_units_release(&syntax);
+	wb_units_release(&initial);
+	if (status == EINVAL)
+		return 0;
+	if (status != 0)
+		return status;
+
+	/* The window keeps the sheet; the document is styled again with it (its sheets are gathered anew). */
+	status = wb_vector_push(&window->registered_sheets, &sheet);
+	if (status != 0) {
+		css_sheet_destroy(sheet);
+		return ENOMEM;
+	}
+	if (window->document != NULL)
+		dom_note_change(&window->document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+	*result = vm_value_boolean(1);
+	return 0;
 }
 
 /*
@@ -7256,6 +7432,48 @@ bind_submit_form(
 	return status;
 }
 
+/*
+ * Resets a form: fires reset at it (it bubbles and can be canceled) and, unless a listener cancels it, puts
+ * each control the form owns back to its default.  A form of a document shown in no window, or one being
+ * reset already (a reset listener resetting it again), is not reset.  *canceled says it was not reset.
+ */
+int
+bind_reset_form(
+	struct bind_window *window,
+	struct dom_element *form,
+	int *canceled)
+{
+	struct vm_cell *root;
+	struct vm_realm *realm;
+	int status;
+
+	/* The window of the form's document, whose listeners hear of it. */
+	*canceled = 1;
+	if (form->node.document->view == NULL || form->resetting)
+		return 0;
+	window = form->node.document->view;
+	realm = window->realm;
+
+	/* The form stays alive through the listeners (no stack is scanned). */
+	root = &form->node.cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* The reset event, then the controls' defaults unless a listener canceled it. */
+	form->resetting = 1;
+	status = bind_fire_event(window, &form->node, "reset", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, canceled);
+	if (status == 0 && !*canceled)
+		status = dom_form_reset(form);
+	if (status == 0 && !*canceled)
+		status = bind_form_reset_outputs(realm, form);
+	form->resetting = 0;
+
+	/* The root, released whatever happened. */
+	vm_heap_remove_root(realm->heap, &root);
+	return status;
+}
+
 /* Cancels the window's pending script requests with its host and forgets them (their callbacks are not called). */
 void
 bind_requests_cancel(
@@ -7649,9 +7867,17 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "viewTransitionNames", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "scriptAnimation", 12, prelude_script_animation, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "scriptAnimation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionStyle", 3, prelude_view_transition_style, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "viewTransitionStyle", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "registerProperty", 4, prelude_register_property, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "registerProperty", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sheetMark", 1, prelude_sheet_mark, NULL, &function);
 	if (status == 0)
@@ -7856,6 +8082,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "requestSubmit", 2, prelude_request_submit, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "requestSubmit", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "resetForm", 1, prelude_reset_form, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "resetForm", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_media_natives(realm, natives);
 	if (status == 0)

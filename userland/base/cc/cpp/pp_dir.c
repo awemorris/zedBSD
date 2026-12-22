@@ -581,7 +581,8 @@ static void directive_pragma(struct pp_state *pp, const struct zc_loc *loc);
 static int collect_line(struct pp_state *pp, struct zc_vec *tokens);
 static int skipping(const struct pp_state *pp);
 static int open_include(struct pp_state *pp, const char *name, int angled, const struct zc_loc *loc);
-static char *search_include(struct pp_state *pp, const char *name, int angled, int *system);
+static char *search_include(struct pp_state *pp, const char *name, int angled, int *system, int *standard);
+static int freestanding_header(const char *name);
 static void open_next_forced(struct pp_state *pp);
 static void set_date_time(struct pp_state *pp);
 static void pop_source(struct pp_state *pp);
@@ -1200,6 +1201,7 @@ pp_has_include(
 	char *path;
 	int angled;
 	int system;
+	int standard;
 	int status;
 	int named;
 
@@ -1236,7 +1238,7 @@ pp_has_include(
 
 	/* Searches as #include does; the file is neither read nor listed as a dependency. */
 	system = 0;
-	path = search_include(pp, name, angled, &system);
+	path = search_include(pp, name, angled, &system, &standard);
 	free(name);
 
 	/* A path means the header exists. */
@@ -2272,6 +2274,7 @@ open_include(
 	char *path;
 	unsigned depth;
 	int system;
+	int standard;
 	int error;
 	int loaded;
 	void *seen;
@@ -2286,7 +2289,7 @@ open_include(
 
 	/* Finds the file along the search path. */
 	system = 0;
-	path = search_include(pp, name, angled, &system);
+	path = search_include(pp, name, angled, &system, &standard);
 	if (path == NULL) {
 		if (angled == PP_SEARCH_FORCED)
 			zc_error(pp->diag, loc, "-include: cannot find '%s'", name);
@@ -2338,6 +2341,7 @@ open_include(
 
 	child->parent = pp->source;
 	child->system = system;
+	child->standard = standard;
 	pp->source = child;
 	if (pp->keep_file_changes != 0) {
 		struct pp_file_change *change;
@@ -2368,7 +2372,8 @@ search_include(
 	struct pp_state *pp,
 	const char *name,
 	int angled,
-	int *system)
+	int *system,
+	int *standard)
 {
 	const struct pp_options *options;
 	const char *const *slot;
@@ -2376,9 +2381,11 @@ search_include(
 	char *candidate;
 	size_t index;
 	int readable;
+	int searched;
 
 	options = pp->options;
 	*system = 0;
+	*standard = 0;
 
 	/* An absolute name is not searched for. */
 	if (name[0] == '/') {
@@ -2399,6 +2406,7 @@ search_include(
 		readable = candidate_readable(candidate);
 		if (readable != 0) {
 			*system = pp->source->system;
+			*standard = pp->source->standard;
 			return candidate;
 		}
 
@@ -2449,12 +2457,16 @@ search_include(
 		free(candidate);
 	}
 
-	/* Tries the standard directory last, unless -nostdinc. */
-	if (options->no_standard_includes == 0 && options->standard_dir != NULL) {
+	/* Tries the standard directory last, unless -nostdinc; with -nostdlibinc only for a freestanding header or from a file found there. */
+	searched = (options->no_standard_includes == 0 && options->standard_dir != NULL);
+	if (searched != 0 && options->no_library_includes != 0)
+		searched = (freestanding_header(name) != 0 || pp->source->standard != 0);
+	if (searched != 0) {
 		candidate = zc_path_join(options->standard_dir, name);
 		readable = candidate_readable(candidate);
 		if (readable != 0) {
 			*system = 1;
+			*standard = 1;
 			return candidate;
 		}
 
@@ -2476,6 +2488,29 @@ search_include(
 
 	/* None of the directories has the file. */
 	return NULL;
+}
+
+/*
+ * Tells whether name is one of the headers a freestanding implementation has: 1 or 0.
+ *
+ * Values referenced: [C23] 4 paragraph 7 (the headers of a conforming
+ * freestanding implementation) and 7.17 (<stdatomic.h>).
+ */
+static int
+freestanding_header(
+	const char *name)
+{
+	static const char *const names[] = {
+		"float.h", "iso646.h", "limits.h", "stdalign.h", "stdarg.h", "stdatomic.h",
+		"stdbit.h", "stdbool.h", "stdckdint.h", "stddef.h", "stdint.h", "stdnoreturn.h"
+	};
+	size_t index;
+
+	for (index = 0; index < ZC_COUNTOF(names); index++) {
+		if (strcmp(name, names[index]) == 0)
+			return 1;
+	}
+	return 0;
 }
 
 /*
@@ -4113,6 +4148,7 @@ read_embed_resource(
 	char *path;
 	size_t length;
 	int system;
+	int standard;
 	int error;
 	int different;
 
@@ -4127,7 +4163,7 @@ read_embed_resource(
 
 	/* Searches as #include does. */
 	system = 0;
-	path = search_include(pp, name, angled, &system);
+	path = search_include(pp, name, angled, &system, &standard);
 	if (path == NULL)
 		return 0;
 

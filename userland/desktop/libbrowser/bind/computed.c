@@ -253,6 +253,8 @@ enum computed_property {
 	COMPUTED_TEXT_ANCHOR,
 	COMPUTED_TEXT_DECORATION_THICKNESS,
 	COMPUTED_WILL_CHANGE,
+	COMPUTED_ORPHANS,
+	COMPUTED_WIDOWS,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -296,6 +298,7 @@ static PORTABLE_THREAD_LOCAL struct vm_string *computed_pseudo_name;
 
 static void computed_trace(struct vm_heap *heap, struct vm_cell *cell);
 static int computed_name_at(const struct vm_object *declaration, uint32_t index, struct vm_string **name);
+static size_t computed_listed(const struct vm_object *declaration);
 static int computed_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int computed_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int computed_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
@@ -383,7 +386,7 @@ static int computed_pixels(double value, struct wb_units *out);
 static int computed_number(double value, struct wb_units *out);
 static int computed_color(uint32_t color, struct wb_units *out);
 static int computed_keyed_color(uint32_t color, int current, struct wb_units *out);
-static int computed_paint(int kind, uint32_t color, uint32_t current, struct wb_units *out);
+static int computed_paint(const struct vm_string *url, int fallback, int kind, uint32_t color, uint32_t current, struct wb_units *out);
 static int computed_ascii(const char *ascii, struct wb_units *out);
 static int computed_animation_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_decoration_append(struct wb_units *out, const struct wb_units *part);
@@ -630,6 +633,8 @@ static const struct computed_entry computed_entries[] = {
 	{ "break-before", COMPUTED_BREAK_BEFORE },
 	{ "break-after", COMPUTED_BREAK_AFTER },
 	{ "break-inside", COMPUTED_BREAK_INSIDE },
+	{ "orphans", COMPUTED_ORPHANS },
+	{ "widows", COMPUTED_WIDOWS },
 	{ "flex-direction", COMPUTED_FLEX_DIRECTION },
 	{ "flex-wrap", COMPUTED_FLEX_WRAP },
 	{ "flex-grow", COMPUTED_FLEX_GROW },
@@ -782,7 +787,7 @@ static const char *const computed_box_decoration_breaks[] = { "slice", "clone" }
 static const char *const computed_content_visibilities[] = { "visible", "auto", "hidden" };
 
 /* The names of the border styles, by enum css_border_style. */
-static const char *const computed_border_styles[] = { "none", "solid", "dashed", "dotted", "double", "inset", "outset", "groove", "ridge" };
+static const char *const computed_border_styles[] = { "none", "solid", "dashed", "dotted", "double", "inset", "outset", "groove", "ridge", "hidden" };
 
 /* The names of text-align, by enum css_text_align. */
 static const char *const computed_text_aligns[] = { "start", "left", "right", "center", "justify", "end" };
@@ -1419,6 +1424,28 @@ bind_computed_count(void)
 	return computed_order_count;
 }
 
+/*
+ * Reports how many properties a computed declaration of an element lists:
+ * none for an element outside a document shown in a window (one not
+ * connected, or of a document with no window or a detached one).
+ */
+size_t
+bind_computed_length(
+	const struct dom_element *element)
+{
+	const struct bind_window *window;
+
+	/* An element connected to a document shown in a window. */
+	if (element == NULL || !dom_is_connected(&element->node))
+		return 0;
+	window = element->node.document->view;
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* Succeeded: the whole list. */
+	return bind_computed_count();
+}
+
 /* Reports the name of the property at a place of the list, or NULL past its end (item). */
 const char *
 bind_computed_name(
@@ -1457,6 +1484,8 @@ computed_name_at(
 	node = bind_node_of(ref->element);
 	if (node == NULL || node->document == NULL)
 		return 0;
+	if (index >= bind_computed_length((const struct dom_element *)node))
+		return 0;
 	text = bind_computed_name(index);
 	if (text == NULL || name == NULL)
 		return 0;
@@ -1466,6 +1495,18 @@ computed_name_at(
 	if (*name == NULL)
 		return ENOMEM;
 	return 0;
+}
+
+/* Reports how many properties a computed declaration lists, as its length does. */
+static size_t
+computed_listed(
+	const struct vm_object *declaration)
+{
+	struct computed_ref *ref;
+
+	/* Its element's. */
+	ref = (struct computed_ref *)vm_value_as_cell(declaration->internal);
+	return bind_computed_length((const struct dom_element *)bind_node_of(ref->element));
 }
 
 /* Supplies the read-only entry of an index that has a name, and leaves every other key to ordinary storage. */
@@ -1513,10 +1554,8 @@ computed_own_keys(
 	size_t index;
 	int status;
 
-	UNUSED_PARAMETER(object);
-
 	/* Each index as the key a script's access gives it. */
-	count = bind_computed_count();
+	count = computed_listed(object);
 	for (index = 0; index < count; index++) {
 		if (index <= (size_t)INT32_MAX) {
 			key = vm_value_int32((int32_t)index);
@@ -1570,7 +1609,6 @@ computed_delete(
 	int is_index;
 
 	UNUSED_PARAMETER(heap);
-	UNUSED_PARAMETER(object);
 
 	/* Every other key is deleted as an ordinary property. */
 	*handled = 0;
@@ -1581,7 +1619,7 @@ computed_delete(
 
 	/* An index with a name stays; one without succeeds. */
 	*handled = 1;
-	if (index < bind_computed_count())
+	if (index < computed_listed(object))
 		*deleted = 0;
 	return 0;
 }
@@ -4005,10 +4043,10 @@ computed_write_keyword(
 		error = computed_touch_action(style, out);
 		break;
 	case COMPUTED_FILL:
-		error = computed_paint(style->fill_kind, style->fill_color, style->color, out);
+		error = computed_paint(style->fill_url, style->fill_url_fallback, style->fill_kind, style->fill_color, style->color, out);
 		break;
 	case COMPUTED_STROKE:
-		error = computed_paint(style->stroke_kind, style->stroke_color, style->color, out);
+		error = computed_paint(style->stroke_url, style->stroke_url_fallback, style->stroke_kind, style->stroke_color, style->color, out);
 		break;
 	case COMPUTED_TEXT_STROKE_WIDTH:
 		error = computed_pixels(style->text_stroke_width, out);
@@ -4107,7 +4145,7 @@ computed_write_keyword(
 	case COMPUTED_BORDER_RIGHT_STYLE:
 	case COMPUTED_BORDER_BOTTOM_STYLE:
 	case COMPUTED_BORDER_LEFT_STYLE:
-		error = computed_name(computed_border_styles, 9, style->border_style[property - COMPUTED_BORDER_TOP_STYLE], out);
+		error = computed_name(computed_border_styles, 10, style->border_style[property - COMPUTED_BORDER_TOP_STYLE], out);
 		break;
 	case COMPUTED_BORDER_TOP_COLOR:
 	case COMPUTED_BORDER_RIGHT_COLOR:
@@ -4309,6 +4347,12 @@ computed_write_keyword(
 			error = computed_ascii("auto", out);
 		else
 			error = computed_number((float)style->multicol_count, out);
+		break;
+	case COMPUTED_ORPHANS:
+		error = computed_number((double)style->orphans, out);
+		break;
+	case COMPUTED_WIDOWS:
+		error = computed_number((double)style->widows, out);
 		break;
 	case COMPUTED_COLUMN_WIDTH:
 		if (style->multicol_width <= 0.0f)
@@ -4534,7 +4578,7 @@ computed_write_keyword(
 		error = computed_pixels(style->outline_width_cascaded, out);
 		break;
 	case COMPUTED_OUTLINE_STYLE:
-		error = computed_name(computed_border_styles, 9, style->outline_style, out);
+		error = computed_name(computed_border_styles, 10, style->outline_style, out);
 		break;
 	case COMPUTED_OUTLINE_COLOR:
 		error = computed_color(style->outline_color, out);
@@ -6286,14 +6330,29 @@ computed_name(
 	return error;
 }
 
-/* Writes a fill or stroke: none, its color, or the element's own color for currentcolor. */
+/*
+ * Writes a fill or stroke: none, its color, or the element's own color for currentcolor; a reference comes first, as
+ * url("..."), followed by its fallback only when one was written.
+ */
 static int
 computed_paint(
+	const struct vm_string *url,
+	int fallback,
 	int kind,
 	uint32_t color,
 	uint32_t current,
 	struct wb_units *out)
 {
+	int error;
+
+	if (url != NULL) {
+		error = computed_write_url(url, out);
+		if (error != 0 || !fallback)
+			return error;
+		error = computed_ascii(" ", out);
+		if (error != 0)
+			return error;
+	}
 	if (kind == CSS_PAINT_NONE)
 		return computed_ascii("none", out);
 	if (kind == CSS_PAINT_CURRENT)

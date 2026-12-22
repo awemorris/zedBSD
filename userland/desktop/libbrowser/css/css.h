@@ -642,7 +642,8 @@ enum css_white_space {
  * dotted or dashed beside others (a double beside a solid, a double under 3 pixels beside a wider one, a
  * groove of 1 pixel beside a thicker one, a dashed beside a solid), and a form control whose borders
  * are all inset or outset, as the user agent's sheet gives it, is drawn
- * the way the platform draws such a control).
+ * the way the platform draws such a control).  Hidden is kept apart from none only for its computed
+ * value: it is laid out and drawn as none (no width), and collapsed table borders do not resolve it yet.
  */
 enum css_border_style {
 	CSS_BORDER_NONE,
@@ -653,7 +654,8 @@ enum css_border_style {
 	CSS_BORDER_INSET,
 	CSS_BORDER_OUTSET,
 	CSS_BORDER_GROOVE,
-	CSS_BORDER_RIDGE
+	CSS_BORDER_RIDGE,
+	CSS_BORDER_HIDDEN
 };
 
 /* The values of box-sizing: what width and height size. */
@@ -1270,6 +1272,21 @@ enum css_table_layout {
 #define CSS_STYLE_HELD_BYTES 40
 
 /*
+ * The inherited SVG properties a transition moves, without the values running transitions show: what an element's own
+ * transitions of them go to (the after-change values), the cascade's and the animations' values, or an inherited one's parent's.
+ */
+struct css_svg_target {
+	uint32_t fill_color;
+	uint32_t stroke_color;
+	int fill_kind;
+	int stroke_kind;
+	float fill_opacity;
+	float stroke_opacity;
+	struct css_length stroke_width;
+	float stroke_miterlimit;
+};
+
+/*
  * The computed style of one element: every property this pass knows, with
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
@@ -1405,6 +1422,11 @@ struct css_style {
 	int dominant_baseline;
 	struct vm_string *fill_url;
 	struct vm_string *stroke_url;
+	/* What the transitions of the fill, the stroke and the properties that go with them go to (see css_svg_target). */
+	struct css_svg_target svg_target;
+	/* Whether a reference above names its fallback (none included): read only with the URL, it keeps url(...) alone apart from url(...) none. */
+	int fill_url_fallback;
+	int stroke_url_fallback;
 	/* A gradient stop's color (currentcolor made the element's color) and opacity (neither inherited). */
 	uint32_t stop_color;
 	float stop_opacity;
@@ -1556,7 +1578,7 @@ struct css_style {
 	 */
 	float font_size;
 	int font_size_keyword;
-	int font_weight;
+	float font_weight;
 	int font_italic;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
@@ -1593,6 +1615,9 @@ struct css_style {
 	int break_before;
 	int break_after;
 	int break_inside;
+	/* orphans and widows: the fewest lines of a block before a break and after it (1 or more; inherited). */
+	int orphans;
+	int widows;
 	int white_space;
 	int text_transform;
 	int text_overflow;
@@ -1767,6 +1792,7 @@ int css_rule_model_replace(struct css_rule_model *model, const uint16_t *units, 
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
 void css_sheet_destroy(struct css_sheet *sheet);
+int css_sheet_create_property(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *name, size_t name_length, const uint16_t *syntax, size_t syntax_length, int inherits, const uint16_t *initial, size_t initial_length);
 size_t css_sheet_import_count(const struct css_sheet *sheet);
 size_t css_sheet_font_face_count(const struct css_sheet *sheet);
 const struct css_font_face *css_sheet_font_face(const struct css_sheet *sheet, size_t index);
@@ -2044,6 +2070,20 @@ int css_motions_script_find(const struct css_motions *motions, const struct dom_
 void css_motions_script_cancel(struct css_motions *motions, const struct dom_element *element, int mask);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
 void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, uint64_t mask, int moves);
+/*
+ * The animations a script gave an element (Element.animate), at most CSS_SCRIPTED of them in the order of their numbers.  Their clocks
+ * are numbered after the animations of the style's names: CSS_ANIMATIONS + the index here.
+ */
+#define CSS_SCRIPTED 8
+struct css_sheet;
+/* Sets an element's script animation of a number: its keyframes (a sheet whose first @keyframes rule they are, which the table owns from then on, also on a failure), its timing (no name, no timing function: the keyframes' own easing), the easing of its whole iteration, the time it is at (seconds) and whether its time runs. */
+int css_motions_scripted_set(struct css_motions *motions, struct dom_element *element, uint32_t id, struct css_sheet *sheet, const struct css_animation *timing, const char *easing, double current, int running);
+/* Ends an element's script animation of a number; gives whether it had one left. */
+int css_motions_scripted_remove(struct css_motions *motions, struct dom_element *element, uint32_t id);
+/* How many script animations an element has. */
+int css_motions_scripted_count(const struct css_motions *motions, const struct dom_element *element);
+/* The sheet of the keyframes of an element's script animation (the index of the ones it has) and its timing. */
+const struct css_sheet *css_motions_scripted_at(const struct css_motions *motions, const struct dom_element *element, int index, struct css_animation *timing);
 /*
  * Puts the values an element's running transitions show (in shown, the style css_motions_apply changed) in out, a style of the same
  * computation the cascade made again, and forgets the animations that cascade told the table of again (css_motions_apply took them).

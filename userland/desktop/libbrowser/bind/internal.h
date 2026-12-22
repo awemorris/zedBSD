@@ -354,6 +354,8 @@ struct bind_window {
 	struct bind_host host;
 	/* This child-only C cache owns engine storage without registering VM roots. */
 	struct bind_style_context *style_context;
+	/* The sheets made for the custom properties a script registered (struct css_sheet *, owned), in the order they were registered. */
+	struct wb_vector registered_sheets;
 	/* The answers the style engine gave for declarations of inline style (style.c owns it), or NULL until the first. */
 	struct style_memo *style_memo;
 	/* A script-created parser is traced and destroyed only through its Window owner. */
@@ -1159,6 +1161,12 @@ int bind_button_form_get(struct vm_realm *realm, vm_value this_value, const vm_v
 int bind_fieldset_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_object_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_output_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_output_value_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_output_value_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_output_default_value_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_output_default_value_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_output_type_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_form_reset_outputs(struct vm_realm *realm, struct dom_element *form);
 int bind_select_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_textarea_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_label_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1323,6 +1331,7 @@ int bind_computed_held(struct vm_realm *realm, vm_value declaration, const char 
 int bind_computed_animation_elapsed(struct vm_realm *realm, vm_value declaration, int index, double *elapsed);
 int bind_computed_transition_change(struct vm_realm *realm, vm_value declaration, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 size_t bind_computed_count(void);
+size_t bind_computed_length(const struct dom_element *element);
 const char *bind_computed_name(size_t index);
 const char *bind_computed_fallback_name(size_t index);
 int bind_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

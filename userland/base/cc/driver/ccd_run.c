@@ -308,6 +308,7 @@ open_preprocessor(
 	}
 	pp_options->standard_dir = paths->include_dir;
 	pp_options->no_standard_includes = options->no_standard_includes;
+	pp_options->no_library_includes = options->no_library_includes;
 	pp_options->assembler = 0;
 	if (language == CCD_LANG_ASM_CPP)
 		pp_options->assembler = 1;

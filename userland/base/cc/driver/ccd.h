@@ -125,6 +125,7 @@ struct ccd_options {
 	int debug;			/* -g: accepted; symbols are kept, no debugging sections are made */
 	int strip;			/* -s */
 	int no_standard_includes;	/* -nostdinc */
+	int no_library_includes;	/* -nostdlibinc */
 	int no_start_files;		/* -nostartfiles or -nostdlib */
 	int no_default_libraries;	/* -nodefaultlibs or -nostdlib */
 	int allow_bool;			/* _Bool accepted as an extension in C89 mode; 1 by default */

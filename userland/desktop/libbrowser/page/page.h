@@ -694,12 +694,17 @@ struct page {
 	size_t autofocus_count;
 	int autofocus_done;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
+	/* The list box whose selection the main button's press changed (input and change follow its release), and the option a shift press extends from (roots of the heap; NULL: none). */
+	struct dom_element *list_changed;
+	struct dom_element *list_anchor;
 	int32_t next_pointer_id;
 	struct page_touch_prevent touch_prevents[PAGE_TOUCH_PREVENTS];
 	unsigned touch_prevent_next;
 	/* Whether a box of the page's layout has a touch-action other than auto (set when the layout is built). */
 	int touch_actions_used;
 	int focus_visible;
+	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */
+	int space_armed;
 	int window_focused;
 	uint32_t focus_generation;
 	uint32_t painted_focus;
@@ -962,6 +967,8 @@ struct page_prefetched *page_preload_take(struct page *page, const char *locatio
 void page_sheets_init(struct page *page);
 int page_sheets_add(struct page *page);
 int page_word_in(const struct vm_string *list, const char *word);
+/* Resolves the urls of a sheet a script made for an element against the base of the element's epoch. */
+int page_sheets_resolve_for_element(struct page *page, const struct dom_element *element, struct css_sheet *sheet);
 /* The host's callbacks for the links of a frame's document, and what the frame's load does with them. */
 int page_sheets_link(void *context, struct css_engine *engine, struct dom_element *element, const char *base, struct bind_sheet_waits *waits);
 uint32_t page_sheets_frame_generation(void *context);
@@ -1040,6 +1047,8 @@ int page_input_disabled_around(const struct dom_node *node);
 int page_key_event(struct page *page, const char *type, const struct bind_key *key, int *canceled);
 int page_focus_at(struct page *page, int x, int y);
 int page_focus_pressed(struct page *page, int x, int y);
+int page_list_box_press(struct page *page, const struct page_pointer *pointer);
+int page_list_box_release(struct page *page, int canceled);
 int page_focus_move(struct page *page, int backward);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
@@ -1056,7 +1065,9 @@ int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
 int page_unload(struct page *page);
 int page_close(struct page *page);
-int page_activate_focused(struct page *page, struct wb_buffer *href, int *found);
+int page_activate_focused(struct page *page, int space, struct wb_buffer *href, int *found);
+int page_space_press(struct page *page);
+int page_space_release(struct page *page);
 int page_click_control(struct page *page, int x, int y, struct wb_buffer *href, int *found);
 int page_click_follow(struct page *page, int x, int y, int frames_only, int *handled);
 int page_click_activate(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);
@@ -1224,6 +1235,7 @@ void page_view_transition_time(void *context, double milliseconds);
 /* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
 int page_animation_tick(void *context, int *rest);
 int page_animation_elapsed(void *context, struct dom_element *element, int index, double *elapsed);
+int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, int state);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 int page_view_transition_names(void *context, struct wb_units *units);
