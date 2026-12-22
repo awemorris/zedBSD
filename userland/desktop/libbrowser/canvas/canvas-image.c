@@ -272,7 +272,12 @@ canvas_draw_image(
 			color = canvas_sample(&samples, u, v);
 			if ((color >> 24) == 0U)
 				continue;
-			pixels[column] = canvas_composite_pixel(pixels[column], color, level);
+
+			/* An opaque color covering the pixel wholly replaces it, as the compositing would. */
+			if (level == 255U && (color >> 24) == 0xffU)
+				pixels[column] = color;
+			else
+				pixels[column] = canvas_composite_pixel(pixels[column], color, level);
 		}
 	}
 	free(copy);
