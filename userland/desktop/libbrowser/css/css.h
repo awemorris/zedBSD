@@ -1093,6 +1093,28 @@ struct css_content {
 	size_t count;
 };
 
+/* The most operations a counter-reset, counter-increment or counter-set keeps, and the most strings a quotes keeps. */
+#define CSS_COUNTER_OPS 8
+#define CSS_QUOTE_STRINGS 16
+
+/* One counter operation: the counter's name (a string of the style engine's heap, compared by its text) and the number it is reset to, incremented by or set to. */
+struct css_counter_op {
+	struct vm_string *name;
+	int value;
+};
+
+/* The operations of one counter-reset, counter-increment or counter-set, in order. */
+struct css_counter_list {
+	size_t count;
+	struct css_counter_op ops[CSS_COUNTER_OPS];
+};
+
+/* A quotes value: the strings in pairs (open, close) from the outermost; count 0 is none. */
+struct css_quotes {
+	size_t count;
+	struct vm_string *strings[CSS_QUOTE_STRINGS];
+};
+
 /*
  * The layers of a multiple background beyond the first, with the lists they
  * come from.
@@ -1567,6 +1589,11 @@ struct css_style {
 	 */
 	int content_kind;
 	const struct css_content *content;
+	/* quotes (NULL is auto), and the counter lists (NULL is none), in the engine's arena. */
+	const struct css_quotes *quotes;
+	const struct css_counter_list *counter_reset;
+	const struct css_counter_list *counter_increment;
+	const struct css_counter_list *counter_set;
 	int pseudo_elements;
 	/*
 	 * For an element: a sum that tells which rules for its pseudo-elements match it (it differs
@@ -1759,6 +1786,7 @@ int css_engine_create(struct css_engine **engine, struct vm_heap *heap);
 void css_engine_set_visited_lookup(struct css_engine *engine, int (*lookup)(void *, struct dom_element *), void *context);
 void css_engine_destroy(struct css_engine *engine);
 int css_engine_add_sheet(struct css_engine *engine, const uint16_t *units, size_t length);
+int css_engine_orders_content(const struct css_engine *engine);
 int css_engine_add_sheet_origin(struct css_engine *engine, const uint16_t *units, size_t length, int origin);
 int css_engine_add_parsed(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
 int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
@@ -1843,6 +1871,12 @@ void css_engine_invalidate(struct css_engine *engine, struct dom_element *elemen
 int css_engine_style_current(struct css_engine *engine, const struct dom_element *element);
 /* Brings an element's kept style up to date (computing it into scratch when stale or new) and gives the kept one: 0, ENOENT when the engine keeps none for it, or the error of the computation. */
 int css_engine_restyle(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *scratch, const struct css_style **style);
+/* Tells whether the walk that brings the styles current must visit every element (otherwise only those marked by dom_changes_mark_restyle, and the ones below an element computed); takes the answer. */
+int css_engine_restyle_begin(struct css_engine *engine);
+/* The walk stopped before its end: the next one visits every element. */
+void css_engine_restyle_abort(struct css_engine *engine);
+/* Sets whether the engine marks on the document's nodes the elements whose kept styles go stale (only the engine the page's layout walks does: the marks do not tell engines apart); one that does not makes every walk visit every element. */
+void css_engine_set_marks(struct css_engine *engine, int marks);
 /* How many styles css_engine_restyle found current. */
 uint64_t css_engine_restyle_hits(const struct css_engine *engine);
 /* The bytes the engine keeps until it goes: what it took of its arena for computed values, and the tables that find them. */
@@ -1892,10 +1926,12 @@ enum css_motion_kind {
 	CSS_MOTION_SCALE,
 	CSS_MOTION_CHANNELS
 };
+/* The bit of css_motions_animation_apply's masks for the opacity, which an animation gives apart from those channels. */
+#define CSS_MOTION_OPACITY_MASK (1 << CSS_MOTION_CHANNELS)
 
 /*
- * The transitions of transform, translate, scale and the lengths (width, height, their minimums and maximums, margins, paddings
- * and offsets) (css/motion.c).  A table of the elements that have one, which the page
+ * The transitions of transform, translate, scale, opacity and the lengths (width, height, their minimums and maximums, margins,
+ * paddings and offsets) (css/motion.c).  A table of the elements that have one, which the page
  * keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has now,
  * from the time of the clock the page runs on.
  */
@@ -1919,7 +1955,7 @@ int css_motions_has(const struct css_motions *motions, const struct dom_element 
 void css_motions_layout_begin(struct css_motions *motions);
 /* The layout is made again (a container's size was not known): forgets the records that layout made. */
 void css_motions_layout_retry(struct css_motions *motions);
-/* The channel of a property's name the table moves (transform, translate, scale or a length); -1 for any other. */
+/* The channel of a property's name the table moves (transform, translate, scale, opacity or a length); -1 for any other. */
 int css_motion_channel(const char *name);
 /* What the last computation of an element's style found of a channel's value from the cascade: 1 changed, 0 the same, -1 not known. */
 int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);

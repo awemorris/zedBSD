@@ -272,6 +272,10 @@ static const struct values_name values_names[] = {
 	{ "box-decoration-break", CSS_PROP_BOX_DECORATION_BREAK },
 	{ "-webkit-box-decoration-break", CSS_PROP_BOX_DECORATION_BREAK },
 	{ "content", CSS_PROP_CONTENT },
+	{ "quotes", CSS_PROP_QUOTES },
+	{ "counter-reset", CSS_PROP_COUNTER_RESET },
+	{ "counter-increment", CSS_PROP_COUNTER_INCREMENT },
+	{ "counter-set", CSS_PROP_COUNTER_SET },
 	{ "flex-direction", CSS_PROP_FLEX_DIRECTION },
 	{ "-webkit-flex-direction", CSS_PROP_FLEX_DIRECTION },
 	{ "flex-wrap", CSS_PROP_FLEX_WRAP },
@@ -1531,6 +1535,8 @@ static int values_place(struct css_parse *parse, const struct css_token *tokens,
 static size_t values_place_value(const struct css_token *tokens, const size_t *starts, size_t components, size_t first);
 static int values_flex_flow(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_content(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_counters(struct css_parse *parse, const struct css_token *tokens, size_t count, int fallback, struct css_value *value);
+static int values_quotes(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_pair(struct css_parse *parse, int first, int second, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_columns(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_calc(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -3407,6 +3413,28 @@ values_single(
 	if (property == CSS_PROP_CONTENT) {
 		/* Parse the selected component with its established native grammar. */
 		error = values_content(parse, tokens, count, value);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the selected native scalar component was parsed. */
+		return 0;
+	}
+
+	/* quotes takes auto, none or pairs of strings. */
+	if (property == CSS_PROP_QUOTES) {
+		/* Parse the selected component with its established native grammar. */
+		error = values_quotes(parse, tokens, count, value);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the selected native scalar component was parsed. */
+		return 0;
+	}
+
+	/* The counter properties take none or counter names with an optional integer each. */
+	if (property == CSS_PROP_COUNTER_RESET || property == CSS_PROP_COUNTER_INCREMENT || property == CSS_PROP_COUNTER_SET) {
+		/* Parse the selected component with its established native grammar. */
+		error = values_counters(parse, tokens, count, property == CSS_PROP_COUNTER_INCREMENT ? 1 : 0, value);
 		if (error != 0)
 			return error;
 
@@ -9315,6 +9343,139 @@ values_content(
 	/* Succeeded: the content is a list. */
 	value->kind = CSS_VALUE_CONTENT;
 	value->content = kept;
+	return 0;
+}
+
+/*
+ * Parses counter-reset, counter-increment or counter-set: none, or counter names each with an optional integer (the
+ * fallback when it is left out: 1 for counter-increment, else 0).  A name that is none or a reserved word, a number that is
+ * not an integer and any other token make it invalid.  Operations past the room there is are dropped.
+ */
+static int
+values_counters(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	int fallback,
+	struct css_value *value)
+{
+	struct css_counter_list *list;
+	size_t index;
+	double number;
+
+	/* none. */
+	if (count == 1 && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
+		value->kind = CSS_VALUE_KEYWORD;
+		value->keyword = 0;
+		return 0;
+	}
+
+	list = wb_arena_zalloc(parse->arena, sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+
+	/* The operations in order. */
+	index = 0;
+	while (index < count) {
+		index = values_skip_space(tokens, count, index);
+		if (index >= count)
+			break;
+		if (tokens[index].type != CSS_TOKEN_IDENT || css_ident_equal(&tokens[index], "none") || values_content_is_reserved(&tokens[index]))
+			return EINVAL;
+
+		/* The name, and the integer after it when there is one. */
+		if (list->count < CSS_COUNTER_OPS) {
+			list->ops[list->count].name = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
+			if (list->ops[list->count].name == NULL)
+				return ENOMEM;
+			list->ops[list->count].value = fallback;
+		}
+		index = values_skip_space(tokens, count, index + 1U);
+		if (index < count && tokens[index].type == CSS_TOKEN_NUMBER) {
+			if (!tokens[index].integer)
+				return EINVAL;
+			number = tokens[index].number;
+			if (number > 2147483647.0)
+				number = 2147483647.0;
+			if (number < -2147483647.0)
+				number = -2147483647.0;
+			if (list->count < CSS_COUNTER_OPS)
+				list->ops[list->count].value = (int)number;
+			index++;
+		}
+		if (list->count < CSS_COUNTER_OPS)
+			list->count++;
+	}
+
+	/* At least one operation. */
+	if (list->count == 0)
+		return EINVAL;
+
+	/* Succeeded: the list is parsed. */
+	value->kind = CSS_VALUE_COUNTERS;
+	value->counters = list;
+	return 0;
+}
+
+/*
+ * Parses quotes: auto, none, or an even number of strings (at least two) as pairs of the opening and closing quote of each
+ * level.  Strings past the room there is are dropped (by pairs).
+ */
+static int
+values_quotes(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct css_quotes *quotes;
+	size_t index;
+	size_t strings;
+
+	/* auto and none. */
+	if (count == 1 && tokens[0].type == CSS_TOKEN_IDENT) {
+		if (css_ident_equal(&tokens[0], "auto")) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = 0;
+			return 0;
+		}
+		if (css_ident_equal(&tokens[0], "none")) {
+			quotes = wb_arena_zalloc(parse->arena, sizeof(*quotes));
+			if (quotes == NULL)
+				return ENOMEM;
+			value->kind = CSS_VALUE_QUOTES;
+			value->quotes = quotes;
+			return 0;
+		}
+	}
+
+	quotes = wb_arena_zalloc(parse->arena, sizeof(*quotes));
+	if (quotes == NULL)
+		return ENOMEM;
+
+	/* The strings. */
+	strings = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (tokens[index].type != CSS_TOKEN_STRING)
+			return EINVAL;
+		if (quotes->count < CSS_QUOTE_STRINGS) {
+			quotes->strings[quotes->count] = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
+			if (quotes->strings[quotes->count] == NULL)
+				return ENOMEM;
+			quotes->count++;
+		}
+		strings++;
+	}
+
+	/* Pairs, and at least one. */
+	if (strings == 0 || strings % 2U != 0)
+		return EINVAL;
+
+	/* Succeeded: the pairs are parsed. */
+	value->kind = CSS_VALUE_QUOTES;
+	value->quotes = quotes;
 	return 0;
 }
 

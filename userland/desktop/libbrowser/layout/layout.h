@@ -763,6 +763,13 @@ struct layout_font_memo {
 	int composite;
 };
 
+/* One counter in scope while the boxes are built: its name (an atom), its value, and the depth of the element that made it (its siblings and their descendants see it). */
+struct layout_counter {
+	const struct vm_string *name;
+	int value;
+	int depth;
+};
+
 struct layout_tree {
 	/* Gives the painted document an <iframe> shows in a viewport of a size (a reference the caller releases; NULL for none), for the painting. */
 	layout_frame_paint frame_paint;
@@ -778,6 +785,13 @@ struct layout_tree {
 	/* The text system's select_serial the fonts of every box were prepared under (box_fonts_prepare; 0: not all were), and whether the build gave a list item taken from the previous tree another marker. */
 	uint64_t font_prepared;
 	int marker_taken;
+	/* The counters in scope in the document order of the build, and how many quotes are open (freed when the walk ends). */
+	struct layout_counter *counters;
+	size_t counter_count;
+	size_t counter_capacity;
+	int quote_depth;
+	/* Whether the build met content that reads a counter or a quote, or a style with a counter property (a tree taken from must have none, or its boxes' numbers could be wrong). */
+	int ordered_content;
 	/* The computing ahead of the styles while the boxes are built (NULL otherwise). */
 	struct layout_ahead *ahead;
 	/* Whether the parts of the build are timed (BROWSER_LAYOUT_PAR_PROFILE), read once when the build begins. */

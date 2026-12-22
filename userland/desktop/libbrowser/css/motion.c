@@ -6,9 +6,9 @@
  */
 
 /*
- * The transitions of transform, translate, scale and of the lengths (width,
- * height, their minimums and maximums, the margins, the paddings and the
- * offsets of a positioned box)
+ * The transitions of transform, translate, scale, opacity and of the lengths
+ * (width, height, their minimums and maximums, the margins, the paddings and
+ * the offsets of a positioned box)
  * (https://drafts.csswg.org/css-transitions-1/).  The cascade gives a style
  * the value it has now; this table remembers, for the elements that have a
  * transition, the value the cascade gave last time, and when it finds the
@@ -42,9 +42,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The first channel of a length: the ones before it are the transform, translate and scale of the keyframes' channels. */
+/* The opacity's channel, after the keyframes' channels (transform, translate and scale), and the first channel of a length. */
 enum {
-	MOTION_LENGTH_FIRST = CSS_MOTION_CHANNELS
+	MOTION_OPACITY = CSS_MOTION_CHANNELS,
+	MOTION_LENGTH_FIRST
 };
 
 /* A length property a transition moves: its name, the shorthand that names it too, where the style keeps it, whether it is never negative. */
@@ -94,7 +95,8 @@ static const struct motion_length motion_lengths[] = {
 
 /*
  * The value of one of the properties.  A value of a record owns its functions (a copy), one made from a style or mixed borrows
- * them.  Only the part of the property is read: the functions of transform, the translate property's lengths or the scale's.
+ * them.  Only the part of the property is read: the functions of transform, the translate property's lengths, the scale's or the
+ * opacity.
  */
 struct motion_value {
 	const struct css_transform_op *ops;
@@ -105,6 +107,7 @@ struct motion_value {
 	float scale[3];
 	int own;
 	struct css_length length;
+	float opacity;
 };
 
 /*
@@ -186,7 +189,7 @@ struct motion_item {
 };
 
 /* The names of the properties, in the order of the channels. */
-static const char *const motion_names[MOTION_LENGTH_FIRST] = { "transform", "translate", "scale" };
+static const char *const motion_names[MOTION_LENGTH_FIRST] = { "transform", "translate", "scale", "opacity" };
 
 static const char *
 motion_name(
@@ -296,6 +299,9 @@ motion_get(
 			memcpy(value->scale, style->scale_own, sizeof(value->scale));
 		}
 		break;
+	case MOTION_OPACITY:
+		value->opacity = style->opacity;
+		break;
 	default:
 		memcpy(&value->length, (const char *)style + motion_lengths[channel - MOTION_LENGTH_FIRST].offset, sizeof(value->length));
 		break;
@@ -344,6 +350,9 @@ motion_put(
 			style->transform_own &= ~CSS_OWN_SCALE;
 		}
 		break;
+	case MOTION_OPACITY:
+		style->opacity = value->opacity;
+		break;
 	default:
 		memcpy((char *)style + motion_lengths[channel - MOTION_LENGTH_FIRST].offset, &value->length, sizeof(value->length));
 		break;
@@ -367,6 +376,8 @@ motion_equal(
 		    (memcmp(a->translate, b->translate, sizeof(a->translate)) == 0 && a->translate_z == b->translate_z));
 	case CSS_MOTION_SCALE:
 		return a->own == b->own && (a->own == 0 || memcmp(a->scale, b->scale, sizeof(a->scale)) == 0);
+	case MOTION_OPACITY:
+		return a->opacity == b->opacity;
 	default:
 		return a->length.unit == b->length.unit && a->length.value == b->length.value && a->length.offset == b->length.offset;
 	}
@@ -737,6 +748,10 @@ motion_mix(
 		out->own = a->own | b->own;
 		for (index = 0; index < 3; index++)
 			out->scale[index] = motion_lerp(a->scale[index], b->scale[index], t);
+		break;
+	case MOTION_OPACITY:
+		/* A timing function that goes past its ends does not take the opacity out of 0 to 1. */
+		out->opacity = fminf(1.0f, fmaxf(0.0f, motion_lerp(a->opacity, b->opacity, t)));
 		break;
 	default:
 		out->length = motion_mix_length(&a->length, &b->length, t);
@@ -1669,8 +1684,9 @@ css_motions_animation_elapsed(
 
 /*
  * Tells the table what an element's animation (the index of its name) does to the style the cascade is computing (after
- * css_motions_animation_progress): the channels (a bit for each of transform, translate and scale) it gives a value now, and whether
- * the values its keyframes give change over its time (the page then asks for frames until it ends or is paused).
+ * css_motions_animation_progress): the channels (a bit for each of transform, translate, scale, opacity and the lengths, the bit of a
+ * channel css_motion_channel names) it gives a value now, and whether the values its keyframes give change over its time (the page then
+ * asks for frames until it ends or is paused).
  */
 void
 css_motions_animation_apply(

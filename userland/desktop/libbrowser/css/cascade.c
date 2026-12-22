@@ -461,6 +461,14 @@ struct css_engine {
 	 * mode, which vi and vb follow, is inherited, so it reaches them through their parents).
 	 */
 	int root_moved;
+	/*
+	 * Whether the walk that brings the styles current must visit every element: the engine is new, or something made styles
+	 * stale without telling which elements (all of them dropped or retired, or one that could not be kept).  Otherwise the
+	 * elements that went stale carry a mark on their nodes (dom_changes_mark_restyle), and only those are visited.
+	 */
+	int restyle_whole;
+	/* Whether the engine marks on the nodes the elements whose kept styles go stale (css_engine_set_marks): without, restyle_whole stands always. */
+	int marks;
 	/* The zoom the whole document is under (a frame's zoom: the root starts from it). */
 	float base_zoom;
 	/* The root element's zoom, which rem units are unscaled by. */
@@ -903,8 +911,9 @@ static void cascade_media_env(const struct css_engine *engine, struct css_media_
 static size_t cascade_style_home_in(size_t capacity, const struct dom_element *element);
 static size_t cascade_style_home(const struct css_engine *engine, const struct dom_element *element);
 static void cascade_style_drop(struct css_engine *engine, const struct dom_element *element);
-static int cascade_drop_tree(struct css_engine *engine, const struct dom_node *node, unsigned depth, int drop);
-static void cascade_style_retire(struct css_engine *engine, const struct dom_element *element, int drop);
+static int cascade_drop_tree(struct css_engine *engine, struct dom_node *node, unsigned depth, int drop, int mark);
+static void cascade_style_retire(struct css_engine *engine, struct dom_element *element, int drop);
+static void cascade_style_stale(struct css_engine *engine, const struct dom_element *element);
 static int cascade_name_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
 static unsigned cascade_name_finish(struct css_engine *engine, struct dom_element *element, unsigned bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after, unsigned features);
 static int cascade_attribute_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
@@ -989,6 +998,7 @@ static int cascade_animation_held_key(const struct css_style *style, int propert
 static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
 static int cascade_length_add(const struct css_length *below, struct css_length *length);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
+static int cascade_border_image_gradient_only(const struct css_border_image *kept, const struct css_border_image *image);
 
 /*
  * Whether a script reads a style without the animation filters and tracks
@@ -1015,6 +1025,8 @@ static void cascade_work_release(struct cascade_work *work);
 static const struct css_try_rule *cascade_try_rule(const struct css_engine *engine, const struct vm_string *name, const void *tree);
 static void cascade_anchor(struct css_engine *engine, struct css_style *style, int property, const struct css_anchor_expr *expr);
 static const struct css_grid_areas *cascade_keep_areas(struct css_engine *engine, const struct css_grid_areas *areas);
+static const struct css_quotes *cascade_keep_quotes(struct css_engine *engine, const struct css_quotes *quotes);
+static const struct css_counter_list *cascade_keep_counters(struct css_engine *engine, const struct css_value *value);
 static const struct css_content *cascade_keep_content(struct css_engine *engine, const struct css_content *content);
 static float cascade_font_size(struct css_engine *engine, const struct css_value *value, float parent_size);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
@@ -1167,6 +1179,7 @@ css_engine_create(
 		return ENOMEM;
 	created->home = created;
 	created->heap = heap;
+	created->restyle_whole = 1;
 	created->root_font_size = CASCADE_DEFAULT_FONT_SIZE;
 	created->base_zoom = 1.0f;
 	created->root_zoom = 1.0f;
@@ -1507,6 +1520,22 @@ css_engine_names_generated_attribute(
 	}
 
 	/* No sheet's attr() names it. */
+	return 0;
+}
+
+/* Tells whether a sheet of the author's writes a counter or a quote (the user agent's own do not count). */
+int
+css_engine_orders_content(
+	const struct css_engine *engine)
+{
+	const struct cascade_sheet *entry;
+	size_t sheet;
+
+	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		entry = wb_vector_at(&engine->sheets, sheet);
+		if (entry->sheet->origin != CSS_ORIGIN_USER_AGENT && entry->sheet->orders_content)
+			return 1;
+	}
 	return 0;
 }
 
@@ -2268,7 +2297,7 @@ css_engine_commit(
 		element->anchor_last = 0;
 
 	/*
-	 * A running transition of the element's transform or of a length shows its value now in place of the cascade's.  Not when a
+	 * A running transition of the element's transform, opacity or a length shows its value now in place of the cascade's.  Not when a
 	 * query container's size was not known to this computation: its values are not final and the layout is made again.
 	 */
 	if (!cascade_animation_suppressed && engine->motions != NULL && !record->container_missed) {
@@ -2938,8 +2967,10 @@ css_style_makes_context(
 /*
  * Tells whether two styles of an element (the one kept and the one that
  * takes its place) differ only in what is painted of the element's own box
- * and not in what any box is made of: the background color, the place and
- * size of the background's one layer, the border colors, the outline color
+ * and not in what any box is made of: the background color, the places and
+ * sizes of the background's layers, the gradients of the layers, of the mask
+ * and of the border image that have one in both (the layout reads only
+ * whether there is one; they are drawn of the style each time), the border colors, the outline color
  * and offset, the corner radii, the box shadows and the opacity, the place
  * of a replaced element's content, the text decoration's color, and the custom properties
  * with them (they reach a box only through the properties that use them);
@@ -2959,10 +2990,10 @@ css_style_makes_context(
  * style (one with no box of its own lays the page out).  So are the color
  * and, of an inline svg's picture, the fill and the stroke and what goes with
  * them: the svg's box draws its picture of them, and the page gives the
- * fragments of the lines (which record the color of the text) the new color,
- * or lays out again when it cannot (a marker, an ellipsis, a first line with
- * a style of its own, an anonymous block).  The visibility is not: the lines
- * record it.
+ * fragments of the lines (which record the color of the text), the marker
+ * and the ellipses of a block and of the anonymous blocks in it the new color,
+ * or lays out again when it cannot (a first line with a style of its own,
+ * lines that are a fragment's).  The visibility is not: the lines record it.
  */
 int
 css_style_paint_only(
@@ -3015,6 +3046,14 @@ css_style_paint_only(
 	if (cascade_background_places_only(kept->background_more, style->background_more))
 		mixed.background_more = kept->background_more;
 
+	/* A gradient of the background's first layer, of the mask or of the border image, when both have one (a currentcolor one follows the color): the layout reads only whether there is one. */
+	if (kept->background_gradient != NULL && style->background_gradient != NULL)
+		mixed.background_gradient = kept->background_gradient;
+	if (kept->mask_gradient != NULL && style->mask_gradient != NULL)
+		mixed.mask_gradient = kept->mask_gradient;
+	if (cascade_border_image_gradient_only(kept->border_image, style->border_image))
+		mixed.border_image = kept->border_image;
+
 	/* A transform that changes, when both have one (the box contains the boxes out of the flow inside it either way). */
 	if (!css_style_transform_same(kept, style)) {
 		if (!(kept->transform_set || kept->transform_own != 0) || !(style->transform_set || style->transform_own != 0))
@@ -3033,7 +3072,10 @@ css_style_paint_only(
 	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
 }
 
-/* Whether two lists of background layers, both there, differ at most in the places and sizes of the layers (which only the painter reads). */
+/*
+ * Whether two lists of background layers, both there, differ at most in the places and sizes of the layers and in the
+ * gradients of layers that have one in both (which only the painter reads: the layout reads only whether there is one).
+ */
 static int
 cascade_background_places_only(
 	const struct css_background_more *kept,
@@ -3041,6 +3083,7 @@ cascade_background_places_only(
 {
 	struct css_background_more placed;
 	int list;
+	int slot;
 
 	if (kept == NULL || more == NULL || kept == more)
 		return 0;
@@ -3050,7 +3093,26 @@ cascade_background_places_only(
 	memcpy(placed.position, kept->position, sizeof(placed.position));
 	memcpy(placed.size_keyword, kept->size_keyword, sizeof(placed.size_keyword));
 	memcpy(placed.size, kept->size, sizeof(placed.size));
+	for (slot = 0; slot < CSS_BACKGROUND_LAYERS; slot++) {
+		if (placed.gradient[slot] != NULL && kept->gradient[slot] != NULL)
+			placed.gradient[slot] = kept->gradient[slot];
+	}
 	return memcmp(&placed, kept, sizeof(placed)) == 0;
+}
+
+/* Whether two border images, both there, differ only in their gradients, both there (which only the painter reads). */
+static int
+cascade_border_image_gradient_only(
+	const struct css_border_image *kept,
+	const struct css_border_image *image)
+{
+	struct css_border_image painted;
+
+	if (kept == NULL || image == NULL || kept == image || kept->gradient == NULL || image->gradient == NULL)
+		return 0;
+	painted = *image;
+	painted.gradient = kept->gradient;
+	return memcmp(&painted, kept, sizeof(painted)) == 0;
 }
 
 /*
@@ -3259,8 +3321,10 @@ css_engine_restyle(
 	int error;
 
 	/* Nothing is kept without a table, or while the animations' values are left out. */
-	if (engine->style_capacity == 0 || cascade_animation_suppressed)
+	if (engine->style_capacity == 0 || cascade_animation_suppressed) {
+		engine->restyle_whole = 1;
 		return ENOENT;
+	}
 
 	/* A current style is the one to give. */
 	cached = cascade_style_slot(engine, element);
@@ -3272,13 +3336,51 @@ css_engine_restyle(
 
 	/* Otherwise it is computed now (and kept, when the engine can). */
 	error = css_engine_compute(engine, element, parent, scratch);
-	if (error != 0)
+	if (error != 0) {
+		engine->restyle_whole = 1;
 		return error;
+	}
 	cached = cascade_style_slot(engine, element);
-	if (cached->element == NULL)
+	if (cached->element == NULL) {
+		engine->restyle_whole = 1;
 		return ENOENT;
+	}
 	*style = cached->style;
 	return 0;
+}
+
+/*
+ * Tells whether the walk that brings the styles current must visit every element (and takes the answer: from here on the
+ * elements that go stale are the ones to find, by their marks, until something asks for the whole again).
+ */
+int
+css_engine_restyle_begin(
+	struct css_engine *engine)
+{
+	int whole;
+
+	whole = engine->restyle_whole || !engine->marks;
+	engine->restyle_whole = 0;
+	return whole;
+}
+
+/* Sets whether the engine marks the elements whose kept styles go stale; from when it begins to, the next walk visits every element (nothing was marked before). */
+void
+css_engine_set_marks(
+	struct css_engine *engine,
+	int marks)
+{
+	if (marks && !engine->marks)
+		engine->restyle_whole = 1;
+	engine->marks = marks != 0;
+}
+
+/* The walk that brought the styles current stopped before its end: the next one visits every element. */
+void
+css_engine_restyle_abort(
+	struct css_engine *engine)
+{
+	engine->restyle_whole = 1;
 }
 
 /* Tells how many styles css_engine_restyle found current since the engine was made. */
@@ -3691,6 +3793,7 @@ cascade_compute(
 		style->visibility = parent->visibility;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
+		style->quotes = parent->quotes;
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
 		style->text_stroke_width = parent->text_stroke_width;
 		style->text_fill_color = parent->text_fill_color;
@@ -9063,17 +9166,29 @@ cascade_style_drop(
 static void
 cascade_style_retire(
 	struct css_engine *engine,
-	const struct dom_element *element,
+	struct dom_element *element,
 	int drop)
 {
-	struct cascade_cached *slot;
-
 	/* For good. */
 	if (drop) {
 		cascade_style_drop(engine, element);
 		cascade_before_drop(engine, element);
 		return;
 	}
+
+	/* The walk that brings styles current finds the element by the mark, one with no entry too (it is computed there). */
+	if (engine->marks)
+		dom_changes_mark_restyle(&element->node);
+	cascade_style_stale(engine, element);
+}
+
+/* Marks the style kept for an element stale (to be compared with the one computed next), without marking its node. */
+static void
+cascade_style_stale(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	struct cascade_cached *slot;
 
 	/* Marked, once. */
 	if (engine->style_capacity == 0 || engine->style_count == 0)
@@ -9089,17 +9204,21 @@ cascade_style_retire(
  * Retires the styles kept for a node and for every element below it (the
  * children, and the trees of the shadow roots below them); returns 1 when
  * the tree is too deep to search, which the caller meets by dropping
- * everything.
+ * everything.  mark says that the first element met on the way down is
+ * marked for the walk that brings styles current, with all that is below it
+ * (dom_changes_mark_restyle_tree): the elements below are not marked one by
+ * one.
  */
 static int
 cascade_drop_tree(
 	struct css_engine *engine,
-	const struct dom_node *node,
+	struct dom_node *node,
 	unsigned depth,
-	int drop)
+	int drop,
+	int mark)
 {
-	const struct dom_node *child;
-	const struct dom_element *element;
+	struct dom_node *child;
+	struct dom_element *element;
 
 	/* Too deep: the caller drops every style. */
 	if (depth > CASCADE_DROP_DEPTH)
@@ -9107,13 +9226,20 @@ cascade_drop_tree(
 
 	/* The element's own. */
 	if (node->type == DOM_ELEMENT) {
-		element = (const struct dom_element *)node;
-		cascade_style_retire(engine, element, drop);
+		element = (struct dom_element *)node;
+		if (drop) {
+			cascade_style_retire(engine, element, drop);
+		} else {
+			if (mark && engine->marks)
+				dom_changes_mark_restyle_tree(node);
+			cascade_style_stale(engine, element);
+		}
+		mark = 0;
 
 		/* The tree of its shadow root. */
 		if (element->shadow_root != NULL) {
 			for (child = element->shadow_root->first_child; child != NULL; child = child->next) {
-				if (cascade_drop_tree(engine, child, depth + 1U, drop) != 0)
+				if (cascade_drop_tree(engine, child, depth + 1U, drop, mark) != 0)
 					return 1;
 			}
 		}
@@ -9121,7 +9247,7 @@ cascade_drop_tree(
 
 	/* The children. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		if (cascade_drop_tree(engine, child, depth + 1U, drop) != 0)
+		if (cascade_drop_tree(engine, child, depth + 1U, drop, mark) != 0)
 			return 1;
 	}
 	return 0;
@@ -9146,7 +9272,7 @@ css_engine_invalidate(
 	struct dom_element *element,
 	unsigned scope)
 {
-	const struct dom_node *sibling;
+	struct dom_node *sibling;
 	size_t index;
 	int too_deep;
 	int drop;
@@ -9165,6 +9291,7 @@ css_engine_invalidate(
 			engine->style_table[index].stale = 1;
 			engine->stat_dropped++;
 		}
+		engine->restyle_whole = 1;
 		return;
 	}
 
@@ -9178,7 +9305,7 @@ css_engine_invalidate(
 	/* The element itself, and below it when the scope says. */
 	too_deep = 0;
 	if ((scope & CSS_RESTYLE_SUBTREE) != 0U)
-		too_deep = cascade_drop_tree(engine, &element->node, 0U, drop);
+		too_deep = cascade_drop_tree(engine, &element->node, 0U, drop, 1);
 	else if ((scope & ~CSS_RESTYLE_DROP) == CSS_RESTYLE_NONE)
 		return;
 	else
@@ -9187,7 +9314,7 @@ css_engine_invalidate(
 	/* The following siblings, each with what is below it. */
 	if (!too_deep && (scope & CSS_RESTYLE_SIBLINGS) != 0U) {
 		for (sibling = element->node.next; sibling != NULL && !too_deep; sibling = sibling->next)
-			too_deep = cascade_drop_tree(engine, sibling, 0U, drop);
+			too_deep = cascade_drop_tree(engine, sibling, 0U, drop, 1);
 	}
 
 	/* A tree too deep to search: every style is dropped instead. */
@@ -10622,14 +10749,18 @@ cascade_style_keep(
 	/* Grows the table when adding would fill more than half of it. */
 	if ((engine->style_count + 1U) * 2U > engine->style_capacity) {
 		error = cascade_style_grow(engine);
-		if (error != 0)
+		if (error != 0) {
+			engine->restyle_whole = 1;
 			return;
+		}
 	}
 
 	/* The copy. */
 	copy = malloc(sizeof(*copy));
-	if (copy == NULL)
+	if (copy == NULL) {
+		engine->restyle_whole = 1;
 		return;
+	}
 	*copy = *style;
 
 	/* Its slot (an element kept already keeps its first copy). */
@@ -10697,6 +10828,9 @@ cascade_style_forget(
 
 	/* The styles the entries of the shared styles stand for, and the tokens, go with them. */
 	engine->share_epoch++;
+
+	/* Nothing is kept for any element: the walk that brings styles current visits them all. */
+	engine->restyle_whole = 1;
 
 	/* The first time since the last layout, with someone told of the changes: the styles move aside, for what they change from. */
 	if (engine->restyling != NULL && engine->before_table == NULL && engine->style_count != 0) {
@@ -12325,6 +12459,7 @@ cascade_apply(
 		    property == CSS_PROP_BORDER_COLLAPSE ||
 		    property == CSS_PROP_CAPTION_SIDE ||
 		    property == CSS_PROP_LIST_STYLE_TYPE ||
+		    property == CSS_PROP_QUOTES ||
 		    property == CSS_PROP_LIST_STYLE_POSITION)
 			inherited = 1;
 
@@ -13139,6 +13274,21 @@ cascade_apply(
 
 		/* The content is set. */
 		break;
+	case CSS_PROP_QUOTES:
+		/* auto is NULL; none is a list without strings. */
+		style->quotes = NULL;
+		if (value->kind == CSS_VALUE_QUOTES && value->quotes != NULL)
+			style->quotes = cascade_keep_quotes(engine, value->quotes);
+		break;
+	case CSS_PROP_COUNTER_RESET:
+		style->counter_reset = cascade_keep_counters(engine, value);
+		break;
+	case CSS_PROP_COUNTER_INCREMENT:
+		style->counter_increment = cascade_keep_counters(engine, value);
+		break;
+	case CSS_PROP_COUNTER_SET:
+		style->counter_set = cascade_keep_counters(engine, value);
+		break;
 	default:
 		break;
 	}
@@ -13197,6 +13347,18 @@ cascade_inherit(
 	case CSS_PROP_CONTENT:
 		style->content_kind = parent->content_kind;
 		style->content = parent->content;
+		break;
+	case CSS_PROP_QUOTES:
+		style->quotes = parent->quotes;
+		break;
+	case CSS_PROP_COUNTER_RESET:
+		style->counter_reset = parent->counter_reset;
+		break;
+	case CSS_PROP_COUNTER_INCREMENT:
+		style->counter_increment = parent->counter_increment;
+		break;
+	case CSS_PROP_COUNTER_SET:
+		style->counter_set = parent->counter_set;
 		break;
 	case CSS_PROP_FLEX_DIRECTION:
 		style->flex_direction = parent->flex_direction;
@@ -14388,8 +14550,11 @@ cascade_animation_composite(
 	return composite;
 }
 
-/* Applies an @keyframes rule's opacity at a progress, mixed between the keyframes around it (the style's own value for a missing end). */
-static void
+/*
+ * Applies an @keyframes rule's opacity at a progress, mixed between the keyframes around it (the style's own value for a missing end).
+ * Returns whether a keyframe gave the opacity (the style's own value is left when none does).
+ */
+static int
 cascade_animation_opacity(
 	struct css_engine *engine,
 	struct css_style *style,
@@ -14408,7 +14573,9 @@ cascade_animation_opacity(
 	float share;
 	size_t index;
 	size_t declaration;
+	int given;
 
+	given = 0;
 	from = style->opacity;
 	to = style->opacity;
 	from_offset = 0.0f;
@@ -14419,6 +14586,7 @@ cascade_animation_opacity(
 		for (declaration = 0; declaration < frame->declaration_count; declaration++) {
 			if (frame->declarations[declaration].property != CSS_PROP_OPACITY || cascade_animation_held(engine, style, CSS_PROP_OPACITY))
 				continue;
+			given = 1;
 			*scratch = *style;
 			cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
 			if (cascade_animation_composite(animation, frame) != 0)
@@ -14441,6 +14609,7 @@ cascade_animation_opacity(
 		style->opacity = 0.0f;
 	if (style->opacity > 1.0f)
 		style->opacity = 1.0f;
+	return given;
 }
 
 /* The motion channel (transform, translate or scale) an @keyframes declaration's property belongs to; -1 for any other. */
@@ -14741,10 +14910,79 @@ cascade_animation_paints(
 	return 0;
 }
 
+/* The length properties the motions' table has a transition channel for, by the names it knows them. */
+static const struct {
+	int property;
+	const char *name;
+} cascade_motion_lengths[] = {
+	{ CSS_PROP_WIDTH, "width" },
+	{ CSS_PROP_HEIGHT, "height" },
+	{ CSS_PROP_MIN_WIDTH, "min-width" },
+	{ CSS_PROP_MAX_WIDTH, "max-width" },
+	{ CSS_PROP_MIN_HEIGHT, "min-height" },
+	{ CSS_PROP_MAX_HEIGHT, "max-height" },
+	{ CSS_PROP_MARGIN_TOP, "margin-top" },
+	{ CSS_PROP_MARGIN_RIGHT, "margin-right" },
+	{ CSS_PROP_MARGIN_BOTTOM, "margin-bottom" },
+	{ CSS_PROP_MARGIN_LEFT, "margin-left" },
+	{ CSS_PROP_PADDING_TOP, "padding-top" },
+	{ CSS_PROP_PADDING_RIGHT, "padding-right" },
+	{ CSS_PROP_PADDING_BOTTOM, "padding-bottom" },
+	{ CSS_PROP_PADDING_LEFT, "padding-left" },
+	{ CSS_PROP_TOP, "top" },
+	{ CSS_PROP_RIGHT, "right" },
+	{ CSS_PROP_BOTTOM, "bottom" },
+	{ CSS_PROP_LEFT, "left" }
+};
+
+/*
+ * The bits of css_motions_animation_apply's masks for the channels an @keyframes rule gives (a logical property by its physical side)
+ * that the clock does not mark: the lengths, which the cascade mixes after the clock, and the opacity, transform, translate and scale an
+ * !important declaration holds, which the animation leaves.  A transition neither follows them nor starts on them while it has an effect.
+ */
+static int
+cascade_animation_given_mask(
+	const struct css_engine *engine,
+	const struct css_style *style,
+	const struct css_keyframes_rule *rule)
+{
+	size_t index;
+	size_t declaration;
+	size_t at;
+	int property;
+	int channel;
+	int mask;
+
+	mask = 0;
+	for (index = 0; index < rule->frame_count; index++) {
+		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
+			property = cascade_margin_property(rule->frames[index].declarations[declaration].property, style->writing_mode,
+			    style->direction, style->writing_sideways);
+			if (property == CSS_PROP_OPACITY || cascade_animation_channel_of(property) >= 0) {
+				if (!cascade_animation_held(engine, style, property))
+					continue;
+				mask |= property == CSS_PROP_OPACITY ? CSS_MOTION_OPACITY_MASK : 1 << cascade_animation_channel_of(property);
+				continue;
+			}
+			for (at = 0; at < sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]); at++) {
+				if (cascade_motion_lengths[at].property == property)
+					break;
+			}
+			if (at == sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]))
+				continue;
+			channel = css_motion_channel(cascade_motion_lengths[at].name);
+			if (channel >= 0)
+				mask |= 1 << channel;
+		}
+	}
+	return mask;
+}
+
 /*
  * Applies the opacity and the transform, translate and scale an @keyframes animation (the index of its name) gives by the page's
  * clock (the table of the element's motions keeps when the animation began), and tells the table whether the page is to go on asking
  * for frames.  *got gets whether the animation has an effect now and *progress where it is (for the properties the caller mixes).
+ * The lengths it gives are marked to the table too, which the caller mixes, and the channels an !important declaration holds.
  * Returns 0, changing nothing, when it could not (no memory).
  */
 static int
@@ -14784,8 +15022,10 @@ cascade_animation_clocked(
 			mask |= 1 << channel;
 		moves |= more;
 	}
+	if (*got && cascade_animation_opacity(engine, style, parent, rule, animation, scratch, *progress))
+		mask |= CSS_MOTION_OPACITY_MASK;
 	if (*got)
-		cascade_animation_opacity(engine, style, parent, rule, animation, scratch, *progress);
+		mask |= cascade_animation_given_mask(engine, style, rule);
 	css_motions_animation_apply(engine->motions, element, index, mask, moves);
 	free(work);
 	return 1;
@@ -14840,6 +15080,10 @@ cascade_animation_group(
 	case CSS_PROP_DIRECTION:
 	case CSS_PROP_WRITING_MODE:
 	case CSS_PROP_CONTENT:
+	case CSS_PROP_QUOTES:
+	case CSS_PROP_COUNTER_RESET:
+	case CSS_PROP_COUNTER_INCREMENT:
+	case CSS_PROP_COUNTER_SET:
 	case CSS_PROP_TEXT_ORIENTATION:
 	case CSS_PROP_ZOOM:
 	case CSS_PROP_VIEW_TRANSITION_NAME:
@@ -15919,7 +16163,7 @@ cascade_animation_one(
 	if (!clocked) {
 		got = cascade_animation_settled(animation, &progress);
 		if (got)
-			cascade_animation_opacity(engine, style, parent, rule, animation, scratch, progress);
+			(void)cascade_animation_opacity(engine, style, parent, rule, animation, scratch, progress);
 	}
 
 	/* The filters and tracks only of an animation with an effect now. */
@@ -17989,6 +18233,45 @@ cascade_keep_content(
 	return cascade_keep(engine, &made, sizeof(made));
 }
 
+/* Keeps a quotes value in the engine's arena (one copy of each distinct value); NULL when there is no memory. */
+static const struct css_quotes *
+cascade_keep_quotes(
+	struct css_engine *engine,
+	const struct css_quotes *quotes)
+{
+	struct css_quotes made;
+	size_t index;
+
+	/* Rebuilt field by field so the bytes compared for a copy kept before hold no padding. */
+	memset(&made, 0, sizeof(made));
+	made.count = quotes->count > CSS_QUOTE_STRINGS ? CSS_QUOTE_STRINGS : quotes->count;
+	for (index = 0; index < made.count; index++)
+		made.strings[index] = quotes->strings[index];
+	return cascade_keep(engine, &made, sizeof(made));
+}
+
+/* Keeps the counter list of a declared value (NULL for none) in the engine's arena (one copy of each distinct list). */
+static const struct css_counter_list *
+cascade_keep_counters(
+	struct css_engine *engine,
+	const struct css_value *value)
+{
+	struct css_counter_list made;
+	size_t index;
+
+	if (value->kind != CSS_VALUE_COUNTERS || value->counters == NULL || value->counters->count == 0)
+		return NULL;
+
+	/* Rebuilt field by field so the bytes compared for a copy kept before hold no padding. */
+	memset(&made, 0, sizeof(made));
+	made.count = value->counters->count > CSS_COUNTER_OPS ? CSS_COUNTER_OPS : value->counters->count;
+	for (index = 0; index < made.count; index++) {
+		made.ops[index].name = value->counters->ops[index].name;
+		made.ops[index].value = value->counters->ops[index].value;
+	}
+	return cascade_keep(engine, &made, sizeof(made));
+}
+
 /* Keeps a grid-template-areas value in the engine's arena (one copy of each distinct value); NULL when there is no memory. */
 static const struct css_grid_areas *
 cascade_keep_areas(
@@ -18724,19 +19007,23 @@ cascade_children_retire(
 	if (engine->style_count == 0)
 		return;
 
-	/* Retires what the element's own children kept. */
+	/* Retires what the element's own children kept (their marks are set at once: where they go is looked up once). */
+	if (engine->marks)
+		dom_changes_mark_restyle_children(&element->node);
 	for (child = element->node.first_child; child != NULL; child = child->next) {
 		/* Only an element has a style of its own. */
 		if (child->type == DOM_ELEMENT)
-			cascade_style_retire(engine, (struct dom_element *)child, 0);
+			cascade_style_stale(engine, (struct dom_element *)child);
 	}
 
 	/* Retires what the children of its shadow tree kept, which inherit from the host. */
 	if (element->shadow_root != NULL) {
+		if (engine->marks)
+			dom_changes_mark_restyle_children(element->shadow_root);
 		for (child = element->shadow_root->first_child; child != NULL; child = child->next) {
 			/* Only an element has a style of its own. */
 			if (child->type == DOM_ELEMENT)
-				cascade_style_retire(engine, (struct dom_element *)child, 0);
+				cascade_style_stale(engine, (struct dom_element *)child);
 		}
 	}
 
@@ -18749,10 +19036,12 @@ cascade_children_retire(
 		return;
 
 	/* Retires what the host's children kept. */
+	if (engine->marks)
+		dom_changes_mark_restyle_children(&host->node);
 	for (child = host->node.first_child; child != NULL; child = child->next) {
 		/* Only an element has a style of its own. */
 		if (child->type == DOM_ELEMENT)
-			cascade_style_retire(engine, (struct dom_element *)child, 0);
+			cascade_style_stale(engine, (struct dom_element *)child);
 	}
 }
 
@@ -18770,6 +19059,7 @@ cascade_retire_others(
 		engine->style_table[index].stale = 1;
 		engine->stat_dropped++;
 	}
+	engine->restyle_whole = 1;
 }
 
 /* Tells whether an element can match a compound before or after a change of its class (or id): the classes that changed (or the id) are taken to match, and so is everything but tags, ids, classes and attributes. */

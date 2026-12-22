@@ -1759,8 +1759,11 @@ int fe_builtin_parse_attributes(struct fe_ctx *ctx, struct fe_attrs *attrs);
 
 /*
  * Reads the arguments of a GNU attribute whose name was read and adds it to attrs: 1, or 0 when it has no effect.
+ *
+ * shown is the name the diagnostics give the attribute (prefix::name in the
+ * standard syntax); NULL gives the name as spelling has it.
  */
-int fe_builtin_parse_named_attribute(struct fe_ctx *ctx, const struct zc_loc *loc, const char *spelling, size_t length, struct fe_attrs *attrs);
+int fe_builtin_parse_named_attribute(struct fe_ctx *ctx, const struct zc_loc *loc, const char *spelling, size_t length, const char *shown, struct fe_attrs *attrs);
 
 /*
  * Applies packed and aligned attributes to a tag.
@@ -1882,7 +1885,10 @@ int fe_attr_at_start(struct fe_ctx *ctx);
  * clause is a balanced token sequence of (), [] and {} pairs.  The seven
  * standard attributes, also spelled __name__, get their kind; another name
  * without a prefix is FE_ATTR_UNKNOWN and warns "unknown attribute 'name'
- * ignored" once for that attribute (whatever -Wall says); a prefixed one is
+ * ignored" once for that attribute (whatever -Wall says).  gnu::name and
+ * __gnu__::name are read as __attribute__((name)) into FE_ATTR_GNU, except
+ * that gnu::fallthrough is the standard attribute and a name that has no
+ * effect is FE_ATTR_PREFIXED; another prefixed one is
  * FE_ATTR_PREFIXED and is not diagnosed.  The argument clause of deprecated
  * and nodiscard must be ( string-literal ) and is kept in message; any
  * other clause of theirs is an error, and so is any clause of fallthrough,

@@ -314,6 +314,9 @@ struct dom_node {
 	uint32_t flags;	/* DOM_NODE_* */
 	/* What changed under the node since the style and layout last read it (DOM_CHANGED_*, change.c). */
 	uint32_t change;
+	/* How many children have style bits, and how many have layout or paint bits (change.c); DOM_CHANGED_UNCOUNTED: too many to count. */
+	uint16_t changed_style;
+	uint16_t changed_layout;
 	struct dom_document *document;
 	struct dom_node *parent;
 	struct dom_node *first_child;
@@ -935,9 +938,17 @@ struct dom_element *dom_fragment_host(const struct dom_node *node);
 /* The element's style came out different only in what is painted of its box: the box may stand, with the new values (and the bit below it). */
 #define DOM_CHANGED_PAINT		0x40U
 #define DOM_CHANGED_PAINT_BELOW		0x80U
+/* The element's kept style is stale or not kept yet: the walk that brings styles current computes it (it is not a style bit: the style pass leaves it). The BELOW bit says there is one below. */
+#define DOM_CHANGED_RESTYLE		0x100U
+#define DOM_CHANGED_RESTYLE_BELOW	0x200U
+/* Every element below the node may have a stale kept style without a mark of its own: the walk goes to all of them (the node itself may be current before the walk, a style read earlier having computed it, so what is computed on the way down is not enough to reach them). */
+#define DOM_CHANGED_RESTYLE_SUBTREE	0x400U
 
 /* The bits a style pass takes (and the ones that mean a node itself needs its style computed again). */
 #define DOM_CHANGED_STYLE_BITS		(DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS)
+
+/* A node's count of children with bits that went past what it holds: the children are all looked at. */
+#define DOM_CHANGED_UNCOUNTED		0xFFFFU
 
 /* How many changes a document records before it stops telling them apart and asks for a full style and layout. */
 #define DOM_CHANGE_LIMIT		10000U
@@ -1010,6 +1021,15 @@ void dom_changes_clear_layout(struct dom_document *document);
 void dom_changes_mark_layout(struct dom_node *node);
 /* Marks an element whose style came out different only in what is painted of its box; one the mark cannot tell of (in a shadow tree or an SVG element) is marked for a new layout. */
 void dom_changes_mark_paint(struct dom_node *node);
+/* Marks an element whose kept style went stale (or was never kept) for the walk that brings styles current, and every ancestor up to the root (through the host of a shadow tree it is in). */
+void dom_changes_mark_restyle(struct dom_node *node);
+/* Marks an element whose kept style went stale with every element below it (the elements below are not marked one by one). */
+void dom_changes_mark_restyle_tree(struct dom_node *node);
+/* Marks the element children of a node (an element, a shadow root, or a shadow host's light tree), and the ancestors above them once. */
+void dom_changes_mark_restyle_children(struct dom_node *node);
+/* Counts a child just linked under its parent in the parent's counts of children with bits, or takes one about to be unlinked out of them (change.c). */
+void dom_changes_linked(struct dom_node *child);
+void dom_changes_unlinking(struct dom_node *child);
 
 /* Shadow trees (shadow.c). */
 struct dom_shadow_root *dom_shadow_attach(struct dom_element *host, int closed, int delegates_focus);

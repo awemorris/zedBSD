@@ -633,8 +633,10 @@ struct ghci_vk_command_pool {
  * baked_epoch the session's bake_epoch when they were made: once an
  * object goes the packets may name what it held, and the buffer's
  * submissions convert it again.  waits_in_pass says that the conversion
- * at its end met a wait for events inside a render pass (a held wait
- * holds the whole pass, so the processor clears none of its attachments).
+ * at its end met a wait for events inside a render pass, or an execute
+ * of secondary buffers inside one, which may be recorded again with a
+ * wait (a held wait holds the whole pass, so the processor clears none
+ * of its attachments).
  */
 struct ghci_vk_command_buffer {
 	uint64_t pool;

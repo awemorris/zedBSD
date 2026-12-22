@@ -1323,7 +1323,8 @@ test_decl_member_packed(void)
  * typedefs and objects, which mean what the same names mean in __attribute__.
  *
  * Values referenced: every expected number is what GCC 14 and clang 19 give for
- * the same declarations on x86_64; a false check is an array of size -1.
+ * the same declarations on x86_64, except the size of N, which is GCC's (clang
+ * gives 5); a false check is an array of size -1.
  */
 static void
 test_decl_member_gnu_attr(void)
@@ -1340,7 +1341,11 @@ test_decl_member_gnu_attr(void)
 		"struct J { char c; [[gnu::packed, gnu::aligned(2)]] int x; };\n"
 		"typedef int T8 [[gnu::aligned(8)]];\n"
 		"struct L { char c; T8 x; };\n"
-		"enum [[gnu::packed]] P { P0 };\n";
+		"enum [[gnu::packed]] P { P0 };\n"
+		"struct [[gnu::aligned(16)]] M;\n"
+		"struct M { int a; };\n"
+		"struct [[gnu::packed]] N;\n"
+		"struct N { char c; int x; };\n";
 	static const char *const conditions[] = {
 		"__builtin_offsetof(struct A, x) == 1 && sizeof(struct A) == 5 && _Alignof(struct A) == 1",
 		"__builtin_offsetof(struct B, x) == 1 && sizeof(struct B) == 5",
@@ -1351,7 +1356,9 @@ test_decl_member_gnu_attr(void)
 		"__builtin_offsetof(struct I, x) == 16 && sizeof(struct I) == 32 && _Alignof(struct I) == 16",
 		"__builtin_offsetof(struct J, x) == 2 && sizeof(struct J) == 6 && _Alignof(struct J) == 2",
 		"__builtin_offsetof(struct L, x) == 8 && sizeof(struct L) == 16 && _Alignof(struct L) == 8",
-		"sizeof(enum P) == 1"
+		"sizeof(enum P) == 1",
+		"_Alignof(struct M) == 16 && sizeof(struct M) == 16",
+		"sizeof(struct N) == 8 && _Alignof(struct N) == 4"
 	};
 	struct fe_test_unit unit;
 	char source[2048];
