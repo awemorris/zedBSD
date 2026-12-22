@@ -255,15 +255,18 @@ flex_memo_context(
 	layout_unit room)
 {
 	uint64_t context;
+	layout_unit height;
 	int free_widths;
 
+	/* An indefinite containing height is never read, so its stale value must not split the records. */
+	height = tree->containing_height_definite ? tree->containing_height : 0;
 	context = FLEX_MEMO_SEED;
 	context = flex_hash(context, &shrink, sizeof(shrink));
 	context = flex_hash(context, &room, sizeof(room));
 	context = flex_hash(context, &tree->measuring, sizeof(tree->measuring));
 	context = flex_hash(context, &tree->narrowest, sizeof(tree->narrowest));
 	context = flex_hash(context, &tree->narrowest_level, sizeof(tree->narrowest_level));
-	context = flex_hash(context, &tree->containing_height, sizeof(tree->containing_height));
+	context = flex_hash(context, &height, sizeof(height));
 	context = flex_hash(context, &tree->containing_height_definite, sizeof(tree->containing_height_definite));
 	context = flex_hash(context, &child->table_wrapper_height, sizeof(child->table_wrapper_height));
 	context = flex_hash(context, &child->grid_orthogonal, sizeof(child->grid_orthogonal));
