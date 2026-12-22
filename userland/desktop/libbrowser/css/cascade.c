@@ -2072,6 +2072,8 @@ cascade_compute(
 		style->underline = parent->underline;
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
 		style->text_stroke_width = parent->text_stroke_width;
+		style->text_fill_color = parent->text_fill_color;
+		style->text_fill_set = parent->text_fill_set;
 		style->text_shadow = parent->text_shadow;
 		style->text_shadow_set = parent->text_shadow_set;
 		style->custom = parent->custom;
@@ -8750,6 +8752,7 @@ cascade_apply(
 		    property == CSS_PROP_WORD_BREAK ||
 		    property == CSS_PROP_OVERFLOW_WRAP ||
 		    property == CSS_PROP_TEXT_SHADOW ||
+		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
@@ -9478,6 +9481,11 @@ cascade_apply(
 	case CSS_PROP_TEXT_STROKE_WIDTH:
 		style->text_stroke_width = cascade_length(engine, value, style->font_size).value;
 		break;
+	case CSS_PROP_TEXT_FILL_COLOR:
+		/* currentcolor stays a keyword (inherited as one): the glyphs then take the color. */
+		style->text_fill_set = value->color != CSS_CURRENT_COLOR;
+		style->text_fill_color = value->color;
+		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = value->keyword;
 		break;
@@ -9688,6 +9696,10 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_STROKE_WIDTH:
 		style->text_stroke_width = parent->text_stroke_width;
+		break;
+	case CSS_PROP_TEXT_FILL_COLOR:
+		style->text_fill_color = parent->text_fill_color;
+		style->text_fill_set = parent->text_fill_set;
 		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = parent->outline_style;

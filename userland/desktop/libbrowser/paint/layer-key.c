@@ -230,6 +230,20 @@ key_item(
 		}
 		if (item->glyph_count != 0)
 			*text = 1;
+
+		/* Glyphs that show an image: which picture, whether its pixels are there, and its tile. */
+		image = item->image;
+		if (image != NULL) {
+			hash = key_word(hash, (uint32_t)image->serial);
+			hash = key_word(hash, (uint32_t)(image->serial >> 32));
+			hash = key_word(hash, (uint32_t)image->width);
+			hash = key_word(hash, (uint32_t)image->height);
+			hash = key_word(hash, image->pixels != NULL ? 1U : 0U);
+			hash = key_word(hash, (uint32_t)item->fill_x);
+			hash = key_word(hash, (uint32_t)item->fill_y);
+			hash = key_word(hash, (uint32_t)item->fill_width);
+			hash = key_word(hash, (uint32_t)item->fill_height);
+		}
 		return hash;
 	}
 

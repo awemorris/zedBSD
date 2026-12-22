@@ -2779,7 +2779,16 @@ software_text(
 	const struct paint_clip *clip)
 {
 	struct text_glyph glyph;
+	const struct img_bitmap *fill;
 	float coverage;
+	float fill_x;
+	float fill_y;
+	float fill_right;
+	float fill_bottom;
+	float scale_x;
+	float scale_y;
+	uint32_t color;
+	uint32_t fade;
 	int baseline;
 	int origin_x;
 	int origin_y;
@@ -2789,11 +2798,31 @@ software_text(
 	int row;
 	int pixel_x;
 	int pixel_y;
+	int u;
+	int v;
 	size_t index;
 	int error;
 
 	/* The baseline, on a whole pixel. */
 	baseline = (int)floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+
+	/* Glyphs that show an image: its tile's place on whole pixels and its texels to a pixel, as an image's are found. */
+	fill = item->image;
+	fill_x = 0.0f;
+	fill_y = 0.0f;
+	scale_x = 0.0f;
+	scale_y = 0.0f;
+	fade = item->color >> 24;
+	if (fill != NULL) {
+		if (fill->pixels == NULL || fill->width <= 0 || fill->height <= 0)
+			return 0;
+		fill_x = floorf(layout_to_px(item->x + item->fill_x) + 0.5f);
+		fill_y = floorf(layout_to_px(item->y - scroll_y + item->fill_y) + 0.5f);
+		fill_right = floorf(layout_to_px(item->x + item->fill_x + item->fill_width) + 0.5f);
+		fill_bottom = floorf(layout_to_px(item->y - scroll_y + item->fill_y + item->fill_height) + 0.5f);
+		scale_x = fill_right > fill_x ? (float)fill->width / (fill_right - fill_x) : 0.0f;
+		scale_y = fill_bottom > fill_y ? (float)fill->height / (fill_bottom - fill_y) : 0.0f;
+	}
 
 	/* Each glyph's box first; the coverage bitmap is drawn only for a glyph that reaches the clip. */
 	for (index = 0; index < item->glyph_count; index++) {
@@ -2855,8 +2884,21 @@ software_text(
 				coverage = (float)glyph.bitmap[(size_t)row * (size_t)glyph.width + (size_t)column] / 255.0f;
 				if (coverage > 0.0f && clip->round_count > 0)
 					coverage *= paint_clip_cover(clip, pixel_x, pixel_y);
-				if (coverage > 0.0f)
-					software_blend(bitmap, pixel_x, pixel_y, item->color, coverage, 1);
+				if (coverage <= 0.0f)
+					continue;
+
+				/* The color, or the texel of the tiles under the pixel's centre (one before the first tile is the first's) faded by the item's alpha. */
+				color = item->color;
+				if (fill != NULL) {
+					u = (int)floorf(((float)pixel_x + 0.5f - fill_x) * scale_x);
+					v = (int)floorf(((float)pixel_y + 0.5f - fill_y) * scale_y);
+					u = u < 0 ? 0 : u % fill->width;
+					v = v < 0 ? 0 : v % fill->height;
+					color = fill->pixels[(size_t)v * (size_t)fill->width + (size_t)u];
+					if (fade != 255U)
+						color = (color & 0x00ffffffU) | ((((color >> 24) * fade + 127U) / 255U) << 24);
+				}
+				software_blend(bitmap, pixel_x, pixel_y, color, coverage, 1);
 			}
 		}
 	}
