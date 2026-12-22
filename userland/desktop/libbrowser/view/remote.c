@@ -3560,6 +3560,9 @@ remote_show(
 	/* Its rounds of timers end early when an entry waits in its inbox (an input, a message), or for its animation frames and its changes. */
 	page_set_yield(made, remote_yield, remote);
 
+	/* Work its own threads are done with (a decoded picture) wakes this frame's thread, which the loader's own client is not. */
+	page_set_wake(made, remote_notify, remote);
+
 	/* Its animation frames wait for the presents of the view's drawing; the drawing is ready for its first frame. */
 	page_set_frames_presented(made, 1);
 	remote->presents_seen = remote_presents(remote);

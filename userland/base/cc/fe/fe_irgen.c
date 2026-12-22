@@ -294,9 +294,10 @@ fe_irgen_string(
  * Defines a static object: its module symbol, size, alignment and initial bytes.
  *
  * With no initializer the object is zero, which the data records as an empty
- * image.  The alignment is the type's, raised by an alignment attribute and,
- * on x86_64, to 16 for an array of 16 bytes or more, as the psABI asks of an
- * array variable.  The object is read only when its type is const and no
+ * image.  The alignment is the type's preferred one (on i386, 8 for double,
+ * long long and their arrays and complex types, as GCC places them), raised
+ * by an alignment attribute and, on x86_64, to 16 for an array of 16 bytes or
+ * more, as the psABI asks of an array variable.  The object is read only when its type is const and no
  * pointer in it needs a relocation.  Returns 0, or -1 after a diagnostic.
  */
 int
@@ -333,8 +334,8 @@ fe_irgen_object(
 	if (ctx->diag->error_count != errors_before)
 		return -1;
 
-	/* The strictest alignment any rule asks for. */
-	align = fe_type_align(ctx, type);
+	/* The strictest alignment any rule asks for, from the preferred one of the type (8 for double and long long on i386, which __alignof__ reports). */
+	align = fe_type_preferred_align(ctx, type);
 	if (entity->alignas > align)
 		align = entity->alignas;
 
@@ -441,6 +442,8 @@ fe_irgen_function(
 	gen.func->ret_ext = ext_of(ctx, return_type);
 	gen.func->calls_alloca = function->calls_alloca;
 	gen.func->calls_returns_twice = function->calls_returns_twice;
+	if (FE_FUNC_IS_MS(info))
+		gen.func->call_conv = IR_CC_MS_X64;
 
 	/* The inlining attributes may sit on any declaration of the function; noinline wins over always_inline, and inline asks for a larger size. */
 	entity = symbol->entity;
@@ -3341,6 +3344,9 @@ gen_call(
 	call->fixed_count = expr->arg_count;
 	call->variadic = 0;
 	call->unprototyped = 1;
+	if (FE_FUNC_IS_MS(info))
+		call->call_conv = IR_CC_MS_X64;
+
 	if (info != NULL && info->prototyped != 0) {
 		call->unprototyped = 0;
 		if (info->variadic != 0) {

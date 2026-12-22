@@ -37,6 +37,7 @@ static void as_ctx_init(struct as_ctx *ctx, const struct zc_target *target, cons
 static void as_ctx_free(struct as_ctx *ctx);
 static int as_process_text(struct as_ctx *ctx, const char *source_name, const char *text, size_t length);
 static int as_assemble_run(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag);
+static int as_run_pass(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag, struct as_relax_state *relax, int final);
 static int as_line_marker(struct as_ctx *ctx, const char *line, size_t length);
 static size_t as_strip_comment(const struct as_ctx *ctx, const char *line, size_t length);
 static int as_split_statements(struct as_ctx *ctx, const char *line, size_t length);
@@ -309,6 +310,69 @@ as_current_section(
 }
 
 /*
+ * Tells whether this relax item is written in its short form in this pass.
+ */
+int
+as_relax_item(
+	struct as_ctx *ctx,
+	const struct as_relax_request *request)
+{
+	struct as_relax_state *state;
+	struct as_relax_item_state *item;
+	struct as_relax_seen *seen;
+	size_t index;
+	int pass_failed;
+
+	/* Only a CPU that said may_relax is assembled in passes, and only then are there decisions to ask. */
+	state = ctx->relax;
+	if (state == NULL)
+		zc_internal_error(__FILE__, __LINE__, "relax item in a target without may_relax");
+
+	/* A statement that failed asked for no items, so the items after the first error of the pass may be numbered one off: remembers where it was. */
+	pass_failed = (ctx->diag->error_count != ctx->errors_before);
+	if (pass_failed && !ctx->relax_error_seen) {
+		ctx->relax_error_seen = 1;
+		ctx->relax_error_cursor = ctx->relax_cursor;
+	}
+
+	/* Remembers the question for the check at the end of the pass, when the labels have their places. */
+	seen = zc_vec_push(&ctx->relax_seen);
+	seen->request = *request;
+	seen->section = ctx->current;
+	seen->start = as_offset(ctx);
+	seen->loc = ctx->loc;
+
+	/* The items are numbered in the order they are asked, which is the order of the text in every pass. */
+	index = ctx->relax_cursor;
+	ctx->relax_cursor++;
+
+	/* An item of an earlier pass keeps its answer, and a long one is never short again. */
+	if (index < state->items.count) {
+		item = zc_vec_at(&state->items, index);
+		if (item->kind != request->kind) {
+			if (!state->had_errors && !pass_failed)
+				zc_internal_error(__FILE__, __LINE__, "the kind of a relax item changed between passes");
+			item->kind = request->kind;
+		}
+		if (item->long_form)
+			return 0;
+		return 1;
+	}
+
+	/* The first pass meets every item for the first time, and a pass that failed may have met more than before: each new item starts short. */
+	if (!state->items_known || state->had_errors || pass_failed) {
+		item = zc_vec_push(&state->items);
+		item->kind = request->kind;
+		item->long_form = 0;
+		return 1;
+	}
+
+	/* A later pass met more items than the first: the text did not assemble the same way twice. */
+	zc_internal_error(__FILE__, __LINE__, "the number of relax items changed between passes");
+	return 1;
+}
+
+/*
  * Target state such as riscv64 rvc/relax.
  */
 void
@@ -394,6 +458,7 @@ as_ctx_init(
 	zc_hash_init(&ctx->symbol_index);
 	zc_vec_init(&ctx->numeric_labels, sizeof(struct as_numeric_label));
 	zc_vec_init(&ctx->fixups, sizeof(struct as_pending_fixup));
+	zc_vec_init(&ctx->relax_seen, sizeof(struct as_relax_seen));
 
 	/* The object carries the target's header flags. */
 	obj->elf_flags = target->elf_flags;
@@ -421,6 +486,69 @@ as_assemble_run(
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
+	struct as_relax_state relax;
+	struct zc_obj scratch;
+	struct zc_diag muted;
+	size_t passes;
+	int status;
+
+	/* A CPU whose instructions have one length is assembled in one pass, straight into the object. */
+	if (!ops->may_relax) {
+		status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, obj, diag, NULL, 1);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* Any other CPU is assembled in trial passes with every relax item short, each into a scratch object with a muted sink, until the choices stop changing. */
+	memset(&relax, 0, sizeof(relax));
+	zc_vec_init(&relax.items, sizeof(struct as_relax_item_state));
+	passes = 0;
+	while (1) {
+		passes++;
+		zc_obj_init(&scratch, target);
+		zc_diag_init(&muted, diag->program, diag->stream);
+		muted.muted = 1;
+		muted.warnings_are_errors = diag->warnings_are_errors;
+		muted.warnings_suppressed = diag->warnings_suppressed;
+		relax.changed = 0;
+		as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, &scratch, &muted, &relax, 0);
+		zc_obj_free(&scratch);
+
+		/* The choices that stood still are the answer. */
+		if (!relax.changed)
+			break;
+
+		/* Every pass that changes something makes an item long for good, so the passes cannot go on beyond the items. */
+		if (passes >= relax.items.count + 2)
+			zc_internal_error(__FILE__, __LINE__, "the relax passes do not settle");
+	}
+
+	/* The last pass is the real one: it writes the object and says the errors. */
+	status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, obj, diag, &relax, 1);
+	zc_vec_free(&relax.items);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the object is complete. */
+	return 0;
+}
+
+/* Assembles the source once.  A final pass resolves the fixups and writes the symbols and relocations; a trial pass only asks its relax items whether their short forms reach. */
+static int
+as_run_pass(
+	const char *source_name,
+	const char *text,
+	size_t length,
+	const struct zc_target *target,
+	const struct as_target_ops *ops,
+	const char *const *include_dirs,
+	size_t include_dir_count,
+	struct zc_obj *obj,
+	struct zc_diag *diag,
+	struct as_relax_state *relax,
+	int final)
+{
 	struct as_ctx ctx;
 	unsigned long errors_before;
 
@@ -429,9 +557,11 @@ as_assemble_run(
 	/* Prepares the assembler state with the default sections. */
 	as_ctx_init(&ctx, target, ops, obj, diag);
 
-	/* Lends the state the directories .incbin searches, for this assembly only. */
+	/* Lends the state the directories .incbin searches, for this assembly only, and the choices of the earlier passes. */
 	ctx.include_dirs = include_dirs;
 	ctx.include_dir_count = include_dir_count;
+	ctx.relax = relax;
+	ctx.errors_before = errors_before;
 
 	/* Assembles every line of the source. */
 	as_process_text(&ctx, source_name, text, length);
@@ -440,8 +570,11 @@ as_assemble_run(
 	if (ctx.section_depth != 0)
 		zc_warning(diag, &ctx.loc, "unbalanced .pushsection");
 
-	/* Resolves the fixups and writes the symbols and relocations. */
-	as_finish(&ctx);
+	/* Resolves the fixups and writes the symbols and relocations, or ends the trial. */
+	if (final)
+		as_finish(&ctx);
+	else
+		as_relax_check(&ctx);
 
 	/* Releases the state; the object stays. */
 	as_ctx_free(&ctx);
@@ -450,7 +583,7 @@ as_assemble_run(
 	if (diag->error_count != errors_before)
 		return -1;
 
-	/* Succeeded: the object is complete. */
+	/* Succeeded: the pass is complete. */
 	return 0;
 }
 
@@ -475,6 +608,7 @@ as_ctx_free(
 	zc_vec_free(&ctx->symbols);
 	zc_hash_free(&ctx->symbol_index);
 	zc_vec_free(&ctx->fixups);
+	zc_vec_free(&ctx->relax_seen);
 	zc_intern_free(&ctx->names);
 
 	/* Frees the table of section symbols, which may not have been made. */
@@ -1076,6 +1210,7 @@ as_assignment(
 	symbol->defined_at = ctx->loc;
 	if (expr.is_constant) {
 		symbol->value = (uint64_t)expr.value;
+		symbol->layout_constant = expr.layout_constant;
 		return 0;
 	}
 

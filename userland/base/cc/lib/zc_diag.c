@@ -53,6 +53,7 @@ zc_diag_init(
 	diag->warning_count = 0;
 	diag->warnings_are_errors = 0;
 	diag->warnings_suppressed = 0;
+	diag->muted = 0;
 
 	/* Remembers the name for messages written where no sink is at hand. */
 	zc_diag_last_program = program;
@@ -70,10 +71,12 @@ zc_error(
 {
 	va_list arguments;
 
-	/* Writes the line, reading the caller's arguments once. */
-	va_start(arguments, format);
-	diag_emit(diag, loc, "error", format, arguments);
-	va_end(arguments);
+	/* Writes the line, reading the caller's arguments once; a muted sink writes nothing. */
+	if (!diag->muted) {
+		va_start(arguments, format);
+		diag_emit(diag, loc, "error", format, arguments);
+		va_end(arguments);
+	}
 
 	/* The driver turns this count into the exit status. */
 	diag->error_count++;
@@ -101,10 +104,12 @@ zc_warning(
 	if (diag->warnings_are_errors)
 		kind = "error";
 
-	/* Writes the line, reading the caller's arguments once. */
-	va_start(arguments, format);
-	diag_emit(diag, loc, kind, format, arguments);
-	va_end(arguments);
+	/* Writes the line, reading the caller's arguments once; a muted sink writes nothing. */
+	if (!diag->muted) {
+		va_start(arguments, format);
+		diag_emit(diag, loc, kind, format, arguments);
+		va_end(arguments);
+	}
 
 	/* Counts it as what it was written as. */
 	if (diag->warnings_are_errors)
@@ -125,10 +130,12 @@ zc_note(
 {
 	va_list arguments;
 
-	/* Writes the line, reading the caller's arguments once; a note is not counted. */
-	va_start(arguments, format);
-	diag_emit(diag, loc, "note", format, arguments);
-	va_end(arguments);
+	/* Writes the line, reading the caller's arguments once; a note is not counted, and a muted sink writes nothing. */
+	if (!diag->muted) {
+		va_start(arguments, format);
+		diag_emit(diag, loc, "note", format, arguments);
+		va_end(arguments);
+	}
 }
 
 /*

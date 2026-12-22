@@ -3179,6 +3179,7 @@ page_animation_tick(
 	page = context;
 	if (page->motions == NULL)
 		return 0;
+	css_motions_start_pending(page->motions);
 	return css_motions_mark(page->motions);
 }
 
@@ -3305,6 +3306,7 @@ page_paint_work(
 	page->paint_taken = 0;
 	page->painted_media = page->media_generation;
 	page->painted_canvas = page->canvas_generation;
+	page->painted_images_pixels = page->images_pixels_generation;
 	page->painted_fonts_hidden = page->fonts_hidden_generation;
 
 	/* The focus ring over it, when the keyboard put the focus somewhere. */

@@ -27,6 +27,7 @@
 #include "base/os.h"
 #include "userland/desktop/portable.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -165,6 +166,12 @@ static const struct font_ignorable font_ignorables[] = {
 /* The last number a text system took as its generation; changed atomically, so that no two systems share one. */
 static uint64_t font_generations;
 
+/* The glyph cache of the thread, when it uses a shared text system (text_glyph_l1_enter): each thread has its own. */
+static PORTABLE_THREAD_LOCAL struct text_glyph_l1 *font_l1_current;
+
+/* Guards the finding of a face's upright glyphs' top (once for a face's file), which any thread of a shared system may ask for. */
+static struct wb_static_mutex font_upright_lock = WB_STATIC_MUTEX_INIT;
+
 static void font_defaults_make(void *argument);
 static uint64_t font_key(const struct text_font *font, uint32_t code_point);
 static size_t font_hash(const struct text_system *system, uint64_t key, unsigned stroke);
@@ -201,6 +208,14 @@ static unsigned font_composite_find(struct text_system *system, int composite, u
 static unsigned font_face_find(struct text_system *system, int face, uint32_t code_point, int *face_index);
 static const struct font_space *font_space_of(uint32_t code_point);
 static int font_ignorable_is(uint32_t code_point);
+static void font_lock(struct text_system *system);
+static void font_unlock(struct text_system *system);
+static int font_glyph_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int with_bitmap, struct text_glyph *glyph);
+static size_t font_l1_index(uint64_t key, unsigned stroke);
+static int font_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, int weight, int italic, struct text_font *font);
+static int font_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
+static void font_want_point(struct text_system *system, const struct text_font *font, uint32_t code_point);
+static struct text_want_seen *font_want_seen(struct text_system *system, const struct text_font *font);
 
 /*
  * Opens the fonts of a text system with the default companions of the
@@ -314,6 +329,7 @@ void
 text_system_close(
 	struct text_system *system)
 {
+	int index;
 	int face;
 
 	/* Frees every cached glyph and the table. */
@@ -328,6 +344,8 @@ text_system_close(
 	free(system->families);
 	free(system->composites);
 	free(system->chains);
+	for (index = 0; index < system->want_seen_count; index++)
+		free(system->want_seen[index]);
 
 	/* Closes the faces and frees their files. */
 	for (face = 0; face < TEXT_FACES; face++) {
@@ -335,6 +353,10 @@ text_system_close(
 			truetype_close(system->faces[face].face);
 		text_bytes_release(system->faces[face].bytes);
 	}
+
+	/* The lock a shared system made. */
+	if (system->lock_ready)
+		wb_mutex_destroy(&system->lock);
 
 	/* Nothing is left open. */
 	memset(system, 0, sizeof(*system));
@@ -516,8 +538,9 @@ text_declare_face(
 	*entry = system->family_count;
 	composite->last = system->family_count;
 	composite->live++;
-	system->family_count++;
-	system->select_serial = font_generation_next();
+	system->unloaded++;
+	portable_atomic_store(&system->family_count, system->family_count + 1, PORTABLE_RELEASE);
+	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
 
 	/* Succeeded: the face is declared (text_faces_declared forgets the glyphs it may change). */
 	return 0;
@@ -634,13 +657,15 @@ font_open_member(
 	face->bytes = bytes;
 
 	/* The face is open, and a character may now be drawn from it. */
-	face->open = 1;
+	portable_atomic_store(&face->open, 1, PORTABLE_RELEASE);
 	if (member->state == TEXT_DECLARED_WANTED)
 		system->wanted--;
+	if (member->state == TEXT_DECLARED_UNLOADED)
+		system->unloaded--;
 	member->state = TEXT_DECLARED_LOADED;
 	member->face = index;
 	system->web_count++;
-	system->select_serial = font_generation_next();
+	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
 	return 0;
 }
 
@@ -667,9 +692,11 @@ text_fail_face(
 	/* It no longer waits to be fetched. */
 	if (member->state == TEXT_DECLARED_WANTED)
 		system->wanted--;
+	if (member->state == TEXT_DECLARED_UNLOADED)
+		system->unloaded--;
 	system->composites[member->composite].live--;
 	member->state = TEXT_DECLARED_FAILED;
-	system->select_serial = font_generation_next();
+	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
 
 	/* A glyph cached while the member was awaited came from another face, and the font may now be drawn from the next composite. */
 	if (system->chain_count > 0)
@@ -774,9 +801,36 @@ text_glyph_hidden(
  * first composite that has one; when it is not open yet it is made wanted
  * and the face the caller selected (text_select_font, which must come
  * first) stays.  It stays too when a generic family comes before them.
+ * A shared system is used under its lock (picking may open a face, which
+ * the owner's callback may do at once).  *serial (when serial is not NULL)
+ * is the system's select_serial the pick was made under, read under the
+ * same lock: the pick holds while the system's select_serial is that one,
+ * whatever another thread opens after.
  */
 int
 text_select_families(
+	struct text_system *system,
+	uint32_t scope,
+	const void *const *families,
+	size_t family_count,
+	int weight,
+	int italic,
+	struct text_font *font,
+	uint64_t *serial)
+{
+	int picked;
+
+	font_lock(system);
+	picked = font_select_families(system, scope, families, family_count, weight, italic, font);
+	if (serial != NULL)
+		*serial = portable_atomic_load(&system->select_serial, PORTABLE_ACQUIRE);
+	font_unlock(system);
+	return picked;
+}
+
+/* Picks the composites of a font for text_select_families, with the system's lock held when it is shared. */
+static int
+font_select_families(
 	struct text_system *system,
 	uint32_t scope,
 	const void *const *families,
@@ -1002,10 +1056,154 @@ font_want(
 		return;
 	member->state = TEXT_DECLARED_WANTED;
 	system->wanted++;
+	system->unloaded--;
 
 	/* Its owner may open it at once (a file it keeps). */
 	if (system->face_wanted != NULL)
 		system->face_wanted(system->owner, entry);
+}
+
+/*
+ * Asks for the declared faces the characters of a text need, as measuring
+ * the text with the font would (font_find): for each character, the members
+ * of the font's composites that cover it are made wanted, the last declared
+ * first, up to the one that is open and has its glyph or is awaited.  The
+ * layout does it once for the text of a tree, in the order of the tree,
+ * before threads measure, so that the order the faces are wanted (and opened,
+ * when the owner opens them at once) does not depend on theirs.  Nothing is
+ * asked when every declared face has been (or the font has no composites).
+ * A shared system is used under its lock.
+ *
+ * A character asked for in the same chain from the same default face under
+ * the same select_serial asks for nothing more (making a face wanted
+ * changes nothing another character asks for, since a chain is followed past
+ * every member that is not open): the system remembers the characters of the
+ * Basic Multilingual Plane it asked for, and forgets them all when a face is
+ * declared, opened or given up.
+ */
+void
+text_want_faces(
+	struct text_system *system,
+	const struct text_font *font,
+	const uint16_t *text,
+	size_t length)
+{
+	struct text_want_seen *seen;
+	uint32_t code_point;
+	uint32_t before;
+	uint32_t bit;
+	size_t offset;
+	size_t used;
+
+	/* The font draws from no declared face, or nothing is left to ask for. */
+	if (font->composite <= 0)
+		return;
+	font_lock(system);
+	if (system->unloaded <= 0) {
+		font_unlock(system);
+		return;
+	}
+
+	/* The characters asked for in the chain from the default face under the faces there are (NULL: they are not remembered). */
+	seen = font_want_seen(system, font);
+
+	/* Each character, but a run of the same one once, and one asked for before under the same faces not again. */
+	before = UINT32_MAX;
+	for (offset = 0; offset < length && system->unloaded > 0; offset += used) {
+		used = wb_utf16_decode(text + offset, length - offset, &code_point);
+		if (code_point == before)
+			continue;
+		before = code_point;
+		bit = 0;
+		if (seen != NULL && code_point < 0x10000U) {
+			bit = 1U << (code_point & 31U);
+			if ((seen->bits[code_point >> 5] & bit) != 0U)
+				continue;
+		}
+		font_want_point(system, font, code_point);
+
+		/* Remembered, unless asking opened a face (the owner may open one at once): then what was remembered is forgotten. */
+		if (seen != NULL && portable_atomic_load(&system->select_serial, PORTABLE_ACQUIRE) != system->want_seen_serial) {
+			seen = font_want_seen(system, font);
+			continue;
+		}
+		if (bit != 0U)
+			seen->bits[code_point >> 5] |= bit;
+	}
+	font_unlock(system);
+}
+
+/*
+ * Finds what text_want_faces remembers asking for in a font's chain from its
+ * default face, forgetting everything remembered under other faces first;
+ * NULL when there is no room to remember it.
+ */
+static struct text_want_seen *
+font_want_seen(
+	struct text_system *system,
+	const struct text_font *font)
+{
+	struct text_want_seen *seen;
+	uint64_t serial;
+	int index;
+
+	/* Under other faces: nothing is remembered. */
+	serial = portable_atomic_load(&system->select_serial, PORTABLE_ACQUIRE);
+	if (system->want_seen_serial != serial) {
+		for (index = 0; index < system->want_seen_count; index++)
+			memset(system->want_seen[index]->bits, 0, sizeof(system->want_seen[index]->bits));
+		system->want_seen_serial = serial;
+	}
+
+	/* The chain's and the default face's, or a new one while there is room. */
+	for (index = 0; index < system->want_seen_count; index++) {
+		seen = system->want_seen[index];
+		if (seen->composite == font->composite && seen->default_face == font->default_face)
+			return seen;
+	}
+	if (system->want_seen_count >= TEXT_WANT_SEEN)
+		return NULL;
+	seen = calloc(1, sizeof(*seen));
+	if (seen == NULL)
+		return NULL;
+	seen->composite = font->composite;
+	seen->default_face = font->default_face;
+	system->want_seen[system->want_seen_count] = seen;
+	system->want_seen_count++;
+	return seen;
+}
+
+/* Asks for the declared faces a code point needs in a font's chain, as font_find does before it looks at the default and fallback faces. */
+static void
+font_want_point(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point)
+{
+	const struct text_chain *chain;
+	unsigned index;
+	int face_index;
+	int waiting;
+	int entry;
+
+	/* A font without a chain, and a character drawn as nothing, look at no member. */
+	if (font->composite <= 0 || font->composite - 1 >= system->chain_count || font_ignorable_is(code_point))
+		return;
+
+	/* The composites in order, up to the one that has the character or whose member is awaited for it. */
+	chain = &system->chains[font->composite - 1];
+	waiting = 0;
+	for (entry = 0; entry < chain->count; entry++) {
+		if (chain->composites[entry] == TEXT_CHAIN_DEFAULT) {
+			index = font_face_find(system, font->default_face, code_point, &face_index);
+			if (index != 0)
+				return;
+			continue;
+		}
+		index = font_composite_find(system, chain->composites[entry], code_point, &face_index, &waiting);
+		if (index != 0 || waiting != 0)
+			return;
+	}
 }
 
 /* Tells whether a declared face covers a code point by its unicode-range (one without ranges covers all). */
@@ -1154,6 +1352,129 @@ text_system_trim(
 
 	/* Succeeded: the cache is empty. */
 	return 1;
+}
+
+/*
+ * Makes a text system shared between threads (on) or the use of one thread
+ * again (off).  A shared system takes its lock for what only one thread may
+ * do at a time (text_glyph on a glyph the thread's cache lacks,
+ * text_glyph_cached, text_select_families, text_glyph_outline; opening the
+ * faces they need follows).  The call is made while no other thread uses the
+ * system.  Returns the error of making the lock (the system is then not
+ * shared).
+ */
+int
+text_system_share(
+	struct text_system *system,
+	int on)
+{
+	int error;
+
+	/* Not shared again. */
+	if (!on) {
+		system->shared = 0;
+		return 0;
+	}
+
+	/* The locks that read a face's tables once must be had while it is shared (the threads exist, so only a failure to make one keeps it). */
+	error = text_ligature_lock_make();
+	if (error != 0)
+		return error;
+	error = wb_static_mutex_lock(&font_upright_lock);
+	if (error != 0)
+		return error;
+	wb_static_mutex_unlock(&font_upright_lock);
+
+	/* The lock is made once, with the first sharing. */
+	if (!system->lock_ready) {
+		error = wb_mutex_init(&system->lock);
+		if (error != 0)
+			return error;
+		system->lock_ready = 1;
+	}
+
+	/* Succeeded: the threads may use the system. */
+	system->shared = 1;
+	return 0;
+}
+
+/* Takes the lock of a shared system (one that is not shared has none to take). */
+static void
+font_lock(
+	struct text_system *system)
+{
+	if (system->shared)
+		wb_mutex_lock(&system->lock);
+}
+
+/* Gives the lock of a shared system back. */
+static void
+font_unlock(
+	struct text_system *system)
+{
+	if (system->shared)
+		wb_mutex_unlock(&system->lock);
+}
+
+/* Forgets what a thread's cache of glyphs holds (its owner does it when a build starts; text_glyph does when the system's glyphs are another's). */
+void
+text_glyph_l1_clear(
+	struct text_glyph_l1 *l1)
+{
+	memset(l1, 0, sizeof(*l1));
+}
+
+/*
+ * Makes a cache of glyphs the calling thread's, which text_glyph looks in
+ * (NULL: the thread has none), and reports the thread's cache before, to be
+ * put back when the thread is done.
+ */
+struct text_glyph_l1 *
+text_glyph_l1_enter(
+	struct text_glyph_l1 *l1)
+{
+	struct text_glyph_l1 *before;
+
+	before = font_l1_current;
+	font_l1_current = l1;
+	return before;
+}
+
+/* The place of a thread's cache of glyphs a key and an outline's width go to. */
+static size_t
+font_l1_index(
+	uint64_t key,
+	unsigned stroke)
+{
+	key += (uint64_t)stroke * 0xff51afd7ed558ccdULL;
+	return (size_t)((key * 0x9e3779b97f4a7c15ULL) >> 32) & (TEXT_GLYPH_L1_SLOTS - 1U);
+}
+
+/* Reports how many faces are declared (the layout asks while a thread may declare more). */
+int
+text_family_count(
+	const struct text_system *system)
+{
+	return portable_atomic_load(&system->family_count, PORTABLE_ACQUIRE);
+}
+
+/* Reports the number the picks of text_select_families hold under: another when what they pick may change. */
+uint64_t
+text_select_serial(
+	const struct text_system *system)
+{
+	return portable_atomic_load(&system->select_serial, PORTABLE_ACQUIRE);
+}
+
+/* Tells whether a face of the system is open (another thread may be opening it). */
+int
+text_face_open(
+	const struct text_system *system,
+	int face)
+{
+	if (face < 0 || face >= TEXT_FACES)
+		return 0;
+	return portable_atomic_load(&system->faces[face].open, PORTABLE_ACQUIRE);
 }
 
 /*
@@ -1370,8 +1691,9 @@ text_glyph(
 	int with_bitmap,
 	struct text_glyph *glyph)
 {
-	struct text_glyph_entry **slot;
-	struct text_glyph_entry *entry;
+	struct text_glyph_l1 *l1;
+	struct text_glyph_l1_slot *place;
+	uint64_t generation;
 	uint64_t key;
 	int error;
 
@@ -1383,6 +1705,60 @@ text_glyph(
 		/* Succeeded: callers receive the ordinary empty-ink glyph contract. */
 		return 0;
 	}
+
+	/* A system no other thread uses finds the glyph in its cache directly. */
+	if (!system->shared)
+		return font_glyph_find(system, font, code_point, with_bitmap, glyph);
+
+	/* A shared system: the thread's own cache of glyphs answers what it has looked up before (it belongs to one generation of one system). */
+	key = font_key(font, code_point);
+	l1 = font_l1_current;
+	place = NULL;
+	if (l1 != NULL) {
+		generation = portable_atomic_load(&system->generation, PORTABLE_ACQUIRE);
+		if (l1->system != system || l1->generation != generation) {
+			text_glyph_l1_clear(l1);
+			l1->system = system;
+			l1->generation = generation;
+		}
+		place = &l1->slots[font_l1_index(key, font->stroke)];
+		if (place->used && place->key == key && place->stroke == font->stroke &&
+		    (!with_bitmap || place->glyph.bitmap != NULL || place->glyph.width <= 0 || place->glyph.height <= 0)) {
+			*glyph = place->glyph;
+			return 0;
+		}
+	}
+
+	/* Not in it: the system's cache is looked at under the lock, and the cache of the thread keeps what is found. */
+	font_lock(system);
+	error = font_glyph_find(system, font, code_point, with_bitmap, glyph);
+	generation = portable_atomic_load(&system->generation, PORTABLE_RELAXED);
+	font_unlock(system);
+	if (error == 0 && place != NULL && l1->generation == generation) {
+		place->key = key;
+		place->stroke = font->stroke;
+		place->glyph = *glyph;
+		place->used = 1;
+	}
+	return error;
+}
+
+/*
+ * Finds a glyph in the text system's cache as text_glyph does, measuring and
+ * drawing it when it is not there (under the system's lock when it is shared).
+ */
+static int
+font_glyph_find(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	int with_bitmap,
+	struct text_glyph *glyph)
+{
+	struct text_glyph_entry **slot;
+	struct text_glyph_entry *entry;
+	uint64_t key;
+	int error;
 
 	/* Grows the cache before publishing an entry that would exceed its load bound. */
 	if ((system->cache_count + 1U) * 2U > system->cache_capacity) {
@@ -1446,10 +1822,20 @@ text_glyph_cached(
 	const struct text_glyph_entry *entry;
 	uint64_t key;
 	size_t slot;
+	unsigned index;
+
+	/* A zero size has none. */
+	if (font->size == 0.0f)
+		return 0;
+
+	/* The cache is looked at under the lock when other threads may add to it. */
+	font_lock(system);
 
 	/* An empty cache has none. */
-	if (system->cache == NULL || system->cache_capacity == 0 || font->size == 0.0f)
+	if (system->cache == NULL || system->cache_capacity == 0) {
+		font_unlock(system);
 		return 0;
+	}
 
 	/* Probes for the key as font_slot does, without changing the cache. */
 	key = font_key(font, code_point);
@@ -1457,12 +1843,15 @@ text_glyph_cached(
 	while (system->cache[slot] != NULL) {
 		entry = system->cache[slot];
 		if (entry->key == key && entry->stroke == font->stroke) {
+			index = entry->glyph.index;
 			if (entry->glyph.face != font->face)
-				return 0;
-			return entry->glyph.index;
+				index = 0;
+			font_unlock(system);
+			return index;
 		}
 		slot = (slot + 1U) & (system->cache_capacity - 1U);
 	}
+	font_unlock(system);
 	return 0;
 }
 
@@ -1602,6 +1991,24 @@ font_grow(
  */
 int
 text_glyph_outline(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	struct truetype_glyph_outline *outline,
+	unsigned *units_per_em,
+	int *face)
+{
+	int error;
+
+	font_lock(system);
+	error = font_glyph_outline(system, font, code_point, outline, units_per_em, face);
+	font_unlock(system);
+	return error;
+}
+
+/* Reads a glyph's outline for text_glyph_outline, with the system's lock held when it is shared. */
+static int
+font_glyph_outline(
 	struct text_system *system,
 	const struct text_font *font,
 	uint32_t code_point,
@@ -1819,16 +2226,28 @@ text_upright_top(
 	int typo_descent;
 	int ascent;
 	int descent;
+	int locked;
 
 	/* A face with no file has the usual proportion. */
 	if (face_index < 0 || face_index >= TEXT_FACES)
 		return (int32_t)(font->size * 64.0f * 0.88f + 0.5f);
 	face = &system->faces[face_index];
-	if (!face->open || face->bytes == NULL)
+	if (!text_face_open(system, face_index) || face->bytes == NULL)
 		return (int32_t)(font->size * 64.0f * 0.88f + 0.5f);
 
-	/* sTypoAscender and sTypoDescender, else the ascent and descent the face reads, else 0.88 em of 1 em. */
-	if (face->upright_bytes != face->bytes) {
+	/*
+	 * sTypoAscender and sTypoDescender, else the ascent and descent the face reads, else 0.88 em of 1 em: found once for
+	 * the face's file, under a lock, and published with the file it was found for (a thread that sees that finds them).
+	 * The lock cannot be had only before the program gave its threads or when it could not be made; a shared system
+	 * made sure it could be (text_system_share), so then no other thread finds them.
+	 */
+	locked = 0;
+	if (portable_atomic_load(&face->upright_bytes, PORTABLE_ACQUIRE) != face->bytes) {
+		if (wb_static_mutex_lock(&font_upright_lock) == 0)
+			locked = 1;
+		assert(locked || !system->shared);
+	}
+	if (portable_atomic_load(&face->upright_bytes, PORTABLE_ACQUIRE) != face->bytes) {
 		ascent = 0;
 		descent = 0;
 		if (truetype_design_metrics(face->face, &design) == 0) {
@@ -1850,8 +2269,10 @@ text_upright_top(
 		}
 		face->upright_ascent = ascent;
 		face->upright_height = ascent - descent;
-		face->upright_bytes = face->bytes;
+		portable_atomic_store(&face->upright_bytes, face->bytes, PORTABLE_RELEASE);
 	}
+	if (locked)
+		wb_static_mutex_unlock(&font_upright_lock);
 	return (int32_t)((float)face->upright_ascent * font->size * 64.0f / (float)face->upright_height + 0.5f);
 }
 
@@ -2395,8 +2816,8 @@ font_open_face(
 		return error;
 	}
 
-	/* Succeeded: the face is open. */
-	face->open = 1;
+	/* Succeeded: the face is open (a thread that finds it open finds its face too). */
+	portable_atomic_store(&face->open, 1, PORTABLE_RELEASE);
 	return 0;
 }
 
@@ -2524,7 +2945,7 @@ font_fallback_open(
 	/* The fallback is optional: a file that does not open leaves the face closed. */
 	error = font_open_face(&system->faces[TEXT_FACE_FALLBACK], path);
 	if (error != 0)
-		system->faces[TEXT_FACE_FALLBACK].open = 0;
+		portable_atomic_store(&system->faces[TEXT_FACE_FALLBACK].open, 0, PORTABLE_RELEASE);
 	free(path);
 
 	/* Nothing to report: the face is open or absent. */
@@ -2554,7 +2975,7 @@ font_fallback_ja_open(
 		return;
 	error = font_open_face(&system->faces[TEXT_FACE_FALLBACK_JA], path);
 	if (error != 0)
-		system->faces[TEXT_FACE_FALLBACK_JA].open = 0;
+		portable_atomic_store(&system->faces[TEXT_FACE_FALLBACK_JA].open, 0, PORTABLE_RELEASE);
 }
 
 /* Forgets every cached glyph (their bitmaps are freed), the table with them, and takes a new generation. */

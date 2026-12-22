@@ -139,7 +139,8 @@ static const struct a64_vector crt_vectors[] = {
 };
 
 /*
- * ADD, SUB, CMP, CMN and NEG: immediate with its shift flag, shifted register and the extended register that names the stack pointer.
+ * ADD, SUB, ADDS, SUBS, CMP, CMN, NEG and NEGS: immediate with its shift flag, shifted register and extended register; ADC, ADCS, SBC,
+ * SBCS, NGC and NGCS.
  */
 static const struct a64_vector addsub_vectors[] = {
 	{ "add x1, x2, #0", 0x91000041U, "ADD (immediate) 64-bit: 0x91000000 | 0<<10 | 2<<5 | 1" },
@@ -208,7 +209,41 @@ static const struct a64_vector addsub_vectors[] = {
 	{ "cmn x1, x2", 0xAB02003FU, "ADDS (shifted register) 64-bit, Rd=31: 0xAB000000 | 2<<16 | 1<<5 | 31" },
 	{ "cmn w1, w2, asr #3", 0x2B820C3FU, "ADDS (shifted register) 32-bit, shift asr 3: 0x2B000000 | 2<<22 | 2<<16 | 3<<10 | 1<<5 | 31" },
 	{ "neg x1, x2", 0xCB0203E1U, "SUB (shifted register) with Rn=31: 0xCB000000 | 2<<16 | 31<<5 | 1" },
-	{ "neg w1, w2, lsl #2", 0x4B020BE1U, "SUB (shifted register) 32-bit with Rn=31, lsl 2: 0x4B000000 | 2<<16 | 2<<10 | 31<<5 | 1" }
+	{ "neg w1, w2, lsl #2", 0x4B020BE1U, "SUB (shifted register) 32-bit with Rn=31, lsl 2: 0x4B000000 | 2<<16 | 2<<10 | 31<<5 | 1" },
+	{ "subs x10, x10, #64", 0xF101014AU, "SUBS (immediate) 64-bit: 0xF1000000 | 64<<10 | 10<<5 | 10" },
+	{ "subs w1, w2, #1, lsl #12", 0x71400441U, "SUBS (immediate) 32-bit, sh=1: 0x71000000 | 1<<22 | 1<<10 | 2<<5 | 1" },
+	{ "adds x1, sp, #4095", 0xB13FFFE1U, "ADDS (immediate) 64-bit, Rn=31 (sp): 0xB1000000 | 4095<<10 | 31<<5 | 1" },
+	{ "adds w1, w2, #8", 0x31002041U, "ADDS (immediate) 32-bit: 0x31000000 | 8<<10 | 2<<5 | 1" },
+	{ "adds x1, x2, x3", 0xAB030041U, "ADDS (shifted register) 64-bit: 0xAB000000 | 3<<16 | 2<<5 | 1" },
+	{ "subs w1, w2, w3, asr #31", 0x6B837C41U, "SUBS (shifted register) 32-bit, shift asr 31: 0x6B000000 | 2<<22 | 3<<16 | 31<<10 | 2<<5 | 1" },
+	{ "subs x1, x2, x3, lsr #63", 0xEB43FC41U, "SUBS (shifted register) 64-bit, shift lsr 63: 0xEB000000 | 1<<22 | 3<<16 | 63<<10 | 2<<5 | 1" },
+	{ "adds x1, sp, x3", 0xAB2363E1U, "ADDS (extended register) 64-bit, option UXTX: 0xAB200000 | 3<<16 | 3<<13 | 31<<5 | 1" },
+	{ "subs x1, sp, x3, lsl #4", 0xEB2373E1U, "SUBS (extended register), option UXTX, imm3=4: 0xEB200000 | 3<<16 | 3<<13 | 4<<10 | 31<<5 | 1" },
+	{ "adds x1, x2, w3, sxtw #2", 0xAB23C841U, "ADDS (extended register), option SXTW, imm3=2: 0xAB200000 | 3<<16 | 6<<13 | 2<<10 | 2<<5 | 1" },
+	{ "subs w1, wsp, w3", 0x6B2343E1U, "SUBS (extended register) 32-bit, option UXTW: 0x6B200000 | 3<<16 | 2<<13 | 31<<5 | 1" },
+	{ "add x1, x2, w3, uxtb", 0x8B230041U, "ADD (extended register), option UXTB: 0x8B200000 | 3<<16 | 0<<13 | 2<<5 | 1" },
+	{ "add x1, x2, x3, sxtx #3", 0x8B23EC41U, "ADD (extended register), option SXTX, imm3=3: 0x8B200000 | 3<<16 | 7<<13 | 3<<10 | 2<<5 | 1" },
+	{ "sub sp, sp, w3, uxth #1", 0xCB2327FFU, "SUB (extended register), option UXTH, imm3=1: 0xCB200000 | 3<<16 | 1<<13 | 1<<10 | 31<<5 | 31" },
+	{ "add wsp, w2, w3, lsl #2", 0x0B23485FU, "ADD (extended register) 32-bit, option UXTW, imm3=2: 0x0B200000 | 3<<16 | 2<<13 | 2<<10 | 2<<5 | 31" },
+	{ "add w1, w2, w3, sxtb", 0x0B238041U, "ADD (extended register) 32-bit, option SXTB: 0x0B200000 | 3<<16 | 4<<13 | 2<<5 | 1" },
+	{ "cmp sp, x2", 0xEB2263FFU, "SUBS (extended register), option UXTX, Rd=31: 0xEB200000 | 2<<16 | 3<<13 | 31<<5 | 31" },
+	{ "cmp x1, w2, uxtb #2", 0xEB22083FU, "SUBS (extended register), option UXTB, imm3=2, Rd=31: 0xEB200000 | 2<<16 | 0<<13 | 2<<10 | 1<<5 | 31" },
+	{ "cmn wsp, w2, lsl #1", 0x2B2247FFU, "ADDS (extended register) 32-bit, option UXTW, imm3=1, Rd=31: 0x2B200000 | 2<<16 | 2<<13 | 1<<10 | 31<<5 | 31" },
+	{ "cmn x1, w2, sxth", 0xAB22A03FU, "ADDS (extended register), option SXTH, Rd=31: 0xAB200000 | 2<<16 | 5<<13 | 1<<5 | 31" },
+	{ "negs x1, x2", 0xEB0203E1U, "SUBS (shifted register) with Rn=31: 0xEB000000 | 2<<16 | 31<<5 | 1" },
+	{ "negs w1, w2, lsl #3", 0x6B020FE1U, "SUBS (shifted register) 32-bit with Rn=31, lsl 3: 0x6B000000 | 2<<16 | 3<<10 | 31<<5 | 1" },
+	{ "adc x1, x2, x3", 0x9A030041U, "ADC 64-bit: 0x9A000000 | 3<<16 | 2<<5 | 1" },
+	{ "adc w1, w2, w3", 0x1A030041U, "ADC 32-bit: 0x1A000000 | 3<<16 | 2<<5 | 1" },
+	{ "adcs x1, x2, x3", 0xBA030041U, "ADCS 64-bit: 0xBA000000 | 3<<16 | 2<<5 | 1" },
+	{ "adcs w1, w2, wzr", 0x3A1F0041U, "ADCS 32-bit, Rm=31: 0x3A000000 | 31<<16 | 2<<5 | 1" },
+	{ "sbc x1, x2, x3", 0xDA030041U, "SBC 64-bit: 0xDA000000 | 3<<16 | 2<<5 | 1" },
+	{ "sbc w1, w2, w3", 0x5A030041U, "SBC 32-bit: 0x5A000000 | 3<<16 | 2<<5 | 1" },
+	{ "sbcs x1, x2, x3", 0xFA030041U, "SBCS 64-bit: 0xFA000000 | 3<<16 | 2<<5 | 1" },
+	{ "sbcs w1, w2, w3", 0x7A030041U, "SBCS 32-bit: 0x7A000000 | 3<<16 | 2<<5 | 1" },
+	{ "ngc x1, x3", 0xDA0303E1U, "SBC 64-bit with Rn=31: 0xDA000000 | 3<<16 | 31<<5 | 1" },
+	{ "ngc w1, w3", 0x5A0303E1U, "SBC 32-bit with Rn=31: 0x5A000000 | 3<<16 | 31<<5 | 1" },
+	{ "ngcs x1, x3", 0xFA0303E1U, "SBCS 64-bit with Rn=31: 0xFA000000 | 3<<16 | 31<<5 | 1" },
+	{ "ngcs w1, w3", 0x7A0303E1U, "SBCS 32-bit with Rn=31: 0x7A000000 | 3<<16 | 31<<5 | 1" }
 };
 
 /*
@@ -247,7 +282,7 @@ static const struct a64_vector logimm_vectors[] = {
 };
 
 /*
- * AND, ORR, EOR, MVN, TST and MOV of shifted registers, and MUL, SDIV and UDIV.
+ * AND, ORR, EOR, MVN, TST and MOV of shifted registers, and MUL, SDIV and UDIV; ANDS, BIC, BICS, ORN and EON.
  */
 static const struct a64_vector logreg_vectors[] = {
 	{ "and x1, x2, x3", 0x8A030041U, "AND (shifted register) 64-bit: 0x8a000000 | 3<<16 | 2<<5 | 1" },
@@ -294,7 +329,21 @@ static const struct a64_vector logreg_vectors[] = {
 	{ "sdiv x1, x2, x3", 0x9AC30C41U, "SDIV 64-bit: 0x9AC00C00 | 3<<16 | 2<<5 | 1" },
 	{ "sdiv w1, w2, w3", 0x1AC30C41U, "SDIV 32-bit: 0x1AC00C00 | 3<<16 | 2<<5 | 1" },
 	{ "udiv x1, x2, x3", 0x9AC30841U, "UDIV 64-bit: 0x9AC00800 | 3<<16 | 2<<5 | 1" },
-	{ "udiv w1, w2, w3", 0x1AC30841U, "UDIV 32-bit: 0x1AC00800 | 3<<16 | 2<<5 | 1" }
+	{ "udiv w1, w2, w3", 0x1AC30841U, "UDIV 32-bit: 0x1AC00800 | 3<<16 | 2<<5 | 1" },
+	{ "ands x1, x2, #0xff", 0xF2401C41U, "ANDS (immediate) 64-bit, N=1 immr=0 imms=7: 0xF2000000 | 1<<22 | 0<<16 | 7<<10 | 2<<5 | 1" },
+	{ "ands w1, w2, #0x1", 0x72000041U, "ANDS (immediate) 32-bit, immr=0 imms=0: 0x72000000 | 0<<16 | 0<<10 | 2<<5 | 1" },
+	{ "ands x1, x2, x3", 0xEA030041U, "ANDS (shifted register) 64-bit: 0xEA000000 | 3<<16 | 2<<5 | 1" },
+	{ "ands w1, w2, w3, ror #7", 0x6AC31C41U, "ANDS (shifted register) 32-bit, shift ror 7: 0x6A000000 | 3<<22 | 3<<16 | 7<<10 | 2<<5 | 1" },
+	{ "tst x1, x2, ror #63", 0xEAC2FC3FU, "ANDS (shifted register), shift ror 63, Rd=31: 0xEA000000 | 3<<22 | 2<<16 | 63<<10 | 1<<5 | 31" },
+	{ "and x1, x2, x3, ror #1", 0x8AC30441U, "AND (shifted register), shift ror 1: 0x8A000000 | 3<<22 | 3<<16 | 1<<10 | 2<<5 | 1" },
+	{ "bic x1, x2, x3", 0x8A230041U, "BIC (shifted register) 64-bit: N=1: 0x8A200000 | 3<<16 | 2<<5 | 1" },
+	{ "bic w1, w2, w3, lsl #4", 0x0A231041U, "BIC (shifted register) 32-bit, lsl 4: 0x0A200000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "bics x1, x2, x3, asr #2", 0xEAA30841U, "BICS (shifted register) 64-bit, asr 2: 0xEA200000 | 2<<22 | 3<<16 | 2<<10 | 2<<5 | 1" },
+	{ "bics w1, w2, w3", 0x6A230041U, "BICS (shifted register) 32-bit: 0x6A200000 | 3<<16 | 2<<5 | 1" },
+	{ "orn x1, x2, x3, lsr #5", 0xAA631441U, "ORN (shifted register) 64-bit, lsr 5: 0xAA200000 | 1<<22 | 3<<16 | 5<<10 | 2<<5 | 1" },
+	{ "orn w1, w2, w3", 0x2A230041U, "ORN (shifted register) 32-bit: 0x2A200000 | 3<<16 | 2<<5 | 1" },
+	{ "eon x1, x2, x3", 0xCA230041U, "EON (shifted register) 64-bit: 0xCA200000 | 3<<16 | 2<<5 | 1" },
+	{ "eon w1, w2, w3, ror #31", 0x4AE37C41U, "EON (shifted register) 32-bit, ror 31: 0x4A200000 | 3<<22 | 3<<16 | 31<<10 | 2<<5 | 1" }
 };
 
 /*
@@ -1018,6 +1067,23 @@ static const struct a64_vector system_vectors[] = {
 	{ "hint #5", 0xD50320BFU, "HINT #5 is SEVL" },
 	{ "hint #34", 0xD503245FU, "HINT #34: 0xD503201F | 34<<5" },
 	{ "hint #127", 0xD5032FFFU, "HINT #127: 0xD503201F | 127<<5" },
+	{ "bti", 0xD503241FU, "BTI is HINT #32: 0xD503201F | 32<<5" },
+	{ "bti c", 0xD503245FU, "BTI c is HINT #34" },
+	{ "bti j", 0xD503249FU, "BTI j is HINT #36" },
+	{ "bti jc", 0xD50324DFU, "BTI jc is HINT #38" },
+	{ "paciasp", 0xD503233FU, "PACIASP is HINT #25" },
+	{ "autiasp", 0xD50323BFU, "AUTIASP is HINT #29" },
+	{ "xpaclri", 0xD50320FFU, "XPACLRI is HINT #7" },
+	{ "dgh", 0xD50320DFU, "DGH is HINT #6" },
+	{ "esb", 0xD503221FU, "ESB is HINT #16" },
+	{ "csdb", 0xD503229FU, "CSDB is HINT #20" },
+	{ "psb csync", 0xD503223FU, "PSB CSYNC is HINT #17" },
+	{ "tsb csync", 0xD503225FU, "TSB CSYNC is HINT #18" },
+	{ "mrs x0, midr_el1", 0xD5380000U, "MRS MIDR_EL1: op0=3 op1=0 CRn=0 CRm=0 op2=0: 0xD5200000 | 3<<19" },
+	{ "mrs x1, sctlr_el1", 0xD5381001U, "MRS SCTLR_EL1: CRn=1, Rt=1" },
+	{ "msr vbar_el1, x0", 0xD518C000U, "MSR VBAR_EL1: op0=3 op1=0 CRn=12: 0xD5000000 | 3<<19 | 12<<12" },
+	{ "msr tpidr_el1, x2", 0xD518D082U, "MSR TPIDR_EL1: CRn=13 op2=4, Rt=2" },
+	{ "mrs x3, mdscr_el1", 0xD5300243U, "MRS MDSCR_EL1: op0=2 op1=0 CRn=0 CRm=2 op2=2, Rt=3" },
 	{ "dc civac, x0", 0xD50B7E20U, "DC CIVAC: SYS op1=3 CRn=7 CRm=14 op2=1: 0xD5080000 | 3<<16 | 7<<12 | 14<<8 | 1<<5 | 0" },
 	{ "dc cvau, x1", 0xD50B7B21U, "DC CVAU: CRm=11, Rt=1" },
 	{ "dc cvac, x2", 0xD50B7A22U, "DC CVAC: CRm=10, Rt=2" },
@@ -1290,7 +1356,7 @@ static const struct patch_case patch_cases[] = {
  */
 static const char *const rejected_texts[] = {
 	/* Unknown mnemonics, and mnemonics of other architectures or outside the table. */
-	"foo x0, x1", "mov", "movs x0, x1", "adds x0, x1, #1", "lsl", "ldr", "tbz x0, #3, 1f", "ldxr x0, [x1]", "ubfx x0, x1, #1, #3",
+	"foo x0, x1", "mov", "movs x0, x1", "adds sp, x1, #1", "lsl", "ldr", "tbz x0, #3, 1f", "ldxr x0, [x1]", "ubfx x0, x1, #1, #3",
 	"b.zz 1f", "b.nv 1f", "b.cond 1f", "bne 1f", "bgt 1f",
 
 	/* Wrong operand counts and shapes. */
@@ -1305,9 +1371,9 @@ static const char *const rejected_texts[] = {
 	"ldaxr x0, [x1, #8]", "ldar x0, [x1, x2]", "stlxr x0, x1, [x2]", "stlxr w0, [x1]", "ldp x0, w1, [sp]", "ldp s0, d1, [sp]", "mrs w0, tpidr_el0",
 
 	/* The stack pointer and the zero register in places that take only the other. */
-	"add xzr, x0, #1", "sub wzr, w0, #1", "orr sp, x0, x1", "and sp, x0, x1", "mov sp, xzr", "mov sp, #1", "add sp, xzr, #1", "cmp sp, x1",
+	"add xzr, x0, #1", "sub wzr, w0, #1", "orr sp, x0, x1", "and sp, x0, x1", "mov sp, xzr", "mov sp, #1", "add sp, xzr, #1", "cmp x1, sp",
 	"mul sp, x0, x1", "lsl sp, x0, #1", "cbz sp, 1f", "br sp", "ldr sp, [x0]", "ldr x0, [xzr]", "ldr x0, [x1, sp]", "stp sp, x1, [x2]", "mrs sp, tpidr_el0",
-	"add wsp, w0, w1", "mov x0, wsp", "sxtb x0, wsp", "cset sp, eq",
+	"add wsp, w0, wsp", "mov x0, wsp", "sxtb x0, wsp", "cset sp, eq",
 
 	/* Immediates that do not fit. */
 	"add x0, x1, #4097", "add x0, x1, #-1", "sub x0, x1, #0x1000000", "add x0, x1, #4096, lsl #12", "add x0, x1, #1, lsl #1", "add x0, x1, #1, lsl #24",
@@ -1315,7 +1381,7 @@ static const char *const rejected_texts[] = {
 	"tst x0, #0x1234", "movz x0, #65536", "movz x0, #-1", "movk w0, #1, lsl #32", "movn x0, #1, lsl #64", "movz x0, #1, lsl #8", "movz x0, #1, lsl #17",
 	"movz x0, #1, lsr #16", "mov x0, #0x123456", "mov x0, #0x1234567890", "mov w0, #0x100000000", "mov w0, #-0x80000001", "mov x0, #foo", "mov x0, #:lo12:foo",
 	"lsl x0, x1, #64", "lsl w0, w1, #32", "lsr x0, x1, #-1", "asr w0, w1, #32", "lsl x0, x1, #foo", "add x0, x1, x2, lsl #64", "add w0, w1, w2, lsl #32", "add x0, x1, x2, ror #1",
-	"and x0, x1, x2, ror #1", "svc #65536", "brk #-1", "brk #foo", "ldr x0, [x1, #4]", "ldr x0, [x1, #-8]", "ldr x0, [x1, #32768]", "ldr w0, [x1, #2]", "ldr q0, [x1, #8]",
+	"neg x0, x1, ror #1", "svc #65536", "brk #-1", "brk #foo", "ldr x0, [x1, #4]", "ldr x0, [x1, #-8]", "ldr x0, [x1, #32768]", "ldr w0, [x1, #2]", "ldr q0, [x1, #8]",
 	"ldrb w0, [x1, #4096]", "ldrh w0, [x1, #1]", "ldrsw x0, [x1, #2]", "ldur x0, [x1, #256]", "ldur x0, [x1, #-257]", "stur w0, [x1, #300]", "ldr x0, [x1, #256]!",
 	"ldr x0, [x1, #-257]!", "ldr x0, [x1], #256", "ldr x0, [x2], #-257", "ldp x0, x1, [sp, #4]", "ldp x0, x1, [sp, #512]", "ldp x0, x1, [sp, #-520]", "ldp w0, w1, [sp, #256]",
 	"stp q0, q1, [sp, #1024]", "stp q0, q1, [sp, #8]", "stp d0, d1, [sp, #-520]!", "ldp s0, s1, [sp], #256",
@@ -1347,7 +1413,7 @@ static const char *const rejected_texts[] = {
 	"ldr x0, [x1], #8!", "ldp x0, x1, [sp, x2]", "stp x0, x1, [sp], x2", "ret,", "ret x30,", "mov x0, x1,", "bl", "b.eq", "svc #", "svc #0 #1", "add x0, x1, x2 x3",
 	"add x0, x1, #1 + ", "add x0, x1, x2, x3, x4, x5", "add x0, x1, :lo12_lo12_lo12_lo12_lo12_lo12_lo12_lo12:foo", "add x0, x1, :lo12:foo@got", "add x0, x1, #(1", "mov x0, #0x", "mov x0, #1e", "add X0, X1, #1", "ADD x0, x1, #1", "add x0, x1, #1, LSL #12", "mov x0, XZR", "ldr x0, [SP]", "cset w0, EQ",
 	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "ldr b0, [x0]", "ldr h0, [x0]", "fmov h0, h1", "fadd h0, h1, h2",
-	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, TPIDR_EL0", "mrs x0, tpidr_el1", 
+	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, TPIDR_EL0", "mrs x0, tpidr_el9", 
 	"fmov d0, #1.0", "fcmp d0, #0.0", "fadd d0, d1, #1", "ldr d0, =1.0", "ldr x0, =foo", "adr x0, foo, lsl #1", "clrex #3", "clrex x0",
 
 	/* Directives and sentences for the wrong target. */
@@ -1859,7 +1925,7 @@ static void
 test_a64_enc_registers(void)
 {
 	static const char *const refused[] = {
-		"add xzr, x0, #1", "add wzr, w0, #1", "orr sp, x0, x1", "orr wsp, w0, w1", "mov sp, xzr", "add sp, xzr, #1", "cmp sp, x1",
+		"add xzr, x0, #1", "add wzr, w0, #1", "orr sp, x0, x1", "orr wsp, w0, w1", "mov sp, xzr", "add sp, xzr, #1", "cmp x1, sp",
 		"and sp, x0, x1", "mul sp, x0, x1", "ldr x0, [xzr]", "ldr x0, [x1, sp]", "cbz sp, 1f", "br sp", "mov x0, w1", "add w0, x1, #1",
 		"add x31, x0, #1", "mov v0, v1", "ldr x0, [w1]", "add fp, sp, #16"
 	};
@@ -2058,7 +2124,10 @@ test_a64_enc_shifts_extends(void)
 	static const char *const refused[] = {
 		"lsl x0, x1, #64", "lsl w0, w1, #32", "lsr x0, x1, #-1", "asr w0, w1, #32", "lsl x0, x1, #foo", "sxtb x0, x1", "sxtw w0, w1", "uxtb x0, w1",
 		"uxtw x0, w1", "rev w0, x1", "rev16 x0, w1", "cset w0, w1", "cset w0, al", "cset w0, nv", "cset w0, #1", "lsl x0, w1, #1",
-		"asr x0, x1, x2, x3", "lsl x0, x1, w2", "ror x0, x1, #3"
+		"asr x0, x1, x2, x3", "lsl x0, x1, w2", "ror x0, x1, #3",
+		"add x0, x1, w2", "add x0, x1, w2, uxtw #5", "add x0, x1, w2, uxtx", "add x0, x1, x2, uxtw", "add x0, sp, w1, lsl #2", "add x0, xzr, w2, uxtw",
+		"add w0, w1, x2, uxtx", "cmp x1, w2", "cmp x1, w2, lsl #5", "adds sp, x0, #1", "subs sp, x0, x1", "ands sp, x0, #1", "adds x0, x1, x2, ror #1",
+		"negs x0, x1, ror #1", "adcs x0, x1, x2, lsl #1", "adc x0, x1, #1", "ngc x0, sp", "bic x0, x1, sp", "orn w0, w1, x2", "add x0, x1, x2, uxtw #2 #3"
 	};
 	char text[TEXT_SIZE];
 	unsigned amount;
@@ -2295,11 +2364,12 @@ test_a64_enc_system(void)
 {
 	static const char *const refused[] = {
 		"svc #65536", "svc #-1", "svc", "svc x0", "brk #-1", "brk #foo", "brk", "wfe #1", "nop #0", "mrs x0", "mrs w0, tpidr_el0",
-		"mrs x0, tpidr_el1", "mrs x0, TPIDR_EL0", "mrs tpidr_el0, x0", "dmb", "dmb #11", "dmb isb", "dmb ISH", "dmb ish, sy", "clrex #3",
+		"mrs x0, tpidr_el9", "mrs x0, TPIDR_EL0", "mrs tpidr_el0, x0", "dmb", "dmb #11", "dmb isb", "dmb ISH", "dmb ish, sy", "clrex #3",
 		"clrex x0",
 		"mrs x0, s1_0_c0_c0_0", "mrs x0, s3_8_c0_c0_0", "mrs x0, s3_0_c16_c0_0", "mrs x0, CNTVCT_EL0", "msr cntvct_el0, w0", "mrs w0, cntvct_el0",
 		"dsb", "dsb #11", "isb sy", "isb #3", "yield x0", "hint #128", "hint x0", "hint", "wfi x0", "sev #1",
-		"dc zzz, x0", "ic civac, x0", "dc civac", "dc civac, w0", "ic ivau, sp", "dc ivau, x0", "dc x0, x1", "msr tpidr_el0, #1", "msr x0, x1"
+		"dc zzz, x0", "ic civac, x0", "dc civac", "dc civac, w0", "ic ivau, sp", "dc ivau, x0", "dc x0, x1", "msr tpidr_el0, #1", "msr x0, x1",
+		"bti x0", "bti k", "bti c, j", "bti #34", "psb", "psb x0", "tsb c", "paciasp x0", "csdb #1", "mrs x0, MIDR_EL1", "mrs x0, midr_el9"
 	};
 	char text[TEXT_SIZE];
 	unsigned immediate;
@@ -4463,6 +4533,7 @@ test_a64_enc_every_mnemonic_has_vector(void)
 {
 	static const char *const mnemonics[] = {
 		"mov", "movz", "movk", "movn", "adr", "adrp", "add", "sub", "cmp", "cmn", "neg", "and", "orr", "eor", "mvn", "tst", "mul", "sdiv", "udiv", "lsl", "lsr",
+		"adds", "subs", "negs", "ands", "bic", "bics", "orn", "eon", "adc", "adcs", "sbc", "sbcs", "ngc", "ngcs",
 		"asr", "sxtb", "sxth", "sxtw", "uxtb", "uxth", "rev", "rev16", "cset", "ldr", "str", "ldrb", "ldrh", "strb", "strh", "ldrsw", "ldur", "stur", "ldurb",
 		"ldurh", "sturb", "sturh", "ldursw", "ldp", "stp", "b", "bl", "br", "blr", "ret", "cbz", "cbnz", "svc", "brk", "wfe", "nop", "mrs", "fmov", "fadd",
 		"fsub", "fmul", "fdiv", "fneg", "fcmp", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt", "ldar", "ldarb", "ldarh", "stlr", "stlrb", "stlrh", "ldaxr",

@@ -1440,7 +1440,13 @@ makes the alignment of a structure and of its members 1,
 .B aligned
 and the specifier
 .B _Alignas
-raise the alignment of what they apply to, and neither lowers it.
+raise the alignment of what they apply to, and neither lowers it, except
+.B aligned
+on a
+.BR typedef ,
+which sets the alignment of the type it names, lower or higher than the
+natural one, as GCC and clang do (the size stays, so an array of elements
+whose size is not a multiple of that alignment is an error).
 A union member read through another member of a different type gives the
 stored bytes read as that type.
 .PP
@@ -2184,6 +2190,8 @@ accepts are
 .BR noreturn ,
 .BR always_inline ,
 .BR noinline ,
+.BR ms_abi ,
+.BR sysv_abi ,
 .B constructor
 and
 .BR destructor ,
@@ -2227,6 +2235,65 @@ and
 .B mode
 are errors (\(lqnot supported\(rq), and any other name gives a warning and is skipped.
 .PP
+.B ms_abi
+and
+.B sysv_abi
+name the calling convention of a function type on an x86_64 target: the Microsoft
+x64 convention and the System V one.
+Written among the specifiers or after the declarator, the convention goes on the
+first function type that stripping the pointers and arrays from the declared type
+reaches.
+Written inside the parentheses of a nested declarator, as in
+.BR "(__attribute__((ms_abi)) *name)" ,
+it goes on the first function type that the type given to that declarator
+reaches, so
+.B "int (__attribute__((ms_abi)) *f(int))(int, int)"
+declares a function of the default convention that returns a pointer to a function of
+the Microsoft one.
+A typedef, a member and a parameter carry it too.
+A declaration that names no convention has the one an earlier declaration of the
+function named.
+Naming another convention for a function type that has one already (for example
+through a typedef) is an error, as is naming both in one declaration; a pointer assigned
+from a function type of another convention gets the usual warning; and
+.B long double
+passed to or returned from a function of the Microsoft convention is an error, in the
+variable part of a call too.
+A function of the Microsoft convention that takes a variable argument list is only
+called, not defined.
+On the other targets the two attributes give a warning and are skipped.
+In the Microsoft convention the first four arguments are in
+.BR rcx ,
+.BR rdx ,
+.B r8
+and
+.B r9
+(the floating ones in
+.B xmm0
+to
+.B xmm3
+by position), later arguments are 8 bytes each above
+32 bytes of shadow space that the caller always reserves, an aggregate of 1, 2, 4
+or 8 bytes is passed as an integer and any other aggregate by the address of a
+copy, a result of those sizes or a floating result is in
+.B rax
+or
+.BR xmm0 ,
+and any other result is written where
+.B rcx
+points.
+A function of that convention keeps
+.BR rsi ,
+.B rdi
+and
+.B xmm6
+to
+.BR xmm15 ;
+the floating arguments of the variable part of a call are also in the integer
+register of their slot.
+The same attributes written in the standard syntax (\fB[[gnu::ms_abi]]\fP) are not
+read; they give a warning.
+.PP
 A function with
 .B constructor
 or
@@ -2242,10 +2309,11 @@ A priority is part of the section name (as in
 but the linker does not order the functions by it: they run in the order of the
 objects given to the linker.
 A function that is both a constructor and a destructor has the priority of each in
-its own section, and the priority 0 is written as
-.IR .00000 .
-The priorities 0 to 100 are meant for the implementation, as in GCC, but no
-warning is given for them.
+its own section, the priority 0 is written as
+.IR .00000 ,
+and the priority 65535, the default one, adds nothing to the name, as in GCC.
+The priorities 0 to 100 are meant for the implementation, as in GCC, and get a
+warning outside a system header.
 The functions of a program that is linked statically are not run by the C library.
 A static function with one of the two is kept even if nothing calls it.
 .PP
@@ -2278,7 +2346,11 @@ or the
 .B aligned
 attribute, and one that names a member gives the alignment of the member in its
 structure (1 in a packed one).
-The compiler still places an object of those i386 types on 4 bytes.
+The compiler places an object of those i386 types that has static storage
+(outside a function, or static inside one) on 8 bytes, as GCC does, but one of
+automatic storage still on 4.
+The aligned attribute of a typedef gives the type that alignment and no
+preference.
 .B __builtin_frame_address
 takes the level 0 only and gives the frame pointer of the function (x86_64, arm64 and
 riscv64; the other targets report an error).

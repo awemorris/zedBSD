@@ -1363,7 +1363,7 @@
     var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), FLOOR = Math.floor;
     // The animations that run: the element, to the state of its animation.  The hook runs in the layout, so it calls no method the page can
     // replace and sets no index of an array (a setter the page put on Array.prototype would run); its timers are fields of the state.
-    var active = new SAFE_MAP(), pass = 0;
+    var active = new SAFE_MAP(), pass = 0, waits = 0;
     function fire(element, type, name, seconds) {
       EVENT_TARGET_DISPATCH(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }));
     }
@@ -1371,6 +1371,7 @@
     // after the layout, as the others do).
     function stop(element, state) {
       var seconds = elapsed(state) / 1000;
+      state.wait = 0;
       CLEAR_TIMEOUT(state.start);
       CLEAR_TIMEOUT(state.end);
       CLEAR_TIMEOUT(state.iteration);
@@ -1435,11 +1436,21 @@
       }
       iterate(element, state);
     }
+    // Its timers are set at once (a start with no delay comes before the next frame, as the frame that starts it sends it), and again
+    // from the next frame's time, which its style starts at (its time is pending until then), unless it is held.
     function begin(element, name, delay, duration, iterations, paused) {
       var state = { name: name, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
-        delay: delay, duration: duration, iterations: iterations, paused: paused, origin: now(), held: paused ? 0 : -1 };
+        delay: delay, duration: duration, iterations: iterations, paused: paused, origin: now(), held: paused ? 0 : -1, wait: 0 };
+      var token = state.wait = ++waits;
       MAP_SET(active, element, state);
       arm(element, state);
+      REQUEST_ANIMATION_FRAME(function (time) {
+        if (state.wait !== token) return;
+        state.wait = 0;
+        if (state.held >= 0) return;
+        state.origin = time;
+        arm(element, state);
+      });
     }
     // A transition of the page's transforms runs: a frame callback notes the elements' changes (so that the frame computes their styles again) until none runs.
     var pumping = false;
@@ -1520,7 +1531,7 @@
     var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);
     var MAP_SIZE = UNCURRY(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
     // The transitions that run: the element, to the properties (by number) of it, to the state of the transition.
-    var running = new SAFE_MAP(), runningCount = 0;
+    var running = new SAFE_MAP(), runningCount = 0, waits = 0;
     function fire(element, type, property, seconds) {
       EVENT_TARGET_DISPATCH(element, new SAFE_TRANSITION_EVENT(type, { __proto__: null, bubbles: true, propertyName: property, elapsedTime: seconds }));
     }
@@ -1539,22 +1550,42 @@
       CLEAR_TIMEOUT(state.run);
       CLEAR_TIMEOUT(state.start);
       CLEAR_TIMEOUT(state.end);
-      state.run = state.start = state.end = 0;
+      state.run = state.start = state.end = state.wait = 0;
       remove(element, number);
       SET_TIMEOUT(function () { fire(element, 'transitioncancel', state.name, 0); }, 0);
     }
+    // It runs at once, and its start and end are timed at once (a start with no delay comes before the next frame, as the frame that
+    // starts it sends it) and again from the next frame's time, which its style starts at (its time is pending until then).
     function begin(element, name, number, delay, duration) {
-      var properties = MAP_GET(running, element), state = { name: name, run: 0, start: 0, end: 0 };
+      var properties = MAP_GET(running, element), state = { name: name, run: 0, start: 0, end: 0, wait: 0 }, token;
       if (!properties) { properties = new SAFE_MAP(); MAP_SET(running, element, properties); }
       MAP_SET(properties, number, state);
       runningCount++;
       if (runningCount === 1) setLive();
       state.run = SET_TIMEOUT(function () { fire(element, 'transitionrun', name, 0); }, 0);
-      state.start = SET_TIMEOUT(function () { fire(element, 'transitionstart', name, 0); }, delay > 0 ? delay : 0);
+      arm(element, name, number, state, delay, duration, 0);
+      token = state.wait = ++waits;
+      REQUEST_ANIMATION_FRAME(function (frame) {
+        if (state.wait !== token) return;
+        state.wait = 0;
+        arm(element, name, number, state, delay, duration, PERFORMANCE_NOW ? PERFORMANCE_NOW() - frame : 0);
+      });
+    }
+    // Sets the timers of a transition's start and end for the time it has run (past), the ones that have not come (-1 is one that has):
+    // a start with no delay is kept where it was set first.
+    function arm(element, name, number, state, delay, duration, past) {
+      if (state.start === 0 || (state.start !== -1 && delay > 0)) {
+        CLEAR_TIMEOUT(state.start);
+        state.start = SET_TIMEOUT(function () { state.start = -1; fire(element, 'transitionstart', name, 0); }, delay - past > 0 ? delay - past : 0);
+      }
+      if (state.end === -1)
+        return;
+      CLEAR_TIMEOUT(state.end);
       state.end = SET_TIMEOUT(function () {
+        state.end = -1;
         remove(element, number);
         fire(element, 'transitionend', name, duration / 1000);
-      }, delay + duration > 0 ? delay + duration : 0);
+      }, delay + duration - past > 0 ? delay + duration - past : 0);
     }
     native.setTransitionHook(function (op, element, name, number, delay, duration) {
       var properties, state, first, last, item;

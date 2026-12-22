@@ -5403,8 +5403,9 @@ view_loader(
 
 /*
  * Fills the state a view of its own threads publishes, on its script
- * thread (the strings are the state's own).  Reports 0, ENOMEM, or a
- * layout's error.
+ * thread (the strings are the state's own), but the document's height and
+ * the scroll's range, which need the page laid out (the caller fills them).
+ * Reports 0 or ENOMEM.
  */
 int
 view_fill_snapshot(
@@ -5434,8 +5435,6 @@ view_fill_snapshot(
 	snapshot->history_count = view->history_count;
 	snapshot->progress = browser_view_load_progress(view);
 	snapshot->scroll_y = browser_view_scroll_y(view);
-	snapshot->document_height = browser_view_document_height(view);
-	snapshot->range_error = browser_view_scroll_range(view, &snapshot->largest_x, &snapshot->largest_y);
 	snapshot->width = view->width;
 	snapshot->height = view->height;
 
@@ -5750,6 +5749,10 @@ view_make_page(
 
 	/* Its scripts' time counts from here. */
 	page_advance_time(made, 0.0);
+
+	/* A view of the caller's thread that waits in each load (a headless one) reads its clock by steps, as a settle does, so that its pages run alike on every run. */
+	if (view->fetch == BROWSER_FETCH_AT_ONCE && view->front == NULL)
+		bind_window_follow_page_clock(made->window);
 
 	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage and the view's sessionStorage. */
 	page_set_loader(made, view->loader);

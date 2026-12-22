@@ -55,6 +55,8 @@ enum attribute_kind {
 	ATTRIBUTE_DESTRUCTOR,
 	ATTRIBUTE_NOINLINE,
 	ATTRIBUTE_ALWAYS_INLINE,
+	ATTRIBUTE_MS_ABI,
+	ATTRIBUTE_SYSV_ABI,
 	ATTRIBUTE_IGNORED,
 	ATTRIBUTE_UNSUPPORTED
 };
@@ -93,6 +95,8 @@ static const struct attribute_entry attribute_table[] = {
 	{ "deprecated", ATTRIBUTE_IGNORED },
 	{ "always_inline", ATTRIBUTE_ALWAYS_INLINE },
 	{ "noinline", ATTRIBUTE_NOINLINE },
+	{ "ms_abi", ATTRIBUTE_MS_ABI },
+	{ "sysv_abi", ATTRIBUTE_SYSV_ABI },
 	{ "cold", ATTRIBUTE_IGNORED },
 	{ "hot", ATTRIBUTE_IGNORED },
 	{ "returns_twice", ATTRIBUTE_IGNORED },
@@ -266,6 +270,7 @@ static void skip_attribute_arguments(struct fe_ctx *ctx);
 static void skip_balanced(struct fe_ctx *ctx, unsigned depth);
 static int is_punct_next(struct fe_ctx *ctx, enum fe_punct punct);
 static void apply_aligned(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
+static void apply_call_conv(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, unsigned call_conv, struct fe_attrs *attrs);
 static void apply_priority(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, int *has_priority, unsigned *priority);
 static void apply_visibility(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_section(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
@@ -978,6 +983,14 @@ parse_one_attribute(
 		skip_attribute_arguments(ctx);
 		break;
 
+	case ATTRIBUTE_MS_ABI:
+		apply_call_conv(ctx, &loc, "ms_abi", FE_CC_MS, attrs);
+		break;
+
+	case ATTRIBUTE_SYSV_ABI:
+		apply_call_conv(ctx, &loc, "sysv_abi", FE_CC_SYSV, attrs);
+		break;
+
 	case ATTRIBUTE_NORETURN:
 		attrs->noreturn = 1;
 		skip_attribute_arguments(ctx);
@@ -1062,8 +1075,43 @@ apply_aligned(
 }
 
 /*
+ * Records ms_abi or sysv_abi in attrs: the attribute takes no argument.
+ *
+ * The two conventions are those of an x86_64 target; the other targets warn
+ * and read past the attribute, as the compilers that have no such convention
+ * do.  Naming both conventions in one list is an error.
+ *
+ * Values referenced: [Microsoft x64 calling convention] the register and
+ * stack placement of the arguments that FE_CC_MS selects in the back end;
+ * [GCC attribute documentation] ms_abi and sysv_abi.
+ */
+static void
+apply_call_conv(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *name,
+	unsigned call_conv,
+	struct fe_attrs *attrs)
+{
+	/* Only the x86_64 target has two conventions to choose between. */
+	skip_attribute_arguments(ctx);
+	if (ctx->target->arch != ZC_ARCH_X86_64) {
+		zc_warning(ctx->diag, loc, "'%s' attribute is ignored on this target", name);
+		return;
+	}
+
+	/* One list cannot ask for both conventions. */
+	if (attrs->call_conv != FE_CC_NONE && attrs->call_conv != call_conv) {
+		zc_error(ctx->diag, loc, "'ms_abi' and 'sysv_abi' attributes are not compatible");
+		return;
+	}
+
+	attrs->call_conv = call_conv;
+}
+
+/*
  * Reads the optional priority of constructor or destructor, "( constant )" from 0 to 65535, into the priority of
- * that attribute: has_priority is set and priority holds the number.
+ * that attribute: has_priority is set and priority holds the number.  A priority from 0 to 100 gets a warning.
  */
 static void
 apply_priority(
@@ -1073,6 +1121,7 @@ apply_priority(
 	int *has_priority,
 	unsigned *priority)
 {
+	const struct fe_token *token;
 	uint64_t value;
 	int has_argument;
 	int status;
@@ -1090,6 +1139,13 @@ apply_priority(
 	if (value > 65535U) {
 		zc_error(ctx->diag, loc, "the priority of '%s' is not between 0 and 65535", name);
 		return;
+	}
+
+	/* The priorities 0 to 100 are kept for the implementation, which is warned about as GCC does (-Wprio-ctor-dtor), except in a system header. */
+	if (value <= FE_INIT_PRIORITY_RESERVED) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->from_system_header == 0)
+			zc_warning(ctx->diag, loc, "%s priorities from 0 to %u are reserved for the implementation", name, (unsigned)FE_INIT_PRIORITY_RESERVED);
 	}
 
 	*has_priority = 1;

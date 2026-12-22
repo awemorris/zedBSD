@@ -424,10 +424,13 @@ static const struct x64_form x64_forms[] = {
 	/*
 	 * Values referenced: [SDM2] Vol.2 MOV (control registers) instruction page,
 	 * Opcode table (0F 20 /r, 0F 22 /r; in 64-bit mode the operand is a 64-bit
-	 * register, and %cr8 is written with REX.R).
+	 * register, and %cr8 is written with REX.R).  The size is that of the
+	 * register, so mov without a suffix is the same instruction.
 	 */
 	{ "movq", 2, { X64F_CR, X64F_R64, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x20, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "movq", 2, { X64F_R64, X64F_CR, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x22, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "mov", 2, { X64F_CR, X64F_R64, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x20, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "mov", 2, { X64F_R64, X64F_CR, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x22, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 INC and DEC instruction pages, Opcode tables (FE /0, FF /0, FE /1, FF /1). */
 	{ "incb", 1, { X64F_RM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFE, 0x00, 0x00 }, 0, -1, 0, -1 },
@@ -722,7 +725,9 @@ const struct as_target_ops x64_as_target_ops = {
 	x64_as_modifier,
 	x64_as_directive,
 	x64_as_data_reloc,
-	x64_as_fill_code
+	x64_as_fill_code,
+	0,
+	NULL
 };
 
 static const struct x64_register_name *x64_register_lookup(const char *text, size_t length);

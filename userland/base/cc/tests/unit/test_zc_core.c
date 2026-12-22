@@ -903,6 +903,25 @@ test_diag_format(void)
 	zc_buf_free(&out);
 	fclose(stream);
 
+	/* A muted sink counts errors and warnings, and writes nothing, not even a note. */
+	stream = tmpfile();
+	CHECK(stream != NULL);
+	if (stream == NULL)
+		return;
+	zc_diag_init(&diag, "tcc", stream);
+	CHECK_I64(diag.muted, 0);
+	diag.muted = 1;
+	zc_error(&diag, &loc, "quiet");
+	zc_warning(&diag, &loc, "quiet");
+	zc_note(&diag, &loc, "quiet");
+	CHECK_U64(diag.error_count, 1);
+	CHECK_U64(diag.warning_count, 1);
+	zc_buf_init(&out);
+	read_output(stream, &out);
+	CHECK_STR((const char *)out.data, "");
+	zc_buf_free(&out);
+	fclose(stream);
+
 	/* A very long message is written whole. */
 	stream = tmpfile();
 	CHECK(stream != NULL);

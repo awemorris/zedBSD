@@ -970,9 +970,10 @@ timer_compare_sequence(
 }
 
 /*
- * Runs a rendering update, which an animation frame that is due starts: the page's rendering is updated,
- * the animation frame callbacks made before the round run in the order they were made (each followed by a
- * checkpoint), then the ResizeObservers report and the IntersectionObservers make their entries.
+ * Runs a rendering update, which an animation frame that is due starts: the scroll steps, the animation frame
+ * callbacks made before the round in the order they were made (each followed by a checkpoint; the animations'
+ * tick is one of them), then the page's rendering is updated (its styles and layout) and the ResizeObservers
+ * report and the IntersectionObservers make their entries.
  */
 static int
 timer_run_frame(
@@ -1002,13 +1003,6 @@ timer_run_frame(
 		status = timer_run(window, &copy);
 		bind_unit_end(unit);
 		return status;
-	}
-
-	/* The page's rendering is updated first; a unit of work of its own. */
-	if (window->host.rendering != NULL) {
-		unit = bind_unit_begin(window, 0);
-		window->host.rendering(window->host.context);
-		bind_unit_end(unit);
 	}
 
 	/*
@@ -1054,6 +1048,10 @@ timer_run_frame(
 		return status;
 	}
 
+	/* The animations are brought to the frame's time before any callback (update animations). */
+	if (window->host.animation_tick != NULL)
+		(void)window->host.animation_tick(window->host.context);
+
 	/* They leave the queue, and run in the order they were made. */
 	kept = 0;
 	for (index = 0; index < window->timers.count; index++) {
@@ -1090,6 +1088,13 @@ timer_run_frame(
 			stopped = 1;
 			break;
 		}
+	}
+
+	/* The page's rendering is updated after the callbacks, so that what they changed is laid out once; a unit of work of its own. */
+	if (!window->detached && window->host.rendering != NULL) {
+		unit = bind_unit_begin(window, 0);
+		window->host.rendering(window->host.context);
+		bind_unit_end(unit);
 	}
 
 	/* Then the observers, in a unit of work of their own. */

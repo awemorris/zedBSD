@@ -168,7 +168,11 @@ scene_images(
 		item = wb_vector_at(&scene->list.items, index);
 
 		/* A video item has no image: the picture it stands for is not the scene's. */
-		if (item->kind == PAINT_VIDEO || item->image == NULL || item->image->hold == NULL)
+		if (item->kind == PAINT_VIDEO || item->image == NULL)
+			continue;
+
+		/* An image of an arena lives as long as the list; one that has its size and no pixels yet is copied (the page puts them into its own record later, while the scene is drawn). */
+		if (item->image->hold == NULL && (item->image->pixels != NULL || item->image->layer != 0))
 			continue;
 
 		/* One copied before. */
@@ -185,10 +189,12 @@ scene_images(
 			break;
 		}
 		hold = img_hold_retain(item->image);
-		error = wb_vector_push(&scene->holds, &hold);
-		if (error != 0) {
-			img_hold_release(hold);
-			break;
+		if (hold != NULL) {
+			error = wb_vector_push(&scene->holds, &hold);
+			if (error != 0) {
+				img_hold_release(hold);
+				break;
+			}
 		}
 		*copy = *item->image;
 		copy->hold = NULL;

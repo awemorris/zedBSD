@@ -206,6 +206,17 @@ or
 .BR 0B ,
 or octal when it has a leading zero and more digits.
 A number must fit 64 bits.
+A suffix of a C integer constant after the digits
+.RB ( u ,
+.BR l ,
+.BR ul ,
+.BR lu ,
+.BR ll ,
+.B ull
+or
+.BR llu ,
+in either case), as the C preprocessor leaves it in a constant of a header,
+is skipped and does not change the value.
 There are no character constants and no floating-point constants.
 .PP
 A string is written between double quotes and must end on its line.
@@ -373,6 +384,8 @@ system programs:
 .BR sfence ,
 .BR lfence ,
 .B movq
+(or
+.BR mov )
 between a general register and
 .BR %cr0 ,
 .BR %cr2 ,
@@ -428,10 +441,24 @@ or
 .BR "[base, xm{, lsl #n}]" .
 A register may be followed by
 .BR lsl ,
-.B lsr
-or
+.BR lsr ,
 .B asr
-and an amount.
+or
+.B ror
+and an amount
+.RB ( ror
+only in the logical instructions), and the index of an extended register by
+.BR uxtb ,
+.BR uxth ,
+.BR uxtw ,
+.BR uxtx ,
+.BR sxtb ,
+.BR sxth ,
+.B sxtw
+or
+.B sxtx
+and an optional amount from 0 to 4, as in
+.BR "add x0, x1, w2, sxtw #2" .
 A conditional branch is written with the condition after a dot
 .RB ( b.eq ,
 .BR b.ne ).
@@ -441,19 +468,19 @@ The condition codes, the options of the barrier instructions
 .BR ld ,
 and the others) and the names of the system registers are names that are read
 as such where an instruction expects them.
-The system registers that have a name are
+The system registers that have a name are those
+.BR objdump (1)
+writes by name, such as
 .BR tpidr_el0 ,
-.BR tpidrro_el0 ,
-.BR cntfrq_el0 ,
-.BR cntpct_el0 ,
 .BR cntvct_el0 ,
-.BR ctr_el0 ,
-.BR dczid_el0 ,
 .BR nzcv ,
-.B fpcr
+.BR fpcr ,
+.BR midr_el1 ,
+.BR sctlr_el1 ,
+.B vbar_el1
 and
-.BR fpsr ;
-any other system register, including those of EL1 and above, is written
+.BR tpidr_el1 ;
+any other system register is written
 .BI s op0 _ op1 _c CRn _c CRm _ op2
 in lower case (op0 is 2 or 3, op1 and op2 0 to 7, CRn and CRm 0 to 15), as in
 .BR "mrs x0, s3_0_c13_c0_4" ,
@@ -470,7 +497,20 @@ and that of
 .B ic
 is
 .BR ivau ;
-they are names only as the first operand of those two instructions.
+the target of
+.B bti
+is
+.BR c ,
+.B j
+or
+.BR jc ,
+and the operation of
+.B psb
+and
+.B tsb
+is
+.BR csync ;
+they are names only as the first operand of those instructions.
 A constant needs no
 .BR # ,
 so
@@ -516,6 +556,18 @@ instructions:
 .BR wfi ,
 .BR sev ,
 .BR sevl ,
+the other hints that have a name
+.RB ( bti ,
+.BR paciasp ,
+.B autiasp
+and the other pointer authentication hints,
+.BR xpaclri ,
+.BR dgh ,
+.BR esb ,
+.BR csdb ,
+.B psb
+and
+.BR tsb ),
 .B dc
 and
 .BR ic .
@@ -858,7 +910,7 @@ Write each value as four bytes.
 Write each value as eight bytes.
 .TP
 .BI .word " expression" ", ..."
-Write each value as two bytes on x86_64 and four bytes on the other targets.
+Write each value as two bytes on x86_64, i386, PowerPC and m68k, and four bytes on the other targets.
 .PP
 .RS
 The data directives write the bytes in the byte order of the target.
@@ -880,6 +932,31 @@ bytes, filled with the byte
 (zero by default).
 In a section with contents a count is at most 1 GiB; in a section that has
 no contents in the file only zero may be the fill.
+.TP
+.BI .org " offset" ", \fIfill\fP"
+Move forward to
+.I offset
+bytes from the start of the section, writing the byte
+.I fill
+(zero by default, also in code) in the gap.
+The offset may be a distance between two labels of the section that are
+already defined, such as
+.BR "1024 \- (. \- start)" .
+The location cannot move backwards.
+In a section that has no contents in the file the offset only counts.
+.TP
+.BI .fill " repeat" ", \fIsize\fP, \fIvalue\fP"
+Write the
+.I value
+as
+.I size
+bytes (1 by default, at most 8) in the byte order of the target,
+.I repeat
+times.
+The value is zero by default; a size below 8 holds the low bytes of it, and
+a size of 8 the whole 64-bit value.
+The count may be a distance between labels, as in
+.BR .org .
 .TP
 .BI .ascii " string" ", ..."
 Write the bytes of each string.
@@ -1017,7 +1094,8 @@ as \-\-target=arm64 \-o start.o start.s
 .SH "SEE ALSO"
 .BR cc (1),
 .BR cpp (1),
-.BR ld (1)
+.BR ld (1),
+.BR objdump (1)
 .SH BUGS
 .IP \(bu 2
 Subsections are not supported.
@@ -1042,6 +1120,15 @@ does nothing.
 .IP \(bu 2
 Branches are never made shorter or longer to suit the distance: on x86_64
 they are always the 32-bit form.
+The assembler can run in passes for a CPU whose instructions have a short
+and a long form, but no CPU asks for it yet.
+A CPU that does gets its text assembled once more for every round of
+instructions that had to be made longer, and at most the number of such
+instructions plus two times in all.
+A distance between two labels that is read at once (as in
+.BR ".fill 8 \- (. \- start)" )
+is a constant to every CPU, so on x86_64 an immediate or displacement made of
+one takes the short form when its value fits a signed byte.
 .IP \(bu 2
 Only the 64-bit mode of x86_64 is assembled, and only the baseline 64-bit
 ARM architecture.

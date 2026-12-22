@@ -51,13 +51,14 @@ struct zc_diag {
 	unsigned long warning_count;
 	int warnings_are_errors;	/* -Werror */
 	int warnings_suppressed;	/* -w */
+	int muted;			/* count errors and warnings but write nothing (a trial pass of the assembler) */
 };
 
 /*
  * Initializes a diagnostic sink.
  *
  * program must outlive diag; stream NULL means stderr.  The counts and the
- * switches start at 0.  The program name is also remembered for messages
+ * switches (muted included) start at 0.  The program name is also remembered for messages
  * written where no sink is at hand (zc_diag_program).
  */
 void zc_diag_init(struct zc_diag *diag, const char *program, FILE *stream);
@@ -68,7 +69,7 @@ void zc_diag_init(struct zc_diag *diag, const char *program, FILE *stream);
  * The line is "file:line:column: error: message", dropping the column when
  * it is 0, the line and column when the line is 0, and using the program
  * name when loc or loc->file is NULL.  format does not end in a newline;
- * the function adds it.
+ * the function adds it.  A muted sink counts the error and writes nothing.
  */
 void zc_error(struct zc_diag *diag, const struct zc_loc *loc, const char *format, ...);
 
@@ -76,12 +77,14 @@ void zc_error(struct zc_diag *diag, const struct zc_loc *loc, const char *format
  * Writes one warning message and counts it.
  *
  * Nothing is written or counted under -w; under -Werror the message says
- * "error" and counts as an error.  The line has the form of zc_error.
+ * "error" and counts as an error.  The line has the form of zc_error.  A
+ * muted sink counts the warning and writes nothing.
  */
 void zc_warning(struct zc_diag *diag, const struct zc_loc *loc, const char *format, ...);
 
 /*
- * Writes one note that adds to the error just written; not counted.
+ * Writes one note that adds to the error just written; not counted.  A
+ * muted sink writes nothing.
  */
 void zc_note(struct zc_diag *diag, const struct zc_loc *loc, const char *format, ...);
 

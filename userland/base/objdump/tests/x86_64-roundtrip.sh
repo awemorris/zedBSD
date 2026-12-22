@@ -34,7 +34,8 @@ work=$5/roundtrip
 rm -rf "$work"
 mkdir -p "$work"
 
-# The texts of the encoder tests: the first string of each row of the instruction tables.
+# The texts of the encoder tests: the first string of each row of the instruction tables,
+# a text of several instructions (written with \n) split into one line each.
 awk '
 	/^static const struct x64_vector [a-z_0-9]*\[\] = \{/ { in_table = 1; next }
 	/^};/ { in_table = 0; next }
@@ -42,6 +43,7 @@ awk '
 		line = $0
 		sub(/^\t\{ "/, "", line)
 		sub(/", ".*$/, "", line)
+		gsub(/\\n/, "\n", line)
 		print line
 	}
 ' "$encoder_tests" > "$work/encoder-texts.all"
@@ -100,6 +102,15 @@ fi
 
 # The text of each instruction row of the listing (a row with bytes only continues the one before).
 awk -F'\t' '/^    [0-9a-f]+:\t/ && $3 != "" { print $3 }' "$work/first.dump" > "$work/second.s"
+
+# The moves to and from the control and debug registers must come out in a form the
+# assembler takes back (mov without a suffix, as GNU objdump writes them), so they are
+# part of the round trip.
+system_moves=$(grep -c -e '^mov %[cd]r[0-9]' -e '^mov %r[0-9a-z]*, %[cd]r[0-9]' "$work/second.s")
+if [ "$system_moves" -eq 0 ]; then
+	echo "FAIL: no move to or from a control or debug register went round"
+	failures=$((failures + 1))
+fi
 
 lines=$(wc -l < "$work/second.s" | tr -d ' ')
 if [ "$lines" != "$accepted" ]; then

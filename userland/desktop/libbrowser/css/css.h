@@ -1662,6 +1662,8 @@ void css_engine_set_owner_from(struct css_engine *engine, size_t first, struct d
 /* Turns off (1) or on (0) the value an @keyframes animation gives to the filters and the grid tracks of a computed style (a script reading the unanimated value). */
 void css_animation_off(int off);
 int css_animation_is_off(void);
+/* Forbids (1) or allows (0) the calling thread to compute styles; a compute on a thread that is forbidden stops at an assertion (it is the thread of a layout's subtree, not the one that holds the lend). */
+void css_compute_forbid(int forbid);
 void css_engine_set_scope(struct css_engine *engine, struct dom_node *scope);
 int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_media **media);
 /* Tells whether a media list (with its parents; NULL for none) holds in the engine's environment now. */
@@ -1786,6 +1788,8 @@ int css_motions_apply(struct css_motions *motions, struct css_intern *intern, st
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /* Notes the change of every element with a running transition (its style is to be computed again); gives how many still run. */
 int css_motions_mark(struct css_motions *motions);
+/* The animations and transitions that began since the last frame start at this one. */
+void css_motions_start_pending(struct css_motions *motions);
 /* Whether any transition runs. */
 int css_motions_running(const struct css_motions *motions);
 /* A layout begins: the records made from now on belong to it. */

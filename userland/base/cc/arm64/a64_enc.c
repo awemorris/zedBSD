@@ -27,7 +27,9 @@
  * immediate; "[base]", "[base, #imm]", "[base, #imm]!", "[base], #imm" and
  * "[base, xm{, lsl #n}]" for memory; ":lo12:sym" and the other names listed
  * in a64_modifier_names in front of a symbol, with or without the "#";
- * "lsl #n", "lsr #n" and "asr #n" after a register; the names of the
+ * "lsl #n", "lsr #n", "asr #n" and "ror #n" after a register, and the
+ * extensions "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw" and
+ * "sxtx" with an optional "#n" after the index of an extended register; the names of the
  * condition codes, of the system registers, of the barrier
  * options as operands of their own; a constant needs no "#".  The label of a branch, of cbz and cbnz,
  * of adr and of adrp is always a symbol, whatever its spelling.
@@ -56,6 +58,9 @@ static int a64_as_fill_code(unsigned char *out, size_t size);
 static int a64_system_register_lookup(const char *name, unsigned *value);
 static int a64_system_operation_lookup(const char *mnemonic, const char *name, unsigned *value);
 static int a64_parse_system_operation(struct as_ctx *ctx, struct as_lexer *lex, const char *mnemonic, struct a64_asm_operand *operand);
+static int a64_has_operation_names(const char *mnemonic);
+static int a64_is_system_register_place(const char *mnemonic, unsigned operand_index);
+static int a64_system_register_token(const struct as_token *token, unsigned *value);
 
 /* The numbers of the :name: modifiers in as_expr.modifier; 1 is the number every target keeps for PLT, which arm64 does not accept. */
 #define A64_MOD_LO12		2U
@@ -72,6 +77,14 @@ static int a64_parse_system_operation(struct as_ctx *ctx, struct as_lexer *lex, 
 #define A64_NOP_WORD		0xD503201FU
 
 /*
+ * The encoded op0:op1:CRn:CRm:op2 of a system register: op0 in bits 15:14, op1
+ * in 13:11, CRn in 10:7, CRm in 6:3 and op2 in 2:0, the order of bits 20:5 of
+ * MRS and MSR.
+ */
+#define A64_SYSREG(op0, op1, crn, crm, op2) \
+	(((op0) << 14) | ((op1) << 11) | ((crn) << 7) | ((crm) << 3) | (op2))
+
+/*
  * What one operand position of a form accepts.
  */
 enum a64_form_operand {
@@ -80,7 +93,9 @@ enum a64_form_operand {
 	A64F_WSP, A64F_XSP,		/* general register, SP allowed at 31 */
 	A64F_S, A64F_D, A64F_Q,		/* V register as scalar */
 	A64F_IMM,			/* '#' immediate (range by the field kinds) */
-	A64F_SHIFT,			/* optional ", lsl|lsr|asr #n" */
+	A64F_SHIFT,			/* optional ", lsl|lsr|asr|ror #n" */
+	A64F_EXTEND,			/* ", uxtb|uxth|uxtw|sxtb|sxth|sxtw {#n}" after a 32-bit index */
+	A64F_EXTEND_OPT,		/* optional ", <extension> {#n}" or ", lsl #n" after an index */
 	A64F_MEM_UOFF,			/* [Xn|SP{, #uimm12 * scale}] or with :lo12: */
 	A64F_MEM_SOFF9,			/* [Xn|SP{, #simm9}] (ldur/stur) */
 	A64F_MEM_PAIR,			/* [Xn|SP{, #simm7 * scale}] */
@@ -110,6 +125,8 @@ enum a64_field_kind {
 	A64FK_IMM16_HW,		/* bits 20:5 and hw in 22:21 */
 	A64FK_BITMASK,		/* N at 22, immr at 21:16, imms at 15:10 */
 	A64FK_SHIFT,		/* type at 23:22, amount at 15:10 */
+	A64FK_EXTEND,		/* option at 15:13, amount at 12:10; lsl is the extension of the full width */
+	A64FK_EXTEND_W,		/* the same for the 32-bit index of a 64-bit instruction (no uxtx, sxtx or lsl) */
 	A64FK_UBFM_LSL,		/* lsl #n as immr = -n mod size, imms = size - 1 - n */
 	A64FK_UBFM_LSR,		/* lsr/asr #n as immr = n, imms = size - 1 */
 	A64FK_COND,		/* bits 15:12 (csinc, inverted for cset) or 3:0 (b.cond) */
@@ -211,7 +228,8 @@ static const struct a64_form a64_forms[] = {
 	{ "movn", 3, { A64F_W, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_IMM16_HW, A64FK_NONE, 0, 0 }, 0, 0x12800000U },
 
 	/*
-	 * ADD and SUB: immediate, shifted register, and extended register with option UXTX for the forms that name the stack pointer.
+	 * ADD and SUB: immediate, shifted register, and extended register (with a 32-bit or a 64-bit
+	 * index; the default extension, and lsl, of a form that names the stack pointer is UXTX or UXTW).
 	 *
 	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
 	 * the A64 instruction set description (A64 ISA release 2023-09).
@@ -220,15 +238,42 @@ static const struct a64_form a64_forms[] = {
 	{ "add", 4, { A64F_WSP, A64F_WSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0x11000000U },
 	{ "add", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x8B000000U },
 	{ "add", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x0B000000U },
-	{ "add", 3, { A64F_XSP, A64F_XSP, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x8B206000U },
+	{ "add", 4, { A64F_XSP, A64F_XSP, A64F_W, A64F_EXTEND, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND_W, 0 }, 0, 0x8B200000U },
+	{ "add", 4, { A64F_XSP, A64F_XSP, A64F_X, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0x8B206000U },
+	{ "add", 4, { A64F_WSP, A64F_WSP, A64F_W, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0x0B204000U },
 	{ "sub", 4, { A64F_XSP, A64F_XSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0xD1000000U },
 	{ "sub", 4, { A64F_WSP, A64F_WSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0x51000000U },
 	{ "sub", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xCB000000U },
 	{ "sub", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x4B000000U },
-	{ "sub", 3, { A64F_XSP, A64F_XSP, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0xCB206000U },
+	{ "sub", 4, { A64F_XSP, A64F_XSP, A64F_W, A64F_EXTEND, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND_W, 0 }, 0, 0xCB200000U },
+	{ "sub", 4, { A64F_XSP, A64F_XSP, A64F_X, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0xCB206000U },
+	{ "sub", 4, { A64F_WSP, A64F_WSP, A64F_W, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0x4B204000U },
 
 	/*
-	 * CMP and CMN: the aliases of SUBS and ADDS with the destination register ZR.
+	 * ADDS and SUBS: immediate, shifted register and extended register.  The
+	 * destination is the zero register at 31; the first source may be the stack pointer
+	 * in the immediate and the extended forms.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "adds", 4, { A64F_X, A64F_XSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0xB1000000U },
+	{ "adds", 4, { A64F_W, A64F_WSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0x31000000U },
+	{ "adds", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xAB000000U },
+	{ "adds", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x2B000000U },
+	{ "adds", 4, { A64F_X, A64F_XSP, A64F_W, A64F_EXTEND, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND_W, 0 }, 0, 0xAB200000U },
+	{ "adds", 4, { A64F_X, A64F_XSP, A64F_X, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0xAB206000U },
+	{ "adds", 4, { A64F_W, A64F_WSP, A64F_W, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0x2B204000U },
+	{ "subs", 4, { A64F_X, A64F_XSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0xF1000000U },
+	{ "subs", 4, { A64F_W, A64F_WSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0x71000000U },
+	{ "subs", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xEB000000U },
+	{ "subs", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x6B000000U },
+	{ "subs", 4, { A64F_X, A64F_XSP, A64F_W, A64F_EXTEND, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND_W, 0 }, 0, 0xEB200000U },
+	{ "subs", 4, { A64F_X, A64F_XSP, A64F_X, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0xEB206000U },
+	{ "subs", 4, { A64F_W, A64F_WSP, A64F_W, A64F_EXTEND_OPT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_EXTEND, 0 }, 0, 0x6B204000U },
+
+	/*
+	 * CMP and CMN: the aliases of SUBS and ADDS with the destination register ZR (immediate, shifted register and extended register).
 	 *
 	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
 	 * the A64 instruction set description (A64 ISA release 2023-09).
@@ -241,6 +286,12 @@ static const struct a64_form a64_forms[] = {
 	{ "cmn", 3, { A64F_WSP, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_IMM12, A64FK_NONE, 0, 0 }, 0, 0x3100001FU },
 	{ "cmn", 3, { A64F_X, A64F_X, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0xAB00001FU },
 	{ "cmn", 3, { A64F_W, A64F_W, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0x2B00001FU },
+	{ "cmp", 3, { A64F_XSP, A64F_W, A64F_EXTEND, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_EXTEND_W, 0, 0 }, 0, 0xEB20001FU },
+	{ "cmp", 3, { A64F_XSP, A64F_X, A64F_EXTEND_OPT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_EXTEND, 0, 0 }, 0, 0xEB20601FU },
+	{ "cmp", 3, { A64F_WSP, A64F_W, A64F_EXTEND_OPT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_EXTEND, 0, 0 }, 0, 0x6B20401FU },
+	{ "cmn", 3, { A64F_XSP, A64F_W, A64F_EXTEND, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_EXTEND_W, 0, 0 }, 0, 0xAB20001FU },
+	{ "cmn", 3, { A64F_XSP, A64F_X, A64F_EXTEND_OPT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_EXTEND, 0, 0 }, 0, 0xAB20601FU },
+	{ "cmn", 3, { A64F_WSP, A64F_W, A64F_EXTEND_OPT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_EXTEND, 0, 0 }, 0, 0x2B20401FU },
 
 	/*
 	 * AND, ORR and EOR: bitmask immediate (the destination may be the stack pointer) and shifted register.
@@ -260,6 +311,26 @@ static const struct a64_form a64_forms[] = {
 	{ "eor", 3, { A64F_WSP, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_BITMASK, 0, 0 }, 0, 0x52000000U },
 	{ "eor", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xCA000000U },
 	{ "eor", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x4A000000U },
+
+	/*
+	 * ANDS (bitmask immediate and shifted register; the destination is the zero register at 31),
+	 * and BIC, BICS, ORN and EON, the shifted register forms with the second source inverted.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "ands", 3, { A64F_X, A64F_X, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_BITMASK, 0, 0 }, 0, 0xF2000000U },
+	{ "ands", 3, { A64F_W, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_BITMASK, 0, 0 }, 0, 0x72000000U },
+	{ "ands", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xEA000000U },
+	{ "ands", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x6A000000U },
+	{ "bic", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x8A200000U },
+	{ "bic", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x0A200000U },
+	{ "bics", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xEA200000U },
+	{ "bics", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x6A200000U },
+	{ "orn", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xAA200000U },
+	{ "orn", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x2A200000U },
+	{ "eon", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xCA200000U },
+	{ "eon", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x4A200000U },
 
 	/*
 	 * TST: the alias of ANDS with the destination register ZR.
@@ -284,7 +355,7 @@ static const struct a64_form a64_forms[] = {
 	{ "mov", 2, { A64F_WSP, A64F_WSP, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x11000000U },
 
 	/*
-	 * MVN (alias of ORN with Rn = ZR), NEG (alias of SUB shifted with Rn = ZR) and MUL (alias of MADD with Ra = ZR).
+	 * MVN (alias of ORN with Rn = ZR), NEG and NEGS (aliases of SUB and SUBS shifted with Rn = ZR) and MUL (alias of MADD with Ra = ZR).
 	 *
 	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
 	 * the A64 instruction set description (A64 ISA release 2023-09).
@@ -293,8 +364,29 @@ static const struct a64_form a64_forms[] = {
 	{ "mvn", 3, { A64F_W, A64F_W, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0x2A2003E0U },
 	{ "neg", 3, { A64F_X, A64F_X, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0xCB0003E0U },
 	{ "neg", 3, { A64F_W, A64F_W, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0x4B0003E0U },
+	{ "negs", 3, { A64F_X, A64F_X, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0xEB0003E0U },
+	{ "negs", 3, { A64F_W, A64F_W, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0x6B0003E0U },
 	{ "mul", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x9B007C00U },
 	{ "mul", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1B007C00U },
+
+	/*
+	 * ADC, ADCS, SBC and SBCS, and NGC and NGCS (aliases of SBC and SBCS with Rn = ZR).
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "adc", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x9A000000U },
+	{ "adc", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1A000000U },
+	{ "adcs", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0xBA000000U },
+	{ "adcs", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x3A000000U },
+	{ "sbc", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0xDA000000U },
+	{ "sbc", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x5A000000U },
+	{ "sbcs", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0xFA000000U },
+	{ "sbcs", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x7A000000U },
+	{ "ngc", 2, { A64F_X, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0xDA0003E0U },
+	{ "ngc", 2, { A64F_W, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0x5A0003E0U },
+	{ "ngcs", 2, { A64F_X, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0xFA0003E0U },
+	{ "ngcs", 2, { A64F_W, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0x7A0003E0U },
 
 	/*
 	 * SDIV and UDIV.
@@ -562,6 +654,35 @@ static const struct a64_form a64_forms[] = {
 	{ "sev", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503209FU },
 	{ "sevl", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD50320BFU },
 	{ "hint", 1, { A64F_IMM, 0, 0, 0, 0 }, { A64FK_HINT, 0, 0, 0, 0 }, 0, 0xD503201FU },
+
+	/*
+	 * The other hints that have a name: HINT with the number CRm:op2 in bits 11:5.  The
+	 * target of BTI and the CSYNC of PSB and TSB are names of the operation, as for dc and ic.
+	 *
+	 * Values referenced: [ARMARM] the HINT instruction description and the descriptions of
+	 * DGH, XPACLRI, PACIA1716 and the other pointer authentication hints, ESB, PSB CSYNC,
+	 * TSB CSYNC, CSDB and BTI (their CRm and op2).
+	 */
+	{ "dgh", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD50320DFU },
+	{ "xpaclri", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD50320FFU },
+	{ "pacia1716", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503211FU },
+	{ "pacib1716", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503215FU },
+	{ "autia1716", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503219FU },
+	{ "autib1716", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD50321DFU },
+	{ "esb", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503221FU },
+	{ "csdb", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503229FU },
+	{ "paciaz", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503231FU },
+	{ "paciasp", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503233FU },
+	{ "pacibz", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503235FU },
+	{ "pacibsp", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503237FU },
+	{ "autiaz", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503239FU },
+	{ "autiasp", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD50323BFU },
+	{ "autibz", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD50323DFU },
+	{ "autibsp", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD50323FFU },
+	{ "bti", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503241FU },
+	{ "bti", 1, { A64F_SYSOP, 0, 0, 0, 0 }, { A64FK_SYSOP, 0, 0, 0, 0 }, 0, 0xD503201FU },
+	{ "psb", 1, { A64F_SYSOP, 0, 0, 0, 0 }, { A64FK_SYSOP, 0, 0, 0, 0 }, 0, 0xD503201FU },
+	{ "tsb", 1, { A64F_SYSOP, 0, 0, 0, 0 }, { A64FK_SYSOP, 0, 0, 0, 0 }, 0, 0xD503201FU },
 	{ "dc", 2, { A64F_SYSOP, A64F_X, 0, 0, 0 }, { A64FK_SYSOP, A64FK_RD, 0, 0, 0 }, 0, 0xD5080000U },
 	{ "ic", 2, { A64F_SYSOP, A64F_X, 0, 0, 0 }, { A64FK_SYSOP, A64FK_RD, 0, 0, 0 }, 0, 0xD5080000U },
 
@@ -961,29 +1082,218 @@ static const struct a64_barrier_name a64_barrier_names[] = {
 };
 
 /*
- * The system registers a user program reads or writes by name; any other one is written s<op0>_<op1>_c<CRn>_c<CRm>_<op2>.
+ * The system registers that have a name: the names objdump writes, so that its
+ * listing assembles again.  Any other one is written s<op0>_<op1>_c<CRn>_c<CRm>_<op2>.
  *
- * Values referenced: [ARMARM] the register descriptions of TPIDR_EL0, TPIDRRO_EL0, CNTFRQ_EL0, CNTPCT_EL0, CNTVCT_EL0, CTR_EL0, DCZID_EL0, NZCV, FPCR and FPSR
- * (the op0, op1, CRn, CRm and op2 of each, as the MRS and MSR encoding diagrams use them).
+ * Values referenced: [ARMARM] the system register descriptions (the op0, op1,
+ * CRn, CRm and op2 of each register, in the AArch64 System Register encodings,
+ * as the MRS and MSR encoding diagrams use them).
  */
 static const struct a64_sysreg_name a64_system_register_names[] = {
-	{ "tpidr_el0", (3U << 14) | (3U << 11) | (13U << 7) | (0U << 3) | 2U },
-	{ "tpidrro_el0", (3U << 14) | (3U << 11) | (13U << 7) | (0U << 3) | 3U },
-	{ "cntfrq_el0", (3U << 14) | (3U << 11) | (14U << 7) | (0U << 3) | 0U },
-	{ "cntpct_el0", (3U << 14) | (3U << 11) | (14U << 7) | (0U << 3) | 1U },
-	{ "cntvct_el0", (3U << 14) | (3U << 11) | (14U << 7) | (0U << 3) | 2U },
-	{ "ctr_el0", (3U << 14) | (3U << 11) | (0U << 7) | (0U << 3) | 1U },
-	{ "dczid_el0", (3U << 14) | (3U << 11) | (0U << 7) | (0U << 3) | 7U },
-	{ "nzcv", (3U << 14) | (3U << 11) | (4U << 7) | (2U << 3) | 0U },
-	{ "fpcr", (3U << 14) | (3U << 11) | (4U << 7) | (4U << 3) | 0U },
-	{ "fpsr", (3U << 14) | (3U << 11) | (4U << 7) | (4U << 3) | 1U },
+	/* The processor state: NZCV, DAIF, the exception level, the stack pointer select and the other state bits. */
+	{ "nzcv", A64_SYSREG(3, 3, 4, 2, 0) },
+	{ "daif", A64_SYSREG(3, 3, 4, 2, 1) },
+	{ "currentel", A64_SYSREG(3, 0, 4, 2, 2) },
+	{ "spsel", A64_SYSREG(3, 0, 4, 2, 0) },
+	{ "pan", A64_SYSREG(3, 0, 4, 2, 3) },
+	{ "uao", A64_SYSREG(3, 0, 4, 2, 4) },
+	{ "dit", A64_SYSREG(3, 3, 4, 2, 5) },
+	{ "ssbs", A64_SYSREG(3, 3, 4, 2, 6) },
+	{ "tco", A64_SYSREG(3, 3, 4, 2, 7) },
+	{ "fpcr", A64_SYSREG(3, 3, 4, 4, 0) },
+	{ "fpsr", A64_SYSREG(3, 3, 4, 4, 1) },
+
+	/* The saved state and the stack pointers of the exception levels. */
+	{ "spsr_el1", A64_SYSREG(3, 0, 4, 0, 0) },
+	{ "elr_el1", A64_SYSREG(3, 0, 4, 0, 1) },
+	{ "sp_el0", A64_SYSREG(3, 0, 4, 1, 0) },
+	{ "spsr_el2", A64_SYSREG(3, 4, 4, 0, 0) },
+	{ "elr_el2", A64_SYSREG(3, 4, 4, 0, 1) },
+	{ "sp_el1", A64_SYSREG(3, 4, 4, 1, 0) },
+	{ "spsr_el3", A64_SYSREG(3, 6, 4, 0, 0) },
+	{ "elr_el3", A64_SYSREG(3, 6, 4, 0, 1) },
+	{ "sp_el2", A64_SYSREG(3, 6, 4, 1, 0) },
+
+	/* The identification registers. */
+	{ "midr_el1", A64_SYSREG(3, 0, 0, 0, 0) },
+	{ "mpidr_el1", A64_SYSREG(3, 0, 0, 0, 5) },
+	{ "revidr_el1", A64_SYSREG(3, 0, 0, 0, 6) },
+	{ "vpidr_el2", A64_SYSREG(3, 4, 0, 0, 0) },
+	{ "vmpidr_el2", A64_SYSREG(3, 4, 0, 0, 5) },
+	{ "ctr_el0", A64_SYSREG(3, 3, 0, 0, 1) },
+	{ "dczid_el0", A64_SYSREG(3, 3, 0, 0, 7) },
+	{ "ccsidr_el1", A64_SYSREG(3, 1, 0, 0, 0) },
+	{ "clidr_el1", A64_SYSREG(3, 1, 0, 0, 1) },
+	{ "csselr_el1", A64_SYSREG(3, 2, 0, 0, 0) },
+	{ "id_aa64pfr0_el1", A64_SYSREG(3, 0, 0, 4, 0) },
+	{ "id_aa64pfr1_el1", A64_SYSREG(3, 0, 0, 4, 1) },
+	{ "id_aa64zfr0_el1", A64_SYSREG(3, 0, 0, 4, 4) },
+	{ "id_aa64dfr0_el1", A64_SYSREG(3, 0, 0, 5, 0) },
+	{ "id_aa64dfr1_el1", A64_SYSREG(3, 0, 0, 5, 1) },
+	{ "id_aa64afr0_el1", A64_SYSREG(3, 0, 0, 5, 4) },
+	{ "id_aa64afr1_el1", A64_SYSREG(3, 0, 0, 5, 5) },
+	{ "id_aa64isar0_el1", A64_SYSREG(3, 0, 0, 6, 0) },
+	{ "id_aa64isar1_el1", A64_SYSREG(3, 0, 0, 6, 1) },
+	{ "id_aa64isar2_el1", A64_SYSREG(3, 0, 0, 6, 2) },
+	{ "id_aa64mmfr0_el1", A64_SYSREG(3, 0, 0, 7, 0) },
+	{ "id_aa64mmfr1_el1", A64_SYSREG(3, 0, 0, 7, 1) },
+	{ "id_aa64mmfr2_el1", A64_SYSREG(3, 0, 0, 7, 2) },
+
+	/* The system control registers. */
+	{ "sctlr_el1", A64_SYSREG(3, 0, 1, 0, 0) },
+	{ "actlr_el1", A64_SYSREG(3, 0, 1, 0, 1) },
+	{ "cpacr_el1", A64_SYSREG(3, 0, 1, 0, 2) },
+	{ "zcr_el1", A64_SYSREG(3, 0, 1, 2, 0) },
+	{ "sctlr_el2", A64_SYSREG(3, 4, 1, 0, 0) },
+	{ "actlr_el2", A64_SYSREG(3, 4, 1, 0, 1) },
+	{ "hcr_el2", A64_SYSREG(3, 4, 1, 1, 0) },
+	{ "mdcr_el2", A64_SYSREG(3, 4, 1, 1, 1) },
+	{ "cptr_el2", A64_SYSREG(3, 4, 1, 1, 2) },
+	{ "hstr_el2", A64_SYSREG(3, 4, 1, 1, 3) },
+	{ "hacr_el2", A64_SYSREG(3, 4, 1, 1, 7) },
+	{ "zcr_el2", A64_SYSREG(3, 4, 1, 2, 0) },
+	{ "sctlr_el3", A64_SYSREG(3, 6, 1, 0, 0) },
+	{ "actlr_el3", A64_SYSREG(3, 6, 1, 0, 1) },
+	{ "scr_el3", A64_SYSREG(3, 6, 1, 1, 0) },
+	{ "cptr_el3", A64_SYSREG(3, 6, 1, 1, 2) },
+	{ "mdcr_el3", A64_SYSREG(3, 6, 1, 3, 1) },
+
+	/* The translation tables and the pointer authentication keys. */
+	{ "ttbr0_el1", A64_SYSREG(3, 0, 2, 0, 0) },
+	{ "ttbr1_el1", A64_SYSREG(3, 0, 2, 0, 1) },
+	{ "tcr_el1", A64_SYSREG(3, 0, 2, 0, 2) },
+	{ "ttbr0_el2", A64_SYSREG(3, 4, 2, 0, 0) },
+	{ "ttbr1_el2", A64_SYSREG(3, 4, 2, 0, 1) },
+	{ "tcr_el2", A64_SYSREG(3, 4, 2, 0, 2) },
+	{ "vttbr_el2", A64_SYSREG(3, 4, 2, 1, 0) },
+	{ "vtcr_el2", A64_SYSREG(3, 4, 2, 1, 2) },
+	{ "ttbr0_el3", A64_SYSREG(3, 6, 2, 0, 0) },
+	{ "tcr_el3", A64_SYSREG(3, 6, 2, 0, 2) },
+	{ "apiakeylo_el1", A64_SYSREG(3, 0, 2, 1, 0) },
+	{ "apiakeyhi_el1", A64_SYSREG(3, 0, 2, 1, 1) },
+	{ "apibkeylo_el1", A64_SYSREG(3, 0, 2, 1, 2) },
+	{ "apibkeyhi_el1", A64_SYSREG(3, 0, 2, 1, 3) },
+	{ "apdakeylo_el1", A64_SYSREG(3, 0, 2, 2, 0) },
+	{ "apdakeyhi_el1", A64_SYSREG(3, 0, 2, 2, 1) },
+	{ "apdbkeylo_el1", A64_SYSREG(3, 0, 2, 2, 2) },
+	{ "apdbkeyhi_el1", A64_SYSREG(3, 0, 2, 2, 3) },
+	{ "apgakeylo_el1", A64_SYSREG(3, 0, 2, 3, 0) },
+	{ "apgakeyhi_el1", A64_SYSREG(3, 0, 2, 3, 1) },
+	{ "rndr", A64_SYSREG(3, 3, 2, 4, 0) },
+	{ "rndrrs", A64_SYSREG(3, 3, 2, 4, 1) },
+
+	/* The fault status and address registers. */
+	{ "dacr32_el2", A64_SYSREG(3, 4, 3, 0, 0) },
+	{ "afsr0_el1", A64_SYSREG(3, 0, 5, 1, 0) },
+	{ "afsr1_el1", A64_SYSREG(3, 0, 5, 1, 1) },
+	{ "esr_el1", A64_SYSREG(3, 0, 5, 2, 0) },
+	{ "ifsr32_el2", A64_SYSREG(3, 4, 5, 0, 1) },
+	{ "esr_el2", A64_SYSREG(3, 4, 5, 2, 0) },
+	{ "fpexc32_el2", A64_SYSREG(3, 4, 5, 3, 0) },
+	{ "esr_el3", A64_SYSREG(3, 6, 5, 2, 0) },
+	{ "far_el1", A64_SYSREG(3, 0, 6, 0, 0) },
+	{ "far_el2", A64_SYSREG(3, 4, 6, 0, 0) },
+	{ "hpfar_el2", A64_SYSREG(3, 4, 6, 0, 4) },
+	{ "far_el3", A64_SYSREG(3, 6, 6, 0, 0) },
+	{ "par_el1", A64_SYSREG(3, 0, 7, 4, 0) },
+
+	/* The performance monitors. */
+	{ "pmcr_el0", A64_SYSREG(3, 3, 9, 12, 0) },
+	{ "pmcntenset_el0", A64_SYSREG(3, 3, 9, 12, 1) },
+	{ "pmcntenclr_el0", A64_SYSREG(3, 3, 9, 12, 2) },
+	{ "pmovsclr_el0", A64_SYSREG(3, 3, 9, 12, 3) },
+	{ "pmswinc_el0", A64_SYSREG(3, 3, 9, 12, 4) },
+	{ "pmselr_el0", A64_SYSREG(3, 3, 9, 12, 5) },
+	{ "pmceid0_el0", A64_SYSREG(3, 3, 9, 12, 6) },
+	{ "pmceid1_el0", A64_SYSREG(3, 3, 9, 12, 7) },
+	{ "pmccntr_el0", A64_SYSREG(3, 3, 9, 13, 0) },
+	{ "pmxevtyper_el0", A64_SYSREG(3, 3, 9, 13, 1) },
+	{ "pmxevcntr_el0", A64_SYSREG(3, 3, 9, 13, 2) },
+	{ "pmuserenr_el0", A64_SYSREG(3, 3, 9, 14, 0) },
+	{ "pmintenset_el1", A64_SYSREG(3, 0, 9, 14, 1) },
+	{ "pmintenclr_el1", A64_SYSREG(3, 0, 9, 14, 2) },
+	{ "pmovsset_el0", A64_SYSREG(3, 3, 9, 14, 3) },
+	{ "pmccfiltr_el0", A64_SYSREG(3, 3, 14, 15, 7) },
+
+	/* The memory attributes. */
+	{ "mair_el1", A64_SYSREG(3, 0, 10, 2, 0) },
+	{ "amair_el1", A64_SYSREG(3, 0, 10, 3, 0) },
+	{ "mair_el2", A64_SYSREG(3, 4, 10, 2, 0) },
+	{ "mair_el3", A64_SYSREG(3, 6, 10, 2, 0) },
+
+	/* The vector base addresses and the interrupt status. */
+	{ "vbar_el1", A64_SYSREG(3, 0, 12, 0, 0) },
+	{ "rvbar_el1", A64_SYSREG(3, 0, 12, 0, 1) },
+	{ "isr_el1", A64_SYSREG(3, 0, 12, 1, 0) },
+	{ "vbar_el2", A64_SYSREG(3, 4, 12, 0, 0) },
+	{ "vbar_el3", A64_SYSREG(3, 6, 12, 0, 0) },
+
+	/* The interrupt controller registers of the CPU interface. */
+	{ "icc_pmr_el1", A64_SYSREG(3, 0, 4, 6, 0) },
+	{ "icc_iar0_el1", A64_SYSREG(3, 0, 12, 8, 0) },
+	{ "icc_eoir0_el1", A64_SYSREG(3, 0, 12, 8, 1) },
+	{ "icc_hppir0_el1", A64_SYSREG(3, 0, 12, 8, 2) },
+	{ "icc_bpr0_el1", A64_SYSREG(3, 0, 12, 8, 3) },
+	{ "icc_dir_el1", A64_SYSREG(3, 0, 12, 11, 1) },
+	{ "icc_rpr_el1", A64_SYSREG(3, 0, 12, 11, 3) },
+	{ "icc_sgi1r_el1", A64_SYSREG(3, 0, 12, 11, 5) },
+	{ "icc_asgi1r_el1", A64_SYSREG(3, 0, 12, 11, 6) },
+	{ "icc_sgi0r_el1", A64_SYSREG(3, 0, 12, 11, 7) },
+	{ "icc_iar1_el1", A64_SYSREG(3, 0, 12, 12, 0) },
+	{ "icc_eoir1_el1", A64_SYSREG(3, 0, 12, 12, 1) },
+	{ "icc_hppir1_el1", A64_SYSREG(3, 0, 12, 12, 2) },
+	{ "icc_bpr1_el1", A64_SYSREG(3, 0, 12, 12, 3) },
+	{ "icc_ctlr_el1", A64_SYSREG(3, 0, 12, 12, 4) },
+	{ "icc_sre_el1", A64_SYSREG(3, 0, 12, 12, 5) },
+	{ "icc_igrpen0_el1", A64_SYSREG(3, 0, 12, 12, 6) },
+	{ "icc_igrpen1_el1", A64_SYSREG(3, 0, 12, 12, 7) },
+	{ "icc_sre_el2", A64_SYSREG(3, 4, 12, 9, 5) },
+	{ "icc_sre_el3", A64_SYSREG(3, 6, 12, 12, 5) },
+
+	/* The thread and context identification. */
+	{ "contextidr_el1", A64_SYSREG(3, 0, 13, 0, 1) },
+	{ "tpidr_el1", A64_SYSREG(3, 0, 13, 0, 4) },
+	{ "tpidr_el0", A64_SYSREG(3, 3, 13, 0, 2) },
+	{ "tpidrro_el0", A64_SYSREG(3, 3, 13, 0, 3) },
+	{ "tpidr_el2", A64_SYSREG(3, 4, 13, 0, 2) },
+	{ "tpidr_el3", A64_SYSREG(3, 6, 13, 0, 2) },
+
+	/* The generic timer. */
+	{ "cntfrq_el0", A64_SYSREG(3, 3, 14, 0, 0) },
+	{ "cntpct_el0", A64_SYSREG(3, 3, 14, 0, 1) },
+	{ "cntvct_el0", A64_SYSREG(3, 3, 14, 0, 2) },
+	{ "cntvoff_el2", A64_SYSREG(3, 4, 14, 0, 3) },
+	{ "cntkctl_el1", A64_SYSREG(3, 0, 14, 1, 0) },
+	{ "cnthctl_el2", A64_SYSREG(3, 4, 14, 1, 0) },
+	{ "cntp_tval_el0", A64_SYSREG(3, 3, 14, 2, 0) },
+	{ "cntp_ctl_el0", A64_SYSREG(3, 3, 14, 2, 1) },
+	{ "cntp_cval_el0", A64_SYSREG(3, 3, 14, 2, 2) },
+	{ "cntv_tval_el0", A64_SYSREG(3, 3, 14, 3, 0) },
+	{ "cntv_ctl_el0", A64_SYSREG(3, 3, 14, 3, 1) },
+	{ "cntv_cval_el0", A64_SYSREG(3, 3, 14, 3, 2) },
+	{ "cnthp_tval_el2", A64_SYSREG(3, 4, 14, 2, 0) },
+	{ "cnthp_ctl_el2", A64_SYSREG(3, 4, 14, 2, 1) },
+	{ "cnthp_cval_el2", A64_SYSREG(3, 4, 14, 2, 2) },
+	{ "cntps_ctl_el1", A64_SYSREG(3, 7, 14, 2, 1) },
+
+	/* The debug registers. */
+	{ "mdccint_el1", A64_SYSREG(2, 0, 0, 2, 0) },
+	{ "mdscr_el1", A64_SYSREG(2, 0, 0, 2, 2) },
+	{ "mdccsr_el0", A64_SYSREG(2, 3, 0, 1, 0) },
+	{ "oslar_el1", A64_SYSREG(2, 0, 1, 0, 4) },
+	{ "oslsr_el1", A64_SYSREG(2, 0, 1, 1, 4) },
+	{ "osdlr_el1", A64_SYSREG(2, 0, 1, 3, 4) },
+
+	/* The end of the table. */
 	{ NULL, 0 }
 };
 
 /*
  * The operations of dc and ic that are allowed at EL0 or that a user program needs: the value is op1:CRn:CRm:op2 of the SYS instruction they stand for.
+ * The names that follow bti, psb and tsb: the value is the hint number CRm:op2, which the form adds to bits 11:5 of HINT.
  *
- * Values referenced: [ARMARM] DC (the table of the DC operations: CIVAC, CVAC, CVAU, ZVA) and IC (IVAU).
+ * Values referenced: [ARMARM] DC (the table of the DC operations: CIVAC, CVAC, CVAU, ZVA) and IC (IVAU); the HINT
+ * instruction description (PSB CSYNC 17, TSB CSYNC 18, BTI c 34, BTI j 36, BTI jc 38).
  */
 static const struct a64_sysop_name a64_sysop_names[] = {
 	{ "dc", "civac", (3U << 11) | (7U << 7) | (14U << 3) | 1U },
@@ -991,16 +1301,37 @@ static const struct a64_sysop_name a64_sysop_names[] = {
 	{ "dc", "cvau", (3U << 11) | (7U << 7) | (11U << 3) | 1U },
 	{ "dc", "zva", (3U << 11) | (7U << 7) | (4U << 3) | 1U },
 	{ "ic", "ivau", (3U << 11) | (7U << 7) | (5U << 3) | 1U },
+	{ "psb", "csync", 17U },
+	{ "tsb", "csync", 18U },
+	{ "bti", "c", 34U },
+	{ "bti", "j", 36U },
+	{ "bti", "jc", 38U },
 	{ NULL, NULL, 0 }
 };
 
 /*
- * The names of the shifts that may follow a register, in the order of the shift field (lsl 00, lsr 01, asr 10).
+ * The names of the shifts that may follow a register, in the order of the shift field (lsl 00, lsr 01, asr 10, ror 11).
  */
 static const char *const a64_shift_names[] = {
 	"lsl",
 	"lsr",
 	"asr",
+	"ror",
+	NULL
+};
+
+/*
+ * The names of the extensions that may follow the index of an extended register, in the order of the option field.
+ */
+static const char *const a64_extend_names[] = {
+	"uxtb",
+	"uxth",
+	"uxtw",
+	"uxtx",
+	"sxtb",
+	"sxth",
+	"sxtw",
+	"sxtx",
 	NULL
 };
 
@@ -1015,7 +1346,9 @@ const struct as_target_ops a64_as_target_ops = {
 	a64_as_modifier,
 	a64_as_directive,
 	a64_as_data_reloc,
-	a64_as_fill_code
+	a64_as_fill_code,
+	0,
+	NULL
 };
 
 static const struct a64_form *a64_find_form(const struct a64_asm_inst *inst, const char *mnemonic, unsigned *condition);
@@ -1247,7 +1580,8 @@ a64_system_register_lookup(
 }
 
 /*
- * Parses one operand (register, #immediate with modifier, memory, target, shift, condition, system register, barrier): 0, or -1 after a diagnostic.
+ * Parses one operand (register, #immediate with modifier, memory, target, shift, condition, barrier): 0, or -1 after a diagnostic.
+ * A system register is read by the caller, in its place in mrs and msr.
  */
 int
 a64_parse_operand(
@@ -1305,7 +1639,7 @@ a64_parse_operand(
 		return 0;
 	}
 
-	/* A name may be a register, a shift, a condition, a system register or a barrier option; anything else is a symbol. */
+	/* A name may be a register, a shift, a condition or a barrier option; anything else is a symbol. */
 	if (token.kind == AS_TOK_NAME && token.length < sizeof(name)) {
 		memcpy(name, token.text, token.length);
 		name[token.length] = '\0';
@@ -1338,20 +1672,34 @@ a64_parse_operand(
 			}
 		}
 
+		/* An extension, whose amount may follow after a '#'. */
+		for (index = 0;
+		     a64_extend_names[index] != NULL;
+		     index++) {
+			different = strcmp(name, a64_extend_names[index]);
+			if (different == 0) {
+				as_lex_next(lex, &token);
+				amount = 0;
+				status = as_lex_peek(lex, &token);
+				if (status != 0)
+					return -1;
+				if (token.kind == AS_TOK_PUNCT && token.punct == '#') {
+					status = a64_parse_shift_amount(ctx, lex, &amount);
+					if (status != 0)
+						return -1;
+				}
+				operand->kind = A64_OPD_EXTEND;
+				operand->value = index;
+				operand->shift_amount = amount;
+				return 0;
+			}
+		}
+
 		/* A condition. */
 		found = a64_condition_lookup(name, token.length, &code);
 		if (found == 0) {
 			as_lex_next(lex, &token);
 			operand->kind = A64_OPD_COND;
-			operand->value = code;
-			return 0;
-		}
-
-		/* A system register, by its name or in the general form. */
-		found = a64_system_register_lookup(name, &code);
-		if (found == 0) {
-			as_lex_next(lex, &token);
-			operand->kind = A64_OPD_SYSREG;
 			operand->value = code;
 			return 0;
 		}
@@ -1385,7 +1733,7 @@ a64_parse_operand(
 }
 
 /*
- * Looks the operation of dc or ic up: 0 with its encoded value, or -1 when the instruction has no such operation.
+ * Looks the operation of dc, ic, bti, psb or tsb up: 0 with its encoded value, or -1 when the instruction has no such operation.
  */
 static int
 a64_system_operation_lookup(
@@ -1413,7 +1761,73 @@ a64_system_operation_lookup(
 }
 
 /*
- * Parses the operation name of dc or ic: 0, or -1 after a diagnostic.
+ * Tells whether an operand is the place of a system register: the second of mrs and the first of msr.
+ */
+static int
+a64_is_system_register_place(
+	const char *mnemonic,
+	unsigned operand_index)
+{
+	/* mrs reads the register into its first operand. */
+	if (strcmp(mnemonic, "mrs") == 0 && operand_index == 1)
+		return 1;
+
+	/* msr writes the register of its first operand. */
+	if (strcmp(mnemonic, "msr") == 0 && operand_index == 0)
+		return 1;
+
+	/* Any other place holds no system register. */
+	return 0;
+}
+
+/*
+ * Tells whether a name token is a system register, by its name or in the general form: 1 with the encoded value, or 0.
+ */
+static int
+a64_system_register_token(
+	const struct as_token *token,
+	unsigned *value)
+{
+	char name[32];
+	int found;
+
+	/* A name too long for any system register is not one. */
+	if (token->length >= sizeof(name))
+		return 0;
+
+	memcpy(name, token->text, token->length);
+	name[token->length] = '\0';
+	found = a64_system_register_lookup(name, value);
+	if (found != 0)
+		return 0;
+
+	/* Succeeded: the name is a system register. */
+	return 1;
+}
+
+/*
+ * Tells whether the first operand of an instruction is the name of an operation, as that of dc, ic, bti, psb and tsb is.
+ */
+static int
+a64_has_operation_names(
+	const char *mnemonic)
+{
+	unsigned index;
+
+	/* Looks for any operation of the instruction. */
+	for (index = 0;
+	     a64_sysop_names[index].name != NULL;
+	     index++) {
+		if (strcmp(mnemonic, a64_sysop_names[index].mnemonic) == 0)
+			return 1;
+	}
+
+	/* The instruction has none. */
+	return 0;
+}
+
+/*
+ * Parses the operation name of dc, ic, bti, psb or tsb: 0, or -1 after a diagnostic.
  */
 static int
 a64_parse_system_operation(
@@ -1434,7 +1848,7 @@ a64_parse_system_operation(
 		return -1;
 
 	if (token.length >= sizeof(name)) {
-		zc_error(as_diag(ctx), as_location(ctx), "unknown cache operation");
+		zc_error(as_diag(ctx), as_location(ctx), "unknown operation of '%s'", mnemonic);
 		return -1;
 	}
 
@@ -1442,7 +1856,7 @@ a64_parse_system_operation(
 	name[token.length] = '\0';
 	status = a64_system_operation_lookup(mnemonic, name, &value);
 	if (status != 0) {
-		zc_error(as_diag(ctx), as_location(ctx), "unknown cache operation '%s'", name);
+		zc_error(as_diag(ctx), as_location(ctx), "unknown operation '%s' of '%s'", name, mnemonic);
 		return -1;
 	}
 
@@ -1469,7 +1883,9 @@ a64_as_instruction(
 	const char *message;
 	uint64_t start;
 	unsigned index;
+	unsigned code;
 	int label_index;
+	int is_system_register;
 	int at_end;
 	int accepted;
 	int status;
@@ -1489,9 +1905,20 @@ a64_as_instruction(
 		status = as_lex_peek(lex, &token);
 		if (status != 0)
 			return -1;
-		if (token.kind == AS_TOK_NAME && inst.operand_count == 0 && (strcmp(mnemonic, "dc") == 0 || strcmp(mnemonic, "ic") == 0)) {
-			/* The operation of dc and ic is a name only here, so that its names stay free as symbols elsewhere. */
+		is_system_register = 0;
+		code = 0;
+		if (token.kind == AS_TOK_NAME && a64_is_system_register_place(mnemonic, inst.operand_count))
+			is_system_register = a64_system_register_token(&token, &code);
+		if (token.kind == AS_TOK_NAME && inst.operand_count == 0 && a64_has_operation_names(mnemonic)) {
+			/* The operation of dc, ic, bti, psb and tsb is a name only here, so that its names stay free as symbols elsewhere. */
 			status = a64_parse_system_operation(ctx, lex, mnemonic, &inst.op[0]);
+		} else if (is_system_register) {
+			/* A system register is a name only in its place in mrs and msr, so that its names stay free as symbols elsewhere. */
+			as_lex_next(lex, &token);
+			memset(&inst.op[inst.operand_count], 0, sizeof(inst.op[0]));
+			inst.op[inst.operand_count].kind = A64_OPD_SYSREG;
+			inst.op[inst.operand_count].value = code;
+			status = 0;
 		} else if (token.kind == AS_TOK_NAME && (int)inst.operand_count == label_index) {
 			/* A name in the place of a label is a symbol, whatever else its spelling means. */
 			memset(&inst.op[inst.operand_count], 0, sizeof(inst.op[0]));
@@ -1893,11 +2320,11 @@ a64_find_form(
 		if (different != 0)
 			continue;
 
-		/* The operand count must be the form's, or one less when the form ends with an optional shift. */
+		/* The operand count must be the form's, or one less when the form ends with an optional shift or extension. */
 		if (inst->operand_count != form->operand_count) {
 			if (form->operand_count == 0)
 				continue;
-			if (form->operands[form->operand_count - 1] != A64F_SHIFT)
+			if (form->operands[form->operand_count - 1] != A64F_SHIFT && form->operands[form->operand_count - 1] != A64F_EXTEND_OPT)
 				continue;
 			if (inst->operand_count + 1 != form->operand_count)
 				continue;
@@ -1999,6 +2426,17 @@ a64_operand_matches(
 			return 0;
 		return 1;
 
+	case A64F_EXTEND:
+		if (operand->kind != A64_OPD_EXTEND)
+			return 0;
+		return 1;
+
+	case A64F_EXTEND_OPT:
+		/* An extension, or lsl for the extension of the full width. */
+		if (operand->kind != A64_OPD_EXTEND && operand->kind != A64_OPD_SHIFT)
+			return 0;
+		return 1;
+
 	case A64F_MEM_UOFF:
 	case A64F_MEM_SOFF9:
 	case A64F_MEM_PAIR:
@@ -2079,6 +2517,7 @@ a64_put_field(
 	unsigned immr;
 	unsigned imms;
 	unsigned amount;
+	unsigned option;
 	int status;
 
 	/* Chooses the field. */
@@ -2181,7 +2620,40 @@ a64_put_field(
 			*message = "the shift amount is out of range";
 			return -1;
 		}
+
+		/* ROR is a shift of the logical instructions only; the encodings of add and subtract (bits 28:24 01011) do not have it. */
+		if (operand->shift_type == 3 && (*word & 0x1F000000U) == 0x0B000000U) {
+			*message = "ror does not apply to an add or a subtract";
+			return -1;
+		}
 		*word |= (operand->shift_type << 22) | (operand->shift_amount << 10);
+		return 0;
+
+	case A64FK_EXTEND:
+	case A64FK_EXTEND_W:
+		/* The option and the amount of an extended register, in place of the default option of the form. */
+		if (operand->kind == A64_OPD_SHIFT) {
+			if (field_kind == A64FK_EXTEND_W || operand->shift_type != 0) {
+				*message = "only an extension or lsl may follow this index";
+				return -1;
+			}
+			option = size == 8 ? 3U : 2U;
+		} else {
+			option = operand->value;
+			if (field_kind == A64FK_EXTEND_W && (option & 3U) == 3U) {
+				*message = "a 32-bit index takes uxtb, uxth, uxtw, sxtb, sxth or sxtw";
+				return -1;
+			}
+			if (field_kind == A64FK_EXTEND && size == 8 && (option & 3U) != 3U) {
+				*message = "a 64-bit index takes uxtx, sxtx or lsl";
+				return -1;
+			}
+		}
+		if (operand->shift_amount > 4) {
+			*message = "the amount of an extension is from 0 to 4";
+			return -1;
+		}
+		*word = (*word & ~(uint32_t)0xFC00U) | (option << 13) | (operand->shift_amount << 10);
 		return 0;
 
 	case A64FK_UBFM_LSL:

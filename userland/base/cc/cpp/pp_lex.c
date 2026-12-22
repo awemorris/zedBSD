@@ -130,6 +130,8 @@ static int lex_next(struct pp_state *pp, struct pp_source *source, int header_na
 /*
  * Phases 1-2 into a new source; 0 or -1.
  *
+ * A UTF-8 byte order mark (EF BB BF) at the very start of the text is
+ * skipped without a diagnostic: it is no source character of the program.
  * Folds trigraphs, joins the lines a backslash ends, turns CR LF into LF and
  * records where every clean line came from.  The source gets the path as its
  * name and presumed name and the include depth; its parent and system flag
@@ -162,6 +164,12 @@ pp_source_load(
 	loaded->at_line_start = 1;
 	zc_vec_init(&loaded->line_map, sizeof(struct pp_line_entry));
 	zc_vec_init(&loaded->conditions, sizeof(struct pp_condition));
+
+	/* A byte order mark at the start of the file is not part of the program. */
+	if (length >= 3 && (unsigned char)text[0] == 0xEFU && (unsigned char)text[1] == 0xBBU && (unsigned char)text[2] == 0xBFU) {
+		text += 3;
+		length -= 3;
+	}
 
 	/* Runs phases 1 and 2 over the whole text. */
 	clean_length = clean_text(pp, loaded, text, length, &ends_in_splice);

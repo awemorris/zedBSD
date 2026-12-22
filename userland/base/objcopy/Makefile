@@ -9,6 +9,7 @@ OBJCOPY_SOURCES := \
 	userland/base/objcopy/main.c \
 	userland/base/objcopy/binary.c \
 	userland/base/objcopy/rewrite.c \
+	userland/base/objcopy/pe.c \
 	userland/base/common/elf_file.c \
 	userland/base/common/elf_strip.c \
 	userland/base/common/elf_symbols.c

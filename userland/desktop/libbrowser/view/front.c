@@ -2410,6 +2410,7 @@ front_publish(
 	int changed;
 	int painted;
 	int deferred;
+	int waiting;
 	int wake;
 	int error;
 
@@ -2427,8 +2428,24 @@ front_publish(
 	next.scroll_done = front->scroll_done;
 
 	/* An animation frame waits for a present, which only a committed frame brings. */
-	if (view_animation_waiting(front->view))
+	waiting = view_animation_waiting(front->view);
+	if (waiting)
 		front->dirty = 1;
+
+	/*
+	 * The document's height and the scroll's range of the page laid out as it is now; but while a frame waits for the
+	 * present an animation frame waits for too, they stay as published: that frame's rendering update lays the page out
+	 * after its callbacks, and a layout now would be made again then.
+	 */
+	if (waiting && front->latest != NULL && !front_commit_allowed(front, &next, started)) {
+		next.document_height = front->published.document_height;
+		next.largest_x = front->published.largest_x;
+		next.largest_y = front->published.largest_y;
+		next.range_error = front->published.range_error;
+	} else {
+		next.document_height = browser_view_document_height(front->view);
+		next.range_error = browser_view_scroll_range(front->view, &next.largest_x, &next.largest_y);
+	}
 
 	/* A committed frame at the view's size, when the page changed and the drawing thread is ready for one. */
 	painted = 0;

@@ -250,7 +250,12 @@ The HAL manages page tables and hardware address translations:
   - **Instruction stream (port requirement).** An executable mapping made by
     `hal_space_map()`, or made executable by `hal_space_prot()`, is coherent
     with instruction fetch when the call returns; the port synchronizes the
-    frames' instruction stream through the direct map. `HAL_SPACE_ISYNCED`
+    frames' instruction stream through the direct map. On arm64 an
+    instruction cache that is not PIPT may keep lines of the frame under
+    the user address, so unless every CPU's is PIPT (or has DIC) the port
+    invalidates every instruction cache whole (`IC IALLUIS`) instead of by
+    the direct map's address. On riscv64 the hart orders its stores
+    (`fence rw, rw`) before its own and the remote `fence.i`. `HAL_SPACE_ISYNCED`
     is a hint the kernel adds when the frames' bytes have not changed since
     an earlier executable mapping of them in any space: arm64 then skips the
     synchronization when every CPU's instruction cache is PIPT or has DIC
