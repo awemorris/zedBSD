@@ -63,7 +63,7 @@ failures=0
 refused=0
 
 # The most texts of the table of pairs the assembler may refuse.
-refused_limit=273
+refused_limit=229
 
 # Takes each text alone: assembles it, and keeps it when the assembler accepts it.
 : > "$work/accepted"
