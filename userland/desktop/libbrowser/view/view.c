@@ -204,6 +204,8 @@ struct view_kept {
 	struct page *page;
 	size_t index;
 	layout_unit scroll_y;
+	/* The device pixels in a CSS pixel the page was left at. */
+	double device_scale;
 	uint64_t page_epoch;
 	uint64_t left_at;
 };
@@ -528,6 +530,7 @@ static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, struct page **page);
 static int view_open_page(struct browser_view *view, const char *path, struct page **page);
 static int view_show_page(struct browser_view *view, struct page *page, const char *path, int step, size_t history_index);
+static void view_page_adopt(struct browser_view *view, struct page *page);
 static int view_start_load(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
 static void view_document_arrived(void *context, struct net_request *request);
 static void view_stop_load(struct browser_view *view, int report);
@@ -1269,6 +1272,12 @@ browser_view_resize_scaled(
 		scale = view->device_scale;
 	view->width = width;
 	view->height = height;
+
+	/* A change of scale keeps the place the view shows: its scroll counts device pixels. */
+	if (scale != view->device_scale && view->device_scale > 0.0) {
+		view->scroll_y = (layout_unit)((double)view->scroll_y * scale / view->device_scale);
+		view->resized = 1;
+	}
 	view->device_scale = scale;
 	if (view->page == NULL)
 		return 0;
@@ -1353,6 +1362,8 @@ browser_view_set_screen(
 	/* The view's pages from now on, and the one shown at once. */
 	view->screen_width = width;
 	view->screen_height = height;
+	if (view->front != NULL && view_front_frames(view->front) != NULL)
+		view_remotes_set_screen(view_frames_remotes(view_front_frames(view->front)), (int)width, (int)height);
 	if (view->page == NULL)
 		return;
 	page_set_screen(view->page, (int)width, (int)height);
@@ -5850,6 +5861,7 @@ view_make_remote_page(
 	const void *stack_base,
 	int width,
 	int height,
+	float zoom,
 	int dark,
 	int screen_width,
 	int screen_height,
@@ -5868,6 +5880,7 @@ view_make_remote_page(
 	page_set_nested(made);
 
 	/* Its scripts see its size, its parent's color scheme and the view's fonts, write their console through the view. */
+	page_set_device_scale(made, (double)zoom);
 	page_set_viewport(made, width, height);
 	page_set_color_scheme(made, dark);
 	page_set_screen(made, screen_width, screen_height);
@@ -5917,6 +5930,21 @@ view_open_page(
 	/* Succeeded: the page is loaded. */
 	*page = loaded;
 	return 0;
+}
+
+/*
+ * Gives a page about to be shown the view's size, scale, color scheme and screen as they are now (it was made, or left
+ * for the history, when they may have been others).
+ */
+static void
+view_page_adopt(
+	struct browser_view *view,
+	struct page *page)
+{
+	page_set_device_scale(page, view->device_scale);
+	page_set_viewport(page, (int)view->width, (int)view->height);
+	page_set_color_scheme(page, view->dark);
+	page_set_screen(page, (int)view->screen_width, (int)view->screen_height);
 }
 
 /*
@@ -6009,6 +6037,7 @@ view_show_page(
 			(void)page_unload(view->page);
 		page_destroy(view->page);
 	}
+	view_page_adopt(view, page);
 	view->page = page;
 
 	/* The name of the window is the first document shown's. */
@@ -6425,6 +6454,7 @@ view_keep(
 	kept->page = page;
 	kept->index = index;
 	kept->scroll_y = view->scroll_y;
+	kept->device_scale = view->device_scale;
 	kept->page_epoch = view->page_epoch;
 	kept->left_at = view_clock();
 }
@@ -6502,6 +6532,7 @@ view_restore(
 
 	/* The page comes back with the view's focus, its scroll, and its clock going on from where it stopped. */
 	(void)page_window_focus(kept.page, view->has_focus);
+	view_page_adopt(view, kept.page);
 	view->page = kept.page;
 	view->page_serial++;
 	view->page_epoch = kept.page_epoch + (view_clock() - kept.left_at);
@@ -6509,6 +6540,8 @@ view_restore(
 	free(view->path);
 	view->path = copy;
 	view->scroll_y = kept.scroll_y;
+	if (kept.device_scale > 0.0 && kept.device_scale != view->device_scale)
+		view->scroll_y = (layout_unit)((double)kept.scroll_y * view->device_scale / kept.device_scale);
 	view->overscroll_y = 0;
 	view->history_index = index;
 

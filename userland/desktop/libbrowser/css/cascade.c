@@ -3856,6 +3856,7 @@ cascade_compute(
 	}
 	engine->work.zoom_eff = (parent != NULL ? parent->zoom_eff : engine->base_zoom) * engine->work.zoom_rel;
 	style->zoom_eff = engine->work.zoom_eff;
+	style->zoom_base = engine->base_zoom;
 
 	/* The initial medium widths of the borders and the outline are lengths too: they scale with the zoom. */
 	if (style->zoom_eff != 1.0f) {
@@ -4317,6 +4318,7 @@ css_initial_style(
 	style->zoom = 1.0f;
 	style->animation_iterations = 1.0f;
 	style->zoom_eff = 1.0f;
+	style->zoom_base = 1.0f;
 	style->transform_origin[0].unit = CSS_UNIT_PERCENT;
 	style->transform_origin[0].value = 50.0f;
 	style->transform_origin[0].offset = 0;
