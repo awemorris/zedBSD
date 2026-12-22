@@ -126,8 +126,8 @@ struct inline_align_node {
 
 /*
  * A decorated inline box on a line, while inline_decorations goes along it: its
- * record, how deep its box is in the tree (found when the records are put in order), and whether its own text is on
- * the line.
+ * record, how deep its box is in the tree (found when the records are put in
+ * order), and whether its own text is on the line.
  */
 struct inline_decoration_work {
 	struct layout_decoration record;
@@ -178,6 +178,13 @@ static void inline_collect(struct inline_cutter *cutter, struct layout_box *box)
 static void inline_add_edge(struct inline_cutter *cutter, struct layout_box *box, int edge);
 static size_t inline_edge_place(const struct inline_cutter *cutter, const struct layout_box *box);
 static int inline_within(const struct layout_box *node, const struct layout_box *box);
+static size_t inline_decoration_hash(const struct layout_box *box);
+PORTABLE_NOINLINE static size_t inline_decoration_probe(const struct inline_decoration_work *list, const size_t *table, size_t mask, const struct layout_box *box);
+static size_t inline_decoration_find(const struct inline_decoration_work *list, size_t used, const size_t *table, size_t mask, const struct layout_box *box);
+PORTABLE_NOINLINE static void inline_decoration_insert(size_t *table, size_t mask, const struct inline_decoration_work *list, size_t at);
+PORTABLE_NOINLINE static int inline_decoration_table(size_t **table, size_t *mask, const struct inline_decoration_work *list, size_t used);
+static int inline_decoration_order(struct layout_decoration *out, struct inline_decoration_work *list, size_t used);
+static int inline_decoration_add(struct inline_decoration_list *decorations, const struct layout_fragment *fragment, struct layout_box *node);
 static int inline_decorations(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, size_t count, const struct inline_align_node *nodes, size_t node_count);
 static void *inline_store_take(struct layout_tree *tree, struct layout_box *box, size_t size, int clear);
 static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box);
@@ -4052,15 +4059,19 @@ inline_decoration_order(
 	size_t at;
 	int sorted;
 
-	/* A box's depth is how many boxes it is inside. */
+	/* A line of one record is in order already. */
 	if (used == 1) {
 		out[0] = list[0].record;
 		return 0;
 	}
+
+	/* A box's depth is how many boxes it is inside. */
 	for (at = 0; at < used; at++) {
 		for (walker = list[at].record.box->parent; walker != NULL; walker = walker->parent)
 			list[at].depth++;
 	}
+
+	/* Finds the shallowest and the deepest of the boxes, and whether they are in order already. */
 	low = list[0].depth;
 	high = low;
 	sorted = 1;
@@ -4072,13 +4083,15 @@ inline_decoration_order(
 		if (list[at].depth > high)
 			high = list[at].depth;
 	}
+
+	/* Records already in order are copied as they are. */
 	if (sorted) {
 		for (at = 0; at < used; at++)
 			out[at] = list[at].record;
 		return 0;
 	}
 
-	/* Each depth's records start after those of the depths above it. */
+	/* Takes room to count the records of each depth (on the stack when the depths are few). */
 	start = room;
 	if (high - low + 1U > INLINE_ALIGN_ROOM) {
 		start = malloc((high - low + 1U) * sizeof(*start));
@@ -4086,18 +4099,28 @@ inline_decoration_order(
 			return ENOMEM;
 	}
 	memset(start, 0, (high - low + 1U) * sizeof(*start));
+
+	/* Counts the records of each depth. */
 	for (at = 0; at < used; at++)
 		start[list[at].depth - low]++;
+
+	/* Each depth's records start after those of the depths above it. */
 	total = 0;
 	for (at = 0; at <= high - low; at++) {
 		count = start[at];
 		start[at] = total;
 		total += count;
 	}
+
+	/* Writes each record at the place of its depth, the records of one depth in the order they came. */
 	for (at = 0; at < used; at++)
 		out[start[list[at].depth - low]++] = list[at].record;
+
+	/* Gives back the room taken for the counts. */
 	if (start != room)
 		free(start);
+
+	/* Succeeded: the records are in painting order. */
 	return 0;
 }
 
@@ -4115,6 +4138,7 @@ inline_decoration_add(
 	struct inline_decoration_work *found;
 	layout_unit start;
 	layout_unit end;
+	size_t capacity;
 	size_t at;
 	int error;
 
@@ -4124,11 +4148,12 @@ inline_decoration_add(
 		if (error != 0)
 			return error;
 		if (decorations->used == decorations->capacity) {
-			decorations->capacity = decorations->capacity == 0 ? 4U : decorations->capacity * 2U;
-			found = realloc(decorations->list, decorations->capacity * sizeof(*found));
+			capacity = decorations->capacity == 0 ? 4U : decorations->capacity * 2U;
+			found = realloc(decorations->list, capacity * sizeof(*found));
 			if (found == NULL)
 				return ENOMEM;
 			decorations->list = found;
+			decorations->capacity = capacity;
 		}
 		at = decorations->used++;
 		found = &decorations->list[at];
@@ -4197,6 +4222,7 @@ inline_decorations(
 	layout_unit unused;
 	size_t index;
 	size_t at;
+	int decorated;
 	int error;
 
 	/* A line of no inline boxes with decoration has none. */
@@ -4210,7 +4236,8 @@ inline_decorations(
 		if (node->kind != LAYOUT_INLINE)
 			node = node->parent;
 		for (; node != NULL && node->kind == LAYOUT_INLINE; node = node->parent) {
-			if (!inline_decorated(node))
+			decorated = inline_decorated(node);
+			if (!decorated)
 				continue;
 			error = inline_decoration_add(&decorations, fragment, node);
 			if (error != 0)
@@ -4247,7 +4274,13 @@ inline_decorations(
 out:
 	free(decorations.table);
 	free(decorations.list);
-	return error;
+
+	/* Reports why the line's decorations could not be made. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the line holds its decorations (none when no box on it is decorated). */
+	return 0;
 }
 
 /*

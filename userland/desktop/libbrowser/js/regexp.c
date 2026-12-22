@@ -263,7 +263,10 @@ enum regexp_op {
  * A compiled pattern: its flags, its code, its classes and their ranges,
  * how many captures it has (the whole match is capture 0) and loops with
  * counters, its capture names, and the code unit every match starts with
- * (-1 when there is none to look for).
+ * (-1 when there is none to look for).  When every match must start with
+ * one of a few characters, first_known says so, first_set holds the code
+ * units below 256 that can start a match (a bit each), and first_wide says
+ * whether one of 256 or more can.
  */
 struct js_regexp_program {
 	unsigned flags;
@@ -364,9 +367,10 @@ struct regexp_frame {
 
 /*
  * The state of one match: the program and the input, the capture slots
- * (two per capture), the loops' counters and start positions, the stack,
- * where the program is and the position in the input, and the steps
- * taken.
+ * (two per capture), the loops' counters and start positions, the stack
+ * (which starts in the C array stack_inline points to and moves to memory
+ * when it outgrows it), where the program is and the position in the input,
+ * and the steps taken.
  */
 struct regexp_matcher {
 	const struct js_regexp_program *program;
@@ -5210,8 +5214,6 @@ regexp_push(
 		if (matcher->capacity >= REGEXP_STACK_MAX)
 			return E2BIG;
 		capacity = matcher->capacity * 2U;
-		if (capacity == 0)
-			capacity = 64;
 		if (matcher->stack == matcher->stack_inline) {
 			grown = malloc(capacity * sizeof(*grown));
 			if (grown == NULL)
@@ -6036,7 +6038,6 @@ regexp_first_set(
 	size_t index;
 	uint32_t operation;
 	uint32_t pc;
-	int known;
 
 	/* Each way from the start. */
 	memset(program->first_set, 0, sizeof(program->first_set));
@@ -6064,7 +6065,6 @@ regexp_first_set(
 			if ((words[0] & REGEXP_OP_BACKWARD) != 0)
 				return;
 			operation = words[0] & REGEXP_OP_MASK;
-			known = 0;
 			switch (operation) {
 			case REGEXP_OP_CHAR:
 			case REGEXP_OP_CHAR_FOLD:
@@ -6073,7 +6073,6 @@ regexp_first_set(
 			case REGEXP_OP_CLASS:
 			case REGEXP_OP_CLASS_FOLD:
 				regexp_first_add(program, words);
-				known = 1;
 				break;
 			case REGEXP_OP_SAVE:
 				pc += 2U;
@@ -6098,8 +6097,7 @@ regexp_first_set(
 			}
 
 			/* This way takes a character here. */
-			if (known)
-				break;
+			break;
 		}
 	}
 
