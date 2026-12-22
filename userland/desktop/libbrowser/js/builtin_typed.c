@@ -611,6 +611,22 @@ js_typed_view_length(
 	return 1;
 }
 
+/* The engine's own iteration of a typed array: its length, unless it is out of bounds or detached. */
+static int
+typed_iteration_length(
+	vm_value value,
+	uint32_t *length)
+{
+	struct typed_view *view;
+
+	*length = 0;
+	view = typed_view_of(value);
+	if (view == NULL || typed_view_out_of_bounds(view))
+		return 0;
+	*length = typed_view_length(view);
+	return 1;
+}
+
 /* Tells whether an ArrayBuffer was detached. */
 int
 js_typed_detached(
@@ -3471,6 +3487,10 @@ js_builtin_install_typed(
 		error = js_builtin_function(realm, "get [Symbol.toStringTag]", 0, typed_tag_get, NULL, &tag);
 	if (error != 0)
 		return error;
+
+	/* values as the engine's own iteration recognizes it, and how that iteration reads the length. */
+	realm->intrinsics[VM_INTRINSIC_TYPED_ARRAY_VALUES] = &values->object;
+	realm->typed_length = typed_iteration_length;
 	accessor = vm_accessor_create(realm->heap, vm_value_cell(tag), VM_VALUE_UNDEFINED);
 	if (accessor == NULL)
 		return ENOMEM;
