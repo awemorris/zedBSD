@@ -217,6 +217,7 @@ static void list_round_span(const struct list_shape *shape, layout_unit y, layou
 static void list_round_borders(struct list_walk *walk, const struct layout_box *box, const struct list_shape *outer);
 static void list_shadows(struct list_walk *walk, const struct layout_box *box);
 static void list_shadow(struct list_walk *walk, const struct list_shape *border, const struct css_shadow *shadow);
+static layout_unit list_whole_pixel(int64_t position);
 static void list_inset_shadows(struct list_walk *walk, const struct layout_box *box);
 static void list_inset_shadow(struct list_walk *walk, const struct list_shape *padding, const struct css_shadow *shadow);
 static struct paint_shadow *list_shadow_scaled(struct wb_arena *arena, const struct paint_shadow *source, float scale_x, float scale_y);
@@ -5657,6 +5658,18 @@ list_shadow(
 	}
 }
 
+/* A position on the nearest whole pixel, as the renderers place a rectangle. */
+static layout_unit
+list_whole_pixel(int64_t position)
+{
+	int64_t shifted;
+	int64_t pixels;
+
+	shifted = position + LAYOUT_UNIT / 2;
+	pixels = shifted >= 0 ? shifted / LAYOUT_UNIT : -((-shifted + LAYOUT_UNIT - 1) / LAYOUT_UNIT);
+	return list_shadow_unit(pixels * LAYOUT_UNIT);
+}
+
 /*
  * Paints a box's inset shadows over its background, the last listed lowest:
  * inside its padding box, cut by the padding box's rounded corners when it
@@ -5669,6 +5682,8 @@ list_inset_shadows(
 {
 	struct list_shape padding;
 	struct paint_item item;
+	layout_unit right;
+	layout_unit bottom;
 	int rounded;
 	int index;
 	int any;
@@ -5680,6 +5695,14 @@ list_inset_shadows(
 			any = 1;
 	}
 	rounded = list_clip_shape(box, 1, &padding);
+
+	/* On the whole pixels the renderers round the background and borders to, so that a line keeps its width at a fraction. */
+	right = list_whole_pixel((int64_t)padding.x + padding.width);
+	bottom = list_whole_pixel((int64_t)padding.y + padding.height);
+	padding.x = list_whole_pixel(padding.x);
+	padding.y = list_whole_pixel(padding.y);
+	padding.width = list_shadow_unit((int64_t)right - padding.x);
+	padding.height = list_shadow_unit((int64_t)bottom - padding.y);
 	if (!any || walk->error != 0 || padding.width <= 0 || padding.height <= 0)
 		return;
 
@@ -5771,15 +5794,16 @@ list_inset_shadow(
 	cut_x = 0;
 	cut_y = 0;
 	for (corner = 0; corner < 4; corner++) {
-		if (inner.radius[corner][0] > cut_x)
-			cut_x = inner.radius[corner][0];
-		if (inner.radius[corner][1] > cut_y)
-			cut_y = inner.radius[corner][1];
+		/* The hole's own radii: moving a curve in along both axes keeps it inside any ellipse's offset. */
+		if (hole.radius[corner][0] > cut_x)
+			cut_x = hole.radius[corner][0];
+		if (hole.radius[corner][1] > cut_y)
+			cut_y = hole.radius[corner][1];
 		inner.radius[corner][0] = 0;
 		inner.radius[corner][1] = 0;
 	}
-	cut_x = (cut_x * 3 + 9) / 10;
-	cut_y = (cut_y * 3 + 9) / 10;
+	cut_x = list_shadow_unit(((int64_t)cut_x * 3 + 9) / 10);
+	cut_y = list_shadow_unit(((int64_t)cut_y * 3 + 9) / 10);
 	inner.x += cut_x;
 	inner.y += cut_y;
 	inner.width -= 2 * cut_x;
