@@ -769,7 +769,7 @@ motion_put(
 			switch (field->kind) {
 			case MOTION_FIELD_BORDER_WIDTH:
 				style->border_width_cascaded[field->side] = value->number;
-				style->border_width[field->side] = style->border_style[field->side] == CSS_BORDER_NONE ? 0.0f : value->number;
+				style->border_width[field->side] = style->border_style[field->side] == CSS_BORDER_NONE || style->border_style[field->side] == CSS_BORDER_HIDDEN ? 0.0f : value->number;
 				break;
 			case MOTION_FIELD_OUTLINE_WIDTH:
 				style->outline_width_cascaded = value->number;

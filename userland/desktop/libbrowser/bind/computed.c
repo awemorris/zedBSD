@@ -782,7 +782,7 @@ static const char *const computed_box_decoration_breaks[] = { "slice", "clone" }
 static const char *const computed_content_visibilities[] = { "visible", "auto", "hidden" };
 
 /* The names of the border styles, by enum css_border_style. */
-static const char *const computed_border_styles[] = { "none", "solid", "dashed", "dotted", "double", "inset", "outset", "groove", "ridge" };
+static const char *const computed_border_styles[] = { "none", "solid", "dashed", "dotted", "double", "inset", "outset", "groove", "ridge", "hidden" };
 
 /* The names of text-align, by enum css_text_align. */
 static const char *const computed_text_aligns[] = { "start", "left", "right", "center", "justify", "end" };
@@ -4107,7 +4107,7 @@ computed_write_keyword(
 	case COMPUTED_BORDER_RIGHT_STYLE:
 	case COMPUTED_BORDER_BOTTOM_STYLE:
 	case COMPUTED_BORDER_LEFT_STYLE:
-		error = computed_name(computed_border_styles, 9, style->border_style[property - COMPUTED_BORDER_TOP_STYLE], out);
+		error = computed_name(computed_border_styles, 10, style->border_style[property - COMPUTED_BORDER_TOP_STYLE], out);
 		break;
 	case COMPUTED_BORDER_TOP_COLOR:
 	case COMPUTED_BORDER_RIGHT_COLOR:
@@ -4534,7 +4534,7 @@ computed_write_keyword(
 		error = computed_pixels(style->outline_width_cascaded, out);
 		break;
 	case COMPUTED_OUTLINE_STYLE:
-		error = computed_name(computed_border_styles, 9, style->outline_style, out);
+		error = computed_name(computed_border_styles, 10, style->outline_style, out);
 		break;
 	case COMPUTED_OUTLINE_COLOR:
 		error = computed_color(style->outline_color, out);

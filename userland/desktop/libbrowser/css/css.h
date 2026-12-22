@@ -642,7 +642,8 @@ enum css_white_space {
  * dotted or dashed beside others (a double beside a solid, a double under 3 pixels beside a wider one, a
  * groove of 1 pixel beside a thicker one, a dashed beside a solid), and a form control whose borders
  * are all inset or outset, as the user agent's sheet gives it, is drawn
- * the way the platform draws such a control).
+ * the way the platform draws such a control).  Hidden is kept apart from none only for its computed
+ * value: it is laid out and drawn as none (no width), and collapsed table borders do not resolve it yet.
  */
 enum css_border_style {
 	CSS_BORDER_NONE,
@@ -653,7 +654,8 @@ enum css_border_style {
 	CSS_BORDER_INSET,
 	CSS_BORDER_OUTSET,
 	CSS_BORDER_GROOVE,
-	CSS_BORDER_RIDGE
+	CSS_BORDER_RIDGE,
+	CSS_BORDER_HIDDEN
 };
 
 /* The values of box-sizing: what width and height size. */

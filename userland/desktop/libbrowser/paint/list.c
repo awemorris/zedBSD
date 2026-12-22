@@ -9280,7 +9280,7 @@ list_round_edges(
 	for (side = 0; side < 4; side++) {
 		widths[side] = edges->side[side];
 		colors[side] = counts[side] > 0 ? bands[side][0].color : edges->color[side];
-		if (edges->style[side] == CSS_BORDER_NONE)
+		if (edges->style[side] == CSS_BORDER_NONE || edges->style[side] == CSS_BORDER_HIDDEN)
 			colors[side] = 0;
 	}
 	list_round_ring(walk, outer, widths, colors);

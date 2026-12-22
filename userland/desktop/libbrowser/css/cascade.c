@@ -4521,10 +4521,10 @@ cascade_compute(
 	wb_vector_release(&list);
 	wb_arena_release(&scratch);
 
-	/* A side of no style has no width, but inherit passes on the cascaded one. */
+	/* A side of no style (none or hidden) has no width, but inherit passes on the cascaded one. */
 	for (side = 0; side < 4; side++) {
 		style->border_width_cascaded[side] = style->border_width[side];
-		if (style->border_style[side] == CSS_BORDER_NONE)
+		if (style->border_style[side] == CSS_BORDER_NONE || style->border_style[side] == CSS_BORDER_HIDDEN)
 			style->border_width[side] = 0;
 	}
 
@@ -18550,7 +18550,7 @@ cascade_animation(
 	/* A side or an outline of no style has no width again. */
 	for (side = 0; side < 4; side++) {
 		style->border_width_cascaded[side] = style->border_width[side];
-		if (style->border_style[side] == CSS_BORDER_NONE)
+		if (style->border_style[side] == CSS_BORDER_NONE || style->border_style[side] == CSS_BORDER_HIDDEN)
 			style->border_width[side] = 0;
 	}
 	style->outline_width_cascaded = style->outline_width;
