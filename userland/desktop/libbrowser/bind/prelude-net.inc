@@ -42,18 +42,31 @@ static const char prelude_net_source_0[] =
 	"  var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);\n"
 	"  var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),\n"
 	"      EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);\n"
-	"  // The event handlers (onload and the like) that XMLHttpRequest and FileReader call themselves (fire below), by object and type: each\n"
-	"  // is { f: the function, t: native.incumbent() of the script that set it }, and fire calls f with that script's realm as the\n"
-	"  // incumbent (HTML's callback context), as the browser calls the handlers of its own objects.\n"
+	"  // The event handlers (onload and the like) of XMLHttpRequest and FileReader, by object and type: each is { f: the function,\n"
+	"  // t: native.incumbent() of the script that set it, l: the listener that calls f with that script's realm as the incumbent (HTML's\n"
+	"  // callback context) }. The listener is added where the handler was first set, so it runs in its place among the other listeners;\n"
+	"  // a new value keeps the place, and null takes the listener away (the next value is added at the end).\n"
 	"  var OWN_HANDLERS = new WeakMap(), OBJECT_CREATE = Object.create, WEAK_MAP_GET = Function.prototype.call.bind(WeakMap.prototype.get), WEAK_MAP_SET = Function.prototype.call.bind(WeakMap.prototype.set);\n"
 	"  function ownHandlers(proto, types) {\n"
 	"    types.forEach(function (type) {\n"
 	"      OBJECT_DEFINE_PROPERTY(proto, 'on' + type, { __proto__: null,\n"
 	"        get: function () { var all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type]; return h ? h.f : null; },\n"
 	"        set: function (v) {\n"
-	"          var all = WEAK_MAP_GET(OWN_HANDLERS, this);\n"
+	"          var self = this, all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type];\n"
+	"          if (typeof v !== 'function' && (typeof v !== 'object' || v === null)) v = null;\n"
+	"          if (v === null) {\n"
+	"            if (h) { EVENT_TARGET_REMOVE(this, type, h.l); all[type] = null; }\n"
+	"            return;\n"
+	"          }\n"
+	"          if (h) { h.f = v; h.t = native.incumbent(); return; }\n"
+	"          h = { f: v, t: native.incumbent(), l: null };\n"
+	"          h.l = function (e) {\n"
+	"            if (typeof h.f !== 'function') return;\n"
+	"            if (native.callAs(h.t, h.f, self, e) === false) e.preventDefault();\n"
+	"          };\n"
+	"          EVENT_TARGET_ADD(this, type, h.l);\n"
 	"          if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(OWN_HANDLERS, this, all); }\n"
-	"          all[type] = typeof v === 'function' || (typeof v === 'object' && v !== null) ? { f: v, t: native.incumbent() } : null;\n"
+	"          all[type] = h;\n"
 	"        },\n"
 	"        configurable: true, enumerable: true\n"
 	"      });\n"
@@ -231,7 +244,8 @@ static const char prelude_net_source_0[] =
 	"      hidden(this, '_index', new Map());\n"
 	"      hidden(this, '_guard', 'none');\n"
 	"      fillHeaders(this, init);\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_net_source_1[] =
 	"    append(name, value) {\n"
 	"      var n = normName(name), v = normValue(value), p;\n"
 	"      if (!headersWrite(this, 'append', n)) return;\n"
@@ -240,8 +254,7 @@ static const char prelude_net_source_0[] =
 	"      if (this._guard === 'request-no-cors' && !noCorsSafelisted(n, p !== undefined ? p[1] + ', ' + v : v)) return;\n"
 	"      if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }\n"
 	"      headersPush(this, n, v);\n"
-	"    }\n";
-static const char prelude_net_source_1[] =
+	"    }\n"
 	"    delete(name) { var n = normName(name); if (!headersWrite(this, 'delete', n)) return; if (this._guard === 'request' && forbiddenHeader(n, '')) return; if (this._guard === 'request-no-cors' && NO_CORS_NAMES.indexOf(n) < 0 && n !== 'range') return; this._list = this._list.filter(function (p) { return p[0] !== n; }); this._index.delete(n); }\n"
 	"    get(name) {\n"
 	"      var n = normName(name), p = this._index.get(n);\n"
@@ -513,13 +526,13 @@ static const char prelude_net_source_1[] =
 	"        if (typeof submitter !== 'object' || NODE_TYPE(submitter) !== 1 || !isHTML(submitter))\n"
 	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': parameter 2 is not of type 'HTMLElement'.\");\n"
 	"        if (!isSubmitButton(submitter))\n"
-	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': The specified element is not a submit button.\");\n"
+	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': The specified element is not a submit button.\");\n";
+static const char prelude_net_source_2[] =
 	"        if ((isHTML(submitter, 'button') ? BUTTON_FORM(submitter) : INPUT_FORM(submitter)) !== form)\n"
 	"          throw new SAFE_DOM_EXCEPTION(\"Failed to construct 'FormData': The specified element is not owned by this form element.\", 'NotFoundError');\n"
 	"      }\n"
 	"      list = entryList(form, submitter, 'UTF-8');\n"
-	"      if (list === null) throw new SAFE_DOM_EXCEPTION(\"Failed to construct 'FormData': The form is constructing entry list.\", 'InvalidStateError');\n";
-static const char prelude_net_source_2[] =
+	"      if (list === null) throw new SAFE_DOM_EXCEPTION(\"Failed to construct 'FormData': The form is constructing entry list.\", 'InvalidStateError');\n"
 	"      this._entries = list;\n"
 	"    }\n"
 	"    _make(name, value, filename) {\n"
@@ -816,15 +829,15 @@ static const char prelude_net_source_2[] =
 	"  var METHODS = { DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };\n"
 	"  var CREDENTIALS = ['omit', 'same-origin', 'include'];\n"
 	"  var MODES = ['same-origin', 'no-cors', 'cors', 'navigate'];\n"
-	"  var REDIRECTS = ['follow', 'error', 'manual'];\n"
+	"  var REDIRECTS = ['follow', 'error', 'manual'];\n";
+static const char prelude_net_source_3[] =
 	"  var CACHES = ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'];\n"
 	"  // The referrer policies a Request may name, and its referrer: \"\" (none), or a URL that stands for the document\n"
 	"  // (\"about:client\" for the document itself, and for a URL of another origin).\n"
 	"  var REFERRER_POLICIES = ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin',\n"
 	"    'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];\n"
 	"  function requestReferrer(value) {\n"
-	"    var u;\n";
-static const char prelude_net_source_3[] =
+	"    var u;\n"
 	"    value = String(value);\n"
 	"    if (value === '') return '';\n"
 	"    u = absoluteURL(value, apiBase());\n"
@@ -1046,10 +1059,6 @@ static const char prelude_net_source_3[] =
 	"    var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : total === undefined ?\n"
 	"      new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded }) :\n"
 	"      new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total, lengthComputable: total > 0 });\n"
-	"    var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];\n"
-	"    if (h && typeof h.f === 'function') {\n"
-	"      try { native.callAs(h.t, h.f, target, ev); } catch (e) { SET_TIMEOUT(function () { throw e; }, 0); }\n"
-	"    }\n"
 	"    EVENT_TARGET_DISPATCH(target, ev);\n"
 	"  }\n"
 	"  function setState(xhr, state) {\n"
@@ -1083,13 +1092,13 @@ static const char prelude_net_source_3[] =
 	"        fire(self, 'loadstart', 0);\n"
 	"        if (self._run !== run) return;\n"
 	"        switch (kind) {\n"
-	"          case 'buffer': result = copyBytes(bytes).buffer; break;\n"
+	"          case 'buffer': result = copyBytes(bytes).buffer; break;\n";
+static const char prelude_net_source_4[] =
 	"          case 'binary': result = latin1(bytes); break;\n"
 	"          case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;\n"
 	"          default: result = native.decodeText(bytes, label === undefined ? null : String(label), 0)[0]; break;\n"
 	"        }\n"
-	"        fire(self, 'progress', n);\n";
-static const char prelude_net_source_4[] =
+	"        fire(self, 'progress', n);\n"
 	"        if (self._run !== run) return;\n"
 	"        self._state = 2; self._result = result;\n"
 	"        fire(self, 'load', n);\n"
@@ -1385,12 +1394,12 @@ static const char prelude_net_source_4[] =
 	"      if (!this._async) {\n"
 	"        // A web resource is requested with its method, headers and body, and its status and headers are reported.\n"
 	"        if (native.syncSend && isWebURL(this._url, g.location.href)) {\n"
-	"          got = native.syncSend(this._method, this._url, headerLines(headers), b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');\n"
+	"          got = native.syncSend(this._method, this._url, headerLines(headers), b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');\n";
+static const char prelude_net_source_5[] =
 	"          if (got === null) { this._finish(1); throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': Failed to load '\" + this._url + \"'.\", 'NetworkError'); }\n"
 	"          this._finish(0, got[0], got[1], got[2], got[3]);\n"
 	"          return;\n"
-	"        }\n";
-static const char prelude_net_source_5[] =
+	"        }\n"
 	"        if (this._method !== 'GET') throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': Failed to load '\" + this._url + \"'.\", 'NetworkError');\n"
 	"        got = native.syncGet(this._url);\n"
 	"        if (got === null) { this._finish(1); throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': Failed to load '\" + this._url + \"'.\", 'NetworkError'); }\n"
