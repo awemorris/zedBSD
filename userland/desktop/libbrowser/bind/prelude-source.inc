@@ -7756,7 +7756,7 @@ static const char prelude_source_27[] =
 	"        if (this._anim) nativeSync(this._anim);\n"
 	"      }\n"
 	"      get pseudoElement() { return this._pseudo; }\n"
-	"      set pseudoElement(v) { this._pseudo = v === null ? null : String(v); }\n"
+	"      set pseudoElement(v) { this._pseudo = v === null ? null : String(v); if (this._anim) nativeSync(this._anim); }\n"
 	"      get composite() { return this._composite; }\n"
 	"      set composite(v) { this._composite = String(v); if (this._anim) nativeSync(this._anim); }\n"
 	"      get iterationComposite() { return 'replace'; }\n"
@@ -7836,9 +7836,9 @@ static const char prelude_source_27[] =
 	"      _retime() {\n"
 	"        var total = this._total();\n"
 	"        if (this._state === 'finished') {\n"
-	"          if (this._hold < total) {\n"
-	"            this._start = PERFORMANCE_NOW() - this._hold;\n";
+	"          if (this._hold < total) {\n";
 static const char prelude_source_28[] =
+	"            this._start = PERFORMANCE_NOW() - this._hold;\n"
 	"            this._hold = null;\n"
 	"            this._state = 'running';\n"
 	"            this._finished = deferred();\n"
@@ -8125,10 +8125,10 @@ static const char prelude_source_28[] =
 	"      if (cur) out.push(cur);\n"
 	"      return out;\n"
 	"    }\n"
-	"    function fmt(n) { return (Math.round(n * 10000) / 10000) + ''; }\n"
-	"    // A track list as { tracks: [word], lines: [[name]] } (lines has one more entry than tracks), or null for none and other values.\n"
-	"    function parseTracks(text) {\n";
+	"    function fmt(n) { return (Math.round(n * 10000) / 10000) + ''; }\n";
 static const char prelude_source_29[] =
+	"    // A track list as { tracks: [word], lines: [[name]] } (lines has one more entry than tracks), or null for none and other values.\n"
+	"    function parseTracks(text) {\n"
 	"      var list = words(text.trim()), tracks = [], lines = [[]], i, w;\n"
 	"      if (list.length === 1 && list[0] === 'none') return null;\n"
 	"      for (i = 0; i < list.length; i++) {\n"
@@ -8421,12 +8421,12 @@ static const char prelude_source_29[] =
 	"      px = 0;\n"
 	"      pct = 0;\n"
 	"      if (m[2] === '%') pct += +m[1]; else px += +m[1];\n"
-	"      if (m[5] === '%') pct += (m[3] === '-' ? -1 : 1) * +m[4]; else px += (m[3] === '-' ? -1 : 1) * +m[4];\n"
+	"      if (m[5] === '%') pct += (m[3] === '-' ? -1 : 1) * +m[4]; else px += (m[3] === '-' ? -1 : 1) * +m[4];\n";
+static const char prelude_source_30[] =
 	"      return { t: 'lp', px: px, pct: pct, p: m[2] === '%' || m[5] === '%' };\n"
 	"    }\n"
 	"    function lpText(v, nonneg) {\n"
-	"      var px = r4(v.px), pct = r4(v.pct);\n";
-static const char prelude_source_30[] =
+	"      var px = r4(v.px), pct = r4(v.pct);\n"
 	"      if (pct === 0 && px === 0 && v.p) return '0%';\n"
 	"      if (pct === 0 && !v.p) return (nonneg && px < 0 ? 0 : px) + 'px';\n"
 	"      if (px === 0) return (nonneg && pct < 0 ? 0 : pct) + '%';\n"
@@ -8757,10 +8757,10 @@ static const char prelude_source_30[] =
 	"    function firstOf(list) { return String(list).split(',')[0].trim(); }\n"
 	"    // The i-th item of a computed list (repeated as needed); a comma inside parentheses, as in cubic-bezier(), does not separate.\n"
 	"    function nth(list, i) { var items = String(list).split(/,(?![^(]*\\))/); return items[i % items.length].trim(); }\n"
-	"    function seconds(text) { var m = /^(-?[\\d.]+(?:e-?\\d+)?)(ms|s)$/.exec(text.trim()); return m ? (m[2] === 'ms' ? +m[1] / 1000 : +m[1]) : 0; }\n"
-	"    // The value a blend between two keyframe values gives at an eased progress, with a discrete flip at the halfway when they do not blend.\n"
-	"    var canonCache = new Map();\n";
+	"    function seconds(text) { var m = /^(-?[\\d.]+(?:e-?\\d+)?)(ms|s)$/.exec(text.trim()); return m ? (m[2] === 'ms' ? +m[1] / 1000 : +m[1]) : 0; }\n";
 static const char prelude_source_31[] =
+	"    // The value a blend between two keyframe values gives at an eased progress, with a discrete flip at the halfway when they do not blend.\n"
+	"    var canonCache = new Map();\n"
 	"    // The text the engine serializes for a specified value of a property (a scratch element reads it).\n"
 	"    function canonical(prop, text) {\n"
 	"      var key = prop + '\\n' + text, held = canonCache.get(key), holder, e, v;\n"
@@ -9040,12 +9040,12 @@ static const char prelude_source_31[] =
 	"    }\n"
 	"    function transitionAt(tr, el, prop, now) {\n"
 	"      var elapsed = now - tr.start - tr.delay, x;\n"
-	"      if (elapsed >= tr.dur) return null;\n"
+	"      if (elapsed >= tr.dur) return null;\n";
+static const char prelude_source_32[] =
 	"      x = elapsed < 0 ? 0 : elapsed / tr.dur;\n"
 	"      if (elapsed < 0) return tr.from;\n"
 	"      return blendText(tr.type, tr.from, tr.to, easeText(tr.timing, x), prop);\n"
-	"    }\n";
-static const char prelude_source_32[] =
+	"    }\n"
 	"    // The properties whose CSS animations the style engine gives by the page's clock (its computed value has them).\n"
 	"    var ENGINE_ANIMATED = { __proto__: null, 'background-color': 1, 'color': 1 };\n"
 	"    // The properties whose CSS transitions the style engine runs (its computed value has them, but not when read without the animations).\n"
@@ -9321,10 +9321,10 @@ static const char prelude_source_32[] =
 	"      return new g.DOMRect(x0, y0, x1 - x0, y1 - y0);\n"
 	"    });\n"
 	"  })();\n"
-	"  // ---- document.caretPositionFromPoint(), caretRangeFromPoint() and CaretPosition (the boundary point nearest a point: the line under it, the fragment of the line, the unit boundary in it)\n"
-	"  if (typeof g.Document === 'function' && typeof g.DOMRect === 'function' && !g.Document.prototype.caretPositionFromPoint) (function () {\n"
-	"    var TOKEN = {};\n";
+	"  // ---- document.caretPositionFromPoint(), caretRangeFromPoint() and CaretPosition (the boundary point nearest a point: the line under it, the fragment of the line, the unit boundary in it)\n";
 static const char prelude_source_33[] =
+	"  if (typeof g.Document === 'function' && typeof g.DOMRect === 'function' && !g.Document.prototype.caretPositionFromPoint) (function () {\n"
+	"    var TOKEN = {};\n"
 	"    function CaretPosition(token = undefined, node, offset) {\n"
 	"      if (token !== TOKEN) throw new TypeError('Illegal constructor');\n"
 	"      hidden(this, '_node', node);\n"
@@ -9592,10 +9592,10 @@ static const char prelude_source_33[] =
 	"    op('requestStorageAccess', function requestStorageAccess() { return brand(this, 'requestStorageAccess') || PROMISE_RESOLVE(undefined); });\n"
 	"  })();\n"
 	"\n"
-	"  // ---- The storage event: a change of a Storage area is told, as a later task, to the other windows of this agent whose documents have the same origin\n"
-	"  if (typeof g.Storage === 'function' && typeof g.StorageEvent === 'function') (function () {\n"
-	"    var P = g.Storage.prototype, set = P.setItem, remove = P.removeItem, clearAll = P.clear;\n";
+	"  // ---- The storage event: a change of a Storage area is told, as a later task, to the other windows of this agent whose documents have the same origin\n";
 static const char prelude_source_34[] =
+	"  if (typeof g.Storage === 'function' && typeof g.StorageEvent === 'function') (function () {\n"
+	"    var P = g.Storage.prototype, set = P.setItem, remove = P.removeItem, clearAll = P.clear;\n"
 	"    var get = UNCURRY(P.getItem), length = UNCURRY(Object.getOwnPropertyDescriptor(P, 'length').get), frames = new SAFE_WEAK_MAP();\n"
 	"    // The accessors and methods the walk reads, taken now (a page may replace them): the getter of a name found along an object's prototypes.\n"
 	"    function getter(o, name) {\n"
@@ -9893,11 +9893,11 @@ static const char prelude_source_34[] =
 	"        a = steps[i];\n"
 	"        b = steps[i + 1];\n"
 	"        if (b && a.axis === 'descendant-or-self' && a.test.k === 'node' && !a.preds.length && b.axis === 'child') {\n"
-	"          ok = true;\n"
+	"          ok = true;\n";
+static const char prelude_source_35[] =
 	"          for (k = 0; k < b.preds.length; k++) if (positional(b.preds[k])) ok = false;\n"
 	"          if (ok) { out.push({ axis: 'descendant', test: b.test, preds: b.preds }); i++; continue; }\n"
-	"        }\n";
-static const char prelude_source_35[] =
+	"        }\n"
 	"        out.push(a);\n"
 	"      }\n"
 	"      return out;\n"
@@ -10284,10 +10284,10 @@ static const char prelude_source_35[] =
 	"      var v, i, list;\n"
 	"      switch (e.t) {\n"
 	"        case 'num': case 'str': return e.v;\n"
-	"        case 'group': return evalExpr(e.e, ctx);\n"
-	"        case 'or': return toBool(evalExpr(e.a, ctx)) || toBool(evalExpr(e.b, ctx));\n"
-	"        case 'and': return toBool(evalExpr(e.a, ctx)) && toBool(evalExpr(e.b, ctx));\n";
+	"        case 'group': return evalExpr(e.e, ctx);\n";
 static const char prelude_source_36[] =
+	"        case 'or': return toBool(evalExpr(e.a, ctx)) || toBool(evalExpr(e.b, ctx));\n"
+	"        case 'and': return toBool(evalExpr(e.a, ctx)) && toBool(evalExpr(e.b, ctx));\n"
 	"        case 'cmp': return compare(e.op, evalExpr(e.a, ctx), evalExpr(e.b, ctx));\n"
 	"        case 'fn': return evalFunction(e, ctx);\n"
 	"        case 'union':\n"
@@ -10596,12 +10596,12 @@ static const char prelude_source_36[] =
 	"      });\n"
 	"    });\n"
 	"    var exports = {\n"
-	"      toDataURL: function toDataURL(type = undefined, quality) {\n"
+	"      toDataURL: function toDataURL(type = undefined, quality) {\n";
+static const char prelude_source_37[] =
 	"        // Only PNG is made: any other type is PNG too. A canvas with no area, or none that can have pixels, gives the empty data URL.\n"
 	"        var url = native.canvasEncode(this, 0);\n"
 	"        return url === undefined ? 'data:,' : url;\n"
-	"      },\n";
-static const char prelude_source_37[] =
+	"      },\n"
 	"      toBlob: function toBlob(callback, type = undefined, quality) {\n"
 	"        if (arguments.length < 1) throw new TypeError(\"Failed to execute 'toBlob' on 'HTMLCanvasElement': 1 argument required, but only 0 present.\");\n"
 	"        if (typeof callback !== 'function') throw new TypeError(\"Failed to execute 'toBlob' on 'HTMLCanvasElement': The callback provided as parameter 1 is not a function.\");\n"
@@ -10837,10 +10837,10 @@ static const char prelude_source_37[] =
 	"    }\n"
 	"    // A DOMMatrix2DInit's six numbers (a to f, or their m11 to m42 names; the pairs have to agree), or null when one is not finite.\n"
 	"    function matrixInit(init, owner, keepNonFinite) {\n"
-	"      owner = owner || O;\n"
-	"      var names = [['a', 'm11', 1], ['b', 'm12', 0], ['c', 'm21', 0], ['d', 'm22', 1], ['e', 'm41', 0], ['f', 'm42', 0]];\n"
-	"      var list = [], i, first, second;\n";
+	"      owner = owner || O;\n";
 static const char prelude_source_38[] =
+	"      var names = [['a', 'm11', 1], ['b', 'm12', 0], ['c', 'm21', 0], ['d', 'm22', 1], ['e', 'm41', 0], ['f', 'm42', 0]];\n"
+	"      var list = [], i, first, second;\n"
 	"      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new TypeError(\"Failed to execute 'setTransform' on '\" + owner + \"': The provided value is not of type 'DOMMatrix2DInit'.\");\n"
 	"      for (i = 0; i < 6; i++) {\n"
 	"        first = init === undefined || init === null ? undefined : init[names[i][0]];\n"

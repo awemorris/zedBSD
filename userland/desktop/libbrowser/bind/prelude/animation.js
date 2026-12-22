@@ -92,7 +92,7 @@
         if (this._anim) nativeSync(this._anim);
       }
       get pseudoElement() { return this._pseudo; }
-      set pseudoElement(v) { this._pseudo = v === null ? null : String(v); }
+      set pseudoElement(v) { this._pseudo = v === null ? null : String(v); if (this._anim) nativeSync(this._anim); }
       get composite() { return this._composite; }
       set composite(v) { this._composite = String(v); if (this._anim) nativeSync(this._anim); }
       get iterationComposite() { return 'replace'; }

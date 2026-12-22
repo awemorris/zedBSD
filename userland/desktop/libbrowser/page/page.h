@@ -962,8 +962,9 @@ struct page_prefetched *page_preload_take(struct page *page, const char *locatio
 void page_sheets_init(struct page *page);
 int page_sheets_add(struct page *page);
 int page_word_in(const struct vm_string *list, const char *word);
-/* The host's callbacks for the links of a frame's document, and what the frame's load does with them. */
+/* Resolves the urls of a sheet a script made for an element against the base of the element's epoch. */
 int page_sheets_resolve_for_element(struct page *page, const struct dom_element *element, struct css_sheet *sheet);
+/* The host's callbacks for the links of a frame's document, and what the frame's load does with them. */
 int page_sheets_link(void *context, struct css_engine *engine, struct dom_element *element, const char *base, struct bind_sheet_waits *waits);
 uint32_t page_sheets_frame_generation(void *context);
 int page_sheets_came(void *context, const struct wb_vector *numbers);

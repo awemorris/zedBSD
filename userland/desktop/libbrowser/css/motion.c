@@ -390,7 +390,8 @@ struct motion_scripted {
  * value, or the last computation found a value of a transition changed.  Without them, the style the cascade kept before holds the
  * values the cascade gave last, and moved tells what the last computation found changed (a bit each; known when moved_known).
  * looked is 1 once a computation looked at the element (that style is then taken as it is); idle that the last one showed the
- * cascade's values in every channel (the next one gives the channels back).
+ * cascade's values in every channel (the next one gives the channels back).  document is the document the element was in when a
+ * script last gave it an animation.
  */
 struct motion_record {
 	struct dom_element *element;
@@ -408,6 +409,7 @@ struct motion_record {
 	struct motion_script script[CSS_MOTION_SCRIPTS];
 	struct motion_scripted *scripted;
 	int scripted_count;
+	const struct dom_document *document;
 };
 
 /*
@@ -2335,8 +2337,39 @@ css_motions_apply(
 }
 
 /*
+ * Whether the element of a record with animations a script gave it went to another document (their ends are told to that one's page,
+ * so this table would keep them, and the element, for ever).
+ */
+static int
+motion_moved(
+	const struct motion_record *record)
+{
+	return record->scripted_count != 0 && record->element->node.document != record->document;
+}
+
+/*
+ * Frees the record in a slot whose element went to another document; the element's mark of script animations is left as it is (the
+ * page of that document may have given it its own).
+ */
+static void
+motion_forget_moved(
+	struct css_motions *motions,
+	size_t slot)
+{
+	struct motion_record *record;
+	int index;
+
+	record = motions->slots[slot];
+	for (index = 0; index < record->scripted_count; index++)
+		css_sheet_destroy(record->scripted[index].sheet);
+	record->scripted_count = 0;
+	motion_remove_slot(motions, slot);
+}
+
+/*
  * Forgets what the record in a slot keeps of an element that left the document: all of it, but the animations a script gave it, which
  * go on (the script holds the element while they are in force, and ends them itself); their element shows them when it comes back.
+ * An element that went to another document is forgotten with them.
  */
 static void
 motion_drop_slot(
@@ -2347,6 +2380,10 @@ motion_drop_slot(
 	int index;
 
 	record = motions->slots[slot];
+	if (motion_moved(record)) {
+		motion_forget_moved(motions, slot);
+		return;
+	}
 	if (record->scripted_count == 0) {
 		motion_remove_slot(motions, slot);
 		return;
@@ -2363,7 +2400,10 @@ motion_drop_slot(
 	memset(record->script, 0, sizeof(record->script));
 }
 
-/* Forgets the records of the elements of a subtree (the node and what is below it, in the flat tree too). */
+/*
+ * Forgets the records of the elements of a subtree (the node and what is below it, in the flat tree too), and those of elements that
+ * went to another document.
+ */
 void
 css_motions_drop_tree(
 	struct css_motions *motions,
@@ -2380,7 +2420,9 @@ css_motions_drop_tree(
 		return;
 	count = 0;
 	for (index = 0; index < motions->capacity; index++) {
-		if (motions->slots[index] != NULL && dom_is_host_including_inclusive_ancestor(node, &motions->slots[index]->element->node))
+		if (motions->slots[index] == NULL)
+			continue;
+		if (motion_moved(motions->slots[index]) || dom_is_host_including_inclusive_ancestor(node, &motions->slots[index]->element->node))
 			found[count++] = motions->slots[index]->element;
 	}
 	for (index = 0; index < count; index++)
@@ -2471,8 +2513,11 @@ css_motions_mark(
 		for (kind = 0; kind < record->scripted_count; kind++) {
 			if (!record->scripted[kind].clock.live)
 				continue;
-			/* Out of the document it asks for none: its style is computed again when it comes back. */
-			if (!dom_is_connected(&record->element->node)) {
+			/*
+			 * Out of the document it asks for none: its style is computed again when it comes back.  Nor in another document
+			 * (the record goes at the next removal or layout).
+			 */
+			if (!dom_is_connected(&record->element->node) || motion_moved(record)) {
 				record->scripted[kind].clock.live = 0;
 				continue;
 			}
@@ -2729,7 +2774,10 @@ css_motions_running(
 	return 0;
 }
 
-/* Forgets the records of the elements a test says are not shown (they have no box): their transitions and animations are cancelled. */
+/*
+ * Forgets the records of the elements a test says are not shown (they have no box): their transitions and animations are cancelled.
+ * The animations a script gave go on, but those of an element that went to another document.
+ */
 void
 css_motions_forget_unshown(
 	struct css_motions *motions,
@@ -2747,11 +2795,20 @@ css_motions_forget_unshown(
 		return;
 	count = 0;
 	for (index = 0; index < motions->capacity; index++) {
-		if (motions->slots[index] != NULL && motions->slots[index]->scripted_count == 0 && !shown(context, motions->slots[index]->element))
+		if (motions->slots[index] == NULL)
+			continue;
+		if (motion_moved(motions->slots[index]) || (motions->slots[index]->scripted_count == 0 && !shown(context, motions->slots[index]->element)))
 			found[count++] = motions->slots[index]->element;
 	}
-	for (index = 0; index < count; index++)
-		motion_remove_slot(motions, motion_find_slot(motions, found[index]));
+	for (index = 0; index < count; index++) {
+		size_t slot;
+
+		slot = motion_find_slot(motions, found[index]);
+		if (motion_moved(motions->slots[slot]))
+			motion_forget_moved(motions, slot);
+		else
+			motion_remove_slot(motions, slot);
+	}
 	free(found);
 }
 
@@ -3193,10 +3250,12 @@ css_motions_scripted_set(
 	struct motion_scripted *grown;
 	double now;
 	int index;
+	int made;
 	int at;
 
 	record = motion_find(motions, element);
-	if (record == NULL) {
+	made = record == NULL;
+	if (made) {
 		record = motion_add(motions, element);
 		if (record == NULL) {
 			css_sheet_destroy(sheet);
@@ -3213,7 +3272,10 @@ css_motions_scripted_set(
 		}
 		grown = realloc(record->scripted, (size_t)(record->scripted_count + 1) * sizeof(*grown));
 		if (grown == NULL) {
+			/* A record made for it alone keeps nothing (the element may be out of the document, where none would free it). */
 			css_sheet_destroy(sheet);
+			if (made)
+				motion_remove_slot(motions, motion_find_slot(motions, element));
 			return ENOMEM;
 		}
 		record->scripted = grown;
@@ -3242,12 +3304,17 @@ css_motions_scripted_set(
 	entry->clock.held = running ? -1.0 : current;
 	entry->clock.end = HUGE_VAL;
 	entry->clock.live = running;
+	record->document = element->node.document;
 	element->animation_scripted = 1;
 	dom_note_change(&element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 	return 0;
 }
 
-/* Ends an element's script animation of a number (its style is computed again without it); gives whether it had one. */
+/*
+ * Ends an element's script animation of a number (its style is computed again without it); gives whether it had one.  The record of
+ * an element out of the document (or in another) that has no more goes too: no cascade would come to free it, and the element may be
+ * freed after this.
+ */
 int
 css_motions_scripted_remove(
 	struct css_motions *motions,
@@ -3267,6 +3334,8 @@ css_motions_scripted_remove(
 	if (record->scripted_count == 0)
 		element->animation_scripted = 0;
 	dom_note_change(&element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+	if (record->scripted_count == 0 && (!dom_is_connected(&element->node) || element->node.document != record->document))
+		motion_remove_slot(motions, motion_find_slot(motions, element));
 	return 1;
 }
 

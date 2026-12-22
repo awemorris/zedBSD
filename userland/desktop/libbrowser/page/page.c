@@ -4221,7 +4221,8 @@ page_animation_elapsed(
 
 /*
  * Sets an element's animation a script gave it (state 1 running, 2 held at current) from the block of an @keyframes rule, or ends it
- * (state 0).  An element outside the page's document has none.  0 or ENOMEM.
+ * (state 0).  An element of another document has none; one of the page's document out of its tree keeps it (it shows when it comes
+ * back).  0 or ENOMEM.
  */
 int
 page_script_animation(
@@ -4236,7 +4237,6 @@ page_script_animation(
 	int state)
 {
 	static const char head[] = "@keyframes a{";
-	const struct dom_node *walk;
 	struct css_sheet *sheet;
 	struct page *page;
 	uint16_t *units;
@@ -4252,9 +4252,7 @@ page_script_animation(
 			return bind_rendering_request(page->window);
 		return 0;
 	}
-	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
-		continue;
-	if (walk != &page->document->node)
+	if (element->node.document != page->document)
 		return 0;
 
 	/* The keyframes as a sheet of one @keyframes rule. */
