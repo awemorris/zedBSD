@@ -9631,9 +9631,8 @@ values_text_shadow(
 	error = values_one_shadow(parse, tokens, count, &list->shadows[0]);
 	if (error != 0)
 		return error;
-	/* A text shadow has no inset and no spread. */
-	if (list->shadows[0].inset || list->shadows[0].lengths[3].unit != CSS_DUNIT_PX ||
-	    list->shadows[0].lengths[3].number != 0.0f)
+	/* A text shadow has no inset and no spread (not even a zero one). */
+	if (list->shadows[0].inset || list->shadows[0].written > 3)
 		return EINVAL;
 	list->count = 1;
 	return 0;
@@ -9704,6 +9703,7 @@ values_one_shadow(
 	}
 
 	/* The two offsets are required, and a blur written out cannot be negative. */
+	shadow->written = (int)lengths_seen;
 	if (lengths_seen < 2U)
 		return EINVAL;
 	if (lengths_seen > 2U && shadow->lengths[2].unit != CSS_DUNIT_CALC && shadow->lengths[2].number < 0)
