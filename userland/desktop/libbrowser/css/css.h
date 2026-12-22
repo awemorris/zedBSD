@@ -1898,10 +1898,12 @@ enum css_motion_kind {
 	CSS_MOTION_SCALE,
 	CSS_MOTION_CHANNELS
 };
+/* The bit of css_motions_animation_apply's masks for the opacity, which an animation gives apart from those channels. */
+#define CSS_MOTION_OPACITY_MASK (1 << CSS_MOTION_CHANNELS)
 
 /*
- * The transitions of transform, translate, scale and the lengths (width, height, their minimums and maximums, margins, paddings
- * and offsets) (css/motion.c).  A table of the elements that have one, which the page
+ * The transitions of transform, translate, scale, opacity and the lengths (width, height, their minimums and maximums, margins,
+ * paddings and offsets) (css/motion.c).  A table of the elements that have one, which the page
  * keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has now,
  * from the time of the clock the page runs on.
  */
@@ -1925,7 +1927,7 @@ int css_motions_has(const struct css_motions *motions, const struct dom_element 
 void css_motions_layout_begin(struct css_motions *motions);
 /* The layout is made again (a container's size was not known): forgets the records that layout made. */
 void css_motions_layout_retry(struct css_motions *motions);
-/* The channel of a property's name the table moves (transform, translate, scale or a length); -1 for any other. */
+/* The channel of a property's name the table moves (transform, translate, scale, opacity or a length); -1 for any other. */
 int css_motion_channel(const char *name);
 /* What the last computation of an element's style found of a channel's value from the cascade: 1 changed, 0 the same, -1 not known. */
 int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);
