@@ -139,6 +139,7 @@ struct x64_arg_loc {
 	int by_hidden_pointer;		/* return value only: MEMORY class, caller passes the address in rdi */
 	int in_x87;			/* return value only: st(0) */
 	int in_x87_pair;		/* return value only: long double _Complex, the real part in st(0) and the imaginary part in st(1) */
+	int by_reference;		/* Microsoft convention, aggregate argument: a copy made by the caller is passed by its address, which takes one slot (a register part of 8 bytes, or 8 bytes on the stack) */
 };
 
 /*
@@ -151,6 +152,8 @@ struct x64_call_layout {
 	unsigned gp_used;		/* general registers used by arguments (hidden pointer included) */
 	unsigned sse_used;		/* XMM registers used by arguments */
 	uint64_t stack_bytes;		/* argument area size, a multiple of 16 */
+	unsigned gp_mask;		/* Microsoft convention: bit i is set when slot i (rcx, rdx, r8, r9) carries an argument */
+	unsigned sse_mask;		/* Microsoft convention: bit i is set when slot i (xmm0 to xmm3) carries an argument */
 };
 
 /*
@@ -178,6 +181,30 @@ void x64_classify_agg(const struct ir_agg *agg, struct x64_classification *out);
  * multiple of 16 bytes.  The argument array is allocated in arena.
  */
 void x64_layout_call(unsigned count, const enum ir_type *types, const struct ir_agg *const *aggs, enum ir_type ret_type, const struct ir_agg *ret_agg, struct zc_arena *arena, struct x64_call_layout *layout);
+
+/*
+ * Places the arguments and the return value of a call or of a function's
+ * parameters by the Microsoft x64 convention.
+ *
+ * The first four slots (the hidden result pointer, when there is one, counts
+ * as slot 0) are rcx, rdx, r8, r9 or, for a float or double, xmm0 to xmm3 by
+ * position; later slots are 8 bytes each on the stack above the 32 bytes of
+ * shadow space, so stack_bytes is never below 32.  An aggregate of 1, 2, 4
+ * or 8 bytes travels as an integer, any other size by the address of a copy
+ * (by_reference).  The arguments from fixed_count on (a variadic or
+ * unprototyped call) that are floating point are also put in the integer
+ * register of their slot.  A result of 1, 2, 4 or 8 bytes is in rax, a float
+ * or double in xmm0, any other aggregate through a hidden pointer in rcx that
+ * comes back in rax.  gp_mask and sse_mask of the layout say which slots
+ * hold an argument in each kind of register.
+ */
+void x64_layout_call_ms(unsigned count, const enum ir_type *types, const struct ir_agg *const *aggs, unsigned fixed_count, enum ir_type ret_type, const struct ir_agg *ret_agg, struct zc_arena *arena, struct x64_call_layout *layout);
+
+/*
+ * The bit of cg_func.target_flags that says a function is entered by the
+ * Microsoft x64 convention: its frame saves rsi, rdi and xmm6 to xmm15.
+ */
+#define X64_FUNC_MS_ABI	1U
 
 /*
  * Lays out the frame of an allocated function: slot offsets from rbp,

@@ -108,6 +108,7 @@ struct parse_state {
 	int saves_all;			/* the attribute words just read held saves_all */
 	int inline_mode_word;		/* the attribute words just read named an inline mode: an enum ir_inline_mode, IR_INLINE_DEFAULT when none */
 	int returns_twice;		/* the attribute words just read held returnstwice */
+	int msabi;			/* the attribute words just read held msabi */
 };
 
 static int parse_line(struct parse_state *state);
@@ -593,6 +594,7 @@ parse_object(
 	state->saves_all = 0;
 	state->inline_mode_word = IR_INLINE_DEFAULT;
 	state->returns_twice = 0;
+	state->msabi = 0;
 	status = parse_attrs(state, symbol);
 	if (status != 0)
 		return status;
@@ -777,6 +779,7 @@ parse_declare(
 	state->saves_all = 0;
 	state->inline_mode_word = IR_INLINE_DEFAULT;
 	state->returns_twice = 0;
+	state->msabi = 0;
 	status = parse_attrs(state, symbol);
 	if (status != 0)
 		return status;
@@ -841,6 +844,7 @@ parse_func_head(
 	state->saves_all = 0;
 	state->inline_mode_word = IR_INLINE_DEFAULT;
 	state->returns_twice = 0;
+	state->msabi = 0;
 	status = parse_attrs(state, symbol);
 	if (status != 0)
 		return status;
@@ -955,6 +959,9 @@ parse_func_head(
 	func->saves_all_callee_saved = state->saves_all;
 	func->inline_mode = (enum ir_inline_mode)state->inline_mode_word;
 	func->calls_returns_twice = state->returns_twice;
+	if (state->msabi)
+		func->call_conv = IR_CC_MS_X64;
+
 	zc_vec_truncate(&state->slot_state, 0);
 	for (position = 0;
 	     position < params.count;
@@ -2069,6 +2076,7 @@ parse_call(
 	unsigned index;
 	int variadic;
 	int unprototyped;
+	int msabi;
 	int has_fixed;
 	int status;
 
@@ -2132,6 +2140,7 @@ parse_call(
 	/* The marks after the list, in any order. */
 	variadic = 0;
 	unprototyped = 0;
+	msabi = 0;
 	has_fixed = 0;
 	fixed = args.count;
 	ret_agg = NULL;
@@ -2153,6 +2162,9 @@ parse_call(
 		} else if (at_word(state, "unprototyped")) {
 			expect_word(state, "unprototyped");
 			unprototyped = 1;
+		} else if (at_word(state, "msabi")) {
+			expect_word(state, "msabi");
+			msabi = 1;
 		} else if (at_word(state, "ret")) {
 			expect_word(state, "ret");
 			status = parse_agg_ref(state, &ret_agg);
@@ -2197,6 +2209,9 @@ parse_call(
 	call->variadic = variadic;
 	call->fixed_count = (unsigned)fixed;
 	call->unprototyped = unprototyped;
+	if (msabi)
+		call->call_conv = IR_CC_MS_X64;
+
 	call->ret_type = draft->type;
 	call->ret_agg = ret_agg;
 	call->ret_address = ret_address;
@@ -3470,7 +3485,7 @@ parse_agg_ref(
 	return 0;
 }
 
-/* Refuses the inline and returnstwice words on a symbol that has no function body. */
+/* Refuses the inline, returnstwice and msabi words on a symbol that has no function body. */
 static int
 reject_inline_words(
 	struct parse_state *state)
@@ -3492,6 +3507,11 @@ reject_inline_words(
 
 	if (state->returns_twice) {
 		parse_error(state, "returnstwice belongs to a function with a body");
+		return -1;
+	}
+
+	if (state->msabi) {
+		parse_error(state, "msabi belongs to a function with a body");
 		return -1;
 	}
 
@@ -3548,6 +3568,9 @@ parse_attrs(
 		} else if (at_word(state, "returnstwice")) {
 			expect_word(state, "returnstwice");
 			state->returns_twice = 1;
+		} else if (at_word(state, "msabi")) {
+			expect_word(state, "msabi");
+			state->msabi = 1;
 		} else if (at_word(state, "discardable")) {
 			expect_word(state, "discardable");
 			symbol->discardable = 1;

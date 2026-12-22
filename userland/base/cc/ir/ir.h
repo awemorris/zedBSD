@@ -305,6 +305,22 @@ struct ir_call_arg {
 };
 
 /*
+ * The calling convention of a call or a function, when it is not the one of
+ * the target.
+ *
+ * IR_CC_DEFAULT is the convention the target's ABI names.  IR_CC_MS_X64 is
+ * the Microsoft x64 convention, which only a module for x86_64 may use: the
+ * first four arguments in RCX, RDX, R8 and R9 (XMM0 to XMM3 for floating
+ * point), a 32 byte shadow area above the return address, and RSI, RDI and
+ * XMM6 to XMM15 kept by the callee.  The interpreter ignores the convention,
+ * and a copy of a call or of a body keeps it.
+ */
+enum ir_call_conv {
+	IR_CC_DEFAULT = 0,
+	IR_CC_MS_X64 = 1
+};
+
+/*
  * The description of one call: callee, arguments and result (module arena).
  */
 struct ir_call {
@@ -313,6 +329,7 @@ struct ir_call {
 	unsigned fixed_count;		/* arguments before "..."; == arg_count when not variadic */
 	int variadic;			/* callee type has "..." */
 	int unprototyped;		/* callee declared without a prototype (C90 6.3.2.2) */
+	enum ir_call_conv call_conv;	/* the callee's convention; IR_CC_DEFAULT by default */
 	struct ir_call_arg *args;	/* module arena */
 	enum ir_type ret_type;		/* IR_VOID, scalar, or IR_BLK */
 	enum ir_ext ret_ext;
@@ -413,6 +430,7 @@ struct ir_func {
 	enum ir_ext ret_ext;
 	const struct ir_agg *ret_agg;
 	int variadic;
+	enum ir_call_conv call_conv;	/* the convention the body is entered by; IR_CC_DEFAULT by default */
 	struct zc_vec params;		/* struct ir_param */
 	struct zc_vec slots;		/* struct ir_slot */
 	struct zc_vec blocks;		/* struct ir_block *; block 0 is the entry */

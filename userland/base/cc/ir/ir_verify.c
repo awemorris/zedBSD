@@ -9,7 +9,7 @@
  * Checking a module against the IR rules.
  *
  * Every broken rule is reported as one diagnostic that names the rule
- * (V1 to V25) at the instruction's location, or at the symbol's name when
+ * (V1 to V26) at the instruction's location, or at the symbol's name when
  * there is no location, and checking goes on so that one run lists every
  * problem.
  *
@@ -848,6 +848,12 @@ verify_call(
 	if (call == NULL) {
 		report_format(diag, &inst->loc, "V11", "%s: call without a description", func_name(module, func));
 		return 1;
+	}
+
+	/* V26: the Microsoft x64 convention belongs to an x86_64 module. */
+	if (call->call_conv == IR_CC_MS_X64 && module->target->arch != ZC_ARCH_X86_64) {
+		report_format(diag, &inst->loc, "V26", "%s: call of the Microsoft x64 convention in a module for another target", func_name(module, func));
+		problems++;
 	}
 
 	/* V11: the instruction's type is the return type. */
@@ -1721,6 +1727,12 @@ verify_func_body(
 	int aligned;
 
 	problems = 0;
+
+	/* V26: the Microsoft x64 convention belongs to an x86_64 module. */
+	if (func->call_conv == IR_CC_MS_X64 && module->target->arch != ZC_ARCH_X86_64) {
+		report_format(diag, NULL, "V26", "%s: function of the Microsoft x64 convention in a module for another target", func_name(module, func));
+		problems++;
+	}
 
 	/* V6: the register table has one type per register and the placeholder. */
 	if (func->vreg_types.count != (size_t)func->vreg_count + 1) {

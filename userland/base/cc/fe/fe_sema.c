@@ -1474,6 +1474,11 @@ check_arguments(
 
 		/* The rest are promoted by the default rules. */
 		call->args[index] = default_argument(ctx, argument);
+
+		/* A function of the Microsoft convention is not passed a long double, whether the variable part or a missing prototype lets one in. */
+		if (FE_FUNC_IS_MS(info) && call->args[index]->type != NULL &&
+		    (call->args[index]->type->kind == FE_TY_LDOUBLE || call->args[index]->type->kind == FE_TY_COMPLEX_LDOUBLE))
+			zc_error(ctx->diag, &call->args[index]->loc, "'long double' cannot be passed to or returned from an ms_abi function");
 	}
 
 	/* Succeeded: the arguments are converted. */

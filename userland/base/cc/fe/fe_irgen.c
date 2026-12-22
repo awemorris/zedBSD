@@ -442,6 +442,8 @@ fe_irgen_function(
 	gen.func->ret_ext = ext_of(ctx, return_type);
 	gen.func->calls_alloca = function->calls_alloca;
 	gen.func->calls_returns_twice = function->calls_returns_twice;
+	if (FE_FUNC_IS_MS(info))
+		gen.func->call_conv = IR_CC_MS_X64;
 
 	/* The inlining attributes may sit on any declaration of the function; noinline wins over always_inline, and inline asks for a larger size. */
 	entity = symbol->entity;
@@ -3342,6 +3344,9 @@ gen_call(
 	call->fixed_count = expr->arg_count;
 	call->variadic = 0;
 	call->unprototyped = 1;
+	if (FE_FUNC_IS_MS(info))
+		call->call_conv = IR_CC_MS_X64;
+
 	if (info != NULL && info->prototyped != 0) {
 		call->unprototyped = 0;
 		if (info->variadic != 0) {
