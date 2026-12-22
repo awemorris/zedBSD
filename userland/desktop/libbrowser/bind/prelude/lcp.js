@@ -9,6 +9,9 @@
     if (typeof Native !== 'function' || g.LargestContentfulPaint) return;
     var TYPE = 'largest-contentful-paint';
     var buffer = [], observers = new SAFE_SET(), largest = 0, active = false, scheduled = false;
+    // An input of the person (a trusted keydown, mousedown or pointerdown) ends the entries of the type (Event Timing's has
+    // dispatched input event): no candidate is looked for after it, except for the paint timing while it has none.
+    var ended = false;
     var reported = new WeakMap(), loads = new WeakMap(), pictures = new SAFE_MAP();
     // The callback of each observer: { f: the function, t: native.incumbent() of the script that made the observer }, the
     // realm of that script being the incumbent while f runs (HTML's callback context).
@@ -111,6 +114,7 @@
     function area(rect) { return rect ? (rect[2] - rect[0]) * (rect[3] - rect[1]) : 0; }
     function scan() {
       scheduled = false;
+      if (ended && paints.length) return;
       if (!document.body) return schedule();
       var candidates = [], texts = new Map(), walker = document.createTreeWalker(document.body, 5), node;
       while ((node = walker.nextNode())) {
@@ -172,7 +176,7 @@
           SET_FOR_EACH(observers, function (o) { if (o._paintWanted) { o._lcpPending.push(pe); deliver(o); } });
         });
       }
-      if (best) {
+      if (best && !ended) {
         largest = best.size;
         var e = new LargestContentfulPaint(KEY);
         hidden(e, '_t', now); hidden(e, '_s', best.size); hidden(e, '_i', best.element.id || '');
@@ -214,14 +218,18 @@
       candidates.push({ element: element, url: url, size: Math.floor(a + 1e-6), key: key });
     }
     function schedule() {
-      if (scheduled || !active) return;
+      if (scheduled || !active || (ended && paints.length)) return;
       scheduled = true;
       REQUEST_ANIMATION_FRAME(function () { SET_TIMEOUT(scan, 0); });
     }
+    function end(event) { if (event.isTrusted) ended = true; }
     function start() {
       if (active) return;
       active = true;
       MUTATION_OBSERVER_OBSERVE(new SAFE_MUTATION_OBSERVER(schedule), document, { childList: true, subtree: true, attributes: true, characterData: true });
+      EVENT_TARGET_ADD(g, 'keydown', end, true);
+      EVENT_TARGET_ADD(g, 'mousedown', end, true);
+      EVENT_TARGET_ADD(g, 'pointerdown', end, true);
       EVENT_TARGET_ADD(document, 'load', function (event) {
         if (event.target && event.target.nodeType === 1) loads.set(event.target, PERFORMANCE_NOW());
         schedule();
