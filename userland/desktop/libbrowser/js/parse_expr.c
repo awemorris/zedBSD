@@ -1490,7 +1490,6 @@ expr_check_regexp(
 	struct js_parser *parser,
 	const struct js_token *token)
 {
-	struct js_regexp_program *program;
 	const char *message;
 	char text[120];
 	unsigned flags;
@@ -1501,8 +1500,8 @@ expr_check_regexp(
 	if (error != 0)
 		js_fail(parser, "Invalid regular expression flags");
 
-	/* The pattern compiles (the program itself is made again when the literal runs). */
-	error = js_regexp_compile(token->text, token->text_length, flags, &program, &message);
+	/* The pattern parses; its program is made only when the literal runs. */
+	error = js_regexp_compile(token->text, token->text_length, flags, NULL, &message);
 	if (error == ENOMEM)
 		js_fail(parser, "out of memory");
 	if (error != 0) {
@@ -1511,9 +1510,6 @@ expr_check_regexp(
 		snprintf(text, sizeof(text), "Invalid regular expression: %s", message);
 		js_fail(parser, text);
 	}
-
-	/* The check's program is not kept. */
-	js_regexp_free(program);
 }
 
 /* Parses a primary expression. */
