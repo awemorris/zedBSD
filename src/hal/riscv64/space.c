@@ -1611,6 +1611,8 @@ hal_sync_instruction_stream(
 	size_t size)
 {
 	unsigned long others;
+	bool enabled;
+	int error;
 
 	UNUSED_PARAMETER(addr);
 
@@ -1618,9 +1620,27 @@ hal_sync_instruction_stream(
 	if (size == 0)
 		return;
 
-	/* The calling hart, then every other hart that is up. */
+	/*
+	 * fence.i covers only the stores the executing hart can see.  Make
+	 * the stores of this hart visible to the others before they are
+	 * asked to fence: the caller may have written the code just now.
+	 */
+	hal_mb();
+
+	/*
+	 * The calling hart, then every other hart that is up.  Interrupts
+	 * stay off from the local fence until the others are reached, so
+	 * that the caller cannot move to another hart in between: that hart
+	 * would be neither the one fenced here nor in the mask of the others.
+	 */
+	enabled = hal_irq_disable();
 	riscv64_fence_i();
 	others = other_ready_harts();
+	error = HAL_OK;
+	if (others != 0)
+		error = riscv64_sbi_remote_fence_i(others, 0);
+	if (enabled)
+		hal_irq_enable();
 
 	/*
 	 * A hart that missed the fence could run stale instructions for as
@@ -1629,7 +1649,7 @@ hal_sync_instruction_stream(
 	 * remote fence extension is required at boot, so a refusal here is
 	 * a broken mask or firmware.
 	 */
-	if (others != 0 && riscv64_sbi_remote_fence_i(others, 0) != HAL_OK)
+	if (error != HAL_OK)
 		HAL_FATAL("riscv64 remote fence.i failed");
 }
 
