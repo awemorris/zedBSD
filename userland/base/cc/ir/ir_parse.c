@@ -3485,7 +3485,7 @@ parse_agg_ref(
 	return 0;
 }
 
-/* Refuses the inline and returnstwice words on a symbol that has no function body. */
+/* Refuses the inline, returnstwice and msabi words on a symbol that has no function body. */
 static int
 reject_inline_words(
 	struct parse_state *state)

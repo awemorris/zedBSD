@@ -45,10 +45,13 @@ static void check_ir(const char *source, const char *wanted, int present);
 static void test_places(void);
 static void test_underscored_names(void);
 static void test_declarator_forms(void);
+static void test_nested_declarator(void);
+static void test_typedef_convention(void);
 static void test_not_a_function(void);
 static void test_conflicts(void);
 static void test_pointer_compatibility(void);
 static void test_redeclaration(void);
+static void test_standard_syntax(void);
 static void test_other_targets(void);
 static void test_ms_type_rules(void);
 static void test_ir_convention(void);
@@ -282,6 +285,43 @@ test_declarator_forms(void)
 }
 
 /*
+ * Checks the attributes inside a nested declarator: they go on the type the
+ * nested declarator receives, not on the function that is declared.
+ */
+static void
+test_nested_declarator(void)
+{
+	/* A function that returns a pointer to a function of the convention: the function itself keeps none. */
+	check_type("typedef int U;\nU (__attribute__((ms_abi)) *lookup(int k))(U, U);\n", "lookup", "function(int) returning pointer to function(int, int) __attribute__((ms_abi)) returning int");
+	check_type("typedef int U;\nU (* __attribute__((ms_abi)) lookup(int))(U, U);\n", "lookup", "function(int) returning pointer to function(int, int) __attribute__((ms_abi)) returning int");
+
+	/* The convention written after the whole declarator, or among the specifiers, is the function's own. */
+	check_type("typedef int U;\nU (*lookup(int k))(U, U) __attribute__((ms_abi));\n", "lookup", "function(int) __attribute__((ms_abi)) returning pointer to function(int, int) returning int");
+	check_type("typedef int U;\nU __attribute__((ms_abi)) (*lookup(int k))(U, U);\n", "lookup", "function(int) __attribute__((ms_abi)) returning pointer to function(int, int) returning int");
+
+	/* Both at once: each goes on its own function. */
+	check_type("typedef int U;\nU __attribute__((ms_abi)) (__attribute__((sysv_abi)) *lookup(int k))(U, U);\n", "lookup", "function(int) __attribute__((ms_abi)) returning pointer to function(int, int) returning int");
+
+	/* A convention in a nested declarator that reaches no function warns. */
+	check_counts("x86_64", "int (__attribute__((ms_abi)) *p);\n", 0, 1, "'ms_abi' attribute only applies to function types; ignored");
+}
+
+/*
+ * Checks a convention written over the convention a typedef carries.
+ */
+static void
+test_typedef_convention(void)
+{
+	/* The same convention again is fine. */
+	check_counts("x86_64", "typedef int __attribute__((ms_abi)) FN(int);\n__attribute__((ms_abi)) FN f;\n", 0, 0, NULL);
+
+	/* Another one is an error, for a typedef of a function and for one of a pointer to function. */
+	check_counts("x86_64", "typedef int __attribute__((ms_abi)) FN(int);\n__attribute__((sysv_abi)) FN f;\n", 1, 0, "'ms_abi' and 'sysv_abi' attributes are not compatible");
+	check_counts("x86_64", "typedef int (__attribute__((ms_abi)) *FP)(int);\n__attribute__((sysv_abi)) FP g;\n", 1, 0, "'ms_abi' and 'sysv_abi' attributes are not compatible");
+	check_counts("x86_64", "typedef int __attribute__((sysv_abi)) FN(int);\n__attribute__((ms_abi)) FN f;\n", 1, 0, "'ms_abi' and 'sysv_abi' attributes are not compatible");
+}
+
+/*
  * Checks the attributes on something that is not a function.
  */
 static void
@@ -371,6 +411,32 @@ test_redeclaration(void)
 }
 
 /*
+ * Checks the GNU attributes in the standard attribute syntax: they are not read, and the unit says so.
+ */
+static void
+test_standard_syntax(void)
+{
+	struct fe_test_unit unit;
+	int status;
+
+	status = fe_test_open(&unit, "x86_64", "[[gnu::ms_abi]] int f(int);\n[[__gnu__::__sysv_abi__]] int g(int);\n[[gnu::noinline]] int h(int);\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	unit.options.standard = FE_STD_C23;
+	unit.pp_options.standard = PP_STD_C23;
+	fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
+	fe_test_parse(&unit);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK_U64(unit.diag.warning_count, 2);
+	CHECK_I64(fe_test_diag_contains(&unit, "attribute 'gnu::ms_abi' is ignored"), 1);
+	CHECK_I64(fe_test_diag_contains(&unit, "attribute '__gnu__::__sysv_abi__' is ignored"), 1);
+	CHECK_STR(fe_test_type_of(&unit, "f"), "function(int) returning int");
+	fe_test_close(&unit);
+}
+
+/*
  * Checks the targets that have no second convention.
  */
 static void
@@ -398,6 +464,12 @@ test_ms_type_rules(void)
 
 	/* The System V convention and the default one do. */
 	check_counts("x86_64", "long double __attribute__((sysv_abi)) f(long double);\n", 0, 0, NULL);
+
+	/* A long double is not passed in the variable part or without a prototype either. */
+	check_counts("x86_64", "int __attribute__((ms_abi)) v(int n, ...);\nlong double ld;\nint k(void) { return v(1, ld); }\n", 1, 0, "'long double' cannot be passed to or returned from an ms_abi function");
+	check_counts("x86_64", "int __attribute__((ms_abi)) u();\nlong double ld;\nint k(void) { return u(ld); }\n", 1, 0, "'long double' cannot be passed to or returned from an ms_abi function");
+	check_counts("x86_64", "int v(int n, ...);\nlong double ld;\nint k(void) { return v(1, ld); }\n", 0, 0, NULL);
+	check_counts("x86_64", "int __attribute__((ms_abi)) v(int n, ...);\ndouble d;\nint k(void) { return v(1, d); }\n", 0, 0, NULL);
 
 	/* A variable argument list is only called. */
 	check_counts("x86_64", "int __attribute__((ms_abi)) v(int n, ...);\n", 0, 0, NULL);
@@ -459,7 +531,7 @@ test_byte_order_mark(void)
 	if (directory == NULL)
 		directory = ".";
 
-	sprintf(path, "%s/test_fe_ms_abi_bom.h", directory);
+	snprintf(path, sizeof(path), "%s/test_fe_ms_abi_bom.h", directory);
 	file = fopen(path, "wb");
 	CHECK(file != NULL);
 	if (file == NULL)
@@ -467,7 +539,7 @@ test_byte_order_mark(void)
 
 	fputs("\xEF\xBB\xBF" "int from_header;\n", file);
 	fclose(file);
-	sprintf(source, "#include \"%s\"\nint other;\n", path);
+	snprintf(source, sizeof(source), "#include \"%s\"\nint other;\n", path);
 	status = fe_test_open(&unit, "x86_64", source, FE_TEST_NO_CODEGEN);
 	CHECK_I64(status, 0);
 	if (status == 0) {
@@ -492,10 +564,13 @@ main(void)
 	test_places();
 	test_underscored_names();
 	test_declarator_forms();
+	test_nested_declarator();
+	test_typedef_convention();
 	test_not_a_function();
 	test_conflicts();
 	test_pointer_compatibility();
 	test_redeclaration();
+	test_standard_syntax();
 	test_other_targets();
 	test_ms_type_rules();
 	test_ir_convention();

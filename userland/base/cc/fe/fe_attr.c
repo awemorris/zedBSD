@@ -116,6 +116,7 @@ static const unsigned place_table[] = {
 static int parse_one_attribute(struct fe_ctx *ctx, struct fe_attr *attr);
 static int skip_balanced_tokens(struct fe_ctx *ctx);
 static enum fe_std_attr standard_attr_kind(const char *name, int *is_noreturn_keyword);
+static int names_call_convention(const char *spelling);
 static int parse_message_clause(struct fe_ctx *ctx, struct fe_attr *attr);
 static int check_place(const struct fe_attr *attr, enum fe_attr_place place);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
@@ -439,6 +440,10 @@ parse_one_attribute(
 	attr->loc = loc;
 	attr->name = name;
 
+	/* The calling conventions of the GNU attributes are not read in this spelling; saying so keeps the code from being made with the wrong one unnoticed. */
+	if (prefix != NULL && names_call_convention(name) != 0)
+		zc_warning(ctx->diag, &loc, "attribute '%s' is ignored; the calling convention is written __attribute__((ms_abi)) or __attribute__((sysv_abi))", name);
+
 	/* Looks at the argument clause that may follow. */
 	token = fe_peek(&ctx->lexer, 0);
 	clause_loc = token->loc;
@@ -565,6 +570,52 @@ skip_balanced_tokens(
 	}
 
 	/* Succeeded: the clause is read over. */
+	return 0;
+}
+
+/*
+ * Tells whether a prefixed attribute spelling "prefix::name" is the GNU
+ * attribute ms_abi or sysv_abi in the standard attribute syntax, with or
+ * without the underscores around either part: 1 or 0.
+ */
+static int
+names_call_convention(
+	const char *spelling)
+{
+	const char *colons;
+	const char *name;
+	size_t prefix_length;
+	size_t name_length;
+
+	/* The two parts are told apart at the colons. */
+	colons = strstr(spelling, "::");
+	if (colons == NULL)
+		return 0;
+
+	prefix_length = (size_t)(colons - spelling);
+	name = colons + 2;
+	if (prefix_length >= 4 && strncmp(spelling, "__", 2) == 0 && strncmp(colons - 2, "__", 2) == 0) {
+		spelling += 2;
+		prefix_length -= 4;
+	}
+
+	if (prefix_length != 3 || strncmp(spelling, "gnu", 3) != 0)
+		return 0;
+
+	/* The name may be spelled with the underscores of the __name__ form. */
+	name_length = strlen(name);
+	if (name_length >= 5 && strncmp(name, "__", 2) == 0 && strncmp(name + name_length - 2, "__", 2) == 0) {
+		name += 2;
+		name_length -= 4;
+	}
+
+	if (name_length == 6 && strncmp(name, "ms_abi", 6) == 0)
+		return 1;
+
+	if (name_length == 8 && strncmp(name, "sysv_abi", 8) == 0)
+		return 1;
+
+	/* Succeeded: it is another attribute. */
 	return 0;
 }
 

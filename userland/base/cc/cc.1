@@ -2219,18 +2219,27 @@ and
 .B sysv_abi
 name the calling convention of a function type on an x86_64 target: the Microsoft
 x64 convention and the System V one.
-The convention goes on the first function type that stripping the pointers and
-arrays from the declared type reaches, wherever the attribute stands (among the
-specifiers, in front of the star of
-.B (__attribute__((ms_abi)) *name)
-or after the declarator), so a typedef, a member and a parameter carry it too.
+Written among the specifiers or after the declarator, the convention goes on the
+first function type that stripping the pointers and arrays from the declared type
+reaches.
+Written inside the parentheses of a nested declarator, as in
+.BR "(__attribute__((ms_abi)) *name)" ,
+it goes on the first function type that the type given to that declarator
+reaches, so
+.B "int (__attribute__((ms_abi)) *f(int))(int, int)"
+declares a function of the default convention that returns a pointer to a function of
+the Microsoft one.
+A typedef, a member and a parameter carry it too.
 A declaration that names no convention has the one an earlier declaration of the
-function named; two different conventions on one declaration, a pointer
-assigned from a function type of another convention, and
+function named.
+Naming another convention for a function type that has one already (for example
+through a typedef) is an error, as is naming both in one declaration; a pointer assigned
+from a function type of another convention gets the usual warning; and
 .B long double
-passed to or returned from a function of the Microsoft convention are errors or
-warnings of the usual kind, and a function of the Microsoft convention that takes
-a variable argument list is only called, not defined.
+passed to or returned from a function of the Microsoft convention is an error, in the
+variable part of a call too.
+A function of the Microsoft convention that takes a variable argument list is only
+called, not defined.
 On the other targets the two attributes give a warning and are skipped.
 In the Microsoft convention the first four arguments are in
 .BR rcx ,
@@ -2261,6 +2270,8 @@ to
 .BR xmm15 ;
 the floating arguments of the variable part of a call are also in the integer
 register of their slot.
+The same attributes written in the standard syntax (\fB[[gnu::ms_abi]]\fP) are not
+read; they give a warning.
 .PP
 A function with
 .B constructor
