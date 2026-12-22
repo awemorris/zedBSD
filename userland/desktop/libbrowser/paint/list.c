@@ -3161,7 +3161,9 @@ list_inline_decoration_vertical(
 
 	/* Its shadows, background, inset shadows and borders. */
 	first = walk->list->items.count;
+	list_fill_begin(walk, decoration->box);
 	list_inline_paint(walk, &placed, open, NULL, NULL);
+	walk->fill_owner = NULL;
 	if (opacity < 1.0f)
 		list_fade(walk, first, opacity);
 }
@@ -4994,7 +4996,9 @@ list_canvas_background(
 	area.y = root->y + root->border[CSS_TOP];
 	area.width = root->padding[CSS_LEFT] + root->width + root->padding[CSS_RIGHT];
 	area.height = root->padding[CSS_TOP] + root->height + root->padding[CSS_BOTTOM];
+	list_fill_begin(walk, walk->canvas_box);
 	list_background_image(walk, walk->canvas_box, &area, &painting, NULL);
+	walk->fill_owner = NULL;
 }
 
 /*
@@ -5150,11 +5154,13 @@ list_background_layer(
 		end_y = painting->y + painting->height;
 	}
 
-	/* Cut to text, the tiles fill the glyphs of the box's text inside the painting area (and the tile on an axis that does not repeat). */
-	if (clip_box != NULL && layer->clip == 3 && walk->fill_owner != NULL) {
+	/* Cut to text, the tiles fill the glyphs of the box's text inside the painting area (and the tile on an axis that does not repeat); the canvas's, those of the page. */
+	if ((clip_box != NULL || box == walk->canvas_box) && layer->clip == 3 && walk->fill_owner != NULL) {
 		text_fill = list_fill_add(walk, box);
 		if (text_fill == NULL)
 			return;
+		if (clip_box == NULL)
+			text_fill->rounded = 0;
 		text_fill->image = image;
 		text_fill->tile_x = start_x;
 		text_fill->tile_y = start_y;
