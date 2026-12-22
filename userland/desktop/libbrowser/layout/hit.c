@@ -75,7 +75,7 @@ static int hit_slot_compare(const void *first, const void *second);
 static const struct layout_box *hit_lines(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y);
 static const struct layout_box *hit_in(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int what);
 static const struct layout_box *hit_turn(const struct layout_tree *tree, const struct layout_stack_entry *turn, layout_unit x, layout_unit y, int what);
-static const struct layout_box *hit_inline_floats(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
+static const struct layout_box *hit_inline_floats(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 static int hit_target(const struct layout_box *box);
 static int hit_unclipped(const struct layout_box *layer, layout_unit x, layout_unit y);
@@ -610,7 +610,7 @@ hit_box(
 
 	/* A block of lines: a float among its content, or the fragment under the point. */
 	if (box->children_inline) {
-		found = hit_inline_floats(tree, box, x, y, depth);
+		found = hit_inline_floats(tree, box, box, x, y, depth);
 		if (found != NULL)
 			return found;
 		found = hit_lines(tree, box, x, y);
@@ -691,17 +691,14 @@ hit_lines(
 			if (fragment->box->atomic || !hit_target(fragment->box))
 				continue;
 
-			/* Outside the clip-path of an inline box around it, the piece is not painted. */
-			if (hit_inline_clip_out(tree, box, fragment->box, x, y, 1))
-				continue;
-
 			/* A transformed replaced piece of a horizontal line is hit in its border box, where its transform painted it. */
 			piece = fragment->box;
 			if (piece->kind == LAYOUT_REPLACED && box->vertical_inline == 0 && (piece->style->transform_set || piece->style->transform_own != 0)) {
 				piece_x = left + line->left + fragment->x + piece->margin[CSS_LEFT];
 				piece_y = top + line->y + line->baseline + fragment->shift - fragment->ascent + piece->margin[CSS_TOP];
 				if (x >= piece_x && x < piece_x + piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT] &&
-				    y >= piece_y && y < piece_y + piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM])
+				    y >= piece_y && y < piece_y + piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM] &&
+				    !hit_inline_clip_out(tree, box, piece, x, y, 1))
 					found = piece;
 				continue;
 			}
@@ -723,7 +720,7 @@ hit_lines(
 				layout_inline_offset(fragment->box, box, &dx, &dy);
 				offset = box->vertical_inline == 1 ? -dy : dy;
 			}
-			if (across >= band + offset && across < band + offset + line->height)
+			if (across >= band + offset && across < band + offset + line->height && !hit_inline_clip_out(tree, box, fragment->box, x, y, 1))
 				found = fragment->box;
 		}
 	}
@@ -1130,6 +1127,7 @@ hit_ordered(
 static const struct layout_box *
 hit_inline_floats(
 	const struct layout_tree *tree,
+	const struct layout_box *block,
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
@@ -1148,8 +1146,10 @@ hit_inline_floats(
 			continue;
 		if (child->floating != CSS_FLOAT_NONE || child->atomic) {
 			found = hit_box(tree, child, x, y, depth + 1);
+		} else if (!hit_inline_clip_out(tree, block, child, x, y, 0)) {
+			found = hit_inline_floats(tree, block, child, x, y, depth + 1);
 		} else {
-			found = hit_inline_floats(tree, child, x, y, depth + 1);
+			found = NULL;
 		}
 
 		/* The first text found. */
