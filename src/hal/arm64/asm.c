@@ -117,8 +117,8 @@ arm64_flush_tlb_pages(
 	/* Makes the cleared entries visible to every table walker. */
 	__asm__ volatile("dsb ishst" ::: "memory");
 
-	/* The operand holds bits 55:12 of the address. */
-	operand = (uint64_t)address >> 12;
+	/* The operand holds bits 55:12 of the address in its bits 43:0 (the bits above hold the level hint and the ASID, left 0). */
+	operand = ((uint64_t)address >> 12) & 0xfffffffffffULL;
 	for (index = 0; index < pages; index++) {
 		__asm__ volatile("tlbi vaale1is, %0" :: "r"(operand) : "memory");
 		operand++;

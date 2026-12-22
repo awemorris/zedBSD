@@ -38,7 +38,8 @@ only.
 A
 .I size
 of 0 does nothing.
-The arm64 and riscv64 ports flush the whole space whatever the range.
+The riscv64 port flushes the whole space whatever the range.
+The arm64 port flushes the pages of the range, and the whole space when the range holds more than 64 pages.
 .PP
 Neither function returns a value.
 A handle that is not a live user space stops the system with
