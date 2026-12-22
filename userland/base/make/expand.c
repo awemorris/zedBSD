@@ -28,6 +28,7 @@ static void expand_reference(const struct expansion *context, const char *text, 
 static const char *top_level_char(const char *text, const char *end, char wanted);
 static void expand_name(const struct expansion *context, const char *name, size_t length, struct buffer *out);
 static void expand_variable_value(const struct expansion *context, struct variable *variable, struct buffer *out);
+static void expand_variable_names(struct buffer *out);
 static int expand_automatic(const struct expansion *context, const char *name, size_t length, struct buffer *out);
 static const char *automatic_value(const struct automatic *automatic, char name, int *known);
 static void add_file_parts(struct buffer *out, const char *value, char part);
@@ -257,10 +258,13 @@ expand_name(
 	if (automatic)
 		return;
 
-	/* A variable that is not defined is empty. */
+	/* A variable that is not defined is empty, but for $(.VARIABLES). */
 	variable = variable_lookup(context->scope, name, length);
-	if (variable == NULL)
+	if (variable == NULL) {
+		if (length == 10 && memcmp(name, ".VARIABLES", 10) == 0)
+			expand_variable_names(out);
 		return;
+	}
 
 	/* A simple variable's value is ready. */
 	if (variable->flavor == FLAVOR_SIMPLE) {
@@ -295,6 +299,32 @@ expand_name(
 	variable->expanding = 1;
 	expand_into(context, variable->value, strlen(variable->value), out);
 	variable->expanding = 0;
+}
+
+/*
+ * Appends the names of the global variables, separated by spaces, in no
+ * particular order ($(.VARIABLES), as in GNU make).
+ */
+static void
+expand_variable_names(
+	struct buffer *out)
+{
+	const struct variable *variable;
+	size_t chain;
+	int first;
+
+	/* Each chain of the global table. */
+	first = 1;
+	for (chain = 0; chain < MAKE_HASH_SIZE; chain++) {
+		for (variable = make_global_variables.chains[chain];
+		     variable != NULL;
+		     variable = variable->next) {
+			if (!first)
+				buffer_add_char(out, ' ');
+			buffer_add_string(out, variable->name);
+			first = 0;
+		}
+	}
 }
 
 /* Appends a variable's value: as it is when simple, expanded when recursive. */
