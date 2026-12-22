@@ -336,6 +336,42 @@ paint_software_at(
 }
 
 /*
+ * Draws a display list again inside a part of a bitmap that holds a
+ * picture of it, as paint_software_at would draw those pixels: the part
+ * (whole pixels) is cleared to the canvas and every item is drawn inside
+ * it, the pixels outside left as they are.
+ */
+int
+paint_software_part(
+	const struct paint_list *list,
+	struct text_system *text,
+	const struct paint_scroll *scroll,
+	struct paint_bitmap *bitmap,
+	struct paint_video_state *video,
+	const struct paint_clip *part)
+{
+	uint32_t canvas;
+	size_t at;
+	int x;
+	int y;
+
+	/* The part: its color laid over white, as the whole canvas starts. */
+	canvas = paint_canvas_pixel(list->canvas_color);
+	for (y = part->pixel_top; y < part->pixel_bottom; y++) {
+		at = (size_t)y * (size_t)bitmap->width;
+		for (x = part->pixel_left; x < part->pixel_right; x++)
+			bitmap->pixels[at + (size_t)x] = canvas;
+	}
+
+	/* No hole is made yet. */
+	if (video != NULL)
+		video->count = 0;
+
+	/* Each item in painting order, inside the part. */
+	return software_items(list, text, 0, list->items.count, scroll, bitmap, video, NULL, part);
+}
+
+/*
  * Reports the opaque pixel a canvas color makes over white: the color the
  * CPU renderer starts from and the GPU renderer clears to.
  */
