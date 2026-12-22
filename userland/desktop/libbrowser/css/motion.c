@@ -1878,10 +1878,12 @@ motion_channel_apply(
 
 	/*
 	 * The color's transition goes to the color without the ones that run (an inherited color's from its parent's after-change
-	 * color): while none of its own runs, the element shows what it inherits.
+	 * color), and so does the font size's: while none of its own runs, the element shows what it inherits.
 	 */
 	if (kind >= MOTION_FIELD_FIRST && motion_fields[kind - MOTION_FIELD_FIRST].kind == MOTION_FIELD_COLOR)
 		base.color = style->color_target;
+	if (kind >= MOTION_FIELD_FIRST && motion_fields[kind - MOTION_FIELD_FIRST].kind == MOTION_FIELD_FONT_SIZE)
+		base.number = style->font_size_target;
 	if (!channel->has_last) {
 		/* The first time the element is seen: there is no value to change from. */
 		error = motion_keep(&channel->last, &base);
@@ -2193,6 +2195,10 @@ motion_channels_take(
 			was.color = before->color_target;
 			value.color = style->color_target;
 		}
+		if (kind >= MOTION_FIELD_FIRST && motion_fields[kind - MOTION_FIELD_FIRST].kind == MOTION_FIELD_FONT_SIZE) {
+			was.number = before->font_size_target;
+			value.number = style->font_size_target;
+		}
 		if (!motion_equal(kind, &was, &value))
 			moved |= motion_bit(kind);
 		if (items[kind].found && items[kind].duration + items[kind].delay > 0.0)
@@ -2214,6 +2220,8 @@ motion_channels_take(
 		motion_get(before, kind, &was);
 		if (kind >= MOTION_FIELD_FIRST && motion_fields[kind - MOTION_FIELD_FIRST].kind == MOTION_FIELD_COLOR)
 			was.color = before->color_target;
+		if (kind >= MOTION_FIELD_FIRST && motion_fields[kind - MOTION_FIELD_FIRST].kind == MOTION_FIELD_FONT_SIZE)
+			was.number = before->font_size_target;
 		error = motion_keep(&record->channel[kind].last, &was);
 		if (error != 0)
 			return error;

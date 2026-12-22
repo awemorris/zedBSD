@@ -1555,6 +1555,11 @@ struct css_style {
 	 * size), which a change to or from the monospace family rescales.
 	 */
 	float font_size;
+	/*
+	 * The size without the values running transitions show (the after-change size its own transitions go to): what the cascade
+	 * and the animations gave, measured from the parent's after-change size.
+	 */
+	float font_size_target;
 	int font_size_keyword;
 	int font_weight;
 	int font_italic;
@@ -2089,6 +2094,8 @@ struct css_record_flag {
  *  - stop: CSS_STOP_*; anything but CSS_STOP_NONE means the style is not to be used
  *  - em_size: the font size the lengths in font-relative units were measured from (0: the style's own, as a style given
  *    from another element's is)
+ *  - font_inherited: the font size the element shows, measured from the size its parent shows, when that is not the size the
+ *    parent goes to (a transition of the parent's runs); 0: the style's own
  */
 struct css_cascade_record {
 	struct css_record_flag flags[CSS_RECORD_FLAGS];
@@ -2098,6 +2105,7 @@ struct css_cascade_record {
 	int container_missed;
 	int stop;
 	float em_size;
+	float font_inherited;
 };
 
 /* What a cascade's parts took, filled in while set (css_engine_set_times, css_lane_set_times): nanoseconds and counts. */

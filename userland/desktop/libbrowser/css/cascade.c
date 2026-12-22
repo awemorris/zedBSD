@@ -466,6 +466,8 @@ struct cascade_work {
 	/* Nonzero while the cascade is made again with the font size the element shows: font_shown, which the other lengths are measured from. */
 	int font_forced;
 	float font_shown;
+	/* Nonzero while a font size is measured from the size the parent shows, not the one it goes to (cascade_parent_font). */
+	int font_parent_shown;
 	/*
 	 * The root whose cascade began last (NULL: none since its commit) and the engine's root values before it: a cascade of the
 	 * root made again with the font size it shows is compared with them, not with the ones the first gave.
@@ -2409,6 +2411,7 @@ cascade_record_start(
 	record->container_missed = 0;
 	record->stop = CSS_STOP_NONE;
 	record->em_size = 0.0f;
+	record->font_inherited = 0.0f;
 }
 
 /*
@@ -2565,6 +2568,7 @@ cascade_font_shown(
 	if (error == 0 && again_record.stop == CSS_STOP_NONE && !again_record.container_missed) {
 		if (engine->motions != NULL)
 			css_motions_keep_moved(engine->motions, element, style, again);
+		again->font_size = style->font_size;
 		*style = *again;
 	}
 	free(again);
@@ -2631,6 +2635,10 @@ css_engine_commit(
 			before = cached != NULL && cached->element != NULL ? cached->style : cascade_style_before(engine, element);
 		}
 		em_size = record->em_size > 0.0f ? record->em_size : style->font_size;
+
+		/* An inherited size shows what the parent shows (the cascade's goes to what the parent goes to, which a transition compares). */
+		if (record->font_inherited > 0.0f)
+			style->font_size = record->font_inherited;
 		error = css_motions_apply(engine->motions, engine->intern, element, before, style, ticked);
 		if (error != 0)
 			return error;
@@ -3409,6 +3417,7 @@ css_style_paint_only(
 	mixed.shadow_count = kept->shadow_count;
 	mixed.opacity = kept->opacity;
 	mixed.custom = kept->custom;
+	mixed.font_size_target = kept->font_size_target;
 	mixed.color = kept->color;
 	mixed.color_target = kept->color_target;
 	mixed.paint_color = kept->paint_color;
@@ -4166,6 +4175,18 @@ cascade_paint_color(
 	return 0;
 }
 
+/*
+ * The font size of the parent a font size is measured from: the one the parent goes to (its transitions left out), or the one it
+ * shows while the size the element shows is measured.
+ */
+static float
+cascade_parent_font(
+	const struct css_engine *engine,
+	const struct css_style *parent)
+{
+	return engine->work.font_parent_shown ? parent->font_size : parent->font_size_target;
+}
+
 /* The line height of a style in pixels (the lh unit): a number scales the font size, and normal is a little over one. */
 static float
 cascade_line_pixels(const struct css_style *style)
@@ -4216,6 +4237,9 @@ cascade_compute(
 	const struct css_declaration *font_family;
 	struct vm_string *language;
 	float font_base;
+	float font_shown;
+	float font_target;
+	int font_keyword;
 	float root_font;
 	float root_zoom;
 	float root_line;
@@ -4270,7 +4294,8 @@ cascade_compute(
 		style->fill_rule = parent->fill_rule;
 		style->text_anchor = parent->text_anchor;
 		style->dominant_baseline = parent->dominant_baseline;
-		style->font_size = parent->font_size;
+		/* A pseudo-element runs no transition of its own: it shows the size of what its element shows. */
+		style->font_size = pseudo == CSS_PSEUDO_ELEMENT_NONE ? cascade_parent_font(engine, parent) : parent->font_size;
 		style->font_size_keyword = parent->font_size_keyword;
 		style->font_weight = parent->font_weight;
 		style->font_italic = parent->font_italic;
@@ -4430,9 +4455,32 @@ cascade_compute(
 			font_family = matches[index].declaration;
 	}
 
-	/* Applies the winning font size. */
+	/*
+	 * While the parent shows another font size than the one it goes to (a transition of its runs), the size the element shows is
+	 * measured from the one the parent shows, by the same declarations (the family applied twice is the same).
+	 */
+	font_shown = 0.0f;
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && !engine->work.visited_pass && parent != NULL && parent->font_size != parent->font_size_target) {
+		font_target = style->font_size;
+		font_keyword = style->font_size_keyword;
+		style->font_size = engine->work.zoom_rel != 1.0f ? parent->font_size * engine->work.zoom_rel : parent->font_size;
+		engine->work.font_parent_shown = 1;
+		if (font_size != NULL)
+			cascade_apply(engine, style, parent, font_size);
+		if (font_family != NULL)
+			cascade_apply(engine, style, parent, font_family);
+		cascade_monospace_size(style, parent, font_size);
+		engine->work.font_parent_shown = 0;
+		font_shown = style->font_size;
+		style->font_size = font_target;
+		style->font_size_keyword = font_keyword;
+	}
+
+	/* Applies the winning font size (a pseudo-element's measured from the size its element shows). */
+	engine->work.font_parent_shown = pseudo != CSS_PSEUDO_ELEMENT_NONE;
 	if (font_size != NULL)
 		cascade_apply(engine, style, parent, font_size);
+	engine->work.font_parent_shown = 0;
 
 	/* Applies the winning font family. */
 	if (font_family != NULL)
@@ -4446,8 +4494,10 @@ cascade_compute(
 	 * animations then start from the cascade's own size, put back below).
 	 */
 	font_base = style->font_size;
-	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && !engine->work.visited_pass && engine->work.record != NULL)
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && !engine->work.visited_pass && engine->work.record != NULL) {
 		engine->work.record->em_size = style->font_size;
+		engine->work.record->font_inherited = font_shown;
+	}
 	if (engine->work.font_forced && pseudo == CSS_PSEUDO_ELEMENT_NONE)
 		style->font_size = engine->work.font_shown;
 
@@ -4542,6 +4592,11 @@ cascade_compute(
 	style->font_size = font_base;
 	cascade_animation(engine, element, style, parent, pseudo);
 	engine->work.animation_held = NULL;
+
+	/* A size an animation gives is the one shown; the size without the transitions is what the cascade and the animations gave. */
+	if (style->font_size != font_base && pseudo == CSS_PSEUDO_ELEMENT_NONE && !engine->work.visited_pass && engine->work.record != NULL)
+		engine->work.record->font_inherited = 0.0f;
+	style->font_size_target = style->font_size;
 
 	/* A checkbox or a radio button the theme draws has neither padding nor a border: the theme's box is its border box (so no animation gives it a border). */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && style->appearance != CSS_APPEARANCE_NONE) {
@@ -4911,6 +4966,7 @@ css_initial_style(
 	style->mask_size[0].unit = CSS_UNIT_AUTO;
 	style->mask_size[1].unit = CSS_UNIT_AUTO;
 	style->font_size = CASCADE_DEFAULT_FONT_SIZE;
+	style->font_size_target = CASCADE_DEFAULT_FONT_SIZE;
 	style->font_size_keyword = 1;
 	style->font_weight = 400;
 	style->generic_family = CSS_FAMILY_SERIF;
@@ -12331,6 +12387,13 @@ cascade_share_begin(
 	if (!share->refused && cascade_language_declared(element) != NULL)
 		share->refused = 1;
 
+	/*
+	 * A parent that shows another font size than the one it goes to: the element's size is measured from both (css_engine_commit
+	 * takes the one it shows from the cascade's record, which a style kept to give does not hold).
+	 */
+	if (!share->refused && parent->font_size != parent->font_size_target)
+		share->refused = 1;
+
 	/* The parent: its token while it stands for something, else its address. */
 	slot = cascade_style_slot(engine, above);
 	if (slot->element == above && !slot->stale && slot->share_epoch == engine->share_epoch)
@@ -13892,7 +13955,7 @@ cascade_apply(
 		parent_size = CASCADE_DEFAULT_FONT_SIZE * engine->base_zoom;
 		parent_keyword = 1;
 		if (parent != NULL) {
-			parent_size = parent->font_size;
+			parent_size = cascade_parent_font(engine, parent);
 			parent_keyword = parent->font_size_keyword;
 		}
 
@@ -14938,7 +15001,7 @@ cascade_inherit(
 		cascade_border_image_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_FONT_SIZE:
-		style->font_size = parent->font_size;
+		style->font_size = cascade_parent_font(engine, parent);
 		style->font_size_keyword = parent->font_size_keyword;
 		break;
 	case CSS_PROP_FONT_WEIGHT:
