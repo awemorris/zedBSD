@@ -6879,8 +6879,11 @@ drv_gpu_spirv_lower_load_block(
 			 * or by the vector's stride.
 			 */
 			error = drv_gpu_spirv_block_place(pointer, columns, column_index, row, &place);
-			if (error != 0)
+			if (error != 0) {
+				if (selects != NULL)
+					kern_free(selects);
 				return error;
+			}
 
 			/*
 			 * The first element's word, then each later element's
@@ -6892,8 +6895,10 @@ drv_gpu_spirv_lower_load_block(
 			for (element = 1U; element < elements; element++) {
 				at = place;
 				error = drv_gpu_spirv_offset_add(&at, (uint64_t)element * pointer->dynamic_stride);
-				if (error != 0)
+				if (error != 0) {
+					kern_free(selects);
 					return error;
+				}
 				candidate = drv_gpu_spirv_load_word(parser, pointer, at);
 				merged = drv_gpu_spirv_new_value(parser);
 				inst = drv_gpu_spirv_emit(parser,
