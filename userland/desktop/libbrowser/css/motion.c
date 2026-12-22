@@ -9,9 +9,9 @@
  * The transitions of transform, translate, scale, opacity, the flex numbers
  * (flex-grow, flex-shrink and order), of the lengths (width, height, their
  * minimums and maximums, the margins, the paddings, the offsets of a
- * positioned box, flex-basis and the gaps), of the widths, the colors and
- * the offset of the border and the outline, of z-index and of the color of
- * the text decoration (https://drafts.csswg.org/css-transitions-1/).  The
+ * positioned box, flex-basis and the gaps), of the color and the background
+ * color, of the widths, the colors and the offset of the border and the
+ * outline, of z-index and of the color of the text decoration (https://drafts.csswg.org/css-transitions-1/).  The
  * cascade gives a style the value it has now; this table remembers, for the
  * elements that have a transition, the value the cascade gave last time, and
  * when it finds the value changed it runs a transition from the old value to
@@ -103,7 +103,9 @@ enum motion_field_kind {
 	MOTION_FIELD_BORDER_COLOR,
 	MOTION_FIELD_OUTLINE_COLOR,
 	MOTION_FIELD_Z_INDEX,
-	MOTION_FIELD_DECORATION_COLOR
+	MOTION_FIELD_DECORATION_COLOR,
+	MOTION_FIELD_COLOR,
+	MOTION_FIELD_BACKGROUND_COLOR
 };
 
 /*
@@ -118,7 +120,10 @@ struct motion_field {
 	int side;
 };
 
+/* The color comes first: the channels apply in this order, and the colors that are currentcolor take the color it moved to. */
 static const struct motion_field motion_fields[] = {
+	{ "color", "", MOTION_FIELD_COLOR, 0 },
+	{ "background-color", "background", MOTION_FIELD_BACKGROUND_COLOR, 0 },
 	{ "border-top-width", "border-width border-top border", MOTION_FIELD_BORDER_WIDTH, CSS_TOP },
 	{ "border-right-width", "border-width border-right border", MOTION_FIELD_BORDER_WIDTH, CSS_RIGHT },
 	{ "border-bottom-width", "border-width border-bottom border", MOTION_FIELD_BORDER_WIDTH, CSS_BOTTOM },
@@ -136,6 +141,10 @@ static const struct motion_field motion_fields[] = {
 
 /* The bit of an outline color in a style's current_colors (the borders' are their sides). */
 #define MOTION_OUTLINE_CURRENT 5
+#define MOTION_BACKGROUND_CURRENT 4
+#define MOTION_STOP_CURRENT 6
+#define MOTION_FLOOD_CURRENT 7
+#define MOTION_LIGHTING_CURRENT 8
 
 /* Whether a channel of a field is a color. */
 static int
@@ -147,7 +156,8 @@ motion_field_color(
 	if (channel < MOTION_FIELD_FIRST)
 		return 0;
 	kind = motion_fields[channel - MOTION_FIELD_FIRST].kind;
-	return kind == MOTION_FIELD_BORDER_COLOR || kind == MOTION_FIELD_OUTLINE_COLOR || kind == MOTION_FIELD_DECORATION_COLOR;
+	return kind == MOTION_FIELD_BORDER_COLOR || kind == MOTION_FIELD_OUTLINE_COLOR || kind == MOTION_FIELD_DECORATION_COLOR ||
+	    kind == MOTION_FIELD_COLOR || kind == MOTION_FIELD_BACKGROUND_COLOR;
 }
 
 /* All the channels of a record: the keyframes' ones, the lengths, and the fields'. */
@@ -505,6 +515,13 @@ motion_get(
 				value->color = style->text_decoration_color;
 				value->current = style->text_decoration_current_color;
 				break;
+			case MOTION_FIELD_COLOR:
+				value->color = style->color;
+				break;
+			case MOTION_FIELD_BACKGROUND_COLOR:
+				value->color = style->background_color;
+				value->current = (int)((style->current_colors >> MOTION_BACKGROUND_CURRENT) & 1U);
+				break;
 			default:
 				value->color = style->outline_color;
 				value->current = (int)((style->current_colors >> MOTION_OUTLINE_CURRENT) & 1U);
@@ -531,6 +548,7 @@ motion_put(
 	const struct css_transform_op *items;
 	const struct motion_field *field;
 	int error;
+	int side;
 
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
@@ -601,6 +619,33 @@ motion_put(
 			case MOTION_FIELD_DECORATION_COLOR:
 				style->text_decoration_color = value->color;
 				style->text_decoration_current_color = value->current;
+				break;
+			case MOTION_FIELD_COLOR:
+				/* The colors that were currentcolor are the color, the visited link's paint color stays its own. */
+				for (side = 0; side < 4; side++) {
+					if ((style->current_colors & (1U << side)) != 0U)
+						style->border_color[side] = value->color;
+				}
+				if ((style->current_colors & (1U << MOTION_BACKGROUND_CURRENT)) != 0U)
+					style->background_color = value->color;
+				if ((style->current_colors & (1U << MOTION_OUTLINE_CURRENT)) != 0U)
+					style->outline_color = value->color;
+				if ((style->current_colors & (1U << MOTION_STOP_CURRENT)) != 0U)
+					style->stop_color = value->color;
+				if ((style->current_colors & (1U << MOTION_FLOOD_CURRENT)) != 0U)
+					style->flood_color = value->color;
+				if ((style->current_colors & (1U << MOTION_LIGHTING_CURRENT)) != 0U)
+					style->lighting_color = value->color;
+				if (style->paint_color == style->color)
+					style->paint_color = value->color;
+				style->color = value->color;
+				break;
+			case MOTION_FIELD_BACKGROUND_COLOR:
+				style->background_color = value->color;
+				if (value->current)
+					style->current_colors |= 1U << MOTION_BACKGROUND_CURRENT;
+				else
+					style->current_colors &= ~(1U << MOTION_BACKGROUND_CURRENT);
 				break;
 			default:
 				style->outline_color = value->color;
