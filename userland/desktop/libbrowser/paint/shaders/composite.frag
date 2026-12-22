@@ -10,8 +10,8 @@
 // opacity function).  Mode 2 is a shadow: the tint's color over the layer's
 // alpha times the tint's.  Mode 3 is a backdrop's filtered pixels: opaque, covered
 // by the opacity and by the rounded corners of the item's own shape.  The result is
-// premultiplied, cut by the rounded corners
-// of the clip around it as the main pipeline's items are (the same steps).  The
+// premultiplied, cut by the fractional edges of the clip's
+// rectangle and by the rounded corners of the clip around it as the main pipeline's items are (the same steps).  The
 // block's functions are indexed at run time (memory is, a push constant is not),
 // and there is no early return: an optimizer turns one into a break out of a
 // switch, which some GPUs' compilers do not take.
@@ -31,7 +31,8 @@ layout(set = 1, binding = 0) uniform Functions {
 // The target's size (unused here), the mode and opacity, the tint, and in x of
 // the extra the number of functions; of a backdrop (mode 3) the item's own shape:
 // its rectangle in pixels (none when z is not past x) and its corners' horizontal
-// and vertical radii.
+// and vertical radii; last the edges of the clip's rectangle in pixels (left,
+// top, right, bottom; none when z is not past x).
 layout(push_constant) uniform Frame {
 	vec4 size;
 	vec4 tint;

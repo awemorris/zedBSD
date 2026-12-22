@@ -2410,7 +2410,7 @@ layer_record_composite(
 			push[24 + index] = job->edges[index];
 	}
 
-	/* Cut by the parent's clip, in whole pixels as the CPU renderer cuts the picture of a group. */
+	/* Cut by the parent's clip in the whole pixels it touches; the shader cuts the fractional edges (the job's edges). */
 	scissor.offset.x = job->scissor[0];
 	scissor.offset.y = job->scissor[1];
 	scissor.extent.width = (uint32_t)(job->scissor[2] - job->scissor[0]);
