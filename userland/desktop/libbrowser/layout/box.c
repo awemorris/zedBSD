@@ -126,6 +126,7 @@ static void box_transform_translation(const struct layout_box *box, const struct
 static void box_static_inline(const struct layout_box *block, struct layout_box *box, layout_unit x, layout_unit y, struct box_static_walk *walk);
 static void box_static_line(const struct layout_box *block, struct layout_box *child, layout_unit x, layout_unit y, struct box_static_walk *walk);
 static int box_static_within(const struct layout_box *box, const struct layout_box *outer, const struct layout_box *block);
+static int box_line_right(const struct layout_line *line, const struct layout_box *block, layout_unit *right);
 static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 
 /* The number the next tree gets (boxes carry the number of the tree that made them). */
@@ -6149,8 +6150,8 @@ box_static_line(
 		if (rtl) {
 			end = 1;
 			pos = block->vertical_inline == 0 ? block->width : block->height;
-			if (inline_level && line->fragment_count != 0)
-				pos = line->left + line->fragments[line->fragment_count - 1U].x + line->fragments[line->fragment_count - 1U].width;
+			if (inline_level && box_line_right(line, block, &edge))
+				pos = line->left + edge;
 		} else if (inline_level && line->fragment_count != 0) {
 			along = line->fragments[0].x;
 		}
@@ -6168,8 +6169,8 @@ box_static_line(
 		if (rtl) {
 			/* A paragraph's start is at the right-to-left level: the line's right end. */
 			end = 1;
-			if (line->fragment_count != 0)
-				along = line->fragments[line->fragment_count - 1U].x + line->fragments[line->fragment_count - 1U].width;
+			if (box_line_right(line, block, &edge))
+				along = edge;
 			pos = line->left + along;
 		} else if (line->fragment_count != 0) {
 			along = line->fragments[0].x;
@@ -6258,6 +6259,33 @@ box_static_within(
 			return 1;
 	}
 	return 0;
+}
+
+/*
+ * The right end of a line's content: the furthest right a fragment of it
+ * reaches, leaving out the block's list marker (which hangs outside the
+ * content, or sits at its left).  0 when the line holds no such fragment.
+ */
+static int
+box_line_right(
+	const struct layout_line *line,
+	const struct layout_box *block,
+	layout_unit *right)
+{
+	const struct layout_fragment *fragment;
+	size_t at;
+	int found;
+
+	found = 0;
+	for (at = 0; at < line->fragment_count; at++) {
+		fragment = &line->fragments[at];
+		if (fragment->box == block && fragment->text == block->marker)
+			continue;
+		if (!found || fragment->x + fragment->width > *right)
+			*right = fragment->x + fragment->width;
+		found = 1;
+	}
+	return found;
 }
 
 /*
