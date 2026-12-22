@@ -17947,18 +17947,23 @@ cascade_gradient_color(
 	unsigned index;
 	int wants;
 
-	/* A gradient with no stop of currentcolor stays the value it is. */
+	/*
+	 * A gradient with no stop of currentcolor stays the value it is.  A stop the parent already put its color in (an inherited
+	 * gradient keeps the mark) takes this element's color, and one whose color comes out the same leaves the gradient as it is.
+	 */
 	if (gradient == NULL)
 		return NULL;
 	memcpy(&resolved, gradient, sizeof(resolved));
 	wants = 0;
 	for (index = 0; index < resolved.count && index < CSS_GRADIENT_STOPS; index++) {
-		if (!resolved.stops[index].hint && resolved.stops[index].color == CSS_CURRENT_COLOR) {
+		if (!resolved.stops[index].hint &&
+		    (resolved.stops[index].color == CSS_CURRENT_COLOR || (resolved.current_stops & (1U << index)) != 0U)) {
 			resolved.stops[index].color = color;
+			resolved.current_stops |= 1U << index;
 			wants = 1;
 		}
 	}
-	if (!wants)
+	if (!wants || memcmp(&resolved, gradient, sizeof(resolved)) == 0)
 		return gradient;
 
 	/* The copy with the color in, shared with every other style of the same gradient. */
