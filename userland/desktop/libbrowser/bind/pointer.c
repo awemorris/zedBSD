@@ -29,6 +29,10 @@
 /* Pi, which the standard headers need not define. */
 #define POINTER_PI 3.14159265358979323846
 
+/* The factors between degrees and radians, multiplied by as the other browsers do. */
+#define POINTER_RADIANS_PER_DEGREE (POINTER_PI / 180.0)
+#define POINTER_DEGREES_PER_RADIAN (180.0 / POINTER_PI)
+
 static int pointer_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
 static int pointer_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int pointer_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -50,6 +54,8 @@ static int pointer_init_long(struct vm_realm *realm, vm_value init, const char *
 static double pointer_altitude_of(int32_t tilt_x, int32_t tilt_y);
 static double pointer_azimuth_of(int32_t tilt_x, int32_t tilt_y);
 static int32_t pointer_tilt_of(double altitude, double azimuth, int vertical);
+static int32_t pointer_wrap_tilt(int32_t tilt);
+static double pointer_wrap_angle(double angle, double period);
 
 /*
  * The attributes of PointerEvent.  The table is constant for the life of
@@ -816,13 +822,17 @@ pointer_altitude_of(
 	double x;
 	double y;
 
+	/* A tilt past a quarter turn is taken as the same line of the pen. */
+	tilt_x = pointer_wrap_tilt(tilt_x);
+	tilt_y = pointer_wrap_tilt(tilt_y);
+
 	/* Lying flat. */
 	if (tilt_x == 90 || tilt_x == -90 || tilt_y == 90 || tilt_y == -90)
 		return 0.0;
 
 	/* Tilted in one plane only. */
-	x = (double)tilt_x * POINTER_PI / 180.0;
-	y = (double)tilt_y * POINTER_PI / 180.0;
+	x = (double)tilt_x * POINTER_RADIANS_PER_DEGREE;
+	y = (double)tilt_y * POINTER_RADIANS_PER_DEGREE;
 	if (tilt_x == 0)
 		return POINTER_PI / 2.0 - fabs(y);
 	if (tilt_y == 0)
@@ -839,6 +849,10 @@ pointer_azimuth_of(
 	int32_t tilt_y)
 {
 	double azimuth;
+
+	/* A tilt past a quarter turn is taken as the same line of the pen. */
+	tilt_x = pointer_wrap_tilt(tilt_x);
+	tilt_y = pointer_wrap_tilt(tilt_y);
 
 	/* Tilted in one plane only. */
 	if (tilt_x == 0) {
@@ -859,7 +873,7 @@ pointer_azimuth_of(
 		return 0.0;
 
 	/* Succeeded: the direction in the full turn. */
-	azimuth = atan2(tan((double)tilt_y * POINTER_PI / 180.0), tan((double)tilt_x * POINTER_PI / 180.0));
+	azimuth = atan2(tan((double)tilt_y * POINTER_RADIANS_PER_DEGREE), tan((double)tilt_x * POINTER_RADIANS_PER_DEGREE));
 	if (azimuth < 0.0)
 		azimuth += 2.0 * POINTER_PI;
 	return azimuth;
@@ -876,13 +890,17 @@ pointer_tilt_of(
 	double half;
 	double whole;
 
-	/* A pen above the surface leans by its angle and direction. */
+	/* Angles outside their ranges are brought in by whole periods first. */
+	altitude = pointer_wrap_angle(altitude, POINTER_PI / 2.0);
+	azimuth = pointer_wrap_angle(azimuth, 2.0 * POINTER_PI);
+
+	/* A pen above the surface leans by its angle and direction, rounded with halves upward as script rounds them. */
 	if (altitude != 0.0) {
 		if (vertical)
 			tilt = atan(sin(azimuth) / tan(altitude));
 		else
 			tilt = atan(cos(azimuth) / tan(altitude));
-		return (int32_t)round(tilt * 180.0 / POINTER_PI);
+		return (int32_t)floor(tilt * POINTER_DEGREES_PER_RADIAN + 0.5);
 	}
 
 	/* A pen in the plane of the surface leans the full way, to the side the direction names. */
@@ -903,4 +921,55 @@ pointer_tilt_of(
 
 	/* Succeeded: the tilt. */
 	return (int32_t)tilt;
+}
+
+/* Brings a tilt in degrees into [-90, 90] by whole half turns. */
+static int32_t
+pointer_wrap_tilt(
+	int32_t tilt)
+{
+	int64_t degrees;
+
+	/* Wide enough that the steps cannot overflow. */
+	degrees = tilt;
+	if (degrees > 90)
+		degrees -= 180 * ((degrees - 90 + 179) / 180);
+	else if (degrees < -90)
+		degrees += 180 * ((-90 - degrees + 179) / 180);
+
+	/* Succeeded: the tilt within the range. */
+	return (int32_t)degrees;
+}
+
+/*
+ * Brings an angle into [0, period] by whole periods: one past the period
+ * lands in (0, period] and a negative one in [0, period).  Near the range
+ * the periods are taken one by one, as the other browsers do, so that the
+ * result agrees to the last bit; far from it the remainder is taken at
+ * once, so that no value takes long.
+ */
+static double
+pointer_wrap_angle(
+	double angle,
+	double period)
+{
+	/* Already within. */
+	if (angle >= 0.0 && angle <= period)
+		return angle;
+
+	/* Far outside: the remainder first, keeping a positive angle off zero. */
+	if (angle > 64.0 * period) {
+		angle = fmod(angle, period);
+		if (angle == 0.0)
+			angle = period;
+	} else if (angle < -64.0 * period) {
+		angle = fmod(angle, period);
+	}
+
+	/* Succeeded: the angle by whole periods. */
+	while (angle > period)
+		angle -= period;
+	while (angle < 0.0)
+		angle += period;
+	return angle;
 }
