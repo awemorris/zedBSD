@@ -15,6 +15,9 @@
     var nodeTypeOf = Object.getOwnPropertyDescriptor(g.Node.prototype, 'nodeType').get;
     var namespaceOf = Object.getOwnPropertyDescriptor(g.Element.prototype, 'namespaceURI').get;
     var localNameOf = Object.getOwnPropertyDescriptor(g.Element.prototype, 'localName').get;
+    var prefixOf = Object.getOwnPropertyDescriptor(g.Element.prototype, 'prefix').get, hasAttributesOf = g.Element.prototype.hasAttributes;
+    var hasChildNodesOf = g.Node.prototype.hasChildNodes, parentOf = Object.getOwnPropertyDescriptor(g.Node.prototype, 'parentNode').get;
+    var documentOf = Object.getOwnPropertyDescriptor(g.Node.prototype, 'ownerDocument').get;
     var SAFE_ARRAY = Array, ARRAY_IS_ARRAY = Array.isArray, ARRAY_FROM = Array.from;
     // What an element that failed to be made takes as its prototype, kept now (a page may remove the interface).
     var UNKNOWN_PROTOTYPE = typeof g.HTMLUnknownElement === 'function' ? g.HTMLUnknownElement.prototype : Native.prototype;
@@ -87,27 +90,49 @@
       live.delete(element);
       callback(element, 'disconnectedCallback', []);
     }
-    // The error a constructor that returned something else than the element is reported with: for an element being made by the
-    // method named by sync, as that method's; for one being upgraded, as the construction's.
+    // What is wrong with the result of a constructor run by the method named by sync to make an element of the name element has
+    // (HTML's checks, in their order, with Chromium's messages), or null when it may be returned.
     function wrongResult(element, made, sync) {
-      var html = false;
-      if (typeof sync === 'string') {
-        try { html = REFLECT_APPLY(nodeTypeOf, made, []) === 1 && REFLECT_APPLY(namespaceOf, made, []) === NS; } catch (ignored) { html = false; }
-        if (!html) return new TypeError("Failed to execute '" + sync + "' on 'Document': The result must implement HTMLElement interface");
-        if (REFLECT_APPLY(localNameOf, made, []) !== REFLECT_APPLY(localNameOf, element, [])) return new SAFE_DOM_EXCEPTION("Failed to execute '" + sync + "' on 'Document': The result must have the same localName", 'NotSupportedError');
-      }
-      return new TypeError('custom element constructors must call super() first and must not return a different object');
+      var html = false, why = null, start = "Failed to execute '" + sync + "' on 'Document': The result must ";
+      try { html = REFLECT_APPLY(nodeTypeOf, made, []) === 1 && REFLECT_APPLY(namespaceOf, made, []) === NS; } catch (ignored) { html = false; }
+      if (!html) return new TypeError(start + 'implement HTMLElement interface');
+      if (REFLECT_APPLY(hasAttributesOf, made, [])) why = 'not have attributes';
+      else if (REFLECT_APPLY(hasChildNodesOf, made, [])) why = 'not have children';
+      else if (REFLECT_APPLY(parentOf, made, []) !== null) why = 'not have a parent';
+      else if (REFLECT_APPLY(documentOf, made, []) !== document) why = 'be in the same document';
+      else if (REFLECT_APPLY(localNameOf, made, []) !== REFLECT_APPLY(localNameOf, element, [])) why = 'have the same localName';
+      return why === null ? null : new SAFE_DOM_EXCEPTION(start + why, 'NotSupportedError');
     }
-    // An element made by createElement is defined while its constructor runs; an upgraded one is not (as if it failed) until it succeeds:
-    // it keeps FAILED as its definition until then, so no callback runs for it while its constructor moves it or changes it.
-    // sync is the name of the method that makes the element, or absent for an upgrade.  One that failed is an HTMLUnknownElement then.
-    // A failed element keeps FAILED as its definition: it is not upgraded again, and no callback runs for it.
+    // createElement and createElementNS (named by sync) build element, defined while its constructor runs, and return the
+    // constructor's result when it passes the checks (another element of the name too).  Otherwise the error is reported and a new
+    // HTMLUnknownElement of the name and prefix is returned, which keeps FAILED as its definition; an element the constructor built
+    // stays built.
+    function make(element, sync) {
+      var definition = byName.get(element.localName), stack = WEAK_MAP_GET(CE_PRIVATE, definition).stack, made, error, threw = false, prefix, failed;
+      hidden(element, '_ce', definition);
+      native.setCustomState(element, true);
+      REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
+      try { made = new definition.ctor(); } catch (e) { threw = true; error = e; }
+      stack.length = stack.length - 1;
+      if (!threw) { error = wrongResult(element, made, sync); threw = error !== null; }
+      if (!threw) return made;
+      report(error);
+      prefix = REFLECT_APPLY(prefixOf, element, []);
+      failed = REFLECT_APPLY(createElementNS, document, [NS, prefix === null ? definition.name : prefix + ':' + definition.name]);
+      hidden(failed, '_ce', FAILED);
+      native.setCustomState(failed, false);
+      OBJECT_SET_PROTOTYPE_OF(failed, UNKNOWN_PROTOTYPE);
+      return failed;
+    }
+    // An upgraded element is not defined (as if it failed) until its constructor succeeds: it keeps FAILED as its definition until
+    // then, so no callback runs for it while its constructor moves it or changes it.  A failed element keeps FAILED as its
+    // definition: it is not upgraded again, and no callback runs for it.
     // The attribute callbacks of an upgrade pass the values the attributes had before its constructor ran.
-    function upgrade(element, sync) {
+    function upgrade(element) {
       var definition = byName.get(element.localName), attributes, i, a, stack, initial = [];
       if (!definition || element._ce || element.namespaceURI !== NS) return;
-      hidden(element, '_ce', sync ? definition : FAILED);
-      native.setCustomState(element, !!sync);
+      hidden(element, '_ce', FAILED);
+      native.setCustomState(element, false);
       if (definition.observedAttributes.length) {
         attributes = element.attributes;
         for (i = 0; i < attributes.length; i++) {
@@ -119,12 +144,11 @@
       REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
       try {
         var made = new definition.ctor();
-        if (made !== element) throw wrongResult(element, made, sync);
+        if (made !== element) throw new TypeError('custom element constructors must call super() first and must not return a different object');
       } catch (e) {
         stack.length = stack.length - 1;
         hidden(element, '_ce', FAILED);
         native.setCustomState(element, false);
-        if (sync) OBJECT_SET_PROTOTYPE_OF(element, UNKNOWN_PROTOTYPE);
         report(e);
         return;
       }
@@ -284,12 +308,12 @@
     var createElementOriginal = createElement, createElementNSOriginal = createElementNS;
     def(g.Document.prototype, 'createElement', function createElement(localName) {
       var element = REFLECT_APPLY(createElementOriginal, this, arguments);
-      if (this === document && element && byName.has(element.localName) && element.namespaceURI === NS) upgrade(element, 'createElement');
+      if (this === document && element && byName.has(element.localName) && element.namespaceURI === NS && !element._ce) return make(element, 'createElement');
       return element;
     });
     def(g.Document.prototype, 'createElementNS', function createElementNS(ns, name) {
       var element = REFLECT_APPLY(createElementNSOriginal, this, arguments);
-      if (this === document && element && ns === NS && byName.has(element.localName)) upgrade(element, 'createElementNS');
+      if (this === document && element && ns === NS && byName.has(element.localName) && !element._ce) return make(element, 'createElementNS');
       return element;
     });
     // importNode of this document builds its custom elements before it returns, in tree order (a template's content stamped into the page).
